@@ -18,6 +18,15 @@
 
 pub mod disable_sync_to_disk;
 
+// Units that call into, or are called through, C++ objects. They reference C++
+// symbols that only exist when linked into the hybrid, so they are left out of
+// the `cargo test` binary, which has no C++ to link against. Their evidence is
+// `make diff-test`, not unit tests.
+#[cfg(not(test))]
+pub mod abi;
+#[cfg(not(test))]
+pub mod array_decimal128;
+
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
     let src = include_str!("../ported_units.txt").as_bytes();

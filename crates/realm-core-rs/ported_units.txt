@@ -3,3 +3,4 @@
 # link map, that each one's C++ object was NOT extracted, and that the count here
 # equals realm_rs_units_ported(). Add a line in the same commit as the unit.
 disable_sync_to_disk.cpp
+array_decimal128.cpp
