@@ -1132,3 +1132,27 @@ Observation: the 0x5a control fails *every* trace. Bytes of malloc'd scratch
 nodes reach the file, typically node padding copied verbatim. The oracle is
 deterministic only because those bytes are fresh zero pages or repeatable
 heap state. This matches the known leaks of heap bytes into padding.
+
+## table_ref.cpp (21 units)
+
+`ConstTableRef`/`TableRef` hold `{ Table*, instance_version }`. A ref is valid
+while `Table::m_alloc` (a `WrappedAllocator` at offset 0 of `Table`) still
+reports the same `m_instance_versioning_counter`. `operator->`/`operator*`
+call `check()`, which throws `InvalidTableRef("null")` or
+`InvalidTableRef(table->get_state())`. The refs are trivially copyable 16-byte
+values, so `unsafe_create` returns them in RAX:RDX. `get_state()` stays in
+C++ (table.cpp). The throw follows the node.rs pattern:
+`__cxa_allocate_exception`, then the `LogicError` C2 ctor with a string_view,
+then the `InvalidTableRef` vptr is stored, then `__cxa_throw`.
+
+The weak `InvalidTableRef(const char*)` ctor is emitted only by table_ref.o
+and referenced by nothing else, so Rust does not define it.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `check()` inverts the version comparison | caught (realm error 2010 / abort) |
+| `TableRef::operator->` returns `table + 8` | caught (abort) |
+| `operator bool` ignores the version | NOT CAUGHT: equivalent. An abort probe shows it is reached, but traces never hold a stale ref |
+| either `unsafe_create` adds 1 to the version | NOT CAUGHT: unreached (abort probes) |
