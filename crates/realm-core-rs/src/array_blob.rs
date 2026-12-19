@@ -284,3 +284,9 @@ unsafe fn libc_memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     }
     memcmp(a, b, n)
 }
+
+/// The two vptrs `ArrayBlob(Allocator&)` stores: (Node group, ArrayParent group).
+pub(crate) unsafe fn array_blob_vptrs() -> (*const u8, *const u8) {
+    let vt = (&raw const ARRAY_BLOB_VTABLE).cast::<u8>();
+    (vt.add(VT_PRIMARY), vt.add(VT_PARENT))
+}

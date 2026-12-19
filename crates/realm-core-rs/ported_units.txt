@@ -12,3 +12,4 @@ array_unsigned.cpp
 array_fixed_bytes.cpp
 array_mixed.cpp
 array_blobs_big.cpp
+array_binary.cpp
