@@ -1,0 +1,40 @@
+# queries_ids - RQL objectId and uuid literals (object_id.cpp, uuid.cpp).
+# `oid(...)` literals are parsed by ObjectId(StringData) and `uuid(...)` by
+# UUID's parser; mixed-case hex, equality, ordering and null are covered.
+# Judged by query stdout, inside the write transaction.
+schema rich
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rset 1 oid 000000000000000000000000
+rset 2 oid 5f1a2b3c4d5e6f7081928374
+rset 3 oid ffffffffffffffffffffffff
+rset 4 oid 5f1a2b3c4d5e6f7081928375
+rset 5 oid abcdef0123456789abcdef01
+rset 1 uid 00000000000000000000000000000000
+rset 2 uid 3b241101e2bb42558caf4136c566a962
+rset 3 uid ffffffffffffffffffffffffffffffff
+rset 4 uid 3b241101e2bb42558caf4136c566a963
+rset 5 uid 0123456789abcdef0123456789abcdef
+query R oid == oid(5f1a2b3c4d5e6f7081928374)
+query R oid == oid(5F1A2B3C4D5E6F7081928374)
+query R oid > oid(5f1a2b3c4d5e6f7081928374)
+query R oid < oid(5f1a2b3c4d5e6f7081928375)
+query R oid >= oid(abcdef0123456789abcdef01)
+query R oid == oid(000000000000000000000000)
+query R oid != oid(ffffffffffffffffffffffff)
+query R oid == null
+query R oid IN {oid(5f1a2b3c4d5e6f7081928375), oid(abcdef0123456789ABCDEF01)}
+query R uid == uuid(3b241101-e2bb-4255-8caf-4136c566a962)
+query R uid == uuid(3B241101-E2BB-4255-8CAF-4136C566A962)
+query R uid > uuid(3b241101-e2bb-4255-8caf-4136c566a962)
+query R uid < uuid(3b241101-e2bb-4255-8caf-4136c566a963)
+query R uid == uuid(00000000-0000-0000-0000-000000000000)
+query R uid != uuid(ffffffff-ffff-ffff-ffff-ffffffffffff)
+query R uid == null
+query R uid IN {uuid(01234567-89ab-cdef-0123-456789abcdef), uuid(3b241101-e2bb-4255-8caf-4136c566a963)}
+commit

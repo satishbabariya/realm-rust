@@ -1397,3 +1397,33 @@ Negative controls:
 | checksum ^ 1 | caught by every trace |
 | `write` advances `m_next_ref` 8 bytes too far | caught by every trace |
 | `write_array` returns the ref after the advance | caught by every trace |
+
+## object_id.cpp (unit 28)
+
+- `ObjectId` (12 bytes) and `std::array<uint8_t, 12>` are returned in RAX:RDX.
+  `Timestamp` (16 bytes, trivially copyable) is passed and returned in two
+  registers. C1/C2 constructors are exported as separate thin wrappers.
+- `ObjectId(StringData)` calls libc `strtol` per byte pair, exactly as the C++
+  does. This keeps strtol's behaviour on input that the compiled-out assert
+  would have rejected (leading space, sign, `0x`).
+- `to_string` returns `std::string{buffer, 24}`, which is a heap string with
+  capacity exactly 24. The new helper `unicode::std_string_from_bytes` mirrors
+  `_M_construct`.
+- `g_gen_state` (from `std::random_device`) is lazily initialised from
+  `getrandom` rather than by a static initializer. It is random either way.
+
+New trace `queries_ids`: `oid(...)` and `uuid(...)` literals, mixed-case hex,
+equality, ordering, IN lists and null. It also prepares coverage for uuid.cpp.
+
+Reachability: `ObjectId(StringData)`, `ObjectId(const ObjectIdBytes&)` and `hash`
+(an IN list builds a hash set) are reached. Unreached: `is_valid_str` (the
+parser checks the shape itself), `gen`, the `Timestamp` constructor,
+`get_timestamp`, `to_string` and `to_bytes`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| parsed byte 11 flipped | caught by queries_ids |
+| bytes constructor flips bit 7 of byte 0 | caught by fixed_bytes, mixed, queries_ids, rich_types |
+| `hash` over 11 bytes | NOT CAUGHT: equivalent (any consistent hash gives the same set results) |
