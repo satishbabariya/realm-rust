@@ -15,3 +15,4 @@ array_blobs_big.cpp
 array_binary.cpp
 array_string_short.cpp
 array_string.cpp
+array_integer.cpp

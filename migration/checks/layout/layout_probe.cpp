@@ -45,6 +45,7 @@
 #include <realm/array_mixed.hpp>
 #include <realm/array_binary.hpp>
 #include <realm/array_string_short.hpp>
+#include <realm/array_integer.hpp>
 #include <realm/bplustree.hpp>
 #include <realm/column_integer.hpp>
 #undef private
@@ -69,6 +70,7 @@ extern "C" const char _ZTVN5realm15ArraySmallBlobsE[];
 extern "C" const char _ZTVN5realm13ArrayBigBlobsE[];
 extern "C" const char _ZTVN5realm11ArrayStringE[];
 extern "C" const char _ZTVN5realm16ArrayStringShortE[];
+extern "C" const char _ZTVN5realm19QueryStateFindFirstE[];
 
 static size_t base_off(const ArrayTimestamp* p)
 {
@@ -360,6 +362,26 @@ int main()
         std::printf("pub const ArrayStringShort_VT_NODE: usize = %zu;\n", size_t(p - _ZTVN5realm16ArrayStringShortE));
         std::memcpy(&p, reinterpret_cast<const char*>(&as) + offsetof(ArrayString, m_storage) + 56, sizeof(p));
         std::printf("pub const ArrayStringShort_VT_PARENT: usize = %zu;\n", size_t(p - _ZTVN5realm16ArrayStringShortE));
+    }
+
+    // ArrayIntNull::find_first<Equal> → QueryStateFindFirst on the stack
+    SZ(QueryStateFindFirst);
+    OFF(QueryStateFindFirst, m_minmax_key);
+    OFF(QueryStateFindFirst, m_key_offset);
+    OFF(QueryStateFindFirst, m_key_values);
+    OFF(QueryStateFindFirst, m_match_count);
+    OFF(QueryStateFindFirst, m_limit);
+    OFF(QueryStateFindFirst, m_source_column);
+    OFF(QueryStateFindFirst, m_state);
+    {
+        QueryStateFindFirst st;
+        const char* p;
+        std::memcpy(&p, &st, sizeof(p));
+        std::printf("pub const QueryStateFindFirst_VT: usize = %zu;\n", size_t(p - _ZTVN5realm19QueryStateFindFirstE));
+        bool (QueryStateBase::*pmf)(size_t) noexcept = &QueryStateBase::match;
+        std::uintptr_t words[2];
+        std::memcpy(words, &pmf, sizeof(words));
+        std::printf("pub const QueryStateBase_match_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
     return 0;
 }
