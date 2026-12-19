@@ -24,3 +24,4 @@ array_with_find.cpp
 alloc.cpp
 table_ref.cpp
 obj_list.cpp
+array.cpp

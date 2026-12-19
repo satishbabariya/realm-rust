@@ -1181,3 +1181,69 @@ Negative controls:
 | `get_owning_obj` key 5 / `matches` false | NOT CAUGHT: derived classes override or never call them in traces |
 
 This unit is linkage, not format: the only reached code is the empty destructor.
+
+## array.cpp (23 units)
+
+This is the core integer array: every node in the file goes through
+`create`, `insert`, `set`, `truncate`, `move`, `do_write_shallow/deep`, `clone`
+and `update_width_cache_from_header`. It is fully in Rust now.
+
+- **Per-width dispatch.** `Array::m_getter` and `m_vtable` hold Itanium
+  pointer-to-member-functions (`{fnptr, adj = 0}`, 16 bytes) into a
+  `VTable { getter, chunk_getter, setter, finder[4] }` (112 bytes, offsets
+  probed). In C++ these are guarded function-local statics; Rust builds one
+  per width as a plain `static` (`w0` … `w64`). Other TUs call `get(ndx)` and
+  `find<cond>()` inline through these, so the layout matters as much as a
+  file format.
+- **Widening order.** `insert` saves the old getter before `alloc()` widens,
+  moves elements above `ndx` from the top down with the old getter, and
+  rewrites elements below `ndx` only when it expanded. When byte-sized and not
+  expanding it uses `copy_backward`. `do_ensure_minimum_width` rewrites
+  everything top-down.
+- **Finders.** `find_vtable<cond, W>` is `ArrayWithFind::find_optimized`. The
+  C++ uses SSE and 64-bit bit hacks, but every path calls `state->match` once
+  per matching index, in ascending order, and stops on false, so a scalar
+  loop is equivalent. The `can_match`/`will_match` early-outs and
+  `find_all_will_match` (bounded by limit − match_count) are mirrored exactly.
+  Overload choice:
+  - Equal/NotEqual always call `match(index)`, as `compare_equality` does.
+  - Greater/Less call `match(index, Mixed(v))`. The C++ mixes both forms by
+    position and CPU, but the two forms differ only for aggregate states
+    without `m_source_column`, where the one-argument form would crash in C++.
+  - `Mixed` is 24 bytes and trivially copyable, so it is passed on the stack.
+- `sum`, `count`, `get_chunk`: the C++ uses SIMD and popcounts; the values
+  are the same as scalar loops.
+- `lower_bound`/`upper_bound`: the C++ unrolls 3 identical steps; Rust uses
+  one loop with the same probe sequence.
+- `QueryStateFindAll<std::vector<ObjKey>>::match` does a libstdc++
+  `push_back`, growing to `size + max(size, 1)` via `_Znwm`/`_ZdlPvm`.
+- The `QueryStateBase` vtable has zero D1/D0 slots in the C++ (abstract
+  base), so it does here too. `match_pattern` is COMDAT in 5 objects and
+  defined here, because array.o comes first in the archive.
+- The layout probe gains the `Array::VTable` layout, the `cond_*` enum, the
+  `match(size_t, Mixed)` and `ArrayWriterBase::write_array` vslots, the
+  QueryState sizes and `m_keys` offsets, `type_InnerBptreeNode`,
+  `Array::initial_capacity` and `type_Int`.
+- node.rs header helpers and `alloc::get_byte_size_from_header` became `pub(crate)`.
+
+Reachability: marker probe over all traces. Unreached: `set_type`, `clone`,
+`_mem_usage`, `upper_bound_int`, `count`, `truncate_and_destroy_children`,
+`QueryStateFindAll<IntegerColumn>::match`. `sum` is reached, but its result
+never reaches the file or the query output.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `bit_width` 16→32 boundary at `>> 16` | caught by big_strings |
+| `create` capacity +8 | caught by 16 traces |
+| write checksum `AAAB` | caught by every trace |
+| `truncate(0)` keeps the width | caught by bptree_nocompact, rich_types |
+| Greater finder uses `>=` | caught by find_bits (query output) |
+| `lower_bound` uses `<=` | caught by backlinks, binary_upgrade |
+| `insert` copy_backward one element short | caught (corrupt file) |
+| `get_two` swapped | caught (abort) |
+| `move(dst, ndx)` allocates one extra slot | caught by bptree |
+| `find_first` on a 1-element range returns not_found | caught (segfault) |
+| `upper_bound` strict | NOT CAUGHT: unreached |
+| `sum` +1 | NOT CAUGHT: result unobserved (the `query` verb prints no aggregates) |

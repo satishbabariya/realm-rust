@@ -62,7 +62,7 @@ unsafe fn encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8
 
 /// `NodeHeader::get_byte_size_from_header(const char*)`
 #[inline]
-unsafe fn get_byte_size_from_header(h: *const u8) -> usize {
+pub(crate) unsafe fn get_byte_size_from_header(h: *const u8) -> usize {
     let size = get_size_from_header(h);
     let b4 = *h.add(4) as i32;
     let width = (1usize << (b4 & 0x7)) >> 1;

@@ -65,6 +65,8 @@ pub mod alloc;
 pub mod table_ref;
 #[cfg(not(test))]
 pub mod obj_list;
+#[cfg(not(test))]
+pub mod array;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
