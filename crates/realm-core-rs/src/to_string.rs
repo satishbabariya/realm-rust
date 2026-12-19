@@ -24,6 +24,7 @@
 //!   (`REALM_ENABLE_ASSERTIONS=OFF`) and are not checked here either.
 
 use crate::abi::layout as L;
+use crate::cxx::CxxObj;
 use crate::unicode::std_string_dispose;
 
 const _: () = assert!(L::Printable_SIZE == 24);
@@ -95,38 +96,6 @@ unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
     }
     ostream_put(out, c as i8 as i32);
     out
-}
-
-/// A C++ object constructed in place in a Rust stack buffer, destroyed exactly
-/// once when the guard goes out of scope, including while a C++ exception
-/// unwinds through this frame (the C++ destroys its automatic stream and string
-/// objects then too). Guards drop in reverse declaration order, as C++ objects
-/// are destroyed. The buffer is never moved after construction: the guard is
-/// only ever used through `ptr()` in the frame that declared it.
-struct CxxObj<const WORDS: usize> {
-    buf: [u64; WORDS],
-    dtor: Option<unsafe fn(*mut u8)>,
-}
-
-impl<const WORDS: usize> CxxObj<WORDS> {
-    fn new() -> Self {
-        CxxObj { buf: [0; WORDS], dtor: None }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-    /// Arm the guard once the object's constructor has returned.
-    fn constructed(&mut self, dtor: unsafe fn(*mut u8)) {
-        self.dtor = Some(dtor);
-    }
-}
-
-impl<const WORDS: usize> Drop for CxxObj<WORDS> {
-    fn drop(&mut self) {
-        if let Some(d) = self.dtor.take() {
-            unsafe { d(self.buf.as_mut_ptr().cast()) }
-        }
-    }
 }
 
 unsafe fn destroy_ostringstream(p: *mut u8) {

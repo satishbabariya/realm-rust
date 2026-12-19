@@ -17,12 +17,8 @@ use crate::abi::layout as L;
 extern "C-unwind" {
     #[link_name = "_ZN5realm10LogicErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
     fn logic_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTIN5realm10LogicErrorE"]
     static TYPEINFO_LOGIC_ERROR: u8;
     #[link_name = "_ZN5realm10LogicErrorD1Ev"]
@@ -40,9 +36,10 @@ const READ_TXN_MSG: &[u8] = b"Trying to modify database while in read transactio
 /// aborts when it reaches a Rust frame; no trace writes in a read transaction.
 #[cold]
 unsafe fn throw_wrong_transaction_state() -> ! {
-    let e = cxa_allocate_exception(L::LogicError_SIZE);
+    let pe = crate::cxx::PendingException::new(L::LogicError_SIZE);
+    let e = pe.ptr();
     logic_error_ctor(e, L::ErrorCodes_WrongTransactionState, READ_TXN_MSG.len(), READ_TXN_MSG.as_ptr());
-    cxa_throw(e, &raw const TYPEINFO_LOGIC_ERROR, logic_error_dtor)
+    pe.throw(&raw const TYPEINFO_LOGIC_ERROR, logic_error_dtor)
 }
 
 #[inline]

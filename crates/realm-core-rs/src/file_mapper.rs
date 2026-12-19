@@ -16,6 +16,7 @@
 
 use crate::abi::layout as L;
 use crate::to_string::{format as util_format, printable_str as printable_to_string};
+use crate::cxx::StdStringObj;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 const _: () = assert!(L::FileAttributes_SIZE == 16);
@@ -40,8 +41,6 @@ extern "C" {
     fn system_category() -> *const *const usize;
     #[link_name = "_ZNSt3_V216generic_categoryEv"]
     fn generic_category() -> *const *const usize;
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
@@ -77,8 +76,6 @@ extern "C-unwind" {
     fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
     #[link_name = "_ZN5realm11SystemErrorD1Ev"]
     fn system_error_d1(this: *mut u8);
     #[link_name = "_ZN5realm21AddressSpaceExhaustedD1Ev"]
@@ -167,11 +164,12 @@ unsafe fn format(fmt: &core::ffi::CStr, values: &[[u64; 3]]) -> Vec<u8> {
 /// `RuntimeError(ErrorCodes::AddressSpaceExhausted, msg)`.
 #[cold]
 unsafe fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
-    let e = cxa_allocate_exception(L::AddressSpaceExhausted_SIZE);
+    let pe = crate::cxx::PendingException::new(L::AddressSpaceExhausted_SIZE);
+    let e = pe.ptr();
     runtime_error_ctor(e, L::ErrorCodes_AddressSpaceExhausted, msg.len(), msg.as_ptr());
     drop(msg);
     *(e as *mut *const u8) = (&raw const VTABLE_ADDRESS_SPACE_EXHAUSTED).cast::<u8>().wrapping_add(16);
-    cxa_throw(e, &raw const TYPEINFO_ADDRESS_SPACE_EXHAUSTED, d_address_space_exhausted)
+    pe.throw(&raw const TYPEINFO_ADDRESS_SPACE_EXHAUSTED, d_address_space_exhausted)
 }
 
 /// `throw SystemError(err_no, msg)`: a `Status(ErrorCodes::SystemError,
@@ -182,18 +180,19 @@ unsafe fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
     let code = ErrorCode { value: err_no, cat: generic_category() };
     let m = error_message(&code);
     let text = format(c"%1: %2 (%3)", &[printable_str(msg), printable_str(&m), printable_int(err_no as i64)]);
-    let e = cxa_allocate_exception(L::SystemError_SIZE);
-    let mut reason = [0u64; L::StdString_SIZE / 8];
-    let rp = reason.as_mut_ptr().cast::<u8>();
+    let pe = crate::cxx::PendingException::new(L::SystemError_SIZE);
+    let e = pe.ptr();
+    let mut reason = StdStringObj::new();
+    let rp = reason.ptr();
     std_string_from_bytes(rp, &text);
-    let mut status: *mut u8 = core::ptr::null_mut();
-    error_info_create(&mut status, L::ErrorCodes_SystemError, rp);
-    std_string_dispose(rp); // moved-from: empty, local buffer
-    runtime_error_from_status(e, &mut status);
-    // ~Status() of the moved-from status.
-    status_unbind(status);
+    reason.constructed(std_string_dispose);
+    let mut status = StatusGuard(core::ptr::null_mut());
+    error_info_create(&mut status.0, L::ErrorCodes_SystemError, rp);
+    reason.destroy(); // moved-from: empty, local buffer
+    runtime_error_from_status(e, &mut status.0);
+    drop(status); // ~Status() of the moved-from status
     *(e as *mut *const u8) = (&raw const VTABLE_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
-    cxa_throw(e, &raw const TYPEINFO_SYSTEM_ERROR, d_system_error)
+    pe.throw(&raw const TYPEINFO_SYSTEM_ERROR, d_system_error)
 }
 
 /// `~Status()`: `bind_ptr<ErrorInfo>::unbind`, deleting the ErrorInfo
@@ -209,6 +208,14 @@ unsafe fn status_unbind(info: *mut u8) {
     }
 }
 
+/// A `Status` (its `bind_ptr<ErrorInfo>`) that is unbound when dropped.
+struct StatusGuard(*mut u8);
+impl Drop for StatusGuard {
+    fn drop(&mut self) {
+        unsafe { status_unbind(self.0) }
+    }
+}
+
 /// `throw std::system_error(err, std::system_category(), what)`:
 /// `runtime_error(what + (": " + ec.message()))`, then `_M_code`.
 #[cold]
@@ -217,28 +224,32 @@ unsafe fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
     let mut text = what.to_vec();
     text.extend_from_slice(b": ");
     text.extend_from_slice(&error_message(&code));
-    let e = cxa_allocate_exception(L::StdSystemError_SIZE);
-    let mut s = [0u64; L::StdString_SIZE / 8];
-    let sp = s.as_mut_ptr().cast::<u8>();
+    let pe = crate::cxx::PendingException::new(L::StdSystemError_SIZE);
+    let e = pe.ptr();
+    let mut s = StdStringObj::new();
+    let sp = s.ptr();
     std_string_from_bytes(sp, &text);
+    s.constructed(std_string_dispose);
     std_runtime_error_ctor(e, sp);
-    std_string_dispose(sp);
+    s.destroy();
     *(e as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
     (e.add(L::StdSystemError_code) as *mut i32).write(code.value);
     (e.add(L::StdSystemError_code + 8) as *mut *const *const usize).write(code.cat);
-    cxa_throw(e, &raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
+    pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
 }
 
 /// `throw std::runtime_error(what)`.
 #[cold]
 unsafe fn throw_std_runtime_error(what: &[u8]) -> ! {
-    let e = cxa_allocate_exception(L::StdRuntimeError_SIZE);
-    let mut s = [0u64; L::StdString_SIZE / 8];
-    let sp = s.as_mut_ptr().cast::<u8>();
+    let pe = crate::cxx::PendingException::new(L::StdRuntimeError_SIZE);
+    let e = pe.ptr();
+    let mut s = StdStringObj::new();
+    let sp = s.ptr();
     std_string_from_bytes(sp, what);
+    s.constructed(std_string_dispose);
     std_runtime_error_ctor(e, sp);
-    std_string_dispose(sp);
-    cxa_throw(e, &raw const TYPEINFO_STD_RUNTIME_ERROR, d_std_runtime_error)
+    s.destroy();
+    pe.throw(&raw const TYPEINFO_STD_RUNTIME_ERROR, d_std_runtime_error)
 }
 
 /// `get_errno_msg(prefix, err)`: `prefix + make_basic_system_error_code(err).message()`.

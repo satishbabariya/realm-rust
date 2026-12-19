@@ -20,8 +20,8 @@
 //! type_info and destructor from the vtable that constructor installed,
 //! instead of naming the weak `_ZTIN5realm9ExceptionE` / `~Exception`
 //! symbols (which would make the linker pull in another archive member).
-//! If that constructor throws (`std::bad_alloc`), the exception object
-//! allocated by `__cxa_allocate_exception` is not freed.
+//! If that constructor throws (`std::bad_alloc`), the exception storage is
+//! freed, as in a C++ throw expression (`cxx::PendingException`).
 
 use crate::abi::layout as L;
 
@@ -162,12 +162,8 @@ pub unsafe extern "C-unwind" fn encode_string(this: *mut TransactLogEncoder, dat
 extern "C-unwind" {
     #[link_name = "_ZN5realm9ExceptionC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
     fn exception_ctor_c1(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
 }
 
 /// `[[noreturn]] void TransactLogParser::parser_error() const`:
@@ -175,12 +171,13 @@ extern "C" {
 #[export_name = "_ZNK5realm5_impl17TransactLogParser12parser_errorEv"]
 pub unsafe extern "C-unwind" fn parser_error(_this: *const u8) -> ! {
     let msg = b"Bad transaction log";
-    let e = cxa_allocate_exception(L::Exception_SIZE);
+    let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
+    let e = pe.ptr();
     exception_ctor_c1(e, L::ErrorCodes_BadChangeset, msg.len(), msg.as_ptr());
     // vptr -> vtable + 16; the type_info pointer sits just before it and the
     // complete-object destructor is the first virtual slot.
     let vptr = *(e as *const *const usize);
     let tinfo = *vptr.sub(1) as *const u8;
     let dtor: unsafe extern "C" fn(*mut u8) = core::mem::transmute(*vptr);
-    cxa_throw(e, tinfo, dtor)
+    pe.throw(tinfo, dtor)
 }

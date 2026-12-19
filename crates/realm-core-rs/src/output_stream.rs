@@ -23,14 +23,10 @@ extern "C-unwind" {
     /// `std::basic_ostream<char>& std::basic_ostream<char>::write(const char*, std::streamsize)`
     #[link_name = "_ZNSo5writeEPKcl"]
     fn ostream_write(this: *mut u8, s: *const u8, n: isize) -> *mut u8;
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
     #[link_name = "_ZNSt14overflow_errorC1EPKc"]
     fn overflow_error_ctor(this: *mut u8, what: *const u8);
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTISt14overflow_error"]
     static TYPEINFO_OVERFLOW_ERROR: u8;
     #[link_name = "_ZNSt14overflow_errorD1Ev"]
@@ -50,9 +46,10 @@ unsafe fn out(this: *mut u8) -> *mut u8 {
 /// `throw util::overflow_error("Stream size overflow")` (see module doc).
 #[cold]
 unsafe fn throw_stream_size_overflow() -> ! {
-    let e = cxa_allocate_exception(L::std_overflow_error_SIZE);
+    let pe = crate::cxx::PendingException::new(L::std_overflow_error_SIZE);
+    let e = pe.ptr();
     overflow_error_ctor(e, c"Stream size overflow".as_ptr().cast());
-    cxa_throw(e, &raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
+    pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
 }
 
 /// `m_next_ref += size` with `int_add_with_overflow_detect`.

@@ -25,16 +25,12 @@ extern "C-unwind" {
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZNSt11logic_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn logic_error_ctor_c2(this: *mut u8, what: *const u8);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(this: *mut u8, s: StringDataV);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
     fn std_string_dispose(this: *mut u8);
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZNSt11logic_errorD2Ev"]
     fn logic_error_dtor_d2(this: *mut u8);
     #[link_name = "_ZNKSt11logic_error4whatEv"]
@@ -105,21 +101,23 @@ pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
 /// `panic=abort`, the unwind aborts at the first Rust frame.
 #[cold]
 unsafe fn throw_invalid_uuid_string(init: StringDataV) -> ! {
-    let e = cxa_allocate_exception(INVALID_UUID_STRING_SIZE);
+    let pe = crate::cxx::PendingException::new(INVALID_UUID_STRING_SIZE);
+    let e = pe.ptr();
     let mut printable = [0u64; 4];
     printable_from_string_data(printable.as_mut_ptr().cast(), init);
-    let mut s = [0u64; L::StdString_SIZE / 8];
-    let sp = s.as_mut_ptr().cast::<u8>();
+    let mut s = crate::cxx::StdStringObj::new();
+    let sp = s.ptr();
     util_format(
         sp,
         c"Invalid string format encountered when constructing a UUID: '%1'.".as_ptr().cast(),
         printable.as_ptr().cast(),
         1,
     );
+    s.constructed(|p| unsafe { std_string_dispose(p) });
     logic_error_ctor_c2(e, sp);
     set_vptr(e);
-    std_string_dispose(sp);
-    cxa_throw(e, TI_INVALID_UUID_STRING.as_ptr().cast(), invalid_uuid_string_d1)
+    s.destroy();
+    pe.throw(TI_INVALID_UUID_STRING.as_ptr().cast(), invalid_uuid_string_d1)
 }
 
 // --- UUID ---

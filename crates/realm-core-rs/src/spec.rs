@@ -30,8 +30,6 @@ extern "C-unwind" {
     fn invalid_argument_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
     #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
@@ -42,8 +40,6 @@ extern "C" {
     fn printable_from_string_data(this: *mut u8, s: StringData);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
     fn std_string_dispose(this: *mut u8);
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
     static TYPEINFO_INVALID_ARGUMENT: u8;
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
@@ -59,17 +55,19 @@ const S_ENUM_KEYS_NDX: usize = 4;
 /// the first Rust frame; see JOURNAL.)
 #[cold]
 unsafe fn throw_invalid_name(fmt: &'static [u8], name: StringData) -> ! {
-    let e = cxa_allocate_exception(L::InvalidArgument_SIZE);
+    let pe = crate::cxx::PendingException::new(L::InvalidArgument_SIZE);
+    let e = pe.ptr();
     let mut printable = [0u64; 4];
     printable_from_string_data(printable.as_mut_ptr().cast(), name);
-    let mut s = [0u64; L::STD_STRING_SIZE / 8];
-    let sp = s.as_mut_ptr().cast::<u8>();
+    let mut s = crate::cxx::StdStringObj::new();
+    let sp = s.ptr();
     util_format(sp, fmt.as_ptr(), printable.as_ptr().cast(), 1);
+    s.constructed(|p| unsafe { std_string_dispose(p) });
     let ptr = *(sp as *const *const u8);
     let len = *(sp.add(8) as *const usize);
     invalid_argument_ctor(e, L::ErrorCodes_InvalidName, len, ptr);
-    std_string_dispose(sp);
-    cxa_throw(e, &raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+    s.destroy();
+    pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
 }
 
 #[derive(Clone, Copy)]
