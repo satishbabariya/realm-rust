@@ -1456,3 +1456,37 @@ Negative controls:
 | `parse_xdigit('A'..'F')` off by one | caught by queries_ids |
 | high nibble `<< 3` | caught by queries_ids |
 | `is_valid_string` rejects 'e' after the 2nd hyphen | NOT CAUGHT: no traced literal has 'e' there. The rejection path is untraced |
+
+## query_value.cpp (unit 30)
+
+`TypeOfValue` (`{int64_t m_attributes}`) is the value behind RQL `@type`.
+
+- `attribute_map` is a static Rust table in the C++ order, not a heap
+  `std::vector` built at startup. `get_single_from` still resizes a
+  `std::string` like the C++ does, because it runs during queries, before
+  compaction (see the heap-leak notes under unicode.cpp).
+- `std::string_view` is passed as `{len, ptr}` in two registers.
+- Throws `query_parser::InvalidQueryArgError`. Its vtable and typeinfo come from
+  the parser library, so Rust runs the `InvalidArgument` C2 constructor, then
+  stores the vptr. The probe gains `TypeOfValue_SIZE`,
+  `InvalidQueryArgError_SIZE`, `ErrorCodes_InvalidQueryArg` (3015) and
+  `type_List`/`type_Dictionary`.
+- `REALM_ASSERT_RELEASE` failures abort without `util::terminate`'s message,
+  and `to_string` skips the C++ temporaries. Both are off the traced paths.
+- `@type` on a typed (non-Mixed) column does not parse in this version
+  (error 1009), so `TypeOfValue(ColKey)` is unreachable from RQL.
+
+New trace `queries_type`: `mix.@type` against every tag spelling class
+(case-insensitive, aliases, numeric/collection unions, IN, null).
+
+Reachability: the `Mixed`, `string_view` and `int64_t` constructors are
+reached. Unreached: `ColKey`, `DataType`, `matches(Mixed)` (the query engine
+uses the inline overload) and `to_string`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| no lower-casing | caught (unknown-tag throw aborts the hybrid) |
+| `numeric` without float | caught by queries_type |
+| Mixed type 9 (float) misread | caught by queries_type |

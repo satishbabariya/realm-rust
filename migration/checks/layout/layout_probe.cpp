@@ -55,6 +55,8 @@
 #include <realm/impl/array_writer.hpp>
 #include <realm/impl/output_stream.hpp>
 #include <realm/uuid.hpp>
+#include <realm/query_value.hpp>
+#include <realm/exceptions.hpp>
 #undef private
 #undef protected
 
@@ -631,6 +633,15 @@ int main()
         std::printf("pub const OutputStream_m_out: usize = %zu;\n", m_out);
         std::printf("pub const std_overflow_error_SIZE: usize = %zu;\n", sizeof(std::overflow_error));
         SZ(InvalidUUIDString);
+    }
+    {
+        // query_value.cpp
+        SZ(TypeOfValue);
+        using QPInvalidQueryArgError = query_parser::InvalidQueryArgError;
+        std::printf("pub const InvalidQueryArgError_SIZE: usize = %zu;\n", sizeof(QPInvalidQueryArgError));
+        std::printf("pub const ErrorCodes_InvalidQueryArg: i32 = %d;\n", int(ErrorCodes::InvalidQueryArg));
+        std::printf("pub const DataType_List: i32 = %d;\n", int(type_List));
+        std::printf("pub const DataType_Dictionary: i32 = %d;\n", int(type_Dictionary));
     }
     return 0;
 }

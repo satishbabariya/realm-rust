@@ -31,3 +31,4 @@ utilities.cpp
 impl/output_stream.cpp
 object_id.cpp
 uuid.cpp
+query_value.cpp

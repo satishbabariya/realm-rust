@@ -27,6 +27,8 @@ pub mod output_stream;
 pub mod object_id;
 #[cfg(not(test))]
 pub mod uuid;
+#[cfg(not(test))]
+pub mod query_value;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of

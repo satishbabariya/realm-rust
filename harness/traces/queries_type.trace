@@ -1,0 +1,41 @@
+# queries_type - RQL @type (TypeOfValue, query_value.cpp) over Mixed values
+# (row 9 keeps a null Mixed). Tag names are matched case-insensitively; numeric and
+# collection are bit unions. Judged by query stdout, inside the write txn.
+schema rich
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rinsert 9
+rset 1 mix i:5
+rset 2 mix s:hello
+rset 3 mix d:2.5
+rset 4 mix b:1
+rset 5 mix f:1.5
+rset 6 mix t:100:0
+rset 7 mix o:5f1a2b3c4d5e6f7081928374
+rset 8 mix u:3b241101e2bb42558caf4136c566a962
+query R mix.@type == 'int'
+query R mix.@type == 'INTEGER'
+query R mix.@type == 'Long'
+query R mix.@type == 'string'
+query R mix.@type == 'double'
+query R mix.@type == 'float'
+query R mix.@type == 'bool'
+query R mix.@type == 'timestamp'
+query R mix.@type == 'date'
+query R mix.@type == 'objectId'
+query R mix.@type == 'uuid'
+query R mix.@type == 'GUID'
+query R mix.@type == 'numeric'
+query R mix.@type == 'null'
+query R mix.@type != 'int'
+query R mix.@type IN {'int', 'string', 'uuid'}
+query R mix.@type == 'binary'
+query R mix.@type == 'collection'
+commit
