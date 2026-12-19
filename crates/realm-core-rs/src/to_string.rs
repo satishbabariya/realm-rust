@@ -97,12 +97,58 @@ unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
     out
 }
 
+/// A C++ object constructed in place in a Rust stack buffer, destroyed exactly
+/// once when the guard goes out of scope, including while a C++ exception
+/// unwinds through this frame (the C++ destroys its automatic stream and string
+/// objects then too). Guards drop in reverse declaration order, as C++ objects
+/// are destroyed. The buffer is never moved after construction: the guard is
+/// only ever used through `ptr()` in the frame that declared it.
+struct CxxObj<const WORDS: usize> {
+    buf: [u64; WORDS],
+    dtor: Option<unsafe fn(*mut u8)>,
+}
+
+impl<const WORDS: usize> CxxObj<WORDS> {
+    fn new() -> Self {
+        CxxObj { buf: [0; WORDS], dtor: None }
+    }
+    fn ptr(&mut self) -> *mut u8 {
+        self.buf.as_mut_ptr().cast()
+    }
+    /// Arm the guard once the object's constructor has returned.
+    fn constructed(&mut self, dtor: unsafe fn(*mut u8)) {
+        self.dtor = Some(dtor);
+    }
+}
+
+impl<const WORDS: usize> Drop for CxxObj<WORDS> {
+    fn drop(&mut self) {
+        if let Some(d) = self.dtor.take() {
+            unsafe { d(self.buf.as_mut_ptr().cast()) }
+        }
+    }
+}
+
+unsafe fn destroy_ostringstream(p: *mut u8) {
+    ostringstream_dtor(p)
+}
+unsafe fn destroy_stringstream(p: *mut u8) {
+    stringstream_dtor(p)
+}
+unsafe fn destroy_locale(p: *mut u8) {
+    locale_dtor(p)
+}
+
+const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
+const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
+const STRING_WORDS: usize = L::StdString_SIZE / 8;
+
 /// `basic_ios::imbue(const locale&)` returns the old locale by value; the
 /// C++ discards it at once.
 unsafe fn imbue_classic(ios: *mut u8) {
-    let mut old = [0u64; 1];
-    ios_imbue(old.as_mut_ptr().cast(), ios, locale_classic());
-    locale_dtor(old.as_mut_ptr().cast());
+    let mut old = CxxObj::<1>::new();
+    ios_imbue(old.ptr(), ios, locale_classic());
+    old.constructed(destroy_locale);
 }
 
 /// `out << std::quoted(sv)` (libstdc++ `__detail::operator<<` for a
@@ -111,10 +157,10 @@ unsafe fn imbue_classic(ios: *mut u8) {
 unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) -> *mut Ostream {
     const DELIM: u8 = b'"';
     const ESCAPE: u8 = b'\\';
-    let mut buf = [0u64; L::StdOstringstream_SIZE / 8];
-    let ostr = buf.as_mut_ptr().cast::<u8>();
-    ostringstream_ctor(ostr);
-    let o = ostr.add(L::StdOstringstream_ostream);
+    let mut ostr = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    ostringstream_ctor(ostr.ptr());
+    ostr.constructed(destroy_ostringstream);
+    let o = ostr.ptr().add(L::StdOstringstream_ostream);
     insert_char(o, DELIM);
     for &c in s {
         if c == DELIM || c == ESCAPE {
@@ -123,15 +169,14 @@ unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) -> *mut Ostream {
         insert_char(o, c);
     }
     insert_char(o, DELIM);
-    let mut tmp = [0u64; L::StdString_SIZE / 8];
-    let t = tmp.as_mut_ptr().cast::<u8>();
-    ostringstream_str(t, ostr);
+    let mut tmp = CxxObj::<STRING_WORDS>::new();
+    ostringstream_str(tmp.ptr(), ostr.ptr());
+    tmp.constructed(std_string_dispose);
+    let t = tmp.ptr();
     let p = *(t.add(L::StdString_ptr) as *const *const u8);
     let n = *(t.add(L::StdString_len) as *const usize);
-    let r = ostream_insert(out, p, n as isize);
-    std_string_dispose(t);
-    ostringstream_dtor(ostr);
-    r
+    ostream_insert(out, p, n as isize)
+    // tmp (the str() copy), then ostr, are destroyed here.
 }
 
 /// `Printable::Printable(StringData)` (complete and base object).
@@ -214,9 +259,10 @@ pub unsafe extern "C-unwind" fn printable_print_all(out: *mut Ostream, values: *
 /// `std::string Printable::str() const`.
 #[export_name = "_ZNK5realm4util9Printable3strB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const u8) -> *mut u8 {
-    let mut buf = [0u64; L::StdOstringstream_SIZE / 8];
-    let ss = buf.as_mut_ptr().cast::<u8>();
+    let mut guard = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    let ss = guard.ptr();
     ostringstream_ctor(ss);
+    guard.constructed(destroy_ostringstream);
     let ios = ss.add(L::StdOstringstream_ios);
     imbue_classic(ios);
     // ss.exceptions(failbit | badbit): _M_exception = mask; clear(rdstate())
@@ -224,8 +270,8 @@ pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const u8) -> 
     ios_clear(ios, *(ios.add(L::IosBase_M_streambuf_state) as *const i32));
     printable_print(this, ss.add(L::StdOstringstream_ostream), 1);
     ostringstream_str(ret, ss);
-    ostringstream_dtor(ss);
     ret
+    // ss is destroyed here (or during unwinding).
 }
 
 /// `void format(std::ostream&, const char* fmt, std::initializer_list<Printable>)`.
@@ -254,12 +300,13 @@ pub unsafe extern "C-unwind" fn format_to(os: *mut Ostream, mut fmt: *const u8, 
 /// `std::string format(const char* fmt, std::initializer_list<Printable>)`.
 #[export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C-unwind" fn format(ret: *mut u8, fmt: *const u8, values: *const u8, len: usize) -> *mut u8 {
-    let mut buf = [0u64; L::StdStringstream_SIZE / 8];
-    let ss = buf.as_mut_ptr().cast::<u8>();
+    let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
+    let ss = guard.ptr();
     stringstream_ctor(ss);
+    guard.constructed(destroy_stringstream);
     imbue_classic(ss.add(L::StdStringstream_ios));
     format_to(ss.add(L::StdStringstream_ostream), fmt, values, len);
     stringstream_str(ret, ss);
-    stringstream_dtor(ss);
     ret
+    // ss is destroyed here (or during unwinding).
 }
