@@ -1,0 +1,39 @@
+# queries_ts - RQL timestamp literals (platform_timegm, utilities.cpp).
+# `YYYY-MM-DD@HH:MM:SS[:ns]` literals go through timegm; `T<s>:<ns>` do not.
+# Judged by query stdout, inside the write transaction. Includes a date past
+# 2038, which platform_timegm truncates to int32 seconds on purpose. Stored
+# seconds stay below 2^31-1: larger nullable ints make the oracle pick a random null.
+schema rich
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rset 1 ts 0:0
+rset 2 ts 946684800:0
+rset 3 ts 1577836800:500
+rset 4 ts 1700000000:123456789
+rset 5 ts -86400:0
+rset 6 ts 2147483646:0
+rset 7 ts 2000000000:0
+rset 8 ts 951782400:0
+query R ts == 1970-01-01@00:00:00
+query R ts > 2000-01-01@00:00:00
+query R ts >= 2000-01-01@00:00:00
+query R ts < 2020-01-01@00:00:00:500
+query R ts == 2020-01-01@00:00:00:500
+query R ts > 2023-11-14@22:13:20:123456788
+query R ts BETWEEN {1999-12-31@23:59:59, 2000-02-29@00:00:00}
+query R ts == 2000-02-29@00:00:00
+query R ts > 1969-12-31@00:00:00
+query R ts == 2038-01-19@03:14:06
+query R ts > 2040-01-01@00:00:00
+query R ts < 2040-01-01@00:00:00
+query R ts == 2040-01-01T00:00:00
+query R ts > T946684800:0
+query R ts == null
+commit

@@ -1339,3 +1339,35 @@ Negative controls:
 | `equal_sequence` stops comparing after one continuation byte | NOT CAUGHT: equivalent. The byte-wise first pass already matched every byte, and case_map maps only 2-byte Latin-1 letters, which share their lead byte |
 | `search_case_fold` returns 0 when not found | NOT CAUGHT: unreached |
 | `sequence_length` + 1 | NOT CAUGHT: unreached |
+
+## utilities.cpp (unit 26)
+
+- `sse_support` / `avx_support` are exported writable data (`static mut i8 = -1`),
+  because the C++ headers read them inline (`sseavx<N>()`).
+- `cpuid_init` mirrors the GCC build: CPUID leaf 1 ECX, and the `xgetbv`
+  AVX check is compiled in (`!defined __clang__ && __GNUC__`).
+- `fastrand` keeps its process-wide state behind a Rust `Mutex`, which stands
+  in for `util::Mutex fastrand_mutex`. Its static initializer and
+  `util::Mutex::~Mutex` are not needed: the C++ object is no longer linked, and
+  the weak `Mutex` D1/D2 come from other objects.
+- `platform_timegm(tm)` takes the 56-byte `struct tm` by value (passed in
+  memory). It mirrors the C++ truncation of `time_t` to `int32_t`, so RQL dates
+  after 2038-01-19 wrap negative. The trace `queries_ts` pins that with a query
+  on a 2040 date.
+
+New trace `queries_ts`: RQL timestamp literals (`@` form through timegm, `T`
+form not). Stored seconds stay below 2^31-1. At 2^31-1 and above, the oracle's
+nullable-int null value is random, which is the known rule. Trace rows 6 and 7
+first tripped it.
+
+Reachability: `cpuid_init` is reached by every trace and `platform_timegm` by
+queries_ts. Unreached: `fast_popcount32/64` (array.rs sums with `count_ones`),
+`fastrand`, `FastRand::operator()` and `millisleep` (DB waits).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `platform_timegm` without the int32 truncation | caught by queries_ts |
+| `platform_timegm` + 1 | caught by queries_ts |
+| `cpuid_init` reports no SSE | NOT CAUGHT: equivalent (scalar and SSE finders agree) |
