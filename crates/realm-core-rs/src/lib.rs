@@ -36,6 +36,8 @@ pub mod array_timestamp;
 pub mod array_key;
 #[cfg(not(test))]
 pub mod array_unsigned;
+#[cfg(not(test))]
+pub mod array_fixed_bytes;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

@@ -40,6 +40,7 @@
 #include <realm/array_blobs_small.hpp>
 #include <realm/array_timestamp.hpp>
 #include <realm/array_unsigned.hpp>
+#include <realm/array_fixed_bytes.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -194,6 +195,34 @@ int main()
         std::uintptr_t words[2];
         std::memcpy(words, &pmf, sizeof(words));
         std::printf("pub const ArrayParent_get_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
+    }
+
+    // ArrayFixedBytes<ObjectId, 12> / <UUID, 16> and their Null variants
+    SZ(ArrayObjectId);
+    SZ(ArrayObjectIdNull);
+    SZ(ArrayUUID);
+    SZ(ArrayUUIDNull);
+    SZ(ObjectId);
+    SZ(UUID);
+    std::printf("pub const OPTIONAL_OBJECTID_SIZE: usize = %zu;\n", sizeof(std::optional<ObjectId>));
+    std::printf("pub const OPTIONAL_UUID_SIZE: usize = %zu;\n", sizeof(std::optional<UUID>));
+    std::printf("pub const NodeHeader_wtype_Multiply: i32 = %d;\n", int(NodeHeader::wtype_Multiply));
+    OFF(Mixed, id_val);
+    OFF(Mixed, uuid_val);
+    std::printf("pub const Mixed_TYPE_OBJECTID: u32 = %d;\n", int(Mixed(ObjectId()).m_type));
+    std::printf("pub const Mixed_TYPE_UUID: u32 = %d;\n", int(Mixed(UUID()).m_type));
+    {
+        // The null sentinels array_fixed_bytes.cpp builds at static-init time.
+        auto bytes = [](const char* name, const unsigned char* p, size_t n) {
+            std::printf("pub const %s: [u8; %zu] = [", name, n);
+            for (size_t i = 0; i < n; ++i)
+                std::printf("%s0x%02x", i ? ", " : "", p[i]);
+            std::printf("];\n");
+        };
+        ObjectId oid("DEADDEADDEADDEADDEADDEAD");
+        UUID uid("DEADBEEF-DEAD-BEEF-DEAD-BEEFDEADBEEF");
+        bytes("ObjectId_NULL_SENTINEL", reinterpret_cast<const unsigned char*>(&oid), sizeof(oid));
+        bytes("UUID_NULL_SENTINEL", reinterpret_cast<const unsigned char*>(&uid), sizeof(uid));
     }
 
     // ArrayUnsigned (a Node, not an Array)
