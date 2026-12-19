@@ -21,3 +21,4 @@ bplustree.cpp
 node.cpp
 spec.cpp
 array_with_find.cpp
+alloc.cpp
