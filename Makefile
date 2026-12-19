@@ -176,14 +176,20 @@ hybrid: rust $(HYBRID_DIR)/build.ninja
 	@# Link-drop guard. ld ignores an arch-mismatched or malformed archive with a
 	@# warning and exits 0, leaving a "hybrid" that is pure C++. That produces a
 	@# green diff-test that proves nothing, which is worse than a red one.
-	@if [ -f $(RUST_LIB) ] && ! nm -g $(HYBRID_DIR)/trace_runner 2>/dev/null | grep -q "$(RUST_PROBE)"; then \
+	@# (Not `grep -q`: under pipefail it closes the pipe early, nm dies of SIGPIPE
+	@# on a large binary, and the guard reports a linked probe as missing.)
+	@if [ -f $(RUST_LIB) ] && ! nm -g $(HYBRID_DIR)/trace_runner 2>/dev/null | grep "$(RUST_PROBE)" >/dev/null; then \
 	  echo "$(R)RUST NOT LINKED$(N) — $(RUST_LIB) exists but $(RUST_PROBE) is absent from the binary."; \
 	  echo "  ld almost certainly dropped the archive. Check architecture agreement:"; \
-	  echo "    binary:    $$(lipo -info $(HYBRID_DIR)/trace_runner 2>/dev/null | sed 's/.*: //')"; \
-	  echo "    staticlib: $$(lipo -info $(RUST_LIB) 2>/dev/null | sed 's/.*: //')"; \
+	  echo "    binary:    $$( (lipo -info $(HYBRID_DIR)/trace_runner 2>/dev/null || file -b $(HYBRID_DIR)/trace_runner) | sed 's/.*: //')"; \
+	  echo "    staticlib: $$( (lipo -info $(RUST_LIB) 2>/dev/null || file -b $(RUST_LIB)) | sed 's/.*: //')"; \
 	  echo "  A diff-test run in this state would pass while testing pure C++."; \
 	  exit 1; \
 	fi
+	@# Replacement guard. For every unit the crate claims to serve, its C++ object
+	@# must be absent from the link map, and the probe count must match the manifest.
+	@# Otherwise the hybrid may be running the C++ and diff-test proves nothing.
+	@$(ROOT)/harness/check_replaced.sh $(HYBRID_DIR)/trace_runner $(HYBRID_DIR)/trace_runner.map $(ROOT)/crates/realm-core-rs/ported_units.txt $(RUST_LIB)
 	@echo "$(G)hybrid ready$(N): $(HYBRID_DIR)/trace_runner ($(RUST_TARGET))"
 
 harness: oracle

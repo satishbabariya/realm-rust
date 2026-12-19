@@ -1,0 +1,5 @@
+# Translation units under upstream/src/realm/ that this crate serves in the hybrid.
+# One path per line, relative to upstream/src/realm/. `make hybrid` checks, from the
+# link map, that each one's C++ object was NOT extracted, and that the count here
+# equals realm_rs_units_ported(). Add a line in the same commit as the unit.
+disable_sync_to_disk.cpp

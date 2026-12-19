@@ -117,3 +117,30 @@ zero Rust units. Three things had to change, none of them weakening a check:
 
 `.github/workflows/verify.yml` runs `cargo test` + `make corpus` + `make verify` on
 every PR, so a port's evidence no longer depends on one machine.
+
+---
+
+## 2026-12-19 — unit 1 (Linux): `disable_sync_to_disk.cpp`
+
+`make verify` exits 0 with the unit served by Rust. Not judged by diff-test (it
+decides fsync, never bytes); what this unit proves is the replacement mechanism
+on Linux.
+
+**Mechanism, now checked rather than assumed.** The hybrid link line is
+`trace_runner.o librealm-ffi-static.a librealm_core_rs.a librealm-object-store.a
+librealm-parser.a librealm.a`. The probe pulls the single crate object
+(`codegen-units = 1`), which defines every ported symbol before ld reaches
+`librealm.a`, so the C++ member is never extracted. `harness/check_replaced.sh`
+reads the link map and fails if `<unit>.cpp.o` was extracted anyway; tested by
+listing `alloc_slab.cpp` (not ported) and watching it fail.
+
+**Rules for the next unit:**
+- Export with `#[export_name = "<Itanium mangled>"]`, read from
+  `nm build/oracle/realm-core/src/realm/librealm.a`. libstdc++ here, so `std::`
+  types mangle as `St`/`NSt7__cxx11` — not the `NSt3__1` libc++ names the old
+  macOS branch used. Symbols from that branch do not carry over.
+- Define **every** global symbol the C++ object defines. One missing symbol makes
+  ld extract the C++ object for it, and then the guard fires (or worse, a
+  duplicate-definition race).
+- `grep -q` under `pipefail` killed `nm` with SIGPIPE once the binary grew, and the
+  old link-drop guard reported a linked probe as missing. Fixed; don't reintroduce.
