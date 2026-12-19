@@ -354,3 +354,13 @@ measures it, and `ArrayPtr::init_from_parent` uses it.
 `Timestamp` is `{i64, i32, bool}` = 16 bytes, two GPRs. `ArrayInteger` adds
 nothing over `Array` here: `get`/`set`/`insert` go straight to the `Array`
 members.
+
+---
+
+## 2026-12-19 — unit 6 (Linux): `array_key.cpp`
+
+`make verify` exits 0, `rust units ported = 6`. The object defines exactly two
+symbols, `ArrayKeyBase<0>::verify` and `ArrayKeyBase<1>::verify`, and both are
+`endbr64; ret` without `REALM_DEBUG`. Rust exports two empty functions. No negative
+control applies, because nothing here reaches the file. The evidence is the link
+map (the C++ object is not extracted) plus unchanged traces.
