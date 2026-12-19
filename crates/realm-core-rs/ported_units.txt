@@ -26,3 +26,4 @@ table_ref.cpp
 obj_list.cpp
 array.cpp
 string_data.cpp
+unicode.cpp

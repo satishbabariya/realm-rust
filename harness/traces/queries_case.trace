@@ -1,0 +1,81 @@
+# queries_case - [c] predicates (unicode.cpp): ==[c] !=[c] BEGINSWITH[c]
+# ENDSWITH[c] CONTAINS[c] LIKE[c] over ASCII, Latin-1 letters, U+00D7/F7,
+# and 3-/4-byte characters. Judged by query stdout, inside the write txn.
+# Keep this header at 6 lines: the oracle leaks heap bytes into node
+# padding at compaction, and the line count alone tips it (JOURNAL,
+# unicode.cpp). Re-run det_probe after ANY edit to this file.
+begin
+insert 1 1 abcabc 0.0 0
+insert 2 2 aXbXc 0.0 0
+insert 3 3 ABCabc 0.0 0
+insert 4 4 héllo 0.0 0
+insert 5 5 h€llo 0.0 0
+insert 6 6 h😀llo 0.0 0
+insert 7 7 hello 0.0 0
+insert 8 8 HeLLo 0.0 0
+insert 9 9 mississippi 0.0 0
+insert 10 10 aaaaab 0.0 0
+insert 11 11 a 0.0 0
+insert 12 12 ab 0.0 0
+insert 13 13 b 0.0 0
+insert 14 14 Ünïcödé 0.0 0
+insert 15 15 ünÏCÖDÉ 0.0 0
+insert 16 16 Hello 0.0 0
+insert 17 17 hELLO 0.0 0
+insert 18 18 HELLOWORLD 0.0 0
+insert 19 19 worldhello 0.0 0
+insert 20 20 ÀÉÎÕÜ 0.0 0
+insert 21 21 àéîõü 0.0 0
+insert 22 22 Àéîõü 0.0 0
+insert 23 23 a×b 0.0 0
+insert 24 24 A÷B 0.0 0
+insert 25 25 ΣΑΣ 0.0 0
+insert 26 26 σασ 0.0 0
+insert 27 27 x€y 0.0 0
+insert 28 28 X€Y 0.0 0
+insert 29 29 😀Smile 0.0 0
+insert 30 30 😀smILE 0.0 0
+insert 31 31 abababc 0.0 0
+insert 32 32 ABABABC 0.0 0
+insert 33 33 ÆØÅæøå 0.0 0
+insert 34 34 ÞßÿŸ 0.0 0
+insert 35 35 Mississippi 0.0 0
+query T s ==[c] 'hello'
+query T s ==[c] 'HELLO'
+query T s !=[c] 'hello'
+query T s ==[c] 'àéîõü'
+query T s ==[c] 'ÀÉÎÕÜ'
+query T s ==[c] 'A×B'
+query T s ==[c] 'a÷b'
+query T s ==[c] 'σασ'
+query T s ==[c] 'x€Y'
+query T s ==[c] '😀SMILE'
+query T s ==[c] 'æøåÆØÅ'
+query T s ==[c] 'þßÿŸ'
+query T s BEGINSWITH[c] 'hel'
+query T s BEGINSWITH[c] 'àÉ'
+query T s BEGINSWITH[c] '😀s'
+query T s BEGINSWITH[c] 'ΣΑ'
+query T s ENDSWITH[c] 'LO'
+query T s ENDSWITH[c] 'Õü'
+query T s ENDSWITH[c] '€y'
+query T s ENDSWITH[c] 'ILE'
+query T s CONTAINS[c] 'ow'
+query T s CONTAINS[c] 'LLO'
+query T s CONTAINS[c] 'abc'
+query T s CONTAINS[c] 'BABC'
+query T s CONTAINS[c] 'ÎÕ'
+query T s CONTAINS[c] '€'
+query T s CONTAINS[c] 'SSIP'
+query T s CONTAINS[c] 'issi'
+query T s CONTAINS[c] 'øÅæ'
+query T s CONTAINS[c] 'zzz'
+query T s CONTAINS[c] ''
+query T s LIKE[c] 'h*'
+query T s LIKE[c] '*Õ?'
+query T s LIKE[c] '?×?'
+query T s LIKE[c] '*SS*SS*'
+query T s LIKE[c] 'σ?Σ'
+query T s LIKE[c] '😀*'
+query T s LIKE[c] 'ÆØÅ*'
+commit
