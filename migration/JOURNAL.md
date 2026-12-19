@@ -917,3 +917,44 @@ Negative controls:
 | destroyed leaf leaked | caught by bptree, bptree_nocompact |
 | compact tag off by 2 | caught by bptree, bptree_nocompact |
 | offsets width hint 0 | NOT CAUGHT: equivalent (width converges to the last offset's) |
+
+## 2026-12-19 — node.cpp (17 units)
+
+Format decisions owned by this unit:
+
+- `create_node`: capacity is `max(calc_byte_size(wtype, size, width), 128)`.
+  The header is zeroed and then each field is set: inner-B+tree bit 0x80,
+  has-refs 0x40 (any type but Normal), context 0x20, wtype bits 3-4, log2
+  width bits 0-2, 24-bit size, and capacity stored `>> 3`.
+- `Node::alloc`: when the capacity is too small it doubles, capped at
+  `max_array_payload_aligned`. If doubling is not enough, it uses the exact
+  need rounded up to 8. `calc_byte_len` is called through the vtable.
+- `do_copy_on_write`: the copy is `max(byte size, minimum)` rounded to 8,
+  plus 64 bytes of slack. The old node is freed after `update_parent`.
+- The inline `Allocator::alloc` / `realloc_` throw `LogicError(
+  WrongTransactionState)` when the allocator is read-only. The port builds the
+  exception the way GCC does (`__cxa_allocate_exception(16)`, the out-of-line
+  ctor taking `string_view` as len+ptr in two registers, `__cxa_throw` with
+  the D1). With `panic = "abort"` it aborts at the first Rust frame, and no
+  trace writes in a read transaction. `REALM_ASSERT_RELEASE(init_size <=
+  max_array_size)` is mirrored as `abort()` without the message.
+- node.o was the only object to emit `Node`'s vtable, RTTI and D0/D1/D2
+  (D0 = delete 56), and `ArrayPayload`'s (D0 = delete 8, three pure slots,
+  then the inline `need_spec`/`set_spec` that 65 objects emit). Rust defines
+  them all.
+
+New trace: `node_growth` (nocompact). Width-0 lists widened past double their
+capacity inside one transaction, doubling growth, and a copy-on-write followed
+by a widen. Oracle-deterministic over 4 runs. A panic-probe confirmed the
+exact-size path is reached with an unaligned need.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| copy-on-write slack 64 → 56 | caught by 15 traces |
+| no doubling | caught by 12 traces |
+| initial capacity 128 → 64 | caught by 6 traces |
+| width log2 computed wrong | caught (hybrid aborts) |
+| exact-size path not rounded to 8 | NOT CAUGHT: believed equivalent, not proven. The slab allocator rounds the block to 8 and free_ sizes by byte size, not capacity; the commit writer appears to drop the in-memory capacity |
+| context flag dropped in `create_node` | NOT CAUGHT: equivalent. The only caller (ArrayUnsigned) passes false |
