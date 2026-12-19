@@ -859,3 +859,61 @@ Negative controls:
 | nullify skipped | caught by backlinks, rich_types, rich_nocompact |
 | nullify stops after the first list entry | caught by backlinks |
 | collapse keeps the tree | caught by rich_types |
+
+## 2026-12-19 — bplustree.cpp (16 units)
+
+Format decisions owned by this unit:
+
+- A tree of more than `REALM_MAX_BPNODE_SIZE` (1000) entries has a
+  `BPlusTreeInner` root: an Array with the context flag set whose slot 0 is
+  either `elems_per_child << 1 | 1` (compact form, every child but the last
+  full) or the ref of an `ArrayUnsigned` of cumulative child offsets (general
+  form, one entry per child except the last). The last slot is the tagged total
+  tree size `size << 1 | 1`; child refs sit between them.
+- The general form appears on the first insert that is not an append. It is
+  built by `ensure_offsets`, which creates the offsets array with width chosen
+  from `num_offsets * elems_per_child`. Widths converge, because the largest
+  value written is that hint, so a wrong hint is not visible in file bytes (see
+  controls).
+- A leaf split at the end puts the new element alone in a new leaf
+  (`split_offset = ndx`). A split mid-leaf moves the tail to the new leaf and
+  inserts into the old one (`split_offset = ndx + 1`).
+- On erase, a child under 500 entries merges with its right sibling when the
+  two together hold fewer than 750 entries. An empty child is destroyed and
+  its offset removed (the last offset when it was the last child). A root with
+  one child collapses into that child; the old root is destroyed afterwards.
+
+ABI and linking:
+
+- Vtables and RTTI for BPlusTreeNode, BPlusTreeLeaf, BPlusTreeBase and
+  BPlusTreeInner are defined in Rust. The abstract ones keep 0 in the D1/D0
+  slots and `__cxa_pure_virtual` in pure slots, as the oracle emits them.
+  BPlusTreeInner's vtable has three address points (primary, Array at +0x90 with
+  offset -16, ArrayParent at +0xd0 with offset -72). Its D1 is empty and its D0
+  is `operator delete(p, 200)`.
+- `vtable for ArrayUnsigned` is COMDAT in bplustree.o only, and its typeinfo
+  in four objects (bplustree, cluster, cluster_tree, query_engine). Both are
+  defined in Rust. Without the typeinfo, `--why-extract` showed it pulling
+  bplustree.o back in. Use `-Wl,--why-extract=<file>
+  -Wl,--allow-multiple-definition` on the hybrid link command (`ninja -t
+  commands trace_runner`) to find the culprit symbol fast.
+- `create_root_from_ref` returns `unique_ptr<BPlusTreeNode>` via sret.
+
+New traces: `bptree` and `bptree_nocompact` (list<int> of up to 2500 entries;
+six objects, one per case: compact appends, mid-leaf split into the general
+form, merge + root collapse, merge with offsets and last-leaf destruction,
+cross-transaction insert at both ends, and erase-all). Both are
+oracle-deterministic over 4 runs. list<int> > 1000 does NOT trip the
+list<links> leak. Not covered: a second inner level (> 1,000,000 entries).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| merge threshold 750 → 500 | caught by bptree, bptree_nocompact |
+| no root collapse | caught by bptree, bptree_nocompact |
+| destroying the last child erases offset 0 | caught by bptree, bptree_nocompact |
+| mid-leaf split reports `split_offset = ndx` | caught by bptree, bptree_nocompact, mixed |
+| destroyed leaf leaked | caught by bptree, bptree_nocompact |
+| compact tag off by 2 | caught by bptree, bptree_nocompact |
+| offsets width hint 0 | NOT CAUGHT: equivalent (width converges to the last offset's) |
