@@ -43,6 +43,7 @@
 #include <realm/array_fixed_bytes.hpp>
 #include <realm/mixed.hpp>
 #include <realm/array_mixed.hpp>
+#include <realm/array_binary.hpp>
 #include <realm/bplustree.hpp>
 #include <realm/column_integer.hpp>
 #undef private
@@ -62,6 +63,9 @@ extern "C" const char _ZTVN5realm12ArrayIntegerE[];
 extern "C" const char _ZTVN5realm10ArrayMixedE[];
 extern "C" const char _ZTVN5realm5ArrayE[];
 extern "C" const char _ZTVN5realm8ArrayRefE[];
+extern "C" const char _ZTVN5realm11ArrayBinaryE[];
+extern "C" const char _ZTVN5realm15ArraySmallBlobsE[];
+extern "C" const char _ZTVN5realm13ArrayBigBlobsE[];
 
 static size_t base_off(const ArrayTimestamp* p)
 {
@@ -298,6 +302,39 @@ int main()
                     size_t(reinterpret_cast<char*>(node) - lbuf));
         std::printf("pub const BPlusTreeInt_LeafNode_ARRAY_BASE: usize = %zu;\n",
                     size_t(reinterpret_cast<char*>(arr) - lbuf));
+    }
+
+    // ArrayBinary (placement-new ArraySmallBlobs / ArrayBigBlobs in m_storage)
+    SZ(ArrayBinary);
+    OFF(ArrayBinary, m_alloc);
+    OFF(ArrayBinary, m_arr);
+    OFF(ArrayBinary, m_storage);
+    OFF(ArrayBinary, m_is_big);
+    SZ(ArrayBigBlobs);
+    OFF(ArrayBigBlobs, m_nullable);
+    {
+        auto vpo = [](const void* obj, size_t off) {
+            const char* p;
+            std::memcpy(&p, reinterpret_cast<const char*>(obj) + off, sizeof(p));
+            return p;
+        };
+        alignas(Array) static char pbuf[sizeof(Array)];
+        Array* pa = reinterpret_cast<Array*>(pbuf);
+        const ArrayParent* pp = pa;
+        const size_t po = size_t(reinterpret_cast<const char*>(pp) - reinterpret_cast<const char*>(pa));
+        ArrayBinary ab(Allocator::get_default());
+        std::printf("pub const ArrayBinary_VT_PAYLOAD: usize = %zu;\n",
+                    size_t(vpo(&ab, 0) - _ZTVN5realm11ArrayBinaryE));
+        const size_t st = offsetof(ArrayBinary, m_storage);
+        std::printf("pub const ArraySmallBlobs_VT_NODE: usize = %zu;\n",
+                    size_t(vpo(&ab, st) - _ZTVN5realm15ArraySmallBlobsE));
+        std::printf("pub const ArraySmallBlobs_VT_PARENT: usize = %zu;\n",
+                    size_t(vpo(&ab, st + po) - _ZTVN5realm15ArraySmallBlobsE));
+        ArrayBigBlobs bb(Allocator::get_default(), true);
+        std::printf("pub const ArrayBigBlobs_VT_NODE: usize = %zu;\n",
+                    size_t(vpo(&bb, 0) - _ZTVN5realm13ArrayBigBlobsE));
+        std::printf("pub const ArrayBigBlobs_VT_PARENT: usize = %zu;\n",
+                    size_t(vpo(&bb, po) - _ZTVN5realm13ArrayBigBlobsE));
     }
     return 0;
 }

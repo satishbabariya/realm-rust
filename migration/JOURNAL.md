@@ -592,3 +592,54 @@ Negative controls:
 The last miss is not a coverage gap. `Node::alloc` already calls
 `update_parent()` on the blob, whose parent was set to (this, ndx), so the
 explicit `set_as_ref` is redundant.
+
+## 2026-12-19 — array_binary.cpp (11 units)
+
+`ArrayBinary : public ArrayPayload` (480 bytes) placement-constructs either an
+`ArraySmallBlobs` or an `ArrayBigBlobs` into `m_storage` (offset 24, 448 bytes)
+and keeps `m_arr` pointing at it. `m_is_big` (472) mirrors the leaf header's
+context flag, which `init_from_mem` reads to choose the format.
+
+Format decisions:
+- The upgrade threshold is `small_blob_max_size = 64`, and it is inclusive: a
+  value of exactly 64 bytes stays small. The new `binary_upgrade` trace gives a
+  third cluster a 64-byte value that nothing else upgrades. Without that, an
+  off-by-one threshold was not caught, because a later upgrade in the same
+  leaf hid it.
+- `upgrade_leaf` does these steps in order:
+  1. Creates the big node (`type_HasRefs`, context flag set).
+  2. Appends every small value in order. A null stays ref 0. An empty value
+     becomes an 8-byte header-only blob.
+  3. Frees the small node's blob, offsets, nulls and then the node itself.
+  4. Re-points the parent.
+  The free order and the allocation order both reach the file.
+- This object and `array_string.o` are the only definers of the inline vtables,
+  typeinfo and destructors of `ArraySmallBlobs` and `ArrayBigBlobs`. Those are
+  now Rust (`array_subclass_rtti!`), with the same 14-slot shape as ArrayRef.
+  `sizeof(ArrayBigBlobs)` is 112: `m_nullable` sits at offset 108, in Array's
+  tail padding.
+- `init_from_parent` calls `init_from_ref` through the vtable (GCC speculatively
+  devirtualised it). The port does the virtual call.
+- New helpers in `abi/array.rs`: `construct_array_at` (placement
+  `Array(Allocator&)`), `truncate_and_destroy_children`, `parent`,
+  `ndx_in_parent` and `get_mem`.
+
+`binary_upgrade` with `nocompact` is nondeterministic on the oracle (1 byte), so
+only the compacted trace is added.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| threshold `<` instead of `<=` | caught by binary_upgrade |
+| upgrade copies nulls instead of values | caught by big_strings, big_strings_nocompact, binary_upgrade |
+| upgrade copies in reverse | caught by big_strings, big_strings_nocompact, binary_upgrade |
+| upgrade leaks the small node | caught by big_strings_nocompact and mixed |
+| big erase leaks the blob | caught by big_strings_nocompact, mixed, rich_nocompact |
+| small get off-by-one begin | caught by binary_upgrade |
+| init_from_mem ignores the big flag | caught (crash) |
+| big `get` returns size 0 | NOT CAUGHT |
+
+`ArrayBigBlobs::get` only feeds reads and `ArrayBinary::move`. The traces
+cannot reach `move` with elements, because ObjKeys are append-only. Compaction
+does not copy through it either, so a wrong value is never written.

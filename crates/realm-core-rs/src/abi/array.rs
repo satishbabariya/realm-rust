@@ -55,6 +55,9 @@ extern "C-unwind" {
     /// `void realm::Array::move(size_t begin, size_t end, size_t dest_begin)` — may throw.
     #[link_name = "_ZN5realm5Array4moveEmmm"]
     fn array_move(this: *mut u8, begin: usize, end: usize, dest_begin: usize);
+    /// `void realm::Array::truncate_and_destroy_children(size_t)` — may throw.
+    #[link_name = "_ZN5realm5Array29truncate_and_destroy_childrenEm"]
+    fn array_truncate_and_destroy_children(this: *mut u8, new_size: usize);
 }
 
 extern "C" {
@@ -450,6 +453,30 @@ impl ArrayPtr {
         self.set_data_field(core::ptr::null_mut());
     }
 
+    /// `void Array::truncate_and_destroy_children(size_t)`
+    #[inline]
+    pub unsafe fn truncate_and_destroy_children(self, new_size: usize) {
+        array_truncate_and_destroy_children(self.0, new_size);
+    }
+
+    /// `Node::get_parent()`
+    #[inline]
+    pub unsafe fn parent(self) -> *mut u8 {
+        *self.field::<*mut u8>(L::Array_m_parent)
+    }
+
+    /// `Node::get_ndx_in_parent()`
+    #[inline]
+    pub unsafe fn ndx_in_parent(self) -> usize {
+        *self.field::<u32>(L::Array_m_ndx_in_parent) as usize
+    }
+
+    /// `Node::get_mem()` → `MemRef(get_header_from_data(m_data), m_ref, m_alloc)`
+    #[inline]
+    pub unsafe fn get_mem(self) -> MemRef {
+        MemRef { addr: self.header(), r#ref: self.r#ref() }
+    }
+
     /// `Array::init_from_ref(ref_type)` (inline).
     #[inline]
     pub unsafe fn init_from_ref(self, r#ref: usize) {
@@ -493,4 +520,16 @@ impl StackArray {
     pub fn ptr(&mut self) -> ArrayPtr {
         ArrayPtr(self.buf.as_mut_ptr())
     }
+}
+
+/// Placement-construct an `Array`-derived accessor at `p`, as the inline
+/// `Array(Allocator&)` constructor does: the two vptrs and `m_alloc`. Fields the
+/// C++ constructor leaves indeterminate are zeroed (nothing reads them before
+/// `init_from_mem`).
+#[inline]
+pub unsafe fn construct_array_at(p: *mut u8, primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) {
+    ptr::write_bytes(p, 0, L::Array_SIZE);
+    *(p as *mut *const u8) = primary_vptr;
+    *(p.add(L::Array_ARRAYPARENT_BASE) as *mut *const u8) = parent_vptr;
+    *(p.add(L::Array_m_alloc) as *mut *const u8) = alloc;
 }
