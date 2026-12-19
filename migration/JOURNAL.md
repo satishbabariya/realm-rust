@@ -144,3 +144,36 @@ listing `alloc_slab.cpp` (not ported) and watching it fail.
   duplicate-definition race).
 - `grep -q` under `pipefail` killed `nm` with SIGPIPE once the binary grew, and the
   old link-drop guard reported a linked probe as missing. Fixed; don't reintroduce.
+
+---
+
+## 2026-12-19 — trace coverage: `schema rich` and `nocompact`
+
+Two new traces; the original five are byte-for-byte unchanged (checked `smoke`
+before/after the runner change).
+
+- `schema rich` adds class `R`: nullable int/float/timestamp/decimal128/objectId/
+  uuid/binary/string, Mixed, a link, list<int>, set<string>, dictionary<Mixed>,
+  list<R> (so backlink columns exist). New verbs `rinsert rset rerase rlist_*
+  rset_* rdict_*`, documented at the top of `harness/trace_runner.cpp`.
+- `nocompact` skips `realm_compact()` before close. Every other trace compacts,
+  which rewrites the file and erases the free list — the thing `erase_churn` was
+  written to test. `rich_nocompact` keeps it.
+
+fault-check: 7/7 traces catch the injected fault.
+
+### Upstream is not reproducible for 64-bit nullable ints
+
+The first version of `rich_types` failed **determinism-check on the oracle**:
+10 bytes at body 0x288 holding `xx xx xx xx ff 7f 00 00` — a stack address.
+`ArrayIntNull::avoid_null_collision` (array_integer.cpp:129) picks a new null
+sentinel with `choose_random_null`, which seeds from `&candidate`, whenever a
+nullable int leaf **widens to 64 bits** — not only on a sentinel collision, as the
+old branch's journal suggested. Any nullable int column (or timestamp seconds
+≥ 2^31) holding a value that needs 64 bits makes the file vary with ASLR.
+
+`rich_types` therefore keeps nullable ints and timestamp seconds below 2^31. The
+64-bit nullable path is **untraced on purpose**. To cover it, both stacks would
+need ASLR off *and* identical stack depth at `choose_random_null` — meaning any
+port of `array_integer.cpp` must reproduce the address arithmetic, not just "pick
+something". Decide that when array_integer is ported, not before.

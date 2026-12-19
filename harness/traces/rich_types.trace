@@ -1,0 +1,84 @@
+# rich_types — every column type the scalar schema cannot reach.
+#
+# Nullable int/float/timestamp/decimal128/objectId/uuid/binary/string, Mixed of
+# several types, a link and a list of links (which create backlink columns), a
+# list of ints, a set of strings and a dictionary of Mixed. Each of these is a
+# separate leaf array type with its own width, null and encoding rules, and none
+# of them is exercised by the original five traces.
+#
+# Deliberately avoided: any value that widens a NULLABLE int leaf to 64 bits
+# (nullable int columns, and timestamp seconds >= 2^31). On that widening
+# upstream picks the new null sentinel from a STACK ADDRESS
+# (ArrayIntNull::choose_random_null, array_integer.cpp:88/153), so the oracle
+# disagrees with itself under ASLR. Covering that path needs both stacks to
+# reproduce the address; see JOURNAL 2026-12-19.
+schema rich
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rset 1 oi 5
+rset 2 oi null
+rset 3 oi -300000
+rset 1 f 1.5
+rset 3 f -0.0
+rset 1 ts 0:0
+rset 2 ts 1700000000:123456789
+rset 3 ts -1:999999999
+rset 1 dec 1:3040000000000000
+rset 2 dec 7b:303e000000000000
+rset 1 oid 5f1b2c3d4e5f60718293a4b5
+rset 2 oid 000000000000000000000000
+rset 1 uid 0123456789abcdef0123456789abcdef
+rset 1 bin deadbeef
+rset 2 bin ""
+rset 1 os hello
+rset 2 os ""
+rset 1 mix i:42
+rset 2 mix s:mixed-string
+rset 3 mix d:2.25
+rset 1 link 2
+rset 2 link 2
+rlist_insert 1 ints 0 1
+rlist_insert 1 ints 1 -1
+rlist_insert 1 ints 2 70000
+rlist_insert 2 ints 0 0
+rset_add 1 strs b
+rset_add 1 strs a
+rset_add 1 strs c
+rdict_put 1 dict k1 i:1
+rdict_put 1 dict k2 s:two
+rdict_put 1 dict k3 null
+rlist_insert 3 links 0 1
+rlist_insert 3 links 1 2
+rlist_insert 3 links 2 1
+commit
+
+begin
+rset 1 oi null
+rset 2 oi 2000000000   # stays below 64-bit width: see note at top
+rset 3 mix b:1
+rset 2 mix t:5:6
+rset 1 mix o:aabbccddeeff001122334455
+rset 3 mix u:ffeeddccbbaa99887766554433221100
+rset 1 link null
+rlist_set 1 ints 0 128
+rlist_erase 1 ints 1
+rset_remove 1 strs b
+rdict_erase 1 dict k2
+rdict_put 1 dict k1 d:-1.25
+rlist_erase 3 links 0
+commit
+
+# Decimal128: widen the leaf BID32 -> BID64 in place and END there, so the
+# re-encoded row 1 is what the compacted file holds. (A later widening or an
+# overwrite would erase the evidence; BID64 -> BID128 is in rich_nocompact.)
+begin
+rset 3 dec 40000000:3040000000000000
+rset 2 dec 0:3040000000000000
+commit
+
+begin
+rerase 2
+commit
