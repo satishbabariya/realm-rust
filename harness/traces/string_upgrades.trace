@@ -14,8 +14,10 @@
 #   rows 769..800  short -> medium (23 bytes), then medium -> big (79 bytes)
 # Each leaf ends in the format under test, so compaction cannot hide it.
 #
-# String lengths + 1 are multiples of 8 for the blob formats, so no blob node
-# has padding (JOURNAL 2026-12-19, array_blobs_big).
+# The long values written directly (23, 63, 71 and 79 bytes) have length + 1
+# a multiple of 8, so their blobs have no padding (JOURNAL 2026-12-19,
+# array_blobs_big). Short values copied in by an upgrade (1..7 bytes) do
+# leave padding; the oracle was checked deterministic over 5 runs anyway.
 schema rich
 
 begin
