@@ -25,15 +25,15 @@
 
 use crate::abi::layout as L;
 
-const MAX_ENC_BYTES_PER_INT: usize = 10;
+pub(crate) const MAX_ENC_BYTES_PER_INT: usize = 10;
 const _: () = assert!(L::TransactLogEncoder_SIZE == 24);
 const _: () = assert!(L::StableIndex_SIZE == 8);
 
 #[repr(C)]
 pub struct TransactLogEncoder {
-    m_stream: *mut *const usize,
-    m_transact_log_free_begin: *mut u8,
-    m_transact_log_free_end: *mut u8,
+    pub(crate) m_stream: *mut *const usize,
+    pub(crate) m_transact_log_free_begin: *mut u8,
+    pub(crate) m_transact_log_free_end: *mut u8,
 }
 const _: () = assert!(core::mem::size_of::<TransactLogEncoder>() == L::TransactLogEncoder_SIZE);
 const _: () = assert!(core::mem::offset_of!(TransactLogEncoder, m_stream) == L::TransactLogEncoder_m_stream);
@@ -50,7 +50,7 @@ type ReserveFn = unsafe extern "C-unwind" fn(this: *mut *const usize, size: usiz
 impl TransactLogEncoder {
     /// `TransactLogEncoder::reserve(size_t)`: ask the stream (virtual
     /// `transact_log_reserve`) only when the free region is too small.
-    unsafe fn reserve(&mut self, n: usize) -> *mut u8 {
+    pub(crate) unsafe fn reserve(&mut self, n: usize) -> *mut u8 {
         let free = (self.m_transact_log_free_end as usize).wrapping_sub(self.m_transact_log_free_begin as usize);
         if free < n {
             let stream = self.m_stream;
@@ -79,7 +79,7 @@ unsafe fn encode_uint(mut ptr: *mut u8, mut value: u64, max_bytes: usize) -> *mu
 
 /// `encode_int<int64_t>`: a negative `v` is stored as `-(v + 1)` (`!v`) with
 /// the sign bit (0x40) set in the last byte. `max_bytes` is 10.
-unsafe fn encode_i64(mut ptr: *mut u8, v: i64) -> *mut u8 {
+pub(crate) unsafe fn encode_i64(mut ptr: *mut u8, v: i64) -> *mut u8 {
     let negative = v < 0;
     let mut value = if negative { !v } else { v } as u64;
     for _ in 0..MAX_ENC_BYTES_PER_INT {

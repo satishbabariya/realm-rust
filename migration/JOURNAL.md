@@ -1916,3 +1916,57 @@ Negative controls:
 | `cvttss2si` replaced by a saturating `as i32` | caught by unwind-check |
 | float `+` operand order swapped | caught by unwind-check (NaN payload) |
 | sorting rank of String changed | caught by unwind-check |
+
+## history.cpp (unit 39)
+
+`make_in_realm_history()` and the anonymous `InRealmHistoryImpl` /
+`InRealmHistory` classes. Every trace goes through it: each commit appends its
+changeset to a `BinaryColumn` whose root is slot 8 of the group's top array,
+and `set_oldest_bound_version` trims old entries.
+
+- The whole object graph is built in Rust: the `Replication` constructor and
+  destructor are inline (0xd0-byte zero fill, encoder pointing at `m_stream`,
+  null `ObjKey`/`TableKey` in the selection state; the destructor frees the
+  two vectors and then the stream's `util::Buffer`). The `BinaryColumn`
+  constructor is inline too, with a secondary LeafNode vptr at `+0x50` equal
+  to the LeafNode vtable's address point + 0x90.
+- `history.cpp.o` is the first archive member to emit the `BinaryColumn`
+  destructors, vtable and RTTI, `_impl::History`'s RTTI, and the header-inline
+  `Replication::rename_column` / `typed_link_change`. Rust references all of
+  them (our vtables), so all are defined here strongly. Otherwise the linker
+  would pull history.o back in. The other weak symbols (`BPlusTree<BinaryData>`
+  and its LeafNode vtable, the erase/clear/... members) are first emitted by
+  members that stay C++, so they are only referenced.
+- The anonymous-namespace classes keep their `*N12_GLOBAL__N_1...` typeinfo
+  names. The `*` makes libstdc++ compare those type_infos by address, which
+  is correct for internal-linkage classes.
+- `prepare_for_write` records `hist_InRealm` (2), schema version 1, file
+  ident 0 through `Group::prepare_top_for_history`, then parents the column
+  on `&m_top` slot 8 before `create()`. A null changeset is stored as an
+  empty non-null binary.
+- `BPlusTreeBase::init_from_ref` is inline: create the root from the ref,
+  `bp_set_parent`, swap it in (deleting the old root), invalidate the leaf
+  cache, then `m_size = root->get_tree_size()`.
+- Layout probe: `DB` cannot be included under `#define private public`
+  (a nested struct is redeclared with a different access). `db.hpp` is
+  included after the `#undef`, and `DB::m_alloc` is reached with an
+  explicit-instantiation member-pointer trick.
+- **Probe pitfall:** `repl->typed_link_change(...)` in the probe TU is
+  speculatively devirtualised and inlined by GCC, so the probe ran its own
+  inline copy on both stacks. Calls go through `volatile`
+  pointers-to-member, which force the vtable slot.
+
+Coverage: the traces never rename a column or change a link type, so those
+two encoders are checked only by `history_checks()` in the unwind probe. It
+makes 300 calls with edge-case `ColKey`/`TableKey` values, enough for several
+stream-buffer growths, and hashes the encoded bytes.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| history schema version 1 -> 2 | caught by diff-test (all 30 traces) |
+| trim one entry fewer in `set_oldest_bound_version` | caught by diff-test (all 30) |
+| changeset stored one byte short | caught by diff-test (all 30) |
+| TableKey sign-extended in `typed_link_change` | caught by unwind-check (only after fixing the probe; first two attempts were not caught: devirtualised call, then key values never reached) |
+| ColKey + 1 in `rename_column` | caught by unwind-check |

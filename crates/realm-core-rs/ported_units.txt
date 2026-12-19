@@ -40,3 +40,4 @@ util/thread.cpp
 util/interprocess_condvar.cpp
 decimal128.cpp
 mixed.cpp
+history.cpp
