@@ -799,3 +799,63 @@ Negative controls:
 | replace_nulls skips adjacent nulls | caught by int_nulls |
 | zero-width step to 2 instead of 1 | caught by int_nulls |
 | lower-bound check `<=` | not observable (see above) |
+
+---
+
+## 2026-12-19 — array_backlink.cpp (15 units)
+
+`ArrayBacklink : ArrayPayload, private Array`; the Array base is at offset 8.
+Its vtable, typeinfo and destructors are emitted by its callers (cluster.cpp
+and six others), so only the eight out-of-line methods are ported.
+
+Format decisions (one slot per object in the cluster):
+- `0` means no backlinks; `key << 1 | 1` is a single backlink stored inline;
+  an even value is the ref of a `BPlusTree<int64_t>` of origin keys.
+- 1 → 2: `BPlusTreeBase::create()`, `set_as_ref(ndx, tree ref)`, then add the
+  OLD key, then the new one. The tree gets no parent in this branch.
+- Removing from a tree moves the LAST key into the found position and erases
+  the last position. When the size was 2, the survivor is read, the tree is
+  destroyed and the slot becomes `key << 1 | 1` again.
+- `erase(ndx)` destroys the tree with `destroy_deep` before `Array::erase`.
+
+ABI notes:
+- `BPlusTree<int64_t>` has an inline constructor. The port builds one in Rust
+  stack memory: BPlusTree vptr, `m_alloc`, cached leaf range = -1/-1, and the
+  leaf cache (LeafNode = BPlusTreeLeaf + ArrayInteger) with its four address
+  points (node 16, array 160, ArrayParent 248, ArrayPayload 296 into
+  `_ZTVN5realm9BPlusTreeIlE8LeafNodeE`). It is destroyed with the out-of-line
+  `~BPlusTree<long>()` (D1), which ten other objects emit.
+- The insert/set/erase/find_first lambdas are written in Rust and passed as
+  `FunctionRef {obj, callback}` in two registers. `IteratorControl::Stop` is 1.
+- `CascadeState::enqueue_for_nullification` is inline in group.hpp; only this
+  object emitted and called it, so it is folded into `nullify_fwd_links`. With
+  no Group notification handler (`m_notify_handler.impl == nullptr`) it nullifies
+  at once: `ClusterTree::try_get` (32-byte State via sret), `Obj(TableRef,
+  MemRef, ObjKey, index)`, then `Obj::nullify_link() &&`. Otherwise it appends a
+  40-byte `Link` to `m_to_be_nullified` with libstdc++'s growth rule.
+- `TableRef` (16 bytes) and `ObjLink {ObjKey, TableKey}` travel in two registers.
+
+Oracle nondeterminism found while writing the trace: once a single list<links>
+holds more than 1000 entries (and for some smaller sizes, e.g. 500), four bytes of
+a heap pointer (`a5 7f 00 00`) land in the padding of a 14-element 16-bit array
+near the start of the file. The new traces keep the lists at 64 entries, so a
+backlink tree with more than one leaf is untraced. To find such leaks, run the
+oracle 4+ times on the trace, map each differing byte to its node, and check
+whether it falls in the node's padding.
+
+New traces: `backlinks` (each slot transition on its own target object) and
+`backlinks_nocompact` (same, keeping the free list, so a leaked tree shows).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| tag bit dropped on first backlink | caught (hybrid aborts) |
+| 1 → 2 conversion drops the old key | caught by backlinks |
+| remove erases the found slot instead of moving the last key | caught by backlinks |
+| no collapse back to a tagged value | caught by backlinks, rich_types |
+| tagged remove leaves a value | caught by backlinks |
+| erase leaks the tree | caught by backlinks_nocompact only |
+| nullify skipped | caught by backlinks, rich_types, rich_nocompact |
+| nullify stops after the first list entry | caught by backlinks |
+| collapse keeps the tree | caught by rich_types |
