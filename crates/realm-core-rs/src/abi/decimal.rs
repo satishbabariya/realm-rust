@@ -1,9 +1,8 @@
 //! `realm::Decimal128` as seen from Rust.
 //!
-//! Every operation that is out-of-line in `decimal128.cpp` is called, not
-//! re-implemented: that unit is still C++, and the arithmetic in it (BID
-//! conversions) is exactly what byte-identity depends on. Only the header-inline
-//! pieces are mirrored.
+//! The out-of-line operations are those of `decimal128.rs` (the port of
+//! `decimal128.cpp`), called directly; the BID arithmetic underneath stays in
+//! Intel's library. Only the header-inline pieces are mirrored here.
 
 use super::layout as L;
 
@@ -39,28 +38,10 @@ pub struct OptBid64 {
 }
 const _: () = assert!(core::mem::size_of::<OptBid64>() == L::OPTIONAL_BID64_SIZE);
 
-extern "C" {
-    #[link_name = "_ZN5realm10Decimal128C1Ev"]
-    fn ctor_default(this: *mut Decimal128);
-    #[link_name = "_ZN5realm10Decimal128C1Ei"]
-    fn ctor_int(this: *mut Decimal128, v: i32);
-    #[link_name = "_ZN5realm10Decimal128C1ENS0_5Bid32E"]
-    fn ctor_bid32(this: *mut Decimal128, v: u32);
-    #[link_name = "_ZN5realm10Decimal128C1ENS0_5Bid64E"]
-    fn ctor_bid64(this: *mut Decimal128, v: u64);
-    #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
-    fn is_null_(this: *const Decimal128) -> bool;
-    #[link_name = "_ZNK5realm10Decimal1286unpackERNS0_6Bid128ERiRb"]
-    fn unpack_(this: *const Decimal128, coefficient: *mut Bid128, exponent: *mut i32, sign: *mut bool);
-    #[link_name = "_ZNK5realm10Decimal1288to_bid32Ev"]
-    fn to_bid32_(this: *const Decimal128) -> OptBid32;
-    #[link_name = "_ZNK5realm10Decimal1288to_bid64Ev"]
-    fn to_bid64_(this: *const Decimal128) -> OptBid64;
-    #[link_name = "_ZNK5realm10Decimal128eqERKS0_"]
-    fn eq_(this: *const Decimal128, rhs: *const Decimal128) -> bool;
-    #[link_name = "_ZN5realmeqENS_10Decimal1285Bid32ES1_"]
-    fn bid32_eq_(lhs: u32, rhs: u32) -> bool;
-}
+use crate::decimal128::{
+    bid32_eq as bid32_eq_, ctor_bid32, ctor_bid64, ctor_default, ctor_int, eq as eq_, is_null as is_null_,
+    to_bid32 as to_bid32_, to_bid64 as to_bid64_, unpack as unpack_,
+};
 
 impl Decimal128 {
     /// `Decimal128()` — which is `Decimal128(0)`.
@@ -122,5 +103,5 @@ impl Decimal128 {
 
 /// `bool realm::operator==(Decimal128::Bid32, Decimal128::Bid32)`
 pub fn bid32_eq(lhs: u32, rhs: u32) -> bool {
-    unsafe { bid32_eq_(lhs, rhs) }
+    bid32_eq_(lhs, rhs)
 }
