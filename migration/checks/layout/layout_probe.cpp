@@ -38,6 +38,7 @@
 #include <realm/array_decimal128.hpp>
 #include <realm/array_blob.hpp>
 #include <realm/array_blobs_small.hpp>
+#include <realm/array_timestamp.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -48,6 +49,12 @@ using namespace realm;
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
 #define SZ(T) std::printf("pub const %s_SIZE: usize = %zu;\n", #T, sizeof(T))
+
+static size_t base_off(const ArrayTimestamp* p)
+{
+    const Array* a = p;
+    return size_t(reinterpret_cast<const char*>(a) - reinterpret_cast<const char*>(p));
+}
 
 static size_t base_off(const ArrayDecimal128* p)
 {
@@ -127,6 +134,28 @@ int main()
         alignas(ArrayDecimal128) static char buf[sizeof(ArrayDecimal128)];
         std::printf("pub const ArrayDecimal128_ARRAY_BASE: usize = %zu;\n",
                     base_off(reinterpret_cast<ArrayDecimal128*>(buf)));
+    }
+
+    // ArrayTimestamp
+    SZ(ArrayTimestamp);
+    OFF(ArrayTimestamp, m_seconds);
+    OFF(ArrayTimestamp, m_nanoseconds);
+    {
+        alignas(ArrayTimestamp) static char buf[sizeof(ArrayTimestamp)];
+        std::printf("pub const ArrayTimestamp_ARRAY_BASE: usize = %zu;\n",
+                    base_off(reinterpret_cast<ArrayTimestamp*>(buf)));
+    }
+    SZ(ArrayIntNull);
+    SZ(ArrayInteger);
+    SZ(Timestamp);
+    OFF(Timestamp, m_seconds);
+    OFF(Timestamp, m_nanoseconds);
+    OFF(Timestamp, m_is_null);
+    {
+        auto pmf = &ArrayParent::get_child_ref;
+        std::uintptr_t words[2];
+        std::memcpy(words, &pmf, sizeof(words));
+        std::printf("pub const ArrayParent_get_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
     return 0;
 }
