@@ -1811,3 +1811,45 @@ Negative controls:
 | `init_shared_part` skips the `CondVar` init | not caught: zeroed lock-file memory is a valid default condvar |
 | `ETIMEDOUT` not treated as a normal return | caught by unwind-check (terminate) |
 | `close()` keeps the pointer | caught by unwind-check |
+
+## decimal128.cpp (unit 37)
+
+All 47 T symbols of the unit are in `src/decimal128.rs`: every ctor (default,
+double + RoundTo, int/int64/uint64, Bid32, Bid64, Bid128+exp+sign, StringData,
+null), `nan`, `is_null`, `is_nan`, `to_int`, the comparisons, `* / + -` and
+their assign forms, `is_valid_str`, `to_string`, `to_bid32`, `to_bid64`,
+`unpack`, and the free `operator==(Bid32, Bid32)`. The Intel `__bid128_*`
+library functions stay in C (they are in other archive members) and are
+called by name.
+
+- `Decimal128(double)` inlines `binary64_to_bid128` (static in the unit), so it
+  is ported. Its six tables (`decimal128/tables.rs`) were extracted from the
+  upstream source and checked byte-for-byte against the `.rodata` of the
+  oracle's `decimal128.cpp.o`. The 128x256 and 256x256 products use an exact
+  u128 schoolbook multiply; the C++ macros produce the same exact product.
+  `r.w[0] = t_prime.w[4] + 1` has no carry out, as in the C++. Shifts use
+  `wrapping_shl/shr` because the C++ `shrd` takes counts of 64 as no-ops.
+- The rounding mode is the TLS `__bid_IDEC_glbround`, read with inline asm
+  (GOTTPOFF + `fs:`); it is always 0 here.
+- ABI: `Decimal128` (16 bytes, trivially copyable) goes in two integer
+  registers and comes back in rax:rdx. `optional<Bid32>` comes back in rax,
+  `optional<Bid64>` in rax:rdx.
+- `to_string` builds its bytes in Rust and gets the digits from
+  `Printable::str`, so the text is identical, but the intermediate
+  `std::string` heap traffic of the C++ is not mirrored. That is safe: it runs
+  only from queries and printing, never before compaction.
+- The traces store raw BID words, so diff-test only covers the Bid ctors and
+  compares. The double, string, arithmetic and printing paths are covered by
+  `decimal128_checks()` in the differential unwind probe: special doubles, a
+  200k random-bit sweep, every binary exponent, powers of 10, strings with
+  `is_valid_str`, an operator grid, and Bid32 equality including value-equal
+  pairs with exponent gaps 0..8.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `e_out -= 1` adjustment dropped | caught by unwind-check (1E-7 prints as 1E-6) |
+| `DECIMAL_NULL_32` changed | caught by unwind-check |
+| Bid32 `==` rescale limit `> 6` becomes `> 5` | caught by unwind-check (gap-6 pair) |
+| `t_prime[4] + 1` increment dropped | not caught: a 2^-256 change to the reciprocal never moved a rounding in 200k+ doubles |

@@ -44,6 +44,8 @@ pub mod file_mapper;
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;
+#[cfg(not(test))]
+pub mod decimal128;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of

@@ -35,6 +35,10 @@
 #include <realm/util/thread.hpp>
 #include <realm/util/interprocess_condvar.hpp>
 #include <realm/util/interprocess_mutex.hpp>
+#include <realm/decimal128.hpp>
+#include <cmath>
+#include <vector>
+#include <limits>
 #include <atomic>
 #include <ctime>
 #include <realm/util/backtrace.hpp>
@@ -262,7 +266,6 @@ void interprocess_condvar_checks()
     });
     while (stage.load() != 1)
         std::this_thread::yield();
-    m.unlock();
     m.lock(); // the waiter is inside wait() and has released the mutex
     stage = 2;
     cv.notify_all();
@@ -273,6 +276,217 @@ void interprocess_condvar_checks()
     cv.release_shared_part();
     cv.close();
     check(cv.m_shared_part == nullptr, "close detaches");
+}
+// decimal128.cpp: every member, and above all realm_binary64_to_bid128 (the
+// Decimal128(double) path), which no trace reaches (traces store raw BID
+// words). Large sweeps print a hash of their results; the stacks must agree.
+struct Fnv {
+    uint64_t h = 1469598103934665603ull;
+    void add(uint64_t v)
+    {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v >> (8 * i)) & 0xff;
+            h *= 1099511628211ull;
+        }
+    }
+    void add(const realm::Decimal128& d)
+    {
+        add(d.raw()->w[0]);
+        add(d.raw()->w[1]);
+    }
+    void add(const std::string& s)
+    {
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ull;
+        }
+        add(uint64_t(s.size()));
+    }
+};
+
+struct Lcg {
+    uint64_t s = 0x9e3779b97f4a7c15ull;
+    uint64_t next()
+    {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        return s ^ (s >> 29);
+    }
+};
+
+void print_dec(const char* what, const realm::Decimal128& d)
+{
+    std::printf("  %s: %016llx:%016llx %s\n", what, (unsigned long long)d.raw()->w[1],
+                (unsigned long long)d.raw()->w[0], d.to_string().c_str());
+}
+
+void decimal128_checks()
+{
+    using realm::Decimal128;
+    using realm::StringData;
+    const double specials[] = {0.0,
+                               -0.0,
+                               1.0,
+                               -1.0,
+                               0.1,
+                               0.3,
+                               2.5,
+                               1e-7,
+                               123456789.125,
+                               1e15,
+                               1e16,
+                               9007199254740993.0,
+                               1e300,
+                               -1e-300,
+                               5e-324,
+                               2.2250738585072014e-308,
+                               2.225073858507201e-308,
+                               1.7976931348623157e308,
+                               std::numeric_limits<double>::infinity(),
+                               -std::numeric_limits<double>::infinity(),
+                               std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::signaling_NaN(),
+                               3.0517578125e-05,
+                               0.0009765625};
+    for (double v : specials) {
+        char label[64];
+        std::snprintf(label, sizeof label, "double %.17g d15", v);
+        print_dec(label, Decimal128(v));
+        std::snprintf(label, sizeof label, "double %.17g d7", v);
+        print_dec(label, Decimal128(v, Decimal128::RoundTo::Digits7));
+    }
+    // Every exponent, many significands, both precisions.
+    Fnv h;
+    Lcg rng;
+    for (int i = 0; i < 200000; ++i) {
+        uint64_t bits = rng.next();
+        double v;
+        std::memcpy(&v, &bits, sizeof v);
+        h.add(Decimal128(v));
+        h.add(Decimal128(v, Decimal128::RoundTo::Digits7));
+    }
+    for (int e = -1074; e <= 1023; ++e) {
+        for (double m : {1.0, 1.5, 1.1, 1.9999999999999998, 1.2345678901234567}) {
+            double v = std::ldexp(m, e);
+            h.add(Decimal128(v));
+            h.add(Decimal128(-v, Decimal128::RoundTo::Digits7));
+        }
+    }
+    for (int i = -400; i <= 400; ++i) {
+        h.add(Decimal128(std::pow(10.0, i)));
+        h.add(Decimal128(i / 7.0));
+        h.add(Decimal128(float(i) / 3.0f)); // the float constructor: Digits7
+    }
+    std::printf("  Decimal128(double) sweep hash: %016llx\n", (unsigned long long)h.h);
+
+    // Integer and BID constructors.
+    print_dec("int64 min", Decimal128(std::numeric_limits<int64_t>::min()));
+    print_dec("int64 -5", Decimal128(int64_t(-5)));
+    print_dec("int 42", Decimal128(42));
+    print_dec("default", Decimal128());
+    print_dec("uint64 max", Decimal128(std::numeric_limits<uint64_t>::max()));
+    print_dec("null", Decimal128(realm::null()));
+    print_dec("bid32 null", Decimal128(Decimal128::Bid32(0x7c0000aa)));
+    print_dec("bid32 1.5", Decimal128(Decimal128::Bid32(0x3080000f)));
+    print_dec("bid64 null", Decimal128(Decimal128::Bid64(0x7c000000000000aaull)));
+    print_dec("bid64 -7", Decimal128(Decimal128::Bid64(0xb1c0000000000007ull)));
+    print_dec("parts", Decimal128(Decimal128::Bid128{{12345, 0}}, -3, true));
+    print_dec("nan(17)", Decimal128::nan("17"));
+
+    // Strings.
+    Fnv hs;
+    const char* strs[] = {"0", "-0", "1.5", "1E+10", "-123.456e-7", "NaN", "-Inf", "inf", "abc", "",
+                          "12345678901234567890123456789012345", "0.000000000000000000000000000000001",
+                          "9.999999999999999999999999999999999E6144", "1e-6200", "+3.", ".5"};
+    for (const char* t : strs) {
+        Decimal128 d{StringData(t)};
+        char label[96];
+        std::snprintf(label, sizeof label, "string \"%s\" valid=%d", t, int(Decimal128::is_valid_str(StringData(t))));
+        print_dec(label, d);
+        hs.add(d.to_string());
+    }
+
+    // Arithmetic, comparison, narrowing, to_int, to_string over a value grid.
+    std::vector<Decimal128> vals = {Decimal128(0),
+                                    Decimal128(1),
+                                    Decimal128(-1),
+                                    Decimal128(0.1),
+                                    Decimal128(1e20),
+                                    Decimal128(-3.75),
+                                    Decimal128(realm::null()),
+                                    Decimal128::nan("1"),
+                                    Decimal128::nan("2"),
+                                    Decimal128(StringData("Inf")),
+                                    Decimal128(StringData("1E-6176")),
+                                    Decimal128(StringData("12345678901234567890123456789012")),
+                                    Decimal128(Decimal128::Bid128{{0, 1}}, 5, false),
+                                    Decimal128(int64_t(9223372036854775807))};
+    Fnv ha;
+    for (auto& a : vals) {
+        for (auto& b : vals) {
+            ha.add(uint64_t(a == b) | uint64_t(a != b) << 1 | uint64_t(a < b) << 2 | uint64_t(a > b) << 3 |
+                   uint64_t(a <= b) << 4 | uint64_t(a >= b) << 5);
+            ha.add(uint64_t(int64_t(a.compare(b))));
+            ha.add(a * b);
+            ha.add(a / b);
+            Decimal128 s = a;
+            s += b;
+            ha.add(s);
+            s = a;
+            s -= b;
+            ha.add(s);
+        }
+        ha.add(a * int64_t(-3));
+        ha.add(a * size_t(7));
+        ha.add(a * 11);
+        ha.add(a / int64_t(-3));
+        ha.add(a / size_t(7));
+        ha.add(a / 11);
+        int64_t iv = 0;
+        ha.add(uint64_t(a.to_int(iv)));
+        ha.add(uint64_t(iv));
+        auto b32 = a.to_bid32();
+        ha.add(b32 ? uint64_t(b32->u) : 0xdeadull);
+        auto b64 = a.to_bid64();
+        ha.add(b64 ? b64->w : 0xdeadull);
+        Decimal128::Bid128 c;
+        int ex;
+        bool sg;
+        a.unpack(c, ex, sg);
+        ha.add(c.w[0]);
+        ha.add(c.w[1]);
+        ha.add(uint64_t(int64_t(ex)));
+        ha.add(uint64_t(sg));
+        ha.add(uint64_t(a.is_null()) | uint64_t(a.is_nan()) << 1);
+        ha.add(a.to_string());
+        std::printf("  value %s: to_bid32=%s to_bid64=%s\n", a.to_string().c_str(), b32 ? "yes" : "no",
+                    b64 ? "yes" : "no");
+    }
+    std::printf("  Decimal128 strings hash: %016llx, operations hash: %016llx\n", (unsigned long long)hs.h,
+                (unsigned long long)ha.h);
+
+    // Bid32 equality across exponents.
+    Fnv hb;
+    Lcg r2;
+    for (int i = 0; i < 100000; ++i) {
+        uint32_t x = uint32_t(r2.next());
+        uint32_t y = (i % 3 == 0) ? x : uint32_t(r2.next());
+        if (i % 5 == 0)
+            y = (x & 0x807fffff) | ((((x >> 23) & 0xff) + 1) << 23);
+        hb.add(uint64_t(Decimal128::Bid32(x) == Decimal128::Bid32(y)));
+    }
+    std::printf("  Bid32 == hash: %016llx, 1.0 vs 10E-1: %d\n", (unsigned long long)hb.h,
+                int(Decimal128::Bid32(0x32800001) == Decimal128::Bid32(0x3200000a)));
+    // Value-equal pairs whose exponents differ by 0..8 (the limit is 6 digits of rescale).
+    std::printf("  Bid32 == by exponent gap:");
+    for (uint32_t gap = 0; gap <= 8; ++gap) {
+        uint32_t sig = 1, scaled = 1;
+        for (uint32_t k = 0; k < gap; ++k)
+            scaled *= 10;
+        uint32_t big = 0x32800000 | sig;                        // 1 * 10^0
+        uint32_t small = ((0x65u - gap) << 23) | (scaled & 0x7fffff); // 10^gap * 10^-gap
+        std::printf(" %u:%d", gap, int(Decimal128::Bid32(big) == Decimal128::Bid32(small)));
+    }
+    std::printf("\n");
 }
 } // namespace
 
@@ -325,6 +539,7 @@ int main()
     file_mapper_errors();
     thread_errors();
     interprocess_condvar_checks();
+    decimal128_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
