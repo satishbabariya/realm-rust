@@ -66,6 +66,9 @@
 #include <system_error>
 #include <sys/mman.h>
 #include <cerrno>
+#include <realm/util/thread.hpp>
+#include <realm/util/backtrace.hpp>
+#include <pthread.h>
 #undef private
 #undef protected
 
@@ -74,6 +77,9 @@
 using namespace realm;
 using ClusterNodeState = ClusterNode::State;
 using CascadeLink = CascadeState::Link;
+
+// util::bad_alloc's vtable, to locate both of its vptrs.
+extern "C" const char util_bad_alloc_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt9bad_allocEE");
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
 #define SZ(T) std::printf("pub const %s_SIZE: usize = %zu;\n", #T, sizeof(T))
@@ -824,6 +830,53 @@ int main()
         std::printf("pub const MS_SYNC: i32 = %d;\n", MS_SYNC);
         std::printf("pub const EAGAIN: i32 = %d;\npub const EMFILE: i32 = %d;\n", EAGAIN, EMFILE);
         std::printf("pub const ENOMEM: i32 = %d;\npub const EINTR: i32 = %d;\n", ENOMEM, EINTR);
+    }
+    {
+        // util/thread.cpp: the pthread objects it initialises, the error codes
+        // it classifies, and util::bad_alloc (ExceptionWithBacktrace<std::bad_alloc>).
+        using util::Mutex;
+        using util::CondVar;
+        using RobustMutexNotRecoverable = util::RobustMutex::NotRecoverable;
+        SZ(Mutex);
+        SZ(CondVar);
+        SZ(RobustMutexNotRecoverable);
+        std::printf("pub const PthreadMutexattr_SIZE: usize = %zu;\n", sizeof(pthread_mutexattr_t));
+        std::printf("pub const PthreadCondattr_SIZE: usize = %zu;\n", sizeof(pthread_condattr_t));
+        std::printf("pub const PTHREAD_PROCESS_SHARED: i32 = %d;\n", PTHREAD_PROCESS_SHARED);
+        std::printf("pub const PTHREAD_MUTEX_ROBUST: i32 = %d;\n", PTHREAD_MUTEX_ROBUST);
+        std::printf("pub const EBUSY: i32 = %d;\npub const EDEADLK: i32 = %d;\n", EBUSY, EDEADLK);
+        std::printf("pub const EINVAL: i32 = %d;\npub const EPERM: i32 = %d;\n", EINVAL, EPERM);
+        std::printf("pub const EOWNERDEAD: i32 = %d;\npub const ENOTRECOVERABLE: i32 = %d;\n", EOWNERDEAD,
+                    ENOTRECOVERABLE);
+        struct BadAllocProbe : util::bad_alloc {
+            void print() const
+            {
+                const char* self = reinterpret_cast<const char*>(this);
+                const util::detail::ExceptionWithBacktraceBase& b = *this;
+                const char* base = reinterpret_cast<const char*>(&b);
+                std::printf("pub const UtilBadAlloc_SIZE: usize = %zu;\n", sizeof(util::bad_alloc));
+                std::printf("pub const UtilBadAlloc_base: usize = %zu;\n", size_t(base - self));
+                std::printf("pub const UtilBadAlloc_m_backtrace: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_backtrace) - self));
+                std::printf("pub const UtilBadAlloc_m_has_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_has_materialized_message) - self));
+                std::printf("pub const UtilBadAlloc_m_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_materialized_message) - self));
+                std::printf("pub const Backtrace_SIZE: usize = %zu;\n", sizeof(util::Backtrace));
+            }
+        };
+        BadAllocProbe probe;
+        probe.print();
+        // Both vptrs of a constructed util::bad_alloc, as byte offsets into its vtable.
+        util::bad_alloc ba;
+        const char* vt = util_bad_alloc_vtable;
+        const char* vp0;
+        const char* vp1;
+        const util::detail::ExceptionWithBacktraceBase& bb = ba;
+        std::memcpy(&vp0, &ba, sizeof(vp0));
+        std::memcpy(&vp1, &bb, sizeof(vp1));
+        std::printf("pub const UtilBadAlloc_vptr0: usize = %zu;\n", size_t(vp0 - vt));
+        std::printf("pub const UtilBadAlloc_vptr1: usize = %zu;\n", size_t(vp1 - vt));
     }
     return 0;
 }

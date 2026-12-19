@@ -1710,3 +1710,66 @@ helpers did neither.
   the guard before dropping it. A short `std::string` points into its own
   buffer, so the moved copy looked like a heap string and `free()` aborted.
   Destroy guarded objects in place with `CxxObj::destroy()`.
+
+## util/thread.cpp (unit 35)
+
+Reached by every trace: `DB` sets up its process-shared, robust mutexes and
+condition variables through `Mutex::init_as_process_shared`,
+`RobustMutex::low_level_lock` / `is_valid` and `CondVar(process_shared_tag)`.
+The rest are error paths of the header-inline lock and wait code.
+
+Build configuration, read off the oracle object rather than the source:
+- Robust and process-shared pthreads are on (glibc >= 2.12), so the
+  `EOWNERDEAD` / `ENOTRECOVERABLE` cases exist.
+- `Thread::set_name` is `ret` and `Thread::get_name` is `return false`: the TU
+  is compiled without `_GNU_SOURCE` or `REALM_HAVE_PTHREAD_{SET,GET}NAME`. The
+  port mirrors the stubs. Check the disassembly before porting an `#if` maze.
+- Assertions are off, so `REALM_ASSERT(r == 0)` disappears.
+
+Port notes:
+- `REALM_TERMINATE` prints `__FILE__:__LINE__` first. CMake compiles by
+  absolute path, so the crate now has a `build.rs` that exports
+  `REALM_UPSTREAM_SRC` (`<repo>/upstream/src/realm`, derived lexically from
+  the crate's location). The line numbers are upstream's. **Under ccache with
+  `CCACHE_BASEDIR` (CI), `__FILE__` is rewritten relative to the compile
+  directory: `../../upstream/src/realm/...`.** The first CI run failed on
+  exactly that, so build.rs mirrors it when `CMAKE_CXX_COMPILER_LAUNCHER`
+  names ccache and the source is under the base.
+- `RobustMutex::NotRecoverable` (vtable, RTTI, D0/D1/D2, `what`): thread.o is
+  the only definer, so they are defined in Rust.
+- **`util::bad_alloc` (`ExceptionWithBacktrace<std::bad_alloc>`) has two
+  definers, thread.o and demangle.o, and thread.o comes first in
+  librealm.a.** Referencing its vtable from Rust extracted thread.o
+  (duplicate symbols). Its base `detail::ExceptionWithBacktraceBase` has
+  vtable and RTTI whose first definer is output_stream.o (already ported), so
+  referencing those extracted output_stream.o. All of them are defined in
+  Rust: the `__vmi_class_type_info` (two public bases, offset_flags 0x2 and
+  0x802), the two-group vtable (the secondary group at byte 48 has offset-to-top
+  -8 and the `message` thunk), D0/D1/D2, `what` (`materialize_message` on the base) and `message`.
+  Rule: for a weak symbol, check the first definer in archive order, not only
+  the number of definers.
+- The throw builds the object as GCC inlines the constructor: both base
+  vptrs, `Backtrace::capture()` (sret) into offset 16, the flag, an empty SSO
+  string, then the most-derived vptrs.
+- `std::system_error` reuses file_mapper's `throw_std_system_error`.
+
+unwind-check (differential) now covers this unit: robust-mutex owner death
+(`EOWNERDEAD` through lock and trylock, recovery, unrecoverable state and
+`NotRecoverable` from lock, trylock and `handle_wait_error`), every
+init/attr_init error (`util::bad_alloc` by type and `message()`, since
+`what()` carries a backtrace, and `std::system_error`), and every
+`REALM_TERMINATE`. Those run in a forked child, and the probe compares the
+first stderr line and the signal. The probe also prints `typeid(e).name()`
+for every exception now (PR40 review).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `low_level_lock` reports a dead owner on success | not caught by traces: `DB` runs recovery, which writes nothing |
+| `is_valid` inverted | not caught by traces |
+| `is_valid` does not unlock after a successful trylock | caught: the hybrid hangs (run stopped by hand) |
+| EPERM text with a space after the colon | caught by unwind-check |
+| ENOMEM not mapped to `util::bad_alloc` | caught by unwind-check |
+| trylock `EOWNERDEAD` returns 1 | caught by unwind-check |
+| `destroy_failed` line 165 | caught by unwind-check |

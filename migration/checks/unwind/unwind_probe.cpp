@@ -21,6 +21,7 @@
 #include <sstream>
 #include <iostream>
 #define private public
+#define protected public
 #include <realm/impl/transact_log.hpp>
 #include <realm/query_value.hpp>
 #include <realm/util/to_string.hpp>
@@ -31,7 +32,15 @@
 #include <cerrno>
 #include <sys/mman.h>
 #include <system_error>
+#include <realm/util/thread.hpp>
+#include <realm/util/backtrace.hpp>
+#include <csignal>
+#include <thread>
+#include <typeinfo>
+#include <sys/wait.h>
+#include <unistd.h>
 #undef private
+#undef protected
 
 extern "C" unsigned realm_rs_units_ported() __attribute__((weak));
 
@@ -58,15 +67,21 @@ void report(const char* what, F&& f)
         f();
         std::printf("  %s: no exception\n", what);
     }
+    // typeid names the concrete type thrown, not just the handler's.
     catch (const realm::Exception& e) {
-        std::printf("  %s: realm::Exception code=%d what=\"%s\"\n", what, int(e.code()), e.what());
+        std::printf("  %s: %s code=%d what=\"%s\"\n", what, typeid(e).name(), int(e.code()), e.what());
     }
     catch (const std::system_error& e) {
-        std::printf("  %s: std::system_error code=%d cat=%s what=\"%s\"\n", what, e.code().value(),
+        std::printf("  %s: %s code=%d cat=%s what=\"%s\"\n", what, typeid(e).name(), e.code().value(),
                     e.code().category().name(), e.what());
     }
     catch (const std::exception& e) {
-        std::printf("  %s: std::exception what=\"%s\"\n", what, e.what());
+        // An ExceptionWithBacktrace's what() appends a backtrace, whose
+        // addresses differ between the stacks: print message() instead.
+        if (auto b = dynamic_cast<const realm::util::detail::ExceptionWithBacktraceBase*>(&e))
+            std::printf("  %s: %s with backtrace, message=\"%s\"\n", what, typeid(e).name(), b->message());
+        else
+            std::printf("  %s: %s what=\"%s\"\n", what, typeid(e).name(), e.what());
     }
 }
 
@@ -98,6 +113,119 @@ void file_mapper_errors()
         void* r = mmap_fixed(-1, p, page_size(), File::access_ReadOnly, 0);
         std::printf("  mmap_fixed bad fd returned MAP_FAILED: %s\n", r == MAP_FAILED ? "yes" : "no");
     });
+}
+// Run f in a child process and print the first line it writes to stderr and
+// how it ended. util::terminate prints "<file>:<line>: <version> <message>"
+// first; the backtrace after it differs between the stacks and is dropped.
+template <class F>
+void report_terminate(const char* what, F&& f)
+{
+    std::fflush(stdout);
+    int fds[2];
+    if (pipe(fds) != 0) {
+        check(false, "pipe");
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 2);
+        close(fds[0]);
+        f();
+        _exit(0);
+    }
+    close(fds[1]);
+    std::string out;
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0)
+        out.append(buf, size_t(n));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    std::string first = out.substr(0, out.find('\n'));
+    std::printf("  %s: %s | %s\n", what, first.c_str(),
+                WIFSIGNALED(status) ? (WTERMSIG(status) == SIGABRT ? "SIGABRT" : "other signal") : "exited");
+}
+
+// util/thread.cpp: robust-mutex recovery, the throw sites, and every
+// REALM_TERMINATE.
+void thread_errors()
+{
+    using namespace realm::util;
+    std::string name = "unchanged";
+    Thread::set_name("unwind-probe-thread-name");
+    bool got = Thread::get_name(name);
+    std::printf("  Thread::get_name: %d \"%s\"\n", int(got), name.c_str());
+
+    // A robust mutex whose owner dies: EOWNERDEAD, recovered.
+    auto* m1 = new RobustMutex; // leaked: destroying a mutex in odd states may terminate
+    std::thread([&] { std::printf("  owner lock: %d\n", int(m1->low_level_lock())); }).join();
+    std::printf("  is_valid after owner death: %d\n", int(m1->is_valid()));
+    std::printf("  try_low_level_lock after owner death: %d\n", m1->try_low_level_lock());
+    m1->mark_as_consistent();
+    std::printf("  try_low_level_lock while held: %d\n", m1->try_low_level_lock());
+    m1->unlock();
+    std::printf("  low_level_lock after recovery: %d\n", int(m1->low_level_lock()));
+    m1->unlock();
+    std::printf("  is_valid after recovery: %d\n", int(m1->is_valid()));
+
+    // is_valid() above took the dead owner's lock (the upstream FIXME); a
+    // fresh orphan reports EOWNERDEAD through try_low_level_lock.
+    auto* m3 = new RobustMutex;
+    std::thread([&] { m3->low_level_lock(); }).join();
+    std::printf("  try_low_level_lock after owner death: %d\n", m3->try_low_level_lock());
+    m3->mark_as_consistent();
+    m3->unlock();
+
+    // Owner dies and the next owner unlocks without recovering: unrecoverable.
+    auto* m2 = new RobustMutex;
+    std::thread([&] { m2->low_level_lock(); }).join();
+    std::printf("  low_level_lock after owner death: %d\n", int(m2->low_level_lock()));
+    m2->unlock();
+    report("low_level_lock unrecoverable", [&] { m2->low_level_lock(); });
+    report("try_low_level_lock unrecoverable", [&] { m2->try_low_level_lock(); });
+    std::printf("  is_valid unrecoverable: %d\n", int(m2->is_valid()));
+
+    auto* cv = new CondVar(CondVar::process_shared_tag());
+    report("handle_wait_error EOWNERDEAD", [&] { cv->handle_wait_error(EOWNERDEAD); });
+    report("handle_wait_error ENOTRECOVERABLE", [&] { cv->handle_wait_error(ENOTRECOVERABLE); });
+    delete cv;
+    {
+        Mutex shared(Mutex::process_shared_tag{});
+        shared.lock();
+        std::printf("  process-shared mutex try_lock while held: %d\n", int(shared.try_lock()));
+        shared.unlock();
+    }
+
+    report("Mutex::init_failed ENOMEM", [] { Mutex::init_failed(ENOMEM); });
+    report("Mutex::init_failed EAGAIN", [] { Mutex::init_failed(EAGAIN); });
+    report("Mutex::attr_init_failed ENOMEM", [] { Mutex::attr_init_failed(ENOMEM); });
+    report("Mutex::attr_init_failed EINVAL", [] { Mutex::attr_init_failed(EINVAL); });
+    report("CondVar::init_failed ENOMEM", [] { CondVar::init_failed(ENOMEM); });
+    report("CondVar::init_failed EBUSY", [] { CondVar::init_failed(EBUSY); });
+    report("CondVar::attr_init_failed ENOMEM", [] { CondVar::attr_init_failed(ENOMEM); });
+    report("CondVar::attr_init_failed EINVAL", [] { CondVar::attr_init_failed(EINVAL); });
+    // util::bad_alloc also caught as std::bad_alloc, and destroyed by the runtime.
+    bool caught = false;
+    try {
+        Mutex::init_failed(ENOMEM);
+    }
+    catch (const std::bad_alloc&) {
+        caught = true;
+    }
+    check(caught, "util::bad_alloc thrown by Rust is caught as std::bad_alloc");
+
+    report_terminate("Mutex::destroy_failed EBUSY", [] { Mutex::destroy_failed(EBUSY); });
+    report_terminate("Mutex::destroy_failed EINVAL", [] { Mutex::destroy_failed(EINVAL); });
+    report_terminate("Mutex::lock_failed EDEADLK", [] { Mutex::lock_failed(EDEADLK); });
+    report_terminate("Mutex::lock_failed EINVAL", [] { Mutex::lock_failed(EINVAL); });
+    report_terminate("Mutex::lock_failed EAGAIN", [] { Mutex::lock_failed(EAGAIN); });
+    report_terminate("Mutex::lock_failed EPERM", [] { Mutex::lock_failed(EPERM); });
+    report_terminate("CondVar::destroy_failed EBUSY", [] { CondVar::destroy_failed(EBUSY); });
+    report_terminate("CondVar::destroy_failed EINVAL", [] { CondVar::destroy_failed(EINVAL); });
+    report_terminate("handle_wait_error EINVAL", [] { CondVar* c = nullptr; c->handle_wait_error(EINVAL); });
+    report_terminate("handle_wait_error EPERM", [] { CondVar* c = nullptr; c->handle_wait_error(EPERM); });
+    report_terminate("handle_wait_error EIO", [] { CondVar* c = nullptr; c->handle_wait_error(EIO); });
 }
 } // namespace
 
@@ -148,6 +276,7 @@ int main()
     check(caught, "InvalidQueryArgError thrown by Rust (TypeOfValue) is caught");
 
     file_mapper_errors();
+    thread_errors();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
