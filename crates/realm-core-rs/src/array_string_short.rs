@@ -36,17 +36,17 @@ const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 static EMPTY: [u8; 1] = [0];
 
 impl StringData {
-    const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
+    pub const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
     #[inline]
     fn empty() -> StringData {
         StringData { data: EMPTY.as_ptr(), size: 0 }
     }
     #[inline]
-    fn is_null(self) -> bool {
+    pub fn is_null(self) -> bool {
         self.data.is_null()
     }
     /// `operator==(StringData, StringData)`: size, nullness, then bytes.
-    unsafe fn eq(self, b: StringData) -> bool {
+    pub unsafe fn eq(self, b: StringData) -> bool {
         self.size == b.size
             && self.is_null() == b.is_null()
             && (self.size == 0 || core::slice::from_raw_parts(self.data, self.size) == core::slice::from_raw_parts(b.data, b.size))
@@ -84,7 +84,7 @@ unsafe fn block_size(data: *const u8, w: usize) -> usize {
 }
 
 /// `StringData ArrayStringShort::get(size_t) const noexcept` (inline)
-unsafe fn get(this: *const u8, ndx: usize) -> StringData {
+pub(crate) unsafe fn get(this: *const u8, ndx: usize) -> StringData {
     let a = ArrayPtr(this.cast_mut());
     let w = width(a);
     if w == 0 {

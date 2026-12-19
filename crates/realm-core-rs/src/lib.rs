@@ -46,6 +46,8 @@ pub mod array_blobs_big;
 pub mod array_binary;
 #[cfg(not(test))]
 pub mod array_string_short;
+#[cfg(not(test))]
+pub mod array_string;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
