@@ -36,6 +36,10 @@
 #include <realm/util/interprocess_condvar.hpp>
 #include <realm/util/interprocess_mutex.hpp>
 #include <realm/decimal128.hpp>
+#include <realm/mixed.hpp>
+#include <realm/group.hpp>
+#include <realm/table.hpp>
+#include <realm/obj.hpp>
 #include <cmath>
 #include <vector>
 #include <limits>
@@ -488,6 +492,274 @@ void decimal128_checks()
     }
     std::printf("\n");
 }
+
+// Mixed: every out-of-line member over a value grid covering each type, the
+// numeric edge cases (NaNs, +-0, 2^53, int32 bounds) and short/long strings.
+std::string dump(const realm::Mixed& m)
+{
+    using namespace realm;
+    char b[96];
+    if (m.m_type == 0)
+        return "null";
+    std::snprintf(b, sizeof b, "t%u:", m.m_type);
+    std::string s = b;
+    switch (m.get_type()) {
+        case type_String:
+        case type_Binary:
+            s += std::string(m.string_val.data(), m.string_val.size());
+            s += "/" + std::to_string(m.string_val.size());
+            break;
+        case type_Float: {
+            uint32_t u;
+            std::memcpy(&u, &m.float_val, 4);
+            std::snprintf(b, sizeof b, "%08x", u);
+            s += b;
+            break;
+        }
+        case type_Bool:
+            s += m.bool_val ? "1" : "0";
+            break;
+        case type_ObjectId:
+            for (int i = 0; i < 12; ++i) {
+                std::snprintf(b, sizeof b, "%02x", ((const unsigned char*)&m.id_val)[i]);
+                s += b;
+            }
+            break;
+        case type_Timestamp:
+            std::snprintf(b, sizeof b, "%lld.%d", (long long)m.date_val.get_seconds(), m.date_val.get_nanoseconds());
+            s += b;
+            break;
+        case type_TypedLink:
+            std::snprintf(b, sizeof b, "%u/%lld", m.link_val.get_table_key().value,
+                          (long long)m.link_val.get_obj_key().value);
+            s += b;
+            break;
+        default: {
+            uint64_t w[2];
+            std::memcpy(w, &m.int_val, 16);
+            if (m.get_type() == type_Int || m.get_type() == type_Double || m.get_type() == type_Link ||
+                m.get_type() == type_TypeOfValue || m.get_type() >= type_List)
+                w[1] = 0; // only 8 bytes are set
+            std::snprintf(b, sizeof b, "%016llx:%016llx", (unsigned long long)w[1], (unsigned long long)w[0]);
+            s += b;
+        }
+    }
+    return s;
+}
+
+std::vector<realm::Mixed> mixed_values(std::vector<std::string>& keep)
+{
+    using namespace realm;
+    std::vector<Mixed> v;
+    v.push_back(Mixed());
+    for (int64_t i : {int64_t(0), int64_t(1), int64_t(-1), int64_t(7), int64_t(1) << 53, (int64_t(1) << 53) + 1,
+                      -(int64_t(1) << 53) - 1, std::numeric_limits<int64_t>::min(),
+                      std::numeric_limits<int64_t>::max(), int64_t(2147483647), int64_t(-2147483648LL),
+                      int64_t(1) << 40})
+        v.push_back(Mixed(i));
+    v.push_back(Mixed(true));
+    v.push_back(Mixed(false));
+    auto fbits = [](uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; };
+    auto dbits = [](uint64_t u) { double d; std::memcpy(&d, &u, 8); return d; };
+    for (float f : {0.0f, -0.0f, 1.5f, -2.0f, 3e9f, 2147483648.0f, -2147483648.0f, 1e20f, 0.1f,
+                    std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+                    fbits(0x7fc00000), fbits(0xffc00001), fbits(0x7fc000aa), 16777217.0f})
+        v.push_back(Mixed(f));
+    for (double d : {0.0, -0.0, 1.5, -2.0, 0.1, 9007199254740993.0, 9223372036854775808.0,
+                     -9223372036854775808.0, 1e300, 2147483647.0, 2147483648.0, -2147483649.0, -2147483648.5,
+                     std::numeric_limits<double>::infinity(), dbits(0x7ff8000000000000ull),
+                     dbits(0xfff8000000000001ull), dbits(0x7ff80000000000aaull), 4611686018427387904.5})
+        v.push_back(Mixed(d));
+    for (const char* t : {"", "a", "ab", "b", "abc\xff", "this string is longer than fifteen", "\x80\x01"})
+        keep.push_back(t);
+    keep.push_back(std::string("\0z", 2));
+    for (auto& t : keep)
+        v.push_back(Mixed(StringData(t)));
+    for (auto& t : keep)
+        v.push_back(Mixed(BinaryData(t.data(), t.size())));
+    v.push_back(Mixed(Timestamp(0, 0)));
+    v.push_back(Mixed(Timestamp(-5, -7)));
+    v.push_back(Mixed(Timestamp(5, 999999999)));
+    v.push_back(Mixed(Timestamp(5, 1)));
+    v.push_back(Mixed(ObjectId("000000000000000000000000")));
+    v.push_back(Mixed(ObjectId("ffeeddccbbaa998877665544")));
+    v.push_back(Mixed(ObjectId("ffeeddccbbaa998877665545")));
+    for (const char* d : {"0", "1", "-1", "1.5", "9007199254740993", "1E-3", "-2.5E400", "123456789012345678901234"})
+        v.push_back(Mixed(Decimal128(d)));
+    v.push_back(Mixed(Decimal128::nan("1")));
+    v.push_back(Mixed(ObjKey(5)));
+    v.push_back(Mixed(ObjKey(-3)));
+    v.push_back(Mixed(ObjLink(TableKey(2), ObjKey(9))));
+    v.push_back(Mixed(ObjLink(TableKey(1), ObjKey(10))));
+    v.push_back(Mixed(ObjLink(TableKey(2), ObjKey(-9))));
+    v.push_back(Mixed(UUID("01234567-9abc-4def-9012-3456789abcde")));
+    v.push_back(Mixed(UUID("f1234567-9abc-4def-9012-3456789abcde")));
+    for (int64_t a : {1, 2, 3, 6}) {
+        Mixed m;
+        m.m_type = int(type_TypeOfValue) + 1;
+        m.int_val = a;
+        v.push_back(m);
+    }
+    v.push_back(Mixed(0, CollectionType::List));
+    v.push_back(Mixed(0, CollectionType::Set));
+    v.push_back(Mixed(0, CollectionType::Dictionary));
+    return v;
+}
+
+void mixed_checks()
+{
+    using namespace realm;
+    std::printf("Mixed\n");
+    std::vector<std::string> keep;
+    auto vals = mixed_values(keep);
+    auto is = [](const Mixed& m, DataType t) { return m.m_type == unsigned(int(t) + 1); };
+    auto uncomparable = [&](const Mixed& m) { return false && is(m, type_Mixed); };
+    (void)uncomparable;
+
+    Fnv hc, ht, hx, hh, hi, ha, hs, he;
+    for (size_t i = 0; i < vals.size(); ++i) {
+        const Mixed& a = vals[i];
+        for (size_t j = 0; j < vals.size(); ++j) {
+            const Mixed& b = vals[j];
+            // TypeOfValue against any other type hits the release assert (checked below).
+            if (is(a, type_TypeOfValue) == is(b, type_TypeOfValue)) {
+                int c = a.compare(b);
+                hc.add(uint64_t(int64_t(c)));
+            }
+            ht.add(uint64_t(Mixed::types_are_comparable(a, b)));
+            // Arithmetic: the result's value bits (never pointers: string/binary give null).
+            for (int op = 0; op < 4; ++op) {
+                if (op == 3 && is(a, type_Int) && is(b, type_Int) && a.int_val == std::numeric_limits<int64_t>::min() &&
+                    b.int_val == -1)
+                    continue; // traps (idiv)
+                Mixed r = op == 0 ? a + b : op == 1 ? a - b : op == 2 ? a * b : a / b;
+                hx.add(dump(r));
+            }
+        }
+        if (!is(a, type_Link) && !is(a, type_Mixed))
+            hh.add(uint64_t(a.hash()));
+        if (!is(a, type_Link) && !is(a, type_Set) && !is(a, type_TypeOfValue)) {
+            std::array<char, 16> buf;
+            buf.fill('#');
+            StringData d = a.get_index_data(buf);
+            hi.add(std::string(d.is_null() ? "<null>" : std::string(d.data(), d.size())));
+        }
+        if (a.m_type) {
+            // to_string on a Binary byte >= 0x80 indexes hex_chars with a negative
+            // signed char: the oracle prints bytes of the jump table linked before
+            // the array, which depend on the binary's layout. Not compared.
+            bool high = false;
+            if (is(a, type_Binary))
+                for (char c : std::string(a.binary_val.data(), a.binary_val.size()))
+                    high |= c < 0;
+            if (!high) {
+                hs.add(a.to_string(100));
+                hs.add(a.to_string(4));
+                hs.add(a.to_string(0));
+            }
+            std::ostringstream os;
+            os << a;
+            hs.add(os.str());
+            // export_to_type for the numeric common types of this value.
+            auto t = a.get_type();
+            if (t == type_Int)
+                he.add(uint64_t(a.export_to_type<int64_t>()));
+            float f = a.export_to_type<float>();
+            uint32_t fu;
+            std::memcpy(&fu, &f, 4);
+            he.add(uint64_t(fu));
+            double d = a.export_to_type<double>();
+            uint64_t du;
+            std::memcpy(&du, &d, 8);
+            he.add(du);
+            he.add(a.export_to_type<Decimal128>());
+            StringData sd = a.export_to_type<StringData>();
+            BinaryData bd = a.export_to_type<BinaryData>();
+            he.add(std::string(sd.is_null() ? "<n>" : std::string(sd.data(), sd.size())));
+            he.add(std::string(bd.is_null() ? "<n>" : std::string(bd.data(), bd.size())));
+        }
+        Decimal128 acc(0);
+        bool did = a.accumulate_numeric_to(acc);
+        ha.add(uint64_t(did));
+        ha.add(acc);
+    }
+    std::printf("  values %zu compare %016llx comparable %016llx arith %016llx\n", vals.size(),
+                (unsigned long long)hc.h, (unsigned long long)ht.h, (unsigned long long)hx.h);
+    std::printf("  hash %016llx index %016llx text %016llx export %016llx accumulate %016llx\n",
+                (unsigned long long)hh.h, (unsigned long long)hi.h, (unsigned long long)hs.h,
+                (unsigned long long)he.h, (unsigned long long)ha.h);
+    Fnv hd;
+    for (int l = -1; l < 24; ++l)
+        for (int r = -1; r < 24; ++r)
+            hd.add(uint64_t(Mixed::data_types_are_comparable(DataType(l), DataType(r))));
+    std::printf("  data_types_are_comparable %016llx\n", (unsigned long long)hd.h);
+    // A few readable samples.
+    for (size_t i : {size_t(1), size_t(5), size_t(16), size_t(27), size_t(40)})
+        std::printf("  sample %zu: %s | %s\n", i, dump(vals[i]).c_str(), vals[i].to_string(100).c_str());
+    std::printf("  binary text: %s\n", Mixed(BinaryData("\x00\x7f\x1a\x05", 4)).to_string(100).c_str());
+    std::printf("  1 vs 1.0 %d, \"a\" vs 1 %d, nan vs -inf %d\n", Mixed(1).compare(Mixed(1.0)),
+                Mixed("a").compare(Mixed(1)), Mixed(std::nan("")).compare(Mixed(-INFINITY)));
+
+    // optional getters on null and on the matching type.
+    {
+        auto oi = Mixed(int64_t(-4)).get<util::Optional<int64_t>>();
+        auto ob = Mixed(true).get<util::Optional<bool>>();
+        auto of = Mixed(2.5f).get<util::Optional<float>>();
+        auto od = Mixed(-0.25).get<util::Optional<double>>();
+        auto oo = Mixed(ObjectId("ffeeddccbbaa998877665544")).get<util::Optional<ObjectId>>();
+        auto ou = Mixed(UUID("01234567-9abc-4def-9012-3456789abcde")).get<util::Optional<UUID>>();
+        std::printf("  optionals %lld %d %g %g %s %s\n", (long long)*oi, int(*ob), double(*of), *od,
+                    oo->to_string().c_str(), ou->to_string().c_str());
+        Mixed n;
+        std::printf("  null optionals %d%d%d%d%d%d\n", int(bool(n.get<util::Optional<int64_t>>())),
+                    int(bool(n.get<util::Optional<bool>>())), int(bool(n.get<util::Optional<float>>())),
+                    int(bool(n.get<util::Optional<double>>())), int(bool(n.get<util::Optional<ObjectId>>())),
+                    int(bool(n.get<util::Optional<UUID>>())));
+    }
+    // use_buffer: short and long strings, into empty, short and long buffers.
+    for (const char* init : {"", "short", "a buffer that is already on the heap"}) {
+        for (auto& t : keep) {
+            for (int bin = 0; bin < 2; ++bin) {
+                std::string buf = init;
+                Mixed m = bin ? Mixed(BinaryData(t.data(), t.size())) : Mixed(StringData(t));
+                m.use_buffer(buf);
+                bool ok = buf == t && m.string_val.data() == buf.data() && m.string_val.size() == t.size();
+                if (!ok)
+                    std::printf("  use_buffer mismatch for '%s'\n", t.c_str());
+            }
+        }
+        std::string buf = init;
+        Mixed m(int64_t(3));
+        m.use_buffer(buf);
+        std::printf("  use_buffer int leaves '%s' (%s)\n", buf.c_str(), dump(m).c_str());
+    }
+    // Mixed(const Obj&)
+    {
+        Group g;
+        auto t1 = g.add_table("a");
+        auto t2 = g.add_table("b");
+        auto o = t2->create_object();
+        auto o2 = t2->create_object();
+        (void)t1;
+        std::printf("  Mixed(Obj) %s %s\n", dump(Mixed(o)).c_str(), dump(Mixed(o2)).c_str());
+    }
+    report_terminate("Mixed::hash on Link", [] { (void)realm::Mixed(realm::ObjKey(1)).hash(); });
+    report_terminate("Mixed::get_index_data on Set", [] {
+        std::array<char, 16> b;
+        (void)realm::Mixed(0, realm::CollectionType::Set).get_index_data(b);
+    });
+    report_terminate("Mixed::compare TypeOfValue vs Int", [] {
+        realm::Mixed a;
+        a.m_type = int(realm::type_TypeOfValue) + 1;
+        a.int_val = 1;
+        (void)a.compare(realm::Mixed(1));
+    });
+    report_terminate("Mixed::compare on Mixed type", [] {
+        realm::Mixed a;
+        a.m_type = int(realm::type_Mixed) + 1;
+        (void)a.compare(realm::Mixed(1));
+    });
+}
 } // namespace
 
 int main()
@@ -540,6 +812,7 @@ int main()
     thread_errors();
     interprocess_condvar_checks();
     decimal128_checks();
+    mixed_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

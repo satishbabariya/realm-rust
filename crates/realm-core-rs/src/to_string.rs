@@ -30,34 +30,34 @@ use crate::unicode::std_string_dispose;
 const _: () = assert!(L::Printable_SIZE == 24);
 const _: () = assert!(L::StringView_len_then_ptr);
 
-type Ostream = u8;
+pub(crate) type Ostream = u8;
 
 extern "C-unwind" {
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
-    fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
+    pub(crate) fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo5writeEPKcl"]
     fn ostream_write(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo3putEc"]
-    fn ostream_put(out: *mut Ostream, c: i32) -> *mut Ostream;
+    pub(crate) fn ostream_put(out: *mut Ostream, c: i32) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertImEERSoT_"]
-    fn ostream_insert_ulong(out: *mut Ostream, v: u64) -> *mut Ostream;
+    pub(crate) fn ostream_insert_ulong(out: *mut Ostream, v: u64) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
-    fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
+    pub(crate) fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
-    fn ostream_insert_double(out: *mut Ostream, v: f64) -> *mut Ostream;
+    pub(crate) fn ostream_insert_double(out: *mut Ostream, v: f64) -> *mut Ostream;
 
     #[link_name = "_ZNSt7__cxx1118basic_stringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
-    fn stringstream_ctor(this: *mut u8);
+    pub(crate) fn stringstream_ctor(this: *mut u8);
     #[link_name = "_ZNSt7__cxx1118basic_stringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn stringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKSt7__cxx1118basic_stringstreamIcSt11char_traitsIcESaIcEE3strEv"]
-    fn stringstream_str(ret: *mut u8, this: *const u8);
+    pub(crate) fn stringstream_str(ret: *mut u8, this: *const u8);
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
-    fn ostringstream_ctor(this: *mut u8);
+    pub(crate) fn ostringstream_ctor(this: *mut u8);
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
-    fn ostringstream_str(ret: *mut u8, this: *const u8);
+    pub(crate) fn ostringstream_str(ret: *mut u8, this: *const u8);
 
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
     fn ios_imbue(ret: *mut u8, ios: *mut u8, loc: *const u8);
@@ -82,14 +82,14 @@ unsafe fn ios_of(out: *mut Ostream) -> *mut u8 {
 }
 
 /// `out << const char*` (non-null): `__ostream_insert(out, s, strlen(s))`.
-unsafe fn insert_cstr(out: *mut Ostream, s: &core::ffi::CStr) -> *mut Ostream {
+pub(crate) unsafe fn insert_cstr(out: *mut Ostream, s: &core::ffi::CStr) -> *mut Ostream {
     let b = s.to_bytes();
     ostream_insert(out, b.as_ptr(), b.len() as isize)
 }
 
 /// libstdc++'s `operator<<(basic_ostream<char>&, char)`: padded insert when a
 /// width is set, otherwise `put`.
-unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
+pub(crate) unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
     let width = *(ios_of(out).add(L::IosBase_M_width) as *const isize);
     if width != 0 {
         return ostream_insert(out, &c, 1);
@@ -98,18 +98,18 @@ unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
     out
 }
 
-unsafe fn destroy_ostringstream(p: *mut u8) {
+pub(crate) unsafe fn destroy_ostringstream(p: *mut u8) {
     ostringstream_dtor(p)
 }
-unsafe fn destroy_stringstream(p: *mut u8) {
+pub(crate) unsafe fn destroy_stringstream(p: *mut u8) {
     stringstream_dtor(p)
 }
 unsafe fn destroy_locale(p: *mut u8) {
     locale_dtor(p)
 }
 
-const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
-const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
+pub(crate) const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
+pub(crate) const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
 const STRING_WORDS: usize = L::StdString_SIZE / 8;
 
 /// `basic_ios::imbue(const locale&)` returns the old locale by value; the
