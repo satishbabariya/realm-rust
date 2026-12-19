@@ -1,0 +1,612 @@
+# int_nulls - ArrayIntNull: the leaf's null value moving as values arrive.
+#
+# Slot 0 of a nullable-int leaf holds the value that means null: 0 in a new
+# leaf, then the upper bound of the leaf's width. A value outside the width's
+# range moves the null to the upper bound of the width that fits the value,
+# one width further if the value is that bound, and every stored null is
+# rewritten. This trace widens leaves that hold runs of adjacent nulls, stores
+# exactly the bound values (0 into an all-null leaf, 1, 3, 15, 127, 32767),
+# and negative values. All values stay below 2^31 - 1: at width 64 upstream
+# picks the null from a stack address, which is nondeterministic.
+schema rich
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rinsert 9
+rinsert 10
+rinsert 11
+rinsert 12
+rinsert 13
+rinsert 14
+rinsert 15
+rinsert 16
+rinsert 17
+rinsert 18
+rinsert 19
+rinsert 20
+rinsert 21
+rinsert 22
+rinsert 23
+rinsert 24
+rinsert 25
+rinsert 26
+rinsert 27
+rinsert 28
+rinsert 29
+rinsert 30
+rinsert 31
+rinsert 32
+rinsert 33
+rinsert 34
+rinsert 35
+rinsert 36
+rinsert 37
+rinsert 38
+rinsert 39
+rinsert 40
+rinsert 41
+rinsert 42
+rinsert 43
+rinsert 44
+rinsert 45
+rinsert 46
+rinsert 47
+rinsert 48
+rinsert 49
+rinsert 50
+rinsert 51
+rinsert 52
+rinsert 53
+rinsert 54
+rinsert 55
+rinsert 56
+rinsert 57
+rinsert 58
+rinsert 59
+rinsert 60
+rinsert 61
+rinsert 62
+rinsert 63
+rinsert 64
+rinsert 65
+rinsert 66
+rinsert 67
+rinsert 68
+rinsert 69
+rinsert 70
+rinsert 71
+rinsert 72
+rinsert 73
+rinsert 74
+rinsert 75
+rinsert 76
+rinsert 77
+rinsert 78
+rinsert 79
+rinsert 80
+rinsert 81
+rinsert 82
+rinsert 83
+rinsert 84
+rinsert 85
+rinsert 86
+rinsert 87
+rinsert 88
+rinsert 89
+rinsert 90
+rinsert 91
+rinsert 92
+rinsert 93
+rinsert 94
+rinsert 95
+rinsert 96
+rinsert 97
+rinsert 98
+rinsert 99
+rinsert 100
+rinsert 101
+rinsert 102
+rinsert 103
+rinsert 104
+rinsert 105
+rinsert 106
+rinsert 107
+rinsert 108
+rinsert 109
+rinsert 110
+rinsert 111
+rinsert 112
+rinsert 113
+rinsert 114
+rinsert 115
+rinsert 116
+rinsert 117
+rinsert 118
+rinsert 119
+rinsert 120
+rinsert 121
+rinsert 122
+rinsert 123
+rinsert 124
+rinsert 125
+rinsert 126
+rinsert 127
+rinsert 128
+rinsert 129
+rinsert 130
+rinsert 131
+rinsert 132
+rinsert 133
+rinsert 134
+rinsert 135
+rinsert 136
+rinsert 137
+rinsert 138
+rinsert 139
+rinsert 140
+rinsert 141
+rinsert 142
+rinsert 143
+rinsert 144
+rinsert 145
+rinsert 146
+rinsert 147
+rinsert 148
+rinsert 149
+rinsert 150
+rinsert 151
+rinsert 152
+rinsert 153
+rinsert 154
+rinsert 155
+rinsert 156
+rinsert 157
+rinsert 158
+rinsert 159
+rinsert 160
+rinsert 161
+rinsert 162
+rinsert 163
+rinsert 164
+rinsert 165
+rinsert 166
+rinsert 167
+rinsert 168
+rinsert 169
+rinsert 170
+rinsert 171
+rinsert 172
+rinsert 173
+rinsert 174
+rinsert 175
+rinsert 176
+rinsert 177
+rinsert 178
+rinsert 179
+rinsert 180
+rinsert 181
+rinsert 182
+rinsert 183
+rinsert 184
+rinsert 185
+rinsert 186
+rinsert 187
+rinsert 188
+rinsert 189
+rinsert 190
+rinsert 191
+rinsert 192
+rinsert 193
+rinsert 194
+rinsert 195
+rinsert 196
+rinsert 197
+rinsert 198
+rinsert 199
+rinsert 200
+rinsert 201
+rinsert 202
+rinsert 203
+rinsert 204
+rinsert 205
+rinsert 206
+rinsert 207
+rinsert 208
+rinsert 209
+rinsert 210
+rinsert 211
+rinsert 212
+rinsert 213
+rinsert 214
+rinsert 215
+rinsert 216
+rinsert 217
+rinsert 218
+rinsert 219
+rinsert 220
+rinsert 221
+rinsert 222
+rinsert 223
+rinsert 224
+rinsert 225
+rinsert 226
+rinsert 227
+rinsert 228
+rinsert 229
+rinsert 230
+rinsert 231
+rinsert 232
+rinsert 233
+rinsert 234
+rinsert 235
+rinsert 236
+rinsert 237
+rinsert 238
+rinsert 239
+rinsert 240
+rinsert 241
+rinsert 242
+rinsert 243
+rinsert 244
+rinsert 245
+rinsert 246
+rinsert 247
+rinsert 248
+rinsert 249
+rinsert 250
+rinsert 251
+rinsert 252
+rinsert 253
+rinsert 254
+rinsert 255
+rinsert 256
+rinsert 257
+rinsert 258
+rinsert 259
+rinsert 260
+rinsert 261
+rinsert 262
+rinsert 263
+rinsert 264
+rinsert 265
+rinsert 266
+rinsert 267
+rinsert 268
+rinsert 269
+rinsert 270
+rinsert 271
+rinsert 272
+rinsert 273
+rinsert 274
+rinsert 275
+rinsert 276
+rinsert 277
+rinsert 278
+rinsert 279
+rinsert 280
+rinsert 281
+rinsert 282
+rinsert 283
+rinsert 284
+rinsert 285
+rinsert 286
+rinsert 287
+rinsert 288
+rinsert 289
+rinsert 290
+rinsert 291
+rinsert 292
+rinsert 293
+rinsert 294
+rinsert 295
+rinsert 296
+rinsert 297
+rinsert 298
+rinsert 299
+rinsert 300
+rinsert 301
+rinsert 302
+rinsert 303
+rinsert 304
+rinsert 305
+rinsert 306
+rinsert 307
+rinsert 308
+rinsert 309
+rinsert 310
+rinsert 311
+rinsert 312
+rinsert 313
+rinsert 314
+rinsert 315
+rinsert 316
+rinsert 317
+rinsert 318
+rinsert 319
+rinsert 320
+rinsert 321
+rinsert 322
+rinsert 323
+rinsert 324
+rinsert 325
+rinsert 326
+rinsert 327
+rinsert 328
+rinsert 329
+rinsert 330
+rinsert 331
+rinsert 332
+rinsert 333
+rinsert 334
+rinsert 335
+rinsert 336
+rinsert 337
+rinsert 338
+rinsert 339
+rinsert 340
+rinsert 341
+rinsert 342
+rinsert 343
+rinsert 344
+rinsert 345
+rinsert 346
+rinsert 347
+rinsert 348
+rinsert 349
+rinsert 350
+rinsert 351
+rinsert 352
+rinsert 353
+rinsert 354
+rinsert 355
+rinsert 356
+rinsert 357
+rinsert 358
+rinsert 359
+rinsert 360
+rinsert 361
+rinsert 362
+rinsert 363
+rinsert 364
+rinsert 365
+rinsert 366
+rinsert 367
+rinsert 368
+rinsert 369
+rinsert 370
+rinsert 371
+rinsert 372
+rinsert 373
+rinsert 374
+rinsert 375
+rinsert 376
+rinsert 377
+rinsert 378
+rinsert 379
+rinsert 380
+rinsert 381
+rinsert 382
+rinsert 383
+rinsert 384
+rinsert 385
+rinsert 386
+rinsert 387
+rinsert 388
+rinsert 389
+rinsert 390
+rinsert 391
+rinsert 392
+rinsert 393
+rinsert 394
+rinsert 395
+rinsert 396
+rinsert 397
+rinsert 398
+rinsert 399
+rinsert 400
+rinsert 401
+rinsert 402
+rinsert 403
+rinsert 404
+rinsert 405
+rinsert 406
+rinsert 407
+rinsert 408
+rinsert 409
+rinsert 410
+rinsert 411
+rinsert 412
+rinsert 413
+rinsert 414
+rinsert 415
+rinsert 416
+rinsert 417
+rinsert 418
+rinsert 419
+rinsert 420
+rinsert 421
+rinsert 422
+rinsert 423
+rinsert 424
+rinsert 425
+rinsert 426
+rinsert 427
+rinsert 428
+rinsert 429
+rinsert 430
+rinsert 431
+rinsert 432
+rinsert 433
+rinsert 434
+rinsert 435
+rinsert 436
+rinsert 437
+rinsert 438
+rinsert 439
+rinsert 440
+rinsert 441
+rinsert 442
+rinsert 443
+rinsert 444
+rinsert 445
+rinsert 446
+rinsert 447
+rinsert 448
+rinsert 449
+rinsert 450
+rinsert 451
+rinsert 452
+rinsert 453
+rinsert 454
+rinsert 455
+rinsert 456
+rinsert 457
+rinsert 458
+rinsert 459
+rinsert 460
+rinsert 461
+rinsert 462
+rinsert 463
+rinsert 464
+rinsert 465
+rinsert 466
+rinsert 467
+rinsert 468
+rinsert 469
+rinsert 470
+rinsert 471
+rinsert 472
+rinsert 473
+rinsert 474
+rinsert 475
+rinsert 476
+rinsert 477
+rinsert 478
+rinsert 479
+rinsert 480
+rinsert 481
+rinsert 482
+rinsert 483
+rinsert 484
+rinsert 485
+rinsert 486
+rinsert 487
+rinsert 488
+rinsert 489
+rinsert 490
+rinsert 491
+rinsert 492
+rinsert 493
+rinsert 494
+rinsert 495
+rinsert 496
+rinsert 497
+rinsert 498
+rinsert 499
+rinsert 500
+rinsert 501
+rinsert 502
+rinsert 503
+rinsert 504
+rinsert 505
+rinsert 506
+rinsert 507
+rinsert 508
+rinsert 509
+rinsert 510
+rinsert 511
+rinsert 512
+rinsert 513
+rinsert 514
+rinsert 515
+rinsert 516
+rinsert 517
+rinsert 518
+rinsert 519
+rinsert 520
+rinsert 521
+rinsert 522
+rinsert 523
+rinsert 524
+rinsert 525
+rinsert 526
+rinsert 527
+rinsert 528
+rinsert 529
+rinsert 530
+rinsert 531
+rinsert 532
+rinsert 533
+rinsert 534
+rinsert 535
+rinsert 536
+rinsert 537
+rinsert 538
+rinsert 539
+rinsert 540
+commit
+
+begin
+rset 3 oi 0
+rset 520 oi 0
+commit
+
+begin
+rset 4 oi 1
+commit
+
+begin
+rset 6 oi 3
+commit
+
+begin
+rset 8 oi 15
+commit
+
+begin
+rset 31 oi 127
+commit
+
+begin
+rset 33 oi 32767
+commit
+
+begin
+rset 35 oi -128
+commit
+
+begin
+rset 37 oi -32769
+commit
+
+begin
+rset 257 oi 9
+rset 260 oi -80
+rset 263 oi 31
+rset 266 oi -58
+rset 269 oi 53
+rset 272 oi -36
+rset 275 oi 75
+rset 278 oi -14
+rset 281 oi 97
+rset 284 oi 8
+rset 287 oi -81
+rset 290 oi 30
+rset 293 oi -59
+rset 296 oi 52
+rset 299 oi -37
+commit
+
+begin
+rset 4 oi null
+rset 6 oi null
+rset 8 oi null
+commit
+

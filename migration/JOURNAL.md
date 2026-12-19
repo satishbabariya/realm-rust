@@ -748,3 +748,54 @@ Negative controls:
 | upgrade leaks the small node | caught by mixed and rich_nocompact |
 | `lower_bound` prefix tie / nulls last | NOT CAUGHT: no caller in core |
 | short leaf ignores `m_nullable` | NOT CAUGHT: unreachable, see the nullability bullet above |
+
+## 2026-12-19 — array_integer.cpp (14 units)
+
+`ArrayInteger` and `ArrayIntNull` are both `: Array, ArrayPayload`. Each is
+120 bytes, with the ArrayPayload vptr at offset 112. Only ArrayIntNull carries
+format decisions. Slot 0 holds the null value and the elements start at slot 1.
+
+Format decisions:
+- `create_array` creates `size + 1` zeros, so a new leaf's null is 0.
+- `avoid_null_collision` runs only when the value falls outside the current
+  width's `[lbound, ubound)`:
+  - The null becomes `ubound_for_width(bit_width(value))`.
+  - If the value equals that bound, the width steps once more: 0 → 1, else ×2.
+  - `replace_nulls_with` then rewrites slot 0 and every element equal to the
+    old null, scanning from slot 1 with `Array::find_first`. Writing the new
+    null is what widens the array.
+- Width 64 takes a "random" null from a stack address. This is upstream
+  nondeterminism; the port mirrors it, and traces avoid it.
+- `value < lbound` versus `<=` is not observable. A value equal to the
+  lower bound gives a new null equal to the current one.
+
+ABI notes:
+- `std::optional<int64_t>` is 16 bytes and travels in two registers: the
+  value, then the flag byte.
+- `Array::get_chunk` is inline: a pointer-to-member call through
+  `m_vtable->chunk_getter`, the `{ptr, adj}` pair at VTable offset 16.
+- `find_first<Equal>` builds a `QueryStateFindFirst` on the stack. The probe
+  measures its layout (64 bytes). It then calls the `ArrayWithFind::find<Equal>`
+  instance that array_with_find.o emits.
+- The ArrayInteger vtable has 26 slots in three groups, at address points
+  16, 104 and 152. Its typeinfo is a `__vmi_class_type_info` with Array at 0
+  and ArrayPayload at `112<<8|2`.
+
+The new trace `int_nulls` does three things:
+- It stores each bound value into leaves that hold runs of adjacent nulls:
+  0 into an all-null leaf, then 1, 3, 15, 127, 32767, -128 and -32769.
+- It stores 0 into a separate leaf that never changes again, because a later
+  widening of the same leaf hid the 0 → 1 step.
+- It keeps every value below 2^31 - 1.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| create_array without the null slot | caught (5 traces; mixed hangs) |
+| upper-bound check `>` | caught by rich_types |
+| no extra step when value == bound | caught by rich_types |
+| replace_nulls rewrites only slot 0 | caught by int_nulls |
+| replace_nulls skips adjacent nulls | caught by int_nulls |
+| zero-width step to 2 instead of 1 | caught by int_nulls |
+| lower-bound check `<=` | not observable (see above) |
