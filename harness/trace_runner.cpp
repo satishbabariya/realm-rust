@@ -524,6 +524,31 @@ const realm_property_info_t& r_prop(Handles& h, const std::string& name, int lin
 // would pass diff-test while proving nothing.
 // ---------------------------------------------------------------------------
 
+// Drop a trailing `# comment`. On `query` lines a `#` inside a quoted RQL
+// string literal ('...' or "...") is part of the query, not a comment.
+void strip_comment(std::string& line)
+{
+    const auto first = line.find_first_not_of(" \t");
+    const bool is_query = first != std::string::npos && line.compare(first, 6, "query ") == 0;
+    char quote = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (is_query && quote) {
+            if (c == '\\' && i + 1 < line.size())
+                ++i; // escaped character inside the literal
+            else if (c == quote)
+                quote = 0;
+        }
+        else if (is_query && (c == '\'' || c == '"')) {
+            quote = c;
+        }
+        else if (c == '#') {
+            line.erase(i);
+            return;
+        }
+    }
+}
+
 void run_trace(Handles& h, std::istream& in)
 {
     auto need_rich = [&](int lineno) {
@@ -537,8 +562,7 @@ void run_trace(Handles& h, std::istream& in)
 
     while (std::getline(in, line)) {
         ++lineno;
-        if (auto hash = line.find('#'); hash != std::string::npos)
-            line.erase(hash);
+        strip_comment(line);
         std::istringstream ls(line);
         std::string verb;
         if (!(ls >> verb))
@@ -833,8 +857,7 @@ Directives scan_directives(std::istream& in)
     int lineno = 0;
     while (std::getline(in, line)) {
         ++lineno;
-        if (auto hash = line.find('#'); hash != std::string::npos)
-            line.erase(hash);
+        strip_comment(line);
         std::istringstream ls(line);
         std::string verb;
         if (!(ls >> verb))
