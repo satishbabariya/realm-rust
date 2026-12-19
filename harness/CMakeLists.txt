@@ -80,6 +80,16 @@ if(HARNESS_STACK STREQUAL "hybrid")
         # a reference, the probe object is never extracted and the "is Rust linked?"
         # check can never pass — so the runner references it under this define.
         target_compile_definitions(trace_runner PRIVATE HARNESS_HYBRID=1)
+        # Linker map, so `make hybrid` can prove each ported unit's C++ object was
+        # NOT pulled from its archive. "The Rust symbol is present" is not enough:
+        # if the C++ member is extracted too, which definition wins depends on
+        # link order, and the hybrid may still be running the C++. Link-only; it
+        # does not change the binary or the flag signature.
+        if(APPLE)
+            target_link_options(trace_runner PRIVATE "LINKER:-map,${CMAKE_BINARY_DIR}/trace_runner.map")
+        else()
+            target_link_options(trace_runner PRIVATE "LINKER:-Map=${CMAKE_BINARY_DIR}/trace_runner.map")
+        endif()
         message(STATUS "harness: hybrid linking ${RUST_STATICLIB}")
     else()
         message(WARNING

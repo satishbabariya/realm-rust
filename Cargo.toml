@@ -14,3 +14,11 @@ members = ["crates/realm-core-rs"]
 overflow-checks = true
 # Unwinding across the FFI boundary into C++ is undefined behaviour.
 panic = "abort"
+# One object file for the whole crate. The hybrid links librealm_core_rs.a BEFORE
+# librealm.a, and the probe symbol is what pulls the crate object in. With one
+# codegen unit, every ported definition comes along with the probe, so when ld
+# later reaches librealm.a the symbols are already defined and the C++ member is
+# never extracted. With several, a ported symbol could sit in an object nothing
+# pulls, and the C++ would quietly win. `make hybrid` checks the link map for this.
+codegen-units = 1
+lto = false

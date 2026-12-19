@@ -4,27 +4,57 @@
 //! the original C++, and `make diff-test` compares the `.realm` files the two stacks
 //! produce. Byte-identity is the acceptance criterion — see CLAUDE.md.
 //!
-//! Nothing has been ported yet. That is why the hybrid is currently byte-identical
-//! to the oracle by construction, and why a green `make diff-test` right now proves
-//! the harness works rather than that any Rust is correct.
-//!
 //! When adding a unit:
-//!   - `#[no_mangle] pub extern "C"` with the exact symbol the hybrid link needs
+//!   - export the exact Itanium-mangled C++ symbol with `#[export_name = "..."]`
+//!     (read it off `nm build/oracle/realm-core/src/realm/librealm.a`)
+//!   - every symbol the C++ object defines must be defined here, or ld will extract
+//!     the C++ object for the missing one and the replacement is partial
 //!   - `#[repr(C)]` on anything crossing the boundary or reaching the file
 //!   - mirror the C++ width/alignment arithmetic rather than re-deriving it
 //!     (see .claude/rules/format-fidelity.md)
+//!   - add the unit's path to `ported_units.txt`; `make hybrid` checks the link map
 
 #![deny(improper_ctypes_definitions)]
 
-/// Presence probe for the hybrid build.
+pub mod disable_sync_to_disk;
+
+/// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
+const PORTED_UNITS: u32 = {
+    let src = include_str!("../ported_units.txt").as_bytes();
+    let mut i = 0;
+    let mut n = 0u32;
+    let mut line_start = true;
+    let mut counted = false;
+    while i < src.len() {
+        let c = src[i];
+        if c == b'\n' {
+            line_start = true;
+            counted = false;
+        } else if line_start && (c == b' ' || c == b'\t') {
+            // leading whitespace: still at line start
+        } else if line_start && c == b'#' {
+            line_start = false;
+            counted = true; // comment line, never counts
+        } else if !counted {
+            n += 1;
+            counted = true;
+            line_start = false;
+        } else {
+            line_start = false;
+        }
+        i += 1;
+    }
+    n
+};
+
+/// Presence probe for the hybrid build, and the number of units it serves.
 ///
-/// The harness calls nothing here yet, but a staticlib with no exported symbols is
-/// liable to be dropped entirely by the linker, which would make "the Rust is linked"
-/// and "the Rust is absent" indistinguishable — exactly the ambiguity this project
-/// cannot afford.
+/// trace_runner references this under HARNESS_HYBRID, which is what makes ld
+/// extract the crate's object (and with it every ported definition) before it
+/// reaches librealm.a.
 #[no_mangle]
 pub extern "C" fn realm_rs_units_ported() -> u32 {
-    0
+    PORTED_UNITS
 }
 
 #[cfg(test)]
@@ -32,7 +62,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn probe_reports_zero_until_a_unit_lands() {
-        assert_eq!(realm_rs_units_ported(), 0);
+    fn probe_counts_manifest_entries() {
+        let n = include_str!("../ported_units.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .count() as u32;
+        assert_eq!(realm_rs_units_ported(), n);
     }
 }
