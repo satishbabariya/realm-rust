@@ -33,6 +33,10 @@
 #include <sys/mman.h>
 #include <system_error>
 #include <realm/util/thread.hpp>
+#include <realm/util/interprocess_condvar.hpp>
+#include <realm/util/interprocess_mutex.hpp>
+#include <atomic>
+#include <ctime>
 #include <realm/util/backtrace.hpp>
 #include <csignal>
 #include <thread>
@@ -227,6 +231,49 @@ void thread_errors()
     report_terminate("handle_wait_error EPERM", [] { CondVar* c = nullptr; c->handle_wait_error(EPERM); });
     report_terminate("handle_wait_error EIO", [] { CondVar* c = nullptr; c->handle_wait_error(EIO); });
 }
+// util/interprocess_condvar.cpp (no emulation on Linux): a process-shared
+// CondVar driven through InterprocessCondVar, as DB drives it.
+void interprocess_condvar_checks()
+{
+    using namespace realm::util;
+    auto* shared_mutex = new RobustMutex;
+    auto* shared_cv = static_cast<CondVar*>(::operator new(sizeof(CondVar)));
+    InterprocessCondVar::init_shared_part(*shared_cv);
+    InterprocessMutex m;
+    m.set_shared_part(*shared_mutex, "", "probe");
+    InterprocessCondVar cv;
+    check(cv.m_shared_part == nullptr, "InterprocessCondVar starts detached");
+    cv.set_shared_part(*shared_cv, "base", "name", "tmp");
+    check(cv.m_shared_part == shared_cv, "set_shared_part attaches");
+
+    m.lock();
+    timespec past{1, 0}; // long expired: ETIMEDOUT
+    cv.wait(m, &past);
+    std::printf("  wait with an expired deadline returned, mutex held: %d\n", int(shared_mutex->try_low_level_lock()));
+    m.unlock();
+
+    std::atomic<int> stage{0};
+    std::thread waiter([&] {
+        m.lock();
+        stage = 1;
+        while (stage == 1)
+            cv.wait(m, nullptr);
+        m.unlock();
+    });
+    while (stage.load() != 1)
+        std::this_thread::yield();
+    m.unlock();
+    m.lock(); // the waiter is inside wait() and has released the mutex
+    stage = 2;
+    cv.notify_all();
+    m.unlock();
+    waiter.join();
+    std::printf("  notify_all woke the waiter: %d\n", int(stage.load()));
+
+    cv.release_shared_part();
+    cv.close();
+    check(cv.m_shared_part == nullptr, "close detaches");
+}
 } // namespace
 
 int main()
@@ -277,6 +324,7 @@ int main()
 
     file_mapper_errors();
     thread_errors();
+    interprocess_condvar_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

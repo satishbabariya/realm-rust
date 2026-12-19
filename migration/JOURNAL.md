@@ -1773,3 +1773,41 @@ Negative controls:
 | ENOMEM not mapped to `util::bad_alloc` | caught by unwind-check |
 | trylock `EOWNERDEAD` returns 1 | caught by unwind-check |
 | `destroy_failed` line 165 | caught by unwind-check |
+
+## util/interprocess_condvar.cpp (unit 36)
+
+Found by a wider reach scan: gdb `tbreak` on every T symbol of 29 linked,
+unported units, run under the oracle for all 30 traces. Reached units, by
+hits: replication, index_string, interprocess_condvar, decimal128, mixed,
+sort_descriptor, dictionary, table_view, history, list, set.
+
+`REALM_CONDVAR_EMULATION` follows robust-mutex emulation and is off on Linux.
+So `InterprocessCondVar` is only `CondVar* m_shared_part` (8 bytes, probed),
+and every named-pipe path is compiled out. What is left:
+- ctor, `close()`: store `nullptr`. The destructor calls `close()`, but the
+  oracle's destructor is a bare `ret` (dead store), so it is empty here too.
+- `set_shared_part(SharedPart&, std::string x3)`: the strings are by value,
+  which means by invisible reference. The caller owns them, so they are
+  ignored.
+- `init_shared_part`: placement-new `CondVar(process_shared_tag)`, which goes
+  straight to thread.rs.
+- `wait`: the header-inline `CondVar::wait(RobustMutex&, [] {}, tp)`. It
+  returns on `ETIMEDOUT`, sends other errors to `handle_wait_error`, then runs
+  the empty recovery and `mark_as_consistent`. `InterprocessMutex::m_shared_part`
+  is at 0 (probed).
+- `notify_all`: `pthread_cond_broadcast`.
+
+unwind-check drives it the way DB does. It checks attach and detach, an
+expired deadline (`ETIMEDOUT` returns with the mutex held), and a waiter
+thread woken by `notify_all`. Pitfall: waiting on a robust mutex the thread
+does not own hangs on glibc; it does not return `EPERM`. Do not put that
+case in the probe.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `set_shared_part` does not store the pointer | caught (SIGSEGV in diff-test) |
+| `init_shared_part` skips the `CondVar` init | not caught: zeroed lock-file memory is a valid default condvar |
+| `ETIMEDOUT` not treated as a normal return | caught by unwind-check (terminate) |
+| `close()` keeps the pointer | caught by unwind-check |
