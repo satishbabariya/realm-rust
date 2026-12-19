@@ -260,6 +260,14 @@ format-compat: oracle hybrid
 	  echo "$(Y)corpus empty — run 'make corpus' first$(N)"; exit 0; \
 	fi
 	@mkdir -p $(OUT)/compat
+	@# If setarch exists but cannot change personality (seccomp, container policy),
+	@# both runners would fail identically, land in "both stacks reject it", and the
+	@# whole corpus would skip -- a green that compared nothing. Refuse instead.
+	@if [ -n "$(NOASLR)" ] && ! $(NOASLR) true >/dev/null 2>&1; then \
+	  echo "$(R)ASLR CONTROL FAILED$(N) — '$(NOASLR) true' does not run here."; \
+	  echo "  format-compat cannot compare upgraded files reproducibly; not skipping silently."; \
+	  exit 1; \
+	fi
 	@fail=0; \
 	for f in $(CORPUS)/*.realm; do \
 	  n=$$(basename $$f .realm); \
