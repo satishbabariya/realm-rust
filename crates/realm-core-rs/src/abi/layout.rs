@@ -270,3 +270,6 @@ pub const InvalidQueryArgError_SIZE: usize = 16;
 pub const ErrorCodes_InvalidQueryArg: i32 = 3015;
 pub const DataType_List: i32 = 19;
 pub const DataType_Dictionary: i32 = 21;
+pub const OptionalVectorChar_SIZE: usize = 32;
+pub const OptionalVectorChar_engaged: usize = 24;
+pub const VectorChar_begin_end_cap: bool = true;

@@ -19,6 +19,7 @@
 pub mod disable_sync_to_disk;
 pub mod string_data;
 pub mod utilities;
+pub mod base64;
 #[cfg(not(test))]
 pub mod unicode;
 #[cfg(not(test))]

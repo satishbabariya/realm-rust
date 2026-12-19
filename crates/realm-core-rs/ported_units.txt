@@ -32,3 +32,4 @@ impl/output_stream.cpp
 object_id.cpp
 uuid.cpp
 query_value.cpp
+util/base64.cpp
