@@ -57,6 +57,8 @@
 #include <realm/uuid.hpp>
 #include <realm/query_value.hpp>
 #include <realm/exceptions.hpp>
+#include <realm/impl/transact_log.hpp>
+#include <realm/path.hpp>
 #undef private
 #undef protected
 
@@ -661,6 +663,45 @@ int main()
         std::printf("pub const OptionalVectorChar_SIZE: usize = %zu;\n", sizeof(OptVec));
         std::printf("pub const OptionalVectorChar_engaged: usize = %zu;\n", engaged);
         std::printf("pub const VectorChar_begin_end_cap: bool = %s;\n", order ? "true" : "false");
+    }
+    {
+        // impl/transact_log.cpp: TransactLogEncoder writes into a TransactLogStream
+        using _impl::TransactLogEncoder;
+        using _impl::TransactLogStream;
+        SZ(TransactLogEncoder);
+        // m_stream is a reference member: find it by value in a live encoder.
+        struct NullStream : TransactLogStream {
+            void transact_log_reserve(size_t, char**, char**) override {}
+            void transact_log_append(const char*, size_t, char**, char**) override {}
+        } ns;
+        TransactLogEncoder enc(ns);
+        char buf[4];
+        enc.set_buffer(buf, buf + 4);
+        size_t m_stream = size_t(-1);
+        for (size_t off = 0; off + sizeof(void*) <= sizeof(enc); off += sizeof(void*)) {
+            void* w;
+            std::memcpy(&w, reinterpret_cast<char*>(&enc) + off, sizeof(w));
+            if (w == static_cast<void*>(static_cast<TransactLogStream*>(&ns)))
+                m_stream = off;
+        }
+        std::printf("pub const TransactLogEncoder_m_stream: usize = %zu;\n", m_stream);
+        OFF(TransactLogEncoder, m_transact_log_free_begin);
+        OFF(TransactLogEncoder, m_transact_log_free_end);
+        // Itanium: a pointer to a virtual member is 1 + its byte offset in the vtable.
+        auto pm = &TransactLogStream::transact_log_reserve;
+        size_t pm_word;
+        std::memcpy(&pm_word, &pm, sizeof(pm_word));
+        std::printf("pub const TransactLogStream_vt_transact_log_reserve: usize = %zu;\n", pm_word - 1);
+        std::printf("pub const TransactLogEncoder_max_numbers_per_chunk: usize = %d;\n",
+                    int(TransactLogEncoder::max_numbers_per_chunk));
+        SZ(StableIndex);
+        OFF(StableIndex, m_salt);
+        SZ(Exception);
+        std::printf("pub const ErrorCodes_BadChangeset: i32 = %d;\n", int(ErrorCodes::BadChangeset));
+        std::printf("pub const Instruction_SelectTable: i64 = %d;\n", int(_impl::instr_SelectTable));
+        std::printf("pub const Instruction_SelectCollection: i64 = %d;\n", int(_impl::instr_SelectCollection));
+        std::printf("pub const Instruction_SelectCollectionByPath: i64 = %d;\n",
+                    int(_impl::instr_SelectCollectionByPath));
     }
     return 0;
 }

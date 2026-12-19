@@ -1521,3 +1521,51 @@ Negative controls:
 | unpadded rule `extra > 2` | caught (parse fails: invalid base64) |
 | 'o' decodes as 41 | NOT CAUGHT: no traced literal contains 'o' |
 | encoded size + 1 | NOT CAUGHT: encode is unreached |
+
+## impl/transact_log.cpp (unit 32)
+
+Found by a gdb reach scan: one temporary breakpoint on every `T` symbol of each
+linked, unported queue unit, then every trace run under the oracle. Reached:
+transact_log, link_translator, collection, collection_parent, util/to_string,
+util/thread, util/file_mapper. Not reached: status.cpp (an error `Status` is
+built only when an exception is thrown, and the trace runner never catches one),
+util/time, util/demangle, util/memory_stream, exceptions.cpp and others.
+
+The transaction log reaches the file (in-realm history), so its integer
+encoding is format: 7 bits per byte, high bit means "more", and the sign goes
+in bit 6 of the last byte as `-(v+1)`. Unsigned `encode_int<T>` stops after
+`(digits + 7) / 7` bytes: 5 for `unsigned` (TableKey), 10 for `size_t`.
+
+- `TransactLogEncoder` is `{ TransactLogStream& m_stream; char* free_begin;
+  char* free_end; }`, 24 bytes. `transact_log_reserve` sits at vtable byte 16.
+  The probe reads it from an Itanium pointer-to-virtual-member (`1 + offset`).
+- `reserve(n)` sizes are mirrored (`max_size_list`: 1 for an `Instruction`, 10
+  for any other number), even though no trace shows a difference when they
+  change. The stream's growth policy is free to absorb it.
+- The weak `append_simple_instr<...>` instances are inlined, not exported.
+  Every other user emits its own copy.
+- `parser_error` throws `realm::Exception`. `Exception`'s vtable, type_info and
+  destructor are weak (emitted in many objects), so naming them from Rust could
+  pull in an arbitrary archive member. Instead, construct the exception through
+  the strong out-of-line constructor and read the type_info from `vptr[-1]` and
+  D1 from `vptr[0]`.
+- `encode_string` has no caller in v14 (strings go through the inline
+  `append_string_instr`).
+
+Reachability: select_table and select_collection with a one-element path are
+reached by every trace. Unreached: by-path selection (needs nested collections,
+which the runner cannot build), negative integers, encode_string and
+parser_error.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| select_table `levels` = 1 | caught by every trace |
+| TableKey + 1 | caught by every trace |
+| collection `col_key ^ 1` | caught (9 traces) |
+| collection ObjKey + 1 | caught (9 traces) |
+| encode_string flips first byte | NOT CAUGHT: no caller |
+| by-path salt + 1 | NOT CAUGHT: unreached |
+| reserve 1 instead of 21 | NOT CAUGHT: the stream's growth absorbs it |
+| continuation test `>> 7` | NOT CAUGHT: no traced value in 64..127 |
