@@ -30,6 +30,8 @@ pub mod array_decimal128;
 pub mod array_blob;
 #[cfg(not(test))]
 pub mod array_blobs_small;
+#[cfg(not(test))]
+pub mod array_timestamp;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

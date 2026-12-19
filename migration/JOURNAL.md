@@ -305,3 +305,52 @@ Inline `Array` members this TU had compiled in and the Rust now mirrors:
 `adjust` (both overloads), `back`, `erase(size_t)` (= `move` + shrink). Called,
 not mirrored: `Array::get(header, ndx)`, `get_two` (returns `std::pair` in
 `rax:rdx`), `set`, `insert`, `move`.
+
+---
+
+## 2026-12-19 — unit 5 (Linux): `array_timestamp.cpp`
+
+`make verify` exits 0, `rust units ported = 5`. Byte-judged:
+
+| control | caught by |
+|---|---|
+| `set` drops the nanoseconds write | rich_types |
+| nanoseconds leaf created `type_HasRefs` | blob_erase, rich_nocompact, rich_types |
+| null `insert` writes nanoseconds 1 instead of 0 | blob_erase, rich_nocompact |
+| `set` skips `avoid_null_collision` | rich_types |
+| non-null `insert` skips `avoid_null_collision` | **NOT CAUGHT** |
+
+Coverage gap, kept on record. `ArrayIntNull::avoid_null_collision` changes
+the leaf when the value lies outside `[m_lbound, m_ubound)` below 64 bits (it
+widens and moves the sentinel to the new upper bound, or picks a random one if
+the new width is 64), or, at 64 bits, when the value equals the sentinel.
+Skipping it on a non-null `insert` was not caught, so no trace reaches that
+path with such a value: the timestamp rows arrive through the null insert
+(control 3 is caught there) and are then `rset`. The same out-of-line function
+is byte-judged through `set` (control 4). Closing the gap needs a trace that
+inserts non-null timestamps directly, e.g. a list of timestamps (the rich schema
+has none). Values that widen seconds to 64 bits must stay out of traces anyway:
+`choose_random_null` is address-seeded (see the nullable-64 entry).
+
+Vtable address points are measured by the layout probe from a constructed
+`ArrayTimestamp` (`*_VT_NODE/PARENT/PAYLOAD`), so `make layout-check` fails if
+they move; the Rust constructor uses those constants.
+
+18 sole symbols. 14 defined (ctors C1/C2, `create`, `init_from_mem`, `set`,
+`insert`, `verify`, six `find_first<Cond>`, `find_first_in_range`). The other
+four are weak `ArrayIntNull::find_first<Cond>(std::optional<long>,...)`
+instantiations that no other object references, so they are mirrored privately
+as one scan; `find_impl`'s `Equal` raw-sentinel search and the `end-start==1`
+shortcut pick the same index as that scan.
+
+Layout (probe): ArrayTimestamp 0x168; ArrayPayload vptr 0, `Array` 8,
+`m_seconds` (ArrayIntNull) 0x78, `m_nanoseconds` (ArrayInteger) 0xf0. Members
+are `Array` + `ArrayPayload` vptr (0x78) with the Array at offset 0. Vtable
+address points from the ctor's relocations: ArrayTimestamp +0x10/+0x58/+0x98,
+ArrayIntNull and ArrayInteger +0x10 (Node) / +0x68 (ArrayParent) / +0x98
+(ArrayPayload). `ArrayParent::get_child_ref` is vtable slot +16; the probe now
+measures it, and `ArrayPtr::init_from_parent` uses it.
+
+`Timestamp` is `{i64, i32, bool}` = 16 bytes, two GPRs. `ArrayInteger` adds
+nothing over `Array` here: `get`/`set`/`insert` go straight to the `Array`
+members.

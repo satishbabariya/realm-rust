@@ -46,6 +46,12 @@ extern "C-unwind" {
     /// `void realm::Array::truncate(size_t)` — may throw.
     #[link_name = "_ZN5realm5Array8truncateEm"]
     fn array_truncate(this: *mut u8, new_size: usize);
+    /// `void realm::Array::set(size_t, int64_t)` — may throw.
+    #[link_name = "_ZN5realm5Array3setEml"]
+    fn array_set(this: *mut u8, ndx: usize, value: i64);
+    /// `void realm::Array::set_as_ref(size_t, ref_type)` — may throw.
+    #[link_name = "_ZN5realm5Array10set_as_refEmm"]
+    fn array_set_as_ref(this: *mut u8, ndx: usize, r#ref: usize);
 }
 
 extern "C" {
@@ -263,6 +269,43 @@ impl ArrayPtr {
     #[inline]
     pub unsafe fn get_as_ref(self, ndx: usize) -> usize {
         self.get(ndx) as usize
+    }
+
+    /// `void Array::set(size_t, int64_t)` (out of line).
+    #[inline]
+    pub unsafe fn set(self, ndx: usize, value: i64) {
+        array_set(self.0, ndx, value);
+    }
+
+    /// `void Array::set_as_ref(size_t, ref_type)` (out of line).
+    #[inline]
+    pub unsafe fn set_as_ref(self, ndx: usize, r#ref: usize) {
+        array_set_as_ref(self.0, ndx, r#ref);
+    }
+
+    /// `void Array::insert(size_t, int_fast64_t)` (out of line).
+    #[inline]
+    pub unsafe fn insert(self, ndx: usize, value: i64) {
+        array_insert(self.0, ndx, value);
+    }
+
+    /// `Node::get_ref_from_parent()` (inline): a virtual call to
+    /// `ArrayParent::get_child_ref(m_ndx_in_parent)`, slot measured by the probe.
+    #[inline]
+    pub unsafe fn get_ref_from_parent(self) -> usize {
+        let parent = *self.field::<*const u8>(L::Array_m_parent);
+        let ndx = *self.field::<u32>(L::Array_m_ndx_in_parent) as usize;
+        let vptr = *(parent as *const *const u8);
+        let f: unsafe extern "C" fn(*const u8, usize) -> usize =
+            core::mem::transmute(*(vptr.add(L::ArrayParent_get_child_ref_VSLOT) as *const *const u8));
+        f(parent, ndx)
+    }
+
+    /// `Array::init_from_parent()` (inline) → `init_from_ref(get_ref_from_parent())`.
+    #[inline]
+    pub unsafe fn init_from_parent(self) {
+        let r = self.get_ref_from_parent();
+        self.init_from_ref(r);
     }
 
     /// `void Array::add(int_fast64_t)` → `insert(m_size, value)`.

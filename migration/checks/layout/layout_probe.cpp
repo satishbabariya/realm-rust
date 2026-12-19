@@ -38,6 +38,7 @@
 #include <realm/array_decimal128.hpp>
 #include <realm/array_blob.hpp>
 #include <realm/array_blobs_small.hpp>
+#include <realm/array_timestamp.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -48,6 +49,17 @@ using namespace realm;
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
 #define SZ(T) std::printf("pub const %s_SIZE: usize = %zu;\n", #T, sizeof(T))
+
+// Vtable symbols (COMDAT; this TU emits its own copies, merged at link).
+extern "C" const char _ZTVN5realm14ArrayTimestampE[];
+extern "C" const char _ZTVN5realm12ArrayIntNullE[];
+extern "C" const char _ZTVN5realm12ArrayIntegerE[];
+
+static size_t base_off(const ArrayTimestamp* p)
+{
+    const Array* a = p;
+    return size_t(reinterpret_cast<const char*>(a) - reinterpret_cast<const char*>(p));
+}
 
 static size_t base_off(const ArrayDecimal128* p)
 {
@@ -127,6 +139,60 @@ int main()
         alignas(ArrayDecimal128) static char buf[sizeof(ArrayDecimal128)];
         std::printf("pub const ArrayDecimal128_ARRAY_BASE: usize = %zu;\n",
                     base_off(reinterpret_cast<ArrayDecimal128*>(buf)));
+    }
+
+    // ArrayTimestamp
+    SZ(ArrayTimestamp);
+    OFF(ArrayTimestamp, m_seconds);
+    OFF(ArrayTimestamp, m_nanoseconds);
+    {
+        alignas(ArrayTimestamp) static char buf[sizeof(ArrayTimestamp)];
+        std::printf("pub const ArrayTimestamp_ARRAY_BASE: usize = %zu;\n",
+                    base_off(reinterpret_cast<ArrayTimestamp*>(buf)));
+    }
+    // Vtable address points the ArrayTimestamp constructor installs (the Rust
+    // constructor installs the same ones): byte offset of each vptr from the
+    // start of its class's _ZTV symbol, read off a constructed object.
+    {
+        ArrayTimestamp ts(Allocator::get_default());
+        auto vp = [&](size_t off) {
+            const char* p;
+            std::memcpy(&p, reinterpret_cast<const char*>(&ts) + off, sizeof(p));
+            return p;
+        };
+        auto ap = [](const char* vptr, const char* vt) { return size_t(vptr - vt); };
+        size_t s = offsetof(ArrayTimestamp, m_seconds), n = offsetof(ArrayTimestamp, m_nanoseconds);
+        size_t ab = base_off(&ts);
+        const Array* arr0 = &ts;
+        const ArrayParent* par0 = arr0;
+        const size_t ARRAYPARENT_OFF =
+            size_t(reinterpret_cast<const char*>(par0) - reinterpret_cast<const char*>(arr0));
+        std::printf("pub const ArrayTimestamp_VT_PAYLOAD: usize = %zu;\n", ap(vp(0), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayTimestamp_VT_NODE: usize = %zu;\n", ap(vp(ab), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayTimestamp_VT_PARENT: usize = %zu;\n",
+                    ap(vp(ab + ARRAYPARENT_OFF), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayIntNull_VT_NODE: usize = %zu;\n", ap(vp(s), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayIntNull_VT_PARENT: usize = %zu;\n",
+                    ap(vp(s + ARRAYPARENT_OFF), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayIntNull_VT_PAYLOAD: usize = %zu;\n",
+                    ap(vp(s + sizeof(Array)), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayInteger_VT_NODE: usize = %zu;\n", ap(vp(n), _ZTVN5realm12ArrayIntegerE));
+        std::printf("pub const ArrayInteger_VT_PARENT: usize = %zu;\n",
+                    ap(vp(n + ARRAYPARENT_OFF), _ZTVN5realm12ArrayIntegerE));
+        std::printf("pub const ArrayInteger_VT_PAYLOAD: usize = %zu;\n",
+                    ap(vp(n + sizeof(Array)), _ZTVN5realm12ArrayIntegerE));
+    }
+    SZ(ArrayIntNull);
+    SZ(ArrayInteger);
+    SZ(Timestamp);
+    OFF(Timestamp, m_seconds);
+    OFF(Timestamp, m_nanoseconds);
+    OFF(Timestamp, m_is_null);
+    {
+        auto pmf = &ArrayParent::get_child_ref;
+        std::uintptr_t words[2];
+        std::memcpy(words, &pmf, sizeof(words));
+        std::printf("pub const ArrayParent_get_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
     return 0;
 }
