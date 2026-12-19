@@ -84,3 +84,105 @@ impl<const WORDS: usize> Drop for CxxObj<WORDS> {
 
 /// A `std::string` in a guard (libstdc++: 32 bytes).
 pub(crate) type StdStringObj = CxxObj<{ crate::abi::layout::StdString_SIZE / 8 }>;
+
+// `catch (...)` for Rust code.
+//
+// Rust cannot catch a C++ exception (`catch_unwind` aborts on a foreign
+// exception), but a ported unit sometimes has to: `try { ... } catch (...) {}`
+// swallows whatever the body throws. `realm_rs_try_catch_all(f, data)` is the
+// function GCC 13 emits at -O2 for
+//
+//     extern "C" bool f(void (*f)(void*), void* d)
+//     { try { f(d); return false; } catch (...) { return true; } }
+//
+// (with -fno-reorder-blocks-and-partition, so the landing pad stays in the
+// same section): its LSDA has one catch-all clause around the call. Rust
+// frames between it and the throw run their drops on the way, as for any
+// unwind.
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl realm_rs_try_catch_all",
+    ".hidden realm_rs_try_catch_all",
+    ".type realm_rs_try_catch_all, @function",
+    "realm_rs_try_catch_all:",
+    ".Lrrtca_fb:",
+    ".cfi_startproc",
+    ".cfi_personality 0x9b, DW.ref.__gxx_personality_v0",
+    ".cfi_lsda 0x1b, .Lrrtca_lsda",
+    "endbr64",
+    "movq %rdi, %rax",
+    "subq $8, %rsp",
+    ".cfi_def_cfa_offset 16",
+    "movq %rsi, %rdi",
+    ".Lrrtca_b0:",
+    "call *%rax",
+    ".Lrrtca_e0:",
+    "xorl %eax, %eax",
+    ".Lrrtca_ret:",
+    "addq $8, %rsp",
+    ".cfi_remember_state",
+    ".cfi_def_cfa_offset 8",
+    "ret",
+    ".Lrrtca_pad:",
+    ".cfi_restore_state",
+    "endbr64",
+    "movq %rax, %rdi",
+    "call __cxa_begin_catch@PLT",
+    ".Lrrtca_b1:",
+    "call __cxa_end_catch@PLT",
+    ".Lrrtca_e1:",
+    "movl $1, %eax",
+    "jmp .Lrrtca_ret",
+    ".cfi_endproc",
+    ".size realm_rs_try_catch_all, .-realm_rs_try_catch_all",
+    ".section .gcc_except_table,\"a\",@progbits",
+    ".p2align 2",
+    ".Lrrtca_lsda:",
+    ".byte 0xff",
+    ".byte 0x9b",
+    ".uleb128 .Lrrtca_tt-.Lrrtca_ttd",
+    ".Lrrtca_ttd:",
+    ".byte 0x1",
+    ".uleb128 .Lrrtca_cse-.Lrrtca_csb",
+    ".Lrrtca_csb:",
+    ".uleb128 .Lrrtca_b0-.Lrrtca_fb",
+    ".uleb128 .Lrrtca_e0-.Lrrtca_b0",
+    ".uleb128 .Lrrtca_pad-.Lrrtca_fb",
+    ".uleb128 0x1",
+    ".uleb128 .Lrrtca_b1-.Lrrtca_fb",
+    ".uleb128 .Lrrtca_e1-.Lrrtca_b1",
+    ".uleb128 0",
+    ".uleb128 0",
+    ".Lrrtca_cse:",
+    ".byte 0x1",
+    ".byte 0",
+    ".p2align 2",
+    ".long 0",
+    ".Lrrtca_tt:",
+    ".hidden DW.ref.__gxx_personality_v0",
+    ".weak DW.ref.__gxx_personality_v0",
+    ".section .data.rel.local.DW.ref.__gxx_personality_v0,\"awG\",@progbits,DW.ref.__gxx_personality_v0,comdat",
+    ".p2align 3",
+    ".type DW.ref.__gxx_personality_v0, @object",
+    ".size DW.ref.__gxx_personality_v0, 8",
+    "DW.ref.__gxx_personality_v0:",
+    ".quad __gxx_personality_v0",
+    ".text",
+    options(att_syntax)
+);
+
+extern "C-unwind" {
+    fn realm_rs_try_catch_all(f: unsafe extern "C-unwind" fn(*mut u8), data: *mut u8) -> bool;
+}
+
+/// `try { f(); } catch (...) {}` — returns `true` if a C++ exception was
+/// caught (and discarded). A Rust panic still aborts (see `panic_abort.rs`).
+pub(crate) fn try_catch_all<F: FnOnce()>(f: F) -> bool {
+    unsafe extern "C-unwind" fn trampoline<F: FnOnce()>(data: *mut u8) {
+        let f = (*(data as *mut Option<F>)).take().unwrap();
+        f()
+    }
+    let mut slot = Some(f);
+    unsafe { realm_rs_try_catch_all(trampoline::<F>, (&raw mut slot).cast()) }
+}

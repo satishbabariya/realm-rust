@@ -41,3 +41,4 @@ util/interprocess_condvar.cpp
 decimal128.cpp
 mixed.cpp
 history.cpp
+backup_restore.cpp
