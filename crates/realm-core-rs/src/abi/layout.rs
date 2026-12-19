@@ -260,3 +260,7 @@ pub const StdString_local_capacity: usize = 15;
 pub const StdString_heap_capacity: usize = 16;
 pub const OptionalStdString_SIZE: usize = 40;
 pub const OptionalStdString_engaged: usize = 32;
+pub const OutputStream_SIZE: usize = 24;
+pub const OutputStream_m_next_ref: usize = 8;
+pub const OutputStream_m_out: usize = 16;
+pub const std_overflow_error_SIZE: usize = 16;

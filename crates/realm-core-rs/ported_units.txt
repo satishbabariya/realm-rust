@@ -28,3 +28,4 @@ array.cpp
 string_data.cpp
 unicode.cpp
 utilities.cpp
+impl/output_stream.cpp

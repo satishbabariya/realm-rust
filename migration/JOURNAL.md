@@ -1371,3 +1371,29 @@ Negative controls:
 | `platform_timegm` without the int32 truncation | caught by queries_ts |
 | `platform_timegm` + 1 | caught by queries_ts |
 | `cpuid_init` reports no SSE | NOT CAUGHT: equivalent (scalar and SSE finders agree) |
+
+## impl/output_stream.cpp (unit 27)
+
+`_impl::OutputStream` is the `ArrayWriterBase` that `Group::write` streams a
+realm through, and compaction writes every node of every trace's final file
+with it. Three members are out of line: `write`, `write_array` and `do_write`.
+The vtable, typeinfo and inline destructors are emitted by every includer (71
+objects), so Rust does not define them.
+
+- `write_array` writes the 4-byte checksum in place of the header's first word,
+  then `data + 4`. It returns `m_next_ref` from *before* the advance.
+- Layout probe: `OutputStream` is 24 bytes, `m_next_ref` is at 8, and `m_out`
+  (a reference, found by scanning a live object) is at 16. The probe also gains
+  `sizeof(std::overflow_error)`.
+- Deviation, on an untraceable path: on `m_next_ref` overflow it throws the base
+  `std::overflow_error`, not `util::overflow_error`, which is
+  `ExceptionWithBacktrace<...>`. No catch site names the derived type. An
+  ostream exception unwinding through Rust aborts (`panic=abort`).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| checksum ^ 1 | caught by every trace |
+| `write` advances `m_next_ref` 8 bytes too far | caught by every trace |
+| `write_array` returns the ref after the advance | caught by every trace |
