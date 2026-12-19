@@ -52,6 +52,7 @@
 #include <realm/group.hpp>
 #include <realm/table.hpp>
 #include <realm/obj.hpp>
+#include <realm/impl/array_writer.hpp>
 #undef private
 #undef protected
 
@@ -189,6 +190,7 @@ int main()
     SZ(BinaryData);
     std::printf("pub const NodeHeader_type_Normal: i32 = %d;\n", int(NodeHeader::type_Normal));
     std::printf("pub const NodeHeader_type_HasRefs: i32 = %d;\n", int(NodeHeader::type_HasRefs));
+    std::printf("pub const NodeHeader_type_InnerBptreeNode: i32 = %d;\n", int(NodeHeader::type_InnerBptreeNode));
     std::printf("pub const NodeHeader_wtype_Bits: i32 = %d;\n", int(NodeHeader::wtype_Bits));
     std::printf("pub const NodeHeader_wtype_Ignore: i32 = %d;\n", int(NodeHeader::wtype_Ignore));
     SZ(ArrayBlob);
@@ -537,5 +539,39 @@ int main()
     OFF(Table, m_cookie);
     std::printf("pub const ErrorCodes_InvalidTableRef: i32 = %d;\n", int(ErrorCodes::InvalidTableRef));
     SZ(InvalidTableRef);
+
+    // Array (array.cpp): the per-width VTable of pointer-to-member functions,
+    // QueryState classes, ArrayWriterBase.
+    {
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        using ArrayVTable = Array::VTable;
+        SZ(ArrayVTable);
+        OFF(ArrayVTable, getter);
+        OFF(ArrayVTable, chunk_getter);
+        OFF(ArrayVTable, setter);
+        OFF(ArrayVTable, finder);
+        std::printf("pub const cond_Equal: usize = %d;\n", int(cond_Equal));
+        std::printf("pub const cond_NotEqual: usize = %d;\n", int(cond_NotEqual));
+        std::printf("pub const cond_Greater: usize = %d;\n", int(cond_Greater));
+        std::printf("pub const cond_Less: usize = %d;\n", int(cond_Less));
+        std::printf("pub const cond_VTABLE_FINDER_COUNT: usize = %d;\n", int(cond_VTABLE_FINDER_COUNT));
+        std::printf("pub const QueryStateBase_match_mixed_VSLOT: usize = %zu;\n",
+                    slot(static_cast<bool (QueryStateBase::*)(size_t, Mixed)>(&QueryStateBase::match)));
+        std::printf("pub const ArrayWriterBase_write_array_VSLOT: usize = %zu;\n",
+                    slot(&_impl::ArrayWriterBase::write_array));
+        SZ(QueryStateCount);
+        using QueryStateFindAllVec = QueryStateFindAll<std::vector<ObjKey>>;
+        SZ(QueryStateFindAllVec);
+        OFF(QueryStateFindAllVec, m_keys);
+        using QueryStateFindAllCol = QueryStateFindAll<IntegerColumn>;
+        OFF(QueryStateFindAllCol, m_keys);
+        std::printf("pub const Mixed_TYPE_INT: i32 = %d;\n", int(type_Int) + 1);
+        std::printf("pub const Array_header_size: usize = %zu;\n", size_t(Array::header_size));
+        std::printf("pub const Array_initial_capacity: usize = %zu;\n", size_t(Array::initial_capacity));
+    }
     return 0;
 }

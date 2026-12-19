@@ -58,7 +58,7 @@ unsafe fn vslot(alloc: *const u8, slot: usize) -> *const u8 {
 
 /// `MemRef Allocator::alloc(size_t)` (inline).
 #[inline]
-unsafe fn allocator_alloc(alloc: *const u8, size: usize) -> MemRef {
+pub(crate) unsafe fn allocator_alloc(alloc: *const u8, size: usize) -> MemRef {
     if alloc_is_read_only(alloc) {
         throw_wrong_transaction_state();
     }
@@ -81,25 +81,25 @@ unsafe fn allocator_realloc(alloc: *const u8, r#ref: usize, addr: *mut u8, old: 
 // --- NodeHeader inline helpers --------------------------------------------
 
 #[inline]
-unsafe fn get_wtype_from_header(h: *const u8) -> i32 {
+pub(crate) unsafe fn get_wtype_from_header(h: *const u8) -> i32 {
     ((*h.add(4) as i32) & 0x18) >> 3
 }
 #[inline]
-unsafe fn get_width_from_header(h: *const u8) -> usize {
+pub(crate) unsafe fn get_width_from_header(h: *const u8) -> usize {
     ((1u32 << ((*h.add(4) as u32) & 0x07)) >> 1) as usize
 }
 #[inline]
-unsafe fn get_capacity_from_header(h: *const u8) -> usize {
+pub(crate) unsafe fn get_capacity_from_header(h: *const u8) -> usize {
     ((*h as usize) << 19) + ((*h.add(1) as usize) << 11) + ((*h.add(2) as usize) << 3)
 }
 #[inline]
-unsafe fn set_capacity_in_header(value: usize, h: *mut u8) {
+pub(crate) unsafe fn set_capacity_in_header(value: usize, h: *mut u8) {
     *h = ((value >> 19) & 0xFF) as u8;
     *h.add(1) = ((value >> 11) & 0xFF) as u8;
     *h.add(2) = ((value >> 3) & 0xFF) as u8;
 }
 #[inline]
-unsafe fn set_width_in_header(mut value: i32, h: *mut u8) {
+pub(crate) unsafe fn set_width_in_header(mut value: i32, h: *mut u8) {
     let mut w = 0;
     while value != 0 {
         w += 1;
@@ -108,7 +108,7 @@ unsafe fn set_width_in_header(mut value: i32, h: *mut u8) {
     *h.add(4) = (((*h.add(4) as i32) & !0x7) | w) as u8;
 }
 #[inline]
-unsafe fn set_size_in_header(value: usize, h: *mut u8) {
+pub(crate) unsafe fn set_size_in_header(value: usize, h: *mut u8) {
     *h.add(5) = ((value >> 16) & 0xFF) as u8;
     *h.add(6) = ((value >> 8) & 0xFF) as u8;
     *h.add(7) = (value & 0xFF) as u8;
@@ -131,7 +131,7 @@ pub(crate) fn calc_byte_size(wtype: i32, size: usize, width: usize) -> usize {
 
 /// `Node::init_header(...)` (inline): zero the 8 bytes, then set each field.
 #[inline]
-unsafe fn init_header(
+pub(crate) unsafe fn init_header(
     h: *mut u8,
     is_inner_bptree_node: bool,
     has_refs: bool,
