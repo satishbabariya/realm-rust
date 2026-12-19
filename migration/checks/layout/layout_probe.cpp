@@ -50,6 +50,11 @@ using namespace realm;
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
 #define SZ(T) std::printf("pub const %s_SIZE: usize = %zu;\n", #T, sizeof(T))
 
+// Vtable symbols (COMDAT; this TU emits its own copies, merged at link).
+extern "C" const char _ZTVN5realm14ArrayTimestampE[];
+extern "C" const char _ZTVN5realm12ArrayIntNullE[];
+extern "C" const char _ZTVN5realm12ArrayIntegerE[];
+
 static size_t base_off(const ArrayTimestamp* p)
 {
     const Array* a = p;
@@ -144,6 +149,38 @@ int main()
         alignas(ArrayTimestamp) static char buf[sizeof(ArrayTimestamp)];
         std::printf("pub const ArrayTimestamp_ARRAY_BASE: usize = %zu;\n",
                     base_off(reinterpret_cast<ArrayTimestamp*>(buf)));
+    }
+    // Vtable address points the ArrayTimestamp constructor installs (the Rust
+    // constructor installs the same ones): byte offset of each vptr from the
+    // start of its class's _ZTV symbol, read off a constructed object.
+    {
+        ArrayTimestamp ts(Allocator::get_default());
+        auto vp = [&](size_t off) {
+            const char* p;
+            std::memcpy(&p, reinterpret_cast<const char*>(&ts) + off, sizeof(p));
+            return p;
+        };
+        auto ap = [](const char* vptr, const char* vt) { return size_t(vptr - vt); };
+        size_t s = offsetof(ArrayTimestamp, m_seconds), n = offsetof(ArrayTimestamp, m_nanoseconds);
+        size_t ab = base_off(&ts);
+        const Array* arr0 = &ts;
+        const ArrayParent* par0 = arr0;
+        const size_t ARRAYPARENT_OFF =
+            size_t(reinterpret_cast<const char*>(par0) - reinterpret_cast<const char*>(arr0));
+        std::printf("pub const ArrayTimestamp_VT_PAYLOAD: usize = %zu;\n", ap(vp(0), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayTimestamp_VT_NODE: usize = %zu;\n", ap(vp(ab), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayTimestamp_VT_PARENT: usize = %zu;\n",
+                    ap(vp(ab + ARRAYPARENT_OFF), _ZTVN5realm14ArrayTimestampE));
+        std::printf("pub const ArrayIntNull_VT_NODE: usize = %zu;\n", ap(vp(s), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayIntNull_VT_PARENT: usize = %zu;\n",
+                    ap(vp(s + ARRAYPARENT_OFF), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayIntNull_VT_PAYLOAD: usize = %zu;\n",
+                    ap(vp(s + sizeof(Array)), _ZTVN5realm12ArrayIntNullE));
+        std::printf("pub const ArrayInteger_VT_NODE: usize = %zu;\n", ap(vp(n), _ZTVN5realm12ArrayIntegerE));
+        std::printf("pub const ArrayInteger_VT_PARENT: usize = %zu;\n",
+                    ap(vp(n + ARRAYPARENT_OFF), _ZTVN5realm12ArrayIntegerE));
+        std::printf("pub const ArrayInteger_VT_PAYLOAD: usize = %zu;\n",
+                    ap(vp(n + sizeof(Array)), _ZTVN5realm12ArrayIntegerE));
     }
     SZ(ArrayIntNull);
     SZ(ArrayInteger);

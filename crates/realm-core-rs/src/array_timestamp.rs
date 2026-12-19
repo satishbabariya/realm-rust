@@ -174,8 +174,8 @@ unsafe fn int_null_set_value(s: ArrayPtr, ndx: usize, v: i64) {
 // ---- exported ----
 
 /// `ArrayTimestamp::ArrayTimestamp(Allocator&)`. The inline base/member
-/// constructors set the vptrs (address points read from the oracle object's
-/// relocations), `m_alloc`, and zero the rest; `set_parent(this, 0/1)` points
+/// constructors set the vptrs (address points measured by the layout probe
+/// from a constructed object; they match the oracle constructor's relocations), `m_alloc`, and zero the rest; `set_parent(this, 0/1)` points
 /// both columns at this object's `ArrayParent`. Fields the C++ leaves
 /// indeterminate (`m_ref`, bounds) are zero here.
 #[export_name = "_ZN5realm14ArrayTimestampC2ERNS_9AllocatorE"]
@@ -186,15 +186,19 @@ pub unsafe extern "C" fn ctor_base(this: *mut u8, alloc: *const u8) {
     let ain = (&raw const ARRAY_INT_NULL_VTABLE).cast::<u8>();
     let ai = (&raw const ARRAY_INTEGER_VTABLE).cast::<u8>();
     // ArrayTimestamp: ArrayPayload group, Array (Node) group, ArrayParent group.
-    w(0, ats.add(0x10));
-    w(ARRAY_BASE, ats.add(0x58));
-    w(ARRAY_BASE + L::Array_ARRAYPARENT_BASE, ats.add(0x98));
+    w(0, ats.add(L::ArrayTimestamp_VT_PAYLOAD));
+    w(ARRAY_BASE, ats.add(L::ArrayTimestamp_VT_NODE));
+    w(ARRAY_BASE + L::Array_ARRAYPARENT_BASE, ats.add(L::ArrayTimestamp_VT_PARENT));
     w(ARRAY_BASE + L::Array_m_alloc, alloc);
     // Members: Node group, ArrayParent group, ArrayPayload group.
-    for (base, vt) in [(SECONDS, ain), (NANOS, ai)] {
-        w(base, vt.add(0x10));
-        w(base + L::Array_ARRAYPARENT_BASE, vt.add(0x68));
-        w(base + L::Array_SIZE, vt.add(0x98));
+    let members = [
+        (SECONDS, ain, L::ArrayIntNull_VT_NODE, L::ArrayIntNull_VT_PARENT, L::ArrayIntNull_VT_PAYLOAD),
+        (NANOS, ai, L::ArrayInteger_VT_NODE, L::ArrayInteger_VT_PARENT, L::ArrayInteger_VT_PAYLOAD),
+    ];
+    for (base, vt, node, parent_ap, payload) in members {
+        w(base, vt.add(node));
+        w(base + L::Array_ARRAYPARENT_BASE, vt.add(parent_ap));
+        w(base + L::Array_SIZE, vt.add(payload));
         w(base + L::Array_m_alloc, alloc);
     }
     let parent = arr(this).as_array_parent();
