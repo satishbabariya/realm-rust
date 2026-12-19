@@ -234,7 +234,7 @@ unsafe fn std_string_init_empty(s: *mut u8) {
 }
 
 /// `std::string::~basic_string()` (`_M_dispose`: sized delete of a heap buffer).
-unsafe fn std_string_dispose(s: *mut u8) {
+pub(crate) unsafe fn std_string_dispose(s: *mut u8) {
     let p = *(s.add(L::StdString_ptr) as *const *mut u8);
     if p != s.add(L::StdString_local_buf) {
         let cap = *(s.add(L::StdString_heap_capacity) as *const usize);
