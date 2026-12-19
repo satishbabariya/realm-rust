@@ -59,6 +59,7 @@
 #include <realm/exceptions.hpp>
 #include <realm/impl/transact_log.hpp>
 #include <realm/path.hpp>
+#include <realm/util/to_string.hpp>
 #undef private
 #undef protected
 
@@ -702,6 +703,75 @@ int main()
         std::printf("pub const Instruction_SelectCollection: i64 = %d;\n", int(_impl::instr_SelectCollection));
         std::printf("pub const Instruction_SelectCollectionByPath: i64 = %d;\n",
                     int(_impl::instr_SelectCollectionByPath));
+    }
+    {
+        // util/to_string.cpp: Printable and the std streams it formats into
+        using util::Printable;
+        SZ(Printable);
+        OFF(Printable, m_type);
+        OFF(Printable, m_uint);
+        std::printf("pub const Printable_m_string_len: usize = %zu;\n", offsetof(Printable, m_string));
+        std::printf("pub const Printable_m_callback_data: usize = %zu;\n",
+                    offsetof(Printable, m_callback) + offsetof(Printable::Callback, data));
+        std::printf("pub const Printable_m_callback_fn: usize = %zu;\n",
+                    offsetof(Printable, m_callback) + offsetof(Printable::Callback, fn));
+        std::printf("pub const Printable_Type_Bool: i32 = %d;\n", int(Printable::Type::Bool));
+        std::printf("pub const Printable_Type_Int: i32 = %d;\n", int(Printable::Type::Int));
+        std::printf("pub const Printable_Type_Uint: i32 = %d;\n", int(Printable::Type::Uint));
+        std::printf("pub const Printable_Type_Double: i32 = %d;\n", int(Printable::Type::Double));
+        std::printf("pub const Printable_Type_String: i32 = %d;\n", int(Printable::Type::String));
+        std::printf("pub const Printable_Type_Callback: i32 = %d;\n", int(Printable::Type::Callback));
+        {
+            std::string_view sv("ab");
+            Printable pr(sv.data());
+            const char* w;
+            std::memcpy(&w, reinterpret_cast<char*>(&pr) + offsetof(Printable, m_string) + sizeof(size_t), sizeof(w));
+            size_t n;
+            std::memcpy(&n, reinterpret_cast<char*>(&pr) + offsetof(Printable, m_string), sizeof(n));
+            std::printf("pub const StringView_len_then_ptr: bool = %s;\n", (n == 2 && w == sv.data()) ? "true" : "false");
+        }
+        std::stringstream ss;
+        std::printf("pub const StdStringstream_SIZE: usize = %zu;\n", sizeof(ss));
+        std::printf("pub const StdStringstream_ostream: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(static_cast<std::ostream*>(&ss)) - reinterpret_cast<char*>(&ss)));
+        std::printf("pub const StdStringstream_ios: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(static_cast<std::ios*>(&ss)) - reinterpret_cast<char*>(&ss)));
+        std::ostringstream os;
+        std::printf("pub const StdOstringstream_SIZE: usize = %zu;\n", sizeof(os));
+        std::printf("pub const StdOstringstream_ostream: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(static_cast<std::ostream*>(&os)) - reinterpret_cast<char*>(&os)));
+        std::printf("pub const StdOstringstream_ios: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(static_cast<std::ios*>(&os)) - reinterpret_cast<char*>(&os)));
+        // ios_base::_M_exception: set a distinctive mask and find it.
+        std::ios* ios = &os;
+        auto find_int = [&](int v) {
+            for (size_t off = 0; off + sizeof(int) <= sizeof(std::ios_base); off += sizeof(int)) {
+                int w;
+                std::memcpy(&w, reinterpret_cast<char*>(static_cast<std::ios_base*>(ios)) + off, sizeof(w));
+                if (w == v)
+                    return off;
+            }
+            return size_t(-1);
+        };
+        ios->exceptions(std::ios_base::failbit | std::ios_base::badbit);
+        size_t e1 = find_int(int(std::ios_base::failbit | std::ios_base::badbit));
+        ios->exceptions(std::ios_base::eofbit | std::ios_base::badbit);
+        size_t e2 = find_int(int(std::ios_base::eofbit | std::ios_base::badbit));
+        ios->exceptions(std::ios_base::goodbit);
+        std::printf("pub const IosBase_M_exception: usize = %zu;\n", e1 == e2 ? e1 : size_t(-1));
+        ios->setstate(std::ios_base::eofbit);
+        std::printf("pub const IosBase_M_streambuf_state: usize = %zu;\n", find_int(int(std::ios_base::eofbit)));
+        ios->clear();
+        ios->width(12345);
+        size_t wo = size_t(-1);
+        for (size_t off = 0; off + 8 <= sizeof(std::ios_base); off += 8) {
+            long w;
+            std::memcpy(&w, reinterpret_cast<char*>(static_cast<std::ios_base*>(ios)) + off, 8);
+            if (w == 12345)
+                wo = off;
+        }
+        std::printf("pub const IosBase_M_width: usize = %zu;\n", wo);
+        std::printf("pub const IosBase_failbit_badbit: i32 = %d;\n", int(std::ios_base::failbit | std::ios_base::badbit));
     }
     return 0;
 }
