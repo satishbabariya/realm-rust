@@ -50,6 +50,33 @@ void check(bool ok, const char* what)
         fail(what);
 }
 
+// A scheduler that never delivers anything.
+//
+// realm-core only ships a built-in default scheduler for Apple (CFRunLoop) and
+// Android (ALooper); on Linux realm_open() aborts with "No built-in scheduler
+// implementation for this platform". The runner is single-threaded and has
+// automatic change notifications off, so a scheduler that is always "on thread"
+// and can never deliver notifications is behaviourally what the Apple default
+// does for this program. It is set on every platform, in both stacks, so the
+// oracle and hybrid stay configured identically; it changes no file bytes.
+realm_scheduler_t* make_inert_scheduler()
+{
+    realm_scheduler_t* s = realm_scheduler_new(
+        nullptr, nullptr, [](realm_userdata_t, realm_work_queue_t*) {}, [](realm_userdata_t) { return true; },
+        [](const realm_userdata_t, const realm_userdata_t) { return true; },
+        [](realm_userdata_t) { return false; });
+    if (!s)
+        fail("realm_scheduler_new");
+    return s;
+}
+
+void set_inert_scheduler(realm_config_t* config)
+{
+    realm_scheduler_t* s = make_inert_scheduler();
+    realm_config_set_scheduler(config, s);
+    realm_release(s);
+}
+
 realm_value_t rv_int(int64_t v)
 {
     realm_value_t val{};
@@ -170,6 +197,7 @@ Handles open_realm(const std::string& path)
     // has no business influencing the bytes on disk. Off, in both stacks.
     realm_config_set_automatic_change_notifications(config, false);
     realm_config_set_cached(config, false);
+    set_inert_scheduler(config);
 
     Handles h;
     h.realm = realm_open(config);
@@ -298,6 +326,7 @@ int open_existing(const std::string& path)
     realm_config_set_schema_mode(config, RLM_SCHEMA_MODE_ADDITIVE_DISCOVERED);
     realm_config_set_automatic_change_notifications(config, false);
     realm_config_set_cached(config, false);
+    set_inert_scheduler(config);
 
     realm_t* realm = realm_open(config);
     realm_release(config);

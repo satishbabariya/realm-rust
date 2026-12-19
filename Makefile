@@ -25,15 +25,40 @@ BUILD_TYPE  ?= Release
 # silently becomes pure C++ and diff-test passes while testing nothing.
 #
 # So the shell arch is the single source of truth, and cargo is told to match it.
+HOST_OS     := $(shell uname -s)
 HOST_ARCH   := $(shell uname -m)
-ifeq ($(HOST_ARCH),arm64)
-RUST_TARGET ?= aarch64-apple-darwin
-else ifeq ($(HOST_ARCH),x86_64)
-RUST_TARGET ?= x86_64-apple-darwin
-else
-RUST_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
+ifeq ($(HOST_OS),Darwin)
+  ifeq ($(HOST_ARCH),arm64)
+  RUST_TARGET ?= aarch64-apple-darwin
+  else ifeq ($(HOST_ARCH),x86_64)
+  RUST_TARGET ?= x86_64-apple-darwin
+  endif
+else ifeq ($(HOST_OS),Linux)
+  # No Rosetta-style split on Linux, but the same rule holds: the shell arch decides.
+  ifeq ($(HOST_ARCH),x86_64)
+  RUST_TARGET ?= x86_64-unknown-linux-gnu
+  else ifeq ($(HOST_ARCH),aarch64)
+  RUST_TARGET ?= aarch64-unknown-linux-gnu
+  endif
 endif
+RUST_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 RUST_LIB    := $(ROOT)/target/$(RUST_TARGET)/release/librealm_core_rs.a
+
+# Address-space randomisation off, for format-compat only.
+#
+# Upgrading a file-format-22 realm to 24 writes bytes derived from a process
+# address into the file (observed on Linux: test_upgrade_database_{4,1000}_22,
+# 5 bytes of 0x7f.. pointer material at body offsets 0x594 / 0x70c). With ASLR on,
+# the ORACLE disagrees with ITSELF run to run, so a byte comparison of upgraded
+# files measures the kernel, not the port. With ASLR off both stacks are
+# repeatable and agree. This makes the comparison meaningful; it does not relax
+# it -- every byte is still compared. macOS has no setarch; there the files
+# happened to compare equal already, and NOASLR is empty.
+ifeq ($(HOST_OS),Linux)
+NOASLR      := $(shell command -v setarch >/dev/null 2>&1 && echo "setarch $(HOST_ARCH) -R")
+else
+NOASLR      :=
+endif
 
 # The symbol the probe in crates/realm-core-rs/src/lib.rs exports. Its presence in
 # the linked binary is the only proof the Rust actually made it in.
@@ -241,8 +266,8 @@ format-compat: oracle hybrid
 	  cp $$f $(OUT)/compat/$$n.oracle.realm; \
 	  cp $$f $(OUT)/compat/$$n.hybrid.realm; \
 	  o=0; h=0; \
-	  $(ORACLE_DIR)/trace_runner --open $(OUT)/compat/$$n.oracle.realm >$(OUT)/compat/$$n.oracle.txt 2>/dev/null || o=$$?; \
-	  $(HYBRID_DIR)/trace_runner --open $(OUT)/compat/$$n.hybrid.realm >$(OUT)/compat/$$n.hybrid.txt 2>/dev/null || h=$$?; \
+	  $(NOASLR) $(ORACLE_DIR)/trace_runner --open $(OUT)/compat/$$n.oracle.realm >$(OUT)/compat/$$n.oracle.txt 2>/dev/null || o=$$?; \
+	  $(NOASLR) $(HYBRID_DIR)/trace_runner --open $(OUT)/compat/$$n.hybrid.realm >$(OUT)/compat/$$n.hybrid.txt 2>/dev/null || h=$$?; \
 	  if [ "$$o" != "$$h" ]; then \
 	    printf "  $(R)FAIL$(N) %-44s oracle exit=%s hybrid exit=%s\n" "$$n" "$$o" "$$h"; fail=1; \
 	  elif [ "$$o" != "0" ]; then \
