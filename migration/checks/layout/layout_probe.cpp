@@ -53,6 +53,7 @@
 #include <realm/table.hpp>
 #include <realm/obj.hpp>
 #include <realm/impl/array_writer.hpp>
+#include <realm/impl/output_stream.hpp>
 #undef private
 #undef protected
 
@@ -611,6 +612,23 @@ int main()
         o->~OptStr();
         std::printf("pub const OptionalStdString_SIZE: usize = %zu;\n", sizeof(OptStr));
         std::printf("pub const OptionalStdString_engaged: usize = %zu;\n", engaged);
+    }
+    {
+        // impl/output_stream.cpp
+        using _impl::OutputStream;
+        SZ(OutputStream);
+        OFF(OutputStream, m_next_ref);
+        std::ostringstream os;
+        OutputStream out(os);
+        size_t m_out = size_t(-1);
+        for (size_t off = 0; off + sizeof(void*) <= sizeof(out); off += sizeof(void*)) {
+            void* w;
+            std::memcpy(&w, reinterpret_cast<char*>(&out) + off, sizeof(w));
+            if (w == static_cast<void*>(static_cast<std::ostream*>(&os)))
+                m_out = off;
+        }
+        std::printf("pub const OutputStream_m_out: usize = %zu;\n", m_out);
+        std::printf("pub const std_overflow_error_SIZE: usize = %zu;\n", sizeof(std::overflow_error));
     }
     return 0;
 }
