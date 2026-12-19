@@ -36,6 +36,7 @@
 #define private public
 #define protected public
 #include <realm/array_decimal128.hpp>
+#include <realm/array_blob.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -95,6 +96,22 @@ int main()
     std::printf("pub const Mixed_TYPE_DECIMAL: u32 = %d;\n", int(type_Decimal));
     std::printf("pub const OPTIONAL_BID32_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid32>));
     std::printf("pub const OPTIONAL_BID64_SIZE: usize = %zu;\n", sizeof(std::optional<Decimal128::Bid64>));
+
+    // Virtual slot (byte offset from the vtable address point) of a member
+    // function: an Itanium pointer-to-virtual-member holds 1 + that offset.
+    {
+        auto pmf = &Allocator::do_free;
+        std::uintptr_t words[2];
+        std::memcpy(words, &pmf, sizeof(words));
+        std::printf("pub const Allocator_do_free_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
+    }
+    SZ(BinaryData);
+    std::printf("pub const NodeHeader_type_Normal: i32 = %d;\n", int(NodeHeader::type_Normal));
+    std::printf("pub const NodeHeader_type_HasRefs: i32 = %d;\n", int(NodeHeader::type_HasRefs));
+    std::printf("pub const NodeHeader_wtype_Bits: i32 = %d;\n", int(NodeHeader::wtype_Bits));
+    std::printf("pub const NodeHeader_wtype_Ignore: i32 = %d;\n", int(NodeHeader::wtype_Ignore));
+    SZ(ArrayBlob);
+    std::printf("pub const ArrayBlob_max_binary_size: usize = %zu;\n", size_t(ArrayBlob::max_binary_size));
 
     // ArrayDecimal128
     SZ(ArrayDecimal128);

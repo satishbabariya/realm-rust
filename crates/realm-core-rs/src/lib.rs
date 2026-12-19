@@ -26,6 +26,8 @@ pub mod disable_sync_to_disk;
 pub mod abi;
 #[cfg(not(test))]
 pub mod array_decimal128;
+#[cfg(not(test))]
+pub mod array_blob;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

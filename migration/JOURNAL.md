@@ -226,3 +226,39 @@ compaction the superseded leaves stay in free space and are compared too).
 - **C++ exceptions**: `Node::alloc` can throw; with `panic = "abort"` a C++
   exception reaching a Rust frame aborts. Untraced (OOM / size limit only).
   Revisit before porting any unit whose throws are reachable from a trace.
+
+---
+
+## 2026-12-19 — unit 3 (Linux): `array_blob.cpp`
+
+`make verify` exits 0, `rust units ported = 3`. Byte-judged. Negative controls
+via the new `migration/checks/negative_control.sh <file> <old> <new>` (applies
+one mutation, runs diff-test, always restores):
+
+| control | caught by |
+|---|---|
+| zero terminator written as 1 | rich_nocompact, rich_types, string_widths |
+| expand-gap copy shifted by one byte | rich_nocompact |
+| skip the "unchanged, read-only → return ref" shortcut | rich_nocompact, rich_types |
+| shrink-gap copy skipped | erase_churn, many_commits, smoke, string_widths, width_boundaries |
+
+### Object model notes
+- Four sole symbols only: `Array::blob_replace` (an `Array` member defined in this
+  TU), `ArrayBlob::replace`, `get_at`, `verify` (empty in release — `endbr64; ret`).
+- `ArrayBlob` has no out-of-line virtual, so its vtable is COMDAT in every user
+  and is only *referenced*. Both `ArrayBlob` and `Array` vtables: primary address
+  point +0x10, ArrayParent group at +0x50 (offset-to-top -56).
+- Stack-constructed accessors (`ArrayBlob blob(m_alloc)`, `Array new_root(...)`)
+  are `abi::array::StackArray`: two vptrs, `m_alloc`, default member
+  initialisers. Their destructors are empty and are not run.
+- `Array::get` is `(this->*m_getter)(ndx)`: an Itanium PMF `{ptr, adj}` at
+  Array+64. `abi::array::ArrayPtr::get` handles the virtual (odd `ptr`) case too.
+- `Allocator::free_` is inline → virtual `do_free`, slot 40 bytes from the
+  address point (measured by the probe from a PMF, not counted by hand).
+
+### Mirrored upstream oddity
+`blob_replace`'s append path does `data_size -= space_left` even when
+`data_size < space_left`, wrapping `size_t`. The crate builds with
+`overflow-checks = true`, so the Rust spells it `wrapping_sub`; a plain `-=`
+would abort where the C++ continues. Unreached by any trace (needs a > 16 MiB
+blob), but behaviour-preserving either way.
