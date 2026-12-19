@@ -1011,3 +1011,38 @@ Negative controls:
 | migrated key keeps type 13 | caught by format-compat (sync-metadata-v4/5/6) |
 | migrated key not written | caught by format-compat (sync-metadata-v4/5/6) |
 | migrated attrs masked 0x7F | NOT CAUGHT: equivalent for these files (no attr bit 7) |
+
+## 2026-12-19 — harness: `query` verb, and diff-test compares query output
+
+Read-only code (find, the query engine, collection lookups) never changes file
+bytes, so byte-identity cannot judge it. Every earlier unit recorded its find
+paths as "unreachable (queries are not traced)".
+
+- New trace verb `query <T|R> <RQL to end of line>`. It runs the query through
+  the C API (`realm_query_parse`, `count`, `find_first`, `find_all`) and
+  prints one stdout line: trace line number, count, first match, and every
+  match's object key in result order.
+- `diff-test` now captures each stack's stdout and fails a trace when the two
+  differ ("query output differs"), before comparing bytes.
+  `determinism-check` also requires identical stdout across two oracle runs.
+  This adds a check and weakens none. Traces without `query` print nothing,
+  so their verdict is unchanged.
+- New trace `queries`: 600 T rows grouped by integer width per cluster, plus
+  40 R objects with nullable ints, lists, sets, dictionaries and links. It runs
+  30 T and 27 R queries (comparisons, string operators, BETWEEN/IN,
+  SORT/DISTINCT/LIMIT, collection aggregates, link paths, backlink counts).
+
+Oracle finding: queries run in a READ transaction (after the last commit) make
+the oracle nondeterministic. Heap bytes land in the padding of two 6-entry
+16-bit HasRefs arrays at compaction. Running the same queries inside the last
+write transaction is deterministic, so the trace does that.
+
+Evidence the check bites: `ArrayString::get` returning medium strings one byte
+short is caught by `queries` only ("query output differs"). Every byte-compared
+trace passes with that bug.
+
+Reach today (probed with stderr markers): of the ported find functions, only
+`ArrayInteger::find_first_in_range` runs. Its result does not change query
+output (three mutations NOT CAUGHT, including "never matches"), so it is only
+a pre-check there. `ArrayIntNull::find` is not called. The query engine uses
+its own inline templates.

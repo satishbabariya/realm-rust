@@ -516,6 +516,10 @@ const realm_property_info_t& r_prop(Handles& h, const std::string& name, int lin
 //   rdict_put    <pk> dict <key> <mixed-value>
 //   rdict_erase  <pk> dict <key>
 //
+// Read-only (either schema; R needs `schema rich`):
+//
+//   query <T|R> <RQL to end of line>   print count, first match and all keys
+//
 // Any parse error or unknown verb is fatal — a trace that silently does nothing
 // would pass diff-test while proving nothing.
 // ---------------------------------------------------------------------------
@@ -712,6 +716,46 @@ void run_trace(Handles& h, std::istream& in)
                 check(realm_dictionary_erase(dict, k, &changed), "realm_dictionary_erase");
             realm_release(dict);
             realm_release(obj);
+        }
+        else if (verb == "query") {
+            // query <T|R> <RQL to end of line>
+            // Prints one line to stdout: the trace line, the match count, the first
+            // match, and every match's object key in result order. diff-test
+            // diffs stdout between the stacks, so read-only paths (find, query
+            // engine) are judged too -- they never change file bytes.
+            std::string cls;
+            if (!(ls >> cls) || (cls != "T" && cls != "R"))
+                fail("malformed query at line " + std::to_string(lineno));
+            if (cls == "R")
+                need_rich(lineno);
+            std::string rql;
+            std::getline(ls, rql);
+            if (rql.find_first_not_of(' ') == std::string::npos)
+                fail("empty query at line " + std::to_string(lineno));
+            realm_query_t* q =
+                realm_query_parse(h.realm, cls == "T" ? h.class_key : h.r_key, rql.c_str(), 0, nullptr);
+            if (!q)
+                fail("realm_query_parse at line " + std::to_string(lineno));
+            size_t count = 0;
+            check(realm_query_count(q, &count), "realm_query_count");
+            realm_value_t first{};
+            bool found = false;
+            check(realm_query_find_first(q, &first, &found), "realm_query_find_first");
+            realm_results_t* res = realm_query_find_all(q);
+            if (!res)
+                fail("realm_query_find_all at line " + std::to_string(lineno));
+            size_t n = 0;
+            check(realm_results_count(res, &n), "realm_results_count");
+            std::printf("query L%d count=%zu first=%s keys=", lineno, count,
+                        found ? std::to_string(first.link.target).c_str() : "none");
+            for (size_t i = 0; i < n; ++i) {
+                realm_value_t v{};
+                check(realm_results_get(res, i, &v), "realm_results_get");
+                std::printf(i ? ",%lld" : "%lld", (long long)v.link.target);
+            }
+            std::printf("\n");
+            realm_release(res);
+            realm_release(q);
         }
         else {
             fail("unknown verb '" + verb + "' at line " + std::to_string(lineno));
