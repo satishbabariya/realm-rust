@@ -78,7 +78,7 @@ else
 endif
 
 .PHONY: layout-check help doctor oracle hybrid harness traces determinism-check diff-test \
-        format-compat verify corpus shim-report clean clean-out rust fault-check
+        format-compat verify corpus shim-report clean clean-out rust fault-check unwind-check
 
 help:
 	@echo "realm-rust migration harness"
@@ -90,6 +90,7 @@ help:
 	@echo "  make diff-test          oracle vs hybrid, every trace — THE GATE"
 	@echo "  make format-compat      both stacks open every legacy realm in migration/corpus/"
 	@echo "  make fault-check        prove the gate can FAIL (build a deliberately wrong stack)"
+	@echo "  make unwind-check       C++ exceptions cross Rust frames; format output is right"
 	@echo "  make verify             everything above, in order"
 	@echo
 	@echo "  make corpus             seed migration/corpus/ from upstream test fixtures"
@@ -378,7 +379,30 @@ layout-check: oracle
 	  exit 1; \
 	fi
 
-verify: doctor oracle layout-check hybrid determinism-check diff-test format-compat fault-check
+# ---------------------------------------------------------------------------
+# unwind-check — C++ exceptions must cross the Rust frames of the hybrid.
+#
+# Ported units call C++ that can throw, and some throw C++ exceptions
+# themselves. Built with panic = "abort", the crate aborts the process at the
+# first Rust frame an exception reaches, and no trace can notice: the trace
+# runner never catches. The probe links the crate ahead of the C++ archives,
+# as the hybrid does, and catches each path end to end.
+# ---------------------------------------------------------------------------
+UNWIND_PROBE := $(MIGRATION)/checks/unwind/unwind_probe.cpp
+
+unwind-check: hybrid
+	@mkdir -p $(BUILD)/unwind
+	@defs=$$(ninja -C $(HYBRID_DIR) -t commands realm-core/src/realm/CMakeFiles/Storage.dir/array.cpp.o </dev/null \
+	         | tail -1 | tr ' ' '\n' | grep '^-D' | tr '\n' ' '); \
+	if [ -z "$$defs" ]; then echo "$(R)unwind-check: could not read the hybrid's compile flags$(N)"; exit 1; fi; \
+	$(CXX) $$defs -I$(UPSTREAM)/src -I$(HYBRID_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
+	  $(UNWIND_PROBE) -Wl,--start-group $(RUST_LIB) $(HYBRID_DIR)/realm-core/src/realm/parser/librealm-parser.a \
+	  $(HYBRID_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
+	  -o $(BUILD)/unwind/unwind_probe
+	@echo "unwind-check:"
+	@$(BUILD)/unwind/unwind_probe
+
+verify: doctor oracle layout-check hybrid unwind-check determinism-check diff-test format-compat fault-check
 	@echo
 	@echo "$(G)VERIFY PASSED$(N) — oracle deterministic, hybrid byte-identical, corpus agrees."
 

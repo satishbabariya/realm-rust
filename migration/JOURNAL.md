@@ -1612,3 +1612,30 @@ Negative controls:
 | 40 extra chars written before each `%` | caught (`mixed`: heap history reaches the file) |
 | unquoted string arg loses its last byte | NOT CAUGHT by the gate; the gdb string log catches it |
 | Uint printed ×100000 | NOT CAUGHT by the gate (only `" ref %1"` strings, not in the file) |
+
+## Infrastructure: C++ exceptions cross Rust frames (`make unwind-check`)
+
+CodeRabbit found this on PR38, and a standalone probe confirmed it. With
+`panic = "abort"`, a C++ exception that unwinds into a Rust frame aborts the
+process (status 134), even when the frame is `extern "C-unwind"`. That covers
+every ported unit that calls C++ that can throw (operator new, stream members,
+`Printable` callbacks) and the units that throw C++ exceptions themselves
+(uuid, query_value, transact_log). The traces cannot see this, because the
+trace runner never catches.
+
+- The workspace profile is now `panic = "unwind"`.
+- `src/panic_abort.rs` installs a panic hook from `.init_array` that prints
+  the message and aborts. Rust panics (overflow checks included) still never
+  unwind, so a C++ `catch (...)` cannot swallow them. The closure captures
+  nothing, so its `Box` is zero-sized and no allocation happens at load time,
+  which matters for the heap-leak hazard.
+- `to_string.rs` now keeps its C++ temporaries (the streams, the `str()`
+  copy, the old locale from `imbue`) in `CxxObj` guards. They are destroyed
+  exactly once, in C++ order, on return or during unwinding.
+- New check, `make unwind-check` (part of `make verify`). It links
+  `migration/checks/unwind/unwind_probe.cpp` with the crate ahead of the C++
+  archives, as the hybrid does. It catches a callback exception through
+  `util::format`, `realm::Exception` from `TransactLogParser::parser_error`,
+  and `InvalidQueryArgError` from `TypeOfValue`. It also checks `format` and
+  `Printable::str` output, which no trace sees. Under the old profile it fails
+  with `terminate called after throwing an instance of 'std::runtime_error'`.

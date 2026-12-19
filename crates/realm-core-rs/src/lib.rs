@@ -16,6 +16,8 @@
 
 #![deny(improper_ctypes_definitions)]
 
+#[cfg(not(test))]
+mod panic_abort;
 pub mod disable_sync_to_disk;
 pub mod string_data;
 pub mod utilities;

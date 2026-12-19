@@ -12,8 +12,14 @@ members = ["crates/realm-core-rs"]
 # wrap: a silently-wrapped width calculation produces a valid-looking file with the
 # wrong element width, which is the single hardest bug class here to attribute.
 overflow-checks = true
-# Unwinding across the FFI boundary into C++ is undefined behaviour.
-panic = "abort"
+# "unwind", so that C++ exceptions can cross Rust frames. Ported units call C++
+# that throws (operator new, stream members, callbacks) and throw C++ exceptions
+# themselves; with "abort", the first Rust frame on the way would kill the
+# process instead of reaching the C++ handler (`make unwind-check` proves the
+# path). Rust's own panics still never unwind: src/panic_abort.rs installs a hook
+# at load time that aborts before any unwinding starts, so a trapped overflow
+# cannot be swallowed by a C++ `catch (...)`.
+panic = "unwind"
 # One object file for the whole crate. The hybrid links librealm_core_rs.a BEFORE
 # librealm.a, and the probe symbol is what pulls the crate object in. With one
 # codegen unit, every ported definition comes along with the probe, so when ld
