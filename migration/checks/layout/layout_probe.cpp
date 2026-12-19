@@ -37,6 +37,7 @@
 #define protected public
 #include <realm/array_decimal128.hpp>
 #include <realm/array_blob.hpp>
+#include <realm/array_blobs_small.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -112,6 +113,13 @@ int main()
     std::printf("pub const NodeHeader_wtype_Ignore: i32 = %d;\n", int(NodeHeader::wtype_Ignore));
     SZ(ArrayBlob);
     std::printf("pub const ArrayBlob_max_binary_size: usize = %zu;\n", size_t(ArrayBlob::max_binary_size));
+
+    // ArraySmallBlobs
+    SZ(ArraySmallBlobs);
+    OFF(ArraySmallBlobs, m_offsets);
+    OFF(ArraySmallBlobs, m_blob);
+    OFF(ArraySmallBlobs, m_nulls);
+    SZ(StringData);
 
     // ArrayDecimal128
     SZ(ArrayDecimal128);

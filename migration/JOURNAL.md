@@ -277,3 +277,31 @@ A second, quieter gap: `negative_control.sh` only looked for `FAIL` lines. A
 mutation that makes the hybrid crash stops `diff-test` before it prints one,
 and the script said NOT CAUGHT. It now reports a non-zero exit as caught, and
 says it was a crash rather than a byte difference.
+
+---
+
+## 2026-12-19 — unit 4 (Linux): `array_blobs_small.cpp`
+
+`make verify` exits 0, `rust units ported = 4`. Byte-judged:
+
+| control | caught by |
+|---|---|
+| null flag inverted on add | rich_types, string_widths |
+| offset shift after `set` starts one element late | rich_nocompact |
+| `create_array` fills m_nulls with the wrong default | all 8 traces |
+| offset shift after `erase` skipped | blob_erase (hybrid crashes reading past the blob) |
+
+The last one was NOT CAUGHT before `blob_erase.trace` existed — see the entry
+above. Nine sole symbols, no vtable (`~ArraySmallBlobs` is inline, so its vtable
+is COMDAT everywhere). Members measured: `m_offsets` 112, `m_blob` 224,
+`m_nulls` 336; 448 bytes.
+
+Mirrored C++ integer semantics: `set`'s `(start + stored_size) - current_end`
+mixes `int64_t` and `size_t`, so it is computed unsigned and stored signed;
+`erase`'s `int64_t(start) - end` likewise; `Array::adjust`'s `v + diff` wraps.
+The crate traps on overflow, so each is spelled `wrapping_*`.
+
+Inline `Array` members this TU had compiled in and the Rust now mirrors:
+`adjust` (both overloads), `back`, `erase(size_t)` (= `move` + shrink). Called,
+not mirrored: `Array::get(header, ndx)`, `get_two` (returns `std::pair` in
+`rax:rdx`), `set`, `insert`, `move`.
