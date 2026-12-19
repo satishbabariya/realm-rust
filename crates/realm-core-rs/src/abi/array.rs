@@ -52,6 +52,9 @@ extern "C-unwind" {
     /// `void realm::Array::set_as_ref(size_t, ref_type)` — may throw.
     #[link_name = "_ZN5realm5Array10set_as_refEmm"]
     fn array_set_as_ref(this: *mut u8, ndx: usize, r#ref: usize);
+    /// `void realm::Array::move(size_t begin, size_t end, size_t dest_begin)` — may throw.
+    #[link_name = "_ZN5realm5Array4moveEmmm"]
+    fn array_move(this: *mut u8, begin: usize, end: usize, dest_begin: usize);
 }
 
 extern "C" {
@@ -71,6 +74,50 @@ extern "C" {
     /// `void realm::Array::destroy_children(size_t offset) noexcept`
     #[link_name = "_ZN5realm5Array16destroy_childrenEm"]
     fn array_destroy_children(this: *mut u8, offset: usize);
+    /// `size_t realm::Array::find_first(int64_t, size_t, size_t) const`
+    #[link_name = "_ZNK5realm5Array10find_firstElmm"]
+    fn array_find_first(this: *const u8, value: i64, begin: usize, end: usize) -> usize;
+}
+
+/// `NodeHeader::get_hasrefs_from_header`
+#[inline]
+pub unsafe fn get_hasrefs_from_header(header: *const u8) -> bool {
+    (*header.add(4) & 0x40) != 0
+}
+
+/// `static void Node::destroy(ref_type, Allocator&) noexcept` (inline):
+/// `alloc.free_(MemRef(ref, alloc))`.
+#[inline]
+pub unsafe fn destroy_ref(r#ref: usize, alloc: *const u8) {
+    let addr = translate(alloc, r#ref);
+    allocator_free(alloc, r#ref, addr);
+}
+
+/// `static void Array::destroy_deep(ref_type, Allocator&) noexcept` (inline).
+#[inline]
+pub unsafe fn destroy_deep_ref(r#ref: usize, alloc: *const u8) {
+    let addr = translate(alloc, r#ref);
+    if !get_hasrefs_from_header(addr) {
+        allocator_free(alloc, r#ref, addr);
+        return;
+    }
+    let mut array = stack_array(alloc);
+    let a = array.ptr();
+    a.init_from_mem(MemRef { addr, r#ref });
+    a.destroy_deep();
+}
+
+extern "C" {
+    #[link_name = "_ZTVN5realm5ArrayE"]
+    static ARRAY_VTABLE: [*const u8; 0];
+}
+
+/// `Array a(alloc);` on the Rust stack, with `vtable for Array` address points
+/// measured by the layout probe.
+#[inline]
+pub unsafe fn stack_array(alloc: *const u8) -> StackArray {
+    let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
+    StackArray::new(vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc)
 }
 
 /// `char* Allocator::translate(ref_type) const noexcept`
@@ -332,6 +379,61 @@ impl ArrayPtr {
     pub unsafe fn create(self, r#type: i32, context_flag: bool) {
         let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, 0, 0, self.alloc_ptr());
         self.init_from_mem(mem);
+    }
+
+    /// `void Array::create(Type, bool context_flag, size_t length, int_fast64_t
+    /// value)` (inline) with explicit length and fill value.
+    #[inline]
+    pub unsafe fn create_sized(self, r#type: i32, context_flag: bool, length: usize, value: i64) {
+        let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, length, value, self.alloc_ptr());
+        self.init_from_mem(mem);
+    }
+
+    /// `Node::detach()`
+    #[inline]
+    pub unsafe fn detach(self) {
+        self.set_data_field(core::ptr::null_mut());
+    }
+
+    /// `Node::destroy() noexcept` (inline): free only this node.
+    #[inline]
+    pub unsafe fn destroy(self) {
+        if !self.is_attached() {
+            return;
+        }
+        let header = self.header();
+        allocator_free(self.alloc_ptr(), self.r#ref(), header);
+        self.set_data_field(core::ptr::null_mut());
+    }
+
+    /// `Node::update_parent()` (inline): a virtual call to
+    /// `ArrayParent::update_child_ref`, slot measured by the probe.
+    #[inline]
+    pub unsafe fn update_parent(self) {
+        let parent = *self.field::<*mut u8>(L::Array_m_parent);
+        if !parent.is_null() {
+            let ndx = *self.field::<u32>(L::Array_m_ndx_in_parent) as usize;
+            let vptr = *(parent as *const *const u8);
+            let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) =
+                core::mem::transmute(*(vptr.add(L::ArrayParent_update_child_ref_VSLOT) as *const *const u8));
+            f(parent, ndx, self.r#ref());
+        } else {
+            *self.field::<bool>(L::Array_m_missing_parent_update) = true;
+        }
+    }
+
+    /// `void Array::erase(size_t)` (inline).
+    #[inline]
+    pub unsafe fn erase(self, ndx: usize) {
+        array_move(self.0, ndx + 1, self.size(), ndx);
+        self.set_size_field(self.size() - 1);
+        self.set_header_size(self.size());
+    }
+
+    /// `size_t Array::find_first(int64_t value, size_t begin, size_t end) const`
+    #[inline]
+    pub unsafe fn find_first(self, value: i64, begin: usize, end: usize) -> usize {
+        array_find_first(self.0, value, begin, end)
     }
 
     /// `void Array::destroy_deep() noexcept` (inline).

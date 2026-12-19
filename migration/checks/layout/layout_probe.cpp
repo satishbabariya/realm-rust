@@ -42,6 +42,7 @@
 #include <realm/array_unsigned.hpp>
 #include <realm/array_fixed_bytes.hpp>
 #include <realm/mixed.hpp>
+#include <realm/array_mixed.hpp>
 #undef private
 #undef protected
 
@@ -56,6 +57,9 @@ using namespace realm;
 extern "C" const char _ZTVN5realm14ArrayTimestampE[];
 extern "C" const char _ZTVN5realm12ArrayIntNullE[];
 extern "C" const char _ZTVN5realm12ArrayIntegerE[];
+extern "C" const char _ZTVN5realm10ArrayMixedE[];
+extern "C" const char _ZTVN5realm5ArrayE[];
+extern "C" const char _ZTVN5realm8ArrayRefE[];
 
 static size_t base_off(const ArrayTimestamp* p)
 {
@@ -230,5 +234,55 @@ int main()
     SZ(ArrayUnsigned);
     OFF(ArrayUnsigned, m_width);
     OFF(ArrayUnsigned, m_ubound);
+
+    // ArrayMixed
+    SZ(ArrayMixed);
+    OFF(ArrayMixed, m_composite);
+    OFF(ArrayMixed, m_ints);
+    OFF(ArrayMixed, m_int_pairs);
+    OFF(ArrayMixed, m_strings);
+    OFF(ArrayMixed, m_refs);
+    SZ(ArrayString);
+    OFF(ArrayString, m_alloc);
+    OFF(ArrayString, m_arr);
+    SZ(ArrayRef);
+    OFF(Mixed, int_val);
+    OFF(Mixed, bool_val);
+    OFF(Mixed, float_val);
+    OFF(Mixed, double_val);
+    OFF(Mixed, string_val);
+    OFF(Mixed, binary_val);
+    OFF(Mixed, date_val);
+    OFF(Mixed, link_val);
+    OFF(ObjLink, m_obj_key);
+    OFF(ObjLink, m_table_key);
+    {
+        auto pmf = &ArrayParent::update_child_ref;
+        std::uintptr_t words[2];
+        std::memcpy(words, &pmf, sizeof(words));
+        std::printf("pub const ArrayParent_update_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
+    }
+    {
+        ArrayMixed am(Allocator::get_default());
+        auto vp = [&](size_t off) {
+            const char* p;
+            std::memcpy(&p, reinterpret_cast<const char*>(&am) + off, sizeof(p));
+            return p;
+        };
+        auto ap = [](const char* vptr, const char* vt) { return size_t(vptr - vt); };
+        const Array* arr0 = &am;
+        const ArrayParent* par0 = arr0;
+        const size_t ab = size_t(reinterpret_cast<const char*>(arr0) - reinterpret_cast<const char*>(&am));
+        const size_t po = size_t(reinterpret_cast<const char*>(par0) - reinterpret_cast<const char*>(arr0));
+        std::printf("pub const ArrayMixed_ARRAY_BASE: usize = %zu;\n", ab);
+        std::printf("pub const ArrayMixed_VT_PAYLOAD: usize = %zu;\n", ap(vp(0), _ZTVN5realm10ArrayMixedE));
+        std::printf("pub const ArrayMixed_VT_NODE: usize = %zu;\n", ap(vp(ab), _ZTVN5realm10ArrayMixedE));
+        std::printf("pub const ArrayMixed_VT_PARENT: usize = %zu;\n", ap(vp(ab + po), _ZTVN5realm10ArrayMixedE));
+        size_t c = offsetof(ArrayMixed, m_composite), r = offsetof(ArrayMixed, m_refs);
+        std::printf("pub const Array_VT_NODE: usize = %zu;\n", ap(vp(c), _ZTVN5realm5ArrayE));
+        std::printf("pub const Array_VT_PARENT: usize = %zu;\n", ap(vp(c + po), _ZTVN5realm5ArrayE));
+        std::printf("pub const ArrayRef_VT_NODE: usize = %zu;\n", ap(vp(r), _ZTVN5realm8ArrayRefE));
+        std::printf("pub const ArrayRef_VT_PARENT: usize = %zu;\n", ap(vp(r + po), _ZTVN5realm8ArrayRefE));
+    }
     return 0;
 }

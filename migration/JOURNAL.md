@@ -466,3 +466,73 @@ Why the misses are not covered:
 - **find_first_null:** a panic probe showed it is never called (queries are not
   traced). The signed and unsigned shifts are equivalent here anyway, because
   ctz finds the same lowest bit.
+
+## 2026-12-19 — trace mixed + unit 9: array_mixed.cpp
+
+New trace `mixed.trace` (coverage only). It puts every Mixed kind the trace
+format can spell into the `mix` column:
+- ints: tiny, 16..32-bit, and beyond 32 bits (the last go to `m_ints`);
+- floats, doubles, bools;
+- short, medium and long strings;
+- timestamps, including pre-epoch ones with negative nanoseconds;
+- ObjectId, UUID and null.
+
+It then overwrites values across kinds, nulls some, and erases rows. It grows
+one dictionary of Mixed to 1200 entries in key-shuffled order, so B+-tree
+leaves split in the middle (`ArrayMixed::move` with elements). Erases and
+overwrites go to a second, one-leaf dictionary. The oracle was deterministic
+on 5 runs.
+
+Port notes:
+- `ArrayMixed` is 1080 bytes. Its vtable, typeinfo and inline virtuals are COMDAT
+  (no key function), so only the 26 out-of-line members are sole definitions.
+- **Catch: `ArrayRef`'s weak vtable, typeinfo and destructors are emitted only
+  by array_mixed.cpp.o and cluster.cpp.o.** The Rust constructor references
+  `_ZTVN5realm8ArrayRefE`, and ld extracted array_mixed.cpp.o to satisfy it,
+  which gave duplicate-symbol errors. So those 8 symbols are defined in Rust
+  too. Strong beats weak, so this does not clash with cluster.cpp.o. Rule: also
+  check for weak symbols with only 2–3 definers, not just sole definers.
+- `Mixed` (24 bytes, trivially copyable) is passed by value in memory on the
+  stack, and Rust `extern "C"` with a 24-byte `#[repr(C)]` struct does the
+  same. It is returned through sret.
+- In `get`, the inline Mixed constructors turn several values into a null
+  Mixed: the null float/double bit patterns (0x7fc000aa,
+  0x7ff80000000000aa), a null StringData/BinaryData pointer, a null
+  Decimal128 (out-of-line `is_null`), `ObjKey(-1)`, and an ObjLink with
+  either key null.
+- `ObjLink` is `{ObjKey m_obj_key; TableKey m_table_key;}`: the obj key is at
+  +0. `store` pushes the table key first.
+- `type_punning<int64_t>(float)` zeroes the upper 4 bytes. It is not
+  sign-extended (control E).
+- The base array is created with 6 slots, so `Array::size() > payload_idx_key`
+  is always true for leaves made by `create()`.
+- `abi/array.rs` gained `create_sized`, `detach`, `destroy`, `update_parent`
+  (virtual `update_child_ref`, slot 24), `erase`, `find_first`, the static
+  `destroy_ref`/`destroy_deep_ref`, and `stack_array` (Array vtable address
+  points from the probe).
+
+**Upstream nondeterminism found while writing the trace.** After
+shuffled-insert leaf splits, erasing a key from the 1200-entry dictionary can
+leave 6 pointer-like bytes in the padding of a 13-slot, 16-bit hasrefs node,
+and those bytes reach the file. This is likely the same mechanism as the
+erase+insert finding: SlabAlloc reuses a freed block that still holds
+free-list pointers, and the writer copies the new node's unwritten padding.
+Whether it happens depends only on the op sequence; ASLR changes only the byte
+values. So a trace that is identical across runs stays identical.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| inline-int threshold set to i16 | caught by mixed |
+| `replace_index` does nothing | caught (segfault) |
+| string erase uses the wrong slot | caught by mixed |
+| pair truncate off by one | caught by mixed and rich_types |
+| float sign-extended | caught by mixed |
+| move drops values | caught by mixed |
+| nanoseconds zero-extended | caught by mixed |
+
+Probes: a panic probe showed `move` runs with elements to move. `find_first`
+is not reached (queries are not traced). The keys / nested-collection paths
+(`ensure_keys`, `set_key`, `get_key`, `find_key`, the ref payload) are
+unreachable from the trace format.
