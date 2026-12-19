@@ -1,0 +1,60 @@
+name: verify
+
+# Runs the full gate (`make verify`) on Linux for every PR and every push to master.
+# This is the independent evidence for a port: the same commands CLAUDE.md defines
+# as "done", on a machine nobody configured by hand.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      # ccache keys on the absolute path by default; oracle, hybrid and fault
+      # compile the same sources from different build dirs, so let them share.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build ccache libssl-dev zlib1g-dev pkg-config
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'Makefile') }}
+          restore-keys: ccache-${{ runner.os }}-
+
+      - name: Rust unit tests
+        run: cargo test --release
+
+      - name: Seed legacy corpus
+        run: make corpus
+
+      - name: make verify
+        run: make verify
+
+      - name: ccache stats
+        if: always()
+        run: ccache -s

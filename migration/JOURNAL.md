@@ -84,3 +84,36 @@ double, bool). No collections, links, Mixed, or Decimal128. Also, `realm_compact
 runs before every close, so no trace compares an uncompacted file — a free-list bug
 that compaction erases would slip through. Both need new traces before any unit
 touching them is ported.
+
+---
+
+## 2026-12-19 — fresh start: the gate runs on Linux and in CI
+
+Restarted from master (30b1c81). The earlier porting branch
+`port/disable-sync-to-disk` was verified on macOS only and is not built on here;
+its JOURNAL remains readable on that branch for the format/ABI facts it recorded.
+
+`make verify` exits 0 on Ubuntu 24.04 / x86_64 / GCC 13.3 / OpenSSL 3.0.13 with
+zero Rust units. Three things had to change, none of them weakening a check:
+
+1. **Makefile `RUST_TARGET`** mapped `x86_64` to `x86_64-apple-darwin` on every OS.
+   On Linux that would either fail to install or produce an archive ld drops.
+   Now keyed on `uname -s` as well as `uname -m`.
+2. **No default scheduler on Linux.** realm-core only ships Apple (CFRunLoop) and
+   Android (ALooper) schedulers; `realm_open()` aborts elsewhere with "No built-in
+   scheduler implementation for this platform" (object-store/util/scheduler.cpp:142).
+   `trace_runner` now installs an inert scheduler (always on-thread, never delivers)
+   on every platform, in both stacks. Notifications were already off, so this is
+   what the Apple default did for this program.
+3. **Upgrading format 22 → 24 writes address-derived bytes.** With ASLR on,
+   `test_upgrade_database_4_22` and `_1000_22` differ *oracle vs oracle* in 5 bytes
+   (`xx 7f 00 00` pointer material at body 0x594 / 0x70c, inside an array that
+   follows an `AAAA` header). macOS happened to agree. `format-compat` now runs both
+   stacks under `setarch -R`, which makes the oracle repeatable and the two stacks
+   agree byte for byte. All bytes are still compared.
+   **Carry forward:** any unit on the upgrade path (`group.cpp`/`transaction.cpp`
+   upgrade code, table/cluster migration) must reproduce *what* upstream writes
+   there, which is a function of an address. Find the source before porting it.
+
+`.github/workflows/verify.yml` runs `cargo test` + `make corpus` + `make verify` on
+every PR, so a port's evidence no longer depends on one machine.
