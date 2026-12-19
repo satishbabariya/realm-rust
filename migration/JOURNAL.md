@@ -262,3 +262,18 @@ one mutation, runs diff-test, always restores):
 `overflow-checks = true`, so the Rust spells it `wrapping_sub`; a plain `-=`
 would abort where the C++ continues. Unreached by any trace (needs a > 16 MiB
 blob), but behaviour-preserving either way.
+
+---
+
+## 2026-12-19 — trace `blob_erase`; negative controls count crashes
+
+While porting `array_blobs_small`, the control "skip the offset shift after
+erase" was **not caught** by any trace. Every erase in the existing traces
+removed an empty or trailing value, so the shift was zero. `blob_erase.trace`
+erases and overwrites non-empty binaries and 16..63-byte strings (the range
+`ArrayString` keeps in `ArraySmallBlobs`) in the middle of a leaf.
+
+A second, quieter gap: `negative_control.sh` only looked for `FAIL` lines. A
+mutation that makes the hybrid crash stops `diff-test` before it prints one,
+and the script said NOT CAUGHT. It now reports a non-zero exit as caught, and
+says it was a crash rather than a byte difference.

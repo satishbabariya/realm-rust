@@ -1,0 +1,39 @@
+# blob_erase — erase and overwrite non-empty values in the middle of
+# offset-indexed leaves (ArraySmallBlobs for binary and for medium strings).
+#
+# Erasing element k of such a leaf must shift every later end-offset down by
+# the erased element's stored size. When the erased value is empty the shift is
+# zero, so traces that only erase empty or trailing values never exercise it.
+# Strings here are 16..63 bytes, the range ArrayString keeps in ArraySmallBlobs.
+schema rich
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rset 1 bin 0102030405
+rset 2 bin aabbccddeeff00112233
+rset 3 bin 99
+rset 4 bin deadbeefcafe
+insert 10 1 medium-string-number-one-xx 1.0 0
+insert 11 2 medium-string-number-two-xxxxxxx 2.0 1
+insert 12 3 medium-string-three-xxxxxxxxxxxxxx 3.0 0
+insert 13 4 medium-string-four-x 4.0 1
+commit
+
+begin
+rerase 2
+erase 11
+commit
+
+begin
+rset 3 bin 0011223344556677889900
+rset 1 bin ""
+insert 14 5 medium-string-five-inserted-xxxxxxxx 5.0 0
+commit
+
+begin
+rerase 3
+erase 10
+commit
