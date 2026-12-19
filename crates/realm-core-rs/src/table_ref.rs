@@ -27,12 +27,8 @@ const _: () = {
 extern "C-unwind" {
     #[link_name = "_ZN5realm10LogicErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
     fn logic_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTIN5realm15InvalidTableRefE"]
     static TYPEINFO_INVALID_TABLE_REF: u8;
     #[link_name = "_ZTVN5realm15InvalidTableRefE"]
@@ -56,13 +52,13 @@ unsafe fn get_instance_version(table: *const u8) -> u64 {
 /// `throw InvalidTableRef(cause)`
 #[cold]
 unsafe fn throw_invalid_table_ref(cause: *const u8) -> ! {
-    let e = cxa_allocate_exception(L::InvalidTableRef_SIZE);
+    let pe = crate::cxx::PendingException::new(L::InvalidTableRef_SIZE);
+    let e = pe.ptr();
     // LogicError(ErrorCodes::InvalidTableRef, std::string_view(cause)), then
-    // the InvalidTableRef vptr. Error paths are untraced: with panic=abort the
-    // unwind aborts when it reaches a Rust frame.
+    // the InvalidTableRef vptr. Error paths are untraced by the traces.
     logic_error_ctor(e, L::ErrorCodes_InvalidTableRef, strlen(cause), cause);
     *(e as *mut *const u8) = (&raw const VTABLE_INVALID_TABLE_REF).cast::<u8>().wrapping_add(16);
-    cxa_throw(e, &raw const TYPEINFO_INVALID_TABLE_REF, invalid_table_ref_dtor)
+    pe.throw(&raw const TYPEINFO_INVALID_TABLE_REF, invalid_table_ref_dtor)
 }
 
 /// `static ConstTableRef ConstTableRef::unsafe_create(const Table*)`

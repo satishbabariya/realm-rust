@@ -41,14 +41,10 @@ extern "C-unwind" {
     fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
     #[link_name = "_ZN5realm4Node16do_copy_on_writeEm"]
     fn node_do_copy_on_write(this: *mut u8, minimum_size: usize);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
     #[link_name = "_ZNSt14overflow_errorC1EPKc"]
     fn overflow_error_ctor(this: *mut u8, what: *const u8);
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTISt14overflow_error"]
     static TYPEINFO_OVERFLOW_ERROR: u8;
     #[link_name = "_ZNSt14overflow_errorD1Ev"]
@@ -916,9 +912,10 @@ pub unsafe extern "C-unwind" fn calc_aligned_byte_size(size: usize, width: i32) 
         )
     };
     if overflow {
-        let e = cxa_allocate_exception(16);
+        let pe = crate::cxx::PendingException::new(16);
+        let e = pe.ptr();
         overflow_error_ctor(e, c"Byte size overflow".as_ptr().cast());
-        cxa_throw(e, &raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
+        pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
     }
     ((byte_size - 1) | 7) + 1
 }

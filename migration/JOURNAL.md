@@ -1686,3 +1686,27 @@ Negative controls:
 Tooling note: a control that makes the hybrid hang keeps `negative_control.sh`
 running forever. Stop the runner and the script, then restore the file by hand
 from a backup, because a killed script does not restore it.
+
+## Infrastructure: half-built exceptions are freed (`src/cxx.rs`)
+
+Carried over from a minor CodeRabbit finding on PR40. A C++ throw expression
+frees its `__cxa_allocate_exception` storage, and destroys the argument
+temporaries, if constructing the exception object throws. The Rust throw
+helpers did neither.
+
+- `cxx::PendingException` owns the storage. Its Drop calls
+  `__cxa_free_exception`, and `throw()` forgets the guard just before
+  `__cxa_throw`. All 13 throw sites in the crate use it: alloc, array, node,
+  output_stream, query_value, spec, table_ref, transact_log, uuid, and the 4
+  in file_mapper.
+- `cxx::CxxObj` (moved here from to_string) and `StdStringObj` guard the
+  message strings in spec, uuid and file_mapper. A `StatusGuard` in
+  file_mapper unbinds the `Status` if `RuntimeError(Status&&)` throws.
+- These paths need a `bad_alloc` in the middle of throwing, which no check
+  can provoke. `make verify` (including the differential unwind-check, which
+  throws through several of these helpers) shows the normal paths still
+  behave.
+- Pitfall that unwind-check caught while this was written: `drop(guard)` moves
+  the guard before dropping it. A short `std::string` points into its own
+  buffer, so the moved copy looked like a heap string and `free()` aborted.
+  Destroy guarded objects in place with `CxxObj::destroy()`.

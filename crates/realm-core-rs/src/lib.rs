@@ -18,6 +18,8 @@
 
 #[cfg(not(test))]
 mod panic_abort;
+#[cfg(not(test))]
+mod cxx;
 pub mod disable_sync_to_disk;
 pub mod string_data;
 pub mod utilities;

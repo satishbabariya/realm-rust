@@ -158,14 +158,10 @@ extern "C-unwind" {
     fn invalid_argument_ctor_c2(this: *mut u8, code: i32, len: usize, ptr: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
 extern "C" {
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(this: *mut u8, s: StringData);
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTIN5realm12query_parser20InvalidQueryArgErrorE"]
     static TYPEINFO_INVALID_QUERY_ARG_ERROR: u8;
     #[link_name = "_ZTVN5realm12query_parser20InvalidQueryArgErrorE"]
@@ -177,10 +173,11 @@ extern "C" {
 /// `throw query_parser::InvalidQueryArgError(msg)`.
 #[cold]
 unsafe fn throw_invalid_query_arg(msg: &[u8]) -> ! {
-    let e = cxa_allocate_exception(L::InvalidQueryArgError_SIZE);
+    let pe = crate::cxx::PendingException::new(L::InvalidQueryArgError_SIZE);
+    let e = pe.ptr();
     invalid_argument_ctor_c2(e, L::ErrorCodes_InvalidQueryArg, msg.len(), msg.as_ptr());
     *(e as *mut *const u8) = (&raw const VTABLE_INVALID_QUERY_ARG_ERROR).cast::<u8>().wrapping_add(16);
-    cxa_throw(e, &raw const TYPEINFO_INVALID_QUERY_ARG_ERROR, invalid_query_arg_error_d1)
+    pe.throw(&raw const TYPEINFO_INVALID_QUERY_ARG_ERROR, invalid_query_arg_error_d1)
 }
 
 /// `throw InvalidQueryArgError(util::format(fmt, args...))` with StringData arguments.

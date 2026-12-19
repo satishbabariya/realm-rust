@@ -22,14 +22,10 @@ use crate::abi::layout as L;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 extern "C-unwind" {
-    #[link_name = "__cxa_throw"]
-    fn cxa_throw(obj: *mut u8, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
     #[link_name = "_ZN5realm4util26do_encryption_read_barrierEPKvmPNS0_20EncryptedFileMappingEb"]
     fn do_encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8, to_modify: bool);
 }
 extern "C" {
-    #[link_name = "__cxa_allocate_exception"]
-    fn cxa_allocate_exception(size: usize) -> *mut u8;
     #[link_name = "_ZTISt9bad_alloc"]
     static TYPEINFO_BAD_ALLOC: u8;
     #[link_name = "_ZTVSt9bad_alloc"]
@@ -46,9 +42,10 @@ extern "C" {
 /// `throw std::bad_alloc();`
 #[cold]
 unsafe fn throw_bad_alloc() -> ! {
-    let e = cxa_allocate_exception(8);
+    let pe = crate::cxx::PendingException::new(8);
+    let e = pe.ptr();
     *(e as *mut *const u8) = (&raw const VTABLE_BAD_ALLOC).cast::<u8>().wrapping_add(16);
-    cxa_throw(e, &raw const TYPEINFO_BAD_ALLOC, bad_alloc_dtor)
+    pe.throw(&raw const TYPEINFO_BAD_ALLOC, bad_alloc_dtor)
 }
 
 /// `util::encryption_read_barrier(addr, size, mapping)` (inline): only an
