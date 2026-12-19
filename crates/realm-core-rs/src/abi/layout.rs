@@ -125,3 +125,5 @@ pub const ArraySmallBlobs_VT_NODE: usize = 16;
 pub const ArraySmallBlobs_VT_PARENT: usize = 80;
 pub const ArrayBigBlobs_VT_NODE: usize = 16;
 pub const ArrayBigBlobs_VT_PARENT: usize = 80;
+pub const ArrayStringShort_SIZE: usize = 112;
+pub const ArrayStringShort_m_nullable: usize = 108;

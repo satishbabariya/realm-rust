@@ -209,6 +209,14 @@ extern "C-unwind" {
     );
 }
 
+/// `IntegerColumn::add(int64_t)` → inline `BPlusTree<int64_t>::insert(npos, v)`:
+/// `bptree_insert(npos, FunctionRef)` then `m_size++`.
+pub(crate) unsafe fn integer_column_add(result: *mut u8, v: i64) {
+    let mut value = v;
+    bptree_insert(result, NPOS, (&mut value as *mut i64).cast(), insert_int_cb);
+    *(result.add(L::BPlusTreeBase_m_size) as *mut usize) += 1;
+}
+
 /// `void ArrayBigBlobs::find_all(IntegerColumn& result, BinaryData, bool,
 /// size_t add_offset, size_t begin, size_t end)`
 #[export_name = "_ZN5realm13ArrayBigBlobs8find_allERNS_13IntegerColumnENS_10BinaryDataEbmmm"]
@@ -229,9 +237,7 @@ pub unsafe extern "C-unwind" fn find_all(
             break;
         }
         // result.add(add_offset + ndx) → BPlusTree<int64_t>::insert(npos, v)
-        let mut value = (add_offset + ndx) as i64;
-        bptree_insert(result, NPOS, (&mut value as *mut i64).cast(), insert_int_cb);
-        *(result.add(L::BPlusTreeBase_m_size) as *mut usize) += 1;
+        integer_column_add(result, (add_offset + ndx) as i64);
         begin_2 = ndx + 1;
     }
 }

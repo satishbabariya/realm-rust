@@ -44,6 +44,7 @@
 #include <realm/mixed.hpp>
 #include <realm/array_mixed.hpp>
 #include <realm/array_binary.hpp>
+#include <realm/array_string_short.hpp>
 #include <realm/bplustree.hpp>
 #include <realm/column_integer.hpp>
 #undef private
@@ -336,5 +337,9 @@ int main()
         std::printf("pub const ArrayBigBlobs_VT_PARENT: usize = %zu;\n",
                     size_t(vpo(&bb, po) - _ZTVN5realm13ArrayBigBlobsE));
     }
+
+    // ArrayStringShort
+    SZ(ArrayStringShort);
+    OFF(ArrayStringShort, m_nullable);
     return 0;
 }

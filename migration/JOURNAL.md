@@ -643,3 +643,46 @@ Negative controls:
 `ArrayBigBlobs::get` only feeds reads and `ArrayBinary::move`. The traces
 cannot reach `move` with elements, because ObjKeys are append-only. Compaction
 does not copy through it either, so a wrong value is never written.
+
+## 2026-12-19 — array_string_short.cpp (12 units)
+
+`ArrayStringShort : public Array` (112 bytes, `m_nullable` at 108) stores
+strings of up to 63 bytes in `wtype_Multiply` blocks of `m_width` bytes. Each
+block holds the payload, then zero padding, then one last byte. That last
+byte is the padding count, or `m_width` for a null. With width 0, every element
+is null (nullable) or "" (not nullable).
+
+Format decisions:
+- `round_up(len + 1)` gives widths 0, 1, 2, 4, 8, 16, 32 and 64. Lengths 1 and
+  2 map to themselves.
+- Widening happens in place, back to front. Each old last byte gets
+  `+ (new_width - old_width)` added, so a null marker stays equal to the width.
+  The payload is copied even for nulls: the C++ test
+  `old_end - old_begin < old_width` is always true.
+- Lengths are `(m_width - 1) - data[m_width - 1]` in int arithmetic on a
+  *signed* char, converted to `size_t`. A null gives `size_t(-1)`.
+- `set` of a value equal to the stored one, on a read-only leaf, returns
+  without copy-on-write. That is format-visible: a copy moves the leaf.
+- `calc_byte_len` is `8 + n * width`, with no rounding.
+
+Shared helper: `array_blobs_big::integer_column_add`, which is
+`IntegerColumn::add` (bptree_insert + m_size++). `find_all` here uses it too.
+
+The new trace `short_strings` writes nulls into a leaf whose width is already
+above 0. It does this both through rows appended after values exist and
+through explicit `os null`. It also sets values equal to the stored ones in a
+fresh transaction. No earlier trace reached either path.
+
+Negative controls (all caught):
+
+| Control | Caught by |
+|---|---|
+| round_up skips the decrement | all traces |
+| widening keeps the old pad count | crash (invalid column key) |
+| null marker `width - 1` | short_strings only |
+| erase does not shift | cluster_keys_insert, many_commits, mixed, rich_* |
+| insert makes no gap | mixed, rich_types |
+| set skips zero padding | cluster_keys_insert, mixed |
+| no zero-width early return | binary_upgrade, blob_erase, fixed_bytes, mixed |
+| read-only equal value still copies on write | short_strings only |
+| zero-width expansion marker `w - 1` | rich_types |

@@ -1,0 +1,167 @@
+# short_strings - ArrayStringShort leaves of a nullable string column.
+#
+# A short-string leaf stores fixed-width blocks: payload, zero padding, and a
+# last byte holding the padding count, or the block width for a null. This
+# trace reaches two paths the other traces miss:
+#  - nulls written into a leaf whose width is already > 0 (new rows appended
+#    after the leaf has values, and explicit sets to null), and
+#  - setting a value equal to the stored one in a fresh transaction, which
+#    must not copy-on-write the leaf (the copy would move it in the file).
+# It also widens leaves step by step (1, 2, 4, 8, 16 bytes) with nulls present.
+schema rich
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rinsert 9
+rinsert 10
+rinsert 11
+rinsert 12
+rinsert 13
+rinsert 14
+rinsert 15
+rinsert 16
+rinsert 17
+rinsert 18
+rinsert 19
+rinsert 20
+rinsert 21
+rinsert 22
+rinsert 23
+rinsert 24
+rinsert 25
+rinsert 26
+rinsert 27
+rinsert 28
+rinsert 29
+rinsert 30
+rinsert 31
+rinsert 32
+rinsert 33
+rinsert 34
+rinsert 35
+rinsert 36
+rinsert 37
+rinsert 38
+rinsert 39
+rinsert 40
+commit
+
+begin
+rset 3 os ""
+rset 6 os ""
+rset 9 os ""
+rset 12 os ""
+rset 18 os ""
+rset 21 os ""
+rset 24 os ""
+rset 27 os ""
+rset 33 os ""
+rset 36 os ""
+rset 39 os ""
+commit
+
+begin
+rset 2 os k
+rset 8 os k
+rset 11 os k
+rset 14 os k
+rset 17 os k
+rset 23 os k
+rset 26 os k
+rset 29 os k
+rset 32 os k
+rset 38 os k
+commit
+
+begin
+rset 3 os k3-
+rset 6 os k6-
+rset 9 os k9-
+rset 12 os k12
+rset 18 os k18
+rset 21 os k21
+rset 24 os k24
+rset 27 os k27
+rset 33 os k33
+rset 36 os k36
+rset 39 os k39
+commit
+
+begin
+rset 2 os k2-k2-k
+rset 8 os k8-k8-k
+rset 11 os k11-k11
+rset 14 os k14-k14
+rset 17 os k17-k17
+rset 23 os k23-k23
+rset 26 os k26-k26
+rset 29 os k29-k29
+rset 32 os k32-k32
+rset 38 os k38-k38
+commit
+
+begin
+rset 3 os k3-k3-k3-k3-k3-
+rset 6 os k6-k6-k6-k6-k6-
+rset 9 os k9-k9-k9-k9-k9-
+rset 12 os k12-k12-k12-k12
+rset 18 os k18-k18-k18-k18
+rset 21 os k21-k21-k21-k21
+rset 24 os k24-k24-k24-k24
+rset 27 os k27-k27-k27-k27
+rset 33 os k33-k33-k33-k33
+rset 36 os k36-k36-k36-k36
+rset 39 os k39-k39-k39-k39
+commit
+
+begin
+rinsert 41
+rinsert 42
+rinsert 43
+rinsert 44
+rinsert 45
+rinsert 46
+rinsert 47
+rinsert 48
+rinsert 49
+rinsert 50
+rinsert 51
+rinsert 52
+rinsert 53
+rinsert 54
+rinsert 55
+rinsert 56
+rinsert 57
+rinsert 58
+rinsert 59
+rinsert 60
+commit
+
+begin
+rset 2 os null
+rset 8 os null
+rset 14 os null
+rset 20 os null
+rset 26 os null
+rset 32 os null
+rset 38 os null
+rset 3 os k5
+rset 10 os k6
+rset 17 os k6
+rset 24 os k7
+rset 31 os k8
+rset 38 os k8
+commit
+
+begin
+rset 2 os null
+rset 3 os k5
+commit
+
