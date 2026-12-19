@@ -411,3 +411,58 @@ and `realm::lower_bound<w>` (signed `int64_t` compare) for sub-byte widths.
 Layout: `ArrayUnsigned : Node`, 64 bytes; `m_width` at 53 (right after
 `m_missing_parent_update`), `m_ubound` at 56. No vtable of its own. Ten sole
 symbols, all defined in Rust.
+
+## 2026-12-19 — trace fixed_bytes + unit 8: array_fixed_bytes.cpp
+
+New trace `fixed_bytes.trace` (coverage only). It puts ObjectId/UUID values and nulls
+in several 8-element blocks, sets values back to null (`set_null` writes the
+sentinel), stores the sentinel itself as a real value, erases across block
+boundaries, and grows to 300 rows. The oracle file holds 63 ObjectId sentinels and
+45 UUID sentinels. Erases and inserts are in separate transactions (see the
+erase+insert nondeterminism entry). It was deterministic on 3 oracle runs.
+
+Port notes:
+- The .cpp explicitly instantiates `ArrayFixedBytes{,Null}<ObjectId,12>` and
+  `<UUID,16>`. Its object is the sole definer of 112 symbols: every header-inline
+  member it emitted out of line (`size`, `get`, `get_pos`, all four `Pos::*`,
+  `is_valid_ndx`, ...), the 2x2 vtables/typeinfos/names, and the thunks. One
+  `macro_rules!` generates each instantiation; `#[export_name = concat!(...)]`
+  works for the mangled names.
+- Block = `8N+1` bytes: a null bitmap byte, then 8 values. `get_pos` wraps, as
+  in C++ (`move` calls it with `size_t(-1)`).
+- Returns:
+  - `ObjectId`/`UUID` come back in rax:rdx.
+  - `optional<ObjectId>` (13 bytes) comes back in rax:rdx, with the flag at bit 32
+    of rdx.
+  - `optional<UUID>` (17 bytes) uses sret. A disengaged UUID result writes only
+    byte 16.
+  - Base `get_any` does not check for null.
+- `ArrayFixedBytes` derives from `Array` *protected*: vmi base flags are `0x800`
+  (offset 8, no public bit). The Null typeinfo is `__si_class_type_info`.
+- The destructors of BOTH classes store the BASE primary vptr before
+  `~ArrayPayload`, which is what GCC emitted. `is_valid_ndx` is a virtual call
+  to `calc_byte_len` (vtable slot 7).
+- `insert` reads `value` through the reference only after `alloc` and the shift,
+  as the C++ does. It is not copied first.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| erase drops the null-bit shift | caught by blob_erase, fixed_bytes and rich_types |
+| `set_null` skips the sentinel | caught by fixed_bytes |
+| `calc_required_bytes` rounds down | caught (abort) |
+| insert skips zeroing a new block's null byte | NOT CAUGHT |
+| move skips the last null-byte init | NOT CAUGHT |
+| move drops null bits | NOT CAUGHT |
+| `find_first_null` uses an unsigned shift | NOT CAUGHT |
+
+Why the misses are not covered:
+- **Insert null byte:** freshly allocated file space is already zero, so skipping
+  the zeroing only shows on recycled memory.
+- **Move (both controls):** a panic probe showed that `move` never runs with
+  `n_to_move > 0`. Object keys are append-only, so a cluster split only ever moves
+  an empty tail.
+- **find_first_null:** a panic probe showed it is never called (queries are not
+  traced). The signed and unsigned shifts are equivalent here anyway, because
+  ctz finds the same lowest bit.
