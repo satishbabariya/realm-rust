@@ -27,3 +27,4 @@ obj_list.cpp
 array.cpp
 string_data.cpp
 unicode.cpp
+utilities.cpp

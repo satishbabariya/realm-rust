@@ -18,6 +18,7 @@
 
 pub mod disable_sync_to_disk;
 pub mod string_data;
+pub mod utilities;
 #[cfg(not(test))]
 pub mod unicode;
 
