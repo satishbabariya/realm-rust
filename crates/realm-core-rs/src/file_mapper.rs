@@ -219,7 +219,7 @@ impl Drop for StatusGuard {
 /// `throw std::system_error(err, std::system_category(), what)`:
 /// `runtime_error(what + (": " + ec.message()))`, then `_M_code`.
 #[cold]
-unsafe fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
+pub(crate) unsafe fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
     let code = ErrorCode { value: err, cat: system_category() };
     let mut text = what.to_vec();
     text.extend_from_slice(b": ");
