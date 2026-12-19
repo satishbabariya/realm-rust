@@ -1427,3 +1427,32 @@ Negative controls:
 | parsed byte 11 flipped | caught by queries_ids |
 | bytes constructor flips bit 7 of byte 0 | caught by fixed_bytes, mixed, queries_ids, rich_types |
 | `hash` over 11 bytes | NOT CAUGHT: equivalent (any consistent hash gives the same set results) |
+
+## uuid.cpp (unit 29)
+
+- `InvalidUUIDString` is a header-only `std::logic_error` subclass. Only uuid.o
+  emits its vtable `{0, typeinfo, D1, D0, logic_error::what}`, its
+  `__si_class_type_info` RTTI (base `std::logic_error`) and its destructors, so
+  they are defined in Rust. The probe gains `InvalidUUIDString_SIZE` (16).
+- The throw follows GCC's order: allocate, `Printable(init)`, `util::format`,
+  `logic_error` C2 constructor, store the derived vptr, dispose the temporary,
+  `__cxa_throw` with D1. The constructors are `extern "C-unwind"`, but
+  `panic=abort` still aborts the unwind.
+- `to_string` starts from `std::string ret(null_uuid_string)`: a heap string
+  with capacity exactly 36 (`std_string_from_bytes`). `to_base64` resizes an
+  empty string to 24, which gives capacity 30 (`std_string_init_resized`, now
+  `pub(crate)`). It then calls the C++ `util::base64_encode` with two Spans in
+  four registers.
+- `is_valid_string` mirrors the loop quirk: at a hyphen position, `++i`
+  happens *before* the hex check, so hyphens are skipped without being checked.
+
+Reachability: `UUID(StringData)` and `is_valid_string` are reached through
+queries_ids. Unreached: `to_string`, `to_base64` and the throw.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `parse_xdigit('A'..'F')` off by one | caught by queries_ids |
+| high nibble `<< 3` | caught by queries_ids |
+| `is_valid_string` rejects 'e' after the 2nd hyphen | NOT CAUGHT: no traced literal has 'e' there. The rejection path is untraced |

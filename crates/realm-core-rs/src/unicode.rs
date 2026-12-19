@@ -190,7 +190,7 @@ unsafe fn case_map_into(source: StringDataV, upper: bool, result: *mut u8) -> bo
 /// the buffer comes from `operator new(cap + 1)`. The heap matters because
 /// `Array::do_write_deep` builds nodes in malloc'd memory at compaction and copies
 /// their padding to the file, so the allocation sequence can reach the bytes.
-unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
+pub(crate) unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
     let local = s.add(L::StdString_local_buf);
     let p: *mut u8 = if n <= L::StdString_local_capacity {
         local
