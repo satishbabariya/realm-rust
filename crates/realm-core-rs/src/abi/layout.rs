@@ -264,3 +264,4 @@ pub const OutputStream_SIZE: usize = 24;
 pub const OutputStream_m_next_ref: usize = 8;
 pub const OutputStream_m_out: usize = 16;
 pub const std_overflow_error_SIZE: usize = 16;
+pub const InvalidUUIDString_SIZE: usize = 16;

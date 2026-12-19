@@ -54,6 +54,7 @@
 #include <realm/obj.hpp>
 #include <realm/impl/array_writer.hpp>
 #include <realm/impl/output_stream.hpp>
+#include <realm/uuid.hpp>
 #undef private
 #undef protected
 
@@ -629,6 +630,7 @@ int main()
         }
         std::printf("pub const OutputStream_m_out: usize = %zu;\n", m_out);
         std::printf("pub const std_overflow_error_SIZE: usize = %zu;\n", sizeof(std::overflow_error));
+        SZ(InvalidUUIDString);
     }
     return 0;
 }
