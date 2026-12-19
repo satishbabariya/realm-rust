@@ -1,0 +1,59 @@
+# rich_nocompact — the same kind of churn, compared WITHOUT realm_compact().
+#
+# Every other trace compacts before close, which rewrites the file from scratch
+# and erases the free list and allocator slack. That hides exactly what
+# erase_churn was meant to catch: allocation order and free-list layout. This
+# trace keeps them, so a port that frees or reuses blocks in a different order
+# diverges here even when compaction would have hidden it.
+schema rich
+nocompact
+
+begin
+insert 1 1 aaa 1.0 0
+insert 2 2 bbb 2.0 1
+insert 3 3 ccc 3.0 0
+rinsert 10
+rinsert 11
+rset 10 os first
+rset 11 os second
+rlist_insert 10 ints 0 1
+rlist_insert 10 ints 1 2
+rlist_insert 10 links 0 11
+rdict_put 10 dict a i:1
+commit
+
+begin
+erase 2
+rset 10 os a-longer-string-that-forces-a-wider-leaf
+rlist_insert 10 ints 2 1000000
+rdict_put 10 dict b s:bee
+commit
+
+begin
+rerase 11
+insert 4 -4 dddd 4.5 1
+commit
+
+begin
+erase 1
+erase 3
+rset_add 10 strs x
+rset_add 10 strs y
+commit
+
+# Decimal128 BID32 -> BID64 -> BID128, one commit each. Without compaction the
+# superseded leaves stay in the file's free space, so every intermediate
+# encoding is compared, not only the last.
+begin
+rinsert 12
+rset 10 dec 1:3040000000000000
+rset 12 dec 7b:303e000000000000
+commit
+
+begin
+rset 12 dec 40000000:3040000000000000
+commit
+
+begin
+rset 10 dec 1000000000000000:3040000000000000
+commit
