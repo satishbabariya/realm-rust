@@ -207,6 +207,24 @@ unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
     p
 }
 
+/// `std::string(const char* p, size_t n)` on the uninitialized 32 bytes at `s`
+/// (libstdc++ `_M_construct`). A heap buffer gets capacity exactly `n`: there
+/// is no SSO doubling here, because `_M_create` sees an old capacity of 0.
+pub(crate) unsafe fn std_string_from_bytes(s: *mut u8, bytes: &[u8]) {
+    let n = bytes.len();
+    let p: *mut u8 = if n <= L::StdString_local_capacity {
+        s.add(L::StdString_local_buf)
+    } else {
+        let p = operator_new(n + 1);
+        (s.add(L::StdString_heap_capacity) as *mut usize).write(n);
+        p
+    };
+    core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, n);
+    *p.add(n) = 0;
+    (s.add(L::StdString_ptr) as *mut *mut u8).write(p);
+    (s.add(L::StdString_len) as *mut usize).write(n);
+}
+
 /// `std::string` constructed from `""` (SSO, no allocation).
 unsafe fn std_string_init_empty(s: *mut u8) {
     let local = s.add(L::StdString_local_buf);
