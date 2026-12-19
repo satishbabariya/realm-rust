@@ -108,6 +108,10 @@ pub struct FRef {
 }
 
 impl FRef {
+    /// A `FunctionRef` over `obj` whose trampoline is `cb(obj, node, n)`.
+    pub(crate) fn new(obj: *mut u8, cb: *const u8) -> FRef {
+        FRef { obj, cb }
+    }
     #[inline]
     unsafe fn call_size(self, node: *mut u8, n: usize) -> usize {
         let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize = core::mem::transmute(self.cb);

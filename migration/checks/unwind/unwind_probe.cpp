@@ -40,6 +40,8 @@
 #include <realm/group.hpp>
 #include <realm/table.hpp>
 #include <realm/obj.hpp>
+#include <realm/replication.hpp>
+#include <realm/history.hpp>
 #include <cmath>
 #include <vector>
 #include <limits>
@@ -762,6 +764,54 @@ void mixed_checks()
 }
 } // namespace
 
+
+// history.cpp: the Replication that make_in_realm_history() builds, and the two
+// header-inline Replication members whose first archive definer is history.o
+// (rename_column, typed_link_change), which the traces never call. With no
+// table selected and a null Table*, select_table() is a no-op, so the encoded
+// bytes come from the encoder alone; 300 instructions force the stream buffer
+// to grow several times.
+void history_checks()
+{
+    using namespace realm;
+    std::printf("history\n");
+    auto repl = make_in_realm_history();
+    std::printf("type %d schema %d upgradable %d\n", int(repl->get_history_type()),
+                repl->get_history_schema_version(), int(repl->is_upgradable_history_schema(0)));
+    repl->upgrade_history_schema(0);
+    auto* hw = repl->_get_history_write();
+    std::printf("history_write at +%td\n", reinterpret_cast<char*>(hw) - reinterpret_cast<char*>(repl.get()));
+    std::printf("selected_obj %lld coll_table %u coll_obj %lld\n", (long long)repl->m_selected_obj.value,
+                repl->m_selected_collection.table_key.value, (long long)repl->m_selected_collection.object_key.value);
+    {
+        auto hr = repl->_create_history_read();
+        std::printf("history_read no_pending %d\n", int(hr->no_pending_local_changes(0)));
+        hr->verify();
+    }
+    const int64_t keys[] = {0, 1, 63, 64, -1, -64, -65, 8191, 8192, int64_t(1) << 40, -(int64_t(1) << 62),
+                            std::numeric_limits<int64_t>::max(), std::numeric_limits<int64_t>::min()};
+    const uint32_t tks[] = {0, 1, 63, 64, 0x7fffffff, 0xffffffff};
+    // Called through volatile pointers-to-member: a plain repl->f() lets GCC
+    // speculatively devirtualise to (and inline) the probe's own copy of the
+    // header-inline member, which would never run the vtable's function.
+    void (Replication::*volatile rename)(const Table*, ColKey, StringData) = &Replication::rename_column;
+    void (Replication::*volatile typed)(const Table*, ColKey, TableKey) = &Replication::typed_link_change;
+    for (int i = 0; i < 300; ++i) {
+        ColKey ck(keys[i % 13]);
+        if (i % 2)
+            (repl.get()->*rename)(nullptr, ck, StringData("ignored"));
+        else
+            (repl.get()->*typed)(nullptr, ck, TableKey(tks[(i / 2) % 6]));
+    }
+    const char* b = repl->m_stream.get_data();
+    size_t n = size_t(repl->m_encoder.write_position() - b);
+    Fnv h;
+    for (size_t i = 0; i < n; ++i)
+        h.add(uint64_t(uint8_t(b[i])));
+    std::printf("encoded %zu bytes, first %02x %02x %02x, fnv %016llx\n", n, uint8_t(b[0]), uint8_t(b[1]),
+                uint8_t(b[2]), (unsigned long long)h.h);
+}
+
 int main()
 {
     using namespace realm;
@@ -813,6 +863,7 @@ int main()
     interprocess_condvar_checks();
     decimal128_checks();
     mixed_checks();
+    history_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

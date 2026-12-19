@@ -71,14 +71,35 @@
 #include <realm/util/interprocess_mutex.hpp>
 #include <realm/util/backtrace.hpp>
 #include <pthread.h>
+#include <realm/replication.hpp>
+#include <realm/column_binary.hpp>
+#include <realm/impl/cont_transact_hist.hpp>
 #undef private
 #undef protected
+
+// db.hpp redeclares a nested struct with different access, so it cannot be
+// opened up; DB::m_alloc is reached through an explicit-instantiation member
+// pointer instead (see DbAllocTag).
+#include <realm/db.hpp>
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
 using namespace realm;
 using ClusterNodeState = ClusterNode::State;
 using CascadeLink = CascadeState::Link;
+
+// Explicit instantiation may name a private member: export &DB::m_alloc.
+struct DbAllocTag {
+    friend SlabAlloc DB::*db_alloc_member(DbAllocTag);
+};
+template <SlabAlloc DB::*M>
+struct DbAllocSteal {
+    friend SlabAlloc DB::*db_alloc_member(DbAllocTag)
+    {
+        return M;
+    }
+};
+template struct DbAllocSteal<&DB::m_alloc>;
 
 // util::bad_alloc's vtable, to locate both of its vptrs.
 extern "C" const char util_bad_alloc_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt9bad_allocEE");
@@ -905,6 +926,65 @@ int main()
         };
         for (auto& [name, t] : types)
             std::printf("pub const DataType_%s: i32 = %d;\n", name, int(t));
+    }
+    {
+        // history.cpp: InRealmHistoryImpl is a Replication whose constructor and
+        // destructor are inlined into the unit; InRealmHistory is an _impl::History
+        // holding a heap BinaryColumn whose root is parented by Group::m_top.
+        SZ(Replication);
+        OFF(Replication, m_stream);
+        OFF(Replication, m_encoder);
+        OFF(Replication, m_logger);
+        OFF(Replication, m_selected_table);
+        OFF(Replication, m_selected_obj);
+        OFF(Replication, m_selected_collection);
+        OFF(Replication, m_most_recently_created_object);
+        using CollectionId = Replication::CollectionId;
+        SZ(CollectionId);
+        OFF(CollectionId, table_key);
+        OFF(CollectionId, object_key);
+        OFF(CollectionId, path);
+        using TransactLogBufferStream = _impl::TransactLogBufferStream;
+        SZ(TransactLogBufferStream);
+        OFF(TransactLogBufferStream, m_buffer);
+        using CharBuffer = util::Buffer<char>;
+        OFF(CharBuffer, m_data);
+        OFF(CharBuffer, m_size);
+        using History = _impl::History;
+        SZ(History);
+        OFF(History, m_group);
+        OFF(History, m_updated);
+        SZ(BinaryColumn);
+        using BTB = BPlusTree<BinaryData>;
+        std::printf("pub const BPlusTreeBinary_m_leaf_cache: usize = %zu;\n", offsetof(BTB, m_leaf_cache));
+        {
+            alignas(BTB::LeafNode) char lbuf[sizeof(BTB::LeafNode)];
+            auto* leaf = reinterpret_cast<BTB::LeafNode*>(lbuf);
+            ArrayBinary* arr = leaf;
+            BPlusTreeNode* node = leaf;
+            std::printf("pub const BPlusTreeBinary_LeafNode_NODE_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<char*>(node) - lbuf));
+            std::printf("pub const BPlusTreeBinary_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<char*>(arr) - lbuf));
+        }
+        OFF(Group, m_top);
+        std::printf("pub const Group_s_hist_type_ndx: usize = %zu;\n", Group::s_hist_type_ndx);
+        std::printf("pub const Group_s_hist_ref_ndx: usize = %zu;\n", Group::s_hist_ref_ndx);
+        {
+            alignas(DB) static char dbuf[sizeof(DB)];
+            DB* db = reinterpret_cast<DB*>(dbuf);
+            std::printf("pub const DB_m_alloc: usize = %zu;\n",
+                        size_t(reinterpret_cast<char*>(&(db->*db_alloc_member(DbAllocTag{}))) - dbuf));
+        }
+        SZ(BinaryIterator);
+        OFF(BinaryIterator, m_end_of_data);
+        OFF(BinaryIterator, m_binary_col);
+        OFF(BinaryIterator, m_ndx);
+        OFF(BinaryIterator, m_pos);
+        OFF(BinaryIterator, m_binary);
+        std::printf("pub const Replication_hist_InRealm: i32 = %d;\n", int(Replication::hist_InRealm));
+        std::printf("pub const Instruction_RenameColumn: i64 = %d;\n", int(_impl::instr_RenameColumn));
+        std::printf("pub const Instruction_TypedLinkChange: i64 = %d;\n", int(_impl::instr_TypedLinkChange));
     }
     return 0;
 }
