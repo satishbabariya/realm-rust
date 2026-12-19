@@ -536,3 +536,59 @@ Probes: a panic probe showed `move` runs with elements to move. `find_first`
 is not reached (queries are not traced). The keys / nested-collection paths
 (`ensure_keys`, `set_key`, `get_key`, `find_key`, the ref payload) are
 unreachable from the trace format.
+
+## 2026-12-19 — traces big_strings{,_nocompact} + unit 10: array_blobs_big.cpp
+
+Two new traces (coverage only).
+
+`big_strings.trace`:
+- sets long strings in `os` and long binaries in `bin`;
+- overwrites them with longer values;
+- sets values to null and back;
+- inserts 120 long dictionary keys out of order, so the dictionary's
+  big-blobs key leaf gets mid-leaf inserts.
+
+`big_strings_nocompact.trace` runs the first two transactions without
+compaction. That is the only way a leaked blob (set to null without
+`destroy_deep`) shows up in the file. Both were deterministic on 5 oracle runs.
+
+**Upstream nondeterminism (blob padding).** Blob nodes are allocated without
+clearing, and the writer copies the node's padding up to the 8-byte boundary.
+When a slab's memory is reused heap memory, a blob whose size is not a multiple
+of 8 carries stale heap bytes (0x7f.. pointers) into the file. The first
+version of big_strings (70..78-byte keys) diverged oracle against oracle. Fix:
+every blob in the trace is padding-free (string length + NUL ≡ 0 mod 8, binary
+length ≡ 0 mod 8). This is the same family as the erase+insert and
+dictionary-erase findings. The general rule: a node with padding that is
+allocated from reused memory can leak. The uncompacted file also leaked when
+the third transaction (long dictionary keys) was included, so the nocompact
+trace stops before it.
+
+Port notes:
+- `ArrayBigBlobs : public Array` has no vtable of its own. It has 8 sole
+  symbols.
+- `find_all` calls the inline `BPlusTree<int64_t>::insert`. That is
+  `bptree_insert(npos, FunctionRef)` followed by `m_size++`.
+  - `FunctionRef` is `{void* obj, callback}`, passed in two registers (read
+    off the call site).
+  - The lambda callback is `Array::insert(node + 16, ndx, *obj)` and returns
+    the leaf size.
+  - The layout probe now measures `BPlusTreeBase::m_size` (40) and the
+    `LeafNode` → `ArrayInteger` offset (16).
+  - This answers the old "FunctionRef layout" question for this case.
+- `array_blob.rs` made `stack_array_blob`, `blob_create` and `blob_add`
+  `pub(crate)`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| add drops the zero terminator | caught by mixed and string_widths |
+| set/replace drops the zero terminator | caught by mixed and string_widths |
+| insert appends instead of inserting | caught by big_strings |
+| set-to-null keeps the blob | caught by big_strings_nocompact only |
+| set ignores the new ref from replace | NOT CAUGHT |
+
+The last miss is not a coverage gap. `Node::alloc` already calls
+`update_parent()` on the blob, whose parent was set to (this, ndx), so the
+explicit `set_as_ref` is redundant.

@@ -52,7 +52,7 @@ extern "C" {
 const VT_PRIMARY: usize = 0x10;
 const VT_PARENT: usize = 0x50;
 
-unsafe fn stack_array_blob(alloc: *const u8) -> StackArray {
+pub(crate) unsafe fn stack_array_blob(alloc: *const u8) -> StackArray {
     let vt = (&raw const ARRAY_BLOB_VTABLE).cast::<u8>();
     StackArray::new(vt.add(VT_PRIMARY), vt.add(VT_PARENT), alloc)
 }
@@ -64,7 +64,7 @@ unsafe fn stack_array(alloc: *const u8) -> StackArray {
 
 /// `ArrayBlob::create()` (inline): `create_array(0, alloc)` =
 /// `Array::create(type_Normal, false, wtype_Ignore, 0, 0, alloc)`, then attach.
-unsafe fn blob_create(a: ArrayPtr) {
+pub(crate) unsafe fn blob_create(a: ArrayPtr) {
     let mem = crate::abi::array::create_static(
         L::NodeHeader_type_Normal,
         false,
@@ -78,7 +78,7 @@ unsafe fn blob_create(a: ArrayPtr) {
 
 /// `ArrayBlob::add(const char*, size_t, bool)` (inline) →
 /// `replace(m_size, m_size, ...)`.
-unsafe fn blob_add(a: ArrayPtr, data: *const u8, data_size: usize, add_zero_term: bool) -> usize {
+pub(crate) unsafe fn blob_add(a: ArrayPtr, data: *const u8, data_size: usize, add_zero_term: bool) -> usize {
     let sz = a.size();
     replace(a.0, sz, sz, data, data_size, add_zero_term)
 }

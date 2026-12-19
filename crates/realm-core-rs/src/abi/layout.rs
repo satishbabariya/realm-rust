@@ -110,3 +110,6 @@ pub const Array_VT_NODE: usize = 16;
 pub const Array_VT_PARENT: usize = 80;
 pub const ArrayRef_VT_NODE: usize = 16;
 pub const ArrayRef_VT_PARENT: usize = 80;
+pub const BPlusTreeBase_m_size: usize = 40;
+pub const BPlusTreeInt_LeafNode_NODE_BASE: usize = 0;
+pub const BPlusTreeInt_LeafNode_ARRAY_BASE: usize = 16;

@@ -43,6 +43,8 @@
 #include <realm/array_fixed_bytes.hpp>
 #include <realm/mixed.hpp>
 #include <realm/array_mixed.hpp>
+#include <realm/bplustree.hpp>
+#include <realm/column_integer.hpp>
 #undef private
 #undef protected
 
@@ -283,6 +285,19 @@ int main()
         std::printf("pub const Array_VT_PARENT: usize = %zu;\n", ap(vp(c + po), _ZTVN5realm5ArrayE));
         std::printf("pub const ArrayRef_VT_NODE: usize = %zu;\n", ap(vp(r), _ZTVN5realm8ArrayRefE));
         std::printf("pub const ArrayRef_VT_PARENT: usize = %zu;\n", ap(vp(r + po), _ZTVN5realm8ArrayRefE));
+    }
+
+    // ArrayBigBlobs::find_all → IntegerColumn::add (inline BPlusTree<int64_t>::insert)
+    OFF(BPlusTreeBase, m_size);
+    {
+        alignas(BPlusTree<int64_t>::LeafNode) static char lbuf[sizeof(BPlusTree<int64_t>::LeafNode)];
+        auto* leaf = reinterpret_cast<BPlusTree<int64_t>::LeafNode*>(lbuf);
+        BPlusTreeNode* node = leaf;
+        ArrayInteger* arr = leaf;
+        std::printf("pub const BPlusTreeInt_LeafNode_NODE_BASE: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(node) - lbuf));
+        std::printf("pub const BPlusTreeInt_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(arr) - lbuf));
     }
     return 0;
 }
