@@ -39,6 +39,7 @@
 #include <realm/array_blob.hpp>
 #include <realm/array_blobs_small.hpp>
 #include <realm/array_timestamp.hpp>
+#include <realm/array_unsigned.hpp>
 #include <realm/mixed.hpp>
 #undef private
 #undef protected
@@ -194,5 +195,11 @@ int main()
         std::memcpy(words, &pmf, sizeof(words));
         std::printf("pub const ArrayParent_get_child_ref_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
+
+    // ArrayUnsigned (a Node, not an Array)
+    SZ(Node);
+    SZ(ArrayUnsigned);
+    OFF(ArrayUnsigned, m_width);
+    OFF(ArrayUnsigned, m_ubound);
     return 0;
 }

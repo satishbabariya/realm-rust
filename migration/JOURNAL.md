@@ -364,3 +364,50 @@ symbols, `ArrayKeyBase<0>::verify` and `ArrayKeyBase<1>::verify`, and both are
 `endbr64; ret` without `REALM_DEBUG`. Rust exports two empty functions. No negative
 control applies, because nothing here reaches the file. The evidence is the link
 map (the C++ object is not extracted) plus unchanged traces.
+
+---
+
+## 2026-12-19 — trace `cluster_keys_insert` and unit 7 (Linux): `array_unsigned.cpp`
+
+`ArrayUnsigned` is the key array of a cluster leaf, and the old traces barely
+reached it. Cluster keys only materialise once an erase makes them sparse, and
+each leaf holds at most 256 rows (`cluster_node_size = 1 << 8` in release).
+`cluster_keys_insert.trace` materialises a leaf's key array at width 8. It then
+inserts until key 256 lands in that same leaf (the leaf has 255 rows after the
+erase), which drives the `insert` widening from 8 to 16 bits.
+
+Upstream nondeterminism found while writing it: an `erase` and an `insert` in
+the SAME write transaction on a 300-row table left 6 uninitialised tail-padding
+bytes (pointer-like `.. .. .. 7f 00 00`) after a 45-element 16-bit leaf, and
+compaction copied them into the file. The oracle disagreed with itself on 3
+bytes. Splitting the two operations into separate commits removes the effect.
+Traces must not combine them.
+
+`make verify` exits 0, `rust units ported = 7`. Byte-judged:
+
+| control | caught by |
+|---|---|
+| `bit_width` 8-bit threshold at 0x80 instead of 0x100 | blob_erase, erase_churn, many_commits, rich_nocompact, rich_types |
+| expanding `insert` jumps straight to 64 bits | cluster_keys_insert |
+| expanding `insert` skips re-encoding the elements below `ndx` | cluster_keys_insert (keys corrupt; a later erase cannot find its row) |
+| `erase` leaves the header size stale | all traces (hybrid segfaults) |
+| `set` widening skips the re-encode | **NOT CAUGHT** |
+| `truncate(0)` leaves the header width | **NOT CAUGHT** |
+
+Both gaps are unreachable from cluster keys, not just untraced. A panic placed in
+`set`'s widening branch never fires: `ensure_general_form()` only sets keys below
+256. `truncate(0)` needs a split at index 0. The other users of `ArrayUnsigned`
+(string index, B+tree offsets) are not traced yet.
+
+Width rules mirrored (they are NOT `Array`'s): unsigned, byte-granular
+(8/16/32/64), widen when `value > m_ubound`, never narrow except
+`truncate(0)` → 8. `set_width(0)` shifts by 64; x86 `shr` masks that to 0, so
+`m_ubound` becomes all ones (`wrapping_shr`). In `insert`, the inline `alloc`
+has already bumped `m_size` when `ndx != m_size` is tested, so the
+`copy_backward` always runs (zero bytes when appending). The binary searches are
+mirrored as written: libstdc++'s `lower_bound`/`upper_bound` loop for 8/16/32/64,
+and `realm::lower_bound<w>` (signed `int64_t` compare) for sub-byte widths.
+
+Layout: `ArrayUnsigned : Node`, 64 bytes; `m_width` at 53 (right after
+`m_missing_parent_update`), `m_ubound` at 56. No vtable of its own. Ten sole
+symbols, all defined in Rust.

@@ -8,3 +8,4 @@ array_blob.cpp
 array_blobs_small.cpp
 array_timestamp.cpp
 array_key.cpp
+array_unsigned.cpp

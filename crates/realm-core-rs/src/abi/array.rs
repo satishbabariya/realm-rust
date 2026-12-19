@@ -39,7 +39,7 @@ extern "C-unwind" {
     fn array_insert(this: *mut u8, ndx: usize, value: i64);
     /// `void realm::Node::alloc(size_t init_size, size_t new_width)` — may throw.
     #[link_name = "_ZN5realm4Node5allocEmm"]
-    fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
+    pub(crate) fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
     /// `void realm::Node::do_copy_on_write(size_t minimum_size)` — may throw.
     #[link_name = "_ZN5realm4Node16do_copy_on_writeEm"]
     fn node_do_copy_on_write(this: *mut u8, minimum_size: usize);

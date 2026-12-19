@@ -62,3 +62,7 @@ pub const Timestamp_m_seconds: usize = 0;
 pub const Timestamp_m_nanoseconds: usize = 8;
 pub const Timestamp_m_is_null: usize = 12;
 pub const ArrayParent_get_child_ref_VSLOT: usize = 16;
+pub const Node_SIZE: usize = 56;
+pub const ArrayUnsigned_SIZE: usize = 64;
+pub const ArrayUnsigned_m_width: usize = 53;
+pub const ArrayUnsigned_m_ubound: usize = 56;
