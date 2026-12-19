@@ -269,8 +269,9 @@ format-compat: oracle hybrid
 	@# If setarch exists but cannot change personality (seccomp, container policy),
 	@# both runners would fail identically, land in "both stacks reject it", and the
 	@# whole corpus would skip -- a green that compared nothing. Refuse instead.
-	@if [ -n "$(NOASLR)" ] && ! $(NOASLR) true >/dev/null 2>&1; then \
-	  echo "$(R)ASLR CONTROL FAILED$(N) — '$(NOASLR) true' does not run here."; \
+	@if [ -n "$(NOASLR)" ] && ! err=$$($(NOASLR) true 2>&1); then \
+	  echo "$(R)ASLR CONTROL FAILED$(N) — '$(NOASLR) true' does not run here:"; \
+	  printf '  %s\n' "$$err"; \
 	  echo "  format-compat cannot compare upgraded files reproducibly; not skipping silently."; \
 	  exit 1; \
 	fi
