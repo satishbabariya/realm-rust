@@ -5,3 +5,4 @@
 disable_sync_to_disk.cpp
 array_decimal128.cpp
 array_blob.cpp
+array_blobs_small.cpp
