@@ -60,6 +60,12 @@
 #include <realm/impl/transact_log.hpp>
 #include <realm/path.hpp>
 #include <realm/util/to_string.hpp>
+#include <realm/util/file_mapper.hpp>
+#include <realm/status.hpp>
+#include <realm/util/encrypted_file_mapping.hpp>
+#include <system_error>
+#include <sys/mman.h>
+#include <cerrno>
 #undef private
 #undef protected
 
@@ -772,6 +778,52 @@ int main()
         }
         std::printf("pub const IosBase_M_width: usize = %zu;\n", wo);
         std::printf("pub const IosBase_failbit_badbit: i32 = %d;\n", int(std::ios_base::failbit | std::ios_base::badbit));
+    }
+    {
+        // util/file_mapper.cpp: FileAttributes, and the exceptions it throws
+        using util::FileAttributes;
+        SZ(FileAttributes);
+        OFF(FileAttributes, fd);
+        OFF(FileAttributes, access);
+        OFF(FileAttributes, encryption);
+        std::printf("pub const File_access_ReadOnly: i32 = %d;\n", int(util::File::access_ReadOnly));
+        std::printf("pub const File_access_ReadWrite: i32 = %d;\n", int(util::File::access_ReadWrite));
+        std::printf("pub const EncryptedFileMapping_SIZE: usize = %zu;\n", sizeof(util::EncryptedFileMapping));
+        SZ(SystemError);
+        using StatusErrorInfo = Status::ErrorInfo;
+        SZ(StatusErrorInfo);
+        OFF(StatusErrorInfo, m_refs);
+        OFF(StatusErrorInfo, m_reason);
+        SZ(AddressSpaceExhausted);
+        std::printf("pub const ErrorCodes_SystemError: i32 = %d;\n", int(ErrorCodes::SystemError));
+        std::printf("pub const ErrorCodes_AddressSpaceExhausted: i32 = %d;\n", int(ErrorCodes::AddressSpaceExhausted));
+        std::printf("pub const StdRuntimeError_SIZE: usize = %zu;\n", sizeof(std::runtime_error));
+        std::printf("pub const StdSystemError_SIZE: usize = %zu;\n", sizeof(std::system_error));
+        {
+            std::system_error se(7, std::generic_category(), "x");
+            size_t code_off = size_t(-1);
+            for (size_t off = 0; off + 16 <= sizeof(se); off += 8) {
+                int v;
+                const std::error_category* c;
+                std::memcpy(&v, reinterpret_cast<char*>(&se) + off, sizeof(v));
+                std::memcpy(&c, reinterpret_cast<char*>(&se) + off + 8, sizeof(c));
+                if (v == 7 && c == &std::generic_category())
+                    code_off = off;
+            }
+            std::printf("pub const StdSystemError_code: usize = %zu;\n", code_off);
+        }
+        {
+            auto pm = &std::error_category::message;
+            size_t w;
+            std::memcpy(&w, &pm, sizeof(w));
+            std::printf("pub const ErrorCategory_vt_message: usize = %zu;\n", w - 1);
+        }
+        std::printf("pub const PROT_READ: i32 = %d;\npub const PROT_WRITE: i32 = %d;\n", PROT_READ, PROT_WRITE);
+        std::printf("pub const MAP_SHARED: i32 = %d;\npub const MAP_PRIVATE: i32 = %d;\n", MAP_SHARED, MAP_PRIVATE);
+        std::printf("pub const MAP_FIXED: i32 = %d;\npub const MAP_ANON: i32 = %d;\n", MAP_FIXED, MAP_ANON);
+        std::printf("pub const MS_SYNC: i32 = %d;\n", MS_SYNC);
+        std::printf("pub const EAGAIN: i32 = %d;\npub const EMFILE: i32 = %d;\n", EAGAIN, EMFILE);
+        std::printf("pub const ENOMEM: i32 = %d;\npub const EINTR: i32 = %d;\n", ENOMEM, EINTR);
     }
     return 0;
 }
