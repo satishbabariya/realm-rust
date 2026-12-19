@@ -1730,7 +1730,11 @@ Port notes:
 - `REALM_TERMINATE` prints `__FILE__:__LINE__` first. CMake compiles by
   absolute path, so the crate now has a `build.rs` that exports
   `REALM_UPSTREAM_SRC` (`<repo>/upstream/src/realm`, derived lexically from
-  the crate's location). The line numbers are upstream's.
+  the crate's location). The line numbers are upstream's. **Under ccache with
+  `CCACHE_BASEDIR` (CI), `__FILE__` is rewritten relative to the compile
+  directory: `../../upstream/src/realm/...`.** The first CI run failed on
+  exactly that, so build.rs mirrors it when `CMAKE_CXX_COMPILER_LAUNCHER`
+  names ccache and the source is under the base.
 - `RobustMutex::NotRecoverable` (vtable, RTTI, D0/D1/D2, `what`): thread.o is
   the only definer, so they are defined in Rust.
 - **`util::bad_alloc` (`ExceptionWithBacktrace<std::bad_alloc>`) has two
