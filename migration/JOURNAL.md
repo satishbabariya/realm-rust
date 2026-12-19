@@ -1092,3 +1092,43 @@ Harness fix (from CodeRabbit review of PR23): comment stripping is now
 quote-aware on `query` lines, so a `#` inside an RQL string literal stays in
 the query. Other verbs are unchanged. find_bits holds two queries with a quoted
 `#`, one followed by a real trailing comment.
+
+## alloc.cpp (20 units)
+
+Two things live here: `Allocator::get_default()` (the malloc-backed
+`DefaultAllocator` that free-standing arrays use) and
+`Allocator::translate_less_critical()`, the slow path of `translate()`. The
+inline fast path calls it whenever a ref is at or above the section's
+`lowest_possible_xover_offset`. It then raises that limit past the array, or,
+for an array that crosses a 64 MiB section, uses or creates the cross-over
+mapping through the virtual `get_or_add_xover_mapping`.
+
+- `DefaultAllocator` is in an anonymous namespace, so its object, vtable and
+  RTTI (`N12_GLOBAL__N_116DefaultAllocatorE`, si-class over `Allocator`) are
+  local statics in Rust. The object is built at compile time: vptr plus
+  all-zero members. The C++ global constructor only sets `m_baseline = 0`.
+  The members are atomics, so the static goes into `.data` and C++ can write to it.
+- `typeinfo for realm::Allocator` is COMDAT in alloc.o, alloc_slab.o and
+  table.o. alloc.o is the first archive member that offers it, so a Rust
+  reference to it dragged alloc.o into the link. It is now defined in Rust
+  (found with `--why-extract`).
+- New layout-probe constants: the size and counter offsets of `Allocator`,
+  `section_shift`, the vslots of verify/do_translate/get_or_add_xover_mapping,
+  and every `RefTranslation` field (56 bytes).
+- `NodeHeader::get_byte_size_from_header` reuses `node::calc_byte_size`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| slow path returns `addr + 8` | caught (segfault) |
+| `mapping_addr + 4096` | caught (segfault) |
+| `do_realloc` copies only half the old bytes | caught (segfault) |
+| `do_alloc` fills the new block with 0x5a | caught by all 24 traces |
+| `do_translate` returns `ref + 8` | NOT CAUGHT: unreached. An abort probe confirms no trace translates a default-allocator ref |
+| every array treated as crossing a section | NOT CAUGHT: equivalent. The slab allocator's xover mapping maps the same bytes, which also exercises the xover branch |
+
+Observation: the 0x5a control fails *every* trace. Bytes of malloc'd scratch
+nodes reach the file, typically node padding copied verbatim. The oracle is
+deterministic only because those bytes are fresh zero pages or repeatable
+heap state. This matches the known leaks of heap bytes into padding.

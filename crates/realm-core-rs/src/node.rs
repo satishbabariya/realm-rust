@@ -116,7 +116,7 @@ unsafe fn set_size_in_header(value: usize, h: *mut u8) {
 
 /// `NodeHeader::calc_byte_size(WidthType, size_t, uint_least8_t)`
 #[inline]
-fn calc_byte_size(wtype: i32, size: usize, width: usize) -> usize {
+pub(crate) fn calc_byte_size(wtype: i32, size: usize, width: usize) -> usize {
     let num_bytes = if wtype == L::NodeHeader_wtype_Bits {
         (size * width + 7) >> 3
     } else if wtype == L::NodeHeader_wtype_Multiply {

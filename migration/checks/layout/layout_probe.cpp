@@ -153,6 +153,34 @@ int main()
         std::printf("pub const Allocator_do_realloc_VSLOT: usize = %zu;\n", size_t(r[0] - 1));
     }
     OFF(Allocator, m_is_read_only);
+    SZ(Allocator);
+    OFF(Allocator, m_ref_translation_ptr);
+    OFF(Allocator, m_content_versioning_counter);
+    OFF(Allocator, m_storage_versioning_counter);
+    OFF(Allocator, m_instance_versioning_counter);
+    std::printf("pub const Allocator_section_shift: usize = %d;\n", Allocator::section_shift);
+    {
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        std::printf("pub const Allocator_verify_VSLOT: usize = %zu;\n", slot(&Allocator::verify));
+        std::printf("pub const Allocator_do_translate_VSLOT: usize = %zu;\n", slot(&Allocator::do_translate));
+        std::printf("pub const Allocator_get_or_add_xover_mapping_VSLOT: usize = %zu;\n",
+                    slot(&Allocator::get_or_add_xover_mapping));
+    }
+    {
+        using RefTranslation = Allocator::RefTranslation;
+        SZ(RefTranslation);
+        OFF(RefTranslation, mapping_addr);
+        OFF(RefTranslation, cookie);
+        OFF(RefTranslation, lowest_possible_xover_offset);
+        OFF(RefTranslation, xover_mapping_addr);
+        OFF(RefTranslation, xover_mapping_base);
+        OFF(RefTranslation, encrypted_mapping);
+        OFF(RefTranslation, xover_encrypted_mapping);
+    }
     SZ(LogicError);
     std::printf("pub const Node_initial_capacity: usize = %zu;\n", size_t(Node::initial_capacity));
     std::printf("pub const max_array_size: usize = %zu;\n", size_t(max_array_size));
