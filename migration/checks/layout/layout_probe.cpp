@@ -484,5 +484,21 @@ int main()
     OFF(CascadeLink, old_target_link);
     SZ(Obj);
     OFF(Obj, m_table);
+    // Spec (spec.cpp)
+    SZ(Spec);
+    OFF(Spec, m_top);
+    OFF(Spec, m_types);
+    OFF(Spec, m_names);
+    OFF(Spec, m_attr);
+    OFF(Spec, m_enumkeys);
+    OFF(Spec, m_keys);
+    OFF(Spec, m_num_public_columns);
+    std::printf("pub const col_type_BackLink: i64 = %d;\n", int(col_type_BackLink));
+    std::printf("pub const col_type_Link: i64 = %d;\n", int(col_type_Link));
+    std::printf("pub const col_attr_List: i64 = %d;\n", int(col_attr_List));
+    std::printf("pub const Table_max_column_name_length: usize = %zu;\n", size_t(Table::max_column_name_length));
+    std::printf("pub const ErrorCodes_InvalidName: i32 = %d;\n", int(ErrorCodes::InvalidName));
+    SZ(InvalidArgument);
+    std::printf("pub const STD_STRING_SIZE: usize = %zu;\n", sizeof(std::string));
     return 0;
 }
