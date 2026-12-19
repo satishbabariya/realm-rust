@@ -67,6 +67,8 @@ extern "C" const char _ZTVN5realm8ArrayRefE[];
 extern "C" const char _ZTVN5realm11ArrayBinaryE[];
 extern "C" const char _ZTVN5realm15ArraySmallBlobsE[];
 extern "C" const char _ZTVN5realm13ArrayBigBlobsE[];
+extern "C" const char _ZTVN5realm11ArrayStringE[];
+extern "C" const char _ZTVN5realm16ArrayStringShortE[];
 
 static size_t base_off(const ArrayTimestamp* p)
 {
@@ -341,5 +343,23 @@ int main()
     // ArrayStringShort
     SZ(ArrayStringShort);
     OFF(ArrayStringShort, m_nullable);
+
+    // ArrayString (placement-new leaf accessor in m_storage)
+    OFF(ArrayString, m_type);
+    OFF(ArrayString, m_storage);
+    OFF(ArrayString, m_spec);
+    OFF(ArrayString, m_col_ndx);
+    OFF(ArrayString, m_nullable);
+    OFF(ArrayString, m_string_enum_values);
+    {
+        ArrayString as(Allocator::get_default());
+        const char* p;
+        std::memcpy(&p, &as, sizeof(p));
+        std::printf("pub const ArrayString_VT_PAYLOAD: usize = %zu;\n", size_t(p - _ZTVN5realm11ArrayStringE));
+        std::memcpy(&p, reinterpret_cast<const char*>(&as) + offsetof(ArrayString, m_storage), sizeof(p));
+        std::printf("pub const ArrayStringShort_VT_NODE: usize = %zu;\n", size_t(p - _ZTVN5realm16ArrayStringShortE));
+        std::memcpy(&p, reinterpret_cast<const char*>(&as) + offsetof(ArrayString, m_storage) + 56, sizeof(p));
+        std::printf("pub const ArrayStringShort_VT_PARENT: usize = %zu;\n", size_t(p - _ZTVN5realm16ArrayStringShortE));
+    }
     return 0;
 }

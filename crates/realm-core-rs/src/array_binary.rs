@@ -74,7 +74,7 @@ unsafe fn context_flag_from_header(header: *const u8) -> bool {
 
 /// `new (p) ArraySmallBlobs(alloc)`: the Array base, the three member accessors,
 /// and `m_offsets/m_blob/m_nulls.set_parent(this, 0/1/2)`.
-unsafe fn construct_small(p: *mut u8, alloc: *const u8) {
+pub(crate) unsafe fn construct_small(p: *mut u8, alloc: *const u8) {
     let vt = (&raw const blob_classes::small_rtti::VTABLE).cast::<u8>();
     construct_array_at(p, vt.add(L::ArraySmallBlobs_VT_NODE), vt.add(L::ArraySmallBlobs_VT_PARENT), alloc);
     let avt = (&raw const ARRAY_VTABLE).cast::<u8>();
@@ -92,7 +92,7 @@ unsafe fn construct_small(p: *mut u8, alloc: *const u8) {
 }
 
 /// `new (p) ArrayBigBlobs(alloc, nullable)`
-unsafe fn construct_big(p: *mut u8, alloc: *const u8, nullable: bool) {
+pub(crate) unsafe fn construct_big(p: *mut u8, alloc: *const u8, nullable: bool) {
     let vt = (&raw const blob_classes::big_rtti::VTABLE).cast::<u8>();
     construct_array_at(p, vt.add(L::ArrayBigBlobs_VT_NODE), vt.add(L::ArrayBigBlobs_VT_PARENT), alloc);
     *p.add(L::ArrayBigBlobs_m_nullable) = nullable as u8;
@@ -105,7 +105,7 @@ extern "C" {
 
 // --- ArraySmallBlobs inline members ------------------------------------------
 
-mod sb {
+pub(crate) mod sb {
     use super::*;
 
     #[inline]
@@ -178,7 +178,7 @@ mod sb {
 
 // --- ArrayBigBlobs inline members --------------------------------------------
 
-mod bb {
+pub(crate) mod bb {
     use super::*;
 
     /// `ArrayBigBlobs::create()` → `Array::create(type_HasRefs, context_flag = true)`

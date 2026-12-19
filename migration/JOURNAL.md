@@ -686,3 +686,65 @@ Negative controls (all caught):
 | no zero-width early return | binary_upgrade, blob_erase, fixed_bytes, mixed |
 | read-only equal value still copies on write | short_strings only |
 | zero-width expansion marker `w - 1` | rich_types |
+
+## 2026-12-19 — array_string.cpp (13 units)
+
+`ArrayString : public ArrayPayload` (512 bytes) dispatches over four leaf
+formats placed in `m_storage` (24, 448 bytes):
+
+| `m_type` | Leaf | Header |
+|---|---|---|
+| small | ArrayStringShort | no refs, wtype_Multiply |
+| medium | ArraySmallBlobs | has refs, context flag clear |
+| big | ArrayBigBlobs | has refs, context flag set |
+| enum | Array of indexes into the Spec's enum keys | no refs, not Multiply |
+
+Leaves only upgrade. Strings up to 15 bytes stay small, and up to 63 bytes stay
+medium; both limits are inclusive.
+
+Format decisions:
+- Each upgrade does these steps in order:
+  1. Builds the new node on the stack.
+  2. Copies every value into it in order, with a zero terminator (`add_string`).
+  3. Frees the old node. For small this is `Node::destroy`; for medium it is
+     blob, offsets, nulls, then the node.
+  4. Re-points the parent.
+- The short-leaf accessor built by the constructor, `detach` and `create` is
+  always nullable. `set_nullability` changes only `ArrayString::m_nullable`,
+  which `init_from_mem` uses later. A new leaf of a non-nullable column
+  therefore still widens to 1 for "". Mirrored exactly.
+- Enum strings: `make_unique<ArrayString>` is operator new(512) plus the Rust
+  constructor. The old pointer is deleted through its vtable D0, and
+  `init_from_ref`/`set_parent` on it are virtual calls. Nothing reaches this
+  path in the traces; it needs an enumerated column.
+- The ArrayString destructors are inline, so 8 objects emit weak copies. Rust
+  defines them strongly. They store the vptr, delete `m_string_enum_values`
+  virtually, then call `~ArrayPayload`.
+- Helpers from array_binary.rs are now `pub(crate)` and reused here:
+  `construct_small`, `construct_big`, `sb::*` and `bb::*`.
+
+New trace `string_upgrades` gives one cluster per case, and each leaf ends in
+the format under test:
+- short → medium at exactly 63 bytes, then 63 again (stays medium);
+- short → big directly, with values to copy;
+- exactly 15 bytes (stays short);
+- short → medium → big.
+
+The first version upgraded the medium leaf to big later on, and compaction then
+hid the threshold controls. The rule: give the final state of each case its own
+leaf.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| small threshold `<` | caught by short_strings and string_upgrades |
+| medium threshold `<`, in medium | caught by string_upgrades |
+| small→medium vs big threshold `<` | caught by string_upgrades |
+| small→medium copy without terminator | caught by mixed, rich_*, string_widths |
+| medium→big copy keeps the terminator in the size | caught by big_strings*, mixed, string_widths |
+| small→big copy reversed | caught by string_upgrades |
+| medium→big copy reversed | caught by big_strings*, mixed, string_upgrades, string_widths |
+| upgrade leaks the small node | caught by mixed and rich_nocompact |
+| `lower_bound` prefix tie / nulls last | NOT CAUGHT: no caller in core |
+| short leaf ignores `m_nullable` | NOT CAUGHT: unreachable, see the nullability bullet above |

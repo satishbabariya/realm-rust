@@ -1,0 +1,1263 @@
+# string_upgrades - ArrayString switching a leaf between its formats.
+#
+# A string leaf starts as ArrayStringShort (values up to 15 bytes). A value of
+# 16..63 bytes upgrades it to ArraySmallBlobs (medium), and a longer one to
+# ArrayBigBlobs (big), either from medium or straight from short. Every
+# upgrade copies the existing values in order into a new node and frees the
+# old one. The thresholds are inclusive: 15 stays short, 63 stays medium.
+#
+# Leaves (one per cluster of R, 256 rows each):
+#   rows   1..200  short -> medium by a value of exactly 63 bytes, then 63
+#                  bytes again (must stay medium)
+#   rows 257..456  short -> big directly, with distinct values to copy
+#   rows 513..560  exactly 15 bytes (must stay short)
+#   rows 769..800  short -> medium (23 bytes), then medium -> big (79 bytes)
+# Each leaf ends in the format under test, so compaction cannot hide it.
+#
+# The long values written directly (23, 63, 71 and 79 bytes) have length + 1
+# a multiple of 8, so their blobs have no padding (JOURNAL 2026-12-19,
+# array_blobs_big). Short values copied in by an upgrade (1..7 bytes) do
+# leave padding; the oracle was checked deterministic over 5 runs anyway.
+schema rich
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rinsert 9
+rinsert 10
+rinsert 11
+rinsert 12
+rinsert 13
+rinsert 14
+rinsert 15
+rinsert 16
+rinsert 17
+rinsert 18
+rinsert 19
+rinsert 20
+rinsert 21
+rinsert 22
+rinsert 23
+rinsert 24
+rinsert 25
+rinsert 26
+rinsert 27
+rinsert 28
+rinsert 29
+rinsert 30
+rinsert 31
+rinsert 32
+rinsert 33
+rinsert 34
+rinsert 35
+rinsert 36
+rinsert 37
+rinsert 38
+rinsert 39
+rinsert 40
+rinsert 41
+rinsert 42
+rinsert 43
+rinsert 44
+rinsert 45
+rinsert 46
+rinsert 47
+rinsert 48
+rinsert 49
+rinsert 50
+rinsert 51
+rinsert 52
+rinsert 53
+rinsert 54
+rinsert 55
+rinsert 56
+rinsert 57
+rinsert 58
+rinsert 59
+rinsert 60
+rinsert 61
+rinsert 62
+rinsert 63
+rinsert 64
+rinsert 65
+rinsert 66
+rinsert 67
+rinsert 68
+rinsert 69
+rinsert 70
+rinsert 71
+rinsert 72
+rinsert 73
+rinsert 74
+rinsert 75
+rinsert 76
+rinsert 77
+rinsert 78
+rinsert 79
+rinsert 80
+rinsert 81
+rinsert 82
+rinsert 83
+rinsert 84
+rinsert 85
+rinsert 86
+rinsert 87
+rinsert 88
+rinsert 89
+rinsert 90
+rinsert 91
+rinsert 92
+rinsert 93
+rinsert 94
+rinsert 95
+rinsert 96
+rinsert 97
+rinsert 98
+rinsert 99
+rinsert 100
+rinsert 101
+rinsert 102
+rinsert 103
+rinsert 104
+rinsert 105
+rinsert 106
+rinsert 107
+rinsert 108
+rinsert 109
+rinsert 110
+rinsert 111
+rinsert 112
+rinsert 113
+rinsert 114
+rinsert 115
+rinsert 116
+rinsert 117
+rinsert 118
+rinsert 119
+rinsert 120
+rinsert 121
+rinsert 122
+rinsert 123
+rinsert 124
+rinsert 125
+rinsert 126
+rinsert 127
+rinsert 128
+rinsert 129
+rinsert 130
+rinsert 131
+rinsert 132
+rinsert 133
+rinsert 134
+rinsert 135
+rinsert 136
+rinsert 137
+rinsert 138
+rinsert 139
+rinsert 140
+rinsert 141
+rinsert 142
+rinsert 143
+rinsert 144
+rinsert 145
+rinsert 146
+rinsert 147
+rinsert 148
+rinsert 149
+rinsert 150
+rinsert 151
+rinsert 152
+rinsert 153
+rinsert 154
+rinsert 155
+rinsert 156
+rinsert 157
+rinsert 158
+rinsert 159
+rinsert 160
+rinsert 161
+rinsert 162
+rinsert 163
+rinsert 164
+rinsert 165
+rinsert 166
+rinsert 167
+rinsert 168
+rinsert 169
+rinsert 170
+rinsert 171
+rinsert 172
+rinsert 173
+rinsert 174
+rinsert 175
+rinsert 176
+rinsert 177
+rinsert 178
+rinsert 179
+rinsert 180
+rinsert 181
+rinsert 182
+rinsert 183
+rinsert 184
+rinsert 185
+rinsert 186
+rinsert 187
+rinsert 188
+rinsert 189
+rinsert 190
+rinsert 191
+rinsert 192
+rinsert 193
+rinsert 194
+rinsert 195
+rinsert 196
+rinsert 197
+rinsert 198
+rinsert 199
+rinsert 200
+rinsert 201
+rinsert 202
+rinsert 203
+rinsert 204
+rinsert 205
+rinsert 206
+rinsert 207
+rinsert 208
+rinsert 209
+rinsert 210
+rinsert 211
+rinsert 212
+rinsert 213
+rinsert 214
+rinsert 215
+rinsert 216
+rinsert 217
+rinsert 218
+rinsert 219
+rinsert 220
+rinsert 221
+rinsert 222
+rinsert 223
+rinsert 224
+rinsert 225
+rinsert 226
+rinsert 227
+rinsert 228
+rinsert 229
+rinsert 230
+rinsert 231
+rinsert 232
+rinsert 233
+rinsert 234
+rinsert 235
+rinsert 236
+rinsert 237
+rinsert 238
+rinsert 239
+rinsert 240
+rinsert 241
+rinsert 242
+rinsert 243
+rinsert 244
+rinsert 245
+rinsert 246
+rinsert 247
+rinsert 248
+rinsert 249
+rinsert 250
+rinsert 251
+rinsert 252
+rinsert 253
+rinsert 254
+rinsert 255
+rinsert 256
+rinsert 257
+rinsert 258
+rinsert 259
+rinsert 260
+rinsert 261
+rinsert 262
+rinsert 263
+rinsert 264
+rinsert 265
+rinsert 266
+rinsert 267
+rinsert 268
+rinsert 269
+rinsert 270
+rinsert 271
+rinsert 272
+rinsert 273
+rinsert 274
+rinsert 275
+rinsert 276
+rinsert 277
+rinsert 278
+rinsert 279
+rinsert 280
+rinsert 281
+rinsert 282
+rinsert 283
+rinsert 284
+rinsert 285
+rinsert 286
+rinsert 287
+rinsert 288
+rinsert 289
+rinsert 290
+rinsert 291
+rinsert 292
+rinsert 293
+rinsert 294
+rinsert 295
+rinsert 296
+rinsert 297
+rinsert 298
+rinsert 299
+rinsert 300
+rinsert 301
+rinsert 302
+rinsert 303
+rinsert 304
+rinsert 305
+rinsert 306
+rinsert 307
+rinsert 308
+rinsert 309
+rinsert 310
+rinsert 311
+rinsert 312
+rinsert 313
+rinsert 314
+rinsert 315
+rinsert 316
+rinsert 317
+rinsert 318
+rinsert 319
+rinsert 320
+rinsert 321
+rinsert 322
+rinsert 323
+rinsert 324
+rinsert 325
+rinsert 326
+rinsert 327
+rinsert 328
+rinsert 329
+rinsert 330
+rinsert 331
+rinsert 332
+rinsert 333
+rinsert 334
+rinsert 335
+rinsert 336
+rinsert 337
+rinsert 338
+rinsert 339
+rinsert 340
+rinsert 341
+rinsert 342
+rinsert 343
+rinsert 344
+rinsert 345
+rinsert 346
+rinsert 347
+rinsert 348
+rinsert 349
+rinsert 350
+rinsert 351
+rinsert 352
+rinsert 353
+rinsert 354
+rinsert 355
+rinsert 356
+rinsert 357
+rinsert 358
+rinsert 359
+rinsert 360
+rinsert 361
+rinsert 362
+rinsert 363
+rinsert 364
+rinsert 365
+rinsert 366
+rinsert 367
+rinsert 368
+rinsert 369
+rinsert 370
+rinsert 371
+rinsert 372
+rinsert 373
+rinsert 374
+rinsert 375
+rinsert 376
+rinsert 377
+rinsert 378
+rinsert 379
+rinsert 380
+rinsert 381
+rinsert 382
+rinsert 383
+rinsert 384
+rinsert 385
+rinsert 386
+rinsert 387
+rinsert 388
+rinsert 389
+rinsert 390
+rinsert 391
+rinsert 392
+rinsert 393
+rinsert 394
+rinsert 395
+rinsert 396
+rinsert 397
+rinsert 398
+rinsert 399
+rinsert 400
+rinsert 401
+rinsert 402
+rinsert 403
+rinsert 404
+rinsert 405
+rinsert 406
+rinsert 407
+rinsert 408
+rinsert 409
+rinsert 410
+rinsert 411
+rinsert 412
+rinsert 413
+rinsert 414
+rinsert 415
+rinsert 416
+rinsert 417
+rinsert 418
+rinsert 419
+rinsert 420
+rinsert 421
+rinsert 422
+rinsert 423
+rinsert 424
+rinsert 425
+rinsert 426
+rinsert 427
+rinsert 428
+rinsert 429
+rinsert 430
+rinsert 431
+rinsert 432
+rinsert 433
+rinsert 434
+rinsert 435
+rinsert 436
+rinsert 437
+rinsert 438
+rinsert 439
+rinsert 440
+rinsert 441
+rinsert 442
+rinsert 443
+rinsert 444
+rinsert 445
+rinsert 446
+rinsert 447
+rinsert 448
+rinsert 449
+rinsert 450
+rinsert 451
+rinsert 452
+rinsert 453
+rinsert 454
+rinsert 455
+rinsert 456
+rinsert 457
+rinsert 458
+rinsert 459
+rinsert 460
+rinsert 461
+rinsert 462
+rinsert 463
+rinsert 464
+rinsert 465
+rinsert 466
+rinsert 467
+rinsert 468
+rinsert 469
+rinsert 470
+rinsert 471
+rinsert 472
+rinsert 473
+rinsert 474
+rinsert 475
+rinsert 476
+rinsert 477
+rinsert 478
+rinsert 479
+rinsert 480
+rinsert 481
+rinsert 482
+rinsert 483
+rinsert 484
+rinsert 485
+rinsert 486
+rinsert 487
+rinsert 488
+rinsert 489
+rinsert 490
+rinsert 491
+rinsert 492
+rinsert 493
+rinsert 494
+rinsert 495
+rinsert 496
+rinsert 497
+rinsert 498
+rinsert 499
+rinsert 500
+rinsert 501
+rinsert 502
+rinsert 503
+rinsert 504
+rinsert 505
+rinsert 506
+rinsert 507
+rinsert 508
+rinsert 509
+rinsert 510
+rinsert 511
+rinsert 512
+rinsert 513
+rinsert 514
+rinsert 515
+rinsert 516
+rinsert 517
+rinsert 518
+rinsert 519
+rinsert 520
+rinsert 521
+rinsert 522
+rinsert 523
+rinsert 524
+rinsert 525
+rinsert 526
+rinsert 527
+rinsert 528
+rinsert 529
+rinsert 530
+rinsert 531
+rinsert 532
+rinsert 533
+rinsert 534
+rinsert 535
+rinsert 536
+rinsert 537
+rinsert 538
+rinsert 539
+rinsert 540
+rinsert 541
+rinsert 542
+rinsert 543
+rinsert 544
+rinsert 545
+rinsert 546
+rinsert 547
+rinsert 548
+rinsert 549
+rinsert 550
+rinsert 551
+rinsert 552
+rinsert 553
+rinsert 554
+rinsert 555
+rinsert 556
+rinsert 557
+rinsert 558
+rinsert 559
+rinsert 560
+rinsert 561
+rinsert 562
+rinsert 563
+rinsert 564
+rinsert 565
+rinsert 566
+rinsert 567
+rinsert 568
+rinsert 569
+rinsert 570
+rinsert 571
+rinsert 572
+rinsert 573
+rinsert 574
+rinsert 575
+rinsert 576
+rinsert 577
+rinsert 578
+rinsert 579
+rinsert 580
+rinsert 581
+rinsert 582
+rinsert 583
+rinsert 584
+rinsert 585
+rinsert 586
+rinsert 587
+rinsert 588
+rinsert 589
+rinsert 590
+rinsert 591
+rinsert 592
+rinsert 593
+rinsert 594
+rinsert 595
+rinsert 596
+rinsert 597
+rinsert 598
+rinsert 599
+rinsert 600
+rinsert 601
+rinsert 602
+rinsert 603
+rinsert 604
+rinsert 605
+rinsert 606
+rinsert 607
+rinsert 608
+rinsert 609
+rinsert 610
+rinsert 611
+rinsert 612
+rinsert 613
+rinsert 614
+rinsert 615
+rinsert 616
+rinsert 617
+rinsert 618
+rinsert 619
+rinsert 620
+rinsert 621
+rinsert 622
+rinsert 623
+rinsert 624
+rinsert 625
+rinsert 626
+rinsert 627
+rinsert 628
+rinsert 629
+rinsert 630
+rinsert 631
+rinsert 632
+rinsert 633
+rinsert 634
+rinsert 635
+rinsert 636
+rinsert 637
+rinsert 638
+rinsert 639
+rinsert 640
+rinsert 641
+rinsert 642
+rinsert 643
+rinsert 644
+rinsert 645
+rinsert 646
+rinsert 647
+rinsert 648
+rinsert 649
+rinsert 650
+rinsert 651
+rinsert 652
+rinsert 653
+rinsert 654
+rinsert 655
+rinsert 656
+rinsert 657
+rinsert 658
+rinsert 659
+rinsert 660
+rinsert 661
+rinsert 662
+rinsert 663
+rinsert 664
+rinsert 665
+rinsert 666
+rinsert 667
+rinsert 668
+rinsert 669
+rinsert 670
+rinsert 671
+rinsert 672
+rinsert 673
+rinsert 674
+rinsert 675
+rinsert 676
+rinsert 677
+rinsert 678
+rinsert 679
+rinsert 680
+rinsert 681
+rinsert 682
+rinsert 683
+rinsert 684
+rinsert 685
+rinsert 686
+rinsert 687
+rinsert 688
+rinsert 689
+rinsert 690
+rinsert 691
+rinsert 692
+rinsert 693
+rinsert 694
+rinsert 695
+rinsert 696
+rinsert 697
+rinsert 698
+rinsert 699
+rinsert 700
+rinsert 701
+rinsert 702
+rinsert 703
+rinsert 704
+rinsert 705
+rinsert 706
+rinsert 707
+rinsert 708
+rinsert 709
+rinsert 710
+rinsert 711
+rinsert 712
+rinsert 713
+rinsert 714
+rinsert 715
+rinsert 716
+rinsert 717
+rinsert 718
+rinsert 719
+rinsert 720
+rinsert 721
+rinsert 722
+rinsert 723
+rinsert 724
+rinsert 725
+rinsert 726
+rinsert 727
+rinsert 728
+rinsert 729
+rinsert 730
+rinsert 731
+rinsert 732
+rinsert 733
+rinsert 734
+rinsert 735
+rinsert 736
+rinsert 737
+rinsert 738
+rinsert 739
+rinsert 740
+rinsert 741
+rinsert 742
+rinsert 743
+rinsert 744
+rinsert 745
+rinsert 746
+rinsert 747
+rinsert 748
+rinsert 749
+rinsert 750
+rinsert 751
+rinsert 752
+rinsert 753
+rinsert 754
+rinsert 755
+rinsert 756
+rinsert 757
+rinsert 758
+rinsert 759
+rinsert 760
+rinsert 761
+rinsert 762
+rinsert 763
+rinsert 764
+rinsert 765
+rinsert 766
+rinsert 767
+rinsert 768
+rinsert 769
+rinsert 770
+rinsert 771
+rinsert 772
+rinsert 773
+rinsert 774
+rinsert 775
+rinsert 776
+rinsert 777
+rinsert 778
+rinsert 779
+rinsert 780
+rinsert 781
+rinsert 782
+rinsert 783
+rinsert 784
+rinsert 785
+rinsert 786
+rinsert 787
+rinsert 788
+rinsert 789
+rinsert 790
+rinsert 791
+rinsert 792
+rinsert 793
+rinsert 794
+rinsert 795
+rinsert 796
+rinsert 797
+rinsert 798
+rinsert 799
+rinsert 800
+commit
+
+begin
+rset 1 os v
+rset 2 os v2
+rset 3 os v3.
+rset 4 os v4.v
+rset 5 os v5.v5
+rset 7 os v7.v7.v
+rset 8 os ""
+rset 9 os v
+rset 10 os v1
+rset 11 os v11
+rset 13 os v13.v
+rset 14 os v14.v1
+rset 15 os v15.v15
+rset 16 os ""
+rset 17 os v
+rset 19 os v19
+rset 20 os v20.
+rset 21 os v21.v
+rset 22 os v22.v2
+rset 23 os v23.v23
+rset 25 os v
+rset 26 os v2
+rset 27 os v27
+rset 28 os v28.
+rset 29 os v29.v
+rset 31 os v31.v31
+rset 32 os ""
+rset 33 os v
+rset 34 os v3
+rset 35 os v35
+rset 37 os v37.v
+rset 38 os v38.v3
+rset 39 os v39.v39
+rset 40 os ""
+rset 41 os v
+rset 43 os v43
+rset 44 os v44.
+rset 45 os v45.v
+rset 46 os v46.v4
+rset 47 os v47.v47
+rset 49 os v
+rset 50 os v5
+rset 51 os v51
+rset 52 os v52.
+rset 53 os v53.v
+rset 55 os v55.v55
+rset 56 os ""
+rset 57 os v
+rset 58 os v5
+rset 59 os v59
+rset 61 os v61.v
+rset 62 os v62.v6
+rset 63 os v63.v63
+rset 64 os ""
+rset 65 os v
+rset 67 os v67
+rset 68 os v68.
+rset 69 os v69.v
+rset 70 os v70.v7
+rset 71 os v71.v71
+rset 73 os v
+rset 74 os v7
+rset 75 os v75
+rset 76 os v76.
+rset 77 os v77.v
+rset 79 os v79.v79
+rset 80 os ""
+rset 81 os v
+rset 82 os v8
+rset 83 os v83
+rset 85 os v85.v
+rset 86 os v86.v8
+rset 87 os v87.v87
+rset 88 os ""
+rset 89 os v
+rset 91 os v91
+rset 92 os v92.
+rset 93 os v93.v
+rset 94 os v94.v9
+rset 95 os v95.v95
+rset 97 os v
+rset 98 os v9
+rset 99 os v99
+rset 100 os v100
+rset 101 os v101.
+rset 103 os v103.v1
+rset 104 os ""
+rset 105 os v
+rset 106 os v1
+rset 107 os v10
+rset 109 os v109.
+rset 110 os v110.v
+rset 111 os v111.v1
+rset 112 os ""
+rset 113 os v
+rset 115 os v11
+rset 116 os v116
+rset 117 os v117.
+rset 118 os v118.v
+rset 119 os v119.v1
+rset 121 os v
+rset 122 os v1
+rset 123 os v12
+rset 124 os v124
+rset 125 os v125.
+rset 127 os v127.v1
+rset 128 os ""
+rset 129 os v
+rset 130 os v1
+rset 131 os v13
+rset 133 os v133.
+rset 134 os v134.v
+rset 135 os v135.v1
+rset 136 os ""
+rset 137 os v
+rset 139 os v13
+rset 140 os v140
+rset 141 os v141.
+rset 142 os v142.v
+rset 143 os v143.v1
+rset 145 os v
+rset 146 os v1
+rset 147 os v14
+rset 148 os v148
+rset 149 os v149.
+rset 151 os v151.v1
+rset 152 os ""
+rset 153 os v
+rset 154 os v1
+rset 155 os v15
+rset 157 os v157.
+rset 158 os v158.v
+rset 159 os v159.v1
+rset 160 os ""
+rset 161 os v
+rset 163 os v16
+rset 164 os v164
+rset 165 os v165.
+rset 166 os v166.v
+rset 167 os v167.v1
+rset 169 os v
+rset 170 os v1
+rset 171 os v17
+rset 172 os v172
+rset 173 os v173.
+rset 175 os v175.v1
+rset 176 os ""
+rset 177 os v
+rset 178 os v1
+rset 179 os v17
+rset 181 os v181.
+rset 182 os v182.v
+rset 183 os v183.v1
+rset 184 os ""
+rset 185 os v
+rset 187 os v18
+rset 188 os v188
+rset 189 os v189.
+rset 190 os v190.v
+rset 191 os v191.v1
+rset 193 os v
+rset 194 os v1
+rset 195 os v19
+rset 196 os v196
+rset 197 os v197.
+rset 199 os v199.v1
+rset 200 os ""
+rset 257 os v
+rset 259 os v25
+rset 260 os v260
+rset 261 os v261.
+rset 262 os v262.v
+rset 263 os v263.v2
+rset 265 os v
+rset 266 os v2
+rset 267 os v26
+rset 268 os v268
+rset 269 os v269.
+rset 271 os v271.v2
+rset 272 os ""
+rset 273 os v
+rset 274 os v2
+rset 275 os v27
+rset 277 os v277.
+rset 278 os v278.v
+rset 279 os v279.v2
+rset 280 os ""
+rset 281 os v
+rset 283 os v28
+rset 284 os v284
+rset 285 os v285.
+rset 286 os v286.v
+rset 287 os v287.v2
+rset 289 os v
+rset 290 os v2
+rset 291 os v29
+rset 292 os v292
+rset 293 os v293.
+rset 295 os v295.v2
+rset 296 os ""
+rset 297 os v
+rset 298 os v2
+rset 299 os v29
+rset 301 os v301.
+rset 302 os v302.v
+rset 303 os v303.v3
+rset 304 os ""
+rset 305 os v
+rset 307 os v30
+rset 308 os v308
+rset 309 os v309.
+rset 310 os v310.v
+rset 311 os v311.v3
+rset 313 os v
+rset 314 os v3
+rset 315 os v31
+rset 316 os v316
+rset 317 os v317.
+rset 319 os v319.v3
+rset 320 os ""
+rset 321 os v
+rset 322 os v3
+rset 323 os v32
+rset 325 os v325.
+rset 326 os v326.v
+rset 327 os v327.v3
+rset 328 os ""
+rset 329 os v
+rset 331 os v33
+rset 332 os v332
+rset 333 os v333.
+rset 334 os v334.v
+rset 335 os v335.v3
+rset 337 os v
+rset 338 os v3
+rset 339 os v33
+rset 340 os v340
+rset 341 os v341.
+rset 343 os v343.v3
+rset 344 os ""
+rset 345 os v
+rset 346 os v3
+rset 347 os v34
+rset 349 os v349.
+rset 350 os v350.v
+rset 351 os v351.v3
+rset 352 os ""
+rset 353 os v
+rset 355 os v35
+rset 356 os v356
+rset 357 os v357.
+rset 358 os v358.v
+rset 359 os v359.v3
+rset 361 os v
+rset 362 os v3
+rset 363 os v36
+rset 364 os v364
+rset 365 os v365.
+rset 367 os v367.v3
+rset 368 os ""
+rset 369 os v
+rset 370 os v3
+rset 371 os v37
+rset 373 os v373.
+rset 374 os v374.v
+rset 375 os v375.v3
+rset 376 os ""
+rset 377 os v
+rset 379 os v37
+rset 380 os v380
+rset 381 os v381.
+rset 382 os v382.v
+rset 383 os v383.v3
+rset 385 os v
+rset 386 os v3
+rset 387 os v38
+rset 388 os v388
+rset 389 os v389.
+rset 391 os v391.v3
+rset 392 os ""
+rset 393 os v
+rset 394 os v3
+rset 395 os v39
+rset 397 os v397.
+rset 398 os v398.v
+rset 399 os v399.v3
+rset 400 os ""
+rset 401 os v
+rset 403 os v40
+rset 404 os v404
+rset 405 os v405.
+rset 406 os v406.v
+rset 407 os v407.v4
+rset 409 os v
+rset 410 os v4
+rset 411 os v41
+rset 412 os v412
+rset 413 os v413.
+rset 415 os v415.v4
+rset 416 os ""
+rset 417 os v
+rset 418 os v4
+rset 419 os v41
+rset 421 os v421.
+rset 422 os v422.v
+rset 423 os v423.v4
+rset 424 os ""
+rset 425 os v
+rset 427 os v42
+rset 428 os v428
+rset 429 os v429.
+rset 430 os v430.v
+rset 431 os v431.v4
+rset 433 os v
+rset 434 os v4
+rset 435 os v43
+rset 436 os v436
+rset 437 os v437.
+rset 439 os v439.v4
+rset 440 os ""
+rset 441 os v
+rset 442 os v4
+rset 443 os v44
+rset 445 os v445.
+rset 446 os v446.v
+rset 447 os v447.v4
+rset 448 os ""
+rset 449 os v
+rset 451 os v45
+rset 452 os v452
+rset 453 os v453.
+rset 454 os v454.v
+rset 455 os v455.v4
+rset 513 os v
+rset 514 os v5
+rset 515 os v51
+rset 517 os v517.
+rset 518 os v518.v
+rset 519 os v519.v5
+rset 520 os ""
+rset 521 os v
+rset 523 os v52
+rset 524 os v524
+rset 525 os v525.
+rset 526 os v526.v
+rset 527 os v527.v5
+rset 529 os v
+rset 530 os v5
+rset 531 os v53
+rset 532 os v532
+rset 533 os v533.
+rset 535 os v535.v5
+rset 536 os ""
+rset 537 os v
+rset 538 os v5
+rset 539 os v53
+rset 541 os v541.
+rset 542 os v542.v
+rset 543 os v543.v5
+rset 544 os ""
+rset 545 os v
+rset 547 os v54
+rset 548 os v548
+rset 549 os v549.
+rset 550 os v550.v
+rset 551 os v551.v5
+rset 553 os v
+rset 554 os v5
+rset 555 os v55
+rset 556 os v556
+rset 557 os v557.
+rset 559 os v559.v5
+rset 560 os ""
+rset 769 os v
+rset 770 os v7
+rset 771 os v77
+rset 772 os v772
+rset 773 os v773.
+rset 775 os v775.v7
+rset 776 os ""
+rset 777 os v
+rset 778 os v7
+rset 779 os v77
+rset 781 os v781.
+rset 782 os v782.v
+rset 783 os v783.v7
+rset 784 os ""
+rset 785 os v
+rset 787 os v78
+rset 788 os v788
+rset 789 os v789.
+rset 790 os v790.v
+rset 791 os v791.v7
+rset 793 os v
+rset 794 os v7
+rset 795 os v79
+rset 796 os v796
+rset 797 os v797.
+rset 799 os v799.v7
+rset 800 os ""
+commit
+
+begin
+rset 520 os v520.v520.v520.
+rset 530 os v530.v530.v530.
+commit
+
+begin
+rset 10 os v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10.v10
+commit
+
+begin
+rset 300 os v300.v300.v300.v300.v300.v300.v300.v300.v300.v300.v300.v300.v300.v300.v
+commit
+
+begin
+rset 20 os v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20.v20
+rset 30 os v30.v30.v30.v30.v30.v30
+rset 47 os v47.v47.v47.v47.v47.v47
+rset 64 os v64.v64.v64.v64.v64.v64
+rset 81 os v81.v81.v81.v81.v81.v81
+rset 98 os v98.v98.v98.v98.v98.v98
+rset 115 os v115.v115.v115.v115.v11
+rset 132 os v132.v132.v132.v132.v13
+rset 149 os v149.v149.v149.v149.v14
+rset 166 os v166.v166.v166.v166.v16
+rset 183 os v183.v183.v183.v183.v18
+commit
+
+begin
+rset 780 os v780.v780.v780.v780.v78
+commit
+
+begin
+rset 790 os v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790.v790
+commit
+
