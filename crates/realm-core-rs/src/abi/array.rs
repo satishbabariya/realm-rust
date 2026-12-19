@@ -23,6 +23,20 @@ pub struct MemRef {
 const _: () = assert!(core::mem::size_of::<MemRef>() == L::MemRef_SIZE);
 
 extern "C-unwind" {
+    /// `static MemRef realm::Array::create(Type, bool context_flag, WidthType,
+    /// size_t size, int_fast64_t value, Allocator&)` — may throw.
+    #[link_name = "_ZN5realm5Array6createENS_10NodeHeader4TypeEbNS1_9WidthTypeEmlRNS_9AllocatorE"]
+    fn array_create_static(
+        r#type: i32,
+        context_flag: bool,
+        wtype: i32,
+        size: usize,
+        value: i64,
+        alloc: *const u8,
+    ) -> MemRef;
+    /// `void realm::Array::insert(size_t, int_fast64_t)` — may throw.
+    #[link_name = "_ZN5realm5Array6insertEml"]
+    fn array_insert(this: *mut u8, ndx: usize, value: i64);
     /// `void realm::Node::alloc(size_t init_size, size_t new_width)` — may throw.
     #[link_name = "_ZN5realm4Node5allocEmm"]
     fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
@@ -45,6 +59,53 @@ extern "C" {
     /// out-of-line weak copy other TUs emit is what this binds to).
     #[link_name = "_ZNK5realm9Allocator9translateEm"]
     fn allocator_translate(this: *const u8, r#ref: usize) -> *mut u8;
+    /// `size_t realm::Array::blob_size() const noexcept`
+    #[link_name = "_ZNK5realm5Array9blob_sizeEv"]
+    fn array_blob_size(this: *const u8) -> usize;
+    /// `void realm::Array::destroy_children(size_t offset) noexcept`
+    #[link_name = "_ZN5realm5Array16destroy_childrenEm"]
+    fn array_destroy_children(this: *mut u8, offset: usize);
+}
+
+/// `char* Allocator::translate(ref_type) const noexcept`
+#[inline]
+pub unsafe fn translate(alloc: *const u8, r#ref: usize) -> *mut u8 {
+    allocator_translate(alloc, r#ref)
+}
+
+/// `NodeHeader::get_size_from_header`
+#[inline]
+pub unsafe fn get_size_from_header(header: *const u8) -> usize {
+    ((*header.add(5) as usize) << 16) + ((*header.add(6) as usize) << 8) + *header.add(7) as usize
+}
+
+/// `NodeHeader::get_data_from_header`
+#[inline]
+pub unsafe fn get_data_from_header(header: *mut u8) -> *mut u8 {
+    header.add(HEADER_SIZE)
+}
+
+/// `void Allocator::free_(ref_type, const char*) noexcept` (inline): a virtual
+/// call to `do_free`, slot measured by the layout probe.
+#[inline]
+pub unsafe fn allocator_free(alloc: *const u8, r#ref: usize, addr: *mut u8) {
+    let vptr = *(alloc as *const *const u8);
+    let f: unsafe extern "C" fn(*const u8, usize, *mut u8) =
+        core::mem::transmute(*(vptr.add(L::Allocator_do_free_VSLOT) as *const *const u8));
+    f(alloc, r#ref, addr)
+}
+
+/// `static MemRef Array::create(Type, bool, WidthType, size_t, int_fast64_t, Allocator&)`
+#[inline]
+pub unsafe fn create_static(
+    r#type: i32,
+    context_flag: bool,
+    wtype: i32,
+    size: usize,
+    value: i64,
+    alloc: *const u8,
+) -> MemRef {
+    array_create_static(r#type, context_flag, wtype, size, value, alloc)
 }
 
 /// `NodeHeader::header_size`
@@ -152,6 +213,98 @@ impl ArrayPtr {
         array_truncate(self.0, new_size);
     }
 
+    #[inline]
+    pub unsafe fn has_refs(self) -> bool {
+        *self.field::<bool>(L::Array_m_has_refs)
+    }
+    #[inline]
+    pub unsafe fn set_data_field(self, v: *mut u8) {
+        *self.field::<*mut u8>(L::Array_m_data) = v;
+    }
+
+    /// `Node::is_attached()`
+    #[inline]
+    pub unsafe fn is_attached(self) -> bool {
+        !self.data().is_null()
+    }
+
+    /// `Node::set_parent(ArrayParent*, size_t)` — note the parent is an
+    /// `ArrayParent*`, i.e. already adjusted to that subobject.
+    #[inline]
+    pub unsafe fn set_parent(self, parent: *mut u8, ndx_in_parent: usize) {
+        *self.field::<*mut u8>(L::Array_m_parent) = parent;
+        *self.field::<u32>(L::Array_m_ndx_in_parent) = ndx_in_parent as u32;
+    }
+
+    /// `this` as an `ArrayParent*` (for `set_parent(this, ...)` from inside Array).
+    #[inline]
+    pub unsafe fn as_array_parent(self) -> *mut u8 {
+        self.0.add(L::Array_ARRAYPARENT_BASE)
+    }
+
+    /// `int64_t Array::get(size_t) const noexcept` — `(this->*m_getter)(ndx)`.
+    /// `m_getter` is an Itanium pointer-to-member-function `{ptr, adj}`; odd `ptr`
+    /// means virtual (vtable byte offset + 1).
+    #[inline]
+    pub unsafe fn get(self, ndx: usize) -> i64 {
+        let ptr = *self.field::<usize>(L::Array_m_getter);
+        let adj = *self.field::<isize>(L::Array_m_getter + 8);
+        let obj = self.0.offset(adj);
+        let f: unsafe extern "C" fn(*mut u8, usize) -> i64 = if ptr & 1 != 0 {
+            let vptr = *(obj as *const *const u8);
+            core::mem::transmute(*(vptr.add(ptr - 1) as *const *const u8))
+        } else {
+            core::mem::transmute(ptr)
+        };
+        f(obj, ndx)
+    }
+
+    /// `ref_type Array::get_as_ref(size_t) const noexcept` (`to_ref` is a cast).
+    #[inline]
+    pub unsafe fn get_as_ref(self, ndx: usize) -> usize {
+        self.get(ndx) as usize
+    }
+
+    /// `void Array::add(int_fast64_t)` → `insert(m_size, value)`.
+    #[inline]
+    pub unsafe fn add(self, value: i64) {
+        array_insert(self.0, self.size(), value);
+    }
+
+    /// `size_t Array::blob_size() const noexcept`
+    #[inline]
+    pub unsafe fn blob_size(self) -> usize {
+        array_blob_size(self.0)
+    }
+
+    /// `void Array::init_from_mem(MemRef) noexcept`
+    #[inline]
+    pub unsafe fn init_from_mem(self, mem: MemRef) {
+        array_init_from_mem(self.0, mem);
+    }
+
+    /// `void Array::create(Type, bool context_flag, size_t length = 0, int_fast64_t
+    /// value = 0)` (inline) → `create_array` → `Array::create(..., wtype_Bits, ...)`.
+    #[inline]
+    pub unsafe fn create(self, r#type: i32, context_flag: bool) {
+        let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, 0, 0, self.alloc_ptr());
+        self.init_from_mem(mem);
+    }
+
+    /// `void Array::destroy_deep() noexcept` (inline).
+    #[inline]
+    pub unsafe fn destroy_deep(self) {
+        if !self.is_attached() {
+            return;
+        }
+        if self.has_refs() {
+            array_destroy_children(self.0, 0);
+        }
+        let header = self.header();
+        allocator_free(self.alloc_ptr(), self.r#ref(), header);
+        self.set_data_field(core::ptr::null_mut());
+    }
+
     /// `Array::init_from_ref(ref_type)` (inline).
     #[inline]
     pub unsafe fn init_from_ref(self, r#ref: usize) {
@@ -164,4 +317,35 @@ impl ArrayPtr {
 #[inline]
 pub unsafe fn memmove(dst: *mut u8, src: *const u8, n: usize) {
     ptr::copy(src, dst, n);
+}
+
+/// A C++ `Array`-derived accessor constructed on the Rust stack, as
+/// `ArrayBlob blob(m_alloc);` / `Array a(m_alloc);` do in C++.
+///
+/// The inline constructors (`Node(Allocator&)`, `Array(Allocator&)`) set the two
+/// vptrs, `m_alloc`, and the default member initialisers; everything else is
+/// left indeterminate in C++ and zero here. The destructors are empty and are
+/// not mirrored. `vtable` is the class's `_ZTV` symbol; its address points are
+/// +16 (Node) and +16+8*(slots before the ArrayParent group) — passed in.
+#[repr(C, align(8))]
+pub struct StackArray {
+    buf: [u8; L::Array_SIZE],
+}
+
+impl StackArray {
+    pub unsafe fn new(primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) -> Self {
+        let mut s = StackArray { buf: [0; L::Array_SIZE] };
+        let p = s.buf.as_mut_ptr();
+        *(p as *mut *const u8) = primary_vptr;
+        *(p.add(L::Array_ARRAYPARENT_BASE) as *mut *const u8) = parent_vptr;
+        *(p.add(L::Array_m_alloc) as *mut *const u8) = alloc;
+        // m_data = nullptr, m_size = 0, m_parent = nullptr, m_ndx_in_parent = 0,
+        // m_missing_parent_update = false, m_getter = nullptr, m_vtable = nullptr,
+        // m_width = 0: all zero, already.
+        s
+    }
+    /// Valid only while `self` is not moved.
+    pub fn ptr(&mut self) -> ArrayPtr {
+        ArrayPtr(self.buf.as_mut_ptr())
+    }
 }

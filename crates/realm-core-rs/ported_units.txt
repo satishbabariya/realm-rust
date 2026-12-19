@@ -4,3 +4,4 @@
 # equals realm_rs_units_ported(). Add a line in the same commit as the unit.
 disable_sync_to_disk.cpp
 array_decimal128.cpp
+array_blob.cpp
