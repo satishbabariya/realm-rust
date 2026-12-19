@@ -351,7 +351,12 @@ LAYOUT_LIBS  := $(if $(filter Darwin,$(HOST_OS)),-framework Foundation -framewor
 
 layout-check: oracle
 	@mkdir -p $(BUILD)/layout
-	@defs=$$(sed -n 's/^CXX_DEFINES = //p' $$(find $(ORACLE_DIR) -path '*Storage.dir/flags.make' | head -1)); \
+	@# The probe needs the oracle's -D set. Ninja has no flags.make; read the -D
+	@# flags off the oracle's own compile command for a Storage TU. Empty is an
+	@# error, not a silent default.
+	@defs=$$(ninja -C $(ORACLE_DIR) -t commands realm-core/src/realm/CMakeFiles/Storage.dir/array.cpp.o </dev/null \
+	         | tail -1 | tr ' ' '\n' | grep '^-D' | tr '\n' ' '); \
+	if [ -z "$$defs" ]; then echo "$(R)layout-check: could not read the oracle's compile flags$(N)"; exit 1; fi; \
 	$(CXX) $$defs -I$(UPSTREAM)/src -I$(ORACLE_DIR)/realm-core/src -std=c++20 -O0 -DNDEBUG -w \
 	  $(LAYOUT_PROBE) $(ORACLE_DIR)/realm-core/src/realm/librealm.a $(LAYOUT_LIBS) \
 	  -o $(BUILD)/layout/layout_probe
