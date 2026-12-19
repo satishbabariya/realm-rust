@@ -1156,3 +1156,28 @@ Negative controls:
 | `TableRef::operator->` returns `table + 8` | caught (abort) |
 | `operator bool` ignores the version | NOT CAUGHT: equivalent. An abort probe shows it is reached, but traces never hold a stale ref |
 | either `unsafe_create` adds 1 to the version | NOT CAUGHT: unreached (abort probes) |
+
+## obj_list.cpp (22 units)
+
+The only code is the empty `ObjList::~ObjList()`, the key function of
+`ObjList`. Rust therefore also defines the `ObjList` vtable (15 slots:
+D1, D0, 8 pure virtuals, then `matches`, `get_owning_obj` and
+`get_owning_col_key`) and its RTTI (`__class_type_info`, no base).
+
+The three inline virtuals are COMDAT in obj_list.o and table_view.o. A Rust
+reference to them extracted obj_list.o, because obj_list.o comes first in the
+archive. So they are defined in Rust as well:
+- `matches` returns `true`.
+- `get_owning_col_key` returns the null ColKey `0x7fff_ffff_ffff_ffff`.
+- `get_owning_obj` writes the default `Obj` bytes through sret: zero, then -1
+  at 16, then 16 bytes of 0xff at 40.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| D2 aborts | caught: reached by every TableView/collection destructor |
+| vtable D1 slot points to D0 | NOT CAUGHT: the base vtable is live only during the base ctor/dtor, and nothing calls a virtual there |
+| `get_owning_obj` key 5 / `matches` false | NOT CAUGHT: derived classes override or never call them in traces |
+
+This unit is linkage, not format: the only reached code is the empty destructor.
