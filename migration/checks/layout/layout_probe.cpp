@@ -528,5 +528,14 @@ int main()
     std::printf("pub const ErrorCodes_InvalidName: i32 = %d;\n", int(ErrorCodes::InvalidName));
     SZ(InvalidArgument);
     std::printf("pub const STD_STRING_SIZE: usize = %zu;\n", sizeof(std::string));
+
+    // TableRef / ConstTableRef
+    SZ(TableRef);
+    OFF(ConstTableRef, m_table);
+    OFF(ConstTableRef, m_instance_version);
+    OFF(Table, m_alloc);
+    OFF(Table, m_cookie);
+    std::printf("pub const ErrorCodes_InvalidTableRef: i32 = %d;\n", int(ErrorCodes::InvalidTableRef));
+    SZ(InvalidTableRef);
     return 0;
 }
