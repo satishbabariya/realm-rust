@@ -209,9 +209,12 @@ determinism-check: oracle
 	@fail=0; \
 	for t in $(TRACES); do \
 	  n=$$(basename $$t .trace); \
-	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.a.realm; \
-	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.b.realm; \
-	  if $(COMPARE) $(OUT)/$$n.a.realm $(OUT)/$$n.b.realm --label-a run1 --label-b run2 >/dev/null 2>&1; then \
+	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.a.realm >$(OUT)/$$n.a.txt; \
+	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.b.realm >$(OUT)/$$n.b.txt; \
+	  if ! diff -q $(OUT)/$$n.a.txt $(OUT)/$$n.b.txt >/dev/null; then \
+	    printf "  $(R)NON-DETERMINISTIC$(N) %s (query output)\n" "$$n"; \
+	    fail=1; \
+	  elif $(COMPARE) $(OUT)/$$n.a.realm $(OUT)/$$n.b.realm --label-a run1 --label-b run2 >/dev/null 2>&1; then \
 	    printf "  $(G)det$(N)  %s\n" "$$n"; \
 	  else \
 	    printf "  $(R)NON-DETERMINISTIC$(N) %s\n" "$$n"; \
@@ -236,9 +239,13 @@ diff-test: oracle hybrid
 	@fail=0; \
 	for t in $(TRACES); do \
 	  n=$$(basename $$t .trace); \
-	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.oracle.realm; \
-	  $(HYBRID_DIR)/trace_runner $$t $(OUT)/$$n.hybrid.realm; \
-	  if $(COMPARE) $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
+	  $(ORACLE_DIR)/trace_runner $$t $(OUT)/$$n.oracle.realm >$(OUT)/$$n.oracle.txt; \
+	  $(HYBRID_DIR)/trace_runner $$t $(OUT)/$$n.hybrid.realm >$(OUT)/$$n.hybrid.txt; \
+	  if ! diff -q $(OUT)/$$n.oracle.txt $(OUT)/$$n.hybrid.txt >/dev/null; then \
+	    printf "  $(R)FAIL$(N) %s (query output differs)\n" "$$n"; \
+	    diff $(OUT)/$$n.oracle.txt $(OUT)/$$n.hybrid.txt | head -20 || true; \
+	    fail=1; \
+	  elif $(COMPARE) $(OUT)/$$n.oracle.realm $(OUT)/$$n.hybrid.realm --label-a oracle --label-b hybrid >/dev/null 2>&1; then \
 	    printf "  $(G)pass$(N) %s\n" "$$n"; \
 	  else \
 	    printf "  $(R)FAIL$(N) %s\n" "$$n"; \
