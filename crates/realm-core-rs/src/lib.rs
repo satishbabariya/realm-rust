@@ -58,6 +58,7 @@ pub mod bplustree;
 pub mod node;
 #[cfg(not(test))]
 pub mod spec;
+pub mod array_with_find;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

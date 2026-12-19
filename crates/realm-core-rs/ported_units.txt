@@ -20,3 +20,4 @@ array_backlink.cpp
 bplustree.cpp
 node.cpp
 spec.cpp
+array_with_find.cpp

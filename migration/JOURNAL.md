@@ -1046,3 +1046,49 @@ Reach today (probed with stderr markers): of the ported find functions, only
 output (three mutations NOT CAUGHT, including "never matches"), so it is only
 a pre-check there. `ArrayIntNull::find` is not called. The query engine uses
 its own inline templates.
+
+## 2026-12-19 — array_with_find.cpp (19 units)
+
+No file-format decisions: this unit only searches. It is judged through the
+`query` verb's stdout comparison.
+
+- Only two out-of-line functions are referenced elsewhere: `first_set_bit` (De
+  Bruijn multiply, with `INT_MIN` special-cased to 31) and `first_set_bit64`
+  (low word first, else high word + 32). The bit-parallel templates
+  (`find_gtlt_fast`, the SSE loops) instantiated in array.o, array_integer.o,
+  query.o and array_timestamp.o call them.
+- `ArrayWithFind::find<Equal>` is a weak template emitted only by this object.
+  Its one caller in the link is the Rust `ArrayIntNull::find_impl`, so the port
+  defines it too. It is a scalar scan that makes the same `state->match` calls
+  in the same order, with the same `can_match` early-out and the same width-0
+  `find_all_will_match` path. That path processes `limit - match_count`
+  elements and then returns true even when the limit was hit.
+- `ArrayWithFind::find(int, ...)` and `find_all(...)` are referenced by no
+  object in the build, so they are dead code and not ported.
+
+New trace `find_bits`: one 256-row cluster per integer width (1, 4, 8, 16, 32
+bits, pseudo-random non-negative values), plus sparse-match clusters of width
+2 and 4 for `find_gtlt_fast`, and 29 queries. Probes showed `first_set_bit64`
+reaching the high word 27 times and the `INT_MIN` case 3 times.
+
+Lesson: a match mask marks each element's top bit, and the index is then
+`bit / width`. So a mutation that moves the bit by less than one element is
+equivalent ("+31 instead of +32", "INT_MIN → 30 or 29"). Controls must move
+the bit by at least one element.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| De Bruijn entries for bits 29/14 swapped | caught by find_bits |
+| De Bruijn entries for bits 0/1 swapped | caught by find_bits, queries, int_nulls |
+| De Bruijn entries for bits 2/3 swapped | caught by find_bits |
+| high word adds 36 instead of 32 | caught by find_bits |
+| `INT_MIN` returns 27 | caught by find_bits |
+| high word adds 31 / `INT_MIN` returns 30 or 29 | NOT CAUGHT: equivalent (same element after `/ width`) |
+| `find<Equal>` skips the last element; will-match path ignores the limit | NOT CAUGHT: not reached. `ArrayIntNull::find_first` is never called by queries (the engine uses its own templates) |
+
+Harness fix (from CodeRabbit review of PR23): comment stripping is now
+quote-aware on `query` lines, so a `#` inside an RQL string literal stays in
+the query. Other verbs are unchanged. find_bits holds two queries with a quoted
+`#`, one followed by a real trailing comment.
