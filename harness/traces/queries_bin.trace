@@ -1,0 +1,29 @@
+# queries_bin - RQL B64"..." literals (util/base64.cpp decode). The decoded
+# literal is a string, so it is compared with the string property `os`.
+# Padded and unpadded forms, '+' and '/'. Judged by query stdout, inside
+# the write transaction.
+schema rich
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rset 1 os foo
+rset 2 os fo
+rset 3 os f
+rset 4 os foobar!!
+rset 5 os ~~~?>?
+query R os == B64"Zm9v"
+query R os == B64"Zm8="
+query R os == B64"Zm8"
+query R os == B64"Zg=="
+query R os == B64"Zg"
+query R os == B64"Zm9vYmFyISE="
+query R os == B64"fn5+Pz4/"
+query R os BEGINSWITH B64"Zm9v"
+query R os ENDSWITH B64"ISE="
+query R os CONTAINS B64"b2I="
+query R os != B64"Zg=="
+query R os == B64""
+commit

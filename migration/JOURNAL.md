@@ -1490,3 +1490,34 @@ Negative controls:
 | no lower-casing | caught (unknown-tag throw aborts the hybrid) |
 | `numeric` without float | caught by queries_type |
 | Mixed type 9 (float) misread | caught by queries_type |
+
+## util/base64.cpp (unit 31)
+
+This unit is pure code, so it is also compiled into `cargo test`, except the
+`operator new` part of `base64_decode_to_vector`.
+
+- `Span<T>` is passed as `{data, size}` in two registers. `std::optional<size_t>`
+  returns in RAX:RDX. `std::optional<std::vector<char>>` goes through sret: the
+  probe now records size 32, engaged at 24, and `{begin, end, cap}` order.
+- `base64_decode_to_vector` mirrors the vector's heap use: `operator new(max)`
+  plus zero-fill, freed on failure. `resize` to a smaller size moves only `end`.
+- The decode table accepts '-' and '_' as aliases of '+' and '/', but the RQL
+  lexer only admits `[A-Za-z0-9/+=]` inside `B64"..."`.
+
+New trace `queries_bin`. A decoded `B64"..."` literal is a *string*, and
+comparing it with a binary property fails to parse (error 1009), so the trace
+compares against the string property `os`. It covers padded and unpadded
+literals, `+` and `/`, BEGINSWITH, ENDSWITH and CONTAINS.
+
+Reachability: `base64_decode` is reached by queries_bin. Unreached:
+`base64_encode` (its only callers are UUID::to_base64 and sync) and
+`base64_decode_to_vector` (bson).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| 2-byte tail `>> 3` | caught (parse fails: malformed UTF-8) |
+| unpadded rule `extra > 2` | caught (parse fails: invalid base64) |
+| 'o' decodes as 41 | NOT CAUGHT: no traced literal contains 'o' |
+| encoded size + 1 | NOT CAUGHT: encode is unreached |

@@ -643,5 +643,24 @@ int main()
         std::printf("pub const DataType_List: i32 = %d;\n", int(type_List));
         std::printf("pub const DataType_Dictionary: i32 = %d;\n", int(type_Dictionary));
     }
+    {
+        // util/base64.cpp: std::optional<std::vector<char>> through sret
+        using OptVec = std::optional<std::vector<char>>;
+        alignas(OptVec) unsigned char buf[sizeof(OptVec)];
+        std::memset(buf, 0, sizeof(buf));
+        auto* o = new (buf) OptVec();
+        o->emplace(3);
+        size_t engaged = size_t(-1);
+        for (size_t k = sizeof(std::vector<char>); k < sizeof(OptVec); ++k)
+            if (buf[k] == 1)
+                engaged = k;
+        void* words[3];
+        std::memcpy(words, buf, sizeof(words));
+        bool order = words[0] == (*o)->data() && words[1] == (*o)->data() + 3 && words[2] == (*o)->data() + (*o)->capacity();
+        o->~OptVec();
+        std::printf("pub const OptionalVectorChar_SIZE: usize = %zu;\n", sizeof(OptVec));
+        std::printf("pub const OptionalVectorChar_engaged: usize = %zu;\n", engaged);
+        std::printf("pub const VectorChar_begin_end_cap: bool = %s;\n", order ? "true" : "false");
+    }
     return 0;
 }
