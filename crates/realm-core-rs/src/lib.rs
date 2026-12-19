@@ -36,6 +36,8 @@ pub mod query_value;
 pub mod transact_log;
 #[cfg(not(test))]
 pub mod to_string;
+#[cfg(not(test))]
+pub mod file_mapper;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of

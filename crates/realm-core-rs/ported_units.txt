@@ -35,3 +35,4 @@ query_value.cpp
 util/base64.cpp
 impl/transact_log.cpp
 util/to_string.cpp
+util/file_mapper.cpp

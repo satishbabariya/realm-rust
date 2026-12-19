@@ -386,21 +386,35 @@ layout-check: oracle
 # themselves. Built with panic = "abort", the crate aborts the process at the
 # first Rust frame an exception reaches, and no trace can notice: the trace
 # runner never catches. The probe links the crate ahead of the C++ archives,
-# as the hybrid does, and catches each path end to end.
+# as the hybrid does, and catches each path end to end. A second build against
+# the oracle must print the same thing, which checks error-path texts too.
 # ---------------------------------------------------------------------------
 UNWIND_PROBE := $(MIGRATION)/checks/unwind/unwind_probe.cpp
 
-unwind-check: hybrid
+unwind-check: oracle hybrid
 	@mkdir -p $(BUILD)/unwind
+	@# Built twice: against the oracle and against the hybrid. Both must pass,
+	@# and their stdout must be identical (exception texts of the error paths).
 	@defs=$$(ninja -C $(HYBRID_DIR) -t commands realm-core/src/realm/CMakeFiles/Storage.dir/array.cpp.o </dev/null \
 	         | tail -1 | tr ' ' '\n' | grep '^-D' | tr '\n' ' '); \
 	if [ -z "$$defs" ]; then echo "$(R)unwind-check: could not read the hybrid's compile flags$(N)"; exit 1; fi; \
 	$(CXX) $$defs -I$(UPSTREAM)/src -I$(HYBRID_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
 	  $(UNWIND_PROBE) -Wl,--start-group $(RUST_LIB) $(HYBRID_DIR)/realm-core/src/realm/parser/librealm-parser.a \
 	  $(HYBRID_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
-	  -o $(BUILD)/unwind/unwind_probe
+	  -o $(BUILD)/unwind/unwind_probe_hybrid && \
+	$(CXX) $$defs -I$(UPSTREAM)/src -I$(ORACLE_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
+	  $(UNWIND_PROBE) -Wl,--start-group $(ORACLE_DIR)/realm-core/src/realm/parser/librealm-parser.a \
+	  $(ORACLE_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
+	  -o $(BUILD)/unwind/unwind_probe_oracle
 	@echo "unwind-check:"
-	@$(BUILD)/unwind/unwind_probe
+	@$(BUILD)/unwind/unwind_probe_oracle > $(BUILD)/unwind/oracle.txt
+	@$(BUILD)/unwind/unwind_probe_hybrid > $(BUILD)/unwind/hybrid.txt
+	@cat $(BUILD)/unwind/hybrid.txt
+	@if diff -u $(BUILD)/unwind/oracle.txt $(BUILD)/unwind/hybrid.txt; then \
+	  echo "  $(G)ok$(N)   oracle and hybrid agree"; \
+	else \
+	  echo "$(R)unwind-check: the hybrid's output differs from the oracle's$(N)"; exit 1; \
+	fi
 
 verify: doctor oracle layout-check hybrid unwind-check determinism-check diff-test format-compat fault-check
 	@echo

@@ -1639,3 +1639,50 @@ trace runner never catches.
   and `InvalidQueryArgError` from `TypeOfValue`. It also checks `format` and
   `Printable::str` output, which no trace sees. Under the old profile it fails
   with `terminate called after throwing an instance of 'std::runtime_error'`.
+
+## util/file_mapper.cpp (unit 34)
+
+Every trace maps, remaps, syncs and unmaps its file through these wrappers, so
+the success paths are on the gate. The error paths cannot be reached by a
+trace. `make unwind-check` is now differential to cover them: the probe is
+built against the oracle and against the hybrid, and the two stdouts must be
+identical. The probe provokes each throw site (bad fd, a 2^62-byte anonymous
+map, `munmap(p, 0)`, msync of an unmapped page, mmap_fixed with a bad fd) and
+prints the exception type, code and `what()`.
+
+- `FileAttributes` is `{int fd; AccessMode access; EncryptedFile* encryption}`,
+  16 bytes. The unique_ptr reset deletes the old `EncryptedFileMapping`
+  (non-virtual D1 + sized delete of 72 bytes) after storing the new pointer.
+- The encrypted branch's `ScopeExitFail` becomes a Rust guard that munmaps on
+  unwind and is forgotten on success.
+- Exception construction:
+  - `AddressSpaceExhausted` and `SystemError` use the strong `RuntimeError`
+    constructors, and the vptr is set to the derived vtable + 16. Their
+    vtables and type_info are `V` symbols, but only exceptions.cpp.o defines
+    them, and the hybrid links it anyway, so naming them pulls nothing new.
+  - `SystemError(int, msg)` builds `format("%1: %2 (%3)", msg,
+    generic_category().message(err), err)` into a `Status` via
+    `ErrorInfo::create`, then calls `RuntimeError(Status&&)`, then
+    `~Status` (bind_ptr unbind).
+  - `std::system_error` is `runtime_error(what + ": " + message)` plus
+    `_M_code` at offset 16. The cxx11 `error_category::message` is at vtable
+    byte 32 (after D1, D0, name and the COW-ABI `_M_message`).
+- Messages are built in Rust and copied into one `std::string`. The texts
+  match (unwind-check), but the C++'s intermediate string temporaries are not
+  mirrored. Only error paths are affected.
+- `mmap_fixed` returns `MAP_FAILED` as is, as the C++ does: it throws only when
+  the kernel maps at a different address.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| file mapped `PROT_READ` only | caught (SIGSEGV, every trace) |
+| `MAP_PRIVATE` instead of `MAP_SHARED` | caught: the hybrid hangs on smoke (run stopped by hand) |
+| round_up_to_page_size one page too far | caught: the hybrid hangs on smoke (run stopped by hand) |
+| `"munmap() failed!"` text | caught by unwind-check (oracle/hybrid diff) |
+| ENOMEM not treated as a memory error | caught by unwind-check (wrong exception type and text) |
+
+Tooling note: a control that makes the hybrid hang keeps `negative_control.sh`
+running forever. Stop the runner and the script, then restore the file by hand
+from a backup, because a killed script does not restore it.
