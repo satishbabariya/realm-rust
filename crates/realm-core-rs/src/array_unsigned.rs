@@ -360,3 +360,28 @@ pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
         set_width_in_header(8, a.node().header());
     }
 }
+
+// --- Inline members used by other ported units (bplustree.rs) -------------------
+
+/// Inline `ArrayUnsigned::init_from_ref(ref_type)`: translate, then the private
+/// inline `init_from_mem` (Node fields + width from the header).
+pub(crate) unsafe fn init_from_ref(this: *mut u8, r#ref: usize) {
+    let header = translate(Au(this).node().alloc_ptr(), r#ref);
+    Au(this).init_from_mem(MemRef { addr: header, r#ref });
+}
+
+/// Inline `ArrayUnsigned::add(uint64_t)` → `insert(m_size, value)`.
+pub(crate) unsafe fn add(this: *mut u8, value: u64) {
+    insert(this, Au(this).size(), value);
+}
+
+/// Inline `ArrayUnsigned::adjust(size_t begin, size_t end, int64_t diff)`:
+/// `set(i, get(i) + diff)` for each index, nothing when `diff == 0`.
+pub(crate) unsafe fn adjust_range(this: *mut u8, begin: usize, end: usize, diff: i64) {
+    if diff != 0 {
+        for i in begin..end {
+            set(this, i, get(this, i).wrapping_add(diff as u64));
+        }
+    }
+}
+
