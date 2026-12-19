@@ -48,12 +48,18 @@
 #include <realm/array_integer.hpp>
 #include <realm/bplustree.hpp>
 #include <realm/column_integer.hpp>
+#include <realm/array_backlink.hpp>
+#include <realm/group.hpp>
+#include <realm/table.hpp>
+#include <realm/obj.hpp>
 #undef private
 #undef protected
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
 using namespace realm;
+using ClusterNodeState = ClusterNode::State;
+using CascadeLink = CascadeState::Link;
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
 #define SZ(T) std::printf("pub const %s_SIZE: usize = %zu;\n", #T, sizeof(T))
@@ -71,6 +77,8 @@ extern "C" const char _ZTVN5realm13ArrayBigBlobsE[];
 extern "C" const char _ZTVN5realm11ArrayStringE[];
 extern "C" const char _ZTVN5realm16ArrayStringShortE[];
 extern "C" const char _ZTVN5realm19QueryStateFindFirstE[];
+extern "C" const char _ZTVN5realm9BPlusTreeIlEE[];
+extern "C" const char _ZTVN5realm9BPlusTreeIlE8LeafNodeE[];
 
 static size_t base_off(const ArrayTimestamp* p)
 {
@@ -383,5 +391,83 @@ int main()
         std::memcpy(words, &pmf, sizeof(words));
         std::printf("pub const QueryStateBase_match_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
+    // ArrayBacklink: a BPlusTree<int64_t> built on the stack (its constructor is
+    // inline), the Cluster/Table/Group/CascadeState fields nullify_fwd_links reads.
+    {
+        using BT = BPlusTree<int64_t>;
+        std::printf("pub const BPlusTreeInt_SIZE: usize = %zu;\n", sizeof(BT));
+        OFF(BPlusTreeBase, m_root);
+        OFF(BPlusTreeBase, m_alloc);
+        OFF(BPlusTreeBase, m_parent);
+        OFF(BPlusTreeBase, m_ndx_in_parent);
+        OFF(BPlusTreeBase, m_cached_leaf_begin);
+        OFF(BPlusTreeBase, m_cached_leaf_end);
+        std::printf("pub const BPlusTreeInt_m_leaf_cache: usize = %zu;\n", offsetof(BT, m_leaf_cache));
+        OFF(BPlusTreeNode, m_tree);
+        BT t(Allocator::get_default());
+        const char* base = reinterpret_cast<const char*>(&t);
+        auto vp = [&](size_t off) {
+            const char* p;
+            std::memcpy(&p, base + off, sizeof(p));
+            return p;
+        };
+        size_t lc = offsetof(BT, m_leaf_cache);
+        const BT::LeafNode* leaf = &t.m_leaf_cache;
+        const ArrayInteger* la = leaf;
+        const ArrayPayload* lp = leaf;
+        const ArrayParent* lpar = static_cast<const Array*>(la);
+        auto rel = [&](const void* q) { return size_t(reinterpret_cast<const char*>(q) - base); };
+        std::printf("pub const BPlusTreeInt_LeafNode_PAYLOAD_BASE: usize = %zu;\n", rel(lp) - lc);
+        std::printf("pub const BPlusTreeInt_VT: usize = %zu;\n", size_t(vp(0) - _ZTVN5realm9BPlusTreeIlEE));
+        std::printf("pub const BPlusTreeInt_LeafNode_VT_NODE: usize = %zu;\n",
+                    size_t(vp(lc) - _ZTVN5realm9BPlusTreeIlE8LeafNodeE));
+        std::printf("pub const BPlusTreeInt_LeafNode_VT_ARRAY: usize = %zu;\n",
+                    size_t(vp(rel(la)) - _ZTVN5realm9BPlusTreeIlE8LeafNodeE));
+        std::printf("pub const BPlusTreeInt_LeafNode_VT_PARENT: usize = %zu;\n",
+                    size_t(vp(rel(lpar)) - _ZTVN5realm9BPlusTreeIlE8LeafNodeE));
+        std::printf("pub const BPlusTreeInt_LeafNode_VT_PAYLOAD: usize = %zu;\n",
+                    size_t(vp(rel(lp)) - _ZTVN5realm9BPlusTreeIlE8LeafNodeE));
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        std::printf("pub const BPlusTreeNode_get_ref_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::get_ref));
+        std::printf("pub const BPlusTreeNode_bp_set_parent_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::bp_set_parent));
+        std::printf("pub const BPlusTreeNode_get_node_size_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::get_node_size));
+        std::printf("pub const BPlusTreeNode_bptree_access_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::bptree_access));
+        std::printf("pub const BPlusTreeNode_bptree_traverse_VSLOT: usize = %zu;\n",
+                    slot(&BPlusTreeNode::bptree_traverse));
+    }
+    {
+        alignas(ArrayBacklink) static char bbuf[sizeof(ArrayBacklink)];
+        auto* bl = reinterpret_cast<ArrayBacklink*>(bbuf);
+        const Array* arr = bl;
+        std::printf("pub const ArrayBacklink_ARRAY_BASE: usize = %zu;\n",
+                    size_t(reinterpret_cast<const char*>(arr) - bbuf));
+        alignas(Cluster) static char cbuf[sizeof(Cluster)];
+        auto* cl = reinterpret_cast<Cluster*>(cbuf);
+        const ArrayParent* cp = cl;
+        std::printf("pub const Cluster_ARRAYPARENT_BASE: usize = %zu;\n",
+                    size_t(reinterpret_cast<const char*>(cp) - cbuf));
+    }
+    OFF(ClusterNode, m_keys);
+    OFF(ClusterNode, m_offset);
+    SZ(ClusterNodeState);
+    OFF(ClusterNodeState, mem);
+    OFF(ClusterNodeState, index);
+    OFF(Table, m_key);
+    OFF(Table, m_clusters);
+    std::printf("pub const Group_m_notify_handler_impl: usize = %zu;\n",
+                offsetof(Group, m_notify_handler) + offsetof(util::UniqueFunction<void(const Group::CascadeNotification&)>, impl));
+    OFF(CascadeState, m_to_be_nullified);
+    OFF(CascadeState, m_group);
+    SZ(CascadeLink);
+    OFF(CascadeLink, origin_table);
+    OFF(CascadeLink, origin_col_key);
+    OFF(CascadeLink, origin_key);
+    OFF(CascadeLink, old_target_link);
+    SZ(Obj);
+    OFF(Obj, m_table);
     return 0;
 }

@@ -1,0 +1,175 @@
+# backlinks_nocompact — backlinks.trace without the final compaction.
+#
+# Compaction rewrites only live nodes, so a backlink tree leaked by
+# ArrayBacklink::erase (object deleted while its slot still holds a list) is
+# invisible in backlinks.trace. Here the free list is kept, so a leak changes
+# the file. Oracle-deterministic over repeated runs (checked when added).
+#
+# backlinks — every encoding change of an ArrayBacklink slot (array_backlink.cpp).
+#
+# A slot holds 0 (no backlinks), `key << 1 | 1` (one backlink, inline), or the
+# ref of a BPlusTree<int64_t> of origin keys (two or more). Each case below uses
+# its own target object, so the case's FINAL state survives compaction:
+#
+#   1   one backlink added, then removed again          -> slot back to 0
+#   3   five backlinks (1->2 conversion, then appends), one removed from the
+#       middle: the last key moves into the hole       -> list [4, 14, 6, 15]
+#   9   two backlinks, one removed: the list collapses back to a tagged value
+#   16  one backlink                                     -> tagged value kept
+#   7   three `link` backlinks, then the target is deleted
+#       (nullify_fwd_links over a backlink list, then erase)
+#   12  one backlink, then the target is deleted (nullify_fwd_links, tagged)
+#   20  64 backlinks from one list<links>, then the first eight removed
+#       (every key is 21, so find_first stops at index 0 each time)
+#
+# Not covered: a backlink tree of more than one leaf (> 1000 keys). Any list
+# that long makes the ORACLE nondeterministic — four bytes of a heap pointer land
+# in the padding of the group's top array (see JOURNAL).
+#
+# Objects are only inserted in the first transaction and only erased later, never
+# both in one transaction (see JOURNAL: erase+insert in one write leaks bytes).
+schema rich
+nocompact
+
+begin
+rinsert 1
+rinsert 2
+rinsert 3
+rinsert 4
+rinsert 5
+rinsert 6
+rinsert 7
+rinsert 8
+rinsert 9
+rinsert 10
+rinsert 11
+rinsert 12
+rinsert 13
+rinsert 14
+rinsert 15
+rinsert 16
+rinsert 17
+rinsert 18
+rinsert 19
+rinsert 20
+rinsert 21
+rinsert 22
+rinsert 23
+rinsert 24
+rinsert 25
+rinsert 26
+rinsert 27
+rinsert 28
+rinsert 29
+rinsert 30
+rinsert 31
+rinsert 32
+rinsert 33
+rinsert 34
+rinsert 35
+rinsert 36
+rinsert 37
+rinsert 38
+rinsert 39
+rinsert 40
+commit
+begin
+rset 2 link 1
+rset 4 link 3
+rset 5 link 3
+rset 6 link 3
+rset 14 link 3
+rset 15 link 3
+rset 10 link 9
+rset 11 link 9
+rset 17 link 16
+rset 8 link 7
+rset 18 link 7
+rset 19 link 7
+rset 13 link 12
+commit
+begin
+rset 2 link null
+rset 5 link null
+rset 11 link null
+commit
+begin
+rerase 7
+rerase 12
+commit
+begin
+rlist_insert 21 links 0 20
+rlist_insert 21 links 1 20
+rlist_insert 21 links 2 20
+rlist_insert 21 links 3 20
+rlist_insert 21 links 4 20
+rlist_insert 21 links 5 20
+rlist_insert 21 links 6 20
+rlist_insert 21 links 7 20
+rlist_insert 21 links 8 20
+rlist_insert 21 links 9 20
+rlist_insert 21 links 10 20
+rlist_insert 21 links 11 20
+rlist_insert 21 links 12 20
+rlist_insert 21 links 13 20
+rlist_insert 21 links 14 20
+rlist_insert 21 links 15 20
+rlist_insert 21 links 16 20
+rlist_insert 21 links 17 20
+rlist_insert 21 links 18 20
+rlist_insert 21 links 19 20
+rlist_insert 21 links 20 20
+rlist_insert 21 links 21 20
+rlist_insert 21 links 22 20
+rlist_insert 21 links 23 20
+rlist_insert 21 links 24 20
+rlist_insert 21 links 25 20
+rlist_insert 21 links 26 20
+rlist_insert 21 links 27 20
+rlist_insert 21 links 28 20
+rlist_insert 21 links 29 20
+rlist_insert 21 links 30 20
+rlist_insert 21 links 31 20
+rlist_insert 21 links 32 20
+rlist_insert 21 links 33 20
+rlist_insert 21 links 34 20
+rlist_insert 21 links 35 20
+rlist_insert 21 links 36 20
+rlist_insert 21 links 37 20
+rlist_insert 21 links 38 20
+rlist_insert 21 links 39 20
+rlist_insert 21 links 40 20
+rlist_insert 21 links 41 20
+rlist_insert 21 links 42 20
+rlist_insert 21 links 43 20
+rlist_insert 21 links 44 20
+rlist_insert 21 links 45 20
+rlist_insert 21 links 46 20
+rlist_insert 21 links 47 20
+rlist_insert 21 links 48 20
+rlist_insert 21 links 49 20
+rlist_insert 21 links 50 20
+rlist_insert 21 links 51 20
+rlist_insert 21 links 52 20
+rlist_insert 21 links 53 20
+rlist_insert 21 links 54 20
+rlist_insert 21 links 55 20
+rlist_insert 21 links 56 20
+rlist_insert 21 links 57 20
+rlist_insert 21 links 58 20
+rlist_insert 21 links 59 20
+rlist_insert 21 links 60 20
+rlist_insert 21 links 61 20
+rlist_insert 21 links 62 20
+rlist_insert 21 links 63 20
+commit
+begin
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+rlist_erase 21 links 0
+commit

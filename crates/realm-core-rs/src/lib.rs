@@ -50,6 +50,8 @@ pub mod array_string_short;
 pub mod array_string;
 #[cfg(not(test))]
 pub mod array_integer;
+#[cfg(not(test))]
+pub mod array_backlink;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
