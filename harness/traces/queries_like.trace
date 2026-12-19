@@ -1,0 +1,50 @@
+# queries_like - LIKE / LIKE[c] wildcard matching (StringData::matchlike*).
+#
+# Judged by query stdout. Covers: `*` backtracking (several stars, star at the
+# end, star-only), `?` over 1-, 2-, 3- and 4-byte UTF-8 characters, the
+# case-insensitive alternate pattern, empty strings and texts that end
+# mid-pattern. Queries run inside the write transaction (see queries.trace).
+begin
+insert 1 1 abcabc 0.0 0
+insert 2 2 aXbXc 0.0 0
+insert 3 3 ABCabc 0.0 0
+insert 4 4 héllo 0.0 0
+insert 5 5 h€llo 0.0 0
+insert 6 6 h😀llo 0.0 0
+insert 7 7 hello 0.0 0
+insert 8 8 HeLLo 0.0 0
+insert 9 9 mississippi 0.0 0
+insert 10 10 aaaaab 0.0 0
+insert 11 11 a 0.0 0
+insert 12 12 ab 0.0 0
+insert 13 13 b 0.0 0
+insert 14 14 Ünïcödé 0.0 0
+insert 15 15 ünÏCÖDÉ 0.0 0
+query T s LIKE '*'
+query T s LIKE '?'
+query T s LIKE '??'
+query T s LIKE 'a*'
+query T s LIKE '*c'
+query T s LIKE 'a*b*c'
+query T s LIKE '*b*c*'
+query T s LIKE 'a?c*'
+query T s LIKE 'h?llo'
+query T s LIKE 'h??llo'
+query T s LIKE '*ss*ss*'
+query T s LIKE 'm*i*i*i'
+query T s LIKE 'm*?pp?'
+query T s LIKE '*a*a*b'
+query T s LIKE 'a*a*a*a*a*a*b'
+query T s LIKE '*?'
+query T s LIKE 'ab*'
+query T s LIKE ''
+query T s LIKE[c] 'ABC*'
+query T s LIKE[c] 'h*O'
+query T s LIKE[c] 'HELLO'
+query T s LIKE[c] 'h?llo'
+query T s LIKE[c] '*ss*SS*'
+query T s LIKE[c] 'ünïcödé'
+query T s LIKE[c] 'Ü*É'
+query T s LIKE[c] '?n?c?d?'
+query T s LIKE[c] 'AXB?C'
+commit

@@ -17,6 +17,7 @@
 #![deny(improper_ctypes_definitions)]
 
 pub mod disable_sync_to_disk;
+pub mod string_data;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
