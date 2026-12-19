@@ -1569,3 +1569,46 @@ Negative controls:
 | by-path salt + 1 | NOT CAUGHT: unreached |
 | reserve 1 instead of 21 | NOT CAUGHT: the stream's growth absorbs it |
 | continuation test `>> 7` | NOT CAUGHT: no traced value in 64..127 |
+
+## util/to_string.cpp (unit 33)
+
+`util::format` runs in every trace: `BackupHandler::cleanup_backups()` (from
+`DB::open`) builds backup names like `<path>.v23.backup.realm`. It also
+formats `" ref %1"` strings. Neither string reaches the `.realm` file or
+stdout, so the trace gate sees only the heap traffic. That traffic matters,
+because the heap leak in `do_write_deep` can carry heap history into the file.
+
+- The streams are libstdc++'s own. GCC inlines `std::stringstream`'s
+  constructor into the C++. Rust calls the out-of-line `C1Ev`/`D1Ev`/`str()`
+  that libstdc++.so exports for the `char` instantiation, which is the same
+  header code, so allocations match.
+- Layout probe: `Printable` (24 bytes, union at 8, string_view stored as
+  `{len, ptr}`), `std::stringstream` 392 bytes (ostream at 16, basic_ios at
+  128), `std::ostringstream` 376 bytes (ostream at 0, basic_ios at 112), and the
+  ios_base fields `_M_width` 16, `_M_exception` 28 and `_M_streambuf_state` 32,
+  found by scanning live objects. For an arbitrary `std::ostream&`, the
+  basic_ios base comes from the vbase offset at `vptr[-3]`.
+- `out << char` is libstdc++'s inline: `__ostream_insert(&c, 1)` when a width
+  is set, otherwise `put(c)`. `std::quoted(string_view)` builds a temporary
+  `ostringstream` and inserts its `str()`; Rust mirrors that, temporaries
+  included.
+- `imbue` returns the old locale by value (sret), and the C++ destroys it
+  immediately.
+- The file-static `locale_classic` is dropped. Rust passes
+  `std::locale::classic()` straight to imbue, which copies it.
+
+Extra evidence beyond the gate: a gdb script stopped every
+`format[abi:cxx11]` call, ran `finish`, and logged the returned string, for
+all traces on both stacks. 371 strings, identical.
+
+Reachability: `format` (both overloads) and the String/Uint cases of `print`
+are reached. Unreached: `str()`, `print_all`, the quoted path, and the
+StringData constructor (only error paths build those).
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| 40 extra chars written before each `%` | caught (`mixed`: heap history reaches the file) |
+| unquoted string arg loses its last byte | NOT CAUGHT by the gate; the gdb string log catches it |
+| Uint printed ×100000 | NOT CAUGHT by the gate (only `" ref %1"` strings, not in the file) |
