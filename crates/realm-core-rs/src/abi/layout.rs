@@ -359,3 +359,7 @@ pub const UtilBadAlloc_m_materialized_message: usize = 48;
 pub const Backtrace_SIZE: usize = 24;
 pub const UtilBadAlloc_vptr0: usize = 16;
 pub const UtilBadAlloc_vptr1: usize = 64;
+pub const InterprocessCondVar_SIZE: usize = 8;
+pub const InterprocessCondVar_m_shared_part: usize = 0;
+pub const InterprocessMutex_m_shared_part: usize = 0;
+pub const ETIMEDOUT: i32 = 110;

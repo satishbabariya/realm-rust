@@ -67,6 +67,8 @@
 #include <sys/mman.h>
 #include <cerrno>
 #include <realm/util/thread.hpp>
+#include <realm/util/interprocess_condvar.hpp>
+#include <realm/util/interprocess_mutex.hpp>
 #include <realm/util/backtrace.hpp>
 #include <pthread.h>
 #undef private
@@ -877,6 +879,16 @@ int main()
         std::memcpy(&vp1, &bb, sizeof(vp1));
         std::printf("pub const UtilBadAlloc_vptr0: usize = %zu;\n", size_t(vp0 - vt));
         std::printf("pub const UtilBadAlloc_vptr1: usize = %zu;\n", size_t(vp1 - vt));
+    }
+    {
+        // util/interprocess_condvar.cpp (no REALM_CONDVAR_EMULATION here): the
+        // shared part is a process-shared CondVar, the mutex's a RobustMutex.
+        using util::InterprocessCondVar;
+        using util::InterprocessMutex;
+        SZ(InterprocessCondVar);
+        OFF(InterprocessCondVar, m_shared_part);
+        OFF(InterprocessMutex, m_shared_part);
+        std::printf("pub const ETIMEDOUT: i32 = %d;\n", ETIMEDOUT);
     }
     return 0;
 }
