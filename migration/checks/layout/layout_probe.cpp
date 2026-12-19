@@ -143,6 +143,21 @@ int main()
         std::memcpy(words, &pmf, sizeof(words));
         std::printf("pub const Allocator_do_free_VSLOT: usize = %zu;\n", size_t(words[0] - 1));
     }
+    {
+        auto pa = &Allocator::do_alloc;
+        auto pr = &Allocator::do_realloc;
+        std::uintptr_t a[2], r[2];
+        std::memcpy(a, &pa, sizeof(a));
+        std::memcpy(r, &pr, sizeof(r));
+        std::printf("pub const Allocator_do_alloc_VSLOT: usize = %zu;\n", size_t(a[0] - 1));
+        std::printf("pub const Allocator_do_realloc_VSLOT: usize = %zu;\n", size_t(r[0] - 1));
+    }
+    OFF(Allocator, m_is_read_only);
+    SZ(LogicError);
+    std::printf("pub const Node_initial_capacity: usize = %zu;\n", size_t(Node::initial_capacity));
+    std::printf("pub const max_array_size: usize = %zu;\n", size_t(max_array_size));
+    std::printf("pub const max_array_payload_aligned: usize = %zu;\n", size_t(max_array_payload_aligned));
+    std::printf("pub const ErrorCodes_WrongTransactionState: i32 = %d;\n", int(ErrorCodes::WrongTransactionState));
     SZ(BinaryData);
     std::printf("pub const NodeHeader_type_Normal: i32 = %d;\n", int(NodeHeader::type_Normal));
     std::printf("pub const NodeHeader_type_HasRefs: i32 = %d;\n", int(NodeHeader::type_HasRefs));
