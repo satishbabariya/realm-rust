@@ -573,5 +573,44 @@ int main()
         std::printf("pub const Array_header_size: usize = %zu;\n", size_t(Array::header_size));
         std::printf("pub const Array_initial_capacity: usize = %zu;\n", size_t(Array::initial_capacity));
     }
+    {
+        // unicode.cpp: std::string (libstdc++ SSO) and util::Optional<std::string>
+        // are built in Rust and returned through sret. The std headers come
+        // before the private->public #define, so the members are found by
+        // scanning objects for known values instead of offsetof.
+        auto find_word = [](const void* obj, size_t size, uintptr_t value) {
+            for (size_t off = 0; off + sizeof(uintptr_t) <= size; off += sizeof(uintptr_t)) {
+                uintptr_t w;
+                std::memcpy(&w, static_cast<const char*>(obj) + off, sizeof(w));
+                if (w == value)
+                    return off;
+            }
+            return size_t(-1);
+        };
+        std::string shrt("abc");
+        std::string lng(100, 'x');
+        lng.reserve(200); // capacity != size, so the two words are told apart
+        std::printf("pub const StdString_SIZE: usize = %zu;\n", sizeof(std::string));
+        std::printf("pub const StdString_ptr: usize = %zu;\n",
+                    find_word(&lng, sizeof(lng), reinterpret_cast<uintptr_t>(lng.data())));
+        std::printf("pub const StdString_len: usize = %zu;\n", find_word(&lng, sizeof(lng), 100));
+        std::printf("pub const StdString_local_buf: usize = %zu;\n",
+                    size_t(shrt.data() - reinterpret_cast<const char*>(&shrt)));
+        std::printf("pub const StdString_local_capacity: usize = %zu;\n", std::string().capacity());
+        std::printf("pub const StdString_heap_capacity: usize = %zu;\n",
+                    find_word(&lng, sizeof(lng), lng.capacity()));
+        using OptStr = util::Optional<std::string>;
+        alignas(OptStr) unsigned char buf[sizeof(OptStr)];
+        std::memset(buf, 0, sizeof(buf));
+        auto* o = new (buf) OptStr();
+        o->emplace("abc");
+        size_t engaged = size_t(-1);
+        for (size_t k = sizeof(std::string); k < sizeof(OptStr); ++k)
+            if (buf[k] == 1)
+                engaged = k;
+        o->~OptStr();
+        std::printf("pub const OptionalStdString_SIZE: usize = %zu;\n", sizeof(OptStr));
+        std::printf("pub const OptionalStdString_engaged: usize = %zu;\n", engaged);
+    }
     return 0;
 }

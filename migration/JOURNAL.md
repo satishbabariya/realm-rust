@@ -1284,3 +1284,58 @@ Negative controls:
 | end-of-text trailing-`*` rule disabled | caught by queries_like |
 | backtrack never pops at end of text | caught (segfault) |
 | backtrack advances by 2 | caught (hybrid hangs on queries) |
+
+## unicode.cpp (unit 25)
+
+This unit holds the case-insensitive string predicates behind `[c]` queries.
+`case_map` is also used by the string search index, but the trace runner
+creates no index.
+
+- `case_map` returns `util::Optional<std::string>` (40 bytes, engaged flag at
+  32) through sret. The `IgnoreErrors` overload returns `std::string` (32 bytes).
+  Rust builds the libstdc++ SSO string in place. The probe now records the
+  `StdString_*` layout by scanning live objects, because the std headers come
+  before the `private`→`public` define. It also records `OptionalStdString_*`.
+- **Heap behaviour is mirrored on purpose.** `std::string::resize(n)` from empty
+  allocates `operator new(cap + 1)` with cap = 30 when 15 < n < 30, and cap = n
+  otherwise. The string is filled in place, freed on failure, and
+  `string_like_ins(text, pattern)` builds and destroys its two strings in C++
+  order. Why: `Array::do_write_deep` builds hasrefs nodes in **malloc'd**
+  memory (the DefaultAllocator) at compaction and writes their padding to the
+  file. Recycled heap chunks therefore reach the file, and a different
+  allocation sequence in the hybrid could produce different bytes.
+- `contains_ins` computes `p - needle_size + 1` in size_t, which wraps and then
+  comes back when p == last_char_pos. Rust's overflow checks aborted the hybrid
+  on that line, so it now uses wrapping arithmetic. Only some data
+  reaches it, because the first byte must match the needle's last character.
+- `char` and `bool` parameters are taken as `i32` and truncated. GCC does not
+  extend sub-int arguments, and rustc's `u8`/`bool` assume extension.
+
+**Trace `queries_case` and the oracle heap leak.** The arrays involved are the
+6-entry 16-bit hasrefs arrays: T's cluster and its table arrays, each with 4
+padding bytes. At compaction they are built in malloc'd 128-byte chunks, and
+whatever the chunk held before can land in the padding. Whether a heap pointer
+lands there depends on the exact heap history. That history includes the trace
+runner's line reads, so adding comment lines to the trace flipped the result.
+The committed trace was found by search. It is deterministic over 12 or more
+runs, and the hybrid matches it. Its header must stay at 6 lines: **re-run
+`det_probe.sh` after any edit to the file.** The fixable root cause is upstream
+(`do_write_deep` not zeroing its node), so the trace is pinned instead.
+
+Reachability: the marker probe reaches `case_map(Optional)`, `equal_case_fold`
+and `string_like_ins(3)`. Controls show `contains_ins` is reached; the marker
+script skips it because its signature spans several lines. Unreached:
+`sequence_length`, `utf8value`, `search_case_fold` (the query engine takes the
+`contains_ins` fast path), `string_like_ins(2)` and the `IgnoreErrors`
+`case_map`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `contains_ins` skips one byte too far | caught by queries_case |
+| `case_map` upper-cases U+00F7 (÷) | caught by queries_case |
+| `contains_ins` `p - n + 1` with overflow checks | caught (hybrid abort) before the fix |
+| `equal_sequence` stops comparing after one continuation byte | NOT CAUGHT: equivalent. The byte-wise first pass already matched every byte, and case_map maps only 2-byte Latin-1 letters, which share their lead byte |
+| `search_case_fold` returns 0 when not found | NOT CAUGHT: unreached |
+| `sequence_length` + 1 | NOT CAUGHT: unreached |

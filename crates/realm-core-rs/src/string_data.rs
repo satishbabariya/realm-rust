@@ -1,11 +1,14 @@
 //! Port of `realm/string_data.cpp`: `StringData::matchlike` / `matchlike_ins`
 //! (the LIKE wildcard matcher used by queries) and the string hash functions.
 //!
-//! Format relevance: `murmur2_or_cityhash` (CityHash64 on 64-bit targets) is what
-//! `Mixed::hash()` feeds into, and dictionaries store their entries in a cluster
-//! keyed by that hash. A single wrong bit here moves dictionary entries to other
-//! ObjKeys, which changes the file. LIKE matching only affects query results,
-//! which the harness judges through the `query` verb's stdout.
+//! Format relevance: none in this version. `murmur2_or_cityhash` (CityHash64 on
+//! 64-bit targets) feeds `Mixed::hash()`, `StringData::hash()` and
+//! `ObjectId::hash()`, but those are only used by in-memory hash containers.
+//! v14 dictionaries keep their keys in sorted B+ trees (`Dictionary::find_impl`
+//! uses `std::lower_bound`), not under hash-derived ObjKeys. No trace reaches
+//! the hashes, so they were cross-checked directly against the oracle object
+//! (JOURNAL). LIKE matching affects only query results, which the harness
+//! judges through the `query` verb's stdout.
 //!
 //! Everything here is pure: no C++ symbols are referenced, so the module is also
 //! compiled into `cargo test`.
