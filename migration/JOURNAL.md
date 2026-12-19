@@ -1247,3 +1247,40 @@ Negative controls:
 | `find_first` on a 1-element range returns not_found | caught (segfault) |
 | `upper_bound` strict | NOT CAUGHT: unreached |
 | `sum` +1 | NOT CAUGHT: result unobserved (the `query` verb prints no aggregates) |
+
+## string_data.cpp (unit 24)
+
+Pure code with no C++ references, so `string_data.rs` is compiled into `cargo test` too.
+
+- `matchlike` and `matchlike_ins` mirror the C++ backtracking matcher, including the
+  wrapping `pattern.size() - 1` and the `?` skip over UTF-8 continuation bytes
+  (`(b & 0xc0) == 0x80`). The C++ `char` is signed, but `& 0x80` and `& 0xc0` give the
+  same answers on `u8`.
+- `cityhash_64` and `murmur2_32` are the libc++ hashes. One trap: in `hash_len_0_to_16`,
+  `a << 3` is computed in `uint_least32_t` and truncates *before* it is added to `len`.
+- `load4`/`load8` are `memcpy` into a native integer, so they use native-endian reads.
+- `murmur2_or_cityhash` is CityHash64 on 64-bit targets.
+
+New trace `queries_like`: 27 LIKE and LIKE[c] queries covering multi-star
+backtracking, a trailing star, `?` over 1- to 4-byte UTF-8 characters, and the
+case-folded alternate pattern. It is judged by query stdout, and the oracle is deterministic over 8 runs.
+
+Reachability: `matchlike` is reached by queries and queries_like. `matchlike_ins` is
+reached through `string_like_ins` (unicode.cpp) by LIKE[c]; the mutation control
+below proves it. The marker script skips it because its signature spans several lines.
+The hashes are NOT reached by any trace: in v14, dictionaries are sorted by key rather
+than hashed, and the only `unordered_map<Mixed>` is in object-store sectioned results.
+Their evidence is instead a direct cross-check. A throwaway program
+linked against the oracle's `string_data.cpp.o` printed murmur2_32, cityhash_64 and
+murmur2_or_cityhash for lengths 0..300 over unaligned data. The Rust output was
+byte-identical, and that range covers every CityHash length class and the 64-byte loop.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| `matchlike_ins` ignores the alternate at p2 == 0 | caught by queries_like |
+| `?` continuation mask 0xc0→0xe0 | caught by queries_like |
+| end-of-text trailing-`*` rule disabled | caught by queries_like |
+| backtrack never pops at end of text | caught (segfault) |
+| backtrack advances by 2 | caught (hybrid hangs on queries) |
