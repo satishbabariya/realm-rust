@@ -958,3 +958,56 @@ Negative controls:
 | width log2 computed wrong | caught (hybrid aborts) |
 | exact-size path not rounded to 8 | NOT CAUGHT: believed equivalent, not proven. The slab allocator rounds the block to 8 and free_ sizes by byte size, not capacity; the commit writer appears to drop the in-memory capacity |
 | context flag dropped in `create_node` | NOT CAUGHT: equivalent. The only caller (ArrayUnsigned) passes false |
+
+## 2026-12-19 — spec.cpp (18 units)
+
+Format decisions owned by this unit:
+
+- `create_empty_spec` builds a 6-slot `HasRefs` top array. Children are
+  allocated in this order: types (`wtype_Bits`), names (`ArrayStringShort`,
+  i.e. `wtype_Multiply`), attributes (`wtype_Bits`). Then two zero slots
+  (vacant, enum keys), then column keys (`wtype_Bits`). The allocation order is
+  in the file.
+- `insert_column` inserts at the same index into names (skipped for backlink
+  columns), types, attributes and keys, then into enum keys if that array is
+  attached and the column is not a backlink.
+- `migrate_column_keys` rewrites legacy `col_type_LinkList` (13) keys to
+  `col_type_Link` (12), keeping index, attributes and tag:
+  `idx | type << 16 | (attrs & 0xFF) << 22 | tag << 30`.
+- `erase_column` drops the enum-keys array (and zeroes top slot 4) once every
+  remaining entry is 0.
+
+ABI:
+
+- `Spec` is not polymorphic. Its D1/D2 are `ret` (member arrays have trivial
+  destructors). Layout: six 112-byte arrays (top, types, names, attr,
+  enumkeys, keys) then `m_num_public_columns`, size 680.
+- `insert_column(size_t, ColKey, ColumnType, StringData, int)`: the ColKey goes
+  in one GPR, ColumnType as an int, StringData in two GPRs, and `attr` on the
+  stack.
+- The `InvalidArgument(InvalidName, util::format(fmt, name))` throws are built
+  the GCC way: a 32-byte `Printable(StringData)`, `format` returning
+  `std::string` via sret, the ctor taking `string_view` (len, ptr), then
+  `basic_string::_M_dispose()` and `__cxa_throw`.
+
+Coverage:
+
+- diff-test reaches `create_empty_spec`, `init`, and `insert_column` (including
+  backlink columns from `schema rich`).
+- format-compat reaches `migrate_column_keys` (sync-metadata-v4/5/6). The
+  controls below abort the hybrid or are caught there.
+- NOT reached by any trace or corpus file (panic-probed): `erase_column`,
+  `upgrade_string_to_enum`, and any attached enum-keys array. The trace runner
+  has no schema-change verb, and the C API cannot create a string enum column.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| enum-keys slot written as 1 | caught (hybrid aborts) |
+| backlink column gets a name | caught (hybrid aborts) |
+| names array created `wtype_Bits` | caught by all 22 traces |
+| attribute stored as 0 | caught by 16 traces |
+| migrated key keeps type 13 | caught by format-compat (sync-metadata-v4/5/6) |
+| migrated key not written | caught by format-compat (sync-metadata-v4/5/6) |
+| migrated attrs masked 0x7F | NOT CAUGHT: equivalent for these files (no attr bit 7) |
