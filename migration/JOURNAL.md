@@ -177,3 +177,52 @@ old branch's journal suggested. Any nullable int column (or timestamp seconds
 need ASLR off *and* identical stack depth at `choose_random_null` — meaning any
 port of `array_integer.cpp` must reproduce the address arithmetic, not just "pick
 something". Decide that when array_integer is ported, not before.
+
+---
+
+## 2026-12-19 — unit 2 (Linux): `array_decimal128.cpp`
+
+`make verify` exits 0 with `rust units ported = 2`. **Byte-judged**: three
+negative controls, all caught by `make diff-test`:
+
+| control | caught by |
+|---|---|
+| BID64 threshold never taken (values that fit 8 bytes go to 16) | rich_types, rich_nocompact |
+| BID32→BID64 re-encode off by one bit | rich_types, rich_nocompact |
+| BID64→BID128 re-encode off by one bit | rich_nocompact only |
+
+The first version of the traces caught **none** of these: every value that went
+through a conversion was later overwritten or re-widened, and compaction keeps
+only the final state. Fixed in the trace PR (rich_types now *ends* at BID64;
+rich_nocompact walks BID32→BID64→BID128 one commit at a time, and without
+compaction the superseded leaves stay in free space and are compared too).
+**Lesson: write the negative control before trusting a green trace.**
+
+### Object model (GCC 13, libstdc++, x86_64), from the oracle object
+
+- `ArrayDecimal128 : public ArrayPayload, private Array`, 120 bytes. Array at +8,
+  its ArrayParent at +64. Array is 112 bytes: `m_data` 8, `m_ref` 16,
+  `m_alloc` 24, `m_size` 32, `m_getter` 64 (member-fn ptr, 16 B), `m_width` 104,
+  `m_context_flag` 107. All in `abi/layout.rs`, generated and checked by
+  `make layout-check` (now part of `make verify`).
+- The object defined **18 sole symbols**: 7 methods, D0/D1/D2, four
+  non-virtual thunks (`_ZThn8_`, `_ZThn64_` × D0/D1), vtable (24 slots, three
+  address points at 0/80/144), `__vmi_class_type_info` typeinfo (bases:
+  ArrayPayload public @0 = `0x2`, Array private @8 = `0x800`), typeinfo name, and
+  the inline `init_from_ref` GCC emitted out-of-line for the vtable. All defined
+  in Rust; `set_parent`, `calc_byte_len` and the Array thunks are weak elsewhere
+  and are only referenced.
+- GCC's `~ArrayDecimal128` is: store primary vptr, tail-call `~ArrayPayload`.
+  `~Array`/`~Node` inline to nothing. D0 frees 0x78 bytes with sized delete.
+- `get_any` returns a 24-byte `Mixed` via sret (`rdi`), `this` in `rsi`.
+  `std::optional<Bid32>` is 8 bytes (rax), `optional<Bid64>` 16 (rax:rdx).
+  `Decimal128` by value: two GPRs.
+- Release build: `*opt` on an empty optional is not checked; Rust reads the
+  payload unchecked too.
+
+### Rules carried forward
+- Rust units that touch C++ objects are `#[cfg(not(test))]`: the `cargo test`
+  binary has no C++ to link. Their evidence is the gate.
+- **C++ exceptions**: `Node::alloc` can throw; with `panic = "abort"` a C++
+  exception reaching a Rust frame aborts. Untraced (OOM / size limit only).
+  Revisit before porting any unit whose throws are reachable from a trace.
