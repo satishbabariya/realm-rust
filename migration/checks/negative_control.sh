@@ -29,9 +29,17 @@ if s.count(old) != 1:
 open(path, "w").write(s.replace(old, new))
 PY
 
-failed=$(make -C "$root" diff-test 2>&1 | sed -n 's/^  FAIL \(.*\)$/\1/p' | tr '\n' ' ' || true)
+log=$(mktemp)
+rc=0
+make -C "$root" diff-test >"$log" 2>&1 || rc=$?
+failed=$(sed -n 's/^  FAIL \(.*\)$/\1/p' "$log" | tr '\n' ' ')
 if [ -n "$failed" ]; then
   echo "caught: $failed"
+elif [ "$rc" -ne 0 ]; then
+  # A crash or build failure stops diff-test before it prints FAIL. That still
+  # counts as caught, but say so: it is a different signal from a byte diff.
+  echo "caught (diff-test exited $rc without a FAIL line): $(grep -m1 -iE 'error|abort|signal|Error [0-9]' "$log" || tail -1 "$log")"
 else
   echo "NOT CAUGHT"
 fi
+rm -f "$log"
