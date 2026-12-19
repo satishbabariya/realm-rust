@@ -890,5 +890,21 @@ int main()
         OFF(InterprocessMutex, m_shared_part);
         std::printf("pub const ETIMEDOUT: i32 = %d;\n", ETIMEDOUT);
     }
+    {
+        // mixed.cpp: Mixed(const Obj&) reads the object's key and its table's key;
+        // compare/hash/get_index_data switch on these DataType values.
+        OFF(Obj, m_key);
+        std::printf("pub const ObjKey_null_value: i64 = %lld;\n", (long long)ObjKey().value);
+        std::printf("pub const TableKey_null_value: u32 = %u;\n", TableKey::null_value);
+        const std::pair<const char*, DataType> types[] = {
+            {"Int", type_Int},         {"Bool", type_Bool},         {"String", type_String},
+            {"Binary", type_Binary},   {"Mixed", type_Mixed},       {"Timestamp", type_Timestamp},
+            {"Float", type_Float},     {"Double", type_Double},     {"Decimal", type_Decimal},
+            {"Link", type_Link},       {"ObjectId", type_ObjectId}, {"TypedLink", type_TypedLink},
+            {"UUID", type_UUID},       {"TypeOfValue", type_TypeOfValue}, {"Set", type_Set},
+        };
+        for (auto& [name, t] : types)
+            std::printf("pub const DataType_%s: i32 = %d;\n", name, int(t));
+    }
     return 0;
 }

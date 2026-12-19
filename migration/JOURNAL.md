@@ -1853,3 +1853,66 @@ Negative controls:
 | `DECIMAL_NULL_32` changed | caught by unwind-check |
 | Bid32 `==` rescale limit `> 6` becomes `> 5` | caught by unwind-check (gap-6 pair) |
 | `t_prime[4] + 1` increment dropped | not caught: a 2^-256 change to the reciprocal never moved a rounding in 200k+ doubles |
+
+## mixed.cpp (unit 38)
+
+Reached in every trace that writes an indexed or Mixed column:
+`get_index_data` (30 traces) feeds the string index, `compare` (24) orders
+`Set<Mixed>` and the index, and `types_are_comparable`,
+`data_types_are_comparable` and `use_buffer` are hit too. All 27 T symbols are
+in `src/mixed.rs`: `Mixed(const Obj&)` C1/C2, the comparability helpers,
+`accumulate_numeric_to`, `compare`, the six `export_to_type<T>`, the six
+`get<std::optional<T>>`, `+ - * /`, `hash`, `get_index_data`, `use_buffer`,
+`to_string` and `operator<<`.
+
+- `Mixed` (24 bytes) comes back through a hidden pointer. A null result writes
+  only `m_type`, as `Mixed()` does. The header-inline ctors are mirrored,
+  including the null-float/-double NaN and null-Decimal checks.
+- `std::optional<T>` returns use `repr(C)` mirrors with the same SysV
+  classification: `optional<double>` is xmm0 + rax, `optional<float>` is rax,
+  `optional<ObjectId>` (13 bytes) is rax:rdx, `optional<UUID>` (17 bytes)
+  uses sret.
+- **NaN payloads expose operand order.** GCC commuted float/double `+` and
+  `*` (`addss %xmm1(this),%xmm0(rhs)`), so with two NaNs the result carries
+  the rhs payload. `-` and `/` keep `this` as the destination. The port does
+  all four with inline `addss/subss/mulss/divss` (and the sd forms) in the
+  oracle's order. A plain Rust `a + b` gave the other payload, and the
+  unwind probe caught it.
+- `int(float)` / `int(double)` in `get_index_data` are UB when out of range.
+  They compile to `cvttss2si` / `cvttsd2si` (INT_MIN), done here with the same
+  instructions. A Rust `as i32` saturates, and the probe catches that on
+  2147483648.0f. Int `/` keeps `idiv`, so `INT64_MIN / -1` traps the same way.
+- `compare_string` is `StringData` `==` and `<`, including the null-before-
+  everything rule. `ObjLink` orders by table key, then object key.
+- `use_buffer` runs before commit, so it mirrors libstdc++'s construct +
+  move-assign heap sequence exactly. A short temporary is copied into the
+  current buffer. A heap temporary is stolen, and the old heap buffer is
+  freed with the temporary.
+- **Unmatchable UB in `to_string` (Binary):** `hex_chars[c >> 4]` with a
+  signed `char` reads before the array for bytes >= 0x80. In the linked
+  oracle those bytes are PC-relative switch-table entries, whose values
+  depend on where the linker put mixed.o's `.text`. The hybrid writes NUL.
+  It is a logging helper, and the probe skips those inputs.
+- `to_string` builds its result in Rust for the string, binary and timestamp
+  cases. The other cases go through a real `ostringstream` and `operator<<`,
+  which calls the same libstdc++ members and `print_value` overloads.
+  `print_value<ObjLink>` is the generic template (a `stringstream`), inlined
+  into mixed.o, so it is rebuilt here from the same stream calls.
+- Release asserts (compare, hash, index) terminate with the oracle's message,
+  file and line; unwind-check compares them via `report_terminate`.
+
+Coverage: the traces index only string columns, so the numeric
+`get_index_data` paths are checked only by `mixed_checks()` in the unwind
+probe. That probe runs a 94-value grid, every pair through compare and the
+arithmetic operators, plus hash, index, text, exports, optionals,
+`use_buffer` and `Mixed(Obj)`.
+
+Negative controls:
+
+| Control | Result |
+|---|---|
+| string compare order flipped | caught by diff-test (queries) |
+| int index data written as 4 bytes | not caught by traces (no int index); caught by unwind-check |
+| `cvttss2si` replaced by a saturating `as i32` | caught by unwind-check |
+| float `+` operand order swapped | caught by unwind-check (NaN payload) |
+| sorting rank of String changed | caught by unwind-check |
