@@ -16,6 +16,9 @@
 // differential too: the text must match the C++ byte for byte.
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include <set>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <sstream>
@@ -48,6 +51,7 @@
 #include <realm/util/basic_system_errors.hpp>
 #include <realm/util/memory_stream.hpp>
 #include <realm/util/fifo_helper.hpp>
+#include <realm/tokenizer.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -1805,6 +1809,246 @@ void global_key_checks()
     }
 }
 
+// --- tokenizer.cpp ---
+// Replacement operator new/delete: while g_alloc_log is set, every
+// allocation and sized free is recorded, so the probe compares the exact
+// allocation sequence of the two stacks, not just the results.
+static bool g_alloc_log = false;
+static char g_alloc_buf[1 << 16];
+static size_t g_alloc_len = 0;
+static void alloc_note(char c, size_t n)
+{
+    if (g_alloc_log && g_alloc_len + 32 < sizeof g_alloc_buf)
+        g_alloc_len += size_t(std::snprintf(g_alloc_buf + g_alloc_len, 32, "%c%zu ", c, n));
+}
+void* operator new(size_t n)
+{
+    void* p = std::malloc(n ? n : 1);
+    if (!p)
+        throw std::bad_alloc();
+    alloc_note('+', n);
+    return p;
+}
+void operator delete(void* p) noexcept
+{
+    if (p)
+        alloc_note('-', 0);
+    std::free(p);
+}
+void operator delete(void* p, size_t n) noexcept
+{
+    alloc_note('-', n);
+    std::free(p);
+}
+static void alloc_begin()
+{
+    g_alloc_len = 0;
+    g_alloc_buf[0] = 0;
+    g_alloc_log = true;
+}
+static void alloc_end(const char* what)
+{
+    g_alloc_log = false;
+    std::printf("    allocs %s: %s\n", what, g_alloc_buf);
+}
+
+static void tok_print_set_node(const std::_Rb_tree_node_base* n, std::string& out)
+{
+    if (!n) {
+        out += ".";
+        return;
+    }
+    auto s = reinterpret_cast<const std::string*>(reinterpret_cast<const char*>(n) + sizeof(std::_Rb_tree_node_base));
+    char b[48];
+    std::snprintf(b, sizeof b, "(%s%s/%zu ", n->_M_color == std::_S_red ? "r:" : "b:", s->c_str(), s->capacity());
+    out += b;
+    tok_print_set_node(n->_M_left, out);
+    out += " ";
+    tok_print_set_node(n->_M_right, out);
+    out += ")";
+}
+
+static void tok_print_set(const char* name, const std::set<std::string>& st)
+{
+    auto hdr = reinterpret_cast<const std::_Rb_tree_node_base*>(reinterpret_cast<const char*>(&st) + 8);
+    std::string shape;
+    tok_print_set_node(hdr->_M_parent, shape);
+    std::string items;
+    for (auto& x : st)
+        items += "[" + x + "]";
+    bool lm = st.empty() ? hdr->_M_left == hdr : hdr->_M_left == std::_Rb_tree_node_base::_S_minimum(hdr->_M_parent);
+    bool rm = st.empty() ? hdr->_M_right == hdr : hdr->_M_right == std::_Rb_tree_node_base::_S_maximum(hdr->_M_parent);
+    bool par = !hdr->_M_parent || hdr->_M_parent->_M_parent == hdr;
+    std::printf("    %s size %zu %s\n      tree %s lm%d rm%d par%d\n", name, st.size(), items.c_str(), shape.c_str(),
+                int(lm), int(rm), int(par));
+}
+
+static void tok_print_info(const realm::TokenInfoMap& m)
+{
+    auto hdr = reinterpret_cast<const std::_Rb_tree_node_base*>(reinterpret_cast<const char*>(&m) + 8);
+    std::printf("    info size %zu root color %d\n", m.size(), hdr->_M_parent ? int(hdr->_M_parent->_M_color) : -1);
+    for (auto& [k, ti] : m) {
+        std::string pos, rng;
+        for (auto p : ti.positions)
+            pos += std::to_string(p) + ",";
+        for (auto& r : ti.ranges)
+            rng += "(" + std::to_string(r.first) + "," + std::to_string(r.second) + ")";
+        std::printf("      [%s/%zu] w %a f %a pos %s cap %zu rng %s cap %zu\n", k.c_str(), k.capacity(), ti.weight,
+                    ti.frequency, pos.c_str(), ti.positions.capacity(), rng.c_str(), ti.ranges.capacity());
+    }
+}
+
+// A tokenizer with its own next(): splits at ',' and can throw after a
+// number of calls. Checks that the ported functions dispatch through the
+// vtable and clean up when next() throws.
+struct CommaTokenizer : realm::Tokenizer {
+    int calls = 0;
+    int throw_at = -1;
+    Tokenizer& reset(std::string_view text) override
+    {
+        std::printf("      CommaTokenizer::reset(%zu)\n", text.size());
+        return Tokenizer::reset(text);
+    }
+    bool next() override
+    {
+        if (++calls == throw_at)
+            throw std::runtime_error("next failed");
+        m_size = 0;
+        bool any = false;
+        while (m_cur_pos < m_end_pos) {
+            char c = *m_cur_pos++;
+            if (c == ',') {
+                if (any)
+                    break;
+                continue;
+            }
+            if (!any)
+                m_start = unsigned(m_cur_pos - m_start_pos - 1);
+            any = true;
+            m_buffer[m_size++] = c;
+            m_end = unsigned(m_cur_pos - m_start_pos);
+        }
+        return any;
+    }
+};
+
+void tokenizer_checks()
+{
+    using namespace realm;
+    std::printf("tokenizer:\n");
+    std::string longw(70, 'q');
+    longw[3] = 'Q';
+    std::string many;
+    unsigned seed = 7;
+    for (int i = 0; i < 300; ++i) {
+        seed = seed * 1103515245u + 12345u;
+        many += "w" + std::to_string((seed >> 16) % 97) + (i % 5 == 0 ? std::string(14 + i % 4, 'x') : "") + " ";
+    }
+    const std::string texts[] = {
+        "Hello, World! hello WORLD again",
+        "\xc3\x85ngstr\xc3\xb6m Caf\xc3\xa9 na\xc3\xafve \xc3\x86\xc3\x98\xc3\x85 \xc3\xa6\xc3\xb8\xc3\xa5 \xc3\x9f "
+        "\xc3\xbe \xc3\xbf \xc3\x97x \xc3\xb7y \xc2\xa9z \xc3\x90\xc3\xb0",
+        "\xe6\x97\xa5\xe6\x9c\xac text \xf0\x9f\x98\x80" "emoji mixed\xe4\xb8\xad" "words",
+        longw + " " + std::string(15, 'a') + " " + std::string(16, 'b') + " " + std::string(30, 'c') + " " +
+            std::string(31, 'd') + " " + std::string(63, 'e') + "\xc3\xa9 " + std::string(62, 'f') + "\xc3\xa9",
+        "tail\xc3",
+        "abc\xe6",
+        "x \xf0\x9f",
+        "a1 b2 a1 a1 c3 b2 a1 d4",
+        "",
+        "   \t\n  ",
+        many,
+    };
+    for (auto& text : texts) {
+        std::string shown = text.size() > 60 ? text.substr(0, 60) + "..." : text;
+        std::printf("  text \"%s\" (%zu)\n", shown.c_str(), text.size());
+        {
+            auto tok = Tokenizer::get_instance();
+            tok->reset(text);
+            std::string seq;
+            int n = 0;
+            while (tok->next() && n++ < 12) {
+                char b[160];
+                std::snprintf(b, sizeof b, "[%.*s %u-%u sz%zu cur%td]", int(tok->m_size), tok->m_buffer, tok->m_start,
+                              tok->m_end, tok->m_size, tok->m_cur_pos - tok->m_start_pos);
+                seq += b;
+            }
+            std::printf("    next %s end size %zu cur%td\n", seq.c_str(), tok->m_size,
+                        tok->m_cur_pos - tok->m_start_pos);
+        }
+        auto tok = Tokenizer::get_instance();
+        tok->reset(text);
+        alloc_begin();
+        auto all = tok->get_all_tokens();
+        alloc_end("get_all_tokens");
+        tok_print_set("all", all);
+        tok->reset(text);
+        alloc_begin();
+        auto info = tok->get_token_info();
+        alloc_end("get_token_info");
+        tok_print_info(info);
+        alloc_begin();
+        tok.reset();
+        alloc_end("destroy");
+    }
+    const char* queries[] = {"foo bar -baz", "Foo* bar*", "a -a", "foo!bar", "-x!y", "-", "  \t\n ", "",
+                             "x -y -y y*", "\xc3\x9cn\xc3\xafcode -\xc3\x89" "COLE", "pre*fix", "ab*", "a* a",
+                             "averyveryverylongword -anotherverylongwordhere fifteenchars1 sixteenchars1234*",
+                             "- -", "--x", "zeta alpha mid beta -omega -gamma -delta kappa* lambda",
+                             "same same -other -other", "!!! -???", "abc -ABC"};
+    for (const char* q : queries) {
+        std::printf("  search \"%s\"\n", q);
+        auto tok = Tokenizer::get_instance();
+        tok->reset(q);
+        alloc_begin();
+        try {
+            auto [incl, excl] = tok->get_search_tokens();
+            alloc_end("get_search_tokens");
+            tok_print_set("includes", incl);
+            tok_print_set("excludes", excl);
+            alloc_begin();
+        }
+        catch (const InvalidArgument& e) {
+            alloc_end("get_search_tokens (threw)");
+            std::printf("    InvalidArgument code %d \"%s\"\n", int(e.code()), e.what());
+            alloc_begin();
+        }
+        alloc_end("result destroyed");
+        std::printf("    after: cur%td size %zu\n", tok->m_cur_pos - tok->m_start_pos, tok->m_size);
+    }
+    for (int throw_at = 0; throw_at < 5; ++throw_at) {
+        for (int which = 0; which < 3; ++which) {
+            CommaTokenizer ct;
+            ct.throw_at = throw_at;
+            const char* t = which == 2 ? "abc ab*  zz  -q" : "one,two,,one,three-and-more-than-sixteen,two";
+            ct.reset(t);
+            alloc_begin();
+            try {
+                if (which == 0) {
+                    auto s = ct.get_all_tokens();
+                    alloc_end("comma all");
+                    tok_print_set("comma all", s);
+                }
+                else if (which == 1) {
+                    auto m = ct.get_token_info();
+                    alloc_end("comma info");
+                    tok_print_info(m);
+                }
+                else {
+                    auto [a, b] = ct.get_search_tokens();
+                    alloc_end("comma search");
+                    tok_print_set("comma incl", a);
+                    tok_print_set("comma excl", b);
+                }
+            }
+            catch (const std::exception& e) {
+                alloc_end("comma (threw)");
+                std::printf("    which %d throw_at %d: %s\n", which, throw_at, e.what());
+            }
+        }
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -1869,6 +2113,7 @@ int main()
     sha_crypto_checks();
     column_binary_checks();
     global_key_checks();
+    tokenizer_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

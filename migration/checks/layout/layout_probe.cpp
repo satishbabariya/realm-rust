@@ -36,6 +36,7 @@
 #define private public
 #define protected public
 #include <realm/array_decimal128.hpp>
+#include <realm/tokenizer.hpp>
 #include <realm/array_blob.hpp>
 #include <realm/array_blobs_small.hpp>
 #include <realm/array_timestamp.hpp>
@@ -1182,6 +1183,84 @@ int main()
         std::memcpy(w, &k, 16);
         std::printf("pub const GlobalKey_m_lo: usize = %d;\npub const GlobalKey_m_hi: usize = %d;\n",
                     w[0] == 9 ? 0 : 8, w[0] == 7 ? 0 : 8);
+    }
+    {
+        using namespace realm;
+        // tokenizer.cpp: Tokenizer fields, TokenInfo, and the libstdc++
+        // vector / _Rb_tree (set<string>, map<string, TokenInfo>) layouts it builds.
+        struct TokPeek : Tokenizer {
+            bool next() override { return false; }
+        };
+        TokPeek t;
+        auto off = [&](const void* f) { return size_t(static_cast<const char*>(f) - reinterpret_cast<const char*>(&t)); };
+        std::printf("pub const Tokenizer_SIZE: usize = %zu;\n", sizeof(Tokenizer));
+        std::printf("pub const Tokenizer_m_text: usize = %zu;\n", off(&t.m_text));
+        std::printf("pub const Tokenizer_m_start_pos: usize = %zu;\n", off(&t.m_start_pos));
+        std::printf("pub const Tokenizer_m_cur_pos: usize = %zu;\n", off(&t.m_cur_pos));
+        std::printf("pub const Tokenizer_m_end_pos: usize = %zu;\n", off(&t.m_end_pos));
+        std::printf("pub const Tokenizer_m_size: usize = %zu;\n", off(&t.m_size));
+        std::printf("pub const Tokenizer_m_start: usize = %zu;\n", off(&t.m_start));
+        std::printf("pub const Tokenizer_m_end: usize = %zu;\n", off(&t.m_end));
+        std::printf("pub const Tokenizer_m_buffer: usize = %zu;\n", off(&t.m_buffer));
+        std::printf("pub const Tokenizer_s_buffer_size: usize = %d;\n", int(Tokenizer::s_buffer_size));
+        TokenInfo ti;
+        auto toff = [&](const void* f) { return size_t(static_cast<const char*>(f) - reinterpret_cast<const char*>(&ti)); };
+        std::printf("pub const TokenInfo_SIZE: usize = %zu;\n", sizeof(TokenInfo));
+        std::printf("pub const TokenInfo_weight: usize = %zu;\n", toff(&ti.weight));
+        std::printf("pub const TokenInfo_frequency: usize = %zu;\n", toff(&ti.frequency));
+        std::printf("pub const TokenInfo_positions: usize = %zu;\n", toff(&ti.positions));
+        std::printf("pub const TokenInfo_ranges: usize = %zu;\n", toff(&ti.ranges));
+        // libstdc++ keeps these internals protected, and <vector>/<set> are
+        // included before the access #define: find the fields by value.
+        auto word_at = [](const void* obj, size_t sz, std::uintptr_t want) {
+            for (size_t o = 0; o + 8 <= sz; o += 8) {
+                std::uintptr_t w;
+                std::memcpy(&w, static_cast<const char*>(obj) + o, 8);
+                if (w == want)
+                    return o;
+            }
+            return size_t(999);
+        };
+        std::vector<unsigned> v;
+        v.reserve(4);
+        v.push_back(1);
+        std::printf("pub const StdVector_SIZE: usize = %zu;\n", sizeof v);
+        std::printf("pub const StdVector_start: usize = %zu;\n", word_at(&v, sizeof v, std::uintptr_t(v.data())));
+        std::printf("pub const StdVector_finish: usize = %zu;\n", word_at(&v, sizeof v, std::uintptr_t(v.data() + 1)));
+        std::printf("pub const StdVector_end_of_storage: usize = %zu;\n",
+                    word_at(&v, sizeof v, std::uintptr_t(v.data() + 4)));
+        std::set<std::string> st;
+        size_t hdr = 999;
+        for (size_t o = 0; o + 32 <= sizeof st; o += 8) {
+            std::uintptr_t l, r;
+            std::memcpy(&l, reinterpret_cast<const char*>(&st) + o + 16, 8);
+            std::memcpy(&r, reinterpret_cast<const char*>(&st) + o + 24, 8);
+            if (l == std::uintptr_t(&st) + o && r == l) {
+                hdr = o;
+                break;
+            }
+        }
+        st.insert("x");
+        std::printf("pub const StdSet_SIZE: usize = %zu;\n", sizeof st);
+        std::printf("pub const StdMap_SIZE: usize = %zu;\n", sizeof(TokenInfoMap));
+        std::printf("pub const RbTree_header: usize = %zu;\n", hdr);
+        std::printf("pub const RbTree_node_count: usize = %zu;\n",
+                    hdr + 32 + word_at(reinterpret_cast<const char*>(&st) + hdr + 32, sizeof st - hdr - 32, 1));
+        std::_Rb_tree_node_base nb;
+        auto noff = [&](const void* f) { return size_t(static_cast<const char*>(f) - reinterpret_cast<const char*>(&nb)); };
+        std::printf("pub const RbNode_color: usize = %zu;\n", noff(&nb._M_color));
+        std::printf("pub const RbNode_parent: usize = %zu;\n", noff(&nb._M_parent));
+        std::printf("pub const RbNode_left: usize = %zu;\n", noff(&nb._M_left));
+        std::printf("pub const RbNode_right: usize = %zu;\n", noff(&nb._M_right));
+        std::printf("pub const RbNode_red: i32 = %d;\n", int(std::_S_red));
+        std::printf("pub const RbNodeString_SIZE: usize = %zu;\n", sizeof(std::_Rb_tree_node<std::string>));
+        std::printf("pub const RbNode_value: usize = %zu;\n", sizeof(std::_Rb_tree_node_base));
+        using MapNode = std::_Rb_tree_node<TokenInfoMap::value_type>;
+        std::printf("pub const RbNodeTokenInfo_SIZE: usize = %zu;\n", sizeof(MapNode));
+        std::printf("pub const PairStringTokenInfo_second: usize = %zu;\n",
+                    offsetof(TokenInfoMap::value_type, second));
+        std::printf("pub const StdPairSets_second: usize = %zu;\n",
+                    offsetof(decltype(std::declval<Tokenizer&>().get_search_tokens()), second));
     }
     return 0;
 }
