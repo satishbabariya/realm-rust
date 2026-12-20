@@ -1970,7 +1970,7 @@ pub unsafe extern "C-unwind" fn group_writer_reserve_free_space(this: *mut u8, s
 }
 
 /// Decimal digits of `v` into `buf`, returning the length (`util::to_string`).
-fn put_u64(buf: &mut [u8], mut pos: usize, v: u64) -> usize {
+pub(crate) fn put_u64(buf: &mut [u8], mut pos: usize, v: u64) -> usize {
     let mut tmp = [0u8; 20];
     let mut n = 0;
     let mut x = v;

@@ -216,6 +216,9 @@ exception_class!(ObjectAlreadyExists, "N5realm19ObjectAlreadyExists", ti!(Runtim
 exception_class!(FileAccessError, "N5realm15FileAccessError", ti!(RuntimeError), L::FileAccessError_SIZE, file_access_error_d2);
 // Emitted (weak) only by encrypted_file_mapping.o; alloc_slab.o has the typeinfo.
 exception_class!(DecryptionFailed, "N5realm4util16DecryptionFailed", ti!(FileAccessError), L::FileAccessError_SIZE, file_access_error_d2);
+// Header-only; alloc_slab.o was the first object to emit it (also db.o,
+// group.o).
+exception_class!(InvalidDatabase, "N5realm15InvalidDatabase", ti!(FileAccessError), L::InvalidDatabase_SIZE, invalid_database_d2);
 exception_class!(SystemError, "N5realm11SystemError", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
 exception_class!(InvalidArgument, "N5realm15InvalidArgument", ti!(LogicError), L::Exception_SIZE, exception_d2);
@@ -593,6 +596,61 @@ pub unsafe extern "C-unwind" fn file_access_error_c2(
     err: i32,
 ) {
     file_access_error_c1(this, code, mlen, mdata, plen, pdata, err)
+}
+
+/// `~InvalidDatabase()`: the `FileAccessError` part.
+pub unsafe extern "C" fn invalid_database_d2(this: *mut u8) {
+    set_vptr(this, &InvalidDatabase::VTABLE);
+    file_access_error_d2(this)
+}
+
+/// `InvalidDatabase(const std::string& msg, const std::string& path)`:
+/// `FileAccessError(ErrorCodes::InvalidDatabase, path.empty() ? "Failed to
+/// memory buffer:" + msg : util::format("Failed to open Realm file at path
+/// '%1': %2", path, msg), path)`. The message temporary is destroyed after
+/// the base is constructed (and if constructing it throws).
+pub(crate) unsafe fn invalid_database_construct(this: *mut u8, msg: &[u8], path: *const u8) {
+    let path_bytes = crate::serializer::s_bytes(path);
+    let mut tmp = StdStringObj::new();
+    if path_bytes.is_empty() {
+        let prefix: &[u8] = b"Failed to memory buffer:";
+        crate::serializer::s_init_empty(tmp.ptr());
+        tmp.constructed(std_string_dispose);
+        crate::serializer::string_reserve(tmp.ptr(), prefix.len() + msg.len());
+        crate::serializer::s_append(tmp.ptr(), prefix);
+        crate::serializer::s_append(tmp.ptr(), msg);
+    } else {
+        let values = [printable_str(path_bytes), printable_str(msg)];
+        util_format(
+            tmp.ptr(),
+            c"Failed to open Realm file at path '%1': %2".as_ptr().cast(),
+            values.as_ptr().cast(),
+            values.len(),
+        );
+        tmp.constructed(std_string_dispose);
+    }
+    let m = crate::serializer::s_bytes(tmp.ptr());
+    file_access_error_c1(
+        this,
+        crate::error_codes::code::InvalidDatabase,
+        m.len(),
+        m.as_ptr(),
+        path_bytes.len(),
+        path_bytes.as_ptr(),
+        0,
+    );
+    tmp.destroy();
+    set_vptr(this, &InvalidDatabase::VTABLE);
+}
+
+#[export_name = "_ZN5realm15InvalidDatabaseC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn invalid_database_c1(this: *mut u8, msg: *const u8, path: *const u8) {
+    invalid_database_construct(this, crate::serializer::s_bytes(msg), path)
+}
+
+#[export_name = "_ZN5realm15InvalidDatabaseC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn invalid_database_c2(this: *mut u8, msg: *const u8, path: *const u8) {
+    invalid_database_construct(this, crate::serializer::s_bytes(msg), path)
 }
 
 // --- exception_to_status() ---

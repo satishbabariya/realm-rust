@@ -187,7 +187,7 @@ unsafe fn assert_attached(this: *const u8, line: i64) {
 /// `format_errno(fmt, err, args...)` into the guard `out`: `format(fmt,
 /// {Printable(make_basic_system_error_code(err).message()), args...})`. The
 /// `message()` string lives until `format` returns, as the C++ temporary does.
-unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[[u64; 3]]) {
+pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[[u64; 3]]) {
     let code = make_basic_error_code(err);
     let mut m = StdStringObj::new();
     let vtable = *code.cat as *const u8;

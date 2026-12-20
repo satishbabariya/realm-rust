@@ -85,3 +85,4 @@ util/compression.cpp
 util/file.cpp
 util/encrypted_file_mapping.cpp
 group_writer.cpp
+alloc_slab.cpp
