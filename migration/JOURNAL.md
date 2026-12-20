@@ -3262,3 +3262,13 @@ several chunks; every member, hex_dump with 4 separators x 5 min_digits,
 copy_to into AppendBuffers of 4 starting sizes, allocation logs). Controls
 caught (5): default digits; operator[] index (probe aborts); copy_to
 growth x2; single-chunk iteration; lowercase hex.
+
+## Unit 79: util/interprocess_mutex.cpp
+
+The whole file is `#if REALM_PLATFORM_APPLE` (the dispatch-semaphore
+`SemaphoreMutex`). On Linux the object defines no strong symbols at all; it
+only emits weak `File::Streambuf` comdats (vtable/typeinfo/members) that
+many other members emit too. There is nothing to write in Rust: the port is
+the entry in ported_units.txt, and check_replaced confirms the object is not
+linked into the hybrid. Revisit if a macOS gate is added (the Apple path
+would need dispatch_semaphore_* bindings).
