@@ -3483,3 +3483,54 @@ Controls caught (3/3): grow_slab without the already-allocated floor
 (unwind only - traces never grow a third slab); push_freelist_entry at the
 tail (diff-test `mixed` + unwind); find_larger without the BB+FB overhead
 (8 traces + unwind).
+
+## Unit 85: group.cpp
+- Every group.o symbol that anything else references is defined in Rust: all
+  Group T functions, Group vtable/TI/TS, TableWriter TI, DefaultTableWriter
+  vtable/TI/D0-D2, MemoryInput/OutputStream(+buf) vtables, VTTs, construction
+  vtables, RTTI and D0/D1/D2/thunks, `Group::fake_target_file_format`.
+  Comdats group.o first-defines that nobody else references
+  (TransactLogBufferStream members, `read_int<>`, the map emplace, the
+  `vector<Table*>` dtor) are simply not emitted. `Replication::
+  get_history_type` already lives in replication.rs.
+- STATIC INIT ORDER: group.o's initializer (cpuid_init + new 24, 24, 40 for
+  the two table recyclers and their mutex) runs in the oracle after
+  realm_coordinator/driver and BEFORE `_GLOBAL__sub_I_db.cpp`. Rust's own
+  .init_array entry (`group_early_init`) parses `/proc/self/exe`'s ELF
+  symtab with open/lseek/mmap (no malloc), finds `_GLOBAL__sub_I_db.cpp`,
+  computes the load base from an anchor (`Group::size`, runtime address minus
+  st_value), and swaps db's .init_array slot (mprotect) for a trampoline that
+  runs the group init and then db's. Fallback: run the init immediately.
+  Reuse for any unit whose static init must sit at a specific slot.
+- advance_transact inlines `TransactLogParser::parse<TransactAdvancer>`.
+  Mirrored in Rust: `new char[1024]` (zeroed) + SSO `m_string_buffer`;
+  `read_int<T>` with the digit/overflow rules; dictionary keys only touch the
+  string when they span two input blocks (clear + resize = `_M_create`
+  doubling); `SelectCollection(ByPath)` builds a StablePath vector (8-byte
+  elements, doubling, sized delete). Destruction: string, then delete[].
+  The schema handler is `m_schema_change_handler`'s callable, vtable byte
+  offset 16. `vfn(obj, off)` takes a BYTE offset.
+- get_primary_key_columns_from_pk_table: `"class_" + std::string(sd)` - the
+  rhs is built first (exact capacity), so operator+ always appends to the SSO
+  lhs (cap max(total, 30) when > 15). map<TableRef, ColKey> emplace =
+  lower_bound + node 0x38 + `_Rb_tree_insert_and_rebalance` at the unique
+  slot (the hint slot equals the root-descent slot for a new key). Table
+  iterators are 336 bytes; their dtor is `~Cluster` on m_leaf (+16).
+- NEVER `drop(x)` a Rust struct that holds a live C++ object: `drop` MOVES the
+  value first, so SSO/`ios_base::_M_word`/File-path self-pointers dangle
+  (free(): invalid pointer in ~File during Group::write). End lives in place:
+  `drop_in_place(&mut x)` + mark dead.
+- Gate: diff-test (every trace compacts through Group::write(File&)), plus
+  `group_checks()` re-executed without ASLR (RGROUP_CHILD=1): catalogue
+  errors (TableNameInUse, Name too long, NoSuchTable, CrossTableLinkTarget),
+  ObjLink lookups, write_to_mem/write(path)/write(path, version)/write
+  (ostream) hashes, Group(buffer/file/owned buffer), operator==, the pk-table
+  helper, the 130-table accessor recycler, validate_top_array's messages,
+  read_only_version_check, history helpers, and advance_transact with a
+  schema handler over table/column/collection/dictionary/nested-Mixed logs.
+  rename_table does NOT check the name length (70 chars crashes the oracle in
+  ArrayStringShort::set) - left out of the probe.
+Controls caught (3/3): TransactAdvancer column instructions not flagged
+(unwind "notified" counts); pk map node size 0x40 (unwind alloc hash);
+history version tag +1 in Group::write (diff-test, all traces + unwind file
+hash).
