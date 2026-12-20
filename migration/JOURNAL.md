@@ -3205,3 +3205,29 @@ Gate: `load_file_checks()` in the unwind probe (15 file sizes across the
 directory; allocation logs, capacities, content hashes). Controls caught (4):
 growth x2; min extra 128; buffer freed before the string is built; wrong
 open mode. The zero fill is unobservable (every byte read is overwritten).
+
+## Unit 77: util/timestamp_logger.cpp
+
+`TimestampStderrLogger(Config, Level)` (C1 = C2; Config in RSI:RDX, level in
+ECX), `do_log`, and the class's vtable [0, TI, D1, D0, do_log], typeinfo
+(si, base Logger) and D0/D1/D2: the class is header-only and only
+timestamp_logger.o emits them. Layout: Logger 32 bytes, TimestampFormatter
+@32 (480 total). Ctor: the inlined `Logger()` (logger.rs `logger_base_ctor`,
+now pub(crate)), the final vptr BEFORE the member, `TimestampFormatter(Config)`
+(unwind destroys the Logger part), then
+`LogCategory::set_level_threshold(this, level)`. The destructor mirrors the
+inlined `~TimestampFormatter`: MOS vptrs (+24/+64) with basic_streambuf's
+vptr, `~locale` on the streambuf, construction vtable (+24) and basic_ios
+vptr, `~ios_base`, the segment string, `~Logger`. `do_log` calls
+`system_clock::now()` BEFORE taking the function-local static mutex, floors
+to whole seconds (one less when `sec*1e9 > ns`, i.e. negative times), then
+cerr << format << ": " << category name << ": " << level prefix (null ->
+badbit) << message << '\n'. DEVIATION: the static mutex is a zeroed Rust
+static (glibc's `pthread_mutex_init(m, nullptr)` state) without guard or
+atexit destructor.
+Gate: `timestamp_logger_checks()` in the unwind probe. The probe interposes
+`clock_gettime` (CLOCK_REALTIME) to pin `now()` and redirects std::cerr
+into a string; 5 configs x 4 times x 5 levels x 2 categories, the buffer
+overflow throw out of do_log (later logs prove the mutex was released),
+the default config, allocation logs. Controls caught (4): segment string not
+freed in the dtor; separator; no floor for negative times; threshold not set.

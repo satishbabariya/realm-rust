@@ -64,6 +64,7 @@
 #include <realm/util/timestamp_formatter.hpp>
 #include <realm/util/uri.hpp>
 #include <realm/util/load_file.hpp>
+#include <realm/util/timestamp_logger.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4730,6 +4731,94 @@ void load_file_checks()
     rmdir(dir);
 }
 
+// util/timestamp_logger.cpp: the probe interposes clock_gettime so that
+// system_clock::now() is fixed (including negative and sub-second times);
+// std::cerr is redirected into a string. Loggers with several configs and
+// thresholds log at every level through two categories; a format that
+// overflows the formatter's buffer throws out of do_log (the mutex must be
+// released: logging again works). Allocation logs of ctor/log/delete.
+namespace {
+bool g_fake_clock = false;
+struct timespec g_fake_now;
+} // namespace
+extern "C" int clock_gettime(clockid_t id, struct timespec* ts)
+{
+    using F = int (*)(clockid_t, struct timespec*);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "clock_gettime"));
+    if (g_fake_clock && id == CLOCK_REALTIME) {
+        *ts = g_fake_now;
+        return 0;
+    }
+    return next(id, ts);
+}
+
+void timestamp_logger_checks()
+{
+    using namespace realm::util;
+    std::printf("timestamp_logger:\n");
+    std::ostringstream captured;
+    auto* old_buf = std::cerr.rdbuf(captured.rdbuf());
+    g_fake_clock = true;
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    struct Cfg {
+        bool utc;
+        int precision;
+        const char* format;
+        Logger::Level level;
+    } cfgs[] = {
+        {true, 0, "%FT%T", Logger::Level::all},
+        {false, 1, "%Y-%m-%d %H:%M:%S", Logger::Level::info},
+        {true, 2, "[%T]", Logger::Level::warn},
+        {true, 3, "%Y", Logger::Level::trace},
+        {true, 2, "%c %c %c %S tail", Logger::Level::all},
+    };
+    struct timespec times[] = {{1700000000, 123456789}, {0, 0}, {-1, 999999999}, {951782400, 5}};
+    for (auto& c : cfgs) {
+        TimestampStderrLogger::Config config;
+        config.utc_time = c.utc;
+        config.precision = TimestampStderrLogger::Precision(c.precision);
+        config.format = c.format;
+        alloc_begin();
+        auto* lg = new TimestampStderrLogger(config, c.level);
+        alloc_end("ctor");
+        std::printf("  [%s] type=%s threshold=%d\n", c.format, typeid(*lg).name(), int(lg->get_level_threshold()));
+        for (auto& t : times) {
+            g_fake_now = t;
+            for (auto lvl : {Logger::Level::trace, Logger::Level::info, Logger::Level::warn, Logger::Level::error,
+                             Logger::Level::fatal}) {
+                try {
+                    alloc_begin();
+                    lg->log(lvl, "message %1 at %2", int(lvl), (long long)t.tv_sec);
+                    lg->log(LogCategory::storage, lvl, "storage %1", "a fairly long message text, past SSO");
+                    alloc_end("log");
+                }
+                catch (const std::exception& e) {
+                    alloc_end("log");
+                    std::printf("  log threw %s: %s\n", typeid(e).name(), e.what());
+                }
+            }
+        }
+        std::string out = captured.str();
+        captured.str("");
+        std::printf("  output:\n%s", out.c_str());
+        alloc_begin();
+        delete lg;
+        alloc_end("delete");
+    }
+    {
+        TimestampStderrLogger def;
+        g_fake_now = {1234567890, 42000};
+        def.log(Logger::Level::fatal, "default config");
+        std::printf("  default -> %s", captured.str().c_str());
+        captured.str("");
+    }
+    g_fake_clock = false;
+    unsetenv("TZ");
+    tzset();
+    std::cerr.rdbuf(old_buf);
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -5153,6 +5242,7 @@ int main()
     timestamp_formatter_checks();
     uri_checks();
     load_file_checks();
+    timestamp_logger_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
