@@ -51,3 +51,4 @@ status.cpp
 util/terminate.cpp
 util/backtrace.cpp
 util/sha_crypto.cpp
+column_binary.cpp

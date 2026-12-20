@@ -60,6 +60,7 @@
 #include <ctime>
 #include <realm/util/backtrace.hpp>
 #include <realm/util/sha_crypto.hpp>
+#include <realm/column_binary.hpp>
 #include <openssl/evp.h>
 #include <dlfcn.h>
 #include <typeinfo>
@@ -1610,6 +1611,71 @@ void sha_crypto_checks()
     }
 }
 
+// column_binary.cpp: BinaryColumn::get_at, cached and uncached, over
+// several leaves, nulls, small and big blobs, and a chunked (> 16 MiB) blob.
+void column_binary_checks()
+{
+    using namespace realm;
+    std::printf("column_binary:\n");
+    BinaryColumn col(Allocator::get_default());
+    col.create();
+    std::vector<std::string> keep;
+    auto blob = [&](size_t n, char seed) {
+        keep.emplace_back(n, seed);
+        for (size_t i = 0; i < n; ++i)
+            keep.back()[i] = char(seed + i * 13);
+        return BinaryData(keep.back().data(), n);
+    };
+    const size_t rows = 2600;
+    for (size_t i = 0; i < rows; ++i) {
+        if (i % 97 == 0)
+            col.add(BinaryData());
+        else if (i % 101 == 0)
+            col.add(blob(0, 'e'));
+        else
+            col.add(blob(i % 11 == 0 ? 300 + i % 50 : i % 40, char(i)));
+    }
+    col.add(blob(17 * 1024 * 1024 + 5, 'B'));
+    auto show = [&](const char* label, size_t ndx, size_t start) {
+        size_t pos = start;
+        uint64_t h = 1469598103934665603ull;
+        size_t total = 0;
+        int chunks = 0;
+        bool null_data = false;
+        size_t first_pos = 0;
+        do {
+            BinaryData d = col.get_at(ndx, pos);
+            if (chunks == 0)
+                first_pos = pos;
+            null_data = d.data() == nullptr;
+            for (size_t i = 0; i < d.size(); ++i)
+                h = (h ^ uint8_t(d.data()[i])) * 1099511628211ull;
+            total += d.size();
+            ++chunks;
+        } while (pos != 0 && chunks < 10);
+        // bptree_access caches the leaf it visits, so later calls take the
+        // cached path: print the bounds after each read.
+        std::printf("  %s[%zu]: total %zu chunks %d pos %zu null %d hash %016llx cache [%zd, %zd)\n", label, ndx,
+                    total, chunks, first_pos, int(null_data), (unsigned long long)h,
+                    ssize_t(col.m_cached_leaf_begin), ssize_t(col.m_cached_leaf_end));
+    };
+    const size_t probes[] = {0, 1, 11, 97, 101, 999, 1000, 1001, 1500, 2599, rows};
+    std::printf("  cache [%zu, %zu)\n", col.m_cached_leaf_begin == size_t(-1) ? 0 : col.m_cached_leaf_begin,
+                col.m_cached_leaf_end == size_t(-1) ? 0 : col.m_cached_leaf_end);
+    for (size_t n : probes)
+        show("natural", n, 0);
+    col.invalidate_leaf_cache();
+    for (size_t n : probes)
+        show("uncached", n, 0);
+    show("uncached from 5", 1500, 5);
+    (void)col.get(1200); // may cache a leaf
+    std::printf("  cache [%zu, %zu)\n", col.m_cached_leaf_begin == size_t(-1) ? 0 : col.m_cached_leaf_begin,
+                col.m_cached_leaf_end == size_t(-1) ? 0 : col.m_cached_leaf_end);
+    for (size_t n : probes)
+        show("after get", n, 0);
+    col.destroy();
+}
+
 int main()
 {
     using namespace realm;
@@ -1672,6 +1738,7 @@ int main()
     terminate_checks();
     backtrace_checks();
     sha_crypto_checks();
+    column_binary_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

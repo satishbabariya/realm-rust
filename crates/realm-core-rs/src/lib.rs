@@ -70,6 +70,8 @@ pub mod terminate;
 pub mod backtrace;
 #[cfg(not(test))]
 pub mod sha_crypto;
+#[cfg(not(test))]
+pub mod column_binary;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
