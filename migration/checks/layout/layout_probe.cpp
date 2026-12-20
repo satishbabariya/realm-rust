@@ -99,6 +99,8 @@
 #include <realm/set.hpp>
 #include <realm/impl/copy_replication.hpp>
 #include <realm/util/enum.hpp>
+#include <realm/util/timestamp_formatter.hpp>
+#include <realm/util/memory_stream.hpp>
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
@@ -1285,6 +1287,16 @@ int main()
         std::printf("pub const RbNodeStringInt_SIZE: usize = %zu;\n", sizeof(StrIntNode));
         std::printf("pub const PairStringInt_second: usize = %zu;\n",
                     offsetof(StrInt, second));
+        // util/timestamp_formatter.cpp: the formatter and its in-place
+        // MemoryOutputStream (ostream vptr, streambuf member, virtual basic_ios).
+        std::printf("pub const TimestampFormatter_SIZE: usize = %zu;\n", sizeof(realm::util::TimestampFormatter));
+        std::printf("pub const MemoryOutputStream_SIZE: usize = %zu;\n", sizeof(realm::util::MemoryOutputStream));
+        std::printf("pub const MemoryOutputStreambuf_SIZE: usize = %zu;\n",
+                    sizeof(realm::util::MemoryOutputStreambuf));
+        std::printf("pub const StdBasicIos_SIZE: usize = %zu;\n", sizeof(std::basic_ios<char>));
+        std::printf("pub const StdIosBase_SIZE: usize = %zu;\n", sizeof(std::ios_base));
+        std::printf("pub const TimestampFormatterConfig_SIZE: usize = %zu;\n",
+                    sizeof(realm::util::TimestampFormatter::Config));
     }
     {
         using namespace realm;

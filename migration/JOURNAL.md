@@ -3124,3 +3124,30 @@ outside 0..6 return an empty string (`REALM_ASSERT(false)` compiled out).
 Gate: `simulated_failure_checks()` in the unwind probe (every value plus
 out-of-range ones, allocation log, RTTI, conditions). Controls caught (4):
 swapped message; non-empty default; category name; value masking.
+
+## Unit 74: util/timestamp_formatter.cpp
+
+`TimestampFormatter(Config)` (C1 = C2; `Config` {bool, Precision, const
+char*} arrives in RSI:RDX), `format(time_t, long)` (returns string_view
+{len, ptr} in RAX:RDX) and `make_format_segments`. The constructor builds the
+`MemoryOutputStream m_out` member in place exactly as GCC inlines its ctor:
+`ios_base()` on the virtual base @184, basic_ios fields zeroed, construction
+vtable `_ZTCN5realm4util18MemoryOutputStreamE0_So` (+24 / +64), then
+`basic_ios::init(&m_streambuf)`, final vtables (+24 / +64), the streambuf
+(basic_streambuf vptr, six null pointers, `locale()`, then the
+MemoryOutputStreambuf vptr), `imbue(classic())` and the inlined `fill('0')`.
+The vtables/VTT are weak and first emitted by group.o (always linked, ahead
+of memory_stream.o in the archive), so they are referenced, not defined.
+`format` mirrors the inlined `util::put_time`: getloc copy, use_facet's
+standard-facet fast path (index check, no dynamic_cast), locale released,
+strlen, `widen(' ')`, `time_put::put` with the ostreambuf_iterator in two
+registers. NOTE: put_time overflowing the 64-byte buffer does not set
+badbit (the iterator only records failure); only the `<< long` fraction does,
+which is when "Failed to format timestamp" is thrown.
+New layout constants: TimestampFormatter_SIZE, MemoryOutputStream_SIZE,
+MemoryOutputStreambuf_SIZE, StdBasicIos_SIZE, StdIosBase_SIZE,
+TimestampFormatterConfig_SIZE.
+Gate: `timestamp_formatter_checks()` in the unwind probe (11 formats x 4
+precisions x UTC/POSIX-TZ local x 4 times, overflow and throw, chrono
+overload, ctor/format/delete allocation logs). Controls caught (4): fill
+char; millisecond divisor; %T split; failbit check.

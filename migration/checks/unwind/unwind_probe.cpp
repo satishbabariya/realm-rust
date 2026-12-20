@@ -61,6 +61,7 @@
 #include <realm/util/bson/regular_expression.hpp>
 #include <iomanip>
 #include <realm/impl/simulated_failure.hpp>
+#include <realm/util/timestamp_formatter.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4445,6 +4446,63 @@ void simulated_failure_checks()
     }
 }
 
+// util/timestamp_formatter.cpp: every precision, formats with and without a
+// seconds split (%S, %T, none, trailing %, %%S, long segments on the heap),
+// UTC and a POSIX TZ for localtime, a result that overflows the 64-byte
+// buffer (throws), the chrono overload, and allocation logs of the ctor.
+void timestamp_formatter_checks()
+{
+    using realm::util::TimestampFormatter;
+    std::printf("timestamp_formatter:\n");
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    const char* formats[] = {"%FT%T%z", "%Y-%m-%d %H:%M:%S", "%Y", "%H:%M:%S!", "date %d/%m/%Y time %H:%M:%S zone %Z",
+                             "%", "%%S %%T x", "%S", "[%T]", "%A %B %d %Y %H:%M:%S %p %j %U %W %c %x %X %Z", "%c %c %c %S tail"};
+    for (const char* f : formats) {
+        for (int p = 0; p < 4; ++p) {
+            for (bool utc : {true, false}) {
+                TimestampFormatter::Config config;
+                config.utc_time = utc;
+                config.precision = TimestampFormatter::Precision(p);
+                config.format = f;
+                alloc_begin();
+                auto* tf = new TimestampFormatter(config);
+                alloc_end("ctor");
+                for (std::pair<std::time_t, long> t :
+                     {std::pair<std::time_t, long>{0, 0}, {1700000000, 123456789}, {-86401, 999999999}, {951782400, 5}}) {
+                    try {
+                        alloc_begin();
+                        auto sv = tf->format(t.first, t.second);
+                        alloc_end("format");
+                        std::printf("  [%s] p=%d utc=%d t=%lld -> %zu [%.*s]\n", f, p, int(utc), (long long)t.first,
+                                    sv.size(), int(sv.size()), sv.data());
+                    }
+                    catch (const std::exception& e) {
+                        alloc_end("format");
+                        std::printf("  [%s] p=%d utc=%d t=%lld threw %s: %s\n", f, p, int(utc), (long long)t.first,
+                                    typeid(e).name(), e.what());
+                    }
+                }
+                alloc_begin();
+                delete tf;
+                alloc_end("delete");
+            }
+        }
+    }
+    TimestampFormatter def;
+    auto tp = std::chrono::system_clock::time_point(std::chrono::seconds(1234567890)) + std::chrono::microseconds(42);
+    auto sv = def.format(tp);
+    std::printf("  default chrono -> [%.*s]\n", int(sv.size()), sv.data());
+    TimestampFormatter::Config c2;
+    c2.utc_time = true;
+    c2.precision = TimestampFormatter::Precision::microseconds;
+    TimestampFormatter tf2(c2);
+    sv = tf2.format(tp);
+    std::printf("  utc micro chrono -> [%.*s]\n", int(sv.size()), sv.data());
+    unsetenv("TZ");
+    tzset();
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4865,6 +4923,7 @@ int main()
     json_parser_checks();
     bson_regex_checks();
     simulated_failure_checks();
+    timestamp_formatter_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
