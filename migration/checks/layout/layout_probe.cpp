@@ -99,6 +99,7 @@
 #include <realm/table_view.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <realm/util/serializer.hpp>
+#include <realm/group_writer.hpp>
 #undef private
 #undef protected
 
@@ -132,6 +133,36 @@ struct DbAllocSteal {
     }
 };
 template struct DbAllocSteal<&DB::m_alloc>;
+
+// Same trick for DB::m_logger and Transaction::db (both private).
+struct DbLoggerTag {
+    friend std::shared_ptr<util::Logger> DB::*db_logger_member(DbLoggerTag);
+};
+template <std::shared_ptr<util::Logger> DB::*M>
+struct DbLoggerSteal {
+    friend std::shared_ptr<util::Logger> DB::*db_logger_member(DbLoggerTag)
+    {
+        return M;
+    }
+};
+template struct DbLoggerSteal<&DB::m_logger>;
+struct TrDbTag {
+    friend DBRef Transaction::*tr_db_member(TrDbTag);
+};
+template <DBRef Transaction::*M>
+struct TrDbSteal {
+    friend DBRef Transaction::*tr_db_member(TrDbTag)
+    {
+        return M;
+    }
+};
+template struct TrDbSteal<&Transaction::db>;
+template <class C, class T>
+static size_t member_offset(T C::*mp)
+{
+    alignas(C) static char buf[sizeof(C)];
+    return size_t(reinterpret_cast<char*>(&(reinterpret_cast<C*>(buf)->*mp)) - buf);
+}
 
 // util::bad_alloc's vtable, to locate both of its vptrs.
 extern "C" const char util_invalid_argument_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE");
@@ -1661,6 +1692,83 @@ int main()
         std::pair<size_t, bool> (SetBase::*sia)(Mixed) = &SetBase::insert_any;
         std::printf("pub const SetBase_insert_any_VSLOT: usize = %zu;\n", slot(sia));
         OFF(Group, m_table_names);
+        {
+            // group_writer.cpp (unit 83)
+            SZ(GroupWriter);
+            OFF(GroupWriter, m_group);
+            OFF(GroupWriter, m_alloc);
+            OFF(GroupWriter, m_durability);
+            OFF(GroupWriter, m_window_mgr);
+            OFF(GroupWriter, m_free_positions);
+            OFF(GroupWriter, m_free_lengths);
+            OFF(GroupWriter, m_free_versions);
+            OFF(GroupWriter, m_current_version);
+            OFF(GroupWriter, m_oldest_reachable_version);
+            OFF(GroupWriter, m_top_ref_map);
+            OFF(GroupWriter, m_any_new_unreachables);
+            OFF(GroupWriter, m_free_space_size);
+            OFF(GroupWriter, m_locked_space_size);
+            OFF(GroupWriter, m_evacuation_limit);
+            OFF(GroupWriter, m_backoff);
+            OFF(GroupWriter, m_logical_size);
+            OFF(GroupWriter, m_not_free_in_file);
+            OFF(GroupWriter, m_under_evacuation);
+            OFF(GroupWriter, m_size_map);
+            OFF(GroupWriter, m_evacuation_progress);
+            std::printf("pub const GroupWriter_FreeSpaceEntry_SIZE: usize = %zu;\n", sizeof(GroupWriter::FreeSpaceEntry));
+            std::printf("pub const GroupWriter_FreeSpaceEntry_ref: usize = %zu;\n", offsetof(GroupWriter::FreeSpaceEntry, ref));
+            std::printf("pub const GroupWriter_FreeSpaceEntry_size: usize = %zu;\n", offsetof(GroupWriter::FreeSpaceEntry, size));
+            std::printf("pub const GroupWriter_FreeSpaceEntry_released_at_version: usize = %zu;\n",
+                        offsetof(GroupWriter::FreeSpaceEntry, released_at_version));
+            SZ(WriteWindowMgr);
+            OFF(WriteWindowMgr, m_alloc);
+            OFF(WriteWindowMgr, m_durability);
+            OFF(WriteWindowMgr, m_map_windows);
+            OFF(WriteWindowMgr, m_window_alignment);
+            OFF(WriteWindowMgr, m_write_marker);
+            std::printf("pub const WriteWindowMgr_num_map_windows: usize = %d;\n", WriteWindowMgr::num_map_windows);
+            SZ(GroupCommitter);
+            OFF(GroupCommitter, m_group);
+            OFF(GroupCommitter, m_alloc);
+            OFF(GroupCommitter, m_durability);
+            OFF(GroupCommitter, m_window_mgr);
+            SZ(VersionInfo);
+            OFF(VersionInfo, top_ref);
+            OFF(VersionInfo, logical_file_size);
+            OFF(VersionInfo, reachable_blocks);
+            std::printf("pub const RbNodeVersionInfo_SIZE: usize = %zu;\n",
+                        sizeof(std::_Rb_tree_node<std::pair<const uint64_t, VersionInfo>>));
+            std::printf("pub const RbNodePairSizeT_SIZE: usize = %zu;\n",
+                        sizeof(std::_Rb_tree_node<std::pair<const size_t, size_t>>));
+            std::printf("pub const FileMapChar_SIZE: usize = %zu;\n", sizeof(util::File::Map<char>));
+            std::printf("pub const Durability_Full: i32 = %d;\n", int(DBOptions::Durability::Full));
+            std::printf("pub const Durability_MemOnly: i32 = %d;\n", int(DBOptions::Durability::MemOnly));
+            std::printf("pub const Durability_Unsafe: i32 = %d;\n", int(DBOptions::Durability::Unsafe));
+            OFF(Group, m_alloc);
+            OFF(Group, m_tables);
+            std::printf("pub const Group_s_table_name_ndx: usize = %zu;\n", Group::s_table_name_ndx);
+            std::printf("pub const Group_s_table_refs_ndx: usize = %zu;\n", Group::s_table_refs_ndx);
+            std::printf("pub const Group_s_file_size_ndx: usize = %zu;\n", Group::s_file_size_ndx);
+            std::printf("pub const Group_s_free_pos_ndx: usize = %zu;\n", Group::s_free_pos_ndx);
+            std::printf("pub const Group_s_free_size_ndx: usize = %zu;\n", Group::s_free_size_ndx);
+            std::printf("pub const Group_s_free_version_ndx: usize = %zu;\n", Group::s_free_version_ndx);
+            std::printf("pub const Group_s_version_ndx: usize = %zu;\n", Group::s_version_ndx);
+            std::printf("pub const Group_s_evacuation_point_ndx: usize = %zu;\n", Group::s_evacuation_point_ndx);
+            OFF(SlabAlloc, m_attach_mode);
+            OFF(SlabAlloc, m_file);
+            OFF(SlabAlloc, m_virtual_file_size);
+            std::printf("pub const SlabAlloc_attach_Heap: i32 = %d;\n", int(SlabAlloc::attach_Heap));
+            std::printf("pub const SlabAlloc_attach_SharedFile: i32 = %d;\n", int(SlabAlloc::attach_SharedFile));
+            std::printf("pub const SlabAlloc_flags_SelectBit: u8 = %d;\n", int(SlabAlloc::flags_SelectBit));
+            std::printf("pub const SlabAlloc_Header_SIZE: usize = %zu;\n", sizeof(SlabAlloc::Header));
+            std::printf("pub const SlabAlloc_Header_m_top_ref: usize = %zu;\n", offsetof(SlabAlloc::Header, m_top_ref));
+            std::printf("pub const SlabAlloc_Header_m_file_format: usize = %zu;\n",
+                        offsetof(SlabAlloc::Header, m_file_format));
+            std::printf("pub const SlabAlloc_Header_m_flags: usize = %zu;\n", offsetof(SlabAlloc::Header, m_flags));
+            std::printf("pub const DB_m_logger: usize = %zu;\n", member_offset(db_logger_member(DbLoggerTag{})));
+            std::printf("pub const Transaction_db: usize = %zu;\n", member_offset(tr_db_member(TrDbTag{})));
+            std::printf("pub const Logger_Level_detail: i32 = %d;\n", int(util::Logger::Level::detail));
+        }
         {
             alignas(Transaction) static char tbuf[sizeof(Transaction)];
             auto* t = reinterpret_cast<Transaction*>(tbuf);

@@ -128,7 +128,7 @@ unsafe fn m_getter(this: *const u8) -> Pmf {
 
 /// `Allocator::is_read_only(ref)`: `ref < m_baseline`.
 #[inline]
-unsafe fn alloc_is_read_only(alloc: *const u8, r#ref: usize) -> bool {
+pub(crate) unsafe fn alloc_is_read_only(alloc: *const u8, r#ref: usize) -> bool {
     let baseline = &*alloc.add(L::Allocator_m_baseline).cast::<core::sync::atomic::AtomicUsize>();
     r#ref < baseline.load(core::sync::atomic::Ordering::Relaxed)
 }
@@ -150,7 +150,7 @@ unsafe fn alloc(this: *mut u8, init_size: usize, new_width: usize) {
 
 /// `Array::ensure_minimum_width(value)` (inline)
 #[inline]
-unsafe fn ensure_minimum_width(this: *mut u8, value: i64) {
+pub(crate) unsafe fn ensure_minimum_width(this: *mut u8, value: i64) {
     if value >= m_lbound(this) && value <= m_ubound(this) {
         return;
     }
@@ -168,7 +168,7 @@ unsafe fn set_header_size(this: *mut u8, value: usize) {
 
 /// `Array::get_byte_size()` (inline)
 #[inline]
-unsafe fn get_byte_size(this: *const u8) -> usize {
+pub(crate) unsafe fn get_byte_size(this: *const u8) -> usize {
     let header = m_data(this).sub(HEADER_SIZE);
     calc_byte_size(get_wtype_from_header(header), m_size(this), m_width(this))
 }
@@ -629,7 +629,7 @@ pub unsafe extern "C-unwind" fn do_write_shallow(this: *const u8, out: *mut u8) 
 }
 
 /// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)` (inline)
-unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, only_if_modified: bool) -> usize {
+pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, only_if_modified: bool) -> usize {
     if only_if_modified && alloc_is_read_only(alloc, r#ref) {
         return r#ref;
     }
