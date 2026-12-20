@@ -3056,3 +3056,23 @@ source (freed when `info_3` dies). uname failure throws
 SSO/heap strings and logs allocations; also runs the inline string version.
 Controls caught (4): min-capacity rule; buffer hand-back in move-assign;
 utsname field index; osname text.
+
+## Unit 70: util/enum.cpp
+
+`_impl::EnumMapper` ctor (C1/C2) and `parse` (module `enum_mapper.rs`;
+`enum` is a Rust keyword). The two `std::map`s are built node by node as
+libstdc++ 13 does: C++17 `map::emplace(k, v)` is `lower_bound` then, only if
+the key is absent, `_M_emplace_hint_unique` (72-byte node, pair constructed
+with an exact-capacity string copy, `_Rb_tree_insert_and_rebalance` from
+libstdc++.so). A duplicate allocates nothing: `REALM_ASSERT(was_inserted)` is
+compiled out (no terminate call in the object). The insertion slot of an
+absent key is unique, so a plain descent picks the same parent and side as
+the hint path. `ctype<char>::tolower` of the classic locale only maps A..Z.
+`value_to_name` keeps the original case (tolower happens after its emplace).
+New layout constants: EnumMapper_*, RbNodeIntString_SIZE,
+PairIntString_second, RbNodeStringInt_SIZE, PairStringInt_second.
+Gate: `enum_checks()` in the unwind probe (four tables incl. empty, value and
+case-folded duplicates, non-ASCII and long names; prints both trees' shape and
+colours, allocation logs, parse results, and `util::Enum` << / >>).
+Controls caught (4): ignore_case fold skipped; duplicate-value insert; parse
+always found; inverted insertion side.

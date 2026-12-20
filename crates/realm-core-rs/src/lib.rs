@@ -160,6 +160,8 @@ pub mod resource_limits;
 pub mod cli_args;
 #[cfg(not(test))]
 pub mod platform_info;
+#[cfg(not(test))]
+pub mod enum_mapper;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
