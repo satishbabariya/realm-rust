@@ -219,7 +219,7 @@ unsafe fn sp_add_ref(ctrl: *mut u8) {
 // --- LogCategory -------------------------------------------------------------------
 
 #[inline]
-unsafe fn cat_name(c: *const u8) -> &'static [u8] {
+pub(crate) unsafe fn cat_name(c: *const u8) -> &'static [u8] {
     s_bytes(c.add(CAT_NAME))
 }
 
@@ -524,7 +524,7 @@ unsafe fn throw_system_error_noexcept(e: i32) -> ! {
 /// `Logger::Logger() noexcept`: thresholds `new` (value-initialized),
 /// `m_category = LogCategory::realm`, then
 /// `m_category.set_default_level_threshold(this)`.
-unsafe fn logger_base_ctor(o: *mut u8) {
+pub(crate) unsafe fn logger_base_ctor(o: *mut u8) {
     *fld::<*const u8>(o, 0) = vt_point(&raw const VTABLE_LOGGER, 16);
     let t = operator_new(THRESHOLDS_SIZE);
     core::ptr::write_bytes(t, 0, THRESHOLDS_SIZE);
@@ -679,7 +679,7 @@ pub unsafe extern "C-unwind" fn local_threshold_logger_do_log(this: *mut u8, cat
 // --- destructors -------------------------------------------------------------------
 
 /// `~Logger()`: its vptr, then `m_threshold_base` freed.
-unsafe fn logger_base_dtor(o: *mut u8) {
+pub(crate) unsafe fn logger_base_dtor(o: *mut u8) {
     *fld::<*const u8>(o, 0) = vt_point(&raw const VTABLE_LOGGER, 16);
     let t = *fld::<*mut u8>(o, LG_THRESHOLD_BASE);
     if !t.is_null() {
@@ -821,6 +821,11 @@ pub unsafe extern "C" fn sp_inplace_get_deleter(this: *mut u8, ti: *const u8) ->
 #[repr(transparent)]
 pub struct Slot(*const u8);
 unsafe impl Sync for Slot {}
+impl Slot {
+    pub(crate) const fn new(p: *const u8) -> Self {
+        Slot(p)
+    }
+}
 
 macro_rules! logger_rtti {
     ($ts:ident, $ts_sym:literal, $name:literal, $ti:ident, $ti_sym:literal, $base:expr,

@@ -292,8 +292,8 @@ unsafe fn insert_char(os: *mut u8, c: u8) {
 /// `std::string_view` returned in RAX (length) / RDX (pointer).
 #[repr(C)]
 pub struct StringView {
-    len: usize,
-    ptr: *const u8,
+    pub(crate) len: usize,
+    pub(crate) ptr: *const u8,
 }
 
 #[export_name = "_ZN5realm4util18TimestampFormatter6formatEll"]
