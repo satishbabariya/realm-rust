@@ -158,6 +158,7 @@ extern "C-unwind" {
     fn locale_ctor(this: *mut u8);
     #[link_name = "_ZNSt8ios_baseC2Ev"]
     fn ios_base_ctor(this: *mut u8);
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNSt8ios_baseD2Ev"]
     fn ios_base_dtor(this: *mut u8);
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E"]

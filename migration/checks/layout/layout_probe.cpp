@@ -1831,6 +1831,58 @@ int main()
             std::printf("pub const DB_m_logger: usize = %zu;\n", member_offset(db_logger_member(DbLoggerTag{})));
             std::printf("pub const Transaction_db: usize = %zu;\n", member_offset(tr_db_member(TrDbTag{})));
             std::printf("pub const Logger_Level_detail: i32 = %d;\n", int(util::Logger::Level::detail));
+            // unit 85: group.cpp
+            SZ(Group);
+            OFF(Group, m_local_alloc);
+            OFF(Group, m_file_format_version);
+            OFF(Group, m_last_seen_mapping_version);
+            OFF(Group, m_table_accessors);
+            OFF(Group, m_accessor_mutex);
+            OFF(Group, m_num_tables);
+            OFF(Group, m_is_writable);
+            OFF(Group, m_notify_handler);
+            OFF(Group, m_schema_change_handler);
+            OFF(Group, m_tables_to_clear);
+            {
+                using ClusterTreeIterator = ClusterTree::Iterator;
+                SZ(ClusterTreeIterator);
+                OFF(ClusterTreeIterator, m_leaf);
+                OFF(ClusterTreeIterator, m_key);
+                OFF(ClusterTreeIterator, m_obj);
+            }
+            std::printf("pub const Group_s_hist_version_ndx: usize = %zu;\n", Group::s_hist_version_ndx);
+            std::printf("pub const Group_s_sync_file_id_ndx: usize = %zu;\n", Group::s_sync_file_id_ndx);
+            std::printf("pub const Group_s_group_max_size: usize = %zu;\n", Group::s_group_max_size);
+            std::printf("pub const Group_max_table_name_length: usize = %zu;\n", Group::max_table_name_length);
+            std::printf("pub const Group_g_current_file_format_version: i32 = %d;\n", Group::g_current_file_format_version);
+            SZ(TableKeyIterator);
+            OFF(TableKeyIterator, m_group);
+            OFF(TableKeyIterator, m_pos);
+            OFF(TableKeyIterator, m_index_in_group);
+            OFF(TableKeyIterator, m_table_key);
+            std::printf("pub const Group_TableWriter_SIZE: usize = %zu;\n", sizeof(Group::TableWriter));
+            std::printf("pub const Group_TableWriter_m_group: usize = %zu;\n", offsetof(Group::TableWriter, m_group));
+            std::printf("pub const Group_DefaultTableWriter_SIZE: usize = %zu;\n", sizeof(Group::DefaultTableWriter));
+            std::printf("pub const Group_DefaultTableWriter_m_should_write_history: usize = %zu;\n", offsetof(Group::DefaultTableWriter, m_should_write_history));
+            std::printf("pub const Group_HistoryInfo_SIZE: usize = %zu;\n", sizeof(Group::TableWriter::HistoryInfo));
+            SZ(Table);
+            OFF(Table, m_tombstones);
+            OFF(Table, m_repl);
+            OFF(Table, m_is_frozen);
+            OFF(Table, m_own_ref);
+            OFF(Allocator, m_debug_watch);
+            OFF(WrappedAllocator, m_alloc);
+            std::printf("pub const Table_cookie_void: u64 = %llu;\n", (unsigned long long)Table::cookie_void);
+            std::printf("pub const Table_cookie_removed: u64 = %llu;\n", (unsigned long long)Table::cookie_removed);
+            std::printf("pub const Table_cookie_transaction_ended: u64 = %llu;\n", (unsigned long long)Table::cookie_transaction_ended);
+            using TransactLogParser = _impl::TransactLogParser;
+            SZ(TransactLogParser);
+            OFF(TransactLogParser, m_input_buffer);
+            OFF(TransactLogParser, m_input);
+            OFF(TransactLogParser, m_input_begin);
+            OFF(TransactLogParser, m_input_end);
+            OFF(TransactLogParser, m_string_buffer);
+            std::printf("pub const Table_max_string_size: usize = %zu;\n", size_t(Table::max_string_size));
         }
         {
             alignas(Transaction) static char tbuf[sizeof(Transaction)];
@@ -2018,6 +2070,17 @@ int main()
         std::printf("pub const BPlusTreeBase_erase_VSLOT: usize = %zu;\n", slot(&BPlusTreeBase::erase));
         std::printf("pub const BPlusTreeBase_swap_VSLOT: usize = %zu;\n", slot(&BPlusTreeBase::swap));
         std::printf("pub const Replication_set_insert_VSLOT: usize = %zu;\n", slot(&Replication::set_insert));
+        // unit 85: group.cpp
+        std::printf("pub const Replication_add_class_VSLOT: usize = %zu;\n", slot(&Replication::add_class));
+        std::printf("pub const Replication_add_class_with_primary_key_VSLOT: usize = %zu;\n", slot(&Replication::add_class_with_primary_key));
+        std::printf("pub const Replication_erase_class_VSLOT: usize = %zu;\n", slot(&Replication::erase_class));
+        std::printf("pub const Replication_rename_class_VSLOT: usize = %zu;\n", slot(&Replication::rename_class));
+        std::printf("pub const Replication_get_history_type_VSLOT: usize = %zu;\n", slot(&Replication::get_history_type));
+        std::printf("pub const Group_is_frozen_VSLOT: usize = %zu;\n", slot(&Group::is_frozen));
+        std::printf("pub const Group_get_repl_VSLOT: usize = %zu;\n", slot(&Group::get_repl));
+        std::printf("pub const TableWriter_write_names_VSLOT: usize = %zu;\n", slot(&Group::TableWriter::write_names));
+        std::printf("pub const TableWriter_write_tables_VSLOT: usize = %zu;\n", slot(&Group::TableWriter::write_tables));
+        std::printf("pub const TableWriter_write_history_VSLOT: usize = %zu;\n", slot(&Group::TableWriter::write_history));
         std::printf("pub const Replication_set_erase_VSLOT: usize = %zu;\n", slot(&Replication::set_erase));
         std::printf("pub const Replication_set_clear_VSLOT: usize = %zu;\n", slot(&Replication::set_clear));
         std::printf("pub const JSONOutputMode_xjson_plus: i32 = %d;\n", int(output_mode_xjson_plus));

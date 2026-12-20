@@ -7282,8 +7282,415 @@ static void alloc_slab_checks()
     check(std::system(cmd.c_str()) == 0, "as cleanup");
 }
 
+// ---- group.cpp ----
+//
+// Every trace opens a Group through DB and compacts through Group::write, but
+// the table catalogue errors, the accessor recycler, the in-memory/buffer/file
+// constructors, write_to_mem, the schema-change parse in advance_transact, the
+// top-array validation messages and the pk-table helper are driven here. The
+// written bytes are hashed, so this runs in a child without ASLR (heap bits
+// reach node padding, see group_writer_checks).
+
+static void gr_tables(const char* what, realm::Group& g)
+{
+    std::printf("  %s: size %zu attached %d used %zu tables", what, g.size(), int(g.is_attached()),
+                g.is_attached() ? g.get_used_space() : size_t(0));
+    for (auto k : g.get_table_keys())
+        std::printf(" %u:%s", unsigned(k.value), std::string(g.get_table_name(k)).c_str());
+    std::printf(" allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+}
+
+static std::string g_gr_dir;
+
+template <class F>
+static void gr_try(const char* label, F f)
+{
+    alloc_begin();
+    try {
+        f();
+        g_alloc_log = false;
+        std::printf("  %s: ok allocs %zu fnv %016llx\n", label, g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    }
+    catch (const realm::Exception& e) {
+        g_alloc_log = false;
+        std::printf("  %s: %s code %d what \"%s\" allocs %zu fnv %016llx\n", label, typeid(e).name(), int(e.code()),
+                    fifo_scrub(e.what(), g_gr_dir).c_str(), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    }
+    catch (const std::exception& e) {
+        g_alloc_log = false;
+        std::printf("  %s: %s what \"%s\" allocs %zu fnv %016llx\n", label, typeid(e).name(), e.what(), g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+    }
+}
+
+static uint64_t gr_bytes_fnv(const char* p, size_t n)
+{
+    Fnv h;
+    for (size_t i = 0; i < n; ++i)
+        h.add(uint64_t(uint8_t(p[i])));
+    return h.h;
+}
+
+static void group_child()
+{
+    using namespace realm;
+    char tmpl[] = "/tmp/unwind_grXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    g_gr_dir = dir;
+
+    // In-memory group: the catalogue and its errors.
+    alloc_begin();
+    auto g = std::make_unique<Group>();
+    g_alloc_log = false;
+    gr_tables("empty", *g);
+    TableKey ka, kb, kp;
+    ColKey ci, cs, cl, cpk;
+    gr_try("add tables", [&] {
+        ka = g->add_table("class_A")->get_key();
+        kb = g->add_table("class_B", Table::Type::Embedded)->get_key();
+        auto p = g->add_table_with_primary_key("class_P", type_String, "id", true);
+        kp = p->get_key();
+        cpk = p->get_primary_key_column();
+        auto a = g->get_table(ka);
+        ci = a->add_column(type_Int, "i");
+        cs = a->add_column(type_String, "s");
+        cl = a->add_column(*p, "link");
+        for (int i = 0; i < 40; ++i) {
+            auto o = a->create_object();
+            o.set(ci, int64_t(i * 7));
+            o.set(cs, std::string(size_t(i % 20), char('a' + i % 26)));
+        }
+        p->create_object_with_primary_key(StringData("k1"));
+        p->create_object_with_primary_key(StringData());
+    });
+    gr_tables("populated", *g);
+    gr_try("add duplicate", [&] { g->add_table("class_A"); });
+    gr_try("add too long", [&] { g->add_table(std::string(64, 'x')); });
+    gr_try("add pk duplicate", [&] { g->add_table_with_primary_key("class_A", type_Int, "pk"); });
+    gr_try("get_or_add existing", [&] { g->get_or_add_table("class_A"); });
+    gr_try("get_or_add new", [&] { g->get_or_add_table("class_C"); });
+    gr_try("get_or_add pk", [&] {
+        auto t = g->get_or_add_table_with_primary_key("class_Q", type_Int, "pk");
+        std::printf("    pk table %s\n", std::string(t->get_name()).c_str());
+    });
+    gr_try("get bad key", [&] { g->get_table(TableKey(4711)); });
+    gr_try("find/has", [&] {
+        std::printf("    has A %d has Z %d find B %u\n", int(g->has_table("class_A")), int(g->has_table("class_Z")),
+                    unsigned(g->find_table("class_B").value));
+        std::printf("    get Z null %d\n", int(!g->get_table("class_Z")));
+    });
+    gr_try("rename to existing", [&] { g->rename_table("class_C", "class_A"); });
+    gr_try("rename missing", [&] { g->rename_table("class_Z", "class_Y"); });
+    gr_try("rename", [&] { g->rename_table("class_C", "class_Renamed"); });
+    gr_try("remove link target", [&] { g->remove_table("class_P"); });
+    gr_try("remove missing", [&] { g->remove_table("class_Nope"); });
+    gr_try("remove bad key", [&] { g->remove_table(TableKey(999)); });
+    gr_try("remove", [&] { g->remove_table("class_Renamed"); });
+    gr_tables("after edits", *g);
+
+    // ObjLink lookups.
+    gr_try("get_object", [&] {
+        auto a = g->get_table(ka);
+        auto k = a->begin()->get_key();
+        Obj o = g->get_object(ObjLink(ka, k));
+        std::printf("    i %lld\n", (long long)o.get<int64_t>(ci));
+        Obj m = g->try_get_object(ObjLink(ka, ObjKey(123456)));
+        std::printf("    try missing valid %d\n", int(bool(m)));
+        g->get_object(ObjLink(ka, ObjKey(123456)));
+    });
+    gr_try("get_object bad table", [&] { g->get_object(ObjLink(TableKey(999), ObjKey(0))); });
+    gr_try("validate_primary_columns", [&] { g->validate_primary_columns(); });
+
+    // Serialise: write_to_mem, write(path), write(ostream), reopen.
+    BinaryData mem;
+    gr_try("write_to_mem", [&] {
+        mem = g->write_to_mem();
+        std::printf("    size %zu fnv %016llx\n", mem.size(), (unsigned long long)gr_bytes_fnv(mem.data(), mem.size()));
+    });
+    std::string path = dir + "/g.realm";
+    gr_try("write path", [&] {
+        g->write(path);
+        size_t n = 0;
+        uint64_t h = gw_file_fnv(path, n);
+        std::printf("    size %zu fnv %016llx\n", n, (unsigned long long)h);
+    });
+    gr_try("write path exists", [&] { g->write(path); });
+    gr_try("write path version", [&] {
+        std::string p2 = dir + "/g2.realm";
+        g->write(p2, nullptr, 17, true);
+        size_t n = 0;
+        uint64_t h = gw_file_fnv(p2, n);
+        std::printf("    size %zu fnv %016llx\n", n, (unsigned long long)h);
+        Group g7(p2);
+        std::printf("    top %zu free %zu hsize %zu\n", g7.m_top.size(), Group::get_free_space_size(g7.m_top),
+                    Group::get_history_size(g7.m_top));
+    });
+    gr_try("write ostream", [&] {
+        std::ostringstream os;
+        g->write(os, true);
+        std::string b = os.str();
+        std::printf("    size %zu fnv %016llx\n", b.size(), (unsigned long long)gr_bytes_fnv(b.data(), b.size()));
+    });
+    gr_try("open buffer", [&] {
+        Group g2(mem, false);
+        gr_tables("buffer", g2);
+        std::printf("    equal %d\n", int(g2 == *g));
+        auto pk = g2.get_table("class_P");
+        std::printf("    pk rows %zu\n", pk->size());
+    });
+    gr_try("open file", [&] {
+        Group g3(path);
+        gr_tables("file", g3);
+        std::printf("    equal %d hist %d sync %llu\n", int(g3 == *g), g3.get_history_schema_version(),
+                    (unsigned long long)g3.get_sync_file_id());
+    });
+    gr_try("open missing", [&] { Group g4(dir + "/missing.realm"); });
+    gr_try("open garbage buffer", [&] {
+        static char junk[64] = "this is not a realm file at all, nope";
+        Group g5(BinaryData(junk, sizeof junk), false);
+    });
+    gr_try("open owned buffer", [&] {
+        BinaryData copy = g->write_to_mem();
+        Group g6(copy, true);
+        gr_tables("owned", g6);
+    });
+    gr_try("compare differ", [&] {
+        Group a, b;
+        a.add_table("class_X");
+        b.add_table("class_Y");
+        std::printf("    equal %d\n", int(a == b));
+        b.remove_table("class_Y");
+        b.add_table("class_X");
+        std::printf("    equal %d\n", int(a == b));
+    });
+    std::free(const_cast<char*>(mem.data()));
+
+    // pk-table helper (realm-core's pre-v10 "pk" table layout).
+    gr_try("pk table", [&] {
+        auto pkt = g->add_table("pk");
+        auto ct = pkt->add_column(type_String, "pk_table");
+        auto cp = pkt->add_column(type_String, "pk_property");
+        auto o1 = pkt->create_object();
+        o1.set(ct, "P");
+        o1.set(cp, "id");
+        auto o2 = pkt->create_object();
+        o2.set(ct, "A");
+        o2.set(cp, "s");
+        auto o3 = pkt->create_object();
+        o3.set(ct, "a_rather_long_class_name_here");
+        o3.set(cp, "nothing");
+        auto o4 = pkt->create_object();
+        o4.set(ct, "A");
+        o4.set(cp, "i");
+        g->add_table("class_a_rather_long_class_name_here");
+        auto m = g->get_primary_key_columns_from_pk_table(pkt);
+        std::printf("    entries %zu\n", m.size());
+        for (auto& [t, c] : m)
+            std::printf("    %s -> %lld\n", std::string(t->get_name()).c_str(), (long long)c.value);
+    });
+    gr_try("pk table missing class", [&] {
+        auto pkt = g->get_table("pk");
+        auto o = pkt->create_object();
+        o.set(pkt->get_column_key("pk_table"), "Missing");
+        g->get_primary_key_columns_from_pk_table(pkt);
+    });
+
+    // Accessor recycler: many tables removed in one go (> 100 recycled).
+    gr_try("recycler", [&] {
+        Group r;
+        std::vector<TableKey> keys;
+        for (int i = 0; i < 130; ++i)
+            keys.push_back(r.add_table(util::format("class_T%1", i))->get_key());
+        for (int i = 0; i < 130; i += 2)
+            r.remove_table(keys[i]);
+        for (int i = 0; i < 20; ++i)
+            r.add_table(util::format("class_U%1", i))->add_column(type_Int, "x");
+        gr_tables("recycled", r);
+    });
+    g.reset();
+
+    // validate_top_array messages.
+    {
+        SlabAlloc alloc;
+        alloc.attach_empty();
+        auto top_case = [&](const char* label, std::vector<int64_t> vals, std::optional<size_t> fs,
+                            std::optional<uint64_t> ver) {
+            Array top(alloc);
+            top.create(Array::type_HasRefs);
+            for (auto v : vals)
+                top.add(v);
+            gr_try(label, [&] { Group::validate_top_array(top, alloc, fs, ver); });
+            top.destroy();
+        };
+        alloc.m_baseline.store(4096);
+        top_case("top size 4", {8, 16, 1 + 2 * 64, 1}, {}, {});
+        top_case("top size 2 opt", {8, 16}, 128, 9);
+        top_case("top ok", {8, 16, 1 + 2 * 64}, {}, {});
+        top_case("top bad logical", {8, 16, 1 + 2 * 9000}, 77, {});
+        top_case("top bad names ref", {0, 16, 1 + 2 * 64}, {}, 3);
+        top_case("top unaligned", {8, 12, 1 + 2 * 64}, 64, 5);
+        top_case("top beyond", {8, 1024, 1 + 2 * 64}, {}, {});
+        top_case("top 12", {8, 16, 1 + 2 * 64, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {}, {});
+        top_case("top 13", {8, 16, 1 + 2 * 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 1, 2);
+        alloc.detach();
+    }
+
+    // read_only_version_check on buffer-attached allocators.
+    {
+        Group src;
+        src.add_table("class_RO");
+        BinaryData img = src.write_to_mem();
+        auto ro_case = [&](const char* label, int fmt, bool zero_top) {
+            std::string bytes(img.data(), img.size());
+            int sel = bytes[23] & 1;
+            if (fmt >= 0)
+                bytes[16 + 4 + sel] = char(fmt);
+            SlabAlloc a;
+            gr_try(label, [&] {
+                ref_type top = a.attach_buffer(bytes.data(), bytes.size());
+                std::printf("    v %d\n", Group::read_only_version_check(a, zero_top ? 0 : top, dir + "/ro.realm"));
+            });
+        };
+        ro_case("ro current", -1, false);
+        ro_case("ro v0 empty", 0, true);
+        ro_case("ro v0 top", 0, false);
+        ro_case("ro v23", 23, false);
+        std::free(const_cast<char*>(img.data()));
+    }
+
+    // History helpers on a fresh group.
+    gr_try("history", [&] {
+        Group h;
+        h.prepare_top_for_history(Replication::hist_SyncClient, 3, 99);
+        Array hist(h.m_alloc);
+        hist.create(Array::type_Normal);
+        for (int i = 0; i < 300; ++i)
+            hist.add(i * 1000);
+        h.m_top.set(Group::s_hist_ref_ndx, hist.get_ref());
+        std::printf("    hist %d sync %llu hsize %zu top %zu\n", h.get_history_schema_version(),
+                    (unsigned long long)h.get_sync_file_id(), Group::get_history_size(h.m_top), h.m_top.size());
+        _impl::History::version_type v;
+        int ht, hv;
+        Group::get_version_and_history_info(h.m_top, v, ht, hv);
+        std::printf("    v %llu type %d ver %d\n", (unsigned long long)v, ht, hv);
+        h.prepare_top_for_history(Replication::hist_SyncClient, 3, 99);
+        h.clear_history();
+        std::printf("    cleared top %zu ref %zu\n", h.m_top.size(), size_t(h.m_top.get(Group::s_hist_ref_ndx)));
+        h.m_top.truncate(3);
+        h.prepare_top_for_history(Replication::hist_InRealm, 1, 0);
+        std::printf("    top %zu\n", h.m_top.size());
+    });
+
+    // advance_transact: schema-change detection by parsing the history.
+    {
+        std::string dbp = dir + "/adv.realm";
+        auto db = DB::create(make_in_realm_history(), dbp);
+        auto rt = db->start_read();
+        int notified = 0;
+        rt->set_schema_change_notification_handler([&] {
+            ++notified;
+        });
+        auto step = [&](const char* label, auto&& fn) {
+            {
+                auto wt = db->start_write();
+                fn(*wt);
+                wt->commit();
+            }
+            gr_try(label, [&] {
+                rt->advance_read();
+                std::printf("    notified %d tables %zu\n", notified, rt->size());
+            });
+        };
+        step("adv add table", [](Transaction& t) {
+            t.add_table("class_Adv")->add_column(type_Int, "v");
+        });
+        step("adv data only", [](Transaction& t) {
+            auto tb = t.get_table("class_Adv");
+            for (int i = 0; i < 50; ++i)
+                tb->create_object().set("v", int64_t(i));
+            tb->begin()->set("v", int64_t(-5));
+            tb->remove_object(tb->begin()->get_key());
+        });
+        step("adv collections", [](Transaction& t) {
+            auto tb = t.get_table("class_Adv");
+            auto cl = tb->add_column_list(type_Int, "l");
+            auto cd = tb->add_column_dictionary(type_Int, "d");
+            auto cst = tb->add_column_set(type_String, "st");
+            auto cm = tb->add_column(type_Mixed, "m", true);
+            auto o = tb->create_object();
+            auto l = o.get_list<int64_t>(cl);
+            for (int i = 0; i < 5; ++i)
+                l.add(i);
+            l.move(0, 3);
+            l.set(1, 77);
+            l.remove(2);
+            auto d = o.get_dictionary(cd);
+            d.insert("short", 1);
+            d.insert(std::string(300, 'k'), 2);
+            d.insert("short", 3);
+            d.erase("short");
+            auto s = o.get_set<String>(cst);
+            s.insert("x");
+            s.insert("y");
+            s.erase("x");
+            o.set_collection(cm, CollectionType::List);
+            auto ml = o.get_list_ptr<Mixed>(cm);
+            ml->insert_collection(0, CollectionType::Dictionary);
+            auto md = ml->get_dictionary(0);
+            md->insert("z", 5);
+            l.clear();
+            d.clear();
+            s.clear();
+        });
+        step("adv rename/erase column", [](Transaction& t) {
+            auto tb = t.get_table("class_Adv");
+            tb->rename_column(tb->get_column_key("v"), "w");
+            tb->remove_column(tb->get_column_key("l"));
+        });
+        step("adv rename/remove table", [](Transaction& t) {
+            t.add_table("class_Tmp");
+            t.rename_table("class_Tmp", "class_Tmp2");
+            t.remove_table("class_Tmp2");
+        });
+        rt->set_schema_change_notification_handler(nullptr);
+        step("adv no handler", [](Transaction& t) {
+            t.add_table("class_Late");
+        });
+    }
+    std::filesystem::remove_all(dir);
+}
+
+void group_checks()
+{
+    std::printf("group:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "group fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RGROUP_CHILD", "1", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "group child");
+}
+
 int main()
 {
+    if (std::getenv("RGROUP_CHILD")) {
+        g_alloc_log = false;
+        group_child();
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RGW_CHILD")) {
         group_writer_child();
         return failures ? 1 : 0;
@@ -7385,6 +7792,7 @@ int main()
     encrypted_file_mapping_checks();
     group_writer_checks();
     alloc_slab_checks();
+    group_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

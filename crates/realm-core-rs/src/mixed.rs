@@ -83,6 +83,7 @@ static HEX_CHARS_WITH_PREFIX: [u8; 25] = *b"\0\0\0\0\0\0\0\00123456789ABCDEF\0";
 extern "C" {
     #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
     fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm8TableRefptEv"]
     fn table_ref_arrow(this: *const u8) -> *const u8;
     #[link_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]

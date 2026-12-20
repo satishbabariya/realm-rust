@@ -453,10 +453,12 @@ extern "C-unwind" {
     fn table_get_opposite_column(table: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm8TableRefdeEv"]
     fn tableref_deref(r: *const TableRef) -> *mut u8;
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row_ndx: usize);
     #[link_name = "_ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkE"]

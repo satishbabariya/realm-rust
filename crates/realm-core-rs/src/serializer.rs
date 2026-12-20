@@ -79,6 +79,7 @@ extern "C-unwind" {
     fn table_get_opposite_table(t: *const u8, col_key: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
     fn table_get_opposite_column(t: *const u8, col_key: i64) -> i64;
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
     #[allow(clashing_extern_declarations)]
