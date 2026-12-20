@@ -78,6 +78,7 @@
 // db_options.hpp (guarded), which db.hpp includes again below.
 #include <realm/db_options.hpp>
 #include <ctime>
+#include <realm/util/memory_stream.hpp>
 #undef private
 #undef protected
 
@@ -1059,6 +1060,17 @@ int main()
         std::printf("pub const UtilInvalidArg_vptr0: usize = %zu;\n", size_t(vp0 - vt));
         std::printf("pub const UtilInvalidArg_vptr1: usize = %zu;\n", size_t(vp1 - vt));
         std::printf("pub const StdLogicError_SIZE: usize = %zu;\n", sizeof(std::logic_error));
+    }
+    {
+        // util/memory_stream.cpp: MemoryInputStreambuf's cursor members.
+        std::printf("pub const MemoryInputStreambuf_SIZE: usize = %zu;\n", sizeof(util::MemoryInputStreambuf));
+        std::printf("pub const MemoryInputStreambuf_m_begin: usize = %zu;\n", offsetof(util::MemoryInputStreambuf, m_begin));
+        std::printf("pub const MemoryInputStreambuf_m_end: usize = %zu;\n", offsetof(util::MemoryInputStreambuf, m_end));
+        std::printf("pub const MemoryInputStreambuf_m_curr: usize = %zu;\n", offsetof(util::MemoryInputStreambuf, m_curr));
+        std::printf("pub const IosBase_beg: i32 = %d;\npub const IosBase_cur: i32 = %d;\npub const IosBase_end: i32 = %d;\n",
+                    int(std::ios_base::beg), int(std::ios_base::cur), int(std::ios_base::end));
+        std::printf("pub const IosBase_in: i32 = %d;\n", int(std::ios_base::in));
+        std::printf("pub const StdFpos_SIZE: usize = %zu;\n", sizeof(std::streampos));
     }
     return 0;
 }
