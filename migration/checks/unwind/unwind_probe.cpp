@@ -2340,6 +2340,75 @@ void exceptions_checks()
     });
 }
 
+// error_codes.cpp: every code's name and categories, from_string on names,
+// prefixes and odd views, the list builders (with their allocations), and
+// operator<<.
+void error_codes_checks()
+{
+    using namespace realm;
+    std::printf("error_codes:\n");
+    alloc_begin();
+    std::vector<ErrorCodes::Error> codes = ErrorCodes::get_all_codes();
+    alloc_end("get_all_codes");
+    std::printf("  codes %zu cap %zu\n", codes.size(), codes.capacity());
+    std::string line;
+    unsigned long hash = 0;
+    auto describe = [&](int c) {
+        auto code = ErrorCodes::Error(c);
+        std::string_view s = ErrorCodes::error_string(code);
+        unsigned cat = ErrorCodes::error_categories(code).m_value;
+        ErrorCodes::Error back = ErrorCodes::from_string(s);
+        std::ostringstream os;
+        os << code;
+        char b[160];
+        std::snprintf(b, sizeof b, "%d=%.*s/%u/%d/%d ", c, int(s.size()), s.data(), cat, int(back),
+                      int(os.str() == s));
+        line += b;
+    };
+    for (auto c : codes)
+        describe(int(c));
+    for (int c : {0, 2000000, -1, 1, 999, 1000, 4999, 2147483647, -2147483647 - 1})
+        describe(c);
+    for (char ch : line)
+        hash = hash * 131 + (unsigned char)ch;
+    std::printf("  described %zu bytes hash %lx\n", line.size(), hash);
+    std::printf("  %s\n", line.substr(0, 600).c_str());
+    std::printf("  %s\n", line.substr(line.size() - 400).c_str());
+    for (int c = -10; c < 5000; ++c) {
+        unsigned cat = ErrorCodes::error_categories(ErrorCodes::Error(c)).m_value;
+        if (cat)
+            hash = hash * 31 + unsigned(c) * 7 + cat;
+    }
+    std::printf("  categories -10..5000 hash %lx\n", hash);
+    const char buf[] = "BadVersionXYZ";
+    for (std::string_view sv :
+         {std::string_view(""), std::string_view(), std::string_view("Bad"), std::string_view(buf, 10),
+          std::string_view(buf), std::string_view("badversion"), std::string_view("APIKeyAlreadyExists"),
+          std::string_view("WrongTransactionState"), std::string_view("WrongTransactionStateX"),
+          std::string_view("Z"), std::string_view("A"), std::string_view("unknown"), std::string_view("OK"),
+          std::string_view("UnknownError"), std::string_view("RuntimeError\0x", 14)}) {
+        std::printf("  from_string(%zu:%.*s) = %d\n", sv.size(), int(sv.size()), sv.data(),
+                    int(ErrorCodes::from_string(sv)));
+    }
+    alloc_begin();
+    std::vector<std::string_view> names = ErrorCodes::get_all_names();
+    alloc_end("get_all_names");
+    alloc_begin();
+    auto list = ErrorCodes::get_error_list();
+    alloc_end("get_error_list");
+    bool same = names.size() == codes.size() && list.size() == codes.size();
+    for (size_t i = 0; same && i < names.size(); ++i)
+        same = list[i].first == names[i] && list[i].second == codes[i] && names[i].data()[names[i].size()] == 0;
+    std::printf("  names %zu cap %zu, list %zu cap %zu, consistent %d, first %.*s last %.*s\n", names.size(),
+                names.capacity(), list.size(), list.capacity(), int(same), int(names.front().size()),
+                names.front().data(), int(names.back().size()), names.back().data());
+    alloc_begin();
+    { auto v = ErrorCodes::get_all_codes(); }
+    { auto v = ErrorCodes::get_all_names(); }
+    { auto v = ErrorCodes::get_error_list(); }
+    alloc_end("build+destroy");
+}
+
 int main()
 {
     using namespace realm;
@@ -2407,6 +2476,7 @@ int main()
     tokenizer_checks();
     global_key_extract_checks();
     exceptions_checks();
+    error_codes_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

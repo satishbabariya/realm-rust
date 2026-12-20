@@ -55,3 +55,4 @@ column_binary.cpp
 global_key.cpp
 tokenizer.cpp
 exceptions.cpp
+error_codes.cpp
