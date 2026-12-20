@@ -74,6 +74,10 @@
 #include <realm/replication.hpp>
 #include <realm/column_binary.hpp>
 #include <realm/impl/cont_transact_hist.hpp>
+// backup_restore.hpp has no include guard: reach it once, opened up, through
+// db_options.hpp (guarded), which db.hpp includes again below.
+#include <realm/db_options.hpp>
+#include <ctime>
 #undef private
 #undef protected
 
@@ -985,6 +989,42 @@ int main()
         std::printf("pub const Replication_hist_InRealm: i32 = %d;\n", int(Replication::hist_InRealm));
         std::printf("pub const Instruction_RenameColumn: i64 = %d;\n", int(_impl::instr_RenameColumn));
         std::printf("pub const Instruction_TypedLinkChange: i64 = %d;\n", int(_impl::instr_TypedLinkChange));
+    }
+    {
+        // backup_restore.cpp: BackupHandler, and the AppendToFileLogger that
+        // ensure_logger() builds inline (Logger -> StreamLogger -> File,
+        // File::Streambuf, std::ostream).
+        SZ(BackupHandler);
+        OFF(BackupHandler, m_path);
+        OFF(BackupHandler, m_prefix);
+        OFF(BackupHandler, m_time_buf);
+        std::printf("pub const BackupHandler_m_time_buf_SIZE: usize = %zu;\n", sizeof(BackupHandler::m_time_buf));
+        OFF(BackupHandler, m_accepted_versions);
+        OFF(BackupHandler, m_delete_versions);
+        OFF(BackupHandler, m_logger);
+        using util::AppendToFileLogger;
+        using util::Logger;
+        using util::LogCategory;
+        using util::StreamLogger;
+        SZ(AppendToFileLogger);
+        OFF(Logger, m_threshold_base);
+        OFF(Logger, m_level_thresholds);
+        OFF(Logger, m_category);
+        std::printf("pub const Logger_ThresholdLevels_SIZE: usize = %zu;\n", sizeof(Logger::ThresholdLevels));
+        OFF(StreamLogger, m_out);
+        OFF(AppendToFileLogger, m_file);
+        OFF(AppendToFileLogger, m_streambuf);
+        OFF(AppendToFileLogger, m_out);
+        using FileStreambuf = util::File::Streambuf;
+        SZ(FileStreambuf);
+        OFF(FileStreambuf, m_file);
+        OFF(FileStreambuf, m_buffer);
+        std::printf("pub const StdOstream_SIZE: usize = %zu;\n", sizeof(std::ostream));
+        OFF(LogCategory, m_index);
+        std::printf("pub const LogLevel_info: i32 = %d;\n", int(Logger::Level::info));
+        std::printf("pub const LogLevel_error: i32 = %d;\n", int(Logger::Level::error));
+        std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
+        std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
     }
     return 0;
 }

@@ -1970,3 +1970,49 @@ Negative controls:
 | changeset stored one byte short | caught by diff-test (all 30) |
 | TableKey sign-extended in `typed_link_change` | caught by unwind-check (only after fixing the probe; first two attempts were not caught: devirtualised call, then key values never reached) |
 | ColKey + 1 in `rename_column` | caught by unwind-check |
+
+## backup_restore.cpp (unit 40)
+
+`BackupHandler` is constructed on every `DB::open`, which also calls
+`must_restore_from_backup`, `cleanup_backups` and `backup_realm_if_needed`,
+so all 30 traces reach it. None of it changes the `.realm` bytes, so the
+behaviour is checked by `backup_checks()` in the unwind probe.
+
+- **New infra: `cxx::try_catch_all`.** The unit has four `catch (...)`
+  blocks. Rust cannot catch a C++ exception (`catch_unwind` aborts on a
+  foreign exception), so `cxx.rs` now carries a hand-written
+  `realm_rs_try_catch_all(f, data)` in `global_asm!` with GCC's LSDA for
+  `try { f(data); } catch (...) {}`: one call-site entry with a catch-all
+  action whose pad runs `__cxa_begin_catch` / `__cxa_end_catch` and returns
+  1, and a terminate region (no pad, action 0) around `__cxa_end_catch`.
+  It uses the comdat `DW.ref.__gxx_personality_v0` like GCC does.
+- `ensure_logger` mirrors the inline `make_unique<AppendToFileLogger>`
+  construction step by step (Logger thresholds `new(0x3c)`, category
+  `realm` + `set_default_level_threshold`, `File` ctor in append mode,
+  `File::Streambuf` with `new[4096]`, `ios_base` + `basic_ios::init`), with
+  a staged drop guard that undoes exactly what was built when a step throws.
+  `AppendToFileLogger`'s D0/D1/D2, vtable and typeinfo are first emitted by
+  backup_restore.o, so Rust defines them.
+- The two static vectors are filled by a Rust `.init_array` function (exact
+  `new(0x1c)` / `new(0x30)` like the C++ initializer lists, then
+  `__cxa_atexit`). Deviation: they are now built before the C++ static
+  initializers instead of at this object's slot among them. No trace or
+  determinism run moved.
+- `m_path` is copy-assigned (libstdc++ 30-capacity rule), the prefix is
+  move-assigned, and each vector is copied with an exact allocation only
+  when the source is non-empty, as the oracle's code does.
+- Logging writes only when `thresholds[storage.m_index] <= level` (info 4,
+  error 6), then calls virtual slot 2 (`do_log`).
+- Mangling slips that only the link caught: the ctor's third parameter is
+  `RKS9_ISt4pairIiiESaISF_EE` (not `S8_`/`SD_`), and `accepted_versions_`
+  has an 18-character name. A wrong name means Rust's symbol is unused and
+  the linker extracts backup_restore.o again.
+
+Negative controls (diff-test cannot see this unit; all via unwind-check):
+
+| Control | Result |
+|---|---|
+| `diff > max_age` -> `<` in `cleanup_backups` | caught (wrong backups removed) |
+| `size > 6` -> `>= 6` in `get_prefix_from_path` | caught (`.realm` prefix) |
+| `restore_from_backup` skips the move | caught |
+| catch-all call-site without a landing pad | caught (terminate on FileAccessError from removing a directory) |

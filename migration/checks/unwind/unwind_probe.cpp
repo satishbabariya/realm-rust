@@ -42,6 +42,12 @@
 #include <realm/obj.hpp>
 #include <realm/replication.hpp>
 #include <realm/history.hpp>
+#include <realm/db_options.hpp>
+#include <dirent.h>
+#include <utime.h>
+#include <sys/stat.h>
+#include <fstream>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <limits>
@@ -812,6 +818,171 @@ void history_checks()
                 uint8_t(b[2]), (unsigned long long)h.h);
 }
 
+// backup_restore: everything runs in a fresh directory; only names relative to
+// it are printed, and log lines lose their timestamp (and the age, which
+// depends on the clock) so the two stacks' output can match.
+static std::string g_bdir;
+
+static void backup_list(const char* what)
+{
+    std::vector<std::string> names;
+    if (DIR* d = opendir(g_bdir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            std::string n = e->d_name;
+            if (n == "." || n == "..")
+                continue;
+            struct stat st;
+            std::string full = g_bdir + "/" + n;
+            stat(full.c_str(), &st);
+            names.push_back(n + (S_ISDIR(st.st_mode) ? "/" : "") + ":" + std::to_string(S_ISDIR(st.st_mode) ? 0 : st.st_size));
+        }
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    std::printf("%s:", what);
+    for (auto& n : names)
+        std::printf(" %s", n.c_str());
+    std::printf("\n");
+}
+
+static void backup_log(const char* file)
+{
+    std::ifstream in(g_bdir + "/" + file);
+    std::string line;
+    while (std::getline(in, line)) {
+        auto p = line.find(" : ");
+        if (p != std::string::npos)
+            line = line.substr(p + 3);
+        auto a = line.find("(age ");
+        if (a != std::string::npos)
+            line = line.substr(0, a + 4);
+        auto d = line.find(g_bdir);
+        while (d != std::string::npos) {
+            line.replace(d, g_bdir.size(), "<dir>");
+            d = line.find(g_bdir);
+        }
+        std::printf("  log %s\n", line.c_str());
+    }
+}
+
+static void backup_make(const char* name, size_t size, bool old)
+{
+    std::string full = g_bdir + "/" + name;
+    {
+        std::ofstream out(full, std::ios::binary);
+        for (size_t i = 0; i < size; ++i)
+            out.put(char('a' + i % 26));
+    }
+    if (old) {
+        utimbuf t{1000000, 1000000};
+        utime(full.c_str(), &t);
+    }
+}
+
+void backup_checks()
+{
+    using namespace realm;
+    std::printf("backup_restore\n");
+    for (auto& v : BackupHandler::accepted_versions_)
+        std::printf(" accepted %d", v);
+    std::printf("\n");
+    for (auto& v : BackupHandler::delete_versions_)
+        std::printf(" delete %d/%d", v.first, v.second);
+    std::printf("\n");
+    for (const char* p : {"a.realm", "x/foo.realm", ".realm", "x.realm", "abc.", "abc", "a", "r.realmx", "dir/.realm.",
+                          "123456789012345678901234567890.realm", "123456789012345678901234567890"})
+        std::printf("prefix(%s) = %s\n", p, BackupHandler::get_prefix_from_path(p).c_str());
+
+    char tmpl[] = "/tmp/unwind_backupXXXXXX";
+    g_bdir = mkdtemp(tmpl);
+    std::string path = g_bdir + "/r.realm";
+    backup_make("r.realm", 100, false);
+    {
+        BackupHandler bh(path, BackupHandler::accepted_versions_, BackupHandler::delete_versions_);
+        std::printf("prefix ok %d\n", int(bh.get_prefix() == g_bdir + "/r."));
+        std::printf("accepted 24:%d 10:%d 9:%d 0:%d\n", int(bh.is_accepted_file_format(24)),
+                    int(bh.is_accepted_file_format(10)), int(bh.is_accepted_file_format(9)),
+                    int(bh.is_accepted_file_format(0)));
+        std::printf("must_restore 0:%d 24:%d 9:%d\n", int(bh.must_restore_from_backup(0)),
+                    int(bh.must_restore_from_backup(24)), int(bh.must_restore_from_backup(9)));
+        bh.restore_from_backup();
+        bh.backup_realm_if_needed(0, 24);
+        bh.backup_realm_if_needed(24, 24);
+        bh.backup_realm_if_needed(25, 24);
+        backup_list("no backup");
+        bh.backup_realm_if_needed(23, 24);
+        backup_list("backup v23");
+        bh.backup_realm_if_needed(23, 24);
+        backup_list("again v23");
+        std::printf("must_restore 9:%d 30:%d\n", int(bh.must_restore_from_backup(9)),
+                    int(bh.must_restore_from_backup(30)));
+    }
+    backup_make("r.realm", 40, false);
+    {
+        BackupHandler bh(path, BackupHandler::accepted_versions_, BackupHandler::delete_versions_);
+        bh.restore_from_backup();
+        backup_list("restored");
+        bh.restore_from_backup();
+        backup_list("restore twice");
+        backup_make("r.v22.backup.realm", 8, true);
+        backup_make("r.v21.backup.realm", 9, false);
+        backup_make("r.v24.backup.realm", 10, true);
+        backup_make("r.v11.backup.realm", 11, true);
+        std::string dir20 = g_bdir + "/r.v20.backup.realm";
+        mkdir(dir20.c_str(), 0700);
+        utimbuf t{1000000, 1000000};
+        utime(dir20.c_str(), &t);
+        bh.cleanup_backups();
+        backup_list("cleaned");
+        rmdir(dir20.c_str());
+    }
+    {
+        // A missing realm: get_free_space throws (swallowed), copy throws
+        // (swallowed), and the .part file is tried for removal.
+        BackupHandler bh(g_bdir + "/missing.realm", {7, 6}, {{6, 0}});
+        bh.backup_realm_if_needed(6, 7);
+        backup_list("missing");
+        std::printf("must_restore 5:%d\n", int(bh.must_restore_from_backup(5)));
+        backup_make("missing.v6.backup.realm", 3, true);
+        std::printf("must_restore 5:%d\n", int(bh.must_restore_from_backup(5)));
+        bh.cleanup_backups();
+        backup_list("missing cleaned");
+    }
+    {
+        BackupHandler bh(g_bdir + "/e", {}, {});
+        std::printf("empty prefix ok %d accepted %d must_restore %d\n", int(bh.get_prefix() == g_bdir + "/e."),
+                    int(bh.is_accepted_file_format(1)), int(bh.must_restore_from_backup(1)));
+        bh.restore_from_backup();
+        bh.cleanup_backups();
+    }
+    {
+        // A target inside a missing directory: the logger's file cannot be
+        // opened, so ensure_logger throws out of backup_realm_if_needed.
+        BackupHandler bh(g_bdir + "/nodir/x.realm", {2}, {});
+        bool caught = false;
+        try {
+            bh.backup_realm_if_needed(1, 2);
+        }
+        catch (const std::exception& e) {
+            caught = true;
+            std::string w = e.what();
+            auto d = w.find(g_bdir);
+            if (d != std::string::npos)
+                w.replace(d, g_bdir.size(), "<dir>");
+            std::printf("nodir: %s\n", w.c_str());
+        }
+        std::printf("nodir caught %d\n", int(caught));
+    }
+    backup_log("r.realm.backup-log");
+    backup_log("missing.realm.backup-log");
+    for (const char* n : {"r.realm", "r.realm.backup-log", "r.v21.backup.realm", "r.v24.backup.realm",
+                          "missing.realm.backup-log", "missing.v6.backup.realm", "r.v23.backup.realm",
+                          "r.v22.backup.realm", "r.v11.backup.realm"})
+        std::remove((g_bdir + "/" + n).c_str());
+    backup_list("left");
+    rmdir(g_bdir.c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -864,6 +1035,7 @@ int main()
     decimal128_checks();
     mixed_checks();
     history_checks();
+    backup_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

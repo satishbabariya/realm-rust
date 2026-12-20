@@ -50,6 +50,8 @@ pub mod decimal128;
 pub mod mixed;
 #[cfg(not(test))]
 pub mod history;
+#[cfg(not(test))]
+pub mod backup_restore;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
