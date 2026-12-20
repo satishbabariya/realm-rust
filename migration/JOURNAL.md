@@ -2558,3 +2558,44 @@ Negative controls (unwind-check):
 | `"Unknown"` for an unknown code | caught |
 | `error_string` searches from the end | not caught: equivalent (all codes are unique) |
 | `OperationAborted` dropped from the runtime_error arm | caught |
+
+## replication.cpp (unit 55)
+
+- `replication.rs` defines every T symbol plus the header-inline virtuals,
+  D0/D1/D2, and `_ZTS`/`_ZTI`/`_ZTV` for `realm::Replication`: replication.o
+  was the first archive definer of the vtable and RTTI, so leaving them to
+  C++ re-extracts the object. The vtable has 41 slots in oracle order;
+  `rename_column` and `typed_link_change` come from history.rs.
+- ABI: `add_class_with_primary_key(..., StringData pk_name, ...)` passes the
+  16-byte StringData on the stack once the integer registers run out, while
+  later integer arguments still use registers. Declaring it as two `usize`
+  parameters crashed; take it by value as a `repr(C)` struct.
+- Logging: `would_log(level)` compares against the logger's OWN category
+  (`Realm.Storage` for DBLogger); `Logger::log` then checks the message's
+  category (`Realm.Storage.Object`). Arguments (`Mixed::to_string(80)`, the
+  path vectors) are evaluated before either check, so they run even when
+  nothing is logged.
+- `track_new_object` mirrors libstdc++ `reserve(2*table_index)` and
+  `resize` (fill 0xff, growth `size + max(size, extra)`, sized deletes).
+- `list_move` skips the instruction when the translated indexes agree, as
+  `TransactLogEncoder::collection_move` does; unreachable via the API
+  (`Lst::move` returns on `from == to`, `swap_repl` orders the indexes).
+- Collection salts come from a default-seeded static mt19937, so they match
+  across stacks for the same process history.
+- Probe `replication_checks()`: four logger threshold combinations over a
+  schema / create / mutate / erase script, printing Object-category log
+  lines (DB prefix stripped: its hash is pointer-derived) and the changeset
+  hash per txn, then two allocation-log phases. String `Set`s are kept out
+  of the allocation log: the earlier mixed.rs port builds
+  `Mixed::to_string` without operator new (C++ `+81 +161 -81 +86 ...`,
+  Rust `+87 -87`). That is a mixed.rs deviation, not this unit's.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| `reserve(3*idx)` in track_new_object | caught |
+| log format `'%2' [%3]` | caught |
+| newly-created shortcut ignored in do_select_obj | caught |
+| would_log uses `>` | caught |
+| list_move emits equal indexes | not caught: unreachable (see above) |

@@ -90,6 +90,7 @@
 // opened up; DB::m_alloc is reached through an explicit-instantiation member
 // pointer instead (see DbAllocTag).
 #include <realm/db.hpp>
+#include <realm/list.hpp>
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
@@ -1311,6 +1312,79 @@ int main()
         std::printf("pub const StdStringbuf_M_string: usize = %zu;\n", off);
         std::printf("pub const StdOstringstream_rdbuf: usize = %zu;\n",
                     size_t(sb - reinterpret_cast<const char*>(&os)));
+    }
+    {
+        // replication.cpp: the selection state, the inline Table/CollectionBase
+        // accessors it uses (get_column_name, is_embedded, get_owner_key,
+        // get_table), the virtual slots it calls, and the encoder instructions.
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        OFF(Replication, m_selected_obj_is_newly_created);
+        OFF(ClusterTree, m_root);
+        OFF(Table, m_spec);
+        OFF(Table, m_leaf_ndx2spec_ndx);
+        OFF(Table, m_table_type);
+        std::printf("pub const Table_Type_Embedded: u8 = %d;\n", int(Table::Type::Embedded));
+        std::printf("pub const CollectionBase_get_obj_VSLOT: usize = %zu;\n", slot(&CollectionBase::get_obj));
+        std::printf("pub const CollectionBase_get_col_key_VSLOT: usize = %zu;\n", slot(&CollectionBase::get_col_key));
+        std::printf("pub const CollectionBase_get_stable_path_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::get_stable_path));
+        std::printf("pub const CollectionBase_get_short_path_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::get_short_path));
+        std::printf("pub const CollectionBase_translate_index_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::translate_index));
+        std::printf("pub const CollectionBase_size_VSLOT: usize = %zu;\n", slot(&CollectionBase::size));
+        {
+            alignas(Lst<ObjKey>) static char lbuf[sizeof(Lst<ObjKey>)];
+            auto* lst = reinterpret_cast<Lst<ObjKey>*>(lbuf);
+            const CollectionBase* cb = lst;
+            std::printf("pub const LstObjKey_COLLECTION_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<const char*>(cb) - lbuf));
+        }
+        {
+            void (util::Logger::*f)(const util::LogCategory&, util::Logger::Level, const std::string&) =
+                &util::Logger::do_log;
+            std::printf("pub const Logger_do_log_VSLOT: usize = %zu;\n", slot(f));
+        }
+        std::printf("pub const Logger_Level_trace: i32 = %d;\n", int(util::Logger::Level::trace));
+        std::printf("pub const Logger_Level_debug: i32 = %d;\n", int(util::Logger::Level::debug));
+        std::printf("pub const Logger_max_width_of_value: usize = %zu;\n", size_t(util::Logger::max_width_of_value));
+        SZ(PathElement);
+        OFF(PathElement, int_val);
+        OFF(PathElement, m_type);
+        std::printf("pub const PathElement_Type_column: i32 = %d;\n", int(PathElement::Type::column));
+        std::printf("pub const PathElement_Type_key: i32 = %d;\n", int(PathElement::Type::key));
+        OFF(StableIndex, m_is_column);
+        OFF(StableIndex, m_col_index);
+        std::printf("pub const ColAttr_List: u32 = %d;\n", int(col_attr_List));
+        std::printf("pub const ColAttr_Dictionary: u32 = %d;\n", int(col_attr_Dictionary));
+        std::printf("pub const ColAttr_Set: u32 = %d;\n", int(col_attr_Set));
+        std::printf("pub const ColAttr_Collection: u32 = %d;\n", int(col_attr_Collection));
+        std::printf("pub const ColType_Link: u32 = %d;\n", int(col_type_Link));
+        std::printf("pub const Mixed_TYPE_LINK: u32 = %d;\n", int(type_Link) + 1);
+        std::printf("pub const ObjKey_SIZE: usize = %zu;\n", sizeof(ObjKey));
+        using namespace _impl;
+        std::printf("pub const Instruction_InsertGroupLevelTable: i64 = %d;\n", int(instr_InsertGroupLevelTable));
+        std::printf("pub const Instruction_EraseGroupLevelTable: i64 = %d;\n", int(instr_EraseGroupLevelTable));
+        std::printf("pub const Instruction_RenameGroupLevelTable: i64 = %d;\n", int(instr_RenameGroupLevelTable));
+        std::printf("pub const Instruction_CreateObject: i64 = %d;\n", int(instr_CreateObject));
+        std::printf("pub const Instruction_RemoveObject: i64 = %d;\n", int(instr_RemoveObject));
+        std::printf("pub const Instruction_Set: i64 = %d;\n", int(instr_Set));
+        std::printf("pub const Instruction_SetDefault: i64 = %d;\n", int(instr_SetDefault));
+        std::printf("pub const Instruction_InsertColumn: i64 = %d;\n", int(instr_InsertColumn));
+        std::printf("pub const Instruction_EraseColumn: i64 = %d;\n", int(instr_EraseColumn));
+        std::printf("pub const Instruction_CollectionInsert: i64 = %d;\n", int(instr_CollectionInsert));
+        std::printf("pub const Instruction_CollectionSet: i64 = %d;\n", int(instr_CollectionSet));
+        std::printf("pub const Instruction_CollectionMove: i64 = %d;\n", int(instr_CollectionMove));
+        std::printf("pub const Instruction_CollectionErase: i64 = %d;\n", int(instr_CollectionErase));
+        std::printf("pub const Instruction_CollectionClear: i64 = %d;\n", int(instr_CollectionClear));
+        std::printf("pub const Replication_hist_None: i32 = %d;\n", int(Replication::hist_None));
+        std::printf("pub const Replication_hist_OutOfRealm: i32 = %d;\n", int(Replication::hist_OutOfRealm));
+        std::printf("pub const Replication_hist_SyncClient: i32 = %d;\n", int(Replication::hist_SyncClient));
+        std::printf("pub const Replication_hist_SyncServer: i32 = %d;\n", int(Replication::hist_SyncServer));
     }
     return 0;
 }
