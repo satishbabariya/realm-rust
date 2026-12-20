@@ -58,6 +58,8 @@
 #include <realm/util/enum.hpp>
 #include <functional>
 #include <realm/util/json_parser.hpp>
+#include <realm/util/bson/regular_expression.hpp>
+#include <iomanip>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4380,6 +4382,46 @@ void json_parser_checks()
     std::printf("  bad ec=%d %s %s\n", ec2.value(), ec2.category().name(), ec2.message().c_str());
 }
 
+// util/bson/regular_expression.cpp: both constructors (option strings with
+// every flag, repeats, an invalid char after a long pattern so the unwind
+// frees it), pattern() copies, options(), and operator<< with and without a
+// field width.
+void bson_regex_checks()
+{
+    using realm::bson::RegularExpression;
+    std::printf("bson_regex:\n");
+    for (const char* pat : {"", "a.c", "^[a-z]+(foo|bar)*\\d{2,}$ long pattern"}) {
+        for (const char* opts : {"", "i", "imsx", "xsmi", "iiii", "mx", "iq", "Q", "m\xff"}) {
+            alloc_begin();
+            try {
+                RegularExpression re(pat, std::string(opts));
+                std::string p = re.pattern();
+                std::ostringstream os;
+                os << re.options();
+                alloc_end("ctor");
+                std::printf("  [%s]/[%s] -> opts=%d pattern=%zu/%zu out=%s\n", pat, opts, int(re.options()), p.size(),
+                            p.capacity(), os.str().c_str());
+            }
+            catch (const std::runtime_error& e) {
+                alloc_end("ctor");
+                std::printf("  [%s]/[%s] threw %s: %s\n", pat, opts, typeid(e).name(), e.what());
+            }
+        }
+    }
+    for (int o : {0, 1, 6, 15, 16, -1}) {
+        alloc_begin();
+        RegularExpression re(std::string("pattern-with-more-than-15"), RegularExpression::Option(o));
+        alloc_end("ctor(opt)");
+        std::ostringstream os;
+        os << std::setw(3) << std::setfill('*') << re.options() << "|";
+        std::printf("  opt %d -> %d width-out=%s\n", o, int(re.options()), os.str().c_str());
+    }
+    RegularExpression def;
+    std::ostringstream os;
+    os << def.options();
+    std::printf("  default -> %d [%s] [%s]\n", int(def.options()), def.pattern().c_str(), os.str().c_str());
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4798,6 +4840,7 @@ int main()
     platform_info_checks();
     enum_checks();
     json_parser_checks();
+    bson_regex_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -73,3 +73,4 @@ util/cli_args.cpp
 util/platform_info.cpp
 util/enum.cpp
 util/json_parser.cpp
+util/bson/regular_expression.cpp
