@@ -1353,6 +1353,144 @@ void terminate_checks()
     });
 }
 
+// util/backtrace.cpp: Backtrace's copy / move / print with fixed strings,
+// capture() (its frames differ between the stacks, so only their shape is
+// printed), and materialize_message (what() of util::runtime_error).
+namespace {
+std::string bt_text(const realm::util::Backtrace& bt)
+{
+    std::ostringstream os;
+    bt.print(os);
+    return os.str() + (os.bad() ? "<bad>" : "");
+}
+void bt_show(const char* what, const realm::util::Backtrace& bt)
+{
+    std::printf("  %s: len %zu owns %d text \"", what, bt.m_len, bt.m_memory != nullptr);
+    std::string t = bt_text(bt);
+    for (char c : t)
+        std::printf(c == '\n' ? "\\n" : "%c", c);
+    std::printf("\"\n");
+}
+struct NullMessage : realm::util::detail::ExceptionWithBacktraceBase {
+    const char* message() const noexcept override
+    {
+        return nullptr;
+    }
+};
+struct FixedMessage : realm::util::detail::ExceptionWithBacktraceBase {
+    const char* m;
+    explicit FixedMessage(const char* s)
+        : m(s)
+    {
+    }
+    const char* message() const noexcept override
+    {
+        return m;
+    }
+};
+void materialize_show(const char* what, const realm::util::detail::ExceptionWithBacktraceBase& e)
+{
+    const char* r = e.materialize_message();
+    const char* again = e.materialize_message();
+    std::string t = r ? r : "<null>";
+    std::string esc;
+    for (char c : t)
+        esc += c == '\n' ? std::string("\\n") : std::string(1, c);
+    std::printf("  %s: \"%s\" flag %d cap %zu same %d is_member %d\n", what, esc.c_str(),
+                int(e.m_has_materialized_message), e.m_materialized_message.capacity(), int(r == again),
+                int(r == e.m_materialized_message.c_str()));
+}
+} // namespace
+
+void backtrace_checks()
+{
+    using realm::util::Backtrace;
+    std::printf("backtrace:\n");
+    static const char* fixed[] = {"frame zero", "", "frame two with a longer text", "z"};
+    static const char* with_null[] = {"a", nullptr, "c"};
+    Backtrace empty;
+    bt_show("default", empty);
+    Backtrace f(nullptr, fixed, 4);
+    bt_show("fixed (borrowed)", f);
+    Backtrace one(nullptr, fixed, 1);
+    bt_show("one", one);
+    Backtrace z(nullptr, fixed, 0);
+    bt_show("zero len", z);
+    {
+        Backtrace c(f);
+        bt_show("copy", c);
+        // The copy is one block: pointers then strings.
+        std::printf("  copy layout: strs==memory %d first at +%td last at +%td\n",
+                    int(static_cast<const void*>(c.m_strs) == c.m_memory),
+                    c.m_strs[0] - static_cast<const char*>(c.m_memory),
+                    c.m_strs[3] - static_cast<const char*>(c.m_memory));
+        Backtrace c0(z);
+        bt_show("copy of zero len", c0);
+        Backtrace m(std::move(c));
+        bt_show("moved-to", m);
+        bt_show("moved-from", c);
+        Backtrace a(nullptr, fixed + 2, 1);
+        a = m;
+        bt_show("copy-assigned", a);
+        a = one;
+        bt_show("copy-assigned again", a);
+        a = a;
+        bt_show("self copy-assigned", a);
+        Backtrace b;
+        b = std::move(a);
+        bt_show("move-assigned", b);
+        bt_show("move-assigned source", a);
+        Backtrace n(nullptr, with_null, 3);
+        bt_show("null string", n);
+    }
+    {
+        Backtrace cap = Backtrace::capture();
+        bool all = cap.m_len > 1 && cap.m_memory != nullptr &&
+                   static_cast<const void*>(cap.m_strs) == cap.m_memory;
+        Backtrace copy(cap);
+        std::printf("  capture: frames>1 %d owned %d copy equal %d\n", int(all), int(cap.m_memory != nullptr),
+                    int(bt_text(copy) == bt_text(cap)));
+    }
+    for (int n : {0, 1, 2, 7, 8, 9, 20, 40}) {
+        std::string m(size_t(n), 'm');
+        FixedMessage e(m.c_str());
+        e.m_backtrace = Backtrace(nullptr, fixed, n % 5);
+        char label[32];
+        std::snprintf(label, sizeof label, "materialize %d/%d", n, n % 5);
+        materialize_show(label, e);
+    }
+    {
+        FixedMessage e("prefilled");
+        e.m_materialized_message.assign(100, 'p');
+        e.m_backtrace = Backtrace(nullptr, fixed, 1);
+        materialize_show("materialize into heap string", e);
+        FixedMessage e2("prefilled long message text over thirty bytes ............");
+        e2.m_materialized_message.assign(5, 'p');
+        e2.m_backtrace = Backtrace(nullptr, fixed, 4);
+        materialize_show("materialize long into short", e2);
+        FixedMessage e3("already");
+        e3.m_has_materialized_message = true;
+        e3.m_materialized_message = "kept";
+        materialize_show("already materialized", e3);
+    }
+    {
+        NullMessage e;
+        e.m_backtrace = Backtrace(nullptr, fixed, 2);
+        materialize_show("null message", e);
+        FixedMessage e2("x");
+        e2.m_backtrace = Backtrace(nullptr, with_null, 3);
+        materialize_show("null frame", e2);
+    }
+    try {
+        throw realm::util::runtime_error("util runtime_error text");
+    }
+    catch (const std::exception& e) {
+        std::string w = e.what();
+        std::printf("  runtime_error what() prefix: %d\n",
+                    int(w.rfind("util runtime_error text\nException backtrace:\n", 0) == 0));
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -1413,6 +1551,7 @@ int main()
     fifo_checks();
     status_checks();
     terminate_checks();
+    backtrace_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
