@@ -48,3 +48,4 @@ util/basic_system_errors.cpp
 util/memory_stream.cpp
 util/fifo_helper.cpp
 status.cpp
+util/terminate.cpp

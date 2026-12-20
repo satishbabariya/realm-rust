@@ -1082,5 +1082,12 @@ int main()
         std::printf("pub const S_IFMT: u32 = %u;\npub const S_IFIFO: u32 = %u;\n", unsigned(S_IFMT), unsigned(S_IFIFO));
         std::printf("pub const EEXIST: i32 = %d;\npub const ENOSYS: i32 = %d;\n", EEXIST, ENOSYS);
     }
+    {
+        // util/terminate.cpp
+        std::stringstream ss;
+        std::printf("pub const StdStringstream_rdbuf: usize = %zu;\n",
+                    size_t(reinterpret_cast<char*>(ss.rdbuf()) - reinterpret_cast<char*>(&ss)));
+        std::printf("pub const UtilBacktrace_SIZE: usize = %zu;\n", sizeof(util::Backtrace));
+    }
     return 0;
 }

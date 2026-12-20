@@ -1276,6 +1276,83 @@ void status_checks()
     }().c_str());
 }
 
+// util/terminate.cpp: the whole report, in a child process. Backtrace
+// frames ("<object>(<symbol>+0x..) [0x...]") differ between the stacks and
+// are dropped (their presence is printed); every other byte is compared.
+template <class F>
+void report_terminate_full(const char* what, F&& f)
+{
+    std::fflush(stdout);
+    int fds[2];
+    if (pipe(fds) != 0) {
+        check(false, "pipe");
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 2);
+        close(fds[0]);
+        f();
+        _exit(0);
+    }
+    close(fds[1]);
+    std::string out;
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0)
+        out.append(buf, size_t(n));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    std::string kept;
+    size_t frames = 0;
+    size_t pos = 0;
+    while (pos <= out.size()) {
+        size_t nl = out.find('\n', pos);
+        std::string line = out.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        bool frame = line.find(" [0x") != std::string::npos && !line.empty() && line.back() == ']';
+        if (frame)
+            ++frames;
+        else
+            kept += line + (nl == std::string::npos ? "" : "\\n");
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1;
+    }
+    std::printf("  %s: \"%s\" frames=%s | %s\n", what, kept.c_str(), frames ? "yes" : "no",
+                WIFSIGNALED(status) ? (WTERMSIG(status) == SIGABRT ? "SIGABRT" : "other signal") : "exited");
+}
+
+extern "C" void please_report_this_issue_in_github_realm_realm_core_v_14_14_0();
+
+void terminate_checks()
+{
+    using namespace realm;
+    using util::Printable;
+    std::printf("terminate:\n");
+    report_terminate_full("no values", [] {
+        util::terminate("plain message", "some/file.cpp", 42, {});
+    });
+    report_terminate_full("values", [] {
+        util::terminate("with values", "f.cpp", -7, {1, "two", StringData("s\"q", 3), true});
+    });
+    report_terminate_full("with_info", [] {
+        util::terminate_with_info("Assertion failed: a == b", "x.hpp", 123456789012, "a, b", {int64_t(-5), "x"});
+    });
+    report_terminate_full("with_info no values", [] {
+        util::terminate_with_info("msg", "y.cpp", 0, "", {});
+    });
+    report_terminate_full("newline in message", [] {
+        util::terminate("first\nsecond", "z.cpp", 1, {std::string("str")});
+    });
+    report_terminate_full("null file", [] {
+        util::terminate("lost", nullptr, 5, {1});
+    });
+    report_terminate_full("please_report", [] {
+        please_report_this_issue_in_github_realm_realm_core_v_14_14_0();
+    });
+}
+
 int main()
 {
     using namespace realm;
@@ -1335,6 +1412,7 @@ int main()
     memory_stream_checks();
     fifo_checks();
     status_checks();
+    terminate_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

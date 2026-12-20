@@ -468,3 +468,5 @@ pub const S_IFMT: u32 = 61440;
 pub const S_IFIFO: u32 = 4096;
 pub const EEXIST: i32 = 17;
 pub const ENOSYS: i32 = 38;
+pub const StdStringstream_rdbuf: usize = 24;
+pub const UtilBacktrace_SIZE: usize = 24;

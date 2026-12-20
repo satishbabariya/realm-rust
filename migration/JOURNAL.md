@@ -2208,3 +2208,39 @@ Negative controls (unwind-check):
 | separator `": "` -> `":"` | caught |
 | moved-from length not reset | caught |
 | heap capacity set to length | caught |
+
+## util/terminate.cpp (unit 47)
+
+`util::terminate`, `util::terminate_with_info` and the `extern "C"`
+`please_report_this_issue_in_github_realm_realm_core_v_14_14_0` (which only
+aborts; Rust exports it `#[inline(never)]` so the name stays in crash
+stacks). No trace terminates, so `terminate_checks()` in the unwind probe
+runs each case in a child with stderr on a pipe and prints the whole
+report with the backtrace frames dropped (lines ending `[0x...]`; their
+presence is printed), plus how the child ended.
+
+- The report is built in a `std::stringstream` (392 bytes; ostream at +16,
+  stringbuf at +24 - `StdStringstream_rdbuf` in the layout probe) and sent
+  to `std::cerr` with `operator<<(streambuf*)`. The stream is never
+  destroyed: the function does not return.
+- Insertion order and overloads follow the object code: `file`
+  (`operator<<(const char*)`), `':'`, `_M_insert<long>`, the literal
+  `": [realm-core-14.14.0] "` (`__ostream_insert`, 23 bytes), `message`;
+  with names, `" with "` on the stringstream, then `names`, `" = "`.
+  `print_all`'s quote flag is `names != nullptr`.
+- Linux has no termination callback (`termination_notification_callback`
+  is a constant `nullptr` and the branch is folded away). `Thread::get_name`
+  always returns false in this build (see util/thread.cpp), so the
+  "Thread name:" tail is unreachable but mirrored.
+- A null `file` sets badbit on the stringstream; nothing reaches stderr
+  (the probe's "null file" case checks that).
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| version text 14.14.1 | caught |
+| `':'` -> `';'` after the file | caught |
+| `print_all` quote flag inverted | caught |
+| `" with "` -> `" with"` | caught |
+| extra `'\n'` after the report | caught |
