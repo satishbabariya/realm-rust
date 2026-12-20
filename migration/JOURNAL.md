@@ -2972,3 +2972,20 @@ PR 74 review follow-ups in the same commit: `collection_checks()` removes its
 temp directory; size asserts for collection.rs ABI structs; the weak thunks
 now test the GOT entry and abort with a message (instead of jumping to 0) if a
 target is ever not linked.
+
+## Unit 64: util/misc_ext_errors.cpp
+
+The `realm.util.misc_ext` error category. Not linked into trace_runner; gated
+by the unwind probe's `misc_ext_errors_checks()` (name, `message()` for every
+value with capacity and allocation log, `error_code`/`error_condition`
+round trips, `std::system_error` what(), typeid name, dynamic_cast).
+- External-linkage class: vtable, typeinfo, typeinfo name (no leading `*`)
+  and D0/D1/D2 are exported under the C++ names; the global object is a static
+  vptr (constexpr ctor), so no constructor runs.
+- The C++ static initializer's `__cxa_atexit(~MiscExtErrorCategory)` is NOT
+  mirrored: that destructor is unobservable, and a Rust `.init_array` entry
+  would add a startup hook to every binary linking the crate.
+- An unknown value returns "" (the oracle disassembly shows
+  `REALM_ASSERT(false)` emits nothing here).
+- Controls caught (4): name text; one message text; unknown-value text;
+  typeinfo name pointer.

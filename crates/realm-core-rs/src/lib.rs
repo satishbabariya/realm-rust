@@ -148,6 +148,8 @@ pub mod sort_descriptor;
 pub mod collection;
 #[cfg(not(test))]
 pub mod version;
+#[cfg(not(test))]
+pub mod misc_ext_errors;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
