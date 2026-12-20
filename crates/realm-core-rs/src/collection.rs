@@ -258,7 +258,7 @@ unsafe fn vcap(v: *const u8) -> *mut u8 {
 /// `es`-byte element (`_M_realloc_append` when full): the new buffer is
 /// `size + max(size, 1)` elements, the new element is written first, the old
 /// ones relocated, then the old buffer freed. Returns the new element.
-unsafe fn vec_append(v: *mut u8, es: usize, elem: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vec_append(v: *mut u8, es: usize, elem: *const u8) -> *mut u8 {
     let end = vend(v);
     if end != vcap(v) {
         core::ptr::copy_nonoverlapping(elem, end, es);

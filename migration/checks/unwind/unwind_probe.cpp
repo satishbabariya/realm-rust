@@ -63,6 +63,7 @@
 #include <realm/util/misc_errors.hpp>
 #include <realm/util/random.hpp>
 #include <realm/util/resource_limits.hpp>
+#include <realm/util/cli_args.hpp>
 #include <sys/resource.h>
 #include <chrono>
 #include <random>
@@ -4037,6 +4038,74 @@ void resource_limits_checks()
     g_rl_on = false;
 }
 
+void cli_args_checks()
+{
+    using namespace realm::util;
+    std::printf("cli_args:\n");
+    auto run = [](std::vector<const char*> argv) {
+        alloc_begin();
+        CliArgumentParser parser;
+        CliFlag verbose(parser, "verbose", 'v');
+        CliFlag help(parser, "help");
+        CliArgument count(parser, "count", 'c');
+        CliArgument name(parser, "name");
+        CliArgument path(parser, "path", 'p');
+        std::string line;
+        try {
+            auto r = parser.parse(int(argv.size()), argv.data());
+            line += "prog=" + std::string(r.program_name) + " unmatched=[";
+            for (auto u : r.unmatched_arguments)
+                line += std::string(u) + "|";
+            line += "]";
+        }
+        catch (const CliParseException& e) {
+            line += std::string("CliParseException: ") + e.what();
+        }
+        line += " verbose=" + std::to_string(bool(verbose)) + " help=" + std::to_string(bool(help));
+        for (CliArgument* a : {&count, &name, &path}) {
+            line += " " + std::string(a->name()) + "=" + std::to_string(bool(*a));
+            if (*a)
+                line += "'" + a->as<std::string>() + "'";
+        }
+        alloc_end("parse");
+        std::printf("  %s\n", line.c_str());
+    };
+    run({"prog"});
+    run({"prog", "-v", "--help", "x", "y"});
+    run({"prog", "--verbosely", "-vv", "-", "--", "--count=12", "--name", "bob", "-p", "/tmp/a=b"});
+    run({"prog", "--count", "7", "--name=", "a", "b", "c", "d", "e", "f", "g", "h", "i"});
+    run({"prog", "--name"});
+    run({"prog", "-c"});
+    run({"prog", "--countdown=3", "-x", "-h"});
+    auto as_int = [](const char* v, bool stale) {
+        CliArgumentParser parser;
+        CliArgument arg(parser, "n");
+        const char* argv[] = {"prog", "--n", v};
+        parser.parse(3, argv);
+        errno = stale ? ERANGE : 0;
+        try {
+            alloc_begin();
+            long long r = arg.as<int64_t>();
+            alloc_end("as<int64_t>");
+            std::printf("  as<int64_t>(%s%s) = %lld\n", v, stale ? ",stale" : "", r);
+        }
+        catch (const std::runtime_error& e) {
+            std::printf("  as<int64_t>(%s%s) threw %s: %s\n", v, stale ? ",stale" : "", typeid(e).name(),
+                        e.what());
+        }
+    };
+    for (const char* v : {"42", "-17", "0", "", "abc", "12abc", "99999999999999999999", " 8"})
+        as_int(v, false);
+    as_int("5", true);
+    try {
+        throw CliParseException("direct");
+    }
+    catch (const std::exception& e) {
+        auto p = dynamic_cast<const CliParseException*>(&e);
+        std::printf("  direct: %s %d\n", e.what(), p != nullptr);
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4451,6 +4520,7 @@ int main()
     misc_errors_checks();
     random_checks();
     resource_limits_checks();
+    cli_args_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
