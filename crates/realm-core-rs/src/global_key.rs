@@ -32,8 +32,6 @@ const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
 extern "C" {
     fn isxdigit(c: i32) -> i32;
     fn __isoc23_strtoull(s: *const u8, end: *mut *mut u8, base: i32) -> u64;
-    #[link_name = "_ZN5realm4util4sha1EPKcmPh"]
-    fn sha1(input: *const u8, n: usize, out: *mut u8);
     #[link_name = "_ZNKSt5ctypeIcE8do_widenEc"]
     fn ctype_char_do_widen(this: *const u8, c: i32) -> i8;
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
@@ -43,6 +41,9 @@ extern "C" {
 }
 
 extern "C-unwind" {
+    // Throws util::runtime_error when a digest step fails.
+    #[link_name = "_ZN5realm4util4sha1EPKcmPh"]
+    fn sha1(input: *const u8, n: usize, out: *mut u8);
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
     fn insert_char(out: *mut u8, c: i32) -> *mut u8;
     #[link_name = "_ZNSo9_M_insertImEERSoT_"]

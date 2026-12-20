@@ -2390,3 +2390,50 @@ Negative controls (unwind-check):
 | `hi_len > 17` accepted | caught |
 | extraction failure leaves failbit unset | caught |
 | UUID halves swapped | caught (after making the probe's UUID asymmetric) |
+
+## tokenizer.cpp (unit 52)
+
+Unreached by the traces (no full-text index verb); checked by
+`tokenizer_checks()` in the unwind probe. Its only caller,
+index_string.cpp, extracts tokenizer.o through `Tokenizer::get_instance`.
+
+- The results are libstdc++ containers the C++ caller owns:
+  `set<string>`, `pair<set, set>`, `map<string, TokenInfo>`. The Rust builds
+  them in libstdc++'s representation (layout probe: `RbTree_*`, `RbNode_*`,
+  `StdVector_*`, `TokenInfo_*`) and balances with libstdc++'s exported
+  `_Rb_tree_insert_and_rebalance`. The insertion algorithms are GCC 13
+  `stl_tree.h`, kept apart because they allocate differently:
+  `emplace` (`_M_emplace_unique`) builds the node first and drops it when
+  the key exists; `insert(const string&)` (`_M_insert_unique`) finds the
+  position first and allocates only for a new key; `map::emplace(k, v)`
+  (C++17) is `lower_bound` + `_M_emplace_hint_unique` (node built by
+  moving both arguments, then the hint position).
+- `return {includes, excludes};` copies both sets (`_M_copy`: recurse
+  right, iterate left, colours copied), then destroys the locals.
+- `get_token_info` builds the `TokenInfo` argument before the key string
+  (allocations `+4 +8` then the string), and the `find` temporary string is
+  destroyed before either.
+- Vector growth is `_M_realloc_insert`: capacity `size + max(size, 1)`,
+  new buffer, element, old elements, sized delete of the old buffer.
+- `reset`/`next` are called through the vtable (the C++ devirtualises
+  `reset` only speculatively); the probe's `CommaTokenizer` overrides both.
+  The abstract `Tokenizer` vtable has null destructor slots.
+- `DefaultTokenizer::next` mirrors the C++ cursor arithmetic: a trailing
+  2-byte lead byte reads the byte after the text, and 3/4-byte leads can
+  step the cursor past the end (the loop uses `<`). `m_end` is only written
+  when a token is ended by a separator, so a token running to the end
+  keeps the previous `m_end` (visible in the probe as ranges like (26,25)).
+- Probe technique: it replaces `operator new`/`operator delete` and logs
+  every allocation and sized free while a check runs, so the allocation
+  sequence itself is compared between the stacks, including the frees on
+  each exception path (`InvalidArgument`, and a `next()` that throws).
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| 3-byte UTF-8 lead skips 1 byte instead of 2 | caught |
+| vector growth `max(size, 2)` | caught |
+| `_M_insert_unique` inserts on the wrong side | caught (crash) |
+| repeated token adds `0.5 / weight` | caught |
+| set node freed with the wrong size | caught |
