@@ -173,20 +173,36 @@ unsafe fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
 }
 
 /// `SystemError(int err_no, std::string_view msg)` built in place at `e`:
-/// a `Status(ErrorCodes::SystemError, format("%1: %2 (%3)", msg,
-/// error_code(err_no, generic_category()).message(), err_no))` handed to
-/// `RuntimeError(Status&&)`, then the `SystemError` vptr.
+/// `RuntimeError(make_status(error_code(err_no, generic_category()), msg,
+/// true))`. `make_status` returns `Status(ErrorCodes::SystemError,
+/// format("%1: %2 (%3)", msg, err.message(), err.value()))`; the `Status`
+/// template constructor copies the formatted string (`std::string{
+/// string_view{reason}}`) into `ErrorInfo::create`. The temporaries die at
+/// the end of the full expression, in reverse order: the formatted string,
+/// then the `message()` string. Then the `SystemError` vptr.
 pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8]) {
     let code = ErrorCode { value: err_no, cat: generic_category() };
-    let m = error_message(&code);
-    let text = format(c"%1: %2 (%3)", &[printable_str(msg), printable_str(&m), printable_int(err_no as i64)]);
+    let mut message = StdStringObj::new();
+    let mp = message.ptr();
+    let vtable = *code.cat as *const u8;
+    let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
+        core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
+    f(mp, code.cat, code.value);
+    message.constructed(std_string_dispose);
+    let values = [printable_str(msg), printable_str(std_string_bytes(mp)), printable_int(err_no as i64)];
+    let mut text = StdStringObj::new();
+    let tp = text.ptr();
+    util_format(tp, c"%1: %2 (%3)".as_ptr().cast(), values.as_ptr().cast(), values.len());
+    text.constructed(std_string_dispose);
     let mut reason = StdStringObj::new();
     let rp = reason.ptr();
-    std_string_from_bytes(rp, &text);
+    std_string_from_bytes(rp, std_string_bytes(tp));
     reason.constructed(std_string_dispose);
     let mut status = StatusGuard(core::ptr::null_mut());
     error_info_create(&mut status.0, L::ErrorCodes_SystemError, rp);
     reason.destroy(); // moved-from: empty, local buffer
+    text.destroy();
+    message.destroy();
     runtime_error_from_status(e, &mut status.0);
     drop(status); // ~Status() of the moved-from status
     *(e as *mut *const u8) = (&raw const VTABLE_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);

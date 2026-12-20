@@ -236,6 +236,7 @@ pub unsafe extern "C" fn materialize_message(this: *const u8) -> *const u8 {
         string_move_assign(materialized, tmp.ptr());
         tmp.destroy();
         *this.add(EWBB_M_HAS_MATERIALIZED) = 1;
+        crate::to_string::release_stringstream_buf(ss.ptr());
         ss.destroy();
     });
     if caught {

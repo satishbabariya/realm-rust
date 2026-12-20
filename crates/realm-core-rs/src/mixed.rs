@@ -36,7 +36,7 @@ use crate::decimal128 as dec;
 use crate::object_id::{hash as object_id_hash, ObjectIdV};
 use crate::string_data::murmur2_or_cityhash;
 use crate::to_string::{
-    destroy_ostringstream, destroy_stringstream, insert_char, insert_cstr, ostream_insert, ostream_insert_double,
+    destroy_ostringstream, destroy_stringstream, release_ostringstream_buf, release_stringstream_buf, insert_char, insert_cstr, ostream_insert, ostream_insert_double,
     ostream_insert_long, ostream_insert_ulong, ostringstream_ctor, ostringstream_str, stringstream_ctor,
     stringstream_str, Ostream, OSTRINGSTREAM_WORDS, STRINGSTREAM_WORDS,
 };
@@ -1040,6 +1040,7 @@ unsafe fn print_value_obj_link(ret: *mut u8, obj_key: i64, table_key: u32) {
     insert_cstr(o, c")");
     insert_char(o, b'}');
     stringstream_str(ret, ss.ptr());
+    release_stringstream_buf(ss.ptr());
     ss.destroy();
 }
 
@@ -1184,6 +1185,7 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: *const Mixed, max_size: u
     ostr.constructed(destroy_ostringstream);
     print_mixed(ostr.ptr().add(L::StdOstringstream_ostream), m);
     ostringstream_str(ret, ostr.ptr());
+    release_ostringstream_buf(ostr.ptr());
     ostr.destroy();
     ret
 }
