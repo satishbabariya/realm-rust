@@ -2537,15 +2537,9 @@ static void repl_phase(const std::shared_ptr<RecLogger>& logger, const std::stri
         auto p = *P->begin();
         a0.set(ci, 6);
         a0.add_int(ci, 3);
-        // String Set: Replication::set evaluates value.to_string(80) even when unlogged, and the
-        // ported Mixed::to_string (mixed.rs) builds its text without operator new, so string sets
-        // are kept out of the allocation log (their log text is still compared in the other phases).
-        if (allocs)
-            alloc_end("mutate-pre");
+        // String Set: Replication::set evaluates value.to_string(80) even when unlogged.
         a0.set(cs, StringData("hello"));
         a0.set(cs, StringData("a long string value that will be cut by the log width limit, which is eighty bytes"));
-        if (allocs)
-            alloc_begin();
         a0.set_null(cs);
         a0.set(clp, p.get_key());
         a0.set(cla, a1.get_key());
@@ -2754,6 +2748,21 @@ void serializer_checks()
         std::string (*geo_print)(const Geospatial&) = &print_value<const Geospatial&>;
         Geospatial geo(GeoPoint{12.5, -3.25});
         SER("geo", geo_print(geo));
+    }
+    {
+        // Mixed::to_string(max_size): string and binary text, under the allocation logger.
+        const std::string texts[] = {"", "short", std::string(13, 's'), std::string(14, 't'), std::string(29, 'u'),
+                                     std::string(40, 'v'), std::string(79, 'w'), std::string(80, 'x'),
+                                     std::string(81, 'y'), std::string(300, 'z')};
+        for (auto& t : texts) {
+            for (size_t max : {size_t(0), size_t(10), size_t(80), size_t(200)}) {
+                SER("mixed str", Mixed(StringData(t)).to_string(max));
+                SER("mixed bin", Mixed(BinaryData(t.data(), t.size())).to_string(max));
+            }
+        }
+        // Bytes >= 0x80 read before hex_chars (layout-dependent in the oracle): not compared.
+        const char raw[] = "\x00\x01\x7f\x10\x2b\x4d\x6f\x0a";
+        SER("mixed bin low", Mixed(BinaryData(raw, 8)).to_string(100));
     }
     SER("link null", print_value(ObjLink(), nullptr));
     SER("link nogroup", print_value(ObjLink(TableKey(5), ObjKey(3)), nullptr));

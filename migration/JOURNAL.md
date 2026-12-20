@@ -2643,3 +2643,20 @@ Negative controls (unwind-check):
 | negative-nanosecond fix-up only below -1 | caught |
 | `__str_concat` without `reserve` | caught (after adding the 30/40-char prefix cases) |
 | B64 path without `reserve(4 + n)` | not caught: equivalent (append grows to the same capacity) |
+
+## Mixed::to_string heap fidelity (fix to mixed.rs)
+
+- The unit 38 port built `Mixed::to_string`'s string and binary text in a
+  Rust `Vec`, so its `operator new` sequence differed from the C++ (unit 55
+  had to keep string `Set`s out of the replication allocation log). Now:
+  string text is `std::string ret = "\""; ret += std::string(sv)` (or the
+  first `max_size` bytes plus `" ..."`, appended to that temporary first);
+  `ret += "\""`, with the serializer.rs `_M_create`/`_M_mutate` helpers.
+  For a long string, the log reads `+81 +161 -81 +86 -161 +171 -86`. Binary
+  text is written char by char into the `std::ostringstream`, as in the C++.
+- The replication probe's string `Set`s are back under the allocation
+  logger, and `serializer_checks()` runs `to_string` on 10 lengths x 4
+  limits for both types. Binary bytes >= 0x80 stay uncompared: the oracle
+  reads layout-dependent bytes before `hex_chars`.
+- Controls: append to `ret` directly instead of the temporary; `<` for
+  `<=` on the limit; skip `"..."` for one-byte input. All three caught.
