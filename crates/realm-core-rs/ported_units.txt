@@ -54,3 +54,4 @@ util/sha_crypto.cpp
 column_binary.cpp
 global_key.cpp
 tokenizer.cpp
+exceptions.cpp

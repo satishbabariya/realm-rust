@@ -170,6 +170,7 @@ pub unsafe extern "C-unwind" fn global_key_to_string(ret: *mut u8, this: *const 
     ss.constructed(|p| unsafe { ostringstream_dtor(p) });
     global_key_insert(ss.ptr().add(L::StdOstringstream_ostream), this);
     ostringstream_str(ret, ss.ptr());
+    crate::to_string::release_ostringstream_buf(ss.ptr());
     ss.destroy();
     ret
 }

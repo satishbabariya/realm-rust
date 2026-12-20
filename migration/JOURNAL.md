@@ -2465,3 +2465,62 @@ Negative controls (unwind-check):
 | non-throwing parse instead of `from_string` | caught |
 | catch clause typed `std::exception` | caught |
 | handler does not set failbit | caught |
+
+## exceptions.cpp (unit 53)
+
+- 34 exception classes, all single inheritance from `std::exception` through
+  `Exception` (one `Status` = `bind_ptr<ErrorInfo>` at offset 8). exceptions.o
+  anchors their vtables `{0, ti, D1, D0, Exception::what}`, their
+  `__si_class_type_info`s and their destructors (`Exception`'s own are weak
+  there and its RTTI is vague linkage, but it is the first definer, so all
+  are strong in Rust). One `exception_class!` invocation per class emits
+  name, typeinfo, vtable and D2/D1/D0 (D2 = D1: reset the vptr to
+  `Exception`'s, locked decrement of the `ErrorInfo` refcount, last one
+  disposes the reason and `delete(info, 40)`, then `~exception()`).
+- Constructors follow the C++ allocation order: `Status(code, string_view)`
+  builds a temporary `std::string` (null-data check, `_M_create` length and
+  `bad_alloc` checks) that `ErrorInfo::create` moves from; the formatting
+  constructors (`UnsupportedFileFormatVersion`, `OutOfBounds`) format into a
+  `std::string` that outlives the `Exception` constructor. `OutOfBounds`
+  prints the message with a `Printable` callback (a private Rust fn stands in
+  for the header lambda, which is weak and not referenced otherwise).
+- `exception_to_status()` is GCC's frame for the `try` in `global_asm!`:
+  one call site (`__cxa_rethrow`), action chain `Exception` (1) ->
+  `std::exception` (2) -> `catch (...)` (3), type table through
+  `DW.ref._ZTIN5realm9ExceptionE` / `DW.ref._ZTISt9exception`. The handler
+  bodies are Rust, called between `__cxa_begin_catch` and `__cxa_end_catch`
+  outside the call-site table, so anything escaping them terminates (noexcept).
+  `get_type_name` skips a leading `*` of the typeinfo name before demangling.
+- `Status::reason()`'s `static const std::string empty` and its guard are
+  STB_GNU_UNIQUE hidden comdat objects (`.data.rel.local` / `.bss`), first
+  emitted by exceptions.o; status.rs referenced them, so they are emitted here
+  with GCC's directives (`@gnu_unique_object`, `.weak`, `.hidden`).
+- The probe's allocation logs exposed two earlier drifts, fixed here:
+  * The C++ inlines `~[o]stringstream` on normal exits (sized delete of the
+    stringbuf's buffer, `-513`) and calls libstdc++'s out-of-line destructor
+    (unsized delete, `-0`) only while unwinding. `to_string::release_
+    [o]stringstream_buf` frees the buffer the inlined way before a normal
+    destruction (util::format, Printable::str, the quoted-string inserter,
+    Mixed printing, GlobalKey::to_string, the backtrace message). New layout
+    constants `StdStringbuf_M_string` (72) and `StdOstringstream_rdbuf` (8).
+  * `SystemError(int, msg)` went through Rust `Vec`s (malloc, unlogged) and
+    freed the `message()` string early. It now keeps `message()` and the
+    formatted string alive to the end of the full expression and copies the
+    formatted string into `ErrorInfo::create` (the `Status` template
+    constructor takes it as a `string_view`).
+- Probe `exceptions_checks()`: every class thrown, caught, described (RTTI
+  name, what/code/code_string/reason/category, dynamic_casts), converted with
+  `exception_to_status`, and new/deleted through D0, with allocation logs;
+  `std::` exceptions, a long demangled name, an anonymous-namespace type, a
+  `*`-prefixed typeinfo name (faked vtable copy), null `string_view`s, copies
+  sharing the `ErrorInfo`, and the `catch (...)` terminate report.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| `KeyNotFound` typeinfo base `LogicError` | caught |
+| `OutOfBounds` prints `sz` instead of `sz - 1` | caught |
+| `exception_to_status` copies the status without a reference | caught (crash) |
+| typeinfo name `*` not skipped | caught |
+| `FileAccessError` drops `m_errno` | caught |

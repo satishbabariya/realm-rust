@@ -1262,5 +1262,55 @@ int main()
         std::printf("pub const StdPairSets_second: usize = %zu;\n",
                     offsetof(decltype(std::declval<Tokenizer&>().get_search_tokens()), second));
     }
+    {
+        using namespace realm;
+        // exceptions.cpp: field offsets of the exception classes it defines.
+        UnsupportedFileFormatVersion u(7);
+        OutOfBounds ob("x", 1, 2);
+        FileAccessError fa(ErrorCodes::FileNotFound, "m", "p", 3);
+        auto o = [](const void* base, const void* f) {
+            return size_t(static_cast<const char*>(f) - static_cast<const char*>(base));
+        };
+        std::printf("pub const Exception_m_status: usize = %zu;\n", o(&u, &u.m_status));
+        std::printf("pub const UnsupportedFileFormatVersion_SIZE: usize = %zu;\n", sizeof u);
+        std::printf("pub const UnsupportedFileFormatVersion_source_version: usize = %zu;\n", o(&u, &u.source_version));
+        std::printf("pub const OutOfBounds_SIZE: usize = %zu;\n", sizeof ob);
+        std::printf("pub const OutOfBounds_index: usize = %zu;\n", o(&ob, &ob.index));
+        std::printf("pub const OutOfBounds_size: usize = %zu;\n", o(&ob, &ob.size));
+        std::printf("pub const FileAccessError_m_path: usize = %zu;\n", o(&fa, &fa.m_path));
+        std::printf("pub const FileAccessError_m_errno: usize = %zu;\n", o(&fa, &fa.m_errno));
+        std::printf("pub const ErrorCodes_UnknownError: i32 = %d;\n", int(ErrorCodes::UnknownError));
+        std::printf("pub const ErrorCodes_OutOfBounds: i32 = %d;\n", int(ErrorCodes::OutOfBounds));
+        std::printf("pub const ErrorCodes_UnsupportedFileFormatVersion: i32 = %d;\n",
+                    int(ErrorCodes::UnsupportedFileFormatVersion));
+        std::printf("pub const ErrorCategory_SIZE: usize = %zu;\n", sizeof(ErrorCategory));
+    }
+    {
+        // util/to_string.cpp: the string member of a std::stringbuf (found by
+        // value: libstdc++'s members are private), for disposing it with the
+        // sized delete that the inlined stream destructors use.
+        struct Pb : std::stringbuf {
+            static char* pbase_of(std::stringbuf* b)
+            {
+                return static_cast<Pb*>(b)->pbase();
+            }
+        };
+        std::ostringstream os;
+        os << std::string(100, 'x');
+        const char* data = Pb::pbase_of(os.rdbuf());
+        auto sb = reinterpret_cast<const char*>(os.rdbuf());
+        size_t off = 0;
+        for (size_t i = sizeof(std::streambuf); i + 8 <= sizeof(std::stringbuf); i += 8) {
+            const char* w;
+            std::memcpy(&w, sb + i, 8);
+            if (w == data && w != nullptr) {
+                off = i;
+                break;
+            }
+        }
+        std::printf("pub const StdStringbuf_M_string: usize = %zu;\n", off);
+        std::printf("pub const StdOstringstream_rdbuf: usize = %zu;\n",
+                    size_t(sb - reinterpret_cast<const char*>(&os)));
+    }
     return 0;
 }

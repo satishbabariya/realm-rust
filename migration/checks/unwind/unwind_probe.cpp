@@ -2129,6 +2129,217 @@ void global_key_extract_checks()
     }
 }
 
+// exceptions.cpp: every class's RTTI, vtable and destructors, the
+// constructors' messages and allocations, the Exception accessors, and
+// exception_to_status() on each kind of exception.
+struct ProbeStdException : std::exception {
+    const char* what() const noexcept override
+    {
+        return "probe what";
+    }
+};
+struct ProbeLongNameStdExceptionSubclassForDemangling : std::runtime_error {
+    ProbeLongNameStdExceptionSubclassForDemangling()
+        : std::runtime_error(std::string(40, 'w'))
+    {
+    }
+};
+
+namespace {
+// Internal linkage: GCC marks the typeinfo name with a leading '*'.
+struct AnonStdException : std::exception {
+    const char* what() const noexcept override
+    {
+        return "anon what";
+    }
+};
+} // namespace
+
+static void exc_describe(const char* label, const std::exception& e)
+{
+    std::printf("  %s: type=%s what=\"%s\"", label, typeid(e).name(), e.what());
+    if (auto x = dynamic_cast<const realm::Exception*>(&e)) {
+        std::string_view r = x->reason();
+        std::string_view cs = x->code_string();
+        std::printf(" code=%d code_string=%.*s reason_len=%zu reason_is_what=%d cat=%u status_code=%d", int(x->code()),
+                    int(cs.size()), cs.data(), r.size(), int(r.data() == e.what()), unsigned(x->category().m_value),
+                    int(x->to_status().code()));
+        std::printf(" logic=%d runtime=%d invarg=%d", dynamic_cast<const realm::LogicError*>(&e) != nullptr,
+                    dynamic_cast<const realm::RuntimeError*>(&e) != nullptr,
+                    dynamic_cast<const realm::InvalidArgument*>(&e) != nullptr);
+    }
+    std::printf("\n");
+}
+
+template <class T, class Make>
+static void exc_case(const char* label, Make make)
+{
+    alloc_begin();
+    try {
+        throw make();
+    }
+    catch (const T& e) {
+        alloc_end(label);
+        exc_describe(label, e);
+        alloc_begin();
+        realm::Status st = realm::exception_to_status();
+        alloc_end("  to_status");
+        std::printf("    status: %d \"%s\" same_info=%d\n", int(st.code()), st.reason().c_str(),
+                    int(st.reason().data() == e.what()));
+        alloc_begin();
+    }
+    alloc_end("  after catch");
+    // Heap object destroyed through the vtable (D0).
+    alloc_begin();
+    std::exception* p = new T(make());
+    delete p;
+    alloc_end("  new/delete");
+}
+
+void exceptions_checks()
+{
+    using namespace realm;
+    std::printf("exceptions:\n");
+    std::printf("  sizes %zu %zu %zu %zu %zu\n", sizeof(Exception), sizeof(UnsupportedFileFormatVersion),
+                sizeof(OutOfBounds), sizeof(FileAccessError), sizeof(KeyNotFound));
+    exc_case<Exception>("Exception", [] { return Exception(ErrorCodes::RuntimeError, "base exception"); });
+    exc_case<Exception>("Exception long", [] { return Exception(ErrorCodes::LogicError, std::string(16, 'x')); });
+    exc_case<Exception>("Exception empty", [] { return Exception(ErrorCodes::LogicError, std::string_view()); });
+    exc_case<Exception>("Exception OK status", [] { return Exception(Status::OK()); });
+    exc_case<Exception>("Exception(Status)",
+                        [] { return Exception(Status(ErrorCodes::BadVersion, std::string(30, 's'))); });
+    exc_case<UnsupportedFileFormatVersion>("UnsupportedFileFormatVersion",
+                                           [] { return UnsupportedFileFormatVersion(-17); });
+    {
+        UnsupportedFileFormatVersion u(9);
+        std::printf("  source_version %d\n", u.source_version);
+    }
+    exc_case<KeyAlreadyUsed>("KeyAlreadyUsed", [] { return KeyAlreadyUsed("k"); });
+    exc_case<LogicError>("LogicError", [] { return LogicError(ErrorCodes::IllegalOperation, "le"); });
+    exc_case<RuntimeError>("RuntimeError", [] { return RuntimeError(ErrorCodes::RuntimeError, "re"); });
+    exc_case<RuntimeError>("RuntimeError(Status&&)", [] {
+        Status s(ErrorCodes::FileNotFound, "from status");
+        return RuntimeError(std::move(s));
+    });
+    exc_case<MaximumFileSizeExceeded>("MaximumFileSizeExceeded", [] { return MaximumFileSizeExceeded("m"); });
+    exc_case<OutOfDiskSpace>("OutOfDiskSpace", [] { return OutOfDiskSpace("disk"); });
+    exc_case<MultipleSyncAgents>("MultipleSyncAgents", [] { return MultipleSyncAgents(); });
+    exc_case<AddressSpaceExhausted>("AddressSpaceExhausted", [] { return AddressSpaceExhausted("as"); });
+    exc_case<InvalidArgument>("InvalidArgument(msg)", [] { return InvalidArgument("bad arg"); });
+    exc_case<InvalidArgument>("InvalidArgument(code,msg)",
+                              [] { return InvalidArgument(ErrorCodes::InvalidName, std::string(20, 'n')); });
+    exc_case<InvalidColumnKey>("InvalidColumnKey", [] { return InvalidColumnKey(); });
+    exc_case<InvalidColumnKey>("InvalidColumnKey(name)", [] { return InvalidColumnKey(std::string("col")); });
+    exc_case<NoSuchTable>("NoSuchTable", [] { return NoSuchTable(); });
+    exc_case<TableNameInUse>("TableNameInUse", [] { return TableNameInUse(); });
+    exc_case<KeyNotFound>("KeyNotFound", [] { return KeyNotFound("no key"); });
+    exc_case<NotNullable>("NotNullable", [] { return NotNullable("nn"); });
+    exc_case<PropertyTypeMismatch>("PropertyTypeMismatch", [] { return PropertyTypeMismatch("Obj", "prop"); });
+    exc_case<OutOfBounds>("OutOfBounds empty", [] { return OutOfBounds("get", 3, 0); });
+    exc_case<OutOfBounds>("OutOfBounds max", [] { return OutOfBounds("Lst::set", 12, 5); });
+    exc_case<OutOfBounds>("OutOfBounds huge", [] { return OutOfBounds(std::string(40, 'c'), size_t(-1), size_t(-1)); });
+    {
+        OutOfBounds o("x", 7, 9);
+        std::printf("  OutOfBounds index=%zu size=%zu\n", o.index, o.size);
+    }
+    exc_case<InvalidEncryptionKey>("InvalidEncryptionKey", [] { return InvalidEncryptionKey(); });
+    exc_case<StaleAccessor>("StaleAccessor", [] { return StaleAccessor("stale"); });
+    exc_case<IllegalOperation>("IllegalOperation", [] { return IllegalOperation("illegal"); });
+    exc_case<NoSubscriptionForWrite>("NoSubscriptionForWrite", [] { return NoSubscriptionForWrite("nsw"); });
+    exc_case<WrongTransactionState>("WrongTransactionState", [] { return WrongTransactionState("wts"); });
+    exc_case<InvalidTableRef>("InvalidTableRef", [] { return InvalidTableRef("itr"); });
+    exc_case<SerializationError>("SerializationError", [] { return SerializationError("ser"); });
+    exc_case<NotImplemented>("NotImplemented", [] { return NotImplemented(); });
+    exc_case<MigrationFailed>("MigrationFailed", [] { return MigrationFailed("mf"); });
+    exc_case<SyncSchemaMigrationFailed>("SyncSchemaMigrationFailed", [] { return SyncSchemaMigrationFailed("ssmf"); });
+    exc_case<ObjectAlreadyExists>("ObjectAlreadyExists", [] { return ObjectAlreadyExists(std::string("Person"), 42); });
+    exc_case<CrossTableLinkTarget>("CrossTableLinkTarget", [] { return CrossTableLinkTarget(std::string("T")); });
+    exc_case<FileAccessError>("FileAccessError short",
+                              [] { return FileAccessError(ErrorCodes::FileNotFound, "nf", "/p", 2); });
+    exc_case<FileAccessError>("FileAccessError long", [] {
+        return FileAccessError(ErrorCodes::PermissionDenied, std::string(17, 'm'), std::string(33, 'p'), 13);
+    });
+    exc_case<FileAccessError>("FileAccessError empty path",
+                              [] { return FileAccessError(ErrorCodes::FileAlreadyExists, "e", std::string_view()); });
+    {
+        FileAccessError f(ErrorCodes::FileNotFound, "msg", std::string(20, 'q'), 5);
+        std::printf("  FileAccessError path=%.*s errno=%d\n", int(f.get_path().size()), f.get_path().data(),
+                    f.get_errno());
+    }
+    exc_case<SystemError>("SystemError", [] { return SystemError(ENOENT, "sys"); });
+    exc_case<query_parser::SyntaxError>("SyntaxError", [] { return query_parser::SyntaxError("syn"); });
+    exc_case<query_parser::InvalidQueryError>("InvalidQueryError",
+                                              [] { return query_parser::InvalidQueryError("iqe"); });
+    exc_case<query_parser::InvalidQueryArgError>("InvalidQueryArgError",
+                                                 [] { return query_parser::InvalidQueryArgError("iqae"); });
+    // Copies share the ErrorInfo (refcount); the last one frees it.
+    {
+        alloc_begin();
+        {
+            KeyNotFound a("shared");
+            KeyNotFound b(a);
+            std::printf("  copy shares info=%d\n", int(a.reason().data() == b.reason().data()));
+        }
+        alloc_end("copy");
+    }
+    // Non-realm exceptions.
+    exc_case<std::runtime_error>("std::runtime_error", [] { return std::runtime_error("rt"); });
+    exc_case<std::logic_error>("std::logic_error long", [] { return std::logic_error(std::string(50, 'L')); });
+    exc_case<ProbeStdException>("ProbeStdException", [] { return ProbeStdException(); });
+    exc_case<ProbeLongNameStdExceptionSubclassForDemangling>("long type name",
+                                                             [] { return ProbeLongNameStdExceptionSubclassForDemangling(); });
+    exc_case<std::bad_alloc>("std::bad_alloc", [] { return std::bad_alloc(); });
+    exc_case<AnonStdException>("AnonStdException", [] { return AnonStdException(); });
+    // A typeinfo name with GCC's leading '*' (used for types compared by
+    // address): the caught object's vptr is pointed at a copy of its vtable
+    // whose typeinfo copy has such a name; matching uses the thrown type.
+    try {
+        throw ProbeStdException();
+    }
+    catch (ProbeStdException& e) {
+        void** vptr = *reinterpret_cast<void***>(&e);
+        void* fake_vtable[5];
+        std::memcpy(fake_vtable, vptr - 2, sizeof fake_vtable);
+        void* fake_ti[3];
+        std::memcpy(fake_ti, vptr[-1], sizeof fake_ti);
+        static const char star_name[] = "*17ProbeStdException";
+        fake_ti[1] = const_cast<char*>(star_name);
+        fake_vtable[1] = fake_ti;
+        *reinterpret_cast<void***>(&e) = fake_vtable + 2;
+        realm::Status st = realm::exception_to_status();
+        *reinterpret_cast<void***>(&e) = vptr;
+        std::printf("  star-named type: %d \"%s\"\n", int(st.code()), st.reason().c_str());
+    }
+    // Construction from a null view with a length throws std::logic_error.
+    {
+        bool caught = false;
+        try {
+            Exception e(ErrorCodes::RuntimeError, std::string_view(nullptr, 3));
+        }
+        catch (const std::logic_error& e) {
+            caught = std::strcmp(e.what(), "basic_string: construction from null is not valid") == 0;
+        }
+        check(caught, "Exception from null string_view throws logic_error");
+        caught = false;
+        try {
+            FileAccessError f(ErrorCodes::FileNotFound, "m", std::string_view(nullptr, 1), 0);
+        }
+        catch (const std::logic_error& e) {
+            caught = std::strcmp(e.what(), "basic_string: construction from null is not valid") == 0;
+        }
+        check(caught, "FileAccessError from null path throws logic_error");
+    }
+    // Rethrowing a non-std::exception is unreachable: it terminates.
+    report_terminate_full("exception_to_status(int)", [] {
+        try {
+            throw 7;
+        }
+        catch (...) {
+            (void)realm::exception_to_status();
+        }
+    });
+}
+
 int main()
 {
     using namespace realm;
@@ -2195,6 +2406,7 @@ int main()
     global_key_checks();
     tokenizer_checks();
     global_key_extract_checks();
+    exceptions_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

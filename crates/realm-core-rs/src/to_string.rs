@@ -104,6 +104,27 @@ pub(crate) unsafe fn destroy_ostringstream(p: *mut u8) {
 pub(crate) unsafe fn destroy_stringstream(p: *mut u8) {
     stringstream_dtor(p)
 }
+
+/// On their normal exit paths the C++ functions inline the string streams'
+/// destructors, which free the stringbuf's buffer with a sized `operator
+/// delete`; libstdc++'s out-of-line destructor (which the C++ calls only
+/// while unwinding) uses the unsized one. Before a normal-path destruction,
+/// free the buffer the inlined way (it is the destructor's only
+/// deallocation) and leave an empty local string for the library destructor.
+pub(crate) unsafe fn release_ostringstream_buf(p: *mut u8) {
+    release_stringbuf_string(p.add(L::StdOstringstream_rdbuf));
+}
+pub(crate) unsafe fn release_stringstream_buf(p: *mut u8) {
+    release_stringbuf_string(p.add(L::StdStringstream_rdbuf));
+}
+unsafe fn release_stringbuf_string(sb: *mut u8) {
+    let s = sb.add(L::StdStringbuf_M_string);
+    std_string_dispose(s);
+    let local = s.add(L::StdString_local_buf);
+    *local = 0;
+    (s.add(L::StdString_ptr) as *mut *mut u8).write(local);
+    (s.add(L::StdString_len) as *mut usize).write(0);
+}
 unsafe fn destroy_locale(p: *mut u8) {
     locale_dtor(p)
 }
@@ -144,8 +165,11 @@ unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) -> *mut Ostream {
     let t = tmp.ptr();
     let p = *(t.add(L::StdString_ptr) as *const *const u8);
     let n = *(t.add(L::StdString_len) as *const usize);
-    ostream_insert(out, p, n as isize)
-    // tmp (the str() copy), then ostr, are destroyed here.
+    let r = ostream_insert(out, p, n as isize);
+    tmp.destroy();
+    release_ostringstream_buf(ostr.ptr());
+    r
+    // ostr is destroyed here.
 }
 
 /// `Printable::Printable(StringData)` (complete and base object).
@@ -239,6 +263,7 @@ pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const u8) -> 
     ios_clear(ios, *(ios.add(L::IosBase_M_streambuf_state) as *const i32));
     printable_print(this, ss.add(L::StdOstringstream_ostream), 1);
     ostringstream_str(ret, ss);
+    release_ostringstream_buf(ss);
     ret
     // ss is destroyed here (or during unwinding).
 }
@@ -276,6 +301,7 @@ pub unsafe extern "C-unwind" fn format(ret: *mut u8, fmt: *const u8, values: *co
     imbue_classic(ss.add(L::StdStringstream_ios));
     format_to(ss.add(L::StdStringstream_ostream), fmt, values, len);
     stringstream_str(ret, ss);
+    release_stringstream_buf(ss);
     ret
     // ss is destroyed here (or during unwinding).
 }
