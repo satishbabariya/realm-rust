@@ -164,6 +164,8 @@ pub mod platform_info;
 pub mod enum_mapper;
 #[cfg(not(test))]
 pub mod json_parser;
+#[cfg(not(test))]
+pub mod bson_regex;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

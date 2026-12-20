@@ -3096,3 +3096,18 @@ escape backslash; message text.
 Also in this commit (PR 82 review): local std::string buffers are u64 arrays
 (8-byte aligned) in enum_mapper/platform_info/query_value/unicode, and
 enum_checks prints every parse allocation and misses.
+
+## Unit 72: util/bson/regular_expression.cpp
+
+`bson::RegularExpression` (module `bson_regex.rs`): both constructors (C1 =
+C2), `pattern()` (sret copy), `options()`, `operator<<(ostream&, const
+Option&)`. The by-value `std::string pattern` parameter arrives as a pointer
+to the caller's temporary. `m_pattern` (@0) is copied before the option chars
+are folded, so an invalid char frees it during unwind (probe allocation log
+shows `+pattern +copy +exception -copy -pattern`). `operator<<` uses the
+libstdc++ char inserter (padded insert when a width is set, else `put`) and
+re-reads the option through the reference after each insert.
+Gate: `bson_regex_checks()` in the unwind probe (3 patterns x 9 option strings
+incl. invalid and non-ASCII chars, Option ctor with out-of-range values, setw
+output, default ctor). Controls caught (4): m_pattern not freed on throw; fold
+assigns instead of ORs; 's' flag value; width ignored in the inserter.
