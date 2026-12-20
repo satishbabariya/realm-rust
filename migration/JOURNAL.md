@@ -2244,3 +2244,42 @@ Negative controls (unwind-check):
 | `print_all` quote flag inverted | caught |
 | `" with "` -> `" with"` | caught |
 | extra `'\n'` after the report | caught |
+
+## util/backtrace.cpp (unit 48)
+
+`util::Backtrace` (D1/D2, copy and move constructors C1/C2, both
+assignments, `capture`, `print`) and
+`detail::ExceptionWithBacktraceBase::materialize_message`. backtrace.o was
+linked (every `util::*_error` captures a backtrace) but no trace observes
+it. `backtrace_checks()` in the unwind probe builds `Backtrace`s from
+fixed string arrays (through `#define private public`) and prints copy /
+move / assignment results, the copy's block layout, a null entry, and
+`materialize_message` results with capacities; `capture()` itself only
+reports its shape, as its frames differ between the stacks.
+
+- Copy assignment is one `malloc(8 * len + sum(strlen + 1))`: the pointer
+  array, then the strings. `m_len` is stored before the copy and re-read
+  from `other` after it; on `malloc` failure `m_strs` points at the static
+  "<error allocating backtrace>" pointer with `m_len = 1`.
+- `capture` drops its own frame (`backtrace_symbols(callstack + 1, n - 1)`);
+  the Rust function is `#[inline(never)]` so that frame is still its own.
+- `print` puts `"\n"` between entries; a null entry goes through
+  `operator<<(const char*)`, which sets badbit (the probe prints `<bad>`).
+- `materialize_message` is `try { stringstream ...; m = ss.str(); flag =
+  true; } catch (...) { return msg; }` (via `cxx::try_catch_all`). GCC
+  inlines the stream constructor and `str()`, but libstdc++'s exported
+  `basic_stringstream::str()` and `basic_string::operator=(string&&)` are
+  the same template code, so capacities agree: `str()` assigns into an empty
+  local string (16..29 bytes -> capacity 30), and the move assignment hands
+  a heap `m_materialized_message`'s old buffer to the temporary.
+- `message()` is slot 0 of the base's vtable and is called outside the try.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| `"\n"` after every entry, including the last | caught |
+| copy assignment string stride `len + 2` | caught (probe crashes) |
+| header without its trailing `"\n"` | caught |
+| move assignment does not swap `m_len` | caught (probe segfaults) |
+| success path returns `msg` instead of the member | caught |
