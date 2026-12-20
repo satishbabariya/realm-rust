@@ -3111,3 +3111,16 @@ Gate: `bson_regex_checks()` in the unwind probe (3 patterns x 9 option strings
 incl. invalid and non-ASCII chars, Option ctor with out-of-range values, setw
 output, default ctor). Controls caught (4): m_pattern not freed on throw; fold
 assigns instead of ORs; 's' flag value; width ignored in the inserter.
+
+## Unit 73: impl/simulated_failure.cpp
+
+Built without `REALM_ENABLE_SIMULATED_FAILURE`, the object holds only the
+anonymous-namespace `realm.simulated_failure` error category and
+`make_error_code(SimulatedFailure::FailureType)`. Same shape as
+misc_errors.rs, but the category is a namespace-scope constant-initialized
+object (no guard); its `.init_array` atexit registration is not mirrored
+(exit-time only, as in unit 64). Messages are exact-capacity copies; values
+outside 0..6 return an empty string (`REALM_ASSERT(false)` compiled out).
+Gate: `simulated_failure_checks()` in the unwind probe (every value plus
+out-of-range ones, allocation log, RTTI, conditions). Controls caught (4):
+swapped message; non-empty default; category name; value masking.
