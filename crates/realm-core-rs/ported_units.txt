@@ -82,3 +82,4 @@ util/timestamp_logger.cpp
 chunked_binary.cpp
 util/interprocess_mutex.cpp
 util/compression.cpp
+util/file.cpp

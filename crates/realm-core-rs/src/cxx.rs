@@ -296,6 +296,62 @@ pub(crate) fn try_catch_invalid_argument<F: FnOnce()>(f: F) -> bool {
     unsafe { realm_rs_try_catch_invalid_argument(trampoline::<F>, (&raw mut slot).cast()) }
 }
 
+// `noexcept` for Rust code.
+//
+// A C++ exception that reaches the frame of a `noexcept` function calls
+// `std::terminate` with the exception active, so the verbose terminate
+// handler prints its type and `what()`. GCC gets this by giving the function
+// an LSDA whose call-site table does not cover the call: the personality
+// routine then reports a handler in phase 1 and `__cxa_call_terminate`s in
+// phase 2. `realm_rs_call_noexcept(f, d)` is such a frame around `f(d)`.
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl realm_rs_call_noexcept",
+    ".hidden realm_rs_call_noexcept",
+    ".type realm_rs_call_noexcept, @function",
+    "realm_rs_call_noexcept:",
+    ".cfi_startproc",
+    ".cfi_personality 0x9b, DW.ref.__gxx_personality_v0",
+    ".cfi_lsda 0x1b, .Lrrcn_lsda",
+    "endbr64",
+    "movq %rdi, %rax",
+    "subq $8, %rsp",
+    ".cfi_def_cfa_offset 16",
+    "movq %rsi, %rdi",
+    "call *%rax",
+    "addq $8, %rsp",
+    ".cfi_def_cfa_offset 8",
+    "ret",
+    ".cfi_endproc",
+    ".size realm_rs_call_noexcept, .-realm_rs_call_noexcept",
+    ".section .gcc_except_table,\"a\",@progbits",
+    ".Lrrcn_lsda:",
+    ".byte 0xff",
+    ".byte 0xff",
+    ".byte 0x1",
+    ".uleb128 0",
+    ".text",
+    options(att_syntax)
+);
+
+extern "C-unwind" {
+    fn realm_rs_call_noexcept(f: unsafe extern "C-unwind" fn(*mut u8), data: *mut u8);
+}
+
+/// Runs `f` as the body of a C++ `noexcept` function: a C++ exception that
+/// escapes it calls `std::terminate`.
+pub(crate) fn noexcept<R, F: FnOnce() -> R>(f: F) -> R {
+    unsafe extern "C-unwind" fn trampoline<R, F: FnOnce() -> R>(data: *mut u8) {
+        let slot = &mut *(data as *mut (Option<F>, Option<R>));
+        let f = slot.0.take().unwrap();
+        slot.1 = Some(f());
+    }
+    let mut slot: (Option<F>, Option<R>) = (Some(f), None);
+    unsafe { realm_rs_call_noexcept(trampoline::<R, F>, (&raw mut slot).cast()) };
+    slot.1.unwrap()
+}
+
 // `operator new` / `operator new[]` throw `std::bad_alloc` on failure, so they
 // are bound once here with an unwinding ABI and shared by every module.
 extern "C-unwind" {

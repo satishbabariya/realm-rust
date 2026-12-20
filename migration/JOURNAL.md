@@ -3316,3 +3316,51 @@ out_of_memory, the system_error throws. PROBE GOTCHA again: the header's
 a volatile pointer-to-member. Controls caught (6): vector growth; arena
 alignment; a message text; decompress_none trailing-data test; ": "
 separator; 1 MiB stream buffer cap.
+
+## Unit 81: util/file.cpp
+
+POSIX build (no std::filesystem, no file-lock emulation, posix_fallocate,
+encryption compiled in). Module `file.rs`: every `File`, `File::MapBase` and
+`DirScanner` member plus `try_make_dir`, `make_dir`, `make_dir_recursive`,
+`remove_dir`, `try_remove_dir(_recursive)`, `make_temp_dir/_file`,
+`page_size`. Layout: `m_fd` 0, `m_have_lock` 4, `m_encryption` 8, `m_path` 16;
+MapBase 48 B (encrypted mapping at 40); `EncryptedFileMapping::m_observer` at
+56 (layout probe). Notes:
+- `m_path = path` is `_M_replace`: a 16..29-byte path into an empty string
+  gets capacity 30, a longer one exact; reopening a File reuses the buffer
+  when it fits (new helpers `serializer::s_assign`, `s_copy_assign`).
+  The traces never see the difference (paths are short): only the probe
+  catches it.
+- The move ctor / move assignment do NOT move `m_path` (target keeps its own;
+  a moved-to new File has an empty path). Move assignment `close()`s first.
+- `close()` frees the EncryptedFile inline: mappings vector (sized delete),
+  `~AESCryptor`, delete 248. `set_encryption_key` constructs the new one
+  before freeing the old.
+- `FunctionRef` is passed BY VALUE in two registers (obj, callback) here,
+  not by pointer (contradicts the older note): `for_each(path, obj, cb)`.
+  A throwing handler terminates (the callback thunk is noexcept).
+- `is_same_file_static` fstat's f2 first (GCC right-to-left).
+- Error texts are `format_errno` (`%1` = realm.basic_system message). The
+  `message()` string must live until `format` returns and the formatted
+  `std::string` until the exception is constructed (load_file's probe
+  alloc log caught the Vec-based first draft): `errno_msg!` macro +
+  `throw_system_error_built`.
+- `Exists` (anonymous) gets local Rust vtable/typeinfo `*N5realm4util12_GLOBAL__N_16ExistsE`.
+- New `cxx::noexcept(f)`: a global_asm frame whose LSDA has an empty
+  call-site table, so a C++ exception escaping `f` calls std::terminate with
+  the exception active (verbose handler prints type + what), exactly like a
+  GCC `noexcept` function. Used for close/unlock/rw_unlock/~File/MapBase
+  dtor/unmap/move/try_extend_to.
+- file.o is first definer of `format_errno<...>` (3), `~unique_ptr<EncryptedFile>`
+  and `std::system_error(int, cat, const string&)`: not referenced from Rust.
+Gate: `file_checks()` in the unwind probe (interposes posix_fallocate and
+flock): temp names under 5 TMPDIRs x 3 prefixes, open/get_path for 4 path
+lengths, moves, rw/size/seek/lock matrix, unique ids, prealloc manual
+fallback (+4097 chunk) and errors, all open errors (incl. Exists), exists/
+is_dir/remove/move/copy, resolve/parent_dir (10 cases each, alloc logs),
+make_dir*/DirScanner/for_each/try_remove_dir_recursive, Maps (move, reserve,
+extend), encrypted read/write/prealloc, 15 terminations (asserts and
+noexcept). Controls caught (7/7 via unwind-check): exact-capacity assign;
+parent_dir separator run; 4096-byte zero chunk; ENOTDIR message; `..` not
+skipped; unlock not clearing m_have_lock; move ctor copying m_path. The
+assign control is NOT caught by diff-test.

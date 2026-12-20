@@ -261,7 +261,7 @@ pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
 }
 
 /// `push_back(c)`
-unsafe fn string_push_back(s: *mut u8, c: u8) {
+pub(crate) unsafe fn string_push_back(s: *mut u8, c: u8) {
     let len = s_len(s);
     if len + 1 > s_cap(s) {
         s_mutate(s, len, 0, None, 1);
@@ -282,6 +282,36 @@ pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
         s_mutate(s, 0, 0, Some(src), n);
     }
     s_set_len(s, len + n);
+}
+
+/// `assign(src, n)` / `operator=(string_view)` (`_M_replace(0, size(), src,
+/// n)`); `src` does not alias `s`. In place when it fits, else `_M_mutate`.
+pub(crate) unsafe fn s_assign(s: *mut u8, src: &[u8]) {
+    let len = s_len(s);
+    let n = src.len();
+    if n <= s_cap(s) {
+        if n != 0 {
+            core::ptr::copy(src.as_ptr(), s_ptr(s), n);
+        }
+    } else {
+        s_mutate(s, 0, len, Some(src), n);
+    }
+    s_set_len(s, n);
+}
+
+/// Copy assignment `s = other` (`_M_assign`): a larger source gets a new
+/// buffer from `_M_create(n, capacity())` before the old one is freed.
+pub(crate) unsafe fn s_copy_assign(s: *mut u8, src: &[u8]) {
+    let n = src.len();
+    let cap = s_cap(s);
+    if n > cap {
+        let (r, new_cap) = s_create(n, cap);
+        s_set_heap(s, r, new_cap);
+    }
+    if n != 0 {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), s_ptr(s), n);
+    }
+    s_set_len(s, n);
 }
 
 /// A guard holding a constructed `std::string`.

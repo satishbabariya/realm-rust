@@ -86,6 +86,10 @@
 #include <realm/util/compression.hpp>
 #include <realm/util/input_stream.hpp>
 #include <zlib.h>
+#include <sys/statvfs.h>
+#include <sys/file.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <realm/util/uri.hpp>
 #include <realm/util/buffer.hpp>
 #include <realm/chunked_binary.hpp>
@@ -846,6 +850,7 @@ int main()
         std::printf("pub const File_access_ReadOnly: i32 = %d;\n", int(util::File::access_ReadOnly));
         std::printf("pub const File_access_ReadWrite: i32 = %d;\n", int(util::File::access_ReadWrite));
         std::printf("pub const EncryptedFileMapping_SIZE: usize = %zu;\n", sizeof(util::EncryptedFileMapping));
+        std::printf("pub const EncryptedFileMapping_m_observer: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_observer));
         SZ(SystemError);
         using StatusErrorInfo = Status::ErrorInfo;
         SZ(StatusErrorInfo);
@@ -1072,6 +1077,79 @@ int main()
         std::printf("pub const ZStream_adler: usize = %zu;\n", offsetof(z_stream, adler));
         std::printf("pub const StdVectorChar_SIZE: usize = %zu;\n", sizeof(std::vector<char>));
         std::printf("pub const StdVectorChar_max_size: usize = %zu;\n", std::vector<char>().max_size());
+        // util/file.cpp
+        {
+            using F = util::File;
+            std::printf("pub const File_m_fd: usize = %zu;\n", offsetof(F, m_fd));
+            std::printf("pub const File_m_have_lock: usize = %zu;\n", offsetof(F, m_have_lock));
+            std::printf("pub const File_m_encryption: usize = %zu;\n", offsetof(F, m_encryption));
+            std::printf("pub const File_m_path: usize = %zu;\n", offsetof(F, m_path));
+            std::printf("pub const File_create_Auto: i32 = %d;\n", int(F::create_Auto));
+            std::printf("pub const File_create_Never: i32 = %d;\n", int(F::create_Never));
+            std::printf("pub const File_create_Must: i32 = %d;\n", int(F::create_Must));
+            std::printf("pub const File_flag_Trunc: i32 = %d;\n", int(F::flag_Trunc));
+            std::printf("pub const File_flag_Append: i32 = %d;\n", int(F::flag_Append));
+            std::printf("pub const File_mode_Update: i32 = %d;\n", int(F::mode_Update));
+            std::printf("pub const File_mode_Write: i32 = %d;\n", int(F::mode_Write));
+            using MB = F::MapBase;
+            std::printf("pub const MapBase_SIZE: usize = %zu;\n", sizeof(MB));
+            std::printf("pub const MapBase_m_addr: usize = %zu;\n", offsetof(MB, m_addr));
+            std::printf("pub const MapBase_m_size: usize = %zu;\n", offsetof(MB, m_size));
+            std::printf("pub const MapBase_m_reservation_size: usize = %zu;\n", offsetof(MB, m_reservation_size));
+            std::printf("pub const MapBase_m_offset: usize = %zu;\n", offsetof(MB, m_offset));
+            std::printf("pub const MapBase_m_fd: usize = %zu;\n", offsetof(MB, m_fd));
+            std::printf("pub const MapBase_m_access_mode: usize = %zu;\n", offsetof(MB, m_access_mode));
+            std::printf("pub const MapBase_m_encrypted_mapping: usize = %zu;\n", offsetof(MB, m_encrypted_mapping));
+            std::printf("pub const DirScanner_SIZE: usize = %zu;\n", sizeof(util::DirScanner));
+            std::printf("pub const DirScanner_m_dirp: usize = %zu;\n", offsetof(util::DirScanner, m_dirp));
+            std::printf("pub const UniqueID_SIZE: usize = %zu;\n", sizeof(F::UniqueID));
+            std::printf("pub const OptionalUniqueID_SIZE: usize = %zu;\n", sizeof(std::optional<F::UniqueID>));
+            {
+                std::optional<F::UniqueID> o;
+                std::printf("pub const OptionalUniqueID_engaged: usize = %zu;\n",
+                            size_t(reinterpret_cast<char*>(&o) + sizeof(F::UniqueID) - reinterpret_cast<char*>(&o)));
+            }
+            std::printf("pub const EncryptedFile_SIZE: usize = %zu;\n", sizeof(util::EncryptedFile));
+            std::printf("pub const EncryptedFile_cryptor: usize = %zu;\n", offsetof(util::EncryptedFile, cryptor));
+            std::printf("pub const EncryptedFile_mappings: usize = %zu;\n", offsetof(util::EncryptedFile, mappings));
+            std::printf("pub const FunctionRef_m_obj: usize = %zu;\n", offsetof(F::ForEachHandler, m_obj));
+            std::printf("pub const FunctionRef_m_callback: usize = %zu;\n", offsetof(F::ForEachHandler, m_callback));
+            std::printf("pub const StructStat_st_dev: usize = %zu;\n", offsetof(struct stat, st_dev));
+            std::printf("pub const StructStat_st_ino: usize = %zu;\n", offsetof(struct stat, st_ino));
+            std::printf("pub const StructStat_st_size: usize = %zu;\n", offsetof(struct stat, st_size));
+            std::printf("pub const StructStat_st_mtime: usize = %zu;\n", offsetof(struct stat, st_mtim));
+            std::printf("pub const S_IFDIR: u32 = %u;\n", unsigned(S_IFDIR));
+            std::printf("pub const StructStatvfs_SIZE: usize = %zu;\n", sizeof(struct statvfs));
+            std::printf("pub const StructStatvfs_f_bsize: usize = %zu;\n", offsetof(struct statvfs, f_bsize));
+            std::printf("pub const StructStatvfs_f_bavail: usize = %zu;\n", offsetof(struct statvfs, f_bavail));
+            std::printf("pub const Dirent64_d_name: usize = %zu;\n", offsetof(struct dirent64, d_name));
+            std::printf("pub const O_RDONLY: i32 = %d;\n", O_RDONLY);
+            std::printf("pub const O_RDWR: i32 = %d;\n", O_RDWR);
+            std::printf("pub const O_CREAT: i32 = %d;\n", O_CREAT);
+            std::printf("pub const O_EXCL: i32 = %d;\n", O_EXCL);
+            std::printf("pub const O_TRUNC: i32 = %d;\n", O_TRUNC);
+            std::printf("pub const O_APPEND: i32 = %d;\n", O_APPEND);
+            std::printf("pub const LOCK_SH: i32 = %d;\n", LOCK_SH);
+            std::printf("pub const LOCK_EX: i32 = %d;\n", LOCK_EX);
+            std::printf("pub const LOCK_NB: i32 = %d;\n", LOCK_NB);
+            std::printf("pub const LOCK_UN: i32 = %d;\n", LOCK_UN);
+            std::printf("pub const F_OK: i32 = %d;\n", F_OK);
+            std::printf("pub const EACCES: i32 = %d;\n", EACCES);
+            std::printf("pub const EROFS: i32 = %d;\n", EROFS);
+            std::printf("pub const ETXTBSY: i32 = %d;\n", ETXTBSY);
+            std::printf("pub const ENOENT: i32 = %d;\n", ENOENT);
+            std::printf("pub const ENOTDIR: i32 = %d;\n", ENOTDIR);
+            std::printf("pub const ENOTEMPTY: i32 = %d;\n", ENOTEMPTY);
+            std::printf("pub const ENOSPC: i32 = %d;\n", ENOSPC);
+            std::printf("pub const EDQUOT: i32 = %d;\n", EDQUOT);
+            std::printf("pub const EWOULDBLOCK: i32 = %d;\n", EWOULDBLOCK);
+            std::printf("pub const EOPNOTSUPP: i32 = %d;\n", EOPNOTSUPP);
+            std::printf("pub const ErrorCodes_PermissionDenied: i32 = %d;\n", int(ErrorCodes::PermissionDenied));
+            std::printf("pub const ErrorCodes_FileOperationFailed: i32 = %d;\n", int(ErrorCodes::FileOperationFailed));
+            std::printf("pub const ErrorCodes_FileNotFound: i32 = %d;\n", int(ErrorCodes::FileNotFound));
+            std::printf("pub const ErrorCodes_OutOfDiskSpace: i32 = %d;\n", int(ErrorCodes::OutOfDiskSpace));
+            std::printf("pub const P_TMPDIR: &str = \"%s\";\n", P_tmpdir);
+        }
     }
     {
         // util/time.cpp throws util::invalid_argument
