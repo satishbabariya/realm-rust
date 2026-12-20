@@ -47,6 +47,7 @@
 #include <realm/util/demangle.hpp>
 #include <realm/util/basic_system_errors.hpp>
 #include <realm/util/memory_stream.hpp>
+#include <realm/util/fifo_helper.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -1170,6 +1171,64 @@ void memory_stream_checks()
     state("ignore past end");
 }
 
+static std::string fifo_scrub(std::string s, const std::string& dir)
+{
+    for (auto d = s.find(dir); d != std::string::npos; d = s.find(dir))
+        s.replace(d, dir.size(), "<dir>");
+    return s;
+}
+
+void fifo_checks()
+{
+    using namespace realm;
+    std::printf("fifo_helper\n");
+    char tmpl[] = "/tmp/unwind_fifoXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto kind = [&](const std::string& p) {
+        struct stat st;
+        if (stat(p.c_str(), &st) != 0)
+            return "missing";
+        return S_ISFIFO(st.st_mode) ? "fifo" : S_ISDIR(st.st_mode) ? "dir" : "other";
+    };
+    auto attempt = [&](const char* what, auto&& f) {
+        try {
+            f();
+            std::printf("%s: ok\n", what);
+        }
+        catch (const FileAccessError& e) {
+            std::printf("%s: FileAccessError code %d path %s what %s\n", what, int(e.code()),
+                        fifo_scrub(std::string(e.get_path()), dir).c_str(), fifo_scrub(e.what(), dir).c_str());
+        }
+        catch (const SystemError& e) {
+            std::printf("%s: SystemError code %d what %s\n", what, int(e.code()), fifo_scrub(e.what(), dir).c_str());
+        }
+    };
+    std::string f1 = dir + "/a.fifo", file = dir + "/plain", missing = dir + "/nodir/x.fifo";
+    { std::ofstream(file) << "x"; }
+    attempt("create new", [&] { util::create_fifo(f1); });
+    {
+        struct stat st;
+        stat(f1.c_str(), &st);
+        std::printf("kind %s mode %o\n", kind(f1), unsigned(st.st_mode & 0777 & ~0022));
+    }
+    attempt("create existing fifo", [&] { util::create_fifo(f1); });
+    attempt("create over file", [&] { util::create_fifo(file); });
+    attempt("create over dir", [&] { util::create_fifo(dir); });
+    attempt("create in missing dir", [&] { util::create_fifo(missing); });
+    std::string f2 = dir + "/b.fifo";
+    std::printf("try fallback new %d, existing %d, over file %d, missing %d\n", int(util::try_create_fifo(f2, true)),
+                int(util::try_create_fifo(f2, true)), int(util::try_create_fifo(file, true)),
+                int(util::try_create_fifo(missing, true)));
+    attempt("try no fallback over file", [&] { std::printf("ret %d\n", int(util::try_create_fifo(file, false))); });
+    attempt("try no fallback missing", [&] { std::printf("ret %d\n", int(util::try_create_fifo(missing, false))); });
+    attempt("try no fallback new", [&] { std::printf("ret %d\n", int(util::try_create_fifo(dir + "/c.fifo", false))); });
+    attempt("SystemError(int, sv)", [&] { throw SystemError(EACCES, "probe message"); });
+    attempt("SystemError(0, empty)", [&] { throw SystemError(0, ""); });
+    for (const char* n : {"/a.fifo", "/b.fifo", "/c.fifo", "/plain"})
+        std::remove((dir + n).c_str());
+    rmdir(dir.c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -1227,6 +1286,7 @@ int main()
     demangle_checks();
     basic_system_errors_checks();
     memory_stream_checks();
+    fifo_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
