@@ -2999,3 +2999,13 @@ module-local vtable/RTTI with GCC's leading `*` in the typeinfo name).
 `REALM_ASSERT(false)` emits nothing on that path in the oracle object). Not
 linked into trace_runner; gated by `misc_errors_checks()` in the unwind probe.
 Controls caught (3): name text; message for the wrong value; typeinfo name.
+
+## Unit 66: util/random.cpp
+
+`_impl::get_extra_seed_entropy`: low 32 bits of `system_clock::now()`
+(libstdc++'s `high_resolution_clock`), `getpid()`, and a pre-increment of a
+file-local atomic counter. Not linked into trace_runner; `random_checks()` in
+the unwind probe checks the clock value lies between two reads taken around
+the call, the pid, the counter's first value and its step, and that
+`seed_prng_nondeterministically` (header template) still works through it.
+Controls caught (3): counter not incremented; pid off by one; clock scale.

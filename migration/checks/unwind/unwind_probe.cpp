@@ -61,6 +61,9 @@
 #include <realm/version.hpp>
 #include <realm/util/misc_ext_errors.hpp>
 #include <realm/util/misc_errors.hpp>
+#include <realm/util/random.hpp>
+#include <chrono>
+#include <random>
 #include <realm/list.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <algorithm>
@@ -3940,6 +3943,28 @@ void misc_errors_checks()
     }
 }
 
+void random_checks()
+{
+    using namespace realm;
+    std::printf("random:\n");
+    unsigned prev = 0;
+    for (int i = 0; i < 4; ++i) {
+        unsigned before = unsigned(std::chrono::system_clock::now().time_since_epoch().count());
+        unsigned e1 = 7, e2 = 7, e3 = 7;
+        alloc_begin();
+        _impl::get_extra_seed_entropy(e1, e2, e3);
+        alloc_end("get_extra_seed_entropy");
+        unsigned after = unsigned(std::chrono::system_clock::now().time_since_epoch().count());
+        std::printf("  call %d: clock_in_window=%d pid_ok=%d counter_step=%u\n", i,
+                    unsigned(e1 - before) <= unsigned(after - before), e2 == unsigned(getpid()),
+                    i == 0 ? e3 : e3 - prev);
+        prev = e3;
+    }
+    std::mt19937 engine;
+    util::seed_prng_nondeterministically(engine);
+    std::printf("  seeded engine ok\n");
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4352,6 +4377,7 @@ int main()
     version_checks();
     misc_ext_errors_checks();
     misc_errors_checks();
+    random_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
