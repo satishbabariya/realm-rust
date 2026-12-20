@@ -2720,9 +2720,21 @@ Negative controls (unwind-check):
 - Static init (`_GLOBAL__sub_I_logger.cpp`) is a Rust `.init_array` entry
   with the C++ order: two `new std::mutex` (40 zeroed bytes, leaked),
   `__cxa_atexit(~shared_ptr)`, the empty map + `__cxa_atexit(~map)`, then
-  each category's ctor + `__cxa_atexit(~LogCategory)`. Deviation: it runs
-  before every C++ static initializer instead of at logger.o's slot (as for
-  backup_restore). diff-test and determinism did not move.
+  each category's ctor + `__cxa_atexit(~LogCategory)`.
+- INIT ORDER MATTERS HERE. First version ran it from Rust's own (early)
+  `.init_array` entry: local `make verify` passed, but CI's format-compat
+  failed on 3 upgraded corpus files (test_backup-olden-and-golden,
+  test_upgrade_database_11, _4_22): 2-6 padding bytes held different heap /
+  libc pointer material (`40 f7 ff 7f`, `55 55` vs `00`/`ff 7f`). The startup
+  heap history reaches the file. In the oracle logger.o's initializer runs
+  after every other initializer that is still C++ (s2edgeutil.o's is the
+  last). Fix: the early Rust entry rewrites the executable's LAST
+  `.init_array` slot (`__init_array_start/end`, mprotect RW then R; the array
+  is RELRO) to a trampoline that calls the original last initializer and then
+  builds the categories. glibc's `call_init` reloads each slot before calling
+  it, so it takes effect in the same pass. gdb shows the ctor under
+  `run_last_then_logger` after `_GLOBAL__sub_I_s2edgeutil.cc`. Use the same
+  trick for any future unit whose static init allocates.
 - Heap use mirrored: `parent->get_name() + "."` is `reserve(len + 1)` (30-cap
   rule), `_M_append` x2, move-assign into `m_name`; `m_children.push_back`
   is `_M_realloc_append` (`n + max(n, 1)`); `m_name += name` is `_M_append`;

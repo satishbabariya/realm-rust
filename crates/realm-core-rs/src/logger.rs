@@ -12,9 +12,16 @@
 //! `.init_array`, mirroring the C++ step by step: two `new std::mutex`
 //! (40 zeroed bytes each, never freed), `__cxa_atexit` for the default logger
 //! `shared_ptr`, the empty map and its `__cxa_atexit`, then each category's
-//! constructor followed by its `__cxa_atexit(~LogCategory)`. Deviation: like
-//! every Rust `.init_array` entry it runs before all C++ static initializers
-//! instead of at logger.o's slot among them (see JOURNAL).
+//! constructor followed by its `__cxa_atexit(~LogCategory)`.
+//!
+//! Init order. In the oracle logger.o's initializer is the last C++ one that
+//! is still C++ in the hybrid (after s2edgeutil.o's), and the startup heap
+//! history reaches the file: format-compat's upgraded realms carry recycled
+//! heap bytes (pointer material) in padding. Rust's `.init_array` entry runs
+//! before every C++ initializer, so it does not build the categories itself:
+//! it rewrites the executable's last `.init_array` slot to a trampoline that
+//! calls the original last initializer and then this one, which puts the
+//! categories exactly where the oracle builds them (see JOURNAL).
 //!
 //! Heap use is mirrored exactly, because the oracle's file bytes depend on
 //! the heap history: `parent->get_name() + "."` is `reserve(len + 1)` (the
@@ -867,10 +874,60 @@ logger_rtti!(TS_SP_INPLACE, "_ZTSSt23_Sp_counted_ptr_inplaceIN5realm4util12Stder
 
 #[used]
 #[link_section = ".init_array"]
-static INIT_STATICS: unsafe extern "C" fn() = init_statics;
+static DEFER_INIT: unsafe extern "C" fn(i32, *mut *mut u8, *mut *mut u8) = defer_init_statics;
+
+type InitFn = unsafe extern "C" fn(i32, *mut *mut u8, *mut *mut u8);
+
+/// The executable's last initializer, replaced by `run_last_then_logger`.
+static mut LAST_INIT: Option<InitFn> = None;
+
+extern "C" {
+    static __init_array_start: [InitFn; 0];
+    static __init_array_end: [InitFn; 0];
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+    fn sysconf(name: i32) -> i64;
+    fn abort() -> !;
+}
+const PROT_READ: i32 = 1;
+const PROT_WRITE: i32 = 2;
+const SC_PAGESIZE: i32 = 30;
+
+/// Runs from Rust's own (early) `.init_array` entry: point the last slot of
+/// the executable's `.init_array` at `run_last_then_logger`. glibc's
+/// `call_init` reads each slot just before calling it, so the change takes
+/// effect in this same pass. The array is in RELRO (already read-only), so it
+/// is made writable for the store and read-only again.
+unsafe extern "C" fn defer_init_statics(_argc: i32, _argv: *mut *mut u8, _envp: *mut *mut u8) {
+    let start = (&raw const __init_array_start).cast::<InitFn>().cast_mut();
+    let end = (&raw const __init_array_end).cast::<InitFn>();
+    let n = end.offset_from(start);
+    if n <= 0 || *start.offset(n - 1) as usize == defer_init_statics as InitFn as usize {
+        init_statics();
+        return;
+    }
+    let last = start.offset(n - 1);
+    LAST_INIT = Some(*last);
+    let page = sysconf(SC_PAGESIZE) as usize;
+    let base = (last as usize) & !(page - 1);
+    let len = (last as usize) + core::mem::size_of::<InitFn>() - base;
+    if mprotect(base as *mut u8, len, PROT_READ | PROT_WRITE) != 0 {
+        abort();
+    }
+    *last = run_last_then_logger;
+    if mprotect(base as *mut u8, len, PROT_READ) != 0 {
+        abort();
+    }
+}
+
+unsafe extern "C" fn run_last_then_logger(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8) {
+    if let Some(f) = LAST_INIT {
+        f(argc, argv, envp);
+    }
+    init_statics();
+}
 
 /// `_GLOBAL__sub_I_logger.cpp`
-unsafe extern "C" fn init_statics() {
+unsafe fn init_statics() {
     let dso = (&raw const __dso_handle).cast_mut();
     for slot in [&raw mut S_LOGGER_MUTEX, &raw mut S_STDERR_LOGGER_MUTEX] {
         let m = operator_new(MUTEX_SIZE);
