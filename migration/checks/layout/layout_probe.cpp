@@ -1492,5 +1492,33 @@ int main()
         std::memcpy(&ow, &oc, sizeof(oc));
         std::printf("pub const OptionalCollectionType_List_BITS: u64 = %llu;\n", (unsigned long long)(ow & 0xFFFFFFFFFFull));
     }
+    {
+        // util/logger.cpp: LogCategory and the Logger subclasses it defines.
+        using namespace realm::util;
+        SZ(LogCategory);
+        OFF(LogCategory, m_name);
+        OFF(LogCategory, m_default_level);
+        OFF(LogCategory, m_children);
+        std::printf("pub const LogCategory_nb_categories: usize = %zu;\n", LogCategory::nb_categories);
+        SZ(Logger);
+        SZ(StderrLogger);
+        SZ(StreamLogger);
+        SZ(ThreadSafeLogger);
+        OFF(ThreadSafeLogger, m_mutex);
+        OFF(ThreadSafeLogger, m_base_logger_ptr);
+        SZ(PrefixLogger);
+        OFF(PrefixLogger, m_prefix);
+        OFF(PrefixLogger, m_owned_logger);
+        OFF(PrefixLogger, m_chained_logger);
+        SZ(LocalThresholdLogger);
+        OFF(LocalThresholdLogger, m_chained_logger);
+        std::printf("pub const PthreadMutex_SIZE: usize = %zu;\n", sizeof(pthread_mutex_t));
+        std::printf("pub const StdMutex_SIZE: usize = %zu;\n", sizeof(std::mutex));
+        using SpInplaceStderr = std::_Sp_counted_ptr_inplace<StderrLogger, std::allocator<void>, __gnu_cxx::_S_atomic>;
+        SZ(SpInplaceStderr);
+        std::printf("pub const LogLevel_warn: i32 = %d;\n", int(Logger::Level::warn));
+        std::printf("pub const LogLevel_fatal: i32 = %d;\n", int(Logger::Level::fatal));
+        std::printf("pub const LogLevel_off: i32 = %d;\n", int(Logger::Level::off));
+    }
     return 0;
 }

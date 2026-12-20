@@ -150,7 +150,7 @@ unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
 /// buffer is taken over and the destination's old heap buffer is handed to
 /// `src` (freed when `src` is destroyed); a local source is copied. `src` is
 /// cleared.
-unsafe fn s_move_assign(dst: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn s_move_assign(dst: *mut u8, src: *mut u8) {
     let n = s_len(src);
     if s_is_local(src) {
         if n != 0 {
@@ -236,7 +236,7 @@ unsafe fn s_set_len(s: *mut u8, n: usize) {
 }
 
 /// `reserve(n)`
-unsafe fn string_reserve(s: *mut u8, n: usize) {
+pub(crate) unsafe fn string_reserve(s: *mut u8, n: usize) {
     let cap = s_cap(s);
     if n <= cap {
         return;
