@@ -55,6 +55,8 @@
 #include <realm/tokenizer.hpp>
 #include <realm/util/platform_info.hpp>
 #include <sys/utsname.h>
+#include <realm/util/enum.hpp>
+#include <functional>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4208,6 +4210,103 @@ void platform_info_checks()
     g_un_mode = 0;
 }
 
+// util/enum.cpp: EnumMapper built from tables with short/long names, duplicate
+// values and (case-folded) duplicate names, unsorted values so the red-black
+// trees rebalance; the tree shape, node colors and allocations are printed.
+namespace {
+enum class Colour { red = 3, green = -7, blue = 12 };
+struct ColourSpec {
+    static constexpr realm::util::EnumAssoc map[] = {
+        {3, "Red"}, {-7, "GREEN"}, {12, "blue-ish-long-colour-name"}, {0, nullptr}};
+};
+template <class K, class V>
+void enum_tree_dump(const std::map<K, V>& m, std::string& out)
+{
+    struct Hdr {
+        int color;
+        void *parent, *left, *right;
+    };
+    std::function<void(const std::_Rb_tree_node_base*)> rec = [&](const std::_Rb_tree_node_base* n) {
+        if (!n) {
+            out += ".";
+            return;
+        }
+        auto v = static_cast<const std::_Rb_tree_node<std::pair<const K, V>>*>(n)->_M_valptr();
+        std::ostringstream os;
+        os << "(" << (n->_M_color == std::_S_red ? "r" : "b") << ":" << v->first << "=" << v->second;
+        out += os.str();
+        rec(n->_M_left);
+        rec(n->_M_right);
+        out += ")";
+    };
+    // The root is the header's parent; the header is the first node-base in the map.
+    auto hdr = reinterpret_cast<const std::_Rb_tree_node_base*>(reinterpret_cast<const char*>(&m) + 8);
+    rec(hdr->_M_parent);
+    out += " n=" + std::to_string(m.size());
+}
+} // namespace
+
+void enum_checks()
+{
+    using namespace realm;
+    std::printf("enum:\n");
+    std::vector<std::vector<util::EnumAssoc>> tables = {
+        {{0, nullptr}},
+        {{5, "five"}, {1, "one"}, {9, "nine"}, {3, "three"}, {7, "seven"}, {2, "two"}, {8, "eight"},
+         {4, "four"}, {6, "six"}, {0, nullptr}},
+        {{1, "Alpha"}, {2, "ALPHA"}, {1, "beta-duplicate-value-long-name"}, {3, "Gamma-Is-A-Longer-Name"},
+         {4, "\xc3\x89t\xc3\xa9"}, {5, ""}, {6, "MIXED_case_123"}, {7, "alpha"}, {0, nullptr}},
+        {{10, "j"}, {20, "i"}, {30, "h"}, {40, "g"}, {50, "f"}, {60, "e"}, {70, "d"}, {80, "c"}, {90, "b"},
+         {100, "a"}, {-1, "zzzzzzzzzzzzzzzz"}, {0, nullptr}},
+    };
+    for (size_t t = 0; t < tables.size(); ++t) {
+        for (bool ic : {false, true}) {
+            alloc_begin();
+            auto* m = new _impl::EnumMapper(tables[t].data(), ic);
+            char tag[32];
+            std::snprintf(tag, sizeof tag, "table %zu ic=%d", t, int(ic));
+            alloc_end(tag);
+            std::string a, b;
+            enum_tree_dump(m->value_to_name, a);
+            enum_tree_dump(m->name_to_value, b);
+            std::printf("  v2n %s\n  n2v %s\n", a.c_str(), b.c_str());
+            for (const char* q : {"one", "ONE", "Alpha", "alpha", "ALPHA", "", "\xc3\x89T\xc3\xa9", "\xc3\x89t\xc3\xa9",
+                                  "gamma-is-a-longer-name", "Gamma-Is-A-Longer-Name", "mixed_CASE_123", "zzzzzzzzzzzzzzzz",
+                                  "zzzzzzzzzzzzzzzzz", "nine", "a"}) {
+                for (bool pic : {false, true}) {
+                    int v = -999;
+                    std::string s = q;
+                    alloc_begin();
+                    bool ok = m->parse(s, v, pic);
+                    char t2[16];
+                    std::snprintf(t2, sizeof t2, "parse%d", int(pic));
+                    if (s.size() > 15)
+                        alloc_end(t2);
+                    else
+                        g_alloc_log = false;
+                    if (ok)
+                        std::printf("  parse(%s,%d)=%d\n", q, int(pic), v);
+                }
+            }
+            alloc_begin();
+            delete m;
+            alloc_end("delete");
+        }
+    }
+    using E = util::Enum<Colour, ColourSpec, true>;
+    for (Colour c : {Colour::red, Colour::green, Colour::blue, Colour(99)}) {
+        std::ostringstream os;
+        os << E(c);
+        std::printf("  str(%d)=%s\n", int(c), os.str().c_str());
+    }
+    for (const char* in : {"red", "Green", "BLUE-ISH-LONG-COLOUR-NAME", "purple", "12"}) {
+        std::istringstream is(in);
+        E e;
+        is >> e;
+        std::printf("  in(%s) fail=%d val=%d\n", in, int(is.fail()), int(Colour(e)));
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4624,6 +4723,7 @@ int main()
     resource_limits_checks();
     cli_args_checks();
     platform_info_checks();
+    enum_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

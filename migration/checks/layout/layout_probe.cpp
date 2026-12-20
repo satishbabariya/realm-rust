@@ -98,6 +98,7 @@
 #include <realm/dictionary.hpp>
 #include <realm/set.hpp>
 #include <realm/impl/copy_replication.hpp>
+#include <realm/util/enum.hpp>
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
@@ -1269,6 +1270,21 @@ int main()
                     offsetof(TokenInfoMap::value_type, second));
         std::printf("pub const StdPairSets_second: usize = %zu;\n",
                     offsetof(decltype(std::declval<Tokenizer&>().get_search_tokens()), second));
+        // util/enum.cpp: EnumMapper's two maps and their node types.
+        using EM = realm::_impl::EnumMapper;
+        using IntStr = std::map<int, std::string>::value_type;
+        using StrInt = std::map<std::string, int>::value_type;
+        using IntStrNode = std::_Rb_tree_node<IntStr>;
+        using StrIntNode = std::_Rb_tree_node<StrInt>;
+        std::printf("pub const EnumMapper_SIZE: usize = %zu;\n", sizeof(EM));
+        std::printf("pub const EnumMapper_value_to_name: usize = %zu;\n", offsetof(EM, value_to_name));
+        std::printf("pub const EnumMapper_name_to_value: usize = %zu;\n", offsetof(EM, name_to_value));
+        std::printf("pub const RbNodeIntString_SIZE: usize = %zu;\n", sizeof(IntStrNode));
+        std::printf("pub const PairIntString_second: usize = %zu;\n",
+                    offsetof(IntStr, second));
+        std::printf("pub const RbNodeStringInt_SIZE: usize = %zu;\n", sizeof(StrIntNode));
+        std::printf("pub const PairStringInt_second: usize = %zu;\n",
+                    offsetof(StrInt, second));
     }
     {
         using namespace realm;
