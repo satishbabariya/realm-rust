@@ -67,11 +67,11 @@ pub struct OptI64 {
 }
 
 #[repr(C)]
-struct ClusterState {
-    split_key: i64,
-    mem_addr: *mut u8,
-    mem_ref: u64,
-    index: usize,
+pub(crate) struct ClusterState {
+    pub(crate) split_key: i64,
+    pub(crate) mem_addr: *mut u8,
+    pub(crate) mem_ref: u64,
+    pub(crate) index: usize,
 }
 
 extern "C" {
@@ -255,26 +255,26 @@ unsafe fn vptr_fn<F: Copy>(obj: *const u8, slot: usize) -> F {
 // ---- std::vector helpers (libstdc++: start, finish, end_of_storage) ----
 
 #[inline]
-unsafe fn vbegin(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vbegin(v: *const u8) -> *mut u8 {
     *(v as *const *mut u8)
 }
 #[inline]
-unsafe fn vend(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vend(v: *const u8) -> *mut u8 {
     *(v.add(8) as *const *mut u8)
 }
 #[inline]
-unsafe fn vcap(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vcap(v: *const u8) -> *mut u8 {
     *(v.add(16) as *const *mut u8)
 }
 #[inline]
-unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
+pub(crate) unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
     *(v as *mut *mut u8) = b;
     *(v.add(8) as *mut *mut u8) = e;
     *(v.add(16) as *mut *mut u8) = c;
 }
 /// `~vector()` of trivially destructible elements.
 #[inline]
-unsafe fn vfree(v: *mut u8) {
+pub(crate) unsafe fn vfree(v: *mut u8) {
     let b = vbegin(v);
     if !b.is_null() {
         operator_delete(b, vcap(v) as usize - b as usize);
@@ -282,7 +282,7 @@ unsafe fn vfree(v: *mut u8) {
 }
 /// `vector::clear()` of trivially destructible elements.
 #[inline]
-unsafe fn vclear(v: *mut u8) {
+pub(crate) unsafe fn vclear(v: *mut u8) {
     let b = vbegin(v);
     if vend(v) != b {
         *(v.add(8) as *mut *mut u8) = b;
@@ -290,7 +290,7 @@ unsafe fn vclear(v: *mut u8) {
 }
 
 #[cold]
-unsafe fn throw_length_error(what: &'static [u8]) -> ! {
+pub(crate) unsafe fn throw_length_error(what: &'static [u8]) -> ! {
     extern "C-unwind" {
         #[link_name = "_ZSt20__throw_length_errorPKc"]
         fn throw_length_error_c(what: *const u8) -> !;
@@ -300,7 +300,7 @@ unsafe fn throw_length_error(what: &'static [u8]) -> ! {
 
 /// `_M_check_len(1, ...)` for `_M_realloc_insert`: `size + max(size, 1)`,
 /// capped at max_size().
-unsafe fn grow_len(n: usize, max: usize) -> usize {
+pub(crate) unsafe fn grow_len(n: usize, max: usize) -> usize {
     if max - n < 1 {
         throw_length_error(b"vector::_M_realloc_insert\0");
     }
@@ -313,7 +313,7 @@ unsafe fn grow_len(n: usize, max: usize) -> usize {
 }
 
 /// `std::vector<ObjKey>::push_back(k)`.
-unsafe fn keys_push(v: *mut u8, key: i64) {
+pub(crate) unsafe fn keys_push(v: *mut u8, key: i64) {
     let e = vend(v);
     if e != vcap(v) {
         *(e as *mut i64) = key;
@@ -337,7 +337,7 @@ unsafe fn keys_push(v: *mut u8, key: i64) {
 /// `TableVersions::emplace_back(TableKey, uint64_t)`: elements are
 /// `pair<TableKey, uint64_t>` (16 bytes, 4 of padding). Only the two members
 /// are written, and relocation copies them member by member, as the C++ does.
-unsafe fn versions_emplace(v: *mut u8, key: u32, version: u64) {
+pub(crate) unsafe fn versions_emplace(v: *mut u8, key: u32, version: u64) {
     let e = vend(v);
     if e != vcap(v) {
         *(e as *mut u32) = key;
@@ -440,7 +440,7 @@ unsafe fn ordering_size(o: *const u8) -> usize {
 }
 
 /// `Table::valid_column(ColKey)` (inline in table.hpp).
-unsafe fn table_valid_column(t: *const u8, col: i64) -> bool {
+pub(crate) unsafe fn table_valid_column(t: *const u8, col: i64) -> bool {
     if col == NULL_COL {
         return false;
     }
@@ -462,7 +462,7 @@ unsafe fn write_null_obj(ret: *mut u8) {
 
 /// `ClusterTree::try_get_obj(ObjKey) const noexcept` (cluster_tree.hpp; only
 /// table_view.o emits it, and only table_view.o calls it).
-unsafe fn try_get_obj(ret: *mut u8, tree: *const u8, key: i64) {
+pub(crate) unsafe fn try_get_obj(ret: *mut u8, tree: *const u8, key: i64) {
     let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
     cluster_tree_try_get(&mut st, tree, key);
     if st.index == usize::MAX {

@@ -62,3 +62,4 @@ impl/copy_replication.cpp
 util/logger.cpp
 table_view.cpp
 set.cpp
+sort_descriptor.cpp
