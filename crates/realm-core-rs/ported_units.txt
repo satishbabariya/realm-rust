@@ -79,3 +79,4 @@ util/timestamp_formatter.cpp
 util/uri.cpp
 util/load_file.cpp
 util/timestamp_logger.cpp
+chunked_binary.cpp
