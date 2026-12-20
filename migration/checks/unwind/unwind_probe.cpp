@@ -75,6 +75,9 @@
 #include <realm/version.hpp>
 #include <realm/util/misc_ext_errors.hpp>
 #include <realm/util/misc_errors.hpp>
+#include <realm/util/compression.hpp>
+#include <realm/util/input_stream.hpp>
+#include <zlib.h>
 #include <realm/util/random.hpp>
 #include <realm/util/resource_limits.hpp>
 #include <realm/util/cli_args.hpp>
@@ -4918,6 +4921,575 @@ void chunked_binary_checks()
     col.destroy();
 }
 
+// util/compression.cpp: not linked into trace_runner. The probe interposes
+// the zlib entry points the unit calls (an executable's definitions win over
+// libz's) to count init/end calls and to force the init failures and the
+// unknown inflate() result.
+namespace {
+int g_z_deflate_init_rc = 0;     // non-zero: deflateInit_ returns it
+int g_z_deflate_init_times = -1; // how many more times (-1: always)
+int g_z_inflate_init_rc = 0;     // non-zero: inflateInit_ returns it
+const char* g_z_inflate_init_msg = nullptr;
+int g_z_inflate_rc = 0;          // non-zero: inflate returns it
+int g_z_deflate_end_rc = 0;      // non-zero: deflateEnd returns it
+std::string g_z_log;
+template <class F>
+F z_next(const char* name)
+{
+    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
+}
+} // namespace
+extern "C" int deflateInit_(z_streamp s, int level, const char* version, int stream_size)
+{
+    static auto next = z_next<int (*)(z_streamp, int, const char*, int)>("deflateInit_");
+    g_z_log += "dI" + std::to_string(level) + (s->zalloc ? "a" : "") + " ";
+    if (g_z_deflate_init_rc && g_z_deflate_init_times != 0) {
+        if (g_z_deflate_init_times > 0 && --g_z_deflate_init_times == 0) {
+            int rc = g_z_deflate_init_rc;
+            g_z_deflate_init_rc = 0;
+            return rc;
+        }
+        return g_z_deflate_init_rc;
+    }
+    return next(s, level, version, stream_size);
+}
+extern "C" int deflateEnd(z_streamp s)
+{
+    static auto next = z_next<int (*)(z_streamp)>("deflateEnd");
+    g_z_log += "dE ";
+    int rc = next(s);
+    return g_z_deflate_end_rc ? g_z_deflate_end_rc : rc;
+}
+extern "C" int inflateInit_(z_streamp s, const char* version, int stream_size)
+{
+    static auto next = z_next<int (*)(z_streamp, const char*, int)>("inflateInit_");
+    g_z_log += "iI ";
+    if (g_z_inflate_init_rc) {
+        s->msg = const_cast<char*>(g_z_inflate_init_msg);
+        return g_z_inflate_init_rc;
+    }
+    return next(s, version, stream_size);
+}
+extern "C" int inflate(z_streamp s, int flush)
+{
+    static auto next = z_next<int (*)(z_streamp, int)>("inflate");
+    if (g_z_inflate_rc)
+        return g_z_inflate_rc;
+    return next(s, flush);
+}
+extern "C" int inflateEnd(z_streamp s)
+{
+    static auto next = z_next<int (*)(z_streamp)>("inflateEnd");
+    g_z_log += "iE ";
+    return next(s);
+}
+
+namespace {
+uint64_t comp_fnv(const char* p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; ++i) {
+        h ^= uint8_t(p[i]);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+std::string comp_data(int kind, size_t n)
+{
+    std::string s(n, '\0');
+    uint32_t x = 12345u + uint32_t(n);
+    for (size_t i = 0; i < n; ++i) {
+        switch (kind) {
+            case 0: s[i] = 0; break;
+            case 1: s[i] = "realm compresses text "[i % 22]; break;
+            default:
+                x = x * 1103515245u + 12345u;
+                s[i] = char(x >> 23);
+        }
+    }
+    return s;
+}
+struct ChunkStream final : realm::util::InputStream {
+    const char* p;
+    size_t n;
+    size_t chunk;
+    int calls = 0;
+    int throw_at = -1;
+    ChunkStream(const std::string& s, size_t c)
+        : p(s.data())
+        , n(s.size())
+        , chunk(c)
+    {
+    }
+    realm::util::Span<const char> next_block() override
+    {
+        ++calls;
+        if (calls == throw_at)
+            throw std::runtime_error("chunk stream throw");
+        size_t k = std::min(chunk, n);
+        realm::util::Span<const char> r(p, k);
+        p += k;
+        n -= k;
+        return r;
+    }
+};
+void comp_ec(const char* what, std::error_code ec)
+{
+    std::printf("  %s: %d %s \"%s\"\n", what, ec.value(), ec.category().name(), ec.message().c_str());
+}
+std::string comp_zlib(const std::string& in, int level = 1)
+{
+    std::string out(realm::util::compression::compress_bound(in.size()), '\0');
+    size_t sz = 0;
+    auto ec = realm::util::compression::compress(in, out, sz, level);
+    if (ec)
+        return std::string();
+    out.resize(sz);
+    return out;
+}
+} // namespace
+
+void compression_checks()
+{
+    using namespace realm::util;
+    namespace c = realm::util::compression;
+    std::printf("compression:\n");
+    const std::error_category& cat = c::error_category();
+    std::printf("  category %s typeid %s same %d\n", cat.name(), typeid(cat).name(),
+                int(&cat == &c::make_error_code(c::error::corrupt_input).category()));
+    for (int v = 1; v <= 8; ++v) {
+        alloc_begin();
+        std::string m = cat.message(v);
+        alloc_end("message");
+        std::printf("  message %d: \"%s\" cap %zu\n", v, m.c_str(), m.capacity());
+        std::error_code ec = c::make_error_code(c::error(v));
+        std::error_condition cond = ec.default_error_condition();
+        std::printf("    cond %d %s eq %d %d\n", cond.value(), cond.category().name(), int(ec == cond),
+                    int(cat.equivalent(v, cond)));
+    }
+    report_terminate("message(0)", [&] { (void)cat.message(0); });
+    report_terminate("message(9)", [&] { (void)cat.message(9); });
+    report_terminate("message(-1)", [&] { (void)cat.message(-1); });
+
+    for (size_t n : {size_t(0), size_t(1), size_t(16382), size_t(16383), size_t(100000), size_t(-1), size_t(-40),
+                     size_t(-60), size_t(1) << 63})
+        std::printf("  compress_bound(%zu) = %zu\n", n, c::compress_bound(n));
+
+    // compress(): levels, buffer sizes, custom allocator.
+    for (int kind = 0; kind < 3; ++kind) {
+        for (size_t n : {size_t(0), size_t(1), size_t(100), size_t(5000), size_t(70000)}) {
+            std::string in = comp_data(kind, n);
+            for (int level : {1, 6, 9, -1, 10}) {
+                std::string out(c::compress_bound(n), '\x55');
+                size_t sz = 12345;
+                g_z_log.clear();
+                auto ec = c::compress(in, out, sz, level);
+                std::printf("  compress kind %d n %zu level %d: ec %d sz %zu fnv %016llx log %s\n", kind, n, level,
+                            ec.value(), sz, (unsigned long long)comp_fnv(out.data(), out.size()), g_z_log.c_str());
+            }
+            for (size_t cap : {size_t(0), size_t(1), size_t(8), n / 2, n + 5}) {
+                std::string out(cap, '\x55');
+                size_t sz = 777;
+                g_z_log.clear();
+                auto ec = c::compress(in, out, sz, 1);
+                std::printf("  compress kind %d n %zu cap %zu: ec %d %s sz %zu log %s\n", kind, n, cap, ec.value(),
+                            ec.category().name(), sz, g_z_log.c_str());
+            }
+            for (size_t arena_size : {size_t(0), size_t(1000), size_t(100000), size_t(300000)}) {
+                c::CompressMemoryArena arena;
+                if (arena_size)
+                    arena.resize(arena_size);
+                std::string out(c::compress_bound(n), '\0');
+                size_t sz = 0;
+                auto ec = c::compress(in, out, sz, 1, arena_size ? &arena : nullptr);
+                std::printf("  compress arena %zu kind %d n %zu: ec %d sz %zu\n", arena_size, kind, n, ec.value(),
+                            sz);
+            }
+        }
+    }
+    g_z_deflate_init_rc = Z_MEM_ERROR;
+    {
+        std::string out(100, '\0');
+        size_t sz = 5;
+        comp_ec("deflateInit mem error", c::compress("abc", out, sz, 1));
+    }
+    g_z_deflate_init_rc = Z_STREAM_ERROR;
+    {
+        std::string out(100, '\0');
+        size_t sz = 5;
+        comp_ec("deflateInit stream error", c::compress("abc", out, sz, 1));
+    }
+    g_z_deflate_init_rc = 0;
+    g_z_deflate_end_rc = Z_DATA_ERROR;
+    {
+        std::string out(100, '\0');
+        size_t sz = 5;
+        comp_ec("deflateEnd error", c::compress("abcabc", out, sz, 1));
+        std::printf("    sz %zu\n", sz);
+    }
+    g_z_deflate_end_rc = 0;
+
+    // CompressMemoryArena itself.
+    {
+        alloc_begin();
+        c::CompressMemoryArena arena;
+        arena.resize(100);
+        c::Alloc& a = arena;
+        // Through the vtable slot: GCC would otherwise devirtualise and
+        // inline the header's alloc() into the probe.
+        void* (c::Alloc::* volatile alloc_fn)(size_t) noexcept = &c::Alloc::alloc;
+        void (c::Alloc::* volatile free_fn)(void*) noexcept = &c::Alloc::free;
+        char* base = static_cast<char*>((a.*alloc_fn)(0));
+        std::printf("  arena alloc(0) at %td\n", static_cast<char*>(base) - base);
+        for (size_t k : {size_t(1), size_t(15), size_t(16), size_t(3), size_t(40), size_t(30), size_t(1), size_t(9)}) {
+            void* p = (a.*alloc_fn)(k);
+            std::printf("  arena alloc(%zu): %td\n", k, p ? static_cast<char*>(p) - base : ptrdiff_t(-1));
+        }
+        (a.*free_fn)(base);
+        std::printf("  typeid %s\n", typeid(a).name());
+        alloc_end("arena");
+        c::Alloc* heap = new c::CompressMemoryArena;
+        alloc_begin();
+        delete heap;
+        alloc_end("arena delete");
+    }
+
+    // decompress(Span, Span) and decompress(InputStream&, Span).
+    for (int kind = 0; kind < 3; ++kind) {
+        for (size_t n : {size_t(1), size_t(300), size_t(70000)}) {
+            std::string in = comp_data(kind, n);
+            std::string z = comp_zlib(in);
+            for (long delta : {0L, -1L, 1L}) {
+                std::string out(size_t(long(n) + delta), '\0');
+                g_z_log.clear();
+                auto ec = c::decompress(z, out);
+                std::printf("  decompress kind %d n %zu delta %ld: ec %d match %d log %s\n", kind, n, delta,
+                            ec.value(), int(out.compare(0, std::min(out.size(), n), in, 0, std::min(out.size(), n)) == 0),
+                            g_z_log.c_str());
+            }
+            for (size_t chunk : {size_t(1), size_t(7), size_t(1000)}) {
+                ChunkStream cs(z, chunk);
+                std::string out(n, '\0');
+                auto ec = c::decompress(cs, out);
+                std::printf("  decompress stream chunk %zu kind %d n %zu: ec %d match %d calls %d\n", chunk, kind, n,
+                            ec.value(), int(out == in), cs.calls);
+            }
+        }
+    }
+    {
+        std::string in = comp_data(1, 1000);
+        std::string z = comp_zlib(in);
+        std::string out(1000, '\0');
+        comp_ec("decompress empty out", c::decompress(z, Span<char>(out.data(), size_t(0))));
+        comp_ec("decompress empty in", c::decompress(Span<const char>(z.data(), size_t(0)), out));
+        comp_ec("decompress truncated", c::decompress(Span<const char>(z.data(), z.size() - 3), out));
+        comp_ec("decompress truncated body", c::decompress(Span<const char>(z.data(), z.size() / 2), out));
+        std::string trailing = z + "xy";
+        comp_ec("decompress trailing", c::decompress(trailing, out));
+        std::string bad = z;
+        bad[5] ^= 0x40;
+        comp_ec("decompress corrupt", c::decompress(bad, out));
+        std::string bad_sum = z;
+        bad_sum[bad_sum.size() - 1] ^= 1;
+        comp_ec("decompress bad checksum", c::decompress(bad_sum, out));
+        std::string garbage = "not zlib at all";
+        comp_ec("decompress garbage", c::decompress(garbage, out));
+        std::string dict("\x78\xbb\x00\x00\x00\x01", 6);
+        comp_ec("decompress dictionary", c::decompress(dict, out));
+        std::string small(10, '\0');
+        comp_ec("decompress small out", c::decompress(z, small));
+        ChunkStream tail(trailing, 7);
+        comp_ec("decompress stream trailing", c::decompress(tail, out));
+        ChunkStream trunc(z.substr(0, z.size() - 2), 5);
+        comp_ec("decompress stream truncated", c::decompress(trunc, out));
+        std::string big(5000, '\0');
+        ChunkStream shortout(z, 5);
+        comp_ec("decompress stream big out", c::decompress(shortout, big));
+        ChunkStream empty(std::string(), 5);
+        comp_ec("decompress stream empty", c::decompress(empty, out));
+        // A throwing source: inflateEnd still runs.
+        ChunkStream thrower(z, 10);
+        thrower.throw_at = 3;
+        g_z_log.clear();
+        try {
+            (void)c::decompress(thrower, out);
+            std::printf("  thrower: no throw\n");
+        }
+        catch (const std::runtime_error& e) {
+            std::printf("  thrower: %s log %s\n", e.what(), g_z_log.c_str());
+        }
+        g_z_inflate_init_rc = Z_MEM_ERROR;
+        g_z_log.clear();
+        comp_ec("inflateInit fails", c::decompress(z, out));
+        std::printf("    log %s\n", g_z_log.c_str());
+        g_z_inflate_init_rc = 0;
+        for (int rc : {Z_STREAM_ERROR, Z_MEM_ERROR, Z_ERRNO, Z_VERSION_ERROR}) {
+            std::string name = "inflate rc " + std::to_string(rc);
+            report_terminate(name.c_str(), [&] {
+                g_z_inflate_rc = rc;
+                (void)c::decompress(z, out);
+            });
+        }
+    }
+
+    // allocate_and_compress.
+    for (int kind = 0; kind < 3; ++kind) {
+        for (size_t n : {size_t(0), size_t(10), size_t(300), size_t(2000), size_t(70000)}) {
+            std::string in = comp_data(kind, n);
+            for (size_t arena_size : {size_t(0), size_t(4096)}) {
+                for (size_t vinit : {size_t(0), size_t(200), size_t(300), size_t(100000)}) {
+                    c::CompressMemoryArena arena;
+                    if (arena_size)
+                        arena.resize(arena_size);
+                    std::vector<char> v(vinit, 'q');
+                    if (vinit == 300)
+                        v.reserve(1000);
+                    alloc_begin();
+                    auto ec = c::allocate_and_compress(arena, in, v);
+                    alloc_end("allocate_and_compress");
+                    std::printf("  a&c kind %d n %zu arena %zu v %zu: ec %d size %zu cap %zu arena %zu fnv %016llx\n",
+                                kind, n, arena_size, vinit, ec.value(), v.size(), v.capacity(), arena.size(),
+                                (unsigned long long)comp_fnv(v.data(), v.size()));
+                    std::string back(n, '\0');
+                    if (!ec && n)
+                        std::printf("    roundtrip %d\n", int(!c::decompress(Span<const char>(v.data(), v.size()), back) && back == in));
+                }
+            }
+        }
+    }
+    g_z_deflate_init_rc = Z_STREAM_ERROR;
+    {
+        c::CompressMemoryArena arena;
+        std::vector<char> v;
+        comp_ec("a&c stream error", c::allocate_and_compress(arena, "abc", v));
+        std::printf("    v %zu arena %zu\n", v.size(), arena.size());
+    }
+    g_z_deflate_init_rc = 0;
+
+    // allocate_and_compress_nonportable + the readers.
+    for (int kind = 0; kind < 3; ++kind) {
+        for (size_t n : {size_t(0), size_t(1), size_t(255), size_t(256), size_t(257), size_t(1000), size_t(70000),
+                         size_t(300000)}) {
+            std::string in = comp_data(kind, n);
+            for (size_t arena_size : {size_t(0), size_t(2048)}) {
+                c::CompressMemoryArena arena;
+                if (arena_size)
+                    arena.resize(arena_size);
+                AppendBuffer<char> out;
+                if (arena_size)
+                    out.resize(3);
+                alloc_begin();
+                c::allocate_and_compress_nonportable(arena, in, out);
+                alloc_end("nonportable");
+                std::printf("  np kind %d n %zu arena %zu: size %zu cap %zu arena %zu head %02x fnv %016llx\n", kind,
+                            n, arena_size, out.size(), out.capacity(), arena.size(),
+                            out.size() ? uint8_t(out.data()[0]) : 0,
+                            (unsigned long long)comp_fnv(out.data(), out.size()));
+                std::string packed(out.data(), out.size());
+                {
+                    ChunkStream cs(packed, 3);
+                    std::printf("    header size %zu calls %d\n", c::get_uncompressed_size_from_header(cs), cs.calls);
+                }
+                for (size_t chunk : {size_t(1), size_t(3), size_t(100000)}) {
+                    ChunkStream cs(packed, chunk);
+                    AppendBuffer<char> back;
+                    alloc_begin();
+                    auto ec = c::decompress_nonportable(cs, back);
+                    alloc_end("decompress_nonportable");
+                    std::printf("    dnp chunk %zu: ec %d size %zu cap %zu match %d\n", chunk, ec.value(), back.size(),
+                                back.capacity(), int(std::string(back.data(), back.size()) == in));
+                }
+                for (size_t chunk : {size_t(1), size_t(5), size_t(100000)}) {
+                    ChunkStream cs(packed, chunk);
+                    size_t total = 99;
+                    alloc_begin();
+                    auto s = c::decompress_nonportable_input_stream(cs, total);
+                    alloc_end("input_stream");
+                    if (!s) {
+                        std::printf("    dnis chunk %zu: null total %zu\n", chunk, total);
+                        continue;
+                    }
+                    std::string back;
+                    int blocks = 0;
+                    alloc_begin();
+                    for (;;) {
+                        auto b = s->next_block();
+                        if (!b.size())
+                            break;
+                        ++blocks;
+                        back.append(b.data(), b.size());
+                    }
+                    alloc_end("input_stream read");
+                    std::printf("    dnis chunk %zu: %s total %zu blocks %d match %d\n", chunk, typeid(*s).name(),
+                                total, blocks, int(back == in));
+                    alloc_begin();
+                    s.reset();
+                    alloc_end("input_stream delete");
+                }
+            }
+            if (kind == 1 && (n == 1000 || n == 0)) {
+                alloc_begin();
+                AppendBuffer<char> r = c::allocate_and_compress_nonportable(in);
+                alloc_end("nonportable by value");
+                std::printf("  np value n %zu: size %zu cap %zu fnv %016llx\n", n, r.size(), r.capacity(),
+                            (unsigned long long)comp_fnv(r.data(), r.size()));
+            }
+        }
+    }
+    {
+        // Hand-made headers.
+        auto dnp = [](const char* what, std::string packed) {
+            for (size_t chunk : {size_t(1), size_t(2), size_t(3), size_t(5), size_t(100)}) {
+                ChunkStream cs(packed, chunk);
+                AppendBuffer<char> back;
+                auto ec = c::decompress_nonportable(cs, back);
+                std::printf("  dnp %s chunk %zu: ec %d size %zu calls %d fnv %016llx\n", what, chunk, ec.value(),
+                            back.size(), cs.calls, (unsigned long long)comp_fnv(back.data(), back.size()));
+            }
+            ChunkStream cs2(packed, 2);
+            size_t total = 77;
+            alloc_begin();
+            auto s = c::decompress_nonportable_input_stream(cs2, total);
+            alloc_end("dnis");
+            std::printf("    dnis: %s total %zu\n", s ? typeid(*s).name() : "null", total);
+            if (s) {
+                std::string back2;
+                try {
+                    for (int i = 0; i < 100; ++i) {
+                        auto b = s->next_block();
+                        if (!b.size())
+                            break;
+                        back2.append(b.data(), b.size());
+                    }
+                    std::printf("    read %zu bytes fnv %016llx\n", back2.size(),
+                                (unsigned long long)comp_fnv(back2.data(), back2.size()));
+                }
+                catch (const std::system_error& e) {
+                    std::printf("    read threw %s\n", e.what());
+                }
+            }
+            ChunkStream cs3(packed, 1);
+            std::printf("    header size %zu\n", c::get_uncompressed_size_from_header(cs3));
+        };
+        dnp("empty", std::string());
+        dnp("width 9", std::string("\x09", 1));
+        dnp("width 15", std::string("\x1f", 1));
+        dnp("lzfse", std::string("\x21\x05", 2) + "abcde");
+        dnp("algo 15", std::string("\xf1\x05", 2) + "abcde");
+        dnp("none short", std::string("\x01\x05", 2) + "abc");
+        dnp("none long", std::string("\x01\x03", 2) + "abcdef");
+        dnp("none exact", std::string("\x01\x03", 2) + "abc");
+        dnp("none truncated header", std::string("\x02\x03", 2));
+        dnp("none size 0", std::string("\x00", 1) + "zz");
+        std::string z = comp_zlib(comp_data(1, 600));
+        dnp("deflate ok", std::string("\x12\x58\x02", 3) + z.substr(2));
+        dnp("deflate wrong size", std::string("\x12\x00\x02", 3) + z.substr(2));
+        dnp("deflate corrupt", std::string("\x12\x58\x02", 3) + "\xff\xff\xff\xff garbage");
+        dnp("deflate truncated", std::string("\x12\x58\x02", 3) + z.substr(2, 20));
+        dnp("deflate 2MB", std::string("\x13\x00\x00\x20", 4) + comp_zlib(std::string(2 << 20, 'a')).substr(2));
+    }
+    // Failures inside the input-stream constructor / compress.
+    {
+        std::string packed = std::string("\x12\x58\x02", 3) + comp_zlib(comp_data(1, 600)).substr(2);
+        g_z_inflate_init_rc = Z_MEM_ERROR;
+        g_z_inflate_init_msg = "insufficient memory";
+        for (const char* m : {"insufficient memory", "x", "a message of exactly thirty-one!"}) {
+            g_z_inflate_init_msg = m;
+            ChunkStream cs(packed, 4);
+            size_t total = 0;
+            g_z_log.clear();
+            alloc_begin();
+            try {
+                auto s = c::decompress_nonportable_input_stream(cs, total);
+                alloc_end("dnis init fail");
+                std::printf("  dnis init fail: no throw\n");
+            }
+            catch (const std::system_error& e) {
+                alloc_end("dnis init fail");
+                std::printf("  dnis init fail: \"%s\" code %d %s log %s\n", e.what(), e.code().value(),
+                            e.code().category().name(), g_z_log.c_str());
+            }
+        }
+        g_z_inflate_init_rc = 0;
+        g_z_inflate_init_msg = nullptr;
+        ChunkStream thrower(std::string("\x01\x05", 2), 2);
+        thrower.throw_at = 2;
+        size_t total = 0;
+        alloc_begin();
+        try {
+            auto s = c::decompress_nonportable_input_stream(thrower, total);
+            alloc_end("dnis none throw");
+            std::printf("  dnis none throw: no throw\n");
+        }
+        catch (const std::runtime_error& e) {
+            alloc_end("dnis none throw");
+            std::printf("  dnis none throw: %s total %zu\n", e.what(), total);
+        }
+        ChunkStream zthrow(packed, 4);
+        zthrow.throw_at = 3;
+        size_t ztotal = 0;
+        auto zs = c::decompress_nonportable_input_stream(zthrow, ztotal);
+        try {
+            for (;;)
+                if (!zs->next_block().size())
+                    break;
+            std::printf("  dnis zlib throw: no throw\n");
+        }
+        catch (const std::runtime_error& e) {
+            std::printf("  dnis zlib throw: %s\n", e.what());
+        }
+        alloc_begin();
+        zs.reset();
+        alloc_end("dnis zlib delete");
+
+        g_z_deflate_init_rc = Z_STREAM_ERROR;
+        std::string in = comp_data(1, 1000);
+        for (int pass = 0; pass < 2; ++pass) {
+            c::CompressMemoryArena arena;
+            AppendBuffer<char> out;
+            alloc_begin();
+            try {
+                if (pass == 0)
+                    c::allocate_and_compress_nonportable(arena, in, out);
+                else
+                    out = c::allocate_and_compress_nonportable(in);
+                alloc_end("np compress error");
+                std::printf("  np compress error: no throw\n");
+            }
+            catch (const std::system_error& e) {
+                alloc_end("np compress error");
+                std::printf("  np compress error: \"%s\" code %d %s\n", e.what(), e.code().value(),
+                            e.code().category().name());
+            }
+        }
+        g_z_deflate_init_rc = 0;
+        // out_of_memory from deflateInit: the arena doubles per retry.
+        for (int pass = 0; pass < 3; ++pass) {
+            c::CompressMemoryArena arena;
+            if (pass == 2)
+                arena.resize(1000);
+            g_z_deflate_init_rc = Z_MEM_ERROR;
+            g_z_deflate_init_times = 3;
+            alloc_begin();
+            if (pass == 1) {
+                std::vector<char> v;
+                auto ec = c::allocate_and_compress(arena, in, v);
+                alloc_end("a&c oom");
+                std::printf("  a&c oom: ec %d v %zu arena %zu\n", ec.value(), v.size(), arena.size());
+            }
+            else {
+                AppendBuffer<char> out;
+                c::allocate_and_compress_nonportable(arena, in, out);
+                alloc_end("np oom");
+                std::printf("  np oom pass %d: size %zu arena %zu\n", pass, out.size(), arena.size());
+            }
+            g_z_deflate_init_rc = 0;
+            g_z_deflate_init_times = -1;
+        }
+        g_z_deflate_init_rc = 0;
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -5343,6 +5915,7 @@ int main()
     load_file_checks();
     timestamp_logger_checks();
     chunked_binary_checks();
+    compression_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -83,6 +83,9 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/util/compression.hpp>
+#include <realm/util/input_stream.hpp>
+#include <zlib.h>
 #include <realm/util/uri.hpp>
 #include <realm/util/buffer.hpp>
 #include <realm/chunked_binary.hpp>
@@ -1055,6 +1058,20 @@ int main()
         std::printf("pub const ErrorCodes_RangeError: i32 = %d;\n", int(ErrorCodes::RangeError));
         std::printf("pub const ChunkedBinaryData_SIZE: usize = %zu;\n", sizeof(ChunkedBinaryData));
         std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
+        // util/compression.cpp
+        using CMA = util::compression::CompressMemoryArena;
+        std::printf("pub const CompressMemoryArena_SIZE: usize = %zu;\n", sizeof(CMA));
+        std::printf("pub const CompressMemoryArena_m_size: usize = %zu;\n", offsetof(CMA, m_size));
+        std::printf("pub const CompressMemoryArena_m_offset: usize = %zu;\n", offsetof(CMA, m_offset));
+        std::printf("pub const CompressMemoryArena_m_buffer: usize = %zu;\n", offsetof(CMA, m_buffer));
+        std::printf("pub const SimpleInputStream_SIZE: usize = %zu;\n", sizeof(util::SimpleInputStream));
+        std::printf("pub const SimpleInputStream_m_data: usize = %zu;\n", offsetof(util::SimpleInputStream, m_data));
+        std::printf("pub const ZStream_SIZE: usize = %zu;\n", sizeof(z_stream));
+        std::printf("pub const ZStream_msg: usize = %zu;\n", offsetof(z_stream, msg));
+        std::printf("pub const ZStream_opaque: usize = %zu;\n", offsetof(z_stream, opaque));
+        std::printf("pub const ZStream_adler: usize = %zu;\n", offsetof(z_stream, adler));
+        std::printf("pub const StdVectorChar_SIZE: usize = %zu;\n", sizeof(std::vector<char>));
+        std::printf("pub const StdVectorChar_max_size: usize = %zu;\n", std::vector<char>().max_size());
     }
     {
         // util/time.cpp throws util::invalid_argument
