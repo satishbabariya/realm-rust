@@ -2174,3 +2174,37 @@ Negative controls (unwind-check):
 | non-FIFO check inverted | caught |
 | `format_errno` arguments swapped | caught |
 | `try_create_fifo` with fallbacks returns true on failure | caught |
+
+## status.cpp (unit 46)
+
+`Status::ErrorInfo` constructor (C1/C2), `ErrorInfo::create`, and
+`operator<<(std::ostream&, const Status&)`. status.o was linked but never
+reached by a trace (the runner catches no exceptions), so the unit is
+judged by `status_checks()` in the unwind probe: reasons of length 0..100
+with their capacities, the moved-from source's length and capacity, the
+refcount after `create`, an OK status, an unknown code, and
+`Exception::to_status()`.
+
+- The constructor moves the reason: libstdc++'s move constructor copies
+  `len + 1` bytes when the source is in SSO, otherwise steals the pointer
+  and capacity; either way the source is reset to empty SSO. The new
+  object keeps the source's capacity, so a `reserve(64)` case is needed to
+  tell "steal" from "copy with exact capacity".
+- `create` is `operator new(40)` + C1 + one atomic increment of `m_refs`
+  (the intrusive pointer it returns takes the reference).
+- `operator<<` prints `error_string(code)`, then `": "` on the stream
+  that call returned, then `reason()`. `reason()` is inline and returns a
+  function-local `static const std::string empty` when there is no error
+  info; that static (and its guard) is first emitted by exceptions.o, so
+  Rust names the same `_ZZNK5realm6Status6reasonB5cxx11EvE5empty` /
+  `_ZGV...` symbols and runs the guard + atexit itself, as the inline copy
+  would.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| refs incremented by 2 in `create` | caught |
+| separator `": "` -> `":"` | caught |
+| moved-from length not reset | caught |
+| heap capacity set to length | caught |
