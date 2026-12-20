@@ -60,3 +60,4 @@ replication.cpp
 util/serializer.cpp
 impl/copy_replication.cpp
 util/logger.cpp
+table_view.cpp

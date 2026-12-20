@@ -2772,3 +2772,46 @@ Negative controls (unwind-check):
 | no `reserve` in `PrefixLogger::do_log` | caught |
 | Query/Object categories built in swapped order | caught |
 | `get_category` upper bound instead of lower bound | caught (hybrid probe aborts) |
+
+## table_view.cpp (unit 59)
+
+- Reach scan: the traces reach `do_sync`, `apply_descriptors`,
+  `apply_descriptor_ordering`, the `QueryStateFindAll<std::vector<ObjKey>>`
+  match functions and the TableView ctors/dtors. Everything else
+  (aggregates, counts, `to_json`, `clear`, handover ctor, sort/distinct/
+  limit/filter, `update_query`, stale-key handling) is covered only by
+  `table_view_checks()` in the unwind probe, including allocation sequences.
+- TableView's own D1/D0 and copy ctor stay in query.o (first definer); Rust
+  calls them. The TableView vtable (15 slots) and the QueryStateFindAll
+  vtable/RTTI are defined in table_view.rs.
+- BUG FOUND: a Query holds a `std::string` whose SSO pointer refers to its
+  own buffer. Building it in a `MaybeUninit` and then moving it into a struct
+  left a dangling SSO pointer, and `~TableView` freed a stack address. Rule:
+  build every C++ object in its final place (`CxxObj` + `.ptr()`), never
+  move it after construction. FilterDescriptor's `std::function` temp is
+  built in place for the same reason.
+- `sort(ColKey, bool)`: C++ evaluates arguments right to left, so the
+  `vector<bool>` for `ascending` is allocated before the ColumnPath vector.
+  The probe's alloc log caught the swapped order.
+- Sorter teardown order: m_cache elements, cache buffer, each column's
+  key string, translated_keys, columns buffer.
+- Layout probe now covers TableView, Query, DescriptorOrdering, IndexPair,
+  Sorter, SortColumn, the descriptor classes and their vtable slots, and
+  `Transaction::m_read_lock.m_version` (found by filling a buffer with word
+  i = i and calling `get_version_of_current_transaction`).
+
+Negative controls (diff-test):
+
+| Control | Result |
+|---|---|
+| `apply_descriptors` not called in `do_sync` | caught (queries) |
+| last index pair skipped | caught (queries) |
+| index-pair keys pushed as null | caught (queries) |
+| IndexPairs realloc size +8 | not caught (heap only, never reaches the file) |
+| Mixed type word in IndexPair not written | not caught |
+| extra key push in `apply_indexpairs` | not caught |
+| key values not cleared in the query branch | not caught (always empty there on traced paths) |
+| limit comparison inverted | not caught (no trace uses LIMIT) |
+| `sz` not refreshed after a non-indexpair descriptor | not caught |
+
+The uncaught ones are coverage gaps of the traces, not of the port.

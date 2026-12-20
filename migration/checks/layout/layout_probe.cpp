@@ -84,6 +84,8 @@
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
 #include <realm/query_expression.hpp>
+#include <realm/table_view.hpp>
+#include <realm/sort_descriptor.hpp>
 #include <realm/util/serializer.hpp>
 #undef private
 #undef protected
@@ -1491,6 +1493,105 @@ int main()
         static_assert(sizeof(oc) == 8);
         std::memcpy(&ow, &oc, sizeof(oc));
         std::printf("pub const OptionalCollectionType_List_BITS: u64 = %llu;\n", (unsigned long long)(ow & 0xFFFFFFFFFFull));
+    }
+    {
+        // table_view.cpp: TableView, the descriptors it applies, and the
+        // Sorter / IndexPair scratch it builds in apply_descriptors().
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        SZ(TableView);
+        OFF(TableView, m_table);
+        OFF(TableView, m_source_column_key);
+        OFF(TableView, m_linked_obj);
+        OFF(TableView, m_collection_source);
+        OFF(TableView, m_descriptor_ordering);
+        OFF(TableView, m_query);
+        OFF(TableView, m_limit);
+        OFF(TableView, m_last_seen_versions);
+        OFF(TableView, m_key_values);
+        OFF(TableView, m_race_detector);
+        OFF(KeyValues, m_attached);
+        SZ(Query);
+        OFF(Query, m_table);
+        OFF(Query, m_view);
+        OFF(Query, m_source_table_view);
+        SZ(DescriptorOrdering);
+        OFF(DescriptorOrdering, m_descriptors);
+        using IndexPair = BaseDescriptor::IndexPair;
+        SZ(IndexPair);
+        OFF(IndexPair, key_for_object);
+        OFF(IndexPair, index_in_view);
+        OFF(IndexPair, cached_value);
+        using Sorter = BaseDescriptor::Sorter;
+        SZ(Sorter);
+        OFF(Sorter, m_columns);
+        OFF(Sorter, m_cache);
+        using SortColumn = BaseDescriptor::Sorter::SortColumn;
+        SZ(SortColumn);
+        OFF(SortColumn, translated_keys);
+        OFF(SortColumn, col_key);
+        OFF(SortColumn, ascending);
+        SZ(ExtendedColumnKey);
+        OFF(ExtendedColumnKey, m_colkey);
+        OFF(ExtendedColumnKey, m_index);
+        SZ(SortDescriptor);
+        OFF(SortDescriptor, m_ascending);
+        SZ(DistinctDescriptor);
+        OFF(ColumnsDescriptor, m_column_keys);
+        SZ(LimitDescriptor);
+        OFF(LimitDescriptor, m_limit);
+        SZ(FilterDescriptor);
+        OFF(FilterDescriptor, m_predicate);
+        std::printf("pub const StdFunction_SIZE: usize = %zu;\n", sizeof(std::function<bool(const Obj&)>));
+        std::printf("pub const BaseDescriptor_need_indexpair_VSLOT: usize = %zu;\n", slot(&BaseDescriptor::need_indexpair));
+        std::printf("pub const BaseDescriptor_get_type_VSLOT: usize = %zu;\n", slot(&BaseDescriptor::get_type));
+        std::printf("pub const BaseDescriptor_sorter_VSLOT: usize = %zu;\n", slot(&BaseDescriptor::sorter));
+        void (BaseDescriptor::*ex_ip)(BaseDescriptor::IndexPairs&, const Sorter&, const BaseDescriptor*) const =
+            &BaseDescriptor::execute;
+        void (BaseDescriptor::*ex_kv)(const Table&, KeyValues&, const BaseDescriptor*) const = &BaseDescriptor::execute;
+        std::printf("pub const BaseDescriptor_execute_indexpairs_VSLOT: usize = %zu;\n", slot(ex_ip));
+        std::printf("pub const BaseDescriptor_execute_keyvalues_VSLOT: usize = %zu;\n", slot(ex_kv));
+        std::printf("pub const ObjList_size_VSLOT: usize = %zu;\n", slot(&ObjList::size));
+        std::printf("pub const ObjList_get_key_VSLOT: usize = %zu;\n", slot(&ObjList::get_key));
+        std::printf("pub const ObjList_sync_if_needed_VSLOT: usize = %zu;\n", slot(&ObjList::sync_if_needed));
+        std::printf("pub const ObjList_clone_obj_list_VSLOT: usize = %zu;\n", slot(&ObjList::clone_obj_list));
+        std::printf("pub const ObjList_get_owning_obj_VSLOT: usize = %zu;\n", slot(&ObjList::get_owning_obj));
+        std::printf("pub const DescriptorType_Limit: i32 = %d;\n", int(DescriptorType::Limit));
+        std::printf("pub const PayloadPolicy_Stay: i32 = %d;\n", int(PayloadPolicy::Stay));
+        std::printf("pub const PayloadPolicy_Move: i32 = %d;\n", int(PayloadPolicy::Move));
+        std::printf("pub const PayloadPolicy_Copy: i32 = %d;\n", int(PayloadPolicy::Copy));
+        std::printf("pub const SortDescriptor_MergeMode_prepend: i32 = %d;\n", int(SortDescriptor::MergeMode::prepend));
+        {
+            // Transaction::get_version_of_current_transaction() is inline: read
+            // it from a buffer whose word i holds i.
+            alignas(Transaction) static std::uint64_t tw[sizeof(Transaction) / 8];
+            for (size_t i = 0; i < sizeof(tw) / 8; ++i)
+                tw[i] = i;
+            auto v = reinterpret_cast<Transaction*>(tw)->get_version_of_current_transaction();
+            std::printf("pub const Transaction_read_lock_version: usize = %zu;\n", size_t(v.version * 8));
+        }
+        std::printf("pub const ColType_Int: i64 = %d;\npub const ColType_Float: i64 = %d;\n", int(col_type_Int),
+                    int(col_type_Float));
+        std::printf("pub const ColType_Double: i64 = %d;\npub const ColType_Timestamp: i64 = %d;\n",
+                    int(col_type_Double), int(col_type_Timestamp));
+        std::printf("pub const ColType_Decimal: i64 = %d;\npub const ColType_Mixed: i64 = %d;\n",
+                    int(col_type_Decimal), int(col_type_Mixed));
+        {
+            unsigned long long mask = 0;
+            for (auto a : {col_attr_List, col_attr_Set, col_attr_Dictionary}) {
+                ColumnAttrMask m;
+                m.set(a);
+                mask |= ColKey(ColKey::Idx{0}, col_type_Int, m, 0).value;
+            }
+            std::printf("pub const ColKey_collection_mask: u64 = %llu;\n", mask);
+        }
+        std::printf("pub const Mixed_TYPE_DOUBLE: u32 = %d;\n", int(type_Double) + 1);
+        std::printf("pub const Mixed_TYPE_TIMESTAMP: u32 = %d;\n", int(type_Timestamp) + 1);
+        std::printf("pub const Mixed_TYPE_FLOAT: u32 = %d;\n", int(type_Float) + 1);
+        std::printf("pub const PathElement_Type_all: i32 = %d;\n", int(PathElement::Type::all));
     }
     {
         // util/logger.cpp: LogCategory and the Logger subclasses it defines.

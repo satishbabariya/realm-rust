@@ -16,8 +16,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TableRefRepr {
-    m_table: *mut u8,
-    m_instance_version: u64,
+    pub(crate) m_table: *mut u8,
+    pub(crate) m_instance_version: u64,
 }
 const _: () = {
     assert!(core::mem::size_of::<TableRefRepr>() == L::TableRef_SIZE);
