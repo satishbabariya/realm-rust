@@ -3520,7 +3520,8 @@ tail (diff-test `mixed` + unwind); find_larger without the BB+FB overhead
   value first, so SSO/`ios_base::_M_word`/File-path self-pointers dangle
   (free(): invalid pointer in ~File during Group::write). End lives in place:
   `drop_in_place(&mut x)` + mark dead.
-- Gate: diff-test (every trace compacts through Group::write(File&)), plus
+- Gate: diff-test (every trace without `nocompact` compacts through
+  Group::write(File&)), plus
   `group_checks()` re-executed without ASLR (RGROUP_CHILD=1): catalogue
   errors (TableNameInUse, Name too long, NoSuchTable, CrossTableLinkTarget),
   ObjLink lookups, write_to_mem/write(path)/write(path, version)/write

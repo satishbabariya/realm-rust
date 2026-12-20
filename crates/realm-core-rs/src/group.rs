@@ -1137,7 +1137,7 @@ pub unsafe extern "C" fn table_key_iterator_load_key(this: *mut u8) {
         let r = rot(tables(g), *idx);
         if is_ref(r) {
             let acc = accessors(g);
-            let t = if *idx < v_len::<*mut u8>(acc) { *v_start::<*mut u8>(acc).add(*idx) } else { ptr::null_mut() };
+            let t = if *idx < v_len::<*mut u8>(acc) { acc_load(g, *idx) } else { ptr::null_mut() };
             *key = if !t.is_null() { table_key(t) } else { table_get_key_direct(tables(g).alloc_ptr().cast_mut(), r as usize) };
             return;
         }
@@ -1210,7 +1210,7 @@ pub unsafe extern "C" fn group_set_size(this: *const u8) {
 /// `TableKey Group::ndx2key(size_t ndx) const`
 #[export_name = "_ZNK5realm5Group7ndx2keyEm"]
 pub unsafe extern "C-unwind" fn group_ndx2key(this: *const u8, ndx: usize) -> u32 {
-    let t = *v_start::<*mut u8>(accessors(this)).add(ndx);
+    let t = acc_load(this, ndx);
     if !t.is_null() {
         return table_key(t);
     }
@@ -1227,7 +1227,7 @@ pub unsafe extern "C-unwind" fn group_key2ndx_checked(this: *const u8, key: u32)
     let idx = (key & 0xffff) as usize;
     let acc = accessors(this);
     if idx < v_len::<*mut u8>(acc) {
-        let t = *v_start::<*mut u8>(acc).add(idx);
+        let t = acc_load(this, idx);
         if !t.is_null() && table_key(t) == key {
             return idx;
         }
@@ -1555,18 +1555,17 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
         table = t;
     }
     table_refresh_index_accessors(table);
-    *v_start::<*mut u8>(accessors(this)).add(table_ndx) = table;
+    acc_store(this, table_ndx, table);
     table
 }
 
 /// `Table* Group::do_get_table(size_t table_ndx)`
 #[export_name = "_ZN5realm5Group12do_get_tableEm"]
 pub unsafe extern "C-unwind" fn do_get_table(this: *mut u8, table_ndx: usize) -> *mut u8 {
-    let slot = v_start::<*mut u8>(accessors(this)).add(table_ndx);
-    let mut table = (*(slot as *const core::sync::atomic::AtomicPtr<u8>)).load(core::sync::atomic::Ordering::Acquire);
+    let mut table = acc_load(this, table_ndx);
     if table.is_null() {
         let _lock = MutexGuard::lock(this.add(L::Group_m_accessor_mutex));
-        table = *v_start::<*mut u8>(accessors(this)).add(table_ndx);
+        table = acc_load(this, table_ndx);
         if table.is_null() {
             table = create_table_accessor(this, table_ndx);
         }
@@ -1877,7 +1876,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
     let tag = make_tagged(((1 + (key >> 16)) & 0x7fff) as u64);
     crate::array::set(tb.0, table_ndx, tag);
     ass_set(table_names(this).0, table_ndx, StringData::NULL);
-    *v_start::<*mut u8>(accessors(this)).add(table_ndx) = ptr::null_mut();
+    acc_store(this, table_ndx, ptr::null_mut());
     *fld::<i32>(this, L::Group_m_num_tables) -= 1;
 
     table_detach(table_ref_arrow(&table), L::Table_cookie_removed as i32);
@@ -3620,4 +3619,20 @@ impl TlParser {
         }
         self.input_buffer = core::ptr::null_mut();
     }
+}
+
+/// `load_atomic(m_table_accessors[ndx], std::memory_order_acquire)`: the
+/// lock-free readers of an accessor slot.
+#[inline]
+unsafe fn acc_load(g: *const u8, ndx: usize) -> *mut u8 {
+    let slot = v_start::<*mut u8>(accessors(g)).add(ndx);
+    (*(slot as *const core::sync::atomic::AtomicPtr<u8>)).load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// `store_atomic(m_table_accessors[ndx], t, std::memory_order_release)`:
+/// publishes an initialised accessor to the lock-free readers.
+#[inline]
+unsafe fn acc_store(g: *const u8, ndx: usize, t: *mut u8) {
+    let slot = v_start::<*mut u8>(accessors(g)).add(ndx);
+    (*(slot as *const core::sync::atomic::AtomicPtr<u8>)).store(t, core::sync::atomic::Ordering::Release)
 }
