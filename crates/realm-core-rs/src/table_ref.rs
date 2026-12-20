@@ -14,6 +14,7 @@ use crate::abi::layout as L;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TableRefRepr {
     m_table: *mut u8,
     m_instance_version: u64,
