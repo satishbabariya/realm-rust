@@ -2130,3 +2130,15 @@ Negative controls (unwind-check):
 | `which & in` instead of `== in` | caught |
 | `uflow` returns the signed char | caught |
 | `showmanyc` counts from begin | caught |
+
+### Probe fix (with unit 44): Mixed Binary compare magnitude
+
+CI failed PR 51 on `mixed_checks`' compare hash, with no change to
+`mixed.rs`. `compare_binary` returns `memcmp`'s raw result, and glibc's
+vectorised `memcmp` chooses its path by size, alignment and page offset:
+some paths return the byte difference, others -1/1. The probe's binary
+values sit at different heap addresses in the oracle and hybrid binaries,
+so the magnitude can differ on one machine (it did on the CI runner, not
+locally). Only the sign is defined, so the probe now hashes the sign for
+Binary-vs-Binary pairs; every other pair still hashes the raw value. The
+port still returns `memcmp`'s raw result, as the C++ does.

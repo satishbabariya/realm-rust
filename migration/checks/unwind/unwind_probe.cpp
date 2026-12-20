@@ -636,6 +636,14 @@ void mixed_checks()
             // TypeOfValue against any other type hits the release assert (checked below).
             if (is(a, type_TypeOfValue) == is(b, type_TypeOfValue)) {
                 int c = a.compare(b);
+                // Binary vs Binary returns memcmp's raw result. glibc's
+                // vectorised memcmp picks its code path by size, alignment
+                // and page offset, and some paths return the byte
+                // difference while others return -1/1, so the magnitude
+                // differs between two binaries with different heap layouts
+                // even on one machine (seen on CI). Only the sign is defined.
+                if (is(a, type_Binary) && is(b, type_Binary))
+                    c = (c > 0) - (c < 0);
                 hc.add(uint64_t(int64_t(c)));
             }
             ht.add(uint64_t(Mixed::types_are_comparable(a, b)));
