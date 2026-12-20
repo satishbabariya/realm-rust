@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <sstream>
+#include <filesystem>
 #include <iostream>
 #define private public
 #define protected public
@@ -3511,6 +3512,152 @@ static void tv_aggregates(const char* what, realm::TableView& tv, realm::TableRe
     }
 }
 
+static void set_print(const char* label, const realm::SetBase& s)
+{
+    std::printf("  %s size=%zu:", label, s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        std::ostringstream os;
+        os << s.get_any(i);
+        std::printf(" %s", os.str().c_str());
+    }
+    std::printf("\n");
+}
+
+static void set_json(const char* label, const realm::CollectionBase& s, realm::JSONOutputMode mode)
+{
+    std::ostringstream os;
+    s.to_json(os, mode, [&](const realm::Mixed& m) { os << "<link " << m << ">"; });
+    std::printf("  %s json: %s\n", label, os.str().c_str());
+}
+
+void set_checks()
+{
+    using namespace realm;
+    std::printf("set:\n");
+    char tmpl[] = "/tmp/unwind_setXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/set.realm");
+    auto tr = db->start_write();
+    auto t = tr->add_table("class_T");
+    auto ci = t->add_column(type_Int, "i");
+    auto u = tr->add_table("class_U");
+    auto cm = u->add_column_set(type_Mixed, "m", true);
+    auto cm2 = u->add_column_set(type_Mixed, "m2", true);
+    auto cls = u->add_column_set(*t, "ls");
+    auto cls2 = u->add_column_set(*t, "ls2");
+    auto cs = u->add_column_set(type_String, "s", true);
+    auto cs2 = u->add_column_set(type_String, "s2", true);
+    std::vector<ObjKey> keys;
+    for (int i = 0; i < 10; ++i) {
+        auto o = t->create_object();
+        o.set(ci, int64_t(i * 3 % 7));
+        keys.push_back(o.get_key());
+    }
+    auto uo = u->create_object();
+    auto uo2 = u->create_object();
+    {
+        auto m = uo.get_set<Mixed>(cm);
+        alloc_begin();
+        m.insert(Mixed(int64_t(5)));
+        m.insert(Mixed("a string that is longer than sixteen"));
+        m.insert(Mixed(2.5));
+        m.insert(Mixed());
+        m.insert(Mixed(ObjLink(t->get_key(), keys[2])));
+        m.insert(Mixed(ObjLink(t->get_key(), keys[4])));
+        m.insert(Mixed(int64_t(5)));
+        m.insert(Mixed(BinaryData("bin", 3)));
+        alloc_end("set<mixed> insert");
+        set_print("mixed", m);
+        set_json("mixed", m, output_mode_json);
+        set_json("mixed xjson", m, output_mode_xjson);
+        std::printf("  backlinks of T[2]: %zu\n", t->get_object(keys[2]).get_backlink_count());
+        alloc_begin();
+        m.erase(Mixed(ObjLink(t->get_key(), keys[2])));
+        m.erase(Mixed(2.5));
+        m.erase(Mixed("absent"));
+        alloc_end("set<mixed> erase");
+        set_print("mixed", m);
+        std::printf("  backlinks of T[2]: %zu\n", t->get_object(keys[2]).get_backlink_count());
+        auto m2 = uo.get_set<Mixed>(cm2);
+        m2.insert(Mixed(int64_t(5)));
+        m2.insert(Mixed(int64_t(7)));
+        m2.insert(Mixed());
+        std::printf("  subset=%d superset=%d strict_sub=%d strict_sup=%d intersects=%d equals=%d\n",
+                    m2.is_subset_of(m), m2.is_superset_of(m), m2.is_strict_subset_of(m),
+                    m2.is_strict_superset_of(m), m2.intersects(m), m2.set_equals(m));
+        alloc_begin();
+        m2.assign_union(m);
+        alloc_end("set<mixed> union");
+        set_print("union", m2);
+        alloc_begin();
+        m2.assign_difference(m);
+        alloc_end("set<mixed> difference");
+        set_print("difference", m2);
+        m2.insert(Mixed(int64_t(5)));
+        alloc_begin();
+        m2.assign_symmetric_difference(m);
+        alloc_end("set<mixed> symmetric difference");
+        set_print("symmetric", m2);
+        alloc_begin();
+        m2.assign_intersection(m);
+        alloc_end("set<mixed> intersection");
+        set_print("intersection", m2);
+        alloc_begin();
+        m.clear();
+        alloc_end("set<mixed> clear");
+        set_print("cleared", m);
+        std::printf("  backlinks of T[4]: %zu\n", t->get_object(keys[4]).get_backlink_count());
+    }
+    {
+        auto ls = uo.get_linkset(cls);
+        alloc_begin();
+        for (int i : {3, 1, 7, 1, 5, 9})
+            ls.insert(keys[i]);
+        alloc_end("linkset insert");
+        set_print("links", ls);
+        set_json("links", ls, output_mode_json);
+        auto ls2 = uo2.get_linkset(cls2);
+        for (int i : {1, 2, 3})
+            ls2.insert(keys[i]);
+        std::printf("  ls2 subset=%d intersects=%d\n", ls2.is_subset_of(ls), ls2.intersects(ls));
+        ls.erase(keys[7]);
+        set_print("links after erase", ls);
+        alloc_begin();
+        ls.remove_target_row(0);
+        alloc_end("linkset remove_target_row");
+        std::printf("  T size after remove_target_row: %zu\n", t->size());
+        set_print("links", ls);
+        set_print("ls2", ls2);
+        alloc_begin();
+        ls.remove_all_target_rows();
+        alloc_end("linkset remove_all_target_rows");
+        std::printf("  T size after remove_all_target_rows: %zu\n", t->size());
+        set_print("ls2", ls2);
+        ls2.clear();
+    }
+    {
+        auto s = uo.get_set<String>(cs);
+        auto s2 = uo.get_set<String>(cs2);
+        for (auto v : {"pear", "apple", "fig", "a much longer string value here"})
+            s.insert(v);
+        s.insert(StringData());
+        for (auto v : {"fig", "kiwi"})
+            s2.insert(v);
+        alloc_begin();
+        s2.assign_union(s);
+        alloc_end("set<string> union");
+        set_print("strings", s2);
+        set_json("strings", s2, output_mode_json);
+        s2.assign_intersection(s);
+        set_print("string intersection", s2);
+    }
+    tr->rollback();
+    tr.reset();
+    db->close();
+    db.reset();
+    std::filesystem::remove_all(dir);
+}
+
 void table_view_checks()
 {
     using namespace realm;
@@ -3780,6 +3927,7 @@ int main()
     copy_replication_checks();
     logger_checks();
     table_view_checks();
+    set_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
