@@ -176,6 +176,8 @@ pub mod uri;
 pub mod load_file;
 #[cfg(not(test))]
 pub mod timestamp_logger;
+#[cfg(not(test))]
+pub mod chunked_binary;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

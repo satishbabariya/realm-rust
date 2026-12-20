@@ -18,8 +18,8 @@ use crate::abi::layout as L;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct BinaryData {
-    data: *const u8,
-    size: usize,
+    pub(crate) data: *const u8,
+    pub(crate) size: usize,
 }
 
 extern "C" {

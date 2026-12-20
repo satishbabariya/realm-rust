@@ -65,6 +65,8 @@
 #include <realm/util/uri.hpp>
 #include <realm/util/load_file.hpp>
 #include <realm/util/timestamp_logger.hpp>
+#include <realm/chunked_binary.hpp>
+#include <realm/util/buffer_stream.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4819,6 +4821,103 @@ void timestamp_logger_checks()
     std::cerr.rdbuf(old_buf);
 }
 
+// chunked_binary.cpp: ChunkedBinaryData over a plain BinaryData (null,
+// empty, short, long) and over BinaryColumn rows (null, empty, small, a
+// 300-byte blob, and a 17 MiB blob read in several chunks): size, is_null,
+// empty, operator[] (every chunk boundary and out of range: throws),
+// hex_dump (separators incl. empty and null, min_digits), write_to, copy_to
+// into AppendBuffers of different starting sizes, get_first_chunk,
+// iterator(); allocation logs.
+void chunked_binary_checks()
+{
+    using namespace realm;
+    std::printf("chunked_binary:\n");
+    std::vector<std::string> keep;
+    auto blob = [&](size_t n, char seed) {
+        keep.emplace_back(n, seed);
+        for (size_t i = 0; i < n; ++i)
+            keep.back()[i] = char(seed + i * 13);
+        return BinaryData(keep.back().data(), n);
+    };
+    BinaryColumn col(Allocator::get_default());
+    col.create();
+    col.add(BinaryData());
+    col.add(blob(0, 'e'));
+    col.add(blob(5, 'a'));
+    col.add(blob(300, 'q'));
+    col.add(blob(17 * 1024 * 1024 + 5, 'B'));
+    auto hash = [](const char* p, size_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < n; ++i)
+            h = (h ^ uint8_t(p[i])) * 1099511628211ull;
+        return (unsigned long long)h;
+    };
+    auto show = [&](const char* label, const ChunkedBinaryData& c, bool small) {
+        size_t sz = c.size();
+        std::printf("  %s: size %zu null %d empty %d\n", label, sz, int(c.is_null()), int(c.empty()));
+        size_t idxs[] = {0, 1, 4, 5, 299, 300, 16 * 1024 * 1024 - 1, 16 * 1024 * 1024, sz - 1, sz, sz + 7};
+        for (size_t i : idxs) {
+            try {
+                std::printf("   [%zu] = %d\n", i, int(c[i]));
+            }
+            catch (const Exception& e) {
+                std::printf("   [%zu] threw %s code=%d: %s\n", i, typeid(e).name(), int(e.code()), e.what());
+            }
+        }
+        if (small) {
+            for (const char* sep : {" ", "", ", ", (const char*)nullptr}) {
+                for (int md : {-1, 0, 1, 2, 5}) {
+                    alloc_begin();
+                    std::string d = c.hex_dump(sep, md);
+                    alloc_end("hex_dump");
+                    std::printf("   hex(%s,%d) %zu cap %zu: %.80s\n", sep ? sep : "null", md, d.size(), d.capacity(),
+                                d.c_str());
+                }
+            }
+        }
+        else {
+            alloc_begin();
+            std::string d = c.hex_dump();
+            alloc_end("hex_dump");
+            std::printf("   hex size %zu cap %zu hash %016llx\n", d.size(), d.capacity(), hash(d.data(), d.size()));
+        }
+        {
+            util::ResettableExpandableBufferOutputStream out;
+            out << "pre:";
+            c.write_to(out);
+            std::printf("   write_to size %zu hash %016llx\n", out.size(), hash(out.data(), out.size()));
+        }
+        for (size_t start : {size_t(0), size_t(3), size_t(200), size_t(400)}) {
+            util::AppendBuffer<char> buf;
+            buf.resize(start);
+            for (size_t i = 0; i < start; ++i)
+                buf.data()[i] = char('x' + i);
+            alloc_begin();
+            c.copy_to(buf);
+            alloc_end("copy_to");
+            std::printf("   copy_to from %zu: size %zu cap %zu hash %016llx\n", start, buf.size(), buf.capacity(),
+                        hash(buf.data(), buf.size()));
+        }
+        BinaryIterator it = c.iterator();
+        BinaryData first = it.get_next();
+        std::printf("   iterator first chunk %zu null %d\n", first.size(), int(first.is_null()));
+    };
+    show("default", ChunkedBinaryData(), true);
+    show("bd null", ChunkedBinaryData(BinaryData()), true);
+    show("bd empty", ChunkedBinaryData(blob(0, 'z')), true);
+    show("bd short", ChunkedBinaryData(blob(7, 'k')), true);
+    show("bd long", ChunkedBinaryData(blob(1000, 'L')), false);
+    {
+        ChunkedBinaryData c(blob(9, 'f'));
+        BinaryData f = c.get_first_chunk();
+        std::printf("  get_first_chunk %zu hash %016llx\n", f.size(), hash(f.data(), f.size()));
+    }
+    const char* labels[] = {"col null", "col empty", "col small", "col 300", "col big"};
+    for (size_t r = 0; r < 5; ++r)
+        show(labels[r], ChunkedBinaryData(col, r), r < 4);
+    col.destroy();
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -5243,6 +5342,7 @@ int main()
     uri_checks();
     load_file_checks();
     timestamp_logger_checks();
+    chunked_binary_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

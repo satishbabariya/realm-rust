@@ -85,6 +85,7 @@
 #include <realm/util/memory_stream.hpp>
 #include <realm/util/uri.hpp>
 #include <realm/util/buffer.hpp>
+#include <realm/chunked_binary.hpp>
 #include <realm/query_expression.hpp>
 #include <realm/table_view.hpp>
 #include <realm/sort_descriptor.hpp>
@@ -1046,6 +1047,13 @@ int main()
         std::printf("pub const File_mode_Read: i32 = %d;\n", int(util::File::mode_Read));
         std::printf("pub const UtilFile_SIZE: usize = %zu;\n", sizeof(util::File));
         std::printf("pub const UtilBufferChar_SIZE: usize = %zu;\n", sizeof(util::Buffer<char>));
+        std::printf("pub const AppendBufferChar_SIZE: usize = %zu;\n", sizeof(util::AppendBuffer<char>));
+        std::printf("pub const AppendBufferChar_m_buffer: usize = %zu;\n", offsetof(util::AppendBuffer<char>, m_buffer));
+        std::printf("pub const AppendBufferChar_m_size: usize = %zu;\n", offsetof(util::AppendBuffer<char>, m_size));
+        std::printf("pub const UtilBufferChar_m_data: usize = %zu;\n", offsetof(util::Buffer<char>, m_data));
+        std::printf("pub const UtilBufferChar_m_size: usize = %zu;\n", offsetof(util::Buffer<char>, m_size));
+        std::printf("pub const ErrorCodes_RangeError: i32 = %d;\n", int(ErrorCodes::RangeError));
+        std::printf("pub const ChunkedBinaryData_SIZE: usize = %zu;\n", sizeof(ChunkedBinaryData));
         std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
     }
     {

@@ -3231,3 +3231,34 @@ into a string; 5 configs x 4 times x 5 levels x 2 categories, the buffer
 overflow throw out of do_log (later logs prove the mutex was released),
 the default config, allocation logs. Controls caught (4): segment string not
 freed in the dtor; separator; no floor for negative times; threshold not set.
+
+## Unit 78: chunked_binary.cpp
+
+`ChunkedBinaryData`'s out-of-line members (iterator, size, is_null, empty,
+operator[], hex_dump, write_to, copy_to, get_first_chunk) plus the private
+`util::hex_dump<char>` instance (only chunked_binary.o emits it; nothing else
+references it). The object is a single 48-byte `BinaryIterator`; each member
+walks a copy with the inlined `get_next()`, which calls the ported
+`BinaryColumn::get_at(ndx, pos)` (column_binary.rs, whose BinaryData fields
+are now pub(crate)) or yields `m_binary` once. operator[] out of range
+throws `RuntimeError(RangeError, "Offset is out of range")`. hex_dump: per
+byte `[separator] setw(min_digits) setfill('0') hex uppercase <<
+int64_t(byte)` (min_digits < 0 -> 2; null separator -> badbit, nothing
+written) into an ostringstream; chunk dumps appended to the NRVO result.
+copy_to inlines `AppendBuffer::resize(size())` (Buffer growth: x1.5,
+zeroed new[], copy used, delete[]) then memmoves each chunk.
+LINK GOTCHA (fixed here): chunked_binary.o was the FIRST librealm.a member
+emitting the weak `std::ctype<char>::do_widen`, which global_key.rs and
+timestamp_formatter.rs referenced for GCC's devirtualisation check - so the
+probe extracted chunked_binary.o and the link failed with duplicate
+definitions. global_key.rs now takes the address through a global_asm
+`.quad` with a `.weak` undefined reference (`do_widen_addr()`), which never
+extracts an archive member.
+New layout constants: AppendBufferChar_*, UtilBufferChar_m_*,
+ErrorCodes_RangeError, ChunkedBinaryData_SIZE.
+Gate: `chunked_binary_checks()` in the unwind probe (default, BinaryData
+null/empty/short/long, BinaryColumn rows null/empty/small/300 B/17 MiB in
+several chunks; every member, hex_dump with 4 separators x 5 min_digits,
+copy_to into AppendBuffers of 4 starting sizes, allocation logs). Controls
+caught (5): default digits; operator[] index (probe aborts); copy_to
+growth x2; single-chunk iteration; lowercase hex.

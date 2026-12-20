@@ -80,8 +80,6 @@ extern "C" {
     fn locale_d1(l: *mut u8);
     #[link_name = "_ZNSt6locale7classicEv"]
     fn locale_classic() -> *const u8;
-    #[link_name = "_ZNKSt5ctypeIcE8do_widenEc"]
-    fn ctype_char_do_widen(this: *const u8, c: i32) -> i8;
     fn strlen(s: *const u8) -> usize;
     #[link_name = "_ZNSt13runtime_errorD1Ev"]
     fn runtime_error_d1(p: *mut u8);
@@ -158,7 +156,7 @@ unsafe fn widen(ios: *mut u8, c: u8) -> u8 {
     ctype_widen_init(ct);
     let vt = *(ct as *const *const u8);
     let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-    if f as *const () == ctype_char_do_widen as *const () {
+    if f as *const () == crate::global_key::do_widen_addr() {
         c
     } else {
         f(ct, c as i32) as u8
@@ -173,7 +171,7 @@ unsafe fn set_fill(ios: *mut u8, c: u8) {
             ctype_widen_init(ct);
             let vt = *(ct as *const *const u8);
             let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-            if f as *const () != ctype_char_do_widen as *const () {
+            if f as *const () != crate::global_key::do_widen_addr() {
                 f(ct, b' ' as i32);
             }
         }

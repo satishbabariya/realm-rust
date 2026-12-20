@@ -32,8 +32,6 @@ const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
 extern "C" {
     fn isxdigit(c: i32) -> i32;
     fn __isoc23_strtoull(s: *const u8, end: *mut *mut u8, base: i32) -> u64;
-    #[link_name = "_ZNKSt5ctypeIcE8do_widenEc"]
-    fn ctype_char_do_widen(this: *const u8, c: i32) -> i8;
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
     static TYPEINFO_INVALID_ARGUMENT: u8;
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
@@ -99,6 +97,31 @@ pub struct MixedArg {
     b: u64,
 }
 
+
+// `&std::ctype<char>::do_widen`, for the devirtualisation checks GCC inlines
+// into `widen()`. The symbol is weak (an inline virtual) and the first
+// librealm.a member emitting it used to be chunked_binary.o; a plain Rust
+// reference would extract that member (now ported) from the archive. A
+// weak undefined reference never extracts anything and still binds to the
+// copy the linked C++ objects emit (or libstdc++'s).
+core::arch::global_asm!(
+    ".pushsection .data.rel.ro.realm_rs_do_widen_addr,\"aw\",@progbits",
+    ".p2align 3",
+    ".globl realm_rs_do_widen_addr",
+    ".hidden realm_rs_do_widen_addr",
+    "realm_rs_do_widen_addr:",
+    ".quad _ZNKSt5ctypeIcE8do_widenEc",
+    ".weak _ZNKSt5ctypeIcE8do_widenEc",
+    ".popsection",
+);
+extern "C" {
+    static realm_rs_do_widen_addr: *const ();
+}
+/// The address of `std::ctype<char>::do_widen` (see above).
+pub(crate) fn do_widen_addr() -> *const () {
+    unsafe { realm_rs_do_widen_addr }
+}
+
 // --- stream helpers ----------------------------------------------------------
 
 #[inline(always)]
@@ -129,7 +152,7 @@ pub(crate) unsafe fn set_fill(os: *mut u8, c: u8) {
             ctype_widen_init(ct);
             let vt = *(ct as *const *const u8);
             let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-            if f as *const () != ctype_char_do_widen as *const () {
+            if f as *const () != do_widen_addr() {
                 f(ct, b' ' as i32);
             }
         }
