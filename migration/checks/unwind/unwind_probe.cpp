@@ -56,6 +56,9 @@
 #include <utime.h>
 #include <sys/stat.h>
 #include <fstream>
+#include <realm/table_view.hpp>
+#include <realm/list.hpp>
+#include <realm/sort_descriptor.hpp>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -3469,6 +3472,239 @@ void copy_replication_checks()
     rmdir(dir.c_str());
 }
 
+// table_view.cpp: aggregates per column type, descriptors, sync, handover,
+// backlink / collection / sorted views, and the error paths that throw
+// through the Rust frames.
+static std::string tv_opt(const std::optional<realm::Mixed>& m)
+{
+    if (!m)
+        return "none";
+    std::ostringstream os;
+    os << *m;
+    return os.str();
+}
+
+static std::string tv_keys(const realm::TableView& tv)
+{
+    std::string s = "[";
+    for (size_t i = 0; i < tv.size(); ++i)
+        s += (i ? "," : "") + std::to_string(tv.get_key(i).value);
+    return s + "]";
+}
+
+static void tv_aggregates(const char* what, realm::TableView& tv, realm::TableRef t)
+{
+    using namespace realm;
+    std::printf("  %s: size=%zu keys=%s\n", what, tv.size(), tv_keys(tv).c_str());
+    for (auto ck : t->get_column_keys()) {
+        if (ck.get_type() == col_type_Link || ck.get_type() == col_type_String || ck.is_collection())
+            continue;
+        ObjKey kmin, kmax;
+        size_t n = 99;
+        auto mn = tv.min(ck, &kmin);
+        auto mx = tv.max(ck, &kmax);
+        auto sm = tv.sum(ck);
+        auto av = tv.avg(ck, &n);
+        std::printf("    %s: min=%s@%lld max=%s@%lld sum=%s avg=%s n=%zu\n", t->get_column_name(ck).data(),
+                    tv_opt(mn).c_str(), (long long)kmin.value, tv_opt(mx).c_str(), (long long)kmax.value,
+                    tv_opt(sm).c_str(), tv_opt(av).c_str(), n);
+    }
+}
+
+void table_view_checks()
+{
+    using namespace realm;
+    std::printf("table_view:\n");
+    char tmpl[] = "/tmp/unwind_tvXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/tv.realm");
+    auto tr = db->start_write();
+    auto t = tr->add_table("class_T");
+    auto ci = t->add_column(type_Int, "i");
+    auto cn = t->add_column(type_Int, "n", true);
+    auto cf = t->add_column(type_Float, "f", true);
+    auto cd = t->add_column(type_Double, "d", true);
+    auto ct = t->add_column(type_Timestamp, "t", true);
+    auto cdec = t->add_column(type_Decimal, "dec", true);
+    auto cm = t->add_column(type_Mixed, "m", true);
+    auto cs = t->add_column(type_String, "s", true);
+    auto ti = t->add_column_list(type_Int, "li");
+    auto u = tr->add_table("class_U");
+    auto cl = u->add_column(*t, "link");
+    auto cll = u->add_column_list(*t, "links");
+    std::vector<ObjKey> keys;
+    for (int i = 0; i < 12; ++i) {
+        auto o = t->create_object();
+        keys.push_back(o.get_key());
+        o.set(ci, int64_t((i * 7) % 5 - 2));
+        if (i % 3)
+            o.set(cn, int64_t(i * 1000 - 4000));
+        if (i % 4)
+            o.set(cf, float(i) / 3);
+        if (i != 5)
+            o.set(cd, i % 2 ? double(i) * 1.5 : -double(i));
+        if (i % 2)
+            o.set(ct, Timestamp(1000 + (i * 37) % 11, i * 3));
+        if (i % 5)
+            o.set(cdec, Decimal128(i) / Decimal128(4));
+        switch (i % 6) {
+            case 0: o.set(cm, Mixed(int64_t(i))); break;
+            case 1: o.set(cm, Mixed(double(i) / 8)); break;
+            case 2: o.set(cm, Mixed(Decimal128(i * 3))); break;
+            case 3: o.set(cm, Mixed("str")); break;
+            case 4: o.set(cm, Mixed(float(-i))); break;
+            default: break;
+        }
+        o.set(cs, i % 3 ? StringData("b") : StringData("a"));
+        o.get_list<int64_t>(ti).add(i);
+    }
+    t->get_object(keys[3]).set(cf, null::get_null_float<float>());
+    t->get_object(keys[7]).set(cd, std::nan(""));
+    t->get_object(keys[8]).set(cdec, Decimal128("nan"));
+    auto uo = u->create_object();
+    uo.set(cl, keys[2]);
+    for (int i : {4, 1, 9, 1})
+        uo.get_linklist(cll).add(keys[i]);
+    u->create_object().set(cl, keys[2]);
+
+    {
+        TableView tv = t->where().find_all();
+        tv_aggregates("all", tv, t);
+        std::printf("    count_int(i,-1)=%zu count_int(n,4000)=%zu count_float=%zu count_double=%zu\n",
+                    tv.count_int(ci, -1), tv.count_int(cn, 4000), tv.count_float(cf, 1.0f),
+                    tv.count_double(cd, 4.5));
+        std::printf("    count_timestamp=%zu count_decimal=%zu count_mixed=%zu count_mixed(str)=%zu\n",
+                    tv.count_timestamp(ct, Timestamp(1000 + 37 % 11, 3)), tv.count_decimal(cdec, Decimal128(2) / 4),
+                    tv.count_mixed(cm, Mixed(int64_t(6))), tv.count_mixed(cm, Mixed("str")));
+        std::printf("    in_sync=%d table_order=%d deleted=%d desc='%s'\n", tv.is_in_sync(), tv.is_in_table_order(),
+                    tv.depends_on_deleted_object(), tv.get_descriptor_ordering_description().c_str());
+        std::ostringstream js;
+        tv.to_json(js);
+        std::printf("    json bytes=%zu head=%.60s\n", js.str().size(), js.str().c_str());
+        Obj o = tv.get_object(4);
+        std::printf("    get_object(4)=%lld target=%s\n", (long long)o.get_key().value,
+                    tv.get_target_table()->get_name().data());
+
+        alloc_begin();
+        tv.sort(ci, false);
+        alloc_end("sort(col)");
+        std::printf("    sort(i desc) %s table_order=%d desc='%s'\n", tv_keys(tv).c_str(), tv.is_in_table_order(),
+                    tv.get_descriptor_ordering_description().c_str());
+        alloc_begin();
+        tv.sort(SortDescriptor({{cs}, {cd}}, {true, false}));
+        alloc_end("sort(desc)");
+        std::printf("    sort(s, d) %s\n", tv_keys(tv).c_str());
+        alloc_begin();
+        tv.distinct(cs);
+        alloc_end("distinct(col)");
+        std::printf("    distinct(s) %s\n", tv_keys(tv).c_str());
+        tv.distinct(DistinctDescriptor({{ci}}));
+        std::printf("    distinct(i) %s\n", tv_keys(tv).c_str());
+        tv.limit(LimitDescriptor(2));
+        std::printf("    limit(2) %s desc='%s'\n", tv_keys(tv).c_str(),
+                    tv.get_descriptor_ordering_description().c_str());
+        auto lst = tv.clone_obj_list();
+        std::printf("    clone size=%zu key0=%lld\n", lst->size(), (long long)lst->get_key(0).value);
+    }
+    {
+        TableView tv = t->where().greater(ci, -2).find_all();
+        tv.filter(FilterDescriptor([&](const Obj& o) { return o.get<int64_t>(ci) != 0; }));
+        std::printf("  filter %s\n", tv_keys(tv).c_str());
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cd}}, {true}));
+        ord.append_limit(LimitDescriptor(5));
+        ord.append_distinct(DistinctDescriptor({{ci}}));
+        alloc_begin();
+        tv.apply_descriptor_ordering(ord);
+        alloc_end("apply_descriptor_ordering");
+        std::printf("  ordering %s\n", tv_keys(tv).c_str());
+        tv.update_query(t->where().less(ci, 1));
+        std::printf("  update_query %s\n", tv_keys(tv).c_str());
+        tv_aggregates("i<1", tv, t);
+    }
+    {
+        TableView sv = t->get_sorted_view(cd, false);
+        std::printf("  sorted_view %s table_order=%d\n", tv_keys(sv).c_str(), sv.is_in_table_order());
+        TableView bv = t->get_object(keys[2]).get_backlink_view(u, cl);
+        std::printf("  backlinks %s deleted=%d\n", tv_keys(bv).c_str(), bv.depends_on_deleted_object());
+        auto ll = uo.get_linklist(cll);
+        TableView lv = ll.get_sorted_view(ci);
+        std::printf("  linklist sorted %s deleted=%d\n", tv_keys(lv).c_str(), lv.depends_on_deleted_object());
+        TableView q = ll.get_target_table()->where(ll).find_all();
+        std::printf("  query on linklist %s table_order=%d\n", tv_keys(q).c_str(), q.is_in_table_order());
+        // Stale keys: remove objects the views hold.
+        TableView all = t->where().find_all();
+        t->remove_object(keys[4]);
+        t->remove_object(keys[6]);
+        std::printf("  stale: in_sync=%d\n", all.is_in_sync());
+        tv_aggregates("stale", all, t);
+        std::printf("    count_int(i,0)=%zu\n", all.count_int(ci, 0));
+        all.sort(ci);
+        std::printf("  stale sort %s\n", tv_keys(all).c_str());
+        all.sync_if_needed();
+        std::printf("  resynced %s in_sync=%d\n", tv_keys(all).c_str(), all.is_in_sync());
+        lv.sync_if_needed();
+        std::printf("  linklist resynced %s\n", tv_keys(lv).c_str());
+        u->remove_object(uo.get_key());
+        std::printf("  linklist owner gone: deleted=%d\n", lv.depends_on_deleted_object());
+        bv.sync_if_needed();
+        std::printf("  backlinks resynced %s\n", tv_keys(bv).c_str());
+        TableView c = t->where().less(ci, 0).find_all();
+        size_t before = t->size();
+        c.clear();
+        std::printf("  clear: %zu -> %zu objects, view %zu, in_sync=%d\n", before, t->size(), c.size(),
+                    c.is_in_sync());
+        TableView empty = t->where().equal(ci, 99).find_all();
+        tv_aggregates("empty", empty, t);
+        std::printf("    count_int=%zu\n", empty.count_int(ci, 0));
+    }
+    tr->commit_and_continue_as_read();
+    {
+        TableView tv = tr->get_table("class_T")->where().greater(ci, 0).find_all();
+        tv.sort(ci);
+        for (auto policy : {PayloadPolicy::Copy, PayloadPolicy::Stay, PayloadPolicy::Move}) {
+            auto tr2 = tr->duplicate();
+            auto h = tr2->import_copy_of(tv, policy);
+            std::printf("  handover %d: size=%zu in_sync=%d keys=%s src_size=%zu\n", int(policy), h->size(),
+                        h->is_in_sync(), tv_keys(*h).c_str(), tv.size());
+            h->sync_if_needed();
+            std::printf("    synced %s\n", tv_keys(*h).c_str());
+        }
+    }
+    tr->promote_to_write();
+    {
+        auto t2 = tr->get_table("class_T");
+        TableView tv = t2->where().find_all();
+        try {
+            (void)tv.min(ColKey(ColKey::Idx{40}, col_type_Int, ColumnAttrMask(), 9));
+            std::printf("  min(bad col): no throw\n");
+        }
+        catch (const Exception& e) {
+            std::printf("  min(bad col): %s\n", e.what());
+        }
+        std::printf("  min(list col)=%s\n", tv_opt(tv.min(ti)).c_str());
+        std::printf("  sum(timestamp)=%s sum(string)=%s\n", tv_opt(tv.sum(ct)).c_str(), tv_opt(tv.sum(cs)).c_str());
+        auto bv = std::make_unique<TableView>(t2->where().find_all());
+        tr->remove_table("class_U");
+        tr->remove_table("class_T");
+        try {
+            bv->sync_if_needed();
+            std::printf("  removed table: no throw\n");
+        }
+        catch (const Exception& e) {
+            std::printf("  removed table: %s\n", e.what());
+        }
+        try {
+            bv->clear();
+            std::printf("  clear on removed table: no throw\n");
+        }
+        catch (const Exception& e) {
+            std::printf("  clear on removed table: %s\n", e.what());
+        }
+    }
+    tr->rollback();
+}
+
 int main()
 {
     using namespace realm;
@@ -3543,6 +3779,7 @@ int main()
     serializer_checks();
     copy_replication_checks();
     logger_checks();
+    table_view_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
