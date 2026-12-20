@@ -197,7 +197,7 @@ pub unsafe extern "C" fn util_bad_alloc_message_thunk(base: *const u8) -> *const
 /// backtrace, `m_has_materialized_message = false`, an empty
 /// `m_materialized_message`, then the most-derived vptrs.
 #[cold]
-unsafe fn throw_util_bad_alloc() -> ! {
+pub(crate) unsafe fn throw_util_bad_alloc() -> ! {
     let pe = crate::cxx::PendingException::new(L::UtilBadAlloc_SIZE);
     let e = pe.ptr();
     *(e as *mut *const u8) = (&raw const VTABLE_STD_BAD_ALLOC).cast::<u8>().wrapping_add(16);

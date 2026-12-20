@@ -43,3 +43,4 @@ mixed.cpp
 history.cpp
 backup_restore.cpp
 util/time.cpp
+util/demangle.cpp
