@@ -41,6 +41,8 @@ pub mod to_string;
 #[cfg(not(test))]
 pub mod file_mapper;
 #[cfg(not(test))]
+pub mod encrypted_file_mapping;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;
