@@ -57,6 +57,7 @@
 #include <sys/utsname.h>
 #include <realm/util/enum.hpp>
 #include <functional>
+#include <realm/util/json_parser.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4280,12 +4281,8 @@ void enum_checks()
                     bool ok = m->parse(s, v, pic);
                     char t2[16];
                     std::snprintf(t2, sizeof t2, "parse%d", int(pic));
-                    if (s.size() > 15)
-                        alloc_end(t2);
-                    else
-                        g_alloc_log = false;
-                    if (ok)
-                        std::printf("  parse(%s,%d)=%d\n", q, int(pic), v);
+                    alloc_end(t2);
+                    std::printf("  parse(%s,%d) found=%d v=%d\n", q, int(pic), int(ok), v);
                 }
             }
             alloc_begin();
@@ -4305,6 +4302,82 @@ void enum_checks()
         is >> e;
         std::printf("  in(%s) fail=%d val=%d\n", in, int(is.fail()), int(Colour(e)));
     }
+}
+
+// util/json_parser.cpp: the error category (RTTI, messages, conditions, the
+// unreachable message in a child), and unescape_string on every escape form,
+// including the oracle's surrogate-pair quirk and invalid/short \u escapes.
+void json_parser_checks()
+{
+    using namespace realm;
+    using util::JSONParser;
+    std::printf("json_parser:\n");
+    const std::error_category& cat = JSONParser::error_category;
+    std::printf("  name=%s same=%d ti=%s cast=%d\n", cat.name(), &cat == &JSONParser::error_category,
+                typeid(cat).name(), dynamic_cast<const JSONParser::ErrorCategory*>(&cat) != nullptr);
+    for (int e = 1; e <= 2; ++e) {
+        alloc_begin();
+        std::string m = cat.message(e);
+        alloc_end("message");
+        std::error_condition c = util::make_error_condition(JSONParser::Error(e));
+        std::error_condition d = cat.default_error_condition(e);
+        std::printf("  %d: %s (%zu/%zu) cond=%d %s same_cat=%d eq=%d equiv=%d,%d\n", e, m.c_str(), m.size(),
+                    m.capacity(), c.value(), c.message().c_str(), &c.category() == &cat, c == d,
+                    cat.equivalent(e, c), cat.equivalent(std::error_code(e, cat), e));
+    }
+    report_terminate_full("message(3)", [&] {
+        (void)cat.message(3);
+    });
+    auto unesc = [](const std::string& body) {
+        std::string quoted = "\"" + body + "\"";
+        JSONParser::Event ev(JSONParser::EventType::string);
+        ev.range = StringData(quoted.data(), quoted.size());
+        std::vector<char> buf(body.size() + 8, '#');
+        StringData r = ev.unescape_string(buf.data());
+        std::string hex;
+        for (size_t k = 0; k < r.size(); ++k) {
+            char h[4];
+            std::snprintf(h, sizeof h, "%02x", unsigned(static_cast<unsigned char>(r.data()[k])));
+            hex += h;
+        }
+        std::printf("  unescape [%s] -> %zu same_buf=%d %s next=%c\n", body.c_str(), r.size(),
+                    r.data() == buf.data(), hex.c_str(), buf[r.size()]);
+    };
+    for (const char* b :
+         {"", "plain", "a\\\"b\\\\c\\/d\\be\\ff\\ng\\rh\\ti", "\\x\\q\\0", "\\u0041", "\\u00e9", "\\u07FF",
+          "\\u0800", "\\u20AC", "\\uFFFF", "\\uD83D\\uDE00", "\\uDBFF\\uDFFFz", "\\uD83D", "\\uD83Dx",
+          "\\uD83D\\u0041", "\\uD83D\\uZZZZ", "\\uD83D\\uD83D", "\\uD83D\\uDE0", "\\uDC00", "\\uZZZZ", "\\u12",
+          "\\u123", "\\u1234", "ab\\u123", "\\u00G1", "tail\\", "\\\\\\", "\xc3\xa9\\u00\xff\xff",
+          "\\u\xff\xff\xff\xff", "\\u0000", "\\u007f\\u0080", "x\\uD800\\uDC00y"})
+        unesc(b);
+    // The byte after the escaped body (normally the closing quote) is a hex
+    // digit here, so an off-by-one length test on \u would read it.
+    for (const char* raw : {"\"\\u123A", "\"x\\uD83D\\uDE0F"}) {
+        JSONParser::Event ev(JSONParser::EventType::string);
+        ev.range = StringData(raw);
+        char buf[32];
+        StringData r = ev.unescape_string(buf);
+        std::printf("  raw [%s] -> %zu:", raw, r.size());
+        for (size_t k = 0; k < r.size(); ++k)
+            std::printf("%02x", unsigned(static_cast<unsigned char>(r.data()[k])));
+        std::printf("\n");
+    }
+    std::string doc = "{\"k\\u00e9y\": [\"v\\n1\", \"\\uD834\\uDD1E\", 12, true, null]}";
+    JSONParser parser(doc);
+    auto ec = parser.parse([&](const JSONParser::Event& ev) noexcept -> std::error_condition {
+        if (ev.type == JSONParser::EventType::string) {
+            char buf[64];
+            StringData r = ev.unescape_string(buf);
+            std::printf("  event string %zu\n", r.size());
+        }
+        return {};
+    });
+    std::printf("  parse ec=%d\n", ec.value());
+    JSONParser bad("[1, ");
+    auto ec2 = bad.parse([](const JSONParser::Event&) noexcept -> std::error_condition {
+        return {};
+    });
+    std::printf("  bad ec=%d %s %s\n", ec2.value(), ec2.category().name(), ec2.message().c_str());
 }
 
 void sort_descriptor_checks()
@@ -4724,6 +4797,7 @@ int main()
     cli_args_checks();
     platform_info_checks();
     enum_checks();
+    json_parser_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -168,8 +168,9 @@ unsafe fn ctor(this: *mut u8, map: *const EnumAssoc, ignore_case: bool) {
     let n2v = name_to_value(this);
     v2n.init();
     n2v.init();
-    let mut name = [0u8; L::StdString_SIZE];
-    let name = name.as_mut_ptr();
+    // u64 storage: std::string's pointer/length/capacity words need 8-byte alignment.
+    let mut name = [0u64; L::StdString_SIZE / 8];
+    let name = name.as_mut_ptr() as *mut u8;
     let mut maps = MapsGuard { this, armed: true };
     let mut i = map;
     while !(*i).name.is_null() {
@@ -246,8 +247,8 @@ pub unsafe extern "C-unwind" fn enum_mapper_parse(
     value: *mut i32,
     ignore_case: i32,
 ) -> bool {
-    let mut s2 = [0u8; L::StdString_SIZE];
-    let s2 = s2.as_mut_ptr();
+    let mut s2 = [0u64; L::StdString_SIZE / 8];
+    let s2 = s2.as_mut_ptr() as *mut u8;
     std_string_from_bytes(s2, str_bytes(string));
     let guard = StrGuard(s2);
     if ignore_case as u8 != 0 {

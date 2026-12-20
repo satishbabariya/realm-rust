@@ -140,6 +140,7 @@ unsafe fn move_assign(d: *mut u8, s: *mut u8) {
 }
 
 /// `PlatformInfo info_3`, destroyed (reverse member order) on any exit.
+#[repr(C, align(8))]
 struct Info3([u8; S * FIELDS]);
 impl Info3 {
     fn field(&mut self, i: usize) -> *mut u8 {

@@ -378,19 +378,22 @@ pub unsafe extern "C" fn string_like_ins2(text: StringDataV, pattern: StringData
         return text.is_null() && pattern.is_null();
     }
     // std::string upper = case_map(pattern, true, IgnoreErrors); likewise lower.
-    let mut upper = [0u8; L::StdString_SIZE];
-    let mut lower = [0u8; L::StdString_SIZE];
-    case_map_ignore_errors(upper.as_mut_ptr(), pattern, 1, 0);
-    case_map_ignore_errors(lower.as_mut_ptr(), pattern, 0, 0);
-    let up = *(upper.as_ptr().add(L::StdString_ptr) as *const *const u8);
-    let lp = *(lower.as_ptr().add(L::StdString_ptr) as *const *const u8);
+    // u64 storage: std::string's words need 8-byte alignment.
+    let mut upper = [0u64; L::StdString_SIZE / 8];
+    let mut lower = [0u64; L::StdString_SIZE / 8];
+    let upper = upper.as_mut_ptr() as *mut u8;
+    let lower = lower.as_mut_ptr() as *mut u8;
+    case_map_ignore_errors(upper, pattern, 1, 0);
+    case_map_ignore_errors(lower, pattern, 0, 0);
+    let up = *(upper.add(L::StdString_ptr) as *const *const u8);
+    let lp = *(lower.add(L::StdString_ptr) as *const *const u8);
     // The C++ passes `lower.c_str()` / `upper.c_str()`, which become StringData
     // through `StringData(const char*)`: the length is strlen, not size().
     let l = StringDataV { data: lp, size: strlen(lp) };
     let u = StringDataV { data: up, size: strlen(up) };
     let r = like_ins(text, l, u);
     // Destroyed in reverse order of construction.
-    std_string_dispose(lower.as_mut_ptr());
-    std_string_dispose(upper.as_mut_ptr());
+    std_string_dispose(lower);
+    std_string_dispose(upper);
     r
 }
