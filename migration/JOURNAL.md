@@ -3024,3 +3024,17 @@ infinity, `RLIMIT_CPU` soft = 0) to log ids/values and force both failures.
 Controls caught (4): table order; infinity test; negative-to-infinity; soft vs
 hard. The infinity control needed a zero-valued limit in the fake table to be
 distinguishable.
+
+## Unit 68: util/cli_args.cpp
+
+`CliArgumentParser::add_argument` / `parse`, `CliArgument::as<std::string>`
+/ `as<int64_t>`, plus `CliParseException`'s vtable, RTTI and D0/D1/D2 (this
+object is its only emitter). Behaviour kept exactly, quirks included:
+`--name` matches by PREFIX (`--countdown=3` sets `count`), `-x` short flags
+need length 2, the value after `=` may be empty, and `as<int64_t>` reads a
+possibly stale `errno` (the probe sets ERANGE first and both stacks throw).
+Vectors grow via `collection::vec_append` (now pub(crate)), the libstdc++
+`_M_realloc_append` mirror. Gate: `cli_args_checks()` in the unwind probe
+(seven argv sets with the allocation log, nine `as<int64_t>` inputs, a direct
+throw + dynamic_cast). Controls caught (4): exact-length name match; short
+flag length; errno check; double push of unmatched args.
