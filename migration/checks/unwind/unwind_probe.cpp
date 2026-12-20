@@ -2049,6 +2049,86 @@ void tokenizer_checks()
     }
 }
 
+// operator>>(istream&, GlobalKey&): the C++ try also covers the reads, so an
+// InvalidArgument rethrown by the stream (exceptions(badbit)) takes the
+// handler; other exceptions propagate. Allocation logs show from_string's
+// throw on a parse failure.
+struct ThrowingBuf : std::streambuf {
+    std::string data;
+    size_t pos = 0, throw_at;
+    int kind;
+    char ch;
+    ThrowingBuf(std::string d, size_t at, int k)
+        : data(std::move(d))
+        , throw_at(at)
+        , kind(k)
+    {
+    }
+    int_type underflow() override
+    {
+        if (pos == throw_at) {
+            if (kind == 0)
+                throw realm::InvalidArgument("buffer says no");
+            throw std::runtime_error("buffer failed");
+        }
+        if (pos >= data.size())
+            return traits_type::eof();
+        ch = data[pos];
+        setg(&ch, &ch, &ch + 1);
+        ++pos;
+        return traits_type::to_int_type(ch);
+    }
+};
+
+void global_key_extract_checks()
+{
+    using namespace realm;
+    std::printf("global_key extract:\n");
+    for (int kind = 0; kind < 2; ++kind) {
+        for (size_t at : {0, 3, 9}) {
+            for (int mask = 0; mask < 3; ++mask) {
+                ThrowingBuf buf("{12-34}{5-6}", at, kind);
+                std::istream is(&buf);
+                if (mask == 1)
+                    is.exceptions(std::ios_base::badbit);
+                if (mask == 2)
+                    is.exceptions(std::ios_base::failbit);
+                GlobalKey k(5, 5);
+                std::string seen;
+                try {
+                    for (int i = 0; i < 2; ++i) {
+                        is >> k;
+                        char b[64];
+                        std::snprintf(b, sizeof b, "[%llx-%llx st%d]", (unsigned long long)k.hi(),
+                                      (unsigned long long)k.lo(), int(is.rdstate()));
+                        seen += b;
+                    }
+                }
+                catch (const InvalidArgument& e) {
+                    seen += std::string("InvalidArgument:") + e.what();
+                }
+                catch (const std::ios_base::failure&) {
+                    seen += "ios_base::failure";
+                }
+                catch (const std::exception& e) {
+                    seen += std::string("exception:") + e.what();
+                }
+                std::printf("  kind %d at %zu mask %d: %s key %llx-%llx st%d\n", kind, at, mask, seen.c_str(),
+                            (unsigned long long)k.hi(), (unsigned long long)k.lo(), int(is.rdstate()));
+            }
+        }
+    }
+    for (const char* in : {"{zz-1}", "{12345678901234567-1}", "{1-2}", "{abcdefabcdefabcd-1234567812345678}x"}) {
+        std::istringstream is(in);
+        GlobalKey k(5, 5);
+        alloc_begin();
+        is >> k;
+        alloc_end(in);
+        std::printf("    key %llx-%llx st%d\n", (unsigned long long)k.hi(), (unsigned long long)k.lo(),
+                    int(is.rdstate()));
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -2114,6 +2194,7 @@ int main()
     column_binary_checks();
     global_key_checks();
     tokenizer_checks();
+    global_key_extract_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

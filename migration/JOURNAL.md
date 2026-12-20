@@ -2354,8 +2354,9 @@ Negative controls (unwind-check):
 `{m_lo, m_hi}` and defaults to `{-1, -1}`. `global_key_checks()` in the
 unwind probe covers formatting on fresh and preset streams, a custom ctype
 facet, a bad stream, 23 `from_string` inputs, extraction with and without
-`noskipws` (including chained reads and an exception mask), and every
-`Mixed` type.
+`noskipws` (including chained reads and an exception mask), and
+representative `Mixed` types (null, int, string, ObjectId, UUID, and the
+unhandled bool, double and Timestamp that take the default).
 
 - **Inlined iostream manipulators.** GCC inlines `setw`, `right`, `hex`
   and `setfill` into stores on the stream: `_M_width` (+16), the
@@ -2437,3 +2438,30 @@ Negative controls (unwind-check):
 | `_M_insert_unique` inserts on the wrong side | caught (crash) |
 | repeated token adds `0.5 / weight` | caught |
 | set node freed with the wrong size | caught |
+
+## Typed C++ catch for Rust; GlobalKey extraction fix (infra)
+
+- `cxx::try_catch_type!(fn_name, "_ZTI...")` emits, per exception type, the
+  function GCC 13 compiles for `try { f(d); return false; } catch (const T&)
+  { return true; }`: one typed LSDA clause whose type-table entry points at
+  a `DW.ref._ZTI...` comdat slot, and `_Unwind_Resume` for anything else.
+  `cxx::try_catch_invalid_argument` is the first instance; exceptions.cpp
+  (`exception_to_status`) will need more.
+- `operator>>(istream&, GlobalKey&)` (unit 51) now runs its whole body under
+  that catch, as the C++ `try` encloses the sentry and the reads too, not
+  only `from_string`: an `InvalidArgument` thrown by a stream buffer and
+  rethrown by the stream (`exceptions(badbit)`) takes the handler (key reset,
+  then `setstate(failbit)`, which throws `ios_base::failure` there). The
+  parse failure now really throws from `from_string`, so the allocation
+  sequence matches the C++ (exception message `+19 +40`). Found by
+  CodeRabbit on PR58.
+- Probe: `global_key_extract_checks()` (a throwing `streambuf` under three
+  exception masks; allocation logs of failing extractions).
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| non-throwing parse instead of `from_string` | caught |
+| catch clause typed `std::exception` | caught |
+| handler does not set failbit | caught |

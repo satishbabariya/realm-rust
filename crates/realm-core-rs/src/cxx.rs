@@ -187,6 +187,115 @@ pub(crate) fn try_catch_all<F: FnOnce()>(f: F) -> bool {
     unsafe { realm_rs_try_catch_all(trampoline::<F>, (&raw mut slot).cast()) }
 }
 
+// `catch (const T&)` for Rust code, one helper per exception type `T`.
+//
+// `try_catch_type!(fn_name, "_ZTI...")` emits the function GCC 13 produces
+// at -O2 for
+//
+//     extern "C" bool fn_name(void (*f)(void*), void* d)
+//     { try { f(d); return false; } catch (const T&) { return true; } }
+//
+// The LSDA has one typed clause (type table entry: the typeinfo through a
+// `DW.ref` slot); any other exception continues unwinding through
+// `_Unwind_Resume`. The caught object is released before returning.
+macro_rules! try_catch_type {
+    ($name:ident, $ti:literal) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 4",
+            concat!(".globl ", stringify!($name)),
+            concat!(".hidden ", stringify!($name)),
+            concat!(".type ", stringify!($name), ", @function"),
+            concat!(stringify!($name), ":"),
+            concat!(".L", stringify!($name), "_fb:"),
+            ".cfi_startproc",
+            ".cfi_personality 0x9b, DW.ref.__gxx_personality_v0",
+            concat!(".cfi_lsda 0x1b, .L", stringify!($name), "_lsda"),
+            "endbr64",
+            "movq %rdi, %rax",
+            "subq $8, %rsp",
+            ".cfi_def_cfa_offset 16",
+            "movq %rsi, %rdi",
+            concat!(".L", stringify!($name), "_b0:"),
+            "call *%rax",
+            concat!(".L", stringify!($name), "_e0:"),
+            "xorl %eax, %eax",
+            concat!(".L", stringify!($name), "_ret:"),
+            "addq $8, %rsp",
+            ".cfi_remember_state",
+            ".cfi_def_cfa_offset 8",
+            "ret",
+            concat!(".L", stringify!($name), "_pad:"),
+            ".cfi_restore_state",
+            "endbr64",
+            "subq $1, %rdx",
+            "movq %rax, %rdi",
+            concat!("jne .L", stringify!($name), "_resume"),
+            "call __cxa_begin_catch@PLT",
+            "call __cxa_end_catch@PLT",
+            "movl $1, %eax",
+            concat!("jmp .L", stringify!($name), "_ret"),
+            concat!(".L", stringify!($name), "_resume:"),
+            concat!(".L", stringify!($name), "_b1:"),
+            "call _Unwind_Resume@PLT",
+            concat!(".L", stringify!($name), "_e1:"),
+            ".cfi_endproc",
+            concat!(".size ", stringify!($name), ", .-", stringify!($name)),
+            ".section .gcc_except_table,\"a\",@progbits",
+            ".p2align 2",
+            concat!(".L", stringify!($name), "_lsda:"),
+            ".byte 0xff",
+            ".byte 0x9b",
+            concat!(".uleb128 .L", stringify!($name), "_tt-.L", stringify!($name), "_ttd"),
+            concat!(".L", stringify!($name), "_ttd:"),
+            ".byte 0x1",
+            concat!(".uleb128 .L", stringify!($name), "_cse-.L", stringify!($name), "_csb"),
+            concat!(".L", stringify!($name), "_csb:"),
+            concat!(".uleb128 .L", stringify!($name), "_b0-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_e0-.L", stringify!($name), "_b0"),
+            concat!(".uleb128 .L", stringify!($name), "_pad-.L", stringify!($name), "_fb"),
+            ".uleb128 0x1",
+            concat!(".uleb128 .L", stringify!($name), "_b1-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_e1-.L", stringify!($name), "_b1"),
+            ".uleb128 0",
+            ".uleb128 0",
+            concat!(".L", stringify!($name), "_cse:"),
+            ".byte 0x1",
+            ".byte 0",
+            ".p2align 2",
+            concat!(".long DW.ref.", $ti, "-."),
+            concat!(".L", stringify!($name), "_tt:"),
+            concat!(".hidden DW.ref.", $ti),
+            concat!(".weak DW.ref.", $ti),
+            concat!(".section .data.rel.local.DW.ref.", $ti, ",\"awG\",@progbits,DW.ref.", $ti, ",comdat"),
+            ".p2align 3",
+            concat!(".type DW.ref.", $ti, ", @object"),
+            concat!(".size DW.ref.", $ti, ", 8"),
+            concat!("DW.ref.", $ti, ":"),
+            concat!(".quad ", $ti),
+            ".text",
+            options(att_syntax)
+        );
+    };
+}
+
+try_catch_type!(realm_rs_try_catch_invalid_argument, "_ZTIN5realm15InvalidArgumentE");
+
+extern "C-unwind" {
+    fn realm_rs_try_catch_invalid_argument(f: unsafe extern "C-unwind" fn(*mut u8), data: *mut u8) -> bool;
+}
+
+/// `try { f(); } catch (const InvalidArgument&) {}` — returns `true` if an
+/// `InvalidArgument` (or a subclass) was caught; anything else propagates.
+pub(crate) fn try_catch_invalid_argument<F: FnOnce()>(f: F) -> bool {
+    unsafe extern "C-unwind" fn trampoline<F: FnOnce()>(data: *mut u8) {
+        let f = (*(data as *mut Option<F>)).take().unwrap();
+        f()
+    }
+    let mut slot = Some(f);
+    unsafe { realm_rs_try_catch_invalid_argument(trampoline::<F>, (&raw mut slot).cast()) }
+}
+
 // `operator new` / `operator new[]` throw `std::bad_alloc` on failure, so they
 // are bound once here with an unwinding ABI and shared by every module.
 extern "C-unwind" {

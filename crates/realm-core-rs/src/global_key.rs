@@ -18,11 +18,11 @@
 //!
 //! `operator>>` reads up to and including `'}'` into a `std::string` under
 //! an `istream::sentry`, then `from_string`; on `InvalidArgument` it stores
-//! the default key and sets failbit. Only `from_string` can throw
-//! `InvalidArgument` inside that `try`, so the Rust reads the key through the
-//! non-throwing `parse` and takes the `catch` branch when it fails; any other
-//! exception (`bad_alloc`, a stream's `ios_base::failure`) propagates as in
-//! the C++.
+//! the default key and sets failbit. The Rust runs the same body under
+//! `cxx::try_catch_invalid_argument`, so `from_string` really throws (as
+//! its allocations show) and an `InvalidArgument` rethrown by the stream is
+//! handled too; any other exception (`bad_alloc`, a stream's
+//! `ios_base::failure`) propagates as in the C++.
 
 use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
@@ -217,44 +217,44 @@ pub unsafe extern "C-unwind" fn global_key_from_string(data: *const u8, size: us
 }
 
 /// `std::istream& operator>>(std::istream&, GlobalKey&)`.
+///
+/// The C++ `try` encloses the sentry, the reads and `from_string`, and
+/// catches `InvalidArgument` only: from `from_string`, or rethrown by the
+/// stream when its buffer throws one and `exceptions()` includes badbit.
+/// Unwinding destroys the local string before the handler runs.
 #[export_name = "_ZN5realmrsERSiRNS_9GlobalKeyE"]
 pub unsafe extern "C-unwind" fn global_key_extract(is: *mut u8, key: *mut GlobalKey) -> *mut u8 {
-    let mut sentry = [0u8; 8];
-    istream_sentry_c1(sentry.as_mut_ptr(), is, false);
-    if sentry[0] != 0 {
-        let mut s = StdStringObj::new();
-        let sp = s.ptr();
-        *(sp.add(L::StdString_ptr) as *mut *mut u8) = sp.add(L::StdString_local_buf);
-        *(sp.add(L::StdString_len) as *mut usize) = 0;
-        *sp.add(L::StdString_local_buf) = 0;
-        s.constructed(|p| unsafe { crate::unicode::std_string_dispose(p) });
-        let mut ch: u8 = 0;
-        istream_get(is, &mut ch);
-        let state = |is: *mut u8| *(ios_of(is).add(L::IosBase_M_streambuf_state) as *const i32);
-        while state(is) & (L::IosState_failbit | L::IosState_badbit) == 0 {
-            string_push_back(sp, ch as i8 as i32);
-            if ch == b'}' {
-                break;
-            }
+    let caught = crate::cxx::try_catch_invalid_argument(|| {
+        let mut sentry = [0u8; 8];
+        istream_sentry_c1(sentry.as_mut_ptr(), is, false);
+        if sentry[0] != 0 {
+            let mut s = StdStringObj::new();
+            let sp = s.ptr();
+            *(sp.add(L::StdString_ptr) as *mut *mut u8) = sp.add(L::StdString_local_buf);
+            *(sp.add(L::StdString_len) as *mut usize) = 0;
+            *sp.add(L::StdString_local_buf) = 0;
+            s.constructed(|p| unsafe { crate::unicode::std_string_dispose(p) });
+            let mut ch: u8 = 0;
             istream_get(is, &mut ch);
-        }
-        let p = *(sp.add(L::StdString_ptr) as *const *const u8);
-        let n = *(sp.add(L::StdString_len) as *const usize);
-        match parse(p, n) {
-            Some(k) => {
-                *key = k;
-                s.destroy();
+            let state = |is: *mut u8| *(ios_of(is).add(L::IosBase_M_streambuf_state) as *const i32);
+            while state(is) & (L::IosState_failbit | L::IosState_badbit) == 0 {
+                string_push_back(sp, ch as i8 as i32);
+                if ch == b'}' {
+                    break;
+                }
+                istream_get(is, &mut ch);
             }
-            None => {
-                // The C++ throws from from_string here; unwinding destroys
-                // the string, then the handler runs.
-                s.destroy();
-                *key = GlobalKey { lo: u64::MAX, hi: u64::MAX };
-                let ios = ios_of(is);
-                let st = *(ios.add(L::IosBase_M_streambuf_state) as *const i32);
-                ios_clear(ios, st | L::IosState_failbit);
-            }
+            let p = *(sp.add(L::StdString_ptr) as *const *const u8);
+            let n = *(sp.add(L::StdString_len) as *const usize);
+            *key = global_key_from_string(p, n);
+            s.destroy();
         }
+    });
+    if caught {
+        *key = GlobalKey { lo: u64::MAX, hi: u64::MAX };
+        let ios = ios_of(is);
+        let st = *(ios.add(L::IosBase_M_streambuf_state) as *const i32);
+        ios_clear(ios, st | L::IosState_failbit);
     }
     is
 }
