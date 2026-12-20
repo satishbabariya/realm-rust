@@ -63,6 +63,7 @@
 #include <atomic>
 #include <ctime>
 #include <realm/util/backtrace.hpp>
+#include <realm/util/logger.hpp>
 #include <realm/util/sha_crypto.hpp>
 #include <realm/column_binary.hpp>
 #include <realm/global_key.hpp>
@@ -1862,6 +1863,33 @@ static void alloc_end(const char* what)
     std::printf("    allocs %s: %s\n", what, g_alloc_buf);
 }
 
+// util/logger.cpp builds its categories at static-init time. Record every
+// allocation from the first constructor on (priority 101 runs before every
+// unprioritised initializer of both stacks) until main() starts; the order of
+// the initializers differs between the stacks (Rust's run first), so the
+// probe compares the sorted multiset of sizes.
+static std::string g_startup_allocs;
+__attribute__((constructor(101))) static void startup_alloc_begin()
+{
+    alloc_begin();
+}
+static std::string startup_allocs_sorted()
+{
+    std::istringstream in(std::string(g_alloc_buf, g_alloc_len));
+    std::vector<std::string> v{std::istream_iterator<std::string>(in), std::istream_iterator<std::string>()};
+    // query_value.cpp's attribute_map (a 1440-byte std::vector built at
+    // static-init time) is a Rust static in the hybrid, a documented deviation
+    // (query_value.rs): drop one +1440 on both stacks.
+    auto it = std::find(v.begin(), v.end(), "+1440");
+    if (it != v.end())
+        v.erase(it);
+    std::sort(v.begin(), v.end());
+    std::string r;
+    for (auto& e : v)
+        r += e + " ";
+    return r;
+}
+
 static void tok_print_set_node(const std::_Rb_tree_node_base* n, std::string& out)
 {
     if (!n) {
@@ -3052,6 +3080,254 @@ static void cr_copy(const char* what, const std::shared_ptr<realm::Transaction>&
     }
 }
 
+
+// --- util/logger.cpp ---
+// LogCategory::m_children's offset (layout.rs LogCategory_m_children).
+static constexpr size_t offsetof_children()
+{
+    return 48;
+}
+static std::string lg_children(const realm::util::LogCategory& c)
+{
+    // m_children is private: read the std::vector<LogCategory*> in place.
+    const char* base = reinterpret_cast<const char*>(&c) + offsetof_children();
+    realm::util::LogCategory* const* b;
+    realm::util::LogCategory* const* e;
+    realm::util::LogCategory* const* cap;
+    std::memcpy(&b, base, 8);
+    std::memcpy(&e, base + 8, 8);
+    std::memcpy(&cap, base + 16, 8);
+    std::string r = "[";
+    for (auto p = b; p != e; ++p)
+        r += (*p)->get_name() + ",";
+    return r + "] cap=" + std::to_string(cap - b);
+}
+static void lg_print_cat(const realm::util::LogCategory& c)
+{
+    std::size_t idx;
+    std::memcpy(&idx, &c, 8);
+    std::printf("    %s idx=%zu cap=%zu level=%d children=%s\n", c.get_name().c_str(), idx, c.get_name().capacity(),
+                int(c.get_default_level_threshold()), lg_children(c).c_str());
+}
+struct LgPeek : realm::util::Logger {
+    using realm::util::Logger::get_level_prefix;
+    static std::string thresholds(const realm::util::Logger& l)
+    {
+        std::string r;
+        for (size_t i = 0; i < realm::util::LogCategory::nb_categories; ++i)
+            r += std::to_string(int(realm::util::Logger::get_level_threshold(l, i))) + " ";
+        return r;
+    }
+};
+// A recording logger: its do_log is the probe's own, so it shows what the
+// ported loggers pass down.
+struct LgRecorder : realm::util::Logger {
+    std::string log;
+    void do_log(const realm::util::LogCategory& c, Level l, const std::string& m) override
+    {
+        log += "[" + c.get_name() + "|" + std::to_string(int(l)) + "|" + m + "]";
+    }
+};
+
+void logger_checks()
+{
+    using namespace realm::util;
+    std::printf("logger:\n");
+    std::printf("  startup allocs: %s\n", g_startup_allocs.c_str());
+    std::printf("  nb=%zu\n", LogCategory::nb_categories);
+    for (const char* n : {"Realm", "Realm.Storage", "Realm.Storage.Transaction", "Realm.Storage.Query",
+                          "Realm.Storage.Object", "Realm.Storage.Notification", "Realm.Sync", "Realm.Sync.Client",
+                          "Realm.Sync.Client.Session", "Realm.Sync.Client.Changeset", "Realm.Sync.Client.Network",
+                          "Realm.Sync.Client.Reset", "Realm.Sync.Server", "Realm.App", "Realm.SDK"})
+        lg_print_cat(LogCategory::get_category(n));
+    std::printf("  addresses: %d %d %d\n", &LogCategory::get_category("Realm") == &LogCategory::realm,
+                &LogCategory::get_category("Realm.SDK") == &LogCategory::sdk,
+                &LogCategory::get_category("Realm.Sync.Client.Reset") == &LogCategory::reset);
+    {
+        alloc_begin();
+        auto names = LogCategory::get_category_names();
+        alloc_end("get_category_names");
+        std::string r;
+        for (auto n : names)
+            r += std::string(n) + ";";
+        std::printf("  names(%zu cap %zu): %s\n", names.size(), names.capacity(), r.c_str());
+    }
+    for (const char* n : {"", "Realm.", "realm", "Realm.Storage.Transactions", "Realm.Storag", "Realm.SDKs", "Z"}) {
+        try {
+            LogCategory::get_category(n);
+            std::printf("  get_category(%s): found\n", n);
+        }
+        catch (const std::out_of_range& e) {
+            std::printf("  get_category(%s): out_of_range %s\n", n, e.what());
+        }
+    }
+    // New categories (placement-constructed; they stay in the global map).
+    // They hang off each other, never off the built-in categories: a child
+    // of those would be reached by set_*_level_threshold recursions and its
+    // index (>= nb_categories) would write past every logger's thresholds.
+    {
+        alignas(LogCategory) static unsigned char buf[9][sizeof(LogCategory)];
+        static const std::string long_name(40, 'L');
+        LogCategory* made[9];
+        auto make = [&](int i, const char* name, LogCategory* parent) {
+            alloc_begin();
+            made[i] = new (buf[i]) LogCategory(name, parent);
+            alloc_end(name);
+            lg_print_cat(*made[i]);
+        };
+        make(0, "Realm", nullptr);                         // duplicate key: node freed
+        make(1, "P", made[0]);                             // "Realm.P": all local
+        make(2, "Storage.Transaction", made[0]);           // 25 chars, duplicate key
+        make(3, "Probe", made[2]);                         // parent 25 chars: reserve -> 30
+        make(4, "ProbeChildNameThatIsLong", made[3]);      // reserve 32, append past it
+        make(5, long_name.c_str(), nullptr);               // no parent, 40 chars
+        make(6, "Kid", nullptr);                           // short, no parent
+        make(7, "Aa", made[0]);                            // third child: vector 2 -> 4
+        make(8, "", made[6]);                              // empty name: "Kid."
+        for (int i : {0, 2, 3, 6})
+            lg_print_cat(*made[i]);
+        for (const char* n : {"Realm", "Realm.Storage.Transaction"})
+            lg_print_cat(LogCategory::get_category(n));
+        auto names = LogCategory::get_category_names();
+        std::string r;
+        for (auto n : names)
+            r += std::string(n) + ";";
+        std::printf("  names after (%zu): %s\n", names.size(), r.c_str());
+        std::printf("  dup maps to original: %d %d\n", &LogCategory::get_category("Realm") == &LogCategory::realm,
+                    &LogCategory::get_category("Realm.Storage.Transaction") == &LogCategory::transaction);
+        std::printf("  get new: %d %d %d\n", &LogCategory::get_category("Realm.Storage.Transaction.Probe") == made[3],
+                    &LogCategory::get_category(long_name) == made[5], &LogCategory::get_category("Kid.") == made[8]);
+    }
+    // Levels, prefixes.
+    for (int l = 0; l <= 10; ++l) {
+        auto sv = Logger::level_to_string(Logger::Level(l));
+        const char* pre = LgPeek::get_level_prefix(Logger::Level(l));
+        std::printf("  level %d: '%.*s' (%zu) prefix '%s'\n", l, int(sv.size()), sv.data(), sv.size(), pre);
+    }
+    // StreamLogger / PrefixLogger / ThreadSafeLogger / LocalThresholdLogger.
+    {
+        std::ostringstream oss;
+        alloc_begin();
+        auto base = std::make_shared<StreamLogger>(oss);
+        alloc_end("make_shared StreamLogger");
+        std::printf("  stream thresholds: %s\n", LgPeek::thresholds(*base).c_str());
+        base->set_level_threshold(Logger::Level::all);
+        LogCategory::sync.set_level_threshold(base.get(), Logger::Level::error);
+        std::printf("  after set: %s\n", LgPeek::thresholds(*base).c_str());
+        for (int l = 0; l <= 8; ++l)
+            base->log(LogCategory::storage, Logger::Level(l), "msg %1", l);
+        base->log(LogCategory::client, Logger::Level::warn, "client warn");
+        base->log(LogCategory::client, Logger::Level::fatal, "client fatal");
+        std::printf("  stream out: \"%s\"\n", oss.str().c_str());
+        oss.str("");
+
+        std::shared_ptr<Logger> sbase = base;
+        for (const char* pre : {"p: ", "a-prefix-of-20-chars", "pp"}) {
+            for (const char* m : {"x", "a message that is longer", "0123456789abc"}) {
+                alloc_begin();
+                auto pl = std::make_unique<PrefixLogger>(pre, sbase);
+                pl->log(LogCategory::storage, Logger::Level::info, m);
+                PrefixLogger pl2("second ", *pl);
+                pl2.log(LogCategory::storage, Logger::Level::error, m);
+                pl.reset();
+                alloc_end("prefix");
+            }
+        }
+        {
+            PrefixLogger pc(LogCategory::query, "cat: ", sbase);
+            pc.info("default category %1", 1);
+        }
+        std::printf("  prefix out: \"%s\"\n", oss.str().c_str());
+        oss.str("");
+
+        alloc_begin();
+        {
+            auto ts = std::make_unique<ThreadSafeLogger>(sbase);
+            ts->log(LogCategory::object, Logger::Level::warn, "thread safe %1", "w");
+            std::unique_ptr<Logger> tsl(ts.release());
+            tsl->log(LogCategory::object, Logger::Level::info, "via base");
+        }
+        alloc_end("threadsafe");
+        alloc_begin();
+        {
+            auto lt = std::make_unique<LocalThresholdLogger>(sbase, Logger::Level::off);
+            lt->log(LogCategory::storage, Logger::Level::fatal, "local off");
+            lt->set_level_threshold(Logger::Level::trace);
+            lt->log(LogCategory::storage, Logger::Level::fatal, "local trace");
+            LocalThresholdLogger lt2(sbase);
+            lt2.log(LogCategory::storage, Logger::Level::warn, "local default");
+            std::printf("  local thresholds: %s | %s\n", LgPeek::thresholds(*lt).c_str(),
+                        LgPeek::thresholds(lt2).c_str());
+        }
+        alloc_end("localthreshold");
+        std::printf("  chained out: \"%s\"\n", oss.str().c_str());
+
+        auto rec = std::make_shared<LgRecorder>();
+        rec->set_level_threshold(Logger::Level::all);
+        std::shared_ptr<Logger> srec = rec;
+        PrefixLogger(">", srec).log(LogCategory::app, Logger::Level::debug, "r%1", 1);
+        ThreadSafeLogger(srec).log(LogCategory::sdk, Logger::Level::trace, "t");
+        LocalThresholdLogger(srec, Logger::Level::all).log(LogCategory::reset, Logger::Level::detail, "l");
+        std::printf("  recorder: %s\n", rec->log.c_str());
+
+        std::unique_ptr<Logger> asbase(new StreamLogger(oss));
+        std::printf("  rtti: %s %s %s %d %d\n", typeid(*asbase).name(), typeid(PrefixLogger).name(),
+                    typeid(LocalThresholdLogger).name(), dynamic_cast<StreamLogger*>(asbase.get()) != nullptr,
+                    dynamic_cast<PrefixLogger*>(asbase.get()) != nullptr);
+        alloc_begin();
+        asbase.reset();
+        alloc_end("delete StreamLogger via base");
+    }
+    // The default logger and the default thresholds.
+    {
+        std::shared_ptr<Logger> orig = Logger::get_default_logger();
+        std::printf("  default: %s thresholds %s\n", orig ? typeid(*orig).name() : "null",
+                    orig ? LgPeek::thresholds(*orig).c_str() : "");
+        std::ostringstream oss;
+        auto sl = std::make_shared<StreamLogger>(oss);
+        Logger::set_default_logger(sl);
+        std::printf("  set: same=%d use=%ld\n", Logger::get_default_logger().get() == sl.get(), sl.use_count());
+        LogCategory::storage.set_default_level_threshold(Logger::Level::debug);
+        std::printf("  storage->debug: default %s | sl %s | levels %d %d %d\n",
+                    LgPeek::thresholds(*Logger::get_default_logger()).c_str(), LgPeek::thresholds(*sl).c_str(),
+                    int(LogCategory::storage.get_default_level_threshold()),
+                    int(LogCategory::query.get_default_level_threshold()),
+                    int(LogCategory::sync.get_default_level_threshold()));
+        Logger::get_default_logger()->log(LogCategory::query, Logger::Level::debug, "dq");
+        std::printf("  default out: \"%s\"\n", oss.str().c_str());
+        Logger::set_default_logger(nullptr);
+        std::printf("  set null: use=%ld\n", sl.use_count());
+        LogCategory::realm.set_default_level_threshold(Logger::Level::warn);
+        alloc_begin();
+        auto& fresh = Logger::get_default_logger();
+        alloc_end("get_default_logger fresh");
+        std::printf("  fresh: %s thresholds %s use=%ld deleter=%d\n", typeid(*fresh).name(),
+                    LgPeek::thresholds(*fresh).c_str(), fresh.use_count(),
+                    std::get_deleter<std::default_delete<StderrLogger>>(fresh) != nullptr);
+        alloc_begin();
+        auto& again = Logger::get_default_logger();
+        alloc_end("get_default_logger again");
+        std::printf("  again same: %d\n", &again == &fresh);
+        report_terminate_full("stderr logger", [] {
+            auto& d = Logger::get_default_logger();
+            d->log(LogCategory::storage, Logger::Level::error, "to stderr %1", 42);
+            d->log(LogCategory::sync, Logger::Level::fatal, "fatal");
+            d->log(LogCategory::app, Logger::Level::warn, "warn");
+            d->log(LogCategory::realm, Logger::Level::info, "info suppressed");
+            StderrLogger s2(Logger::Level::all);
+            s2.log(LogCategory::sdk, Logger::Level::trace, "trace line");
+            std::cerr.width(5);
+            s2.log(LogCategory::sdk, Logger::Level::detail, "with width");
+        });
+        LogCategory::realm.set_default_level_threshold(Logger::Level::info);
+        alloc_begin();
+        Logger::set_default_logger(orig);
+        alloc_end("restore default");
+        std::printf("  restored: %d thresholds %s\n", Logger::get_default_logger() == orig,
+                    LgPeek::thresholds(*orig).c_str());
+    }
+}
+
 void copy_replication_checks()
 {
     using namespace realm;
@@ -3175,11 +3451,29 @@ void copy_replication_checks()
         cr_copy(b.what, tr, db2, true);
     }
     tr->end_read();
+    tr.reset();
+    db1.reset();
+    std::vector<std::string> names{"src", "fresh", "partial"};
+    for (int i = 0; i < n; ++i)
+        names.push_back("bad" + std::to_string(i));
+    for (auto& name : names) {
+        std::string path = dir + "/" + name + ".realm";
+        util::File::try_remove(path);
+        util::File::try_remove(path + ".lock");
+        util::File::try_remove(path + ".note");
+        util::File::try_remove(path + ".management/access_control.control.mx");
+        util::File::try_remove(path + ".management/access_control.write.mx");
+        util::File::try_remove(path + ".management/access_control.pid.mx");
+        rmdir((path + ".management").c_str());
+    }
+    rmdir(dir.c_str());
 }
 
 int main()
 {
     using namespace realm;
+    g_alloc_log = false;
+    g_startup_allocs = startup_allocs_sorted();
     // Which stack this is goes to stderr: stdout must match between the two.
     std::fprintf(stderr, "unwind_probe: %s\n", realm_rs_units_ported ? "hybrid" : "oracle");
 
@@ -3248,6 +3542,7 @@ int main()
     replication_checks();
     serializer_checks();
     copy_replication_checks();
+    logger_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -2706,3 +2706,69 @@ Negative controls (unwind-check):
 | no `add_search_index` | caught |
 | handle_link returns `type_Link` | caught (hybrid probe aborts) |
 | "%1.%2" in the property message | caught |
+
+## util/logger.cpp (unit 58)
+
+- logger.o is the first archive member to emit the vtables, typeinfo and
+  D0/D1/D2 of `StderrLogger`, `StreamLogger`, `ThreadSafeLogger`,
+  `PrefixLogger` and `LocalThresholdLogger`, the
+  `_Sp_counted_ptr_inplace<StderrLogger>` control block (vtable with
+  `_M_dispose` / `_M_destroy` / `_M_get_deleter`), `~LogCategory`,
+  `~shared_ptr<Logger>` and `~map<string_view, LogCategory*>`. logger.rs
+  defines all of them; the hybrid linked without logger.o on the first try.
+  `Logger`'s own vtable and typeinfo come from s2edgeindex.o.
+- Static init (`_GLOBAL__sub_I_logger.cpp`) is a Rust `.init_array` entry
+  with the C++ order: two `new std::mutex` (40 zeroed bytes, leaked),
+  `__cxa_atexit(~shared_ptr)`, the empty map + `__cxa_atexit(~map)`, then
+  each category's ctor + `__cxa_atexit(~LogCategory)`.
+- INIT ORDER MATTERS HERE. First version ran it from Rust's own (early)
+  `.init_array` entry: local `make verify` passed, but CI's format-compat
+  failed on 3 upgraded corpus files (test_backup-olden-and-golden,
+  test_upgrade_database_11, _4_22): 2-6 padding bytes held different heap /
+  libc pointer material (`40 f7 ff 7f`, `55 55` vs `00`/`ff 7f`). The startup
+  heap history reaches the file. In the oracle logger.o's initializer runs
+  after every other initializer that is still C++ (s2edgeutil.o's is the
+  last). Fix: the early Rust entry rewrites the executable's LAST
+  `.init_array` slot (`__init_array_start/end`, mprotect RW then R; the array
+  is RELRO) to a trampoline that calls the original last initializer and then
+  builds the categories. glibc's `call_init` reloads each slot before calling
+  it, so it takes effect in the same pass. gdb shows the ctor under
+  `run_last_then_logger` after `_GLOBAL__sub_I_s2edgeutil.cc`. Use the same
+  trick for any future unit whose static init allocates.
+- Heap use mirrored: `parent->get_name() + "."` is `reserve(len + 1)` (30-cap
+  rule), `_M_append` x2, move-assign into `m_name`; `m_children.push_back`
+  is `_M_realloc_append` (`n + max(n, 1)`); `m_name += name` is `_M_append`;
+  `emplace` allocates the 56-byte node before the lookup and frees it when
+  the key exists. `PrefixLogger::do_log`'s `m_prefix + message` is
+  `reserve(a + b)` then two appends. `get_default_logger` is
+  `make_shared<StderrLogger>`: 48-byte block, then the 60-byte thresholds.
+- `string_view` is `{len, ptr}`: the ctor takes (this, len, ptr, parent),
+  `get_category` takes (len, ptr), `level_to_string` returns len in rax and
+  ptr in rdx. `REALM_ASSERT(false)` in `level_to_string` is compiled out
+  (bad level -> "").
+- `std::endl` is called out of line (libstdc++'s explicit instantiation; no
+  archive member defines it); its behaviour matches the inlined
+  put(widen('\n')) + flush.
+- PROBE HAZARD: a category whose parent is a built-in category gets index
+  >= 15 and is reached by `set_*_level_threshold` recursions, which then
+  write past every logger's 60-byte threshold array (a real upstream
+  limitation; it corrupted the oracle heap). The probe's new categories hang
+  only off each other.
+- The probe now records every allocation from a priority-101 constructor to
+  `main` and compares the sorted multiset (Rust init order differs). One
+  `+1440` is dropped: query_value.cpp's `attribute_map` vector, a documented
+  Rust static since unit 30.
+- Ride-along (CodeRabbit on PR 66): `copy_replication_checks` now removes its
+  temporary realms and directory.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| children vector grows by 1 | caught |
+| duplicate key node not freed | caught |
+| "WARN: " prefix | caught |
+| `reserve(len)` instead of `len + 1` for the parent name | caught |
+| no `reserve` in `PrefixLogger::do_log` | caught |
+| Query/Object categories built in swapped order | caught |
+| `get_category` upper bound instead of lower bound | caught (hybrid probe aborts) |

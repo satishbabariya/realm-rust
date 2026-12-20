@@ -59,3 +59,4 @@ error_codes.cpp
 replication.cpp
 util/serializer.cpp
 impl/copy_replication.cpp
+util/logger.cpp
