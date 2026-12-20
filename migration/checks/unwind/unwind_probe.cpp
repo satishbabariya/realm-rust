@@ -1229,6 +1229,53 @@ void fifo_checks()
     rmdir(dir.c_str());
 }
 
+void status_checks()
+{
+    using namespace realm;
+    std::printf("status\n");
+    const size_t lens[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 30, 100};
+    for (size_t n : lens) {
+        std::string r;
+        for (size_t i = 0; i < n; ++i)
+            r.push_back(char('a' + i % 26));
+        std::string moved = r;
+        if (n == 9 || n == 17)
+            moved.reserve(64); // capacity above size: must travel with the pointer
+        size_t cap_before = moved.capacity();
+        Status s(ErrorCodes::InvalidArgument, std::move(moved));
+        Status copy = s;
+        std::ostringstream os;
+        os << copy;
+        std::printf("%zu: [%s] reason ok %d cap %zu (src cap %zu) moved-from len %zu cap %zu, code %d %s, refs %u\n", n,
+                    os.str().c_str(), int(s.reason() == r), s.reason().capacity(), cap_before, moved.size(),
+                    moved.capacity(), int(s.code()), std::string(s.code_string()).c_str(),
+                    unsigned(s.m_error->m_refs.load()));
+    }
+    {
+        std::ostringstream os;
+        os << Status::OK();
+        std::printf("ok: [%s] is_ok %d reason empty %d\n", os.str().c_str(), int(Status::OK().is_ok()),
+                    int(Status::OK().reason().empty()));
+    }
+    {
+        Status s(ErrorCodes::RuntimeError, "from const char*");
+        Status s2(ErrorCodes::LogicError, std::string_view("from view"));
+        std::ostringstream os;
+        os << s << " / " << s2 << " / " << Status(ErrorCodes::Error(-1234), "unknown code");
+        std::printf("misc: [%s]\n", os.str().c_str());
+    }
+    std::printf("exception status: [%s]\n", [] {
+        try {
+            throw RuntimeError(ErrorCodes::FileNotFound, "nope");
+        }
+        catch (const Exception& e) {
+            std::ostringstream os;
+            os << e.to_status();
+            return os.str();
+        }
+    }().c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -1287,6 +1334,7 @@ int main()
     basic_system_errors_checks();
     memory_stream_checks();
     fifo_checks();
+    status_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
