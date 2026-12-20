@@ -154,6 +154,8 @@ pub mod misc_ext_errors;
 pub mod misc_errors;
 #[cfg(not(test))]
 pub mod random;
+#[cfg(not(test))]
+pub mod resource_limits;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
