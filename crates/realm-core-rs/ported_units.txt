@@ -67,3 +67,4 @@ collection.cpp
 version.cpp
 util/misc_ext_errors.cpp
 util/misc_errors.cpp
+util/random.cpp
