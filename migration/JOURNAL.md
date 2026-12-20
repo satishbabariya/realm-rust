@@ -2890,3 +2890,18 @@ comparison order decides which ObjCache slots are filled and so the heap.
   total-ordering tiebreak reversed; distinct equality using total ordering.
   Not caught by traces but caught by unwind-check `sort_descriptor_checks()`:
   limit off by one; null-link ordering flipped.
+
+## Fix: sort_descriptor.rs exception-safety guards (review follow-up to PR 72)
+
+CodeRabbit flagged leaks on throw paths (a key copy or allocation failing
+partway through). Added a `Partial` unwind guard that mirrors libstdc++'s catch
+blocks: `veck_copy`/`vveck_copy` destroy the finished prefix and free the
+buffer; `veck_assign`'s tail copy and `_M_range_insert`'s in-place tail copy
+destroy what they built. In the reallocating `_M_range_insert`, the guard
+destroys `[new_start, new_finish)` and frees the new buffer, leaving the
+moved-from prefix empty. That is libstdc++'s basic guarantee, so it is NOT
+restored. The sorter's by-value `ExtendedColumnKey` parameter is now destroyed
+by a guard. `DescriptorOrdering::append(&&)` clears the source slot only after
+the push succeeds. Normal paths are unchanged (verify: byte- and
+heap-identical). Not changed: `max_element` on an empty IndexPairs in the
+Sorter ctor. The oracle dereferences `end()` there too.

@@ -357,6 +357,37 @@ unsafe fn eck_has_index(p: *const u8) -> bool {
 
 /// `std::vector<ExtendedColumnKey>` copy constructor into the uninitialized
 /// `dst` (capacity == size).
+/// Unwind guard for a partially constructed range, mirroring libstdc++'s
+/// `__uninitialized_copy` / `_M_range_insert` catch blocks: on unwind it
+/// destroys the elements in `[start, cur)` (`ECK` or `VEC` sized) and frees
+/// `buf` (`bytes` long) if it is non-null. Disarm with `mem::forget`.
+struct Partial {
+    start: *mut u8,
+    cur: *mut u8,
+    vec: bool,
+    buf: *mut u8,
+    bytes: usize,
+}
+impl Drop for Partial {
+    fn drop(&mut self) {
+        unsafe {
+            let stride = if self.vec { VEC } else { ECK };
+            let mut p = self.start;
+            while p != self.cur {
+                if self.vec {
+                    veck_destroy(p);
+                } else {
+                    eck_destroy(p);
+                }
+                p = p.add(stride);
+            }
+            if !self.buf.is_null() {
+                operator_delete(self.buf, self.bytes);
+            }
+        }
+    }
+}
+
 unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
     let n = vlen(src, ECK);
     if n > (isize::MAX as usize) / ECK {
@@ -364,14 +395,15 @@ unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
     }
     let nb = if n == 0 { core::ptr::null_mut() } else { operator_new(n * ECK) };
     vset(dst, nb, nb, nb.add(n * ECK));
+    let mut g = Partial { start: nb, cur: nb, vec: false, buf: nb, bytes: n * ECK };
     let mut s = vbegin(src);
-    let mut d = nb;
     while s != vend(src) {
-        eck_copy(d, s);
+        eck_copy(g.cur, s);
         s = s.add(ECK);
-        d = d.add(ECK);
-        *fld::<*mut u8>(dst, 8) = d;
+        g.cur = g.cur.add(ECK);
+        *fld::<*mut u8>(dst, 8) = g.cur;
     }
+    core::mem::forget(g);
 }
 
 unsafe fn veck_destroy(v: *mut u8) {
@@ -416,11 +448,12 @@ unsafe fn veck_assign(dst: *mut u8, src: *const u8) {
         for i in 0..size {
             eck_assign(vbegin(dst).add(i * ECK), vbegin(src).add(i * ECK));
         }
-        let mut d = vend(dst);
+        let mut g = Partial { start: vend(dst), cur: vend(dst), vec: false, buf: core::ptr::null_mut(), bytes: 0 };
         for i in size..xlen {
-            eck_copy(d, vbegin(src).add(i * ECK));
-            d = d.add(ECK);
+            eck_copy(g.cur, vbegin(src).add(i * ECK));
+            g.cur = g.cur.add(ECK);
         }
+        core::mem::forget(g);
     }
     *fld::<*mut u8>(dst, 8) = vbegin(dst).add(xlen * ECK);
 }
@@ -433,14 +466,15 @@ unsafe fn vveck_copy(dst: *mut u8, src: *const u8) {
     }
     let nb = if n == 0 { core::ptr::null_mut() } else { operator_new(n * VEC) };
     vset(dst, nb, nb, nb.add(n * VEC));
+    let mut g = Partial { start: nb, cur: nb, vec: true, buf: nb, bytes: n * VEC };
     let mut s = vbegin(src);
-    let mut d = nb;
     while s != vend(src) {
-        veck_copy(d, s);
+        veck_copy(g.cur, s);
         s = s.add(VEC);
-        d = d.add(VEC);
-        *fld::<*mut u8>(dst, 8) = d;
+        g.cur = g.cur.add(VEC);
+        *fld::<*mut u8>(dst, 8) = g.cur;
     }
+    core::mem::forget(g);
 }
 
 /// `~vector<vector<ExtendedColumnKey>>()`
@@ -499,13 +533,14 @@ unsafe fn vveck_range_insert(v: *mut u8, pos: *mut u8, first: *const u8, last: *
             }
         } else {
             let mid = first.add(elems_after * VEC);
-            let mut d = finish;
+            let mut g = Partial { start: finish, cur: finish, vec: true, buf: core::ptr::null_mut(), bytes: 0 };
             let mut s = mid;
             while s != last {
-                veck_copy(d, s);
+                veck_copy(g.cur, s);
                 s = s.add(VEC);
-                d = d.add(VEC);
+                g.cur = g.cur.add(VEC);
             }
+            core::mem::forget(g);
             *fld::<*mut u8>(v, 8) = finish.add((n - elems_after) * VEC);
             let mut d = vend(v);
             let mut s = pos;
@@ -538,12 +573,17 @@ unsafe fn vveck_range_insert(v: *mut u8, pos: *mut u8, first: *const u8, last: *
         s = s.add(VEC);
         d = d.add(VEC);
     }
+    // libstdc++'s catch block destroys [new_start, new_finish) and frees the
+    // new buffer; the moved-from prefix in `v` stays empty (basic guarantee).
+    let mut g = Partial { start: nb, cur: d, vec: true, buf: nb, bytes: len * VEC };
     let mut s = first;
     while s != last {
-        veck_copy(d, s);
+        veck_copy(g.cur, s);
         s = s.add(VEC);
-        d = d.add(VEC);
+        g.cur = g.cur.add(VEC);
     }
+    let mut d = g.cur;
+    core::mem::forget(g);
     let mut s = pos;
     while s != finish {
         vmove(d, s);
@@ -1592,10 +1632,11 @@ unsafe fn sorter_emplace_column(s: *mut u8, table: *const u8, eck: *const u8, as
     let mut param = [0u64; ECK / 8];
     let pp = param.as_mut_ptr() as *mut u8;
     eck_copy(pp, eck);
+    // destroys the by-value parameter on both the normal and the unwind path
+    let _param = Partial { start: pp, cur: pp.add(ECK), vec: false, buf: core::ptr::null_mut(), bytes: 0 };
     let e = vend(cols);
     if e == vcap(cols) {
         // not reached: m_columns.reserve(column_lists.size())
-        eck_destroy(pp);
         assert_failed(SORT_DESCRIPTOR_CPP, 0, b"SortColumn reallocation\0");
     }
     vset(e.add(L::SortColumn_translated_keys), core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut());
@@ -1603,7 +1644,6 @@ unsafe fn sorter_emplace_column(s: *mut u8, table: *const u8, eck: *const u8, as
     eck_copy(e.add(L::SortColumn_col_key), pp);
     *e.add(L::SortColumn_ascending) = asc as u8;
     *fld::<*mut u8>(cols, 8) = e.add(SC);
-    eck_destroy(pp);
 }
 
 /// `Sorter::Sorter(const std::vector<std::vector<ExtendedColumnKey>>&,
@@ -2341,9 +2381,11 @@ pub unsafe extern "C-unwind" fn ordering_append_move(this: *mut u8, other: *mut 
     let ov = descriptors(other);
     let mut p = vbegin(ov);
     while p != vend(ov) {
+        // push_back(unique_ptr&&) only takes ownership once the slot exists, so
+        // a throwing reallocation leaves the source still owning `d`.
         let d = *(p as *const *mut u8);
-        *(p as *mut *mut u8) = core::ptr::null_mut();
         descriptors_push(descriptors(this), d);
+        *(p as *mut *mut u8) = core::ptr::null_mut();
         p = p.add(8);
     }
     descriptors_clear(ov);
