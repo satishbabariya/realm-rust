@@ -3038,3 +3038,21 @@ Vectors grow via `collection::vec_append` (now pub(crate)), the libstdc++
 (seven argv sets with the allocation log, nine `as<int64_t>` inputs, a direct
 throw + dynamic_cast). Controls caught (4): exact-length name match; short
 flag length; errno check; double push of unmatched args.
+
+## Unit 69: util/platform_info.cpp
+
+`get_platform_info(PlatformInfo&)` (five consecutive std::strings). On Linux
+the osname is "Linux": `features.h` defines `REALM_ANDROID` as 0, and the
+`#elif REALM_ANDROID` branch tests its value, so it is not taken. Fields are
+copied from utsname 0/2/3/4 into a local `info_3` (each `= cstr` on an empty
+string: cap `max(len, 30)` when len > 15), then `info = std::move(info_3)`
+mirrors libstdc++ `operator=(&&)` per field: an SSO source is copied, a heap
+source is stolen and the destination's old heap buffer is handed back to the
+source (freed when `info_3` dies). uname failure throws
+`std::system_error(make_basic_system_error_code(errno))`, built by hand
+(runtime_error(ec.message()) + system_error vptr/code). Gate:
+`platform_info_checks()` in the unwind probe INTERPOSES `uname` (field lengths
+0..64 across every capacity class, plus EACCES), pre-fills `info` with
+SSO/heap strings and logs allocations; also runs the inline string version.
+Controls caught (4): min-capacity rule; buffer hand-back in move-assign;
+utsname field index; osname text.

@@ -53,6 +53,8 @@
 #include <realm/util/memory_stream.hpp>
 #include <realm/util/fifo_helper.hpp>
 #include <realm/tokenizer.hpp>
+#include <realm/util/platform_info.hpp>
+#include <sys/utsname.h>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4106,6 +4108,106 @@ void cli_args_checks()
     }
 }
 
+// util/platform_info.cpp: the probe interposes uname to feed fields of every
+// std::string length class (SSO, 16..29, >=30, the full 64) and to force a
+// failure; `info` is pre-filled with SSO/heap strings to exercise move-assign.
+namespace {
+int g_un_mode = 0; // 0 real, 1 short, 2 long, 3 mixed, 4 fail
+} // namespace
+extern "C" int uname(struct utsname* u)
+{
+    using F = int (*)(struct utsname*);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "uname"));
+    if (g_un_mode == 0)
+        return next(u);
+    if (g_un_mode == 4) {
+        errno = EACCES;
+        return -1;
+    }
+    std::memset(u, 'Z', sizeof *u);
+    auto put = [](char* f, size_t n, char c) {
+        std::memset(f, c, n);
+        f[n] = 0;
+    };
+    if (g_un_mode == 1) {
+        put(u->sysname, 3, 's');
+        put(u->release, 0, 'r');
+        put(u->version, 15, 'v');
+        put(u->machine, 6, 'm');
+    }
+    else if (g_un_mode == 2) {
+        put(u->sysname, 16, 's');
+        put(u->release, 29, 'r');
+        put(u->version, 30, 'v');
+        put(u->machine, 64, 'm');
+    }
+    else {
+        put(u->sysname, 64, 's');
+        put(u->release, 31, 'r');
+        put(u->version, 2, 'v');
+        put(u->machine, 20, 'm');
+    }
+    put(u->nodename, 10, 'n');
+    return 0;
+}
+
+void platform_info_checks()
+{
+    using namespace realm::util;
+    std::printf("platform_info:\n");
+    {
+        struct utsname u;
+        ::uname(&u);
+        PlatformInfo info;
+        get_platform_info(info);
+        std::printf("  real: os=%s sys=%d rel=%d ver=%d mach=%d\n", info.osname.c_str(), info.sysname == u.sysname,
+                    info.release == u.release, info.version == u.version, info.machine == u.machine);
+    }
+    auto dump = [](const char* tag, const PlatformInfo& i) {
+        const std::string* f[] = {&i.osname, &i.sysname, &i.release, &i.version, &i.machine};
+        std::printf("  %s:", tag);
+        for (auto s : f)
+            std::printf(" [%zu/%zu %.3s]", s->size(), s->capacity(), s->c_str());
+        std::printf("\n");
+    };
+    const char* fills[] = {"", "abc", "0123456789abcdefghij", "0123456789abcdefghij0123456789abcdefghijklmn"};
+    for (int mode = 1; mode <= 4; ++mode) {
+        g_un_mode = mode;
+        for (int fill = 0; fill < 4; ++fill) {
+            PlatformInfo info;
+            info.osname = fills[fill];
+            info.sysname = fills[(fill + 1) % 4];
+            info.release = fills[(fill + 2) % 4];
+            info.version = fills[(fill + 3) % 4];
+            info.machine = fills[fill];
+            char tag[32];
+            std::snprintf(tag, sizeof tag, "mode %d fill %d", mode, fill);
+            alloc_begin();
+            try {
+                get_platform_info(info);
+                alloc_end(tag);
+            }
+            catch (const std::system_error& e) {
+                alloc_end(tag);
+                std::printf("  threw code=%d cat=%s what=%s\n", e.code().value(), e.code().category().name(),
+                            e.what());
+            }
+            dump(tag, info);
+        }
+        alloc_begin();
+        try {
+            std::string s = get_platform_info();
+            alloc_end("string");
+            std::printf("  string: %zu/%zu %s\n", s.size(), s.capacity(), s.c_str());
+        }
+        catch (const std::exception& e) {
+            alloc_end("string");
+            std::printf("  string threw %s: %s\n", typeid(e).name(), e.what());
+        }
+    }
+    g_un_mode = 0;
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4521,6 +4623,7 @@ int main()
     random_checks();
     resource_limits_checks();
     cli_args_checks();
+    platform_info_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
