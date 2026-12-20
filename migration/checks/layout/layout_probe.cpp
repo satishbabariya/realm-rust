@@ -83,6 +83,8 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/query_expression.hpp>
+#include <realm/util/serializer.hpp>
 #undef private
 #undef protected
 
@@ -1385,6 +1387,49 @@ int main()
         std::printf("pub const Replication_hist_OutOfRealm: i32 = %d;\n", int(Replication::hist_OutOfRealm));
         std::printf("pub const Replication_hist_SyncClient: i32 = %d;\n", int(Replication::hist_SyncClient));
         std::printf("pub const Replication_hist_SyncServer: i32 = %d;\n", int(Replication::hist_SyncServer));
+    }
+    {
+        // util/serializer.cpp
+        using util::serializer::SerialisationState;
+        SZ(SerialisationState);
+        OFF(SerialisationState, subquery_prefix_list);
+        OFF(SerialisationState, group);
+        OFF(SerialisationState, target_table);
+        OFF(Group, m_attached);
+        OFF(LinkMap, m_link_column_keys);
+        OFF(LinkMap, m_tables);
+        OFF(Table, m_spec_ndx2leaf_ndx);
+        OFF(Table, m_leaf_ndx2colkey);
+        std::printf("pub const ConstTableRef_SIZE: usize = %zu;\n", sizeof(ConstTableRef));
+        std::printf("pub const ColType_BackLink: u32 = %d;\n", int(col_type_BackLink));
+        std::printf("pub const ExpressionComparisonType_Any: u8 = %d;\n", int(ExpressionComparisonType::Any));
+        std::printf("pub const ExpressionComparisonType_All: u8 = %d;\n", int(ExpressionComparisonType::All));
+        std::printf("pub const ExpressionComparisonType_None: u8 = %d;\n", int(ExpressionComparisonType::None));
+        std::printf("pub const OptionalExpressionComparisonType_SIZE: usize = %zu;\n",
+                    sizeof(std::optional<ExpressionComparisonType>));
+        std::stringstream ss;
+        std::ios_base& ios = ss;
+        ios.precision(12345);
+        size_t po = size_t(-1);
+        for (size_t off = 0; off + 8 <= sizeof(std::ios_base); off += 8) {
+            long w;
+            std::memcpy(&w, reinterpret_cast<char*>(&ios) + off, 8);
+            if (w == 12345)
+                po = off;
+        }
+        std::printf("pub const IosBase_M_precision: usize = %zu;\n", po);
+        using BacklinkOrigin = Table::BacklinkOrigin;
+        SZ(BacklinkOrigin);
+        BacklinkOrigin bo{std::pair<ConstTableRef, ColKey>{ConstTableRef(), ColKey(77)}};
+        size_t co = size_t(-1);
+        for (size_t off = 0; off + 8 <= sizeof(bo); off += 8) {
+            long w;
+            std::memcpy(&w, reinterpret_cast<char*>(&bo) + off, 8);
+            if (w == 77)
+                co = off;
+        }
+        std::printf("pub const BacklinkOrigin_second: usize = %zu;\n", co);
+        std::printf("pub const BacklinkOrigin_engaged: usize = %zu;\n", sizeof(bo) - 8);
     }
     return 0;
 }

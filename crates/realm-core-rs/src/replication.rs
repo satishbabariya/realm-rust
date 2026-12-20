@@ -430,7 +430,7 @@ unsafe fn would_log(this: *const u8, level: i32) -> *mut u8 {
 /// `m_level_thresholds[index]` (a relaxed atomic load).
 unsafe fn threshold(logger: *const u8, index: usize) -> i32 {
     let levels = *fld::<*const i32>(logger, L::Logger_m_level_thresholds);
-    core::ptr::read_volatile(levels.add(index))
+    (*(levels.add(index) as *const core::sync::atomic::AtomicI32)).load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// `logger->log(LogCategory::object, level, fmt, args...)` once the arguments

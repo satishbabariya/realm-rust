@@ -57,3 +57,4 @@ tokenizer.cpp
 exceptions.cpp
 error_codes.cpp
 replication.cpp
+util/serializer.cpp

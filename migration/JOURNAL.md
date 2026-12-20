@@ -2573,8 +2573,8 @@ Negative controls (unwind-check):
 - Logging: `would_log(level)` compares against the logger's OWN category
   (`Realm.Storage` for DBLogger); `Logger::log` then checks the message's
   category (`Realm.Storage.Object`). Arguments (`Mixed::to_string(80)`, the
-  path vectors) are evaluated before either check, so they run even when
-  nothing is logged.
+  path vectors) are evaluated after `would_log` passes but before the Object
+  check, so they still run when that second check drops the message.
 - `track_new_object` mirrors libstdc++ `reserve(2*table_index)` and
   `resize` (fill 0xff, growth `size + max(size, extra)`, sized deletes).
 - `list_move` skips the instruction when the translated indexes agree, as
@@ -2599,3 +2599,47 @@ Negative controls (unwind-check):
 | newly-created shortcut ignored in do_select_obj | caught |
 | would_log uses `>` | caught |
 | list_move emits equal indexes | not caught: unreachable (see above) |
+
+## util/serializer.cpp (unit 56)
+
+- `serializer.rs`: all 19 T symbols (`print_value<T>` specialisations,
+  `print_value(ObjLink, Group*)`, the six `SerialisationState` members,
+  `Timestamp::to_string(std::array<char, 32>&)`).
+- LINK GOTCHA: serializer.o emits WEAK copies of `basic_string::reserve`,
+  `push_back` and `_M_replace_aux`. Referencing those libstdc++ members from
+  Rust extracted serializer.o again (lld's `--why-extract` blamed an unrelated
+  symbol), so `std::string` growth is mirrored in Rust instead: `_M_create`
+  (a request in (cap, 2*cap) gets 2*cap; `operator new(cap + 1)`) and
+  `_M_mutate` (new buffer, copy, free old). Before calling any libstdc++
+  member from Rust, check `nm --defined-only` of the ported object for it.
+- GCC 13 `const string& + const char*` is `__str_concat`: `reserve(l + r)`
+  then two appends (not copy-then-append). Only differs for a left operand of
+  30+ characters (probe case "describe prefix 30/40").
+- `col_name.substr(0, pos) + "\\" + col_name.substr(pos)`: GCC builds the
+  right `substr(pos)` first (allocation log `+tail +head +grow`).
+  `operator+(string&&, string&&)` inserts into the right operand when only it
+  has room; `operator=(string&&)` hands the old heap buffer to the source,
+  so it is freed with the temporaries.
+- Every `std::stringstream` here is destroyed out of line (unsized
+  `operator delete`, logged `-0`): do not call `release_stringstream_buf`.
+  The `std::ostringstream` of `print_value(ObjLink)` is inlined (sized).
+- `contains_invalids`' function-local static whitelist is `operator new(31)`
+  on first use, freed at exit (Rust: `Once` + `atexit`).
+- Probe `serializer_checks()`: 96 timestamps (pre-epoch, negative nanos,
+  years < 0 and > 9999), floats/doubles incl. NaN sign, 24 strings (SSO and
+  30-cap boundaries, invalid and valid UTF-8, B64), binary, ids, typeof,
+  geospatial, links (pk string/int, missing object, no pk, bad table key,
+  stale transaction), variable names incl. wrap to `$xx`, escaped column
+  names, backlinks, describe_column(s) with prefixes, expression types. All
+  under the allocation logger.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| head `substr` built first | caught |
+| double precision 16 | caught |
+| `@` dropped from the whitelist | caught |
+| negative-nanosecond fix-up only below -1 | caught |
+| `__str_concat` without `reserve` | caught (after adding the 30/40-char prefix cases) |
+| B64 path without `reserve(4 + n)` | not caught: equivalent (append grows to the same capacity) |

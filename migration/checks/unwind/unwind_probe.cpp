@@ -84,6 +84,9 @@
 #include <realm/list.hpp>
 #include <realm/set.hpp>
 #include <realm/dictionary.hpp>
+#include <realm/query_expression.hpp>
+#include <realm/util/serializer.hpp>
+#include <realm/geospatial.hpp>
 
 extern "C" unsigned realm_rs_units_ported() __attribute__((weak));
 
@@ -2636,6 +2639,238 @@ void replication_checks()
     rmdir(dir.c_str());
 }
 
+// util/serializer.cpp: print_value<T>, SerialisationState, Timestamp::to_string.
+static void ser_show(const char* what, const std::string& s)
+{
+    std::printf("  %s: [", what);
+    for (unsigned char c : s) {
+        if (c < 32 || c >= 127)
+            std::printf("\\x%02x", c);
+        else
+            std::putchar(c);
+    }
+    std::printf("] len %zu cap %zu\n", s.size(), s.capacity());
+}
+#define SER(label, expr)                                                                                          \
+    do {                                                                                                         \
+        try {                                                                                                    \
+            alloc_begin();                                                                                       \
+            std::string ser_s_ = (expr);                                                                         \
+            alloc_end(label);                                                                                     \
+            ser_show(label, ser_s_);                                                                              \
+        }                                                                                                        \
+        catch (const std::exception& e) {                                                                        \
+            alloc_end(label);                                                                                     \
+            std::printf("  %s: threw %s: %s\n", label, typeid(e).name(), e.what());                             \
+        }                                                                                                        \
+    } while (0)
+
+void serializer_checks()
+{
+    using namespace realm;
+    using namespace realm::util::serializer;
+    std::printf("serializer\n");
+    {
+        const int64_t secs[] = {0, 1, -1, 59, 86399, 86400, -86400, -86401, 951782400, 1709251199,
+                                253402300799LL, 253402300800LL, -62135596800LL, -62135596801LL,
+                                -62198755200LL, -99999999999LL, 10000000000000LL, -10000000000000LL};
+        const int32_t nanos[] = {0, 1, 999999999, 500000000, 1000};
+        std::array<char, 32> buf;
+        std::printf("  ts null: %s\n", Timestamp().to_string(buf));
+        for (int64_t s : secs) {
+            for (int32_t n : nanos) {
+                int32_t ns = s < 0 ? -n : n;
+                std::printf("  ts %lld %d: %s\n", (long long)s, ns, Timestamp(s, ns).to_string(buf));
+            }
+        }
+        // Negative nanoseconds with zero seconds are valid timestamps too.
+        std::printf("  ts 0 -1: %s\n", Timestamp(0, -1).to_string(buf));
+        std::printf("  ts 0 -999999999: %s\n", Timestamp(0, -999999999).to_string(buf));
+    }
+    SER("bool t", print_value(true));
+    SER("bool f", print_value(false));
+    SER("null", print_value(realm::null()));
+    const float floats[] = {0.0f, -0.0f, 1.5f, 0.1f, -3.25e-7f, 1e30f, 16777217.0f, 1.17549435e-38f, 1e-45f,
+                            std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN(), -std::numeric_limits<float>::quiet_NaN()};
+    for (float f : floats)
+        SER("float", print_value(f));
+    const double doubles[] = {0.0, -0.0, 0.1, 1.0 / 3, 1e300, -2.5e-310, 123456789012345678.0, 4.9e-324,
+                              std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN(),
+                              -std::numeric_limits<double>::quiet_NaN()};
+    for (double d : doubles)
+        SER("double", print_value(d));
+    {
+        const std::string strs[] = {"",
+                                    "abc",
+                                    "hello world",
+                                    "1234567890123",
+                                    "12345678901234",
+                                    "1234567890123456789012345678",
+                                    "12345678901234567890123456789",
+                                    "{|}~:;<=>?@!#$%&()*+,-./[]^_`",
+                                    "a\"b",
+                                    "quote' here",
+                                    "tab\there",
+                                    "back\\slash",
+                                    std::string("nul\0x", 5),
+                                    "\xc3\xa6\xc3\xb8\xc3\xa5",
+                                    "\xc3",
+                                    "\xc3"
+                                    "A",
+                                    "\x80",
+                                    "\xf0\x9f\x98\x80 smile",
+                                    "\xe2\x82",
+                                    "\xff",
+                                    "a long plain string with spaces that is far over thirty chars",
+                                    "a long string with a \"quote\" that goes base64 for sure, ok",
+                                    "x\ny",
+                                    "1234567890123456789012\n"};
+        SER("string null", print_value(StringData()));
+        for (auto& s : strs)
+            SER("string", print_value(StringData(s)));
+        SER("binary null", print_value(BinaryData()));
+        for (auto& s : strs)
+            SER("binary", print_value(BinaryData(s.data(), s.size())));
+    }
+    SER("ts null", print_value(Timestamp()));
+    SER("ts", print_value(Timestamp(5, 7)));
+    SER("ts neg", print_value(Timestamp(-5, -7)));
+    SER("ts big", print_value(Timestamp(-9223372036854775807LL, -999999999)));
+    SER("oid", print_value(ObjectId("000123450000ffbeef91906c")));
+    SER("oid0", print_value(ObjectId()));
+    SER("uuid", print_value(UUID("3b241101-e2bb-4255-8caf-4136c566a962")));
+    SER("uuid0", print_value(UUID()));
+    SER("objkey null", print_value(ObjKey()));
+    SER("objkey 0", print_value(ObjKey(0)));
+    SER("objkey", print_value(ObjKey(123456789)));
+    SER("objkey neg", print_value(ObjKey(-2)));
+    for (DataType t : {type_Int, type_String, type_Timestamp, type_Link, type_Mixed, type_TypedLink})
+        SER("typeof", print_value(TypeOfValue(t)));
+    SER("typeof tags", print_value(TypeOfValue(std::string_view("numeric"))));
+    SER("typeof numeric", print_value(TypeOfValue(int64_t(TypeOfValue::Numeric))));
+    SER("typeof collection", print_value(TypeOfValue(int64_t(TypeOfValue::Collection))));
+    {
+        std::string (*geo_print)(const Geospatial&) = &print_value<const Geospatial&>;
+        Geospatial geo(GeoPoint{12.5, -3.25});
+        SER("geo", geo_print(geo));
+    }
+    SER("link null", print_value(ObjLink(), nullptr));
+    SER("link nogroup", print_value(ObjLink(TableKey(5), ObjKey(3)), nullptr));
+    SER("link nullkey", print_value(ObjLink(TableKey(5), ObjKey()), nullptr));
+
+    char tmpl[] = "/tmp/unwind_serXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    std::string path = dir + "/s.realm";
+    {
+        auto db = DB::create(make_in_realm_history(), path);
+        auto wt = db->start_write();
+        auto person = wt->add_table_with_primary_key("class_Person", type_String, "name");
+        auto dog = wt->add_table("class_Dog");
+        auto num = wt->add_table_with_primary_key("class_Num", type_Int, "id");
+        auto plain = wt->add_table("plain");
+        auto c_x = person->add_column(type_Int, "$x");
+        person->add_column(type_Int, "$y");
+        auto c_ws = person->add_column(type_Int, "white space here and long enough");
+        auto c_ctl = person->add_column(type_Int, "a\tb\nc\rd");
+        auto c_sh = person->add_column(type_Int, "s n");
+        auto c_lead = person->add_column(type_Int, " lead");
+        auto c_long = person->add_column(type_Int, "averyveryverylongcolumnname one");
+        auto c_name = person->get_column_key("name");
+        auto c_friend = person->add_column(*person, "friend");
+        auto c_owner = dog->add_column(*person, "owner");
+        auto c_dogname = dog->add_column(type_String, "dog name");
+        auto c_back = person->get_opposite_column(c_owner);
+        auto c_fback = person->get_opposite_column(c_friend);
+        auto p1 = person->create_object_with_primary_key("alice");
+        auto p2 = person->create_object_with_primary_key("a \"quoted\" pk name");
+        auto n1 = num->create_object_with_primary_key(int64_t(-42));
+        auto x1 = plain->create_object();
+        auto d1 = dog->create_object();
+        d1.set(c_owner, p1.get_key());
+        Group* g = wt.get();
+
+        SER("link pk", print_value(ObjLink(person->get_key(), p1.get_key()), g));
+        SER("link pk quoted", print_value(ObjLink(person->get_key(), p2.get_key()), g));
+        SER("link pk int", print_value(ObjLink(num->get_key(), n1.get_key()), g));
+        SER("link pk missing", print_value(ObjLink(person->get_key(), ObjKey(999)), g));
+        SER("link nopk", print_value(ObjLink(plain->get_key(), x1.get_key()), g));
+        SER("link nopk dog", print_value(ObjLink(dog->get_key(), d1.get_key()), g));
+        SER("link badtable", print_value(ObjLink(TableKey(12345), ObjKey(1)), g));
+
+        SerialisationState st(g);
+        SER("var", st.get_variable_name(person));
+        SER("var dog", st.get_variable_name(dog));
+        st.subquery_prefix_list = {"$z", "$a"};
+        SER("var used", st.get_variable_name(person));
+        st.subquery_prefix_list.clear();
+        for (char c = 'a'; c <= 'z'; ++c)
+            st.subquery_prefix_list.push_back(std::string("$") + c);
+        SER("var wrap", st.get_variable_name(person));
+        st.subquery_prefix_list.push_back("$xx");
+        st.subquery_prefix_list.push_back("$xy");
+        SER("var wrap2", st.get_variable_name(person));
+        st.subquery_prefix_list.clear();
+
+        for (ColKey c : {c_name, c_x, c_ws, c_ctl, c_sh, c_lead, c_long, c_friend, c_back, c_fback})
+            SER("colname", st.get_column_name(person, c));
+        SER("colname dog", st.get_column_name(dog, c_dogname));
+        SER("colname null", st.get_column_name(person, ColKey()));
+        SER("describe", st.describe_column(person, c_ws));
+        SER("describe back", st.describe_column(person, c_back));
+        SER("describe nulltable", st.describe_column(ConstTableRef(), c_ws));
+        SER("describe nullcol", st.describe_column(person, ColKey()));
+        st.subquery_prefix_list = {"$x"};
+        SER("describe prefix", st.describe_column(person, c_name));
+        st.subquery_prefix_list = {"$x", "a prefix that is quite long"};
+        SER("describe prefix long", st.describe_column(person, c_long));
+        // A prefix of 30+ characters: `prefix + "."` must reserve, not grow twice.
+        st.subquery_prefix_list = {"a prefix that is thirty chars!!", "and one that is forty characters long :-)"};
+        SER("describe prefix 40", st.describe_column(person, c_name));
+        st.subquery_prefix_list = {"a prefix that is thirty chars!!"};
+        SER("describe prefix 30", st.describe_column(person, c_name));
+        st.subquery_prefix_list.clear();
+        SER("backlink name", st.get_backlink_column_name(dog, c_owner));
+        SER("backlink self", st.get_backlink_column_name(person, c_friend));
+        {
+            LinkMap lm(dog, {c_owner});
+            SER("columns", st.describe_columns(lm, c_ws));
+            SER("columns nullcol", st.describe_columns(lm, ColKey()));
+            LinkMap lm2(person, {c_friend, c_friend});
+            SER("columns 2", st.describe_columns(lm2, c_long));
+            LinkMap lm0(dog, {});
+            SER("columns none", st.describe_columns(lm0, c_dogname));
+            SER("columns none nullcol", st.describe_columns(lm0, ColKey()));
+            st.subquery_prefix_list = {"$y"};
+            SER("columns prefix", st.describe_columns(lm, c_name));
+            SER("columns prefix none", st.describe_columns(lm0, c_dogname));
+            SER("columns prefix only", st.describe_columns(lm0, ColKey()));
+            st.subquery_prefix_list.clear();
+        }
+        SER("expr any", st.describe_expression_type(ExpressionComparisonType::Any));
+        SER("expr all", st.describe_expression_type(ExpressionComparisonType::All));
+        SER("expr none", st.describe_expression_type(ExpressionComparisonType::None));
+        SER("expr nullopt", st.describe_expression_type(std::nullopt));
+        SER("expr bad", st.describe_expression_type(ExpressionComparisonType(9)));
+        wt->rollback();
+
+        auto rt = db->start_read();
+        Group* rg = rt.get();
+        TableKey pk = rt->get_table("class_Person") ? rt->get_table("class_Person")->get_key() : TableKey(0);
+        rt->close();
+        SER("link stale", print_value(ObjLink(pk, ObjKey(0)), rg));
+        SER("link stale nullkey", print_value(ObjLink(pk, ObjKey()), rg));
+    }
+    util::File::try_remove(path);
+    util::File::try_remove(path + ".lock");
+    util::File::try_remove(path + ".note");
+    util::File::try_remove(path + ".management/access_control.control.mx");
+    util::File::try_remove(path + ".management/access_control.write.mx");
+    util::File::try_remove(path + ".management/access_control.pid.mx");
+    rmdir((path + ".management").c_str());
+    rmdir(dir.c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -2705,6 +2940,7 @@ int main()
     exceptions_checks();
     error_codes_checks();
     replication_checks();
+    serializer_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
