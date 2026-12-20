@@ -62,6 +62,7 @@
 #include <iomanip>
 #include <realm/impl/simulated_failure.hpp>
 #include <realm/util/timestamp_formatter.hpp>
+#include <realm/util/uri.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4503,6 +4504,183 @@ void timestamp_formatter_checks()
     tzset();
 }
 
+// util/uri.cpp: the constructor on inputs whose parts cross the 15/30-byte
+// string capacities, try_parse and parse (ok, missing scheme, missing server),
+// every setter (accepted and rejected values, short and long, self
+// assignment), canonicalize, get_auth on many authorities, and percent
+// encode/decode (including every error), each with its allocation log and
+// the strings' capacities.
+static void uri_print(const char* tag, const realm::util::Uri& u)
+{
+    std::printf("  %s: [%s|%zu] [%s|%zu] [%s|%zu] [%s|%zu] [%s|%zu] abs=%d recompose=[%s]\n", tag,
+                u.get_scheme().c_str(), u.get_scheme().capacity(), u.get_auth().c_str(), u.get_auth().capacity(),
+                u.get_path().c_str(), u.get_path().capacity(), u.get_query().c_str(), u.get_query().capacity(),
+                u.get_frag().c_str(), u.get_frag().capacity(), int(u.is_absolute()), u.recompose().c_str());
+}
+
+static const char* uri_msg(const std::exception& e)
+{
+    // what() of an ExceptionWithBacktrace appends a backtrace.
+    if (auto b = dynamic_cast<const realm::util::detail::ExceptionWithBacktraceBase*>(&e))
+        return b->message();
+    return e.what();
+}
+
+void uri_checks()
+{
+    using realm::util::Uri;
+    std::printf("uri:\n");
+    const char* inputs[] = {
+        "",
+        ":",
+        "http:",
+        "http://",
+        "http://host",
+        "http://host:8080/path?q=1#frag",
+        "https://user:pw@example.com:443/a/b/c?x=y&z=w#section-1",
+        "wss://a-very-long-host-name.example.org/some/long/path/segment?query-string=1234567890#fragment-tail",
+        "mongodb+srv://cluster0.abcde.mongodb.net/?retryWrites=true",
+        "//authority-only/path",
+        "//host",
+        "//h?q#f",
+        "//",
+        "/just/a/path",
+        "relative/path?only=query",
+        "?q",
+        "#f",
+        "a:b:c",
+        "x/y:z",
+        "abcdefghijklmnopqrstuvwxyz0123:rest",
+        "abcdefghijklmnop:rest",
+        "s://abcdefghijklmnopq",
+        "s://abcdefghijklmnopqrstuvwxyz0/p",
+        "s://h/abcdefghijklmnopqrstuvwxyz0123456789",
+        "s://h?abcdefghijklmn",
+        "s://h#abcdefghijklmnopqrstuvwx",
+        "http://[::1]:9090/ipv6",
+        "file:///etc/hosts",
+        "mailto:someone@example.com",
+        "realm://@:/",
+        "http://user@host",
+        "http://u@h@x:1:2/",
+    };
+    for (const char* in : inputs) {
+        std::printf(" input [%s]\n", in);
+        alloc_begin();
+        auto* u = new Uri(std::string_view(in));
+        alloc_end("ctor");
+        uri_print("ctor", *u);
+        alloc_begin();
+        auto sw = Uri::try_parse(in);
+        alloc_end("try_parse");
+        if (sw.is_ok())
+            uri_print("try_parse ok", sw.get_value());
+        else
+            std::printf("  try_parse err %d [%s]\n", int(sw.get_status().code()), sw.get_status().reason().c_str());
+        try {
+            alloc_begin();
+            Uri p = Uri::parse(in);
+            alloc_end("parse");
+            uri_print("parse", p);
+        }
+        catch (const realm::Exception& e) {
+            alloc_end("parse");
+            std::printf("  parse threw %s code=%d: %s\n", typeid(e).name(), int(e.code()), e.what());
+        }
+        Uri c = *u;
+        alloc_begin();
+        c.canonicalize();
+        alloc_end("canonicalize");
+        uri_print("canonical", c);
+        std::string ui = "old-userinfo-longer-than-15", host = "h", port = "old-port-also-long-enough";
+        alloc_begin();
+        bool ok = u->get_auth(ui, host, port);
+        alloc_end("get_auth");
+        std::printf("  get_auth %d [%s|%zu] [%s|%zu] [%s|%zu]\n", int(ok), ui.c_str(), ui.capacity(), host.c_str(),
+                    host.capacity(), port.c_str(), port.capacity());
+        alloc_begin();
+        delete u;
+        alloc_end("delete");
+    }
+
+    auto setter = [](const char* name, void (Uri::*f)(const std::string&), std::vector<std::string> vals) {
+        Uri u("x://h/p?q#f");
+        for (auto& v : vals) {
+            try {
+                alloc_begin();
+                (u.*f)(v);
+                alloc_end(name);
+                uri_print(name, u);
+            }
+            catch (const std::exception& e) {
+                alloc_end(name);
+                std::printf("  %s [%s] threw %s: %s\n", name, v.c_str(), typeid(e).name(), uri_msg(e));
+            }
+        }
+        // self assignment through the getter
+        const std::string* self = nullptr;
+        if (f == &Uri::set_scheme) self = &u.get_scheme();
+        if (f == &Uri::set_auth) self = &u.get_auth();
+        if (f == &Uri::set_path) self = &u.get_path();
+        if (f == &Uri::set_query) self = &u.get_query();
+        if (f == &Uri::set_frag) self = &u.get_frag();
+        alloc_begin();
+        (u.*f)(*self);
+        alloc_end(name);
+        uri_print(name, u);
+    };
+    setter("set_scheme", &Uri::set_scheme,
+           {"", "http:", "http", ":", "a:b:", "a/b:", "a?:", "a#:", "averyveryverylongschemename:",
+            "averyveryverylongschemename/:", "abcdefghijklmnopqrstuvwxyz0123456789:", "s:"});
+    setter("set_auth", &Uri::set_auth,
+           {"", "/", "//", "x", "/x", "//host", "//host/", "//h?", "//h#", "///", "//user:pw@a-long-host.example:1234",
+            "//abcdefghijklmnopqrstuvwxyz0123456789", "//h"});
+    setter("set_path", &Uri::set_path,
+           {"", "/", "/a?b", "/a#b", "?", "/a/really/long/path/name/here", "rel", "/abcdefghijklmnopqrstuvwxyz0123456789"});
+    setter("set_query", &Uri::set_query,
+           {"", "?", "q", "?a=b", "?a#b", "??#", "?abcdefghijklmnopqrstuvwxyz", "?#", "?a?b"});
+    setter("set_frag", &Uri::set_frag, {"", "#", "f", "#frag", "##", "#abcdefghijklmnopqrstuvwxyz0123456789", "x#"});
+
+    std::string enc_inputs[] = {"",
+                                "abcXYZ019-._~",
+                                "hello world",
+                                "a/b?c=d&e#f",
+                                std::string("\x00\x01\x7f\x80\xff", 5),
+                                "percent%sign",
+                                "unicode \xc3\xa9\xe2\x82\xac",
+                                "a long string with many spaces that will need the heap buffer!!",
+                                "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"};
+    for (auto& in : enc_inputs) {
+        alloc_begin();
+        std::string e = realm::util::uri_percent_encode(in);
+        alloc_end("encode");
+        std::printf("  encode %zu -> [%s|%zu]\n", in.size(), e.c_str(), e.capacity());
+        alloc_begin();
+        std::string d = realm::util::uri_percent_decode(e);
+        alloc_end("decode");
+        std::printf("  decode round trip %d size=%zu cap=%zu\n", int(d == in), d.size(), d.capacity());
+    }
+    const char* dec_inputs[] = {"",       "abc",   "%41%42%43", "%4a%4A%6f", "%",        "%4",     "%41%",
+                                "%41%4",  "%zz",   "%4g",       "%g4",       "a b",      "a+b",    "%2F%3f",
+                                "%00x",   "%ff%FE", "abc%",     "%%41",      "ok%41ok%", "%A",     "~._-",
+                                "abcdefghijklmnopqrstuvwxyz%20ABCDEFGHIJKLMNOPQRSTUVWXYZ"};
+    for (const char* in : dec_inputs) {
+        try {
+            alloc_begin();
+            std::string d = realm::util::uri_percent_decode(in);
+            alloc_end("decode");
+            std::printf("  decode [%s] -> %zu cap=%zu [", in, d.size(), d.capacity());
+            for (unsigned char ch : d)
+                std::printf("%02x", ch);
+            std::printf("]\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end("decode");
+            std::printf("  decode [%s] threw %s: %s\n", in, typeid(e).name(), uri_msg(e));
+        }
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4924,6 +5102,7 @@ int main()
     bson_regex_checks();
     simulated_failure_checks();
     timestamp_formatter_checks();
+    uri_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

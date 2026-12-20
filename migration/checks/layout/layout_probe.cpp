@@ -83,6 +83,7 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/util/uri.hpp>
 #include <realm/query_expression.hpp>
 #include <realm/table_view.hpp>
 #include <realm/sort_descriptor.hpp>
@@ -1185,6 +1186,8 @@ int main()
                     unsigned(std::ios_base::adjustfield), unsigned(std::ios_base::right));
         std::printf("pub const IosFmt_basefield: u32 = %u;\npub const IosFmt_hex: u32 = %u;\n",
                     unsigned(std::ios_base::basefield), unsigned(std::ios_base::hex));
+        std::printf("pub const IosFmt_uppercase: u32 = %u;\n", unsigned(std::ios_base::uppercase));
+        std::printf("pub const ErrorCodes_BadServerUrl: i32 = %d;\n", int(ErrorCodes::BadServerUrl));
         std::printf("pub const IosState_failbit: i32 = %d;\npub const IosState_badbit: i32 = %d;\n",
                     int(std::ios_base::failbit), int(std::ios_base::badbit));
         std::printf("pub const GlobalKey_SIZE: usize = %zu;\n", sizeof(GlobalKey));
@@ -1297,6 +1300,34 @@ int main()
         std::printf("pub const StdIosBase_SIZE: usize = %zu;\n", sizeof(std::ios_base));
         std::printf("pub const TimestampFormatterConfig_SIZE: usize = %zu;\n",
                     sizeof(realm::util::TimestampFormatter::Config));
+        // util/uri.cpp: Uri (five strings) and StatusWith<Uri>.
+        using realm::util::Uri;
+        using SWUri = realm::StatusWith<Uri>;
+        std::printf("pub const Uri_SIZE: usize = %zu;\n", sizeof(Uri));
+        std::printf("pub const Uri_m_scheme: usize = %zu;\n", offsetof(Uri, m_scheme));
+        std::printf("pub const Uri_m_auth: usize = %zu;\n", offsetof(Uri, m_auth));
+        std::printf("pub const Uri_m_path: usize = %zu;\n", offsetof(Uri, m_path));
+        std::printf("pub const Uri_m_query: usize = %zu;\n", offsetof(Uri, m_query));
+        std::printf("pub const Uri_m_frag: usize = %zu;\n", offsetof(Uri, m_frag));
+        std::printf("pub const StatusWithUri_SIZE: usize = %zu;\n", sizeof(SWUri));
+        std::printf("pub const StatusWithUri_m_status: usize = %zu;\n", offsetof(SWUri, m_status));
+        std::printf("pub const StatusWithUri_m_value: usize = %zu;\n", offsetof(SWUri, m_value));
+        {
+            // std::optional<Uri>: payload at +0, engaged flag after it.
+            using OptUri = std::optional<Uri>;
+            static_assert(std::is_same_v<realm::util::Optional<Uri>, OptUri>);
+            alignas(OptUri) static unsigned char obuf[sizeof(OptUri)];
+            std::memset(obuf, 0, sizeof obuf);
+            auto* opt = new (obuf) OptUri(Uri{});
+            size_t engaged = sizeof(OptUri);
+            for (size_t i = sizeof(Uri); i < sizeof(OptUri); ++i)
+                if (obuf[i] == 1) { engaged = i; break; }
+            std::printf("pub const OptionalUri_SIZE: usize = %zu;\n", sizeof(OptUri));
+            std::printf("pub const OptionalUri_payload: usize = %zu;\n",
+                        size_t(reinterpret_cast<unsigned char*>(&**opt) - obuf));
+            std::printf("pub const OptionalUri_engaged: usize = %zu;\n", engaged);
+            opt->~OptUri();
+        }
     }
     {
         using namespace realm;

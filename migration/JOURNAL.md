@@ -3151,3 +3151,38 @@ Gate: `timestamp_formatter_checks()` in the unwind probe (11 formats x 4
 precisions x UTC/POSIX-TZ local x 4 times, overflow and throw, chrono
 overload, ctor/format/delete allocation logs). Controls caught (4): fill
 char; millisecond divisor; %T split; failbit check.
+
+## Unit 75: util/uri.cpp
+
+`Uri(string_view)` (C1 = C2; the view arrives as (len, ptr)), `try_parse`,
+`parse` (both return by sret: `StatusWith<Uri>` is the Status bind_ptr @0 +
+`optional<Uri>` @8, engaged flag @168, 176 bytes), the five setters,
+`canonicalize`, `get_auth(userinfo, host, port)`, `uri_percent_encode/decode`.
+Heap rules mirrored:
+- the ctor's `assign(first, last)` is `_M_replace` on an empty string, so
+  16..29 bytes get capacity 30 (`_M_create(n, 15)`);
+- setters use libstdc++'s `_M_assign` (self-assignment safe);
+- `substr` temporaries are exact copies, move-assigned;
+- the error `StatusWith(code, std::string reason)` COPIES the formatted
+  reason (`Status(code, Reason&&)` builds `std::string{string_view{reason}}`)
+  before `ErrorInfo::create`;
+- `parse` copies the Uri out of the StatusWith (exact capacities) and
+  throws `Exception(Status copy)` (refcount + 1) otherwise.
+The string streams use libstdc++'s ctor; normal-path destruction frees the
+buffer the inlined (sized) way first. The decode error mirrors the cold path:
+`__cxa_allocate_exception`, `operator+` (reserve + 2 appends), the
+out-of-line `EWB<runtime_error>(string&&)` (std::runtime_error(const
+string&) copy; sha_crypto.rs now has `util_runtime_error_ctor_string` and
+`throw_constructed_util_runtime_error`), dispose the temporary, throw.
+REALM_ASSERT in get_auth is compiled out (assertions off); parse keeps the
+`REALM_ASSERT_RELEASE(m_value)` terminate (status_with.hpp:100). uri.o's weak
+EWB/StatusWith/Uri comdats are not referenced from elsewhere, so not defined.
+global_key.rs's stream helpers (set_fill, set_width, set_flags_field) are now
+pub(crate). New layout constants: Uri_*, StatusWithUri_*, OptionalUri_*,
+IosFmt_uppercase, ErrorCodes_BadServerUrl.
+Gate: `uri_checks()` in the unwind probe (32 inputs through ctor / try_parse /
+parse / canonicalize / get_auth, every setter accept/reject + self-assign,
+encode/decode round trips and every decode error, allocation logs and
+capacities). Controls caught (5): no _M_create doubling; rfind->find in
+get_auth; no uppercase in encode; reason moved instead of copied;
+canonicalize ignoring auth-only URIs (needed the "//host" inputs to catch).
