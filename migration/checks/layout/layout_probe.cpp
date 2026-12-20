@@ -84,6 +84,7 @@
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
 #include <realm/util/uri.hpp>
+#include <realm/util/buffer.hpp>
 #include <realm/query_expression.hpp>
 #include <realm/table_view.hpp>
 #include <realm/sort_descriptor.hpp>
@@ -1042,6 +1043,9 @@ int main()
         std::printf("pub const LogLevel_info: i32 = %d;\n", int(Logger::Level::info));
         std::printf("pub const LogLevel_error: i32 = %d;\n", int(Logger::Level::error));
         std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
+        std::printf("pub const File_mode_Read: i32 = %d;\n", int(util::File::mode_Read));
+        std::printf("pub const UtilFile_SIZE: usize = %zu;\n", sizeof(util::File));
+        std::printf("pub const UtilBufferChar_SIZE: usize = %zu;\n", sizeof(util::Buffer<char>));
         std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
     }
     {

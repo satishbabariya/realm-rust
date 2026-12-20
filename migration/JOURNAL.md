@@ -3186,3 +3186,22 @@ encode/decode round trips and every decode error, allocation logs and
 capacities). Controls caught (5): no _M_create doubling; rfind->find in
 get_auth; no uppercase in encode; reason moved instead of copied;
 canonicalize ignoring auth-only URIs (needed the "//host" inputs to catch).
+
+## Unit 76: util/load_file.cpp
+
+`util::load_file(const std::string&)` (22 lines; outside the first 60 of
+queue.md, which lists only 60 of the 103 units). `util::File{path}`
+(mode_Read; File is 48 bytes, held in a CxxObj), then the inlined
+`Buffer<char>::reserve_extra(used, 256)`: overflow of `used + 256` throws
+`BufferSizeOverflow`; below capacity it grows to `max(cap*3/2 (saturating),
+used+256)` as `new char[n]()` (zeroed), memmove of the used bytes, `delete[]`
+of the old array. Reads at `used` until `File::read` returns 0; then the
+result string (exact capacity), `delete[]` buffer, `~File`.
+BufferSizeOverflow's vtable/typeinfo/D1 are weak and first emitted by query.o
+(always linked), so they are referenced. New layout constants:
+File_mode_Read, UtilFile_SIZE, UtilBufferChar_SIZE.
+Gate: `load_file_checks()` in the unwind probe (15 file sizes across the
+256 / x1.5 growth steps and the 15-byte SSO limit, a missing path, a
+directory; allocation logs, capacities, content hashes). Controls caught (4):
+growth x2; min extra 128; buffer freed before the string is built; wrong
+open mode. The zero fill is unobservable (every byte read is overwritten).
