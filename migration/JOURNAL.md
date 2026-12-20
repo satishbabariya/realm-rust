@@ -2070,3 +2070,34 @@ Negative controls (unwind-check):
 | status 0 treated as "return the input" | caught |
 | fallback copy truncated to half | caught |
 | result built with the doubling-capacity rule | caught only after adding a 17-byte demangled name (all earlier results were SSO or >= 30 bytes, where both rules agree) |
+
+## util/basic_system_errors.cpp (unit 43)
+
+The `realm.basic_system` `std::error_category` and `make_error_code`. Used by
+file_mapper / file error paths; no trace output depends on it, so
+`basic_system_errors_checks()` in the unwind probe covers it (name, identity,
+messages and their capacities, `default_error_condition`, `equivalent`, and a
+`std::system_error` built from it).
+
+- The category's constructor is constexpr, so the function-local static is
+  constant-initialized: the C++ object sits in `.data.rel.local` with its
+  vptr already set, and the guard only registers the destructor with
+  `__cxa_atexit`. Rust mirrors that: a static with the vptr in place, a
+  guard word, acquire-load of the guard byte, then
+  `__cxa_guard_acquire` / `__cxa_atexit(D1)` / `__cxa_guard_release`.
+- The class is in an anonymous namespace, so its vtable, RTTI and
+  destructors are local symbols; Rust keeps them private. The typeinfo name
+  keeps GCC's leading `*` (compare by address).
+- `std::error_code` is returned in RAX/RDX as a `#[repr(C)] {i32, ptr}`.
+- `message` uses the GNU `strerror_r` (returns the message pointer; the
+  "Unknown error" fallback is unreachable on glibc) and builds an
+  exact-capacity string.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| category name changed | caught |
+| `strerror_r` buffer 16 bytes | caught |
+| `make_error_code` returns `err | 1` | caught (also in the file_mapper error lines) |
+| `default_error_condition` slot points at `equivalent` | caught |
