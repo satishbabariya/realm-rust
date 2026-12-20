@@ -2319,3 +2319,30 @@ Negative controls (unwind-check):
 | `hmac_sha224` digests with SHA-256 | caught |
 | HMAC key length 31 | caught |
 | final's check inverted | caught (uncaught throw aborts the probe) |
+
+## column_binary.cpp (unit 50)
+
+`BinaryColumn::get_at(size_t ndx, size_t& pos) const noexcept`: inside the
+cached leaf range it calls the leaf cache's `ArrayBinary::get_at`;
+otherwise `m_root->bptree_access(ndx, FunctionRef)` with a lambda
+capturing `{&value, &pos}` that reads the leaf's `ArrayBinary` base (+16).
+`FunctionRef` is (object, trampoline) in two registers. Only sync code
+calls it; column_binary.o was linked because object-store's dictionary.o
+references it. `column_binary_checks()` in the unwind probe builds a
+2601-row column over three leaves (nulls, empty, small and big blobs, and
+a 17 MiB blob read in two chunks) and reads it cached and uncached.
+
+- `bptree_access` caches the leaf it visits (`cache_leaf` +
+  `set_leaf_bounds`), so a read after an uncached read of the same leaf
+  takes the cached path. The probe prints the cache bounds after every
+  read; a first control that only touched index 1 was invisible because
+  index 1 was always cached by then.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| cached range check `ndx <= end` | caught |
+| cached index off by one | caught |
+| callback ignores `pos` | caught |
+| uncached read of row 1000 returns null | caught |
