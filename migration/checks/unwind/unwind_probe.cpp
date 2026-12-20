@@ -87,6 +87,7 @@
 #include <realm/query_expression.hpp>
 #include <realm/util/serializer.hpp>
 #include <realm/geospatial.hpp>
+#include <realm/impl/copy_replication.hpp>
 
 extern "C" unsigned realm_rs_units_ported() __attribute__((weak));
 
@@ -2880,6 +2881,302 @@ void serializer_checks()
     rmdir(dir.c_str());
 }
 
+// impl/copy_replication.cpp: Transaction::copy_to into fresh and into
+// pre-populated destinations (embedded objects three levels deep, lists,
+// sets, dictionaries, links of every kind, collections nested in Mixed), the
+// destination dumped as JSON, the allocations of each copy, and the
+// TypeMismatch errors.
+static void cr_dump(const char* what, realm::Transaction& t)
+{
+    std::ostringstream os;
+    t.to_json(os);
+    std::string s = os.str();
+    std::printf("  copy %s: %zu bytes\n%s\n", what, s.size(), s.c_str());
+}
+
+static void cr_build_source(realm::Transaction& tr)
+{
+    using namespace realm;
+    auto embedded = tr.add_table("class_Embedded", Table::Type::Embedded);
+    auto deep = tr.add_table("class_Deep", Table::Type::Embedded);
+    embedded->add_column(type_Float, "float");
+    embedded->add_column_dictionary(*embedded, "additional");
+    embedded->add_column_list(*deep, "deeps");
+    deep->add_column(type_Int, "level");
+    deep->add_column(*deep, "below");
+    deep->add_column(type_String, "label", true);
+    tr.add_table("class_AnotherEmbedded", Table::Type::Embedded);
+
+    auto baas = tr.add_table_with_primary_key("class_Baa", type_Int, "_id");
+    auto foos = tr.add_table_with_primary_key("class_Foo", type_String, "_id");
+    auto oids = tr.add_table_with_primary_key("class_Oid", type_ObjectId, "_id", true);
+
+    baas->add_column(type_Bool, "bool");
+    baas->add_column_list(type_Int, "list");
+    baas->add_column_set(type_Int, "set");
+    baas->add_column_dictionary(type_Int, "dictionary");
+    baas->add_column_dictionary(type_String, "strdict", true, type_String);
+    baas->add_column(*embedded, "embedded");
+    baas->add_column(type_Mixed, "any", true);
+    baas->add_column(*foos, "link");
+    baas->add_column(type_Mixed, "mixed_nested_list", true);
+    baas->add_column(type_Mixed, "mixed_nested_dictionary", true);
+    baas->add_column_set(*foos, "foo_set");
+    baas->add_column_dictionary(*foos, "foo_dict");
+    baas->add_column_dictionary(*embedded, "emb_dict");
+    auto col_int = baas->add_column(type_Int, "indexed_int", true);
+    baas->add_search_index(col_int);
+    baas->add_column(*oids, "oid_link");
+
+    auto col_str = foos->add_column(type_String, "str");
+    foos->add_search_index(col_str);
+    foos->add_column_list(*embedded, "list_of_embedded");
+    foos->add_column_list(type_Mixed, "list_of_any", true);
+    foos->add_column_list(*baas, "link_list");
+    foos->add_column_set(type_Mixed, "mixed_set", true);
+    oids->add_column(type_Timestamp, "when");
+
+    auto oid1 = oids->create_object_with_primary_key(ObjectId("0123456789abcdef01234567"));
+    oid1.set("when", Timestamp(12, 34));
+    oids->create_object_with_primary_key(Mixed());
+
+    auto foo = foos->create_object_with_primary_key("123").set("str", "Hello");
+    auto children = foo.get_linklist("list_of_embedded");
+    children.create_and_insert_linked_object(0).set("float", 10.f);
+    auto c1 = children.create_and_insert_linked_object(1);
+    c1.set("float", 20.f);
+    auto deeps = c1.get_linklist("deeps");
+    for (int i = 0; i < 3; ++i) {
+        auto d = deeps.create_and_insert_linked_object(i);
+        d.set("level", int64_t(i));
+        auto below = d.create_and_set_linked_object(deep->get_column_key("below"));
+        below.set("level", int64_t(10 + i)).set("label", "below");
+        below.create_and_set_linked_object(deep->get_column_key("below")).set("level", int64_t(100 + i));
+    }
+    foo.get_set<Mixed>("mixed_set").insert(Mixed(1));
+    foo.get_set<Mixed>("mixed_set").insert(Mixed("two"));
+
+    auto baa = baas->create_object_with_primary_key(999);
+    baa.set("link", foo.get_key());
+    baa.set("oid_link", oid1.get_key());
+    baa.set(col_int, int64_t(-5));
+    auto obj = baa.create_and_set_linked_object(baas->get_column_key("embedded"));
+    obj.set("float", 42.f);
+    auto additional = obj.get_dictionary("additional");
+    additional.create_and_insert_linked_object("One").set("float", 1.f);
+    auto two = additional.create_and_insert_linked_object("Two");
+    two.set("float", 2.f);
+    two.get_dictionary("additional").create_and_insert_linked_object("TwoTwo").set("float", 22.f);
+    additional.create_and_insert_linked_object("Three").set("float", 3.f);
+    auto ed = baa.get_dictionary("emb_dict");
+    ed.create_and_insert_linked_object("e1").set("float", 5.f);
+    ed.create_and_insert_linked_object("e2").get_linklist("deeps").create_and_insert_linked_object(0).set(
+        "level", int64_t(7));
+
+    foo.get_linklist("link_list").add(baa.get_key());
+
+    auto list = baa.get_list<Int>("list");
+    for (int i = 1; i <= 3; ++i)
+        list.add(i);
+    auto set = baa.get_set<Int>("set");
+    for (int i = 4; i <= 6; ++i)
+        set.insert(i);
+    auto dict = baa.get_dictionary("dictionary");
+    dict.insert("key7", 7);
+    dict.insert("key8", 8);
+    dict.insert("key9", 9);
+    auto sdict = baa.get_dictionary("strdict");
+    sdict.insert("a", "alpha");
+    sdict.insert("n", Mixed());
+
+    auto col_key_mixed_list = baas->get_column_key("mixed_nested_list");
+    baa.set_collection(col_key_mixed_list, CollectionType::List);
+    auto any_nested_list = baa.get_collection_ptr(col_key_mixed_list);
+    any_nested_list->insert_collection(0, CollectionType::List);
+    any_nested_list->insert_collection(1, CollectionType::Dictionary);
+    auto nested_list1 = any_nested_list->get_list(0);
+    nested_list1->add(1);
+    nested_list1->add(2);
+    nested_list1->add(3);
+    auto nested_dict1 = any_nested_list->get_dictionary(1);
+    nested_dict1->insert("test", 10);
+    nested_dict1->insert("test", "test");
+
+    auto col_key_mixed_dict = baas->get_column_key("mixed_nested_dictionary");
+    baa.set_collection(col_key_mixed_dict, CollectionType::Dictionary);
+    auto any_nested_dict = baa.get_collection_ptr(col_key_mixed_dict);
+    any_nested_dict->insert_collection("List", CollectionType::List);
+    any_nested_dict->insert_collection("Dict", CollectionType::Dictionary);
+    any_nested_dict->get_list("List")->add(1);
+    any_nested_dict->get_list("List")->add(2);
+    any_nested_dict->get_dictionary("Dict")->insert("test", 10);
+
+    auto baa1 = baas->create_object_with_primary_key(666).set("link", foo.get_key());
+    obj = baa1.create_and_set_linked_object(baas->get_column_key("embedded"));
+    obj.get_dictionary("additional").create_and_insert_linked_object("Item").set("float", 100.f);
+    obj.set("float", 35.f);
+    auto foo2 = foos->create_object_with_primary_key("456");
+    auto any_list = foo2.get_list<Mixed>("list_of_any");
+    any_list.add(Mixed(baa1.get_link()));
+    any_list.add(Mixed(foo2.get_link()));
+    any_list.add(Mixed(oid1.get_link()));
+    any_list.add(Mixed("text"));
+    auto foo3 = foos->create_object_with_primary_key("789");
+    baa1.set("any", Mixed(foo3.get_link()));
+    baa.set("bool", true);
+    baa.get_linkset(baas->get_column_key("foo_set")).insert(foo2.get_key());
+    baa.get_linkset(baas->get_column_key("foo_set")).insert(foo3.get_key());
+    baa.get_dictionary("foo_dict").insert("f", foo2.get_key());
+    baa.get_dictionary("foo_dict").insert("g", Mixed());
+    for (int i = 0; i < 4; ++i)
+        baas->create_object_with_primary_key(int64_t(1000 + i)).set("bool", i % 3 == 0);
+}
+
+static void cr_copy(const char* what, const std::shared_ptr<realm::Transaction>& src,
+                    const std::shared_ptr<realm::DB>& db2, bool allocs)
+{
+    auto dest = db2->start_write();
+    try {
+        if (allocs)
+            alloc_begin();
+        src->copy_to(dest);
+        if (allocs)
+            alloc_end(what);
+        cr_dump(what, *dest);
+        dest->commit();
+    }
+    catch (const realm::Exception& e) {
+        if (allocs)
+            alloc_end(what);
+        std::printf("  copy %s threw %d: %s\n", what, int(e.code()), e.what());
+    }
+}
+
+void copy_replication_checks()
+{
+    using namespace realm;
+    std::printf("copy_replication:\n");
+    char tmpl[] = "/tmp/unwind_crXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto db1 = DB::create(make_in_realm_history(), dir + "/src.realm");
+    auto tr = db1->start_write();
+    cr_build_source(*tr);
+    tr->commit_and_continue_as_read();
+    cr_dump("source", *tr);
+    {
+        // Into an empty realm, twice (the second copy finds every class and
+        // object already there).
+        auto db2 = DB::create(make_in_realm_history(), dir + "/fresh.realm");
+        cr_copy("fresh", tr, db2, true);
+        cr_copy("again", tr, db2, true);
+        // The callbacks called directly, each on an embedded object that is
+        // not the current one: sync() walks down from its owner with
+        // Obj::traverse_path (through links, lists and dictionaries).
+        auto dest = db2->start_write();
+        alloc_begin();
+        {
+            _impl::CopyReplication repl(dest);
+            auto bump = [&](const char* table, const char* col, bool is_float) {
+                auto t = tr->get_table(table);
+                auto ck = t->get_column_key(col);
+                int i = 0;
+                for (auto o : *t) {
+                    Mixed v = is_float ? Mixed(float(500 + i)) : Mixed(int64_t(500 + i));
+                    repl.set(t.unchecked_ptr(), ck, o.get_key(), v, _impl::instr_Set);
+                    ++i;
+                }
+            };
+            bump("class_Deep", "level", false);
+            bump("class_Embedded", "float", true);
+            bump("class_Deep", "level", false);
+        }
+        alloc_end("direct");
+        cr_dump("direct", *dest);
+        dest->commit();
+    }
+    {
+        // Into a realm with part of the schema (other column order) and some
+        // objects already present.
+        auto db2 = DB::create(make_in_realm_history(), dir + "/partial.realm");
+        {
+            auto wt = db2->start_write();
+            auto embedded = wt->add_table("class_Embedded", Table::Type::Embedded);
+            embedded->add_column(type_Float, "float");
+            embedded->add_column_dictionary(*embedded, "additional");
+            auto baas = wt->add_table_with_primary_key("class_Baa", type_Int, "_id");
+            baas->add_column(*embedded, "embedded");
+            baas->add_column(type_Int, "extra");
+            auto foos = wt->add_table_with_primary_key("class_Foo", type_String, "_id");
+            foos->add_column_list(type_Mixed, "list_of_any", true);
+            baas->create_object_with_primary_key(333);
+            auto baa = baas->create_object_with_primary_key(666);
+            auto obj = baa.create_and_set_linked_object(baas->get_column_key("embedded"));
+            obj.set("float", 99.f);
+            obj.get_dictionary("additional").create_and_insert_linked_object("Item").set("float", 200.f);
+            foos->create_object_with_primary_key("789").get_list<Mixed>("list_of_any").add(Mixed(baa.get_link()));
+            wt->commit();
+        }
+        cr_copy("partial", tr, db2, true);
+    }
+    struct Bad {
+        const char* what;
+        void (*setup)(Transaction&);
+    };
+    const Bad bad[] = {
+        {"embedded class exists as top-level",
+         [](Transaction& wt) {
+             wt.add_table("class_Embedded");
+         }},
+        {"top-level class exists as embedded",
+         [](Transaction& wt) {
+             wt.add_table("class_Foo", Table::Type::Embedded);
+         }},
+        {"pk type differs",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Baa", type_String, "_id");
+         }},
+        {"pk name differs",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Baa", type_Int, "id");
+         }},
+        {"pk name longer",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Baa", type_Int, "_idx");
+         }},
+        {"no pk",
+         [](Transaction& wt) {
+             wt.add_table("class_Baa");
+         }},
+        {"property type differs",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Foo", type_String, "_id")->add_column(type_Int, "str");
+         }},
+        {"property nullability differs",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Foo", type_String, "_id")->add_column(type_String, "str", true);
+         }},
+        {"property collection differs",
+         [](Transaction& wt) {
+             wt.add_table_with_primary_key("class_Baa", type_Int, "_id")->add_column_set(type_Int, "list");
+         }},
+        {"embedded property differs",
+         [](Transaction& wt) {
+             wt.add_table("class_Deep", Table::Type::Embedded)->add_column(type_Double, "level");
+         }},
+    };
+    int n = 0;
+    for (auto& b : bad) {
+        auto db2 = DB::create(make_in_realm_history(), dir + "/bad" + std::to_string(n++) + ".realm");
+        {
+            auto wt = db2->start_write();
+            b.setup(*wt);
+            wt->commit();
+        }
+        cr_copy(b.what, tr, db2, true);
+    }
+    tr->end_read();
+}
+
 int main()
 {
     using namespace realm;
@@ -2950,6 +3247,7 @@ int main()
     error_codes_checks();
     replication_checks();
     serializer_checks();
+    copy_replication_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

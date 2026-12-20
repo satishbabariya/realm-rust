@@ -93,6 +93,9 @@
 // pointer instead (see DbAllocTag).
 #include <realm/db.hpp>
 #include <realm/list.hpp>
+#include <realm/dictionary.hpp>
+#include <realm/set.hpp>
+#include <realm/impl/copy_replication.hpp>
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
@@ -1430,6 +1433,64 @@ int main()
         }
         std::printf("pub const BacklinkOrigin_second: usize = %zu;\n", co);
         std::printf("pub const BacklinkOrigin_engaged: usize = %zu;\n", sizeof(bo) - 8);
+    }
+    {
+        // impl/copy_replication.cpp. Its members are private and the header
+        // reaches db.hpp, so the offsets are found in a constructed object: m_tr
+        // holds a sentinel pointer, and an empty std::map's header points to
+        // itself (_M_left = &header).
+        using _impl::CopyReplication;
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        SZ(CopyReplication);
+        alignas(CopyReplication) static unsigned char cbuf[sizeof(CopyReplication)];
+        auto sentinel = reinterpret_cast<Transaction*>(std::uintptr_t(0x5a5a5a5a5a5a5a50));
+        auto* cr = new (cbuf) CopyReplication(TransactionRef(sentinel, [](Transaction*) {}));
+        size_t tr_off = size_t(-1), map_off = size_t(-1);
+        for (size_t off = 0; off + 8 <= sizeof(cbuf); off += 8) {
+            std::uintptr_t w;
+            std::memcpy(&w, cbuf + off, 8);
+            if (w == std::uintptr_t(sentinel) && tr_off == size_t(-1))
+                tr_off = off;
+            if (off >= 24 && w == std::uintptr_t(cbuf + off - 16) && map_off == size_t(-1))
+                map_off = off - 24;
+        }
+        cr->~CopyReplication();
+        std::printf("pub const CopyReplication_m_tr: usize = %zu;\n", tr_off);
+        std::printf("pub const CopyReplication_m_table_map: usize = %zu;\n", map_off);
+        SZ(LnkLst);
+        SZ(Dictionary);
+        SZ(FieldValues);
+        using DictionaryInsertResult = std::pair<Dictionary::Iterator, bool>;
+        SZ(DictionaryInsertResult);
+        std::printf("pub const LstBase_clear_VSLOT: usize = %zu;\n", slot(&LstBase::clear));
+        void (LstBase::*lia)(size_t, Mixed) = &LstBase::insert_any;
+        std::printf("pub const LstBase_insert_any_VSLOT: usize = %zu;\n", slot(lia));
+        std::pair<size_t, bool> (SetBase::*sia)(Mixed) = &SetBase::insert_any;
+        std::printf("pub const SetBase_insert_any_VSLOT: usize = %zu;\n", slot(sia));
+        OFF(Group, m_table_names);
+        {
+            alignas(Transaction) static char tbuf[sizeof(Transaction)];
+            auto* t = reinterpret_cast<Transaction*>(tbuf);
+            const Group* g = t;
+            std::printf("pub const Transaction_GROUP_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<const char*>(g) - tbuf));
+        }
+        std::printf("pub const Mixed_TYPE_TYPEDLINK: u32 = %d;\n", int(type_TypedLink) + 1);
+        std::printf("pub const ColAttr_Nullable: u32 = %d;\n", int(col_attr_Nullable));
+        std::printf("pub const Table_UpdateMode_all: i32 = %d;\n", int(Table::UpdateMode::all));
+        std::printf("pub const IndexType_None: i32 = %d;\n", int(IndexType::None));
+        std::printf("pub const CollectionType_List: u32 = %d;\n", int(CollectionType::List));
+        std::printf("pub const CollectionType_Set: u32 = %d;\n", int(CollectionType::Set));
+        std::printf("pub const CollectionType_Dictionary: u32 = %d;\n", int(CollectionType::Dictionary));
+        std::optional<CollectionType> oc = CollectionType::List;
+        std::uint64_t ow = 0;
+        static_assert(sizeof(oc) == 8);
+        std::memcpy(&ow, &oc, sizeof(oc));
+        std::printf("pub const OptionalCollectionType_List_BITS: u64 = %llu;\n", (unsigned long long)(ow & 0xFFFFFFFFFFull));
     }
     return 0;
 }

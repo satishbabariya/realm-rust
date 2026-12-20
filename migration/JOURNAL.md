@@ -2660,3 +2660,49 @@ Negative controls (unwind-check):
   reads layout-dependent bytes before `hex_chars`.
 - Controls: append to `ret` directly instead of the temporary; `<` for
   `<=` on the limit; skip `"..."` for one-byte input. All three caught.
+
+## impl/copy_replication.cpp (unit 57)
+
+- `_impl::CopyReplication` is header-only except for its callbacks, so this
+  object first-defined its vtable/RTTI, D0/D1/D2, the inline helpers
+  (`get_table_in_destination_realm`, `get_colkey_in_destination_realm`,
+  `sync(const CollectionBase&)`) and `Group::get_table(StringData)`; all are
+  in copy_replication.rs. It also first-defines `Lst<ObjKey>::~Lst` and
+  `ObjCollectionBase<LstBase>::~ObjCollectionBase`, but nothing else made the
+  linker come back for them (later members define them weakly), so they were
+  not needed in Rust.
+- The private members are found by the layout probe in a constructed object
+  (header reaches db.hpp, which cannot be opened up): `m_tr` holds a sentinel
+  pointer, the empty map header points to itself. State is
+  `{Table*, ObjKey, Obj}` (80 bytes); `Obj` is trivially copied (61 bytes in
+  the C++, 64 here).
+- GCC inlines `Obj::get_linklist` + `LnkLst::get_object` + `~LnkLst`,
+  `Table::get_object` and `ClusterTree::get`; the Rust calls the out-of-line
+  copies (LnkLst C1 from query_expression.o, get_object/D1 from query.o,
+  `ClusterTree::get` from cluster.o). Check the first definer of each before
+  relying on such a copy.
+- `std::map<const Table*, Table*>::operator[]` mirrored exactly (lower_bound,
+  48-byte node, `_M_get_insert_hint_unique_pos`, insert_and_rebalance);
+  `vector<State>` grows by `_M_realloc_insert`. Both show in the probe's
+  allocation log.
+- ABI: `handle_link` takes `FunctionRef` (trivially copyable, 2 regs) by
+  value; `add_class_with_primary_key`'s `pk_name` StringData spills to the
+  stack and `nullable` lands in r9; `std::optional<CollectionType>` is one
+  register (value | engaged << 32).
+- The traverse_path branch of `sync` is never reached by `copy_to` itself; the
+  probe calls `repl.set()` directly on embedded objects that are not current
+  (through links, lists and dictionaries, three levels deep).
+- The dictionary lambda's "existing embedded" branch is not reached: the
+  dictionary returns typed links, so `is_type(type_Link)` is false and C++
+  recreates the object too.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| state vector grows by 1 | caught |
+| map node size 56 | caught |
+| `sync` early return on table only | caught |
+| no `add_search_index` | caught |
+| handle_link returns `type_Link` | caught (hybrid probe aborts) |
+| "%1.%2" in the property message | caught |

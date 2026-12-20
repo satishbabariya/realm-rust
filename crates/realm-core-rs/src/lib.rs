@@ -84,6 +84,8 @@ pub mod error_codes;
 pub mod replication;
 #[cfg(not(test))]
 pub mod serializer;
+#[cfg(not(test))]
+pub mod copy_replication;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
