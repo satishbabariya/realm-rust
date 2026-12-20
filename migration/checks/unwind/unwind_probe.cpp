@@ -58,6 +58,7 @@
 #include <sys/stat.h>
 #include <fstream>
 #include <realm/table_view.hpp>
+#include <realm/version.hpp>
 #include <realm/list.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <algorithm>
@@ -3853,6 +3854,30 @@ void collection_checks()
     });
     coll_q(u, "m.a == 0");
     tr->rollback();
+    tr.reset();
+    db->close();
+    db.reset();
+    std::filesystem::remove_all(dir);
+}
+
+void version_checks()
+{
+    using namespace realm;
+    std::printf("version:\n");
+    alloc_begin();
+    std::string v = Version::get_version();
+    alloc_end("get_version");
+    std::printf("  get_version=%s cap=%zu\n", v.c_str(), v.capacity());
+    StringData e = Version::get_extra();
+    std::printf("  extra size=%zu nul=%d\n", e.size(), e.data() ? int(e.data()[0]) : -1);
+    const int vs[][3] = {{14, 14, 0}, {14, 14, 1}, {14, 13, 99}, {14, 15, 0}, {13, 99, 99}, {15, 0, 0},
+                         {14, 14, -1}, {-1, 0, 0}};
+    for (auto& t : vs)
+        std::printf("  is_at_least(%d,%d,%d)=%d extra('')=%d extra('a')=%d extra('\\xff')=%d\n", t[0], t[1], t[2],
+                    Version::is_at_least(t[0], t[1], t[2]), Version::is_at_least(t[0], t[1], t[2], ""),
+                    Version::is_at_least(t[0], t[1], t[2], "a"), Version::is_at_least(t[0], t[1], t[2], "\xff"));
+    std::printf("  has_feature debug=%d replication=%d other=%d\n", Version::has_feature(feature_Debug),
+                Version::has_feature(feature_Replication), Version::has_feature(Feature(7)));
 }
 
 void sort_descriptor_checks()
@@ -4264,6 +4289,7 @@ int main()
     set_checks();
     sort_descriptor_checks();
     collection_checks();
+    version_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
