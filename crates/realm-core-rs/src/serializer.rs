@@ -115,7 +115,7 @@ unsafe fn s_len(s: *const u8) -> usize {
     *fld::<usize>(s, L::StdString_len)
 }
 #[inline]
-unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
+pub(crate) unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
     core::slice::from_raw_parts(s_ptr(s), s_len(s))
 }
 #[inline]
@@ -124,7 +124,7 @@ unsafe fn s_is_local(s: *const u8) -> bool {
 }
 
 /// `std::string s;` / `std::string s("")`: empty, local buffer.
-unsafe fn s_init_empty(s: *mut u8) {
+pub(crate) unsafe fn s_init_empty(s: *mut u8) {
     std_string_from_bytes(s, b"");
 }
 
@@ -247,7 +247,7 @@ unsafe fn string_reserve(s: *mut u8, n: usize) {
 }
 
 /// `_M_append(p, n)`
-unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
+pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
     let len = s_len(s);
     let n = bytes.len();
     if len + n <= s_cap(s) {

@@ -40,6 +40,7 @@ use crate::to_string::{
     ostream_insert_long, ostream_insert_ulong, ostringstream_ctor, ostringstream_str, stringstream_ctor,
     stringstream_str, Ostream, OSTRINGSTREAM_WORDS, STRINGSTREAM_WORDS,
 };
+use crate::serializer::{s_append, s_bytes};
 use crate::unicode::{std_string_dispose, std_string_from_bytes, StringDataV};
 
 const _: () = assert!(L::Mixed_SIZE == 24 && L::Mixed_m_type == 0 && L::Mixed_int_val == 8);
@@ -1131,18 +1132,23 @@ pub unsafe extern "C-unwind" fn ostream_mixed(out: *mut Ostream, m: *const Mixed
 pub unsafe extern "C" fn to_string(ret: *mut u8, this: *const Mixed, max_size: usize) -> *mut u8 {
     let m = &*this;
     if is_type(m, T_STRING) {
+        // std::string ret = "\""; ret += std::string(string_val) (or the
+        // first max_size bytes + " ..."); ret += "\"";
         let (data, size) = data_val(m);
         let s = slice(data, size);
-        let mut text = Vec::with_capacity(size.min(max_size) + 6);
-        text.push(b'"');
+        std_string_from_bytes(ret, b"\"");
+        let mut tg = StdStringObj::new();
         if size <= max_size {
-            text.extend_from_slice(s);
+            std_string_from_bytes(tg.ptr(), s);
+            tg.constructed(std_string_dispose);
         } else {
-            text.extend_from_slice(&s[..max_size]);
-            text.extend_from_slice(b" ...");
+            std_string_from_bytes(tg.ptr(), &s[..max_size]);
+            tg.constructed(std_string_dispose);
+            s_append(tg.ptr(), b" ...");
         }
-        text.push(b'"');
-        std_string_from_bytes(ret, &text);
+        s_append(ret, s_bytes(tg.ptr()));
+        tg.destroy();
+        s_append(ret, b"\"");
         return ret;
     }
     if is_type(m, T_BINARY) {
@@ -1150,8 +1156,11 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: *const Mixed, max_size: u
         let (data, size) = data_val(m);
         let s = slice(data, size);
         let hex = &HEX_CHARS_WITH_PREFIX[8..];
-        let mut text = Vec::new();
-        text.push(b'"');
+        let mut ostr = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+        ostringstream_ctor(ostr.ptr());
+        ostr.constructed(destroy_ostringstream);
+        let o = ostr.ptr().add(L::StdOstringstream_ostream);
+        insert_char(o, b'"');
         let mut out_size = 0usize;
         let mut capped = false;
         for &byte in s {
@@ -1163,15 +1172,17 @@ pub unsafe extern "C" fn to_string(ret: *mut u8, this: *const Mixed, max_size: u
             let c = byte as i8;
             // hex_chars[c >> 4] with a signed char: index -8..-1 reads the
             // zero bytes in front of the array.
-            text.push(HEX_CHARS_WITH_PREFIX[(8 + (c >> 4) as isize) as usize]);
-            text.push(hex[(c & 0xF) as usize]);
-            text.push(b' ');
+            insert_char(o, HEX_CHARS_WITH_PREFIX[(8 + (c >> 4) as isize) as usize]);
+            insert_char(o, hex[(c & 0xF) as usize]);
+            insert_char(o, b' ');
         }
         if capped {
-            text.extend_from_slice(b"...");
+            insert_cstr(o, c"...");
         }
-        text.push(b'"');
-        std_string_from_bytes(ret, &text);
+        insert_char(o, b'"');
+        ostringstream_str(ret, ostr.ptr());
+        release_ostringstream_buf(ostr.ptr());
+        ostr.destroy();
         return ret;
     }
     if is_type(m, T_TIMESTAMP) {
