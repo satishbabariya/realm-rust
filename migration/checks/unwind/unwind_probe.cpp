@@ -107,6 +107,7 @@
 #include <openssl/evp.h>
 #include <dlfcn.h>
 #include <typeinfo>
+#include <cxxabi.h>
 #include <csignal>
 #include <thread>
 #include <typeinfo>
@@ -6903,15 +6904,382 @@ void group_writer_checks()
     std::printf("group_writer:\n");
     std::fflush(stdout);
     pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "gw fork");
+        return;
+    }
     if (pid == 0) {
-        personality(ADDR_NO_RANDOMIZE);
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
         setenv("RGW_CHILD", "1", 1);
         execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
         _exit(127);
     }
     int st = 0;
-    waitpid(pid, &st, 0);
-    check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "gw child");
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "gw child");
+}
+
+// ---- alloc_slab.cpp ----
+//
+// SlabAlloc is reached by every trace, but only through DB's happy path. Here
+// the free-block lists, slab growth, the translation tables, the read-only
+// free list, the header validation messages and the attach modes are driven
+// directly, and the allocation sequence of each phase is hashed.
+
+static void as_state(const char* what, realm::SlabAlloc& a)
+{
+    std::printf("  %s: total %zu allocated %zu commit %zu state %d baseline %zu tts %zu slabs", what,
+                a.get_total_size(), a.get_allocated_size(), a.get_commit_size(), int(a.m_free_space_state),
+                size_t(a.m_baseline.load()), a.m_translation_table_size);
+    for (auto& s : a.m_slabs)
+        std::printf(" [%zu %zu]", s.ref_end, s.size);
+    std::printf(" blocks");
+    for (auto& [sz, fb] : a.m_block_map) {
+        std::printf(" %d:", sz);
+        auto p = fb;
+        do {
+            std::printf("%zu,", p->ref);
+            p = p->next;
+        } while (p != fb);
+    }
+    std::printf(" ro");
+    for (auto& [r, s] : a.m_free_read_only)
+        std::printf(" %zu+%zu", r, s);
+    std::printf(" old_tr");
+    for (auto& t : a.m_old_translations)
+        std::printf(" %llu/%zu", (unsigned long long)t.replaced_at_version, t.translation_count);
+    std::printf(" total_slab %zu\n", realm::SlabAlloc::get_total_slab_size());
+}
+
+static void as_allocs(const char* what)
+{
+    g_alloc_log = false;
+    std::printf("    allocs %s: %zu fnv %016llx\n", what, g_alloc_len, (unsigned long long)gw_alloc_fnv());
+}
+
+template <class F>
+static void as_try(const char* label, const std::string& dir, F f)
+{
+    alloc_begin();
+    try {
+        f();
+        as_allocs(label);
+        std::printf("  %s: ok\n", label);
+    }
+    catch (const realm::Exception& e) {
+        as_allocs(label);
+        std::printf("  %s: %s code %d what \"%s\"\n", label, typeid(e).name(), int(e.code()),
+                    fifo_scrub(e.what(), dir).c_str());
+        if (auto fe = dynamic_cast<const realm::FileAccessError*>(&e))
+            std::printf("    path \"%s\" errno %d\n", fifo_scrub(std::string(fe->get_path()), dir).c_str(),
+                        fe->get_errno());
+    }
+    catch (const std::exception& e) {
+        as_allocs(label);
+        std::printf("  %s: %s what \"%s\"\n", label, typeid(e).name(), e.what());
+    }
+    catch (const realm::SlabAlloc::Retry&) {
+        as_allocs(label);
+        std::printf("  %s: SlabAlloc::Retry\n", label);
+    }
+    catch (...) {
+        as_allocs(label);
+        std::printf("  %s: other %s\n", label, abi::__cxa_current_exception_type()->name());
+    }
+}
+
+static uint32_t g_as_seed = 12345;
+static size_t as_rand(size_t n)
+{
+    g_as_seed = g_as_seed * 1103515245u + 12345u;
+    return (g_as_seed >> 8) % n;
+}
+
+static void as_write_file(const std::string& path, const std::string& bytes, size_t total = 0)
+{
+    FILE* f = std::fopen(path.c_str(), "wb");
+    std::fwrite(bytes.data(), 1, bytes.size(), f);
+    std::fclose(f);
+    if (total)
+        (void)truncate(path.c_str(), off_t(total));
+}
+
+static std::string as_header(uint64_t top0, uint64_t top1, const char* mn, uint8_t f0, uint8_t f1, uint8_t flags)
+{
+    std::string h(24, '\0');
+    std::memcpy(&h[0], &top0, 8);
+    std::memcpy(&h[8], &top1, 8);
+    std::memcpy(&h[16], mn, 4);
+    h[20] = char(f0);
+    h[21] = char(f1);
+    h[23] = char(flags);
+    return h;
+}
+
+static void as_churn(realm::SlabAlloc& a, const char* label)
+{
+    using namespace realm;
+    std::vector<MemRef> live;
+    Fnv h;
+    bool translated = true;
+    alloc_begin();
+    for (int round = 0; round < 6; ++round) {
+        for (int i = 0; i < 120; ++i) {
+            size_t sz = 8 * (1 + as_rand(round == 3 ? 40000 : 300));
+            MemRef m = a.alloc(sz);
+            translated = translated && a.translate(m.get_ref()) == m.get_addr();
+            NodeHeader::set_capacity_in_header(sz, m.get_addr());
+            h.add(m.get_ref());
+            live.push_back(m);
+        }
+        for (size_t i = 0; i < live.size();) {
+            if (as_rand(3) == 0) {
+                a.free_(live[i]);
+                live.erase(live.begin() + i);
+            }
+            else
+                ++i;
+        }
+        for (size_t i = 0; i < live.size(); i += 7) {
+            size_t cap = NodeHeader::get_capacity_from_header(live[i].get_addr());
+            size_t nsz = 8 * (1 + as_rand(500));
+            MemRef m = a.realloc_(live[i].get_ref(), live[i].get_addr(), std::min(cap, nsz), nsz);
+            NodeHeader::set_capacity_in_header(nsz, m.get_addr());
+            h.add(m.get_ref());
+            live[i] = m;
+        }
+    }
+    as_allocs(label);
+    check(translated, "as translate");
+    std::printf("  %s refs fnv %016llx live %zu\n", label, (unsigned long long)h.h, live.size());
+    as_state(label, a);
+    while (!live.empty()) {
+        size_t i = as_rand(live.size());
+        a.free_(live[i]);
+        live.erase(live.begin() + i);
+    }
+}
+
+static void alloc_slab_checks()
+{
+    using namespace realm;
+    std::printf("alloc_slab:\n");
+    char tmpl[] = "/tmp/unwind_asXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+
+    // Empty attachment: slab growth, free-block lists, fast-mapping tables.
+    {
+        alloc_begin();
+        SlabAlloc a;
+        a.attach_empty();
+        as_allocs("attach_empty");
+        as_state("empty", a);
+        as_churn(a, "churn");
+        as_state("all freed", a);
+        a.init_mapping_management(3);
+        alloc_begin();
+        a.purge_old_mappings(2, 4);
+        as_allocs("purge 2");
+        as_state("purged 2", a);
+        alloc_begin();
+        a.reset_free_space_tracking();
+        as_allocs("reset");
+        as_state("reset", a);
+        as_churn(a, "churn2");
+        alloc_begin();
+        a.purge_old_mappings(4, 5);
+        as_allocs("purge 4");
+        as_state("purged 4", a);
+        // Free-space tracking lost / busy critical section.
+        a.m_free_space_state = SlabAlloc::free_space_Invalid;
+        as_try("alloc invalid", dir, [&] {
+            a.alloc(64);
+        });
+        as_try("consolidate invalid", dir, [&] {
+            a.consolidate_free_read_only();
+        });
+        as_try("get_free_read_only invalid", dir, [&] {
+            a.get_free_read_only();
+        });
+        a.m_free_space_state = SlabAlloc::free_space_Clean;
+        reinterpret_cast<std::atomic<bool>*>(&a.changes)->store(true);
+        as_try("alloc busy", dir, [&] {
+            a.alloc(64);
+        });
+        reinterpret_cast<std::atomic<bool>*>(&a.changes)->store(false);
+        alloc_begin();
+        a.detach();
+        as_allocs("detach");
+        as_state("detached", a);
+    }
+
+    // User buffers: header validation and the read-only free list.
+    {
+        auto buf_case = [&](const char* label, std::string bytes) {
+            SlabAlloc a;
+            as_try(label, dir, [&] {
+                ref_type top = a.attach_buffer(bytes.data(), bytes.size());
+                std::printf("    top %zu\n", top);
+            });
+        };
+        buf_case("buf too small", std::string(16, 'x'));
+        buf_case("buf odd size", as_header(0, 0, "T-DB", 0, 0, 0) + "abc");
+        buf_case("buf mnemonic", as_header(8, 0, "XXXX", 9, 0, 0) + std::string(8, '\0'));
+        buf_case("buf unaligned top", as_header(12, 0, "T-DB", 24, 0, 0) + std::string(8, '\0'));
+        buf_case("buf top outside", as_header(0, 64, "T-DB", 24, 24, 1) + std::string(8, '\0'));
+        buf_case("buf streaming small", as_header(~0ull, 0, "T-DB", 24, 0, 0) + std::string(8, '\0'));
+        std::string footer(16, '\0');
+        uint64_t ftop = 24, cookie = 0x3034125237E526C8ULL, bad = 77;
+        std::memcpy(&footer[0], &ftop, 8);
+        std::memcpy(&footer[8], &bad, 8);
+        buf_case("buf bad cookie", as_header(~0ull, 0, "T-DB", 24, 0, 0) + std::string(8, '\0') + footer);
+        std::memcpy(&footer[8], &cookie, 8);
+        buf_case("buf streaming", as_header(~0ull, 0, "T-DB", 24, 0, 0) + std::string(8, '\0') + footer);
+        std::string s = as_header(~0ull, 0, "T-DB", 24, 0, 0) + std::string(8, '\0') + footer;
+        std::printf("  get_top_ref streaming %zu plain %zu\n", SlabAlloc::get_top_ref(s.data(), s.size()),
+                    SlabAlloc::get_top_ref(as_header(16, 40, "T-DB", 0, 0, 1).data(), 24));
+
+        // A buffer of fake nodes; frees below the baseline go to the
+        // read-only free list and are merged with their neighbours.
+        std::vector<char> b(4096, 0);
+        std::string hd = as_header(0, 0, "T-DB", 24, 24, 0);
+        std::memcpy(b.data(), hd.data(), 24);
+        SlabAlloc a;
+        a.attach_buffer(b.data(), b.size());
+        a.m_free_space_state = SlabAlloc::free_space_Dirty;
+        auto node = [&](size_t ref, size_t n) {
+            char* p = b.data() + ref;
+            NodeHeader::set_wtype_in_header(NodeHeader::wtype_Ignore, p);
+            NodeHeader::set_width_in_header(1, p);
+            NodeHeader::set_size_in_header(n, p);
+        };
+        size_t frees[][2] = {{512, 40}, {1024, 56}, {256, 8}, {576, 100}, {448, 48}, {1088, 8}, {2048, 1000},
+                             {320, 24}, {3072, 16}, {768, 200}, {400, 40}};
+        alloc_begin();
+        for (auto& f : frees) {
+            node(f[0], f[1]);
+            a.free_(f[0], b.data() + f[0]);
+        }
+        as_allocs("ro frees");
+        as_state("ro", a);
+        std::printf("  consolidate %zu\n", a.consolidate_free_read_only());
+        a.detach();
+    }
+
+    // In-memory buffers.
+    {
+        alloc_begin();
+        SlabAlloc a;
+        a.init_in_memory_buffer();
+        as_allocs("in-memory");
+        as_state("in-memory", a);
+        alloc_begin();
+        a.resize_file(4096);
+        a.resize_file(64 * 1024 * 1024 + 4096);
+        a.update_reader_view(64 * 1024 * 1024 + 4096);
+        as_allocs("in-memory grow");
+        as_state("in-memory grow", a);
+        std::printf("  file size %zu pos %td %td\n", a.get_file_size(),
+                    a.translate_memory_pos(100) - a.m_virtual_file_buffer[0].addr,
+                    a.translate_memory_pos(64 * 1024 * 1024 + 8) - a.m_virtual_file_buffer[1].addr);
+        as_churn(a, "in-memory churn");
+        a.detach();
+    }
+
+    // Files.
+    {
+        std::string good = as_header(0, 0, "T-DB", 24, 0, 0);
+        auto file_case = [&](const char* label, const std::string& name, const std::string* bytes, size_t total,
+                             auto setup) {
+            std::string path = dir + "/" + name;
+            if (bytes)
+                as_write_file(path, *bytes, total);
+            SlabAlloc a;
+            SlabAlloc::Config cfg;
+            setup(cfg);
+            as_try(label, dir, [&] {
+                ref_type top = a.attach_file(path, cfg);
+                std::printf("    top %zu clear %d baseline %zu mappings %zu file %zu streaming %d fmt %d\n", top,
+                            int(cfg.clear_file), a.get_baseline(), a.m_mappings.size(), a.get_file_size(),
+                            int(a.is_file_on_streaming_form()), a.get_committed_file_format_version());
+                as_state("    attached", a);
+                bool realigned = a.align_filesize_for_mmap(top, cfg);
+                std::printf("    align %d attached %d\n", int(realigned), int(a.is_attached()));
+            });
+        };
+        auto none = [](SlabAlloc::Config&) {};
+        file_case("file missing", "missing.realm", nullptr, 0, [](SlabAlloc::Config& c) {
+            c.no_create = true;
+        });
+        file_case("file new", "new.realm", nullptr, 0, none);
+        std::string empty;
+        file_case("file ro empty", "empty.realm", &empty, 0, [](SlabAlloc::Config& c) {
+            c.read_only = true;
+        });
+        std::string junk(4096, 'j');
+        file_case("file junk", "junk.realm", &junk, 0, none);
+        file_case("file junk cleared", "junk2.realm", &junk, 0, [](SlabAlloc::Config& c) {
+            c.is_shared = c.session_initiator = c.clear_file_on_error = true;
+        });
+        std::string small(10, 's');
+        file_case("file small", "small.realm", &small, 0, none);
+        file_case("file unaligned", "unaligned.realm", &good, 4104, none);
+        file_case("file unaligned shared", "unaligned2.realm", &good, 4104, [](SlabAlloc::Config& c) {
+            c.is_shared = true;
+        });
+        file_case("file big", "big.realm", &good, 64 * 1024 * 1024 + 8192, none);
+
+        // Streaming form: attach, then convert the header in place.
+        std::string sf = as_header(~0ull, 0, "T-DB", 24, 0, 0) + std::string(40, '\0');
+        std::string ft(16, '\0');
+        uint64_t ftop = 24, cookie = 0x3034125237E526C8ULL;
+        std::memcpy(&ft[0], &ftop, 8);
+        std::memcpy(&ft[8], &cookie, 8);
+        sf += ft;
+        std::string spath = dir + "/stream.realm";
+        as_write_file(spath, sf);
+        {
+            SlabAlloc a;
+            SlabAlloc::Config cfg;
+            cfg.is_shared = cfg.session_initiator = true;
+            as_try("file streaming", dir, [&] {
+                ref_type top = a.attach_file(spath, cfg);
+                std::printf("    top %zu streaming %d\n", top, int(a.is_file_on_streaming_form()));
+                a.convert_from_streaming_form(top);
+                std::printf("    streaming %d\n", int(a.is_file_on_streaming_form()));
+            });
+            size_t sz = 0;
+            std::printf("  stream file %zu fnv %016llx\n", sz,
+                        (unsigned long long)gw_file_fnv(spath, sz));
+        }
+
+        // Two sections: a cross-over mapping at the boundary.
+        {
+            std::string bpath = dir + "/xover.realm";
+            as_write_file(bpath, good, 2 * 64 * 1024 * 1024 + 4096);
+            SlabAlloc a;
+            SlabAlloc::Config cfg;
+            as_try("file xover", dir, [&] {
+                a.attach_file(bpath, cfg);
+                as_state("    xover", a);
+                auto& txl = a.m_ref_translation_ptr.load()[0];
+                a.get_or_add_xover_mapping(txl, 0, 64 * 1024 * 1024 - 16, 64);
+                a.get_or_add_xover_mapping(txl, 0, 64 * 1024 * 1024 - 16, 64);
+                std::printf("    xover base %zu mapped %d entry %d\n", txl.xover_mapping_base,
+                            int(txl.xover_mapping_addr.load() != nullptr),
+                            int(a.m_mappings[0].xover_mapping.is_attached()));
+                a.reset_free_space_tracking();
+                a.alloc(64);
+                as_state("    xover alloc", a);
+            });
+        }
+    }
+    std::string cmd = "rm -rf " + dir;
+    check(std::system(cmd.c_str()) == 0, "as cleanup");
 }
 
 int main()
@@ -7016,6 +7384,7 @@ int main()
     file_checks();
     encrypted_file_mapping_checks();
     group_writer_checks();
+    alloc_slab_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

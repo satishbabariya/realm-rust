@@ -3449,3 +3449,37 @@ personality(ADDR_NO_RANDOMIZE), like the diff-test's `setarch -R`.
 Controls caught (4/4): multimap equal-key order (diff-test + unwind);
 vector growth `n + 1` (unwind alloc hash); backdate disabled (unwind,
 after adding the pinned-chain phase); evacuation limit `2*used`.
+
+## Unit 84: alloc_slab.cpp
+- All 64 T symbols of alloc_slab.o, plus Slab D1/D2, the SlabAlloc vtable/
+  TI/TS, SlabAlloc::Retry TI/TS and the anonymous-namespace
+  InvalidFreeSpace (vmi TI, TS `*N12_GLOBAL__N_116InvalidFreeSpaceE`).
+  Layout from the probe: SlabAlloc 480, MapEntry 104 (xover at 56),
+  OldMapping 56, OldRefTranslation 24, RefTranslation 56.
+- InvalidDatabase moved to exceptions.rs (vtable/TI/D0-D2 + C1/C2): its ctor
+  formats "Failed to open Realm file at path '%1': %2", or "Failed to memory
+  buffer:" + msg for an empty path. Code 1021, errno 0.
+- Typed catch clauses (validate_header's InvalidDatabase rethrow,
+  attach_file's FileAccessError, DecryptionFailed) are global_asm catch
+  frames: write the C++ with try/catch, `g++ -O2 -S
+  -fno-reorder-blocks-and-partition -fcf-protection=full`, rename the labels,
+  skip DW.refs another module already defines (codegen-units = 1 means one
+  asm blob). do_free's read-only path is catch(...) -> try_catch_all.
+- C++ destroys a throw operand's string temporaries BEFORE __cxa_throw (the
+  exception object is allocated first). Checked in the oracle disasm.
+- `new RefTranslation[n]()` = `_Znam(n*56+8)` with the count cookie first;
+  delete[] = `_ZdaPvm(p-8, n*56+8)`.
+- std::map<int|size_t, ...> helpers are generic over a Key trait; emplace
+  allocates the node before finding the position (libstdc++ order).
+- Probe: RaceDetector::busy is default-private (`#define private public`
+  doesn't reach it) - reach it with reinterpret_cast<std::atomic<bool>*>.
+Gate: diff-test, plus `alloc_slab_checks()`: churn through alloc/free/
+realloc with the allocation hash, purge/reset, an invalid free space state,
+a busy race detector, header validation of buffers, read-only frees, an
+in-memory slab, file attaches (missing, new, empty read-only, junk, junk
+cleared, small, unaligned, unaligned shared -> Retry, 64 MB), the streaming
+form + conversion (file hash), and an xover mapping on a 128 MB sparse file.
+Controls caught (3/3): grow_slab without the already-allocated floor
+(unwind only - traces never grow a third slab); push_freelist_entry at the
+tail (diff-test `mixed` + unwind); find_larger without the BB+FB overhead
+(8 traces + unwind).
