@@ -45,6 +45,7 @@
 #include <realm/db_options.hpp>
 #include <realm/util/time.hpp>
 #include <realm/util/demangle.hpp>
+#include <realm/util/basic_system_errors.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -1069,6 +1070,33 @@ void demangle_checks()
     std::printf("typeid: %s\n", util::get_type_name<std::vector<std::pair<int, std::string>>>().c_str());
 }
 
+void basic_system_errors_checks()
+{
+    using namespace realm;
+    std::printf("basic_system_errors\n");
+    const std::error_category& cat = util::error::basic_system_error_category();
+    std::printf("name %s, same %d, type %s\n", cat.name(), int(&cat == &util::error::basic_system_error_category()),
+                typeid(cat).name());
+    const int values[] = {0, EINVAL, ENOMEM, ECANCELED, EPIPE, EAGAIN, ENOENT, -1, 9999, 1 << 30};
+    for (int v : values) {
+        std::error_code ec = util::make_basic_system_error_code(v);
+        std::string m = ec.message();
+        std::error_condition cond = ec.default_error_condition();
+        std::printf("%d: same cat %d, message [%s] cap %zu, cond %d same cat %d, equiv %d %d, == generic %d\n",
+                    ec.value(), int(&ec.category() == &cat), m.c_str(), m.capacity(), cond.value(),
+                    int(&cond.category() == &cat), int(cat.equivalent(v, cond)), int(cat.equivalent(ec, v)),
+                    int(ec == std::errc::invalid_argument));
+    }
+    std::error_code ec = util::error::make_error_code(util::error::broken_pipe);
+    std::printf("enum: %d %s\n", ec.value(), ec.category().name());
+    try {
+        throw std::system_error(util::error::make_error_code(util::error::no_memory), "probe");
+    }
+    catch (const std::system_error& e) {
+        std::printf("system_error: %s\n", e.what());
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -1124,6 +1152,7 @@ int main()
     backup_checks();
     time_checks();
     demangle_checks();
+    basic_system_errors_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
