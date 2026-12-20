@@ -61,6 +61,9 @@
 #include <realm/util/backtrace.hpp>
 #include <realm/util/sha_crypto.hpp>
 #include <realm/column_binary.hpp>
+#include <realm/global_key.hpp>
+#include <locale>
+#include <iterator>
 #include <openssl/evp.h>
 #include <dlfcn.h>
 #include <typeinfo>
@@ -1676,6 +1679,132 @@ void column_binary_checks()
     col.destroy();
 }
 
+// global_key.cpp: stream insertion (including the inlined manipulators and
+// fill initialisation), to_string, from_string, extraction, and the Mixed
+// constructor.
+namespace {
+int g_widen_calls = 0;
+struct LoggingCtype : std::ctype<char> {
+    char do_widen(char c) const override
+    {
+        ++g_widen_calls;
+        return c;
+    }
+};
+void gk_stream_state(const char* label, std::ostream& os, const std::string& text)
+{
+    std::printf("  %s: \"%s\" width %ld flags %x fill '%c' state %d\n", label, text.c_str(), long(os.width()),
+                unsigned(os.flags()), os.fill(), int(os.rdstate()));
+}
+} // namespace
+
+void global_key_checks()
+{
+    using namespace realm;
+    std::printf("global_key:\n");
+    const GlobalKey keys[] = {GlobalKey(0, 0), GlobalKey(1, 2), GlobalKey(0xabc, 0x12345),
+                              GlobalKey(~0ull, ~0ull), GlobalKey(0x10000, 0xffff), GlobalKey()};
+    for (const auto& k : keys) {
+        std::ostringstream os;
+        os << k;
+        gk_stream_state("fresh", os, os.str());
+        std::string t = k.to_string();
+        std::printf("    to_string \"%s\" cap %zu\n", t.c_str(), t.capacity());
+    }
+    {
+        std::ostringstream os;
+        os.width(9);
+        os.setf(std::ios_base::left | std::ios_base::oct | std::ios_base::showbase | std::ios_base::uppercase);
+        os.fill('*');
+        os << 'x' << GlobalKey(0xBEEF, 0xA) << 12 << '|';
+        gk_stream_state("preset", os, os.str());
+    }
+    {
+        std::ostringstream os;
+        os.imbue(std::locale(std::locale::classic(), new LoggingCtype));
+        g_widen_calls = 0;
+        os << GlobalKey(3, 4);
+        int first = g_widen_calls;
+        os << GlobalKey(5, 6);
+        gk_stream_state("custom ctype", os, os.str());
+        std::printf("    widen calls %d then %d\n", first, g_widen_calls);
+    }
+    {
+        std::ostringstream os;
+        os.setstate(std::ios_base::badbit);
+        os << GlobalKey(7, 8);
+        gk_stream_state("bad stream", os, os.str());
+    }
+    const char* inputs[] = {"{0-0}", "{1-2}", "{abc-DEF}", "{ffffffffffffffff-ffffffffffffffff}",
+                            "{10000000000000000-1}", "{1-10000000000000000}", "{0-}", "{-1}", "{1-2-3}",
+                            "{1-2", "1-2}", "{1}", "{}", "{1-2}x", " {1-2}", "{0x1-2}", "{1 -2}", "{g-1}",
+                            "{0b1-1}", "{12345678-9abcdef0}", "{-}", "{--}", "{1--}"};
+    for (const char* in : inputs) {
+        try {
+            GlobalKey k = GlobalKey::from_string(StringData(in));
+            std::printf("  from_string \"%s\": hi %llx lo %llx\n", in, (unsigned long long)k.hi(),
+                        (unsigned long long)k.lo());
+        }
+        catch (const InvalidArgument& e) {
+            std::printf("  from_string \"%s\": InvalidArgument code %d \"%s\"\n", in, int(e.code()), e.what());
+        }
+    }
+    const char* streams[] = {"{1-2}", "   {a-b}rest", "{zz-1}tail", "{1-2", "", "   ", "{1-2}{3-4}", "x}y",
+                             "{12345678-9abcdef0}{1}", "{0-0}"};
+    for (const char* in : streams) {
+        for (int noskip = 0; noskip < 2; ++noskip) {
+            std::istringstream is(in);
+            if (noskip)
+                is >> std::noskipws;
+            GlobalKey k(5, 5);
+            std::string seen;
+            for (int i = 0; i < 3; ++i) {
+                is >> k;
+                char b[80];
+                std::snprintf(b, sizeof b, "[%llx-%llx st%d]", (unsigned long long)k.hi(),
+                              (unsigned long long)k.lo(), int(is.rdstate()));
+                seen += b;
+                if (!is)
+                    break;
+            }
+            is.clear();
+            std::string rest((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+            std::printf("  extract%s \"%s\": %s rest \"%s\"\n", noskip ? " noskipws" : "", in, seen.c_str(),
+                        rest.c_str());
+        }
+    }
+    {
+        std::istringstream is("{zz}");
+        is.exceptions(std::ios_base::failbit);
+        GlobalKey k(5, 5);
+        try {
+            is >> k;
+            std::printf("  extract with exceptions: no throw\n");
+        }
+        catch (const std::ios_base::failure&) {
+            std::printf("  extract with exceptions: ios_base::failure, key %llx-%llx\n", (unsigned long long)k.hi(),
+                        (unsigned long long)k.lo());
+        }
+    }
+    const Mixed pks[] = {Mixed(),
+                         Mixed(int64_t(0)),
+                         Mixed(int64_t(-1)),
+                         Mixed(int64_t(123456789)),
+                         Mixed(StringData("")),
+                         Mixed(StringData("abc")),
+                         Mixed(StringData("a much longer primary key string value")),
+                         Mixed(ObjectId("0123456789abcdef01234567")),
+                         Mixed(UUID("01234567-89ab-cdef-fedc-ba9876543210")),
+                         Mixed(true),
+                         Mixed(2.5),
+                         Mixed(Timestamp(1, 2))};
+    for (const auto& m : pks) {
+        GlobalKey k(m);
+        std::printf("  GlobalKey(Mixed type %d): hi %016llx lo %016llx\n", m.is_null() ? -1 : int(m.get_type()),
+                    (unsigned long long)k.hi(), (unsigned long long)k.lo());
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -1739,6 +1868,7 @@ int main()
     backtrace_checks();
     sha_crypto_checks();
     column_binary_checks();
+    global_key_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
