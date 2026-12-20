@@ -2905,3 +2905,43 @@ by a guard. `DescriptorOrdering::append(&&)` clears the source slot only after
 the push succeeds. Normal paths are unchanged (verify: byte- and
 heap-identical). Not changed: `max_element` on an empty IndexPairs in the
 Sorter ctor. The oracle dereferences `end()` there too.
+
+## Unit 62: collection.cpp
+
+Ports `Collection::get_any` (the RQL path walker over nested Mixed
+lists/dictionaries and typed links), `Collection` vtable/RTTI/dtors,
+`CollectionBase::do_init_from_parent` and `out_of_bounds`, and the `_impl`
+helpers (`virtual2real` x2, `real2virtual`, `update_unresolved`,
+`check_for_last_unresolved`, `get_collection_size_from_ref`).
+
+- **Weak-thunk technique (new, reusable):** collection.cpp.o is the FIRST
+  archive definer of `BPlusTree<StringData>` / `BPlusTree<Mixed>` vtables,
+  RTTI and weak members (C1/D1, `get`). Referencing them from Rust would
+  re-extract the .o. Instead, a `global_asm!` thunk declares the target
+  `.weak` and jumps through the GOT (`jmp *SYM@GOTPCREL(%rip)`). A weak
+  UNDEFINED reference never extracts an archive member, so the symbol binds
+  to whichever later member (list.cpp.o, dictionary.cpp.o, ...) defines it.
+  Use this whenever a needed comdat's first definer is the unit being ported
+  and other linked members also emit it.
+- **String leaves:** a `BPlusTree<StringData>` leaf is an `ArrayString`
+  (base +16), whose size is NOT `Array::size()` of the leaf (it holds an
+  `Array*` + storage union). Use `array_string::size`. The first build
+  segfaulted in `ArrayStringShort::find_first` for this reason.
+- **out_of_bounds:** C++ allocates the exception first, then evaluates the
+  `util::format` args right to left (property name, then class name through
+  `get_obj()` vslot, then `get_collection_type` vslot 40). The short path is
+  printed through a callback Printable calling
+  `operator<<(ostream&, const vector<PathElement>&)`; the front path element is
+  erased with copy-assign (PathElement has a user-declared copy-assign, so
+  vector::erase uses it).
+- **Mixed by value:** `get_any(QueryCtrlBlock&, Mixed, size_t)` takes the
+  24-byte trivially-copyable Mixed in memory (repr(C) struct by value).
+- `virtual2real(tree, ndx)` returns `ndx - adjust` (tombstones BEFORE ndx);
+  it is only used by `Lst<ObjKey>::translate_index` for replication.
+- Coverage: diff-test traces reach get_any/dtors/do_init_from_parent, but none
+  of six controls was caught by traces. `collection_checks()` in the unwind
+  probe catches all six: real2virtual not subtracting; dictionary size from
+  top array; virtual2real/update_unresolved/check_for_last_unresolved with the
+  unresolved test inverted; missing NULL for a missing dictionary key. A
+  lower_bound -> upper_bound control is EQUIVALENT (a live index is never a
+  tombstone index), so it is not a useful control.

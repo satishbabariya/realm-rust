@@ -63,3 +63,4 @@ util/logger.cpp
 table_view.cpp
 set.cpp
 sort_descriptor.cpp
+collection.cpp
