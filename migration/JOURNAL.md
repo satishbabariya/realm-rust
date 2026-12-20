@@ -2945,3 +2945,30 @@ helpers (`virtual2real` x2, `real2virtual`, `update_unresolved`,
   unresolved test inverted; missing NULL for a missing dictionary key. A
   lower_bound -> upper_bound control is EQUIVALENT (a live index is never a
   tombstone index), so it is not a useful control.
+
+## Skipped: collection_parent.cpp (again, with numbers)
+
+`create_collection<>` inlines the constructors of ~30 Lst/Set/LnkLst/LnkSet/
+Dictionary types. The Lst vtables come from list.cpp.o, but collection_parent
+.cpp.o is the ONLY definer of 14 `Set<T>` vtables (Set<long>, Set<optional<..>>,
+Set<UUID>, ...). Each vtable drags ~45 weak template members, so porting would
+mean ~600 functions in Rust. The objects themselves are simple (a dump of the
+constructed bytes: vptrs at +0/+8|+16, ObjCollectionParent vptr after them,
+ColKey at +136 for Lst, nullable byte at +160). Revisit after set/list
+templates are Rust-owned.
+
+## Unit 63: version.cpp
+
+Not linked into trace_runner (nothing calls it), so the gate is the unwind
+probe's `version_checks()`: `get_version()` string/capacity/allocations,
+`get_extra()`, `is_at_least` over a grid including the extra-string compare,
+and `has_feature`. `get_version` keeps the C++ `std::stringstream` sequence
+(ctor, `operator<<(int)`, `__ostream_insert`, `str()`, release buffer, dtor).
+Controls caught: patch number; replication feature; `StringData <` on equal
+prefixes. A signed/unsigned-char control is EQUIVALENT here: the left side is
+always the empty `REALM_VERSION_EXTRA`, so no characters are compared.
+
+PR 74 review follow-ups in the same commit: `collection_checks()` removes its
+temp directory; size asserts for collection.rs ABI structs; the weak thunks
+now test the GOT entry and abort with a message (instead of jumping to 0) if a
+target is ever not linked.

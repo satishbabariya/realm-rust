@@ -63,6 +63,7 @@ unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MixedV([u64; 3]);
+const _: () = assert!(core::mem::size_of::<MixedV>() == L::Mixed_SIZE);
 
 impl MixedV {
     const NULL: MixedV = MixedV([0; 3]);
@@ -82,6 +83,7 @@ pub struct TableRef {
     ptr: *mut u8,
     ver: u64,
 }
+const _: () = assert!(core::mem::size_of::<TableRef>() == 16);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -89,6 +91,7 @@ struct StringData {
     data: *const u8,
     size: usize,
 }
+const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -168,26 +171,57 @@ core::arch::global_asm!(
     ".hidden realm_rs_bpt_string_c1",
     ".globl realm_rs_bpt_string_c1",
     "realm_rs_bpt_string_c1:",
-    "    jmp *_ZN5realm9BPlusTreeINS_10StringDataEEC1ERNS_9AllocatorE@GOTPCREL(%rip)",
+    "    movq _ZN5realm9BPlusTreeINS_10StringDataEEC1ERNS_9AllocatorE@GOTPCREL(%rip), %rax",
+    "    testq %rax, %rax",
+    "    jz realm_rs_collection_weak_missing",
+    "    jmp *%rax",
     ".hidden realm_rs_bpt_string_d1",
     ".globl realm_rs_bpt_string_d1",
     "realm_rs_bpt_string_d1:",
-    "    jmp *_ZN5realm9BPlusTreeINS_10StringDataEED1Ev@GOTPCREL(%rip)",
+    "    movq _ZN5realm9BPlusTreeINS_10StringDataEED1Ev@GOTPCREL(%rip), %rax",
+    "    testq %rax, %rax",
+    "    jz realm_rs_collection_weak_missing",
+    "    jmp *%rax",
     ".hidden realm_rs_bpt_mixed_c1",
     ".globl realm_rs_bpt_mixed_c1",
     "realm_rs_bpt_mixed_c1:",
-    "    jmp *_ZN5realm9BPlusTreeINS_5MixedEEC1ERNS_9AllocatorE@GOTPCREL(%rip)",
+    "    movq _ZN5realm9BPlusTreeINS_5MixedEEC1ERNS_9AllocatorE@GOTPCREL(%rip), %rax",
+    "    testq %rax, %rax",
+    "    jz realm_rs_collection_weak_missing",
+    "    jmp *%rax",
     ".hidden realm_rs_bpt_mixed_d1",
     ".globl realm_rs_bpt_mixed_d1",
     "realm_rs_bpt_mixed_d1:",
-    "    jmp *_ZN5realm9BPlusTreeINS_5MixedEED1Ev@GOTPCREL(%rip)",
+    "    movq _ZN5realm9BPlusTreeINS_5MixedEED1Ev@GOTPCREL(%rip), %rax",
+    "    testq %rax, %rax",
+    "    jz realm_rs_collection_weak_missing",
+    "    jmp *%rax",
     ".hidden realm_rs_bpt_mixed_get",
     ".globl realm_rs_bpt_mixed_get",
     "realm_rs_bpt_mixed_get:",
-    "    jmp *_ZNK5realm9BPlusTreeINS_5MixedEE3getEm@GOTPCREL(%rip)",
+    "    movq _ZNK5realm9BPlusTreeINS_5MixedEE3getEm@GOTPCREL(%rip), %rax",
+    "    testq %rax, %rax",
+    "    jz realm_rs_collection_weak_missing",
+    "    jmp *%rax",
     ".popsection",
     options(att_syntax)
 );
+
+/// Reached from a thunk whose weak target was not linked. The C++ would have
+/// had the definition in collection.cpp.o; fail loudly instead of jumping to 0.
+#[no_mangle]
+pub extern "C" fn realm_rs_collection_weak_missing() -> ! {
+    let msg = b"realm-core-rs: collection.rs weak thunk target is not linked\n";
+    unsafe {
+        write(2, msg.as_ptr(), msg.len());
+        abort()
+    }
+}
+
+extern "C" {
+    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn abort() -> !;
+}
 
 extern "C-unwind" {
     fn realm_rs_bpt_string_c1(this: *mut u8, alloc: *const u8);
@@ -878,6 +912,7 @@ extern "C" {
 
 #[repr(C)]
 pub struct Slot(*const u8);
+const _: () = assert!(core::mem::size_of::<Slot>() == 8);
 unsafe impl Sync for Slot {}
 
 #[export_name = "_ZTSN5realm10CollectionE"]
