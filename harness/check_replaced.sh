@@ -31,8 +31,18 @@ while IFS= read -r line; do
   [ -z "$u" ] && continue
   n=$((n + 1))
   obj="$(basename "$u").o"
+  # Match only the archive the unit is built into: the object-store and the C API
+  # have unrelated files with the same basename (set.cpp, list.cpp, ...), and
+  # matching any archive reported those as the core unit still being linked.
+  case "$u" in
+    object-store/c_api/*) lib=librealm-ffi-static.a ;;
+    object-store/*)       lib=librealm-object-store.a ;;
+    parser/*)             lib=librealm-parser.a ;;
+    *)                    lib=librealm.a ;;
+  esac
   # GNU ld:  librealm.a(foo.cpp.o)    ld64:  librealm.a[12](foo.cpp.o)
-  if grep -qF "($obj)" "$map"; then
+  # The archive may be preceded by a directory, never by another name character.
+  if grep -qE "(^|[/[:space:]])${lib//./\\.}(\\[[0-9]+\\])?\\(${obj//./\\.}\\)" "$map"; then
     printf '  C++ STILL LINKED %s (%s extracted from an archive)\n' "$u" "$obj"
     bad=1
   else

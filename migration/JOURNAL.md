@@ -2815,3 +2815,16 @@ Negative controls (diff-test):
 | `sz` not refreshed after a non-indexpair descriptor | not caught |
 
 The uncaught ones are coverage gaps of the traces, not of the port.
+
+## Harness: check_replaced.sh matches the unit's own archive (owner-approved)
+
+Satish approved this change on 2026-12-20 (decision card). The link check used
+to fail a core unit when any archive had an object with the same basename:
+object-store and the C API have their own `set.cpp`, `list.cpp`,
+`dictionary.cpp`, ... The check now picks the archive from the manifest path
+(`parser/` → librealm-parser.a, `object-store/c_api/` → librealm-ffi-static.a,
+`object-store/` → librealm-object-store.a, everything else → librealm.a) and
+matches `<archive>(<basename>.o)` or the ld64 `<archive>[N](<basename>.o)`
+form, preceded by a path separator or white space. Verified on synthetic maps:
+an object-store `set.cpp.o` passes, a core `librealm.a(set.cpp.o)` (GNU or
+ld64 form) still fails, and the 59 current units all pass.
