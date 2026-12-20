@@ -2524,3 +2524,37 @@ Negative controls (unwind-check):
 | `exception_to_status` copies the status without a reference | caught (crash) |
 | typeinfo name `*` not skipped | caught |
 | `FileAccessError` drops `m_errno` | caught |
+
+## error_codes.cpp (unit 54)
+
+- The `error_categories` switch and the 160-row `string_to_error_code` table
+  are transcribed by `migration/tools/gen_error_codes.py` into
+  `error_codes_tables.rs`, case label by case label and row by row in source
+  order; enumerator and category values come from compiling a printer
+  against the upstream headers. No static initialisation: `ErrorCodesMap`'s
+  constructor is empty without `REALM_DEBUG`, and exceptions.o has no
+  `.init_array`.
+- `error_string` / `operator<<` return the first row with the code (codes are
+  unique, so order only matters for that rule), `"unknown"` (7) otherwise.
+- `from_string` is `std::lower_bound` with `strncmp(row.name, name.data(),
+  name.size()) < 0` (a prefix compare: `"Bad"` lands on the first `Bad*` row),
+  then `strlen(row) == size && memcmp(name, row, size) == 0`; the view need
+  not be NUL-terminated.
+- `get_all_codes` / `get_all_names` / `get_error_list` grow their vectors as
+  the inlined `push_back` / `emplace_back` do: capacity `size + max(size,
+  1)`, new buffer, copy, sized delete of the old one (allocation logs
+  `+4 +8 -4 ... +1024 -512` for codes).
+- Probe `error_codes_checks()`: every code's name, categories, round trip and
+  `operator<<`, odd codes, categories for -10..5000, `from_string` on
+  prefixes, case changes, empty/null and non-terminated views, the three
+  lists with allocation logs.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| lower_bound predicate `<= 0` | caught |
+| vector growth `max(size, 2)` | caught |
+| `"Unknown"` for an unknown code | caught |
+| `error_string` searches from the end | not caught: equivalent (all codes are unique) |
+| `OperationAborted` dropped from the runtime_error arm | caught |
