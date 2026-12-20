@@ -3076,3 +3076,23 @@ case-folded duplicates, non-ASCII and long names; prints both trees' shape and
 colours, allocation logs, parse results, and `util::Enum` << / >>).
 Controls caught (4): ignore_case fold skipped; duplicate-value insert; parse
 always found; inverted insertion side.
+
+## Unit 71: util/json_parser.cpp
+
+`JSONParser::ErrorCategory` (exported vtable/RTTI/D0-D2, `name`, `message`;
+other values hit `REALM_UNREACHABLE` at line 68), the constant-initialized
+`JSONParser::error_category` object, `make_error_condition`, and
+`Event::unescape_string`. The `.init_array` atexit registration of
+`~ErrorCategory` is not mirrored (exit-time only, as in unit 64). Quirks kept:
+surrogate pairs combine without `+ 0x10000`; hex test is libc `isxdigit` on
+the sign-extended char; an invalid `\u` writes `\u` and the rest is copied as
+text; a trailing lone `\` is dropped; the asserts are compiled out.
+Gate: `json_parser_checks()` in the unwind probe (category, conditions,
+unreachable report in a child, 32 escape bodies, a real parse). A first
+boundary control (`i + 4 <= size`) was equivalent because the byte after the
+body was always the closing quote; two raw ranges ending in a hex digit now
+catch it. Controls caught (5): surrogate +0x10000; both length tests; unknown
+escape backslash; message text.
+Also in this commit (PR 82 review): local std::string buffers are u64 arrays
+(8-byte aligned) in enum_mapper/platform_info/query_value/unicode, and
+enum_checks prints every parse allocation and misses.

@@ -200,15 +200,17 @@ unsafe fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.
 unsafe fn get_single_from(str_: &[u8]) -> i64 {
     // std::string lower_str; lower_str.resize(str.size()); std::transform(toLowerAscii)
-    let mut lower = [0u8; L::StdString_SIZE];
-    let p = std_string_init_resized(lower.as_mut_ptr(), str_.len());
+    // u64 storage: std::string's words need 8-byte alignment.
+    let mut lower = [0u64; L::StdString_SIZE / 8];
+    let lower = lower.as_mut_ptr() as *mut u8;
+    let p = std_string_init_resized(lower, str_.len());
     for (i, &c) in str_.iter().enumerate() {
         // toLowerAscii: isascii(c) && isupper(c) ? _tolower(c) : c ("C" locale)
         *p.add(i) = if c < 0x80 && c.is_ascii_uppercase() { c + 0x20 } else { c };
     }
     let lower_str = core::slice::from_raw_parts(p, str_.len());
     let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == lower_str).map(|&(_, a)| a);
-    std_string_dispose(lower.as_mut_ptr());
+    std_string_dispose(lower);
     match found {
         Some(a) => a,
         None => {
