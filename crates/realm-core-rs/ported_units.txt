@@ -77,3 +77,4 @@ util/bson/regular_expression.cpp
 impl/simulated_failure.cpp
 util/timestamp_formatter.cpp
 util/uri.cpp
+util/load_file.cpp

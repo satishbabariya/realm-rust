@@ -63,6 +63,7 @@
 #include <realm/impl/simulated_failure.hpp>
 #include <realm/util/timestamp_formatter.hpp>
 #include <realm/util/uri.hpp>
+#include <realm/util/load_file.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4681,6 +4682,54 @@ void uri_checks()
     }
 }
 
+// util/load_file.cpp: files whose sizes straddle the Buffer growth steps
+// (256, then x1.5) and the string's local capacity, a path that cannot be
+// opened, and a directory; allocation logs, sizes, capacities and contents.
+void load_file_checks()
+{
+    std::printf("load_file:\n");
+    char dir[] = "/tmp/realm_load_file_XXXXXX";
+    if (!mkdtemp(dir)) {
+        std::printf("  mkdtemp failed\n");
+        return;
+    }
+    size_t sizes[] = {0, 1, 15, 16, 255, 256, 257, 383, 384, 385, 576, 577, 1000, 4096, 70000};
+    for (size_t n : sizes) {
+        std::string path = std::string(dir) + "/f" + std::to_string(n);
+        {
+            FILE* f = std::fopen(path.c_str(), "wb");
+            for (size_t i = 0; i < n; ++i)
+                std::fputc(int((i * 131 + n) & 0xff), f);
+            std::fclose(f);
+        }
+        alloc_begin();
+        std::string s = realm::util::load_file(path);
+        alloc_end("load_file");
+        unsigned h = 2166136261u;
+        for (unsigned char c : s)
+            h = (h ^ c) * 16777619u;
+        std::printf("  size %zu -> %zu cap=%zu hash=%08x\n", n, s.size(), s.capacity(), h);
+        std::remove(path.c_str());
+    }
+    for (std::string bad : {std::string(dir) + "/missing", std::string(dir)}) {
+        try {
+            alloc_begin();
+            std::string s = realm::util::load_file(bad);
+            alloc_end("load_file");
+            std::printf("  [%s] -> %zu\n", bad.c_str() + std::strlen(dir), s.size());
+        }
+        catch (const realm::Exception& e) {
+            alloc_end("load_file");
+            std::string w = e.what();
+            for (size_t p; (p = w.find(dir)) != std::string::npos;)
+                w.replace(p, std::strlen(dir), "<dir>");
+            std::printf("  [%s] threw %s code=%d: %s\n", bad.c_str() + std::strlen(dir), typeid(e).name(),
+                        int(e.code()), w.c_str());
+        }
+    }
+    rmdir(dir);
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -5103,6 +5152,7 @@ int main()
     simulated_failure_checks();
     timestamp_formatter_checks();
     uri_checks();
+    load_file_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
