@@ -14,6 +14,7 @@
 //!   promise to extend sub-int arguments, but rustc's `u8`/`bool` parameters
 //!   assume that it does.
 
+use crate::cxx::operator_new;
 use crate::abi::layout as L;
 use crate::string_data::{matchlike_ins, StringData};
 
@@ -41,8 +42,6 @@ impl StringDataV {
 }
 
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(size: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, size: usize);
     fn strlen(s: *const u8) -> usize;

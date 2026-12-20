@@ -38,6 +38,7 @@
 //! devirtualisations (`LeafNode::bp_set_parent`, `LeafNode::get_tree_size`,
 //! `BPlusTree<BinaryData>::erase`) are plain virtual calls.
 
+use crate::cxx::operator_new;
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
@@ -113,8 +114,6 @@ const G_HISTORY_SCHEMA_VERSION: i32 = 1;
 // --- externs --------------------------------------------------------------------
 
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(n: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete_sized(p: *mut u8, n: usize);
     #[link_name = "_ZdaPv"]

@@ -28,6 +28,7 @@
 //!   `File::Streambuf::~Streambuf()` (a weak copy from an s2 object) instead
 //!   of an inline copy of it.
 
+use crate::cxx::{operator_new, operator_new_array};
 use crate::abi::layout as L;
 use crate::cxx::{try_catch_all, StdStringObj};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -86,12 +87,8 @@ const TM_SIZE: usize = L::StdTm_SIZE;
 // --- externs --------------------------------------------------------------------
 
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(n: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_Znam"]
-    fn operator_new_array(n: usize) -> *mut u8;
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
     fn time(t: *mut i64) -> i64;

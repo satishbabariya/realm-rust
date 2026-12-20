@@ -146,12 +146,12 @@ pub unsafe extern "C" fn base64_decode(in_ptr: *const u8, in_len: usize, out_ptr
 #[cfg(not(test))]
 use crate::abi::layout as L;
 #[cfg(not(test))]
+use crate::cxx::operator_new;
+#[cfg(not(test))]
 const _: () = assert!(L::OptionalVectorChar_SIZE == 32 && L::VectorChar_begin_end_cap);
 
 #[cfg(not(test))]
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(size: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, size: usize);
 }

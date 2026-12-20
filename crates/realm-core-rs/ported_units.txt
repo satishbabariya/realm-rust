@@ -42,3 +42,4 @@ decimal128.cpp
 mixed.cpp
 history.cpp
 backup_restore.cpp
+util/time.cpp

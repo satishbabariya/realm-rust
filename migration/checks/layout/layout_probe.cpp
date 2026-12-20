@@ -106,6 +106,7 @@ struct DbAllocSteal {
 template struct DbAllocSteal<&DB::m_alloc>;
 
 // util::bad_alloc's vtable, to locate both of its vptrs.
+extern "C" const char util_invalid_argument_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE");
 extern "C" const char util_bad_alloc_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt9bad_allocEE");
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
@@ -1025,6 +1026,39 @@ int main()
         std::printf("pub const LogLevel_error: i32 = %d;\n", int(Logger::Level::error));
         std::printf("pub const File_mode_Append: i32 = %d;\n", int(util::File::mode_Append));
         std::printf("pub const StdTm_SIZE: usize = %zu;\n", sizeof(std::tm));
+    }
+    {
+        // util/time.cpp throws util::invalid_argument
+        // (ExceptionWithBacktrace<std::invalid_argument>).
+        struct InvalidArgProbe : util::invalid_argument {
+            using util::invalid_argument::invalid_argument;
+            void print() const
+            {
+                const char* self = reinterpret_cast<const char*>(this);
+                const util::detail::ExceptionWithBacktraceBase& b = *this;
+                const char* base = reinterpret_cast<const char*>(&b);
+                std::printf("pub const UtilInvalidArg_SIZE: usize = %zu;\n", sizeof(util::invalid_argument));
+                std::printf("pub const UtilInvalidArg_base: usize = %zu;\n", size_t(base - self));
+                std::printf("pub const UtilInvalidArg_m_backtrace: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_backtrace) - self));
+                std::printf("pub const UtilInvalidArg_m_has_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_has_materialized_message) - self));
+                std::printf("pub const UtilInvalidArg_m_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_materialized_message) - self));
+            }
+        };
+        InvalidArgProbe probe("x");
+        probe.print();
+        util::invalid_argument ia("x");
+        const char* vt = util_invalid_argument_vtable;
+        const char* vp0;
+        const char* vp1;
+        const util::detail::ExceptionWithBacktraceBase& bb = ia;
+        std::memcpy(&vp0, &ia, sizeof(vp0));
+        std::memcpy(&vp1, &bb, sizeof(vp1));
+        std::printf("pub const UtilInvalidArg_vptr0: usize = %zu;\n", size_t(vp0 - vt));
+        std::printf("pub const UtilInvalidArg_vptr1: usize = %zu;\n", size_t(vp1 - vt));
+        std::printf("pub const StdLogicError_SIZE: usize = %zu;\n", sizeof(std::logic_error));
     }
     return 0;
 }
