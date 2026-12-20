@@ -73,6 +73,8 @@
 #include <pthread.h>
 #include <realm/replication.hpp>
 #include <realm/column_binary.hpp>
+#include <realm/global_key.hpp>
+#include <locale>
 #include <realm/impl/cont_transact_hist.hpp>
 // backup_restore.hpp has no include guard: reach it once, opened up, through
 // db_options.hpp (guarded), which db.hpp includes again below.
@@ -1121,6 +1123,65 @@ int main()
         std::printf("pub const UtilRuntimeError_vptr0: usize = %zu;\n", size_t(vp0 - vt));
         std::printf("pub const UtilRuntimeError_vptr1: usize = %zu;\n", size_t(vp1 - vt));
         std::printf("pub const StdRuntimeError_SIZE: usize = %zu;\n", sizeof(std::runtime_error));
+    }
+    {
+        // global_key.cpp: operator<< inlines setw / right / setfill / hex,
+        // and basic_ios::fill's first-use widen(' ').
+        struct IosPeek : std::basic_ios<char> {
+            void print()
+            {
+                const char* b = reinterpret_cast<const char*>(static_cast<std::basic_ios<char>*>(this));
+                const char* base = reinterpret_cast<const char*>(static_cast<std::ios_base*>(this));
+                std::printf("pub const IosBase_M_flags: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&_M_flags) - base));
+                std::printf("pub const BasicIos_M_fill: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&_M_fill) - b));
+                std::printf("pub const BasicIos_M_fill_init: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&_M_fill_init) - b));
+                std::printf("pub const BasicIos_M_ctype: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&_M_ctype) - b));
+                std::printf("pub const IosBase_vs_BasicIos: usize = %zu;\n", size_t(base - b));
+            }
+        };
+        IosPeek().print();
+        struct CtypePeek : std::ctype<char> {
+            CtypePeek()
+                : std::ctype<char>(nullptr, false, 1)
+            {
+            }
+            void print()
+            {
+                const char* b = reinterpret_cast<const char*>(static_cast<std::ctype<char>*>(this));
+                std::printf("pub const CtypeChar_M_widen_ok: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&_M_widen_ok) - b));
+            }
+        };
+        CtypePeek().print();
+        // do_widen's vtable byte offset: on the Itanium ABI a pointer to a
+        // virtual member function holds 1 + that offset.
+        struct W : std::ctype<char> {
+            static size_t voff()
+            {
+                char (std::ctype<char>::*p)(char) const = &W::do_widen;
+                std::uintptr_t raw;
+                std::memcpy(&raw, &p, sizeof raw);
+                return size_t(raw - 1);
+            }
+        };
+        std::printf("pub const CtypeChar_do_widen_VOFF: usize = %zu;\n", W::voff());
+        std::printf("pub const IosFmt_adjustfield: u32 = %u;\npub const IosFmt_right: u32 = %u;\n",
+                    unsigned(std::ios_base::adjustfield), unsigned(std::ios_base::right));
+        std::printf("pub const IosFmt_basefield: u32 = %u;\npub const IosFmt_hex: u32 = %u;\n",
+                    unsigned(std::ios_base::basefield), unsigned(std::ios_base::hex));
+        std::printf("pub const IosState_failbit: i32 = %d;\npub const IosState_badbit: i32 = %d;\n",
+                    int(std::ios_base::failbit), int(std::ios_base::badbit));
+        std::printf("pub const GlobalKey_SIZE: usize = %zu;\n", sizeof(GlobalKey));
+        std::printf("pub const ErrorCodes_InvalidArgument: i32 = %d;\n", int(ErrorCodes::InvalidArgument));
+        GlobalKey k(7, 9);
+        std::uint64_t w[2];
+        std::memcpy(w, &k, 16);
+        std::printf("pub const GlobalKey_m_lo: usize = %d;\npub const GlobalKey_m_hi: usize = %d;\n",
+                    w[0] == 9 ? 0 : 8, w[0] == 7 ? 0 : 8);
     }
     return 0;
 }

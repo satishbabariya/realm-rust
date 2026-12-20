@@ -2346,3 +2346,47 @@ Negative controls (unwind-check):
 | cached index off by one | caught |
 | callback ignores `pos` | caught |
 | uncached read of row 1000 returns null | caught |
+
+## global_key.cpp (unit 51)
+
+`operator<<` / `operator>>` for `GlobalKey`, `GlobalKey::to_string`,
+`GlobalKey::from_string`, `GlobalKey(Mixed)` (C1/C2). `GlobalKey` is
+`{m_lo, m_hi}` and defaults to `{-1, -1}`. `global_key_checks()` in the
+unwind probe covers formatting on fresh and preset streams, a custom ctype
+facet, a bad stream, 23 `from_string` inputs, extraction with and without
+`noskipws` (including chained reads and an exception mask), and every
+`Mixed` type.
+
+- **Inlined iostream manipulators.** GCC inlines `setw`, `right`, `hex`
+  and `setfill` into stores on the stream: `_M_width` (+16), the
+  adjustfield / basefield bits of `_M_flags` (+24), and `basic_ios::fill`,
+  which on first use (`_M_fill_init` == 0) runs `widen(' ')`: a null ctype
+  throws `bad_cast`; otherwise, if `_M_widen_ok` is 0, `_M_widen_init()`,
+  then a virtual `do_widen` call only when the slot is not
+  `ctype<char>::do_widen`. Offsets come from the layout probe via derived
+  classes (`IosPeek`, `CtypePeek`) and a pointer-to-virtual-member (1 +
+  vtable offset). The probe's logging ctype facet shows exactly one widen
+  call per stream.
+- Referencing `ctype<char>::do_widen` from Rust is safe only because the
+  probe and trace_runner objects already define it (weak): the first
+  librealm.a member that defines it is chunked_binary.o.
+- `strtoull` is `__isoc23_strtoull` in this glibc (C23 headers); the Rust
+  calls that symbol.
+- `operator>>` catches only `InvalidArgument`, which only `from_string`
+  can throw inside the `try`, so the Rust uses a non-throwing `parse` and
+  takes the handler path (string destroyed, key = `{-1, -1}`,
+  `clear(rdstate() | failbit)`) when it fails. Other exceptions propagate.
+- `GlobalKey(Mixed)` takes the 24-byte `Mixed` by value in memory. UUID:
+  `hi` = bytes 0..8, `lo` = bytes 8..16 (both little-endian loads);
+  ObjectId: SHA-1 of its 12 bytes; String: SHA-1 of the bytes, `lo` =
+  digest[0..8], `hi` = digest[8..16].
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| fill initialisation skips the custom `do_widen` | caught |
+| width not reset to 0 at the end | caught |
+| `hi_len > 17` accepted | caught |
+| extraction failure leaves failbit unset | caught |
+| UUID halves swapped | caught (after making the probe's UUID asymmetric) |
