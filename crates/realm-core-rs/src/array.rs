@@ -29,6 +29,7 @@
 //! Also here: the out-of-line `QueryState*::match` functions plus the vtables
 //! and RTTI of `QueryStateBase`, `QueryStateCount` and `QueryStateFindFirst`.
 
+use crate::cxx::operator_new;
 use crate::abi::array::{get_hasrefs_from_header, stack_array, translate, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::node::{
@@ -51,8 +52,6 @@ extern "C" {
     fn overflow_error_dtor(this: *mut u8);
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_Znwm"]
-    fn operator_new(n: usize) -> *mut u8;
     #[link_name = "_ZNK5realm13ArrayUnsigned3getEm"]
     fn array_unsigned_get(this: *const u8, ndx: usize) -> u64;
 }

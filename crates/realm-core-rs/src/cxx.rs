@@ -186,3 +186,12 @@ pub(crate) fn try_catch_all<F: FnOnce()>(f: F) -> bool {
     let mut slot = Some(f);
     unsafe { realm_rs_try_catch_all(trampoline::<F>, (&raw mut slot).cast()) }
 }
+
+// `operator new` / `operator new[]` throw `std::bad_alloc` on failure, so they
+// are bound once here with an unwinding ABI and shared by every module.
+extern "C-unwind" {
+    #[link_name = "_Znwm"]
+    pub(crate) fn operator_new(n: usize) -> *mut u8;
+    #[link_name = "_Znam"]
+    pub(crate) fn operator_new_array(n: usize) -> *mut u8;
+}

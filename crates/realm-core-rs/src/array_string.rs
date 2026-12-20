@@ -20,6 +20,7 @@
 //! (448 bytes), `m_arr` at 472, `m_spec` at 480, `m_col_ndx` at 488,
 //! `m_nullable` at 496, `m_string_enum_values` (`unique_ptr<ArrayString>`) at 504.
 
+use crate::cxx::operator_new;
 use crate::abi::array::{construct_array_at, destroy_deep_ref, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_binary::{bb, construct_big, construct_small, sb};
@@ -51,8 +52,6 @@ const VOFF_SET_PARENT: usize = 24;
 const NPOS: usize = usize::MAX;
 
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(size: usize) -> *mut u8;
     /// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*&) noexcept`
     #[link_name = "_ZN5realm4Spec16get_enumkeys_refEmRPNS_11ArrayParentE"]
     fn spec_get_enumkeys_ref(spec: *mut u8, column_ndx: usize, keys_parent: *mut *mut u8) -> usize;

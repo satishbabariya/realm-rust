@@ -23,6 +23,7 @@
 //! was its only emitter, and only this object called it, so the port inlines it
 //! into `nullify_fwd_links` and does not export it.
 
+use crate::cxx::operator_new;
 use core::mem::MaybeUninit;
 
 use crate::abi::array::{construct_array_at, destroy_deep_ref, translate, ArrayPtr, MemRef};
@@ -466,8 +467,6 @@ extern "C-unwind" {
 
 // Declared "C" like every other module's declaration of these symbols.
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(n: usize) -> *mut u8;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
 }

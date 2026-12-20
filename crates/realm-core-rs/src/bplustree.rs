@@ -25,6 +25,7 @@
 //! locals become `UPtr`, which deletes through the virtual D0 on drop, so a C++
 //! exception unwinding through these frames frees what the C++ would.
 
+use crate::cxx::operator_new;
 use core::mem::MaybeUninit;
 
 use crate::abi::array::{construct_array_at, destroy_deep_ref, destroy_ref, translate, ArrayPtr, MemRef};
@@ -930,8 +931,6 @@ impl Inner {
 struct InnerBuf([u8; IN_SIZE]);
 
 extern "C" {
-    #[link_name = "_Znwm"]
-    fn operator_new(n: usize) -> *mut u8;
 }
 extern "C" {
     #[link_name = "_ZdlPvm"]

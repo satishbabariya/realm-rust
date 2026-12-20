@@ -43,6 +43,7 @@
 #include <realm/replication.hpp>
 #include <realm/history.hpp>
 #include <realm/db_options.hpp>
+#include <realm/util/time.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -983,6 +984,73 @@ void backup_checks()
     rmdir(g_bdir.c_str());
 }
 
+static void print_tm(const char* what, const std::tm& tm)
+{
+    std::printf("%s: %d-%02d-%02d %02d:%02d:%02d wday %d yday %d isdst %d gmtoff %ld zone %s\n", what,
+                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_wday,
+                tm.tm_yday, tm.tm_isdst, long(tm.tm_gmtoff), tm.tm_zone ? tm.tm_zone : "(null)");
+}
+
+void time_checks()
+{
+    using namespace realm;
+    std::printf("time\n");
+    // A POSIX TZ rule, so no zoneinfo database is needed.
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    const std::time_t ts[] = {0, 1, -1, 1000000000, 1710054000, 1710057600, 1730613600, 1730617200,
+                              253402300799, -62135596800, std::time_t(1) << 40};
+    for (std::time_t t : ts) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%lld", (long long)t);
+        print_tm((std::string("gm ") + buf).c_str(), util::gmtime(t));
+        print_tm((std::string("local ") + buf).c_str(), util::localtime(t));
+    }
+    std::printf("utc %s local %s\n", util::format_utc_time(1234567890).c_str(),
+                util::format_local_time(1234567890, "%c %Z").c_str());
+    for (int which = 0; which < 2; ++which) {
+        const std::time_t bad = std::numeric_limits<std::time_t>::max();
+        try {
+            if (which)
+                util::localtime(bad);
+            else
+                util::gmtime(bad);
+            std::printf("no exception\n");
+        }
+        catch (const util::detail::ExceptionWithBacktraceBase& e) {
+            const std::exception* se = dynamic_cast<const std::exception*>(&e);
+            const std::string w = se ? se->what() : "";
+            std::printf("caught as base: %s, message %s, what starts with message %d, invalid_argument %d\n",
+                        typeid(e).name(), e.message(), int(w.compare(0, std::strlen(e.message()), e.message()) == 0),
+                        int(dynamic_cast<const std::invalid_argument*>(&e) != nullptr));
+        }
+        try {
+            if (which)
+                util::localtime(bad);
+            else
+                util::gmtime(bad);
+        }
+        catch (const std::logic_error& e) {
+            std::printf("caught as logic_error: %s\n", typeid(e).name());
+        }
+        try {
+            if (which)
+                util::localtime(bad);
+            else
+                util::gmtime(bad);
+        }
+        catch (const util::invalid_argument& e) {
+            util::invalid_argument copy = e;
+            // Through a volatile pointer-to-member, so the primary vtable's
+            // message slot is used rather than a devirtualised inline copy.
+            const char* (util::invalid_argument::*volatile pm)() const noexcept = &util::invalid_argument::message;
+            std::printf("caught exact, copy message %s, virtual message %s\n", copy.message(), (e.*pm)());
+        }
+    }
+    unsetenv("TZ");
+    tzset();
+}
+
 int main()
 {
     using namespace realm;
@@ -1036,6 +1104,7 @@ int main()
     mixed_checks();
     history_checks();
     backup_checks();
+    time_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

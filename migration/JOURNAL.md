@@ -2016,3 +2016,31 @@ Negative controls (diff-test cannot see this unit; all via unwind-check):
 | `size > 6` -> `>= 6` in `get_prefix_from_path` | caught (`.realm` prefix) |
 | `restore_from_backup` skips the move | caught |
 | catch-all call-site without a landing pad | caught (terminate on FileAccessError from removing a directory) |
+
+## util/time.cpp (unit 41)
+
+`util::localtime` / `util::gmtime`: `localtime_r` / `gmtime_r` writing
+straight into the hidden `std::tm` return slot, throwing
+`util::invalid_argument("..._r() failed")` on failure. Linked through
+`BackupHandler::prep_logging` and the logger; no trace output depends on it,
+so `time_checks()` in the unwind probe covers it (a POSIX `TZ` rule, DST
+edges, year 1 / 9999 / 36812, and the overflow error path).
+
+- `util::invalid_argument` = `ExceptionWithBacktrace<std::invalid_argument>`
+  (88 bytes, base subobject at 16). time.o is the first archive member to
+  emit its vtable, RTTI, D0/D1/D2, `what`, `message` and the `_ZThn16_`
+  thunk, so `time.rs` defines them, following `thread.rs`'s `util::bad_alloc`.
+  `std::invalid_argument(const char*)` can throw, so it is bound C-unwind and
+  a `PendingException` frees the half-built object.
+- Carried from the PR 47 review: `operator new` / `new[]` are now bound once,
+  as `extern "C-unwind"`, in `cxx.rs` and shared by every module (they throw
+  `std::bad_alloc`, which an `extern "C"` binding cannot unwind through).
+
+Negative controls (all via unwind-check; diff-test cannot see this unit):
+
+| Control | Result |
+|---|---|
+| `gmtime` calls `localtime_r` | caught |
+| message text `gmtime() failed` | caught |
+| `ExceptionWithBacktraceBase` not public in the RTTI | caught (terminate: no handler matches) |
+| primary `message` slot points at `what` | caught only after the probe called it through a volatile pointer-to-member (first attempt: not caught, the base-reference call uses the thunk) |
