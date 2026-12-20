@@ -59,6 +59,10 @@
 #include <atomic>
 #include <ctime>
 #include <realm/util/backtrace.hpp>
+#include <realm/util/sha_crypto.hpp>
+#include <openssl/evp.h>
+#include <dlfcn.h>
+#include <typeinfo>
 #include <csignal>
 #include <thread>
 #include <typeinfo>
@@ -1491,6 +1495,121 @@ void backtrace_checks()
     }
 }
 
+// util/sha_crypto.cpp: digests and HMACs, and the error paths. The probe
+// interposes the OpenSSL EVP calls (an executable's definitions win over
+// libcrypto's) so it can make any step fail and log the call order.
+namespace {
+int g_evp_fail = 0; // 1 init, 2 update, 3 final
+std::string g_evp_log;
+template <class F>
+F evp_next(const char* name)
+{
+    return reinterpret_cast<F>(dlsym(RTLD_NEXT, name));
+}
+} // namespace
+extern "C" int EVP_DigestInit_ex(EVP_MD_CTX* ctx, const EVP_MD* md, ENGINE* e)
+{
+    g_evp_log += "init ";
+    if (g_evp_fail == 1)
+        return 0;
+    return evp_next<int (*)(EVP_MD_CTX*, const EVP_MD*, ENGINE*)>("EVP_DigestInit_ex")(ctx, md, e);
+}
+extern "C" int EVP_DigestUpdate(EVP_MD_CTX* ctx, const void* d, size_t n)
+{
+    g_evp_log += "update(" + std::to_string(n) + ") ";
+    if (g_evp_fail == 2)
+        return 0;
+    return evp_next<int (*)(EVP_MD_CTX*, const void*, size_t)>("EVP_DigestUpdate")(ctx, d, n);
+}
+extern "C" int EVP_DigestFinal_ex(EVP_MD_CTX* ctx, unsigned char* out, unsigned int* n)
+{
+    g_evp_log += "final ";
+    if (g_evp_fail == 3)
+        return 0;
+    return evp_next<int (*)(EVP_MD_CTX*, unsigned char*, unsigned int*)>("EVP_DigestFinal_ex")(ctx, out, n);
+}
+extern "C" void EVP_MD_CTX_free(EVP_MD_CTX* ctx)
+{
+    g_evp_log += ctx ? "free " : "free(null) ";
+    evp_next<void (*)(EVP_MD_CTX*)>("EVP_MD_CTX_free")(ctx);
+}
+
+namespace {
+std::string hex(const unsigned char* p, size_t n)
+{
+    std::string r;
+    char b[3];
+    for (size_t i = 0; i < n; ++i) {
+        std::snprintf(b, sizeof b, "%02x", p[i]);
+        r += b;
+    }
+    return r;
+}
+} // namespace
+
+void sha_crypto_checks()
+{
+    using namespace realm::util;
+    std::printf("sha_crypto:\n");
+    std::string big(1000, '\0');
+    for (size_t i = 0; i < big.size(); ++i)
+        big[i] = char(i * 7 + 3);
+    const std::string inputs[] = {"", "abc", "The quick brown fox jumps over the lazy dog", big};
+    unsigned char key[32];
+    for (int i = 0; i < 32; ++i)
+        key[i] = uint8_t(0xA0 + i);
+    for (const auto& in : inputs) {
+        unsigned char out[64];
+        std::memset(out, 0xEE, sizeof out);
+        g_evp_log.clear();
+        sha1(in.data(), in.size(), out);
+        std::printf("  sha1[%zu]: %s | %s\n", in.size(), hex(out, 24).c_str(), g_evp_log.c_str());
+        std::memset(out, 0xEE, sizeof out);
+        g_evp_log.clear();
+        sha256(in.data(), in.size(), out);
+        std::printf("  sha256[%zu]: %s | %s\n", in.size(), hex(out, 36).c_str(), g_evp_log.c_str());
+        std::memset(out, 0xEE, sizeof out);
+        Span<const uint8_t> span(reinterpret_cast<const uint8_t*>(in.data()), in.size());
+        hmac_sha224(span, Span<uint8_t, 28>(out, 28), Span<const uint8_t, 32>(key, 32));
+        std::printf("  hmac_sha224[%zu]: %s\n", in.size(), hex(out, 32).c_str());
+        std::memset(out, 0xEE, sizeof out);
+        hmac_sha256(span, Span<uint8_t, 32>(out, 32), Span<const uint8_t, 32>(key, 32));
+        std::printf("  hmac_sha256[%zu]: %s\n", in.size(), hex(out, 36).c_str());
+    }
+    for (int fail = 1; fail <= 3; ++fail) {
+        for (int which = 0; which < 2; ++which) {
+            unsigned char out[32];
+            g_evp_fail = fail;
+            g_evp_log.clear();
+            try {
+                if (which == 0)
+                    sha1("data", 4, out);
+                else
+                    sha256("data", 4, out);
+                std::printf("  fail %d %s: no exception\n", fail, which ? "sha256" : "sha1");
+            }
+            catch (const std::runtime_error& e) {
+                std::string w = e.what();
+                const auto* base = dynamic_cast<const detail::ExceptionWithBacktraceBase*>(&e);
+                std::printf("  fail %d %s: %s message=\"%s\" what-prefix=%d bt=%zu | %s\n", fail,
+                            which ? "sha256" : "sha1", typeid(e).name(), base ? base->message() : "<no base>",
+                            int(base && w.rfind(std::string(base->message()) + "\nException backtrace:\n", 0) == 0),
+                            base ? size_t(base->backtrace().m_len > 1) : size_t(99), g_evp_log.c_str());
+            }
+            g_evp_fail = 0;
+        }
+    }
+    {
+        // util::runtime_error's vtable, RTTI and destructors (D0 through a
+        // base pointer) - defined in Rust for the hybrid.
+        std::exception* e = new realm::util::runtime_error("heap util::runtime_error");
+        std::printf("  heap: %s message=\"%s\"\n", typeid(*e).name(),
+                    dynamic_cast<detail::ExceptionWithBacktraceBase*>(e)->message());
+        delete e;
+        std::printf("  deleted through std::exception*\n");
+    }
+}
+
 int main()
 {
     using namespace realm;
@@ -1552,6 +1671,7 @@ int main()
     status_checks();
     terminate_checks();
     backtrace_checks();
+    sha_crypto_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

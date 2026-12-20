@@ -2283,3 +2283,39 @@ Negative controls (unwind-check):
 | header without its trailing `"\n"` | caught |
 | move assignment does not swap `m_len` | caught (probe segfaults) |
 | success path returns `msg` instead of the member | caught |
+
+## util/sha_crypto.cpp (unit 49)
+
+`util::sha1`, `util::sha256`, `util::hmac_sha224`, `util::hmac_sha256`
+(the OpenSSL branch). sha_crypto.o was linked (the encryption code calls the
+HMACs) but no trace reaches it: comparison realms are never encrypted.
+
+- `message_digest`: `EVP_sha*()` first, then `EVP_MD_CTX_new`,
+  `EVP_DigestInit_ex(ctx, md, nullptr)`, `EVP_DigestUpdate`,
+  `EVP_DigestFinal_ex`, `EVP_MD_CTX_free`. A failed init or update frees the
+  context and throws; a failed final throws after the free. The output-size
+  `REALM_ASSERT`s are compiled out.
+- Spans: `Span<const uint8_t>` is passed as (data, size) in two registers;
+  `Span<T, N>` (fixed extent) is a bare pointer.
+- `util::runtime_error` (`ExceptionWithBacktrace<std::runtime_error>`):
+  sha_crypto.o is its first emitter in librealm.a (uri.o is the other), so
+  sha_crypto.rs defines the vtable, RTTI, D0/D1/D2, `what`, `message` and
+  the `_ZThn16_` thunk, as time.rs does for `util::invalid_argument`.
+  `throw_util_runtime_error` is `pub(crate)` for later units.
+- Probe technique: `sha_crypto_checks()` defines `EVP_DigestInit_ex`,
+  `EVP_DigestUpdate`, `EVP_DigestFinal_ex` and `EVP_MD_CTX_free` in the
+  probe executable. They log the call and forward through
+  `dlsym(RTLD_NEXT)`, or fail on demand. Definitions in the executable win
+  over libcrypto.so for both stacks, so every error path and the order of
+  OpenSSL calls are compared. The same trick works for any libc or
+  OpenSSL function a unit calls.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| update error text changed | caught |
+| no `EVP_MD_CTX_free` on a failed update | caught |
+| `hmac_sha224` digests with SHA-256 | caught |
+| HMAC key length 31 | caught |
+| final's check inverted | caught (uncaught throw aborts the probe) |

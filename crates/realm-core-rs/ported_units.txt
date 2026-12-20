@@ -50,3 +50,4 @@ util/fifo_helper.cpp
 status.cpp
 util/terminate.cpp
 util/backtrace.cpp
+util/sha_crypto.cpp
