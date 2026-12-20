@@ -64,7 +64,7 @@ impl TransactLogEncoder {
 
 /// `encode_int<T>` for an unsigned `T` whose `digits` give `max_bytes`
 /// (`(1 + digits + 6) / 7`): 5 for `unsigned`, 10 for `size_t`.
-unsafe fn encode_uint(mut ptr: *mut u8, mut value: u64, max_bytes: usize) -> *mut u8 {
+pub(crate) unsafe fn encode_uint(mut ptr: *mut u8, mut value: u64, max_bytes: usize) -> *mut u8 {
     for _ in 0..max_bytes {
         if value >> 6 == 0 {
             break;

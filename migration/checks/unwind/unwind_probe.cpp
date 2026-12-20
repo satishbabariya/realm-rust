@@ -78,6 +78,12 @@
 #include <unistd.h>
 #undef private
 #undef protected
+// db.hpp redeclares a nested struct with different access: not opened up.
+#include <realm/db.hpp>
+#include <realm/transaction.hpp>
+#include <realm/list.hpp>
+#include <realm/set.hpp>
+#include <realm/dictionary.hpp>
 
 extern "C" unsigned realm_rs_units_ported() __attribute__((weak));
 
@@ -2409,6 +2415,227 @@ void error_codes_checks()
     alloc_end("build+destroy");
 }
 
+
+// --- replication.cpp ---
+// Every Replication member runs on a real DB with in-realm history and a
+// recording logger. Each phase prints the transaction log the encoder built
+// (size + FNV) and the log lines, so instruction selection, the "newly
+// created object" shortcut and every message format are compared. The DB
+// logger's category is "storage" (Replication::would_log) while messages go
+// to "object" (Logger::log), so the phases set the two thresholds apart.
+namespace {
+struct RecLogger : realm::util::Logger {
+    bool quiet = false;
+    void do_log(const realm::util::LogCategory& cat, Level level, const std::string& msg) override
+    {
+        if (quiet)
+            return;
+        // Drop "DB: <hash> Thread <id>: ".
+        std::string m = msg;
+        auto t = m.find(" Thread ");
+        if (m.rfind("DB: ", 0) == 0 && t != std::string::npos) {
+            auto c = m.find(": ", t);
+            if (c != std::string::npos)
+                m = m.substr(c + 2);
+        }
+        if (cat.get_name() == "Realm.Storage.Object")
+            std::printf("    log %d %s\n", int(level), m.c_str());
+    }
+};
+} // namespace
+
+static void repl_dump(const char* what, realm::Transaction& tr)
+{
+    auto bd = tr.get_replication()->get_uncommitted_changes();
+    Fnv h;
+    for (size_t i = 0; i < bd.size(); ++i)
+        h.add(uint64_t(uint8_t(bd.data()[i])));
+    std::printf("  %s: changeset %zu bytes fnv %016llx\n", what, bd.size(), (unsigned long long)h.h);
+}
+
+static void repl_phase(const std::shared_ptr<RecLogger>& logger, const std::string& path, realm::util::Logger::Level storage,
+                       realm::util::Logger::Level object, bool allocs)
+{
+    using namespace realm;
+    using Level = util::Logger::Level;
+    std::printf(" phase storage %d object %d\n", int(storage), int(object));
+    logger->set_level_threshold(util::LogCategory::realm, Level::off);
+    DBOptions opts;
+    opts.logger = logger;
+    auto db = DB::create(make_in_realm_history(), path, opts);
+    logger->set_level_threshold(util::LogCategory::storage, storage);
+    logger->set_level_threshold(util::LogCategory::object, object);
+    if (allocs) {
+        // Keep the DB's own messages (whose text holds a pointer-derived id)
+        // out of the allocation log.
+        logger->set_level_threshold(util::LogCategory::transaction, Level::off);
+        logger->set_level_threshold(util::LogCategory::query, Level::off);
+        logger->set_level_threshold(util::LogCategory::notification, Level::off);
+    }
+    auto rep = db->get_replication();
+    for (int t = -1; t <= 5; ++t)
+        std::printf("  history_type_name(%d) = %s\n", t, Replication::history_type_name(t));
+    ColKey ci, cs, cli, css, cd, clp, cle, cll, cla, cm, cx, ei, pi;
+    {
+        auto wt = db->start_write();
+        if (allocs)
+            alloc_begin();
+        auto A = wt->add_table("class_A");
+        auto P = wt->add_table_with_primary_key("class_P", type_String, "id", true);
+        auto E = wt->add_table("class_E", Table::Type::Embedded);
+        auto X = wt->add_table("plainX");
+        auto Q = wt->add_table_with_primary_key("Q", type_Int, "qid");
+        ci = A->add_column(type_Int, "i");
+        cs = A->add_column(type_String, "s", true);
+        cli = A->add_column_list(type_Int, "li");
+        css = A->add_column_set(type_String, "ss");
+        cd = A->add_column_dictionary(type_Int, "d");
+        clp = A->add_column(*P, "lp");
+        cle = A->add_column(*E, "le");
+        cll = A->add_column_list(*A, "ll");
+        cla = A->add_column(*A, "la");
+        cm = A->add_column(type_Mixed, "m");
+        cx = A->add_column(type_Double, "gone");
+        ei = E->add_column(type_Int, "ei");
+        pi = P->add_column(type_Int, "pi");
+        X->add_column(type_Int, "x");
+        Q->add_column_dictionary(type_Mixed, "qd");
+        A->remove_column(cx);
+        wt->remove_table("plainX");
+        if (allocs)
+            alloc_end("schema");
+        // Objects in tables of different indexes grow m_most_recently_created_object.
+        if (allocs)
+            alloc_begin();
+        auto q = Q->create_object_with_primary_key(int64_t(7));
+        auto p = P->create_object_with_primary_key(StringData("pk1"));
+        auto a0 = A->create_object();
+        auto a1 = A->create_object();
+        a0.set(ci, 5);
+        a0.create_and_set_linked_object(cle).set(ei, 1);
+        a0.get_list<int64_t>(cli).add(1);
+        p.set(pi, 3);
+        q.get_dictionary(Q->get_column_key("qd")).insert("k", 1);
+        a1.set(cla, a0.get_key());
+        if (allocs)
+            alloc_end("create");
+        repl_dump("create", *wt);
+        wt->commit();
+    }
+    {
+        auto wt = db->start_write();
+        if (allocs)
+            alloc_begin();
+        auto A = wt->get_table("class_A");
+        auto P = wt->get_table("class_P");
+        auto Q = wt->get_table("Q");
+        auto a0 = *A->begin();
+        auto a1 = A->get_object(1);
+        auto p = *P->begin();
+        a0.set(ci, 6);
+        a0.add_int(ci, 3);
+        // String Set: Replication::set evaluates value.to_string(80) even when unlogged, and the
+        // ported Mixed::to_string (mixed.rs) builds its text without operator new, so string sets
+        // are kept out of the allocation log (their log text is still compared in the other phases).
+        if (allocs)
+            alloc_end("mutate-pre");
+        a0.set(cs, StringData("hello"));
+        a0.set(cs, StringData("a long string value that will be cut by the log width limit, which is eighty bytes"));
+        if (allocs)
+            alloc_begin();
+        a0.set_null(cs);
+        a0.set(clp, p.get_key());
+        a0.set(cla, a1.get_key());
+        a1.set(cla, a0.get_key());
+        auto e = a0.get_linked_object(cle);
+        e.set(ei, 2);
+        a0.create_and_set_linked_object(cle).set(ei, 3);
+        p.set(pi, 4);
+        auto li = a0.get_list<int64_t>(cli);
+        li.add(10);
+        li.add(11);
+        li.insert(0, 12);
+        li.set(1, 13);
+        li.move(0, 2);
+        li.move(1, 1);
+        li.remove(0);
+        li.clear();
+        auto ss = a0.get_set<String>(css);
+        ss.insert("x");
+        ss.insert("y");
+        ss.erase("x");
+        ss.clear();
+        auto d = a0.get_dictionary(cd);
+        d.insert("k1", 1);
+        d.insert("k1", 2);
+        d.insert("k2", 3);
+        d.erase("k1");
+        d.clear();
+        auto ll = a0.get_linklist(cll);
+        ll.add(a1.get_key());
+        ll.add(a0.get_key());
+        ll.set(1, a1.get_key());
+        a1.remove(); // link_list_nullify + nullify_link
+                a0.set(cle, null_key); // removes the embedded object
+        A->create_object().remove();
+        a0.set_collection(cm, CollectionType::List);
+        auto ml = a0.get_list_ptr<Mixed>(cm);
+        ml->add(Mixed(1));
+        ml->insert_collection(1, CollectionType::Dictionary);
+        auto nd = ml->get_dictionary(1);
+        nd->insert("n", Mixed(2));
+        nd->insert("n", Mixed("s"));
+        nd->erase("n");
+        ml->set(0, Mixed(p.get_link()));
+        ml->insert(0, Mixed(ObjLink(A->get_key(), a0.get_key())));
+        P->remove_object(p.get_key());
+        auto qd = Q->begin()->get_dictionary(Q->get_column_key("qd"));
+        qd.insert("k", 2);
+        if (allocs)
+            alloc_end("mutate");
+        repl_dump("mutate", *wt);
+        wt->commit();
+    }
+    {
+        auto wt = db->start_write();
+        wt->remove_table("Q");
+        repl_dump("erase", *wt);
+        wt->rollback();
+    }
+    rep = nullptr;
+}
+
+void replication_checks()
+{
+    using namespace realm;
+    using Level = util::Logger::Level;
+    std::printf("replication\n");
+    char tmpl[] = "/tmp/unwind_replXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto logger = std::make_shared<RecLogger>();
+    int n = 0;
+    auto run = [&](Level storage, Level object, bool allocs) {
+        std::string path = dir + "/r" + std::to_string(n++) + ".realm";
+        repl_phase(logger, path, storage, object, allocs);
+        util::File::try_remove(path);
+        util::File::try_remove(path + ".lock");
+        util::File::try_remove(path + ".note");
+        util::File::try_remove(path + ".management/access_control.control.mx");
+        util::File::try_remove(path + ".management/access_control.write.mx");
+        util::File::try_remove(path + ".management/access_control.pid.mx");
+        rmdir((path + ".management").c_str());
+    };
+    run(Level::trace, Level::trace, false);
+    run(Level::trace, Level::off, false);
+    run(Level::off, Level::trace, false);
+    run(Level::debug, Level::debug, false);
+    // Allocations: no logging at all, and the messages' arguments evaluated
+    // (Replication::would_log passes) but not formatted (object is off).
+    run(Level::off, Level::off, true);
+    run(Level::trace, Level::off, true);
+    rmdir(dir.c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -2477,6 +2704,7 @@ int main()
     global_key_extract_checks();
     exceptions_checks();
     error_codes_checks();
+    replication_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
