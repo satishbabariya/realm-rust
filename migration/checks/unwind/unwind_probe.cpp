@@ -3675,6 +3675,186 @@ static void sd_try(const char* label, F f)
     }
 }
 
+static void coll_q(realm::TableRef t, const char* rql)
+{
+    try {
+        alloc_begin();
+        size_t n = t->query(rql).count();
+        alloc_end(rql);
+        std::printf("  q %-28s -> %zu\n", rql, n);
+    }
+    catch (const std::exception& e) {
+        std::printf("  q %-28s !! %s\n", rql, e.what());
+    }
+}
+
+template <class F>
+static void coll_try(const char* label, F f)
+{
+    try {
+        alloc_begin();
+        f();
+        alloc_end(label);
+        std::printf("  %s: ok\n", label);
+    }
+    catch (const realm::Exception& e) {
+        std::printf("  %s: %s code=%d what=%s\n", label, realm::util::demangle(typeid(e).name()).c_str(),
+                    int(e.code()), e.what());
+    }
+}
+
+void collection_checks()
+{
+    using namespace realm;
+    std::printf("collection:\n");
+    char tmpl[] = "/tmp/unwind_collXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/coll.realm");
+    auto tr = db->start_write();
+    auto t = tr->add_table("class_T");
+    auto ci = t->add_column(type_Int, "i");
+    auto u = tr->add_table("class_U");
+    auto cm = u->add_column(type_Mixed, "m", true);
+    auto cdm = u->add_column_dictionary(type_Mixed, "dm", true);
+    auto cli = u->add_column_list(type_Int, "li");
+    auto cll = u->add_column_list(*t, "ll");
+    auto cls = u->add_column_set(*t, "ls");
+    std::vector<ObjKey> keys;
+    for (int i = 0; i < 8; ++i) {
+        auto o = t->create_object();
+        o.set(ci, int64_t(i * 5 % 7));
+        keys.push_back(o.get_key());
+    }
+    for (int r = 0; r < 4; ++r) {
+        auto o = u->create_object();
+        o.set_collection(cm, CollectionType::Dictionary);
+        auto d = o.get_dictionary_ptr(cm);
+        d->insert("a", Mixed(int64_t(r)));
+        d->insert("s", Mixed(r % 2 ? "odd one, longer than sixteen" : "even"));
+        d->insert("lnk", Mixed(ObjLink(t->get_key(), keys[r * 2])));
+        d->insert_collection("l", CollectionType::List);
+        auto l = d->get_list("l");
+        for (int k = 0; k <= r; ++k)
+            l->add(Mixed(int64_t(k + r)));
+        d->insert_collection("d", CollectionType::Dictionary);
+        auto dd = d->get_dictionary("d");
+        dd->insert("x", Mixed(r == 2 ? "two" : "other"));
+        if (r == 3) {
+            dd->insert_collection("deep", CollectionType::List);
+            dd->get_list("deep")->add(Mixed(int64_t(42)));
+        }
+        auto dm = o.get_dictionary(cdm);
+        dm.insert("k" + std::to_string(r), Mixed(int64_t(r * 10)));
+        dm.insert("z", Mixed(double(r) / 2));
+        for (int k = 0; k < r; ++k)
+            dm.insert("w" + std::to_string(k), Mixed(int64_t(k)));
+        auto li = o.get_list<int64_t>(cli);
+        for (int k = 0; k < r + 1; ++k)
+            li.add(k * 3);
+    }
+    {
+        auto o = u->create_object();
+        o.set_collection(cm, CollectionType::List);
+        auto l = o.get_list_ptr<Mixed>(cm);
+        l->add(Mixed(int64_t(7)));
+        l->insert_collection(1, CollectionType::Dictionary);
+        l->get_dictionary(1)->insert("a", Mixed(int64_t(9)));
+        l->add(Mixed(ObjLink(t->get_key(), keys[5])));
+    }
+    const char* qs[] = {"m.a == 1", "m['a'] > 0", "m.s == 'even'", "m.missing == NULL", "m.l[0] == 3",
+                        "m.l[*] == 2", "m.l[FIRST] == 0", "m.l[LAST] == 6", "m.l[5] == 1", "m.l.@size == 2",
+                        "m.@size == 5", "m.@keys == 'l'", "m.d.x == 'two'", "m.d.deep[0] == 42",
+                        "m.d.@keys == 'deep'", "m[0] == 7", "m[*].a == 9", "m[1].a == 9", "m[*] == 7",
+                        "m.lnk.i == 3", "m[2].i == 4", "m.a.b == 1", "dm.k1 == 10", "dm.@keys == 'z'",
+                        "dm.z > 0.5", "dm.@size == 2", "dm.@size == 4", "dm.@size > 2", "dm[*] == 20", "m.@type == 'dictionary'",
+                        "m.l.@type == 'list'", "m.d.@size == 1", "m[1].@size == 1",
+                        "m.d.deep.@size == 1"};
+    for (auto q : qs)
+        coll_q(u, q);
+    auto o0 = u->get_object(0);
+    auto li = o0.get_list<int64_t>(cli);
+    coll_try("list get oob", [&] { li.get(5); });
+    coll_try("list set oob", [&] { li.set(9, 1); });
+    coll_try("list insert oob", [&] { li.insert(4, 1); });
+    coll_try("list remove oob", [&] { li.remove(3, 4); });
+    coll_try("list move oob", [&] { li.move(0, 7); });
+    auto o3 = u->get_object(3);
+    auto nested = o3.get_dictionary_ptr(cm)->get_list("l");
+    coll_try("nested list get oob", [&] { nested->get(17); });
+    auto deep = o3.get_dictionary_ptr(cm)->get_dictionary("d")->get_list("deep");
+    coll_try("deep list set oob", [&] { deep->set(3, Mixed(int64_t(1))); });
+    auto top = u->get_object(4).get_list_ptr<Mixed>(cm);
+    coll_try("top mixed list get oob", [&] { top->get(30); });
+    coll_try("top mixed list remove oob", [&] { top->remove(3); });
+    auto ll = o0.get_linklist(cll);
+    for (int k = 0; k < 6; ++k)
+        ll.add(keys[k]);
+    coll_try("linklist get oob", [&] { ll.get(6); });
+    auto ls = o0.get_linkset(cls);
+    for (int k = 0; k < 4; ++k)
+        ls.insert(keys[k]);
+    coll_try("linkset get oob", [&] { ls.get(9); });
+    t->invalidate_object(keys[1]);
+    t->invalidate_object(keys[3]);
+    alloc_begin();
+    std::printf("  ll size=%zu:", ll.size());
+    for (size_t k = 0; k < ll.size(); ++k)
+        std::printf(" %lld", (long long)ll.get(k).value);
+    std::printf(" find(k4)=%zu find(k1)=%lld\n", ll.find_first(keys[4]), (long long)ll.find_first(keys[1]));
+    ll.remove(1);
+    ll.set(0, keys[6]);
+    ll.insert(2, keys[7]);
+    alloc_end("linklist unresolved");
+    std::printf("  ll after size=%zu:", ll.size());
+    for (size_t k = 0; k < ll.size(); ++k)
+        std::printf(" %lld", (long long)ll.get(k).value);
+    std::printf("\n");
+    alloc_begin();
+    std::printf("  ls size=%zu:", ls.size());
+    for (size_t k = 0; k < ls.size(); ++k)
+        std::printf(" %lld", (long long)ls.get(k).value);
+    ls.erase(keys[0]);
+    ls.erase(keys[2]);
+    std::printf(" after erase size=%zu\n", ls.size());
+    alloc_end("linkset unresolved erase");
+    {
+        auto raw = o0.get_list<ObjKey>(cll);
+        std::printf("  raw ll size=%zu translate:", raw.size());
+        for (size_t k = 0; k < 4; ++k)
+            std::printf(" %zu", raw.translate_index(k));
+        std::printf("\n");
+        auto t4 = u->get_object(2).get_linkset(cls);
+        t4.insert(keys[2]);
+        t4.insert(keys[5]);
+        t4.insert(keys[6]);
+        t->invalidate_object(keys[5]);
+        t->invalidate_object(keys[6]);
+        auto rs = u->get_object(2).get_set<ObjKey>(cls);
+        alloc_begin();
+        std::printf("  raw set size=%zu", rs.size());
+        rs.erase(keys[2]);
+        rs.erase(keys[5].get_unresolved());
+        std::printf(" after erase(tombstone) raw=%zu lnk=%zu", rs.size(), u->get_object(2).get_linkset(cls).size());
+        rs.erase(keys[6].get_unresolved());
+        std::printf(" after erase(last tombstone) raw=%zu lnk=%zu\n", rs.size(),
+                    u->get_object(2).get_linkset(cls).size());
+        alloc_end("set erase tombstones");
+    }
+    coll_q(u, "ll.i > 2");
+    coll_q(u, "ll.@size == 5");
+    coll_q(u, "ls.@size == 0");
+    alloc_begin();
+    u->get_object(1).remove();
+    alloc_end("remove obj with collections");
+    coll_try("stale dictionary", [&] {
+        auto d = u->get_object(0).get_dictionary_ptr(cm);
+        u->get_object(0).set(cm, Mixed(int64_t(3)));
+        std::printf("  stale size=%zu\n", d->size());
+    });
+    coll_q(u, "m.a == 0");
+    tr->rollback();
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4083,6 +4263,7 @@ int main()
     table_view_checks();
     set_checks();
     sort_descriptor_checks();
+    collection_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

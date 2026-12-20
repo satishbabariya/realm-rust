@@ -1688,6 +1688,45 @@ int main()
             std::printf("pub const BPlusTreeObjLink_LeafNode_ARRAY_BASE: usize = %zu;\n",
                         size_t(reinterpret_cast<char*>(arr) - lbuf));
         }
+        {
+            // collection.cpp
+            using QCB = Collection::QueryCtrlBlock;
+            std::printf("pub const QueryCtrlBlock_SIZE: usize = %zu;\n", sizeof(QCB));
+            std::printf("pub const QueryCtrlBlock_path: usize = %zu;\n", offsetof(QCB, path));
+            std::printf("pub const QueryCtrlBlock_matches: usize = %zu;\n", offsetof(QCB, matches));
+            std::printf("pub const QueryCtrlBlock_path_only_unary_keys: usize = %zu;\n", offsetof(QCB, path_only_unary_keys));
+            std::printf("pub const QueryCtrlBlock_alloc: usize = %zu;\n", offsetof(QCB, alloc));
+            std::printf("pub const QueryCtrlBlock_group: usize = %zu;\n", offsetof(QCB, group));
+            std::printf("pub const PathElement_Type_index: i32 = %d;\n", int(PathElement::Type::index));
+            std::printf("pub const Collection_SIZE: usize = %zu;\n", sizeof(Collection));
+            std::printf("pub const ColKey_null_value: i64 = %lld;\n", (long long)ColKey::null_value);
+            std::printf("pub const UpdateStatus_Updated: i32 = %d;\n", int(UpdateStatus::Updated));
+            using BTS = BPlusTree<StringData>;
+            using BTK = BPlusTree<ObjKey>;
+            std::printf("pub const BPlusTreeString_SIZE: usize = %zu;\n", sizeof(BTS));
+            std::printf("pub const BPlusTreeMixed_SIZE: usize = %zu;\n", sizeof(BTM));
+            std::printf("pub const BPlusTreeObjKey_m_leaf_cache: usize = %zu;\n", offsetof(BTK, m_leaf_cache));
+            {
+                alignas(BTS::LeafNode) static char lbuf[sizeof(BTS::LeafNode)];
+                auto* leaf = reinterpret_cast<BTS::LeafNode*>(lbuf);
+                ArrayString* arr = leaf;
+                BPlusTreeNode* node = leaf;
+                std::printf("pub const BPlusTreeString_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                            size_t(reinterpret_cast<char*>(arr) - lbuf));
+                std::printf("pub const BPlusTreeString_LeafNode_NODE_BASE: usize = %zu;\n",
+                            size_t(reinterpret_cast<char*>(node) - lbuf));
+            }
+            {
+                alignas(BTK::LeafNode) static char lbuf[sizeof(BTK::LeafNode)];
+                auto* leaf = reinterpret_cast<BTK::LeafNode*>(lbuf);
+                Array* arr = leaf;
+                BPlusTreeNode* node = leaf;
+                std::printf("pub const BPlusTreeObjKey_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                            size_t(reinterpret_cast<char*>(arr) - lbuf));
+                std::printf("pub const BPlusTreeObjKey_LeafNode_NODE_BASE: usize = %zu;\n",
+                            size_t(reinterpret_cast<char*>(node) - lbuf));
+            }
+        }
     }
     return 0;
 }
