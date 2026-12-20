@@ -64,6 +64,8 @@ pub mod memory_stream;
 pub mod fifo_helper;
 #[cfg(not(test))]
 pub mod status;
+#[cfg(not(test))]
+pub mod terminate;
 
 // Units that call into, or are called through, C++ objects. They reference C++
 // symbols that only exist when linked into the hybrid, so they are left out of
