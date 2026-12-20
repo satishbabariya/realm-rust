@@ -59,6 +59,7 @@
 #include <fstream>
 #include <realm/table_view.hpp>
 #include <realm/version.hpp>
+#include <realm/util/misc_ext_errors.hpp>
 #include <realm/list.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <algorithm>
@@ -3880,6 +3881,35 @@ void version_checks()
                 Version::has_feature(feature_Replication), Version::has_feature(Feature(7)));
 }
 
+void misc_ext_errors_checks()
+{
+    using namespace realm;
+    std::printf("misc_ext_errors:\n");
+    const std::error_category& cat = util::misc_ext_error_category;
+    std::printf("  name=%s typeid=%s\n", cat.name(), typeid(cat).name());
+    for (int v = -1; v <= 5; ++v) {
+        alloc_begin();
+        std::string m = cat.message(v);
+        alloc_end("message");
+        std::printf("  message(%d)=\"%s\" len=%zu cap=%zu\n", v, m.c_str(), m.size(), m.capacity());
+    }
+    std::error_code ec = util::make_error_code(util::MiscExtErrors::premature_end_of_input);
+    std::printf("  ec value=%d same_cat=%d msg=%s\n", ec.value(), &ec.category() == &cat, ec.message().c_str());
+    std::error_condition cond = cat.default_error_condition(3);
+    std::printf("  cond value=%d same_cat=%d equiv=%d equiv2=%d\n", cond.value(), &cond.category() == &cat,
+                cat.equivalent(3, cond), cat.equivalent(ec, 2));
+    std::error_code ec2 = util::MiscExtErrors::operation_not_supported;
+    std::printf("  ec==ec2 %d ec2==cond %d\n", ec == ec2, ec2 == cond);
+    try {
+        throw std::system_error(util::make_error_code(util::MiscExtErrors::delim_not_found), "ctx");
+    }
+    catch (const std::system_error& e) {
+        std::printf("  system_error what=%s code=%d\n", e.what(), e.code().value());
+    }
+    auto p = dynamic_cast<const util::MiscExtErrorCategory*>(&cat);
+    std::printf("  dynamic_cast ok=%d\n", p != nullptr);
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4290,6 +4320,7 @@ int main()
     sort_descriptor_checks();
     collection_checks();
     version_checks();
+    misc_ext_errors_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

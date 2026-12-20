@@ -65,3 +65,4 @@ set.cpp
 sort_descriptor.cpp
 collection.cpp
 version.cpp
+util/misc_ext_errors.cpp
