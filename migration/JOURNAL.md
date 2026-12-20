@@ -2142,3 +2142,35 @@ so the magnitude can differ on one machine (it did on the CI runner, not
 locally). Only the sign is defined, so the probe now hashes the sign for
 Binary-vs-Binary pairs; every other pair still hashes the raw value. The
 port still returns `memcmp`'s raw result, as the C++ does.
+## util/fifo_helper.cpp (unit 45)
+
+`create_fifo` / `try_create_fifo`, plus the header-inline
+`SystemError(int, std::string_view)` constructor (C1/C2), whose first
+emitter in librealm.a is fifo_helper.o; Rust exports it so other C++ users
+do not extract fifo_helper.o. `file_mapper.rs`'s SystemError construction
+is now shared (`system_error_construct`, `throw_system_error_with`, which
+follows a throw expression's order: allocate, build the message, construct,
+destroy the message, throw). `fifo_checks()` in the unwind probe covers
+creation, mode, existing fifo / file / directory, a missing parent
+directory, `try_create_fifo` with and without fallbacks, and the error
+texts.
+
+- **`#ifdef REALM_ANDROID` is always true.** `util/features.h` defines
+  `REALM_ANDROID` on every platform, as 1 or 0, so `#ifdef` (unlike `#if`)
+  selects the Android branches in the Linux oracle: mode 0666 and
+  `ENOSYS` -> `EEXIST`. The first draft followed the comment and used 0600;
+  the probe's mode line caught it (oracle 644 vs hybrid 600 after umask).
+  Check the object code, not the preprocessor reading, for every
+  `#ifdef REALM_*`.
+- `format_errno` puts the `realm.basic_system` message of `err` as `%1`.
+- `try_create_fifo(path, true)` is `try { ... } catch (...)`, via
+  `cxx::try_catch_all`.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| mode 0600 (the original draft) | caught |
+| non-FIFO check inverted | caught |
+| `format_errno` arguments swapped | caught |
+| `try_create_fifo` with fallbacks returns true on failure | caught |

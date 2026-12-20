@@ -78,6 +78,7 @@
 // db_options.hpp (guarded), which db.hpp includes again below.
 #include <realm/db_options.hpp>
 #include <ctime>
+#include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
 #undef private
 #undef protected
@@ -1071,6 +1072,15 @@ int main()
                     int(std::ios_base::beg), int(std::ios_base::cur), int(std::ios_base::end));
         std::printf("pub const IosBase_in: i32 = %d;\n", int(std::ios_base::in));
         std::printf("pub const StdFpos_SIZE: usize = %zu;\n", sizeof(std::streampos));
+    }
+    {
+        // util/fifo_helper.cpp
+        std::printf("pub const FileAccessError_SIZE: usize = %zu;\n", sizeof(FileAccessError));
+        std::printf("pub const ErrorCodes_FileAlreadyExists: i32 = %d;\n", int(ErrorCodes::FileAlreadyExists));
+        std::printf("pub const StructStat_SIZE: usize = %zu;\n", sizeof(struct stat));
+        std::printf("pub const StructStat_st_mode: usize = %zu;\n", offsetof(struct stat, st_mode));
+        std::printf("pub const S_IFMT: u32 = %u;\npub const S_IFIFO: u32 = %u;\n", unsigned(S_IFMT), unsigned(S_IFIFO));
+        std::printf("pub const EEXIST: i32 = %d;\npub const ENOSYS: i32 = %d;\n", EEXIST, ENOSYS);
     }
     return 0;
 }

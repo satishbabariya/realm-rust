@@ -23,9 +23,9 @@ const _: () = assert!(L::FileAttributes_SIZE == 16);
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
 
 #[repr(C)]
-struct ErrorCode {
-    value: i32,
-    cat: *const *const usize,
+pub(crate) struct ErrorCode {
+    pub(crate) value: i32,
+    pub(crate) cat: *const *const usize,
 }
 
 extern "C" {
@@ -111,7 +111,7 @@ fn is_mmap_memory_error(err: i32) -> bool {
 
 /// `std::error_code(value, cat).message()`: the virtual
 /// `error_category::message(int)` (cxx11 ABI), read as bytes.
-unsafe fn error_message(code: &ErrorCode) -> Vec<u8> {
+pub(crate) unsafe fn error_message(code: &ErrorCode) -> Vec<u8> {
     let vtable = *code.cat as *const u8;
     let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
         core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
@@ -143,15 +143,15 @@ unsafe fn to_string_uint(v: u64) -> Vec<u8> {
 fn printable_uint(v: u64) -> [u64; 3] {
     [L::Printable_Type_Uint as u32 as u64, v, 0]
 }
-fn printable_int(v: i64) -> [u64; 3] {
+pub(crate) fn printable_int(v: i64) -> [u64; 3] {
     [L::Printable_Type_Int as u32 as u64, v as u64, 0]
 }
-fn printable_str(s: &[u8]) -> [u64; 3] {
+pub(crate) fn printable_str(s: &[u8]) -> [u64; 3] {
     [L::Printable_Type_String as u32 as u64, s.len() as u64, s.as_ptr() as u64]
 }
 
 /// `util::format(fmt, {values...})`, as bytes.
-unsafe fn format(fmt: &core::ffi::CStr, values: &[[u64; 3]]) -> Vec<u8> {
+pub(crate) unsafe fn format(fmt: &core::ffi::CStr, values: &[[u64; 3]]) -> Vec<u8> {
     let mut s = [0u64; L::StdString_SIZE / 8];
     let sp = s.as_mut_ptr().cast::<u8>();
     util_format(sp, fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
@@ -172,16 +172,14 @@ unsafe fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
     pe.throw(&raw const TYPEINFO_ADDRESS_SPACE_EXHAUSTED, d_address_space_exhausted)
 }
 
-/// `throw SystemError(err_no, msg)`: a `Status(ErrorCodes::SystemError,
-/// format("%1: %2 (%3)", msg, error_code(err_no, generic_category()).message(),
-/// err_no))` handed to `RuntimeError(Status&&)`.
-#[cold]
-unsafe fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
+/// `SystemError(int err_no, std::string_view msg)` built in place at `e`:
+/// a `Status(ErrorCodes::SystemError, format("%1: %2 (%3)", msg,
+/// error_code(err_no, generic_category()).message(), err_no))` handed to
+/// `RuntimeError(Status&&)`, then the `SystemError` vptr.
+pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8]) {
     let code = ErrorCode { value: err_no, cat: generic_category() };
     let m = error_message(&code);
     let text = format(c"%1: %2 (%3)", &[printable_str(msg), printable_str(&m), printable_int(err_no as i64)]);
-    let pe = crate::cxx::PendingException::new(L::SystemError_SIZE);
-    let e = pe.ptr();
     let mut reason = StdStringObj::new();
     let rp = reason.ptr();
     std_string_from_bytes(rp, &text);
@@ -192,6 +190,25 @@ unsafe fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
     runtime_error_from_status(e, &mut status.0);
     drop(status); // ~Status() of the moved-from status
     *(e as *mut *const u8) = (&raw const VTABLE_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
+}
+
+/// `throw SystemError(err_no, msg())`, in a throw expression's order: the
+/// exception is allocated, the message built, the object constructed, the
+/// message destroyed, then the throw.
+#[cold]
+pub(crate) unsafe fn throw_system_error_with(err_no: i32, msg: impl FnOnce() -> Vec<u8>) -> ! {
+    let pe = crate::cxx::PendingException::new(L::SystemError_SIZE);
+    let m = msg();
+    system_error_construct(pe.ptr(), err_no, &m);
+    drop(m);
+    pe.throw(&raw const TYPEINFO_SYSTEM_ERROR, d_system_error)
+}
+
+/// `throw SystemError(err_no, msg)`.
+#[cold]
+pub(crate) unsafe fn throw_system_error(err_no: i32, msg: &[u8]) -> ! {
+    let pe = crate::cxx::PendingException::new(L::SystemError_SIZE);
+    system_error_construct(pe.ptr(), err_no, msg);
     pe.throw(&raw const TYPEINFO_SYSTEM_ERROR, d_system_error)
 }
 
