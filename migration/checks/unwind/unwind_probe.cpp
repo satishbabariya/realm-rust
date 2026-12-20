@@ -60,6 +60,7 @@
 #include <realm/util/json_parser.hpp>
 #include <realm/util/bson/regular_expression.hpp>
 #include <iomanip>
+#include <realm/impl/simulated_failure.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -4422,6 +4423,28 @@ void bson_regex_checks()
     std::printf("  default -> %d [%s] [%s]\n", int(def.options()), def.pattern().c_str(), os.str().c_str());
 }
 
+// impl/simulated_failure.cpp (simulated failures compiled out): the
+// realm.simulated_failure category through make_error_code, every message
+// (with allocation log and capacity), out-of-range values, RTTI, conditions.
+void simulated_failure_checks()
+{
+    using realm::_impl::SimulatedFailure;
+    std::printf("simulated_failure:\n");
+    std::error_code first = realm::_impl::make_error_code(SimulatedFailure::generic);
+    const std::error_category& cat = first.category();
+    std::printf("  name=%s ti=%s\n", cat.name(), typeid(cat).name());
+    for (int v : {0, 1, 2, 3, 4, 5, 6, 7, 8, -1, 1000}) {
+        std::error_code ec = realm::_impl::make_error_code(SimulatedFailure::FailureType(v));
+        alloc_begin();
+        std::string m = ec.message();
+        alloc_end("message");
+        std::error_condition c = ec.default_error_condition();
+        std::printf("  %d: value=%d same_cat=%d [%s] %zu/%zu cond=%d,%d equiv=%d\n", v, ec.value(),
+                    &ec.category() == &cat, m.c_str(), m.size(), m.capacity(), c.value(), &c.category() == &cat,
+                    cat.equivalent(v, c));
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4841,6 +4864,7 @@ int main()
     enum_checks();
     json_parser_checks();
     bson_regex_checks();
+    simulated_failure_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
