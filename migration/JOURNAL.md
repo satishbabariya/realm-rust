@@ -3009,3 +3009,18 @@ the unwind probe checks the clock value lies between two reads taken around
 the call, the pid, the counter's first value and its step, and that
 `seed_prng_nondeterministically` (header template) still works through it.
 Controls caught (3): counter not incremented; pid off by one; clock scale.
+
+## Unit 67: util/resource_limits.cpp
+
+POSIX branch: `system_has_rlimit` (true), `get_hard_rlimit`,
+`get_soft_rlimit`, `set_soft_rlimit`. The Resource -> RLIMIT_* map is the
+oracle's lookup table; out-of-range values map to 0 (`RLIMIT_CPU`) because
+`REALM_ASSERT(false)` emits nothing there. Errors throw
+`std::system_error(errno, system_category(), "getrlimit()/setrlimit() failed")`
+via `file_mapper::throw_std_system_error`.
+Gate: `resource_limits_checks()` in the unwind probe INTERPOSES
+`getrlimit`/`setrlimit` (executable definitions win; `RLIMIT_STACK` hard =
+infinity, `RLIMIT_CPU` soft = 0) to log ids/values and force both failures.
+Controls caught (4): table order; infinity test; negative-to-infinity; soft vs
+hard. The infinity control needed a zero-valued limit in the fake table to be
+distinguishable.

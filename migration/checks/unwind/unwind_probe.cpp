@@ -62,6 +62,8 @@
 #include <realm/util/misc_ext_errors.hpp>
 #include <realm/util/misc_errors.hpp>
 #include <realm/util/random.hpp>
+#include <realm/util/resource_limits.hpp>
+#include <sys/resource.h>
 #include <chrono>
 #include <random>
 #include <realm/list.hpp>
@@ -3965,6 +3967,76 @@ void random_checks()
     std::printf("  seeded engine ok\n");
 }
 
+// util/resource_limits.cpp: the probe interposes getrlimit/setrlimit to log
+// the resource ids and values, fake a limit, and force failures.
+namespace {
+bool g_rl_on = false;
+int g_rl_fail = 0; // 1 getrlimit, 2 setrlimit
+std::string g_rl_log;
+} // namespace
+extern "C" int getrlimit(__rlimit_resource_t r, struct rlimit* l)
+{
+    using F = int (*)(__rlimit_resource_t, struct rlimit*);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "getrlimit"));
+    if (!g_rl_on)
+        return next(r, l);
+    g_rl_log += "get(" + std::to_string(int(r)) + ") ";
+    if (g_rl_fail == 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    l->rlim_cur = int(r) == 0 ? 0 : 1000 + int(r);
+    l->rlim_max = int(r) == 3 ? RLIM_INFINITY : rlim_t(5000 + int(r));
+    return 0;
+}
+extern "C" int setrlimit(__rlimit_resource_t r, const struct rlimit* l)
+{
+    using F = int (*)(__rlimit_resource_t, const struct rlimit*);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "setrlimit"));
+    if (!g_rl_on)
+        return next(r, l);
+    g_rl_log += "set(" + std::to_string(int(r)) + "," + std::to_string((long long)l->rlim_cur) + "," +
+                std::to_string((long long)l->rlim_max) + ") ";
+    if (g_rl_fail == 2) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+void resource_limits_checks()
+{
+    using namespace realm::util;
+    std::printf("resource_limits:\n");
+    g_rl_on = true;
+    for (int r = 0; r <= 7; ++r) {
+        g_rl_log.clear();
+        Resource res = Resource(r);
+        long h = get_hard_rlimit(res), so = get_soft_rlimit(res);
+        set_soft_rlimit(res, r == 2 ? -5 : 100 + r);
+        std::printf("  res %d: has=%d hard=%ld soft=%ld | %s\n", r, system_has_rlimit(res), h, so, g_rl_log.c_str());
+    }
+    for (int f = 1; f <= 2; ++f) {
+        g_rl_fail = f;
+        auto attempt = [&](const char* what, auto fn) {
+            g_rl_log.clear();
+            try {
+                fn();
+                std::printf("  fail=%d %s: no exception | %s\n", f, what, g_rl_log.c_str());
+            }
+            catch (const std::system_error& e) {
+                std::printf("  fail=%d %s: code=%d cat=%s what=%s | %s\n", f, what, e.code().value(),
+                            e.code().category().name(), e.what(), g_rl_log.c_str());
+            }
+        };
+        attempt("get_hard", [] { (void)get_hard_rlimit(Resource::stack_size); });
+        attempt("get_soft", [] { (void)get_soft_rlimit(Resource::num_open_files); });
+        attempt("set_soft", [] { set_soft_rlimit(Resource::file_size, 7); });
+    }
+    g_rl_fail = 0;
+    g_rl_on = false;
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4378,6 +4450,7 @@ int main()
     misc_ext_errors_checks();
     misc_errors_checks();
     random_checks();
+    resource_limits_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
