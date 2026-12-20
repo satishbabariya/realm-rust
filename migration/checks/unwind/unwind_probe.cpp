@@ -66,6 +66,8 @@
 #include <realm/util/load_file.hpp>
 #include <realm/util/timestamp_logger.hpp>
 #include <realm/chunked_binary.hpp>
+#include <realm/util/file.hpp>
+#include <sys/file.h>
 #include <realm/util/buffer_stream.hpp>
 #include <dirent.h>
 #include <utime.h>
@@ -5821,6 +5823,567 @@ void table_view_checks()
     tr->rollback();
 }
 
+// util/file.cpp: every File/MapBase/DirScanner member and free function,
+// with allocation logs on the success paths (m_path assignment, get_path,
+// resolve, parent_dir, temp names, DirScanner names, prealloc's zero chunk,
+// copy's buffer), the error paths with their texts and exception types, and
+// the REALM_ASSERT_RELEASE / noexcept terminations. posix_fallocate and
+// flock are interposed to force their failure paths.
+namespace {
+int g_fallocate_rc = 0; // returned instead of calling posix_fallocate (0: call it)
+bool g_flock_unlock_fails = false;
+std::string g_file_dir;
+std::string file_mask(std::string s)
+{
+    for (size_t p; !g_file_dir.empty() && (p = s.find(g_file_dir)) != std::string::npos;)
+        s.replace(p, g_file_dir.size(), "<dir>");
+    return s;
+}
+// The random part of a mkdtemp/mkstemp name.
+std::string temp_mask(std::string s)
+{
+    if (s.size() >= 6)
+        s.replace(s.size() - 6, 6, "??????");
+    return s;
+}
+template <class F>
+void file_report(const char* what, F&& f)
+{
+    try {
+        f();
+        std::printf("  %s: no exception\n", what);
+    }
+    catch (const realm::FileAccessError& e) {
+        std::printf("  %s: %s code=%d errno=%d path=%s what=\"%s\"\n", what, typeid(e).name(), int(e.code()),
+                    e.get_errno(), file_mask(std::string(e.get_path())).c_str(), file_mask(e.what()).c_str());
+    }
+    catch (const realm::Exception& e) {
+        std::printf("  %s: %s code=%d what=\"%s\"\n", what, typeid(e).name(), int(e.code()),
+                    file_mask(e.what()).c_str());
+    }
+    catch (const std::system_error& e) {
+        std::printf("  %s: %s code=%d what=\"%s\"\n", what, typeid(e).name(), e.code().value(),
+                    file_mask(e.what()).c_str());
+    }
+}
+} // namespace
+extern "C" int posix_fallocate(int fd, off_t off, off_t len)
+{
+    using F = int (*)(int, off_t, off_t);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "posix_fallocate"));
+    if (g_fallocate_rc)
+        return g_fallocate_rc;
+    return next(fd, off, len);
+}
+extern "C" int flock(int fd, int op)
+{
+    using F = int (*)(int, int);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "flock"));
+    if (g_flock_unlock_fails && op == LOCK_UN) {
+        errno = EBADF;
+        return -1;
+    }
+    return next(fd, op);
+}
+
+void file_checks()
+{
+    using namespace realm::util;
+    std::printf("file:\n");
+    char dirbuf[] = "/tmp/rfc_XXXXXX";
+    if (!mkdtemp(dirbuf)) {
+        std::printf("  mkdtemp failed\n");
+        return;
+    }
+    const std::string dir = dirbuf;
+    g_file_dir = dir;
+    std::printf("  page_size %zu prealloc_supported %d\n", page_size(), int(File::is_prealloc_supported()));
+
+    // Temp names under several TMPDIRs.
+    const char* old_tmp = getenv("TMPDIR");
+    std::string tmp_saved = old_tmp ? old_tmp : "";
+    std::string tmp_long = dir + "/a_rather_long_tmpdir_name_here";
+    mkdir(tmp_long.c_str(), 0755);
+    for (const char* t : std::initializer_list<const char*>{"", "/tmp", "/tmp/", "@long", "@long/", nullptr}) {
+        std::string tv = !t ? "" : (t[0] == '@' ? tmp_long + (t[5] ? "/" : "") : t);
+        if (t)
+            setenv("TMPDIR", tv.c_str(), 1);
+        else
+            unsetenv("TMPDIR");
+        std::string label = t ? file_mask(tv) : "(unset)";
+        if (t && t[0] == '\0') {
+            // mkdtemp("realm_XXXXXX") in the cwd: skip the directory, just the file name rule.
+        }
+        else {
+            alloc_begin();
+            std::string d = make_temp_dir();
+            alloc_end("make_temp_dir");
+            std::printf("  temp dir [%s] -> %s cap=%zu dir=%d\n", label.c_str(), file_mask(temp_mask(d)).c_str(),
+                        d.capacity(), int(File::is_dir(d)));
+            rmdir(d.c_str());
+        }
+        for (const char* prefix : {"", "p", "a_longer_prefix_value"}) {
+            if (t && t[0] == '\0')
+                continue;
+            alloc_begin();
+            std::string f = make_temp_file(prefix);
+            alloc_end("make_temp_file");
+            std::printf("  temp file [%s] [%s] -> %s cap=%zu exists=%d\n", label.c_str(), prefix,
+                        file_mask(temp_mask(f)).c_str(), f.capacity(), int(File::exists(f)));
+            unlink(f.c_str());
+        }
+    }
+    setenv("TMPDIR", (dir + "/nonexistent").c_str(), 1);
+    file_report("make_temp_dir missing TMPDIR", [] {
+        make_temp_dir();
+    });
+    file_report("make_temp_file missing TMPDIR", [] {
+        make_temp_file("x");
+    });
+    if (old_tmp)
+        setenv("TMPDIR", tmp_saved.c_str(), 1);
+    else
+        unsetenv("TMPDIR");
+
+    // open: m_path assignment for several lengths, reopen into an existing path.
+    {
+        File f;
+        for (std::string name : {"a", "abcdefghijklmn", "abcdefghijklmnopqrstuvwxyz0123456789", "b"}) {
+            std::string p = dir + "/" + name;
+            alloc_begin();
+            f.open(p, File::mode_Write);
+            alloc_end("open");
+            alloc_begin();
+            std::string gp = f.get_path();
+            alloc_end("get_path");
+            std::printf("  open %zu: attached=%d path=%s cap=%zu size=%lld\n", p.size(), int(f.is_attached()),
+                        file_mask(gp).c_str(), gp.capacity(), (long long)f.get_size());
+            f.close();
+        }
+        alloc_begin();
+        { File g(dir + "/abcdefghijklmnopqrstuvwxyz0123456789", File::mode_Read); }
+        alloc_end("File(path, mode_Read)");
+    }
+    // Modes, move, read/write/size/seek/lock.
+    {
+        std::string p = dir + "/data";
+        File f(p, File::mode_Write);
+        const char text[] = "hello, file world";
+        f.write(0, text, sizeof text);
+        f.write(100, text, 5);
+        char buf[200] = {};
+        size_t n = f.read(0, buf, sizeof buf);
+        std::printf("  rw: read %zu size %lld [%s] [%.5s]\n", n, (long long)f.get_size(), buf, buf + 100);
+        f.seek(7);
+        std::printf("  file pos %lld\n", (long long)f.get_file_pos());
+        f.resize(50);
+        std::printf("  resized %lld static %lld static(path) %lld\n", (long long)f.get_size(),
+                    (long long)File::get_size_static(f.get_descriptor()), (long long)File::get_size_static(p));
+        f.sync();
+        f.barrier();
+        File g(p, File::mode_Update);
+        std::printf("  lock: %d", int(f.try_lock()));
+        std::printf(" other try_lock %d try_rw_lock_shared %d", int(g.try_lock()), int(g.try_rw_lock_shared()));
+        f.unlock();
+        std::printf(" after unlock %d", int(g.try_rw_lock_shared()));
+        std::printf(" excl %d\n", int(f.try_rw_lock_exclusive()));
+        g.rw_unlock();
+        std::printf("  excl after rw_unlock %d\n", int(f.try_rw_lock_exclusive()));
+        f.rw_unlock();
+        f.lock();
+        alloc_begin();
+        File m(std::move(f));
+        alloc_end("move ctor");
+        std::printf("  moved: src attached=%d dst attached=%d dst path=[%s]\n", int(f.is_attached()),
+                    int(m.is_attached()), file_mask(m.get_path()).c_str());
+        File h(dir + "/other", File::mode_Write);
+        alloc_begin();
+        h = std::move(m);
+        alloc_end("move assign");
+        std::printf("  assigned: dst path=%s size=%lld same=%d same_other=%d\n", file_mask(h.get_path()).c_str(),
+                    (long long)h.get_size(), int(h.is_same_file(g)), int(File::is_same_file_static(
+                        h.get_descriptor(), g.get_descriptor(), "x", "y")));
+        File app(p, File::mode_Append);
+        app.write(0, "zz", 2); // O_APPEND: lands at the end
+        std::printf("  append size %lld\n", (long long)app.get_size());
+        auto id = File::get_unique_id(p);
+        auto id2 = File::get_unique_id(g.get_descriptor(), p);
+        std::printf("  unique id engaged=%d equal=%d\n", int(bool(id)), int(id && *id == id2));
+        std::printf("  unique id missing=%d\n", int(bool(File::get_unique_id(dir + "/nope"))));
+        { File e(dir + "/empty", File::mode_Write); }
+        std::printf("  unique id empty=%d\n", int(bool(File::get_unique_id(dir + "/empty"))));
+        file_report("get_unique_id(fd) empty", [&] {
+            File e(dir + "/empty", File::mode_Read);
+            File::get_unique_id(e.get_descriptor(), dir + "/empty");
+        });
+        file_report("get_unique_id(fd) bad", [&] {
+            File::get_unique_id(-1, dir + "/bad");
+        });
+        file_report("get_unique_id(path) ENOTDIR", [&] {
+            File::get_unique_id(p + "/sub");
+        });
+        file_report("dup_file_desc(-1)", [] {
+            File::dup_file_desc(-1);
+        });
+        int d = File::dup_file_desc(g.get_descriptor());
+        std::printf("  dup ok %d\n", int(d >= 0));
+        ::close(d);
+        file_report("read_static bad fd", [] {
+            char b[4];
+            File::read_static(-1, 0, b, 4);
+        });
+        file_report("write_static bad fd", [] {
+            File::write_static(-1, 0, "abcd", 4);
+        });
+        file_report("seek_static negative", [] {
+            File::seek_static(0x7fff, 0);
+        });
+        file_report("get_size_static(fd) bad", [] {
+            File::get_size_static(-1);
+        });
+        file_report("resize negative", [&] {
+            g.resize(-1);
+        });
+        std::printf("  read_static past end %zu\n", File::read_static(g.get_descriptor(), 1 << 20, buf, 10));
+    }
+    // prealloc: posix_fallocate, its manual fallback (zero chunk) and its errors.
+    {
+        std::string p = dir + "/prealloc";
+        File f(p, File::mode_Write);
+        f.prealloc(10);
+        f.prealloc(5); // smaller: nothing
+        std::printf("  prealloc %lld\n", (long long)f.get_size());
+        for (int rc : {EOPNOTSUPP, EINVAL, EPERM}) {
+            g_fallocate_rc = rc;
+            alloc_begin();
+            f.prealloc(f.get_size() + 5000);
+            alloc_end("prealloc manual");
+            g_fallocate_rc = 0;
+            std::printf("  prealloc manual(%d) -> %lld\n", rc, (long long)f.get_size());
+        }
+        std::printf("  prealloc_if_supported(0 size) %d\n", int(f.prealloc_if_supported(0, 0)));
+        for (int rc : {ENOSPC, EDQUOT, EIO}) {
+            g_fallocate_rc = rc;
+            file_report("prealloc error", [&] {
+                f.prealloc(f.get_size() + 10);
+            });
+            g_fallocate_rc = 0;
+        }
+    }
+    // Errors of open.
+    file_report("open missing parent (Write)", [&] {
+        File f(dir + "/no/such", File::mode_Write);
+    });
+    file_report("open missing (Read)", [&] {
+        File f(dir + "/no_such", File::mode_Read);
+    });
+    file_report("open ENOTDIR", [&] {
+        File f(dir + "/data/sub", File::mode_Write);
+    });
+    file_report("open EISDIR", [&] {
+        File f(dir, File::mode_Write);
+    });
+    file_report("open create_Must existing", [&] {
+        File f;
+        f.open(dir + "/data", File::access_ReadWrite, File::create_Must, 0);
+    });
+    {
+        File f;
+        bool created = false;
+        f.open(dir + "/wc", created);
+        std::printf("  open(was_created) new: %d\n", int(created));
+        f.close();
+        f.open(dir + "/wc", created);
+        std::printf("  open(was_created) again: %d\n", int(created));
+    }
+    // exists / is_dir / remove / move / copy / times.
+    std::printf("  exists %d %d %d is_dir %d %d %d\n", int(File::exists(dir + "/data")),
+                int(File::exists(dir + "/nope")), int(File::exists(dir + "/data/x")), int(File::is_dir(dir)),
+                int(File::is_dir(dir + "/data")), int(File::is_dir(dir + "/nope")));
+    file_report("exists ELOOP", [&] {
+        symlink((dir + "/loop").c_str(), (dir + "/loop").c_str());
+        File::exists(dir + "/loop");
+    });
+    file_report("is_dir ELOOP", [&] {
+        File::is_dir(dir + "/loop");
+    });
+    unlink((dir + "/loop").c_str());
+    std::printf("  try_remove %d %d\n", int(File::try_remove(dir + "/wc")), int(File::try_remove(dir + "/wc")));
+    file_report("remove missing", [&] {
+        File::remove(dir + "/wc");
+    });
+    file_report("try_remove dir", [&] {
+        File::try_remove(dir);
+    });
+    file_report("move missing", [&] {
+        File::move(dir + "/missing", dir + "/x");
+    });
+    file_report("move onto non-empty dir", [&] {
+        mkdir((dir + "/full").c_str(), 0755);
+        mkdir((dir + "/full/x").c_str(), 0755);
+        mkdir((dir + "/empty_d").c_str(), 0755);
+        File::move(dir + "/empty_d", dir + "/full");
+    });
+    file_report("move file onto dir", [&] {
+        File::move(dir + "/data", dir + "/full");
+    });
+    File::move(dir + "/other", dir + "/other2");
+    std::printf("  moved exists %d %d\n", int(File::exists(dir + "/other")), int(File::exists(dir + "/other2")));
+    {
+        std::string big = dir + "/big";
+        {
+            File f(big, File::mode_Write);
+            std::string content(10000, '\0');
+            for (size_t i = 0; i < content.size(); ++i)
+                content[i] = char(i * 7);
+            f.write(0, content.data(), content.size());
+        }
+        alloc_begin();
+        bool c1 = File::copy(big, dir + "/big2", false);
+        alloc_end("copy new");
+        alloc_begin();
+        bool c2 = File::copy(big, dir + "/big2", false);
+        alloc_end("copy no overwrite");
+        bool c3 = File::copy(dir + "/data", dir + "/big2", true);
+        std::printf("  copy %d %d %d size %lld\n", int(c1), int(c2), int(c3),
+                    (long long)File::get_size_static(dir + "/big2"));
+        file_report("copy missing", [&] {
+            File::copy(dir + "/missing", dir + "/big3", true);
+        });
+        struct utimbuf t{1234567, 7654321};
+        utime(big.c_str(), &t);
+        std::printf("  last_write_time %lld free_space>0 %d\n", (long long)File::last_write_time(big),
+                    int(File::get_free_space(dir) > 0));
+        file_report("last_write_time missing", [&] {
+            File::last_write_time(dir + "/missing");
+        });
+        file_report("get_free_space missing", [&] {
+            File::get_free_space(dir + "/missing");
+        });
+    }
+    // resolve / parent_dir.
+    {
+        std::pair<const char*, const char*> cases[] = {
+            {"a", "/x/y"}, {"/abs", "b"}, {"", "dir"}, {"", ""}, {"x", ""},
+            {"name_long_long_long_long", "base_dir_that_is_long/"}, {"n", "base_dir_that_is_long"},
+            {"abcdefghijklmnopqrstuvw", "b"}, {"abcdefghijklmnopq", "/"}, {"/abcdefghijklmnopqrstuvwxyz", "x"},
+        };
+        for (auto& [p, b] : cases) {
+            std::string ps = p, bs = b;
+            alloc_begin();
+            std::string r = File::resolve(ps, bs);
+            alloc_end("resolve");
+            std::printf("  resolve(%s, %s) = %s cap=%zu\n", p, b, r.c_str(), r.capacity());
+        }
+        for (const char* p : {"", "/", "a", "/a", "a/b", "/a/b/", "a//b//", "\\x\\y", "/abcdefghijklmnopqrstuvwxyz/q",
+                              "abcdefghijklmnopqrstuvwxyz0123456789/zz"}) {
+            alloc_begin();
+            std::string r = File::parent_dir(p);
+            alloc_end("parent_dir");
+            std::printf("  parent_dir(%s) = %s cap=%zu\n", p, r.c_str(), r.capacity());
+        }
+    }
+    // Directories, DirScanner, for_each.
+    {
+        std::string root = dir + "/tree";
+        std::printf("  try_make_dir %d %d\n", int(try_make_dir(root)), int(try_make_dir(root)));
+        file_report("make_dir existing", [&] {
+            make_dir(root);
+        });
+        file_report("try_make_dir missing parent", [&] {
+            try_make_dir(dir + "/no/such");
+        });
+        make_dir(root + "/sub");
+        make_dir_recursive(root + "/deep/er/still_deeper_directory_name");
+        make_dir_recursive("relative_no_sep");
+        make_dir_recursive(root + "/");
+        for (std::string n : {"f1", "a_long_file_name_here_ok", "sub/inner", "deep/er/x_file_name_over_thirty_bytes"}) {
+            File f(root + "/" + n, File::mode_Write);
+        }
+        std::vector<std::string> seen;
+        alloc_begin();
+        bool r = File::for_each(root, [&](const std::string& file, const std::string& d) {
+            seen.push_back(d + "|" + file);
+            return true;
+        });
+        alloc_end("for_each");
+        std::sort(seen.begin(), seen.end());
+        std::printf("  for_each %d:", int(r));
+        for (auto& s : seen)
+            std::printf(" %s", s.c_str());
+        std::printf("\n");
+        int count = 0;
+        r = File::for_each(root, [&](const std::string&, const std::string&) {
+            return ++count < 2;
+        });
+        std::printf("  for_each stop %d after %d\n", int(r), count);
+        file_report("for_each missing", [&] {
+            File::for_each(dir + "/missing", [&](const std::string&, const std::string&) {
+                return true;
+            });
+        });
+        {
+            alloc_begin();
+            DirScanner ds(root + "/sub");
+            std::string name = "previous value that is long";
+            std::vector<std::string> names;
+            while (ds.next(name))
+                names.push_back(name + "/" + std::to_string(name.capacity()));
+            alloc_end("DirScanner");
+            std::printf("  scan sub:");
+            for (auto& s : names)
+                std::printf(" %s", s.c_str());
+            std::printf(" name after=[%s]\n", name.c_str());
+        }
+        {
+            DirScanner ds(dir + "/missing", true);
+            std::string name;
+            std::printf("  scan missing allowed: %d\n", int(ds.next(name)));
+        }
+        file_report("DirScanner missing", [&] {
+            DirScanner ds(dir + "/missing");
+        });
+        file_report("DirScanner file", [&] {
+            DirScanner ds(dir + "/data");
+        });
+        file_report("try_remove_dir non-empty", [&] {
+            try_remove_dir(root);
+        });
+        std::printf("  try_remove_dir missing %d\n", int(try_remove_dir(dir + "/missing")));
+        file_report("remove_dir missing", [&] {
+            remove_dir(dir + "/missing");
+        });
+        file_report("try_remove_dir file", [&] {
+            try_remove_dir(dir + "/data");
+        });
+        alloc_begin();
+        bool rr = try_remove_dir_recursive(root);
+        alloc_end("try_remove_dir_recursive");
+        std::printf("  try_remove_dir_recursive %d exists %d again %d\n", int(rr), int(File::exists(root)),
+                    int(try_remove_dir_recursive(root)));
+        remove_dir(dir + "/full/x");
+        remove_dir(dir + "/full");
+        remove_dir(dir + "/empty_d");
+    }
+    // Maps.
+    {
+        File f(dir + "/map", File::mode_Write);
+        f.resize(3 * page_size());
+        {
+            File::Map<char> m(f, File::access_ReadWrite, page_size());
+            m.get_addr()[1] = 'q';
+            m.sync();
+            m.flush();
+            std::printf("  map size %zu extend %d\n", m.get_size(), int(m.try_extend_to(page_size() * 4)));
+            File::Map<char> m2(std::move(m));
+            std::printf("  moved map attached %d %d\n", int(m.is_attached()), int(m2.is_attached()));
+            File::Map<char> m3;
+            m3 = std::move(m2);
+            m3.unmap();
+            m3.unmap();
+            std::printf("  unmapped attached %d size %zu\n", int(m3.is_attached()), m3.get_size());
+        }
+        {
+            File::Map<char> r;
+            bool ok = r.try_reserve(f, File::access_ReadWrite, 8 * page_size(), page_size());
+            std::printf("  reserve %d extend %d %d extend too far %d\n", int(ok), int(r.try_extend_to(page_size())),
+                        int(r.try_extend_to(2 * page_size())), int(r.try_extend_to(9 * page_size())));
+            std::printf("  reserved byte %d\n", int(r.get_addr()[0]));
+        }
+        char b[2];
+        f.read(0, b, 2);
+        std::printf("  through map: %d\n", int(b[1]));
+    }
+    // Encryption: read/write through Map<char>, sizes.
+    {
+        const char key[64] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17};
+        File f(dir + "/enc", File::mode_Write);
+        f.set_encryption_key(key);
+        std::printf("  encryption set %d\n", int(f.get_encryption() != nullptr));
+        f.resize(10000);
+        std::printf("  enc size %lld raw %lld\n", (long long)f.get_size(),
+                    (long long)File::get_size_static(f.get_descriptor()));
+        std::string data(9000, 'e');
+        for (size_t i = 0; i < data.size(); ++i)
+            data[i] = char(i * 13 + 1);
+        f.write(100, data.data(), data.size());
+        std::string back(9000, '\0');
+        size_t n = f.read(100, back.data(), back.size());
+        std::printf("  enc rw %zu equal %d\n", n, int(back == data));
+        f.prealloc(20000);
+        std::printf("  enc prealloc size %lld\n", (long long)f.get_size());
+        {
+            File::Map<char> r;
+            bool ok = r.try_reserve(f, File::access_ReadWrite, 8 * page_size(), 0);
+            std::printf("  enc reserve %d extend %d\n", int(ok), int(r.try_extend_to(page_size())));
+        }
+        f.set_encryption_key(key);
+        f.set_encryption_key(nullptr);
+        std::printf("  encryption cleared %d\n", int(f.get_encryption() == nullptr));
+        f.set_encryption_key(key);
+    }
+    // Terminations.
+    report_terminate("read detached", [] {
+        File f;
+        char b[1];
+        f.read(0, b, 1);
+    });
+    report_terminate("write detached", [] {
+        File f;
+        f.write(0, "a", 1);
+    });
+    for (int which = 0; which < 8; ++which) {
+        static const char* names[] = {"get_size", "resize", "prealloc", "prealloc_if_supported",
+                                      "seek", "sync", "lock", "is_same_file"};
+        report_terminate(names[which], [which] {
+            File f;
+            switch (which) {
+                case 0: f.get_size(); break;
+                case 1: f.resize(1); break;
+                case 2: f.prealloc(1); break;
+                case 3: f.prealloc_if_supported(0, 1); break;
+                case 4: f.seek(1); break;
+                case 5: f.sync(); break;
+                case 6: f.lock(); break;
+                case 7: f.is_same_file(f); break;
+            }
+        });
+    }
+    report_terminate("is_same_file other detached", [&] {
+        File f(dir + "/data", File::mode_Read), g;
+        f.is_same_file(g);
+    });
+    report_terminate("lock twice", [&] {
+        File f(dir + "/data", File::mode_Read);
+        f.lock();
+        f.lock();
+    });
+    report_terminate("open twice", [&] {
+        File f(dir + "/data", File::mode_Read);
+        f.open(dir + "/data", File::mode_Read);
+    });
+    report_terminate("unlock fails", [&] {
+        File f(dir + "/data", File::mode_Read);
+        f.lock();
+        g_flock_unlock_fails = true;
+        f.unlock();
+    });
+    report_terminate("close unlock fails", [&] {
+        File f(dir + "/data", File::mode_Read);
+        f.lock();
+        g_flock_unlock_fails = true;
+        f.close();
+    });
+    report_terminate("close bad fd", [&] {
+        File f(dir + "/data", File::mode_Read);
+        ::close(f.get_descriptor());
+        f.close();
+    });
+
+    try_remove_dir_recursive(dir);
+    std::printf("  cleaned %d\n", int(!File::exists(dir)));
+}
+
 int main()
 {
     using namespace realm;
@@ -5916,6 +6479,7 @@ int main()
     timestamp_logger_checks();
     chunked_binary_checks();
     compression_checks();
+    file_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
