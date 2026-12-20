@@ -3658,6 +3658,160 @@ void set_checks()
     std::filesystem::remove_all(dir);
 }
 
+static void sd_show(const char* label, const realm::TableView& tv)
+{
+    std::printf("  %s n=%zu:%s\n", label, tv.size(), tv_keys(tv).c_str());
+}
+
+template <class F>
+static void sd_try(const char* label, F f)
+{
+    try {
+        f();
+        std::printf("  %s: no throw\n", label);
+    }
+    catch (const realm::Exception& e) {
+        std::printf("  %s: %s code=%d what=%s\n", label, typeid(e).name(), int(e.code()), e.what());
+    }
+}
+
+void sort_descriptor_checks()
+{
+    using namespace realm;
+    std::printf("sort_descriptor:\n");
+    char tmpl[] = "/tmp/unwind_sdXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/sd.realm");
+    auto tr = db->start_write();
+    auto u = tr->add_table("class_U");
+    auto un = u->add_column(type_String, "name", true);
+    auto ui = u->add_column(type_Int, "rank");
+    auto t = tr->add_table("class_T");
+    auto ci = t->add_column(type_Int, "i");
+    auto cs = t->add_column(type_String, "s", true);
+    auto cd = t->add_column(type_Double, "d");
+    auto cl = t->add_column(*u, "link");
+    auto cli = t->add_column_list(type_Int, "li");
+    std::vector<ObjKey> ukeys;
+    for (int i = 0; i < 6; ++i) {
+        auto o = u->create_object();
+        if (i % 4 != 3)
+            o.set(un, StringData(i % 2 ? "beta" : "alpha"));
+        o.set(ui, int64_t((i * 5) % 6));
+        ukeys.push_back(o.get_key());
+    }
+    const char* strs[] = {"pear", "apple", nullptr, "fig", "apple", "kiwi", "a string longer than sixteen"};
+    for (int i = 0; i < 40; ++i) {
+        auto o = t->create_object();
+        o.set(ci, int64_t((i * 7) % 11 - 5));
+        o.set(cs, strs[i % 7] ? StringData(strs[i % 7]) : StringData());
+        o.set(cd, double((i * 13) % 9) / 4);
+        if (i % 5 != 2)
+            o.set(cl, ukeys[(i * 3) % 6]);
+    }
+    auto run = [&](const char* label, DescriptorOrdering& ord) {
+        alloc_begin();
+        TableView tv = t->where().find_all(ord);
+        alloc_end(label);
+        sd_show(label, tv);
+        std::printf("    desc=%s\n", ord.get_description(t).c_str());
+    };
+    {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cs}, {ci}}, {true, false}));
+        run("sort s asc, i desc", ord);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cl, un}, {cd}}, {true, true}));
+        run("sort link.name asc, d", ord);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cl, un}, {cl, ui}, {ci}}, {false, true, false}));
+        run("sort link.name desc, link.rank, i desc", ord);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cd}}));
+        ord.append_sort(SortDescriptor({{cs}}, {false}), SortDescriptor::MergeMode::append);
+        ord.append_sort(SortDescriptor({{ci}}), SortDescriptor::MergeMode::prepend);
+        run("merge append/prepend", ord);
+        ord.append_sort(SortDescriptor({{cs}}, {true}), SortDescriptor::MergeMode::replace);
+        run("merge replace", ord);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_distinct(DistinctDescriptor({{cs}}));
+        run("distinct s", ord);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_distinct(DistinctDescriptor({{cl, un}, {cd}}));
+        run("distinct link.name, d", ord);
+    }
+    for (size_t lim : {size_t(0), size_t(1), size_t(3), size_t(39), size_t(40), size_t(100)}) {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{ci}, {cs}}, {true, true}));
+        ord.append_limit(LimitDescriptor(lim));
+        char label[64];
+        std::snprintf(label, sizeof label, "sort+limit %zu", lim);
+        run(label, ord);
+        std::printf("    min_limit=%zd zero=%d\n", ord.get_min_limit() ? ssize_t(*ord.get_min_limit()) : -1,
+                    ord.will_limit_to_zero());
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_limit(LimitDescriptor(7));
+        ord.append_distinct(DistinctDescriptor({{cs}}));
+        ord.append_limit(LimitDescriptor(2));
+        run("limit 7, distinct, limit 2", ord);
+        std::printf("    sort=%d distinct=%d limit=%d filter=%d size=%zu\n", ord.will_apply_sort(),
+                    ord.will_apply_distinct(), ord.will_apply_limit(), ord.will_apply_filter(), ord.size());
+        for (size_t k = 0; k < ord.size(); ++k)
+            std::printf("    type[%zu]=%d\n", k, int(ord.get_type(k)));
+        auto removed = ord.remove_all_limits();
+        std::printf("    removed=%zd size=%zu\n", removed ? ssize_t(*removed) : -1, ord.size());
+        sd_try("ordering[9]", [&] { (void)ord[9]; });
+        DescriptorOrdering copy(ord);
+        copy.append(ord);
+        DescriptorOrdering moved;
+        moved.append(std::move(copy));
+        run("appended copy", moved);
+    }
+    {
+        DescriptorOrdering ord;
+        ord.append_filter(FilterDescriptor([&](const Obj& o) { return o.get<Int>(ci) % 2 == 0; }));
+        ord.append_sort(SortDescriptor({{cd}, {ci}}, {false, true}));
+        alloc_begin();
+        TableView tv = t->where().find_all(ord);
+        alloc_end("filter+sort");
+        sd_show("filter+sort", tv);
+        std::printf("    filter=%d\n", ord.will_apply_filter());
+        sd_try("filter description", [&] { (void)ord.get_description(t); });
+    }
+    sd_try("sort on list", [&] {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{cli}}));
+        (void)t->where().find_all(ord);
+    });
+    sd_try("non-link chain", [&] {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{ci, un}}));
+        (void)t->where().find_all(ord);
+    });
+    sd_try("invalid chain column", [&] {
+        DescriptorOrdering ord;
+        ord.append_sort(SortDescriptor({{ui, un}}));
+        (void)t->where().find_all(ord);
+    });
+    tr->rollback();
+    tr.reset();
+    db->close();
+    db.reset();
+    std::filesystem::remove_all(dir);
+}
+
 void table_view_checks()
 {
     using namespace realm;
@@ -3928,6 +4082,7 @@ int main()
     logger_checks();
     table_view_checks();
     set_checks();
+    sort_descriptor_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

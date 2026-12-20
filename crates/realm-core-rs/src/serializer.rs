@@ -107,11 +107,11 @@ unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
 // --- std::string helpers -------------------------------------------------------
 
 #[inline]
-unsafe fn s_ptr(s: *const u8) -> *mut u8 {
+pub(crate) unsafe fn s_ptr(s: *const u8) -> *mut u8 {
     *fld::<*mut u8>(s, L::StdString_ptr)
 }
 #[inline]
-unsafe fn s_len(s: *const u8) -> usize {
+pub(crate) unsafe fn s_len(s: *const u8) -> usize {
     *fld::<usize>(s, L::StdString_len)
 }
 #[inline]
@@ -130,7 +130,7 @@ pub(crate) unsafe fn s_init_empty(s: *mut u8) {
 
 /// `std::string(std::string&& src)` into the uninitialized `dst`; `src` is
 /// left empty (local).
-unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
     let n = s_len(src);
     if s_is_local(src) {
         let local = dst.add(L::StdString_local_buf);
@@ -188,7 +188,7 @@ pub(crate) unsafe fn s_move_assign(dst: *mut u8, src: *mut u8) {
 // new buffer, copies, then frees the old one.
 
 #[inline]
-unsafe fn s_cap(s: *const u8) -> usize {
+pub(crate) unsafe fn s_cap(s: *const u8) -> usize {
     if s_is_local(s) {
         L::StdString_local_capacity
     } else {
@@ -271,7 +271,7 @@ unsafe fn string_push_back(s: *mut u8, c: u8) {
 }
 
 /// `insert(0, src)` (`_M_replace(0, 0, src, n)`); `src` does not alias `s`.
-unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
+pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
     let len = s_len(s);
     let n = src.len();
     if len + n <= s_cap(s) {

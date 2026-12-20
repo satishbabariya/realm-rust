@@ -2859,3 +2859,34 @@ LnkSet helpers, to_json) plus the weak members whose first definer is set.cpp.o.
 - Unwind controls (all caught): Mixed typed-link insert without set_backlink;
   remove_target_row not removing the object; objkey_do_insert without
   set_backlink.
+
+## sort_descriptor.cpp (unit 61)
+
+All of sort_descriptor.cpp in `sort_descriptor.rs`: ExtendedColumnKey helpers,
+LinkPathPart, Columns/Distinct/Sort/Limit/Filter descriptors (ctors, clone,
+merge, sorter, execute, get_description, D0/D1/D2, vtables, TS/TI),
+BaseDescriptor::Sorter (ctor, operator(), cache_first_column) and every
+DescriptorOrdering member. std::sort / std::unique / remove_if are ported
+from libstdc++ (introsort: threshold 16, depth 2*lg(n), median-of-3,
+unguarded partition, heap fallback, final insertion sort) because the
+comparison order decides which ObjCache slots are filled and so the heap.
+
+- **Oracle facts from disassembly:** `m_cache[t-1].resize(256)` writes 32 zero
+  bytes then key -1 per entry; `cached_value = Mixed()` and ECK::get_value's
+  `return {}` write only m_type; Dictionary bit test is `0x10000000`;
+  LimitDescriptor::get_description inlines `print_value<size_t>` (stringstream,
+  `_M_insert<unsigned long>`, str(), D1, insert "LIMIT(" at 0, append ")").
+- **Copy, not move:** `SortDescriptor` declares `~SortDescriptor() = default`,
+  which suppresses the implicit move constructor, so
+  `new SortDescriptor(std::move(sort))` in append_sort is a COPY (vector copy
+  ctor + `_M_copy_aligned`), and the by-value parameter is destroyed by the
+  caller. Distinct/Limit/Filter have no declared destructor and really move.
+  The unwind probe's allocation log (table_view `sort(col)`) caught the first
+  version, which moved. Check for user-declared destructors before porting any
+  "move".
+- **Error code:** InvalidSortDescriptor is 3013 (use the generated table, do
+  not hand-type codes).
+- Controls caught by diff-test (queries trace): ascending flag ignored;
+  total-ordering tiebreak reversed; distinct equality using total ordering.
+  Not caught by traces but caught by unwind-check `sort_descriptor_checks()`:
+  limit off by one; null-link ordering flipped.
