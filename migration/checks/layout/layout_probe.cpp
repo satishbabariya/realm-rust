@@ -109,6 +109,7 @@ template struct DbAllocSteal<&DB::m_alloc>;
 
 // util::bad_alloc's vtable, to locate both of its vptrs.
 extern "C" const char util_invalid_argument_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE");
+extern "C" const char util_runtime_error_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt13runtime_errorEE");
 extern "C" const char util_bad_alloc_vtable[] asm("_ZTVN5realm4util22ExceptionWithBacktraceISt9bad_allocEE");
 
 #define OFF(T, m) std::printf("pub const %s: usize = %zu;\n", #T "_" #m, offsetof(T, m))
@@ -833,7 +834,6 @@ int main()
         SZ(AddressSpaceExhausted);
         std::printf("pub const ErrorCodes_SystemError: i32 = %d;\n", int(ErrorCodes::SystemError));
         std::printf("pub const ErrorCodes_AddressSpaceExhausted: i32 = %d;\n", int(ErrorCodes::AddressSpaceExhausted));
-        std::printf("pub const StdRuntimeError_SIZE: usize = %zu;\n", sizeof(std::runtime_error));
         std::printf("pub const StdSystemError_SIZE: usize = %zu;\n", sizeof(std::system_error));
         {
             std::system_error se(7, std::generic_category(), "x");
@@ -1088,6 +1088,39 @@ int main()
         std::printf("pub const StdStringstream_rdbuf: usize = %zu;\n",
                     size_t(reinterpret_cast<char*>(ss.rdbuf()) - reinterpret_cast<char*>(&ss)));
         std::printf("pub const UtilBacktrace_SIZE: usize = %zu;\n", sizeof(util::Backtrace));
+    }
+    {
+        // util/sha_crypto.cpp throws util::runtime_error
+        // (ExceptionWithBacktrace<std::runtime_error>).
+        struct RuntimeErrorProbe : util::runtime_error {
+            using util::runtime_error::runtime_error;
+            void print() const
+            {
+                const char* self = reinterpret_cast<const char*>(this);
+                const util::detail::ExceptionWithBacktraceBase& b = *this;
+                std::printf("pub const UtilRuntimeError_SIZE: usize = %zu;\n", sizeof(util::runtime_error));
+                std::printf("pub const UtilRuntimeError_base: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&b) - self));
+                std::printf("pub const UtilRuntimeError_m_backtrace: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_backtrace) - self));
+                std::printf("pub const UtilRuntimeError_m_has_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_has_materialized_message) - self));
+                std::printf("pub const UtilRuntimeError_m_materialized_message: usize = %zu;\n",
+                            size_t(reinterpret_cast<const char*>(&m_materialized_message) - self));
+            }
+        };
+        RuntimeErrorProbe probe("x");
+        probe.print();
+        util::runtime_error re("x");
+        const char* vt = util_runtime_error_vtable;
+        const char* vp0;
+        const char* vp1;
+        const util::detail::ExceptionWithBacktraceBase& bb = re;
+        std::memcpy(&vp0, &re, sizeof(vp0));
+        std::memcpy(&vp1, &bb, sizeof(vp1));
+        std::printf("pub const UtilRuntimeError_vptr0: usize = %zu;\n", size_t(vp0 - vt));
+        std::printf("pub const UtilRuntimeError_vptr1: usize = %zu;\n", size_t(vp1 - vt));
+        std::printf("pub const StdRuntimeError_SIZE: usize = %zu;\n", sizeof(std::runtime_error));
     }
     return 0;
 }
