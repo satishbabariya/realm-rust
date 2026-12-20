@@ -66,6 +66,8 @@ extern "C-unwind" {
     /// Copies the message into a COW string, which can throw.
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
+    #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
+    fn std_runtime_error_c1_string(this: *mut u8, what: *const u8);
 }
 
 const _: () = assert!(
@@ -161,16 +163,11 @@ pub unsafe extern "C" fn util_runtime_error_message_thunk(base: *const u8) -> *c
     std_runtime_error_what(base.wrapping_sub(L::UtilRuntimeError_base))
 }
 
-/// `throw util::runtime_error(what)`, built as GCC inlines the constructor:
-/// `std::runtime_error(what)` (which may throw, freeing the exception), the
-/// base vptr, the captured backtrace, `m_has_materialized_message = false`,
-/// an empty `m_materialized_message`, then the most-derived vptrs. `what`
-/// is NUL-terminated.
-#[cold]
-pub(crate) unsafe fn throw_util_runtime_error(what: &'static core::ffi::CStr) -> ! {
-    let pe = crate::cxx::PendingException::new(L::UtilRuntimeError_SIZE);
-    let e = pe.ptr();
-    std_runtime_error_c1(e, what.as_ptr() as *const u8);
+/// The body of `util::runtime_error`'s constructors, after the
+/// `std::runtime_error` base has been built at `e`: the base vptr, the
+/// captured backtrace, `m_has_materialized_message = false`, an empty
+/// `m_materialized_message`, then the most-derived vptrs.
+unsafe fn util_runtime_error_finish(e: *mut u8) {
     *(e.add(L::UtilRuntimeError_base) as *mut *const u8) = (EWB_BASE_VTABLE.as_ptr() as *const u8).wrapping_add(16);
     backtrace_capture(e.add(L::UtilRuntimeError_m_backtrace));
     *e.add(L::UtilRuntimeError_m_has_materialized_message) = 0;
@@ -181,6 +178,30 @@ pub(crate) unsafe fn throw_util_runtime_error(what: &'static core::ffi::CStr) ->
     let (vp0, vp1) = util_runtime_error_vptrs();
     *(e as *mut *const u8) = vp0;
     *(e.add(L::UtilRuntimeError_base) as *mut *const u8) = vp1;
+}
+
+/// `throw util::runtime_error(what)`, built as GCC inlines the constructor:
+/// `std::runtime_error(what)` (which may throw, freeing the exception), then
+/// the rest of the body. `what` is NUL-terminated.
+#[cold]
+pub(crate) unsafe fn throw_util_runtime_error(what: &'static core::ffi::CStr) -> ! {
+    let pe = crate::cxx::PendingException::new(L::UtilRuntimeError_SIZE);
+    let e = pe.ptr();
+    std_runtime_error_c1(e, what.as_ptr() as *const u8);
+    util_runtime_error_finish(e);
+    pe.throw(TI_UTIL_RUNTIME_ERROR.as_ptr().cast(), util_runtime_error_d1)
+}
+
+/// `ExceptionWithBacktrace<std::runtime_error>(std::string&&)` into the
+/// allocated exception `e`: `std::runtime_error(const std::string&)` (a copy;
+/// the argument is left as it is), then the rest of the body.
+pub(crate) unsafe fn util_runtime_error_ctor_string(e: *mut u8, what: *const u8) {
+    std_runtime_error_c1_string(e, what);
+    util_runtime_error_finish(e);
+}
+
+/// `__cxa_throw` of a `util::runtime_error` constructed in `pe`.
+pub(crate) unsafe fn throw_constructed_util_runtime_error(pe: crate::cxx::PendingException) -> ! {
     pe.throw(TI_UTIL_RUNTIME_ERROR.as_ptr().cast(), util_runtime_error_d1)
 }
 

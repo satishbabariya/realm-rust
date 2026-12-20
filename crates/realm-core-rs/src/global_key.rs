@@ -102,23 +102,23 @@ pub struct MixedArg {
 // --- stream helpers ----------------------------------------------------------
 
 #[inline(always)]
-unsafe fn ios_of(os: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn ios_of(os: *mut u8) -> *mut u8 {
     let vptr = *(os as *const *const isize);
     os.offset(*vptr.offset(-3))
 }
 
-unsafe fn set_width(os: *mut u8, w: i64) {
+pub(crate) unsafe fn set_width(os: *mut u8, w: i64) {
     *(ios_of(os).add(L::IosBase_M_width) as *mut i64) = w;
 }
 
-unsafe fn set_flags_field(os: *mut u8, mask: u32, value: u32) {
+pub(crate) unsafe fn set_flags_field(os: *mut u8, mask: u32, value: u32) {
     let f = ios_of(os).add(L::IosBase_M_flags) as *mut u32;
     *f = (*f & !mask) | value;
 }
 
 /// `basic_ios::fill(char)`, inlined: the first call initialises the fill
 /// with `widen(' ')`.
-unsafe fn set_fill(os: *mut u8, c: u8) {
+pub(crate) unsafe fn set_fill(os: *mut u8, c: u8) {
     let ios = ios_of(os);
     if *ios.add(L::BasicIos_M_fill_init) == 0 {
         let ct = *(ios.add(L::BasicIos_M_ctype) as *const *const u8);

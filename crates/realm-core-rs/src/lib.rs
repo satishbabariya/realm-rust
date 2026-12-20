@@ -170,6 +170,8 @@ pub mod bson_regex;
 pub mod simulated_failure;
 #[cfg(not(test))]
 pub mod timestamp_formatter;
+#[cfg(not(test))]
+pub mod uri;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
