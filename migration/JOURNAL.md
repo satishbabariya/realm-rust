@@ -3272,3 +3272,47 @@ many other members emit too. There is nothing to write in Rust: the port is
 the entry in ported_units.txt, and check_replaced confirms the object is not
 linked into the hybrid. Revisit if a macOS gate is added (the Apple path
 would need dispatch_semaphore_* bindings).
+
+## Unit 80: util/compression.cpp
+
+zlib-only on Linux (no `REALM_USE_LIBCOMPRESSION`). Module `compression.rs`:
+the anonymous `ErrorCategoryImpl` (constant-initialized; the `.init_array`
+atexit is not mirrored, as in unit 64; `message` copies the literal at exact
+capacity and anything outside 1..8 is `REALM_UNREACHABLE` at line 86),
+`compress`, both `decompress`, `compress_bound`, `allocate_and_compress`,
+both `allocate_and_compress_nonportable`, `decompress_nonportable`,
+`decompress_nonportable_input_stream`, `get_uncompressed_size_from_header`.
+compression.o is the ONLY definer of several comdats, so Rust defines them:
+`CompressMemoryArena` vtable/typeinfo/alloc/free/D0-D2, `Alloc` and
+`InputStream` typeinfo, `SimpleInputStream::next_block`/D0-D2 (its vtable is
+emitted by users, not here). The module-local `DecompressInputStreamNone`
+(32 B) and `DecompressInputStreamZlib` (168 B: z_stream at 32, AppendBuffer
+at 0x90) get Rust vtables/typeinfo with GCC's leading `*`.
+Notes:
+- `REALM_ASSERT` is compiled out (inflate_zlib_header's checks vanish); the
+  unknown-inflate-result `REALM_UNREACHABLE` is line 474.
+- Success is `std::error_code{}`: value 0 with `system_category()`.
+  `ec == error::X` compares value and category pointer.
+- `deflateInit_`/`inflateInit_` get the oracle's `ZLIB_VERSION` "1.3" and
+  sizeof(z_stream) 112.
+- `decompress(Span, Span)` inlines its `SimpleInputStream` adapter (no vtable
+  emitted); Rust uses a private one-slot table pointing at the exported
+  `next_block`.
+- `std::vector<char>::resize` is `_M_default_append`: len = size + max(size,
+  n), new before delete (sized). `CompressMemoryArena::resize`: zeroed
+  `new[]`, then `delete[]` old. `AppendBuffer::reserve` keeps `m_size`.
+- `throw std::system_error(ec, what)` (GCC 13 inline ctor): message string,
+  `insert(0, ": ")`, `insert(0, what)` (serializer `s_prepend`), runtime_error
+  copy, release. `what` is the z_stream `msg` (null would fault in both).
+Gate: `compression_checks()` in the unwind probe, which interposes
+deflateInit_/deflateEnd/inflateInit_/inflate/inflateEnd (counting, forced
+failures, an unknown inflate rc in a child) and logs allocations: category,
+3 data kinds x sizes x levels x buffer sizes x arenas, decompress round trips
+in chunked streams, corrupt/truncated/trailing/dictionary inputs, a
+throwing source, allocate_and_compress with 4 vector shapes, nonportable
+round trips through both readers, hand-made headers, arena growth on
+out_of_memory, the system_error throws. PROBE GOTCHA again: the header's
+`CompressMemoryArena::alloc` is inlined into the probe unless called through
+a volatile pointer-to-member. Controls caught (6): vector growth; arena
+alignment; a message text; decompress_none trailing-data test; ": "
+separator; 1 MiB stream buffer cap.
