@@ -72,7 +72,7 @@ const MODE_READ: i32 = 0;
 const MODE_APPEND: i32 = 3;
 
 extern "C" {
-    fn open(path: *const u8, flags: i32, mode: u32) -> i32;
+    fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
     fn pread(fd: i32, buf: *mut u8, n: usize, off: i64) -> isize;
     fn pwrite(fd: i32, buf: *const u8, n: usize, off: i64) -> isize;
@@ -675,7 +675,7 @@ pub unsafe extern "C-unwind" fn open_internal(
     if flags & L::File_flag_Append != 0 {
         flags2 |= L::O_APPEND;
     }
-    let fd = open(c_str(m_path), flags2, 0o644);
+    let fd = open(c_str(m_path).cast(), flags2, 0o644 as core::ffi::c_uint);
     if fd >= 0 {
         *fld::<i32>(this, L::File_m_fd) = fd;
         *fld::<u8>(this, L::File_m_have_lock) = 0;
