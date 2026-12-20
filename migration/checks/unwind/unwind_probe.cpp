@@ -46,6 +46,7 @@
 #include <realm/util/time.hpp>
 #include <realm/util/demangle.hpp>
 #include <realm/util/basic_system_errors.hpp>
+#include <realm/util/memory_stream.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -635,6 +636,14 @@ void mixed_checks()
             // TypeOfValue against any other type hits the release assert (checked below).
             if (is(a, type_TypeOfValue) == is(b, type_TypeOfValue)) {
                 int c = a.compare(b);
+                // Binary vs Binary returns memcmp's raw result. glibc's
+                // vectorised memcmp picks its code path by size, alignment
+                // and page offset, and some paths return the byte
+                // difference while others return -1/1, so the magnitude
+                // differs between two binaries with different heap layouts
+                // even on one machine (seen on CI). Only the sign is defined.
+                if (is(a, type_Binary) && is(b, type_Binary))
+                    c = (c > 0) - (c < 0);
                 hc.add(uint64_t(int64_t(c)));
             }
             ht.add(uint64_t(Mixed::types_are_comparable(a, b)));
@@ -1097,6 +1106,70 @@ void basic_system_errors_checks()
     }
 }
 
+void memory_stream_checks()
+{
+    using namespace realm;
+    std::printf("memory_stream\n");
+    std::string data = std::string("ab\xff") + std::string(1, '\0') + "12 345\nline two\n-7";
+    util::MemoryInputStream in;
+    in.set_string(data);
+    auto state = [&](const char* what) {
+        std::printf("%s: tellg %lld good %d eof %d fail %d avail %lld\n", what, (long long)in.tellg(), int(in.good()),
+                    int(in.eof()), int(in.fail()), (long long)in.rdbuf()->in_avail());
+        in.clear();
+    };
+    state("start");
+    std::printf("peek %d get %d get %d\n", in.peek(), in.get(), in.get());
+    std::printf("get %d\n", in.get()); // 0xff
+    in.putback('\xff');
+    state("putback ff");
+    in.get();
+    in.putback('x');
+    state("putback mismatch");
+    in.unget();
+    state("unget");
+    in.seekg(0);
+    state("seekg 0");
+    in.unget();
+    state("unget at begin");
+    in.seekg(4, std::ios_base::beg);
+    int a = 0, b = 0;
+    in >> a >> b;
+    std::printf("ints %d %d\n", a, b);
+    state("after ints");
+    std::string line;
+    std::getline(in, line);
+    std::getline(in, line);
+    std::printf("line [%s]\n", line.c_str());
+    in >> a;
+    std::printf("int %d\n", a);
+    state("at end");
+    const long long offs[] = {-1, 0, 1, 3, 12, 13, 20, 22, 23, 1000, -10, -11, -21, -22, -23, -1000};
+    for (int dir = 0; dir < 3; ++dir) {
+        for (long long o : offs) {
+            in.seekg(10);
+            std::streampos p = in.rdbuf()->pubseekoff(o, std::ios_base::seekdir(dir), std::ios_base::in);
+            std::printf("seekoff(%lld,%d) -> %lld, tellg %lld\n", o, dir, (long long)p, (long long)in.tellg());
+        }
+    }
+    std::printf("out mode %lld, in|out %lld, seekpos(5,in) %lld, seekpos(5,out) %lld, seekpos(-1) %lld\n",
+                (long long)in.rdbuf()->pubseekoff(0, std::ios_base::beg, std::ios_base::out),
+                (long long)in.rdbuf()->pubseekoff(0, std::ios_base::beg, std::ios_base::in | std::ios_base::out),
+                (long long)in.rdbuf()->pubseekpos(5, std::ios_base::in),
+                (long long)in.rdbuf()->pubseekpos(5, std::ios_base::out),
+                (long long)in.rdbuf()->pubseekpos(-1, std::ios_base::in));
+    char buf[8];
+    in.seekg(20);
+    std::streamsize n = in.readsome(buf, sizeof buf);
+    std::printf("readsome %lld [%.*s]\n", (long long)n, int(n), buf);
+    in.set_c_string("");
+    state("empty");
+    std::printf("empty get %d\n", in.get());
+    in.set_c_string("xyz");
+    in.ignore(5);
+    state("ignore past end");
+}
+
 int main()
 {
     using namespace realm;
@@ -1153,6 +1226,7 @@ int main()
     time_checks();
     demangle_checks();
     basic_system_errors_checks();
+    memory_stream_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

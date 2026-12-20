@@ -2101,3 +2101,44 @@ Negative controls (unwind-check):
 | `strerror_r` buffer 16 bytes | caught |
 | `make_error_code` returns `err | 1` | caught (also in the file_mapper error lines) |
 | `default_error_condition` slot points at `equivalent` | caught |
+
+## util/memory_stream.cpp (unit 44)
+
+`MemoryInputStreambuf`'s out-of-line virtuals and `do_seekoff`. No trace
+output depends on them; `memory_stream_checks()` in the unwind probe drives
+them through `MemoryInputStream` (get/peek/putback/unget, formatted reads,
+`getline`, `readsome`, and `pubseekoff`/`pubseekpos` over every direction,
+in/out modes and boundary offsets).
+
+- Only the seven strong functions are defined. Every weak symbol of
+  memory_stream.o (stream vtables, VTTs, construction vtables, typeinfo,
+  inline and thunk destructors) is first emitted by group.o, which stays
+  C++, and those vtables reference these functions by name.
+- `pbackfail` compares `ch` against the previous char as a **signed**
+  `char` promoted to int, but returns it as `to_int_type` (unsigned). So
+  `putback('\xff')` fails (255 != -1): the probe checks this quirk.
+- `do_seekoff` accepts only `which == in` exactly (`in|out` fails).
+- `pos_type` (`std::fpos<mbstate_t>`, 16 bytes) is returned in RAX/RDX and
+  passed by value in two registers: a `#[repr(C)] {i64, u64}`.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| `pbackfail` compares unsigned | caught |
+| end bound exclusive in `do_seekoff` | caught |
+| `which & in` instead of `== in` | caught |
+| `uflow` returns the signed char | caught |
+| `showmanyc` counts from begin | caught |
+
+### Probe fix (with unit 44): Mixed Binary compare magnitude
+
+CI failed PR 51 on `mixed_checks`' compare hash, with no change to
+`mixed.rs`. `compare_binary` returns `memcmp`'s raw result, and glibc's
+vectorised `memcmp` chooses its path by size, alignment and page offset:
+some paths return the byte difference, others -1/1. The probe's binary
+values sit at different heap addresses in the oracle and hybrid binaries,
+so the magnitude can differ on one machine (it did on the CI runner, not
+locally). Only the sign is defined, so the probe now hashes the sign for
+Binary-vs-Binary pairs; every other pair still hashes the raw value. The
+port still returns `memcmp`'s raw result, as the C++ does.
