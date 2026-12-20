@@ -2989,3 +2989,13 @@ round trips, `std::system_error` what(), typeid name, dynamic_cast).
   `REALM_ASSERT(false)` emits nothing here).
 - Controls caught (4): name text; one message text; unknown-value text;
   typeinfo name pointer.
+
+## Unit 65: util/misc_errors.cpp
+
+The `tigthdb.misc` (sic) error category: same shape as basic_system_errors
+(anonymous class, function-local static, guard + `__cxa_atexit` on first use;
+module-local vtable/RTTI with GCC's leading `*` in the typeinfo name).
+`message(1)` is "Unknown error"; every other value is "" (the
+`REALM_ASSERT(false)` emits nothing on that path in the oracle object). Not
+linked into trace_runner; gated by `misc_errors_checks()` in the unwind probe.
+Controls caught (3): name text; message for the wrong value; typeinfo name.

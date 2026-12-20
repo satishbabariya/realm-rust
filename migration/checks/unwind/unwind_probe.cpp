@@ -60,6 +60,7 @@
 #include <realm/table_view.hpp>
 #include <realm/version.hpp>
 #include <realm/util/misc_ext_errors.hpp>
+#include <realm/util/misc_errors.hpp>
 #include <realm/list.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <algorithm>
@@ -3910,6 +3911,35 @@ void misc_ext_errors_checks()
     std::printf("  dynamic_cast ok=%d\n", p != nullptr);
 }
 
+void misc_errors_checks()
+{
+    using namespace realm;
+    std::printf("misc_errors:\n");
+    alloc_begin();
+    const std::error_category& cat = util::error::misc_error_category();
+    alloc_end("first misc_error_category");
+    std::printf("  name=%s typeid=%s same=%d\n", cat.name(), typeid(cat).name(),
+                &cat == &util::error::misc_error_category());
+    for (int v = -1; v <= 3; ++v) {
+        alloc_begin();
+        std::string m = cat.message(v);
+        alloc_end("message");
+        std::printf("  message(%d)=\"%s\" len=%zu cap=%zu\n", v, m.c_str(), m.size(), m.capacity());
+    }
+    std::error_code ec = util::error::make_error_code(util::error::unknown);
+    std::printf("  ec value=%d same_cat=%d msg=%s bool=%d\n", ec.value(), &ec.category() == &cat,
+                ec.message().c_str(), bool(ec));
+    std::error_condition cond = cat.default_error_condition(1);
+    std::printf("  cond value=%d same_cat=%d equiv=%d\n", cond.value(), &cond.category() == &cat,
+                cat.equivalent(ec, 1));
+    try {
+        throw std::system_error(util::error::make_error_code(util::error::unknown), "misc");
+    }
+    catch (const std::system_error& e) {
+        std::printf("  system_error what=%s code=%d\n", e.what(), e.code().value());
+    }
+}
+
 void sort_descriptor_checks()
 {
     using namespace realm;
@@ -4321,6 +4351,7 @@ int main()
     collection_checks();
     version_checks();
     misc_ext_errors_checks();
+    misc_errors_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
