@@ -1621,5 +1621,73 @@ int main()
         std::printf("pub const LogLevel_fatal: i32 = %d;\n", int(Logger::Level::fatal));
         std::printf("pub const LogLevel_off: i32 = %d;\n", int(Logger::Level::off));
     }
+    {
+        // set.cpp: Set<T>/LnkSet member offsets and the virtual slots it calls.
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        using SetImpl = CollectionBaseImpl<SetBase>;
+        OFF(SetBase, m_tree);
+        OFF(SetImpl, m_obj_mem);
+        OFF(SetImpl, m_col_key);
+        OFF(SetImpl, m_parent);
+        OFF(LnkSet, m_set);
+        OFF(LnkSet, m_unresolved);
+        {
+            alignas(Set<ObjKey>) static char sbuf[sizeof(Set<ObjKey>)];
+            auto* s = reinterpret_cast<Set<ObjKey>*>(sbuf);
+            const SetImpl* si = s;
+            const SetBase* sb = s;
+            const CollectionBase* cb = s;
+            std::printf("pub const SetObjKey_IMPL_BASE: usize = %zu;\n", size_t(reinterpret_cast<const char*>(si) - sbuf));
+            std::printf("pub const SetObjKey_SETBASE_BASE: usize = %zu;\n", size_t(reinterpret_cast<const char*>(sb) - sbuf));
+            std::printf("pub const SetObjKey_COLLECTION_BASE: usize = %zu;\n", size_t(reinterpret_cast<const char*>(cb) - sbuf));
+        }
+        {
+            alignas(ObjCollectionParent) static char pbuf[sizeof(ObjCollectionParent)];
+            auto* p = reinterpret_cast<ObjCollectionParent*>(pbuf);
+            const Obj* o = p;
+            std::printf("pub const ObjCollectionParent_OBJ_BASE: usize = %zu;\n", size_t(reinterpret_cast<const char*>(o) - pbuf));
+        }
+        std::printf("pub const CollectionBase_get_any_VSLOT: usize = %zu;\n", slot(static_cast<Mixed (CollectionBase::*)(size_t) const>(&CollectionBase::get_any)));
+        std::printf("pub const CollectionBase_clear_VSLOT: usize = %zu;\n", slot(&CollectionBase::clear));
+        std::pair<size_t, bool> (SetBase::*sea)(Mixed) = &SetBase::erase_any;
+        std::printf("pub const SetBase_erase_any_VSLOT: usize = %zu;\n", slot(sea));
+        std::printf("pub const CollectionParent_get_table_VSLOT: usize = %zu;\n", slot(&CollectionParent::get_table));
+        std::printf("pub const CollectionParent_get_object_VSLOT: usize = %zu;\n", slot(&CollectionParent::get_object));
+        std::printf("pub const BPlusTreeBase_erase_VSLOT: usize = %zu;\n", slot(&BPlusTreeBase::erase));
+        std::printf("pub const BPlusTreeBase_swap_VSLOT: usize = %zu;\n", slot(&BPlusTreeBase::swap));
+        std::printf("pub const Replication_set_insert_VSLOT: usize = %zu;\n", slot(&Replication::set_insert));
+        std::printf("pub const Replication_set_erase_VSLOT: usize = %zu;\n", slot(&Replication::set_erase));
+        std::printf("pub const Replication_set_clear_VSLOT: usize = %zu;\n", slot(&Replication::set_clear));
+        std::printf("pub const JSONOutputMode_xjson_plus: i32 = %d;\n", int(output_mode_xjson_plus));
+        std::printf("pub const CascadeState_Mode_All: i32 = %d;\n", int(CascadeState::Mode::All));
+        std::printf("pub const CascadeState_Mode_Strong: i32 = %d;\n", int(CascadeState::Mode::Strong));
+        SZ(CascadeState);
+        OFF(CascadeState, m_mode);
+        OFF(CascadeState, m_to_be_deleted);
+        std::printf("pub const UpdateStatus_Detached: i32 = %d;\n", int(UpdateStatus::Detached));
+        SZ(LnkSet);
+        using BTM = BPlusTree<Mixed>;
+        using BTL = BPlusTree<ObjLink>;
+        std::printf("pub const BPlusTreeMixed_m_leaf_cache: usize = %zu;\n", offsetof(BTM, m_leaf_cache));
+        std::printf("pub const BPlusTreeObjLink_m_leaf_cache: usize = %zu;\n", offsetof(BTL, m_leaf_cache));
+        {
+            alignas(BTM::LeafNode) static char lbuf[sizeof(BTM::LeafNode)];
+            auto* leaf = reinterpret_cast<BTM::LeafNode*>(lbuf);
+            ArrayMixed* arr = leaf;
+            std::printf("pub const BPlusTreeMixed_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<char*>(arr) - lbuf));
+        }
+        {
+            alignas(BTL::LeafNode) static char lbuf[sizeof(BTL::LeafNode)];
+            auto* leaf = reinterpret_cast<BTL::LeafNode*>(lbuf);
+            ArrayTypedLink* arr = leaf;
+            std::printf("pub const BPlusTreeObjLink_LeafNode_ARRAY_BASE: usize = %zu;\n",
+                        size_t(reinterpret_cast<char*>(arr) - lbuf));
+        }
+    }
     return 0;
 }

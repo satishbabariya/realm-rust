@@ -2828,3 +2828,34 @@ matches `<archive>(<basename>.o)` or the ld64 `<archive>[N](<basename>.o)`
 form, preceded by a path separator or white space. Verified on synthetic maps:
 an object-store `set.cpp.o` passes, a core `librealm.a(set.cpp.o)` (GNU or
 ld64 form) still fails, and the 59 current units all pass.
+
+## set.cpp (unit 60)
+
+Un-parked after the check_replaced.sh fix. Rust in `set.rs` defines every `T`
+symbol of `librealm.a(set.cpp.o)` (Set<ObjKey>/<ObjLink>/<Mixed>/<String>/
+<Binary> do_insert/do_erase/do_clear/migrate, insert_repl/erase_repl/clear_repl,
+LnkSet helpers, to_json) plus the weak members whose first definer is set.cpp.o.
+
+- **Trace reach is thin.** The traces only use `set<string>` (`rset_add` /
+  `rset_remove`), and Set<String> insert/erase are header templates, so only
+  insert_repl/erase_repl come from set.cpp. diff-test caught 2 of 6 controls
+  (insert_repl index+1, insert_repl skipped). Not caught by diff-test:
+  objkey_do_insert at index 0, objkey backlink removal, tree size bump,
+  erase_repl skipped.
+- **Unwind probe `set_checks()`** covers the rest differentially: Set<Mixed>
+  with typed links (backlink counts), erase, subset/superset/intersects/equals,
+  assign_union/difference/symmetric_difference/intersection, clear; LnkSet
+  insert/erase/remove_target_row/remove_all_target_rows/to_json; Set<String>
+  union/intersection/json; allocation sequences for each. A `type_TypedLink`
+  set column is rejected by core ("TypedLink properties not yet supported"), so
+  Set<ObjLink> is only reached through Mixed links.
+- **Bug the probe found:** `ObjCollectionParent : public Obj, public
+  CollectionParent` puts the polymorphic CollectionParent first (primary base),
+  so the `Obj` sub-object is at +32 (layout const `ObjCollectionParent_OBJ_BASE`).
+  The parked port passed `&m_obj_mem` straight to `Obj::get_target_table`, which
+  read garbage and threw InvalidTableRef in LnkSet::remove_target_row /
+  remove_all_target_rows. Any Rust code treating `m_obj_mem` as an `Obj` must add
+  that offset.
+- Unwind controls (all caught): Mixed typed-link insert without set_backlink;
+  remove_target_row not removing the object; objkey_do_insert without
+  set_backlink.
