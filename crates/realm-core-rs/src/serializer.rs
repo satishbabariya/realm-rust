@@ -706,7 +706,7 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(ret: *mut u8, obj_key: i64,
 
 /// `throw StaleAccessor("Stale transaction")`
 #[cold]
-unsafe fn throw_stale_accessor() -> ! {
+pub(crate) unsafe fn throw_stale_accessor() -> ! {
     use crate::exceptions::StaleAccessor;
     let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
     let e = pe.ptr();
