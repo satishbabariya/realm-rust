@@ -112,7 +112,7 @@ pub unsafe fn destroy_deep_ref(r#ref: usize, alloc: *const u8) {
 
 extern "C" {
     #[link_name = "_ZTVN5realm5ArrayE"]
-    static ARRAY_VTABLE: [*const u8; 0];
+    pub(crate) static ARRAY_VTABLE: [*const u8; 0];
 }
 
 /// `Array a(alloc);` on the Rust stack, with `vtable for Array` address points

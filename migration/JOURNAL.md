@@ -3405,3 +3405,47 @@ to_modify), the observer retry loop (call counts), try_read_block's cerr
 lines, dtor flush, ctx_new failure, CipherInit failure (terminate).
 Controls caught (4/4 via unwind-check): growth rule `size + n`; CBC IV pos at
 bytes 8..16; retry bound 5 -> 4; invalidate_ivs no-op.
+
+## Unit 83: group_writer.cpp
+`GroupWriter` (free-space search, free-list rebuild, compaction/evacuation,
+backdate), `WriteWindowMgr` + `MapWindow`, `GroupCommitter::commit`,
+`InMemoryWriter`. 1442 lines, 43 T symbols; 14 first-defined comdats
+(InMemoryWriter vtable/TI/TS/D*/write_array, GroupWriter TI/TS/VT, the two
+vector dtors) are referenced by nothing else, so they stay unexported Rust
+statics. Only db.o / transaction.o call in (ctor, dtor, write_group,
+prepare_evacuation, sync_according_to_durability, GroupCommitter).
+- Layout: GroupWriter 656 (vptr 0, group 8, alloc 16, durability u16 24,
+  window_mgr 32, arrays 88/200/312, current_version 424, oldest 432,
+  top_ref_map 440, any_new_unreachables 488, free_space 496, locked 504,
+  evac_limit 512, backoff 520, logical_size 528, not_free 536,
+  under_evac 560, size_map 584, evac_progress 632). WriteWindowMgr 56,
+  GroupCommitter 80. MapWindow (cpp-private) = Map<char> 48 + base_ref +
+  alignment = 64; InMemoryWriter 24; backdate's FreeList 368 (make_unique
+  sizes in the disasm confirm all three). Durability is uint16_t.
+  DB::m_logger 880 and Transaction::db 512 measured with the
+  explicit-instantiation member-pointer trick (both private).
+- The `std::multimap<size_t,size_t>` size map decides placement: equal keys
+  insert to the RIGHT (`_M_emplace_equal`: go left only on `k < key`),
+  48-byte nodes, libstdc++ `_Rb_tree_insert_and_rebalance` /
+  `_rebalance_for_erase`. Control flipping that to `<=` breaks diff-test.
+- Vectors: emplace_back growth `n + max(n,1)`, reserve exact; local
+  vectors freed at scope end (LocalVec). recreate_freelist sorts with
+  libstdc++ introsort (copied for 24-byte FreeSpaceEntry).
+- get_logger() copies a shared_ptr (refcount only) - mirrored as a pointer
+  read. Logger::log(level, ...) uses the logger's own m_category.
+- REALM_ASSERT_RELEASE[_EX] kept with the C++ strings/line numbers;
+  REALM_ASSERT_3 / SimulatedFailure compile to nothing in this build.
+- MaximumFileSizeExceeded (needs a size > 3/4 SIZE_MAX) builds its message
+  in a stack buffer instead of the C++ string temporaries.
+Gate: diff-test (every commit), plus `group_writer_checks()`: 3.2 MB of
+blobs, delete with a pinned reader, a chain of 8 pinned versions released in
+the middle (backdate), 120 commits through compaction ("Start compaction",
+"New logical size", backoff stage), for a file DB and an in-memory DB
+(InMemoryWriter). Prints stats, evacuation stage, file hash and the hash of
+each commit's allocation sequence. GOTCHA: the oracle writes heap pointer
+bytes into array padding at compaction, so the file hash is only stable
+without ASLR: the check re-execs the probe (RGW_CHILD=1) under
+personality(ADDR_NO_RANDOMIZE), like the diff-test's `setarch -R`.
+Controls caught (4/4): multimap equal-key order (diff-test + unwind);
+vector growth `n + 1` (unwind alloc hash); backdate disabled (unwind,
+after adding the pinned-chain phase); evacuation limit `2*used`.

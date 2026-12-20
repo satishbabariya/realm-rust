@@ -24,6 +24,8 @@
 #include <sstream>
 #include <filesystem>
 #include <iostream>
+#include <sys/personality.h>
+#include <sys/wait.h>
 #define private public
 #define protected public
 #include <realm/impl/transact_log.hpp>
@@ -6719,8 +6721,205 @@ void encrypted_file_mapping_checks()
     std::filesystem::remove_all(dirbuf);
 }
 } // namespace
+
+// --- group_writer.cpp ---
+// GroupWriter runs on every commit; the diff-test traces never grow a file
+// past 1 MB, so compaction (evacuation, backoff, "New logical size"), the
+// in-memory writer and the version-pinned free-list entries (backdate) are
+// driven here. Each commit prints the free-space figures, the evacuation
+// stage, the file size and hash, and the hash of the allocation sequence.
+namespace {
+struct GwLogger : realm::util::Logger {
+    void do_log(const realm::util::LogCategory&, Level level, const std::string& msg) override
+    {
+        if (msg.find("ompaction") == std::string::npos && msg.find("logical size") == std::string::npos)
+            return;
+        // Drop "DB: <hash> Thread <id>: ".
+        std::string m = msg;
+        auto t = m.find(" Thread ");
+        if (m.rfind("DB: ", 0) == 0 && t != std::string::npos) {
+            auto c = m.find(": ", t);
+            if (c != std::string::npos)
+                m = m.substr(c + 2);
+        }
+        std::printf("    log %d %s\n", int(level), m.c_str());
+    }
+};
+} // namespace
+
+static uint64_t gw_file_fnv(const std::string& path, size_t& size)
+{
+    Fnv h;
+    size = 0;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f)
+        return 0;
+    int c;
+    while ((c = std::fgetc(f)) != EOF) {
+        h.add(uint64_t(uint8_t(c)));
+        ++size;
+    }
+    std::fclose(f);
+    return h.h;
+}
+
+static uint64_t gw_alloc_fnv()
+{
+    Fnv h;
+    for (size_t i = 0; i < g_alloc_len; ++i)
+        h.add(uint64_t(uint8_t(g_alloc_buf[i])));
+    return h.h;
+}
+
+static void gw_report(const char* what, realm::DB& db, const std::string& path, bool file)
+{
+    size_t free_space = 0, used_space = 0, locked = 0;
+    db.get_stats(free_space, used_space, &locked);
+    size_t fsize = 0;
+    uint64_t fh = file ? gw_file_fnv(path, fsize) : 0;
+    std::printf("  %s: free %zu used %zu locked %zu stage %d file %zu fnv %016llx allocs %zu fnv %016llx\n", what,
+                free_space, used_space, locked, int(db.get_evacuation_stage()), fsize, (unsigned long long)fh,
+                g_alloc_len, (unsigned long long)gw_alloc_fnv());
+}
+
+static void gw_phase(const char* label, const std::string& path, bool in_memory)
+{
+    using namespace realm;
+    std::printf(" %s\n", label);
+    auto logger = std::make_shared<GwLogger>();
+    logger->set_level_threshold(util::Logger::Level::detail);
+    DBOptions opts;
+    opts.logger = logger;
+    auto db = in_memory ? DB::create_in_memory(make_in_realm_history(), path, opts)
+                        : DB::create(make_in_realm_history(), path, opts);
+    ColKey cb, ci;
+    {
+        auto wt = db->start_write();
+        auto t = wt->add_table("class_Blob");
+        cb = t->add_column(type_Binary, "b");
+        ci = t->add_column(type_Int, "i");
+        wt->commit();
+    }
+    std::vector<char> blob(8000);
+    {
+        auto wt = db->start_write();
+        auto t = wt->get_table("class_Blob");
+        for (int r = 0; r < 400; ++r) {
+            for (size_t k = 0; k < blob.size(); ++k)
+                blob[k] = char((r * 31 + k * 7) & 0xff);
+            t->create_object().set(cb, BinaryData(blob.data(), blob.size())).set(ci, r);
+        }
+        alloc_begin();
+        wt->commit();
+        g_alloc_log = false;
+    }
+    gw_report("grow", *db, path, !in_memory);
+    // Pin the grown version while the rows are deleted: their space stays
+    // locked until the reader goes away (m_not_free_in_file, backdate).
+    auto pinned = db->start_read();
+    {
+        auto wt = db->start_write();
+        auto t = wt->get_table("class_Blob");
+        for (int r = 0; r < 360; ++r)
+            t->get_object(0).remove();
+        alloc_begin();
+        wt->commit();
+        g_alloc_log = false;
+    }
+    gw_report("shrink (pinned)", *db, path, !in_memory);
+    // Readers pin a chain of versions while the same objects are rewritten,
+    // then the middle ones go away: the blocks they kept are backdated to
+    // the older free-lists that already covered them (backdate()).
+    {
+        std::vector<TransactionRef> readers;
+        for (int k = 0; k < 8; ++k) {
+            readers.push_back(db->start_read());
+            auto wt = db->start_write();
+            auto t = wt->get_table("class_Blob");
+            for (int j = 0; j < 3; ++j) {
+                auto o = t->get_object(size_t(j));
+                o.set(ci, o.get<int64_t>(ci) + 1);
+            }
+            if (k % 3 == 2)
+                t->get_object(t->size() - 1).remove();
+            wt->commit();
+        }
+        gw_report("pinned chain", *db, path, !in_memory);
+        for (int k = 1; k < 7; ++k)
+            readers[size_t(k)] = nullptr;
+        for (int k = 0; k < 3; ++k) {
+            auto wt = db->start_write();
+            auto t = wt->get_table("class_Blob");
+            auto o = t->get_object(size_t(k));
+            o.set(ci, o.get<int64_t>(ci) + 1);
+            alloc_begin();
+            wt->commit();
+            g_alloc_log = false;
+            char what[32];
+            std::snprintf(what, sizeof what, "backdate %d", k);
+            gw_report(what, *db, path, !in_memory);
+        }
+    }
+    pinned = nullptr;
+    int last_stage = -1;
+    for (int c = 0; c < 120; ++c) {
+        auto wt = db->start_write();
+        auto t = wt->get_table("class_Blob");
+        auto o = t->get_object(size_t(c) % t->size());
+        o.set(ci, o.get<int64_t>(ci) + 1000);
+        alloc_begin();
+        wt->commit();
+        g_alloc_log = false;
+        int stage = int(db->get_evacuation_stage());
+        if (c < 8 || c % 25 == 0 || stage != last_stage) {
+            char what[32];
+            std::snprintf(what, sizeof what, "commit %d", c);
+            gw_report(what, *db, path, !in_memory);
+        }
+        last_stage = stage;
+    }
+    db->close();
+}
+
+// The file hashes need a fixed address-space layout: the oracle itself
+// writes a few bytes of recycled heap (pointer material) into array padding
+// at compaction (JOURNAL, "oracle heap leak"), as in the diff-test, which
+// runs under `setarch -R` for the same reason. So the phases run in a child
+// re-executed with ADDR_NO_RANDOMIZE.
+static void group_writer_child()
+{
+    char dirbuf[] = "/tmp/rgw_XXXXXX";
+    if (!mkdtemp(dirbuf)) {
+        check(false, "gw mkdtemp");
+        return;
+    }
+    gw_phase("file", std::string(dirbuf) + "/gw.realm", false);
+    gw_phase("in-memory", std::string(dirbuf) + "/gwm.realm", true);
+    std::fflush(stdout);
+}
+
+void group_writer_checks()
+{
+    std::printf("group_writer:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        personality(ADDR_NO_RANDOMIZE);
+        setenv("RGW_CHILD", "1", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0, "gw child");
+}
+
 int main()
 {
+    if (std::getenv("RGW_CHILD")) {
+        group_writer_child();
+        return failures ? 1 : 0;
+    }
     using namespace realm;
     g_alloc_log = false;
     g_startup_allocs = startup_allocs_sorted();
@@ -6816,6 +7015,7 @@ int main()
     compression_checks();
     file_checks();
     encrypted_file_mapping_checks();
+    group_writer_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
