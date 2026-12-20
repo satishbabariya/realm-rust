@@ -3364,3 +3364,44 @@ noexcept). Controls caught (7/7 via unwind-check): exact-capacity assign;
 parent_dir separator run; 4096-byte zero chunk; ENOTDIR message; `..` not
 skipped; unlock not clearing m_have_lock; move ctor copying m_path. The
 assign control is NOT caught by diff-test.
+
+## Unit 82: util/encrypted_file_mapping.cpp
+`AESCryptor` (OpenSSL EVP AES-256-CBC, HMAC-SHA224 via sha_crypto),
+`EncryptedFile`, `EncryptedFileMapping`, the size conversions and
+`DecryptionFailed::get_message_with_bt`. 1076 lines, 49 T symbols.
+- Encrypted output IS deterministic here: the IVs are counters (`iv1` bumped
+  per write, 0 skipped) and the CBC IV is `iv1 || data_pos (LE) || 0`. So
+  the probe hashes the whole encrypted file after each phase; the trace gate
+  still never opens a realm with a key (rule 5 is about realm-level writes).
+- Layout: AESCryptor 176 (ctx 0, key 8, iv_buffer 72, cache 96,
+  vector<bool> 120, rw 160, dst 168); EncryptedFile 248 (mutex 0, fd 40,
+  cryptor 48, mappings 224); EncryptedFileMapping 72 (file 0, addr 8,
+  first_page 16, page_state 24, access 48, observer 56, marker 64).
+- libstdc++ growth, mirrored by element size (`RawVec`): `reserve` exact;
+  `_M_default_append` / `_M_fill_insert` / `_M_realloc_insert` grow to
+  `size + max(size, n)`. `vector<bool>::resize` = `_M_fill_insert` with
+  words `(len+63)/64`; `assign(size(), false)` memsets the WHOLE storage
+  (`_M_initialize_value`). `set()` clears page_state then resizes (len = n).
+- `CheckedLockGuard` = `std::unique_lock<std::mutex>`: pthread_mutex_lock,
+  failure -> `std::__throw_system_error(err)`. noexcept fns (flush, sync,
+  write_barrier, dtor, get_iv_table, write, crypt, try_read_block) wrap
+  in `cxx::noexcept` (crypt's handle_error inside write terminates).
+- REALM_ASSERT compiled out; validate/validate_page are empty (no REALM_DEBUG).
+- `DecryptionFailed`: vtable/TI/TS/D0-2 via `exception_class!` in
+  exceptions.rs (this .o is the only vtable emitter; alloc_slab.o emits
+  TI/TS weak too). C1 order: empty path string, get_message_with_bt, base
+  ctor, temps freed, vptr. read()'s timeout inlines it AFTER the format;
+  throw_decryption_error allocates the exception BEFORE the format.
+- get_message_with_bt: library stringstream ctor/str() are the inlined
+  code's equivalents; release_stringstream_buf before the normal destroy.
+- try_read_block: `cerr << text << std::hex << pos << std::endl` (hex sticky).
+Gate: `encrypted_file_mapping_checks()` (interposes EVP_CIPHER_CTX_new and
+EVP_CipherInit_ex): size conversions, 70-page RW mapping write/flush with a
+WriteMarker log, file hashes per phase, a second (copying) mapping, a
+second EncryptedFile decrypting, write propagation, mark-stale re-read,
+extend_to/set alloc logs, fresh-file reads for never-written / restored-IV /
+corrupt-once / corrupt-twice / zeroed / truncated pages (with and without
+to_modify), the observer retry loop (call counts), try_read_block's cerr
+lines, dtor flush, ctx_new failure, CipherInit failure (terminate).
+Controls caught (4/4 via unwind-check): growth rule `size + n`; CBC IV pos at
+bytes 8..16; retry bound 5 -> 4; invalidate_ivs no-op.

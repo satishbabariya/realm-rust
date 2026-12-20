@@ -68,6 +68,7 @@
 #include <realm/chunked_binary.hpp>
 #include <realm/util/file.hpp>
 #include <sys/file.h>
+#include <fcntl.h>
 #include <realm/util/buffer_stream.hpp>
 #include <dirent.h>
 #include <utime.h>
@@ -5892,7 +5893,7 @@ void file_checks()
     std::printf("file:\n");
     char dirbuf[] = "/tmp/rfc_XXXXXX";
     if (!mkdtemp(dirbuf)) {
-        std::printf("  mkdtemp failed\n");
+        check(false, "file_checks mkdtemp");
         return;
     }
     const std::string dir = dirbuf;
@@ -6384,6 +6385,340 @@ void file_checks()
     std::printf("  cleaned %d\n", int(!File::exists(dir)));
 }
 
+namespace {
+// util/encrypted_file_mapping.cpp: the page cipher, the page-state machine
+// across several mappings of one file, every decryption-failure path, and
+// the encrypted bytes themselves (the IVs are counters, so two stacks doing
+// the same writes produce the same file).
+int g_evp_ctx_new_fails = 0;
+int g_evp_init_fails = 0;
+} // namespace
+extern "C" EVP_CIPHER_CTX* EVP_CIPHER_CTX_new()
+{
+    using F = EVP_CIPHER_CTX* (*)();
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "EVP_CIPHER_CTX_new"));
+    if (g_evp_ctx_new_fails)
+        return nullptr;
+    return next();
+}
+extern "C" int EVP_CipherInit_ex(EVP_CIPHER_CTX* ctx, const EVP_CIPHER* type, ENGINE* impl, const unsigned char* key,
+                                 const unsigned char* iv, int enc)
+{
+    using F = int (*)(EVP_CIPHER_CTX*, const EVP_CIPHER*, ENGINE*, const unsigned char*, const unsigned char*, int);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "EVP_CipherInit_ex"));
+    if (g_evp_init_fails)
+        return 0;
+    return next(ctx, type, impl, key, iv, enc);
+}
+namespace {
+struct ProbeObserver final : realm::util::WriteObserver {
+    int calls = 0;
+    int true_after = 0; // answers false for the first `true_after` calls
+    bool no_concurrent_writer_seen() override
+    {
+        return ++calls > true_after;
+    }
+};
+struct ProbeMarker final : realm::util::WriteMarker {
+    std::string log;
+    void mark(uint64_t pos) override
+    {
+        log += "m" + std::to_string(pos) + ",";
+    }
+    void unmark() override
+    {
+        log += "u,";
+    }
+};
+
+uint64_t efm_hash(const void* p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;
+    auto b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+void efm_file(const char* what, int fd)
+{
+    struct stat st;
+    fstat(fd, &st);
+    std::string data(size_t(st.st_size), '\0');
+    if (pread(fd, data.data(), data.size(), 0) != ssize_t(data.size()))
+        check(false, "efm pread");
+    std::printf("  %s: file size %lld hash %016llx\n", what, (long long)st.st_size,
+                (unsigned long long)efm_hash(data.data(), data.size()));
+}
+
+// DecryptionFailed's what() ends with a backtrace (different on each stack):
+// print its first line only.
+template <class F>
+void efm_report(const char* what, F&& f)
+{
+    try {
+        f();
+        std::printf("  %s: no exception\n", what);
+    }
+    catch (const realm::FileAccessError& e) {
+        std::string w = e.what();
+        std::printf("  %s: %s code=%d errno=%d path=[%s] what1=\"%s\"\n", what, typeid(e).name(), int(e.code()),
+                    e.get_errno(), std::string(e.get_path()).c_str(), w.substr(0, w.find('\n')).c_str());
+    }
+    catch (const std::exception& e) {
+        std::printf("  %s: %s what=\"%s\"\n", what, typeid(e).name(), e.what());
+    }
+}
+
+void encrypted_file_mapping_checks()
+{
+    using namespace realm::util;
+    std::printf("encrypted_file_mapping:\n");
+    for (long long s : {0LL, 1LL, 4095LL, 4096LL, 4097LL, 64 * 4096LL, 64 * 4096LL + 1, 65 * 4096LL, 1LL << 30}) {
+        std::printf("  data_size_to_encrypted_size(%lld) = %lld\n", s, (long long)data_size_to_encrypted_size(s));
+    }
+    for (long long s : {0LL, 4096LL, 8192LL, 8193LL, 65 * 4096LL, 66 * 4096LL, 130 * 4096LL + 5, 1LL << 30}) {
+        std::printf("  encrypted_size_to_data_size(%lld) = %lld\n", s, (long long)encrypted_size_to_data_size(s));
+    }
+
+    char dirbuf[] = "/tmp/refm_XXXXXX";
+    if (!mkdtemp(dirbuf)) {
+        check(false, "efm mkdtemp");
+        return;
+    }
+    const std::string path = std::string(dirbuf) + "/enc";
+    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        check(false, "efm open");
+        return;
+    }
+    char key[64];
+    for (int i = 0; i < 64; ++i)
+        key[i] = char(i * 7 + 3);
+
+    constexpr size_t P = 4096;
+    constexpr size_t N = 70; // two IV blocks
+    auto page_buf = [](size_t pages) {
+        return static_cast<char*>(std::aligned_alloc(P, pages * P));
+    };
+    char* buf1 = page_buf(N + 8);
+    char* buf2 = page_buf(8);
+    char* buf3 = page_buf(N + 8);
+    std::memset(buf1, 0, (N + 8) * P);
+    std::memset(buf2, 0, 8 * P);
+    std::memset(buf3, 0, (N + 8) * P);
+
+    alloc_begin();
+    auto ef = std::make_unique<EncryptedFile>(key, fd);
+    alloc_end("EncryptedFile");
+    std::printf("  get_key matches %d\n", int(std::memcmp(ef->get_key(), key, 64) == 0));
+
+    alloc_begin();
+    auto m1 = ef->add_mapping(0, buf1, N * P, File::access_ReadWrite);
+    alloc_end("add_mapping rw");
+    ProbeMarker marker;
+    m1->set_marker(&marker);
+
+    // An empty file: every page is uninitialised, allowed when writing.
+    alloc_begin();
+    m1->read_barrier(buf1, N * P, true);
+    alloc_end("read_barrier(to_modify) empty file");
+    for (size_t i = 0; i < N * P; ++i)
+        buf1[i] = char((i * 31) ^ (i >> 12));
+    alloc_begin();
+    m1->write_barrier(buf1 + 100, N * P - 200);
+    m1->flush(false);
+    alloc_end("write_barrier + flush");
+    std::printf("  marker: %zu bytes hash %016llx first [%.40s]\n", marker.log.size(),
+                (unsigned long long)efm_hash(marker.log.data(), marker.log.size()), marker.log.c_str());
+    m1->sync();
+    efm_file("after first flush", fd);
+    std::printf("  index %zu offset %u contains(69) %d contains(70) %d\n",
+                m1->get_local_index_of_address(buf1 + 5 * P + 17), unsigned(m1->get_offset_of_address(buf1 + 17)),
+                int(m1->contains_page(69)), int(m1->contains_page(70)));
+
+    // A second mapping of part of the file: copied from the up-to-date pages.
+    alloc_begin();
+    auto m2 = ef->add_mapping(64 * P, buf2, 6 * P, File::access_ReadOnly);
+    alloc_end("add_mapping ro");
+    m2->read_barrier(buf2, 6 * P, false);
+    std::printf("  m2 copy matches %d\n", int(std::memcmp(buf2, buf1 + 64 * P, 6 * P) == 0));
+
+    // Another EncryptedFile on the same fd: real decryption.
+    auto ef2 = std::make_unique<EncryptedFile>(key, fd);
+    alloc_begin();
+    auto m3 = ef2->add_mapping(0, buf3, N * P, File::access_ReadOnly);
+    m3->read_barrier(buf3, N * P, false);
+    alloc_end("decrypting read_barrier");
+    std::printf("  m3 decrypt matches %d\n", int(std::memcmp(buf3, buf1, N * P) == 0));
+
+    // Rewrite page 65 (and part of 66) through m1: m2 gets the bytes at once.
+    std::string old65(P, '\0');
+    if (pread(fd, old65.data(), P, off_t(data_size_to_encrypted_size(65 * P))) != ssize_t(P))
+        check(false, "efm pread old65");
+    m1->read_barrier(buf1 + 65 * P + 10, P, true);
+    for (size_t i = 10; i < P + 10; ++i)
+        buf1[65 * P + i] = char(i * 5 + 1);
+    m1->write_barrier(buf1 + 65 * P + 10, P);
+    std::printf("  m2 sees write %d\n", int(std::memcmp(buf2 + P, buf1 + 65 * P, 2 * P) == 0));
+    m1->flush(true);
+    efm_file("after page 65 rewrite", fd);
+
+    // ef2's view is stale until marked: then the changed page is re-read and an
+    // unchanged one is just re-validated.
+    alloc_begin();
+    ef2->mark_data_as_possibly_stale();
+    m3->read_barrier(buf3 + 65 * P, 2 * P, false);
+    m3->read_barrier(buf3 + 3 * P, 1, false);
+    alloc_end("stale re-read");
+    std::printf("  m3 after stale check matches %d\n", int(std::memcmp(buf3, buf1, N * P) == 0));
+
+    // Growth: page states and IV tables.
+    alloc_begin();
+    m1->extend_to(0, (N + 6) * P);
+    alloc_end("extend_to N+6");
+    alloc_begin();
+    m1->extend_to(0, 140 * P);
+    alloc_end("extend_to 140");
+    alloc_begin();
+    m1->extend_to(0, (N + 8) * P);
+    alloc_end("extend_to shrink");
+    m1->read_barrier(buf1 + N * P, 8 * P, true);
+    for (size_t i = 0; i < 8 * P; ++i)
+        buf1[N * P + i] = char(i ^ 0x5a);
+    m1->write_barrier(buf1 + N * P, 3 * P);
+    alloc_begin();
+    m1->set(buf1, (N + 8) * P, 0); // flushes first
+    alloc_end("set");
+    efm_file("after extend + set", fd);
+
+    // Failure paths through fresh EncryptedFiles (nothing cached).
+    auto fresh_read = [&](const char* what, size_t page, size_t pages, bool to_modify, ProbeObserver* obs = nullptr) {
+        auto e = std::make_unique<EncryptedFile>(key, fd);
+        auto m = e->add_mapping(0, buf3, (N + 8) * P, File::access_ReadOnly);
+        if (obs)
+            m->set_observer(obs);
+        std::memset(buf3 + page * P, 0x11, pages * P);
+        efm_report(what, [&] {
+            m->read_barrier(buf3 + page * P, pages * P, to_modify);
+        });
+        std::printf("    page hash %016llx\n", (unsigned long long)efm_hash(buf3 + page * P, pages * P));
+    };
+    fresh_read("never written page", 75, 1, false);
+    fresh_read("never written page, to_modify", 75, 1, true);
+    fresh_read("written pages", 64, 9, false);
+
+    const off_t pos5 = off_t(data_size_to_encrypted_size(5 * P));
+    const off_t pos65 = off_t(data_size_to_encrypted_size(65 * P));
+    std::string saved5(P, '\0'), saved65(P, '\0');
+    pread(fd, saved5.data(), P, pos5);
+    pread(fd, saved65.data(), P, pos65);
+
+    // A write whose data never reached the disk: the old IV is restored.
+    pwrite(fd, old65.data(), P, pos65);
+    fresh_read("interrupted rewrite (old data)", 65, 1, false);
+    pwrite(fd, saved65.data(), P, pos65);
+
+    // Corruption of a page written once (iv2 == 0) and of one written twice.
+    std::string bad = saved5;
+    bad[123] ^= 1;
+    pwrite(fd, bad.data(), P, pos5);
+    fresh_read("corrupt page written once", 5, 1, false);
+    fresh_read("corrupt page written once, to_modify", 5, 1, true);
+    bad = saved65;
+    bad[7] ^= 0x80;
+    pwrite(fd, bad.data(), P, pos65);
+    fresh_read("corrupt page written twice", 65, 1, false);
+    fresh_read("corrupt page written twice, to_modify", 65, 1, true);
+    {
+        ProbeObserver obs;
+        obs.true_after = 1000;
+        fresh_read("corrupt page, concurrent writer", 65, 1, false, &obs);
+        std::printf("    observer calls %d\n", obs.calls);
+        ProbeObserver obs2;
+        obs2.true_after = 3;
+        fresh_read("corrupt page, writer goes away", 65, 1, false, &obs2);
+        std::printf("    observer calls %d\n", obs2.calls);
+        ProbeObserver obs3;
+        obs3.true_after = 1;
+        fresh_read("good page, concurrent writer", 66, 1, false, &obs3);
+        std::printf("    observer calls %d\n", obs3.calls);
+    }
+    // A zeroed page (file shrunk and regrown): stale HMACs are accepted.
+    std::string zeros(P, '\0');
+    pwrite(fd, zeros.data(), P, pos65);
+    fresh_read("zeroed page", 65, 1, false);
+
+    // try_read_block's diagnostics go to std::cerr.
+    {
+        std::ostringstream err;
+        auto old_buf = std::cerr.rdbuf(err.rdbuf());
+        auto old_flags = std::cerr.flags();
+        AESCryptor c(key);
+        c.set_data_size(200 * P);
+        std::string dst(P, '\0');
+        for (long long pg : {3LL, 5LL, 65LL, 75LL, 300LL}) {
+            c.try_read_block(fd, pg * long(P), dst.data());
+            err << "  dst " << std::hex << efm_hash(dst.data(), P) << "\n";
+        }
+        pwrite(fd, old65.data(), P, pos65);
+        c.try_read_block(fd, 65 * long(P), dst.data());
+        err << "  dst " << std::hex << efm_hash(dst.data(), P) << "\n";
+        std::cerr.rdbuf(old_buf);
+        std::cerr.flags(old_flags);
+        std::printf("  try_read_block:\n%s", err.str().c_str());
+    }
+    pwrite(fd, saved5.data(), P, pos5);
+    pwrite(fd, saved65.data(), P, pos65);
+
+    // A truncated last page reads as end of file.
+    {
+        struct stat st;
+        fstat(fd, &st);
+        if (ftruncate(fd, st.st_size - 100) != 0)
+            check(false, "efm ftruncate");
+        fresh_read("truncated last page", N + 2, 1, false);
+        fresh_read("truncated last page, to_modify", N + 2, 1, true);
+    }
+
+    // Destruction: a dirty read-write mapping flushes; removal from the middle
+    // of the mapping list.
+    m1->read_barrier(buf1 + 2 * P, 1, true);
+    buf1[2 * P] ^= 0x7f;
+    m1->write_barrier(buf1 + 2 * P, 1);
+    alloc_begin();
+    m2.reset();
+    alloc_end("~mapping (ro)");
+    alloc_begin();
+    m1.reset();
+    alloc_end("~mapping (rw, dirty)");
+    efm_file("after destroying the dirty mapping", fd);
+    m3.reset();
+    alloc_begin();
+    ef2.reset();
+    ef.reset();
+    alloc_end("~EncryptedFile x2");
+
+    // OpenSSL failures.
+    g_evp_ctx_new_fails = 1;
+    efm_report("EVP_CIPHER_CTX_new fails", [&] {
+        EncryptedFile e(key, fd);
+    });
+    g_evp_ctx_new_fails = 0;
+    report_terminate("EVP_CipherInit_ex fails (noexcept crypt)", [&] {
+        g_evp_init_fails = 1;
+        AESCryptor c(key);
+        c.set_data_size(P);
+        c.write(fd, 0, buf1, nullptr);
+    });
+
+    ::close(fd);
+    std::free(buf1);
+    std::free(buf2);
+    std::free(buf3);
+    std::filesystem::remove_all(dirbuf);
+}
+} // namespace
 int main()
 {
     using namespace realm;
@@ -6480,6 +6815,7 @@ int main()
     chunked_binary_checks();
     compression_checks();
     file_checks();
+    encrypted_file_mapping_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

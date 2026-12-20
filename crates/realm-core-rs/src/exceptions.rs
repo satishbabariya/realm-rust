@@ -214,6 +214,8 @@ exception_class!(AddressSpaceExhausted, "N5realm21AddressSpaceExhausted", ti!(Ru
 exception_class!(NoSubscriptionForWrite, "N5realm22NoSubscriptionForWrite", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 exception_class!(ObjectAlreadyExists, "N5realm19ObjectAlreadyExists", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 exception_class!(FileAccessError, "N5realm15FileAccessError", ti!(RuntimeError), L::FileAccessError_SIZE, file_access_error_d2);
+// Emitted (weak) only by encrypted_file_mapping.o; alloc_slab.o has the typeinfo.
+exception_class!(DecryptionFailed, "N5realm4util16DecryptionFailed", ti!(FileAccessError), L::FileAccessError_SIZE, file_access_error_d2);
 exception_class!(SystemError, "N5realm11SystemError", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
 exception_class!(InvalidArgument, "N5realm15InvalidArgument", ti!(LogicError), L::Exception_SIZE, exception_d2);

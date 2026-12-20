@@ -83,6 +83,8 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/util/aes_cryptor.hpp>
+#include <mutex>
 #include <realm/util/compression.hpp>
 #include <realm/util/input_stream.hpp>
 #include <zlib.h>
@@ -1111,6 +1113,25 @@ int main()
             }
             std::printf("pub const EncryptedFile_SIZE: usize = %zu;\n", sizeof(util::EncryptedFile));
             std::printf("pub const EncryptedFile_cryptor: usize = %zu;\n", offsetof(util::EncryptedFile, cryptor));
+            std::printf("pub const EncryptedFile_fd: usize = %zu;\n", offsetof(util::EncryptedFile, fd));
+            std::printf("pub const EncryptedFile_mutex: usize = %zu;\n", offsetof(util::EncryptedFile, mutex));
+            std::printf("pub const AESCryptor_SIZE: usize = %zu;\n", sizeof(util::AESCryptor));
+            std::printf("pub const AESCryptor_m_ctx: usize = %zu;\n", offsetof(util::AESCryptor, m_ctx));
+            std::printf("pub const AESCryptor_m_key: usize = %zu;\n", offsetof(util::AESCryptor, m_key));
+            std::printf("pub const AESCryptor_m_iv_buffer: usize = %zu;\n", offsetof(util::AESCryptor, m_iv_buffer));
+            std::printf("pub const AESCryptor_m_iv_buffer_cache: usize = %zu;\n", offsetof(util::AESCryptor, m_iv_buffer_cache));
+            std::printf("pub const AESCryptor_m_iv_blocks_read: usize = %zu;\n", offsetof(util::AESCryptor, m_iv_blocks_read));
+            std::printf("pub const AESCryptor_m_rw_buffer: usize = %zu;\n", offsetof(util::AESCryptor, m_rw_buffer));
+            std::printf("pub const AESCryptor_m_dst_buffer: usize = %zu;\n", offsetof(util::AESCryptor, m_dst_buffer));
+            std::printf("pub const StdVectorBool_SIZE: usize = %zu;\n", sizeof(std::vector<bool>));
+            std::printf("pub const EncryptedFileMapping_m_file: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_file));
+            std::printf("pub const EncryptedFileMapping_m_addr: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_addr));
+            std::printf("pub const EncryptedFileMapping_m_first_page: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_first_page));
+            std::printf("pub const EncryptedFileMapping_m_page_state: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_page_state));
+            std::printf("pub const EncryptedFileMapping_m_access: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_access));
+            std::printf("pub const EncryptedFileMapping_m_marker: usize = %zu;\n", offsetof(util::EncryptedFileMapping, m_marker));
+            std::printf("pub const DecryptionFailed_SIZE: usize = %zu;\n", sizeof(util::DecryptionFailed));
+            std::printf("pub const ErrorCodes_DecryptionFailed: i32 = %d;\n", int(ErrorCodes::DecryptionFailed));
             std::printf("pub const EncryptedFile_mappings: usize = %zu;\n", offsetof(util::EncryptedFile, mappings));
             std::printf("pub const FunctionRef_m_obj: usize = %zu;\n", offsetof(F::ForEachHandler, m_obj));
             std::printf("pub const FunctionRef_m_callback: usize = %zu;\n", offsetof(F::ForEachHandler, m_callback));
