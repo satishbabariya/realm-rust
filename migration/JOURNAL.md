@@ -2044,3 +2044,29 @@ Negative controls (all via unwind-check; diff-test cannot see this unit):
 | message text `gmtime() failed` | caught |
 | `ExceptionWithBacktraceBase` not public in the RTTI | caught (terminate: no handler matches) |
 | primary `message` slot points at `what` | caught only after the probe called it through a volatile pointer-to-member (first attempt: not caught, the base-reference call uses the thunk) |
+
+## util/demangle.cpp (unit 42)
+
+`util::demangle` over `abi::__cxa_demangle`. Linked (logger / exception
+paths) but no trace output depends on it, so `demangle_checks()` in the
+unwind probe covers it: valid, invalid and unmangled names, SSO boundaries
+(15/16 bytes), and the result's capacity.
+
+- status 0: the C++ builds a local `std::string` (exact capacity), moves it
+  into the return slot and frees the demangler's buffer. Building straight
+  in the return slot makes the same heap calls in the same order. A drop
+  guard frees the buffer if the copy throws.
+- status -1: `throw util::bad_alloc{}`, reusing `thread.rs`'s thrower (now
+  `pub(crate)`). Any other status: a copy of the input.
+- `ExceptionWithBacktrace<std::bad_alloc>`'s weak symbols are also emitted by
+  demangle.o, but thread.o comes first and they are already defined in
+  `thread.rs`.
+
+Negative controls (unwind-check):
+
+| Control | Result |
+|---|---|
+| demangled length - 1 | caught |
+| status 0 treated as "return the input" | caught |
+| fallback copy truncated to half | caught |
+| result built with the doubling-capacity rule | caught only after adding a 17-byte demangled name (all earlier results were SSO or >= 30 bytes, where both rules agree) |

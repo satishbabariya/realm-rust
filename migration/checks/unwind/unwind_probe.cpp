@@ -44,6 +44,7 @@
 #include <realm/history.hpp>
 #include <realm/db_options.hpp>
 #include <realm/util/time.hpp>
+#include <realm/util/demangle.hpp>
 #include <dirent.h>
 #include <utime.h>
 #include <sys/stat.h>
@@ -1051,6 +1052,23 @@ void time_checks()
     tzset();
 }
 
+void demangle_checks()
+{
+    using namespace realm;
+    std::printf("demangle\n");
+    const char* names[] = {"", "i", "x", "Pc", "St9bad_alloc", "_Z1fv", "_Z", "_ZZZ", "not mangled at all",
+                           "_ZN5realm4util8demangleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+                           "N5realm4util22ExceptionWithBacktraceISt16invalid_argumentEE", "St6vectorIiSaIiEE",
+                           "_ZN1a1bEv", "_ZN2ab3cdeEv", "_ZN3abc5defghEv", "_ZN6abcdef7ghijklmEv", "123456789012345", "1234567890123456",
+                           "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"};
+    for (const char* n : names) {
+        std::string in(n);
+        std::string out = util::demangle(in);
+        std::printf("[%s] -> [%s] (%zu, cap %zu)\n", n, out.c_str(), out.size(), out.capacity());
+    }
+    std::printf("typeid: %s\n", util::get_type_name<std::vector<std::pair<int, std::string>>>().c_str());
+}
+
 int main()
 {
     using namespace realm;
@@ -1105,6 +1123,7 @@ int main()
     history_checks();
     backup_checks();
     time_checks();
+    demangle_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
