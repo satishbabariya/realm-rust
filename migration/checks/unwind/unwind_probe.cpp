@@ -76,6 +76,10 @@
 #include <utime.h>
 #include <sys/stat.h>
 #include <fstream>
+#include <malloc.h>
+#include <realm/list.hpp>
+#include <realm/set.hpp>
+#include <realm/dictionary.hpp>
 #include <realm/table_view.hpp>
 #include <realm/version.hpp>
 #include <realm/util/misc_ext_errors.hpp>
@@ -7684,8 +7688,257 @@ void group_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "group child");
 }
 
+// ---- cluster_tree.cpp (unit 86) -------------------------------------------
+// Paths the traces never reach: depth-2 trees (> 65536 rows), merges and root
+// collapse on erase, Iterator go/+=/++ over deleted objects, clear() with every
+// kind of outgoing link, enumerate_string_column, dump_objects and the errors.
+// Runs in a child without ASLR so write_to_mem hashes are stable.
+static void ct_tree(const char* label, realm::Group& g, realm::TableKey k)
+{
+    auto t = g.get_table(k);
+    size_t n = 0;
+    int64_t sum = 0;
+    t->traverse_clusters([&](const realm::Cluster* c) {
+        n += c->node_size();
+        sum += int64_t(c->get_offset());
+        return realm::IteratorControl::AdvanceToNext;
+    });
+    std::printf("    %s: size %zu leaves-rows %zu offsets %lld\n", label, t->size(), n, (long long)sum);
+}
+
+static void ct_mem(realm::Group& g)
+{
+    auto mem = g.write_to_mem();
+    std::printf("    mem %zu fnv %016llx\n", mem.size(),
+                (unsigned long long)gr_bytes_fnv(mem.data(), mem.size()));
+    std::free(const_cast<char*>(mem.data()));
+}
+
+static void ct_backlinks(realm::Group& g, realm::TableKey ka, realm::TableKey kb)
+{
+    auto a = g.get_table(ka);
+    auto b = g.get_table(kb);
+    std::printf("    backlinks");
+    for (auto c : a->get_column_keys()) {
+        auto t = c.get_type();
+        if (t != realm::col_type_Link && t != realm::col_type_Mixed)
+            continue;
+        size_t n = 0;
+        for (auto& o : *b)
+            n += o.get_backlink_count(*a, c);
+        std::printf(" %s=%zu", std::string(a->get_column_name(c)).c_str(), n);
+    }
+    std::printf("\n");
+}
+
+static void cluster_tree_child()
+{
+    using namespace realm;
+    // write_to_mem copies malloc'd array memory, padding included (the oracle
+    // heap leak, see JOURNAL). The two probe binaries differ in size, so even
+    // without ASLR their heaps start at different addresses and stale heap
+    // pointers in that padding differ. Fill every fresh allocation with a
+    // fixed byte so the padding is the same on both stacks.
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    Group g;
+    TableKey kbig, ka, kb;
+    ColKey cv, ci, cs, cl, cll, cls, cld, cm, cml, cmx;
+    gr_try("deep tree", [&] {
+        auto t = g.add_table("class_Big");
+        kbig = t->get_key();
+        cv = t->add_column(type_Int, "v");
+        for (int64_t i = 0; i < 70000; ++i)
+            t->create_object(ObjKey(i * 3)).set(cv, i);
+        ct_tree("70000", g, kbig);
+        ct_mem(g);
+    });
+    gr_try("iterator", [&] {
+        auto t = g.get_table(kbig);
+        auto it = t->begin();
+        it += 1000;
+        std::printf("    +1000 key %lld\n", (long long)it->get_key().value);
+        ++it;
+        std::printf("    ++ key %lld\n", (long long)it->get_key().value);
+        it.go(66000);
+        std::printf("    go 66000 key %lld v %lld\n", (long long)it->get_key().value,
+                    (long long)it->get<int64_t>(cv));
+        auto it2 = it + 5;
+        std::printf("    +5 key %lld\n", (long long)it2->get_key().value);
+        it += -65999;
+        std::printf("    -65999 key %lld\n", (long long)it->get_key().value);
+        // Delete what the iterator points at, then advance past it.
+        t->remove_object(it->get_key());
+        ++it;
+        std::printf("    after delete ++ key %lld\n", (long long)it->get_key().value);
+        std::printf("    get_object(5) %lld ndx %zu\n", (long long)t->get_object(5).get_key().value,
+                    t->get_object_ndx(ObjKey(300)));
+        it += 100000;
+        std::printf("    end %d\n", int(it == t->end()));
+    });
+    gr_try("iterator deref deleted", [&] {
+        auto t = g.get_table(kbig);
+        auto it = t->begin();
+        t->remove_object(it->get_key());
+        (void)it->get_key();
+        std::printf("    deref ok\n");
+        (void)it->get<int64_t>(cv);
+    });
+    gr_try("iterator go out of bounds", [&] {
+        auto t = g.get_table(kbig);
+        auto it = t->begin();
+        it.go(t->size());
+    });
+    gr_try("get missing", [&] { g.get_table(kbig)->get_object(ObjKey(1)); });
+    gr_try("try missing", [&] {
+        auto t = g.get_table(kbig);
+        std::printf("    valid 1 %d valid 9 %d\n", int(t->is_valid(ObjKey(1))), int(t->is_valid(ObjKey(9))));
+    });
+    gr_try("insert duplicate", [&] { g.get_table(kbig)->create_object(ObjKey(9)); });
+    gr_try("erase many", [&] {
+        auto t = g.get_table(kbig);
+        // Every other run of 300 keys: leaves empty out and siblings merge.
+        for (int64_t i = 0; i < 70000; ++i)
+            if ((i / 300) % 2 == 0 && t->is_valid(ObjKey(i * 3)))
+                t->remove_object(ObjKey(i * 3));
+        ct_tree("half", g, kbig);
+        ct_mem(g);
+        for (int64_t i = 0; i < 70000; i += 7)
+            if (t->is_valid(ObjKey(i * 3)))
+                t->remove_object(ObjKey(i * 3));
+        ct_tree("sparse", g, kbig);
+        ct_mem(g);
+    });
+    gr_try("erase all", [&] {
+        auto t = g.get_table(kbig);
+        std::vector<ObjKey> keys;
+        for (auto& o : *t)
+            keys.push_back(o.get_key());
+        for (size_t i = keys.size(); i-- > 0;)
+            t->remove_object(keys[i]);
+        ct_tree("empty", g, kbig);
+        ct_mem(g);
+        t->create_object(ObjKey(5)).set(cv, 5);
+        ct_tree("one", g, kbig);
+    });
+    gr_try("links", [&] {
+        auto b = g.add_table("class_B");
+        kb = b->get_key();
+        auto a = g.add_table("class_A");
+        ka = a->get_key();
+        ci = a->add_column(type_Int, "i");
+        cs = a->add_column(type_String, "s");
+        cl = a->add_column(*b, "l");
+        cll = a->add_column_list(*b, "ll");
+        cls = a->add_column_set(*b, "ls");
+        cld = a->add_column_dictionary(*b, "ld");
+        cm = a->add_column(type_Mixed, "m", true);
+        cml = a->add_column_list(type_Mixed, "ml", true);
+        cmx = a->add_column_dictionary(type_Mixed, "md", true);
+        b->add_column(type_Int, "x");
+        for (int i = 0; i < 40; ++i)
+            b->create_object().set("x", int64_t(i));
+        for (int i = 0; i < 600; ++i) {
+            auto o = a->create_object();
+            o.set(ci, int64_t(i));
+            o.set(cs, std::string(i % 3 == 0 ? "red" : (i % 3 == 1 ? "green" : "blue")));
+            ObjKey tk = b->get_object(size_t(i % 40)).get_key();
+            if (i % 2)
+                o.set(cl, tk);
+            if (i % 3 == 0) {
+                o.get_linklist(cll).add(tk);
+                o.get_linklist(cll).add(b->get_object(size_t((i + 1) % 40)).get_key());
+            }
+            if (i % 4 == 0)
+                o.get_linkset(cls).insert(tk);
+            if (i % 5 == 0)
+                o.get_dictionary(cld).insert("k", tk);
+            if (i % 6 == 0)
+                o.set(cm, Mixed(ObjLink(kb, tk)));
+            if (i % 7 == 0)
+                o.get_list<Mixed>(cml).add(Mixed(ObjLink(kb, tk)));
+            if (i % 8 == 0)
+                o.get_dictionary(cmx).insert("t", Mixed(ObjLink(kb, tk)));
+        }
+        ct_tree("A", g, ka);
+        ct_backlinks(g, ka, kb);
+        ct_mem(g);
+    });
+    gr_try("enumerate", [&] {
+        auto a = g.get_table(ka);
+        a->enumerate_string_column(cs);
+        std::printf("    enumerated %d s0 %s\n", int(a->is_enumerated(cs)),
+                    std::string(a->begin()->get<StringData>(cs)).c_str());
+        ct_mem(g);
+    });
+    gr_try("clear source", [&] {
+        auto a = g.get_table(ka);
+        a->clear();
+        ct_backlinks(g, ka, kb);
+        ct_tree("A", g, ka);
+        ct_mem(g);
+    });
+    gr_try("clear target", [&] {
+        auto a = g.get_table(ka);
+        auto b = g.get_table(kb);
+        for (int i = 0; i < 30; ++i) {
+            auto o = a->create_object();
+            ObjKey tk = b->get_object(size_t(i)).get_key();
+            o.set(cl, tk);
+            o.get_linklist(cll).add(tk);
+            o.set(cm, Mixed(ObjLink(kb, tk)));
+        }
+        b->clear();
+        size_t n = 0;
+        for (auto& o : *a)
+            n += o.get_linklist(cll).size() + size_t(!o.is_null(cl)) + size_t(!o.is_null(cm));
+        std::printf("    remaining links %zu\n", n);
+        ct_mem(g);
+    });
+    gr_try("dump", [&] {
+        Group g2;
+        auto t = g2.add_table("class_D");
+        auto c = t->add_column(type_Int, "v");
+        for (int i = 0; i < 258; ++i)
+            t->create_object(ObjKey(i * 2)).set(c, int64_t(i));
+        std::fflush(stdout);
+        t->dump_objects();
+        std::cout.flush();
+    });
+}
+
+void cluster_tree_checks()
+{
+    std::printf("cluster_tree:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "cluster_tree fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RCT_CHILD", "1", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "cluster_tree child");
+}
+
 int main()
 {
+    if (std::getenv("RCT_CHILD")) {
+        g_alloc_log = false;
+        cluster_tree_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RGROUP_CHILD")) {
         g_alloc_log = false;
         group_child();
@@ -7793,6 +8046,7 @@ int main()
     group_writer_checks();
     alloc_slab_checks();
     group_checks();
+    cluster_tree_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

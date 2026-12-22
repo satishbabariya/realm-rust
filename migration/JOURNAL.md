@@ -3535,3 +3535,48 @@ Controls caught (3/3): TransactAdvancer column instructions not flagged
 (unwind "notified" counts); pk map node size 0x40 (unwind alloc hash);
 history version tag +1 in Group::write (diff-test, all traces + unwind file
 hash).
+
+## Unit 86: cluster_tree.cpp
+- Chosen over db.cpp: same size, but only 27 symbols other objects need (db.o
+  first-defines 195) and no static init. All 72 T symbols are exported from
+  Rust: ClusterNodeInner, ClusterTree, ClusterTree::Iterator. The
+  ClusterNodeInner and ClusterTree vtables/RTTI and the `_ZThn56_` thunks
+  (ArrayParent sits at +56 in every ClusterNode) are emitted by global_asm.
+- ClusterNodeInner layout: 200 bytes (Cluster 192); m_sub_tree_depth +0xc0,
+  m_shift_factor +0xc4 (= depth * 8). m_keys is a ClusterKeyArray at +0x78
+  whose parent is this+0x38. Iterator is 336 bytes; its dtor is `~Cluster` on
+  m_leaf (+0x10).
+- `insert_column`/`remove_column` hold each child in a `shared_ptr` built
+  from a raw `get_node` result: node first, then the 0x18 control block; on
+  release the node is deleted before the block. Mirror both orders.
+- remove_all_links: `BPlusTree<ObjKey>` leaves are `ArrayKeyNonNullable`
+  (`bplustree.hpp:269`): keys are stored AS-IS. Only scalar link columns
+  (`ArrayKey`) store key + 1. Getting this wrong passed every trace (no trace
+  clears a table that has list/set links) and left list/set backlinks behind;
+  the probe's per-column backlink counts found it.
+- `BPlusTreeBase::init_from_parent` is inline (no symbol): read the child ref
+  through the parent's `get_child_ref` vslot, then `init_from_ref`.
+- dump_objects writes to `std::cout` through `__ostream_insert`/`_M_insert<long>`
+  with the hex/dec basefield flags set by hand; the child prefix
+  `lead + "   "` is a scoped Rust-built std::string (never moved).
+- PROBE GOTCHA: `write_to_mem` copies malloc'd array memory including
+  padding. Even with ASLR off, the oracle and hybrid probe binaries differ in
+  size, so their heaps start at different addresses and stale heap pointers
+  in padding differ (seen as 1 byte at a padding offset). The cluster_tree
+  child sets `mallopt(M_PERTURB, 0x5a)` so every fresh allocation is filled
+  with a fixed byte. Use it in any probe child that hashes write_to_mem output.
+- Typed-link columns cannot be created in v14.14 ("TypedLink properties not
+  yet supported"), so the TypedLink branches of remove_all_links are only
+  reachable through Mixed (covered: scalar, list and dictionary of Mixed).
+- Gate: diff-test, plus `cluster_tree_checks()` re-executed without ASLR
+  (RCT_CHILD=1): 70000-row depth-2 tree, Iterator `+=`/`++`/`go`/`+`/
+  negative `+=`, advancing past a deleted object, StaleAccessor on deref,
+  OutOfBounds from go(), KeyNotFound, KeyAlreadyUsed, erase in runs of 300
+  (merges) and every 7th key, erase all (root collapse), clear() on a source
+  with link/list/set/dictionary/Mixed/list<Mixed>/dictionary<Mixed> links and
+  on a target, enumerate_string_column, dump_objects (258 rows: inner node).
+Controls caught (5/5): erase merge threshold 3/4 -> 2/4 (probe only: no trace
+erases ~300 rows); shift factor depth*9 (diff-test: binary_upgrade,
+find_bits, int_nulls, queries, string_upgrades); split ref index off by one
+(diff-test crash); inner node fan-out 256 -> 257 (probe only: needs > 65536
+rows); BPlusTree<ObjKey> key - 1 (probe only, backlink counts).
