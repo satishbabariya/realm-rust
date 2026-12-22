@@ -443,6 +443,7 @@ const _: () = assert!(
 );
 
 extern "C-unwind" {
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterNode16get_owning_tableEv"]
     fn cluster_get_owning_table(cluster: *const u8) -> *const u8;
     #[link_name = "_ZNK5realm7Cluster11get_col_keyEm"]

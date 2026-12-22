@@ -140,8 +140,10 @@ pub struct StringData {
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ArrayString3getEm"]
     fn array_string_get(this: *const u8, ndx: usize) -> StringData;
+    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ArrayString4sizeEv"]
     fn array_string_size(this: *const u8) -> usize;
     #[link_name = "_ZN5realm11ArrayString13init_from_memENS_6MemRefE"]
