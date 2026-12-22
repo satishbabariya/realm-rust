@@ -275,7 +275,9 @@ pub(super) unsafe fn shared_info_construct(info: *mut u8, durability: i32, ht: i
         }
     }
     *fld::<u64>(info, SI_NEXT_TICKET) = 0; // next_ticket (written again below), next_served
-    *fld::<u64>(info, 0x1b4) = 0; // allocating + newest (newest set next)
+    // allocating + newest (newest set next): one 8-byte store in the oracle,
+    // at a 4-aligned offset
+    core::ptr::write_unaligned(fld::<u64>(info, 0x1b4), 0);
     *fld::<[u64; 2]>(info, SI_WRITING_PAGE_OFFSET) = [0, 0];
     vl_construct(info);
     *fld::<u16>(info, SI_DURABILITY) = durability as u16;
