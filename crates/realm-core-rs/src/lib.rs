@@ -51,6 +51,8 @@ pub mod group;
 #[cfg(not(test))]
 pub mod cluster_tree;
 #[cfg(not(test))]
+pub mod db;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;

@@ -15,6 +15,7 @@
 // print an exception's type and what() make the error paths of ported units
 // differential too: the text must match the C++ byte for byte.
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <cstdlib>
 #include <set>
@@ -7920,6 +7921,8 @@ void cluster_tree_checks()
         if (personality(ADDR_NO_RANDOMIZE) == -1)
             _exit(126);
         setenv("RCT_CHILD", "1", 1);
+        // tcache hands out reused chunks without the M_PERTURB fill.
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
         execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
         _exit(127);
     }
@@ -7929,6 +7932,250 @@ void cluster_tree_checks()
         w = waitpid(pid, &st, 0);
     } while (w < 0 && errno == EINTR);
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "cluster_tree child");
+}
+
+// db.cpp: open/close/compact/write_copy/upgrade, the error paths a caller can
+// reach, and the async commit helper. Paths are printed relative to the
+// probe's temporary directory; durations are masked.
+namespace {
+std::string g_db_dir;
+std::string db_mask(std::string m)
+{
+    for (size_t p; !g_db_dir.empty() && (p = m.find(g_db_dir)) != std::string::npos;)
+        m.replace(p, g_db_dir.size(), "<dir>");
+    auto t = m.find(" Thread ");
+    if (m.rfind("DB: ", 0) == 0 && t != std::string::npos) {
+        auto c = m.find(": ", t);
+        if (c != std::string::npos)
+            m = "DB: " + m.substr(c + 2);
+    }
+    // Durations, and a Transaction's log id (derived from its address).
+    auto mask_number_after = [&m](const std::string& key) {
+        auto k = m.find(key);
+        if (k == std::string::npos)
+            return;
+        auto b = k + key.size(), e = b;
+        while (e < m.size() && std::isdigit((unsigned char)m[e]))
+            ++e;
+        if (e > b)
+            m.replace(b, e - b, "N");
+    };
+    mask_number_after(" in ");
+    mask_number_after("Start write ");
+    mask_number_after("Start read ");
+    mask_number_after("End transaction ");
+    return m;
+}
+struct DbProbeLogger : realm::util::Logger {
+    void do_log(const realm::util::LogCategory& cat, Level level, const std::string& msg) override
+    {
+        if (cat.get_name() == "Realm.Storage.Object")
+            return;
+        std::printf("    log %s %d %s\n", cat.get_name().c_str(), int(level), db_mask(msg).c_str());
+    }
+};
+template <class F>
+void db_report(const char* what, F&& f)
+{
+    try {
+        f();
+        std::printf("  %s: no exception\n", what);
+    }
+    catch (const realm::Exception& e) {
+        std::printf("  %s: %s code=%d what=\"%s\"\n", what, typeid(e).name(), int(e.code()),
+                    db_mask(e.what()).c_str());
+    }
+    catch (const std::exception& e) {
+        std::printf("  %s: %s what=\"%s\"\n", what, typeid(e).name(), db_mask(e.what()).c_str());
+    }
+}
+void db_rm(const std::string& path)
+{
+    realm::DB::delete_files(path, nullptr, true);
+}
+size_t db_rows(const realm::DBRef& db)
+{
+    auto tr = db->start_read();
+    auto t = tr->get_table("class_T");
+    return t ? t->size() : size_t(-1);
+}
+void db_fill(const realm::DBRef& db, int n)
+{
+    auto tr = db->start_write();
+    auto t = tr->get_table("class_T");
+    if (!t) {
+        t = tr->add_table("class_T");
+        t->add_column(realm::type_Int, "v");
+        t->add_column(realm::type_String, "s");
+    }
+    auto ck = t->get_column_key("v");
+    auto sk = t->get_column_key("s");
+    for (int i = 0; i < n; ++i)
+        t->create_object().set(ck, int64_t(i) * 7919).set(sk, std::string(size_t(i % 40), 'x'));
+    tr->commit();
+}
+} // namespace
+
+void db_checks()
+{
+    using namespace realm;
+    std::printf("db:\n");
+    char tmpl[] = "/tmp/unwind_dbXXXXXX";
+    g_db_dir = mkdtemp(tmpl);
+    const std::string dir = g_db_dir;
+    auto logger = std::make_shared<DbProbeLogger>();
+    logger->set_level_threshold(util::Logger::Level::all);
+
+    // Normal life cycle with every log line.
+    std::string a = dir + "/a.realm";
+    {
+        DBOptions o;
+        o.logger = logger;
+        auto db = DB::create(make_in_realm_history(), a, o);
+        db_fill(db, 300);
+        auto tr = db->start_write();
+        tr->get_table("class_T")->clear();
+        tr->commit();
+        db_fill(db, 20);
+        std::printf("  versions %llu rows %zu\n", (unsigned long long)db->get_number_of_versions(), db_rows(db));
+        std::printf("  compact: %d\n", int(db->compact()));
+        std::printf("  compact bump: %d rows %zu\n", int(db->compact(true)), db_rows(db));
+        db->write_copy(dir + "/copy.realm", nullptr);
+        db_report("write_copy over existing", [&] { db->write_copy(dir + "/copy.realm", nullptr); });
+        {
+            auto db2 = DB::create(make_in_realm_history(), a);
+            std::printf("  compact with 2 sessions: %d\n", int(db->compact()));
+            db_report("second session, other durability", [&] {
+                DBOptions m;
+                m.durability = DBOptions::Durability::MemOnly;
+                DB::create(make_in_realm_history(), a, m);
+            });
+            db_report("second session, no history", [&] { DB::create(a); });
+        }
+        db_report("start_read bad version", [&] { db->start_read(VersionID(9999, 0)); });
+        db_report("close with open read", [&] {
+            auto r = db->start_read();
+            db->close();
+        });
+        db_report("claim_sync_agent twice", [&] {
+            db->claim_sync_agent();
+            db->claim_sync_agent();
+        });
+        db->release_sync_agent();
+        db->close();
+        std::printf("  closed: attached %d\n", int(db->is_attached()));
+    }
+    db_report("reopen without history", [&] { DB::create(a); });
+    {
+        auto db = DB::create(make_in_realm_history(), dir + "/copy.realm");
+        std::printf("  copy rows %zu\n", db_rows(db));
+    }
+    db_report("immutable missing", [&] {
+        DBOptions o;
+        o.is_immutable = true;
+        DB::create(dir + "/missing.realm", o);
+    });
+    db_report("no_create missing", [&] {
+        DBOptions o;
+        o.no_create = true;
+        DB::create(make_in_realm_history(), dir + "/missing.realm", o);
+    });
+    {
+        DBOptions o;
+        o.is_immutable = true;
+        auto db = DB::create(a, o);
+        std::printf("  immutable rows %zu frozen %d\n", db_rows(db), int(db->start_frozen()->is_frozen()));
+    }
+    std::printf("  needs_upgrade missing %d current %d\n",
+                int(DB::needs_file_format_upgrade(dir + "/missing.realm", {})),
+                int(DB::needs_file_format_upgrade(a, {})));
+    {
+        std::ofstream(dir + "/junk.realm") << std::string(4096, 'j');
+        db_report("needs_upgrade junk", [&] { DB::needs_file_format_upgrade(dir + "/junk.realm", {}); });
+        db_report("open junk", [&] { DB::create(make_in_realm_history(), dir + "/junk.realm"); });
+    }
+
+    // Legacy files: refused upgrade, accepted upgrade (with callback and
+    // backup), unsupported versions.
+    for (const char* name : {"test_upgrade_database_4_22.realm", "test_upgrade_database_11.realm",
+                             "test_upgrade_database_1000_1.realm", "test_upgrade_database_1000_23.realm"}) {
+        std::string src = std::string("migration/corpus/") + name;
+        if (!util::File::exists(src)) {
+            std::printf("  %s: not in corpus\n", name);
+            continue;
+        }
+        std::string p = dir + "/" + name;
+        util::File::copy(src, p);
+        std::printf("  %s: needs_upgrade %d\n", name, int(DB::needs_file_format_upgrade(p, {})));
+        db_report("  no upgrade allowed", [&] {
+            DBOptions o;
+            o.allow_file_format_upgrade = false;
+            DB::create(make_in_realm_history(), p, o);
+        });
+        db_report("  upgrade", [&] {
+            DBOptions o;
+            o.logger = logger;
+            o.upgrade_callback = [](int from, int to) {
+                std::printf("    upgrade_callback %d -> %d\n", from, to);
+            };
+            auto db = DB::create(make_in_realm_history(), p, o);
+            std::printf("    after upgrade: needs_upgrade %d\n", int(DB::needs_file_format_upgrade(p, {})));
+        });
+        db_rm(p);
+    }
+
+    // In memory, and from a buffer.
+    {
+        DBOptions o;
+        o.logger = logger;
+        auto db = DB::create_in_memory(make_in_realm_history(), dir + "/mem.realm", o);
+        db_fill(db, 50);
+        std::printf("  in-memory rows %zu file exists %d\n", db_rows(db), int(util::File::exists(dir + "/mem.realm")));
+        db_report("in-memory compact", [&] { std::printf("    compact %d\n", int(db->compact())); });
+        auto tr = db->start_read();
+        auto buf = tr->write_to_mem();
+        tr->end_read();
+        auto db2 = DB::create(BinaryData(buf.data(), buf.size()), false);
+        std::printf("  buffer rows %zu\n", db_rows(db2));
+        db2->close();
+        auto copy = std::make_unique<char[]>(buf.size());
+        std::memcpy(copy.get(), buf.data(), buf.size());
+        auto db3 = DB::create(BinaryData(copy.release(), buf.size()), true);
+        std::printf("  owned buffer rows %zu\n", db_rows(db3));
+    }
+
+    // Async writes: the commit helper thread.
+    {
+        DBOptions o;
+        o.enable_async_writes = true;
+        auto db = DB::create(make_in_realm_history(), dir + "/async.realm", o);
+        db_fill(db, 10);
+        auto tr = db->start_write();
+        tr->get_table("class_T")->create_object();
+        tr->promote_to_async();
+        tr->commit_and_continue_writing();
+        std::atomic<bool> synced{false};
+        tr->async_complete_writes([&] { synced = true; });
+        tr->prepare_for_close();
+        tr->close();
+        std::printf("  async synced %d rows %zu\n", int(synced.load()), db_rows(db));
+    }
+
+    // call_with_lock and the core file names.
+    {
+        std::string c = dir + "/cwl.realm";
+        bool called = DB::call_with_lock(c, [&](const std::string& path) {
+            std::printf("  call_with_lock callback %s\n", db_mask(path).c_str());
+        });
+        std::printf("  call_with_lock %d\n", int(called));
+        for (auto t : {DB::CoreFileType::Lock, DB::CoreFileType::Storage, DB::CoreFileType::Management,
+                       DB::CoreFileType::Note, DB::CoreFileType::Log})
+            std::printf("  core file %s\n", db_mask(DB::get_core_file(c, t)).c_str());
+        bool did = false;
+        DB::delete_files(a, &did, true);
+        std::printf("  delete_files did %d exists %d\n", int(did), int(util::File::exists(a)));
+    }
+    std::filesystem::remove_all(dir);
 }
 
 int main()
@@ -8047,6 +8294,7 @@ int main()
     alloc_slab_checks();
     group_checks();
     cluster_tree_checks();
+    db_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

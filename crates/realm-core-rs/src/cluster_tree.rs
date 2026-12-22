@@ -1089,10 +1089,12 @@ struct SharedNode {
 impl Drop for SharedNode {
     fn drop(&mut self) {
         unsafe {
+            // shared_ptr(T*) deletes the pointer even when allocating the
+            // control block throws (block still null).
+            if !self.node.is_null() {
+                v_delete(self.node);
+            }
             if !self.block.is_null() {
-                if !self.node.is_null() {
-                    v_delete(self.node);
-                }
                 operator_delete(self.block, 0x18);
             }
         }

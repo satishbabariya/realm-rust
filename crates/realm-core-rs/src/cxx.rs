@@ -279,6 +279,8 @@ macro_rules! try_catch_type {
     };
 }
 
+pub(crate) use try_catch_type;
+
 try_catch_type!(realm_rs_try_catch_invalid_argument, "_ZTIN5realm15InvalidArgumentE");
 
 extern "C-unwind" {

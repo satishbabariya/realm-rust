@@ -219,6 +219,11 @@ exception_class!(DecryptionFailed, "N5realm4util16DecryptionFailed", ti!(FileAcc
 // Header-only; alloc_slab.o was the first object to emit it (also db.o,
 // group.o).
 exception_class!(InvalidDatabase, "N5realm15InvalidDatabase", ti!(FileAccessError), L::InvalidDatabase_SIZE, invalid_database_d2);
+// Header-only (db.hpp); db.o was the first object to emit them.
+exception_class!(IncompatibleLockFile, "N5realm20IncompatibleLockFile", ti!(FileAccessError), L::FileAccessError_SIZE, incompatible_lock_file_d2);
+exception_class!(IncompatibleHistories, "N5realm21IncompatibleHistories", ti!(FileAccessError), L::FileAccessError_SIZE, incompatible_histories_d2);
+exception_class!(FileFormatUpgradeRequired, "N5realm25FileFormatUpgradeRequired", ti!(FileAccessError), L::FileAccessError_SIZE, file_format_upgrade_required_d2);
+exception_class!(DbBadVersion, "N5realm2DB10BadVersion", ti!(Exception), L::Exception_SIZE, db_bad_version_d2);
 exception_class!(SystemError, "N5realm11SystemError", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
 exception_class!(InvalidArgument, "N5realm15InvalidArgument", ti!(LogicError), L::Exception_SIZE, exception_d2);
@@ -810,4 +815,138 @@ pub unsafe extern "C-unwind" fn realm_rs_exception_to_status_handler(out: *mut *
             )
         }
     }
+}
+
+
+// --- db.hpp exception classes ---
+
+pub unsafe extern "C" fn incompatible_lock_file_d2(this: *mut u8) {
+    set_vptr(this, &IncompatibleLockFile::VTABLE);
+    file_access_error_d2(this)
+}
+pub unsafe extern "C" fn incompatible_histories_d2(this: *mut u8) {
+    set_vptr(this, &IncompatibleHistories::VTABLE);
+    file_access_error_d2(this)
+}
+pub unsafe extern "C" fn file_format_upgrade_required_d2(this: *mut u8) {
+    set_vptr(this, &FileFormatUpgradeRequired::VTABLE);
+    file_access_error_d2(this)
+}
+pub unsafe extern "C" fn db_bad_version_d2(this: *mut u8) {
+    set_vptr(this, &DbBadVersion::VTABLE);
+    exception_d2(this)
+}
+
+/// `IncompatibleLockFile(const std::string& path, const std::string& msg)`
+unsafe fn incompatible_lock_file_construct(this: *mut u8, path: *const u8, msg: *const u8) {
+    let path_bytes = crate::serializer::s_bytes(path);
+    let mut tmp = StdStringObj::new();
+    let values = [printable_str(path_bytes), printable_str(crate::serializer::s_bytes(msg))];
+    util_format(
+        tmp.ptr(),
+        c"Realm file '%1' is currently open in another process which cannot share access with this process. This could either be due to the existing process being a different architecture or due to the existing process using an incompatible version of Realm. If the other process is Realm Studio, you may need to update it (or update Realm if your Studio version is too new), and if using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2".as_ptr().cast(),
+        values.as_ptr().cast(),
+        values.len(),
+    );
+    tmp.constructed(std_string_dispose);
+    let m = crate::serializer::s_bytes(tmp.ptr());
+    file_access_error_c1(this, crate::error_codes::code::IncompatibleLockFile, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
+    tmp.destroy();
+    set_vptr(this, &IncompatibleLockFile::VTABLE);
+}
+#[export_name = "_ZN5realm20IncompatibleLockFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn incompatible_lock_file_c1(this: *mut u8, path: *const u8, msg: *const u8) {
+    incompatible_lock_file_construct(this, path, msg)
+}
+#[export_name = "_ZN5realm20IncompatibleLockFileC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn incompatible_lock_file_c2(this: *mut u8, path: *const u8, msg: *const u8) {
+    incompatible_lock_file_construct(this, path, msg)
+}
+
+/// `IncompatibleHistories(const std::string& msg, const std::string& path)`
+unsafe fn incompatible_histories_construct(this: *mut u8, msg: *const u8, path: *const u8) {
+    let path_bytes = crate::serializer::s_bytes(path);
+    let msg_bytes = crate::serializer::s_bytes(msg);
+    let suffix: &[u8] = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
+    let mut tmp = StdStringObj::new();
+    crate::serializer::s_init_empty(tmp.ptr());
+    tmp.constructed(std_string_dispose);
+    crate::serializer::string_reserve(tmp.ptr(), msg_bytes.len() + suffix.len());
+    crate::serializer::s_append(tmp.ptr(), msg_bytes);
+    crate::serializer::s_append(tmp.ptr(), suffix);
+    let m = crate::serializer::s_bytes(tmp.ptr());
+    file_access_error_c1(this, crate::error_codes::code::IncompatibleHistories, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
+    tmp.destroy();
+    set_vptr(this, &IncompatibleHistories::VTABLE);
+}
+#[export_name = "_ZN5realm21IncompatibleHistoriesC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn incompatible_histories_c1(this: *mut u8, msg: *const u8, path: *const u8) {
+    incompatible_histories_construct(this, msg, path)
+}
+#[export_name = "_ZN5realm21IncompatibleHistoriesC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
+pub unsafe extern "C-unwind" fn incompatible_histories_c2(this: *mut u8, msg: *const u8, path: *const u8) {
+    incompatible_histories_construct(this, msg, path)
+}
+
+/// `FileFormatUpgradeRequired(const std::string& path)`
+unsafe fn file_format_upgrade_required_construct(this: *mut u8, path: *const u8) {
+    let path_bytes = crate::serializer::s_bytes(path);
+    let m: &[u8] = b"Database upgrade required but prohibited.";
+    file_access_error_c1(this, crate::error_codes::code::FileFormatUpgradeRequired, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
+    set_vptr(this, &FileFormatUpgradeRequired::VTABLE);
+}
+#[export_name = "_ZN5realm25FileFormatUpgradeRequiredC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
+pub unsafe extern "C-unwind" fn file_format_upgrade_required_c1(this: *mut u8, path: *const u8) {
+    file_format_upgrade_required_construct(this, path)
+}
+#[export_name = "_ZN5realm25FileFormatUpgradeRequiredC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
+pub unsafe extern "C-unwind" fn file_format_upgrade_required_c2(this: *mut u8, path: *const u8) {
+    file_format_upgrade_required_construct(this, path)
+}
+
+macro_rules! throw_with {
+    ($size:expr, $class:ident, $build:expr) => {{
+        unsafe extern "C" fn d1(p: *mut u8) {
+            $class::d1(p)
+        }
+        let pe = crate::cxx::PendingException::new($size);
+        let e = pe.ptr();
+        $build(e);
+        pe.throw($class::TI.as_ptr().cast(), d1)
+    }};
+}
+
+/// `throw IncompatibleLockFile(path, msg)`
+pub(crate) unsafe fn throw_incompatible_lock_file(path: *const u8, msg: *const u8) -> ! {
+    throw_with!(L::FileAccessError_SIZE, IncompatibleLockFile, |e| incompatible_lock_file_construct(e, path, msg))
+}
+/// `throw IncompatibleHistories(msg, path)`
+pub(crate) unsafe fn throw_incompatible_histories(msg: *const u8, path: *const u8) -> ! {
+    throw_with!(L::FileAccessError_SIZE, IncompatibleHistories, |e| incompatible_histories_construct(e, msg, path))
+}
+/// `throw UnsupportedFileFormatVersion(version)`
+pub(crate) unsafe fn throw_unsupported_file_format_version(version: i32) -> ! {
+    throw_with!(L::UnsupportedFileFormatVersion_SIZE, UnsupportedFileFormatVersion, |e| unsupported_file_format_version_c1(e, version))
+}
+/// `throw FileFormatUpgradeRequired(path)`
+pub(crate) unsafe fn throw_file_format_upgrade_required(path: *const u8) -> ! {
+    throw_with!(L::FileAccessError_SIZE, FileFormatUpgradeRequired, |e| file_format_upgrade_required_construct(e, path))
+}
+/// `throw DB::BadVersion(version)`: `Exception(BadVersion, util::format(...))`.
+pub(crate) unsafe fn throw_db_bad_version(version: u64) -> ! {
+    throw_with!(L::Exception_SIZE, DbBadVersion, |e: *mut u8| {
+        let mut tmp = StdStringObj::new();
+        let values = [printable_uint(version)];
+        util_format(
+            tmp.ptr(),
+            c"Unable to lock version %1 as it does not exist or has been cleaned up.".as_ptr().cast(),
+            values.as_ptr().cast(),
+            values.len(),
+        );
+        tmp.constructed(std_string_dispose);
+        let m = crate::serializer::s_bytes(tmp.ptr());
+        exception_construct(e, crate::error_codes::code::BadVersion, m.len(), m.as_ptr());
+        tmp.destroy();
+        set_vptr(e, &DbBadVersion::VTABLE);
+    })
 }

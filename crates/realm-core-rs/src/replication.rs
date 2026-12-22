@@ -550,7 +550,7 @@ unsafe fn reset_selected_collection(this: *mut u8) {
 }
 
 /// `void Replication::unselect_all() noexcept` (inline)
-unsafe fn unselect_all(this: *mut u8) {
+pub(crate) unsafe fn unselect_all(this: *mut u8) {
     *fld::<*const u8>(this, R_SEL_TABLE) = core::ptr::null();
     reset_selected_collection(this);
     *fld::<u8>(this, R_NEWLY) = 0;
