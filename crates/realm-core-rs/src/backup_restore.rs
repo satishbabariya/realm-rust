@@ -747,6 +747,12 @@ pub unsafe extern "C-unwind" fn backup_realm_if_needed(this: *mut u8, current: i
 #[repr(C)]
 pub struct StaticVec(core::cell::UnsafeCell<[usize; 3]>);
 unsafe impl Sync for StaticVec {}
+impl StaticVec {
+    /// The `std::vector` object itself.
+    pub(crate) fn as_ptr(&self) -> *const u8 {
+        self.0.get().cast()
+    }
+}
 
 #[export_name = "_ZN5realm13BackupHandler18accepted_versions_E"]
 pub static ACCEPTED_VERSIONS: StaticVec = StaticVec(core::cell::UnsafeCell::new([0; 3]));

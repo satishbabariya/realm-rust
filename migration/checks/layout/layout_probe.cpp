@@ -100,13 +100,26 @@
 #include <realm/sort_descriptor.hpp>
 #include <realm/util/serializer.hpp>
 #include <realm/group_writer.hpp>
+// db.hpp declares `struct ReadLockInfo;` in DB's implicit-private head and
+// defines it under `private:`, so `#define private public` alone makes the two
+// accesses differ. With `class` spelled `struct` for db.hpp only (all of its
+// includes are already in, so their include guards skip them), both are public.
+#include <realm/handover_defs.hpp>
+#include <realm/impl/changeset_input_stream.hpp>
+#include <realm/util/checked_mutex.hpp>
+#include <realm/util/functional.hpp>
+#include <realm/util/interprocess_condvar.hpp>
+#include <realm/util/interprocess_mutex.hpp>
+#include <realm/util/encrypted_file_mapping.hpp>
+#include <realm/version_id.hpp>
+#include <deque>
+#define class struct
+#include <realm/db.hpp>
+#undef class
+#include <realm/transaction.hpp>
 #undef private
 #undef protected
 
-// db.hpp redeclares a nested struct with different access, so it cannot be
-// opened up; DB::m_alloc is reached through an explicit-instantiation member
-// pointer instead (see DbAllocTag).
-#include <realm/db.hpp>
 #include <realm/list.hpp>
 #include <realm/dictionary.hpp>
 #include <realm/set.hpp>
@@ -1041,6 +1054,79 @@ int main()
             std::printf("pub const DB_m_alloc: usize = %zu;\n",
                         size_t(reinterpret_cast<char*>(&(db->*db_alloc_member(DbAllocTag{}))) - dbuf));
         }
+        // db.cpp
+        SZ(DB);
+        OFF(DB, m_mutex);
+        OFF(DB, m_transaction_count);
+        OFF(DB, m_history);
+        OFF(DB, m_version_manager);
+        OFF(DB, m_marker_observer);
+        OFF(DB, m_replication);
+        OFF(DB, m_free_space);
+        OFF(DB, m_locked_space);
+        OFF(DB, m_used_space);
+        OFF(DB, m_local_locks_held);
+        OFF(DB, m_evac_stage);
+        OFF(DB, m_file);
+        OFF(DB, m_file_map);
+        OFF(DB, m_in_memory_info);
+        OFF(DB, m_info);
+        OFF(DB, m_wait_for_change_enabled);
+        OFF(DB, m_write_transaction_open);
+        OFF(DB, m_db_path);
+        OFF(DB, m_file_format_version);
+        OFF(DB, m_writemutex);
+        OFF(DB, m_fake_read_lock_if_immutable);
+        OFF(DB, m_controlmutex);
+        OFF(DB, m_versionlist_mutex);
+        OFF(DB, m_new_commit_available);
+        OFF(DB, m_pick_next_writer);
+        OFF(DB, m_upgrade_callback);
+        OFF(DB, m_commit_helper);
+        OFF(DB, m_commit_listener_mutex);
+        OFF(DB, m_commit_listeners);
+        OFF(DB, m_is_sync_agent);
+        OFF(DB, m_log_id);
+        {
+            using RLI = DB::ReadLockInfo;
+            SZ(RLI);
+            OFF(RLI, m_version);
+            OFF(RLI, m_reader_idx);
+            OFF(RLI, m_top_ref);
+            OFF(RLI, m_file_size);
+            OFF(RLI, m_type);
+        }
+        SZ(DBOptions);
+        OFF(DBOptions, durability);
+        OFF(DBOptions, encryption_key);
+        OFF(DBOptions, allow_file_format_upgrade);
+        OFF(DBOptions, upgrade_callback);
+        OFF(DBOptions, temp_dir);
+        OFF(DBOptions, is_immutable);
+        OFF(DBOptions, backup_at_file_format_change);
+        OFF(DBOptions, accepted_versions);
+        OFF(DBOptions, to_be_deleted);
+        OFF(DBOptions, logger);
+        OFF(DBOptions, enable_async_writes);
+        OFF(DBOptions, no_create);
+        OFF(DBOptions, clear_on_invalid_file);
+        {
+            using IpcMutexShared = util::InterprocessMutex::SharedPart;
+            using IpcCondVarShared = util::InterprocessCondVar::SharedPart;
+            SZ(IpcMutexShared);
+            SZ(IpcCondVarShared);
+        }
+        SZ(Transaction);
+        OFF(Transaction, m_read_lock);
+        OFF(Transaction, m_tables_to_clear);
+        OFF(Transaction, m_async_mutex);
+        OFF(Transaction, m_async_stage);
+        OFF(Transaction, m_request_time_point);
+        OFF(Transaction, m_waiting_for_write_lock);
+        OFF(Transaction, m_async_cv);
+        OFF(Transaction, m_log_id);
+        OFF(Transaction, m_history);
+        OFF(Transaction, m_transact_stage);
         SZ(BinaryIterator);
         OFF(BinaryIterator, m_end_of_data);
         OFF(BinaryIterator, m_binary_col);
@@ -1800,6 +1886,7 @@ int main()
             std::printf("pub const SlabAlloc_Config_is_shared: usize = %zu;\n", offsetof(SlabAlloc::Config, is_shared));
             std::printf("pub const SlabAlloc_Config_read_only: usize = %zu;\n", offsetof(SlabAlloc::Config, read_only));
             std::printf("pub const SlabAlloc_Config_no_create: usize = %zu;\n", offsetof(SlabAlloc::Config, no_create));
+            std::printf("pub const SlabAlloc_Config_skip_validate: usize = %zu;\n", offsetof(SlabAlloc::Config, skip_validate));
             std::printf("pub const SlabAlloc_Config_session_initiator: usize = %zu;\n", offsetof(SlabAlloc::Config, session_initiator));
             std::printf("pub const SlabAlloc_Config_clear_file: usize = %zu;\n", offsetof(SlabAlloc::Config, clear_file));
             std::printf("pub const SlabAlloc_Config_clear_file_on_error: usize = %zu;\n", offsetof(SlabAlloc::Config, clear_file_on_error));

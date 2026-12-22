@@ -3564,7 +3564,9 @@ hash).
   size, so their heaps start at different addresses and stale heap pointers
   in padding differ (seen as 1 byte at a padding offset). The cluster_tree
   child sets `mallopt(M_PERTURB, 0x5a)` so every fresh allocation is filled
-  with a fixed byte. Use it in any probe child that hashes write_to_mem output.
+  with a fixed byte, and is exec'd with GLIBC_TUNABLES=glibc.malloc.
+  tcache_count=0 because tcache returns reused chunks WITHOUT the perturb
+  fill. Use both in any probe child that hashes write_to_mem output.
 - Typed-link columns cannot be created in v14.14 ("TypedLink properties not
   yet supported"), so the TypedLink branches of remove_all_links are only
   reachable through Mixed (covered: scalar, list and dictionary of Mixed).
@@ -3580,3 +3582,58 @@ erases ~300 rows); shift factor depth*9 (diff-test: binary_upgrade,
 find_bits, int_nulls, queries, string_upgrades); split ref index off by one
 (diff-test crash); inner node fan-out 256 -> 257 (probe only: needs > 65536
 rows); BPlusTree<ObjKey> key - 1 (probe only, backlink counts).
+
+## Unit 87: db.cpp
+
+All-or-nothing: db.o strongly defines ~65 functions, so any one left to C++
+re-extracts the object and every Rust definition becomes a duplicate. Split
+into `db.rs` (helpers, exports, static init) and `db/{shared,txn,catch,
+async_helper,open}.rs`.
+
+- Init order: db.o's `.init_array` slot (`DBOptions::sys_tmp_dir`) disappears
+  with the port. group.rs's early-init hook now patches the next C++ slot in
+  oracle order, `_GLOBAL__sub_I_transaction.cpp` (query_value/object_id in
+  between are ported), and runs group's then db's `init_statics` there.
+- `History::no_pending_local_changes` is a header-inline virtual whose first
+  definer in the archive was db.o (history.rs's vtable references it):
+  defined in db.rs. `SlabAlloc::own_buffer` is inline (no symbol): one store
+  of `attach_OwnedBuffer`.
+- Typed catches (`SlabAlloc::Retry`, `InvalidDatabase` rethrow with path,
+  `FileAccessError` in `needs_file_format_upgrade`) are g++ -O2 catch frames in
+  `db/catch.rs` with LOCAL type-info slots (no `DW.ref` comdat clash with
+  alloc_slab.rs). `catch (...) { close(); throw; }` in `open` is a drop guard.
+- SELF-POINTER GOTCHA (bit twice): `util::File` holds a `std::string` path,
+  so a File constructed and then returned by value frees a stack address on
+  its first `open`. `LocalFile` now constructs lazily at its final address;
+  `LocalString` may be returned by value because every access re-points a
+  short string's data pointer (`addr` remembers the last address; a heap
+  pointer never equals the dead slot's SSO buffer). DBOptions/BackupHandler
+  locals have in-place `destroy()`: never `drop(x)` them (moves first).
+- `get_evacuation_stage()` must be read AFTER `write_group` (it changes the
+  limit/backoff); reading it with the earlier `get_evacuation_limit()` values
+  passed every trace and was caught by the probe's per-commit stage line.
+- `Group::s_hist_version_ndx` is 9 (not 7/8): `set_history_schema_version`
+  grows top to 10 entries.
+- `Replication::history_type_name` returns `const char*`, not string_view.
+- std::function copy: call the SOURCE's `_M_manager(dest, src, __clone_functor)`
+  then copy manager+invoker. Invoke = `_M_invoker(&functor, int&&, int&&)`.
+- DB::DB zeroing, ~DB member order, SharedInfo dtor (5 condvars then 3 mutexes
+  with destroy_failed on error), BackupHandler/DBOptions implicit dtors,
+  NoClientFileIdWriter local class (TS starts with `*`: local, compared by
+  address), DBLogger and the AsyncCommitHelper thread/deque are all mirrored
+  from the oracle disasm (offsets in layout.rs DB_*/DBOptions_*).
+- `EncryptedFile::get_key()` takes the file's mutex (CheckedLockGuard).
+- Gate: diff-test (30 traces) + `db_checks()` in the unwind probe: life cycle
+  with every Storage/Transaction log line (paths, durations and transaction
+  log ids masked), compact (1 and 2 sessions, bump), write_copy (+ existing
+  target), IncompatibleSession x2, BadVersion, close with open read,
+  MultipleSyncAgents, IncompatibleHistories, immutable/no_create on a missing
+  file, InvalidDatabase via junk, needs_file_format_upgrade, legacy corpus
+  files (refused upgrade, upgrade with callback, unsupported version 2),
+  in-memory + compact, create(BinaryData) owned and not, enable_async_writes
+  with promote_to_async/async_complete_writes, call_with_lock, get_core_file,
+  delete_files.
+Controls: oldest_reachable_version - 1 (diff-test: 10 traces);
+s_hist_version_ndx 9 -> 8 (probe crash); "Durability not consistent" text
+(probe). NOT caught: `any_new_unreachables = false` in low_level_commit -
+single-process traces never have unreachable versions to reclaim.
