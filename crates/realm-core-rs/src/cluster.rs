@@ -146,7 +146,7 @@ unsafe fn as_parent(c: *const u8) -> *mut u8 {
     c.add(PARENT_BASE).cast_mut()
 }
 #[inline]
-unsafe fn get_real_key(c: *const u8, ndx: usize) -> i64 {
+pub(crate) unsafe fn get_real_key(c: *const u8, ndx: usize) -> i64 {
     keys_get(c, ndx).wrapping_add(offset_of(c)) as i64
 }
 /// `size_t(Array::get(0)) >> 1`

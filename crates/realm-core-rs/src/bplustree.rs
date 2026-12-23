@@ -1476,3 +1476,22 @@ pub mod rtti {
         fp(node_calc_item_count_),
     ];
 }
+
+/// `void BPlusTreeBase::init_from_ref(ref_type)` (inline in bplustree.hpp).
+#[export_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
+pub unsafe extern "C-unwind" fn base_init_from_ref(this: *mut u8, r: usize) {
+    let new_root = create_root_from_ref_impl(this, r);
+    // new_root->bp_set_parent(m_parent, m_ndx_in_parent)
+    let n = new_root.get();
+    let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) = core::mem::transmute(*(*(n as *const *const *const u8)).add(0x30 / 8));
+    f(n, t_parent(this), t_ndx(this));
+    // m_root = std::move(new_root): the old root is deleted here.
+    let old = t_root(this);
+    t_set_root(this, n);
+    core::mem::forget(new_root);
+    if !old.is_null() {
+        n_delete(old);
+    }
+    t_invalidate_leaf_cache(this);
+    *(this.add(L::BPlusTreeBase_m_size) as *mut usize) = n_get_tree_size(t_root(this));
+}

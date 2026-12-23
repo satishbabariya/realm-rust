@@ -28,7 +28,7 @@ const BPT_ERASE: usize = 0x10;
 
 /// `std::pair<size_t, bool>` (rax:rdx).
 #[repr(C)]
-pub(crate) struct Pair(usize, u64);
+pub(crate) struct Pair(usize, bool);
 const _: () = assert!(core::mem::size_of::<Pair>() == 16);
 
 /// `Set<Mixed>::iterator` as `find_impl` returns it.

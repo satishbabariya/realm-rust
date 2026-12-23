@@ -4171,13 +4171,13 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   prints 18 keys in a row to pin the sequence.
 - The tree get inside insert/erase inlines BPlusTree's leaf cache; Rust reads through
   `BPlusTree<T>::get_uncached`, which returns the same value and allocates nothing.
-- Coverage: diff-test only reaches `Set<String>` (table.o), so it cannot see these
-  Set<T> at all. An append-instead-of-sorted-insert mutation passes diff-test; the
+- Coverage: the traces only create `Set<String>` columns (instantiated in table.o,
+  not here), so diff-test never runs any of the Set<T> this unit defines. An append-instead-of-sorted-insert mutation passes diff-test; the
   probe catches it (and it also shows in to_json's set output).
 - Probe `collection_parent_checks()` (child RCP_CHILD, no ASLR, tcache off): every
   Set<T> through volatile pointers-to-member (insert/erase with duplicates and nulls,
   typed insert of null into non-nullable sets, find, min/max/sum/avg with and without
-  out-params, sort/distinct, clone/clone_collection, out-of-range get, clear twice), a
+  out-params (all four with nullptr since unit 100), sort/distinct, clone/clone_collection, out-of-range get, clear twice), a
   detached accessor, every list/set/dictionary factory including "Property not a set",
   Path/PathElement printing, `StablePath::is_prefix_of`, `generate_key` and the nesting
   limit. The oracle aborts on `Set<ObjKey>` aggregates, so the link set skips them.
@@ -4185,3 +4185,50 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   Controls caught: int16 key truncation done unsigned, `distinct` order flag inverted,
   append instead of sorted insert. Two real bugs found by the probe before the
   controls: the always-engaged avg and the missing `this` on `throw_invalid_null`.
+
+## Unit 100 — table.cpp
+
+- Scope: the hybrid still extracted table.o for 164 strong symbols (the probe pulled 66
+  of them that no trace reaches). All are in Rust now, in `table.rs` plus
+  `table/{aggregates,columns,index,json,migrations,misc,nullability,objects,queries,vec}.rs`.
+  Set<StringData>, Set<BinaryData> and Set<Mixed> (whose next definer after
+  collection_parent.o was table.o) went into `collection_parent/elem.rs` first.
+- `vfn(obj, off)` takes a BYTE offset into the vtable. The deleting destructor is at 8,
+  not 1. `virtual_d0` had 1 and segfaulted in `remove_search_index`; only the probe
+  reaches it.
+- Never return a C++ object by value from a Rust helper when it holds self-pointers:
+  Query, Dictionary, Set, BPlusTree and an SSO std::string all break when moved. `where_`
+  used to return a `CxxObj` and the move left a dangling inner pointer (free() of a
+  stack address in `get_sorted_view`). Build in place in the caller's buffer
+  (`where_(&mut q, t)`, `SdCopy::copy_from`).
+  The same applied to the ClusterTree::Iterator in `Table::operator==` (its `m_leaf`
+  pointer is self-referential); CodeRabbit caught that one, and the probe now compares
+  600-row tables so a second leaf is loaded.
+- `SearchIndex::insert_bulk_list` (vslot 0x68) takes `ArrayInteger&`, the Array base of
+  the list leaf, not its payload: pass `payload - Array_SIZE`.
+- `Table::aggregate<T>` loops `leaf.size()`, which differs per leaf type:
+  `ArrayIntNull` hides its null slot (size − 1), `ArrayTimestamp` and `ArrayMixed` count
+  `m_seconds` / `m_composite`, and `ArrayDecimal128`'s Array sits at +8. Using the top
+  Array's size gave wrong sum/avg for `int?` and garbage for Timestamp/Mixed; only the
+  probe's aggregate rows showed it (no trace aggregates a nullable column).
+- `find_all_bool` const calls the int equal (an oracle bug that throws "Could not build
+  query"); mirrored. `find_all_binary` throws IllegalOperation in both forms.
+- Typed-link `Set<ObjLink>` columns can't be created in v14.14 (`add_column_set`
+  throws "TypedLink properties not yet supported", table.cpp:396), so that Set is
+  reachable only through Mixed. The PR 111 follow-up asking for a probe of it is
+  answered by that.
+- Migrations (`migrate_sets_and_dictionaries`, `migrate_set_orderings`) run when
+  `Transaction::upgrade_file_format` opens a v21-v23 file. format-compat reaches them:
+  with both bodies stubbed out, the four `test_upgrade_database_{4,1000}_{22,23}` corpus
+  files diverge byte-wise after upgrade. The probe does not repeat that.
+- Probe `table_checks()` (child RTBL_CHILD, no ASLR, tcache off): schema_to_json, every
+  find_first<T> through leaf scan, search index and primary key, counts, find_all const
+  and non-const, fulltext, sorted views, where(Dictionary), enumerate_string_column,
+  incoming links, backlink origin, opposite column, GlobalKey creation with tombstone
+  resurrection, bulk creation, remove_object_recursive, dump_objects, aggregates for 8
+  column types, set_nullability for scalars and lists (including the throw), primary
+  key changes, a free-standing `Table`, remove_search_index and clear.
+
+  Controls caught: ArrayIntNull leaf size without the −1, count_string skipping the
+  index fast path (allocation count 80 → 138), `isSet` written as 1 in schema JSON,
+  and (format-compat) both migrations stubbed out.

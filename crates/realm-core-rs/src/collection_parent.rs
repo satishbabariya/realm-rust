@@ -20,8 +20,8 @@
 //! `LnkSet` are first defined by other members (table, link_translator,
 //! query); the factory only stores their vtables.
 
-mod elem;
-mod set_t;
+pub(crate) mod elem;
+pub(crate) mod set_t;
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, PendingException};
