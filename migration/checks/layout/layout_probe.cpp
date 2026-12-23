@@ -2064,6 +2064,7 @@ int main()
         std::printf("pub const ObjList_sync_if_needed_VSLOT: usize = %zu;\n", slot(&ObjList::sync_if_needed));
         std::printf("pub const ObjList_clone_obj_list_VSLOT: usize = %zu;\n", slot(&ObjList::clone_obj_list));
         std::printf("pub const ObjList_get_owning_obj_VSLOT: usize = %zu;\n", slot(&ObjList::get_owning_obj));
+        std::printf("pub const ObjList_get_owning_col_key_VSLOT: usize = %zu;\n", slot(&ObjList::get_owning_col_key));
         std::printf("pub const DescriptorType_Limit: i32 = %d;\n", int(DescriptorType::Limit));
         std::printf("pub const PayloadPolicy_Stay: i32 = %d;\n", int(PayloadPolicy::Stay));
         std::printf("pub const PayloadPolicy_Move: i32 = %d;\n", int(PayloadPolicy::Move));
@@ -2366,6 +2367,106 @@ int main()
                     region_off = w * 8;
             std::printf("pub const Geospatial_m_region: usize = %zu;\n", region_off);
         }
+    }
+    {
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        // dictionary.cpp (unit 94). Dictionary is CollectionBaseImpl<DictionaryBase>
+        // (CollectionBase vptr, ArrayParent, then the CollectionBaseImpl members)
+        // followed by the CollectionParent base and Dictionary's own members.
+        alignas(Dictionary) static char dbuf[sizeof(Dictionary)];
+        auto* d = reinterpret_cast<Dictionary*>(dbuf);
+        auto base_of = [&](const void* b) { return size_t(reinterpret_cast<const char*>(b) - dbuf); };
+        std::printf("pub const Dictionary_ARRAYPARENT_BASE: usize = %zu;\n",
+                    base_of(static_cast<const ArrayParent*>(d)));
+        std::printf("pub const Dictionary_COLLECTIONPARENT_BASE: usize = %zu;\n",
+                    base_of(static_cast<const CollectionParent*>(d)));
+        OFF(Dictionary, m_obj_mem);
+        OFF(Dictionary, m_col_parent);
+        OFF(Dictionary, m_index);
+        OFF(Dictionary, m_col_key);
+        OFF(Dictionary, m_content_version);
+        OFF(Dictionary, m_last_content_version);
+        OFF(Dictionary, m_parent_version);
+        OFF(Dictionary, m_nullable);
+        OFF(Dictionary, m_parent);
+        OFF(Dictionary, m_alloc);
+        OFF(Dictionary, m_dictionary_top);
+        OFF(Dictionary, m_keys);
+        OFF(Dictionary, m_values);
+        OFF(Dictionary, m_key_type);
+        SZ(CollectionParent);
+        OFF(CollectionParent, m_level);
+        SZ(ObjCollectionParent);
+        SZ(DictionaryLinkValues);
+        OFF(DictionaryLinkValues, m_source);
+        OFF(DictionaryLinkValues, m_unresolved);
+        alignas(DictionaryLinkValues) static char lbuf[sizeof(DictionaryLinkValues)];
+        auto* l = reinterpret_cast<DictionaryLinkValues*>(lbuf);
+        std::printf("pub const DictionaryLinkValues_OBJLIST_BASE: usize = %zu;\n",
+                    size_t(reinterpret_cast<const char*>(static_cast<const ObjList*>(l)) - lbuf));
+        SZ(DummyParent);
+        OFF(DummyParent, m_obj);
+        OFF(DummyParent, m_ref);
+        SZ(StablePath);
+        SZ(FullPath);
+        OFF(FullPath, top_objkey);
+        OFF(FullPath, path_from_top);
+        using DictIter = Dictionary::Iterator;
+        OFF(DictIter, m_val);
+        OFF(DictIter, m_list);
+        using DictPair = std::pair<Dictionary::Iterator, bool>;
+        std::printf("pub const DictionaryInsertResult_second: usize = %zu;\n", offsetof(DictPair, second));
+        std::printf("pub const CollectionParent_update_if_needed_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::update_if_needed));
+        std::printf("pub const CollectionParent_parent_version_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::parent_version));
+        std::printf("pub const CollectionParent_update_content_version_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::update_content_version));
+        std::printf("pub const CollectionParent_get_collection_ref_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::get_collection_ref));
+        std::printf("pub const CollectionParent_check_collection_ref_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::check_collection_ref));
+        std::printf("pub const CollectionParent_set_collection_ref_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::set_collection_ref));
+        std::printf("pub const CollectionParent_add_index_VSLOT: usize = %zu;\n", slot(&CollectionParent::add_index));
+        std::printf("pub const CollectionParent_get_path_VSLOT: usize = %zu;\n", slot(&CollectionParent::get_path));
+        std::printf("pub const CollectionParent_get_short_path_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::get_short_path));
+        std::printf("pub const CollectionParent_get_stable_path_VSLOT: usize = %zu;\n",
+                    slot(&CollectionParent::get_stable_path));
+        std::printf("pub const Replication_dictionary_insert_VSLOT: usize = %zu;\n",
+                    slot(&Replication::dictionary_insert));
+        std::printf("pub const Replication_dictionary_set_VSLOT: usize = %zu;\n", slot(&Replication::dictionary_set));
+        std::printf("pub const Replication_dictionary_erase_VSLOT: usize = %zu;\n",
+                    slot(&Replication::dictionary_erase));
+        std::printf("pub const Replication_dictionary_clear_VSLOT: usize = %zu;\n",
+                    slot(&Replication::dictionary_clear));
+        std::printf("pub const BPlusTreeNode_verify_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::verify));
+        std::printf("pub const BPlusTreeNode_get_tree_size_VSLOT: usize = %zu;\n",
+                    slot(&BPlusTreeNode::get_tree_size));
+        std::printf("pub const BPlusTreeNode_is_leaf_VSLOT: usize = %zu;\n", slot(&BPlusTreeNode::is_leaf));
+        std::printf("pub const ClusterTree_get_root_from_parent_VSLOT: usize = %zu;\n",
+                    slot(&ClusterTree::get_root_from_parent));
+        std::printf("pub const CollectionBase_to_json_VSLOT: usize = %zu;\n", slot(&CollectionBase::to_json));
+        std::printf("pub const CollectionBase_is_null_VSLOT: usize = %zu;\n", slot(&CollectionBase::is_null));
+        std::printf("pub const CollectionBase_has_changed_VSLOT: usize = %zu;\n", slot(&CollectionBase::has_changed));
+        std::printf("pub const CollectionBase_is_attached_VSLOT: usize = %zu;\n", slot(&CollectionBase::is_attached));
+        std::printf("pub const CollectionBase_find_any_VSLOT: usize = %zu;\n", slot(&CollectionBase::find_any));
+        std::printf("pub const CollectionBase_sort_VSLOT: usize = %zu;\n", slot(&CollectionBase::sort));
+        std::printf("pub const CollectionBase_distinct_VSLOT: usize = %zu;\n", slot(&CollectionBase::distinct));
+        std::printf("pub const CollectionBase_min_VSLOT: usize = %zu;\n", slot(&CollectionBase::min));
+        std::printf("pub const CollectionBase_max_VSLOT: usize = %zu;\n", slot(&CollectionBase::max));
+        std::printf("pub const CollectionBase_sum_VSLOT: usize = %zu;\n", slot(&CollectionBase::sum));
+        std::printf("pub const CollectionBase_avg_VSLOT: usize = %zu;\n", slot(&CollectionBase::avg));
+        void (CollectionBase::*so1)(const Obj&, ColKey) = &CollectionBase::set_owner;
+        void (CollectionBase::*so2)(std::shared_ptr<CollectionParent>, CollectionParent::Index) =
+            &CollectionBase::set_owner;
+        std::printf("pub const CollectionBase_set_owner_obj_VSLOT: usize = %zu;\n", slot(so1));
+        std::printf("pub const CollectionBase_set_owner_parent_VSLOT: usize = %zu;\n", slot(so2));
     }
     return 0;
 }

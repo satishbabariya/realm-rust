@@ -65,6 +65,7 @@ struct Dec {
     lo: u64,
     hi: u64,
 }
+const _: () = assert!(core::mem::size_of::<Dec>() == L::Decimal128_SIZE);
 
 /// `std::ios_base::dec`
 const IOS_DEC: u32 = 2;

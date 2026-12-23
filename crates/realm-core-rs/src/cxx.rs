@@ -362,3 +362,9 @@ extern "C-unwind" {
     #[link_name = "_Znam"]
     pub(crate) fn operator_new_array(n: usize) -> *mut u8;
 }
+
+extern "C" {
+    /// Sized `operator delete(void*, size_t)`.
+    #[link_name = "_ZdlPvm"]
+    pub(crate) fn operator_delete(p: *mut u8, n: usize);
+}

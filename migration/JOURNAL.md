@@ -3884,3 +3884,53 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   are refused by `add_column` ("TypedLink properties not yet supported").
   Controls caught: stable-ish partition in the introsort, skipping `ensure_size`, and
   printing dump keys in decimal.
+
+## Unit 94 — dictionary.cpp
+
+- dictionary.o first-defines 343 symbols. Rust defines every one no other linked member
+  emits (`Dictionary`, `DictionaryLinkValues` and `ObjCollectionBase<CollectionBase>`
+  members, their vtables/typeinfo, the `_Sp_counted_deleter<DictionaryLinkValues*>` control
+  block, the non-virtual thunks, and `BPlusTree<StringData>::get`, which collection.rs
+  calls). The header-inline `CollectionBaseImpl<DictionaryBase>` members and typeinfo, the
+  `DummyParent`/`BPlusTreeMixed`/`Sp_counted_ptr_inplace<Dictionary|Lst<Mixed>>` vtables and
+  the `BPlusTree<Mixed>::insert` FunctionRef thunk are also emitted by list.o/obj.o/to_json.o,
+  so they are `.weak` references in dictionary/rtti.rs (that directive also makes set.rs's
+  direct reference weak). Leftovers: `nm -u` of the Rust archive minus its definitions,
+  joined with dictionary.o's first-defined list.
+- `dictionary/rtti.s` is generated from the oracle object's relocations slot for slot
+  (vtdump). `this`-adjusting thunks shift `%rsi` instead of `%rdi` for the sret members
+  (`get_path`, `get_short_path`, `get_stable_path`, `get_object`, `clone_obj_list`,
+  `get_owning_obj`).
+- ABI traps found by the probe: `Dictionary::Iterator` is trivially copyable but 64 bytes
+  (pair cache + list + ndx), so `erase(Iterator)` takes it by value in memory, not by
+  pointer. The `get_shared` lambda in `do_get_collection` returns
+  `shared_ptr<CollectionParent>`, so a fresh `make_shared<Dictionary>(*this)` must be
+  handed on as `obj + 184`; passing the `Dictionary*` sends `set_owner`'s
+  `get_object()` vcall to `is_null` in the primary vtable.
+- `StableIndex` is one register: the salt in the high 32 bits. `build_index` returns the
+  shifted value.
+- Release build: every REALM_ASSERT is gone; only the two REALM_UNREACHABLE calls remain
+  (lines 682 and 1129).
+- `Dictionary::migrate()` (the legacy cluster-tree dictionary) runs during format-compat on
+  `test_upgrade_database_{4,1000}_22`. Its local `DictionaryClusterTree` has a local vtable
+  and typeinfo (`__si`, base `ClusterTree`), both defined in rtti.s.
+- Fix to array.rs (unit 3): `Array::insert` with `ndx > size` must copy nothing, as
+  `std::copy_backward` does with a negative range. `ArrayMixed`'s keys array only grows up
+  to the last keyed row (`set_key`), so creating a row after a keyed row is removed gets
+  there. The Rust version panicked on the subtraction.
+- Probe `dictionary_checks()` (a child process with ASLR off, tcache off and M_PERTURB) covers:
+  - Mixed, typed and int-keyed dictionaries.
+  - insert: overwrite, same value, Obj, links, embedded objects.
+  - erase by key and by iterator, try_erase, clear.
+  - Lookups.
+  - Aggregates: int wrap, NaN, null, Timestamp, Decimal.
+  - sort/distinct on values and keys.
+  - Nested collections in Mixed, including deep paths, replace and re-create.
+  - to_json.
+  - Link nullification on target removal and invalidation.
+  - DictionaryLinkValues and clone_obj_list.
+  - Copy, assign and clone; owner removal; stale accessors.
+  - Every key/value validation error.
+
+  Controls caught: creating the dictionary top with context flag set (diff-test, 9 traces),
+  dropping the `pos++` in `erase(Iterator)`, and a saturating int sum.
