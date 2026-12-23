@@ -352,6 +352,7 @@ pub(crate) unsafe fn vb_assign(dst: *mut u8, src: *const u8) {
 /// ValueBase and the comparison type, destroyed on drop.
 #[repr(C, align(8))]
 pub(crate) struct LocalValueInt(pub(crate) [u8; VAL_SIZE]);
+const _: () = assert!(core::mem::size_of::<LocalValueInt>() == L::ValueInt_SIZE);
 impl LocalValueInt {
     /// `Value<int64_t>()` in place: `this` must not move afterwards.
     pub(crate) unsafe fn init(&mut self) {

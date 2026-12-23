@@ -173,9 +173,35 @@ unsafe fn path_copy(dst: *mut u8, src: *const u8) {
     d.begin = p;
     d.end = p;
     d.cap = p.add(n * PE_SIZE);
+    // On unwind: destroy the copied elements and free the buffer.
+    let g = PathGuard(dst);
     for i in 0..n {
         pe_copy(p.add(i * PE_SIZE), s.begin.add(i * PE_SIZE));
         d.end = p.add((i + 1) * PE_SIZE);
+    }
+    core::mem::forget(g);
+}
+/// Destroys a `vector<PathElement>` on scope exit.
+struct PathGuard(*mut u8);
+impl Drop for PathGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let v = path_vec(self.0);
+            path_destroy(v);
+            *v = CxxVec::new();
+        }
+    }
+}
+/// Destroys a `vector<vector<Mixed>>` on scope exit.
+struct MatchesGuard(*mut u8);
+impl Drop for MatchesGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let m = matches_vec(self.0);
+            matches_clear(m);
+            m.free_storage();
+            *m = CxxVec::new();
+        }
     }
 }
 
@@ -205,6 +231,7 @@ unsafe fn matches_copy(dst: *mut u8, src: *const u8) {
     d.begin = p;
     d.end = p;
     d.cap = p.add(n * 24);
+    let g = MatchesGuard(dst);
     for i in 0..n {
         let inner = &*(s.begin.add(i * 24) as *const CxxVec<24>);
         let bytes = inner.end as usize - inner.begin as usize;
@@ -219,6 +246,7 @@ unsafe fn matches_copy(dst: *mut u8, src: *const u8) {
         (p.add(i * 24) as *mut CxxVec<24>).write(c);
         d.end = p.add((i + 1) * 24);
     }
+    core::mem::forget(g);
 }
 
 // ---------------------------------------------------------------------------
@@ -235,7 +263,9 @@ unsafe fn cd_copy_construct(p: *mut u8, other: *const u8, kind: CollKind) {
     wr::<*const u8>(p, CC_CLB, b);
     wr::<i32>(p, CD_KEY_TYPE, rd(other, CD_KEY_TYPE));
     path_copy(p.add(CD_PATH), other.add(CD_PATH));
+    let gp = PathGuard(p.add(CD_PATH));
     matches_copy(p.add(CD_MATCHES), other.add(CD_MATCHES));
+    core::mem::forget(gp);
     wr::<u8>(p, CD_UNARY_KEYS, rd(other, CD_UNARY_KEYS));
     wr::<*mut u8>(p, CD_ALLOC, rd(other, CD_ALLOC));
     wr::<*mut u8>(p, CD_GROUP, rd(other, CD_GROUP));

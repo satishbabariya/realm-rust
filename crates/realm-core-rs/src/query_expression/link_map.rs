@@ -700,7 +700,12 @@ pub unsafe extern "C-unwind" fn link_map_get_links(ret: *mut CxxVec<8>, lm: *con
 struct KeyVecRef(*mut CxxVec<8>);
 impl Drop for KeyVecRef {
     fn drop(&mut self) {
-        unsafe { (*self.0).free_storage() }
+        // The caller's vector must not keep the freed buffer: clear it so
+        // the caller's own cleanup cannot free it again.
+        unsafe {
+            (*self.0).free_storage();
+            *self.0 = CxxVec::new();
+        }
     }
 }
 
