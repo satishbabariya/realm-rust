@@ -8239,13 +8239,21 @@ static void cluster_child()
         cn = t->add_column(type_Int, "v");
         for (int i = 0; i < 10; ++i)
             t->create_object();
+        // Still compact (keys 0..9): KeyAlreadyUsed from the compact branch.
+        try {
+            t->create_object(ObjKey(2));
+            std::printf("    dup compact: no exception\n");
+        }
+        catch (const KeyAlreadyUsed& e) {
+            std::printf("    dup compact: code %d what \"%s\"\n", int(e.code()), e.what());
+        }
         t->remove_object(ObjKey(9));
         t->remove_object(ObjKey(4));
         t->create_object(ObjKey(20));
         ct_tree("C", g, t->get_key());
         ct_mem(g);
     });
-    gr_try("dup compact", [&] { g.get_table("class_C")->create_object(ObjKey(2)); });
+    gr_try("dup in range", [&] { g.get_table("class_C")->create_object(ObjKey(2)); });
     gr_try("dup general", [&] { g.get_table("class_C")->create_object(ObjKey(20)); });
     gr_try("missing", [&] { g.get_table("class_C")->get_object(ObjKey(4)); });
     gr_try("erase missing", [&] { g.get_table("class_C")->remove_object(ObjKey(4)); });
@@ -8289,6 +8297,444 @@ void cluster_checks()
         w = waitpid(pid, &st, 0);
     } while (w < 0 && errno == EINTR);
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "cluster child");
+}
+
+// ---- dictionary.cpp (unit 94) ----------------------------------------------
+// Typed and Mixed dictionaries through insert (overwrite, links, embedded,
+// key validation), erase by key/iterator, try_erase, clear, lookups, the
+// aggregates, sort/distinct on values and keys, nested collections in Mixed
+// (insert_collection, get_dictionary/get_list, deep paths, erase of a nested
+// collection), link nullification on target removal, DictionaryLinkValues,
+// copy/assign/clone, to_json, and the errors. Runs in a child without ASLR
+// so write_to_mem hashes are stable. Dictionary::migrate is reached by
+// format-compat (test_upgrade_database_{4,1000}_22).
+#include <realm/dictionary.hpp>
+#include <realm/obj_list.hpp>
+
+static std::string dc_str(realm::Mixed m)
+{
+    std::ostringstream os;
+    os << m;
+    return os.str();
+}
+
+static void dc_dump(const char* label, const realm::Dictionary& d)
+{
+    std::printf("    %s size %zu:", label, d.size());
+    for (size_t i = 0; i < d.size(); ++i) {
+        auto p = d.get_pair(i);
+        std::printf(" %s=%s", dc_str(p.first).c_str(), dc_str(p.second).c_str());
+    }
+    std::printf("\n");
+}
+
+static void dc_opt(const char* what, realm::util::Optional<realm::Mixed> m, size_t aux)
+{
+    if (m)
+        std::printf("    %s %s aux %zu\n", what, dc_str(*m).c_str(), aux);
+    else
+        std::printf("    %s none aux %zu\n", what, aux);
+}
+
+static void dc_aggs(const char* label, const realm::CollectionBase& c)
+{
+    std::printf("    aggs %s\n", label);
+    size_t n = 777;
+    dc_opt("min", c.min(&n), n);
+    n = 777;
+    dc_opt("max", c.max(&n), n);
+    n = 777;
+    dc_opt("sum", c.sum(&n), n);
+    n = 777;
+    dc_opt("avg", c.avg(&n), n);
+    dc_opt("min-nondx", c.min(), 0);
+}
+
+static void dc_idx(const char* label, const std::vector<size_t>& v)
+{
+    std::printf("    %s:", label);
+    for (auto i : v)
+        std::printf(" %zu", i);
+    std::printf("\n");
+}
+
+static void dc_sorts(const char* label, const realm::Dictionary& d)
+{
+    std::printf("    sorts %s\n", label);
+    std::vector<size_t> v;
+    d.sort(v, true);
+    dc_idx("sort asc", v);
+    d.sort(v, false);
+    dc_idx("sort desc", v);
+    v.clear();
+    d.distinct(v);
+    dc_idx("distinct", v);
+    v = {3, 1};
+    d.distinct(v, true);
+    dc_idx("distinct asc (prefilled)", v);
+    v.clear();
+    d.distinct(v, false);
+    dc_idx("distinct desc", v);
+    v.clear();
+    d.sort_keys(v, true);
+    dc_idx("sort_keys asc", v);
+    d.sort_keys(v, false);
+    dc_idx("sort_keys desc", v);
+    v.clear();
+    d.distinct_keys(v);
+    dc_idx("distinct_keys", v);
+    v.clear();
+    d.distinct_keys(v, false);
+    dc_idx("distinct_keys desc", v);
+}
+
+static void dict_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    Group g;
+    TableKey ka, kb, ke;
+    ColKey cdm, cdi, cdd, cdt, cdc, cdl, cde, cm, cdik, cds;
+    ObjKey oa;
+    gr_try("schema", [&] {
+        auto b = g.add_table("class_B");
+        kb = b->get_key();
+        b->add_column(type_Int, "x");
+        auto e = g.add_table("class_E", Table::Type::Embedded);
+        ke = e->get_key();
+        e->add_column(type_Int, "y");
+        auto a = g.add_table("class_A");
+        ka = a->get_key();
+        cdm = a->add_column_dictionary(type_Mixed, "dm", true);
+        cdi = a->add_column_dictionary(type_Int, "di", true);
+        cdd = a->add_column_dictionary(type_Double, "dd", false);
+        cdt = a->add_column_dictionary(type_Timestamp, "dt", true);
+        cdc = a->add_column_dictionary(type_Decimal, "dc", true);
+        cds = a->add_column_dictionary(type_String, "ds", true);
+        cdl = a->add_column_dictionary(*b, "dl");
+        cde = a->add_column_dictionary(*e, "de");
+        cm = a->add_column(type_Mixed, "m", true);
+        cdik = a->add_column_dictionary(type_Int, "dik", false, type_Int);
+        for (int i = 0; i < 20; ++i)
+            b->create_object().set("x", int64_t(i));
+        oa = a->create_object(ObjKey(5)).get_key();
+        a->create_object(ObjKey(9));
+        ct_mem(g);
+    });
+    gr_try("mixed insert/overwrite", [&] {
+        auto a = g.get_table(ka);
+        auto b = g.get_table(kb);
+        auto d = a->get_object(oa).get_dictionary(cdm);
+        std::printf("    key type %d value type %d\n", int(d.get_key_data_type()), int(d.get_value_data_type()));
+        for (int i = 0; i < 120; ++i) {
+            std::string k = "k" + std::to_string((i * 37) % 120);
+            Mixed v;
+            switch (i % 7) {
+                case 0: v = Mixed(int64_t(i * 1000003)); break;
+                case 1: v = Mixed(StringData(i % 2 ? "odd" : "even")); break;
+                case 2: v = Mixed(double(i) / 3); break;
+                case 3: v = Mixed(); break;
+                case 4: v = Mixed(ObjLink(kb, b->get_object(size_t(i % 20)).get_key())); break;
+                case 5: v = Mixed(Timestamp(i, i)); break;
+                default: v = Mixed(Decimal128(i)); break;
+            }
+            auto r = d.insert(k, v);
+            if (i % 30 == 0)
+                std::printf("    insert %s new %d at %zu\n", k.c_str(), int(r.second), r.first.index());
+        }
+        auto r = d.insert("k3", Mixed(int64_t(42)));
+        std::printf("    overwrite new %d at %zu\n", int(r.second), r.first.index());
+        r = d.insert("k3", Mixed(int64_t(42)));
+        std::printf("    same value new %d at %zu\n", int(r.second), r.first.index());
+        r = d.insert("k4", b->get_object(3));
+        std::printf("    insert obj new %d at %zu\n", int(r.second), r.first.index());
+        dc_dump("dm", d);
+        ct_mem(g);
+    });
+    gr_try("mixed lookups", [&] {
+        auto a = g.get_table(ka);
+        auto d = a->get_object(oa).get_dictionary(cdm);
+        std::printf("    get k10 %s\n", dc_str(d.get("k10")).c_str());
+        auto t = d.try_get("k11");
+        std::printf("    try_get k11 %s\n", t ? dc_str(*t).c_str() : "none");
+        t = d.try_get("nope");
+        std::printf("    try_get nope %s\n", t ? dc_str(*t).c_str() : "none");
+        std::printf("    contains k12 %d nope %d\n", int(d.contains("k12")), int(d.contains("nope")));
+        auto it = d.find("k13");
+        std::printf("    find k13 %zu end %d\n", it.index(), int(it == d.end()));
+        it = d.find("zz");
+        std::printf("    find zz end %d\n", int(it == d.end()));
+        std::printf("    find_any 42 %zu\n", d.find_any(Mixed(int64_t(42))));
+        std::printf("    find_any odd %zu\n", d.find_any(Mixed("odd")));
+        std::printf("    find_any missing %zu\n", d.find_any(Mixed(int64_t(-5))));
+        std::printf("    find_any_key k14 %zu\n", d.find_any_key(Mixed("k14")));
+        std::printf("    find_any_key int %zu\n", d.find_any_key(Mixed(int64_t(1))));
+        std::printf("    find_first odd %zu\n", d.find_first(Mixed("odd")));
+        std::printf("    get_key 7 %s any 7 %s null 7 %d\n", dc_str(d.get_key(7)).c_str(), dc_str(d.get_any(7)).c_str(),
+                    int(d.is_null(7)));
+        size_t nulls = 0;
+        for (size_t i = 0; i < d.size(); ++i)
+            nulls += d.is_null(i);
+        std::printf("    nulls %zu\n", nulls);
+        size_t n = 0;
+        for (auto i = d.begin(); i != d.end(); ++i)
+            ++n;
+        std::printf("    iterated %zu\n", n);
+        auto obj = d.get_object("k4");
+        std::printf("    get_object k4 %lld\n", (long long)(obj ? obj.get<int64_t>("x") : -1));
+        dc_aggs("dm", d);
+        dc_sorts("dm", d);
+    });
+    gr_try("get missing", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).get("missing"); });
+    gr_try("get_any oob", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).get_any(100000); });
+    gr_try("erase missing", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).erase("missing"); });
+    gr_try("bad key $", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).insert("$x", 1); });
+    gr_try("bad key dot", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).insert("a.b", 1); });
+    gr_try("bad key type", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdm).insert(int64_t(5), 1); });
+    gr_try("bad value type", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdi).insert("a", "str"); });
+    gr_try("null into non-nullable", [&] { g.get_table(ka)->get_object(oa).get_dictionary(cdd).insert("a", Mixed()); });
+    gr_try("int keys", [&] {
+        auto d = g.get_table(ka)->get_object(oa).get_dictionary(cdik);
+        for (int i = 0; i < 30; ++i)
+            d.insert(int64_t((i * 7) % 30 - 10), int64_t(i));
+        dc_dump("dik", d);
+        std::printf("    get -3 %s\n", dc_str(d.get(int64_t(-3))).c_str());
+        d.erase(int64_t(-3));
+        std::printf("    try_erase 4 %d -3 %d\n", int(d.try_erase(int64_t(4))), int(d.try_erase(int64_t(-3))));
+        dc_sorts("dik", d);
+        ct_mem(g);
+    });
+    gr_try("erase", [&] {
+        auto a = g.get_table(ka);
+        auto d = a->get_object(oa).get_dictionary(cdm);
+        d.erase("k20");
+        std::printf("    try_erase k21 %d k20 %d\n", int(d.try_erase("k21")), int(d.try_erase("k20")));
+        auto it = d.find("k22");
+        it = d.erase(it);
+        std::printf("    erase(it) -> %zu end %d\n", it.index(), int(it == d.end()));
+        for (int i = 30; i < 90; i += 3)
+            d.erase("k" + std::to_string(i));
+        dc_dump("dm", d);
+        ct_mem(g);
+    });
+    gr_try("typed aggregates", [&] {
+        auto o = g.get_table(ka)->get_object(oa);
+        auto di = o.get_dictionary(cdi);
+        auto dd = o.get_dictionary(cdd);
+        auto dt = o.get_dictionary(cdt);
+        auto dc = o.get_dictionary(cdc);
+        auto ds = o.get_dictionary(cds);
+        dc_aggs("di empty", di);
+        for (int i = 0; i < 40; ++i) {
+            std::string k = "k" + std::to_string((i * 13) % 40);
+            if (i % 9 == 4)
+                di.insert(k, Mixed());
+            else
+                di.insert(k, int64_t((i * 2654435761u) % 1000) - 500);
+            dd.insert(k, i % 11 == 3 ? std::numeric_limits<double>::quiet_NaN() : double(i) * 1.25 - 10);
+            if (i % 5)
+                dt.insert(k, Timestamp(1000 - i * 7, i));
+            else
+                dt.insert(k, Mixed());
+            dc.insert(k, i % 6 == 1 ? Mixed() : Mixed(Decimal128(std::to_string(i) + ".25")));
+            ds.insert(k, i % 4 ? Mixed(StringData(std::string(size_t(i % 5), char('a' + i % 3)))) : Mixed());
+        }
+        di.insert("big1", std::numeric_limits<int64_t>::max());
+        di.insert("big2", int64_t(10));
+        dc_aggs("di", di);
+        dc_aggs("dd", dd);
+        dc_aggs("dt", dt);
+        dc_aggs("dc", dc);
+        dc_sorts("di", di);
+        dc_sorts("dd", dd);
+        dc_sorts("ds", ds);
+        ct_mem(g);
+    });
+    gr_try("aggregate on strings", [&] {
+        auto ds = g.get_table(ka)->get_object(oa).get_dictionary(cds);
+        dc_aggs("ds", ds);
+    });
+    gr_try("nested", [&] {
+        auto o = g.get_table(ka)->get_object(oa);
+        o.set_collection(cm, CollectionType::Dictionary);
+        auto top = o.get_dictionary_ptr(cm);
+        top->insert("a", 1);
+        top->insert_collection("list", CollectionType::List);
+        top->insert_collection("dict", CollectionType::Dictionary);
+        auto l = top->get_list("list");
+        for (int i = 0; i < 10; ++i)
+            l->add(Mixed(int64_t(i * i)));
+        l->insert_collection(3, CollectionType::Dictionary);
+        l->get_dictionary(3)->insert("deep", "yes");
+        auto sub = top->get_dictionary("dict");
+        sub->insert("x", 1.5);
+        sub->insert_collection("inner", CollectionType::List);
+        sub->get_list("inner")->add(Mixed("s"));
+        sub->insert_collection("inner2", CollectionType::Dictionary);
+        sub->get_dictionary("inner2")->insert("q", Mixed(ObjLink(kb, g.get_table(kb)->get_object(7).get_key())));
+        dc_dump("top", *top);
+        dc_dump("sub", *sub);
+        std::ostringstream js;
+        o.to_json(js);
+        std::printf("    json %zu fnv %016llx\n", js.str().size(),
+                    (unsigned long long)gr_bytes_fnv(js.str().data(), js.str().size()));
+        Path p;
+        sub->get_dictionary("inner2")->get_path().path_from_top.size();
+        auto sp = sub->get_dictionary("inner2")->get_short_path();
+        std::printf("    short path %zu\n", sp.size());
+        auto stable = sub->get_dictionary("inner2")->get_stable_path();
+        std::printf("    stable path %zu\n", stable.size());
+        // Replace a nested collection with a scalar, then erase one.
+        top->insert("list", int64_t(9));
+        top->erase("dict");
+        dc_dump("top after", *top);
+        // A nested collection re-created under the same key.
+        top->insert_collection("dict", CollectionType::List);
+        top->get_list("dict")->add(Mixed(int64_t(1)));
+        top->insert_collection("dict", CollectionType::List);
+        std::printf("    re-insert size %zu\n", top->get_list("dict")->size());
+        ct_mem(g);
+    });
+    gr_try("nested get_list on scalar", [&] {
+        g.get_table(ka)->get_object(oa).get_dictionary_ptr(cm)->get_list("a");
+    });
+    gr_try("nested get_dictionary missing", [&] {
+        g.get_table(ka)->get_object(oa).get_dictionary_ptr(cm)->get_dictionary("zzz");
+    });
+    gr_try("nested on typed", [&] {
+        g.get_table(ka)->get_object(oa).get_dictionary(cdi).insert_collection("x", CollectionType::List);
+    });
+    gr_try("links", [&] {
+        auto a = g.get_table(ka);
+        auto b = g.get_table(kb);
+        auto o = a->get_object(oa);
+        auto dl = o.get_dictionary(cdl);
+        for (int i = 0; i < 12; ++i)
+            dl.insert("l" + std::to_string(i), b->get_object(size_t(i)).get_key());
+        dl.insert("lnull", Mixed());
+        dl.insert("l3", b->get_object(size_t(15)).get_key());
+        dc_dump("dl", dl);
+        std::printf("    b0 backlinks %zu\n", b->get_object(0).get_backlink_count());
+        auto lc = o.get_linkcollection_ptr(cdl);
+        std::printf("    dlv size %zu target %s\n", lc->size(), std::string(lc->get_target_table()->get_name()).c_str());
+        for (size_t i = 0; i < lc->size(); ++i) {
+            auto k = lc->get_key(i);
+            std::printf("    dlv %zu key %lld", i, (long long)k.value);
+            if (k)
+                std::printf(" x %lld", (long long)lc->get_object(i).get<int64_t>("x"));
+            std::printf("\n");
+        }
+        auto cb = o.get_collection_ptr(cdl);
+        std::printf("    cb size %zu null0 %d any1 %s\n", cb->size(), int(cb->is_null(0)), dc_str(cb->get_any(1)).c_str());
+        auto clone = lc->clone_obj_list();
+        std::printf("    clone size %zu owner %lld col match %d\n", clone->size(),
+                    (long long)clone->get_owning_obj().get_key().value, int(clone->get_owning_col_key() == cdl));
+        // Removing targets nullifies; invalidating leaves a tombstone link.
+        b->remove_object(b->get_object(size_t(2)).get_key());
+        b->get_object(size_t(4)).invalidate();
+        dc_dump("dl after remove", o.get_dictionary(cdl));
+        std::printf("    dlv size %zu\n", lc->size());
+        // Mixed links nullified too.
+        b->remove_object(b->get_object(size_t(5)).get_key());
+        size_t links = 0;
+        auto dm = o.get_dictionary(cdm);
+        for (size_t i = 0; i < dm.size(); ++i)
+            links += dm.get_any(i).is_type(type_TypedLink);
+        std::printf("    dm links %zu\n", links);
+        dl.erase("l6");
+        dl.insert("l7", Mixed());
+        ct_mem(g);
+    });
+    gr_try("embedded", [&] {
+        auto o = g.get_table(ka)->get_object(oa);
+        auto de = o.get_dictionary(cde);
+        for (int i = 0; i < 6; ++i)
+            de.create_and_insert_linked_object("e" + std::to_string(i)).set("y", int64_t(i * 11));
+        de.create_and_insert_linked_object("e2").set("y", int64_t(-1));
+        std::printf("    embedded rows %zu\n", g.get_table(ke)->size());
+        de.erase("e4");
+        std::printf("    embedded rows %zu\n", g.get_table(ke)->size());
+        dc_dump("de", de);
+        ct_mem(g);
+    });
+    gr_try("embedded insert obj", [&] {
+        auto o = g.get_table(ka)->get_object(oa);
+        o.get_dictionary(cde).insert("bad", g.get_table(ke)->get_object(0));
+    });
+    gr_try("copy/assign/clone", [&] {
+        auto a = g.get_table(ka);
+        auto o = a->get_object(oa);
+        auto o2 = a->get_object(ObjKey(9));
+        Dictionary d1 = o.get_dictionary(cdi);
+        Dictionary d2(d1);
+        Dictionary d3 = o2.get_dictionary(cdi);
+        d3.insert("other", 1);
+        d3 = d2;
+        std::printf("    d3 size %zu col %d\n", d3.size(), int(d3.get_col_key() == cdi));
+        auto c = o.get_collection_ptr(cdi)->clone_collection();
+        std::printf("    clone size %zu\n", c->size());
+        auto e = Dictionary();
+        std::printf("    default attached %d\n", int(e.is_attached()));
+        auto d4 = o2.get_dictionary(cdi);
+        d4.clear();
+        d1.clear();
+        std::printf("    cleared %zu %zu\n", d4.size(), o.get_dictionary(cdi).size());
+        auto dm = o.get_dictionary(cdm);
+        dm.clear();
+        auto dl = o.get_dictionary(cdl);
+        dl.clear();
+        std::printf("    b0 backlinks %zu\n", g.get_table(kb)->get_object(0).get_backlink_count());
+        o.get_dictionary(cde).clear();
+        std::printf("    embedded rows %zu\n", g.get_table(ke)->size());
+        ct_mem(g);
+    });
+    gr_try("remove owner", [&] {
+        auto a = g.get_table(ka);
+        auto o = a->get_object(oa);
+        auto ds = o.get_dictionary(cds);
+        auto de = o.get_dictionary(cde);
+        de.create_and_insert_linked_object("z").set("y", int64_t(5));
+        o.get_dictionary(cdl).insert("q", g.get_table(kb)->get_object(0).get_key());
+        o.remove();
+        std::printf("    rows %zu embedded %zu\n", a->size(), g.get_table(ke)->size());
+        std::printf("    stale attached %d\n", int(ds.is_attached()));
+        ct_mem(g);
+    });
+    gr_try("stale accessor", [&] {
+        auto a = g.get_table(ka);
+        auto o = a->create_object(ObjKey(77));
+        auto d = o.get_dictionary(cdi);
+        d.insert("a", 1);
+        o.remove();
+        d.insert("b", 2);
+    });
+    std::fflush(stdout);
+}
+
+void dictionary_checks()
+{
+    std::printf("dictionary:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "dictionary fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RDICT_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "dictionary child");
 }
 
 // db.cpp: open/close/compact/write_copy/upgrade, the error paths a caller can
@@ -9618,6 +10064,12 @@ void geospatial_checks()
 
 int main()
 {
+    if (std::getenv("RDICT_CHILD")) {
+        g_alloc_log = false;
+        dict_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RCL_CHILD")) {
         g_alloc_log = false;
         cluster_child();
@@ -9745,6 +10197,7 @@ int main()
     object_converter_checks();
     geospatial_checks();
     cluster_checks();
+    dictionary_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

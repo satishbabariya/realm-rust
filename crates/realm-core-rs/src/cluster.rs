@@ -22,7 +22,7 @@ use crate::cxx::{operator_new, PendingException};
 use crate::db::{p_bytes, p_int, p_uint, LocalString, Printable};
 
 mod dump;
-mod leaf;
+pub(crate) mod leaf;
 
 use leaf::{Kind, LeafBuf};
 
@@ -206,9 +206,13 @@ impl StrRet {
     }
 }
 
+const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
+const _: () = assert!(core::mem::size_of::<StrRet>() == L::StringData_SIZE);
+
 /// An `Obj` (64 bytes, trivially destructible).
 #[repr(C, align(8))]
 struct ObjBuf([u64; L::Obj_SIZE / 8]);
+const _: () = assert!(core::mem::size_of::<ObjBuf>() == L::Obj_SIZE);
 impl ObjBuf {
     fn new() -> Self {
         ObjBuf([0; L::Obj_SIZE / 8])
@@ -308,6 +312,8 @@ struct ObjLinkRet {
     key: i64,
     table: u64,
 }
+// ObjLink {ObjKey, TableKey (padded)}: 16 bytes in rax:rdx.
+const _: () = assert!(core::mem::size_of::<ObjLinkRet>() == 16);
 
 // Weak references to inline templates whose first archive definer is
 // cluster.o but which later, unported members also emit.
@@ -463,6 +469,7 @@ struct RawVec {
     end: *mut u8,
     cap: *mut u8,
 }
+const _: () = assert!(core::mem::size_of::<RawVec>() == L::StdVector_SIZE);
 impl RawVec {
     unsafe fn len(&self, es: usize) -> usize {
         (self.end as usize - self.begin as usize) / es

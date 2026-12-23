@@ -29,7 +29,7 @@ use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Int,
     IntNull,
     BoolNull,
@@ -74,7 +74,7 @@ extern "C-unwind" {
 
 /// Storage for one leaf accessor (`ArrayMixed`, 1080 bytes, is the largest).
 #[repr(C, align(16))]
-pub(super) struct LeafBuf {
+pub(crate) struct LeafBuf {
     buf: [u64; 136],
     kind: Option<Kind>,
 }
@@ -82,12 +82,12 @@ const _: () = assert!(L::ArrayMixed_SIZE <= 136 * 8 && L::ArrayString_SIZE <= 13
 const _: () = assert!(L::ArrayTimestamp_SIZE <= 136 * 8 && L::ArrayBinary_SIZE <= 136 * 8);
 
 impl LeafBuf {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LeafBuf { buf: [0; 136], kind: None }
     }
 
     /// `T arr(alloc);`
-    pub(super) unsafe fn construct(&mut self, kind: Kind, alloc: *const u8) -> Leaf {
+    pub(crate) unsafe fn construct(&mut self, kind: Kind, alloc: *const u8) -> Leaf {
         let p = self.buf.as_mut_ptr().cast::<u8>();
         match kind {
             Kind::Int => {
@@ -168,9 +168,9 @@ unsafe fn payload_first(p: *mut u8, vt: *const u8, array: usize, parent: usize, 
 
 /// A constructed leaf accessor.
 #[derive(Clone, Copy)]
-pub(super) struct Leaf {
-    pub(super) p: *mut u8,
-    pub(super) kind: Kind,
+pub(crate) struct Leaf {
+    pub(crate) p: *mut u8,
+    pub(crate) kind: Kind,
 }
 
 /// `null::get_null_float<float>()` / `<double>()`
@@ -184,10 +184,13 @@ struct Opt<const N: usize> {
     v: [u8; N],
     engaged: bool,
 }
+// std::optional<ObjectId> / std::optional<UUID>: value bytes, then the flag.
+const _: () = assert!(core::mem::size_of::<Opt<12>>() == L::ObjectId_SIZE + 1);
+const _: () = assert!(core::mem::size_of::<Opt<16>>() == L::UUID_SIZE + 1);
 
 impl Leaf {
     /// The `Array`/`Node` base (for `ArrayString`/`ArrayBinary`: `*m_arr`).
-    pub(super) unsafe fn base(self) -> ArrayPtr {
+    pub(crate) unsafe fn base(self) -> ArrayPtr {
         match self.kind {
             Kind::Int | Kind::IntNull | Kind::BoolNull | Kind::Ref | Kind::Float | Kind::Double => ArrayPtr(self.p),
             Kind::String => ArrayPtr(*fld::<*mut u8>(self.p, L::ArrayString_m_arr)),
@@ -196,7 +199,7 @@ impl Leaf {
         }
     }
 
-    pub(super) unsafe fn alloc(self) -> *const u8 {
+    pub(crate) unsafe fn alloc(self) -> *const u8 {
         match self.kind {
             Kind::String => *fld::<*const u8>(self.p, L::ArrayString_m_alloc),
             Kind::Binary => *fld::<*const u8>(self.p, L::ArrayBinary_m_alloc),
@@ -205,7 +208,7 @@ impl Leaf {
     }
 
     /// `arr.set_parent(parent, ndx)`
-    pub(super) unsafe fn set_parent(self, parent: *mut u8, ndx: usize) {
+    pub(crate) unsafe fn set_parent(self, parent: *mut u8, ndx: usize) {
         self.base().set_parent(parent, ndx);
     }
 
@@ -215,7 +218,7 @@ impl Leaf {
     }
 
     /// `arr.init_from_ref(ref)`
-    pub(super) unsafe fn init_from_ref(self, r: usize) {
+    pub(crate) unsafe fn init_from_ref(self, r: usize) {
         match self.kind {
             Kind::IntNull => crate::array_integer::init_from_ref(self.p, r),
             Kind::Float | Kind::Double => node_init_from_mem(self.base(), translate(self.alloc(), r), r),
@@ -230,7 +233,7 @@ impl Leaf {
     }
 
     /// `arr.init_from_parent()`
-    pub(super) unsafe fn init_from_parent(self) {
+    pub(crate) unsafe fn init_from_parent(self) {
         match self.kind {
             Kind::IntNull => crate::array_integer::init_from_parent(self.p),
             Kind::String => crate::array_string::init_from_parent(self.p),

@@ -81,6 +81,7 @@ pub struct FunctionRef {
 
 type InsertFun = unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize;
 
+#[allow(clashing_extern_declarations)] // Mixed::to_json is also bound by dictionary/json.rs
 extern "C" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
@@ -597,7 +598,7 @@ fn less(a: &Mixed, b: &Mixed) -> bool {
 
 const S_THRESHOLD: isize = 16;
 
-unsafe fn cxx_sort<T: Copy, F: FnMut(&T, &T) -> bool>(first: *mut T, last: *mut T, comp: &mut F) {
+pub(crate) unsafe fn cxx_sort<T: Copy, F: FnMut(&T, &T) -> bool>(first: *mut T, last: *mut T, comp: &mut F) {
     if first == last {
         return;
     }

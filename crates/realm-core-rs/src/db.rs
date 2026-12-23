@@ -506,6 +506,10 @@ pub(crate) fn p_uint(v: u64) -> Printable {
 pub(crate) fn p_int(v: i64) -> Printable {
     Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
 }
+/// `Printable` of kind `Callback`: `f(os, data)` prints the value.
+pub(crate) fn p_callback(data: *const u8, f: unsafe extern "C-unwind" fn(*mut u8, *const u8)) -> Printable {
+    Printable { kind: L::Printable_Type_Callback, _pad: 0, a: data as u64, b: f as usize as u64 }
+}
 pub(crate) fn p_bytes(s: &[u8]) -> Printable {
     Printable { kind: L::Printable_Type_String, _pad: 0, a: s.len() as u64, b: s.as_ptr() as u64 }
 }

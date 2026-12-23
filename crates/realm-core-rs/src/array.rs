@@ -789,10 +789,16 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: i64) {
             16 => 2,
             _ => 1,
         };
-        let data = m_data(this);
-        let src_begin = data.add(ndx * w);
-        let len = (old_size - ndx) * w;
-        core::ptr::copy(src_begin, src_begin.add(w), len);
+        // `std::copy_backward(src_begin, src_end, dst_end)`: a range with
+        // `ndx > old_size` is negative and copies nothing. ArrayMixed's keys
+        // array is only grown up to the last keyed row (`set_key`), so
+        // `ArrayMixed::insert` reaches this with `ndx` past its end.
+        if ndx < old_size {
+            let data = m_data(this);
+            let src_begin = data.add(ndx * w);
+            let len = (old_size - ndx) * w;
+            core::ptr::copy(src_begin, src_begin.add(w), len);
+        }
     }
 
     // Insert the new value.
