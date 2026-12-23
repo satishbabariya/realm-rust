@@ -268,6 +268,7 @@ pub(crate) struct FnRef {
     obj: *mut u8,
     cb: *const u8,
 }
+const _: () = assert!(core::mem::size_of::<FnRef>() == 16);
 
 /// `Mixed m_index; Obj m_dest_obj;`
 #[repr(C)]
@@ -275,6 +276,7 @@ struct BtState {
     index: Mixed,
     dest: Obj,
 }
+const _: () = assert!(core::mem::offset_of!(BtState, dest) == 24);
 
 pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_links(this: *mut u8, ll: *mut u8) {
     let t = &mut *this.cast::<Translator<BtState>>();

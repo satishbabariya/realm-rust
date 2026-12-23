@@ -75,6 +75,8 @@ pub mod to_json;
 #[cfg(not(test))]
 pub mod obj;
 #[cfg(not(test))]
+pub mod collection_parent;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;
