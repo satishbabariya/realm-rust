@@ -134,7 +134,7 @@ extern "C-unwind" {
     #[link_name = "_ZNK5realm3SetINS_7ObjLinkEE16update_if_neededEv"]
     fn set_objlink_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
-    fn set_mixed_update_if_needed(this: *const u8) -> i32;
+    pub(crate) fn set_mixed_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZNK5realm3SetINS_10StringDataEE16update_if_neededEv"]
     fn set_string_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZNK5realm3SetINS_10BinaryDataEE16update_if_neededEv"]
@@ -182,10 +182,10 @@ unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
     rd(vt, slot)
 }
 
-unsafe fn m_tree(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn m_tree(this: *const u8) -> *mut u8 {
     rd(this, L::SetBase_m_tree)
 }
-unsafe fn tree_size(tree: *const u8) -> usize {
+pub(crate) unsafe fn tree_size(tree: *const u8) -> usize {
     rd(tree, L::BPlusTreeBase_m_size)
 }
 unsafe fn tree_add_size(tree: *mut u8, d: isize) {

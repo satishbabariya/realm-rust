@@ -80,8 +80,6 @@ extern "C" {
 // `.weak` reference (a weak undefined symbol never extracts a member).
 core::arch::global_asm!(
     r#"
-    .weak _ZTVN5realm14BasicArrayNullIfEE
-    .weak _ZTVN5realm14BasicArrayNullIdEE
     .text
     .globl realm_rs_qe_got_basic_array_null_float
     .hidden realm_rs_qe_got_basic_array_null_float

@@ -211,7 +211,7 @@ const _: () = assert!(core::mem::size_of::<StrRet>() == L::StringData_SIZE);
 
 /// An `Obj` (64 bytes, trivially destructible).
 #[repr(C, align(8))]
-struct ObjBuf([u64; L::Obj_SIZE / 8]);
+pub(crate) struct ObjBuf(pub(crate) [u64; L::Obj_SIZE / 8]);
 const _: () = assert!(core::mem::size_of::<ObjBuf>() == L::Obj_SIZE);
 impl ObjBuf {
     fn new() -> Self {
@@ -280,9 +280,9 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm10DictionaryD1Ev"]
     fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZNK5realm10Dictionary16remove_backlinksERNS_12CascadeStateE"]
-    fn dictionary_remove_backlinks(this: *const u8, state: *mut u8);
+    pub(crate) fn dictionary_remove_backlinks(this: *const u8, state: *mut u8) -> bool;
     #[link_name = "_ZNK5realm3LstINS_5MixedEE16remove_backlinksERNS_12CascadeStateE"]
-    fn lst_mixed_remove_backlinks(this: *const u8, state: *mut u8);
+    pub(crate) fn lst_mixed_remove_backlinks(this: *const u8, state: *mut u8) -> bool;
 
     #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
     fn bptree_init_from_ref(this: *mut u8, r#ref: usize);
@@ -319,7 +319,6 @@ const _: () = assert!(core::mem::size_of::<ObjLinkRet>() == 16);
 // cluster.o but which later, unported members also emit.
 core::arch::global_asm!(
     ".pushsection .text.realm_rs_cluster_thunks,\"ax\",@progbits",
-    ".weak _ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE",
     ".weak _ZN5realm3LstINS_5MixedEED1Ev",
     ".weak _ZN5realm9BPlusTreeINS_7ObjLinkEED1Ev",
     ".weak _ZN5realm14ArrayTypedLinkD1Ev",
@@ -1703,7 +1702,7 @@ pub unsafe extern "C-unwind" fn cluster_nullify_incoming_links(this: *mut u8, ke
 // ---------------------------------------------------------------------------
 
 /// `CascadeState::enqueue_for_cascade(target_obj, link_is_strong, last_removed)`
-unsafe fn enqueue_for_cascade(state: *mut u8, target: &mut ObjBuf, strong: bool, last_removed: bool) -> bool {
+pub(crate) unsafe fn enqueue_for_cascade(state: *mut u8, target: &mut ObjBuf, strong: bool, last_removed: bool) -> bool {
     let mode = *fld::<i32>(state, L::CascadeState_m_mode);
     if mode == CASCADE_MODE_NONE || !last_removed {
         return false;

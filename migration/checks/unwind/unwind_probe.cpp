@@ -10592,6 +10592,445 @@ static void query_expression_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query_expression child");
 }
 
+// ---- obj.cpp (unit 98) -------------------------------------------------------
+// Obj through a write transaction (so every replication call lands in the
+// in-realm history that the write_to_mem hash covers): the typed setters and
+// getters with nulls, defaults and errors, set_any / add_int, links and typed
+// links (set_backlink / remove_backlink / replace_backlink), embedded objects
+// (create_and_set_linked_object, get_parent_object, get_path, get_id,
+// traverse_path), link nullification for every collection kind
+// (LinkNullifier), tombstone resurrection (assign_pk_and_backlinks /
+// LinkReplacer), the embedded migration (handle_multiple_backlinks_during_
+// schema_migration / EmbeddedObjectLinkMigrator), collections in Mixed
+// (set_collection, get_collection_ptr(Path), get_collection_by_stable_path),
+// backlink queries and views, operator== (compare_values, nested lists and
+// dictionaries in Mixed) and to_string. Runs in a child without ASLR, with
+// tcache off and M_PERTURB, so write_to_mem hashes are stable.
+static std::string ob_str(realm::Mixed m)
+{
+    std::ostringstream os;
+    os << m;
+    return os.str();
+}
+
+static void ob_dump(const char* label, const realm::Obj& o)
+{
+    std::printf("    %s key %lld:", label, (long long)o.get_key().value);
+    auto t = o.get_table();
+    for (auto c : t->get_column_keys()) {
+        if (c.is_collection()) {
+            auto coll = o.get_collection_ptr(c);
+            std::printf(" %s[%zu]", t->get_column_name(c).data(), coll->size());
+            for (size_t i = 0; i < coll->size(); ++i)
+                std::printf(" %s", ob_str(coll->get_any(i)).c_str());
+        }
+        else {
+            std::printf(" %s=%s%s", t->get_column_name(c).data(), ob_str(o.get_any(c)).c_str(),
+                        o.is_null(c) ? "(n)" : "");
+        }
+    }
+    std::printf(" bl %zu\n", o.get_backlink_count());
+}
+
+static void ob_path(const char* label, const realm::Obj& o)
+{
+    auto p = o.get_path();
+    std::ostringstream os;
+    os << p.path_from_top;
+    std::printf("    %s path top %u/%lld %s id %s\n", label, p.top_table.value, (long long)p.top_objkey.value,
+                os.str().c_str(), o.get_id().c_str());
+    std::printf("    %s traverse:", label);
+    o.traverse_path(
+        [&](const realm::Obj& po, realm::ColKey c, realm::Mixed idx) {
+            std::printf(" (%lld,%s,%s)", (long long)po.get_key().value, po.get_table()->get_column_name(c).data(),
+                        ob_str(idx).c_str());
+        },
+        [&](size_t n) {
+            std::printf(" [len %zu]", n);
+        });
+    std::printf("\n");
+}
+
+static void obj_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    const std::string path = "/tmp/unwind_obj_probe.realm";
+    DB::delete_files(path, nullptr, true);
+    auto db = DB::create(make_in_realm_history(), path);
+    auto tr = db->start_write();
+    TableRef a, b, p, e, s;
+    ColKey ci, cio, cb, cbo, cf, cfo, cd, cdo, cs, cso, cbin, cts, cdec, coid, coido, cuuid, cm, cl, ce, cle, cde,
+        cll, cls, cld, clm, cdm, csm, ctl, cpk, cpv, cev, cee, ces, cpl;
+    gr_try("schema", [&] {
+        b = tr->add_table("class_B");
+        b->add_column(type_Int, "x");
+        p = tr->add_table_with_primary_key("class_P", type_String, "_id");
+        cpv = p->add_column(type_Int, "v");
+        cpk = p->get_primary_key_column();
+        e = tr->add_table("class_E", Table::Type::Embedded);
+        cev = e->add_column(type_Int, "v");
+        ces = e->add_column(type_String, "s", true);
+        cee = e->add_column_list(type_Mixed, "lm", true);
+        a = tr->add_table("class_A");
+        ci = a->add_column(type_Int, "i");
+        cio = a->add_column(type_Int, "io", true);
+        cb = a->add_column(type_Bool, "b");
+        cbo = a->add_column(type_Bool, "bo", true);
+        cf = a->add_column(type_Float, "f");
+        cfo = a->add_column(type_Float, "fo", true);
+        cd = a->add_column(type_Double, "d");
+        cdo = a->add_column(type_Double, "do", true);
+        cs = a->add_column(type_String, "s");
+        cso = a->add_column(type_String, "so", true);
+        cbin = a->add_column(type_Binary, "bin", true);
+        cts = a->add_column(type_Timestamp, "ts", true);
+        cdec = a->add_column(type_Decimal, "dec", true);
+        coid = a->add_column(type_ObjectId, "oid");
+        coido = a->add_column(type_ObjectId, "oido", true);
+        cuuid = a->add_column(type_UUID, "uuid", true);
+        cm = a->add_column(type_Mixed, "m", true);
+        cl = a->add_column(*b, "l");
+        cpl = a->add_column(*p, "pl");
+        ce = a->add_column(*e, "e");
+        cle = a->add_column_list(*e, "le");
+        cde = a->add_column_dictionary(*e, "de");
+        cll = a->add_column_list(*b, "ll");
+        cls = a->add_column_set(*b, "ls");
+        cld = a->add_column_dictionary(*b, "ld");
+        clm = a->add_column_list(type_Mixed, "lm", true);
+        cdm = a->add_column_dictionary(type_Mixed, "dm", true);
+        csm = a->add_column_set(type_Mixed, "sm", true);
+        s = tr->add_table("class_S");
+        s->add_column(type_String, "name");
+        a->add_search_index(ci);
+        a->add_search_index(cs);
+        a->add_search_index(cm);
+        for (int i = 0; i < 8; ++i)
+            b->create_object().set("x", int64_t(i * 3));
+        ct_mem(*tr);
+    });
+    std::vector<ObjKey> ak;
+    gr_try("setters", [&] {
+        for (int r = 0; r < 6; ++r) {
+            auto o = a->create_object();
+            ak.push_back(o.get_key());
+            o.set(ci, int64_t(r * 1000 - 2500)).set(cb, r % 2 == 0).set(cf, float(r) / 3).set(cd, double(r) / 7);
+            o.set(cs, StringData(r % 2 ? "odd" : std::string(40, char('a' + r)).c_str()));
+            if (r % 3) {
+                o.set(cio, int64_t(-r)).set(cbo, true).set(cfo, float(-r)).set(cdo, -double(r));
+                o.set(cso, StringData("opt")).set(cbin, BinaryData("bin\0ary", 7));
+                o.set(cts, Timestamp(r * 100, r)).set(cdec, Decimal128(r * 11));
+                o.set(coido, ObjectId("0123456789abcdef01234567")).set(cuuid, UUID("01234567-89ab-cdef-0123-456789abcdef"));
+            }
+            o.set(coid, ObjectId("00000000000000000000000" + std::to_string(r)));
+            o.set(cl, b->get_object(size_t(r)).get_key());
+            o.set_any(cm, r == 0   ? Mixed(int64_t(7))
+                          : r == 1 ? Mixed(StringData("mixed"))
+                          : r == 2 ? Mixed(ObjLink(b->get_key(), b->get_object(size_t(7)).get_key()))
+                          : r == 3 ? Mixed(2.5)
+                                   : Mixed());
+            ob_dump("set", o);
+        }
+        ct_mem(*tr);
+    });
+    auto ao = [&](int i) {
+        return a->get_object(ak[size_t(i)]);
+    };
+    gr_try("set same values", [&] {
+        auto o = ao(1);
+        o.set(ci, o.get<int64_t>(ci)).set(cf, o.get<float>(cf)).set(cs, o.get<StringData>(cs));
+        o.set(cl, o.get<ObjKey>(cl)).set_any(cm, o.get_any(cm));
+        o.set(cio, util::Optional<int64_t>(5), true);
+        ct_mem(*tr);
+    });
+    gr_try("add_int", [&] {
+        auto o = ao(2);
+        o.add_int(ci, 5);
+        o.add_int(cio, -3);
+        o.add_int(ci, std::numeric_limits<int64_t>::max());
+        o.add_int(cm, 1);
+        ob_dump("add_int", o);
+    });
+    gr_try("add_int mixed string", [&] {
+        ao(1).add_int(cm, 1);
+    });
+    gr_try("add_int null", [&] {
+        ao(0).add_int(cio, 1);
+    });
+    gr_try("set_null", [&] {
+        auto o = ao(1);
+        for (ColKey c : {cio, cbo, cfo, cdo, cso, cbin, cts, cdec, coido, cuuid, cm, cl})
+            o.set_null(c);
+        ob_dump("nulls", o);
+    });
+    gr_try("set_null not nullable", [&] {
+        ao(1).set_null(cs);
+    });
+    gr_try("set_null int", [&] {
+        ao(1).set_null(ci);
+    });
+    gr_try("set bad key", [&] {
+        ao(1).set(cl, ObjKey(12345));
+    });
+    gr_try("set bad type", [&] {
+        ao(1).set(cs, int64_t(1));
+    });
+    gr_try("set string too long", [&] {
+        ao(1).set(cs, StringData(std::string(Table::max_string_size + 1, 'x')));
+    });
+    gr_try("typed links", [&] {
+        auto o = ao(3);
+        o.set_any(cm, Mixed(ObjLink(b->get_key(), b->get_object(size_t(1)).get_key())));
+        o.set_any(cm, Mixed(ObjLink(b->get_key(), b->get_object(size_t(2)).get_key())));
+        o.set(cm, Mixed(ObjLink(a->get_key(), ak[0])));
+        std::printf("    linked %lld unresolved %d target %u\n", (long long)o.get_linked_object(cm).get_key().value,
+                    int(o.is_unresolved(cl)), o.get_target_table(cl)->get_key().value);
+        auto b2 = b->get_object(size_t(2));
+        std::printf("    b2 backlinks %zu from A.m %zu from A.l %zu\n", b2.get_backlink_count(),
+                    b2.get_backlink_count(*a, cm), b2.get_backlink_count(*a, cl));
+        ct_mem(*tr);
+    });
+    gr_try("link to missing", [&] {
+        ao(3).set(cm, Mixed(ObjLink(b->get_key(), ObjKey(999))));
+    });
+    gr_try("embedded", [&] {
+        auto o = ao(0);
+        auto em = o.create_and_set_linked_object(ce);
+        em.set(cev, int64_t(11)).set(ces, StringData("top"));
+        em.get_list<Mixed>(cee).add(Mixed(int64_t(1)));
+        auto le = o.get_linklist(cle);
+        for (int i = 0; i < 3; ++i) {
+            auto x = le.create_and_insert_linked_object(size_t(i));
+            x.set(cev, int64_t(20 + i));
+        }
+        auto de = o.get_dictionary(cde);
+        auto y = de.create_and_insert_linked_object("k1");
+        y.set(cev, int64_t(30));
+        de.create_and_insert_linked_object("k2").set(cev, int64_t(31));
+        ob_path("e", em);
+        ob_path("le1", le.get_object(1));
+        ob_path("de", y);
+        ob_path("top", o);
+        std::printf("    parent %lld / %lld\n", (long long)em.get_parent_object().get_key().value,
+                    (long long)y.get_parent_object().get_key().value);
+        auto em2 = o.create_and_set_linked_object(ce);
+        std::printf("    replaced %lld valid %d\n", (long long)em2.get_key().value, int(em.is_valid()));
+        auto em3 = o.create_and_set_linked_object(ce, true);
+        ob_dump("emb", em3);
+        ct_mem(*tr);
+    });
+    gr_try("embedded link set", [&] {
+        auto x = e->get_object(0);
+        ao(1).set(ce, x.get_key());
+    });
+    gr_try("collections", [&] {
+        for (int r = 0; r < 4; ++r) {
+            auto o = ao(r);
+            auto ll = o.get_linklist(cll);
+            auto ls = o.get_linkset(cls);
+            auto ld = o.get_dictionary(cld);
+            for (int j = 0; j < 4; ++j) {
+                ll.add(b->get_object(size_t((r + j) % 8)).get_key());
+                ls.insert(b->get_object(size_t((r * 2 + j) % 8)).get_key());
+                ld.insert(std::string("k") + std::to_string(j), b->get_object(size_t((r + 2 * j) % 8)).get_key());
+            }
+            auto lm = o.get_list<Mixed>(clm);
+            lm.add(Mixed(int64_t(r)));
+            lm.add(Mixed(ObjLink(b->get_key(), b->get_object(size_t(r + 1)).get_key())));
+            lm.add(Mixed(StringData("s")));
+            auto dm = o.get_dictionary(cdm);
+            dm.insert("x", Mixed(ObjLink(b->get_key(), b->get_object(size_t(r + 2)).get_key())));
+            dm.insert("y", Mixed(double(r)));
+            auto sm = o.get_set<Mixed>(csm);
+            sm.insert(Mixed(ObjLink(b->get_key(), b->get_object(size_t(r + 3)).get_key())));
+            sm.insert(Mixed(int64_t(r)));
+        }
+        auto o = ao(4);
+        o.set_collection(cm, CollectionType::List);
+        auto l = o.get_list_ptr<Mixed>(Path{"m"});
+        l->add(Mixed(int64_t(1)));
+        l->insert_collection(1, CollectionType::Dictionary);
+        auto d = l->get_dictionary(1);
+        d->insert("q", Mixed(ObjLink(b->get_key(), b->get_object(size_t(5)).get_key())));
+        d->insert_collection("inner", CollectionType::List);
+        d->get_list("inner")->add(Mixed(StringData("deep")));
+        auto c1 = o.get_collection_ptr(Path{"m", 1, "inner"});
+        std::printf("    path coll size %zu type %d\n", c1->size(), int(c1->get_collection_type()));
+        auto sp = c1->get_stable_path();
+        auto c2 = o.get_collection_by_stable_path(sp);
+        std::printf("    stable coll %s size %zu\n", c2 ? "found" : "null", c2 ? c2->size() : 0);
+        auto o5 = ao(5);
+        o5.set_collection(cm, CollectionType::Dictionary);
+        o5.get_dictionary_ptr(Path{"m"})->insert("z", Mixed(int64_t(9)));
+        o5.set_collection(cm, CollectionType::Dictionary);
+        o5.set_collection(cm, CollectionType::List);
+        ob_dump("coll", ao(0));
+        ob_dump("coll4", o);
+        ct_mem(*tr);
+    });
+    gr_try("set_collection bad", [&] {
+        ao(4).set_collection(ci, CollectionType::List);
+    });
+    gr_try("collection path bad", [&] {
+        (void)ao(4).get_collection_ptr(Path{"m", 0, "x"});
+    });
+    gr_try("stale collection", [&] {
+        auto o = ao(4);
+        auto l = o.get_list_ptr<Mixed>(Path{"m"});
+        auto d = l->get_dictionary(1);
+        o.set(cm, Mixed(int64_t(3)));
+        (void)d->size();
+    });
+    gr_try("backlinks", [&] {
+        for (size_t i = 0; i < 8; ++i) {
+            auto bo = b->get_object(i);
+            std::printf("    b%zu count %zu has %d strong %d A.l %zu A.ll %zu A.ld %zu A.m %zu A.lm %zu", i,
+                        bo.get_backlink_count(), int(bo.has_backlinks(false)), int(bo.has_backlinks(true)),
+                        bo.get_backlink_count(*a, cl), bo.get_backlink_count(*a, cll), bo.get_backlink_count(*a, cld),
+                        bo.get_backlink_count(*a, cm), bo.get_backlink_count(*a, clm));
+            if (bo.get_backlink_count(*a, cll))
+                std::printf(" first %lld", (long long)bo.get_backlink(*a, cll, 0).value);
+            auto tv = bo.get_backlink_view(a, cll);
+            std::printf(" view %zu:", tv.size());
+            for (size_t j = 0; j < tv.size(); ++j)
+                std::printf(" %lld", (long long)tv.get_key(j).value);
+            std::printf("\n");
+        }
+        auto em = ao(0).get_linked_object(ce);
+        std::printf("    embedded has strong %d\n", int(em.has_backlinks(true)));
+    });
+    gr_try("nullify by remove", [&] {
+        b->get_object(size_t(2)).remove();
+        b->get_object(size_t(4)).remove();
+        for (int r = 0; r < 6; ++r)
+            ob_dump("after rm", ao(r));
+        ct_mem(*tr);
+    });
+    gr_try("nullify via invalidate", [&] {
+        b->get_object(size_t(3)).invalidate();
+        for (int r = 0; r < 4; ++r)
+            ob_dump("after inv", ao(r));
+        ct_mem(*tr);
+    });
+    gr_try("resurrect", [&] {
+        auto pk1 = p->create_object_with_primary_key(Mixed(StringData("p1")));
+        auto pk2 = p->create_object_with_primary_key(Mixed(StringData("p2")));
+        pk1.set(cpv, int64_t(1));
+        ao(0).set(cpl, pk1.get_key());
+        ao(1).set(cpl, pk1.get_key());
+        ao(2).set(cpl, pk2.get_key());
+        ao(3).set_any(cm, Mixed(pk1.get_link()));
+        pk1.invalidate();
+        std::printf("    after invalidate: %d %d unresolved %d\n", int(ao(0).is_null(cpl)),
+                    int(ao(0).get_unfiltered_link(cpl).is_unresolved()), int(ao(0).is_unresolved(cpl)));
+        auto again = p->create_object_with_primary_key(Mixed(StringData("p1")));
+        ob_dump("resurrected", again);
+        for (int r = 0; r < 4; ++r)
+            ob_dump("linking", ao(r));
+        ct_mem(*tr);
+    });
+    gr_try("compare", [&] {
+        auto x = a->create_object();
+        auto y = a->create_object();
+        for (auto oo : {x, y}) {
+            auto o = oo;
+            o.set(ci, int64_t(5)).set(cs, StringData("same"));
+            o.set_collection(cm, CollectionType::List);
+            auto l = o.get_list_ptr<Mixed>(Path{"m"});
+            l->add(Mixed(int64_t(1)));
+            l->insert_collection(1, CollectionType::Dictionary);
+            l->get_dictionary(1)->insert("k", Mixed(StringData("v")));
+            l->insert_collection(2, CollectionType::List);
+            l->get_list(2)->add(Mixed(2.0));
+            o.get_list<Mixed>(clm).add(Mixed(int64_t(3)));
+            o.get_dictionary(cdm).insert("d", Mixed(int64_t(4)));
+            o.get_set<Mixed>(csm).insert(Mixed(int64_t(5)));
+            o.set(cl, b->get_object(size_t(0)).get_key());
+        }
+        std::printf("    x==y %d x==x %d\n", int(x == y), int(x == x));
+        y.get_list_ptr<Mixed>(Path{"m", 2})->add(Mixed(int64_t(9)));
+        std::printf("    after nested change %d\n", int(x == y));
+        std::printf("    cmp values %d %d\n",
+                    int(x.compare_values(Mixed(int64_t(1)), Mixed(int64_t(1)), ci, y, "i")),
+                    int(x.compare_values(Mixed(), Mixed(int64_t(1)), ci, y, "i")));
+        std::printf("    x %s\n", x.to_string().c_str());
+        auto pz = p->create_object_with_primary_key(Mixed(StringData("pz")));
+        x.set(cpl, pz.get_key());
+        y.set(cpl, pz.get_key());
+        std::printf("    pk link cmp %d\n", int(x.compare_values(x.get_any(cpl), y.get_any(cpl), cpl, y, "pl")));
+        x.remove();
+        y.remove();
+    });
+    gr_try("migrate to embedded", [&] {
+        auto t = tr->add_table("class_M");
+        t->add_column(type_Int, "v");
+        auto src = tr->add_table("class_Src");
+        auto c1 = src->add_column(*t, "one");
+        auto c2 = src->add_column_list(*t, "many");
+        auto c3 = src->add_column_dictionary(*t, "dict");
+        auto m0 = t->create_object().set("v", int64_t(100));
+        auto m1 = t->create_object().set("v", int64_t(101));
+        for (int i = 0; i < 3; ++i) {
+            auto so = src->create_object();
+            so.set(c1, m0.get_key());
+            so.get_linklist(c2).add(m0.get_key());
+            so.get_linklist(c2).add(m1.get_key());
+            so.get_dictionary(c3).insert("a", m0.get_key());
+        }
+        t->set_table_type(Table::Type::Embedded, true);
+        for (auto so : *src)
+            ob_dump("src", so);
+        std::printf("    M size %zu\n", t->size());
+        ct_mem(*tr);
+    });
+    gr_try("short paths", [&] {
+        auto o = ao(0);
+        std::printf("    short %zu stable %zu col %lld\n", o.get_short_path().size(), o.get_stable_path().size(),
+                    (long long)o.get_col_key().value);
+        Path pth;
+        o.add_index(pth, o.build_index(cm));
+        o.add_index(pth, o.build_index(clm));
+        std::ostringstream os;
+        os << pth;
+        std::printf("    add_index %s\n", os.str().c_str());
+    });
+    tr->commit();
+    auto rt = db->start_read();
+    ct_mem(*rt);
+    rt.reset();
+    tr.reset();
+    db.reset();
+    DB::delete_files(path, nullptr, true);
+}
+
+void obj_checks()
+{
+    std::printf("obj:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "obj fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("ROBJ_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "obj child");
+}
+
+
 // --- to_json.cpp ---
 // The writers (Group/Table/Obj/Mixed to_json in all three modes) over every
 // column kind, links of every flavour and nested Mixed collections, and
@@ -10860,6 +11299,12 @@ int main()
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
+    if (std::getenv("ROBJ_CHILD")) {
+        g_alloc_log = false;
+        obj_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RQX_CHILD")) {
         g_alloc_log = false;
         qx_child();
@@ -11003,6 +11448,7 @@ int main()
     query_engine_checks();
     to_json_checks();
     query_expression_checks();
+    obj_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

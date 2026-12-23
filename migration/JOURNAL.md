@@ -4092,3 +4092,52 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   Controls caught: `init_path` growing by 1 instead of doubling (needed paths of 3 or
   more elements), the `from_list` flag inverted in `Columns<Dictionary>::evaluate`, and
   an off-by-one in the `@avg` divisor.
+
+## Unit 98 — obj.cpp
+
+- obj.cpp.o was extracted for many reasons, so porting it means finding every symbol
+  it is the FIRST archive definer of. Two surprises: `Group::table_name_to_class_name`
+  (header-inline, first emitted by obj.o; transaction/replicate.rs now calls the Rust
+  copy instead of the extern), and `Set<Mixed>::find` (weak hidden, obj.o is its only
+  definer), now exported from obj/backlinks.rs.
+- `ObjCollectionBase<LstBase>::~ObjCollectionBase()` (D2): obj.o was the last non-ported
+  definer the unwind probe extracted. With it gone, link_translator.rs's weak GOT thunk
+  resolved to 0 and hit `realm_rs_collection_weak_missing` at run time, not at link
+  time. obj/rtti.rs now defines it strongly in global_asm. A `.weak` directive anywhere
+  in the crate for a symbol the crate also defines makes it weak everywhere, so the
+  `.weak` lines for it, Lst<Mixed> C1 (cluster.rs) and the BasicArrayNull<float/double>
+  vtables (query_engine/rtti.rs) were dropped. The GOT thunks stay.
+- Dead `T` symbols left C++-only (nothing linked calls them, and the probe must not):
+  `get_fat_path`, `get_object_id`, `get_collection_ptr(StringData)`, `get_link_count`,
+  `verify_backlink`, `operator<<(ostream&, const Obj&)`, the Geospatial set/get. The probe
+  DOES call `get_dictionary(StringData)` and `get_dictionary_ptr(ColKey/Path)`, so those
+  are ported.
+- Linking a diagnosis relink with `--why-extract` needs `--allow-multiple-definition`
+  too, or lld stops at the first duplicate and never writes the file.
+- An `extern` declaration whose `link_name` is a function the crate itself exports is
+  the same function to LLVM. Declaring it with a different layout is UB inside one
+  crate: obj/path.rs had `Dictionary::Iterator` as {list, ndx, pair} (it is {pair, list,
+  ndx}); LLVM inlined `begin()` and turned the loop into `ud2`. Prefer calling the crate
+  function directly, and assert offsets against layout constants.
+- Never `drop(buf)` a Rust buffer that holds a std::string: drop moves it first, and an
+  SSO string's data pointer still points into the old slot, so the dtor frees a stack
+  address. `PathElementBuf::clear()` destroys in place.
+- `ArrayKey::is_null` is `!key || key.is_unresolved()`. The first port missed the
+  unresolved half; diff-test never asks `is_null` of a link to a tombstone, the probe
+  does (resurrect step).
+- Replication vtable: `add_int` is slot 0x48 (dtor D1/D0, add_class, add_class_with_pk,
+  erase_class, rename_class, insert_column, erase_column, rename_column, add_int).
+- `get_id` returns `ostr.str()` and then destroys `path` (declared after `ostr`) before
+  the stream: the alloc log shows the 40-byte path vector freed before the 513-byte
+  stream buffer.
+- Probe `obj_checks()` (child ROBJ_CHILD, no ASLR, tcache off): setters over every column
+  type, same-value sets, add_int variants and errors, set_null, typed links, embedded
+  objects and paths (get_path/traverse_path/get_id), Mixed collections by Path and by
+  StablePath, backlinks (counts, views, has_backlinks strong/weak), nullify by remove and
+  by invalidate, resurrection, Obj compare, migrate to embedded, short paths, add_index.
+  Two oracle UBs avoided: `build_index` on a non-Mixed column (assert compiled out) and
+  `set_any` of a string into an Int column (stores the pointer).
+
+  Controls caught: the wrong Replication slot for add_int, the Iterator layout, the
+  get_id free order, `drop(pe)` freeing a stack address, the `is_null` unresolved half,
+  and an inverted `only_strong` test in `has_backlinks`.

@@ -47,7 +47,7 @@ const PE_KEY: i32 = L::PathElement_Type_key;
 
 /// `PathElement(StringData str)`: `std::string(str)` (a null string with
 /// size 0 gives an empty string), type `key`.
-pub(super) unsafe fn path_element_from_string(ret: *mut u8, s: StringData) {
+pub(crate) unsafe fn path_element_from_string(ret: *mut u8, s: StringData) {
     let bytes = if s.size == 0 { &[][..] } else { core::slice::from_raw_parts(s.data, s.size) };
     crate::unicode::std_string_from_bytes(ret, bytes);
     wr::<i32>(ret, PE_TYPE, PE_KEY);
@@ -61,7 +61,7 @@ unsafe fn path_key(path_elem: *const u8) -> Mixed {
 }
 
 /// `std::vector<PathElement>::~vector()`
-pub(super) unsafe fn path_dispose(v: *mut u8) {
+pub(crate) unsafe fn path_dispose(v: *mut u8) {
     let begin: *mut u8 = rd(v, 0);
     let end: *mut u8 = rd(v, 8);
     let mut e = begin;
@@ -77,7 +77,7 @@ pub(super) unsafe fn path_dispose(v: *mut u8) {
 }
 
 /// `path.emplace_back(StringData)` (`_M_realloc_append` when full).
-unsafe fn path_emplace_back_string(v: *mut u8, s: StringData) {
+pub(crate) unsafe fn path_emplace_back_string(v: *mut u8, s: StringData) {
     let begin: *mut u8 = rd(v, 0);
     let end: *mut u8 = rd(v, 8);
     let cap: *mut u8 = rd(v, 16);

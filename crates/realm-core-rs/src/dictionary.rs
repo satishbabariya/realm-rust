@@ -1057,6 +1057,14 @@ pub struct OptMixed {
     engaged: bool,
 }
 const _: () = assert!(core::mem::size_of::<OptMixed>() == 32);
+impl OptMixed {
+    pub(crate) fn engaged(&self) -> bool {
+        self.engaged
+    }
+    pub(crate) fn value(&self) -> Mixed {
+        self.val
+    }
+}
 
 /// `util::Optional<Mixed> Dictionary::try_get(Mixed key) const`
 #[export_name = "_ZNK5realm10Dictionary7try_getENS_5MixedE"]
