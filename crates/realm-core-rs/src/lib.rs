@@ -207,6 +207,8 @@ pub mod json_parser;
 #[cfg(not(test))]
 pub mod bson_regex;
 #[cfg(not(test))]
+pub mod bson;
+#[cfg(not(test))]
 pub mod simulated_failure;
 #[cfg(not(test))]
 pub mod timestamp_formatter;

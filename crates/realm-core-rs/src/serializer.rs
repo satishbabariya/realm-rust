@@ -261,6 +261,22 @@ pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
     s_set_len(s, len + n);
 }
 
+/// `resize(n, c)`: growth through `append(n - size, c)` (`_M_replace_aux`,
+/// which reallocates with `_M_mutate`), shrinking by `_M_set_length`.
+pub(crate) unsafe fn string_resize(s: *mut u8, n: usize, c: u8) {
+    let len = s_len(s);
+    if len < n {
+        let n2 = n - len;
+        if n > s_cap(s) {
+            s_mutate(s, len, 0, None, n2);
+        }
+        core::ptr::write_bytes(s_ptr(s).add(len), c, n2);
+        s_set_len(s, n);
+    } else if n < len {
+        s_set_len(s, n);
+    }
+}
+
 /// `push_back(c)`
 pub(crate) unsafe fn string_push_back(s: *mut u8, c: u8) {
     let len = s_len(s);

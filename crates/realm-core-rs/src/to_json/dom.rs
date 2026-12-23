@@ -16,20 +16,20 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null_mut;
 
 // `nlohmann::detail::value_t`
-pub(super) const T_NULL: u8 = 0;
-pub(super) const T_OBJECT: u8 = 1;
-pub(super) const T_ARRAY: u8 = 2;
-pub(super) const T_STRING: u8 = 3;
-pub(super) const T_BOOLEAN: u8 = 4;
-pub(super) const T_INTEGER: u8 = 5;
-pub(super) const T_UNSIGNED: u8 = 6;
-pub(super) const T_FLOAT: u8 = 7;
-pub(super) const T_DISCARDED: u8 = 9;
+pub(crate) const T_NULL: u8 = 0;
+pub(crate) const T_OBJECT: u8 = 1;
+pub(crate) const T_ARRAY: u8 = 2;
+pub(crate) const T_STRING: u8 = 3;
+pub(crate) const T_BOOLEAN: u8 = 4;
+pub(crate) const T_INTEGER: u8 = 5;
+pub(crate) const T_UNSIGNED: u8 = 6;
+pub(crate) const T_FLOAT: u8 = 7;
+pub(crate) const T_DISCARDED: u8 = 9;
 
 /// `basic_json`: `value_t m_type` then the 8-byte `json_value` union.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct J {
+pub(crate) struct J {
     pub t: u8,
     pub v: u64,
 }
@@ -61,10 +61,10 @@ impl J {
         J { t: T_STRING, v: s as u64 }
     }
 
-    /// `basic_json(value_t::object)`: an empty `std::map`.
-    pub unsafe fn object() -> J {
-        let m = operator_new(MAP_SIZE);
-        map_init(m);
+    /// `basic_json(value_t::object)`: `create<object_t>()`.
+    pub unsafe fn object_k<K: ObjKind>() -> J {
+        let m = operator_new(K::SIZE);
+        K::init(m);
         J { t: T_OBJECT, v: m as u64 }
     }
 
@@ -92,7 +92,7 @@ impl J {
 /// An `operator new` block not yet owned by the DOM: freed if its
 /// construction unwinds (as `create<T>`'s unique_ptr and `_M_realloc_insert`
 /// do), disarmed with `mem::forget` once ownership passes on.
-struct Block(*mut u8, usize);
+pub(crate) struct Block(pub(crate) *mut u8, pub(crate) usize);
 
 impl Drop for Block {
     fn drop(&mut self) {
@@ -101,7 +101,7 @@ impl Drop for Block {
 }
 
 /// The move constructor: the source is left null.
-unsafe fn take(src: *mut J) -> J {
+pub(crate) unsafe fn take(src: *mut J) -> J {
     let v = *src;
     *src = J::NULL;
     v
@@ -109,29 +109,73 @@ unsafe fn take(src: *mut J) -> J {
 
 /// `basic_json::operator=(basic_json other)`: swap, then the parameter (now
 /// holding the old value) is destroyed.
-pub(super) unsafe fn assign(dst: *mut J, value: J) {
+pub(crate) unsafe fn assign_k<K: ObjKind>(dst: *mut J, value: J) {
     let old = *dst;
     *dst = value;
-    destroy(old);
+    destroy_k::<K>(old);
+}
+
+/// The `object_t` of a `basic_json` instantiation: `std::map` here, and
+/// bson.cpp's vector-backed `LinearMap`.
+pub(crate) trait ObjKind {
+    /// `sizeof(object_t)`
+    const SIZE: usize;
+    /// The default constructor.
+    unsafe fn init(m: *mut u8);
+    unsafe fn len(m: *mut u8) -> usize;
+    /// `operator[](key)`, as `json_sax_dom_parser::key` calls it.
+    unsafe fn index(m: *mut u8, k: &[u8]) -> *mut J;
+    /// `for (auto&& it : *object) stack.push_back(std::move(it.second));`
+    unsafe fn take_values(m: *mut u8, stack: &mut VecJ);
+    /// `clear()`
+    unsafe fn clear(m: *mut u8);
+    /// The destructor (the object block itself is freed by the caller).
+    unsafe fn drop_contents(m: *mut u8);
+}
+
+pub(crate) struct StdMap;
+impl ObjKind for StdMap {
+    const SIZE: usize = MAP_SIZE;
+    unsafe fn init(m: *mut u8) {
+        map_init(m)
+    }
+    unsafe fn len(m: *mut u8) -> usize {
+        map_len(m)
+    }
+    unsafe fn index(m: *mut u8, k: &[u8]) -> *mut J {
+        map_index(m, k)
+    }
+    unsafe fn take_values(m: *mut u8, stack: &mut VecJ) {
+        for (_, v) in MapIter::new(m) {
+            let v = take(v);
+            stack.emplace_back(|| v);
+        }
+    }
+    unsafe fn clear(m: *mut u8) {
+        map_clear(m)
+    }
+    unsafe fn drop_contents(m: *mut u8) {
+        map_erase(*link(m.add(M_HEADER), N_PARENT));
+    }
 }
 
 // ---------------------------------------------------------------------------
 // std::vector<basic_json> and std::vector<basic_json*>
 // ---------------------------------------------------------------------------
 
-const STRING_SIZE: usize = 32;
-const VEC_SIZE: usize = 24;
+pub(crate) const STRING_SIZE: usize = 32;
+pub(crate) const VEC_SIZE: usize = 24;
 const MAP_SIZE: usize = 48;
 const NODE_SIZE: usize = 80;
 
 /// `std::vector<T>`: begin, end, end of storage.
 #[repr(C)]
-pub(super) struct Vector<T> {
+pub(crate) struct Vector<T> {
     pub b: *mut T,
     pub e: *mut T,
     pub c: *mut T,
 }
-pub(super) type VecJ = Vector<J>;
+pub(crate) type VecJ = Vector<J>;
 const _: () = assert!(core::mem::size_of::<VecJ>() == VEC_SIZE);
 
 impl<T: Copy> Vector<T> {
@@ -140,13 +184,13 @@ impl<T: Copy> Vector<T> {
     pub unsafe fn len(&self) -> usize {
         self.e.offset_from(self.b) as usize
     }
-    unsafe fn cap(&self) -> usize {
+    pub(crate) unsafe fn cap(&self) -> usize {
         self.c.offset_from(self.b) as usize
     }
 
     /// Move the elements to a new buffer of `n` and free the old one
     /// (`_M_deallocate(p, cap)`, sized).
-    unsafe fn relocate(&mut self, p: *mut T, n: usize) {
+    pub(crate) unsafe fn relocate(&mut self, p: *mut T, n: usize) {
         let len = self.len();
         if len != 0 {
             core::ptr::copy_nonoverlapping(self.b, p, len);
@@ -202,11 +246,11 @@ impl<T: Copy> Vector<T> {
 }
 
 /// `std::vector<char>`, as the lexer's `token_string`.
-pub(super) type VecChar = Vector<u8>;
+pub(crate) type VecChar = Vector<u8>;
 
 /// `std::vector<bool>`, as the parser's `states`: 64-bit words, grown by
 /// `_M_insert_aux` to `size + max(size, 1)` bits (rounded up to words).
-pub(super) struct VecBool {
+pub(crate) struct VecBool {
     words: *mut u64,
     nwords: usize,
     size: usize,
@@ -304,12 +348,12 @@ unsafe fn map_init(m: *mut u8) {
     *m.add(M_COUNT).cast::<usize>() = 0;
 }
 
-pub(super) unsafe fn map_len(m: *mut u8) -> usize {
+pub(crate) unsafe fn map_len(m: *mut u8) -> usize {
     *m.add(M_COUNT).cast::<usize>()
 }
 
 /// In-order traversal: `begin()`, `++it` and `end()`.
-pub(super) struct MapIter {
+pub(crate) struct MapIter {
     node: *mut u8,
     end: *mut u8,
 }
@@ -339,7 +383,7 @@ impl Iterator for MapIter {
 /// `std::map::operator[](const key_type&)`: `lower_bound`, then, for a new
 /// key, `_M_emplace_hint_unique` - the node (80 bytes, then the key's copy)
 /// is built before its position is looked up and the tree rebalanced.
-pub(super) unsafe fn map_index(m: *mut u8, k: &[u8]) -> *mut J {
+pub(crate) unsafe fn map_index(m: *mut u8, k: &[u8]) -> *mut J {
     let h = m.add(M_HEADER);
     // lower_bound
     let mut x = *link(h, N_PARENT);
@@ -399,7 +443,7 @@ unsafe fn map_clear(m: *mut u8) {
 
 /// Move a container's children onto `stack` (in iteration order) and leave
 /// the container empty-handed (`clear()` happens separately).
-unsafe fn push_children(stack: &mut VecJ, j: J) {
+unsafe fn push_children<K: ObjKind>(stack: &mut VecJ, j: J) {
     if j.t == T_ARRAY {
         let a = j.arr();
         let mut p = (*a).b;
@@ -409,44 +453,46 @@ unsafe fn push_children(stack: &mut VecJ, j: J) {
             p = p.add(1);
         }
     } else {
-        for (_, v) in MapIter::new(j.map()) {
-            let v = take(v);
-            stack.emplace_back(|| v);
-        }
+        K::take_values(j.map(), stack);
     }
+}
+
+/// `~basic_json()` of the `std::map` instantiation.
+pub(crate) unsafe fn destroy(j: J) {
+    destroy_k::<StdMap>(j)
 }
 
 /// `~basic_json()` / `json_value::destroy(t)`: containers are flattened onto
 /// a local stack first so deep documents do not recurse.
-pub(super) unsafe fn destroy(j: J) {
+pub(crate) unsafe fn destroy_k<K: ObjKind>(j: J) {
     if j.t == T_ARRAY || j.t == T_OBJECT {
         let mut stack = VecJ::EMPTY;
         if j.t == T_ARRAY {
             stack.reserve((*j.arr()).len());
         } else {
-            stack.reserve(map_len(j.map()));
+            stack.reserve(K::len(j.map()));
         }
-        push_children(&mut stack, j);
+        push_children::<K>(&mut stack, j);
         while stack.b != stack.e {
             let cur = take(stack.e.sub(1));
             stack.pop_back();
             if cur.t == T_ARRAY {
-                push_children(&mut stack, cur);
+                push_children::<K>(&mut stack, cur);
                 let a = cur.arr();
                 (*a).e = (*a).b; // clear(): the moved-from nulls need nothing
             } else if cur.t == T_OBJECT {
-                push_children(&mut stack, cur);
-                map_clear(cur.map());
+                push_children::<K>(&mut stack, cur);
+                K::clear(cur.map());
             }
-            destroy(cur);
+            destroy_k::<K>(cur);
         }
         stack.free();
     }
     match j.t {
         T_OBJECT => {
             let m = j.map();
-            map_erase(*link(m.add(M_HEADER), N_PARENT));
-            operator_delete(m, MAP_SIZE);
+            K::drop_contents(m);
+            operator_delete(m, K::SIZE);
         }
         T_ARRAY => {
             let a = j.arr();
@@ -461,4 +507,3 @@ pub(super) unsafe fn destroy(j: J) {
         _ => {}
     }
 }
-
