@@ -275,3 +275,72 @@ mod rtti {
         f!(super::default_get_or_add_xover_mapping),
     ];
 }
+
+// --- translate (header inline; query.o was its last out-of-line emitter) ----
+
+extern "C-unwind" {
+    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
+    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
+}
+static ALLOC_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0").as_bytes();
+const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
+
+/// `util::Printable` (24 bytes).
+#[repr(C)]
+struct Printable {
+    kind: i32,
+    _pad: u32,
+    value: u64,
+    _b: u64,
+}
+const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE && L::Printable_m_uint == 8);
+
+/// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
+#[cold]
+unsafe fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
+    let p = |kind: i32, value: u64| Printable { kind, _pad: 0, value, _b: 0 };
+    let args = [
+        p(L::Printable_Type_Uint, cookie),
+        p(L::Printable_Type_Int, REF_TRANSLATION_COOKIE),
+        p(L::Printable_Type_Uint, r#ref as u64),
+        p(L::Printable_Type_Uint, idx as u64),
+    ];
+    let mut list = [args.as_ptr() as usize, args.len()];
+    util_terminate(c"Invalid ref translation entry".as_ptr().cast(), ALLOC_HPP.as_ptr(), 565, &mut list)
+}
+
+/// `char* Allocator::translate(ref_type) const noexcept`: `translate_critical`
+/// through `m_ref_translation_ptr`, else the virtual `do_translate`.
+#[export_name = "_ZNK5realm9Allocator9translateEm"]
+pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
+    let ptr = (*(this.add(L::Allocator_m_ref_translation_ptr) as *const AtomicPtr<u8>)).load(Ordering::Acquire);
+    if ptr.is_null() {
+        let vptr = *(this as *const *const u8);
+        let f: unsafe extern "C-unwind" fn(*const u8, usize) -> *mut u8 =
+            core::mem::transmute(*(vptr.add(L::Allocator_do_translate_VSLOT) as *const *const u8));
+        return f(this, r#ref);
+    }
+    let idx = r#ref >> L::Allocator_section_shift;
+    let txl = ptr.add(idx * L::RefTranslation_SIZE);
+    let cookie = *(txl.add(L::RefTranslation_cookie) as *const u64);
+    if cookie != REF_TRANSLATION_COOKIE {
+        bad_translation_entry(cookie, r#ref, idx);
+    }
+    let offset = r#ref - (idx << L::Allocator_section_shift);
+    let lowest = (*(txl.add(L::RefTranslation_lowest_possible_xover_offset) as *const AtomicUsize)).load(Ordering::Relaxed);
+    if offset < lowest {
+        let addr = (*(txl.add(L::RefTranslation_mapping_addr) as *const *mut u8)).add(offset);
+        let mapping = txl.add(L::RefTranslation_encrypted_mapping) as *const *mut u8;
+        encryption_read_barrier(addr, HEADER_SIZE, *mapping);
+        let size = get_byte_size_from_header(addr);
+        encryption_read_barrier(addr, size, *mapping);
+        return addr;
+    }
+    translate_less_critical(this, ptr, r#ref)
+}
+
+/// `char* WrappedAllocator::do_translate(ref_type) const noexcept`
+#[export_name = "_ZNK5realm16WrappedAllocator12do_translateEm"]
+pub unsafe extern "C-unwind" fn wrapped_do_translate(this: *const u8, r#ref: usize) -> *mut u8 {
+    translate(*(this.add(L::WrappedAllocator_m_alloc) as *const *const u8), r#ref)
+}

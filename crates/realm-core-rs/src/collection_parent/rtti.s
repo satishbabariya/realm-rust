@@ -5,17 +5,11 @@
     .weak _ZZN5realm4util11FunctionRefIFNS_15IteratorControlEPNS_13BPlusTreeNodeEmEEC4IRZNKS_14BPlusTreeMixed8find_keyElEUlS4_mE_EEOT_ENUlPvS4_mE_4_FUNESD_S4_m
 // Strong Rust refs to comdats collection_parent.o also defines: weak, so that
 // they never extract it (every one has a definer the hybrid always links).
-    .weak _ZN5realm10ArrayMixedD1Ev
-    .weak _ZN5realm10BasicArrayIdE10set_parentEPNS_11ArrayParentEm
-    .weak _ZN5realm10BasicArrayIdE13init_from_refEm
-    .weak _ZN5realm10BasicArrayIfE10set_parentEPNS_11ArrayParentEm
-    .weak _ZN5realm10BasicArrayIfE13init_from_refEm
     .weak _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
     .weak _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
     .weak _ZN5realm11ArrayBinary10set_parentEPNS_11ArrayParentEm
     .weak _ZN5realm11ArrayString10set_parentEPNS_11ArrayParentEm
     .weak _ZN5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm
-    .weak _ZN5realm14ArrayTimestampD1Ev
     .weak _ZN5realm15ArrayDecimal12810set_parentEPNS_11ArrayParentEm
     .weak _ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE
     .weak _ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE
@@ -27,20 +21,13 @@
     .weak _ZN5realm3SetINS_6ObjKeyEE6insertES1_
     .weak _ZN5realm4util18BufferSizeOverflowD1Ev
     .weak _ZN5realm4util4File9StreambufD2Ev
-    .weak _ZN5realm5Array16update_child_refEmm
     .weak _ZN5realm6LnkLstD1Ev
     .weak _ZN5realm7SetBase18throw_invalid_nullEv
     .weak _ZN5realm9Allocator19get_content_versionEv
     .weak _ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev
-    .weak _ZNK5realm10BasicArrayIdE13calc_byte_lenEmm
-    .weak _ZNK5realm10BasicArrayIdE15calc_item_countEmm
-    .weak _ZNK5realm10BasicArrayIfE13calc_byte_lenEmm
-    .weak _ZNK5realm10BasicArrayIfE15calc_item_countEmm
     .weak _ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
     .weak _ZNK5realm11ArrayString8set_specEPNS_4SpecEm
     .weak _ZNK5realm11ArrayString9need_specEv
-    .weak _ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm
-    .weak _ZNK5realm12ArrayPayload9need_specEv
     .weak _ZNK5realm14CollectionBase11is_attachedEv
     .weak _ZNK5realm14CollectionBase13get_owner_keyEv
     .weak _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
@@ -50,7 +37,6 @@
     .weak _ZNK5realm14CollectionBase17get_property_nameEv
     .weak _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
     .weak _ZNK5realm15ArrayDecimal12813calc_byte_lenEmm
-    .weak _ZNK5realm15ArrayDecimal1283getEm
     .weak _ZNK5realm18CollectionBaseImplINS_7LstBaseEE8get_pathEv
     .weak _ZNK5realm18CollectionBaseImplINS_7SetBaseEE11get_col_keyEv
     .weak _ZNK5realm18CollectionBaseImplINS_7SetBaseEE11has_changedEv
@@ -64,60 +50,17 @@
     .weak _ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv
     .weak _ZNK5realm3SetINS_6ObjKeyEE3getEm
     .weak _ZNK5realm3SetINS_6ObjKeyEE4findES1_
-    .weak _ZNK5realm5Array13get_child_refEm
     .weak _ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE
     .weak _ZNK5realm6LnkLst10get_objectEm
     .weak _ZNK5realm6LnkLst4sizeEv
     .weak _ZNK5realm6LnkSet7get_keyEm
-    .weak _ZNK5realm9Allocator9translateEm
     .weak _ZNK5realm9BPlusTreeINS_6ObjKeyEE12get_uncachedEm
     .weak _ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv
     .weak _ZNSt6vectorIN5realm11PathElementESaIS1_EED1Ev
     .weak _ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv
-    .weak _ZTIN5realm10BasicArrayIdEE
-    .weak _ZTIN5realm10BasicArrayIfEE
-    .weak _ZTIN5realm11ArrayParentE
-    .weak _ZTIN5realm14CollectionBaseE
-    .weak _ZTIN5realm18CollectionBaseImplINS_7SetBaseEEE
-    .weak _ZTIN5realm4util18BufferSizeOverflowE
-    .weak _ZTIN5realm5ArrayE
-    .weak _ZTIN5realm5_impl15ArrayWriterBaseE
-    .weak _ZTIN5realm6LnkLstE
-    .weak _ZTIN5realm7LstBaseE
-    .weak _ZTIN5realm7SetBaseE
-    .weak _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
-    .weak _ZTVN5realm10ArrayMixedE
-    .weak _ZTVN5realm10BasicArrayIdEE
-    .weak _ZTVN5realm10BasicArrayIfEE
-    .weak _ZTVN5realm12ArrayIntNullE
-    .weak _ZTVN5realm14ArrayTimestampE
-    .weak _ZTVN5realm14CollectionBaseE
-    .weak _ZTVN5realm17ObjCollectionBaseINS_7LstBaseEEE
-    .weak _ZTVN5realm17ObjCollectionBaseINS_7SetBaseEEE
-    .weak _ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE
-    .weak _ZTVN5realm18CollectionBaseImplINS_7SetBaseEEE
-    .weak _ZTVN5realm19ObjCollectionParentE
-    .weak _ZTVN5realm3SetINS_6ObjKeyEEE
-    .weak _ZTVN5realm4util18BufferSizeOverflowE
-    .weak _ZTVN5realm4util4File9StreambufE
-    .weak _ZTVN5realm5ArrayE
-    .weak _ZTVN5realm5_impl12OutputStreamE
-    .weak _ZTVN5realm5_impl23TransactLogBufferStreamE
-    .weak _ZTVN5realm6LnkLstE
-    .weak _ZTVN5realm6LnkSetE
-    .weak _ZTVN5realm7SetBaseE
-    .weak _ZTVN5realm9ArrayBlobE
-    .weak _ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE
-    .weak _ZTVN5realm9BPlusTreeINS_6ObjKeyEEE
     .weak _ZThn112_N5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm
     .weak _ZThn16_N5realm18CollectionBaseImplINS_7SetBaseEE16update_child_refEmm
     .weak _ZThn16_NK5realm18CollectionBaseImplINS_7SetBaseEE13get_child_refEm
-    .weak _ZThn56_N5realm10BasicArrayIdE10set_parentEPNS_11ArrayParentEm
-    .weak _ZThn56_N5realm10BasicArrayIdE13init_from_refEm
-    .weak _ZThn56_N5realm10BasicArrayIfE10set_parentEPNS_11ArrayParentEm
-    .weak _ZThn56_N5realm10BasicArrayIfE13init_from_refEm
-    .weak _ZThn56_N5realm5Array16update_child_refEmm
-    .weak _ZThn56_NK5realm5Array13get_child_refEm
     .weak _ZThn8_NK5realm15ArrayDecimal12813calc_byte_lenEmm
 // Generated by migration/tools/gen_rtti.py from the oracle object.
     .section .data.rel.ro._ZTIN5realm16CollectionParentE,"aw"

@@ -12527,8 +12527,449 @@ void list_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "list child");
 }
 
+// --- query.cpp ---
+// Every Query member the hybrid takes from Rust: the builders against each
+// column type (and their type-mismatch errors), grouping, find / find_all /
+// count with and without conditions, indexes, views and orderings, the
+// aggregates, the descriptions, the version bookkeeping and the debug log
+// lines (durations masked). Each step prints its allocation count and hash.
+namespace {
+struct QryLogger : realm::util::Logger {
+    void do_log(const realm::util::LogCategory& cat, Level level, const std::string& msg) override
+    {
+        if (cat.get_name() != "Realm.Storage.Query")
+            return;
+        // Drop "DB: <hash> Thread <id>: ".
+        std::string m = msg;
+        auto t = m.find(" Thread ");
+        if (m.rfind("DB: ", 0) == 0 && t != std::string::npos) {
+            auto c = m.find(": ", t);
+            if (c != std::string::npos)
+                m = m.substr(c + 2);
+        }
+        auto d = m.find("Duration: ");
+        if (d != std::string::npos) {
+            auto e = m.find(" us", d);
+            m = m.substr(0, d + 10) + "N" + (e == std::string::npos ? "" : m.substr(e));
+        }
+        std::printf("    log %d %s\n", int(level), m.c_str());
+    }
+};
+
+std::string qy_opt(const std::optional<realm::Mixed>& m)
+{
+    if (!m)
+        return "none";
+    std::ostringstream os;
+    os << *m;
+    return os.str();
+}
+} // namespace
+
+// With query logging on, the formatted messages hold the real durations, so
+// their allocation sizes vary from run to run: those steps print no alloc hash.
+static bool g_qy_nohash = false;
+
+template <class F>
+static void qy_try(const char* label, F f)
+{
+    if (!g_qy_nohash) {
+        gr_try(label, f);
+        return;
+    }
+    try {
+        f();
+        std::printf("  %s: ok\n", label);
+    }
+    catch (const realm::Exception& e) {
+        std::printf("  %s: %s code %d what \"%s\"\n", label, typeid(e).name(), int(e.code()), e.what());
+    }
+}
+
+template <class F>
+static void qy_run(const char* label, F build, const std::vector<realm::ColKey>& aggs)
+{
+    using namespace realm;
+    qy_try(label, [&] {
+        Query q = build();
+        size_t n = q.count();
+        ObjKey k = q.find();
+        TableView tv = q.find_all();
+        TableView tv3 = q.find_all(3);
+        std::printf("    count %zu find %lld all %zu first3", n, (long long)k.value, tv.size());
+        for (size_t i = 0; i < tv3.size(); ++i)
+            std::printf(" %lld", (long long)tv3.get_key(i).value);
+        std::printf("\n    desc %s\n", q.get_description().c_str());
+        for (auto c : aggs) {
+            size_t cnt = 0;
+            ObjKey mi, ma;
+            auto s = q.sum(c);
+            auto a = q.avg(c, &cnt);
+            auto lo = q.min(c, &mi);
+            auto hi = q.max(c, &ma);
+            std::printf("    agg sum %s avg %s n %zu min %s @%lld max %s @%lld\n", qy_opt(s).c_str(), qy_opt(a).c_str(),
+                        cnt, qy_opt(lo).c_str(), (long long)mi.value, qy_opt(hi).c_str(), (long long)ma.value);
+        }
+    });
+}
+
+static void qy_child()
+{
+    using namespace realm;
+    using Level = util::Logger::Level;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    const std::string path = "/tmp/unwind_qy_probe.realm";
+    DB::delete_files(path, nullptr, true);
+    auto logger = std::make_shared<QryLogger>();
+    logger->set_level_threshold(util::LogCategory::realm, Level::off);
+    DBOptions opts;
+    opts.logger = logger;
+    auto db = DB::create(make_in_realm_history(), path, opts);
+    auto tr = db->start_write();
+    TableRef p, t, a;
+    std::map<std::string, ColKey> c;
+    gr_try("schema", [&] {
+        p = tr->add_table_with_primary_key("class_P", type_Int, "id");
+        c["pn"] = p->add_column(type_String, "pn");
+        t = tr->add_table("class_T");
+        c["i"] = t->add_column(type_Int, "i");
+        c["i?"] = t->add_column(type_Int, "i?", true);
+        c["ix"] = t->add_column(type_Int, "ix");
+        c["b"] = t->add_column(type_Bool, "b");
+        c["b?"] = t->add_column(type_Bool, "b?", true);
+        c["f"] = t->add_column(type_Float, "f");
+        c["f?"] = t->add_column(type_Float, "f?", true);
+        c["d"] = t->add_column(type_Double, "d");
+        c["d?"] = t->add_column(type_Double, "d?", true);
+        c["s"] = t->add_column(type_String, "s");
+        c["s?"] = t->add_column(type_String, "s?", true);
+        c["bin"] = t->add_column(type_Binary, "bin", true);
+        c["ts"] = t->add_column(type_Timestamp, "ts", true);
+        c["dec"] = t->add_column(type_Decimal, "dec", true);
+        c["oid"] = t->add_column(type_ObjectId, "oid", true);
+        c["u"] = t->add_column(type_UUID, "u", true);
+        c["m"] = t->add_column(type_Mixed, "m", true);
+        c["l"] = t->add_column(*p, "l");
+        c["ll"] = t->add_column_list(*p, "ll");
+        c["li"] = t->add_column_list(type_Int, "li");
+        c["ft"] = t->add_column(type_String, "ft");
+        t->add_search_index(c["ix"]);
+        t->add_search_index(c["s"]);
+        t->add_fulltext_index(c["ft"]);
+        a = tr->add_table("class_A", Table::Type::TopLevelAsymmetric);
+        a->add_column(type_Int, "x");
+    });
+    std::vector<ObjKey> pk;
+    std::vector<ObjKey> tk;
+    gr_try("fill", [&] {
+        for (int i = 0; i < 5; ++i) {
+            Obj po = p->create_object_with_primary_key(int64_t(100 + i));
+            po.set(c["pn"], StringData(i % 2 ? "odd" : "even"));
+            pk.push_back(po.get_key());
+        }
+        static const char* words[] = {"alpha", "Beta", "gamma delta", "ALPHA", "beta"};
+        for (int i = 0; i < 300; ++i) {
+            Obj o = t->create_object();
+            tk.push_back(o.get_key());
+            o.set(c["i"], int64_t(i % 17 - 5));
+            if (i % 3)
+                o.set(c["i?"], int64_t(i % 7));
+            o.set(c["ix"], int64_t(i % 11));
+            o.set(c["b"], i % 2 == 0);
+            if (i % 4)
+                o.set(c["b?"], i % 3 == 0);
+            o.set(c["f"], float(i % 9) * 0.5f - 1.0f);
+            if (i % 5)
+                o.set(c["f?"], float(i % 6));
+            o.set(c["d"], double(i % 13) * 0.25);
+            if (i % 2)
+                o.set(c["d?"], double(i % 8) - 3.0);
+            o.set(c["s"], StringData(words[i % 5]));
+            if (i % 3)
+                o.set(c["s?"], StringData(words[(i + 1) % 5]));
+            std::string bs = std::string("b") + char('a' + i % 4);
+            if (i % 2)
+                o.set(c["bin"], BinaryData(bs.data(), bs.size()));
+            if (i % 3)
+                o.set(c["ts"], Timestamp(i % 10, i % 3));
+            if (i % 2)
+                o.set(c["dec"], Decimal128(i % 9));
+            char hex[25];
+            std::snprintf(hex, sizeof hex, "%024x", i % 6);
+            if (i % 4)
+                o.set(c["oid"], ObjectId(hex));
+            char us[37];
+            std::snprintf(us, sizeof us, "00000000-0000-0000-0000-%012x", i % 5);
+            if (i % 5)
+                o.set(c["u"], UUID(us));
+            switch (i % 6) {
+                case 0: o.set(c["m"], Mixed(int64_t(i % 9))); break;
+                case 1: o.set(c["m"], Mixed(StringData("mix"))); break;
+                case 2: o.set(c["m"], Mixed(double(i % 4))); break;
+                case 3: o.set(c["m"], Mixed(ObjLink(p->get_key(), pk[i % 5]))); break;
+                case 4: break;
+                default: o.set(c["m"], Mixed(true)); break;
+            }
+            if (i % 3 == 0)
+                o.set(c["l"], pk[i % 5]);
+            if (i % 50 == 0) {
+                auto ll = o.get_linklist(c["ll"]);
+                ll.add(pk[0]);
+                ll.add(pk[2]);
+            }
+            o.set(c["ft"], StringData(i % 2 ? "quick brown fox" : "lazy dog"));
+        }
+    });
+    auto T = [&] { return t->where(); };
+    std::vector<ColKey> num = {c["i"], c["i?"], c["f"], c["d?"], c["dec"], c["ts"], c["m"]};
+
+    // No conditions, then one condition per column type.
+    qy_run("all", [&] { return T(); }, num);
+    qy_run("int ==", [&] { return Query(T().equal(c["i"], int64_t(3))); }, num);
+    qy_run("int != (int)", [&] { return Query(T().not_equal(c["i"], 3)); }, {c["i"]});
+    qy_run("int >", [&] { return Query(T().greater(c["i"], int64_t(5))); }, {c["d"]});
+    qy_run("int <", [&] { return Query(T().less(c["i"], 0)); }, {c["d"]});
+    qy_run("int >=", [&] { return Query(T().greater_equal(c["i"], int64_t(10))); }, {});
+    qy_run("int <= max", [&] { return Query(T().less_equal(c["i"], std::numeric_limits<int64_t>::max())); }, {});
+    qy_run("int >= min", [&] { return Query(T().greater_equal(c["i"], std::numeric_limits<int64_t>::min())); }, {});
+    qy_run("int between", [&] { return Query(T().between(c["i"], int64_t(-2), int64_t(2))); }, {c["i"]});
+    qy_run("int between (int)", [&] { return Query(T().between(c["i"], 1, 3)); }, {});
+    qy_run("int? == null", [&] { return Query(T().equal(c["i?"], realm::null())); }, {c["i"]});
+    qy_run("int? >", [&] { return Query(T().greater(c["i?"], int64_t(4))); }, {c["i?"]});
+    qy_run("int? between", [&] { return Query(T().between(c["i?"], int64_t(1), int64_t(3))); }, {});
+    qy_run("int? == mixed", [&] { return Query(T().equal(c["i?"], Mixed(int64_t(2)))); }, {});
+    qy_run("indexed ==", [&] { return Query(T().equal(c["ix"], int64_t(4))); }, {c["i"], c["d"]});
+    qy_run("indexed == and", [&] { return Query(T().equal(c["ix"], int64_t(4)).greater(c["i"], int64_t(0))); }, {c["i"]});
+    qy_run("bool ==", [&] { return Query(T().equal(c["b"], true)); }, {});
+    qy_run("bool? != null", [&] { return Query(T().not_equal(c["b?"], realm::null())); }, {});
+    qy_run("bool? == mixed", [&] { return Query(T().equal(c["b?"], Mixed(false))); }, {});
+    qy_run("float >", [&] { return Query(T().greater(c["f"], 1.0f)); }, {c["f"]});
+    qy_run("float between", [&] { return Query(T().between(c["f"], -0.5f, 1.5f)); }, {c["f"]});
+    qy_run("float? == null", [&] { return Query(T().equal(c["f?"], realm::null())); }, {});
+    qy_run("double <=", [&] { return Query(T().less_equal(c["d"], 1.0)); }, {c["d"]});
+    qy_run("double between", [&] { return Query(T().between(c["d"], 0.5, 2.0)); }, {});
+    qy_run("double? ==", [&] { return Query(T().equal(c["d?"], -1.0)); }, {});
+    qy_run("string ==", [&] { return Query(T().equal(c["s"], StringData("Beta"))); }, {c["i"]});
+    qy_run("string == ins", [&] { return Query(T().equal(c["s"], StringData("beta"), false)); }, {});
+    qy_run("string != ins", [&] { return Query(T().not_equal(c["s?"], StringData("ALPHA"), false)); }, {});
+    qy_run("string begins", [&] { return Query(T().begins_with(c["s"], StringData("al"), false)); }, {});
+    qy_run("string contains", [&] { return Query(T().contains(c["s"], StringData("ta"))); }, {});
+    qy_run("string like", [&] { return Query(T().like(c["s"], StringData("*a*a"), true)); }, {});
+    qy_run("string >", [&] { return Query(T().greater(c["s"], StringData("b"))); }, {});
+    qy_run("string? == null", [&] { return Query(T().equal(c["s?"], realm::null())); }, {});
+    qy_run("binary ==", [&] { return Query(T().equal(c["bin"], BinaryData("bb", 2))); }, {});
+    qy_run("binary contains", [&] { return Query(T().contains(c["bin"], BinaryData("c", 1))); }, {});
+    qy_run("timestamp >", [&] { return Query(T().greater(c["ts"], Timestamp(5, 0))); }, {c["ts"]});
+    qy_run("timestamp between", [&] { return Query(T().between(c["ts"], Timestamp(2, 0), Timestamp(4, 2))); }, {});
+    qy_run("decimal >=", [&] { return Query(T().greater_equal(c["dec"], Decimal128(4))); }, {c["dec"]});
+    qy_run("decimal between", [&] { return Query(T().between(c["dec"], Decimal128(2), Decimal128(6))); }, {c["dec"]});
+    qy_run("oid ==", [&] { return Query(T().equal(c["oid"], ObjectId("000000000000000000000003"))); }, {});
+    qy_run("oid >", [&] { return Query(T().greater(c["oid"], ObjectId("000000000000000000000002"))); }, {});
+    qy_run("uuid !=", [&] { return Query(T().not_equal(c["u"], UUID("00000000-0000-0000-0000-000000000002"))); }, {});
+    qy_run("mixed ==", [&] { return Query(T().equal(c["m"], Mixed(int64_t(3)))); }, {c["m"]});
+    qy_run("mixed > str", [&] { return Query(T().greater(c["m"], Mixed(StringData("a")))); }, {});
+    qy_run("mixed contains", [&] { return Query(T().contains(c["m"], Mixed(StringData("I")), false)); }, {});
+    qy_run("link == key", [&] { return Query(T().links_to(c["l"], pk[2])); }, {});
+    qy_run("link == ObjLink", [&] { return Query(T().links_to(c["l"], ObjLink(p->get_key(), pk[3]))); }, {});
+    qy_run("link == other table", [&] { return Query(T().links_to(c["l"], ObjLink(t->get_key(), tk[0]))); }, {});
+    qy_run("link mixed !=", [&] { return Query(T().not_equal(c["l"], Mixed(pk[1]))); }, {});
+    qy_run("links_to list", [&] { return Query(T().links_to(c["ll"], std::vector<ObjKey>{pk[2]})); }, {});
+    qy_run("not_links_to", [&] { return Query(T().not_links_to(c["l"], std::vector<ObjKey>{pk[0], pk[3]})); }, {});
+    qy_run("fulltext", [&] { return Query(T().fulltext(c["ft"], "quick")); }, {});
+    // Type mismatches and bad columns.
+    qy_run("mismatch int str", [&] { return Query(T().equal(c["i"], StringData("x"))); }, {});
+    qy_run("mismatch str int", [&] { return Query(T().equal(c["s"], int64_t(1))); }, {});
+    qy_run("mismatch ts lt mixed", [&] { return Query(T().contains(c["ts"], Mixed(Timestamp(1, 1)))); }, {});
+    qy_run("mismatch link int", [&] { return Query(T().equal(c["l"], int64_t(1))); }, {});
+    qy_run("bad column", [&] { return Query(T().equal(ColKey(), int64_t(1))); }, {});
+    qy_run("fulltext no index", [&] { return Query(T().fulltext(c["s"], "x")); }, {});
+    // Query::in
+    {
+        std::vector<Mixed> ints = {Mixed(int64_t(1)), Mixed(int64_t(4)), Mixed(StringData("x"))};
+        qy_run("in int", [&] { return Query(T().in(c["i"], ints.data(), ints.data() + ints.size())); }, {c["i"]});
+        std::vector<Mixed> strs = {Mixed(StringData("gamma delta")), Mixed(StringData("Beta"))};
+        qy_run("in string", [&] { return Query(T().in(c["s"], strs.data(), strs.data() + strs.size())); }, {});
+        std::vector<Mixed> none;
+        qy_run("in empty", [&] { return Query(T().in(c["i"], none.data(), none.data())); }, {});
+        std::vector<Mixed> mx = {Mixed(int64_t(3)), Mixed(true), Mixed()};
+        qy_run("in mixed", [&] { return Query(T().in(c["m"], mx.data(), mx.data() + mx.size())); }, {});
+        std::vector<Mixed> oids = {Mixed(ObjectId("000000000000000000000001")), Mixed()};
+        qy_run("in oid", [&] { return Query(T().in(c["oid"], oids.data(), oids.data() + oids.size())); }, {});
+    }
+    // Grouping, Not, Or.
+    qy_run("or", [&] { return Query(T().equal(c["i"], int64_t(1)).Or().equal(c["i"], int64_t(2)).Or().equal(c["s"], StringData("beta"))); }, {c["i"]});
+    qy_run("group or and", [&] { return Query(T().group().equal(c["i"], int64_t(1)).Or().equal(c["b"], true).end_group().greater(c["d"], 1.0)); }, {});
+    qy_run("not", [&] { return Query(T().Not().equal(c["i"], int64_t(1))); }, {});
+    qy_run("not group", [&] { return Query(T().Not().group().equal(c["i"], int64_t(1)).Or().equal(c["i"], int64_t(2)).end_group()); }, {});
+    qy_run("empty group", [&] { return Query(T().group().end_group()); }, {});
+    gr_try("unbalanced", [&] {
+        Query q = T();
+        q.end_group();
+        std::printf("    validate '%s'\n", q.validate().c_str());
+        Query q2 = T();
+        std::printf("    validate empty '%s'\n", q2.validate().c_str());
+        q2.equal(c["i"], int64_t(1));
+        std::printf("    validate ok '%s'\n", q2.validate().c_str());
+    });
+    // Copies, moves, and_query and the operators.
+    gr_try("copy move", [&] {
+        Query q1 = T().equal(c["i"], int64_t(2)).Or().equal(c["i"], int64_t(3));
+        Query q2(q1);
+        Query q3(std::move(q2));
+        Query q4;
+        q4 = q3;
+        Query q5;
+        q5 = std::move(q4);
+        q5.and_query(T().greater(c["d"], 0.5));
+        Query q6 = T();
+        q6.and_query(q1);
+        std::printf("    %zu %zu %zu %s\n", q1.count(), q3.count(), q5.count(), q6.get_description().c_str());
+    });
+    // Views: TableView, LnkLst, ordering.
+    gr_try("table view", [&] {
+        TableView tv = T().less(c["i"], int64_t(0)).find_all();
+        Query q = tv.get_parent()->where(&tv).equal(c["b"], true);
+        std::printf("    %zu %lld %s\n", q.count(), (long long)q.find().value, q.get_description().c_str());
+        Query qa = tv.get_parent()->where(&tv);
+        std::printf("    all %zu %lld %s\n", qa.count(), (long long)qa.find().value, qa.get_description().c_str());
+        std::printf("    sum %s\n", qy_opt(q.sum(c["d"])).c_str());
+        TableVersions v = q.sync_view_if_needed();
+        std::printf("    versions %zu\n", v.size());
+        TableView tv2 = q.find_all();
+        std::printf("    view all %zu\n", tv2.size());
+        // A view that still lists a deleted object: for_each skips it,
+        // the plain loops hand it to eval_object.
+        TableView tvd = T().less(c["i"], int64_t(-3)).find_all();
+        t->remove_object(tvd.get_key(1));
+        Query qd = t->where(&tvd);
+        Query qd2 = t->where(&tvd).equal(c["b"], true);
+        std::printf("    deleted %zu %zu %zu %lld %s %s\n", tvd.size(), qd.count(), qd2.count(), (long long)qd2.find().value,
+                    qy_opt(qd2.sum(c["i"])).c_str(), qy_opt(qd.max(c["d"])).c_str());
+        std::printf("    deleted all %zu\n", qd2.find_all().size());
+    });
+    gr_try("index limits", [&] {
+        for (size_t lim : {size_t(0), size_t(1), size_t(5), size_t(1000)}) {
+            DescriptorOrdering lo;
+            lo.append_limit(LimitDescriptor(lim));
+            std::printf("    limit %zu: %zu %zu %zu\n", lim, T().equal(c["ix"], int64_t(3)).count(lo),
+                        T().equal(c["ix"], int64_t(3)).greater(c["i"], int64_t(0)).count(lo),
+                        T().equal(c["ix"], int64_t(3)).find_all(lo).size());
+        }
+    });
+    gr_try("list view", [&] {
+        Obj o = t->get_object(tk[0]);
+        auto ll = o.get_linklist_ptr(c["ll"]);
+        Query q = ll->get_target_table()->where(*ll);
+        std::printf("    %zu %lld %s\n", q.count(), (long long)q.find().value, q.get_description().c_str());
+        Query q2 = q;
+        q2.equal(c["pn"], StringData("even"));
+        std::printf("    %zu\n", q2.count());
+        TableVersions v;
+        q2.get_outside_versions(v);
+        std::printf("    versions %zu\n", v.size());
+    });
+    gr_try("ordering", [&] {
+        DescriptorOrdering o;
+        o.append_sort(SortDescriptor({{c["d"]}}, {false}));
+        o.append_limit(LimitDescriptor(4));
+        Query q = T().greater(c["i"], int64_t(5));
+        TableView tv = q.find_all(o);
+        std::printf("    %zu %lld count %zu\n", tv.size(), (long long)tv.get_key(0).value, q.count(o));
+        DescriptorOrdering lo;
+        lo.append_limit(LimitDescriptor(7));
+        lo.append_limit(LimitDescriptor(5));
+        std::printf("    limits %zu count %zu\n", q.find_all(lo).size(), q.count(lo));
+        DescriptorOrdering zero;
+        zero.append_limit(LimitDescriptor(0));
+        std::printf("    zero %zu count %zu\n", q.find_all(zero).size(), q.count(zero));
+        DescriptorOrdering di;
+        di.append_distinct(DistinctDescriptor({{c["ix"]}}));
+        std::printf("    distinct count %zu\n", q.count(di));
+        auto po = util::make_bind<DescriptorOrdering>();
+        po->append_sort(SortDescriptor({{c["i"]}}, {true}));
+        q.set_ordering(po);
+        std::printf("    ordered find %lld desc %s\n", (long long)q.find().value, q.get_description().c_str());
+        std::printf("    empty desc ordering %zu\n", q.find_all(DescriptorOrdering()).size());
+    });
+    gr_try("eval and versions", [&] {
+        Query q = T().equal(c["i"], int64_t(-5)).links_to(c["l"], pk[0]);
+        // eval_object needs init(): the oracle crashes without a run first.
+        std::printf("    n %zu\n", q.count());
+        std::printf("    eval %d %d\n", int(q.eval_object(t->get_object(tk[0]))), int(q.eval_object(t->get_object(tk[1]))));
+        TableVersions v = q.sync_view_if_needed();
+        std::printf("    versions %zu\n", v.size());
+        std::printf("    remove %zu\n", T().equal(c["i"], int64_t(11)).remove());
+        std::printf("    after %zu\n", t->size());
+    });
+    gr_try("asymmetric", [&] {
+        Query q = a->where();
+        std::printf("    %zu\n", q.count());
+    });
+    // Debug logging on.
+    logger->set_level_threshold(util::LogCategory::query, Level::debug);
+    g_qy_nohash = true;
+    qy_run("log cond", [&] { return Query(T().equal(c["i"], int64_t(4)).Or().equal(c["s"], StringData("beta"))); }, {});
+    qy_run("log index", [&] { return Query(T().equal(c["ix"], int64_t(2))); }, {c["i"]});
+    qy_run("log all", [&] { return Query(T()); }, {});
+    qy_try("log limits", [&] {
+        Query q = T().greater(c["i"], int64_t(3));
+        std::printf("    %zu %zu\n", q.find_all(0).size(), q.find_all(2).size());
+        DescriptorOrdering lo;
+        lo.append_limit(LimitDescriptor(2));
+        std::printf("    %zu\n", T().count(lo));
+        std::printf("    %s\n", q.get_description_safe().c_str());
+    });
+    logger->set_level_threshold(util::LogCategory::query, Level::off);
+    g_qy_nohash = false;
+    // Frozen import.
+    gr_try("import", [&] {
+        Query q = T().equal(c["b"], false);
+        tr->commit_and_continue_as_read();
+        auto frozen = tr->freeze();
+        auto q2 = frozen->import_copy_of(q, PayloadPolicy::Copy);
+        std::printf("    %zu %zu\n", q.count(), q2->count());
+    });
+    tr = nullptr;
+    gr_try("stale", [&] {
+        Query q = p->where();
+        std::printf("    %zu\n", q.count());
+    });
+}
+
+void query_checks()
+{
+    std::printf("query:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "query fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RQY_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query child");
+}
+
 int main()
 {
+    if (std::getenv("RQY_CHILD")) {
+        g_alloc_log = false;
+        qy_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RDICT_CHILD")) {
         g_alloc_log = false;
         dict_child();
@@ -12706,6 +13147,7 @@ int main()
     collection_parent_checks();
     table_checks();
     list_checks();
+    query_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

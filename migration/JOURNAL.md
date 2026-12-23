@@ -4285,3 +4285,61 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   Controls caught: string index insert skipped (probe crashes; diff-test passes, no
   trace uses an indexed string list), `resize` removing from the front, and the
   detached `min` index 0 instead of npos (needed the never-written-list block).
+
+## Unit 102 — query.cpp
+
+The last core unit. `query.rs` grew `q.rs` (layout, construction, copies/moves,
+grouping, `add_node`, `and_query`, ordering), `q_build.rs` (`make_condition_node`
+for every column type and condition, the exported builders, `in`, `fulltext`,
+`links_to`), `q_exec.rs` (`init`, `find_best_node`, `aggregate_internal`, `find`,
+`do_find_all`, `find_all`, `do_count`, `count`, the aggregates, the descriptions,
+`get_outside_versions`, `sync_view_if_needed`), `catch.rs` (a g++ catch frame for
+`get_description_safe`) and `rtti.s`.
+
+- query.o was the last librealm member left, so it was also the definer the link
+  fell back on for every weak vtable/typeinfo the crate references. `rtti.s` holds
+  all of them (generated with `gen_rtti.py`, iterated until `nm -u` of the crate
+  shows no `_ZT[VIS]` that query.o defines). 40 `.weak` lines in `bpt.rs` and
+  `collection_parent/rtti.s` had to go (defining a `.weak` symbol is an error).
+  `IntegerNode<ArrayInteger, Greater/Less>` (only `greater_equal/less_equal` with
+  LLONG bounds use them) were appended to `gen_query_exports.py`'s input at the end
+  so existing `VtN` indices stay put (input = `/tmp/l101/cq.txt` + new symbols).
+- The trace runner's link and the probe's link pull different members: object-store
+  supplies many weak comdats for the runner but not for the probe. Check both with
+  `-fuse-ld=lld -Wl,--why-extract` (and `--allow-multiple-definition` so lld writes
+  the file). The probe needed the builders the hybrid never calls (`links_to(ObjKey)`,
+  `links_to(ObjLink)`, `equal/not_equal(int)`, `between` for int/float/double/Decimal,
+  the Mixed `begins_with/ends_with/contains/like`). Not ported (unused by both links):
+  `size_*`, the `ColKey`-vs-`ColKey` comparisons, `operator||/&&/!`.
+- `TableView(const Query&, size_t)` is inline; `find_all` stores its members in a
+  fixed order (`table_view_from_query` in `query/inline.rs`): `m_linked_obj` default
+  is `{0,0,-1,0,0,-1,-1,0,0}` (the `.LC81` pair `{0,-1}` at 0x40).
+- `ParentNode::aggregate_local` with one child must call the *virtual*
+  `find_all_local` (`IntegerNode<Equal>` with needles overrides it): the Rust called
+  the base. `find_all_haystack` ignores `match()`'s return, so an `IN` query's
+  `find_all(3)` returns every match in the cluster, and the traverse goes on to the
+  next cluster because `match_count == limit` never holds. Mirrored.
+- `CaseMapped` (query/cond.rs) returned an SSO `std::string` by value: its data
+  pointer pointed at the dead slot and `~basic_string` freed a stack address
+  (`MixedNode<ContainsIns>`). It records whether the string was local and never
+  frees then.
+- `StringData::matchlike` used Rust `Vec`s; the oracle's two `std::vector<size_t>`
+  go through `operator new` (thousands of allocs on a LIKE scan). `PosVec` in
+  `string_data.rs` mirrors libstdc++ growth.
+- `s + " and "` in `ParentNode::describe_expression` is `__str_concat` (reserve
+  both, then append), not copy-then-append: the reserve doubles from 15.
+- With the query category at debug the log messages carry real durations, so their
+  allocation sizes vary: the probe prints those steps without an alloc hash.
+- Oracle quirks kept: `eval_object` before any run crashes (no `init`), so the probe
+  counts first.
+- Probe `query_checks()` (child RQY_CHILD, no ASLR, tcache off): every builder against
+  each column type (and the type-mismatch, bad-column and no-fulltext-index errors),
+  `in` per kind, grouping/Or/Not/unbalanced `validate`, copies/moves/`and_query`,
+  views over a TableView (with a deleted object) and a LnkLst, orderings (sort,
+  limits, zero, distinct, `set_ordering`), index paths with limits, aggregates on all
+  numeric kinds, `remove`, versions, the asymmetric throw, frozen import, a stale
+  table and the debug log lines.
+
+  Controls caught: TRUEPREDICATE text, the single-index-node count ignoring the limit,
+  the index loop's `cnt == limit` break. `<=` in `find_best_node` and a smaller
+  `bestdist` only change speed (no observable difference, as expected).

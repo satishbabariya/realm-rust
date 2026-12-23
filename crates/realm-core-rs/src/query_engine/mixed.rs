@@ -10,11 +10,11 @@ use crate::cxx::operator_new_array;
 use crate::unicode::StringDataV;
 
 // MixedNodeBase
-const MB_VALUE: usize = L::MixedNodeBase_m_value;
-const MB_BUFFER: usize = L::MixedNodeBase_m_buffer;
-const MB_LEAF: usize = L::MixedNodeBase_m_leaf;
-const MB_LEAF_ENGAGED: usize = MB_LEAF + L::ArrayMixed_SIZE;
-const MB_VALUE_IS_NULL: usize = L::MixedNodeBase_m_value_is_null;
+pub(crate) const MB_VALUE: usize = L::MixedNodeBase_m_value;
+pub(crate) const MB_BUFFER: usize = L::MixedNodeBase_m_buffer;
+pub(crate) const MB_LEAF: usize = L::MixedNodeBase_m_leaf;
+pub(crate) const MB_LEAF_ENGAGED: usize = MB_LEAF + L::ArrayMixed_SIZE;
+pub(crate) const MB_VALUE_IS_NULL: usize = L::MixedNodeBase_m_value_is_null;
 const _: () = assert!(MB_VALUE == 112 && MB_BUFFER == 136 && MB_LEAF == 152 && MB_LEAF_ENGAGED == 0x4d0);
 const _: () = assert!(MB_VALUE_IS_NULL == 0x4d8 && L::MixedNodeBase_SIZE == 1248 && L::OptArrayMixed_SIZE == 1088);
 
@@ -52,7 +52,7 @@ extern "C" {
 }
 
 #[inline]
-unsafe fn value(this: *const u8) -> *mut Mixed {
+pub(crate) unsafe fn value(this: *const u8) -> *mut Mixed {
     this.add(MB_VALUE).cast_mut().cast()
 }
 #[inline]
@@ -65,7 +65,7 @@ unsafe fn leaf(this: *mut u8) -> *mut u8 {
 // ---------------------------------------------------------------------------
 
 /// `MixedNodeBase(const MixedNodeBase&)` including `get_ownership()`.
-unsafe fn base_copy_construct(this: *mut u8, from: *const u8) {
+pub(crate) unsafe fn base_copy_construct(this: *mut u8, from: *const u8) {
     parent_copy_construct(this, from);
     *value(this) = *value(from);
     wr::<usize>(this, MB_BUFFER, 0);
@@ -79,7 +79,7 @@ unsafe fn base_copy_construct(this: *mut u8, from: *const u8) {
 
 /// `MixedNodeBase::get_ownership()`: strings and binaries are copied into
 /// `m_buffer` and `m_value` is pointed at the copy.
-unsafe fn get_ownership(this: *mut u8) {
+pub(crate) unsafe fn get_ownership(this: *mut u8) {
     let t = (*value(this)).m_type;
     if t != MT_STRING && t != MT_BINARY {
         return;
@@ -105,7 +105,7 @@ unsafe fn get_ownership(this: *mut u8) {
 }
 
 /// `~MixedNodeBase()` (members, then `~ParentNode`).
-unsafe fn base_destroy(this: *mut u8) {
+pub(crate) unsafe fn base_destroy(this: *mut u8) {
     if rd::<u8>(this, MB_LEAF_ENGAGED) != 0 {
         array_mixed_d1(leaf(this));
     }
@@ -118,7 +118,7 @@ unsafe fn base_destroy(this: *mut u8) {
 
 /// `MixedNodeBase::cluster_changed()`: `m_leaf.emplace(alloc)` and
 /// `init_leaf`.
-unsafe fn base_cluster_changed(this: *mut u8) {
+pub(crate) unsafe fn base_cluster_changed(this: *mut u8) {
     if rd::<u8>(this, MB_LEAF_ENGAGED) != 0 {
         wr::<u8>(this, MB_LEAF_ENGAGED, 0);
         array_mixed_d1(leaf(this));
@@ -129,7 +129,7 @@ unsafe fn base_cluster_changed(this: *mut u8) {
 }
 
 /// `MixedNodeBase::init(bool)`
-unsafe fn base_init(this: *mut u8, will_query_ranges: bool) {
+pub(crate) unsafe fn base_init(this: *mut u8, will_query_ranges: bool) {
     parent_init(this, will_query_ranges);
     wr::<f64>(this, PN_DD, 100.0);
 }
@@ -144,7 +144,7 @@ unsafe fn table_changed_ie(this: *mut u8, ie: *mut u8) {
 }
 
 /// `m_leaf->get(i)` as a `QueryValue`.
-unsafe fn leaf_get(this: *mut u8, i: usize) -> Mixed {
+pub(crate) unsafe fn leaf_get(this: *mut u8, i: usize) -> Mixed {
     let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
     crate::array_mixed::get(&mut m, leaf(this), i);
     m
@@ -337,7 +337,7 @@ unsafe fn types_comparable_with_value(this: *mut u8, key: i64) -> bool {
 }
 
 /// `throw query_parser::InvalidQueryError(util::format("Malformed UTF-8: %1", s))`
-unsafe fn throw_malformed_utf8(s: StringData) -> ! {
+pub(crate) unsafe fn throw_malformed_utf8(s: StringData) -> ! {
     let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
     let mut printable = [0u64; L::Printable_SIZE / 8];
     crate::to_string::printable_ctor_c1(printable.as_mut_ptr().cast(), s.data, s.size);
@@ -502,4 +502,29 @@ pub unsafe extern "C" fn mixed_node_equal_ins_d1(this: *mut u8) {
 pub unsafe extern "C" fn mixed_node_equal_ins_d0(this: *mut u8) {
     ins_destroy(this);
     operator_delete(this, EI_SIZE);
+}
+
+/// `new MixedNode<Equal>(Mixed v, ColKey column)` (header inline).
+pub(crate) unsafe fn new_mixed_node_equal(v: Mixed, column: i64) -> *mut u8 {
+    let p = operator_new(EQ_SIZE);
+    let hg = HeapGuard(p, EQ_SIZE);
+    crate::query::mixed_node::mb_construct(p, v, column);
+    wr::<u8>(p, EQ_IE + IE_SIZE, 0);
+    wr(p, 0, mixed_node_equal_vptr());
+    core::mem::forget(hg);
+    p
+}
+
+/// `new MixedNode<EqualIns>(Mixed v, ColKey column)` (header inline).
+pub(crate) unsafe fn new_mixed_node_equal_ins(v: Mixed, column: i64) -> *mut u8 {
+    let p = operator_new(EI_SIZE);
+    let hg = HeapGuard(p, EI_SIZE);
+    crate::query::mixed_node::mb_construct(p, v, column);
+    crate::serializer::s_init_empty(p.add(EI_UCASE));
+    crate::serializer::s_init_empty(p.add(EI_LCASE));
+    wr::<u8>(p, EI_IE + IE_SIZE, 0);
+    *matches(p) = CxxVec::new();
+    wr(p, 0, mixed_node_equal_ins_vptr());
+    core::mem::forget(hg);
+    p
 }

@@ -201,30 +201,30 @@ fn iv_table_size(data_size: i64) -> usize {
 // --- libstdc++ std::vector<T> for trivially copyable T, by element size ---
 
 #[repr(C)]
-struct RawVec {
-    start: *mut u8,
-    finish: *mut u8,
-    eos: *mut u8,
+pub(crate) struct RawVec {
+    pub(crate) start: *mut u8,
+    pub(crate) finish: *mut u8,
+    pub(crate) eos: *mut u8,
 }
 
 impl RawVec {
-    unsafe fn at<'a>(p: *mut u8) -> &'a mut RawVec {
+    pub(crate) unsafe fn at<'a>(p: *mut u8) -> &'a mut RawVec {
         &mut *(p as *mut RawVec)
     }
-    fn len(&self, esz: usize) -> usize {
+    pub(crate) fn len(&self, esz: usize) -> usize {
         (self.finish as usize - self.start as usize) / esz
     }
-    fn cap(&self, esz: usize) -> usize {
+    pub(crate) fn cap(&self, esz: usize) -> usize {
         (self.eos as usize - self.start as usize) / esz
     }
     /// `_M_deallocate(start, eos - start)`: sized delete, skipped when null.
-    unsafe fn free_storage(&mut self) {
+    pub(crate) unsafe fn free_storage(&mut self) {
         if !self.start.is_null() {
             operator_delete(self.start, self.eos as usize - self.start as usize);
         }
     }
     /// Replace the storage with `len` fresh elements holding the old ones.
-    unsafe fn relocate(&mut self, new_start: *mut u8, new_cap_bytes: usize, used_bytes: usize) {
+    pub(crate) unsafe fn relocate(&mut self, new_start: *mut u8, new_cap_bytes: usize, used_bytes: usize) {
         let old = self.len_bytes();
         if old > 0 {
             memmove(new_start, self.start, old);
@@ -234,7 +234,7 @@ impl RawVec {
         self.finish = new_start.add(used_bytes);
         self.eos = new_start.add(new_cap_bytes);
     }
-    fn len_bytes(&self) -> usize {
+    pub(crate) fn len_bytes(&self) -> usize {
         self.finish as usize - self.start as usize
     }
 }
@@ -274,7 +274,7 @@ unsafe fn vec_reserve(v: *mut u8, n: usize, esz: usize) {
 /// trivially copyable elements: `_M_default_append` / `_M_fill_insert` at the
 /// end when growing (both grow by `_M_check_len`), `_M_erase_at_end` when
 /// shrinking.
-unsafe fn vec_resize_zero(v: *mut u8, n: usize, esz: usize, what: &core::ffi::CStr) {
+pub(crate) unsafe fn vec_resize_zero(v: *mut u8, n: usize, esz: usize, what: &core::ffi::CStr) {
     let v = RawVec::at(v);
     let size = v.len(esz);
     if n <= size {
@@ -311,30 +311,30 @@ unsafe fn vec_push_ptr(v: *mut u8, item: *mut u8) {
 // --- libstdc++ std::vector<bool> -------------------------------------------
 
 #[repr(C)]
-struct BitVec {
-    start_p: *mut u64,
-    start_off: u32,
+pub(crate) struct BitVec {
+    pub(crate) start_p: *mut u64,
+    pub(crate) start_off: u32,
     _pad0: u32,
-    finish_p: *mut u64,
-    finish_off: u32,
+    pub(crate) finish_p: *mut u64,
+    pub(crate) finish_off: u32,
     _pad1: u32,
-    eos: *mut u64,
+    pub(crate) eos: *mut u64,
 }
 
 impl BitVec {
-    unsafe fn at<'a>(p: *mut u8) -> &'a mut BitVec {
+    pub(crate) unsafe fn at<'a>(p: *mut u8) -> &'a mut BitVec {
         &mut *(p as *mut BitVec)
     }
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         (self.finish_p as usize - self.start_p as usize) * 8 + self.finish_off as usize
     }
-    fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         (self.eos as usize - self.start_p as usize) * 8
     }
-    unsafe fn get(&self, i: usize) -> bool {
+    pub(crate) unsafe fn get(&self, i: usize) -> bool {
         (*self.start_p.add(i / 64) >> (i % 64)) & 1 != 0
     }
-    unsafe fn set(&mut self, i: usize, v: bool) {
+    pub(crate) unsafe fn set(&mut self, i: usize, v: bool) {
         let w = self.start_p.add(i / 64);
         if v {
             *w |= 1u64 << (i % 64);
@@ -342,13 +342,13 @@ impl BitVec {
             *w &= !(1u64 << (i % 64));
         }
     }
-    fn set_finish(&mut self, n: usize) {
+    pub(crate) fn set_finish(&mut self, n: usize) {
         self.finish_p = self.start_p.wrapping_add(n / 64);
         self.finish_off = (n % 64) as u32;
     }
     /// `resize(n)`: `_M_erase_at_end` or `_M_fill_insert(end(), n - size(),
     /// false)`.
-    unsafe fn resize(&mut self, n: usize) {
+    pub(crate) unsafe fn resize(&mut self, n: usize) {
         let size = self.size();
         if n < size {
             self.set_finish(n);
@@ -376,6 +376,9 @@ impl BitVec {
         }
         let words = (len + 63) / 64;
         let q = operator_new(words * 8) as *mut u64;
+        // Zeroed so `set` never reads uninitialised words (libstdc++ leaves
+        // the bits past n unspecified; nothing reads them).
+        core::ptr::write_bytes(q, 0, words);
         // `_M_copy_aligned(begin(), position)`: the whole words, then the bits.
         let full = size / 64;
         if full > 0 {

@@ -1,0 +1,19 @@
+//! `query.cpp`: `Query` and the node templates it instantiates.
+
+mod cond;
+mod hset;
+mod leaf;
+pub(crate) mod node;
+mod links_to;
+pub(crate) mod mixed_node;
+pub(crate) mod or_node;
+pub(crate) mod strings;
+mod exports;
+mod state;
+mod arrays;
+mod inline;
+pub(crate) mod q;
+pub(crate) mod q_build;
+mod catch;
+core::arch::global_asm!(include_str!("query/rtti.s"), options(att_syntax));
+pub(crate) mod q_exec;
