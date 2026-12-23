@@ -4414,3 +4414,29 @@ is its only gate (`bson_checks()`, in-process: the alloc log records sizes only)
   Both return the same node and neither allocates. The probe now has a
   30-key document with duplicate keys past the threshold. Control caught: a
   wrong bucket index (the hybrid probe crashes).
+
+## Unit 104 — object-store/collection_notifications.cpp
+
+First ObjectStore unit. `harness/check_replaced.sh` already maps `object-store/*`
+to `librealm-object-store.a`, and the hybrid links the Rust staticlib ahead of that
+archive, so the usual "Rust defines it first" rule holds. Rust modules for this
+library go in `src/object_store/`.
+
+- `NotificationToken` is `{ AtomicSharedPtr<CollectionNotifier>, uint64_t }` (24
+  bytes). On Linux `AtomicSharedPtr<T, true>` is a bare `shared_ptr` used through the
+  `std::atomic_*` free functions. Each of those holds a `std::_Sp_locker` (two key
+  bytes, ctor `_ZNSt10_Sp_lockerC1EPKv`) only while the two words are swapped. Any
+  control block it releases is released after the unlock.
+- `operator=` is `unregister()`, then `atomic_store(&m, atomic_exchange(&rgt, {}))`,
+  then the token. The destructor wraps `unregister()` in `cxx::noexcept`.
+  `suppress_next()` has no null check (upstream dereferences the loaded pointer).
+- The diff-test never makes a token: the runner turns automatic notifications off.
+  The unwind probe now links `librealm-object-store.a` on both stacks.
+  `notification_token_checks()` opens a Realm with `Scheduler::make_dummy()` and
+  exercises move, move-assign (including self-assign), unregister, and
+  `suppress_next` both inside a write and outside one (where it throws). It prints
+  the token's private words and the notifier's use count. A default-constructed
+  token's `m_token` is uninitialized, so the probe never prints it.
+- Controls caught: skipping `unregister()` in `operator=`, skipping
+  `remove_callback`, and a move constructor that copies instead of nulling the
+  source.
