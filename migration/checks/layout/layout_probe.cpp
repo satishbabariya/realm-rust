@@ -2561,6 +2561,78 @@ int main()
         OFF(LinkMap, m_link_types);
         OFF(LinkMap, m_only_unary_links);
         OFF(LinkMap, m_leaf);
+        {
+            // query_expression.cpp classes (unit 97). Template names go
+            // through aliases so the macros can stringize them.
+            using ValueInt = Value<int64_t>;
+            using SizeOperatorInt = SizeOperator<int64_t>;
+            using ColumnsLink = Columns<Link>;
+            using ColumnsCollectionMixed = ColumnsCollection<Mixed>;
+            using ColumnsDictionary = Columns<Dictionary>;
+            using ColumnListSizeMixed = ColumnListSize<Mixed>;
+            using ColumnListElementLengthMixed = ColumnListElementLength<Mixed>;
+            using CollectionColumnAggregateMixedSum = CollectionColumnAggregate<Mixed, aggregate_operations::Sum<Mixed>>;
+            using SubexprIndex = Subexpr::Index;
+            auto base_off = [](auto* derived, auto* base) {
+                return size_t(reinterpret_cast<const char*>(base) - reinterpret_cast<const char*>(derived));
+            };
+            alignas(16) static char buf[4096];
+            SZ(ValueBase);
+            OFF(ValueBase, m_from_list);
+            OFF(ValueBase, m_cache);
+            OFF(ValueBase, m_first);
+            OFF(ValueBase, m_size);
+            OFF(ValueBase, m_sorted);
+            SZ(ValueInt);
+            OFF(ValueInt, m_comparison_type);
+            std::printf("pub const ValueInt_ValueBase: usize = %zu;\n",
+                        base_off((ValueInt*)buf, static_cast<ValueBase*>((ValueInt*)buf)));
+            SZ(SubexprIndex);
+            SZ(LinkCount);
+            OFF(LinkCount, m_link_map);
+            OFF(LinkCount, m_column_key);
+            SZ(SizeOperatorInt);
+            OFF(SizeOperatorInt, m_expr);
+            SZ(ColumnsLink);
+            OFF(ColumnsLink, m_link_map);
+            OFF(ColumnsLink, m_comparison_type);
+            OFF(ColumnsLink, m_is_list);
+            SZ(ColumnListBase);
+            OFF(ColumnListBase, m_column_key);
+            OFF(ColumnListBase, m_link_map);
+            OFF(ColumnListBase, m_leaf);
+            OFF(ColumnListBase, m_comparison_type);
+            SZ(ColumnsCollectionMixed);
+            std::printf("pub const ColumnsCollectionMixed_ColumnListBase: usize = %zu;\n",
+                        base_off((ColumnsCollectionMixed*)buf,
+                                 static_cast<ColumnListBase*>((ColumnsCollectionMixed*)buf)));
+            OFF(ColumnsCollectionMixed, m_is_nullable_storage);
+            OFF(ColumnsCollectionMixed, m_index);
+            OFF(ColumnsCollectionMixed, m_list_refs);
+            SZ(ColumnsDictionary);
+            OFF(ColumnsDictionary, m_key_type);
+            OFF(ColumnsDictionary, m_ctrl);
+            SZ(ColumnDictionaryKeys);
+            OFF(ColumnDictionaryKeys, m_key_type);
+            OFF(ColumnDictionaryKeys, m_column_key);
+            OFF(ColumnDictionaryKeys, m_link_map);
+            OFF(ColumnDictionaryKeys, m_comparison_type);
+            OFF(ColumnDictionaryKeys, m_leaf);
+            OFF(ColumnDictionaryKeys, m_links);
+            SZ(ColumnListSizeMixed);
+            SZ(ColumnListElementLengthMixed);
+            OFF(ColumnListElementLengthMixed, m_list);
+            SZ(CollectionColumnAggregateMixedSum);
+            OFF(CollectionColumnAggregateMixedSum, m_columns_collection);
+            OFF(CollectionColumnAggregateMixedSum, m_dictionary_key_type);
+            std::printf("pub const Subexpr_clone_VSLOT: usize = %zu;\n", slot(&Subexpr::clone));
+            std::printf("pub const Subexpr_set_base_table_VSLOT: usize = %zu;\n", slot(&Subexpr::set_base_table));
+            std::printf("pub const Subexpr_description_VSLOT: usize = %zu;\n", slot(&Subexpr::description));
+            std::printf("pub const Subexpr_set_cluster_VSLOT: usize = %zu;\n", slot(&Subexpr::set_cluster));
+            std::printf("pub const Subexpr_get_base_table_VSLOT: usize = %zu;\n", slot(&Subexpr::get_base_table));
+            std::printf("pub const Subexpr_evaluate_VSLOT: usize = %zu;\n", slot(&Subexpr::evaluate));
+            std::printf("pub const Subexpr_get_type_VSLOT: usize = %zu;\n", slot(&Subexpr::get_type));
+        }
         using StringDataSet = std::unordered_set<StringData>;
         SZ(StringDataSet);
         SZ(OwnedBinaryData);

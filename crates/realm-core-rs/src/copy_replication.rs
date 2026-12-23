@@ -359,7 +359,7 @@ unsafe fn table_get_column_key(t: *const u8, name: StringData) -> i64 {
 
 /// `Table::get_dictionary_key_type(ColKey)` (inline), for a dictionary column:
 /// the high bits of the spec's type entry.
-unsafe fn table_get_dictionary_key_type(t: *const u8, col_key: i64) -> i32 {
+pub(crate) unsafe fn table_get_dictionary_key_type(t: *const u8, col_key: i64) -> i32 {
     if col_key as u64 & ATTR_DICTIONARY == 0 {
         return L::DataType_String;
     }

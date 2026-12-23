@@ -10370,6 +10370,228 @@ void query_engine_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query_engine child");
 }
 
+// --- query_expression.cpp ---
+// The Subexpr columns: LinkMap over single links, lists, dictionaries and
+// backlinks (multi-hop), Columns<Link>, @count / @size, ColumnsCollection
+// over Mixed lists and nested Mixed collections (index paths, [*]),
+// Columns<Dictionary> (keys, @keys, @values, @size), the collection
+// aggregates (@min/@max/@sum/@avg) over lists, dictionaries and links, and
+// list element lengths. Each query prints its count, keys, description
+// and allocation hash (qe_run). Runs in a child without ASLR.
+// qe_parse, plus the parse's own allocation hash (the parser builds and
+// clones the Subexpr columns: LinkMap copies, init_path's growth).
+static void qx_parse(realm::TableRef t, const char* query)
+{
+    alloc_begin();
+    try {
+        auto q = t->query(query);
+        g_alloc_log = false;
+        std::printf("  parse %s: allocs %zu fnv %016llx\n", query, g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        qe_run(q, query);
+    }
+    catch (const realm::Exception& e) {
+        g_alloc_log = false;
+        std::printf("  %s: %s code %d what \"%s\" allocs %zu fnv %016llx\n", query, typeid(e).name(), int(e.code()),
+                    e.what(), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    }
+}
+
+static void qx_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    Group g;
+    TableKey ka, kb;
+    gr_try("schema", [&] {
+        auto b = g.add_table("class_B");
+        kb = b->get_key();
+        auto cbx = b->add_column(type_Int, "x");
+        auto cbs = b->add_column(type_String, "s", true);
+        auto cbm = b->add_column(type_Mixed, "m", true);
+        auto a = g.add_table("class_A");
+        ka = a->get_key();
+        auto ci = a->add_column(type_Int, "i");
+        auto cl = a->add_column(*b, "l");
+        auto cll = a->add_column_list(*b, "ll");
+        auto csl = a->add_column_set(*b, "sl");
+        auto cdl = a->add_column_dictionary(*b, "dl");
+        auto cself = a->add_column(*a, "self");
+        auto cm = a->add_column(type_Mixed, "m", true);
+        auto clm = a->add_column_list(type_Mixed, "lm", true);
+        auto cls = a->add_column_list(type_String, "ls", true);
+        auto clbin = a->add_column_list(type_Binary, "lbin", true);
+        auto cli = a->add_column_list(type_Int, "li");
+        auto cld = a->add_column_list(type_Double, "ld");
+        auto cldec = a->add_column_list(type_Decimal, "ldec");
+        auto cdm = a->add_column_dictionary(type_Mixed, "dm", true);
+        auto cdi = a->add_column_dictionary(type_Int, "di");
+        auto cds = a->add_column_dictionary(type_String, "ds", true);
+        const char* names[] = {"alpha", "beta", "gamma", "", "hello world", "Straße"};
+        for (int i = 0; i < 10; ++i) {
+            auto o = b->create_object(ObjKey(50 + i * 2));
+            o.set(cbx, int64_t(i));
+            if (i % 4)
+                o.set(cbs, StringData(names[i % 6]));
+            if (i % 3 == 0)
+                o.set(cbm, Mixed(int64_t(i)));
+            else if (i % 3 == 1)
+                o.set(cbm, Mixed(StringData(names[i % 6])));
+        }
+        std::vector<Obj> objs;
+        for (int i = 0; i < 120; ++i) {
+            auto o = a->create_object(ObjKey(i * 3 + (i % 2)));
+            objs.push_back(o);
+            o.set(ci, int64_t(i % 9));
+            if (i % 5 != 2)
+                o.set(cl, ObjKey(50 + (i % 10) * 2));
+            auto ll = o.get_linklist(cll);
+            for (int j = 0; j < i % 4; ++j)
+                ll.add(ObjKey(50 + ((i + j) % 10) * 2));
+            auto sl = o.get_linkset(csl);
+            for (int j = 0; j < i % 3; ++j)
+                sl.insert(ObjKey(50 + ((i * 3 + j) % 10) * 2));
+            auto dl = o.get_dictionary(cdl);
+            for (int j = 0; j < i % 3; ++j)
+                dl.insert(std::string("k") + char('a' + j), ObjKey(50 + ((i * 7 + j) % 10) * 2));
+            if (i % 7 == 0)
+                dl.insert("nul", Mixed());
+            switch (i % 5) {
+                case 0: {
+                    o.set_collection(cm, CollectionType::List);
+                    auto l = o.get_list_ptr<Mixed>(cm);
+                    for (int j = 0; j < i % 4; ++j)
+                        l->add(Mixed(int64_t(j + i % 3)));
+                    l->insert_collection(l->size(), CollectionType::Dictionary);
+                    l->get_dictionary(l->size() - 1)->insert("z", Mixed(int64_t(i % 4)));
+                    break;
+                }
+                case 1: {
+                    o.set_collection(cm, CollectionType::Dictionary);
+                    auto d = o.get_dictionary_ptr(cm);
+                    d->insert("a", Mixed(int64_t(i % 6)));
+                    d->insert("b", Mixed(StringData(names[i % 6])));
+                    d->insert_collection("c", CollectionType::List);
+                    d->get_list("c")->add(Mixed(int64_t(i % 2)));
+                    break;
+                }
+                case 2: o.set(cm, Mixed(int64_t(i % 4))); break;
+                case 3: o.set(cm, Mixed(StringData(names[i % 6]))); break;
+                default: break;
+            }
+            for (int j = 0; j < i % 5; ++j) {
+                switch ((i + j) % 4) {
+                    case 0: o.get_list<Mixed>(clm).add(Mixed(int64_t(j))); break;
+                    case 1: o.get_list<Mixed>(clm).add(Mixed(double(j) / 2)); break;
+                    case 2: o.get_list<Mixed>(clm).add(Mixed(StringData(names[j % 6]))); break;
+                    default: o.get_list<Mixed>(clm).add(Mixed()); break;
+                }
+                if (j % 3 != 2)
+                    o.get_list<String>(cls).add(StringData(names[(i + j) % 6]));
+                else
+                    o.get_list<String>(cls).add(StringData());
+                o.get_list<Binary>(clbin).add(BinaryData("abcdef", (i + j) % 6));
+                o.get_list<Int>(cli).add(int64_t(j * (i % 3)));
+                o.get_list<Double>(cld).add(double(j) + 0.25);
+                o.get_list<Decimal128>(cldec).add(Decimal128(j));
+            }
+            auto dm = o.get_dictionary(cdm);
+            for (int j = 0; j < i % 4; ++j) {
+                std::string k = std::string(1, char('a' + j));
+                if (j == 2)
+                    dm.insert(k, Mixed(StringData(names[i % 6])));
+                else
+                    dm.insert(k, Mixed(int64_t(i % 5 + j)));
+            }
+            auto di = o.get_dictionary(cdi);
+            for (int j = 0; j < i % 3; ++j)
+                di.insert(std::string("d") + char('0' + j), Mixed(int64_t(i % 7 - j)));
+            auto ds = o.get_dictionary(cds);
+            if (i % 2)
+                ds.insert("name", Mixed(StringData(names[i % 6])));
+        }
+        for (size_t i = 0; i < objs.size(); ++i)
+            if (i % 3)
+                objs[i].set(cself, objs[(i * 5) % objs.size()].get_key());
+    });
+    auto a = g.get_table(ka);
+    auto b = g.get_table(kb);
+    for (const char* q :
+         {// Columns<Link>, LinkCount, multi-hop LinkMap
+          "l == NULL", "l != NULL", "l.x > 4", "l.s == 'beta'", "l.s == NULL", "self.l.x == 3", "self.self.i > 5",
+          "self.ll.x == 2", "self == NULL", "ll.@count == 2", "ll.@size > 1", "sl.@count == 1", "dl.@count == 2",
+          "self.ll.@count == 3", "ll == NULL", "ANY ll.x > 6", "ALL ll.x > 2", "NONE ll.x == 3", "ANY sl.s == 'gamma'",
+          "dl.x > 5", "ALL dl.x < 4", "dl.s ==[c] 'BETA'", "self.dl.x == 1",
+          // collection aggregates over links
+          "ll.@max.x > 6", "ll.@min.x == 0", "ll.@sum.x > 10", "ll.@avg.x > 4.5", "sl.@max.x < 3",
+          "dl.@max.x == 9", "dl.@avg.x > 2",
+          // list columns: @size, aggregates, element length
+          "lm.@size == 3", "lm.@count > 1", "lm.@max == 3", "lm.@min == 0", "lm.@sum > 2", "lm.@avg > 0.6",
+          "li.@max > 4", "li.@min == 0", "li.@sum == 6", "li.@avg > 1", "ld.@max > 2.5", "ld.@sum < 1",
+          "ldec.@sum == 6", "ldec.@avg > 1", "ls.length > 4", "ls.length == 0", "lbin.length == 3",
+          "ANY ls.length > 5", "ALL lbin.length < 4", "lm[0] == 0", "lm[1] == 'beta'", "lm[FIRST] == 0",
+          "lm[LAST] == NULL", "lm[SIZE] == 2", "lm[*] == 1", "ANY lm == 'alpha'", "ALL lm > 0", "NONE lm == NULL",
+          "lm.@type == 'double'", "ls[0] == 'beta'", "li[1] == 2",
+          // nested Mixed collections
+          "m[0] == 1", "m[1] == 2", "m['a'] == 3", "m['b'] == 'beta'", "m['c'][0] == 1", "m[*] == 2",
+          "m[*].z == 1", "m[0].z == 2", "m.@size == 3", "m.@count > 1", "m['c'].@size == 1", "m.@max == 4",
+          "m.@sum > 3", "m.@avg > 1", "m.@type == 'list'", "m[LAST].z == 3", "m[*][*] == 1",
+          // dictionaries
+          "dm['a'] == 2", "dm['c'] == 'alpha'", "dm['zz'] == NULL", "dm.@keys == 'b'", "ANY dm.@keys == 'c'",
+          "dm.@size == 2", "dm.@count == 3", "dm.@values == 4", "dm.@max == 6", "dm.@min == 1", "dm.@sum > 5",
+          "dm.@avg > 2", "di.@max > 3", "di.@min < 0", "di.@sum == 1", "di.@avg > 2", "di['d1'] == 2",
+          "di.@keys == 'd0'", "ds['name'] ==[c] 'ALPHA'", "ds.@keys == 'name'", "ds.@size == 1", "dl.@keys == 'kb'",
+          "dl['ka'].x == 3", "dl.@values.x > 6", "dm[*] == 3", "ALL dm.@values > 1", "dm.@type == 'string'", "dm['b'][0][1] == 1", "dm[*][*][*] == 1", "ANY dm['a'][0]['z'][2] == NULL",
+          // backlinks from the target table
+          "@links.@count > 3", "@links.A.l.@count > 2", "@links.A.ll.@count == 0",
+          "ANY @links.A.l.i > 7", "@links.A.dl.@count > 1", "@links.A.l.@max.i == 8",
+          "@links.A.sl.@sum.i > 20"}) {
+        qx_parse(std::strncmp(q, "@links", 6) == 0 ? b : a, q);
+    }
+    // The API builders that reach these classes directly.
+    gr_try("api", [&] {
+        auto c = a->column<Lst<Mixed>>(a->get_column_key("lm"));
+        qe_run(a->where().and_query(c.size() == 2), "api lm.size");
+        auto d = a->column<Dictionary>(a->get_column_key("dm"));
+        qe_run(a->where().and_query(d.keys() == "a"), "api dm.keys");
+        qe_run(a->where().and_query(d.size() > 1), "api dm.size");
+        qe_run(a->where().and_query(d.max() > 3), "api dm.max");
+        qe_run(a->where().and_query(d.key("b") == Mixed(int64_t(2))), "api dm.key");
+        auto ll = a->column<Link>(a->get_column_key("ll"));
+        qe_run(a->where().and_query(ll.count() == 1), "api ll.count");
+        qe_run(a->where().and_query(ll.is_null()), "api ll.is_null", false);
+    });
+    // An invalid path: the parser's own errors, description untouched.
+    for (const char* q : {"l.nope == 1", "dm.@keys.x == 1", "lm.@max.x == 1", "i.@count == 1"})
+        qx_parse(a, q);
+    std::fflush(stdout);
+}
+
+static void query_expression_checks()
+{
+    std::printf("query_expression:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "query_expression fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RQX_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query_expression child");
+}
+
 // --- to_json.cpp ---
 // The writers (Group/Table/Obj/Mixed to_json in all three modes) over every
 // column kind, links of every flavour and nested Mixed collections, and
@@ -10638,6 +10860,12 @@ int main()
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
+    if (std::getenv("RQX_CHILD")) {
+        g_alloc_log = false;
+        qx_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RQE_CHILD")) {
         g_alloc_log = false;
         qe_child();
@@ -10774,6 +11002,7 @@ int main()
     dictionary_checks();
     query_engine_checks();
     to_json_checks();
+    query_expression_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
