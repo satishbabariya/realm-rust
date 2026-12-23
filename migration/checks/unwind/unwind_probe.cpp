@@ -11096,8 +11096,11 @@ static void cp_aggs(CpSB& s)
     auto av = (s.*cp_avg)(&cnt);
     std::printf(" avg %s cnt %zu\n", cp_opt(av).c_str(), cnt);
     auto mn2 = (s.*cp_min)(nullptr);
+    auto mx2 = (s.*cp_max)(nullptr);
     auto sm2 = (s.*cp_sum)(nullptr);
-    std::printf("    min/sum without out-params %s %s\n", cp_opt(mn2).c_str(), cp_opt(sm2).c_str());
+    auto av2 = (s.*cp_avg)(nullptr);
+    std::printf("    min/max/sum/avg without out-params %s %s %s %s\n", cp_opt(mn2).c_str(), cp_opt(mx2).c_str(),
+                cp_opt(sm2).c_str(), cp_opt(av2).c_str());
 }
 
 template <class T>
@@ -11673,11 +11676,422 @@ static void to_json_checks()
     std::fflush(stdout);
 }
 
+// --- table.cpp ---
+// The Table members the traces never reach: schema JSON, every find_first<T>
+// (leaf scan, search-index and primary-key paths), counts, find_all and
+// sorted views, where(Dictionary), enumerated strings, global keys and
+// tombstones, bulk creation, recursive removal, nullability changes,
+// aggregates, primary-key changes and a free-standing Table. Each step's
+// result and exact allocation sequence (fnv) are printed.
+
+static void tbl_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    const std::string path = "/tmp/unwind_tbl_probe.realm";
+    DB::delete_files(path, nullptr, true);
+    auto db = DB::create(make_in_realm_history(), path);
+    auto tr = db->start_write();
+    TableRef p, t, e, g;
+    std::map<std::string, ColKey> c;
+    gr_try("schema", [&] {
+        p = tr->add_table_with_primary_key("class_P", type_Int, "id");
+        c["pname"] = p->add_column(type_String, "name", true);
+        e = tr->add_table("class_E", Table::Type::Embedded);
+        c["ex"] = e->add_column(type_Int, "x");
+        t = tr->add_table("class_T");
+        c["i"] = t->add_column(type_Int, "i");
+        c["i?"] = t->add_column(type_Int, "i?", true);
+        c["b"] = t->add_column(type_Bool, "b");
+        c["b?"] = t->add_column(type_Bool, "b?", true);
+        c["f?"] = t->add_column(type_Float, "f?", true);
+        c["d?"] = t->add_column(type_Double, "d?", true);
+        c["s"] = t->add_column(type_String, "s");
+        c["s?"] = t->add_column(type_String, "s?", true);
+        c["bin?"] = t->add_column(type_Binary, "bin?", true);
+        c["ts?"] = t->add_column(type_Timestamp, "ts?", true);
+        c["dec?"] = t->add_column(type_Decimal, "dec?", true);
+        c["oid"] = t->add_column(type_ObjectId, "oid");
+        c["oid?"] = t->add_column(type_ObjectId, "oid?", true);
+        c["uuid"] = t->add_column(type_UUID, "uuid");
+        c["uuid?"] = t->add_column(type_UUID, "uuid?", true);
+        c["m?"] = t->add_column(type_Mixed, "m?", true);
+        c["link"] = t->add_column(*p, "link");
+        c["emb"] = t->add_column(*e, "emb");
+        c["ls"] = t->add_column_list(type_String, "ls");
+        c["li"] = t->add_column_list(type_Int, "li");
+        c["li?"] = t->add_column_list(type_Int, "li?", true);
+        c["sm"] = t->add_column_set(type_Mixed, "sm");
+        c["dm"] = t->add_column_dictionary(type_Mixed, "dm");
+        c["ft"] = t->add_column(type_String, "ft");
+        g = tr->add_table("class_G");
+        c["gx"] = g->add_column(type_Int, "gx");
+    });
+    const char* words[] = {"alpha", "beta", "gamma beta", "delta", "alpha omega"};
+    std::vector<ObjKey> keys;
+    gr_try("fill", [&] {
+        for (int i = 0; i < 6; ++i)
+            p->create_object_with_primary_key(int64_t(i * 10)).set(c["pname"], i % 2 ? StringData("odd") : StringData());
+        for (int i = 0; i < 24; ++i) {
+            Obj o = t->create_object();
+            keys.push_back(o.get_key());
+            o.set(c["i"], int64_t(i % 7 - 3));
+            if (i % 3)
+                o.set(c["i?"], int64_t(i * 100));
+            o.set(c["b"], i % 2 == 0);
+            if (i % 4)
+                o.set(c["b?"], i % 3 == 0);
+            if (i % 5)
+                o.set(c["f?"], float(i) / 4);
+            if (i % 2)
+                o.set(c["d?"], double(i) * -1.5);
+            o.set(c["s"], StringData(words[i % 5]));
+            if (i % 3 != 1)
+                o.set(c["s?"], StringData(i % 2 ? "x" : "y"));
+            if (i % 4 == 1)
+                o.set(c["bin?"], BinaryData("b\0in", 4));
+            if (i % 2 == 0)
+                o.set(c["ts?"], Timestamp(1000 + i, i));
+            if (i % 3 == 2)
+                o.set(c["dec?"], Decimal128(i) / Decimal128(8));
+            char hex[25];
+            std::snprintf(hex, sizeof hex, "%024x", i % 6);
+            o.set(c["oid"], ObjectId(hex));
+            if (i % 2)
+                o.set(c["oid?"], ObjectId(hex));
+            char us[37];
+            std::snprintf(us, sizeof us, "00000000-0000-0000-0000-%012x", i % 5);
+            o.set(c["uuid"], UUID(us));
+            if (i % 3 == 0)
+                o.set(c["uuid?"], UUID(us));
+            switch (i % 4) {
+                case 0: o.set(c["m?"], Mixed(int64_t(i))); break;
+                case 1: o.set(c["m?"], Mixed("mx")); break;
+                case 2: o.set(c["m?"], Mixed(2.5)); break;
+                default: break;
+            }
+            o.set(c["link"], p->get_objkey_from_primary_key(int64_t((i % 6) * 10)));
+            if (i % 5 == 0)
+                o.create_and_set_linked_object(c["emb"]).set(c["ex"], int64_t(i));
+            auto ls = o.get_list<String>(c["ls"]);
+            ls.add(words[i % 5]);
+            ls.add(words[(i + 2) % 5]);
+            o.get_list<Int>(c["li"]).add(i);
+            o.get_set<Mixed>(c["sm"]).insert(Mixed(int64_t(i % 3)));
+            o.get_dictionary(c["dm"]).insert("k", Mixed(int64_t(i)));
+            o.set(c["ft"], StringData(words[(i * 3) % 5]));
+        }
+    });
+    auto json = [&](const char* label, ConstTableRef tt) {
+        gr_try(label, [&] {
+            std::ostringstream os;
+            tt->schema_to_json(os);
+            std::printf("    %s\n", os.str().c_str());
+        });
+    };
+    json("schema_to_json P", p);
+    json("schema_to_json E", e);
+    json("schema_to_json T", t);
+    auto ff = [&](const char* label, auto f) {
+        gr_try(label, [&] {
+            ObjKey k = f();
+            std::printf("    -> %lld\n", (long long)k.value);
+        });
+    };
+    ConstTableRef ct = t;
+    const ObjectId oid3("000000000000000000000003");
+    const UUID uu2("00000000-0000-0000-0000-000000000002");
+    for (int pass = 0; pass < 2; ++pass) {
+        std::printf("  find_first pass %d\n", pass);
+        ff("ff int", [&] { return ct->find_first_int(c["i"], 2); });
+        ff("ff int missing", [&] { return ct->find_first_int(c["i"], 99); });
+        ff("ff int?", [&] { return ct->find_first_int(c["i?"], 500); });
+        ff("ff opt int null", [&] { return ct->find_first(c["i?"], util::Optional<int64_t>()); });
+        ff("ff bool", [&] { return ct->find_first_bool(c["b"], false); });
+        ff("ff bool?", [&] { return ct->find_first_bool(c["b?"], true); });
+        ff("ff opt bool null", [&] { return ct->find_first(c["b?"], util::Optional<bool>()); });
+        ff("ff float", [&] { return ct->find_first_float(c["f?"], 0.75f); });
+        ff("ff float null pattern", [&] { return ct->find_first_float(c["f?"], null::get_null_float<float>()); });
+        ff("ff opt float", [&] { return ct->find_first(c["f?"], util::Optional<float>(1.25f)); });
+        ff("ff opt float null", [&] { return ct->find_first(c["f?"], util::Optional<float>()); });
+        ff("ff double", [&] { return ct->find_first_double(c["d?"], -4.5); });
+        ff("ff opt double null", [&] { return ct->find_first(c["d?"], util::Optional<double>()); });
+        ff("ff null template", [&] { return ct->find_first(c["d?"], null()); });
+        ff("ff null", [&] { return ct->find_first_null(c["s?"]); });
+        ff("ff string", [&] { return ct->find_first_string(c["s"], "delta"); });
+        ff("ff string?", [&] { return ct->find_first_string(c["s?"], "x"); });
+        ff("ff string null", [&] { return ct->find_first_string(c["s?"], StringData()); });
+        ff("ff binary", [&] { return ct->find_first_binary(c["bin?"], BinaryData("b\0in", 4)); });
+        ff("ff timestamp", [&] { return ct->find_first_timestamp(c["ts?"], Timestamp(1006, 6)); });
+        ff("ff timestamp null", [&] { return ct->find_first_timestamp(c["ts?"], Timestamp()); });
+        ff("ff decimal", [&] { return ct->find_first_decimal(c["dec?"], Decimal128(5) / Decimal128(8)); });
+        ff("ff object_id", [&] { return ct->find_first_object_id(c["oid"], oid3); });
+        ff("ff opt oid", [&] { return ct->find_first(c["oid?"], util::Optional<ObjectId>(oid3)); });
+        ff("ff opt oid null", [&] { return ct->find_first(c["oid?"], util::Optional<ObjectId>()); });
+        ff("ff uuid", [&] { return ct->find_first_uuid(c["uuid"], uu2); });
+        ff("ff opt uuid", [&] { return ct->find_first(c["uuid?"], util::Optional<UUID>(uu2)); });
+        ff("ff opt uuid null", [&] { return ct->find_first(c["uuid?"], util::Optional<UUID>()); });
+        ff("ff mixed", [&] { return ct->find_first(c["m?"], Mixed(2.5)); });
+        ff("ff mixed str", [&] { return ct->find_first(c["m?"], Mixed("mx")); });
+        ff("ff link", [&] { return ct->find_first(c["link"], p->get_objkey_from_primary_key(int64_t(30))); });
+        ff("ff pk", [&] { return p->find_first_int(p->get_primary_key_column(), 40); });
+        ff("ff pk missing", [&] { return p->find_first_int(p->get_primary_key_column(), 41); });
+        ff("ff bad column", [&] { return ct->find_first_int(ColKey(), 1); });
+        gr_try("counts", [&] {
+            std::printf("    int %zu string %zu float %zu double %zu dec %zu dec-null %zu\n", ct->count_int(c["i"], -1),
+                        ct->count_string(c["s"], "beta"), ct->count_float(c["f?"], 0.5f),
+                        ct->count_double(c["d?"], -1.5), ct->count_decimal(c["dec?"], Decimal128(2) / Decimal128(8)),
+                        ct->count_decimal(c["dec?"], Decimal128(realm::null())));
+        });
+        if (pass == 0) {
+            gr_try("add indexes", [&] {
+                for (auto n : {"i", "i?", "b", "b?", "s", "s?", "ts?", "oid", "oid?", "uuid", "uuid?", "m?", "ls"})
+                    t->add_search_index(c[n]);
+                t->add_fulltext_index(c["ft"]);
+            });
+        }
+    }
+    auto tv_print = [&](const char* label, auto f) {
+        gr_try(label, [&] {
+            TableView tv = f();
+            std::printf("    n %zu:", tv.size());
+            for (size_t i = 0; i < tv.size(); ++i)
+                std::printf(" %lld", (long long)tv.get_key(i).value);
+            std::printf("\n");
+        });
+    };
+    tv_print("find_all int", [&] { return t->find_all_int(c["i"], 1); });
+    tv_print("find_all int const", [&] { return ct->find_all_int(c["i"], 1); });
+    tv_print("find_all bool", [&] { return t->find_all_bool(c["b"], true); });
+    tv_print("find_all bool const", [&] { return ct->find_all_bool(c["b"], true); });
+    tv_print("find_all float", [&] { return t->find_all_float(c["f?"], 1.0f); });
+    tv_print("find_all float const", [&] { return ct->find_all_float(c["f?"], 1.0f); });
+    tv_print("find_all double", [&] { return t->find_all_double(c["d?"], -1.5); });
+    tv_print("find_all double const", [&] { return ct->find_all_double(c["d?"], -1.5); });
+    tv_print("find_all string", [&] { return t->find_all_string(c["s"], "alpha"); });
+    tv_print("find_all string const", [&] { return ct->find_all_string(c["s"], "alpha"); });
+    tv_print("find_all null", [&] { return t->find_all_null(c["s?"]); });
+    tv_print("find_all null const", [&] { return ct->find_all_null(c["i?"]); });
+    tv_print("find_all binary", [&] { return t->find_all_binary(c["bin?"], BinaryData("b\0in", 4)); });
+    tv_print("find_all binary const", [&] { return ct->find_all_binary(c["bin?"], BinaryData()); });
+    tv_print("find_all fulltext", [&] { return ct->find_all_fulltext(c["ft"], "beta"); });
+    tv_print("find_all fulltext no index", [&] { return ct->find_all_fulltext(c["s?"], "x"); });
+    tv_print("sorted col", [&] { return t->get_sorted_view(c["i"], false); });
+    tv_print("sorted col const", [&] { return ct->get_sorted_view(c["s"], true); });
+    tv_print("sorted desc", [&] { return t->get_sorted_view(SortDescriptor({{c["s"]}, {c["i"]}}, {true, false})); });
+    tv_print("sorted desc const", [&] { return ct->get_sorted_view(SortDescriptor({{c["d?"]}}, {false})); });
+    tv_print("sorted bad col", [&] { return t->get_sorted_view(ColKey(), true); });
+    gr_try("where dictionary", [&] {
+        auto d = t->get_object(keys[3]).get_dictionary(c["dm"]);
+        auto q = t->where(d);
+        std::printf("    count %zu\n", q.count());
+    });
+    gr_try("enumerate", [&] {
+        std::printf("    before %d unique %zu\n", t->is_enumerated(c["s"]), t->get_num_unique_values(c["s"]));
+        t->enumerate_string_column(c["s"]);
+        t->enumerate_string_column(c["s"]);
+        t->enumerate_string_column(c["ls"]);
+        t->enumerate_string_column(c["i"]);
+        std::printf("    after %d unique %zu other %zu\n", t->is_enumerated(c["s"]), t->get_num_unique_values(c["s"]),
+                    t->get_num_unique_values(c["s?"]));
+    });
+    gr_try("enumerate bad column", [&] { t->enumerate_string_column(ColKey()); });
+    gr_try("incoming links", [&] {
+        for (auto tt : {p, e, t}) {
+            auto v = tt->get_incoming_link_columns();
+            std::printf("    %zu:", v.size());
+            for (auto& [tk, ck] : v)
+                std::printf(" %u/%llx", tk.value, (unsigned long long)ck.value);
+            std::printf("\n");
+        }
+    });
+    gr_try("backlink origin", [&] {
+        auto r1 = p->find_backlink_origin("class_T", "link");
+        auto r2 = p->find_backlink_origin("class_T", "nope");
+        auto r3 = p->find_backlink_origin("class_X", "link");
+        std::printf("    %d %s %llx | %d | %d\n", bool(r1), r1 ? r1->first->get_name().data() : "-",
+                    r1 ? (unsigned long long)r1->second.value : 0ull, bool(r2), bool(r3));
+    });
+    gr_try("opposite column", [&] {
+        std::printf("    %llx %llx %llx\n", (unsigned long long)t->find_opposite_column(c["link"]).value,
+                    (unsigned long long)p->find_opposite_column(c["link"]).value,
+                    (unsigned long long)p->find_opposite_column(ColKey()).value);
+    });
+    gr_try("is_list", [&] {
+        std::printf("    %d %d %d\n", t->is_list(c["ls"]), t->is_list(c["i"]), t->is_list(c["dm"]));
+    });
+    gr_try("global keys", [&] {
+        Obj a = g->create_object(GlobalKey(7, 3));
+        Obj b = g->create_object(GlobalKey(7, 3));
+        std::printf("    %lld %lld\n", (long long)a.get_key().value, (long long)b.get_key().value);
+        std::printf("    objkey %lld %lld %lld\n", (long long)g->get_objkey(GlobalKey(7, 3)).value,
+                    (long long)g->get_objkey(GlobalKey(8, 3)).value,
+                    (long long)g->get_objkey(GlobalKey(uint64_t(1) << 40, 3)).value);
+        ObjKey tk = g->get_objkey_from_global_key(GlobalKey(9, 4));
+        std::printf("    tombstone %lld unres %d n %zu\n", (long long)tk.value, tk.is_unresolved(), g->nb_unresolved());
+        ObjKey ek = g->get_objkey_from_global_key(GlobalKey(7, 3));
+        std::printf("    existing %lld\n", (long long)ek.value);
+        Obj rez = g->create_object(GlobalKey(9, 4), {{c["gx"], int64_t(5)}});
+        std::printf("    resurrected %lld n %zu size %zu\n", (long long)rez.get_key().value, g->nb_unresolved(), g->size());
+    });
+    gr_try("global key on pk table", [&] { p->create_object(GlobalKey(1, 1)); });
+    gr_try("global key on embedded", [&] { e->create_object(GlobalKey(1, 1)); });
+    gr_try("create_objects", [&] {
+        std::vector<ObjKey> ks;
+        g->create_objects(5, ks);
+        g->create_objects(std::vector<ObjKey>{ObjKey(1000), ObjKey(1001)});
+        std::printf("    %zu:", ks.size());
+        for (auto k : ks)
+            std::printf(" %lld", (long long)k.value);
+        std::printf(" size %zu\n", g->size());
+    });
+    gr_try("remove_object_recursive", [&] {
+        t->remove_object_recursive(keys[0]);
+        p->remove_object_recursive(p->get_objkey_from_primary_key(int64_t(50)));
+        std::printf("    t %zu p %zu e %zu\n", t->size(), p->size(), e->size());
+    });
+    gr_try("dump_objects", [&] {
+        std::cout.flush();
+        g->dump_objects();
+        std::cout.flush();
+    });
+    auto agg = [&](const char* label, ColKey col) {
+        gr_try(label, [&] {
+            ObjKey mk, xk;
+            size_t cnt = 0;
+            auto mn = t->min(col, &mk);
+            auto mx = t->max(col, &xk);
+            auto sm = t->sum(col);
+            auto av = t->avg(col, &cnt);
+            std::ostringstream os;
+            os << (mn ? *mn : Mixed("none")) << "@" << mk.value << " " << (mx ? *mx : Mixed("none")) << "@" << xk.value
+               << " " << (sm ? *sm : Mixed("none")) << " " << (av ? *av : Mixed("none")) << " n " << cnt;
+            std::printf("    %s\n", os.str().c_str());
+        });
+    };
+    for (auto n : {"i", "i?", "f?", "d?", "dec?", "ts?", "m?", "s"})
+        agg(n, c[n]);
+    gr_try("nullability int", [&] {
+        ColKey k = t->set_nullability(c["i"], true, false);
+        std::printf("    %llx nullable %d\n", (unsigned long long)k.value, t->is_nullable(k));
+        c["i"] = t->set_nullability(k, false, true);
+        std::printf("    back %llx\n", (unsigned long long)c["i"].value);
+    });
+    gr_try("nullability string? throw", [&] { t->set_nullability(c["s?"], false, true); });
+    gr_try("nullability string? nothrow", [&] {
+        c["s?"] = t->set_nullability(c["s?"], false, false);
+        std::printf("    ff empty %lld\n", (long long)t->find_first_string(c["s?"], "").value);
+    });
+    gr_try("nullability list", [&] {
+        c["li?"] = t->set_nullability(c["li?"], false, false);
+        c["li"] = t->set_nullability(c["li"], true, false);
+        std::printf("    %d %d\n", t->is_nullable(c["li?"]), t->is_nullable(c["li"]));
+    });
+    gr_try("nullability others", [&] {
+        for (auto n : {"b?", "f?", "d?", "bin?", "ts?", "dec?", "oid?", "uuid?"})
+            c[n] = t->set_nullability(c[n], false, false);
+        for (auto n : {"oid", "uuid", "b"})
+            c[n] = t->set_nullability(c[n], true, false);
+    });
+    gr_try("nullability same", [&] { t->set_nullability(c["s"], false, false); });
+    gr_try("nullability pk", [&] { p->set_nullability(p->get_primary_key_column(), true, false); });
+    gr_try("set pk", [&] {
+        g->set_primary_key_column(c["gx"]);
+    });
+    gr_try("set pk unique", [&] {
+        auto k = t->add_column(type_Int, "u");
+        int64_t v = 0;
+        for (auto o : *t)
+            o.set(k, v++);
+        t->set_primary_key_column(k);
+        std::printf("    pk %llx\n", (unsigned long long)t->get_primary_key_column().value);
+        t->set_primary_key_column(ColKey());
+    });
+    gr_try("table equality", [&] {
+        std::printf("    %d %d\n", *t == *t, *t == *g);
+    });
+    gr_try("table equality multi-leaf", [&] {
+        // > 256 rows: the iterator loads a second leaf while comparing.
+        auto m1 = tr->add_table("class_M1");
+        auto m2 = tr->add_table("class_M2");
+        auto x1 = m1->add_column(type_Int, "x");
+        auto x2 = m2->add_column(type_Int, "x");
+        for (int i = 0; i < 600; ++i) {
+            m1->create_object(ObjKey(i)).set(x1, int64_t(i * 3));
+            m2->create_object(ObjKey(i)).set(x2, int64_t(i == 599 ? -1 : i * 3));
+        }
+        std::printf("    self %d other %d\n", *m1 == *m1, *m1 == *m2);
+        m2->get_object(ObjKey(599)).set(x2, int64_t(599 * 3));
+        std::printf("    equal copy %d\n", *m1 == *m2);
+    });
+    gr_try("schema after", [&] {
+        std::ostringstream os;
+        t->schema_to_json(os);
+        std::printf("    %s\n", os.str().c_str());
+    });
+    gr_try("free-standing", [&] {
+        Table ft;
+        auto x = ft.add_column(type_Int, "x");
+        auto s = ft.add_column(type_String, "s", true);
+        for (int i = 0; i < 5; ++i)
+            ft.create_object().set(x, int64_t(i * i)).set(s, i % 2 ? StringData("q") : StringData());
+        ft.add_search_index(s);
+        std::printf("    size %zu ff %lld count %zu\n", ft.size(), (long long)ft.find_first_int(x, 9).value,
+                    ft.count_string(s, "q"));
+        std::ostringstream os;
+        ft.schema_to_json(os);
+        std::printf("    %s\n", os.str().c_str());
+    });
+    gr_try("remove index and clear", [&] {
+        t->remove_search_index(c["s"]);
+        t->remove_search_index(c["ls"]);
+        t->verify();
+        t->clear();
+        std::printf("    size %zu\n", t->size());
+    });
+    tr->commit();
+    tr.reset();
+    db.reset();
+    DB::delete_files(path, nullptr, true);
+}
+
+void table_checks()
+{
+    std::printf("table:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "table fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RTBL_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "table child");
+}
+
 int main()
 {
     if (std::getenv("RDICT_CHILD")) {
         g_alloc_log = false;
         dict_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("RTBL_CHILD")) {
+        g_alloc_log = false;
+        tbl_child();
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
@@ -11838,6 +12252,7 @@ int main()
     query_expression_checks();
     obj_checks();
     collection_parent_checks();
+    table_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

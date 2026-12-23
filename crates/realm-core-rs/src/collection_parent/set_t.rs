@@ -68,6 +68,9 @@ pub(crate) struct OptBoolArg {
     pub v: u8,
     pub e: bool,
 }
+const _: () = assert!(core::mem::size_of::<Pair>() == 16 && core::mem::align_of::<Pair>() == 8);
+const _: () = assert!(core::mem::size_of::<OptBoolArg>() == 2);
+const _: () = assert!(core::mem::size_of::<Iter<i64>>() == 24 && core::mem::size_of::<Iter<[u64; 2]>>() == 32);
 
 const GET_MSG: &[u8] = b"get()\0";
 const SET_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/set.hpp\0");
@@ -87,6 +90,12 @@ extern "C-unwind" {
     fn throw_invalid_null(this: *mut u8);
     #[link_name = "_ZN5realm14ArrayTimestampC2ERNS_9AllocatorE"]
     fn array_timestamp_c2(this: *mut u8, alloc: *mut u8);
+    #[link_name = "_ZN5realm11ArrayStringC2ERNS_9AllocatorE"]
+    fn array_string_c2(this: *mut u8, alloc: *mut u8);
+    #[link_name = "_ZN5realm11ArrayBinaryC2ERNS_9AllocatorE"]
+    fn array_binary_c2(this: *mut u8, alloc: *mut u8);
+    #[link_name = "_ZN5realm10ArrayMixedC2ERNS_9AllocatorE"]
+    fn array_mixed_c2(this: *mut u8, alloc: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm13BPlusTreeLeafE"]
@@ -177,6 +186,12 @@ unsafe fn new_tree<E: Elem>(alloc: *mut u8) -> *mut u8 {
     let g = Free(p, E::TREE_SIZE);
     super::check_alloc(alloc);
     core::mem::forget(g);
+    construct_tree::<E>(p, alloc);
+    p
+}
+
+/// `BPlusTree<T>(alloc)` at `p` (the inline constructor's stores).
+pub(crate) unsafe fn construct_tree<E: Elem>(p: *mut u8, alloc: *mut u8) {
     core::ptr::write_bytes(p, 0, E::TREE_SIZE);
     let tv = E::tree_vt();
     let lv = E::leaf_vt();
@@ -206,17 +221,30 @@ unsafe fn new_tree<E: Elem>(alloc: *mut u8) -> *mut u8 {
             wr(p, 0x90, lv.add(0xa0 + d + 0x40));
             wr::<*mut u8>(p, 0x70, alloc);
         }
-        Leaf::Timestamp => {
+        Leaf::Timestamp | Leaf::Mixed => {
             wr(p, 0x40, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
-            // ArrayTimestamp(alloc) does not throw either.
-            array_timestamp_c2(p.add(0x50), alloc);
+            // ArrayTimestamp(alloc) / ArrayMixed(alloc) do not throw either.
+            if matches!(E::LEAF, Leaf::Mixed) {
+                array_mixed_c2(p.add(0x50), alloc);
+            } else {
+                array_timestamp_c2(p.add(0x50), alloc);
+            }
             wr(p, 0x40, lv.add(0x10));
             wr(p, 0x50, lv.add(0xa0));
             wr(p, 0x58, lv.add(0xe8));
             wr(p, 0x90, lv.add(0x128));
         }
+        Leaf::Str | Leaf::Bin => {
+            wr(p, 0x40, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
+            if matches!(E::LEAF, Leaf::Str) {
+                array_string_c2(p.add(0x50), alloc);
+            } else {
+                array_binary_c2(p.add(0x50), alloc);
+            }
+            wr(p, 0x40, lv.add(0x10));
+            wr(p, 0x50, lv.add(0xa0));
+        }
     }
-    p
 }
 
 /// `UpdateStatus Set<T>::init_from_parent(bool allow_create) const`
@@ -317,6 +345,9 @@ pub(crate) unsafe fn find<E: Elem>(this: *mut u8, value: E::V) -> usize {
 
 /// `size_t Set<T>::find_any(Mixed value) const`
 pub(crate) unsafe fn find_any<E: Elem>(this: *mut u8, value: M) -> usize {
+    if E::MIXED {
+        return find::<E>(this, E::from_mixed(&value));
+    }
     if value.m_type == 0 {
         if rd::<u8>(this, NULLABLE) == 0 {
             return usize::MAX;
@@ -331,6 +362,10 @@ pub(crate) unsafe fn find_any<E: Elem>(this: *mut u8, value: M) -> usize {
 
 /// `Set<T>::do_insert(ndx, value)`
 unsafe fn do_insert<E: Elem>(this: *mut u8, ndx: usize, value: E::V) {
+    if E::MIXED {
+        crate::set::mixed_do_insert(this, ndx, core::mem::transmute_copy(&value));
+        return;
+    }
     if E::LINK {
         let v: super::elem::Link = core::mem::transmute_copy(&value);
         crate::set::objlink_do_insert(this, ndx, core::mem::transmute(v));
@@ -346,6 +381,10 @@ unsafe fn do_insert<E: Elem>(this: *mut u8, ndx: usize, value: E::V) {
 
 /// `Set<T>::do_erase(ndx)`
 unsafe fn do_erase<E: Elem>(this: *mut u8, ndx: usize) {
+    if E::MIXED {
+        crate::set::mixed_do_erase(this, ndx);
+        return;
+    }
     if E::LINK {
         crate::set::objlink_do_erase(this, ndx);
         return;
@@ -396,6 +435,9 @@ pub(crate) unsafe fn erase_null<E: Elem>(this: *mut u8) -> Pair {
     erase::<E>(this, E::default_value(rd::<u8>(this, NULLABLE) != 0))
 }
 pub(crate) unsafe fn insert_any<E: Elem>(this: *mut u8, value: M) -> Pair {
+    if E::MIXED {
+        return insert::<E>(this, E::from_mixed(&value));
+    }
     if value.m_type == 0 {
         insert_null::<E>(this)
     } else {
@@ -403,6 +445,9 @@ pub(crate) unsafe fn insert_any<E: Elem>(this: *mut u8, value: M) -> Pair {
     }
 }
 pub(crate) unsafe fn erase_any<E: Elem>(this: *mut u8, value: M) -> Pair {
+    if E::MIXED {
+        return erase::<E>(this, E::from_mixed(&value));
+    }
     if value.m_type == 0 {
         erase_null::<E>(this)
     } else {
@@ -417,9 +462,13 @@ pub(crate) unsafe fn clear<E: Elem>(this: *mut u8) {
         if !repl.is_null() {
             crate::set::clear_repl(this, repl);
         }
-        let t = tree(this);
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(t, TREE_CLEAR_VSLOT));
-        f(t);
+        if E::MIXED {
+            crate::set::mixed_do_clear(this);
+        } else {
+            let t = tree(this);
+            let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(t, TREE_CLEAR_VSLOT));
+            f(t);
+        }
         bump_content_version(this);
     }
 }
@@ -508,11 +557,21 @@ unsafe fn bptree_sum<E: Elem>(this: *mut u8, kind: SumKind) -> (SumAcc, usize) {
     let mut acc = match kind {
         SumKind::Int => SumAcc::I(0),
         SumKind::Double => SumAcc::D(0.0),
-        SumKind::Decimal => SumAcc::Dec(dec_zero()),
+        SumKind::Decimal | SumKind::Mixed => SumAcc::Dec(dec_zero()),
     };
     let mut cnt = 0usize;
     for i in 0..n {
         let v = E::get_uncached(t, i);
+        if kind == SumKind::Mixed {
+            // Sum<Mixed>: every value accumulate_numeric_to accepts.
+            let m = E::to_mixed(v);
+            if let SumAcc::Dec(d) = &mut acc {
+                if crate::mixed::accumulate_numeric_to((&raw const m).cast(), (d as *mut Decimal128).cast()) {
+                    cnt += 1;
+                }
+            }
+            continue;
+        }
         if let Some(a) = E::agg(&v) {
             match (&mut acc, a) {
                 // m_result = make_unsigned_t<T>(m_result) + value
@@ -569,7 +628,7 @@ pub(crate) unsafe fn sum<E: Elem>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut u
     let zero = match kind {
         SumKind::Int => SumAcc::I(0),
         SumKind::Double => SumAcc::D(0.0),
-        SumKind::Decimal => SumAcc::Dec(dec_zero()),
+        SumKind::Decimal | SumKind::Mixed => SumAcc::Dec(dec_zero()),
     };
     put(ret, Some(acc_mixed(zero)))
 }

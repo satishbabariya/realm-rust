@@ -2857,3 +2857,71 @@ pub static FILTER_DESCRIPTOR_VTABLE: [Slot; 13] = [
     f!(base_execute_indexpairs),
     f!(filter_execute),
 ];
+
+/// `std::vector<ExtendedColumnKey>::_M_realloc_insert(pos, ExtendedColumnKey&&)`.
+/// `ExtendedColumnKey` declares a copy constructor and no move constructor,
+/// so the inserted value and both halves of the old range are copied.
+#[export_name = "_ZNSt6vectorIN5realm17ExtendedColumnKeyESaIS1_EE17_M_realloc_insertIJS1_EEEvN9__gnu_cxx17__normal_iteratorIPS1_S3_EEDpOT_"]
+pub unsafe extern "C-unwind" fn veck_realloc_insert(v: *mut u8, pos: *mut u8, val: *mut u8) {
+    let old_b = vbegin(v);
+    let old_e = vend(v);
+    let n = vlen(v, ECK);
+    let len = grow_len(n, (isize::MAX as usize) / ECK);
+    let before = (pos as usize - old_b as usize) / ECK;
+    let nb = operator_new(len * ECK);
+    // Covers everything constructed in the new buffer so far; the elements
+    // are contiguous except for the gap before the inserted one, which the
+    // guard closes by construction order (inserted first, then the halves).
+    struct Guard {
+        nb: *mut u8,
+        bytes: usize,
+        ins: *mut u8,
+        ins_done: bool,
+        lo_end: *mut u8,
+        hi_end: *mut u8,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                let mut p = self.nb;
+                while p != self.lo_end {
+                    eck_destroy(p);
+                    p = p.add(ECK);
+                }
+                if self.ins_done {
+                    eck_destroy(self.ins);
+                }
+                let mut p = self.ins.add(ECK);
+                while p != self.hi_end {
+                    eck_destroy(p);
+                    p = p.add(ECK);
+                }
+                operator_delete(self.nb, self.bytes);
+            }
+        }
+    }
+    let ins = nb.add(before * ECK);
+    let mut g = Guard { nb, bytes: len * ECK, ins, ins_done: false, lo_end: nb, hi_end: ins.add(ECK) };
+    eck_copy(ins, val);
+    g.ins_done = true;
+    let mut s = old_b;
+    while s != pos {
+        eck_copy(g.lo_end, s);
+        g.lo_end = g.lo_end.add(ECK);
+        s = s.add(ECK);
+    }
+    while s != old_e {
+        eck_copy(g.hi_end, s);
+        g.hi_end = g.hi_end.add(ECK);
+        s = s.add(ECK);
+    }
+    let fin = g.hi_end;
+    core::mem::forget(g);
+    let mut p = old_b;
+    while p != old_e {
+        eck_destroy(p);
+        p = p.add(ECK);
+    }
+    vfree(v);
+    vset(v, nb, fin, nb.add(len * ECK));
+}

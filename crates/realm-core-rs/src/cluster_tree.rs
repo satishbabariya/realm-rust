@@ -153,8 +153,8 @@ const INSTR_SET: i32 = 13; // _impl::instr_Set; instr_SetDefault = 14
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TRef {
-    ptr: u64,
-    ver: u64,
+    pub(crate) ptr: u64,
+    pub(crate) ver: u64,
 }
 
 #[repr(C)]

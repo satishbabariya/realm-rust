@@ -4,7 +4,7 @@ collection_parent.o defines (one line per C++ symbol).
 
     gen_set_exports.py <collection_parent.cpp.o> > exports.rs
 
-`create_collection<SetBase, Set, LnkSet>` instantiates `Set<T>` for fifteen
+`create_collection<SetBase, Set, LnkSet>` instantiates `Set<T>` for eighteen
 element types. Their members are only reachable through the vtables, but the
 vtables (copied slot for slot by gen_rtti.py) name them by their mangled
 names, and those use substitutions that differ from type to type
@@ -35,6 +35,9 @@ TYPES = [
     ('St8optionalIdE', 'OptF64E'),
     ('St8optionalINS_8ObjectIdEE', 'OptOidE'),
     ('St8optionalINS_4UUIDEE', 'OptUuidE'),
+    ('NS_10StringDataE', 'StrE'),
+    ('NS_10BinaryDataE', 'BinE'),
+    ('NS_5MixedE', 'MixE'),
 ]
 
 # Member name -> macro arm. Names not listed are not virtual members of

@@ -272,3 +272,5 @@ mod tests {
         assert_eq!(realm_rs_units_ported(), n);
     }
 }
+#[cfg(not(test))]
+pub mod table;

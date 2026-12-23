@@ -75,6 +75,14 @@ pub(crate) struct OptUuid {
     pub e: bool,
 }
 /// `ObjLink`
+/// `StringData` / `BinaryData`: `{data, size}`, in two registers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Str {
+    pub data: *const u8,
+    pub size: usize,
+}
+const _: () = assert!(core::mem::size_of::<Str>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Link {
@@ -165,6 +173,12 @@ pub(crate) enum Leaf {
     Fixed(usize),
     /// `ArrayTimestamp`, whose constructor is out of line.
     Timestamp,
+    /// `ArrayString` / `ArrayBinary`: out-of-line constructor, one more vptr.
+    Str,
+    Bin,
+    /// `ArrayMixed`: out-of-line constructor, the same vptr stores as
+    /// `ArrayTimestamp`.
+    Mixed,
 }
 
 /// An aggregate-ready value: `RemoveOptional<T>` after `valid_for_agg`.
@@ -175,6 +189,8 @@ pub(crate) enum Agg {
     D(f64),
     Dec(Decimal128),
     T(Ts),
+    /// A `Mixed` element (`Minimum<Mixed>` compares with `Mixed::compare`).
+    M(M),
 }
 
 /// `Sum<RemoveOptional<T>>::ResultType` accumulation.
@@ -185,6 +201,8 @@ pub(crate) enum SumKind {
     /// `double` (float and double elements).
     Double,
     Decimal,
+    /// `Sum<Mixed>`: `accumulate_numeric_to` into a `Decimal128`.
+    Mixed,
 }
 
 pub(crate) trait Elem: 'static {
@@ -199,6 +217,9 @@ pub(crate) trait Elem: 'static {
     /// `ObjLink` sets keep backlinks: `do_insert`/`do_erase` are the set.cpp
     /// members, and inserting a null link into a non-nullable set throws.
     const LINK: bool = false;
+    /// `Set<Mixed>`: the `*_any` members pass the value through, and
+    /// `do_insert`/`do_erase`/`do_clear` are the set.cpp specialisations.
+    const MIXED: bool = false;
 
     unsafe fn tree_vt() -> *const u8;
     unsafe fn leaf_vt() -> *const u8;
@@ -290,6 +311,15 @@ tree_syms! {
     vt_ooid, lvt_ooid, "_ZTVN5realm9BPlusTreeISt8optionalINS_8ObjectIdEEEE", "_ZTVN5realm9BPlusTreeISt8optionalINS_8ObjectIdEEE8LeafNodeE",
         "_ZNK5realm9BPlusTreeISt8optionalINS_8ObjectIdEEE12get_uncachedEm",
         "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeISt8optionalINS_8ObjectIdEEE6insertEmSA_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESG_S3_m";
+    vt_str, lvt_str, "_ZTVN5realm9BPlusTreeINS_10StringDataEEE", "_ZTVN5realm9BPlusTreeINS_10StringDataEE8LeafNodeE",
+        "_ZNK5realm9BPlusTreeINS_10StringDataEE12get_uncachedEm",
+        "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_10StringDataEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m";
+    vt_bin, lvt_bin, "_ZTVN5realm9BPlusTreeINS_10BinaryDataEEE", "_ZTVN5realm9BPlusTreeINS_10BinaryDataEE8LeafNodeE",
+        "_ZNK5realm9BPlusTreeINS_10BinaryDataEE12get_uncachedEm",
+        "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_10BinaryDataEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m";
+    vt_mix, lvt_mix, "_ZTVN5realm9BPlusTreeINS_5MixedEEE", "_ZTVN5realm9BPlusTreeINS_5MixedEE8LeafNodeE",
+        "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm",
+        "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_5MixedEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m";
     vt_ouuid, lvt_ouuid, "_ZTVN5realm9BPlusTreeISt8optionalINS_4UUIDEEEE", "_ZTVN5realm9BPlusTreeISt8optionalINS_4UUIDEEE8LeafNodeE",
         "_ZNK5realm9BPlusTreeISt8optionalINS_4UUIDEEE12get_uncachedEm",
         "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeISt8optionalINS_4UUIDEEE6insertEmSA_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESG_S3_m";
@@ -325,6 +355,12 @@ extern "C-unwind" {
     fn realm_rs_cp_lvt_od() -> *const u8;
     fn realm_rs_cp_vt_ooid() -> *const u8;
     fn realm_rs_cp_lvt_ooid() -> *const u8;
+    fn realm_rs_cp_vt_str() -> *const u8;
+    fn realm_rs_cp_lvt_str() -> *const u8;
+    fn realm_rs_cp_vt_bin() -> *const u8;
+    fn realm_rs_cp_lvt_bin() -> *const u8;
+    fn realm_rs_cp_vt_mix() -> *const u8;
+    fn realm_rs_cp_lvt_mix() -> *const u8;
     fn realm_rs_cp_vt_ouuid() -> *const u8;
     fn realm_rs_cp_lvt_ouuid() -> *const u8;
 
@@ -356,6 +392,18 @@ extern "C-unwind" {
     fn get_od(t: *const u8, n: usize) -> OptF64;
     #[link_name = "_ZNK5realm9BPlusTreeISt8optionalINS_8ObjectIdEEE12get_uncachedEm"]
     fn get_ooid(t: *const u8, n: usize) -> OptOid;
+    #[link_name = "_ZNK5realm9BPlusTreeINS_10StringDataEE12get_uncachedEm"]
+    fn get_str(t: *const u8, n: usize) -> Str;
+    #[link_name = "_ZNK5realm9BPlusTreeINS_10BinaryDataEE12get_uncachedEm"]
+    fn get_bin(t: *const u8, n: usize) -> Str;
+    #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
+    fn get_mix(t: *const u8, n: usize) -> M;
+    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_10StringDataEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
+    fn ins_str(o: *mut u8, n: *mut u8, i: usize) -> usize;
+    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_10BinaryDataEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
+    fn ins_bin(o: *mut u8, n: *mut u8, i: usize) -> usize;
+    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_5MixedEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
+    fn ins_mix(o: *mut u8, n: *mut u8, i: usize) -> usize;
     #[link_name = "_ZNK5realm9BPlusTreeISt8optionalINS_4UUIDEEE12get_uncachedEm"]
     fn get_ouuid(t: *const u8, n: usize) -> OptUuid;
 
@@ -460,6 +508,7 @@ impl Agg {
             (Agg::D(a), Agg::D(b)) => a < b,
             (Agg::Dec(a), Agg::Dec(b)) => unsafe { crate::decimal128::lt(a, b) },
             (Agg::T(a), Agg::T(b)) => ts_lt(a, b),
+            (Agg::M(a), Agg::M(b)) => mixed_cmp(a, b) < 0,
             _ => false,
         }
     }
@@ -471,6 +520,7 @@ impl Agg {
             (Agg::D(a), Agg::D(b)) => a > b,
             (Agg::Dec(a), Agg::Dec(b)) => unsafe { crate::decimal128::gt(a, b) },
             (Agg::T(a), Agg::T(b)) => ts_gt(a, b),
+            (Agg::M(a), Agg::M(b)) => mixed_cmp(a, b) > 0,
             _ => false,
         }
     }
@@ -481,6 +531,7 @@ impl Agg {
             Agg::D(v) => M::double(v),
             Agg::Dec(v) => M::dec(v),
             Agg::T(v) => M::ts(v),
+            Agg::M(v) => v,
         }
     }
 }
@@ -503,6 +554,9 @@ pub(crate) struct OptF32E;
 pub(crate) struct OptF64E;
 pub(crate) struct OptOidE;
 pub(crate) struct OptUuidE;
+pub(crate) struct StrE;
+pub(crate) struct BinE;
+pub(crate) struct MixE;
 
 const INT_TREE: usize = 0xc8;
 const FLOAT_TREE: usize = 0x90;
@@ -1127,5 +1181,184 @@ impl Elem for OptUuidE {
     }
     fn from_mixed(m: &M) -> OptUuid {
         OptUuid { v: m.val(), e: true }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// StringData, BinaryData and Mixed
+
+const MT_STRING: u32 = (L::DataType_String + 1) as u32;
+const MT_BINARY: u32 = (L::DataType_Binary + 1) as u32;
+const STR_TREE: usize = 0x250;
+const BIN_TREE: usize = 0x230;
+const MIX_TREE: usize = 0x488;
+
+/// `int Mixed::compare(const Mixed&) const`
+fn mixed_cmp(a: &M, b: &M) -> i32 {
+    unsafe { crate::mixed::compare((a as *const M).cast(), (b as *const M).cast()) }
+}
+
+/// `operator<(StringData, StringData)` / `operator<(BinaryData, BinaryData)`:
+/// null is smallest, then unsigned bytes, then length.
+fn bytes_lt(a: &Str, b: &Str) -> bool {
+    if a.data.is_null() || b.data.is_null() {
+        return (!a.data.is_null() as u8) < (!b.data.is_null() as u8);
+    }
+    let n = a.size.min(b.size);
+    let cmp = unsafe { core::slice::from_raw_parts(a.data, n).cmp(core::slice::from_raw_parts(b.data, n)) };
+    if cmp == core::cmp::Ordering::Equal && a.size < b.size {
+        return true;
+    }
+    cmp == core::cmp::Ordering::Less
+}
+/// `operator==`: same size, same nullness, same bytes.
+fn bytes_eq(a: &Str, b: &Str) -> bool {
+    a.size == b.size
+        && a.data.is_null() == b.data.is_null()
+        && (a.size == 0 || unsafe { core::slice::from_raw_parts(a.data, a.size) == core::slice::from_raw_parts(b.data, b.size) })
+}
+/// The `""` literal of `BPlusTree<StringData>::default_value(false)`.
+static EMPTY: u8 = 0;
+
+fn bytes_mixed(t: u32, v: Str) -> M {
+    if v.data.is_null() {
+        M::NULL
+    } else {
+        M { m_type: t, _pad: 0, w: [v.data as u64, v.size as u64] }
+    }
+}
+fn mixed_bytes(m: &M) -> Str {
+    if m.m_type == 0 {
+        return Str { data: core::ptr::null(), size: 0 };
+    }
+    Str { data: m.w[0] as *const u8, size: m.w[1] as usize }
+}
+
+impl Elem for StrE {
+    type V = Str;
+    const TREE_SIZE: usize = STR_TREE;
+    const LEAF: Leaf = Leaf::Str;
+    unsafe fn tree_vt() -> *const u8 {
+        realm_rs_cp_vt_str()
+    }
+    unsafe fn leaf_vt() -> *const u8 {
+        realm_rs_cp_lvt_str()
+    }
+    unsafe fn get_uncached(t: *const u8, n: usize) -> Str {
+        get_str(t, n)
+    }
+    fn insert_fun() -> *const u8 {
+        ins_str as *const u8
+    }
+    fn is_null(v: &Str) -> bool {
+        v.data.is_null()
+    }
+    fn eq(a: &Str, b: &Str) -> bool {
+        bytes_eq(a, b)
+    }
+    fn lt(a: &Str, b: &Str) -> bool {
+        bytes_lt(a, b)
+    }
+    fn default_value(nullable: bool) -> Str {
+        if nullable {
+            Str { data: core::ptr::null(), size: 0 }
+        } else {
+            Str { data: &raw const EMPTY, size: 0 }
+        }
+    }
+    fn to_mixed(v: Str) -> M {
+        bytes_mixed(MT_STRING, v)
+    }
+    fn from_mixed(m: &M) -> Str {
+        mixed_bytes(m)
+    }
+}
+
+impl Elem for BinE {
+    type V = Str;
+    const TREE_SIZE: usize = BIN_TREE;
+    const LEAF: Leaf = Leaf::Bin;
+    unsafe fn tree_vt() -> *const u8 {
+        realm_rs_cp_vt_bin()
+    }
+    unsafe fn leaf_vt() -> *const u8 {
+        realm_rs_cp_lvt_bin()
+    }
+    unsafe fn get_uncached(t: *const u8, n: usize) -> Str {
+        get_bin(t, n)
+    }
+    fn insert_fun() -> *const u8 {
+        ins_bin as *const u8
+    }
+    fn is_null(v: &Str) -> bool {
+        v.data.is_null()
+    }
+    fn eq(a: &Str, b: &Str) -> bool {
+        bytes_eq(a, b)
+    }
+    fn lt(a: &Str, b: &Str) -> bool {
+        bytes_lt(a, b)
+    }
+    fn default_value(nullable: bool) -> Str {
+        if nullable {
+            Str { data: core::ptr::null(), size: 0 }
+        } else {
+            Str { data: &raw const EMPTY, size: 0 }
+        }
+    }
+    fn to_mixed(v: Str) -> M {
+        bytes_mixed(MT_BINARY, v)
+    }
+    fn from_mixed(m: &M) -> Str {
+        mixed_bytes(m)
+    }
+}
+
+impl Elem for MixE {
+    type V = M;
+    const TREE_SIZE: usize = MIX_TREE;
+    const LEAF: Leaf = Leaf::Mixed;
+    const MINMAX: bool = true;
+    const SUM: Option<SumKind> = Some(SumKind::Mixed);
+    const MIXED: bool = true;
+    unsafe fn tree_vt() -> *const u8 {
+        realm_rs_cp_vt_mix()
+    }
+    unsafe fn leaf_vt() -> *const u8 {
+        realm_rs_cp_lvt_mix()
+    }
+    unsafe fn get_uncached(t: *const u8, n: usize) -> M {
+        get_mix(t, n)
+    }
+    fn insert_fun() -> *const u8 {
+        ins_mix as *const u8
+    }
+    fn is_null(v: &M) -> bool {
+        v.m_type == 0
+    }
+    fn eq(a: &M, b: &M) -> bool {
+        mixed_cmp(a, b) == 0
+    }
+    fn lt(a: &M, b: &M) -> bool {
+        mixed_cmp(a, b) < 0
+    }
+    fn default_value(_: bool) -> M {
+        M::NULL
+    }
+    fn to_mixed(v: M) -> M {
+        v
+    }
+    fn from_mixed(m: &M) -> M {
+        *m
+    }
+    /// `valid_for_agg(Mixed)`: not null, and not a NaN decimal.
+    fn agg(v: &M) -> Option<Agg> {
+        if v.m_type == 0 {
+            return None;
+        }
+        if v.m_type == MT_DECIMAL && unsafe { crate::decimal128::is_nan(v.w.as_ptr().cast()) } {
+            return None;
+        }
+        Some(Agg::M(*v))
     }
 }
