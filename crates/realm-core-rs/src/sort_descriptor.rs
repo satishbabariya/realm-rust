@@ -697,9 +697,16 @@ unsafe fn bv_check_len(size: usize, n: usize, what: &'static [u8]) -> usize {
         len
     }
 }
-/// `_M_allocate(len)`: `_S_nword(len)` words, left uninitialized.
+/// `_M_allocate(len)`: `_S_nword(len)` words. libstdc++ leaves them
+/// uninitialized; they are zeroed here because the partial-word writers
+/// (`bit_set`, `bv_fill`) read the word before updating it, and reading
+/// uninitialized memory is UB in Rust. Bits past `size()` are never read, so
+/// the zeroes are not observable.
 unsafe fn bv_allocate(len: usize) -> *mut u64 {
-    operator_new(len.div_ceil(64) * 8) as *mut u64
+    let words = len.div_ceil(64);
+    let p = operator_new(words * 8) as *mut u64;
+    core::ptr::write_bytes(p, 0, words);
+    p
 }
 /// `_M_copy_aligned(begin, pos, q)`: whole words, then bit by bit.
 unsafe fn bv_copy_aligned(src: *const u64, n: usize, dst: *mut u64) {
