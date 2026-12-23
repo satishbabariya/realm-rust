@@ -30,9 +30,9 @@ use crate::cxx::{operator_new, PendingException};
 use crate::db::{sp_add_ref, sp_release};
 
 mod agg;
-mod json;
+pub(crate) mod json;
 mod links;
-mod nested;
+pub(crate) mod nested;
 mod rtti;
 pub(crate) mod tree;
 
@@ -266,8 +266,8 @@ impl ObjLink {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TableRef {
-    ptr: *mut u8,
-    ver: u64,
+    pub(crate) ptr: *mut u8,
+    pub(crate) ver: u64,
 }
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 

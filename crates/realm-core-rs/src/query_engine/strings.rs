@@ -1184,6 +1184,7 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_search_index_init(this: *mu
 
     if (*(lm.add(LM_KEYS) as *const CxxVec<ECK_SIZE>)).len() != 0 {
         let mut tmp = KeySet::new();
+        tmp.init();
         let n = (*matches).len();
         for i in 0..n {
             let k: i64 = rd((*matches).begin, i * 8);
@@ -1223,13 +1224,16 @@ struct KeySet {
     count: usize,
 }
 impl KeySet {
-    fn new() -> Box<KeySet> {
-        // Boxed so the header (which nodes point back to) never moves.
-        let mut s = Box::new(KeySet { header: [0; 4], count: 0 });
-        let h = s.header.as_mut_ptr() as u64;
-        s.header[2] = h;
-        s.header[3] = h;
-        s
+    /// An empty set. Call `init` once the value is at its final place on
+    /// the stack: the header's left/right point at the header itself, so it
+    /// must not move after that (the upstream set is a stack local too).
+    fn new() -> KeySet {
+        KeySet { header: [0; 4], count: 0 }
+    }
+    fn init(&mut self) {
+        let h = self.header.as_mut_ptr() as u64;
+        self.header[2] = h;
+        self.header[3] = h;
     }
     fn hdr(&mut self) -> *mut u8 {
         self.header.as_mut_ptr().cast()

@@ -53,8 +53,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZN5realm15InvalidArgumentC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
     fn invalid_argument_ctor(this: *mut u8, len: usize, data: *const u8);
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9push_backEc"]
-    fn string_push_back(s: *mut u8, c: i32);
 }
 
 const _: () = assert!(
@@ -768,7 +766,7 @@ pub unsafe extern "C-unwind" fn tokenizer_get_search_tokens(out: *mut u8, this: 
         if *((ptr + len - 1) as *const u8) == b'*' {
             let mut s = LocalString::new();
             s.init_from(token(this));
-            string_push_back(s.ptr(), b'*' as i32);
+            crate::serializer::string_push_back(s.ptr(), b'*');
             set_insert_copy(includes.t, s.bytes());
             s.destroy();
         } else {

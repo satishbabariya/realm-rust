@@ -31,7 +31,7 @@ use core::ptr::null_mut;
 
 mod catch;
 mod import;
-mod replicate;
+pub(crate) mod replicate;
 mod statics;
 
 pub(crate) use statics::init_statics;

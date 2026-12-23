@@ -209,7 +209,7 @@ fn vt_lst_mixed() -> *const u8 {
 }
 
 /// `Lst<Mixed>` (0xe0), as `link_translator.rs` lays it out.
-pub(super) const LST_SIZE: usize = 0xe0;
+pub(crate) const LST_SIZE: usize = 0xe0;
 const LST_OCP: usize = 0x10;
 const LST_OBJ: usize = 0x30;
 const LST_COL_PARENT: usize = 0x70;
@@ -251,14 +251,14 @@ const _: () = assert!(LST_CP == CP && LST_LEVEL == LEVEL);
 
 /// `Dictionary(CollectionParent& parent, Index index)` at `d`. The key type
 /// stays `type_String` (`get_key_type` is not called).
-pub(super) unsafe fn ctor_parent(d: *mut u8, parent: *mut u8, index: u64) {
+pub(crate) unsafe fn ctor_parent(d: *mut u8, parent: *mut u8, index: u64) {
     set_dict_vptrs(d);
     cbi_from_parent(d, parent, index);
     cp_and_members(d, 0);
 }
 
 /// `Lst<Mixed>(CollectionParent& parent, Index index)` at `l`.
-pub(super) unsafe fn lst_ctor_parent(l: *mut u8, parent: *mut u8, index: u64) {
+pub(crate) unsafe fn lst_ctor_parent(l: *mut u8, parent: *mut u8, index: u64) {
     let vt = vt_lst_mixed();
     wr(l, 0, vt.add(0x10));
     wr(l, 8, vt.add(0x1d8));
@@ -292,7 +292,7 @@ extern "C-unwind" {
     #[link_name = "_ZNK5realm3LstINS_5MixedEE16remove_backlinksERNS_12CascadeStateE"]
     pub(super) fn lst_mixed_remove_backlinks(l: *const u8, state: *mut u8) -> bool;
     #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    pub(super) fn lst_mixed_d1(l: *mut u8);
+    pub(crate) fn lst_mixed_d1(l: *mut u8);
     #[link_name = "_ZN5realm3LstINS_5MixedEE7nullifyENS_7ObjLinkE"]
     pub(super) fn lst_mixed_nullify(l: *mut u8, link: ObjLink) -> bool;
     #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]

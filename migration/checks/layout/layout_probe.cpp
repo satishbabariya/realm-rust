@@ -652,6 +652,7 @@ int main()
     std::printf("pub const col_attr_List: i64 = %d;\n", int(col_attr_List));
     std::printf("pub const Table_max_column_name_length: usize = %zu;\n", size_t(Table::max_column_name_length));
     std::printf("pub const ErrorCodes_InvalidName: i32 = %d;\n", int(ErrorCodes::InvalidName));
+    std::printf("pub const ErrorCodes_MalformedJson: i32 = %d;\n", int(ErrorCodes::MalformedJson));
     SZ(InvalidArgument);
     std::printf("pub const STD_STRING_SIZE: usize = %zu;\n", sizeof(std::string));
 
@@ -1674,6 +1675,7 @@ int main()
         std::printf("pub const Logger_max_width_of_value: usize = %zu;\n", size_t(util::Logger::max_width_of_value));
         SZ(PathElement);
         OFF(PathElement, int_val);
+        OFF(PathElement, string_val);
         OFF(PathElement, m_type);
         std::printf("pub const PathElement_Type_column: i32 = %d;\n", int(PathElement::Type::column));
         std::printf("pub const PathElement_Type_key: i32 = %d;\n", int(PathElement::Type::key));

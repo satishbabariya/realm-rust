@@ -874,8 +874,17 @@ pub unsafe extern "C-unwind" fn index_evaluator_init(this: *mut u8, index: *mut 
             let alloc: *const u8 = rd(root, L::Array_m_alloc);
             let col = new_integer_column(alloc, res.payload as usize);
             // m_index_matches.reset(col): a new control block, then the old
-            // one (empty here) is released.
+            // one (empty here) is released. If the control block cannot be
+            // allocated, shared_ptr's constructor deletes the column.
+            struct ColGuard(*mut u8);
+            impl Drop for ColGuard {
+                fn drop(&mut self) {
+                    unsafe { v_delete(self.0) }
+                }
+            }
+            let guard = ColGuard(col);
             let cbn = operator_new(SP_COUNTED_PTR_SIZE);
+            core::mem::forget(guard);
             wr::<*const u8>(cbn, 0, sp_counted_ptr_integer_column_vptr());
             wr::<u64>(cbn, 8, 0x0000_0001_0000_0001);
             wr::<*mut u8>(cbn, 16, col);

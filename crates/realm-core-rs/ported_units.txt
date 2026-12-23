@@ -97,3 +97,4 @@ geospatial.cpp
 cluster.cpp
 dictionary.cpp
 query_engine.cpp
+to_json.cpp

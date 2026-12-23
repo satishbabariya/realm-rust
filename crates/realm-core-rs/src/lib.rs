@@ -69,6 +69,8 @@ pub mod dictionary;
 #[cfg(not(test))]
 pub mod query_engine;
 #[cfg(not(test))]
+pub mod to_json;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;
