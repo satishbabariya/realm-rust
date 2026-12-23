@@ -242,6 +242,7 @@ unsafe fn obj_truthy(obj: *const u8) -> bool {
 /// `Obj` passed by value (it is 64 bytes: in memory on the stack).
 #[repr(C)]
 pub struct ObjVal([u64; OBJ_WORDS]);
+const _: () = assert!(core::mem::size_of::<ObjVal>() == 64);
 
 /// `LinkTranslator::LinkTranslator(Obj origin, ColKey origin_col_key)`
 #[export_name = "_ZN5realm14LinkTranslatorC2ENS_3ObjENS_6ColKeyE"]
@@ -590,6 +591,7 @@ pub unsafe extern "C-unwind" fn set_mixed_get(ret: *mut crate::set::Mixed, this:
 #[repr(transparent)]
 pub struct Slot(*const u8);
 unsafe impl Sync for Slot {}
+const _: () = assert!(core::mem::size_of::<Slot>() == 8);
 
 #[export_name = "_ZTSN5realm14LinkTranslatorE"]
 pub static LINK_TRANSLATOR_TS: [u8; 25] = *b"N5realm14LinkTranslatorE\0";

@@ -83,6 +83,7 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/object_converter.hpp>
 #include <realm/util/aes_cryptor.hpp>
 #include <mutex>
 #include <realm/util/compression.hpp>
@@ -2259,6 +2260,62 @@ int main()
         using LstString = Lst<StringData>;
         SZ(LstString);
         std::printf("pub const RbTree_SIZE: usize = %zu;\n", sizeof(std::set<int64_t>));
+    }
+    {
+        // object_converter.cpp (unit 91)
+        auto slot = [](auto pmf) {
+            std::uintptr_t words[2];
+            std::memcpy(words, &pmf, sizeof(words));
+            return size_t(words[0] - 1);
+        };
+        using namespace realm::converters;
+        using IRVC = InterRealmValueConverter;
+        using ConversionResult = IRVC::ConversionResult;
+        using IROC = InterRealmObjectConverter;
+        SZ(IRVC);
+        OFF(IRVC, m_dst_link_table);
+        OFF(IRVC, m_src_table);
+        OFF(IRVC, m_dst_table);
+        OFF(IRVC, m_src_col);
+        OFF(IRVC, m_dst_col);
+        OFF(IRVC, m_opposite_of_src);
+        OFF(IRVC, m_opposite_of_dst);
+        OFF(IRVC, m_embedded_converter);
+        OFF(IRVC, m_is_embedded_link);
+        OFF(IRVC, m_primitive_types_only);
+        SZ(ConversionResult);
+        OFF(ConversionResult, converted_value);
+        OFF(ConversionResult, requires_new_embedded_object);
+        OFF(ConversionResult, src_embedded_to_check);
+        using EmbeddedToCheck = EmbeddedObjectConverter::EmbeddedToCheck;
+        SZ(EmbeddedToCheck);
+        OFF(EmbeddedToCheck, embedded_in_src);
+        OFF(EmbeddedToCheck, embedded_in_dst);
+        SZ(EmbeddedObjectConverter);
+        SZ(IROC);
+        OFF(IROC, m_embedded_tracker);
+        OFF(IROC, m_columns_cache);
+        using ConverterPair = std::pair<TableKey, IROC>;
+        SZ(ConverterPair);
+        std::printf("pub const ConverterPair_second: usize = %zu;\n", offsetof(ConverterPair, second));
+        using LstMixed = Lst<Mixed>;
+        SZ(LstMixed);
+        OFF(LstMixed, m_tree);
+        OFF(LnkLst, m_list);
+        OFF(LnkLst, m_unresolved);
+        using LstObjKey = Lst<ObjKey>;
+        OFF(LstObjKey, m_tree);
+        using DictIter = Dictionary::Iterator;
+        SZ(DictIter);
+        OFF(DictIter, m_ndx);
+        std::printf("pub const LstBase_get_data_type_VSLOT: usize = %zu;\n", slot(&LstBase::get_data_type));
+        std::printf("pub const LstBase_get_any_VSLOT: usize = %zu;\n", slot(static_cast<Mixed (LstBase::*)(size_t) const>(&LstBase::get_any)));
+        std::printf("pub const LstBase_set_any_VSLOT: usize = %zu;\n", slot(&LstBase::set_any));
+        void (LstBase::*lrm)(size_t, size_t) = &LstBase::remove;
+        std::printf("pub const LstBase_remove_range_VSLOT: usize = %zu;\n", slot(lrm));
+        std::printf("pub const LstBase_size_VSLOT: usize = %zu;\n", slot(&LstBase::size));
+        std::printf("pub const SetBase_sort_VSLOT: usize = %zu;\n", slot(&SetBase::sort));
+        std::printf("pub const SetBase_get_any_VSLOT: usize = %zu;\n", slot(static_cast<Mixed (SetBase::*)(size_t) const>(&SetBase::get_any)));
     }
     return 0;
 }

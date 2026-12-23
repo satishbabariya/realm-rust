@@ -92,3 +92,4 @@ db.cpp
 transaction.cpp
 index_string.cpp
 link_translator.cpp
+object_converter.cpp

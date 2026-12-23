@@ -41,7 +41,7 @@ mod find;
 mod fulltext;
 mod modify;
 mod rtti;
-mod vec;
+pub(crate) mod vec;
 
 use crate::abi::array::{translate, ArrayPtr};
 use crate::abi::layout as L;
