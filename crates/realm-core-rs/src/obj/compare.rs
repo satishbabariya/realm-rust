@@ -304,7 +304,9 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
                 let mut kv = [mixed_null(); 2];
                 crate::dictionary::get_pair(&mut kv, dict1, i);
                 let [key, value] = kv;
-                let mut val2 = core::mem::MaybeUninit::<crate::dictionary::OptMixed>::uninit();
+                // try_get writes only `engaged = false` on a miss: start from
+                // zeroed storage so the disengaged value is fully initialized.
+                let mut val2 = core::mem::MaybeUninit::<crate::dictionary::OptMixed>::zeroed();
                 crate::dictionary::try_get(val2.as_mut_ptr(), dict2, key);
                 let val2 = val2.assume_init();
                 if !val2.engaged() {

@@ -104,12 +104,20 @@ impl Obj {
 
 /// `ObjLink` {ObjKey, TableKey}: 16 bytes in rax:rdx.
 #[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct ObjLink {
     pub(crate) key: i64,
     pub(crate) table: u64,
 }
 const _: () = assert!(core::mem::size_of::<ObjLink>() == 16);
+/// `ObjLink::operator==`: the key and the 32-bit `TableKey`. The upper half
+/// of the ABI table word is padding (unspecified when it comes from C++).
+impl PartialEq for ObjLink {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.table_key() == other.table_key()
+    }
+}
+impl Eq for ObjLink {}
 impl ObjLink {
     pub(crate) fn table_key(&self) -> u32 {
         self.table as u32
