@@ -29,7 +29,7 @@ use crate::cxx::{operator_delete, operator_new};
 mod links;
 mod mixed;
 mod rtti;
-mod strings;
+pub(crate) mod strings;
 
 pub(crate) use rtti::*;
 
@@ -145,7 +145,7 @@ pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
 /// `ConstTableRef`: `{Table*, instance_version}`, passed in two registers.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct TableRef {
+pub struct TableRef {
     pub(crate) ptr: *mut u8,
     pub(crate) ver: u64,
 }
@@ -328,7 +328,7 @@ extern "C-unwind" {
 
 /// A `std::vector<T>` of trivially copyable `T` (`ES` bytes) in C++ memory.
 #[repr(C)]
-pub(crate) struct CxxVec<const ES: usize> {
+pub struct CxxVec<const ES: usize> {
     pub(crate) begin: *mut u8,
     pub(crate) end: *mut u8,
     pub(crate) cap: *mut u8,
@@ -342,7 +342,7 @@ impl<const ES: usize> CxxVec<ES> {
     pub(crate) fn len(&self) -> usize {
         (self.end as usize - self.begin as usize) / ES
     }
-    fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         (self.cap as usize - self.begin as usize) / ES
     }
     const MAX: usize = (isize::MAX as usize) / ES;
@@ -362,7 +362,7 @@ impl<const ES: usize> CxxVec<ES> {
     }
 
     /// `_M_realloc_insert(pos, v)` / `_M_realloc_append(v)`.
-    unsafe fn realloc_insert(&mut self, pos: usize, v: &[u8; ES]) {
+    pub(crate) unsafe fn realloc_insert(&mut self, pos: usize, v: &[u8; ES]) {
         let len = self.grow_len(c"vector::_M_realloc_insert");
         let size = self.len();
         let new_start = operator_new(len * ES);
@@ -422,7 +422,7 @@ impl<const ES: usize> CxxVec<ES> {
     }
 
     /// Copy assignment `*this = other` (`vector::operator=`).
-    unsafe fn copy_assign(&mut self, other: &CxxVec<ES>) {
+    pub(crate) unsafe fn copy_assign(&mut self, other: &CxxVec<ES>) {
         let n = other.len();
         let bytes = n * ES;
         if n > self.capacity() {

@@ -51,20 +51,20 @@ const FT_SIZE: usize = L::StringNodeFulltext_SIZE;
 const _: () = assert!(FT_INDEX_MATCHES == 792 && FT_LINK_MAP == 816 && FT_SIZE == 824);
 
 // LinkMap
-const LM_KEYS: usize = L::LinkMap_m_link_column_keys;
-const LM_TYPES: usize = L::LinkMap_m_link_types;
-const LM_TABLES: usize = L::LinkMap_m_tables;
-const LM_UNARY: usize = L::LinkMap_m_only_unary_links;
-const LM_LEAF: usize = L::LinkMap_m_leaf;
-const LM_LEAF_INDEX: usize = 0xc8;
-const LM_SIZE: usize = L::LinkMap_SIZE;
+pub(crate) const LM_KEYS: usize = L::LinkMap_m_link_column_keys;
+pub(crate) const LM_TYPES: usize = L::LinkMap_m_link_types;
+pub(crate) const LM_TABLES: usize = L::LinkMap_m_tables;
+pub(crate) const LM_UNARY: usize = L::LinkMap_m_only_unary_links;
+pub(crate) const LM_LEAF: usize = L::LinkMap_m_leaf;
+pub(crate) const LM_LEAF_INDEX: usize = 0xc8;
+pub(crate) const LM_SIZE: usize = L::LinkMap_SIZE;
 const _: () = assert!(LM_KEYS == 0 && LM_TYPES == 24 && LM_TABLES == 48 && LM_UNARY == 72 && LM_LEAF == 80);
 const _: () = assert!(LM_SIZE == 208);
 // ExtendedColumnKey { ColKey, PathElement { union { string, int64 }, Type } }
-const ECK_SIZE: usize = L::ExtendedColumnKey_SIZE;
-const ECK_INDEX: usize = L::ExtendedColumnKey_m_index;
-const PE_TYPE: usize = 32;
-const PE_TYPE_KEY: i32 = 1;
+pub(crate) const ECK_SIZE: usize = L::ExtendedColumnKey_SIZE;
+pub(crate) const ECK_INDEX: usize = L::ExtendedColumnKey_m_index;
+pub(crate) const PE_TYPE: usize = 32;
+pub(crate) const PE_TYPE_KEY: i32 = 1;
 const _: () = assert!(ECK_SIZE == 48 && ECK_INDEX == 8 && L::PathElement_SIZE == 40);
 
 const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
@@ -948,7 +948,7 @@ pub unsafe extern "C" fn string_node_equal_ins_d0(this: *mut u8) {
 
 /// `LinkMap()` (defaulted): empty vectors, `m_only_unary_links = true`,
 /// `m_leaf` holding `monostate`.
-unsafe fn link_map_default(p: *mut u8) {
+pub(crate) unsafe fn link_map_default(p: *mut u8) {
     core::ptr::write_bytes(p, 0, LM_SIZE);
     wr::<u8>(p, LM_UNARY, 1);
     wr::<u32>(p, LM_LEAF_INDEX, 0);
@@ -956,7 +956,7 @@ unsafe fn link_map_default(p: *mut u8) {
 
 /// `LinkMap(const LinkMap& other)`: default members, then copy-assign the
 /// three vectors and the flag.
-unsafe fn link_map_copy(p: *mut u8, other: *const u8) {
+pub(crate) unsafe fn link_map_copy(p: *mut u8, other: *const u8) {
     link_map_default(p);
     let g = CtorGuard { this: p, dtor: link_map_destroy };
     // m_link_column_keys = other.m_link_column_keys (into an empty vector)
@@ -1002,7 +1002,7 @@ impl Drop for EckBlockGuard {
 
 /// `ExtendedColumnKey(const ExtendedColumnKey&)`: the column key, then the
 /// `PathElement` (a string for `Type::key`, else the integer).
-unsafe fn eck_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn eck_copy(dst: *mut u8, src: *const u8) {
     wr::<i64>(dst, 0, rd(src, 0));
     let t: i32 = rd(src, ECK_INDEX + PE_TYPE);
     wr::<i32>(dst, ECK_INDEX + PE_TYPE, t);
@@ -1012,7 +1012,7 @@ unsafe fn eck_copy(dst: *mut u8, src: *const u8) {
         wr::<i64>(dst, ECK_INDEX, rd(src, ECK_INDEX));
     }
 }
-unsafe fn eck_destroy(p: *mut u8) {
+pub(crate) unsafe fn eck_destroy(p: *mut u8) {
     if rd::<i32>(p, ECK_INDEX + PE_TYPE) == PE_TYPE_KEY {
         std_string_dispose(p.add(ECK_INDEX));
     }
@@ -1020,14 +1020,8 @@ unsafe fn eck_destroy(p: *mut u8) {
 
 /// `LinkMap::~LinkMap()`: the variant leaf, then `m_tables`, `m_link_types`
 /// and `m_link_column_keys`.
-unsafe fn link_map_destroy(p: *mut u8) {
-    match rd::<u32>(p, LM_LEAF_INDEX) {
-        // ArrayKey, ArrayList, ArrayBacklink: ArrayPayload first.
-        1 | 3 | 4 => array_payload_d2(p.add(LM_LEAF)),
-        // ArrayInteger: ArrayPayload after the Array base.
-        2 => array_payload_d2(p.add(LM_LEAF + L::Array_SIZE)),
-        _ => {}
-    }
+pub(crate) unsafe fn link_map_destroy(p: *mut u8) {
+    link_map_leaf_destroy(p);
     (*(p.add(LM_TABLES) as *mut CxxVec<16>)).free_storage();
     (*(p.add(LM_TYPES) as *mut CxxVec<4>)).free_storage();
     let keys = &mut *(p.add(LM_KEYS) as *mut CxxVec<ECK_SIZE>);
@@ -1040,13 +1034,13 @@ unsafe fn link_map_destroy(p: *mut u8) {
 }
 
 /// `delete link_map` (unique_ptr<LinkMap>)
-unsafe fn link_map_delete(p: *mut u8) {
+pub(crate) unsafe fn link_map_delete(p: *mut u8) {
     link_map_destroy(p);
     operator_delete(p, LM_SIZE);
 }
 
 /// `LinkMap::get_target_table()` (inline): the last table, or the base.
-unsafe fn link_map_target_table(lm: *const u8) -> *const TableRef {
+pub(crate) unsafe fn link_map_target_table(lm: *const u8) -> *const TableRef {
     let tables = &*(lm.add(LM_TABLES) as *const CxxVec<16>);
     tables.end.sub(16).cast()
 }
@@ -1319,4 +1313,15 @@ pub unsafe extern "C" fn string_node_fulltext_d0(this: *mut u8) {
 /// `util::format(fmt, {printables...})` from raw `Printable` storage.
 pub(crate) unsafe fn util_format_printables(ret: *mut u8, fmt: &core::ffi::CStr, values: *const u8, n: usize) {
     crate::to_string::format(ret, fmt.as_ptr().cast(), values, n);
+}
+
+/// Destroys `LinkMap::m_leaf`'s engaged alternative.
+pub(crate) unsafe fn link_map_leaf_destroy(p: *mut u8) {
+    match rd::<u32>(p, LM_LEAF_INDEX) {
+        // ArrayKey, ArrayList, ArrayBacklink: ArrayPayload first.
+        1 | 3 | 4 => array_payload_d2(p.add(LM_LEAF)),
+        // ArrayInteger: ArrayPayload after the Array base.
+        2 => array_payload_d2(p.add(LM_LEAF + L::Array_SIZE)),
+        _ => {}
+    }
 }

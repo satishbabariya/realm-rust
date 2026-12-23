@@ -4033,3 +4033,62 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   `_M_erase` walking left-first, and moving the outer token string ahead of `create`. The
   last one needed a long overflowing float in the probe, because a short token string
   is SSO and invisible.
+
+## Unit 97 — query_expression.cpp
+
+- Picked by closure size (the bytes Rust must supply once the unit's object is gone, walked
+  from the link roots through the oracle objects): 64 KB, smaller than obj, table, list,
+  query or collection_parent.
+- RTTI and vtables for the 134 classes the object first-defines are not hand-written.
+  `migration/tools/gen_rtti.py` reads the oracle object and emits `query_expression/rtti.s`
+  (typeinfo names, typeinfo objects, vtables with their slot relocations). Regenerate it
+  after an upstream bump; never edit the .s.
+- Layout facts (absolute offsets, asserted against abi/layout.rs):
+  - `Value<int64_t>`: Subexpr vptr 0, ValueBase 8, `m_comparison_type` 225/226.
+  - Classes with a `ColumnListBase` base have a second vptr at 8, pointing 240 bytes
+    into their vtable.
+  - `ColumnsCollection<Mixed>` is 616 bytes. Its copy constructor leaves `m_leaf`
+    disengaged and default-constructs `m_list_refs`.
+  - `Columns<Dictionary>` is 696 (key type 616, `QueryCtrlBlock` at 624), and
+    `ColumnDictionaryKeys` is 392.
+  - The `LinkMap` leaf is a variant: index 1 ArrayKey, 2 ArrayInteger, 3 ArrayList,
+    4 ArrayBacklink. ArrayInteger keeps its Array first. The others keep the payload
+    vptr first and the Array at +8.
+- GCC evaluates the right operand of `operator+` first. `describe_columns` runs before
+  `describe_expression_type`, and `to_string(path)` runs before
+  `ColumnListBase::description`. With two rvalue strings, `operator+(string&&,
+  string&&)` picks the operand whose capacity fits (`s_plus_rr`). The allocation log
+  shows the order.
+- GOTCHA: a local `std::string` in SSO form points into itself. Passing a `LocalString`
+  to a helper *by value* moves its bytes, and the dispose then frees a stack address
+  ("free(): invalid pointer" in `ColumnListBase::description`). String helpers take
+  `&mut LocalString`.
+- The `FunctionRef` trampoline of `BPlusTree<StringData>::find_first`'s lambda is a
+  comdat first-defined by collection.cpp.o. Calling it re-extracted collection.cpp.o
+  (duplicate symbols), so the lambda body is mirrored in Rust. The same applies to any
+  `_FUN` of a header lambda: check the first definer before calling it.
+- collection.rs had `.weak` directives for the BPlusTree<StringData>/<Mixed> C1 thunks.
+  Now that the crate defines them strongly, the directives had to go ("changed binding
+  to STB_GLOBAL").
+- NOT ported: the 36 `Subexpr2<StringData/BinaryData/Mixed>` comparison builders
+  (`equal`, `not_equal`, `begins_with`, `ends_with`, `contains`, `like`, for a constant
+  and for an expression). Each is a thin wrapper around a header template (`create<Op>`,
+  `string_compare`, `binary_compare`, `mixed_compare`) that only query_expression.cpp.o
+  instantiates (about 7k disassembly lines, plus `make_expression<Compare<...>>`).
+  Neither the parser, the C API nor object-store calls them, so nothing linked against
+  the hybrid needs them. A C++ caller of the typed query API (`col.equal("x")`) would
+  pull query_expression.cpp.o back in. That fails loudly with duplicate symbols, never
+  silently. Port them with the pure-Rust query builder.
+- Probe `query_expression_checks()` (child RQX_CHILD, no ASLR): about 130 RQL queries over
+  single links, lists, sets and dictionaries of links, multi-hop `self.` chains,
+  backlinks, `@count`, `@size`, `@keys`, `@values`, index paths, `[*]`, `[FIRST]`,
+  `[LAST]`, `[SIZE]`, nested Mixed lists and dictionaries, `.length`, and the four
+  aggregates over lists, dictionaries and links. Each query prints the parse's own
+  allocation hash (the existing `qe_parse` reset the log before hashing, so parse-time
+  allocations such as `init_path` were invisible), then count, keys, description and
+  run-time allocation hash. It also runs the `Columns<Dictionary>` API builders
+  (`keys()`, `size()`, `max()`, `key()`).
+
+  Controls caught: `init_path` growing by 1 instead of doubling (needed paths of 3 or
+  more elements), the `from_list` flag inverted in `Columns<Dictionary>::evaluate`, and
+  an off-by-one in the `@avg` divisor.
