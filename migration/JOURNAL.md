@@ -4343,3 +4343,55 @@ for every column type and condition, the exported builders, `in`, `fulltext`,
   Controls caught: TRUEPREDICATE text, the single-index-node count ignoring the limit,
   the index loop's `cnt == limit` break. `<=` in `find_best_node` and a smaller
   `bestdist` only change speed (no observable difference, as expected).
+
+## Unit 103 — util/bson/bson.cpp
+
+The last Storage unit. Nothing the trace runner links calls it, so the unwind probe
+is its only gate (`bson_checks()`, in-process: the alloc log records sizes only).
+
+- `Bson` (48 bytes: type u32, union at 8), `BsonDocument` (`IndexedMap`: libstdc++
+  `_Hashtable<string, pair<const string, Bson>>` 56 bytes + `vector<string>` keys) and
+  `BsonArray` live in `bson/value.rs` in their C++ layout. The hash table is mirrored
+  node for node (bucket-begin insertion, `_M_assign` copying buckets then nodes in
+  list order, `_M_need_rehash` called from the .so) because document copies and
+  printing walk it.
+- Printing (`bson/print.rs`) goes through libstdc++'s own inserters. Strings and keys
+  pass through a temporary `nlohmann::json` and `dump()`; its serializer allocations
+  (shared_ptr control block, 512-byte indent string, the escaping buffer) are
+  mirrored, as is `type_error` 316 for invalid UTF-8.
+- `Decimal128(StringData)` reads a NUL-terminated string: Rust byte literals passed
+  to it need an explicit `\0`. Without it `D("-Infinity")` compared unequal and the
+  hybrid printed `-Inf`.
+- Parsing uses `basic_json<LinearMap>`. The nlohmann DOM and parser from unit 96
+  (`to_json/dom.rs`, `to_json/parse.rs`) are now generic over the object type
+  (`ObjKind`: `StdMap` for to_json, `LinearMap` here) and a mode (`Dom`, `DomThrow`,
+  `Accept`). `LinearMap::operator[]` always appends, and because
+  `pair<const string, basic_json>` is not nothrow-movable, every reallocation
+  deep-copies the old pairs (key, then the whole value subtree through the
+  `basic_json` copy constructor) and then destroys them in order. Inserting the
+  second key of an object copies the entire first value.
+- In `DomThrow` mode the parser throws a *copy* of the local `parse_error`
+  (`out_of_range` 406 for number overflow). The locals (token string, the exception,
+  `what`, `ctx`) and then `states`, `ref_stack`, the lexer buffers and the partial
+  result are freed by unwinding, in that order.
+- `out[k] = dom_elem_to_bson(v)` evaluates the right side first (C++17). `return
+  out;` is `Bson(BsonDocument&&)` (`new` 80 bytes). There is no `Bson(vector<char>&&)`
+  or `Bson(RegularExpression&&)`: `$binary` and `$regularExpression` copy.
+- `get<std::string>()` is a default-constructed string plus `_M_assign` (doubling
+  from 15, so 16..29 chars allocate 31). The 302 message is built and freed before
+  `__cxa_throw`. `stoi`/`stoll`/`stod`/`stoul` keep libstdc++'s errno discipline and
+  call `std::__throw_*` (and `__isoc23_strto*`). `get<uint32_t>` accepts booleans and
+  truncates doubles through a 64-bit `cvttsd2si`.
+- Oracle quirks kept: `$date` reads the union's first word whatever the type (never
+  probe a string there), `$binary` subtype 4 copies 16 bytes without a size check,
+  and a two-member object whose first key is `$date` recurses forever.
+- Local `std::string`s held in Rust structs must never be moved (`drop(x)` moves):
+  the probe caught a `munmap_chunk(): invalid pointer` from `drop(param)`. Values in
+  `MaybeUninit` are never dropped, which leaked the 302/316 message strings until
+  `Temp::unbuilt()` replaced them.
+- Weak `basic_string::resize(n, c)` in bson.o: calling it from Rust re-extracted the
+  member; `serializer::string_resize` mirrors it instead.
+
+  Controls caught: moving instead of deep-copying on `LinearMap` reallocation,
+  indexing the document before converting the value, and dropping `stoi`'s int
+  range check.

@@ -104,3 +104,4 @@ collection_parent.cpp
 table.cpp
 list.cpp
 query.cpp
+util/bson/bson.cpp

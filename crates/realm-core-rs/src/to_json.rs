@@ -23,9 +23,9 @@ use crate::table_ref::TableRefRepr;
 use crate::to_string::{ostream_insert, ostream_insert_long, ostream_insert_ulong, ostream_put, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
-mod dom;
+pub(crate) mod dom;
 mod insert;
-mod parse;
+pub(crate) mod parse;
 
 // ---------------------------------------------------------------------------
 // Externals

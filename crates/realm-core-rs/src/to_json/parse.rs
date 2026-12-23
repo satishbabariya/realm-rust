@@ -10,7 +10,8 @@
 //! copy-on-write string allocates). The temporaries are made in the order
 //! GCC evaluates the arguments (right to left) and destroyed in reverse.
 
-use super::dom::{assign, map_index, VecBool, VecChar, Vector, J};
+use super::dom::{assign_k, ObjKind, StdMap, VecBool, VecChar, Vector, J};
+use core::marker::PhantomData;
 use crate::serializer::{s_append, s_bytes, s_ptr, string_push_back, string_reserve};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::c_char;
@@ -583,42 +584,68 @@ static CONTROL_MESSAGES: [&[u8]; 32] = [
 // json_sax_dom_parser
 // ---------------------------------------------------------------------------
 
-struct DomParser {
+/// What the parse builds and how it reports errors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// `json_sax_dom_parser` with `allow_exceptions = false`.
+    Dom,
+    /// `json_sax_dom_parser` with `allow_exceptions = true`.
+    DomThrow,
+    /// `json_sax_acceptor`: every event is accepted, nothing is built.
+    Accept,
+}
+
+/// `json_sax_dom_parser` (or, in `Mode::Accept`, `json_sax_acceptor`).
+struct DomParser<K> {
     root: *mut J,
     ref_stack: Vector<*mut J>,
     object_element: *mut J,
     errored: bool,
+    mode: Mode,
+    _k: PhantomData<K>,
 }
 
-impl DomParser {
+impl<K: ObjKind> DomParser<K> {
     unsafe fn handle_value(&mut self, make: impl FnOnce() -> J) -> *mut J {
+        if self.mode == Mode::Accept {
+            return null_mut();
+        }
         if self.ref_stack.b == self.ref_stack.e {
-            assign(self.root, make());
+            assign_k::<K>(self.root, make());
             return self.root;
         }
         let top = self.ref_stack.back();
         if (*top).t == super::dom::T_ARRAY {
             return (*(*top).arr()).emplace_back(make);
         }
-        assign(self.object_element, make());
+        assign_k::<K>(self.object_element, make());
         self.object_element
     }
 
     unsafe fn start(&mut self, make: impl FnOnce() -> J) {
+        if self.mode == Mode::Accept {
+            return;
+        }
         let p = self.handle_value(make);
         self.ref_stack.emplace_back(|| p);
     }
 
     unsafe fn key(&mut self, k: &[u8]) {
-        self.object_element = map_index((*self.ref_stack.back()).map(), k);
+        if self.mode == Mode::Accept {
+            return;
+        }
+        self.object_element = K::index((*self.ref_stack.back()).map(), k);
     }
 
     unsafe fn end(&mut self) {
+        if self.mode == Mode::Accept {
+            return;
+        }
         self.ref_stack.pop_back();
     }
 }
 
-impl Drop for DomParser {
+impl<K> Drop for DomParser<K> {
     fn drop(&mut self) {
         unsafe { self.ref_stack.free() }
     }
@@ -743,7 +770,7 @@ impl Parser<'_> {
 
     /// `sax->parse_error(pos, get_token_string(), parse_error::create(101,
     /// pos, exception_message(expected, context), nullptr))`: always false.
-    unsafe fn parse_error(&mut self, sdp: &mut DomParser, expected: Tok, context: &[u8]) -> bool {
+    unsafe fn parse_error<K: ObjKind>(&mut self, sdp: &mut DomParser<K>, expected: Tok, context: &[u8]) -> bool {
         // The `const std::string& context` temporary.
         let mut ctx = Temp::new();
         std_string_from_bytes(ctx.0.p(), context);
@@ -781,6 +808,11 @@ impl Parser<'_> {
         let mut ts = Temp::new();
         self.lexer.get_token_string(ts.0.p());
         sdp.errored = true;
+        if sdp.mode == Mode::DomThrow {
+            // `JSON_THROW(ex)`: a copy is thrown; unwinding destroys the
+            // token string, `ex`, `what` and `ctx`.
+            crate::bson::exc::throw_parse_error_copy(101, ex.obj.as_ptr(), self.lexer.chars_read_total);
+        }
         ts.dispose();
         ex.destroy();
         false
@@ -789,7 +821,7 @@ impl Parser<'_> {
 
     /// The `!std::isfinite(res)` error: `out_of_range::create(406,
     /// concat("number overflow parsing '", get_token_string(), '\''), nullptr)`.
-    unsafe fn overflow_error(&mut self, sdp: &mut DomParser) -> bool {
+    unsafe fn overflow_error<K: ObjKind>(&mut self, sdp: &mut DomParser<K>) -> bool {
         let mut t1 = Temp::new();
         self.lexer.get_token_string(t1.0.p());
         let mut what = Temp::new();
@@ -811,20 +843,23 @@ impl Parser<'_> {
         let mut t2 = Temp::new();
         self.lexer.get_token_string(t2.0.p());
         sdp.errored = true;
+        if sdp.mode == Mode::DomThrow {
+            crate::bson::exc::throw_out_of_range_copy(406, ex.obj.as_ptr());
+        }
         t2.dispose();
         ex.destroy();
         false
         // what, t1
     }
 
-    unsafe fn sax_parse_internal(&mut self, sdp: &mut DomParser) -> bool {
+    unsafe fn sax_parse_internal<K: ObjKind>(&mut self, sdp: &mut DomParser<K>) -> bool {
         let mut states = VecBool::EMPTY;
         let mut skip_to_state_evaluation = false;
         loop {
             if !skip_to_state_evaluation {
                 match self.last_token {
                     BEGIN_OBJECT => {
-                        sdp.start(|| J::object());
+                        sdp.start(|| J::object_k::<K>());
                         if self.get_token() == END_OBJECT {
                             sdp.end();
                         } else {
@@ -938,6 +973,21 @@ impl Drop for LexerBuffers<'_, '_> {
 /// `Json::parse(std::string_view(input), nullptr, false)` into `result`
 /// (which must be null): a document, or `discarded` on any error.
 pub(super) unsafe fn parse(input: &[u8], result: *mut J) {
+    run::<StdMap>(input, result, Mode::Dom);
+}
+
+/// `basic_json<K>::parse(input)` (`Mode::DomThrow`: errors throw, and the
+/// caller destroys the partial `result`) or the non-throwing parse.
+pub(crate) unsafe fn parse_k<K: ObjKind>(input: &[u8], result: *mut J, mode: Mode) {
+    run::<K>(input, result, mode);
+}
+
+/// `basic_json::accept(input)`
+pub(crate) unsafe fn accept(input: &[u8]) -> bool {
+    run::<StdMap>(input, null_mut(), Mode::Accept)
+}
+
+unsafe fn run<K: ObjKind>(input: &[u8], result: *mut J, mode: Mode) -> bool {
     let mut token_buffer = Str::uninit();
     std_string_from_bytes(token_buffer.p(), b"");
     let dp = localeconv().read();
@@ -964,16 +1014,31 @@ pub(super) unsafe fn parse(input: &[u8], result: *mut J) {
     let guard = LexerBuffers(&mut parser);
     let p = &mut *guard.0;
     p.get_token();
-    // parser::parse(true, result)
-    let mut sdp = DomParser { root: result, ref_stack: Vector::EMPTY, object_element: null_mut(), errored: false };
-    p.sax_parse_internal(&mut sdp);
-    if p.get_token() != END_OF_INPUT {
-        p.parse_error(&mut sdp, END_OF_INPUT, b"value");
-    }
-    if sdp.errored {
-        assign(result, J { t: super::dom::T_DISCARDED, v: 0 });
+    let mut sdp = DomParser::<K> {
+        root: result,
+        ref_stack: Vector::EMPTY,
+        object_element: null_mut(),
+        errored: false,
+        mode,
+        _k: PhantomData,
+    };
+    let ok;
+    if mode == Mode::Accept {
+        // parser::sax_parse(&acceptor, strict = true)
+        let r = p.sax_parse_internal(&mut sdp);
+        ok = if r && p.get_token() != END_OF_INPUT { p.parse_error(&mut sdp, END_OF_INPUT, b"value") } else { r };
+    } else {
+        // parser::parse(true, result)
+        p.sax_parse_internal(&mut sdp);
+        if p.get_token() != END_OF_INPUT {
+            p.parse_error(&mut sdp, END_OF_INPUT, b"value");
+        }
+        if sdp.errored {
+            assign_k::<K>(result, J { t: super::dom::T_DISCARDED, v: 0 });
+        }
+        ok = !sdp.errored;
     }
     drop(sdp);
     drop(guard);
+    ok
 }
-

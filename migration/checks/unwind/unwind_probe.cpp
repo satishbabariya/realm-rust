@@ -65,6 +65,7 @@
 #include <functional>
 #include <realm/util/json_parser.hpp>
 #include <realm/util/bson/regular_expression.hpp>
+#include <realm/util/bson/bson.hpp>
 #include <iomanip>
 #include <realm/impl/simulated_failure.hpp>
 #include <realm/util/timestamp_formatter.hpp>
@@ -11447,6 +11448,249 @@ static void tj_write(const char* label, F f)
     }
 }
 
+// util/bson/bson.cpp: extended-JSON parse (nlohmann basic_json<LinearMap>
+// and dom_elem_to_bson), accept, printing, and the Bson value operations,
+// each with its allocation log; errors print their dynamic type and what().
+static void bson_report(const char* what, const std::exception& e)
+{
+    alloc_end(what);
+    std::printf("    threw %s: %s\n", typeid(e).name(), e.what());
+}
+
+static void bson_value_ops(const realm::bson::Bson& b)
+{
+    using realm::bson::Bson;
+    try {
+        alloc_begin();
+        std::string j = b.toJson();
+        alloc_end("toJson");
+        std::printf("    json(%zu/%zu): %s\n", j.size(), j.capacity(), j.c_str());
+        alloc_begin();
+        std::string t = b.to_string();
+        alloc_end("to_string");
+        std::printf("    to_string equal: %d\n", int(t == j));
+    }
+    catch (const std::exception& e) {
+        bson_report("print", e);
+    }
+    alloc_begin();
+    {
+        Bson c(b);
+        Bson d;
+        d = c;
+        Bson e(std::move(c));
+        Bson f(int32_t(3));
+        f = std::move(e);
+        // (c is moved-from: a document or array value is then null.)
+        std::printf("    copy==: %d %d ne: %d\n", int(d == b), int(f == b), int(d != f));
+    }
+    alloc_end("copy/move/destroy");
+}
+
+static void bson_checks()
+{
+    using namespace realm;
+    using bson::Bson;
+    std::printf("bson:\n");
+    const char* inputs[] = {
+        "null",
+        "true",
+        " false ",
+        "42",
+        "-7",
+        "9223372036854775807",
+        "9223372036854775808",
+        "18446744073709551615",
+        "3.25",
+        "-0.0",
+        "1e400",
+        "\"short\"",
+        "\"a string that is longer than fifteen chars\"",
+        "\"esc \\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u0001 \\u00e9 \\ud83d\\ude00\"",
+        "[]",
+        "[1,2,3,4,5,6,7,8,9]",
+        "[[1,[2,[3,\"deep string longer than 15\"]]],{},[]]",
+        "{}",
+        "{\"a\":1}",
+        "{\"a\":1,\"b\":\"two\",\"c\":[1,{\"d\":null}],\"e\":{\"f\":{\"g\":\"a string longer than 15\"},\"h\":[true]},"
+        "\"k5\":5,\"k6\":6.5,\"k7\":\"seven\",\"k8\":[],\"k9\":{},\"a key that is longer than 15\":-1,\"k11\":11,"
+        "\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k17\":17}",
+        "{\"a\":1,\"a\":\"dup value longer than 15 chars\"}",
+        "{\"\":1}",
+        "{\"$unknown\":1}",
+        "{\"$numberInt\":\"42\"}",
+        "{\"$numberInt\":\"-2147483648\"}",
+        "{\"$numberInt\":\"2147483648\"}",
+        "{\"$numberInt\":\"99999999999999999999\"}",
+        "{\"$numberInt\":\"abc\"}",
+        "{\"$numberInt\":\"  12xyz\"}",
+        "{\"$numberInt\":5}",
+        "{\"$numberInt\":\"1\",\"extra\":2}",
+        "{\"$numberLong\":\"-123456789012\"}",
+        "{\"$numberLong\":\"99999999999999999999\"}",
+        "{\"$numberLong\":\"\"}",
+        "{\"$numberDouble\":\"1.5\"}",
+        "{\"$numberDouble\":\"1e999\"}",
+        "{\"$numberDouble\":\"-Infinity\"}",
+        "{\"$numberDouble\":\"NaN\"}",
+        "{\"$numberDouble\":\"x\"}",
+        "{\"$numberDouble\":null}",
+        "{\"$numberDecimal\":\"123.456E7\"}",
+        "{\"$numberDecimal\":\"-Infinity\"}",
+        "{\"$numberDecimal\":\"NaN\"}",
+        "{\"$numberDecimal\":\"1234567890123456789012345678901234\"}",
+        "{\"$numberDecimal\":[]}",
+        "{\"$oid\":\"0123456789abcdef01234567\"}",
+        "{\"$oid\":{}}",
+        "{\"$uuid\":\"01234567-89ab-cdef-0123-456789abcdef\"}",
+        "{\"$uuid\":\"not a uuid string\"}",
+        "{\"$uuid\":false}",
+        "{\"$date\":{\"$numberLong\":\"1700000000123\"}}",
+        "{\"$date\":-1500}",
+        "{\"$date\":12345}",
+        "{\"$maxKey\":1}",
+        "{\"$minKey\":1}",
+        "{\"$maxKey\":1,\"x\":2}",
+        "{\"$binary\":{\"base64\":\"AAECAwQ=\",\"subType\":\"00\"}}",
+        "{\"$binary\":{\"subType\":\"05\",\"base64\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYX\"}}",
+        "{\"$binary\":{\"base64\":\"ASNFZ4mrze8BI0VniavN7w==\",\"subType\":\"04\"}}",
+        "{\"$binary\":{\"base64\":\"\",\"subType\":\"0\"}}",
+        "{\"$binary\":{\"base64\":\"!!!!\",\"subType\":\"00\"}}",
+        "{\"$binary\":{\"base64\":\"AA==\",\"subType\":\"zz\"}}",
+        "{\"$binary\":{\"base64\":\"AA==\",\"subType\":\"fffffffffffffffffffff\"}}",
+        "{\"$binary\":{\"base64\":\"AA==\"}}",
+        "{\"$binary\":{\"base64\":5,\"subType\":\"00\"}}",
+        "{\"$binary\":{\"subType\":\"00\",\"x\":\"1\"}}",
+        "{\"$binary\":{\"base64\":\"AAAA\",\"base64\":\"AAECAwQFBgcICQoLDA0ODxAREhM=\"}}",
+        "{\"$binary\":[1,2]}",
+        "{\"$binary\":\"AA==\",\"$type\":\"00\"}",
+        "{\"$regularExpression\":{\"pattern\":\"^a.*b$ with a long pattern\",\"options\":\"im\"}}",
+        "{\"$regularExpression\":{\"options\":\"xs\",\"pattern\":\"p\"}}",
+        "{\"$regularExpression\":{\"pattern\":\"p\",\"options\":\"q\"}}",
+        "{\"$regularExpression\":{\"pattern\":\"short\",\"pattern\":\"a much longer pattern string\"}}",
+        "{\"$regularExpression\":{\"pattern\":\"p\"}}",
+        "{\"$regularExpression\":{\"pattern\":1,\"options\":\"\"}}",
+        "{\"$timestamp\":{\"t\":123,\"i\":4}}",
+        "{\"$timestamp\":{\"i\":4,\"t\":1.9}}",
+        "{\"$timestamp\":{\"t\":-1,\"i\":5000000000}}",
+        "{\"$timestamp\":{\"t\":true,\"i\":-2.5}}",
+        "{\"$timestamp\":{\"t\":\"x\",\"i\":1}}",
+        "{\"$timestamp\":{\"t\":1}}",
+        "{\"$timestamp\":{\"t\":1,\"x\":2}}",
+        "{\"doc\":{\"$numberLong\":\"7\"},\"arr\":[{\"$oid\":\"0123456789abcdef01234567\"},{\"$minKey\":1}],"
+        "\"bad\":{\"$numberInt\":\"oops\"}}",
+        "",
+        "   ",
+        "tru",
+        "nul",
+        "{\"a\":}",
+        "[1,2",
+        "{\"a\" 1}",
+        "{\"a\":1,}",
+        "{1:2}",
+        "1 2",
+        "\"unterminated",
+        "\"\\uD800\"",
+        "\"\\x\"",
+        "\"bad utf8 \xff\"",
+        "\"ctl \x01\"",
+        "-",
+        "01",
+        "[1,2,{\"b\":\"a long string value here!!\",\"c\":[1,2,3]},{\"d\":",
+    };
+    for (const char* in : inputs) {
+        std::printf("  input [%s]\n", in);
+        util::Span<const char> sp(in, std::strlen(in));
+        alloc_begin();
+        bool ok = bson::accept(sp);
+        alloc_end("accept");
+        std::printf("    accept: %d\n", int(ok));
+        alloc_begin();
+        try {
+            Bson b = bson::parse(sp);
+            alloc_end("parse");
+            std::printf("    type %d\n", int(b.type()));
+            bson_value_ops(b);
+            alloc_begin();
+        }
+        catch (const std::exception& e) {
+            bson_report("parse", e);
+            alloc_begin();
+        }
+        alloc_end("tail");
+    }
+
+    // Documents compare as maps (key order ignored); arrays in order.
+    auto P = [](const char* s) {
+        return bson::parse(util::Span<const char>(s, std::strlen(s)));
+    };
+    struct Pair {
+        const char* a;
+        const char* b;
+    } pairs[] = {
+        {"{\"x\":1,\"y\":[1,2]}", "{\"y\":[1,2],\"x\":1}"},
+        {"{\"x\":1,\"y\":[1,2]}", "{\"y\":[2,1],\"x\":1}"},
+        {"{\"x\":1}", "{\"x\":1,\"z\":2}"},
+        {"[1,2,3]", "[1,2,3]"},
+        {"[1,2,3]", "[1,2]"},
+        {"{\"$regularExpression\":{\"pattern\":\"p\",\"options\":\"im\"}}",
+         "{\"$regularExpression\":{\"pattern\":\"p\",\"options\":\"mi\"}}"},
+        {"{\"$regularExpression\":{\"pattern\":\"a long regex pattern text\",\"options\":\"\"}}",
+         "{\"$regularExpression\":{\"pattern\":\"a long regex pattern texT\",\"options\":\"\"}}"},
+        {"{\"$timestamp\":{\"t\":1,\"i\":2}}", "{\"$timestamp\":{\"t\":1,\"i\":3}}"},
+        {"{\"$date\":5}", "{\"$date\":5}"},
+        {"1", "{\"$numberInt\":\"1\"}"},
+        {"1.5", "1.5"},
+        {"\"s\"", "\"s\""},
+        {"null", "null"},
+        {"{\"$maxKey\":1}", "{\"$maxKey\":1}"},
+        {"{\"$binary\":{\"base64\":\"AAEC\",\"subType\":\"00\"}}", "{\"$binary\":{\"base64\":\"AAED\",\"subType\":\"00\"}}"},
+        {"{\"$uuid\":\"01234567-89ab-cdef-0123-456789abcdef\"}", "{\"$uuid\":\"01234567-89ab-cdef-0123-456789abcdef\"}"},
+        {"{\"$oid\":\"0123456789abcdef01234567\"}", "{\"$oid\":\"0123456789abcdef01234568\"}"},
+        {"{\"$numberDecimal\":\"1.0\"}", "{\"$numberDecimal\":\"1.00\"}"},
+    };
+    for (auto& pr : pairs) {
+        Bson a = P(pr.a);
+        Bson b = P(pr.b);
+        alloc_begin();
+        bool eq = a == b;
+        bool ne = a != b;
+        alloc_end("eq");
+        std::printf("  [%s] == [%s]: %d %d\n", pr.a, pr.b, int(eq), int(ne));
+    }
+
+    // Values the parser cannot produce: invalid UTF-8 in strings and keys,
+    // non-finite doubles, raw binary.
+    {
+        std::vector<Bson> vals;
+        vals.emplace_back(std::string("bad \xff utf8 in a long string"));
+        vals.emplace_back(std::string("trunc \xc3"));
+        vals.emplace_back(std::string("ok \xc3\xa9 \xf0\x9f\x98\x80"));
+        vals.emplace_back(std::numeric_limits<double>::infinity());
+        vals.emplace_back(-std::numeric_limits<double>::infinity());
+        vals.emplace_back(std::numeric_limits<double>::quiet_NaN());
+        vals.emplace_back(0.1);
+        vals.emplace_back(1e300);
+        vals.emplace_back(std::vector<char>{'\0', '\x01', '\xff', 'a'});
+        vals.emplace_back(Timestamp(-5, -300000000));
+        vals.emplace_back(Decimal128("-0.000123"));
+        vals.emplace_back(bson::RegularExpression("p\"q", "imsx"));
+        bson::BsonDocument d;
+        d["k\xff"] = Bson(1);
+        vals.emplace_back(d);
+        bson::BsonDocument d2;
+        d2["\"quoted\" key that is long"] = Bson("v");
+        d2["second"] = Bson(true);
+        vals.emplace_back(std::move(d2));
+        bson::BsonArray arr{Bson(1), Bson("two"), Bson()};
+        vals.emplace_back(arr);
+        for (auto& v : vals) {
+            std::printf("  value type %d\n", int(v.type()));
+            bson_value_ops(v);
+        }
+    }
+}
+
 static void to_json_checks()
 {
     using namespace realm;
@@ -13148,6 +13392,7 @@ int main()
     table_checks();
     list_checks();
     query_checks();
+    bson_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
