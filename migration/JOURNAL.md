@@ -3694,3 +3694,56 @@ recursing (probe copy output). NOT caught by diff-test: dropping
 `flush_accessors_for_commit` or `do_end_read` in `Transaction::commit` - the
 runner commits through the C API, i.e. `commit_and_continue_as_read`, never
 `commit()`; the probe's db/transaction checks are the only callers.
+
+## Unit 89: index_string.cpp
+
+Ported to `crates/realm-core-rs/src/index_string.rs` plus `index_string/`
+(`column.rs` ClusterColumn, `find.rs` lookups, `modify.rs` insert/delete,
+`fulltext.rs` the insert/set/erase dispatch, bulk inserts and full-text search,
+`rtti.rs` vtables, `vec.rs` a libstdc++-shaped `std::vector`).
+- index_string.cpp.o is the first archive definer of 95 symbols, among them
+  the StringIndex/IndexArray/SearchIndex vtables and typeinfo (hidden weak in
+  the object: they are `.data.rel.ro.local`), the IndexArray D0/D1/D2 and their
+  `_ZThn56_` thunks, StringIndex D0/D1/D2, IntegerColumn's vtable and ctors,
+  `Lst<StringData>::~Lst`, `vector<ObjKey>::reserve/push_back`, the
+  `_Rb_tree<long>` inserts, `Array::create(Type,bool,size_t,int64)`,
+  `get_direct`, `lower_bound<32>` and StringData `==`/`<`. The Rust defines the
+  vtables/RTTI/dtors and avoids the rest: `IntegerColumn` locals use the
+  `BPlusTree<int64_t>` vtable (array_backlink `BTree`, now crate-visible with
+  `insert`/`for_all`), the `Lst<StringData>` dtor is written out inline (as in
+  the oracle), vectors are `CVec` (`_M_realloc_insert` doubling, "vector::reserve"
+  length error), `set<int64_t>` nodes are 40-byte `operator new` blocks linked
+  with `_Rb_tree_insert_and_rebalance`.
+- StringIndex vtable: TI, D1, D0, insert, set, find_first, find_all,
+  find_all_no_copy, count, erase, clear, has_duplicate_values, is_empty,
+  insert_bulk, insert_bulk_list, verify (no print in release).
+- `~StringIndex` deletes only `m_array` (vslot D0); `m_root_array` is a raw
+  alias. `~IndexArray` is empty.
+- Release asserts are compiled out in this object (no `terminate` call in any
+  index function), so none are mirrored.
+- `leaf_insert`'s limit: `__cxa_allocate_exception` first, then
+  `util::format("String of length %1 exceeds maximum string length of %2.")`
+  (len = 0 for a null value), `LogicError(LimitExceeded 3018)`.
+  `find_all_fulltext`: InvalidArgument("Missing search token") (code 3000) and
+  IllegalOperation (2007) "Exclude by prefix is not implemented".
+- `FindResWrapper` (intersect over a found column) reserves `end - start` but
+  iterates the WHOLE `indexes` column; mirrored.
+- `SearchList` (case-insensitive search): Rust drops fields in declaration
+  order, so the struct lists the C++ members reversed. A hand-written `Drop`
+  that `drop_in_place`d the fields was a double free (Rust drops fields again
+  after `Drop::drop`); the probe caught it.
+- A set<string> filled by `get_all_tokens()` (or the pair from
+  `get_search_tokens()`) is armed for destruction only after the call
+  returns: on unwind the callee has already freed what it built, and its
+  header still points at freed nodes.
+- Gate: diff-test (30 traces; they reach the index only through primary keys),
+  format-compat, and `index_checks()` in the probe: 2600 objects over string /
+  full-text / list<string> / Mixed / Int indexes with node splits, >200-byte
+  common prefixes, duplicates, nulls and empty strings; set and erase; every
+  lookup kind (count, find_first, find_all with and without [c], no_copy,
+  full-text with prefix and excludes); both throws; rebuild (insert_bulk /
+  insert_bulk_list) and clear. Index trees are hashed by content (width, size,
+  flags, values; refs followed, not hashed - they vary between runs).
+Controls (caught): lower_bound_int as upper bound (diff-test, backlinks);
+row list built in reverse order (probe tree hash); full-text exclusion
+matching `idx_val + 1` (probe full-text results).

@@ -90,3 +90,4 @@ group.cpp
 cluster_tree.cpp
 db.cpp
 transaction.cpp
+index_string.cpp

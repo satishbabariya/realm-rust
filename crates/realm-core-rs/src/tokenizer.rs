@@ -932,3 +932,33 @@ pub unsafe extern "C-unwind" fn tokenizer_get_token_info(out: *mut u8, this: *mu
     core::mem::forget(info);
     out
 }
+
+/// `std::set<std::string>` access for other ported units (index_string).
+pub(crate) mod string_set {
+    use super::*;
+
+    /// `std::set<std::string>()` at `t` (48 bytes).
+    pub(crate) unsafe fn init(t: *mut u8) {
+        tree_init(t)
+    }
+    /// `~set()`
+    pub(crate) unsafe fn destroy(t: *mut u8) {
+        set_erase(root(t))
+    }
+    pub(crate) unsafe fn is_empty(t: *mut u8) -> bool {
+        *count(t) == 0
+    }
+    /// `begin()` / `end()` / `++it` / `*it` for hand-written merges.
+    pub(crate) unsafe fn begin(t: *mut u8) -> *mut u8 {
+        left(header(t))
+    }
+    pub(crate) unsafe fn end(t: *mut u8) -> *mut u8 {
+        header(t)
+    }
+    pub(crate) unsafe fn next(n: *mut u8) -> *mut u8 {
+        rb_increment(n)
+    }
+    pub(crate) unsafe fn value<'a>(n: *mut u8) -> &'a [u8] {
+        key(n)
+    }
+}

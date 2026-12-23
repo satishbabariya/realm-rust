@@ -96,17 +96,52 @@ unsafe fn vfn(node: *mut u8, slot: usize) -> *const u8 {
 /// `BPlusTree<int64_t>` living in Rust stack memory. Never moved after
 /// construction: the leaf cache stores the tree's address in `m_tree`.
 #[repr(C, align(16))]
-struct BTreeBuf([u8; L::BPlusTreeInt_SIZE]);
+pub(crate) struct BTreeBuf([u8; L::BPlusTreeInt_SIZE]);
 
-struct BTree {
+pub(crate) struct BTree {
     p: *mut u8,
 }
 
 impl BTree {
+    /// A handle on a tree that lives elsewhere (wrap it in `ManuallyDrop`
+    /// unless this handle owns it).
+    #[inline]
+    pub(crate) unsafe fn from_raw(p: *mut u8) -> BTree {
+        BTree { p }
+    }
+
+    #[inline]
+    pub(crate) fn raw(&self) -> *mut u8 {
+        self.p
+    }
+
+    /// Inline `BPlusTree::insert(n, value)`.
+    pub(crate) unsafe fn insert(&self, n: usize, value: i64) {
+        crate::array_blobs_big::integer_column_insert(self.p, n, value);
+    }
+
+    /// Inline `BPlusTree::for_all(callback)` with a `void` callback:
+    /// `m_root->bptree_traverse(...)` visiting every leaf in order.
+    pub(crate) unsafe fn for_all<F: FnMut(i64)>(&self, mut f: F) {
+        unsafe extern "C-unwind" fn cb<F: FnMut(i64)>(obj: *mut u8, node: *mut u8, _offset: usize) -> u32 {
+            let f = &mut *(obj as *mut F);
+            let leaf = leaf_array(node);
+            let sz = leaf.size();
+            for i in 0..sz {
+                f(leaf.get(i));
+            }
+            0 // IteratorControl::AdvanceToNext
+        }
+        let root = self.root();
+        let t: unsafe extern "C-unwind" fn(*mut u8, *mut u8, unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32) -> bool =
+            core::mem::transmute(vfn(root, L::BPlusTreeNode_bptree_traverse_VSLOT));
+        t(root, (&mut f as *mut F).cast(), cb::<F>);
+    }
+
     /// Inline `BPlusTree<int64_t>(Allocator&)`: BPlusTreeBase(alloc) (cached
     /// leaf range invalidated to -1/-1), then `m_leaf_cache(this)`, a LeafNode =
     /// BPlusTreeLeaf(tree) + ArrayInteger(alloc).
-    unsafe fn construct(buf: &mut MaybeUninit<BTreeBuf>, alloc: *const u8) -> BTree {
+    pub(crate) unsafe fn construct(buf: &mut MaybeUninit<BTreeBuf>, alloc: *const u8) -> BTree {
         let p = buf.as_mut_ptr() as *mut u8;
         core::ptr::write_bytes(p, 0, L::BPlusTreeInt_SIZE);
         let vt = (&raw const BPTREE_INT_VTABLE).cast::<u8>();
@@ -129,25 +164,25 @@ impl BTree {
     }
 
     #[inline]
-    unsafe fn root(&self) -> *mut u8 {
+    pub(crate) unsafe fn root(&self) -> *mut u8 {
         *(self.p.add(L::BPlusTreeBase_m_root) as *const *mut u8)
     }
 
     #[inline]
-    unsafe fn size(&self) -> usize {
+    pub(crate) unsafe fn size(&self) -> usize {
         *(self.p.add(L::BPlusTreeBase_m_size) as *const usize)
     }
 
-    unsafe fn create(&self) {
+    pub(crate) unsafe fn create(&self) {
         bptree_base_create(self.p);
     }
 
-    unsafe fn init_from_ref(&self, r#ref: usize) {
+    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
         bptree_base_init_from_ref(self.p, r#ref);
     }
 
     /// `m_root->get_ref()` (virtual).
-    unsafe fn get_ref(&self) -> usize {
+    pub(crate) unsafe fn get_ref(&self) -> usize {
         let root = self.root();
         let f: unsafe extern "C-unwind" fn(*mut u8) -> usize =
             core::mem::transmute(vfn(root, L::BPlusTreeNode_get_ref_VSLOT));
@@ -155,7 +190,7 @@ impl BTree {
     }
 
     /// Inline `BPlusTreeBase::set_parent`.
-    unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
+    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
         *(self.p.add(L::BPlusTreeBase_m_parent) as *mut *mut u8) = parent;
         *(self.p.add(L::BPlusTreeBase_m_ndx_in_parent) as *mut usize) = ndx_in_parent;
         let root = self.root();
@@ -167,7 +202,7 @@ impl BTree {
     }
 
     /// Inline `BPlusTree::split_if_needed`.
-    unsafe fn split_if_needed(&self) {
+    pub(crate) unsafe fn split_if_needed(&self) {
         loop {
             let root = self.root();
             let f: unsafe extern "C-unwind" fn(*mut u8) -> usize =
@@ -180,19 +215,19 @@ impl BTree {
     }
 
     /// Inline `BPlusTree::add(value)` → `insert(npos, value)`.
-    unsafe fn add(&self, value: i64) {
+    pub(crate) unsafe fn add(&self, value: i64) {
         integer_column_add(self.p, value);
     }
 
     /// Inline `BPlusTree::get(n)`, as the out-of-line copy other objects emit.
-    unsafe fn get(&self, n: usize) -> i64 {
+    pub(crate) unsafe fn get(&self, n: usize) -> i64 {
         bptree_int_get(self.p, n)
     }
 
     /// Inline `BPlusTree::get(n)` written out the way `nullify_fwd_links`
     /// inlines it: the cached leaf when `n` is in its range, else
     /// `get_uncached`.
-    unsafe fn get_inline(&self, n: usize) -> i64 {
+    pub(crate) unsafe fn get_inline(&self, n: usize) -> i64 {
         let b = *(self.p.add(L::BPlusTreeBase_m_cached_leaf_begin) as *const usize);
         let e = *(self.p.add(L::BPlusTreeBase_m_cached_leaf_end) as *const usize);
         if b <= n && n < e {
@@ -203,7 +238,7 @@ impl BTree {
     }
 
     /// Inline `BPlusTree::set(n, value)`: `m_root->bptree_access(n, func)`.
-    unsafe fn set(&self, n: usize, value: i64) {
+    pub(crate) unsafe fn set(&self, n: usize, value: i64) {
         let mut v = value;
         let root = self.root();
         let f: unsafe extern "C-unwind" fn(*mut u8, usize, *mut u8, unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize)) =
@@ -212,13 +247,13 @@ impl BTree {
     }
 
     /// Inline `BPlusTree::erase(n)`: `bptree_erase(n, func); m_size--`.
-    unsafe fn erase(&self, n: usize) {
+    pub(crate) unsafe fn erase(&self, n: usize) {
         bptree_erase(self.p, n, core::ptr::null_mut(), erase_cb);
         *(self.p.add(L::BPlusTreeBase_m_size) as *mut usize) -= 1;
     }
 
     /// Inline `BPlusTree::find_first(value)`: `m_root->bptree_traverse(func)`.
-    unsafe fn find_first(&self, value: i64) -> usize {
+    pub(crate) unsafe fn find_first(&self, value: i64) -> usize {
         let mut cap = FindFirst { result: NPOS, value };
         let root = self.root();
         let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32) -> bool =
@@ -227,7 +262,7 @@ impl BTree {
         cap.result
     }
 
-    unsafe fn destroy(&self) {
+    pub(crate) unsafe fn destroy(&self) {
         bptree_base_destroy(self.p);
     }
 }

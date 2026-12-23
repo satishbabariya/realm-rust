@@ -55,6 +55,8 @@ pub mod db;
 #[cfg(not(test))]
 pub mod transaction;
 #[cfg(not(test))]
+pub mod index_string;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;

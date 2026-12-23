@@ -352,10 +352,13 @@ pub unsafe extern "C-unwind" fn import_copy_of_collection(
                 unsafe { path_vector_d1(self.0.as_mut_ptr().cast()) }
             }
         }
-        let mut path = Path([0; 3]);
+        // The callee constructs the vector in place (NRVO) and destroys it itself
+        // if it unwinds, so the guard is armed only once the call has returned.
+        let mut raw = core::mem::MaybeUninit::<[u64; 3]>::uninit();
         let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 =
             core::mem::transmute(super::vfn(original, CB_GET_SHORT_PATH));
-        f(path.0.as_mut_ptr().cast(), original);
+        f(raw.as_mut_ptr().cast(), original);
+        let path = Path(raw.assume_init());
         // static_pointer_cast<CollectionBase>: Collection is CollectionBase's primary base
         obj_get_collection_ptr(ret, obj.as_ptr().cast(), path.0.as_ptr().cast());
     } else {

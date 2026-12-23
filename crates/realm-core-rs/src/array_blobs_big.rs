@@ -212,8 +212,14 @@ extern "C-unwind" {
 /// `IntegerColumn::add(int64_t)` → inline `BPlusTree<int64_t>::insert(npos, v)`:
 /// `bptree_insert(npos, FunctionRef)` then `m_size++`.
 pub(crate) unsafe fn integer_column_add(result: *mut u8, v: i64) {
+    integer_column_insert(result, NPOS, v);
+}
+
+/// Inline `BPlusTree<int64_t>::insert(n, v)`: `bptree_insert(n, FunctionRef)`
+/// then `m_size++`.
+pub(crate) unsafe fn integer_column_insert(result: *mut u8, n: usize, v: i64) {
     let mut value = v;
-    bptree_insert(result, NPOS, (&mut value as *mut i64).cast(), insert_int_cb);
+    bptree_insert(result, n, (&mut value as *mut i64).cast(), insert_int_cb);
     *(result.add(L::BPlusTreeBase_m_size) as *mut usize) += 1;
 }
 
