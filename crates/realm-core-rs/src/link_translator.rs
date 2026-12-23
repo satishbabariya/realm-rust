@@ -87,15 +87,15 @@ const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
 #[allow(clashing_extern_declarations)]
 extern "C" {
     #[link_name = "_ZTVN5realm6LnkLstE"]
-    static LNKLST_VTABLE: [*const u8; 0];
+    pub(crate) static LNKLST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm6LnkSetE"]
-    static LNKSET_VTABLE: [*const u8; 0];
+    pub(crate) static LNKSET_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
-    static LST_MIXED_VTABLE: [*const u8; 0];
+    pub(crate) static LST_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_6ObjKeyEEE"]
-    static SET_OBJKEY_VTABLE: [*const u8; 0];
+    pub(crate) static SET_OBJKEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_5MixedEEE"]
-    static SET_MIXED_VTABLE: [*const u8; 0];
+    pub(crate) static SET_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
     static OCP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE"]
@@ -110,11 +110,11 @@ extern "C" {
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
 
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
-    static TI_INVALID_ARGUMENT: u8;
+    pub(crate) static TI_INVALID_ARGUMENT: u8;
     #[link_name = "_ZTIN5realm16InvalidColumnKeyE"]
-    static TI_INVALID_COLUMN_KEY: u8;
+    pub(crate) static TI_INVALID_COLUMN_KEY: u8;
     #[link_name = "_ZTVN5realm16InvalidColumnKeyE"]
-    static INVALID_COLUMN_KEY_VTABLE: [*const u8; 0];
+    pub(crate) static INVALID_COLUMN_KEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTISt13runtime_error"]
     static TI_RUNTIME_ERROR: u8;
 
@@ -123,9 +123,9 @@ extern "C" {
     #[link_name = "__cxa_pure_virtual"]
     fn cxa_pure_virtual();
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
-    fn invalid_argument_d1(this: *mut u8);
+    pub(crate) fn invalid_argument_d1(this: *mut u8);
     #[link_name = "_ZN5realm16InvalidColumnKeyD1Ev"]
-    fn invalid_column_key_d1(this: *mut u8);
+    pub(crate) fn invalid_column_key_d1(this: *mut u8);
     #[link_name = "_ZNSt13runtime_errorD1Ev"]
     fn std_runtime_error_d1(this: *mut u8);
 }
@@ -133,15 +133,15 @@ extern "C" {
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm3LstINS_6ObjKeyEEC1ENS_6ColKeyE"]
-    fn lst_objkey_c1(this: *mut u8, col: i64);
+    pub(crate) fn lst_objkey_c1(this: *mut u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
-    fn cbi_lst_set_owner(this: *mut u8, obj: *const u8, col: i64);
+    pub(crate) fn cbi_lst_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
-    fn cbi_set_set_owner(this: *mut u8, obj: *const u8, col: i64);
+    pub(crate) fn cbi_set_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEED2Ev"]
-    fn cbi_set_d2(this: *mut u8);
+    pub(crate) fn cbi_set_d2(this: *mut u8);
     #[link_name = "_ZN5realm17check_column_typeINS_6ObjKeyEEEvNS_6ColKeyE"]
-    fn check_column_type_objkey(col: i64);
+    pub(crate) fn check_column_type_objkey(col: i64);
     #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
     fn obj_build_index(obj: *const u8, col: i64) -> u64;
     #[link_name = "_ZNK5realm3Obj9get_allocEv"]
@@ -149,17 +149,17 @@ extern "C-unwind" {
     #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
     fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
+    pub(crate) fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    fn lst_mixed_d1(this: *mut u8);
+    pub(crate) fn lst_mixed_d1(this: *mut u8);
     #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    fn collection_parent_d2(this: *mut u8);
+    pub(crate) fn collection_parent_d2(this: *mut u8);
     #[link_name = "_ZN5realm10CollectionD2Ev"]
     fn collection_d2(this: *mut u8);
     #[link_name = "_ZN5realm7ObjListD2Ev"]
     fn obj_list_d2(this: *mut u8);
     #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
+    pub(crate) fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
@@ -170,7 +170,6 @@ extern "C-unwind" {
 core::arch::global_asm!(
     ".pushsection .text.realm_rs_link_translator_thunks,\"ax\",@progbits",
     ".weak _ZN5realm3LstINS_6ObjKeyEED1Ev",
-    ".weak _ZN5realm17ObjCollectionBaseINS_7LstBaseEED2Ev",
     ".hidden realm_rs_lt_lst_objkey_d1",
     ".globl realm_rs_lt_lst_objkey_d1",
     "realm_rs_lt_lst_objkey_d1:",
@@ -190,8 +189,8 @@ core::arch::global_asm!(
 );
 
 extern "C-unwind" {
-    fn realm_rs_lt_lst_objkey_d1(this: *mut u8);
-    fn realm_rs_lt_ocb_lst_d2(this: *mut u8);
+    pub(crate) fn realm_rs_lt_lst_objkey_d1(this: *mut u8);
+    pub(crate) fn realm_rs_lt_ocb_lst_d2(this: *mut u8);
 }
 
 #[inline]
@@ -241,7 +240,7 @@ unsafe fn obj_truthy(obj: *const u8) -> bool {
 
 /// `Obj` passed by value (it is 64 bytes: in memory on the stack).
 #[repr(C)]
-pub struct ObjVal([u64; OBJ_WORDS]);
+pub struct ObjVal(pub(crate) [u64; OBJ_WORDS]);
 const _: () = assert!(core::mem::size_of::<ObjVal>() == 64);
 
 /// `LinkTranslator::LinkTranslator(Obj origin, ColKey origin_col_key)`
@@ -335,6 +334,23 @@ unsafe fn on_lnklst(this: *mut u8, obj: *const u8, col: i64) {
 unsafe fn on_lst_mixed(this: *mut u8, obj: *const u8, col: i64) {
     let mut buf = [0u64; LST_MIXED_SIZE / 8];
     let p = buf.as_mut_ptr().cast::<u8>();
+    lst_mixed_init_colkey(p, col);
+    // set_owner(obj, col), inlined
+    core::ptr::copy_nonoverlapping(obj, p.add(LST_OBJ), OBJ_COPY_BYTES);
+    *fld::<*mut u8>(p, LST_PARENT) = p.add(LST_OCP);
+    let g = Cleanup(Some(|| lst_mixed_d1(p)));
+    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj, col);
+    if obj_truthy(obj) {
+        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj);
+    }
+    let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_MIXED));
+    f(this, p);
+    g.run();
+}
+
+/// The inlined `Lst<Mixed>(ColKey)` on the zeroed 0xe0 bytes at `p`: every
+/// member as the oracle's stores leave it, then `check_column_type<Mixed>`.
+pub(crate) unsafe fn lst_mixed_init_colkey(p: *mut u8, col: i64) {
     // Lst<Mixed>(ColKey): every member as the oracle's stores leave it.
     *fld::<*const u8>(p, 0) = vt(&raw const LST_MIXED_VTABLE, 0x10);
     *fld::<*const u8>(p, 8) = vt(&raw const LST_MIXED_VTABLE, 0x1d8);
@@ -356,17 +372,6 @@ unsafe fn on_lst_mixed(this: *mut u8, obj: *const u8, col: i64) {
         let _keep = &partial;
         e.throw(&raw const TI_INVALID_COLUMN_KEY, invalid_column_key_d1);
     }
-    // set_owner(obj, col), inlined
-    core::ptr::copy_nonoverlapping(obj, p.add(LST_OBJ), OBJ_COPY_BYTES);
-    *fld::<*mut u8>(p, LST_PARENT) = p.add(LST_OCP);
-    let g = Cleanup(Some(|| lst_mixed_d1(p)));
-    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj, col);
-    if obj_truthy(obj) {
-        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj);
-    }
-    let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_MIXED));
-    f(this, p);
-    g.run();
 }
 
 /// What the oracle's landing pad destroys when the inlined `Lst<Mixed>`
@@ -389,7 +394,7 @@ unsafe fn lst_mixed_partial_destroy(p: *mut u8) {
 }
 
 /// The stores of the inlined `Set<T>(ColKey)` at `s` (vptrs given).
-unsafe fn set_init_at(s: *mut u8, vtable: *const [*const u8; 0], col: i64) {
+pub(crate) unsafe fn set_init_at(s: *mut u8, vtable: *const [*const u8; 0], col: i64) {
     *fld::<*const u8>(s, 0) = vt(vtable, 0x10);
     *fld::<*const u8>(s, 0x10) = vt(vtable, 0x168);
     *fld::<*const u8>(s, SET_OCP) = vt(&raw const OCP_VTABLE, 0x10);
@@ -401,7 +406,7 @@ unsafe fn set_init_at(s: *mut u8, vtable: *const [*const u8; 0], col: i64) {
 }
 
 #[cold]
-unsafe fn throw_property_not_a_set() -> ! {
+pub(crate) unsafe fn throw_property_not_a_set() -> ! {
     let e = PendingException::new(L::InvalidArgument_SIZE);
     let msg = b"Property not a set";
     invalid_argument_c1(e.ptr(), crate::error_codes::code::TypeMismatch, msg.len(), msg.as_ptr());

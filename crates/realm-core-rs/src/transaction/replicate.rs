@@ -188,8 +188,6 @@ extern "C-unwind" {
     fn lst_mixed_d1(this: *mut u8);
     #[link_name = "_ZN5realm17check_column_typeINS_5MixedEEEvNS_6ColKeyE"]
     fn check_column_type_mixed(col: i64);
-    #[link_name = "_ZN5realm5Group24table_name_to_class_nameENS_10StringDataE"]
-    fn group_table_name_to_class_name(data: *const u8, size: usize) -> StringData;
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZN5realm5_impl15CopyReplicationD1Ev"]
@@ -722,7 +720,9 @@ unsafe fn throw_broken_invariant(fmt: &core::ffi::CStr, table_name: StringData, 
         crate::exceptions::RuntimeError::d1(p)
     }
     let pe = PendingException::new(L::Exception_SIZE);
-    let class_name = group_table_name_to_class_name(table_name.data, table_name.size);
+    // inline `Group::table_name_to_class_name` (obj.o, its first archive
+    // definer, is ported)
+    let class_name = crate::obj::table_name_to_class_name(table_name);
     let mut printables = [[0u64; L::Printable_SIZE / 8]; 2];
     crate::to_string::printable_ctor_c1(printables[0].as_mut_ptr().cast(), class_name.data, class_name.size);
     let n = if let Some(s) = second {

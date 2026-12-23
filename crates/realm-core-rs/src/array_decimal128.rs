@@ -77,7 +77,7 @@ fn min_width(value: &Decimal128, zero_width_is_zero: bool) -> u8 {
 // ---------------------------------------------------------------------------
 
 /// `ArrayDecimal128::get(size_t) const` (inline in the header).
-unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
+pub(crate) unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
     let a = arr(this);
     match a.width() {
         0 => {
