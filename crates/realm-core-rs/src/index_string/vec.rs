@@ -67,7 +67,7 @@ impl<T: Copy> CVec<T> {
         *self.begin.add(i)
     }
 
-    unsafe fn free_storage(&mut self) {
+    pub(crate) unsafe fn free_storage(&mut self) {
         if !self.begin.is_null() {
             operator_delete_sized(self.begin.cast(), self.capacity() * core::mem::size_of::<T>());
         }

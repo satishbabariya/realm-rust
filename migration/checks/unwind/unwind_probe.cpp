@@ -9009,6 +9009,290 @@ void object_converter_checks()
     std::filesystem::remove_all(dir);
 }
 
+// --- geospatial.cpp ---
+// Diff-test never reaches geospatial.cpp, so every function and error text is
+// exercised here: string forms, region conversion (each GeoJSON validation
+// error), containment, GeoBox <-> polygon, and storage of GeoPoints in an
+// embedded table, with the allocation sequence of each step.
+// S2Polygon::Init keys a std::map by S2Loop*, so the order in which it frees
+// its nodes follows heap addresses, which differ between the probe binaries.
+// Region builds therefore print each run of consecutive frees sorted; the
+// order of allocations, and of everything else, is still compared.
+static void geo_alloc_end(const char* what)
+{
+    g_alloc_log = false;
+    std::istringstream in(std::string(g_alloc_buf, g_alloc_len));
+    std::vector<std::string> v{std::istream_iterator<std::string>(in), std::istream_iterator<std::string>()};
+    for (size_t i = 0; i < v.size();) {
+        size_t j = i;
+        while (j < v.size() && v[j][0] == '-')
+            ++j;
+        std::sort(v.begin() + i, v.begin() + j);
+        i = j == i ? i + 1 : j;
+    }
+    std::string r;
+    for (auto& e : v)
+        r += e + " ";
+    std::printf("    allocs %s: %s\n", what, r.c_str());
+}
+
+static void geo_status(const char* what, const realm::Status& st)
+{
+    if (st.is_ok())
+        std::printf("  %s: OK\n", what);
+    else
+        std::printf("  %s: %d %s\n", what, int(st.code()), st.reason().c_str());
+}
+
+static void geo_show(const char* what, const realm::Geospatial& g)
+{
+    using namespace realm;
+    alloc_begin();
+    std::string s = g.to_string();
+    alloc_end("to_string");
+    std::ostringstream os;
+    os << g;
+    std::string t = g.get_type_string();
+    std::printf("  %s: type %d '%s' cap %zu '%s' os '%s'\n", what, int(g.get_type()), t.c_str(), s.capacity(),
+                s.c_str(), os.str().c_str());
+    alloc_begin();
+    Status st = g.is_valid();
+    geo_alloc_end("is_valid");
+    geo_status("    is_valid", st);
+    alloc_begin();
+    GeoRegion r(g);
+    Status st2 = r.get_conversion_status();
+    geo_alloc_end("GeoRegion");
+    geo_status("    region", st2);
+    for (GeoPoint p : {GeoPoint{0.5, 0.5}, GeoPoint{5, 5}, GeoPoint{-0.5, 0.25, 7}, GeoPoint{10, 100}, GeoPoint{170, 10}}) {
+        alloc_begin();
+        bool c = g.contains(p);
+        bool c2 = r.contains(std::optional<GeoPoint>(p));
+        geo_alloc_end("contains");
+        std::printf("    contains(%g,%g) %d %d\n", p.longitude, p.latitude, int(c), int(c2));
+    }
+    std::printf("    contains(nullopt) %d\n", int(r.contains(std::nullopt)));
+}
+
+static realm::GeoPolygon geo_ring(std::initializer_list<std::vector<realm::GeoPoint>> rings)
+{
+    return realm::GeoPolygon{std::vector<std::vector<realm::GeoPoint>>(rings)};
+}
+
+void geospatial_checks()
+{
+    using namespace realm;
+    std::printf("geospatial:\n");
+    using P = GeoPoint;
+    geo_show("null", Geospatial{});
+    geo_show("point", Geospatial{P{1.5, -2.25}});
+    geo_show("point3", Geospatial{P{1.5, -2.25, 100.125}});
+    geo_show("box", Geospatial{GeoBox{P{-1, -1}, P{2, 3}}});
+    geo_show("box3", Geospatial{GeoBox{P{-1, -1, 5}, P{2, 3, 6}}});
+    geo_show("box-oob", Geospatial{GeoBox{P{-1, -1}, P{200, 3}}});
+    geo_show("polygon", Geospatial{geo_ring({{P{-2, -2}, P{3, -2}, P{3, 3}, P{-2, 3}, P{-2, -2}}})});
+    geo_show("polygon-hole", Geospatial{geo_ring({{P{-4, -4}, P{4, -4}, P{4, 4}, P{-4, 4}, P{-4, -4}},
+                                                  {P{0, 0}, P{1, 0}, P{1, 1}, P{0, 1}, P{0, 0}}})});
+    geo_show("polygon-dups", Geospatial{geo_ring({{P{-2, -2}, P{-2, -2}, P{3, -2}, P{3, 3}, P{3, 3}, P{-2, 3}, P{-2, -2}}})});
+    geo_show("polygon-3d", Geospatial{geo_ring({{P{-2, -2, 1}, P{3, -2}, P{3, 3, 2.5}, P{-2, 3}, P{-2, -2, 1}}})});
+    geo_show("no-rings", Geospatial{GeoPolygon{std::vector<std::vector<GeoPoint>>{}}});
+    geo_show("empty-ring", Geospatial{geo_ring({{}})});
+    geo_show("oob", Geospatial{geo_ring({{P{-2, -2}, P{3, -2}, P{3, 93}, P{-2, -2}}})});
+    geo_show("nan", Geospatial{geo_ring({{P{-2, -2}, P{std::nan(""), -2}, P{3, 3}, P{-2, -2}}})});
+    geo_show("not-closed", Geospatial{geo_ring({{P{-2, -2}, P{3, -2}, P{3, 3}, P{-2, 3}}})});
+    geo_show("not-closed-alt", Geospatial{geo_ring({{P{-2, -2, 1}, P{3, -2}, P{3, 3}, P{-2, -2, 2}}})});
+    geo_show("two-vertices", Geospatial{geo_ring({{P{-2, -2}, P{3, -2}, P{3, -2}, P{-2, -2}}})});
+    geo_show("bowtie", Geospatial{geo_ring({{P{0, 0}, P{2, 2}, P{2, 0}, P{0, 2}, P{0, 0}}})});
+    geo_show("hole-outside", Geospatial{geo_ring({{P{-4, -4}, P{4, -4}, P{4, 4}, P{-4, 4}, P{-4, -4}},
+                                                  {P{10, 10}, P{11, 10}, P{11, 11}, P{10, 11}, P{10, 10}}})});
+    geo_show("hole-nested", Geospatial{geo_ring({{P{-8, -8}, P{8, -8}, P{8, 8}, P{-8, 8}, P{-8, -8}},
+                                                 {P{-4, -4}, P{4, -4}, P{4, 4}, P{-4, 4}, P{-4, -4}},
+                                                 {P{-1, -1}, P{1, -1}, P{1, 1}, P{-1, 1}, P{-1, -1}}})});
+    geo_show("holes-overlap", Geospatial{geo_ring({{P{-8, -8}, P{8, -8}, P{8, 8}, P{-8, 8}, P{-8, -8}},
+                                                   {P{-4, -4}, P{4, -4}, P{4, 4}, P{-4, 4}, P{-4, -4}},
+                                                   {P{0, 0}, P{5, 0}, P{5, 5}, P{0, 5}, P{0, 0}}})});
+    geo_show("holes-shared-edge", Geospatial{geo_ring({{P{-8, -8}, P{8, -8}, P{8, 8}, P{-8, 8}, P{-8, -8}},
+                                                       {P{-4, -4}, P{0, -4}, P{0, 4}, P{-4, 4}, P{-4, -4}},
+                                                       {P{0, -4}, P{4, -4}, P{4, 4}, P{0, 4}, P{0, -4}}})});
+    geo_show("hole-two-shared", Geospatial{geo_ring({{P{-4, -4}, P{4, -4}, P{4, 4}, P{-4, 4}, P{-4, -4}},
+                                                     {P{-4, -4}, P{1, -2}, P{4, 4}, P{-2, 1}, P{-4, -4}}})});
+    geo_show("circle", Geospatial{GeoCircle{0.1, P{0.25, 0.5}}});
+    geo_show("circle3", Geospatial{GeoCircle{0.5, P{0.25, 0.5, 3}}});
+    geo_show("circle-neg", Geospatial{GeoCircle{-0.1, P{0.25, 0.5}}});
+    geo_show("circle-nan", Geospatial{GeoCircle{std::nan(""), P{0.25, 0.5}}});
+    geo_show("circle-oob", Geospatial{GeoCircle{0.1, P{0.25, -91}}});
+    geo_show("circle-zero", Geospatial{GeoCircle{0, P{0.5, 0.5}}});
+
+    // GeoBox <-> polygon
+    GeoBox box{P{-1, -2}, P{3, 4}};
+    alloc_begin();
+    GeoPolygon bp = box.to_polygon();
+    alloc_end("to_polygon");
+    for (auto& r : bp.points)
+        for (auto& p : r)
+            std::printf("  to_polygon (%g %g %g)\n", p.longitude, p.latitude, p.altitude);
+    auto show_fp = [](const char* what, const GeoPolygon& poly) {
+        auto b = GeoBox::from_polygon(poly);
+        if (b)
+            std::printf("  from_polygon %s: (%g %g %g) (%g %g %g)\n", what, b->lo.longitude, b->lo.latitude,
+                        b->lo.altitude, b->hi.longitude, b->hi.latitude, b->hi.altitude);
+        else
+            std::printf("  from_polygon %s: none\n", what);
+    };
+    show_fp("box", bp);
+    show_fp("reversed", geo_ring({{P{-1, -2}, P{3, -2}, P{3, 4}, P{-1, 4}, P{-1, -2}}}));
+    show_fp("skewed", geo_ring({{P{-1, -2}, P{3, -2}, P{3, 4}, P{-1, 5}, P{-1, -2}}}));
+    show_fp("open", geo_ring({{P{-1, -2}, P{3, -2}, P{3, 4}, P{-1, 4}, P{-1, -3}}}));
+    show_fp("four", geo_ring({{P{-1, -2}, P{3, -2}, P{3, 4}, P{-1, -2}}}));
+    show_fp("two-rings", geo_ring({bp.points[0], bp.points[0]}));
+    show_fp("nan-alt", geo_ring({{P{-1, -2, 1}, P{-1, 4, 1}, P{3, 4}, P{3, -2}, P{-1, -2, 1}}}));
+    std::printf("  GeoPoint== %d %d %d\n", int(P{1, 2} == P{1, 2}), int(P{1, 2, 3} == P{1, 2}),
+                int(P{std::nan(""), 2} == P{std::nan(""), 2}));
+
+    // Storage in an embedded GeoPoint class.
+    char tmpl[] = "/tmp/unwind_geoXXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/g.realm");
+    auto tr = db->start_write();
+    auto loc = tr->add_table("class_Location", Table::Type::Embedded);
+    loc->add_column(type_String, "type");
+    loc->add_column_list(type_Double, "coordinates");
+    auto plain = tr->add_table("class_Plain");
+    plain->add_column(type_Int, "v");
+    auto bad = tr->add_table("class_Bad", Table::Type::Embedded);
+    bad->add_column(type_String, "type");
+    auto bad2 = tr->add_table("class_Bad2", Table::Type::Embedded);
+    bad2->add_column(type_Int, "x");
+    bad2->add_column_list(type_Double, "coordinates");
+    auto t = tr->add_table("class_R");
+    ColKey c_loc = t->add_column(*loc, "location");
+    ColKey c_plain = t->add_column(*plain, "plain");
+    ColKey c_bad = t->add_column(*bad, "bad");
+    ColKey c_bad2 = t->add_column(*bad2, "bad2");
+    ColKey c_int = t->add_column(type_Int, "i");
+    for (auto [what, c] : {std::pair{"location", c_loc}, {"plain", c_plain}, {"bad", c_bad}, {"bad2", c_bad2},
+                           {"int", c_int}, {"none", ColKey()}}) {
+        alloc_begin();
+        bool g = Geospatial::is_geospatial(t, c);
+        alloc_end("is_geospatial");
+        std::printf("  is_geospatial %s %d\n", what, int(g));
+    }
+    std::printf("  is_geospatial null-table %d\n", int(Geospatial::is_geospatial(TableRef(), c_loc)));
+
+    auto show_link = [&](const char* what, Obj o) {
+        Obj link = o.get_linked_object(c_loc);
+        alloc_begin();
+        Geospatial g = Geospatial::from_link(link);
+        alloc_end("from_link");
+        std::string gs = g.to_string();
+        if (link) {
+            alloc_begin();
+            auto p = Geospatial::point_from_obj(link);
+            auto p2 = Geospatial::point_from_obj(link, loc->get_column_key("type"), loc->get_column_key("coordinates"));
+            alloc_end("point_from_obj");
+            std::printf("  %s from_link %s", what, gs.c_str());
+            if (p)
+                std::printf(" point (%g %g %g)", p->longitude, p->latitude, p->altitude);
+            else
+                std::printf(" point none");
+            std::printf(" %d", int(p2.has_value()));
+            auto coords = link.get_list<double>("coordinates");
+            std::printf(" [");
+            for (size_t i = 0; i < coords.size(); ++i)
+                std::printf("%g ", coords.get(i));
+            std::printf("] type '%s'", link.get<String>("type").data());
+        }
+        else
+            std::printf("  %s from_link %s", what, gs.c_str());
+        std::printf("\n");
+    };
+    auto store = [&](const char* what, Obj o, const Geospatial& g) {
+        Obj link = o.get_linked_object(c_loc);
+        if (!link)
+            link = o.create_and_set_linked_object(c_loc);
+        alloc_begin();
+        try {
+            g.assign_to(link);
+            alloc_end("assign_to");
+        }
+        catch (const Exception& e) {
+            alloc_end("assign_to");
+            std::printf("  %s assign_to threw %d %s\n", what, int(e.code()), e.what());
+        }
+        show_link(what, o);
+    };
+    std::vector<Obj> objs;
+    for (int i = 0; i < 4; ++i)
+        objs.push_back(t->create_object());
+    show_link("unset", objs[0]);
+    store("2d", objs[0], Geospatial{P{12.5, -3.25}});
+    store("3d over 2d", objs[0], Geospatial{P{1, 2, 3}});
+    store("2d over 3d", objs[0], Geospatial{P{4, 5}});
+    store("3d", objs[1], Geospatial{P{-170, 80, -1}});
+    store("box", objs[1], Geospatial{GeoBox{P{0, 0}, P{1, 1}}});
+    store("circle", objs[1], Geospatial{GeoCircle{1, P{0, 0}}});
+    store("polygon", objs[1], Geospatial{geo_ring({{P{0, 0}, P{1, 0}, P{1, 1}, P{0, 0}}})});
+    store("2d obj2", objs[2], Geospatial{P{0.5, 0.75}});
+    store("2d obj3", objs[3], Geospatial{P{50, 50}});
+    {
+        Obj l = objs[3].get_linked_object(c_loc);
+        l.set("type", "pOiNt");
+        show_link("mixed-case", objs[3]);
+        l.set("type", "Pointy");
+        show_link("bad type", objs[3]);
+        l.set("type", "Poinx");
+        show_link("bad type2", objs[3]);
+        l.set("type", "Point");
+        l.get_list<double>("coordinates").remove(1, 2);
+        show_link("one coord", objs[3]);
+        l.get_list<double>("coordinates").clear();
+        show_link("no coords", objs[3]);
+    }
+    store("null", objs[3], Geospatial{});
+    show_link("after null", objs[3]);
+    {
+        auto o = t->create_object();
+        Obj b = o.create_and_set_linked_object(c_bad);
+        alloc_begin();
+        try {
+            Geospatial{P{1, 2}}.assign_to(b);
+        }
+        catch (const Exception& e) {
+            alloc_end("assign_to bad");
+            std::printf("  bad assign_to threw %d %s\n", int(e.code()), e.what());
+        }
+        Obj b2 = o.create_and_set_linked_object(c_bad2);
+        alloc_begin();
+        try {
+            Geospatial{P{1, 2}}.assign_to(b2);
+        }
+        catch (const Exception& e) {
+            alloc_end("assign_to bad2");
+            std::printf("  bad2 assign_to threw %d %s\n", int(e.code()), e.what());
+        }
+        Geospatial gb = Geospatial::from_link(b);
+        std::printf("  bad from_link %s\n", gb.to_string().c_str());
+    }
+
+    // geoWithin through the query engine.
+    for (auto [what, g] : {std::pair{"box", Geospatial{GeoBox{P{0, 0}, P{20, 20}}}},
+                           {"circle", Geospatial{GeoCircle{0.05, P{1, 1}}}},
+                           {"polygon", Geospatial{geo_ring({{P{-180, -89}, P{0, -89}, P{0, 89}, P{-180, 89}, P{-180, -89}}})}},
+                           {"invalid", Geospatial{GeoCircle{-1, P{1, 1}}}}}) {
+        alloc_begin();
+        try {
+            size_t n = t->column<Link>(c_loc).geo_within(g).count();
+            geo_alloc_end("geo_within");
+            std::printf("  geo_within %s %zu\n", what, n);
+        }
+        catch (const Exception& e) {
+            geo_alloc_end("geo_within");
+            std::printf("  geo_within %s threw %d %s\n", what, int(e.code()), e.what());
+        }
+    }
+    tr->rollback();
+}
+
 int main()
 {
     if (std::getenv("RCT_CHILD")) {
@@ -9130,6 +9414,7 @@ int main()
     index_checks();
     link_translator_checks();
     object_converter_checks();
+    geospatial_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

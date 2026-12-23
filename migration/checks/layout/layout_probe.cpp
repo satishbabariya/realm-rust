@@ -83,6 +83,7 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <realm/util/memory_stream.hpp>
+#include <realm/geospatial.hpp>
 #include <realm/object_converter.hpp>
 #include <realm/util/aes_cryptor.hpp>
 #include <mutex>
@@ -2316,6 +2317,55 @@ int main()
         std::printf("pub const LstBase_size_VSLOT: usize = %zu;\n", slot(&LstBase::size));
         std::printf("pub const SetBase_sort_VSLOT: usize = %zu;\n", slot(&SetBase::sort));
         std::printf("pub const SetBase_get_any_VSLOT: usize = %zu;\n", slot(static_cast<Mixed (SetBase::*)(size_t) const>(&SetBase::get_any)));
+    }
+    {
+        // geospatial.cpp (unit 92). Geospatial's members are private: the
+        // variant index is the byte that tracks get_type() across all five
+        // alternatives, and m_region is the word that contains() fills in.
+        SZ(GeoPoint);
+        OFF(GeoPoint, longitude);
+        OFF(GeoPoint, latitude);
+        OFF(GeoPoint, altitude);
+        SZ(GeoBox);
+        OFF(GeoBox, lo);
+        OFF(GeoBox, hi);
+        SZ(GeoCircle);
+        OFF(GeoCircle, radius_radians);
+        OFF(GeoCircle, center);
+        SZ(GeoPolygon);
+        OFF(GeoPolygon, points);
+        SZ(Geospatial);
+        SZ(GeoRegion);
+        using LstDouble = Lst<double>;
+        SZ(LstDouble);
+        {
+            std::vector<Geospatial> all;
+            all.emplace_back();
+            all.emplace_back(GeoPoint{1, 2});
+            all.emplace_back(GeoBox{GeoPoint{1, 2}, GeoPoint{3, 4}});
+            all.emplace_back(GeoPolygon{{{GeoPoint{1, 2}, GeoPoint{3, 4}, GeoPoint{5, 6}, GeoPoint{1, 2}}}});
+            all.emplace_back(GeoCircle{0.5, GeoPoint{1, 2}});
+            size_t index_off = SIZE_MAX;
+            for (size_t k = 0; k < sizeof(Geospatial) && index_off == SIZE_MAX; ++k) {
+                bool ok = true;
+                for (auto& g : all)
+                    ok = ok && reinterpret_cast<const unsigned char*>(&g)[k] == uint8_t(g.get_type());
+                if (ok)
+                    index_off = k;
+            }
+            std::printf("pub const Geospatial_m_index: usize = %zu;\n", index_off);
+            Geospatial c(GeoCircle{0.5, GeoPoint{1, 2}});
+            uint64_t before[sizeof(Geospatial) / 8];
+            std::memcpy(before, &c, sizeof(before));
+            (void)c.contains(GeoPoint{1, 2});
+            uint64_t after[sizeof(Geospatial) / 8];
+            std::memcpy(after, &c, sizeof(after));
+            size_t region_off = SIZE_MAX;
+            for (size_t w = 0; w < sizeof(Geospatial) / 8; ++w)
+                if (before[w] == 0 && after[w] != 0)
+                    region_off = w * 8;
+            std::printf("pub const Geospatial_m_region: usize = %zu;\n", region_off);
+        }
     }
     return 0;
 }

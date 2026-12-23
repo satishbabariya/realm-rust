@@ -3812,3 +3812,37 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   heap address, 1 to 5 digits), so the fingerprint differed by one byte between the two probe
   executables. Those sizes (msg.size() + 1, recorded by GwLogger without allocating) now hash
   as a fixed token. Run `rustup default` to CI's rustc before trusting a local unwind-check.
+
+## Unit 92 — geospatial.cpp
+
+- geospatial.cpp.o first-defines 46 symbols: the Geospatial/GeoRegion/GeoBox API, plus weak
+  `Table::get_column_key(StringData)`, `GeoPoint::operator==`, `Status::ErrorInfo::unbind_ptr`,
+  `~vector<vector<GeoPoint>>` and the `Printable(GeoPoint)` callback lambda (which builds a
+  temporary `Geospatial(point)` and calls `operator<<`). The `D5` names are COMDAT group
+  names, not symbols, and need no definition.
+- S2 stays C++: every S2 call in the oracle is out of line (S2Polygon ctor/Init/IsValid/
+  IsNormalized/GetLastDescendant, S2Loop ctor/IsValid/Normalize/Contains, S2LatLng
+  Normalized/ToPoint, S2Cap::FromAxisAngle). The layout probe compiles with only
+  `-I upstream/src`, so the S2 facts the oracle reads inline are hardcoded from its object
+  code: S2Polygon 0x50 with `loops_` at +8, S2Loop 0xd8 with `depth_` at +0x4c, S2Cap 0x28,
+  `VirtualContainsPoint` at vtable +0x38. S2LatLng and S2Point come back through sret.
+- `Lst<double>` is inlined in point_from_obj / from_link; the out-of-line
+  `Lst<double>(const Obj&, ColKey)` in list.o builds the same object (no allocation).
+- Heap-order points that matter: `GeoBox::to_polygon` allocates the inner initializer-list
+  vector (0x78), then the outer vector (0x18), then the copy (0x78), then frees the temporary;
+  a polygon region allocates the S2Polygon before parsing and keeps it even when parsing
+  fails; the circle path copies a stack S2Cap into `new(0x28)` and runs `~S2Region` on the
+  stack copy.
+- Probe gotcha: `S2Polygon::Init` keys a `std::map` by `S2Loop*`, so its node-free order
+  follows heap addresses and differs between the two probe executables. Region-building
+  alloc logs print each run of consecutive frees sorted (`geo_alloc_end`); allocation order
+  is still compared exactly.
+- Diff-test never reaches this unit. Probe `geospatial_checks()` covers to_string/<</
+  get_type_string/is_valid/GeoRegion/contains for every variant and every GeoJSON error
+  (out of bounds, NaN, not closed incl. altitude, <3 vertices, crossing edges, hole outside,
+  nested holes, crossing/duplicate-edge holes, not normalized, no rings, empty ring, circle
+  radius negative/NaN/zero, circle centre out of bounds), GeoBox<->polygon, is_geospatial,
+  assign_to (2D/3D/over-write/remove/IllegalOperation/missing property), from_link,
+  point_from_obj (case-insensitive type, bad type, short coordinates) and `geo_within`
+  queries through query_expression. Controls caught: an extra rings reserve, `radius <= 0`,
+  and freeing the to_polygon temporary before allocating the outer vector.
