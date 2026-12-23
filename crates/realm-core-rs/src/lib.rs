@@ -282,3 +282,5 @@ mod tests {
 pub mod table;
 #[cfg(not(test))]
 pub mod lst;
+#[cfg(not(test))]
+pub mod object_store;

@@ -105,3 +105,4 @@ table.cpp
 list.cpp
 query.cpp
 util/bson/bson.cpp
+object-store/collection_notifications.cpp

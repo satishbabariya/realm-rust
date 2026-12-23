@@ -11487,6 +11487,96 @@ static void bson_value_ops(const realm::bson::Bson& b)
     alloc_end("copy/move/destroy");
 }
 
+// --- object-store/collection_notifications.cpp ---
+#include <realm/object-store/collection_notifications.hpp>
+#include <realm/object-store/object_schema.hpp>
+#include <realm/object-store/property.hpp>
+#include <realm/object-store/results.hpp>
+#include <realm/object-store/schema.hpp>
+#include <realm/object-store/shared_realm.hpp>
+#include <realm/object-store/util/scheduler.hpp>
+
+// The token's private state: the shared_ptr words and the callback id.
+static void nt_report(const char* what, const realm::NotificationToken& t, bool token_set = true)
+{
+    void* w[3];
+    std::memcpy(w, &t, sizeof w);
+    long uses = w[1] ? long(*reinterpret_cast<int*>(static_cast<char*>(w[1]) + 8)) : -1;
+    // A default-constructed token leaves m_token uninitialized.
+    if (token_set)
+        std::printf("    %s: notifier %s, uses %ld, token %llu\n", what, w[0] ? "set" : "null", uses,
+                    (unsigned long long)reinterpret_cast<uintptr_t>(w[2]));
+    else
+        std::printf("    %s: notifier %s, uses %ld\n", what, w[0] ? "set" : "null", uses);
+}
+
+static void notification_token_checks()
+{
+    using namespace realm;
+    std::printf("notification_token:\n");
+    check(sizeof(NotificationToken) == 24, "sizeof(NotificationToken)");
+    char tmpl[] = "/tmp/rntXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/nt.realm";
+    cfg.schema = Schema{{"T", {{"v", PropertyType::Int}}}};
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        Results r(realm, realm->read_group().get_table("class_T"));
+        int calls = 0;
+        auto cb = [&](CollectionChangeSet) {
+            ++calls;
+        };
+        alloc_begin();
+        {
+            NotificationToken t1 = r.add_notification_callback(cb);
+            nt_report("t1", t1);
+            NotificationToken t2(std::move(t1));
+            nt_report("moved-from t1", t1);
+            nt_report("t2", t2);
+            NotificationToken t3 = r.add_notification_callback(cb);
+            nt_report("t3", t3);
+            t3 = std::move(t2);
+            nt_report("t3 = move(t2)", t3);
+            nt_report("moved-from t2", t2);
+            auto* volatile self = &t3;
+            t3 = std::move(*self);
+            nt_report("t3 = move(t3)", t3);
+            try {
+                t3.suppress_next();
+                std::printf("    suppress_next outside a write: no throw\n");
+            }
+            catch (const std::exception& e) {
+                std::printf("    suppress_next outside a write: %s\n", e.what());
+            }
+            nt_report("after throwing suppress_next", t3);
+            realm->begin_transaction();
+            t3.suppress_next();
+            realm->cancel_transaction();
+            nt_report("after suppress_next in a write", t3);
+            NotificationToken empty;
+            empty.unregister();
+            nt_report("empty after unregister", empty, false);
+            NotificationToken t4 = r.add_notification_callback(cb);
+            t4 = std::move(empty);
+            nt_report("t4 = move(empty)", t4, false);
+            t3.unregister();
+            nt_report("t3 after unregister", t3);
+            t3.unregister();
+            NotificationToken t5 = r.add_notification_callback(cb);
+            nt_report("t5 (destroyed registered)", t5);
+        }
+        alloc_end("token ops");
+        std::printf("    callbacks run: %d\n", calls);
+        realm->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 static void bson_checks()
 {
     using namespace realm;
@@ -13394,6 +13484,7 @@ int main()
     list_checks();
     query_checks();
     bson_checks();
+    notification_token_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
