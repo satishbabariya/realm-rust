@@ -8178,6 +8178,207 @@ void db_checks()
     std::filesystem::remove_all(dir);
 }
 
+// transaction.cpp: stage errors, freeze/duplicate, import_copy_of for every
+// accessor kind (allocation sequences included: several constructors are
+// inlined into transaction.o) and replicate's schema errors.
+void transaction_checks()
+{
+    using namespace realm;
+    std::printf("transaction:\n");
+    char tmpl[] = "/tmp/unwind_trXXXXXX";
+    g_db_dir = mkdtemp(tmpl);
+    const std::string dir = g_db_dir;
+    auto db = DB::create(make_in_realm_history(), dir + "/t.realm");
+    ColKey c_list, c_set, c_ilist, c_iset, c_dict, c_any, c_v;
+    {
+        auto tr = db->start_write();
+        auto b = tr->add_table_with_primary_key("class_B", type_Int, "_id");
+        c_v = b->add_column(type_Int, "v");
+        auto a = tr->add_table_with_primary_key("class_A", type_Int, "_id");
+        c_list = a->add_column_list(*b, "links");
+        c_set = a->add_column_set(*b, "linkset");
+        c_ilist = a->add_column_list(type_Int, "ints");
+        c_iset = a->add_column_set(type_Int, "intset");
+        c_dict = a->add_column_dictionary(type_Int, "dict");
+        c_any = a->add_column(type_Mixed, "any", true);
+        for (int i = 0; i < 5; ++i)
+            b->create_object_with_primary_key(int64_t(i)).set(c_v, int64_t(i * 3));
+        auto o = a->create_object_with_primary_key(int64_t(1));
+        auto ll = o.get_linklist(c_list);
+        auto ls = o.get_linkset(c_set);
+        for (int i = 0; i < 5; ++i) {
+            ll.add(b->get_objkey_from_primary_key(int64_t(4 - i)));
+            ls.insert(b->get_objkey_from_primary_key(int64_t(i % 3)));
+            o.get_list<int64_t>(c_ilist).add(i * 11);
+            o.get_set<int64_t>(c_iset).insert(i * 5 % 7);
+            o.get_dictionary(c_dict).insert(std::string("k") + std::to_string(i), int64_t(i));
+        }
+        o.set_collection(c_any, CollectionType::List);
+        o.get_list_ptr<Mixed>(c_any)->add(Mixed(7));
+        a->create_object_with_primary_key(int64_t(2));
+        std::printf("  commit_and_continue_as_read: version>0 %d\n", int(tr->commit_and_continue_as_read().version > 0));
+        std::printf("  stage after: %d\n", int(tr->get_transact_stage()));
+        db_report("commit on reading", [&] { tr->commit(); });
+        db_report("rollback on reading", [&] { tr->rollback(); });
+        db_report("commit_and_continue_writing on reading", [&] { tr->commit_and_continue_writing(); });
+        tr->promote_to_write();
+        std::printf("  commit_size>0 %d\n", int(tr->get_commit_size() > 0));
+        db_report("freeze while writing", [&] { tr->freeze(); });
+        db_report("duplicate while writing", [&] { tr->duplicate(); });
+        tr->get_table("class_B")->create_object_with_primary_key(int64_t(99));
+        tr->commit_and_continue_writing();
+        tr->rollback();
+        std::printf("  stage after rollback: %d\n", int(tr->get_transact_stage()));
+        db_report("end_read after rollback", [&] { tr->end_read(); });
+    }
+    auto src = db->start_read();
+    auto a = src->get_table("class_A");
+    auto b = src->get_table("class_B");
+    auto o = a->get_object_with_primary_key(int64_t(1));
+    auto o2 = a->get_object_with_primary_key(int64_t(2));
+    {
+        auto fr = src->freeze();
+        std::printf("  frozen %d stage %d\n", int(fr->is_frozen()), int(fr->get_transact_stage()));
+        auto d = fr->duplicate();
+        std::printf("  duplicate of frozen: frozen %d\n", int(d->is_frozen()));
+        auto d2 = src->duplicate();
+        std::printf("  duplicate of read: frozen %d stage %d\n", int(d2->is_frozen()), int(d2->get_transact_stage()));
+    }
+    auto wr = db->start_write();
+    auto report_obj = [](const char* what, const Obj& x) {
+        std::printf("  %s: valid %d key %lld\n", what, int(x.is_valid()), (long long)x.get_key().value);
+    };
+    alloc_begin();
+    auto io = wr->import_copy_of(o);
+    alloc_end("import Obj");
+    report_obj("import Obj", io);
+    report_obj("import null Obj", wr->import_copy_of(Obj()));
+    {
+        auto t = wr->import_copy_of(ConstTableRef(a));
+        std::printf("  import table: %s size %zu\n", t->get_name().data(), t->size());
+    }
+    alloc_begin();
+    auto ill = wr->import_copy_of(o.get_linklist(c_list));
+    alloc_end("import LnkLst");
+    std::printf("  import LnkLst: size %zu first %lld\n", ill.size(), (long long)ill.get(0).value);
+    {
+        LnkLstPtr p = o.get_linklist_ptr(c_list);
+        alloc_begin();
+        auto ip = wr->import_copy_of(p);
+        alloc_end("import LnkLstPtr");
+        std::printf("  import LnkLstPtr: size %zu obj %lld\n", ip->size(), (long long)ip->get_object(1).get_key().value);
+        LnkLstPtr np;
+        std::printf("  import null LnkLstPtr: %d\n", int(wr->import_copy_of(np) == nullptr));
+    }
+    {
+        LnkSetPtr p = o.get_linkset_ptr(c_set);
+        alloc_begin();
+        auto ip = wr->import_copy_of(p);
+        alloc_end("import LnkSetPtr");
+        std::printf("  import LnkSetPtr: size %zu\n", ip->size());
+        LnkSetPtr np;
+        std::printf("  import null LnkSetPtr: %d\n", int(wr->import_copy_of(np) == nullptr));
+    }
+    {
+        LinkCollectionPtr p = o.get_linkcollection_ptr(c_list);
+        alloc_begin();
+        auto ip = wr->import_copy_of(p);
+        alloc_end("import ObjList");
+        std::printf("  import ObjList: size %zu\n", ip->size());
+    }
+    {
+        auto lb = o.get_listbase_ptr(c_ilist);
+        auto ip = wr->import_copy_of(*lb);
+        std::printf("  import LstBase: size %zu v %s\n", ip->size(), std::to_string(ip->get_any(2).get_int()).c_str());
+        auto sb = o.get_setbase_ptr(c_iset);
+        auto is = wr->import_copy_of(*sb);
+        std::printf("  import SetBase: size %zu\n", is->size());
+        auto cb = o.get_collection_ptr(c_dict);
+        auto ic = wr->import_copy_of(*cb);
+        std::printf("  import CollectionBase: size %zu\n", ic->size());
+        auto nested = o.get_list_ptr<Mixed>(c_any);
+        auto in = wr->import_copy_of(*nested);
+        std::printf("  import nested: size %zu\n", in->size());
+    }
+    {
+        Query q = b->where().greater(c_v, int64_t(3));
+        alloc_begin();
+        auto iq = wr->import_copy_of(q, PayloadPolicy::Copy);
+        alloc_end("import Query");
+        std::printf("  import Query: count %zu\n", iq->count());
+        auto tv = b->where().find_all();
+        auto itv = wr->import_copy_of(tv, PayloadPolicy::Stay);
+        std::printf("  import TableView: size %zu\n", itv->size());
+    }
+    // Objects deleted in the destination: every import falls back to its
+    // empty form.
+    wr->get_table("class_A")->get_object_with_primary_key(int64_t(1)).remove();
+    report_obj("import deleted Obj", wr->import_copy_of(o));
+    {
+        alloc_begin();
+        auto e1 = wr->import_copy_of(o.get_linklist(c_list));
+        auto p1 = o.get_linklist_ptr(c_list);
+        auto e2 = wr->import_copy_of(p1);
+        auto s1 = o.get_linkset_ptr(c_set);
+        auto e3 = wr->import_copy_of(s1);
+        LinkCollectionPtr c1 = o.get_linkcollection_ptr(c_list);
+        auto e4 = wr->import_copy_of(c1);
+        alloc_end("import deleted collections");
+        std::printf("  deleted: LnkLst %zu ptr %zu set %zu objlist %zu attached %d %d\n", e1.size(), e2->size(), e3->size(),
+                    e4->size(), int(e1.is_attached()), int(e2->is_attached()));
+        auto lb = o.get_listbase_ptr(c_ilist);
+        auto sb = o.get_setbase_ptr(c_iset);
+        auto cb = o.get_collection_ptr(c_dict);
+        std::printf("  deleted: LstBase null %d SetBase null %d CollectionBase null %d\n",
+                    int(wr->import_copy_of(*lb) == nullptr), int(wr->import_copy_of(*sb) == nullptr),
+                    int(wr->import_copy_of(*cb) == nullptr));
+    }
+    report_obj("import second", wr->import_copy_of(o2));
+    wr->rollback();
+    db_report("import from ended", [&] { wr->import_copy_of(o); });
+
+    // replicate's schema checks: a class without a primary key, a primary key
+    // not named _id.
+    for (const char* bad : {"nopk", "badpk"}) {
+        auto db2 = DB::create(make_in_realm_history(), dir + "/" + bad + ".realm");
+        {
+            auto tr = db2->start_write();
+            if (std::strcmp(bad, "nopk") == 0)
+                tr->add_table("class_NoPk")->add_column(type_Int, "x");
+            else
+                tr->add_table_with_primary_key("class_BadPk", type_String, "id");
+            tr->commit();
+        }
+        auto db3 = DB::create(make_in_realm_history(), dir + "/" + bad + "_copy.realm");
+        auto rd = db2->start_read();
+        auto dst = db3->start_write();
+        db_report(bad, [&] { rd->copy_to(dst); });
+    }
+    // More than number_of_objects_to_create_before_committing objects: the
+    // copy commits part way through the object loop.
+    {
+        auto db2 = DB::create(make_in_realm_history(), dir + "/many.realm");
+        {
+            auto tr = db2->start_write();
+            auto t = tr->add_table_with_primary_key("class_M", type_Int, "_id");
+            auto cv = t->add_column(type_Int, "v");
+            for (int i = 0; i < 1005; ++i)
+                t->create_object_with_primary_key(int64_t(i)).set(cv, int64_t(i) * 31);
+            tr->commit();
+        }
+        auto db3 = DB::create(make_in_realm_history(), dir + "/many_copy.realm");
+        auto rd = db2->start_read();
+        auto dst = db3->start_write();
+        auto before = db3->get_version_of_latest_snapshot();
+        rd->copy_to(dst);
+        dst->commit();
+        auto after = db3->start_read();
+        std::printf("  copy 1005: rows %zu commits %llu\n", after->get_table("class_M")->size(),
+                    (unsigned long long)(after->get_version() - before));
+    }
+    std::filesystem::remove_all(dir);
+}
+
 int main()
 {
     if (std::getenv("RCT_CHILD")) {
@@ -8295,6 +8496,7 @@ int main()
     group_checks();
     cluster_tree_checks();
     db_checks();
+    transaction_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

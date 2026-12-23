@@ -1127,6 +1127,11 @@ int main()
         OFF(Transaction, m_log_id);
         OFF(Transaction, m_history);
         OFF(Transaction, m_transact_stage);
+        OFF(Transaction, m_history_read);
+        OFF(Transaction, m_oldest_version_not_persisted);
+        OFF(Transaction, m_commit_exception);
+        OFF(Transaction, m_async_commit_has_failed);
+        OFF(Transaction, m_waiting_for_sync);
         SZ(BinaryIterator);
         OFF(BinaryIterator, m_end_of_data);
         OFF(BinaryIterator, m_binary_col);

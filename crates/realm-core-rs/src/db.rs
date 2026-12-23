@@ -271,10 +271,10 @@ unsafe fn std_mutex_unlock(m: *mut u8) {
 }
 
 /// `std::lock_guard<std::mutex>` / `CheckedLockGuard`.
-pub(super) struct StdLock(*mut u8);
+pub(crate) struct StdLock(*mut u8);
 impl StdLock {
     #[inline]
-    pub(super) unsafe fn new(m: *mut u8) -> Self {
+    pub(crate) unsafe fn new(m: *mut u8) -> Self {
         std_mutex_lock(m);
         StdLock(m)
     }
@@ -293,14 +293,14 @@ unsafe fn ipc_shared(m: *mut u8) -> *mut u8 {
 }
 
 /// `InterprocessMutex::lock()`: `RobustMutex::lock([]{})`.
-pub(super) unsafe fn ipc_mutex_lock(m: *mut u8) {
+pub(crate) unsafe fn ipc_mutex_lock(m: *mut u8) {
     let rm = ipc_shared(m);
     if !crate::thread::robust_mutex_low_level_lock(rm) {
         crate::thread::robust_mutex_mark_as_consistent(rm);
     }
 }
 /// `InterprocessMutex::unlock()`
-pub(super) unsafe fn ipc_mutex_unlock(m: *mut u8) {
+pub(crate) unsafe fn ipc_mutex_unlock(m: *mut u8) {
     libc::pthread_mutex_unlock(ipc_shared(m));
 }
 /// `InterprocessMutex::try_lock()`
@@ -323,7 +323,7 @@ unsafe fn ipc_mutex_set_shared_part(m: *mut u8, shared: *mut u8) {
 
 /// Unlocks an `InterprocessMutex` held by the current scope
 /// (`std::lock_guard<InterprocessMutex>`).
-pub(super) struct IpcUnlock(pub(super) *mut u8);
+pub(crate) struct IpcUnlock(pub(crate) *mut u8);
 impl Drop for IpcUnlock {
     #[inline]
     fn drop(&mut self) {
@@ -331,36 +331,36 @@ impl Drop for IpcUnlock {
     }
 }
 /// `std::lock_guard<InterprocessMutex>`
-pub(super) unsafe fn ipc_lock_guard(m: *mut u8) -> IpcUnlock {
+pub(crate) unsafe fn ipc_lock_guard(m: *mut u8) -> IpcUnlock {
     ipc_mutex_lock(m);
     IpcUnlock(m)
 }
 
 // --- Exported names shared.rs uses -----------------------------------------------
 
-pub(super) use crate::thread::condvar_init_failed;
-pub(super) use crate::thread::mutex_init_as_process_shared;
+pub(crate) use crate::thread::condvar_init_failed;
+pub(crate) use crate::thread::mutex_init_as_process_shared;
 
-pub(super) unsafe fn ipc_condvar_init_shared_part(shared: *mut u8) {
+pub(crate) unsafe fn ipc_condvar_init_shared_part(shared: *mut u8) {
     crate::interprocess_condvar::interprocess_condvar_init_shared_part(shared)
 }
-pub(super) unsafe fn mapbase_c1(this: *mut u8) {
+pub(crate) unsafe fn mapbase_c1(this: *mut u8) {
     mapbase_c2(this)
 }
-pub(super) unsafe fn mapbase_d1(this: *mut u8) {
+pub(crate) unsafe fn mapbase_d1(this: *mut u8) {
     mapbase_d2(this)
 }
-pub(super) unsafe fn file_get_size(file: *const u8) -> i64 {
+pub(crate) unsafe fn file_get_size(file: *const u8) -> i64 {
     file_get_size_raw(file)
 }
-pub(super) unsafe fn file_prealloc(file: *mut u8, size: usize) {
+pub(crate) unsafe fn file_prealloc(file: *mut u8, size: usize) {
     file_prealloc_raw(file, size as i64)
 }
 /// `SimulatedFailure::trigger(...)`: compiled out (no
 /// `REALM_ENABLE_SIMULATED_FAILURE`).
 #[inline(always)]
-pub(super) fn simulated_failure_trigger(_kind: i32) {}
-pub(super) const SF_SHARED_GROUP_GROW_READER_MAPPING: i32 = 0;
+pub(crate) fn simulated_failure_trigger(_kind: i32) {}
+pub(crate) const SF_SHARED_GROUP_GROW_READER_MAPPING: i32 = 0;
 
 // --- std::map<uint64_t, VersionInfo> (TopRefMap) -----------------------------------
 //
@@ -374,7 +374,7 @@ extern "C" {
     fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
 }
 
-pub(super) const TOP_REF_MAP_SIZE: usize = 48;
+pub(crate) const TOP_REF_MAP_SIZE: usize = 48;
 
 #[inline]
 unsafe fn trm_header(m: *mut u8) -> *mut u8 {
@@ -394,7 +394,7 @@ unsafe fn n_key(n: *mut u8) -> u64 {
 }
 
 /// `TopRefMap top_refs;`
-pub(super) unsafe fn top_ref_map_init(m: *mut u8) {
+pub(crate) unsafe fn top_ref_map_init(m: *mut u8) {
     let h = trm_header(m);
     *fld::<u32>(h, L::RbNode_color) = 0;
     *fld::<*mut u8>(h, L::RbNode_parent) = null_mut();
@@ -403,18 +403,18 @@ pub(super) unsafe fn top_ref_map_init(m: *mut u8) {
     *fld::<usize>(m, L::RbTree_node_count) = 0;
 }
 #[inline]
-pub(super) unsafe fn top_ref_map_size(m: *mut u8) -> usize {
+pub(crate) unsafe fn top_ref_map_size(m: *mut u8) -> usize {
     *fld::<usize>(m, L::RbTree_node_count)
 }
 /// `top_refs.begin()->first`
 #[inline]
-pub(super) unsafe fn top_ref_map_first_key(m: *mut u8) -> u64 {
+pub(crate) unsafe fn top_ref_map_first_key(m: *mut u8) -> u64 {
     n_key(*fld::<*mut u8>(trm_header(m), L::RbNode_left))
 }
 /// `top_refs.emplace(key, VersionInfo{top, size})` (C++17 map::emplace: a
 /// `lower_bound`, then `emplace_hint` only when the key is new; one 80-byte
 /// node).
-pub(super) unsafe fn top_ref_map_emplace(m: *mut u8, key: u64, top: u64, size: u64) {
+pub(crate) unsafe fn top_ref_map_emplace(m: *mut u8, key: u64, top: u64, size: u64) {
     let h = trm_header(m);
     // lower_bound(key)
     let mut x = *fld::<*mut u8>(h, L::RbNode_parent);
@@ -464,12 +464,12 @@ unsafe fn top_ref_map_erase_subtree(mut x: *mut u8) {
     }
 }
 /// `~TopRefMap()`
-pub(super) unsafe fn top_ref_map_destroy(m: *mut u8) {
+pub(crate) unsafe fn top_ref_map_destroy(m: *mut u8) {
     top_ref_map_erase_subtree(*fld::<*mut u8>(trm_header(m), L::RbNode_parent));
 }
 /// `dst = std::move(src)` where both use `std::allocator` (`_M_move_assign`):
 /// `dst` is cleared, then takes `src`'s nodes; `src` is left empty.
-pub(super) unsafe fn top_ref_map_move_assign(dst: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn top_ref_map_move_assign(dst: *mut u8, src: *mut u8) {
     top_ref_map_destroy(dst);
     top_ref_map_init(dst);
     let sh = trm_header(src);
@@ -492,7 +492,7 @@ pub(super) unsafe fn top_ref_map_move_assign(dst: *mut u8, src: *mut u8) {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(super) struct Printable {
+pub(crate) struct Printable {
     kind: i32,
     _pad: u32,
     a: u64,
@@ -500,38 +500,38 @@ pub(super) struct Printable {
 }
 const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
 
-pub(super) fn p_uint(v: u64) -> Printable {
+pub(crate) fn p_uint(v: u64) -> Printable {
     Printable { kind: L::Printable_Type_Uint, _pad: 0, a: v, b: 0 }
 }
-pub(super) fn p_int(v: i64) -> Printable {
+pub(crate) fn p_int(v: i64) -> Printable {
     Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
 }
-pub(super) fn p_bytes(s: &[u8]) -> Printable {
+pub(crate) fn p_bytes(s: &[u8]) -> Printable {
     Printable { kind: L::Printable_Type_String, _pad: 0, a: s.len() as u64, b: s.as_ptr() as u64 }
 }
-pub(super) unsafe fn p_string(s: *const u8) -> Printable {
+pub(crate) unsafe fn p_string(s: *const u8) -> Printable {
     p_bytes(s_bytes(s))
 }
 
 /// `util::format(fmt, {values...})` into the uninitialized string `ret`.
-pub(super) unsafe fn format_into(ret: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
+pub(crate) unsafe fn format_into(ret: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
     crate::to_string::format(ret, fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
 }
 
 /// `logger.would_log(cat, level)`
-pub(super) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) -> bool {
+pub(crate) unsafe fn would_log(logger: *const u8, cat: *const u8, level: i32) -> bool {
     let index = *fld::<usize>(cat, L::LogCategory_m_index);
     let levels = *fld::<*const AtomicI32>(logger, L::Logger_m_level_thresholds);
     level >= (*levels.add(index)).load(Ordering::Relaxed)
 }
 /// `logger.m_category`
 #[inline]
-pub(super) unsafe fn logger_category(logger: *const u8) -> *const u8 {
+pub(crate) unsafe fn logger_category(logger: *const u8) -> *const u8 {
     *fld::<*const u8>(logger, L::Logger_m_category)
 }
 
 /// The virtual `Logger::do_log(category, level, message)`.
-pub(super) unsafe fn logger_do_log_virtual(logger: *mut u8, cat: *const u8, level: i32, msg: *const u8) {
+pub(crate) unsafe fn logger_do_log_virtual(logger: *mut u8, cat: *const u8, level: i32, msg: *const u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32, *const u8) =
         core::mem::transmute(vfn(logger, L::Logger_do_log_VSLOT));
     f(logger, cat, level, msg)
@@ -539,7 +539,7 @@ pub(super) unsafe fn logger_do_log_virtual(logger: *mut u8, cat: *const u8, leve
 
 /// `Logger::do_log(cat, level, fmt, params...)` (the template): format, then
 /// the virtual `do_log`.
-pub(super) unsafe fn logger_do_log(logger: *mut u8, cat: *const u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
+pub(crate) unsafe fn logger_do_log(logger: *mut u8, cat: *const u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
     let mut msg = StdStringObj::new();
     format_into(msg.ptr(), fmt, values);
     msg.constructed(std_string_dispose);
@@ -548,33 +548,33 @@ pub(super) unsafe fn logger_do_log(logger: *mut u8, cat: *const u8, level: i32, 
 }
 
 /// `logger->log(cat, level, fmt, params...)`
-pub(super) unsafe fn logger_log_cat(logger: *mut u8, cat: *const u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
+pub(crate) unsafe fn logger_log_cat(logger: *mut u8, cat: *const u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
     if would_log(logger, cat, level) {
         logger_do_log(logger, cat, level, fmt, values);
     }
 }
 /// `logger->log(level, fmt, params...)` (the logger's own category)
-pub(super) unsafe fn logger_log(logger: *mut u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
+pub(crate) unsafe fn logger_log(logger: *mut u8, level: i32, fmt: &core::ffi::CStr, values: &[Printable]) {
     logger_log_cat(logger, logger_category(logger), level, fmt, values)
 }
 
 #[inline]
-pub(super) unsafe fn db_logger(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_logger(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_logger)
 }
 #[inline]
-pub(super) fn cat_transaction() -> *const u8 {
+pub(crate) fn cat_transaction() -> *const u8 {
     (&raw const LOG_CATEGORY_TRANSACTION).cast()
 }
 #[inline]
-pub(super) fn cat_storage() -> *const u8 {
+pub(crate) fn cat_storage() -> *const u8 {
     (&raw const LOG_CATEGORY_STORAGE).cast()
 }
 
-pub(super) const LEVEL_TRACE: i32 = 1;
-pub(super) const LEVEL_DEBUG: i32 = 2;
-pub(super) const LEVEL_DETAIL: i32 = 3;
-pub(super) const LEVEL_INFO: i32 = 4;
+pub(crate) const LEVEL_TRACE: i32 = 1;
+pub(crate) const LEVEL_DEBUG: i32 = 2;
+pub(crate) const LEVEL_DETAIL: i32 = 3;
+pub(crate) const LEVEL_INFO: i32 = 4;
 
 // ---------------------------------------------------------------------------
 // std::string helpers
@@ -582,7 +582,7 @@ pub(super) const LEVEL_INFO: i32 = 4;
 
 /// `lhs + rhs` (GCC 13 `__str_concat`: reserve the sum, append both) into the
 /// uninitialized `ret`.
-pub(super) unsafe fn s_concat(ret: *mut u8, lhs: &[u8], rhs: &[u8]) {
+pub(crate) unsafe fn s_concat(ret: *mut u8, lhs: &[u8], rhs: &[u8]) {
     s_init_empty(ret);
     string_reserve(ret, lhs.len() + rhs.len());
     s_append(ret, lhs);
@@ -595,7 +595,7 @@ pub(super) unsafe fn s_concat(ret: *mut u8, lhs: &[u8], rhs: &[u8]) {
 /// itself, so every access first re-points a short string's data pointer at
 /// the object's current address (`addr` is where it was last seen; a heap
 /// pointer never equals a dead stack slot's buffer address).
-pub(super) struct LocalString {
+pub(crate) struct LocalString {
     buf: [u64; L::StdString_SIZE / 8],
     addr: usize,
     live: bool,
@@ -610,23 +610,23 @@ impl LocalString {
         s
     }
     /// `std::string(bytes)`
-    pub(super) unsafe fn from_bytes(bytes: &[u8]) -> Self {
+    pub(crate) unsafe fn from_bytes(bytes: &[u8]) -> Self {
         Self::build(|p| std_string_from_bytes(p, bytes))
     }
     /// `lhs + rhs`
-    pub(super) unsafe fn concat(lhs: &[u8], rhs: &[u8]) -> Self {
+    pub(crate) unsafe fn concat(lhs: &[u8], rhs: &[u8]) -> Self {
         Self::build(|p| s_concat(p, lhs, rhs))
     }
     /// `util::format(fmt, values...)`
-    pub(super) unsafe fn format(fmt: &core::ffi::CStr, values: &[Printable]) -> Self {
+    pub(crate) unsafe fn format(fmt: &core::ffi::CStr, values: &[Printable]) -> Self {
         Self::build(|p| format_into(p, fmt, values))
     }
     /// A string built by `f` into uninitialized storage.
-    pub(super) unsafe fn with(f: impl FnOnce(*mut u8)) -> Self {
+    pub(crate) unsafe fn with(f: impl FnOnce(*mut u8)) -> Self {
         Self::build(f)
     }
     #[inline]
-    pub(super) fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         let p: *mut u8 = self.buf.as_mut_ptr().cast();
         if self.addr != p as usize {
             let data = p as *mut usize;
@@ -640,11 +640,11 @@ impl LocalString {
         p
     }
     #[inline]
-    pub(super) unsafe fn bytes(&mut self) -> &[u8] {
+    pub(crate) unsafe fn bytes(&mut self) -> &[u8] {
         s_bytes(self.ptr())
     }
     /// Destroy now (in place).
-    pub(super) fn destroy(&mut self) {
+    pub(crate) fn destroy(&mut self) {
         if self.live {
             self.live = false;
             unsafe { std_string_dispose(self.ptr()) }
@@ -672,7 +672,7 @@ unsafe fn throw_logic_error_as(code: i32, msg: &[u8], vtable: *const u8, ti: *co
 }
 
 /// `throw StaleAccessor(msg)`
-pub(super) unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
     use crate::exceptions::StaleAccessor as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
@@ -680,7 +680,7 @@ pub(super) unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
     throw_logic_error_as(crate::error_codes::code::StaleAccessor, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1)
 }
 /// `throw WrongTransactionState(msg)`
-pub(super) unsafe fn throw_wrong_transaction_state(msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_wrong_transaction_state(msg: &[u8]) -> ! {
     use crate::exceptions::WrongTransactionState as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
@@ -688,7 +688,7 @@ pub(super) unsafe fn throw_wrong_transaction_state(msg: &[u8]) -> ! {
     throw_logic_error_as(crate::error_codes::code::WrongTransactionState, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1)
 }
 /// `throw RuntimeError(code, msg)`
-pub(super) unsafe fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
     use crate::exceptions::RuntimeError as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
@@ -698,7 +698,7 @@ pub(super) unsafe fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
     pe.throw(T::TI.as_ptr().cast(), d1)
 }
 /// `throw Exception(code, msg)`
-pub(super) unsafe fn throw_exception(code: i32, msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_exception(code: i32, msg: &[u8]) -> ! {
     use crate::exceptions::Exception as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
@@ -709,7 +709,7 @@ pub(super) unsafe fn throw_exception(code: i32, msg: &[u8]) -> ! {
 }
 
 /// `throw BadVersion(version)`
-pub(super) unsafe fn throw_bad_version(version: u64) -> ! {
+pub(crate) unsafe fn throw_bad_version(version: u64) -> ! {
     crate::exceptions::throw_db_bad_version(version)
 }
 
@@ -719,14 +719,14 @@ pub(super) unsafe fn throw_bad_version(version: u64) -> ! {
 
 /// `REALM_ASSERT_RELEASE(c)` / `REALM_UNREACHABLE()` failure in db.cpp.
 #[cold]
-pub(super) unsafe fn db_terminate(msg: &[u8], line: i64) -> ! {
+pub(crate) unsafe fn db_terminate(msg: &[u8], line: i64) -> ! {
     let mut empty = [0usize; 2];
     crate::terminate::terminate(msg.as_ptr(), DB_CPP.as_ptr(), line, &mut empty)
 }
 
 /// `ReadLockInfo::check()`: `REALM_ASSERT_RELEASE_EX((m_top_ref & 7) == 0 &&
 /// m_top_ref < m_file_size, m_version, m_reader_idx, m_top_ref, m_file_size)`.
-pub(super) unsafe fn read_lock_check(rl: *const u8) {
+pub(crate) unsafe fn read_lock_check(rl: *const u8) {
     let top = *fld::<u64>(rl, L::RLI_m_top_ref);
     let size = *fld::<u64>(rl, L::RLI_m_file_size);
     if top & 7 == 0 && top < size {
@@ -753,75 +753,75 @@ pub(super) unsafe fn read_lock_check(rl: *const u8) {
 // ---------------------------------------------------------------------------
 
 #[inline]
-pub(super) unsafe fn db_mutex(db: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn db_mutex(db: *mut u8) -> *mut u8 {
     db.add(L::DB_m_mutex)
 }
 #[inline]
-pub(super) unsafe fn db_alloc(db: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn db_alloc(db: *mut u8) -> *mut u8 {
     db.add(L::DB_m_alloc)
 }
 #[inline]
-pub(super) unsafe fn db_info(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_info(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_info)
 }
 #[inline]
-pub(super) unsafe fn db_vm(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_vm(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_version_manager)
 }
 #[inline]
-pub(super) unsafe fn db_fake_read_lock(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_fake_read_lock(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_fake_read_lock_if_immutable)
 }
 #[inline]
-pub(super) unsafe fn db_replication(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_replication(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_replication)
 }
 #[inline]
-pub(super) unsafe fn db_writemutex(db: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn db_writemutex(db: *mut u8) -> *mut u8 {
     db.add(L::DB_m_writemutex)
 }
 #[inline]
-pub(super) unsafe fn db_controlmutex(db: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn db_controlmutex(db: *mut u8) -> *mut u8 {
     db.add(L::DB_m_controlmutex)
 }
 /// `DB::is_attached()`
 #[inline]
-pub(super) unsafe fn db_is_attached(db: *const u8) -> bool {
+pub(crate) unsafe fn db_is_attached(db: *const u8) -> bool {
     !db_fake_read_lock(db).is_null() || !db_info(db).is_null()
 }
 #[inline]
-pub(super) unsafe fn db_commit_helper(db: *const u8) -> *mut u8 {
+pub(crate) unsafe fn db_commit_helper(db: *const u8) -> *mut u8 {
     *fld::<*mut u8>(db, L::DB_m_commit_helper)
 }
 
 /// `Allocator::set_read_only(ro)`
 #[inline]
-pub(super) unsafe fn alloc_set_read_only(alloc: *mut u8, ro: bool) {
+pub(crate) unsafe fn alloc_set_read_only(alloc: *mut u8, ro: bool) {
     *fld::<bool>(alloc, L::Allocator_m_is_read_only) = ro;
 }
 /// `SlabAlloc::is_attached()`
 #[inline]
-pub(super) unsafe fn slab_is_attached(alloc: *const u8) -> bool {
+pub(crate) unsafe fn slab_is_attached(alloc: *const u8) -> bool {
     *fld::<i32>(alloc, L::SlabAlloc_m_attach_mode) != L::SlabAlloc_attach_None
 }
 /// `SlabAlloc::get_baseline()`
 #[inline]
-pub(super) unsafe fn slab_get_baseline(alloc: *const u8) -> usize {
+pub(crate) unsafe fn slab_get_baseline(alloc: *const u8) -> usize {
     (*fld::<core::sync::atomic::AtomicUsize>(alloc, L::Allocator_m_baseline)).load(Ordering::Relaxed)
 }
 
 // --- SharedInfo field access -------------------------------------------------------
 
 #[inline]
-pub(super) unsafe fn si_atomic_u32(info: *mut u8, off: usize) -> &'static AtomicU32 {
+pub(crate) unsafe fn si_atomic_u32(info: *mut u8, off: usize) -> &'static AtomicU32 {
     &*(info.add(off) as *const AtomicU32)
 }
 #[inline]
-pub(super) unsafe fn si_atomic_u64(info: *mut u8, off: usize) -> &'static AtomicU64 {
+pub(crate) unsafe fn si_atomic_u64(info: *mut u8, off: usize) -> &'static AtomicU64 {
     &*(info.add(off) as *const AtomicU64)
 }
 #[inline]
-pub(super) unsafe fn si_durability(info: *mut u8) -> i32 {
+pub(crate) unsafe fn si_durability(info: *mut u8) -> i32 {
     *fld::<u16>(info, SI_DURABILITY) as i32
 }
 
@@ -843,35 +843,35 @@ const HISTORY_SET_OLDEST_BOUND_VERSION: usize = 0x28;
 const HISTORY_SET_GROUP: usize = 0x40;
 const HISTORY_NO_PENDING_LOCAL_CHANGES: usize = 0x38;
 
-pub(super) unsafe fn repl_initialize(repl: *mut u8, db: *mut u8) {
+pub(crate) unsafe fn repl_initialize(repl: *mut u8, db: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8) = core::mem::transmute(vfn(repl, REPL_INITIALIZE));
     f(repl, db)
 }
-pub(super) unsafe fn repl_get_history_type(repl: *mut u8) -> i32 {
+pub(crate) unsafe fn repl_get_history_type(repl: *mut u8) -> i32 {
     let f: unsafe extern "C-unwind" fn(*mut u8) -> i32 = core::mem::transmute(vfn(repl, REPL_GET_HISTORY_TYPE));
     f(repl)
 }
-pub(super) unsafe fn repl_get_history_schema_version(repl: *mut u8) -> i32 {
+pub(crate) unsafe fn repl_get_history_schema_version(repl: *mut u8) -> i32 {
     let f: unsafe extern "C-unwind" fn(*mut u8) -> i32 =
         core::mem::transmute(vfn(repl, REPL_GET_HISTORY_SCHEMA_VERSION));
     f(repl)
 }
-pub(super) unsafe fn repl_is_upgradable_history_schema(repl: *mut u8, v: i32) -> bool {
+pub(crate) unsafe fn repl_is_upgradable_history_schema(repl: *mut u8, v: i32) -> bool {
     let f: unsafe extern "C-unwind" fn(*mut u8, i32) -> bool =
         core::mem::transmute(vfn(repl, REPL_IS_UPGRADABLE_HISTORY_SCHEMA));
     f(repl, v)
 }
-pub(super) unsafe fn repl_upgrade_history_schema(repl: *mut u8, v: i32) {
+pub(crate) unsafe fn repl_upgrade_history_schema(repl: *mut u8, v: i32) {
     let f: unsafe extern "C-unwind" fn(*mut u8, i32) = core::mem::transmute(vfn(repl, REPL_UPGRADE_HISTORY_SCHEMA));
     f(repl, v)
 }
 /// `Replication::set_logger(logger)`
 #[inline]
-pub(super) unsafe fn repl_set_logger(repl: *mut u8, logger: *mut u8) {
+pub(crate) unsafe fn repl_set_logger(repl: *mut u8, logger: *mut u8) {
     *fld::<*mut u8>(repl, L::Replication_m_logger) = logger;
 }
 /// `Replication::initiate_transact(group, version, history_updated)` (inline).
-pub(super) unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, version: u64, history_updated: bool) {
+pub(crate) unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, version: u64, history_updated: bool) {
     let f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8 = core::mem::transmute(vfn(repl, REPL_GET_HISTORY_WRITE));
     let hist = f(repl);
     if !hist.is_null() {
@@ -884,11 +884,11 @@ pub(super) unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, versi
     crate::replication::unselect_all(repl);
 }
 /// `Replication::finalize_commit()` (inline): the virtual `finalize_changeset()`.
-pub(super) unsafe fn repl_finalize_commit(repl: *mut u8) {
+pub(crate) unsafe fn repl_finalize_commit(repl: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(repl, REPL_FINALIZE_CHANGESET));
     f(repl)
 }
-pub(super) unsafe fn history_set_oldest_bound_version(hist: *mut u8, v: u64) {
+pub(crate) unsafe fn history_set_oldest_bound_version(hist: *mut u8, v: u64) {
     let f: unsafe extern "C-unwind" fn(*mut u8, u64) = core::mem::transmute(vfn(hist, HISTORY_SET_OLDEST_BOUND_VERSION));
     f(hist, v)
 }
@@ -898,7 +898,7 @@ pub(super) unsafe fn history_set_oldest_bound_version(hist: *mut u8, v: u64) {
 pub extern "C" fn history_default_no_pending_local_changes(_this: *const u8, _v: u64) -> bool {
     true
 }
-pub(super) unsafe fn history_no_pending_local_changes(hist: *mut u8, v: u64) -> bool {
+pub(crate) unsafe fn history_no_pending_local_changes(hist: *mut u8, v: u64) -> bool {
     let f: unsafe extern "C-unwind" fn(*mut u8, u64) -> bool =
         core::mem::transmute(vfn(hist, HISTORY_NO_PENDING_LOCAL_CHANGES));
     f(hist, v)
@@ -918,7 +918,7 @@ unsafe fn sp_counts(cb: *mut u8, off: usize) -> &'static AtomicI32 {
 }
 
 /// `_Sp_counted_base::_M_add_ref_copy()`
-pub(super) unsafe fn sp_add_ref(cb: *mut u8) {
+pub(crate) unsafe fn sp_add_ref(cb: *mut u8) {
     if LIBC_SINGLE_THREADED != 0 {
         *fld::<i32>(cb, SP_USE) += 1;
     } else {
@@ -927,7 +927,7 @@ pub(super) unsafe fn sp_add_ref(cb: *mut u8) {
 }
 /// `_Sp_counted_base::_M_add_ref_lock()` (`weak_ptr::lock` / `shared_ptr(weak)`):
 /// false if expired.
-pub(super) unsafe fn sp_add_ref_lock(cb: *mut u8) -> bool {
+pub(crate) unsafe fn sp_add_ref_lock(cb: *mut u8) -> bool {
     let a = sp_counts(cb, SP_USE);
     let mut cur = a.load(Ordering::Relaxed);
     loop {
@@ -941,11 +941,11 @@ pub(super) unsafe fn sp_add_ref_lock(cb: *mut u8) -> bool {
     }
 }
 /// `_Sp_counted_base::_M_release()`
-pub(super) unsafe fn sp_release(cb: *mut u8) {
+pub(crate) unsafe fn sp_release(cb: *mut u8) {
     sp_release_raw(cb)
 }
 /// `_Sp_counted_base::_M_weak_add_ref()`
-pub(super) unsafe fn sp_weak_add_ref(cb: *mut u8) {
+pub(crate) unsafe fn sp_weak_add_ref(cb: *mut u8) {
     if LIBC_SINGLE_THREADED != 0 {
         *fld::<i32>(cb, SP_WEAK) += 1;
     } else {
@@ -953,7 +953,7 @@ pub(super) unsafe fn sp_weak_add_ref(cb: *mut u8) {
     }
 }
 /// `_Sp_counted_base::_M_weak_release()`
-pub(super) unsafe fn sp_weak_release(cb: *mut u8) {
+pub(crate) unsafe fn sp_weak_release(cb: *mut u8) {
     let last = if LIBC_SINGLE_THREADED != 0 {
         let w = fld::<i32>(cb, SP_WEAK);
         *w -= 1;
@@ -969,16 +969,16 @@ pub(super) unsafe fn sp_weak_release(cb: *mut u8) {
 }
 
 /// A `std::shared_ptr<T>` local: `[ptr, control block]`, released with the scope.
-pub(super) struct SharedPtr(pub(super) [*mut u8; 2]);
+pub(crate) struct SharedPtr(pub(crate) [*mut u8; 2]);
 impl SharedPtr {
-    pub(super) fn null() -> Self {
+    pub(crate) fn null() -> Self {
         SharedPtr([null_mut(); 2])
     }
     #[inline]
-    pub(super) fn get(&self) -> *mut u8 {
+    pub(crate) fn get(&self) -> *mut u8 {
         self.0[0]
     }
-    pub(super) unsafe fn reset(&mut self) {
+    pub(crate) unsafe fn reset(&mut self) {
         let cb = self.0[1];
         self.0 = [null_mut(); 2];
         if !cb.is_null() {
@@ -994,7 +994,7 @@ impl Drop for SharedPtr {
 
 /// `shared_from_this()`: a new owner of the DB (`enable_shared_from_this`'s
 /// weak_ptr at DB+0); throws `bad_weak_ptr` if it has expired.
-pub(super) unsafe fn db_shared_from_this(db: *mut u8) -> SharedPtr {
+pub(crate) unsafe fn db_shared_from_this(db: *mut u8) -> SharedPtr {
     let cb = *fld::<*mut u8>(db, 8);
     if cb.is_null() || !sp_add_ref_lock(cb) {
         throw_bad_weak_ptr();
@@ -1071,7 +1071,7 @@ unsafe fn transaction_delete(t: *mut u8) {
 /// `make_transaction_ref(std::move(db), alloc, read_lock, stage)`:
 /// `TransactionRef(new Transaction(...), TransactionDeleter)`.
 /// `db` is moved from.
-pub(super) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl: *mut u8, stage: i32) -> SharedPtr {
+pub(crate) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl: *mut u8, stage: i32) -> SharedPtr {
     let t = operator_new(L::Transaction_SIZE);
     {
         struct FreeOnThrow(*mut u8);
@@ -1441,13 +1441,13 @@ pub unsafe extern "C-unwind" fn db_delete_files(base_path: *const u8, did_delete
 /// `util::File` local (48 bytes), destroyed with the scope. Its path member
 /// is a `std::string` (self-pointing while short), so the object is
 /// constructed on first use, at its final address, and never moved after.
-pub(super) struct LocalFile([u64; L::UtilFile_SIZE / 8], bool);
+pub(crate) struct LocalFile([u64; L::UtilFile_SIZE / 8], bool);
 impl LocalFile {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LocalFile([0; L::UtilFile_SIZE / 8], false)
     }
     #[inline]
-    pub(super) fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         let p: *mut u8 = self.0.as_mut_ptr().cast();
         if !self.1 {
             unsafe { file_c1(p) };
@@ -1456,7 +1456,7 @@ impl LocalFile {
         p
     }
     /// `~File()` now, in place.
-    pub(super) fn destroy(&mut self) {
+    pub(crate) fn destroy(&mut self) {
         if self.1 {
             self.1 = false;
             unsafe { file_d1(self.0.as_mut_ptr().cast()) }
@@ -1470,11 +1470,11 @@ impl Drop for LocalFile {
 }
 
 /// `File::open(path, access, create, flags)` (inline): `open_internal`.
-pub(super) unsafe fn file_open(file: *mut u8, path: &[u8], access: i32, create: i32, flags: i32) {
+pub(crate) unsafe fn file_open(file: *mut u8, path: &[u8], access: i32, create: i32, flags: i32) {
     file_open_internal(file, path.len(), path.as_ptr(), access, create, flags, null_mut());
 }
 /// `File::try_rw_lock_exclusive()` (inline): `rw_lock(true, true)`.
-pub(super) unsafe fn file_try_rw_lock_exclusive(file: *mut u8) -> bool {
+pub(crate) unsafe fn file_try_rw_lock_exclusive(file: *mut u8) -> bool {
     file_rw_lock(file, true, true)
 }
 

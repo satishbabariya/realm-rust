@@ -818,15 +818,15 @@ unsafe fn init_statics() {
 
 // --- running init_statics at the oracle's place in the .init_array pass ----------
 //
-// In the oracle, group.o's and db.o's initializers run back to back, followed
-// (among C++ units still linked) by transaction.o's: query_value and
-// object_id, in between, are ported. Rust's own `.init_array` entry runs early
-// (before the harness's C++ initializers, which allocate), so it locates
-// `_GLOBAL__sub_I_transaction.cpp` (a local symbol: only the
+// In the oracle, group.o's, db.o's and transaction.o's initializers run back
+// to back, followed (among C++ units still linked) by s2cellid.o's:
+// query_value and object_id, in between, are ported. Rust's own `.init_array`
+// entry runs early (before the harness's C++ initializers, which allocate),
+// so it locates `_GLOBAL__sub_I_s2cellid.cc` (a local symbol: only the
 // executable's `.symtab` names it) and redirects that slot to a trampoline
-// that runs group's and db's `init_statics` and then transaction's
-// initializer. No heap is used. If the symbol or slot cannot be found
-// (stripped executable, transaction.o not linked), both run immediately.
+// that runs group's, db's and transaction's `init_statics` and then
+// s2cellid's initializer. No heap is used. If the symbol or slot cannot be
+// found (stripped executable), all three run immediately.
 
 type InitFn = unsafe extern "C" fn(i32, *mut *mut u8, *mut *mut u8);
 
@@ -936,7 +936,7 @@ unsafe fn find_local_function(name: &[u8], anchor: &[u8], anchor_addr: usize) ->
 
 unsafe extern "C" fn group_early_init(_argc: i32, _argv: *mut *mut u8, _envp: *mut *mut u8) {
     let anchor_addr = group_size as *const () as usize;
-    let db_init = find_local_function(b"_GLOBAL__sub_I_transaction.cpp", b"_ZNK5realm5Group4sizeEv", anchor_addr);
+    let db_init = find_local_function(b"_GLOBAL__sub_I_s2cellid.cc", b"_ZNK5realm5Group4sizeEv", anchor_addr);
     let start = (&raw const __init_array_start).cast::<InitFn>().cast_mut();
     let end = (&raw const __init_array_end).cast::<InitFn>();
     let n = end.offset_from(start);
@@ -952,6 +952,7 @@ unsafe extern "C" fn group_early_init(_argc: i32, _argv: *mut *mut u8, _envp: *m
     let Some(slot) = slot else {
         init_statics();
         crate::db::init_statics();
+        crate::transaction::init_statics();
         return;
     };
     DB_INIT = Some(*slot);
@@ -970,6 +971,7 @@ unsafe extern "C" fn group_early_init(_argc: i32, _argv: *mut *mut u8, _envp: *m
 unsafe extern "C" fn run_group_then_db_init(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8) {
     init_statics();
     crate::db::init_statics();
+    crate::transaction::init_statics();
     if let Some(f) = DB_INIT {
         f(argc, argv, envp);
     }

@@ -3637,3 +3637,60 @@ Controls: oldest_reachable_version - 1 (diff-test: 10 traces);
 s_hist_version_ndx 9 -> 8 (probe crash); "Durability not consistent" text
 (probe). NOT caught: `any_new_unreachables = false` in low_level_commit -
 single-process traces never have unreachable versions to reclaim.
+
+## Unit 88: transaction.cpp
+
+All-or-nothing again (39 strong definitions). Split into `transaction.rs`
+(life cycle, commit paths, async writes, upgrade, `cow_outliers`) and
+`transaction/{import,replicate,statics,catch}.rs`.
+
+- Init order: transaction.o's slot (`std::map log_stage`, 3 nodes of 0x30)
+  goes away. Oracle `.init_array` after it: utilities, backup_restore (both
+  ported), then `_GLOBAL__sub_I_s2cellid.cc`. group.rs's hook now patches the
+  s2cellid slot and runs group, db, then transaction `init_statics` there.
+  Check the order with the RELATIVE relocations of `.init_array` (PIE: the
+  section itself holds zeros), not with a raw dump.
+- Weak symbols only transaction.o emitted and someone else calls:
+  `Group::get_table(TableKey) const` (sort_descriptor.rs) and its non-const
+  twin are now exported from transaction.rs. The `--why-extract` relink found
+  it on the first try.
+- `log_stage[stage]` is a `const char*`: its Printable is a strlen view, not a
+  `std::string` (db.rs `p_string` takes a std::string; using it segfaulted in
+  the probe's logging DB). Same for `exception::what()`. Use `p_cstr`.
+- Inline constructors mirrored store by store from the object code:
+  `LnkLst()`, `LnkLst(obj, col)`, `LnkSet()`, `LnkSet(obj, col)` (throws
+  InvalidArgument TypeMismatch "Property not a set" if the column is not a
+  set), `Lst<Mixed>(obj, col)` (0xe0 bytes; third vptr at +0xb8 =
+  Lst<Mixed> vtable+0x208, byte 1 at +0xd0), `Dictionary(obj, col)` (out-of-line
+  `Dictionary(ColKey, 1)` + Obj copy of 0x3d bytes + parent/index/alloc +
+  `get_key_type()`), the CopyReplication constructor in `copy_to`
+  (layout in replicate.rs). LnkLst is 0xe8 bytes: 8 bytes after m_alloc.
+- `Table::get_object(key)` inlines as `ClusterNode::get(key, State{.., mem
+  {0,0}, index npos})` + `ClusterTree::get_table_ref()` + `Obj(...)`; the return
+  value of `ClusterNode::get` is not checked there.
+- `replicate`'s heap order: public-keys vector<u32> and every ColInfo vector
+  grow by `_M_realloc_insert` (message "vector::_M_realloc_insert");
+  `get_col_info(embedded_table)` runs before the 0x20-byte update_embedded
+  SpecificImpl is allocated; dictionary keys become PathElement strings via
+  `std::string(ptr, n)` (no SSO doubling).
+- SELF-POINTER GOTCHA x3 in this unit alone: a PathElement with an SSO string
+  returned by value, `drop(iterator)` (ClusterTree::Iterator holds a Cluster
+  whose arrays point into it), `drop(copy_replication)` (map header and the
+  encoder's stream pointer point into it). The probe caught the first as a
+  "double free" in copy_replication_checks. Rule: C++ objects in Rust locals
+  are built in place and die at scope end, never through `drop(x)`.
+- Gate: diff-test (30 traces), format-compat, and `transaction_checks()` in
+  the probe: stage errors, freeze/duplicate (read, frozen, write),
+  commit_and_continue_as_read, commit size, every import_copy_of kind with
+  allocation sequences (valid, null, owner deleted in the destination), Query
+  and TableView handover, import after rollback (StaleAccessor), replicate's
+  two BrokenInvariant messages, and a 1005-object copy that commits part way
+  (commit count printed). copy_replication_checks already drove copy_to over
+  embedded objects and nested Mixed collections.
+Controls (caught): old read lock not released in commit_and_continue_as_read
+(diff-test aborts); LnkSet default alloc +8 (probe alloc line);
+OBJECTS_PER_COMMIT 1000 -> 500 (probe commit count); update_embedded never
+recursing (probe copy output). NOT caught by diff-test: dropping
+`flush_accessors_for_commit` or `do_end_read` in `Transaction::commit` - the
+runner commits through the C API, i.e. `commit_and_continue_as_read`, never
+`commit()`; the probe's db/transaction checks are the only callers.
