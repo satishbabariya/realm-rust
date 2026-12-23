@@ -10,8 +10,8 @@
 //! (JOURNAL). LIKE matching affects only query results, which the harness
 //! judges through the `query` verb's stdout.
 //!
-//! Everything here is pure: no C++ symbols are referenced, so the module is also
-//! compiled into `cargo test`.
+//! Only `operator new` / `delete` are referenced (the matcher's two
+//! `std::vector<size_t>`); under `cargo test` they fall back to `malloc`.
 
 /// `realm::StringData` as passed by const reference: `{const char* m_data; size_t m_size}`.
 #[repr(C)]
@@ -27,12 +27,89 @@ impl StringData {
     }
 }
 
+#[cfg(not(test))]
+unsafe fn op_new(n: usize) -> *mut usize {
+    crate::cxx::operator_new(n).cast()
+}
+#[cfg(not(test))]
+unsafe fn op_delete(p: *mut usize, n: usize) {
+    crate::cxx::operator_delete(p.cast(), n)
+}
+#[cfg(test)]
+unsafe fn op_new(n: usize) -> *mut usize {
+    extern "C" {
+        fn malloc(n: usize) -> *mut u8;
+    }
+    malloc(n).cast()
+}
+#[cfg(test)]
+unsafe fn op_delete(p: *mut usize, _: usize) {
+    extern "C" {
+        fn free(p: *mut u8);
+    }
+    free(p.cast())
+}
+
+/// `std::vector<size_t>` as libstdc++ grows it: `push_back` on a full vector
+/// allocates `size + max(size, 1)` slots, copies, then frees the old block;
+/// `pop_back` keeps the block; the destructor frees it.
+struct PosVec {
+    begin: *mut usize,
+    end: *mut usize,
+    cap: *mut usize,
+}
+impl PosVec {
+    const fn new() -> Self {
+        PosVec { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut() }
+    }
+    fn len(&self) -> usize {
+        (self.end as usize - self.begin as usize) / 8
+    }
+    fn is_empty(&self) -> bool {
+        self.begin == self.end
+    }
+    unsafe fn push(&mut self, v: usize) {
+        if self.end != self.cap {
+            *self.end = v;
+            self.end = self.end.add(1);
+            return;
+        }
+        let size = self.len();
+        let len = size + size.max(1);
+        let nb = op_new(len * 8);
+        *nb.add(size) = v;
+        if size > 0 {
+            core::ptr::copy_nonoverlapping(self.begin, nb, size);
+        }
+        if !self.begin.is_null() {
+            op_delete(self.begin, self.cap as usize - self.begin as usize);
+        }
+        self.begin = nb;
+        self.end = nb.add(size + 1);
+        self.cap = nb.add(len);
+    }
+    unsafe fn pop(&mut self) {
+        self.end = self.end.sub(1);
+    }
+    unsafe fn last(&mut self) -> *mut usize {
+        self.end.sub(1)
+    }
+}
+impl Drop for PosVec {
+    fn drop(&mut self) {
+        if !self.begin.is_null() {
+            unsafe { op_delete(self.begin, self.cap as usize - self.begin as usize) }
+        }
+    }
+}
+
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace. Mirrors the
 /// C++ control flow (including the `goto no_match` structure) step for step.
 #[inline(always)]
 unsafe fn matchlike_impl(text: &StringData, pattern: &StringData, alternate: Option<&StringData>) -> bool {
-    let mut textpos: Vec<usize> = Vec::new();
-    let mut patternpos: Vec<usize> = Vec::new();
+    // Declared in the C++ order: textpos, then patternpos (destroyed in reverse).
+    let mut textpos = PosVec::new();
+    let mut patternpos = PosVec::new();
     let mut p1: usize = 0; // position in text (haystack)
     let mut p2: usize = 0; // position in pattern (needle)
 
@@ -111,10 +188,10 @@ unsafe fn matchlike_impl(text: &StringData, pattern: &StringData, alternate: Opt
         if textpos.is_empty() {
             return false;
         }
-        let back = textpos.last_mut().unwrap();
+        let back = textpos.last();
         *back += 1;
         p1 = *back;
-        p2 = *patternpos.last().unwrap();
+        p2 = *patternpos.last();
     }
 }
 

@@ -703,7 +703,21 @@ pub unsafe extern "C-unwind" fn tokenizer_get_all_tokens(out: *mut u8, this: *mu
 }
 
 #[cold]
-unsafe fn throw_invalid_argument(msg: &[u8]) -> ! {
+/// `throw InvalidArgument(msg)` with the message built after the exception
+/// object is allocated (`build` writes a `std::string` into its argument).
+pub(crate) unsafe fn throw_invalid_argument_built(build: impl FnOnce(*mut u8)) -> ! {
+    let pe = PendingException::new(L::InvalidArgument_SIZE);
+    let mut msg = [0u64; 4];
+    let m = msg.as_mut_ptr().cast::<u8>();
+    build(m);
+    let g = crate::query_engine::StringGuard(m);
+    invalid_argument_ctor(pe.ptr(), crate::serializer::s_len(m), crate::serializer::s_ptr(m));
+    drop(g);
+    pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+}
+
+#[cold]
+pub(crate) unsafe fn throw_invalid_argument(msg: &[u8]) -> ! {
     let pe = PendingException::new(L::InvalidArgument_SIZE);
     invalid_argument_ctor(pe.ptr(), msg.len(), msg.as_ptr());
     pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)

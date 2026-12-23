@@ -523,7 +523,7 @@ unsafe extern "C-unwind" fn print_mixed_cb(os: *mut Ostream, p: *const u8) {
     ostream_mixed(os, p.cast());
 }
 /// `ostr << "ObjKey(" << key.value << ")"`
-unsafe extern "C-unwind" fn print_obj_key_cb(os: *mut Ostream, p: *const u8) {
+pub(crate) unsafe extern "C-unwind" fn print_obj_key_cb(os: *mut Ostream, p: *const u8) {
     ostream_insert(os, c"ObjKey(".as_ptr().cast(), 7);
     ostream_insert_long(os, *(p as *const i64));
     ostream_insert(os, c")".as_ptr().cast(), 1);

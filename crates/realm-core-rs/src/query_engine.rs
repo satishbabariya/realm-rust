@@ -26,9 +26,9 @@ use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_delete, operator_new};
 
-mod links;
-mod mixed;
-mod rtti;
+pub(crate) mod links;
+pub(crate) mod mixed;
+pub(crate) mod rtti;
 pub(crate) mod strings;
 
 pub(crate) use rtti::*;
@@ -40,34 +40,34 @@ pub(crate) use rtti::*;
 pub(crate) const NPOS: usize = usize::MAX;
 
 // ParentNode
-const PN_CHILD: usize = L::ParentNode_m_child;
-const PN_CHILDREN: usize = L::ParentNode_m_children;
-const PN_COL: usize = L::ParentNode_m_condition_column_key;
-const PN_DD: usize = L::ParentNode_m_dD;
-const PN_DT: usize = L::ParentNode_m_dT;
-const PN_PROBES: usize = L::ParentNode_m_probes;
-const PN_MATCHES: usize = L::ParentNode_m_matches;
-const PN_TABLE: usize = L::ParentNode_m_table;
-const PN_CLUSTER: usize = L::ParentNode_m_cluster;
-const PN_STATE: usize = L::ParentNode_m_state;
-const PN_SIZE: usize = L::ParentNode_SIZE;
+pub(crate) const PN_CHILD: usize = L::ParentNode_m_child;
+pub(crate) const PN_CHILDREN: usize = L::ParentNode_m_children;
+pub(crate) const PN_COL: usize = L::ParentNode_m_condition_column_key;
+pub(crate) const PN_DD: usize = L::ParentNode_m_dD;
+pub(crate) const PN_DT: usize = L::ParentNode_m_dT;
+pub(crate) const PN_PROBES: usize = L::ParentNode_m_probes;
+pub(crate) const PN_MATCHES: usize = L::ParentNode_m_matches;
+pub(crate) const PN_TABLE: usize = L::ParentNode_m_table;
+pub(crate) const PN_CLUSTER: usize = L::ParentNode_m_cluster;
+pub(crate) const PN_STATE: usize = L::ParentNode_m_state;
+pub(crate) const PN_SIZE: usize = L::ParentNode_SIZE;
 const _: () = assert!(PN_CHILD == 8 && PN_CHILDREN == 16 && PN_COL == 40 && PN_DD == 48 && PN_DT == 56);
 const _: () = assert!(PN_PROBES == 64 && PN_MATCHES == 72 && PN_TABLE == 80 && PN_CLUSTER == 96);
 const _: () = assert!(PN_STATE == 104 && PN_SIZE == 112);
 
 // Virtual slots (byte offsets from the vptr).
-const VS_HAS_SEARCH_INDEX: usize = L::ParentNode_has_search_index_VSLOT;
-const VS_INIT: usize = L::ParentNode_init_VSLOT;
-const VS_COLLECT_DEPENDENCIES: usize = L::ParentNode_collect_dependencies_VSLOT;
-const VS_FIND_FIRST_LOCAL: usize = L::ParentNode_find_first_local_VSLOT;
-const VS_CLONE: usize = L::ParentNode_clone_VSLOT;
-const VS_DESCRIBE: usize = L::ParentNode_describe_VSLOT;
-const VS_DESCRIBE_CONDITION: usize = L::ParentNode_describe_condition_VSLOT;
-const VS_DESCRIBE_EXPRESSION: usize = L::ParentNode_describe_expression_VSLOT;
-const VS_TABLE_CHANGED: usize = L::ParentNode_table_changed_VSLOT;
-const VS_CLUSTER_CHANGED: usize = L::ParentNode_cluster_changed_VSLOT;
-const VS_SEARCH_INDEX_INIT: usize = L::StringNodeEqualBase_search_index_init_VSLOT;
-const VS_FIND_FIRST_LOCAL_IMPL: usize = L::StringNodeEqualBase_find_first_local_impl_VSLOT;
+pub(crate) const VS_HAS_SEARCH_INDEX: usize = L::ParentNode_has_search_index_VSLOT;
+pub(crate) const VS_INIT: usize = L::ParentNode_init_VSLOT;
+pub(crate) const VS_COLLECT_DEPENDENCIES: usize = L::ParentNode_collect_dependencies_VSLOT;
+pub(crate) const VS_FIND_FIRST_LOCAL: usize = L::ParentNode_find_first_local_VSLOT;
+pub(crate) const VS_CLONE: usize = L::ParentNode_clone_VSLOT;
+pub(crate) const VS_DESCRIBE: usize = L::ParentNode_describe_VSLOT;
+pub(crate) const VS_DESCRIBE_CONDITION: usize = L::ParentNode_describe_condition_VSLOT;
+pub(crate) const VS_DESCRIBE_EXPRESSION: usize = L::ParentNode_describe_expression_VSLOT;
+pub(crate) const VS_TABLE_CHANGED: usize = L::ParentNode_table_changed_VSLOT;
+pub(crate) const VS_CLUSTER_CHANGED: usize = L::ParentNode_cluster_changed_VSLOT;
+pub(crate) const VS_SEARCH_INDEX_INIT: usize = L::StringNodeEqualBase_search_index_init_VSLOT;
+pub(crate) const VS_FIND_FIRST_LOCAL_IMPL: usize = L::StringNodeEqualBase_find_first_local_impl_VSLOT;
 const _: () = assert!(VS_HAS_SEARCH_INDEX == 0x10 && VS_INIT == 0x20 && VS_FIND_FIRST_LOCAL == 0x30);
 const _: () = assert!(VS_CLONE == 0x50 && VS_DESCRIBE == 0x58 && VS_DESCRIBE_CONDITION == 0x60);
 const _: () = assert!(VS_DESCRIBE_EXPRESSION == 0x68 && VS_TABLE_CHANGED == 0x70 && VS_CLUSTER_CHANGED == 0x78);
@@ -75,13 +75,13 @@ const _: () = assert!(VS_SEARCH_INDEX_INIT == 0x90 && VS_FIND_FIRST_LOCAL_IMPL =
 const _: () = assert!(L::QueryStateBase_match_VSLOT == 0x18 && L::QueryStateBase_m_source_column == 48);
 
 // IndexEvaluator (and std::optional<IndexEvaluator>: the engaged flag follows)
-const IE_MATCHES: usize = L::IndexEvaluator_m_index_matches;
-const IE_ACTUAL_KEY: usize = L::IndexEvaluator_m_actual_key;
-const IE_LAST_START_KEY: usize = L::IndexEvaluator_m_last_start_key;
-const IE_RESULTS_START: usize = L::IndexEvaluator_m_results_start;
-const IE_RESULTS_NDX: usize = L::IndexEvaluator_m_results_ndx;
-const IE_RESULTS_END: usize = L::IndexEvaluator_m_results_end;
-const IE_MATCHING_KEYS: usize = L::IndexEvaluator_m_matching_keys;
+pub(crate) const IE_MATCHES: usize = L::IndexEvaluator_m_index_matches;
+pub(crate) const IE_ACTUAL_KEY: usize = L::IndexEvaluator_m_actual_key;
+pub(crate) const IE_LAST_START_KEY: usize = L::IndexEvaluator_m_last_start_key;
+pub(crate) const IE_RESULTS_START: usize = L::IndexEvaluator_m_results_start;
+pub(crate) const IE_RESULTS_NDX: usize = L::IndexEvaluator_m_results_ndx;
+pub(crate) const IE_RESULTS_END: usize = L::IndexEvaluator_m_results_end;
+pub(crate) const IE_MATCHING_KEYS: usize = L::IndexEvaluator_m_matching_keys;
 pub(crate) const IE_SIZE: usize = L::IndexEvaluator_SIZE;
 const _: () = assert!(IE_MATCHES == 0 && IE_ACTUAL_KEY == 16 && IE_LAST_START_KEY == 24 && IE_RESULTS_START == 32);
 const _: () = assert!(IE_RESULTS_NDX == 40 && IE_RESULTS_END == 48 && IE_MATCHING_KEYS == 56 && IE_SIZE == 64);
@@ -115,7 +115,7 @@ const COL_TYPE_SHIFT: u32 = 16;
 const COL_TYPE_MASK: i64 = 0x3f;
 const ATTR_NULLABLE: i64 = 1 << 26;
 const ATTR_DICTIONARY: i64 = 1 << 28;
-const ATTR_COLLECTION: i64 = 0x3800_0000;
+pub(crate) const ATTR_COLLECTION: i64 = 0x3800_0000;
 const NULL_KEY: i64 = -1;
 
 #[inline]
@@ -220,17 +220,17 @@ pub(crate) unsafe fn v_has_search_index(node: *const u8) -> bool {
     f(node)
 }
 #[inline]
-unsafe fn v_table_changed(node: *mut u8) {
+pub(crate) unsafe fn v_table_changed(node: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(node, VS_TABLE_CHANGED));
     f(node)
 }
 #[inline]
-unsafe fn v_cluster_changed(node: *mut u8) {
+pub(crate) unsafe fn v_cluster_changed(node: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(node, VS_CLUSTER_CHANGED));
     f(node)
 }
 #[inline]
-unsafe fn v_collect_dependencies(node: *const u8, tables: *mut u8) {
+pub(crate) unsafe fn v_collect_dependencies(node: *const u8, tables: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*const u8, *mut u8) =
         core::mem::transmute(vfn(node, VS_COLLECT_DEPENDENCIES));
     f(node, tables)
@@ -246,7 +246,7 @@ pub(crate) unsafe fn v_clone(node: *const u8) -> *mut u8 {
 }
 /// `node->describe_expression(state)` into the uninitialized `ret`.
 #[inline]
-unsafe fn v_describe_expression(ret: *mut u8, node: *const u8, state: *mut u8) {
+pub(crate) unsafe fn v_describe_expression(ret: *mut u8, node: *const u8, state: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, *mut u8) -> *mut u8 =
         core::mem::transmute(vfn(node, VS_DESCRIBE_EXPRESSION));
     f(ret, node, state);
@@ -259,7 +259,7 @@ pub(crate) unsafe fn v_delete(node: *mut u8) {
 }
 
 /// `ParentNode::set_table(table)` (header inline).
-unsafe fn set_table(node: *mut u8, table: TableRef) {
+pub(crate) unsafe fn set_table(node: *mut u8, table: TableRef) {
     let cur = table_ref(node);
     // `ConstTableRef::operator==` compares the table pointers only.
     if cur.ptr == table.ptr {
@@ -295,7 +295,7 @@ pub(crate) unsafe fn parent_init(node: *mut u8, will_query_ranges: bool) {
 
 /// `ParentNode::gather_children(v)` (header inline) on a
 /// `std::vector<ParentNode*>`.
-unsafe fn gather_children(node: *mut u8, v: &mut CxxVec<8>) {
+pub(crate) unsafe fn gather_children(node: *mut u8, v: &mut CxxVec<8>) {
     let children = node.add(PN_CHILDREN) as *mut CxxVec<8>;
     // m_children.clear();
     (*children).end = (*children).begin;
@@ -390,7 +390,7 @@ impl<const ES: usize> CxxVec<ES> {
     }
 
     /// `insert(begin() + pos, v)` (`v` does not alias the vector).
-    unsafe fn insert_at(&mut self, pos: usize, v: &[u8; ES]) {
+    pub(crate) unsafe fn insert_at(&mut self, pos: usize, v: &[u8; ES]) {
         let size = self.len();
         if self.end != self.cap {
             if pos == size {
@@ -482,7 +482,7 @@ impl<const ES: usize> CxxVec<ES> {
 }
 
 /// A `std::vector<ParentNode*>` local owned by Rust.
-struct LocalVec(CxxVec<8>);
+pub(crate) struct LocalVec(pub(crate) CxxVec<8>);
 impl Drop for LocalVec {
     fn drop(&mut self) {
         unsafe { self.0.free_storage() }
@@ -634,7 +634,11 @@ pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
 
     let children = &*(this.add(PN_CHILDREN) as *const CxxVec<8>);
     if children.len() == 1 {
-        return parent_node_find_all_local(this, start, end);
+        // The virtual find_all_local: IntegerNode<Equal> with needles and
+        // the integer nodes override it.
+        let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) -> usize =
+            core::mem::transmute(vfn(this, L::ParentNode_find_all_local_VSLOT));
+        return f(this, start, end);
     }
 
     let mut r = start.wrapping_sub(1);
@@ -668,7 +672,7 @@ pub unsafe extern "C-unwind" fn parent_node_aggregate_local(
 
 /// `st->match(index)` (the `bool match(size_t)` overload).
 #[inline]
-unsafe fn state_match(st: *mut u8, index: usize) -> bool {
+pub(crate) unsafe fn state_match(st: *mut u8, index: usize) -> bool {
     let f: unsafe extern "C-unwind" fn(*mut u8, usize) -> bool =
         core::mem::transmute(vfn(st, L::QueryStateBase_match_VSLOT));
     f(st, index)

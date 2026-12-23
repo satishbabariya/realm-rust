@@ -90,7 +90,7 @@ pub(crate) unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
         4 => Decimal128::from_bid32(a.data().cast::<u32>().add(ndx).read_unaligned()),
         8 => Decimal128::from_bid64(a.data().cast::<u64>().add(ndx).read_unaligned()),
         16 => a.data().cast::<Decimal128>().add(ndx).read_unaligned(),
-        _ => Decimal128 { w: [0; 2] }, // `return {};`
+        _ => Decimal128::new(), // `return {};` (the default constructor)
     }
 }
 

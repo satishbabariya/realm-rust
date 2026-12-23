@@ -71,6 +71,8 @@ pub mod query_engine;
 #[cfg(not(test))]
 pub mod query_expression;
 #[cfg(not(test))]
+pub mod query;
+#[cfg(not(test))]
 pub mod to_json;
 #[cfg(not(test))]
 pub mod obj;

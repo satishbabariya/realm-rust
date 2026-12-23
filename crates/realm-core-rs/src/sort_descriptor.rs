@@ -2478,8 +2478,8 @@ pub unsafe extern "C-unwind" fn ordering_will_apply_filter(this: *const u8) -> b
 /// `std::optional<size_t>` returned in rax (value) : rdx (engaged).
 #[repr(C)]
 pub struct OptSize {
-    value: usize,
-    engaged: u64,
+    pub(crate) value: usize,
+    pub(crate) engaged: u64,
 }
 
 /// `util::Optional<size_t> DescriptorOrdering::get_min_limit() const`

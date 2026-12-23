@@ -12,15 +12,15 @@ use crate::unicode::StringDataV;
 // ---------------------------------------------------------------------------
 
 // StringNodeBase
-const SB_VALUE: usize = L::StringNodeBase_m_value; // optional<std::string>
-const SB_LEAF: usize = L::StringNodeBase_m_leaf; // optional<ArrayString>
-const SB_STRING_VALUE: usize = L::StringNodeBase_m_string_value;
-const SB_IS_STRING_ENUM: usize = L::StringNodeBase_m_is_string_enum;
-const SB_END_S: usize = L::StringNodeBase_m_end_s;
-const SB_LEAF_START: usize = L::StringNodeBase_m_leaf_start;
-const SB_LEAF_END: usize = L::StringNodeBase_m_leaf_end;
-const SB_VALUE_ENGAGED: usize = SB_VALUE + L::StdString_SIZE;
-const SB_LEAF_ENGAGED: usize = SB_LEAF + L::ArrayString_SIZE;
+pub(crate) const SB_VALUE: usize = L::StringNodeBase_m_value; // optional<std::string>
+pub(crate) const SB_LEAF: usize = L::StringNodeBase_m_leaf; // optional<ArrayString>
+pub(crate) const SB_STRING_VALUE: usize = L::StringNodeBase_m_string_value;
+pub(crate) const SB_IS_STRING_ENUM: usize = L::StringNodeBase_m_is_string_enum;
+pub(crate) const SB_END_S: usize = L::StringNodeBase_m_end_s;
+pub(crate) const SB_LEAF_START: usize = L::StringNodeBase_m_leaf_start;
+pub(crate) const SB_LEAF_END: usize = L::StringNodeBase_m_leaf_end;
+pub(crate) const SB_VALUE_ENGAGED: usize = SB_VALUE + L::StdString_SIZE;
+pub(crate) const SB_LEAF_ENGAGED: usize = SB_LEAF + L::ArrayString_SIZE;
 const _: () = assert!(SB_VALUE == 112 && SB_LEAF == 152 && SB_STRING_VALUE == 672 && SB_IS_STRING_ENUM == 688);
 const _: () = assert!(SB_END_S == 696 && SB_LEAF_START == 704 && SB_LEAF_END == 712 && L::StringNodeBase_SIZE == 720);
 const _: () = assert!(SB_VALUE_ENGAGED == 144 && SB_LEAF_ENGAGED == 0x298 && L::OptArrayString_SIZE == 520);
@@ -71,7 +71,7 @@ const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
 
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Table13is_enumeratedENS_6ColKeyE"]
-    fn table_is_enumerated(this: *const u8, col: i64) -> bool;
+    pub(crate) fn table_is_enumerated(this: *const u8, col: i64) -> bool;
     #[link_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
     fn table_get_string_index(this: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZNK5realm11StringIndex17find_all_fulltextERSt6vectorINS_6ObjKeyESaIS2_EENS_10StringDataE"]
@@ -416,7 +416,7 @@ pub(crate) unsafe fn ie(this: *mut u8) -> *mut u8 {
 }
 
 /// `StringData(m_value)` for an `optional<std::string>`.
-unsafe fn sd_of_opt_string(this: *const u8) -> StringData {
+pub(crate) unsafe fn sd_of_opt_string(this: *const u8) -> StringData {
     if rd::<u8>(this, SB_VALUE_ENGAGED) != 0 {
         let s = this.add(SB_VALUE);
         StringData { data: crate::serializer::s_ptr(s), size: crate::serializer::s_len(s) }
@@ -472,7 +472,7 @@ unsafe fn equal_base_copy_construct(this: *mut u8, from: *const u8) {
 }
 
 /// `m_leaf.reset()` (and the leaf part of `~StringNodeBase`).
-unsafe fn leaf_reset(this: *mut u8) {
+pub(crate) unsafe fn leaf_reset(this: *mut u8) {
     if rd::<u8>(this, SB_LEAF_ENGAGED) != 0 {
         wr::<u8>(this, SB_LEAF_ENGAGED, 0);
         crate::array_string::rtti::dtor_d1(leaf(this));
@@ -491,7 +491,7 @@ unsafe fn equal_base_destroy(this: *mut u8) {
 }
 
 /// `StringNodeBase::cluster_changed()` (inline)
-unsafe fn string_base_cluster_changed(this: *mut u8) {
+pub(crate) unsafe fn string_base_cluster_changed(this: *mut u8) {
     let alloc = table_alloc(table_ptr(this));
     leaf_reset(this);
     crate::array_string::ctor_c1(leaf(this), alloc);
@@ -1325,3 +1325,37 @@ pub(crate) unsafe fn link_map_leaf_destroy(p: *mut u8) {
         _ => {}
     }
 }
+
+/// `new StringNode<Equal>(StringData v, ColKey column)` (header inline).
+pub(crate) unsafe fn new_string_node_equal(v: StringData, column: i64) -> *mut u8 {
+    let p = operator_new(EQ_SIZE);
+    let hg = HeapGuard(p, EQ_SIZE);
+    equal_base_construct(p, v, column);
+    needles(p).construct();
+    *needle_storage(p) = CxxVec::new();
+    wr(p, 0, string_node_equal_vptr());
+    core::mem::forget(hg);
+    p
+}
+
+/// `new StringNode<EqualIns>(StringData v, ColKey column)` (header inline):
+/// the case-mapped needles, or `InvalidQueryError("Malformed UTF-8: ...")`.
+pub(crate) unsafe fn new_string_node_equal_ins(v: StringData, column: i64) -> *mut u8 {
+    let p = operator_new(EI_SIZE);
+    let hg = HeapGuard(p, EI_SIZE);
+    equal_base_construct(p, v, column);
+    *(p.add(EI_INDEX_MATCHES) as *mut CxxVec<8>) = CxxVec::new();
+    crate::serializer::s_init_empty(p.add(EI_UCASE));
+    crate::serializer::s_init_empty(p.add(EI_LCASE));
+    *(p.add(EI_STORAGE) as *mut CxxVec<8>) = CxxVec::new();
+    wr(p, 0, string_node_equal_ins_vptr());
+    let g = CtorGuard { this: p, dtor: |q| {
+        ins_members_destroy(q);
+        equal_base_destroy(q);
+    } };
+    crate::query::strings::take_case_maps(p, v, EI_UCASE, EI_LCASE, super::mixed::throw_malformed_utf8);
+    g.disarm();
+    core::mem::forget(hg);
+    p
+}
+pub(crate) const STRING_NODE_EQUAL_SIZE: usize = EQ_SIZE;

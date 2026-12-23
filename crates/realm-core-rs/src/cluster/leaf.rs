@@ -163,7 +163,7 @@ unsafe fn array_first(p: *mut u8, vt: *const u8, node: usize, parent: usize, pay
     *fld::<*const u8>(p, L::Array_m_alloc) = alloc;
 }
 
-unsafe fn payload_first(p: *mut u8, vt: *const u8, array: usize, parent: usize, alloc: *const u8) {
+pub(crate) unsafe fn payload_first(p: *mut u8, vt: *const u8, array: usize, parent: usize, alloc: *const u8) {
     core::ptr::write_bytes(p, 0, 8 + L::Array_SIZE);
     *fld::<*const u8>(p, 0) = vt.add(0x10);
     *fld::<*const u8>(p, 8) = vt.add(array);

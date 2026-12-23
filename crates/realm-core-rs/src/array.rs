@@ -1258,7 +1258,7 @@ pub unsafe extern "C" fn query_state_find_first_d0(this: *mut u8) {
     operator_delete(this, L::QueryStateFindFirst_SIZE);
 }
 
-mod rtti {
+pub(crate) mod rtti {
     #[repr(transparent)]
     pub struct Slot(pub *const u8);
     unsafe impl Sync for Slot {}

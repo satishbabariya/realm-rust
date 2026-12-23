@@ -99,11 +99,11 @@ unsafe fn set_opt(ret: *mut OptMixed, m: Option<Mixed>) -> *mut OptMixed {
     ret
 }
 
-fn mixed_int(v: i64) -> Mixed {
+pub(crate) fn mixed_int(v: i64) -> Mixed {
     Mixed { m_type: (TYPE_INT + 1) as u32, _pad: 0, w: [v as u64, 0] }
 }
 /// `Mixed(double)`
-fn mixed_double(v: f64) -> Mixed {
+pub(crate) fn mixed_double(v: f64) -> Mixed {
     if v.to_bits() == NULL_DOUBLE_BITS {
         MIXED_NULL
     } else {
@@ -111,7 +111,7 @@ fn mixed_double(v: f64) -> Mixed {
     }
 }
 /// `Mixed(float)`
-fn mixed_float(v: f32) -> Mixed {
+pub(crate) fn mixed_float(v: f32) -> Mixed {
     if v.to_bits() == NULL_FLOAT_BITS {
         MIXED_NULL
     } else {
@@ -119,7 +119,7 @@ fn mixed_float(v: f32) -> Mixed {
     }
 }
 /// `Mixed(Decimal128)`
-unsafe fn mixed_decimal(d: &Decimal128) -> Mixed {
+pub(crate) unsafe fn mixed_decimal(d: &Decimal128) -> Mixed {
     if crate::decimal128::is_null(d) {
         MIXED_NULL
     } else {
@@ -127,7 +127,7 @@ unsafe fn mixed_decimal(d: &Decimal128) -> Mixed {
     }
 }
 /// `Mixed(Timestamp)`: `{seconds, nanoseconds, is_null}`.
-unsafe fn mixed_timestamp(p: *const u8) -> Mixed {
+pub(crate) unsafe fn mixed_timestamp(p: *const u8) -> Mixed {
     if rd::<u8>(p, 12) != 0 {
         MIXED_NULL
     } else {
@@ -156,7 +156,7 @@ impl QueryState {
 
 /// The `cluster_leaf_type` of each `aggregate<T>` instantiation.
 #[derive(Clone, Copy, PartialEq)]
-enum AggLeaf {
+pub(crate) enum AggLeaf {
     Int,
     IntNull,
     Float,
@@ -208,8 +208,9 @@ unsafe fn leaf_size(kind: AggLeaf, leaf: *mut u8) -> usize {
     }
 }
 
-/// `template <typename T> void Table::aggregate(QueryStateBase&, ColKey) const`
-unsafe fn aggregate(t: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
+/// `LeafType leaf(table->get_alloc())` for `kind`, handed to `f` as
+/// (leaf, its `ArrayPayload` base), then `~LeafType`.
+pub(crate) unsafe fn with_leaf(t: *const u8, kind: AggLeaf, f: impl FnOnce(*mut u8, *mut u8)) {
     let mut buf = LeafBuf::new();
     let k = match kind {
         AggLeaf::Int => Kind::Int,
@@ -226,8 +227,7 @@ unsafe fn aggregate(t: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
         AggLeaf::Float | AggLeaf::Double => leaf.p.add(L::Node_SIZE),
         _ => leaf.p,
     };
-    let mut ctx = AggCtx { kind, leaf: leaf.p, payload, col, st };
-    tree_traverse(t.add(CLUSTERS), (&raw mut ctx).cast(), agg_cb as *const ());
+    f(leaf.p, payload);
     // ~LeafType: the Array/Node-derived leaves end in ~ArrayPayload; the
     // others are destroyed by `buf`.
     match kind {
@@ -235,6 +235,18 @@ unsafe fn aggregate(t: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
         _ => {}
     }
 }
+
+/// `template <typename T> void Table::aggregate(QueryStateBase&, ColKey) const`
+pub(crate) unsafe fn aggregate(t: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
+    with_leaf(t, kind, |leaf, payload| {
+        let mut ctx = AggCtx { kind, leaf, payload, col, st };
+        tree_traverse(t.add(CLUSTERS), (&raw mut ctx).cast(), agg_cb as *const ());
+    });
+}
+
+/// The `aggregate<T>(st, col)` of an `AggregateHelper` target: `Table` or
+/// `Query` (the first argument is the target).
+pub(crate) type AggFn = unsafe fn(*const u8, *mut u8, i64, AggLeaf);
 
 macro_rules! aggregate_export {
     ($name:ident, $sym:literal, $kind:expr) => {
@@ -265,25 +277,25 @@ enum SumOut {
 }
 
 /// `QueryStateSum<RemoveOptional<T>> st; target.aggregate<T>(st, col)`
-unsafe fn run_sum(t: *const u8, col: i64, ty: i32) -> Option<SumOut> {
+unsafe fn run_sum(target: *const u8, agg: AggFn, col: i64, ty: i32) -> Option<SumOut> {
     let nullable = col_attrs(col) & ATTR_NULLABLE != 0;
     Some(match ty {
         TYPE_INT => {
             let mut st = QueryState::new(&raw const QS_SUM_INT);
-            aggregate(t, st.p(), col, if nullable { AggLeaf::IntNull } else { AggLeaf::Int });
+            agg(target, st.p(), col, if nullable { AggLeaf::IntNull } else { AggLeaf::Int });
             SumOut::Int(rd(st.p(), QS_STATE), rd(st.p(), QS_STATE + 8))
         }
         TYPE_FLOAT | TYPE_DOUBLE => {
             let float = ty == TYPE_FLOAT;
             let mut st = QueryState::new(if float { &raw const QS_SUM_FLOAT } else { &raw const QS_SUM_DOUBLE });
-            aggregate(t, st.p(), col, if float { AggLeaf::Float } else { AggLeaf::Double });
+            agg(target, st.p(), col, if float { AggLeaf::Float } else { AggLeaf::Double });
             SumOut::Double(rd(st.p(), QS_STATE), rd(st.p(), QS_STATE + 8))
         }
         TYPE_DECIMAL | TYPE_MIXED => {
             let dec = ty == TYPE_DECIMAL;
             let mut st = QueryState::new(if dec { &raw const QS_SUM_DECIMAL } else { &raw const QS_SUM_MIXED });
             init_decimal_sum(&mut st);
-            aggregate(t, st.p(), col, if dec { AggLeaf::Decimal } else { AggLeaf::Mixed });
+            agg(target, st.p(), col, if dec { AggLeaf::Decimal } else { AggLeaf::Mixed });
             SumOut::Decimal(rd(st.p(), QS_STATE), rd(st.p(), QS_STATE + 16))
         }
         _ => return None,
@@ -293,11 +305,15 @@ unsafe fn run_sum(t: *const u8, col: i64, ty: i32) -> Option<SumOut> {
 /// `std::optional<Mixed> Table::sum(ColKey) const`
 #[export_name = "_ZNK5realm5Table3sumENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn sum(ret: *mut OptMixed, t: *const u8, col: i64) -> *mut OptMixed {
+    helper_sum(ret, t, t, aggregate, col)
+}
+/// `AggregateHelper<Target>::sum(table, target, col)`
+pub(crate) unsafe fn helper_sum(ret: *mut OptMixed, t: *const u8, target: *const u8, agg: AggFn, col: i64) -> *mut OptMixed {
     check_column(t, col);
     if col_attrs(col) & ATTR_COLLECTION != 0 {
         return set_opt(ret, None);
     }
-    let r = run_sum(t, col, col_type(col)).map(|s| match s {
+    let r = run_sum(target, agg, col, col_type(col)).map(|s| match s {
         SumOut::Int(v, _) => mixed_int(v),
         SumOut::Double(v, _) => mixed_double(v),
         SumOut::Decimal(d, _) => mixed_decimal(&d),
@@ -308,11 +324,15 @@ pub unsafe extern "C-unwind" fn sum(ret: *mut OptMixed, t: *const u8, col: i64) 
 /// `std::optional<Mixed> Table::avg(ColKey, size_t*) const`
 #[export_name = "_ZNK5realm5Table3avgENS_6ColKeyEPm"]
 pub unsafe extern "C-unwind" fn avg(ret: *mut OptMixed, t: *const u8, col: i64, value_count: *mut usize) -> *mut OptMixed {
+    helper_avg(ret, t, t, aggregate, col, value_count)
+}
+/// `AggregateHelper<Target>::avg(table, target, col, value_count)`
+pub(crate) unsafe fn helper_avg(ret: *mut OptMixed, t: *const u8, target: *const u8, agg: AggFn, col: i64, value_count: *mut usize) -> *mut OptMixed {
     check_column(t, col);
     if col_attrs(col) & ATTR_COLLECTION != 0 {
         return set_opt(ret, None);
     }
-    let r = run_sum(t, col, col_type(col)).map(|s| {
+    let r = run_sum(target, agg, col, col_type(col)).map(|s| {
         let count = match s {
             SumOut::Int(_, c) | SumOut::Double(_, c) | SumOut::Decimal(_, c) => c,
         };
@@ -332,7 +352,7 @@ pub unsafe extern "C-unwind" fn avg(ret: *mut OptMixed, t: *const u8, col: i64, 
 }
 
 /// `AggregateHelper<Table>::minmax<QueryState>(table, target, col, return_ndx)`
-unsafe fn minmax(ret: *mut OptMixed, t: *const u8, col: i64, return_ndx: *mut i64, max: bool) -> *mut OptMixed {
+pub(crate) unsafe fn helper_minmax(ret: *mut OptMixed, t: *const u8, target: *const u8, agg: AggFn, col: i64, return_ndx: *mut i64, max: bool) -> *mut OptMixed {
     check_column(t, col);
     if col_attrs(col) & ATTR_COLLECTION != 0 {
         return set_opt(ret, None);
@@ -351,7 +371,7 @@ unsafe fn minmax(ret: *mut OptMixed, t: *const u8, col: i64, return_ndx: *mut i6
         _ => return set_opt(ret, None),
     };
     let mut st = QueryState::new(vt);
-    aggregate(t, st.p(), col, kind);
+    agg(target, st.p(), col, kind);
     let p = st.p();
     if !return_ndx.is_null() {
         *return_ndx = rd(p, QS_MINMAX_KEY);
@@ -385,12 +405,12 @@ unsafe fn minmax(ret: *mut OptMixed, t: *const u8, col: i64, return_ndx: *mut i6
 /// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMin>(...)`
 #[export_name = "_ZN5realm15AggregateHelperINS_5TableEE6minmaxINS_13QueryStateMinEEESt8optionalINS_5MixedEERKS1_S9_NS_6ColKeyEPNS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn minmax_min(ret: *mut OptMixed, t: *const u8, _target: *const u8, col: i64, return_ndx: *mut i64) -> *mut OptMixed {
-    minmax(ret, t, col, return_ndx, false)
+    helper_minmax(ret, t, t, aggregate, col, return_ndx, false)
 }
 /// `std::optional<Mixed> AggregateHelper<Table>::minmax<QueryStateMax>(...)`
 #[export_name = "_ZN5realm15AggregateHelperINS_5TableEE6minmaxINS_13QueryStateMaxEEESt8optionalINS_5MixedEERKS1_S9_NS_6ColKeyEPNS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn minmax_max(ret: *mut OptMixed, t: *const u8, _target: *const u8, col: i64, return_ndx: *mut i64) -> *mut OptMixed {
-    minmax(ret, t, col, return_ndx, true)
+    helper_minmax(ret, t, t, aggregate, col, return_ndx, true)
 }
 
 /// `std::optional<Mixed> Table::min(ColKey, ObjKey*) const`
