@@ -172,8 +172,6 @@ pub struct FnRef {
 extern "C" {
     #[link_name = "_ZTVN5realm7ClusterE"]
     static CLUSTER_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm11ClusterNode15ClusterKeyArrayE"]
-    static CLUSTER_KEY_ARRAY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm16ClusterNodeInnerE"]
     static INNER_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm11ClusterTreeE"]
@@ -262,7 +260,8 @@ extern "C-unwind" {
     fn array_integer_d1(this: *mut u8);
     #[link_name = "_ZN5realm8ArrayKeyD1Ev"]
     fn array_key_d1(this: *mut u8);
-    #[link_name = "_ZN5realm14ArrayTypedLinkD1Ev"]
+    // Weak thunks in cluster.rs (cluster.o is the first archive definer).
+    #[link_name = "realm_rs_cl_typed_link_d1"]
     fn array_typed_link_d1(this: *mut u8);
     #[link_name = "_ZN5realm13ArrayBacklinkD1Ev"]
     fn array_backlink_d1(this: *mut u8);
@@ -273,7 +272,7 @@ extern "C-unwind" {
     fn bptree_init_from_ref(this: *mut u8, r#ref: usize);
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
-    #[link_name = "_ZN5realm9BPlusTreeINS_7ObjLinkEED1Ev"]
+    #[link_name = "realm_rs_cl_bpt_objlink_d1"]
     fn bptree_objlink_d1(this: *mut u8);
     // collection.rs weak thunks (collection.o is the first definer).
     fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
@@ -289,18 +288,12 @@ extern "C" {
     static ARRAY_INTEGER_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm8ArrayKeyE"]
     static ARRAY_KEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm14ArrayTypedLinkE"]
-    static ARRAY_TYPED_LINK_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm13ArrayBacklinkE"]
     static ARRAY_BACKLINK_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE"]
     static BPT_OBJKEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"]
     static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_7ObjLinkEEE"]
-    static BPT_OBJLINK_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_7ObjLinkEE8LeafNodeE"]
-    static BPT_OBJLINK_LEAF_VTABLE: [*const u8; 0];
 }
 
 #[repr(C)]
@@ -500,7 +493,7 @@ unsafe fn construct_node(p: *mut u8, size: usize, vtable: *const u8, offset: u64
     *fld::<*const u8>(p, L::Array_m_alloc) = alloc;
     *fld::<*const u8>(p, M_TREE_TOP) = tree;
     let k = keys(p);
-    *fld::<*const u8>(k, 0) = (&raw const CLUSTER_KEY_ARRAY_VTABLE).cast::<u8>().add(0x10);
+    *fld::<*const u8>(k, 0) = crate::cluster::realm_rs_cl_vt_cluster_key_array().add(0x10);
     *fld::<*const u8>(k, L::Array_m_alloc) = alloc;
     *fld::<*mut u8>(k, L::Array_m_parent) = p.add(PARENT_BASE);
     set_offset(p, offset);
@@ -519,15 +512,15 @@ unsafe fn construct_inner(p: *mut u8, alloc: *const u8, tree: *const u8) {
 /// when it goes out of scope, including during unwinding; `~ClusterNodeInner`
 /// does nothing.
 #[repr(C, align(8))]
-struct StackNode {
+pub(crate) struct StackNode {
     buf: [u64; INNER_SIZE / 8],
     kind: u8,
 }
 impl StackNode {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         StackNode { buf: [0; INNER_SIZE / 8], kind: 0 }
     }
-    unsafe fn cluster(&mut self, offset: u64, alloc: *const u8, tree: *const u8) -> *mut u8 {
+    pub(crate) unsafe fn cluster(&mut self, offset: u64, alloc: *const u8, tree: *const u8) -> *mut u8 {
         let p = self.buf.as_mut_ptr().cast::<u8>();
         construct_cluster(p, offset, alloc, tree);
         self.kind = 1;
@@ -1931,7 +1924,7 @@ unsafe fn string_data_eq(a: StrData, b: StrData) -> bool {
 // remove_all_links
 // ---------------------------------------------------------------------------
 
-mod links;
+pub(crate) mod links;
 pub use links::tree_remove_all_links;
 
 // ---------------------------------------------------------------------------
