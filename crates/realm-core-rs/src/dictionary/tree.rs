@@ -15,8 +15,8 @@ use crate::array_string_short::StringData;
 use crate::bplustree::FRef;
 use crate::cxx::operator_new;
 
-pub(super) const LEAF: usize = L::BPlusTreeMixed_m_leaf_cache;
-pub(super) const LEAF_ARRAY: usize = L::BPlusTreeMixed_LeafNode_ARRAY_BASE;
+pub(crate) const LEAF: usize = L::BPlusTreeMixed_m_leaf_cache;
+pub(crate) const LEAF_ARRAY: usize = L::BPlusTreeMixed_LeafNode_ARRAY_BASE;
 const _: () = assert!(L::BPlusTreeInt_m_leaf_cache == LEAF && L::BPlusTreeInt_LeafNode_ARRAY_BASE == LEAF_ARRAY);
 const _: () = assert!(L::BPlusTreeString_LeafNode_ARRAY_BASE == LEAF_ARRAY);
 const _: () = assert!(L::BPlusTreeBase_m_root == 8 && L::BPlusTreeBase_m_alloc == 16);
@@ -26,8 +26,8 @@ const _: () = assert!(L::BPlusTreeBase_m_cached_leaf_end == 56 && L::BPlusTreeNo
 const _: () = assert!(L::Array_ARRAYPARENT_BASE == 0x38);
 
 /// `IteratorControl`
-pub(super) const ADVANCE: u32 = 0;
-pub(super) const STOP: u32 = 1;
+pub(crate) const ADVANCE: u32 = 0;
+pub(crate) const STOP: u32 = 1;
 
 extern "C" {
     fn realm_rs_dict_vt_bpt_string() -> *const u8;
@@ -60,7 +60,7 @@ unsafe fn base_init(p: *mut u8, tree_vt: *const u8, alloc: *const u8) {
 }
 
 /// `new BPlusTree<StringData>(alloc)`
-pub(super) unsafe fn new_string(alloc: *const u8) -> *mut u8 {
+pub(crate) unsafe fn new_string(alloc: *const u8) -> *mut u8 {
     let p = operator_new(L::BPlusTreeString_SIZE);
     base_init(p, realm_rs_dict_vt_bpt_string(), alloc);
     crate::array_string::ctor_c1(p.add(LEAF + LEAF_ARRAY), alloc);
@@ -72,7 +72,7 @@ pub(super) unsafe fn new_string(alloc: *const u8) -> *mut u8 {
 
 /// `new BPlusTree<Int>(alloc)`: the leaf is an `ArrayInteger`, whose
 /// constructor is inline (`Array(alloc)` and `m_is_inner_bptree_node = false`).
-pub(super) unsafe fn new_int(alloc: *const u8) -> *mut u8 {
+pub(crate) unsafe fn new_int(alloc: *const u8) -> *mut u8 {
     let p = operator_new(L::BPlusTreeInt_SIZE);
     let lv = realm_rs_dict_vt_bpt_int_leaf();
     base_init(p, realm_rs_dict_vt_bpt_int(), alloc);
@@ -90,7 +90,7 @@ pub(super) unsafe fn new_int(alloc: *const u8) -> *mut u8 {
 
 /// `new BPlusTreeMixed(alloc)`: `BPlusTree<Mixed>(alloc)`, then the derived
 /// class's vptr.
-pub(super) unsafe fn new_mixed(alloc: *const u8) -> *mut u8 {
+pub(crate) unsafe fn new_mixed(alloc: *const u8) -> *mut u8 {
     let p = operator_new(L::BPlusTreeMixed_SIZE);
     base_init(p, realm_rs_dict_vt_bpt_mixed(), alloc);
     crate::array_mixed::ctor_complete(p.add(LEAF + LEAF_ARRAY), alloc);
@@ -108,7 +108,7 @@ pub(super) unsafe fn new_mixed(alloc: *const u8) -> *mut u8 {
 }
 
 /// `delete tree` (the virtual deleting destructor).
-pub(super) unsafe fn delete(tree: *mut u8) {
+pub(crate) unsafe fn delete(tree: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(tree, 8));
     f(tree)
 }
@@ -118,16 +118,16 @@ pub(super) unsafe fn delete(tree: *mut u8) {
 // ---------------------------------------------------------------------------
 
 #[inline]
-pub(super) unsafe fn size(t: *const u8) -> usize {
+pub(crate) unsafe fn size(t: *const u8) -> usize {
     rd(t, L::BPlusTreeBase_m_size)
 }
 #[inline]
-pub(super) unsafe fn root(t: *const u8) -> *mut u8 {
+pub(crate) unsafe fn root(t: *const u8) -> *mut u8 {
     rd(t, L::BPlusTreeBase_m_root)
 }
 
 /// `BPlusTreeBase::set_parent(parent, ndx)`
-pub(super) unsafe fn set_parent(t: *mut u8, parent: *mut u8, ndx: usize) {
+pub(crate) unsafe fn set_parent(t: *mut u8, parent: *mut u8, ndx: usize) {
     wr(t, L::BPlusTreeBase_m_parent, parent);
     wr(t, L::BPlusTreeBase_m_ndx_in_parent, ndx);
     let r = root(t);
@@ -143,7 +143,7 @@ unsafe fn node_bp_set_parent(node: *mut u8, parent: *mut u8, ndx: usize) {
 }
 
 /// `BPlusTreeBase::init_from_ref(ref)`
-pub(super) unsafe fn init_from_ref(t: *mut u8, r: usize) {
+pub(crate) unsafe fn init_from_ref(t: *mut u8, r: usize) {
     let mut new_root: *mut u8 = core::ptr::null_mut();
     crate::bplustree::base_create_root_from_ref(&mut new_root, t, r);
     node_bp_set_parent(new_root, rd(t, L::BPlusTreeBase_m_parent), rd(t, L::BPlusTreeBase_m_ndx_in_parent));
@@ -162,7 +162,7 @@ pub(super) unsafe fn init_from_ref(t: *mut u8, r: usize) {
 }
 
 /// `BPlusTreeBase::init_from_parent()`
-pub(super) unsafe fn init_from_parent(t: *mut u8) -> bool {
+pub(crate) unsafe fn init_from_parent(t: *mut u8) -> bool {
     let parent: *mut u8 = rd(t, L::BPlusTreeBase_m_parent);
     let f: unsafe extern "C-unwind" fn(*const u8, usize) -> usize =
         core::mem::transmute(vfn(parent, L::ArrayParent_get_child_ref_VSLOT));
@@ -176,25 +176,25 @@ pub(super) unsafe fn init_from_parent(t: *mut u8) -> bool {
 
 /// `BPlusTreeBase::create()`
 #[inline]
-pub(super) unsafe fn create(t: *mut u8) {
+pub(crate) unsafe fn create(t: *mut u8) {
     crate::bplustree::base_create(t)
 }
 
 /// The virtual `BPlusTreeBase::erase(n)`.
-pub(super) unsafe fn erase(t: *mut u8, n: usize) {
+pub(crate) unsafe fn erase(t: *mut u8, n: usize) {
     let f: unsafe extern "C-unwind" fn(*mut u8, usize) = core::mem::transmute(vfn(t, L::BPlusTreeBase_erase_VSLOT));
     f(t, n)
 }
 
 /// `m_root->verify()`
-pub(super) unsafe fn verify(t: *const u8) {
+pub(crate) unsafe fn verify(t: *const u8) {
     let r = root(t);
     let f: unsafe extern "C-unwind" fn(*const u8) = core::mem::transmute(vfn(r, L::BPlusTreeNode_verify_VSLOT));
     f(r)
 }
 
 /// `m_root->bptree_traverse(func)`
-pub(super) unsafe fn traverse(t: *const u8, obj: *mut u8, cb: *const u8) -> bool {
+pub(crate) unsafe fn traverse(t: *const u8, obj: *mut u8, cb: *const u8) -> bool {
     let r = root(t);
     let f: unsafe extern "C-unwind" fn(*mut u8, FRef) -> bool =
         core::mem::transmute(vfn(r, L::BPlusTreeNode_bptree_traverse_VSLOT));
@@ -256,7 +256,7 @@ unsafe extern "C-unwind" fn string_get_cb(obj: *mut u8, node: *mut u8, ndx: usiz
 }
 
 /// `BPlusTree<StringData>::insert(n, value)`
-pub(super) unsafe fn string_insert(t: *mut u8, n: usize, value: StringData) {
+pub(crate) unsafe fn string_insert(t: *mut u8, n: usize, value: StringData) {
     let mut v = value;
     insert_with(t, n, (&raw mut v).cast(), string_insert_cb as *const u8);
 }
@@ -268,7 +268,7 @@ unsafe extern "C-unwind" fn string_insert_cb(obj: *mut u8, node: *mut u8, ndx: u
 
 /// `std::lower_bound` over `IteratorAdapter(keys)` for a string key: a binary
 /// search on `get(i)` with `StringData::operator<`.
-pub(super) unsafe fn string_lower_bound(t: *const u8, value: StringData) -> usize {
+pub(crate) unsafe fn string_lower_bound(t: *const u8, value: StringData) -> usize {
     let mut first = 0usize;
     let mut len = size(t) as isize;
     while len > 0 {
@@ -286,7 +286,7 @@ pub(super) unsafe fn string_lower_bound(t: *const u8, value: StringData) -> usiz
 
 /// `StringData operator<` (string_data.hpp): null sorts before everything,
 /// then `memcmp` on the common prefix, then the shorter one first.
-pub(super) unsafe fn string_less(a: StringData, b: StringData) -> bool {
+pub(crate) unsafe fn string_less(a: StringData, b: StringData) -> bool {
     if a.data.is_null() || b.data.is_null() {
         return (!a.data.is_null() as u8) < (!b.data.is_null() as u8);
     }
@@ -307,7 +307,7 @@ extern "C" {
 // ---------------------------------------------------------------------------
 
 /// `BPlusTree<Int>::get(n)`
-pub(super) unsafe fn int_get(t: *const u8, n: usize) -> i64 {
+pub(crate) unsafe fn int_get(t: *const u8, n: usize) -> i64 {
     if in_cache(t, n) {
         ArrayPtr(t.add(LEAF + LEAF_ARRAY) as *mut u8).get(n - cache_begin(t))
     } else {
@@ -321,7 +321,7 @@ unsafe extern "C-unwind" fn int_get_cb(obj: *mut u8, node: *mut u8, ndx: usize) 
 }
 
 /// `BPlusTree<Int>::insert(n, value)`
-pub(super) unsafe fn int_insert(t: *mut u8, n: usize, value: i64) {
+pub(crate) unsafe fn int_insert(t: *mut u8, n: usize, value: i64) {
     let mut v = value;
     insert_with(t, n, (&raw mut v).cast(), int_insert_cb as *const u8);
 }
@@ -332,7 +332,7 @@ unsafe extern "C-unwind" fn int_insert_cb(obj: *mut u8, node: *mut u8, ndx: usiz
 }
 
 /// `std::lower_bound` over `IteratorAdapter(keys)` for an integer key.
-pub(super) unsafe fn int_lower_bound(t: *const u8, value: i64) -> usize {
+pub(crate) unsafe fn int_lower_bound(t: *const u8, value: i64) -> usize {
     let mut first = 0usize;
     let mut len = size(t) as isize;
     while len > 0 {
@@ -353,23 +353,23 @@ pub(super) unsafe fn int_lower_bound(t: *const u8, value: i64) -> usize {
 // ---------------------------------------------------------------------------
 
 #[inline]
-pub(super) unsafe fn mixed_leaf(node: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn mixed_leaf(node: *mut u8) -> *mut u8 {
     node.add(LEAF_ARRAY)
 }
 /// `ArrayMixed::size()`
 #[inline]
-pub(super) unsafe fn mixed_leaf_size(leaf: *const u8) -> usize {
+pub(crate) unsafe fn mixed_leaf_size(leaf: *const u8) -> usize {
     ArrayPtr(leaf.add(L::ArrayMixed_m_composite) as *mut u8).size()
 }
 #[inline]
-pub(super) unsafe fn mixed_leaf_get(leaf: *const u8, i: usize) -> Mixed {
+pub(crate) unsafe fn mixed_leaf_get(leaf: *const u8, i: usize) -> Mixed {
     let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
     crate::array_mixed::get(&mut m, leaf, i);
     m
 }
 
 /// `BPlusTree<Mixed>::get(n)`
-pub(super) unsafe fn mixed_get(t: *const u8, n: usize) -> Mixed {
+pub(crate) unsafe fn mixed_get(t: *const u8, n: usize) -> Mixed {
     if in_cache(t, n) {
         mixed_leaf_get(t.add(LEAF + LEAF_ARRAY), n - cache_begin(t))
     } else {
@@ -383,7 +383,7 @@ unsafe extern "C-unwind" fn mixed_get_cb(obj: *mut u8, node: *mut u8, ndx: usize
 }
 
 /// `BPlusTree<Mixed>::insert(n, value)`
-pub(super) unsafe fn mixed_insert(t: *mut u8, n: usize, value: Mixed) {
+pub(crate) unsafe fn mixed_insert(t: *mut u8, n: usize, value: Mixed) {
     let mut v = value;
     insert_with(t, n, (&raw mut v).cast(), mixed_insert_cb as *const u8);
 }
@@ -394,7 +394,7 @@ unsafe extern "C-unwind" fn mixed_insert_cb(obj: *mut u8, node: *mut u8, ndx: us
 }
 
 /// `BPlusTree<Mixed>::set(n, value)`
-pub(super) unsafe fn mixed_set(t: *mut u8, n: usize, value: Mixed) {
+pub(crate) unsafe fn mixed_set(t: *mut u8, n: usize, value: Mixed) {
     let mut v = value;
     access(t, n, (&raw mut v).cast(), mixed_set_cb as *const u8);
 }
@@ -403,7 +403,7 @@ unsafe extern "C-unwind" fn mixed_set_cb(obj: *mut u8, node: *mut u8, ndx: usize
 }
 
 /// `BPlusTree<Mixed>::find_first(value)`
-pub(super) unsafe fn mixed_find_first(t: *const u8, value: Mixed) -> usize {
+pub(crate) unsafe fn mixed_find_first(t: *const u8, value: Mixed) -> usize {
     #[repr(C)]
     struct Cap {
         result: usize,
@@ -426,7 +426,7 @@ pub(super) unsafe fn mixed_find_first(t: *const u8, value: Mixed) -> usize {
 }
 
 /// `BPlusTreeMixed::find_key(key)`
-pub(super) unsafe fn mixed_find_key(t: *const u8, key: i64) -> usize {
+pub(crate) unsafe fn mixed_find_key(t: *const u8, key: i64) -> usize {
     #[repr(C)]
     struct Cap {
         ret: usize,
@@ -447,7 +447,7 @@ pub(super) unsafe fn mixed_find_key(t: *const u8, key: i64) -> usize {
 }
 
 /// `BPlusTreeMixed::get_key(ndx)`
-pub(super) unsafe fn mixed_get_key(t: *const u8, ndx: usize) -> i64 {
+pub(crate) unsafe fn mixed_get_key(t: *const u8, ndx: usize) -> i64 {
     unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, ndx: usize) {
         *(obj as *mut i64) = crate::array_mixed::get_key(mixed_leaf(node), ndx);
     }
@@ -457,7 +457,7 @@ pub(super) unsafe fn mixed_get_key(t: *const u8, ndx: usize) -> i64 {
 }
 
 /// `BPlusTreeMixed::ensure_keys()`
-pub(super) unsafe fn mixed_ensure_keys(t: *mut u8) {
+pub(crate) unsafe fn mixed_ensure_keys(t: *mut u8) {
     unsafe extern "C-unwind" fn cb(_obj: *mut u8, node: *mut u8, _offset: usize) -> u32 {
         if crate::array_mixed::ensure_keys(mixed_leaf(node)) {
             STOP
@@ -470,7 +470,7 @@ pub(super) unsafe fn mixed_ensure_keys(t: *mut u8) {
 
 /// A leaf callback over every value of a `BPlusTree<Mixed>`:
 /// `f(state, value, index)`.
-pub(super) unsafe fn mixed_for_each<S>(t: *const u8, state: &mut S, f: unsafe fn(&mut S, Mixed, usize)) {
+pub(crate) unsafe fn mixed_for_each<S>(t: *const u8, state: &mut S, f: unsafe fn(&mut S, Mixed, usize)) {
     #[repr(C)]
     struct Cap<S> {
         state: *mut S,
@@ -491,7 +491,7 @@ pub(super) unsafe fn mixed_for_each<S>(t: *const u8, state: &mut S, f: unsafe fn
 }
 
 /// `translate(ref)` + `Array::init_from_mem` for a stack/heap `Array`.
-pub(super) unsafe fn array_init_from_ref(a: ArrayPtr, r: usize) {
+pub(crate) unsafe fn array_init_from_ref(a: ArrayPtr, r: usize) {
     let addr = translate(a.alloc_ptr(), r);
     a.init_from_mem(MemRef { addr, r#ref: r });
 }

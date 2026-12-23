@@ -3934,3 +3934,49 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
 
   Controls caught: creating the dictionary top with context flag set (diff-test, 9 traces),
   dropping the `pos++` in `erase(Iterator)`, and a saturating int sum.
+
+## Unit 95 — query_engine.cpp
+
+- Nothing here writes a realm file; diff-test only shows that queries still return the same
+  rows. The unwind probe is the real gate. It checks counts, keys, `get_description()` text
+  and the allocation log.
+- `Table::get_alloc()` returns the table's own address. `WrappedAllocator m_alloc` is
+  embedded at offset 0, so it is not a pointer to dereference. Dereferencing it gives
+  "Invalid ref translation" in `StringNodeEqualBase::cluster_changed`.
+- `describe()` of an IN list walks the `unordered_set<StringData>` needles in libstdc++
+  bucket order (insert looks up before it allocates; rehash via `_M_need_rehash`). The set is
+  mirrored block for block, so the order and the heap sequence both match. A consumed OR
+  chain of more than 20 needles switches `find_first_haystack<20>` to the hash path.
+- Link-extraction fixes found while linking without query_engine.o:
+  - `Array::init_from_ref` pulls in cluster.o (its first archive definer), so stack Arrays
+    use `ArrayPtr::init_from_ref`.
+  - `BasicArrayNull<float/double>` vtables are reached through `.weak` GOT getters.
+  - query_engine.o was the last C++ definer of `ClusterNode::ClusterKeyArray`'s vtable.
+    Without it the weak reference was null and `ClusterTree::create_root_from_parent`
+    aborted. The vtable, typeinfo and dtors now live in cluster.rs.
+  - The `IntegerColumn` vtable's only other definer was index_string.o (ported). The
+    evaluator's `shared_ptr<IntegerColumn>` uses the `BPlusTree<int64_t>` vtable, which has
+    the same slots and size (0xc8).
+- `size_of_list_from_ref` builds a stack `BPlusTree<T>` with the real vptr and only deletes
+  the root afterwards. The leaf cache is never attached on this path.
+- `LinksToNode` builds its `BPlusTree<Mixed>` through the collection.rs C1/D1 thunks, and
+  its `BPlusTree<ObjKey>` through `construct_bptree`.
+- Upstream bugs the probe works around (so they are not in the hybrid either):
+  - `MixedNode<EqualIns>::find_first_local` on an indexed column ignores its index
+    evaluator and reads the `m_leaf` that `cluster_changed` never set. `find()` segfaults
+    in the oracle, while `count()`/`find_all()` take the index path and work.
+  - `Query::eval_object` does not `init()` the nodes. Calling it before any
+    count/find segfaults in the oracle.
+- Probe `query_engine_checks()` (a child process, env `RQE_CHILD`, ASLR off, tcache off,
+  M_PERTURB) runs about 120 parser and API queries covering:
+  - String ==, IN and OR-consumption, indexed and not, including more than 20 needles.
+  - `==[c]` with ß/Unicode.
+  - Fulltext, directly and through links.
+  - Mixed `==` and `==[c]` on string, binary, int and double, indexed and not.
+  - NOT, expressions, `@count` on every list type, and two-column compares of every type.
+  - `links_to`/`not_links_to` on a link, a list and a dictionary.
+  - `Query::in`, eval_object and aggregates.
+  - The Malformed UTF-8 and "No string arguments" errors.
+
+  Controls caught: dropping the `-1` in `LinksToNode<NotEqual>`'s list compare, error code
+  1009 changed to 1008, and the IN-list description separator.
