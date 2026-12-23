@@ -91,3 +91,4 @@ cluster_tree.cpp
 db.cpp
 transaction.cpp
 index_string.cpp
+link_translator.cpp

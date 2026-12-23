@@ -290,7 +290,7 @@ unsafe fn checked_index(this: *const u8, ndx: usize, update: unsafe extern "C-un
     }
 }
 
-unsafe fn set_mixed_get(this: *const u8, ndx: usize) -> Mixed {
+pub(crate) unsafe fn set_mixed_get(this: *const u8, ndx: usize) -> Mixed {
     checked_index(this, ndx, set_mixed_update_if_needed);
     mixed_tree_get(m_tree(this), ndx)
 }

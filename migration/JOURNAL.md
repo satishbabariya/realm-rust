@@ -3747,3 +3747,37 @@ Ported to `crates/realm-core-rs/src/index_string.rs` plus `index_string/`
 Controls (caught): lower_bound_int as upper bound (diff-test, backlinks);
 row list built in reverse order (probe tree hash); full-text exclusion
 matching `idx_val + 1` (probe full-text results).
+
+## Unit 90: link_translator.cpp
+
+Ported to `crates/realm-core-rs/src/link_translator.rs`.
+- link_translator.cpp.o is the first archive definer of 15 symbols: `run()`,
+  the C1/C2 constructor, LinkTranslator TI/TS/vtable (7 `__cxa_pure_virtual`
+  slots, no virtual destructor), `ObjCollectionBase<SetBase>` D0/D1/D2 plus the
+  two `_ZThn16_` thunks, and `Set<Mixed>::get` (header-inline; the probe has to
+  call it through a volatile pointer-to-member or GCC inlines its own copy and
+  the Rust export is never reached). All are defined in Rust.
+- The constructor takes `Obj` by value: 64 bytes, so it arrives on the stack
+  (a `#[repr(C)]` 8-word struct by value) and `ColKey` is in `rsi`; the copy
+  is all 64 bytes. Collection accessors copy only 0x3d bytes of `Obj`.
+- `run()` inlines all four accessor constructors. What the oracle calls out
+  of line differs per kind: `LnkLst` calls `Lst<ObjKey>(ColKey)` and
+  `CollectionBaseImpl<LstBase>::set_owner`; `Lst<Mixed>` inlines `set_owner`
+  (copy, `m_parent`, `build_index`, `get_alloc` only for a truthy Obj);
+  `LnkSet` calls `check_column_type<ObjKey>` then `set_owner`; `Set<Mixed>`
+  inlines `check_column_type<Mixed>` and calls `set_owner`. The "Property not
+  a set" and InvalidColumnKey checks stay in the object even though the branch
+  already proved them false; mirrored anyway.
+- `Lst<ObjKey>::~Lst` and `ObjCollectionBase<LstBase>::~ObjCollectionBase` are
+  first defined by copy_replication.cpp.o (ported): reached through weak-undef
+  GOT thunks in link_translator.rs, like collection.rs's BPlusTree thunks.
+- Unhandled column types throw `std::runtime_error(util::format(fmt, type))`;
+  `operator<<(ColumnType)` prints `col_type_X` for the 14 valid types and the
+  three `Old*` values, the plain number otherwise. Order: exception allocated,
+  then the format string, the runtime_error string, the dispose.
+- Probe: `link_translator_checks()` runs a LinkTranslator subclass over link,
+  mixed, list/set of links and mixed, dictionary, and three unhandled column
+  kinds, edits through each accessor, logs allocations, and reads the result
+  back after commit. Controls: a misspelt type name, `Set<Mixed>::get` reading
+  `ndx ^ 1`, and dropping `get_alloc` in the `Lst<Mixed>` path (segfault)
+  were all caught.
