@@ -8744,6 +8744,237 @@ void link_translator_checks()
     std::filesystem::remove_all(dir);
 }
 
+#include <realm/object_converter.hpp>
+
+namespace {
+struct OcCols {
+    realm::TableRef s, p, n, e;
+};
+
+// The same schema in both Realms (column keys may differ; names match).
+OcCols oc_schema(realm::Transaction& tr)
+{
+    using namespace realm;
+    OcCols c;
+    c.p = tr.add_table_with_primary_key("class_P", type_Int, "_id");
+    c.p->add_column(type_Int, "v");
+    c.n = tr.add_table("class_N");
+    c.n->add_column(type_Int, "v");
+    c.e = tr.add_table("class_E", Table::Type::Embedded);
+    c.e->add_column(type_Int, "x");
+    c.e->add_column_list(type_Mixed, "lm", true);
+    c.s = tr.add_table_with_primary_key("class_S", type_Int, "_id");
+    c.s->add_column(type_Int, "i");
+    c.s->add_column(type_String, "s", true);
+    c.s->add_column_list(type_Int, "li");
+    c.s->add_column_set(type_String, "ss");
+    c.s->add_column_dictionary(type_Int, "di");
+    c.s->add_column(type_Mixed, "m", true);
+    c.s->add_column_list(type_Mixed, "lm", true);
+    c.s->add_column_dictionary(type_Mixed, "dm", true);
+    c.s->add_column_set(type_Mixed, "sm", true);
+    c.s->add_column(*c.p, "lp");
+    c.s->add_column(*c.n, "ln");
+    c.s->add_column_list(*c.p, "llp");
+    c.s->add_column_list(*c.n, "lln");
+    c.s->add_column_set(*c.n, "sln");
+    c.s->add_column_dictionary(*c.p, "dlp");
+    c.s->add_column(*c.e, "em");
+    c.s->add_column_list(*c.e, "lem");
+    c.s->add_column_dictionary(*c.e, "dem");
+    return c;
+}
+
+void oc_fill(OcCols& c, realm::Obj o, int seed)
+{
+    using namespace realm;
+    auto col = [&](const char* name) {
+        return c.s->get_column_key(name);
+    };
+    std::vector<ObjKey> pk, nk;
+    for (int i = 0; i < 4; ++i)
+        pk.push_back(c.p->create_object_with_primary_key(int64_t(i + seed)).set("v", int64_t(i)).get_key());
+    for (int i = 0; i < 3; ++i)
+        nk.push_back(c.n->create_object().set("v", int64_t(i * seed)).get_key());
+    o.set(col("i"), int64_t(seed * 3));
+    o.set(col("s"), seed % 2 ? StringData("odd") : StringData());
+    auto li = o.get_list<int64_t>(col("li"));
+    for (int i = 0; i < 4 + seed % 3; ++i)
+        li.add(int64_t(i * (i % 2 ? seed : 1)));
+    auto ss = o.get_set<String>(col("ss"));
+    ss.insert(seed % 2 ? "b" : "a");
+    ss.insert("c");
+    ss.insert(std::string(20 + seed, 'z'));
+    auto di = o.get_dictionary(col("di"));
+    di.insert("k1", int64_t(seed));
+    di.insert(seed % 2 ? "k2" : "k3", int64_t(2));
+    if (seed % 2) {
+        o.set_collection(col("m"), CollectionType::List);
+        auto ml = o.get_list<Mixed>(col("m"));
+        ml.add(Mixed(int64_t(1)));
+        ml.insert_collection(1, CollectionType::Dictionary);
+        auto d = ml.get_dictionary(1);
+        d->insert("deep", Mixed(StringData("v")));
+        d->insert_collection("lst", CollectionType::List);
+        d->get_list("lst")->add(Mixed(int64_t(seed)));
+    }
+    else {
+        o.set(col("m"), Mixed(ObjLink(c.n->get_key(), nk[1])));
+    }
+    auto lm = o.get_list<Mixed>(col("lm"));
+    lm.add(Mixed(int64_t(seed)));
+    lm.add(Mixed(StringData("same")));
+    lm.add(Mixed(ObjLink(c.p->get_key(), pk[seed % 4])));
+    lm.insert_collection(3, seed % 2 ? CollectionType::List : CollectionType::Dictionary);
+    if (seed % 2)
+        lm.get_list(3)->add(Mixed(1.5));
+    else
+        lm.get_dictionary(3)->insert("q", Mixed(true));
+    lm.add(Mixed(ObjLink(c.n->get_key(), nk[seed % 3])));
+    lm.add(Mixed(int64_t(99)));
+    auto dm = o.get_dictionary(col("dm"));
+    dm.insert("a", Mixed(int64_t(seed)));
+    dm.insert(seed % 2 ? "b" : "c", Mixed(StringData("x")));
+    dm.insert_collection("n", seed % 2 ? CollectionType::Dictionary : CollectionType::List);
+    if (seed % 2)
+        dm.get_dictionary("n")->insert("z", Mixed(int64_t(seed)));
+    else
+        dm.get_list("n")->add(Mixed(int64_t(seed)));
+    dm.insert("t", Mixed(ObjLink(c.p->get_key(), pk[1])));
+    auto sm = o.get_set<Mixed>(col("sm"));
+    sm.insert(Mixed(int64_t(seed % 3)));
+    sm.insert(Mixed(StringData("m")));
+    sm.insert(Mixed(ObjLink(c.p->get_key(), pk[2])));
+    o.set(col("lp"), pk[seed % 4]);
+    o.set(col("ln"), nk[seed % 3]);
+    auto llp = o.get_linklist(col("llp"));
+    for (int i = 0; i < 3; ++i)
+        llp.add(pk[(i + seed) % 4]);
+    auto lln = o.get_linklist(col("lln"));
+    for (int i = 0; i < 2 + seed % 2; ++i)
+        lln.add(nk[i % 3]);
+    auto sln = o.get_linkset(col("sln"));
+    sln.insert(nk[seed % 3]);
+    sln.insert(nk[(seed + 1) % 3]);
+    auto dlp = o.get_dictionary(col("dlp"));
+    dlp.insert("p", pk[seed % 4]);
+    if (seed % 2)
+        dlp.insert("q", pk[3]);
+    auto em = o.create_and_set_linked_object(col("em"));
+    em.set("x", int64_t(seed));
+    em.get_list<Mixed>("lm").add(Mixed(int64_t(seed)));
+    auto lem = o.get_linklist(col("lem"));
+    for (int i = 0; i < 1 + seed % 2; ++i)
+        lem.create_and_insert_linked_object(i).set("x", int64_t(i + seed));
+    auto dem = o.get_dictionary(col("dem"));
+    dem.create_and_insert_linked_object("e").set("x", int64_t(seed * 7));
+    // An unresolved link: the P object is turned into a tombstone.
+    if (seed == 3)
+        c.p->invalidate_object(pk[3]);
+}
+
+void oc_copy(const char* label, realm::ConstTableRef src_t, realm::TableRef dst_t, realm::Obj src, realm::Obj dst)
+{
+    using namespace realm;
+    std::printf("  %s:\n", label);
+    converters::EmbeddedObjectConverter ec;
+    bool updated = false;
+    alloc_begin();
+    try {
+        converters::InterRealmObjectConverter conv(src_t, dst_t, &ec);
+        conv.copy(src, dst, &updated);
+        ec.process_pending();
+        alloc_end("    copy");
+    }
+    catch (const std::exception& e) {
+        alloc_end("    copy (threw)");
+        std::printf("    threw: %s\n", e.what());
+    }
+    std::printf("    updated %d\n    dst %s\n", int(updated), dst.to_string().c_str());
+}
+} // namespace
+
+void object_converter_checks()
+{
+    using namespace realm;
+    std::printf("object_converter:\n");
+    char tmpl[] = "/tmp/unwind_ocXXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    auto db1 = DB::create(make_in_realm_history(), dir + "/src.realm");
+    auto db2 = DB::create(make_in_realm_history(), dir + "/dst.realm");
+    auto t1 = db1->start_write();
+    auto t2 = db2->start_write();
+    auto a = oc_schema(*t1);
+    auto b = oc_schema(*t2);
+    std::vector<Obj> src;
+    for (int seed : {1, 2, 3})
+        src.push_back(a.s->create_object_with_primary_key(int64_t(seed)));
+    for (int i = 0; i < 3; ++i)
+        oc_fill(a, src[i], i + 1);
+    // dst P holds the same primary keys under different ObjKeys.
+    for (int pk = 9; pk >= 0; --pk)
+        b.p->create_object_with_primary_key(int64_t(pk));
+    // dst: object 1 empty, object 2 filled differently, object 3 missing.
+    auto d1 = b.s->create_object_with_primary_key(int64_t(1));
+    auto d2 = b.s->create_object_with_primary_key(int64_t(2));
+    oc_fill(b, d2, 5);
+    auto d3 = b.s->create_object_with_primary_key(int64_t(3));
+    oc_copy("cross-realm into empty", a.s, b.s, src[0], d1);
+    oc_copy("cross-realm into different", a.s, b.s, src[1], d2);
+    oc_copy("cross-realm with tombstone", a.s, b.s, src[2], d3);
+    oc_copy("cross-realm again (no change)", a.s, b.s, src[1], d2);
+    oc_copy("cross-realm shrink", a.s, b.s, src[0], d2);
+    std::printf("  dst P %zu N %zu E %zu\n", b.p->size(), b.n->size(), b.e->size());
+    // Same Realm: ObjKeys carry over.
+    auto s4 = a.s->create_object_with_primary_key(int64_t(4));
+    oc_copy("same-realm", a.s, a.s, src[1], s4);
+    oc_copy("same-realm overwrite", a.s, a.s, src[2], s4);
+    // A destination table without the link column: the converter constructor
+    // fails while building its column cache.
+    auto bad = t2->add_table_with_primary_key("class_Bad", type_Int, "_id");
+    bad->add_column(type_Int, "i");
+    oc_copy("missing column", a.s, bad, src[0], bad->create_object_with_primary_key(int64_t(1)));
+
+    // Obj::handle_multiple_backlinks_during_schema_migration: a table linked
+    // twice becomes embedded, so each extra backlink gets a copy.
+    auto tt = t1->add_table("class_T");
+    tt->add_column(type_Int, "v");
+    tt->add_column_list(type_Mixed, "lm", true);
+    auto to = t1->add_table("class_O");
+    auto c_l = to->add_column(*tt, "l");
+    auto c_ll = to->add_column_list(*tt, "ll");
+    std::vector<ObjKey> tk;
+    for (int i = 0; i < 3; ++i) {
+        auto o = tt->create_object().set("v", int64_t(i + 10));
+        o.get_list<Mixed>("lm").add(Mixed(int64_t(i)));
+        tk.push_back(o.get_key());
+    }
+    for (int i = 0; i < 3; ++i) {
+        auto o = to->create_object();
+        o.set(c_l, tk[i % 2]);
+        o.get_linklist(c_ll).add(tk[(i + 1) % 3]);
+    }
+    alloc_begin();
+    try {
+        tt->set_table_type(Table::Type::Embedded, true);
+        alloc_end("  set_table_type(Embedded)");
+    }
+    catch (const std::exception& e) {
+        alloc_end("  set_table_type (threw)");
+        std::printf("    threw: %s\n", e.what());
+    }
+    std::printf("  T size %zu\n", tt->size());
+    for (auto o : *to)
+        std::printf("  O %s\n", o.to_string().c_str());
+    t1->commit();
+    t2->commit();
+    t1.reset();
+    t2.reset();
+    db1.reset();
+    db2.reset();
+    std::filesystem::remove_all(dir);
+}
+
 int main()
 {
     if (std::getenv("RCT_CHILD")) {
@@ -8864,6 +9095,7 @@ int main()
     transaction_checks();
     index_checks();
     link_translator_checks();
+    object_converter_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

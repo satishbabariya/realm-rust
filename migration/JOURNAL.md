@@ -3781,3 +3781,29 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   back after commit. Controls: a misspelt type name, `Set<Mixed>::get` reading
   `ndx ^ 1`, and dropping `get_alloc` in the `Lst<Mixed>` path (segfault)
   were all caught.
+
+## Unit 91 — object_converter.cpp
+
+- object_converter.cpp.o first-defines all 23 exported symbols (EmbeddedObjectConverter
+  track/process_pending, InterRealmValueConverter and InterRealmObjectConverter ctors and
+  copy paths, and a weak `std::vector<size_t>::push_back`). Every weak callee it uses
+  (cluster, obj, query, list, s2cellid) is first defined by an unported object, so they are
+  called directly with no GOT thunks.
+- Heavy inlining: `Lst<Mixed>`/`Dictionary`/`LnkLst` locals are built in place (CxxObj),
+  `Lst<T>::size`/`get` (cached leaf at tree+0x50; unresolved links read as null),
+  `LnkLst::remove` (update_if_needed, virtual2real, update_unresolved), column lookups,
+  `check_attached` and `Table::create_object` are all re-derived from the oracle object.
+  Offsets and vtable slots come from the layout probe (IRVC_*, IROC_*, LstMixed_*, ...).
+- Argument evaluation order matters for allocations: the oracle evaluates dst `get_any`
+  before src in the compare calls, and dst size before src size in `std::min`.
+- The converter cache is a `std::vector<std::pair<TableKey, InterRealmObjectConverter>>`
+  kept sorted (lower_bound + insert): the Rust mirror reproduces vector insert and
+  `_M_realloc_insert` growth (allocate new storage before moving), or the heap log differs.
+- Set copies erase indices in reverse order; a forward erase is caught by the probe.
+- Diff-test never reaches this unit. Probe `object_converter_checks()` copies between two
+  Realms (into empty, into differing, with a tombstone link, a repeat no-op, a shrink),
+  within one Realm, into a table missing columns (throws "No such table exists"), and runs
+  `set_table_type(Embedded, true)` over a table with multiple backlinks. dst P holds the
+  same primary keys under different ObjKeys, otherwise a wrong-key bug is invisible.
+  Controls caught: inserting the unconverted dictionary value (only after the ObjKey
+  shuffle was added), forward set erase order, and an extra vector reserve.
