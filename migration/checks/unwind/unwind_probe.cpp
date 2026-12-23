@@ -11510,6 +11510,111 @@ static void nt_report(const char* what, const realm::NotificationToken& t, bool 
         std::printf("    %s: notifier %s, uses %ld\n", what, w[0] ? "set" : "null", uses);
 }
 
+// --- object-store/object_changeset.cpp ---
+#include <realm/object-store/object_changeset.hpp>
+
+// Iteration order shows the hashtable's internal links, not just its contents.
+static void ocs_dump(const char* what, const realm::ObjectChangeSet& c)
+{
+    std::printf("    %s: ins %zu del %zu mod %zu |", what, c.insertions_size(), c.deletions_size(),
+                c.modifications_size());
+    for (auto k : c.get_insertions())
+        std::printf(" i%lld", (long long)k.value);
+    for (auto k : c.get_deletions())
+        std::printf(" d%lld", (long long)k.value);
+    for (auto& m : c.get_modifications()) {
+        std::printf(" m%lld[", (long long)m.first.value);
+        for (auto col : m.second)
+            std::printf(" %lld", (long long)col.value);
+        std::printf(" ]");
+    }
+    std::printf("\n");
+}
+
+static void object_changeset_checks()
+{
+    using namespace realm;
+    std::printf("object_changeset:\n");
+    check(sizeof(ObjectChangeSet) == 168, "sizeof(ObjectChangeSet)");
+    alloc_begin();
+    {
+        ObjectChangeSet a;
+        for (int64_t i = 0; i < 40; ++i)
+            a.insertions_add(ObjKey(i * 7));
+        a.insertions_add(ObjKey(7)); // duplicate
+        for (int64_t i = 100; i < 130; ++i)
+            for (int64_t c = 0; c < (i % 5) + 1; ++c)
+                a.modifications_add(ObjKey(i), ColKey(c * 3 + i % 2));
+        a.modifications_add(ObjKey(14), ColKey(1)); // an insertion: ignored
+        for (int64_t i = 0; i < 20; ++i)
+            a.deletions_add(ObjKey(i * 11)); // some were insertions
+        a.deletions_add(ObjKey(105));        // was modified
+        ocs_dump("a", a);
+        std::printf("    contains: ins14 %d ins15 %d del11 %d del12 %d\n", a.insertions_contains(ObjKey(14)),
+                    a.insertions_contains(ObjKey(15)), a.deletions_contains(ObjKey(11)),
+                    a.deletions_contains(ObjKey(12)));
+        std::vector<ColKey> none, f1{ColKey(4)}, f2{ColKey(99), ColKey(3)};
+        std::printf("    mod_contains: 101/none %d 101/f1 %d 101/f2 %d 102/f2 %d 105/none %d 999/f1 %d\n",
+                    a.modifications_contains(ObjKey(101), none), a.modifications_contains(ObjKey(101), f1),
+                    a.modifications_contains(ObjKey(101), f2), a.modifications_contains(ObjKey(102), f2),
+                    a.modifications_contains(ObjKey(105), none), a.modifications_contains(ObjKey(999), f1));
+        auto cols = a.get_columns_modified(ObjKey(104));
+        std::printf("    columns(104): %zu, columns(5): %s\n", cols ? cols->size() : size_t(0),
+                    a.get_columns_modified(ObjKey(5)) ? "set" : "null");
+        std::printf("    removes: %d %d %d %d %d %d\n", a.insertions_remove(ObjKey(21)), a.insertions_remove(ObjKey(22)),
+                    a.modifications_remove(ObjKey(110)), a.modifications_remove(ObjKey(110)),
+                    a.deletions_remove(ObjKey(33)), a.deletions_remove(ObjKey(34)));
+        ocs_dump("a after removes", a);
+        // Erase from the middle of bucket chains, then look up and insert
+        // again: stale bucket links only show on later operations.
+        for (int64_t i = 0; i < 300; i += 3)
+            a.insertions_remove(ObjKey(i));
+        for (int64_t i = 100; i < 130; i += 2)
+            a.modifications_remove(ObjKey(i));
+        {
+            long found = 0, sum = 0;
+            for (int64_t i = 0; i < 300; ++i)
+                if (a.insertions_contains(ObjKey(i)) || a.get_columns_modified(ObjKey(i))) {
+                    ++found;
+                    sum += i;
+                }
+            std::printf("    after middle erases: found %ld sum %ld\n", found, sum);
+        }
+        for (int64_t i = 0; i < 300; i += 6)
+            a.insertions_add(ObjKey(i));
+        for (int64_t i = 100; i < 130; i += 4)
+            a.modifications_add(ObjKey(i), ColKey(i));
+        ocs_dump("a after re-adds", a);
+        // A copy (inline in the probe) must read the Rust-built tables.
+        ObjectChangeSet copy = a;
+        ocs_dump("copy", copy);
+
+        // merge: other empty, this empty, then both non-empty.
+        ObjectChangeSet e;
+        a.merge(std::move(e));
+        ocs_dump("a.merge(empty)", a);
+        ObjectChangeSet b;
+        b.merge(std::move(copy));
+        ocs_dump("empty.merge(copy)", b);
+        ocs_dump("moved-from copy", copy);
+        ObjectChangeSet c;
+        for (int64_t i = 200; i < 260; ++i)
+            c.insertions_add(ObjKey(i));
+        c.insertions_add(ObjKey(7)); // already in a
+        c.deletions_add(ObjKey(500));
+        c.deletions_add(ObjKey(105)); // modified-then-deleted in a; not an insertion of a
+        c.deletions_add(ObjKey(101)); // modified in a
+        for (int64_t i = 120; i < 140; ++i)
+            c.modifications_add(ObjKey(i), ColKey(i % 7));
+        a.merge(std::move(c));
+        ocs_dump("a.merge(c)", a);
+        ocs_dump("c after merge", c);
+        a.verify();
+    }
+    alloc_end("changeset ops");
+}
+
+
 static void notification_token_checks()
 {
     using namespace realm;
@@ -13485,6 +13590,7 @@ int main()
     query_checks();
     bson_checks();
     notification_token_checks();
+    object_changeset_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

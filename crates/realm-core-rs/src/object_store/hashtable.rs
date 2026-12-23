@@ -1,0 +1,441 @@
+//! libstdc++ 13 `std::_Hashtable` with unique `uint64_t`-like keys and a
+//! cached hash code, as `std::unordered_set<ObjKey>`, `std::unordered_set<ColKey>`
+//! and `std::unordered_map<ObjKey, ...>` instantiate it.
+//!
+//! `std::hash<ObjKey>` / `std::hash<ColKey>` are identities, and they are not
+//! `noexcept`, so libstdc++ caches the hash code in each node (traits
+//! `<true, _, true>`). They count as fast hashes, so the small-size threshold
+//! is 0: lookups in an empty table see no node, and every other lookup goes
+//! through the bucket of the hash code. Both paths return the same result.
+//!
+//! Every layout here is the C++ one: other translation units (inline copy,
+//! move and destruction of `ObjectChangeSet`) operate on these tables.
+
+use crate::cxx::{operator_delete, operator_new};
+use core::ptr::null_mut;
+
+// `_Hashtable`: buckets, bucket count, before-begin node, element count,
+// rehash policy (max load factor, next resize), single bucket.
+const H_BUCKETS: usize = 0;
+const H_BUCKET_COUNT: usize = 8;
+const H_BEFORE_BEGIN: usize = 16;
+const H_ELEMENT_COUNT: usize = 24;
+const H_POLICY: usize = 32;
+const H_NEXT_RESIZE: usize = 40;
+const H_SINGLE_BUCKET: usize = 48;
+/// `sizeof(std::unordered_set<ObjKey>)`
+pub(crate) const TABLE_SIZE: usize = 56;
+
+/// A node: `next`, the value (key first), then the cached hash code.
+const N_KEY: usize = 8;
+
+/// One `_Hashtable` instantiation: the node size and where its hash code is.
+pub(crate) trait Kind {
+    const NODE_SIZE: usize;
+    const N_HASH: usize = Self::NODE_SIZE - 8;
+    /// Destroy the node's value beyond its key (nothing for a set).
+    unsafe fn destroy_value(_n: *mut u8) {}
+}
+
+/// `std::unordered_set<ObjKey>` / `std::unordered_set<ColKey>`: 24-byte nodes.
+pub(crate) struct Set;
+impl Kind for Set {
+    const NODE_SIZE: usize = 24;
+}
+
+/// `std::pair<bool, std::size_t>`, returned in registers.
+#[repr(C)]
+struct NeedRehash {
+    rehash: bool,
+    n: usize,
+}
+const _: () = assert!(core::mem::size_of::<NeedRehash>() == 16);
+
+#[allow(clashing_extern_declarations)]
+extern "C" {
+    #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
+    fn need_rehash(policy: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
+}
+
+#[inline]
+unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
+    (p.add(off) as *const T).read()
+}
+#[inline]
+unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
+    (p.add(off) as *mut T).write(v)
+}
+
+#[inline]
+unsafe fn bucket_count(h: *const u8) -> usize {
+    rd(h, H_BUCKET_COUNT)
+}
+#[inline]
+unsafe fn buckets(h: *const u8) -> *mut *mut u8 {
+    rd(h, H_BUCKETS)
+}
+#[inline]
+pub(crate) unsafe fn begin(h: *const u8) -> *mut u8 {
+    rd(h, H_BEFORE_BEGIN)
+}
+#[inline]
+unsafe fn before_begin(h: *mut u8) -> *mut u8 {
+    h.add(H_BEFORE_BEGIN)
+}
+#[inline]
+pub(crate) unsafe fn next(n: *const u8) -> *mut u8 {
+    rd(n, 0)
+}
+#[inline]
+pub(crate) unsafe fn key(n: *const u8) -> u64 {
+    rd(n, N_KEY)
+}
+#[inline]
+unsafe fn hash<K: Kind>(n: *const u8) -> u64 {
+    rd(n, K::N_HASH)
+}
+#[inline]
+pub(crate) unsafe fn len(h: *const u8) -> usize {
+    rd(h, H_ELEMENT_COUNT)
+}
+
+/// The default constructor.
+pub(crate) unsafe fn init(h: *mut u8) {
+    wr(h, H_BUCKETS, h.add(H_SINGLE_BUCKET));
+    wr(h, H_BUCKET_COUNT, 1usize);
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    wr(h, H_ELEMENT_COUNT, 0usize);
+    wr(h, H_POLICY, 1.0f32);
+    wr(h, H_POLICY + 4, 0u32);
+    wr(h, H_NEXT_RESIZE, 0usize);
+    wr(h, H_SINGLE_BUCKET, null_mut::<u8>());
+}
+
+/// `_M_allocate_buckets(n)`: the inline single bucket, or `n` zeroed slots.
+unsafe fn allocate_buckets(h: *mut u8, n: usize) -> *mut *mut u8 {
+    if n == 1 {
+        wr(h, H_SINGLE_BUCKET, null_mut::<u8>());
+        return h.add(H_SINGLE_BUCKET).cast();
+    }
+    let p = operator_new(n * 8);
+    core::ptr::write_bytes(p, 0, n * 8);
+    p.cast()
+}
+/// `_M_deallocate_buckets()`
+unsafe fn deallocate_buckets(h: *mut u8) {
+    let b = buckets(h);
+    if b as *mut u8 != h.add(H_SINGLE_BUCKET) {
+        operator_delete(b.cast(), bucket_count(h) * 8);
+    }
+}
+
+/// `_M_deallocate_node(n)`: the value, then the node.
+unsafe fn deallocate_node<K: Kind>(n: *mut u8) {
+    K::destroy_value(n);
+    operator_delete(n, K::NODE_SIZE);
+}
+
+/// `~_Hashtable()`: `clear()`, then the buckets.
+pub(crate) unsafe fn destroy<K: Kind>(h: *mut u8) {
+    let mut n = begin(h);
+    while !n.is_null() {
+        let nx = next(n);
+        deallocate_node::<K>(n);
+        n = nx;
+    }
+    core::ptr::write_bytes(buckets(h).cast::<u8>(), 0, bucket_count(h) * 8);
+    wr(h, H_ELEMENT_COUNT, 0usize);
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    deallocate_buckets(h);
+}
+
+/// `_M_find_before_node(bkt, k, code)`
+unsafe fn find_before<K: Kind>(h: *const u8, bkt: usize, k: u64, code: u64) -> *mut u8 {
+    let mut prev = *buckets(h).add(bkt);
+    if prev.is_null() {
+        return null_mut();
+    }
+    let mut p = next(prev);
+    loop {
+        if hash::<K>(p) == code && key(p) == k {
+            return prev;
+        }
+        let nx = next(p);
+        if nx.is_null() || hash::<K>(nx) as usize % bucket_count(h) != bkt {
+            return null_mut();
+        }
+        prev = p;
+        p = nx;
+    }
+}
+/// `_M_find_node(bkt, k, code)`
+unsafe fn find_node<K: Kind>(h: *const u8, bkt: usize, k: u64, code: u64) -> *mut u8 {
+    let prev = find_before::<K>(h, bkt, k, code);
+    if prev.is_null() {
+        null_mut()
+    } else {
+        next(prev)
+    }
+}
+
+/// `find(k)` (and `count(k)`): with the threshold at 0, an empty table is
+/// scanned (no node) and any other goes through the bucket.
+pub(crate) unsafe fn find<K: Kind>(h: *const u8, k: u64) -> *mut u8 {
+    if len(h) == 0 {
+        return null_mut();
+    }
+    find_node::<K>(h, k as usize % bucket_count(h), k, k)
+}
+
+/// `_M_rehash` restores the policy's state if the bucket allocation throws.
+struct RehashGuard(*mut u8, usize);
+impl Drop for RehashGuard {
+    fn drop(&mut self) {
+        unsafe { wr(self.0, H_NEXT_RESIZE, self.1) }
+    }
+}
+
+/// `_M_rehash_aux(n, true_type)`
+unsafe fn rehash_aux<K: Kind>(h: *mut u8, n: usize) {
+    let new_buckets = allocate_buckets(h, n);
+    let mut p = begin(h);
+    let bb = before_begin(h);
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    let mut bbegin_bkt = 0usize;
+    while !p.is_null() {
+        let nx = next(p);
+        let bkt = hash::<K>(p) as usize % n;
+        if (*new_buckets.add(bkt)).is_null() {
+            wr(p, 0, begin(h));
+            wr(h, H_BEFORE_BEGIN, p);
+            *new_buckets.add(bkt) = bb;
+            if !next(p).is_null() {
+                *new_buckets.add(bbegin_bkt) = p;
+            }
+            bbegin_bkt = bkt;
+        } else {
+            let prev = *new_buckets.add(bkt);
+            wr(p, 0, next(prev));
+            wr(prev, 0, p);
+        }
+        p = nx;
+    }
+    deallocate_buckets(h);
+    wr(h, H_BUCKET_COUNT, n);
+    wr(h, H_BUCKETS, new_buckets);
+}
+
+/// `_M_insert_unique_node(bkt, code, node, n_elt)`
+unsafe fn insert_unique_node<K: Kind>(h: *mut u8, mut bkt: usize, code: u64, node: *mut u8, n_elt: usize) {
+    let saved = rd::<usize>(h, H_NEXT_RESIZE);
+    let r = need_rehash(h.add(H_POLICY), bucket_count(h), len(h), n_elt);
+    if r.rehash {
+        let guard = RehashGuard(h, saved);
+        rehash_aux::<K>(h, r.n);
+        core::mem::forget(guard);
+        bkt = code as usize % bucket_count(h);
+    }
+    wr(node, K::N_HASH, code);
+    // _M_insert_bucket_begin
+    let b = buckets(h);
+    let slot = *b.add(bkt);
+    if !slot.is_null() {
+        wr(node, 0, next(slot));
+        wr(slot, 0, node);
+    } else {
+        wr(node, 0, begin(h));
+        wr(h, H_BEFORE_BEGIN, node);
+        if !next(node).is_null() {
+            *b.add(hash::<K>(next(node)) as usize % bucket_count(h)) = node;
+        }
+        *b.add(bkt) = before_begin(h);
+    }
+    wr(h, H_ELEMENT_COUNT, len(h) + 1);
+}
+
+/// `_Scoped_node`: deallocates a built node if inserting it throws.
+struct ScopedNode<K: Kind>(*mut u8, core::marker::PhantomData<K>);
+impl<K: Kind> Drop for ScopedNode<K> {
+    fn drop(&mut self) {
+        unsafe { deallocate_node::<K>(self.0) }
+    }
+}
+
+/// `unordered_set::insert(k)`: the node (24 bytes) is built before the
+/// rehash check.
+pub(crate) unsafe fn set_insert(h: *mut u8, k: u64) {
+    // size() <= threshold: the scan of an empty table finds nothing.
+    let code = k;
+    let bkt = code as usize % bucket_count(h);
+    if len(h) > 0 && !find_node::<Set>(h, bkt, k, code).is_null() {
+        return;
+    }
+    let n = operator_new(Set::NODE_SIZE);
+    wr(n, 0, null_mut::<u8>());
+    wr(n, N_KEY, k);
+    let node = ScopedNode::<Set>(n, core::marker::PhantomData);
+    insert_unique_node::<Set>(h, bkt, code, n, 1);
+    core::mem::forget(node);
+}
+
+/// `_Map_base::operator[](k)` for a map whose mapped value `init_value`
+/// value-initializes in place (after the key) without throwing.
+pub(crate) unsafe fn map_index<K: Kind>(h: *mut u8, k: u64, init_value: unsafe fn(*mut u8)) -> *mut u8 {
+    let code = k;
+    let bkt = code as usize % bucket_count(h);
+    let found = find_node::<K>(h, bkt, k, code);
+    if !found.is_null() {
+        return found;
+    }
+    let n = operator_new(K::NODE_SIZE);
+    wr(n, 0, null_mut::<u8>());
+    wr(n, N_KEY, k);
+    init_value(n);
+    let node = ScopedNode::<K>(n, core::marker::PhantomData);
+    insert_unique_node::<K>(h, bkt, code, n, 1);
+    core::mem::forget(node);
+    n
+}
+
+/// `_M_remove_bucket_begin(bkt, next, next_bkt)`
+unsafe fn remove_bucket_begin(h: *mut u8, bkt: usize, nx: *mut u8, next_bkt: usize) {
+    let b = buckets(h);
+    if nx.is_null() || next_bkt != bkt {
+        if !nx.is_null() {
+            *b.add(next_bkt) = *b.add(bkt);
+        }
+        if before_begin(h) == *b.add(bkt) {
+            wr(h, H_BEFORE_BEGIN, nx);
+        }
+        *b.add(bkt) = null_mut();
+    }
+}
+
+/// Unlinks `n` (after `prev`, in bucket `bkt`): the shared part of
+/// `_M_erase(bkt, prev, n)` and `_M_extract_node(bkt, prev)`.
+unsafe fn unlink<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n: *mut u8) {
+    let nx = next(n);
+    if prev == *buckets(h).add(bkt) {
+        let next_bkt = if nx.is_null() { 0 } else { hash::<K>(nx) as usize % bucket_count(h) };
+        remove_bucket_begin(h, bkt, nx, next_bkt);
+    } else if !nx.is_null() {
+        let next_bkt = hash::<K>(nx) as usize % bucket_count(h);
+        if next_bkt != bkt {
+            *buckets(h).add(next_bkt) = prev;
+        }
+    }
+    wr(prev, 0, nx);
+}
+
+/// `_M_erase(bkt, prev, n)`: returns the following node.
+unsafe fn erase_at<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n: *mut u8) -> *mut u8 {
+    unlink::<K>(h, bkt, prev, n);
+    let nx = next(n);
+    deallocate_node::<K>(n);
+    wr(h, H_ELEMENT_COUNT, len(h) - 1);
+    nx
+}
+
+/// `_M_erase(true_type, k)`: 1 if a node was erased.
+pub(crate) unsafe fn erase_key<K: Kind>(h: *mut u8, k: u64) -> usize {
+    if len(h) == 0 {
+        return 0;
+    }
+    let bkt = k as usize % bucket_count(h);
+    let prev = find_before::<K>(h, bkt, k, k);
+    if prev.is_null() {
+        return 0;
+    }
+    erase_at::<K>(h, bkt, prev, next(prev));
+    1
+}
+
+/// `_M_get_previous_node(bkt, n)`: walks the bucket's chain until the node
+/// before `n`. It assumes `n` is in this table; for a node of another table
+/// it runs off the end of the chain and dereferences null, as upstream does.
+unsafe fn previous_node(h: *const u8, bkt: usize, n: *mut u8) -> *mut u8 {
+    let mut prev = *buckets(h).add(bkt);
+    while core::ptr::read_volatile(prev as *const *mut u8) != n {
+        prev = core::ptr::read_volatile(prev as *const *mut u8);
+    }
+    prev
+}
+
+/// `erase(const_iterator n)`: returns the following node.
+pub(crate) unsafe fn erase_node<K: Kind>(h: *mut u8, n: *mut u8) -> *mut u8 {
+    let bkt = hash::<K>(n) as usize % bucket_count(h);
+    let prev = previous_node(h, bkt, n);
+    erase_at::<K>(h, bkt, prev, n)
+}
+
+/// `extract(const_iterator n)`
+unsafe fn extract<K: Kind>(h: *mut u8, n: *mut u8) {
+    let bkt = hash::<K>(n) as usize % bucket_count(h);
+    let prev = previous_node(h, bkt, n);
+    unlink::<K>(h, bkt, prev, n);
+    wr(n, 0, null_mut::<u8>());
+    wr(h, H_ELEMENT_COUNT, len(h) - 1);
+}
+
+/// `_M_merge_unique(src)`: each source node whose key is absent here is
+/// extracted and relinked (no allocation); the rest stay in `src`.
+pub(crate) unsafe fn merge_unique<K: Kind>(h: *mut u8, src: *mut u8) {
+    let mut n_elt = len(src);
+    let mut i = begin(src);
+    while !i.is_null() {
+        let pos = i;
+        i = next(i);
+        let k = key(pos);
+        let code = hash::<K>(pos);
+        let bkt = code as usize % bucket_count(h);
+        if find_node::<K>(h, bkt, k, code).is_null() {
+            extract::<K>(src, pos);
+            // The node handle would deallocate the node if this threw.
+            let nh = ScopedNode::<K>(pos, core::marker::PhantomData);
+            insert_unique_node::<K>(h, bkt, code, pos, n_elt);
+            core::mem::forget(nh);
+            n_elt = 1;
+        } else if n_elt != 1 {
+            n_elt -= 1;
+        }
+    }
+}
+
+/// `_M_move_assign(ht, true_type)`
+pub(crate) unsafe fn move_assign<K: Kind>(h: *mut u8, src: *mut u8) {
+    if h == src {
+        return;
+    }
+    // _M_deallocate_nodes(_M_begin()), then _M_deallocate_buckets()
+    let mut n = begin(h);
+    while !n.is_null() {
+        let nx = next(n);
+        deallocate_node::<K>(n);
+        n = nx;
+    }
+    deallocate_buckets(h);
+    // The rehash policy (max load factor and next resize) is copied.
+    wr(h, H_POLICY, rd::<u64>(src, H_POLICY));
+    wr(h, H_NEXT_RESIZE, rd::<usize>(src, H_NEXT_RESIZE));
+    if buckets(src) as *mut u8 != src.add(H_SINGLE_BUCKET) {
+        wr(h, H_BUCKETS, buckets(src));
+    } else {
+        wr(h, H_BUCKETS, h.add(H_SINGLE_BUCKET));
+        wr(h, H_SINGLE_BUCKET, rd::<*mut u8>(src, H_SINGLE_BUCKET));
+    }
+    wr(h, H_BUCKET_COUNT, bucket_count(src));
+    wr(h, H_BEFORE_BEGIN, begin(src));
+    wr(h, H_ELEMENT_COUNT, len(src));
+    // _M_update_bbegin()
+    let b = begin(h);
+    if !b.is_null() {
+        *buckets(h).add(hash::<K>(b) as usize % bucket_count(h)) = before_begin(h);
+    }
+    // __ht._M_reset()
+    wr(src, H_NEXT_RESIZE, 0usize);
+    wr(src, H_BUCKET_COUNT, 1usize);
+    wr(src, H_SINGLE_BUCKET, null_mut::<u8>());
+    wr(src, H_BUCKETS, src.add(H_SINGLE_BUCKET));
+    wr(src, H_BEFORE_BEGIN, null_mut::<u8>());
+    wr(src, H_ELEMENT_COUNT, 0usize);
+}

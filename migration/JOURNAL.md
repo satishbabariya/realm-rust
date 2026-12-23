@@ -4440,3 +4440,36 @@ library go in `src/object_store/`.
 - Controls caught: skipping `unregister()` in `operator=`, skipping
   `remove_callback`, and a move constructor that copies instead of nulling the
   source.
+
+## Unit 105 — object-store/object_changeset.cpp
+
+`ObjectChangeSet` is three libstdc++ hashtables: `unordered_set<ObjKey>` for
+deletions, the same for insertions, and `unordered_map<ObjKey,
+unordered_set<ColKey>>` for modifications (168 bytes in all). Its copy, move and
+destructor are inline in every caller, so the Rust has to keep libstdc++'s exact
+table and node layout. `src/object_store/hashtable.rs` is a generic GCC 13
+`_Hashtable` for 8-byte identity-hashed keys, written from
+`/usr/include/c++/13/bits/hashtable.h` and checked against the oracle object.
+
+- `std::hash<ObjKey>` / `std::hash<ColKey>` are not `noexcept`, so the hash
+  code is cached in the node: set nodes are `{next, key, hash}` (24 bytes) and
+  map nodes are `{next, key, set(56), hash}` (80 bytes). They count as fast
+  hashes, so the small-size threshold is 0. Only an empty table takes the
+  linear-scan path.
+- Insert builds the node before `_M_need_rehash`/`_M_rehash_aux`.
+  `_Scoped_node` frees the node if the rehash throws, and the rehash restores
+  `next_resize`. `merge` is `_M_merge_unique`: nodes are extracted and relinked
+  without allocating, and `n_elt` starts at `src.size()` then drops to 1 after
+  the first move. That `n_elt` feeds the rehash size, so it is format-visible
+  in the allocation log.
+- Upstream bug, mirrored: in `merge`, `it = m_deletions.erase(it)` erases a node
+  of `other.m_deletions` from this `m_deletions`. `_M_get_previous_node` then
+  walks this table's chain until it dereferences null. That happens whenever an
+  insertion here is deleted in `other`. The probe keeps clear of it.
+- Probe `object_changeset_checks()` prints iteration order (the bucket links)
+  and the full allocation log. It covers rehash growth, erases from the middle
+  of chains followed by lookups and re-inserts, merge with either side empty,
+  and a two-sided merge.
+- Controls caught: always passing `n_elt` = 1 in merge, a missing bucket-link
+  fix-up on erase (caught only after the probe gained erase-then-lookup), and a
+  missing before-begin bucket update in rehash.
