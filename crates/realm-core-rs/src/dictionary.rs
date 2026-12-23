@@ -34,7 +34,7 @@ mod json;
 mod links;
 mod nested;
 mod rtti;
-mod tree;
+pub(crate) mod tree;
 
 
 // ---------------------------------------------------------------------------

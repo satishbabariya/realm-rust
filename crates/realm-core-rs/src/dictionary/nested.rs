@@ -371,7 +371,7 @@ unsafe fn get_shared(this: *mut u8) -> SharedPtr {
         }
     }
     let weak = WeakTmp(wcb);
-    if rd::<i32>(wcb, 8) == 0 {
+    if crate::db::sp_counts(wcb, crate::db::SP_USE).load(core::sync::atomic::Ordering::Relaxed) == 0 {
         let r = SharedPtr(make_shared_copy(this));
         drop(weak);
         return r;
@@ -628,11 +628,19 @@ pub unsafe extern "C-unwind" fn get_stable_path(ret: *mut u8, this: *const u8) -
         return ret;
     }
     let n = end.offset_from(begin) as usize;
+    // `ret` is not yet a constructed return value, so the caller does not
+    // destroy it if the push_back below throws: free the parent's buffer here.
+    struct FreeBuf(*mut u64, *mut u64);
+    impl Drop for FreeBuf {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { operator_delete(self.0.cast(), self.1 as usize - self.0 as usize) }
+            }
+        }
+    }
+    let guard = FreeBuf(begin, cap);
     const MAX: usize = isize::MAX as usize / 8;
     if n == MAX {
-        if !begin.is_null() {
-            operator_delete(begin.cast(), cap as usize - begin as usize);
-        }
         crate::table_view::throw_length_error(b"vector::_M_realloc_append\0");
     }
     let mut len = n + core::cmp::max(n, 1);
@@ -640,6 +648,7 @@ pub unsafe extern "C-unwind" fn get_stable_path(ret: *mut u8, this: *const u8) -
         len = MAX;
     }
     let nb = operator_new(len * 8) as *mut u64;
+    core::mem::forget(guard);
     nb.add(n).write(idx);
     if n > 0 {
         core::ptr::copy_nonoverlapping(begin, nb, n);

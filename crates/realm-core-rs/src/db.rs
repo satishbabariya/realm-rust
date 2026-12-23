@@ -913,11 +913,11 @@ pub(crate) unsafe fn history_no_pending_local_changes(hist: *mut u8, v: u64) -> 
 // ---------------------------------------------------------------------------
 
 /// `_Sp_counted_base`: vptr, use_count, weak_count.
-const SP_USE: usize = 8;
+pub(crate) const SP_USE: usize = 8;
 const SP_WEAK: usize = 12;
 
 #[inline]
-unsafe fn sp_counts(cb: *mut u8, off: usize) -> &'static AtomicI32 {
+pub(crate) unsafe fn sp_counts(cb: *mut u8, off: usize) -> &'static AtomicI32 {
     &*(cb.add(off) as *const AtomicI32)
 }
 

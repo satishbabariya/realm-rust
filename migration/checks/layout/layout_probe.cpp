@@ -98,6 +98,7 @@
 #include <realm/util/buffer.hpp>
 #include <realm/chunked_binary.hpp>
 #include <realm/query_expression.hpp>
+#include <realm/query_engine.hpp>
 #include <realm/table_view.hpp>
 #include <realm/sort_descriptor.hpp>
 #include <realm/util/serializer.hpp>
@@ -2467,6 +2468,144 @@ int main()
             &CollectionBase::set_owner;
         std::printf("pub const CollectionBase_set_owner_obj_VSLOT: usize = %zu;\n", slot(so1));
         std::printf("pub const CollectionBase_set_owner_parent_VSLOT: usize = %zu;\n", slot(so2));
+    }
+    {
+        // query_engine.cpp (unit 95)
+        auto slot = [](auto pmf) {
+            std::size_t raw;
+            std::memcpy(&raw, &pmf, sizeof(raw));
+            return raw - 1;
+        };
+        SZ(ParentNode);
+        OFF(ParentNode, m_child);
+        OFF(ParentNode, m_children);
+        OFF(ParentNode, m_condition_column_key);
+        OFF(ParentNode, m_dD);
+        OFF(ParentNode, m_dT);
+        OFF(ParentNode, m_probes);
+        OFF(ParentNode, m_matches);
+        OFF(ParentNode, m_table);
+        OFF(ParentNode, m_cluster);
+        OFF(ParentNode, m_state);
+        SZ(IndexEvaluator);
+        OFF(IndexEvaluator, m_index_matches);
+        OFF(IndexEvaluator, m_actual_key);
+        OFF(IndexEvaluator, m_last_start_key);
+        OFF(IndexEvaluator, m_results_start);
+        OFF(IndexEvaluator, m_results_ndx);
+        OFF(IndexEvaluator, m_results_end);
+        OFF(IndexEvaluator, m_matching_keys);
+        using OptIndexEvaluator = std::optional<IndexEvaluator>;
+        SZ(OptIndexEvaluator);
+        SZ(MixedNodeBase);
+        OFF(MixedNodeBase, m_value);
+        OFF(MixedNodeBase, m_buffer);
+        OFF(MixedNodeBase, m_leaf);
+        OFF(MixedNodeBase, m_value_is_null);
+        using MixedNodeEqual = MixedNode<Equal>;
+        using MixedNodeEqualIns = MixedNode<EqualIns>;
+        SZ(MixedNodeEqual);
+        OFF(MixedNodeEqual, m_index_evaluator);
+        SZ(MixedNodeEqualIns);
+        OFF(MixedNodeEqualIns, m_ucase);
+        OFF(MixedNodeEqualIns, m_lcase);
+        OFF(MixedNodeEqualIns, m_index_evaluator);
+        OFF(MixedNodeEqualIns, m_index_matches);
+        using OptArrayMixed = std::optional<ArrayMixed>;
+        SZ(OptArrayMixed);
+        SZ(StringNodeBase);
+        OFF(StringNodeBase, m_value);
+        OFF(StringNodeBase, m_leaf);
+        OFF(StringNodeBase, m_string_value);
+        OFF(StringNodeBase, m_is_string_enum);
+        OFF(StringNodeBase, m_end_s);
+        OFF(StringNodeBase, m_leaf_start);
+        OFF(StringNodeBase, m_leaf_end);
+        using OptArrayString = std::optional<ArrayString>;
+        SZ(OptArrayString);
+        SZ(StringNodeEqualBase);
+        OFF(StringNodeEqualBase, m_index_evaluator);
+        using StringNodeEqual = StringNode<Equal>;
+        using StringNodeEqualIns = StringNode<EqualIns>;
+        SZ(StringNodeEqual);
+        OFF(StringNodeEqual, m_needles);
+        OFF(StringNodeEqual, m_needle_storage);
+        SZ(StringNodeEqualIns);
+        OFF(StringNodeEqualIns, m_index_matches);
+        OFF(StringNodeEqualIns, m_ucase);
+        OFF(StringNodeEqualIns, m_lcase);
+        OFF(StringNodeEqualIns, storage);
+        SZ(StringNodeFulltext);
+        OFF(StringNodeFulltext, m_index_matches);
+        OFF(StringNodeFulltext, m_link_map);
+        SZ(NotNode);
+        OFF(NotNode, m_condition);
+        OFF(NotNode, m_known_range_start);
+        OFF(NotNode, m_known_range_end);
+        OFF(NotNode, m_first_in_known_range);
+        SZ(ExpressionNode);
+        OFF(ExpressionNode, m_expression);
+        SZ(LinksToNodeBase);
+        OFF(LinksToNodeBase, m_target_keys);
+        OFF(LinksToNodeBase, m_list);
+        OFF(LinksToNodeBase, m_linklist);
+        OFF(LinksToNodeBase, m_leaf);
+        SZ(TwoColumnsNodeBase);
+        OFF(TwoColumnsNodeBase, m_condition_column_key1);
+        OFF(TwoColumnsNodeBase, m_condition_column_key2);
+        OFF(TwoColumnsNodeBase, m_leaf1);
+        OFF(TwoColumnsNodeBase, m_leaf2);
+        SZ(LinkMap);
+        OFF(LinkMap, m_link_types);
+        OFF(LinkMap, m_only_unary_links);
+        OFF(LinkMap, m_leaf);
+        using StringDataSet = std::unordered_set<StringData>;
+        SZ(StringDataSet);
+        SZ(OwnedBinaryData);
+        SZ(QueryValue);
+        SZ(SearchIndex);
+        OFF(SearchIndex, m_target_column);
+        OFF(SearchIndex, m_root_array);
+        OFF(InternalFindResult, payload);
+        OFF(InternalFindResult, start_ndx);
+        OFF(InternalFindResult, end_ndx);
+        std::printf("pub const ParentNode_has_search_index_VSLOT: usize = %zu;\n", slot(&ParentNode::has_search_index));
+        std::printf("pub const ParentNode_index_based_keys_VSLOT: usize = %zu;\n", slot(&ParentNode::index_based_keys));
+        std::printf("pub const ParentNode_init_VSLOT: usize = %zu;\n", slot(&ParentNode::init));
+        std::printf("pub const ParentNode_collect_dependencies_VSLOT: usize = %zu;\n",
+                    slot(&ParentNode::collect_dependencies));
+        std::printf("pub const ParentNode_find_first_local_VSLOT: usize = %zu;\n", slot(&ParentNode::find_first_local));
+        std::printf("pub const ParentNode_find_all_local_VSLOT: usize = %zu;\n", slot(&ParentNode::find_all_local));
+        std::printf("pub const ParentNode_aggregate_local_VSLOT: usize = %zu;\n", slot(&ParentNode::aggregate_local));
+        std::printf("pub const ParentNode_validate_VSLOT: usize = %zu;\n", slot(&ParentNode::validate));
+        std::printf("pub const ParentNode_clone_VSLOT: usize = %zu;\n", slot(&ParentNode::clone));
+        std::printf("pub const ParentNode_describe_VSLOT: usize = %zu;\n", slot(&ParentNode::describe));
+        std::printf("pub const ParentNode_describe_condition_VSLOT: usize = %zu;\n",
+                    slot(&ParentNode::describe_condition));
+        std::printf("pub const ParentNode_describe_expression_VSLOT: usize = %zu;\n",
+                    slot(&ParentNode::describe_expression));
+        std::printf("pub const ParentNode_table_changed_VSLOT: usize = %zu;\n", slot(&ParentNode::table_changed));
+        std::printf("pub const ParentNode_cluster_changed_VSLOT: usize = %zu;\n", slot(&ParentNode::cluster_changed));
+        std::printf("pub const ParentNode_do_consume_condition_VSLOT: usize = %zu;\n",
+                    slot(&ParentNode::do_consume_condition));
+        std::printf("pub const StringNodeBase_clear_leaf_state_VSLOT: usize = %zu;\n",
+                    slot(&StringNodeBase::clear_leaf_state));
+        std::printf("pub const StringNodeEqualBase_search_index_init_VSLOT: usize = %zu;\n",
+                    slot(&StringNodeEqualBase::_search_index_init));
+        std::printf("pub const StringNodeEqualBase_find_first_local_impl_VSLOT: usize = %zu;\n",
+                    slot(&StringNodeEqualBase::_find_first_local));
+        OFF(QueryStateBase, m_source_column);
+        std::printf("pub const Expression_init_VSLOT: usize = %zu;\n", slot(&Expression::init));
+        std::printf("pub const Expression_find_first_VSLOT: usize = %zu;\n", slot(&Expression::find_first));
+        std::printf("pub const Expression_set_base_table_VSLOT: usize = %zu;\n", slot(&Expression::set_base_table));
+        std::printf("pub const Expression_set_cluster_VSLOT: usize = %zu;\n", slot(&Expression::set_cluster));
+        std::printf("pub const Expression_description_VSLOT: usize = %zu;\n", slot(&Expression::description));
+        std::printf("pub const Expression_collect_dependencies_VSLOT: usize = %zu;\n",
+                    slot(&Expression::collect_dependencies));
+        std::printf("pub const Expression_clone_VSLOT: usize = %zu;\n", slot(&Expression::clone));
+        std::printf("pub const SearchIndex_find_all_VSLOT: usize = %zu;\n", slot(&SearchIndex::find_all));
+        std::printf("pub const SearchIndex_find_all_no_copy_VSLOT: usize = %zu;\n",
+                    slot(&SearchIndex::find_all_no_copy));
     }
     return 0;
 }

@@ -471,7 +471,7 @@ unsafe fn cluster_node_size(c: *const u8) -> usize {
 }
 /// `Cluster::lower_bound_key(RowKey)` (inline)
 #[inline]
-unsafe fn cluster_lower_bound_key(c: *const u8, key: u64) -> usize {
+pub(crate) unsafe fn cluster_lower_bound_key(c: *const u8, key: u64) -> usize {
     if keys_attached(c) {
         return au::lower_bound(keys(c), key);
     }
@@ -481,6 +481,22 @@ unsafe fn cluster_lower_bound_key(c: *const u8, key: u64) -> usize {
     } else {
         key as usize
     }
+}
+
+/// `ClusterNode::get_key_value(ndx)` (query_engine.rs)
+#[inline]
+pub(crate) unsafe fn get_key_value(node: *const u8, ndx: usize) -> u64 {
+    keys_get(node, ndx)
+}
+/// `ClusterNode::get_offset()`
+#[inline]
+pub(crate) unsafe fn cluster_offset(node: *const u8) -> u64 {
+    offset_of(node)
+}
+/// `ClusterNode::set_offset(offs)`
+#[inline]
+pub(crate) unsafe fn set_cluster_offset(node: *mut u8, offs: u64) {
+    set_offset(node, offs)
 }
 
 /// Placement-construct a `Cluster` or `ClusterNodeInner` (the inline

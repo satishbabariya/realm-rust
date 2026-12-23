@@ -47,6 +47,9 @@
 #include <realm/group.hpp>
 #include <realm/table.hpp>
 #include <realm/obj.hpp>
+#include <realm/query.hpp>
+#include <realm/query_engine.hpp>
+#include <realm/table_view.hpp>
 #include <realm/replication.hpp>
 #include <realm/history.hpp>
 #include <realm/db_options.hpp>
@@ -8339,14 +8342,20 @@ static void dc_opt(const char* what, realm::util::Optional<realm::Mixed> m, size
 static void dc_aggs(const char* label, const realm::CollectionBase& c)
 {
     std::printf("    aggs %s\n", label);
+    // Each aggregate is sequenced before `n` is read (argument evaluation
+    // order is unspecified).
     size_t n = 777;
-    dc_opt("min", c.min(&n), n);
+    auto r = c.min(&n);
+    dc_opt("min", r, n);
     n = 777;
-    dc_opt("max", c.max(&n), n);
+    r = c.max(&n);
+    dc_opt("max", r, n);
     n = 777;
-    dc_opt("sum", c.sum(&n), n);
+    r = c.sum(&n);
+    dc_opt("sum", r, n);
     n = 777;
-    dc_opt("avg", c.avg(&n), n);
+    r = c.avg(&n);
+    dc_opt("avg", r, n);
     dc_opt("min-nondx", c.min(), 0);
 }
 
@@ -10062,11 +10071,316 @@ void geospatial_checks()
     tr->rollback();
 }
 
+// query_engine.cpp: the condition nodes. Queries run through the parser and
+// the Query API over a table with indexed and unindexed string/mixed columns,
+// lists, dictionaries and links; each prints its count, the matching keys,
+// the description (describe/describe_condition, IN-list order) and the
+// allocation log hash. Runs in a child without ASLR (needle hash order and
+// heap hashing).
+static void qe_run(realm::Query q, const char* label, bool do_find = true)
+{
+    alloc_begin();
+    try {
+        size_t n = q.count();
+        auto tv = q.find_all();
+        std::string keys;
+        for (size_t i = 0; i < tv.size() && i < 40; ++i)
+            keys += " " + std::to_string(tv.get_key(i).value);
+        realm::Query copy(q); // clone() of every node
+        size_t n2 = copy.count();
+        // MixedNode<EqualIns>::find_first_local ignores its index evaluator
+        // and reads m_leaf, which cluster_changed() never set: find() on an
+        // indexed Mixed column with [c] crashes in the oracle (upstream bug).
+        auto first = do_find ? q.find() : realm::ObjKey();
+        std::string desc = q.get_description();
+        g_alloc_log = false;
+        std::printf("  %s: count %zu/%zu first %lld keys%s\n    desc %s\n    allocs %zu fnv %016llx\n", label, n, n2,
+                    (long long)first.value, keys.c_str(), desc.c_str(), g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+    }
+    catch (const realm::Exception& e) {
+        g_alloc_log = false;
+        std::printf("  %s: %s code %d what \"%s\" allocs %zu fnv %016llx\n", label, typeid(e).name(), int(e.code()),
+                    e.what(), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    }
+}
+
+static void qe_parse(realm::TableRef t, const char* query)
+{
+    alloc_begin();
+    try {
+        auto q = t->query(query);
+        g_alloc_log = false;
+        qe_run(q, query, std::strncmp(query, "m ==[c]", 7) != 0);
+    }
+    catch (const realm::Exception& e) {
+        g_alloc_log = false;
+        std::printf("  %s: %s code %d what \"%s\" allocs %zu fnv %016llx\n", query, typeid(e).name(), int(e.code()),
+                    e.what(), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    }
+}
+
+static void qe_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    Group g;
+    TableKey kt, ku;
+    ColKey cs, cs2, cft, cm, cm2, ci, ci2, cd, cd2, cf, cf2, cb, cb2, cts, cts2, cdec, cdec2, coid, coid2, cuu, cuu2,
+        cbin, cbin2, cni, cni2, cl, cll, cdl, cls, cli, clni, clm, cld, clf, clb, clts, cldec, cloid, cluu, clbin, clni2,
+        cux, cuname, cdm;
+    gr_try("schema", [&] {
+        auto u = g.add_table("class_U");
+        ku = u->get_key();
+        cux = u->add_column(type_Int, "x");
+        cuname = u->add_column(type_String, "name");
+        u->add_fulltext_index(cuname);
+        auto t = g.add_table("class_T");
+        kt = t->get_key();
+        cs = t->add_column(type_String, "s", true);
+        t->add_search_index(cs);
+        cs2 = t->add_column(type_String, "s2", true);
+        cft = t->add_column(type_String, "ft", true);
+        t->add_fulltext_index(cft);
+        cm = t->add_column(type_Mixed, "m", true);
+        t->add_search_index(cm);
+        cm2 = t->add_column(type_Mixed, "m2", true);
+        ci = t->add_column(type_Int, "i");
+        ci2 = t->add_column(type_Int, "i2");
+        cni = t->add_column(type_Int, "ni", true);
+        cni2 = t->add_column(type_Int, "ni2", true);
+        cd = t->add_column(type_Double, "d", true);
+        cd2 = t->add_column(type_Double, "d2", true);
+        cf = t->add_column(type_Float, "f", true);
+        cf2 = t->add_column(type_Float, "f2", true);
+        cb = t->add_column(type_Bool, "b", true);
+        cb2 = t->add_column(type_Bool, "b2", true);
+        cts = t->add_column(type_Timestamp, "ts", true);
+        cts2 = t->add_column(type_Timestamp, "ts2", true);
+        cdec = t->add_column(type_Decimal, "dec", true);
+        cdec2 = t->add_column(type_Decimal, "dec2", true);
+        coid = t->add_column(type_ObjectId, "oid", true);
+        coid2 = t->add_column(type_ObjectId, "oid2", true);
+        cuu = t->add_column(type_UUID, "uu", true);
+        cuu2 = t->add_column(type_UUID, "uu2", true);
+        cbin = t->add_column(type_Binary, "bin", true);
+        cbin2 = t->add_column(type_Binary, "bin2", true);
+        cl = t->add_column(*u, "l");
+        cll = t->add_column_list(*u, "ll");
+        cdl = t->add_column_dictionary(*u, "dl");
+        cdm = t->add_column_dictionary(type_Mixed, "dm", true);
+        cls = t->add_column_list(type_String, "ls", true);
+        cli = t->add_column_list(type_Int, "li");
+        clni = t->add_column_list(type_Int, "lni", true);
+        clm = t->add_column_list(type_Mixed, "lm", true);
+        cld = t->add_column_list(type_Double, "ld");
+        clf = t->add_column_list(type_Float, "lf");
+        clb = t->add_column_list(type_Bool, "lb");
+        clts = t->add_column_list(type_Timestamp, "lts");
+        cldec = t->add_column_list(type_Decimal, "ldec");
+        cloid = t->add_column_list(type_ObjectId, "loid");
+        cluu = t->add_column_list(type_UUID, "luu");
+        clbin = t->add_column_list(type_Binary, "lbin");
+        clni2 = t->add_column_list(type_String, "ls2", false);
+        const char* names[] = {"alpha", "Beta", "gamma", "ALPHA", "beta", "Ünïcode", "hello world", ""};
+        for (int i = 0; i < 12; ++i) {
+            auto o = u->create_object(ObjKey(100 + i * 3));
+            o.set(cux, int64_t(i));
+            o.set(cuname, StringData(names[i % 8]));
+        }
+        const char* strs[] = {"abc", "ABC", "aBc", "xyz", "", "abcd", "Straße", "STRASSE", "hello world", "fox"};
+        for (int i = 0; i < 300; ++i) {
+            auto o = t->create_object(ObjKey(i * 7 + (i % 5)));
+            if (i % 11 != 3)
+                o.set(cs, StringData(strs[i % 10]));
+            if (i % 13 != 4)
+                o.set(cs2, StringData(strs[(i * 3) % 10]));
+            o.set(cft, StringData(i % 4 ? "the quick brown fox" : "hello lazy world"));
+            switch (i % 6) {
+                case 0: o.set(cm, Mixed(int64_t(i % 7))); o.set(cm2, Mixed(StringData(strs[i % 10]))); break;
+                case 1: o.set(cm, Mixed(StringData(strs[i % 10]))); o.set(cm2, Mixed(int64_t(5))); break;
+                case 2: o.set(cm, Mixed(BinaryData("abc", 3))); o.set(cm2, Mixed(BinaryData("ABC", 3))); break;
+                case 3: o.set(cm, Mixed(double(i % 7))); break;
+                case 4: o.set(cm, Mixed(ObjLink(ku, ObjKey(100 + (i % 12) * 3)))); o.set(cm2, Mixed(StringData("abc"))); break;
+                default: break;
+            }
+            o.set(ci, int64_t(i % 17));
+            o.set(ci2, int64_t(i % 13));
+            if (i % 9)
+                o.set(cni, int64_t(i % 5));
+            if (i % 8)
+                o.set(cni2, int64_t(i % 4));
+            o.set(cd, double(i % 6) / 2);
+            o.set(cd2, double(i % 4) / 2);
+            o.set(cf, float(i % 3));
+            o.set(cf2, float(i % 2));
+            o.set(cb, bool(i % 2));
+            o.set(cb2, bool(i % 3 == 0));
+            o.set(cts, Timestamp(i % 5, 0));
+            o.set(cts2, Timestamp(i % 3, 0));
+            o.set(cdec, Decimal128(i % 4));
+            o.set(cdec2, Decimal128(i % 2));
+            o.set(coid, ObjectId(i % 3 ? "000000000000000000000001" : "000000000000000000000002"));
+            o.set(coid2, ObjectId("000000000000000000000001"));
+            o.set(cuu, UUID(i % 2 ? "01234567-89ab-cdef-0123-456789abcdef" : "11234567-89ab-cdef-0123-456789abcdef"));
+            o.set(cuu2, UUID("01234567-89ab-cdef-0123-456789abcdef"));
+            o.set(cbin, BinaryData(i % 2 ? "ab" : "cd", 2));
+            o.set(cbin2, BinaryData("ab", 2));
+            if (i % 4 != 1)
+                o.set(cl, ObjKey(100 + (i % 12) * 3));
+            auto ll = o.get_linklist(cll);
+            for (int j = 0; j < i % 4; ++j)
+                ll.add(ObjKey(100 + ((i + j) % 12) * 3));
+            auto dl = o.get_dictionary(cdl);
+            for (int j = 0; j < i % 3; ++j)
+                dl.insert(std::string("k") + char('a' + j), ObjKey(100 + ((i * 5 + j) % 12) * 3));
+            if (i % 5 == 0)
+                dl.insert("n", Mixed());
+            auto dm = o.get_dictionary(cdm);
+            dm.insert("a", Mixed(int64_t(i % 3)));
+            for (int j = 0; j < i % 5; ++j) {
+                o.get_list<String>(cls).add(StringData(strs[(i + j) % 10]));
+                o.get_list<Int>(cli).add(j);
+                o.get_list<util::Optional<Int>>(clni).add(j % 2 ? util::Optional<Int>(j) : util::none);
+                o.get_list<Mixed>(clm).add(Mixed(int64_t(j)));
+                o.get_list<Double>(cld).add(j);
+                o.get_list<Float>(clf).add(j);
+                o.get_list<Bool>(clb).add(j % 2);
+                o.get_list<Timestamp>(clts).add(Timestamp(j, 0));
+                o.get_list<Decimal128>(cldec).add(Decimal128(j));
+                o.get_list<ObjectId>(cloid).add(ObjectId("000000000000000000000003"));
+                o.get_list<UUID>(cluu).add(UUID("01234567-89ab-cdef-0123-456789abcdef"));
+                o.get_list<Binary>(clbin).add(BinaryData("x", 1));
+                o.get_list<String>(clni2).add(StringData("y"));
+            }
+        }
+        // A large cluster tree: several leaves, so do_search_index sees
+        // non-advancing clusters and IndexEvaluator column results.
+        ct_mem(g);
+    });
+    auto t = g.get_table(kt);
+    auto u = g.get_table(ku);
+
+    // StringNode<Equal> / StringNodeEqualBase (indexed and not), IN lists,
+    // consumed OR chains (> 20 needles switches find_first_haystack).
+    for (const char* q : {"s == 'abc'", "s == 'nope'", "s == NULL", "s == ''", "s2 == 'abc'", "s2 == NULL",
+                          "s IN {'abc', 'xyz', NULL, ''}", "s2 IN {'abc', 'xyz', 'fox', NULL, '', 'abc'}",
+                          "s2 == 'abc' OR s2 == 'fox' OR s2 == '' OR s2 == NULL",
+                          "s == 'abc' OR s == 'xyz' OR s == 'abc'",
+                          "s2 == 'a0' OR s2 == 'a1' OR s2 == 'a2' OR s2 == 'a3' OR s2 == 'a4' OR s2 == 'a5' OR "
+                          "s2 == 'a6' OR s2 == 'a7' OR s2 == 'a8' OR s2 == 'a9' OR s2 == 'b0' OR s2 == 'b1' OR "
+                          "s2 == 'b2' OR s2 == 'b3' OR s2 == 'b4' OR s2 == 'b5' OR s2 == 'b6' OR s2 == 'b7' OR "
+                          "s2 == 'b8' OR s2 == 'b9' OR s2 == 'fox' OR s2 == 'xyz'",
+                          // StringNode<EqualIns>
+                          "s ==[c] 'ABC'", "s ==[c] 'straße'", "s2 ==[c] 'ABC'", "s2 ==[c] 'STRASSE'", "s2 ==[c] NULL",
+                          "s ==[c] 'zzz'",
+                          // StringNodeFulltext (with and without links)
+                          "ft TEXT 'fox'", "ft TEXT 'hello -fox'", "ft TEXT 'nothing'", "l.name TEXT 'alpha'",
+                          "ll.name TEXT 'beta'",
+                          // MixedNode<Equal> / <EqualIns>, indexed (m) and not (m2)
+                          "m == 3", "m == 'abc'", "m == NULL", "m == 3.0", "m2 == 'abc'", "m2 == 5", "m2 == NULL",
+                          "m ==[c] 'ABC'", "m ==[c] 'aBc'", "m ==[c] 3", "m ==[c] NULL", "m2 ==[c] 'abc'",
+                          "m2 ==[c] 5", "m2 ==[c] NULL", "m == B64\"YWJj\"", "m2 ==[c] B64\"YWJj\"",
+                          // NotNode
+                          "!(i > 5)", "NOT (s2 == 'abc')", "!(i == 3 OR i == 4)", "!(s == 'abc') AND i < 9",
+                          "NOT (ni == NULL)", "!(!(i2 > 3))",
+                          // ExpressionNode
+                          "i + 1 > i2", "ls.@count > 2", "li.@count == 3", "lni.@size == 2", "lm.@count > 0",
+                          "ld.@count == 1", "lf.@count == 2", "lb.@count > 3", "lts.@count == 4", "ldec.@count == 1",
+                          "loid.@count > 1", "luu.@count == 2", "lbin.@count == 3", "ll.@count == 2",
+                          "dl.@count == 1", "ls2.@count == 2", "dm.@count == 1", "ANY ll.x == 3", "ALL li > 0",
+                          // TwoColumnsNode
+                          "i == i2", "i > i2", "ni == ni2", "d == d2", "f == f2", "b == b2", "ts == ts2",
+                          "dec == dec2", "oid == oid2", "uu == uu2", "bin == bin2", "s == s2", "m == m2",
+                          "l == NULL", "l != NULL"}) {
+        qe_parse(t, q);
+    }
+
+    // LinksToNode<Equal> / <NotEqual> on a single link, a list and a
+    // dictionary of links.
+    for (int col = 0; col < 3; ++col) {
+        ColKey c = col == 0 ? cl : col == 1 ? cll : cdl;
+        const char* cn = col == 0 ? "l" : col == 1 ? "ll" : "dl";
+        std::string label = std::string("links_to ") + cn;
+        qe_run(t->where().links_to(c, ObjKey(103)), (label + " 103").c_str());
+        qe_run(t->where().links_to(c, std::vector<ObjKey>{ObjKey(106), ObjKey(130), ObjKey(999)}),
+               (label + " {106,130,999}").c_str());
+        qe_run(t->where().links_to(c, std::vector<ObjKey>{ObjKey()}), (label + " {null}").c_str());
+        qe_run(t->where().not_links_to(c, std::vector<ObjKey>{ObjKey(103)}), ("not_" + label + " 103").c_str());
+        qe_run(t->where().links_to(c, ObjKey(103)).Not(), (label + " 103 NOT").c_str());
+    }
+    qe_run(t->where().links_to(cm, ObjLink(ku, ObjKey(103))), "links_to m ObjLink");
+
+    // Query::in, equal(Mixed) through the API, and an IN list without strings.
+    {
+        Mixed vals[] = {Mixed(StringData("abc")), Mixed(), Mixed(StringData("")), Mixed(StringData("fox"))};
+        qe_run(t->where().in(cs2, vals, vals + 4), "in s2");
+        qe_run(t->where().in(cs, vals, vals + 4), "in s");
+        Mixed ints[] = {Mixed(int64_t(1)), Mixed(int64_t(2))};
+        qe_run(t->where().in(cs2, ints, ints + 2), "in s2 ints");
+        qe_run(t->where().equal(cm, Mixed(StringData("ABC")), false), "equal m ins", false);
+        qe_run(t->where().equal(cm2, Mixed(BinaryData("abc", 3)), false), "equal m2 bin ins");
+    }
+
+    // ParentNode::match through eval_object, aggregates over conditions.
+    gr_try("eval/aggregate", [&] {
+        auto q = t->query("s2 ==[c] 'abc' AND i > 3 AND NOT (m2 == 5)");
+        q.count(); // eval_object does not init the nodes itself
+        size_t hits = 0;
+        for (auto o : *t)
+            hits += q.eval_object(o);
+        auto q2 = t->query("NOT (s2 == 'xyz')");
+        std::printf("    eval %zu sum %lld max %lld avg %.3f min %lld\n", hits,
+                    (long long)q2.sum(ci)->get_int(), (long long)q2.max(ci)->get_int(), q2.avg(ci)->get_double(),
+                    (long long)q2.min(ci)->get_int());
+    });
+    gr_try("malformed utf-8", [&] {
+        t->where().equal(cm2, Mixed(StringData("\xff\xfe", 2)), false).count();
+    });
+    gr_try("in no strings", [&] {
+        Mixed none[] = {Mixed(int64_t(1))};
+        StringNode<Equal> node(cs2, none, none + 1);
+    });
+    std::fflush(stdout);
+}
+
+void query_engine_checks()
+{
+    std::printf("query_engine:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "query_engine fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RQE_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query_engine child");
+}
+
 int main()
 {
     if (std::getenv("RDICT_CHILD")) {
         g_alloc_log = false;
         dict_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("RQE_CHILD")) {
+        g_alloc_log = false;
+        qe_child();
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
@@ -10198,6 +10512,7 @@ int main()
     geospatial_checks();
     cluster_checks();
     dictionary_checks();
+    query_engine_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -96,3 +96,4 @@ object_converter.cpp
 geospatial.cpp
 cluster.cpp
 dictionary.cpp
+query_engine.cpp

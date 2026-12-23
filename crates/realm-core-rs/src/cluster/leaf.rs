@@ -89,6 +89,14 @@ impl LeafBuf {
     /// `T arr(alloc);`
     pub(crate) unsafe fn construct(&mut self, kind: Kind, alloc: *const u8) -> Leaf {
         let p = self.buf.as_mut_ptr().cast::<u8>();
+        construct_at(p, kind, alloc);
+        self.kind = Some(kind);
+        Leaf { p, kind }
+    }
+}
+
+/// Placement-construct the leaf accessor `kind` at `p` (`new (p) T(alloc)`).
+pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
         match kind {
             Kind::Int => {
                 let vt = crate::array_integer::rtti::VTABLE.as_ptr().cast::<u8>();
@@ -130,9 +138,6 @@ impl LeafBuf {
             Kind::Mixed => crate::array_mixed::ctor_complete(p, alloc),
             Kind::Timestamp => crate::array_timestamp::ctor_complete(p, alloc),
         }
-        self.kind = Some(kind);
-        Leaf { p, kind }
-    }
 }
 
 impl Drop for LeafBuf {

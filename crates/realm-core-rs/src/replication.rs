@@ -963,7 +963,7 @@ pub unsafe extern "C-unwind" fn check_for_newly_created_object(this: *mut u8, ke
 }
 
 /// `Obj Table::get_object(ObjKey)` (inline): `m_clusters.get(key)`.
-unsafe fn table_get_object(obj: *mut u8, t: *const u8, key: i64) {
+pub(crate) unsafe fn table_get_object(obj: *mut u8, t: *const u8, key: i64) {
     let mut state = [0u64; L::ClusterNodeState_SIZE / 8];
     let st = state.as_mut_ptr().cast::<u8>();
     *fld::<[u64; 2]>(st, L::ClusterNodeState_mem) = [0, 0];

@@ -330,7 +330,6 @@ core::arch::global_asm!(
     ".weak _ZNK5realm14ArrayTypedLink3getEm",
     ".weak _ZTVN5realm9BPlusTreeINS_7ObjLinkEEE",
     ".weak _ZTVN5realm9BPlusTreeINS_7ObjLinkEE8LeafNodeE",
-    ".weak _ZTVN5realm11ClusterNode15ClusterKeyArrayE",
     ".hidden realm_rs_cl_lst_mixed_c1",
     ".globl realm_rs_cl_lst_mixed_c1",
     "realm_rs_cl_lst_mixed_c1:",
@@ -390,9 +389,7 @@ core::arch::global_asm!(
     ".hidden realm_rs_cl_vt_cluster_key_array",
     ".globl realm_rs_cl_vt_cluster_key_array",
     "realm_rs_cl_vt_cluster_key_array:",
-    "    movq _ZTVN5realm11ClusterNode15ClusterKeyArrayE@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
+    "    leaq _ZTVN5realm11ClusterNode15ClusterKeyArrayE(%rip), %rax",
     "    ret",
     ".popsection",
     options(att_syntax)
@@ -1903,3 +1900,52 @@ core::arch::global_asm!(
     ".popsection",
     options(att_syntax)
 );
+
+// ---------------------------------------------------------------------------
+// ClusterNode::ClusterKeyArray: vtable, typeinfo and destructors. cluster.o,
+// cluster_tree.o and query_engine.o were its only definers; all are ported.
+// ---------------------------------------------------------------------------
+
+core::arch::global_asm!(
+    ".pushsection .data.rel.ro._ZTVN5realm11ClusterNode15ClusterKeyArrayE,\"aw\"",
+    ".p2align 3",
+    ".globl _ZTVN5realm11ClusterNode15ClusterKeyArrayE",
+    ".type _ZTVN5realm11ClusterNode15ClusterKeyArrayE,@object",
+    "_ZTVN5realm11ClusterNode15ClusterKeyArrayE:",
+    ".quad 0",
+    ".quad _ZTIN5realm11ClusterNode15ClusterKeyArrayE",
+    ".quad _ZN5realm11ClusterNode15ClusterKeyArrayD1Ev",
+    ".quad _ZN5realm11ClusterNode15ClusterKeyArrayD0Ev",
+    ".quad _ZNK5realm4Node13calc_byte_lenEmm",
+    ".quad _ZNK5realm4Node15calc_item_countEmm",
+    ".size _ZTVN5realm11ClusterNode15ClusterKeyArrayE, 0x30",
+    ".popsection",
+    ".pushsection .data.rel.ro._ZTIN5realm11ClusterNode15ClusterKeyArrayE,\"aw\"",
+    ".p2align 3",
+    ".globl _ZTIN5realm11ClusterNode15ClusterKeyArrayE",
+    ".type _ZTIN5realm11ClusterNode15ClusterKeyArrayE,@object",
+    "_ZTIN5realm11ClusterNode15ClusterKeyArrayE:",
+    ".quad _ZTVN10__cxxabiv120__si_class_type_infoE+16",
+    ".quad _ZTSN5realm11ClusterNode15ClusterKeyArrayE",
+    ".quad _ZTIN5realm13ArrayUnsignedE",
+    ".size _ZTIN5realm11ClusterNode15ClusterKeyArrayE, 0x18",
+    ".popsection",
+    ".pushsection .rodata._ZTSN5realm11ClusterNode15ClusterKeyArrayE,\"a\"",
+    ".globl _ZTSN5realm11ClusterNode15ClusterKeyArrayE",
+    ".type _ZTSN5realm11ClusterNode15ClusterKeyArrayE,@object",
+    "_ZTSN5realm11ClusterNode15ClusterKeyArrayE:",
+    ".asciz \"N5realm11ClusterNode15ClusterKeyArrayE\"",
+    ".popsection",
+    options(att_syntax)
+);
+
+/// `~ClusterKeyArray()` (D2/D1): trivial.
+#[export_name = "_ZN5realm11ClusterNode15ClusterKeyArrayD2Ev"]
+pub extern "C" fn cluster_key_array_d2(_this: *mut u8) {}
+#[export_name = "_ZN5realm11ClusterNode15ClusterKeyArrayD1Ev"]
+pub extern "C" fn cluster_key_array_d1(_this: *mut u8) {}
+/// Deleting destructor: `operator delete(this, sizeof(ClusterKeyArray))`.
+#[export_name = "_ZN5realm11ClusterNode15ClusterKeyArrayD0Ev"]
+pub unsafe extern "C" fn cluster_key_array_d0(this: *mut u8) {
+    crate::cxx::operator_delete(this, L::ArrayUnsigned_SIZE);
+}

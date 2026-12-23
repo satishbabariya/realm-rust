@@ -89,7 +89,7 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRefRepr, mem: MemRef, key: i64, index: usize);
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut Mixed, obj: *const u8, col_key: i64);
+    pub(crate) fn obj_get_any(ret: *mut Mixed, obj: *const u8, col_key: i64);
 }
 extern "C" {
     #[link_name = "_ZdlPvm"]
