@@ -20,14 +20,14 @@ use super::value::{
 use crate::cxx::{operator_delete, operator_new};
 use crate::serializer::{s_bytes, s_copy_assign, s_move_assign, s_move_construct, s_ptr};
 use crate::to_json::dom::{
-    destroy_k, take, ObjKind, VecJ, J, STRING_SIZE, T_ARRAY as J_ARRAY, T_BOOLEAN as J_BOOLEAN,
+    destroy_k, take, Block, ObjKind, VecJ, J, STRING_SIZE, T_ARRAY as J_ARRAY, T_BOOLEAN as J_BOOLEAN,
     T_FLOAT as J_FLOAT, T_INTEGER as J_INTEGER, T_NULL as J_NULL, T_OBJECT as J_OBJECT, T_STRING as J_STRING,
     T_UNSIGNED as J_UNSIGNED, VEC_SIZE,
 };
 use crate::to_json::parse::{accept as json_accept, parse_k, Mode};
 use crate::unicode::{std_string_dispose, std_string_from_bytes, StringDataV};
 use core::ffi::c_char;
-use core::mem::MaybeUninit;
+use core::ptr::null_mut;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -96,6 +96,54 @@ unsafe fn pair_destroy(p: *mut u8) {
     std_string_dispose(p);
 }
 
+/// Unwind cleanup for `json_copy`'s object branch: the key of a pair
+/// whose value copy threw (the pair constructor's member cleanup), then the
+/// vector's completed pairs in order and its buffer, then the `create`
+/// block.
+struct ObjCopyGuard {
+    m: *mut u8,
+    key: *mut u8,
+}
+impl Drop for ObjCopyGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.key.is_null() {
+                std_string_dispose(self.key);
+            }
+            let (b, e) = pairs(self.m);
+            let mut p = b;
+            while p != e {
+                pair_destroy(p);
+                p = p.add(PAIR);
+            }
+            if !b.is_null() {
+                let c: *mut u8 = rd(self.m, 16);
+                operator_delete(b, c as usize - b as usize);
+            }
+            operator_delete(self.m, LINEAR_MAP_SIZE);
+        }
+    }
+}
+/// Unwind cleanup for `json_copy`'s array branch: the completed elements in
+/// order, the buffer, then the `create` block.
+struct ArrCopyGuard(*mut VecJ);
+impl Drop for ArrCopyGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let a = self.0;
+            let mut p = (*a).b;
+            while p != (*a).e {
+                destroy_k::<LinearMap>(take(p));
+                p = p.add(1);
+            }
+            if !(*a).b.is_null() {
+                operator_delete((*a).b.cast(), (*a).c as usize - (*a).b as usize);
+            }
+            operator_delete(a.cast(), VEC_SIZE);
+        }
+    }
+}
+
 /// `basic_json(const basic_json&)`: containers are deep-copied, each through
 /// `create<T>(const T&)` (the block, then the copy constructor).
 unsafe fn json_copy(src: J) -> J {
@@ -103,6 +151,7 @@ unsafe fn json_copy(src: J) -> J {
         J_OBJECT => {
             let m = operator_new(LINEAR_MAP_SIZE);
             LinearMap::init(m);
+            let mut g = ObjCopyGuard { m, key: null_mut() };
             let (b, e) = pairs(src.map());
             let n = (e as usize - b as usize) / PAIR;
             if n != 0 {
@@ -114,17 +163,21 @@ unsafe fn json_copy(src: J) -> J {
                 let mut d = p;
                 while s != e {
                     std_string_from_bytes(d, s_bytes(s));
+                    g.key = d;
                     *pair_value(d) = json_copy(*pair_value(s));
+                    g.key = null_mut();
                     s = s.add(PAIR);
                     d = d.add(PAIR);
                     wr(m, 8, d);
                 }
             }
+            core::mem::forget(g);
             J { t: J_OBJECT, v: m as u64 }
         }
         J_ARRAY => {
             let a = operator_new(VEC_SIZE).cast::<VecJ>();
             a.write(VecJ::EMPTY);
+            let g = ArrCopyGuard(a);
             let sa = src.arr();
             let n = (*sa).len();
             if n != 0 {
@@ -139,14 +192,47 @@ unsafe fn json_copy(src: J) -> J {
                     s = s.add(1);
                 }
             }
+            core::mem::forget(g);
             J { t: J_ARRAY, v: a as u64 }
         }
         J_STRING => {
             let s = operator_new(STRING_SIZE);
+            let g = Block(s, STRING_SIZE);
             std_string_from_bytes(s, src.str_bytes());
+            core::mem::forget(g);
             J { t: J_STRING, v: s as u64 }
         }
         _ => src,
+    }
+}
+
+/// Unwind cleanup for a `LinearMap` reallocation (`_M_realloc_insert`):
+/// the key of a pair whose value copy threw, the completed copies in order
+/// (`uninitialized_copy`'s rollback), the new element, then the new block.
+/// The map keeps its old buffer.
+struct ReallocGuard {
+    p: *mut u8,
+    bytes: usize,
+    slot: *mut u8,
+    done: *mut u8,
+    key: *mut u8,
+}
+impl Drop for ReallocGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.key.is_null() {
+                std_string_dispose(self.key);
+            }
+            let mut d = self.p;
+            while d != self.done {
+                pair_destroy(d);
+                d = d.add(PAIR);
+            }
+            if !self.slot.is_null() {
+                pair_destroy(self.slot);
+            }
+            operator_delete(self.p, self.bytes);
+        }
     }
 }
 
@@ -178,16 +264,22 @@ impl ObjKind for LinearMap {
         let new_cap = if n == 0 { 1 } else { 2 * n };
         let p = operator_new(new_cap * PAIR);
         let slot = p.add(n * PAIR);
+        let mut g = ReallocGuard { p, bytes: new_cap * PAIR, slot: null_mut(), done: p, key: null_mut() };
         std_string_from_bytes(slot, k);
         *pair_value(slot) = J::NULL;
+        g.slot = slot;
         let mut s = b;
         let mut d = p;
         while s != e {
             std_string_from_bytes(d, s_bytes(s));
+            g.key = d;
             *pair_value(d) = json_copy(*pair_value(s));
+            g.key = null_mut();
             s = s.add(PAIR);
             d = d.add(PAIR);
+            g.done = d;
         }
+        core::mem::forget(g);
         let mut s = b;
         while s != e {
             pair_destroy(s);
@@ -407,16 +499,24 @@ impl Drop for DocLocal {
         unsafe { doc_destroy(self.0.as_mut_ptr().cast()) }
     }
 }
-/// A `Bson` temporary destroyed when dropped.
-struct BsonTmp([u64; BSON_SIZE / 8]);
-impl BsonTmp {
+/// Zeroed storage for a `Bson` temporary that is built in place (an
+/// all-zero `Bson` is null). It never moves once its address is taken.
+struct TmpSlot([u64; BSON_SIZE / 8]);
+impl TmpSlot {
+    fn zeroed() -> Self {
+        TmpSlot([0; BSON_SIZE / 8])
+    }
     fn p(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
 }
-impl Drop for BsonTmp {
+/// Owns a constructed in-place `Bson` temporary: destroys it when dropped,
+/// on the normal path or on unwind. Holds only the address, so dropping the
+/// guard never moves the value.
+struct TmpGuard(*mut u8);
+impl Drop for TmpGuard {
     fn drop(&mut self) {
-        unsafe { bson_destroy(self.p()) }
+        unsafe { bson_destroy(self.0) }
     }
 }
 
@@ -460,16 +560,18 @@ unsafe fn dom_elem_to_bson(out: *mut u8, j: *const J) {
             let va = (*j).arr();
             let mut p = (*va).b;
             while p != (*va).e {
-                let mut tmp = MaybeUninit::<BsonTmp>::uninit();
-                dom_elem_to_bson(tmp.as_mut_ptr().cast(), p);
-                let tmp = tmp.assume_init_mut();
-                arr_push_back_move(a, tmp.p());
-                core::ptr::drop_in_place(tmp);
+                let mut tmp = TmpSlot::zeroed();
+                dom_elem_to_bson(tmp.p(), p);
+                // Constructed: destroyed at the end of the full expression,
+                // or on unwind if the insertion throws.
+                let tmp = TmpGuard(tmp.p());
+                arr_push_back_move(a, tmp.0);
+                drop(tmp);
                 p = p.add(1);
             }
             // Bson(BsonArray&&): the type, then `new BsonArray(std::move(out))`.
             set_ty(out, super::value::T_ARRAY);
-            *(val(out) as *mut *mut u8) = super::value::arr_new_move(a);
+            *(val(out) as *mut *mut u8) = crate::cxx::noexcept(|| super::value::arr_new_move(a));
         }
         // `binary` cannot come out of the parser.
         9 => terminate(b"should never see discarded\0", 633),
@@ -519,16 +621,16 @@ unsafe fn dom_obj_to_bson(out: *mut u8, j: *const J) {
     doc_init(d);
     for (k, v) in obj_pairs(j) {
         // out[k] = dom_elem_to_bson(v): the right side first.
-        let mut tmp = MaybeUninit::<BsonTmp>::uninit();
-        dom_elem_to_bson(tmp.as_mut_ptr().cast(), v);
-        let tmp = tmp.assume_init_mut();
+        let mut tmp = TmpSlot::zeroed();
+        dom_elem_to_bson(tmp.p(), v);
+        let tmp = TmpGuard(tmp.p());
         let slot = doc_index(d, k);
-        bson_move_assign(slot, tmp.p());
-        core::ptr::drop_in_place(tmp);
+        bson_move_assign(slot, tmp.0);
+        drop(tmp);
     }
     // `return out;`: Bson(BsonDocument&&), then the moved-from local dies.
     set_ty(out, T_DOCUMENT);
-    *(val(out) as *mut *mut u8) = doc_new_move(d);
+    *(val(out) as *mut *mut u8) = crate::cxx::noexcept(|| doc_new_move(d));
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +684,8 @@ unsafe fn parse_binary(out: *mut u8, j: *const J) {
     } else {
         // There is no Bson(std::vector<char>&&): the vector is copied.
         set_ty(out, T_BINARY);
-        vchar_from(val(out), decoded.bytes());
+        // Bson(const std::vector<char>&) is noexcept.
+        crate::cxx::noexcept(|| vchar_from(val(out), decoded.bytes()));
     }
     drop(decoded);
     drop(base64);
@@ -591,11 +694,11 @@ unsafe fn parse_binary(out: *mut u8, j: *const J) {
 unsafe fn parse_date(out: *mut u8, j: *const J) {
     // dom_elem_to_bson(json).operator int64_t(): the (debug-only) type
     // assert is compiled out, so the union's first word is read regardless.
-    let mut tmp = MaybeUninit::<BsonTmp>::uninit();
-    dom_elem_to_bson(tmp.as_mut_ptr().cast(), j);
-    let tmp = tmp.assume_init_mut();
-    let millis = *(val(tmp.p()) as *const i64);
-    core::ptr::drop_in_place(tmp);
+    let mut tmp = TmpSlot::zeroed();
+    dom_elem_to_bson(tmp.p(), j);
+    let tmp = TmpGuard(tmp.p());
+    let millis = *(val(tmp.0) as *const i64);
+    drop(tmp);
     set_ty(out, T_DATETIME);
     *(val(out) as *mut i64) = millis / 1000;
     // `(millis % 1000) * 1'000'000` is evaluated in 32 bits.
@@ -683,7 +786,8 @@ unsafe fn parse_regular_expression(out: *mut u8, j: *const J) {
     regex_ctor(rp, param.p(), options.p());
     // Bson(const RegularExpression&): a copy.
     set_ty(out, T_REGEX);
-    std_string_from_bytes(val(out), s_bytes(rp));
+    // Bson(const RegularExpression&) is noexcept.
+    crate::cxx::noexcept(|| std_string_from_bytes(val(out), s_bytes(rp)));
     *(val(out).add(32) as *mut i32) = *(rp.add(32) as *const i32);
     std_string_dispose(rp);
     // Then the parameter, `options` and `pattern`, at the end of scope.
@@ -744,7 +848,8 @@ unsafe fn parse_uuid(out: *mut u8, j: *const J) {
 struct Result(J);
 impl Drop for Result {
     fn drop(&mut self) {
-        unsafe { destroy_k::<LinearMap>(take(&mut self.0)) }
+        // ~basic_json() is noexcept.
+        unsafe { crate::cxx::noexcept(|| destroy_k::<LinearMap>(take(&mut self.0))) }
     }
 }
 

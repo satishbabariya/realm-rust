@@ -9,7 +9,7 @@
 //! `nlohmann::json` and its `dump()`; all of those allocations are mirrored,
 //! including the end-of-full-expression destruction order of temporaries.
 
-use super::exc::{concat, throw_type_error, Temp};
+use super::exc::{concat, throw_type_error, Slot, Temp};
 use super::value::*;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, CxxObj};
@@ -72,33 +72,6 @@ unsafe fn chr(out: *mut Ostream, c: u8) {
 
 /// A `std::string` result slot, armed for destruction only once the call
 /// that builds it has returned (a throwing callee destroys its own result).
-struct Slot([u64; 4], bool);
-impl Slot {
-    const fn new() -> Slot {
-        Slot([0; 4], false)
-    }
-    fn p(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    fn arm(&mut self) {
-        self.1 = true;
-    }
-    unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        s_bytes(self.0.as_ptr().cast())
-    }
-    /// Destroy now (in place).
-    unsafe fn dispose(&mut self) {
-        if self.1 {
-            self.1 = false;
-            std_string_dispose(self.p());
-        }
-    }
-}
-impl Drop for Slot {
-    fn drop(&mut self) {
-        unsafe { self.dispose() }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // nlohmann::json(std::string).dump()
@@ -456,13 +429,13 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
                 // `*it`: `auto key = m_keys[idx]; return {key, m_map.at(key)};`
                 let mut e = Entry::new();
                 {
-                    let mut key = MaybeUninit::<Temp>::uninit();
-                    let key = Temp::init(&mut key, doc_key(d, i));
+                    let mut key = Slot::new();
+                    key.build(doc_key(d, i));
                     std_string_from_bytes(e.key(), key.bytes());
                     e.key_live = true;
                     bson_copy_construct(e.val(), doc_at(d, key.bytes()));
                     e.val_live = true;
-                    core::ptr::drop_in_place(key);
+                    key.dispose();
                 }
                 if i != 0 {
                     chr(out, b',');

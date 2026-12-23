@@ -401,17 +401,41 @@ unsafe fn h_destroy(h: *mut u8) {
     h_deallocate_buckets(h, h_buckets(h), h_bucket_count(h));
 }
 
-/// The node of `k`, or null (`find`; the small-size linear scan finds the
-/// same node, keys being unique).
+/// `__small_size_threshold()` for `std::hash<std::string>` (not a fast hash).
+const H_SMALL_SIZE: usize = 20;
+
+/// The node of `k`, or null (`find`): a linear scan up to the small-size
+/// threshold, then the bucket of the cached hash. Keys are unique, so both
+/// find the same node; neither allocates.
 pub(crate) unsafe fn h_find(h: *const u8, k: &[u8]) -> *mut u8 {
-    let mut n = h_begin(h);
-    while !n.is_null() {
-        if n_key(n) == k {
+    if h_len(h) <= H_SMALL_SIZE {
+        let mut n = h_begin(h);
+        while !n.is_null() {
+            if n_key(n) == k {
+                return n;
+            }
+            n = n_next(n);
+        }
+        return null_mut();
+    }
+    let code = hash_string(k);
+    let count = h_bucket_count(h);
+    let bkt = code % count;
+    let prev = *h_buckets(h).add(bkt);
+    if prev.is_null() {
+        return null_mut();
+    }
+    let mut n = n_next(prev);
+    loop {
+        if n_hash(n) == code && n_key(n) == k {
             return n;
         }
-        n = n_next(n);
+        let next = n_next(n);
+        if next.is_null() || n_hash(next) % count != bkt {
+            return null_mut();
+        }
+        n = next;
     }
-    null_mut()
 }
 
 /// `_M_rehash_aux(n, true_type)`
@@ -865,9 +889,11 @@ pub unsafe extern "C-unwind" fn bson_eq(this: *const u8, other: *const u8) -> bo
         T_DECIMAL128 => decimal128_eq(a, b),
         T_MAX_KEY | T_MIN_KEY => true,
         T_STRING => s_bytes(a) == s_bytes(b),
-        T_REGEX => regex_eq(a, b),
+        // RegularExpression::operator== is noexcept.
+        T_REGEX => crate::cxx::noexcept(|| regex_eq(a, b)),
         T_BINARY => v_bytes(a) == v_bytes(b),
-        T_DOCUMENT => doc_eq(rd(a, 0), rd(b, 0)),
+        // BsonDocument::operator== is noexcept.
+        T_DOCUMENT => crate::cxx::noexcept(|| doc_eq(rd(a, 0), rd(b, 0))),
         T_ARRAY => {
             let (x, y): (*const u8, *const u8) = (rd(a, 0), rd(b, 0));
             let n = arr_len(x);
