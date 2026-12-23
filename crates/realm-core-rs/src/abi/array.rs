@@ -433,6 +433,16 @@ impl ArrayPtr {
         self.set_header_size(self.size());
     }
 
+    /// `void Array::erase(size_t begin, size_t end)` (inline).
+    #[inline]
+    pub unsafe fn erase_range(self, begin: usize, end: usize) {
+        if begin != end {
+            array_move(self.0, end, self.size(), begin);
+            self.set_size_field(self.size() - (end - begin));
+            self.set_header_size(self.size());
+        }
+    }
+
     /// `size_t Array::find_first(int64_t value, size_t begin, size_t end) const`
     #[inline]
     pub unsafe fn find_first(self, value: i64, begin: usize, end: usize) -> usize {

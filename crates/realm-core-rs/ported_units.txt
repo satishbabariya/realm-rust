@@ -94,3 +94,4 @@ index_string.cpp
 link_translator.cpp
 object_converter.cpp
 geospatial.cpp
+cluster.cpp

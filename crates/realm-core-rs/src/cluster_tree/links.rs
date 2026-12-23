@@ -25,7 +25,7 @@ const TABLE_KEY_NULL: u32 = 0x7fff_ffff;
 
 /// A `std::vector<T>` of trivially copyable `T` (`ES` bytes), owned by Rust.
 #[repr(C)]
-struct CxxVec<const ES: usize> {
+pub(crate) struct CxxVec<const ES: usize> {
     begin: *mut u8,
     end: *mut u8,
     cap: *mut u8,
@@ -81,7 +81,7 @@ impl<const ES: usize> CxxVec<ES> {
         core::ptr::copy_nonoverlapping(v.as_ptr(), p, ES);
         CxxVec { begin: p, end: p.add(ES), cap: p.add(ES) }
     }
-    fn ptr(&self) -> *const u8 {
+    pub(crate) fn ptr(&self) -> *const u8 {
         (self as *const Self).cast()
     }
 }
@@ -131,7 +131,7 @@ unsafe fn construct_payload_first(p: *mut u8, vt: *const u8, payload_vp: usize, 
 
 /// Placement-construct `BPlusTree<ObjKey>` / `BPlusTree<ObjLink>` (inline
 /// constructor): BPlusTreeBase fields, then the leaf cache `LeafNode(this)`.
-unsafe fn construct_bptree(p: *mut u8, tree_vt: *const u8, leaf_vt: *const u8, alloc: *const u8) {
+pub(crate) unsafe fn construct_bptree(p: *mut u8, tree_vt: *const u8, leaf_vt: *const u8, alloc: *const u8) {
     core::ptr::write_bytes(p, 0, BPT_SIZE);
     *fld::<*const u8>(p, 0) = tree_vt.add(0x10);
     *fld::<*const u8>(p, L::BPlusTreeBase_m_alloc) = alloc;
@@ -142,13 +142,13 @@ unsafe fn construct_bptree(p: *mut u8, tree_vt: *const u8, leaf_vt: *const u8, a
     *fld::<*mut u8>(leaf, L::BPlusTreeNode_m_tree) = p;
     construct_payload_first(leaf.add(16), leaf_vt, 0xa0, alloc);
 }
-const LEAF_CACHE: usize = 64;
-const BPT_SIZE: usize = LEAF_CACHE + 16 + 8 + L::Array_SIZE;
+pub(crate) const LEAF_CACHE: usize = 64;
+pub(crate) const BPT_SIZE: usize = LEAF_CACHE + 16 + 8 + L::Array_SIZE;
 const _: () = assert!(L::BPlusTreeObjKey_m_leaf_cache == LEAF_CACHE && L::BPlusTreeObjLink_m_leaf_cache == LEAF_CACHE);
 const _: () = assert!(L::BPlusTreeObjKey_LeafNode_ARRAY_BASE == 24);
 
 #[inline]
-unsafe fn bptree_size(t: *const u8) -> usize {
+pub(crate) unsafe fn bptree_size(t: *const u8) -> usize {
     *fld::<usize>(t, L::BPlusTreeBase_m_size)
 }
 /// `m_root->bptree_traverse(func)`
@@ -158,6 +158,14 @@ unsafe fn bptree_traverse(t: *const u8, obj: *mut u8, cb: *const ()) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, *const ()) -> bool =
         core::mem::transmute(vf(root, L::BPlusTreeNode_bptree_traverse_VSLOT));
     f(root, obj, cb);
+}
+
+/// `BPlusTree<ObjKey>::get_all()`: reserve `size()`, then collect every leaf.
+pub(crate) unsafe fn bptree_get_all_objkey(t: *const u8) -> CxxVec<8> {
+    let mut all = CxxVec::<8>::new();
+    all.reserve_empty(bptree_size(t));
+    bptree_traverse(t, (&raw mut all).cast(), get_all_objkey_cb as *const ());
+    all
 }
 
 /// `BPlusTree<ObjKey>::get_all()` leaf callback: `push_back(leaf->get(i))`.
@@ -284,8 +292,8 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                     let links = tb.as_mut_ptr().cast::<u8>();
                     construct_bptree(
                         links,
-                        (&raw const BPT_OBJLINK_VTABLE).cast(),
-                        (&raw const BPT_OBJLINK_LEAF_VTABLE).cast(),
+                        crate::cluster::vt_bpt_objlink().0,
+                        crate::cluster::vt_bpt_objlink().1,
                         alloc,
                     );
                     let _td = Dtor { p: links, d: bptree_objlink_d1 };
@@ -361,7 +369,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
     } else if col_type == COL_TYPE_TYPEDLINK {
         let mut buf = [0u64; (8 + L::Array_SIZE) / 8];
         let values = buf.as_mut_ptr().cast::<u8>();
-        construct_payload_first(values, (&raw const ARRAY_TYPED_LINK_VTABLE).cast(), 0x10, alloc);
+        construct_payload_first(values, crate::cluster::vt_typed_link(), 0x10, alloc);
         let _vd = Dtor { p: values, d: array_typed_link_d1 };
         cluster_init_leaf(cluster, col_key, values);
         let a = arr(values.add(8));

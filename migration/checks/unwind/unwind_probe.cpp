@@ -7968,6 +7968,329 @@ void cluster_tree_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "cluster_tree child");
 }
 
+// ---- cluster.cpp (unit 93) -------------------------------------------------
+// Every column type through create/insert_row/insert_column/remove_column/
+// move (leaf split in the middle)/erase/dump_objects, FieldValues sorting with
+// duplicate column keys, string enum leaves, cascades through embedded
+// objects, tombstones, and the errors. Runs in a child without ASLR so
+// write_to_mem hashes are stable.
+static void cl_dump(realm::TableRef t)
+{
+    std::fflush(stdout);
+    t->dump_objects();
+    std::cout.flush();
+}
+
+static void cl_backlinks(realm::Group& g, realm::TableKey ka, realm::TableKey kb, realm::ColKey cl,
+                         realm::ColKey cm)
+{
+    auto a = g.get_table(ka);
+    auto b = g.get_table(kb);
+    size_t nl = 0, nm = 0;
+    for (auto& o : *b) {
+        nl += o.get_backlink_count(*a, cl);
+        nm += o.get_backlink_count(*a, cm);
+    }
+    std::printf("    backlinks l=%zu m=%zu\n", nl, nm);
+}
+
+static void cluster_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    Group g;
+    TableKey ka, kb, ke;
+    std::vector<ColKey> cols;
+    ColKey cl, cm, ce, cs, cil, csl, cn;
+    gr_try("FieldValues", [&] {
+        auto t = g.add_table("class_FV");
+        std::vector<ColKey> c;
+        for (int i = 0; i < 20; ++i)
+            c.push_back(t->add_column(type_Int, std::string("c") + std::to_string(i).c_str()));
+        // 40 values, duplicate columns in a scrambled order: exercises the
+        // introsort partition and the order equal keys end up in.
+        FieldValues fv{{c[7], 1}, {c[3], 2}, {c[7], 3}, {c[19], 4}, {c[0], 5}, {c[3], 6}, {c[11], 7},
+                       {c[7], 8}, {c[2], 9}, {c[15], 10}, {c[3], 11}, {c[0], 12}, {c[19], 13}, {c[5], 14},
+                       {c[7], 15}, {c[1], 16}, {c[11], 17}, {c[3], 18}, {c[9], 19}, {c[7], 20}, {c[4], 21},
+                       {c[13], 22}, {c[0], 23}, {c[3], 24}, {c[17], 25}, {c[7], 26}, {c[6], 27}, {c[3], 28},
+                       {c[8], 29}, {c[7], 30}, {c[10], 31}, {c[12], 32}, {c[3], 33}, {c[14], 34}, {c[7], 35},
+                       {c[16], 36}, {c[18], 37}, {c[3], 38}, {c[7], 39}, {c[0], 40}};
+        fv.insert(c[7], 41);
+        fv.insert(c[0], 42);
+        fv.insert(c[19], 43, true);
+        std::printf("    order");
+        for (auto& v : fv)
+            std::printf(" %d:%lld%s", int(v.col_key.get_index().val), (long long)v.value.get_int(),
+                        v.is_default ? "d" : "");
+        std::printf("\n");
+        FieldValues small{{c[5], 1}, {c[2], 2}, {c[5], 3}};
+        std::printf("    small");
+        for (auto& v : small)
+            std::printf(" %d:%lld", int(v.col_key.get_index().val), (long long)v.value.get_int());
+        std::printf("\n");
+        auto o = t->create_object(ObjKey(3), fv);
+        std::printf("    c7 %lld c3 %lld c0 %lld\n", (long long)o.get<int64_t>(c[7]), (long long)o.get<int64_t>(c[3]),
+                    (long long)o.get<int64_t>(c[0]));
+        ct_mem(g);
+    });
+    gr_try("all types", [&] {
+        auto b = g.add_table("class_B");
+        kb = b->get_key();
+        b->add_column(type_Int, "x");
+        auto e = g.add_table("class_E", Table::Type::Embedded);
+        ke = e->get_key();
+        e->add_column(type_Int, "y");
+        auto a = g.add_table("class_A");
+        ka = a->get_key();
+        for (DataType dt : {type_Int, type_Bool, type_Float, type_Double, type_String, type_Binary, type_Timestamp,
+                            type_Decimal, type_ObjectId, type_UUID}) {
+            cols.push_back(a->add_column(dt, std::string("n") + std::to_string(int(dt)).c_str(), false));
+            cols.push_back(a->add_column(dt, std::string("o") + std::to_string(int(dt)).c_str(), true));
+        }
+        cm = a->add_column(type_Mixed, "m", true);
+        cl = a->add_column(*b, "l");
+        ce = a->add_column(*e, "e");
+        cs = a->add_column(type_String, "s");
+        cil = a->add_column_list(type_Int, "il");
+        csl = a->add_column_list(type_String, "sl");
+        for (int i = 0; i < 50; ++i)
+            b->create_object().set("x", int64_t(i));
+        // Keys inserted out of order so the leaf splits in the middle.
+        for (int r = 0; r < 300; ++r) {
+            int64_t k = (r * 37) % 300 * 2;
+            FieldValues fv;
+            if (r % 3) {
+                fv.insert(cols[1], Mixed(int64_t(r)));
+                fv.insert(cols[9], Mixed(StringData(r % 2 ? "odd" : "even")));
+                fv.insert(cm, r % 4 ? Mixed(double(r) / 4) : Mixed(ObjLink(kb, b->get_object(size_t(r % 50)).get_key())));
+                fv.insert(cl, Mixed(b->get_object(size_t(r % 50)).get_key()));
+                fv.insert(cols[0], Mixed(int64_t(-r)));
+            }
+            auto o = a->create_object(ObjKey(k), fv);
+            if (r % 5 == 0) {
+                o.set(cols[2], bool(r % 2));
+                o.set(cols[4], float(r) / 3);
+                o.set(cols[7], double(r) / 7);
+                o.set(cols[13], Timestamp(r, r));
+                o.set(cols[15], Decimal128(r));
+                {
+                    char hex[25];
+                    std::snprintf(hex, sizeof hex, "%024x", unsigned(r * 2654435761u));
+                    o.set(cols[17], ObjectId(hex));
+                }
+                o.set(cols[19], UUID("01234567-9abc-4def-9012-3456789abc" + std::to_string(10 + r % 90)));
+                o.set(cs, std::string(r % 2 ? "red" : "blue"));
+                o.get_list<int64_t>(cil).add(r);
+                o.get_list<String>(csl).add("x");
+                o.create_and_set_linked_object(ce).set("y", int64_t(r));
+            }
+        }
+        ct_tree("A", g, ka);
+        cl_backlinks(g, ka, kb, cl, cm);
+        ct_mem(g);
+    });
+    gr_try("insert/remove column", [&] {
+        auto a = g.get_table(ka);
+        for (DataType dt : {type_Int, type_Bool, type_Float, type_Double, type_String, type_Binary, type_Timestamp,
+                            type_Decimal, type_ObjectId, type_UUID, type_Mixed}) {
+            auto c1 = a->add_column(dt, std::string("an") + std::to_string(int(dt)).c_str(), false);
+            auto c2 = a->add_column(dt, std::string("ao") + std::to_string(int(dt)).c_str(), true);
+            a->remove_column(c1);
+            cols.push_back(c2);
+        }
+        auto cl2 = a->add_column_list(type_Int, "al");
+        a->add_column_dictionary(type_Int, "ad");
+        a->remove_column(cl2);
+        ct_mem(g);
+    });
+    gr_try("enum", [&] {
+        auto a = g.get_table(ka);
+        a->enumerate_string_column(cs);
+        for (int r = 0; r < 300; ++r)
+            a->create_object(ObjKey(1 + r * 2)).set(cs, std::string(r % 2 ? "red" : "green"));
+        ct_tree("enum", g, ka);
+        ct_mem(g);
+    });
+    gr_try("dump", [&] {
+        Group g2;
+        auto t = g2.add_table("class_D");
+        auto t2 = g2.add_table("class_T");
+        t2->create_object(ObjKey(4));
+        std::vector<ColKey> c;
+        for (DataType dt : {type_Int, type_Bool, type_Float, type_Double, type_String, type_Timestamp, type_Decimal,
+                            type_ObjectId, type_UUID, type_Mixed})
+            for (bool n : {false, true})
+                c.push_back(t->add_column(dt, std::string(n ? "o" : "n") + std::to_string(int(dt)).c_str(), n));
+        c.push_back(t->add_column(type_Binary, "bin", true));
+        c.push_back(t->add_column(*t2, "lnk"));
+        auto il = t->add_column_list(type_Int, "il");
+        auto sl = t->add_column_list(type_String, "sl");
+        auto bl = t2->add_column(*t, "back");
+        for (int i = 0; i < 4; ++i)
+            t->create_object(ObjKey(i * 3));
+        auto o = t->get_object(ObjKey(3));
+        o.set(c[0], int64_t(-7)).set(c[1], int64_t(9)).set(c[2], true).set(c[3], false);
+        o.set(c[4], 1.5f).set(c[5], 2.25f).set(c[6], 3.125).set(c[7], -0.5);
+        o.set(c[8], "hello").set(c[9], "w\tx");
+        o.set(c[10], Timestamp(1700000000, 5)).set(c[11], Timestamp(-3, 0));
+        o.set(c[12], Decimal128("1.25")).set(c[13], Decimal128(77));
+        o.set(c[14], ObjectId("0123456789abcdef01234567")).set(c[15], ObjectId("fedcba987654321001234567"));
+        o.set(c[16], UUID("01234567-89ab-cdef-0123-456789abcdef")).set(c[17], UUID("11234567-89ab-cdef-0123-456789abcdef"));
+        o.set(c[19], Mixed("mixed"));
+        o.set(c[21], ObjKey(4));
+        o.get_list<int64_t>(il).add(5);
+        o.get_list<int64_t>(il).add(-6);
+        o.get_list<String>(sl).add("s");
+        t2->get_object(ObjKey(4)).set(bl, ObjKey(6));
+        t->get_object(ObjKey(9)).set(c[18], Mixed(int64_t(12)));
+        cl_dump(t);
+        cl_dump(t2);
+    });
+    gr_try("erase", [&] {
+        auto a = g.get_table(ka);
+        std::vector<ObjKey> keys;
+        for (auto& o : *a)
+            keys.push_back(o.get_key());
+        for (size_t i = 0; i < keys.size(); i += 3)
+            a->remove_object(keys[i]);
+        ct_tree("erased", g, ka);
+        cl_backlinks(g, ka, kb, cl, cm);
+        std::printf("    embedded %zu\n", g.get_table(ke)->size());
+        ct_mem(g);
+    });
+    gr_try("erase target", [&] {
+        auto b = g.get_table(kb);
+        for (size_t i = 0; i < 10; ++i)
+            b->remove_object(b->begin()->get_key());
+        cl_backlinks(g, ka, kb, cl, cm);
+        ct_mem(g);
+    });
+    gr_try("tombstones", [&] {
+        auto a = g.get_table(ka);
+        auto b = g.get_table(kb);
+        auto bk = b->begin()->get_key();
+        b->invalidate_object(bk);
+        std::printf("    tombstones after invalidate %zu\n", b->nb_unresolved());
+        std::vector<ObjKey> keys;
+        for (auto& o : *a)
+            keys.push_back(o.get_key());
+        for (auto k : keys)
+            a->remove_object(k);
+        std::printf("    tombstones after erase %zu\n", b->nb_unresolved());
+        ct_mem(g);
+    });
+    gr_try("erase collections", [&] {
+        auto b = g.get_table(kb);
+        for (int i = 0; i < 20; ++i)
+            b->create_object();
+        auto t = g.add_table("class_L");
+        auto ll = t->add_column_list(*b, "ll");
+        auto ls = t->add_column_set(*b, "ls");
+        auto ld = t->add_column_dictionary(*b, "ld");
+        auto ml = t->add_column_list(type_Mixed, "ml", true);
+        auto md = t->add_column_dictionary(type_Mixed, "md", true);
+        auto mx = t->add_column(type_Mixed, "mx", true);
+        auto il = t->add_column_list(type_Int, "il");
+        std::vector<ObjKey> bk;
+        for (auto& o : *b)
+            bk.push_back(o.get_key());
+        for (int i = 0; i < 40; ++i) {
+            auto o = t->create_object();
+            ObjKey k1 = bk[size_t(i) % bk.size()], k2 = bk[size_t(i + 3) % bk.size()];
+            o.get_linklist(ll).add(k1);
+            o.get_linklist(ll).add(k2);
+            o.get_linkset(ls).insert(k2);
+            o.get_dictionary(ld).insert("a", k1);
+            o.get_list<Mixed>(ml).add(Mixed(ObjLink(kb, k2)));
+            o.get_list<Mixed>(ml).add(Mixed(int64_t(i)));
+            o.get_dictionary(md).insert("b", Mixed(ObjLink(kb, k1)));
+            if (i % 3 == 0) {
+                o.set_collection(mx, CollectionType::List);
+                o.get_list_ptr<Mixed>(mx)->add(Mixed(ObjLink(kb, k1)));
+            }
+            else if (i % 3 == 1) {
+                o.set_collection(mx, CollectionType::Dictionary);
+                o.get_dictionary_ptr(mx)->insert("c", Mixed(ObjLink(kb, k2)));
+            }
+            else {
+                o.set(mx, Mixed(ObjLink(kb, k2)));
+            }
+            if (i % 2)
+                o.get_list<int64_t>(il).add(i);
+        }
+        size_t n = 0;
+        for (auto& o : *b)
+            n += o.get_backlink_count();
+        std::printf("    backlinks before %zu\n", n);
+        std::vector<ObjKey> keys;
+        for (auto& o : *t)
+            keys.push_back(o.get_key());
+        for (size_t i = 0; i < keys.size(); i += 2)
+            t->remove_object(keys[i]);
+        n = 0;
+        for (auto& o : *b)
+            n += o.get_backlink_count();
+        std::printf("    backlinks after %zu\n", n);
+        ct_mem(g);
+    });
+    gr_try("compact keys", [&] {
+        auto t = g.add_table("class_C");
+        cn = t->add_column(type_Int, "v");
+        for (int i = 0; i < 10; ++i)
+            t->create_object();
+        t->remove_object(ObjKey(9));
+        t->remove_object(ObjKey(4));
+        t->create_object(ObjKey(20));
+        ct_tree("C", g, t->get_key());
+        ct_mem(g);
+    });
+    gr_try("dup compact", [&] { g.get_table("class_C")->create_object(ObjKey(2)); });
+    gr_try("dup general", [&] { g.get_table("class_C")->create_object(ObjKey(20)); });
+    gr_try("missing", [&] { g.get_table("class_C")->get_object(ObjKey(4)); });
+    gr_try("erase missing", [&] { g.get_table("class_C")->remove_object(ObjKey(4)); });
+    gr_try("asymmetric mixed", [&] {
+        auto as = g.add_table_with_primary_key("class_As", type_Int, "_id", false, Table::Type::TopLevelAsymmetric);
+        auto am = as->add_column(type_Mixed, "m", true);
+        auto b = g.get_table(kb);
+        auto bk = b->create_object().get_key();
+        as->create_object_with_primary_key(Mixed(int64_t(1)), FieldValues{{am, Mixed(ObjLink(kb, bk))}});
+    });
+    gr_try("ephemeral mixed", [&] {
+        auto as = g.get_table("class_As");
+        auto o = as->create_object_with_primary_key(Mixed(int64_t(2)), FieldValues{});
+        auto t = g.add_table("class_M");
+        auto m = t->add_column(type_Mixed, "m", true);
+        t->create_object(ObjKey(), FieldValues{{m, Mixed(ObjLink(as->get_key(), o.get_key()))}});
+    });
+    ct_mem(g);
+}
+
+void cluster_checks()
+{
+    std::printf("cluster:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "cluster fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RCL_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "cluster child");
+}
+
 // db.cpp: open/close/compact/write_copy/upgrade, the error paths a caller can
 // reach, and the async commit helper. Paths are printed relative to the
 // probe's temporary directory; durations are masked.
@@ -9295,6 +9618,12 @@ void geospatial_checks()
 
 int main()
 {
+    if (std::getenv("RCL_CHILD")) {
+        g_alloc_log = false;
+        cluster_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("RCT_CHILD")) {
         g_alloc_log = false;
         cluster_tree_child();
@@ -9415,6 +9744,7 @@ int main()
     link_translator_checks();
     object_converter_checks();
     geospatial_checks();
+    cluster_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

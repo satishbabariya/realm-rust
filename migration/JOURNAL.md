@@ -3846,3 +3846,41 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   point_from_obj (case-insensitive type, bad type, short coordinates) and `geo_within`
   queries through query_expression. Controls caught: an extra rings reserve, `radius <= 0`,
   and freeing the to_polygon temporary before allocating the outer vector.
+
+## Unit 93 — cluster.cpp
+
+- cluster.o first-defines 180 symbols, 67 of them alone: every `Cluster` member, the
+  `Cluster` vtable/typeinfo, `ClusterNode`'s typeinfo, `IteratorState::init/clear`,
+  `ClusterNode::get/get_owning_table`, `FieldValues` C1/C2/insert and the FieldValue
+  introsort. All are defined in `cluster.rs`, plus `ClusterTree::get(ObjKey)` (inline,
+  but group.rs, object_converter.rs, copy_replication.rs and transaction import call it).
+- Templates cluster.o merely emits first (`ArrayTypedLink` vtable/D1/get, `BPlusTree<ObjLink>`
+  vtables/D1/get_uncached, `Lst<Mixed>` C1/D1, the `ClusterKeyArray` vtable) are reached
+  through weak GOT thunks in `cluster.rs`; cluster_tree.rs and links.rs now use those. A
+  `.weak` directive in global_asm makes *every* reference in the crate weak, so set.rs's
+  direct `ArrayTypedLink::get` call no longer extracts cluster.o either. Find leftovers with
+  `nm` on the Rust archive: undefined minus defined, joined with each symbol's first archive
+  definer.
+- Column leaves are built on the Rust stack with the classes' real vtables (cluster/leaf.rs).
+  `ArrayFloatNull`/`ArrayDoubleNull` use the `BasicArray<T>` vtable: the two differ only in
+  get_any, destructor and typeinfo, none of which these paths reach, and BasicArrayNull's
+  vtable is first emitted by cluster.o itself.
+- FieldValues sorts with `std::sort`; equal column keys are legal and their final order is
+  part of the behaviour (insert_row takes the first one per column, then the cursor sticks
+  on the duplicate). The libstdc++ introsort is mirrored step by step.
+- `Cluster::create` ends with `ensure_size(m_size * 8)`: a copy-on-write to a capacity of
+  8 bytes per slot. Dropping it diverges `int_nulls` and `string_upgrades` in diff-test.
+- `dump_objects` is compiled in release builds and goes through the vtable, so it is ported:
+  literals via `__ostream_insert`, `StringData` char by char, `std::hex`/`std::dec` as
+  basefield bits, `endl` as `put(widen('\n'))` + `flush`, UUIDs through `operator<<(Mixed)`
+  (the Optional<UUID> converts to Mixed), ColumnType through `Printable::print`.
+- Probe `cluster_checks()` (child without ASLR, tcache off, M_PERTURB) covers every column
+  type through create/insert_row/insert_column/remove_column/split-in-the-middle/erase,
+  dump_objects of every type, FieldValues with 43 values and duplicates, string enum leaves,
+  embedded cascades, tombstones, collection erase (link list/set/dict, Mixed list/dict,
+  nested collections in Mixed), compact/general-form KeyAlreadyUsed, KeyNotFound, and the
+  asymmetric/ephemeral IllegalOperation paths. Probe gotchas: `ObjectId::gen()` and the
+  `ObjectId(Timestamp, ...)` ctor are random-seeded, so use fixed hex; `TypedLink` columns
+  are refused by `add_column` ("TypedLink properties not yet supported").
+  Controls caught: stable-ish partition in the introsort, skipping `ensure_size`, and
+  printing dump keys in decimal.
