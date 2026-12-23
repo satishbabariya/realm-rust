@@ -797,7 +797,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
                             unsafe { crate::dictionary::d2(self.0) }
                         }
                     }
-                    let g = D(dp);
+                    let _g = D(dp);
                     dictionary_to_json(dp, out, mode, f);
                 } else if val.m_type == MT_LIST {
                     let tr = *(m_table as *const TableRef);
@@ -811,7 +811,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
                             unsafe { crate::dictionary::nested::lst_mixed_d1(self.0) }
                         }
                     }
-                    let g = Lg(lp);
+                    let _g = Lg(lp);
                     lst_mixed_to_json(lp, out, mode, f);
                 } else {
                     mixed_to_json(&val, out, mode);

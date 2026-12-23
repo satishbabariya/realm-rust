@@ -55,7 +55,9 @@ impl J {
     /// string object, then its copy-constructed buffer.
     pub unsafe fn string(bytes: &[u8]) -> J {
         let s = operator_new(STRING_SIZE);
+        let guard = Block(s, STRING_SIZE);
         std_string_from_bytes(s, bytes);
+        core::mem::forget(guard);
         J { t: T_STRING, v: s as u64 }
     }
 
@@ -84,6 +86,17 @@ impl J {
     }
     pub unsafe fn str_bytes<'a>(&self) -> &'a [u8] {
         s_bytes(self.str_ptr())
+    }
+}
+
+/// An `operator new` block not yet owned by the DOM: freed if its
+/// construction unwinds (as `create<T>`'s unique_ptr and `_M_realloc_insert`
+/// do), disarmed with `mem::forget` once ownership passes on.
+struct Block(*mut u8, usize);
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        unsafe { operator_delete(self.0, self.1) }
     }
 }
 
@@ -157,7 +170,9 @@ impl<T: Copy> Vector<T> {
         let len = self.len();
         let n = len + len.max(1);
         let p = operator_new(n * core::mem::size_of::<T>()).cast::<T>();
+        let guard = Block(p.cast(), n * core::mem::size_of::<T>());
         p.add(len).write(make());
+        core::mem::forget(guard);
         self.relocate(p, n);
         self.e = p.add(len + 1);
         p.add(len)
@@ -205,6 +220,9 @@ impl VecBool {
             let len = self.size + self.size.max(1);
             let n = len.div_ceil(64);
             let p = operator_new(n * 8).cast::<u64>();
+            // libstdc++ leaves the words uninitialized; only bits below
+            // `size` are ever read, but Rust must not read uninit memory.
+            core::ptr::write_bytes(p, 0, n);
             if self.nwords != 0 {
                 core::ptr::copy_nonoverlapping(self.words, p, self.nwords);
             }
@@ -338,7 +356,9 @@ pub(super) unsafe fn map_index(m: *mut u8, k: &[u8]) -> *mut J {
         return y.add(N_VALUE).cast();
     }
     let z = operator_new(NODE_SIZE);
+    let guard = Block(z, NODE_SIZE);
     std_string_from_bytes(z.add(N_KEY), k);
+    core::mem::forget(guard);
     z.add(N_VALUE).cast::<J>().write(J::NULL);
     // The new leaf's place is unique (the key is absent), so the hint
     // search reduces to the plain descent.

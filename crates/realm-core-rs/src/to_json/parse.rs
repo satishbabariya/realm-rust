@@ -636,14 +636,31 @@ struct Parser<'a> {
 /// A `std::runtime_error` (the payload of a json exception), built by
 /// libstdc++ so its copy-on-write message allocates as the C++'s does.
 #[repr(C, align(8))]
-struct RuntimeError([u8; 16]);
+struct RuntimeError {
+    obj: [u8; 16],
+    live: bool,
+}
 
 impl RuntimeError {
-    unsafe fn build(&mut self, what: *const u8) {
-        runtime_error_c1(self.0.as_mut_ptr(), what);
+    const fn new() -> RuntimeError {
+        RuntimeError { obj: [0; 16], live: false }
     }
+    unsafe fn build(&mut self, what: *const u8) {
+        runtime_error_c1(self.obj.as_mut_ptr(), what);
+        self.live = true;
+    }
+    /// Destroy now (the normal path's explicit order); the drop is then a no-op.
     unsafe fn destroy(&mut self) {
-        runtime_error_d1(self.0.as_mut_ptr());
+        if self.live {
+            self.live = false;
+            runtime_error_d1(self.obj.as_mut_ptr());
+        }
+    }
+}
+
+impl Drop for RuntimeError {
+    fn drop(&mut self) {
+        unsafe { self.destroy() }
     }
 }
 
@@ -734,7 +751,7 @@ impl Parser<'_> {
         self.exception_message(expected, ctx.0.bytes(), what.0.p());
         // parse_error::create: concat(name("parse_error", id), "parse error",
         // position_string(pos), ": ", diagnostics(nullptr), what_arg).
-        let mut ex = RuntimeError([0; 16]);
+        let mut ex = RuntimeError::new();
         {
             let mut w = Temp::new();
             {
@@ -777,7 +794,7 @@ impl Parser<'_> {
         self.lexer.get_token_string(t1.0.p());
         let mut what = Temp::new();
         concat(what.0.p(), &[b"number overflow parsing '", t1.0.bytes(), b"'"]);
-        let mut ex = RuntimeError([0; 16]);
+        let mut ex = RuntimeError::new();
         {
             let mut w = Temp::new();
             {

@@ -332,7 +332,6 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
     let mut doc = Doc(J::NULL);
     parse(input, &mut doc.0);
     let j = doc.0;
-    let obj = &*this.cast::<Obj>();
     match j.t {
         T_NULL | T_STRING | T_BOOLEAN | T_INTEGER | T_UNSIGNED | T_FLOAT => with_scalar(&j, |m| {
             obj_set_mixed(this, col, m, false);
@@ -345,7 +344,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
             let mut dict = Local::<DICTIONARY_SIZE>::new();
             dictionary_ctor_col(dict.ptr(), col, 1);
             dict.dtor = Some(d1);
-            dictionary_finish(dict.ptr(), obj, col);
+            dictionary_finish(dict.ptr(), &*this.cast::<Obj>(), col);
             for (k, v) in MapIter::new(j.map()) {
                 dictionary_insert_json(dict.ptr(), s_bytes(k), &*v);
             }
@@ -358,7 +357,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
             let mut list = Local::<LST_MIXED_SIZE>::new();
             lst_mixed_init(list.ptr(), col);
             list.dtor = Some(d1);
-            lst_mixed_finish(list.ptr(), obj, col);
+            lst_mixed_finish(list.ptr(), &*this.cast::<Obj>(), col);
             lst_mixed_clear(list.ptr());
             let a = &*j.arr();
             let mut p = a.b;
