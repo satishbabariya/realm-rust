@@ -61,6 +61,8 @@ pub mod link_translator;
 #[cfg(not(test))]
 pub mod object_converter;
 #[cfg(not(test))]
+pub mod geospatial;
+#[cfg(not(test))]
 pub mod thread;
 #[cfg(not(test))]
 pub mod interprocess_condvar;
