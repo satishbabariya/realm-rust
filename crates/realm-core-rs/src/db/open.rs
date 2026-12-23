@@ -1155,9 +1155,11 @@ unsafe fn throw_exception_str(code: i32, s: *mut u8) -> ! {
 /// `DefaultTableWriter(true)` whose `write_history` clears `sync_file_id`.
 #[repr(C)]
 struct NcVTable([*const u8; 7]);
+const _: () = assert!(core::mem::size_of::<NcVTable>() == 56);
 unsafe impl Sync for NcVTable {}
 #[repr(C)]
 struct NcTypeInfo([*const u8; 3]);
+const _: () = assert!(core::mem::size_of::<NcTypeInfo>() == 24);
 unsafe impl Sync for NcTypeInfo {}
 static NC_TS: [u8; 94] =
     *b"*ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKcE20NoClientFileIdWriter\0";
@@ -1268,6 +1270,7 @@ pub struct UniqueIpcLock {
     m: *mut u8,
     owns: bool,
 }
+const _: () = assert!(core::mem::size_of::<UniqueIpcLock>() == 16);
 impl Drop for UniqueIpcLock {
     fn drop(&mut self) {
         if self.owns && !self.m.is_null() {

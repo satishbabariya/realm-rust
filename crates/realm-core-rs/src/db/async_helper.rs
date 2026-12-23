@@ -62,6 +62,7 @@ struct UniqueLockRepr {
     m: *mut u8,
     owns: bool,
 }
+const _: () = assert!(core::mem::size_of::<UniqueLockRepr>() == 16);
 
 /// `std::thread::_M_thread_deps_never_run()` (an empty inline function whose
 /// address is passed to `_M_start_thread`).
@@ -127,7 +128,21 @@ unsafe fn dq_init(dq: *mut u8) {
     let map = operator_new(8 * 8) as *mut *mut u8;
     *fld::<*mut *mut u8>(dq, DQ_MAP) = map;
     let nstart = map.add((8 - 1) / 2);
+    // _M_initialize_map: if creating the first node throws, the map is freed
+    // and reset before the exception propagates.
+    struct MapGuard(*mut u8);
+    impl Drop for MapGuard {
+        fn drop(&mut self) {
+            unsafe {
+                operator_delete(*fld::<*mut u8>(self.0, DQ_MAP), 8 * 8);
+                *fld::<*mut u8>(self.0, DQ_MAP) = core::ptr::null_mut();
+                *fld::<usize>(self.0, DQ_MAP_SIZE) = 0;
+            }
+        }
+    }
+    let guard = MapGuard(dq);
     *nstart = operator_new(DQ_NODE_BYTES);
+    core::mem::forget(guard);
     it_set_node(dq, DQ_START, nstart);
     it_set_node(dq, DQ_FINISH, nstart);
     *it(dq, DQ_START, IT_CUR) = *it(dq, DQ_START, IT_FIRST);
@@ -574,10 +589,12 @@ const STATE_IMPL_SIZE: usize = 0x10;
 
 #[repr(C)]
 struct StateVTable([*const u8; 5]);
+const _: () = assert!(core::mem::size_of::<StateVTable>() == 40);
 unsafe impl Sync for StateVTable {}
 
 #[repr(C)]
 struct SiTypeInfo([*const u8; 3]);
+const _: () = assert!(core::mem::size_of::<SiTypeInfo>() == 24);
 unsafe impl Sync for SiTypeInfo {}
 
 static STATE_IMPL_TS: [u8; 106] =
@@ -656,6 +673,7 @@ const ARW_CB: usize = 0x18;
 
 #[repr(C)]
 struct ArwVTable([*const u8; 5]);
+const _: () = assert!(core::mem::size_of::<ArwVTable>() == 40);
 unsafe impl Sync for ArwVTable {}
 
 extern "C" {
