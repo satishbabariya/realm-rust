@@ -217,7 +217,7 @@ unsafe fn set_direct<const W: usize>(data: *mut u8, ndx: usize, value: i64) {
 
 /// `get_direct(data, width, ndx)` (REALM_TEMPEX dispatch)
 #[inline]
-unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> i64 {
+pub(crate) unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> i64 {
     match width {
         0 => get_direct::<0>(data, ndx),
         1 => get_direct::<1>(data, ndx),

@@ -121,6 +121,7 @@
 #undef protected
 
 #include <realm/list.hpp>
+#include <realm/index_string.hpp>
 #include <realm/dictionary.hpp>
 #include <realm/set.hpp>
 #include <realm/impl/copy_replication.hpp>
@@ -2240,6 +2241,24 @@ int main()
                             size_t(reinterpret_cast<char*>(node) - lbuf));
             }
         }
+    }
+    {
+        // index_string.cpp
+        SZ(StringIndex);
+        OFF(StringIndex, m_target_column);
+        OFF(StringIndex, m_root_array);
+        OFF(StringIndex, m_array);
+        SZ(IndexArray);
+        SZ(InternalFindResult);
+        SZ(ClusterColumn);
+        OFF(ClusterColumn, m_cluster_tree);
+        OFF(ClusterColumn, m_column_key);
+        OFF(ClusterColumn, m_tokenize);
+        OFF(ClusterColumn, m_full_word);
+        OFF(ClusterTree, m_size);
+        using LstString = Lst<StringData>;
+        SZ(LstString);
+        std::printf("pub const RbTree_SIZE: usize = %zu;\n", sizeof(std::set<int64_t>));
     }
     return 0;
 }

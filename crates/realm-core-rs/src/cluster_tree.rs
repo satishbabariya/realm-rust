@@ -461,7 +461,7 @@ unsafe fn as_parent(node: *mut u8) -> *mut u8 {
 }
 /// `ClusterNode::get_real_key(ndx)`
 #[inline]
-unsafe fn get_real_key(node: *const u8, ndx: usize) -> i64 {
+pub(crate) unsafe fn get_real_key(node: *const u8, ndx: usize) -> i64 {
     keys_get(node, ndx).wrapping_add(offset_of(node)) as i64
 }
 /// `Cluster::node_size()` (inline)

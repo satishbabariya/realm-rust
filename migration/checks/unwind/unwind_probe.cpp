@@ -8379,6 +8379,214 @@ void transaction_checks()
     std::filesystem::remove_all(dir);
 }
 
+#include <realm/list.hpp>
+#include <realm/index_string.hpp>
+#include <realm/query.hpp>
+
+// --- index_string.cpp -------------------------------------------------------
+//
+// The traces reach the string index only through primary keys. These cover
+// the rest: inner-node splits (> 1000 keys per node), long common prefixes
+// (the 200-byte list fallback), the full-word length limit, the full-text
+// and list-of-strings indexes, the case-insensitive and prefix searches.
+// The index tree is hashed array by array (bytes and refs), so element
+// widths, key order and allocation order all show.
+
+static void ix_hash_tree(Fnv& h, realm::Allocator& alloc, realm::ref_type ref, size_t& arrays)
+{
+    // Content only: refs and the bytes past the payload vary from run to run
+    // (they depend on what the earlier checks left in the file).
+    using namespace realm;
+    Array a(alloc);
+    a.init_from_ref(ref);
+    ++arrays;
+    h.add(a.get_width());
+    h.add(a.size());
+    h.add(uint64_t(a.is_inner_bptree_node()) | uint64_t(a.has_refs()) << 1 | uint64_t(a.get_context_flag()) << 2);
+    for (size_t i = 0; i < a.size(); ++i) {
+        int64_t v = a.get(i);
+        if (a.has_refs() && v != 0 && (v & 1) == 0)
+            ix_hash_tree(h, alloc, ref_type(v), arrays);
+        else
+            h.add(uint64_t(v));
+    }
+}
+
+static void ix_report_tree(const char* what, realm::Table& t, realm::ColKey col)
+{
+    auto* si = t.get_string_index(col);
+    Fnv h;
+    size_t arrays = 0;
+    ix_hash_tree(h, t.get_alloc(), si->get_ref(), arrays);
+    std::printf("  %s: arrays %zu fnv %016llx empty %d dups %d\n", what, arrays, (unsigned long long)h.h,
+                int(si->is_empty()), int(si->has_duplicate_values()));
+}
+
+static void ix_print_keys(const char* what, const std::vector<realm::ObjKey>& v)
+{
+    Fnv h;
+    for (auto k : v)
+        h.add(uint64_t(k.value));
+    std::printf("  %s: n %zu fnv %016llx", what, v.size(), (unsigned long long)h.h);
+    for (size_t i = 0; i < v.size() && i < 6; ++i)
+        std::printf(" %lld", (long long)v[i].value);
+    std::printf("\n");
+}
+
+static uint32_t g_ix_rand = 12345;
+static uint32_t ix_rand(uint32_t n)
+{
+    g_ix_rand = g_ix_rand * 1103515245u + 12345u;
+    return (g_ix_rand >> 8) % n;
+}
+
+void index_checks()
+{
+    using namespace realm;
+    std::printf("index_string:\n");
+    char tmpl[] = "/tmp/unwind_ixXXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/i.realm");
+    auto tr = db->start_write();
+    auto t = tr->add_table_with_primary_key("class_I", type_Int, "_id");
+    ColKey c_s = t->add_column(type_String, "s", true);
+    ColKey c_f = t->add_column(type_String, "f", true);
+    ColKey c_l = t->add_column_list(type_String, "l");
+    ColKey c_m = t->add_column(type_Mixed, "m", true);
+    ColKey c_i = t->add_column(type_Int, "i", true);
+    t->add_search_index(c_s);
+    t->add_fulltext_index(c_f);
+    t->add_search_index(c_l);
+    t->add_search_index(c_m);
+    t->add_search_index(c_i);
+
+    static const char* words[] = {"alpha", "Beta", "gamma", "delta", "épée", "Über", "zeta", "eta", "theta", "iota"};
+    const std::string long_a(230, 'a');
+    std::vector<ObjKey> keys;
+    for (int i = 0; i < 2600; ++i) {
+        auto o = t->create_object_with_primary_key(int64_t(i));
+        keys.push_back(o.get_key());
+        std::string s;
+        switch (i % 7) {
+            case 0: s = "k" + std::to_string(ix_rand(5000)); break;          // many distinct keys: splits
+            case 1: s = words[i % 10]; break;                                // duplicates
+            case 2: s = long_a + std::to_string(i % 13); break;              // > 200 byte common prefix
+            case 3: s = std::string(1 + i % 9, char('A' + i % 26)); break;   // short, mixed case
+            case 4: s = ""; break;
+            case 5: s = std::string("pre") + char('a' + i % 26) + std::to_string(i); break;
+            default: break;                                                  // null
+        }
+        if (i % 7 != 6)
+            o.set(c_s, StringData(s));
+        std::string text = std::string(words[i % 10]) + " " + words[(i * 3) % 10] + " w" + std::to_string(i % 37);
+        o.set(c_f, StringData(text));
+        auto l = o.get_list<String>(c_l);
+        for (int j = 0; j < i % 4; ++j)
+            l.add(StringData(words[(i + j * 7) % 10]));
+        if (i % 3 == 0)
+            l.add(StringData(words[i % 10])); // a duplicate inside one list
+        if (i % 5 == 0)
+            o.set(c_m, Mixed(int64_t(i % 11)));
+        else if (i % 5 == 1)
+            o.set(c_m, Mixed(StringData(words[i % 10])));
+        o.set(c_i, int64_t((i * 7919) % 1500 - 700));
+    }
+    ix_report_tree("s after insert", *t, c_s);
+    ix_report_tree("f after insert", *t, c_f);
+    ix_report_tree("l after insert", *t, c_l);
+    ix_report_tree("m after insert", *t, c_m);
+    ix_report_tree("i after insert", *t, c_i);
+
+    auto* si = t->get_string_index(c_s);
+    std::printf("  count alpha %zu Beta %zu empty %zu null %zu long %zu\n", si->count(Mixed(StringData("alpha"))),
+                si->count(Mixed(StringData("Beta"))), si->count(Mixed(StringData(""))), si->count(Mixed()),
+                si->count(Mixed(StringData(long_a + "5"))));
+    std::printf("  find_first alpha %lld missing %lld\n", (long long)si->find_first(Mixed(StringData("alpha"))).value,
+                (long long)si->find_first(Mixed(StringData("nope"))).value);
+    for (const char* q : {"alpha", "BETA", "ÉPÉE", "über", "aaaa", "", "k1"}) {
+        std::vector<ObjKey> r1, r2;
+        si->find_all(r1, Mixed(StringData(q)), false);
+        si->find_all(r2, Mixed(StringData(q)), true);
+        std::string label = std::string("find_all '") + q + "'";
+        ix_print_keys(label.c_str(), r1);
+        ix_print_keys((label + " [c]").c_str(), r2);
+    }
+    {
+        std::vector<ObjKey> r;
+        si->find_all(r, Mixed(StringData(long_a + "7")), true);
+        ix_print_keys("find_all long [c]", r);
+        InternalFindResult res;
+        auto fr = si->find_all_no_copy(Mixed(StringData(long_a + "7")), res);
+        std::printf("  no_copy long: %d %zu %zu\n", int(fr), res.start_ndx, res.end_ndx);
+        fr = si->find_all_no_copy(Mixed(StringData("Beta")), res);
+        std::printf("  no_copy Beta: %d %zu %zu\n", int(fr), res.start_ndx, res.end_ndx);
+    }
+    auto* fi = t->get_string_index(c_f);
+    for (const char* q : {"alpha", "alpha beta", "gamma -delta", "w1*", "alpha -w3", "-alpha", "epee", "nothing here",
+                          "alpha -beta -gamma"}) {
+        std::vector<ObjKey> r;
+        std::string label = std::string("fulltext '") + q + "'";
+        db_report(label.c_str(), [&] {
+            fi->find_all_fulltext(r, StringData(q));
+        });
+        ix_print_keys(label.c_str(), r);
+    }
+    db_report("fulltext empty", [&] {
+        std::vector<ObjKey> r;
+        fi->find_all_fulltext(r, StringData(""));
+    });
+    db_report("fulltext exclude prefix", [&] {
+        std::vector<ObjKey> r;
+        fi->find_all_fulltext(r, StringData("alpha -bet*"));
+    });
+    {
+        auto q = t->where().equal(c_l, StringData("gamma"));
+        std::printf("  list query gamma %zu\n", q.count());
+        auto q2 = t->where().equal(c_m, Mixed(int64_t(3)));
+        std::printf("  mixed query 3 %zu\n", q2.count());
+        auto q3 = t->where().equal(c_i, int64_t(-700));
+        std::printf("  int query -700 %zu\n", q3.count());
+    }
+
+    // set / erase through the object API
+    for (int i = 0; i < 2600; i += 3) {
+        auto o = t->get_object(keys[i]);
+        if (i % 2)
+            o.set(c_s, StringData(std::string("re") + std::to_string(i % 50)));
+        else
+            o.set_null(c_s);
+        o.set(c_f, StringData(std::string(words[(i + 1) % 10]) + " new" + std::to_string(i % 5)));
+        o.get_list<String>(c_l).clear();
+        o.set(c_i, int64_t(i % 3));
+    }
+    ix_report_tree("s after set", *t, c_s);
+    ix_report_tree("f after set", *t, c_f);
+    ix_report_tree("l after set", *t, c_l);
+    ix_report_tree("i after set", *t, c_i);
+    for (int i = 0; i < 2600; i += 2)
+        t->remove_object(keys[i]);
+    ix_report_tree("s after erase", *t, c_s);
+    ix_report_tree("f after erase", *t, c_f);
+    ix_report_tree("l after erase", *t, c_l);
+    ix_report_tree("m after erase", *t, c_m);
+
+    // the full-word length limit (list-of-strings index)
+    db_report("long list string", [&] {
+        auto o = t->create_object_with_primary_key(int64_t(100000));
+        o.get_list<String>(c_l).add(StringData(std::string(300, 'x')));
+    });
+    // build an index over existing data (insert_bulk / insert_bulk_list)
+    t->remove_search_index(c_s);
+    t->remove_search_index(c_l);
+    t->add_search_index(c_s);
+    t->add_search_index(c_l);
+    ix_report_tree("s rebuilt", *t, c_s);
+    ix_report_tree("l rebuilt", *t, c_l);
+    t->clear();
+    ix_report_tree("s cleared", *t, c_s);
+    tr->commit();
+}
+
 int main()
 {
     if (std::getenv("RCT_CHILD")) {
@@ -8497,6 +8705,7 @@ int main()
     cluster_tree_checks();
     db_checks();
     transaction_checks();
+    index_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
