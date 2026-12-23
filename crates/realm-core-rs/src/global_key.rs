@@ -54,8 +54,6 @@ extern "C-unwind" {
     fn istream_sentry_c1(sentry: *mut u8, is: *mut u8, noskipws: bool);
     #[link_name = "_ZNSi3getERc"]
     fn istream_get(is: *mut u8, c: *mut u8) -> *mut u8;
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9push_backEc"]
-    fn string_push_back(s: *mut u8, c: i32);
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
     fn ios_clear(ios: *mut u8, state: i32);
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
@@ -262,7 +260,7 @@ pub unsafe extern "C-unwind" fn global_key_extract(is: *mut u8, key: *mut Global
             istream_get(is, &mut ch);
             let state = |is: *mut u8| *(ios_of(is).add(L::IosBase_M_streambuf_state) as *const i32);
             while state(is) & (L::IosState_failbit | L::IosState_badbit) == 0 {
-                string_push_back(sp, ch as i8 as i32);
+                crate::serializer::string_push_back(sp, ch as u8);
                 if ch == b'}' {
                     break;
                 }

@@ -3980,3 +3980,56 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
 
   Controls caught: dropping the `-1` in `LinksToNode<NotEqual>`'s list compare, error code
   1009 changed to 1008, and the IN-list description separator.
+
+## Unit 96 — to_json.cpp
+
+- Only three symbols that to_json.o defined first were strongly needed by the rest of the link
+  (`Obj::to_json`, `Mixed::to_json` and libstdc++'s `string::push_back`, which global_key.rs
+  and tokenizer.rs called out of line). Those two now use `serializer::string_push_back`.
+  The roughly 90 nlohmann template comdats are local to `Obj::set_json`, so nothing else
+  links them.
+- `Group::key2ndx_checked` is spelled `...Group15key2ndx_checked...`. The name is 15
+  characters, so a hand-written `16` mangling fails to link.
+- `Obj::get_collection_ptr` returns a `std::shared_ptr<CollectionBase>`, not a
+  `unique_ptr`. It uses a 24-byte `_Sp_counted_ptr` and is released through
+  `_Sp_counted_base::_M_release`.
+- GOTCHA (seen again): `drop(x)` on a Rust value that holds a live libstdc++ string
+  *moves* it first. A short string then frees a stack address ("free(): invalid
+  pointer"). Scope the guard, or dispose in place (`Temp::dispose` in to_json/parse.rs).
+- `set_json` = `nlohmann::json::parse(sv, nullptr, false)` plus a DOM walk. The parser
+  is mirrored in to_json/{parse,dom}.rs at the allocation level:
+  - DOM blocks: string 32, vector 24, map 48, map node 80. The map is a real libstdc++
+    red-black tree (`_Rb_tree_insert_and_rebalance` / `_Rb_tree_increment`), because
+    `_M_erase`'s free order follows the tree's shape.
+  - `json_value::destroy` flattens onto a `std::vector<basic_json>` stack: it reserves
+    the top container's size, children are pushed in iteration order, and each popped
+    item is cleared and then destroyed.
+  - Lexer: `token_string` is a `vector<char>`, and `token_buffer` is a string that grows
+    through `_M_mutate`. Literals and structural tokens never `reset()`, so
+    `token_string` keeps growing across them.
+  - `states` is a `vector<bool>` (one 8-byte word, then 16...). `ref_stack` is a
+    `vector<json*>`.
+  - Even with `allow_exceptions = false`, every error builds its message strings and a
+    `std::runtime_error`, whose COW string is libstdc++'s own (`-0` unsized frees in the
+    log). Temporaries are made right to left: the context string, `exception_message`,
+    then inside `create` the position string, `name()` and `w`, then the exception, then
+    the outer `get_token_string()`. They are destroyed in reverse.
+  - `parse(strict)` scans one more token after a failed `sax_parse_internal`, so a
+    second error message is built. The probe's allocation log confirmed this order for
+    every error path.
+  - Unsigned overflow becomes a float, not an error. Only a non-finite float takes the
+    406 path.
+- `j.get<std::string>()` is `from_json`'s copy *assignment* into an empty string, so a
+  16..29-byte value gets a 31-byte buffer. A `PathElement(const std::string&)` key copy
+  is exact. The inline `Dictionary(obj, col)` and `Lst<Mixed>(obj, col)` constructors are
+  shared with transaction/replicate.rs (`dictionary_finish`, `lst_mixed_finish`).
+- Probe `to_json_checks()`: Obj/Table/Group/schema and 19 Mixed values in all three
+  modes, including every link flavour, embedded objects, sets, dictionaries and nested
+  Mixed collections. It also runs `set_json` over about 95 documents: scalars, number
+  edges, escapes, surrogates, a BOM, nesting, duplicates and long keys, and every lexer
+  and parser error. Each prints its full allocation log.
+
+  Controls caught: an exact string copy instead of the `get<std::string>` assignment,
+  `_M_erase` walking left-first, and moving the outer token string ahead of `create`. The
+  last one needed a long overflowing float in the probe, because a short token string
+  is SSO and invisible.

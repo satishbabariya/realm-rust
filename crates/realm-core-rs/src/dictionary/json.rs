@@ -10,8 +10,8 @@ use crate::to_string::{ostream_insert, Ostream};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FunctionRef {
-    obj: *mut u8,
-    call: *const u8,
+    pub(crate) obj: *mut u8,
+    pub(crate) call: *const u8,
 }
 
 #[allow(clashing_extern_declarations)]
@@ -34,9 +34,9 @@ const DP_REF: usize = L::DummyParent_m_ref;
 const _: () = assert!(DP_SIZE == 104 && DP_OBJ == 32 && DP_REF == 96);
 
 /// `DummyParent parent(table, ref)` in a stack buffer.
-struct DummyParent([u64; DP_SIZE / 8]);
+pub(crate) struct DummyParent([u64; DP_SIZE / 8]);
 impl DummyParent {
-    unsafe fn new(t: TableRef, r: usize) -> Self {
+    pub(crate) unsafe fn new(t: TableRef, r: usize) -> Self {
         let mut d = DummyParent([0; DP_SIZE / 8]);
         let p = d.ptr();
         wr(p, 0, realm_rs_dict_vt_dummy_parent().add(0x10));
@@ -44,7 +44,7 @@ impl DummyParent {
         wr(p, DP_REF, r);
         d
     }
-    fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
 }

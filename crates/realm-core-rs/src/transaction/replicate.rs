@@ -46,7 +46,7 @@ const MIXED_LIST: u32 = 0x14;
 const MIXED_DICTIONARY: u32 = 0x16;
 
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
-type Obj = [u64; OBJ_WORDS];
+pub(crate) type Obj = [u64; OBJ_WORDS];
 const OBJ_COPY_BYTES: usize = 0x3d;
 
 /// `ColKey` attribute bits.
@@ -87,8 +87,8 @@ const PE_TYPE_KEY: i32 = L::PathElement_Type_key;
 const PE_TYPE_INDEX: i32 = 2;
 const _: () = assert!(PATH_ELEMENT_SIZE == 40 && PE_TYPE == 32 && PE_TYPE_KEY == 1 && L::PathElement_int_val == 0);
 
-const LST_MIXED_SIZE: usize = 0xe0;
-const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
+pub(crate) const LST_MIXED_SIZE: usize = 0xe0;
+pub(crate) const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
 /// `CollectionBaseImpl` members shared by both inline constructors.
 const CBI_OCP: usize = 0x10;
 const CBI_OBJ: usize = 0x30;
@@ -355,7 +355,7 @@ impl Drop for UniqueFn {
 }
 
 #[repr(C)]
-pub(super) struct TypeInfo([*const u8; 2]);
+pub(crate) struct TypeInfo([*const u8; 2]);
 unsafe impl Sync for TypeInfo {}
 #[repr(C)]
 struct TypeInfoSi([*const u8; 3]);
@@ -569,7 +569,7 @@ impl<const W: usize> Drop for Local<W> {
 }
 
 /// The stores of the inline `Lst<Mixed>(ColKey)` part of `Lst<Mixed>(obj, col)`.
-unsafe fn lst_mixed_init(p: *mut u8, col: i64) {
+pub(crate) unsafe fn lst_mixed_init(p: *mut u8, col: i64) {
     core::ptr::write_bytes(p, 0, LST_MIXED_SIZE);
     *fld::<*const u8>(p, 0) = vt(&raw const LST_MIXED_VTABLE, 0x10);
     *fld::<*const u8>(p, 8) = vt(&raw const LST_MIXED_VTABLE, 0x1d8);
@@ -582,6 +582,33 @@ unsafe fn lst_mixed_init(p: *mut u8, col: i64) {
     *fld::<u8>(p, 0xa4) = ((col as u64 >> 26) & 1) as u8;
     *fld::<*const u8>(p, 0xb8) = vt(&raw const LST_MIXED_VTABLE, 0x208);
     *fld::<u8>(p, 0xd0) = 1;
+}
+
+/// The rest of the inline `Lst<Mixed>(obj, col)` after [`lst_mixed_init`]:
+/// `check_column_type<Mixed>(col)` and `set_owner(obj, col)`.
+pub(crate) unsafe fn lst_mixed_finish(p: *mut u8, obj: &Obj, col: i64) {
+    if col != COL_NULL && col & COL_TYPE_MASK != COL_TYPE_MIXED {
+        check_column_type_mixed(col);
+    }
+    lstbase_impl_set_owner(p, obj, col);
+}
+
+/// `Dictionary(obj, col)`: `Dictionary(col, 1)` (by the caller, through
+/// [`dictionary_c1`]) then the inline `set_owner(obj, col)` and the
+/// constructor's `get_key_type()`.
+pub(crate) unsafe fn dictionary_finish(d: *mut u8, obj: &Obj, col: i64) {
+    core::ptr::copy_nonoverlapping(obj.as_ptr().cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
+    *fld::<*mut u8>(d, CBI_PARENT) = d.add(CBI_OCP);
+    *fld::<u64>(d, CBI_INDEX) = obj_build_index(obj, col);
+    if obj_truthy(obj) {
+        *fld::<*mut u8>(d, CBI_ALLOC) = obj_get_alloc(obj);
+    }
+    dictionary_get_key_type(d);
+}
+
+/// `Dictionary(ColKey, uint8_t)`.
+pub(crate) unsafe fn dictionary_ctor_col(d: *mut u8, col: i64, level: u8) {
+    dictionary_c1(d, col, level)
 }
 
 /// `void generate_properties_for_obj(Replication&, const Obj&, const ColInfo&)`
@@ -657,10 +684,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
                 let mut list = Local::<{ LST_MIXED_SIZE / 8 }>::new(d1);
                 lst_mixed_init(list.ptr(), col);
                 list.live = true;
-                if col != COL_NULL && col & COL_TYPE_MASK != COL_TYPE_MIXED {
-                    check_column_type_mixed(col);
-                }
-                lstbase_impl_set_owner(list.ptr(), obj, col);
+                lst_mixed_finish(list.ptr(), obj, col);
                 add_list_to_repl(list.ptr(), repl, update_embedded.take());
             } else if val.ty() == MIXED_DICTIONARY {
                 set(repl, table, col, key, Mixed::collection(MIXED_DICTIONARY), INSTR_SET);
@@ -672,13 +696,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
                 dictionary_c1(dict.ptr(), col, 1);
                 dict.live = true;
                 let d = dict.ptr();
-                core::ptr::copy_nonoverlapping(obj.as_ptr().cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
-                *fld::<*mut u8>(d, CBI_PARENT) = d.add(CBI_OCP);
-                *fld::<u64>(d, CBI_INDEX) = obj_build_index(obj, col);
-                if obj_truthy(obj) {
-                    *fld::<*mut u8>(d, CBI_ALLOC) = obj_get_alloc(obj);
-                }
-                dictionary_get_key_type(d);
+                dictionary_finish(d, obj, col);
                 add_dictionary_to_repl(d, repl, update_embedded.take());
             } else {
                 set(repl, table, col, key, val, INSTR_SET);

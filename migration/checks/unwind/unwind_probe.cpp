@@ -10370,6 +10370,266 @@ void query_engine_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query_engine child");
 }
 
+// --- to_json.cpp ---
+// The writers (Group/Table/Obj/Mixed to_json in all three modes) over every
+// column kind, links of every flavour and nested Mixed collections, and
+// Obj::set_json over valid and invalid documents. Each call's output and
+// exact allocation sequence are printed (the nlohmann parser's DOM, its
+// error strings and its teardown are all mirrored in the hybrid).
+
+static void tj_out(const char* label, const std::string& s)
+{
+    std::printf("    %s: %zu \"%s\"\n", label, s.size(), s.c_str());
+}
+
+template <class F>
+static void tj_write(const char* label, F f)
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        std::ostringstream os;
+        alloc_begin();
+        try {
+            f(os, realm::JSONOutputMode(mode));
+            g_alloc_log = false;
+        }
+        catch (const std::exception& e) {
+            g_alloc_log = false;
+            std::printf("    %s mode %d threw %s\n", label, mode, e.what());
+        }
+        std::printf("  %s mode %d: %s\n", label, mode, os.str().c_str());
+        std::printf("    allocs: %s\n", g_alloc_buf);
+    }
+}
+
+static void to_json_checks()
+{
+    using namespace realm;
+    std::printf("to_json:\n");
+    Group g;
+    auto E = g.add_table("class_E", Table::Type::Embedded);
+    auto ce_v = E->add_column(type_Int, "v");
+    auto B = g.add_table_with_primary_key("class_B", type_Int, "id");
+    auto cb_n = B->add_column(type_String, "n", true);
+    auto C = g.add_table_with_primary_key("class_C", type_String, "name");
+    auto D = g.add_table("class_D");
+    auto cd_x = D->add_column(type_Int, "x");
+    auto A = g.add_table("class_A");
+    auto ca_i = A->add_column(type_Int, "i");
+    auto ca_ni = A->add_column(type_Int, "ni", true);
+    auto ca_b = A->add_column(type_Bool, "b", true);
+    auto ca_s = A->add_column(type_String, "s", true);
+    auto ca_d = A->add_column(type_Double, "d", true);
+    auto ca_f = A->add_column(type_Float, "f", true);
+    auto ca_ts = A->add_column(type_Timestamp, "ts", true);
+    auto ca_dec = A->add_column(type_Decimal, "dec", true);
+    auto ca_oid = A->add_column(type_ObjectId, "oid", true);
+    auto ca_uu = A->add_column(type_UUID, "uu", true);
+    auto ca_bin = A->add_column(type_Binary, "bin", true);
+    auto ca_m = A->add_column(type_Mixed, "m", true);
+    auto ca_m2 = A->add_column(type_Mixed, "m2", true);
+    auto ca_lb = A->add_column(*B, "lb");
+    auto ca_ld = A->add_column(*D, "ld");
+    auto ca_le = A->add_column(*E, "le");
+    auto ca_llb = A->add_column_list(*B, "llb");
+    auto ca_lld = A->add_column_list(*D, "lld");
+    auto ca_li = A->add_column_list(type_Int, "li");
+    auto ca_ls = A->add_column_list(type_String, "ls", true);
+    auto ca_lm = A->add_column_list(type_Mixed, "lm", true);
+    auto ca_si = A->add_column_set(type_Int, "si");
+    auto ca_sb = A->add_column_set(*B, "sb");
+    auto ca_dm = A->add_column_dictionary(type_Mixed, "dm", true);
+    auto ca_db = A->add_column_dictionary(*B, "db");
+    auto ca_lle = A->add_column_list(*E, "lle");
+    for (int64_t k = 1; k <= 3; ++k)
+        B->create_object_with_primary_key(k).set(cb_n, k == 2 ? StringData() : StringData("b\"\n\t\\" + std::to_string(k)));
+    auto c1 = C->create_object_with_primary_key("c\x01one");
+    auto c2 = C->create_object_with_primary_key("c2");
+    for (int64_t k = 0; k < 3; ++k)
+        D->create_object().set(cd_x, k * 10);
+    auto bk = [&](int64_t pk) { return B->get_objkey_from_primary_key(pk); };
+
+    auto a0 = A->create_object();
+    auto a1 = A->create_object();
+    a1.set(ca_i, int64_t(-42));
+    a1.set(ca_ni, int64_t(7));
+    a1.set(ca_b, true);
+    a1.set(ca_s, StringData("quote\" back\\ nl\n cr\r tab\t ff\f bs\b ctl\x01 end and a longer tail"));
+    a1.set(ca_d, 3.141592653589793);
+    a1.set(ca_f, 2.5f);
+    a1.set(ca_ts, Timestamp(1700000000, 123456789));
+    a1.set(ca_dec, Decimal128("123.456E7"));
+    a1.set(ca_oid, ObjectId("0123456789abcdef01234567"));
+    a1.set(ca_uu, UUID("01234567-89ab-cdef-0123-456789abcdef"));
+    a1.set(ca_bin, BinaryData("binary\0data with a nul", 22));
+    a1.set(ca_m, Mixed(ObjLink(B->get_key(), bk(2))));
+    a1.set(ca_m2, Mixed(ObjLink(C->get_key(), c1.get_key())));
+    a1.set(ca_lb, bk(3));
+    a1.set(ca_ld, D->get_object(1).get_key());
+    a1.create_and_set_linked_object(ca_le).set(ce_v, int64_t(99));
+    {
+        auto l = a1.get_linklist(ca_llb);
+        l.add(bk(1));
+        l.add(bk(3));
+        auto l2 = a1.get_linklist(ca_lld);
+        l2.add(D->get_object(2).get_key());
+        auto li = a1.get_list<Int>(ca_li);
+        for (int i = 0; i < 5; ++i)
+            li.add(i * i - 3);
+        auto ls = a1.get_list<String>(ca_ls);
+        ls.add("x");
+        ls.add(StringData());
+        ls.add("y\"z");
+        auto lm = a1.get_list<Mixed>(ca_lm);
+        lm.add(Mixed(int64_t(1)));
+        lm.add(Mixed("str"));
+        lm.add(Mixed());
+        lm.add(Mixed(1.5));
+        lm.add(Mixed(Timestamp(5, 6)));
+        lm.add(Mixed(ObjLink(D->get_key(), D->get_object(0).get_key())));
+        lm.add(Mixed(BinaryData("ab", 2)));
+        lm.add(Mixed(UUID("01234567-89ab-cdef-0123-456789abcdef")));
+        auto si = a1.get_set<Int>(ca_si);
+        si.insert(5);
+        si.insert(-1);
+        auto sb = a1.get_linkset(ca_sb);
+        sb.insert(bk(2));
+        auto dm = a1.get_dictionary(ca_dm);
+        dm.insert("k1", 1);
+        dm.insert("k\"2", "v");
+        dm.insert("k3", Mixed(ObjLink(B->get_key(), bk(1))));
+        dm.insert("k4", Mixed());
+        auto db = a1.get_dictionary(ca_db);
+        db.insert("one", bk(1));
+        auto lle = a1.get_linklist(ca_lle);
+        lle.create_and_insert_linked_object(0).set(ce_v, int64_t(5));
+        lle.create_and_insert_linked_object(1).set(ce_v, int64_t(6));
+    }
+    // a2: nested Mixed collections in m and the mixed list
+    auto a2 = A->create_object();
+    a2.set_collection(ca_m, CollectionType::Dictionary);
+    {
+        auto top = a2.get_dictionary_ptr(ca_m);
+        top->insert("a", 1);
+        top->insert_collection("l", CollectionType::List);
+        auto l = top->get_list("l");
+        l->add(Mixed("deep"));
+        l->insert_collection(1, CollectionType::Dictionary);
+        l->get_dictionary(1)->insert("z", 2.0);
+    }
+    a2.set_collection(ca_m2, CollectionType::List);
+    a2.get_list_ptr<Mixed>(ca_m2)->add(Mixed(int64_t(3)));
+
+    tj_write("A a0", [&](std::ostream& os, JSONOutputMode m) { a0.to_json(os, m); });
+    tj_write("A a1", [&](std::ostream& os, JSONOutputMode m) { a1.to_json(os, m); });
+    tj_write("A a2", [&](std::ostream& os, JSONOutputMode m) { a2.to_json(os, m); });
+    tj_write("B table", [&](std::ostream& os, JSONOutputMode m) { B->to_json(os, m); });
+    tj_write("C table", [&](std::ostream& os, JSONOutputMode m) { C->to_json(os, m); });
+    tj_write("D table", [&](std::ostream& os, JSONOutputMode m) { D->to_json(os, m); });
+    tj_write("group", [&](std::ostream& os, JSONOutputMode m) { g.to_json(os, m); });
+    tj_write("schema", [&](std::ostream& os, JSONOutputMode) { g.schema_to_json(os); });
+    {
+        Mixed vals[] = {Mixed(),
+                        Mixed(int64_t(-5)),
+                        Mixed(true),
+                        Mixed(false),
+                        Mixed(1.0f / 3),
+                        Mixed(1.0 / 3),
+                        Mixed(-0.0),
+                        Mixed(1e300),
+                        Mixed("plain"),
+                        Mixed(StringData("esc\"\\\n", 6)),
+                        Mixed(BinaryData("\xff\x00\x10", 3)),
+                        Mixed(Timestamp(-1, -5)),
+                        Mixed(Timestamp(0, 0)),
+                        Mixed(Decimal128("-1.5")),
+                        Mixed(Decimal128(realm::null())),
+                        Mixed(ObjectId("ffffffffffffffffffffffff")),
+                        Mixed(UUID()),
+                        Mixed(ObjKey(17)),
+                        Mixed(ObjLink(TableKey(3), ObjKey(4)))};
+        int n = 0;
+        for (auto& v : vals) {
+            std::string label = "mixed " + std::to_string(n++);
+            tj_write(label.c_str(), [&](std::ostream& os, JSONOutputMode m) { v.to_json(os, m); });
+            std::ostringstream x, xp;
+            alloc_begin();
+            v.to_xjson(x);
+            v.to_xjson_plus(xp);
+            alloc_end(label.c_str());
+            tj_out("xjson", x.str());
+            tj_out("xjson+", xp.str());
+        }
+    }
+
+    // set_json
+    const char* docs[] = {
+        "null", "true", "false", "0", "-0", "42", "-42", "18446744073709551615", "18446744073709551616",
+        "-9223372036854775808", "-9223372036854775809", "1.5", "-1.5e10", "1E-3", "1e999", "-1e999", "1.000000000000000000000000e999", "[1, -2.50000000000000000000e+99999]", "0.0",
+        "\"\"", "\"short\"", "\"exactly fifteen\"", "\"sixteen chars!!!\"", "\"a string of twenty nine bytes\"",
+        "\"a considerably longer string of more than thirty bytes\"", "\"esc \\\" \\\\ \\/ \\b \\f \\n \\r \\t\"",
+        "\"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"", "\"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\"", "  \t\r\n 7 \n",
+        "\xef\xbb\xbf" "5", "[]", "{}", "[1,2,3]", "[null,true,\"x\",1.5,-3,[],{}]",
+        "{\"a\":1,\"b\":\"two\",\"c\":[1,{\"d\":null}],\"e\":{\"f\":{\"g\":[[],[[]]]}}}",
+        "{\"z\":1,\"a\":2,\"m\":3,\"b\":4,\"y\":5,\"c\":6,\"x\":7,\"d\":8,\"w\":9,\"e\":10}",
+        "{\"dup\":1,\"dup\":{\"x\":[1,2]},\"dup\":\"last\"}",
+        "{\"a key longer than fifteen bytes\":\"and a value longer than fifteen\",\"k\":[\"list item longer than "
+        "fifteen\"]}",
+        "[[[[[[[[[[1]]]]]]]]]]", "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]",
+        // errors
+        "", "   ", "nul", "tru", "fals", "[", "]", "{", "}", "[1,]", "[1 2]", "{\"a\"}", "{\"a\":}", "{\"a\":1,}",
+        "{1:2}", "{\"a\":1 \"b\":2}", "1 2", "\"unterminated", "\"bad \\x escape\"", "\"\\u12\"", "\"\\ud800\"",
+        "\"\\ud800\\u0041\"", "\"\\udc00\"", "\"ctl \x01 char\"", "\"nl \n char\"", "\"\x80\"", "\"\xc3\x28\"",
+        "\"\xe0\x80\x80\"", "\"\xed\xa0\x80\"", "\"\xf0\x80\x80\x80\"", "\"\xf4\x90\x80\x80\"", "\"\xf5\"",
+        "-", "-a", "01", "1.", "1.e5", "1e", "1e+", "+1", ".5", "\xef\xbb", "\xef\xbb\xbe", "@",
+        "[1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0 x]", "{\"a\":[1,{\"b\":[true,false,null,\"s\"]}],\"c\":@}",
+        "\"a long string before an error ..........\" x",
+    };
+    auto obj = A->create_object();
+    int n = 0;
+    for (auto d : docs) {
+        std::printf("  set_json %d \"%s\"\n", n++, d);
+        alloc_begin();
+        try {
+            obj.set_json(ca_m, d);
+            g_alloc_log = false;
+            std::ostringstream os;
+            obj.to_json(os, output_mode_json);
+            std::printf("    ok %s\n", os.str().c_str());
+        }
+        catch (const Exception& e) {
+            g_alloc_log = false;
+            std::printf("    threw %s code %d \"%s\"\n", typeid(e).name(), int(e.code()), e.what());
+        }
+        std::printf("    allocs: %s\n", g_alloc_buf);
+    }
+    // embedded NUL inside the view, and a non-Mixed column
+    {
+        alloc_begin();
+        try {
+            obj.set_json(ca_m, StringData("[1]\0garbage", 11));
+            g_alloc_log = false;
+            std::printf("  set_json nul: ok %s\n", obj.get_any(ca_m).is_type(type_List) ? "list" : "?");
+        }
+        catch (const Exception& e) {
+            g_alloc_log = false;
+            std::printf("  set_json nul: threw %d \"%s\"\n", int(e.code()), e.what());
+        }
+        std::printf("    allocs: %s\n", g_alloc_buf);
+        alloc_begin();
+        try {
+            obj.set_json(ca_i, "[1]");
+            g_alloc_log = false;
+            std::printf("  set_json on int: ok\n");
+        }
+        catch (const Exception& e) {
+            g_alloc_log = false;
+            std::printf("  set_json on int: threw %d \"%s\"\n", int(e.code()), e.what());
+        }
+        std::printf("    allocs: %s\n", g_alloc_buf);
+    }
+    std::fflush(stdout);
+}
+
 int main()
 {
     if (std::getenv("RDICT_CHILD")) {
@@ -10513,6 +10773,7 @@ int main()
     cluster_checks();
     dictionary_checks();
     query_engine_checks();
+    to_json_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
