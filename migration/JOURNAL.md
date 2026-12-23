@@ -3807,3 +3807,8 @@ Ported to `crates/realm-core-rs/src/link_translator.rs`.
   same primary keys under different ObjKeys, otherwise a wrong-key bug is invisible.
   Controls caught: inserting the unconverted dictionary value (only after the ObjKey
   shuffle was added), forward set erase order, and an extra vector reserve.
+- CI moved to rustc 1.100.1, which shifted the hybrid probe's heap layout. The group_writer
+  probe hashed DBLogger's message buffers, whose size includes `gen_log_id(this)` (the DB's
+  heap address, 1 to 5 digits), so the fingerprint differed by one byte between the two probe
+  executables. Those sizes (msg.size() + 1, recorded by GwLogger without allocating) now hash
+  as a fixed token. Run `rustup default` to CI's rustc before trusting a local unwind-check.

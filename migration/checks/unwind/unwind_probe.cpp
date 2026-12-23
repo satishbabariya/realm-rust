@@ -6734,10 +6734,27 @@ void encrypted_file_mapping_checks()
 // in-memory writer and the version-pinned free-list entries (backdate) are
 // driven here. Each commit prints the free-space figures, the evacuation
 // stage, the file size and hash, and the hash of the allocation sequence.
+// DBLogger prefixes "DB: <id> Thread <tid>: ", and the id comes from the DB's
+// heap address, so its digit count differs between the two probe executables.
+// The prefixed message's buffer sizes (msg.size() + 1) are therefore masked out
+// of the allocation fingerprint. A fixed array: recording must not allocate.
+static size_t g_gw_log_lens[32];
+static size_t g_gw_log_nlens = 0;
+
+static bool gw_is_log_len(size_t n)
+{
+    for (size_t i = 0; i < g_gw_log_nlens; ++i)
+        if (g_gw_log_lens[i] == n)
+            return true;
+    return false;
+}
+
 namespace {
 struct GwLogger : realm::util::Logger {
     void do_log(const realm::util::LogCategory&, Level level, const std::string& msg) override
     {
+        if (!gw_is_log_len(msg.size() + 1) && g_gw_log_nlens < 32)
+            g_gw_log_lens[g_gw_log_nlens++] = msg.size() + 1;
         if (msg.find("ompaction") == std::string::npos && msg.find("logical size") == std::string::npos)
             return;
         // Drop "DB: <hash> Thread <id>: ".
@@ -6771,9 +6788,26 @@ static uint64_t gw_file_fnv(const std::string& path, size_t& size)
 
 static uint64_t gw_alloc_fnv()
 {
+    // Tokens are "<sign><size> "; a size recorded by GwLogger hashes as "L".
     Fnv h;
-    for (size_t i = 0; i < g_alloc_len; ++i)
+    size_t i = 0;
+    while (i < g_alloc_len) {
+        size_t j = i + 1;
+        size_t n = 0;
+        while (j < g_alloc_len && g_alloc_buf[j] >= '0' && g_alloc_buf[j] <= '9')
+            n = n * 10 + size_t(g_alloc_buf[j++] - '0');
         h.add(uint64_t(uint8_t(g_alloc_buf[i])));
+        if (gw_is_log_len(n)) {
+            h.add(uint64_t('L'));
+        }
+        else {
+            for (size_t k = i + 1; k < j; ++k)
+                h.add(uint64_t(uint8_t(g_alloc_buf[k])));
+        }
+        for (; j < g_alloc_len && g_alloc_buf[j] == ' '; ++j)
+            h.add(uint64_t(' '));
+        i = j;
+    }
     return h.h;
 }
 
