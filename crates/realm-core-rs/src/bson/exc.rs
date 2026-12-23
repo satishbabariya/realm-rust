@@ -134,9 +134,45 @@ subclass_dtors! {
 
 // --- message construction ----------------------------------------------------
 
+/// A `std::string` built in place, destroyed when dropped only once armed
+/// (so a constructor that throws leaves nothing to destroy). Never moved
+/// after it is built.
+pub(crate) struct Slot([u64; 4], pub(crate) bool);
+impl Slot {
+    pub(crate) const fn new() -> Slot {
+        Slot([0; 4], false)
+    }
+    pub(crate) fn p(&mut self) -> *mut u8 {
+        self.0.as_mut_ptr().cast()
+    }
+    pub(crate) fn arm(&mut self) {
+        self.1 = true;
+    }
+    /// `std::string(bytes)` in place, then armed.
+    pub(crate) unsafe fn build(&mut self, bytes: &[u8]) {
+        std_string_from_bytes(self.p(), bytes);
+        self.arm();
+    }
+    pub(crate) unsafe fn bytes<'a>(&self) -> &'a [u8] {
+        s_bytes(self.0.as_ptr().cast())
+    }
+    /// Destroy now (in place).
+    pub(crate) unsafe fn dispose(&mut self) {
+        if self.1 {
+            self.1 = false;
+            std_string_dispose(self.p());
+        }
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        unsafe { self.dispose() }
+    }
+}
+
 /// A `std::string` temporary, disposed when dropped. A local string points
-/// into itself, so it is always built in place with `Temp::init` and never
-/// moved.
+/// into itself, so it is always built in place (see `Temp::unbuilt`) and
+/// never moved.
 pub(crate) struct Temp([u64; 4]);
 impl Temp {
     pub(crate) fn p(&mut self) -> *mut u8 {
@@ -156,11 +192,6 @@ impl Temp {
     /// place before the value can be dropped.
     pub(crate) const fn unbuilt() -> Temp {
         Temp([0; 4])
-    }
-    /// Construct in place into `slot` (never moved afterwards).
-    pub(crate) unsafe fn init<'a>(slot: &'a mut core::mem::MaybeUninit<Temp>, bytes: &[u8]) -> &'a mut Temp {
-        std_string_from_bytes(slot.as_mut_ptr().cast(), bytes);
-        slot.assume_init_mut()
     }
 }
 
@@ -192,21 +223,21 @@ fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
 /// left (`diagnostics`' empty string, the `ename` string, the name) and
 /// destroyed at the end of the statement.
 unsafe fn create_what(w: *mut u8, ename: &[u8], id: u64, what_arg: &[u8]) {
-    let mut diag = core::mem::MaybeUninit::<Temp>::uninit();
-    let diag = Temp::init(&mut diag, b"");
-    let mut en = core::mem::MaybeUninit::<Temp>::uninit();
-    let en = Temp::init(&mut en, ename);
-    let mut name = core::mem::MaybeUninit::<Temp>::uninit();
+    let mut diag = Slot::new();
+    diag.build(b"");
+    let mut en = Slot::new();
+    en.build(ename);
+    let mut name = Slot::new();
     {
         let mut buf = [0u8; 20];
         let ids = utoa(id, &mut buf);
-        concat(name.as_mut_ptr().cast(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
+        concat(name.p(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
+        name.arm();
     }
-    let name = name.assume_init_mut();
     concat(w, &[name.bytes(), diag.bytes(), what_arg]);
-    core::ptr::drop_in_place(name);
-    core::ptr::drop_in_place(en);
-    core::ptr::drop_in_place(diag);
+    name.dispose();
+    en.dispose();
+    diag.dispose();
 }
 
 /// `JSON_THROW(type_error::create(id, what_arg, nullptr))`: the exception
@@ -223,14 +254,14 @@ unsafe fn throw_simple(
     what_arg: &[u8],
 ) -> ! {
     let ex = PendingException::new(EX_SIZE);
-    let mut w = core::mem::MaybeUninit::<Temp>::uninit();
-    create_what(w.as_mut_ptr().cast(), ename, id, what_arg);
-    let w = w.assume_init_mut();
+    let mut w = Slot::new();
+    create_what(w.p(), ename, id, what_arg);
+    w.arm();
     let p = ex.ptr();
     runtime_error_c1(p.add(EX_M), s_ptr(w.p()));
     (p as *mut *const u8).write((tv as *const u8).add(16));
     (p.add(8) as *mut i32).write(id as i32);
-    core::ptr::drop_in_place(w);
+    w.dispose();
     ex.throw(ti, d1)
 }
 
@@ -270,11 +301,11 @@ unsafe extern "C" fn bson_error_d0(this: *mut u8) {
 /// parameter is destroyed before the throw.
 pub(crate) unsafe fn throw_bson_error(msg: &[u8]) -> ! {
     let ex = PendingException::new(16);
-    let mut s = core::mem::MaybeUninit::<Temp>::uninit();
-    let s = Temp::init(&mut s, msg);
+    let mut s = Slot::new();
+    s.build(msg);
     let p = ex.ptr();
     runtime_error_c1_string(p, s.p());
     (p as *mut *const u8).write((&realm_bson_BsonError_tv as *const u8).add(16));
-    core::ptr::drop_in_place(s);
+    s.dispose();
     ex.throw(&realm_bson_BsonError_ti, bson_error_d1)
 }

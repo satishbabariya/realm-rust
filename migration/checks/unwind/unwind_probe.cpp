@@ -11515,6 +11515,7 @@ static void bson_checks()
         "{\"a\":1,\"b\":\"two\",\"c\":[1,{\"d\":null}],\"e\":{\"f\":{\"g\":\"a string longer than 15\"},\"h\":[true]},"
         "\"k5\":5,\"k6\":6.5,\"k7\":\"seven\",\"k8\":[],\"k9\":{},\"a key that is longer than 15\":-1,\"k11\":11,"
         "\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k17\":17}",
+        "{\"key number 0\":0,\"key number 1\":1,\"key number 2\":2,\"key number 3\":3,\"key number 4\":4,\"key number 5\":5,\"key number 6\":6,\"key number 7\":7,\"key number 8\":8,\"key number 9\":9,\"key number 10\":10,\"key number 11\":11,\"key number 12\":12,\"key number 13\":13,\"key number 14\":14,\"key number 15\":15,\"key number 16\":16,\"key number 17\":17,\"key number 18\":18,\"key number 19\":19,\"key number 20\":20,\"key number 21\":21,\"key number 22\":22,\"key number 23\":23,\"key number 24\":24,\"key number 25\":25,\"key number 26\":26,\"key number 27\":27,\"key number 28\":28,\"key number 29\":29,\"key number 3\":\"dup past the small-size threshold\",\"key number 25\":[25]}",
         "{\"a\":1,\"a\":\"dup value longer than 15 chars\"}",
         "{\"\":1}",
         "{\"$unknown\":1}",

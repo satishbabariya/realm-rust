@@ -4395,3 +4395,22 @@ is its only gate (`bson_checks()`, in-process: the alloc log records sizes only)
   Controls caught: moving instead of deep-copying on `LinearMap` reallocation,
   indexing the document before converting the value, and dropping `stoi`'s int
   range check.
+
+### Unit 103 follow-up (PR 115 review)
+
+- In-place C++ temporaries now get an owner as soon as they are constructed,
+  so a throw (only `bad_alloc` here) destroys them the way C++ unwinding
+  would. `exc::Slot` is an armed in-place `std::string`. `TmpGuard` holds only
+  the address of a `Bson` built in zeroed storage, so dropping it never moves
+  the value. `ObjCopyGuard`/`ArrCopyGuard` cover `json_copy`, and
+  `ReallocGuard` mirrors `_M_realloc_insert`'s rollback order: the half-built
+  pair's key, the completed copies, the new element, then the block.
+- The upstream `noexcept` boundaries are kept with `cxx::noexcept`: the
+  `Bson(BsonArray&&)`, `Bson(BsonDocument&&)`, `Bson(const vector<char>&)` and
+  `Bson(const RegularExpression&)` constructors, `~basic_json`, and
+  `RegularExpression::operator==` / `BsonDocument::operator==`.
+- `h_find` scans linearly only up to libstdc++'s small-size threshold for
+  `std::hash<std::string>` (20). Past that it walks the cached hash's bucket.
+  Both return the same node and neither allocates. The probe now has a
+  30-key document with duplicate keys past the threshold. Control caught: a
+  wrong bucket index (the hybrid probe crashes).
