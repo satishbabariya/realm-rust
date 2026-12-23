@@ -319,16 +319,10 @@ const _: () = assert!(core::mem::size_of::<ObjLinkRet>() == 16);
 // cluster.o but which later, unported members also emit.
 core::arch::global_asm!(
     ".pushsection .text.realm_rs_cluster_thunks,\"ax\",@progbits",
-    ".weak _ZN5realm3LstINS_5MixedEED1Ev",
-    ".weak _ZN5realm9BPlusTreeINS_7ObjLinkEED1Ev",
     ".weak _ZN5realm14ArrayTypedLinkD1Ev",
-    ".weak _ZNK5realm9BPlusTreeINS_7ObjLinkEE12get_uncachedEm",
     ".weak _ZTVN5realm14ArrayTypedLinkE",
     // set.rs calls this inline getter directly; keep the reference weak so it
     // binds to a linked member's copy instead of extracting cluster.o.
-    ".weak _ZNK5realm14ArrayTypedLink3getEm",
-    ".weak _ZTVN5realm9BPlusTreeINS_7ObjLinkEEE",
-    ".weak _ZTVN5realm9BPlusTreeINS_7ObjLinkEE8LeafNodeE",
     ".hidden realm_rs_cl_lst_mixed_c1",
     ".globl realm_rs_cl_lst_mixed_c1",
     "realm_rs_cl_lst_mixed_c1:",
@@ -460,14 +454,14 @@ unsafe fn unreachable_code(line: i64) -> ! {
 
 /// `std::vector<T>` with `ES`-byte trivially copyable elements, viewed in place.
 #[repr(C)]
-struct RawVec {
+pub(crate) struct RawVec {
     begin: *mut u8,
     end: *mut u8,
     cap: *mut u8,
 }
 const _: () = assert!(core::mem::size_of::<RawVec>() == L::StdVector_SIZE);
 impl RawVec {
-    unsafe fn len(&self, es: usize) -> usize {
+    pub(crate) unsafe fn len(&self, es: usize) -> usize {
         (self.end as usize - self.begin as usize) / es
     }
     /// `_M_check_len(1, ...)`
@@ -485,7 +479,7 @@ impl RawVec {
         }
     }
     /// `insert(begin() + pos, value)` / `emplace_back` / `push_back`.
-    unsafe fn insert_at(&mut self, es: usize, pos: usize, v: *const u8) {
+    pub(crate) unsafe fn insert_at(&mut self, es: usize, pos: usize, v: *const u8) {
         let size = self.len(es);
         if self.end != self.cap {
             if pos == size {

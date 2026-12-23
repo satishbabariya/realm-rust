@@ -115,7 +115,7 @@ unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
 }
 
 #[inline]
-unsafe fn col_key(this: *const u8) -> i64 {
+pub(crate) unsafe fn col_key(this: *const u8) -> i64 {
     rd(this, COL_KEY)
 }
 fn col_type(ck: i64) -> i32 {
@@ -241,23 +241,23 @@ unsafe fn m_eq(a: &Mixed, b: &Mixed) -> bool {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct ObjLink {
-    key: i64,
-    table: u32,
-    _pad: u32,
+    pub(crate) key: i64,
+    pub(crate) table: u32,
+    pub(crate) _pad: u32,
 }
 const _: () = assert!(core::mem::size_of::<ObjLink>() == 16);
 const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
 const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
 
 impl ObjLink {
-    const NULL: ObjLink = ObjLink { key: -1, table: NULL_TABLE_KEY, _pad: 0 };
-    fn truthy(&self) -> bool {
+    pub(crate) const NULL: ObjLink = ObjLink { key: -1, table: NULL_TABLE_KEY, _pad: 0 };
+    pub(crate) fn truthy(&self) -> bool {
         self.table != NULL_TABLE_KEY && self.key != -1
     }
-    fn is_unresolved(&self) -> bool {
+    pub(crate) fn is_unresolved(&self) -> bool {
         self.key <= -2
     }
-    fn ne(&self, o: &ObjLink) -> bool {
+    pub(crate) fn ne(&self, o: &ObjLink) -> bool {
         self.key != o.key || self.table != o.table
     }
 }
@@ -278,31 +278,31 @@ const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
+    pub(crate) fn table_ref_arrow(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const u8, col: i64) -> u64;
+    pub(crate) fn obj_build_index(obj: *const u8, col: i64) -> u64;
     #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const u8) -> *mut u8;
+    pub(crate) fn obj_get_alloc(obj: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    fn collection_parent_d2(p: *mut u8);
+    pub(crate) fn collection_parent_d2(p: *mut u8);
     #[link_name = "_ZNK5realm16CollectionParent11check_levelEv"]
-    fn collection_parent_check_level(p: *const u8);
+    pub(crate) fn collection_parent_check_level(p: *const u8);
     #[link_name = "_ZN5realm16CollectionParent7set_keyERNS_14BPlusTreeMixedEm"]
-    fn collection_parent_set_key(tree: *mut u8, index: usize);
+    pub(crate) fn collection_parent_set_key(tree: *mut u8, index: usize);
     #[link_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
-    fn table_get_opposite_table_key(t: *const u8, col: i64) -> u32;
+    pub(crate) fn table_get_opposite_table_key(t: *const u8, col: i64) -> u32;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
+    pub(crate) fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
+    pub(crate) fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    fn table_remove_recursive(t: *mut u8, state: *mut u8);
+    pub(crate) fn table_remove_recursive(t: *mut u8, state: *mut u8);
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-    fn group_validate(g: *const u8, link: ObjLink);
+    pub(crate) fn group_validate(g: *const u8, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE"]
-    fn obj_replace_backlink(obj: *const u8, col: i64, old: ObjLink, new: ObjLink, state: *mut u8) -> bool;
+    pub(crate) fn obj_replace_backlink(obj: *const u8, col: i64, old: ObjLink, new: ObjLink, state: *mut u8) -> bool;
     #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
-    fn obj_remove_backlink(obj: *const u8, col: i64, link: ObjLink, state: *mut u8) -> bool;
+    pub(crate) fn obj_remove_backlink(obj: *const u8, col: i64, link: ObjLink, state: *mut u8) -> bool;
     #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
     fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
@@ -321,7 +321,7 @@ unsafe fn unreachable(line: i64) -> ! {
 
 /// The exception classes thrown here, by how they are constructed.
 #[derive(Clone, Copy)]
-enum Exc {
+pub(crate) enum Exc {
     /// `Exception(code, msg)`
     Exception,
     /// `InvalidArgument(code, msg)`
@@ -335,7 +335,7 @@ enum Exc {
 }
 
 #[cold]
-unsafe fn throw(kind: Exc, code: i32, msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw(kind: Exc, code: i32, msg: &[u8]) -> ! {
     use crate::error_codes::code;
     use crate::exceptions as E;
     let pe = PendingException::new(L::Exception_SIZE);
@@ -359,7 +359,7 @@ unsafe fn throw(kind: Exc, code: i32, msg: &[u8]) -> ! {
     }
 }
 #[cold]
-unsafe fn throw_stale(msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_stale(msg: &[u8]) -> ! {
     throw(Exc::StaleAccessor, 0, msg)
 }
 
@@ -368,7 +368,7 @@ unsafe fn throw_stale(msg: &[u8]) -> ! {
 // ---------------------------------------------------------------------------
 
 /// `check_parent()` + `m_parent`
-unsafe fn parent(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn parent(this: *const u8) -> *mut u8 {
     let p: *mut u8 = rd(this, PARENT);
     if p.is_null() {
         throw_stale(b"Collection has no owner");
@@ -376,7 +376,7 @@ unsafe fn parent(this: *const u8) -> *mut u8 {
     p
 }
 /// `get_alloc()`: `check_alloc()` + `*m_alloc`
-unsafe fn alloc(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn alloc(this: *const u8) -> *mut u8 {
     let a: *mut u8 = rd(this, ALLOC);
     if a.is_null() {
         throw_stale(b"Allocator not set");
@@ -385,45 +385,45 @@ unsafe fn alloc(this: *const u8) -> *mut u8 {
 }
 
 /// `Allocator::get_content_version()`
-unsafe fn alloc_content_version(a: *const u8) -> u64 {
+pub(crate) unsafe fn alloc_content_version(a: *const u8) -> u64 {
     (*(a.add(L::Allocator_m_content_versioning_counter) as *const core::sync::atomic::AtomicU64))
         .load(core::sync::atomic::Ordering::Acquire)
 }
 /// `Allocator::bump_content_version()`
-unsafe fn alloc_bump_content_version(a: *const u8) -> u64 {
+pub(crate) unsafe fn alloc_bump_content_version(a: *const u8) -> u64 {
     (*(a.add(L::Allocator_m_content_versioning_counter) as *const core::sync::atomic::AtomicU64))
         .fetch_add(1, core::sync::atomic::Ordering::AcqRel)
         + 1
 }
 
-unsafe fn cp_vcall_status(p: *mut u8) -> i32 {
+pub(crate) unsafe fn cp_vcall_status(p: *mut u8) -> i32 {
     let f: unsafe extern "C-unwind" fn(*const u8) -> i32 =
         core::mem::transmute(vfn(p, L::CollectionParent_update_if_needed_VSLOT));
     f(p)
 }
-unsafe fn cp_parent_version(p: *mut u8) -> u32 {
+pub(crate) unsafe fn cp_parent_version(p: *mut u8) -> u32 {
     let f: unsafe extern "C-unwind" fn(*const u8) -> u32 =
         core::mem::transmute(vfn(p, L::CollectionParent_parent_version_VSLOT));
     f(p)
 }
-unsafe fn cp_update_content_version(p: *mut u8) {
+pub(crate) unsafe fn cp_update_content_version(p: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*const u8) =
         core::mem::transmute(vfn(p, L::CollectionParent_update_content_version_VSLOT));
     f(p)
 }
-unsafe fn cp_get_table(p: *mut u8) -> TableRef {
+pub(crate) unsafe fn cp_get_table(p: *mut u8) -> TableRef {
     let f: unsafe extern "C-unwind" fn(*const u8) -> TableRef =
         core::mem::transmute(vfn(p, L::CollectionParent_get_table_VSLOT));
     f(p)
 }
-unsafe fn cp_get_object(p: *mut u8) -> *const u8 {
+pub(crate) unsafe fn cp_get_object(p: *mut u8) -> *const u8 {
     let f: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
         core::mem::transmute(vfn(p, L::CollectionParent_get_object_VSLOT));
     f(p)
 }
 
 /// `get_update_status()`
-unsafe fn get_update_status(this: *mut u8) -> i32 {
+pub(crate) unsafe fn get_update_status(this: *mut u8) -> i32 {
     let p: *mut u8 = rd(this, PARENT);
     let mut status = if p.is_null() { DETACHED } else { cp_vcall_status(p) };
     if status != DETACHED {
@@ -439,25 +439,25 @@ unsafe fn get_update_status(this: *mut u8) -> i32 {
 }
 
 /// `Base::update_content_version()`
-unsafe fn base_update_content_version(this: *mut u8) {
+pub(crate) unsafe fn base_update_content_version(this: *mut u8) {
     wr(this, CONTENT_VERSION, alloc_content_version(rd(this, ALLOC)));
 }
 
 /// `bump_content_version()`
-unsafe fn bump_content_version(this: *mut u8) {
+pub(crate) unsafe fn bump_content_version(this: *mut u8) {
     wr(this, CONTENT_VERSION, alloc_bump_content_version(rd(this, ALLOC)));
     cp_update_content_version(rd(this, PARENT));
 }
 
 /// `get_replication()`
-unsafe fn get_replication(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn get_replication(this: *const u8) -> *mut u8 {
     let t = cp_get_table(parent(this));
     let table = table_ref_arrow(&t);
     *rd::<*const *mut u8>(table, L::Table_m_repl)
 }
 
 /// `get_table_unchecked()`
-unsafe fn get_table_unchecked(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn get_table_unchecked(this: *const u8) -> *mut u8 {
     cp_get_table(parent(this)).ptr
 }
 
@@ -483,12 +483,12 @@ unsafe fn table_of_obj(this: *const u8) -> *mut u8 {
 }
 
 /// `replace_backlink(col_key, old, new, state)`
-unsafe fn replace_backlink(this: *const u8, old: ObjLink, new: ObjLink, state: *mut u8) -> bool {
+pub(crate) unsafe fn replace_backlink(this: *const u8, old: ObjLink, new: ObjLink, state: *mut u8) -> bool {
     let obj = cp_get_object(parent(this));
     obj_replace_backlink(obj, col_key(this), old, new, state)
 }
 /// `remove_backlink(col_key, old, state)`
-unsafe fn remove_backlink(this: *const u8, old: ObjLink, state: *mut u8) -> bool {
+pub(crate) unsafe fn remove_backlink(this: *const u8, old: ObjLink, state: *mut u8) -> bool {
     let obj = cp_get_object(parent(this));
     obj_remove_backlink(obj, col_key(this), old, state)
 }
@@ -516,12 +516,16 @@ pub(crate) struct Cascade {
 }
 const _: () = assert!(L::CascadeState_SIZE == 64 && L::CascadeState_m_mode == 0);
 impl Cascade {
-    fn strong() -> Self {
+    pub(crate) fn strong() -> Self {
+        Self::with_mode(L::CascadeState_Mode_Strong as u32)
+    }
+    /// `CascadeState(mode)`
+    pub(crate) fn with_mode(mode: u32) -> Self {
         let mut c = Cascade { buf: [0; 8] };
-        c.buf[0] = L::CascadeState_Mode_Strong as u32 as u64;
+        c.buf[0] = mode as u64;
         c
     }
-    fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr().cast()
     }
 }
@@ -561,7 +565,7 @@ fn dict_vt() -> *const u8 {
 }
 
 /// The default-constructed `Obj` at `o`.
-unsafe fn obj_default(o: *mut u8) {
+pub(crate) unsafe fn obj_default(o: *mut u8) {
     core::ptr::write_bytes(o, 0, 0x10);
     wr::<i64>(o, 0x10, -1);
     wr::<u64>(o, 0x18, 0);
@@ -1278,7 +1282,7 @@ pub unsafe extern "C-unwind" fn set_owner_obj(this: *mut u8, obj: *const u8, ck:
 
 /// `bool(obj)`: `m_table != nullptr`, a `ConstTableRef` comparison of both
 /// the pointer and the instance version against `{nullptr, 0}`.
-unsafe fn obj_truthy(obj: *const u8) -> bool {
+pub(crate) unsafe fn obj_truthy(obj: *const u8) -> bool {
     rd::<u64>(obj, 0) != 0 || rd::<u64>(obj, 8) != 0
 }
 

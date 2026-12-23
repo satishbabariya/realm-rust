@@ -169,7 +169,6 @@ extern "C-unwind" {
 // Weak-undefined thunks for the copy_replication.cpp.o-first comdats.
 core::arch::global_asm!(
     ".pushsection .text.realm_rs_link_translator_thunks,\"ax\",@progbits",
-    ".weak _ZN5realm3LstINS_6ObjKeyEED1Ev",
     ".hidden realm_rs_lt_lst_objkey_d1",
     ".globl realm_rs_lt_lst_objkey_d1",
     "realm_rs_lt_lst_objkey_d1:",

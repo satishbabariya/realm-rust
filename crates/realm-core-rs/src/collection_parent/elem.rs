@@ -252,10 +252,6 @@ macro_rules! tree_syms {
     ($($vt:ident, $lvt:ident, $tvt_sym:literal, $lvt_sym:literal, $get:literal, $fun:literal;)*) => {
         core::arch::global_asm!(
             $(
-                concat!(".weak ", $tvt_sym),
-                concat!(".weak ", $lvt_sym),
-                concat!(".weak ", $get),
-                concat!(".weak ", $fun),
                 concat!(".text\n.globl realm_rs_cp_", stringify!($vt), "\n.type realm_rs_cp_", stringify!($vt),
                     ",@function\n.p2align 4\nrealm_rs_cp_", stringify!($vt), ":\n    movq ", $tvt_sym,
                     "@GOTPCREL(%rip), %rax\n    ret"),

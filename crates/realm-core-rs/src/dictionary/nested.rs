@@ -18,12 +18,12 @@ use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, Printable, Sh
 
 /// `StableIndex(int64_t salt)`
 #[inline]
-pub(super) fn stable_index(salt: i64) -> u64 {
+pub(crate) fn stable_index(salt: i64) -> u64 {
     ((salt as i32 as u32 as u64) << 32) & !0xffff_ffffu64 | 0
 }
 /// `StableIndex::get_salt()`
 #[inline]
-pub(super) fn salt_of(index: u64) -> i64 {
+pub(crate) fn salt_of(index: u64) -> i64 {
     (index >> 32) as u32 as i32 as i64
 }
 const _: () = assert!(L::StableIndex_m_salt == 4 && L::StableIndex_SIZE == 8);
@@ -78,11 +78,24 @@ pub(crate) unsafe fn path_dispose(v: *mut u8) {
 
 /// `path.emplace_back(StringData)` (`_M_realloc_append` when full).
 pub(crate) unsafe fn path_emplace_back_string(v: *mut u8, s: StringData) {
+    path_emplace_back(v, |e| path_element_from_string(e, s))
+}
+
+/// `path.emplace_back(size_t ndx)`: a `PathElement` of type `index`.
+pub(crate) unsafe fn path_emplace_back_index(v: *mut u8, ndx: usize) {
+    path_emplace_back(v, |e| {
+        wr::<usize>(e, 0, ndx);
+        wr::<i32>(e, PE_TYPE, L::PathElement_Type_index);
+    })
+}
+
+/// `path.emplace_back(...)`, with `make` constructing the new element.
+unsafe fn path_emplace_back(v: *mut u8, make: impl FnOnce(*mut u8)) {
     let begin: *mut u8 = rd(v, 0);
     let end: *mut u8 = rd(v, 8);
     let cap: *mut u8 = rd(v, 16);
     if end != cap {
-        path_element_from_string(end, s);
+        make(end);
         wr(v, 8, end.add(PE_SIZE));
         return;
     }
@@ -104,7 +117,7 @@ pub(crate) unsafe fn path_emplace_back_string(v: *mut u8, s: StringData) {
         }
     }
     let g = FreeBlock(nb, len * PE_SIZE);
-    path_element_from_string(nb.add(n * PE_SIZE), s);
+    make(nb.add(n * PE_SIZE));
     core::mem::forget(g);
     // Relocate (PathElement's move constructor, then the old destructor).
     for i in 0..n {
@@ -156,7 +169,7 @@ pub(super) unsafe extern "C-unwind" fn print_mixed_cb(os: *mut u8, p: *const u8)
 }
 
 /// `throw IllegalOperation(util::format("Not a %1", type))`
-unsafe fn throw_not_a(ct: u32) -> ! {
+pub(crate) unsafe fn throw_not_a(ct: u32) -> ! {
     use crate::exceptions::IllegalOperation;
     let pe = PendingException::new(L::Exception_SIZE);
     let mut msg = StdStringObj::new();
@@ -198,13 +211,13 @@ extern "C" {
     #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
     static LST_MIXED_VTABLE: [*const u8; 0];
 }
-pub(super) fn vt_ocp() -> *const u8 {
+pub(crate) fn vt_ocp() -> *const u8 {
     (&raw const OCP_VTABLE).cast()
 }
-pub(super) fn vt_collection_base() -> *const u8 {
+pub(crate) fn vt_collection_base() -> *const u8 {
     (&raw const COLLECTION_BASE_VTABLE).cast()
 }
-fn vt_lst_mixed() -> *const u8 {
+pub(crate) fn vt_lst_mixed() -> *const u8 {
     (&raw const LST_MIXED_VTABLE).cast()
 }
 
@@ -273,7 +286,7 @@ pub(crate) unsafe fn lst_ctor_parent(l: *mut u8, parent: *mut u8, index: u64) {
 /// `Lst<Mixed>(ColKey col_key, uint8_t level)` at `l`, then
 /// `check_column_type<Mixed>(col_key)`. Returns false where that throws:
 /// the caller destroys the partial object and throws.
-unsafe fn lst_ctor_colkey(l: *mut u8, ck: i64, lvl: u8) -> bool {
+pub(crate) unsafe fn lst_ctor_colkey(l: *mut u8, ck: i64, lvl: u8) -> bool {
     core::ptr::write_bytes(l, 0, LST_SIZE);
     let vt = vt_lst_mixed();
     wr(l, 0, vt.add(0x10));
@@ -316,13 +329,13 @@ pub unsafe extern "C-unwind" fn insert_collection(this: *mut u8, path_elem: *con
 }
 
 /// `_Sp_counted_ptr_inplace<T>` layout: vptr, use/weak counts, then `T`.
-const INPLACE_OBJ: usize = 16;
+pub(crate) const INPLACE_OBJ: usize = 16;
 /// `.LC44`: use count 1, weak count 1.
-const COUNTS_ONE_ONE: u64 = 0x0000_0001_0000_0001;
+pub(crate) const COUNTS_ONE_ONE: u64 = 0x0000_0001_0000_0001;
 
 /// `__enable_shared_from_this_base(cb, p)` for a new owner `{obj, cb}`: when
 /// the `CollectionParent` subobject's weak_this has expired, point it here.
-unsafe fn enable_shared_from_this(cp: *mut u8, cb: *mut u8) {
+pub(crate) unsafe fn enable_shared_from_this(cp: *mut u8, cb: *mut u8) {
     let old: *mut u8 = rd(cp, 16);
     if !old.is_null() && rd::<i32>(old, 8) != 0 {
         return;
@@ -358,6 +371,13 @@ unsafe fn make_shared_copy(this: *const u8) -> [*mut u8; 2] {
 /// The `get_shared` lambda: `weak_from_this().lock()`, or a copy of this
 /// dictionary when it is not owned by a shared_ptr.
 unsafe fn get_shared(this: *mut u8) -> SharedPtr {
+    get_shared_with(this, make_shared_copy)
+}
+
+/// `get_shared` for a collection whose `CollectionParent` base is at `CP`
+/// (`Dictionary` and `Lst<Mixed>` agree), `copy` making the owned copy.
+pub(crate) unsafe fn get_shared_with(this: *mut u8, copy: unsafe fn(*const u8) -> [*mut u8; 2]) -> SharedPtr {
+    let make_shared_copy = copy;
     let wp: *mut u8 = rd(this, CP + 8);
     let wcb: *mut u8 = rd(this, CP + 16);
     if wcb.is_null() {
@@ -386,6 +406,20 @@ unsafe fn do_get_collection(ret: *mut [*mut u8; 2], this: *mut u8, path_elem: *c
     update(this);
     let shared = get_shared(this);
     let lvl = level(this).wrapping_add(1);
+    let ck = col_key(this);
+    make_nested(ret, shared, ck, lvl, dict, || build_index(this, path_key(path_elem)));
+}
+
+/// The rest of `do_get_collection<T>`: `std::make_shared<T>(col_key, lvl)`,
+/// then `ret->set_owner(shared, index())`.
+pub(crate) unsafe fn make_nested(
+    ret: *mut [*mut u8; 2],
+    shared: SharedPtr,
+    ck: i64,
+    lvl: u8,
+    dict: bool,
+    index: impl FnOnce() -> u64,
+) {
     let (obj, cb, size, vt) = if dict {
         (INPLACE_OBJ, 0, SIZE, rtti::sp_inplace_dictionary_vtable())
     } else {
@@ -397,7 +431,6 @@ unsafe fn do_get_collection(ret: *mut [*mut u8; 2], this: *mut u8, path_elem: *c
     wr(block, 0, vt.add(0x10));
     wr::<u64>(block, 8, COUNTS_ONE_ONE);
     let p = block.add(obj);
-    let ck = col_key(this);
     if dict {
         struct Undo(*mut u8);
         impl Drop for Undo {
@@ -429,7 +462,7 @@ unsafe fn do_get_collection(ret: *mut [*mut u8; 2], this: *mut u8, path_elem: *c
     }
     let rg = RetGuard(ret);
     enable_shared_from_this(p.add(CP), block);
-    let index = build_index(this, path_key(path_elem));
+    let index = index();
     // ret->set_owner(shared, index): `shared` is copied into the argument.
     let mut arg = [shared.0[0], shared.0[1]];
     if !arg[1].is_null() {
@@ -456,7 +489,7 @@ unsafe fn do_get_collection(ret: *mut [*mut u8; 2], this: *mut u8, path_elem: *c
 }
 
 /// The members a throwing `check_column_type<Mixed>` leaves to destroy.
-unsafe fn lst_partial_destroy(l: *mut u8) {
+pub(crate) unsafe fn lst_partial_destroy(l: *mut u8) {
     collection_parent_d2(l.add(LST_CP));
     collection_parent_d2(l.add(LST_OCP));
     wr(l, 0, vt_collection_base().add(0x10));
@@ -604,7 +637,7 @@ pub unsafe extern "C-unwind" fn get_short_path(ret: *mut u8, this: *const u8) ->
     ret
 }
 
-unsafe fn cp_add_index(p: *mut u8, path: *mut u8, index: *const u8) {
+pub(crate) unsafe fn cp_add_index(p: *mut u8, path: *mut u8, index: *const u8) {
     let f: unsafe extern "C-unwind" fn(*const u8, *mut u8, *const u8) =
         core::mem::transmute(vfn(p, L::CollectionParent_add_index_VSLOT));
     f(p, path, index)

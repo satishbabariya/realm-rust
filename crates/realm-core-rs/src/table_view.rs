@@ -964,6 +964,13 @@ unsafe fn write_eck(p: *mut u8, col: i64) {
 /// `void TableView::sort(ColKey, bool)`: `sort(SortDescriptor({{column}}, {ascending}))`.
 #[export_name = "_ZN5realm9TableView4sortENS_6ColKeyEb"]
 pub unsafe extern "C-unwind" fn table_view_sort_col(this: *mut u8, column: i64, ascending: i32) {
+    with_sort_descriptor_col(column, ascending as u8 & 1 != 0, |sd| table_view_sort(this, sd));
+}
+
+/// Builds `SortDescriptor({{column}}, {ascending})` (by-value arguments
+/// included), runs `f` on it, then destroys the descriptor and the
+/// arguments in the oracle's order.
+pub(crate) unsafe fn with_sort_descriptor_col(column: i64, ascending: bool, f: impl FnOnce(*mut u8)) {
     // Arguments are built right to left: std::vector<bool>{ascending} (one
     // word) first, then the column path.
     struct BVec([u64; 5]);
@@ -974,14 +981,14 @@ pub unsafe extern "C-unwind" fn table_view_sort_col(this: *mut u8, column: i64, 
     }
     let mut asc = BVec([0; 5]);
     let w = operator_new(8) as *mut u64;
-    *w = (ascending as u8 & 1) as u64;
+    *w = ascending as u64;
     // _Bvector_impl: _M_start {p, offset}, _M_finish {p, offset}, _M_end_of_storage
     asc.0 = [w as u64, 0, w as u64, 1, w.add(1) as u64];
     let mut path = ColumnPath::new(column);
     let mut sd = core::mem::MaybeUninit::<[u64; L::SortDescriptor_SIZE / 8]>::uninit();
     sort_descriptor_ctor(sd.as_mut_ptr().cast(), path.outer(), asc.0.as_mut_ptr().cast());
     let mut sd = DescTemp(sd.assume_init(), sort_descriptor_d1);
-    table_view_sort(this, sd.ptr());
+    f(sd.ptr());
 }
 
 /// `void TableView::distinct(DistinctDescriptor)`

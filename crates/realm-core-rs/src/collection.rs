@@ -162,9 +162,6 @@ extern "C-unwind" {
 
 core::arch::global_asm!(
     ".pushsection .text.realm_rs_collection_thunks,\"ax\",@progbits",
-    ".weak _ZN5realm9BPlusTreeINS_10StringDataEED1Ev",
-    ".weak _ZN5realm9BPlusTreeINS_5MixedEED1Ev",
-    ".weak _ZNK5realm9BPlusTreeINS_5MixedEE3getEm",
     ".hidden realm_rs_bpt_string_c1",
     ".globl realm_rs_bpt_string_c1",
     "realm_rs_bpt_string_c1:",
