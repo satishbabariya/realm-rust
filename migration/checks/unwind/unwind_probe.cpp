@@ -8587,6 +8587,163 @@ void index_checks()
     tr->commit();
 }
 
+// ---------------------------------------------------------------------------
+// link_translator.cpp: LinkTranslator::run() builds the collection accessor
+// for the origin column on its own stack (LnkLst / Lst<Mixed> / LnkSet /
+// Set<Mixed> / Dictionary) or forwards the column for a plain link or mixed
+// property; any other column type throws std::runtime_error. The translator
+// below prints what it is handed, then edits through the accessor so a wrongly
+// built accessor (owner, index, column, allocator) shows up as a different
+// file or a crash.
+// ---------------------------------------------------------------------------
+#include <realm/link_translator.hpp>
+#include <realm/set.hpp>
+#include <realm/dictionary.hpp>
+
+struct ProbeTranslator : realm::LinkTranslator {
+    realm::ObjKey target;
+    ProbeTranslator(realm::Obj o, realm::ColKey c, realm::ObjKey t)
+        : LinkTranslator(o, c)
+        , target(t)
+    {
+    }
+    void on_list_of_links(realm::LnkLst& l) override
+    {
+        std::printf("    list_of_links size %zu col %lld obj %lld:", l.size(), (long long)l.get_col_key().value,
+                    (long long)l.get_owner_key().value);
+        for (size_t i = 0; i < l.size(); ++i)
+            std::printf(" %lld", (long long)l.get(i).value);
+        std::printf("\n");
+        auto n = l.find_first(target);
+        if (n != realm::npos)
+            l.remove(n);
+        l.add(target);
+    }
+    void on_list_of_mixed(realm::Lst<realm::Mixed>& l) override
+    {
+        std::printf("    list_of_mixed size %zu:", l.size());
+        for (size_t i = 0; i < l.size(); ++i)
+            std::printf(" %s", l.get(i).to_string(64).c_str());
+        std::printf("\n");
+        l.insert(0, realm::Mixed(int64_t(77)));
+    }
+    void on_set_of_links(realm::LnkSet& s) override
+    {
+        std::printf("    set_of_links size %zu:", s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+            std::printf(" %lld", (long long)s.get(i).value);
+        std::printf("\n");
+        s.erase(target);
+    }
+    void on_set_of_mixed(realm::Set<realm::Mixed>& s) override
+    {
+        // Set<Mixed>::get is header-inline: call the out-of-line copy (which
+        // link_translator.cpp.o is the first to emit) through a volatile
+        // pointer-to-member so GCC cannot inline it.
+        static realm::Mixed (realm::Set<realm::Mixed>::* volatile getp)(size_t) const = &realm::Set<realm::Mixed>::get;
+        std::printf("    set_of_mixed size %zu:", s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+            std::printf(" %s", (s.*getp)(i).to_string(64).c_str());
+        std::printf("\n");
+        try {
+            (void)(s.*getp)(s.size() + 3);
+        }
+        catch (const std::exception& e) {
+            std::printf("    Set<Mixed>::get past end: %s\n", e.what());
+        }
+        s.insert(realm::Mixed(int64_t(5)));
+    }
+    void on_dictionary(realm::Dictionary& d) override
+    {
+        std::printf("    dictionary size %zu\n", d.size());
+        d.insert("added", realm::Mixed(target));
+    }
+    void on_link_property(realm::ColKey c) override
+    {
+        std::printf("    link_property col %lld value %lld\n", (long long)c.value,
+                    (long long)m_origin_obj.get<realm::ObjKey>(c).value);
+        m_origin_obj.set_null(c);
+    }
+    void on_mixed_property(realm::ColKey c) override
+    {
+        std::printf("    mixed_property col %lld value %s\n", (long long)c.value,
+                    m_origin_obj.get<realm::Mixed>(c).to_string(64).c_str());
+    }
+};
+
+void link_translator_checks()
+{
+    using namespace realm;
+    std::printf("link_translator:\n");
+    char tmpl[] = "/tmp/unwind_ltXXXXXX";
+    const std::string dir = mkdtemp(tmpl);
+    auto db = DB::create(make_in_realm_history(), dir + "/l.realm");
+    auto tr = db->start_write();
+    auto tt = tr->add_table("class_T");
+    auto t = tr->add_table("class_O");
+    ColKey c_link = t->add_column(*tt, "link");
+    ColKey c_mixed = t->add_column(type_Mixed, "mixed", true);
+    ColKey c_ll = t->add_column_list(*tt, "ll");
+    ColKey c_lm = t->add_column_list(type_Mixed, "lm", true);
+    ColKey c_sl = t->add_column_set(*tt, "sl");
+    ColKey c_sm = t->add_column_set(type_Mixed, "sm", true);
+    ColKey c_dl = t->add_column_dictionary(*tt, "dl");
+    ColKey c_int = t->add_column(type_Int, "int");
+    ColKey c_li = t->add_column_list(type_Int, "li");
+    ColKey c_ss = t->add_column_set(type_String, "ss");
+    ColKey c_str = t->add_column(type_String, "str");
+    std::vector<ObjKey> tk;
+    for (int i = 0; i < 6; ++i)
+        tk.push_back(tt->create_object().get_key());
+    for (int i = 0; i < 3; ++i) {
+        auto o = t->create_object();
+        o.set(c_link, tk[i]);
+        o.set(c_mixed, Mixed(ObjLink(tt->get_key(), tk[i + 1])));
+        auto ll = o.get_linklist(c_ll);
+        for (int j = 0; j <= i + 1; ++j)
+            ll.add(tk[j]);
+        auto lm = o.get_list<Mixed>(c_lm);
+        lm.add(Mixed(int64_t(i)));
+        lm.add(Mixed(StringData("s")));
+        lm.add(Mixed());
+        auto sl = o.get_linkset(c_sl);
+        for (int j = 0; j < 3; ++j)
+            sl.insert(tk[(i + j) % 6]);
+        auto sm = o.get_set<Mixed>(c_sm);
+        sm.insert(Mixed(int64_t(i * 10)));
+        sm.insert(Mixed(StringData("x")));
+        auto dl = o.get_dictionary(c_dl);
+        dl.insert("a", tk[i]);
+    }
+    for (ColKey c : {c_link, c_mixed, c_ll, c_lm, c_sl, c_sm, c_dl, c_int, c_li, c_ss, c_str}) {
+        for (auto o : *t) {
+            std::printf("  col %s obj %lld\n", t->get_column_name(c).data(), (long long)o.get_key().value);
+            ProbeTranslator pt(o, c, tk[1]);
+            alloc_begin();
+            try {
+                pt.run();
+                alloc_end("run");
+            }
+            catch (const std::runtime_error& e) {
+                alloc_end("run (threw)");
+                std::printf("    runtime_error: %s\n", e.what());
+            }
+        }
+    }
+    tr->commit();
+    auto rt = db->start_read();
+    auto t2 = rt->get_table("class_O");
+    for (auto o : *t2) {
+        std::printf("  after obj %lld: link %lld ll %zu lm %zu sl %zu sm %zu dl %zu\n", (long long)o.get_key().value,
+                    (long long)o.get<ObjKey>(c_link).value, o.get_linklist(c_ll).size(), o.get_list<Mixed>(c_lm).size(),
+                    o.get_linkset(c_sl).size(), o.get_set<Mixed>(c_sm).size(), o.get_dictionary(c_dl).size());
+    }
+    rt.reset();
+    tr.reset();
+    db.reset();
+    std::filesystem::remove_all(dir);
+}
+
 int main()
 {
     if (std::getenv("RCT_CHILD")) {
@@ -8706,6 +8863,7 @@ int main()
     db_checks();
     transaction_checks();
     index_checks();
+    link_translator_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
