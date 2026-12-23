@@ -29,6 +29,7 @@ const BPT_ERASE: usize = 0x10;
 /// `std::pair<size_t, bool>` (rax:rdx).
 #[repr(C)]
 pub(crate) struct Pair(usize, u64);
+const _: () = assert!(core::mem::size_of::<Pair>() == 16);
 
 /// `Set<Mixed>::iterator` as `find_impl` returns it.
 #[repr(C)]
@@ -434,6 +435,7 @@ pub(crate) struct Translator<E> {
 }
 const _: () = assert!(core::mem::offset_of!(Translator<()>, origin) == 8);
 const _: () = assert!(core::mem::offset_of!(Translator<()>, col) == 0x48);
+const _: () = assert!(core::mem::size_of::<Translator<()>>() == 0x50);
 
 impl<E> Translator<E> {
     pub(crate) unsafe fn new(vt: &'static [Slot; 9], origin: Obj, col: i64, extra: E) -> Self {
@@ -603,6 +605,7 @@ struct LrState {
     dest_orig: *const Obj,
     dest_replace: *const Obj,
 }
+const _: () = assert!(core::mem::size_of::<Translator<LrState>>() == 0x60);
 
 /// `LnkLst` built by `Obj::get_linklist(col)` in a stack buffer.
 struct LnkLstBuf([u64; L::LnkLst_SIZE / 8], bool);
@@ -778,6 +781,7 @@ struct EmState {
     dest_orig: Obj,
     dest_replace: Obj,
 }
+const _: () = assert!(core::mem::size_of::<Translator<EmState>>() == 0x50 + 2 * L::Obj_SIZE);
 
 pub(crate) unsafe extern "C-unwind" fn em_on_list_of_links(this: *mut u8, list: *mut u8) {
     let t = tr::<EmState>(this);

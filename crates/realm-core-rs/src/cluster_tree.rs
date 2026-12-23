@@ -702,7 +702,7 @@ unsafe extern "C" fn key_not_found_d1(this: *mut u8) {
 }
 
 /// `throw StaleAccessor(msg)`
-unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
+pub(crate) unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
     use crate::exceptions::StaleAccessor;
     let pe = PendingException::new(L::Exception_SIZE);
     let e = pe.ptr();

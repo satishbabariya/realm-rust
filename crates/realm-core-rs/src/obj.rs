@@ -981,6 +981,7 @@ pub struct OptBool {
     pub v: bool,
     pub engaged: bool,
 }
+const _: () = assert!(core::mem::size_of::<OptBool>() == 2);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OptF32 {
@@ -1002,6 +1003,7 @@ pub struct R2 {
     pub lo: u64,
     pub hi: u64,
 }
+const _: () = assert!(core::mem::size_of::<R2>() == 16);
 /// `Decimal128` returned in rax:rdx.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1009,6 +1011,7 @@ pub struct Dec {
     pub lo: u64,
     pub hi: u64,
 }
+const _: () = assert!(core::mem::size_of::<Dec>() == 16);
 
 /// `template <> int64_t Obj::_get<int64_t>(ColKey::Idx) const`
 #[export_name = "_ZNK5realm3Obj4_getIlEET_NS_6ColKey3IdxE"]

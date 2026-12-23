@@ -11031,6 +11031,388 @@ void obj_checks()
 }
 
 
+// --- collection_parent.cpp ---
+// Every Set<T> instantiation the hybrid now defines (the fifteen scalar
+// element types), reached only through the vtables the factory installs and
+// through volatile pointers-to-member (a plain call would bind to the probe's
+// own inline copies): inserts and erases (duplicates, nulls, the invalid-null
+// throw), lookups, the aggregates, sort/distinct, clones, clear, and a
+// detached accessor. Then the factories for every list/set/dictionary column
+// kind (including the "Property not a set" throw), PathElement/Path
+// printing, StablePath::is_prefix_of, generate_key and the nesting limit.
+// Each step prints its results and its exact allocation sequence.
+
+static std::string cp_mixed(const realm::Mixed& m)
+{
+    std::ostringstream os;
+    os << m;
+    return os.str();
+}
+static std::string cp_opt(const realm::util::Optional<realm::Mixed>& m)
+{
+    return m ? cp_mixed(*m) : std::string("none");
+}
+
+using CpCB = realm::CollectionBase;
+using CpSB = realm::SetBase;
+static decltype(&CpSB::size) volatile cp_size = &CpSB::size;
+static realm::Mixed (realm::Collection::*volatile cp_get_any)(size_t) const = &CpSB::get_any;
+static decltype(&CpSB::is_null) volatile cp_is_null = &CpSB::is_null;
+static decltype(&CpSB::find_any) volatile cp_find_any = &CpSB::find_any;
+static decltype(&CpSB::insert_any) volatile cp_insert_any = &CpSB::insert_any;
+static decltype(&CpSB::erase_any) volatile cp_erase_any = &CpSB::erase_any;
+static decltype(&CpSB::insert_null) volatile cp_insert_null = &CpSB::insert_null;
+static decltype(&CpSB::erase_null) volatile cp_erase_null = &CpSB::erase_null;
+static decltype(&CpSB::clear) volatile cp_clear = &CpSB::clear;
+static decltype(&CpSB::min) volatile cp_min = &CpSB::min;
+static decltype(&CpSB::max) volatile cp_max = &CpSB::max;
+static decltype(&CpSB::sum) volatile cp_sum = &CpSB::sum;
+static decltype(&CpSB::avg) volatile cp_avg = &CpSB::avg;
+static decltype(&CpSB::sort) volatile cp_sort = &CpSB::sort;
+static decltype(&CpSB::distinct) volatile cp_distinct = &CpSB::distinct;
+static decltype(&CpSB::clone) volatile cp_clone = &CpSB::clone;
+static decltype(&CpSB::clone_collection) volatile cp_clone_collection = &CpSB::clone_collection;
+
+static void cp_dump(const char* label, CpSB& s)
+{
+    size_t n = (s.*cp_size)();
+    std::printf("    %s size %zu:", label, n);
+    for (size_t i = 0; i < n; ++i)
+        std::printf(" %s%s", cp_mixed((s.*cp_get_any)(i)).c_str(), (s.*cp_is_null)(i) ? "(null)" : "");
+    std::printf("\n");
+}
+
+static void cp_aggs(CpSB& s)
+{
+    size_t ndx = 777, cnt = 777;
+    auto mn = (s.*cp_min)(&ndx);
+    std::printf("    min %s ndx %zu", cp_opt(mn).c_str(), ndx);
+    ndx = 777;
+    auto mx = (s.*cp_max)(&ndx);
+    std::printf(" max %s ndx %zu", cp_opt(mx).c_str(), ndx);
+    auto sm = (s.*cp_sum)(&cnt);
+    std::printf(" sum %s cnt %zu", cp_opt(sm).c_str(), cnt);
+    cnt = 777;
+    auto av = (s.*cp_avg)(&cnt);
+    std::printf(" avg %s cnt %zu\n", cp_opt(av).c_str(), cnt);
+    auto mn2 = (s.*cp_min)(nullptr);
+    auto sm2 = (s.*cp_sum)(nullptr);
+    std::printf("    min/sum without out-params %s %s\n", cp_opt(mn2).c_str(), cp_opt(sm2).c_str());
+}
+
+template <class T>
+static void cp_typed(CpSB& sb, T v, T nul)
+{
+    auto& s = static_cast<realm::Set<T>&>(sb);
+    static decltype(&realm::Set<T>::insert) volatile ins = &realm::Set<T>::insert;
+    static decltype(&realm::Set<T>::erase) volatile era = &realm::Set<T>::erase;
+    auto r1 = (s.*ins)(v);
+    auto r2 = (s.*ins)(v);
+    auto r3 = (s.*era)(v);
+    auto r4 = (s.*era)(v);
+    std::printf("    typed insert %zu/%d %zu/%d erase %zu/%d %zu/%d\n", r1.first, r1.second, r2.first, r2.second,
+                r3.first, r3.second, r4.first, r4.second);
+    try {
+        auto r = (s.*ins)(nul);
+        std::printf("    typed insert null %zu/%d\n", r.first, r.second);
+    }
+    catch (const realm::Exception& e) {
+        std::printf("    typed insert null threw %s code %d \"%s\"\n", typeid(e).name(), int(e.code()), e.what());
+    }
+}
+
+static void cp_set_ops(const char* label, realm::Obj& o, realm::ColKey col, const std::vector<realm::Mixed>& vals,
+                       void (*typed)(CpSB&))
+{
+    using namespace realm;
+    std::printf("  set %s:\n", label);
+    SetBasePtr sp;
+    gr_try("create", [&] {
+        sp = o.get_setbase_ptr(col);
+    });
+    CpSB& s = *sp;
+    gr_try("insert_any", [&] {
+        std::printf("   ");
+        for (auto& v : vals) {
+            auto r = (s.*cp_insert_any)(v);
+            std::printf(" %zu/%d", r.first, r.second);
+        }
+        auto r = (s.*cp_insert_null)();
+        std::printf(" null %zu/%d\n", r.first, r.second);
+    });
+    cp_dump("after insert", s);
+    gr_try("find_any", [&] {
+        std::printf("   ");
+        for (auto& v : vals)
+            std::printf(" %zd", ssize_t((s.*cp_find_any)(v)));
+        std::printf(" null %zd\n", ssize_t((s.*cp_find_any)(Mixed())));
+    });
+    const bool aggs = std::strcmp(label, "link") != 0; // the oracle aborts on Set<ObjKey>::sum
+    if (aggs)
+        gr_try("aggregates", [&] {
+            cp_aggs(s);
+        });
+    gr_try("sort/distinct", [&] {
+        std::vector<size_t> idx{9, 9, 9};
+        (s.*cp_sort)(idx, true);
+        std::printf("    asc");
+        for (auto i : idx)
+            std::printf(" %zu", i);
+        (s.*cp_sort)(idx, false);
+        std::printf(" desc");
+        for (auto i : idx)
+            std::printf(" %zu", i);
+        std::vector<size_t> d;
+        (s.*cp_distinct)(d, util::none);
+        std::printf(" distinct %zu", d.size());
+        (s.*cp_distinct)(d, false);
+        std::printf(" first %zu\n", d.empty() ? size_t(999) : d[0]);
+    });
+    gr_try("get out of range", [&] {
+        (void)(s.*cp_get_any)(1000);
+    });
+    gr_try("clone", [&] {
+        auto c = (s.*cp_clone)();
+        auto cc = (s.*cp_clone_collection)();
+        std::printf("    clone size %zu clone_collection size %zu use %ld\n", (c.get()->*cp_size)(),
+                    (static_cast<CpSB*>(cc.get())->*cp_size)(), cc.use_count());
+    });
+    gr_try("typed", [&] {
+        typed(s);
+    });
+    gr_try("erase_any", [&] {
+        std::printf("   ");
+        for (size_t i = 0; i < vals.size(); i += 2) {
+            auto r = (s.*cp_erase_any)(vals[i]);
+            std::printf(" %zd/%d", ssize_t(r.first), r.second);
+        }
+        auto r = (s.*cp_erase_null)();
+        std::printf(" null %zd/%d\n", ssize_t(r.first), r.second);
+    });
+    cp_dump("after erase", s);
+    gr_try("clear", [&] {
+        (s.*cp_clear)();
+        (s.*cp_clear)();
+        if (aggs)
+            cp_aggs(s);
+    });
+    cp_dump("after clear", s);
+}
+
+#define CP_TYPED(T, v, nul) [](CpSB& s) { cp_typed<T>(s, v, nul); }
+
+static void cp_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    const std::string path = "/tmp/unwind_cp_probe.realm";
+    DB::delete_files(path, nullptr, true);
+    auto db = DB::create(make_in_realm_history(), path);
+    auto tr = db->start_write();
+    TableRef t, b;
+    std::map<std::string, ColKey> c;
+    const std::pair<DataType, const char*> types[] = {
+        {type_Int, "int"},         {type_Bool, "bool"},     {type_Float, "float"},
+        {type_Double, "double"},   {type_String, "string"}, {type_Binary, "binary"},
+        {type_Timestamp, "ts"},    {type_Decimal, "dec"},   {type_ObjectId, "oid"},
+        {type_UUID, "uuid"},       {type_Mixed, "mixed"},
+    };
+    gr_try("schema", [&] {
+        b = tr->add_table("class_B");
+        b->add_column(type_Int, "x");
+        t = tr->add_table("class_T");
+        for (auto& [ty, name] : types) {
+            std::string n = name;
+            c["s" + n + "?"] = t->add_column_set(ty, "s" + n + "?", true);
+            if (ty != type_Mixed) {
+                c["s" + n] = t->add_column_set(ty, "s" + n, false);
+                c["l" + n] = t->add_column_list(ty, "l" + n, false);
+            }
+            c["l" + n + "?"] = t->add_column_list(ty, "l" + n + "?", true);
+            c["d" + n + "?"] = t->add_column_dictionary(ty, "d" + n + "?", true);
+        }
+        c["slink"] = t->add_column_set(*b, "slink");
+        c["llink"] = t->add_column_list(*b, "llink");
+        c["dlink"] = t->add_column_dictionary(*b, "dlink");
+        c["plain"] = t->add_column(type_Int, "plain");
+        for (int i = 0; i < 4; ++i)
+            b->create_object().set("x", int64_t(i));
+    });
+    Obj o = t->create_object();
+    const Timestamp ts1(100, 5), ts2(-3, 9), ts0(0, 0);
+    const ObjectId oid1("0123456789abcdef01234567"), oid2("00000000000000000000000a");
+    const UUID u1("01234567-89ab-cdef-0123-456789abcdef"), u2("00000000-0000-0000-0000-000000000002");
+    std::vector<Mixed> ints{int64_t(5), int64_t(-7), int64_t(5), int64_t(1) << 40, int64_t(0)};
+    std::vector<Mixed> bools{true, false, true};
+    std::vector<Mixed> floats{2.5f, -1.0f, 2.5f, 1e30f, 0.0f};
+    std::vector<Mixed> doubles{2.5, -1.0, 2.5, 1e300, -0.0};
+    std::vector<Mixed> tss{ts1, ts2, ts1, ts0};
+    std::vector<Mixed> decs{Decimal128(12), Decimal128("1.5"), Decimal128(12), Decimal128(-3)};
+    std::vector<Mixed> oids{oid1, oid2, oid1};
+    std::vector<Mixed> uuids{u1, u2, u1};
+    std::vector<Mixed> strs{StringData("abc"), StringData("a string longer than sixteen bytes"), StringData("abc")};
+    std::vector<Mixed> bins{BinaryData("b\0n", 3), BinaryData("xy", 2)};
+    std::vector<Mixed> mixeds{int64_t(3), StringData("m"), 2.5, Mixed(), int64_t(3)};
+    cp_set_ops("int", o, c["sint"], ints, CP_TYPED(int64_t, 42, 0));
+    cp_set_ops("int?", o, c["sint?"], ints, CP_TYPED(std::optional<int64_t>, 42, std::nullopt));
+    cp_set_ops("bool", o, c["sbool"], bools, CP_TYPED(bool, true, false));
+    cp_set_ops("bool?", o, c["sbool?"], bools, CP_TYPED(std::optional<bool>, false, std::nullopt));
+    cp_set_ops("float", o, c["sfloat"], floats, CP_TYPED(float, 9.5f, null::get_null_float<float>()));
+    cp_set_ops("float?", o, c["sfloat?"], floats, CP_TYPED(std::optional<float>, 9.5f, std::nullopt));
+    cp_set_ops("double", o, c["sdouble"], doubles, CP_TYPED(double, 9.5, null::get_null_float<double>()));
+    cp_set_ops("double?", o, c["sdouble?"], doubles, CP_TYPED(std::optional<double>, 9.5, std::nullopt));
+    cp_set_ops("ts", o, c["sts"], tss, CP_TYPED(Timestamp, Timestamp(7, 7), Timestamp()));
+    cp_set_ops("ts?", o, c["sts?"], tss, CP_TYPED(Timestamp, Timestamp(7, 7), Timestamp()));
+    cp_set_ops("dec", o, c["sdec"], decs, CP_TYPED(Decimal128, Decimal128(77), Decimal128(realm::null())));
+    cp_set_ops("dec?", o, c["sdec?"], decs, CP_TYPED(Decimal128, Decimal128(77), Decimal128(realm::null())));
+    cp_set_ops("oid", o, c["soid"], oids, CP_TYPED(ObjectId, ObjectId("ffffffffffffffffffffffff"), ObjectId()));
+    cp_set_ops("oid?", o, c["soid?"], oids, CP_TYPED(std::optional<ObjectId>, ObjectId("00000000000000000000000b"), std::nullopt));
+    cp_set_ops("uuid", o, c["suuid"], uuids, CP_TYPED(UUID, UUID("00000000-0000-0000-0000-000000000003"), UUID()));
+    cp_set_ops("uuid?", o, c["suuid?"], uuids, CP_TYPED(std::optional<UUID>, UUID("00000000-0000-0000-0000-000000000003"), std::nullopt));
+    cp_set_ops("string", o, c["sstring"], strs, [](CpSB&) {});
+    cp_set_ops("binary?", o, c["sbinary?"], bins, [](CpSB&) {});
+    cp_set_ops("mixed?", o, c["smixed?"], mixeds, [](CpSB&) {});
+    cp_set_ops("link", o, c["slink"], {}, [](CpSB&) {});
+
+    // Every factory branch.
+    for (auto& [name, col] : c) {
+        alloc_begin();
+        try {
+            auto cp = o.get_collection_ptr(col);
+            g_alloc_log = false;
+            std::printf("  collection %s: %s type %d size %zu use %ld allocs %zu fnv %016llx\n", name.c_str(),
+                        cp ? "made" : "null", cp ? int(cp->get_collection_type()) : -1, cp ? cp->size() : 0,
+                        cp.use_count(), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        }
+        catch (const std::exception& e) {
+            g_alloc_log = false;
+            std::printf("  collection %s threw %s\n", name.c_str(), e.what());
+        }
+        if (name[0] == 'l' || name[0] == 's') {
+            gr_try(("setbase " + name).c_str(), [&] {
+                auto sp = CollectionParent::get_setbase_ptr(col, 3);
+                std::printf("    setbase %s\n", sp ? "made" : "null");
+            });
+        }
+        if (name[0] == 'l' || name == "dmixed?") {
+            gr_try(("listbase " + name).c_str(), [&] {
+                auto lp = CollectionParent::get_listbase_ptr(col, 3);
+                std::printf("    listbase %s size %zu\n", lp ? "made" : "null", lp ? lp->size() : 0);
+            });
+        }
+    }
+
+    // A detached accessor: the object is gone.
+    {
+        Obj o2 = t->create_object();
+        auto sp = o2.get_setbase_ptr(c["sint"]);
+        CpSB& s = *sp;
+        (s.*cp_insert_any)(Mixed(int64_t(3)));
+        o2.remove();
+        gr_try("detached size/aggs", [&] {
+            std::printf("    size %zu\n", (s.*cp_size)());
+            cp_aggs(s);
+        });
+        gr_try("detached insert", [&] {
+            (s.*cp_insert_any)(Mixed(int64_t(4)));
+        });
+        gr_try("detached clear", [&] {
+            (s.*cp_clear)();
+        });
+    }
+
+    gr_try("path printing", [&] {
+        Path p{PathElement(c["sint"]), PathElement(0), PathElement(size_t(-1)), PathElement(17), PathElement("key"),
+               PathElement::AllTag{}};
+        std::ostringstream os;
+        os << p;
+        os << PathElement(5) << PathElement("k2");
+        os.width(4);
+        os << PathElement::AllTag{};
+        std::printf("    %s\n", os.str().c_str());
+        PathElement single(c["sint"]);
+        std::ostringstream os2;
+        os2 << single;
+        std::printf("    %s\n", os2.str().c_str());
+    });
+    gr_try("stable path", [&] {
+        StablePath a, bb, cc, dd;
+        a.push_back(StableIndex(c["sint"], 5));
+        a.push_back(StableIndex(9));
+        bb.push_back(StableIndex(c["sint"], 6));
+        bb.push_back(StableIndex(9));
+        bb.push_back(StableIndex(4));
+        cc.push_back(StableIndex(7));
+        dd.push_back(StableIndex(8));
+        std::printf("    %d %d %d %d %d\n", a.is_prefix_of(bb), bb.is_prefix_of(a), cc.is_prefix_of(dd),
+                    cc.is_prefix_of(cc), StablePath{}.is_prefix_of(a));
+    });
+    gr_try("generate_key", [&] {
+        std::printf("   ");
+        for (size_t sz : {size_t(0), size_t(15), size_t(16), size_t(4095), size_t(4096), size_t(1) << 40})
+            for (int i = 0; i < 3; ++i)
+                std::printf(" %lld", (long long)CollectionParent::generate_key(sz));
+        std::printf("\n");
+    });
+    gr_try("nested keys", [&] {
+        auto d = o.get_dictionary_ptr(c["dmixed?"]);
+        for (int i = 0; i < 20; ++i)
+            d->insert_collection("k" + std::to_string(i), i % 2 ? CollectionType::List : CollectionType::Dictionary);
+        auto sp = d->get_list("k1")->get_stable_path();
+        std::printf("    stable path len %zu", sp.size());
+        for (auto& e : sp)
+            std::printf(" %lld", (long long)e.get_salt());
+        std::printf("\n");
+    });
+    gr_try("nesting limit", [&] {
+        auto l = o.get_list_ptr<Mixed>(c["lmixed?"]);
+        l->clear();
+        l->insert_collection(0, CollectionType::List);
+        auto cur = l->get_list(0);
+        int depth = 1;
+        try {
+            for (; depth < 120; ++depth) {
+                cur->insert_collection(0, CollectionType::List);
+                cur = cur->get_list(0);
+            }
+        }
+        catch (const Exception& e) {
+            std::printf("    depth %d threw code %d \"%s\"\n", depth, int(e.code()), e.what());
+        }
+    });
+    tr->commit();
+    tr.reset();
+    db.reset();
+    DB::delete_files(path, nullptr, true);
+}
+
+void collection_parent_checks()
+{
+    std::printf("collection_parent:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "collection_parent fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RCP_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "collection_parent child");
+}
+
+
 // --- to_json.cpp ---
 // The writers (Group/Table/Obj/Mixed to_json in all three modes) over every
 // column kind, links of every flavour and nested Mixed collections, and
@@ -11299,6 +11681,12 @@ int main()
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
+    if (std::getenv("RCP_CHILD")) {
+        g_alloc_log = false;
+        cp_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
     if (std::getenv("ROBJ_CHILD")) {
         g_alloc_log = false;
         obj_child();
@@ -11449,6 +11837,7 @@ int main()
     to_json_checks();
     query_expression_checks();
     obj_checks();
+    collection_parent_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

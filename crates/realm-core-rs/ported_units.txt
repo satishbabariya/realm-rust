@@ -100,3 +100,4 @@ query_engine.cpp
 to_json.cpp
 query_expression.cpp
 obj.cpp
+collection_parent.cpp
