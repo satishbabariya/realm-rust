@@ -198,7 +198,7 @@ unsafe fn lnklst_default_at(p: *mut u8) {
     *fld::<*const u8>(p, 0) = vt(&raw const LNKLST_VTABLE, 0x10);
     *fld::<*const u8>(p, 8) = vt(&raw const LNKLST_VTABLE, 0x1d8);
     *fld::<*const u8>(p, LL_LIST) = vt(&raw const LST_OBJKEY_VTABLE, 0x10);
-    *fld::<*const u8>(p, LL_LIST + 8) = vt(&raw const LST_OBJKEY_VTABLE, 0x1a0);
+    *fld::<*const u8>(p, LL_LIST + 8) = vt(&raw const LST_OBJKEY_VTABLE, 0x190);
     *fld::<*const u8>(p, LL_LIST + LST_OCP) = vt(&raw const OCP_VTABLE, 0x10);
     *fld::<i64>(p, LL_LIST + LST_OBJ + 16) = L::ObjKey_null_value;
     *fld::<u64>(p, LL_LIST + LST_OBJ + 40) = u64::MAX;

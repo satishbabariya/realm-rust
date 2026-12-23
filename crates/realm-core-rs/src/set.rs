@@ -41,7 +41,7 @@ pub struct Mixed {
 impl Mixed {
     const NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
     /// `Mixed::is_type(t)` for the stored `type + 1`.
-    fn is(&self, t: i32) -> bool {
+    pub(crate) fn is(&self, t: i32) -> bool {
         self.m_type == (t + 1) as u32
     }
     fn link(&self) -> ObjLink {
@@ -75,8 +75,8 @@ pub struct InsertResult {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FunctionRef {
-    obj: *mut u8,
-    call: *const u8,
+    pub(crate) obj: *mut u8,
+    pub(crate) call: *const u8,
 }
 
 type InsertFun = unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize;
@@ -93,7 +93,7 @@ extern "C" {
     #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
     fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32;
     #[link_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
-    fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32);
+    pub(crate) fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32);
 }
 
 #[allow(clashing_extern_declarations)]
@@ -563,11 +563,11 @@ pub unsafe extern "C-unwind" fn binary_migration_resort(this: *mut u8) {
 // ---------------------------------------------------------------------------
 // Virtual CollectionBase / SetBase calls
 
-unsafe fn v_size(c: *const u8) -> usize {
+pub(crate) unsafe fn v_size(c: *const u8) -> usize {
     let f: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(c, L::CollectionBase_size_VSLOT));
     f(c)
 }
-unsafe fn v_get_any(c: *const u8, ndx: usize) -> Mixed {
+pub(crate) unsafe fn v_get_any(c: *const u8, ndx: usize) -> Mixed {
     let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed =
         core::mem::transmute(vfn(c, L::CollectionBase_get_any_VSLOT));
     let mut out = MaybeUninit::<Mixed>::uninit();

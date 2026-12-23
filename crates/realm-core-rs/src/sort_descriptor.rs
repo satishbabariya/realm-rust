@@ -1290,6 +1290,17 @@ unsafe fn sort_descriptor_copy(dst: *mut u8, src: *const u8) {
     *(dst as *mut *const u8) = (&raw const SORT_DESCRIPTOR_VTABLE).cast::<Slot>().add(2).cast();
 }
 
+/// `SortDescriptor::SortDescriptor(const SortDescriptor&)` out of line (its
+/// archive definers were list.o and table.o).
+#[export_name = "_ZN5realm14SortDescriptorC1ERKS0_"]
+pub unsafe extern "C-unwind" fn sort_descriptor_copy_c1(dst: *mut u8, src: *const u8) {
+    sort_descriptor_copy(dst, src)
+}
+#[export_name = "_ZN5realm14SortDescriptorC2ERKS0_"]
+pub unsafe extern "C-unwind" fn sort_descriptor_copy_c2(dst: *mut u8, src: *const u8) {
+    sort_descriptor_copy(dst, src)
+}
+
 /// `std::unique_ptr<BaseDescriptor> SortDescriptor::clone() const`
 #[export_name = "_ZNK5realm14SortDescriptor5cloneEv"]
 pub unsafe extern "C-unwind" fn sort_clone(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {

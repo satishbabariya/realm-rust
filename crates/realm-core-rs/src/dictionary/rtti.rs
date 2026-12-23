@@ -20,20 +20,8 @@ core::arch::global_asm!(include_str!("rtti.s"), options(att_syntax));
 
 core::arch::global_asm!(
     r#"
-    .weak _ZTVN5realm9BPlusTreeINS_10StringDataEEE
-    .weak _ZTVN5realm9BPlusTreeINS_10StringDataEE8LeafNodeE
-    .weak _ZTVN5realm9BPlusTreeIlEE
-    .weak _ZTVN5realm9BPlusTreeIlE8LeafNodeE
-    .weak _ZTVN5realm9BPlusTreeINS_5MixedEEE
-    .weak _ZTVN5realm9BPlusTreeINS_5MixedEE8LeafNodeE
-    .weak _ZTVN5realm14BPlusTreeMixedE
-    .weak _ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE
-    .weak _ZTVN5realm11DummyParentE
-    .weak _ZTVSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE
-    .weak _ZTVSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE
     .weak _ZTSSt19_Sp_make_shared_tag
     .weak _ZZNSt19_Sp_make_shared_tag5_S_tiEvE5__tag
-    .weak _ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_5MixedEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m
 
     .macro REALM_RS_DICT_GOT name, sym
     .text

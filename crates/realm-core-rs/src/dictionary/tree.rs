@@ -92,6 +92,12 @@ pub(crate) unsafe fn new_int(alloc: *const u8) -> *mut u8 {
 /// class's vptr.
 pub(crate) unsafe fn new_mixed(alloc: *const u8) -> *mut u8 {
     let p = operator_new(L::BPlusTreeMixed_SIZE);
+    construct_mixed(p, alloc);
+    p
+}
+
+/// `BPlusTreeMixed(alloc)` constructed in place at `p`.
+pub(crate) unsafe fn construct_mixed(p: *mut u8, alloc: *const u8) {
     base_init(p, realm_rs_dict_vt_bpt_mixed(), alloc);
     crate::array_mixed::ctor_complete(p.add(LEAF + LEAF_ARRAY), alloc);
     let lv = realm_rs_dict_vt_bpt_mixed_leaf();
@@ -104,7 +110,6 @@ pub(crate) unsafe fn new_mixed(alloc: *const u8) -> *mut u8 {
         lv.add(0x128),
     );
     wr::<*const u8>(p, 0, realm_rs_dict_vt_bptree_mixed().add(0x10));
-    p
 }
 
 /// `delete tree` (the virtual deleting destructor).

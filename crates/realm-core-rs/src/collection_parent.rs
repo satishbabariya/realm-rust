@@ -220,7 +220,7 @@ fn col_type(col: i64) -> i64 {
 
 /// `throw InvalidColumnKey()`
 #[cold]
-unsafe fn throw_invalid_column_key() -> ! {
+pub(crate) unsafe fn throw_invalid_column_key() -> ! {
     use crate::link_translator as lt;
     let e = PendingException::new(L::InvalidArgument_SIZE);
     let msg = b"Invalid column key";

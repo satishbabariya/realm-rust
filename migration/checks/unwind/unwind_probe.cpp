@@ -11156,7 +11156,7 @@ static void cp_set_ops(const char* label, realm::Obj& o, realm::ColKey col, cons
             cp_aggs(s);
         });
     gr_try("sort/distinct", [&] {
-        std::vector<size_t> idx{9, 9, 9};
+        std::vector<size_t> idx(12, 0);
         (s.*cp_sort)(idx, true);
         std::printf("    asc");
         for (auto i : idx)
@@ -12081,11 +12081,463 @@ void table_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "table child");
 }
 
+// ---------------------------------------------------------------------------
+// list.cpp (unit 101): Lst<T> for every element type through the LstBase
+// vtable (the slots are Rust in the hybrid), the typed members through
+// volatile pointers to members (GCC would inline the header bodies), the
+// string index kept in step by Lst<StringData>, Lst<Mixed> with nested
+// collections, assignment and JSON, and LnkLst (sorted views, unresolved
+// links, embedded targets, target removal). Every step prints its allocation
+// count and hash; the file is hashed at the end, so this runs in a child
+// without ASLR (see group_writer_checks).
+
+static std::string lst_any(const realm::Mixed& m)
+{
+    std::ostringstream os;
+    os << m;
+    return os.str();
+}
+
+static void lst_print(const char* tag, const realm::CollectionBase& l)
+{
+    std::printf("    %s size %zu:", tag, l.size());
+    for (size_t i = 0; i < l.size(); ++i)
+        std::printf(" %s", lst_any(l.get_any(i)).c_str());
+    std::printf("\n");
+}
+
+static void lst_aggs(const realm::CollectionBase& l)
+{
+    size_t n1 = 77, n2 = 77, n3 = 77, n4 = 77;
+    auto mn = l.min(&n1);
+    auto mx = l.max(&n2);
+    auto sm = l.sum(&n3);
+    auto av = l.avg(&n4);
+    auto show = [](const std::optional<realm::Mixed>& m) {
+        return m ? lst_any(*m) : std::string("none");
+    };
+    std::printf("    aggs min %s@%zu max %s@%zu sum %s/%zu avg %s/%zu\n", show(mn).c_str(), n1, show(mx).c_str(), n2,
+                show(sm).c_str(), n3, show(av).c_str(), n4);
+    auto mn0 = l.min(nullptr);
+    auto av0 = l.avg(nullptr);
+    std::printf("    aggs (no ndx) min %s avg %s\n", show(mn0).c_str(), show(av0).c_str());
+}
+
+static void lst_order(const realm::CollectionBase& l)
+{
+    std::vector<size_t> idx(12, 0);
+    l.sort(idx, true);
+    std::printf("    sort asc:");
+    for (auto i : idx)
+        std::printf(" %zu", i);
+    l.sort(idx, false);
+    std::printf(" desc:");
+    for (auto i : idx)
+        std::printf(" %zu", i);
+    l.distinct(idx, std::nullopt);
+    std::printf(" distinct:");
+    for (auto i : idx)
+        std::printf(" %zu", i);
+    l.distinct(idx, false);
+    std::printf(" distinct desc:");
+    for (auto i : idx)
+        std::printf(" %zu", i);
+    std::printf("\n");
+}
+
+static void lst_json(const char* tag, const realm::CollectionBase& l)
+{
+    std::ostringstream os;
+    l.to_json(os, realm::output_mode_json, [&](const realm::Mixed& m) {
+        os << "<link " << lst_any(m) << ">";
+    });
+    std::printf("    %s json %s\n", tag, os.str().c_str());
+}
+
+// Drives one list column through the virtual interface.
+static void lst_generic(realm::Obj o, realm::ColKey ck, const char* name, const std::vector<realm::Mixed>& vals,
+                        bool nullable)
+{
+    using namespace realm;
+    std::printf("  [%s]\n", name);
+    auto lp = o.get_listbase_ptr(ck);
+    LstBase& l = *lp;
+    gr_try("insert_any", [&] {
+        for (auto& v : vals)
+            l.insert_any(l.size(), v);
+        l.insert_any(0, vals[2]);
+        l.set_any(1, vals[0]);
+        std::printf("    type %d find %zu %zu null0 %d\n", int(l.get_data_type()), l.find_any(vals[1]),
+                    l.find_any(vals[3]), int(l.is_null(0)));
+        lst_print("after insert", l);
+    });
+    gr_try("nulls", [&] {
+        if (nullable) {
+            l.insert_null(2);
+            l.set_null(0);
+            std::printf("    find null %zu\n", l.find_any(Mixed()));
+        }
+        else {
+            l.set_null(0);
+        }
+    });
+    gr_try("insert_any null", [&] {
+        l.insert_any(0, Mixed());
+    });
+    gr_try("move swap", [&] {
+        l.move(0, l.size() - 1);
+        l.move(l.size() - 1, 1);
+        l.swap(0, 2);
+        l.swap(1, 1);
+        lst_print("moved", l);
+    });
+    gr_try("aggregates", [&] {
+        lst_aggs(l);
+        lst_order(l);
+    });
+    gr_try("json", [&] {
+        lst_json("list", l);
+    });
+    gr_try("clone", [&] {
+        auto c = l.clone();
+        auto cc = l.clone_collection();
+        std::printf("    clone %zu %zu %d\n", c->size(), cc->size(), int(cc->get_collection_type()));
+    });
+    gr_try("resize", [&] {
+        size_t n = l.size();
+        l.resize(n + 2);
+        lst_print("grown", l);
+        l.resize(3);
+        lst_print("shrunk", l);
+        l.remove(0, 1);
+        l.remove(1, 1);
+        lst_print("removed", l);
+    });
+    gr_try("get out of range", [&] {
+        (void)l.get_any(42);
+    });
+    gr_try("set out of range", [&] {
+        l.set_any(42, vals[0]);
+    });
+    gr_try("insert out of range", [&] {
+        l.insert_any(42, vals[0]);
+    });
+    gr_try("move out of range", [&] {
+        l.move(0, 42);
+    });
+    gr_try("swap out of range", [&] {
+        l.swap(42, 0);
+    });
+    gr_try("wrong type", [&] {
+        l.insert_any(0, Mixed(ObjectId()));
+    });
+    gr_try("clear", [&] {
+        l.clear();
+        lst_aggs(l);
+        lst_print("cleared", l);
+        l.insert_any(0, vals[1]);
+    });
+}
+
+template <class T>
+static void lst_typed(realm::Obj o, realm::ColKey ck, T a, T b)
+{
+    using namespace realm;
+    using L = Lst<T>;
+    void (L::*volatile add)(T) = &L::add;
+    void (L::*volatile ins)(size_t, T) = &L::insert;
+    T (L::*volatile set)(size_t, T) = &L::set;
+    T (L::*volatile get)(size_t) const = &L::get;
+    size_t (L::*volatile ff)(const T&) const = &L::find_first;
+    T (L::*volatile rem)(size_t) = &L::remove;
+    size_t (L::*volatile sz)() const = &L::size;
+    gr_try("typed", [&] {
+        L l = o.get_list<T>(ck);
+        (l.*add)(a);
+        (l.*ins)(0, b);
+        T old = (l.*set)(1, b);
+        std::printf("    typed size %zu old %s get %s find %zu %zu\n", (l.*sz)(), lst_any(Mixed(old)).c_str(),
+                    lst_any(Mixed((l.*get)(0))).c_str(), (l.*ff)(b), (l.*ff)(a));
+        T r = (l.*rem)(0);
+        std::printf("    typed removed %s size %zu\n", lst_any(Mixed(r)).c_str(), (l.*sz)());
+    });
+}
+
+static void lst_child()
+{
+    using namespace realm;
+    mallopt(M_PERTURB, 0x5a);
+    g_gr_dir = "/nonexistent";
+    const std::string path = "/tmp/unwind_lst_probe.realm";
+    DB::delete_files(path, nullptr, true);
+    auto db = DB::create(make_in_realm_history(), path);
+    auto tr = db->start_write();
+    TableRef p, t, e;
+    std::map<std::string, ColKey> c;
+    gr_try("schema", [&] {
+        p = tr->add_table_with_primary_key("class_P", type_Int, "id");
+        c["pn"] = p->add_column(type_String, "pn");
+        e = tr->add_table("class_E", Table::Type::Embedded);
+        c["ex"] = e->add_column(type_Int, "ex");
+        t = tr->add_table("class_T");
+        c["li"] = t->add_column_list(type_Int, "li");
+        c["li?"] = t->add_column_list(type_Int, "li?", true);
+        c["lb"] = t->add_column_list(type_Bool, "lb");
+        c["lb?"] = t->add_column_list(type_Bool, "lb?", true);
+        c["lf"] = t->add_column_list(type_Float, "lf");
+        c["lf?"] = t->add_column_list(type_Float, "lf?", true);
+        c["ld"] = t->add_column_list(type_Double, "ld");
+        c["ld?"] = t->add_column_list(type_Double, "ld?", true);
+        c["ls"] = t->add_column_list(type_String, "ls");
+        c["ls?"] = t->add_column_list(type_String, "ls?", true);
+        c["lbin"] = t->add_column_list(type_Binary, "lbin");
+        c["lbin?"] = t->add_column_list(type_Binary, "lbin?", true);
+        c["lts"] = t->add_column_list(type_Timestamp, "lts");
+        c["lts?"] = t->add_column_list(type_Timestamp, "lts?", true);
+        c["ldec"] = t->add_column_list(type_Decimal, "ldec");
+        c["ldec?"] = t->add_column_list(type_Decimal, "ldec?", true);
+        c["loid"] = t->add_column_list(type_ObjectId, "loid");
+        c["loid?"] = t->add_column_list(type_ObjectId, "loid?", true);
+        c["lu"] = t->add_column_list(type_UUID, "lu");
+        c["lu?"] = t->add_column_list(type_UUID, "lu?", true);
+        c["lm"] = t->add_column_list(type_Mixed, "lm", true);
+        c["ll"] = t->add_column_list(*p, "ll");
+        c["le"] = t->add_column_list(*e, "le");
+        t->add_search_index(c["ls"]);
+    });
+    std::vector<ObjKey> pk;
+    Obj o, o2;
+    gr_try("fill", [&] {
+        for (int i = 0; i < 6; ++i) {
+            Obj po = p->create_object_with_primary_key(int64_t(50 - i * 10));
+            po.set(c["pn"], StringData(i % 2 ? "odd" : "even"));
+            pk.push_back(po.get_key());
+        }
+        o = t->create_object();
+        o2 = t->create_object();
+    });
+    auto oid = [](int i) {
+        char hex[25];
+        std::snprintf(hex, sizeof hex, "%024x", i);
+        return ObjectId(hex);
+    };
+    auto uuid = [](int i) {
+        char us[37];
+        std::snprintf(us, sizeof us, "00000000-0000-0000-0000-%012x", i);
+        return UUID(us);
+    };
+    const char bin1[] = "b\0in";
+    const char bin2[] = "zz";
+    for (int pass = 0; pass < 2; ++pass) {
+        bool n = pass == 1;
+        auto k = [&](const char* base) {
+            return c[std::string(base) + (n ? "?" : "")];
+        };
+        auto nm = [&](const char* base) {
+            static std::string s;
+            s = std::string(base) + (n ? "?" : "");
+            return s.c_str();
+        };
+        lst_generic(o, k("li"), nm("li"), {Mixed(int64_t(5)), Mixed(int64_t(-3)), Mixed(int64_t(5)), Mixed(int64_t(1000))}, n);
+        lst_generic(o, k("lb"), nm("lb"), {Mixed(true), Mixed(false), Mixed(true), Mixed(false)}, n);
+        lst_generic(o, k("lf"), nm("lf"), {Mixed(1.5f), Mixed(-0.25f), Mixed(1.5f), Mixed(7.0f)}, n);
+        lst_generic(o, k("ld"), nm("ld"), {Mixed(2.5), Mixed(-1e10), Mixed(2.5), Mixed(0.125)}, n);
+        lst_generic(o, k("ls"), nm("ls"), {Mixed("beta"), Mixed("alpha"), Mixed("beta"), Mixed("")}, n);
+        lst_generic(o, k("lbin"), nm("lbin"),
+                    {Mixed(BinaryData(bin1, 4)), Mixed(BinaryData(bin2, 2)), Mixed(BinaryData(bin1, 4)), Mixed(BinaryData("", 0))}, n);
+        lst_generic(o, k("lts"), nm("lts"),
+                    {Mixed(Timestamp(10, 5)), Mixed(Timestamp(-3, 0)), Mixed(Timestamp(10, 5)), Mixed(Timestamp(99, 1))}, n);
+        lst_generic(o, k("ldec"), nm("ldec"),
+                    {Mixed(Decimal128("1.25")), Mixed(Decimal128(-7)), Mixed(Decimal128("1.25")), Mixed(Decimal128("1e3"))}, n);
+        lst_generic(o, k("loid"), nm("loid"), {Mixed(oid(3)), Mixed(oid(1)), Mixed(oid(3)), Mixed(oid(9))}, n);
+        lst_generic(o, k("lu"), nm("lu"), {Mixed(uuid(3)), Mixed(uuid(1)), Mixed(uuid(3)), Mixed(uuid(9))}, n);
+    }
+    gr_try("fresh aggregates", [&] {
+        Obj o3 = t->create_object();
+        for (const char* n : {"li", "li?", "lf?", "ld", "lts?", "ldec", "lm", "loid?"}) {
+            auto lp = o3.get_listbase_ptr(c[n]);
+            std::printf("    %s size %zu\n", n, lp->size());
+            lst_aggs(*lp);
+            std::vector<size_t> idx(3, 0);
+            lp->sort(idx, true);
+            lp->distinct(idx, std::nullopt);
+            std::printf("    sorted %zu\n", idx.size());
+        }
+        o3.remove();
+    });
+    std::printf("  [typed]\n");
+    lst_typed<int64_t>(o2, c["li"], 4, 9);
+    lst_typed<std::optional<int64_t>>(o2, c["li?"], std::optional<int64_t>(4), std::nullopt);
+    lst_typed<bool>(o2, c["lb"], true, false);
+    lst_typed<double>(o2, c["ld"], 1.0, -2.0);
+    lst_typed<StringData>(o2, c["ls"], StringData("q"), StringData("r"));
+    lst_typed<Timestamp>(o2, c["lts"], Timestamp(1, 1), Timestamp(2, 2));
+    lst_typed<ObjectId>(o2, c["loid"], oid(7), oid(8));
+    lst_typed<UUID>(o2, c["lu"], uuid(7), uuid(8));
+    lst_typed<Decimal128>(o2, c["ldec"], Decimal128(3), Decimal128(4));
+    gr_try("string index", [&] {
+        auto l = o2.get_list<StringData>(c["ls"]);
+        l.add("idx");
+        l.insert(0, "idx");
+        l.set(1, "other");
+        std::printf("    idx count %zu other %zu\n", t->where().equal(c["ls"], "idx").count(),
+                    t->where().equal(c["ls"], "other").count());
+        l.remove(0);
+        l.clear();
+        std::printf("    idx count %zu\n", t->where().equal(c["ls"], "idx").count());
+    });
+    std::printf("  [mixed]\n");
+    lst_generic(o, c["lm"], "lm", {Mixed(int64_t(5)), Mixed("str"), Mixed(2.5), Mixed(true)}, true);
+    gr_try("mixed nested", [&] {
+        auto l = o2.get_list<Mixed>(c["lm"]);
+        l.add(int64_t(1));
+        l.insert_collection(0, CollectionType::List);
+        l.insert_collection(1, CollectionType::Dictionary);
+        auto inner = l.get_list(0);
+        inner->add(Mixed("in"));
+        inner->insert_collection(1, CollectionType::List);
+        inner->get_list(1)->add(Mixed(int64_t(42)));
+        auto d = l.get_dictionary(1);
+        d->insert("k", Mixed(3.5));
+        l.add(Mixed(ObjLink(p->get_key(), pk[1])));
+        l.add(Mixed(pk[2]));
+        lst_print("nested", l);
+        lst_json("nested", l);
+        lst_aggs(l);
+        lst_order(l);
+        std::printf("    find link %zu path size %zu\n", l.find_any(Mixed(ObjLink(p->get_key(), pk[1]))),
+                    l.get_path().path_from_top.size());
+        l.set_collection(2, CollectionType::List);
+        l.get_list(2)->add(Mixed("replaced"));
+        lst_print("set_collection", l);
+    });
+    gr_try("mixed assign", [&] {
+        Lst<Mixed> a = o2.get_list<Mixed>(c["lm"]);
+        Lst<Mixed> b = o.get_list<Mixed>(c["lm"]);
+        std::printf("    sizes %zu %zu\n", a.size(), b.size());
+        b = a;
+        std::printf("    copy-assigned %zu\n", b.size());
+        Lst<Mixed> m = o.get_list<Mixed>(c["lm"]);
+        m = std::move(a);
+        std::printf("    move-assigned %zu\n", m.size());
+        m.remove(0);
+        std::printf("    after remove %zu %zu\n", m.size(), b.size());
+    });
+    gr_try("mixed nested errors", [&] {
+        auto l = o2.get_list<Mixed>(c["lm"]);
+        (void)l.get_list(l.size() - 1);
+    });
+    std::printf("  [links]\n");
+    gr_try("linklist", [&] {
+        auto ll = o.get_linklist(c["ll"]);
+        for (int i = 0; i < 5; ++i)
+            ll.add(pk[(i * 3) % 6]);
+        ll.insert(0, pk[4]);
+        ll.set(1, pk[5]);
+        lst_print("links", ll);
+        std::printf("    find %zu\n", ll.find_first(pk[4]));
+        auto tv = ll.get_sorted_view(c["pn"], false);
+        std::printf("    sorted by pn desc:");
+        for (size_t i = 0; i < tv.size(); ++i)
+            std::printf(" %lld", (long long)tv.get_key(i).value);
+        auto tv2 = ll.get_sorted_view(SortDescriptor({{p->get_primary_key_column()}}, {true}));
+        std::printf("\n    sorted by id:");
+        for (size_t i = 0; i < tv2.size(); ++i)
+            std::printf(" %lld", (long long)tv2.get_key(i).value);
+        std::printf("\n");
+        lst_json("links", ll);
+    });
+    gr_try("unresolved", [&] {
+        p->invalidate_object(pk[4]);
+        auto ll = o.get_linklist(c["ll"]);
+        lst_print("after invalidate", ll);
+        std::printf("    has unresolved %d size %zu\n", int(ll.has_unresolved()), ll.size());
+        p->create_object_with_primary_key(int64_t(10));
+        auto ll2 = o.get_linklist(c["ll"]);
+        lst_print("resurrected", ll2);
+    });
+    gr_try("remove target", [&] {
+        auto ll = o.get_linklist(c["ll"]);
+        ll.remove_target_row(0);
+        lst_print("target removed", ll);
+        std::printf("    P size %zu\n", p->size());
+        ll.remove(0);
+        ll.remove_all_target_rows();
+        std::printf("    P size %zu ll %zu\n", p->size(), ll.size());
+    });
+    gr_try("linklist out of range", [&] {
+        auto ll = o.get_linklist(c["ll"]);
+        ll.set(9, ObjKey());
+    });
+    gr_try("embedded", [&] {
+        auto le = o.get_linklist(c["le"]);
+        for (int i = 0; i < 3; ++i)
+            le.create_and_insert_linked_object(le.size()).set(c["ex"], int64_t(i * 11));
+        le.create_and_set_linked_object(1).set(c["ex"], int64_t(-1));
+        std::printf("    E size %zu le %zu\n", e->size(), le.size());
+        le.move(0, 2);
+        le.remove(0);
+        std::printf("    E size %zu le %zu\n", e->size(), le.size());
+        le.clear();
+        std::printf("    E size %zu\n", e->size());
+    });
+    gr_try("not a list", [&] {
+        Lst<int64_t> bad(o, p->get_primary_key_column());
+    });
+    gr_try("json rows", [&] {
+        std::ostringstream os;
+        o.to_json(os);
+        o2.to_json(os);
+        std::printf("    %s\n", os.str().c_str());
+    });
+    gr_try("commit and hash", [&] {
+        tr->commit_and_continue_as_read();
+        tr->verify();
+        BinaryData m = tr->write_to_mem();
+        std::printf("    image %zu fnv %016llx\n", m.size(), (unsigned long long)gr_bytes_fnv(m.data(), m.size()));
+        delete[] m.data();
+    });
+    tr.reset();
+    db.reset();
+    DB::delete_files(path, nullptr, true);
+}
+
+void list_checks()
+{
+    std::printf("list:\n");
+    std::fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        check(false, "list fork");
+        return;
+    }
+    if (pid == 0) {
+        if (personality(ADDR_NO_RANDOMIZE) == -1)
+            _exit(126);
+        setenv("RLST_CHILD", "1", 1);
+        setenv("GLIBC_TUNABLES", "glibc.malloc.tcache_count=0", 1);
+        execl("/proc/self/exe", "unwind_probe", static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    int st = 0;
+    pid_t w;
+    do {
+        w = waitpid(pid, &st, 0);
+    } while (w < 0 && errno == EINTR);
+    check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "list child");
+}
+
 int main()
 {
     if (std::getenv("RDICT_CHILD")) {
         g_alloc_log = false;
         dict_child();
+        std::fflush(stdout);
+        return failures ? 1 : 0;
+    }
+    if (std::getenv("RLST_CHILD")) {
+        g_alloc_log = false;
+        lst_child();
         std::fflush(stdout);
         return failures ? 1 : 0;
     }
@@ -12253,6 +12705,7 @@ int main()
     obj_checks();
     collection_parent_checks();
     table_checks();
+    list_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

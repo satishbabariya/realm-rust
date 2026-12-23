@@ -218,7 +218,7 @@ impl Leaf {
     }
 
     /// `arr.update_parent()`
-    pub(super) unsafe fn update_parent(self) {
+    pub(crate) unsafe fn update_parent(self) {
         self.base().update_parent();
     }
 
@@ -251,14 +251,14 @@ impl Leaf {
     }
 
     /// `set_spec<T>(arr, col_ndx)`: only `ArrayString` has a spec.
-    pub(super) unsafe fn set_spec(self, tree: *const u8, col_ndx: u32) {
+    pub(crate) unsafe fn set_spec(self, tree: *const u8, col_ndx: u32) {
         if self.kind == Kind::String {
             crate::cluster_tree::tree_set_spec(tree, self.p, col_ndx);
         }
     }
 
     /// `arr.create()`
-    pub(super) unsafe fn create(self) {
+    pub(crate) unsafe fn create(self) {
         let a = self.base();
         match self.kind {
             Kind::Int | Kind::BoolNull | Kind::Key | Kind::TypedLink => a.create(L::NodeHeader_type_Normal, false),
@@ -295,13 +295,13 @@ impl Leaf {
     }
 
     /// `arr.get_ref()`
-    pub(super) unsafe fn get_ref(self) -> usize {
+    pub(crate) unsafe fn get_ref(self) -> usize {
         self.base().r#ref()
     }
 
     /// `arr.insert(ndx, init_val.is_null() ? T::default_value(nullable) :
     /// init_val.get<U>())` (`do_insert_row<T>`).
-    pub(super) unsafe fn insert_value(self, ndx: usize, v: &Mixed, nullable: bool) {
+    pub(crate) unsafe fn insert_value(self, ndx: usize, v: &Mixed, nullable: bool) {
         let null = v.m_type == 0;
         let a = self.base();
         match self.kind {
@@ -379,7 +379,7 @@ impl Leaf {
     }
 
     /// `arr.add(T::default_value(nullable))` (`do_insert_column<T>`).
-    pub(super) unsafe fn add_default(self, nullable: bool) {
+    pub(crate) unsafe fn add_default(self, nullable: bool) {
         let a = self.base();
         match self.kind {
             Kind::Int | Kind::Key | Kind::Backlink => a.add(0),
@@ -422,7 +422,7 @@ impl Leaf {
     }
 
     /// `values.erase(ndx)` (`do_erase<T>`).
-    pub(super) unsafe fn erase(self, ndx: usize) {
+    pub(crate) unsafe fn erase(self, ndx: usize) {
         let a = self.base();
         match self.kind {
             Kind::Int | Kind::BoolNull | Kind::Key | Kind::Ref => a.erase(ndx),
@@ -448,7 +448,7 @@ impl Leaf {
     }
 
     /// `src.move(dst, ndx)` (`do_move<T>`).
-    pub(super) unsafe fn move_to(self, dst: Leaf, ndx: usize) {
+    pub(crate) unsafe fn move_to(self, dst: Leaf, ndx: usize) {
         let (a, d) = (self.base(), dst.base());
         match self.kind {
             Kind::Int | Kind::BoolNull | Kind::Key | Kind::Backlink | Kind::Ref => crate::array::move_to(a.0, d.0, ndx),
@@ -511,7 +511,7 @@ unsafe fn default_decimal(nullable: bool) -> Decimal128 {
 }
 
 /// `Node::init_from_mem(MemRef)` (inline).
-pub(super) unsafe fn node_init_from_mem(a: ArrayPtr, header: *mut u8, r: usize) {
+pub(crate) unsafe fn node_init_from_mem(a: ArrayPtr, header: *mut u8, r: usize) {
     *fld::<usize>(a.0, L::Array_m_ref) = r;
     a.set_data_field(header.add(8));
     a.set_size_field(crate::abi::array::get_size_from_header(header));
@@ -519,7 +519,7 @@ pub(super) unsafe fn node_init_from_mem(a: ArrayPtr, header: *mut u8, r: usize) 
 
 /// `BasicArray<T>::insert(ndx, value)` (`sizeof(T) == w`; `bits` is the value's
 /// bit pattern).
-unsafe fn basic_insert(a: ArrayPtr, ndx: usize, bits: u64, w: usize) {
+pub(crate) unsafe fn basic_insert(a: ArrayPtr, ndx: usize, bits: u64, w: usize) {
     a.copy_on_write();
     let old_size = a.size();
     crate::node::node_alloc(a.0, old_size + 1, w);
@@ -535,7 +535,7 @@ unsafe fn basic_insert(a: ArrayPtr, ndx: usize, bits: u64, w: usize) {
 }
 
 /// `BasicArray<T>::erase(ndx)` (inline in cluster.o).
-unsafe fn basic_erase(a: ArrayPtr, ndx: usize, w: usize) {
+pub(crate) unsafe fn basic_erase(a: ArrayPtr, ndx: usize, w: usize) {
     a.copy_on_write();
     let size = a.size();
     if ndx < size - 1 {
@@ -547,7 +547,7 @@ unsafe fn basic_erase(a: ArrayPtr, ndx: usize, w: usize) {
 }
 
 /// `BasicArray<T>::truncate(size)` (inline in cluster.o).
-unsafe fn basic_truncate(a: ArrayPtr, to_size: usize) {
+pub(crate) unsafe fn basic_truncate(a: ArrayPtr, to_size: usize) {
     a.copy_on_write();
     a.set_size_field(to_size);
     a.set_header_size(to_size);

@@ -192,57 +192,66 @@ unsafe fn new_tree<E: Elem>(alloc: *mut u8) -> *mut u8 {
 
 /// `BPlusTree<T>(alloc)` at `p` (the inline constructor's stores).
 pub(crate) unsafe fn construct_tree<E: Elem>(p: *mut u8, alloc: *mut u8) {
-    core::ptr::write_bytes(p, 0, E::TREE_SIZE);
+    core::ptr::write_bytes(p, 0, 0x40);
     let tv = E::tree_vt();
-    let lv = E::leaf_vt();
     wr(p, 0, tv.add(0x10));
     wr::<*mut u8>(p, 0x10, alloc);
     wr::<u64>(p, 0x30, u64::MAX);
     wr::<u64>(p, 0x38, u64::MAX);
-    wr::<*mut u8>(p, 0x48, p);
+    construct_leaf::<E>(p.add(0x40), p, alloc);
+}
+
+/// `BPlusTree<T>::LeafNode::LeafNode(BPlusTreeBase* tree)` (inline) at `n`:
+/// the `BPlusTreeLeaf` part, then `LeafArray(tree->get_alloc())`. The leaf
+/// array sits at `n + 0x10`; its secondary vptrs point into the node's own
+/// vtable.
+pub(crate) unsafe fn construct_leaf<E: Elem>(n: *mut u8, tree: *mut u8, alloc: *mut u8) {
+    core::ptr::write_bytes(n, 0, E::TREE_SIZE - 0x40);
+    let lv = E::leaf_vt();
+    wr::<*mut u8>(n, 0x08, tree);
     match E::LEAF {
         Leaf::Int => {
-            wr(p, 0x40, lv.add(0x10));
-            wr(p, 0x50, lv.add(0xa0));
-            wr(p, 0x88, lv.add(0xf8));
-            wr(p, 0xc0, lv.add(0x128));
-            wr::<*mut u8>(p, 0x68, alloc);
+            wr(n, 0x00, lv.add(0x10));
+            wr(n, 0x10, lv.add(0xa0));
+            wr(n, 0x48, lv.add(0xf8));
+            wr(n, 0x80, lv.add(0x128));
+            wr::<*mut u8>(n, 0x28, alloc);
         }
         Leaf::Float => {
-            wr(p, 0x40, lv.add(0x10));
-            wr(p, 0x50, lv.add(0xa0));
-            wr(p, 0x88, lv.add(0xe8));
-            wr::<*mut u8>(p, 0x68, alloc);
+            wr(n, 0x00, lv.add(0x10));
+            wr(n, 0x10, lv.add(0xa0));
+            wr(n, 0x48, lv.add(0xe8));
+            wr::<*mut u8>(n, 0x28, alloc);
         }
         Leaf::Fixed(d) => {
-            wr(p, 0x40, lv.add(0x10));
-            wr(p, 0x50, lv.add(0xa0));
-            wr(p, 0x58, lv.add(0xa0 + d));
-            wr(p, 0x90, lv.add(0xa0 + d + 0x40));
-            wr::<*mut u8>(p, 0x70, alloc);
+            wr(n, 0x00, lv.add(0x10));
+            wr(n, 0x10, lv.add(0xa0));
+            wr(n, 0x18, lv.add(0xa0 + d));
+            wr(n, 0x50, lv.add(0xa0 + d + 0x40));
+            wr::<*mut u8>(n, 0x30, alloc);
         }
         Leaf::Timestamp | Leaf::Mixed => {
-            wr(p, 0x40, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
+            wr(n, 0x00, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
             // ArrayTimestamp(alloc) / ArrayMixed(alloc) do not throw either.
             if matches!(E::LEAF, Leaf::Mixed) {
-                array_mixed_c2(p.add(0x50), alloc);
+                array_mixed_c2(n.add(0x10), alloc);
             } else {
-                array_timestamp_c2(p.add(0x50), alloc);
+                array_timestamp_c2(n.add(0x10), alloc);
             }
-            wr(p, 0x40, lv.add(0x10));
-            wr(p, 0x50, lv.add(0xa0));
-            wr(p, 0x58, lv.add(0xe8));
-            wr(p, 0x90, lv.add(0x128));
+            wr(n, 0x00, lv.add(0x10));
+            wr(n, 0x10, lv.add(0xa0));
+            wr(n, 0x18, lv.add(0xe8));
+            wr(n, 0x50, lv.add(0x128));
         }
         Leaf::Str | Leaf::Bin => {
-            wr(p, 0x40, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
+            wr(n, 0x00, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
             if matches!(E::LEAF, Leaf::Str) {
-                array_string_c2(p.add(0x50), alloc);
+                array_string_c2(n.add(0x10), alloc);
             } else {
-                array_binary_c2(p.add(0x50), alloc);
+                array_binary_c2(n.add(0x10), alloc);
             }
-            wr(p, 0x40, lv.add(0x10));
-            wr(p, 0x50, lv.add(0xa0));
+            wr(n, 0x00, lv.add(0x10));
+            wr(n, 0x10, lv.add(0xa0));
         }
     }
 }

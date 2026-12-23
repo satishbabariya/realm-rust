@@ -1,12 +1,3 @@
-    .weak _ZN5realm18CollectionBaseImplINS_14DictionaryBaseEE16update_child_refEmm
-    .weak _ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE11has_changedEv
-    .weak _ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE11is_attachedEv
-    .weak _ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE13get_child_refEm
-    .weak _ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE19get_collection_typeEv
-    .weak _ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE7get_objEv
-    .weak _ZTIN5realm18CollectionBaseImplINS_14DictionaryBaseEEE
-    .weak _ZThn8_N5realm18CollectionBaseImplINS_14DictionaryBaseEE16update_child_refEmm
-    .weak _ZThn8_NK5realm18CollectionBaseImplINS_14DictionaryBaseEE13get_child_refEm
     .section .data.rel.ro._ZTVN5realm10DictionaryE,"aw"
     .p2align 3
     .globl _ZTVN5realm10DictionaryE

@@ -55,6 +55,7 @@ extern "C" {
     static BPTREE_INT_LEAF_VTABLE: [*const u8; 0];
 }
 
+#[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm9BPlusTreeIlED1Ev"]
     fn bptree_int_dtor(this: *mut u8);

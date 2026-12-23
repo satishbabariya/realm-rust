@@ -196,6 +196,7 @@ unsafe extern "C-unwind" fn insert_int_cb(obj: *mut u8, node: *mut u8, ndx: usiz
     leaf.size()
 }
 
+#[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     /// `void BPlusTreeBase::bptree_insert(size_t, FunctionRef<size_t(BPlusTreeNode*, size_t)>)`.
     /// FunctionRef is `{void* obj; callback}`, passed in two registers (read
