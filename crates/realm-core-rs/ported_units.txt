@@ -106,3 +106,4 @@ list.cpp
 query.cpp
 util/bson/bson.cpp
 object-store/collection_notifications.cpp
+object-store/object_changeset.cpp
