@@ -54,7 +54,9 @@ pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) ->
 
 /// `void ArrayBigBlobs::add(BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm13ArrayBigBlobs3addENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn add(this: *mut u8, data: *const u8, size: usize, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn add(this: *mut u8, data: *const u8, size: usize, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let a = ArrayPtr(this);
     if data.is_null() {
         a.add(0); // Throws
@@ -69,7 +71,9 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, data: *const u8, size: usize,
 
 /// `void ArrayBigBlobs::set(size_t ndx, BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm13ArrayBigBlobs3setEmNS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, data: *const u8, size: usize, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, data: *const u8, size: usize, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let a = ArrayPtr(this);
     let r = a.get_as_ref(ndx);
 
@@ -90,7 +94,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, data: *const u8, 
             ar.init_from_mem(MemRef { addr: header, r#ref: r });
             ar.set_parent(a.as_array_parent(), ndx);
             let bs = ar.blob_size();
-            let new_ref = blob_replace(ar.0, 0, bs, data, size, add_zero_term); // Throws
+            let new_ref = blob_replace(ar.0, 0, bs, data, size, (add_zero_term) as u32); // Throws
             if new_ref != r {
                 a.set_as_ref(ndx, new_ref);
             }
@@ -100,7 +104,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, data: *const u8, 
             b.init_from_mem(MemRef { addr: header, r#ref: r });
             b.set_parent(a.as_array_parent(), ndx);
             let bs = b.blob_size();
-            let new_ref = blob_replace_ab(b.0, 0, bs, data, size, add_zero_term); // Throws
+            let new_ref = blob_replace_ab(b.0, 0, bs, data, size, (add_zero_term) as u32); // Throws
             if new_ref != r {
                 a.set_as_ref(ndx, new_ref);
             }
@@ -116,7 +120,9 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, data: *const u8, 
 
 /// `void ArrayBigBlobs::insert(size_t ndx, BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm13ArrayBigBlobs6insertEmNS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, data: *const u8, size: usize, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, data: *const u8, size: usize, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let a = ArrayPtr(this);
     if data.is_null() {
         a.insert(ndx, 0); // Throws
@@ -131,11 +137,13 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, data: *const u
 
 /// `size_t ArrayBigBlobs::count(BinaryData, bool, size_t, size_t) const noexcept`
 #[export_name = "_ZNK5realm13ArrayBigBlobs5countENS_10BinaryDataEbmm"]
-pub unsafe extern "C" fn count(this: *const u8, data: *const u8, size: usize, is_string: bool, begin: usize, end: usize) -> usize {
+pub unsafe extern "C" fn count(this: *const u8, data: *const u8, size: usize, is_string: u32, begin: usize, end: usize) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_string: bool = is_string as u8 != 0;
     let mut num_matches = 0;
     let mut begin_2 = begin;
     loop {
-        let ndx = find_first(this, data, size, is_string, begin_2, end);
+        let ndx = find_first(this, data, size, (is_string) as u32, begin_2, end);
         if ndx == NPOS {
             break;
         }
@@ -147,7 +155,9 @@ pub unsafe extern "C" fn count(this: *const u8, data: *const u8, size: usize, is
 
 /// `size_t ArrayBigBlobs::find_first(BinaryData, bool, size_t, size_t) const noexcept`
 #[export_name = "_ZNK5realm13ArrayBigBlobs10find_firstENS_10BinaryDataEbmm"]
-pub unsafe extern "C" fn find_first(this: *const u8, data: *const u8, value_size: usize, is_string: bool, begin: usize, mut end: usize) -> usize {
+pub unsafe extern "C" fn find_first(this: *const u8, data: *const u8, value_size: usize, is_string: u32, begin: usize, mut end: usize) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_string: bool = is_string as u8 != 0;
     let a = ArrayPtr(this.cast_mut());
     if end == NPOS {
         end = a.size();
@@ -232,14 +242,16 @@ pub unsafe extern "C-unwind" fn find_all(
     result: *mut u8,
     data: *const u8,
     size: usize,
-    is_string: bool,
+    is_string: u32,
     add_offset: usize,
     begin: usize,
     end: usize,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_string: bool = is_string as u8 != 0;
     let mut begin_2 = begin;
     loop {
-        let ndx = find_first(this, data, size, is_string, begin_2, end);
+        let ndx = find_first(this, data, size, (is_string) as u32, begin_2, end);
         if ndx == NPOS {
             break;
         }

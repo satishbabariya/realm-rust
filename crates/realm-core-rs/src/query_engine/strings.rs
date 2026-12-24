@@ -501,7 +501,9 @@ pub(crate) unsafe fn string_base_cluster_changed(this: *mut u8) {
 
 /// `void StringNodeEqualBase::init(bool)`
 #[export_name = "_ZN5realm19StringNodeEqualBase4initEb"]
-pub unsafe extern "C-unwind" fn string_node_equal_base_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn string_node_equal_base_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     // StringNodeBase::init
     parent_init(this, will_query_ranges);
     wr::<usize>(this, PN_PROBES, 0);

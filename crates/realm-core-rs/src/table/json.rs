@@ -49,7 +49,7 @@ pub unsafe extern "C-unwind" fn schema_to_json(t: *const u8, out: *mut Ostream) 
         put(out, b"\"");
     }
     put(out, b",\"tableType\":\"");
-    let o = table_type_out(out, rd::<u8>(t, TABLE_TYPE));
+    let o = table_type_out(out, rd::<u8>(t, TABLE_TYPE).into());
     put(o, b"\"");
     put(out, b",\"properties\":[");
     // `get_column_keys()`: a lazy range over a `ConstTableRef`.

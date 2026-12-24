@@ -158,11 +158,13 @@ pub(crate) unsafe fn init_header(
 pub unsafe extern "C-unwind" fn create_node(
     size: usize,
     alloc: *const u8,
-    context_flag: bool,
+    context_flag: u32,
     r#type: i32,
     wtype: i32,
     width: i32,
 ) -> MemRef {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let context_flag: bool = context_flag as u8 != 0;
     // `width` is passed as an int but calc_byte_size takes uint_least8_t.
     let byte_size_0 = calc_byte_size(wtype, size, (width as u8) as usize);
     let byte_size = byte_size_0.max(L::Node_initial_capacity);

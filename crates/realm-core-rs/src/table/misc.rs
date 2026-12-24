@@ -332,7 +332,9 @@ pub unsafe extern "C-unwind" fn migrate_col_keys(t: *mut u8) {
 
 /// `void Table::do_set_table_type(Type)`
 #[export_name = "_ZN5realm5Table17do_set_table_typeENS0_4TypeE"]
-pub unsafe extern "C-unwind" fn do_set_table_type(t: *mut u8, table_type: u8) {
+pub unsafe extern "C-unwind" fn do_set_table_type(t: *mut u8, table_type: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let table_type: u8 = table_type as u8;
     let top = arr(t, TOP);
     while top.size() <= TOP_FLAGS {
         top.add(0);
@@ -345,7 +347,7 @@ pub unsafe extern "C-unwind" fn do_set_table_type(t: *mut u8, table_type: u8) {
 }
 
 unsafe extern "C-unwind" fn print_table_type_cb(os: *mut Ostream, p: *const u8) {
-    table_type_out(os, *p);
+    table_type_out(os, (*p).into());
 }
 fn p_sd(s: StringData) -> Printable {
     unsafe { p_bytes(core::slice::from_raw_parts(s.data, s.size)) }
@@ -356,7 +358,10 @@ fn p_type(p: *const u8) -> Printable {
 
 /// `void Table::set_table_type(Type, bool)`
 #[export_name = "_ZN5realm5Table14set_table_typeENS0_4TypeEb"]
-pub unsafe extern "C-unwind" fn set_table_type(t: *mut u8, table_type: u8, handle_backlinks: bool) {
+pub unsafe extern "C-unwind" fn set_table_type(t: *mut u8, table_type: u32, handle_backlinks: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let table_type: u8 = table_type as u8;
+    let handle_backlinks: bool = handle_backlinks as u8 != 0;
     let cur = super::objects::table_type(t);
     if table_type == cur {
         return;
@@ -366,7 +371,7 @@ pub unsafe extern "C-unwind" fn set_table_type(t: *mut u8, table_type: u8, handl
         let args = [p_sd(n), p_type(fld::<u8>(t, TABLE_TYPE)), p_type(&table_type)];
         super::objects::throw_logic_error_fmt(crate::error_codes::code::MigrationFailed, c"Cannot change '%1' from %2 to %3", &args);
     }
-    set_embedded(t, table_type == TYPE_EMBEDDED, handle_backlinks);
+    set_embedded(t, (table_type == TYPE_EMBEDDED) as u32, (handle_backlinks) as u32);
 }
 
 struct EmbedCtx {
@@ -452,9 +457,12 @@ unsafe extern "C-unwind" fn embed_cb(obj: *mut u8, cluster: *const u8) -> i32 {
 
 /// `void Table::set_embedded(bool, bool)`
 #[export_name = "_ZN5realm5Table12set_embeddedEbb"]
-pub unsafe extern "C-unwind" fn set_embedded(t: *mut u8, embedded: bool, handle_backlinks: bool) {
+pub unsafe extern "C-unwind" fn set_embedded(t: *mut u8, embedded: u32, handle_backlinks: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let embedded: bool = embedded as u8 != 0;
+    let handle_backlinks: bool = handle_backlinks as u8 != 0;
     if !embedded {
-        do_set_table_type(t, TYPE_TOP_LEVEL);
+        do_set_table_type(t, TYPE_TOP_LEVEL.into());
         return;
     }
     if rd::<i64>(t, PRIMARY_KEY_COL) != COLKEY_NULL {
@@ -462,7 +470,7 @@ pub unsafe extern "C-unwind" fn set_embedded(t: *mut u8, embedded: bool, handle_
         throw_illegal_operation_fmt(c"Cannot change '%1' to embedded when using a primary key.", &[p_sd(n)]);
     }
     if size(t) == 0 {
-        do_set_table_type(t, TYPE_EMBEDDED);
+        do_set_table_type(t, TYPE_EMBEDDED.into());
         return;
     }
     let mut buf = LeafBuf::new();
@@ -496,7 +504,7 @@ pub unsafe extern "C-unwind" fn set_embedded(t: *mut u8, embedded: bool, handle_
         crate::obj::backlinks::handle_multiple_backlinks_during_schema_migration(&mut obj);
         crate::obj::remove(&mut obj);
     }
-    do_set_table_type(t, TYPE_EMBEDDED);
+    do_set_table_type(t, TYPE_EMBEDDED.into());
 }
 
 // ---------------------------------------------------------------------------

@@ -80,7 +80,7 @@ pub(crate) unsafe fn blob_create(a: ArrayPtr) {
 /// `replace(m_size, m_size, ...)`.
 pub(crate) unsafe fn blob_add(a: ArrayPtr, data: *const u8, data_size: usize, add_zero_term: bool) -> usize {
     let sz = a.size();
-    replace(a.0, sz, sz, data, data_size, add_zero_term)
+    replace(a.0, sz, sz, data, data_size, (add_zero_term) as u32)
 }
 
 /// `BinaryData ArrayBlob::get_at(size_t& pos) const noexcept`
@@ -134,8 +134,10 @@ pub unsafe extern "C-unwind" fn blob_replace(
     end: usize,
     mut data: *const u8,
     mut data_size: usize,
-    add_zero_term: bool,
+    add_zero_term: u32,
 ) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let a = ArrayPtr(this);
     // The context flag indicates if the array contains references to blobs
     // holding the actual data.
@@ -206,8 +208,10 @@ pub unsafe extern "C-unwind" fn replace(
     end: usize,
     data: *const u8,
     data_size: usize,
-    add_zero_term: bool,
+    add_zero_term: u32,
 ) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let a = ArrayPtr(this);
     let _sz = a.blob_size(); // only feeds assertions, which release compiles out
 
@@ -228,7 +232,7 @@ pub unsafe extern "C-unwind" fn replace(
 
         // Add current node to the new root
         new_root.add(a.r#ref() as i64);
-        return blob_replace(new_root.0, begin, end, data, data_size, add_zero_term);
+        return blob_replace(new_root.0, begin, end, data, data_size, (add_zero_term) as u32);
     }
 
     if remove_size == add_size

@@ -349,7 +349,9 @@ pub extern "C" fn get_data_type_name(t: i32) -> *const u8 {
 
 /// `std::ostream& operator<<(std::ostream&, Table::Type)`
 #[export_name = "_ZN5realmlsERSoNS_5Table4TypeE"]
-pub unsafe extern "C-unwind" fn table_type_out(o: *mut Ostream, t: u8) -> *mut Ostream {
+pub unsafe extern "C-unwind" fn table_type_out(o: *mut Ostream, t: u32) -> *mut Ostream {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let t: u8 = t as u8;
     match t {
         0 => ostream_insert(o, b"TopLevel".as_ptr(), 8),
         1 => ostream_insert(o, b"Embedded".as_ptr(), 8),
@@ -566,7 +568,7 @@ pub unsafe extern "C-unwind" fn table_alloc_c1(t: *mut u8, a: *mut u8) {
     }
     let mut g = Unwind(t);
     let r = misc::create_empty_table(t, TABLEKEY_NULL as u32);
-    columns::init(t, r, core::ptr::null_mut(), 0, true, false);
+    columns::init(t, r, core::ptr::null_mut(), 0, (true) as u32, (false) as u32);
     g.0 = core::ptr::null_mut();
 }
 #[export_name = "_ZN5realm5TableC2ERNS_9AllocatorE"]

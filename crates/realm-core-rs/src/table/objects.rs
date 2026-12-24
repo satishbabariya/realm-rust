@@ -489,7 +489,7 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(
         while p != fv.e {
             let val = &*p;
             if mode == UPDATE_MODE_ALL || !mixed_eq(&obj_get_any(ret, val.col_key), &val.value) {
-                crate::obj::set::set_any(ret, val.col_key, val.value, val.is_default);
+                crate::obj::set::set_any(ret, val.col_key, val.value, (val.is_default) as u32);
             }
             p = p.add(1);
         }
@@ -521,7 +521,7 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(
     if !did_create.is_null() {
         *did_create = true;
     }
-    crate::cluster::field_values_insert(field_values.cast(), primary_key_col, *pk, false);
+    crate::cluster::field_values_insert(field_values.cast(), primary_key_col, *pk, (false) as u32);
     tree_insert(ret.cast(), t.add(CLUSTERS), key, field_values.cast());
 
     if unres_key != NULL_KEY {
@@ -912,7 +912,7 @@ pub unsafe extern "C-unwind" fn invalidate_object(t: *mut u8, key: i64) -> i64 {
     }
     let mut tombstone = Obj::null();
     let mut obj = tree_get(t.add(CLUSTERS), key);
-    if crate::obj::backlinks::has_backlinks(&obj, false) {
+    if crate::obj::backlinks::has_backlinks(&obj, (false) as u32) {
         let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
         if primary_key_col != COLKEY_NULL {
             let pk = obj_get_any(&obj, primary_key_col);

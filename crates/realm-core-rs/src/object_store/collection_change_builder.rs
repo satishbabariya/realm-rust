@@ -208,7 +208,7 @@ unsafe fn ccs_empty(this: *mut u8) -> bool {
 unsafe fn builder_default(this: *mut u8) {
     let mut empty = [IndexSet::null(), IndexSet::null(), IndexSet::null()];
     let mut mv = Moves::null();
-    ccb_ctor(this, &mut empty[0], &mut empty[1], &mut empty[2], &mut mv, false, false);
+    ccb_ctor(this, &mut empty[0], &mut empty[1], &mut empty[2], &mut mv, (false) as u32, (false) as u32);
 }
 
 // ---------------------------------------------------------------------------
@@ -226,9 +226,12 @@ pub unsafe extern "C-unwind" fn ccb_ctor(
     insertions: *mut IndexSet,
     modifications: *mut IndexSet,
     mv: *mut Moves,
-    root_was_deleted: bool,
-    collection_was_cleared: bool,
+    root_was_deleted: u32,
+    collection_was_cleared: u32,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let root_was_deleted: bool = root_was_deleted as u8 != 0;
+    let collection_was_cleared: bool = collection_was_cleared as u8 != 0;
     index_set_move_construct(set(this, DELETIONS), deletions);
     index_set_move_construct(set(this, INSERTIONS), insertions);
     index_set_move_construct(set(this, MODIFICATIONS), modifications);
@@ -266,10 +269,13 @@ pub unsafe extern "C-unwind" fn ccb_ctor_base(
     insertions: *mut IndexSet,
     modifications: *mut IndexSet,
     mv: *mut Moves,
-    root_was_deleted: bool,
-    collection_was_cleared: bool,
+    root_was_deleted: u32,
+    collection_was_cleared: u32,
 ) {
-    ccb_ctor(this, deletions, insertions, modifications, mv, root_was_deleted, collection_was_cleared)
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let root_was_deleted: bool = root_was_deleted as u8 != 0;
+    let collection_was_cleared: bool = collection_was_cleared as u8 != 0;
+    ccb_ctor(this, deletions, insertions, modifications, mv, (root_was_deleted) as u32, (collection_was_cleared) as u32)
 }
 
 /// `void CollectionChangeBuilder::verify()`: empty in a release build.
@@ -519,7 +525,9 @@ unsafe fn for_each_col_own(this: *mut u8, mut f: impl FnMut(*mut IndexSet)) {
 
 /// `void CollectionChangeBuilder::insert(size_t index, size_t count, bool track_moves)`
 #[export_name = "_ZN5realm5_impl23CollectionChangeBuilder6insertEmmb"]
-pub unsafe extern "C-unwind" fn ccb_insert(this: *mut u8, index: usize, count: usize, track_moves: bool) {
+pub unsafe extern "C-unwind" fn ccb_insert(this: *mut u8, index: usize, count: usize, track_moves: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let track_moves: bool = track_moves as u8 != 0;
     for_each_col_own(this, |col| index_set_shift_for_insert_at(col, index, count));
     if !track_moves {
         return;

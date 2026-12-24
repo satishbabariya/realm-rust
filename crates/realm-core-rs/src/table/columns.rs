@@ -133,7 +133,9 @@ pub unsafe extern "C-unwind" fn build_column_mapping(t: *mut u8) {
 
 /// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
 #[export_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
-pub unsafe extern "C-unwind" fn add_column(t: *mut u8, ty: i32, name: StringData, nullable: bool, coll: u64, key_type: i32) -> i64 {
+pub unsafe extern "C-unwind" fn add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, coll: u64, key_type: i32) -> i64 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nullable: bool = nullable as u8 != 0;
     if ty == COL_TYPE_TYPEDLINK {
         throw_illegal_operation(b"TypedLink properties not yet supported");
     }
@@ -444,7 +446,10 @@ pub(crate) unsafe fn index_accessors_resize(t: *mut u8, n: usize) {
 
 /// `void Table::init(ref_type, ArrayParent*, size_t, bool is_writable, bool is_frozen)`
 #[export_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
-pub unsafe extern "C-unwind" fn init(t: *mut u8, top_ref: usize, parent: *mut u8, ndx_in_parent: usize, is_writable: bool, is_frzn: bool) {
+pub unsafe extern "C-unwind" fn init(t: *mut u8, top_ref: usize, parent: *mut u8, ndx_in_parent: usize, is_writable: u32, is_frzn: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_writable: bool = is_writable as u8 != 0;
+    let is_frzn: bool = is_frzn as u8 != 0;
     wr::<u8>(t, IS_FROZEN, is_frzn as u8);
     wr::<u8>(t, L::Allocator_m_is_read_only, !is_writable as u8);
     let top = arr(t, TOP);

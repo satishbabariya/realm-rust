@@ -249,7 +249,9 @@ unsafe fn make_shared_copy(this: *const u8) -> [*mut u8; 2] {
 
 /// `UpdateStatus Lst<Mixed>::init_from_parent(bool) const`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE16init_from_parentEb"]
-pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: bool) -> i32 {
+pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: u32) -> i32 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_create: bool = allow_create as u8 != 0;
     dict::base_update_content_version(this);
     if tree(this).is_null() {
         let p = operator_new(L::BPlusTreeMixed_SIZE);
@@ -309,9 +311,9 @@ pub unsafe extern "C-unwind" fn update_if_needed(this: *mut u8) -> i32 {
             if !t.is_null() && rd::<usize>(t, L::BPlusTreeBase_m_root) != 0 {
                 return NO_CHANGE;
             }
-            init_from_parent(this, false)
+            init_from_parent(this, (false) as u32)
         }
-        UPDATED => init_from_parent(this, false),
+        UPDATED => init_from_parent(this, (false) as u32),
         _ => super::unreachable_list_hpp(205),
     }
 }
@@ -331,7 +333,7 @@ unsafe fn ensure_created(this: *mut u8) {
         let t = tree(this);
         t.is_null() || rd::<usize>(t, L::BPlusTreeBase_m_root) == 0
     } {
-        init_from_parent(this, true);
+        init_from_parent(this, (true) as u32);
     }
 }
 
@@ -948,7 +950,9 @@ pub unsafe extern "C-unwind" fn avg(ret: *mut OptM, this: *mut u8, ret_cnt: *mut
 
 /// `void Lst<Mixed>::sort(std::vector<size_t>&, bool) const`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE4sortERSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending: bool) {
+pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     update(this);
     let t = tree(this);
     let sz = size(this);
@@ -967,7 +971,7 @@ pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending:
 #[export_name = "_ZNK5realm3LstINS_5MixedEE8distinctERSt6vectorImSaImEESt8optionalIbE"]
 pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, order: OptBoolArg) {
     wr::<*mut u8>(indices, 8, rd(indices, 0));
-    sort(this, indices, !order.e || order.v != 0);
+    sort(this, indices, (!order.e || order.v != 0) as u32);
     let t = tree(this);
     agg::distinct_tail(indices, order.e, &mut |i1, i2| {
         MixE::eq(&unresolved_to_null(tree_get(t, i1)), &unresolved_to_null(tree_get(t, i2)))

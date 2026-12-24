@@ -289,7 +289,9 @@ pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: *mut u8) {
 
 /// `Replication::version_type DB::do_commit(Transaction&, bool commit_to_disk)`
 #[export_name = "_ZN5realm2DB9do_commitERNS_11TransactionEb"]
-pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_to_disk: bool) -> u64 {
+pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_to_disk: u32) -> u64 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let commit_to_disk: bool = commit_to_disk as u8 != 0;
     let (current_version, _) = vm_get_version_id_of_latest_snapshot(db_vm(this));
     let mut new_version = current_version.wrapping_add(1);
 
@@ -313,10 +315,10 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_
     let repl = db_replication(this);
     if !repl.is_null() {
         new_version = replication_prepare_commit(repl, current_version);
-        db_low_level_commit(this, new_version, tr, commit_to_disk);
+        db_low_level_commit(this, new_version, tr, (commit_to_disk) as u32);
         repl_finalize_commit(repl);
     } else {
-        db_low_level_commit(this, new_version, tr, true);
+        db_low_level_commit(this, new_version, tr, (true) as u32);
     }
     {
         let _l = StdLock::new(this.add(L::DB_m_commit_listener_mutex));
@@ -353,7 +355,9 @@ const GW_SIZE: usize = L::GroupWriter_SIZE;
 
 /// `void DB::low_level_commit(uint_fast64_t new_version, Transaction&, bool commit_to_disk)`
 #[export_name = "_ZN5realm2DB16low_level_commitEmRNS_11TransactionEb"]
-pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: u64, tr: *mut u8, commit_to_disk: bool) {
+pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: u64, tr: *mut u8, commit_to_disk: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let commit_to_disk: bool = commit_to_disk as u8 != 0;
     let info = db_info(this);
     let mut oldest_live_version = 0u64;
     let mut any_new_unreachables = false;
@@ -543,7 +547,9 @@ pub(super) unsafe fn start_read_local(db: *mut u8) -> SharedPtr {
 
 /// `TransactionRef DB::start_write(bool nonblocking)`
 #[export_name = "_ZN5realm2DB11start_writeEb"]
-pub unsafe extern "C-unwind" fn db_start_write(ret: *mut [*mut u8; 2], this: *mut u8, nonblocking: bool) -> *mut [*mut u8; 2] {
+pub unsafe extern "C-unwind" fn db_start_write(ret: *mut [*mut u8; 2], this: *mut u8, nonblocking: u32) -> *mut [*mut u8; 2] {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nonblocking: bool = nonblocking as u8 != 0;
     if nonblocking {
         if !db_do_try_begin_write(this) {
             *ret = [null_mut(); 2];
@@ -594,6 +600,6 @@ pub unsafe extern "C-unwind" fn db_start_write(ret: *mut [*mut u8; 2], this: *mu
 /// `start_write()` as a local.
 pub(super) unsafe fn start_write_local(db: *mut u8) -> SharedPtr {
     let mut r = SharedPtr::null();
-    db_start_write(&mut r.0, db, false);
+    db_start_write(&mut r.0, db, (false) as u32);
     r
 }

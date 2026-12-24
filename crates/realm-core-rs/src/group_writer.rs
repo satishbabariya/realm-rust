@@ -680,7 +680,7 @@ unsafe fn array_write(a: ArrayPtr, out: *mut u8, deep: bool, only_if_modified: b
     if !deep || !a.has_refs() {
         return do_write_shallow(a.0, out);
     }
-    do_write_deep(a.0, out, only_if_modified)
+    do_write_deep(a.0, out, (only_if_modified) as u32)
 }
 
 #[inline]

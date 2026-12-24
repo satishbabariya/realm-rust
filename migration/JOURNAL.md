@@ -4894,9 +4894,8 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
     `Embedded` as invalid.
   - Exported functions now take such parameters as `u32` and truncate them.
     That covers this unit and `Schema::compare` (unit 115).
-  - Older units still declare about 140 narrow parameters. They have not
-    diverged yet, because the callers they meet happen to extend the
-    register, but each one is latent.
+  - The crate-wide sweep that followed (see "ABI: narrow argument
+    registers" below) covers every older unit.
 - `exceptions.emplace_back(fmt, args...)` formats into the slot after any
   reallocation. `emplace_back(util::format(...))`, used only by the sync and
   asymmetric messages, formats first and then moves the message in. Each
@@ -4924,3 +4923,22 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   - every `validate` message, with the error vector empty, reserved to 3 and
     reserved to 64
   - all four sync modes
+
+## ABI: narrow argument registers (crate-wide)
+
+- Every `extern "C"`/`"C-unwind"` function defined in the crate now takes
+  its `bool`, `u8`, `i8`, `u16` and `i16` parameters as `u32` and truncates
+  them on entry. That is 175 parameters in about 165 functions, rewritten by
+  script, plus about 120 Rust call sites changed to `as u32`.
+- Generic exports go through `abi_narrow::Narrow`:
+  - `lst!` and `set_t!` element values, the `Table::find_first`/`find_all`
+    exports, and the `Query` builders.
+  - `<T as Narrow>::Reg` is the register type, and `from_reg` is the
+    truncation.
+  - For every type that is passed whole, these are the identity
+    (`narrow_identity!`).
+- Rule for new code:
+  - Never declare a `bool` or sub-`int` parameter on a function that C++
+    calls.
+  - Return values and calls from Rust into C++ are fine as they are: the
+    C++ side reads only the low byte, and Rust callers extend.

@@ -326,7 +326,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Mixed) {
     if value.is_null() {
         set_null(this, ndx);
     } else {
-        erase_linked_payload(this, ndx, destroy_collection);
+        erase_linked_payload(this, ndx, (destroy_collection) as u32);
         let v = store(this, &value);
         composite(this).set(ndx, v);
     }
@@ -363,7 +363,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) 
 pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
     let val = composite(this).get(ndx);
     if val != 0 {
-        erase_linked_payload(this, ndx, true);
+        erase_linked_payload(this, ndx, (true) as u32);
         composite(this).set(ndx, 0);
     }
 }
@@ -541,7 +541,7 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 
 #[export_name = "_ZN5realm10ArrayMixed5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    erase_linked_payload(this, ndx, true);
+    erase_linked_payload(this, ndx, (true) as u32);
     composite(this).erase(ndx);
     if base(this).size() > PAYLOAD_IDX_KEY {
         let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
@@ -579,7 +579,7 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
     }
     while i > ndx {
         i -= 1;
-        erase_linked_payload(this, i, false);
+        erase_linked_payload(this, i, (false) as u32);
     }
     composite(this).truncate(ndx);
 }
@@ -732,7 +732,9 @@ pub unsafe extern "C-unwind" fn replace_index(this: *mut u8, old_ndx: usize, new
 }
 
 #[export_name = "_ZN5realm10ArrayMixed20erase_linked_payloadEmb"]
-pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays: bool) {
+pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let free_linked_arrays: bool = free_linked_arrays as u8 != 0;
     let val = composite(this).get(ndx);
     let payload_arr_index = payload_index(val);
 

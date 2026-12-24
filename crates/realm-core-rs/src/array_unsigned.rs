@@ -74,7 +74,7 @@ impl Au {
     #[inline]
     unsafe fn alloc(self, init_size: usize, new_width: u8) {
         node_alloc(self.0, init_size, new_width as usize);
-        set_width(self.0, new_width);
+        set_width(self.0, new_width.into());
     }
 
     /// Inline `init_from_mem`: `Node::init_from_mem`, then the width from the header.
@@ -84,7 +84,7 @@ impl Au {
         *(self.0.add(L::Array_m_ref) as *mut usize) = mem.r#ref;
         *(self.0.add(L::Array_m_data) as *mut *mut u8) = header.add(crate::abi::array::HEADER_SIZE);
         self.node().set_size_field(crate::abi::array::get_size_from_header(header));
-        set_width(self.0, get_width_from_header(header));
+        set_width(self.0, get_width_from_header(header).into());
     }
 
     /// Inline `_set`: 8/16/32 store at that width. Any other width, sub-byte
@@ -166,7 +166,9 @@ fn bit_width(value: u64) -> u8 {
 /// `void ArrayUnsigned::set_width(uint8_t)`. `width == 0` shifts by 64, which
 /// x86 `shr` masks to a shift of 0 (all ones). `wrapping_shr` mirrors that.
 #[export_name = "_ZN5realm13ArrayUnsigned9set_widthEh"]
-pub unsafe extern "C" fn set_width(this: *mut u8, width: u8) {
+pub unsafe extern "C" fn set_width(this: *mut u8, width: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let width: u8 = width as u8;
     *(this.add(M_UBOUND) as *mut u64) = u64::MAX.wrapping_shr(64u32.wrapping_sub(width as u32));
     *this.add(M_WIDTH) = width;
 }

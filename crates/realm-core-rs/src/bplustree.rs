@@ -338,7 +338,9 @@ pub unsafe extern "C-unwind" fn node_get_context_flag(this: *mut u8) -> bool {
 
 /// `void BPlusTreeNode::set_context_flag(bool) noexcept`
 #[export_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
-pub unsafe extern "C-unwind" fn node_set_context_flag(this: *mut u8, cf: bool) {
+pub unsafe extern "C-unwind" fn node_set_context_flag(this: *mut u8, cf: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let cf: bool = cf as u8 != 0;
     let r = n_get_ref(this);
     let alloc = t_alloc(node_tree(this));
     let addr = translate(alloc, r);

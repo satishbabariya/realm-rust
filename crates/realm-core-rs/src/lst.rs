@@ -1024,7 +1024,8 @@ macro_rules! lst_fn {
     ($e:ty, add, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: <$e as Elem>::V) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 lst::insert::<$e>(this, lst::size::<$e>(this), v)
             }
         };
@@ -1048,7 +1049,8 @@ macro_rules! lst_fn {
     ($e:ty, do_set, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <$e as Elem>::V) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 lst::do_set::<$e>(this, ndx, v)
             }
         };
@@ -1056,7 +1058,8 @@ macro_rules! lst_fn {
     ($e:ty, do_insert, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <$e as Elem>::V) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 lst::do_insert::<$e>(this, ndx, v)
             }
         };
@@ -1115,7 +1118,9 @@ macro_rules! lst_fn {
     ($e:ty, init_from_parent, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, allow_create: bool) -> i32 {
+            unsafe extern "C-unwind" fn f(this: *mut u8, allow_create: u32) -> i32 {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let allow_create: bool = allow_create as u8 != 0;
                 lst::init_from_parent::<$e>(this, allow_create)
             }
         };
@@ -1171,7 +1176,8 @@ macro_rules! lst_fn {
     ($e:ty, set, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <$e as Elem>::V) -> <$e as Elem>::V {
+            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) -> <$e as Elem>::V {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 lst::set::<$e>(this, ndx, v)
             }
         };
@@ -1179,7 +1185,8 @@ macro_rules! lst_fn {
     ($e:ty, insert, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <$e as Elem>::V) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 lst::insert::<$e>(this, ndx, v)
             }
         };
@@ -1299,7 +1306,9 @@ macro_rules! lst_fn {
     ($e:ty, sort, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, ascending: bool) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, ascending: u32) {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let ascending: bool = ascending as u8 != 0;
                 lst::sort::<$e>(this, indices, ascending)
             }
         };

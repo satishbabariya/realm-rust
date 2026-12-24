@@ -395,7 +395,9 @@ unsafe fn do_sort(indices: *mut u8, ascending: bool, vals: &Values) {
 
 /// `void Dictionary::sort(std::vector<size_t>&, bool) const`
 #[export_name = "_ZNK5realm10Dictionary4sortERSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending: bool) {
+pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     align_indices(this, indices);
     let vals = get_all(this);
     do_sort(indices, ascending, &vals);
@@ -403,7 +405,9 @@ pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending:
 
 /// `std::optional<bool>` by value: the flag in the low byte, engaged in the next.
 #[export_name = "_ZNK5realm10Dictionary8distinctERSt6vectorImSaImEESt8optionalIbE"]
-pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, ascending: u16) {
+pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: u16 = ascending as u16;
     align_indices(this, indices);
     let vals = get_all(this);
     let engaged = (ascending >> 8) & 1 != 0;
@@ -443,7 +447,9 @@ pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, ascend
 
 /// `void Dictionary::sort_keys(std::vector<size_t>&, bool) const`
 #[export_name = "_ZNK5realm10Dictionary9sort_keysERSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn sort_keys(this: *mut u8, indices: *mut u8, ascending: bool) {
+pub unsafe extern "C-unwind" fn sort_keys(this: *mut u8, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     align_indices(this, indices);
     if ascending {
         let mut less = |a: &usize, b: &usize| *a < *b;
@@ -456,6 +462,8 @@ pub unsafe extern "C-unwind" fn sort_keys(this: *mut u8, indices: *mut u8, ascen
 
 /// `void Dictionary::distinct_keys(std::vector<size_t>&, std::optional<bool>) const`
 #[export_name = "_ZNK5realm10Dictionary13distinct_keysERSt6vectorImSaImEESt8optionalIbE"]
-pub unsafe extern "C-unwind" fn distinct_keys(this: *mut u8, indices: *mut u8, _ascending: u16) {
+pub unsafe extern "C-unwind" fn distinct_keys(this: *mut u8, indices: *mut u8, _ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let _ascending: u16 = _ascending as u16;
     align_indices(this, indices);
 }

@@ -13,7 +13,9 @@ static G_DISABLE_SYNC_TO_DISK: AtomicBool = AtomicBool::new(false);
 
 /// `void realm::disable_sync_to_disk(bool disable)`
 #[export_name = "_ZN5realm20disable_sync_to_diskEb"]
-pub extern "C" fn disable_sync_to_disk(disable: bool) {
+pub extern "C" fn disable_sync_to_disk(disable: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let disable: bool = disable as u8 != 0;
     G_DISABLE_SYNC_TO_DISK.store(disable, Ordering::SeqCst);
 }
 
@@ -30,9 +32,9 @@ mod tests {
     #[test]
     fn round_trips() {
         assert!(!get_disable_sync_to_disk());
-        disable_sync_to_disk(true);
+        disable_sync_to_disk(1);
         assert!(get_disable_sync_to_disk());
-        disable_sync_to_disk(false);
+        disable_sync_to_disk(0);
         assert!(!get_disable_sync_to_disk());
     }
 }

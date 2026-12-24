@@ -207,9 +207,11 @@ pub unsafe extern "C-unwind" fn or_node_collect_dependencies(this: *const u8, ve
 }
 
 #[export_name = "_ZN5realm6OrNode4initEb"]
-pub unsafe extern "C-unwind" fn or_node_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn or_node_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     parent_init(this, will_query_ranges);
-    or_node_combine_conditions(this, !will_query_ranges);
+    or_node_combine_conditions(this, (!will_query_ranges) as u32);
     reset_caches(this);
     let mut v = LocalVec(CxxVec::new());
     for i in 0..conditions(this).len() {
@@ -411,7 +413,9 @@ unsafe fn consume_condition(this: *mut u8, other: *mut u8, ignore_indexes: bool,
 }
 
 #[export_name = "_ZN5realm6OrNode18combine_conditionsEb"]
-pub unsafe extern "C-unwind" fn or_node_combine_conditions(this: *mut u8, ignore_indexes: bool) {
+pub unsafe extern "C-unwind" fn or_node_combine_conditions(this: *mut u8, ignore_indexes: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ignore_indexes: bool = ignore_indexes as u8 != 0;
     let c = conditions(this);
     let first = c.begin as *mut *mut u8;
     let last = c.end as *mut *mut u8;

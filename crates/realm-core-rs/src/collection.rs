@@ -719,7 +719,9 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
 
 /// `UpdateStatus CollectionBase::do_init_from_parent(BPlusTreeBase*, ref_type, bool)`
 #[export_name = "_ZN5realm14CollectionBase19do_init_from_parentEPNS_13BPlusTreeBaseEmb"]
-pub unsafe extern "C-unwind" fn do_init_from_parent(tree: *mut u8, r: usize, allow_create: bool) -> i32 {
+pub unsafe extern "C-unwind" fn do_init_from_parent(tree: *mut u8, r: usize, allow_create: u32) -> i32 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_create: bool = allow_create as u8 != 0;
     if r != 0 {
         bptree_base_init_from_ref(tree, r);
     } else {

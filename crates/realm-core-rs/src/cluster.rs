@@ -588,7 +588,9 @@ pub unsafe extern "C-unwind" fn field_values_c2(this: *mut u8, init: *const u8, 
 
 /// `void FieldValues::insert(ColKey k, Mixed val, bool is_default)`
 #[export_name = "_ZN5realm11FieldValues6insertENS_6ColKeyENS_5MixedEb"]
-pub unsafe extern "C-unwind" fn field_values_insert(this: *mut u8, k: i64, val: Mixed, is_default: bool) {
+pub unsafe extern "C-unwind" fn field_values_insert(this: *mut u8, k: i64, val: Mixed, is_default: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let v = &mut *(this as *mut RawVec);
     let mut fv: Fv = [0; FV_SIZE];
     fv[..8].copy_from_slice(&k.to_ne_bytes());
@@ -939,7 +941,7 @@ unsafe fn keys_init_from_ref(c: *const u8, r: usize) {
     let k = keys_arr(c);
     let header = translate(k.alloc_ptr(), r);
     leaf::node_init_from_mem(k, header, r);
-    au::set_width(k.0, crate::node::get_width_from_header(header) as u8);
+    au::set_width(k.0, (crate::node::get_width_from_header(header) as u8).into());
 }
 
 /// `void Cluster::init(MemRef)`

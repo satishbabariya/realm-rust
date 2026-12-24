@@ -591,7 +591,8 @@ macro_rules! builders {
     ($($sym:literal => fn $name:ident($($arg:ident : $ty:ty),*) $body:expr;)*) => {
         $(
             #[export_name = $sym]
-            pub unsafe extern "C-unwind" fn $name(q: *mut u8, col: i64 $(, $arg: $ty)*) -> *mut u8 {
+            pub unsafe extern "C-unwind" fn $name(q: *mut u8, col: i64 $(, $arg: <$ty as crate::abi_narrow::Narrow>::Reg)*) -> *mut u8 {
+                $(let $arg = <$ty as crate::abi_narrow::Narrow>::from_reg($arg);)*
                 $body(q, col)
             }
         )*
@@ -947,3 +948,4 @@ pub unsafe extern "C-unwind" fn links_to_link(q: *mut u8, col: i64, obj_key: i64
     };
     add_condition(q, col, C::Equal, V::Mixed(m))
 }
+crate::narrow_identity!(ObjectIdArg, UuidArg);

@@ -235,7 +235,9 @@ macro_rules! fixed_bytes {
             }
 
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos8set_nullEPS2_b")]
-            pub unsafe extern "C" fn pos_set_null(p: *const Pos, this: *mut u8, new_is_null: bool) {
+            pub unsafe extern "C" fn pos_set_null(p: *const Pos, this: *mut u8, new_is_null: u32) {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let new_is_null: bool = new_is_null as u8 != 0;
                 set_null_bit(this, *p, new_is_null);
             }
 
@@ -246,7 +248,9 @@ macro_rules! fixed_bytes {
 
             /// `static ObjectType default_value(bool)` → `ObjectType()`, all zero.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "13default_valueEb")]
-            pub extern "C" fn default_value(_nullable: bool) -> R2 {
+            pub extern "C" fn default_value(_nullable: u32) -> R2 {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let _nullable: bool = _nullable as u8 != 0;
                 R2 { lo: 0, hi: 0 }
             }
 
@@ -702,7 +706,9 @@ fixed_bytes! {
 
     /// `static constexpr std::optional<ObjectId> default_value(bool nullable)`
     #[export_name = "_ZN5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE13default_valueEb"]
-    pub extern "C" fn null_default_value(nullable: bool) -> R2 {
+    pub extern "C" fn null_default_value(nullable: u32) -> R2 {
+        // GCC leaves the upper bits of narrow argument registers undefined.
+        let nullable: bool = nullable as u8 != 0;
         if nullable {
             R2 { lo: 0, hi: 0 }
         } else {
@@ -735,7 +741,9 @@ fixed_bytes! {
 
     /// `static constexpr std::optional<UUID> default_value(bool nullable)`
     #[export_name = "_ZN5realm19ArrayFixedBytesNullINS_4UUIDELi16EE13default_valueEb"]
-    pub unsafe extern "C" fn null_default_value(ret: *mut u8, nullable: bool) -> *mut u8 {
+    pub unsafe extern "C" fn null_default_value(ret: *mut u8, nullable: u32) -> *mut u8 {
+        // GCC leaves the upper bits of narrow argument registers undefined.
+        let nullable: bool = nullable as u8 != 0;
         if nullable {
             *ret.add(N) = 0;
         } else {

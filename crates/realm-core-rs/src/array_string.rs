@@ -315,8 +315,8 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: StringData) {
             let a = arr(this);
             short::insert(a.0, a.size(), value);
         }
-        MEDIUM => small::add(arr(this).0, as_binary(value), true),
-        BIG => big::add(arr(this).0, value.data, value.size, true),
+        MEDIUM => small::add(arr(this).0, as_binary(value), (true) as u32),
+        BIG => big::add(arr(this).0, value.data, value.size, (true) as u32),
         ENUM => {
             let a = arr(this);
             let ndx = a.size();
@@ -332,8 +332,8 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: StringData) {
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData) {
     match upgrade_leaf(this, value.size) {
         SMALL => short::set(arr(this).0, ndx, value),
-        MEDIUM => small::set(arr(this).0, ndx, as_binary(value), true),
-        BIG => big::set(arr(this).0, ndx, value.data, value.size, true),
+        MEDIUM => small::set(arr(this).0, ndx, as_binary(value), (true) as u32),
+        BIG => big::set(arr(this).0, ndx, value.data, value.size, (true) as u32),
         ENUM => {
             let ev = enum_values(this);
             let sz = size(ev);
@@ -353,8 +353,8 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringData) {
     match upgrade_leaf(this, value.size) {
         SMALL => short::insert(arr(this).0, ndx, value),
-        MEDIUM => small::insert(arr(this).0, ndx, as_binary(value), true),
-        BIG => big::insert(arr(this).0, ndx, value.data, value.size, true),
+        MEDIUM => small::insert(arr(this).0, ndx, as_binary(value), (true) as u32),
+        BIG => big::insert(arr(this).0, ndx, value.data, value.size, (true) as u32),
         ENUM => {
             arr(this).insert(ndx, 0);
             set(this, ndx, value);
@@ -463,8 +463,8 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
     match ty(this) {
         SMALL => short::find_first(arr(this).0, value, begin, end),
-        MEDIUM => small::find_first(arr(this).0, as_binary(value), true, begin, end),
-        BIG => big::find_first(arr(this).0, value.data, value.size, true, begin, end),
+        MEDIUM => small::find_first(arr(this).0, as_binary(value), (true) as u32, begin, end),
+        BIG => big::find_first(arr(this).0, value.data, value.size, (true) as u32, begin, end),
         ENUM => {
             let ev = enum_values(this);
             let sz = size(ev);
@@ -535,7 +535,7 @@ pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -
         let n = sb::size(string_medium);
         for i in 0..n {
             let v = medium_get_string(string_medium, i);
-            big::add(big_blobs.0, v.data, v.size, true); // Throws
+            big::add(big_blobs.0, v.data, v.size, (true) as u32); // Throws
         }
         let parent = string_medium.parent();
         let ndx_in_parent = string_medium.ndx_in_parent();
@@ -562,7 +562,7 @@ pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -
 
         let n = string_short.size();
         for i in 0..n {
-            small::add(string_long.0, as_binary(short::get(string_short.0, i)), true); // Throws
+            small::add(string_long.0, as_binary(short::get(string_short.0, i)), (true) as u32); // Throws
         }
         let parent = string_short.parent();
         let ndx_in_parent = string_short.ndx_in_parent();
@@ -584,7 +584,7 @@ pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -
         let n = string_short.size();
         for i in 0..n {
             let v = short::get(string_short.0, i);
-            big::add(big_blobs.0, v.data, v.size, true); // Throws
+            big::add(big_blobs.0, v.data, v.size, (true) as u32); // Throws
         }
         let parent = string_short.parent();
         let ndx_in_parent = string_short.ndx_in_parent();

@@ -300,7 +300,9 @@ pub(crate) unsafe fn vb_init(vb: *mut u8, from_list: bool, n: usize) {
 
 /// `void ValueBase::init_for_links(bool only_unary_links, size_t size)`
 #[export_name = "_ZN5realm9ValueBase14init_for_linksEbm"]
-pub unsafe extern "C-unwind" fn value_base_init_for_links(vb: *mut u8, only_unary_links: bool, size: usize) {
+pub unsafe extern "C-unwind" fn value_base_init_for_links(vb: *mut u8, only_unary_links: u32, size: usize) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let only_unary_links: bool = only_unary_links as u8 != 0;
     if only_unary_links {
         vb_init(vb, false, 1);
         vb_set_null(vb, 0);

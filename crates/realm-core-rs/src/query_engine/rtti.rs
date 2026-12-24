@@ -150,7 +150,9 @@ extern "C" fn realm_rs_qe_vt_bpt_int_leaf() -> *const u8 {
     (&raw const BPT_INT_LEAF).cast()
 }
 #[no_mangle]
-extern "C" fn realm_rs_qe_vt_basic_array_null(double: bool) -> *const u8 {
+extern "C" fn realm_rs_qe_vt_basic_array_null(double: u32) -> *const u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let double: bool = double as u8 != 0;
     let vt = unsafe {
         if double {
             realm_rs_qe_got_basic_array_null_double()
@@ -166,7 +168,9 @@ extern "C" fn realm_rs_qe_vt_basic_array_null(double: bool) -> *const u8 {
 }
 /// The `BPlusTree<T>` vtable `size_of_list_from_ref` builds for a column type.
 #[no_mangle]
-extern "C" fn realm_rs_qe_vt_bpt(c: i64, nullable_int: bool) -> *const u8 {
+extern "C" fn realm_rs_qe_vt_bpt(c: i64, nullable_int: u32) -> *const u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nullable_int: bool = nullable_int as u8 != 0;
     let vt: *const [*const u8; 0] = match c {
         ct::INT if nullable_int => &raw const BPT_OPT_INT,
         ct::INT => &raw const BPT_INT,

@@ -116,7 +116,9 @@ unsafe fn bind(this: *mut u8) {
 
 /// `WeakRealmNotifier(const std::shared_ptr<Realm>&, bool cache)`
 #[export_name = "_ZN5realm5_impl17WeakRealmNotifierC2ERKSt10shared_ptrINS_5RealmEEb"]
-pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor2(this: *mut u8, realm: *const Words, cache: bool) {
+pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor2(this: *mut u8, realm: *const Words, cache: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let cache: bool = cache as u8 != 0;
     let r = *realm;
     *words(this.add(M_REALM)) = r;
     if !r[1].is_null() {
@@ -128,8 +130,10 @@ pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor2(this: *mut u8, realm: 
     bind(this);
 }
 #[export_name = "_ZN5realm5_impl17WeakRealmNotifierC1ERKSt10shared_ptrINS_5RealmEEb"]
-pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor1(this: *mut u8, realm: *const Words, cache: bool) {
-    weak_realm_notifier_ctor2(this, realm, cache)
+pub unsafe extern "C-unwind" fn weak_realm_notifier_ctor1(this: *mut u8, realm: *const Words, cache: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let cache: bool = cache as u8 != 0;
+    weak_realm_notifier_ctor2(this, realm, (cache) as u32)
 }
 
 /// `~WeakRealmNotifier()`: `m_scheduler`, then `m_realm`.

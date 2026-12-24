@@ -1692,7 +1692,9 @@ pub unsafe extern "C-unwind" fn x_92(this: *mut u8, start: usize, end: usize) ->
     mn_find_first_local::<BeginsWithIns>(this, start, end)
 }
 #[export_name = "_ZN5realm14FixedBytesNodeINS_5EqualENS_8ObjectIdENS_19ArrayFixedBytesNullIS2_Li12EEEE4initEb"]
-pub unsafe extern "C-unwind" fn x_93(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_93(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     fb_eq_init::<LObjectId, 12>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm9MixedNodeINS_7LikeInsEE16find_first_localEmm"]
@@ -1704,7 +1706,9 @@ pub unsafe extern "C-unwind" fn x_95(ret: *mut *mut u8, this: *const u8) -> *mut
     sc_clone::<Vt15>(ret, this)
 }
 #[export_name = "_ZN5realm14FixedBytesNodeINS_5EqualENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE4initEb"]
-pub unsafe extern "C-unwind" fn x_96(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_96(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     fb_eq_init::<LUuid, 16>(this, will_query_ranges)
 }
 #[export_name = "_ZNK5realm10StringNodeINS_11ContainsInsEE5cloneEv"]
@@ -1724,11 +1728,15 @@ pub unsafe extern "C-unwind" fn x_100(this: *mut u8, start: usize, end: usize) -
     fb_find_first_local::<LObjectId, NotEqual, 12>(this, start, end)
 }
 #[export_name = "_ZN5realm11IntegerNodeINS_12ArrayIntNullENS_5EqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_101(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_101(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     in_eq_init::<LIntNull>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm11IntegerNodeINS_12ArrayIntegerENS_5EqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_102(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_102(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     in_eq_init::<LInt>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10BinaryNodeINS_11ContainsInsEE16find_first_localEmm"]
@@ -2272,7 +2280,9 @@ pub unsafe extern "C-unwind" fn x_237(ret: *mut *mut u8, this: *const u8) -> *mu
     sn_clone::<Vt23>(ret, this)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_5EqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_238(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_238(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<true>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm14FixedBytesNodeINS_7GreaterENS_4UUIDENS_19ArrayFixedBytesNullIS2_Li16EEEE16find_first_localEmm"]
@@ -2420,7 +2430,9 @@ pub unsafe extern "C-unwind" fn x_274(this: *mut u8, start: usize, end: usize) -
     sn_find_first_local::<Like>(this, start, end)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_5EqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_275(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_275(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<true>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10BinaryNodeINS_4LikeEE16find_first_localEmm"]
@@ -2616,59 +2628,87 @@ pub unsafe extern "C-unwind" fn x_323(this: *mut u8, start: usize, end: usize) -
     bn_find_first_local::<LessEqual>(this, start, end)
 }
 #[export_name = "_ZN5realm10StringNodeINS_8NotEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_324(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_324(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_11NotEqualInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_325(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_325(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_11EndsWithInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_326(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_326(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_8EndsWithEE4initEb"]
-pub unsafe extern "C-unwind" fn x_327(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_327(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_11ContainsInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_328(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_328(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_8ContainsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_329(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_329(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_7GreaterEE4initEb"]
-pub unsafe extern "C-unwind" fn x_330(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_330(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_7LikeInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_331(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_331(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_4LikeEE4initEb"]
-pub unsafe extern "C-unwind" fn x_332(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_332(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_4LessEE4initEb"]
-pub unsafe extern "C-unwind" fn x_333(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_333(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_12GreaterEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_334(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_334(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_13BeginsWithInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_335(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_335(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_10BeginsWithEE4initEb"]
-pub unsafe extern "C-unwind" fn x_336(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_336(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10StringNodeINS_9LessEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_337(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_337(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sn_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10BinaryNodeINS_5EqualEE16find_first_localEmm"]
@@ -3688,31 +3728,45 @@ pub unsafe extern "C-unwind" fn x_591(this: *mut u8, start: usize, end: usize) -
     bt_find_first_local::<LTimestamp>(this, start, end)
 }
 #[export_name = "_ZN5realm15IntegerNodeBaseINS_12ArrayIntegerEE4initEb"]
-pub unsafe extern "C-unwind" fn x_592(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_592(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     in_base_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm15IntegerNodeBaseINS_12ArrayIntNullEE4initEb"]
-pub unsafe extern "C-unwind" fn x_593(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_593(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     in_base_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm18FixedBytesNodeBaseINS_8ObjectIdENS_19ArrayFixedBytesNullIS1_Li12EEEE4initEb"]
-pub unsafe extern "C-unwind" fn x_594(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_594(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     fb_base_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm18FixedBytesNodeBaseINS_4UUIDENS_19ArrayFixedBytesNullIS1_Li16EEEE4initEb"]
-pub unsafe extern "C-unwind" fn x_595(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_595(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     fb_base_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm11BetweenNodeINS_12ArrayIntegerEE4initEb"]
-pub unsafe extern "C-unwind" fn x_596(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_596(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bt_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm11BetweenNodeINS_12ArrayIntNullEE4initEb"]
-pub unsafe extern "C-unwind" fn x_597(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_597(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bt_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm11BetweenNodeINS_14ArrayTimestampEE4initEb"]
-pub unsafe extern "C-unwind" fn x_598(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_598(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bt_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm11IntegerNodeINS_12ArrayIntNullENS_8NotEqualEE14find_all_localEmm"]
@@ -3736,51 +3790,75 @@ pub unsafe extern "C-unwind" fn x_603(this: *mut u8, start: usize, end: usize) -
     in_find_all_local::<LIntNull, LessEqual>(this, start, end)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_8NotEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_604(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_604(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_8NotEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_605(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_605(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_11NotEqualInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_606(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_606(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_7GreaterEE4initEb"]
-pub unsafe extern "C-unwind" fn x_607(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_607(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_7GreaterEE4initEb"]
-pub unsafe extern "C-unwind" fn x_608(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_608(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_8EqualInsEE4initEb"]
-pub unsafe extern "C-unwind" fn x_609(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_609(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_4LessEE4initEb"]
-pub unsafe extern "C-unwind" fn x_610(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_610(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_4LessEE4initEb"]
-pub unsafe extern "C-unwind" fn x_611(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_611(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_12GreaterEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_612(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_612(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_12GreaterEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_613(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_613(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm13TimestampNodeINS_9LessEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_614(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_614(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     ts_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm8BoolNodeINS_9LessEqualEE4initEb"]
-pub unsafe extern "C-unwind" fn x_615(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn x_615(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     bo_init::<false>(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm15FloatDoubleNodeINS_10BasicArrayIfEENS_11NotEqualInsEE16find_first_localEmm"]
