@@ -244,7 +244,7 @@ unsafe fn rehash_aux<K: Kind>(h: *mut u8, n: usize) {
 }
 
 /// `_M_insert_unique_node(bkt, code, node, n_elt)`
-unsafe fn insert_unique_node<K: Kind>(h: *mut u8, mut bkt: usize, code: u64, node: *mut u8, n_elt: usize) {
+pub(crate) unsafe fn insert_unique_node<K: Kind>(h: *mut u8, mut bkt: usize, code: u64, node: *mut u8, n_elt: usize) {
     let saved = rd::<usize>(h, H_NEXT_RESIZE);
     let r = need_rehash(h.add(H_POLICY), bucket_count(h), len(h), n_elt);
     if r.rehash {
