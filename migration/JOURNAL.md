@@ -4719,3 +4719,34 @@ miss: it is why `m_track_columns` sits at 0xe8, not 0xb8.
   - `finalize`, `clear`, and 300 random diffs reduced to a digest
 - Controls caught: a stable sort in `build_row_info`, `end1` in the LCS
   recursion, and `size + n` growth in the move append.
+
+## Unit 113: object-store/util/uuid.cpp
+
+This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
+`trace_runner` does not link it, so the unwind probe is the only gate.
+
+- On first use, a function-local `std::mt19937` is seeded under
+  `__cxa_guard`. The guard is aborted if seeding unwinds. `random_device`
+  stays in libstdc++: `_M_init("default")` (an SSO temporary that never
+  allocates), `_M_getval` and `_M_fini` are called out of line. The device
+  is built in place and never moved.
+- `uint_fast32_t` is 64-bit here, so the engine state is 624 x 8 bytes, and
+  the seed array holds **1248** device words. `seed_seq(begin, end)`
+  reserves exactly once (`+4992 -4992`). `seed_seq::generate` (t=11, p=306,
+  q=317, m=1249) and `mt19937::seed(seed_seq&)` follow libstdc++. The
+  default seed (5489) is overwritten, so it is not mirrored.
+- `uniform_int_distribution<unsigned>(0, 255)` takes libstdc++'s Lemire path
+  for a 32-bit engine: the byte is `(x * 256) >> 32`, and the threshold
+  `-256 % 256` is 0, so it never rejects. The 36-character result is one
+  `+37` allocation.
+- Probe `object_store_uuid_checks()` defines `std::random_device::_M_getval`
+  in the probe executable. While a flag is set it returns LCG words, so both
+  stacks seed the same engine. It prints the seeding allocations, the
+  number of words read, sample UUIDs, and a digest of 700 draws, enough to
+  regenerate the state several times.
+- Controls caught: `t = 7` in `generate`, `x >> 23` as the byte, the
+  variant mask `0x7f`, an over-reserved seed vector, and an off-by-one in
+  `_M_gen_rand`.
+- The probe also gained the PR125 follow-ups. `calculate()` now has a
+  callback that throws, with allocations logged across the catch, and the
+  random-diff digest now marks the end of each index set.
