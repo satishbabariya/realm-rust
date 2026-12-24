@@ -12004,6 +12004,192 @@ static void weak_realm_notifier_checks()
     holder->close();
 }
 
+// ---- object-store/index_set.cpp ---------------------------------------------
+#include <realm/object-store/index_set.hpp>
+using realm::IndexSet;
+
+static uint64_t is_fnv(uint64_t h, uint64_t v)
+{
+    for (int i = 0; i < 8; ++i) {
+        h ^= (v >> (8 * i)) & 0xff;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+// Ranges, plus every chunk's begin/end/count/size (reached through the
+// iterator's outer()), hashed so that bookkeeping bugs show up too.
+static void is_dump(const char* what, IndexSet& s)
+{
+    uint64_t h = 1469598103934665603ull;
+    size_t ranges = 0, chunks = 0;
+    const void* last_outer = nullptr;
+    std::string head;
+    for (auto it = s.begin(), end = s.end(); it != end; ++it) {
+        h = is_fnv(h, it->first);
+        h = is_fnv(h, it->second);
+        if (ranges < 6)
+            head += std::to_string(it->first) + "-" + std::to_string(it->second) + " ";
+        ++ranges;
+        auto outer = it.outer();
+        if (&*outer != last_outer) {
+            last_outer = &*outer;
+            ++chunks;
+            h = is_fnv(h, outer->begin);
+            h = is_fnv(h, outer->end);
+            h = is_fnv(h, outer->count);
+            h = is_fnv(h, outer->data.size());
+            h = is_fnv(h, outer->data.capacity());
+        }
+    }
+    std::printf("    %s: ranges %zu chunks %zu count %zu [%s] h %016llx\n", what, ranges, chunks, s.count(), head.c_str(),
+                (unsigned long long)h);
+}
+
+static void index_set_checks()
+{
+    std::printf("index_set:\n");
+    std::printf("    npos %zu\n", IndexSet::npos);
+    alloc_begin();
+    IndexSet a = {1, 2, 3, 7, 9, 8, 20, 5, 3};
+    alloc_end("ctor");
+    is_dump("a", a);
+    std::printf("    contains %d %d %d %d\n", a.contains(0), a.contains(3), a.contains(4), a.contains(20));
+    std::printf("    count %zu %zu %zu %zu %zu\n", a.count(), a.count(2, 8), a.count(4, 5), a.count(0, 100), a.count(21, 30));
+    std::printf("    shift %zu %zu %zu | unshift %zu %zu\n", a.shift(0), a.shift(4), a.shift(10), a.unshift(6), a.unshift(30));
+
+    // Ascending disjoint adds: push_back fills chunks to max_size, then new chunks.
+    alloc_begin();
+    IndexSet big;
+    for (size_t i = 0; i < 600; ++i)
+        big.add(4 * i);
+    alloc_end("big push_back");
+    is_dump("big", big);
+    // Middle inserts: ensure_space splits full chunks.
+    alloc_begin();
+    for (size_t i = 0; i < 300; ++i)
+        big.add(4 * (i * 2) + 2);
+    alloc_end("big split");
+    is_dump("big split", big);
+    std::printf("    big count %zu %zu %zu %zu\n", big.count(3, 2001), big.count(1000, 1010), big.count(0, 4000),
+                big.count(511, 3333));
+    std::printf("    big shift %zu unshift %zu\n", big.shift(777), big.unshift(1001));
+    // Joins and merges.
+    alloc_begin();
+    for (size_t i = 0; i < 100; ++i) {
+        big.add(4 * i + 1);
+        big.add(4 * i + 3);
+    }
+    alloc_end("big joins");
+    is_dump("big joins", big);
+
+    alloc_begin();
+    IndexSet b = big;
+    b.insert_at(5, 3);
+    is_dump("insert_at in", b);
+    b.insert_at(1000 + 3, 2);
+    b.insert_at(1003 + 2, 1);
+    is_dump("insert_at gap", b);
+    b.shift_for_insert_at(2, 4);
+    is_dump("shift_for_insert_at split", b);
+    b.shift_for_insert_at(1500, 1);
+    b.shift_for_insert_at(100000, 1);
+    is_dump("shift_for_insert_at", b);
+    b.erase_at(0);
+    b.erase_at(3);
+    b.erase_at(1203);
+    b.erase_at(999999);
+    is_dump("erase_at", b);
+    size_t eu1 = b.erase_or_unshift(17);
+    size_t eu2 = b.erase_or_unshift(1601);
+    size_t eu3 = b.erase_or_unshift(999999);
+    std::printf("    erase_or_unshift %zu %zu %zu\n", eu1, eu2, eu3);
+    is_dump("erase_or_unshift", b);
+    b.remove(6, 1);
+    b.remove(200, 40);
+    b.remove(1301, 1);
+    is_dump("remove", b);
+    b.remove(IndexSet{1, 2, 3, 500, 501, 502, 1700, 2000, 2001});
+    is_dump("remove set", b);
+    alloc_end("b edits");
+
+    // Split a range from the inside (do_remove split + insert).
+    alloc_begin();
+    IndexSet r;
+    r.set(100);
+    r.remove(40, 10);
+    r.remove(IndexSet{60, 61, 70});
+    alloc_end("remove split");
+    is_dump("remove split", r);
+    std::printf("    add_shifted %zu %zu %zu\n", r.add_shifted(39), r.add_shifted(45), r.add_shifted(200));
+    is_dump("add_shifted", r);
+
+    alloc_begin();
+    IndexSet c = {1, 5, 9};
+    c.add(IndexSet{2, 3, 4, 10, 30});
+    is_dump("add set", c);
+    c.add_shifted_by(IndexSet{0, 6, 7}, IndexSet{0, 2, 7, 8, 40, 41});
+    is_dump("add_shifted_by", c);
+    c.add_shifted_by(IndexSet{}, IndexSet{});
+    alloc_end("add set");
+
+    // insert_at(IndexSet): copy-assign into an empty set (fresh buffer, then
+    // one reusing the capacity left by clear()), then the merging builder.
+    alloc_begin();
+    IndexSet d;
+    d.insert_at(big);
+    is_dump("insert_at copy", d);
+    d.clear();
+    d.insert_at(IndexSet{3, 4, 9});
+    is_dump("insert_at copy reuse", d);
+    d.insert_at(IndexSet{0, 5, 6, 20});
+    is_dump("insert_at merge", d);
+    d.insert_at(IndexSet{});
+    alloc_end("insert_at set");
+
+    // Builder overflow: few existing ranges, many positions.
+    alloc_begin();
+    IndexSet e = {1};
+    IndexSet many;
+    for (size_t i = 0; i < 700; ++i)
+        many.add(3 * i + 2);
+    e.insert_at(many);
+    alloc_end("builder overflow");
+    is_dump("builder overflow", e);
+
+    alloc_begin();
+    IndexSet f = big;
+    f.shift_for_insert_at(IndexSet{0, 1, 50, 51, 52, 900, 4000});
+    is_dump("shift_for_insert_at set", f);
+    f.shift_for_insert_at(IndexSet{1000000});
+    f.erase_at(IndexSet{0, 2, 5, 6, 7, 100, 101, 102, 2600});
+    is_dump("erase_at set", f);
+    f.add_shifted_by(IndexSet{3, 4, 500}, many);
+    is_dump("add_shifted_by big", f);
+    f.set(0);
+    is_dump("set 0", f);
+    f.set(12);
+    is_dump("set 12", f);
+    alloc_end("f");
+
+    // Erase everything one by one from the front (chunk erase paths).
+    alloc_begin();
+    IndexSet g = big;
+    size_t n = 0;
+    while (!g.empty() && n < 5000) {
+        g.erase_at(0);
+        ++n;
+    }
+    alloc_end("erase all");
+    std::printf("    erased %zu\n", n);
+    alloc_begin();
+    IndexSet h = big;
+    for (size_t i = 0; i < 400; ++i)
+        h.remove(1200 - 3 * i, 2);
+    alloc_end("remove many");
+    is_dump("remove many", h);
+}
+
 
 static void notification_token_checks()
 {
@@ -13984,6 +14170,7 @@ int main()
     scheduler_checks();
     class_checks();
     weak_realm_notifier_checks();
+    index_set_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
