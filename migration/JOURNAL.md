@@ -4942,3 +4942,34 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
     calls.
   - Return values and calls from Rust into C++ are fine as they are: the
     C++ side reads only the low byte, and Rust callers extend.
+
+## Unit 117: object-store/impl/list_notifier.cpp
+
+- All of `_impl::ListNotifier` is ported in `object_store/list_notifier.rs`:
+  the constructors, destructors, `attach`, `reattach`, `release_data`,
+  `do_add_required_change_info` and `run`. Its vtable and RTTI come from
+  `gen_rtti.py` (`list_notifier_rtti.s`). Layout after the
+  `CollectionNotifier` base: `m_type` u16 at 0x228, `m_list` at 0x230,
+  `m_collection_parent` 0x240, `m_prev_size` 0x248, `m_info` 0x250; 0x258
+  bytes.
+- `PropertyType ==` masks the flag bits: the oracle compiles
+  `m_type == PropertyType::Object` to `((t ^ 7) & 0xfc3f) == 0`.
+- `Printable(CollectionType)` prints lowercase `list` / `set` /
+  `dictionary` (the literals live in the lambda's own rodata section, not in
+  `.rodata.str1.1`, so `strings` on the object is misleading).
+- `path[0] = PathElement(prop_name)` is a copy assignment: `PathElement`
+  declares a copy `operator=` only, so the temporary's string is copied
+  (`_M_assign`, or a copy construct when `path[0]` is not a key) and then
+  destroyed.
+- `m_change = {}` reuses the builder's move assignment; the helper is now
+  `collection_change_builder::builder_assign_empty`, shared with `merge`.
+- `info.collections.push_back` mirrors `_M_realloc_insert` for the 0x30-byte
+  `CollectionChangeInfo` (elements are relocated bitwise; the moved-in
+  `StablePath` buffer is freed if the allocation throws).
+- Probe `list_notifier_checks()` covers lists of links (modification checker
+  and moves), primitives, sets, dictionaries, a Mixed list with a nested list
+  (`paths` resolved through `CollectionParent::find_index`), a key-path
+  filter, the debug descriptions, and the parent being deleted (deletions on
+  the first run, `m_change = {}` after). A key-path filter must start at the
+  list's target table, or `CollectionKeyPathChangeChecker` throws
+  `InvalidTableRef` in the oracle too.

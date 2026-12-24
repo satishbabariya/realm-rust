@@ -12342,6 +12342,205 @@ static void object_notifier_checks()
     rmdir(dir.c_str());
 }
 
+// ---- object-store/impl/list_notifier.cpp ------------------------------------
+#include <realm/object-store/list.hpp>
+#include <realm/object-store/set.hpp>
+#include <realm/object-store/dictionary.hpp>
+
+struct LnRecorder : realm::util::Logger {
+    std::string created;
+    int ran = 0;
+    void do_log(const realm::util::LogCategory&, Level, const std::string& msg) override
+    {
+        auto p = msg.find("Creating CollectionNotifier");
+        if (p != std::string::npos)
+            created += "[" + msg.substr(p) + "]";
+        else if (msg.find("ListNotifier") != std::string::npos && msg.find(" ran in ") != std::string::npos)
+            ++ran;
+    }
+};
+
+static std::string ln_set(const realm::IndexSet& s)
+{
+    std::string r = "{";
+    for (auto [b, e] : s)
+        r += std::to_string(b) + "-" + std::to_string(e) + " ";
+    return r + "}";
+}
+
+static std::string ln_changes(const realm::CollectionChangeSet& c)
+{
+    std::string s = "del " + ln_set(c.deletions) + " ins " + ln_set(c.insertions) + " mod " +
+                    ln_set(c.modifications) + " new " + ln_set(c.modifications_new) + " mv [";
+    for (auto& m : c.moves)
+        s += std::to_string(m.from) + ">" + std::to_string(m.to) + " ";
+    s += "] root_del " + std::to_string(c.collection_root_was_deleted) + " cleared " +
+         std::to_string(c.collection_was_cleared);
+    return s;
+}
+
+static void list_notifier_checks()
+{
+    using namespace realm;
+    std::printf("list_notifier:\n");
+    char tmpl[] = "/tmp/rlnXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto old_level = util::LogCategory::notification.get_default_level_threshold();
+    auto orig_logger = util::Logger::get_default_logger();
+    auto rec = std::make_shared<LnRecorder>();
+    util::Logger::set_default_logger(rec);
+
+    RealmConfig cfg;
+    cfg.path = dir + "/ln.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"links", PropertyType::Object | PropertyType::Array, "B"},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"iset", PropertyType::Int | PropertyType::Set},
+          {"idict", PropertyType::Int | PropertyType::Dictionary},
+          {"mixed", PropertyType::Mixed | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}, {"y", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        ColKey cli = ta->get_column_key("links"), cin = ta->get_column_key("ints"),
+               cse = ta->get_column_key("iset"), cdi = ta->get_column_key("idict"),
+               cmx = ta->get_column_key("mixed");
+        ColKey cx = tb->get_column_key("x"), cy = tb->get_column_key("y");
+        realm->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 6; ++i)
+            bs.push_back(tb->create_object().set(cx, i));
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        {
+            auto ll = a1.get_linklist(cli);
+            for (int i = 0; i < 4; ++i)
+                ll.add(bs[i].get_key());
+            auto il = a1.get_list<Int>(cin);
+            for (int i = 0; i < 5; ++i)
+                il.add(i * 10);
+            a1.get_set<Int>(cse).insert(3);
+            a1.get_dictionary(cdi).insert("k", 1);
+            a1.set_collection(cmx, CollectionType::List);
+            auto ml = a1.get_list_ptr<Mixed>(cmx);
+            ml->add(Mixed(1));
+            ml->insert_collection(1, CollectionType::List);
+            ml->get_list(1)->add(Mixed(7));
+            ml->add(Mixed("s"));
+            a2.get_linklist(cli).add(bs[5].get_key());
+        }
+        realm->commit_transaction();
+
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](CollectionChangeSet c) {
+                log += std::string("      ") + name + ": " + ln_changes(c) + "\n";
+            };
+        };
+        alloc_begin();
+        List links(realm, a1, cli);
+        NotificationToken t1 = links.add_notification_callback(cb("links"));
+        alloc_end("add callback");
+        List ints(realm, a1, cin);
+        NotificationToken t2 = ints.add_notification_callback(cb("ints"));
+        util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::debug);
+        rec->set_level_threshold(util::Logger::Level::debug);
+        object_store::Set iset(realm, a1, cse);
+        NotificationToken t3 = iset.add_notification_callback(cb("iset"));
+        object_store::Dictionary idict(realm, a1, cdi);
+        NotificationToken t4 = idict.add_notification_callback(cb("idict"));
+        List mixed(realm, a1, cmx);
+        NotificationToken t5 = mixed.add_notification_callback(cb("mixed"));
+        List nested(realm, a1.get_list_ptr<Mixed>(cmx)->get_list(1));
+        NotificationToken t6 = nested.add_notification_callback(cb("nested"));
+        List links2(realm, a2, cli);
+        NotificationToken t7 = links2.add_notification_callback(cb("links2 x"), KeyPathArray{{{tb->get_key(), cx}}});
+        std::printf("    created: %s\n", rec->created.c_str());
+        log.clear();
+        advance();
+        std::printf("    logged run:\n%s    run logs %d\n", log.c_str(), rec->ran);
+        util::LogCategory::notification.set_default_level_threshold(old_level);
+        rec->set_level_threshold(old_level);
+
+        auto step = [&](const char* what, std::function<void()> f) {
+            log.clear();
+            if (f) {
+                realm->begin_transaction();
+                f();
+                realm->commit_transaction();
+            }
+            alloc_begin();
+            advance();
+            alloc_end(what);
+            std::printf("    %s:\n%s", what, log.c_str());
+        };
+        std::function<void()> none;
+        step("initial", none);
+        step("b1.x", [&] { bs[1].set(cx, 11); });
+        step("b5.y", [&] { bs[5].set(cy, 3); });
+        step("b5.x", [&] { bs[5].set(cx, 15); });
+        step("links move+mod", [&] {
+            a1.get_linklist(cli).move(0, 3);
+            bs[0].set(cx, 100);
+        });
+        step("links insert+mod", [&] {
+            a1.get_linklist(cli).insert(1, bs[4].get_key());
+            bs[4].set(cy, 1);
+        });
+        step("ints ops", [&] {
+            auto il = a1.get_list<Int>(cin);
+            il.set(1, 99);
+            il.insert(0, 5);
+            il.remove(3);
+        });
+        step("set+dict", [&] {
+            a1.get_set<Int>(cse).insert(8);
+            a1.get_dictionary(cdi).insert("k", 2);
+            a1.get_dictionary(cdi).insert("j", 3);
+        });
+        step("nested mod", [&] { a1.get_list_ptr<Mixed>(cmx)->get_list(1)->add(Mixed(8)); });
+        step("mixed top", [&] { a1.get_list_ptr<Mixed>(cmx)->set(0, Mixed(2)); });
+        step("delete target b2", [&] { bs[2].remove(); });
+        step("no-op", none);
+        step("delete a1", [&] { a1.remove(); });
+        step("after delete", [&] { bs[3].set(cx, 33); });
+        step("again", [&] { bs[3].set(cx, 34); });
+        std::printf("    run logs %d\n", rec->ran);
+        alloc_begin();
+        t1 = {};
+        t2 = {};
+        t3 = {};
+        t4 = {};
+        t5 = {};
+        t6 = {};
+        t7 = {};
+        alloc_end("tokens dropped");
+        advance();
+        realm->close();
+        holder->close();
+    }
+    util::Logger::set_default_logger(orig_logger);
+    util::LogCategory::notification.set_default_level_threshold(old_level);
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -15651,6 +15850,7 @@ int main()
     weak_realm_notifier_checks();
     index_set_checks();
     object_notifier_checks();
+    list_notifier_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();

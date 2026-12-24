@@ -118,3 +118,4 @@ object-store/util/uuid.cpp
 object-store/object.cpp
 object-store/schema.cpp
 object-store/object_schema.cpp
+object-store/impl/list_notifier.cpp
