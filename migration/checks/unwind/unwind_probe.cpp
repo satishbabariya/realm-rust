@@ -12558,6 +12558,13 @@ struct ObjectValidateSetterRob {
 };
 ObjectValidateSetter object_validate_setter_ptr();
 template struct ObjectValidateSetterRob<&realm::Object::validate_property_for_setter>;
+using ObjectSchemaMember = const realm::ObjectSchema* realm::Object::*;
+template <ObjectSchemaMember M>
+struct ObjectSchemaMemberRob {
+    friend ObjectSchemaMember object_schema_member_ptr() { return M; }
+};
+ObjectSchemaMember object_schema_member_ptr();
+template struct ObjectSchemaMemberRob<&realm::Object::m_object_schema>;
 
 template <typename E>
 static void object_exc_report(const char* what, const E& e)
@@ -12681,7 +12688,7 @@ static void object_checks()
         Object s(realm, person, p3, p1, cpet);
         object_print("schema+parent", s);
         Object detached(realm, Obj());
-        std::printf("    detached schema null: %d\n", int(&detached.get_object_schema() == nullptr));
+        std::printf("    detached schema null: %d\n", int(detached.*object_schema_member_ptr() == nullptr));
         alloc_end("constructors");
         std::printf("    realm use count: %ld\n", realm.use_count());
 
@@ -12779,6 +12786,388 @@ static void object_checks()
         tok = {};
     }
     util::try_remove_dir_recursive(dir);
+}
+
+// ---- object-store/schema.cpp --------------------------------------------------
+#include <realm/object-store/object_store.hpp>
+// Schema is a name-sorted std::vector<ObjectSchema>. The checks print the
+// sorted order, every find, validation messages (hash-set iteration order
+// included) and compare() results, with the allocation sequence of each
+// operation.
+// Schema derives privately from std::vector<ObjectSchema>; a C-style cast
+// reaches the base (reserve, capacity, element access).
+static std::vector<realm::ObjectSchema>& schema_vec(const realm::Schema& s)
+{
+    return (std::vector<realm::ObjectSchema>&)const_cast<realm::Schema&>(s);
+}
+
+static void schema_print_names(const char* what, const realm::Schema& s)
+{
+    std::printf("    %s:", what);
+    for (auto& o : s)
+        std::printf(" %s(%zu,%zu,%zu)", o.name.c_str(), o.name.capacity(), o.persisted_properties.size(),
+                    o.persisted_properties.capacity());
+    std::printf("\n");
+}
+
+static realm::ObjectSchema schema_type(std::string name, size_t props, bool long_names = false)
+{
+    using namespace realm;
+    ObjectSchema os(name, {});
+    for (size_t i = 0; i < props; ++i) {
+        std::string pn = (long_names ? "a_property_with_a_long_name_" : "p") + std::to_string(i);
+        os.persisted_properties.push_back(Property(pn, PropertyType::Int));
+    }
+    os.primary_key = props > 2 ? "pk_name_that_is_long_enough" : "";
+    os.alias = props % 2 ? "alias_heap_string_for_this_type" : "al";
+    return os;
+}
+
+struct SchemaChangePrinter {
+    std::string& out;
+    static std::string n(const realm::ObjectSchema* o)
+    {
+        return o ? o->name : "-";
+    }
+    static std::string p(const realm::Property* pr)
+    {
+        return pr ? pr->name : "-";
+    }
+    void operator()(realm::schema_change::AddTable v)
+    {
+        out += "AddTable(" + n(v.object) + ") ";
+    }
+    void operator()(realm::schema_change::RemoveTable v)
+    {
+        out += "RemoveTable(" + n(v.object) + ") ";
+    }
+    void operator()(realm::schema_change::ChangeTableType v)
+    {
+        out += "ChangeTableType(" + n(v.object) + "," + std::to_string(int(*v.old_table_type)) + "," +
+               std::to_string(int(*v.new_table_type)) + ") ";
+    }
+    void operator()(realm::schema_change::AddInitialProperties v)
+    {
+        out += "AddInitialProperties(" + n(v.object) + ") ";
+    }
+    void operator()(realm::schema_change::AddProperty v)
+    {
+        out += "AddProperty(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+    void operator()(realm::schema_change::RemoveProperty v)
+    {
+        out += "RemoveProperty(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+    void operator()(realm::schema_change::ChangePropertyType v)
+    {
+        out += "ChangePropertyType(" + n(v.object) + "," + p(v.old_property) + "," + p(v.new_property) + ") ";
+    }
+    void operator()(realm::schema_change::MakePropertyNullable v)
+    {
+        out += "MakePropertyNullable(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+    void operator()(realm::schema_change::MakePropertyRequired v)
+    {
+        out += "MakePropertyRequired(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+    void operator()(realm::schema_change::AddIndex v)
+    {
+        out += "AddIndex(" + n(v.object) + "," + p(v.property) + "," + std::to_string(int(v.type)) + ") ";
+    }
+    void operator()(realm::schema_change::RemoveIndex v)
+    {
+        out += "RemoveIndex(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+    void operator()(realm::schema_change::ChangePrimaryKey v)
+    {
+        out += "ChangePrimaryKey(" + n(v.object) + "," + p(v.property) + ") ";
+    }
+};
+
+static void schema_print_changes(const char* what, const std::vector<realm::SchemaChange>& changes)
+{
+    std::string out;
+    for (auto& c : changes)
+        c.visit(SchemaChangePrinter{out});
+    std::printf("    %s [%zu cap %zu]: %s\n", what, changes.size(), changes.capacity(), out.c_str());
+}
+
+static void schema_validate_report(const char* what, const realm::Schema& s, realm::SchemaValidationMode mode)
+{
+    alloc_begin();
+    try {
+        s.validate(mode);
+        alloc_end(what);
+        std::printf("    %s: valid\n", what);
+    }
+    catch (const realm::SchemaValidationException& e) {
+        alloc_end(what);
+        std::printf("    %s: %s\n", what, e.what());
+    }
+}
+
+static void schema_checks()
+{
+    using namespace realm;
+    std::printf("schema:\n");
+
+    // Sorting: below and above the insertion-sort threshold, with SSO and
+    // heap names, duplicates and a reverse run (introsort partitions).
+    std::vector<std::string> names;
+    for (int i = 0; i < 40; ++i) {
+        int k = (i * 17 + 5) % 40;
+        std::string nm = (k % 3 == 0 ? "AVeryLongTypeNameOnTheHeap_" : "T") + std::to_string(k);
+        names.push_back(nm);
+    }
+    names.push_back("T7");
+    names.push_back("AVeryLongTypeNameOnTheHeap_9");
+    {
+        alloc_begin();
+        Schema small({schema_type("Zebra", 1), schema_type("Apple", 3, true), schema_type("Mango_long_type_name", 0),
+                      schema_type("Banana", 2)});
+        alloc_end("init list (4)");
+        schema_print_names("small", small);
+    }
+    std::vector<ObjectSchema> types;
+    for (size_t i = 0; i < names.size(); ++i)
+        types.push_back(schema_type(names[i], i % 5, i % 2));
+    alloc_begin();
+    Schema big(types);
+    alloc_end("vector ctor (42)");
+    schema_print_names("big", big);
+    {
+        std::vector<ObjectSchema> rev;
+        for (int i = 30; i > 0; --i)
+            rev.push_back(schema_type("R" + std::string(size_t(i % 20), 'x') + std::to_string(i), 1));
+        for (int i = 0; i < 30; ++i)
+            rev.push_back(schema_type("Q" + std::to_string(i * 7 % 30), 0));
+        alloc_begin();
+        Schema r(std::move(rev));
+        alloc_end("vector ctor (60)");
+        schema_print_names("reverse", r);
+    }
+
+    // Copy, move and assignment (larger, smaller and partial targets).
+    {
+        alloc_begin();
+        Schema c(big);
+        alloc_end("copy");
+        std::printf("    copy equal %d\n", int(c == big));
+        Schema small({schema_type("A", 1), schema_type("B", 4, true)});
+        alloc_begin();
+        small = big;
+        alloc_end("assign grow");
+        std::printf("    assigned equal %d\n", int(small == big));
+        Schema three({schema_type("Apple", 5, true), schema_type("Banana", 0), schema_type("Cherry_has_heap_name", 2)});
+        alloc_begin();
+        c = three;
+        alloc_end("assign shrink");
+        schema_print_names("shrunk", c);
+        Schema five({schema_type("A", 1), schema_type("B", 2), schema_type("C", 3), schema_type("D", 4),
+                     schema_type("E", 0)});
+        schema_vec(five).reserve(10);
+        alloc_begin();
+        five = c;
+        alloc_end("assign within capacity, fewer");
+        alloc_begin();
+        c = big;
+        five = c;
+        alloc_end("assign grow again");
+        Schema part({schema_type("X", 1)});
+        schema_vec(part).reserve(8);
+        alloc_begin();
+        part = three;
+        alloc_end("assign partial");
+        schema_print_names("partial", part);
+        alloc_begin();
+        part = part;
+        Schema m(std::move(part));
+        Schema m2;
+        m2 = std::move(m);
+        m2 = std::move(c);
+        alloc_end("move");
+        std::printf("    moved sizes %zu %zu %zu\n", m.size(), m2.size(), part.size());
+        std::printf("    equal: %d %d\n", int(m2 == big), int(three == big));
+    }
+
+    // find
+    {
+        auto show = [&](const char* what, Schema::const_iterator it) {
+            std::printf("    find %s: %s\n", what, it == big.end() ? "end" : it->name.c_str());
+        };
+        const Schema& cb = big;
+        show("T7", cb.find("T7"));
+        show("T70", cb.find("T70"));
+        show("AVeryLongTypeNameOnTheHeap_12", cb.find("AVeryLongTypeNameOnTheHeap_12"));
+        show("empty", cb.find(""));
+        show("null", cb.find(StringData()));
+        show("zzz", cb.find("zzz"));
+        show("by object", cb.find(*big.begin()));
+        auto mit = big.find("T13");
+        std::printf("    mutable find T13: %s\n", mit == big.end() ? "end" : mit->name.c_str());
+        schema_vec(big)[3].table_key = TableKey(77);
+        schema_vec(big)[9].table_key = TableKey(77);
+        auto kit = cb.find(TableKey(77));
+        std::printf("    find key 77: %zd\n", kit == big.end() ? -1 : kit - big.begin());
+        std::printf("    find key 78: %zd\n", cb.find(TableKey(78)) == big.end() ? -1L : 0L);
+        std::printf("    find null key: %d\n", int(big.find(TableKey()) == big.end()));
+        Schema empty;
+        std::printf("    empty find: %d\n", int(empty.find("x") == empty.end()));
+    }
+
+    // operator<<
+    {
+        Schema p({ObjectSchema("Person", {{"name", PropertyType::String}, {"age", PropertyType::Int | PropertyType::Nullable},
+                                          {"dogs", PropertyType::Object | PropertyType::Array, "Dog"},
+                                          {"tags", PropertyType::String | PropertyType::Set},
+                                          {"map", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable},
+                                          {"owners", PropertyType::LinkingObjects | PropertyType::Array, "Person", "dogs"},
+                                          {"d", PropertyType::Decimal}, {"u", PropertyType::UUID}, {"o", PropertyType::ObjectId},
+                                          {"f", PropertyType::Float}, {"db", PropertyType::Double}, {"dt", PropertyType::Date},
+                                          {"bin", PropertyType::Data}, {"b", PropertyType::Bool}}),
+                  ObjectSchema("Dog", {{"name", PropertyType::String}})});
+        std::ostringstream ss;
+        alloc_begin();
+        ss << p;
+        alloc_end("print");
+        std::string s = ss.str();
+        for (auto& ch : s)
+            if (ch == '\n')
+                ch = '|';
+        std::printf("    printed: %s\n", s.c_str());
+    }
+
+    // validate
+    {
+        schema_validate_report("valid", Schema({ObjectSchema("A", {{"x", PropertyType::Int}})}), SchemaValidationMode::Basic);
+        Schema dup({ObjectSchema("Dup", {{"x", PropertyType::Int}}), ObjectSchema("Dup", {{"y", PropertyType::Int}}),
+                    ObjectSchema("Dup", {{"z", PropertyType::Int}}), ObjectSchema("Other", {{"x", PropertyType::Int}}),
+                    ObjectSchema("Other", {{"x", PropertyType::Int}})});
+        schema_validate_report("duplicates", dup, SchemaValidationMode::Basic);
+        Schema bad({ObjectSchema("A", {{"link", PropertyType::Object | PropertyType::Nullable, "Missing"}})});
+        schema_validate_report("missing target", bad, SchemaValidationMode::Basic);
+
+        using OT = ObjectSchema::ObjectType;
+        // An embedded cycle E1 -> E2 -> E3 -> E1 (PropertyType == ignores the flags).
+        Schema cycle({ObjectSchema("Top", {{"e", PropertyType::Object | PropertyType::Nullable, "E1"}}),
+                      ObjectSchema("E1", OT::Embedded, {{"next", PropertyType::Object | PropertyType::Array, "E2"},
+                                                         {"to_e2", PropertyType::Object | PropertyType::Nullable, "E2"}}),
+                      ObjectSchema("E2", OT::Embedded, {{"to_e3_with_long_property_name", PropertyType::Object | PropertyType::Nullable, "E3"},
+                                                         {"top", PropertyType::Object | PropertyType::Nullable, "Top"}}),
+                      ObjectSchema("E3", OT::Embedded, {{"back_to_the_first_embedded_type", PropertyType::Object | PropertyType::Nullable, "E1"}})});
+        schema_validate_report("cycle", cycle, SchemaValidationMode::Basic);
+
+        // Orphans: more than the 20-element threshold of the string set.
+        std::vector<ObjectSchema> orph;
+        orph.push_back(ObjectSchema("Root", {{"kept", PropertyType::Object | PropertyType::Nullable, "Kept"}}));
+        orph.push_back(ObjectSchema("Kept", OT::Embedded, {{"x", PropertyType::Int}}));
+        for (int i = 0; i < 26; ++i)
+            orph.push_back(ObjectSchema((i % 2 ? "OrphanWithALongName" : "O") + std::to_string(i), OT::Embedded,
+                                        {{"x", PropertyType::Int}}));
+        Schema orphans(orph);
+        schema_validate_report("orphans basic", orphans, SchemaValidationMode::Basic);
+        schema_validate_report("orphans rejected", orphans, SchemaValidationMode::RejectEmbeddedOrphans);
+        std::vector<ObjectSchema> few(orph.begin(), orph.begin() + 6);
+        schema_validate_report("few orphans rejected", Schema(few), SchemaValidationMode::RejectEmbeddedOrphans);
+    }
+
+    // compare
+    {
+        using OT = ObjectSchema::ObjectType;
+        Property pk("id", PropertyType::Int, Property::IsPrimary{true});
+        Property idx("indexed", PropertyType::String, Property::IsPrimary{false}, Property::IsIndexed{true});
+        Property fts("text", Property::IsFulltextIndexed{true});
+        Schema existing({
+            ObjectSchema("Same", {{"a", PropertyType::Int}}),
+            ObjectSchema("Changed", {pk, {"gone", PropertyType::Int}, {"retype", PropertyType::Int},
+                                     {"nullable", PropertyType::Int}, {"required", PropertyType::Int | PropertyType::Nullable},
+                                     {"index_me", PropertyType::String}, idx, fts, {"fts_me", PropertyType::String},
+                                     {"link", PropertyType::Object | PropertyType::Nullable, "Same"},
+                                     {"list", PropertyType::Int | PropertyType::Array}, {"computed", PropertyType::Int}}),
+            ObjectSchema("Removed", {{"a", PropertyType::Int}}),
+            ObjectSchema("Retyped", OT::TopLevel, {{"a", PropertyType::Int}}),
+        });
+        ObjectSchema changed("Changed", {{"id", PropertyType::Int}, {"retype", PropertyType::String},
+                                         {"nullable", PropertyType::Int | PropertyType::Nullable},
+                                         {"required", PropertyType::Int}, Property("index_me", PropertyType::String,
+                                         Property::IsPrimary{false}, Property::IsIndexed{true}),
+                                         {"indexed", PropertyType::String}, {"text", PropertyType::String},
+                                         Property("fts_me", Property::IsFulltextIndexed{true}),
+                                         {"link", PropertyType::Object | PropertyType::Nullable, "Other"},
+                                         {"list", PropertyType::Int | PropertyType::Set}, {"added", PropertyType::Int},
+                                         {"name", PropertyType::String}});
+        changed.primary_key = "name";
+        changed.computed_properties.push_back(Property("computed", PropertyType::Int));
+        Schema target({ObjectSchema("Same", {{"a", PropertyType::Int}}), changed,
+                       ObjectSchema("Added", {{"a", PropertyType::Int}, {"b", PropertyType::Int}}),
+                       ObjectSchema("Retyped", OT::Embedded, {{"a", PropertyType::Int}}),
+                       ObjectSchema("NewOrphan", OT::Embedded, {{"a", PropertyType::Int}})});
+        alloc_begin();
+        auto c1 = existing.compare(target, SchemaMode::Automatic, false);
+        alloc_end("compare");
+        schema_print_changes("automatic", c1);
+        alloc_begin();
+        auto c2 = existing.compare(target, SchemaMode::AdditiveDiscovered, true);
+        alloc_end("compare additive discovered");
+        schema_print_changes("additive discovered, removals", c2);
+        auto c3 = existing.compare(existing, SchemaMode::Automatic, true);
+        schema_print_changes("self", c3);
+        auto c4 = Schema().compare(big, SchemaMode::AdditiveDiscovered, true);
+        schema_print_changes("from empty", c4);
+        std::printf("    change ==: %d %d %d\n", int(c1[0] == c1[0]), int(c1.size() > 1 && c1[0] == c1[1]),
+                    int(c1 == existing.compare(target, SchemaMode::Automatic, false)));
+        int eq = 0;
+        for (size_t i = 0; i < c1.size(); ++i)
+            for (size_t j = 0; j < c1.size(); ++j)
+                eq = eq * 3 + int(c1[i] == c1[j]) + int(i == j);
+        std::printf("    change == matrix hash %d\n", eq);
+    }
+
+    // copy_keys_from
+    {
+        Schema mine({ObjectSchema("A", {{"x", PropertyType::Int}, {"y", PropertyType::Int}}),
+                     ObjectSchema("C_with_a_long_name_here", {{"x", PropertyType::Int}})});
+        schema_vec(mine).reserve(2);
+        ObjectSchema a("A", {{"y", PropertyType::Int}, {"extra_property_with_long_name", PropertyType::Int},
+                             {"x", PropertyType::Int}, {"z", PropertyType::Int}});
+        a.table_key = TableKey(5);
+        a.persisted_properties[0].column_key = ColKey(100);
+        a.persisted_properties[2].column_key = ColKey(200);
+        ObjectSchema b("B_type_name_that_is_long", {{"q", PropertyType::Int}});
+        b.table_key = TableKey(6);
+        Schema other({a, b, ObjectSchema("Z", {{"k", PropertyType::Int}}), ObjectSchema("0first", {})});
+        auto report = [](const char* what, const Schema& s) {
+            std::printf("    %s:", what);
+            for (auto& o : s) {
+                std::printf(" %s[%u]{", o.name.c_str(), o.table_key.value);
+                for (auto& p : o.persisted_properties)
+                    std::printf("%s:%lld,", p.name.c_str(), (long long)p.column_key.value);
+                std::printf("}cap%zu", o.persisted_properties.capacity());
+            }
+            std::printf(" cap %zu\n", schema_vec(s).capacity());
+        };
+        Schema m1 = mine;
+        alloc_begin();
+        m1.copy_keys_from(other, {false, false});
+        alloc_end("copy keys");
+        report("keys only", m1);
+        Schema m2 = mine;
+        alloc_begin();
+        m2.copy_keys_from(other, {true, false});
+        alloc_end("copy keys + types");
+        report("types", m2);
+        Schema m3 = mine;
+        alloc_begin();
+        m3.copy_keys_from(other, {false, true});
+        alloc_end("copy keys + properties");
+        report("properties", m3);
+        Schema m4 = mine;
+        schema_vec(m4).reserve(20);
+        alloc_begin();
+        m4.copy_keys_from(other, {true, true});
+        alloc_end("copy keys + both");
+        report("both", m4);
+    }
 }
 
 static void object_store_uuid_checks()
@@ -15005,6 +15394,7 @@ int main()
     collection_change_builder_checks();
     object_store_uuid_checks();
     object_checks();
+    schema_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

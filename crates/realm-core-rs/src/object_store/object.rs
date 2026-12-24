@@ -693,7 +693,7 @@ pub unsafe extern "C-unwind" fn object_c1_type_index(this: *mut u8, r: *const [u
 /// `Object(const Object&)`: the handle copy is null.
 unsafe fn object_copy(this: *mut u8, other: *const u8) {
     sp_copy(f(this, REALM), f(other, REALM));
-    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    core::ptr::copy(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
     *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
 }
 #[export_name = "_ZN5realm6ObjectC2ERKS0_"]
@@ -709,7 +709,7 @@ pub unsafe extern "C" fn object_c1_copy(this: *mut u8, other: *const u8) {
 unsafe fn object_move(this: *mut u8, other: *mut u8) {
     *f::<[usize; 2]>(this, REALM) = *f::<[usize; 2]>(other, REALM);
     *f::<[usize; 2]>(other, REALM) = [0, 0];
-    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    core::ptr::copy(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
     *f::<[usize; 2]>(this, NOTIFIER) = *f::<[usize; 2]>(other, NOTIFIER);
     *f::<[usize; 2]>(other, NOTIFIER) = [0, 0];
 }
@@ -741,7 +741,7 @@ pub unsafe extern "C-unwind" fn object_d1(this: *mut u8) {
 #[export_name = "_ZN5realm6ObjectaSEOS0_"]
 pub unsafe extern "C-unwind" fn object_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
     sp_move_assign(f(this, REALM), f(other, REALM));
-    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    core::ptr::copy(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
     handle_reset(f(this, NOTIFIER));
     sp_move_assign(f(this, NOTIFIER), f(other, NOTIFIER));
     this
@@ -752,7 +752,7 @@ pub unsafe extern "C-unwind" fn object_move_assign(this: *mut u8, other: *mut u8
 #[export_name = "_ZN5realm6ObjectaSERKS0_"]
 pub unsafe extern "C-unwind" fn object_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
     sp_copy_assign(f(this, REALM), f(other, REALM));
-    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    core::ptr::copy(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
     if this as *const u8 != other {
         handle_reset(f(this, NOTIFIER));
     }

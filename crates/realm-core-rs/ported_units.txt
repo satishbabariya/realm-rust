@@ -116,3 +116,4 @@ object-store/impl/epoll/external_commit_helper.cpp
 object-store/impl/collection_change_builder.cpp
 object-store/util/uuid.cpp
 object-store/object.cpp
+object-store/schema.cpp

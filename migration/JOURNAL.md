@@ -4810,3 +4810,59 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
     access rule)
   - `validate_property_for_setter` outside a write, on a primary key, and
     on a deleted object
+
+## Unit 115: object-store/schema.cpp
+
+- `Schema` is a private `std::vector<ObjectSchema>`. Layouts:
+  - `ObjectSchema` is 0x98 bytes: name 0, persisted 0x20, computed 0x38,
+    primary_key 0x50, table_key 0x70, table_type 0x74, alias 0x78.
+  - `Property` is 0x98 bytes: name 0, public_name 0x20, type 0x40 (`u16`),
+    object_type 0x48, link_origin 0x68, flags 0x88..0x8b, column_key 0x90.
+  - `SchemaChange` is 32 bytes: kind at 0, union words at 8, 0x10 and 0x18.
+    `AddIndex::type` compares as 32 bits.
+- schema.o is the only member that emits the `ObjectSchema` copy
+  constructor, so Rust exports it. The `Property` copy constructor
+  (object_store.o), its destructor and `~ObjectSchema` (object_schema.o), and
+  the `SchemaValidationException` constructor, destructor and typeinfo
+  (object_store.o) are called out of line.
+- **`PropertyType ==` ignores the flags** (property.hpp `operator==` masks
+  `Flags`). Three places depend on it:
+  - `prop.type == Object` also matches nullable links and lists.
+  - The `compare()` type check is followed by separate array, set and
+    dictionary checks.
+  - `string_for_property_type` prints `linking objects` for
+    `LinkingObjects|Array`.
+- GCC 13's `operator+(const string&, const char*)` is `__str_concat`: it
+  reserves the total length (so the 30-capacity rule applies), then appends
+  both parts. `+ string` on that rvalue appends in place
+  (`max(n, 2 * cap)`).
+- Moves into a moved-from `ObjectSchema` never exchange string buffers,
+  because the destination's strings are always local. So `std::sort` and every
+  vector relocation move elements as bytes:
+  - Before the sort, local strings are marked with a null pointer. The
+    comparator reads the local buffer through the element's current address.
+    After the sort, the strings are repointed.
+  - `set::cxx_sort` is the libstdc++ introsort.
+- Containers:
+  - `std::queue<CheckObjectPath>` is a deque of 40-byte elements (12 per
+    480-byte node). `std::queue<const ObjectSchema*>` uses 512-byte nodes.
+  - Both start with an 8-slot map, with the first node at slot 3.
+  - `unordered_set<std::string>` caches the hash, with
+    `_Hash_bytes(seed 0xc70f6907)`. Its 20-element small-size threshold changes
+    only how lookups scan.
+  - `unordered_set<const ObjectSchema*>` uses 16-byte nodes and no cached
+    hash (`hashtable.rs` `Kind`).
+  - Validation messages for orphans follow that set's iteration order.
+- Probe `schema_checks()` covers:
+  - sorts of 4, 42 and 60 types
+  - copy, the three copy-assign cases, and move
+  - every `find`
+  - `operator<<` over every property type
+  - duplicates, unknown targets, an embedded cycle, and 26 orphans with
+    `RejectEmbeddedOrphans`
+  - `compare` with every change kind, `AdditiveDiscovered`, and from an
+    empty schema
+  - `SchemaChange ==`
+  - the four `copy_keys_from` subset modes
+
+  `Schema`'s private vector base is reached with a C-style cast.
