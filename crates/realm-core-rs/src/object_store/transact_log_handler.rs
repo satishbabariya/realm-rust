@@ -273,7 +273,9 @@ unsafe fn bc_did_change(context: *mut u8, observers: *const Vec3, invalidated: *
 // UnsupportedSchemaChange
 // ---------------------------------------------------------------------------
 
+#[repr(C)]
 pub struct Slot(#[allow(dead_code)] *const u8);
+const _: () = assert!(core::mem::size_of::<Slot>() == core::mem::size_of::<*const u8>());
 unsafe impl Sync for Slot {}
 
 #[allow(clashing_extern_declarations)]

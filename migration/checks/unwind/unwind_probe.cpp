@@ -18780,6 +18780,378 @@ static void transact_log_handler_checks()
     }
 }
 
+// object-store/shared_realm.cpp: Realm lifecycle, schema updates and
+// migrations, synchronous writes, the async write queue, notify/refresh,
+// convert/delete_files and key path resolution.
+namespace {
+struct SrQueueScheduler final : realm::util::Scheduler {
+    std::vector<realm::util::UniqueFunction<void()>> q;
+    void invoke(realm::util::UniqueFunction<void()>&& f) override
+    {
+        q.push_back(std::move(f));
+    }
+    bool is_on_thread() const noexcept override
+    {
+        return true;
+    }
+    bool is_same_as(const Scheduler* other) const noexcept override
+    {
+        return other == this;
+    }
+    bool can_invoke() const noexcept override
+    {
+        return true;
+    }
+};
+struct SrContext : realm::BindingContext {
+    void before_notify() override
+    {
+        std::printf("      ctx before_notify\n");
+    }
+    void changes_available() override
+    {
+        std::printf("      ctx changes_available\n");
+    }
+    void did_change(std::vector<ObserverState> const& o, std::vector<void*> const& i, bool v) override
+    {
+        std::printf("      ctx did_change %zu %zu %d\n", o.size(), i.size(), int(v));
+    }
+    void schema_did_change(realm::Schema const& s) override
+    {
+        std::printf("      ctx schema_did_change %zu\n", s.size());
+    }
+};
+struct SrBeginCtx : realm::BindingContext {
+    realm::Realm* r = nullptr;
+    void before_notify() override
+    {
+        std::printf("      ctx2 before_notify, begins a write\n");
+        r->begin_transaction();
+    }
+    void changes_available() override
+    {
+        std::printf("      ctx2 changes_available\n");
+    }
+};
+} // namespace
+
+static void shared_realm_checks()
+{
+    using namespace realm;
+    std::printf("shared_realm:\n");
+    char tmpl[] = "/tmp/rsrXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    auto dump_kpa = [](const KeyPathArray& kpa) {
+        std::printf("      kpa %zu:", kpa.size());
+        for (auto& kp : kpa) {
+            std::printf(" [");
+            for (auto& [t, c] : kp)
+                std::printf(" %u:%llx", unsigned(t.value), (unsigned long long)c.value);
+            std::printf(" ]");
+        }
+        std::printf("\n");
+    };
+    Schema schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"b", PropertyType::Object | PropertyType::Nullable, "B"},
+          {"bs", PropertyType::Object | PropertyType::Array, "B"},
+          {"s", PropertyType::String}}},
+        {"B",
+         {{"x", PropertyType::Int},
+          {"c", PropertyType::Object | PropertyType::Nullable, "C"}},
+         {{"owners", PropertyType::LinkingObjects | PropertyType::Array, "A", "bs"}}},
+        {"C", {{"z", PropertyType::Int}}},
+    };
+    RealmConfig cfg;
+    cfg.path = dir + "/sr.realm";
+    cfg.schema_version = 1;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+
+    SharedRealm realm;
+    report("open", [&] {
+        realm = Realm::get_shared_realm(cfg);
+        std::printf("      empty %d version %llu\n", int(realm->is_empty()),
+                    (unsigned long long)realm->schema_version());
+    });
+    report("update_schema", [&] {
+        realm->update_schema(schema, 1);
+        std::printf("      classes %zu\n", realm->schema().size());
+    });
+    report("update_schema same", [&] { realm->update_schema(schema, 1); });
+    report("update_schema lower", [&] { realm->update_schema(schema, 0); });
+    {
+        RealmConfig c2 = cfg;
+        c2.scheduler = util::Scheduler::make_dummy();
+        c2.schema = schema;
+        c2.schema_version = 1;
+        report("second realm", [&] {
+            auto r2 = Realm::get_shared_realm(c2);
+            std::printf("      versions %llu\n", (unsigned long long)r2->get_number_of_versions());
+            r2->close();
+        });
+    }
+    auto ctx = new SrContext;
+    realm->m_binding_context.reset(ctx);
+    // Synchronous writes and their errors.
+    report("commit without write", [&] { realm->commit_transaction(); });
+    report("cancel without write", [&] { realm->cancel_transaction(); });
+    report("begin", [&] { realm->begin_transaction(); });
+    report("begin twice", [&] { realm->begin_transaction(); });
+    report("refresh in write", [&] { std::printf("      %d\n", int(realm->refresh())); });
+    report("write objects", [&] {
+        auto& g = realm->read_group();
+        auto a = g.get_table("class_A"), b = g.get_table("class_B"), c = g.get_table("class_C");
+        auto co = c->create_object().set("z", 5);
+        auto bo = b->create_object().set("x", 1).set("c", co.get_key());
+        auto ao = a->create_object_with_primary_key(1).set("v", 2).set("b", bo.get_key());
+        ao.get_linklist("bs").add(bo.get_key());
+    });
+    report("commit", [&] { realm->commit_transaction(); });
+    report("begin+cancel", [&] {
+        realm->begin_transaction();
+        realm->read_group().get_table("class_C")->create_object();
+        realm->cancel_transaction();
+    });
+    report("versions", [&] {
+        auto v = realm->read_transaction_version();
+        auto cv = realm->current_transaction_version();
+        auto ls = realm->latest_snapshot_version();
+        std::printf("      %llu %d %d %llu\n", (unsigned long long)v.version, int(bool(cv)), int(bool(ls)),
+                    (unsigned long long)realm->get_number_of_versions());
+    });
+    report("classes", [&] {
+        auto cls = realm->get_classes();
+        auto cb = realm->get_class("B");
+        std::printf("      %zu\n", cls.size());
+    });
+    report("class missing", [&] { realm->get_class("Nope"); });
+    report("pending async", [&] {
+        std::printf("      %d %d\n", int(realm->has_pending_async_work()), int(realm->is_in_async_transaction()));
+    });
+
+    // Key paths.
+    auto ka = realm->schema().find("A")->table_key;
+    auto kp = [&](const char* what, std::vector<std::string> paths) {
+        report(what, [&] { dump_kpa(realm->create_key_path_array("A", paths)); });
+    };
+    kp("kp v", {"v"});
+    kp("kp b.x", {"b.x"});
+    kp("kp star", {"*"});
+    kp("kp b.*", {"b.*"});
+    kp("kp *.*", {"*.*"});
+    kp("kp *.*.*", {"*.*.*"});
+    kp("kp bs.owners.v", {"bs.owners.v"});
+    kp("kp several", {"v", "s", "bs.x", "b.c.z"});
+    kp("kp bad", {"nope"});
+    kp("kp not a link", {"v.x"});
+    kp("kp star then bad", {"*.nope"});
+    kp("kp *.x", {"*.x"});
+    kp("kp none", {});
+    report("kp table key", [&] {
+        const char* p[] = {"b.c", "*"};
+        dump_kpa(realm->create_key_path_array(ka, 2, p));
+    });
+
+    // The async write queue (no write mutex is requested while a write is open).
+    {
+        RealmConfig c3 = cfg;
+        auto qs = std::make_shared<SrQueueScheduler>();
+        c3.scheduler = qs;
+        auto r3 = Realm::get_shared_realm(c3);
+        report("async begin, dummy scheduler", [&] { realm->async_begin_transaction([] {}); });
+        report("async commit, no write", [&] { r3->async_commit_transaction(); });
+        r3->begin_transaction();
+        std::vector<Realm::AsyncHandle> hs;
+        report("async begin x40", [&] {
+            for (int i = 0; i < 40; ++i)
+                hs.push_back(r3->async_begin_transaction([] {}, i % 3 == 0));
+            std::printf("      pending %d\n", int(r3->has_pending_async_work()));
+        });
+        report("async cancel middle", [&] {
+            std::printf("      %d %d %d\n", int(r3->async_cancel_transaction(hs[3])),
+                        int(r3->async_cancel_transaction(hs[30])), int(r3->async_cancel_transaction(hs[3])));
+        });
+        report("async cancel rest", [&] {
+            for (size_t i = 0; i < hs.size(); ++i)
+                if (i != 3 && i != 30)
+                    r3->async_cancel_transaction(hs[i]);
+            std::printf("      pending %d\n", int(r3->has_pending_async_work()));
+        });
+        report("async cancel unknown", [&] { std::printf("      %d\n", int(r3->async_cancel_transaction(999))); });
+        report("cancel, empty queue", [&] { r3->cancel_transaction(); });
+        std::printf("    queued %zu\n", qs->q.size());
+        qs->q.clear();
+        report("invalidate", [&] { r3->invalidate(); });
+        report("close", [&] { r3->close(); });
+        report("closed begin", [&] { r3->begin_transaction(); });
+        report("closed async cancel", [&] { r3->async_cancel_transaction(0); });
+    }
+
+    // notify / refresh against another writer.
+    {
+        RealmConfig c4 = cfg;
+        c4.scheduler = util::Scheduler::make_dummy();
+        auto w = Realm::get_shared_realm(c4);
+        auto commit_one = [&] {
+            w->begin_transaction();
+            w->read_group().get_table("class_C")->create_object().set("z", 9);
+            w->commit_transaction();
+        };
+        commit_one();
+        report("notify", [&] { realm->notify(); });
+        commit_one();
+        report("refresh", [&] { std::printf("      %d\n", int(realm->refresh())); });
+        report("refresh again", [&] { std::printf("      %d\n", int(realm->refresh())); });
+        realm->set_auto_refresh(false);
+        commit_one();
+        report("notify, no auto refresh", [&] { realm->notify(); });
+        realm->set_auto_refresh(true);
+        report("invalidate realm", [&] { realm->invalidate(); });
+        commit_one();
+        report("notify, no read tr", [&] { realm->notify(); });
+        report("refresh, no read tr", [&] {
+            realm->invalidate();
+            std::printf("      %d\n", int(realm->refresh()));
+        });
+        commit_one();
+        {
+            auto c2 = new SrBeginCtx;
+            c2->r = realm.get();
+            realm->m_binding_context.reset(c2);
+            report("notify, write begun in before_notify", [&] {
+                realm->notify();
+                std::printf("      in write %d\n", int(realm->is_in_transaction()));
+            });
+            realm->cancel_transaction();
+            realm->m_binding_context.reset(new SrContext);
+        }
+        w->close();
+    }
+
+    // Schema: additive, subsets, migrations.
+    {
+        std::vector<ObjectSchema> mv(schema.begin(), schema.end());
+        mv.push_back({"D", {{"d", PropertyType::Int}}});
+        Schema more(std::move(mv));
+        report("update_schema add class", [&] { realm->update_schema(more, 1); });
+        report("set_schema_subset", [&] { realm->set_schema_subset(schema); });
+        report("rename_property outside migration", [&] {
+            realm->begin_transaction();
+            Schema s = realm->schema();
+            realm->rename_property(s, "C", "z", "zz");
+        });
+        if (realm->is_in_transaction())
+            realm->cancel_transaction();
+        Schema changed{
+            {"A",
+             {{"id", PropertyType::Int, Property::IsPrimary{true}},
+              {"v", PropertyType::Int},
+              {"b", PropertyType::Object | PropertyType::Nullable, "B"},
+              {"bs", PropertyType::Object | PropertyType::Array, "B"},
+              {"s", PropertyType::String}}},
+            {"B",
+             {{"x", PropertyType::Int},
+              {"c", PropertyType::Object | PropertyType::Nullable, "C"}},
+             {{"owners", PropertyType::LinkingObjects | PropertyType::Array, "A", "bs"}}},
+            {"C", {{"zz", PropertyType::Int}}},
+        };
+        report("migration needed, no bump", [&] { realm->update_schema(changed, 1); });
+        report("migration", [&] {
+            realm->update_schema(changed, 2, [](SharedRealm old_r, SharedRealm new_r, Schema& s) {
+                std::printf("      migrating %llu -> %llu, %zu classes\n",
+                            (unsigned long long)old_r->schema_version(), (unsigned long long)new_r->schema_version(),
+                            s.size());
+                new_r->rename_property(s, "C", "z", "zz");
+            });
+            std::printf("      version %llu\n", (unsigned long long)realm->schema_version());
+        });
+        report("migration throws", [&] {
+            std::vector<ObjectSchema> cv(changed.begin(), changed.end());
+            cv.push_back({"E", {{"e", PropertyType::Int}}});
+            Schema c2(std::move(cv));
+            realm->update_schema(c2, 3, [](SharedRealm, SharedRealm, Schema&) {
+                throw std::runtime_error("boom");
+            });
+        });
+        report("version after throw", [&] {
+            std::printf("      version %llu in write %d\n", (unsigned long long)realm->schema_version(),
+                        int(realm->is_in_transaction()));
+        });
+    }
+    report("schema version of file", [&] {
+        std::printf("      %llu\n", (unsigned long long)Realm::get_schema_version(cfg));
+    });
+
+    // write_copy / convert / compact / freeze.
+    report("write_copy", [&] { std::printf("      %zu\n", realm->write_copy().size()); });
+    report("convert", [&] {
+        RealmConfig c5;
+        c5.path = dir + "/converted.realm";
+        realm->convert(c5, false);
+    });
+    report("convert merge", [&] {
+        RealmConfig c5;
+        c5.path = dir + "/converted.realm";
+        c5.automatic_change_notifications = false;
+        c5.scheduler = util::Scheduler::make_dummy();
+        realm->convert(c5, true);
+    });
+    report("convert bad key", [&] {
+        RealmConfig c5;
+        c5.path = dir + "/converted2.realm";
+        c5.encryption_key = std::vector<char>(10, 'k');
+        realm->convert(c5, false);
+    });
+    report("freeze", [&] {
+        auto f = realm->freeze();
+        std::printf("      frozen %d refresh %d\n", int(f->is_frozen()), int(f->refresh()));
+        f->notify();
+        f->close();
+    });
+    // compact() logs a line carrying the pid: keep it out of the alloc log.
+    std::printf("    compact in use: %d\n", int(realm->compact()));
+    report("delete open", [&] {
+        try {
+            Realm::delete_files(cfg.path);
+        }
+        catch (const FileAccessError& e) {
+            std::string m = e.what();
+            m.replace(m.find(dir), dir.size(), "DIR");
+            std::printf("      caught %s [%s]\n", util::demangle(typeid(e).name()).c_str(), m.c_str());
+        }
+    });
+    realm->m_binding_context.reset();
+    report("close realm", [&] { realm->close(); });
+    report("verify closed", [&] { realm->verify_open(); });
+    realm.reset();
+    report("delete files", [&] {
+        bool d = false;
+        Realm::delete_files(dir + "/converted.realm", &d);
+        std::printf("      %d\n", int(d));
+    });
+    report("delete missing dir", [&] {
+        bool d = true;
+        Realm::delete_files(dir + "/nodir/x.realm", &d);
+        std::printf("      %d\n", int(d));
+    });
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -18991,6 +19363,7 @@ int main()
     schema_checks();
     object_schema_checks();
     transact_log_handler_checks();
+    shared_realm_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

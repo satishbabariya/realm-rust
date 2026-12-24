@@ -129,3 +129,4 @@ object-store/sectioned_results.cpp
 object-store/impl/deep_change_checker.cpp
 object-store/object_store.cpp
 object-store/impl/transact_log_handler.cpp
+object-store/shared_realm.cpp

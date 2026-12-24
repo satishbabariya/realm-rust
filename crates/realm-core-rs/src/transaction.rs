@@ -478,6 +478,36 @@ unsafe fn holds_write_mutex(this: *mut u8) -> bool {
     s == ASYNC_HAS_LOCK || s == ASYNC_HAS_COMMITS
 }
 
+/// `bool Transaction::is_async() noexcept` (inline)
+pub(crate) unsafe fn is_async(this: *mut u8) -> bool {
+    let _lck = AsyncLock::new(this);
+    *fld::<i32>(this, T_ASTAGE) != ASYNC_IDLE
+}
+
+/// `bool Transaction::is_synchronizing() noexcept` (inline)
+pub(crate) unsafe fn is_synchronizing(this: *mut u8) -> bool {
+    let _lck = AsyncLock::new(this);
+    *fld::<i32>(this, T_ASTAGE) == ASYNC_SYNCING
+}
+
+/// `bool Transaction::has_unsynced_commits() noexcept` (inline)
+pub(crate) unsafe fn has_unsynced_commits(this: *mut u8) -> bool {
+    let _lck = AsyncLock::new(this);
+    oldest_set(this)
+}
+
+/// `std::exception_ptr Transaction::get_commit_exception() noexcept` (inline):
+/// moves `m_commit_exception` out, leaving it null.
+pub(crate) unsafe fn take_commit_exception(this: *mut u8) -> *mut u8 {
+    let _lck = AsyncLock::new(this);
+    core::mem::replace(&mut *fld::<*mut u8>(this, T_COMMIT_EXC), null_mut())
+}
+
+/// `bool Transaction::holds_write_mutex() const noexcept` for other modules.
+pub(crate) unsafe fn holds_write_mutex_pub(this: *mut u8) -> bool {
+    holds_write_mutex(this)
+}
+
 /// `size_t Transaction::get_commit_size() const`
 #[export_name = "_ZNK5realm11Transaction15get_commit_sizeEv"]
 pub unsafe extern "C" fn get_commit_size(this: *const u8) -> usize {
