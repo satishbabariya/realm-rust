@@ -5,6 +5,7 @@ pub mod collection_change_builder;
 pub mod collection_notifications;
 pub mod external_commit_helper;
 pub(crate) mod hashtable;
+pub mod object;
 pub mod object_changeset;
 pub mod scheduler;
 pub mod uuid;
