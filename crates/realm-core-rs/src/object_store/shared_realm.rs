@@ -790,7 +790,25 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
     wr(this, R_DYNAMIC, 1u8);
     wr(this, R_SENDING, 0usize);
     wr(this, R_IN_MIGRATION, 0u8);
-    writes::deque_init(this.add(R_WQ));
+    {
+        // If the queue's allocation throws, unwind the members built before it.
+        struct Early(*mut u8);
+        impl Drop for Early {
+            fn drop(&mut self) {
+                unsafe {
+                    schema_dtor(self.0.add(R_SCHEMA));
+                    let cb: *mut u8 = rd(self.0, R_SCHED + 8);
+                    if !cb.is_null() {
+                        sp_release(cb);
+                    }
+                    realm_config_dtor(self.0.add(R_CONFIG));
+                }
+            }
+        }
+        let early = Early(this);
+        writes::deque_init(this.add(R_WQ));
+        core::mem::forget(early);
+    }
     wr(this, R_CQ, [0u64; 3]);
     wr(this, R_HANDLE, 0u32);
     wr(this, R_RUNNING_WRITES, 0usize);
