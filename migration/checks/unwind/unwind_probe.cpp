@@ -11802,6 +11802,95 @@ static void scheduler_checks()
     alloc_end("invocation queue");
 }
 
+// object-store/class.cpp: Class construction, object creation and lookup.
+#include <realm/object-store/class.hpp>
+
+template <class F>
+static void class_try(const char* what, F&& f)
+{
+    try {
+        f();
+        std::printf("    %s: no throw\n", what);
+    }
+    catch (const std::exception& e) {
+        std::printf("    %s: %s\n", what, e.what());
+    }
+}
+
+static void class_checks()
+{
+    using namespace realm;
+    std::printf("class:\n");
+    check(sizeof(Class) == 40, "sizeof(Class)");
+    char tmpl[] = "/tmp/rclXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/cl.realm";
+    cfg.schema = Schema{
+        {"P", {{"id", PropertyType::Int, Property::IsPrimary{true}}, {"v", PropertyType::Int}}},
+        {"S", {{"name", PropertyType::String, Property::IsPrimary{true}}}},
+        {"Q", {{"v", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto realm = Realm::get_shared_realm(cfg);
+    const ObjectSchema* ps = &*realm->schema().find("P");
+    const ObjectSchema* ss = &*realm->schema().find("S");
+    const ObjectSchema* qs = &*realm->schema().find("Q");
+    alloc_begin();
+    {
+        Class p(realm, ps);
+        Class s(realm, ss);
+        Class q(realm, qs);
+        std::printf("    realm use_count %ld | p key %u n %zu embedded %d | q key %u n %zu\n", realm.use_count(),
+                    p.get_key().value, p.num_objects(), p.is_embedded(), q.get_key().value, q.num_objects());
+        realm->begin_transaction();
+        auto r1 = p.create_object(Mixed(5));
+        auto r2 = p.create_object(Mixed(5));
+        auto r3 = p.create_object(Mixed(-7));
+        std::printf("    pk 5: key %lld created %d | again: key %lld created %d | pk -7: key %lld created %d\n",
+                    (long long)r1.first.get_key().value, r1.second, (long long)r2.first.get_key().value, r2.second,
+                    (long long)r3.first.get_key().value, r3.second);
+        auto s1 = s.create_object(Mixed("abc"));
+        std::printf("    S abc: key %lld created %d\n", (long long)s1.first.get_key().value, s1.second);
+        class_try("S null pk", [&] {
+            s.create_object(Mixed(StringData()));
+        });
+        Obj g1 = p.get_object(Mixed(-7));
+        Obj g2 = p.get_object(Mixed(99));
+        Obj g3 = s.get_object(Mixed("abc"));
+        std::printf("    get -7: key %lld valid %d | get 99: key %lld valid %d | get abc: key %lld\n",
+                    (long long)g1.get_key().value, g1.is_valid(), (long long)g2.get_key().value, g2.is_valid(),
+                    (long long)g3.get_key().value);
+        for (int i = 0; i < 3; ++i) {
+            Obj o = q.create_object();
+            std::printf("    q create: key %lld\n", (long long)o.get_key().value);
+        }
+        class_try("create_object() on a pk table", [&] {
+            p.create_object();
+        });
+        class_try("create_object(\"x\") on an int pk", [&] {
+            p.create_object(Mixed("x"));
+        });
+        class_try("create_object(1) on a table without pk", [&] {
+            q.create_object(Mixed(1));
+        });
+        std::printf("    after: p n %zu q n %zu\n", p.num_objects(), q.num_objects());
+        realm->cancel_transaction();
+        class_try("create_object outside a write", [&] {
+            q.create_object();
+        });
+    }
+    alloc_end("class");
+    auto keep = realm;
+    realm->close();
+    class_try("Class on a closed realm", [&] {
+        Class c(realm, ps);
+    });
+    std::printf("    realm use_count after %ld\n", realm.use_count());
+}
+
 
 static void notification_token_checks()
 {
@@ -13780,6 +13869,7 @@ int main()
     notification_token_checks();
     object_changeset_checks();
     scheduler_checks();
+    class_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
