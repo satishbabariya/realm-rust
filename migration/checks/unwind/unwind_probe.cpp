@@ -12495,6 +12495,218 @@ static void external_commit_helper_checks()
     std::filesystem::remove_all(dir);
 }
 
+#include <realm/object-store/impl/collection_change_builder.hpp>
+
+static std::string ccb_set(const realm::IndexSet& s)
+{
+    std::string r = "[";
+    for (auto range : s)
+        r += std::to_string(range.first) + "-" + std::to_string(range.second) + " ";
+    return r + "]";
+}
+
+static void ccb_print(const char* what, const realm::CollectionChangeSet& c)
+{
+    std::printf("    %s: del %s ins %s mod %s modnew %s moves", what, ccb_set(c.deletions).c_str(),
+                ccb_set(c.insertions).c_str(), ccb_set(c.modifications).c_str(),
+                ccb_set(c.modifications_new).c_str());
+    for (auto& m : c.moves)
+        std::printf(" %zu>%zu", m.from, m.to);
+    std::printf(" root %d cleared %d cols", int(c.collection_root_was_deleted), int(c.collection_was_cleared));
+    for (auto& col : c.columns)
+        std::printf(" %lld:%s", (long long)col.first, ccb_set(col.second).c_str());
+    std::printf("\n");
+}
+
+static void collection_change_builder_checks()
+{
+    using namespace realm;
+    using _impl::CollectionChangeBuilder;
+    std::printf("collection_change_builder:\n");
+    uint64_t seed = 12345;
+    auto rnd = [&](uint64_t n) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        return (seed >> 33) % n;
+    };
+
+    // calculate(): sorted diff with duplicate keys, moves and modifications
+    auto calc = [&](const char* what, std::vector<int64_t> a, std::vector<int64_t> b, bool in_order) {
+        ObjKeys prev(a), next(b);
+        auto changed = [](ObjKey k) {
+            return k.value % 3 == 0;
+        };
+        alloc_begin();
+        auto c = CollectionChangeBuilder::calculate(prev, next, changed, in_order);
+        alloc_end(what);
+        ccb_print(what, c);
+    };
+    calc("calc empty", {}, {}, false);
+    calc("calc same", {1, 2, 3}, {1, 2, 3}, false);
+    calc("calc ins/del", {1, 2, 3, 4}, {0, 2, 4, 5}, false);
+    calc("calc swap", {1, 2, 3, 4, 5}, {5, 2, 3, 4, 1}, false);
+    calc("calc in order", {1, 2, 3, 4, 5}, {5, 2, 3, 4, 1}, true);
+    calc("calc dupes", {7, 3, 7, 3, 9, 7}, {3, 7, 7, 9, 3, 7, 1}, false);
+    std::vector<int64_t> big_a, big_b;
+    for (int i = 0; i < 60; ++i)
+        big_a.push_back(int64_t(rnd(25)));
+    big_b = big_a;
+    for (int i = 0; i < 40; ++i)
+        std::swap(big_b[rnd(60)], big_b[rnd(60)]);
+    big_b.erase(big_b.begin() + 10, big_b.begin() + 14);
+    for (int i = 0; i < 6; ++i)
+        big_b.insert(big_b.begin() + rnd(big_b.size()), int64_t(rnd(40)));
+    calc("calc big", big_a, big_b, false);
+    {
+        std::vector<size_t> a{4, 1, 4, 2, 8}, b{1, 4, 8, 4, 2, 3};
+        auto changed = [](size_t n) {
+            return n == 4;
+        };
+        alloc_begin();
+        auto c = CollectionChangeBuilder::calculate(a, b, changed);
+        alloc_end("calc rows");
+        ccb_print("calc rows", c);
+    }
+
+    // Generic operations with column tracking
+    CollectionChangeBuilder b1;
+    alloc_begin();
+    b1.insert(0, 3);
+    b1.modify(1, 5);
+    b1.modify(2, 7);
+    b1.modify(4);
+    b1.erase(0);
+    b1.move(1, 0);
+    b1.insert(5, 2, false);
+    b1.modify(0, 5);
+    alloc_end("ops");
+    ccb_print("ops", b1);
+
+    // LinkList semantics: moves of pre-existing rows
+    CollectionChangeBuilder b2;
+    alloc_begin();
+    b2.move(2, 6);
+    b2.move(6, 1);
+    b2.move(4, 0);
+    b2.modify(3, 9);
+    b2.erase(5);
+    b2.move(0, 4);
+    b2.clean_up_stale_moves();
+    alloc_end("moves");
+    ccb_print("moves", b2);
+
+    // merge(): both sides with moves and columns
+    CollectionChangeBuilder b3({1, 4}, {0, 6}, {2, 3}, {{5, 2}}, false, false);
+    ccb_print("ctor", b3);
+    b3.modify(2, 5);
+    b3.modify(7, 11);
+    CollectionChangeBuilder b4;
+    b4.move(2, 0);
+    b4.move(7, 3);
+    b4.erase(1);
+    b4.insert(4);
+    b4.modify(3, 11);
+    b4.modify(5, 13);
+    alloc_begin();
+    b3.merge(std::move(b4));
+    alloc_end("merge");
+    ccb_print("merge", b3);
+    ccb_print("merged-from", b4);
+    alloc_begin();
+    b3.merge(std::move(b1));
+    alloc_end("merge 2");
+    ccb_print("merge 2", b3);
+    CollectionChangeBuilder b5;
+    alloc_begin();
+    b5.merge(std::move(b3));
+    alloc_end("merge into empty");
+    ccb_print("merge into empty", b5);
+
+    alloc_begin();
+    auto fin = std::move(b5).finalize();
+    alloc_end("finalize");
+    ccb_print("finalize", fin);
+
+    // A merge whose other side tracks no columns: its `columns[col]` entries
+    // are created first, which allocates its buckets before this side's
+    // nodes.
+    {
+        CollectionChangeBuilder x;
+        x.modify(1, 21);
+        x.modify(2, 22);
+        x.insert(0);
+        CollectionChangeBuilder y;
+        y.insert(3);
+        y.erase(0);
+        alloc_begin();
+        x.merge(std::move(y));
+        alloc_end("merge no columns");
+        ccb_print("merge no columns", x);
+    }
+    // Appending one move to four (capacity 4): the vector grows to twice.
+    {
+        CollectionChangeBuilder x;
+        x.move(9, 0);
+        x.move(9, 1);
+        x.move(9, 2);
+        x.move(9, 3);
+        CollectionChangeBuilder y;
+        y.move(20, 5);
+        alloc_begin();
+        x.merge(std::move(y));
+        alloc_end("merge append move");
+        ccb_print("merge append move", x);
+    }
+    // Many random diffs: a digest of every result and allocation size.
+    {
+        uint64_t digest = 1469598103934665603ULL;
+        auto mix = [&](uint64_t v) {
+            digest = (digest ^ v) * 1099511628211ULL;
+        };
+        for (int round = 0; round < 300; ++round) {
+            size_t n = 1 + rnd(40);
+            std::vector<int64_t> a, b;
+            for (size_t i = 0; i < n; ++i)
+                a.push_back(int64_t(rnd(round % 2 ? 1000 : n)));
+            b = a;
+            size_t swaps = rnd(6);
+            for (size_t i = 0; i < swaps; ++i)
+                std::swap(b[rnd(b.size())], b[rnd(b.size())]);
+            if (rnd(3) == 0 && b.size() > 2)
+                b.erase(b.begin() + rnd(b.size()));
+            if (rnd(3) == 0)
+                b.insert(b.begin() + rnd(b.size() + 1), int64_t(rnd(1000)));
+            if (rnd(4) == 0 && b.size() > 3)
+                std::rotate(b.begin(), b.begin() + rnd(b.size()), b.end());
+            ObjKeys prev(a), next(b);
+            auto changed = [&](ObjKey k) {
+                return (k.value + round) % 5 == 0;
+            };
+            alloc_begin();
+            auto c = CollectionChangeBuilder::calculate(prev, next, changed, false);
+            g_alloc_log = false;
+            for (size_t i = 0; i < g_alloc_len; ++i)
+                mix(uint8_t(g_alloc_buf[i]));
+            for (auto* set : {&c.deletions, &c.insertions, &c.modifications})
+                for (auto r : *set) {
+                    mix(r.first);
+                    mix(r.second);
+                }
+            mix(0xffff);
+        }
+        std::printf("    random diffs digest: %016llx\n", (unsigned long long)digest);
+    }
+
+    alloc_begin();
+    b2.clear(10);
+    alloc_end("clear");
+    ccb_print("clear", b2);
+    alloc_begin();
+    {
+        CollectionChangeBuilder tmp = std::move(b2);
+    }
+    alloc_end("dtor");
+}
+
 static void notification_token_checks()
 {
     using namespace realm;
@@ -14477,6 +14689,7 @@ int main()
     index_set_checks();
     object_notifier_checks();
     external_commit_helper_checks();
+    collection_change_builder_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

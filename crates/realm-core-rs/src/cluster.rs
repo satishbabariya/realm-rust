@@ -617,12 +617,12 @@ pub unsafe extern "C-unwind" fn field_values_insert(this: *mut u8, k: i64, val: 
     v.insert_at(FV_SIZE, first, fv.as_ptr());
 }
 
-mod introsort {
+pub(crate) mod introsort {
     //! libstdc++ `std::sort` (introsort + final insertion sort), element by element.
 
     const THRESHOLD: usize = 16;
 
-    pub(super) fn sort<T: Copy>(s: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
+    pub(crate) fn sort<T: Copy>(s: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
         let n = s.len();
         if n == 0 {
             return;
