@@ -4514,3 +4514,27 @@ linked definer of. Everything is in `src/object_store/scheduler.rs`.
   logs are printed.
 - Controls caught: frozen `is_same_as` ignoring the version, growth by +1
   instead of doubling, and `invoke_all` skipping the callable destructors.
+
+## Unit 107 — object-store/class.cpp
+
+`realm::Class` is `{shared_ptr<Realm>, const ObjectSchema*, TableRef}` (40
+bytes). All four functions are in `src/object_store/class.rs`. The object's
+weak comdats (Array, ArrayBlob, File::Streambuf, TransactLogBufferStream and
+others) all have other linked definers, so Rust supplies only the `Class`
+symbols.
+
+- The constructor moves the `shared_ptr` first. It then inlines
+  `Group::get_table(TableKey)` (check_attached, key2ndx_checked, do_get_table,
+  instance version) through `transaction::group_get_table`. If anything after
+  the move throws (for example `read_group()` on a closed realm), it releases
+  `m_realm`.
+- `FieldValues{}` is built through the out-of-line initializer_list
+  constructor in `create_object(Mixed)`. `create_object()` zero-fills it
+  inline. In both, the destructor only frees the buffer. The pk overload uses
+  `UpdateMode::all` (2).
+- The probe `class_checks()` covers creation with pk, re-creation and lookup on
+  int and string pk tables, objects in a table without a pk, five error paths,
+  and the constructor on a closed realm (with `use_count` checked afterwards).
+  It prints the full allocation log.
+- Controls caught: `did_create` always false, the constructor's realm release
+  skipped on throw, and `create_object()` passing key 7 instead of null.
