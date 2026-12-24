@@ -4473,3 +4473,44 @@ table and node layout. `src/object_store/hashtable.rs` is a generic GCC 13
 - Controls caught: always passing `n_elt` = 1 in merge, a missing bucket-link
   fix-up on erase (caught only after the probe gained erase-then-lookup), and a
   missing before-begin bucket update in rehash.
+
+## Unit 106 — object-store/util/scheduler.cpp
+
+The scheduler factories, `InvocationQueue`, and the header-only
+`GenericScheduler`, which this object instantiates first and is the only
+linked definer of. Everything is in `src/object_store/scheduler.rs`.
+
+- Each factory is one `std::make_shared` block: `[vptr, use=1, weak=1]`, then
+  the object at +0x10. Block sizes: dummy 0x18, generic 0x20, frozen 0x28.
+  `make_frozen` stores both eightbytes of the by-value `VersionID`, padding
+  included. `make_generic` reads `pthread_self()` after it has stored the
+  vptrs. `FrozenScheduler::is_same_as` compares `version` only, because
+  `VersionID::operator==` does.
+- `DummyScheduler`, `FrozenScheduler` and their control blocks live in an
+  anonymous namespace. Their vtables, typeinfo and `*`-prefixed typeinfo names
+  are hand-written local data in `global_asm!` that points at
+  `realm_rs_sched_*` functions. `gen_rtti.py` refuses non-section local
+  targets, so it can't produce them. The global RTTI (`Scheduler`'s vtable,
+  whose two destructor slots are 0, `GenericScheduler`, and its control block)
+  is generated into `scheduler_rtti.s`. Typeinfo that the oracle object also
+  defines weakly (`_Sp_counted_base`, `_Sp_make_shared_tag`) is a `.weak`
+  reference, so it can never pull scheduler.o back into a link.
+- `s_factory` is constant-initialized (`.data.rel.local`, no init_array slot),
+  so a `static mut` function pointer mirrors it. On Linux,
+  `make_platform_default` is `REALM_TERMINATE` at line 142.
+- `InvocationQueue::push` is `push_back` under a `lock_guard`. The growth path
+  is `_M_realloc_insert` (size + max(size, 1), capped at max_size) and leaves
+  the argument untouched if `operator new` throws. `invoke_all` swaps the
+  vector out under the lock, unlocks, and calls each callable (vtable slot 2,
+  no null check). The local vector's destructor then destroys every
+  non-null callable (slot 1) and frees the buffer. It runs the same way when a
+  callable throws, so later callables are destroyed without being called.
+- Probe `scheduler_checks()` covers: typeid names; the is_same_as matrix across
+  dummy, frozen (same and different version), generic (same thread and another
+  thread) and a probe subclass; `invoke` dropping its function; custom and
+  generic default factories; the platform-default terminate report in a child
+  process; queue growth and order; a throwing callable; re-entrant push from a
+  callable; and pending functions destroyed with the queue. Full allocation
+  logs are printed.
+- Controls caught: frozen `is_same_as` ignoring the version, growth by +1
+  instead of doubling, and `invoke_all` skipping the callable destructors.
