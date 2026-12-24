@@ -1,0 +1,993 @@
+//! Port of `object-store/object.cpp`: `realm::Object` (construction, copy,
+//! move, `freeze`, the attachment and setter checks,
+//! `add_notification_callback`), the `CreatePolicy` constants and the six
+//! object-store exception classes the file defines.
+//!
+//! `Object` is 0x68 bytes: `shared_ptr<Realm> m_realm` (0), `Obj m_obj`
+//! (0x10, trivially copyable), `const ObjectSchema* m_object_schema` (0x50)
+//! and `CollectionNotifier::Handle<ObjectNotifier> m_notifier` (0x58, a
+//! `shared_ptr` whose copy is null and whose reset first unregisters the
+//! notifier).
+//!
+//! The vtables and typeinfo of the exception classes and of
+//! `_Sp_counted_ptr_inplace<ObjectNotifier>` are copied from the oracle object
+//! in `object_rtti.s`.
+
+use crate::cxx::{operator_delete, operator_new, StdStringObj};
+use crate::db::{format_into, p_string, sp_add_ref, sp_release};
+use crate::exceptions::{exception_d2, logic_error_c2};
+use crate::obj::{cluster_tree_get_table_ref, obj_new, table_get_object, Obj, State};
+use crate::serializer::{s_append, s_bytes, s_init_empty, string_reserve};
+use crate::transaction::{group_get_table, TableRef};
+use crate::unicode::{std_string_dispose, std_string_from_bytes};
+
+core::arch::global_asm!(include_str!("object_rtti.s"), options(att_syntax));
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+const REALM: usize = 0x00;
+const OBJ: usize = 0x10;
+const SCHEMA: usize = 0x50;
+const NOTIFIER: usize = 0x58;
+const OBJECT_SIZE: usize = 0x68;
+const _: () = assert!(NOTIFIER + 16 == OBJECT_SIZE && OBJ + core::mem::size_of::<Obj>() == SCHEMA);
+
+/// `Realm::m_schema` (`Schema`, a `std::vector<ObjectSchema>`).
+const REALM_SCHEMA: usize = 0x1b0;
+/// `Realm::m_in_migration`, read by the inline `is_in_migration()`.
+const REALM_IN_MIGRATION: usize = 0x200;
+/// `Property::is_primary`.
+const PROPERTY_IS_PRIMARY: usize = 0x88;
+/// `ObjectSchema::table_key`.
+const OBJECT_SCHEMA_TABLE_KEY: usize = 0x70;
+/// `AuditInterface::record_read` vtable slot (byte offset).
+const AUDIT_RECORD_READ: usize = 0x18;
+/// `ColKey()`.
+const NULL_COL_KEY: i64 = 0x7fff_ffff_ffff_ffff;
+
+/// `sizeof(_Sp_counted_ptr_inplace<ObjectNotifier>)`: the 16-byte control
+/// block header and the 584-byte notifier.
+const NOTIFIER_BLOCK: usize = 0x258;
+/// `_Sp_counted_base` with use and weak counts both 1.
+const SP_COUNTS_ONE: u64 = 0x1_0000_0001;
+
+/// Exception sizes: `LogicError` (16 bytes) plus one or two `std::string`s.
+const EXC1_SIZE: usize = 0x30;
+const EXC2_SIZE: usize = 0x50;
+const EXC_STR1: usize = 0x10;
+const EXC_STR2: usize = 0x30;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct StrRet {
+    data: *const u8,
+    size: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VersionId {
+    version: u64,
+    index: u64,
+}
+
+#[allow(improper_ctypes, clashing_extern_declarations)]
+extern "C-unwind" {
+    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
+    fn realm_verify_thread(r: *const u8);
+    #[link_name = "_ZNK5realm5Realm15verify_in_writeEv"]
+    fn realm_verify_in_write(r: *const u8);
+    #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
+    fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
+    #[link_name = "_ZNK5realm5Realm9is_frozenEv"]
+    fn realm_is_frozen(r: *const u8) -> bool;
+    #[link_name = "_ZNK5realm5Realm13audit_contextEv"]
+    fn realm_audit_context(r: *const u8) -> *mut u8;
+    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
+    fn realm_read_transaction_version(r: *const u8) -> VersionId;
+    #[link_name = "_ZN5realm5Realm10read_groupEv"]
+    fn realm_read_group(r: *mut u8) -> *mut u8;
+    #[link_name = "_ZN5realm5Realm11transactionEv"]
+    fn realm_transaction(r: *mut u8) -> *mut u8;
+    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
+    fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
+    #[link_name = "_ZNK5realm3Obj8is_validEv"]
+    fn obj_is_valid(obj: *const u8) -> bool;
+    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
+    fn schema_find_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
+    #[link_name = "_ZNK5realm6Schema4findENS_8TableKeyE"]
+    fn schema_find_key(s: *const u8, key: u32) -> *const u8;
+    #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
+    fn object_type_for_table_name(data: *const u8, size: usize) -> StrRet;
+    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
+    fn tref_bool(t: *const TableRef) -> bool;
+    #[link_name = "_ZNK5realm8TableRefptEv"]
+    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
+    #[link_name = "_ZNK5realm5Table8get_nameEv"]
+    fn table_get_name(this: *const u8) -> StrRet;
+    #[link_name = "_ZN5realm5Table22set_primary_key_columnENS_6ColKeyE"]
+    fn table_set_primary_key_column(t: *mut u8, col: i64);
+    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
+    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
+    #[link_name = "_ZNK5realm11ClusterTree3getEmRNS_6ObjKeyE"]
+    fn cluster_tree_get_ndx(ret: *mut State, this: *const u8, ndx: usize, k: *mut i64) -> *mut State;
+    #[link_name = "_ZSt19__throw_logic_errorPKc"]
+    fn throw_logic_error(what: *const u8) -> !;
+    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
+    fn object_schema_property_for_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
+    #[link_name = "_ZN5realm5_impl18CollectionNotifier10unregisterEv"]
+    fn collection_notifier_unregister(n: *mut u8);
+    #[link_name = "_ZN5realm5_impl18CollectionNotifier12add_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS4_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS8_EESaISA_EEE"]
+    fn collection_notifier_add_callback(n: *mut u8, cb: *mut u8, kpa: *mut u8) -> u64;
+    #[link_name = "_ZN5realm17NotificationTokenC1ESt10shared_ptrINS_5_impl18CollectionNotifierEEm"]
+    fn notification_token_ctor(this: *mut u8, notifier: *mut [usize; 2], token: u64);
+    #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
+    fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
+    fn __cxa_allocate_exception(size: usize) -> *mut u8;
+    fn __cxa_throw(obj: *mut u8, ti: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
+}
+extern "C" {
+    fn __cxa_free_exception(p: *mut u8);
+    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
+    static VT_SP_NOTIFIER: [*const u8; 7];
+    #[link_name = "_ZTVN5realm26InvalidatedObjectExceptionE"]
+    static VT_INVALIDATED: [*const u8; 5];
+    #[link_name = "_ZTVN5realm24InvalidPropertyExceptionE"]
+    static VT_INVALID_PROPERTY: [*const u8; 5];
+    #[link_name = "_ZTVN5realm29MissingPropertyValueExceptionE"]
+    static VT_MISSING_VALUE: [*const u8; 5];
+    #[link_name = "_ZTVN5realm26MissingPrimaryKeyExceptionE"]
+    static VT_MISSING_PK: [*const u8; 5];
+    #[link_name = "_ZTVN5realm25ReadOnlyPropertyExceptionE"]
+    static VT_READ_ONLY: [*const u8; 5];
+    #[link_name = "_ZTVN5realm25ModifyPrimaryKeyExceptionE"]
+    static VT_MODIFY_PK: [*const u8; 5];
+    #[link_name = "_ZTIN5realm26InvalidatedObjectExceptionE"]
+    static TI_INVALIDATED: u8;
+    #[link_name = "_ZTIN5realm24InvalidPropertyExceptionE"]
+    static TI_INVALID_PROPERTY: u8;
+    #[link_name = "_ZTIN5realm25ModifyPrimaryKeyExceptionE"]
+    static TI_MODIFY_PK: u8;
+}
+
+#[inline]
+unsafe fn f<T>(p: *const u8, off: usize) -> *mut T {
+    p.add(off) as *mut T
+}
+
+/// The vptr value for a vtable: past offset-to-top and typeinfo.
+unsafe fn set_vptr(this: *mut u8, vt: *const [*const u8; 5]) {
+    *(this as *mut *const u8) = (vt as *const u8).add(16);
+}
+
+// ---------------------------------------------------------------------------
+// CreatePolicy
+// ---------------------------------------------------------------------------
+
+// `bool create : 1, copy : 1, update : 1, diff : 1`, one byte each.
+#[export_name = "_ZN5realm12CreatePolicy4SkipE"]
+pub static mut CREATE_POLICY_SKIP: u8 = 0b0000;
+#[export_name = "_ZN5realm12CreatePolicy11ForceCreateE"]
+pub static mut CREATE_POLICY_FORCE_CREATE: u8 = 0b0011;
+#[export_name = "_ZN5realm12CreatePolicy9UpdateAllE"]
+pub static mut CREATE_POLICY_UPDATE_ALL: u8 = 0b0111;
+#[export_name = "_ZN5realm12CreatePolicy14UpdateModifiedE"]
+pub static mut CREATE_POLICY_UPDATE_MODIFIED: u8 = 0b1111;
+#[export_name = "_ZN5realm12CreatePolicy7SetLinkE"]
+pub static mut CREATE_POLICY_SET_LINK: u8 = 0b0001;
+
+// ---------------------------------------------------------------------------
+// Exceptions
+// ---------------------------------------------------------------------------
+
+/// Runs `f` if dropped while armed: cleanup of a partly built object while
+/// an exception unwinds out of its constructor.
+struct OnUnwind<F: FnMut()>(F);
+impl<F: FnMut()> Drop for OnUnwind<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
+/// `LogicError(code, util::format(fmt, a, b))`: the formatted temporary is
+/// destroyed after the base is built (and if building it throws).
+unsafe fn logic_error_formatted(this: *mut u8, code: i32, fmt: &core::ffi::CStr, args: &[*const u8]) {
+    let mut msg = StdStringObj::new();
+    let values: [crate::db::Printable; 2] = [p_string(args[0]), p_string(*args.get(1).unwrap_or(&args[0]))];
+    format_into(msg.ptr(), fmt, &values[..args.len()]);
+    msg.constructed(std_string_dispose);
+    let m = s_bytes(msg.ptr());
+    logic_error_c2(this, code, m.len(), m.as_ptr());
+    msg.destroy();
+}
+
+/// The `LogicError` part's destructor (`~LogicError()`).
+unsafe fn logic_error_d2(this: *mut u8) {
+    exception_d2(this)
+}
+
+/// Copy-constructs the `const std::string` members after the base: on unwind
+/// the members already built and then the base are destroyed.
+unsafe fn copy_members(this: *mut u8, members: &[*const u8]) {
+    let base = OnUnwind(|| logic_error_d2(this));
+    std_string_from_bytes(this.add(EXC_STR1), s_bytes(members[0]));
+    if let Some(&second) = members.get(1) {
+        let first = OnUnwind(|| std_string_dispose(this.add(EXC_STR1)));
+        std_string_from_bytes(this.add(EXC_STR2), s_bytes(second));
+        core::mem::forget(first);
+    }
+    core::mem::forget(base);
+}
+
+unsafe fn exc1_d2(this: *mut u8, vt: *const [*const u8; 5]) {
+    set_vptr(this, vt);
+    std_string_dispose(this.add(EXC_STR1));
+    logic_error_d2(this);
+}
+
+unsafe fn exc2_d2(this: *mut u8, vt: *const [*const u8; 5]) {
+    set_vptr(this, vt);
+    std_string_dispose(this.add(EXC_STR2));
+    std_string_dispose(this.add(EXC_STR1));
+    logic_error_d2(this);
+}
+
+const INVALIDATED_OBJECT: i32 = 0x7da;
+const READ_ONLY_PROPERTY: i32 = 0xbbb;
+const MISSING_PROPERTY_VALUE: i32 = 0xbbc;
+const MISSING_PRIMARY_KEY: i32 = 0xbbd;
+const MODIFY_PRIMARY_KEY: i32 = 0xbbf;
+const INVALID_PROPERTY: i32 = 0xbc1;
+
+/// `InvalidatedObjectException(object_type)`: the message is built with the
+/// inline `operator+` chain. `"Accessing object of type " + object_type`
+/// reserves `25 + size` (at least 30) and appends both parts; appending
+/// `" which has been invalidated or deleted"` then grows it through
+/// `_M_mutate` when it does not fit.
+unsafe fn invalidated_object_ctor(this: *mut u8, object_type: *const u8) {
+    const PREFIX: &[u8] = b"Accessing object of type ";
+    const SUFFIX: &[u8] = b" which has been invalidated or deleted";
+    let ty = s_bytes(object_type);
+    let mut msg = StdStringObj::new();
+    s_init_empty(msg.ptr());
+    msg.constructed(std_string_dispose);
+    string_reserve(msg.ptr(), PREFIX.len() + ty.len());
+    s_append(msg.ptr(), PREFIX);
+    s_append(msg.ptr(), ty);
+    s_append(msg.ptr(), SUFFIX);
+    // The rvalue result is moved into the argument temporary (no allocation).
+    let m = s_bytes(msg.ptr());
+    logic_error_c2(this, INVALIDATED_OBJECT, m.len(), m.as_ptr());
+    msg.destroy();
+    set_vptr(this, &raw const VT_INVALIDATED);
+    copy_members(this, &[object_type]);
+}
+
+macro_rules! exception_exports {
+    ($c1:literal, $c2:literal, $d0:literal, $d1:literal, $d2:literal, $vt:ident, $size:expr,
+     fn $ctor:ident($this:ident, $($arg:ident),*) $body:block, $dtor:ident) => {
+        unsafe fn $ctor($this: *mut u8, $($arg: *const u8),*) $body
+
+        const _: () = {
+            #[export_name = $c1]
+            pub unsafe extern "C-unwind" fn c1(this: *mut u8, $($arg: *const u8),*) {
+                $ctor(this, $($arg),*)
+            }
+            #[export_name = $c2]
+            pub unsafe extern "C-unwind" fn c2(this: *mut u8, $($arg: *const u8),*) {
+                $ctor(this, $($arg),*)
+            }
+            #[export_name = $d2]
+            pub unsafe extern "C" fn d2(this: *mut u8) {
+                $dtor(this, &raw const $vt)
+            }
+            #[export_name = $d1]
+            pub unsafe extern "C" fn d1(this: *mut u8) {
+                $dtor(this, &raw const $vt)
+            }
+            #[export_name = $d0]
+            pub unsafe extern "C" fn d0(this: *mut u8) {
+                $dtor(this, &raw const $vt);
+                operator_delete(this, $size);
+            }
+        };
+    };
+}
+
+exception_exports!(
+    "_ZN5realm26InvalidatedObjectExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN5realm26InvalidatedObjectExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN5realm26InvalidatedObjectExceptionD0Ev",
+    "_ZN5realm26InvalidatedObjectExceptionD1Ev",
+    "_ZN5realm26InvalidatedObjectExceptionD2Ev",
+    VT_INVALIDATED, EXC1_SIZE,
+    fn invalidated_ctor(this, object_type) {
+        invalidated_object_ctor(this, object_type)
+    },
+    exc1_d2
+);
+
+exception_exports!(
+    "_ZN5realm24InvalidPropertyExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm24InvalidPropertyExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm24InvalidPropertyExceptionD0Ev",
+    "_ZN5realm24InvalidPropertyExceptionD1Ev",
+    "_ZN5realm24InvalidPropertyExceptionD2Ev",
+    VT_INVALID_PROPERTY, EXC2_SIZE,
+    fn invalid_property_ctor(this, object_type, property_name) {
+        logic_error_formatted(this, INVALID_PROPERTY, c"Property '%1.%2' does not exist", &[object_type, property_name]);
+        set_vptr(this, &raw const VT_INVALID_PROPERTY);
+        copy_members(this, &[object_type, property_name]);
+    },
+    exc2_d2
+);
+
+exception_exports!(
+    "_ZN5realm29MissingPropertyValueExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm29MissingPropertyValueExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm29MissingPropertyValueExceptionD0Ev",
+    "_ZN5realm29MissingPropertyValueExceptionD1Ev",
+    "_ZN5realm29MissingPropertyValueExceptionD2Ev",
+    VT_MISSING_VALUE, EXC2_SIZE,
+    fn missing_property_value_ctor(this, object_type, property_name) {
+        logic_error_formatted(this, MISSING_PROPERTY_VALUE, c"Missing value for property '%1.%2'", &[object_type, property_name]);
+        set_vptr(this, &raw const VT_MISSING_VALUE);
+        copy_members(this, &[object_type, property_name]);
+    },
+    exc2_d2
+);
+
+exception_exports!(
+    "_ZN5realm26MissingPrimaryKeyExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN5realm26MissingPrimaryKeyExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+    "_ZN5realm26MissingPrimaryKeyExceptionD0Ev",
+    "_ZN5realm26MissingPrimaryKeyExceptionD1Ev",
+    "_ZN5realm26MissingPrimaryKeyExceptionD2Ev",
+    VT_MISSING_PK, EXC1_SIZE,
+    fn missing_primary_key_ctor(this, object_type) {
+        logic_error_formatted(this, MISSING_PRIMARY_KEY, c"'%1' does not have a primary key defined", &[object_type]);
+        set_vptr(this, &raw const VT_MISSING_PK);
+        copy_members(this, &[object_type]);
+    },
+    exc1_d2
+);
+
+exception_exports!(
+    "_ZN5realm25ReadOnlyPropertyExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm25ReadOnlyPropertyExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm25ReadOnlyPropertyExceptionD0Ev",
+    "_ZN5realm25ReadOnlyPropertyExceptionD1Ev",
+    "_ZN5realm25ReadOnlyPropertyExceptionD2Ev",
+    VT_READ_ONLY, EXC2_SIZE,
+    fn read_only_property_ctor(this, object_type, property_name) {
+        logic_error_formatted(this, READ_ONLY_PROPERTY, c"Cannot modify read-only property '%1.%2'", &[object_type, property_name]);
+        set_vptr(this, &raw const VT_READ_ONLY);
+        copy_members(this, &[object_type, property_name]);
+    },
+    exc2_d2
+);
+
+exception_exports!(
+    "_ZN5realm25ModifyPrimaryKeyExceptionC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm25ModifyPrimaryKeyExceptionC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+    "_ZN5realm25ModifyPrimaryKeyExceptionD0Ev",
+    "_ZN5realm25ModifyPrimaryKeyExceptionD1Ev",
+    "_ZN5realm25ModifyPrimaryKeyExceptionD2Ev",
+    VT_MODIFY_PK, EXC2_SIZE,
+    fn modify_primary_key_ctor(this, object_type, property_name) {
+        logic_error_formatted(this, MODIFY_PRIMARY_KEY, c"Cannot modify primary key after creation: '%1.%2'", &[object_type, property_name]);
+        set_vptr(this, &raw const VT_MODIFY_PK);
+        copy_members(this, &[object_type, property_name]);
+    },
+    exc2_d2
+);
+
+/// Frees an allocated, unconstructed exception object if dropped.
+struct ExceptionAlloc(*mut u8);
+impl Drop for ExceptionAlloc {
+    fn drop(&mut self) {
+        unsafe { __cxa_free_exception(self.0) }
+    }
+}
+
+/// `throw InvalidatedObjectException(m_object_schema->name)`.
+unsafe fn throw_invalidated(this: *const u8) -> ! {
+    let e = ExceptionAlloc(__cxa_allocate_exception(EXC1_SIZE));
+    invalidated_object_ctor(e.0, *f::<*const u8>(this, SCHEMA));
+    let p = e.0;
+    core::mem::forget(e);
+    unsafe extern "C" fn dtor(p: *mut u8) {
+        exc1_d2(p, &raw const VT_INVALIDATED)
+    }
+    __cxa_throw(p, &raw const TI_INVALIDATED, dtor)
+}
+
+// ---------------------------------------------------------------------------
+// shared_ptr / Handle helpers
+// ---------------------------------------------------------------------------
+
+/// `shared_ptr` copy construction into `dst` (`[ptr, ctrl]`).
+unsafe fn sp_copy(dst: *mut [usize; 2], src: *const [usize; 2]) {
+    let [p, c] = *src;
+    *dst = [p, c];
+    if c != 0 {
+        sp_add_ref(c as *mut u8);
+    }
+}
+
+/// `~shared_ptr()`.
+unsafe fn sp_destroy(sp: *mut [usize; 2]) {
+    let c = (*sp)[1];
+    if c != 0 {
+        sp_release(c as *mut u8);
+    }
+}
+
+/// `shared_ptr::operator=(const shared_ptr&)`: the new control block gains a
+/// reference before the old one loses its.
+unsafe fn sp_copy_assign(dst: *mut [usize; 2], src: *const [usize; 2]) {
+    let [p, c] = *src;
+    (*dst)[0] = p;
+    let old = (*dst)[1];
+    if c != old {
+        if c != 0 {
+            sp_add_ref(c as *mut u8);
+        }
+        if old != 0 {
+            sp_release(old as *mut u8);
+        }
+        (*dst)[1] = c;
+    }
+}
+
+/// `shared_ptr::operator=(shared_ptr&&)`: take the source, then release the
+/// old control block.
+unsafe fn sp_move_assign(dst: *mut [usize; 2], src: *mut [usize; 2]) {
+    let [p, c] = *src;
+    *src = [0, 0];
+    let old = (*dst)[1];
+    *dst = [p, c];
+    if old != 0 {
+        sp_release(old as *mut u8);
+    }
+}
+
+/// `Handle::reset()`: unregister the notifier, then drop the reference.
+unsafe fn handle_reset(h: *mut [usize; 2]) {
+    if (*h)[0] != 0 {
+        collection_notifier_unregister((*h)[0] as *mut u8);
+        let c = (*h)[1];
+        *h = [0, 0];
+        if c != 0 {
+            sp_release(c as *mut u8);
+        }
+    }
+}
+
+/// `~Handle()`: `reset()`, then the `shared_ptr` destructor (now null).
+unsafe fn handle_destroy(h: *mut [usize; 2]) {
+    handle_reset(h);
+    sp_destroy(h);
+}
+
+unsafe fn realm(this: *const u8) -> *mut u8 {
+    *f::<*mut u8>(this, REALM)
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+/// Destroys a partly built `Object` (its handle, then its realm) if an
+/// exception unwinds out of the audit hook.
+struct Partial(*mut u8);
+impl Drop for Partial {
+    fn drop(&mut self) {
+        unsafe {
+            handle_destroy(f(self.0, NOTIFIER));
+            sp_destroy(f(self.0, REALM));
+        }
+    }
+}
+
+/// The members after `m_realm`, then the audit hook:
+/// `audit->record_read(read_transaction_version(), m_obj, parent, col)`.
+unsafe fn finish_construct(this: *mut u8, s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    core::ptr::copy_nonoverlapping(o, this.add(OBJ), core::mem::size_of::<Obj>());
+    *f::<*const u8>(this, SCHEMA) = s;
+    *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
+    let guard = Partial(this);
+    let audit = realm_audit_context(realm(this));
+    if !audit.is_null() {
+        let record_read: unsafe extern "C-unwind" fn(*mut u8, u64, u64, *const u8, *const u8, i64) =
+            core::mem::transmute(*(*(audit as *const *const *const u8)).add(AUDIT_RECORD_READ / 8));
+        let v = realm_read_transaction_version(realm(this));
+        record_read(audit, v.version, v.index, this.add(OBJ), parent, col);
+    }
+    core::mem::forget(guard);
+}
+
+/// `Object(std::shared_ptr<Realm> r, const ObjectSchema*, const Obj&, const Obj& parent, ColKey)`:
+/// `r` is moved into `m_realm`.
+unsafe fn construct_moving(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    *f::<[usize; 2]>(this, REALM) = *r;
+    *r = [0, 0];
+    finish_construct(this, s, o, parent, col);
+}
+
+/// The delegating constructors that take `const std::shared_ptr<Realm>&`
+/// and inline the target: `m_realm` is a copy.
+unsafe fn construct_copying(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    sp_copy(f(this, REALM), r);
+    finish_construct(this, s, o, parent, col);
+}
+
+/// The out-of-line delegation used by the template constructors: a
+/// `shared_ptr` temporary is copied, passed by value and destroyed after.
+unsafe fn construct_via_temp(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8) {
+    struct Temp([usize; 2]);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            unsafe { sp_destroy(&mut self.0) }
+        }
+    }
+    let mut tmp = Temp([0, 0]);
+    sp_copy(&mut tmp.0, r);
+    let parent = Obj::null();
+    construct_moving(this, &mut tmp.0, s, o, &parent as *const Obj as *const u8, NULL_COL_KEY);
+}
+
+unsafe fn object_default(this: *mut u8) {
+    *f::<[usize; 2]>(this, REALM) = [0, 0];
+    *f::<Obj>(this, OBJ) = Obj::null();
+    // `m_object_schema` has no initializer and is left as it is.
+    *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
+}
+
+#[export_name = "_ZN5realm6ObjectC2Ev"]
+pub unsafe extern "C" fn object_c2_default(this: *mut u8) {
+    object_default(this)
+}
+#[export_name = "_ZN5realm6ObjectC1Ev"]
+pub unsafe extern "C" fn object_c1_default(this: *mut u8) {
+    object_default(this)
+}
+
+#[export_name = "_ZN5realm6ObjectC2ESt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaERKNS_3ObjES9_NS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn object_c2_base(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    construct_moving(this, r, s, o, parent, col)
+}
+#[export_name = "_ZN5realm6ObjectC1ESt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaERKNS_3ObjES9_NS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn object_c1_base(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    construct_moving(this, r, s, o, parent, col)
+}
+
+#[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEERKNS_12ObjectSchemaERKNS_3ObjESB_NS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn object_c2_schema_ref(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    construct_copying(this, r, s, o, parent, col)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEERKNS_12ObjectSchemaERKNS_3ObjESB_NS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn object_c1_schema_ref(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
+    construct_copying(this, r, s, o, parent, col)
+}
+
+/// `find_object_schema(Realm&, const Obj&)`: null for a detached table,
+/// otherwise the schema entry for the table's class name (the asserts are
+/// compiled out).
+unsafe fn find_object_schema_for_obj(r: *const u8, o: *const u8) -> *const u8 {
+    let table = *(o as *const TableRef);
+    if !tref_bool(&table) {
+        return core::ptr::null();
+    }
+    let name = table_get_name(table_ref_arrow(&table));
+    let ty = object_type_for_table_name(name.data, name.size);
+    schema_find_name(r.add(REALM_SCHEMA), ty.data, ty.size)
+}
+
+/// `Object(const std::shared_ptr<Realm>&, const Obj&)`.
+unsafe fn construct_from_obj(this: *mut u8, r: *const [usize; 2], o: *const u8) {
+    let s = find_object_schema_for_obj((*r)[0] as *const u8, o);
+    let parent = Obj::null();
+    construct_copying(this, r, s, o, &parent as *const Obj as *const u8, NULL_COL_KEY);
+}
+
+#[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEERKNS_3ObjE"]
+pub unsafe extern "C-unwind" fn object_c2_obj(this: *mut u8, r: *const [usize; 2], o: *const u8) {
+    construct_from_obj(this, r, o)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEERKNS_3ObjE"]
+pub unsafe extern "C-unwind" fn object_c1_obj(this: *mut u8, r: *const [usize; 2], o: *const u8) {
+    construct_from_obj(this, r, o)
+}
+
+/// `Object(const std::shared_ptr<Realm>&, ObjLink)`: the object is looked up
+/// before the schema.
+unsafe fn construct_from_link(this: *mut u8, r: *const [usize; 2], key: i64, table_key: u64) {
+    let rp = (*r)[0] as *mut u8;
+    let parent = Obj::null();
+    let mut o = Obj::null();
+    group_get_object(&mut o as *mut Obj as *mut u8, realm_read_group(rp), key, table_key);
+    let s = schema_find_key(rp.add(REALM_SCHEMA), table_key as u32);
+    construct_copying(this, r, s, &o as *const Obj as *const u8, &parent as *const Obj as *const u8, NULL_COL_KEY);
+}
+
+#[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEENS_7ObjLinkE"]
+pub unsafe extern "C-unwind" fn object_c2_link(this: *mut u8, r: *const [usize; 2], key: i64, table_key: u64) {
+    construct_from_link(this, r, key, table_key)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEENS_7ObjLinkE"]
+pub unsafe extern "C-unwind" fn object_c1_link(this: *mut u8, r: *const [usize; 2], key: i64, table_key: u64) {
+    construct_from_link(this, r, key, table_key)
+}
+
+/// `r->read_group().get_table(s->table_key)` with `TableRef::operator->`.
+unsafe fn schema_table(r: *const [usize; 2], s: *const u8) -> *mut u8 {
+    let g = realm_read_group((*r)[0] as *mut u8);
+    let t = group_get_table(g, *f::<u32>(s, OBJECT_SCHEMA_TABLE_KEY));
+    table_ref_arrow(&t)
+}
+
+/// `template <> Object(const std::shared_ptr<Realm>&, const ObjectSchema*, ObjKey)`.
+unsafe fn construct_from_key(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
+    let t = schema_table(r, s);
+    let o = table_get_object(t, key);
+    construct_via_temp(this, r, s, &o as *const Obj as *const u8);
+}
+
+/// `template <> Object(const std::shared_ptr<Realm>&, const ObjectSchema*, size_t)`:
+/// the inline `Table::get_object(size_t)`.
+unsafe fn construct_from_index(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
+    let t = schema_table(r, s);
+    let clusters = t.add(crate::abi::layout::Table_m_clusters);
+    let mut key: i64 = 0;
+    let mut st = State::new();
+    cluster_tree_get_ndx(&mut st, clusters, ndx, &mut key);
+    let o = obj_new(cluster_tree_get_table_ref(clusters), st.mem(), key, st.index);
+    construct_via_temp(this, r, s, &o as *const Obj as *const u8);
+}
+
+#[export_name = "_ZN5realm6ObjectC2INS_6ObjKeyEEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
+pub unsafe extern "C-unwind" fn object_c2_key_t(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
+    construct_from_key(this, r, s, key)
+}
+#[export_name = "_ZN5realm6ObjectC1INS_6ObjKeyEEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
+pub unsafe extern "C-unwind" fn object_c1_key_t(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
+    construct_from_key(this, r, s, key)
+}
+#[export_name = "_ZN5realm6ObjectC2ImEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
+pub unsafe extern "C-unwind" fn object_c2_index_t(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
+    construct_from_index(this, r, s, ndx)
+}
+#[export_name = "_ZN5realm6ObjectC1ImEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
+pub unsafe extern "C-unwind" fn object_c1_index_t(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
+    construct_from_index(this, r, s, ndx)
+}
+
+/// `Object(r, StringData object_type, key)`: `find_object_schema` (assert
+/// compiled out), then the template constructor out of line.
+#[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEENS_10StringDataENS_6ObjKeyE"]
+pub unsafe extern "C-unwind" fn object_c2_type_key(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, key: i64) {
+    let s = schema_find_name(((*r)[0] as *const u8).add(REALM_SCHEMA), data, size);
+    object_c1_key_t(this, r, s, key)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEENS_10StringDataENS_6ObjKeyE"]
+pub unsafe extern "C-unwind" fn object_c1_type_key(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, key: i64) {
+    object_c2_type_key(this, r, data, size, key)
+}
+#[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEENS_10StringDataEm"]
+pub unsafe extern "C-unwind" fn object_c2_type_index(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, ndx: usize) {
+    let s = schema_find_name(((*r)[0] as *const u8).add(REALM_SCHEMA), data, size);
+    object_c1_index_t(this, r, s, ndx)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEENS_10StringDataEm"]
+pub unsafe extern "C-unwind" fn object_c1_type_index(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, ndx: usize) {
+    object_c2_type_index(this, r, data, size, ndx)
+}
+
+// ---------------------------------------------------------------------------
+// Copy, move, destruction
+// ---------------------------------------------------------------------------
+
+/// `Object(const Object&)`: the handle copy is null.
+unsafe fn object_copy(this: *mut u8, other: *const u8) {
+    sp_copy(f(this, REALM), f(other, REALM));
+    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
+}
+#[export_name = "_ZN5realm6ObjectC2ERKS0_"]
+pub unsafe extern "C" fn object_c2_copy(this: *mut u8, other: *const u8) {
+    object_copy(this, other)
+}
+#[export_name = "_ZN5realm6ObjectC1ERKS0_"]
+pub unsafe extern "C" fn object_c1_copy(this: *mut u8, other: *const u8) {
+    object_copy(this, other)
+}
+
+/// `Object(Object&&)`: both `shared_ptr`s are taken.
+unsafe fn object_move(this: *mut u8, other: *mut u8) {
+    *f::<[usize; 2]>(this, REALM) = *f::<[usize; 2]>(other, REALM);
+    *f::<[usize; 2]>(other, REALM) = [0, 0];
+    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    *f::<[usize; 2]>(this, NOTIFIER) = *f::<[usize; 2]>(other, NOTIFIER);
+    *f::<[usize; 2]>(other, NOTIFIER) = [0, 0];
+}
+#[export_name = "_ZN5realm6ObjectC2EOS0_"]
+pub unsafe extern "C" fn object_c2_move(this: *mut u8, other: *mut u8) {
+    object_move(this, other)
+}
+#[export_name = "_ZN5realm6ObjectC1EOS0_"]
+pub unsafe extern "C" fn object_c1_move(this: *mut u8, other: *mut u8) {
+    object_move(this, other)
+}
+
+/// `~Object()`: the handle (unregister, release), then the realm.
+unsafe fn object_destroy(this: *mut u8) {
+    handle_destroy(f(this, NOTIFIER));
+    sp_destroy(f(this, REALM));
+}
+#[export_name = "_ZN5realm6ObjectD2Ev"]
+pub unsafe extern "C-unwind" fn object_d2(this: *mut u8) {
+    object_destroy(this)
+}
+#[export_name = "_ZN5realm6ObjectD1Ev"]
+pub unsafe extern "C-unwind" fn object_d1(this: *mut u8) {
+    object_destroy(this)
+}
+
+/// `Object& operator=(Object&&)`: member-wise; the handle resets before it
+/// takes the other's notifier.
+#[export_name = "_ZN5realm6ObjectaSEOS0_"]
+pub unsafe extern "C-unwind" fn object_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
+    sp_move_assign(f(this, REALM), f(other, REALM));
+    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    handle_reset(f(this, NOTIFIER));
+    sp_move_assign(f(this, NOTIFIER), f(other, NOTIFIER));
+    this
+}
+
+/// `Object& operator=(const Object&)`: member-wise; copying a handle only
+/// resets this one (unless it is self-assignment).
+#[export_name = "_ZN5realm6ObjectaSERKS0_"]
+pub unsafe extern "C-unwind" fn object_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
+    sp_copy_assign(f(this, REALM), f(other, REALM));
+    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), SCHEMA + 8 - OBJ);
+    if this as *const u8 != other {
+        handle_reset(f(this, NOTIFIER));
+    }
+    this
+}
+
+// ---------------------------------------------------------------------------
+// Members
+// ---------------------------------------------------------------------------
+
+/// `Object Object::freeze(std::shared_ptr<Realm> frozen_realm) const`.
+#[export_name = "_ZNK5realm6Object6freezeESt10shared_ptrINS_5RealmEE"]
+pub unsafe extern "C-unwind" fn object_freeze(ret: *mut u8, this: *const u8, frozen: *mut [usize; 2]) -> *mut u8 {
+    let mut o = Obj::null();
+    tr_import_obj(&mut o as *mut Obj as *mut u8, realm_transaction((*frozen)[0] as *mut u8), this.add(OBJ));
+    construct_from_obj(ret, frozen, &o as *const Obj as *const u8);
+    ret
+}
+
+#[export_name = "_ZNK5realm6Object9is_frozenEv"]
+pub unsafe extern "C-unwind" fn object_is_frozen(this: *const u8) -> bool {
+    realm_is_frozen(realm(this))
+}
+
+/// `void Object::verify_attached() const`.
+unsafe fn verify_attached(this: *const u8) {
+    realm_verify_thread(realm(this));
+    if !obj_is_valid(this.add(OBJ)) {
+        throw_invalidated(this);
+    }
+}
+#[export_name = "_ZNK5realm6Object15verify_attachedEv"]
+pub unsafe extern "C-unwind" fn object_verify_attached(this: *const u8) {
+    verify_attached(this)
+}
+
+/// `Property const& Object::property_for_name(StringData) const`: the
+/// exception object is allocated before the `std::string` temporary of the
+/// property name is built.
+#[export_name = "_ZNK5realm6Object17property_for_nameENS_10StringDataE"]
+pub unsafe extern "C-unwind" fn object_property_for_name(this: *const u8, data: *const u8, size: usize) -> *const u8 {
+    let schema = *f::<*const u8>(this, SCHEMA);
+    let prop = object_schema_property_for_name(schema, data, size);
+    if !prop.is_null() {
+        return prop;
+    }
+    let e = ExceptionAlloc(__cxa_allocate_exception(EXC2_SIZE));
+    let mut name = StdStringObj::new();
+    std_string_from_view(name.ptr(), data, size);
+    name.constructed(std_string_dispose);
+    invalid_property_ctor(e.0, schema, name.ptr());
+    name.destroy();
+    let p = e.0;
+    core::mem::forget(e);
+    unsafe extern "C" fn dtor(p: *mut u8) {
+        exc2_d2(p, &raw const VT_INVALID_PROPERTY)
+    }
+    __cxa_throw(p, &raw const TI_INVALID_PROPERTY, dtor)
+}
+
+/// `std::string(const char* s, size_t n)`, with libstdc++'s null check.
+unsafe fn std_string_from_view(s: *mut u8, data: *const u8, size: usize) {
+    if data.is_null() && size != 0 {
+        throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
+    }
+    std_string_from_bytes(s, if size == 0 { &[] } else { core::slice::from_raw_parts(data, size) });
+}
+
+/// `void Object::validate_property_for_setter(Property const&) const`.
+#[export_name = "_ZNK5realm6Object28validate_property_for_setterERKNS_8PropertyE"]
+pub unsafe extern "C-unwind" fn object_validate_property_for_setter(this: *const u8, property: *const u8) {
+    verify_attached(this);
+    realm_verify_in_write(realm(this));
+    if *f::<bool>(property, PROPERTY_IS_PRIMARY) {
+        if !*f::<bool>(realm(this), REALM_IN_MIGRATION) {
+            let e = ExceptionAlloc(__cxa_allocate_exception(EXC2_SIZE));
+            modify_primary_key_ctor(e.0, *f::<*const u8>(this, SCHEMA), property);
+            let p = e.0;
+            core::mem::forget(e);
+            unsafe extern "C" fn dtor(p: *mut u8) {
+                exc2_d2(p, &raw const VT_MODIFY_PK)
+            }
+            __cxa_throw(p, &raw const TI_MODIFY_PK, dtor)
+        }
+        let table = *f::<TableRef>(this, OBJ);
+        table_set_primary_key_column(table_ref_arrow(&table), NULL_COL_KEY);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+/// `std::optional<KeyPathArray>`: a vector of vectors and the engaged flag.
+#[repr(C)]
+struct OptKeyPaths {
+    begin: *mut [*mut u8; 3],
+    end: *mut [*mut u8; 3],
+    cap: *mut [*mut u8; 3],
+    engaged: bool,
+}
+const _: () = assert!(core::mem::size_of::<OptKeyPaths>() == 32);
+
+impl Drop for OptKeyPaths {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.engaged {
+                return;
+            }
+            self.engaged = false;
+            let mut p = self.begin;
+            while p != self.end {
+                let [b, _, c] = *p;
+                if !b.is_null() {
+                    operator_delete(b, c as usize - b as usize);
+                }
+                p = p.add(1);
+            }
+            if !self.begin.is_null() {
+                operator_delete(self.begin as *mut u8, self.cap as usize - self.begin as usize);
+            }
+        }
+    }
+}
+
+/// A `shared_ptr` temporary that is released when dropped.
+struct SpTemp([usize; 2]);
+impl Drop for SpTemp {
+    fn drop(&mut self) {
+        unsafe { sp_destroy(&mut self.0) }
+    }
+}
+
+/// `m_notifier = std::make_shared<_impl::ObjectNotifier>(m_realm, m_obj)`
+/// and `RealmCoordinator::register_notifier(m_notifier)`.
+unsafe fn create_notifier(this: *mut u8) {
+    struct Block(*mut u8);
+    impl Drop for Block {
+        fn drop(&mut self) {
+            unsafe { operator_delete(self.0, NOTIFIER_BLOCK) }
+        }
+    }
+    let block = Block(operator_new(NOTIFIER_BLOCK));
+    *f::<*const u8>(block.0, 0) = (&raw const VT_SP_NOTIFIER as *const u8).add(16);
+    *f::<u64>(block.0, 8) = SP_COUNTS_ONE;
+    let notifier = block.0.add(16);
+    {
+        let mut r = SpTemp([0, 0]);
+        sp_copy(&mut r.0, f(this, REALM));
+        crate::object_store::object_notifier::object_notifier_ctor1(notifier, &mut r.0, this.add(OBJ));
+    }
+    let ctrl = block.0;
+    core::mem::forget(block);
+
+    // `Handle::operator=(shared_ptr&&)`: reset, then take the new pointer.
+    let h: *mut [usize; 2] = f(this, NOTIFIER);
+    handle_reset(h);
+    let mut new = [notifier as usize, ctrl as usize];
+    sp_move_assign(h, &mut new);
+
+    let mut arg = SpTemp([0, 0]);
+    sp_copy(&mut arg.0, h);
+    realm_coordinator_register_notifier(&mut arg.0);
+}
+
+/// `NotificationToken Object::add_notification_callback(CollectionChangeCallback, std::optional<KeyPathArray>) &`.
+#[export_name = "_ZNR5realm6Object25add_notification_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS3_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS7_EESaIS9_EEE"]
+pub unsafe extern "C-unwind" fn object_add_notification_callback(
+    ret: *mut u8,
+    this: *mut u8,
+    callback: *mut [usize; 2],
+    key_paths: *mut OptKeyPathsRepr,
+) -> *mut u8 {
+    verify_attached(this);
+    realm_verify_notifications_available(realm(this), true);
+    if (*f::<[usize; 2]>(this, NOTIFIER))[0] == 0 {
+        create_notifier(this);
+    }
+    let notifier = (*f::<[usize; 2]>(this, NOTIFIER))[0] as *mut u8;
+
+    // `{m_notifier, m_notifier->add_callback(std::move(callback), std::move(key_path_array))}`:
+    // the token's `shared_ptr` is copied first, then the arguments are moved
+    // into temporaries (key paths, then callback).
+    let mut token_sp = SpTemp([0, 0]);
+    sp_copy(&mut token_sp.0, f(this, NOTIFIER));
+    let mut kp = OptKeyPaths { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut(), engaged: false };
+    if (*key_paths).engaged {
+        kp.begin = (*key_paths).words[0] as *mut _;
+        kp.end = (*key_paths).words[1] as *mut _;
+        kp.cap = (*key_paths).words[2] as *mut _;
+        (*key_paths).words = [0; 3];
+        kp.engaged = true;
+    }
+    let mut cb = SpTemp(*callback);
+    *callback = [0, 0];
+    let token = collection_notifier_add_callback(notifier, cb.0.as_mut_ptr() as *mut u8, &mut kp as *mut OptKeyPaths as *mut u8);
+    notification_token_ctor(ret, &mut token_sp.0, token);
+    drop(cb);
+    drop(kp);
+    drop(token_sp);
+    ret
+}
+
+/// The caller's `std::optional<KeyPathArray>` argument.
+#[repr(C)]
+pub struct OptKeyPathsRepr {
+    words: [usize; 3],
+    engaged: bool,
+}
+const _: () = assert!(core::mem::size_of::<OptKeyPathsRepr>() == 32);
+
+// ---------------------------------------------------------------------------
+// _Sp_counted_ptr_inplace<ObjectNotifier>
+// ---------------------------------------------------------------------------
+
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
+pub unsafe extern "C" fn sp_notifier_d2(_this: *mut u8) {}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
+pub unsafe extern "C" fn sp_notifier_d1(_this: *mut u8) {}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
+pub unsafe extern "C" fn sp_notifier_d0(this: *mut u8) {
+    operator_delete(this, NOTIFIER_BLOCK);
+}
+/// `_M_dispose()`: the notifier's virtual destructor (slot 0).
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
+pub unsafe extern "C-unwind" fn sp_notifier_dispose(this: *mut u8) {
+    let obj = this.add(16);
+    let vt = *(obj as *const *const unsafe extern "C-unwind" fn(*mut u8));
+    (*vt)(obj)
+}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
+pub unsafe extern "C" fn sp_notifier_destroy(this: *mut u8) {
+    operator_delete(this, NOTIFIER_BLOCK);
+}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl14ObjectNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
+pub unsafe extern "C" fn sp_notifier_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
+    crate::object_store::scheduler::realm_rs_sched_sp_get_deleter(this, ti)
+}

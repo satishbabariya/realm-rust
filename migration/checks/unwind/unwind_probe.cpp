@@ -12539,6 +12539,248 @@ extern "C" unsigned int _ZNSt13random_device9_M_getvalEv(void* self)
     return next(self);
 }
 
+// object.cpp: realm::Object construction, copy/move, freeze, the attachment
+// and setter checks, the CreatePolicy constants and the six exception
+// classes the unit defines.
+// Object::property_for_name is private: reach it through the explicit
+// instantiation access rule.
+using ObjectPropForName = const realm::Property& (realm::Object::*)(realm::StringData) const;
+template <ObjectPropForName M>
+struct ObjectPropForNameRob {
+    friend ObjectPropForName object_prop_for_name_ptr() { return M; }
+};
+ObjectPropForName object_prop_for_name_ptr();
+template struct ObjectPropForNameRob<&realm::Object::property_for_name>;
+using ObjectValidateSetter = void (realm::Object::*)(const realm::Property&) const;
+template <ObjectValidateSetter M>
+struct ObjectValidateSetterRob {
+    friend ObjectValidateSetter object_validate_setter_ptr() { return M; }
+};
+ObjectValidateSetter object_validate_setter_ptr();
+template struct ObjectValidateSetterRob<&realm::Object::validate_property_for_setter>;
+
+template <typename E>
+static void object_exc_report(const char* what, const E& e)
+{
+    std::printf("    %s: code %d what \"%s\"\n", what, int(e.code()), e.what());
+}
+
+static void object_print(const char* what, const realm::Object& o)
+{
+    std::printf("    %s: valid %d key %lld schema %s realm %d frozen %d\n", what, int(o.get_obj().is_valid()),
+                (long long)o.get_obj().get_key().value, o.is_valid() ? o.get_object_schema().name.c_str() : "-",
+                int(bool(o.get_realm())), o.get_realm() ? int(o.is_frozen()) : -1);
+}
+
+static void object_checks()
+{
+    using namespace realm;
+    std::printf("object:\n");
+    std::printf("    policies: skip %d%d%d%d force %d%d%d%d all %d%d%d%d modified %d%d%d%d link %d%d%d%d\n",
+                CreatePolicy::Skip.create, CreatePolicy::Skip.copy, CreatePolicy::Skip.update, CreatePolicy::Skip.diff,
+                CreatePolicy::ForceCreate.create, CreatePolicy::ForceCreate.copy, CreatePolicy::ForceCreate.update,
+                CreatePolicy::ForceCreate.diff, CreatePolicy::UpdateAll.create, CreatePolicy::UpdateAll.copy,
+                CreatePolicy::UpdateAll.update, CreatePolicy::UpdateAll.diff, CreatePolicy::UpdateModified.create,
+                CreatePolicy::UpdateModified.copy, CreatePolicy::UpdateModified.update,
+                CreatePolicy::UpdateModified.diff, CreatePolicy::SetLink.create, CreatePolicy::SetLink.copy,
+                CreatePolicy::SetLink.update, CreatePolicy::SetLink.diff);
+
+    // Each exception with short (SSO) and long (heap) arguments; the
+    // InvalidatedObject message grows past its reservation at every length.
+    for (std::string ty : {"A", "Short", "ElevenChars", "FourteenChars!", "ExactlyFifteen!", "TypeWithAName24Chars____",
+                           "AVeryLongObjectTypeNameThatNeedsTheHeap"}) {
+        std::string prop = ty.size() > 10 ? "a_property_name_on_the_heap" : "p";
+        alloc_begin();
+        {
+            InvalidatedObjectException e(ty);
+            object_exc_report("invalidated", e);
+            std::printf("      object_type %s\n", e.object_type.c_str());
+        }
+        alloc_end("invalidated");
+        alloc_begin();
+        {
+            InvalidPropertyException e(ty, prop);
+            object_exc_report("invalid property", e);
+            std::printf("      %s.%s\n", e.object_type.c_str(), e.property_name.c_str());
+            MissingPropertyValueException e2(ty, prop);
+            object_exc_report("missing value", e2);
+            MissingPrimaryKeyException e3(ty);
+            object_exc_report("missing pk", e3);
+            std::printf("      %s\n", e3.object_type.c_str());
+            ReadOnlyPropertyException e4(ty, prop);
+            object_exc_report("read only", e4);
+            ModifyPrimaryKeyException e5(ty, prop);
+            object_exc_report("modify pk", e5);
+            std::printf("      %s.%s\n", e5.object_type.c_str(), e5.property_name.c_str());
+        }
+        alloc_end("format exceptions");
+    }
+    // Thrown and caught through each base: the D0/D1 destructors and typeinfo.
+    alloc_begin();
+    try {
+        throw MissingPropertyValueException("ThrownType", "thrown_property_name_long");
+    }
+    catch (const LogicError& e) {
+        std::printf("    caught as LogicError: %s\n", e.what());
+    }
+    try {
+        throw ReadOnlyPropertyException("T", "p");
+    }
+    catch (const ReadOnlyPropertyException& e) {
+        std::printf("    caught as ReadOnly: %s.%s\n", e.object_type.c_str(), e.property_name.c_str());
+    }
+    {
+        auto* heap = new InvalidPropertyException("HeapType", "heap_property_name_long");
+        std::unique_ptr<Exception> owner(heap);
+        std::printf("    heap: %s\n", owner->what());
+    }
+    alloc_end("throw/catch/delete");
+
+    char tmpl[] = "/tmp/robjXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/obj.realm";
+    cfg.schema = Schema{
+        {"Person",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"name", PropertyType::String},
+          {"pet", PropertyType::Object | PropertyType::Nullable, "Pet"}}},
+        {"Pet", {{"kind", PropertyType::String}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto& group = realm->read_group();
+        TableRef tp = group.get_table("class_Person");
+        TableRef tq = group.get_table("class_Pet");
+        ColKey cname = tp->get_column_key("name"), cpet = tp->get_column_key("pet");
+        realm->begin_transaction();
+        Obj q1 = tq->create_object().set(tq->get_column_key("kind"), "cat");
+        Obj p1 = tp->create_object_with_primary_key(1).set(cname, "one").set(cpet, q1.get_key());
+        Obj p2 = tp->create_object_with_primary_key(2).set(cname, "two");
+        Obj p3 = tp->create_object_with_primary_key(3).set(cname, "three");
+        realm->commit_transaction();
+        const ObjectSchema& person = *realm->schema().find("Person");
+
+        alloc_begin();
+        Object d;
+        object_print("default", d);
+        Object a(realm, p1);
+        object_print("from obj", a);
+        Object b(realm, "Person", p2.get_key());
+        object_print("by type+key", b);
+        Object c(realm, "Person", size_t(2));
+        object_print("by type+index", c);
+        Object l(realm, ObjLink(tq->get_key(), q1.get_key()));
+        object_print("by link", l);
+        Object s(realm, person, p3, p1, cpet);
+        object_print("schema+parent", s);
+        Object detached(realm, Obj());
+        std::printf("    detached schema null: %d\n", int(&detached.get_object_schema() == nullptr));
+        alloc_end("constructors");
+        std::printf("    realm use count: %ld\n", realm.use_count());
+
+        // A notifier on `a`: copies drop it, moves carry it, assignment resets.
+        auto cb = [](CollectionChangeSet) {};
+        NotificationToken tok = a.add_notification_callback(cb);
+        alloc_begin();
+        {
+            Object copy(a);
+            object_print("copy", copy);
+            Object moved(std::move(copy));
+            object_print("moved", moved);
+            object_print("moved-from", copy);
+            Object assigned;
+            assigned = a;
+            object_print("copy assigned", assigned);
+            assigned = std::move(moved);
+            object_print("move assigned", assigned);
+            assigned = assigned;
+            object_print("self assigned", assigned);
+        }
+        alloc_end("copy/move");
+        std::printf("    realm use count: %ld\n", realm.use_count());
+        alloc_begin();
+        {
+            Object taker(realm, p3);
+            NotificationToken tok2 = taker.add_notification_callback(cb);
+            Object other(realm, p2);
+            other = std::move(taker);
+            object_print("took notifier", other);
+            Object reset_by_copy(realm, p2);
+            NotificationToken tok3 = reset_by_copy.add_notification_callback(cb);
+            reset_by_copy = b;
+            object_print("reset by copy", reset_by_copy);
+            // A reset handle makes the next callback build a fresh notifier.
+            NotificationToken tok4 = reset_by_copy.add_notification_callback(cb);
+        }
+        alloc_end("notifier handles");
+
+        // freeze: the frozen realm and its import of the object.
+        {
+            auto frozen = realm->freeze();
+            Object f = a.freeze(frozen);
+            object_print("frozen", f);
+            std::printf("    source frozen %d\n", int(a.is_frozen()));
+        }
+
+        // Checks: property lookup, setter validation and attachment.
+        alloc_begin();
+        std::printf("    property name: %s\n", (a.*object_prop_for_name_ptr())("name").name.c_str());
+        for (const char* missing : {"nope", "a_missing_property_with_a_long_name"}) {
+            try {
+                (a.*object_prop_for_name_ptr())(missing);
+            }
+            catch (const InvalidPropertyException& e) {
+                object_exc_report("property_for_name", e);
+            }
+        }
+        alloc_end("property_for_name");
+        alloc_begin();
+        const Property& pk = *person.property_for_name("id");
+        const Property& name = *person.property_for_name("name");
+        try {
+            (a.*object_validate_setter_ptr())(name);
+        }
+        catch (const std::exception& e) {
+            std::printf("    setter outside write: %s\n", e.what());
+        }
+        realm->begin_transaction();
+        (a.*object_validate_setter_ptr())(name);
+        std::printf("    setter in write ok\n");
+        try {
+            (a.*object_validate_setter_ptr())(pk);
+        }
+        catch (const ModifyPrimaryKeyException& e) {
+            object_exc_report("setter on pk", e);
+        }
+        tp->remove_object(p3.get_key());
+        try {
+            s.verify_attached();
+        }
+        catch (const InvalidatedObjectException& e) {
+            object_exc_report("verify_attached", e);
+        }
+        try {
+            (s.*object_validate_setter_ptr())(name);
+        }
+        catch (const InvalidatedObjectException& e) {
+            object_exc_report("setter on deleted", e);
+        }
+        realm->cancel_transaction();
+        alloc_end("checks");
+        a.verify_attached();
+        std::printf("    attached ok\n");
+        tok = {};
+    }
+    util::try_remove_dir_recursive(dir);
+}
+
 static void object_store_uuid_checks()
 {
     std::printf("object_store uuid:\n");
@@ -14762,6 +15004,7 @@ int main()
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();
+    object_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
