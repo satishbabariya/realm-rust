@@ -6,4 +6,5 @@ pub(crate) mod hashtable;
 pub mod object_changeset;
 pub mod scheduler;
 pub mod index_set;
+pub mod object_notifier;
 pub mod weak_realm_notifier;

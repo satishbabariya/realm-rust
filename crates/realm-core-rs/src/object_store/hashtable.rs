@@ -33,6 +33,12 @@ const N_KEY: usize = 8;
 pub(crate) trait Kind {
     const NODE_SIZE: usize;
     const N_HASH: usize = Self::NODE_SIZE - 8;
+    /// Whether the node caches its hash code (at `N_HASH`). libstdc++ does
+    /// not for a fast, `noexcept` hash such as `std::hash<long>`; the code is
+    /// then the key.
+    const CACHED: bool = true;
+    /// A 4-byte key (`TableKey`): only those bytes are written and compared.
+    const KEY32: bool = false;
     /// Destroy the node's value beyond its key (nothing for a set).
     unsafe fn destroy_value(_n: *mut u8) {}
 }
@@ -91,8 +97,20 @@ pub(crate) unsafe fn key(n: *const u8) -> u64 {
     rd(n, N_KEY)
 }
 #[inline]
+pub(crate) unsafe fn key_of<K: Kind>(n: *const u8) -> u64 {
+    if K::KEY32 {
+        rd::<u32>(n, N_KEY) as u64
+    } else {
+        rd(n, N_KEY)
+    }
+}
+#[inline]
 unsafe fn hash<K: Kind>(n: *const u8) -> u64 {
-    rd(n, K::N_HASH)
+    if K::CACHED {
+        rd(n, K::N_HASH)
+    } else {
+        key_of::<K>(n)
+    }
 }
 #[inline]
 pub(crate) unsafe fn len(h: *const u8) -> usize {
@@ -157,7 +175,7 @@ unsafe fn find_before<K: Kind>(h: *const u8, bkt: usize, k: u64, code: u64) -> *
     }
     let mut p = next(prev);
     loop {
-        if hash::<K>(p) == code && key(p) == k {
+        if hash::<K>(p) == code && key_of::<K>(p) == k {
             return prev;
         }
         let nx = next(p);
@@ -235,7 +253,9 @@ unsafe fn insert_unique_node<K: Kind>(h: *mut u8, mut bkt: usize, code: u64, nod
         core::mem::forget(guard);
         bkt = code as usize % bucket_count(h);
     }
-    wr(node, K::N_HASH, code);
+    if K::CACHED {
+        wr(node, K::N_HASH, code);
+    }
     // _M_insert_bucket_begin
     let b = buckets(h);
     let slot = *b.add(bkt);
@@ -289,7 +309,11 @@ pub(crate) unsafe fn map_index<K: Kind>(h: *mut u8, k: u64, init_value: unsafe f
     }
     let n = operator_new(K::NODE_SIZE);
     wr(n, 0, null_mut::<u8>());
-    wr(n, N_KEY, k);
+    if K::KEY32 {
+        wr(n, N_KEY, k as u32);
+    } else {
+        wr(n, N_KEY, k);
+    }
     init_value(n);
     let node = ScopedNode::<K>(n, core::marker::PhantomData);
     insert_unique_node::<K>(h, bkt, code, n, 1);
@@ -385,7 +409,7 @@ pub(crate) unsafe fn merge_unique<K: Kind>(h: *mut u8, src: *mut u8) {
     while !i.is_null() {
         let pos = i;
         i = next(i);
-        let k = key(pos);
+        let k = key_of::<K>(pos);
         let code = hash::<K>(pos);
         let bkt = code as usize % bucket_count(h);
         if find_node::<K>(h, bkt, k, code).is_null() {
