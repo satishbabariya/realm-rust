@@ -657,6 +657,14 @@ pub unsafe extern "C" fn do_initiate_transact(this: *mut u8, _group: *mut u8, _v
     *fld::<*mut u8>(this, R_RECENT + VEC_END) = *fld::<*mut u8>(this, R_RECENT + VEC_BEGIN);
 }
 
+/// `BinaryData get_uncommitted_changes() const noexcept` (inline): the
+/// stream's data up to the encoder's write position.
+pub(crate) unsafe fn uncommitted_changes(this: *mut u8) -> (*const u8, usize) {
+    let data = *fld::<*const u8>(this, R_STREAM_DATA);
+    let size = encoder(this).m_transact_log_free_begin as usize - data as usize;
+    (data, size)
+}
+
 /// `version_type Replication::prepare_commit(version_type)`: the virtual
 /// `prepare_changeset(data, size, orig_version)`.
 #[export_name = "_ZN5realm11Replication14prepare_commitEm"]

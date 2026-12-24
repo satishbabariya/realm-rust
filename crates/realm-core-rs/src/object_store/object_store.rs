@@ -48,6 +48,7 @@ impl TableRef {
 /// `Obj` (0x40 bytes), opaque here.
 #[repr(C, align(8))]
 struct ObjBuf([u8; L::Obj_SIZE]);
+const _: () = assert!(core::mem::size_of::<ObjBuf>() == L::Obj_SIZE);
 
 /// `ClusterNode::State`
 #[repr(C)]
@@ -65,6 +66,7 @@ struct MemRef {
     addr: *mut u8,
     r#ref: usize,
 }
+const _: () = assert!(core::mem::size_of::<MemRef>() == 16);
 
 /// `std::optional<CollectionType>` passed in one register: the value, then
 /// the engaged flag at byte 4.
@@ -75,6 +77,7 @@ struct OptCollectionType {
     engaged: u8,
     _pad: [u8; 3],
 }
+const _: () = assert!(core::mem::size_of::<OptCollectionType>() == 8);
 const NO_COLLECTION: OptCollectionType = OptCollectionType { value: 0, engaged: 0, _pad: [0; 3] };
 
 /// `std::function<void()>`: functor storage, manager, invoker.

@@ -871,6 +871,67 @@ unsafe fn copy_assign_into_empty(this: *mut Set, other: *const Set) {
     s.e = dst.add(n);
 }
 
+/// `vector<pair<size_t, size_t>>::operator=(const vector&)` for a chunk's
+/// ranges: new exact-size storage when the capacity is too small, otherwise
+/// the values are copied in place.
+unsafe fn ranges_copy_assign(d: &mut RawVec<Pair>, o: &RawVec<Pair>) {
+    let n = o.len();
+    if n * 16 > d.cap_bytes() {
+        let nb = operator_new(n * 16) as *mut Pair;
+        core::ptr::copy_nonoverlapping(o.b, nb, n);
+        d.dealloc();
+        d.b = nb;
+        d.c = nb.add(n);
+    } else if n != 0 {
+        core::ptr::copy(o.b, d.b, n);
+    }
+    d.e = d.b.add(n);
+}
+
+/// `IndexSet& operator=(const IndexSet&)`, i.e. `vector<Chunk>::operator=`:
+/// with too little capacity, new storage with every chunk copy-constructed,
+/// then the old chunks destroyed and their storage freed; otherwise the
+/// common prefix is copy-assigned chunk by chunk, and the rest either
+/// destroyed (shrinking) or copy-constructed (growing).
+pub(crate) unsafe fn index_set_copy_assign(this: *mut Set, other: *const Set) {
+    if this as *const Set == other {
+        return;
+    }
+    let s = &mut *this;
+    let o = &*other;
+    let n = o.len();
+    if n * 48 > s.cap_bytes() {
+        let mut fresh = Set::null();
+        copy_assign_into_empty(&mut fresh, other);
+        let mut old = core::mem::replace(s, fresh);
+        destroy_chunks(old.b, old.e);
+        old.dealloc();
+        return;
+    }
+    let len = s.len();
+    let common = len.min(n);
+    for i in 0..common {
+        let (d, src) = (&mut *s.b.add(i), &*o.b.add(i));
+        ranges_copy_assign(&mut d.data, &src.data);
+        d.begin = src.begin;
+        d.end = src.end;
+        d.count = src.count;
+    }
+    if len >= n {
+        destroy_chunks(s.b.add(n), s.e);
+    } else {
+        for i in len..n {
+            let src = &*o.b.add(i);
+            s.b.add(i).write(Chunk { data: src.data.clone_exact(), begin: src.begin, end: src.end, count: src.count });
+            // On a throwing copy the chunks built so far stay owned by the set
+            // (libstdc++ destroys them at once); only an allocation failure
+            // reaches this.
+            s.e = s.b.add(i + 1);
+        }
+    }
+    s.e = s.b.add(n);
+}
+
 /// `insert_at(IndexSet const& positions)`
 #[export_name = "_ZN5realm8IndexSet9insert_atERKS0_"]
 pub unsafe extern "C-unwind" fn index_set_insert_at_set(this: *mut Set, positions: *const Set) {
@@ -1175,6 +1236,41 @@ pub(crate) unsafe fn index_set_move_assign(dst: *mut Set, src: *mut Set) {
     }
     let v = core::mem::replace(&mut *src, Set::null());
     (*dst).move_assign(v);
+}
+
+/// `IndexSet::const_iterator` over the ranges, for code outside this module.
+#[derive(Clone, Copy)]
+pub(crate) struct Ranges {
+    it: Iter,
+    end: Iter,
+}
+impl Ranges {
+    /// `begin()`, with `end()` kept for `at_end`.
+    pub(crate) unsafe fn begin(s: *const Set) -> Self {
+        Ranges { it: it_begin(s), end: it_end(s) }
+    }
+    /// `it == end`
+    pub(crate) fn at_end(&self) -> bool {
+        it_eq(&self.it, &self.end)
+    }
+    /// `it->first`
+    pub(crate) unsafe fn first(&self) -> usize {
+        first(&self.it)
+    }
+    /// `it->second`
+    pub(crate) unsafe fn second(&self) -> usize {
+        second(&self.it)
+    }
+    /// `++it`
+    pub(crate) unsafe fn inc(&mut self) {
+        inc(&mut self.it)
+    }
+    /// `std::prev(end())->second`
+    pub(crate) unsafe fn last_second(s: *const Set) -> usize {
+        let mut e = it_end(s);
+        dec(&mut e);
+        second(&e)
+    }
 }
 
 /// `~IndexSet()`: each chunk's buffer in order, then the chunk buffer.

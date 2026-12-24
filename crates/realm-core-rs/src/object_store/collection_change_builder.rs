@@ -150,6 +150,60 @@ unsafe fn rb_move_assign(t: *mut u8, src: *mut u8) {
     }
 }
 
+#[allow(clashing_extern_declarations)]
+extern "C" {
+    #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
+    fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
+    #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
+    fn rb_decrement(x: *mut u8) -> *mut u8;
+}
+/// Where a `paths` node keeps its `StableIndex`.
+const RB_NODE_VALUE: usize = 0x20;
+
+/// `StableIndex::operator<`: the left operand's `m_is_column` picks the
+/// column index or the salt.
+fn stable_index_less(a: u64, b: u64) -> bool {
+    if a & 0xff != 0 {
+        // int16_t m_col_index
+        ((a >> 16) as u16 as i16) < ((b >> 16) as u16 as i16)
+    } else {
+        // int32_t m_salt
+        ((a >> 32) as u32 as i32) < ((b >> 32) as u32 as i32)
+    }
+}
+
+/// `changes->paths.insert(index)`: `_M_insert_unique` (`_M_get_insert_unique_pos`,
+/// then a 40-byte node linked by `_Rb_tree_insert_and_rebalance`).
+pub(super) unsafe fn paths_insert(this: *mut u8, v: u64) {
+    let t = this.add(PATHS);
+    let header = t.add(RB_HEADER);
+    let mut x = *(t.add(RB_ROOT) as *const *mut u8);
+    let mut y = header;
+    let mut comp = true;
+    while !x.is_null() {
+        y = x;
+        comp = stable_index_less(v, *(x.add(RB_NODE_VALUE) as *const u64));
+        x = *(x.add(if comp { RB_NODE_LEFT } else { RB_NODE_RIGHT }) as *const *mut u8);
+    }
+    let mut j = y;
+    if comp {
+        if j != *(t.add(RB_LEFTMOST) as *const *mut u8) {
+            j = rb_decrement(j);
+        } else {
+            j = null_mut();
+        }
+    }
+    if !j.is_null() && !stable_index_less(*(j.add(RB_NODE_VALUE) as *const u64), v) {
+        return; // already present
+    }
+    // _M_insert_(x = 0, p = y, v)
+    let insert_left = y == header || stable_index_less(v, *(y.add(RB_NODE_VALUE) as *const u64));
+    let z = operator_new(RB_NODE_SIZE);
+    *(z.add(RB_NODE_VALUE) as *mut u64) = v;
+    rb_insert_and_rebalance(insert_left, z, y, header);
+    *(t.add(RB_COUNT) as *mut usize) += 1;
+}
+
 // ---------------------------------------------------------------------------
 // CollectionChangeSet / CollectionChangeBuilder as whole objects
 // ---------------------------------------------------------------------------
@@ -343,6 +397,15 @@ pub(super) unsafe fn ccs_empty(this: *mut u8) -> bool {
         && (*moves(this)).is_empty()
         && !*flag(this, ROOT_WAS_DELETED)
         && !*flag(this, WAS_CLEARED)
+}
+
+/// `deletions`, `insertions` and `modifications` of a change set.
+pub(super) unsafe fn ccs_sets(this: *mut u8) -> (*mut IndexSet, *mut IndexSet, *mut IndexSet) {
+    (set(this, DELETIONS), set(this, INSERTIONS), set(this, MODIFICATIONS))
+}
+/// `moves.size()`
+pub(super) unsafe fn ccs_moves_len(this: *mut u8) -> usize {
+    (*moves(this)).len()
 }
 
 /// A default-constructed builder (`CollectionChangeBuilder{}`).

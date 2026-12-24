@@ -137,8 +137,21 @@ pub unsafe extern "C" fn get_columns_modified(this: *mut u8, obj: u64) -> *const
 #[export_name = "_ZN5realm15ObjectChangeSet6verifyEv"]
 pub unsafe extern "C" fn verify(_this: *mut u8) {}
 
-unsafe fn empty(this: *mut u8) -> bool {
+pub(crate) unsafe fn empty(this: *mut u8) -> bool {
     ht::len(deletions(this)) == 0 && ht::len(insertions(this)) == 0 && ht::len(modifications(this)) == 0
+}
+
+/// `~ObjectChangeSet()`: the members in reverse order.
+#[export_name = "_ZN5realm15ObjectChangeSetD2Ev"]
+pub unsafe extern "C" fn destroy(this: *mut u8) {
+    ht::destroy::<Map>(modifications(this));
+    ht::destroy::<Set>(insertions(this));
+    ht::destroy::<Set>(deletions(this));
+}
+/// `~ObjectChangeSet()` (complete-object destructor)
+#[export_name = "_ZN5realm15ObjectChangeSetD1Ev"]
+pub unsafe extern "C" fn destroy_d1(this: *mut u8) {
+    destroy(this)
 }
 
 /// The defaulted `ObjectChangeSet& operator=(ObjectChangeSet&&)`: the three
