@@ -306,6 +306,15 @@ pub unsafe extern "C-unwind" fn run(this: *mut u8) {
 
 /// `LnkLst link_list = m_origin_obj.get_linklist(col); on_list_of_links(link_list);`
 unsafe fn on_lnklst(this: *mut u8, obj: *const u8, col: i64) {
+    with_lnklst(obj, col, |p| {
+        let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_LINKS));
+        f(this, p)
+    })
+}
+
+/// The `LnkLst` of `obj`'s column `col`, built in place as the inline
+/// accessor builds it, handed to `body`, then destroyed.
+pub(crate) unsafe fn with_lnklst(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
     let mut buf = [0u64; LNKLST_SIZE / 8];
     let p = buf.as_mut_ptr().cast::<u8>();
     let vp0 = vt(&raw const LNKLST_VTABLE, 0x10);
@@ -324,13 +333,21 @@ unsafe fn on_lnklst(this: *mut u8, obj: *const u8, col: i64) {
         realm_rs_lt_ocb_lst_d2(p);
     }));
     cbi_lst_set_owner(p.add(LL_LIST), obj, col);
-    let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_LINKS));
-    f(this, p);
+    body(p);
     g.run();
 }
 
 /// `Lst<Mixed> list = m_origin_obj.get_list<Mixed>(col); on_list_of_mixed(list);`
 unsafe fn on_lst_mixed(this: *mut u8, obj: *const u8, col: i64) {
+    with_lst_mixed(obj, col, |p| {
+        let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_MIXED));
+        f(this, p)
+    })
+}
+
+/// The `Lst<Mixed>` of `obj`'s column `col`, built in place as the inline
+/// accessor builds it, handed to `body`, then destroyed.
+pub(crate) unsafe fn with_lst_mixed(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
     let mut buf = [0u64; LST_MIXED_SIZE / 8];
     let p = buf.as_mut_ptr().cast::<u8>();
     lst_mixed_init_colkey(p, col);
@@ -342,8 +359,7 @@ unsafe fn on_lst_mixed(this: *mut u8, obj: *const u8, col: i64) {
     if obj_truthy(obj) {
         *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj);
     }
-    let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_MIXED));
-    f(this, p);
+    body(p);
     g.run();
 }
 
@@ -414,6 +430,15 @@ pub(crate) unsafe fn throw_property_not_a_set() -> ! {
 
 /// `LnkSet set = m_origin_obj.get_linkset(col); on_set_of_links(set);`
 unsafe fn on_lnkset(this: *mut u8, obj: *const u8, col: i64) {
+    with_lnkset(obj, col, |p| {
+        let f: OnCollection = core::mem::transmute(vfn(this, ON_SET_OF_LINKS));
+        f(this, p)
+    })
+}
+
+/// The `LnkSet` of `obj`'s column `col`, built in place as the inline
+/// accessor builds it, handed to `body`, then destroyed.
+pub(crate) unsafe fn with_lnkset(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
     let mut buf = [0u64; LNKSET_SIZE / 8];
     let p = buf.as_mut_ptr().cast::<u8>();
     let s = p.add(LS_SET);
@@ -436,13 +461,21 @@ unsafe fn on_lnkset(this: *mut u8, obj: *const u8, col: i64) {
     }
     check_column_type_objkey(col);
     cbi_set_set_owner(s, obj, col);
-    let f: OnCollection = core::mem::transmute(vfn(this, ON_SET_OF_LINKS));
-    f(this, p);
+    body(p);
     g.run();
 }
 
 /// `Set<Mixed> set = m_origin_obj.get_set<Mixed>(col); on_set_of_mixed(set);`
 unsafe fn on_set_mixed(this: *mut u8, obj: *const u8, col: i64) {
+    with_set_mixed(obj, col, |p| {
+        let f: OnCollection = core::mem::transmute(vfn(this, ON_SET_OF_MIXED));
+        f(this, p)
+    })
+}
+
+/// The `Set<Mixed>` of `obj`'s column `col`, built in place as the inline
+/// accessor builds it, handed to `body`, then destroyed.
+pub(crate) unsafe fn with_set_mixed(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
     let mut buf = [0u64; SET_SIZE / 8];
     let p = buf.as_mut_ptr().cast::<u8>();
     set_init_at(p, &raw const SET_MIXED_VTABLE, col);
@@ -463,8 +496,7 @@ unsafe fn on_set_mixed(this: *mut u8, obj: *const u8, col: i64) {
         e.throw(&raw const TI_INVALID_COLUMN_KEY, invalid_column_key_d1);
     }
     cbi_set_set_owner(p, obj, col);
-    let f: OnCollection = core::mem::transmute(vfn(this, ON_SET_OF_MIXED));
-    f(this, p);
+    body(p);
     g.run();
 }
 

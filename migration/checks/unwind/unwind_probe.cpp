@@ -14557,6 +14557,252 @@ static void sectioned_results_checks()
     Realm::delete_files(cfg.path);
     rmdir(dir.c_str());
 }
+#include <realm/object-store/impl/deep_change_checker.hpp>
+// DeepChangeChecker, the key-path checkers and find_related_tables, driven
+// directly with a hand-built TransactionChangeInfo.
+static void deep_change_checker_checks()
+{
+    using namespace realm;
+    using _impl::DeepChangeChecker;
+    std::printf("deep_change_checker:\n");
+    char tmpl[] = "/tmp/rdccXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/dcc.realm";
+    cfg.schema = Schema{
+        {"N",
+         {{"v", PropertyType::Int},
+          {"w", PropertyType::Int},
+          {"next", PropertyType::Object | PropertyType::Nullable, "N"},
+          {"leaf", PropertyType::Object | PropertyType::Nullable, "L"},
+          {"lst", PropertyType::Object | PropertyType::Array, "L"},
+          {"st", PropertyType::Object | PropertyType::Set, "L"},
+          {"dict", PropertyType::Object | PropertyType::Dictionary | PropertyType::Nullable, "L"},
+          {"any", PropertyType::Mixed | PropertyType::Nullable},
+          {"anys", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable},
+          {"anyset", PropertyType::Mixed | PropertyType::Set | PropertyType::Nullable},
+          {"anydict", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable}},
+         {{"parents", PropertyType::LinkingObjects | PropertyType::Array, "N", "next"}}},
+        {"L",
+         {{"x", PropertyType::Int},
+          {"y", PropertyType::Int}},
+         {{"back", PropertyType::LinkingObjects | PropertyType::Array, "N", "leaf"}}},
+        {"Z", {{"z", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto& group = realm->read_group();
+        TableRef tn = group.get_table("class_N");
+        TableRef tl = group.get_table("class_L");
+        TableRef tz = group.get_table("class_Z");
+        ColKey cv = tn->get_column_key("v"), cw = tn->get_column_key("w"), cnext = tn->get_column_key("next"),
+               cleaf = tn->get_column_key("leaf"), clst = tn->get_column_key("lst"), cst = tn->get_column_key("st"),
+               cdict = tn->get_column_key("dict"), cany = tn->get_column_key("any"),
+               canys = tn->get_column_key("anys"), canyset = tn->get_column_key("anyset"),
+               canydict = tn->get_column_key("anydict");
+        ColKey cx = tl->get_column_key("x"), cy = tl->get_column_key("y"), cz = tz->get_column_key("z");
+        realm->begin_transaction();
+        std::vector<Obj> n, l;
+        for (int i = 0; i < 12; ++i)
+            l.push_back(tl->create_object().set(cx, i).set(cy, 100 + i));
+        for (int i = 0; i < 16; ++i)
+            n.push_back(tn->create_object().set(cv, i).set(cw, 0));
+        tz->create_object().set(cz, 1);
+        // a chain n0 -> n1 -> n2 -> n3 -> n4 -> n5 (leaf l5), a cycle n6 <-> n7
+        for (int i = 0; i < 5; ++i)
+            n[i].set(cnext, n[i + 1].get_key());
+        n[5].set(cleaf, l[5].get_key());
+        n[6].set(cnext, n[7].get_key());
+        n[7].set(cnext, n[6].get_key());
+        n[7].set(cleaf, l[7].get_key());
+        n[8].get_linklist(clst).add(l[1].get_key());
+        n[8].get_linklist(clst).add(l[8].get_key());
+        n[9].get_linkset(cst).insert(l[2].get_key());
+        n[9].get_linkset(cst).insert(l[9].get_key());
+        n[10].get_dictionary(cdict).insert("a", l[3].get_key());
+        n[10].get_dictionary(cdict).insert("b", l[10].get_key());
+        n[11].set(cany, Mixed(ObjLink(tl->get_key(), l[4].get_key())));
+        n[12].get_list<Mixed>(canys).add(Mixed(5));
+        n[12].get_list<Mixed>(canys).add(Mixed(ObjLink(tl->get_key(), l[6].get_key())));
+        n[12].get_list<Mixed>(canys).add(Mixed(ObjLink(tn->get_key(), n[2].get_key())));
+        n[13].get_set<Mixed>(canyset).insert(Mixed("s"));
+        n[13].get_set<Mixed>(canyset).insert(Mixed(ObjLink(tl->get_key(), l[11].get_key())));
+        n[14].get_dictionary(canydict).insert("k", Mixed(ObjLink(tl->get_key(), l[0].get_key())));
+        n[14].get_dictionary(canydict).insert("m", Mixed(ObjLink(tn->get_key(), n[1].get_key())));
+        n[14].get_dictionary(canydict).insert("z", Mixed(7));
+        n[15].set(cnext, n[15].get_key());
+        n[15].set(cleaf, l[0].get_key());
+        realm->commit_transaction();
+
+        auto col_name = [&](ColKey c) -> std::string {
+            if (!c)
+                return "null";
+            for (auto t : {tn, tl, tz}) {
+                if (t->valid_column(c) && t->get_column_key(t->get_column_name(c)) == c)
+                    return std::string(t->get_name()) + "." + std::string(t->get_column_name(c));
+            }
+            return "?" + std::to_string(c.value);
+        };
+        auto tname = [&](TableKey k) {
+            return std::string(group.get_table(k)->get_name());
+        };
+        auto show_related = [&](const char* what, ConstTableRef t, const KeyPathArray& kpa) {
+            DeepChangeChecker::RelatedTables related;
+            alloc_begin();
+            DeepChangeChecker::find_related_tables(related, *t, kpa);
+            alloc_end(what);
+            std::printf("    related %s:", what);
+            for (auto& r : related) {
+                std::printf(" %s[", tname(r.table_key).c_str());
+                for (auto c : r.links)
+                    std::printf(" %s", col_name(c).c_str());
+                std::printf(" ]");
+            }
+            std::printf("\n");
+            return related;
+        };
+        auto kpa_of = [&](const char* cls, std::vector<std::string> paths) {
+            return realm->create_key_path_array(cls, paths);
+        };
+        KeyPathArray none;
+        KeyPathArray empty_paths{{}, {}};
+        auto rel_n = show_related("N", tn, none);
+        show_related("L", tl, none);
+        show_related("Z", tz, none);
+        show_related("N empty paths", tn, empty_paths);
+        KeyPathArray kp_back = kpa_of("L", {"back.v", "x"});
+        auto rel_l_back = show_related("L back.v", tl, kp_back);
+        KeyPathArray kp_parents = kpa_of("N", {"parents.parents.v"});
+        auto rel_n_parents = show_related("N parents.parents.v", tn, kp_parents);
+        // N's backlink column for N.next, named under the wrong table: the
+        // pair must match on both the table and the column.
+        ColKey cparents = tn->get_opposite_column(cnext);
+        KeyPathArray kp_wrong_table{{{tl->get_key(), cparents}}, {{tz->get_key(), cparents}}};
+        show_related("N backlink under L and Z", tn, kp_wrong_table);
+        KeyPathArray kp_right_table{{{tn->get_key(), cparents}}};
+        show_related("N backlink under N", tn, kp_right_table);
+        KeyPathArray kp_mixed{{{tn->get_key(), canys}, {tl->get_key(), cx}}};
+        show_related("N anys.x", tn, kp_mixed);
+
+        auto keys_str = [&](const std::vector<ColKey>& v) {
+            std::string s;
+            for (auto c : v)
+                s += " " + col_name(c);
+            return s;
+        };
+        // Every object of N against `info`, in order, then again in reverse
+        // (the not-modified cache and the depth-exceeded marks carry over).
+        auto run = [&](const char* what, _impl::TransactionChangeInfo& info, const KeyPathArray& kpa,
+                       const DeepChangeChecker::RelatedTables& rel, bool all_filtered, ConstTableRef root,
+                       std::vector<ObjKey> keys) {
+            std::string r1, r2, r3;
+            alloc_begin();
+            {
+                DeepChangeChecker dcc(info, *root, rel, kpa, all_filtered);
+                for (auto k : keys)
+                    r1 += dcc(k) ? '1' : '0';
+                for (auto it = keys.rbegin(); it != keys.rend(); ++it)
+                    r1 += dcc(*it) ? '1' : '0';
+            }
+            alloc_end((std::string(what) + " deep").c_str());
+            alloc_begin();
+            {
+                _impl::CollectionKeyPathChangeChecker c(info, *root, rel, kpa, all_filtered);
+                for (auto k : keys)
+                    r2 += c(k) ? '1' : '0';
+            }
+            alloc_end((std::string(what) + " collection kp").c_str());
+            alloc_begin();
+            {
+                _impl::ObjectKeyPathChangeChecker c(info, *root, rel, kpa, all_filtered);
+                for (auto k : keys) {
+                    try {
+                        auto v = c(k);
+                        r3 += " [" + keys_str(v) + " ]";
+                    }
+                    catch (const std::exception& e) {
+                        r3 += std::string(" <") + e.what() + ">";
+                    }
+                }
+            }
+            alloc_end((std::string(what) + " object kp").c_str());
+            std::printf("    %s: deep %s kp %s obj%s\n", what, r1.c_str(), r2.c_str(), r3.c_str());
+        };
+        std::vector<ObjKey> nkeys;
+        for (auto& o : n)
+            nkeys.push_back(o.get_key());
+        nkeys.push_back(ObjKey(-2));
+        std::vector<ObjKey> lkeys;
+        for (auto& o : l)
+            lkeys.push_back(o.get_key());
+
+        KeyPathArray kp_n = kpa_of("N", {"v", "next.v", "leaf.x", "lst.x", "st.y", "dict.x", "next.next.next.leaf.y",
+                                         "parents.w"});
+        KeyPathArray kp_n_mixed{{{tn->get_key(), cany}, {tl->get_key(), cx}},
+                                {{tn->get_key(), canys}, {tl->get_key(), cx}},
+                                {{tn->get_key(), canys}, {tn->get_key(), cv}},
+                                {{tn->get_key(), canyset}, {tl->get_key(), cy}},
+                                {{tn->get_key(), canydict}, {tl->get_key(), cx}},
+                                {{tn->get_key(), canydict}, {tn->get_key(), cw}}};
+        auto rel_n_kp = show_related("N kp", tn, kp_n);
+        auto rel_n_mixed = show_related("N mixed kp", tn, kp_n_mixed);
+        {
+            _impl::TransactionChangeInfo info;
+            run("nothing", info, none, rel_n, false, tn, nkeys);
+        }
+        for (int i = 0; i < 12; ++i) {
+            _impl::TransactionChangeInfo info;
+            info.tables[tl->get_key()].modifications_add(l[i].get_key(), i % 2 ? cy : cx);
+            std::string w = "leaf " + std::to_string(i) + (i % 2 ? " y" : " x");
+            run(w.c_str(), info, none, rel_n, false, tn, nkeys);
+            run((w + " kp").c_str(), info, kp_n, rel_n_kp, true, tn, nkeys);
+            run((w + " kp unfiltered").c_str(), info, kp_n, rel_n_kp, false, tn, nkeys);
+            run((w + " mixed kp").c_str(), info, kp_n_mixed, rel_n_mixed, true, tn, nkeys);
+        }
+        for (int i : {0, 1, 2, 3, 4, 5, 6, 7, 15}) {
+            _impl::TransactionChangeInfo info;
+            info.tables[tn->get_key()].modifications_add(n[i].get_key(), i % 3 ? cv : cw);
+            std::string w = "node " + std::to_string(i) + (i % 3 ? " v" : " w");
+            run(w.c_str(), info, none, rel_n, false, tn, nkeys);
+            run((w + " kp").c_str(), info, kp_n, rel_n_kp, true, tn, nkeys);
+            run((w + " mixed kp").c_str(), info, kp_n_mixed, rel_n_mixed, true, tn, nkeys);
+            run((w + " parents").c_str(), info, kp_parents, rel_n_parents, true, tn, nkeys);
+        }
+        {
+            _impl::TransactionChangeInfo info;
+            info.tables[tn->get_key()].insertions_add(n[3].get_key());
+            info.tables[tl->get_key()].insertions_add(l[6].get_key());
+            run("inserted", info, kp_n, rel_n_kp, true, tn, nkeys);
+            run("inserted mixed", info, kp_n_mixed, rel_n_mixed, true, tn, nkeys);
+            run("inserted back", info, kp_back, rel_l_back, true, tl, lkeys);
+        }
+        for (int i : {0, 5, 7, 15}) {
+            _impl::TransactionChangeInfo info;
+            info.tables[tn->get_key()].modifications_add(n[i].get_key(), cv);
+            std::string w = "back via node " + std::to_string(i);
+            run(w.c_str(), info, kp_back, rel_l_back, true, tl, lkeys);
+            run((w + " unfiltered").c_str(), info, kp_back, rel_l_back, false, tl, lkeys);
+        }
+        {
+            _impl::TransactionChangeInfo info;
+            info.tables[tz->get_key()].modifications_add(ObjKey(0), cz);
+            info.tables[tl->get_key()].modifications_add(l[5].get_key(), cx);
+            info.tables[tn->get_key()].modifications_add(n[4].get_key(), cw);
+            run("several", info, none, rel_n, false, tn, nkeys);
+            run("several kp", info, kp_n, rel_n_kp, true, tn, nkeys);
+        }
+        realm->close();
+        holder->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -17873,6 +18119,7 @@ int main()
     results_notifier_checks();
     collection_notifier_checks();
     sectioned_results_checks();
+    deep_change_checker_checks();
     os_set_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();

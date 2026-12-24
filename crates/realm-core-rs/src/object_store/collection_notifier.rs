@@ -441,7 +441,7 @@ unsafe fn find_token(this: *const u8, token: u64) -> *mut u8 {
 
 /// The `unordered_map<TableKey, unordered_set<ObjKey>>` of a
 /// `DeepChangeChecker`: 0x50-byte nodes, the set at 0x10, the hash at 0x48.
-struct NotModifiedMap;
+pub(super) struct NotModifiedMap;
 impl ht::Kind for NotModifiedMap {
     const NODE_SIZE: usize = 0x50;
     const KEY32: bool = true;

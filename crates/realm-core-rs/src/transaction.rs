@@ -1064,7 +1064,7 @@ impl TableKeyIter {
 
 /// `for (auto k : get_table_keys()) f(k)`: the end position is `size()` read
 /// once, as the range-for does.
-unsafe fn for_each_table_key(g: *mut u8, mut f: impl FnMut(u32)) {
+pub(crate) unsafe fn for_each_table_key(g: *mut u8, mut f: impl FnMut(u32)) {
     let mut it = TableKeyIter::new(g);
     let end = group_size(g);
     while it.pos() != end {

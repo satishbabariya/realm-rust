@@ -126,3 +126,4 @@ object-store/impl/results_notifier.cpp
 object-store/set.cpp
 object-store/impl/collection_notifier.cpp
 object-store/sectioned_results.cpp
+object-store/impl/deep_change_checker.cpp

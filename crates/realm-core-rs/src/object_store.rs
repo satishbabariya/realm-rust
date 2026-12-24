@@ -20,5 +20,6 @@ pub mod dictionary;
 pub mod results_notifier;
 pub mod set;
 pub mod collection_notifier;
+pub mod deep_change_checker;
 pub mod sectioned_results;
 pub mod weak_realm_notifier;

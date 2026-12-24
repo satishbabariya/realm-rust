@@ -120,6 +120,7 @@ struct Path {
     section: usize,
     row: usize,
 }
+const _: () = assert!(core::mem::size_of::<Path>() == 16);
 
 /// `StringData` / `BinaryData` returned in registers.
 #[repr(C)]
@@ -128,6 +129,7 @@ struct Sd {
     data: *const u8,
     size: usize,
 }
+const _: () = assert!(core::mem::size_of::<Sd>() == 16);
 
 /// `ConstTableRef` returned in registers.
 #[repr(C)]
@@ -136,6 +138,7 @@ struct TRef {
     p: usize,
     v: usize,
 }
+const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
 
 /// `std::optional<KeyPathArray>`: the vector, then the engaged flag.
 #[repr(C)]
@@ -144,6 +147,7 @@ pub struct OptKeyPaths {
     engaged: u8,
     _pad: [u8; 7],
 }
+const _: () = assert!(core::mem::size_of::<OptKeyPaths>() == 32);
 
 /// `unordered_map<Mixed, size_t>`: 40-byte nodes (`next`, key, value),
 /// hash codes not cached.
@@ -290,7 +294,7 @@ fn is_link(m: &Mixed) -> bool {
 /// `T`: in place when the capacity allows, else new storage of
 /// `size + max(size, n)` elements, the new ones zeroed before the old ones
 /// are relocated and the old buffer freed.
-unsafe fn default_append<T>(v: *mut RawVec<T>, n: usize) {
+pub(super) unsafe fn default_append<T>(v: *mut RawVec<T>, n: usize) {
     if n == 0 {
         return;
     }
@@ -820,7 +824,16 @@ pub unsafe extern "C-unwind" fn calculate_sections(this: *mut u8) {
             let idx = (*s).len();
             let ind = operator_new(8) as *mut usize;
             ind.write(i);
+            // The section's index buffer is freed if growing the sections throws.
+            struct IndGuard(*mut usize);
+            impl Drop for IndGuard {
+                fn drop(&mut self) {
+                    unsafe { operator_delete(self.0.cast(), 8) }
+                }
+            }
+            let ind_guard = IndGuard(ind);
             (*s).push(Section { index: idx, key, indices: RawVec { b: ind, e: ind.add(1), c: ind.add(1) } });
+            core::mem::forget(ind_guard);
             *map_index(cur_map, &key) = idx;
             *(*path).b.add(i) = Path { section: idx, row: 0 };
         } else {
@@ -1370,6 +1383,7 @@ struct ChangeSet {
     sections_to_insert: Set,
     sections_to_delete: Set,
 }
+const _: () = assert!(core::mem::size_of::<ChangeSet>() == 5 * 24);
 struct ChangeSetGuard(*mut ChangeSet, u8);
 impl Drop for ChangeSetGuard {
     fn drop(&mut self) {

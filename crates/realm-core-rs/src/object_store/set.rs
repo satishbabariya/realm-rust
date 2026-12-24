@@ -189,7 +189,7 @@ unsafe fn ls_update_if_needed(ls: *mut u8) {
 }
 
 /// `LnkSet::size()`: `m_set.size() - num_unresolved()`.
-unsafe fn ls_size(ls: *mut u8) -> usize {
+pub(super) unsafe fn ls_size(ls: *mut u8) -> usize {
     ls_update_if_needed(ls);
     let s = ls_set(ls);
     let sz = if set_objkey_update_if_needed(s) != DETACHED { crate::set::tree_size(crate::set::m_tree(s)) } else { 0 };
@@ -221,7 +221,7 @@ unsafe fn throw_get_out_of_bounds(ls: *const u8, ndx: usize, size: usize) -> ! {
 }
 
 /// `ObjKey LnkSet::get(size_t ndx) const`
-unsafe fn ls_get(ls: *mut u8, ndx: usize) -> i64 {
+pub(super) unsafe fn ls_get(ls: *mut u8, ndx: usize) -> i64 {
     let sz = ls_size(ls);
     if ndx >= sz {
         throw_get_out_of_bounds(ls, ndx, sz);
