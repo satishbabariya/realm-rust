@@ -685,6 +685,16 @@ pub(crate) unsafe fn swap<K: Kind>(h: *mut u8, x: *mut u8) {
     update_bbegin::<K>(x);
 }
 
+/// Runs its closure when dropped during unwinding (disarmed by `forget`).
+struct AssignGuard<F: FnMut()>(Option<F>);
+impl<F: FnMut()> Drop for AssignGuard<F> {
+    fn drop(&mut self) {
+        if let Some(mut f) = self.0.take() {
+            f()
+        }
+    }
+}
+
 /// `operator=(const _Hashtable&)` (`_M_assign_elements`): the buckets are
 /// reallocated when the counts differ (else zeroed), the element count and
 /// policy copied, then `_M_assign` copies the nodes in order, reusing this
@@ -696,6 +706,7 @@ pub(crate) unsafe fn copy_assign<K: Kind>(h: *mut u8, src: *const u8, copy_node:
         return;
     }
     let former_count = bucket_count(h);
+    let former_next_resize = rd::<usize>(h, H_NEXT_RESIZE);
     let mut former: *mut *mut u8 = null_mut();
     if former_count != bucket_count(src) {
         former = buckets(h);
@@ -712,6 +723,26 @@ pub(crate) unsafe fn copy_assign<K: Kind>(h: *mut u8, src: *const u8, copy_node:
     wr(h, H_NEXT_RESIZE, rd::<usize>(src, H_NEXT_RESIZE));
     let mut reuse = begin(h);
     wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    // If a node allocation throws: `_M_assign` clears the nodes copied so
+    // far, `_ReuseOrAllocNode` frees the unused old ones, then the new bucket
+    // array is freed and the former one (zeroed) and its policy restored.
+    let reuse_p: *mut *mut u8 = &mut reuse;
+    let guard = AssignGuard(Some(move || {
+        clear::<K>(h);
+        let mut r = *reuse_p;
+        while !r.is_null() {
+            let nx = next(r);
+            deallocate_node::<K>(r);
+            r = nx;
+        }
+        if !former.is_null() {
+            deallocate_buckets(h);
+            wr(h, H_NEXT_RESIZE, former_next_resize);
+            wr(h, H_BUCKETS, former);
+            wr(h, H_BUCKET_COUNT, former_count);
+        }
+        core::ptr::write_bytes(buckets(h).cast::<u8>(), 0, bucket_count(h) * 8);
+    }));
     let b = buckets(h);
     let mut sn = begin(src);
     let mut prev: *mut u8 = null_mut();
@@ -744,6 +775,7 @@ pub(crate) unsafe fn copy_assign<K: Kind>(h: *mut u8, src: *const u8, copy_node:
         prev = n;
         sn = next(sn);
     }
+    core::mem::forget(guard);
     if !former.is_null() && former as *mut u8 != h.add(H_SINGLE_BUCKET) {
         operator_delete(former.cast(), former_count * 8);
     }

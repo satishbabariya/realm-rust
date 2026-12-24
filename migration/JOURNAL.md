@@ -5253,8 +5253,9 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   and previous `unordered_map<Mixed, size_t>` at 0x318 and 0x350, the row
   path vector at 0x388 and the previous and current `std::list<std::string>`
   key buffers at 0x3a0 and 0x3b8.
-- The `Mixed` map does not cache hashes: `std::hash<Mixed>` is not marked
-  fast, so the node is 0x28 bytes and every rehash calls `Mixed::hash()`
+- The `Mixed` map does not cache hashes: libstdc++ skips the cache when the
+  hasher is fast (not marked slow) and its `operator()` is `noexcept`, which
+  `std::hash<Mixed>` is (upstream `mixed.hpp:861`), so the node is 0x28 bytes and every rehash calls `Mixed::hash()`
   again. `hashtable.rs` gained an `uncached_hash` hook on `Kind`, a `find_by`
   that, like `_M_find_tr`, never hashes when the table is empty, and
   `swap` / `copy_assign` mirrors (`_M_assign_elements` with
@@ -5290,3 +5291,52 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   with only filtered callbacks for a section that disappears and comes
   back (section insert) and for a modified row whose section moves to a
   lower index (old versus new index in `populate`).
+
+## Unit 125 — object-store/impl/deep_change_checker.cpp
+
+- Only Rust calls into this unit (the collection notifier's checkers), so
+  the port defines the seven symbols the crate already referenced plus the
+  other out-of-line members. The `DeepChangeChecker` is 0xf0 bytes: three
+  references, the root's `ObjectChangeSet*`, two `vector<ColKey>` filters,
+  the related tables, the `unordered_map<TableKey, unordered_set<ObjKey>>`
+  not-modified cache at 0x58 (both levels cache their hash), and four
+  `{ObjKey, ColKey, bool}` path entries whose bool the constructor never
+  writes.
+- `find_related_tables` copies the first non-empty key path (the `any_of`
+  lambda takes `auto key_path` by value), so the oracle allocates and frees
+  `16 * size` bytes for nothing. LLVM knows `_Znwm`/`_ZdlPvm` and deleted
+  that unused pair in the Rust; the probe's allocation log caught it.
+  `core::hint::black_box` on the pointer keeps the pair. Any mirrored
+  allocation whose memory is never read needs the same treatment.
+- The `LinkInfo` vector grows by `_M_default_append` (`size + max(size, n)`)
+  and the work list by `_M_range_insert` with the same rule; the
+  `backlinks` pointer is taken before the backlink loop and is not refreshed
+  if `get_mapping` regrows the vector (upstream does the same).
+- `find_changed_columns` builds the inline `LnkLst`, `Lst<Mixed>`, `LnkSet`
+  and `Set<Mixed>` accessors exactly as `link_translator.cpp` does, so
+  `link_translator.rs` now exposes `with_lnklst` / `with_lst_mixed` /
+  `with_lnkset` / `with_set_mixed`. `Dictionary::for_all_values` is inline:
+  a `BPlusTree<Mixed>` on the stack over `m_dictionary_top->get_as_ref(1)`,
+  traversed leaf by leaf. The `Mixed` tree is 0x488 bytes, larger than
+  `table::nullability::StackTree`, so the unit has its own 0x500-byte one.
+- `REALM_UNREACHABLE` lines: 242 (`do_check_for_collection_modifications`)
+  and 522 (`find_changed_columns`).
+- PR 138 follow-ups: `hashtable::copy_assign` now restores the former bucket
+  array (and frees the copied and leftover nodes) if a node allocation
+  throws; `calculate_sections` frees a new section's index buffer if growing
+  the section vector throws; size asserts on the sectioned-results ABI
+  structs; the Unit 124 note on uncached `Mixed` hashes is corrected.
+- Probe `deep_change_checker_checks()` drives the checkers directly with a
+  hand-built `TransactionChangeInfo`: related tables with and without key
+  paths (including backlink paths), then every object of a schema with a
+  link chain longer than the depth limit, a two-node cycle, a self-link,
+  lists, sets and dictionaries of links, and `Mixed` (single, list, set,
+  dictionary) holding typed links. Each change set runs through the deep
+  checker (forward, then in reverse to reuse the cache), the collection
+  key-path checker and the object key-path checker, with allocation logs.
+- Negative controls: 12 of 14 caught. The backlink-table match needed a
+  probe case (a key-path pair naming N's backlink column under another
+  table), visible only in the allocation log. Not caught, and not reachable
+  through the public API: accepting an untyped `Link` in
+  `do_check_mixed_for_link` (collections of `Mixed` store typed links) and
+  following a null key in a link list or set (neither can hold one).
