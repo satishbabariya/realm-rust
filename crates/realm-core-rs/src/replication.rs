@@ -266,7 +266,7 @@ unsafe fn table_is_embedded(t: *const u8) -> bool {
 
 /// `Table::get_column_name(ColKey)` (inline):
 /// `m_spec.m_names.get(m_leaf_ndx2spec_ndx[col_key.get_index().val])`.
-unsafe fn table_get_column_name(t: *const u8, col_key: i64) -> StringData {
+pub(crate) unsafe fn table_get_column_name(t: *const u8, col_key: i64) -> StringData {
     let leaf_ndx = (col_key as u64 & 0xFFFF) as usize;
     let map = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx + VEC_BEGIN);
     let spec_ndx = *map.add(leaf_ndx);

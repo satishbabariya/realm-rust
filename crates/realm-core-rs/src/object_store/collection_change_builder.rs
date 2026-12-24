@@ -211,6 +211,16 @@ unsafe fn builder_default(this: *mut u8) {
     ccb_ctor(this, &mut empty[0], &mut empty[1], &mut empty[2], &mut mv, (false) as u32, (false) as u32);
 }
 
+/// `c = {}`: a default-constructed temporary, move-assigned, then destroyed.
+pub(super) unsafe fn builder_assign_empty(c: *mut u8) {
+    struct Temp([u64; 0xf0 / 8]);
+    let mut tmp = Temp([0; 0xf0 / 8]);
+    let tp: *mut u8 = tmp.0.as_mut_ptr().cast();
+    builder_default(tp);
+    builder_move_assign(c, tp);
+    ccs_destroy(tp);
+}
+
 // ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
@@ -475,12 +485,7 @@ pub unsafe extern "C-unwind" fn ccb_merge(this: *mut u8, c: *mut u8) {
     *flag(this, WAS_CLEARED) = *flag(c, WAS_CLEARED);
 
     // `c = {};`
-    struct Temp([u64; 0xf0 / 8]);
-    let mut tmp = Temp([0; 0xf0 / 8]);
-    let tp: *mut u8 = tmp.0.as_mut_ptr().cast();
-    builder_default(tp);
-    builder_move_assign(c, tp);
-    ccs_destroy(tp);
+    builder_assign_empty(c);
     // `col_keys` is destroyed in place here (never `drop()` it: a table
     // using its single bucket points into itself).
 }
