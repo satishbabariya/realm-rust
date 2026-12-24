@@ -4598,3 +4598,35 @@ out (no terminate calls in the oracle object).
   erase-all.
 - Controls caught: growth by +1, a chunk erase that leaks its buffer, and
   splitting at 129 instead of 128.
+
+## Unit 110 — object-store/impl/object_notifier.cpp
+
+`_impl::ObjectNotifier` is the `CollectionNotifier` base (0x228 bytes) plus
+`TableRef m_table` (0x228), `ObjKey m_obj_key` (0x238) and
+`TransactionChangeInfo* m_info` (0x240): 0x248 bytes. Only this object
+defines its ctor, dtors, `run`, `reattach`, `do_add_required_change_info`
+and the vtable/RTTI (`object_notifier_rtti.s`, from `gen_rtti.py`); the
+vtable's two inline `CollectionNotifier` slots are `.weak` so they never pull
+the C++ object back in.
+
+- Two `unordered_map::operator[]` are inlined. `info.tables[key]` (TableKey →
+  ObjectChangeSet): 0xc0-byte nodes, three empty tables at 0x10, cached hash
+  at 0xb8, and a **4-byte key** — the oracle writes and compares only those
+  bytes, so the padding after it is garbage in nodes other units create.
+  `m_change.columns[col]` (int64 → IndexSet): 40-byte nodes and **no cached
+  hash** (`std::hash<long>` is fast and noexcept). `hashtable.rs`'s `Kind`
+  now has `CACHED` and `KEY32` for these.
+- The ctor moves the realm into the base ctor's by-value parameter and
+  releases it after the call; `m_description = obj.get_id()` is a string
+  move-assign, and the debug log only happens if the notification category
+  would log.
+- `get_object_modification_checker` returns a `UniqueFunction`: a pointer to a
+  polymorphic callable, slot 2 = call (sret vector, self, `ObjKey*`), slot 1 =
+  deleting dtor. The vector is freed before the callable, both before the
+  `NotifierRunLogger`.
+- Probe `object_notifier_checks()`: plain, key-path filtered and linked-object
+  filtered callbacks, deletions, and the logger branch. The DB logger prefix
+  carries an address-derived id, so allocations are only logged while the
+  notification category is below debug.
+- Controls caught: dropping `modifications.add(0)` in the checker branch,
+  skipping `update_related_tables`, and a wrong column key.

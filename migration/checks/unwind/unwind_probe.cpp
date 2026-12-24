@@ -12190,6 +12190,157 @@ static void index_set_checks()
     is_dump("remove many", h);
 }
 
+// ---- object-store/impl/object_notifier.cpp ----------------------------------
+#include <realm/object-store/object.hpp>
+#include <realm/object-store/impl/realm_coordinator.hpp>
+
+// Records "Creating ObjectNotifier for ..." lines (from the text on, past the
+// DB logger's prefix) and counts the "ObjectNotifier ... ran in N us" lines,
+// whose durations vary.
+struct OnRecorder : realm::util::Logger {
+    std::string created;
+    int ran = 0;
+    void do_log(const realm::util::LogCategory&, Level, const std::string& msg) override
+    {
+        auto p = msg.find("Creating ObjectNotifier");
+        if (p != std::string::npos)
+            created += "[" + msg.substr(p) + "]";
+        else if (msg.find("ObjectNotifier") != std::string::npos && msg.find(" ran in ") != std::string::npos)
+            ++ran;
+    }
+};
+
+static std::string on_changes(const realm::CollectionChangeSet& c)
+{
+    std::string s = "del " + std::to_string(c.deletions.count()) + " ins " + std::to_string(c.insertions.count()) +
+                    " mod " + std::to_string(c.modifications.count()) + " cols {";
+    std::vector<std::pair<int64_t, size_t>> cols;
+    for (auto& [k, v] : c.columns)
+        cols.push_back({k, v.count()});
+    std::sort(cols.begin(), cols.end());
+    for (auto& [k, n] : cols)
+        s += std::to_string(k & 0xffff) + ":" + std::to_string(n) + " ";
+    return s + "}";
+}
+
+static void object_notifier_checks()
+{
+    using namespace realm;
+    std::printf("object_notifier:\n");
+    char tmpl[] = "/tmp/ronXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    // The DB logger's prefix carries an id derived from the DB's address, so
+    // log message sizes differ between the stacks: allocations are only
+    // logged while the notification category is below debug.
+    auto old_level = util::LogCategory::notification.get_default_level_threshold();
+    auto orig_logger = util::Logger::get_default_logger();
+    auto rec = std::make_shared<OnRecorder>();
+    util::Logger::set_default_logger(rec);
+
+    RealmConfig cfg;
+    cfg.path = dir + "/on.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"s", PropertyType::String},
+          {"link", PropertyType::Object | PropertyType::Nullable, "B"}}},
+        {"B", {{"x", PropertyType::Int}, {"y", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        ColKey cv = ta->get_column_key("v"), cs = ta->get_column_key("s"), cl = ta->get_column_key("link");
+        ColKey cx = tb->get_column_key("x"), cy = tb->get_column_key("y");
+        realm->begin_transaction();
+        Obj b1 = tb->create_object().set(cx, 1);
+        Obj b2 = tb->create_object().set(cx, 2);
+        Obj a1 = ta->create_object_with_primary_key(1).set(cv, 10).set(cl, b1.get_key());
+        Obj a2 = ta->create_object_with_primary_key(2).set(cv, 20);
+        Obj a3 = ta->create_object_with_primary_key(3).set(cv, 30);
+        realm->commit_transaction();
+
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](CollectionChangeSet c) {
+                log += std::string("      ") + name + ": " + on_changes(c) + "\n";
+            };
+        };
+        alloc_begin();
+        Object o1(realm, a1);
+        NotificationToken t1 = o1.add_notification_callback(cb("o1 all"));
+        alloc_end("add callback");
+        NotificationToken t1v = o1.add_notification_callback(cb("o1 v"), KeyPathArray{{{ta->get_key(), cv}}});
+        util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::debug);
+        rec->set_level_threshold(util::Logger::Level::debug);
+        Object o2(realm, a2);
+        NotificationToken t2 = o2.add_notification_callback(cb("o2 link.x"),
+                                                            KeyPathArray{{{ta->get_key(), cl}, {tb->get_key(), cx}}});
+        Object o3(realm, a3);
+        NotificationToken t3 = o3.add_notification_callback(cb("o3 all"));
+        std::printf("    created: %s\n", rec->created.c_str());
+        log.clear();
+        advance();
+        std::printf("    logged run:\n%s    run logs %d\n", log.c_str(), rec->ran);
+        util::LogCategory::notification.set_default_level_threshold(old_level);
+        rec->set_level_threshold(old_level);
+
+        auto step = [&](const char* what, auto&& f) {
+            log.clear();
+            if (f) {
+                realm->begin_transaction();
+                f();
+                realm->commit_transaction();
+            }
+            alloc_begin();
+            advance();
+            alloc_end(what);
+            std::printf("    %s:\n%s", what, log.c_str());
+        };
+        std::function<void()> none;
+        step("initial", none);
+        step("a1.v", std::function<void()>([&] { a1.set(cv, 11); }));
+        step("a1.s", std::function<void()>([&] { a1.set(cs, "str"); }));
+        step("a1.v+s", std::function<void()>([&] { a1.set(cv, 12).set(cs, "t"); }));
+        step("a2 link b2", std::function<void()>([&] { a2.set(cl, b2.get_key()); }));
+        step("b2.x", std::function<void()>([&] { b2.set(cx, 22); }));
+        step("b2.y", std::function<void()>([&] { b2.set(cy, 7); }));
+        step("b1.x", std::function<void()>([&] { b1.set(cx, 5); }));
+        step("other table only", std::function<void()>([&] { tb->create_object(); }));
+        step("a3 untouched, a2.v", std::function<void()>([&] { a2.set(cv, 21); }));
+        step("delete a3", std::function<void()>([&] { a3.remove(); }));
+        step("after delete", std::function<void()>([&] { a1.set(cv, 13); }));
+        step("delete a1", std::function<void()>([&] { a1.remove(); }));
+        step("no-op", none);
+        std::printf("    run logs %d\n", rec->ran);
+        alloc_begin();
+        t1 = {};
+        t1v = {};
+        t2 = {};
+        t3 = {};
+        alloc_end("tokens dropped");
+        advance();
+        realm->close();
+        holder->close();
+    }
+    util::Logger::set_default_logger(orig_logger);
+    util::LogCategory::notification.set_default_level_threshold(old_level);
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
 
 static void notification_token_checks()
 {
@@ -14171,6 +14322,7 @@ int main()
     class_checks();
     weak_realm_notifier_checks();
     index_set_checks();
+    object_notifier_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
