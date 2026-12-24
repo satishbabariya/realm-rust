@@ -284,18 +284,59 @@ impl<K: Kind> Drop for ScopedNode<K> {
 /// `unordered_set::insert(k)`: the node (24 bytes) is built before the
 /// rehash check.
 pub(crate) unsafe fn set_insert(h: *mut u8, k: u64) {
+    set_insert_k::<Set>(h, k)
+}
+
+/// `unordered_set::insert(k)` for the set kind `K`.
+pub(crate) unsafe fn set_insert_k<K: Kind>(h: *mut u8, k: u64) {
     // size() <= threshold: the scan of an empty table finds nothing.
     let code = k;
     let bkt = code as usize % bucket_count(h);
-    if len(h) > 0 && !find_node::<Set>(h, bkt, k, code).is_null() {
+    if len(h) > 0 && !find_node::<K>(h, bkt, k, code).is_null() {
         return;
     }
-    let n = operator_new(Set::NODE_SIZE);
+    let n = operator_new(K::NODE_SIZE);
     wr(n, 0, null_mut::<u8>());
     wr(n, N_KEY, k);
-    let node = ScopedNode::<Set>(n, core::marker::PhantomData);
-    insert_unique_node::<Set>(h, bkt, code, n, 1);
+    let node = ScopedNode::<K>(n, core::marker::PhantomData);
+    insert_unique_node::<K>(h, bkt, code, n, 1);
     core::mem::forget(node);
+}
+
+/// `clear()`: every node in order, then the buckets are zeroed (kept).
+pub(crate) unsafe fn clear<K: Kind>(h: *mut u8) {
+    let mut n = begin(h);
+    while !n.is_null() {
+        let nx = next(n);
+        deallocate_node::<K>(n);
+        n = nx;
+    }
+    core::ptr::write_bytes(buckets(h).cast::<u8>(), 0, bucket_count(h) * 8);
+    wr(h, H_ELEMENT_COUNT, 0usize);
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+}
+
+/// The move constructor into uninitialized storage `h`: buckets, count,
+/// first node, element count and the whole rehash policy are taken; a
+/// source using its single bucket hands over that bucket's value. `src` is
+/// reset to an empty table.
+pub(crate) unsafe fn move_construct<K: Kind>(h: *mut u8, src: *mut u8) {
+    core::ptr::copy_nonoverlapping(src, h, H_SINGLE_BUCKET);
+    wr(h, H_SINGLE_BUCKET, null_mut::<u8>());
+    if buckets(src) as *mut u8 == src.add(H_SINGLE_BUCKET) {
+        wr(h, H_BUCKETS, h.add(H_SINGLE_BUCKET));
+        wr(h, H_SINGLE_BUCKET, rd::<*mut u8>(src, H_SINGLE_BUCKET));
+    }
+    let b = begin(h);
+    if !b.is_null() {
+        *buckets(h).add(hash::<K>(b) as usize % bucket_count(h)) = before_begin(h);
+    }
+    wr(src, H_NEXT_RESIZE, 0usize);
+    wr(src, H_BUCKET_COUNT, 1usize);
+    wr(src, H_SINGLE_BUCKET, null_mut::<u8>());
+    wr(src, H_BUCKETS, src.add(H_SINGLE_BUCKET));
+    wr(src, H_BEFORE_BEGIN, null_mut::<u8>());
+    wr(src, H_ELEMENT_COUNT, 0usize);
 }
 
 /// `_Map_base::operator[](k)` for a map whose mapped value `init_value`

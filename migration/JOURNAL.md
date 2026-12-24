@@ -4675,3 +4675,47 @@ sequence, and `~DaemonThread` runs inside `cxx::noexcept`.
   reaches the allocation sizes.
 - Controls caught: `reserve(size + 2)` in `normalize_dir`, a listener that
   skips `on_change()`, and `notify_fd` without the drain.
+
+## Unit 112: object-store/impl/collection_change_builder.cpp
+
+`CollectionChangeBuilder` is a `CollectionChangeSet` (0xe8 bytes) plus
+`m_track_columns` at 0xe8. The set's members are four `IndexSet`s (0, 0x18,
+0x30, 0x48), `moves` (0x60), two bools (0x78, 0x79), `columns` (0x80) and
+**`std::set<StableIndex> paths`** (0xb8, 40-byte nodes). `paths` is easy to
+miss: it is why `m_track_columns` sits at 0xe8, not 0xb8.
+
+- Every `IndexSet` operation calls the ported `IndexSet` members.
+  `index_set.rs` now also has whole-set copy, move and destroy helpers, plus
+  a range walk.
+- `hashtable.rs` gained `set_insert_k::<K>`, `clear::<K>` and
+  `move_construct::<K>`. `columns` is `unordered_map<int64_t, IndexSet>`
+  (40-byte nodes, no cached hash, and the value is destroyed with its
+  node). `merge`'s `col_keys` is `unordered_set<int64_t>` (16-byte nodes).
+- **Never `drop()` a local hash table**: one that still uses its single
+  bucket points into itself, so moving it into `drop` frees a stack address.
+  The probe's column-less merge caught this. Let it drop in place at scope
+  end.
+- `std::sort` is `cluster::introsort` (now `pub(crate)`). Rows with equal keys
+  must land where libstdc++ puts them, and the probe's random diffs check
+  that.
+- `merge` calls `f(columns[col], c.columns[col])`. GCC evaluates `c`'s
+  `operator[]` first, and the port does the same. Only one side can be
+  missing the key, so the order is not observable without exceptions.
+- `remove_if` predicates mutate state (`clean_up_stale_moves`, `merge`'s
+  move update), so the port mirrors libstdc++'s `__remove_if`: find the first
+  match, then compact. Each element is tested exactly once, in order.
+- `find_longest_matches` compares `m.i + m.size < end2`, which is upstream's
+  typo for `end1`. It is mirrored deliberately.
+- Both `calculate` overloads build the new rows' info first and free the old
+  rows' first. `ret` is built by calling the exported constructor with empty
+  temporaries. `FunctionRef` is trivially copyable, so it travels as two
+  registers.
+- Probe `collection_change_builder_checks()` covers:
+  - `calculate`: duplicates, in-table order, 60 rows, and the `size_t`
+    overload
+  - the generic operations and the LinkList move operations
+  - four merges: with columns on both sides, into an empty builder, with a
+    column-less other side, and a move append past capacity
+  - `finalize`, `clear`, and 300 random diffs reduced to a digest
+- Controls caught: a stable sort in `build_row_info`, `end1` in the LCS
+  recursion, and `size + n` growth in the move append.

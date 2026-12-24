@@ -1,6 +1,7 @@
 //! Ports of `upstream/src/realm/object-store/`.
 
 pub mod class;
+pub mod collection_change_builder;
 pub mod collection_notifications;
 pub mod external_commit_helper;
 pub(crate) mod hashtable;

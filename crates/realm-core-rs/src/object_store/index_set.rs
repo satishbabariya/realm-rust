@@ -27,9 +27,9 @@ const _: () = assert!(core::mem::size_of::<Pair>() == 16);
 /// The three words of a libstdc++ `std::vector<T>`.
 #[repr(C)]
 pub struct RawVec<T> {
-    b: *mut T,
-    e: *mut T,
-    c: *mut T,
+    pub(crate) b: *mut T,
+    pub(crate) e: *mut T,
+    pub(crate) c: *mut T,
 }
 const _: () = assert!(core::mem::size_of::<RawVec<Pair>>() == 24);
 
@@ -60,11 +60,11 @@ use crate::query_engine::throw_length_error;
 // ---- std::vector<T> mechanics -------------------------------------------------
 
 impl<T> RawVec<T> {
-    const fn null() -> Self {
+    pub(crate) const fn null() -> Self {
         RawVec { b: core::ptr::null_mut(), e: core::ptr::null_mut(), c: core::ptr::null_mut() }
     }
     #[inline]
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         (self.e as usize - self.b as usize) / core::mem::size_of::<T>()
     }
     #[inline]
@@ -72,7 +72,7 @@ impl<T> RawVec<T> {
         self.c as usize - self.b as usize
     }
     #[inline]
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.b == self.e
     }
     /// `max_size()`: `PTRDIFF_MAX / sizeof(T)`.
@@ -90,7 +90,7 @@ impl<T> RawVec<T> {
         }
     }
     /// Frees the buffer (`_M_deallocate`).
-    unsafe fn dealloc(&mut self) {
+    pub(crate) unsafe fn dealloc(&mut self) {
         if !self.b.is_null() {
             operator_delete(self.b.cast(), self.cap_bytes());
         }
@@ -112,7 +112,7 @@ impl<T> RawVec<T> {
         nb.add(pos)
     }
     /// `push_back` / `emplace_back` of a moved or trivially copied value.
-    unsafe fn push(&mut self, v: T) -> *mut T {
+    pub(crate) unsafe fn push(&mut self, v: T) -> *mut T {
         if self.e != self.c {
             self.e.write(v);
             self.e = self.e.add(1);
@@ -137,7 +137,7 @@ impl<T> RawVec<T> {
         }
     }
     /// `reserve(n)` on a vector that holds no elements.
-    unsafe fn reserve_empty(&mut self, n: usize) {
+    pub(crate) unsafe fn reserve_empty(&mut self, n: usize) {
         if n > Self::MAX {
             throw_length_error(b"vector::reserve\0".as_ptr());
         }
@@ -1135,4 +1135,53 @@ pub unsafe extern "C-unwind" fn index_set_do_add(this: *mut Set, it: Iter, index
         return it;
     }
     crv_insert(this, it, Pair { first: index, second: index.wrapping_add(1) })
+}
+
+// --- Whole-set operations other object-store units inline --------------------
+
+/// `IndexSet(const IndexSet&)` into uninitialized storage: the chunk vector
+/// gets exactly `size()` chunks, each chunk's ranges exactly their count.
+pub(crate) unsafe fn index_set_copy_construct(dst: *mut Set, src: *const Set) {
+    dst.write(Set::null());
+    copy_assign_into_empty(dst, src);
+}
+
+/// `IndexSet(IndexSet&&)` into uninitialized storage; `src` is left empty.
+pub(crate) unsafe fn index_set_move_construct(dst: *mut Set, src: *mut Set) {
+    dst.write(core::mem::replace(&mut *src, Set::null()));
+}
+
+/// `*dst = std::move(*src)`: the old chunks and buffer are freed after the
+/// swap; `src` is left empty.
+pub(crate) unsafe fn index_set_move_assign(dst: *mut Set, src: *mut Set) {
+    if dst == src {
+        return;
+    }
+    let v = core::mem::replace(&mut *src, Set::null());
+    (*dst).move_assign(v);
+}
+
+/// `~IndexSet()`: each chunk's buffer in order, then the chunk buffer.
+pub(crate) unsafe fn index_set_destroy(s: *mut Set) {
+    destroy_chunks((*s).b, (*s).e);
+    (*s).dealloc();
+}
+
+/// `IndexSet::empty()`
+pub(crate) unsafe fn index_set_is_empty(s: *const Set) -> bool {
+    (*s).is_empty()
+}
+
+/// Calls `f(first, second)` for every range, in order (`for (auto range : s)`).
+pub(crate) unsafe fn index_set_for_each_range(s: *const Set, mut f: impl FnMut(usize, usize)) {
+    let mut c = (*s).b;
+    while c != (*s).e {
+        let d = &(*c).data;
+        let mut p = d.b;
+        while p != d.e {
+            f((*p).first, (*p).second);
+            p = p.add(1);
+        }
+        c = c.add(1);
+    }
 }

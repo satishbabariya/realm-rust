@@ -113,3 +113,4 @@ object-store/impl/weak_realm_notifier.cpp
 object-store/index_set.cpp
 object-store/impl/object_notifier.cpp
 object-store/impl/epoll/external_commit_helper.cpp
+object-store/impl/collection_change_builder.cpp
