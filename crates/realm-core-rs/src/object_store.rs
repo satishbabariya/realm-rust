@@ -8,6 +8,7 @@ pub(crate) mod hashtable;
 pub mod object;
 pub mod object_changeset;
 pub mod scheduler;
+pub mod object_schema;
 pub mod schema;
 pub mod uuid;
 pub mod index_set;

@@ -4866,3 +4866,61 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   - the four `copy_keys_from` subset modes
 
   `Schema`'s private vector base is reached with a C-style cast.
+
+## Unit 116: object-store/object_schema.cpp
+
+- All 25 strong symbols are ported in `object_store/object_schema.rs`:
+  - every constructor
+  - the destructor
+  - both `from_core_type`s
+  - the four property lookups
+  - `property_is_computed` and `set_primary_key_property`
+  - `validate`
+  - `operator==` and `operator<<(ostream&, ObjectType)`
+
+  The module reuses schema.rs's layouts and container helpers, which are now
+  `pub(super)`.
+- object_schema.o was the first archive member to emit three header-inline
+  weak functions: `Property::~Property`, `Property::type_string` and
+  `vector<StringData>::~vector`. They are mirrored in Rust rather than called.
+  An undefined reference to one of them can make the linker extract
+  object_schema.o again, which would clash with the Rust definitions.
+  `schema.rs` now destroys a `Property` through
+  `object_schema::property_destroy`.
+- **Narrow argument registers.** GCC leaves the upper bits undefined when it
+  passes a `uint8_t` enum or a `bool` in a register. rustc marks `u8` and
+  `bool` parameters `zeroext`, so it assumes those bits are clear.
+  - The probe caught this: `operator<<(ostream&, ObjectType)` matched
+    `Embedded` as invalid.
+  - Exported functions now take such parameters as `u32` and truncate them.
+    That covers this unit and `Schema::compare` (unit 115).
+  - Older units still declare about 140 narrow parameters. They have not
+    diverged yet, because the callers they meet happen to extend the
+    register, but each one is latent.
+- `exceptions.emplace_back(fmt, args...)` formats into the slot after any
+  reallocation. `emplace_back(util::format(...))`, used only by the sync and
+  asymmetric messages, formats first and then moves the message in. Each
+  order reaches the allocation log, so both are kept (`emplace_exception` and
+  `push_exception`).
+- The `type_string()` temporary is built before the emplace and freed after
+  it. For `dictionary<string, X>` this is `std::string(prefix)` (20 bytes),
+  then the append grows it to 39, then the old buffer is freed.
+- Null `StringData` never equals a `std::string`, including an empty one.
+  `property_for_name` and `property_for_public_name` must keep that, and a
+  negative control drops it.
+- The Group constructor reserves exactly `get_column_count()` properties. It
+  builds each `Property` in a local and moves it in as bytes. Every
+  `table->` is a checked `ConstTableRef::operator->`.
+- The 5-argument constructor copies `primary_key` with `_M_assign`. For names
+  of 16 to 29 bytes the capacity doubles to 30. A negative control catches
+  construct-instead-of-assign.
+- Probe `object_schema_checks()` covers:
+  - all constructors, with heap aliases and names
+  - lookups, including null and empty names and computed aliases
+  - the `operator==` field matrix
+  - `operator<<`, including invalid values with and without a field width
+  - the Group constructor over every column type, collection, index and link
+    kind, a missing type and a bad key
+  - every `validate` message, with the error vector empty, reserved to 3 and
+    reserved to 64
+  - all four sync modes
