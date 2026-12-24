@@ -110,3 +110,4 @@ object-store/object_changeset.cpp
 object-store/util/scheduler.cpp
 object-store/class.cpp
 object-store/impl/weak_realm_notifier.cpp
+object-store/index_set.cpp

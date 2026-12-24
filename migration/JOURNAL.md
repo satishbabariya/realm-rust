@@ -4568,3 +4568,33 @@ rest of the object's weak comdats have other linked definers.
 - Controls caught: `is_cached_for_scheduler` ignoring `m_cache`, rebinding
   without releasing the old scheduler, and the capture missing its weak
   add-ref.
+
+## Unit 109 — object-store/index_set.cpp
+
+`IndexSet` is just `std::vector<Chunk>` (24 bytes), with
+`Chunk { vector<pair<size_t,size_t>> data; size_t begin, end, count; }`
+(48 bytes). The iterator `{outer, end, inner}` is 24 bytes and trivially
+copyable, so it is passed and returned in memory. Release build: `max_size`
+is 4096/16 = 256, `verify()` is empty and every `REALM_ASSERT` is compiled
+out (no terminate calls in the oracle object).
+
+- Every vector operation is inlined, so `index_set.rs` mirrors libstdc++ by
+  hand: `_M_realloc_insert` growth (size + max(size, 1)), exact-size copy
+  construction, `reserve` then `assign` within it (no heap), erase of a chunk
+  frees its buffer by the move assignment over it (one free, before the
+  tail moves down), and `m_data = builder.finalize()` destroys the old chunks
+  in order and then frees the old outer buffer.
+- `ChunkedRangeVectorBuilder`'s ctor is `resize(size/256 + 1)` on an empty
+  vector (`_M_default_append`: exactly n chunks) and `reserve(256)` for all
+  but the last. On overflow it pushes `{{range}, range.first, 0, 1}` (sic:
+  end 0, count 1) — mirrored; the one-element inner vector is allocated
+  before the outer reallocation.
+- `insert_at(IndexSet)` on an empty set is `*this = positions`: copy
+  assignment into `size() == 0`, which allocates only when the capacity left
+  by `clear()` is too small.
+- Probe `index_set_checks()` hashes ranges plus each chunk's
+  begin/end/count/size/capacity (reached through `iterator::outer()`), with
+  alloc logs for chunk fill, splits, builder overflow, copy assignment and
+  erase-all.
+- Controls caught: growth by +1, a chunk erase that leaks its buffer, and
+  splitting at 129 instead of 128.
