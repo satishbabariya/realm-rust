@@ -414,8 +414,9 @@ pub(crate) unsafe fn move_assign<K: Kind>(h: *mut u8, src: *mut u8) {
         n = nx;
     }
     deallocate_buckets(h);
-    // The rehash policy (max load factor and next resize) is copied.
-    wr(h, H_POLICY, rd::<u64>(src, H_POLICY));
+    // The rehash policy (max load factor and next resize) is copied, field by
+    // field: the padding after the float is never initialized.
+    wr(h, H_POLICY, rd::<f32>(src, H_POLICY));
     wr(h, H_NEXT_RESIZE, rd::<usize>(src, H_NEXT_RESIZE));
     if buckets(src) as *mut u8 != src.add(H_SINGLE_BUCKET) {
         wr(h, H_BUCKETS, buckets(src));
