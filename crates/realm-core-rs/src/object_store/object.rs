@@ -68,9 +68,9 @@ struct StrRet {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VersionId {
-    version: u64,
-    index: u64,
+pub(super) struct VersionId {
+    pub(super) version: u64,
+    pub(super) index: u64,
 }
 const _: () = assert!(core::mem::size_of::<StrRet>() == 16);
 const _: () = assert!(core::mem::size_of::<VersionId>() == 16);

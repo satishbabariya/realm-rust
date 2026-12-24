@@ -29,6 +29,7 @@ use crate::db::{
 };
 use core::ptr::null_mut;
 
+mod advance_read;
 mod catch;
 mod import;
 pub(crate) mod replicate;

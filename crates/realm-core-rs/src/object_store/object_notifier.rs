@@ -45,7 +45,7 @@ const LEVEL_DEBUG: i32 = 2;
 
 /// `unordered_map<TableKey, ObjectChangeSet>`: the node is `next`, the
 /// 4-byte key, the `ObjectChangeSet` (three tables) at 0x10, the hash at 0xb8.
-struct TablesMap;
+pub(super) struct TablesMap;
 impl ht::Kind for TablesMap {
     const NODE_SIZE: usize = 0xc0;
     const KEY32: bool = true;

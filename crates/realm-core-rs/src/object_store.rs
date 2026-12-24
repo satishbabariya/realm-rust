@@ -17,4 +17,5 @@ pub mod list_notifier;
 pub mod collection;
 pub mod list;
 pub mod dictionary;
+pub mod results_notifier;
 pub mod weak_realm_notifier;
