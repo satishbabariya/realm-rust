@@ -5190,7 +5190,56 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `insert_any` stores a heap address in the oracle, so it is not probed.
 - Negative controls: 10 of 12 caught. Two are equivalent mutants.
   Skipping `update_unresolved` after a successful `LnkSet::insert` changes
-  nothing, because unresolved keys sort before every live key and core
-  `Set<ObjKey>::insert` refuses an unresolved key. Dropping the audit read
+  nothing, because unresolved keys sort before every live key, and the only
+  unresolved key a caller can hold is the tombstone already in the set, so
+  inserting it is a no-op. (Unit 123 fix: the first probe fixture
+  invalidated an object with no backlinks, which yields a null key, not a
+  tombstone; core refuses the null key with InvalidArgument.) Dropping the audit read
   in `get_any` changes nothing without an audit context. The probe gained
   `get<ObjKey>(size())` after the first round missed an off-by-one bound.
+
+## Unit 123: object-store/impl/collection_notifier.cpp
+
+- `CollectionNotifier` is 0x228 bytes: logger 0x8, description 0x18,
+  run time 0x38, change builder 0x40, `m_did_modify_callbacks` 0x130,
+  callback mutex 0x138, realm mutex 0x160, realm 0x188, `m_is_alive` 0x198,
+  transaction 0x1a0, related tables 0x1b0 (0x20 elements), `m_has_run`
+  0x1c8, key-path array 0x1d0, all/any filtered 0x1e8/0x1e9, callbacks
+  0x1f0, `m_have_callbacks` 0x208, callback index 0x210, count 0x218, next
+  token 0x220. Virtual slots: `reattach` 0x20, `do_prepare_handover` 0x28,
+  `do_add_required_change_info` 0x30, `prepare_to_deliver` 0x38.
+  `NotificationCallback` is 0x220: fn 0, accumulated 0x10, to-deliver 0x100,
+  optional key paths 0x1f0 (engaged 0x208), token 0x210, two bools 0x218.
+- This object file was the first definer of several inline members and
+  templates that other ported units relied on as weak symbols:
+  `do_prepare_handover`, `prepare_to_deliver`, `CollectionChangeSet::empty`,
+  `DeepChangeChecker`'s move constructor and destructor, the three
+  `UniqueFunction` `SpecificImpl` wrappers of the change checkers, the
+  `unordered_set<ObjKey>` and `vector<Move>` destructors. All are defined
+  in Rust, and the `.weak` lines for the first two were removed from the
+  list and object notifier `.s` files (a `.weak` on a symbol the crate
+  defines makes the crate's copy weak).
+- `all_have_filters` is `all_of(!cb.key_path_array)`, despite its name (the
+  upstream comment above the call also reads the other way). Mirrored as is.
+- The three `get_modification_checker` lambdas are local types, so their
+  vtables and RTTI are hand-written in `collection_notifier_rtti.s`.
+- `m_callback_index` and `m_callback_count` are `size_t` and wrap: removing
+  the callback being delivered at index 0 makes the index `npos`, and the
+  loop's `++` brings it back to 0. Rust uses wrapping arithmetic (the first
+  unwind run panicked on the subtraction).
+- The probe's logger strips the DB logger's `DB: <hash> Thread <id>: `
+  prefix and replaces every `<n> us` timing with `N`; storage and
+  notification are set to trace only around steps that do not log
+  allocations.
+- Probe `collection_notifier_checks()`: filtered and unfiltered callbacks
+  on one notifier (lambda pair path), an all-filtered notifier (key-path
+  checker), a notifier without links (single-table lambda), an object
+  notifier with a key path, trace logging of ranges/single indices,
+  "No changes", "collection cleared" and "collection deleted",
+  `suppress_next` inside and outside a write, callbacks that drop tokens or
+  add callbacks during delivery, and removing filtered callbacks.
+- Negative controls: 12 of 12 caught. Two needed probe cases: skipping
+  `m_did_modify_callbacks` in `add_callback` (caught by adding the first
+  filtered callback to an unfiltered notifier and logging the next run's
+  allocations), and `>=` to `>` in `remove_callback`'s index adjustment
+  (caught by a callback that drops itself followed by another callback).

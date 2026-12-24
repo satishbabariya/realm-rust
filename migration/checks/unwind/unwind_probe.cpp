@@ -13583,9 +13583,10 @@ static void os_set_checks()
         std::printf("    after tomb size %zu\n", links.size());
         {
             // Inserting an unresolved key is refused by core Set<ObjKey>::insert.
-            Obj bx = tb->create_object().set(cx, 42);
-            bx.invalidate();
-            report("lk ins unres", [&] { links.insert<ObjKey>(bx.get_key()); });
+            // bs[5] was linked when invalidated, so its key is a tombstone.
+            ObjKey tomb = bs[5].get_key();
+            check(tomb.is_unresolved(), "os_set tombstone key is unresolved");
+            report("lk ins unres", [&] { links.insert<ObjKey>(tomb); });
             std::printf("    tomb get0 %lld\n", (long long)links.get<ObjKey>(0).value);
             report("get key at size", [&] { (void)links.get<ObjKey>(links.size()); });
             report("get key below size", [&] { (void)links.get<ObjKey>(links.size() - 1); });
@@ -13972,6 +13973,260 @@ static void results_notifier_checks()
     }
     util::Logger::set_default_logger(orig_logger);
     util::LogCategory::notification.set_default_level_threshold(old_level);
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
+// Records the notification category's messages, without the DB logger's
+// "DB: <hash> Thread <id>: " prefix and with timings replaced by "N".
+struct CnRecorder : realm::util::Logger {
+    std::string out;
+    void do_log(const realm::util::LogCategory& cat, Level, const std::string& msg) override
+    {
+        if (cat.get_name() != realm::util::LogCategory::notification.get_name())
+            return;
+        std::string m = msg;
+        if (m.rfind("DB: ", 0) == 0) {
+            auto p = m.find(": ", 4);
+            if (p != std::string::npos)
+                m = m.substr(p + 2);
+        }
+        std::string r;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (std::isdigit((unsigned char)m[i])) {
+                size_t j = i;
+                while (j < m.size() && std::isdigit((unsigned char)m[j]))
+                    ++j;
+                if (m.compare(j, 3, " us") == 0) {
+                    r += "N";
+                    i = j - 1;
+                    continue;
+                }
+            }
+            r += m[i];
+        }
+        out += "      [" + r + "]\n";
+    }
+};
+
+static void collection_notifier_checks()
+{
+    using namespace realm;
+    std::printf("collection_notifier:\n");
+    char tmpl[] = "/tmp/rcnXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto old_notif = util::LogCategory::notification.get_default_level_threshold();
+    auto old_storage = util::LogCategory::storage.get_default_level_threshold();
+    auto orig_logger = util::Logger::get_default_logger();
+    auto rec = std::make_shared<CnRecorder>();
+    util::Logger::set_default_logger(rec);
+
+    RealmConfig cfg;
+    cfg.path = dir + "/cn.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"w", PropertyType::Int},
+          {"link", PropertyType::Object | PropertyType::Nullable, "B"},
+          {"ints", PropertyType::Int | PropertyType::Array}}},
+        {"B", {{"x", PropertyType::Int}, {"y", PropertyType::Int}}},
+        {"P", {{"n", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tp = group.get_table("class_P");
+        ColKey cv = ta->get_column_key("v"), cw = ta->get_column_key("w"), cl = ta->get_column_key("link"),
+               ci = ta->get_column_key("ints");
+        ColKey cx = tb->get_column_key("x"), cy = tb->get_column_key("y"), cn = tp->get_column_key("n");
+        realm->begin_transaction();
+        std::vector<Obj> as, bs;
+        for (int i = 0; i < 4; ++i)
+            bs.push_back(tb->create_object().set(cx, i).set(cy, 10 * i));
+        for (int i = 0; i < 8; ++i)
+            as.push_back(ta->create_object_with_primary_key(i).set(cv, i).set(cw, 0).set(cl, bs[i % 4].get_key()));
+        for (int i = 0; i < 3; ++i)
+            tp->create_object().set(cn, i);
+        {
+            auto l = as[0].get_list<int64_t>(ci);
+            for (int64_t x : {1, 2, 3, 4})
+                l.add(x);
+        }
+        realm->commit_transaction();
+
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](CollectionChangeSet c) {
+                log += std::string("      ") + name + ": " + rn_changes(c) + " cols " +
+                       std::to_string(c.columns.size()) + "\n";
+            };
+        };
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto kpa = [&](const char* table, std::vector<std::string> paths) {
+            return realm->create_key_path_array(table, paths);
+        };
+
+        // Callbacks with and without key-path filters on one notifier, on a
+        // notifier whose every callback is filtered, and on one without links.
+        Results all_a(realm, ta);
+        Results filtered_a(realm, ta);
+        Results all_p(realm, tp);
+        Results sorted_p = Results(realm, tp).sort({{"n", false}});
+        List lst(realm, as[0], ci);
+        Object obj(realm, as[1]);
+        Object obj_f(realm, as[2]);
+
+        util::LogCategory::storage.set_default_level_threshold(util::Logger::Level::trace);
+        util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::trace);
+        rec->set_level_threshold(util::Logger::Level::trace);
+        NotificationToken t_plain = all_a.add_notification_callback(cb("a plain"));
+        NotificationToken t_v = all_a.add_notification_callback(cb("a {v}"), kpa("A", {"v"}));
+        NotificationToken t_lx = all_a.add_notification_callback(cb("a {link.x}"), kpa("A", {"link.x"}));
+        NotificationToken t_f1 = filtered_a.add_notification_callback(cb("f {w}"), kpa("A", {"w"}));
+        NotificationToken t_f2 = filtered_a.add_notification_callback(cb("f {link.y}"), kpa("A", {"link.y", "v"}));
+        NotificationToken t_p = all_p.add_notification_callback(cb("p"));
+        NotificationToken t_sp = sorted_p.add_notification_callback(cb("p desc"));
+        NotificationToken t_l = lst.add_notification_callback(cb("list"));
+        NotificationToken t_o = obj.add_notification_callback(cb("obj"));
+        NotificationToken t_of = obj_f.add_notification_callback(cb("obj {link.x}"), kpa("A", {"link.x"}));
+        rec->out.clear();
+        advance();
+        std::printf("    first run:\n%s    logs:\n%s", log.c_str(), rec->out.c_str());
+
+        auto step = [&](const char* what, std::function<void()> f, bool logs) {
+            log.clear();
+            if (f) {
+                realm->begin_transaction();
+                f();
+                realm->commit_transaction();
+            }
+            rec->out.clear();
+            if (logs) {
+                advance();
+            }
+            else {
+                util::LogCategory::storage.set_default_level_threshold(old_storage);
+                util::LogCategory::notification.set_default_level_threshold(old_notif);
+                rec->set_level_threshold(old_storage);
+                alloc_begin();
+                advance();
+                alloc_end(what);
+                util::LogCategory::storage.set_default_level_threshold(util::Logger::Level::trace);
+                util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::trace);
+                rec->set_level_threshold(util::Logger::Level::trace);
+            }
+            std::printf("    %s:\n%s", what, log.c_str());
+            if (logs)
+                std::printf("    logs:\n%s", rec->out.c_str());
+        };
+        step("no-op", nullptr, true);
+        step("modify v", [&] { as[1].set(cv, 100); }, true);
+        step("modify w", [&] { as[2].set(cw, 5); }, false);
+        step("modify b.x", [&] { bs[1].set(cx, 50); }, true);
+        step("modify b.y", [&] { bs[2].set(cy, 60); }, false);
+        step("p ranges", [&] {
+            for (int i = 0; i < 5; ++i)
+                tp->create_object().set(cn, 10 + i);
+            tp->get_object(1).set(cn, 7);
+        }, true);
+        step("p deletes", [&] {
+            auto k0 = tp->get_object(0).get_key(), k2 = tp->get_object(2).get_key();
+            tp->remove_object(k0);
+            tp->remove_object(k2);
+        }, true);
+        step("list clear", [&] { as[0].get_list<int64_t>(ci).clear(); }, true);
+        step("list add", [&] { as[0].get_list<int64_t>(ci).add(9); }, false);
+
+        // suppress_next: outside a write it throws; inside, the writer's
+        // own change is skipped for that callback only.
+        try {
+            t_p.suppress_next();
+            std::printf("    suppress outside write: no throw\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("    suppress outside write: %s\n", e.what());
+        }
+        step("suppressed p", [&] {
+            tp->create_object().set(cn, 99);
+            t_p.suppress_next();
+        }, true);
+        step("unsuppressed p", [&] { tp->create_object().set(cn, 98); }, false);
+
+        // Callbacks that drop tokens and add callbacks while being delivered.
+        std::vector<NotificationToken> extra;
+        NotificationToken t_drop;
+        t_drop = all_p.add_notification_callback([&](CollectionChangeSet c) {
+            log += "      dropper: " + rn_changes(c) + "\n";
+            t_sp = {};
+            t_drop = {};
+            extra.push_back(all_p.add_notification_callback(cb("p late")));
+        });
+        step("dropper initial", nullptr, false);
+        step("dropper runs", [&] { tp->create_object().set(cn, 97); }, false);
+        step("after dropper", [&] { tp->create_object().set(cn, 96); }, false);
+
+        // A callback that drops itself while being delivered: the next
+        // callback on the same notifier must still be called.
+        NotificationToken t_self, t_next;
+        t_self = all_p.add_notification_callback([&](CollectionChangeSet c) {
+            log += "      self-dropper: " + rn_changes(c) + "\n";
+            t_self = {};
+        });
+        t_next = all_p.add_notification_callback(cb("p next"));
+        step("self-dropper initial", nullptr, false);
+        step("after self-dropper", [&] { tp->create_object().set(cn, 95); }, false);
+
+        // The first filtered callback on a notifier whose callbacks had no
+        // filters: the related tables are recomputed on the next run.
+        extra.push_back(all_p.add_notification_callback(cb("p {n}"), kpa("P", {"n"})));
+        step("first filter added", [&] { tp->create_object().set(cn, 94); }, false);
+        extra.push_back(all_p.add_notification_callback(cb("p plain 2")));
+        step("plain added after filter", [&] { tp->create_object().set(cn, 93); }, false);
+
+        // Remove a filtered callback: the notifier recomputes its filters.
+        alloc_begin();
+        t_lx = {};
+        t_f2 = {};
+        alloc_end("filtered tokens dropped");
+        step("b.x after drop", [&] { bs[1].set(cx, 51); }, false);
+        step("v after drop", [&] { as[3].set(cv, 33); }, true);
+        step("delete list owner", [&] { as[0].remove(); }, true);
+        step("delete obj", [&] { as[1].remove(); }, true);
+
+        alloc_begin();
+        t_plain = {};
+        t_v = {};
+        t_f1 = {};
+        t_p = {};
+        t_l = {};
+        t_o = {};
+        t_of = {};
+        t_next = {};
+        extra.clear();
+        alloc_end("tokens dropped");
+        util::LogCategory::storage.set_default_level_threshold(old_storage);
+        util::LogCategory::notification.set_default_level_threshold(old_notif);
+        rec->set_level_threshold(old_storage);
+        advance();
+        realm->close();
+        holder->close();
+    }
+    util::Logger::set_default_logger(orig_logger);
+    util::LogCategory::storage.set_default_level_threshold(old_storage);
+    util::LogCategory::notification.set_default_level_threshold(old_notif);
     Realm::delete_files(cfg.path);
     rmdir(dir.c_str());
 }
@@ -17290,6 +17545,7 @@ int main()
     os_list_checks();
     os_dictionary_checks();
     results_notifier_checks();
+    collection_notifier_checks();
     os_set_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
