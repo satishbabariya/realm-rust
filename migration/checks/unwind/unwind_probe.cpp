@@ -18339,6 +18339,14 @@ static void object_store_checks()
             if (os.name == "Person")
                 os.persisted_properties.erase(os.persisted_properties.begin() + 2); // age removed
         }
+        // Opt is dropped from the target so "rename removed type" reaches its guard.
+        {
+            std::vector<ObjectSchema> kept;
+            for (auto& os : target)
+                if (os.name != "Opt")
+                    kept.push_back(os);
+            target = Schema(std::move(kept));
+        }
         Schema cur5 = ObjectStore::schema_from_group(*tr);
         auto changes = cur5.compare(target);
         os_print_changes("rename", changes);
@@ -18374,7 +18382,8 @@ static void object_store_checks()
                    {"p", PropertyType::Object | PropertyType::Nullable, "S"}}},
                  {"S", {{"x", PropertyType::Int}}}};
         create(*tr, s);
-        Schema target{{"R", {{"x", PropertyType::Int}, {"b", PropertyType::Int | PropertyType::Nullable}, {"o", PropertyType::Int}}}};
+        // No "o" in the target, so "other object type" reaches the type check.
+        Schema target{{"R", {{"x", PropertyType::Int}, {"b", PropertyType::Int | PropertyType::Nullable}}}};
         auto rn = [&](const char* what, const char* from, const char* to) {
             checked(what, [&] { ObjectStore::rename_property(*tr, target, "R", from, to); });
         };
@@ -18424,6 +18433,350 @@ static void object_store_checks()
         }
         cat.set_default_level_threshold(old);
         std::printf("    log:\n%s", rec->out.c_str());
+    }
+}
+
+#include <realm/object-store/binding_context.hpp>
+#include <realm/object-store/impl/transact_log_handler.hpp>
+#include <realm/object-store/impl/deep_change_checker.hpp>
+#include <realm/object-store/impl/collection_change_builder.hpp>
+
+namespace {
+// A context that reports its observed rows and prints every callback.
+struct TlhContext : realm::BindingContext {
+    std::vector<ObserverState> rows;
+    std::vector<ObserverState> get_observed_rows() override
+    {
+        return rows;
+    }
+    static void dump(const char* what, const std::vector<ObserverState>& obs, const std::vector<void*>& inv)
+    {
+        std::printf("      %s: %zu observers, %zu invalidated", what, obs.size(), inv.size());
+        for (void* p : inv)
+            std::printf(" i%zu", size_t(reinterpret_cast<uintptr_t>(p)));
+        std::printf("\n");
+        for (auto& o : obs) {
+            std::printf("        t%u o%lld info %zu:", unsigned(o.table_key.value), (long long)o.obj_key.value,
+                        size_t(reinterpret_cast<uintptr_t>(o.info)));
+            for (auto& [col, ci] : o.changes) {
+                std::printf(" [col %lld kind %d", (long long)(col & 0xffff), int(ci.kind));
+                for (auto [b, e] : ci.indices)
+                    std::printf(" %zu-%zu", b, e);
+                std::printf("]");
+            }
+            std::printf("\n");
+        }
+    }
+    void will_send_notifications() override
+    {
+        std::printf("      will_send\n");
+    }
+    void did_send_notifications() override
+    {
+        std::printf("      did_send\n");
+    }
+    void will_change(std::vector<ObserverState> const& o, std::vector<void*> const& inv) override
+    {
+        dump("will_change", o, inv);
+    }
+    void did_change(std::vector<ObserverState> const& o, std::vector<void*> const& inv, bool vc) override
+    {
+        dump(vc ? "did_change (version changed)" : "did_change", o, inv);
+    }
+};
+
+void tlh_print_info(const char* what, const realm::_impl::TransactionChangeInfo& info)
+{
+    std::printf("    %s: schema_changed %d, %zu tables, %zu collections\n", what, int(info.schema_changed),
+                info.tables.size(), info.collections.size());
+    for (auto& [tk, cs] : info.tables) {
+        std::printf("      t%u ins", unsigned(tk.value));
+        for (auto k : cs.get_insertions())
+            std::printf(" %lld", (long long)k.value);
+        std::printf(" del");
+        for (auto k : cs.get_deletions())
+            std::printf(" %lld", (long long)k.value);
+        std::printf(" mod");
+        for (auto& [k, cols] : cs.get_modifications()) {
+            std::printf(" %lld:", (long long)k.value);
+            for (auto c : cols)
+                std::printf("%lld,", (long long)(c.value & 0xffff));
+        }
+        std::printf("\n");
+    }
+    for (auto& c : info.collections)
+        std::printf("      coll t%u o%lld path %zu: %s paths %zu\n", unsigned(c.table_key.value),
+                    (long long)c.obj_key.value, c.path.size(), ln_changes(*c.changes).c_str(), c.changes->paths.size());
+}
+} // namespace
+
+static void transact_log_handler_checks()
+{
+    using namespace realm;
+    std::printf("transact_log_handler:\n");
+    char tmpl[] = "/tmp/rtlXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/tl.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"links", PropertyType::Object | PropertyType::Array, "B"},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"strs", PropertyType::String | PropertyType::Array}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"z", PropertyType::Int}, {"w", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto writer = Realm::get_shared_realm(cfg2);
+        realm->read_group(); // a read transaction to advance
+        auto ctx = new TlhContext;
+        realm->m_binding_context.reset(ctx);
+        ctx->realm = realm;
+
+        auto wt = [&](const char* t) {
+            return writer->read_group().get_table(t);
+        };
+        auto write = [&](auto&& f) {
+            writer->begin_transaction();
+            f();
+            writer->commit_transaction();
+        };
+        TableRef wa, wb, wc;
+        ColKey cv, cl, ci, cs, cx;
+        std::vector<ObjKey> bk;
+        ObjKey a1, a2;
+        write([&] {
+            wa = wt("class_A"), wb = wt("class_B"), wc = wt("class_C");
+            cv = wa->get_column_key("v"), cl = wa->get_column_key("links"), ci = wa->get_column_key("ints");
+            cs = wa->get_column_key("strs"), cx = wb->get_column_key("x");
+            for (int i = 0; i < 6; ++i)
+                bk.push_back(wb->create_object().set(cx, i).get_key());
+            a1 = wa->create_object_with_primary_key(1).get_key();
+            a2 = wa->create_object_with_primary_key(2).get_key();
+            auto l = wa->get_object(a1).get_linklist(cl);
+            for (int i = 0; i < 4; ++i)
+                l.add(bk[i]);
+            auto li = wa->get_object(a1).get_list<Int>(ci);
+            for (int i = 0; i < 6; ++i)
+                li.add(i);
+        });
+        // No observers: the validating path.
+        report("refresh, no observers", [&] { realm->refresh(); });
+        report("refresh, nothing new", [&] { realm->refresh(); });
+
+        auto obs = [&](TableKey t, ObjKey o, size_t info) {
+            BindingContext::ObserverState s;
+            s.table_key = t;
+            s.obj_key = o;
+            s.info = reinterpret_cast<void*>(info);
+            return s;
+        };
+        TableKey ka = wa->get_key(), kb = wb->get_key();
+        ctx->rows = {obs(ka, a1, 1), obs(ka, a2, 2), obs(kb, bk[5], 3), obs(kb, bk[4], 4)};
+        write([&] {
+            wa->get_object(a1).set(cv, 7);
+            wb->remove_object(bk[5]);
+        });
+        report("refresh, set and delete", [&] { realm->refresh(); });
+
+        // Each kind of list change KVO can express, and the ones it can't.
+        write([&] { wa->get_object(a1).get_linklist(cl).insert(1, bk[0]); });
+        report("list insert", [&] { realm->refresh(); });
+        write([&] { wa->get_object(a1).get_linklist(cl).set(0, bk[3]); });
+        report("list set", [&] { realm->refresh(); });
+        write([&] { wa->get_object(a1).get_linklist(cl).remove(2); });
+        report("list remove", [&] { realm->refresh(); });
+        write([&] {
+            auto l = wa->get_object(a1).get_linklist(cl);
+            l.add(bk[1]);
+            l.set(0, bk[2]);
+        });
+        report("list insert and set", [&] { realm->refresh(); });
+        write([&] { wa->get_object(a1).get_list<Int>(ci).move(0, 4); });
+        report("list move", [&] { realm->refresh(); });
+        write([&] {
+            auto l = wa->get_object(a1).get_list<Int>(ci);
+            l.move(1, 2);
+            l.move(2, 1);
+        });
+        report("list swap back", [&] { realm->refresh(); });
+        write([&] {
+            auto l = wa->get_object(a1).get_list<Int>(ci);
+            l.move(5, 0);
+            l.move(1, 3);
+            l.set(2, 99);
+        });
+        report("list moves and set", [&] { realm->refresh(); });
+        write([&] { wa->get_object(a1).get_list<Int>(ci).clear(); });
+        report("list clear", [&] { realm->refresh(); });
+        write([&] {
+            auto l = wa->get_object(a1).get_linklist(cl);
+            l.insert(0, bk[1]);
+            l.remove(0);
+        });
+        report("list no-op", [&] { realm->refresh(); });
+        write([&] {
+            wa->get_object(a2).get_list<String>(cs).add("x");
+            wa->get_object(a2).set(cv, 3);
+        });
+        report("other object", [&] { realm->refresh(); });
+        write([&] {
+            wa->get_object(a1).get_linklist(cl).add(bk[0]);
+            wa->remove_object(a1);
+        });
+        report("observed object deleted", [&] { realm->refresh(); });
+
+        // Begin with pending changes (promote to write with the observer).
+        write([&] { wb->get_object(bk[4]).set(cx, 40); });
+        report("begin, pending changes", [&] { realm->begin_transaction(); });
+        report("cancel, nothing changed", [&] { realm->cancel_transaction(); });
+
+        // Rolling back: insertions are reported as removals and new objects
+        // are invalidated.
+        {
+            auto& g = realm->read_group();
+            TableRef ra = g.get_table("class_A"), rb = g.get_table("class_B");
+            realm->begin_transaction();
+            ObjKey n = rb->create_object().get_key();
+            ObjKey a3 = ra->create_object_with_primary_key(3).get_key();
+            ctx->rows = {obs(kb, n, 5), obs(ka, a2, 6), obs(kb, bk[4], 7), obs(ka, a3, 8)};
+            ra->get_object(a2).get_linklist(cl).add(n);
+            ra->get_object(a2).get_linklist(cl).add(bk[4]);
+            ra->get_object(a3).set(cv, 9);
+            rb->get_object(bk[4]).set(cx, 41);
+            report("cancel, rollback", [&] { realm->cancel_transaction(); });
+        }
+        ctx->rows.clear();
+        realm->begin_transaction();
+        realm->read_group().get_table("class_B")->create_object();
+        report("cancel, no observers", [&] { realm->cancel_transaction(); });
+        report("begin, no observers", [&] { realm->begin_transaction(); });
+        realm->cancel_transaction();
+
+        // Additive schema changes are allowed; removals are not.
+        ctx->rows = {obs(kb, bk[4], 9)};
+        write([&] { wc->add_column(type_Int, "added"); });
+        report("column added", [&] { realm->refresh(); });
+        write([&] { wc->remove_column(wc->get_column_key("w")); });
+        report("column removed", [&] { realm->refresh(); });
+        realm->m_binding_context.reset();
+        realm->close();
+        writer->close();
+    }
+
+    // Change info gathered directly.
+    {
+        auto db = DB::create(make_in_realm_history(), dir + "/direct.realm");
+        TableKey kt;
+        ColKey cv, cl, cm;
+        std::vector<ObjKey> keys;
+        {
+            auto w = db->start_write();
+            auto t = w->add_table("T");
+            kt = t->get_key();
+            cv = t->add_column(type_Int, "v");
+            cl = t->add_column_list(*t, "l");
+            cm = t->add_column(type_Mixed, "m", true);
+            for (int i = 0; i < 5; ++i)
+                keys.push_back(t->create_object().get_key());
+            w->commit();
+        }
+        auto tr = db->start_read();
+        auto pin = db->start_read();
+        auto v0 = tr->get_version();
+        {
+            auto w = db->start_write();
+            auto t = w->get_table(kt);
+            t->get_object(keys[0]).set(cv, 1);
+            t->get_object(keys[1]).get_linklist(cl).add(keys[2]);
+            t->get_object(keys[1]).get_linklist(cl).add(keys[3]);
+            t->get_object(keys[1]).get_linklist(cl).move(0, 1);
+            t->get_object(keys[2]).get_linklist(cl).add(keys[0]);
+            auto o3 = t->get_object(keys[3]);
+            o3.set_collection(cm, CollectionType::List);
+            auto ml = o3.get_list_ptr<Mixed>(cm);
+            ml->insert_collection(0, CollectionType::List);
+            ml->get_list(0)->add(Mixed(5));
+            ml->add(Mixed(6));
+            t->create_object();
+            t->remove_object(keys[4]);
+            t->remove_object(keys[2]);
+            w->add_table("U");
+            w->commit();
+        }
+        auto v1 = db->get_version_of_latest_snapshot();
+        auto gather = [&](const char* what, bool with_tables, auto&& f) {
+            _impl::TransactionChangeInfo info;
+            _impl::CollectionChangeBuilder b1, b2, b3, b3b;
+            if (with_tables) {
+                info.tables[kt] = {};
+                info.collections.push_back({kt, keys[1], StablePath{{StableIndex(cl, 0)}}, &b1});
+                info.collections.push_back({kt, keys[2], StablePath{{StableIndex(cl, 0)}}, &b2});
+                info.collections.push_back({kt, keys[3], StablePath{{StableIndex(cm, 0)}}, &b3});
+                info.collections.push_back({kt, keys[3], StablePath{{StableIndex(cm, 0)}}, &b3b});
+                info.collections.push_back({kt, keys[0], StablePath{{StableIndex(cl, 0)}}, &b1});
+            }
+            alloc_begin();
+            f(info);
+            alloc_end(what);
+            tlh_print_info(what, info);
+        };
+        gather("parse", true, [&](auto& info) {
+            auto t1 = db->start_read();
+            _impl::transaction::parse(*t1, info, v0, v1);
+        });
+        gather("parse, nothing to gather", false, [&](auto& info) {
+            auto t1 = db->start_read();
+            _impl::transaction::parse(*t1, info, v0, v1);
+        });
+        gather("advance with info", true, [&](auto& info) {
+            auto t1 = pin->duplicate();
+            _impl::transaction::advance(*t1, info, VersionID{});
+        });
+        gather("advance with empty info", false, [&](auto& info) {
+            auto t1 = pin->duplicate();
+            _impl::transaction::advance(*t1, info, VersionID{});
+            std::printf("    advanced to latest %d\n", int(t1->get_version() == v1));
+        });
+        gather("advance validated", false, [&](auto&) {
+            auto t1 = pin->duplicate();
+            _impl::transaction::advance(*t1, nullptr, VersionID{});
+            std::printf("    advanced to latest %d\n", int(t1->get_version() == v1));
+        });
+        {
+            auto w = db->start_write();
+            w->get_table(kt)->rename_column(cv, "renamed");
+            w->commit();
+        }
+        report("advance over a rename", [&] { _impl::transaction::advance(*tr, nullptr, VersionID{}); });
+        std::printf("    stayed at %d\n", int(tr->get_version() == v0));
+        report("advance backwards", [&] {
+            auto t1 = db->start_read();
+            _impl::transaction::advance(*t1, nullptr, VersionID{v0, 0});
+        });
+        _impl::UnsupportedSchemaChange e;
+        std::printf("    %s\n", e.what());
     }
 }
 
@@ -18637,6 +18990,7 @@ int main()
     object_checks();
     schema_checks();
     object_schema_checks();
+    transact_log_handler_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

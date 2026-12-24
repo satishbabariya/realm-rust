@@ -3051,7 +3051,7 @@ const TABLE_MAX_STRING_SIZE: usize = 0xFFFFF8 - 8 - 1;
 /// `util::Buffer<char>{1024}` (`new char[1024]`, freed by `delete[]`) and the
 /// `std::string m_string_buffer`, which only allocates when a skipped
 /// dictionary key spans two input blocks.
-struct TlParser {
+pub(crate) struct TlParser {
     input_buffer: *mut u8,
     input: *mut u8,
     begin: *const u8,
@@ -3072,12 +3072,12 @@ impl Drop for TlParser {
 }
 
 impl TlParser {
-    unsafe fn error(&self) -> ! {
+    pub(crate) unsafe fn error(&self) -> ! {
         crate::transact_log::parser_error((self as *const Self).cast())
     }
 
     /// `next_input_buffer()`: `m_input->next_block()` (vtable slot 0).
-    unsafe fn next_input_buffer(&mut self) -> bool {
+    pub(crate) unsafe fn next_input_buffer(&mut self) -> bool {
         let f: unsafe extern "C-unwind" fn(*mut u8) -> Span = core::mem::transmute(vfn(self.input, 0));
         let s = f(self.input);
         self.begin = s.data;
@@ -3085,11 +3085,11 @@ impl TlParser {
         self.begin != self.end
     }
 
-    unsafe fn has_next(&mut self) -> bool {
+    pub(crate) unsafe fn has_next(&mut self) -> bool {
         self.begin != self.end || self.next_input_buffer()
     }
 
-    unsafe fn read_char(&mut self) -> Option<u8> {
+    pub(crate) unsafe fn read_char(&mut self) -> Option<u8> {
         if self.begin == self.end && !self.next_input_buffer() {
             return None;
         }
@@ -3143,22 +3143,22 @@ impl TlParser {
         value
     }
 
-    unsafe fn read_i64(&mut self) -> u64 {
+    pub(crate) unsafe fn read_i64(&mut self) -> u64 {
         self.read_int(64, true)
     }
-    unsafe fn read_u64(&mut self) -> u64 {
+    pub(crate) unsafe fn read_u64(&mut self) -> u64 {
         self.read_int(64, false)
     }
-    unsafe fn read_u32(&mut self) -> u64 {
+    pub(crate) unsafe fn read_u32(&mut self) -> u64 {
         self.read_int(32, false)
     }
-    unsafe fn read_i32(&mut self) -> u64 {
+    pub(crate) unsafe fn read_i32(&mut self) -> u64 {
         self.read_int(32, true)
     }
 
     /// `read_string(m_string_buffer)`: the key is skipped, only the heap use
     /// of `read_buffer` matters.
-    unsafe fn skip_string(&mut self) {
+    pub(crate) unsafe fn skip_string(&mut self) {
         let size = self.read_u64() as usize;
         if size > TABLE_MAX_STRING_SIZE {
             self.error();
@@ -3650,7 +3650,17 @@ impl LocalString {
     }
 }
 impl TlParser {
-    fn destroy(&mut self) {
+    /// `TransactLogParser()` then `parse(in, ...)`'s setup, in place: the
+    /// 1024-byte input buffer (`new char[1024]`, value-initialized), an empty
+    /// `m_string_buffer`, and `m_input = &in` with no block read yet. The
+    /// parser must not move afterwards (the string's SSO pointer).
+    pub(crate) unsafe fn init(p: *mut TlParser, input: *mut u8) {
+        let buf = crate::cxx::operator_new_array(1024);
+        core::ptr::write_bytes(buf, 0, 1024);
+        p.write(TlParser { input_buffer: buf, input, begin: core::ptr::null(), end: core::ptr::null(), string_buffer: [0u64; 4] });
+        std_string_reset_local((*p).string_buffer.as_mut_ptr().cast());
+    }
+    pub(crate) fn destroy(&mut self) {
         unsafe {
             core::ptr::drop_in_place(self);
             std_string_reset_local(self.string_buffer.as_mut_ptr().cast());

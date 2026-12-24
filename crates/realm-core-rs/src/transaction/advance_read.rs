@@ -64,7 +64,7 @@ const NB_BUFFERS: u64 = 8;
 
 /// `_impl::ChangesetInputStream` (0x1b8 bytes, as in the oracle's frame).
 #[repr(C)]
-struct ChangesetInputStream {
+pub(super) struct ChangesetInputStream {
     vptr: *const *const u8,
     history: *mut u8,
     begin_version: u64,
@@ -98,7 +98,7 @@ unsafe extern "C" fn cis_d0(this: *mut ChangesetInputStream) {
 
 impl ChangesetInputStream {
     /// `ChangesetInputStream(History&, version_type begin, version_type end)`, in place.
-    unsafe fn init(this: *mut Self, hist: *mut u8, begin: u64, end: u64) {
+    pub(super) unsafe fn init(this: *mut Self, hist: *mut u8, begin: u64, end: u64) {
         let empty = BinaryIterator {
             end_of_data: false,
             col: core::ptr::null(),
@@ -184,7 +184,18 @@ unsafe fn get_history_ref(alloc: *mut u8, top_ref: u64) -> u64 {
 }
 
 /// `bool Transaction::internal_advance_read<NullInstructionObserver>(O*, VersionID, History&, bool writable)`
-unsafe fn internal_advance_read(this: *mut u8, observer: *mut u8, version: u64, index: u64, hist: *mut u8, writable: bool) -> bool {
+///
+/// `observer`, when present, is `parse_transact_log(in, *observer)` over the
+/// stream it is handed (the instantiations with a real observer live in
+/// `observe.rs`).
+pub(super) unsafe fn internal_advance_read(
+    this: *mut u8,
+    observer: Option<&mut dyn FnMut(*mut u8)>,
+    version: u64,
+    index: u64,
+    hist: *mut u8,
+    writable: bool,
+) -> bool {
     let dbp = db(this);
     let mut new_read_lock = Rli::new();
     db_grab_read_lock(new_read_lock.ptr(), dbp, RLI_LIVE, version, index);
@@ -222,11 +233,12 @@ unsafe fn internal_advance_read(this: *mut u8, observer: *mut u8, version: u64, 
         core::mem::transmute(vfn(hist, HISTORY_UPDATE_FROM_REF_AND_VERSION));
     update(hist, hist_ref, new_version);
 
-    if !observer.is_null() {
-        // parse_transact_log(in, NullInstructionObserver&): no caller in the
-        // tree passes an observer (see the module comment).
-        let mut empty = [0usize; 2];
-        crate::terminate::terminate(b"Unreachable code\0".as_ptr(), TRANSACTION_HPP.as_ptr(), 502, &mut empty)
+    if let Some(parse) = observer {
+        // This has to happen in the context of the originally bound snapshot
+        // and while the read transaction is still in a fully functional state.
+        let mut input = core::mem::MaybeUninit::<ChangesetInputStream>::uninit();
+        ChangesetInputStream::init(input.as_mut_ptr(), hist, old_version, new_version);
+        parse(input.as_mut_ptr().cast());
     }
 
     let mut input = core::mem::MaybeUninit::<ChangesetInputStream>::uninit();
@@ -269,5 +281,11 @@ pub unsafe extern "C-unwind" fn advance_read_null_observer(this: *mut u8, observ
     if hist.is_null() {
         crate::obj::throw_illegal_operation(b"No transaction log when advancing");
     }
-    internal_advance_read(this, observer, version, index, hist, false);
+    if !observer.is_null() {
+        // parse_transact_log(in, NullInstructionObserver&): no caller in the
+        // tree passes an observer (see the module comment).
+        let mut empty = [0usize; 2];
+        crate::terminate::terminate(b"Unreachable code\0".as_ptr(), TRANSACTION_HPP.as_ptr(), 502, &mut empty)
+    }
+    internal_advance_read(this, None, version, index, hist, false);
 }

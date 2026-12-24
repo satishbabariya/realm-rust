@@ -5382,7 +5382,10 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `is_empty` (hidden and plain tables), every verifier on a change list with
   every change kind and on accepted subsets, migrations in each mode (with
   and without rows, a migration function, same-version index changes), every
-  `rename_property` outcome inside and outside a migration, a top-level
+  `rename_property` outcome inside and outside a migration (since unit 127
+  the "rename removed type" and "other object type" cases use targets
+  without `Opt` and `R.o`, so they reach the removed-type and object-type
+  guards instead of an earlier one), a top-level
   to embedded change with a shared and an orphan child (with and without
   backlink handling), and the debug log lines with timings stripped.
 - Negative controls: 12 of 14 caught. The two misses are equivalent: the
@@ -5391,3 +5394,64 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   unreachable, because a string built from exactly `n` bytes has capacity
   `max(n, 15)`, so the right operand never has room the left one lacks.
   The `handle_backlinks` control needed the top-level-to-embedded case.
+
+## Unit 127 — object-store/impl/transact_log_handler.cpp
+
+- Every class in the file is in an anonymous namespace, and the
+  `Transaction` templates it instantiates (`advance_read<O>`,
+  `promote_to_write<O>`, `rollback_and_continue_as_read<O>`,
+  `parse_history<O>`, `internal_advance_read<O>`) and
+  `parse_transact_log<H>` are inlined into this object. They live in
+  `transaction/observe.rs` as functions that take the observer's parse step
+  as a closure over the `InputStream*`, plus an `InstructionHandler` trait
+  for the parser. `TlParser` in `group.rs` gained an in-place `init` (its
+  1024-byte `new[]` buffer is allocated first) and crate-visible readers.
+  `parse_complete()` runs before the parser and its buffer are freed.
+- `TransactLogParser::parse_one` reads the instruction codes 1-3 (table
+  insert, erase, rename), 10-13, 20-22, 30-45. Dictionary instructions skip
+  the key string (`skip_string`), and `SelectCollectionByPath` builds a
+  `StablePath` that doubles its storage on each push.
+- `StableIndex(ColKey, salt)` packs `m_is_column`, `m_is_collection` (set
+  when the column's attributes have list, set or dictionary bits), the
+  16-bit column index and the 32-bit salt. `operator<` compares the index
+  when the left one is a column, the salt otherwise. `paths.insert` is
+  `_Rb_tree::_M_insert_unique` with a 40-byte node.
+- The KVO adapter's change info, its list builders and every
+  `ObserverState`'s map point into themselves (single-bucket hashtables, an
+  empty `std::set` header). They are built in place and never moved, and
+  `vector<ListInfo>` relocation move-constructs each builder.
+- Heap order in the `KVOAdapter` constructor: the `tables_needed` pushes,
+  `realm.lock()`, every `ListInfo` push (a default builder temporary moved
+  in), `tables.reserve` and `operator[]` per table, then per list an 8-byte
+  path and the `collections` push. The realm reference is released before
+  `tables_needed` is freed.
+- `remove_object` moves the last collection into the erased slot and then
+  `continue`s, so the moved element is not checked (upstream behaviour).
+- `KVOAdapter::before` returns before `will_change` when the change info
+  has no tables, and `after` reports a version change only if `before` ran
+  and the version moved (`VersionID ==` compares the version only).
+- `~KVOTransactLogObserver` calls `after()`, which also runs when the parse
+  throws (`UnsupportedSchemaChange`); `KvoScope` mirrors that with a drop
+  guard that runs only once the observer is fully built.
+- `UnsupportedSchemaChange` (a 16-byte `std::logic_error`) gets its vtable,
+  constructors and destructors here; its typeinfo stays weak in the
+  unported units that catch it. `~ObjectChangeSet` (D1/D2) was first
+  defined by this object, so `object_changeset.rs` now exports it.
+- Carried PR 140 review items: size asserts on `ObjBuf`, `MemRef` and
+  `OptCollectionType`, and the two `rename_property` probe cases now reach
+  their own guards.
+- Probe `transact_log_handler_checks()`: a printing `BindingContext` on a
+  Realm refreshed after another Realm's writes (no observers, a set and a
+  delete, every list change kind including moves, swaps, clears and no-ops,
+  another object, the observed object deleted), begin with pending changes,
+  cancel with and without observers (rollback swaps insert and remove and
+  invalidates new objects), additive and removed columns, and the change
+  info gathered directly with `parse` and both `advance` overloads
+  (nested collection paths, removed objects with collections, a new table),
+  a rename that throws, and advancing backwards.
+- Negative controls: 14 of 14 caught (rollback kind swap, rollback
+  invalidation, the collection swap on object removal, nested path
+  insertion, dropping empty tables, the no-op list erase, the move-to-set
+  shift test, the SetAll rule, the version-changed flag, `schema_changed` on
+  a new table, the empty `did_change` on advance, `tables_needed` dedupe,
+  the validator's rename refusal, cancel without observers).
