@@ -5145,3 +5145,52 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `find_index`). Creation descriptions are logged at debug; every step runs
   under the alloc log; evaluating after the list owner is deleted throws
   "Access to invalidated Results objects", so `show()` catches.
+
+## Unit 122: object-store/set.cpp
+
+- `object_store::Set` adds no fields to `Collection` (0x50). `as<T>()` and
+  `set_base()` are `m_coll_base` itself. The `SetBase` vtable slots used:
+  `get_any` 0x18, `clear` 0x60, `find_any` 0xa0, `insert_any` 0x120,
+  `erase_any` 0x128, and `LnkSet::get_mutable_tree()` 0x158.
+- The typed `get<T>` does not check the accessor; `get<Obj>`, `get<Mixed>`,
+  `get_any` and every `find`/`insert`/`remove` do. `get<Mixed>`, `get_any`
+  and `get<Obj>` record an audit read.
+- `LnkSet` is all inline, so its members are mirrored in `set.rs`:
+  `update_if_needed` (Detached clears the unresolved vector, Updated
+  recomputes it from the virtual `get_mutable_tree()`), `size` (tree size
+  minus unresolved count, re-checking `m_set.update_if_needed()`), `get`
+  (bounds error "Invalid index into set: %1" built after the exception is
+  allocated), `find` (an unresolved key returns npos before any update),
+  `insert` and `erase` (out-of-line `Set<ObjKey>` calls, then
+  `update_unresolved` only when something changed, and `real2virtual`).
+- `find(Query&&)` runs `get_query().and_query(q).find()` and maps the key
+  through `LnkSet::find`; a null key returns npos without touching the set.
+- `insert<int>`/`remove<int>`/`find<int>` sign-extend to `int64_t`.
+- LINK GOTCHA: `WrappedAllocator::do_alloc` is header-inline, and
+  object-store `set.o` was the first member of its archive to emit it. The
+  `WrappedAllocator` vtable in `table/rtti.s` references it, so after this
+  unit was registered, lld pulled `set.o` back in and every `Set` symbol
+  became a duplicate. `--why-extract` blamed `Set::find_any`, which Rust
+  defines; the real trigger was found by deleting `set.o` from a copy of
+  the archive and reading the why-extract of that link (it showed
+  `thread_safe_reference.o` providing `do_alloc`). `do_alloc` is now in
+  `alloc.rs`. Recipe for the next "duplicate symbol after porting":
+  `ar d` the ported member from a scratch copy of the archive, relink with
+  `--why-extract`, and look for a symbol the ported object also defines.
+- Probe `os_set_checks()`: every typed `insert`/`remove`/`get`/`find` over
+  19 element types (including `int`, with a negative value), `ObjKey`,
+  `Obj` and `Mixed`; the any-forms; link sets with a tombstoned target (so
+  the unresolved index list is live); query find and filter; all ten set
+  algebra members; `==`, hash, copy/move, freeze, `remove_all`,
+  `delete_all` on primitive and link sets; and the error paths (outside a
+  write, blank accessor, out of bounds, wrong target table, primitive
+  `get_table`/`get_query`/`find(Query)`/`filter`). Freezing a blank `Set`
+  segfaults the oracle (`import_copy_of` on a null collection), so it is
+  not probed. Inserting a string `Mixed` into an int set through
+  `insert_any` stores a heap address in the oracle, so it is not probed.
+- Negative controls: 10 of 12 caught. Two are equivalent mutants.
+  Skipping `update_unresolved` after a successful `LnkSet::insert` changes
+  nothing, because unresolved keys sort before every live key and core
+  `Set<ObjKey>::insert` refuses an unresolved key. Dropping the audit read
+  in `get_any` changes nothing without an audit context. The probe gained
+  `get<ObjKey>(size())` after the first round missed an off-by-one bound.

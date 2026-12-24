@@ -339,6 +339,30 @@ pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut
     translate_less_critical(this, ptr, r#ref)
 }
 
+/// `MemRef WrappedAllocator::do_alloc(size_t)`: the underlying allocator's
+/// `do_alloc`, `bump_storage_version()`, then the baseline (relaxed) and the
+/// translation table pointer (seq_cst) copied from the underlying allocator.
+///
+/// Header-inline; object-store `set.o` was the first member of its archive to
+/// emit it, so the `WrappedAllocator` vtable in `table/rtti.s` re-extracted
+/// `set.o` once that unit was ported. Defined here instead.
+#[export_name = "_ZN5realm16WrappedAllocator8do_allocEm"]
+pub unsafe extern "C-unwind" fn wrapped_do_alloc(this: *mut u8, size: usize) -> MemRef {
+    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *mut u8);
+    let vt = *(a as *const *const usize);
+    let f: unsafe extern "C-unwind" fn(*mut u8, usize) -> MemRef =
+        core::mem::transmute(*vt.add(L::Allocator_do_alloc_VSLOT / 8));
+    let result = f(a, size);
+    (*(this.add(L::Allocator_m_storage_versioning_counter) as *const AtomicU64)).fetch_add(1, Ordering::SeqCst);
+    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *const u8);
+    let baseline = (*(a.add(L::Allocator_m_baseline) as *const AtomicUsize)).load(Ordering::Relaxed);
+    (*(this.add(L::Allocator_m_baseline) as *const AtomicUsize)).store(baseline, Ordering::Relaxed);
+    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *const u8);
+    let rt = (*(a.add(L::Allocator_m_ref_translation_ptr) as *const AtomicUsize)).load(Ordering::Relaxed);
+    (*(this.add(L::Allocator_m_ref_translation_ptr) as *const AtomicUsize)).store(rt, Ordering::SeqCst);
+    result
+}
+
 /// `char* WrappedAllocator::do_translate(ref_type) const noexcept`
 #[export_name = "_ZNK5realm16WrappedAllocator12do_translateEm"]
 pub unsafe extern "C-unwind" fn wrapped_do_translate(this: *const u8, r#ref: usize) -> *mut u8 {

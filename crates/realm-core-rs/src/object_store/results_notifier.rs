@@ -66,6 +66,13 @@ const CN_REALM: usize = 0x188;
 const CN_TRANSACTION: usize = 0x1a0;
 const CN_HAS_RUN: usize = 0x1c8;
 const CN_HAVE_CALLBACKS: usize = 0x208;
+
+/// `CollectionNotifier::have_callbacks()`: `m_have_callbacks` is a
+/// `std::atomic<bool>`, read with a sequentially consistent load.
+#[inline]
+unsafe fn have_callbacks(this: *const u8) -> bool {
+    (*(this.add(CN_HAVE_CALLBACKS) as *const core::sync::atomic::AtomicU8)).load(core::sync::atomic::Ordering::SeqCst) != 0
+}
 const CN_SIZE: usize = 0x228;
 
 // ResultsNotifier
@@ -889,7 +896,7 @@ pub unsafe extern "C-unwind" fn results_notifier_do_add_required_change_info(thi
     }
     const_table_ref_bool(query_table(this))
         && rd::<u8>(this, CN_HAS_RUN) != 0
-        && rd::<u8>(this, CN_HAVE_CALLBACKS) != 0
+        && have_callbacks(this)
 }
 
 /// `FunctionRef<bool(ObjKey)>` over a `UniqueFunction<bool(ObjKey)>`: the
@@ -908,7 +915,7 @@ pub unsafe extern "C-unwind" fn results_notifier_calculate_changes(this: *mut u8
     let tv = this.add(RN_RUN_TV);
     let keys = tv.add(TV_KEY_VALUES);
     let prev = this.add(RN_PREV_OBJS);
-    if rd::<u8>(this, CN_HAS_RUN) != 0 && rd::<u8>(this, CN_HAVE_CALLBACKS) != 0 {
+    if rd::<u8>(this, CN_HAS_RUN) != 0 && have_callbacks(this) {
         // ObjKeys next_objs; next_objs.reserve(m_run_tv.size()); push_back each key.
         struct Next([*mut u8; 3]);
         impl Drop for Next {
@@ -995,7 +1002,7 @@ pub unsafe extern "C-unwind" fn results_notifier_run(this: *mut u8) {
         let mut lock = lock_target_of(this);
         // Don't run the query if the results aren't actually going to be used
         if rd::<*mut u8>(this, CN_REALM).is_null()
-            || (rd::<u8>(this, CN_HAVE_CALLBACKS) == 0 && rd::<u8>(this, RN_RESULTS_WERE_USED) == 0)
+            || (!have_callbacks(this) && rd::<u8>(this, RN_RESULTS_WERE_USED) == 0)
         {
             return;
         }
@@ -1345,7 +1352,7 @@ pub unsafe extern "C-unwind" fn list_results_notifier_do_add_required_change_inf
 pub unsafe extern "C-unwind" fn list_results_notifier_need_to_run(this: *mut u8) -> bool {
     // Don't run the query if the results aren't actually going to be used
     if !is_alive(this)
-        || (rd::<u8>(this, CN_HAVE_CALLBACKS) == 0 && rd::<u8>(this, LRN_RESULTS_WERE_USED) == 0)
+        || (!have_callbacks(this) && rd::<u8>(this, LRN_RESULTS_WERE_USED) == 0)
     {
         return false;
     }
@@ -1371,7 +1378,7 @@ pub unsafe extern "C-unwind" fn list_results_notifier_calculate_changes(this: *m
     // Unsorted lists can just forward the changeset directly from the
     // transaction log parsing, but sorted lists need to perform diffing
     if rd::<u8>(this, CN_HAS_RUN) != 0
-        && rd::<u8>(this, CN_HAVE_CALLBACKS) != 0
+        && have_callbacks(this)
         && (rd::<u8>(this, LRN_SORT_ORDER_ENGAGED) != 0 || rd::<u8>(this, LRN_DISTINCT) != 0)
     {
         let deletions = f::<IndexSet>(this, CN_CHANGE_DELETIONS);

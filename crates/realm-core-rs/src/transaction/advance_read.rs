@@ -82,6 +82,7 @@ struct Span {
     data: *const u8,
     size: usize,
 }
+const _: () = assert!(core::mem::size_of::<Span>() == 16);
 
 struct VTable([*const u8; 3]);
 unsafe impl Sync for VTable {}
