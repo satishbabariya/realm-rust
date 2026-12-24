@@ -72,6 +72,8 @@ struct VersionId {
     version: u64,
     index: u64,
 }
+const _: () = assert!(core::mem::size_of::<StrRet>() == 16);
+const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {

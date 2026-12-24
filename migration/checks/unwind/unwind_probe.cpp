@@ -12731,7 +12731,9 @@ static void object_checks()
         // freeze: the frozen realm and its import of the object.
         {
             auto frozen = realm->freeze();
+            std::printf("    use_count before freeze %ld\n", long(frozen.use_count()));
             Object f = a.freeze(frozen);
+            std::printf("    use_count after freeze %ld\n", long(frozen.use_count()));
             object_print("frozen", f);
             std::printf("    source frozen %d\n", int(a.is_frozen()));
         }
@@ -12903,6 +12905,265 @@ static void schema_validate_report(const char* what, const realm::Schema& s, rea
     catch (const realm::SchemaValidationException& e) {
         alloc_end(what);
         std::printf("    %s: %s\n", what, e.what());
+    }
+}
+
+// object_schema.cpp: ObjectSchema construction (init lists and from a
+// table), lookups, operator==, operator<< of ObjectType and validate() with
+// the allocation sequence of each.
+static void object_schema_print(const char* what, const realm::ObjectSchema& os)
+{
+    std::printf("    %s: name=%s(%zu) pk=%s(%zu) alias=%s(%zu) key=%u type=%d persisted[%zu cap %zu]:", what,
+                os.name.c_str(), os.name.capacity(), os.primary_key.c_str(), os.primary_key.capacity(),
+                os.alias.c_str(), os.alias.capacity(), os.table_key.value, int(os.table_type),
+                os.persisted_properties.size(), os.persisted_properties.capacity());
+    for (auto& p : os.persisted_properties)
+        std::printf(" %s(%zu)/%d/%s(%zu)/%d%d%d/%llx", p.name.c_str(), p.name.capacity(), int(p.type),
+                    p.object_type.c_str(), p.object_type.capacity(), int(bool(p.is_primary)),
+                    int(bool(p.is_indexed)), int(bool(p.is_fulltext_indexed)),
+                    (unsigned long long)p.column_key.value);
+    std::printf(" computed[%zu cap %zu]\n", os.computed_properties.size(), os.computed_properties.capacity());
+}
+
+static void object_schema_validate_report(const char* what, const realm::ObjectSchema& os, const realm::Schema& s,
+                                          realm::SchemaValidationMode mode, size_t reserve)
+{
+    std::vector<realm::ObjectSchemaValidationException> errors;
+    errors.reserve(reserve);
+    alloc_begin();
+    os.validate(s, errors, mode);
+    alloc_end(what);
+    std::printf("    %s [%zu cap %zu]\n", what, errors.size(), errors.capacity());
+    for (auto& e : errors)
+        std::printf("      %s (%zu)\n", e.m_message.c_str(), e.m_message.capacity());
+}
+
+static void object_schema_checks()
+{
+    using namespace realm;
+    using OT = ObjectSchema::ObjectType;
+    std::printf("object_schema:\n");
+
+    Property pk("identifier_that_is_long", PropertyType::String, Property::IsPrimary{true});
+    Property aliased("x", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false},
+                     "public_alias_long_enough_for_heap");
+    {
+        alloc_begin();
+        ObjectSchema d;
+        alloc_end("default");
+        object_schema_print("default", d);
+        alloc_begin();
+        ObjectSchema a("TypeNameThatIsLongEnough", {{"a", PropertyType::Int}, pk, aliased});
+        alloc_end("name+persisted");
+        object_schema_print("a", a);
+        alloc_begin();
+        ObjectSchema b("Emb", OT::Embedded, {aliased, {"b", PropertyType::Int, Property::IsPrimary{true}}});
+        alloc_end("typed");
+        object_schema_print("b", b);
+        alloc_begin();
+        ObjectSchema c("C", {pk}, {{"computed_property_long_name", PropertyType::LinkingObjects | PropertyType::Array,
+                                    "C", "origin"}},
+                       "an_alias_that_needs_the_heap_storage");
+        alloc_end("lists+alias");
+        object_schema_print("c", c);
+        std::printf("    c alias %s(%zu)\n", c.alias.c_str(), c.alias.capacity());
+        alloc_begin();
+        ObjectSchema e("Asym", OT::TopLevelAsymmetric, {{"a", PropertyType::Int}}, {}, "short");
+        alloc_end("typed+lists+alias");
+        object_schema_print("e", e);
+        alloc_begin();
+        { ObjectSchema tmp = a; }
+        alloc_end("copy+destroy");
+
+        // Lookups
+        auto show = [](const char* what, const Property* p) {
+            std::printf("    %s: %s\n", what, p ? p->name.c_str() : "null");
+        };
+        const ObjectSchema& ca = a;
+        show("for_name a", a.property_for_name("a"));
+        show("for_name pk", ca.property_for_name("identifier_that_is_long"));
+        show("for_name null", ca.property_for_name(StringData()));
+        show("for_name empty", ca.property_for_name(""));
+        show("for_public_name alias", a.property_for_public_name("public_alias_long_enough_for_heap"));
+        show("for_public_name x (aliased)", ca.property_for_public_name("x"));
+        show("for_public_name a", ca.property_for_public_name("a"));
+        show("for_public_name null", ca.property_for_public_name(StringData()));
+        show("computed for_name", c.property_for_name("computed_property_long_name"));
+        show("computed for_public_name", c.property_for_public_name("computed_property_long_name"));
+        ObjectSchema cp("CP", {}, {aliased});
+        show("computed public alias", cp.property_for_public_name("public_alias_long_enough_for_heap"));
+        show("computed public internal", cp.property_for_public_name("x"));
+        show("primary_key_property", a.primary_key_property());
+        std::printf("    is_computed: %d %d %d\n", int(c.property_is_computed(c.computed_properties[0])),
+                    int(c.property_is_computed(c.persisted_properties[0])),
+                    int(c.property_is_computed(Property("computed_property_long_name",
+                                                        PropertyType::LinkingObjects | PropertyType::Array, "C",
+                                                        "other"))));
+
+        // operator==
+        ObjectSchema a2 = a;
+        std::printf("    ==: %d", int(a == a2));
+        a2.alias = "different";
+        a2.table_key = TableKey(3);
+        std::printf(" %d", int(a == a2));
+        a2.persisted_properties[0].column_key = ColKey(5);
+        a2.persisted_properties[0].public_name = "pub";
+        std::printf(" %d", int(a == a2));
+        a2.persisted_properties[0].type = PropertyType::Int | PropertyType::Nullable;
+        std::printf(" %d", int(a == a2));
+        a2 = a;
+        a2.persisted_properties[1].is_indexed = true;
+        std::printf(" %d", int(a == a2));
+        a2 = a;
+        a2.primary_key = "a";
+        std::printf(" %d", int(a == a2));
+        a2 = a;
+        a2.table_type = OT::Embedded;
+        std::printf(" %d", int(a == a2));
+        a2 = a;
+        a2.computed_properties.push_back(aliased);
+        std::printf(" %d\n", int(a == a2));
+
+        // operator<<(ostream, ObjectType)
+        std::ostringstream ss;
+        ss << OT::TopLevel << "," << OT::Embedded << "," << OT::TopLevelAsymmetric << "," << OT(7) << ",";
+        ss.width(4);
+        ss << OT(65);
+        std::printf("    types: %s\n", ss.str().c_str());
+    }
+
+    // From a group's table: every column type, collections, indexes and
+    // links, long names.
+    {
+        Group g;
+        auto target = g.add_table_with_primary_key("class_Target", type_String, "the_primary_key_column");
+        auto t = g.add_table("class_SourceTableWithALongName");
+        t->add_column(type_Int, "i");
+        t->add_column(type_Int, "nullable_int_column", true);
+        t->add_column(type_Bool, "b");
+        t->add_column(type_String, "indexed_string_column");
+        t->add_column(type_String, "fts");
+        t->add_column(type_Binary, "bin");
+        t->add_column(type_Timestamp, "ts", true);
+        t->add_column(type_Float, "f");
+        t->add_column(type_Double, "d");
+        t->add_column(type_Decimal, "dec");
+        t->add_column(type_ObjectId, "oid");
+        t->add_column(type_UUID, "uuid");
+        t->add_column(type_Mixed, "mixed", true);
+        t->add_column_list(type_Int, "int_list");
+        t->add_column_set(type_String, "string_set");
+        t->add_column_dictionary(type_Double, "a_dictionary_of_doubles");
+        t->add_column(*target, "link_to_target");
+        t->add_column_list(*target, "links");
+        t->add_column_dictionary(*target, "link_dict");
+        t->add_search_index(t->get_column_key("indexed_string_column"));
+        t->add_search_index(t->get_column_key("fts"), IndexType::Fulltext);
+        t->add_search_index(t->get_column_key("i"));
+        auto emb = g.add_table("class_EmbeddedTypeName", Table::Type::Embedded);
+        emb->add_column(type_Int, "v");
+        t->add_column(*emb, "embedded");
+
+        alloc_begin();
+        ObjectSchema s1(g, "SourceTableWithALongName", t->get_key());
+        alloc_end("from table key");
+        object_schema_print("from key", s1);
+        alloc_begin();
+        ObjectSchema s2(g, "Target", TableKey());
+        alloc_end("from name");
+        object_schema_print("from name", s2);
+        alloc_begin();
+        ObjectSchema s3(g, "EmbeddedTypeName", TableKey());
+        alloc_end("embedded from name");
+        object_schema_print("embedded", s3);
+        alloc_begin();
+        try {
+            ObjectSchema s4(g, "MissingTypeWithAVeryLongName", TableKey());
+            std::printf("    missing: no throw\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("    missing threw: %s\n", e.what());
+        }
+        alloc_end("missing type");
+        alloc_begin();
+        try {
+            ObjectSchema s5(g, "Bad", TableKey(12345));
+            std::printf("    bad key: no throw\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("    bad key threw: %s\n", e.what());
+        }
+        alloc_end("bad key");
+    }
+
+    // validate: every message, in place and through reallocation.
+    {
+        Schema s({ObjectSchema("Target", {{"id", PropertyType::Int, Property::IsPrimary{true}}}),
+                  ObjectSchema("EmbeddedTarget", OT::Embedded, {{"v", PropertyType::Int}}),
+                  ObjectSchema("AsymmetricTarget", OT::TopLevelAsymmetric, {{"_id", PropertyType::Int, Property::IsPrimary{true}}}),
+                  ObjectSchema("Origin", {{"to_bad", PropertyType::Object | PropertyType::Nullable, "Bad"},
+                                          {"not_a_link", PropertyType::Int},
+                                          {"to_target", PropertyType::Object | PropertyType::Nullable, "Target"}})});
+        ObjectSchema bad("Bad", {
+            {"lo_not_array", PropertyType::LinkingObjects, "Origin", "to_bad"},
+            {"nullable_list_of_links", PropertyType::Object | PropertyType::Array | PropertyType::Nullable, "Target"},
+            {"required_link", PropertyType::Object, "Target"},
+            {"required_mixed", PropertyType::Mixed},
+            Property("double_pk", PropertyType::Double, Property::IsPrimary{true}),
+            Property("second_pk_with_long_name", PropertyType::Int, Property::IsPrimary{true}),
+            Property("indexed_double", PropertyType::Double, Property::IsPrimary{false}, Property::IsIndexed{true}),
+            Property("indexed_list", PropertyType::Int | PropertyType::Array, Property::IsPrimary{false}, Property::IsIndexed{true}),
+            Property("indexed_string_list", PropertyType::String | PropertyType::Array, Property::IsPrimary{false}, Property::IsIndexed{true}),
+            {"origin_on_int", PropertyType::Int, "", "some_origin"},
+            {"lo_without_origin", PropertyType::LinkingObjects | PropertyType::Array, "Origin", ""},
+            {"dict_with_object_type", PropertyType::String | PropertyType::Dictionary, "Target"},
+            {"int_with_object_type", PropertyType::Int, "Target"},
+            {"set_with_object_type", PropertyType::Date | PropertyType::Set, "Target"},
+            {"array_with_object_type", PropertyType::Int | PropertyType::Array, "Target"},
+            {"unknown", PropertyType::Object | PropertyType::Nullable, "NoSuchTypeWithALongName"},
+            {"set_of_embedded", PropertyType::Object | PropertyType::Set, "EmbeddedTarget"},
+            {"to_asym", PropertyType::Object | PropertyType::Nullable, "AsymmetricTarget"},
+            {"lo_missing_origin", PropertyType::LinkingObjects | PropertyType::Array, "Origin", "nope"},
+            {"lo_origin_not_link", PropertyType::LinkingObjects | PropertyType::Array, "Origin", "not_a_link"},
+            {"lo_origin_elsewhere", PropertyType::LinkingObjects | PropertyType::Array, "Origin", "to_target"},
+            {"lo_ok", PropertyType::LinkingObjects | PropertyType::Array, "Origin", "to_bad"},
+            {"dup", PropertyType::Int},
+            {"dup", PropertyType::Int},
+            {"dup", PropertyType::Int},
+            Property("p1", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false}, "same_alias"),
+            Property("p2", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false}, "same_alias"),
+            Property("p3", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false}, "dup"),
+            Property("p4", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false}, "p1"),
+        });
+        for (size_t r : {0, 3, 64})
+            object_schema_validate_report(r == 0 ? "bad, empty" : r == 3 ? "bad, reserve 3" : "bad, reserve 64", bad, s,
+                                          SchemaValidationMode::Basic, r);
+
+        ObjectSchema missing_pk("MissingPk", {{"a", PropertyType::Int}});
+        missing_pk.primary_key = "not_there";
+        object_schema_validate_report("missing pk", missing_pk, s, SchemaValidationMode::Basic, 0);
+        ObjectSchema emb_pk("EmbPk", OT::Embedded, {{"id", PropertyType::Int, Property::IsPrimary{true}}});
+        emb_pk.primary_key = "id";
+        object_schema_validate_report("embedded pk", emb_pk, s, SchemaValidationMode::Basic, 0);
+        ObjectSchema no_pk("NoPkTypeWithALongName", {{"a", PropertyType::Int}});
+        ObjectSchema wrong_pk("WrongPk", {{"id", PropertyType::Int, Property::IsPrimary{true}}});
+        wrong_pk.primary_key = "id";
+        ObjectSchema asym("AsymmetricTarget", OT::TopLevelAsymmetric, {{"_id", PropertyType::Int, Property::IsPrimary{true}}});
+        asym.primary_key = "_id";
+        ObjectSchema computed("Computed", {{"a", PropertyType::Int}},
+                              {{"back", PropertyType::LinkingObjects | PropertyType::Array, "Origin", "to_bad"},
+                               Property("c", PropertyType::Int, Property::IsPrimary{false}, Property::IsIndexed{false}, "a")});
+        for (auto mode : {SchemaValidationMode::Basic, SchemaValidationMode::SyncPBS, SchemaValidationMode::SyncFLX,
+                          SchemaValidationMode(SchemaValidationMode::SyncPBS | SchemaValidationMode::SyncFLX)}) {
+            std::string m = "mode " + std::to_string(int(mode));
+            object_schema_validate_report((m + " no pk").c_str(), no_pk, s, mode, 1);
+            object_schema_validate_report((m + " wrong pk").c_str(), wrong_pk, s, mode, 0);
+            object_schema_validate_report((m + " asym").c_str(), asym, s, mode, 0);
+            object_schema_validate_report((m + " emb").c_str(), emb_pk, s, mode, 2);
+        }
+        object_schema_validate_report("computed", computed, s, SchemaValidationMode::Basic, 0);
+        object_schema_validate_report("valid", s.find("Origin") == s.end() ? bad : *s.find("Target"), s,
+                                      SchemaValidationMode::Basic, 0);
     }
 }
 
@@ -15395,6 +15656,7 @@ int main()
     object_store_uuid_checks();
     object_checks();
     schema_checks();
+    object_schema_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

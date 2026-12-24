@@ -11,8 +11,8 @@
 //! * `Property` (0x98 bytes): `name` 0, `public_name` 0x20, `type` 0x40
 //!   (`uint16_t`), `object_type` 0x48, `link_origin_property_name` 0x68,
 //!   `is_primary`/`is_indexed`/`is_fulltext_indexed` 0x88..0x8b,
-//!   `column_key` 0x90. Its copy constructor (object_store.o) and destructor
-//!   (object_schema.o) are called out of line.
+//!   `column_key` 0x90. Its copy constructor (object_store.o) is called out
+//!   of line; its destructor is mirrored in object_schema.rs.
 //! * `ObjectSchema` (0x98 bytes): `name` 0, `persisted_properties` 0x20,
 //!   `computed_properties` 0x38, `primary_key` 0x50, `table_key` 0x70,
 //!   `table_type` 0x74, `alias` 0x78.
@@ -33,76 +33,74 @@ use crate::to_string::{ostream_insert, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null_mut;
 
-const STR: usize = 32;
+pub(super) const STR: usize = 32;
 const _: () = assert!(L::StdString_SIZE == STR);
 
-const P_NAME: usize = 0x00;
-const P_PUBLIC_NAME: usize = 0x20;
-const P_TYPE: usize = 0x40;
-const P_OBJECT_TYPE: usize = 0x48;
-const P_LINK_ORIGIN: usize = 0x68;
-const P_IS_PRIMARY: usize = 0x88;
-const P_IS_INDEXED: usize = 0x89;
-const P_IS_FULLTEXT: usize = 0x8a;
-const P_COLUMN_KEY: usize = 0x90;
-const PROPERTY_SIZE: usize = 0x98;
-const PROPERTY_STRINGS: [usize; 4] = [P_NAME, P_PUBLIC_NAME, P_OBJECT_TYPE, P_LINK_ORIGIN];
+pub(super) const P_NAME: usize = 0x00;
+pub(super) const P_PUBLIC_NAME: usize = 0x20;
+pub(super) const P_TYPE: usize = 0x40;
+pub(super) const P_OBJECT_TYPE: usize = 0x48;
+pub(super) const P_LINK_ORIGIN: usize = 0x68;
+pub(super) const P_IS_PRIMARY: usize = 0x88;
+pub(super) const P_IS_INDEXED: usize = 0x89;
+pub(super) const P_IS_FULLTEXT: usize = 0x8a;
+pub(super) const P_COLUMN_KEY: usize = 0x90;
+pub(super) const PROPERTY_SIZE: usize = 0x98;
+pub(super) const PROPERTY_STRINGS: [usize; 4] = [P_NAME, P_PUBLIC_NAME, P_OBJECT_TYPE, P_LINK_ORIGIN];
 
-const OS_NAME: usize = 0x00;
-const OS_PERSISTED: usize = 0x20;
-const OS_COMPUTED: usize = 0x38;
-const OS_PRIMARY_KEY: usize = 0x50;
-const OS_TABLE_KEY: usize = 0x70;
-const OS_TABLE_TYPE: usize = 0x74;
-const OS_ALIAS: usize = 0x78;
-const OS_SIZE: usize = 0x98;
-const OS_STRINGS: [usize; 3] = [OS_NAME, OS_PRIMARY_KEY, OS_ALIAS];
+pub(super) const OS_NAME: usize = 0x00;
+pub(super) const OS_PERSISTED: usize = 0x20;
+pub(super) const OS_COMPUTED: usize = 0x38;
+pub(super) const OS_PRIMARY_KEY: usize = 0x50;
+pub(super) const OS_TABLE_KEY: usize = 0x70;
+pub(super) const OS_TABLE_TYPE: usize = 0x74;
+pub(super) const OS_ALIAS: usize = 0x78;
+pub(super) const OS_SIZE: usize = 0x98;
+pub(super) const OS_STRINGS: [usize; 3] = [OS_NAME, OS_PRIMARY_KEY, OS_ALIAS];
 
 /// `ObjectSchema::ObjectType::Embedded`
-const EMBEDDED: u8 = 1;
+pub(super) const EMBEDDED: u8 = 1;
 /// `PropertyType::Object` (`==` on property types ignores the flags)
-const PT_OBJECT: u16 = 7;
-const PT_NULLABLE: u16 = 64;
-const PT_ARRAY: u16 = 128;
-const PT_SET: u16 = 256;
-const PT_DICTIONARY: u16 = 512;
-const PT_FLAGS: u16 = PT_NULLABLE | PT_ARRAY | PT_SET | PT_DICTIONARY;
+pub(super) const PT_OBJECT: u16 = 7;
+pub(super) const PT_NULLABLE: u16 = 64;
+pub(super) const PT_ARRAY: u16 = 128;
+pub(super) const PT_SET: u16 = 256;
+pub(super) const PT_DICTIONARY: u16 = 512;
+pub(super) const PT_FLAGS: u16 = PT_NULLABLE | PT_ARRAY | PT_SET | PT_DICTIONARY;
 
 /// `SchemaMode::AdditiveDiscovered`
-const MODE_ADDITIVE_DISCOVERED: u8 = 5;
+pub(super) const MODE_ADDITIVE_DISCOVERED: u8 = 5;
 /// `SchemaValidationMode::RejectEmbeddedOrphans`
-const REJECT_EMBEDDED_ORPHANS: i32 = 2;
+pub(super) const REJECT_EMBEDDED_ORPHANS: i32 = 2;
 /// `IndexType::General`, `IndexType::Fulltext`
-const INDEX_GENERAL: u32 = 1;
-const INDEX_FULLTEXT: u32 = 2;
+pub(super) const INDEX_GENERAL: u32 = 1;
+pub(super) const INDEX_FULLTEXT: u32 = 2;
 
 // `SchemaChange::Kind`
-const ADD_TABLE: u32 = 0;
-const REMOVE_TABLE: u32 = 1;
-const CHANGE_TABLE_TYPE: u32 = 2;
-const ADD_INITIAL_PROPERTIES: u32 = 3;
-const ADD_PROPERTY: u32 = 4;
-const REMOVE_PROPERTY: u32 = 5;
-const CHANGE_PROPERTY_TYPE: u32 = 6;
-const MAKE_PROPERTY_NULLABLE: u32 = 7;
-const MAKE_PROPERTY_REQUIRED: u32 = 8;
-const ADD_INDEX: u32 = 9;
-const REMOVE_INDEX: u32 = 10;
-const CHANGE_PRIMARY_KEY: u32 = 11;
-const SCHEMA_CHANGE_SIZE: usize = 32;
+pub(super) const ADD_TABLE: u32 = 0;
+pub(super) const REMOVE_TABLE: u32 = 1;
+pub(super) const CHANGE_TABLE_TYPE: u32 = 2;
+pub(super) const ADD_INITIAL_PROPERTIES: u32 = 3;
+pub(super) const ADD_PROPERTY: u32 = 4;
+pub(super) const REMOVE_PROPERTY: u32 = 5;
+pub(super) const CHANGE_PROPERTY_TYPE: u32 = 6;
+pub(super) const MAKE_PROPERTY_NULLABLE: u32 = 7;
+pub(super) const MAKE_PROPERTY_REQUIRED: u32 = 8;
+pub(super) const ADD_INDEX: u32 = 9;
+pub(super) const REMOVE_INDEX: u32 = 10;
+pub(super) const CHANGE_PRIMARY_KEY: u32 = 11;
+pub(super) const SCHEMA_CHANGE_SIZE: usize = 32;
 
 /// `sizeof(SchemaValidationException)` (a `LogicError`).
-const SVE_SIZE: usize = 0x10;
+pub(super) const SVE_SIZE: usize = 0x10;
 
 /// `std::hash<std::string>` seed.
-const STRING_HASH_SEED: usize = 0xc70f_6907;
+pub(super) const STRING_HASH_SEED: usize = 0xc70f_6907;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm8PropertyC1ERKS0_"]
     fn property_copy_construct(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm8PropertyD1Ev"]
-    fn property_d1(p: *mut u8);
     #[link_name = "_ZN5realm12ObjectSchemaD1Ev"]
     fn object_schema_d1(p: *mut u8);
     #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
@@ -131,17 +129,17 @@ extern "C" {
 }
 
 #[inline]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
+pub(super) unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
     (p.add(off) as *const T).read_unaligned()
 }
 #[inline]
-unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
+pub(super) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
     (p.add(off) as *mut T).write_unaligned(v)
 }
 
 /// Runs its closure when dropped, which a guard is only on unwind (the
 /// normal path forgets it).
-struct OnUnwind<F: FnMut()>(F);
+pub(super) struct OnUnwind<F: FnMut()>(pub(super) F);
 impl<F: FnMut()> Drop for OnUnwind<F> {
     fn drop(&mut self) {
         (self.0)()
@@ -153,23 +151,23 @@ impl<F: FnMut()> Drop for OnUnwind<F> {
 // ---------------------------------------------------------------------------
 
 /// `a == b` for two `std::string`s.
-unsafe fn str_eq(a: *const u8, b: *const u8) -> bool {
+pub(super) unsafe fn str_eq(a: *const u8, b: *const u8) -> bool {
     s_bytes(a) == s_bytes(b)
 }
 
 /// `a.compare(b)` (`traits::compare` of the common prefix, then the clamped
 /// length difference): only its sign is used.
-fn str_cmp(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+pub(super) fn str_cmp(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
     a.cmp(b)
 }
 
 /// `std::string` copy constructor.
-unsafe fn str_copy(dst: *mut u8, src: *const u8) {
+pub(super) unsafe fn str_copy(dst: *mut u8, src: *const u8) {
     std_string_from_bytes(dst, s_bytes(src));
 }
 
 /// `std::string` copy assignment (`if (this != &str) _M_assign(str)`).
-unsafe fn str_copy_assign(dst: *mut u8, src: *const u8) {
+pub(super) unsafe fn str_copy_assign(dst: *mut u8, src: *const u8) {
     if dst as *const u8 != src {
         s_copy_assign(dst, s_bytes(src));
     }
@@ -179,7 +177,7 @@ unsafe fn str_copy_assign(dst: *mut u8, src: *const u8) {
 /// repointing every local `std::string` (at the offsets `strings`) at its new
 /// buffer. `src` is left as raw bytes (a moved-from object that frees
 /// nothing).
-unsafe fn relocate(dst: *mut u8, src: *const u8, size: usize, strings: &[usize]) {
+pub(super) unsafe fn relocate(dst: *mut u8, src: *const u8, size: usize, strings: &[usize]) {
     core::ptr::copy_nonoverlapping(src, dst, size);
     for &off in strings {
         if rd::<*const u8>(src, off + L::StdString_ptr) == src.add(off + L::StdString_local_buf) {
@@ -192,45 +190,45 @@ unsafe fn relocate(dst: *mut u8, src: *const u8, size: usize, strings: &[usize])
 // std::vector
 // ---------------------------------------------------------------------------
 
-const V_BEGIN: usize = 0;
-const V_END: usize = 8;
-const V_CAP: usize = 16;
-const VECTOR_SIZE: usize = 24;
+pub(super) const V_BEGIN: usize = 0;
+pub(super) const V_END: usize = 8;
+pub(super) const V_CAP: usize = 16;
+pub(super) const VECTOR_SIZE: usize = 24;
 
 #[inline]
-unsafe fn vbegin(v: *const u8) -> *mut u8 {
+pub(super) unsafe fn vbegin(v: *const u8) -> *mut u8 {
     rd(v, V_BEGIN)
 }
 #[inline]
-unsafe fn vend(v: *const u8) -> *mut u8 {
+pub(super) unsafe fn vend(v: *const u8) -> *mut u8 {
     rd(v, V_END)
 }
 #[inline]
-unsafe fn vcap(v: *const u8) -> *mut u8 {
+pub(super) unsafe fn vcap(v: *const u8) -> *mut u8 {
     rd(v, V_CAP)
 }
 #[inline]
-unsafe fn vlen(v: *const u8, elem: usize) -> usize {
+pub(super) unsafe fn vlen(v: *const u8, elem: usize) -> usize {
     (vend(v) as usize - vbegin(v) as usize) / elem
 }
 #[inline]
-unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
+pub(super) unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
     wr(v, V_BEGIN, b);
     wr(v, V_END, e);
     wr(v, V_CAP, c);
 }
-unsafe fn vinit(v: *mut u8) {
+pub(super) unsafe fn vinit(v: *mut u8) {
     vset(v, null_mut(), null_mut(), null_mut());
 }
 /// `_M_deallocate(begin, capacity)`
-unsafe fn vdeallocate(v: *const u8) {
+pub(super) unsafe fn vdeallocate(v: *const u8) {
     let b = vbegin(v);
     if !b.is_null() {
         operator_delete(b, vcap(v) as usize - b as usize);
     }
 }
 /// `_M_allocate(n)`: no allocation for 0.
-unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
+pub(super) unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
     if n == 0 {
         null_mut()
     } else {
@@ -239,14 +237,14 @@ unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
 }
 
 /// A vector element type: its size and its special members.
-trait Elem {
+pub(super) trait Elem {
     const SIZE: usize;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8);
     unsafe fn copy_assign(dst: *mut u8, src: *const u8);
     unsafe fn destroy(p: *mut u8);
 }
 
-struct PropertyElem;
+pub(super) struct PropertyElem;
 impl Elem for PropertyElem {
     const SIZE: usize = PROPERTY_SIZE;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8) {
@@ -265,11 +263,11 @@ impl Elem for PropertyElem {
         wr::<i64>(dst, P_COLUMN_KEY, rd(src, P_COLUMN_KEY));
     }
     unsafe fn destroy(p: *mut u8) {
-        property_d1(p)
+        super::object_schema::property_destroy(p)
     }
 }
 
-struct ObjectSchemaElem;
+pub(super) struct ObjectSchemaElem;
 impl Elem for ObjectSchemaElem {
     const SIZE: usize = OS_SIZE;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8) {
@@ -284,7 +282,7 @@ impl Elem for ObjectSchemaElem {
 }
 
 /// `std::_Destroy(first, last)`
-unsafe fn destroy_range<E: Elem>(mut first: *mut u8, last: *mut u8) {
+pub(super) unsafe fn destroy_range<E: Elem>(mut first: *mut u8, last: *mut u8) {
     while first != last {
         E::destroy(first);
         first = first.add(E::SIZE);
@@ -293,7 +291,7 @@ unsafe fn destroy_range<E: Elem>(mut first: *mut u8, last: *mut u8) {
 
 /// `std::__uninitialized_copy_a(first, last, dst)`: on a throw the elements
 /// already built are destroyed.
-unsafe fn uninitialized_copy<E: Elem>(first: *const u8, last: *const u8, dst: *mut u8) -> *mut u8 {
+pub(super) unsafe fn uninitialized_copy<E: Elem>(first: *const u8, last: *const u8, dst: *mut u8) -> *mut u8 {
     let cur = core::cell::Cell::new(dst);
     let guard = OnUnwind(|| destroy_range::<E>(dst, cur.get()));
     let mut src = first;
@@ -307,7 +305,7 @@ unsafe fn uninitialized_copy<E: Elem>(first: *const u8, last: *const u8, dst: *m
 }
 
 /// `_M_allocate_and_copy(n, first, last)`
-unsafe fn allocate_and_copy<E: Elem>(n: usize, first: *const u8, last: *const u8) -> *mut u8 {
+pub(super) unsafe fn allocate_and_copy<E: Elem>(n: usize, first: *const u8, last: *const u8) -> *mut u8 {
     let p = vallocate(n, E::SIZE);
     let guard = OnUnwind(|| {
         if !p.is_null() {
@@ -321,20 +319,20 @@ unsafe fn allocate_and_copy<E: Elem>(n: usize, first: *const u8, last: *const u8
 
 /// `vector(const vector&)` into the uninitialized `dst`: exactly `size()`
 /// elements are allocated.
-unsafe fn vector_copy_construct<E: Elem>(dst: *mut u8, src: *const u8) {
+pub(super) unsafe fn vector_copy_construct<E: Elem>(dst: *mut u8, src: *const u8) {
     let n = vlen(src, E::SIZE);
     let p = allocate_and_copy::<E>(n, vbegin(src), vend(src));
     vset(dst, p, p.add(n * E::SIZE), p.add(n * E::SIZE));
 }
 
 /// `~vector()`
-unsafe fn vector_destroy<E: Elem>(v: *mut u8) {
+pub(super) unsafe fn vector_destroy<E: Elem>(v: *mut u8) {
     destroy_range::<E>(vbegin(v), vend(v));
     vdeallocate(v);
 }
 
 /// `vector& operator=(const vector&)`
-unsafe fn vector_copy_assign<E: Elem>(v: *mut u8, x: *const u8) {
+pub(super) unsafe fn vector_copy_assign<E: Elem>(v: *mut u8, x: *const u8) {
     if v as *const u8 == x {
         return;
     }
@@ -366,7 +364,7 @@ unsafe fn vector_copy_assign<E: Elem>(v: *mut u8, x: *const u8) {
 
 /// `vector& operator=(vector&&)`: the old elements are destroyed after the
 /// source is taken.
-unsafe fn vector_move_assign<E: Elem>(v: *mut u8, x: *mut u8) {
+pub(super) unsafe fn vector_move_assign<E: Elem>(v: *mut u8, x: *mut u8) {
     let (ob, oe, oc) = (vbegin(v), vend(v), vcap(v));
     vset(v, vbegin(x), vend(x), vcap(x));
     vinit(x);
@@ -377,7 +375,7 @@ unsafe fn vector_move_assign<E: Elem>(v: *mut u8, x: *mut u8) {
 }
 
 /// `_M_check_len(1, msg)`
-unsafe fn check_len(size: usize, max: usize, msg: &core::ffi::CStr) -> usize {
+pub(super) unsafe fn check_len(size: usize, max: usize, msg: &core::ffi::CStr) -> usize {
     if max - size < 1 {
         throw_length_error(msg.as_ptr().cast());
     }
@@ -392,7 +390,7 @@ unsafe fn check_len(size: usize, max: usize, msg: &core::ffi::CStr) -> usize {
 /// `push_back(x)` / `emplace_back(x)` of an element built by `build` (which
 /// may throw), relocating the old elements as bytes when the storage grows:
 /// the new element is built first, at its final place.
-unsafe fn vector_push(v: *mut u8, elem: usize, strings: &[usize], max: usize, msg: &core::ffi::CStr, build: &mut dyn FnMut(*mut u8)) {
+pub(super) unsafe fn vector_push(v: *mut u8, elem: usize, strings: &[usize], max: usize, msg: &core::ffi::CStr, build: &mut dyn FnMut(*mut u8)) {
     let e = vend(v);
     if e != vcap(v) {
         build(e);
@@ -420,7 +418,7 @@ unsafe fn vector_push(v: *mut u8, elem: usize, strings: &[usize], max: usize, ms
 }
 
 /// `vector<SchemaChange>::emplace_back(change)`
-unsafe fn push_change(v: *mut u8, kind: u32, a: usize, b: usize, c: u64) {
+pub(super) unsafe fn push_change(v: *mut u8, kind: u32, a: usize, b: usize, c: u64) {
     vector_push(
         v,
         SCHEMA_CHANGE_SIZE,
@@ -449,7 +447,7 @@ unsafe fn push_change(v: *mut u8, kind: u32, a: usize, b: usize, c: u64) {
 /// `vector<ObjectSchemaValidationException>::push_back(std::move(e))` of a
 /// message built by `util::format` (moved in; the temporary is destroyed
 /// after the push).
-unsafe fn push_exception(v: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
+pub(super) unsafe fn push_exception(v: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
     let mut msg = [0u64; 4];
     let m = msg.as_mut_ptr() as *mut u8;
     format_into(m, fmt, values);
@@ -459,7 +457,7 @@ unsafe fn push_exception(v: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]
 }
 
 /// `vector<const ObjectSchema*>::push_back(p)`
-unsafe fn push_ptr(v: *mut u8, p: *const u8) {
+pub(super) unsafe fn push_ptr(v: *mut u8, p: *const u8) {
     vector_push(v, 8, &[], usize::MAX / 2 / 8, c"vector::_M_realloc_insert", &mut |d| wr(d, 0, p));
 }
 
@@ -469,7 +467,7 @@ unsafe fn push_ptr(v: *mut u8, p: *const u8) {
 
 /// `ObjectSchema(const ObjectSchema&) = default`: member by member; a throw
 /// destroys the members already built.
-unsafe fn object_schema_copy_construct(dst: *mut u8, src: *const u8) {
+pub(super) unsafe fn object_schema_copy_construct(dst: *mut u8, src: *const u8) {
     str_copy(dst.add(OS_NAME), src.add(OS_NAME));
     let g1 = OnUnwind(|| std_string_dispose(dst.add(OS_NAME)));
     vector_copy_construct::<PropertyElem>(dst.add(OS_PERSISTED), src.add(OS_PERSISTED));
@@ -488,7 +486,7 @@ unsafe fn object_schema_copy_construct(dst: *mut u8, src: *const u8) {
 }
 
 /// `ObjectSchema& operator=(const ObjectSchema&) = default`
-unsafe fn object_schema_copy_assign(dst: *mut u8, src: *const u8) {
+pub(super) unsafe fn object_schema_copy_assign(dst: *mut u8, src: *const u8) {
     str_copy_assign(dst.add(OS_NAME), src.add(OS_NAME));
     vector_copy_assign::<PropertyElem>(dst.add(OS_PERSISTED), src.add(OS_PERSISTED));
     vector_copy_assign::<PropertyElem>(dst.add(OS_COMPUTED), src.add(OS_COMPUTED));
@@ -508,15 +506,15 @@ pub unsafe extern "C-unwind" fn object_schema_c1(dst: *mut u8, src: *const u8) {
 }
 
 #[inline]
-unsafe fn os_name<'a>(os: *const u8) -> &'a [u8] {
+pub(super) unsafe fn os_name<'a>(os: *const u8) -> &'a [u8] {
     s_bytes(os.add(OS_NAME))
 }
 #[inline]
-unsafe fn os_table_type(os: *const u8) -> u8 {
+pub(super) unsafe fn os_table_type(os: *const u8) -> u8 {
     rd(os, OS_TABLE_TYPE)
 }
 #[inline]
-unsafe fn prop_type(p: *const u8) -> u16 {
+pub(super) unsafe fn prop_type(p: *const u8) -> u16 {
     rd(p, P_TYPE)
 }
 
@@ -551,7 +549,7 @@ pub unsafe extern "C-unwind" fn schema_copy_c1(this: *mut u8, other: *const u8) 
     vector_copy_construct::<ObjectSchemaElem>(this, other)
 }
 
-unsafe fn schema_move_construct(this: *mut u8, other: *mut u8) {
+pub(super) unsafe fn schema_move_construct(this: *mut u8, other: *mut u8) {
     vset(this, vbegin(other), vend(other), vcap(other));
     vinit(other);
 }
@@ -577,7 +575,7 @@ pub unsafe extern "C-unwind" fn schema_move_assign(this: *mut u8, other: *mut u8
 
 /// `Schema(base types) noexcept : base(std::move(types)) { sort_schema(); }`
 /// (`types` is the caller's by-value argument).
-unsafe fn schema_from_vector(this: *mut u8, types: *mut u8) {
+pub(super) unsafe fn schema_from_vector(this: *mut u8, types: *mut u8) {
     schema_move_construct(this, types);
     sort_schema(this);
 }
@@ -593,7 +591,7 @@ pub unsafe extern "C-unwind" fn schema_vector_c1(this: *mut u8, types: *mut u8) 
 /// `Schema(std::initializer_list<ObjectSchema> types) : Schema(base(types))`:
 /// the temporary vector copies every element, is moved from, and is
 /// destroyed empty.
-unsafe fn schema_from_list(this: *mut u8, first: *const u8, n: usize) {
+pub(super) unsafe fn schema_from_list(this: *mut u8, first: *const u8, n: usize) {
     let p = allocate_and_copy::<ObjectSchemaElem>(n, first, first.add(n * OS_SIZE));
     let mut tmp = [0u64; 3];
     let t = tmp.as_mut_ptr() as *mut u8;
@@ -651,7 +649,7 @@ pub unsafe extern "C-unwind" fn sort_schema(this: *mut u8) {
 // ---------------------------------------------------------------------------
 
 /// `StringData(std::string) < name` (a null `name` sorts first).
-unsafe fn name_less(os: *const u8, data: *const u8, size: usize) -> bool {
+pub(super) unsafe fn name_less(os: *const u8, data: *const u8, size: usize) -> bool {
     if data.is_null() {
         return false;
     }
@@ -659,7 +657,7 @@ unsafe fn name_less(os: *const u8, data: *const u8, size: usize) -> bool {
 }
 
 /// `Schema::find(StringData name)`: `lower_bound`, then an exact check.
-unsafe fn find_name(this: *const u8, data: *const u8, size: usize) -> *mut u8 {
+pub(super) unsafe fn find_name(this: *const u8, data: *const u8, size: usize) -> *mut u8 {
     let end = vend(this);
     let mut first = vbegin(this);
     let mut len = vlen(this, OS_SIZE);
@@ -704,10 +702,10 @@ pub unsafe extern "C-unwind" fn schema_find_object_const(this: *const u8, os: *c
 }
 
 /// `TableKey::null_value`
-const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
+pub(super) const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
 
 /// `Schema::find(TableKey)`: a linear search; a null key finds nothing.
-unsafe fn find_key(this: *const u8, key: u32) -> *mut u8 {
+pub(super) unsafe fn find_key(this: *const u8, key: u32) -> *mut u8 {
     let end = vend(this);
     if key == NULL_TABLE_KEY {
         return end;
@@ -764,12 +762,12 @@ pub unsafe extern "C-unwind" fn schema_change_eq(a: *const u8, b: *const u8) -> 
 }
 
 /// `PropertyType == PropertyType` (property.hpp): the flags are ignored.
-fn pt_eq(a: u16, b: u16) -> bool {
+pub(super) fn pt_eq(a: u16, b: u16) -> bool {
     a & !PT_FLAGS == b & !PT_FLAGS
 }
 
 /// `string_for_property_type(type)` (property.hpp).
-fn string_for_property_type(t: u16) -> &'static [u8] {
+pub(super) fn string_for_property_type(t: u16) -> &'static [u8] {
     if t & PT_ARRAY != 0 {
         return if t & !PT_FLAGS == 8 { b"linking objects" } else { b"array" };
     }
@@ -824,19 +822,19 @@ pub unsafe extern "C-unwind" fn schema_print(os: *mut Ostream, schema: *const u8
 // std::deque (as std::queue)
 // ---------------------------------------------------------------------------
 
-const DQ_MAP: usize = 0;
-const DQ_MAP_SIZE: usize = 8;
-const DQ_START: usize = 16;
-const DQ_FINISH: usize = 48;
-const IT_CUR: usize = 0;
-const IT_FIRST: usize = 8;
-const IT_LAST: usize = 16;
-const IT_NODE: usize = 24;
-const DEQUE_SIZE: usize = 80;
+pub(super) const DQ_MAP: usize = 0;
+pub(super) const DQ_MAP_SIZE: usize = 8;
+pub(super) const DQ_START: usize = 16;
+pub(super) const DQ_FINISH: usize = 48;
+pub(super) const IT_CUR: usize = 0;
+pub(super) const IT_FIRST: usize = 8;
+pub(super) const IT_LAST: usize = 16;
+pub(super) const IT_NODE: usize = 24;
+pub(super) const DEQUE_SIZE: usize = 80;
 
 /// One deque instantiation: element size (`__deque_buf_size` gives the
 /// elements per node) and the element destructor.
-struct Dq {
+pub(super) struct Dq {
     elem: usize,
     destroy: unsafe fn(*mut u8),
 }
@@ -984,15 +982,15 @@ impl Dq {
 }
 
 /// `CheckObjectPath { const ObjectSchema& object; std::string path; }`
-const CP_OBJECT: usize = 0;
-const CP_PATH: usize = 8;
-const CHECK_PATH_SIZE: usize = 40;
-unsafe fn check_path_destroy(p: *mut u8) {
+pub(super) const CP_OBJECT: usize = 0;
+pub(super) const CP_PATH: usize = 8;
+pub(super) const CHECK_PATH_SIZE: usize = 40;
+pub(super) unsafe fn check_path_destroy(p: *mut u8) {
     std_string_dispose(p.add(CP_PATH))
 }
-unsafe fn trivial_destroy(_p: *mut u8) {}
-const PATH_QUEUE: Dq = Dq { elem: CHECK_PATH_SIZE, destroy: check_path_destroy };
-const PTR_QUEUE: Dq = Dq { elem: 8, destroy: trivial_destroy };
+pub(super) unsafe fn trivial_destroy(_p: *mut u8) {}
+pub(super) const PATH_QUEUE: Dq = Dq { elem: CHECK_PATH_SIZE, destroy: check_path_destroy };
+pub(super) const PTR_QUEUE: Dq = Dq { elem: 8, destroy: trivial_destroy };
 
 // ---------------------------------------------------------------------------
 // std::unordered_set<std::string> / std::unordered_set<const ObjectSchema*>
@@ -1000,29 +998,29 @@ const PTR_QUEUE: Dq = Dq { elem: 8, destroy: trivial_destroy };
 
 /// `std::unordered_set<std::string>`: 48-byte nodes (next, the string, the
 /// cached hash code); the small-size threshold is 20.
-struct StrSet;
+pub(super) struct StrSet;
 impl ht::Kind for StrSet {
     const NODE_SIZE: usize = 48;
     unsafe fn destroy_value(n: *mut u8) {
         std_string_dispose(n.add(8))
     }
 }
-const STR_SET_THRESHOLD: usize = 20;
+pub(super) const STR_SET_THRESHOLD: usize = 20;
 
 /// `std::unordered_set<const ObjectSchema*>`: 16-byte nodes, no cached hash.
-struct PtrSet;
+pub(super) struct PtrSet;
 impl ht::Kind for PtrSet {
     const NODE_SIZE: usize = 16;
     const CACHED: bool = false;
 }
 
-unsafe fn str_hash(k: &[u8]) -> u64 {
+pub(super) unsafe fn str_hash(k: &[u8]) -> u64 {
     hash_bytes(k.as_ptr(), k.len(), STRING_HASH_SEED) as u64
 }
 
 /// `find(k)` / `count(k)`: up to the threshold a scan of every node by key,
 /// else the bucket of the hash code, matching code and key.
-unsafe fn str_set_contains(h: *const u8, k: &[u8]) -> bool {
+pub(super) unsafe fn str_set_contains(h: *const u8, k: &[u8]) -> bool {
     if ht::len(h) <= STR_SET_THRESHOLD {
         let mut n = ht::begin(h);
         while !n.is_null() {
@@ -1037,11 +1035,11 @@ unsafe fn str_set_contains(h: *const u8, k: &[u8]) -> bool {
     !str_set_find_in_bucket(h, k, code).is_null()
 }
 
-unsafe fn bucket_count(h: *const u8) -> usize {
+pub(super) unsafe fn bucket_count(h: *const u8) -> usize {
     rd(h, 8)
 }
 
-unsafe fn str_set_find_in_bucket(h: *const u8, k: &[u8], code: u64) -> *mut u8 {
+pub(super) unsafe fn str_set_find_in_bucket(h: *const u8, k: &[u8], code: u64) -> *mut u8 {
     let n_bkt = bucket_count(h);
     let bkt = code as usize % n_bkt;
     let mut prev: *mut u8 = *rd::<*mut *mut u8>(h, 0).add(bkt);
@@ -1065,7 +1063,7 @@ unsafe fn str_set_find_in_bucket(h: *const u8, k: &[u8], code: u64) -> *mut u8 {
 
 /// `insert(k)` (a copy of `k`): the lookup comes first; the node is built
 /// only for a new key.
-unsafe fn str_set_insert(h: *mut u8, k: *const u8) {
+pub(super) unsafe fn str_set_insert(h: *mut u8, k: *const u8) {
     let key = s_bytes(k);
     let small = ht::len(h) <= STR_SET_THRESHOLD;
     if small && str_set_contains(h, key) {
@@ -1089,7 +1087,7 @@ unsafe fn str_set_insert(h: *mut u8, k: *const u8) {
 }
 
 /// `reachable.insert(p).second`
-unsafe fn ptr_set_insert(h: *mut u8, p: *const u8) -> bool {
+pub(super) unsafe fn ptr_set_insert(h: *mut u8, p: *const u8) -> bool {
     if !ht::find::<PtrSet>(h, p as u64).is_null() {
         return false;
     }
@@ -1103,7 +1101,7 @@ unsafe fn ptr_set_insert(h: *mut u8, p: *const u8) -> bool {
 
 /// `std::string do_check(schema, obj)`: the path of the first embedded
 /// object cycle through `obj`, built in `ret` (empty if none).
-unsafe fn do_check(ret: *mut u8, schema: *const u8, obj: *const u8) {
+pub(super) unsafe fn do_check(ret: *mut u8, schema: *const u8, obj: *const u8) {
     let mut dq = [0u64; DEQUE_SIZE / 8];
     let to_visit = dq.as_mut_ptr() as *mut u8;
     PATH_QUEUE.init(to_visit);
@@ -1197,7 +1195,7 @@ unsafe fn do_check(ret: *mut u8, schema: *const u8, obj: *const u8) {
 }
 
 /// `check_for_embedded_objects_loop(schema, exceptions)`
-unsafe fn check_for_embedded_objects_loop(schema: *const u8, exceptions: *mut u8) {
+pub(super) unsafe fn check_for_embedded_objects_loop(schema: *const u8, exceptions: *mut u8) {
     let mut o = vbegin(schema);
     while o != vend(schema) {
         if os_table_type(o) == EMBEDDED {
@@ -1216,7 +1214,7 @@ unsafe fn check_for_embedded_objects_loop(schema: *const u8, exceptions: *mut u8
 
 /// `std::unordered_set<std::string> get_embedded_object_orphans(schema)`,
 /// built in the uninitialized table `ret`.
-unsafe fn get_embedded_object_orphans(ret: *mut u8, schema: *const u8) {
+pub(super) unsafe fn get_embedded_object_orphans(ret: *mut u8, schema: *const u8) {
     let mut dq = [0u64; DEQUE_SIZE / 8];
     let to_check = dq.as_mut_ptr() as *mut u8;
     PTR_QUEUE.init(to_check);
@@ -1269,7 +1267,7 @@ unsafe fn get_embedded_object_orphans(ret: *mut u8, schema: *const u8) {
 // ---------------------------------------------------------------------------
 
 /// `std::adjacent_find(start, end, same name)`
-unsafe fn find_next_duplicate(mut first: *const u8, last: *const u8) -> *const u8 {
+pub(super) unsafe fn find_next_duplicate(mut first: *const u8, last: *const u8) -> *const u8 {
     if first == last {
         return last;
     }
@@ -1331,7 +1329,7 @@ pub unsafe extern "C-unwind" fn schema_validate(this: *const u8, mode: i32) {
 }
 
 /// `~vector<ObjectSchemaValidationException>()`
-unsafe fn vector_destroy_strings(v: *mut u8) {
+pub(super) unsafe fn vector_destroy_strings(v: *mut u8) {
     let mut p = vbegin(v);
     while p != vend(v) {
         std_string_dispose(p);
@@ -1345,32 +1343,32 @@ unsafe fn vector_destroy_strings(v: *mut u8) {
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn is_array(t: u16) -> bool {
+pub(super) fn is_array(t: u16) -> bool {
     t & PT_ARRAY != 0
 }
 #[inline]
-fn is_set(t: u16) -> bool {
+pub(super) fn is_set(t: u16) -> bool {
     t & PT_SET != 0
 }
 #[inline]
-fn is_dictionary(t: u16) -> bool {
+pub(super) fn is_dictionary(t: u16) -> bool {
     t & PT_DICTIONARY != 0
 }
 #[inline]
-fn is_nullable(t: u16) -> bool {
+pub(super) fn is_nullable(t: u16) -> bool {
     t & PT_NULLABLE != 0
 }
 #[inline]
-unsafe fn requires_index(p: *const u8) -> bool {
+pub(super) unsafe fn requires_index(p: *const u8) -> bool {
     rd::<u8>(p, P_IS_INDEXED) != 0 || rd::<u8>(p, P_IS_PRIMARY) != 0
 }
 #[inline]
-unsafe fn requires_fulltext_index(p: *const u8) -> bool {
+pub(super) unsafe fn requires_fulltext_index(p: *const u8) -> bool {
     rd::<u8>(p, P_IS_FULLTEXT) != 0
 }
 
 /// `static void compare(existing_schema, target_schema, changes)`
-unsafe fn compare_objects(existing: *const u8, target: *const u8, changes: *mut u8) {
+pub(super) unsafe fn compare_objects(existing: *const u8, target: *const u8, changes: *mut u8) {
     let (es, ts) = (existing as usize, target as usize);
     let props = existing.add(OS_PERSISTED);
     let mut cur = vbegin(props) as *const u8;
@@ -1437,7 +1435,7 @@ unsafe fn compare_objects(existing: *const u8, target: *const u8, changes: *mut 
 }
 
 /// `Schema::zip_matching(a, b, func)` over two sorted schemas.
-unsafe fn zip_matching(a: *const u8, b: *const u8, func: &mut dyn FnMut(*const u8, *const u8)) {
+pub(super) unsafe fn zip_matching(a: *const u8, b: *const u8, func: &mut dyn FnMut(*const u8, *const u8)) {
     let (na, nb) = (vlen(a, OS_SIZE), vlen(b, OS_SIZE));
     let (mut i, mut j) = (0usize, 0usize);
     while i < na && j < nb {
@@ -1470,7 +1468,11 @@ unsafe fn zip_matching(a: *const u8, b: *const u8, func: &mut dyn FnMut(*const u
 }
 
 #[export_name = "_ZNK5realm6Schema7compareERKS0_NS_10SchemaModeEb"]
-pub unsafe extern "C-unwind" fn schema_compare(ret: *mut u8, this: *const u8, target_schema: *const u8, mode: u8, include_table_removals: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn schema_compare(ret: *mut u8, this: *const u8, target_schema: *const u8, mode: u32, include_table_removals: u32) -> *mut u8 {
+    // GCC leaves the upper bits of uint8_t/bool argument registers
+    // undefined; Rust would assume them zero-extended.
+    let mode = mode as u8;
+    let include_table_removals = include_table_removals as u8 != 0;
     let mut ob = [0u64; ht::TABLE_SIZE / 8];
     let orphans = ob.as_mut_ptr() as *mut u8;
     ht::init(orphans);
@@ -1524,7 +1526,7 @@ pub unsafe extern "C-unwind" fn schema_compare(ret: *mut u8, this: *const u8, ta
 
 /// `reserve(n)` of the schema vector: a larger buffer, the elements moved
 /// over as bytes.
-unsafe fn schema_reserve(v: *mut u8, n: usize) {
+pub(super) unsafe fn schema_reserve(v: *mut u8, n: usize) {
     if n > usize::MAX / 2 / OS_SIZE {
         throw_length_error(c"vector::reserve".as_ptr().cast());
     }
