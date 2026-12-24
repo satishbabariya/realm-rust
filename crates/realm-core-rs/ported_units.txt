@@ -123,3 +123,4 @@ object-store/collection.cpp
 object-store/list.cpp
 object-store/dictionary.cpp
 object-store/impl/results_notifier.cpp
+object-store/set.cpp

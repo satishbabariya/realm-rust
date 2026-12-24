@@ -292,7 +292,7 @@ pub(crate) unsafe fn size<E: Elem>(this: *mut u8) -> usize {
 }
 
 /// The inline `Set<T>::get(ndx)`.
-unsafe fn get<E: Elem>(this: *mut u8, ndx: usize) -> E::V {
+pub(crate) unsafe fn get<E: Elem>(this: *mut u8, ndx: usize) -> E::V {
     let sz = size::<E>(this);
     if ndx >= sz {
         out_of_bounds(this, GET_MSG.as_ptr(), ndx, sz);
