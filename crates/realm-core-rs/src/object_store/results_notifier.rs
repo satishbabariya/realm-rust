@@ -574,47 +574,50 @@ impl Drop for TvAt {
 /// `TableView::operator=(TableView&&)` (table_view.hpp), member by member in
 /// the order the oracle stores them.
 unsafe fn table_view_move_assign(d: *mut u8, s: *mut u8) {
-    // m_table
-    core::ptr::copy_nonoverlapping(s.add(TV_TABLE), d.add(TV_TABLE), 16);
-    // m_key_values = std::move(tv.m_key_values)
-    v_move_assign(d.add(TV_KEY_VALUES), s.add(TV_KEY_VALUES));
-    *f::<u8>(d, TV_KEY_VALUES_FLAG) = rd(s, TV_KEY_VALUES_FLAG);
-    // m_query = std::move(tv.m_query)
-    let de = rd::<u8>(d, TV_QUERY_ENGAGED) != 0;
-    let se = rd::<u8>(s, TV_QUERY_ENGAGED) != 0;
-    if de && se {
-        query_move_assign(d.add(TV_QUERY), s.add(TV_QUERY));
-    } else if de {
-        *f::<u8>(d, TV_QUERY_ENGAGED) = 0;
-        query_d1(d.add(TV_QUERY));
-    } else if se {
-        query_move(d.add(TV_QUERY), s.add(TV_QUERY));
-        *f::<u8>(d, TV_QUERY_ENGAGED) = 1;
-    }
-    // m_last_seen_versions = tv.m_last_seen_versions (a copy)
-    v_copy_assign(d.add(TV_LAST_SEEN), s.add(TV_LAST_SEEN), 0x7fff_ffff_ffff_fff0);
-    *f::<u64>(d, TV_LIMIT) = rd(s, TV_LIMIT);
-    // m_source_column_key, m_linked_obj
-    core::ptr::copy_nonoverlapping(s.add(0x18), d.add(0x18), 0x5d - 0x18);
-    // m_collection_source = std::move(tv.m_collection_source)
-    let cs: *mut u8 = rd(s, TV_COLLECTION_SOURCE);
-    *f::<*mut u8>(s, TV_COLLECTION_SOURCE) = core::ptr::null_mut();
-    uptr_assign(d.add(TV_COLLECTION_SOURCE), cs);
-    // m_descriptor_ordering = std::move(tv.m_descriptor_ordering)
-    let old: [*mut *mut u8; 3] = rd(d, TV_DESCRIPTORS);
-    *f::<[usize; 3]>(d, TV_DESCRIPTORS) = rd(s, TV_DESCRIPTORS);
-    *f::<[usize; 3]>(s, TV_DESCRIPTORS) = [0; 3];
-    let mut p = old[0];
-    while p != old[1] {
-        if !(*p).is_null() {
-            vdelete(*p);
+    // `TableView::operator=(TableView&&)` is noexcept.
+    crate::cxx::noexcept(|| {
+        // m_table
+        core::ptr::copy_nonoverlapping(s.add(TV_TABLE), d.add(TV_TABLE), 16);
+        // m_key_values = std::move(tv.m_key_values)
+        v_move_assign(d.add(TV_KEY_VALUES), s.add(TV_KEY_VALUES));
+        *f::<u8>(d, TV_KEY_VALUES_FLAG) = rd(s, TV_KEY_VALUES_FLAG);
+        // m_query = std::move(tv.m_query)
+        let de = rd::<u8>(d, TV_QUERY_ENGAGED) != 0;
+        let se = rd::<u8>(s, TV_QUERY_ENGAGED) != 0;
+        if de && se {
+            query_move_assign(d.add(TV_QUERY), s.add(TV_QUERY));
+        } else if de {
+            *f::<u8>(d, TV_QUERY_ENGAGED) = 0;
+            query_d1(d.add(TV_QUERY));
+        } else if se {
+            query_move(d.add(TV_QUERY), s.add(TV_QUERY));
+            *f::<u8>(d, TV_QUERY_ENGAGED) = 1;
         }
-        p = p.add(1);
-    }
-    if !old[0].is_null() {
-        operator_delete(old[0].cast(), old[2] as usize - old[0] as usize);
-    }
-    v_move_assign(d.add(TV_DEPENDENCIES), s.add(TV_DEPENDENCIES));
+        // m_last_seen_versions = tv.m_last_seen_versions (a copy)
+        v_copy_assign(d.add(TV_LAST_SEEN), s.add(TV_LAST_SEEN), 0x7fff_ffff_ffff_fff0);
+        *f::<u64>(d, TV_LIMIT) = rd(s, TV_LIMIT);
+        // m_source_column_key, m_linked_obj
+        core::ptr::copy_nonoverlapping(s.add(0x18), d.add(0x18), 0x5d - 0x18);
+        // m_collection_source = std::move(tv.m_collection_source)
+        let cs: *mut u8 = rd(s, TV_COLLECTION_SOURCE);
+        *f::<*mut u8>(s, TV_COLLECTION_SOURCE) = core::ptr::null_mut();
+        uptr_assign(d.add(TV_COLLECTION_SOURCE), cs);
+        // m_descriptor_ordering = std::move(tv.m_descriptor_ordering)
+        let old: [*mut *mut u8; 3] = rd(d, TV_DESCRIPTORS);
+        *f::<[usize; 3]>(d, TV_DESCRIPTORS) = rd(s, TV_DESCRIPTORS);
+        *f::<[usize; 3]>(s, TV_DESCRIPTORS) = [0; 3];
+        let mut p = old[0];
+        while p != old[1] {
+            if !(*p).is_null() {
+                vdelete(*p);
+            }
+            p = p.add(1);
+        }
+        if !old[0].is_null() {
+            operator_delete(old[0].cast(), old[2] as usize - old[0] as usize);
+        }
+        v_move_assign(d.add(TV_DEPENDENCIES), s.add(TV_DEPENDENCIES));
+    })
 }
 
 /// `tv = {}`: a default temporary, moved in, then destroyed.
@@ -1162,7 +1165,8 @@ pub unsafe extern "C-unwind" fn list_results_notifier_ctor2(this: *mut u8, targe
     set_vptr(this, &raw const LIST_RESULTS_NOTIFIER_VTABLE);
     sp_copy(this.add(LRN_LIST), target.add(RESULTS_COLLECTION));
     *f::<u8>(this, LRN_RUN + OPT_ENGAGED) = 0;
-    *f::<u16>(this, LRN_SORT_ORDER_ENGAGED) = 0;
+    *f::<u8>(this, LRN_SORT_ORDER_ENGAGED) = 0;
+    *f::<u8>(this, LRN_DISTINCT) = 0;
     *f::<u8>(this, LRN_SORT_ORDER) = 0;
     *f::<[u64; 2]>(this, LRN_HANDOVER_VERSION) = [u64::MAX, 0];
     *f::<[u64; 2]>(this, LRN_DELIVERED_VERSION) = [u64::MAX, 0];
