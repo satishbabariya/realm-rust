@@ -5,3 +5,4 @@ pub mod collection_notifications;
 pub(crate) mod hashtable;
 pub mod object_changeset;
 pub mod scheduler;
+pub mod weak_realm_notifier;
