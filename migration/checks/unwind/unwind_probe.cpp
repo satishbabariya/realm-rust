@@ -12829,6 +12829,288 @@ static void os_collection_checks()
     rmdir(dir.c_str());
 }
 
+#include <realm/object-store/list.hpp>
+
+static void os_list_checks()
+{
+    using namespace realm;
+    std::printf("os_list:\n");
+    char tmpl[] = "/tmp/rliXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/li.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"links", PropertyType::Object | PropertyType::Array, "B"},
+          {"embs", PropertyType::Object | PropertyType::Array, "E"},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"oints", PropertyType::Int | PropertyType::Array | PropertyType::Nullable},
+          {"bools", PropertyType::Bool | PropertyType::Array},
+          {"flts", PropertyType::Float | PropertyType::Array | PropertyType::Nullable},
+          {"dbls", PropertyType::Double | PropertyType::Array},
+          {"strs", PropertyType::String | PropertyType::Array | PropertyType::Nullable},
+          {"nstrs", PropertyType::String | PropertyType::Array},
+          {"bins", PropertyType::Data | PropertyType::Array},
+          {"dates", PropertyType::Date | PropertyType::Array},
+          {"oids", PropertyType::ObjectId | PropertyType::Array | PropertyType::Nullable},
+          {"decs", PropertyType::Decimal | PropertyType::Array},
+          {"uuids", PropertyType::UUID | PropertyType::Array | PropertyType::Nullable},
+          {"mixeds", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}, {"name", PropertyType::String}}},
+        {"C", {{"z", PropertyType::Int}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto report = [](const char* what, auto&& f) {
+        try {
+            f();
+            std::printf("    %s: ok\n", what);
+        }
+        catch (const Exception& e) {
+            std::printf("    %s: %s code %d [%s]\n", what, util::demangle(typeid(e).name()).c_str(), int(e.code()),
+                        e.what());
+        }
+    };
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tc = group.get_table("class_C");
+        ColKey cx = tb->get_column_key("x"), cn = tb->get_column_key("name");
+        realm->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 5; ++i)
+            bs.push_back(tb->create_object().set(cx, 10 - i).set(cn, std::string("n") + char('d' - i)));
+        Obj c1 = tc->create_object();
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        realm->commit_transaction();
+
+        Object oa1(realm, a1);
+        auto& os = *realm->schema().find("A");
+        auto L = [&](const char* name) {
+            return List(oa1, os.property_for_name(name));
+        };
+        List links = L("links"), embs = L("embs"), ints = L("ints"), oints = L("oints"), bools = L("bools"),
+             flts = L("flts"), dbls = L("dbls"), strs = L("strs"), bins = L("bins"), dates = L("dates"),
+             oids = L("oids"), decs = L("decs"), uuids = L("uuids"), mixeds = L("mixeds"), nstrs = L("nstrs");
+        List blank;
+        std::printf("    blank valid %d\n", blank.is_valid());
+
+        report("add outside", [&] { ints.add<int64_t>(1); });
+        report("blank get", [&] { (void)blank.get<int64_t>(0); });
+        report("blank get_table", [&] { (void)blank.get_table(); });
+
+        realm->begin_transaction();
+        auto oid = [](int i) {
+            char b[25];
+            std::snprintf(b, sizeof b, "%024x", 0x1234567 * (i + 1));
+            return ObjectId(StringData(b));
+        };
+        auto uid = [](int i) {
+            UUID::UUIDBytes raw{};
+            for (size_t k = 0; k < raw.size(); ++k)
+                raw[k] = uint8_t(k * 17 + i);
+            return UUID(raw);
+        };
+        alloc_begin();
+        for (int i = 0; i < 6; ++i) {
+            ints.add<int64_t>(i * 7 % 5 - 2);
+            oints.add<util::Optional<int64_t>>(i % 3 ? util::Optional<int64_t>(i) : util::none);
+            bools.add<bool>(i & 1);
+            flts.add<util::Optional<float>>(i % 2 ? util::Optional<float>(i * 0.5f) : util::none);
+            dbls.add<double>(i * 1.25);
+            strs.add<StringData>(i == 3 ? StringData() : StringData(std::string(i + 1, char('a' + i))));
+            bins.add<BinaryData>(BinaryData("binary", i % 4));
+            dates.add<Timestamp>(Timestamp(i * 100, i));
+            oids.add<util::Optional<ObjectId>>(i == 2 ? util::Optional<ObjectId>() : util::Optional<ObjectId>(oid(i)));
+            decs.add<Decimal128>(Decimal128(i * 3 - 4));
+            uuids.add<util::Optional<UUID>>(i == 4 ? util::Optional<UUID>() : util::Optional<UUID>(uid(i)));
+            mixeds.add<Mixed>(i % 3 == 0 ? Mixed() : i % 3 == 1 ? Mixed(int64_t(i)) : Mixed(ObjLink(tb->get_key(), bs[i % 5].get_key())));
+        }
+        alloc_end("adds");
+        alloc_begin();
+        ints.insert<int64_t>(2, 99);
+        ints.set<int64_t>(0, -5);
+        oints.insert<util::Optional<int64_t>>(0, util::none);
+        oints.set<util::Optional<int64_t>>(1, 42);
+        bools.insert<bool>(1, true);
+        bools.set<bool>(0, true);
+        flts.insert<util::Optional<float>>(3, 2.5f);
+        flts.set<util::Optional<float>>(0, util::none);
+        dbls.insert<double>(0, -1.0);
+        dbls.set<double>(2, 3.5);
+        strs.insert<StringData>(1, "inserted");
+        strs.set<StringData>(0, "set");
+        bins.insert<BinaryData>(0, BinaryData("xy", 2));
+        bins.set<BinaryData>(1, BinaryData("zzz", 3));
+        dates.insert<Timestamp>(1, Timestamp(5, 5));
+        dates.set<Timestamp>(0, Timestamp(7, 1));
+        oids.insert<util::Optional<ObjectId>>(0, oid(9));
+        oids.set<util::Optional<ObjectId>>(1, util::none);
+        decs.insert<Decimal128>(0, Decimal128("1.5"));
+        decs.set<Decimal128>(1, Decimal128(7));
+        uuids.insert<util::Optional<UUID>>(0, uid(9));
+        uuids.set<util::Optional<UUID>>(2, util::none);
+        mixeds.insert<Mixed>(0, Mixed("str"));
+        mixeds.set<Mixed>(1, Mixed(2.5));
+        alloc_end("insert+set");
+        nstrs.add<StringData>("x");
+        report("set null nullable", [&] { strs.set<StringData>(0, StringData()); });
+        report("set null non-nullable", [&] { nstrs.set<StringData>(0, StringData()); });
+        report("add null non-nullable", [&] { nstrs.add<StringData>(StringData()); });
+        report("insert oob", [&] { ints.insert<int64_t>(100, 1); });
+        report("set oob", [&] { dbls.set<double>(100, 1); });
+
+        // Links: Obj, ObjKey and the Mixed/any forms.
+        alloc_begin();
+        for (int i = 0; i < 3; ++i)
+            links.add(bs[i]);
+        links.insert(0, bs[3]);
+        links.set(1, bs[4]);
+        links.add<ObjKey>(bs[0].get_key());
+        links.insert<ObjKey>(2, bs[1].get_key());
+        links.set<ObjKey>(3, bs[2].get_key());
+        alloc_end("link writes");
+        report("add wrong table", [&] { links.add(c1); });
+        report("insert wrong table", [&] { links.insert(0, c1); });
+        report("set wrong table", [&] { links.set(0, c1); });
+        report("add_embedded links", [&] { links.add_embedded(); });
+        alloc_begin();
+        Obj e0 = embs.add_embedded();
+        e0.set("e", 1);
+        embs.insert_embedded(0).set("e", 2);
+        embs.set_embedded(1).set("e", 3);
+        alloc_end("embedded");
+        report("add existing embedded", [&] { embs.add<ObjKey>(e0.get_key()); });
+        report("set existing embedded", [&] { embs.set<ObjKey>(0, e0.get_key()); });
+        report("insert_embedded oob", [&] { embs.insert_embedded(10); });
+        links.insert_any(0, Mixed(bs[2].get_key()));
+        links.set_any(1, Mixed(bs[3].get_key()));
+        ints.insert_any(0, Mixed(int64_t(123)));
+        ints.set_any(1, Mixed(int64_t(321)));
+        ints.move(0, 3);
+        ints.swap(1, 4);
+        ints.remove(2);
+        dbls.remove_all();
+        dbls.add<double>(8.0);
+        report("move oob", [&] { ints.move(0, 99); });
+        realm->commit_transaction();
+
+        auto dump = [&](const char* name, List& l) {
+            std::string o;
+            for (size_t i = 0; i < l.size(); ++i)
+                o += l.get_any(i).to_string(100) + " ";
+            std::printf("    %s [%zu]: %s\n", name, l.size(), o.c_str());
+        };
+        for (auto* p : {&links, &embs, &ints, &oints, &bools, &flts, &dbls, &strs, &bins, &dates, &oids, &decs, &uuids,
+                        &mixeds})
+            dump(p->get_type() == PropertyType::Object ? "objs" : "list", *p);
+
+        // Typed reads and finds.
+        alloc_begin();
+        std::printf("    get i %lld oi %s b %d f %s d %g\n", (long long)ints.get<int64_t>(0),
+                    oints.get<util::Optional<int64_t>>(0) ? "set" : "none", bools.get<bool>(1),
+                    flts.get<util::Optional<float>>(1) ? "set" : "none", dbls.get<double>(0));
+        std::printf("    get s '%s' bin %zu t %lld oid %s dec %s uuid %s\n", std::string(strs.get<StringData>(2)).c_str(),
+                    bins.get<BinaryData>(1).size(), (long long)dates.get<Timestamp>(0).get_seconds(),
+                    oids.get<util::Optional<ObjectId>>(0)->to_string().c_str(), decs.get<Decimal128>(0).to_string().c_str(),
+                    uuids.get<util::Optional<UUID>>(0)->to_string().c_str());
+        std::printf("    get mixed %s key %lld obj x %lld\n", mixeds.get<Mixed>(1).to_string(100).c_str(),
+                    (long long)links.get<ObjKey>(0).value, (long long)links.get<Obj>(1).get<Int>(cx));
+        alloc_end("typed gets");
+        std::printf("    find i %zu oi %zu b %zu f %zu d %zu s %zu snull %zu bin %zu t %zu\n", ints.find<int64_t>(321),
+                    oints.find<util::Optional<int64_t>>(util::none), bools.find<bool>(false),
+                    flts.find<util::Optional<float>>(2.5f), dbls.find<double>(8.0), strs.find<StringData>("inserted"),
+                    strs.find<StringData>(StringData()), bins.find<BinaryData>(BinaryData("zzz", 3)),
+                    dates.find<Timestamp>(Timestamp(5, 5)));
+        std::printf("    find oid %zu dec %zu uuid %zu unull %zu mixed %zu mnull %zu key %zu obj %zu objc %zu\n",
+                    oids.find<util::Optional<ObjectId>>(oid(9)), decs.find<Decimal128>(Decimal128(7)),
+                    uuids.find<util::Optional<UUID>>(uid(9)), uuids.find<util::Optional<UUID>>(util::none),
+                    mixeds.find<Mixed>(Mixed(2.5)), mixeds.find<Mixed>(Mixed()), links.find<ObjKey>(bs[1].get_key()),
+                    links.find(bs[2]), links.find(bs[4]));
+        std::printf("    find_any %zu %zu get_object %lld prim %d\n", ints.find_any(Mixed(int64_t(321))),
+                    links.find_any(Mixed(bs[0].get_key())), (long long)links.get_object(0).get_key().value,
+                    ints.get_object(0).is_valid());
+        report("get oob", [&] { (void)ints.get<int64_t>(50); });
+        report("get obj oob", [&] { (void)links.get<Obj>(50); });
+        report("get key oob", [&] { (void)links.get<ObjKey>(50); });
+        report("get mixed oob", [&] { (void)mixeds.get<Mixed>(50); });
+        report("find obj wrong table", [&] { (void)links.find(c1); });
+        report("get_table prim", [&] { (void)ints.get_table(); });
+        report("find query prim", [&] { (void)ints.find(Query()); });
+
+        // Queries.
+        alloc_begin();
+        {
+            std::printf("    table %s query count %zu\n", links.get_table()->get_name().data(), links.get_query().count());
+            size_t f1 = links.find(Query(tb->where().equal(cx, 8)));
+            size_t f2 = links.find(Query(tb->where().equal(cx, 1000)));
+            Results r = links.filter(tb->where().greater(cx, 7));
+            std::string o;
+            for (size_t i = 0; i < r.size(); ++i)
+                o += std::to_string(r.get(i).get<Int>(cx)) + " ";
+            std::printf("    find q %zu %zu filter: %s\n", f1, f2, o.c_str());
+        }
+        alloc_end("queries");
+
+        // Comparison, hash, copies, freeze.
+        List links2 = L("links");
+        List a2links(realm, a2, ta->get_column_key("links"));
+        std::printf("    eq %d %d %d hash-eq %d\n", links == links2, links == a2links, links == ints,
+                    std::hash<List>()(links) == std::hash<List>()(links2));
+        alloc_begin();
+        {
+            List cp(links);
+            List mv(std::move(cp));
+            cp = ints;
+            mv = std::move(cp);
+            std::printf("    cp valid %d mv size %zu\n", cp.is_valid(), mv.size());
+            List cp2(links);
+            List mv2(std::move(cp2));
+            object_store::Collection* volatile base = &mv2; // keep the calls virtual
+            std::printf("    virtual get_any %s find_any %zu\n", base->get_any(0).to_string(100).c_str(),
+                        base->find_any(Mixed(bs[0].get_key())));
+            report("copy outside", [&] { mv2.add(bs[0]); });
+        }
+        alloc_end("copy+move");
+        {
+            auto frozen = realm->freeze();
+            List fl = links.freeze(frozen);
+            std::printf("    frozen valid %d size %zu frozen %d\n", fl.is_valid(), fl.size(), fl.is_frozen());
+            object_store::Collection* volatile fb = &fl;
+            std::printf("    frozen virtual get_any %s\n", fb->get_any(0).to_string(100).c_str());
+            report("frozen add", [&] { fl.add(bs[0]); });
+            frozen->close();
+        }
+
+        // Deletes.
+        realm->begin_transaction();
+        alloc_begin();
+        links.delete_at(0);
+        ints.delete_at(0);
+        embs.delete_all();
+        strs.delete_all();
+        alloc_end("deletes");
+        std::printf("    after deletes links %zu b %zu ints %zu embs %zu strs %zu\n", links.size(), tb->size(),
+                    ints.size(), embs.size(), strs.size());
+        links.delete_all();
+        std::printf("    delete_all links %zu b %zu\n", links.size(), tb->size());
+        realm->commit_transaction();
+        realm->close();
+        holder->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -16140,6 +16422,7 @@ int main()
     object_notifier_checks();
     list_notifier_checks();
     os_collection_checks();
+    os_list_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();

@@ -50,6 +50,8 @@ extern "C-unwind" {
     fn table_batch_erase_rows(t: *mut u8, keys: *const u8);
     #[link_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
     fn update_unresolved(vec: *mut u8, tree: *const u8);
+    #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
+    fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
     #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
     fn virtual2real_vec(vec: *const u8, ndx: usize) -> usize;
 }
@@ -309,12 +311,59 @@ unsafe fn lnk_update_if_needed(this: *mut u8) -> i32 {
 }
 
 /// `LnkLst::size()` (inline)
-unsafe fn lnk_size(this: *mut u8) -> usize {
+pub(crate) unsafe fn lnk_size(this: *mut u8) -> usize {
     lnk_update_if_needed(this);
     let sz = size::<KeyE>(list(this));
     let start: usize = rd(unres(this), 0);
     let finish: usize = rd(unres(this), 8);
     sz - (finish - start) / 8
+}
+
+/// `ObjKey LnkLst::get(size_t ndx) const` (inline): the bounds check against
+/// `size()`, then the tree entry at the real index.
+pub(crate) unsafe fn lnk_get(this: *mut u8, ndx: usize) -> i64 {
+    let sz = lnk_size(this);
+    super::validate_index(this, super::MSG_GET, ndx, sz);
+    bpt::get::<KeyE>(tree(list(this)), virtual2real_vec(unres(this), ndx))
+}
+
+/// The check `LnkLst::insert` and `LnkLst::set` (inline) start with:
+/// `get_target_table()->is_embedded() && value != ObjKey()` throws.
+unsafe fn lnk_check_not_embedded(this: *mut u8, value: i64) {
+    let l = list(this);
+    let tt = obj_get_target_table(obj(l), col_key(l));
+    if crate::obj::table_is_embedded(table_ref_arrow(&tt)) && value != -1 {
+        let prop = collection_base_get_property_name(this);
+        let class_name = crate::obj::table_get_class_name(table_ref_arrow(&(*(obj(l) as *const Obj)).table));
+        crate::obj::throw_illegal_operation_fmt(
+            c"Cannot insert an already managed object into list of embedded objects '%1.%2'",
+            &[crate::obj::set::string_printable(class_name), crate::obj::set::string_printable(prop)],
+        );
+    }
+}
+
+/// `void LnkLst::insert(size_t ndx, ObjKey value)` (inline)
+pub(crate) unsafe fn lnk_insert(this: *mut u8, ndx: usize, value: i64) {
+    lnk_check_not_embedded(this, value);
+    lnk_update_if_needed(this);
+    super::insert::<KeyE>(list(this), virtual2real_vec(unres(this), ndx), value);
+    update_unresolved(unres(this), tree(list(this)));
+}
+
+/// `ObjKey LnkLst::set(size_t ndx, ObjKey value)` (inline)
+pub(crate) unsafe fn lnk_set(this: *mut u8, ndx: usize, value: i64) -> i64 {
+    lnk_check_not_embedded(this, value);
+    lnk_update_if_needed(this);
+    super::set::<KeyE>(list(this), virtual2real_vec(unres(this), ndx), value)
+}
+
+/// `Obj LnkLst::get_object(size_t ndx) const` (inline): the key first, then
+/// `get_target_table()->get_object(key)`.
+pub(crate) unsafe fn lnk_get_object(this: *mut u8, ndx: usize) -> Obj {
+    let key = lnk_get(this, ndx);
+    let l = list(this);
+    let tt = obj_get_target_table(obj(l), col_key(l));
+    crate::obj::table_get_object(table_ref_arrow(&tt), key)
 }
 
 /// `Table& t = *get_target_table(); t.is_embedded() ? t.create_linked_object()

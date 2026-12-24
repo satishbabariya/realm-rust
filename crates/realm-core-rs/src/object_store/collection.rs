@@ -32,13 +32,13 @@ core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 // Layout
 // ---------------------------------------------------------------------------
 
-const REALM: usize = 0x08;
-const TYPE: usize = 0x18;
-const COLL: usize = 0x20;
+pub(super) const REALM: usize = 0x08;
+pub(super) const TYPE: usize = 0x18;
+pub(super) const COLL: usize = 0x20;
 const SCHEMA: usize = 0x30;
 const NOTIFIER: usize = 0x38;
-const EMBEDDED: usize = 0x48;
-const COLLECTION_SIZE: usize = 0x50;
+pub(super) const EMBEDDED: usize = 0x48;
+pub(super) const COLLECTION_SIZE: usize = 0x50;
 const _: () = assert!(NOTIFIER + 16 == EMBEDDED && EMBEDDED + 8 == COLLECTION_SIZE);
 
 /// `Realm::m_schema`.
@@ -66,8 +66,8 @@ const VS_SIZE: usize = 0x10;
 const VS_INSERT_COLLECTION: usize = 0x30;
 const VS_SET_COLLECTION: usize = 0x38;
 const VS_CLONE_COLLECTION: usize = 0x88;
-const VS_GET_OBJ: usize = 0xa8;
-const VS_GET_COL_KEY: usize = 0xb0;
+pub(super) const VS_GET_OBJ: usize = 0xa8;
+pub(super) const VS_GET_COL_KEY: usize = 0xb0;
 const VS_IS_ATTACHED: usize = 0xd0;
 const VS_GET_DICTIONARY: usize = 0xe8;
 const VS_GET_LIST: usize = 0xf0;
@@ -82,9 +82,9 @@ const MIXED_LINK_KEY: usize = 8;
 const MIXED_LINK_TABLE: usize = 16;
 
 /// `sizeof(Obj)`, `sizeof(Results)`, `sizeof(Query)`.
-const OBJ_SIZE: usize = 0x40;
+pub(super) const OBJ_SIZE: usize = 0x40;
 const RESULTS_SIZE: usize = 0x2d0;
-const QUERY_SIZE: usize = 0x88;
+pub(super) const QUERY_SIZE: usize = 0x88;
 
 /// `make_shared<ListNotifier>`'s block: counts (0x10) + `ListNotifier` (0x258).
 const NOTIFIER_BLOCK: usize = 0x268;
@@ -174,33 +174,39 @@ extern "C" {
 }
 
 #[inline]
-unsafe fn f<T>(p: *const u8, off: usize) -> *mut T {
+pub(super) unsafe fn f<T>(p: *const u8, off: usize) -> *mut T {
     p.add(off) as *mut T
 }
 
-unsafe fn set_vptr(this: *mut u8, vt: *const u8) {
+pub(super) unsafe fn set_vptr(this: *mut u8, vt: *const u8) {
     *(this as *mut *const u8) = vt.add(16);
 }
 
-unsafe fn realm(this: *const u8) -> *mut u8 {
+pub(super) unsafe fn realm(this: *const u8) -> *mut u8 {
     *f::<*mut u8>(this, REALM)
 }
 
-unsafe fn coll(this: *const u8) -> *mut u8 {
+pub(super) unsafe fn coll(this: *const u8) -> *mut u8 {
     *f::<*mut u8>(this, COLL)
 }
 
 /// A pointer-sized virtual slot of a C++ object.
-unsafe fn vslot<F: Copy>(obj: *const u8, off: usize) -> F {
+pub(super) unsafe fn vslot<F: Copy>(obj: *const u8, off: usize) -> F {
     let vt = *(obj as *const *const u8);
     *(vt.add(off) as *const F)
 }
 
-unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
+/// `m_type == PropertyType::Object`: `operator==` on `PropertyType` ignores
+/// the `Indexed`/`Nullable` flag bits.
+pub(super) unsafe fn is_object(this: *const u8) -> bool {
+    ((*f::<u16>(this, TYPE) as u32 ^ PROPERTY_TYPE_OBJECT) & PROPERTY_TYPE_COMPARE_MASK) == 0
+}
+
+pub(super) unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
     vslot::<unsafe extern "C-unwind" fn(*const u8) -> *const u8>(c, VS_GET_OBJ)(c)
 }
 
-unsafe fn cb_get_col_key(c: *const u8) -> i64 {
+pub(super) unsafe fn cb_get_col_key(c: *const u8) -> i64 {
     vslot::<unsafe extern "C-unwind" fn(*const u8) -> i64>(c, VS_GET_COL_KEY)(c)
 }
 
@@ -215,7 +221,7 @@ unsafe fn element_type(col: i64) -> u16 {
 }
 
 /// `CollectionBase::get_target_table()` (inline): `get_obj().get_target_table(get_col_key())`.
-unsafe fn cb_get_target_table(c: *const u8) -> TableRefRepr {
+pub(super) unsafe fn cb_get_target_table(c: *const u8) -> TableRefRepr {
     let obj = cb_get_obj(c);
     let col = cb_get_col_key(c);
     obj_get_target_table(obj, col)
@@ -510,7 +516,7 @@ pub unsafe extern "C-unwind" fn collection_is_valid(this: *const u8) -> bool {
     is_valid(this)
 }
 
-unsafe fn verify_attached(this: *const u8) {
+pub(super) unsafe fn verify_attached(this: *const u8) {
     if !is_valid(this) {
         throw_not_attached(this);
     }
@@ -520,7 +526,7 @@ pub unsafe extern "C-unwind" fn collection_verify_attached(this: *const u8) {
     verify_attached(this)
 }
 
-unsafe fn verify_in_transaction(this: *const u8) {
+pub(super) unsafe fn verify_in_transaction(this: *const u8) {
     verify_attached(this);
     if !realm_is_in_transaction(realm(this)) {
         use crate::exceptions::WrongTransactionState as E;
@@ -776,7 +782,7 @@ unsafe fn results_with(ret: *mut u8, this: *const u8, make_sort: impl FnOnce(*mu
 }
 
 /// `SortDescriptor()`: the vptr and empty vectors.
-unsafe fn sort_descriptor_default(p: *mut u8) {
+pub(super) unsafe fn sort_descriptor_default(p: *mut u8) {
     core::ptr::write_bytes(p, 0, L::SortDescriptor_SIZE);
     *(p as *mut *const u8) = (&raw const crate::sort_descriptor::SORT_DESCRIPTOR_VTABLE).cast::<u8>().add(16);
 }

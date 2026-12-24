@@ -549,7 +549,7 @@ pub(crate) unsafe fn obj_new(t: TRef, mem: MemRef, key: i64, row: usize) -> Obj 
 // Exceptions
 // ---------------------------------------------------------------------------
 
-unsafe fn throw_logic_like(code: i32, msg: &[u8], vtable: *const u8, ti: *const u8, d1: unsafe extern "C" fn(*mut u8), ia: bool) -> ! {
+pub(crate) unsafe fn throw_logic_like(code: i32, msg: &[u8], vtable: *const u8, ti: *const u8, d1: unsafe extern "C" fn(*mut u8), ia: bool) -> ! {
     let pe = PendingException::new(L::Exception_SIZE);
     let e = pe.ptr();
     if ia {
