@@ -11891,6 +11891,119 @@ static void class_checks()
     std::printf("    realm use_count after %ld\n", realm.use_count());
 }
 
+// object-store/impl/weak_realm_notifier.cpp
+#include <realm/object-store/impl/weak_realm_notifier.hpp>
+
+namespace {
+struct QueueScheduler final : realm::util::Scheduler {
+    std::vector<realm::util::UniqueFunction<void()>> pending;
+    bool on_thread = true;
+    bool throw_on_invoke = false;
+    int id = 0;
+    void invoke(realm::util::UniqueFunction<void()>&& f) override
+    {
+        if (throw_on_invoke)
+            throw std::runtime_error("invoke threw");
+        pending.push_back(std::move(f));
+    }
+    bool is_on_thread() const noexcept override
+    {
+        return on_thread;
+    }
+    bool is_same_as(const Scheduler* other) const noexcept override
+    {
+        auto o = dynamic_cast<const QueueScheduler*>(other);
+        return o && o->id == id;
+    }
+    bool can_invoke() const noexcept override
+    {
+        return false;
+    }
+    int run()
+    {
+        auto fs = std::move(pending);
+        pending.clear();
+        for (auto& f : fs)
+            f();
+        return int(fs.size());
+    }
+};
+} // namespace
+
+static void weak_realm_notifier_checks()
+{
+    using namespace realm;
+    using _impl::WeakRealmNotifier;
+    std::printf("weak_realm_notifier:\n");
+    check(sizeof(WeakRealmNotifier) == 48, "sizeof(WeakRealmNotifier)");
+    char tmpl[] = "/tmp/rwnXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto sched = std::make_shared<QueueScheduler>();
+    sched->id = 1;
+    auto same = std::make_shared<QueueScheduler>();
+    same->id = 1;
+    auto other = std::make_shared<QueueScheduler>();
+    other->id = 2;
+    RealmConfig cfg;
+    cfg.path = dir + "/wn.realm";
+    cfg.schema = Schema{{"T", {{"v", PropertyType::Int}}}};
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = sched;
+    auto realm = Realm::get_shared_realm(cfg);
+    // A second Realm on the same file keeps the coordinator (and its
+    // commit-helper thread, whose exit frees 16 bytes at a racy point)
+    // alive until the allocation log is closed.
+    RealmConfig cfg2 = cfg;
+    cfg2.scheduler = util::Scheduler::make_dummy();
+    auto holder = Realm::get_shared_realm(cfg2);
+    alloc_begin();
+    {
+        long base = realm.use_count();
+        long sbase = sched.use_count();
+        WeakRealmNotifier n(realm, true);
+        WeakRealmNotifier n2(realm, false);
+        std::printf("    use_count realm +%ld sched +%ld | for_realm %d %d | expired %d | realm() same %d\n",
+                    realm.use_count() - base, sched.use_count() - sbase, n.is_for_realm(realm.get()),
+                    n.is_for_realm(nullptr), n.expired(), n.realm().get() == realm.get());
+        std::printf("    cached: same %d same-id %d other %d null %d | uncached same %d\n",
+                    n.is_cached_for_scheduler(sched), n.is_cached_for_scheduler(same),
+                    n.is_cached_for_scheduler(other), n.is_cached_for_scheduler(nullptr),
+                    n2.is_cached_for_scheduler(sched));
+        std::printf("    on_thread %d", n.scheduler_is_on_thread());
+        sched->on_thread = false;
+        std::printf(" off %d\n", n.scheduler_is_on_thread());
+        sched->on_thread = true;
+        n.notify();
+        n2.notify();
+        std::printf("    pending %zu sched +%ld\n", sched->pending.size(), sched.use_count() - sbase);
+        std::printf("    ran %d\n", sched->run());
+        n.bind_to_scheduler();
+        std::printf("    rebind sched +%ld\n", sched.use_count() - sbase);
+        sched->throw_on_invoke = true;
+        try {
+            n.notify();
+            std::printf("    notify: no throw\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("    notify: %s | pending %zu\n", e.what(), sched->pending.size());
+        }
+        sched->throw_on_invoke = false;
+        n.notify();
+        WeakRealmNotifier* n3 = new WeakRealmNotifier(realm, true);
+        auto keep_sched = sched;
+        realm->close();
+        realm.reset();
+        std::printf("    after reset: expired %d %d | realm() null %d\n", n.expired(), n3->expired(), !n.realm());
+        std::printf("    ran after reset %d\n", sched->run());
+        n3->notify();
+        delete n3;
+        std::printf("    ran after delete %d\n", sched->run());
+    }
+    alloc_end("weak_realm_notifier");
+    holder->close();
+}
+
 
 static void notification_token_checks()
 {
@@ -13870,6 +13983,7 @@ int main()
     object_changeset_checks();
     scheduler_checks();
     class_checks();
+    weak_realm_notifier_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

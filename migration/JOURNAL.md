@@ -4538,3 +4538,33 @@ symbols.
   It prints the full allocation log.
 - Controls caught: `did_create` always false, the constructor's realm release
   skipped on throw, and `create_object()` passing key 7 instead of null.
+
+## Unit 108 — object-store/impl/weak_realm_notifier.cpp
+
+`_impl::WeakRealmNotifier` is `{weak_ptr<Realm>, void* key, bool cache,
+shared_ptr<Scheduler>}` (48 bytes). The code is in
+`src/object_store/weak_realm_notifier.rs`. Rust supplies the 8 exported
+members plus the local `UniqueFunction` callable that `notify()` creates. The
+rest of the object's weak comdats have other linked definers.
+
+- The constructor copies the weak_ptr and then inlines `bind_to_scheduler()`:
+  lock the realm, copy `Realm::m_scheduler` (+0x180), and release the old
+  scheduler and the locked realm. `REALM_ASSERT(!m_scheduler)` is compiled
+  out. A null or expired realm makes GCC emit `mov 0x180,%rax; ud2`, so the
+  port traps with `ud2` as well.
+- In `notify()` the order matters: the captured weak_ptr is add-ref'd before
+  `operator new(24)` for `SpecificImpl<lambda>` (`{vptr, weak_ptr}`), and is
+  released if the allocation throws. The local `UniqueFunction` is destroyed
+  through slot 1 after `invoke` returns or throws. The callable's vtable
+  (`[0, TI, D1, D0, call]`), typeinfo and `*`-name are local `global_asm!`
+  data. `UniqueFunction<void()>::Impl`'s typeinfo is a `.weak` reference.
+- Probe gotcha: closing the last Realm on a path destroys the coordinator. Its
+  commit-helper thread then exits and frees its 16-byte `std::thread` state
+  on that thread, at a racy point in the main thread's allocation log. The
+  probe `weak_realm_notifier_checks()` keeps a second Realm on the same file
+  open until the log is closed. It uses a queueing test scheduler to cover
+  notify before and after the realm dies, invoke throwing, rebinding, the
+  cached/uncached matrix and `scheduler_is_on_thread`.
+- Controls caught: `is_cached_for_scheduler` ignoring `m_cache`, rebinding
+  without releasing the old scheduler, and the capture missing its weak
+  add-ref.
