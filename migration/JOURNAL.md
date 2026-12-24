@@ -5015,3 +5015,37 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   aggregates, both sorts, snapshot, nested accessors, insert/set collection,
   and re-adding a callback after all callbacks were removed (the notifier is
   replaced).
+
+## Unit 119: object-store/list.cpp
+
+- `realm::List` is ported in `object_store/list.rs`. It adds no fields to
+  `Collection`; every member runs `verify_attached` or
+  `verify_in_transaction` and forwards to the core list at `m_coll_base`
+  (offset 0 of the `CollectionBase` object, so `as<T>()` is the pointer).
+  `as<Obj>()` and `as<ObjKey>()` are both the `LnkLst`. The vtable and RTTI
+  come from `gen_rtti.py` (`list_rtti.s`).
+- The 80 primitive template instances (`get`/`find`/`add`/`insert`/`set` for
+  16 element types) come from one macro, `list_prim!`, that builds the
+  mangled name with `concat!` and calls the `lst::` generics. The `ObjKey`,
+  `Obj` and `Mixed` instances are written by hand.
+- `list.o` inlines `LnkLst::get`, `insert`, `set` and `get_object` (header
+  inline). These are now `pub(crate)` mirrors in `lst/links.rs`
+  (`lnk_get`, `lnk_insert`, `lnk_set`, `lnk_get_object`), including the
+  "Cannot insert an already managed object into list of embedded objects"
+  check. `list.o` was also the only weak definer of
+  `util::format<StringData, StringData>`, which is exported here.
+- `get<Obj>` gets the target table (virtual `get_obj`/`get_col_key`) before
+  the key; `get_object` (`LnkLst::get_object`) gets the key first.
+- `filter()` builds the `Results` arguments right to left (default sort
+  descriptor, `get_query().and_query(q)` copied into the `optional<Query>`,
+  `dynamic_pointer_cast<LnkLst>`, realm copy) and destroys them in the order
+  realm, collection, optional query, the `get_query()` temporary, sort
+  descriptor. A `Query` is not relocatable either: the first version
+  destroyed the temporary through `mem::replace`, which moved it, and
+  `~Query` freed a stack address.
+- Probe `os_list_checks()` writes, reads and finds every element type,
+  covers the `Obj`/`ObjKey`/`Mixed` paths, the embedded-object calls and
+  their errors, `insert_any`/`set_any`, move/swap/remove, queries, `filter`,
+  `==`, `std::hash`, copy/move/assign, `freeze` and the delete calls.
+  (`insert_any` of a string into an int list writes the string's pointer as
+  an int, so the probe leaves it out.)

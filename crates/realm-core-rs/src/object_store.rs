@@ -15,4 +15,5 @@ pub mod index_set;
 pub mod object_notifier;
 pub mod list_notifier;
 pub mod collection;
+pub mod list;
 pub mod weak_realm_notifier;
