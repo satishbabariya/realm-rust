@@ -2087,7 +2087,7 @@ pub unsafe extern "C-unwind" fn iterator_go(it: *mut u8, abs_pos: usize) {
 }
 
 /// `throw OutOfBounds(msg, index, size)`
-unsafe fn throw_out_of_bounds(msg: &[u8], index: usize, size: usize) -> ! {
+pub(crate) unsafe fn throw_out_of_bounds(msg: &[u8], index: usize, size: usize) -> ! {
     use crate::exceptions::OutOfBounds;
     let pe = PendingException::new(L::OutOfBounds_SIZE);
     crate::exceptions::out_of_bounds_c1(pe.ptr(), msg.len(), msg.as_ptr(), index, size);

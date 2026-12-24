@@ -1201,3 +1201,44 @@ pub(crate) unsafe fn index_set_for_each_range(s: *const Set, mut f: impl FnMut(u
         c = c.add(1);
     }
 }
+
+/// `set.as_indexes()` walked lazily, one index at a time, as
+/// `IndexSet::IndexIterator` does (for algorithms such as
+/// `std::set_intersection` over two sets).
+pub(crate) struct Indexes {
+    c: *const Chunk,
+    ce: *const Chunk,
+    p: *const Pair,
+    v: usize,
+    end: usize,
+}
+impl Indexes {
+    pub(crate) unsafe fn new(set: *const Set) -> Self {
+        Indexes { c: (*set).b, ce: (*set).e, p: core::ptr::null(), v: 0, end: 0 }
+    }
+}
+impl Iterator for Indexes {
+    type Item = usize;
+    fn next(&mut self) -> Option<usize> {
+        unsafe {
+            loop {
+                if self.v < self.end {
+                    let r = self.v;
+                    self.v += 1;
+                    return Some(r);
+                }
+                if self.c == self.ce {
+                    return None;
+                }
+                self.p = if self.p.is_null() { (*self.c).data.b } else { self.p.add(1) };
+                if self.p == (*self.c).data.e as *const Pair {
+                    self.c = self.c.add(1);
+                    self.p = core::ptr::null();
+                    continue;
+                }
+                self.v = (*self.p).first;
+                self.end = (*self.p).second;
+            }
+        }
+    }
+}

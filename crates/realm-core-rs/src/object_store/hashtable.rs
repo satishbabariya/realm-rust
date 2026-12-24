@@ -41,6 +41,14 @@ pub(crate) trait Kind {
     const KEY32: bool = false;
     /// Destroy the node's value beyond its key (nothing for a set).
     unsafe fn destroy_value(_n: *mut u8) {}
+    /// The hash code of a node that does not cache it: the key itself for
+    /// the integer keys, `Mixed::hash()` for a `Mixed` key.
+    unsafe fn uncached_hash(n: *const u8) -> u64
+    where
+        Self: Sized,
+    {
+        key_of::<Self>(n)
+    }
 }
 
 /// `std::unordered_set<ObjKey>` / `std::unordered_set<ColKey>`: 24-byte nodes.
@@ -75,11 +83,11 @@ unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
 }
 
 #[inline]
-unsafe fn bucket_count(h: *const u8) -> usize {
+pub(crate) unsafe fn bucket_count(h: *const u8) -> usize {
     rd(h, H_BUCKET_COUNT)
 }
 #[inline]
-unsafe fn buckets(h: *const u8) -> *mut *mut u8 {
+pub(crate) unsafe fn buckets(h: *const u8) -> *mut *mut u8 {
     rd(h, H_BUCKETS)
 }
 #[inline]
@@ -107,11 +115,11 @@ pub(crate) unsafe fn key_of<K: Kind>(n: *const u8) -> u64 {
     }
 }
 #[inline]
-unsafe fn hash<K: Kind>(n: *const u8) -> u64 {
+pub(crate) unsafe fn hash<K: Kind>(n: *const u8) -> u64 {
     if K::CACHED {
         rd(n, K::N_HASH)
     } else {
-        key_of::<K>(n)
+        K::uncached_hash(n)
     }
 }
 #[inline]
@@ -276,7 +284,7 @@ pub(crate) unsafe fn insert_unique_node<K: Kind>(h: *mut u8, mut bkt: usize, cod
 }
 
 /// `_Scoped_node`: deallocates a built node if inserting it throws.
-struct ScopedNode<K: Kind>(*mut u8, core::marker::PhantomData<K>);
+pub(crate) struct ScopedNode<K: Kind>(pub(crate) *mut u8, pub(crate) core::marker::PhantomData<K>);
 impl<K: Kind> Drop for ScopedNode<K> {
     fn drop(&mut self) {
         unsafe { deallocate_node::<K>(self.0) }
@@ -597,5 +605,151 @@ impl<K: Kind> Drop for OnUnwindTable<K> {
             clear::<K>(self.0);
             deallocate_buckets(self.0);
         }
+    }
+}
+
+/// `_M_find_before_node(bkt, k, code)` with the key test `eq(node)` (a key
+/// that is not a plain integer, such as `Mixed`).
+pub(crate) unsafe fn find_before_by<K: Kind>(h: *const u8, bkt: usize, mut eq: impl FnMut(*const u8) -> bool) -> *mut u8 {
+    let mut prev = *buckets(h).add(bkt);
+    if prev.is_null() {
+        return null_mut();
+    }
+    let mut p = next(prev);
+    loop {
+        if eq(p) {
+            return prev;
+        }
+        let nx = next(p);
+        if nx.is_null() || hash::<K>(nx) as usize % bucket_count(h) != bkt {
+            return null_mut();
+        }
+        prev = p;
+        p = nx;
+    }
+}
+
+/// `find(k)` with the key test `eq(node)` and the key's hash `code()`: with
+/// the small-size threshold at 0, an empty table is scanned (nothing is
+/// hashed), any other goes through the bucket.
+pub(crate) unsafe fn find_by<K: Kind>(h: *const u8, code: impl FnOnce() -> u64, eq: impl FnMut(*const u8) -> bool) -> *mut u8 {
+    if len(h) == 0 {
+        return null_mut();
+    }
+    let c = code();
+    let prev = find_before_by::<K>(h, c as usize % bucket_count(h), eq);
+    if prev.is_null() {
+        null_mut()
+    } else {
+        next(prev)
+    }
+}
+
+/// `_M_update_bbegin()`: the bucket of the first node points at the
+/// before-begin node.
+unsafe fn update_bbegin<K: Kind>(h: *mut u8) {
+    let b = begin(h);
+    if !b.is_null() {
+        *buckets(h).add(hash::<K>(b) as usize % bucket_count(h)) = before_begin(h);
+    }
+}
+
+/// `swap(other)`: the policies, the buckets (a table on its single bucket
+/// keeps it), the counts and the node lists; then each table's first bucket
+/// is pointed at its own before-begin node.
+pub(crate) unsafe fn swap<K: Kind>(h: *mut u8, x: *mut u8) {
+    let p = rd::<[u64; 2]>(h, H_POLICY);
+    wr(h, H_POLICY, rd::<[u64; 2]>(x, H_POLICY));
+    wr(x, H_POLICY, p);
+    let h_single = buckets(h) as *mut u8 == h.add(H_SINGLE_BUCKET);
+    let x_single = buckets(x) as *mut u8 == x.add(H_SINGLE_BUCKET);
+    if h_single {
+        if !x_single {
+            wr(h, H_BUCKETS, buckets(x));
+            wr(x, H_BUCKETS, x.add(H_SINGLE_BUCKET));
+        }
+    } else if x_single {
+        wr(x, H_BUCKETS, buckets(h));
+        wr(h, H_BUCKETS, h.add(H_SINGLE_BUCKET));
+    } else {
+        let b = buckets(h);
+        wr(h, H_BUCKETS, buckets(x));
+        wr(x, H_BUCKETS, b);
+    }
+    for off in [H_BUCKET_COUNT, H_BEFORE_BEGIN, H_ELEMENT_COUNT, H_SINGLE_BUCKET] {
+        let a = rd::<usize>(h, off);
+        wr(h, off, rd::<usize>(x, off));
+        wr(x, off, a);
+    }
+    update_bbegin::<K>(h);
+    update_bbegin::<K>(x);
+}
+
+/// `operator=(const _Hashtable&)` (`_M_assign_elements`): the buckets are
+/// reallocated when the counts differ (else zeroed), the element count and
+/// policy copied, then `_M_assign` copies the nodes in order, reusing this
+/// table's old nodes first (`_ReuseOrAllocNode`) and freeing any left over;
+/// the old buckets are freed last. `copy_node(dst, src)` copies a node's key
+/// and value over `dst` (both trivially copyable here).
+pub(crate) unsafe fn copy_assign<K: Kind>(h: *mut u8, src: *const u8, copy_node: unsafe fn(*mut u8, *const u8)) {
+    if h as *const u8 == src {
+        return;
+    }
+    let former_count = bucket_count(h);
+    let mut former: *mut *mut u8 = null_mut();
+    if former_count != bucket_count(src) {
+        former = buckets(h);
+        // _M_allocate_buckets on a count other than 1 never touches the
+        // single bucket; a count of 1 resets it.
+        let b = allocate_buckets(h, bucket_count(src));
+        wr(h, H_BUCKETS, b);
+        wr(h, H_BUCKET_COUNT, bucket_count(src));
+    } else {
+        core::ptr::write_bytes(buckets(h).cast::<u8>(), 0, bucket_count(h) * 8);
+    }
+    wr(h, H_ELEMENT_COUNT, len(src));
+    wr(h, H_POLICY, rd::<f32>(src, H_POLICY));
+    wr(h, H_NEXT_RESIZE, rd::<usize>(src, H_NEXT_RESIZE));
+    let mut reuse = begin(h);
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    let b = buckets(h);
+    let mut sn = begin(src);
+    let mut prev: *mut u8 = null_mut();
+    while !sn.is_null() {
+        let n = if !reuse.is_null() {
+            let n = reuse;
+            reuse = next(reuse);
+            wr(n, 0, null_mut::<u8>());
+            K::destroy_value(n);
+            n
+        } else {
+            let n = operator_new(K::NODE_SIZE);
+            wr(n, 0, null_mut::<u8>());
+            n
+        };
+        copy_node(n, sn);
+        if K::CACHED {
+            wr(n, K::N_HASH, rd::<u64>(sn, K::N_HASH));
+        }
+        let bkt = hash::<K>(n) as usize % bucket_count(h);
+        if prev.is_null() {
+            wr(h, H_BEFORE_BEGIN, n);
+            *b.add(bkt) = before_begin(h);
+        } else {
+            wr(prev, 0, n);
+            if (*b.add(bkt)).is_null() {
+                *b.add(bkt) = prev;
+            }
+        }
+        prev = n;
+        sn = next(sn);
+    }
+    if !former.is_null() && former as *mut u8 != h.add(H_SINGLE_BUCKET) {
+        operator_delete(former.cast(), former_count * 8);
+    }
+    while !reuse.is_null() {
+        let nx = next(reuse);
+        deallocate_node::<K>(reuse);
+        reuse = nx;
     }
 }
