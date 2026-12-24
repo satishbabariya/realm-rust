@@ -249,32 +249,31 @@ struct FilterArgs {
     realm: [usize; 2],
     coll: [usize; 2],
     sort: [u64; L::SortDescriptor_SIZE / 8],
-    query: [u64; QUERY_SIZE / 8],
+    /// Uninitialised until the query is copied in (`query_engaged`).
+    query: core::mem::MaybeUninit<[u64; QUERY_SIZE / 8]>,
     query_engaged: bool,
     tmp: QueryTemp,
     sort_live: bool,
 }
 const _: () = assert!(core::mem::offset_of!(FilterArgs, query_engaged) == core::mem::offset_of!(FilterArgs, query) + QUERY_SIZE);
 
-impl Drop for FilterArgs {
-    fn drop(&mut self) {
-        unsafe {
-            sp_destroy(&mut self.realm);
-            sp_destroy(&mut self.coll);
-            if self.query_engaged {
-                self.query_engaged = false;
-                query_dtor(self.query.as_mut_ptr().cast());
-            }
-            // destroyed in place: a Query is not relocatable
-            if self.tmp.live {
-                self.tmp.live = false;
-                query_dtor(self.tmp.ptr());
-            }
-            if self.sort_live {
-                self.sort_live = false;
-                crate::sort_descriptor::sort_d2(self.sort.as_mut_ptr().cast());
-            }
-        }
+/// Destroys the arguments in place, through a raw pointer: no reference to
+/// the struct is formed while `query` may be uninitialised.
+unsafe fn filter_args_destroy(a: *mut FilterArgs) {
+    sp_destroy(&raw mut (*a).realm);
+    sp_destroy(&raw mut (*a).coll);
+    if (*a).query_engaged {
+        (*a).query_engaged = false;
+        query_dtor((*a).query.as_mut_ptr().cast());
+    }
+    // destroyed in place: a Query is not relocatable
+    if (*a).tmp.live {
+        (*a).tmp.live = false;
+        query_dtor((&raw mut (*a).tmp.buf).cast());
+    }
+    if (*a).sort_live {
+        (*a).sort_live = false;
+        crate::sort_descriptor::sort_d2((&raw mut (*a).sort).cast());
     }
 }
 
@@ -291,35 +290,41 @@ pub unsafe extern "C-unwind" fn list_filter(ret: *mut u8, this: *const u8, q: *m
     (&raw mut (*p).coll).write([0, 0]);
     (&raw mut (*p).query_engaged).write(false);
     (&raw mut (*p).tmp).write(QueryTemp::new());
-    super::collection::sort_descriptor_default((*p).sort.as_mut_ptr().cast());
+    super::collection::sort_descriptor_default((&raw mut (*p).sort).cast());
     (&raw mut (*p).sort_live).write(true);
-    // Every field is initialized: from here on the guard destroys them in
-    // place, on unwind as well as on return.
+    // Every field but the disengaged query is initialized: from here on the
+    // guard destroys them in place, on unwind as well as on return.
     struct Guard(*mut FilterArgs);
     impl Drop for Guard {
         fn drop(&mut self) {
-            unsafe { core::ptr::drop_in_place(self.0) }
+            unsafe { filter_args_destroy(self.0) }
         }
     }
     let _guard = Guard(p);
-    let a = &mut *p;
+    let tmp: *mut u8 = (&raw mut (*p).tmp.buf).cast();
 
-    get_query(a.tmp.ptr(), this);
-    a.tmp.live = true;
-    let and = query_and_query(a.tmp.ptr(), q);
-    query_copy(a.query.as_mut_ptr().cast(), and);
-    a.query_engaged = true;
+    get_query(tmp, this);
+    (*p).tmp.live = true;
+    let and = query_and_query(tmp, q);
+    query_copy((*p).query.as_mut_ptr().cast(), and);
+    (*p).query_engaged = true;
 
     // std::dynamic_pointer_cast<LnkLst>(m_coll_base)
     let src = *f::<[usize; 2]>(this, super::collection::COLL);
     if src[0] != 0 {
         let cast = __dynamic_cast(src[0] as *const u8, &raw const TI_COLLECTION_BASE, &raw const TI_LNKLST, 0);
         if !cast.is_null() {
-            sp_copy(&mut a.coll, &[cast as usize, src[1]]);
+            sp_copy(&raw mut (*p).coll, &[cast as usize, src[1]]);
         }
     }
-    sp_copy(&mut a.realm, f(this, REALM));
-    results_ctor(ret, &mut a.realm, &mut a.coll, a.query.as_mut_ptr().cast(), a.sort.as_mut_ptr().cast());
+    sp_copy(&raw mut (*p).realm, f(this, REALM));
+    results_ctor(
+        ret,
+        &raw mut (*p).realm,
+        &raw mut (*p).coll,
+        (*p).query.as_mut_ptr().cast(),
+        (&raw mut (*p).sort).cast(),
+    );
     ret
 }
 

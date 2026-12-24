@@ -13111,6 +13111,288 @@ static void os_list_checks()
     rmdir(dir.c_str());
 }
 
+// ---- object-store/dictionary.cpp (unit 120) ----
+#include <realm/object-store/dictionary.hpp>
+
+static std::string os_dict_keys(const std::vector<realm::Mixed>& v)
+{
+    std::string o = "[";
+    for (auto& m : v)
+        o += m.to_string(100) + " ";
+    return o + "]";
+}
+
+static std::string os_dict_changes(const realm::DictionaryChangeSet& c)
+{
+    return "del " + os_dict_keys(c.deletions) + " ins " + os_dict_keys(c.insertions) + " mod " +
+           os_dict_keys(c.modifications) + " root " + std::to_string(c.collection_root_was_deleted) + " cleared " +
+           std::to_string(c.collection_was_cleared);
+}
+
+static void os_dictionary_checks()
+{
+    using namespace realm;
+    std::printf("os_dictionary:\n");
+    char tmpl[] = "/tmp/rdiXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/di.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"ints", PropertyType::Int | PropertyType::Dictionary | PropertyType::Nullable},
+          {"strs", PropertyType::String | PropertyType::Dictionary | PropertyType::Nullable},
+          {"links", PropertyType::Object | PropertyType::Dictionary | PropertyType::Nullable, "B"},
+          {"embs", PropertyType::Object | PropertyType::Dictionary | PropertyType::Nullable, "E"},
+          {"mixeds", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto report = [](const char* what, auto&& f) {
+        try {
+            f();
+            std::printf("    %s: ok\n", what);
+        }
+        catch (const Exception& e) {
+            std::printf("    %s: %s code %d [%s]\n", what, util::demangle(typeid(e).name()).c_str(), int(e.code()),
+                        e.what());
+        }
+    };
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        ColKey cx = tb->get_column_key("x");
+        realm->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 4; ++i)
+            bs.push_back(tb->create_object().set(cx, 10 + i));
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        realm->commit_transaction();
+
+        Object oa1(realm, a1);
+        auto& os = *realm->schema().find("A");
+        auto D = [&](const char* name) {
+            return object_store::Dictionary(oa1, os.property_for_name(name));
+        };
+        object_store::Dictionary ints = D("ints"), strs = D("strs"), links = D("links"), embs = D("embs"),
+                                 mixeds = D("mixeds");
+        object_store::Dictionary blank;
+        std::printf("    blank valid %d type %d\n", blank.is_valid(), int(blank.get_type()));
+        report("insert outside", [&] { ints.insert("a", int64_t(1)); });
+        report("erase outside", [&] { ints.erase("a"); });
+        report("try_erase outside", [&] { (void)ints.try_erase("a"); });
+        report("remove_all outside", [&] { ints.remove_all(); });
+        report("blank get_pair", [&] { (void)blank.get_pair(0); });
+        report("blank get_any", [&] { (void)blank.get_any(0); });
+        report("blank get_keys", [&] { (void)blank.get_keys(); });
+
+        realm->begin_transaction();
+        alloc_begin();
+        for (int i = 0; i < 6; ++i) {
+            std::string k(1, char('f' - i));
+            auto r = ints.insert_any(k, i % 3 ? Mixed(int64_t(i * 7 - 9)) : Mixed());
+            std::printf("    insert_any %s -> %zu %d\n", k.c_str(), r.first, r.second);
+            strs.insert(k + k, StringData(std::string(i + 1, char('p' + i))));
+            mixeds.insert_any(k, i & 1 ? Mixed(i * 0.5) : Mixed("m" + k));
+        }
+        auto again = ints.insert_any("c", Mixed(int64_t(77)));
+        std::printf("    insert_any again -> %zu %d\n", again.first, again.second);
+        alloc_end("inserts");
+        alloc_begin();
+        for (int i = 0; i < 4; ++i)
+            links.insert(std::string("l") + char('0' + 3 - i), bs[i]);
+        Obj e1 = embs.insert_embedded("emb1");
+        e1.set("e", 5);
+        embs.insert_embedded("emb0").set("e", 6);
+        alloc_end("links+embedded");
+        report("insert_embedded links", [&] { links.insert_embedded("bad"); });
+        alloc_begin();
+        ints.erase("a");
+        std::printf("    try_erase %d %d\n", ints.try_erase("b"), ints.try_erase("zz"));
+        alloc_end("erases");
+        report("erase missing", [&] { ints.erase("missing"); });
+        realm->commit_transaction();
+
+        auto dump = [&](const char* name, object_store::Dictionary& d) {
+            std::string o;
+            for (size_t i = 0; i < d.size(); ++i) {
+                auto p = d.get_pair(i);
+                o += std::string(p.first) + "=" + p.second.to_string(100) + " ";
+            }
+            std::printf("    %s [%zu]: %s\n", name, d.size(), o.c_str());
+        };
+        alloc_begin();
+        dump("ints", ints);
+        dump("strs", strs);
+        dump("links", links);
+        dump("mixeds", mixeds);
+        alloc_end("get_pair");
+        alloc_begin();
+        std::printf("    get_any c %s idx %s contains %d %d find_any %zu %zu\n", ints.get_any("c").to_string(100).c_str(),
+                    ints.get_any(1).to_string(100).c_str(), ints.contains("d"), ints.contains("zz"),
+                    ints.find_any(Mixed(int64_t(77))), ints.find_any(Mixed(int64_t(1000))));
+        auto tg = ints.try_get_any("d");
+        auto tm = ints.try_get_any("zz");
+        std::printf("    try_get_any %s %d\n", tg ? tg->to_string(100).c_str() : "none", bool(tm));
+        std::printf("    get_object %lld x %lld\n", (long long)links.get_object("l2").get_key().value,
+                    (long long)links.get_object("l1").get<Int>(cx));
+        std::printf("    get<Obj> %lld\n", (long long)links.get<Obj>("l0").get_key().value);
+        std::printf("    get<Int> %lld get<String> %s\n", (long long)*ints.get<util::Optional<Int>>("c"),
+                    std::string(strs.get<StringData>("ee")).c_str());
+        alloc_end("gets");
+        report("get_any missing", [&] { (void)ints.get_any("missing"); });
+        report("get_any oob", [&] { (void)ints.get_any(99); });
+        report("get_pair oob", [&] { (void)ints.get_pair(99); });
+        report("get_object missing", [&] { (void)links.get_object("missing"); });
+        {
+            std::string o;
+            for (auto it = ints.begin(); it != ints.end(); ++it)
+                o += (*it).first.to_string(100) + ":" + (*it).second.to_string(100) + " ";
+            std::printf("    iterate: %s\n", o.c_str());
+        }
+
+        // Keys and values as Results.
+        alloc_begin();
+        {
+            Results keys = ints.get_keys();
+            Results vals = ints.get_values();
+            std::string o;
+            for (size_t i = 0; i < keys.size(); ++i)
+                o += keys.get_any(i).to_string(100) + " ";
+            std::printf("    keys [%zu]: %s type %d\n", keys.size(), o.c_str(), int(keys.get_type()));
+            o.clear();
+            for (size_t i = 0; i < vals.size(); ++i)
+                o += vals.get_any(i).to_string(100) + " ";
+            std::printf("    values [%zu]: %s\n", vals.size(), o.c_str());
+            std::printf("    keys index_of %zu %zu\n", keys.index_of(StringData("d")), keys.index_of(StringData("zz")));
+            Results sk = keys.sort({{"self", false}});
+            o.clear();
+            for (size_t i = 0; i < sk.size(); ++i)
+                o += sk.get_any(i).to_string(100) + " ";
+            std::printf("    keys sorted desc: %s\n", o.c_str());
+            Results dk = keys.distinct({"self"});
+            std::printf("    keys distinct %zu\n", dk.size());
+            Results snap = ints.snapshot();
+            std::printf("    snapshot %zu\n", snap.size());
+            Results ksnap = keys.snapshot();
+            std::printf("    keys snapshot %zu %s\n", ksnap.size(), ksnap.get_any(3).to_string(100).c_str());
+        }
+        alloc_end("get_keys");
+        {
+            // The adapter's aggregates terminate; the report's length (and so
+            // its buffer) depends on the backtrace, so it stays out of the log.
+            Results keys = ints.get_keys();
+            report_terminate_full("    keys min", [&] { (void)keys.min(); });
+            report_terminate_full("    keys max", [&] { (void)keys.max(); });
+            report_terminate_full("    keys sum", [&] { (void)keys.sum(); });
+        }
+        {
+            Results lkeys = links.get_keys();
+            std::string o;
+            for (size_t i = 0; i < lkeys.size(); ++i)
+                o += std::string(lkeys.get<StringData>(i)) + " ";
+            std::printf("    link keys %s\n", o.c_str());
+        }
+
+        // Comparison, copies, freeze.
+        object_store::Dictionary ints2 = D("ints");
+        object_store::Dictionary a2ints(realm, a2, ta->get_column_key("ints"));
+        std::printf("    eq %d %d %d ne %d %d\n", ints == ints2, ints == a2ints, ints == strs, ints != ints2,
+                    ints != a2ints);
+        alloc_begin();
+        {
+            object_store::Dictionary cp(ints);
+            object_store::Dictionary mv(std::move(cp));
+            std::printf("    mv size %zu\n", mv.size());
+            object_store::Collection* volatile base = &mv;
+            std::printf("    virtual get_any %s find_any %zu\n", base->get_any(0).to_string(100).c_str(),
+                        base->find_any(Mixed(int64_t(77))));
+        }
+        alloc_end("copy+move");
+        {
+            auto frozen = realm->freeze();
+            object_store::Dictionary fd = ints.freeze(frozen);
+            std::printf("    frozen valid %d size %zu frozen %d\n", fd.is_valid(), fd.size(), fd.is_frozen());
+            Results fk = fd.get_keys();
+            std::printf("    frozen keys %zu\n", fk.size());
+            Results fk2 = ints.get_keys().freeze(frozen);
+            std::printf("    frozen keys results %zu %s\n", fk2.size(), fk2.get_any(0).to_string(100).c_str());
+            report("frozen insert", [&] { fd.insert("q", int64_t(1)); });
+            frozen->close();
+        }
+
+        // Key-based notifications.
+        std::string log;
+        std::vector<DictionaryChangeSet> kept;
+        alloc_begin();
+        NotificationToken t1 = ints.add_key_based_notification_callback([&](DictionaryChangeSet c) {
+            log += "      ints: " + os_dict_changes(c) + "\n";
+            DictionaryChangeSet copy(c);
+            DictionaryChangeSet assigned;
+            assigned.insertions.push_back(Mixed(int64_t(1)));
+            assigned = copy;
+            assigned = assigned;
+            kept.push_back(assigned);
+        });
+        alloc_end("add key callback");
+        NotificationToken t2 = mixeds.add_key_based_notification_callback(
+            [&](DictionaryChangeSet c) {
+                log += "      mixeds: " + os_dict_changes(c) + "\n";
+            },
+            KeyPathArray{});
+        advance();
+        realm->begin_transaction();
+        ints.insert("new", int64_t(5));
+        ints.insert("c", int64_t(8));
+        ints.erase("d");
+        mixeds.insert("f", Mixed(1.5));
+        realm->commit_transaction();
+        alloc_begin();
+        advance();
+        alloc_end("deliver 1");
+        std::printf("    run 1:\n%s", log.c_str());
+        log.clear();
+        realm->begin_transaction();
+        ints.remove_all();
+        realm->commit_transaction();
+        advance();
+        std::printf("    run 2:\n%s", log.c_str());
+        log.clear();
+        std::printf("    kept %zu last %s\n", kept.size(), kept.empty() ? "-" : os_dict_changes(kept.back()).c_str());
+
+        realm->begin_transaction();
+        a1.remove();
+        realm->commit_transaction();
+        advance();
+        std::printf("    run 3 (root deleted):\n%s", log.c_str());
+        std::printf("    after delete valid %d\n", ints.is_valid());
+        alloc_begin();
+        t1 = {};
+        t2 = {};
+        kept.clear();
+        alloc_end("tokens dropped");
+        advance();
+        realm->close();
+        holder->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -16423,6 +16705,7 @@ int main()
     list_notifier_checks();
     os_collection_checks();
     os_list_checks();
+    os_dictionary_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();
