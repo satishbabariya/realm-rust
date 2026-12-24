@@ -5049,3 +5049,9 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `==`, `std::hash`, copy/move/assign, `freeze` and the delete calls.
   (`insert_any` of a string into an int list writes the string's pointer as
   an int, so the probe leaves it out.)
+- `collection::set_vptr` already adds the 16-byte offset-to-top/typeinfo
+  header; the first version added it again, so copies, moves and frozen
+  lists dispatched every virtual one slot off (CodeRabbit caught it). Direct
+  calls hid it: the probe now calls `get_any`/`find_any` through a volatile
+  `Collection*` on a moved copy and on a frozen list, and triggers the
+  `type_name()` error message on a copy.

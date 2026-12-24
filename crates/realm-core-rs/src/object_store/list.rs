@@ -88,7 +88,7 @@ extern "C" {
 }
 
 unsafe fn set_list_vptr(this: *mut u8) {
-    set_vptr(this, (&raw const VT_LIST).add(16));
+    set_vptr(this, &raw const VT_LIST);
 }
 
 /// The `LnkLst` (or `Lst<T>`) `m_coll_base` points at.
@@ -293,7 +293,16 @@ pub unsafe extern "C-unwind" fn list_filter(ret: *mut u8, this: *const u8, q: *m
     (&raw mut (*p).tmp).write(QueryTemp::new());
     super::collection::sort_descriptor_default((*p).sort.as_mut_ptr().cast());
     (&raw mut (*p).sort_live).write(true);
-    let a = a.assume_init_mut();
+    // Every field is initialized: from here on the guard destroys them in
+    // place, on unwind as well as on return.
+    struct Guard(*mut FilterArgs);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe { core::ptr::drop_in_place(self.0) }
+        }
+    }
+    let _guard = Guard(p);
+    let a = &mut *p;
 
     get_query(a.tmp.ptr(), this);
     a.tmp.live = true;
@@ -311,7 +320,6 @@ pub unsafe extern "C-unwind" fn list_filter(ret: *mut u8, this: *const u8, q: *m
     }
     sp_copy(&mut a.realm, f(this, REALM));
     results_ctor(ret, &mut a.realm, &mut a.coll, a.query.as_mut_ptr().cast(), a.sort.as_mut_ptr().cast());
-    core::ptr::drop_in_place(a);
     ret
 }
 

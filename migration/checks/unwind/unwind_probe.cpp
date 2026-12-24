@@ -12850,6 +12850,7 @@ static void os_list_checks()
           {"flts", PropertyType::Float | PropertyType::Array | PropertyType::Nullable},
           {"dbls", PropertyType::Double | PropertyType::Array},
           {"strs", PropertyType::String | PropertyType::Array | PropertyType::Nullable},
+          {"nstrs", PropertyType::String | PropertyType::Array},
           {"bins", PropertyType::Data | PropertyType::Array},
           {"dates", PropertyType::Date | PropertyType::Array},
           {"oids", PropertyType::ObjectId | PropertyType::Array | PropertyType::Nullable},
@@ -12899,7 +12900,7 @@ static void os_list_checks()
         };
         List links = L("links"), embs = L("embs"), ints = L("ints"), oints = L("oints"), bools = L("bools"),
              flts = L("flts"), dbls = L("dbls"), strs = L("strs"), bins = L("bins"), dates = L("dates"),
-             oids = L("oids"), decs = L("decs"), uuids = L("uuids"), mixeds = L("mixeds");
+             oids = L("oids"), decs = L("decs"), uuids = L("uuids"), mixeds = L("mixeds"), nstrs = L("nstrs");
         List blank;
         std::printf("    blank valid %d\n", blank.is_valid());
 
@@ -12961,7 +12962,10 @@ static void os_list_checks()
         mixeds.insert<Mixed>(0, Mixed("str"));
         mixeds.set<Mixed>(1, Mixed(2.5));
         alloc_end("insert+set");
-        report("set null non-nullable", [&] { strs.set<StringData>(0, StringData()); });
+        nstrs.add<StringData>("x");
+        report("set null nullable", [&] { strs.set<StringData>(0, StringData()); });
+        report("set null non-nullable", [&] { nstrs.set<StringData>(0, StringData()); });
+        report("add null non-nullable", [&] { nstrs.add<StringData>(StringData()); });
         report("insert oob", [&] { ints.insert<int64_t>(100, 1); });
         report("set oob", [&] { dbls.set<double>(100, 1); });
 
@@ -13069,12 +13073,21 @@ static void os_list_checks()
             cp = ints;
             mv = std::move(cp);
             std::printf("    cp valid %d mv size %zu\n", cp.is_valid(), mv.size());
+            List cp2(links);
+            List mv2(std::move(cp2));
+            object_store::Collection* volatile base = &mv2; // keep the calls virtual
+            std::printf("    virtual get_any %s find_any %zu\n", base->get_any(0).to_string(100).c_str(),
+                        base->find_any(Mixed(bs[0].get_key())));
+            report("copy outside", [&] { mv2.add(bs[0]); });
         }
         alloc_end("copy+move");
         {
             auto frozen = realm->freeze();
             List fl = links.freeze(frozen);
             std::printf("    frozen valid %d size %zu frozen %d\n", fl.is_valid(), fl.size(), fl.is_frozen());
+            object_store::Collection* volatile fb = &fl;
+            std::printf("    frozen virtual get_any %s\n", fb->get_any(0).to_string(100).c_str());
+            report("frozen add", [&] { fl.add(bs[0]); });
             frozen->close();
         }
 
