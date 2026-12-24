@@ -12541,6 +12541,294 @@ static void list_notifier_checks()
     rmdir(dir.c_str());
 }
 
+// ---- object-store/collection.cpp ---------------------------------------------
+#include <realm/object-store/results.hpp>
+
+struct ProbeColl final : realm::object_store::Collection {
+    using Collection::Collection;
+    ProbeColl(const ProbeColl& o)
+        : Collection(o)
+    {
+    }
+    ProbeColl(ProbeColl&& o)
+        : Collection(std::move(o))
+    {
+    }
+    ProbeColl& operator=(const ProbeColl& o)
+    {
+        Collection::operator=(o);
+        return *this;
+    }
+    ProbeColl& operator=(ProbeColl&& o)
+    {
+        Collection::operator=(std::move(o));
+        return *this;
+    }
+    realm::Mixed get_any(size_t ndx) const override
+    {
+        return m_coll_base->get_any(ndx);
+    }
+    size_t find_any(realm::Mixed) const override
+    {
+        return realm::npos;
+    }
+    using Collection::hash;
+    using Collection::record_audit_read;
+    using Collection::validate;
+    bool embedded() const
+    {
+        return m_is_embedded;
+    }
+    bool has_notifier() const
+    {
+        return bool(m_notifier);
+    }
+    std::string state() const
+    {
+        return std::string("type ") + std::to_string(int(m_type)) + " realm " + (m_realm ? "y" : "n") + " coll " +
+               (m_coll_base ? "y" : "n") + " emb " + std::to_string(m_is_embedded) + " notif " +
+               (m_notifier ? "y" : "n");
+    }
+
+private:
+    const char* type_name() const noexcept override
+    {
+        return "ProbeColl";
+    }
+};
+
+static void os_collection_checks()
+{
+    using namespace realm;
+    std::printf("os_collection:\n");
+    char tmpl[] = "/tmp/rcoXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/co.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"links", PropertyType::Object | PropertyType::Array, "B"},
+          {"embs", PropertyType::Object | PropertyType::Array, "E"},
+          {"ints", PropertyType::Int | PropertyType::Array | PropertyType::Nullable},
+          {"iset", PropertyType::Int | PropertyType::Set},
+          {"idict", PropertyType::Int | PropertyType::Dictionary},
+          {"mixed", PropertyType::Mixed | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}, {"name", PropertyType::String}}},
+        {"C", {{"z", PropertyType::Int}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto report = [](const char* what, auto&& f) {
+        try {
+            f();
+            std::printf("    %s: ok\n", what);
+        }
+        catch (const Exception& e) {
+            std::printf("    %s: %s code %d [%s]\n", what, util::demangle(typeid(e).name()).c_str(), int(e.code()),
+                        e.what());
+        }
+    };
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tc = group.get_table("class_C");
+        ColKey cli = ta->get_column_key("links"), cem = ta->get_column_key("embs"),
+               cin = ta->get_column_key("ints"), cse = ta->get_column_key("iset"),
+               cdi = ta->get_column_key("idict"), cmx = ta->get_column_key("mixed");
+        ColKey cx = tb->get_column_key("x"), cn = tb->get_column_key("name");
+        realm->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 4; ++i)
+            bs.push_back(tb->create_object().set(cx, 10 - i).set(cn, std::string("n") + char('d' - i)));
+        Obj c1 = tc->create_object();
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        {
+            auto ll = a1.get_linklist(cli);
+            for (auto& b : bs)
+                ll.add(b.get_key());
+            a1.get_linklist(cem).create_and_insert_linked_object(0).set("e", 4);
+            auto il = a1.get_list<util::Optional<Int>>(cin);
+            for (int i = 0; i < 5; ++i)
+                il.add(i * 3 % 7);
+            a1.get_set<Int>(cse).insert(3);
+            a1.get_dictionary(cdi).insert("k", 1);
+            a1.set_collection(cmx, CollectionType::List);
+            auto ml = a1.get_list_ptr<Mixed>(cmx);
+            ml->add(Mixed(1));
+            ml->insert_collection(1, CollectionType::List);
+            ml->insert_collection(2, CollectionType::Dictionary);
+        }
+        realm->commit_transaction();
+
+        Object oa1(realm, a1);
+        auto& os = *realm->schema().find("A");
+        alloc_begin();
+        ProbeColl links(oa1, os.property_for_name("links"));
+        alloc_end("ctor object+property");
+        std::printf("    links: %s\n", links.state().c_str());
+        alloc_begin();
+        ProbeColl embs(realm, a1, cem);
+        alloc_end("ctor obj+col");
+        std::printf("    embs: %s\n", embs.state().c_str());
+        ProbeColl ints(realm, a1, cin);
+        std::printf("    ints: %s\n", ints.state().c_str());
+        auto setp = a1.get_collection_ptr(cse);
+        alloc_begin();
+        ProbeColl iset(realm, *setp);
+        alloc_end("ctor clone base");
+        std::printf("    iset: %s\n", iset.state().c_str());
+        alloc_begin();
+        ProbeColl idict(realm, a1.get_collection_ptr(cdi));
+        alloc_end("ctor base ptr");
+        std::printf("    idict: %s\n", idict.state().c_str());
+        ProbeColl mixed(realm, a1, cmx);
+        std::printf("    mixed: %s\n", mixed.state().c_str());
+        ProbeColl blank(PropertyType::Int | PropertyType::Nullable);
+        std::printf("    blank: %s valid %d\n", blank.state().c_str(), blank.is_valid());
+
+        for (auto* c : {&links, &embs, &ints, &iset, &idict, &mixed}) {
+            std::printf("    valid %d size %zu col %lld obj %lld table %u frozen %d hash %zu\n", c->is_valid(),
+                        c->size(), (long long)c->get_parent_column_key().value,
+                        (long long)c->get_parent_object_key().value, c->get_parent_table_key().value,
+                        c->is_frozen(), c->hash());
+        }
+        std::printf("    schema %s %s cached-same %d\n", links.get_object_schema().name.c_str(),
+                    embs.get_object_schema().name.c_str(), &links.get_object_schema() == &links.get_object_schema());
+        report("validate b0", [&] { links.validate(bs[0]); });
+        report("validate c1", [&] { links.validate(c1); });
+        report("verify blank", [&] { blank.verify_attached(); });
+        report("size blank", [&] { (void)blank.size(); });
+        report("verify_in_transaction", [&] { links.verify_in_transaction(); });
+        report("insert_collection outside", [&] { mixed.insert_collection(PathElement(0), CollectionType::List); });
+        links.record_audit_read(bs[0]);
+        links.record_audit_read(Mixed(ObjLink(tb->get_key(), bs[0].get_key())));
+        links.record_audit_read(Mixed(1));
+
+        // Copy, move and assignment.
+        alloc_begin();
+        ProbeColl cp(links);
+        ProbeColl mv(std::move(cp));
+        alloc_end("copy+move");
+        std::printf("    cp: %s\n    mv: %s\n", cp.state().c_str(), mv.state().c_str());
+        alloc_begin();
+        cp = ints;
+        std::printf("    cp=ints: %s size %zu\n", cp.state().c_str(), cp.size());
+        cp = std::move(mv);
+        std::printf("    cp=move: %s size %zu; mv: %s\n", cp.state().c_str(), cp.size(), mv.state().c_str());
+        cp = cp;
+        alloc_end("assign");
+
+        // Results-backed calls.
+        alloc_begin();
+        {
+            Results r = ints.as_results();
+            std::printf("    as_results size %zu\n", r.size());
+        }
+        alloc_end("as_results");
+        auto pm = [](const util::Optional<Mixed>& m) {
+            return m ? m->to_string(100) : std::string("none");
+        };
+        std::printf("    ints max %s min %s avg %s sum %s\n", pm(ints.max()).c_str(), pm(ints.min()).c_str(),
+                    pm(ints.average()).c_str(), ints.sum().to_string(100).c_str());
+        std::printf("    links max x %s sum x %s\n", pm(links.max(cx)).c_str(), links.sum(cx).to_string(100).c_str());
+        alloc_begin();
+        {
+            Results r = links.sort(SortDescriptor({{cx}}, {true}));
+            std::string o;
+            for (size_t i = 0; i < r.size(); ++i)
+                o += std::to_string(r.get(i).get<Int>(cx)) + " ";
+            std::printf("    sort desc x: %s\n", o.c_str());
+            Results r2 = links.sort({{"name", false}, {"x", true}});
+            o.clear();
+            for (size_t i = 0; i < r2.size(); ++i)
+                o += std::string(r2.get(i).get<String>(cn)) + " ";
+            std::printf("    sort name: %s\n", o.c_str());
+            Results r3 = ints.sort(SortDescriptor({{ColKey()}}, {false}));
+            std::printf("    ints sorted size %zu first %s\n", r3.size(), r3.get_any(0).to_string(100).c_str());
+            Results snap = links.snapshot();
+            std::printf("    snapshot size %zu\n", snap.size());
+        }
+        alloc_end("sort+snapshot");
+
+        // Nested collections.
+        alloc_begin();
+        {
+            auto nl = mixed.get_list(PathElement(1));
+            auto nd = mixed.get_dictionary(PathElement(2));
+            std::printf("    nested list size %zu type %d dict size %zu\n", nl.size(), int(nl.get_type()), nd.size());
+        }
+        alloc_end("nested get");
+        realm->begin_transaction();
+        report("insert_collection", [&] { mixed.insert_collection(PathElement(0), CollectionType::List); });
+        report("set_collection", [&] { mixed.set_collection(PathElement(3), CollectionType::Dictionary); });
+        report("insert_collection bad", [&] { mixed.insert_collection(PathElement(99), CollectionType::List); });
+        realm->commit_transaction();
+        std::printf("    mixed size %zu\n", mixed.size());
+
+        // Notifications: add, drop all callbacks, add again (replaced notifier).
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](CollectionChangeSet c) {
+                log += std::string("      ") + name + ": " + ln_changes(c) + "\n";
+            };
+        };
+        alloc_begin();
+        NotificationToken t1 = links.add_notification_callback(cb("links"));
+        alloc_end("add callback");
+        NotificationToken t2 = links.add_notification_callback(cb("links x"), KeyPathArray{{{tb->get_key(), cx}}});
+        advance();
+        realm->begin_transaction();
+        bs[1].set(cx, 50);
+        realm->commit_transaction();
+        advance();
+        std::printf("    run 1:\n%s", log.c_str());
+        log.clear();
+        t1 = {};
+        t2 = {};
+        std::printf("    notifier kept %d\n", links.has_notifier());
+        alloc_begin();
+        NotificationToken t3 = links.add_notification_callback(cb("links again"));
+        alloc_end("re-add callback");
+        advance();
+        realm->begin_transaction();
+        bs[2].set(cx, 60);
+        realm->commit_transaction();
+        advance();
+        std::printf("    run 2:\n%s", log.c_str());
+        report("add callback blank", [&] { blank.add_notification_callback(cb("blank")); });
+
+        // Invalidation.
+        realm->begin_transaction();
+        a1.remove();
+        realm->commit_transaction();
+        std::printf("    after delete valid %d\n", links.is_valid());
+        report("verify deleted", [&] { links.verify_attached(); });
+        report("in_transaction deleted", [&] { links.verify_in_transaction(); });
+        alloc_begin();
+        t3 = {};
+        alloc_end("token dropped");
+        advance();
+        realm->close();
+        holder->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -15851,6 +16139,7 @@ int main()
     index_set_checks();
     object_notifier_checks();
     list_notifier_checks();
+    os_collection_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();
