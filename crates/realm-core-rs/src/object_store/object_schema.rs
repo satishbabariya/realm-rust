@@ -643,7 +643,7 @@ fn type_is_indexable(t: u16) -> bool {
 /// with libstdc++ 13's concatenation steps: `const char* + const string&`
 /// reserves the total and appends both parts; `string&& + const char*`
 /// appends in place.
-unsafe fn type_string(out: *mut u8, p: *const u8) {
+pub(super) unsafe fn type_string(out: *mut u8, p: *const u8) {
     let t = prop_type(p);
     let object_type = s_bytes(p.add(P_OBJECT_TYPE));
     // "prefix" + object_type + ">"

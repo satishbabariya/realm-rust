@@ -249,6 +249,16 @@ exception_class!(MigrationFailed, "N5realm15MigrationFailed", ti!(LogicError), L
 exception_class!(SyncSchemaMigrationFailed, "N5realm25SyncSchemaMigrationFailed", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(CrossTableLinkTarget, "N5realm20CrossTableLinkTarget", ti!(LogicError), L::Exception_SIZE, exception_d2);
 
+// object-store/object_store.cpp's schema exceptions (constructors in
+// object_store/object_store.rs).
+exception_class!(SchemaValidationException, "N5realm25SchemaValidationException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(SchemaMismatchException, "N5realm23SchemaMismatchException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(InvalidReadOnlySchemaChangeException, "N5realm36InvalidReadOnlySchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(InvalidAdditiveSchemaChangeException, "N5realm36InvalidAdditiveSchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(InvalidExternalSchemaChangeException, "N5realm36InvalidExternalSchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+// LogicError plus m_old_version and m_new_version.
+exception_class!(InvalidSchemaVersionException, "N5realm29InvalidSchemaVersionException", ti!(LogicError), L::Exception_SIZE + 16, exception_d2);
+
 // --- Status::reason()'s `static const std::string empty` and its guard ---
 //
 // GCC's -fPIC output for the constant-initialized local static: hidden,
