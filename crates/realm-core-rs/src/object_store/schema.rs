@@ -990,11 +990,12 @@ impl Dq {
         let slast: *mut u8 = rd(d, DQ_START + IT_LAST);
         let ffirst: *mut u8 = rd(d, DQ_FINISH + IT_FIRST);
         let fcur: *mut u8 = rd(d, DQ_FINISH + IT_CUR);
-        let nodes = fnode.offset_from(snode) as usize;
-        let full = if nodes == 0 { 0 } else { nodes - 1 };
-        full * self.per_node()
-            + (fcur as usize - ffirst as usize) / self.elem
-            + (slast as usize - scur as usize) / self.elem
+        // libstdc++ `operator-`: buffer_size * (nodes - 1) + (cur - first) + (last - cur).
+        // With both ends in one node the `- 1` takes a whole node back off.
+        let nodes = fnode.offset_from(snode);
+        (self.per_node() as isize * (nodes - 1)
+            + (fcur as isize - ffirst as isize) / self.elem as isize
+            + (slast as isize - scur as isize) / self.elem as isize) as usize
     }
     /// `begin()[i]`
     pub(super) unsafe fn at(&self, d: *const u8, i: usize) -> *mut u8 {

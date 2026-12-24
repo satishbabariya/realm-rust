@@ -800,6 +800,14 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
     wr(this, R_EXC_HANDLER, 0usize);
     wr(this, R_BINDING, 0usize);
 
+    // If reading the schema throws, unwinding destroys the members built so far.
+    struct Unwind(*mut u8);
+    impl Drop for Unwind {
+        fn drop(&mut self) {
+            unsafe { destroy_members(self.0) }
+        }
+    }
+    let unwind = Unwind(this);
     let c = (*coordinator)[0];
     if version.engaged as u8 != 0 {
         wr(this, R_AUTO_REFRESH, 0u8);
@@ -811,6 +819,7 @@ pub unsafe extern "C-unwind" fn realm_c2(this: *mut u8, config: *mut u8, version
         coord_cache_schema(c, schema(this), rd(this, R_SCHEMA_VERSION), rd(this, R_SCHEMA_TV));
         sp_reset(this.add(R_TR));
     }
+    core::mem::forget(unwind);
     // m_coordinator = std::move(coordinator);
     let moved = *coordinator;
     *coordinator = [null_mut(); 2];
@@ -833,40 +842,45 @@ pub unsafe extern "C-unwind" fn realm_d2(this: *mut u8) {
         if !coord(this).is_null() {
             coord_unregister_realm(coord(this), this);
         }
-        // Members, in reverse order of declaration.
-        let b: *mut u8 = rd(this, R_BINDING);
-        if !b.is_null() {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, BC_D0));
-            d0(b);
-        }
-        uf_delete(rd(this, R_EXC_HANDLER));
-        writes::commit_q_destroy(this.add(R_CQ));
-        writes::deque_destroy(this.add(R_WQ));
-        if new_schema_engaged(this) {
-            wr(this, R_NEW_SCHEMA_ENGAGED, 0u8);
-            schema_dtor(this.add(R_NEW_SCHEMA));
-        }
-        schema_dtor(schema(this));
-        for off in [R_TR, R_SCHED] {
-            let cb: *mut u8 = rd(this, off + 8);
-            if !cb.is_null() {
-                sp_release(cb);
-            }
-        }
-        realm_config_dtor(this.add(R_CONFIG));
-        let cb: *mut u8 = rd(this, R_COORD + 8);
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-        let wcb: *mut u8 = rd(this, R_WEAK + 8);
-        if !wcb.is_null() {
-            crate::db::sp_weak_release(wcb);
-        }
+        destroy_members(this);
     })
 }
 #[export_name = "_ZN5realm5RealmD1Ev"]
 pub unsafe extern "C-unwind" fn realm_d1(this: *mut u8) {
     realm_d2(this)
+}
+
+/// The members of `Realm`, in reverse order of declaration: the end of
+/// `~Realm()`, and what unwinding a throwing constructor destroys.
+unsafe fn destroy_members(this: *mut u8) {
+    let b: *mut u8 = rd(this, R_BINDING);
+    if !b.is_null() {
+        let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(b, BC_D0));
+        d0(b);
+    }
+    uf_delete(rd(this, R_EXC_HANDLER));
+    writes::commit_q_destroy(this.add(R_CQ));
+    writes::deque_destroy(this.add(R_WQ));
+    if new_schema_engaged(this) {
+        wr(this, R_NEW_SCHEMA_ENGAGED, 0u8);
+        schema_dtor(this.add(R_NEW_SCHEMA));
+    }
+    schema_dtor(schema(this));
+    for off in [R_TR, R_SCHED] {
+        let cb: *mut u8 = rd(this, off + 8);
+        if !cb.is_null() {
+            sp_release(cb);
+        }
+    }
+    realm_config_dtor(this.add(R_CONFIG));
+    let cb: *mut u8 = rd(this, R_COORD + 8);
+    if !cb.is_null() {
+        sp_release(cb);
+    }
+    let wcb: *mut u8 = rd(this, R_WEAK + 8);
+    if !wcb.is_null() {
+        crate::db::sp_weak_release(wcb);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1251,6 +1265,27 @@ pub unsafe extern "C-unwind" fn get_classes(ret: *mut [*mut u8; 3], this: *mut u
         let p = operator_new(n * CLASS_SIZE);
         *ret = [p, p, p.add(n * CLASS_SIZE)];
     }
+    // The local vector's destructor runs if a Class constructor throws.
+    struct Ret(*mut [*mut u8; 3]);
+    impl Drop for Ret {
+        fn drop(&mut self) {
+            unsafe {
+                let [b, e, cap] = *self.0;
+                let mut p = b;
+                while p != e {
+                    let cb: *mut u8 = rd(p, 8);
+                    if !cb.is_null() {
+                        sp_release(cb);
+                    }
+                    p = p.add(0x28);
+                }
+                if !b.is_null() {
+                    operator_delete(b, cap as usize - b as usize);
+                }
+            }
+        }
+    }
+    let guard = Ret(ret);
     let r = db_shared_from_this(this);
     let mut os = b;
     while os != e {
@@ -1276,6 +1311,7 @@ pub unsafe extern "C-unwind" fn get_classes(ret: *mut [*mut u8; 3], this: *mut u
         os = os.add(OBJECT_SCHEMA_SIZE);
     }
     drop(r);
+    core::mem::forget(guard);
     ret
 }
 
