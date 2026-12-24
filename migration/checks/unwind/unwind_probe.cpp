@@ -12518,6 +12518,55 @@ static void ccb_print(const char* what, const realm::CollectionChangeSet& c)
     std::printf("\n");
 }
 
+#include <realm/object-store/util/uuid.hpp>
+
+// util/uuid.cpp seeds a function-local std::mt19937 from std::random_device.
+// While g_fake_random_device is set, the probe supplies the device's words
+// (an LCG), so both stacks seed the engine identically and every UUID they
+// draw can be compared. Otherwise the real libstdc++ member runs.
+static bool g_fake_random_device = false;
+static uint32_t g_fake_rd_state = 0x2545f491u;
+static unsigned g_fake_rd_calls = 0;
+extern "C" unsigned int _ZNSt13random_device9_M_getvalEv(void* self)
+{
+    if (g_fake_random_device) {
+        ++g_fake_rd_calls;
+        g_fake_rd_state = g_fake_rd_state * 1103515245u + 12345u;
+        return g_fake_rd_state ^ (g_fake_rd_state >> 13);
+    }
+    using F = unsigned int (*)(void*);
+    static F next = reinterpret_cast<F>(dlsym(RTLD_NEXT, "_ZNSt13random_device9_M_getvalEv"));
+    return next(self);
+}
+
+static void object_store_uuid_checks()
+{
+    std::printf("object_store uuid:\n");
+    g_fake_random_device = true;
+    alloc_begin();
+    std::string first = realm::util::uuid_string();
+    alloc_end("uuid first (seeds the engine)");
+    std::printf("    device words read: %u\n", g_fake_rd_calls);
+    std::printf("    uuid 0: %s (size %zu, capacity %zu)\n", first.c_str(), first.size(), first.capacity());
+    alloc_begin();
+    std::string second = realm::util::uuid_string();
+    alloc_end("uuid second");
+    std::printf("    uuid 1: %s\n", second.c_str());
+    // 700 more draws: 16 words each, so the engine regenerates its 624-word
+    // state (_M_gen_rand) several times.
+    uint64_t digest = 1469598103934665603ULL;
+    for (int i = 0; i < 700; ++i) {
+        std::string s = realm::util::uuid_string();
+        for (char ch : s)
+            digest = (digest ^ uint8_t(ch)) * 1099511628211ULL;
+        if (i % 233 == 0)
+            std::printf("    uuid %d: %s\n", i + 2, s.c_str());
+    }
+    std::printf("    700 uuids digest: %016llx, device words read: %u\n", (unsigned long long)digest,
+                g_fake_rd_calls);
+    g_fake_random_device = false;
+}
+
 static void collection_change_builder_checks()
 {
     using namespace realm;
@@ -12556,6 +12605,26 @@ static void collection_change_builder_checks()
     for (int i = 0; i < 6; ++i)
         big_b.insert(big_b.begin() + rnd(big_b.size()), int64_t(rnd(40)));
     calc("calc big", big_a, big_b, false);
+    // A callback that throws out of calculate(): the partly built result and
+    // both row-info vectors must be freed on the way out.
+    for (bool in_order : {false, true}) {
+        ObjKeys prev(std::vector<int64_t>{1, 2, 3, 4, 5, 6}), next(std::vector<int64_t>{6, 2, 3, 4, 5, 1, 7});
+        int calls = 0;
+        auto changed = [&](ObjKey k) -> bool {
+            if (++calls == 3)
+                throw std::runtime_error("did_change threw at " + std::to_string(k.value));
+            return false;
+        };
+        alloc_begin();
+        try {
+            auto c = CollectionChangeBuilder::calculate(prev, next, changed, in_order);
+            std::printf("    calc throw: no throw\n");
+        }
+        catch (const std::runtime_error& e) {
+            std::printf("    calc throw: caught \"%s\" after %d calls\n", e.what(), calls);
+        }
+        alloc_end(in_order ? "calc throw in order" : "calc throw");
+    }
     {
         std::vector<size_t> a{4, 1, 4, 2, 8}, b{1, 4, 8, 4, 2, 3};
         auto changed = [](size_t n) {
@@ -12686,11 +12755,13 @@ static void collection_change_builder_checks()
             g_alloc_log = false;
             for (size_t i = 0; i < g_alloc_len; ++i)
                 mix(uint8_t(g_alloc_buf[i]));
-            for (auto* set : {&c.deletions, &c.insertions, &c.modifications})
+            for (auto* set : {&c.deletions, &c.insertions, &c.modifications}) {
                 for (auto r : *set) {
                     mix(r.first);
                     mix(r.second);
                 }
+                mix(0xfffe);
+            }
             mix(0xffff);
         }
         std::printf("    random diffs digest: %016llx\n", (unsigned long long)digest);
@@ -14690,6 +14761,7 @@ int main()
     object_notifier_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
+    object_store_uuid_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
