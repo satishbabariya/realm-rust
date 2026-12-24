@@ -61,6 +61,8 @@ const _: () = assert!(core::mem::size_of::<NeedRehash>() == 16);
 extern "C" {
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
     fn need_rehash(policy: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
+    #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm"]
+    fn next_bkt(policy: *const u8, n: usize) -> usize;
 }
 
 #[inline]
@@ -504,4 +506,96 @@ pub(crate) unsafe fn move_assign<K: Kind>(h: *mut u8, src: *mut u8) {
     wr(src, H_BUCKETS, src.add(H_SINGLE_BUCKET));
     wr(src, H_BEFORE_BEGIN, null_mut::<u8>());
     wr(src, H_ELEMENT_COUNT, 0usize);
+}
+
+/// `__builtin_ceil` of a non-negative quotient (well under 2^52 here).
+fn ceil_pos(x: f64) -> f64 {
+    let t = x as i64 as f64;
+    if t < x {
+        t + 1.0
+    } else {
+        t
+    }
+}
+
+/// `reserve(n)`: `rehash(_M_bkt_for_elements(n))`, which takes the larger
+/// of that and the buckets for one more element, rounds it up to the next
+/// prime and rehashes only if the bucket count changes; otherwise the
+/// policy's state (moved by `_M_next_bkt`) is restored.
+pub(crate) unsafe fn reserve<K: Kind>(h: *mut u8, n: usize) {
+    let mlf = rd::<f32>(h, H_POLICY) as f64;
+    let want = ceil_pos(n as f64 / mlf) as usize;
+    let min = ceil_pos((len(h) + 1) as f64 / mlf) as usize;
+    let saved = rd::<usize>(h, H_NEXT_RESIZE);
+    let nb = next_bkt(h.add(H_POLICY), want.max(min));
+    if nb != bucket_count(h) {
+        let guard = RehashGuard(h, saved);
+        rehash_aux::<K>(h, nb);
+        core::mem::forget(guard);
+    } else {
+        wr(h, H_NEXT_RESIZE, saved);
+    }
+}
+
+/// The copy constructor into uninitialized storage `h`: the bucket count,
+/// element count and rehash policy are copied, the buckets allocated, then
+/// `_M_assign` copies the nodes in order (`copy_value(dst, src)` builds a
+/// node's value after its key), linking each bucket to the node before its
+/// first. If a copy throws, the node being built is freed, then the copied
+/// nodes and the buckets.
+pub(crate) unsafe fn copy_construct<K: Kind>(h: *mut u8, src: *const u8, copy_value: unsafe fn(*mut u8, *const u8)) {
+    wr(h, H_BUCKETS, null_mut::<u8>());
+    wr(h, H_BUCKET_COUNT, bucket_count(src));
+    wr(h, H_BEFORE_BEGIN, null_mut::<u8>());
+    wr(h, H_ELEMENT_COUNT, len(src));
+    wr(h, H_POLICY, rd::<f32>(src, H_POLICY));
+    wr(h, H_NEXT_RESIZE, rd::<usize>(src, H_NEXT_RESIZE));
+    wr(h, H_SINGLE_BUCKET, null_mut::<u8>());
+    let b = allocate_buckets(h, bucket_count(h));
+    wr(h, H_BUCKETS, b);
+    let table = OnUnwindTable::<K>(h, core::marker::PhantomData);
+    let mut sn = begin(src);
+    let mut prev: *mut u8 = null_mut();
+    while !sn.is_null() {
+        let n = operator_new(K::NODE_SIZE);
+        wr(n, 0, null_mut::<u8>());
+        wr(n, N_KEY, rd::<u64>(sn, N_KEY));
+        let node = FreeNode(n, K::NODE_SIZE);
+        copy_value(n, sn);
+        core::mem::forget(node);
+        if K::CACHED {
+            wr(n, K::N_HASH, rd::<u64>(sn, K::N_HASH));
+        }
+        let bkt = hash::<K>(n) as usize % bucket_count(h);
+        if prev.is_null() {
+            wr(h, H_BEFORE_BEGIN, n);
+            *b.add(bkt) = before_begin(h);
+        } else {
+            wr(prev, 0, n);
+            if (*b.add(bkt)).is_null() {
+                *b.add(bkt) = prev;
+            }
+        }
+        prev = n;
+        sn = next(sn);
+    }
+    core::mem::forget(table);
+}
+
+/// Frees a node whose value was not built (`_M_assign`'s inner catch).
+struct FreeNode(*mut u8, usize);
+impl Drop for FreeNode {
+    fn drop(&mut self) {
+        unsafe { operator_delete(self.0, self.1) }
+    }
+}
+/// `_M_assign`'s outer catch: `clear()`, then the buckets.
+struct OnUnwindTable<K: Kind>(*mut u8, core::marker::PhantomData<K>);
+impl<K: Kind> Drop for OnUnwindTable<K> {
+    fn drop(&mut self) {
+        unsafe {
+            clear::<K>(self.0);
+            deallocate_buckets(self.0);
+        }
+    }
 }

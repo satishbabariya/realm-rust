@@ -52,7 +52,7 @@ impl ht::Kind for TablesMap {
     // Only reached from `_Scoped_node` when inserting a fresh node throws:
     // its three tables are still empty and own nothing.
 }
-unsafe fn init_object_change_set(n: *mut u8) {
+pub(super) unsafe fn init_object_change_set(n: *mut u8) {
     core::ptr::write_bytes(n.add(0x10), 0, 0xa8);
     ht::init(n.add(0x10));
     ht::init(n.add(0x10 + ht::TABLE_SIZE));

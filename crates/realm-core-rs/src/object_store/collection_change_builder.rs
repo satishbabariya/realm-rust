@@ -172,6 +172,147 @@ pub(super) unsafe fn ccs_destroy(this: *mut u8) {
     index_set_destroy(set(this, DELETIONS));
 }
 
+/// `_M_copy<false>(x, p)` of the `paths` tree: the node, its right subtree
+/// (recursively), then down the left spine. A throw frees the partial copy.
+unsafe fn rb_copy_subtree(mut x: *const u8, mut p: *mut u8) -> *mut u8 {
+    unsafe fn clone(x: *const u8) -> *mut u8 {
+        let z = operator_new(RB_NODE_SIZE);
+        *(z.add(0x20) as *mut u64) = *(x.add(0x20) as *const u64);
+        *(z as *mut i32) = *(x as *const i32);
+        *(z.add(RB_NODE_LEFT) as *mut *mut u8) = null_mut();
+        *(z.add(RB_NODE_RIGHT) as *mut *mut u8) = null_mut();
+        z
+    }
+    let right = |n: *const u8| *(n.add(RB_NODE_RIGHT) as *const *const u8);
+    let left = |n: *const u8| *(n.add(RB_NODE_LEFT) as *const *const u8);
+    let top = clone(x);
+    *(top.add(RB_NODE_PARENT) as *mut *mut u8) = p;
+    let guard = super::object::OnUnwind(|| rb_erase(top));
+    if !right(x).is_null() {
+        *(top.add(RB_NODE_RIGHT) as *mut *mut u8) = rb_copy_subtree(right(x), top);
+    }
+    p = top;
+    x = left(x);
+    while !x.is_null() {
+        let y = clone(x);
+        *(p.add(RB_NODE_LEFT) as *mut *mut u8) = y;
+        *(y.add(RB_NODE_PARENT) as *mut *mut u8) = p;
+        if !right(x).is_null() {
+            *(y.add(RB_NODE_RIGHT) as *mut *mut u8) = rb_copy_subtree(right(x), y);
+        }
+        p = y;
+        x = left(x);
+    }
+    core::mem::forget(guard);
+    top
+}
+
+/// `std::set<StableIndex>(const set&)` into uninitialized storage.
+unsafe fn rb_copy_construct(t: *mut u8, src: *const u8) {
+    *(t.add(RB_ROOT) as *mut *mut u8) = null_mut();
+    *(t.add(RB_HEADER) as *mut i32) = 0;
+    *(t.add(RB_LEFTMOST) as *mut *mut u8) = t.add(RB_HEADER);
+    *(t.add(RB_RIGHTMOST) as *mut *mut u8) = t.add(RB_HEADER);
+    *(t.add(RB_COUNT) as *mut usize) = 0;
+    let r = *(src.add(RB_ROOT) as *const *const u8);
+    if r.is_null() {
+        return;
+    }
+    let root = rb_copy_subtree(r, t.add(RB_HEADER));
+    let mut m = root;
+    while !(*(m.add(RB_NODE_LEFT) as *const *mut u8)).is_null() {
+        m = *(m.add(RB_NODE_LEFT) as *const *mut u8);
+    }
+    *(t.add(RB_LEFTMOST) as *mut *mut u8) = m;
+    let mut m = root;
+    while !(*(m.add(RB_NODE_RIGHT) as *const *mut u8)).is_null() {
+        m = *(m.add(RB_NODE_RIGHT) as *const *mut u8);
+    }
+    *(t.add(RB_RIGHTMOST) as *mut *mut u8) = m;
+    *(t.add(RB_ROOT) as *mut *mut u8) = root;
+    *(t.add(RB_COUNT) as *mut usize) = *(src.add(RB_COUNT) as *const usize);
+}
+
+/// `std::set` move constructor into uninitialized storage.
+unsafe fn rb_move_construct(t: *mut u8, src: *mut u8) {
+    let root = *(src.add(RB_ROOT) as *const *mut u8);
+    if root.is_null() {
+        rb_reset(t);
+        return;
+    }
+    *(t.add(RB_HEADER) as *mut i32) = *(src.add(RB_HEADER) as *const i32);
+    *(t.add(RB_ROOT) as *mut *mut u8) = root;
+    *(t.add(RB_LEFTMOST) as *mut *mut u8) = *(src.add(RB_LEFTMOST) as *const *mut u8);
+    *(t.add(RB_RIGHTMOST) as *mut *mut u8) = *(src.add(RB_RIGHTMOST) as *const *mut u8);
+    *(root.add(RB_NODE_PARENT) as *mut *mut u8) = t.add(RB_HEADER);
+    *(t.add(RB_COUNT) as *mut usize) = *(src.add(RB_COUNT) as *const usize);
+    *(src.add(RB_ROOT) as *mut *mut u8) = null_mut();
+    *(src.add(RB_LEFTMOST) as *mut *mut u8) = src.add(RB_HEADER);
+    *(src.add(RB_RIGHTMOST) as *mut *mut u8) = src.add(RB_HEADER);
+    *(src.add(RB_COUNT) as *mut usize) = 0;
+}
+
+/// A `columns` node's `IndexSet`, copied.
+unsafe fn copy_column(dst: *mut u8, src: *const u8) {
+    index_set_copy_construct(dst.add(0x10).cast(), src.add(0x10).cast());
+}
+
+/// `CollectionChangeSet(const CollectionChangeSet&)` into uninitialized
+/// storage: members in order (the moves vector gets exactly its size); a
+/// throw destroys the members already built.
+pub(super) unsafe fn ccs_copy_construct(this: *mut u8, src: *const u8) {
+    let s = |off: usize| src.add(off) as *const IndexSet;
+    index_set_copy_construct(set(this, DELETIONS), s(DELETIONS));
+    let g0 = super::object::OnUnwind(|| index_set_destroy(set(this, DELETIONS)));
+    index_set_copy_construct(set(this, INSERTIONS), s(INSERTIONS));
+    let g1 = super::object::OnUnwind(|| index_set_destroy(set(this, INSERTIONS)));
+    index_set_copy_construct(set(this, MODIFICATIONS), s(MODIFICATIONS));
+    let g2 = super::object::OnUnwind(|| index_set_destroy(set(this, MODIFICATIONS)));
+    index_set_copy_construct(set(this, MODIFICATIONS_NEW), s(MODIFICATIONS_NEW));
+    let g3 = super::object::OnUnwind(|| index_set_destroy(set(this, MODIFICATIONS_NEW)));
+    // std::vector<Move>(const vector&)
+    let sm = &*(src.add(MOVES) as *const Moves);
+    let bytes = sm.e as usize - sm.b as usize;
+    moves(this).write(Moves::null());
+    if bytes != 0 {
+        let nb = operator_new(bytes) as *mut Move;
+        core::ptr::copy(sm.b, nb, bytes / 16);
+        *moves(this) = Moves { b: nb, e: nb.add(bytes / 16), c: nb.add(bytes / 16) };
+    }
+    let g4 = super::object::OnUnwind(|| (*moves(this)).dealloc());
+    *flag(this, ROOT_WAS_DELETED) = *(src.add(ROOT_WAS_DELETED) as *const bool);
+    *flag(this, WAS_CLEARED) = *(src.add(WAS_CLEARED) as *const bool);
+    ht::copy_construct::<ColumnsMap>(this.add(COLUMNS), src.add(COLUMNS), copy_column);
+    let g5 = super::object::OnUnwind(|| ht::destroy::<ColumnsMap>(this.add(COLUMNS)));
+    rb_copy_construct(this.add(PATHS), src.add(PATHS));
+    core::mem::forget((g0, g1, g2, g3, g4, g5));
+}
+
+/// `CollectionChangeSet(CollectionChangeSet&&)` into uninitialized storage.
+pub(super) unsafe fn ccs_move_construct(this: *mut u8, src: *mut u8) {
+    index_set_move_construct(set(this, DELETIONS), set(src, DELETIONS));
+    index_set_move_construct(set(this, INSERTIONS), set(src, INSERTIONS));
+    index_set_move_construct(set(this, MODIFICATIONS), set(src, MODIFICATIONS));
+    index_set_move_construct(set(this, MODIFICATIONS_NEW), set(src, MODIFICATIONS_NEW));
+    moves(this).write(core::mem::replace(&mut *moves(src), Moves::null()));
+    *flag(this, ROOT_WAS_DELETED) = *flag(src, ROOT_WAS_DELETED);
+    *flag(this, WAS_CLEARED) = *flag(src, WAS_CLEARED);
+    ht::move_construct::<ColumnsMap>(this.add(COLUMNS), src.add(COLUMNS));
+    rb_move_construct(this.add(PATHS), src.add(PATHS));
+}
+
+/// `CollectionChangeBuilder(const CollectionChangeBuilder&)`
+pub(super) unsafe fn builder_copy_construct(this: *mut u8, src: *const u8) {
+    ccs_copy_construct(this, src);
+    *flag(this, TRACK_COLUMNS) = *(src.add(TRACK_COLUMNS) as *const bool);
+}
+
+/// `CollectionChangeBuilder(CollectionChangeBuilder&&)`
+pub(super) unsafe fn builder_move_construct(this: *mut u8, src: *mut u8) {
+    ccs_move_construct(this, src);
+    *flag(this, TRACK_COLUMNS) = *flag(src, TRACK_COLUMNS);
+}
+
 /// `std::vector<Move>` move assignment: the old buffer is freed.
 unsafe fn moves_move_assign(dst: *mut Moves, src: *mut Moves) {
     let mut old = core::mem::replace(&mut *dst, core::mem::replace(&mut *src, Moves::null()));
@@ -194,7 +335,7 @@ pub(super) unsafe fn builder_move_assign(this: *mut u8, src: *mut u8) {
 }
 
 /// `CollectionChangeSet::empty()`
-unsafe fn ccs_empty(this: *mut u8) -> bool {
+pub(super) unsafe fn ccs_empty(this: *mut u8) -> bool {
     index_set_is_empty(set(this, DELETIONS))
         && index_set_is_empty(set(this, INSERTIONS))
         && index_set_is_empty(set(this, MODIFICATIONS))
@@ -205,7 +346,7 @@ unsafe fn ccs_empty(this: *mut u8) -> bool {
 }
 
 /// A default-constructed builder (`CollectionChangeBuilder{}`).
-unsafe fn builder_default(this: *mut u8) {
+pub(super) unsafe fn builder_default(this: *mut u8) {
     let mut empty = [IndexSet::null(), IndexSet::null(), IndexSet::null()];
     let mut mv = Moves::null();
     ccb_ctor(this, &mut empty[0], &mut empty[1], &mut empty[2], &mut mv, (false) as u32, (false) as u32);
