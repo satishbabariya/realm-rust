@@ -456,10 +456,16 @@ unsafe fn helper_begin_write(h: *mut u8, f: *mut u8) {
     cv_notify_one(h.add(ACH_CV_WORKER));
 }
 
+/// `InterprocessMutex::is_thread_confined` (interprocess_mutex.hpp): false only on Apple platforms.
+const INTERPROCESS_MUTEX_IS_THREAD_CONFINED: bool = !cfg!(target_vendor = "apple");
+
 /// `blocking_begin_write()`
 pub(super) unsafe fn blocking_begin_write(h: *mut u8) {
     let mut lg = HelperLock::new(h);
-    let can_lock_on_caller = !*flag(h, ACH_OWNS_WRITE_MUTEX)
+    // `!InterprocessMutex::is_thread_confined && ...`: the mutex is thread-confined
+    // everywhere but Apple platforms, so elsewhere the worker always takes it.
+    let can_lock_on_caller = !INTERPROCESS_MUTEX_IS_THREAD_CONFINED
+        && !*flag(h, ACH_OWNS_WRITE_MUTEX)
         && dq_empty(h.add(ACH_PENDING_WRITES))
         && *fld::<usize>(h, ACH_CLAIM_TICKET) == *fld::<usize>(h, ACH_CLAIM_FULFILLED);
     if can_lock_on_caller {

@@ -93,6 +93,16 @@ pub(crate) unsafe fn advance_read_observed(this: *mut u8, observer: &mut dyn FnM
 /// `template <class O> bool promote_to_write(O* observer, bool nonblocking = false)`
 /// with a non-null observer and `nonblocking == false` (the only use).
 pub(crate) unsafe fn promote_to_write_observed(this: *mut u8, observer: &mut dyn FnMut(*mut u8)) -> bool {
+    promote_to_write_impl(this, Some(observer))
+}
+
+/// `bool promote_to_write()`: the `NullInstructionObserver` instantiation
+/// (no observer, `nonblocking == false`).
+pub(crate) unsafe fn promote_to_write(this: *mut u8) -> bool {
+    promote_to_write_impl(this, None)
+}
+
+unsafe fn promote_to_write_impl(this: *mut u8, observer: Option<&mut dyn FnMut(*mut u8)>) -> bool {
     if stage(this) != STAGE_READING {
         throw_wrong_transaction_state(b"Not a read transaction");
     }
@@ -128,7 +138,7 @@ pub(crate) unsafe fn promote_to_write_observed(this: *mut u8, observer: &mut dyn
         let f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8 = core::mem::transmute(vfn(repl, REPL_GET_HISTORY_WRITE));
         let hist = f(repl);
         *fld::<*mut u8>(this, T_HIST) = hist;
-        let history_updated = internal_advance_read(this, Some(observer), u64::MAX, 0, hist, true);
+        let history_updated = internal_advance_read(this, observer, u64::MAX, 0, hist, true);
         let current_version = read_lock_version(this);
         let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);
         crate::alloc_slab::init_mapping_management(alloc, current_version);
@@ -189,6 +199,8 @@ struct Span {
     data: *const u8,
     size: usize,
 }
+const _: () = assert!(core::mem::size_of::<SimpleInputStream>() == 24);
+const _: () = assert!(core::mem::size_of::<Span>() == 16);
 struct SisVTable([*const u8; 3]);
 unsafe impl Sync for SisVTable {}
 /// `[next_block, ~D1, ~D0]` at the address point. The stream never escapes
@@ -274,6 +286,7 @@ struct PathVec {
     e: *mut u64,
     c: *mut u64,
 }
+const _: () = assert!(core::mem::size_of::<PathVec>() == 24);
 impl Drop for PathVec {
     fn drop(&mut self) {
         if !self.b.is_null() {

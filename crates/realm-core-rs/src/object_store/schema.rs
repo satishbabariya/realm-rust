@@ -856,7 +856,7 @@ impl Dq {
         wr(it, IT_LAST, first.add(self.node_bytes()));
     }
     /// `_M_initialize_map(0)`: an 8-slot map, then one node at slot 3.
-    unsafe fn init(&self, d: *mut u8) {
+    pub(super) unsafe fn init(&self, d: *mut u8) {
         let map = operator_new(8 * 8) as *mut *mut u8;
         wr(d, DQ_MAP, map);
         wr(d, DQ_MAP_SIZE, 8usize);
@@ -869,10 +869,10 @@ impl Dq {
         wr(d, DQ_START + IT_CUR, *nstart);
         wr(d, DQ_FINISH + IT_CUR, *nstart);
     }
-    unsafe fn empty(&self, d: *const u8) -> bool {
+    pub(super) unsafe fn empty(&self, d: *const u8) -> bool {
         rd::<*mut u8>(d, DQ_START + IT_CUR) == rd::<*mut u8>(d, DQ_FINISH + IT_CUR)
     }
-    unsafe fn front(&self, d: *const u8) -> *mut u8 {
+    pub(super) unsafe fn front(&self, d: *const u8) -> *mut u8 {
         rd(d, DQ_START + IT_CUR)
     }
     /// `_M_reallocate_map(1, false)`
@@ -904,7 +904,7 @@ impl Dq {
         wr(d, DQ_FINISH + IT_CUR, fcur);
     }
     /// `push_back(x)` of an element built in place by `build`.
-    unsafe fn push_back(&self, d: *mut u8, build: &mut dyn FnMut(*mut u8)) {
+    pub(super) unsafe fn push_back(&self, d: *mut u8, build: &mut dyn FnMut(*mut u8)) {
         let cur: *mut u8 = rd(d, DQ_FINISH + IT_CUR);
         let last: *mut u8 = rd(d, DQ_FINISH + IT_LAST);
         if cur != last.sub(self.elem) {
@@ -932,7 +932,7 @@ impl Dq {
         wr(d, DQ_FINISH + IT_CUR, node);
     }
     /// `pop_front()`
-    unsafe fn pop_front(&self, d: *mut u8) {
+    pub(super) unsafe fn pop_front(&self, d: *mut u8) {
         let cur: *mut u8 = rd(d, DQ_START + IT_CUR);
         let last: *mut u8 = rd(d, DQ_START + IT_LAST);
         (self.destroy)(cur);
@@ -948,7 +948,7 @@ impl Dq {
     }
     /// `~deque()`: the elements (full middle nodes first), then every node,
     /// then the map.
-    unsafe fn destroy(&self, d: *mut u8) {
+    pub(super) unsafe fn destroy(&self, d: *mut u8) {
         let snode: *mut *mut u8 = rd(d, DQ_START + IT_NODE);
         let fnode: *mut *mut u8 = rd(d, DQ_FINISH + IT_NODE);
         let scur: *mut u8 = rd(d, DQ_START + IT_CUR);
@@ -978,6 +978,104 @@ impl Dq {
             n = n.add(1);
         }
         operator_delete(rd(d, DQ_MAP), rd::<usize>(d, DQ_MAP_SIZE) * 8);
+    }
+    pub(super) const fn new(elem: usize, destroy: unsafe fn(*mut u8)) -> Self {
+        Dq { elem, destroy }
+    }
+    /// `size()`
+    pub(super) unsafe fn size(&self, d: *const u8) -> usize {
+        let snode: *mut *mut u8 = rd(d, DQ_START + IT_NODE);
+        let fnode: *mut *mut u8 = rd(d, DQ_FINISH + IT_NODE);
+        let scur: *mut u8 = rd(d, DQ_START + IT_CUR);
+        let slast: *mut u8 = rd(d, DQ_START + IT_LAST);
+        let ffirst: *mut u8 = rd(d, DQ_FINISH + IT_FIRST);
+        let fcur: *mut u8 = rd(d, DQ_FINISH + IT_CUR);
+        // libstdc++ `operator-`: buffer_size * (nodes - 1) + (cur - first) + (last - cur).
+        // With both ends in one node the `- 1` takes a whole node back off.
+        let nodes = fnode.offset_from(snode);
+        (self.per_node() as isize * (nodes - 1)
+            + (fcur as isize - ffirst as isize) / self.elem as isize
+            + (slast as isize - scur as isize) / self.elem as isize) as usize
+    }
+    /// `begin()[i]`
+    pub(super) unsafe fn at(&self, d: *const u8, i: usize) -> *mut u8 {
+        let snode: *mut *mut u8 = rd(d, DQ_START + IT_NODE);
+        let scur: *mut u8 = rd(d, DQ_START + IT_CUR);
+        let sfirst: *mut u8 = rd(d, DQ_START + IT_FIRST);
+        let off = i + (scur as usize - sfirst as usize) / self.elem;
+        let per = self.per_node();
+        (*snode.add(off / per)).add((off % per) * self.elem)
+    }
+    /// `pop_back()`
+    pub(super) unsafe fn pop_back(&self, d: *mut u8) {
+        let cur: *mut u8 = rd(d, DQ_FINISH + IT_CUR);
+        let first: *mut u8 = rd(d, DQ_FINISH + IT_FIRST);
+        if cur != first {
+            let p = cur.sub(self.elem);
+            wr(d, DQ_FINISH + IT_CUR, p);
+            (self.destroy)(p);
+            return;
+        }
+        // _M_pop_back_aux
+        operator_delete(first, self.node_bytes());
+        let fnode: *mut *mut u8 = rd(d, DQ_FINISH + IT_NODE);
+        self.set_node(d.add(DQ_FINISH), fnode.sub(1));
+        let p = rd::<*mut u8>(d, DQ_FINISH + IT_LAST).sub(self.elem);
+        wr(d, DQ_FINISH + IT_CUR, p);
+        (self.destroy)(p);
+    }
+    /// `_M_erase(begin() + index)`: shift the shorter side over the erased
+    /// element with `move_assign(dst, src)`, then pop that end.
+    pub(super) unsafe fn erase(&self, d: *mut u8, index: usize, move_assign: unsafe fn(*mut u8, *mut u8)) {
+        let n = self.size(d);
+        if index < (n >> 1) {
+            let mut i = index;
+            while i > 0 {
+                move_assign(self.at(d, i), self.at(d, i - 1));
+                i -= 1;
+            }
+            self.pop_front(d);
+        } else {
+            let mut i = index;
+            while i + 1 < n {
+                move_assign(self.at(d, i), self.at(d, i + 1));
+                i += 1;
+            }
+            self.pop_back(d);
+        }
+    }
+    /// `clear()` (`_M_erase_at_end(begin())`): the elements (full middle
+    /// nodes first), then every node but the first; `finish = start`.
+    pub(super) unsafe fn clear(&self, d: *mut u8) {
+        let snode: *mut *mut u8 = rd(d, DQ_START + IT_NODE);
+        let fnode: *mut *mut u8 = rd(d, DQ_FINISH + IT_NODE);
+        let scur: *mut u8 = rd(d, DQ_START + IT_CUR);
+        let slast: *mut u8 = rd(d, DQ_START + IT_LAST);
+        let ffirst: *mut u8 = rd(d, DQ_FINISH + IT_FIRST);
+        let fcur: *mut u8 = rd(d, DQ_FINISH + IT_CUR);
+        let destroy_span = |mut a: *mut u8, b: *mut u8| {
+            while a != b {
+                (self.destroy)(a);
+                a = a.add(self.elem);
+            }
+        };
+        let mut n = snode.add(1);
+        while n < fnode {
+            destroy_span(*n, (*n).add(self.node_bytes()));
+            n = n.add(1);
+        }
+        if snode != fnode {
+            destroy_span(scur, slast);
+            destroy_span(ffirst, fcur);
+        } else {
+            destroy_span(scur, fcur);
+        }
+        let mut n = snode.add(1);
+        while n <= fnode {
+            operator_delete(*n, self.node_bytes());
+            n = n.add(1);
+        }
+        core::ptr::copy_nonoverlapping(d.add(DQ_START), d.add(DQ_FINISH), DQ_FINISH - DQ_START);
     }
 }
 

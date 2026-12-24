@@ -26,3 +26,4 @@ pub mod object_store;
 pub mod sectioned_results;
 pub mod weak_realm_notifier;
 pub mod transact_log_handler;
+pub mod shared_realm;

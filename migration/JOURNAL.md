@@ -5455,3 +5455,51 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   shift test, the SetAll rule, the version-changed flag, `schema_changed` on
   a new table, the empty `did_change` on advance, `tables_needed` dedupe,
   the validator's rename refusal, cancel without observers).
+
+## Unit 128 — object-store/shared_realm.cpp
+
+- `Realm` is 0x2a8 bytes and its `RealmConfig` copy (0x148) sits at 0x20.
+  The layout was read with an offsetof probe linked against the oracle
+  libraries; the offsets are in `shared_realm.rs`. The Rust is split into
+  `shared_realm.rs` (lifecycle, accessors), `schema.rs` (update_schema, the
+  migration wrapper, schema change handler), `writes.rs` (synchronous and
+  async writes, notify, refresh, convert, delete_files), `key_path.rs`
+  (`KeyPathResolver` and the `PropId` tree) and `config.rs`.
+- lld picks the FIRST archive member that defines a weak inline symbol the
+  crate references. `shared_realm.o` was the first definer of
+  `RealmConfig(RealmConfig&&)`, `RealmConfig(const RealmConfig&)` and the
+  vtable of `_Sp_counted_ptr_inplace<Realm>`, so registering the unit
+  re-extracted it and produced duplicate symbols. `config.rs` mirrors the
+  copy and move constructors member by member and the control block's
+  vtable, typeinfo and members. A typo in a mangled name (`RKS5_` for
+  `RKS4_` in `ThreadSafeReference::resolve<shared_ptr<Realm>>`) did the
+  same; `--why-extract` found all three.
+- Every `global_asm!` in the crate assembles as one unit, so the
+  `DW.ref.__gxx_personality_v0` labels in `shared_realm_catch.s` are local
+  (`.Lsrc_dwref.*`) instead of the usual weak hidden comdat symbols.
+- The async write queue is a `std::deque<AsyncWriteDesc>` (16-byte
+  elements); `Dq` in `schema.rs` gained `size`, `at`, `pop_back`, `erase`
+  (moves the shorter side, as libstdc++ `_M_erase` does) and `clear`.
+  `run_writes` allows 20 commits without a full sync; exceptions from a
+  write block cancel the transaction, go to the exception handler if one is
+  set, and are otherwise rethrown after `end_current_write`.
+- `Group::get_replication()` is `*get_repl()`: the virtual (slot 0x28 on
+  `Transaction`) returns `Replication* const*`, so `convert` dereferences it
+  before calling `get_history_type` (slot 0xf0). The probe's `convert` case
+  crashed until that was fixed.
+- `create_key_path_array` resolves each path into a `PropId` tree (0x40
+  bytes per node). `*` adds persisted then computed properties after one
+  `reserve`; a `LinkingObjects` property resolves to the opposite column of
+  its origin link. Each expanded `KeyPath` starts with `reserve(4)`.
+- Found by this unit's probe in the earlier `db.cpp` port:
+  `AsyncCommitHelper::blocking_begin_write` checks
+  `!InterprocessMutex::is_thread_confined` first, and that is `true`
+  everywhere but Apple platforms. On Linux the worker thread always takes
+  the write lock (it is started by the first write), so the 16-byte thread
+  state shows in the heap log. The Rust had only the Apple path.
+- Probe `shared_realm_checks()` keeps computed properties in the
+  `ObjectSchema` constructor's third list: a `LinkingObjects` property in
+  the persisted list reaches `REALM_COMPILER_HINT_UNREACHABLE` in
+  `to_core_type` (undefined behaviour in both stacks). `compact()` logs a
+  line with the pid, so it is called outside the heap log, and the
+  temporary directory is replaced before an error message is printed.
