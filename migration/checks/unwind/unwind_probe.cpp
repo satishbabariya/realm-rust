@@ -11614,6 +11614,194 @@ static void object_changeset_checks()
     alloc_end("changeset ops");
 }
 
+// object-store/util/scheduler.cpp: the scheduler factories (make_shared
+// blocks, local vtables and RTTI) and InvocationQueue.
+#include <thread>
+
+namespace {
+struct ProbeScheduler final : realm::util::Scheduler {
+    void invoke(realm::util::UniqueFunction<void()>&& f) override
+    {
+        f();
+    }
+    bool is_on_thread() const noexcept override
+    {
+        return true;
+    }
+    bool is_same_as(const Scheduler* other) const noexcept override
+    {
+        return other == this;
+    }
+    bool can_invoke() const noexcept override
+    {
+        return true;
+    }
+};
+int g_sched_destroyed = 0;
+std::string g_sched_trace;
+struct SchedCounted {
+    int id;
+    explicit SchedCounted(int i)
+        : id(i)
+    {
+    }
+    SchedCounted(SchedCounted&& o) noexcept
+        : id(o.id)
+    {
+        o.id = -1;
+    }
+    ~SchedCounted()
+    {
+        if (id >= 0) {
+            ++g_sched_destroyed;
+            g_sched_trace += "~" + std::to_string(id) + " ";
+        }
+    }
+};
+std::shared_ptr<realm::util::Scheduler> probe_factory()
+{
+    g_sched_trace += "factory ";
+    return realm::util::Scheduler::make_dummy();
+}
+} // namespace
+
+static void sched_report(const char* what, const std::shared_ptr<realm::util::Scheduler>& s)
+{
+    std::printf("    %s: type %s use %ld can_invoke %d on_thread %d same_self %d same_null %d\n", what,
+                typeid(*s).name(), s.use_count(), s->can_invoke(), s->is_on_thread(), s->is_same_as(s.get()),
+                s->is_same_as(nullptr));
+}
+
+static void scheduler_checks()
+{
+    using namespace realm;
+    using util::Scheduler;
+    std::printf("scheduler:\n");
+    check(sizeof(util::InvocationQueue) == 64, "sizeof(InvocationQueue)");
+    alloc_begin();
+    {
+        auto d1 = Scheduler::make_dummy();
+        auto d2 = Scheduler::make_dummy();
+        auto f1 = Scheduler::make_frozen(VersionID(5, 2));
+        auto f2 = Scheduler::make_frozen(VersionID(5, 3));
+        auto f3 = Scheduler::make_frozen(VersionID(6, 2));
+        auto g1 = Scheduler::make_generic();
+        auto g2 = Scheduler::make_generic();
+        std::shared_ptr<Scheduler> g3;
+        std::thread([&] {
+            g3 = Scheduler::make_generic();
+        }).join();
+        auto p = std::make_shared<ProbeScheduler>();
+        sched_report("dummy", d1);
+        sched_report("frozen", f1);
+        sched_report("generic", g1);
+        sched_report("generic other thread", g3);
+        sched_report("probe", p);
+        std::shared_ptr<Scheduler> all[] = {d1, d2, f1, f2, f3, g1, g2, g3, p};
+        std::string m;
+        for (auto& a : all) {
+            for (auto& b : all)
+                m += a->is_same_as(b.get()) ? '1' : '0';
+            m += ' ';
+        }
+        std::printf("    same_as matrix: %s\n", m.c_str());
+        bool other = true;
+        std::thread([&] {
+            other = g1->is_on_thread();
+        }).join();
+        std::printf("    generic on another thread: %d\n", other);
+        int ran = 0;
+        d1->invoke([&ran, c = SchedCounted(1)] {
+            ++ran;
+        });
+        f1->invoke([&ran, c = SchedCounted(2)] {
+            ++ran;
+        });
+        g1->invoke([&ran, c = SchedCounted(3)] {
+            ++ran;
+        });
+        std::printf("    invoke ran %d destroyed %d\n", ran, g_sched_destroyed);
+        std::weak_ptr<Scheduler> w = f2;
+        f2.reset();
+        std::printf("    weak expired %d\n", w.expired());
+    }
+    alloc_end("schedulers");
+    alloc_begin();
+    {
+        Scheduler::set_default_factory(probe_factory);
+        auto d = Scheduler::make_default();
+        sched_report("default (factory)", d);
+        Scheduler::set_default_factory(Scheduler::make_generic);
+        auto g = Scheduler::make_default();
+        sched_report("default (generic)", g);
+        std::printf("    trace: %s\n", g_sched_trace.c_str());
+        g_sched_trace.clear();
+    }
+    alloc_end("default factory");
+    Scheduler::set_default_factory(Scheduler::make_platform_default);
+    report_terminate_full("platform default", [] {
+        Scheduler::make_default();
+    });
+    alloc_begin();
+    {
+        util::InvocationQueue q;
+        std::vector<int> order;
+        g_sched_destroyed = 0;
+        for (int i = 0; i < 9; ++i)
+            q.push([&order, i, c = SchedCounted(10 + i)] {
+                order.push_back(i);
+            });
+        util::UniqueFunction<void()> empty_after;
+        q.invoke_all();
+        std::printf("    order:");
+        for (int i : order)
+            std::printf(" %d", i);
+        std::printf(" | destroyed %d trace %s\n", g_sched_destroyed, g_sched_trace.c_str());
+        g_sched_trace.clear();
+        q.invoke_all(); // empty
+        order.clear();
+        for (int i = 0; i < 5; ++i)
+            q.push([&order, i, c = SchedCounted(30 + i)] {
+                order.push_back(i);
+                if (i == 2)
+                    throw std::runtime_error("callable 2 threw");
+            });
+        try {
+            q.invoke_all();
+            std::printf("    no throw\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("    caught: %s\n", e.what());
+        }
+        std::printf("    order:");
+        for (int i : order)
+            std::printf(" %d", i);
+        std::printf(" | trace %s\n", g_sched_trace.c_str());
+        g_sched_trace.clear();
+        order.clear();
+        q.push([&order] {
+            order.push_back(99);
+        });
+        q.push([&q, &order] {
+            order.push_back(100);
+            q.push([&order] {
+                order.push_back(101);
+            });
+        });
+        q.invoke_all();
+        q.invoke_all();
+        std::printf("    reentrant order:");
+        for (int i : order)
+            std::printf(" %d", i);
+        std::printf("\n");
+        for (int i = 0; i < 3; ++i)
+            q.push([c = SchedCounted(50 + i)] {});
+    } // queue destroyed with pending functions
+    std::printf("    pending destroyed: %s\n", g_sched_trace.c_str());
+    g_sched_trace.clear();
+    alloc_end("invocation queue");
+}
+
 
 static void notification_token_checks()
 {
@@ -13591,6 +13779,7 @@ int main()
     bson_checks();
     notification_token_checks();
     object_changeset_checks();
+    scheduler_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

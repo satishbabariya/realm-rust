@@ -3,3 +3,4 @@
 pub mod collection_notifications;
 pub(crate) mod hashtable;
 pub mod object_changeset;
+pub mod scheduler;
