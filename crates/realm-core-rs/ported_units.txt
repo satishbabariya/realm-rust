@@ -125,3 +125,4 @@ object-store/dictionary.cpp
 object-store/impl/results_notifier.cpp
 object-store/set.cpp
 object-store/impl/collection_notifier.cpp
+object-store/sectioned_results.cpp

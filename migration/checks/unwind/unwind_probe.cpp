@@ -14067,8 +14067,15 @@ static void collection_notifier_checks()
         std::string log;
         auto cb = [&](const char* name) {
             return [&log, name](CollectionChangeSet c) {
+                std::vector<int64_t> keys;
+                for (auto& kv : c.columns)
+                    keys.push_back(kv.first);
+                std::sort(keys.begin(), keys.end());
+                std::string cols;
+                for (auto k : keys)
+                    cols += " " + std::to_string(k) + rn_indexes(c.columns.at(k));
                 log += std::string("      ") + name + ": " + rn_changes(c) + " cols " +
-                       std::to_string(c.columns.size()) + "\n";
+                       std::to_string(c.columns.size()) + cols + "\n";
             };
         };
         auto advance = [&] {
@@ -14189,6 +14196,19 @@ static void collection_notifier_checks()
         step("self-dropper initial", nullptr, false);
         step("after self-dropper", [&] { tp->create_object().set(cn, 95); }, false);
 
+        // The callback at index 0 of a notifier drops itself while being
+        // delivered: the one after it moves to index 0 and is still called.
+        Results first_p(realm, tp);
+        NotificationToken t_first, t_second;
+        t_first = first_p.add_notification_callback([&](CollectionChangeSet c) {
+            log += "      first self-dropper: " + rn_changes(c) + "\n";
+            t_first = {};
+        });
+        t_second = first_p.add_notification_callback(cb("p second"));
+        step("index 0 self-dropper initial", nullptr, false);
+        step("after index 0 self-dropper", [&] { tp->create_object().set(cn, 92); }, false);
+        t_second = {};
+
         // The first filtered callback on a notifier whose callbacks had no
         // filters: the related tables are recomputed on the next run.
         extra.push_back(all_p.add_notification_callback(cb("p {n}"), kpa("P", {"n"})));
@@ -14231,6 +14251,312 @@ static void collection_notifier_checks()
     rmdir(dir.c_str());
 }
 
+
+#include <realm/object-store/sectioned_results.hpp>
+
+static std::string sr_changes(const realm::SectionedResultsChangeSet& c)
+{
+    auto vec = [](const std::vector<realm::IndexSet>& v) {
+        std::string s = "[";
+        for (auto& x : v)
+            s += rn_indexes(x);
+        return s + "]";
+    };
+    return "ins " + vec(c.insertions) + " mod " + vec(c.modifications) + " del " + vec(c.deletions) + " +sec " +
+           rn_indexes(c.sections_to_insert) + " -sec " + rn_indexes(c.sections_to_delete);
+}
+
+static std::string sr_mixed(realm::Mixed m)
+{
+    std::ostringstream os;
+    os << m;
+    return os.str();
+}
+
+static void sectioned_results_checks()
+{
+    using namespace realm;
+    std::printf("sectioned_results:\n");
+    char tmpl[] = "/tmp/rsrXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/sr.realm";
+    cfg.schema = Schema{
+        {"N",
+         {{"name", PropertyType::String},
+          {"n", PropertyType::Int},
+          {"bin", PropertyType::Data},
+          {"link", PropertyType::Object | PropertyType::Nullable, "N"},
+          {"strs", PropertyType::String | PropertyType::Array}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto& group = realm->read_group();
+        TableRef t = group.get_table("class_N");
+        ColKey cname = t->get_column_key("name"), cn = t->get_column_key("n"), cbin = t->get_column_key("bin"),
+               clink = t->get_column_key("link"), cstrs = t->get_column_key("strs");
+        const char* names[] = {"apple", "Avocado", "banana", "blueberry-and-a-long-tail", "", "cherry",
+                               "apricot", "c", "", "beetroot-is-also-quite-long"};
+        realm->begin_transaction();
+        std::vector<Obj> objs;
+        for (int i = 0; i < 10; ++i) {
+            std::string b(i % 4 == 0 ? 0 : 20 + i, char('a' + i));
+            objs.push_back(t->create_object().set(cname, names[i]).set(cn, i).set(cbin, BinaryData(b.data(), b.size())));
+        }
+        objs[0].set(clink, objs[1].get_key());
+        {
+            auto l = objs[0].get_list<String>(cstrs);
+            for (const char* s : {"kiwi", "", "kale", "lime", "a-very-long-string-key-value", "k"})
+                l.add(s);
+        }
+        realm->commit_transaction();
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto show = [&](const char* what, SectionedResults& sr) {
+            std::printf("    %s: %zu sections\n", what, sr.size());
+            for (size_t i = 0; i < sr.size(); ++i) {
+                auto sec = sr[i];
+                std::printf("      [%zu] key %s index %zu size %zu:", i, sr_mixed(sec.key()).c_str(), sec.index(),
+                            sec.size());
+                for (size_t j = 0; j < sec.size(); ++j)
+                    std::printf(" %s", sr_mixed(sec[j]).c_str());
+                std::printf("\n");
+            }
+        };
+        auto expect = [&](const char* what, auto f) {
+            alloc_begin();
+            try {
+                f();
+                alloc_end(what);
+                std::printf("    %s: no throw\n", what);
+            }
+            catch (const std::exception& e) {
+                alloc_end(what);
+                std::printf("    %s: %s\n", what, e.what());
+            }
+        };
+
+        // Built-in first letter over objects and over a list of strings.
+        Results all(realm, t);
+        alloc_begin();
+        auto by_letter = all.sectioned_results(Results::SectionedResultsOperator::FirstLetter, StringData("name"));
+        alloc_end("first letter ctor");
+        alloc_begin();
+        size_t n0 = by_letter.size();
+        alloc_end("first letter evaluate");
+        std::printf("    first letter size %zu valid %d frozen %d\n", n0, by_letter.is_valid(), by_letter.is_frozen());
+        show("first letter", by_letter);
+        List strs(realm, objs[0], cstrs);
+        auto str_results = strs.as_results();
+        auto by_letter_str = str_results.sectioned_results(Results::SectionedResultsOperator::FirstLetter);
+        alloc_begin();
+        by_letter_str.size();
+        alloc_end("string list evaluate");
+        show("string list", by_letter_str);
+        expect("unknown operator",
+               [&] { all.sectioned_results(Results::SectionedResultsOperator(1), StringData("name")); });
+
+        // A user key function: n % 3, strings, binaries, nulls.
+        auto by_mod = all.sectioned_results([cn](Mixed v, const std::shared_ptr<Realm>& r) -> Mixed {
+            auto o = r->read_group().get_object(v.get_link());
+            return Mixed(o.get<int64_t>(cn) % 3);
+        });
+        show("n % 3", by_mod);
+        auto by_name = all.sectioned_results([cname](Mixed v, const std::shared_ptr<Realm>& r) -> Mixed {
+            auto o = r->read_group().get_object(v.get_link());
+            return Mixed(o.get<StringData>(cname));
+        });
+        alloc_begin();
+        by_name.size();
+        alloc_end("by name evaluate");
+        show("by name", by_name);
+        auto by_bin = all.sectioned_results([cbin](Mixed v, const std::shared_ptr<Realm>& r) -> Mixed {
+            auto o = r->read_group().get_object(v.get_link());
+            return Mixed(o.get<BinaryData>(cbin));
+        });
+        alloc_begin();
+        by_bin.size();
+        alloc_end("by binary evaluate");
+        std::printf("    by binary: %zu sections\n", by_bin.size());
+        for (size_t i = 0; i < by_bin.size(); ++i)
+            std::printf("      [%zu] size %zu len %zu\n", i, by_bin[i].size(), by_bin[i].key().get_binary().size());
+        auto by_null = all.sectioned_results([cn](Mixed v, const std::shared_ptr<Realm>& r) -> Mixed {
+            auto o = r->read_group().get_object(v.get_link());
+            return o.get<int64_t>(cn) < 5 ? Mixed() : Mixed(o.get<int64_t>(cn) > 7);
+        });
+        show("null or bool", by_null);
+        auto by_link = all.sectioned_results([](Mixed v, const std::shared_ptr<Realm>&) -> Mixed { return v; });
+        expect("link keys", [&] { by_link.size(); });
+
+        // Lookups and their errors.
+        expect("section 99", [&] { by_letter[99]; });
+        expect("key b", [&] {
+            auto s = by_letter[Mixed("b")];
+            std::printf("      key b index %zu size %zu\n", s.index(), s.size());
+        });
+        expect("key zz", [&] { by_letter[Mixed("zz")]; });
+        expect("key 42", [&] { by_mod[Mixed(42)]; });
+        expect("row 99", [&] { by_letter[0][99]; });
+
+        // Snapshot and freeze copy the sections and buffer their keys.
+        alloc_begin();
+        auto snap = by_name.snapshot();
+        alloc_end("snapshot");
+        show("snapshot", snap);
+        std::printf("    snapshot frozen %d\n", snap.is_frozen());
+        auto frozen_realm = realm->freeze();
+        alloc_begin();
+        auto frozen = by_letter.freeze(frozen_realm);
+        alloc_end("freeze");
+        show("frozen", frozen);
+        std::printf("    frozen frozen %d\n", frozen.is_frozen());
+
+        // Notifications: whole results, one section, a section that appears,
+        // and a callback with key paths copied through the section.
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](SectionedResultsChangeSet c) {
+                log += std::string("      ") + name + ": " + sr_changes(c) + "\n";
+            };
+        };
+        NotificationToken t_all = by_letter.add_notification_callback(cb("all"));
+        auto sec_b = by_letter[Mixed("b")];
+        NotificationToken t_b = sec_b.add_notification_callback(cb("b"));
+        NotificationToken t_mod = by_mod.add_notification_callback(cb("mod"));
+        // The section's key buffer is the filter's storage: keep it alive.
+        auto sec_c = by_letter[Mixed("c")];
+        NotificationToken t_z =
+            sec_c.add_notification_callback(cb("c {n}"), realm->create_key_path_array("N", {"n"}));
+        NotificationToken t_mk = by_mod.add_notification_callback(cb("mod {name}"),
+                                                                  realm->create_key_path_array("N", {"name"}));
+        auto step = [&](const char* what, std::function<void()> f) {
+            log.clear();
+            if (f) {
+                realm->begin_transaction();
+                f();
+                realm->commit_transaction();
+            }
+            alloc_begin();
+            advance();
+            alloc_end(what);
+            std::printf("    %s:\n%s", what, log.c_str());
+        };
+        step("initial", nullptr);
+        step("rename within b", [&] { objs[2].set(cname, "berry"); });
+        step("move b to z", [&] { objs[3].set(cname, "zucchini"); });
+        step("modify n", [&] { objs[5].set(cn, 13); });
+        step("new section x", [&] { t->create_object().set(cname, "xigua").set(cn, 4); });
+        step("remove b rows", [&] {
+            objs[2].remove();
+            objs[9].remove();
+        });
+        step("all c gone", [&] {
+            objs[5].remove();
+            objs[7].remove();
+        });
+        step("bulk insert", [&] {
+            for (int i = 0; i < 6; ++i)
+                t->create_object().set(cname, i % 2 ? "bob" : "cid").set(cn, 20 + i);
+        });
+        show("after changes", by_letter);
+
+        // A section accessor whose key left the results.
+        auto sec_z = by_letter[Mixed("z")];
+        realm->begin_transaction();
+        objs[3].remove();
+        realm->commit_transaction();
+        advance();
+        std::printf("    section z valid %d\n", sec_z.is_valid());
+        expect("stale key", [&] { sec_z.key(); });
+        expect("stale size", [&] { sec_z.size(); });
+
+        // A new key function starts over.
+        alloc_begin();
+        by_mod.reset_section_callback([cn](Mixed v, const std::shared_ptr<Realm>& r) -> Mixed {
+            auto o = r->read_group().get_object(v.get_link());
+            return Mixed(o.get<int64_t>(cn) % 2 == 0);
+        });
+        alloc_end("reset callback");
+        show("n even", by_mod);
+        step("after reset", [&] { objs[4].set(cn, 5); });
+
+        // Filtered callbacks on sections that disappear, come back, and
+        // move to a lower index while one of their rows is modified.
+        realm->begin_transaction();
+        Obj quince = t->create_object().set(cname, "quince").set(cn, 30);
+        Obj mango = t->create_object().set(cname, "mango").set(cn, 31);
+        t->create_object().set(cname, "melon").set(cn, 32);
+        realm->commit_transaction();
+        advance();
+        expect("section at size", [&] { by_letter[by_letter.size()]; });
+        auto sec_q = by_letter[Mixed("q")];
+        auto sec_m = by_letter[Mixed("m")];
+        NotificationToken t_q = sec_q.add_notification_callback(cb("q"));
+        NotificationToken t_m = sec_m.add_notification_callback(cb("m"));
+        step("q and m initial", nullptr);
+        step("q gone", [&] { quince.remove(); });
+        step("q back", [&] { t->create_object().set(cname, "quail").set(cn, 33); });
+        step("A gone, m modified", [&] {
+            objs[1].remove();
+            mango.set(cn, 34);
+        });
+        show("q and m", by_letter);
+        t_q = {};
+        t_m = {};
+
+        // The same on a fresh SectionedResults that only has filtered
+        // callbacks, with nothing reading it between notifications.
+        {
+            Results all2(realm, t);
+            auto fl = all2.sectioned_results(Results::SectionedResultsOperator::FirstLetter, StringData("name"));
+            realm->begin_transaction();
+            Obj pear = t->create_object().set(cname, "pear").set(cn, 40);
+            Obj kumquat = t->create_object().set(cname, "kumquat").set(cn, 41);
+            realm->commit_transaction();
+            show("fresh", fl);
+            auto sec_p = fl[Mixed("p")];
+            auto sec_k = fl[Mixed("k")];
+            NotificationToken t_p = sec_p.add_notification_callback(cb("p"));
+            NotificationToken t_k = sec_k.add_notification_callback(cb("k"));
+            step("p and k initial", nullptr);
+            step("p gone", [&] { pear.remove(); });
+            step("p back", [&] { t->create_object().set(cname, "plum").set(cn, 42); });
+            step("a gone, k modified", [&] {
+                objs[0].remove();
+                objs[6].remove();
+                kumquat.set(cn, 43);
+            });
+            show("fresh after", fl);
+        }
+
+        alloc_begin();
+        t_all = {};
+        t_b = {};
+        t_mod = {};
+        t_z = {};
+        t_mk = {};
+        alloc_end("tokens dropped");
+        alloc_begin();
+        {
+            auto tmp = std::move(snap);
+        }
+        alloc_end("snapshot destroyed");
+        frozen_realm->close();
+        realm->close();
+        holder->close();
+    }
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -17546,6 +17872,7 @@ int main()
     os_dictionary_checks();
     results_notifier_checks();
     collection_notifier_checks();
+    sectioned_results_checks();
     os_set_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();

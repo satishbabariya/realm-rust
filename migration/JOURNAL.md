@@ -5243,3 +5243,50 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   filtered callback to an unfiltered notifier and logging the next run's
   allocations), and `>=` to `>` in `remove_callback`'s index adjustment
   (caught by a callback that drops itself followed by another callback).
+
+## Unit 124 — object-store/sectioned_results.cpp
+
+- `SectionedResults` is 0x3d0 bytes: the mutex `unique_ptr` at 0, the
+  initial-evaluation flag at 8, the `Results` at 0x10, the key function at
+  0x2e0, `m_sections` at 0x2e8 (56-byte `Section`: index, `Mixed` key,
+  `vector<size_t>`), the previous index-to-key vector at 0x300, the current
+  and previous `unordered_map<Mixed, size_t>` at 0x318 and 0x350, the row
+  path vector at 0x388 and the previous and current `std::list<std::string>`
+  key buffers at 0x3a0 and 0x3b8.
+- The `Mixed` map does not cache hashes: `std::hash<Mixed>` is not marked
+  fast, so the node is 0x28 bytes and every rehash calls `Mixed::hash()`
+  again. `hashtable.rs` gained an `uncached_hash` hook on `Kind`, a `find_by`
+  that, like `_M_find_tr`, never hashes when the table is empty, and
+  `swap` / `copy_assign` mirrors (`_M_assign_elements` with
+  `_ReuseOrAllocNode`, which frees the old buckets before the leftover
+  nodes).
+- Binary keys are buffered in a `new char[size]` that is zero-filled and
+  then `strncpy`'d. `strncpy` stops at the first NUL, so a binary key with
+  an embedded NUL is truncated in the buffer while keeping its size. That
+  is mirrored by calling `strncpy` rather than copying.
+- `CollectionChangeCallback::Base`'s typeinfo was defined only by
+  `dictionary.o` and `sectioned_results.o`. With both ported, the crate now
+  defines it in `sectioned_results_rtti.s`, and the `.weak` line for it in
+  the dictionary `.s` was removed.
+- The `FirstLetter` lambdas are local types; their vtables and RTTI are
+  hand-written, as for the collection notifier.
+- `ResultsSection::add_notification_callback` is `&`-qualified, so the probe
+  keeps a named section before registering.
+- Probe `sectioned_results_checks()`: `FirstLetter` over objects and over a
+  list of strings, user key functions (ints, long and empty strings,
+  binaries, null and bool, links that throw), lookups by index and key and
+  their errors, snapshot, freeze, whole and per-section notifications with
+  key paths (rows moving between sections, sections appearing and
+  disappearing, bulk inserts), a stale section accessor and
+  `reset_section_callback`. The PR 137 follow-ups are in
+  `collection_notifier_checks()`: a callback at index 0 that drops itself
+  during delivery, and the sorted `columns` keys in the change log.
+- A section-filtered callback stores the `ResultsSection`'s key `Mixed`,
+  whose string points into that section's own key buffer. Destroying the
+  `ResultsSection` while the token lives leaves the filter dangling (in
+  upstream too), so the probe keeps every filtered section alive.
+- Negative controls: 12 of 12 caught. Three needed probe cases: the
+  section-at-`size()` lookup (`>=` to `>`), and a fresh `SectionedResults`
+  with only filtered callbacks for a section that disappears and comes
+  back (section insert) and for a modified row whose section moves to a
+  lower index (old versus new index in `populate`).

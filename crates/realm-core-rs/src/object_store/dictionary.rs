@@ -148,7 +148,6 @@ static DICTIONARY_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/object-stor
 // references, so they never pull that object into a link.
 core::arch::global_asm!(
     r#"
-    .weak _ZTIN5realm24CollectionChangeCallback4BaseE
     .weak _ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE
     .weak _ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE
     .weak _ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE
