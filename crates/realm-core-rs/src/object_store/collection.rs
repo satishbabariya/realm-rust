@@ -740,45 +740,72 @@ pub unsafe extern "C-unwind" fn collection_get_dictionary(ret: *mut u8, this: *c
 
 /// The by-value arguments of `Results(realm, coll, std::optional<Query>, SortDescriptor)`,
 /// destroyed after the call in the oracle's order: realm, collection, query,
-/// sort descriptor.
+/// sort descriptor. The query buffer stays uninitialised while disengaged.
 #[repr(C)]
 struct ResultsArgs {
     realm: [usize; 2],
     coll: [usize; 2],
     sort: [u64; L::SortDescriptor_SIZE / 8],
-    query: [u64; QUERY_SIZE / 8],
+    query: core::mem::MaybeUninit<[u64; QUERY_SIZE / 8]>,
     query_engaged: bool,
 }
 
-impl Drop for ResultsArgs {
+/// Destroys the arguments in place, on return and on unwind (the caller of a
+/// constructor taking them by value destroys them in both cases).
+struct ResultsArgsGuard(*mut ResultsArgs);
+impl Drop for ResultsArgsGuard {
     fn drop(&mut self) {
         unsafe {
-            sp_destroy(&mut self.realm);
-            sp_destroy(&mut self.coll);
-            if self.query_engaged {
-                self.query_engaged = false;
-                query_dtor(self.query.as_mut_ptr().cast());
+            let a = self.0;
+            sp_destroy(&raw mut (*a).realm);
+            sp_destroy(&raw mut (*a).coll);
+            if (*a).query_engaged {
+                (*a).query_engaged = false;
+                query_dtor((*a).query.as_mut_ptr().cast());
             }
-            crate::sort_descriptor::sort_d2(self.sort.as_mut_ptr().cast());
+            crate::sort_descriptor::sort_d2((&raw mut (*a).sort).cast());
         }
     }
 }
 
 /// Builds the `Results` with the given sort descriptor, constructed first by
-/// `make_sort` (which owns it from then on).
-unsafe fn results_with(ret: *mut u8, this: *const u8, make_sort: impl FnOnce(*mut u8)) -> *mut u8 {
+/// `make_sort` (which owns it from then on), and the collection pointer
+/// `make_coll` writes; the realm is copied last.
+unsafe fn results_build(
+    ret: *mut u8,
+    this: *const u8,
+    make_sort: impl FnOnce(*mut u8),
+    make_coll: impl FnOnce(*mut [usize; 2]),
+) -> *mut u8 {
     let mut a = core::mem::MaybeUninit::<ResultsArgs>::uninit();
     let p = a.as_mut_ptr();
-    make_sort((*p).sort.as_mut_ptr().cast());
-    (*p).realm = [0, 0];
-    (*p).coll = [0, 0];
-    (*p).query_engaged = false;
-    let a = a.assume_init_mut();
-    sp_copy(&mut a.coll, f(this, COLL));
-    sp_copy(&mut a.realm, f(this, REALM));
-    results_ctor(ret, &mut a.realm, &mut a.coll, a.query.as_mut_ptr().cast(), a.sort.as_mut_ptr().cast());
-    core::ptr::drop_in_place(a);
+    make_sort((&raw mut (*p).sort).cast());
+    (&raw mut (*p).realm).write([0, 0]);
+    (&raw mut (*p).coll).write([0, 0]);
+    (&raw mut (*p).query_engaged).write(false);
+    let guard = ResultsArgsGuard(p);
+    make_coll(&raw mut (*p).coll);
+    sp_copy(&raw mut (*p).realm, f(this, REALM));
+    results_ctor(
+        ret,
+        &raw mut (*p).realm,
+        &raw mut (*p).coll,
+        (*p).query.as_mut_ptr().cast(),
+        (&raw mut (*p).sort).cast(),
+    );
+    drop(guard);
     ret
+}
+
+/// [`results_build`] over a copy of `m_coll_base`.
+unsafe fn results_with(ret: *mut u8, this: *const u8, make_sort: impl FnOnce(*mut u8)) -> *mut u8 {
+    results_build(ret, this, make_sort, |c| sp_copy(c, f(this, COLL)))
+}
+
+/// `Results(m_realm, coll, std::nullopt, SortDescriptor())` for a collection
+/// pointer that `make_coll` writes after the sort descriptor is built.
+pub(super) unsafe fn results_over(ret: *mut u8, this: *const u8, make_coll: impl FnOnce(*mut [usize; 2])) -> *mut u8 {
+    results_build(ret, this, |p| sort_descriptor_default(p), make_coll)
 }
 
 /// `SortDescriptor()`: the vptr and empty vectors.

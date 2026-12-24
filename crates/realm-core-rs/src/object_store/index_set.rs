@@ -151,6 +151,22 @@ impl<T> RawVec<T> {
     }
 }
 
+/// `for (auto i : set.as_indexes()) f(i)`: every index of every range of
+/// every chunk, in order.
+pub(crate) unsafe fn for_each_index(set: *const Set, mut f: impl FnMut(usize)) {
+    let mut c = (*set).b as *const Chunk;
+    while c != (*set).e as *const Chunk {
+        let mut r = (*c).data.b as *const Pair;
+        while r != (*c).data.e as *const Pair {
+            for i in (*r).first..(*r).second {
+                f(i);
+            }
+            r = r.add(1);
+        }
+        c = c.add(1);
+    }
+}
+
 impl RawVec<Pair> {
     /// `erase(begin() + pos)`
     unsafe fn erase(&mut self, pos: usize) {

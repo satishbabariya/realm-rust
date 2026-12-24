@@ -5019,8 +5019,9 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
 ## Unit 119: object-store/list.cpp
 
 - `realm::List` is ported in `object_store/list.rs`. It adds no fields to
-  `Collection`; every member runs `verify_attached` or
-  `verify_in_transaction` and forwards to the core list at `m_coll_base`
+  `Collection`; most members run `verify_attached` or
+  `verify_in_transaction` (`operator==`, `std::hash` and `freeze` do not)
+  and forward to the core list at `m_coll_base`
   (offset 0 of the `CollectionBase` object, so `as<T>()` is the pointer).
   `as<Obj>()` and `as<ObjKey>()` are both the `LnkLst`. The vtable and RTTI
   come from `gen_rtti.py` (`list_rtti.s`).
@@ -5055,3 +5056,47 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   calls hid it: the probe now calls `get_any`/`find_any` through a volatile
   `Collection*` on a moved copy and on a frozen list, and triggers the
   `type_name()` error message on a copy.
+
+## Unit 120: object-store/dictionary.cpp
+
+- `object_store::Dictionary` is ported in `object_store/dictionary.rs`. Like
+  `List` it adds no fields; members forward to the core `realm::Dictionary`
+  at `m_coll_base`. Only `get_any(ndx)`, `get_pair`, `get_keys` verify
+  attachment and only `erase`, `try_erase`, `remove_all` verify the write
+  transaction; `insert_any`, `insert_embedded`, `contains`, `find_any` and the
+  const `get_object` do neither. The vtable and RTTI come from `gen_rtti.py`
+  (`dictionary_rtti.s`).
+- The file's anonymous classes are hand-written as in unit 106
+  (`realm_rs_osdict_*`, hidden, `*`-prefixed type names):
+  `DictionaryKeyAdapter` (0x18: vptr + `shared_ptr<realm::Dictionary>`, a
+  35-slot `CollectionBase` vtable), its `make_shared` block (0x28) and its
+  `make_unique`-then-`shared_ptr` deleter block (`clone_collection`, used by
+  `Results::snapshot()` of `get_keys()`), and
+  `CollectionChangeCallback::Impl<NotificationHandler>` with its
+  `make_shared` block (0x48). The adapter's `get_col_key()` is the
+  dictionary's column key with the key type spliced into bits 16..22.
+- The adapter's `min`/`max`/`sum`/`avg` are `REALM_TERMINATE("not
+  implemented")` and `Results` over `get_keys()` does reach them: the probe
+  checks them with `report_terminate_full` (forked), outside the alloc log
+  because the report buffer's size depends on the backtrace. `average()`
+  did not terminate in the forked child, so it is left out.
+- `NotificationHandler::operator()` builds `DictionaryChangeSet(max_keys)`
+  (reserve of the string store), reads deleted keys from its dictionary in
+  a duplicated read transaction, then advances that transaction with
+  `Transaction::advance_read<NullInstructionObserver>`. That template is
+  defined only by C++ `dictionary.o` and `results_notifier.o`, so the crate
+  references it `.weak`. On root deletion it drops the transaction instead.
+- `DictionaryChangeSet` string keys get their own `std::string` in
+  `m_string_store`, and the `Mixed` is pointed at it (`use_buffer`).
+  `operator=` reserves first, then clears; the copy constructor reserves
+  the source's string count. Both run every key through `add()`.
+- `.weak` in a crate `global_asm` turns a symbol the crate *defines* weak
+  too (`_ZTISt16_Sp_counted_base...` is defined in `query/rtti.s`). Only
+  mark symbols weak that no crate module exports.
+- `add_key_based_notification_callback` on a default-constructed
+  `Dictionary` crashes the oracle (null `m_coll_base`), so the probe leaves
+  it out.
+- Probe `os_dictionary_checks()` covers every member, `get_keys()` results
+  (index_of, sort, distinct, snapshot, frozen), copies and moves through a
+  volatile `Collection*`, key-based notifications (insert, modify, erase,
+  clear, root deletion) and `DictionaryChangeSet` copy and assignment.

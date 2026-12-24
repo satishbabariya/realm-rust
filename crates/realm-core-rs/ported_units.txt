@@ -121,3 +121,4 @@ object-store/object_schema.cpp
 object-store/impl/list_notifier.cpp
 object-store/collection.cpp
 object-store/list.cpp
+object-store/dictionary.cpp
