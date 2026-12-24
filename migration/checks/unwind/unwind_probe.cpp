@@ -13393,6 +13393,244 @@ static void os_dictionary_checks()
     rmdir(dir.c_str());
 }
 
+// ---- object-store/impl/results_notifier.cpp ---------------------------------
+struct RnRecorder : realm::util::Logger {
+    std::string created;
+    int ran = 0;
+    void do_log(const realm::util::LogCategory&, Level, const std::string& msg) override
+    {
+        auto p = msg.find("Creating ");
+        if (p != std::string::npos && msg.find("ResultsNotifier", p) != std::string::npos)
+            created += "      [" + msg.substr(p) + "]\n";
+        else if (msg.find("ResultsNotifier") != std::string::npos && msg.find(" ran in ") != std::string::npos)
+            ++ran;
+    }
+};
+
+static std::string rn_indexes(const realm::IndexSet& s)
+{
+    std::string r = "{";
+    for (auto i : s.as_indexes())
+        r += std::to_string(i) + " ";
+    return r + "}";
+}
+
+static std::string rn_changes(const realm::CollectionChangeSet& c)
+{
+    std::string s = "del " + rn_indexes(c.deletions) + " ins " + rn_indexes(c.insertions) + " mod " +
+                    rn_indexes(c.modifications) + " new " + rn_indexes(c.modifications_new) + " moves [";
+    for (auto& m : c.moves)
+        s += std::to_string(m.from) + ">" + std::to_string(m.to) + " ";
+    s += "]";
+    if (c.collection_root_was_deleted)
+        s += " root-deleted";
+    if (c.collection_was_cleared)
+        s += " cleared";
+    return s;
+}
+
+static void results_notifier_checks()
+{
+    using namespace realm;
+    std::printf("results_notifier:\n");
+    char tmpl[] = "/tmp/rrnXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto old_level = util::LogCategory::notification.get_default_level_threshold();
+    auto orig_logger = util::Logger::get_default_logger();
+    auto rec = std::make_shared<RnRecorder>();
+    util::Logger::set_default_logger(rec);
+
+    RealmConfig cfg;
+    cfg.path = dir + "/rn.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"s", PropertyType::String},
+          {"ints", PropertyType::Int | PropertyType::Array}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"m", PropertyType::Mixed | PropertyType::Nullable | PropertyType::Array}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto realm = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto advance = [&] {
+            coord->on_change();
+            realm->notify();
+        };
+        auto& group = realm->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        ColKey cv = ta->get_column_key("v"), cs = ta->get_column_key("s"), ci = ta->get_column_key("ints");
+        ColKey cx = tb->get_column_key("x");
+        realm->begin_transaction();
+        std::vector<Obj> objs;
+        for (int i = 0; i < 6; ++i)
+            objs.push_back(ta->create_object_with_primary_key(i).set(cv, (i * 7) % 10).set(cs, "s"));
+        {
+            auto l = objs[0].get_list<int64_t>(ci);
+            for (int64_t x : {5, 3, 9, 3, 1, 7})
+                l.add(x);
+        }
+        tb->create_object().set(cx, 1);
+        // A list of Mixed holding a nested list: changes inside the nested
+        // list reach the notifier as paths, not indices.
+        TableRef tc = group.get_table("class_C");
+        ColKey cm = tc->get_column_key("m");
+        Obj cobj = tc->create_object();
+        {
+            auto l = cobj.get_list<Mixed>(cm);
+            l.add(Mixed(1));
+            l.insert_collection(1, CollectionType::List);
+            l.get_list(1)->add(Mixed(5));
+            l.add(Mixed(3));
+        }
+        realm->commit_transaction();
+
+        std::string log;
+        auto cb = [&](const char* name) {
+            return [&log, name](CollectionChangeSet c) {
+                log += std::string("      ") + name + ": " + rn_changes(c) + "\n";
+            };
+        };
+
+        Results all(realm, ta);
+        Results big = Results(realm, ta->where().greater(cv, 3)).sort({{"v", false}});
+        Results distinct_v = Results(realm, ta).distinct({{"v"}});
+        Results bview(realm, tb);
+        List lst(realm, objs[0], ci);
+        Results lr_plain = lst.as_results();
+        Results lr_sorted = lst.sort({{"self", true}});
+        Results lr_desc = lst.sort({{"self", false}});
+        Results lr_distinct = lst.as_results().distinct({{"self"}});
+
+        util::LogCategory::notification.set_default_level_threshold(util::Logger::Level::debug);
+        rec->set_level_threshold(util::Logger::Level::debug);
+        NotificationToken t_all = all.add_notification_callback(cb("all"));
+        NotificationToken t_big = big.add_notification_callback(cb("v>3 desc"));
+        NotificationToken t_dis = distinct_v.add_notification_callback(cb("distinct v"));
+        NotificationToken t_lp = lr_plain.add_notification_callback(cb("list"));
+        NotificationToken t_ls = lr_sorted.add_notification_callback(cb("list asc"));
+        NotificationToken t_ld = lr_desc.add_notification_callback(cb("list desc"));
+        NotificationToken t_ldi = lr_distinct.add_notification_callback(cb("list distinct"));
+        std::printf("    created:\n%s", rec->created.c_str());
+        log.clear();
+        advance();
+        std::printf("    logged run:\n%s    run logs %d\n", log.c_str(), rec->ran);
+        util::LogCategory::notification.set_default_level_threshold(old_level);
+        rec->set_level_threshold(old_level);
+
+        // A sorted list Results whose callback is dropped while nothing has
+        // read it: once dropped, the notifier must stop running.
+        Results lr_unused = lst.sort({{"self", false}});
+        NotificationToken t_lu = lr_unused.add_notification_callback(cb("list unused"));
+        List mixed_list(realm, cobj, cm);
+        Results lr_mixed = mixed_list.as_results();
+        NotificationToken t_lm = lr_mixed.add_notification_callback(cb("mixed list"));
+        log.clear();
+        advance();
+        std::printf("    late tokens:\n%s", log.c_str());
+
+        auto show = [&] {
+            std::string s = "      all " + std::to_string(all.size()) + " big [";
+            for (size_t i = 0; i < big.size(); ++i)
+                s += std::to_string(big.get(i).get<int64_t>(cv)) + " ";
+            s += "] distinct " + std::to_string(distinct_v.size()) + " list [";
+            for (size_t i = 0; i < lr_sorted.size(); ++i)
+                s += std::to_string(lr_sorted.get<int64_t>(i)) + " ";
+            s += "] desc [";
+            for (size_t i = 0; i < lr_desc.size(); ++i)
+                s += std::to_string(lr_desc.get<int64_t>(i)) + " ";
+            s += "] distinct [";
+            for (size_t i = 0; i < lr_distinct.size(); ++i)
+                s += std::to_string(lr_distinct.get<int64_t>(i)) + " ";
+            std::printf("%s]\n", s.c_str());
+        };
+        auto step = [&](const char* what, std::function<void()> f) {
+            log.clear();
+            if (f) {
+                realm->begin_transaction();
+                f();
+                realm->commit_transaction();
+            }
+            alloc_begin();
+            advance();
+            alloc_end(what);
+            std::printf("    %s:\n%s", what, log.c_str());
+            alloc_begin();
+            try {
+                show();
+            }
+            catch (const std::exception& e) {
+                std::printf("      evaluate threw: %s\n", e.what());
+            }
+            alloc_end("evaluate");
+        };
+        auto lst_of = [&] {
+            return objs[0].get_list<int64_t>(ci);
+        };
+        step("initial", nullptr);
+        step("modify v of obj 1", [&] { objs[1].set(cv, 8); });
+        step("modify s only", [&] { objs[2].set(cs, "t"); });
+        step("insert objects", [&] {
+            objs.push_back(ta->create_object_with_primary_key(10).set(cv, 9));
+            objs.push_back(ta->create_object_with_primary_key(11).set(cv, 0));
+        });
+        step("delete obj 3", [&] { objs[3].remove(); });
+        step("other table", [&] { tb->create_object().set(cx, 2); });
+        step("list add", [&] { lst_of().add(4); });
+        step("list set", [&] { lst_of().set(0, 0); });
+        step("list erase", [&] { lst_of().remove(2); });
+        step("list move", [&] { lst_of().move(0, 3); });
+        step("list clear+add", [&] {
+            auto l = lst_of();
+            l.clear();
+            l.add(2);
+            l.add(2);
+            l.add(1);
+        });
+        step("no-op", nullptr);
+        step("nested list add", [&] { cobj.get_list<Mixed>(cm).get_list(1)->add(Mixed(6)); });
+        step("nested list set", [&] { cobj.get_list<Mixed>(cm).get_list(1)->set(0, Mixed(7)); });
+        std::printf("      mixed list size %zu\n", lr_mixed.size());
+        alloc_begin();
+        t_big = {};
+        t_ls = {};
+        t_lu = {};
+        t_lm = {};
+        alloc_end("four tokens dropped");
+        step("after drop", [&] { objs[4].set(cv, 6); });
+        step("list add after drop", [&] { lst_of().add(8); });
+        step("delete list owner", [&] { objs[0].remove(); });
+        step("after owner deleted", [&] { objs[1].set(cv, 1); });
+        std::printf("    run logs %d\n", rec->ran);
+        alloc_begin();
+        t_all = {};
+        t_dis = {};
+        t_lp = {};
+        t_ld = {};
+        t_ldi = {};
+        alloc_end("tokens dropped");
+        advance();
+        NotificationToken t_b = bview.add_notification_callback(cb("b"));
+        log.clear();
+        advance();
+        std::printf("    b first:\n%s      b size %zu\n", log.c_str(), bview.size());
+        realm->close();
+        holder->close();
+    }
+    util::Logger::set_default_logger(orig_logger);
+    util::LogCategory::notification.set_default_level_threshold(old_level);
+    Realm::delete_files(cfg.path);
+    rmdir(dir.c_str());
+}
+
 #include <realm/object-store/impl/external_commit_helper.hpp>
 #include <atomic>
 #include <sys/stat.h>
@@ -16706,6 +16944,7 @@ int main()
     os_collection_checks();
     os_list_checks();
     os_dictionary_checks();
+    results_notifier_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();
     object_store_uuid_checks();

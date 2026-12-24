@@ -159,7 +159,6 @@ core::arch::global_asm!(
     .weak _ZNK5realm14CollectionBase15translate_indexEm
     .weak _ZNK5realm14CollectionBase14get_dictionaryERKNS_11PathElementE
     .weak _ZNK5realm14CollectionBase8get_listERKNS_11PathElementE
-    .weak _ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE
 
     .section .rodata.realm_rs_osdict_names,"a"
     .p2align 4
@@ -432,6 +431,7 @@ pub struct IndexInserted {
     pub index: usize,
     pub inserted: u64,
 }
+const _: () = assert!(core::mem::size_of::<IndexInserted>() == 16);
 
 /// `std::pair<size_t, bool> insert_any(StringData key, Mixed value)`
 #[export_name = "_ZN5realm12object_store10Dictionary10insert_anyENS_10StringDataENS_5MixedE"]
@@ -657,15 +657,18 @@ pub unsafe extern "C" fn realm_rs_osdict_dka_get_collection_type(_this: *const u
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    core_dict::nested::get_path(ret, dka_dict(this))
+    // `noexcept final` upstream: an escaping exception terminates.
+    crate::cxx::noexcept(|| core_dict::nested::get_path(ret, dka_dict(this)))
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_short_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    core_dict::nested::get_short_path(ret, dka_dict(this))
+    // `noexcept final` upstream: an escaping exception terminates.
+    crate::cxx::noexcept(|| core_dict::nested::get_short_path(ret, dka_dict(this)))
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_stable_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    core_dict::nested::get_stable_path(ret, dka_dict(this))
+    // `noexcept final` upstream: an escaping exception terminates.
+    crate::cxx::noexcept(|| core_dict::nested::get_stable_path(ret, dka_dict(this)))
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_is_null(this: *const u8, ndx: usize) -> bool {

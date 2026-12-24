@@ -162,7 +162,7 @@ unsafe fn init_tail(this: *mut u8) {
 }
 
 /// `~CollectionChangeSet()`: members in reverse order.
-unsafe fn ccs_destroy(this: *mut u8) {
+pub(super) unsafe fn ccs_destroy(this: *mut u8) {
     rb_erase(*(this.add(PATHS + RB_ROOT) as *const *mut u8));
     ht::destroy::<ColumnsMap>(this.add(COLUMNS));
     (*moves(this)).dealloc();
@@ -180,7 +180,7 @@ unsafe fn moves_move_assign(dst: *mut Moves, src: *mut Moves) {
 
 /// The defaulted `CollectionChangeBuilder& operator=(CollectionChangeBuilder&&)`:
 /// each member in declaration order.
-unsafe fn builder_move_assign(this: *mut u8, src: *mut u8) {
+pub(super) unsafe fn builder_move_assign(this: *mut u8, src: *mut u8) {
     index_set_move_assign(set(this, DELETIONS), set(src, DELETIONS));
     index_set_move_assign(set(this, INSERTIONS), set(src, INSERTIONS));
     index_set_move_assign(set(this, MODIFICATIONS), set(src, MODIFICATIONS));

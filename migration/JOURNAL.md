@@ -5061,9 +5061,10 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
 
 - `object_store::Dictionary` is ported in `object_store/dictionary.rs`. Like
   `List` it adds no fields; members forward to the core `realm::Dictionary`
-  at `m_coll_base`. Only `get_any(ndx)`, `get_pair`, `get_keys` verify
-  attachment and only `erase`, `try_erase`, `remove_all` verify the write
-  transaction; `insert_any`, `insert_embedded`, `contains`, `find_any` and the
+  at `m_coll_base`. Directly, only `get_any(ndx)`, `get_pair`, `get_keys`
+  verify attachment and only `erase`, `try_erase`, `remove_all` verify the
+  write transaction (which also checks attachment); `snapshot` and
+  `get_values` check attachment through `as_results`; `insert_any`, `insert_embedded`, `contains`, `find_any` and the
   const `get_object` do neither. The vtable and RTTI come from `gen_rtti.py`
   (`dictionary_rtti.s`).
 - The file's anonymous classes are hand-written as in unit 106
@@ -5097,6 +5098,50 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `Dictionary` crashes the oracle (null `m_coll_base`), so the probe leaves
   it out.
 - Probe `os_dictionary_checks()` covers every member, `get_keys()` results
-  (index_of, sort, distinct, snapshot, frozen), copies and moves through a
-  volatile `Collection*`, key-based notifications (insert, modify, erase,
+  (index_of, sort, distinct, snapshot, frozen), copies and moves (the virtual
+  calls go through a volatile `Collection*` to the moved-into copy), key-based notifications (insert, modify, erase,
   clear, root deletion) and `DictionaryChangeSet` copy and assignment.
+
+## Unit 121: object-store/impl/results_notifier.cpp
+
+- Layouts. `CollectionNotifier` base is 0x228 bytes (change set at 0x40,
+  `m_change.paths` at 0xf8, realm at 0x188, transaction at 0x1a0,
+  `m_has_run` 0x1c8, `m_have_callbacks` 0x208). `ResultsNotifier` is 0x468:
+  query 0x228, ordering 0x230, `m_target_is_in_table_order` 0x270, run
+  `TableView` 0x278, handover transaction/TableView 0x3f8/0x408, delivered
+  0x410/0x420, last-seen versions 0x428, previous objs 0x440, info 0x458,
+  `m_results_were_used` 0x460. `ListResultsNotifier` is 0x2e8: list 0x228,
+  `optional<bool>` sort order 0x238/0x239, distinct 0x23a, run indices
+  0x240, handover version/indices 0x260/0x270, delivered 0x290/0x2a0,
+  previous indices 0x2c0, info 0x2d8, used 0x2e0. `optional<vector>` keeps
+  its engaged byte at +0x18.
+- `Query` and `TableView` temporaries are built and destroyed in place
+  (`MaybeUninit` plus a pointer guard), never moved: both hold
+  self-pointers, and the first draft crashed with `free(): invalid pointer`
+  in the constructor. `TableView` move-assignment mirrors the oracle's
+  member order, and a fresh `TableView` stores `.LC24` = `{0, -1}` at +0x40.
+- `m_previous_indices.resize(n, npos)` is followed by a copy over every
+  element, so its fill value never shows: a negative control on it is an
+  equivalent mutant.
+- `Transaction::advance_read<NullInstructionObserver>` (a comdat) was
+  defined only by C++ `dictionary.o` and `results_notifier.o`. With both
+  ported, nothing in the hybrid defined it: the trace runner held it as a
+  weak undefined (`w`) symbol, a null call waiting to happen. The probe
+  hid it because the probe executable defines its own copy. It now lives in
+  `transaction/advance_read.rs`, together with the header-only
+  `ChangesetInputStream` (0x1b8 bytes, eight `BinaryIterator` buffers) that
+  feeds `Group::advance_transact`. Every caller passes a null observer, so
+  the inlined `parse_transact_log(in, NullInstructionObserver&)` pass is
+  not mirrored; that branch ends in `REALM_UNREACHABLE()`. The `.weak` line
+  in `dictionary.rs` is gone.
+- When a unit is the last definer of a header template that other ported
+  code calls, check `nm` on the hybrid trace runner for `w` entries after
+  linking, not just the probe.
+- Probe `results_notifier_checks()`: table Results (plain, a sorted query,
+  distinct), list Results (plain, ascending, descending, distinct), a list
+  Results whose callback is dropped before anything reads it (the notifier
+  must stop running), and a `Mixed` list holding a nested list (changes
+  inside arrive as paths and map back to the parent index through
+  `find_index`). Creation descriptions are logged at debug; every step runs
+  under the alloc log; evaluating after the list owner is deleted throws
+  "Access to invalidated Results objects", so `show()` catches.

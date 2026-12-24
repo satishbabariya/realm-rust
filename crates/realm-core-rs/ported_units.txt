@@ -122,3 +122,4 @@ object-store/impl/list_notifier.cpp
 object-store/collection.cpp
 object-store/list.cpp
 object-store/dictionary.cpp
+object-store/impl/results_notifier.cpp

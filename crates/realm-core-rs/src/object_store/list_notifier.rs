@@ -132,7 +132,7 @@ unsafe fn set_vptr(this: *mut u8) {
     *f::<*const usize>(this, 0) = (&raw const LIST_NOTIFIER_VTABLE).cast::<usize>().add(2);
 }
 #[inline]
-unsafe fn vslot(obj: *const u8, off: usize) -> usize {
+pub(super) unsafe fn vslot(obj: *const u8, off: usize) -> usize {
     *((*(obj as *const *const u8)).add(off) as *const usize)
 }
 #[inline]
@@ -147,7 +147,7 @@ unsafe fn is_object_type(this: *mut u8) -> bool {
 
 // ---- CollectionBase virtuals ----
 
-unsafe fn cb_size(c: *const u8) -> usize {
+pub(super) unsafe fn cb_size(c: *const u8) -> usize {
     let g: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vslot(c, VS_SIZE));
     g(c)
 }
@@ -162,16 +162,16 @@ unsafe fn cb_get_any(c: *const u8, ndx: usize) -> [u64; MIXED_WORDS] {
 }
 const MIXED_WORDS: usize = L::Mixed_SIZE / 8;
 const _: () = assert!(L::Mixed_SIZE == 24);
-unsafe fn cb_get_collection_type(c: *const u8) -> u32 {
+pub(super) unsafe fn cb_get_collection_type(c: *const u8) -> u32 {
     let g: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vslot(c, VS_GET_COLLECTION_TYPE));
     g(c)
 }
 /// `get_short_path()` / `get_stable_path()` into the uninitialized vector `ret`.
-unsafe fn cb_get_vector(c: *const u8, slot: usize, ret: *mut u8) {
+pub(super) unsafe fn cb_get_vector(c: *const u8, slot: usize, ret: *mut u8) {
     let g: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 = core::mem::transmute(vslot(c, slot));
     g(ret, c);
 }
-unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
+pub(super) unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
     let g: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = core::mem::transmute(vslot(c, VS_GET_OBJ));
     g(c)
 }
@@ -179,36 +179,36 @@ unsafe fn cb_get_col_key(c: *const u8) -> i64 {
     let g: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vslot(c, VS_GET_COL_KEY));
     g(c)
 }
-unsafe fn cb_is_attached(c: *const u8) -> bool {
+pub(super) unsafe fn cb_is_attached(c: *const u8) -> bool {
     let g: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(vslot(c, VS_IS_ATTACHED));
     g(c)
 }
 /// `get_table()` (inline): a copy of `get_obj().get_table()`.
-unsafe fn cb_get_table(c: *const u8) -> TableRefRepr {
+pub(super) unsafe fn cb_get_table(c: *const u8) -> TableRefRepr {
     let obj = cb_get_obj(c) as *const TableRefRepr;
     TableRefRepr { m_table: (*obj).m_table, m_instance_version: (*obj).m_instance_version }
 }
 /// `get_table()->get_key()`
-unsafe fn cb_table_key(c: *const u8) -> u32 {
+pub(super) unsafe fn cb_table_key(c: *const u8) -> u32 {
     let t = cb_get_table(c);
     *(const_table_ref_arrow(&t).add(TABLE_KEY) as *const u32)
 }
 /// `get_owner_key()` (inline): `get_obj().get_key()`.
-unsafe fn cb_owner_key(c: *const u8) -> i64 {
+pub(super) unsafe fn cb_owner_key(c: *const u8) -> i64 {
     *(cb_get_obj(c).add(L::Obj_m_key) as *const i64)
 }
 
 // ---- std::vector buffers ----
 
 /// Frees a `std::vector` of trivially destructible elements.
-unsafe fn vec_free(v: *mut u8) {
+pub(super) unsafe fn vec_free(v: *mut u8) {
     let b = *(v as *const *mut u8);
     if !b.is_null() {
         operator_delete(b, *(v.add(16) as *const usize) - b as usize);
     }
 }
 /// `~Path()`: each element's string (key elements), then the buffer.
-unsafe fn path_destroy(v: *mut u8) {
+pub(super) unsafe fn path_destroy(v: *mut u8) {
     let b = *(v as *const *mut u8);
     let e = *(v.add(8) as *const *mut u8);
     let mut p = b;
@@ -222,7 +222,7 @@ unsafe fn path_destroy(v: *mut u8) {
 }
 
 /// Releases the moved-in `shared_ptr<Realm>` parameter object.
-struct RealmParam([usize; 2]);
+pub(super) struct RealmParam(pub(super) [usize; 2]);
 impl Drop for RealmParam {
     fn drop(&mut self) {
         if self.0[1] != 0 {
@@ -255,7 +255,7 @@ unsafe fn set_list(this: *mut u8, p: [usize; 2]) {
 }
 
 /// `Printable(CollectionType)`: `os << type`.
-unsafe extern "C-unwind" fn print_collection_type(os: *mut u8, p: *const u8) {
+pub(super) unsafe extern "C-unwind" fn print_collection_type(os: *mut u8, p: *const u8) {
     let s: &[u8] = match *(p as *const u32) {
         0x13 => b"list",
         0x14 => b"set",
@@ -265,7 +265,7 @@ unsafe extern "C-unwind" fn print_collection_type(os: *mut u8, p: *const u8) {
     ostream_insert(os, s.as_ptr(), s.len() as isize);
 }
 /// `Printable(Path)`: `os << path`.
-unsafe extern "C-unwind" fn print_path(os: *mut u8, p: *const u8) {
+pub(super) unsafe extern "C-unwind" fn print_path(os: *mut u8, p: *const u8) {
     ostream_path(os, p);
 }
 
@@ -418,9 +418,9 @@ pub unsafe extern "C-unwind" fn list_notifier_attach(this: *mut u8, src: *const 
 }
 
 /// `CheckedLockGuard` over `m_callback_mutex`.
-struct Lock(*mut u8);
+pub(super) struct Lock(*mut u8);
 impl Lock {
-    unsafe fn new(m: *mut u8) -> Lock {
+    pub(super) unsafe fn new(m: *mut u8) -> Lock {
         let e = pthread_mutex_lock(m);
         if e != 0 {
             throw_system_error(e);
@@ -438,11 +438,11 @@ impl Drop for Lock {
 
 /// A `CollectionChangeInfo` temporary: freed if the push throws.
 #[repr(C)]
-struct ChangeInfo {
-    table_key: u64,
-    obj_key: i64,
-    path: [usize; 3],
-    changes: *mut u8,
+pub(super) struct ChangeInfo {
+    pub(super) table_key: u64,
+    pub(super) obj_key: i64,
+    pub(super) path: [usize; 3],
+    pub(super) changes: *mut u8,
 }
 const _: () = assert!(core::mem::size_of::<ChangeInfo>() == CCI_SIZE);
 impl Drop for ChangeInfo {
@@ -453,7 +453,7 @@ impl Drop for ChangeInfo {
 
 /// `collections.push_back(std::move(ci))` (`_M_realloc_insert` when full:
 /// the length grows by `max(size, 1)`, the old elements are relocated).
-unsafe fn collections_push(v: *mut [*mut u8; 3], ci: ChangeInfo) {
+pub(super) unsafe fn collections_push(v: *mut [*mut u8; 3], ci: ChangeInfo) {
     let [b, e, c] = *v;
     if e != c {
         e.cast::<ChangeInfo>().write(ci);
@@ -511,7 +511,7 @@ pub unsafe extern "C-unwind" fn list_notifier_do_add_required_change_info(this: 
 
 /// `NotifierRunLogger` (0x38 bytes) in place on the stack.
 #[repr(C)]
-struct RunLog([u64; 7]);
+pub(super) struct RunLog(pub(super) [u64; 7]);
 impl Drop for RunLog {
     fn drop(&mut self) {
         unsafe { notifier_run_logger_dtor(self.0.as_mut_ptr().cast()) }
@@ -519,9 +519,9 @@ impl Drop for RunLog {
 }
 /// `util::UniqueFunction<bool(ObjKey)>`: a pointer to a polymorphic callable
 /// (slot 1 deleting dtor, slot 2 call).
-struct Checker(*mut u8);
+pub(super) struct Checker(pub(super) *mut u8);
 impl Checker {
-    unsafe fn call(&self, mut key: i64) -> bool {
+    pub(super) unsafe fn call(&self, mut key: i64) -> bool {
         let g: unsafe extern "C-unwind" fn(*mut u8, *mut i64) -> bool = core::mem::transmute(vslot(self.0, 0x10));
         g(self.0, &mut key)
     }
