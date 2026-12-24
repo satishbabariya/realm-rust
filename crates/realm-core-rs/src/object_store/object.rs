@@ -186,7 +186,7 @@ pub static mut CREATE_POLICY_SET_LINK: u8 = 0b0001;
 
 /// Runs `f` if dropped while armed: cleanup of a partly built object while
 /// an exception unwinds out of its constructor.
-struct OnUnwind<F: FnMut()>(F);
+pub(super) struct OnUnwind<F: FnMut()>(pub(super) F);
 impl<F: FnMut()> Drop for OnUnwind<F> {
     fn drop(&mut self) {
         (self.0)()
@@ -411,7 +411,7 @@ unsafe fn throw_invalidated(this: *const u8) -> ! {
 // ---------------------------------------------------------------------------
 
 /// `shared_ptr` copy construction into `dst` (`[ptr, ctrl]`).
-unsafe fn sp_copy(dst: *mut [usize; 2], src: *const [usize; 2]) {
+pub(super) unsafe fn sp_copy(dst: *mut [usize; 2], src: *const [usize; 2]) {
     let [p, c] = *src;
     *dst = [p, c];
     if c != 0 {
@@ -420,7 +420,7 @@ unsafe fn sp_copy(dst: *mut [usize; 2], src: *const [usize; 2]) {
 }
 
 /// `~shared_ptr()`.
-unsafe fn sp_destroy(sp: *mut [usize; 2]) {
+pub(super) unsafe fn sp_destroy(sp: *mut [usize; 2]) {
     let c = (*sp)[1];
     if c != 0 {
         sp_release(c as *mut u8);
@@ -429,7 +429,7 @@ unsafe fn sp_destroy(sp: *mut [usize; 2]) {
 
 /// `shared_ptr::operator=(const shared_ptr&)`: the new control block gains a
 /// reference before the old one loses its.
-unsafe fn sp_copy_assign(dst: *mut [usize; 2], src: *const [usize; 2]) {
+pub(super) unsafe fn sp_copy_assign(dst: *mut [usize; 2], src: *const [usize; 2]) {
     let [p, c] = *src;
     (*dst)[0] = p;
     let old = (*dst)[1];
@@ -446,7 +446,7 @@ unsafe fn sp_copy_assign(dst: *mut [usize; 2], src: *const [usize; 2]) {
 
 /// `shared_ptr::operator=(shared_ptr&&)`: take the source, then release the
 /// old control block.
-unsafe fn sp_move_assign(dst: *mut [usize; 2], src: *mut [usize; 2]) {
+pub(super) unsafe fn sp_move_assign(dst: *mut [usize; 2], src: *mut [usize; 2]) {
     let [p, c] = *src;
     *src = [0, 0];
     let old = (*dst)[1];
@@ -457,7 +457,7 @@ unsafe fn sp_move_assign(dst: *mut [usize; 2], src: *mut [usize; 2]) {
 }
 
 /// `Handle::reset()`: unregister the notifier, then drop the reference.
-unsafe fn handle_reset(h: *mut [usize; 2]) {
+pub(super) unsafe fn handle_reset(h: *mut [usize; 2]) {
     if (*h)[0] != 0 {
         collection_notifier_unregister((*h)[0] as *mut u8);
         let c = (*h)[1];
@@ -469,7 +469,7 @@ unsafe fn handle_reset(h: *mut [usize; 2]) {
 }
 
 /// `~Handle()`: `reset()`, then the `shared_ptr` destructor (now null).
-unsafe fn handle_destroy(h: *mut [usize; 2]) {
+pub(super) unsafe fn handle_destroy(h: *mut [usize; 2]) {
     handle_reset(h);
     sp_destroy(h);
 }
@@ -850,7 +850,7 @@ pub unsafe extern "C-unwind" fn object_validate_property_for_setter(this: *const
 
 /// `std::optional<KeyPathArray>`: a vector of vectors and the engaged flag.
 #[repr(C)]
-struct OptKeyPaths {
+pub(super) struct OptKeyPaths {
     begin: *mut [*mut u8; 3],
     end: *mut [*mut u8; 3],
     cap: *mut [*mut u8; 3],
@@ -881,7 +881,7 @@ impl Drop for OptKeyPaths {
 }
 
 /// A `shared_ptr` temporary that is released when dropped.
-struct SpTemp([usize; 2]);
+pub(super) struct SpTemp(pub(super) [usize; 2]);
 impl Drop for SpTemp {
     fn drop(&mut self) {
         unsafe { sp_destroy(&mut self.0) }
@@ -933,13 +933,22 @@ pub unsafe extern "C-unwind" fn object_add_notification_callback(
     if (*f::<[usize; 2]>(this, NOTIFIER))[0] == 0 {
         create_notifier(this);
     }
-    let notifier = (*f::<[usize; 2]>(this, NOTIFIER))[0] as *mut u8;
+    token_for_new_callback(ret, f(this, NOTIFIER), callback, key_paths)
+}
 
-    // `{m_notifier, m_notifier->add_callback(std::move(callback), std::move(key_path_array))}`:
-    // the token's `shared_ptr` is copied first, then the arguments are moved
-    // into temporaries (key paths, then callback).
+/// `return {m_notifier, m_notifier->add_callback(std::move(callback), std::move(key_path_array))}`
+/// for a notifier `Handle` (shared by `Object` and `Collection`): the
+/// token's `shared_ptr` is copied first, then the arguments are moved into
+/// temporaries (key paths, then callback).
+pub(super) unsafe fn token_for_new_callback(
+    ret: *mut u8,
+    handle: *mut [usize; 2],
+    callback: *mut [usize; 2],
+    key_paths: *mut OptKeyPathsRepr,
+) -> *mut u8 {
+    let notifier = (*handle)[0] as *mut u8;
     let mut token_sp = SpTemp([0, 0]);
-    sp_copy(&mut token_sp.0, f(this, NOTIFIER));
+    sp_copy(&mut token_sp.0, handle);
     let mut kp = OptKeyPaths { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut(), engaged: false };
     if (*key_paths).engaged {
         kp.begin = (*key_paths).words[0] as *mut _;

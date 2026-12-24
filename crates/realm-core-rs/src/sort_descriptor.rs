@@ -478,7 +478,7 @@ unsafe fn vveck_copy(dst: *mut u8, src: *const u8) {
 }
 
 /// `~vector<vector<ExtendedColumnKey>>()`
-unsafe fn vveck_destroy(v: *mut u8) {
+pub(crate) unsafe fn vveck_destroy(v: *mut u8) {
     let mut p = vbegin(v);
     while p != vend(v) {
         veck_destroy(p);
@@ -649,7 +649,7 @@ pub(crate) unsafe fn bv_get(bv: *const u8, i: usize) -> bool {
     bit_get(bv_words(bv), i)
 }
 /// `_Bvector_base::_M_deallocate()`
-unsafe fn bv_deallocate(bv: *mut u8) {
+pub(crate) unsafe fn bv_deallocate(bv: *mut u8) {
     let w = bv_words(bv);
     if !w.is_null() {
         operator_delete(w as *mut u8, *fld::<*mut u64>(bv, BV_EOS) as usize - w as usize);
@@ -1274,7 +1274,7 @@ pub unsafe extern "C-unwind" fn sort_descriptor_c1(this: *mut u8, keys: *mut u8,
 
 /// `SortDescriptor(const SortDescriptor&)` (implicit): column keys, then the
 /// ascending flags (`_M_initialize` + `_M_copy_aligned`).
-unsafe fn sort_descriptor_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn sort_descriptor_copy(dst: *mut u8, src: *const u8) {
     vveck_copy(column_keys(dst), column_keys(src));
     let n = bv_size(ascending(src));
     let bv = ascending(dst);

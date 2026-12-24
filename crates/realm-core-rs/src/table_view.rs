@@ -117,10 +117,6 @@ extern "C" {
     fn table_view_d1(p: *mut u8);
     #[link_name = "_ZN5realm5QueryD1Ev"]
     fn query_d1(q: *mut u8);
-    #[link_name = "_ZNSt6vectorIS_IN5realm17ExtendedColumnKeyESaIS1_EESaIS3_EED1Ev"]
-    fn vec_vec_eck_d1(v: *mut u8);
-    #[link_name = "_ZNSt13_Bvector_baseISaIbEE13_M_deallocateEv"]
-    fn bvector_deallocate(v: *mut u8);
     #[link_name = "__dynamic_cast"]
     fn dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *const u8;
     #[link_name = "_ZTIN5realm5GroupE"]
@@ -947,7 +943,7 @@ impl ColumnPath {
 impl Drop for ColumnPath {
     fn drop(&mut self) {
         unsafe {
-            vec_vec_eck_d1(self.outer.as_mut_ptr().cast());
+            crate::sort_descriptor::vveck_destroy(self.outer.as_mut_ptr().cast());
             vec_eck_d1(self.inner.as_mut_ptr().cast());
         }
     }
@@ -976,7 +972,7 @@ pub(crate) unsafe fn with_sort_descriptor_col(column: i64, ascending: bool, f: i
     struct BVec([u64; 5]);
     impl Drop for BVec {
         fn drop(&mut self) {
-            unsafe { bvector_deallocate(self.0.as_mut_ptr().cast()) }
+            unsafe { crate::sort_descriptor::bv_deallocate(self.0.as_mut_ptr().cast()) }
         }
     }
     let mut asc = BVec([0; 5]);
@@ -1018,7 +1014,7 @@ pub unsafe extern "C-unwind" fn table_view_distinct_col(this: *mut u8, column: i
     struct VV([u64; 3]);
     impl Drop for VV {
         fn drop(&mut self) {
-            unsafe { vec_vec_eck_d1(self.0.as_mut_ptr().cast()) }
+            unsafe { crate::sort_descriptor::vveck_destroy(self.0.as_mut_ptr().cast()) }
         }
     }
     let mut moved = VV(moved);

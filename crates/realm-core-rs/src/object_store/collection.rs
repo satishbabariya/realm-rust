@@ -1,0 +1,966 @@
+//! Port of `object-store/collection.cpp`: `realm::object_store::Collection`,
+//! the base of the object-store `List`, `Set` and `Dictionary` accessors
+//! (construction, copy, move, the attachment and transaction checks, the
+//! audit hooks, the `Results`-backed aggregates and
+//! `add_notification_callback`).
+//!
+//! `Collection` is 0x50 bytes: vptr (0), `shared_ptr<Realm> m_realm` (0x08),
+//! `PropertyType m_type` (0x18, u16), `shared_ptr<CollectionBase> m_coll_base`
+//! (0x20), `CopyableAtomic<const ObjectSchema*> m_object_schema` (0x30),
+//! `CollectionNotifier::Handle<ListNotifier> m_notifier` (0x38, a
+//! `shared_ptr` whose copy is null and whose reset first unregisters the
+//! notifier) and `bool m_is_embedded` (0x48).
+//!
+//! The vtable and typeinfo of `Collection` and of
+//! `_Sp_counted_ptr_inplace<ListNotifier>` are copied from the oracle object
+//! in `collection_rtti.s`.
+
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+use super::object::{
+    handle_destroy, handle_reset, sp_copy, sp_copy_assign, sp_destroy, sp_move_assign, token_for_new_callback,
+    OnUnwind, OptKeyPathsRepr, SpTemp,
+};
+use crate::abi::layout as L;
+use crate::cxx::{operator_delete, operator_new, PendingException};
+use crate::db::{format_into, p_bytes, LocalString, Printable};
+use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
+
+core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+const REALM: usize = 0x08;
+const TYPE: usize = 0x18;
+const COLL: usize = 0x20;
+const SCHEMA: usize = 0x30;
+const NOTIFIER: usize = 0x38;
+const EMBEDDED: usize = 0x48;
+const COLLECTION_SIZE: usize = 0x50;
+const _: () = assert!(NOTIFIER + 16 == EMBEDDED && EMBEDDED + 8 == COLLECTION_SIZE);
+
+/// `Realm::m_schema`.
+const REALM_SCHEMA: usize = 0x1b0;
+/// `Realm::m_transaction` (`is_in_read_transaction()` tests it for null).
+const REALM_TRANSACTION: usize = 0x198;
+/// `Table::m_key`.
+const TABLE_KEY: usize = 0x398;
+/// `Table::m_table_type` (`Table::Type::Embedded` is 1).
+const TABLE_TYPE: usize = 0x578;
+/// `Obj::m_key`.
+const OBJ_KEY: usize = 0x10;
+/// `CollectionNotifier::m_have_callbacks`.
+const NOTIFIER_HAVE_CALLBACKS: usize = 0x208;
+
+/// `PropertyType::Object` and the mask `operator==` compares under (the
+/// `Nullable`/`Flags` bits are ignored).
+const PROPERTY_TYPE_OBJECT: u32 = 7;
+const PROPERTY_TYPE_COMPARE_MASK: u32 = 0xfc3f;
+/// `~PropertyType::Collection` (Array | Set | Dictionary).
+const PROPERTY_TYPE_NOT_COLLECTION: u16 = 0xfc7f;
+
+/// `CollectionBase` virtual slots (byte offsets).
+const VS_SIZE: usize = 0x10;
+const VS_INSERT_COLLECTION: usize = 0x30;
+const VS_SET_COLLECTION: usize = 0x38;
+const VS_CLONE_COLLECTION: usize = 0x88;
+const VS_GET_OBJ: usize = 0xa8;
+const VS_GET_COL_KEY: usize = 0xb0;
+const VS_IS_ATTACHED: usize = 0xd0;
+const VS_GET_DICTIONARY: usize = 0xe8;
+const VS_GET_LIST: usize = 0xf0;
+/// `Collection::type_name()`.
+const VS_TYPE_NAME: usize = 0x20;
+/// `AuditInterface::record_read`.
+const VS_AUDIT_RECORD_READ: usize = 0x18;
+
+/// `Mixed` type tag of `TypedLink`, and the `ObjLink` it carries.
+const MIXED_TYPE_TYPED_LINK: i32 = 0x11;
+const MIXED_LINK_KEY: usize = 8;
+const MIXED_LINK_TABLE: usize = 16;
+
+/// `sizeof(Obj)`, `sizeof(Results)`, `sizeof(Query)`.
+const OBJ_SIZE: usize = 0x40;
+const RESULTS_SIZE: usize = 0x2d0;
+const QUERY_SIZE: usize = 0x88;
+
+/// `make_shared<ListNotifier>`'s block: counts (0x10) + `ListNotifier` (0x258).
+const NOTIFIER_BLOCK: usize = 0x268;
+const SP_COUNTS_ONE: u64 = 0x1_0000_0001;
+
+const INVALIDATED_OBJECT: i32 = 0x7da;
+const WRONG_TRANSACTION_STATE: i32 = 0x7d5;
+const STALE_ACCESSOR: i32 = 0x7d9;
+const OBJECT_TYPE_MISMATCH: i32 = 0xbcb;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct StrRet {
+    data: *const u8,
+    size: usize,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VersionId {
+    version: u64,
+    index: u64,
+}
+const _: () = assert!(core::mem::size_of::<StrRet>() == 16 && core::mem::size_of::<VersionId>() == 16);
+
+#[allow(improper_ctypes, clashing_extern_declarations)]
+extern "C-unwind" {
+    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
+    fn realm_verify_thread(r: *const u8);
+    #[link_name = "_ZNK5realm5Realm17is_in_transactionEv"]
+    fn realm_is_in_transaction(r: *const u8) -> bool;
+    #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
+    fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
+    #[link_name = "_ZNK5realm5Realm9is_frozenEv"]
+    fn realm_is_frozen(r: *const u8) -> bool;
+    #[link_name = "_ZNK5realm5Realm13audit_contextEv"]
+    fn realm_audit_context(r: *const u8) -> *mut u8;
+    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
+    fn realm_read_transaction_version(r: *const u8) -> VersionId;
+    #[link_name = "_ZN5realm5Realm10read_groupEv"]
+    fn realm_read_group(r: *mut u8) -> *mut u8;
+    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
+    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
+    #[link_name = "_ZNK5realm3Obj8is_validEv"]
+    fn obj_is_valid(obj: *const u8) -> bool;
+    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
+    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
+    #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
+    fn obj_get_collection_ptr(ret: *mut [usize; 2], obj: *const u8, col: i64) -> *mut [usize; 2];
+    #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
+    fn object_schema_from_core_type(col: i64) -> u32;
+    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
+    fn table_get_class_name(t: *const u8) -> StrRet;
+    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
+    fn schema_find_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
+    #[link_name = "_ZN5realm5_impl12ListNotifierC1ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseENS_12PropertyTypeE"]
+    fn list_notifier_ctor(this: *mut u8, realm: *mut [usize; 2], src: *const u8, ty: u32);
+    #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
+    fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
+    #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
+    fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
+    #[link_name = "_ZN5realm7ResultsD1Ev"]
+    fn results_dtor(this: *mut u8);
+    #[link_name = "_ZNK5realm7Results4sortERKSt6vectorISt4pairINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbESaIS9_EE"]
+    fn results_sort_keypaths(ret: *mut u8, this: *const u8, keypaths: *const u8) -> *mut u8;
+    #[link_name = "_ZNO5realm7Results8snapshotEv"]
+    fn results_snapshot(ret: *mut u8, this: *mut u8) -> *mut u8;
+    #[link_name = "_ZN5realm7Results3maxENS_6ColKeyE"]
+    fn results_max(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
+    #[link_name = "_ZN5realm7Results3minENS_6ColKeyE"]
+    fn results_min(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
+    #[link_name = "_ZN5realm7Results3sumENS_6ColKeyE"]
+    fn results_sum(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
+    #[link_name = "_ZN5realm7Results7averageENS_6ColKeyE"]
+    fn results_average(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
+    #[link_name = "_ZN5realm5QueryD1Ev"]
+    fn query_dtor(this: *mut u8);
+}
+extern "C" {
+    #[link_name = "_ZTVN5realm12object_store10CollectionE"]
+    static VT_COLLECTION: [*const u8; 7];
+    #[link_name = "_ZTVN5realm4ListE"]
+    static VT_LIST: u8;
+    #[link_name = "_ZTVN5realm12object_store10DictionaryE"]
+    static VT_DICTIONARY: u8;
+    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
+    static VT_SP_NOTIFIER: [*const u8; 7];
+}
+
+#[inline]
+unsafe fn f<T>(p: *const u8, off: usize) -> *mut T {
+    p.add(off) as *mut T
+}
+
+unsafe fn set_vptr(this: *mut u8, vt: *const u8) {
+    *(this as *mut *const u8) = vt.add(16);
+}
+
+unsafe fn realm(this: *const u8) -> *mut u8 {
+    *f::<*mut u8>(this, REALM)
+}
+
+unsafe fn coll(this: *const u8) -> *mut u8 {
+    *f::<*mut u8>(this, COLL)
+}
+
+/// A pointer-sized virtual slot of a C++ object.
+unsafe fn vslot<F: Copy>(obj: *const u8, off: usize) -> F {
+    let vt = *(obj as *const *const u8);
+    *(vt.add(off) as *const F)
+}
+
+unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
+    vslot::<unsafe extern "C-unwind" fn(*const u8) -> *const u8>(c, VS_GET_OBJ)(c)
+}
+
+unsafe fn cb_get_col_key(c: *const u8) -> i64 {
+    vslot::<unsafe extern "C-unwind" fn(*const u8) -> i64>(c, VS_GET_COL_KEY)(c)
+}
+
+/// `const char* type_name() const` of the most derived class.
+unsafe fn type_name(this: *const u8) -> *const u8 {
+    vslot::<unsafe extern "C-unwind" fn(*const u8) -> *const u8>(this, VS_TYPE_NAME)(this)
+}
+
+/// `ObjectSchema::from_core_type(col) & ~PropertyType::Collection`.
+unsafe fn element_type(col: i64) -> u16 {
+    (object_schema_from_core_type(col) as u16) & PROPERTY_TYPE_NOT_COLLECTION
+}
+
+/// `CollectionBase::get_target_table()` (inline): `get_obj().get_target_table(get_col_key())`.
+unsafe fn cb_get_target_table(c: *const u8) -> TableRefRepr {
+    let obj = cb_get_obj(c);
+    let col = cb_get_col_key(c);
+    obj_get_target_table(obj, col)
+}
+
+// ---------------------------------------------------------------------------
+// Exceptions
+// ---------------------------------------------------------------------------
+
+/// `Printable(const char*)`: a string view of the C string.
+unsafe fn p_cstr(s: *const u8) -> Printable {
+    p_bytes(core::ffi::CStr::from_ptr(s.cast()).to_bytes())
+}
+
+/// `throw E(code, util::format(fmt, type_name()))` for `LogicError` and its
+/// classes that only replace the vtable: the exception is allocated first,
+/// then the message is formatted, the base is built from it and the message
+/// is destroyed.
+unsafe fn throw_formatted_type_name(
+    this: *const u8,
+    code: i32,
+    fmt: &core::ffi::CStr,
+    vtable: *const u8,
+    ti: *const u8,
+    dtor: unsafe extern "C" fn(*mut u8),
+) -> ! {
+    let pe = PendingException::new(L::Exception_SIZE);
+    let name = type_name(this);
+    let mut msg = LocalString::with(|p| format_into(p, fmt, &[p_cstr(name)]));
+    let m = msg.bytes();
+    crate::exceptions::logic_error_c1(pe.ptr(), code, m.len(), m.as_ptr());
+    if !vtable.is_null() {
+        set_vptr(pe.ptr(), vtable);
+    }
+    msg.destroy();
+    pe.throw(ti, dtor)
+}
+
+unsafe extern "C" fn logic_error_d1(p: *mut u8) {
+    crate::exceptions::LogicError::d1(p)
+}
+unsafe extern "C" fn wrong_transaction_state_d1(p: *mut u8) {
+    crate::exceptions::WrongTransactionState::d1(p)
+}
+unsafe extern "C" fn invalid_argument_d1(p: *mut u8) {
+    crate::exceptions::InvalidArgument::d1(p)
+}
+
+/// The cold half of `verify_attached()`.
+#[cold]
+unsafe fn throw_not_attached(this: *const u8) -> ! {
+    use crate::exceptions::LogicError as E;
+    let fmt: &core::ffi::CStr = if coll(this).is_null() {
+        c"%1 was never initialized and is invalid."
+    } else {
+        c"%1 is no longer valid. Either the parent object was deleted or the containing Realm has been invalidated or closed."
+    };
+    throw_formatted_type_name(this, INVALIDATED_OBJECT, fmt, core::ptr::null(), E::TI.as_ptr().cast(), logic_error_d1)
+}
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+/// `Collection(PropertyType) noexcept`.
+unsafe fn collection_default(this: *mut u8, ty: u32) {
+    core::ptr::write_bytes(this, 0, COLLECTION_SIZE);
+    set_vptr(this, (&raw const VT_COLLECTION).cast());
+    *f::<u16>(this, TYPE) = ty as u16;
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ENS_12PropertyTypeE"]
+pub unsafe extern "C" fn collection_c2_type(this: *mut u8, ty: u32) {
+    collection_default(this, ty)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ENS_12PropertyTypeE"]
+pub unsafe extern "C" fn collection_c1_type(this: *mut u8, ty: u32) {
+    collection_default(this, ty)
+}
+
+/// `Collection(std::shared_ptr<Realm>&&, CollectionBasePtr&&, PropertyType)`:
+/// both pointers are moved in, then `m_is_embedded` is computed (only for
+/// `Object` elements) from the target table's type.
+unsafe fn collection_main(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2], ty: u32) {
+    set_vptr(this, (&raw const VT_COLLECTION).cast());
+    *f::<[usize; 2]>(this, REALM) = *r;
+    *r = [0, 0];
+    *f::<[usize; 2]>(this, COLL) = *c;
+    *c = [0, 0];
+    *f::<u16>(this, TYPE) = ty as u16;
+    *f::<usize>(this, SCHEMA) = 0;
+    *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
+    let mut embedded = false;
+    if (ty ^ PROPERTY_TYPE_OBJECT) & PROPERTY_TYPE_COMPARE_MASK == 0 {
+        let guard = OnUnwind(|| {
+            handle_destroy(f(this, NOTIFIER));
+            sp_destroy(f(this, COLL));
+            sp_destroy(f(this, REALM));
+        });
+        let target = cb_get_target_table(coll(this));
+        embedded = *table_ref_arrow(&target).add(TABLE_TYPE) == 1;
+        core::mem::forget(guard);
+    }
+    *f::<bool>(this, EMBEDDED) = embedded;
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2EOSt10shared_ptrINS_5RealmEEOS2_INS_14CollectionBaseEENS_12PropertyTypeE"]
+pub unsafe extern "C-unwind" fn collection_c2_main(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2], ty: u32) {
+    collection_main(this, r, c, ty)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1EOSt10shared_ptrINS_5RealmEEOS2_INS_14CollectionBaseEENS_12PropertyTypeE"]
+pub unsafe extern "C-unwind" fn collection_c1_main(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2], ty: u32) {
+    collection_main(this, r, c, ty)
+}
+
+/// `Collection(const Object&, const Property*)`: the collection pointer is
+/// fetched before the realm is copied.
+unsafe fn collection_from_object(this: *mut u8, parent: *const u8, prop: *const u8) {
+    let ty = *f::<u16>(prop, 0x40) as u32;
+    let col = *f::<i64>(prop, 0x90);
+    let mut c = SpTemp([0, 0]);
+    obj_get_collection_ptr(&mut c.0, parent.add(0x10), col);
+    let mut r = SpTemp([0, 0]);
+    sp_copy(&mut r.0, parent as *const [usize; 2]);
+    collection_main(this, &mut r.0, &mut c.0, ty);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ERKNS_6ObjectEPKNS_8PropertyE"]
+pub unsafe extern "C-unwind" fn collection_c2_object(this: *mut u8, parent: *const u8, prop: *const u8) {
+    collection_from_object(this, parent, prop)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ERKNS_6ObjectEPKNS_8PropertyE"]
+pub unsafe extern "C-unwind" fn collection_c1_object(this: *mut u8, parent: *const u8, prop: *const u8) {
+    collection_from_object(this, parent, prop)
+}
+
+/// `Collection(std::shared_ptr<Realm>, const Obj&, ColKey)`.
+unsafe fn collection_from_obj(this: *mut u8, r: *mut [usize; 2], obj: *const u8, col: i64) {
+    let ty = element_type(col);
+    let mut c = SpTemp([0, 0]);
+    obj_get_collection_ptr(&mut c.0, obj, col);
+    collection_main(this, r, &mut c.0, ty as u32);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ESt10shared_ptrINS_5RealmEERKNS_3ObjENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_c2_obj(this: *mut u8, r: *mut [usize; 2], obj: *const u8, col: i64) {
+    collection_from_obj(this, r, obj, col)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ESt10shared_ptrINS_5RealmEERKNS_3ObjENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_c1_obj(this: *mut u8, r: *mut [usize; 2], obj: *const u8, col: i64) {
+    collection_from_obj(this, r, obj, col)
+}
+
+/// `Collection(std::shared_ptr<Realm>, const CollectionBase&)`: the element
+/// type is computed before the collection is cloned.
+unsafe fn collection_from_base(this: *mut u8, r: *mut [usize; 2], src: *const u8) {
+    let ty = element_type(cb_get_col_key(src));
+    let mut c = SpTemp([0, 0]);
+    vslot::<unsafe extern "C-unwind" fn(*mut [usize; 2], *const u8) -> *mut [usize; 2]>(src, VS_CLONE_COLLECTION)(&mut c.0, src);
+    collection_main(this, r, &mut c.0, ty as u32);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseE"]
+pub unsafe extern "C-unwind" fn collection_c2_base(this: *mut u8, r: *mut [usize; 2], src: *const u8) {
+    collection_from_base(this, r, src)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseE"]
+pub unsafe extern "C-unwind" fn collection_c1_base(this: *mut u8, r: *mut [usize; 2], src: *const u8) {
+    collection_from_base(this, r, src)
+}
+
+/// `Collection(std::shared_ptr<Realm>, CollectionBasePtr)`.
+unsafe fn collection_from_ptr(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2]) {
+    let ty = element_type(cb_get_col_key((*c)[0] as *const u8));
+    collection_main(this, r, c, ty as u32);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ESt10shared_ptrINS_5RealmEES2_INS_14CollectionBaseEE"]
+pub unsafe extern "C-unwind" fn collection_c2_ptr(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2]) {
+    collection_from_ptr(this, r, c)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ESt10shared_ptrINS_5RealmEES2_INS_14CollectionBaseEE"]
+pub unsafe extern "C-unwind" fn collection_c1_ptr(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2]) {
+    collection_from_ptr(this, r, c)
+}
+
+/// `Collection(const Collection&)`: the notifier handle is not copied.
+unsafe fn collection_copy(this: *mut u8, other: *const u8) {
+    set_vptr(this, (&raw const VT_COLLECTION).cast());
+    sp_copy(f(this, REALM), f(other, REALM));
+    *f::<u16>(this, TYPE) = *f::<u16>(other, TYPE);
+    sp_copy(f(this, COLL), f(other, COLL));
+    *f::<usize>(this, SCHEMA) = *f::<usize>(other, SCHEMA);
+    *f::<[usize; 2]>(this, NOTIFIER) = [0, 0];
+    *f::<u8>(this, EMBEDDED) = *f::<u8>(other, EMBEDDED);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2ERKS1_"]
+pub unsafe extern "C" fn collection_c2_copy(this: *mut u8, other: *const u8) {
+    collection_copy(this, other)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1ERKS1_"]
+pub unsafe extern "C" fn collection_c1_copy(this: *mut u8, other: *const u8) {
+    collection_copy(this, other)
+}
+
+/// `Collection(Collection&&)`.
+unsafe fn collection_move(this: *mut u8, other: *mut u8) {
+    set_vptr(this, (&raw const VT_COLLECTION).cast());
+    for off in [REALM, COLL, NOTIFIER] {
+        *f::<[usize; 2]>(this, off) = *f::<[usize; 2]>(other, off);
+        *f::<[usize; 2]>(other, off) = [0, 0];
+    }
+    *f::<u16>(this, TYPE) = *f::<u16>(other, TYPE);
+    *f::<usize>(this, SCHEMA) = *f::<usize>(other, SCHEMA);
+    *f::<u8>(this, EMBEDDED) = *f::<u8>(other, EMBEDDED);
+}
+#[export_name = "_ZN5realm12object_store10CollectionC2EOS1_"]
+pub unsafe extern "C" fn collection_c2_move(this: *mut u8, other: *mut u8) {
+    collection_move(this, other)
+}
+#[export_name = "_ZN5realm12object_store10CollectionC1EOS1_"]
+pub unsafe extern "C" fn collection_c1_move(this: *mut u8, other: *mut u8) {
+    collection_move(this, other)
+}
+
+/// `~Collection()`: the handle, then the collection, then the realm.
+unsafe fn collection_destroy(this: *mut u8) {
+    set_vptr(this, (&raw const VT_COLLECTION).cast());
+    handle_destroy(f(this, NOTIFIER));
+    sp_destroy(f(this, COLL));
+    sp_destroy(f(this, REALM));
+}
+#[export_name = "_ZN5realm12object_store10CollectionD2Ev"]
+pub unsafe extern "C-unwind" fn collection_d2(this: *mut u8) {
+    collection_destroy(this)
+}
+#[export_name = "_ZN5realm12object_store10CollectionD1Ev"]
+pub unsafe extern "C-unwind" fn collection_d1(this: *mut u8) {
+    collection_destroy(this)
+}
+#[export_name = "_ZN5realm12object_store10CollectionD0Ev"]
+pub unsafe extern "C-unwind" fn collection_d0(this: *mut u8) {
+    collection_destroy(this);
+    operator_delete(this, COLLECTION_SIZE);
+}
+
+/// `m_object_schema = other.m_object_schema` (a sequentially consistent store).
+unsafe fn store_schema(this: *mut u8, v: *mut u8) {
+    (*f::<AtomicPtr<u8>>(this, SCHEMA)).store(v, Ordering::SeqCst);
+}
+
+/// `Collection& operator=(Collection&&)`.
+#[export_name = "_ZN5realm12object_store10CollectionaSEOS1_"]
+pub unsafe extern "C-unwind" fn collection_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
+    sp_move_assign(f(this, REALM), f(other, REALM));
+    *f::<u16>(this, TYPE) = *f::<u16>(other, TYPE);
+    sp_move_assign(f(this, COLL), f(other, COLL));
+    store_schema(this, *f::<*mut u8>(other, SCHEMA));
+    handle_reset(f(this, NOTIFIER));
+    sp_move_assign(f(this, NOTIFIER), f(other, NOTIFIER));
+    *f::<u8>(this, EMBEDDED) = *f::<u8>(other, EMBEDDED);
+    this
+}
+
+/// `Collection& operator=(const Collection&)`: a handle copy-assignment only
+/// resets this handle.
+#[export_name = "_ZN5realm12object_store10CollectionaSERKS1_"]
+pub unsafe extern "C-unwind" fn collection_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
+    sp_copy_assign(f(this, REALM), f(other, REALM));
+    *f::<u16>(this, TYPE) = *f::<u16>(other, TYPE);
+    sp_copy_assign(f(this, COLL), f(other, COLL));
+    store_schema(this, *f::<*mut u8>(other, SCHEMA));
+    if !core::ptr::eq(this, other) {
+        handle_reset(f(this, NOTIFIER));
+    }
+    *f::<u8>(this, EMBEDDED) = *f::<u8>(other, EMBEDDED);
+    this
+}
+
+// ---------------------------------------------------------------------------
+// Checks and accessors
+// ---------------------------------------------------------------------------
+
+unsafe fn is_valid(this: *const u8) -> bool {
+    let r = realm(this);
+    if r.is_null() || coll(this).is_null() {
+        return false;
+    }
+    realm_verify_thread(r);
+    if (*f::<usize>(realm(this), REALM_TRANSACTION)) == 0 {
+        return false;
+    }
+    let c = coll(this);
+    vslot::<unsafe extern "C-unwind" fn(*const u8) -> bool>(c, VS_IS_ATTACHED)(c)
+}
+#[export_name = "_ZNK5realm12object_store10Collection8is_validEv"]
+pub unsafe extern "C-unwind" fn collection_is_valid(this: *const u8) -> bool {
+    is_valid(this)
+}
+
+unsafe fn verify_attached(this: *const u8) {
+    if !is_valid(this) {
+        throw_not_attached(this);
+    }
+}
+#[export_name = "_ZNK5realm12object_store10Collection15verify_attachedEv"]
+pub unsafe extern "C-unwind" fn collection_verify_attached(this: *const u8) {
+    verify_attached(this)
+}
+
+unsafe fn verify_in_transaction(this: *const u8) {
+    verify_attached(this);
+    if !realm_is_in_transaction(realm(this)) {
+        use crate::exceptions::WrongTransactionState as E;
+        throw_formatted_type_name(
+            this,
+            WRONG_TRANSACTION_STATE,
+            c"Cannot modify managed %1 outside of a write transaction.",
+            E::VTABLE.as_ptr().cast(),
+            E::TI.as_ptr().cast(),
+            wrong_transaction_state_d1,
+        );
+    }
+}
+#[export_name = "_ZNK5realm12object_store10Collection21verify_in_transactionEv"]
+pub unsafe extern "C-unwind" fn collection_verify_in_transaction(this: *const u8) {
+    verify_in_transaction(this)
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection9is_frozenEv"]
+pub unsafe extern "C-unwind" fn collection_is_frozen(this: *const u8) -> bool {
+    realm_is_frozen(realm(this))
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection21get_parent_object_keyEv"]
+pub unsafe extern "C-unwind" fn collection_get_parent_object_key(this: *const u8) -> i64 {
+    verify_attached(this);
+    *f::<i64>(cb_get_obj(coll(this)), OBJ_KEY)
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection21get_parent_column_keyEv"]
+pub unsafe extern "C-unwind" fn collection_get_parent_column_key(this: *const u8) -> i64 {
+    verify_attached(this);
+    cb_get_col_key(coll(this))
+}
+
+/// `m_coll_base->get_table()->get_key()`: the table of the owning object.
+unsafe fn owner_table_key(c: *const u8) -> u32 {
+    let t: TableRefRepr = *(cb_get_obj(c) as *const TableRefRepr);
+    *f::<u32>(const_table_ref_arrow(&t), TABLE_KEY)
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection20get_parent_table_keyEv"]
+pub unsafe extern "C-unwind" fn collection_get_parent_table_key(this: *const u8) -> u32 {
+    verify_attached(this);
+    owner_table_key(coll(this))
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection4sizeEv"]
+pub unsafe extern "C-unwind" fn collection_size(this: *const u8) -> usize {
+    verify_attached(this);
+    let c = coll(this);
+    vslot::<unsafe extern "C-unwind" fn(*const u8) -> usize>(c, VS_SIZE)(c)
+}
+
+/// `const ObjectSchema& get_object_schema() const`: looked up by the target
+/// table's class name once and cached.
+#[export_name = "_ZNK5realm12object_store10Collection17get_object_schemaEv"]
+pub unsafe extern "C-unwind" fn collection_get_object_schema(this: *const u8) -> *const u8 {
+    verify_attached(this);
+    let cached = (*f::<AtomicPtr<u8>>(this, SCHEMA)).load(Ordering::SeqCst);
+    if !cached.is_null() {
+        return cached;
+    }
+    let target = cb_get_target_table(coll(this));
+    let name = table_get_class_name(table_ref_arrow(&target));
+    let it = schema_find_name(realm(this).add(REALM_SCHEMA), name.data, name.size);
+    store_schema(this as *mut u8, it as *mut u8);
+    it
+}
+
+/// `void validate(const Obj&) const`.
+#[export_name = "_ZNK5realm12object_store10Collection8validateERKNS_3ObjE"]
+pub unsafe extern "C-unwind" fn collection_validate(this: *const u8, obj: *const u8) {
+    if !obj_is_valid(obj) {
+        crate::cluster_tree::throw_stale_accessor(b"Object has been deleted or invalidated");
+    }
+    let _ = STALE_ACCESSOR;
+    let target = cb_get_target_table(coll(this));
+    let obj_table: TableRefRepr = *(obj as *const TableRefRepr);
+    if obj_table.m_table == target.m_table && obj_table.m_instance_version == target.m_instance_version {
+        return;
+    }
+    throw_type_mismatch(this, &obj_table, &target)
+}
+
+#[cold]
+unsafe fn throw_type_mismatch(this: *const u8, obj_table: &TableRefRepr, target: &TableRefRepr) -> ! {
+    use crate::exceptions::InvalidArgument as E;
+    let pe = PendingException::new(L::Exception_SIZE);
+    let target_name = table_get_class_name(table_ref_arrow(target));
+    let name = type_name(this);
+    let obj_name = table_get_class_name(table_ref_arrow(obj_table));
+    let mut args: [Printable; 3] = [p_bytes(b""), p_cstr(name), p_bytes(b"")];
+    crate::to_string::printable_ctor_c1((&mut args[0] as *mut Printable).cast(), obj_name.data, obj_name.size);
+    crate::to_string::printable_ctor_c1((&mut args[2] as *mut Printable).cast(), target_name.data, target_name.size);
+    let mut msg = LocalString::format(c"Object of type (%1) does not match %2 type (%3)", &args);
+    let m = msg.bytes();
+    crate::exceptions::invalid_argument_c1(pe.ptr(), OBJECT_TYPE_MISMATCH, m.len(), m.as_ptr());
+    msg.destroy();
+    pe.throw(E::TI.as_ptr().cast(), invalid_argument_d1)
+}
+
+// ---------------------------------------------------------------------------
+// Audit hooks and hash
+// ---------------------------------------------------------------------------
+
+type RecordRead = unsafe extern "C-unwind" fn(*mut u8, VersionId, *const u8, *const u8, i64);
+
+/// `void record_audit_read(const Obj&) const`.
+#[export_name = "_ZNK5realm12object_store10Collection17record_audit_readERKNS_3ObjE"]
+pub unsafe extern "C-unwind" fn collection_record_audit_read_obj(this: *const u8, obj: *const u8) {
+    let audit = realm_audit_context(realm(this));
+    if audit.is_null() {
+        return;
+    }
+    let record = vslot::<RecordRead>(audit, VS_AUDIT_RECORD_READ);
+    let col = cb_get_col_key(coll(this));
+    let parent = cb_get_obj(coll(this));
+    let version = realm_read_transaction_version(realm(this));
+    record(audit, version, obj, parent, col)
+}
+
+/// `void record_audit_read(const Mixed&) const`: only typed links are recorded.
+#[export_name = "_ZNK5realm12object_store10Collection17record_audit_readERKNS_5MixedE"]
+pub unsafe extern "C-unwind" fn collection_record_audit_read_mixed(this: *const u8, value: *const u8) {
+    let audit = realm_audit_context(realm(this));
+    if audit.is_null() || *(value as *const i32) != MIXED_TYPE_TYPED_LINK {
+        return;
+    }
+    let record = vslot::<RecordRead>(audit, VS_AUDIT_RECORD_READ);
+    let col = cb_get_col_key(coll(this));
+    let parent = cb_get_obj(coll(this));
+    let group = realm_read_group(realm(this));
+    let mut obj = [0u64; OBJ_SIZE / 8];
+    group_get_object(
+        obj.as_mut_ptr().cast(),
+        group,
+        *f::<i64>(value, MIXED_LINK_KEY),
+        *f::<u32>(value, MIXED_LINK_TABLE) as u64,
+    );
+    let version = realm_read_transaction_version(realm(this));
+    record(audit, version, obj.as_ptr().cast(), parent, col)
+}
+
+/// `h ^= v + 0x9e3779b9 + (h << 6) + (h >> 2)`.
+fn hash_step(h: u64, v: u64) -> u64 {
+    h ^ v.wrapping_add(0x9e37_79b9).wrapping_add(h << 6).wrapping_add(h >> 2)
+}
+
+/// `size_t hash() const noexcept`: `hash_combine(owner key, table key, col key)`,
+/// combined from the last argument back.
+#[export_name = "_ZNK5realm12object_store10Collection4hashEv"]
+pub unsafe extern "C-unwind" fn collection_hash(this: *const u8) -> u64 {
+    let c = coll(this);
+    let col = cb_get_col_key(c);
+    let table = owner_table_key(c);
+    let owner = *f::<i64>(cb_get_obj(c), OBJ_KEY);
+    hash_step(hash_step(hash_step(0, col as u64), table as u64), owner as u64)
+}
+
+// ---------------------------------------------------------------------------
+// Nested collections
+// ---------------------------------------------------------------------------
+
+#[export_name = "_ZN5realm12object_store10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
+pub unsafe extern "C-unwind" fn collection_insert_collection(this: *mut u8, path: *const u8, ty: u32) {
+    verify_in_transaction(this);
+    let c = coll(this);
+    vslot::<unsafe extern "C-unwind" fn(*mut u8, *const u8, u32)>(c, VS_INSERT_COLLECTION)(c, path, ty)
+}
+
+#[export_name = "_ZN5realm12object_store10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE"]
+pub unsafe extern "C-unwind" fn collection_set_collection(this: *mut u8, path: *const u8, ty: u32) {
+    verify_in_transaction(this);
+    let c = coll(this);
+    vslot::<unsafe extern "C-unwind" fn(*mut u8, *const u8, u32)>(c, VS_SET_COLLECTION)(c, path, ty)
+}
+
+/// `List{m_realm, m_coll_base->get_list(path)}` and the dictionary
+/// counterpart: the realm is copied first; the derived accessor's
+/// constructor is the inline `Collection(realm, coll)` plus its vptr.
+unsafe fn nested(ret: *mut u8, this: *const u8, path: *const u8, slot: usize, vtable: *const u8) -> *mut u8 {
+    let mut r = SpTemp([0, 0]);
+    sp_copy(&mut r.0, f(this, REALM));
+    let mut got = SpTemp([0, 0]);
+    let c = coll(this);
+    vslot::<unsafe extern "C-unwind" fn(*mut [usize; 2], *const u8, *const u8) -> *mut [usize; 2]>(c, slot)(&mut got.0, c, path);
+    let mut arg = SpTemp(got.0);
+    got.0 = [0, 0];
+    let ty = element_type(cb_get_col_key(arg.0[0] as *const u8));
+    collection_main(ret, &mut r.0, &mut arg.0, ty as u32);
+    set_vptr(ret, vtable);
+    drop(arg);
+    drop(got);
+    ret
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection8get_listERKNS_11PathElementE"]
+pub unsafe extern "C-unwind" fn collection_get_list(ret: *mut u8, this: *const u8, path: *const u8) -> *mut u8 {
+    nested(ret, this, path, VS_GET_LIST, &raw const VT_LIST)
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection14get_dictionaryERKNS_11PathElementE"]
+pub unsafe extern "C-unwind" fn collection_get_dictionary(ret: *mut u8, this: *const u8, path: *const u8) -> *mut u8 {
+    nested(ret, this, path, VS_GET_DICTIONARY, &raw const VT_DICTIONARY)
+}
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+/// The by-value arguments of `Results(realm, coll, std::optional<Query>, SortDescriptor)`,
+/// destroyed after the call in the oracle's order: realm, collection, query,
+/// sort descriptor.
+#[repr(C)]
+struct ResultsArgs {
+    realm: [usize; 2],
+    coll: [usize; 2],
+    sort: [u64; L::SortDescriptor_SIZE / 8],
+    query: [u64; QUERY_SIZE / 8],
+    query_engaged: bool,
+}
+
+impl Drop for ResultsArgs {
+    fn drop(&mut self) {
+        unsafe {
+            sp_destroy(&mut self.realm);
+            sp_destroy(&mut self.coll);
+            if self.query_engaged {
+                self.query_engaged = false;
+                query_dtor(self.query.as_mut_ptr().cast());
+            }
+            crate::sort_descriptor::sort_d2(self.sort.as_mut_ptr().cast());
+        }
+    }
+}
+
+/// Builds the `Results` with the given sort descriptor, constructed first by
+/// `make_sort` (which owns it from then on).
+unsafe fn results_with(ret: *mut u8, this: *const u8, make_sort: impl FnOnce(*mut u8)) -> *mut u8 {
+    let mut a = core::mem::MaybeUninit::<ResultsArgs>::uninit();
+    let p = a.as_mut_ptr();
+    make_sort((*p).sort.as_mut_ptr().cast());
+    (*p).realm = [0, 0];
+    (*p).coll = [0, 0];
+    (*p).query_engaged = false;
+    let a = a.assume_init_mut();
+    sp_copy(&mut a.coll, f(this, COLL));
+    sp_copy(&mut a.realm, f(this, REALM));
+    results_ctor(ret, &mut a.realm, &mut a.coll, a.query.as_mut_ptr().cast(), a.sort.as_mut_ptr().cast());
+    core::ptr::drop_in_place(a);
+    ret
+}
+
+/// `SortDescriptor()`: the vptr and empty vectors.
+unsafe fn sort_descriptor_default(p: *mut u8) {
+    core::ptr::write_bytes(p, 0, L::SortDescriptor_SIZE);
+    *(p as *mut *const u8) = (&raw const crate::sort_descriptor::SORT_DESCRIPTOR_VTABLE).cast::<u8>().add(16);
+}
+
+unsafe fn as_results(ret: *mut u8, this: *const u8) -> *mut u8 {
+    verify_attached(this);
+    results_with(ret, this, |p| sort_descriptor_default(p))
+}
+#[export_name = "_ZNK5realm12object_store10Collection10as_resultsEv"]
+pub unsafe extern "C-unwind" fn collection_as_results(ret: *mut u8, this: *const u8) -> *mut u8 {
+    as_results(ret, this)
+}
+
+/// `Results sort(SortDescriptor order) const`: `std::move(order)` copies
+/// (the class has a user-declared destructor, so no move constructor).
+#[export_name = "_ZNK5realm12object_store10Collection4sortENS_14SortDescriptorE"]
+pub unsafe extern "C-unwind" fn collection_sort(ret: *mut u8, this: *const u8, order: *const u8) -> *mut u8 {
+    verify_attached(this);
+    results_with(ret, this, |p| crate::sort_descriptor::sort_descriptor_copy(p, order))
+}
+
+/// `as_results()` built in place in a stack buffer (a `Results` is not
+/// relocatable) and destroyed when dropped. Never moved once filled.
+struct ResultsTemp {
+    buf: [u64; RESULTS_SIZE / 8],
+    live: bool,
+}
+impl ResultsTemp {
+    fn new() -> Self {
+        ResultsTemp { buf: [0; RESULTS_SIZE / 8], live: false }
+    }
+    unsafe fn fill(&mut self, this: *const u8) -> *mut u8 {
+        as_results(self.ptr(), this);
+        self.live = true;
+        self.ptr()
+    }
+    fn ptr(&mut self) -> *mut u8 {
+        self.buf.as_mut_ptr().cast()
+    }
+}
+impl Drop for ResultsTemp {
+    fn drop(&mut self) {
+        if self.live {
+            self.live = false;
+            unsafe { results_dtor(self.ptr()) }
+        }
+    }
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection4sortERKSt6vectorISt4pairINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbESaISA_EE"]
+pub unsafe extern "C-unwind" fn collection_sort_keypaths(ret: *mut u8, this: *const u8, keypaths: *const u8) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    results_sort_keypaths(ret, rp, keypaths);
+    ret
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection8snapshotEv"]
+pub unsafe extern "C-unwind" fn collection_snapshot(ret: *mut u8, this: *const u8) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    results_snapshot(ret, rp);
+    ret
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection3maxENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_max(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    results_max(ret, rp, col);
+    ret
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection3minENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_min(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    results_min(ret, rp, col);
+    ret
+}
+
+#[export_name = "_ZNK5realm12object_store10Collection7averageENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_average(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    results_average(ret, rp, col);
+    ret
+}
+
+/// `Mixed sum(ColKey) const`: `*as_results().sum(col)` (the optional is not
+/// checked).
+#[export_name = "_ZNK5realm12object_store10Collection3sumENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn collection_sum(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
+    let mut r = ResultsTemp::new();
+    let rp = r.fill(this);
+    let mut opt = [0u64; L::Mixed_SIZE / 8 + 1];
+    results_sum(opt.as_mut_ptr().cast(), rp, col);
+    core::ptr::copy_nonoverlapping(opt.as_ptr().cast::<u8>(), ret, L::Mixed_SIZE);
+    ret
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+/// `m_notifier = std::make_shared<_impl::ListNotifier>(m_realm, *m_coll_base, m_type)`
+/// and `RealmCoordinator::register_notifier(m_notifier)`.
+unsafe fn create_notifier(this: *mut u8) {
+    struct Block(*mut u8);
+    impl Drop for Block {
+        fn drop(&mut self) {
+            unsafe { operator_delete(self.0, NOTIFIER_BLOCK) }
+        }
+    }
+    let src = coll(this);
+    let block = Block(operator_new(NOTIFIER_BLOCK));
+    let ty = *f::<u16>(this, TYPE) as u32;
+    *f::<u64>(block.0, 8) = SP_COUNTS_ONE;
+    *f::<*const u8>(block.0, 0) = (&raw const VT_SP_NOTIFIER as *const u8).add(16);
+    let notifier = block.0.add(16);
+    {
+        let mut r = SpTemp([0, 0]);
+        sp_copy(&mut r.0, f(this, REALM));
+        list_notifier_ctor(notifier, &mut r.0, src, ty);
+    }
+    let ctrl = block.0;
+    core::mem::forget(block);
+
+    // `Handle::operator=(shared_ptr&&)`: reset, then take the new pointer.
+    let h: *mut [usize; 2] = f(this, NOTIFIER);
+    handle_reset(h);
+    let mut new = [notifier as usize, ctrl as usize];
+    sp_move_assign(h, &mut new);
+
+    let mut arg = SpTemp([0, 0]);
+    sp_copy(&mut arg.0, h);
+    realm_coordinator_register_notifier(&mut arg.0);
+}
+
+/// `NotificationToken add_notification_callback(CollectionChangeCallback, std::optional<KeyPathArray>) &`:
+/// a notifier whose callbacks were all removed is replaced.
+#[export_name = "_ZNR5realm12object_store10Collection25add_notification_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS4_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS8_EESaISA_EEE"]
+pub unsafe extern "C-unwind" fn collection_add_notification_callback(
+    ret: *mut u8,
+    this: *mut u8,
+    callback: *mut [usize; 2],
+    key_paths: *mut OptKeyPathsRepr,
+) -> *mut u8 {
+    verify_attached(this);
+    realm_verify_notifications_available(realm(this), true);
+    let h: *mut [usize; 2] = f(this, NOTIFIER);
+    let n = (*h)[0] as *const u8;
+    if !n.is_null() && *n.add(NOTIFIER_HAVE_CALLBACKS) == 0 {
+        handle_reset(h);
+    }
+    if (*h)[0] == 0 {
+        create_notifier(this);
+    }
+    token_for_new_callback(ret, h, callback, key_paths)
+}
+
+// ---------------------------------------------------------------------------
+// _Sp_counted_ptr_inplace<ListNotifier>
+// ---------------------------------------------------------------------------
+
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
+pub unsafe extern "C" fn sp_notifier_d2(_this: *mut u8) {}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
+pub unsafe extern "C" fn sp_notifier_d1(_this: *mut u8) {}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
+pub unsafe extern "C" fn sp_notifier_d0(this: *mut u8) {
+    operator_delete(this, NOTIFIER_BLOCK);
+}
+/// `_M_dispose()`: the notifier's virtual destructor (slot 0).
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
+pub unsafe extern "C-unwind" fn sp_notifier_dispose(this: *mut u8) {
+    let obj = this.add(16);
+    vslot::<unsafe extern "C-unwind" fn(*mut u8)>(obj, 0)(obj)
+}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
+pub unsafe extern "C" fn sp_notifier_destroy(this: *mut u8) {
+    operator_delete(this, NOTIFIER_BLOCK);
+}
+#[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm5_impl12ListNotifierESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
+pub unsafe extern "C" fn sp_notifier_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
+    crate::object_store::scheduler::realm_rs_sched_sp_get_deleter(this, ti)
+}

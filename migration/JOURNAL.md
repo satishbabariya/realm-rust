@@ -4973,3 +4973,45 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   the first run, `m_change = {}` after). A key-path filter must start at the
   list's target table, or `CollectionKeyPathChangeChecker` throws
   `InvalidTableRef` in the oracle too.
+
+## Unit 118: object-store/collection.cpp
+
+- `object_store::Collection` is ported in `object_store/collection.rs`:
+  every constructor, the destructors, copy/move construction and assignment,
+  the attachment and transaction checks, the audit hooks, `hash`, the nested
+  collection accessors, the `Results`-backed calls and
+  `add_notification_callback`. The vtable and RTTI of `Collection` and of
+  `_Sp_counted_ptr_inplace<ListNotifier>` come from `gen_rtti.py`
+  (`collection_rtti.s`). Layout: vptr, `m_realm` 0x08, `m_type` u16 0x18,
+  `m_coll_base` 0x20, `m_object_schema` 0x30 (atomic, stored with `xchg`),
+  `m_notifier` 0x38, `m_is_embedded` 0x48; 0x50 bytes.
+- Porting it removed the archive's first definer of two libstdc++ weak
+  helpers that Rust called by symbol (`vector<vector<ExtendedColumnKey>>`
+  `~vector` and `_Bvector_base::_M_deallocate`, from `table_view.rs`), so the
+  link re-extracted `collection.o`. `table_view.rs` now calls the Rust
+  mirrors in `sort_descriptor.rs`. Finding it: relink with
+  `-Wl,--why-extract=FILE -Wl,--allow-multiple-definition` (lld writes the
+  file only when the link succeeds).
+- A `Results` (0x2d0 bytes) is not relocatable: build it in place and never
+  move the buffer afterwards. Both a `MaybeUninit::assume_init()` return and
+  an explicit `drop(r)` move it, and `~Results` then frees a stack address.
+- `sort(SortDescriptor)` copies the descriptor (no implicit move constructor;
+  see unit 61); `sort_descriptor_copy` is now `pub(crate)`. The by-value
+  `Results` constructor arguments are destroyed by the caller in the order
+  realm, collection, query, sort descriptor.
+- `get_list` / `get_dictionary` copy the realm before calling the virtual
+  getter, then run the inline `Collection(realm, coll)` constructor and set
+  the `List` / `Dictionary` vptr.
+- `verify_attached` allocates the exception before calling `type_name()` and
+  formatting the message; `validate`'s `ObjectTypeMismatch` message formats
+  the class names through the out-of-line `Printable(StringData)` (`<null>`
+  for a null name).
+- `object.rs` shares its handle and `shared_ptr` helpers and the new
+  `token_for_new_callback` (the token/add_callback tail of
+  `add_notification_callback`) with this unit.
+- Probe `os_collection_checks()` uses a `final` subclass of `Collection` to
+  reach the protected members. It covers every constructor, copy/move/assign,
+  the parent keys and hash, `validate`, the three exception messages,
+  aggregates, both sorts, snapshot, nested accessors, insert/set collection,
+  and re-adding a callback after all callbacks were removed (the notifier is
+  replaced).
