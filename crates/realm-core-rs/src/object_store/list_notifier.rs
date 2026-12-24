@@ -151,14 +151,17 @@ unsafe fn cb_size(c: *const u8) -> usize {
     let g: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vslot(c, VS_SIZE));
     g(c)
 }
-/// `get_any(ndx)`: the `Mixed` is returned in memory: type at 0, value at 8.
-unsafe fn cb_get_any(c: *const u8, ndx: usize) -> [u64; 2] {
-    let g: unsafe extern "C-unwind" fn(*mut [u64; 2], *const u8, usize) -> *mut [u64; 2] =
+/// `get_any(ndx)`: the whole `Mixed` (24 bytes: type at 0, value at 8, an
+/// `ObjLink`'s table key after it) is returned in memory.
+unsafe fn cb_get_any(c: *const u8, ndx: usize) -> [u64; MIXED_WORDS] {
+    let g: unsafe extern "C-unwind" fn(*mut [u64; MIXED_WORDS], *const u8, usize) -> *mut [u64; MIXED_WORDS] =
         core::mem::transmute(vslot(c, VS_GET_ANY));
-    let mut m = [0u64; 2];
+    let mut m = [0u64; MIXED_WORDS];
     g(&mut m, c, ndx);
     m
 }
+const MIXED_WORDS: usize = L::Mixed_SIZE / 8;
+const _: () = assert!(L::Mixed_SIZE == 24);
 unsafe fn cb_get_collection_type(c: *const u8) -> u32 {
     let g: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vslot(c, VS_GET_COLLECTION_TYPE));
     g(c)
