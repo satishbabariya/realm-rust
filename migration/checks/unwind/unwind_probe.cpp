@@ -12342,6 +12342,159 @@ static void object_notifier_checks()
     rmdir(dir.c_str());
 }
 
+#include <realm/object-store/impl/external_commit_helper.hpp>
+#include <atomic>
+#include <sys/stat.h>
+
+struct CountScheduler final : realm::util::Scheduler {
+    std::atomic<int>* count;
+    explicit CountScheduler(std::atomic<int>* c)
+        : count(c)
+    {
+    }
+    void invoke(realm::util::UniqueFunction<void()>&&) override
+    {
+        count->fetch_add(1);
+    }
+    bool is_on_thread() const noexcept override
+    {
+        return true;
+    }
+    bool is_same_as(const Scheduler* other) const noexcept override
+    {
+        return other == this;
+    }
+    bool can_invoke() const noexcept override
+    {
+        return false;
+    }
+};
+
+static void external_commit_helper_checks()
+{
+    using namespace realm;
+    std::printf("external_commit_helper:\n");
+    // A fixed directory: the fallback fifo names hash the realm path, and
+    // their length reaches the allocation sizes.
+    std::string dir = "/tmp/realm-rs-ech-probe";
+    std::filesystem::remove_all(dir);
+    mkdir(dir.c_str(), 0755);
+    auto is_fifo = [](const std::string& p) {
+        struct stat st;
+        return stat(p.c_str(), &st) == 0 && S_ISFIFO(st.st_mode);
+    };
+    auto hashed = [](const std::string& d, const std::string& path) {
+        return d + "realm_" + std::to_string(std::hash<std::string>()(path)) + ".note";
+    };
+    // Never opened: the listener's on_change() on it only takes its locks.
+    auto coord = _impl::RealmCoordinator::get_coordinator(dir + "/unused.realm");
+    std::string old_sys = DBOptions::get_sys_tmp_dir();
+
+    // Next to the realm file; notify_others() drains before writing, so one
+    // byte is pending however often it is called.
+    RealmConfig ca;
+    ca.path = dir + "/a.realm";
+    alloc_begin();
+    auto* ha = new _impl::ExternalCommitHelper(*coord, ca);
+    alloc_end("ctor next to file");
+    check(is_fifo(ca.path + ".note"), "ech: fifo next to the realm");
+    int rfd = open((ca.path + ".note").c_str(), O_RDONLY | O_NONBLOCK);
+    ha->notify_others();
+    ha->notify_others();
+    ha->notify_others();
+    char buf[16];
+    ssize_t n = read(rfd, buf, sizeof(buf));
+    std::printf("    pending after 3 notifies: %zd\n", n);
+    close(rfd);
+
+    // The fifo path is taken by a directory: fall back to
+    // fifo_files_fallback_path (without and with a trailing slash).
+    mkdir((dir + "/b.realm.note").c_str(), 0755);
+    mkdir((dir + "/fallback-dir").c_str(), 0755);
+    RealmConfig cb;
+    cb.path = dir + "/b.realm";
+    cb.fifo_files_fallback_path = dir + "/fallback-dir";
+    alloc_begin();
+    auto* hb = new _impl::ExternalCommitHelper(*coord, cb);
+    alloc_end("ctor fallback");
+    check(is_fifo(hashed(dir + "/fallback-dir/", cb.path)), "ech: fifo in fallback dir");
+    delete hb;
+    remove(hashed(dir + "/fallback-dir/", cb.path).c_str());
+    cb.fifo_files_fallback_path = dir + "/fallback-dir/";
+    alloc_begin();
+    hb = new _impl::ExternalCommitHelper(*coord, cb);
+    alloc_end("ctor fallback slash");
+    check(is_fifo(hashed(dir + "/fallback-dir/", cb.path)), "ech: fifo in fallback dir/");
+
+    // Both the realm's directory and the fallback fail: sys_tmp_dir.
+    mkdir((dir + "/c.realm.note").c_str(), 0755);
+    mkdir((dir + "/sys").c_str(), 0755);
+    RealmConfig cc;
+    cc.path = dir + "/c.realm";
+    cc.fifo_files_fallback_path = dir + "/no-such-dir";
+    DBOptions::set_sys_tmp_dir(dir + "/sys");
+    alloc_begin();
+    auto* hc = new _impl::ExternalCommitHelper(*coord, cc);
+    alloc_end("ctor sys_tmp_dir");
+    check(is_fifo(hashed(dir + "/sys/", cc.path)), "ech: fifo in sys_tmp_dir");
+
+    // Nothing works: the last attempt throws.
+    auto expect_throw = [&](const char* what, const RealmConfig& cfg) {
+        alloc_begin();
+        try {
+            _impl::ExternalCommitHelper h(*coord, cfg);
+            alloc_end(what);
+            check(false, "ech: constructor should throw");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::string m = e.what();
+            for (size_t i; (i = m.find(dir)) != std::string::npos;)
+                m.replace(i, dir.size(), "DIR");
+            std::printf("    %s: %s\n", what, m.c_str());
+        }
+    };
+    DBOptions::set_sys_tmp_dir("");
+    RealmConfig cd;
+    cd.path = dir + "/c.realm";
+    expect_throw("no fallback", cd);
+    DBOptions::set_sys_tmp_dir(dir + "/no-such-sys");
+    expect_throw("missing sys_tmp_dir", cd);
+    DBOptions::set_sys_tmp_dir(old_sys);
+
+    alloc_begin();
+    delete hc;
+    delete hb;
+    delete ha;
+    alloc_end("dtors");
+
+    // End to end: a commit through one Realm wakes the listener thread,
+    // which runs on_change() and hands the other Realm's scheduler a
+    // notification.
+    {
+        std::atomic<int> count{0};
+        RealmConfig cfg;
+        cfg.path = dir + "/e.realm";
+        cfg.schema = Schema{{"A", {{"v", PropertyType::Int}}}};
+        cfg.schema_version = 0;
+        cfg.scheduler = std::make_shared<CountScheduler>(&count);
+        auto watcher = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto writer = Realm::get_shared_realm(cfg2);
+        watcher->read_group();
+        int before = count.load();
+        writer->begin_transaction();
+        writer->read_group().get_table("class_A")->create_object();
+        writer->commit_transaction();
+        for (int i = 0; i < 500 && count.load() == before; ++i)
+            usleep(10000);
+        check(count.load() > before, "ech: listener delivered a commit notification");
+        std::printf("    listener delivered: %s\n", count.load() > before ? "yes" : "no");
+    }
+    std::filesystem::remove_all(dir);
+}
+
 static void notification_token_checks()
 {
     using namespace realm;
@@ -14323,6 +14476,7 @@ int main()
     weak_realm_notifier_checks();
     index_set_checks();
     object_notifier_checks();
+    external_commit_helper_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

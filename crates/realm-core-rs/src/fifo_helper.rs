@@ -21,7 +21,10 @@
 //! must be NUL-terminated.
 
 use crate::abi::layout as L;
-use crate::file_mapper::{format, printable_str, ErrorCode};
+use crate::cxx::StdStringObj;
+use crate::db::{format_into, p_bytes, p_string};
+use crate::serializer::s_bytes;
+use crate::unicode::std_string_dispose;
 
 extern "C" {
     fn mkfifo(path: *const u8, mode: u32) -> i32;
@@ -72,20 +75,26 @@ unsafe fn check_is_fifo(path: &[u8]) {
         let mode = *(buf.as_ptr().cast::<u8>().add(L::StructStat_st_mode) as *const u32);
         if mode & L::S_IFMT != L::S_IFIFO {
             let pe = crate::cxx::PendingException::new(L::FileAccessError_SIZE);
-            let msg = format(
+            // The formatted message is a temporary of the throw expression:
+            // it outlives the exception's constructor.
+            let mut msg = StdStringObj::new();
+            format_into(
+                msg.ptr(),
                 c"Cannot create fifo at path '%1': a non-fifo entry already exists at that path.",
-                &[printable_str(path)],
+                &[p_bytes(path)],
             );
+            msg.constructed(std_string_dispose);
+            let m = s_bytes(msg.ptr());
             file_access_error_ctor(
                 pe.ptr(),
                 L::ErrorCodes_FileAlreadyExists,
-                msg.len(),
-                msg.as_ptr(),
+                m.len(),
+                m.as_ptr(),
                 path.len(),
                 path.as_ptr(),
                 0,
             );
-            drop(msg);
+            msg.destroy();
             pe.throw(&raw const TYPEINFO_FILE_ACCESS_ERROR, d_file_access_error);
         }
     }
@@ -100,11 +109,23 @@ unsafe fn create(path: &[u8]) {
         if err == L::EEXIST {
             return check_is_fifo(path);
         }
-        crate::file_mapper::throw_system_error_with(err, || {
-            let code = ErrorCode { value: err, cat: crate::basic_system_errors::basic_system_error_category().cast() };
-            let m = crate::file_mapper::error_message(&code);
-            format(c"Failed to create fifo at '%2': %1", &[printable_str(&m), printable_str(path)])
-        });
+        // `format_errno(fmt, err, path)`: the error's message is a temporary
+        // of the `util::format` call; the formatted string one of the throw
+        // expression.
+        let mut msg = StdStringObj::new();
+        {
+            let cat = crate::basic_system_errors::basic_system_error_category();
+            let vt = *(cat as *const *const u8);
+            let message: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> *mut u8 =
+                core::mem::transmute(*(vt.add(L::ErrorCategory_vt_message) as *const usize));
+            let mut m = StdStringObj::new();
+            message(m.ptr(), cat, err);
+            m.constructed(std_string_dispose);
+            format_into(msg.ptr(), c"Failed to create fifo at '%2': %1", &[p_string(m.ptr()), p_bytes(path)]);
+            msg.constructed(std_string_dispose);
+            m.destroy();
+        }
+        crate::file_mapper::throw_system_error_temp(err, &mut msg);
     }
 }
 

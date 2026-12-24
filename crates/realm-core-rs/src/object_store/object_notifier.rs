@@ -243,6 +243,7 @@ pub unsafe extern "C-unwind" fn object_notifier_do_add_required_change_info(this
 }
 
 /// `NotifierRunLogger` (0x38 bytes) in place on the stack.
+#[repr(C)]
 struct RunLog([u64; 7]);
 impl Drop for RunLog {
     fn drop(&mut self) {
@@ -289,7 +290,8 @@ pub unsafe extern "C-unwind" fn object_notifier_run(this: *mut u8) {
     if info.is_null() {
         return;
     }
-    let mut log = core::mem::MaybeUninit::<RunLog>::uninit();
+    // Zeroed: the constructor sets `m_start` only when it will log.
+    let mut log = core::mem::MaybeUninit::<RunLog>::zeroed();
     let desc = this.add(CN_DESCRIPTION);
     let name = b"ObjectNotifier";
     notifier_run_logger_ctor(
