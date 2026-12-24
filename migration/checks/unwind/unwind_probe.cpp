@@ -17918,6 +17918,515 @@ void query_checks()
     check(w == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0, "query child");
 }
 
+#include <realm/object-store/object_store.hpp>
+
+// The DB logger of object_store_checks(): keeps the ObjectStore lines, with
+// the DB prefix and the "<n> us" timings stripped.
+struct OsRecorder : realm::util::Logger {
+    std::string out;
+    void do_log(const realm::util::LogCategory&, Level, const std::string& msg) override
+    {
+        std::string m = msg;
+        if (m.rfind("DB: ", 0) == 0) {
+            auto p = m.find(": ", 4);
+            if (p != std::string::npos)
+                m = m.substr(p + 2);
+        }
+        if (m.find("chema") == std::string::npos && m.find("igration") == std::string::npos)
+            return;
+        std::string r;
+        for (size_t i = 0; i < m.size(); ++i) {
+            if (std::isdigit((unsigned char)m[i])) {
+                size_t j = i;
+                while (j < m.size() && std::isdigit((unsigned char)m[j]))
+                    ++j;
+                if (m.compare(j, 3, " us") == 0) {
+                    r += "N";
+                    i = j - 1;
+                    continue;
+                }
+            }
+            r += m[i];
+        }
+        out += "      [" + r + "]\n";
+    }
+};
+
+static void os_dump_group(const char* what, realm::Group& g)
+{
+    using namespace realm;
+    std::printf("    group %s:\n", what);
+    for (auto key : g.get_table_keys()) {
+        auto t = g.get_table(key);
+        std::string name = t->get_name();
+        std::printf("      %s type %d pk %s rows %zu:", name.c_str(), int(t->get_table_type()),
+                    t->get_primary_key_column() ? std::string(t->get_column_name(t->get_primary_key_column())).c_str()
+                                                : "-",
+                    t->size());
+        for (auto col : t->get_column_keys()) {
+            std::printf(" %s/%llx%s%s", std::string(t->get_column_name(col)).c_str(),
+                        (unsigned long long)(col.value & 0xffffffffffffull), t->has_search_index(col) ? "/i" : "",
+                        t->search_index_type(col) == IndexType::Fulltext ? "/ft" : "");
+        }
+        std::printf("\n");
+    }
+}
+
+static int os_kind(const realm::SchemaChange& c)
+{
+    using namespace realm::schema_change;
+    struct V {
+        int operator()(AddTable) const { return 0; }
+        int operator()(RemoveTable) const { return 1; }
+        int operator()(ChangeTableType) const { return 2; }
+        int operator()(AddInitialProperties) const { return 3; }
+        int operator()(AddProperty) const { return 4; }
+        int operator()(RemoveProperty) const { return 5; }
+        int operator()(ChangePropertyType) const { return 6; }
+        int operator()(MakePropertyNullable) const { return 7; }
+        int operator()(MakePropertyRequired) const { return 8; }
+        int operator()(AddIndex) const { return 9; }
+        int operator()(RemoveIndex) const { return 10; }
+        int operator()(ChangePrimaryKey) const { return 11; }
+    };
+    return c.visit(V{});
+}
+
+static void os_print_changes(const char* what, std::vector<realm::SchemaChange> const& changes)
+{
+    std::printf("    changes %s:", what);
+    for (auto& c : changes)
+        std::printf(" %d", os_kind(c));
+    std::printf("\n");
+}
+
+static void os_print_schema(const char* what, realm::Schema const& s)
+{
+    std::printf("    schema %s:", what);
+    for (auto& os : s) {
+        std::printf(" %s(%u,%d){", os.name.c_str(), os.table_key.value, int(os.table_type));
+        for (auto& p : os.persisted_properties)
+            std::printf("%s:%d:%llx%s ", p.name.c_str(), int(p.type), (unsigned long long)(p.column_key.value & 0xffffffffffffull),
+                        p.is_primary ? "*" : "");
+        std::printf("}");
+    }
+    std::printf("\n");
+}
+
+static void object_store_checks()
+{
+    using namespace realm;
+    std::printf("object_store:\n");
+    // Names: short (SSO result), on the boundary, and long.
+    for (const char* n : {"A", "Ninechars", "TenCharsXY", "AVeryLongObjectTypeNameOnTheHeap", ""}) {
+        alloc_begin();
+        std::string t = ObjectStore::table_name_for_object_type(n);
+        alloc_end(n);
+        std::printf("    name %s cap %zu\n", t.c_str(), t.capacity());
+        StringData back = ObjectStore::object_type_for_table_name(t);
+        std::printf("    back '%s' %d\n", std::string(back).c_str(), int(back.data() != nullptr));
+    }
+    for (const char* n : {"class", "class_", "metadata", "pk", "clas_x"}) {
+        StringData back = ObjectStore::object_type_for_table_name(n);
+        std::printf("    type of '%s': '%s' null %d\n", n, std::string(back).c_str(), int(back.data() == nullptr));
+    }
+
+    // The schema exceptions and their messages.
+    {
+        std::vector<ObjectSchemaValidationException> errors;
+        errors.emplace_back("first error");
+        errors.emplace_back("a second, much longer error message that lives on the heap");
+        for (int i = 0; i < 5; ++i)
+            errors.emplace_back("error number " + std::to_string(i));
+        alloc_begin();
+        SchemaValidationException e1(errors);
+        SchemaMismatchException e2(errors);
+        InvalidReadOnlySchemaChangeException e3(errors);
+        InvalidAdditiveSchemaChangeException e4(errors);
+        InvalidExternalSchemaChangeException e5(errors);
+        InvalidSchemaVersionException e6(3, 2, false);
+        InvalidSchemaVersionException e7(3, 5, true);
+        alloc_end("exceptions");
+        for (const Exception* e : std::initializer_list<const Exception*>{&e1, &e2, &e3, &e4, &e5, &e6, &e7})
+            std::printf("    what %d: %s\n", int(e->code()), e->what());
+        std::printf("    versions %llu %llu\n", (unsigned long long)e7.old_version(), (unsigned long long)e7.new_version());
+        std::vector<ObjectSchemaValidationException> none;
+        SchemaMismatchException e8(none);
+        std::printf("    empty: %s\n", e8.what());
+    }
+
+    char tmpl[] = "/tmp/rosXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto heap = [](const char* s) {
+        return std::string(s) + "_with_a_name_long_enough_for_the_heap";
+    };
+    auto base_schema = [&] {
+        return Schema{
+            {"Person",
+             {{"_id", PropertyType::Int, Property::IsPrimary{true}},
+              {"name", PropertyType::String},
+              {"age", PropertyType::Int | PropertyType::Nullable},
+              {"nick", PropertyType::String | PropertyType::Nullable, false, Property::IsIndexed{true}},
+              Property("bio", Property::IsFulltextIndexed{true}),
+              {"dog", PropertyType::Object | PropertyType::Nullable, "Dog"},
+              {"dogs", PropertyType::Object | PropertyType::Array, "Dog"},
+              {"tags", PropertyType::String | PropertyType::Set},
+              {"scores", PropertyType::Int | PropertyType::Dictionary},
+              {"home", PropertyType::Object | PropertyType::Nullable, "Addr"},
+              {heap("score"), PropertyType::Double}}},
+            {"Dog", {{"name", PropertyType::String}, {"weight", PropertyType::Double | PropertyType::Nullable}}},
+            {"Addr", ObjectSchema::ObjectType::Embedded, {{"street", PropertyType::String}}},
+            {heap("Long"), {{heap("prop"), PropertyType::Int}, {"d", PropertyType::Date}, {"b", PropertyType::Data}}},
+            {"Uid",
+             {{"_id", PropertyType::UUID, Property::IsPrimary{true}},
+              {"oid", PropertyType::ObjectId},
+              {"dec", PropertyType::Decimal | PropertyType::Nullable},
+              {"any", PropertyType::Mixed | PropertyType::Nullable},
+              {"f", PropertyType::Float},
+              {"flag", PropertyType::Bool}}},
+            {"Opt", {{"_id", PropertyType::String | PropertyType::Nullable, Property::IsPrimary{true}}}},
+        };
+    };
+    // The target of the migrations: every kind of change.
+    auto next_schema = [&] {
+        return Schema{
+            {"Person",
+             {{"_id", PropertyType::Int, Property::IsPrimary{true}},
+              {"name", PropertyType::String | PropertyType::Nullable},          // made optional
+              {"age", PropertyType::Int},                                      // made required
+              {"nick", PropertyType::String | PropertyType::Nullable},         // index removed
+              {"bio", PropertyType::String, false, Property::IsIndexed{true}}, // fulltext -> general
+              {"dog", PropertyType::Object | PropertyType::Nullable, "Dog"},
+              {"tags", PropertyType::Int | PropertyType::Set},                 // type changed
+              {"scores", PropertyType::Int | PropertyType::Dictionary},
+              {"home", PropertyType::Object | PropertyType::Nullable, "Addr"},
+              {heap("score"), PropertyType::Double, false, Property::IsIndexed{false}},
+              {"added", PropertyType::Int},                                    // added
+              {heap("added"), PropertyType::String | PropertyType::Nullable}}},
+            {"Dog",
+             {{"name", PropertyType::String, Property::IsPrimary{true}}, // primary key added
+              {"weight", PropertyType::Double | PropertyType::Nullable}}},
+            {"Addr", {{"street", PropertyType::String}}}, // embedded -> top level
+            {heap("Long"), {{heap("prop"), PropertyType::Int, false, Property::IsIndexed{true}}, {"d", PropertyType::Date}, {"b", PropertyType::Data}}},
+            {"Uid",
+             {{"_id", PropertyType::UUID},     // primary key removed
+              {"oid", PropertyType::ObjectId, Property::IsPrimary{true}},
+              {"dec", PropertyType::Decimal | PropertyType::Nullable},
+              {"any", PropertyType::Mixed | PropertyType::Nullable},
+              {"f", PropertyType::Float},
+              {"flag", PropertyType::Bool}}},
+            {"New", {{"x", PropertyType::Int}}}, // table added; Opt removed
+        };
+    };
+    int run = 0;
+    auto open_db = [&](std::shared_ptr<util::Logger> logger = nullptr) {
+        // apply_schema_changes() needs a DB logger: it logs through it unchecked.
+        DBOptions opts;
+        opts.logger = logger ? logger : std::make_shared<OsRecorder>();
+        return DB::create(make_in_realm_history(), dir + "/os" + std::to_string(run++) + ".realm", opts);
+    };
+    auto checked = [](const char* what, auto&& f) {
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+        }
+        catch (const Exception& e) {
+            alloc_end(what);
+            std::printf("    %s threw %d: %s\n", what, int(e.code()), e.what());
+        }
+    };
+    auto create = [&](Transaction& tr, Schema& s, SchemaMode mode = SchemaMode::Automatic, uint64_t version = 1) {
+        Schema cur1 = ObjectStore::schema_from_group(tr);
+        auto changes = cur1.compare(s, mode);
+        os_print_changes("create", changes);
+        checked("create", [&] {
+            ObjectStore::apply_schema_changes(tr, ObjectStore::NotVersioned, s, version, mode, changes, false);
+        });
+    };
+
+    // Creating the schema, and the plain accessors.
+    {
+        auto db = open_db();
+        auto tr = db->start_write();
+        std::printf("    version empty %llu, empty %d\n", (unsigned long long)ObjectStore::get_schema_version(*tr),
+                    int(ObjectStore::is_empty(*tr)));
+        Schema s = base_schema();
+        create(*tr, s);
+        os_dump_group("created", *tr);
+        os_print_schema("keys", s);
+        std::printf("    version %llu, empty %d\n", (unsigned long long)ObjectStore::get_schema_version(*tr),
+                    int(ObjectStore::is_empty(*tr)));
+        alloc_begin();
+        Schema from = ObjectStore::schema_from_group(*tr);
+        alloc_end("schema_from_group");
+        os_print_schema("from group", from);
+        alloc_begin();
+        ObjectStore::set_schema_version(*tr, 7);
+        ObjectStore::set_schema_keys(*tr, from);
+        alloc_end("set version and keys");
+        std::printf("    version %llu\n", (unsigned long long)ObjectStore::get_schema_version(*tr));
+        tr->get_table("class_Dog")->create_object();
+        std::printf("    empty with a dog %d\n", int(ObjectStore::is_empty(*tr)));
+        tr->add_table("class___hidden")->create_object();
+        tr->add_table("plain")->create_object();
+        tr->get_table("class_Dog")->clear();
+        std::printf("    empty with hidden and plain rows %d\n", int(ObjectStore::is_empty(*tr)));
+        tr->add_table("class__")->create_object();
+        std::printf("    empty with class__ row %d\n", int(ObjectStore::is_empty(*tr)));
+        alloc_begin();
+        auto t1 = ObjectStore::table_for_object_type(*tr, "Dog");
+        auto t2 = ObjectStore::table_for_object_type(static_cast<const Group&>(*tr), heap("Long"));
+        auto t3 = ObjectStore::table_for_object_type(*tr, "Missing");
+        alloc_end("table_for_object_type");
+        std::printf("    tables %d %d %d\n", int(bool(t1)), int(bool(t2)), int(bool(t3)));
+        alloc_begin();
+        ObjectStore::delete_data_for_object(*tr, "Opt");
+        ObjectStore::delete_data_for_object(*tr, "Missing");
+        alloc_end("delete_data_for_object");
+        std::printf("    Opt left %d\n", int(bool(tr->get_table("class_Opt"))));
+
+        // Every kind of change, explained by each verifier.
+        Schema target = next_schema();
+        Schema cur2 = ObjectStore::schema_from_group(*tr);
+        auto changes = cur2.compare(target, SchemaMode::Automatic, true);
+        os_print_changes("migrate", changes);
+        std::printf("    needs_migration %d\n", int(ObjectStore::needs_migration(changes)));
+        checked("no changes", [&] { ObjectStore::verify_no_changes_required(changes); });
+        checked("no migration", [&] { ObjectStore::verify_no_migration_required(changes); });
+        checked("additive", [&] { std::printf("    additive %d\n", int(ObjectStore::verify_valid_additive_changes(changes, true))); });
+        checked("external", [&] { ObjectStore::verify_valid_external_changes(changes); });
+        checked("read-only", [&] { ObjectStore::verify_compatible_for_immutable_and_readonly(changes); });
+        // Subsets the verifiers accept.
+        std::vector<SchemaChange> adds, idx;
+        for (auto& c : changes) {
+            int k = os_kind(c);
+            if (k == 0 || k == 3 || k == 4)
+                adds.push_back(c);
+            if (k == 9 || k == 10)
+                idx.push_back(c);
+        }
+        std::printf("    needs_migration adds %d idx %d\n", int(ObjectStore::needs_migration(adds)),
+                    int(ObjectStore::needs_migration(idx)));
+        checked("additive adds", [&] { std::printf("    additive %d\n", int(ObjectStore::verify_valid_additive_changes(adds, false))); });
+        checked("additive idx", [&] {
+            std::printf("    additive %d %d\n", int(ObjectStore::verify_valid_additive_changes(idx, false)),
+                        int(ObjectStore::verify_valid_additive_changes(idx, true)));
+        });
+        checked("external adds", [&] { ObjectStore::verify_valid_external_changes(adds); });
+        checked("no migration idx", [&] { ObjectStore::verify_no_migration_required(idx); });
+        checked("read-only idx", [&] { ObjectStore::verify_compatible_for_immutable_and_readonly(idx); });
+        tr->rollback();
+    }
+
+    // Read-only creation skips the tables; additive creation adds them.
+    for (auto mode : {SchemaMode::ReadOnly, SchemaMode::AdditiveExplicit, SchemaMode::AdditiveDiscovered}) {
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s = base_schema();
+        create(*tr, s, mode, 3);
+        os_dump_group("mode", *tr);
+        os_print_schema("mode keys", s);
+        tr->commit();
+    }
+
+    // Migrations from base_schema (version 1) to next_schema.
+    auto migrate = [&](const char* what, SchemaMode mode, uint64_t to, std::function<void()> fn, bool backlinks,
+                       bool rows) {
+        std::printf("  migrate %s:\n", what);
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s = base_schema();
+        create(*tr, s);
+        if (rows) {
+            auto p = tr->get_table("class_Person");
+            for (int i = 0; i < 3; ++i)
+                p->create_object_with_primary_key(i).set("name", "n" + std::to_string(i)).set("age", i);
+            auto d = tr->get_table("class_Dog");
+            for (int i = 0; i < 2; ++i)
+                d->create_object().set("name", "dog" + std::to_string(i));
+        }
+        Schema target = next_schema();
+        Schema cur3 = ObjectStore::schema_from_group(*tr);
+        auto changes = cur3.compare(target, mode);
+        os_print_changes(what, changes);
+        checked(what, [&] {
+            ObjectStore::apply_schema_changes(*tr, 1, target, to, mode, changes, backlinks, fn);
+        });
+        os_dump_group(what, *tr);
+        os_print_schema(what, target);
+        std::printf("    version %llu\n", (unsigned long long)ObjectStore::get_schema_version(*tr));
+        tr->rollback();
+    };
+    migrate("automatic", SchemaMode::Automatic, 2, nullptr, false, false);
+    migrate("automatic rows", SchemaMode::Automatic, 2, nullptr, true, true);
+    migrate("same version", SchemaMode::Automatic, 1, nullptr, false, false);
+    migrate("additive", SchemaMode::AdditiveExplicit, 2, nullptr, false, false);
+    migrate("manual unmigrated", SchemaMode::Manual, 2, nullptr, false, false);
+    migrate("manual no function", SchemaMode::Manual, 2, std::function<void()>{}, false, false);
+    {
+        int calls = 0;
+        migrate("with function", SchemaMode::Automatic, 2, [&] { ++calls; }, true, true);
+        std::printf("    calls %d\n", calls);
+    }
+
+    // Same-version changes: only index changes apply; others are refused.
+    {
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s = base_schema();
+        create(*tr, s);
+        Schema t = base_schema();
+        for (auto& os : t) {
+            for (auto& p : os.persisted_properties) {
+                if (p.name == "nick")
+                    p.is_indexed = false;
+                if (p.name == "name" && os.name == "Dog")
+                    p.is_indexed = true;
+            }
+        }
+        Schema cur4 = ObjectStore::schema_from_group(*tr);
+        auto changes = cur4.compare(t);
+        os_print_changes("index only", changes);
+        checked("index only", [&] { ObjectStore::apply_schema_changes(*tr, 1, t, 1, SchemaMode::Automatic, changes, false); });
+        os_dump_group("index only", *tr);
+        tr->rollback();
+    }
+
+    // Top-level to embedded: objects with two parents and with none, with
+    // and without automatic backlink handling.
+    for (bool backlinks : {false, true}) {
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s{{"Parent",
+                  {{"a", PropertyType::Object | PropertyType::Nullable, "Child"},
+                   {"b", PropertyType::Object | PropertyType::Nullable, "Child"}}},
+                 {"Child", {{"v", PropertyType::Int}}}};
+        create(*tr, s);
+        auto parents = tr->get_table("class_Parent");
+        auto children = tr->get_table("class_Child");
+        auto shared = children->create_object().set("v", 1);
+        children->create_object().set("v", 2); // no parent
+        auto single = children->create_object().set("v", 3);
+        parents->create_object().set("a", shared.get_key()).set("b", shared.get_key());
+        parents->create_object().set("a", single.get_key());
+        Schema t{{"Parent",
+                  {{"a", PropertyType::Object | PropertyType::Nullable, "Child"},
+                   {"b", PropertyType::Object | PropertyType::Nullable, "Child"}}},
+                 {"Child", ObjectSchema::ObjectType::Embedded, {{"v", PropertyType::Int}}}};
+        Schema cur = ObjectStore::schema_from_group(*tr);
+        auto changes = cur.compare(t);
+        os_print_changes("embed", changes);
+        checked(backlinks ? "embed handled" : "embed unhandled", [&] {
+            ObjectStore::apply_schema_changes(*tr, 1, t, 2, SchemaMode::Automatic, changes, backlinks, [] {});
+        });
+        os_dump_group("embed", *tr);
+        tr->rollback();
+    }
+
+    // A migration function that renames properties (and every refusal).
+    {
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s = base_schema();
+        create(*tr, s);
+        Schema target = base_schema();
+        for (auto& os : target) {
+            if (os.name == "Dog") {
+                os.persisted_properties[0].name = "title";
+                os.persisted_properties[1].name = "mass";
+            }
+            if (os.name == "Person")
+                os.persisted_properties.erase(os.persisted_properties.begin() + 2); // age removed
+        }
+        Schema cur5 = ObjectStore::schema_from_group(*tr);
+        auto changes = cur5.compare(target);
+        os_print_changes("rename", changes);
+        auto try_rename = [&](const char* what, const char* type, const char* from, const char* to) {
+            checked(what, [&] { ObjectStore::rename_property(*tr, target, type, from, to); });
+        };
+        checked("rename migration", [&] {
+            ObjectStore::apply_schema_changes(*tr, 1, target, 2, SchemaMode::Automatic, changes, false, [&] {
+                try_rename("rename no table", "Cat", "name", "title");
+                try_rename("rename removed type", "Opt", "_id", "id");
+                try_rename("rename source exists", "Person", "name", "nick");
+                try_rename("rename missing old", "Dog", "nope", "title");
+                try_rename("rename type change", "Dog", "name", "weight");
+                try_rename("rename intermediate", "Dog", "name", "tmp_name_on_the_heap_for_sure");
+                try_rename("rename to new", "Dog", "tmp_name_on_the_heap_for_sure", "title");
+                try_rename("rename mass", "Dog", "weight", "mass");
+            });
+        });
+        os_dump_group("renamed", *tr);
+        os_print_schema("renamed", target);
+        tr->rollback();
+    }
+    // rename_property's remaining checks, outside a migration.
+    {
+        auto db = open_db();
+        auto tr = db->start_write();
+        Schema s{{"R",
+                  {{"a", PropertyType::Int | PropertyType::Nullable},
+                   {"b", PropertyType::Int},
+                   {"c", PropertyType::Int},
+                   {"d", PropertyType::Int | PropertyType::Nullable},
+                   {"o", PropertyType::Object | PropertyType::Nullable, "R"},
+                   {"p", PropertyType::Object | PropertyType::Nullable, "S"}}},
+                 {"S", {{"x", PropertyType::Int}}}};
+        create(*tr, s);
+        Schema target{{"R", {{"x", PropertyType::Int}, {"b", PropertyType::Int | PropertyType::Nullable}, {"o", PropertyType::Int}}}};
+        auto rn = [&](const char* what, const char* from, const char* to) {
+            checked(what, [&] { ObjectStore::rename_property(*tr, target, "R", from, to); });
+        };
+        rn("optional to required", "a", "b");
+        rn("other object type", "o", "p");
+        rn("required to optional", "c", "d");
+        rn("into target prop", "c", "b");
+        os_dump_group("rename checks", *tr);
+        os_print_schema("rename checks", target);
+        tr->rollback();
+    }
+
+    // The debug log lines (not alloc-logged: the timings vary).
+    {
+        auto rec = std::make_shared<OsRecorder>();
+        rec->set_level_threshold(util::Logger::Level::debug);
+        auto& cat = util::LogCategory::get_category("Realm");
+        auto old = cat.get_default_level_threshold();
+        cat.set_default_level_threshold(util::Logger::Level::debug);
+        {
+            auto db = open_db(rec);
+            auto tr = db->start_write();
+            Schema s = base_schema();
+            Schema cur6 = ObjectStore::schema_from_group(*tr);
+            auto changes = cur6.compare(s);
+            ObjectStore::apply_schema_changes(*tr, ObjectStore::NotVersioned, s, 1, SchemaMode::Automatic, changes, false);
+            Schema t = next_schema();
+            Schema cur7 = ObjectStore::schema_from_group(*tr);
+            changes = cur7.compare(t);
+            ObjectStore::apply_schema_changes(*tr, 1, t, 4, SchemaMode::Automatic, changes, false, [] {});
+            for (int m = 0; m < 8; ++m) {
+                auto db2 = open_db(rec);
+                auto tr2 = db2->start_write();
+                Schema s2 = base_schema();
+                Schema cur8 = ObjectStore::schema_from_group(*tr2);
+                auto ch2 = cur8.compare(s2);
+                try {
+                    ObjectStore::apply_schema_changes(*tr2, m == 3 ? ObjectStore::NotVersioned : 0, s2, 9,
+                                                      SchemaMode(m), ch2, false);
+                }
+                catch (const Exception& e) {
+                    rec->out += std::string("      threw ") + e.what() + "\n";
+                }
+                tr2->rollback();
+            }
+            tr->rollback();
+        }
+        cat.set_default_level_threshold(old);
+        std::printf("    log:\n%s", rec->out.c_str());
+    }
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -18120,6 +18629,7 @@ int main()
     collection_notifier_checks();
     sectioned_results_checks();
     deep_change_checker_checks();
+    object_store_checks();
     os_set_checks();
     external_commit_helper_checks();
     collection_change_builder_checks();

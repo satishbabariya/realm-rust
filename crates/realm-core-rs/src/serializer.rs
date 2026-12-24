@@ -231,7 +231,7 @@ unsafe fn s_mutate(s: *mut u8, pos: usize, len1: usize, src: Option<&[u8]>, len2
     s_set_heap(s, r, cap);
 }
 
-unsafe fn s_set_len(s: *mut u8, n: usize) {
+pub(crate) unsafe fn s_set_len(s: *mut u8, n: usize) {
     *fld::<usize>(s, L::StdString_len) = n;
     *s_ptr(s).add(n) = 0;
 }

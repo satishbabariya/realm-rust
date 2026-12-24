@@ -5340,3 +5340,54 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   through the public API: accepting an untyped `Link` in
   `do_check_mixed_for_link` (collections of `Mixed` store typed links) and
   following a null key in a link list or set (neither can hold one).
+
+## Unit 126 — object-store/object_store.cpp
+
+- `CollectionType` is `List = 19, Set = 20, Dictionary = 21` (the values
+  follow `DataType`), not 0/1/2. With the wrong values `add_column` built
+  plain columns and diff-test failed on "Type mismatch for property
+  'R.links'". `std::optional<CollectionType>` comes back in one register:
+  the `i32` value in the low half and the engaged flag at byte 4.
+- `table_name_for_object_type` is `std::string(prefix) + std::string(name)`.
+  GCC evaluates the right operand first, and libstdc++'s
+  `operator+(string&&, string&&)` inserts into the right operand when the
+  total fits its capacity but not the left one's; otherwise it appends to the
+  left one. The probe's capacity line (15 / 30 / 38) shows which.
+- Functions taking `Property` by value (`make_property_optional`,
+  `add_search_index`, ...) copy it before the call. GCC evaluates arguments
+  right to left, so the copy happens before the `TableHelper` lookup. The
+  port exports `Property`'s copy constructor (C1 and C2), whose first
+  definer in the archive was this unit.
+- `InvalidSchemaVersionException`'s vtable is defined by this unit and
+  referenced by unported ones; without it lld re-extracted
+  `object_store.cpp.o` and the link failed on duplicates. It and the five
+  `SchemaValidationException`-family classes now go through
+  `exceptions.rs`'s `exception_class!` (the version exception is 16 bytes
+  larger: the two versions sit at 0x10 and 0x18).
+- `ObjectSchemaValidationException` vectors grow by relocating elements
+  with the string move constructor, so a byte relocation is the same, and
+  `emplace_back(fmt, args...)` formats straight into the new slot after any
+  reallocation.
+- `apply_schema_changes` takes the transaction's logger by value (a
+  `shared_ptr` copy of `DB::m_logger`) and logs through it unchecked: a DB
+  opened without a logger crashes the oracle, so the probe always gives one.
+  Manual mode re-reads the schema and compares it in Automatic mode with no
+  table removals.
+- `SchemaChange` vectors from `Schema::compare` point into both schemas: the
+  probe keeps the `schema_from_group` result alive while the changes are used.
+- Carried PR 139 Minor: `find_related_tables` keeps owning a table's
+  forward links until the push into `out` succeeds.
+- Probe `object_store_checks()`: table names (SSO, boundary, heap) and back,
+  every schema exception's message, creation in each mode, the accessors,
+  `is_empty` (hidden and plain tables), every verifier on a change list with
+  every change kind and on accepted subsets, migrations in each mode (with
+  and without rows, a migration function, same-version index changes), every
+  `rename_property` outcome inside and outside a migration, a top-level
+  to embedded change with a shared and an orphan child (with and without
+  backlink handling), and the debug log lines with timings stripped.
+- Negative controls: 12 of 14 caught. The two misses are equivalent: the
+  copy `make_property_optional` marks nullable is discarded (only its column
+  key is used), and `table_name_for_object_type`'s insert-into-rhs branch is
+  unreachable, because a string built from exactly `n` bytes has capacity
+  `max(n, 15)`, so the right operand never has room the left one lacks.
+  The `handle_backlinks` control needed the top-level-to-embedded case.

@@ -871,9 +871,11 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
             continue;
         }
         (*info).processed_table = true;
+        // The mapping keeps owning the links until the push succeeds, so a
+        // throwing growth of `out` leaves them to the cleanup guard.
         let links = core::ptr::read(&(*info).forward_links);
-        (&raw mut (*info).forward_links).write(RawVec::null());
         (*out).push(Related { table_key: key, _pad: 0, links });
+        (&raw mut (*info).forward_links).write(RawVec::null());
         append_range(&mut *tp, (*info).forward_tables.b, (*info).forward_tables.e);
         append_range(&mut *tp, (*info).backlink_tables.b, (*info).backlink_tables.e);
     }

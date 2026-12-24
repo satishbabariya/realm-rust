@@ -720,7 +720,7 @@ unsafe fn throw_no_such_table() -> ! {
 }
 /// `throw TableNameInUse()`
 #[cold]
-unsafe fn throw_table_name_in_use() -> ! {
+pub(crate) unsafe fn throw_table_name_in_use() -> ! {
     use crate::exceptions::TableNameInUse as C;
     unsafe extern "C" fn d1(p: *mut u8) {
         C::d1(p)
