@@ -2,6 +2,7 @@
 
 pub mod class;
 pub mod collection_notifications;
+pub mod external_commit_helper;
 pub(crate) mod hashtable;
 pub mod object_changeset;
 pub mod scheduler;

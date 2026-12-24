@@ -4630,3 +4630,48 @@ the C++ object back in.
   notification category is below debug.
 - Controls caught: dropping `modifications.add(0)` in the checker branch,
   skipping `update_related_tables`, and a wrong column key.
+
+## Unit 111: object-store/impl/epoll/external_commit_helper.cpp
+
+`ExternalCommitHelper` is `{RealmCoordinator& m_parent; FdHolder m_notify_fd}`.
+Every helper registers its named pipe with one process-wide anonymous-namespace
+`DaemonThread` (0x80 bytes): `std::thread` at 0, epoll fd 8, the self-pipe's read
+and write ends at 0xc and 0x10, `m_mutex` at 0x18, the
+`vector<RealmCoordinator*>` of live coordinators at 0x40, and
+`m_running_on_change_mutex` at 0x58. The daemon is a function-local static: the
+port keeps the `__cxa_guard_acquire/abort/release` and `__cxa_atexit`
+sequence, and `~DaemonThread` runs inside `cxx::noexcept`.
+
+- The listener's `std::thread::_State_impl<...DaemonThread()::lambda>` is
+  local data: its vtable, typeinfo and the lambda's `_M_run` with its two
+  catch clauses (`catch (const std::exception&)` prints the typeid name and
+  `what()` and rethrows; `catch (...)` prints and rethrows) are in
+  `external_commit_helper.s`. The catch frame is g++ `-S` output wrapped around
+  the Rust `listen()`. The two LOGE lines are `__fprintf_chk`, as in the
+  oracle.
+- `epoll_event` is packed: 12 bytes.
+- The object also emits the header-inline `util::normalize_dir` and
+  `std::system_error(int, const error_category&)`. Nothing else defines either,
+  so Rust exports both. `normalize_dir`'s `path + '/'` is `__str_concat`:
+  `reserve(size + 1)`, append, push_back. The copy branch allocates exactly.
+- In the ctor, the fallback fifo name is
+  `format("%1realm_%2", dir, std::hash<std::string>()(config.path))`. The
+  temporaries die in the oracle's order: format result, then `get_core_file`
+  into a second temporary, move-assigned into `path` (the old buffer goes to the
+  temporary). The second temporary is freed first, then the format result.
+- The probe caught a pre-existing **fifo_helper** divergence (unit 45). Its
+  error paths copied the C++ message strings into Rust `Vec`s, which freed the
+  `std::string`s early. In the oracle, the formatted message is a temporary
+  of the throw expression and outlives the exception's constructor. In
+  `format_errno`, the errno message string lives until `util::format` returns.
+  Both now stay in `StdStringObj`s for as long as they do in the oracle.
+- Probe `external_commit_helper_checks()`: constructs helpers directly on a
+  never-opened coordinator, covering the fifo next to the file, the
+  `fifo_files_fallback_path` fallback (with and without a trailing slash), the
+  `sys_tmp_dir` fallback, and both throwing ends. It also checks the
+  drain-then-write of `notify_others`, and runs one end-to-end commit that
+  the listener delivers to a counting scheduler. The directory is fixed
+  (`/tmp/realm-rs-ech-probe`) because the hashed fallback name's length
+  reaches the allocation sizes.
+- Controls caught: `reserve(size + 2)` in `normalize_dir`, a listener that
+  skips `on_change()`, and `notify_fd` without the drain.

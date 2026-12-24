@@ -208,15 +208,14 @@ pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8])
     *(e as *mut *const u8) = (&raw const VTABLE_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
 }
 
-/// `throw SystemError(err_no, msg())`, in a throw expression's order: the
-/// exception is allocated, the message built, the object constructed, the
-/// message destroyed, then the throw.
+/// `throw SystemError(err_no, msg)` where `msg` is a temporary `std::string`
+/// of the throw expression: it is destroyed after the exception object is
+/// built, before the throw.
 #[cold]
-pub(crate) unsafe fn throw_system_error_with(err_no: i32, msg: impl FnOnce() -> Vec<u8>) -> ! {
+pub(crate) unsafe fn throw_system_error_temp(err_no: i32, msg: &mut crate::cxx::StdStringObj) -> ! {
     let pe = crate::cxx::PendingException::new(L::SystemError_SIZE);
-    let m = msg();
-    system_error_construct(pe.ptr(), err_no, &m);
-    drop(m);
+    system_error_construct(pe.ptr(), err_no, crate::serializer::s_bytes(msg.ptr()));
+    msg.destroy();
     pe.throw(&raw const TYPEINFO_SYSTEM_ERROR, d_system_error)
 }
 
