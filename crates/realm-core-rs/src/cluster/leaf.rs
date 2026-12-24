@@ -264,7 +264,7 @@ impl Leaf {
             Kind::Int | Kind::BoolNull | Kind::Key | Kind::TypedLink => a.create(L::NodeHeader_type_Normal, false),
             Kind::Backlink | Kind::Ref => a.create(L::NodeHeader_type_HasRefs, false),
             Kind::IntNull => {
-                let mem = crate::array_integer::create_array(L::NodeHeader_type_Normal, false, 0, a.alloc_ptr());
+                let mem = crate::array_integer::create_array(L::NodeHeader_type_Normal, (false) as u32, 0, a.alloc_ptr());
                 crate::array_integer::init_from_mem(self.p, mem);
             }
             Kind::Float | Kind::Double => {

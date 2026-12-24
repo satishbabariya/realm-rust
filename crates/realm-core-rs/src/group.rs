@@ -1095,7 +1095,7 @@ pub unsafe extern "C-unwind" fn group_c1(this: *mut u8) {
     let guard = CtorGuard(this);
     crate::alloc_slab::attach_empty(la);
     *fld::<i32>(this, L::Group_m_file_format_version) = get_target_file_format_version_for_session(0, 0);
-    group_attach(this, 0, true, true, usize::MAX, u64::MAX);
+    group_attach(this, 0, (true) as u32, (true) as u32, usize::MAX, u64::MAX);
     core::mem::forget(guard);
 }
 #[export_name = "_ZN5realm5GroupC2Ev"]
@@ -1337,7 +1337,9 @@ unsafe fn wrapped_update_from_underlying(t: *mut u8, writable: bool) {
 
 /// `void Group::update_allocator_wrappers(bool writable)`
 #[export_name = "_ZN5realm5Group25update_allocator_wrappersEb"]
-pub unsafe extern "C" fn update_allocator_wrappers(this: *mut u8, writable: bool) {
+pub unsafe extern "C" fn update_allocator_wrappers(this: *mut u8, writable: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let writable: bool = writable as u8 != 0;
     *fld::<u8>(this, L::Group_m_is_writable) = writable as u8;
     let acc = accessors(this);
     let mut i = 0;
@@ -1356,11 +1358,14 @@ pub unsafe extern "C" fn update_allocator_wrappers(this: *mut u8, writable: bool
 pub unsafe extern "C-unwind" fn group_attach(
     this: *mut u8,
     top_ref: usize,
-    writable: bool,
-    create_group_when_missing: bool,
+    writable: u32,
+    create_group_when_missing: u32,
     file_size: usize,
     version: u64,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let writable: bool = writable as u8 != 0;
+    let create_group_when_missing: bool = create_group_when_missing as u8 != 0;
     tables(this).detach();
     table_names(this).detach();
     *fld::<u8>(this, L::Group_m_is_writable) = writable as u8;
@@ -1397,13 +1402,15 @@ pub unsafe extern "C-unwind" fn attach_shared(
     this: *mut u8,
     new_top_ref: usize,
     new_file_size: usize,
-    writable: bool,
+    writable: u32,
     version: u64,
     _version_index: u64,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let writable: bool = writable as u8 != 0;
     slab_update_reader_view(alloc(this), new_file_size);
-    update_allocator_wrappers(this, writable);
-    group_attach(this, new_top_ref, writable, writable, new_file_size, version);
+    update_allocator_wrappers(this, (writable) as u32);
+    group_attach(this, new_top_ref, (writable) as u32, (writable) as u32, new_file_size, version);
 }
 
 /// `void Group::update_refs(ref_type top_ref) noexcept`
@@ -1425,9 +1432,11 @@ pub unsafe extern "C-unwind" fn update_refs(this: *mut u8, top_ref: usize) {
 
 /// `void Group::remap_and_update_refs(ref_type, size_t, bool)`
 #[export_name = "_ZN5realm5Group21remap_and_update_refsEmmb"]
-pub unsafe extern "C-unwind" fn remap_and_update_refs(this: *mut u8, new_top_ref: usize, new_file_size: usize, writable: bool) {
+pub unsafe extern "C-unwind" fn remap_and_update_refs(this: *mut u8, new_top_ref: usize, new_file_size: usize, writable: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let writable: bool = writable as u8 != 0;
     slab_update_reader_view(alloc(this), new_file_size);
-    update_allocator_wrappers(this, writable);
+    update_allocator_wrappers(this, (writable) as u32);
     let mv = *fld::<u64>(alloc(this), L::SlabAlloc_m_mapping_version);
     if mv != *fld::<u64>(this, L::Group_m_last_seen_mapping_version) {
         *fld::<u64>(this, L::Group_m_last_seen_mapping_version) = mv;
@@ -1723,12 +1732,14 @@ pub unsafe extern "C-unwind" fn add_table_with_primary_key(
     name: StringData,
     pk_type: i32,
     pk_name: StringData,
-    nullable: bool,
+    nullable: u32,
     table_type: i32,
 ) -> TableRef {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nullable: bool = nullable as u8 != 0;
     check_attached(this);
     check_table_name_uniqueness(this, name);
-    let table = do_add_table(this, name, table_type, false);
+    let table = do_add_table(this, name, table_type, (false) as u32);
     let attr = (nullable as i32) << 4; // col_attr_Nullable
     let pk_col = table_generate_col_key(table, pk_type, attr);
     table_do_insert_root_column(table, pk_col, pk_type, pk_name, 0);
@@ -1744,7 +1755,9 @@ pub unsafe extern "C-unwind" fn add_table_with_primary_key(
 
 /// `Table* Group::do_add_table(StringData name, Table::Type, bool do_repl)`
 #[export_name = "_ZN5realm5Group12do_add_tableENS_10StringDataENS_5Table4TypeEb"]
-pub unsafe extern "C-unwind" fn do_add_table(this: *mut u8, name: StringData, table_type: i32, do_repl: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn do_add_table(this: *mut u8, name: StringData, table_type: i32, do_repl: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let do_repl: bool = do_repl as u8 != 0;
     if !is_writable(this) {
         throw_read_only_db();
     }
@@ -1892,19 +1905,23 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
 
 /// `void Group::rename_table(StringData name, StringData new_name, bool)`
 #[export_name = "_ZN5realm5Group12rename_tableENS_10StringDataES1_b"]
-pub unsafe extern "C-unwind" fn rename_table_by_name(this: *mut u8, name: StringData, new_name: StringData, require_unique_name: bool) {
+pub unsafe extern "C-unwind" fn rename_table_by_name(this: *mut u8, name: StringData, new_name: StringData, require_unique_name: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let require_unique_name: bool = require_unique_name as u8 != 0;
     check_attached(this);
     let ndx = ass_find_first(table_names(this).0, name, 0, usize::MAX);
     if ndx == usize::MAX {
         throw_no_such_table();
     }
     let key = group_ndx2key(this, ndx);
-    rename_table_by_key(this, key, new_name, require_unique_name);
+    rename_table_by_key(this, key, new_name, (require_unique_name) as u32);
 }
 
 /// `void Group::rename_table(TableKey key, StringData new_name, bool)`
 #[export_name = "_ZN5realm5Group12rename_tableENS_8TableKeyENS_10StringDataEb"]
-pub unsafe extern "C-unwind" fn rename_table_by_key(this: *mut u8, key: u32, new_name: StringData, require_unique_name: bool) {
+pub unsafe extern "C-unwind" fn rename_table_by_key(this: *mut u8, key: u32, new_name: StringData, require_unique_name: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let require_unique_name: bool = require_unique_name as u8 != 0;
     check_attached(this);
     if !is_writable(this) {
         throw_read_only_db();
@@ -2178,7 +2195,7 @@ pub unsafe extern "C-unwind" fn group_open(this: *mut u8, top_ref: usize, file_p
         *fld::<i32>(this, L::Group_m_file_format_version) = target;
     }
     crate::alloc_slab::reset_free_space_tracking(a);
-    group_attach(this, top_ref, true, true, usize::MAX, u64::MAX);
+    group_attach(this, top_ref, (true) as u32, (true) as u32, usize::MAX, u64::MAX);
     core::mem::forget(dg);
 }
 
@@ -2203,7 +2220,9 @@ pub unsafe extern "C-unwind" fn group_c2_path(this: *mut u8, file_path: *const u
 
 /// `Group::Group(BinaryData buffer, bool take_ownership)`
 #[export_name = "_ZN5realm5GroupC1ENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: bool) {
+pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let take_ownership: bool = take_ownership as u8 != 0;
     let la = new_slab_alloc();
     construct_members(this, la, la);
     let guard = CtorGuard(this);
@@ -2221,8 +2240,10 @@ pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut u8, data: *const u8, 
     core::mem::forget(guard);
 }
 #[export_name = "_ZN5realm5GroupC2ENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn group_c2_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: bool) {
-    group_c1_buffer(this, data, size, take_ownership)
+pub unsafe extern "C-unwind" fn group_c2_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let take_ownership: bool = take_ownership as u8 != 0;
+    group_c1_buffer(this, data, size, (take_ownership) as u32)
 }
 
 // ---------------------------------------------------------------------------
@@ -2458,7 +2479,7 @@ unsafe fn array_write(a: ArrayPtr, out: *mut u8, deep: bool) -> usize {
     if !deep || !a.has_refs() {
         crate::array::do_write_shallow(a.0, out)
     } else {
-        crate::array::do_write_deep(a.0, out, false)
+        crate::array::do_write_deep(a.0, out, (false) as u32)
     }
 }
 
@@ -2585,10 +2606,13 @@ pub unsafe extern "C-unwind" fn write_stream(
     out: *mut u8,
     mut file_format_version: i32,
     table_writer: *mut u8,
-    no_top_array: bool,
-    pad_for_encryption: bool,
+    no_top_array: u32,
+    pad_for_encryption: u32,
     version_number: u64,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let no_top_array: bool = no_top_array as u8 != 0;
+    let pad_for_encryption: bool = pad_for_encryption as u8 != 0;
     // _impl::OutputStream out_2(out);
     let mut out_2: [usize; 3] = [
         (&raw const OUTPUT_STREAM_VTABLE).cast::<u8>().add(16) as usize,
@@ -2718,10 +2742,12 @@ unsafe fn vcall_writer(w: *mut u8, slot: usize, out: *mut u8) -> usize {
 /// `void Group::write(std::ostream&, bool pad_for_encryption, uint_fast64_t
 /// version_number, TableWriter&) const`
 #[export_name = "_ZNK5realm5Group5writeERSobmRNS0_11TableWriterE"]
-pub unsafe extern "C-unwind" fn write_ostream_writer(this: *const u8, out: *mut u8, pad: bool, version_number: u64, writer: *mut u8) {
+pub unsafe extern "C-unwind" fn write_ostream_writer(this: *const u8, out: *mut u8, pad: u32, version_number: u64, writer: *mut u8) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let pad: bool = pad as u8 != 0;
     *fld::<*const u8>(writer, L::Group_TableWriter_m_group) = this; // writer.set_group(this)
     let no_top_array = !top(this).is_attached();
-    write_stream(out, get_file_format_version(this), writer, no_top_array, pad, version_number);
+    write_stream(out, get_file_format_version(this), writer, (no_top_array) as u32, (pad) as u32, version_number);
 }
 
 /// `DefaultTableWriter table_writer(should_write_history)` on the Rust stack.
@@ -2744,9 +2770,11 @@ impl StackDefaultTableWriter {
 
 /// `void Group::write(std::ostream&, bool pad = false) const`
 #[export_name = "_ZNK5realm5Group5writeERSob"]
-pub unsafe extern "C-unwind" fn write_ostream(this: *const u8, out: *mut u8, pad: bool) {
+pub unsafe extern "C-unwind" fn write_ostream(this: *const u8, out: *mut u8, pad: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let pad: bool = pad as u8 != 0;
     let mut w = StackDefaultTableWriter::new(true);
-    write_ostream_writer(this, out, pad, 0, (&raw mut w).cast());
+    write_ostream_writer(this, out, (pad) as u32, 0, (&raw mut w).cast());
 }
 
 // --- std::ostream / File::Streambuf / MemoryOutputStream on the Rust stack ----
@@ -2919,7 +2947,7 @@ pub unsafe extern "C-unwind" fn write_file(this: *const u8, file: *mut u8, encry
     *fld::<i32>(ios, L::IosBase_M_exception) = 5;
     ios_clear(ios, *fld::<i32>(ios, L::IosBase_M_streambuf_state));
 
-    write_ostream_writer(this, os, !encryption_key.is_null(), version_number, writer);
+    write_ostream_writer(this, os, (!encryption_key.is_null()) as u32, version_number, writer);
     // streambuf.pubsync(): File::Streambuf::sync() → flush()
     file_streambuf_flush(sb);
     out.destroy();
@@ -2929,7 +2957,9 @@ pub unsafe extern "C-unwind" fn write_file(this: *const u8, file: *mut u8, encry
 /// `void Group::write(const std::string& path, const char* encryption_key,
 /// uint64_t version_number, bool write_history) const`
 #[export_name = "_ZNK5realm5Group5writeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcmb"]
-pub unsafe extern "C-unwind" fn write_path(this: *const u8, path: *const u8, encryption_key: *const u8, version_number: u64, write_history: bool) {
+pub unsafe extern "C-unwind" fn write_path(this: *const u8, path: *const u8, encryption_key: *const u8, version_number: u64, write_history: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let write_history: bool = write_history as u8 != 0;
     let mut file = crate::cxx::CxxObj::<{ L::UtilFile_SIZE / 8 }>::new();
     crate::file::file_c1(file.ptr());
     unsafe fn file_dtor(p: *mut u8) {
@@ -2998,7 +3028,7 @@ pub unsafe extern "C-unwind" fn write_to_mem(this: *const u8) -> StringData {
     *fld::<*mut u8>(sb, SB_EPPTR) = buffer.add(max_size);
     ios_clear(ios, 0);
 
-    write_ostream(this, os, false);
+    write_ostream(this, os, (false) as u32);
     let buffer_size = (*fld::<*mut u8>(sb, SB_PPTR)).offset_from(*fld::<*mut u8>(sb, SB_PBASE)) as usize;
     drop(guard);
     core::mem::forget(owned);
@@ -3294,7 +3324,9 @@ struct Span {
 
 /// `void Group::advance_transact(ref_type new_top_ref, util::InputStream*, bool writable)`
 #[export_name = "_ZN5realm5Group16advance_transactEmPNS_4util11InputStreamEb"]
-pub unsafe extern "C-unwind" fn advance_transact(this: *mut u8, new_top_ref: usize, input: *mut u8, writable: bool) {
+pub unsafe extern "C-unwind" fn advance_transact(this: *mut u8, new_top_ref: usize, input: *mut u8, writable: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let writable: bool = writable as u8 != 0;
     let handler = fld::<*mut u8>(this, L::Group_m_schema_change_handler);
     let mut schema_changed = false;
     if !input.is_null() && !(*handler).is_null() {
@@ -3322,7 +3354,7 @@ pub unsafe extern "C-unwind" fn advance_transact(this: *mut u8, new_top_ref: usi
         parser.destroy();
     }
     top(this).detach(); // soft detach
-    group_attach(this, new_top_ref, writable, false, usize::MAX, u64::MAX);
+    group_attach(this, new_top_ref, (writable) as u32, (false) as u32, usize::MAX, u64::MAX);
     refresh_dirty_accessors(this);
     if schema_changed {
         // send_schema_change_notification(): `if (m_schema_change_handler) m_schema_change_handler();`

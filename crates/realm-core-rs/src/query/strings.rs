@@ -123,7 +123,9 @@ pub unsafe extern "C-unwind" fn string_node_base_clear_leaf_state(this: *mut u8)
     leaf_reset(this)
 }
 #[export_name = "_ZN5realm14StringNodeBase4initEb"]
-pub unsafe extern "C-unwind" fn string_node_base_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn string_node_base_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     sb_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm14StringNodeBase13table_changedEv"]

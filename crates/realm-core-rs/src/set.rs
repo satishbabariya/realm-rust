@@ -863,7 +863,9 @@ pub unsafe extern "C-unwind" fn resort_range(this: *mut u8, start: usize, mut en
 
 /// `void set_sorted_indices(size_t sz, std::vector<size_t>& indices, bool ascending)`
 #[export_name = "_ZN5realm18set_sorted_indicesEmRSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn set_sorted_indices(sz: usize, indices: *mut u8, ascending: bool) {
+pub unsafe extern "C-unwind" fn set_sorted_indices(sz: usize, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     // indices.resize(sz)
     let start: *mut usize = rd(indices, 0);
     let finish: *mut usize = rd(indices, 8);

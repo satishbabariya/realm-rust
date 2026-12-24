@@ -365,12 +365,16 @@ pub unsafe extern "C-unwind" fn dlv_avg(ret: *mut OptMixed, p: *const u8, n: *mu
     agg::avg(ret, src(p), n)
 }
 #[export_name = "_ZNK5realm20DictionaryLinkValues4sortERSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn dlv_sort(p: *const u8, indices: *mut u8, ascending: bool) {
-    agg::sort(src(p), indices, ascending)
+pub unsafe extern "C-unwind" fn dlv_sort(p: *const u8, indices: *mut u8, ascending: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
+    agg::sort(src(p), indices, (ascending) as u32)
 }
 #[export_name = "_ZNK5realm20DictionaryLinkValues8distinctERSt6vectorImSaImEESt8optionalIbE"]
-pub unsafe extern "C-unwind" fn dlv_distinct(p: *const u8, indices: *mut u8, order: u16) {
-    agg::distinct(src(p), indices, order)
+pub unsafe extern "C-unwind" fn dlv_distinct(p: *const u8, indices: *mut u8, order: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let order: u16 = order as u16;
+    agg::distinct(src(p), indices, order.into())
 }
 #[export_name = "_ZNK5realm20DictionaryLinkValues8find_anyENS_5MixedE"]
 pub unsafe extern "C-unwind" fn dlv_find_any(p: *const u8, value: Mixed) -> usize {

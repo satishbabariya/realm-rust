@@ -218,7 +218,7 @@ pub(crate) mod bb {
 
     #[inline]
     pub unsafe fn add(p: ArrayPtr, v: BinaryData) {
-        big::add(p.0, v.data, v.size, false);
+        big::add(p.0, v.data, v.size, (false) as u32);
     }
 }
 
@@ -337,9 +337,9 @@ pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -
 #[export_name = "_ZN5realm11ArrayBinary3addENS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData) {
     if !upgrade_leaf(this, value.size) {
-        small::add(arr(this).0, value, false);
+        small::add(arr(this).0, value, (false) as u32);
     } else {
-        big::add(arr(this).0, value.data, value.size, false);
+        big::add(arr(this).0, value.data, value.size, (false) as u32);
     }
 }
 
@@ -347,9 +347,9 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData) {
 #[export_name = "_ZN5realm11ArrayBinary3setEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData) {
     if !upgrade_leaf(this, value.size) {
-        small::set(arr(this).0, ndx, value, false);
+        small::set(arr(this).0, ndx, value, (false) as u32);
     } else {
-        big::set(arr(this).0, ndx, value.data, value.size, false);
+        big::set(arr(this).0, ndx, value.data, value.size, (false) as u32);
     }
 }
 
@@ -357,9 +357,9 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData
 #[export_name = "_ZN5realm11ArrayBinary6insertEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData) {
     if !upgrade_leaf(this, value.size) {
-        small::insert(arr(this).0, ndx, value, false);
+        small::insert(arr(this).0, ndx, value, (false) as u32);
     } else {
-        big::insert(arr(this).0, ndx, value.data, value.size, false);
+        big::insert(arr(this).0, ndx, value.data, value.size, (false) as u32);
     }
 }
 
@@ -446,9 +446,9 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
 #[export_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, begin: usize, end: usize) -> usize {
     if !is_big(this) {
-        small::find_first(arr(this).0, value, false, begin, end)
+        small::find_first(arr(this).0, value, (false) as u32, begin, end)
     } else {
-        big::find_first(arr(this).0, value.data, value.size, false, begin, end)
+        big::find_first(arr(this).0, value.data, value.size, (false) as u32, begin, end)
     }
 }
 

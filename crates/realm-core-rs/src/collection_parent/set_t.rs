@@ -279,7 +279,7 @@ pub(crate) unsafe fn init_from_parent<E: Elem>(this: *mut u8, allow_create: bool
     let f: unsafe extern "C-unwind" fn(*const u8, u64, u32) -> usize =
         core::mem::transmute(vfn(p, CP_GET_COLLECTION_REF_VSLOT));
     let r = f(p, rd(this, INDEX), COLLECTION_TYPE_SET);
-    crate::collection::do_init_from_parent(tree(this), r, allow_create)
+    crate::collection::do_init_from_parent(tree(this), r, (allow_create) as u32)
 }
 
 /// `size_t Set<T>::size() const`
@@ -679,13 +679,13 @@ pub(crate) unsafe fn avg<E: Elem>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut u
 
 pub(crate) unsafe fn sort<E: Elem>(this: *mut u8, indices: *mut u8, ascending: bool) {
     let sz = size::<E>(this);
-    crate::set::set_sorted_indices(sz, indices, ascending);
+    crate::set::set_sorted_indices(sz, indices, (ascending) as u32);
 }
 
 pub(crate) unsafe fn distinct<E: Elem>(this: *mut u8, indices: *mut u8, order: OptBoolArg) {
     let ascending = !order.e || order.v != 0;
     let sz = size::<E>(this);
-    crate::set::set_sorted_indices(sz, indices, ascending);
+    crate::set::set_sorted_indices(sz, indices, (ascending) as u32);
 }
 
 /// `Set(const Set& other)` into fresh storage: the base copy, this class's
@@ -784,7 +784,9 @@ macro_rules! set_fn {
     ($e:ident, init_from_parent, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, allow_create: bool) -> i32 {
+            unsafe extern "C-unwind" fn f(this: *mut u8, allow_create: u32) -> i32 {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let allow_create: bool = allow_create as u8 != 0;
                 set_t::init_from_parent::<$e>(this, allow_create)
             }
         };
@@ -824,7 +826,8 @@ macro_rules! set_fn {
     ($e:ident, find, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: <$e as Elem>::V) -> usize {
+            unsafe extern "C-unwind" fn f(this: *mut u8, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) -> usize {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 set_t::find::<$e>(this, v)
             }
         };
@@ -844,7 +847,8 @@ macro_rules! set_fn {
     ($e:ident, insert, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: <$e as Elem>::V) -> set_t::Pair {
+            unsafe extern "C-unwind" fn f(this: *mut u8, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) -> set_t::Pair {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 set_t::insert::<$e>(this, v)
             }
         };
@@ -852,7 +856,8 @@ macro_rules! set_fn {
     ($e:ident, erase, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: <$e as Elem>::V) -> set_t::Pair {
+            unsafe extern "C-unwind" fn f(this: *mut u8, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) -> set_t::Pair {
+                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
                 set_t::erase::<$e>(this, v)
             }
         };
@@ -907,7 +912,9 @@ macro_rules! set_fn {
     (@agg $e:ident, sort, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, ascending: bool) {
+            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, ascending: u32) {
+                // GCC leaves the upper bits of narrow argument registers undefined.
+                let ascending: bool = ascending as u8 != 0;
                 set_t::sort::<$e>(this, indices, ascending)
             }
         };

@@ -607,11 +607,15 @@ unsafe fn set_dict_vptrs(this: *mut u8) {
 
 /// `Dictionary::Dictionary(ColKey col_key, uint8_t level)`
 #[export_name = "_ZN5realm10DictionaryC2ENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn ctor_colkey_c2(this: *mut u8, ck: i64, lvl: u8) {
-    ctor_colkey(this, ck, lvl)
+pub unsafe extern "C-unwind" fn ctor_colkey_c2(this: *mut u8, ck: i64, lvl: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let lvl: u8 = lvl as u8;
+    ctor_colkey(this, ck, lvl.into())
 }
 #[export_name = "_ZN5realm10DictionaryC1ENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn ctor_colkey(this: *mut u8, ck: i64, lvl: u8) {
+pub unsafe extern "C-unwind" fn ctor_colkey(this: *mut u8, ck: i64, lvl: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let lvl: u8 = lvl as u8;
     // Base(col_key)
     wr::<u64>(this, OCP + 8, 0);
     ocp_default(this);
@@ -823,7 +827,9 @@ pub(crate) unsafe fn copy_construct(this: *mut u8, other: *const u8) {
 
 /// `UpdateStatus Dictionary::init_from_parent(bool allow_create) const`
 #[export_name = "_ZNK5realm10Dictionary16init_from_parentEb"]
-pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: bool) -> i32 {
+pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: u32) -> i32 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_create: bool = allow_create as u8 != 0;
     base_update_content_version(this);
     // catch (...) { m_dictionary_top.reset(); throw; }
     struct ResetTop(*mut u8);
@@ -880,7 +886,9 @@ unsafe fn top_parent(this: *const u8) -> *mut u8 {
 
 /// `UpdateStatus Dictionary::do_update_if_needed(bool allow_create) const`
 #[export_name = "_ZNK5realm10Dictionary19do_update_if_neededEb"]
-pub unsafe extern "C-unwind" fn do_update_if_needed(this: *mut u8, allow_create: bool) -> i32 {
+pub unsafe extern "C-unwind" fn do_update_if_needed(this: *mut u8, allow_create: u32) -> i32 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_create: bool = allow_create as u8 != 0;
     match get_update_status(this) {
         DETACHED => {
             uptr_reset(this, TOP, core::ptr::null_mut());
@@ -891,10 +899,10 @@ pub unsafe extern "C-unwind" fn do_update_if_needed(this: *mut u8, allow_create:
             if !t.is_null() && ArrayPtr(t).is_attached() {
                 NO_CHANGE
             } else {
-                init_from_parent(this, allow_create)
+                init_from_parent(this, (allow_create) as u32)
             }
         }
-        UPDATED => init_from_parent(this, allow_create),
+        UPDATED => init_from_parent(this, (allow_create) as u32),
         _ => unreachable(682),
     }
 }
@@ -902,7 +910,7 @@ pub unsafe extern "C-unwind" fn do_update_if_needed(this: *mut u8, allow_create:
 /// `UpdateStatus Dictionary::update_if_needed() const`
 #[export_name = "_ZNK5realm10Dictionary16update_if_neededEv"]
 pub unsafe extern "C-unwind" fn update_if_needed(this: *mut u8) -> i32 {
-    do_update_if_needed(this, false)
+    do_update_if_needed(this, (false) as u32)
 }
 
 /// `bool update() const`
@@ -914,7 +922,7 @@ unsafe fn update(this: *mut u8) -> bool {
 /// `void Dictionary::ensure_created()`
 #[export_name = "_ZN5realm10Dictionary14ensure_createdEv"]
 pub unsafe extern "C-unwind" fn ensure_created(this: *mut u8) {
-    if do_update_if_needed(this, true) == DETACHED {
+    if do_update_if_needed(this, (true) as u32) == DETACHED {
         throw_stale(b"Dictionary no longer exists");
     }
 }

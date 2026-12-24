@@ -51,7 +51,9 @@ pub unsafe extern "C-unwind" fn mixed_node_base_cluster_changed(this: *mut u8) {
     base_cluster_changed(this)
 }
 #[export_name = "_ZN5realm13MixedNodeBase4initEb"]
-pub unsafe extern "C-unwind" fn mixed_node_base_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn mixed_node_base_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     base_init(this, will_query_ranges)
 }
 /// ```text

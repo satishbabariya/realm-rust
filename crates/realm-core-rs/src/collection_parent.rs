@@ -575,7 +575,9 @@ unsafe fn new_lnkset(col: i64) -> *mut u8 {
 
 /// `std::unique_ptr<SetBase> create_collection<SetBase, Set, LnkSet>(ColKey, uint8_t)`
 #[export_name = "_ZN5realm17create_collectionINS_7SetBaseENS_3SetENS_6LnkSetEEESt10unique_ptrIT_St14default_deleteIS5_EENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn create_collection_set(ret: *mut *mut u8, col: i64, _level: u8) -> *mut *mut u8 {
+pub unsafe extern "C-unwind" fn create_collection_set(ret: *mut *mut u8, col: i64, _level: u32) -> *mut *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let _level: u8 = _level as u8;
     let nullable = col & COL_NULLABLE != 0;
     let lt_mixed = &raw const crate::link_translator::SET_MIXED_VTABLE;
     let (vtable, ct) = match col_type(col) {
@@ -621,7 +623,9 @@ unsafe fn new_lst(ctor: unsafe extern "C-unwind" fn(*mut u8, i64), col: i64) -> 
 
 /// `std::unique_ptr<LstBase> create_collection<LstBase, Lst, LnkLst>(ColKey, uint8_t)`
 #[export_name = "_ZN5realm17create_collectionINS_7LstBaseENS_3LstENS_6LnkLstEEESt10unique_ptrIT_St14default_deleteIS5_EENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn create_collection_lst(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8 {
+pub unsafe extern "C-unwind" fn create_collection_lst(ret: *mut *mut u8, col: i64, level: u32) -> *mut *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let level: u8 = level as u8;
     let nullable = col & COL_NULLABLE != 0;
     let p = match col_type(col) {
         CT_INT => new_lst(if nullable { lst_ol } else { lst_l }, col),
@@ -677,14 +681,18 @@ pub unsafe extern "C-unwind" fn create_collection_lst(ret: *mut *mut u8, col: i6
 
 /// `LstBasePtr CollectionParent::get_listbase_ptr(ColKey, uint8_t)`
 #[export_name = "_ZN5realm16CollectionParent16get_listbase_ptrENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn get_listbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8 {
-    create_collection_lst(ret, col, level)
+pub unsafe extern "C-unwind" fn get_listbase_ptr(ret: *mut *mut u8, col: i64, level: u32) -> *mut *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let level: u8 = level as u8;
+    create_collection_lst(ret, col, level.into())
 }
 
 /// `SetBasePtr CollectionParent::get_setbase_ptr(ColKey, uint8_t)`
 #[export_name = "_ZN5realm16CollectionParent15get_setbase_ptrENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn get_setbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8 {
-    create_collection_set(ret, col, level)
+pub unsafe extern "C-unwind" fn get_setbase_ptr(ret: *mut *mut u8, col: i64, level: u32) -> *mut *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let level: u8 = level as u8;
+    create_collection_set(ret, col, level.into())
 }
 
 /// The control block of `shared_ptr<T>(unique_ptr<T>&&)`: use and weak
@@ -700,14 +708,16 @@ pub(crate) unsafe fn new_sp_deleter(sp_vtable: *const u8, p: *mut u8) -> *mut u8
 
 /// `CollectionBasePtr CollectionParent::get_collection_ptr(ColKey, uint8_t)`
 #[export_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
-pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], col: i64, level: u8) -> *mut [*mut u8; 2] {
+pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], col: i64, level: u32) -> *mut [*mut u8; 2] {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let level: u8 = level as u8;
     let made = if col & COL_ATTR_LIST != 0 {
         let mut p = core::ptr::null_mut();
-        create_collection_lst(&mut p, col, level);
+        create_collection_lst(&mut p, col, level.into());
         Some((p, (&raw const SP_LSTBASE_VTABLE).cast::<u8>()))
     } else if col & COL_ATTR_SET != 0 {
         let mut p = core::ptr::null_mut();
-        create_collection_set(&mut p, col, level);
+        create_collection_set(&mut p, col, level.into());
         Some((p, (&raw const SP_SETBASE_VTABLE).cast::<u8>()))
     } else {
         None
@@ -742,7 +752,7 @@ pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], col: 
         let d = operator_new(SIZE);
         {
             let g = FreeOnUnwind(d, SIZE);
-            crate::dictionary::ctor_colkey(d, col, level.wrapping_add(1));
+            crate::dictionary::ctor_colkey(d, col, level.wrapping_add(1).into());
             core::mem::forget(g);
         }
         (*ret)[0] = d;
@@ -934,3 +944,4 @@ pub unsafe extern "C-unwind" fn cbi_set_copy_c2(this: *mut u8, other: *const u8)
     wr(this, set_t::PARENT, parent);
     wr::<*mut u8>(this, set_t::ALLOC, rd(other, set_t::ALLOC));
 }
+crate::narrow_identity!(M);

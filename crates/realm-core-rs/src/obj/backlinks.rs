@@ -248,7 +248,9 @@ pub unsafe extern "C-unwind" fn get_all_backlinks(ret: *mut [*mut i64; 3], this:
 
 /// `bool Obj::has_backlinks(bool only_strong_links) const`
 #[export_name = "_ZNK5realm3Obj13has_backlinksEb"]
-pub unsafe extern "C-unwind" fn has_backlinks(this: *const Obj, only_strong: bool) -> bool {
+pub unsafe extern "C-unwind" fn has_backlinks(this: *const Obj, only_strong: u32) -> bool {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let only_strong: bool = only_strong as u8 != 0;
     let target_table = tref_deref(&(*this).table);
     if only_strong && !table_is_embedded(target_table) {
         return false;
@@ -352,7 +354,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     let is_unres = key_unresolved(old_key);
     let last_removed = remove_one_backlink(&mut target_obj, bl, (*o).key);
     if is_unres {
-        if last_removed && !has_backlinks(&target_obj, false) {
+        if last_removed && !has_backlinks(&target_obj, (false) as u32) {
             cluster_tree_erase(table_tombstones(tref_arrow(&target_table)), old_key, state);
         }
     } else {
@@ -725,7 +727,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: 
         let ol = (*t.extra.dest_orig).link();
         lst_mixed_replace_link(l.ptr(), ol.key, ol.table, n.key, n.table);
     } else {
-        super::set::set_mixed(o, col, mixed_link((*t.extra.dest_replace).link()), false);
+        super::set::set_mixed(o, col, mixed_link((*t.extra.dest_replace).link()), (false) as u32);
     }
 }
 
@@ -735,7 +737,7 @@ pub unsafe extern "C-unwind" fn assign_pk_and_backlinks(this: *mut Obj, other: *
     let col_pk = table_get_primary_key_column(tarrow(this));
     if col_pk != COL_NULL {
         let val = any_at(other, col_pk);
-        super::set::set_any(this, col_pk, val, false);
+        super::set::set_any(this, col_pk, val, (false) as u32);
     }
     let nb_tombstones = tombstones_size(tarrow(this));
     for_each_backlink_column(tarrow(this), |col| {
@@ -814,7 +816,7 @@ pub(crate) unsafe extern "C-unwind" fn em_on_dictionary(this: *mut u8, dict: *mu
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);
-    super::set::set_key(&mut t.origin, col, t.extra.dest_replace.key, false);
+    super::set::set_key(&mut t.origin, col, t.extra.dest_replace.key, (false) as u32);
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_set_of_links(_this: *mut u8, _s: *mut u8) {
     unreachable_code(1916)
@@ -833,7 +835,7 @@ pub(crate) unsafe extern "C-unwind" fn em_on_list_of_mixed(this: *mut u8, list: 
 pub(crate) unsafe extern "C-unwind" fn em_on_mixed_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);
     let v = mixed_link(t.extra.dest_replace.link());
-    super::set::set_any(&mut t.origin, col, v, false);
+    super::set::set_any(&mut t.origin, col, v, (false) as u32);
 }
 
 /// `void Obj::handle_multiple_backlinks_during_schema_migration()`

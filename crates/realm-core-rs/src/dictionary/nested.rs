@@ -439,7 +439,7 @@ pub(crate) unsafe fn make_nested(
             }
         }
         let g = Undo(block);
-        ctor_colkey(p, ck, lvl);
+        ctor_colkey(p, ck, lvl.into());
         core::mem::forget(g);
     } else if !lst_ctor_colkey(p, ck, lvl) {
         lst_partial_destroy(p);

@@ -1241,7 +1241,7 @@ unsafe fn aggregate_evaluate(op: AggOp, this: *mut u8, index: *mut u8, dest: *mu
         if lm_nb_hops(lm) > 0 {
             let links = get_links(lm, idx_row(index));
             let sz = links.0.len();
-            value_base_init_for_links(dest, lm_only_unary(lm), sz);
+            value_base_init_for_links(dest, (lm_only_unary(lm)) as u32, sz);
             if sz == 0 && lm_only_unary(lm) {
                 set_value_for_empty_dictionary(op, dest, 0);
             }
@@ -1281,7 +1281,7 @@ unsafe fn aggregate_evaluate(op: AggOp, this: *mut u8, index: *mut u8, dest: *mu
         column_list_base_get_lists(cc_clb(cc), idx_row(index), refs.ptr());
         let rv = refs.vb();
         let sz = vb_size(rv);
-        value_base_init_for_links(dest, !vb_from_list(rv), sz);
+        value_base_init_for_links(dest, (!vb_from_list(rv)) as u32, sz);
         for i in 0..vb_size(rv) {
             let r = vb_get_int(rv, i) as usize;
             let mut acc = Accum::new(op);

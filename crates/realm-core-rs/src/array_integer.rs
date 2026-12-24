@@ -210,7 +210,9 @@ unsafe fn null_add(this: *mut u8, value: OptI64) {
 /// `static MemRef ArrayIntNull::create_array(Type, bool, size_t, Allocator&)`:
 /// the null value (0) goes first.
 #[export_name = "_ZN5realm12ArrayIntNull12create_arrayENS_10NodeHeader4TypeEbmRNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn create_array(r#type: i32, context_flag: bool, size: usize, alloc: *const u8) -> MemRef {
+pub unsafe extern "C-unwind" fn create_array(r#type: i32, context_flag: u32, size: usize, alloc: *const u8) -> MemRef {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let context_flag: bool = context_flag as u8 != 0;
     create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, size + 1, 0, alloc) // Throws
 }
 

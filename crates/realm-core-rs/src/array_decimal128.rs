@@ -110,7 +110,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Decimal128
     let a = arr(this);
     a.copy_on_write();
     // m_data may move in upgrade_leaf; read it after.
-    match upgrade_leaf(this, min_width(&value, a.get_context_flag())) {
+    match upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()) {
         0 => {}
         4 => {
             let v = value.to_bid32_unchecked();
@@ -137,7 +137,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Decimal
         a.set_context_flag(true);
     }
     // Allocate room for the new value
-    match upgrade_leaf(this, min_width(&value, a.get_context_flag())) {
+    match upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()) {
         0 => {
             a.set_size_field(a.size() + 1);
             a.copy_on_write();
@@ -198,7 +198,7 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usiz
     if elements_to_move != 0 {
         let w = a.width();
         if w >= d.width() {
-            upgrade_leaf(dst_arr, w);
+            upgrade_leaf(dst_arr, w.into());
             let old_dst_size = d.size();
             d.alloc(old_dst_size + elements_to_move, w as usize);
             let dst = d.data().add(old_dst_size * w as usize);
@@ -287,7 +287,9 @@ pub unsafe extern "C" fn get_any(ret: *mut u8, this: *mut u8, ndx: usize) -> *mu
 
 /// `size_t ArrayDecimal128::upgrade_leaf(uint8_t width)` (protected)
 #[export_name = "_ZN5realm15ArrayDecimal12812upgrade_leafEh"]
-pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, width: u8) -> usize {
+pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let width: u8 = width as u8;
     let a = arr(this);
     let m_width = a.width();
     if m_width == 16 {

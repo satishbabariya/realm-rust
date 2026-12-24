@@ -639,12 +639,14 @@ pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, onl
     if !m_has_refs(a.0) {
         return do_write_shallow(a.0, out);
     }
-    do_write_deep(a.0, out, only_if_modified)
+    do_write_deep(a.0, out, (only_if_modified) as u32)
 }
 
 /// `ref_type Array::do_write_deep(_impl::ArrayWriterBase&, bool) const`
 #[export_name = "_ZNK5realm5Array13do_write_deepERNS_5_impl15ArrayWriterBaseEb"]
-pub unsafe extern "C-unwind" fn do_write_deep(this: *const u8, out: *mut u8, only_if_modified: bool) -> usize {
+pub unsafe extern "C-unwind" fn do_write_deep(this: *const u8, out: *mut u8, only_if_modified: u32) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let only_if_modified: bool = only_if_modified as u8 != 0;
     // Temp array for the updated refs, on the default (malloc) allocator.
     let mut new_array = stack_array(crate::alloc::get_default());
     let na = new_array.ptr();
@@ -653,7 +655,7 @@ pub unsafe extern "C-unwind" fn do_write_deep(this: *const u8, out: *mut u8, onl
     } else {
         TYPE_HAS_REFS
     };
-    let mem = create(r#type, *fld::<bool>(this, L::Array_m_context_flag), L::NodeHeader_wtype_Bits, 0, 0, na.alloc_ptr());
+    let mem = create(r#type, (*fld::<bool>(this, L::Array_m_context_flag)) as u32, L::NodeHeader_wtype_Bits, 0, 0, na.alloc_ptr());
     init_from_mem(na.0, mem);
 
     // First write out all sub-arrays.
@@ -955,7 +957,7 @@ pub unsafe extern "C-unwind" fn clone(mem: MemRef, alloc: *const u8, target_allo
         TYPE_NORMAL
     };
     let context_flag = b4 & 0x20 != 0;
-    let m = create(r#type, context_flag, L::NodeHeader_wtype_Bits, 0, 0, target_alloc);
+    let m = create(r#type, (context_flag) as u32, L::NodeHeader_wtype_Bits, 0, 0, target_alloc);
     init_from_mem(na.0, m);
 
     let n = m_size(a.0);
@@ -982,12 +984,14 @@ pub unsafe extern "C-unwind" fn clone(mem: MemRef, alloc: *const u8, target_allo
 #[export_name = "_ZN5realm5Array6createENS_10NodeHeader4TypeEbNS1_9WidthTypeEmlRNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn create(
     r#type: i32,
-    context_flag: bool,
+    context_flag: u32,
     width_type: i32,
     size: usize,
     value: i64,
     alloc: *const u8,
 ) -> MemRef {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let context_flag: bool = context_flag as u8 != 0;
     let (inner, has_refs) = match r#type {
         TYPE_INNER_BPTREE_NODE => (true, true),
         TYPE_HAS_REFS => (false, true),

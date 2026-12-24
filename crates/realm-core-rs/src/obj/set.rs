@@ -266,49 +266,72 @@ unsafe fn set_generic(o: *mut Obj, col: i64, v: Val, is_default: bool) -> *mut O
 }
 
 #[export_name = "_ZN5realm3Obj3setIlEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_int64(this: *mut Obj, col: i64, v: i64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_int64(this: *mut Obj, col: i64, v: i64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Int(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setIbEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_bool(this: *mut Obj, col: i64, v: bool, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_bool(this: *mut Obj, col: i64, v: u32, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let v: bool = v as u8 != 0;
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Bool(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setIfEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_float(this: *mut Obj, col: i64, v: f32, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_float(this: *mut Obj, col: i64, v: f32, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Float(v.to_bits()), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setIdEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_double(this: *mut Obj, col: i64, v: f64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_double(this: *mut Obj, col: i64, v: f64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Double(v.to_bits()), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_10StringDataEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_string(this: *mut Obj, col: i64, v: StringData, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_string(this: *mut Obj, col: i64, v: StringData, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Str(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_10BinaryDataEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_binary(this: *mut Obj, col: i64, data: *const u8, size: usize, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_binary(this: *mut Obj, col: i64, data: *const u8, size: usize, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Bin(data, size), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_9TimestampEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_timestamp(this: *mut Obj, col: i64, v: Timestamp, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_timestamp(this: *mut Obj, col: i64, v: Timestamp, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Ts(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_10Decimal128EEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_decimal(this: *mut Obj, col: i64, v: Dec, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_decimal(this: *mut Obj, col: i64, v: Dec, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Dec(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_8ObjectIdEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_object_id(this: *mut Obj, col: i64, v: R2, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_object_id(this: *mut Obj, col: i64, v: R2, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Oid(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_4UUIDEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_uuid(this: *mut Obj, col: i64, v: R2, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_uuid(this: *mut Obj, col: i64, v: R2, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Uuid(v), is_default)
 }
 
 /// `template <> Obj& Obj::set<Mixed>(ColKey, Mixed, bool)`
 #[export_name = "_ZN5realm3Obj3setINS_5MixedEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let o = this;
     checked_update_if_needed(o);
     table_check_column(get_table_arrow(o), col);
@@ -385,51 +408,53 @@ extern "C-unwind" {
 
 /// `Obj& Obj::set_any(ColKey, Mixed, bool)`
 #[export_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
-pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     if value.m_type == MT_NULL {
-        set_null(this, col, is_default);
+        set_null(this, col, (is_default) as u32);
         return this;
     }
     let w = value.w;
     match col_type(col) {
         CT_INT => {
-            set_int64(this, col, w[0] as i64, is_default);
+            set_int64(this, col, w[0] as i64, (is_default) as u32);
         }
         CT_BOOL => {
-            set_bool(this, col, w[0] as u8 != 0, is_default);
+            set_bool(this, col, (w[0] as u8 != 0) as u32, (is_default) as u32);
         }
         CT_FLOAT => {
-            set_float(this, col, f32::from_bits(w[0] as u32), is_default);
+            set_float(this, col, f32::from_bits(w[0] as u32), (is_default) as u32);
         }
         CT_DOUBLE => {
-            set_double(this, col, f64::from_bits(w[0]), is_default);
+            set_double(this, col, f64::from_bits(w[0]), (is_default) as u32);
         }
         CT_STRING => {
-            set_string(this, col, StringData { data: w[0] as *const u8, size: w[1] as usize }, is_default);
+            set_string(this, col, StringData { data: w[0] as *const u8, size: w[1] as usize }, (is_default) as u32);
         }
         CT_BINARY => {
-            set_binary(this, col, w[0] as *const u8, w[1] as usize, is_default);
+            set_binary(this, col, w[0] as *const u8, w[1] as usize, (is_default) as u32);
         }
         CT_MIXED => {
-            set_mixed(this, col, value, is_default);
+            set_mixed(this, col, value, (is_default) as u32);
         }
         CT_TIMESTAMP => {
-            set_timestamp(this, col, core::ptr::read(w.as_ptr().cast::<Timestamp>()), is_default);
+            set_timestamp(this, col, core::ptr::read(w.as_ptr().cast::<Timestamp>()), (is_default) as u32);
         }
         CT_OBJECTID => {
-            set_object_id(this, col, R2 { lo: w[0], hi: w[1] & 0xffff_ffff }, is_default);
+            set_object_id(this, col, R2 { lo: w[0], hi: w[1] & 0xffff_ffff }, (is_default) as u32);
         }
         CT_DECIMAL => {
-            set_decimal(this, col, Dec { lo: w[0], hi: w[1] }, is_default);
+            set_decimal(this, col, Dec { lo: w[0], hi: w[1] }, (is_default) as u32);
         }
         CT_UUID => {
-            set_uuid(this, col, R2 { lo: w[0], hi: w[1] }, is_default);
+            set_uuid(this, col, R2 { lo: w[0], hi: w[1] }, (is_default) as u32);
         }
         CT_LINK => {
-            set_key(this, col, w[0] as i64, is_default);
+            set_key(this, col, w[0] as i64, (is_default) as u32);
         }
         CT_TYPEDLINK => {
-            set_obj_link(this, col, w[0] as i64, w[1], is_default);
+            set_obj_link(this, col, w[0] as i64, w[1], (is_default) as u32);
         }
         _ => {}
     }
@@ -518,7 +543,9 @@ unsafe fn write_link(o: *mut Obj, col: i64, kind: Kind, v: Val) {
 
 /// `template <> Obj& Obj::set<ObjKey>(ColKey, ObjKey, bool)`
 #[export_name = "_ZN5realm3Obj3setINS_6ObjKeyEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let o = this;
     checked_update_if_needed(o);
     table_check_column(get_table_arrow(o), col);
@@ -584,7 +611,9 @@ extern "C-unwind" {
 
 /// `template <> Obj& Obj::set<ObjLink>(ColKey, ObjLink, bool)`
 #[export_name = "_ZN5realm3Obj3setINS_7ObjLinkEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, key: i64, table: u64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, key: i64, table: u64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let o = this;
     let target_link = ObjLink { key, table };
     checked_update_if_needed(o);
@@ -614,7 +643,9 @@ pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, key: i64,
 
 /// `Obj Obj::create_and_set_linked_object(ColKey, bool)`
 #[export_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this: *mut Obj, col: i64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this: *mut Obj, col: i64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let o = this;
     checked_update_if_needed(o);
     table_check_column(get_table_arrow(o), col);
@@ -729,14 +760,16 @@ do_set_null_export!(do_set_null_decimal, "_ZN5realm3Obj11do_set_nullINS_15ArrayD
 
 /// `Obj& Obj::set_null(ColKey, bool)`
 #[export_name = "_ZN5realm3Obj8set_nullENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn set_null(this: *mut Obj, col: i64, is_default: bool) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_null(this: *mut Obj, col: i64, is_default: u32) -> *mut Obj {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_default: bool = is_default as u8 != 0;
     let o = this;
     let t = col_type(col);
     if t == CT_LINK {
-        return set_key(o, col, NULL_KEY, is_default);
+        return set_key(o, col, NULL_KEY, (is_default) as u32);
     }
     if t == CT_MIXED {
-        return set_mixed(o, col, mixed_null(), is_default);
+        return set_mixed(o, col, mixed_null(), (is_default) as u32);
     }
     if !col_has(col, ATTR_NULLABLE) {
         throw_not_nullable(o, col);
@@ -776,7 +809,7 @@ pub unsafe extern "C-unwind" fn set_collection(this: *mut Obj, col: i64, t: i32)
     if t == COLL_SET {
         throw_illegal_operation(b"Set nested in Mixed is not supported");
     }
-    set_mixed(this, col, mixed_ref(0, t), false);
+    set_mixed(this, col, mixed_ref(0, t), (false) as u32);
     this
 }
 

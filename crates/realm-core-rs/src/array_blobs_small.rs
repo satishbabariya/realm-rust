@@ -133,10 +133,12 @@ pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
 
 /// `void ArraySmallBlobs::add(BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm15ArraySmallBlobs3addENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let b = blob(this);
     let sz = b.size();
-    array_blob::replace(b.0, sz, sz, value.data, value.size, add_zero_term);
+    array_blob::replace(b.0, sz, sz, value.data, value.size, (add_zero_term) as u32);
     let mut end = value.size;
     if add_zero_term {
         end += 1;
@@ -151,7 +153,9 @@ pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData, add_zero_t
 
 /// `void ArraySmallBlobs::set(size_t ndx, BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm15ArraySmallBlobs3setEmNS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let o = offsets(this);
     let start: i64 = if ndx != 0 { o.get(ndx - 1) } else { 0 };
     let current_end: i64 = o.get(ndx);
@@ -162,18 +166,20 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData
     // `(start + stored_size) - current_end`: int64 + size_t is evaluated as
     // unsigned, then stored into int_fast64_t. Same bits as wrapping i64.
     let diff = (start as u64).wrapping_add(stored_size as u64).wrapping_sub(current_end as u64) as i64;
-    array_blob::replace(blob(this).0, start as usize, current_end as usize, value.data, value.size, add_zero_term);
+    array_blob::replace(blob(this).0, start as usize, current_end as usize, value.data, value.size, (add_zero_term) as u32);
     adjust(o, ndx, o.size(), diff);
     array_set(nulls(this).0, ndx, value.data.is_null() as i64);
 }
 
 /// `void ArraySmallBlobs::insert(size_t ndx, BinaryData value, bool add_zero_term)`
 #[export_name = "_ZN5realm15ArraySmallBlobs6insertEmNS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: bool) {
+pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData, add_zero_term: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let add_zero_term: bool = add_zero_term as u8 != 0;
     let o = offsets(this);
     let pos: usize = if ndx != 0 { o.get(ndx - 1) as usize } else { 0 };
     // ArrayBlob::insert(pos, ...) → replace(pos, pos, ...)
-    array_blob::replace(blob(this).0, pos, pos, value.data, value.size, add_zero_term);
+    array_blob::replace(blob(this).0, pos, pos, value.data, value.size, (add_zero_term) as u32);
 
     let mut stored_size = value.size;
     if add_zero_term {
@@ -192,7 +198,7 @@ pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
     let end: usize = o.get(ndx) as usize;
 
     // ArrayBlob::erase(start, end) → replace(start, end, nullptr, 0)
-    array_blob::replace(blob(this).0, start, end, core::ptr::null(), 0, false);
+    array_blob::replace(blob(this).0, start, end, core::ptr::null(), 0, (false) as u32);
     array_erase(o, ndx);
     // `int64_t(start) - end` is size_t arithmetic, then converted to int64.
     adjust(o, ndx, o.size(), (start as u64).wrapping_sub(end as u64) as i64);
@@ -264,10 +270,12 @@ pub unsafe extern "C-unwind" fn create_array(size: usize, alloc: *const u8, valu
 pub unsafe extern "C" fn find_first(
     this: *mut u8,
     value: BinaryData,
-    is_string: bool,
+    is_string: u32,
     begin: usize,
     mut end: usize,
 ) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_string: bool = is_string as u8 != 0;
     let o = offsets(this);
     let n = nulls(this);
     let sz = o.size(); // ArraySmallBlobs::size() is m_offsets.size()

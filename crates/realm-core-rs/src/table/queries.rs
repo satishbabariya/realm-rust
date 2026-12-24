@@ -583,7 +583,8 @@ impl FindFirst for Key {
 macro_rules! find_first_export {
     ($name:ident, $sym:literal, $ty:ty, $wrap:expr) => {
         #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(t: *const u8, col: i64, value: $ty) -> i64 {
+        pub unsafe extern "C-unwind" fn $name(t: *const u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> i64 {
+            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
             find_first(t, col, $wrap(value))
         }
     };
@@ -657,7 +658,9 @@ pub unsafe extern "C-unwind" fn find_first_int(t: *const u8, col: i64, value: i6
 }
 /// `ObjKey Table::find_first_bool(ColKey, bool) const`
 #[export_name = "_ZNK5realm5Table15find_first_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_first_bool(t: *const u8, col: i64, value: bool) -> i64 {
+pub unsafe extern "C-unwind" fn find_first_bool(t: *const u8, col: i64, value: u32) -> i64 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let value: bool = value as u8 != 0;
     if super::objects::is_nullable(t, col) {
         find_first(t, col, OptBool { v: value, engaged: true })
     } else {
@@ -680,11 +683,13 @@ find_first_export!(find_first_uuid, "_ZNK5realm5Table15find_first_uuidENS_6ColKe
 macro_rules! find_all_export {
     ($name:ident, $sym:literal, $cname:ident, $csym:literal, $ty:ty, $eq:expr) => {
         #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(ret: *mut u8, t: *mut u8, col: i64, value: $ty) -> *mut u8 {
+        pub unsafe extern "C-unwind" fn $name(ret: *mut u8, t: *mut u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> *mut u8 {
+            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
             find_all_where(ret, t, |q| $eq(q, col, value))
         }
         #[export_name = $csym]
-        pub unsafe extern "C-unwind" fn $cname(ret: *mut u8, t: *const u8, col: i64, value: $ty) -> *mut u8 {
+        pub unsafe extern "C-unwind" fn $cname(ret: *mut u8, t: *const u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> *mut u8 {
+            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
             find_all_where(ret, t, |q| $eq(q, col, value))
         }
     };
@@ -724,13 +729,17 @@ find_all_export!(
 
 /// `TableView Table::find_all_bool(ColKey, bool)`
 #[export_name = "_ZN5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool(ret: *mut u8, t: *mut u8, col: i64, value: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn find_all_bool(ret: *mut u8, t: *mut u8, col: i64, value: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let value: bool = value as u8 != 0;
     find_all_where(ret, t, |q| query_equal_bool(q, col, value))
 }
 /// `TableView Table::find_all_bool(ColKey, bool) const`: the C++ calls
 /// `find_all<int64_t>`, so the query compares as an integer.
 #[export_name = "_ZNK5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool_c(ret: *mut u8, t: *const u8, col: i64, value: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn find_all_bool_c(ret: *mut u8, t: *const u8, col: i64, value: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let value: bool = value as u8 != 0;
     find_all_where(ret, t, |q| query_equal_int(q, col, value as i64))
 }
 
@@ -780,7 +789,9 @@ impl Drop for TvGuard {
 
 /// `TableView Table::get_sorted_view(ColKey, bool)`
 #[export_name = "_ZN5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: *mut u8, col: i64, ascending: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: *mut u8, col: i64, ascending: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     find_all_where(ret, t, |q| q);
     let mut g = TvGuard(ret);
     table_view_sort_col(ret, col, ascending);
@@ -788,8 +799,10 @@ pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: *mut u8, co
     ret
 }
 #[export_name = "_ZNK5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col_c(ret: *mut u8, t: *const u8, col: i64, ascending: bool) -> *mut u8 {
-    get_sorted_view_col(ret, t.cast_mut(), col, ascending)
+pub unsafe extern "C-unwind" fn get_sorted_view_col_c(ret: *mut u8, t: *const u8, col: i64, ascending: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
+    get_sorted_view_col(ret, t.cast_mut(), col, (ascending) as u32)
 }
 
 /// A `SortDescriptor` copy (a user-declared destructor means no move
@@ -965,3 +978,4 @@ pub unsafe extern "C-unwind" fn set_col_key_sequence_number(t: *mut u8, seq: u64
 /// `static const uint64_t Table::max_num_columns`
 #[export_name = "_ZN5realm5Table15max_num_columnsE"]
 pub static MAX_NUM_COLUMNS: u64 = 0xFFFF;
+crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, Uuid, OptOid, OptUuid, Ts, Dec);

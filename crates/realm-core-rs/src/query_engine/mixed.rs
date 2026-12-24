@@ -161,7 +161,9 @@ fn sd_of(m: &Mixed) -> StringData {
 
 /// `void MixedNode<Equal>::init(bool)`
 #[export_name = "_ZN5realm9MixedNodeINS_5EqualEE4initEb"]
-pub unsafe extern "C-unwind" fn mixed_node_equal_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn mixed_node_equal_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     base_init(this, will_query_ranges);
     let ie = this.add(EQ_IE);
     if opt_ie_engaged(ie) {
@@ -268,7 +270,9 @@ impl Drop for OptStringGuard {
 
 /// `void MixedNode<EqualIns>::init(bool)`
 #[export_name = "_ZN5realm9MixedNodeINS_8EqualInsEE4initEb"]
-pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     base_init(this, will_query_ranges);
 
     let v = *value(this);

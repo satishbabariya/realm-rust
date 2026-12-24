@@ -645,7 +645,9 @@ pub unsafe extern "C-unwind" fn lnklst_get_sorted_view(ret: *mut u8, this: *mut 
 
 /// `TableView LnkLst::get_sorted_view(ColKey column_key, bool ascending) const`
 #[export_name = "_ZNK5realm6LnkLst15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn lnklst_get_sorted_view_col(ret: *mut u8, this: *mut u8, col: i64, ascending: bool) -> *mut u8 {
+pub unsafe extern "C-unwind" fn lnklst_get_sorted_view_col(ret: *mut u8, this: *mut u8, col: i64, ascending: u32) -> *mut u8 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let ascending: bool = ascending as u8 != 0;
     crate::table_view::with_sort_descriptor_col(col, ascending, |sd| {
         sorted_view(ret, this, sd);
     });

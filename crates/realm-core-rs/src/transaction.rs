@@ -555,7 +555,9 @@ pub unsafe extern "C-unwind" fn end_read(this: *mut u8) {
 
 /// `VersionID Transaction::commit_and_continue_as_read(bool commit_to_disk)`
 #[export_name = "_ZN5realm11Transaction27commit_and_continue_as_readEb"]
-pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commit_to_disk: bool) -> VersionID {
+pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commit_to_disk: u32) -> VersionID {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let commit_to_disk: bool = commit_to_disk as u8 != 0;
     check_attached(this);
     if stage(this) != STAGE_WRITING {
         throw_wrong_transaction_state(b"Not a write transaction");

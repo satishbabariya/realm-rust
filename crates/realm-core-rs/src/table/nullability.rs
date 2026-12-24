@@ -424,7 +424,9 @@ fn same<T>(v: T) -> T {
 
 /// `void Table::convert_column(ColKey, ColKey, bool)`
 #[export_name = "_ZN5realm5Table14convert_columnENS_6ColKeyES1_b"]
-pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, throw_on_null: bool) {
+pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, throw_on_null: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let throw_on_null: bool = throw_on_null as u8 != 0;
     let type_id = col_type(from);
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;
     if col_attrs(from) & ATTR_LIST != 0 {
@@ -499,7 +501,10 @@ pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, t
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`
 #[export_name = "_ZN5realm5Table15set_nullabilityENS_6ColKeyEbb"]
-pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullable: bool, throw_on_null: bool) -> i64 {
+pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nullable: bool = nullable as u8 != 0;
+    let throw_on_null: bool = throw_on_null as u8 != 0;
     if (col_attrs(col_key) & ATTR_NULLABLE != 0) == nullable {
         return col_key;
     }
@@ -528,7 +533,7 @@ pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullab
         }
     }
     let mut undo = Undo(t, new_col, true);
-    convert_column(t, col_key, new_col, throw_on_null);
+    convert_column(t, col_key, new_col, (throw_on_null) as u32);
     undo.2 = false;
 
     if is_pk_col {

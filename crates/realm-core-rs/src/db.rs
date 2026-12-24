@@ -1412,7 +1412,9 @@ unsafe fn core_file(base: *const u8, ty: i32) -> LocalString {
 
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
 #[export_name = "_ZN5realm2DB12delete_filesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPbb"]
-pub unsafe extern "C-unwind" fn db_delete_files(base_path: *const u8, did_delete: *mut bool, delete_lockfile: bool) {
+pub unsafe extern "C-unwind" fn db_delete_files(base_path: *const u8, did_delete: *mut bool, delete_lockfile: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let delete_lockfile: bool = delete_lockfile as u8 != 0;
     {
         let mut s = core_file(base_path, CORE_STORAGE);
         if file_try_remove(s.ptr()) && !did_delete.is_null() {

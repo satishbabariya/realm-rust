@@ -147,7 +147,9 @@ pub unsafe extern "C-unwind" fn parent_node_d2(this: *mut u8) {
     parent_destroy(this)
 }
 #[export_name = "_ZN5realm10ParentNode4initEb"]
-pub unsafe extern "C-unwind" fn parent_node_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn parent_node_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     parent_init(this, will_query_ranges)
 }
 #[export_name = "_ZN5realm10ParentNode9set_tableENS_13ConstTableRefE"]
@@ -802,7 +804,9 @@ pub unsafe extern "C-unwind" fn dn_cluster_changed(this: *mut u8) {
     leaf_changed(this, dn_leaf(this))
 }
 #[export_name = "_ZN5realm15DecimalNodeBase4initEb"]
-pub unsafe extern "C-unwind" fn dn_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn dn_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     parent_init(this, will_query_ranges);
     wr(this, PN_DD, 100.0f64);
 }

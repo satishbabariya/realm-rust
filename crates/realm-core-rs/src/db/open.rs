@@ -811,7 +811,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
         struct CloseOnThrow(*mut u8);
         impl Drop for CloseOnThrow {
             fn drop(&mut self) {
-                unsafe { db_close(self.0, false) }
+                unsafe { db_close(self.0, (false) as u32) }
             }
         }
         let g = CloseOnThrow(this);
@@ -826,7 +826,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
             *fld::<i32>(this, L::DB_m_file_format_version) = current_file_format_version;
             db_upgrade_file_format(
                 this,
-                *fld::<bool>(options, L::DBOptions_allow_file_format_upgrade),
+                (*fld::<bool>(options, L::DBOptions_allow_file_format_upgrade)) as u32,
                 target_file_format_version,
                 stored_hist_schema_version,
                 openers_hist_schema_version,
@@ -870,7 +870,9 @@ unsafe fn set_fake_read_lock(this: *mut u8, top_ref: u64, file_size: u64) {
 
 /// `void DB::open(BinaryData buffer, bool take_ownership)`
 #[export_name = "_ZN5realm2DB4openENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn db_open_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: bool) {
+pub unsafe extern "C-unwind" fn db_open_buffer(this: *mut u8, data: *const u8, size: usize, take_ownership: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let take_ownership: bool = take_ownership as u8 != 0;
     let alloc = db_alloc(this);
     let top_ref = slab_attach_buffer(alloc, data, size);
     set_fake_read_lock(this, top_ref as u64, size as u64);
@@ -998,7 +1000,10 @@ unsafe fn default_table_writer(buf: &mut [u64; 3], vtable: *const u8, history: b
 
 /// `bool DB::compact(bool bump_version_number, std::optional<const char*> output_encryption_key)`
 #[export_name = "_ZN5realm2DB7compactEbSt8optionalIPKcE"]
-pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: bool, key: *const u8, key_set: bool) -> bool {
+pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u32, key: *const u8, key_set: u32) -> bool {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let bump_version_number: bool = bump_version_number as u8 != 0;
+    let key_set: bool = key_set as u8 != 0;
     let mut tmp_path = LocalString::concat(s_bytes(this.add(L::DB_m_db_path)), b".tmp_compaction_space");
     if !db_is_attached(this) {
         let mut m = LocalString::concat(s_bytes(this.add(L::DB_m_db_path)), b": compact must be done on an open/attached DB");
@@ -1233,7 +1238,9 @@ pub unsafe extern "C-unwind" fn db_write_copy(this: *mut u8, plen: usize, pptr: 
 
 /// `void DB::close(bool allow_open_read_transactions)`
 #[export_name = "_ZN5realm2DB5closeEb"]
-pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transactions: bool) {
+pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transactions: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_open_read_transactions: bool = allow_open_read_transactions as u8 != 0;
     // m_commit_helper.reset()
     let h = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_commit_helper), null_mut());
     if !h.is_null() {
@@ -1259,7 +1266,7 @@ pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transact
         }
     } else {
         let mut lock = UniqueIpcLock { m: db_controlmutex(this), owns: false };
-        db_close_internal(this, &mut lock, allow_open_read_transactions);
+        db_close_internal(this, &mut lock, (allow_open_read_transactions) as u32);
         drop(lock);
     }
 }
@@ -1286,7 +1293,9 @@ extern "C-unwind" {
 
 /// `void DB::close_internal(std::unique_lock<InterprocessMutex> lock, bool allow_open_read_transactions)`
 #[export_name = "_ZN5realm2DB14close_internalESt11unique_lockINS_4util17InterprocessMutexEEb"]
-pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut UniqueIpcLock, allow_open_read_transactions: bool) {
+pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut UniqueIpcLock, allow_open_read_transactions: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_open_read_transactions: bool = allow_open_read_transactions as u8 != 0;
     if !db_is_attached(this) {
         return;
     }
@@ -1362,7 +1371,7 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
 #[export_name = "_ZN5realm2DBD2Ev"]
 pub unsafe extern "C-unwind" fn db_d2(this: *mut u8) {
     crate::cxx::noexcept(|| {
-        db_close(this, false);
+        db_close(this, (false) as u32);
         db_destroy_members(this);
     })
 }
@@ -1445,11 +1454,13 @@ extern "C-unwind" {
 #[export_name = "_ZN5realm2DB19upgrade_file_formatEbiii"]
 pub unsafe extern "C-unwind" fn db_upgrade_file_format(
     this: *mut u8,
-    allow_file_format_upgrade: bool,
+    allow_file_format_upgrade: u32,
     target_file_format_version: i32,
     current_hist_schema_version: i32,
     target_hist_schema_version: i32,
 ) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let allow_file_format_upgrade: bool = allow_file_format_upgrade as u8 != 0;
     let current_file_format_version = *fld::<i32>(this, L::DB_m_file_format_version);
     let maybe_upgrade = current_file_format_version < target_file_format_version
         || current_hist_schema_version < target_hist_schema_version;

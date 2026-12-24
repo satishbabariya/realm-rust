@@ -1317,13 +1317,15 @@ pub unsafe extern "C-unwind" fn db_create_in_memory(
 
 /// `DBRef DB::create(BinaryData buffer, bool take_ownership)`
 #[export_name = "_ZN5realm2DB6createENS_10BinaryDataEb"]
-pub unsafe extern "C-unwind" fn db_create_buffer(ret: *mut [*mut u8; 2], data: *const u8, size: usize, take_ownership: bool) -> *mut [*mut u8; 2] {
+pub unsafe extern "C-unwind" fn db_create_buffer(ret: *mut [*mut u8; 2], data: *const u8, size: usize, take_ownership: u32) -> *mut [*mut u8; 2] {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let take_ownership: bool = take_ownership as u8 != 0;
     let mut options = open::LocalOptions::new();
     options.init();
     *fld::<bool>(options.ptr(), L::DBOptions_is_immutable) = true;
     make_shared_db(ret, options.ptr());
     let g = RetRef(ret);
-    open::db_open_buffer((*ret)[0], data, size, take_ownership);
+    open::db_open_buffer((*ret)[0], data, size, (take_ownership) as u32);
     core::mem::forget(g);
     options.destroy();
     ret

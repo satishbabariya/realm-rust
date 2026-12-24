@@ -1133,7 +1133,9 @@ pub unsafe extern "C-unwind" fn not_node_cluster_changed(this: *mut u8) {
 
 /// `void NotNode::init(bool will_query_ranges)`
 #[export_name = "_ZN5realm7NotNode4initEb"]
-pub unsafe extern "C-unwind" fn not_node_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn not_node_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     parent_init(this, will_query_ranges);
     let mut v = LocalVec(CxxVec::new());
     let cond = not_condition(this);
@@ -1291,7 +1293,9 @@ pub unsafe extern "C-unwind" fn expression_node_cluster_changed(this: *mut u8) {
 
 /// `void ExpressionNode::init(bool will_query_ranges)`
 #[export_name = "_ZN5realm14ExpressionNode4initEb"]
-pub unsafe extern "C-unwind" fn expression_node_init(this: *mut u8, will_query_ranges: bool) {
+pub unsafe extern "C-unwind" fn expression_node_init(this: *mut u8, will_query_ranges: u32) {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let will_query_ranges: bool = will_query_ranges as u8 != 0;
     parent_init(this, will_query_ranges);
     let e = expression(this);
     let f: unsafe extern "C-unwind" fn(*mut u8) -> f64 = core::mem::transmute(vfn(e, L::Expression_init_VSLOT));
@@ -1469,7 +1473,9 @@ extern "C" {
 /// the tree object carries the real `BPlusTree<T>` vptr and base members, and
 /// the root is deleted through its virtual destructor afterwards.
 #[export_name = "_ZN5realm21size_of_list_from_refEmRNS_9AllocatorENS_10ColumnTypeEb"]
-pub unsafe extern "C-unwind" fn size_of_list_from_ref(r: usize, alloc: *const u8, col_type: i32, is_nullable: bool) -> usize {
+pub unsafe extern "C-unwind" fn size_of_list_from_ref(r: usize, alloc: *const u8, col_type: i32, is_nullable: u32) -> usize {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let is_nullable: bool = is_nullable as u8 != 0;
     let c = col_type as i64;
     let supported = matches!(
         c,

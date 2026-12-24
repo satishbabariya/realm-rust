@@ -1358,3 +1358,4 @@ impl Elem for MixE {
         Some(Agg::M(*v))
     }
 }
+crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Ts, Oid, OptOid, Uuid, OptUuid, Str, Link);
