@@ -5503,3 +5503,65 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `to_core_type` (undefined behaviour in both stacks). `compact()` logs a
   line with the pid, so it is called outside the heap log, and the
   temporary directory is replaced before an error message is printed.
+
+## Unit 129 — object-store/impl/realm_coordinator.cpp
+
+- Rust: `object_store/shared_realm/coordinator.rs` (statics, the path map,
+  construction and destruction, `set_config`, the `get_realm` family,
+  `open_db`, cache clearing, schema cache, `async_request_write_mutex`)
+  and `coordinator/notify.rs` (`register_notifier`, `on_change`,
+  `run_async_notifiers`, `package_notifiers`, `advance_to_ready`,
+  `advance_to_latest`, `promote_to_write`, `commit_write`).
+  `coordinator_rtti.s` holds the vtables and typeinfo of
+  `RealmCoordinator`, `_Sp_counted_ptr_inplace<RealmCoordinator>` and the
+  two `UniqueFunction` lambda wrappers.
+- The unit has a static initializer (`_GLOBAL__sub_I_realm_coordinator.cpp`):
+  `new` 0x28 bytes (the zeroed map mutex) then `new` 0x38 bytes (the
+  `unordered_map<std::string, weak_ptr<RealmCoordinator>>`, single bucket
+  pointing into itself). Those two allocations reach every file's heap
+  history, so they must happen at the same point. The oracle runs it just
+  before `driver.cpp`'s initializer; an `.init_array` entry in the crate
+  (`rc_early_init`) finds `driver.cpp`'s slot with
+  `group::find_local_function` and redirects it to a function that runs
+  the coordinator's statics and then the original initializer. Verified
+  with gdb that it runs from `call_init` in the same order.
+- `trace_runner` reaches the coordinator through the C API (`realm_open` ->
+  `Realm::get_shared_realm` -> `get_realm`), so every trace exercises it.
+- The map is keyed by `std::string` with `_Hash_bytes(seed 0xc70f6907)`
+  and cached hashes (node 0x40: next, key 8, weak_ptr 0x28, hash 0x38).
+- Never `drop()` a local that points into itself (an SSO `std::string` in
+  a `DBOptions` or `RealmConfig`, a single-bucket hashtable): the move
+  leaves a pointer to the old stack slot and the destructor frees it. The
+  first diff-test run crashed in `~DBOptions` for this reason; locals are
+  destroyed in place.
+- `run_async_notifiers` builds a `vector<TransactionChangeInfo>` with
+  `reserve` and fills it in place only: each element points into itself,
+  so it is never relocated.
+- Every `global_asm!` assembles as one unit, so a `.weak` directive for a
+  symbol another file now defines makes that definition fail ("changed
+  binding to STB_GLOBAL"). The `.weak` lines for
+  `UniqueFunction<void()>::Impl`'s typeinfo were removed from `writes.rs`,
+  `schema.rs` and `weak_realm_notifier.rs`.
+- `cxx.rs` gained `try_catch_with!` for catch frames with more than one
+  typed handler (`open_db` catches `FileFormatUpgradeRequired` and
+  `UnsupportedFileFormatVersion`, then `std::system_error`).
+- `realm_coordinator.o` was the first definer of `~RealmConfig` and
+  `RealmConfig::operator=(const RealmConfig&)`, so both are mirrored in
+  `config.rs`.
+- Probe `realm_coordinator_checks()`: every `set_config` argument and
+  mismatch error, coordinator lookup, schema cache, freeze, frozen and
+  unbound realms, `begin_read`, `compact` while busy, notifiers through
+  `on_change`, compaction on launch, soft reset, `clear_all_caches`.
+  `get_realm()` without a scheduler uses `Scheduler::make_default()`,
+  which terminates on Linux (no event loop), so the probe passes one.
+  `compact()` logs "DB compacted ... in N us" at info level; the timing
+  changes the message length, so the probe raises the default logger to
+  warn for that case.
+- Negative controls: 11 of 12 caught. The probe needed a second Realm
+  writing (so `notify()` reaches `advance_to_ready` instead of
+  `process_available_async`), a notifier that dies after a commit set the
+  skip version, and an `advance_schema_cache` call with `previous` above
+  the cached maximum (the `REALM_ASSERT` is compiled out) before the
+  minimum version became observable. The one equivalent: dropping the
+  `has_run` test from `package_notifiers`' filter, because every
+  notifier's `prepare_to_deliver` already refuses before its first run.

@@ -7,7 +7,6 @@ use super::*;
 
 core::arch::global_asm!(
     r#"
-    .weak _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
 
     .section .rodata.realm_rs_sr_names,"a"
     .p2align 4

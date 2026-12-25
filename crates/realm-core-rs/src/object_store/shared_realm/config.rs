@@ -1,10 +1,12 @@
-//! `RealmConfig`'s copy and move constructors.
+//! `RealmConfig`'s copy and move constructors, destructor and copy assignment.
 //!
 //! They are inline (implicitly defined) and emitted weak by every object
 //! that uses them. `shared_realm.o` sits before `realm_coordinator.o` in
 //! the object-store archive, so a reference from this crate would extract
 //! `shared_realm.o` again; they are defined here instead, member by member
-//! in declaration order as GCC emits them.
+//! in declaration order as GCC emits them. `realm_coordinator.o` was the
+//! first definer of the destructor and copy assignment, which moved here
+//! with unit 129.
 
 use super::*;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -17,7 +19,7 @@ const _: () = assert!(C_MIGRATION + FN_SIZE == C_INIT && C_INIT + FN_SIZE == C_C
 
 /// The `std::string` move constructor: the buffer is stolen, or the local
 /// buffer copied (`len + 1` bytes); the source is left empty.
-unsafe fn string_move(dst: *mut u8, src: *mut u8) {
+pub(super) unsafe fn string_move(dst: *mut u8, src: *mut u8) {
     let dst_local = dst.add(16);
     let src_local = src.add(16);
     wr(dst, 0, dst_local);
@@ -36,7 +38,7 @@ unsafe fn string_move(dst: *mut u8, src: *mut u8) {
 }
 
 /// The `std::function` move constructor.
-unsafe fn function_move(dst: *mut u8, src: *mut u8) {
+pub(super) unsafe fn function_move(dst: *mut u8, src: *mut u8) {
     wr(dst, 0, [0u64; 2]);
     wr(dst, F_MANAGER, 0usize);
     wr(dst, F_INVOKER, rd::<usize>(src, F_INVOKER));
@@ -55,7 +57,7 @@ unsafe fn sp_move(dst: *mut u8, src: *mut u8) {
 }
 
 /// `RealmConfig(RealmConfig&&)`
-unsafe fn config_move(this: *mut u8, other: *mut u8) {
+pub(super) unsafe fn config_move(this: *mut u8, other: *mut u8) {
     string_move(this.add(C_PATH), other.add(C_PATH));
     wr(this, C_REALM_DATA, rd::<[u64; 2]>(other, C_REALM_DATA));
     // encryption_key: std::vector<char>
@@ -107,7 +109,7 @@ unsafe fn function_copy(dst: *mut u8, src: *const u8) {
     }
 }
 /// `~function()`
-unsafe fn function_destroy(f: *mut u8) {
+pub(super) unsafe fn function_destroy(f: *mut u8) {
     let mgr: Option<unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool> = rd(f, F_MANAGER);
     if let Some(m) = mgr {
         m(f, f, 3);
@@ -116,7 +118,7 @@ unsafe fn function_destroy(f: *mut u8) {
 
 /// `RealmConfig(RealmConfig const&)`. If a member's copy throws, the
 /// members already built are destroyed in reverse order.
-unsafe fn config_copy(this: *mut u8, other: *const u8) {
+pub(super) unsafe fn config_copy(this: *mut u8, other: *const u8) {
     struct Built(*mut u8, u32);
     impl Drop for Built {
         fn drop(&mut self) {
@@ -199,6 +201,155 @@ pub unsafe extern "C-unwind" fn realm_config_copy_c1(this: *mut u8, other: *cons
 #[export_name = "_ZN5realm11RealmConfigC2ERKS0_"]
 pub unsafe extern "C-unwind" fn realm_config_copy_c2(this: *mut u8, other: *const u8) {
     config_copy(this, other)
+}
+
+// ---------------------------------------------------------------------------
+// ~RealmConfig and the copy assignment
+// ---------------------------------------------------------------------------
+
+/// `~RealmConfig()`: the members in reverse declaration order.
+pub(super) unsafe fn config_destroy(this: *mut u8) {
+    for off in [C_AUDIT, C_SYNC, C_SCHED] {
+        let cb: *mut u8 = rd(this, off + 8);
+        if !cb.is_null() {
+            sp_release(cb);
+        }
+    }
+    function_destroy(this.add(C_COMPACT));
+    function_destroy(this.add(C_INIT));
+    function_destroy(this.add(C_MIGRATION));
+    if rd::<u8>(this, C_SCHEMA_ENGAGED) != 0 {
+        wr(this, C_SCHEMA_ENGAGED, 0u8);
+        schema_dtor(this.add(C_SCHEMA));
+    }
+    std_string_dispose(this.add(C_FIFO));
+    let v: [*mut u8; 3] = rd(this, C_ENC_KEY);
+    if !v[0].is_null() {
+        operator_delete(v[0], v[2] as usize - v[0] as usize);
+    }
+    std_string_dispose(this.add(C_PATH));
+}
+
+#[export_name = "_ZN5realm11RealmConfigD1Ev"]
+pub unsafe extern "C-unwind" fn realm_config_d1(this: *mut u8) {
+    config_destroy(this)
+}
+#[export_name = "_ZN5realm11RealmConfigD2Ev"]
+pub unsafe extern "C-unwind" fn realm_config_d2(this: *mut u8) {
+    config_destroy(this)
+}
+
+#[allow(improper_ctypes)]
+extern "C-unwind" {
+    /// `std::string::_M_assign(const std::string&)` (libstdc++'s explicit
+    /// instantiation; the inline copy assignment is this call).
+    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
+    fn string_m_assign(this: *mut u8, other: *const u8);
+}
+
+/// `std::vector<char>::operator=(const vector&)`
+unsafe fn char_vector_assign(this: *mut u8, other: *const u8) {
+    if this as *const u8 == other {
+        return;
+    }
+    let ob: *const u8 = rd(other, 0);
+    let oe: *const u8 = rd(other, 8);
+    let n = oe as usize - ob as usize;
+    let b: *mut u8 = rd(this, 0);
+    let e: *mut u8 = rd(this, 8);
+    let cap: *mut u8 = rd(this, 16);
+    if n > cap as usize - b as usize {
+        // _M_allocate_and_copy: exactly n bytes; the old buffer is freed after.
+        let p = operator_new(n);
+        core::ptr::copy_nonoverlapping(ob, p, n);
+        if !b.is_null() {
+            operator_delete(b, cap as usize - b as usize);
+        }
+        wr(this, 0, p);
+        wr(this, 16, p.add(n));
+    } else {
+        let size = e as usize - b as usize;
+        if size >= n {
+            if n != 0 {
+                core::ptr::copy(ob, b, n);
+            }
+        } else {
+            if size != 0 {
+                core::ptr::copy(ob, b, size);
+            }
+            core::ptr::copy(ob.add(size), e, n - size);
+        }
+    }
+    let b: *mut u8 = rd(this, 0);
+    wr(this, 8, b.add(n));
+}
+
+/// `std::function` copy assignment: `function(other).swap(*this)`, then
+/// the temporary (holding the old target) is destroyed.
+unsafe fn function_assign(this: *mut u8, other: *const u8) {
+    let mut tmp = [0u64; 4];
+    let t = tmp.as_mut_ptr().cast::<u8>();
+    function_copy(t, other);
+    let mine: [u64; 4] = rd(this, 0);
+    wr(this, 0, rd::<[u64; 4]>(t, 0));
+    wr(t, 0, mine);
+    function_destroy(t);
+}
+
+/// `shared_ptr` copy assignment: the pointer, then the counts.
+unsafe fn sp_assign_copy(this: *mut u8, other: *const u8) {
+    wr(this, 0, rd::<*mut u8>(other, 0));
+    let new: *mut u8 = rd(other, 8);
+    let old: *mut u8 = rd(this, 8);
+    if new != old {
+        if !new.is_null() {
+            sp_add_ref(new);
+        }
+        if !old.is_null() {
+            sp_release(old);
+        }
+        wr(this, 8, new);
+    }
+}
+
+/// The implicit `RealmConfig& operator=(const RealmConfig&)`, member by
+/// member in declaration order (inlined into `RealmCoordinator::set_config`).
+pub(super) unsafe fn config_copy_assign(this: *mut u8, other: *const u8) {
+    if this as *const u8 != other {
+        string_m_assign(this.add(C_PATH), other.add(C_PATH));
+    }
+    wr(this, C_REALM_DATA, rd::<[u64; 2]>(other, C_REALM_DATA));
+    char_vector_assign(this.add(C_ENC_KEY), other.add(C_ENC_KEY));
+    if this as *const u8 != other {
+        string_m_assign(this.add(C_FIFO), other.add(C_FIFO));
+    }
+    wr(this, C_IN_MEMORY, rd::<u8>(other, C_IN_MEMORY));
+    wr(this, C_MODE, rd::<u8>(other, C_MODE));
+    wr(this, C_SUBSET, rd::<u8>(other, C_SUBSET));
+    // std::optional<Schema>
+    let other_engaged = rd::<u8>(other, C_SCHEMA_ENGAGED) != 0;
+    if rd::<u8>(this, C_SCHEMA_ENGAGED) != 0 {
+        if other_engaged {
+            schema_copy_assign(this.add(C_SCHEMA), other.add(C_SCHEMA));
+        } else {
+            wr(this, C_SCHEMA_ENGAGED, 0u8);
+            schema_dtor(this.add(C_SCHEMA));
+        }
+    } else if other_engaged {
+        schema_copy(this.add(C_SCHEMA), other.add(C_SCHEMA));
+        wr(this, C_SCHEMA_ENGAGED, 1u8);
+    }
+    wr(this, C_SCHEMA_VERSION, rd::<u64>(other, C_SCHEMA_VERSION));
+    function_assign(this.add(C_MIGRATION), other.add(C_MIGRATION));
+    function_assign(this.add(C_INIT), other.add(C_INIT));
+    function_assign(this.add(C_COMPACT), other.add(C_COMPACT));
+    wr(this, C_CACHE, rd::<u16>(other, C_CACHE));
+    sp_assign_copy(this.add(C_SCHED), other.add(C_SCHED));
+    sp_assign_copy(this.add(C_SYNC), other.add(C_SYNC));
+    wr(this, C_FORCE_SYNC, rd::<u8>(other, C_FORCE_SYNC));
+    sp_assign_copy(this.add(C_AUDIT), other.add(C_AUDIT));
+    wr(this, C_MAX_VERSIONS, rd::<u64>(other, C_MAX_VERSIONS));
+    wr(this, C_BACKUP, rd::<u32>(other, C_BACKUP));
 }
 
 // ---------------------------------------------------------------------------

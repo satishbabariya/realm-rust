@@ -136,13 +136,13 @@ unsafe fn vec_free(v: *mut u8) {
 
 /// `DBOptions options;` on the Rust stack. Create with `new`, bind, then
 /// `init` in place (the `temp_dir` string may point into itself).
-pub(super) struct LocalOptions([u64; L::DBOptions_SIZE / 8], bool);
+pub(crate) struct LocalOptions([u64; L::DBOptions_SIZE / 8], bool);
 impl LocalOptions {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LocalOptions([0; L::DBOptions_SIZE / 8], false)
     }
     /// `DBOptions()`
-    pub(super) unsafe fn init(&mut self) {
+    pub(crate) unsafe fn init(&mut self) {
         let p = self.ptr();
         *fld::<u16>(p, L::DBOptions_durability) = 0;
         *fld::<*const u8>(p, L::DBOptions_encryption_key) = null();
@@ -156,14 +156,14 @@ impl LocalOptions {
         self.1 = true;
     }
     #[inline]
-    pub(super) fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
 }
 
 impl LocalOptions {
     /// `~DBOptions()` now, in place.
-    pub(super) fn destroy(&mut self) {
+    pub(crate) fn destroy(&mut self) {
         if self.1 {
             self.1 = false;
             unsafe { dboptions_d1(self.ptr()) }

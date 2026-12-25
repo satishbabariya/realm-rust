@@ -19152,6 +19152,372 @@ static void shared_realm_checks()
     });
 }
 
+#include <realm/object-store/thread_safe_reference.hpp>
+
+static void realm_coordinator_checks()
+{
+    using namespace realm;
+    using _impl::RealmCoordinator;
+    std::printf("realm_coordinator:\n");
+    char tmpl[] = "/tmp/rrcXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto report = [&](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::string msg = e.what();
+            for (size_t p; (p = msg.find(dir)) != std::string::npos;)
+                msg.replace(p, dir.size(), "<dir>");
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), msg.c_str());
+        }
+    };
+    Schema schema{
+        {"A", {{"id", PropertyType::Int, Property::IsPrimary{true}}, {"v", PropertyType::Int}}},
+    };
+    Schema schema2{
+        {"A", {{"id", PropertyType::Int, Property::IsPrimary{true}}, {"v", PropertyType::Int}, {"w", PropertyType::Int}}},
+    };
+    auto base = [&](const char* name) {
+        RealmConfig c;
+        c.path = dir + "/" + name;
+        c.schema_version = 1;
+        c.automatic_change_notifications = false;
+        c.scheduler = util::Scheduler::make_dummy();
+        return c;
+    };
+
+    // set_config's argument checks, in source order.
+    auto bad = [&](const char* what, auto&& edit) {
+        report(what, [&] {
+            RealmConfig c = base("bad.realm");
+            edit(c);
+            Realm::get_shared_realm(c);
+        });
+    };
+    bad("key 10 bytes", [](RealmConfig& c) { c.encryption_key.assign(10, 'k'); });
+    bad("additive + migration", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::AdditiveExplicit;
+        c.migration_function = [](SharedRealm, SharedRealm, Schema&) {};
+    });
+    bad("additive discovered + migration", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::AdditiveDiscovered;
+        c.migration_function = [](SharedRealm, SharedRealm, Schema&) {};
+    });
+    bad("immutable + migration", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::Immutable;
+        c.migration_function = [](SharedRealm, SharedRealm, Schema&) {};
+    });
+    bad("readonly + migration", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::ReadOnly;
+        c.migration_function = [](SharedRealm, SharedRealm, Schema&) {};
+    });
+    bad("immutable + init", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::Immutable;
+        c.initialization_function = [](SharedRealm) {};
+    });
+    bad("readonly + init", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::ReadOnly;
+        c.initialization_function = [](SharedRealm) {};
+    });
+    bad("schema without version", [&](RealmConfig& c) {
+        c.schema = schema;
+        c.schema_version = ObjectStore::NotVersioned;
+    });
+    static const char buf[16] = {};
+    bad("buffer not immutable", [](RealmConfig& c) { c.realm_data = BinaryData(buf, 16); });
+    bad("buffer not in memory", [](RealmConfig& c) {
+        c.realm_data = BinaryData(buf, 16);
+        c.schema_mode = SchemaMode::Immutable;
+    });
+    bad("buffer and path", [](RealmConfig& c) {
+        c.realm_data = BinaryData(buf, 16);
+        c.schema_mode = SchemaMode::Immutable;
+        c.in_memory = true;
+    });
+    bad("buffer and key", [](RealmConfig& c) {
+        c.realm_data = BinaryData(buf, 16);
+        c.schema_mode = SchemaMode::Immutable;
+        c.in_memory = true;
+        c.path.clear();
+        c.encryption_key.assign(64, 'k');
+    });
+    bad("in memory with key", [](RealmConfig& c) {
+        c.in_memory = true;
+        c.encryption_key.assign(64, 'k');
+    });
+    bad("immutable missing file", [](RealmConfig& c) { c.schema_mode = SchemaMode::Immutable; });
+    bad("garbage buffer", [](RealmConfig& c) {
+        c.realm_data = BinaryData(buf, 16);
+        c.schema_mode = SchemaMode::Immutable;
+        c.in_memory = true;
+        c.path.clear();
+    });
+
+    // A Realm that stays open, so the mismatch checks apply.
+    RealmConfig cfg = base("rc.realm");
+    cfg.schema = schema;
+    SharedRealm realm;
+    report("open", [&] {
+        realm = Realm::get_shared_realm(cfg);
+        std::printf("      classes %zu version %llu\n", realm->schema().size(),
+                    (unsigned long long)realm->schema_version());
+    });
+    auto mismatch = [&](const char* what, auto&& edit) {
+        report(what, [&] {
+            RealmConfig c = cfg;
+            edit(c);
+            Realm::get_shared_realm(c);
+        });
+    };
+    mismatch("mismatch read permissions", [](RealmConfig& c) {
+        c.schema_mode = SchemaMode::Immutable;
+        c.schema = util::none;
+    });
+    mismatch("mismatch in memory", [](RealmConfig& c) { c.in_memory = true; });
+    mismatch("mismatch key", [](RealmConfig& c) { c.encryption_key.assign(64, 'k'); });
+    mismatch("mismatch schema mode", [](RealmConfig& c) { c.schema_mode = SchemaMode::AdditiveExplicit; });
+    mismatch("mismatch schema version", [](RealmConfig& c) { c.schema_version = 7; });
+    mismatch("cached, other schema", [&](RealmConfig& c) {
+        c.schema = schema2;
+        c.scheduler = realm->scheduler();
+        c.cache = true;
+    });
+    report("same config, other scheduler", [&] {
+        RealmConfig c = cfg;
+        c.scheduler = util::Scheduler::make_dummy();
+        auto r2 = Realm::get_shared_realm(c);
+        std::printf("      same %d\n", int(r2 == realm));
+    });
+    report("cached same scheduler", [&] {
+        RealmConfig c = cfg;
+        c.cache = true;
+        c.scheduler = realm->scheduler();
+        auto r2 = Realm::get_shared_realm(c);
+        auto r3 = Realm::get_shared_realm(c);
+        std::printf("      same %d\n", int(r2 == r3));
+    });
+
+    auto coord = RealmCoordinator::get_coordinator(cfg.path);
+    report("existing coordinator", [&] {
+        auto c = RealmCoordinator::get_existing_coordinator(cfg.path);
+        auto none = RealmCoordinator::get_existing_coordinator(dir + "/none.realm");
+        std::printf("      %d %d %d\n", int(c == coord), int(bool(none)), int(c->get_path() == cfg.path));
+    });
+    report("schema cache", [&] {
+        Schema s;
+        uint64_t v = 0, tv = 0;
+        bool got = coord->get_cached_schema(s, v, tv);
+        std::printf("      %d %zu %llu %llu %llu\n", int(got), s.size(), (unsigned long long)v,
+                    (unsigned long long)tv, (unsigned long long)coord->get_schema_version());
+        coord->advance_schema_cache(tv, tv + 5);
+        coord->get_cached_schema(s, v, tv);
+        std::printf("      advanced %llu\n", (unsigned long long)tv);
+        coord->advance_schema_cache(0, 1);
+        // previous above max (unchecked in release): min must stay put, so
+        // a later advance from below still raises max.
+        coord->advance_schema_cache(tv + 10, tv + 1);
+        coord->advance_schema_cache(tv, tv + 5);
+        coord->get_cached_schema(s, v, tv);
+        std::printf("      advanced %llu\n", (unsigned long long)tv);
+        coord->cache_schema(schema2, 9, tv - 1);
+        coord->cache_schema(Schema{}, 9, tv + 1);
+        coord->cache_schema(schema2, ObjectStore::NotVersioned, tv + 1);
+        coord->get_cached_schema(s, v, tv);
+        std::printf("      %zu %llu %llu\n", s.size(), (unsigned long long)v, (unsigned long long)tv);
+        coord->cache_schema(schema2, 3, tv + 1);
+        coord->get_cached_schema(s, v, tv);
+        std::printf("      %zu %llu %llu\n", s.size(), (unsigned long long)v, (unsigned long long)tv);
+        coord->clear_schema_cache_and_set_schema_version(1);
+        std::printf("      cleared %d %llu\n", int(coord->get_cached_schema(s, v, tv)),
+                    (unsigned long long)coord->get_schema_version());
+    });
+    report("write", [&] {
+        realm->begin_transaction();
+        realm->read_group().get_table("class_A")->create_object_with_primary_key(1).set("v", 2);
+        realm->commit_transaction();
+        std::printf("      can_advance %d versions %llu\n", int(coord->can_advance(*realm)),
+                    (unsigned long long)coord->get_number_of_versions());
+    });
+    report("freeze", [&] {
+        auto f = realm->freeze();
+        auto f2 = coord->freeze_realm(*realm);
+        std::printf("      frozen %d %d same %d\n", int(f->is_frozen()), int(f2->is_frozen()), int(f == f2));
+    });
+    report("frozen at version", [&] {
+        RealmConfig c = cfg;
+        c.scheduler = nullptr;
+        auto f = coord->get_realm(c, realm->read_transaction_version());
+        std::printf("      frozen %d\n", int(f->is_frozen()));
+    });
+    report("unbound realm", [&] {
+        auto ref = coord->get_unbound_realm();
+        auto r = Realm::get_shared_realm(std::move(ref), util::Scheduler::make_dummy());
+        std::printf("      %d\n", int(bool(r)));
+    });
+    report("get_realm(scheduler)", [&] {
+        auto r = coord->get_realm(util::Scheduler::make_dummy());
+        // get_realm() with no scheduler uses make_default(), which has no
+        // event loop on Linux and terminates; only the explicit form here.
+        auto r2 = coord->get_realm(r->scheduler(), true);
+        std::printf("      %d %d\n", int(bool(r)), int(r2 == r));
+    });
+    report("begin_read", [&] {
+        auto t = coord->begin_read();
+        auto t2 = coord->begin_read(realm->read_transaction_version(), true);
+        std::printf("      %llu %d\n", (unsigned long long)t->get_version(), int(t2->is_frozen()));
+    });
+    report("compact busy", [&] { std::printf("      %d\n", int(coord->compact())); });
+    report("get_cached_realm", [&] {
+        RealmConfig c = cfg;
+        auto none = coord->get_cached_realm(c);
+        c.cache = true;
+        auto r = coord->get_cached_realm(c, realm->scheduler());
+        std::printf("      %d %d\n", int(bool(none)), int(bool(r)));
+    });
+
+    // Notifiers.
+    report("notifier", [&] {
+        Results res(realm, realm->read_group().get_table("class_A"));
+        int calls = 0;
+        size_t ins = 0;
+        auto token = res.add_notification_callback([&](CollectionChangeSet c) {
+            ++calls;
+            ins += c.insertions.count();
+        });
+        coord->on_change();
+        realm->notify();
+        realm->begin_transaction();
+        realm->read_group().get_table("class_A")->create_object_with_primary_key(2);
+        realm->commit_transaction();
+        coord->on_change();
+        realm->notify();
+        realm->refresh();
+        std::printf("      calls %d ins %zu\n", calls, ins);
+        auto t2 = res.add_notification_callback([](CollectionChangeSet) {});
+        coord->on_change();
+        realm->begin_transaction();
+        realm->read_group().get_table("class_A")->create_object_with_primary_key(3);
+        realm->commit_transaction();
+        coord->on_change();
+        realm->notify();
+        std::printf("      calls %d ins %zu\n", calls, ins);
+    });
+    report("remote write", [&] {
+        RealmConfig c = cfg;
+        c.scheduler = util::Scheduler::make_dummy();
+        auto other = Realm::get_shared_realm(c);
+        Results res(realm, realm->read_group().get_table("class_A"));
+        int calls = 0;
+        size_t ins = 0;
+        auto token = res.add_notification_callback([&](CollectionChangeSet ch) {
+            ++calls;
+            ins += ch.insertions.count();
+        });
+        coord->on_change();
+        realm->notify();
+        for (int k = 10; k < 13; ++k) {
+            other->begin_transaction();
+            other->read_group().get_table("class_A")->create_object_with_primary_key(k);
+            other->commit_transaction();
+            coord->on_change();
+            auto before = realm->read_transaction_version().version;
+            realm->notify();
+            std::printf("      %d: advanced %d calls %d ins %zu\n", k,
+                        int(realm->read_transaction_version().version > before), calls, ins);
+        }
+        // A write before the notifier has run, then a notify.
+        other->begin_transaction();
+        other->read_group().get_table("class_A")->create_object_with_primary_key(20);
+        other->commit_transaction();
+        auto before = realm->read_transaction_version().version;
+        realm->notify();
+        std::printf("      not run: advanced %d calls %d\n",
+                    int(realm->read_transaction_version().version > before), calls);
+        coord->on_change();
+        realm->notify();
+        std::printf("      after run: calls %d ins %zu\n", calls, ins);
+    });
+    report("notifier dies after commit", [&] {
+        {
+            Results res(realm, realm->read_group().get_table("class_A"));
+            auto token = res.add_notification_callback([](CollectionChangeSet) {});
+            coord->on_change();
+            realm->notify();
+            realm->begin_transaction();
+            realm->read_group().get_table("class_A")->create_object_with_primary_key(30);
+            realm->commit_transaction();
+        }
+        coord->on_change();
+        Results res(realm, realm->read_group().get_table("class_A"));
+        size_t ins = 0, mods = 0;
+        int calls = 0;
+        auto token = res.add_notification_callback([&](CollectionChangeSet ch) {
+            ++calls;
+            ins += ch.insertions.count();
+            mods += ch.modifications.count();
+        });
+        coord->on_change();
+        realm->notify();
+        realm->begin_transaction();
+        realm->read_group().get_table("class_A")->create_object_with_primary_key(31);
+        realm->commit_transaction();
+        coord->on_change();
+        realm->notify();
+        std::printf("      calls %d ins %zu mods %zu size %zu\n", calls, ins, mods, res.size());
+    });
+    report("advance after notifier gone", [&] {
+        coord->on_change();
+        realm->refresh();
+    });
+
+    // A second path: compaction on launch, delete_and_reopen.
+    // compact() logs "DB compacted ... in N us": the timing changes the
+    // message length, so keep info messages unformatted for this case.
+    auto level = util::Logger::get_default_logger()->get_level_threshold();
+    util::Logger::get_default_logger()->set_level_threshold(util::Logger::Level::warn);
+    report("compact on launch", [&] {
+        RealmConfig c = base("compact.realm");
+        c.schema = schema;
+        int asked = 0;
+        c.should_compact_on_launch_function = [&](uint64_t total, uint64_t used) {
+            ++asked;
+            return total > used;
+        };
+        {
+            auto r = Realm::get_shared_realm(c);
+            r->close();
+        }
+        RealmCoordinator::clear_cache();
+        auto r = Realm::get_shared_realm(c);
+        std::printf("      asked %d\n", asked);
+    });
+    util::Logger::get_default_logger()->set_level_threshold(level);
+    report("reset file mode", [&] {
+        RealmConfig c = base("reset.realm");
+        c.schema = schema;
+        c.schema_mode = SchemaMode::SoftResetFile;
+        auto r = Realm::get_shared_realm(c);
+        std::printf("      %zu\n", r->schema().size());
+    });
+    report("clear_all_caches", [&] {
+        RealmConfig c = base("clear.realm");
+        auto r = Realm::get_shared_realm(c);
+        RealmCoordinator::clear_all_caches();
+        std::printf("      closed %d\n", int(r->is_closed()));
+    });
+    coord.reset();
+    realm->close();
+    realm.reset();
+    report("clear_cache", [&] { RealmCoordinator::clear_cache(); });
+    report("assert_no_open_realms", [&] { RealmCoordinator::assert_no_open_realms(); });
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -19364,6 +19730,7 @@ int main()
     object_schema_checks();
     transact_log_handler_checks();
     shared_realm_checks();
+    realm_coordinator_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

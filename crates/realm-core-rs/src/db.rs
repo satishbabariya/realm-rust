@@ -35,6 +35,7 @@ use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 mod async_helper;
 mod catch;
 mod open;
+pub(crate) use open::LocalOptions;
 mod shared;
 mod txn;
 
