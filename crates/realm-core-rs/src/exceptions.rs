@@ -238,6 +238,8 @@ exception_class!(InvalidEncryptionKey, "N5realm20InvalidEncryptionKey", ti!(Inva
 exception_class!(SyntaxError, "N5realm12query_parser11SyntaxError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
 exception_class!(InvalidQueryError, "N5realm12query_parser17InvalidQueryError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
 exception_class!(InvalidQueryArgError, "N5realm12query_parser20InvalidQueryArgError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
+// Header-only (query_parser.hpp); driver.o was the only object to emit it.
+exception_class!(NoArgsError, "N5realm12query_parser11NoArgsError", ti!(InvalidQueryArgError), L::Exception_SIZE, exception_d2);
 
 exception_class!(StaleAccessor, "N5realm13StaleAccessor", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(IllegalOperation, "N5realm16IllegalOperation", ti!(LogicError), L::Exception_SIZE, exception_d2);

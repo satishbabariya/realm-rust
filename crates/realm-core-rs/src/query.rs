@@ -1,8 +1,8 @@
 //! `query.cpp`: `Query` and the node templates it instantiates.
 
-mod cond;
+pub(crate) mod cond;
 mod hset;
-mod leaf;
+pub(crate) mod leaf;
 pub(crate) mod node;
 mod links_to;
 pub(crate) mod mixed_node;

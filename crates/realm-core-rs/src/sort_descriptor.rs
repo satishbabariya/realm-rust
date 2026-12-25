@@ -388,7 +388,7 @@ impl Drop for Partial {
     }
 }
 
-unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
     let n = vlen(src, ECK);
     if n > (isize::MAX as usize) / ECK {
         throw_length_error(b"cannot create std::vector larger than max_size()\0");
@@ -459,7 +459,7 @@ unsafe fn veck_assign(dst: *mut u8, src: *const u8) {
 }
 
 /// `std::vector<std::vector<ExtendedColumnKey>>` copy constructor.
-unsafe fn vveck_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn vveck_copy(dst: *mut u8, src: *const u8) {
     let n = vlen(src, VEC);
     if n > (isize::MAX as usize) / VEC {
         throw_length_error(b"cannot create std::vector larger than max_size()\0");
@@ -774,6 +774,49 @@ pub(crate) unsafe fn bv_reserve(bv: *mut u8, n: usize) {
         bv_set_finish(bv, size);
         *fld::<*mut u64>(bv, BV_EOS) = q.add(n.div_ceil(64));
     }
+}
+/// `std::vector<bool>` copy constructor into the uninitialized `dst`.
+pub(crate) unsafe fn bv_copy(dst: *mut u8, src: *const u8) {
+    core::ptr::write_bytes(dst, 0, 40);
+    let n = bv_size(src);
+    if n == 0 {
+        return;
+    }
+    let q = bv_allocate(n);
+    *fld::<*mut u64>(dst, BV_START) = q;
+    *fld::<*mut u64>(dst, BV_EOS) = q.add(n.div_ceil(64));
+    bv_copy_aligned(bv_words(src), n, q);
+    bv_set_finish(dst, n);
+}
+/// `std::vector<std::vector<ExtendedColumnKey>>::push_back(const value_type&)`
+pub(crate) unsafe fn vveck_push_back_copy(v: *mut u8, x: *const u8) {
+    if vend(v) != vcap(v) {
+        veck_copy(vend(v), x);
+        *fld::<*mut u8>(v, 8) = vend(v).add(VEC);
+        return;
+    }
+    let n = vlen(v, VEC);
+    let max = isize::MAX as usize / VEC;
+    if n == max {
+        throw_length_error(b"vector::_M_realloc_insert\0");
+    }
+    let len = (n + n.max(1)).min(max);
+    let nb = operator_new(len * VEC);
+    struct G(*mut u8, usize);
+    impl Drop for G {
+        fn drop(&mut self) {
+            unsafe { operator_delete(self.0, self.1) }
+        }
+    }
+    let g = G(nb, len * VEC);
+    veck_copy(nb.add(n * VEC), x);
+    core::mem::forget(g);
+    // The old elements are relocated (vectors move bitwise).
+    if n != 0 {
+        core::ptr::copy_nonoverlapping(vbegin(v), nb, n * VEC);
+    }
+    vfree(v);
+    vset(v, nb, nb.add((n + 1) * VEC), nb.add(len * VEC));
 }
 /// `std::vector<bool>::push_back(x)`
 pub(crate) unsafe fn bv_push_back(bv: *mut u8, x: bool) {

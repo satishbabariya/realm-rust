@@ -715,3 +715,48 @@ pub unsafe extern "C-unwind" fn kpm_translate_link_chain(
     id.destroy();
     ret
 }
+
+// --- whole-object helpers (ParserDriver holds a copy) ------------------------
+
+/// `sizeof(KeyPathMapping)`
+pub(crate) const KPM_SIZE: usize = 2 * ht::TABLE_SIZE;
+
+unsafe fn copy_mapping_node(n: *mut u8, src: *const u8) {
+    string_copy(n.add(MN_KEY), src.add(MN_KEY));
+    let g = RetGuard(n.add(MN_KEY), true);
+    string_copy(n.add(MN_VALUE), src.add(MN_VALUE));
+    core::mem::forget(g);
+}
+unsafe fn copy_table_node(n: *mut u8, src: *const u8) {
+    string_copy(n.add(TN_KEY), src.add(TN_KEY));
+    let g = RetGuard(n.add(TN_KEY), true);
+    string_copy(n.add(TN_VALUE), src.add(TN_VALUE));
+    core::mem::forget(g);
+}
+
+/// `KeyPathMapping()`
+pub(crate) unsafe fn kpm_init(this: *mut u8) {
+    ht::init(this.add(M_MAPPING));
+    ht::init(this.add(M_TABLE_MAPPINGS));
+}
+
+/// `KeyPathMapping(const KeyPathMapping&)`: `m_mapping`, then
+/// `m_table_mappings` (the first is destroyed if the second throws).
+pub(crate) unsafe fn kpm_copy(this: *mut u8, other: *const u8) {
+    ht::copy_construct::<MappingKind>(this.add(M_MAPPING), other.add(M_MAPPING), copy_mapping_node);
+    struct G(*mut u8);
+    impl Drop for G {
+        fn drop(&mut self) {
+            unsafe { ht::destroy::<MappingKind>(self.0) }
+        }
+    }
+    let g = G(this.add(M_MAPPING));
+    ht::copy_construct::<TableMapKind>(this.add(M_TABLE_MAPPINGS), other.add(M_TABLE_MAPPINGS), copy_table_node);
+    core::mem::forget(g);
+}
+
+/// `~KeyPathMapping()`
+pub(crate) unsafe fn kpm_destroy(this: *mut u8) {
+    ht::destroy::<TableMapKind>(this.add(M_TABLE_MAPPINGS));
+    ht::destroy::<MappingKind>(this.add(M_MAPPING));
+}

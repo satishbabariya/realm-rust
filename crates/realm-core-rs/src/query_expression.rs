@@ -32,9 +32,9 @@ pub(crate) use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, T
 pub(crate) use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
 pub(crate) use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
-mod columns;
-mod dictionary;
-mod link_map;
+pub(crate) mod columns;
+pub(crate) mod dictionary;
+pub(crate) mod link_map;
 mod rtti;
 
 pub(crate) use link_map::*;

@@ -149,6 +149,23 @@ unsafe fn as_parent(c: *const u8) -> *mut u8 {
 pub(crate) unsafe fn get_real_key(c: *const u8, ndx: usize) -> i64 {
     keys_get(c, ndx).wrapping_add(offset_of(c)) as i64
 }
+/// `ClusterNode::get_offset()`
+#[inline]
+pub(crate) unsafe fn cluster_offset(c: *const u8) -> u64 {
+    offset_of(c)
+}
+/// `Cluster::lower_bound_key(RowKey key)`
+pub(crate) unsafe fn lower_bound_key(c: *const u8, key: u64) -> usize {
+    if keys_attached(c) {
+        return au::lower_bound(keys(c), key);
+    }
+    let sz = compact_size(c);
+    if key > sz as u64 {
+        sz
+    } else {
+        key as usize
+    }
+}
 /// `size_t(Array::get(0)) >> 1`
 #[inline]
 unsafe fn compact_size(c: *const u8) -> usize {

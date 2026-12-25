@@ -379,6 +379,37 @@ impl<const ES: usize> CxxVec<ES> {
         self.cap = new_start.add(len * ES);
     }
 
+    /// `push_back(const T&)` with a non-trivial copy: `construct` copies the
+    /// element into the slot it is given. When the vector is full the new
+    /// storage is allocated first, as `_M_realloc_append` does (it is freed
+    /// again if the copy throws); the old elements are then relocated.
+    pub(crate) unsafe fn push_with(&mut self, construct: impl FnOnce(*mut u8)) {
+        if self.end != self.cap {
+            construct(self.end);
+            self.end = self.end.add(ES);
+            return;
+        }
+        let len = self.grow_len(c"vector::_M_realloc_append");
+        let size = self.len();
+        struct G(*mut u8, usize);
+        impl Drop for G {
+            fn drop(&mut self) {
+                unsafe { operator_delete(self.0, self.1) }
+            }
+        }
+        let g = G(operator_new(len * ES), len * ES);
+        construct(g.0.add(size * ES));
+        let new_start = g.0;
+        core::mem::forget(g);
+        if size != 0 {
+            core::ptr::copy_nonoverlapping(self.begin, new_start, size * ES);
+        }
+        self.free_storage();
+        self.begin = new_start;
+        self.end = new_start.add((size + 1) * ES);
+        self.cap = new_start.add(len * ES);
+    }
+
     /// `push_back(v)`
     pub(crate) unsafe fn push(&mut self, v: &[u8; ES]) {
         if self.end == self.cap {
@@ -387,6 +418,38 @@ impl<const ES: usize> CxxVec<ES> {
             core::ptr::copy_nonoverlapping(v.as_ptr(), self.end, ES);
             self.end = self.end.add(ES);
         }
+    }
+
+    /// `insert(end(), first, last)` (`_M_range_insert` of a forward range
+    /// that does not alias the vector): in place when it fits, else
+    /// `size + max(size, n)` capped at `max_size()`.
+    pub(crate) unsafe fn append_range(&mut self, first: *const u8, last: *const u8) {
+        if first == last {
+            return;
+        }
+        let n = (last as usize - first as usize) / ES;
+        if (self.cap as usize - self.end as usize) / ES >= n {
+            core::ptr::copy_nonoverlapping(first, self.end, n * ES);
+            self.end = self.end.add(n * ES);
+            return;
+        }
+        let size = self.len();
+        if Self::MAX - size < n {
+            throw_length_error(c"vector::_M_range_insert".as_ptr().cast());
+        }
+        let mut len = size + core::cmp::max(size, n);
+        if len < size || len > Self::MAX {
+            len = Self::MAX;
+        }
+        let new_start = operator_new(len * ES);
+        if size != 0 {
+            core::ptr::copy_nonoverlapping(self.begin, new_start, size * ES);
+        }
+        core::ptr::copy_nonoverlapping(first, new_start.add(size * ES), n * ES);
+        self.free_storage();
+        self.begin = new_start;
+        self.end = new_start.add((size + n) * ES);
+        self.cap = new_start.add(len * ES);
     }
 
     /// `insert(begin() + pos, v)` (`v` does not alias the vector).
