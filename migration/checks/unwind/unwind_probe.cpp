@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <sstream>
+#include <regex>
 #include <filesystem>
 #include <iostream>
 #include <sys/personality.h>
@@ -20287,7 +20288,7 @@ static void query_flex_checks()
     report("invalid", [&] {
         void* sc = nullptr;
         yylex_init(&sc);
-        yy_scan_string("a == #", sc);
+        yy_buffer_state* ib = yy_scan_string("a == #", sc);
         try {
             drain(sc);
         }
@@ -20295,14 +20296,16 @@ static void query_flex_checks()
             std::printf("      %s [%s] leng %d\n", util::demangle(typeid(e).name()).c_str(), e.what(),
                         yyget_leng(sc));
         }
-        yy_scan_string("x ^", sc);
+        yy_delete_buffer(ib, sc);
+        ib = yy_scan_string("x ^", sc);
         try {
             drain(sc);
         }
         catch (const yy::parser::syntax_error& e) {
             std::printf("      syntax_error [%s]\n", e.what());
         }
-        yy_scan_string("\x01", sc);
+        yy_delete_buffer(ib, sc);
+        ib = yy_scan_string("\x01", sc);
         try {
             drain(sc);
         }
@@ -20402,9 +20405,17 @@ static void query_flex_checks()
     report("debug", [&] {
         char path[] = "/tmp/rflexXXXXXX";
         int fd = mkstemp(path);
+        if (fd < 0)
+            throw std::runtime_error("debug: mkstemp failed");
         std::fflush(stderr);
         int saved = dup(2);
-        dup2(fd, 2);
+        if (saved < 0 || dup2(fd, 2) < 0) {
+            if (saved >= 0)
+                close(saved);
+            close(fd);
+            unlink(path);
+            throw std::runtime_error("debug: stderr capture failed");
+        }
         void* sc = nullptr;
         yylex_init(&sc);
         yyset_debug(1, sc);
@@ -20445,6 +20456,438 @@ static void query_flex_checks()
         }
         catch (const std::exception& e) {
             std::printf("      %s\n", e.what());
+        }
+    });
+}
+
+// --- unit 133: parser/generated/query_bison.cpp ------------------------------
+
+// The parser's private members, reached through explicit instantiation
+// (which skips access checks; driver.hpp came in before `private` was
+// redefined).
+namespace bison_rob {
+template <typename Tag, typename Tag::type M>
+struct BisonRob {
+    friend typename Tag::type bison_get(Tag)
+    {
+        return M;
+    }
+};
+#define BISON_ROB(NAME, CLASS, TYPE, MEMBER)                                                                       \
+    struct NAME {                                                                                                  \
+        using type = TYPE CLASS::*;                                                                                \
+        friend type bison_get(NAME);                                                                               \
+    };                                                                                                             \
+    template struct BisonRob<NAME, &CLASS::MEMBER>;
+using namespace realm;
+using namespace realm::query_parser;
+BISON_ROB(TofV, TrueOrFalseNode, bool, true_or_false)
+BISON_ROB(CComp, ConstantNode, std::optional<ExpressionComparisonType>, m_comp_type)
+BISON_ROB(CTable, ConstantNode, std::optional<std::string>, m_target_table)
+BISON_ROB(CDecode, ConstantNode, std::string, m_decode_buffer)
+BISON_ROB(LComp, ListNode, util::Optional<ExpressionComparisonType>, m_comp_type)
+BISON_ROB(PIdent, PropertyNode, std::string, identifier)
+BISON_ROB(PathArg, PathNode, std::string, arg)
+BISON_ROB(PathBl, PathNode, std::string, backlink_str)
+BISON_ROB(PathBn, PathNode, int, backlink)
+BISON_ROB(AType, AggrNode, AggrNode::Type, type)
+BISON_ROB(AProp, AggrNode, PropertyNode*, property)
+BISON_ROB(LAName, LinkAggrNode, std::string, prop_name)
+BISON_ROB(DBuf, ParserDriver, std::string, parse_buffer)
+BISON_ROB(DErr, ParserDriver, std::string, error_string)
+BISON_ROB(DPErr, ParserDriver, bool, parse_error)
+BISON_ROB(DStore, ParserDriver::ParserNodeStore, std::vector<std::unique_ptr<ParserNode>>, m_store)
+#define BISON_ROBF(NAME, TYPE, MEMBER)                                                                         \
+    struct NAME {                                                                                                  \
+        using type = TYPE;                                                                                         \
+        friend type bison_get(NAME);                                                                               \
+    };                                                                                                             \
+    template struct BisonRob<NAME, &MEMBER>;
+BISON_ROBF(YTnamerr, std::string (*)(const char*), yy::parser::yytnamerr_)
+BISON_ROBF(YArgs, int (yy::parser::*)(const yy::parser::context&, yy::parser::symbol_kind_type*, int) const,
+           yy::parser::yy_syntax_error_arguments_)
+BISON_ROBF(YMsg, std::string (yy::parser::*)(const yy::parser::context&) const, yy::parser::yysyntax_error_)
+BISON_ROBF(YGoto, unsigned char (*)(unsigned char, int), yy::parser::yy_lr_goto_state_)
+BISON_ROBF(YPact, bool (*)(int), yy::parser::yy_pact_value_is_default_)
+BISON_ROBF(YTable, bool (*)(int), yy::parser::yy_table_value_is_error_)
+BISON_ROBF(YPop, void (yy::parser::*)(int), yy::parser::yypop_)
+} // namespace bison_rob
+#define BF(TAG) (bison_get(bison_rob::TAG{}))
+#define BR(obj, TAG) ((obj).*bison_get(bison_rob::TAG{}))
+
+// The parse tree, field by field.
+static void bison_dump(std::string& o, realm::query_parser::ParserNode* n);
+static void bison_dump_path(std::string& o, const realm::Path& p)
+{
+    o += "[";
+    for (auto& e : p) {
+        if (e.is_key())
+            o += "k'" + e.get_key() + "'";
+        else if (e.is_ndx())
+            o += "i" + std::to_string(e.get_ndx());
+        else if (e.is_all())
+            o += "*";
+        else
+            o += "?";
+        o += " ";
+    }
+    o += "]";
+}
+static void bison_dump(std::string& o, realm::query_parser::ParserNode* n)
+{
+    using namespace realm::query_parser;
+    auto opt = [](auto& v) { return v ? std::to_string(int(*v)) : std::string("-"); };
+    if (!n) {
+        o += "null";
+        return;
+    }
+    if (auto x = dynamic_cast<LogicalNode*>(n)) {
+        o += dynamic_cast<AndNode*>(n) ? "And(" : "Or(";
+        for (auto c : x->children) {
+            bison_dump(o, c);
+            o += ",";
+        }
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<NotNode*>(n)) {
+        o += "Not(";
+        bison_dump(o, x->query);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<TrueOrFalseNode*>(n)) {
+        o += BR(*x, TofV) ? "TRUE" : "FALSE";
+    }
+    else if (auto x = dynamic_cast<EqualityNode*>(n)) {
+        o += "Eq" + std::to_string(int(x->op)) + (x->case_sensitive ? "" : "[c]") + "(";
+        bison_dump(o, x->values[0]);
+        o += ",";
+        bison_dump(o, x->values[1]);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<RelationalNode*>(n)) {
+        o += "Rel" + std::to_string(int(x->op)) + "(";
+        bison_dump(o, x->values[0]);
+        o += ",";
+        bison_dump(o, x->values[1]);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<StringOpsNode*>(n)) {
+        o += "Str" + std::to_string(int(x->op)) + (x->case_sensitive ? "" : "[c]") + "(";
+        bison_dump(o, x->values[0]);
+        o += ",";
+        bison_dump(o, x->values[1]);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<BetweenNode*>(n)) {
+        o += "Between(";
+        bison_dump(o, x->prop);
+        o += ",";
+        bison_dump(o, x->limits);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<GeoWithinNode*>(n)) {
+        o += "GeoWithin(";
+        bison_dump(o, x->prop);
+        o += ",";
+        bison_dump(o, x->geo);
+        o += ",'" + x->argument + "')";
+    }
+    else if (auto x = dynamic_cast<OperationNode*>(n)) {
+        o += std::string("Op") + x->m_op + "(";
+        bison_dump(o, x->m_left);
+        o += ",";
+        bison_dump(o, x->m_right);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<ConstantNode*>(n)) {
+        o += "C" + std::to_string(int(x->type)) + "'" + x->text + "'" + opt(BR(*x, CComp));
+        if (BR(*x, CTable))
+            o += "@'" + *BR(*x, CTable) + "'";
+        if (!BR(*x, CDecode).empty())
+            o += "!";
+    }
+    else if (auto x = dynamic_cast<ListNode*>(n)) {
+        o += "List" + opt(BR(*x, LComp)) + "{";
+        for (auto c : x->elements) {
+            bison_dump(o, c);
+            o += ",";
+        }
+        o += "}";
+    }
+    else if (auto x = dynamic_cast<PropertyNode*>(n)) {
+        o += "Prop" + opt(x->comp_type) + "(";
+        bison_dump(o, x->path);
+        o += ",";
+        bison_dump(o, x->post_op);
+        o += ")";
+        if (!BR(*x, PIdent).empty())
+            o += "!";
+    }
+    else if (auto x = dynamic_cast<PathNode*>(n)) {
+        o += "Path";
+        bison_dump_path(o, x->path_elems);
+        o += "'" + BR(*x, PathArg) + "''" + BR(*x, PathBl) + "'" + std::to_string(BR(*x, PathBn));
+    }
+    else if (auto x = dynamic_cast<PostOpNode*>(n)) {
+        o += "Post" + std::to_string(int(x->op_type)) + "'" + x->op_name + "'";
+    }
+    else if (auto x = dynamic_cast<LinkAggrNode*>(n)) {
+        o += "LinkAggr" + std::to_string(int(BR(*x, AType))) + "(";
+        bison_dump(o, BR(*x, AProp));
+        o += ",'" + BR(*x, LAName) + "')";
+    }
+    else if (auto x = dynamic_cast<ListAggrNode*>(n)) {
+        o += "ListAggr" + std::to_string(int(BR(*x, AType))) + "(";
+        bison_dump(o, BR(*x, AProp));
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<SubqueryNode*>(n)) {
+        o += "Subq(";
+        bison_dump(o, x->prop);
+        o += ",'" + x->variable_name + "',";
+        bison_dump(o, x->subquery);
+        o += ")";
+    }
+    else if (auto x = dynamic_cast<GeospatialNode*>(n)) {
+        o += "Geo" + std::to_string(int(x->m_geo.get_type())) + "{";
+        for (auto& l : x->m_points) {
+            for (auto& p : l)
+                o += realm::util::format("(%1 %2 %3)", p.longitude, p.latitude, p.get_altitude().value_or(-999));
+            o += ";";
+        }
+        o += "}";
+    }
+    else if (auto x = dynamic_cast<DescriptorOrderingNode*>(n)) {
+        o += "Ord{";
+        for (auto d : x->orderings) {
+            bison_dump(o, d);
+            o += ",";
+        }
+        o += "}";
+    }
+    else if (auto x = dynamic_cast<DescriptorNode*>(n)) {
+        o += "Desc" + std::to_string(int(x->type)) + "(";
+        for (auto& c : x->columns)
+            bison_dump_path(o, c);
+        o += " asc";
+        for (bool b : x->ascending)
+            o += b ? "1" : "0";
+        o += " lim" + std::to_string(x->limit) + ")";
+    }
+    else {
+        o += "?" + realm::util::demangle(typeid(*n).name());
+    }
+}
+
+// Runs the grammar on `q` through a parser object of our own, with the
+// debug trace (if asked) going to a string. Pointer values are masked.
+static void bison_run(realm::query_parser::ParserDriver& drv, const std::string& q, int debug)
+{
+    BR(drv, DBuf).append(q);
+    BR(drv, DBuf).append("\0\0", 2);
+    drv.scan_begin(drv.m_yyscanner, false);
+    std::ostringstream os;
+    yy::parser p(drv, drv.m_yyscanner);
+    std::printf("      level %d stream %d\n", p.debug_level(), &p.debug_stream() == &std::cerr);
+    p.set_debug_level(debug);
+    p.set_debug_stream(os);
+    int res = p();
+    std::string trace = std::regex_replace(os.str(), std::regex("0x[0-9a-f]+"), "0x?");
+    std::printf("      res %d err %d '%s'\n%s", res, int(BR(drv, DPErr)), BR(drv, DErr).c_str(), trace.c_str());
+}
+
+static void query_bison_checks()
+{
+    using namespace realm;
+    using namespace realm::query_parser;
+    std::printf("query_bison:\n");
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    // Parse one query with a driver of our own: the tree and the node store.
+    auto tree = [](const std::string& q) {
+        ParserDriver drv;
+        try {
+            drv.parse(q);
+        }
+        catch (const std::exception& e) {
+            std::printf("      %s [%s] store %zu\n", util::demangle(typeid(e).name()).c_str(), e.what(),
+                        BR(drv.m_parse_nodes, DStore).size());
+            return;
+        }
+        std::string o;
+        bison_dump(o, drv.result);
+        o += " | ";
+        bison_dump(o, drv.ordering);
+        std::string kinds;
+        for (auto& n : BR(drv.m_parse_nodes, DStore))
+            kinds += realm::util::demangle(typeid(*n).name()).substr(20, 6) + " ";
+        std::printf("      %s\n      store %zu: %s\n", o.c_str(), BR(drv.m_parse_nodes, DStore).size(), kinds.c_str());
+    };
+    auto many = [&](const char* what, std::vector<std::string> qs) {
+        report(what, [&] {
+            for (auto& q : qs)
+                tree(q);
+        });
+    };
+    many("logic", {"a == 1", "a = 2 && b != 'x'", "a > 1 || b <= 2.5 and not c >= -3", "!(a < 4)", "NOT NOT a =< 1",
+                   "TRUEPREDICATE", "falsepredicate", "a <> 1 OR b => 2 AND (c == 3 || d == 4)"});
+    many("strings", {"a ==[c] 'x'", "s beginswith 'a'", "s ENDSWITH[c] \"b\"", "s contains 'c'", "s LIKE[c] 'd*'",
+                     "s TEXT 'e f'", "s fulltext 'g'", "s BETWEEN {1, 2}", "s != [c] 'q'", "s IN {'a', 'b'}"});
+    many("arithmetic", {"a + b * 2 - c / 3 > (d - 1)", "(a) == (b)", "(a + 1) * (b - 2) / 3 == 4", "((1)) == a"});
+    many("lists", {"a in {1,2,3}", "ANY a == 1", "ALL list.x > 2", "NONE x == 3", "a == ANY {1, 2}",
+                   "a IN ALL {}", "a == NONE {null, true}", "SOME a.b == 1", "{} == a", "a == {1, {2}}"});
+    many("constants", {"a == inf", "a == -infinity", "a == +inf", "a == nan", "a == B64\"aGVsbG8=\"",
+                       "a == 1.5e3", "a == -.5", "a == T12:34", "a == 2021-01-02@03:04:05",
+                       "a == 2021-01-02T03:04:05:678", "a == L3:4", "a == O12", "a == true", "a == FALSE",
+                       "a == NULL", "a == nil", "a == $0", "a == ANY $1", "a == ALL $2", "a == obj(\"Person\", 12)",
+                       "a == obj('T', $0)", "a == obj('', 1)", "a == bin('abc')", "a == binary(B64\"aGk=\")",
+                       "a == 0x1F", "a == 12345678901234567890", "a == -12",
+                       "a == uuid(3b241101-e2bb-4255-8caf-4136c566a962)", "a == oid(5f0f3ebd2d5e5a0e1c3e7a4b)",
+                       "a == 'a string longer than sixteen'", "a == \"esc\\\"aped\""});
+    many("paths", {"a.b.c == 1", "a[0] == 1", "a[FIRST] == 1", "a[last] == 1", "a[*] == 1", "a['key'] == 1",
+                   "a[\"k\"].b == 2", "a[$0] == 1", "a[''] == 1", "a[0x10] == 1", "a[SIZE] == 3", "a[size] == 2",
+                   "a.@size == 1", "a.@count > 1", "a.@type == 'int'", "$K0 == 1", "$K1.x == 2",
+                   "a.b[1][2].c[*].d == 1", "a['a key longer than sixteen chars'] == 1"});
+    many("backlinks", {"@links.T.col.x == 1", "@links.T.col.@count > 0", "a.@links.T.c.d == 1",
+                       "@links.T.col == 1", "@links.@count > 0", "a.@links.@count == 0",
+                       "@links.Table_name_long_enough.column_name_long_enough == 1", "@links[0] == 1",
+                       "@links.T[0] == 1", "a.@links.T.c[*] == 1", "x.@links.Table.column.@links.U.v.w == 2"});
+    many("keywords as ids", {"beginswith == 1", "endswith.contains.like == 1", "between == 1", "sort.limit == 2",
+                             "distinct.ascending.descending == 1", "in == 1", "fulltext == 2", "binary == 3",
+                             "first.last.size == 4", "FIRST == 1", "a.SIZE == 1", "@links.sort.limit == 1"});
+    many("aggregates", {"list.@max > 1", "items.@sum.price > 2", "items.@avg.x == 1", "items.@min.y < 0",
+                        "items.@average.z != 1", "a.b.@max.c == 1", "ANY items.@sum.p > 1"});
+    many("subquery", {"SUBQUERY(items, $x, $x.price > 5 && $x.name == 'a').@count > 1",
+                      "subquery(a.b, $y, NOT $y.c == 1).@size == 0", "SUBQUERY(items, $x, TRUEPREDICATE).@count > 0",
+                      "SUBQUERY(items, $x, $x.price > 5).@sum > 1"});
+    many("geo", {"loc GEOWITHIN geoBox([1,2],[3,4])", "loc geowithin geoCircle([1.5, -2], 0.5)",
+                 "loc geowithin geoPolygon({[0,0],[1,0],[1,1],[0,0]}, {[0.1,0.1],[0.2,0.1],[0.2,0.2],[0.1,0.1]})",
+                 "loc geowithin $0", "loc geowithin geobox([1,2,3.5],[3,4])", "loc geowithin geocircle([1,2],$0)",
+                 "loc geowithin geocircle([$0,$1],1)", "loc geowithin geocircle([0x10, 7],1)", "loc geowithin geoCircle([1.5, 2], 0.5)",
+                 "loc geowithin geoCircle([10, 7.25], 3)",
+                 "loc geowithin geoPolygon({[0,0],[1,0],[0,0]})", "ANY loc geowithin geobox([1,2],[3,4])"});
+    many("post query", {"TRUEPREDICATE SORT(a ASC, b.c DESC) DISTINCT(a, b) LIMIT(5) SORT(x ascending)",
+                        "a == 1 LIMIT(0x10)", "a == 1 SORT(a DESCENDING) SORT(b ASCENDING)",
+                        "TRUEPREDICATE DISTINCT(a.b.c, d[0], e['k'])",
+                        "TRUEPREDICATE SORT(a ASC, b ASC, c DESC, d ASC, e DESC, f ASC, g DESC, h ASC, i DESC, j ASC)",
+                        "TRUEPREDICATE LIMIT(99999999999999999999)", "TRUEPREDICATE SORT(@links.T.c.d ASC)"});
+    many("errors", {"", " ", "a ==", "a == 1 &&", "(a == 1", "a == #", "== 1", "a = 1 b = 2", "SORT(a)",
+                    "a[1.5] == 1", "a == 1 LIMIT(x)", "a.b. == 1", "a == 1 SORT(a)", "a == obj(1, 2)",
+                    "a == {1, b}", "a geowithin geobox([1],[2])", "SUBQUERY(a, x, b == 1).@count > 0",
+                    "a == 1 ) && b == 2", "a == )", "a.@max == 1 2", "@links.x.y.z[1] == 1",
+                    "a == 'unterminated", "a == 1 /* c */", "a ===  1", "{1} BETWEEN {1, 2}",
+                    "TRUEPREDICATE SORT(a ASC b DESC)"});
+    report("deep", [&] {
+        std::string q = std::string(300, '(') + "a == 1" + std::string(300, ')');
+        tree(q);
+        std::string n;
+        for (int i = 0; i < 250; ++i)
+            n += "!";
+        tree(n + "a == 1");
+        std::string chain = "a == 0";
+        for (int i = 1; i < 120; ++i)
+            chain += (i % 3 ? " || a == " : " && a == ") + std::to_string(i);
+        tree(chain);
+        std::string list = "a IN {";
+        for (int i = 0; i < 150; ++i)
+            list += (i ? ", " : "") + std::to_string(i);
+        tree(list + "}");
+        std::string path = "a";
+        for (int i = 0; i < 70; ++i)
+            path += i % 2 ? ".b" : "[3]";
+        tree(path + " == 1");
+        std::string arith = "1";
+        for (int i = 0; i < 230; ++i)
+            arith = "(" + arith + " + a)";
+        tree(arith + " == 2");
+    });
+    report("debug trace", [&] {
+        for (const char* q : {"a == 1 SORT(b DESC)", "loc geowithin geobox([1,2,3],[3,4.5])",
+                              "loc geowithin geocircle([1,2],0.5)", "a == ) && b", "@links.x[0] == 1",
+                              "a[2] ==[c] 'x' && ANY b.@sum.c > 1.5 || c.@size BETWEEN {1, 2}", "x == #",
+                              "a == 1 2", "a == {} LIMIT(3) DISTINCT(c)", "TRUEPREDICATE", ""}) {
+            ParserDriver drv;
+            bison_run(drv, q, 1);
+        }
+        ParserDriver drv;
+        bison_run(drv, "a == 1 && (b == 2", 0);
+    });
+    report("parser api", [&] {
+        ParserDriver drv;
+        BR(drv, DBuf).assign("a == 1\0\0", 8);
+        drv.scan_begin(drv.m_yyscanner, false);
+        yy::parser p(drv, drv.m_yyscanner);
+        std::printf("      parse %d\n", p.parse());
+        yy::parser::symbol_type la;
+        std::string names;
+        for (int k = 0; k < 114; ++k)
+            names += yy::parser::symbol_name(yy::parser::symbol_kind_type(k)) + "|";
+        std::printf("      %s\n", names.c_str());
+        for (const char* s : {"\"a\\\\b\"", "\"it's\"", "\"x,y\"", "\"\\n\"", "plain", "\"\"", "\"a,b\"", "\"a\\\\\"",
+                              "\"a longer quoted name than sixteen\""})
+            std::printf("      tnamerr '%s'\n", BF(YTnamerr)(s).c_str());
+        // After a parse the stack holds the start state only.
+        for (int len : {0, 1, 2, 5}) {
+            std::vector<yy::parser::symbol_kind_type> arg(6, yy::parser::symbol_kind_type(-7));
+            yy::parser::context ctx(p, la);
+            int n = ctx.expected_tokens(len == 0 ? nullptr : arg.data(), len == 1 ? 0 : len);
+            std::printf("      expected %d: %d [%d %d %d %d %d %d] token %d\n", len, n, arg[0], arg[1], arg[2], arg[3],
+                        arg[4], arg[5], int(ctx.token()));
+        }
+        for (auto tok : {yy::parser::symbol_type(yy::parser::token::TOK_ID, std::string("ident")),
+                         yy::parser::symbol_type(yy::parser::token::TOK_END), yy::parser::symbol_type()}) {
+            yy::parser::context ctx2(p, tok);
+            yy::parser::symbol_kind_type arg[5] = {};
+            std::printf("      args %d [%d %d] msg '%s'\n", (p.*BF(YArgs))(ctx2, arg, 5), arg[0], arg[1],
+                        (p.*BF(YMsg))(ctx2).c_str());
+            std::printf("      args null %d\n", (p.*BF(YArgs))(ctx2, nullptr, 5));
+        }
+        std::printf("     ");
+        for (int s : {0, 3, 70, 120, 200})
+            for (int k : {78, 80, 90, 113})
+                std::printf(" %d", int(BF(YGoto)((unsigned char)s, k)));
+        std::printf("\n      %d %d %d %d\n", BF(YPact)(-160), BF(YPact)(-1), BF(YTable)(-1), BF(YTable)(0));
+        p.error(yy::parser::syntax_error("a syntax error message, longer"));
+        std::printf("      '%s' %d\n", BR(drv, DErr).c_str(), int(BR(drv, DPErr)));
+        try {
+            throw yy::parser::syntax_error("thrown");
+        }
+        catch (const std::runtime_error& e) {
+            std::printf("      caught %s %s\n", realm::util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+        auto heap = std::make_unique<yy::parser>(drv, drv.m_yyscanner);
+        heap.reset();
+        (p.*BF(YPop))(0);
+    });
+    report("queries", [&] {
+        Group g;
+        TableRef t = g.add_table("class_T");
+        ColKey ci = t->add_column(type_Int, "i");
+        t->add_column(type_String, "s");
+        t->add_column_list(type_Int, "li");
+        for (int i = 0; i < 4; ++i)
+            t->create_object().set(ci, i);
+        std::vector<Mixed> args{Mixed(2), Mixed(3)};
+        for (const char* q : {"i > $0 && s == nil", "li.@max > 1 || i IN {1, 3}", "ANY li == $1",
+                              "TRUEPREDICATE SORT(i DESC) LIMIT($0)", "i == 1 SORT(s ASC) DISTINCT(i) LIMIT(2)",
+                              "i + 1 == 2", "@links.class_T.x == 1", "nosuch == 1"}) {
+            try {
+                std::printf("      %zu\n", t->query(q, args).count());
+            }
+            catch (const std::exception& e) {
+                std::printf("      %s\n", e.what());
+            }
         }
     });
 }
@@ -20665,6 +21108,7 @@ int main()
     results_checks();
     keypath_mapping_checks();
     query_flex_checks();
+    query_bison_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
