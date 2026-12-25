@@ -150,22 +150,22 @@ unsafe fn throw_mapping_error<const N: usize>(fmt: &core::ffi::CStr, values: imp
 
 /// A `std::string` built in place in this buffer (never moved once armed),
 /// destroyed when dropped if armed.
-struct StrGuard {
+pub(super) struct StrGuard {
     buf: [u64; L::StdString_SIZE / 8],
     armed: bool,
 }
 impl StrGuard {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         StrGuard { buf: [0; L::StdString_SIZE / 8], armed: false }
     }
-    fn p(&mut self) -> *mut u8 {
+    pub(super) fn p(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr().cast()
     }
-    fn arm(&mut self) {
+    pub(super) fn arm(&mut self) {
         self.armed = true;
     }
     /// Destroy now, in place (`drop(x)` would move the string first).
-    fn destroy(&mut self) {
+    pub(super) fn destroy(&mut self) {
         if self.armed {
             self.armed = false;
             unsafe { std_string_dispose(self.p()) }
@@ -196,7 +196,7 @@ unsafe fn string_copy(dst: *mut u8, src: *const u8) {
 
 /// `std::string(data, size)` from a `string_view` or `StringData`: a null
 /// pointer with a nonzero size throws, as libstdc++ does.
-unsafe fn string_from_raw(dst: *mut u8, data: *const u8, size: usize) {
+pub(super) unsafe fn string_from_raw(dst: *mut u8, data: *const u8, size: usize) {
     if data.is_null() {
         if size != 0 {
             throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
@@ -208,7 +208,7 @@ unsafe fn string_from_raw(dst: *mut u8, data: *const u8, size: usize) {
 }
 
 /// `std::string(std::string&&)`: the source is left empty and local.
-unsafe fn string_move(dst: *mut u8, src: *mut u8) {
+pub(super) unsafe fn string_move(dst: *mut u8, src: *mut u8) {
     let dst_local = dst.add(L::StdString_local_buf);
     let src_local = src.add(L::StdString_local_buf);
     let p = *(src.add(L::StdString_ptr) as *const *mut u8);

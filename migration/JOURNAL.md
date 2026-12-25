@@ -5672,3 +5672,50 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   null `string_view`, 70-byte names), real queries through the driver with
   property and `@links` class aliases, and a stale table ref.
 - Negative controls: 10 of 10 caught (loop limit off by one, alias==real check, temp free order, class-name truncation, has_mapping empty shortcut, remove result, class prefix, value copy instead of move, get_mapping key lifetime, move-assign vs copy).
+
+## Unit 132 — parser/generated/query_flex.cpp
+
+- The flex scanner is generated code: 1.4k lines of DFA tables plus the flex
+  skeleton. `migration/tools/gen_flex_tables.py` reads the oracle's
+  `query_flex.cpp` and `query_bison.hpp` and writes `parser/flex_tables.rs`
+  (yy_accept/ec/meta/base/def/nxt/chk, rule line numbers, a per-rule action
+  table and bison's `yytranslate_` table). Regenerate it if the grammar changes;
+  never edit it by hand.
+- `yylex` returns `yy::parser::symbol_type` by sret: 64 bytes, align 16, kind
+  (`yytranslate_(token)`) at 0, a 32-byte value buffer at 0x10 and the
+  `yytypeid_` pointer at 0x30. Tokens without a value zero the buffer and leave
+  the typeid null; every valued token holds a `std::string` and points the typeid
+  at `typeid(std::string)`.
+- `typeid(std::string)` and its name were defined only by query_flex.o in the
+  oracle link, so they are weak comdat data in `global_asm` now.
+- The invalid-character rule builds `std::string(yytext)`, inserts
+  `"invalid character: "` at 0, moves it into a second string and constructs a
+  `syntax_error` (runtime_error) from it. The first port called libstdc++'s
+  out-of-line `string::insert(size_t, const char*)`; in the unwind probe's link
+  that instantiation resolved from query_flex.o and pulled the whole C++ object
+  back in (duplicate definitions). The insert is now `serializer::s_prepend`.
+- flex allocates with `malloc`/`realloc`, which the probe's alloc log does not
+  see. The first control run missed buffer-stack growth, read-chunk size and
+  buffer growth. The probe now mirrors `yy_buffer_state` and the head of
+  `yyguts_t` and prints stack top/max, buf_size and n_chars at fixed points.
+- Probe trap: `yy_scan_string` replaces the current buffer, so pushing the
+  buffer it returns puts it on the stack twice; the oracle double-freed under
+  gdb. Pushed buffers come from `yy_create_buffer(fmemopen(...))`.
+- `yy_scan_buffer` never sets `yy_bs_lineno`/`yy_bs_column`; printing them reads
+  uninitialised heap.
+- Probe `query_flex_checks()`: every keyword and operator, numbers, dates,
+  uuid/oid, B64, escaped strings and identifiers, UTF-8, long values, embedded
+  NULs through `yy_scan_buffer`, invalid characters (including one past the
+  printable range), switching and flushing buffers, FILE input past 16 KiB with
+  a 20 KB string token (buffer doubling), `yyrestart`, an interactive buffer
+  (line-at-a-time `getc`), 11 pushed buffers, flex debug output to stderr, and
+  queries through `Table::query` for `scan_begin`.
+- Negative controls: 10 of 13 caught (stack grow size, read chunk, buffer growth
+  factor, scan_bytes size, skip rule, prefix text, debug message, meta-state
+  test, initial buffer size, interactive newline). 3 equivalent: destroying a
+  moved-from SSO string, `yytranslate_` for tokens past the table (none exist),
+  and `yy_at_bol` (no rule is anchored with `^`).
+- Also fixed a flaky probe case from unit 128: "compact on launch" created,
+  closed and tore down the coordinator inside the alloc log, and the helper
+  threads' frees raced the main thread's (swapped `-29 -64`, about one run in
+  three today). The setup and the final release now happen outside the log.
