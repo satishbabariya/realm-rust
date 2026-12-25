@@ -228,8 +228,6 @@ extern "C-unwind" {
     fn table_view_copy(dst: *mut u8, src: *const u8);
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt6vectorIN5realm17ExtendedColumnKeyESaIS1_EED1Ev"]
-    fn vec_eck_d1(v: *mut u8);
 }
 
 extern "C" {
@@ -944,7 +942,7 @@ impl Drop for ColumnPath {
     fn drop(&mut self) {
         unsafe {
             crate::sort_descriptor::vveck_destroy(self.outer.as_mut_ptr().cast());
-            vec_eck_d1(self.inner.as_mut_ptr().cast());
+            crate::sort_descriptor::veck_destroy(self.inner.as_mut_ptr().cast());
         }
     }
 }

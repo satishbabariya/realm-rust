@@ -17,6 +17,7 @@ pub mod list_notifier;
 pub mod collection;
 pub mod list;
 pub mod dictionary;
+pub mod results;
 pub mod results_notifier;
 pub mod set;
 pub mod collection_notifier;
