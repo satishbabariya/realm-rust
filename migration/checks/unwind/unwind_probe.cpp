@@ -19481,6 +19481,18 @@ static void realm_coordinator_checks()
     // message length, so keep info messages unformatted for this case.
     auto level = util::Logger::get_default_logger()->get_level_threshold();
     util::Logger::get_default_logger()->set_level_threshold(util::Logger::Level::warn);
+    // The file is created, closed and the coordinator torn down outside the
+    // alloc log: tearing down the last coordinator races its helper threads'
+    // frees against the main thread's (seen as swapped -29/-64 frees). The
+    // reopened Realm is likewise released after the log ends.
+    std::shared_ptr<Realm> compacted;
+    {
+        RealmConfig c = base("compact.realm");
+        c.schema = schema;
+        auto r = Realm::get_shared_realm(c);
+        r->close();
+    }
+    RealmCoordinator::clear_cache();
     report("compact on launch", [&] {
         RealmConfig c = base("compact.realm");
         c.schema = schema;
@@ -19489,14 +19501,10 @@ static void realm_coordinator_checks()
             ++asked;
             return total > used;
         };
-        {
-            auto r = Realm::get_shared_realm(c);
-            r->close();
-        }
-        RealmCoordinator::clear_cache();
-        auto r = Realm::get_shared_realm(c);
+        compacted = Realm::get_shared_realm(c);
         std::printf("      asked %d\n", asked);
     });
+    compacted.reset();
     util::Logger::get_default_logger()->set_level_threshold(level);
     report("reset file mode", [&] {
         RealmConfig c = base("reset.realm");
@@ -20151,6 +20159,296 @@ static void keypath_mapping_checks()
     }
 }
 
+#include <realm/parser/driver.hpp>
+#include <realm/parser/generated/query_bison.hpp>
+#include <unistd.h>
+
+struct yy_buffer_state;
+yy::parser::symbol_type yylex(void* yyscanner);
+int yylex_init(void** scanner);
+int yylex_init_extra(void* extra, void** scanner);
+int yylex_destroy(void* scanner);
+yy_buffer_state* yy_scan_string(const char* str, void* scanner);
+yy_buffer_state* yy_scan_bytes(const char* bytes, int len, void* scanner);
+yy_buffer_state* yy_scan_buffer(char* base, size_t size, void* scanner);
+yy_buffer_state* yy_create_buffer(FILE* file, int size, void* scanner);
+void yy_delete_buffer(yy_buffer_state* b, void* scanner);
+void yy_flush_buffer(yy_buffer_state* b, void* scanner);
+void yy_switch_to_buffer(yy_buffer_state* b, void* scanner);
+void yypush_buffer_state(yy_buffer_state* b, void* scanner);
+void yypop_buffer_state(void* scanner);
+void yyrestart(FILE* f, void* scanner);
+void* yyget_extra(void* scanner);
+void yyset_extra(void* extra, void* scanner);
+int yyget_lineno(void* scanner);
+void yyset_lineno(int n, void* scanner);
+int yyget_column(void* scanner);
+void yyset_column(int n, void* scanner);
+FILE* yyget_in(void* scanner);
+void yyset_in(FILE* f, void* scanner);
+FILE* yyget_out(void* scanner);
+void yyset_out(FILE* f, void* scanner);
+int yyget_leng(void* scanner);
+char* yyget_text(void* scanner);
+int yyget_debug(void* scanner);
+void yyset_debug(int d, void* scanner);
+
+// Mirrors of the flex-generated structs (query_flex.cpp), read only, so the
+// probe can see buffer sizes: flex allocates with malloc, which the alloc log
+// does not record.
+struct FlexBufMirror {
+    FILE* input_file;
+    char* ch_buf;
+    char* buf_pos;
+    int buf_size;
+    int n_chars;
+    int is_our_buffer, is_interactive, at_bol, bs_lineno, bs_column, fill_buffer, buffer_status;
+};
+struct FlexGutsHead {
+    void* extra;
+    FILE* in;
+    FILE* out;
+    size_t stack_top;
+    size_t stack_max;
+    FlexBufMirror** stack;
+};
+static void flex_state(const char* what, void* sc)
+{
+    auto g = static_cast<FlexGutsHead*>(sc);
+    std::printf("      %s: stack %zu/%zu", what, g->stack_top, g->stack_max);
+    if (g->stack && g->stack[g->stack_top]) {
+        auto b = g->stack[g->stack_top];
+        std::printf(" buf_size %d n_chars %d our %d interactive %d", b->buf_size, b->n_chars, b->is_our_buffer,
+                    b->is_interactive);
+    }
+    std::printf("\n");
+}
+
+static void query_flex_checks()
+{
+    using namespace realm;
+    std::printf("query_flex:\n");
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    // All tokens of the current buffer, one line.
+    auto drain = [](void* sc, int max = 400) {
+        std::string out;
+        for (int i = 0; i < max; ++i) {
+            yy::parser::symbol_type t = yylex(sc);
+            int k = int(t.kind());
+            out += std::to_string(k);
+            if (k >= int(yy::parser::symbol_kind::SYM_ID) && k <= int(yy::parser::symbol_kind::SYM_BACKLINK))
+                out += "'" + t.value.as<std::string>() + "'";
+            out += " ";
+            if (k == 0)
+                break;
+        }
+        std::printf("      %s\n", out.c_str());
+    };
+    const char* all_tokens =
+        "a + b - c * d / e == f = g in h IN i != j <> k < l > m [ ] , ( ) { } . <= =< >= => && and AND || or OR "
+        "! not NOT any ANY some SOME all ALL none NONE beginswith ENDSWITH Contains text LIKE between geowithin "
+        "TRUEPREDICATE falsepredicate sort distinct limit bin binary obj asc ascending desc descending subquery "
+        "geobox geopolygon geocircle @size @count @max @min @sum @avg @links @type @keys @values FIRST first LAST "
+        "last SIZE size [c] true TRUE false FALSE inf -infinity +nan NULL nil "
+        "uuid(3b241101-e2bb-4255-8caf-4136c566a962) oid(5f0f3ebd2d5e5a0e1c3e7a4b) T12:34 2021-01-02@03:04:05 "
+        "2021-01-02T03:04:05:678 O12 L3:4 123 $0 $K1 -45 0x1F 1.5 2e10f -.5e-3 B64\"aGVsbG8=\" \"str\\\"ing\" "
+        "'sq\\u00e9' an_identifier_longer_than_fifteen with\\ space caf\xc3\xa9 $dollar";
+    report("tokens", [&] {
+        void* sc = nullptr;
+        std::printf("      init %d\n", yylex_init(&sc));
+        yy_scan_string(all_tokens, sc);
+        drain(sc);
+        // lineno/column are not printed: yy_scan_buffer never initialises them.
+        std::printf("      leng %d text '%s'\n", yyget_leng(sc), yyget_text(sc));
+        yylex_destroy(sc);
+    });
+    report("long strings", [&] {
+        void* sc = nullptr;
+        yylex_init_extra((void*)0x1234, &sc);
+        std::printf("      extra %p\n", yyget_extra(sc));
+        std::string q = "\"" + std::string(40, 'x') + "\" " + std::string(30, 'y') + " 12345678901234567890 '" +
+                        std::string(17, 'z') + "' @links uuid(00000000-0000-0000-0000-000000000000)";
+        yy_scan_bytes(q.data(), int(q.size()), sc);
+        drain(sc);
+        yylex_destroy(sc);
+    });
+    report("invalid", [&] {
+        void* sc = nullptr;
+        yylex_init(&sc);
+        yy_scan_string("a == #", sc);
+        try {
+            drain(sc);
+        }
+        catch (const std::exception& e) {
+            std::printf("      %s [%s] leng %d\n", util::demangle(typeid(e).name()).c_str(), e.what(),
+                        yyget_leng(sc));
+        }
+        yy_scan_string("x ^", sc);
+        try {
+            drain(sc);
+        }
+        catch (const yy::parser::syntax_error& e) {
+            std::printf("      syntax_error [%s]\n", e.what());
+        }
+        yy_scan_string("\x01", sc);
+        try {
+            drain(sc);
+        }
+        catch (const std::exception& e) {
+            std::printf("      [%zu] %s\n", std::strlen(e.what()), e.what() + 19);
+        }
+        yylex_destroy(sc);
+    });
+    report("nul and buffers", [&] {
+        void* sc = nullptr;
+        yylex_init(&sc);
+        char buf[] = {'a', ' ', 'b', '\0', 'c', ' ', '1', '\0', '\0'};
+        auto b = yy_scan_buffer(buf, sizeof(buf), sc);
+        std::printf("      bad %d\n", yy_scan_buffer(buf, 1, sc) == nullptr);
+        try {
+            drain(sc);
+        }
+        catch (const std::exception& e) {
+            std::printf("      [%zu]\n", std::strlen(e.what()));
+        }
+        yy_delete_buffer(b, sc);
+        auto b1 = yy_scan_string("one two", sc);
+        yy::parser::symbol_type t1 = yylex(sc);
+        std::printf("      first %s\n", t1.value.as<std::string>().c_str());
+        // yy_scan_string replaces the current buffer (b1 stays allocated).
+        auto b2 = yy_scan_string("@max 3", sc);
+        drain(sc);
+        yy_switch_to_buffer(b1, sc);
+        drain(sc);
+        yy_delete_buffer(b2, sc);
+        yy_flush_buffer(b1, sc);
+        drain(sc);
+        yyset_lineno(7, sc);
+        yyset_column(9, sc);
+        std::printf("      lineno %d col %d\n", yyget_lineno(sc), yyget_column(sc));
+        yylex_destroy(sc);
+    });
+    report("file input", [&] {
+        // Input through a FILE: yy_get_next_buffer reads, moves and grows.
+        std::string big;
+        for (int i = 0; i < 3000; ++i)
+            big += "name_" + std::to_string(i) + " == " + std::to_string(i * 7) + " && ";
+        big += "\"" + std::string(20000, 's') + "\" last";
+        FILE* f = fmemopen(big.data(), big.size(), "r");
+        void* sc = nullptr;
+        yylex_init(&sc);
+        yyset_in(f, sc);
+        std::printf("      in set %d out %d\n", yyget_in(sc) == f, yyget_out(sc) == nullptr);
+        std::string sum;
+        size_t n = 0, strsize = 0;
+        unsigned long h = 0;
+        for (;;) {
+            yy::parser::symbol_type t = yylex(sc);
+            int k = int(t.kind());
+            if (n == 0 || n == 5000 || k == int(yy::parser::symbol_kind::SYM_STRING))
+                flex_state(n == 0 ? "first" : k == 0 ? "end" : "at", sc);
+            ++n;
+            h = h * 31 + unsigned(k);
+            if (k == int(yy::parser::symbol_kind::SYM_STRING))
+                strsize = t.value.as<std::string>().size();
+            if (k == 0)
+                break;
+        }
+        std::printf("      tokens %zu hash %lx string %zu out %d\n", n, h, strsize, yyget_out(sc) == stdout);
+        FILE* f2 = fmemopen((void*)"x < 2", 5, "r");
+        yyrestart(f2, sc);
+        drain(sc);
+        flex_state("restart", sc);
+        // Interactive buffers read one line at a time through getc.
+        FILE* f3 = fmemopen((void*)"a = x\nb\n\"cc\"", 12, "r");
+        auto ib = yy_create_buffer(f3, 16, sc);
+        reinterpret_cast<FlexBufMirror*>(ib)->is_interactive = 1;
+        yypush_buffer_state(ib, sc);
+        drain(sc);
+        flex_state("interactive", sc);
+        yypop_buffer_state(sc);
+        fclose(f3);
+        // Many pushed buffers grow the buffer stack by 8 at a time.
+        std::vector<FILE*> files;
+        for (int i = 0; i < 11; ++i) {
+            files.push_back(fmemopen((void*)(i % 2 ? "x" : "@sum"), i % 2 ? 1 : 4, "r"));
+            yypush_buffer_state(yy_create_buffer(files.back(), 32, sc), sc);
+        }
+        flex_state("pushed", sc);
+        drain(sc);
+        for (int i = 0; i < 11; ++i)
+            yypop_buffer_state(sc);
+        flex_state("popped", sc);
+        for (FILE* pf : files)
+            fclose(pf);
+        auto cb = yy_create_buffer(f, 64, sc);
+        yy_delete_buffer(cb, sc);
+        yylex_destroy(sc);
+        fclose(f2);
+        fclose(f);
+    });
+    report("debug", [&] {
+        char path[] = "/tmp/rflexXXXXXX";
+        int fd = mkstemp(path);
+        std::fflush(stderr);
+        int saved = dup(2);
+        dup2(fd, 2);
+        void* sc = nullptr;
+        yylex_init(&sc);
+        yyset_debug(1, sc);
+        std::printf("      debug %d\n", yyget_debug(sc));
+        yy_scan_string("ab == 'q' \x01", sc);
+        try {
+            drain(sc);
+        }
+        catch (const std::exception&) {
+        }
+        yylex_destroy(sc);
+        std::fflush(stderr);
+        dup2(saved, 2);
+        close(saved);
+        std::string text;
+        char b[512];
+        ssize_t r;
+        lseek(fd, 0, SEEK_SET);
+        while ((r = read(fd, b, sizeof b)) > 0)
+            text.append(b, size_t(r));
+        close(fd);
+        unlink(path);
+        std::printf("%s", text.c_str());
+    });
+    report("queries", [&] {
+        Group g;
+        TableRef t = g.add_table("class_T");
+        ColKey ci = t->add_column(type_Int, "i");
+        ColKey cs = t->add_column(type_String, "s");
+        for (int i = 0; i < 4; ++i)
+            t->create_object().set(ci, i).set(cs, std::string("v") + std::to_string(i));
+        std::vector<Mixed> args{Mixed(2)};
+        std::printf("      %zu %zu %zu\n", t->query("i > $0", args).count(),
+                    t->query("s BEGINSWITH[c] 'V' AND i != 3", args).count(),
+                    t->query("i IN {1, 2, 9} SORT(i DESC) LIMIT(5)", args).count());
+        try {
+            t->query("i > 1 ~", args);
+        }
+        catch (const std::exception& e) {
+            std::printf("      %s\n", e.what());
+        }
+    });
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -20366,6 +20664,7 @@ int main()
     realm_coordinator_checks();
     results_checks();
     keypath_mapping_checks();
+    query_flex_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
