@@ -19518,6 +19518,444 @@ static void realm_coordinator_checks()
     report("assert_no_open_realms", [&] { RealmCoordinator::assert_no_open_realms(); });
 }
 
+static void results_checks()
+{
+    using namespace realm;
+    std::printf("results:\n");
+    char tmpl[] = "/tmp/rrsXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    auto omix = [](const util::Optional<Mixed>& m) {
+        return m ? m->to_string(100) : std::string("none");
+    };
+    auto keys_of = [](Results& r) {
+        std::string o;
+        for (size_t i = 0; i < r.size(); ++i)
+            o += r.get_any(i).to_string(100) + " ";
+        return o;
+    };
+    auto ids_of = [](Results& r) {
+        std::string o;
+        for (size_t i = 0; i < r.size(); ++i)
+            o += std::to_string(r.get<Obj>(i).get<Int>("id")) + " ";
+        return o;
+    };
+    Schema schema{
+        {"P",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"n", PropertyType::Int},
+          {"d", PropertyType::Double},
+          {"s", PropertyType::String},
+          {"t", PropertyType::Date | PropertyType::Nullable},
+          {"q", PropertyType::Object | PropertyType::Nullable, "Q"},
+          {"qs", PropertyType::Object | PropertyType::Array, "Q"},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"strs", PropertyType::String | PropertyType::Array | PropertyType::Nullable},
+          {"dict", PropertyType::Int | PropertyType::Dictionary},
+          {"mix", PropertyType::Mixed | PropertyType::Nullable},
+          {"ml", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable},
+          {"md", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable}}},
+        {"Q",
+         {{"x", PropertyType::Int}, {"name", PropertyType::String}},
+         {{"ps", PropertyType::LinkingObjects | PropertyType::Array, "P", "qs"}}},
+    };
+    RealmConfig cfg;
+    cfg.path = dir + "/rs.realm";
+    cfg.schema_version = 1;
+    cfg.schema = schema;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    SharedRealm realm = Realm::get_shared_realm(cfg);
+    RealmConfig cfg2 = cfg;
+    cfg2.scheduler = util::Scheduler::make_dummy();
+    SharedRealm keep = Realm::get_shared_realm(cfg2);
+    auto& g = realm->read_group();
+    auto tp = g.get_table("class_P");
+    auto tq = g.get_table("class_Q");
+    ColKey cn = tp->get_column_key("n"), cd = tp->get_column_key("d"), cs = tp->get_column_key("s");
+
+    // An unbacked Results.
+    {
+        Results r;
+        report("empty", [&] {
+            std::printf("      size %zu mode %d valid %d type %d frozen %d order %d\n", r.size(),
+                        int(r.get_mode()), int(r.is_valid()), int(r.get_type()), int(r.is_frozen()),
+                        int(r.is_in_table_order()));
+            std::printf("      first %d any_max %s\n", int(bool(r.first<Obj>())), omix(r.max()).c_str());
+        });
+        report("empty get", [&] { (void)r.get<Obj>(0); });
+        report("empty clear", [&] { r.clear(); });
+        report("empty snap", [&] { std::printf("      %zu\n", r.snapshot().size()); });
+    }
+
+    report("rs write", [&] {
+        realm->begin_transaction();
+        Obj q1 = tq->create_object().set("x", 3).set("name", "c");
+        Obj q2 = tq->create_object().set("x", 1).set("name", "a");
+        Obj q3 = tq->create_object().set("x", 2).set("name", "b");
+        int64_t ns[] = {5, 3, 9, 3, 7, 1};
+        double ds[] = {2.5, -1.0, 4.25, 0.5, 8.0, 3.0};
+        const char* ss[] = {"e", "c", "a", "c", "b", "d"};
+        for (int i = 0; i < 6; ++i) {
+            Obj o = tp->create_object_with_primary_key(int64_t(i + 1));
+            o.set(cn, ns[i]).set(cd, ds[i]).set(cs, StringData(ss[i]));
+            o.set("q", (i % 3 == 0 ? q1 : i % 3 == 1 ? q2 : q3).get_key());
+            auto ll = o.get_linklist("qs");
+            ll.add(q2.get_key());
+            if (i % 2)
+                ll.add(q3.get_key());
+            auto il = o.get_list<Int>("ints");
+            for (int k = 0; k < i; ++k)
+                il.add(int64_t((k * 7 + i) % 5));
+            auto sl = o.get_list<String>("strs");
+            sl.add(StringData(ss[(i + 1) % 6]));
+            sl.add(StringData());
+            auto dd = o.get_dictionary("dict");
+            dd.insert("k" + std::to_string(i), int64_t(i * 2));
+            dd.insert("z", int64_t(-i));
+            o.set_any(tp->get_column_key("mix"), i % 2 ? Mixed(int64_t(i)) : Mixed("m"));
+            if (i % 2)
+                o.set(tp->get_column_key("t"), Timestamp(1000 * (7 - i), i));
+            auto ml = o.get_list<Mixed>("ml");
+            ml.insert_collection(0, CollectionType::List);
+            ml.get_list(0)->add(Mixed(int64_t(i)));
+            ml.insert_collection(1, CollectionType::Dictionary);
+            ml.add(Mixed(int64_t(40 + i)));
+            auto md = o.get_dictionary("md");
+            md.insert_collection("k", CollectionType::Dictionary);
+            md.get_dictionary("k")->insert("in", Mixed(int64_t(i)));
+            md.insert_collection("a-longer-key-than-sso", CollectionType::List);
+        }
+        realm->commit_transaction();
+    });
+
+    // Table mode.
+    Results all(realm, tp);
+    report("table basics", [&] {
+        std::printf("      size %zu mode %d type %d order %d\n", all.size(), int(all.get_mode()),
+                    int(all.get_type()), int(all.is_in_table_order()));
+        std::printf("      ids %s\n", ids_of(all).c_str());
+        std::printf("      first %lld last %lld\n", (long long)all.first<Obj>()->get<Int>("id"),
+                    (long long)all.last<Obj>()->get<Int>("id"));
+        std::printf("      schema %s table %s\n", all.get_object_schema().name.c_str(),
+                    std::string(all.get_table()->get_name()).c_str());
+        std::printf("      any %s\n", all.get_any(2).to_string(100).c_str());
+    });
+    report("table oob", [&] { (void)all.get<Obj>(6); });
+    report("table any oob", [&] { (void)all.get_any(60); });
+    report("table index_of", [&] {
+        std::printf("      %zu %zu\n", all.index_of(tp->get_object_with_primary_key(4)),
+                    all.index_of(std::move(Query(tp).equal(cn, int64_t(9)))));
+    });
+    report("index other", [&] { (void)all.index_of(tq->get_object(0)); });
+    report("index invalid", [&] { (void)all.index_of(Obj()); });
+    report("table query", [&] { std::printf("      %zu\n", all.get_query().count()); });
+    report("table view", [&] { std::printf("      %zu\n", all.get_tableview().size()); });
+
+    // Sorting, distinct, limit, filter and their chains.
+    report("sort n", [&] {
+        Results s = all.sort({{"n", true}, {"d", false}});
+        std::printf("      ids %s mode %d order %d\n", ids_of(s).c_str(), int(s.get_mode()),
+                    int(s.is_in_table_order()));
+    });
+    report("sort link", [&] {
+        Results s = all.sort({{"q.x", false}, {"id", true}});
+        std::printf("      ids %s\n", ids_of(s).c_str());
+    });
+    report("sort bad prop", [&] { (void)all.sort({{"nope", true}}); });
+    report("sort bad link", [&] { (void)all.sort({{"q.nope", true}}); });
+    report("sort list", [&] { (void)all.sort({{"qs.x", true}}); });
+    report("sort self obj", [&] { (void)all.sort({{"self", true}}); });
+    report("sort trailing", [&] { (void)all.sort({{"q.", true}}); });
+    report("sort on obj", [&] { (void)all.sort({{"q", true}}); });
+    report("sort backlink", [&] {
+        Results qs(realm, tq);
+        (void)qs.sort({{"ps.n", true}});
+    });
+    report("sort none", [&] { std::printf("      %zu\n", all.sort(std::vector<std::pair<std::string, bool>>{}).size()); });
+    report("distinct n", [&] {
+        Results s = all.distinct({"n"});
+        std::printf("      ids %s\n", ids_of(s).c_str());
+    });
+    report("distinct link", [&] {
+        Results s = all.distinct({"q.name", "s"});
+        std::printf("      ids %s\n", ids_of(s).c_str());
+    });
+    report("distinct bad", [&] { (void)all.distinct({"zz"}); });
+    report("limit", [&] {
+        Results s = all.sort({{"d", true}}).limit(3);
+        std::printf("      ids %s\n", ids_of(s).c_str());
+        Results s2 = s.limit(1);
+        std::printf("      ids %s\n", ids_of(s2).c_str());
+    });
+    report("filter", [&] {
+        Results s = all.filter(std::move(Query(tp).greater(cn, int64_t(3))));
+        std::printf("      ids %s mode %d\n", ids_of(s).c_str(), int(s.get_mode()));
+        Results s2 = s.sort({{"s", true}}).filter(std::move(Query(tp).less(cd, 5.0)));
+        std::printf("      ids %s\n", ids_of(s2).c_str());
+    });
+    report("filter limit", [&] { (void)all.limit(2).filter(Query(tp)); });
+    report("filter method", [&] {
+        Results s = all.filter_by_method([](const Obj& o) { return o.get<Int>("n") % 3 == 0; });
+        std::printf("      ids %s\n", ids_of(s).c_str());
+    });
+    report("ordering", [&] {
+        DescriptorOrdering o;
+        o.append_sort(SortDescriptor({{cs}}, {false}));
+        o.append_limit(LimitDescriptor(4));
+        Results s = all.apply_ordering(std::move(o));
+        std::printf("      ids %s will %d\n", ids_of(s).c_str(), int(s.get_ordering().will_apply_limit()));
+    });
+
+    report("sort date", [&] {
+        Results s = all.sort({{"t", true}, {"id", false}});
+        std::printf("      ids %s\n", ids_of(s).c_str());
+        Results d = all.distinct({"t"});
+        std::printf("      distinct %s\n", ids_of(d).c_str());
+    });
+    report("freeze query", [&] {
+        Results fresh(realm, Query(tp).less(cn, int64_t(8)), DescriptorOrdering());
+        auto fr = realm->freeze();
+        Results f = fresh.freeze(fr);
+        std::printf("      mode %d frozen %d size %zu\n", int(f.get_mode()), int(f.is_frozen()), f.size());
+        fr->close();
+    });
+
+    // Query and TableView modes.
+    Results qr(realm, Query(tp).greater_equal(cn, int64_t(3)), DescriptorOrdering());
+    report("query mode", [&] {
+        std::printf("      size %zu mode %d ids %s\n", qr.size(), int(qr.get_mode()), ids_of(qr).c_str());
+        std::printf("      first %lld\n", (long long)qr.first<Obj>()->get<Int>("id"));
+    });
+    report("tv mode", [&] {
+        Results tr(realm, tp->where().less(cn, int64_t(6)).find_all());
+        std::printf("      size %zu mode %d ids %s\n", tr.size(), int(tr.get_mode()), ids_of(tr).c_str());
+        Results ts = tr.sort({{"n", false}});
+        std::printf("      ids %s\n", ids_of(ts).c_str());
+    });
+
+    // Aggregates.
+    report("agg int", [&] {
+        std::printf("      max %s min %s sum %s avg %s\n", omix(all.max(cn)).c_str(), omix(all.min(cn)).c_str(),
+                    omix(all.sum(cn)).c_str(), omix(all.average(cn)).c_str());
+        std::printf("      named %s %s\n", omix(qr.max("d")).c_str(), omix(qr.average("d")).c_str());
+    });
+    report("agg date", [&] { std::printf("      %s\n", omix(all.max("t")).c_str()); });
+    report("agg sum str", [&] { (void)all.sum(cs); });
+    report("agg avg str", [&] { (void)all.average("s"); });
+    report("agg bad name", [&] { (void)all.max("zz"); });
+    report("agg empty", [&] {
+        Results e = all.filter(std::move(Query(tp).greater(cn, int64_t(100))));
+        std::printf("      %s %s %s\n", omix(e.max(cn)).c_str(), omix(e.sum(cn)).c_str(), omix(e.average(cd)).c_str());
+    });
+    report("agg tv", [&] {
+        Results tr(realm, tp->where().find_all());
+        std::printf("      %s %s\n", omix(tr.min(cd)).c_str(), omix(tr.sum(cd)).c_str());
+    });
+
+    // Collection mode: link lists, primitive lists, dictionaries, backlinks.
+    Obj p2 = tp->get_object_with_primary_key(int64_t(6));
+    Results ll(realm, std::shared_ptr<CollectionBase>(p2.get_linklist_ptr(tp->get_column_key("qs"))), DescriptorOrdering());
+    report("lnklst", [&] {
+        std::printf("      size %zu mode %d type %d\n", ll.size(), int(ll.get_mode()), int(ll.get_type()));
+        std::printf("      names %s\n", ll.get<Obj>(1).get<String>("name").data());
+        Results s = ll.sort({{"x", false}});
+        std::printf("      sorted %s\n", s.get<Obj>(0).get<String>("name").data());
+        std::printf("      max %s\n", omix(ll.max("x")).c_str());
+        std::printf("      idx %zu\n", ll.index_of(tq->get_object(2)));
+    });
+    Results il(realm, p2.get_listbase_ptr(tp->get_column_key("ints")), DescriptorOrdering());
+    report("int list", [&] {
+        std::printf("      %s type %d\n", keys_of(il).c_str(), int(il.get_type()));
+        Results s = il.sort({{"self", false}});
+        std::printf("      desc %s\n", keys_of(s).c_str());
+        Results dd = il.distinct({"self"});
+        std::printf("      distinct %s\n", keys_of(dd).c_str());
+        std::printf("      agg %s %s %s %s\n", omix(il.max()).c_str(), omix(il.min()).c_str(),
+                    omix(il.sum()).c_str(), omix(il.average()).c_str());
+        std::printf("      first %lld last %lld idx %zu\n", (long long)*il.first<Int>(),
+                    (long long)*il.last<Int>(), il.index_of(Mixed(int64_t(4))));
+        std::printf("      get %lld\n", (long long)il.get<Int>(1));
+        Results lim = s.limit(2);
+        std::printf("      lim %s\n", keys_of(lim).c_str());
+    });
+    report("prim sort two", [&] { (void)il.sort({{"self", true}, {"self", false}}); });
+    report("prim sort key", [&] { (void)il.sort({{"x", true}}); });
+    report("prim dist two", [&] { (void)il.distinct({"self", "self"}); });
+    report("prim dist key", [&] { (void)il.distinct({"y"}); });
+    report("prim obj get", [&] { (void)il.get<Obj>(0); });
+    report("prim schema", [&] { (void)il.get_object_schema(); });
+    Results sl(realm, p2.get_listbase_ptr(tp->get_column_key("strs")), DescriptorOrdering());
+    report("str list", [&] {
+        std::printf("      %s type %d\n", keys_of(sl).c_str(), int(sl.get_type()));
+        std::printf("      max %s\n", omix(sl.max()).c_str());
+    });
+    report("str list sum", [&] { (void)sl.sum(); });
+    report("str filter", [&] {
+        Results f = sl.filter(std::move(sl.get_query().equal(ColKey(), StringData())));
+        std::printf("      %zu\n", f.size());
+    });
+    Results dr(realm, p2.get_collection_ptr(tp->get_column_key("dict")), DescriptorOrdering());
+    report("dict", [&] {
+        std::printf("      %s type %d\n", keys_of(dr).c_str(), int(dr.get_type()));
+        auto e = dr.get_dictionary_element(0);
+        std::printf("      elem %s=%s\n", std::string(e.first).c_str(), e.second.to_string(100).c_str());
+        Results s = dr.sort({{"self", true}});
+        std::printf("      sorted %s\n", keys_of(s).c_str());
+        std::printf("      sum %s\n", omix(dr.sum()).c_str());
+    });
+    report("dict elem oob", [&] { (void)dr.get_dictionary_element(9); });
+
+    report("nested list", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results ml(realm, o.get_listbase_ptr(tp->get_column_key("ml")), DescriptorOrdering());
+        List inner = ml.get_list(0);
+        std::printf("      %zu %s\n", inner.size(), inner.get_any(0).to_string(100).c_str());
+        object_store::Dictionary d = ml.get_dictionary(1);
+        std::printf("      dict %zu\n", d.size());
+        std::printf("      any %s\n", ml.get_any(2).to_string(100).c_str());
+    });
+    report("nested wrong", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results ml(realm, o.get_listbase_ptr(tp->get_column_key("ml")), DescriptorOrdering());
+        (void)ml.get_list(2);
+    });
+    report("nested dict", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results md(realm, o.get_collection_ptr(tp->get_column_key("md")), DescriptorOrdering());
+        std::printf("      size %zu\n", md.size());
+        for (size_t i = 0; i < md.size(); ++i) {
+            auto e = md.get_dictionary_element(i);
+            std::printf("      key %s\n", std::string(e.first).c_str());
+        }
+        object_store::Dictionary inner = md.get_dictionary(1);
+        std::printf("      inner %zu %s\n", inner.size(), inner.get_any("in").to_string(100).c_str());
+        List l = md.get_list(0);
+        std::printf("      list %zu\n", l.size());
+    });
+
+    // Snapshot and freeze.
+    report("snapshot", [&] {
+        Results s = qr.snapshot();
+        std::printf("      mode %d size %zu ids %s\n", int(s.get_mode()), s.size(), ids_of(s).c_str());
+        Results s2 = Results(qr).snapshot();
+        std::printf("      mode %d size %zu\n", int(s2.get_mode()), s2.size());
+        Results s3 = il.snapshot();
+        std::printf("      list mode %d size %zu\n", int(s3.get_mode()), s3.size());
+        Results s4 = all.snapshot();
+        std::printf("      table mode %d\n", int(s4.get_mode()));
+    });
+    report("freeze", [&] {
+        auto fr = realm->freeze();
+        Results f = qr.freeze(fr);
+        std::printf("      frozen %d size %zu ids %s\n", int(f.is_frozen()), f.size(), ids_of(f).c_str());
+        Results fs = f.sort({{"n", true}});
+        std::printf("      sorted frozen %d ids %s\n", int(fs.is_frozen()), ids_of(fs).c_str());
+        Results fl = il.freeze(fr);
+        std::printf("      list %s\n", keys_of(fl).c_str());
+        Results ft = all.freeze(fr);
+        std::printf("      table %zu\n", ft.size());
+        Results fe = Results().freeze(fr);
+        std::printf("      empty %zu\n", fe.size());
+        try {
+            auto tok = f.add_notification_callback([](CollectionChangeSet) {});
+            std::printf("      notify frozen ok\n");
+        }
+        catch (const std::exception& e) {
+            std::printf("      notify frozen -> [%s]\n", e.what());
+        }
+        fr->close();
+    });
+
+    // Notifications without a notifier, and on a frozen Results.
+    report("notify off", [&] {
+        auto tok = qr.add_notification_callback([](CollectionChangeSet) {});
+    });
+
+    // Writes: clear and change detection.
+    report("clear no write", [&] { all.clear(); });
+    report("clear list", [&] {
+        realm->begin_transaction();
+        Results lr(realm,
+                   std::shared_ptr<CollectionBase>(
+                       tp->get_object_with_primary_key(int64_t(2)).get_linklist_ptr(tp->get_column_key("qs"))),
+                   DescriptorOrdering());
+        lr.clear();
+        std::printf("      %zu %zu\n", lr.size(), tq->size());
+        realm->commit_transaction();
+    });
+    report("clear query", [&] {
+        realm->begin_transaction();
+        Results q2(realm, Query(tp).less(cn, int64_t(4)), DescriptorOrdering());
+        q2.clear();
+        std::printf("      %zu %zu\n", q2.size(), all.size());
+        realm->commit_transaction();
+    });
+    report("after clear", [&] {
+        std::printf("      qr %zu ids %s\n", qr.size(), ids_of(qr).c_str());
+        std::printf("      il %s\n", keys_of(il).c_str());
+    });
+    report("clear table", [&] {
+        realm->begin_transaction();
+        Results t2(realm, tq);
+        t2.clear();
+        std::printf("      %zu\n", tq->size());
+        realm->cancel_transaction();
+    });
+
+    // Copy, move and assignment keep the backing.
+    report("copy move", [&] {
+        Results a(qr);
+        Results b(std::move(a));
+        Results c;
+        c = b;
+        Results d;
+        d = std::move(c);
+        std::printf("      %zu %zu %d\n", b.size(), d.size(), int(d.get_mode()));
+    });
+
+    // Deleted parent and invalidated realm.
+    report("deleted parent", [&] {
+        realm->begin_transaction();
+        Obj o = tp->get_object_with_primary_key(int64_t(1));
+        Results pl(realm, o.get_listbase_ptr(tp->get_column_key("ints")), DescriptorOrdering());
+        o.remove();
+        std::printf("      valid %d\n", int(pl.is_valid()));
+        try {
+            (void)pl.size();
+        }
+        catch (const std::exception& e) {
+            std::printf("      size -> [%s]\n", e.what());
+        }
+        realm->cancel_transaction();
+    });
+    report("invalidated", [&] {
+        realm->invalidate();
+        std::printf("      valid %d\n", int(all.is_valid()));
+        (void)all.size();
+    });
+    report("closed", [&] {
+        Results k(keep, keep->read_group().get_table("class_P"));
+        std::printf("      %zu\n", k.size());
+        keep->close();
+        std::printf("      valid %d\n", int(k.is_valid()));
+        (void)k.size();
+    });
+    realm->close();
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -19731,6 +20169,7 @@ int main()
     transact_log_handler_checks();
     shared_realm_checks();
     realm_coordinator_checks();
+    results_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

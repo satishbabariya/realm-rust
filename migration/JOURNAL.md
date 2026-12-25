@@ -5565,3 +5565,68 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   minimum version became observable. The one equivalent: dropping the
   `has_run` test from `package_notifiers`' filter, because every
   notifier's `prepare_to_deliver` already refuses before its first run.
+
+## Unit 130 — object-store/results.cpp
+
+- `Results` is 0x2d0 bytes: realm 0, object_schema 0x10, query 0x18, table 0xa0,
+  table_view 0xb0, ordering 0x230, collection 0x270, list_indices 0x280, notifier
+  handle 0x2a0, mode 0x2b0, update_policy 0x2b4, last_content_version 0x2b8,
+  table_iterator 0x2c0, mutex 0x2c8. It points into itself (the query and the
+  table view hold pointers to each other), like `Query` and `TableView`, so every
+  temporary `Results` is built in place (`ResultsBuf`/`ResultsAt`) and never moved
+  or `drop()`ped by value.
+- The Rust is split four ways under `object_store/results/`: construction, copy,
+  move and the lock (`core_impl.rs`); validation, size and element access
+  including the ~70 `get`/`first`/`last`/`try_get`/`index_of` template instances
+  (`access.rs`); derived Results, keypath parsing, clear, snapshot, freeze and
+  notifications (`ops.rs`); aggregates plus the `Sp_counted_ptr_inplace` vtables
+  for both notifier kinds (`aggregate.rs`, RTTI in `results_rtti.s`).
+- Argument order follows the C++ exactly where it decides allocation order:
+  `sort`, `limit` and `apply_ordering` take the lock before copying the
+  ordering; `distinct` and `filter_by_method` copy and append first, then lock.
+  `parse_keypath` copies the object schema's name into a `std::string` for every
+  error check that formats it, before the test.
+- An initializer-list temporary lives to the end of the full expression.
+  `distinct(DistinctDescriptor({{ColKey()}}))` frees its inner
+  `vector<ExtendedColumnKey>` only after `distinct()` returns; the first port
+  freed it before the call, and the dictionary block of the existing probe
+  caught the 48-byte free out of place.
+- With results.o gone the hybrid still extracted it: it was the last member of
+  `librealm-object-store.a` that defined `std::vector<ExtendedColumnKey>::~vector`,
+  `vector<vector<ExtendedColumnKey>>::~vector` and `_Bvector_base<bool>::_M_deallocate`,
+  which the crate and the parser call by name. `--why-extract` blamed
+  `Results::is_valid` (wrong again). What found it: `--trace-symbol` for every
+  global results.o defines that the crate does not, then keep the ones whose only
+  definition comes from results.o. The three are now exported from
+  `sort_descriptor.rs`.
+- A typo'd mangled name (`_ZNK5realm13TableRefptEv`: length 13 for an 8-letter
+  name) linked fine against the oracle archive because results.o was always
+  extracted anyway; it surfaced only once results.o was removed. Call crate
+  functions directly instead of re-declaring their symbols.
+- Probe `results_checks()`: unbacked Results, table/query/view/collection modes,
+  out-of-bounds and type-mismatch errors, every keypath error (missing property,
+  link to list, backlinks, object as last element, trailing dot, primitives with
+  two keypaths or a non-`self` keypath), sort/distinct/limit/filter chains,
+  `filter_by_method`, `apply_ordering`, aggregates on int/double/date/string and
+  on empty results, primitive and dictionary collections, snapshot of every mode,
+  freeze (including notifications on a frozen Results), clear on link lists,
+  queries and tables, copy/move/assign, deleted parents and invalidated or closed
+  realms. Two upstream crashes kept out of the probe: sorting an unbacked
+  `Results` and `get_dictionary_element` on a list both dereference null.
+- Negative controls: 12 of 12 caught (LnkLst clear path, filter-with-limit
+  check, snapshot mode switch, table clear, the initializer-list free order,
+  the primitive one-keypath check, `is_in_table_order`, the index_of type
+  check, the dictionary-element bounds check, the null-key mapping in
+  index_of, average routed to sum, and the aggregate's operation name).
+- Review fixes (PR 144): `PropertyType::Data` is 3 (4 is Date), so keypath
+  sort/distinct had rejected date properties; `import_copy_of(Query&)` returns a
+  `unique_ptr<Query>` and Query has no virtual destructor (delete with `~Query`
+  plus a sized delete, never through a vtable); the key `PathElement` from
+  `get_path_element` is destroyed where it was built (SSO). Constructor guards
+  now stay armed through `init_tail()` (it allocates the mutex for a frozen
+  realm). The probe gained date sort/distinct, freezing an unevaluated query
+  Results, and nested lists/dictionaries reached through a Mixed list and a
+  Mixed dictionary with short and long keys; the first two fail on the
+  pre-review code. Not changed: copy-assigning a Results keeps the
+  destination's table view table, because upstream's
+  `TableView::operator=(const TableView&)` never assigns `m_table`.

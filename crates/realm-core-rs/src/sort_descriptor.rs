@@ -331,12 +331,12 @@ unsafe fn string_assign(dst: *mut u8, src: *const u8) {
 }
 
 /// `ExtendedColumnKey(const ExtendedColumnKey&)`
-unsafe fn eck_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn eck_copy(dst: *mut u8, src: *const u8) {
     *fld::<i64>(dst, 0) = *fld::<i64>(src, 0);
     pe_copy(dst.add(PE_OFF), src.add(PE_OFF));
 }
 
-unsafe fn eck_destroy(p: *mut u8) {
+pub(crate) unsafe fn eck_destroy(p: *mut u8) {
     pe_destroy(p.add(PE_OFF));
 }
 
@@ -406,7 +406,7 @@ unsafe fn veck_copy(dst: *mut u8, src: *const u8) {
     core::mem::forget(g);
 }
 
-unsafe fn veck_destroy(v: *mut u8) {
+pub(crate) unsafe fn veck_destroy(v: *mut u8) {
     let mut p = vbegin(v);
     while p != vend(v) {
         eck_destroy(p);
@@ -644,12 +644,33 @@ unsafe fn bv_set_finish(bv: *mut u8, n: usize) {
     *fld::<*mut u64>(bv, BV_FINISH) = bv_words(bv).add(n / 64);
     *fld::<u32>(bv, BV_FINISH + 8) = (n % 64) as u32;
 }
+/// `std::vector<ExtendedColumnKey>::~vector()` (D1 and D2). results.o was this
+/// comdat's last C++ definer; the crate and the parser call it by name.
+#[export_name = "_ZNSt6vectorIN5realm17ExtendedColumnKeyESaIS1_EED1Ev"]
+pub unsafe extern "C" fn veck_d1(v: *mut u8) {
+    veck_destroy(v);
+}
+#[export_name = "_ZNSt6vectorIN5realm17ExtendedColumnKeyESaIS1_EED2Ev"]
+pub unsafe extern "C" fn veck_d2(v: *mut u8) {
+    veck_destroy(v);
+}
+/// `std::vector<std::vector<ExtendedColumnKey>>::~vector()` (D1 and D2).
+#[export_name = "_ZNSt6vectorIS_IN5realm17ExtendedColumnKeyESaIS1_EESaIS3_EED1Ev"]
+pub unsafe extern "C" fn vveck_d1(v: *mut u8) {
+    vveck_destroy(v);
+}
+#[export_name = "_ZNSt6vectorIS_IN5realm17ExtendedColumnKeyESaIS1_EESaIS3_EED2Ev"]
+pub unsafe extern "C" fn vveck_d2(v: *mut u8) {
+    vveck_destroy(v);
+}
+
 #[inline]
 pub(crate) unsafe fn bv_get(bv: *const u8, i: usize) -> bool {
     bit_get(bv_words(bv), i)
 }
 /// `_Bvector_base::_M_deallocate()`
-pub(crate) unsafe fn bv_deallocate(bv: *mut u8) {
+#[export_name = "_ZNSt13_Bvector_baseISaIbEE13_M_deallocateEv"]
+pub unsafe extern "C" fn bv_deallocate(bv: *mut u8) {
     let w = bv_words(bv);
     if !w.is_null() {
         operator_delete(w as *mut u8, *fld::<*mut u64>(bv, BV_EOS) as usize - w as usize);
@@ -737,6 +758,133 @@ unsafe fn bv_fill_append(bv: *mut u8, n: usize, x: bool) {
     *fld::<u32>(bv, BV_START + 8) = 0;
     bv_set_finish(bv, size + n);
 }
+/// `std::vector<bool>::reserve(n)`
+pub(crate) unsafe fn bv_reserve(bv: *mut u8, n: usize) {
+    let max = (isize::MAX as usize - 63) & !63;
+    if n > max {
+        throw_length_error(b"vector::reserve\0");
+    }
+    if bv_capacity(bv) < n {
+        let size = bv_size(bv);
+        let q = bv_allocate(n);
+        bv_copy_aligned(bv_words(bv), size, q);
+        bv_deallocate(bv);
+        *fld::<*mut u64>(bv, BV_START) = q;
+        *fld::<u32>(bv, BV_START + 8) = 0;
+        bv_set_finish(bv, size);
+        *fld::<*mut u64>(bv, BV_EOS) = q.add(n.div_ceil(64));
+    }
+}
+/// `std::vector<bool>::push_back(x)`
+pub(crate) unsafe fn bv_push_back(bv: *mut u8, x: bool) {
+    bv_fill_append(bv, 1, x)
+}
+
+/// `ExtendedColumnKey(ColKey)` or, with `index`, `ExtendedColumnKey(ColKey,
+/// PathElement(index))` (the temporary `PathElement` is copied, then
+/// destroyed), into the uninitialized `p`.
+pub(crate) unsafe fn eck_construct(p: *mut u8, col: i64, index: Option<&[u8]>) {
+    match index {
+        None => {
+            *fld::<i64>(p, 0) = col;
+            *fld::<i64>(p.add(PE_OFF), L::PathElement_int_val) = -1;
+            *fld::<i32>(p.add(PE_OFF), PE_TYPE) = PE_ALL;
+        }
+        Some(bytes) => {
+            let mut tmp = [0u64; L::PathElement_SIZE / 8];
+            let t = tmp.as_mut_ptr() as *mut u8;
+            std_string_from_bytes(t, bytes);
+            *fld::<i32>(t, PE_TYPE) = PE_KEY;
+            struct G(*mut u8);
+            impl Drop for G {
+                fn drop(&mut self) {
+                    unsafe { pe_destroy(self.0) }
+                }
+            }
+            let g = G(t);
+            *fld::<i64>(p, 0) = col;
+            pe_copy(p.add(PE_OFF), t);
+            drop(g);
+        }
+    }
+}
+
+/// `std::vector<ExtendedColumnKey>::emplace_back(...)`: a full vector is
+/// reallocated (`_M_realloc_insert`): the new element first, then the old
+/// ones copied (`ExtendedColumnKey` has no move constructor) and destroyed.
+pub(crate) unsafe fn veck_emplace_back(v: *mut u8, col: i64, index: Option<&[u8]>) {
+    if vend(v) != vcap(v) {
+        eck_construct(vend(v), col, index);
+        *fld::<*mut u8>(v, 8) = vend(v).add(ECK);
+        return;
+    }
+    let n = vlen(v, ECK);
+    let max = isize::MAX as usize / ECK;
+    if n == max {
+        throw_length_error(b"vector::_M_realloc_insert\0");
+    }
+    let len = (n + n.max(1)).min(max);
+    let nb = operator_new(len * ECK);
+    let mut g = Partial { start: nb, cur: nb, vec: false, buf: nb, bytes: len * ECK };
+    eck_construct(nb.add(n * ECK), col, index);
+    // From here an unwind also destroys the new element.
+    struct E(*mut u8);
+    impl Drop for E {
+        fn drop(&mut self) {
+            unsafe { eck_destroy(self.0) }
+        }
+    }
+    let e = E(nb.add(n * ECK));
+    let mut s = vbegin(v);
+    while s != vend(v) {
+        eck_copy(g.cur, s);
+        s = s.add(ECK);
+        g.cur = g.cur.add(ECK);
+    }
+    core::mem::forget(e);
+    core::mem::forget(g);
+    let mut p = vbegin(v);
+    while p != vend(v) {
+        eck_destroy(p);
+        p = p.add(ECK);
+    }
+    vfree(v);
+    vset(v, nb, nb.add((n + 1) * ECK), nb.add(len * ECK));
+}
+
+/// `std::__do_uninit_copy<const ExtendedColumnKey*, ExtendedColumnKey*>`
+#[export_name = "_ZSt16__do_uninit_copyIPKN5realm17ExtendedColumnKeyEPS1_ET0_T_S6_S5_"]
+pub unsafe extern "C-unwind" fn eck_do_uninit_copy(first: *const u8, last: *const u8, result: *mut u8) -> *mut u8 {
+    let mut g = Partial { start: result, cur: result, vec: false, buf: core::ptr::null_mut(), bytes: 0 };
+    let mut s = first;
+    while s != last {
+        eck_copy(g.cur, s);
+        s = s.add(ECK);
+        g.cur = g.cur.add(ECK);
+    }
+    let end = g.cur;
+    core::mem::forget(g);
+    end
+}
+
+/// `std::vector<std::vector<ExtendedColumnKey>>::reserve(n)`
+#[export_name = "_ZNSt6vectorIS_IN5realm17ExtendedColumnKeyESaIS1_EESaIS3_EE7reserveEm"]
+pub unsafe extern "C-unwind" fn vveck_reserve(v: *mut u8, n: usize) {
+    if n > isize::MAX as usize / VEC {
+        throw_length_error(b"vector::reserve\0");
+    }
+    let cap = (vcap(v) as usize - vbegin(v) as usize) / VEC;
+    if cap < n {
+        let size = vlen(v, VEC);
+        let nb = operator_new(n * VEC);
+        if size != 0 {
+            core::ptr::copy_nonoverlapping(vbegin(v), nb, size * VEC);
+        }
+        vfree(v);
+        vset(v, nb, nb.add(size * VEC), nb.add(n * VEC));
+    }
+}
+
 /// `insert(pos, other.begin(), other.end())` (`_M_insert_range`), `pos` a
 /// bit index; `other` does not alias.
 unsafe fn bv_insert_range(bv: *mut u8, pos: usize, other: *const u8) {

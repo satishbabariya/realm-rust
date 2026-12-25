@@ -268,26 +268,26 @@ extern "C" {
 // ---------------------------------------------------------------------------
 
 #[inline]
-unsafe fn f<T>(p: *mut u8, off: usize) -> *mut T {
+pub(crate) unsafe fn f<T>(p: *mut u8, off: usize) -> *mut T {
     p.add(off).cast()
 }
 #[inline]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
+pub(crate) unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
     *(p.add(off) as *const T)
 }
 #[inline]
-unsafe fn set_vptr(this: *mut u8, vt: *const [usize; 0]) {
+pub(crate) unsafe fn set_vptr(this: *mut u8, vt: *const [usize; 0]) {
     *f::<*const usize>(this, 0) = vt.cast::<usize>().add(2);
 }
 
 /// Deletes a polymorphic object through its virtual deleting destructor.
-unsafe fn vdelete(p: *mut u8) {
+pub(crate) unsafe fn vdelete(p: *mut u8) {
     let g: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(p, VS_D0));
     g(p)
 }
 /// `unique_ptr<polymorphic>::reset()`: the pointer is cleared, then the old
 /// object deleted.
-unsafe fn uptr_reset(slot: *mut u8) {
+pub(crate) unsafe fn uptr_reset(slot: *mut u8) {
     let old = *f::<*mut u8>(slot, 0);
     *f::<*mut u8>(slot, 0) = core::ptr::null_mut();
     if !old.is_null() {
@@ -296,7 +296,7 @@ unsafe fn uptr_reset(slot: *mut u8) {
 }
 /// `unique_ptr<polymorphic> = std::move(tmp)`: the new pointer is stored,
 /// then the old object deleted.
-unsafe fn uptr_assign(slot: *mut u8, p: *mut u8) {
+pub(crate) unsafe fn uptr_assign(slot: *mut u8, p: *mut u8) {
     let old = *f::<*mut u8>(slot, 0);
     *f::<*mut u8>(slot, 0) = p;
     if !old.is_null() {
@@ -305,7 +305,7 @@ unsafe fn uptr_assign(slot: *mut u8, p: *mut u8) {
 }
 /// `shared_ptr = std::move(tmp)`: the new value is stored, the old control
 /// block released.
-unsafe fn sp_move_assign(slot: *mut u8, v: [usize; 2]) {
+pub(crate) unsafe fn sp_move_assign(slot: *mut u8, v: [usize; 2]) {
     let old = *f::<*mut u8>(slot, 8);
     *f::<[usize; 2]>(slot, 0) = v;
     if !old.is_null() {
@@ -313,7 +313,7 @@ unsafe fn sp_move_assign(slot: *mut u8, v: [usize; 2]) {
     }
 }
 /// `shared_ptr` copy construction.
-unsafe fn sp_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn sp_copy(dst: *mut u8, src: *const u8) {
     let v: [usize; 2] = rd(src, 0);
     *f::<[usize; 2]>(dst, 0) = v;
     if v[1] != 0 {
@@ -401,7 +401,7 @@ unsafe fn v_set(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
 
 /// `std::vector` move assignment: the source's buffer is taken over, the old
 /// buffer freed.
-unsafe fn v_move_assign(dst: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn v_move_assign(dst: *mut u8, src: *mut u8) {
     let old: [*mut u8; 3] = rd(dst, 0);
     *f::<[*mut u8; 3]>(dst, 0) = rd(src, 0);
     *f::<[usize; 3]>(src, 0) = [0; 3];
@@ -412,7 +412,7 @@ unsafe fn v_move_assign(dst: *mut u8, src: *mut u8) {
 
 /// `std::vector<T>` copy assignment for trivially copyable `T`: a larger
 /// source gets an exactly sized new buffer.
-unsafe fn v_copy_assign(dst: *mut u8, src: *const u8, max_bytes: usize) {
+pub(crate) unsafe fn v_copy_assign(dst: *mut u8, src: *const u8, max_bytes: usize) {
     if dst as *const u8 == src {
         return;
     }
@@ -489,11 +489,11 @@ pub unsafe extern "C-unwind" fn vector_ulong_default_append(this: *mut u8, n: us
 // ---------------------------------------------------------------------------
 
 #[inline]
-unsafe fn opt_engaged(o: *const u8) -> bool {
+pub(crate) unsafe fn opt_engaged(o: *const u8) -> bool {
     rd::<u8>(o, OPT_ENGAGED) != 0
 }
 /// `_M_reset()`: disengaged first, then the vector destroyed.
-unsafe fn opt_reset(o: *mut u8) {
+pub(crate) unsafe fn opt_reset(o: *mut u8) {
     if opt_engaged(o) {
         *f::<u8>(o, OPT_ENGAGED) = 0;
         vec_free(o);
@@ -518,7 +518,7 @@ pub unsafe extern "C-unwind" fn optional_vec_move_assign(this: *mut u8, other: *
 // ---------------------------------------------------------------------------
 
 /// `TableView()`: a detached view with no query.
-unsafe fn table_view_default(t: *mut u8) {
+pub(crate) unsafe fn table_view_default(t: *mut u8) {
     *f::<*const u8>(t, 0) = (&raw const VT_TABLE_VIEW).cast::<u8>().wrapping_add(16);
     *f::<[u64; 2]>(t, TV_TABLE) = [0, 0];
     // m_source_column_key = ColKey(); m_linked_obj = Obj()
@@ -544,7 +544,7 @@ unsafe fn table_view_default(t: *mut u8) {
 
 /// `TableView(const Query&, size_t limit)` (inline): the same as the one
 /// `query.o` inlines.
-unsafe fn table_view_from_query(t: *mut u8, q: *const u8, limit: usize) {
+pub(crate) unsafe fn table_view_from_query(t: *mut u8, q: *const u8, limit: usize) {
     table_view_default(t);
     core::ptr::copy_nonoverlapping(q.add(Q_TABLE), t.add(TV_TABLE), 16);
     struct Guard(*mut u8);
@@ -564,14 +564,14 @@ unsafe fn table_view_from_query(t: *mut u8, q: *const u8, limit: usize) {
 
 /// Stack storage for a `TableView` (never moved once constructed).
 #[repr(C, align(8))]
-struct TvBuf([u8; TV_SIZE]);
+pub(crate) struct TvBuf(pub(crate) [u8; TV_SIZE]);
 impl TvBuf {
-    fn ptr(&mut self) -> *mut u8 {
+    pub(crate) fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr()
     }
 }
 /// Destroys the `TableView` at this address at scope exit.
-struct TvAt(*mut u8);
+pub(crate) struct TvAt(pub(crate) *mut u8);
 impl Drop for TvAt {
     fn drop(&mut self) {
         unsafe { table_view_d1(self.0) }
@@ -580,7 +580,7 @@ impl Drop for TvAt {
 
 /// `TableView::operator=(TableView&&)` (table_view.hpp), member by member in
 /// the order the oracle stores them.
-unsafe fn table_view_move_assign(d: *mut u8, s: *mut u8) {
+pub(crate) unsafe fn table_view_move_assign(d: *mut u8, s: *mut u8) {
     // `TableView::operator=(TableView&&)` is noexcept.
     crate::cxx::noexcept(|| {
         // m_table

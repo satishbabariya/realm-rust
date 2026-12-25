@@ -131,3 +131,4 @@ object-store/object_store.cpp
 object-store/impl/transact_log_handler.cpp
 object-store/shared_realm.cpp
 object-store/impl/realm_coordinator.cpp
+object-store/results.cpp
