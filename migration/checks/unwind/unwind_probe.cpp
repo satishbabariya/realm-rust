@@ -20696,6 +20696,259 @@ static void bison_run(realm::query_parser::ParserDriver& drv, const std::string&
     std::printf("      res %d err %d '%s'\n%s", res, int(BR(drv, DPErr)), BR(drv, DErr).c_str(), trace.c_str());
 }
 
+// --- parser/driver.cpp ---
+// The visitors that turn the parse tree into a Query: constants decoded
+// against each column type (timestamps, base64, ObjectId/UUID, numeric
+// limits, typed links), comparison and string operators, lists and
+// arguments (every Table::query overload, the default NoArguments), backlinks,
+// subqueries, aggregates, @size/@type, sort/distinct/limit, mapped key paths,
+// and the visitors' error texts. Each query prints its result, description
+// and allocation hash.
+static void driver_checks()
+{
+    using namespace realm;
+    using namespace realm::query_parser;
+    std::printf("driver:\n");
+    Group g;
+    TableRef t, u;
+    ColKey ci, cs, cd, cf, cb, cts, cbin, coid, cuu, cdec, cm, cu, clu, cli, cls, cds, cdm, cux;
+    gr_try("schema", [&] {
+        u = g.add_table("class_U");
+        cux = u->add_column(type_Int, "x");
+        t = g.add_table("class_T");
+        ci = t->add_column(type_Int, "i");
+        cs = t->add_column(type_String, "s", true);
+        cd = t->add_column(type_Double, "d");
+        cf = t->add_column(type_Float, "f", true);
+        cb = t->add_column(type_Bool, "b", true);
+        cts = t->add_column(type_Timestamp, "ts", true);
+        cbin = t->add_column(type_Binary, "bin", true);
+        coid = t->add_column(type_ObjectId, "oid", true);
+        cuu = t->add_column(type_UUID, "uu", true);
+        cdec = t->add_column(type_Decimal, "dec", true);
+        cm = t->add_column(type_Mixed, "m", true);
+        cu = t->add_column(*u, "u");
+        clu = t->add_column_list(*u, "lu");
+        cli = t->add_column_list(type_Int, "li");
+        cls = t->add_column_list(type_String, "ls", true);
+        cds = t->add_column_dictionary(type_String, "ds", true);
+        cdm = t->add_column_dictionary(type_Mixed, "dm", true);
+        for (int i = 0; i < 6; ++i)
+            u->create_object(ObjKey(i)).set(cux, int64_t(i * 3));
+        const char* names[] = {"alpha", "Beta", "gamma", "delta epsilon", "", "a string longer than sixteen"};
+        for (int i = 0; i < 12; ++i) {
+            auto o = t->create_object(ObjKey(100 + i));
+            o.set(ci, int64_t(i - 4));
+            if (i % 5)
+                o.set(cs, StringData(names[i % 6]));
+            o.set(cd, i * 1.25 - 3);
+            if (i % 3)
+                o.set(cf, float(i) / 4);
+            if (i % 4)
+                o.set(cb, i % 2 == 0);
+            if (i % 2)
+                o.set(cts, Timestamp(1600000000 + i * 86400, i * 1000));
+            if (i % 3 == 0)
+                o.set(cbin, BinaryData("hello", 5));
+            if (i % 4 == 1)
+                o.set(coid, ObjectId("5f0f3ebd2d5e5a0e1c3e7a4b"));
+            if (i % 4 == 2)
+                o.set(cuu, UUID("3b241101-e2bb-4255-8caf-4136c566a962"));
+            if (i % 2 == 0)
+                o.set(cdec, Decimal128(i * 7));
+            if (i % 3 == 0)
+                o.set(cm, Mixed(int64_t(i)));
+            else if (i % 3 == 1)
+                o.set(cm, Mixed(StringData(names[i % 6])));
+            if (i % 2)
+                o.set(cu, ObjKey(i % 6));
+            auto ll = o.get_linklist(clu);
+            for (int k = 0; k < i % 4; ++k)
+                ll.add(ObjKey((i + k) % 6));
+            auto li = o.get_list<Int>(cli);
+            for (int k = 0; k < i % 5; ++k)
+                li.add(int64_t(k * i));
+            auto ls = o.get_list<String>(cls);
+            if (i % 3 == 1)
+                ls.add(StringData(names[i % 6]));
+            auto ds = o.get_dictionary(cds);
+            if (i % 2)
+                ds.insert("k", StringData(names[(i + 1) % 6]));
+            auto dm = o.get_dictionary(cdm);
+            if (i % 3 == 2) {
+                dm.insert("n", Mixed(int64_t(i)));
+                dm.insert("s", Mixed(StringData("str")));
+            }
+        }
+    });
+    for (const char* q : {"FALSEPREDICATE", "TRUEPREDICATE && i > 0", "NOT FALSEPREDICATE || i < 0",
+                          "i == -4", "i > 2 && i <= 6", "i BETWEEN {-1, 3}", "i IN {1, 2, 99}", "i != NULL",
+                          "i + 2 > d * 2", "i == 0x10", "i == 1.0", "i == 9223372036854775807",
+                          "i == 99999999999999999999", "i == 'str'", "d > 1.5e0", "d == inf", "d < -infinity",
+                          "d == nan", "f > 0.75", "f == NULL", "b == true", "b == FALSE", "b == nil",
+                          "s == 'alpha'", "s ==[c] 'beta'", "s BEGINSWITH 'a'", "s ENDSWITH[c] 'A'",
+                          "s CONTAINS 'ta'", "s LIKE 'g?mm*'", "s LIKE[c] '*SIXTEEN'", "s == NULL", "s != ''",
+                          "s IN {'alpha', 'gamma'}", "s == 5", "s.@size > 4", "s.@size == 0",
+                          "ts > T1600200000:0", "ts == 2020-09-14@12:26:40:5000", "ts < 2020-09-20T00:00:00",
+                          "ts == NULL", "ts == 2020-13-40@00:00:00", "ts > 1600000000",
+                          "bin == B64\"aGVsbG8=\"", "bin == bin('hello')", "bin.@size == 5", "bin BEGINSWITH 'he'",
+                          "bin == B64\"!!\"", "oid == oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "oid == NULL",
+                          "oid == 'x'", "uu == uuid(3b241101-e2bb-4255-8caf-4136c566a962)", "uu != NULL",
+                          "dec > 20", "dec == 14.0", "dec < -1E10", "dec == NULL", "m == 3", "m == 'gamma'",
+                          "m.@type == 'string'", "m.@type == 'numeric'", "m.@type IN {'int', 'null'}",
+                          "m == oid(5f0f3ebd2d5e5a0e1c3e7a4b)", "m == O0", "m == L0:1", "m.@size == 0",
+                          "u.x > 3", "u == NULL", "u == O3", "u.@count == 1",
+                          "lu.x == 6", "ALL lu.x > 2", "NONE lu.x == 0", "lu.@count > 1", "lu.@size == 0",
+                          "lu.@max.x > 10", "lu.@min.x == 0", "lu.@sum.x > 5", "lu.@avg.x >= 4.5",
+                          "li.@max > 10", "li.@sum == 0", "li.@avg > 3", "li[0] == 0", "li[LAST] > 5",
+                          "li[FIRST] == 0", "li[SIZE] == 3", "ANY li == 6", "li == ALL {}", "li IN {0, 3}",
+                          "ls ==[c] 'BETA'", "ls.@size == 1", "ds['k'] == 'gamma'", "ds.@keys == 'k'",
+                          "ds.@values == 'alpha'", "ds.@size == 1", "dm.n > 5", "dm['s'] == 'str'",
+                          "dm.@keys == 'n'", "dm.@type == 'dictionary'", "@links.class_T.u.i > 0",
+                          "@links.class_T.lu.@count > 1", "u.@links.class_T.u.@count > 0", "@links.@count == 0",
+                          "SUBQUERY(lu, $x, $x.x > 6).@count > 0", "SUBQUERY(lu, $x, $x.x > 6 && $x.x < 12).@size == 1",
+                          "TRUEPREDICATE SORT(d DESC) LIMIT(3)", "i > 0 SORT(s ASC, d DESC) DISTINCT(s)",
+                          "TRUEPREDICATE DISTINCT(u.x) SORT(i DESC)", "TRUEPREDICATE LIMIT(0)",
+                          "TRUEPREDICATE SORT(lu.x ASC)", "TRUEPREDICATE SORT(nope ASC)", "nope == 1",
+                          "i.x == 1", "s.@values == 'a'", "lu.@max.nope > 1", "lu.@sum.s > 1", "i.@sum > 1",
+                          "li[0][1] == 1", "u[0] == 1", "@links.class_X.u.@count > 0", "@links.class_T.nope.i > 0",
+                          "SUBQUERY(i, $x, $x == 1).@count > 0", "SUBQUERY(lu, $x, $y.x > 1).@count > 0",
+                          "i == $0", "i == ANY $0", "ls == $1", "s ==[c] 5", "i LIKE 'x'", "b > true",
+                          "lu.x == 'a'", "u == 'str'", "ts == 'str'", "oid > oid(5f0f3ebd2d5e5a0e1c3e7a4b)",
+                          "i == i", "1 == 1", "'a' == s", "d * 2 > 'x'", "i BETWEEN {1}", "ls BETWEEN {1, 2}"})
+        qe_parse(t, q);
+
+    auto run = [&](const char* label, auto&& make) {
+        alloc_begin();
+        try {
+            Query q = make();
+            g_alloc_log = false;
+            qe_run(q, label);
+        }
+        catch (const std::exception& e) {
+            g_alloc_log = false;
+            std::printf("  %s: %s what \"%s\" allocs %zu fnv %016llx\n", label, typeid(e).name(), e.what(),
+                        g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        }
+    };
+    using Args = std::vector<mpark::variant<Mixed, std::vector<Mixed>>>;
+    run("mixed args", [&] {
+        std::vector<Mixed> a{Mixed(int64_t(2)), Mixed(StringData("gamma")), Mixed(1.5), Mixed()};
+        return t->query("i > $0 && (s == $1 || d > $2 || s == $3)", a);
+    });
+    run("mixed args types", [&] {
+        std::vector<Mixed> a{Mixed(Timestamp(1600200000, 0)), Mixed(ObjectId("5f0f3ebd2d5e5a0e1c3e7a4b")),
+                             Mixed(UUID("3b241101-e2bb-4255-8caf-4136c566a962")), Mixed(Decimal128(14)),
+                             Mixed(BinaryData("hello", 5)), Mixed(ObjKey(3)), Mixed(ObjLink(u->get_key(), ObjKey(1))),
+                             Mixed(true), Mixed(0.5f)};
+        return t->query("ts > $0 || oid == $1 || uu == $2 || dec == $3 || bin == $4 || u == $5 || m == $6 || "
+                        "b == $7 || f == $8",
+                        a);
+    });
+    run("list args", [&] {
+        Args a{Mixed(int64_t(1)), std::vector<Mixed>{Mixed(int64_t(-4)), Mixed(int64_t(3)), Mixed()},
+               std::vector<Mixed>{}};
+        return t->query("i > $0 && i IN $1 || li == ANY $1 || i IN $2", a);
+    });
+    run("list arg scalar op", [&] {
+        Args a{std::vector<Mixed>{Mixed(int64_t(1)), Mixed(int64_t(2))}};
+        return t->query("i == $0", a);
+    });
+    run("arg out of range", [&] {
+        std::vector<Mixed> a{Mixed(int64_t(1))};
+        return t->query("i == $3", a);
+    });
+    run("arg wrong type", [&] {
+        std::vector<Mixed> a{Mixed(StringData("x"))};
+        return t->query("i > $0", a);
+    });
+    run("arg key path", [&] {
+        std::vector<Mixed> a{Mixed(StringData("x")), Mixed(int64_t(1))};
+        return t->query("li[$1] > 0 && s != $0", a);
+    });
+    run("no arguments", [&] {
+        NoArguments na;
+        return t->query("i == $0", na, KeyPathMapping());
+    });
+    run("no arguments plain", [&] {
+        NoArguments na;
+        return t->query("i > 0 && s != NULL", na, KeyPathMapping());
+    });
+    run("mapping", [&] {
+        KeyPathMapping k;
+        k.add_mapping(t, "number", "i");
+        k.add_mapping(t, "an_alias_that_is_long_enough_to_allocate", "s");
+        k.add_mapping(u, "ex", "x");
+        k.add_mapping(t, "link", "u");
+        std::vector<Mixed> a;
+        return t->query("number > 1 && an_alias_that_is_long_enough_to_allocate != NULL || link.ex > 3", a, k);
+    });
+    run("mapping backlink", [&] {
+        KeyPathMapping k;
+        k.add_table_mapping(t, "T");
+        k.add_mapping(u, "parents", "@links.class_T.u");
+        std::vector<Mixed> a;
+        return u->query("@links.T.u.@count > 0 || parents.i > 2", a, k);
+    });
+    run("mapping args", [&] {
+        KeyPathMapping k;
+        k.add_mapping(t, "number", "i");
+        Args a{Mixed(int64_t(0))};
+        return t->query("number > $0", a, k);
+    });
+    run("default ctor arguments", [&] {
+        return t->query("TRUEPREDICATE");
+    });
+    for (const char* q : {"a == 1 && b == 'x'", "a ==", "SUBQUERY(a, $x, $x.b == 1).@count > 0"}) {
+        alloc_begin();
+        try {
+            query_parser::parse(q);
+            g_alloc_log = false;
+            std::printf("  parse only %s: ok allocs %zu fnv %016llx\n", q, g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+        }
+        catch (const std::exception& e) {
+            g_alloc_log = false;
+            std::printf("  parse only %s: %s what \"%s\" allocs %zu fnv %016llx\n", q, typeid(e).name(), e.what(),
+                        g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        }
+    }
+    // NoArguments' accessors, through its vtable.
+    {
+        NoArguments na;
+        Arguments* volatile ap = &na;
+        auto probe = [&](const char* what, auto&& f) {
+            try {
+                f();
+                std::printf("  noargs %s: returned\n", what);
+            }
+            catch (const std::exception& e) {
+                std::printf("  noargs %s: %s what \"%s\" code %d\n", what, typeid(e).name(), e.what(),
+                            int(dynamic_cast<const Exception&>(e).code()));
+            }
+        };
+        probe("bool", [&] { ap->bool_for_argument(0); });
+        probe("long", [&] { ap->long_for_argument(1); });
+        probe("float", [&] { ap->float_for_argument(0); });
+        probe("double", [&] { ap->double_for_argument(0); });
+        probe("string", [&] { ap->string_for_argument(0); });
+        probe("binary", [&] { ap->binary_for_argument(0); });
+        probe("timestamp", [&] { ap->timestamp_for_argument(0); });
+        probe("objkey", [&] { ap->object_index_for_argument(0); });
+        probe("oid", [&] { ap->objectid_for_argument(0); });
+        probe("decimal", [&] { ap->decimal128_for_argument(0); });
+        probe("uuid", [&] { ap->uuid_for_argument(0); });
+        probe("objlink", [&] { ap->objlink_for_argument(0); });
+        probe("geo", [&] { ap->geospatial_for_argument(0); });
+        probe("list", [&] { ap->list_for_argument(0); });
+        probe("is null", [&] { ap->is_argument_null(0); });
+        probe("is list", [&] { ap->is_argument_list(0); });
+        probe("type", [&] { ap->type_for_argument(0); });
+        probe("mixed", [&] { ap->mixed_for_argument(0); });
+        std::printf("  noargs typeid %s\n", typeid(*ap).name());
+    }
+}
+
 static void query_bison_checks()
 {
     using namespace realm;
@@ -20849,8 +21102,9 @@ static void query_bison_checks()
                          yy::parser::symbol_type(yy::parser::token::TOK_END), yy::parser::symbol_type()}) {
             yy::parser::context ctx2(p, tok);
             yy::parser::symbol_kind_type arg[5] = {};
-            std::printf("      args %d [%d %d] msg '%s'\n", (p.*BF(YArgs))(ctx2, arg, 5), arg[0], arg[1],
-                        (p.*BF(YMsg))(ctx2).c_str());
+            int nargs = (p.*BF(YArgs))(ctx2, arg, 5);
+            std::string msg = (p.*BF(YMsg))(ctx2);
+            std::printf("      args %d [%d %d] msg '%s'\n", nargs, arg[0], arg[1], msg.c_str());
             std::printf("      args null %d\n", (p.*BF(YArgs))(ctx2, nullptr, 5));
         }
         std::printf("     ");
@@ -21109,6 +21363,7 @@ int main()
     keypath_mapping_checks();
     query_flex_checks();
     query_bison_checks();
+    driver_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

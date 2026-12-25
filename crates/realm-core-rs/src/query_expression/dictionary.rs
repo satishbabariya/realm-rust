@@ -105,7 +105,7 @@ unsafe fn pe_destroy(p: *mut u8) {
 }
 
 #[inline]
-unsafe fn path_vec<'a>(p: *mut u8) -> &'a mut CxxVec<PE_SIZE> {
+pub(crate) unsafe fn path_vec<'a>(p: *mut u8) -> &'a mut CxxVec<PE_SIZE> {
     &mut *(p as *mut CxxVec<PE_SIZE>)
 }
 /// `path.clear()`
@@ -118,7 +118,7 @@ unsafe fn path_clear(v: &mut CxxVec<PE_SIZE>) {
     v.end = v.begin;
 }
 /// `~vector<PathElement>()`
-unsafe fn path_destroy(v: &mut CxxVec<PE_SIZE>) {
+pub(crate) unsafe fn path_destroy(v: &mut CxxVec<PE_SIZE>) {
     path_clear(v);
     v.free_storage();
 }
@@ -161,7 +161,7 @@ unsafe fn path_emplace_back(v: &mut CxxVec<PE_SIZE>, make: impl FnOnce(*mut u8))
     v.cap = nb.add(len * PE_SIZE);
 }
 /// `vector<PathElement>(const vector&)`
-unsafe fn path_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn path_copy(dst: *mut u8, src: *const u8) {
     let s = &*(src as *const CxxVec<PE_SIZE>);
     let n = s.len();
     let d = path_vec(dst);
@@ -182,7 +182,7 @@ unsafe fn path_copy(dst: *mut u8, src: *const u8) {
     core::mem::forget(g);
 }
 /// Destroys a `vector<PathElement>` on scope exit.
-struct PathGuard(*mut u8);
+pub(crate) struct PathGuard(pub(crate) *mut u8);
 impl Drop for PathGuard {
     fn drop(&mut self) {
         unsafe {
@@ -206,11 +206,11 @@ impl Drop for MatchesGuard {
 }
 
 #[inline]
-unsafe fn matches_vec<'a>(p: *mut u8) -> &'a mut CxxVec<24> {
+pub(crate) unsafe fn matches_vec<'a>(p: *mut u8) -> &'a mut CxxVec<24> {
     &mut *(p as *mut CxxVec<24>)
 }
 /// `matches.clear()`
-unsafe fn matches_clear(v: &mut CxxVec<24>) {
+pub(crate) unsafe fn matches_clear(v: &mut CxxVec<24>) {
     let mut e = v.begin;
     while e != v.end {
         (*(e as *mut CxxVec<24>)).free_storage();
@@ -219,7 +219,7 @@ unsafe fn matches_clear(v: &mut CxxVec<24>) {
     v.end = v.begin;
 }
 /// `vector<vector<Mixed>>(const vector&)`
-unsafe fn matches_copy(dst: *mut u8, src: *const u8) {
+pub(crate) unsafe fn matches_copy(dst: *mut u8, src: *const u8) {
     let s = &*(src as *const CxxVec<24>);
     let n = s.len();
     let d = matches_vec(dst);

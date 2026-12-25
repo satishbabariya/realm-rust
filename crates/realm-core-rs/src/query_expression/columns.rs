@@ -46,22 +46,22 @@ pub(crate) const CC_LM: usize = CC_CLB + CLB_LM;
 pub(crate) const CC_LEAF: usize = CC_CLB + CLB_LEAF;
 pub(crate) const CC_LEAF_ENGAGED: usize = CC_CLB + CLB_LEAF_ENGAGED;
 pub(crate) const CC_CMP: usize = CC_CLB + CLB_CMP;
-const CC_NULLABLE: usize = L::ColumnsCollectionMixed_m_is_nullable_storage;
-const CC_INDEX: usize = L::ColumnsCollectionMixed_m_index;
-const CC_INDEX_ENGAGED: usize = CC_INDEX + 8;
-const CC_LIST_REFS: usize = L::ColumnsCollectionMixed_m_list_refs;
+pub(crate) const CC_NULLABLE: usize = L::ColumnsCollectionMixed_m_is_nullable_storage;
+pub(crate) const CC_INDEX: usize = L::ColumnsCollectionMixed_m_index;
+pub(crate) const CC_INDEX_ENGAGED: usize = CC_INDEX + 8;
+pub(crate) const CC_LIST_REFS: usize = L::ColumnsCollectionMixed_m_list_refs;
 pub(crate) const CC_SIZE: usize = L::ColumnsCollectionMixed_SIZE;
 const _: () = assert!(CC_CLB == 8 && CC_COL == 16 && CC_LM == 24 && CC_LEAF == 232 && CC_LEAF_ENGAGED == 352);
 const _: () = assert!(CC_CMP == 360 && CC_NULLABLE == 362 && CC_INDEX == 368 && CC_LIST_REFS == 384 && CC_SIZE == 616);
 const _: () = assert!(L::ColumnListSizeMixed_SIZE == CC_SIZE);
 
 // ColumnListElementLength<Mixed> / CollectionColumnAggregate<Mixed, Op>
-const ELL_LIST: usize = L::ColumnListElementLengthMixed_m_list;
-const ELL_SIZE: usize = L::ColumnListElementLengthMixed_SIZE;
-const CCA_CC: usize = L::CollectionColumnAggregateMixedSum_m_columns_collection;
-const CCA_KEY_TYPE: usize = L::CollectionColumnAggregateMixedSum_m_dictionary_key_type;
-const CCA_KEY_TYPE_ENGAGED: usize = CCA_KEY_TYPE + 4;
-const CCA_SIZE: usize = L::CollectionColumnAggregateMixedSum_SIZE;
+pub(crate) const ELL_LIST: usize = L::ColumnListElementLengthMixed_m_list;
+pub(crate) const ELL_SIZE: usize = L::ColumnListElementLengthMixed_SIZE;
+pub(crate) const CCA_CC: usize = L::CollectionColumnAggregateMixedSum_m_columns_collection;
+pub(crate) const CCA_KEY_TYPE: usize = L::CollectionColumnAggregateMixedSum_m_dictionary_key_type;
+pub(crate) const CCA_KEY_TYPE_ENGAGED: usize = CCA_KEY_TYPE + 4;
+pub(crate) const CCA_SIZE: usize = L::CollectionColumnAggregateMixedSum_SIZE;
 const _: () = assert!(ELL_LIST == 8 && ELL_SIZE == 624 && CCA_CC == 8 && CCA_KEY_TYPE == 624 && CCA_SIZE == 632);
 
 /// `Columns<StringData>`: the link map and the column key.
@@ -147,7 +147,7 @@ extern "C-unwind" {
 // ---------------------------------------------------------------------------
 
 #[inline]
-unsafe fn idx_row(index: *const u8) -> usize {
+pub(crate) unsafe fn idx_row(index: *const u8) -> usize {
     rd(index, IDX_ROW)
 }
 /// `index.initialize()`
@@ -597,7 +597,7 @@ pub(crate) unsafe fn cc_col(cc: *const u8) -> i64 {
     rd(cc, CC_COL)
 }
 #[inline]
-unsafe fn cc_clb(cc: *const u8) -> *mut u8 {
+pub(crate) unsafe fn cc_clb(cc: *const u8) -> *mut u8 {
     cc.add(CC_CLB) as *mut u8
 }
 /// `get_alloc()`: the target table.
@@ -611,7 +611,7 @@ pub(crate) unsafe fn cc_alloc(cc: *const u8) -> *mut u8 {
 /// (column key, link map, comparison type; `m_leaf` stays empty), the
 /// nullable flag from the column key, `m_index`, and a fresh
 /// `m_list_refs`.
-unsafe fn cc_copy_construct(p: *mut u8, other: *const u8, vptrs: (*const u8, *const u8)) {
+pub(crate) unsafe fn cc_copy_construct(p: *mut u8, other: *const u8, vptrs: (*const u8, *const u8)) {
     wr::<i64>(p, CC_COL, cc_col(other));
     link_map_copy_c1(cc_lm(p), cc_lm(other));
     wr::<u8>(p, CC_LEAF_ENGAGED, 0);
@@ -795,15 +795,26 @@ pub unsafe extern "C-unwind" fn columns_collection_size_thunk(ret: *mut u8, this
 /// `element_lengths().clone()`
 #[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEE18get_element_lengthEv"]
 pub unsafe extern "C-unwind" fn columns_collection_get_element_length(ret: *mut *mut u8, this: *mut u8) -> *mut *mut u8 {
-    // ColumnListElementLength<Mixed> tmp{*this};
+    make_element_length_with(ret, this, element_length_vptr(), collection_vptrs(CollKind::Collection))
+}
+/// `element_lengths().clone()` for any `ColumnsCollection<T>`: `ell` is the
+/// vptr of `ColumnListElementLength<T>`, `ccv` the vptr pair of
+/// `ColumnsCollection<T>`.
+pub(crate) unsafe fn make_element_length_with(
+    ret: *mut *mut u8,
+    this: *const u8,
+    ell: *const u8,
+    ccv: (*const u8, *const u8),
+) -> *mut *mut u8 {
+    // ColumnListElementLength<T> tmp{*this};
     let mut tmp = LocalCc([0; CC_SIZE]);
     let tp = tmp.0.as_mut_ptr();
-    columns_collection_c1(tp, this);
+    cc_copy_construct(tp, this, ccv);
     let tg = CcGuard(tp);
     let g = NewGuard::new(ELL_SIZE);
     let p = g.p;
-    wr::<*const u8>(p, 0, element_length_vptr());
-    columns_collection_c1(p.add(ELL_LIST), tp);
+    wr::<*const u8>(p, 0, ell);
+    cc_copy_construct(p.add(ELL_LIST), tp, ccv);
     *ret = g.release();
     drop(tg);
     ret
@@ -822,14 +833,24 @@ pub(crate) unsafe fn dictionary_key_type(t: *const u8, col: i64) -> i32 {
 /// `*this`: the by-value parameter copy, the member copy (no move
 /// constructor), the dictionary key type, then `new` + a third copy.
 unsafe fn make_aggregate(ret: *mut *mut u8, this: *const u8, op: AggOp) -> *mut *mut u8 {
+    make_aggregate_with(ret, this, aggregate_vptr(op), collection_vptrs(CollKind::Collection))
+}
+/// `make_aggregate` for any `ColumnsCollection<T>`: `agg` is the aggregate's
+/// vptr, `ccv` the vptr pair of `ColumnsCollection<T>`.
+pub(crate) unsafe fn make_aggregate_with(
+    ret: *mut *mut u8,
+    this: *const u8,
+    agg_vp: *const u8,
+    ccv: (*const u8, *const u8),
+) -> *mut *mut u8 {
     let mut param = LocalCc([0; CC_SIZE]);
     let pp = param.0.as_mut_ptr();
-    columns_collection_c1(pp, this);
+    cc_copy_construct(pp, this, ccv);
     let pg = CcGuard(pp);
     let mut agg = [0u64; CCA_SIZE / 8];
     let ap = agg.as_mut_ptr().cast::<u8>();
-    wr::<*const u8>(ap, 0, aggregate_vptr(op));
-    columns_collection_c1(ap.add(CCA_CC), pp);
+    wr::<*const u8>(ap, 0, agg_vp);
+    cc_copy_construct(ap.add(CCA_CC), pp, ccv);
     let ag = CcGuard(ap.add(CCA_CC));
     wr::<u64>(ap, CCA_KEY_TYPE, 0);
     let col = cc_col(ap.add(CCA_CC));
@@ -842,8 +863,8 @@ unsafe fn make_aggregate(ret: *mut *mut u8, this: *const u8, op: AggOp) -> *mut 
     drop(pg);
     let g = NewGuard::new(CCA_SIZE);
     let p = g.p;
-    wr::<*const u8>(p, 0, aggregate_vptr(op));
-    columns_collection_c1(p.add(CCA_CC), ap.add(CCA_CC));
+    wr::<*const u8>(p, 0, agg_vp);
+    cc_copy_construct(p.add(CCA_CC), ap.add(CCA_CC), ccv);
     wr::<u64>(p, CCA_KEY_TYPE, rd(ap, CCA_KEY_TYPE));
     *ret = g.release();
     drop(ag);
@@ -1024,7 +1045,7 @@ unsafe fn ell_list(this: *const u8) -> *mut u8 {
 }
 
 /// `std::vector<Int>::reserve(n)`
-unsafe fn vec_reserve(v: &mut CxxVec<8>, n: usize) {
+pub(crate) unsafe fn vec_reserve(v: &mut CxxVec<8>, n: usize) {
     if n > (isize::MAX as usize) / 8 {
         throw_length_error(c"vector::reserve".as_ptr().cast());
     }
@@ -1132,7 +1153,7 @@ pub unsafe extern "C-unwind" fn element_length_d0(this: *mut u8) {
 // ---------------------------------------------------------------------------
 
 /// `aggregate_operations::{Minimum,Maximum,Sum,Average}<Mixed>`
-struct Accum {
+pub(crate) struct Accum {
     op: AggOp,
     /// Min/Max: `util::Optional<Mixed> m_result`.
     best: Option<Mixed>,
@@ -1141,7 +1162,7 @@ struct Accum {
     count: usize,
 }
 impl Accum {
-    unsafe fn new(op: AggOp) -> Accum {
+    pub(crate) unsafe fn new(op: AggOp) -> Accum {
         let mut dec = [0u64; 2];
         if matches!(op, AggOp::Sum | AggOp::Avg) {
             decimal_c1(&mut dec);
@@ -1152,7 +1173,7 @@ impl Accum {
     unsafe fn valid(v: &Mixed) -> bool {
         v.m_type != MT_NULL && (v.m_type != MT_DECIMAL || !decimal_is_nan(&v.w))
     }
-    unsafe fn accumulate(&mut self, v: &Mixed) {
+    pub(crate) unsafe fn accumulate(&mut self, v: &Mixed) {
         match self.op {
             AggOp::Min | AggOp::Max => {
                 if Self::valid(v) {
@@ -1179,14 +1200,14 @@ impl Accum {
             }
         }
     }
-    fn is_null(&self) -> bool {
+    pub(crate) fn is_null(&self) -> bool {
         match self.op {
             AggOp::Min | AggOp::Max => self.best.is_none(),
             AggOp::Sum => false,
             AggOp::Avg => self.count == 0,
         }
     }
-    unsafe fn result(&self) -> Mixed {
+    pub(crate) unsafe fn result(&self) -> Mixed {
         match self.op {
             AggOp::Min | AggOp::Max => self.best.unwrap_or_else(mixed_null),
             AggOp::Sum => mixed_decimal(self.dec),

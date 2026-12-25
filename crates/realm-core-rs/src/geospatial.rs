@@ -428,7 +428,7 @@ pub unsafe extern "C-unwind" fn geo_region_d2(this: *mut u8) {
 }
 
 /// `~Geospatial()`: `m_region`, then the variant (only `GeoPolygon` owns heap).
-unsafe fn geospatial_destroy(this: *mut u8) {
+pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
     let region = *fld::<*mut u8>(this, L::Geospatial_m_region);
     if !region.is_null() {
         geo_region_destroy(region);

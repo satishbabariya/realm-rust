@@ -20,10 +20,9 @@
 //!
 //! Static initialization. `_GLOBAL__sub_I_realm_coordinator.cpp` allocates
 //! the mutex (40 zeroed bytes) and the map (56 bytes) and never frees them.
-//! In the oracle it runs right before `driver.cpp`'s initializer, which is
-//! still C++ in the hybrid; Rust's own `.init_array` entry runs earlier, so
-//! it redirects driver.cpp's slot to a trampoline that runs this one first
-//! (the startup heap history reaches files, see `logger.rs`).
+//! In the oracle it is the first initializer after `frame_dummy`; Rust's own
+//! `.init_array` entry runs before every C++ initializer of the hybrid, so it
+//! runs there (the startup heap history reaches files, see `logger.rs`).
 
 mod notify;
 
@@ -670,59 +669,13 @@ type InitFn = unsafe extern "C" fn(i32, *mut *mut u8, *mut *mut u8);
 #[link_section = ".init_array"]
 static RC_EARLY_INIT: InitFn = rc_early_init;
 
-static mut DRIVER_INIT: Option<InitFn> = None;
-
-extern "C" {
-    static __init_array_start: [InitFn; 0];
-    static __init_array_end: [InitFn; 0];
-    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
-    fn sysconf(name: i32) -> i64;
-    fn abort() -> !;
-}
-
-/// Rust's (early) `.init_array` entry: redirect `driver.cpp`'s slot to run
-/// this unit's initializer first; with no such slot, run it now.
+/// Rust's (early) `.init_array` entry. In the oracle this unit's initializer
+/// is the first one after `frame_dummy` and driver.cpp's comes next; Rust's
+/// entry runs before every C++ initializer of the hybrid, so it runs both,
+/// in that order.
 unsafe extern "C" fn rc_early_init(_argc: i32, _argv: *mut *mut u8, _envp: *mut *mut u8) {
-    let anchor_addr = get_coordinator as *const () as usize;
-    let found = crate::group::find_local_function(
-        b"_GLOBAL__sub_I_driver.cpp",
-        b"_ZN5realm5_impl16RealmCoordinator15get_coordinatorENS_10StringDataE",
-        anchor_addr,
-    );
-    let start = (&raw const __init_array_start).cast::<InitFn>().cast_mut();
-    let end = (&raw const __init_array_end).cast::<InitFn>();
-    let n = end.offset_from(start);
-    let mut slot = None;
-    if let Some(addr) = found {
-        for i in 0..n.max(0) {
-            if *start.offset(i) as usize == addr {
-                slot = Some(start.offset(i));
-                break;
-            }
-        }
-    }
-    let Some(slot) = slot else {
-        init_statics();
-        return;
-    };
-    DRIVER_INIT = Some(*slot);
-    let page = sysconf(30) as usize;
-    let base = (slot as usize) & !(page - 1);
-    let len = (slot as usize) + core::mem::size_of::<InitFn>() - base;
-    if mprotect(base as *mut u8, len, 3) != 0 {
-        abort();
-    }
-    *slot = run_rc_then_driver_init;
-    if mprotect(base as *mut u8, len, 1) != 0 {
-        abort();
-    }
-}
-
-unsafe extern "C" fn run_rc_then_driver_init(argc: i32, argv: *mut *mut u8, envp: *mut *mut u8) {
     init_statics();
-    if let Some(f) = DRIVER_INIT {
-        f(argc, argv, envp);
-    }
+    crate::parser::driver::init_statics();
 }
 
 /// `s_coordinators_per_path[path]`: the weak_ptr's address. The key is

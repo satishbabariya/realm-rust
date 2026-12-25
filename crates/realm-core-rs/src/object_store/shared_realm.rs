@@ -665,7 +665,7 @@ unsafe fn try_catch<F: FnOnce(), H: FnOnce(*const u8)>(frame: CatchFn, f: F, h: 
 unsafe fn catch_unsupported_schema_change<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
     try_catch(realm_rs_catch_unsupported_schema_change, f, h)
 }
-unsafe fn catch_std_exception<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
+pub(crate) unsafe fn catch_std_exception<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {
     try_catch(realm_rs_catch_std_exception, f, h)
 }
 unsafe fn catch_file_access_error<F: FnOnce(), H: FnOnce(*const u8)>(f: F, h: H) -> bool {

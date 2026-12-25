@@ -345,6 +345,7 @@ struct StringView {
     len: usize,
     data: *const u8,
 }
+const _: () = assert!(core::mem::size_of::<StringView>() == 16);
 
 /// Distinct addresses standing in for the `typeid(T)` of the non-string
 /// variant types. `yytypeid_` is only compared under `YY_ASSERT`, which this
@@ -494,7 +495,7 @@ impl Lookahead {
         unsafe { wr::<i32>(s.0.as_mut_ptr(), SYM_KIND, SYM_YYEMPTY) };
         s
     }
-    fn p(&mut self) -> *mut u8 {
+    pub(crate) fn p(&mut self) -> *mut u8 {
         self.0.as_mut_ptr()
     }
 }
@@ -503,6 +504,8 @@ impl Drop for Lookahead {
         unsafe { la_clear(self.p()) }
     }
 }
+
+const _: () = assert!(core::mem::size_of::<Lookahead>() == SS && core::mem::align_of::<Lookahead>() == 16);
 
 /// A `stack_symbol_type` on the Rust stack (destroyed on unwind; never
 /// moved once filled, as above).
@@ -523,6 +526,7 @@ impl Drop for StackSym {
         unsafe { ss_clear(self.p()) }
     }
 }
+const _: () = assert!(core::mem::size_of::<StackSym>() == SS && core::mem::align_of::<StackSym>() == 16);
 
 // --- the stack ---------------------------------------------------------------
 
@@ -1725,7 +1729,7 @@ pub unsafe extern "C" fn post_op_node_d0(this: *mut u8) {
 // --- PathElement and Path ----------------------------------------------------
 
 /// A temporary `PathElement` (destroyed on unwind).
-struct PeTemp {
+pub(crate) struct PeTemp {
     buf: [u64; PE_SIZE / 8],
     live: bool,
 }
@@ -1733,12 +1737,12 @@ impl PeTemp {
     /// Makes an empty temporary a key (`PathElement(std::string)`), in
     /// place: an SSO string points into its own buffer, so the temporary
     /// must not move afterwards.
-    unsafe fn set_string(&mut self, s: &[u8]) {
+    pub(crate) unsafe fn set_string(&mut self, s: &[u8]) {
         std_string_from_bytes(self.p(), s);
         wr::<i32>(self.p(), PE_TYPE, PE_KEY);
         self.live = true;
     }
-    fn from_int(v: i64, ty: i32) -> Self {
+    pub(crate) fn from_int(v: i64, ty: i32) -> Self {
         let mut t = PeTemp { buf: [0; PE_SIZE / 8], live: true };
         unsafe {
             wr::<i64>(t.p(), 0, v);
@@ -1747,13 +1751,13 @@ impl PeTemp {
         t
     }
     /// Storage for a `PathElement` returned by value (sret).
-    fn uninit() -> Self {
+    pub(crate) fn uninit() -> Self {
         PeTemp { buf: [0; PE_SIZE / 8], live: false }
     }
-    fn p(&mut self) -> *mut u8 {
+    pub(crate) fn p(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr().cast()
     }
-    fn destroy(&mut self) {
+    pub(crate) fn destroy(&mut self) {
         if self.live {
             self.live = false;
             unsafe { pe_destroy(self.p()) }
@@ -1766,23 +1770,25 @@ impl Drop for PeTemp {
     }
 }
 
-unsafe fn pe_destroy(e: *mut u8) {
+pub(crate) unsafe fn pe_destroy(e: *mut u8) {
     if rd::<i32>(e, PE_TYPE) == PE_KEY {
         std_string_dispose(e);
     }
 }
 /// `PathElement(const PathElement&)` into raw storage.
-unsafe fn pe_copy(e: *mut u8, src: *const u8) {
+pub(crate) unsafe fn pe_copy(e: *mut u8, src: *const u8) {
     let t: i32 = rd(src, PE_TYPE);
-    wr::<i32>(e, PE_TYPE, t);
+    // The string first: if it throws, `e` keeps its old (non-key) type, so
+    // pe_assign's destination never claims a string it does not hold.
     if t == PE_KEY {
         std_string_from_bytes(e, s_bytes(src));
     } else {
         wr::<i64>(e, 0, rd(src, 0));
     }
+    wr::<i32>(e, PE_TYPE, t);
 }
 /// `PathElement(PathElement&&)` into raw storage.
-unsafe fn pe_move(e: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn pe_move(e: *mut u8, src: *mut u8) {
     let t: i32 = rd(src, PE_TYPE);
     wr::<i32>(e, PE_TYPE, t);
     if t == PE_KEY {
@@ -1795,7 +1801,7 @@ unsafe fn pe_move(e: *mut u8, src: *mut u8) {
 /// `path.push_back(...)` on a `std::vector<PathElement>`: `make` builds the
 /// new element; a full vector is reallocated (`_M_realloc_insert`: the new
 /// element first, then the old ones moved and destroyed).
-unsafe fn path_push(v: *mut u8, make: impl FnOnce(*mut u8)) {
+pub(crate) unsafe fn path_push(v: *mut u8, make: impl FnOnce(*mut u8)) {
     let begin: *mut u8 = rd(v, 0);
     let end: *mut u8 = rd(v, 8);
     let cap: *mut u8 = rd(v, 16);
@@ -1827,7 +1833,7 @@ unsafe fn path_push(v: *mut u8, make: impl FnOnce(*mut u8)) {
 }
 
 /// `std::vector<PathElement>::~vector()`
-unsafe fn path_dispose(v: *mut u8) {
+pub(crate) unsafe fn path_dispose(v: *mut u8) {
     path_dispose_raw(rd(v, 0));
 }
 unsafe fn path_dispose_raw(v: [usize; 3]) {
@@ -1844,7 +1850,7 @@ unsafe fn path_dispose_raw(v: [usize; 3]) {
 }
 
 /// `PathNode::add_element(const PathElement& elem)`
-unsafe fn path_add_element(path: *mut u8, elem: *mut u8) {
+pub(crate) unsafe fn path_add_element(path: *mut u8, elem: *mut u8) {
     let is_key = rd::<i32>(elem, PE_TYPE) == PE_KEY;
     let backlink: i32 = rd(path, PN_BACKLINK);
     if backlink != 0 {
