@@ -5719,3 +5719,59 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   closed and tore down the coordinator inside the alloc log, and the helper
   threads' frees raced the main thread's (swapped `-29 -64`, about one run in
   three today). The setup and the final release now happen outside the log.
+
+## Unit 133 — parser/generated/query_bison.cpp
+
+- Bison 3.8.2 `lalr1.cc` with variant values, `parse.trace` and verbose errors.
+  `migration/tools/gen_bison_tables.py` writes `parser/bison_tables.rs`: the LALR
+  tables under their C++ names, `yytname_` as C strings, the table limits and a
+  per-kind value type (`KIND_VT`) read from the `stack_symbol_type` move
+  constructor's switch. Regenerate it with the grammar; never edit it by hand.
+- Layouts (GCC 13, x86-64): `yy::parser` is 0x40 bytes (vptr, `yydebug_` at 8,
+  `yycdebug_` at 0x10, the `std::vector` stack at 0x18, `drv` at 0x30, `scanner`
+  at 0x38). A stack symbol is 0x40, align 16: state byte at 0, the variant's
+  32-byte buffer at 0x10, `yytypeid_` at 0x30. The constructor builds the stack
+  as `vector(200)` (one 12800-byte allocation); `push` is
+  `push_back(T())` + `move`, and growth doubles with the new element first.
+- `yytypeid_` is only read under `YY_ASSERT`, compiled out here; the port writes
+  `typeid(std::string)` for strings and distinct dummies for the rest so null
+  versus non-null still matches.
+- `operator()` and every debug hook go through the vtable (`parse`, `error`,
+  `yysyntax_error_`, `yy_reduce_print_`, `yy_stack_print_` are virtual).
+- The node constructors are inline in driver.hpp and run inside
+  `ParserNodeStore::create<T>`: `operator new` first, then the arguments a
+  constructor takes by value (`std::string` copies), then the members, then
+  `m_store.push_back`. `PathNode(const std::string&)` builds its temporary
+  `PathElement` after the allocation and destroys it after the constructor.
+  `PathNode` and `PostOpNode` have no key function, so their vtables, typeinfo and
+  destructors were emitted only by query_bison.o; they are weak comdat here too,
+  like `syntax_error`'s and the parser's own.
+- The two `catch (const syntax_error&)` blocks in `parse()` (around `yylex` and
+  around the actions) use `cxx::try_catch_with!`, so `error(yyexc)` runs while
+  the exception is alive; the outer `catch (...)` cleanup is a drop guard.
+- Two bugs the probe found that diff-test could not: (1) moving a Rust value that
+  holds an SSO `std::string` (a `PathElement` temporary returned by value, and
+  `drop(x)` on a lookahead) leaves the string pointing at the old stack slot, and
+  disposing it frees a stack address. Every such holder is now filled in place
+  and dies at scope end. (2) `yypush_(m, stack_symbol_type&&)` prints a stack
+  symbol, whose kind comes from `yystos_[state]`, not a lookahead kind.
+- `yytnamerr_` on a quoted name with no closing quote reads past the string in
+  the oracle too (it appends the NUL and keeps going); the probe does not call
+  it that way.
+- Probe `query_bison_checks()`: about 180 queries through `query_parser::parse`
+  with the whole parse tree and the node store printed (logic, string ops, `[c]`,
+  arithmetic, lists with ANY/ALL/NONE, every constant kind, obj()/binary(), path
+  indexes/keys/arguments/`[*]`, `@size`/`@type`, `@links` chains and the
+  "An ID must follow @links" error, keywords used as identifiers, aggregates,
+  SUBQUERY, every geo shape, SORT/DISTINCT/LIMIT, 25 syntax errors, 300-deep
+  nesting for stack growth), the debug trace of a parser object of our own with
+  pointers masked, the private helpers (`yytnamerr_`, `expected_tokens`,
+  `yysyntax_error_`, goto/pact/table helpers, `error(syntax_error)`) reached by
+  explicit-instantiation access, and queries through `Table::query`.
+- Negative controls: 15 of 16 caught (stack growth factor, initial stack size,
+  the 3-argument error format, the backlink counter, `[c]` on `==`, the
+  `obj()` table substring, sort direction, the double printer, `[LAST]`, the
+  `ANY/ALL/NONE` property comparison, the reduce-print rule number, node-store
+  growth, the `GeoWithinNode` argument, path and descriptor vector growth). One
+  is equivalent: dropping `x != YYerror` in `expected_tokens`, since the grammar
+  has no `error` rules and `yycheck_` never names the error token.

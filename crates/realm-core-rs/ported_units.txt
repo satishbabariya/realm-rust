@@ -134,3 +134,4 @@ object-store/impl/realm_coordinator.cpp
 object-store/results.cpp
 parser/keypath_mapping.cpp
 parser/generated/query_flex.cpp
+parser/generated/query_bison.cpp
