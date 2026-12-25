@@ -403,7 +403,7 @@ unsafe fn unlink<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n: *mut u8) {
 }
 
 /// `_M_erase(bkt, prev, n)`: returns the following node.
-unsafe fn erase_at<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn erase_at<K: Kind>(h: *mut u8, bkt: usize, prev: *mut u8, n: *mut u8) -> *mut u8 {
     unlink::<K>(h, bkt, prev, n);
     let nx = next(n);
     deallocate_node::<K>(n);

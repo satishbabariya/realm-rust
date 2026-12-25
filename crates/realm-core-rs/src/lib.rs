@@ -285,3 +285,5 @@ pub mod table;
 pub mod lst;
 #[cfg(not(test))]
 pub mod object_store;
+#[cfg(not(test))]
+pub mod parser;
