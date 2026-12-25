@@ -28,6 +28,7 @@ unsafe fn vec_free(v: *const u8) {
 /// unwinding path of the copy constructor).
 struct PolyGuard {
     outer: *mut u8,
+    storage: *mut u8,
     built: usize,
     armed: bool,
 }
@@ -36,7 +37,7 @@ impl Drop for PolyGuard {
         if self.armed {
             unsafe {
                 for i in 0..self.built {
-                    vec_free(self.outer.add(i * 24));
+                    vec_free(self.storage.add(i * 24));
                 }
                 vec_free(self.outer.cast_const());
             }
@@ -57,7 +58,7 @@ pub unsafe extern "C-unwind" fn poly_vec_copy_c2(this: *mut u8, other: *const u8
     wr(this, 0, storage);
     wr(this, 8, storage);
     wr(this, 16, storage.wrapping_add(bytes));
-    let mut guard = PolyGuard { outer: this, built: 0, armed: false };
+    let mut guard = PolyGuard { outer: this, storage, built: 0, armed: false };
     // While the inner vectors are built the outer `end` still equals begin;
     // the guard frees what exists if an allocation throws.
     let n = bytes / 24;

@@ -618,7 +618,7 @@ pub(crate) unsafe fn type_name_of(p: *const u8) -> *const u8 {
         __cxa_bad_typeid();
     }
     let vt: *const u8 = rd(p, 0);
-    let ti: *const u8 = rd(vt, usize::MAX - 7);
+    let ti: *const u8 = rd(vt.sub(8), 0);
     rd(ti, 8)
 }
 /// `std::type_info::operator==` on the names.

@@ -1778,12 +1778,14 @@ pub(crate) unsafe fn pe_destroy(e: *mut u8) {
 /// `PathElement(const PathElement&)` into raw storage.
 pub(crate) unsafe fn pe_copy(e: *mut u8, src: *const u8) {
     let t: i32 = rd(src, PE_TYPE);
-    wr::<i32>(e, PE_TYPE, t);
+    // The string first: if it throws, `e` keeps its old (non-key) type, so
+    // pe_assign's destination never claims a string it does not hold.
     if t == PE_KEY {
         std_string_from_bytes(e, s_bytes(src));
     } else {
         wr::<i64>(e, 0, rd(src, 0));
     }
+    wr::<i32>(e, PE_TYPE, t);
 }
 /// `PathElement(PathElement&&)` into raw storage.
 pub(crate) unsafe fn pe_move(e: *mut u8, src: *mut u8) {

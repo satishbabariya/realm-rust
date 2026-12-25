@@ -199,17 +199,19 @@ pub(crate) unsafe fn sd_of(s: *const u8) -> crate::array_string_short::StringDat
 
 // --- fresh construction ------------------------------------------------------
 
+/// Destroys a constructed LinkMap member if a later step throws.
+struct LinkMapGuard(*mut u8);
+impl Drop for LinkMapGuard {
+    fn drop(&mut self) {
+        unsafe { link_map_destroy(self.0) }
+    }
+}
+
 /// `LinkMap(table, links)` into `lm` (uninitialized): the keys copied, then
 /// `set_base_table(table)`.
 pub(crate) unsafe fn fresh_link_map(lm: *mut u8, table: TableRef, links: *const CxxVec<ECK_SIZE>) {
     link_map_default(lm);
-    struct G(*mut u8);
-    impl Drop for G {
-        fn drop(&mut self) {
-            unsafe { link_map_destroy(self.0) }
-        }
-    }
-    let g = G(lm);
+    let g = LinkMapGuard(lm);
     let src = &*links;
     let n = src.len();
     let dst = &mut *(lm.add(LM_KEYS) as *mut CxxVec<ECK_SIZE>);
@@ -272,10 +274,14 @@ unsafe fn proto_columns(p: *mut u8, vt: *const u8, fam: Fam, col: i64, table: Ta
                     col,
                 );
                 wr::<i32>(p, CD_KEY_TYPE, kt);
-                // m_ctrl.path.push_back(PathElement::AllTag())
+                // m_ctrl.path.push_back(PathElement::AllTag()); a throw here
+                // destroys the completed link map, as the C++ ctor does.
+                let lm = p.add(CC_LM);
+                let lmg = LinkMapGuard(lm);
                 let mut pe = [0u8; L::PathElement_SIZE];
                 wr::<i32>(pe.as_mut_ptr(), L::PathElement_m_type, PE_ALL);
                 (*(p.add(CD_PATH) as *mut CxxVec<{ L::PathElement_SIZE }>)).push(&pe);
+                core::mem::forget(lmg);
             }
         }
         Fam::Link => {
