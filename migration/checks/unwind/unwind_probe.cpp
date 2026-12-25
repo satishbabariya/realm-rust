@@ -19956,6 +19956,201 @@ static void results_checks()
     realm->close();
 }
 
+#include <realm/parser/keypath_mapping.hpp>
+
+static void keypath_mapping_checks()
+{
+    using namespace realm;
+    using query_parser::KeyPathMapping;
+    std::printf("keypath_mapping:\n");
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    auto opt = [](const util::Optional<std::string>& o) {
+        return o ? "'" + *o + "'" : std::string("none");
+    };
+    Group g;
+    TableRef tp = g.add_table("class_Person");
+    TableRef tq = g.add_table("class_AVeryLongClassNameForMapping");
+    ColKey ca = tp->add_column(type_Int, "age");
+    ColKey cl = tp->add_column(type_Int, "a_rather_long_column_name_here");
+    ColKey clk = tp->add_column(*tq, "friend_link_column");
+    tq->add_column(type_Int, "x");
+    for (int i = 0; i < 5; ++i) {
+        auto o = tp->create_object().set(ca, i).set(cl, i * 10);
+        o.set(clk, tq->create_object().set("x", i).get_key());
+    }
+    (void)tp->get_column_key("age");
+
+    struct Probe : KeyPathMapping {
+        size_t n1() const { return m_mapping.size(); }
+        size_t n2() const { return m_table_mappings.size(); }
+        size_t b1() const { return m_mapping.bucket_count(); }
+        size_t b2() const { return m_table_mappings.bucket_count(); }
+    };
+    std::string long_name = "a_rather_long_column_name_here";
+    {
+        Probe m;
+        report("empty lookups", [&] {
+            std::printf("      long has %d get %s rm %d\n", int(m.has_mapping(tp, "a_name_longer_than_fifteen")),
+                        opt(m.get_mapping(tp->get_key(), "a_name_longer_than_fifteen")).c_str(),
+                        int(m.remove_mapping(tp, "a_name_longer_than_fifteen")));
+            std::printf("      has %d get %s hast %d gett %s rm %d rmt %d\n", int(m.has_mapping(tp, "x")),
+                        opt(m.get_mapping(tp->get_key(), "x")).c_str(), int(m.has_table_mapping("x")),
+                        opt(m.get_table_mapping("x")).c_str(), int(m.remove_mapping(tp, "x")),
+                        int(m.remove_table_mapping("x")));
+        });
+        report("add short", [&] { std::printf("      %d\n", int(m.add_mapping(tp, "yrs", "age"))); });
+        report("add long", [&] {
+            std::printf("      %d\n", int(m.add_mapping(tp, "an_alias_that_is_long_enough", long_name)));
+        });
+        report("add dup short", [&] { std::printf("      %d\n", int(m.add_mapping(tp, "yrs", "other"))); });
+        report("add dup long", [&] {
+            std::printf("      %d\n",
+                        int(m.add_mapping(tp, "an_alias_that_is_long_enough", "another_long_target_name_x")));
+        });
+        report("add other table", [&] { std::printf("      %d\n", int(m.add_mapping(tq, "yrs", "x"))); });
+        report("lookups", [&] {
+            std::printf("      has %d %d %d get %s %s %s\n", int(m.has_mapping(tp, "yrs")),
+                        int(m.has_mapping(tq, "yrs")), int(m.has_mapping(tp, "nope_but_quite_long_string")),
+                        opt(m.get_mapping(tp->get_key(), "an_alias_that_is_long_enough")).c_str(),
+                        opt(m.get_mapping(tq->get_key(), "yrs")).c_str(),
+                        opt(m.get_mapping(TableKey(12345), "yrs")).c_str());
+        });
+        report("grow", [&] {
+            for (int i = 0; i < 40; ++i)
+                m.add_mapping(tp, "alias_number_" + std::to_string(i) + "_padding", "target_" + std::to_string(i));
+            std::printf("      n %zu buckets %zu\n", m.n1(), m.b1());
+            std::string all;
+            for (int i = 0; i < 40; i += 7)
+                all += opt(m.get_mapping(tp->get_key(), "alias_number_" + std::to_string(i) + "_padding")) + " ";
+            std::printf("      %s\n", all.c_str());
+        });
+        report("remove", [&] {
+            std::printf("      %d %d %d n %zu\n", int(m.remove_mapping(tp, "yrs")),
+                        int(m.remove_mapping(tp, "yrs")),
+                        int(m.remove_mapping(tp, "alias_number_3_padding")), m.n1());
+        });
+        report("translate", [&] {
+            std::printf("      '%s' '%s' '%s'\n", m.translate(tp, "an_alias_that_is_long_enough").c_str(),
+                        m.translate(tq, "yrs").c_str(), m.translate(tp, "unmapped_identifier_long").c_str());
+            LinkChain lc(tp);
+            std::printf("      lc '%s'\n", m.translate(lc, "alias_number_5_padding").c_str());
+        });
+        report("chain", [&] {
+            m.add_mapping(tp, "c0", "c1");
+            m.add_mapping(tp, "c1", "a_long_intermediate_name_c2");
+            m.add_mapping(tp, "a_long_intermediate_name_c2", "age");
+            std::printf("      '%s'\n", m.translate(tp, "c0").c_str());
+        });
+        report("loop", [&] {
+            m.add_mapping(tp, "loop_a", "loop_b_long_long_long_name");
+            m.add_mapping(tp, "loop_b_long_long_long_name", "loop_a");
+            std::printf("      '%s'\n", m.translate(tp, "loop_a").c_str());
+        });
+        report("long chain ok", [&] {
+            Probe k;
+            for (int i = 0; i < 51; ++i)
+                k.add_mapping(tp, "h" + std::to_string(i), "h" + std::to_string(i + 1));
+            std::printf("      '%s'\n", k.translate(tp, "h0").c_str());
+            k.add_mapping(tp, "h51", "h52");
+            std::printf("      '%s'\n", k.translate(tp, "h0").c_str());
+        });
+        report("query", [&] {
+            std::vector<Mixed> args;
+            auto q = tp->query("yrs2 > 2 && an_alias_that_is_long_enough >= 10", args, [&] {
+                KeyPathMapping k = m;
+                k.add_mapping(tp, "yrs2", "age");
+                return k;
+            }());
+            std::printf("      %zu\n", q.count());
+        });
+        report("query loop", [&] {
+            std::vector<Mixed> args;
+            std::printf("      %zu\n", tp->query("loop_a > 2", args, m).count());
+        });
+    }
+    {
+        Probe m;
+        report("table add", [&] {
+            std::printf("      %d %d %d %d\n", int(m.add_table_mapping(tp, "Human")),
+                        int(m.add_table_mapping(tq, "ShortQ")), int(m.add_table_mapping(tp, "Human")),
+                        int(m.add_table_mapping(tq, "A_long_table_alias_for_q_class")));
+            std::printf("      self %d %d n %zu\n", int(m.add_table_mapping(tp, "class_Person")),
+                        int(m.add_table_mapping(tp, "Person")), m.n2());
+        });
+        report("table lookups", [&] {
+            std::printf("      %d %d %s %s %s\n", int(m.has_table_mapping("Human")),
+                        int(m.has_table_mapping("Nope")), opt(m.get_table_mapping("Human")).c_str(),
+                        opt(m.get_table_mapping("A_long_table_alias_for_q_class")).c_str(),
+                        opt(m.get_table_mapping("Missing_but_long_table_name")).c_str());
+        });
+        report("translate table", [&] {
+            std::printf("      '%s' '%s' '%s' '%s'\n", m.translate_table_name("Human").c_str(),
+                        m.translate_table_name("A_long_table_alias_for_q_class").c_str(),
+                        m.translate_table_name("Dog").c_str(),
+                        m.translate_table_name("SomeUnmappedClassNameLongerThanFifteen").c_str());
+            std::string huge(70, 'z');
+            std::printf("      '%s'\n", m.translate_table_name(huge).c_str());
+            std::printf("      '%s'\n", m.translate_table_name("").c_str());
+            std::printf("      '%s'\n", m.translate_table_name(std::string_view()).c_str());
+        });
+        report("table grow", [&] {
+            for (int i = 0; i < 30; ++i)
+                m.add_table_mapping(i % 2 ? tp : tq, "table_alias_number_" + std::to_string(i));
+            std::printf("      n %zu buckets %zu dup %d\n", m.n2(), m.b2(),
+                        int(m.add_table_mapping(tp, "table_alias_number_4")));
+            std::printf("      %s %s\n", opt(m.get_table_mapping("table_alias_number_7")).c_str(),
+                        m.translate_table_name("table_alias_number_8").c_str());
+        });
+        report("table remove", [&] {
+            std::printf("      %d %d %d n %zu\n", int(m.remove_table_mapping("Human")),
+                        int(m.remove_table_mapping("Human")), int(m.remove_table_mapping("table_alias_number_9")),
+                        m.n2());
+        });
+        report("table chain", [&] {
+            Probe k;
+            k.add_table_mapping(tp, "T0");
+            std::printf("      '%s'\n", k.translate_table_name("T0").c_str());
+        });
+        report("table loop", [&] {
+            KeyPathMapping k;
+            // A loop needs aliases whose real names map onward: a table named
+            // like an alias.
+            TableRef ta = g.add_table("Alias_one_long_table_name");
+            TableRef tb = g.add_table("Alias_two");
+            k.add_table_mapping(ta, "Alias_two");
+            k.add_table_mapping(tb, "Alias_one_long_table_name");
+            std::printf("      '%s'\n", k.translate_table_name("Alias_two").c_str());
+        });
+        report("backlink query", [&] {
+            KeyPathMapping k;
+            k.add_table_mapping(tp, "Human");
+            k.add_mapping(tp, "pal", "friend_link_column");
+            std::vector<Mixed> args;
+            auto q = tq->query("@links.Human.pal.age > 1", args, k);
+            std::printf("      %zu\n", q.count());
+        });
+        report("stale table", [&] {
+            KeyPathMapping k;
+            TableRef tz = g.add_table("class_Gone");
+            TableKey key = tz->get_key();
+            g.remove_table(key);
+            k.add_mapping(tz, "a", "b");
+        });
+    }
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -20170,6 +20365,7 @@ int main()
     shared_realm_checks();
     realm_coordinator_checks();
     results_checks();
+    keypath_mapping_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

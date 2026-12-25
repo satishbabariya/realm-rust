@@ -5630,3 +5630,45 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   pre-review code. Not changed: copy-assigning a Results keeps the
   destination's table view table, because upstream's
   `TableView::operator=(const TableView&)` never assigns `m_table`.
+
+## Unit 131 — parser/keypath_mapping.cpp
+
+- First parser unit. `KeyPathMapping` is two GCC 13 `unordered_map`s back to
+  back: `m_mapping` at 0 (key `pair<TableKey, string>`, custom
+  `TableAndColHash`, node 0x58 with the hash cached at 0x50) and
+  `m_table_mappings` at 0x38 (`unordered_map<string, string>`, node 0x50, hash
+  at 0x48). Both reuse `object_store/hashtable.rs`; `erase_at` is now
+  `pub(crate)` for the erase paths.
+- The small-size threshold differs between the two maps. A custom hasher counts
+  as "fast", so `m_mapping` has threshold 0 (an empty map is never hashed).
+  `std::hash<string>` is not fast, so `m_table_mappings` scans linearly up to 20
+  elements (`cmpq $0x14` in the `find` comdat). Neither path allocates, so only
+  `insert` mirrors the scan; lookups always use the bucket.
+- Both `insert`s take a braced `value_type` temporary, so the node is built
+  before the key is looked up: `add_mapping` copies `name` into the inner pair,
+  copies that again into the outer pair, copies `alias`, then allocates the
+  node, copies the (const) key and moves the value. A duplicate frees the node's
+  value, key and node, then the temporaries. `add_table_mapping` is the same
+  with one pair level less.
+- `get_mapping`'s temporary key dies at the end of the `find` statement, before
+  the value is copied into the returned optional. The first port freed it after
+  the copy; the probe's `lookups` and `translate` blocks caught the out-of-order
+  free.
+- `translate_table_name` with no substitution builds `"class_" + name` (name
+  truncated to 57 bytes; the `REALM_ASSERT` is not in this build) as a
+  `std::string` temporary and move-assigns it, so the alias's former heap
+  buffer is freed with the temporary.
+- `throw MappingError(util::format(...))` allocates the exception first, then
+  builds the Printables (`translate` calls `table->get_class_name()` there),
+  then the message. MappingError's vtable, typeinfo and name are weak comdat
+  data in the oracle and are emitted the same way from `global_asm`.
+- First hybrid run crashed `free(): invalid pointer` in `translate(LinkChain)`:
+  `drop(guard)` moves a guard holding an SSO string. String guards here are
+  destroyed in place with `destroy()`, never `drop()`.
+- Probe `keypath_mapping_checks()`: empty-map lookups, short and long
+  aliases (including long names on an empty map, which must not allocate), duplicates, other tables, growth past rehash (43 and 34 entries),
+  erase, translate through ConstTableRef and LinkChain, chains, the 51-hop limit
+  and the substitution-loop errors for both maps, class-name fallback (empty,
+  null `string_view`, 70-byte names), real queries through the driver with
+  property and `@links` class aliases, and a stale table ref.
+- Negative controls: 10 of 10 caught (loop limit off by one, alias==real check, temp free order, class-name truncation, has_mapping empty shortcut, remove result, class prefix, value copy instead of move, get_mapping key lifetime, move-assign vs copy).
