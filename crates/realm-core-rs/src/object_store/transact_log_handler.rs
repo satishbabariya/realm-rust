@@ -592,6 +592,23 @@ unsafe fn collections_destroy(v: *mut Vec3) {
     (*v).dealloc();
 }
 
+/// `TransactionChangeInfo{}` in place (for the coordinator's locals).
+pub(super) unsafe fn tci_init(info: *mut u8) {
+    core::ptr::write_bytes(info, 0, TCI_SIZE);
+    ht::init(info.add(TCI_TABLES));
+}
+/// `~TransactionChangeInfo()`: the tables, then the collections.
+pub(super) unsafe fn tci_destroy(info: *mut u8) {
+    ht::destroy::<Tables>(info.add(TCI_TABLES));
+    collections_destroy(f(info, TCI_COLLECTIONS));
+}
+pub(super) const TCI_BYTES: usize = TCI_SIZE;
+pub(super) const CCI_BYTES: usize = CCI_SIZE;
+pub(super) const CCI_TABLE: usize = CCI_TABLE_KEY;
+pub(super) const CCI_OBJ: usize = CCI_OBJ_KEY;
+pub(super) const CCI_STABLE_PATH: usize = CCI_PATH;
+pub(super) const CCI_BUILDER: usize = CCI_CHANGES;
+
 impl KvoAdapter {
     fn info(&mut self) -> *mut u8 {
         self.tci.as_mut_ptr().cast()

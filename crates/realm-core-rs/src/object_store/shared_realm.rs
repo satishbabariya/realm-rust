@@ -20,10 +20,11 @@
 //! `m_async_commit_barrier_requested` (0x290), `m_async_exception_handler`
 //! (0x298) and `m_binding_context` (0x2a0).
 //!
-//! `RealmCoordinator` is not ported: it is called through its C++ symbols.
-//! `RealmConfig`'s copy and move constructors and destructor are weak
-//! symbols other objects also define, so they are called too; its move
-//! assignment (in `close()`) is inlined and mirrored here.
+//! `RealmCoordinator` is in `coordinator.rs` (with the notifier machinery in
+//! `coordinator/notify.rs`); the `coord_*` declarations here link to it.
+//! `RealmConfig`'s copy and move constructors, destructor and copy
+//! assignment are defined in `config.rs`; its move assignment (in
+//! `close()`) is inlined and mirrored here.
 //!
 //! The `catch` clauses that run code inside the handler (`throw;` in
 //! `translate_schema_error`, `std::current_exception()` in the async paths,
@@ -32,6 +33,7 @@
 //! `try { f(d); return false; } catch (T& e) { h(d, &e); return true; }`.
 
 mod config;
+mod coordinator;
 mod key_path;
 mod schema;
 mod writes;

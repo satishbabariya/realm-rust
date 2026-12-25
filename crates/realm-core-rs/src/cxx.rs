@@ -281,6 +281,149 @@ macro_rules! try_catch_type {
 
 pub(crate) use try_catch_type;
 
+// `catch (T& e) { h(d, &e); }` for Rust code, where the handler runs inside
+// the catch clause (it may rethrow with `__cxa_rethrow`, throw a new
+// exception, or do work while the caught exception is still alive).
+//
+// `try_catch_with!(fn_name, "_ZTI..." [, "_ZTI..."])` emits
+//
+//     extern "C" bool fn_name(void (*f)(void*), void (*h)(void*, void*), void* d)
+//     { try { f(d); return false; }
+//       catch (T1& e) { h(d, &e); return true; }
+//       [catch (T2& e) { h(d, &e); return true; }] }
+//
+// with the frame layout GCC 13 gives such a function. Both clauses call the
+// same handler. If the handler throws, the landing pad ends the catch
+// (`__cxa_end_catch`) and resumes unwinding. The type table refers to each
+// typeinfo through a local slot, so the macro can be used for a type that
+// other `global_asm!` blocks also catch.
+macro_rules! try_catch_with {
+    (@frame $name:ident, $types:expr, $actions:expr, $tt:expr) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 4",
+            concat!(".globl ", stringify!($name)),
+            concat!(".hidden ", stringify!($name)),
+            concat!(".type ", stringify!($name), ", @function"),
+            concat!(stringify!($name), ":"),
+            concat!(".L", stringify!($name), "_fb:"),
+            ".cfi_startproc",
+            ".cfi_personality 0x9b, DW.ref.__gxx_personality_v0",
+            concat!(".cfi_lsda 0x1b, .L", stringify!($name), "_lsda"),
+            "endbr64",
+            "pushq %rbp",
+            ".cfi_def_cfa_offset 16",
+            ".cfi_offset 6, -16",
+            "pushq %rbx",
+            ".cfi_def_cfa_offset 24",
+            ".cfi_offset 3, -24",
+            "subq $8, %rsp",
+            ".cfi_def_cfa_offset 32",
+            "movq %rdi, %rax",
+            "movq %rsi, %rbp",
+            "movq %rdx, %rbx",
+            "movq %rdx, %rdi",
+            concat!(".L", stringify!($name), "_b0:"),
+            "call *%rax",
+            concat!(".L", stringify!($name), "_e0:"),
+            "xorl %eax, %eax",
+            concat!(".L", stringify!($name), "_ret:"),
+            "addq $8, %rsp",
+            ".cfi_remember_state",
+            ".cfi_def_cfa_offset 24",
+            "popq %rbx",
+            ".cfi_def_cfa_offset 16",
+            "popq %rbp",
+            ".cfi_def_cfa_offset 8",
+            "ret",
+            concat!(".L", stringify!($name), "_pad:"),
+            ".cfi_restore_state",
+            "endbr64",
+            "testq %rdx, %rdx",
+            concat!("jle .L", stringify!($name), "_resume"),
+            "movq %rax, %rdi",
+            "call __cxa_begin_catch@PLT",
+            "movq %rbx, %rdi",
+            "movq %rax, %rsi",
+            concat!(".L", stringify!($name), "_b1:"),
+            "call *%rbp",
+            concat!(".L", stringify!($name), "_e1:"),
+            "call __cxa_end_catch@PLT",
+            "movl $1, %eax",
+            concat!("jmp .L", stringify!($name), "_ret"),
+            concat!(".L", stringify!($name), "_pad2:"),
+            "endbr64",
+            "movq %rax, %rbx",
+            "call __cxa_end_catch@PLT",
+            "movq %rbx, %rdi",
+            "call _Unwind_Resume@PLT",
+            concat!(".L", stringify!($name), "_resume:"),
+            "movq %rax, %rdi",
+            "call _Unwind_Resume@PLT",
+            concat!(".L", stringify!($name), "_end:"),
+            ".cfi_endproc",
+            concat!(".size ", stringify!($name), ", .-", stringify!($name)),
+            ".section .gcc_except_table,\"a\",@progbits",
+            ".p2align 2",
+            concat!(".L", stringify!($name), "_lsda:"),
+            ".byte 0xff",
+            ".byte 0x9b",
+            concat!(".uleb128 .L", stringify!($name), "_tt-.L", stringify!($name), "_ttd"),
+            concat!(".L", stringify!($name), "_ttd:"),
+            ".byte 0x1",
+            concat!(".uleb128 .L", stringify!($name), "_cse-.L", stringify!($name), "_csb"),
+            concat!(".L", stringify!($name), "_csb:"),
+            // the body: both clauses (action record 1)
+            concat!(".uleb128 .L", stringify!($name), "_b0-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_e0-.L", stringify!($name), "_b0"),
+            concat!(".uleb128 .L", stringify!($name), "_pad-.L", stringify!($name), "_fb"),
+            ".uleb128 0x1",
+            // __cxa_begin_catch: no landing pad
+            concat!(".uleb128 .L", stringify!($name), "_e0-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_b1-.L", stringify!($name), "_e0"),
+            ".uleb128 0",
+            ".uleb128 0",
+            // the handler: end the catch, then resume (cleanup only)
+            concat!(".uleb128 .L", stringify!($name), "_b1-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_e1-.L", stringify!($name), "_b1"),
+            concat!(".uleb128 .L", stringify!($name), "_pad2-.L", stringify!($name), "_fb"),
+            ".uleb128 0",
+            // __cxa_end_catch and _Unwind_Resume: no landing pad
+            concat!(".uleb128 .L", stringify!($name), "_e1-.L", stringify!($name), "_fb"),
+            concat!(".uleb128 .L", stringify!($name), "_end-.L", stringify!($name), "_e1"),
+            ".uleb128 0",
+            ".uleb128 0",
+            concat!(".L", stringify!($name), "_cse:"),
+            $actions,
+            ".p2align 2",
+            $tt,
+            concat!(".L", stringify!($name), "_tt:"),
+            ".section .data.rel.local,\"aw\",@progbits",
+            ".p2align 3",
+            $types,
+            ".text",
+            options(att_syntax)
+        );
+    };
+    ($name:ident, $ti:literal) => {
+        crate::cxx::try_catch_with!(@frame $name,
+            concat!(".L", stringify!($name), "_ti1: .quad ", $ti),
+            // one action record: filter 1, end of list
+            ".byte 0x1\n.byte 0",
+            concat!(".long .L", stringify!($name), "_ti1-."));
+    };
+    ($name:ident, $ti1:literal, $ti2:literal) => {
+        crate::cxx::try_catch_with!(@frame $name,
+            concat!(".L", stringify!($name), "_ti1: .quad ", $ti1, "\n.L", stringify!($name), "_ti2: .quad ", $ti2),
+            // record 1: filter 1, next is record 2 (one byte on); record 2: filter 2, end
+            ".byte 0x1\n.byte 0x1\n.byte 0x2\n.byte 0",
+            // filter n is the n-th entry counting back from the end of the table
+            concat!(".long .L", stringify!($name), "_ti2-.\n.long .L", stringify!($name), "_ti1-."));
+    };
+}
+
+pub(crate) use try_catch_with;
+
 try_catch_type!(realm_rs_try_catch_invalid_argument, "_ZTIN5realm15InvalidArgumentE");
 
 extern "C-unwind" {

@@ -852,7 +852,7 @@ extern "C" {
 /// The run-time address of the local function symbol `name` in the running
 /// executable, from its `.symtab`; the load bias comes from `anchor`, a global
 /// symbol whose run-time address is known.
-unsafe fn find_local_function(name: &[u8], anchor: &[u8], anchor_addr: usize) -> Option<usize> {
+pub(crate) unsafe fn find_local_function(name: &[u8], anchor: &[u8], anchor_addr: usize) -> Option<usize> {
     let fd = open(c"/proc/self/exe".as_ptr(), 0);
     if fd < 0 {
         return None;
