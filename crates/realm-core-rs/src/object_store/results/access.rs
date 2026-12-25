@@ -787,11 +787,13 @@ unsafe fn nested(ret: *mut u8, r: *mut u8, actual: usize, slot: usize, vtable: *
             }
         }
     }
-    struct Path([u64; L::PathElement_SIZE / 8]);
+    // A key PathElement holds a std::string that may point into itself (SSO):
+    // destroy it where it was built, never move it.
+    struct Path(*mut u8);
     impl Drop for Path {
         fn drop(&mut self) {
             unsafe {
-                let p = self.0.as_mut_ptr().cast::<u8>();
+                let p = self.0;
                 if rd::<i32>(p, L::PathElement_m_type) == L::PathElement_Type_key {
                     crate::unicode::std_string_dispose(p);
                 }
@@ -801,13 +803,13 @@ unsafe fn nested(ret: *mut u8, r: *mut u8, actual: usize, slot: usize, vtable: *
     let mut realm_tmp = Sp([0, 0]);
     sp_copy(realm_tmp.0.as_mut_ptr().cast(), r.add(R_REALM));
     let c = collection(r);
-    let mut path = core::mem::MaybeUninit::<Path>::uninit();
+    let mut storage = core::mem::MaybeUninit::<[u64; L::PathElement_SIZE / 8]>::uninit();
     let gp: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize) -> *mut u8 = core::mem::transmute(vfn(c, VS_CB_GET_PATH_ELEMENT));
-    gp(path.as_mut_ptr().cast(), c, actual);
-    let path = path.assume_init();
+    gp(storage.as_mut_ptr().cast(), c, actual);
+    let path = Path(storage.as_mut_ptr().cast());
     let mut got = Sp([0, 0]);
     let gl: unsafe extern "C-unwind" fn(*mut [usize; 2], *const u8, *const u8) -> *mut [usize; 2] = core::mem::transmute(vfn(c, slot));
-    gl(&mut got.0, c, path.0.as_ptr().cast());
+    gl(&mut got.0, c, path.0);
     let mut arg = Sp(got.0);
     got.0 = [0, 0];
     collection_ctor_ptr(ret, &mut realm_tmp.0, &mut arg.0);

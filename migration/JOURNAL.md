@@ -5618,3 +5618,15 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   the primitive one-keypath check, `is_in_table_order`, the index_of type
   check, the dictionary-element bounds check, the null-key mapping in
   index_of, average routed to sum, and the aggregate's operation name).
+- Review fixes (PR 144): `PropertyType::Data` is 3 (4 is Date), so keypath
+  sort/distinct had rejected date properties; `import_copy_of(Query&)` returns a
+  `unique_ptr<Query>` and Query has no virtual destructor (delete with `~Query`
+  plus a sized delete, never through a vtable); the key `PathElement` from
+  `get_path_element` is destroyed where it was built (SSO). Constructor guards
+  now stay armed through `init_tail()` (it allocates the mutex for a frozen
+  realm). The probe gained date sort/distinct, freezing an unevaluated query
+  Results, and nested lists/dictionaries reached through a Mixed list and a
+  Mixed dictionary with short and long keys; the first two fail on the
+  pre-review code. Not changed: copy-assigning a Results keeps the
+  destination's table view table, because upstream's
+  `TableView::operator=(const TableView&)` never assigns `m_table`.

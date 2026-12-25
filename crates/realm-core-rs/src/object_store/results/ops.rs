@@ -499,7 +499,7 @@ unsafe fn keypath_error(keypath: StringData, fmt: &core::ffi::CStr, args: &[Prin
 }
 
 const PT_FLAGS_U16: u16 = PT_FLAGS as u16;
-const PT_DATA: u16 = 4;
+const PT_DATA: u16 = 3;
 const PT_LINKING_OBJECTS: u16 = 8;
 const PT_DICTIONARY: u16 = 0x200;
 
@@ -1057,7 +1057,19 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
         MODE_QUERY => {
             let mut buf = OrderingBuf::uninit();
             let ordering = copy_ordering(&mut buf, r);
-            let mut imported = UPtr(null_mut());
+            // unique_ptr<Query>: Query has no virtual destructor.
+            struct QueryPtr(*mut u8);
+            impl Drop for QueryPtr {
+                fn drop(&mut self) {
+                    if !self.0.is_null() {
+                        unsafe {
+                            query_d1(self.0);
+                            crate::cxx::operator_delete(self.0, L::Query_SIZE);
+                        }
+                    }
+                }
+            }
+            let mut imported = QueryPtr(null_mut());
             tr_import_query(&mut imported.0, realm_transaction(target_realm), r.add(R_QUERY), PAYLOAD_COPY);
             let mut q = QueryBuf::uninit();
             let qp = q.as_mut_ptr().cast::<u8>();

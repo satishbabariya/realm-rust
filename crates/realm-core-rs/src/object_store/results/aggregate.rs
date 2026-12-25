@@ -182,8 +182,9 @@ unsafe fn aggregate(ret: *mut OptMixed, r: *mut u8, col: i64, a: Agg) -> *mut Op
         }
         _ => on_table_view(rp, r.add(R_TV), col, a),
     }
-    let res = res.assume_init();
-    if res.engaged != 0 {
+    // A disengaged result writes only `engaged`.
+    if (*rp).engaged != 0 {
+        let res = res.assume_init();
         // some(null) means there was nothing to aggregate
         if res.mixed[0] as u32 == 0 {
             (*ret).engaged = 0;

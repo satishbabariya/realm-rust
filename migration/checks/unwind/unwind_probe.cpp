@@ -19564,7 +19564,9 @@ static void results_checks()
           {"ints", PropertyType::Int | PropertyType::Array},
           {"strs", PropertyType::String | PropertyType::Array | PropertyType::Nullable},
           {"dict", PropertyType::Int | PropertyType::Dictionary},
-          {"mix", PropertyType::Mixed | PropertyType::Nullable}}},
+          {"mix", PropertyType::Mixed | PropertyType::Nullable},
+          {"ml", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable},
+          {"md", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable}}},
         {"Q",
          {{"x", PropertyType::Int}, {"name", PropertyType::String}},
          {{"ps", PropertyType::LinkingObjects | PropertyType::Array, "P", "qs"}}},
@@ -19624,6 +19626,17 @@ static void results_checks()
             dd.insert("k" + std::to_string(i), int64_t(i * 2));
             dd.insert("z", int64_t(-i));
             o.set_any(tp->get_column_key("mix"), i % 2 ? Mixed(int64_t(i)) : Mixed("m"));
+            if (i % 2)
+                o.set(tp->get_column_key("t"), Timestamp(1000 * (7 - i), i));
+            auto ml = o.get_list<Mixed>("ml");
+            ml.insert_collection(0, CollectionType::List);
+            ml.get_list(0)->add(Mixed(int64_t(i)));
+            ml.insert_collection(1, CollectionType::Dictionary);
+            ml.add(Mixed(int64_t(40 + i)));
+            auto md = o.get_dictionary("md");
+            md.insert_collection("k", CollectionType::Dictionary);
+            md.get_dictionary("k")->insert("in", Mixed(int64_t(i)));
+            md.insert_collection("a-longer-key-than-sso", CollectionType::List);
         }
         realm->commit_transaction();
     });
@@ -19704,6 +19717,20 @@ static void results_checks()
         o.append_limit(LimitDescriptor(4));
         Results s = all.apply_ordering(std::move(o));
         std::printf("      ids %s will %d\n", ids_of(s).c_str(), int(s.get_ordering().will_apply_limit()));
+    });
+
+    report("sort date", [&] {
+        Results s = all.sort({{"t", true}, {"id", false}});
+        std::printf("      ids %s\n", ids_of(s).c_str());
+        Results d = all.distinct({"t"});
+        std::printf("      distinct %s\n", ids_of(d).c_str());
+    });
+    report("freeze query", [&] {
+        Results fresh(realm, Query(tp).less(cn, int64_t(8)), DescriptorOrdering());
+        auto fr = realm->freeze();
+        Results f = fresh.freeze(fr);
+        std::printf("      mode %d frozen %d size %zu\n", int(f.get_mode()), int(f.is_frozen()), f.size());
+        fr->close();
     });
 
     // Query and TableView modes.
@@ -19790,6 +19817,34 @@ static void results_checks()
         std::printf("      sum %s\n", omix(dr.sum()).c_str());
     });
     report("dict elem oob", [&] { (void)dr.get_dictionary_element(9); });
+
+    report("nested list", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results ml(realm, o.get_listbase_ptr(tp->get_column_key("ml")), DescriptorOrdering());
+        List inner = ml.get_list(0);
+        std::printf("      %zu %s\n", inner.size(), inner.get_any(0).to_string(100).c_str());
+        object_store::Dictionary d = ml.get_dictionary(1);
+        std::printf("      dict %zu\n", d.size());
+        std::printf("      any %s\n", ml.get_any(2).to_string(100).c_str());
+    });
+    report("nested wrong", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results ml(realm, o.get_listbase_ptr(tp->get_column_key("ml")), DescriptorOrdering());
+        (void)ml.get_list(2);
+    });
+    report("nested dict", [&] {
+        Obj o = tp->get_object_with_primary_key(int64_t(3));
+        Results md(realm, o.get_collection_ptr(tp->get_column_key("md")), DescriptorOrdering());
+        std::printf("      size %zu\n", md.size());
+        for (size_t i = 0; i < md.size(); ++i) {
+            auto e = md.get_dictionary_element(i);
+            std::printf("      key %s\n", std::string(e.first).c_str());
+        }
+        object_store::Dictionary inner = md.get_dictionary(1);
+        std::printf("      inner %zu %s\n", inner.size(), inner.get_any("in").to_string(100).c_str());
+        List l = md.get_list(0);
+        std::printf("      list %zu\n", l.size());
+    });
 
     // Snapshot and freeze.
     report("snapshot", [&] {

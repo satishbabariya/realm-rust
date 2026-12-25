@@ -486,13 +486,16 @@ unsafe fn list_indices_move(d: *mut u8, s: *mut u8) {
 /// Destroys the members built so far if a constructor unwinds.
 struct CtorGuard {
     r: *mut u8,
-    /// 1: + query; 2: + table view; 3: + ordering
+    /// 1: + query; 2: + table view; 3: + ordering; 4: + collection
     stage: u8,
 }
 impl Drop for CtorGuard {
     fn drop(&mut self) {
         unsafe {
             let r = self.r;
+            if self.stage >= 4 {
+                sp_destroy(r.add(R_COLLECTION));
+            }
             if self.stage >= 3 {
                 ordering_d1(r.add(R_ORDERING));
             }
@@ -505,6 +508,13 @@ impl Drop for CtorGuard {
             sp_destroy(r.add(R_REALM));
         }
     }
+}
+
+/// `other.m_object_schema.load()`: `get_object_schema()` fills that slot
+/// with an atomic exchange.
+#[inline]
+unsafe fn load_object_schema(o: *const u8) -> *mut u8 {
+    (*(o.add(R_OBJECT_SCHEMA) as *const core::sync::atomic::AtomicPtr<u8>)).load(core::sync::atomic::Ordering::SeqCst)
 }
 
 /// The members after `m_descriptor_ordering`, for `mode`.
@@ -551,10 +561,13 @@ pub unsafe extern "C-unwind" fn results_query_c1(r: *mut u8, realm: *mut u8, q: 
     let table: TableRefRepr = rd(r, R_QUERY + L::Query_m_table);
     *f::<TableRefRepr>(r, R_TABLE) = table;
     table_view_from_table(r.add(R_TV), table);
-    core::mem::forget(g);
+    g.stage = 2;
     ordering_move(r.add(R_ORDERING), o);
+    g.stage = 3;
     *f::<[u64; 2]>(r, R_COLLECTION) = [0, 0];
+    // init_tail allocates the mutex for a frozen realm and can throw.
     init_tail(r, MODE_QUERY);
+    core::mem::forget(g);
 }
 #[export_name = "_ZN5realm7ResultsC2ESt10shared_ptrINS_5RealmEENS_5QueryENS_18DescriptorOrderingE"]
 pub unsafe extern "C-unwind" fn results_query_c2(r: *mut u8, realm: *mut u8, q: *mut u8, o: *mut u8) {
@@ -571,10 +584,12 @@ pub unsafe extern "C-unwind" fn results_table_c1(r: *mut u8, realm: *mut u8, tab
     g.stage = 1;
     *f::<TableRefRepr>(r, R_TABLE) = table;
     table_view_from_table(r.add(R_TV), table);
-    core::mem::forget(g);
+    g.stage = 2;
     ordering_default(r.add(R_ORDERING));
+    g.stage = 3;
     *f::<[u64; 2]>(r, R_COLLECTION) = [0, 0];
     init_tail(r, MODE_TABLE);
+    core::mem::forget(g);
 }
 #[export_name = "_ZN5realm7ResultsC2ESt10shared_ptrINS_5RealmEENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn results_table_c2(r: *mut u8, realm: *mut u8, table: TableRefRepr) {
@@ -622,6 +637,7 @@ pub unsafe extern "C-unwind" fn results_collection_sort_c1(r: *mut u8, realm: *m
     ordering_default(r.add(R_ORDERING));
     g.stage = 3;
     sp_move(r.add(R_COLLECTION), coll);
+    g.stage = 4;
     init_tail(r, MODE_COLLECTION);
     // The body: from here a throw also destroys the later members.
     let body = BodyGuard(r);
@@ -665,11 +681,13 @@ impl Drop for BodyGuard {
 /// DescriptorOrdering o)`
 #[export_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEENS_18DescriptorOrderingE"]
 pub unsafe extern "C-unwind" fn results_collection_c1(r: *mut u8, realm: *mut u8, coll: *mut u8, o: *mut u8) {
-    let g = collection_head(r, realm, coll);
-    core::mem::forget(g);
+    let mut g = collection_head(r, realm, coll);
     ordering_move(r.add(R_ORDERING), o);
+    g.stage = 3;
     sp_move(r.add(R_COLLECTION), coll);
+    g.stage = 4;
     init_tail(r, MODE_COLLECTION);
+    core::mem::forget(g);
 }
 #[export_name = "_ZN5realm7ResultsC2ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEENS_18DescriptorOrderingE"]
 pub unsafe extern "C-unwind" fn results_collection_c2(r: *mut u8, realm: *mut u8, coll: *mut u8, o: *mut u8) {
@@ -681,14 +699,17 @@ pub unsafe extern "C-unwind" fn results_collection_c2(r: *mut u8, realm: *mut u8
 pub unsafe extern "C-unwind" fn results_table_view_c1(r: *mut u8, realm: *mut u8, tv: *mut u8, o: *mut u8) {
     sp_move(r.add(R_REALM), realm);
     *f::<u64>(r, R_OBJECT_SCHEMA) = 0;
-    let g = CtorGuard { r, stage: 0 };
+    let mut g = CtorGuard { r, stage: 0 };
     query_default(r.add(R_QUERY));
-    core::mem::forget(g);
+    g.stage = 1;
     *f::<[u64; 2]>(r, R_TABLE) = [0, 0];
     table_view_move(r.add(R_TV), tv);
+    g.stage = 2;
     ordering_move(r.add(R_ORDERING), o);
+    g.stage = 3;
     *f::<[u64; 2]>(r, R_COLLECTION) = [0, 0];
     init_tail(r, MODE_TABLE_VIEW);
+    core::mem::forget(g);
     // m_table = m_table_view.get_parent()
     *f::<[u64; 2]>(r, R_TABLE) = rd(r, R_TV + TV_TABLE);
 }
@@ -705,7 +726,7 @@ pub unsafe extern "C-unwind" fn results_table_view_c2(r: *mut u8, realm: *mut u8
 #[export_name = "_ZN5realm7ResultsC1ERKS0_"]
 pub unsafe extern "C-unwind" fn results_copy_c1(r: *mut u8, o: *const u8) {
     sp_copy(r.add(R_REALM), o.add(R_REALM));
-    *f::<u64>(r, R_OBJECT_SCHEMA) = rd(o, R_OBJECT_SCHEMA);
+    *f::<*mut u8>(r, R_OBJECT_SCHEMA) = load_object_schema(o);
     let mut g = CtorGuard { r, stage: 0 };
     query_copy(r.add(R_QUERY), o.add(R_QUERY));
     g.stage = 1;
@@ -746,7 +767,7 @@ pub unsafe extern "C-unwind" fn results_copy_c2(r: *mut u8, o: *const u8) {
 #[export_name = "_ZN5realm7ResultsC1EOS0_"]
 pub unsafe extern "C-unwind" fn results_move_c1(r: *mut u8, o: *mut u8) {
     sp_move(r.add(R_REALM), o.add(R_REALM));
-    *f::<u64>(r, R_OBJECT_SCHEMA) = rd(o, R_OBJECT_SCHEMA);
+    *f::<*mut u8>(r, R_OBJECT_SCHEMA) = load_object_schema(o);
     let g = CtorGuard { r, stage: 0 };
     query_move(r.add(R_QUERY), o.add(R_QUERY));
     core::mem::forget(g);
@@ -772,7 +793,7 @@ pub unsafe extern "C-unwind" fn results_move_c2(r: *mut u8, o: *mut u8) {
 #[export_name = "_ZN5realm7ResultsaSERKS0_"]
 pub unsafe extern "C-unwind" fn results_copy_assign(r: *mut u8, o: *const u8) -> *mut u8 {
     sp_copy_assign(r.add(R_REALM), o.add(R_REALM));
-    *f::<u64>(r, R_OBJECT_SCHEMA) = rd(o, R_OBJECT_SCHEMA);
+    *f::<*mut u8>(r, R_OBJECT_SCHEMA) = load_object_schema(o);
     query_copy_assign(r.add(R_QUERY), o.add(R_QUERY));
     *f::<[u64; 2]>(r, R_TABLE) = rd(o, R_TABLE);
     table_view_copy_assign(r.add(R_TV), o.add(R_TV));
@@ -801,7 +822,7 @@ pub unsafe extern "C-unwind" fn results_move_assign(r: *mut u8, o: *mut u8) -> *
     let v: [usize; 2] = rd(o, R_REALM);
     *f::<[usize; 2]>(o, R_REALM) = [0, 0];
     sp_move_assign(r.add(R_REALM), v);
-    *f::<u64>(r, R_OBJECT_SCHEMA) = rd(o, R_OBJECT_SCHEMA);
+    *f::<*mut u8>(r, R_OBJECT_SCHEMA) = load_object_schema(o);
     query_move_assign(r.add(R_QUERY), o.add(R_QUERY));
     *f::<[u64; 2]>(r, R_TABLE) = rd(o, R_TABLE);
     table_view_move_assign(r.add(R_TV), o.add(R_TV));
