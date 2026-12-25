@@ -179,6 +179,14 @@ pub unsafe extern "C-unwind" fn on_change(this: *mut u8) {
     }
 }
 
+/// Destroys a `LocalInfo` built in place, on scope exit or unwinding.
+struct DropInfo(*mut LocalInfo);
+impl Drop for DropInfo {
+    fn drop(&mut self) {
+        unsafe { core::ptr::drop_in_place(self.0) }
+    }
+}
+
 /// A `TransactionChangeInfo` local.
 struct LocalInfo([u64; TCI_BYTES / 8]);
 impl LocalInfo {
@@ -343,6 +351,7 @@ pub unsafe extern "C-unwind" fn run_async_notifiers(this: *mut u8) {
         let mut info = core::mem::MaybeUninit::<LocalInfo>::uninit();
         let ip = LocalInfo::new(&mut info);
         let info = info.assume_init_mut();
+        let _info_guard = DropInfo(info);
         for notifier in notifiers.items() {
             cn_add_required_change_info(notifier, ip);
         }
@@ -357,18 +366,11 @@ pub unsafe extern "C-unwind" fn run_async_notifiers(this: *mut u8) {
                 cn_prepare_handover(notifier);
             }
         }
-        core::ptr::drop_in_place(info);
     }
 
     let mut change_info = core::mem::MaybeUninit::<LocalInfo>::uninit();
     let cp = LocalInfo::new(&mut change_info);
     let change_info = change_info.assume_init_mut();
-    struct DropInfo(*mut LocalInfo);
-    impl Drop for DropInfo {
-        fn drop(&mut self) {
-            unsafe { core::ptr::drop_in_place(self.0) }
-        }
-    }
     let _change_info_guard = DropInfo(change_info);
     for notifier in notifiers.items() {
         cn_add_required_change_info(notifier, cp);

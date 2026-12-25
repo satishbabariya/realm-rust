@@ -297,7 +297,7 @@ unsafe fn db(c: *const u8) -> *mut u8 {
 #[inline]
 unsafe fn weak_expired(w: *const u8) -> bool {
     let cb: *mut u8 = rd(w, 8);
-    cb.is_null() || rd::<i32>(cb, 8) == 0
+    cb.is_null() || crate::db::sp_counts(cb, crate::db::SP_USE).load(core::sync::atomic::Ordering::Relaxed) == 0
 }
 
 /// `weak_ptr::lock()`
@@ -841,15 +841,13 @@ pub unsafe extern "C-unwind" fn clear_cache() {
         let h = S_COORDINATORS_PER_PATH;
         let mut n = ht::begin(h);
         while !n.is_null() {
-            let c = weak_lock(n.add(N_WEAK));
-            if !c[0].is_null() {
+            let c = owned(weak_lock(n.add(N_WEAK)));
+            if !c.get().is_null() {
                 // push_back(coordinator): a copy, then the local is released
-                sp_add_ref(c[1]);
-                spvec_push(coordinators.ptr(), c);
+                sp_add_ref(c.0[1]);
+                spvec_push(coordinators.ptr(), c.0);
             }
-            if !c[1].is_null() {
-                sp_release(c[1]);
-            }
+            drop(c);
             n = ht::next(n);
         }
         ht::clear::<PathMap>(h);
@@ -866,14 +864,12 @@ pub unsafe extern "C-unwind" fn clear_cache() {
             let mut i = 0;
             while i < vlen(v, WRN_SIZE) {
                 let w = rd::<*mut u8>(v, 0).add(i * WRN_SIZE);
-                let realm = weak_lock(w);
-                if !realm[0].is_null() {
-                    sp_add_ref(realm[1]);
-                    spvec_push(realms_to_close.ptr(), realm);
+                let realm = owned(weak_lock(w));
+                if !realm.get().is_null() {
+                    sp_add_ref(realm.0[1]);
+                    spvec_push(realms_to_close.ptr(), realm.0);
                 }
-                if !realm[1].is_null() {
-                    sp_release(realm[1]);
-                }
+                drop(realm);
                 i += 1;
             }
         }
@@ -906,6 +902,15 @@ pub unsafe extern "C-unwind" fn clear_all_caches() {
             }
         }
     }
+    // A weak reference released on scope exit (or unwinding).
+    struct WeakCopy(Sp);
+    impl Drop for WeakCopy {
+        fn drop(&mut self) {
+            if !self.0[1].is_null() {
+                unsafe { sp_weak_release(self.0[1]) }
+            }
+        }
+    }
     let mut to_clear = WeakVec([null_mut(); 3]);
     {
         let _lock = Guard::new(S_COORDINATOR_MUTEX);
@@ -917,37 +922,31 @@ pub unsafe extern "C-unwind" fn clear_all_caches() {
             if !w[1].is_null() {
                 sp_weak_add_ref(w[1]);
             }
-            struct WeakCopy(Sp);
-            impl Drop for WeakCopy {
-                fn drop(&mut self) {
-                    if !self.0[1].is_null() {
-                        unsafe { sp_weak_release(self.0[1]) }
-                    }
-                }
-            }
             let copy = WeakCopy(w);
             // to_clear.push_back(iter.second)
             let v = (&raw mut to_clear.0).cast::<u8>();
             if !w[1].is_null() {
                 sp_weak_add_ref(w[1]);
             }
+            // The element's reference, owned here until it is stored.
+            let pending = WeakCopy(w);
             let r = to_clear.0;
             if r[1] != r[2] {
                 wr(r[1], 0, w);
+                core::mem::forget(pending);
                 to_clear.0[1] = r[1].add(16);
             } else {
                 let size = vlen(v, 16);
                 let len = match catch_len(size) {
                     Some(l) => l,
                     None => {
-                        if !w[1].is_null() {
-                            sp_weak_release(w[1]);
-                        }
+                        drop(pending);
                         throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast())
                     }
                 };
                 let new_start = operator_new(len * 16);
                 wr(new_start.add(size * 16), 0, w);
+                core::mem::forget(pending);
                 if size > 0 {
                     core::ptr::copy_nonoverlapping(r[0], new_start, size * 16);
                 }
@@ -968,14 +967,13 @@ pub unsafe extern "C-unwind" fn clear_all_caches() {
         if !w[1].is_null() {
             sp_weak_add_ref(w[1]);
         }
+        let copy = WeakCopy(w);
         let c = owned(weak_lock((&raw const w).cast()));
         if !c.get().is_null() {
             clear_cache();
         }
         drop(c);
-        if !w[1].is_null() {
-            sp_weak_release(w[1]);
-        }
+        drop(copy);
     }
 }
 
