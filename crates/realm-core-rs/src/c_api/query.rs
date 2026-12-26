@@ -463,8 +463,10 @@ unsafe extern "C-unwind" fn qa_binary(this: *mut Adapter, i: usize) -> StringDat
 /// # Safety
 /// See `qa_bool`.
 unsafe extern "C-unwind" fn qa_timestamp(this: *mut Adapter, i: usize) -> Timestamp {
-    // SAFETY: caller contract.
-    let (seconds, nanos) = unsafe { (word(this, i, 0) as i64, word(this, i, 8) as u32 as i32) };
+    // SAFETY: caller contract; `nanoseconds` is the 4 bytes at 8 (the 4
+    // padding bytes after it may be uninitialised, so they are not read).
+    let (seconds, nanos) =
+        unsafe { (word(this, i, 0) as i64, first_value(this, i).add(8).cast::<i32>().read_unaligned()) };
     Timestamp { seconds, nanoseconds: nanos, is_null: false }
 }
 /// `from_capi(realm_link_t).get_obj_key()`
@@ -500,8 +502,10 @@ unsafe extern "C-unwind" fn qa_uuid(this: *mut Adapter, i: usize) -> UuidArg {
 /// # Safety
 /// See `qa_bool`.
 unsafe extern "C-unwind" fn qa_objlink(this: *mut Adapter, i: usize) -> ObjLink {
-    // SAFETY: caller contract.
-    let (table, key) = unsafe { (word(this, i, 0) as u32, word(this, i, 8) as i64) };
+    // SAFETY: caller contract; `target_table` is the 4 bytes at 0 (its
+    // padding may be uninitialised, so it is not read).
+    let (table, key) =
+        unsafe { (first_value(this, i).cast::<u32>().read_unaligned(), word(this, i, 8) as i64) };
     ObjLink { key, table: table as u64 }
 }
 /// `throw LogicError{RuntimeError, util::format("geospatial in the C-API is

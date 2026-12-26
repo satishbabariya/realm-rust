@@ -25159,6 +25159,8 @@ static void c_api_query_checks()
         realm_results_t* rt2 = realm_results_from_thread_safe_reference(r, static_cast<realm_thread_safe_reference_t*>(tsr));
         std::printf("    resolved twice %d\n", rt2 != nullptr);
         last_error("resolve twice");
+        if (rt2)
+            realm_release(rt2);
         void* otsr = realm_create_thread_safe_reference(ro);
         rt2 = realm_results_from_thread_safe_reference(r, static_cast<realm_thread_safe_reference_t*>(otsr));
         last_error("tsr mismatch");
