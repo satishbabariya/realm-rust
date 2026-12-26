@@ -15,16 +15,16 @@ use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
 use crate::serializer::{s_append, s_bytes, s_ptr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
-mod args;
+pub(crate) mod args;
 mod cmp;
 mod cols;
 mod logical;
-mod nodes;
+pub(crate) mod nodes;
 mod paths;
 mod constants;
-mod geo;
+pub(crate) mod geo;
 mod ordering;
-mod linkage;
+pub(crate) mod linkage;
 pub(crate) use linkage::string_m_assign;
 
 pub(crate) use args::*;

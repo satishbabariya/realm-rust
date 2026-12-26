@@ -45,6 +45,7 @@ use crate::table::objects::{
     create_object as table_create_object, set_primary_key_column as table_set_primary_key_column,
 };
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -117,8 +118,6 @@ extern "C-unwind" {
     fn group_do_add_table(g: *mut u8, name: StringData, table_type: i32, do_repl: u32) -> *mut u8;
     #[link_name = "_ZN5realm5Group26add_table_with_primary_keyENS_10StringDataENS_8DataTypeES1_bNS_5Table4TypeE"]
     fn group_add_table_with_primary_key(g: *mut u8, name: StringData, pk_type: i32, pk_name: StringData, nullable: u32, table_type: i32) -> TableRef;
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(alloc: *mut u8) -> u64;
     #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
     fn ass_find_first(a: *const u8, value: StringData, begin: usize, end: usize) -> usize;
 

@@ -32,6 +32,7 @@ use crate::table_ref::{table_ref_arrow, TableRefRepr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::marker::PhantomData;
 use ht::Kind as _;
+use crate::parser::driver::linkage::string_m_assign;
 
 const M_MAPPING: usize = 0;
 const M_TABLE_MAPPINGS: usize = ht::TABLE_SIZE;
@@ -72,8 +73,6 @@ extern "C-unwind" {
     fn table_get_class_name(t: *const u8) -> StringData;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn runtime_error_c1_string(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-    fn string_m_assign(dst: *mut u8, src: *const u8);
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(msg: *const u8) -> !;
 }

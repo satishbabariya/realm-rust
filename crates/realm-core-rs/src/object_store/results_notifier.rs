@@ -62,6 +62,8 @@ use crate::query::q_exec::{
     sync_view_if_needed as query_sync_view_if_needed,
 };
 use crate::transaction::duplicate as transaction_duplicate;
+use crate::object_store::results::access::results_is_in_table_order;
+use crate::object_store::results::ops::results_get_query;
 
 core::arch::global_asm!(include_str!("results_notifier_rtti.s"), options(att_syntax));
 
@@ -197,10 +199,6 @@ extern "C-unwind" {
     fn get_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
     #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
     fn realm_read_transaction_version(realm: *const u8) -> super::object::VersionId;
-    #[link_name = "_ZNK5realm7Results9get_queryEv"]
-    fn results_get_query(ret: *mut u8, results: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm7Results17is_in_table_orderEv"]
-    fn results_is_in_table_order(results: *const u8) -> bool;
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
     /// Weak (dictionary.rs marks it): defined by other object-store members.
