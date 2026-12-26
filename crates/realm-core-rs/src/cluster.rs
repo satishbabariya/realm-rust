@@ -1684,7 +1684,7 @@ pub unsafe extern "C-unwind" fn cluster_nullify_incoming_links(this: *mut u8, ke
         values.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
         values.init_from_parent();
         values.base().copy_on_write();
-        crate::array_backlink::nullify_fwd_links(values.p, ndx, state);
+        crate::array_backlink::nullify_fwd_links(values.p, ndx, state.cast());
     });
 }
 

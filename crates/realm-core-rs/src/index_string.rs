@@ -45,7 +45,7 @@ pub(crate) mod vec;
 
 use crate::abi::array::{translate, ArrayPtr};
 use crate::abi::layout as L;
-use crate::array_backlink::BTree;
+use crate::int_tree::BTree;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_new;
 use crate::types::StringData as StringData;
@@ -448,7 +448,7 @@ unsafe fn array_is_inner(a: ArrayPtr) -> bool {
 macro_rules! int_col {
     ($name:ident, $alloc:expr, $ref:expr) => {
         let mut buf = core::mem::MaybeUninit::uninit();
-        let $name = crate::array_backlink::BTree::construct(&mut buf, $alloc);
+        let $name = crate::int_tree::BTree::construct(&mut buf, $alloc);
         let r: usize = $ref;
         if r != 0 {
             $name.init_from_ref(r);
@@ -460,7 +460,7 @@ pub(crate) use int_col;
 /// `IntegerColumnIterator::operator*` → `m_tree->get(m_pos)`
 #[inline]
 unsafe fn col_at(c: &BTree, pos: usize) -> i64 {
-    c.get_inline(pos)
+    c.get(pos)
 }
 
 // ---------------------------------------------------------------------------

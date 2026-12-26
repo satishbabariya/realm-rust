@@ -95,7 +95,7 @@ pub unsafe extern "C-unwind" fn insert_to_existing_list(this: *mut StringIndex, 
 
     if lower.pos == it_end {
         // Not found and everything is less, just append it to the end.
-        l.add(key);
+        l.insert(usize::MAX, key);
     } else {
         let lower_key = col_at(&l, lower.pos);
         let lower_value = get_value_of(this, lower_key);
@@ -653,7 +653,7 @@ pub unsafe extern "C-unwind" fn do_delete(this: *mut StringIndex, obj_key: i64, 
             } else {
                 int_col!(sub, alloc, r as usize); // Throws
                 sub.set_parent(as_parent(a), pos_refs);
-                let rr = sub.find_first(obj_key);
+                let rr = sub.find_first(obj_key).unwrap_or(usize::MAX);
                 let sub_size = sub.size(); // Slow
                 sub.erase(rr);
 

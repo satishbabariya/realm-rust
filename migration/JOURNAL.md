@@ -6647,3 +6647,15 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   new block gets all of its 8 bits set, so clearing each new block gives the same bytes.
 - `std::optional<ObjectId>` and `std::optional<UUID>` arguments are read through
   `Opt::read`, because C++ leaves the value of an empty one uninitialized.
+
+## Unsafe cleanup: ArrayBacklink, ArrayMixed and the integer B+-tree handle
+
+- `int_tree.rs` is the one handle for a C++ `BPlusTree<int64_t>` in Rust memory. It
+  uses the operations in `bpt.rs`, so the private copies of them in `array_backlink.rs`
+  are gone. The tree must not move: its leaf cache holds its address.
+- Going from one backlink to two creates the tree, stores its ref and then adds the
+  keys. That order decides where the nodes go in the file.
+- `ArrayMixed` packs each element in a `Word`. An erased payload is replaced by the
+  last one of its array, and the first word that refers to that last one is changed.
+- `ArrayMixed::find_key` and `get_key` now treat a leaf without a key slot, as old
+  files have, as one without keys. C++ reads past the array there.

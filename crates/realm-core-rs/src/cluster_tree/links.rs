@@ -410,7 +410,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
         a.set_parent(as_parent(cluster.cast_mut()), ((col_key as u64 & 0xffff) as usize) + 1);
         let sz = a.size();
         for i in 0..sz {
-            array_backlink_nullify_fwd_links(values, i, state);
+            array_backlink_nullify_fwd_links(values, i, state.cast());
         }
     }
 }
