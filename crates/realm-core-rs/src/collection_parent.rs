@@ -23,6 +23,7 @@
 pub(crate) mod elem;
 pub(crate) mod set_t;
 
+pub(crate) use crate::types::Mixed as M;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, PendingException};
 use crate::to_string::{insert_char, ostream_insert, ostream_insert_long, ostream_insert_ulong, Ostream};
@@ -36,17 +37,6 @@ mod exports {
     include!("collection_parent/exports.rs");
 }
 
-/// `Mixed` as it crosses the ABI (24 bytes, passed in memory).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct M {
-    pub m_type: u32,
-    pub _pad: u32,
-    pub w: [u64; 2],
-}
-impl M {
-    pub(crate) const NULL: M = M { m_type: 0, _pad: 0, w: [0; 2] };
-}
 /// `std::optional<Mixed>` (returned through a hidden pointer).
 #[repr(C)]
 pub(crate) struct OptM {
@@ -944,4 +934,3 @@ pub unsafe extern "C-unwind" fn cbi_set_copy_c2(this: *mut u8, other: *const u8)
     wr(this, set_t::PARENT, parent);
     wr::<*mut u8>(this, set_t::ALLOC, rd(other, set_t::ALLOC));
 }
-crate::narrow_identity!(M);

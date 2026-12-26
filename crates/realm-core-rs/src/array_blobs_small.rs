@@ -26,6 +26,7 @@ use crate::array::{
     set as array_set,
 };
 pub use crate::types::StringData;
+use crate::array::get_two as array_get_two;
 
 const _: () = assert!(L::ArraySmallBlobs_SIZE == 448);
 
@@ -42,18 +43,8 @@ unsafe fn nulls(this: *mut u8) -> ArrayPtr {
     ArrayPtr(this.add(L::ArraySmallBlobs_m_nulls))
 }
 
-/// `std::pair<int64_t, int64_t>` — trivially copyable, returned in `rax:rdx`.
-#[repr(C)]
-struct PairI64 {
-    first: i64,
-    second: i64,
-}
-
 
 extern "C" {
-    /// `static std::pair<int64_t,int64_t> Array::get_two(const char*, size_t) noexcept`
-    #[link_name = "_ZN5realm5Array7get_twoEPKcm"]
-    fn array_get_two(header: *const u8, ndx: usize) -> PairI64;
     #[link_name = "_ZTVN5realm5ArrayE"]
     static ARRAY_VTABLE: [*const u8; 0];
 }

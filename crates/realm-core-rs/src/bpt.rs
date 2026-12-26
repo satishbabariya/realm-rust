@@ -32,6 +32,7 @@ use crate::array::verify as array_verify;
 use crate::bplustree::{
     base_bptree_erase, base_bptree_insert, base_create, base_d2, base_destroy, base_replace_root,
 };
+use crate::array_timestamp::find_first_equal as timestamp_find_first_equal;
 
 pub(crate) mod swap;
 
@@ -315,11 +316,6 @@ const V_BPTREE_TRAVERSE: usize = L::BPlusTreeNode_bptree_traverse_VSLOT;
 const _: () = assert!(V_BPTREE_ACCESS == 0x58 && V_BPTREE_TRAVERSE == 0x68);
 /// `ArrayParent::update_child_ref`
 const V_UPDATE_CHILD_REF: usize = 0x18;
-
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
-    fn timestamp_find_first_equal(this: *const u8, v: Ts, begin: usize, end: usize) -> usize;
-}
 
 #[inline]
 unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
@@ -777,9 +773,9 @@ pub(crate) unsafe extern "C" fn array_timestamp_get(a: *mut u8, i: usize) -> Ts 
     let secs = ts_secs(a);
     let s = secs.get(i + 1);
     if s == secs.get(0) {
-        Ts { s: 0, n: 0, null: true }
+        Ts { seconds: 0, nanoseconds: 0, is_null: true }
     } else {
-        Ts { s, n: ts_nanos(a).get(i) as i32, null: false }
+        Ts { seconds: s, nanoseconds: ts_nanos(a).get(i) as i32, is_null: false }
     }
 }
 

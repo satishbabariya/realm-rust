@@ -30,11 +30,10 @@ use crate::table::objects::{
 use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arrow, table_ref_deref};
 use crate::table_view::table_view_do_sync;
 use crate::bplustree::node_set_context_flag;
+use crate::index_string::fulltext::insert as string_index_insert;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11StringIndex6insertENS_6ObjKeyERKNS_5MixedE"]
-    fn string_index_insert(index: *mut u8, key: i64, value: *const M);
     #[link_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
     fn string_index_erase_string(index: *mut u8, key: i64, value: Str);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
@@ -92,7 +91,7 @@ pub(crate) unsafe fn string_do_insert(this: *mut u8, ndx: usize, value: Str) {
     if !index.is_null() {
         // Inserting a value already present is idempotent
         let m = str_mixed(value);
-        string_index_insert(index, owner_key(this), &m);
+        string_index_insert(index.cast(), owner_key(this), &m);
     }
     bpt::insert::<StrE>(tree(this), ndx, value);
 }
@@ -107,7 +106,7 @@ pub(crate) unsafe fn string_do_set(this: *mut u8, ndx: usize, value: Str) {
             string_index_erase_string(index, owner_key(this), old_value);
         }
         let m = str_mixed(value);
-        string_index_insert(index, owner_key(this), &m);
+        string_index_insert(index.cast(), owner_key(this), &m);
     }
     bpt::set::<StrE>(tree(this), ndx, value);
 }

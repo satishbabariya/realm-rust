@@ -2,19 +2,13 @@
 //! Nested collections are printed through a stack `DummyParent` that hands
 //! out the nested ref.
 
+pub use crate::types::FunctionRef;
 use super::nested::{ctor_parent, lst_ctor_parent, lst_mixed_d1, print_mixed_cb, LST_SIZE};
 use super::*;
 use crate::to_string::{ostream_insert, Ostream};
 use crate::lst::mixed::to_json as lst_mixed_to_json;
 use crate::to_json::mixed_to_json;
 
-/// `util::FunctionRef<void(const Mixed&)>` by value.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FunctionRef {
-    pub(crate) obj: *mut u8,
-    pub(crate) call: *const u8,
-}
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {

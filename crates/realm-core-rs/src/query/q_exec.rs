@@ -9,7 +9,6 @@
 use super::catch::{catch_exception, exception_what};
 use super::inline::{rd, table_view_from_query, vslot, wr, TvRet};
 use super::q::*;
-use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cluster::{cluster_init_leaf, cluster_node_size, get_real_key};
@@ -327,7 +326,7 @@ unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
         AggLeaf::Double => agg::mixed_double(obj::get_t_double(o, col)),
         AggLeaf::Decimal => {
             let d = obj::get_t_decimal(o, col);
-            agg::mixed_decimal(&Decimal128 { w: [d.lo, d.hi] })
+            agg::mixed_decimal(&d)
         }
         AggLeaf::Timestamp => {
             let t = obj::get_t_timestamp(o, col);

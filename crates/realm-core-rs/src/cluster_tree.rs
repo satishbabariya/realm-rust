@@ -37,6 +37,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::types::Mixed;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_unsigned as au;
@@ -182,10 +183,6 @@ const FV_IS_DEFAULT: usize = 0x20;
 const INSTR_SET: i32 = 13; // _impl::instr_Set; instr_SetDefault = 14
 
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MixedVal([u64; 3]);
-
 /// `util::FunctionRef<...>`: `{m_obj, m_callback}`, passed in two registers.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -234,7 +231,7 @@ extern "C-unwind" {
     // collection.rs weak thunks (collection.o is the first definer).
     fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
     fn realm_rs_bpt_mixed_d1(this: *mut u8);
-    fn realm_rs_bpt_mixed_get(ret: *mut MixedVal, this: *const u8, ndx: usize) -> *mut MixedVal;
+    fn realm_rs_bpt_mixed_get(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
 
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
@@ -1568,9 +1565,9 @@ pub unsafe extern "C-unwind" fn tree_insert(ret: *mut u8, this: *mut u8, k: i64,
         while v != end {
             let col = *fld::<i64>(v, FV_COL_KEY);
             if col != pk_col {
-                let value = *fld::<MixedVal>(v, FV_VALUE);
+                let value = *fld::<Mixed>(v, FV_VALUE);
                 let is_default = *fld::<u8>(v, FV_IS_DEFAULT) as i32;
-                let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, MixedVal, i32) =
+                let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, Mixed, i32) =
                     core::mem::transmute(vf(repl, VS_REPL_SET));
                 f(repl, owner, col, k, value, is_default + INSTR_SET);
             }

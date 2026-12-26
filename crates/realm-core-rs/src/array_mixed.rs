@@ -33,6 +33,7 @@
 //! `Mixed` is 24 bytes and trivially copyable. By value it is passed in memory
 //! (on the stack), and it is returned through sret.
 
+pub use crate::types::Mixed;
 use crate::abi::array::{
     destroy_deep_ref, destroy_ref, stack_array, translate, ArrayPtr, MemRef,
 };
@@ -91,54 +92,23 @@ const TYPE_UUID: i32 = 17;
 const TYPE_NORMAL: i32 = L::NodeHeader_type_Normal;
 const TYPE_HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
 
-/// `realm::Mixed`: `uint32_t m_type` then a 16-byte union at 8.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Mixed {
-    pub m_type: u32,
-    pub _pad: u32,
-    pub w: [u64; 2],
-}
-const _: () = assert!(core::mem::size_of::<Mixed>() == L::Mixed_SIZE);
-const _: () = assert!(L::Mixed_m_type == 0 && L::Mixed_int_val == 8 && L::Mixed_string_val == 8);
-const _: () = assert!(L::Mixed_date_val == 8 && L::Mixed_link_val == 8 && L::Mixed_id_val == 8);
-const _: () = assert!(L::Mixed_uuid_val == 8 && L::Mixed_decimal_val == 8 && L::Mixed_float_val == 8);
-const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
-const _: () = assert!(L::Timestamp_m_seconds == 0 && L::Timestamp_m_nanoseconds == 8 && L::Timestamp_m_is_null == 12);
-
 impl Mixed {
     #[inline]
-    fn null() -> Self {
-        Mixed { m_type: 0, _pad: 0, w: [0; 2] }
-    }
-    #[inline]
-    fn with(data_type: i32) -> Self {
+    fn of_type(data_type: i32) -> Self {
         Mixed { m_type: (data_type + 1) as u32, _pad: 0, w: [0; 2] }
     }
     #[inline]
-    fn val(&mut self) -> *mut u8 {
+    fn payload_mut(&mut self) -> *mut u8 {
         (self as *mut Mixed).cast::<u8>().wrapping_add(8)
     }
     #[inline]
-    fn cval(&self) -> *const u8 {
+    fn payload(&self) -> *const u8 {
         (self as *const Mixed).cast::<u8>().wrapping_add(8)
     }
     /// `DataType get_type() const` → `DataType(m_type - 1)`
     #[inline]
     fn get_type(&self) -> i32 {
         self.m_type.wrapping_sub(1) as i32
-    }
-    #[inline]
-    fn is_null(&self) -> bool {
-        self.m_type == 0
-    }
-    #[inline]
-    fn is_type(&self, t: i32) -> bool {
-        self.m_type == (t + 1) as u32
-    }
-    #[inline]
-    fn int_val(&self) -> i64 {
-        self.w[0] as i64
     }
 }
 
@@ -353,14 +323,14 @@ pub unsafe extern "C-unwind" fn get(ret: *mut Mixed, this: *const u8, ndx: usize
 unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
     let val = composite(this).get(ndx);
     if val == 0 {
-        return Mixed::null();
+        return Mixed::NULL;
     }
     let int_val = val >> S_DATA_SHIFT;
     let mut payload_ndx = int_val as usize;
     let ty = ((val & S_DATA_TYPE_MASK) - 1) as i32;
     match ty {
         TYPE_INT => {
-            let mut m = Mixed::with(TYPE_INT);
+            let mut m = Mixed::of_type(TYPE_INT);
             if val & S_PAYLOAD_IDX_MASK != 0 {
                 ensure_int_array(this);
                 m.w[0] = ints(this).get(payload_ndx) as u64;
@@ -370,8 +340,8 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             m
         }
         TYPE_BOOL => {
-            let mut m = Mixed::with(TYPE_BOOL);
-            *m.val() = (int_val != 0) as u8;
+            let mut m = Mixed::of_type(TYPE_BOOL);
+            *m.payload_mut() = (int_val != 0) as u8;
             m
         }
         TYPE_FLOAT => {
@@ -380,19 +350,19 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             let bits = ints(this).get(payload_ndx) as u64 as u32;
             // Mixed(float): the null float (0x7fc000aa) becomes a null Mixed
             if bits == 0x7fc0_00aa {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(TYPE_FLOAT);
-            m.val().cast::<u32>().write_unaligned(bits);
+            let mut m = Mixed::of_type(TYPE_FLOAT);
+            m.payload_mut().cast::<u32>().write_unaligned(bits);
             m
         }
         TYPE_DOUBLE => {
             ensure_int_array(this);
             let bits = ints(this).get(payload_ndx) as u64;
             if bits == 0x7ff8_0000_0000_00aa {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(TYPE_DOUBLE);
+            let mut m = Mixed::of_type(TYPE_DOUBLE);
             m.w[0] = bits;
             m
         }
@@ -401,9 +371,9 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             let s = array_string_get(strings(this), payload_ndx);
             // Mixed(StringData) / Mixed(BinaryData): a null data pointer is null
             if s.data.is_null() {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(ty);
+            let mut m = Mixed::of_type(ty);
             m.w[0] = s.data as u64;
             m.w[1] = s.size as u64;
             m
@@ -414,8 +384,8 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             let seconds = int_pairs(this).get(payload_ndx);
             let nanos = int_pairs(this).get(payload_ndx + 1) as i32;
             // Timestamp(int64, int32) is never null
-            let mut m = Mixed::with(TYPE_TIMESTAMP);
-            let p = m.val();
+            let mut m = Mixed::of_type(TYPE_TIMESTAMP);
+            let p = m.payload_mut();
             p.cast::<i64>().write_unaligned(seconds);
             p.add(L::Timestamp_m_nanoseconds).cast::<i32>().write_unaligned(nanos);
             *p.add(L::Timestamp_m_is_null) = 0;
@@ -424,8 +394,8 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
         TYPE_OBJECT_ID => {
             ensure_string_array(this);
             let s = array_string_get(strings(this), payload_ndx);
-            let mut m = Mixed::with(TYPE_OBJECT_ID);
-            core::ptr::copy_nonoverlapping(s.data, m.val(), L::ObjectId_SIZE);
+            let mut m = Mixed::of_type(TYPE_OBJECT_ID);
+            core::ptr::copy_nonoverlapping(s.data, m.payload_mut(), L::ObjectId_SIZE);
             m
         }
         TYPE_DECIMAL => {
@@ -439,9 +409,9 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             };
             // Mixed(Decimal128): a null decimal is a null Mixed
             if d.is_null() {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(TYPE_DECIMAL);
+            let mut m = Mixed::of_type(TYPE_DECIMAL);
             m.w = d.w;
             m
         }
@@ -450,9 +420,9 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             let key = ints(this).get(payload_ndx);
             // Mixed(ObjKey): ObjKey(-1) is null
             if key == -1 {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(TYPE_LINK);
+            let mut m = Mixed::of_type(TYPE_LINK);
             m.w[0] = key as u64;
             m
         }
@@ -464,9 +434,9 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
             // Mixed(ObjLink): null unless both keys are valid
             const TABLE_KEY_NULL: u32 = u32::MAX >> 1;
             if !(table_key != TABLE_KEY_NULL && obj_key != -1) {
-                return Mixed::null();
+                return Mixed::NULL;
             }
-            let mut m = Mixed::with(TYPE_TYPED_LINK);
+            let mut m = Mixed::of_type(TYPE_TYPED_LINK);
             m.w[0] = obj_key as u64; // ObjLink::m_obj_key at 0
             m.w[1] = table_key as u64; // ObjLink::m_table_key at 8
             m
@@ -474,19 +444,19 @@ unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
         TYPE_UUID => {
             ensure_string_array(this);
             let s = array_string_get(strings(this), payload_ndx);
-            let mut m = Mixed::with(TYPE_UUID);
-            core::ptr::copy_nonoverlapping(s.data, m.val(), L::UUID_SIZE);
+            let mut m = Mixed::of_type(TYPE_UUID);
+            core::ptr::copy_nonoverlapping(s.data, m.payload_mut(), L::UUID_SIZE);
             m
         }
         _ => {
             if payload_index(val) == PAYLOAD_IDX_REF {
                 ensure_ref_array(this);
                 // Mixed(ref_type, CollectionType): m_type = type + 1
-                let mut m = Mixed::with(ty);
+                let mut m = Mixed::of_type(ty);
                 m.w[0] = refs(this).get(payload_ndx) as u64;
                 return m;
             }
-            Mixed::null()
+            Mixed::NULL
         }
     }
 }
@@ -781,7 +751,7 @@ pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, 
 pub unsafe extern "C-unwind" fn store(this: *mut u8, value: *const Mixed) -> i64 {
     let value = &*value;
     let ty = value.get_type();
-    let p = value.cval();
+    let p = value.payload();
     let idx = |ndx: usize, payload: usize| ((ndx << S_DATA_SHIFT) as i64) | ((payload as i64) << S_PAYLOAD_IDX_SHIFT);
     let val: i64 = match ty {
         TYPE_INT => {

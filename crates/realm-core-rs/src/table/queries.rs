@@ -2,6 +2,8 @@
 //! public members that the traces never reach (counts, sorted views,
 //! `where(Dictionary)`, enumerated strings, incoming link columns).
 
+use crate::types::Timestamp as Ts;
+use crate::abi::decimal::Decimal128 as Dec;
 use super::columns::vslot;
 use super::index::{get_search_index, MIXED_NULL};
 use super::*;
@@ -26,6 +28,9 @@ use crate::table_view::table_view_sort;
 use crate::array_string::find_first as array_string_find_first;
 use crate::query::q_build::fulltext as query_fulltext;
 use crate::table_view::table_view_sort_col;
+use crate::array_decimal128::find_first as array_decimal_find_first;
+use crate::array_timestamp::find_first_equal as array_timestamp_find_first;
+use crate::query::q::{query_c1_list_ptr as query_c1_list, query_c1_tv as query_c1};
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const VS_SI_COUNT: usize = 0x38;
@@ -74,18 +79,6 @@ pub struct OptUuid {
     v: Uuid,
     engaged: bool,
 }
-/// `Timestamp` {seconds, nanoseconds, is_null}.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Ts {
-    seconds: i64,
-    nanoseconds: i32,
-    is_null: bool,
-}
-/// `Decimal128`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Dec([u64; 2]);
 const _: () = {
     assert!(core::mem::size_of::<OptI64>() == 16 && core::mem::size_of::<OptBool>() == 2);
     assert!(core::mem::size_of::<OptF32>() == 8 && core::mem::size_of::<OptF64>() == 16);
@@ -96,10 +89,6 @@ const _: () = {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
-    fn query_c1_list(this: *mut u8, table: TableRef, list: *mut *mut u8);
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEl"]
     fn query_equal_int(q: *mut u8, col: i64, v: i64) -> *mut u8;
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEb"]
@@ -116,10 +105,6 @@ extern "C-unwind" {
     fn array_int_null_find_first(a: *const u8, v: OptI64, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
     fn array_binary_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
-    fn array_timestamp_find_first(a: *const u8, v: Ts, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm15ArrayDecimal12810find_firstENS_10Decimal128Emm"]
-    fn array_decimal_find_first(a: *const u8, v: Dec, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm15ArrayFixedBytesINS_8ObjectIdELi12EE10find_firstERKS1_mm"]
     fn array_oid_find_first(a: *const u8, v: *const Oid, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE15find_first_nullEmm"]
@@ -409,7 +394,7 @@ impl FindFirst for Dec {
         unsafe { crate::decimal128::is_null((self as *const Dec).cast()) }
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.is_null() { MIXED_NULL } else { super::index::mixed_of(11, self.0[0], self.0[1]) })
+        Some(if self.is_null() { MIXED_NULL } else { super::index::mixed_of(11, self.w[0], self.w[1]) })
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         array_decimal_find_first(leaf, *self, b, e)
@@ -956,4 +941,4 @@ pub unsafe extern "C-unwind" fn set_col_key_sequence_number(t: *mut u8, seq: u64
 /// `static const uint64_t Table::max_num_columns`
 #[export_name = "_ZN5realm5Table15max_num_columnsE"]
 pub static MAX_NUM_COLUMNS: u64 = 0xFFFF;
-crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, Uuid, OptOid, OptUuid, Ts, Dec);
+crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, Uuid, OptOid, OptUuid);

@@ -19,7 +19,7 @@ pub(crate) enum Val {
     Str(StringData),
     Bin(*const u8, usize),
     Ts(Timestamp),
-    Dec(Dec),
+    Dec(Decimal128),
     Oid(R2),
     Uuid(R2),
     Key(i64),
@@ -118,7 +118,7 @@ pub(crate) unsafe fn leaf_set(leaf: Leaf, ndx: usize, v: &Val) {
         (Kind::String, Val::Str(s)) => crate::array_string::set(leaf.p, ndx, s),
         (Kind::Binary, Val::Bin(d, n)) => crate::array_binary::set(leaf.p, ndx, BinaryData { data: d, size: n }),
         (Kind::Timestamp, Val::Ts(t)) => crate::array_timestamp::set(leaf.p, ndx, t),
-        (Kind::Decimal, Val::Dec(d)) => crate::array_decimal128::set(leaf.p, ndx, core::mem::transmute::<Dec, Decimal128>(d)),
+        (Kind::Decimal, Val::Dec(d)) => crate::array_decimal128::set(leaf.p, ndx, d),
         (Kind::ObjectIdNull, Val::Oid(r)) => crate::array_fixed_bytes::object_id::set(leaf.p, ndx, (&raw const r).cast()),
         (Kind::UuidNull, Val::Uuid(r)) => crate::array_fixed_bytes::uuid::set(leaf.p, ndx, (&raw const r).cast()),
         (Kind::Key, Val::Key(k)) => a.set(ndx, k.wrapping_add(1)),
@@ -310,7 +310,7 @@ pub unsafe extern "C-unwind" fn set_timestamp(this: *mut Obj, col: i64, v: Times
     set_generic(this, col, Val::Ts(v), is_default)
 }
 #[export_name = "_ZN5realm3Obj3setINS_10Decimal128EEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_decimal(this: *mut Obj, col: i64, v: Dec, is_default: u32) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_decimal(this: *mut Obj, col: i64, v: Decimal128, is_default: u32) -> *mut Obj {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let is_default: bool = is_default as u8 != 0;
     set_generic(this, col, Val::Dec(v), is_default)
@@ -441,7 +441,7 @@ pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, 
             set_object_id(this, col, R2 { lo: w[0], hi: w[1] & 0xffff_ffff }, (is_default) as u32);
         }
         CT_DECIMAL => {
-            set_decimal(this, col, Dec { lo: w[0], hi: w[1] }, (is_default) as u32);
+            set_decimal(this, col, Decimal128 { w: [w[0], w[1]] }, (is_default) as u32);
         }
         CT_UUID => {
             set_uuid(this, col, R2 { lo: w[0], hi: w[1] }, (is_default) as u32);

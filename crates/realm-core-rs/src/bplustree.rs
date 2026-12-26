@@ -25,6 +25,7 @@
 //! locals become `UPtr`, which deletes through the virtual D0 on drop, so a C++
 //! exception unwinding through these frames frees what the C++ would.
 
+pub use crate::types::FunctionRef as FRef;
 use crate::cxx::operator_new;
 use core::mem::MaybeUninit;
 
@@ -100,33 +101,26 @@ pub struct State {
     split_size: usize,
 }
 
-/// `util::FunctionRef<...>`: `{void* obj; callback}`, passed in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FRef {
-    obj: *mut u8,
-    cb: *const u8,
-}
 
 impl FRef {
     /// A `FunctionRef` over `obj` whose trampoline is `cb(obj, node, n)`.
     pub(crate) fn new(obj: *mut u8, cb: *const u8) -> FRef {
-        FRef { obj, cb }
+        FRef { obj, call: cb }
     }
     #[inline]
     unsafe fn call_size(self, node: *mut u8, n: usize) -> usize {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize = core::mem::transmute(self.cb);
+        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize = core::mem::transmute(self.call);
         f(self.obj, node, n)
     }
     #[inline]
     unsafe fn call_void(self, node: *mut u8, n: usize) {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) = core::mem::transmute(self.cb);
+        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) = core::mem::transmute(self.call);
         f(self.obj, node, n)
     }
     /// TraverseFunc returns `IteratorControl` (`AdvanceToNext` 0, `Stop` 1).
     #[inline]
     unsafe fn call_ctl(self, node: *mut u8, offset: usize) -> u32 {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32 = core::mem::transmute(self.cb);
+        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32 = core::mem::transmute(self.call);
         f(self.obj, node, offset)
     }
 }

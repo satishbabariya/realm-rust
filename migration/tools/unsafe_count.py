@@ -31,9 +31,28 @@ EXPORT_NAME = re.compile(r'export_name\s*=\s*"([^"]+)"')
 NO_MANGLE_FN = re.compile(r"no_mangle\)?\][^;{]*?\bfn\s+(\w+)")
 
 
+# Strings and char literals are matched first, so a `//` inside one is not a comment.
+TOKEN = re.compile(
+    r'''\bb?r(?P<h>#*)".*?"(?P=h)|"(?:\\.|[^"\\])*"|'(?:\\[^\n]{1,10}?|[^\\'\n])'|(?P<comment>//[^\n]*)''', re.S
+)
+
+
 def strip_comments(text):
-    """Blank out line comments, keeping line numbers. `://` in a URL is kept."""
-    return re.sub(r"(?<!:)//[^\n]*", "", text)
+    """Remove line comments, keeping line numbers and string contents."""
+    return TOKEN.sub(lambda m: "" if m.group("comment") else m.group(0), text)
+
+
+def self_test():
+    """Cases where a naive comment stripper would hide or invent code."""
+    for text, want in [
+        ('let _ = "//"; unsafe { f() }', 'let _ = "//"; unsafe { f() }'),
+        ('a("\\"//"); b // c', 'a("\\"//"); b '),
+        ('r#"x"//"#; b // c', 'r#"x"//"#; b '),
+        ("m('\"'); b // c\nd", "m('\"'); b \nd"),
+        ("fn f<'a>(x: &'a u8) {} // it's", "fn f<'a>(x: &'a u8) {} "),
+    ]:
+        got = strip_comments(text)
+        assert got == want, (text, got)
 
 
 def documented(lines, row):
@@ -86,6 +105,7 @@ def scan():
 
 
 def main():
+    self_test()
     counts = scan()
     total = {k: sum(c[k] for c in counts.values()) for k in METRICS}
     if "--by-file" in sys.argv:

@@ -24,6 +24,9 @@
 
 #![allow(clashing_extern_declarations)]
 
+use crate::types::Timestamp;
+use crate::abi::decimal::Decimal128 as Dec;
+pub use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::table_ref::{
@@ -72,6 +75,19 @@ use crate::array::{
 use crate::cluster_tree::tree_try_get as cluster_tree_try_get;
 use crate::obj_list::{obj_list_get_owning_col_key, obj_list_get_owning_obj, obj_list_matches};
 use crate::query::inline::table_view_d0;
+use crate::decimal128::{
+    add_assign as decimal_add_assign, div_usize as decimal_div, eq as decimal_eq, gt as decimal_gt,
+    lt as decimal_lt,
+};
+use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
+use crate::obj::{
+    get_t_decimal as obj_get_decimal, get_t_mixed as obj_get_mixed,
+    get_t_timestamp as obj_get_timestamp,
+};
+use crate::transaction::import::{
+    import_copy_of_obj as tr_import_obj, import_copy_of_obj_list_ptr as tr_import_obj_list,
+    import_copy_of_table as tr_import_table,
+};
 
 const NULL_KEY: i64 = -1;
 const NULL_COL: i64 = 0x7fff_ffff_ffff_ffff;
@@ -83,22 +99,6 @@ const ACT_MAX: u32 = 2;
 const ACT_MIN: u32 = 3;
 const ACT_AVERAGE: u32 = 6;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MixedV(pub [u64; 3]);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Dec(pub [u64; 2]);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TimestampV {
-    seconds: i64,
-    nanos: i32,
-    is_null: u8,
-    pad: [u8; 3],
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -121,14 +121,6 @@ extern "C" {
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm10Decimal128gtERKS0_"]
-    fn decimal_gt(a: *const Dec, b: *const Dec) -> bool;
-    #[link_name = "_ZNK5realm10Decimal128ltERKS0_"]
-    fn decimal_lt(a: *const Dec, b: *const Dec) -> bool;
-    #[link_name = "_ZNK5realm10Decimal128eqERKS0_"]
-    fn decimal_eq(a: *const Dec, b: *const Dec) -> bool;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32;
     #[link_name = "__dynamic_cast"]
     fn dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *const u8;
     #[link_name = "_ZTIN5realm5GroupE"]
@@ -156,24 +148,6 @@ extern "C-unwind" {
     fn obj_get_all_backlinks(ret: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZNK5realm3Obj3getISt8optionalIlEEET_NS_6ColKeyE"]
     fn obj_get_opt_int(obj: *const u8, col: i64) -> OptI64;
-    #[link_name = "_ZNK5realm3Obj3getINS_9TimestampEEET_NS_6ColKeyE"]
-    fn obj_get_timestamp(obj: *const u8, col: i64) -> TimestampV;
-    #[link_name = "_ZNK5realm3Obj3getINS_10Decimal128EEET_NS_6ColKeyE"]
-    fn obj_get_decimal(obj: *const u8, col: i64) -> Dec;
-    #[link_name = "_ZNK5realm3Obj3getINS_5MixedEEET_NS_6ColKeyE"]
-    fn obj_get_mixed(ret: *mut MixedV, obj: *const u8, col: i64);
-    #[link_name = "_ZN5realm10Decimal128pLES0_"]
-    fn decimal_add_assign(d: *mut Dec, v: Dec) -> *mut Dec;
-    #[link_name = "_ZNK5realm10Decimal128dvEm"]
-    fn decimal_div(d: *const Dec, n: usize) -> Dec;
-    #[link_name = "_ZNK5realm5Mixed21accumulate_numeric_toERNS_10Decimal128E"]
-    fn mixed_accumulate_numeric_to(m: *const MixedV, d: *mut Dec) -> bool;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
-    fn tr_import_table(tr: *mut u8, t: *mut u8, ver: u64) -> TableRef;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
-    fn tr_import_obj_list(ret: *mut *mut u8, tr: *mut u8, src: *const *mut u8);
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
-    fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
 }
@@ -1220,7 +1194,7 @@ pub unsafe extern "C-unwind" fn table_view_ctor_handover(this: *mut u8, src: *mu
     }
     if tv_src_col(src) != NULL_COL {
         let mut obj = [0u64; L::Obj_SIZE / 8];
-        tr_import_obj(obj.as_mut_ptr().cast(), tr, tv_linked_obj(src));
+        tr_import_obj(obj.as_mut_ptr().cast(), tr, tv_linked_obj(src).cast());
         // Obj's copy assignment: 61 bytes of members, not the tail padding.
         core::ptr::copy_nonoverlapping(obj.as_ptr() as *const u8, tv_linked_obj(this), 61);
     }
@@ -1292,40 +1266,40 @@ unsafe fn for_each_obj(this: *const u8, col: i64, skip_null: bool, mut f: impl F
     }
 }
 
-fn mixed_null() -> MixedV {
-    MixedV([0; 3])
+fn mixed_null() -> Mixed {
+    Mixed::from_words([0; 3])
 }
-fn mixed_int(v: i64) -> MixedV {
-    MixedV([(L::Mixed_TYPE_INT as u32) as u64, v as u64, 0])
+fn mixed_int(v: i64) -> Mixed {
+    Mixed::from_words([(L::Mixed_TYPE_INT as u32) as u64, v as u64, 0])
 }
-fn mixed_float(v: f32) -> MixedV {
+fn mixed_float(v: f32) -> Mixed {
     if v.to_bits() == NULL_FLOAT_BITS {
         return mixed_null();
     }
-    MixedV([(L::Mixed_TYPE_FLOAT) as u64, v.to_bits() as u64, 0])
+    Mixed::from_words([(L::Mixed_TYPE_FLOAT) as u64, v.to_bits() as u64, 0])
 }
-fn mixed_double(v: f64) -> MixedV {
+fn mixed_double(v: f64) -> Mixed {
     if v.to_bits() == NULL_DOUBLE_BITS {
         return mixed_null();
     }
-    MixedV([L::Mixed_TYPE_DOUBLE as u64, v.to_bits(), 0])
+    Mixed::from_words([L::Mixed_TYPE_DOUBLE as u64, v.to_bits(), 0])
 }
-fn mixed_timestamp(v: TimestampV) -> MixedV {
-    if v.is_null != 0 {
+fn mixed_timestamp(v: Timestamp) -> Mixed {
+    if v.is_null {
         return mixed_null();
     }
     let w: [u64; 2] = unsafe { core::mem::transmute(v) };
-    MixedV([L::Mixed_TYPE_TIMESTAMP as u64, w[0], w[1]])
+    Mixed::from_words([L::Mixed_TYPE_TIMESTAMP as u64, w[0], w[1]])
 }
-unsafe fn mixed_decimal(v: Dec) -> MixedV {
+unsafe fn mixed_decimal(v: Dec) -> Mixed {
     if decimal_is_null((&raw const v).cast()) {
         return mixed_null();
     }
-    MixedV([(L::Mixed_TYPE_DECIMAL + 1) as u64, v.0[0], v.0[1]])
+    Mixed::from_words([(L::Mixed_TYPE_DECIMAL + 1) as u64, v.w[0], v.w[1]])
 }
 #[inline]
-fn mixed_type(m: &MixedV) -> u32 {
-    m.0[0] as u32
+fn mixed_type(m: &Mixed) -> u32 {
+    m.m_type
 }
 
 fn float_valid(v: f32) -> bool {
@@ -1337,47 +1311,47 @@ fn double_valid(v: f64) -> bool {
 unsafe fn decimal_valid(v: &Dec) -> bool {
     !decimal_is_null(core::ptr::from_ref(v).cast()) && !decimal_is_nan(core::ptr::from_ref(v).cast())
 }
-unsafe fn mixed_valid(v: &MixedV) -> bool {
+unsafe fn mixed_valid(v: &Mixed) -> bool {
     if mixed_type(v) == 0 {
         return false;
     }
     if mixed_type(v) != L::Mixed_TYPE_DECIMAL + 1 {
         return true;
     }
-    let d = Dec([v.0[1], v.0[2]]);
+    let d = Dec { w: v.w };
     !decimal_is_nan((&raw const d).cast())
 }
-fn timestamp_lt(a: &TimestampV, b: &TimestampV) -> bool {
-    if b.is_null != 0 {
+fn timestamp_lt(a: &Timestamp, b: &Timestamp) -> bool {
+    if b.is_null {
         return false;
     }
-    if a.is_null != 0 {
+    if a.is_null {
         return true;
     }
-    a.seconds < b.seconds || (a.seconds == b.seconds && a.nanos < b.nanos)
+    a.seconds < b.seconds || (a.seconds == b.seconds && a.nanoseconds < b.nanoseconds)
 }
-fn timestamp_gt(a: &TimestampV, b: &TimestampV) -> bool {
-    if a.is_null != 0 {
+fn timestamp_gt(a: &Timestamp, b: &Timestamp) -> bool {
+    if a.is_null {
         return false;
     }
-    if b.is_null != 0 {
+    if b.is_null {
         return true;
     }
-    a.seconds > b.seconds || (a.seconds == b.seconds && a.nanos > b.nanos)
+    a.seconds > b.seconds || (a.seconds == b.seconds && a.nanoseconds > b.nanoseconds)
 }
-fn timestamp_eq(a: &TimestampV, b: &TimestampV) -> bool {
-    if a.is_null != 0 && b.is_null != 0 {
+fn timestamp_eq(a: &Timestamp, b: &Timestamp) -> bool {
+    if a.is_null && b.is_null {
         return true;
     }
-    if (a.is_null != 0) != (b.is_null != 0) {
+    if (a.is_null) != (b.is_null) {
         return false;
     }
-    a.seconds == b.seconds && a.nanos == b.nanos
+    a.seconds == b.seconds && a.nanoseconds == b.nanoseconds
 }
 
 /// Result of `aggregate<action, T>()`: the value and the counters it reports.
 struct AggOut {
-    result: MixedV,
+    result: Mixed,
     non_nulls: usize,
     last_key: i64,
 }
@@ -1390,7 +1364,7 @@ unsafe fn minmax<T: Copy>(
     get: impl Fn(*const u8) -> T,
     valid: impl Fn(&T) -> bool,
     better: impl Fn(&T, &T) -> bool,
-    to_mixed: impl Fn(T) -> MixedV,
+    to_mixed: impl Fn(T) -> Mixed,
 ) -> AggOut {
     let mut cur: Option<T> = None;
     let mut non_nulls = 0usize;
@@ -1449,15 +1423,15 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
         L::ColType_Timestamp => minmax(
             this,
             col,
-            |o| obj_get_timestamp(o, col),
-            |v| v.is_null == 0,
+            |o| obj_get_timestamp(o.cast(), col),
+            |v| !v.is_null,
             |a, b| if max { timestamp_gt(a, b) } else { timestamp_lt(a, b) },
             mixed_timestamp,
         ),
         L::ColType_Decimal => minmax(
             this,
             col,
-            |o| obj_get_decimal(o, col),
+            |o| obj_get_decimal(o.cast(), col),
             |v| decimal_valid(v),
             |a, b| if max { decimal_gt(a, b) } else { decimal_lt(a, b) },
             |v| mixed_decimal(v),
@@ -1466,8 +1440,8 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
             this,
             col,
             |o| {
-                let mut m = MixedV([0; 3]);
-                obj_get_mixed(&mut m, o, col);
+                let mut m = Mixed::from_words([0; 3]);
+                obj_get_mixed(&mut m, o.cast(), col);
                 m
             },
             |v| mixed_valid(v),
@@ -1552,19 +1526,19 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
             }
         }
         L::ColType_Decimal | L::ColType_Mixed => {
-            let mut acc = Dec([0; 2]);
+            let mut acc = Dec { w: [0; 2] };
             decimal_ctor((&raw mut acc).cast());
             for_each_obj(this, col, true, |o, _| {
                 if ty == L::ColType_Decimal {
-                    let v = obj_get_decimal(o, col);
+                    let v = obj_get_decimal(o.cast(), col);
                     if decimal_valid(&v) {
                         count += 1;
                         decimal_add_assign(&mut acc, v);
                     }
                 }
                 else {
-                    let mut m = MixedV([0; 3]);
-                    obj_get_mixed(&mut m, o, col);
+                    let mut m = Mixed::from_words([0; 3]);
+                    obj_get_mixed(&mut m, o.cast(), col);
                     if mixed_accumulate_numeric_to(&m, &mut acc) {
                         count += 1;
                     }
@@ -1619,7 +1593,7 @@ unsafe fn aggregate(ret: *mut u8, this: *const u8, col: i64, count: *mut usize, 
             if (action == ACT_MAX || action == ACT_MIN) && !return_key.is_null() {
                 *return_key = out.last_key;
             }
-            (ret as *mut MixedV).write(out.result);
+            (ret as *mut Mixed).write(out.result);
             *engaged = 1;
         }
     }
@@ -1695,22 +1669,22 @@ pub unsafe extern "C-unwind" fn table_view_count_double(this: *const u8, col: i6
 
 /// `size_t TableView::count_timestamp(ColKey, Timestamp) const`
 #[export_name = "_ZNK5realm9TableView15count_timestampENS_6ColKeyENS_9TimestampE"]
-pub unsafe extern "C-unwind" fn table_view_count_timestamp(this: *const u8, col: i64, target: TimestampV) -> usize {
-    aggregate_count(this, col, |o| timestamp_eq(&obj_get_timestamp(o, col), &target))
+pub unsafe extern "C-unwind" fn table_view_count_timestamp(this: *const u8, col: i64, target: Timestamp) -> usize {
+    aggregate_count(this, col, |o| timestamp_eq(&obj_get_timestamp(o.cast(), col), &target))
 }
 
 /// `size_t TableView::count_decimal(ColKey, Decimal128) const`
 #[export_name = "_ZNK5realm9TableView13count_decimalENS_6ColKeyENS_10Decimal128E"]
 pub unsafe extern "C-unwind" fn table_view_count_decimal(this: *const u8, col: i64, target: Dec) -> usize {
-    aggregate_count(this, col, |o| decimal_eq(&obj_get_decimal(o, col), &target))
+    aggregate_count(this, col, |o| decimal_eq(&obj_get_decimal(o.cast(), col), &target))
 }
 
 /// `size_t TableView::count_mixed(ColKey, Mixed) const`
 #[export_name = "_ZNK5realm9TableView11count_mixedENS_6ColKeyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn table_view_count_mixed(this: *const u8, col: i64, target: MixedV) -> usize {
+pub unsafe extern "C-unwind" fn table_view_count_mixed(this: *const u8, col: i64, target: Mixed) -> usize {
     aggregate_count(this, col, |o| {
-        let mut m = MixedV([0; 3]);
-        obj_get_mixed(&mut m, o, col);
+        let mut m = Mixed::from_words([0; 3]);
+        obj_get_mixed(&mut m, o.cast(), col);
         mixed_compare(&m, &target) == 0
     })
 }
