@@ -1,12 +1,106 @@
-//! `realm::Node` / `realm::Array` accessors over a raw C++ object, plus Rust
-//! mirrors of the header-inline functions a ported unit's object code contained.
+//! Access to C++ `realm::Node` / `realm::Array` objects.
 //!
-//! Out-of-line C++ is called, never mirrored. Inline C++ has no symbol to call, so
-//! it is mirrored here line for line, with the release-build behaviour
-//! (`REALM_ENABLE_ASSERTIONS 0`: `REALM_ASSERT` compiles to nothing).
+//! C++ owns these objects, so this module is where raw pointers stop:
+//! - [`ArrayRepr`] gives the object's fields names and types;
+//! - [`ArrayPtr`] is a handle to one object, with the header-inline members of
+//!   `Node` and `Array` as methods;
+//! - [`ArrayPtr::elements`], [`ArrayPtr::payload_mut`], [`ArrayPtr::header_ref`]
+//!   and [`ArrayPtr::header_mut`] turn the node's memory into slices and
+//!   references, so everything that packs or unpacks bits is safe code in
+//!   `format.rs`.
+//!
+//! The inline C++ members have no symbol to call, so they are mirrored line for
+//! line, with the release-build behaviour (`REALM_ENABLE_ASSERTIONS 0`:
+//! `REALM_ASSERT` compiles to nothing).
+//!
+//! # Safety contracts
+//!
+//! The `unsafe` functions here ask for one or more of these:
+//!
+//! - **Valid array**: the handle points to a constructed `Array` (or a class
+//!   that starts with one), aligned to 8 bytes, that stays alive and is not used
+//!   by another thread during the call.
+//! - **Attached**: a valid array whose `m_data` points just past a node header,
+//!   with the header and the payload it describes readable. `init_from_mem`
+//!   attaches; `detach` and `destroy` end it.
+//! - **Writable**: an attached array whose node is not read-only, so
+//!   `copy_on_write` or `alloc` ran since it was attached. The header then holds
+//!   the node's real capacity, and nothing else refers to the node.
+//! - **Valid allocator**: the pointer is to a live C++ `Allocator`.
+//! - **Valid ref**: the ref names a node the given allocator can translate.
+//!
+//! Memory from a C++ allocator is not always written before it is used: the
+//! C++ sets sub-byte elements in fresh nodes by read-modify-write, and the bytes
+//! it finds there can reach the file. The compiler cannot see that allocation,
+//! so slices over it are treated as initialised with unknown content.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::layout as L;
+use crate::array::ArrayVTable;
+use crate::format::{self, Elements, Header};
+use core::mem::{offset_of, size_of};
 use core::ptr;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+pub use crate::format::HEADER_SIZE;
+pub(crate) use crate::node::node_alloc;
+
+/// Itanium pointer-to-member-function as stored in an object: `{ptr, this
+/// adjustment}`. An odd `ptr` means virtual (vtable byte offset + 1).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RawPmf {
+    pub(crate) ptr: *const u8,
+    pub(crate) adj: isize,
+}
+
+/// `realm::Array`, as laid out by the C++ compiler. Never built or moved as a
+/// value: only used to name fields behind an [`ArrayPtr`].
+#[repr(C)]
+pub(crate) struct ArrayRepr {
+    /// The `Node` subobject's vptr.
+    vptr: *const u8,
+    m_data: *mut u8,
+    m_ref: usize,
+    /// `Allocator& m_alloc`: a reference member is a pointer in the layout.
+    m_alloc: *const u8,
+    m_size: usize,
+    m_parent: *mut u8,
+    m_ndx_in_parent: u32,
+    m_missing_parent_update: bool,
+    /// The `ArrayParent` subobject's vptr.
+    parent_vptr: *const u8,
+    m_getter: RawPmf,
+    m_vtable: *const ArrayVTable,
+    m_lbound: i64,
+    m_ubound: i64,
+    m_width: u8,
+    m_is_inner_bptree_node: bool,
+    m_has_refs: bool,
+    m_context_flag: bool,
+}
+
+const _: () = {
+    assert!(size_of::<ArrayRepr>() == L::Array_SIZE);
+    assert!(offset_of!(ArrayRepr, m_data) == L::Array_m_data);
+    assert!(offset_of!(ArrayRepr, m_ref) == L::Array_m_ref);
+    assert!(offset_of!(ArrayRepr, m_alloc) == L::Array_m_alloc);
+    assert!(offset_of!(ArrayRepr, m_size) == L::Array_m_size);
+    assert!(offset_of!(ArrayRepr, m_parent) == L::Array_m_parent);
+    assert!(offset_of!(ArrayRepr, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
+    assert!(offset_of!(ArrayRepr, m_missing_parent_update) == L::Array_m_missing_parent_update);
+    assert!(offset_of!(ArrayRepr, parent_vptr) == L::Array_ARRAYPARENT_BASE);
+    assert!(offset_of!(ArrayRepr, m_getter) == L::Array_m_getter);
+    assert!(offset_of!(ArrayRepr, m_vtable) == L::Array_m_vtable);
+    assert!(offset_of!(ArrayRepr, m_lbound) == L::Array_m_lbound);
+    assert!(offset_of!(ArrayRepr, m_ubound) == L::Array_m_ubound);
+    assert!(offset_of!(ArrayRepr, m_width) == L::Array_m_width);
+    assert!(offset_of!(ArrayRepr, m_is_inner_bptree_node) == L::Array_m_is_inner_bptree_node);
+    assert!(offset_of!(ArrayRepr, m_has_refs) == L::Array_m_has_refs);
+    assert!(offset_of!(ArrayRepr, m_context_flag) == L::Array_m_context_flag);
+};
 
 /// Pointer to the `realm::Array` subobject of some C++ object.
 #[derive(Clone, Copy)]
@@ -20,138 +114,185 @@ pub struct MemRef {
     pub addr: *mut u8,
     pub r#ref: usize,
 }
-const _: () = assert!(core::mem::size_of::<MemRef>() == L::MemRef_SIZE);
-
-extern "C-unwind" {
-    /// `static MemRef realm::Array::create(Type, bool context_flag, WidthType,
-    /// size_t size, int_fast64_t value, Allocator&)` — may throw.
-    #[link_name = "_ZN5realm5Array6createENS_10NodeHeader4TypeEbNS1_9WidthTypeEmlRNS_9AllocatorE"]
-    fn array_create_static(
-        r#type: i32,
-        context_flag: bool,
-        wtype: i32,
-        size: usize,
-        value: i64,
-        alloc: *const u8,
-    ) -> MemRef;
-    /// `void realm::Array::insert(size_t, int_fast64_t)` — may throw.
-    #[link_name = "_ZN5realm5Array6insertEml"]
-    fn array_insert(this: *mut u8, ndx: usize, value: i64);
-    /// `void realm::Node::alloc(size_t init_size, size_t new_width)` — may throw.
-    #[link_name = "_ZN5realm4Node5allocEmm"]
-    pub(crate) fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
-    /// `void realm::Node::do_copy_on_write(size_t minimum_size)` — may throw.
-    #[link_name = "_ZN5realm4Node16do_copy_on_writeEm"]
-    fn node_do_copy_on_write(this: *mut u8, minimum_size: usize);
-    /// `void realm::Array::truncate(size_t)` — may throw.
-    #[link_name = "_ZN5realm5Array8truncateEm"]
-    fn array_truncate(this: *mut u8, new_size: usize);
-    /// `void realm::Array::set(size_t, int64_t)` — may throw.
-    #[link_name = "_ZN5realm5Array3setEml"]
-    fn array_set(this: *mut u8, ndx: usize, value: i64);
-    /// `void realm::Array::set_as_ref(size_t, ref_type)` — may throw.
-    #[link_name = "_ZN5realm5Array10set_as_refEmm"]
-    fn array_set_as_ref(this: *mut u8, ndx: usize, r#ref: usize);
-    /// `void realm::Array::move(size_t begin, size_t end, size_t dest_begin)` — may throw.
-    #[link_name = "_ZN5realm5Array4moveEmmm"]
-    fn array_move(this: *mut u8, begin: usize, end: usize, dest_begin: usize);
-    /// `void realm::Array::truncate_and_destroy_children(size_t)` — may throw.
-    #[link_name = "_ZN5realm5Array29truncate_and_destroy_childrenEm"]
-    fn array_truncate_and_destroy_children(this: *mut u8, new_size: usize);
-}
-
-extern "C" {
-    /// `void realm::Array::update_width_cache_from_header() noexcept`
-    #[link_name = "_ZN5realm5Array30update_width_cache_from_headerEv"]
-    fn array_update_width_cache_from_header(this: *mut u8);
-    /// `void realm::Array::init_from_mem(MemRef) noexcept`
-    #[link_name = "_ZN5realm5Array13init_from_memENS_6MemRefE"]
-    fn array_init_from_mem(this: *mut u8, mem: MemRef);
-    /// `char* realm::Allocator::translate(ref_type) const noexcept` (inline; the
-    /// out-of-line weak copy other TUs emit is what this binds to).
-    #[link_name = "_ZNK5realm9Allocator9translateEm"]
-    fn allocator_translate(this: *const u8, r#ref: usize) -> *mut u8;
-    /// `size_t realm::Array::blob_size() const noexcept`
-    #[link_name = "_ZNK5realm5Array9blob_sizeEv"]
-    fn array_blob_size(this: *const u8) -> usize;
-    /// `void realm::Array::destroy_children(size_t offset) noexcept`
-    #[link_name = "_ZN5realm5Array16destroy_childrenEm"]
-    fn array_destroy_children(this: *mut u8, offset: usize);
-    /// `size_t realm::Array::find_first(int64_t, size_t, size_t) const`
-    #[link_name = "_ZNK5realm5Array10find_firstElmm"]
-    fn array_find_first(this: *const u8, value: i64, begin: usize, end: usize) -> usize;
-}
-
-/// `NodeHeader::get_hasrefs_from_header`
-#[inline]
-pub unsafe fn get_hasrefs_from_header(header: *const u8) -> bool {
-    (*header.add(4) & 0x40) != 0
-}
-
-/// `static void Node::destroy(ref_type, Allocator&) noexcept` (inline):
-/// `alloc.free_(MemRef(ref, alloc))`.
-#[inline]
-pub unsafe fn destroy_ref(r#ref: usize, alloc: *const u8) {
-    let addr = translate(alloc, r#ref);
-    allocator_free(alloc, r#ref, addr);
-}
-
-/// `static void Array::destroy_deep(ref_type, Allocator&) noexcept` (inline).
-#[inline]
-pub unsafe fn destroy_deep_ref(r#ref: usize, alloc: *const u8) {
-    let addr = translate(alloc, r#ref);
-    if !get_hasrefs_from_header(addr) {
-        allocator_free(alloc, r#ref, addr);
-        return;
-    }
-    let mut array = stack_array(alloc);
-    let a = array.ptr();
-    a.init_from_mem(MemRef { addr, r#ref });
-    a.destroy_deep();
-}
+const _: () = assert!(size_of::<MemRef>() == L::MemRef_SIZE);
 
 extern "C" {
     #[link_name = "_ZTVN5realm5ArrayE"]
     pub(crate) static ARRAY_VTABLE: [*const u8; 0];
 }
 
-/// `Array a(alloc);` on the Rust stack, with `vtable for Array` address points
-/// measured by the layout probe.
+/// The function in vtable slot `slot` (a byte offset from the address point) of
+/// the C++ object at `obj`.
+///
+/// # Safety
+/// `obj` must point to a live C++ object with a vptr at offset 0 and a function
+/// in that slot. `F` must be the function pointer type of that function.
 #[inline]
-pub unsafe fn stack_array(alloc: *const u8) -> StackArray {
-    let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
-    StackArray::new(vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc)
+pub(crate) unsafe fn vtable_fn<F: Copy>(obj: *const u8, slot: usize) -> F {
+    const { assert!(size_of::<F>() == size_of::<*const u8>()) };
+    // SAFETY: the caller guarantees the vptr and the slot, and that the slot
+    // holds an `F`, which is pointer-sized as checked above.
+    unsafe {
+        let vptr = *obj.cast::<*const u8>();
+        *vptr.add(slot).cast::<F>()
+    }
 }
 
-/// `char* Allocator::translate(ref_type) const noexcept`
+/// The header at the start of a node.
+///
+/// # Safety
+/// `header` must point to a node header that stays readable and unmodified for
+/// `'a`.
 #[inline]
-pub unsafe fn translate(alloc: *const u8, r#ref: usize) -> *mut u8 {
-    allocator_translate(alloc, r#ref)
+pub(crate) unsafe fn header_at<'a>(header: *const u8) -> &'a Header {
+    // SAFETY: `Header` is a transparent `[u8; 8]` with alignment 1; the caller
+    // guarantees the 8 bytes.
+    unsafe { &*header.cast::<Header>() }
+}
+
+/// `NodeHeader::get_hasrefs_from_header`
+///
+/// # Safety
+/// `header` must point to a readable node header.
+#[inline]
+pub unsafe fn get_hasrefs_from_header(header: *const u8) -> bool {
+    // SAFETY: same contract; the reference does not outlive this call.
+    unsafe { header_at(header) }.has_refs()
 }
 
 /// `NodeHeader::get_size_from_header`
+///
+/// # Safety
+/// `header` must point to a readable node header.
 #[inline]
 pub unsafe fn get_size_from_header(header: *const u8) -> usize {
-    ((*header.add(5) as usize) << 16) + ((*header.add(6) as usize) << 8) + *header.add(7) as usize
+    // SAFETY: same contract; the reference does not outlive this call.
+    unsafe { header_at(header) }.size()
 }
 
 /// `NodeHeader::get_data_from_header`
+///
+/// # Safety
+/// `header` must point to a node header.
 #[inline]
 pub unsafe fn get_data_from_header(header: *mut u8) -> *mut u8 {
-    header.add(HEADER_SIZE)
+    // SAFETY: the payload follows the header in the same allocation.
+    unsafe { header.add(HEADER_SIZE) }
+}
+
+/// Element `ndx`, of `W` bits, of the payload at `data`. Forms a slice over just
+/// the bytes that hold the element, so it needs no array size.
+///
+/// # Safety
+/// The bytes holding element `ndx` must be readable.
+#[inline(always)]
+pub(crate) unsafe fn read_element<const W: usize>(data: *const u8, ndx: usize) -> i64 {
+    let at = format::locate::<W>(ndx);
+    // SAFETY: `at` covers exactly the bytes that hold the element.
+    let bytes = unsafe { core::slice::from_raw_parts(data.add(at.offset), at.len) };
+    format::get::<W>(bytes, at.index)
+}
+
+/// Overwrite element `ndx`, of `W` bits, of the payload at `data`.
+///
+/// # Safety
+/// The bytes holding element `ndx` must be readable and writable, and nothing
+/// else may be using them.
+#[inline(always)]
+pub(crate) unsafe fn write_element<const W: usize>(data: *mut u8, ndx: usize, value: i64) {
+    let at = format::locate::<W>(ndx);
+    // SAFETY: `at` covers exactly the bytes that hold the element.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(data.add(at.offset), at.len) };
+    format::set::<W>(bytes, at.index, value);
+}
+
+/// `Allocator::is_read_only(ref)`: `ref < m_baseline.load(relaxed)`.
+///
+/// # Safety
+/// `alloc` must be a valid allocator.
+#[inline]
+pub(crate) unsafe fn alloc_is_read_only(alloc: *const u8, r#ref: usize) -> bool {
+    // SAFETY: `m_baseline` is a `std::atomic<size_t>` at this offset of a live
+    // `Allocator`, and `AtomicUsize` has the same representation.
+    let baseline = unsafe { &*alloc.add(L::Allocator_m_baseline).cast::<AtomicUsize>() };
+    r#ref < baseline.load(Ordering::Relaxed)
 }
 
 /// `void Allocator::free_(ref_type, const char*) noexcept` (inline): a virtual
 /// call to `do_free`, slot measured by the layout probe.
+///
+/// # Safety
+/// `alloc` must be a valid allocator, and `ref` a node it allocated at `addr`
+/// that nothing uses after this call.
 #[inline]
 pub unsafe fn allocator_free(alloc: *const u8, r#ref: usize, addr: *mut u8) {
-    let vptr = *(alloc as *const *const u8);
-    let f: unsafe extern "C" fn(*const u8, usize, *mut u8) =
-        core::mem::transmute(*(vptr.add(L::Allocator_do_free_VSLOT) as *const *const u8));
-    f(alloc, r#ref, addr)
+    type DoFree = unsafe extern "C" fn(*const u8, usize, *mut u8);
+    // SAFETY: the slot holds `do_free`, of this signature, in every `Allocator`;
+    // the caller gives up the node.
+    unsafe { vtable_fn::<DoFree>(alloc, L::Allocator_do_free_VSLOT)(alloc, r#ref, addr) }
+}
+
+/// `char* Allocator::translate(ref_type) const noexcept`
+///
+/// # Safety
+/// `alloc` must be a valid allocator and `ref` a valid ref in it.
+#[inline]
+pub unsafe fn translate(alloc: *const u8, r#ref: usize) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { crate::alloc::translate(alloc, r#ref) }
+}
+
+/// `static void Node::destroy(ref_type, Allocator&) noexcept` (inline):
+/// `alloc.free_(MemRef(ref, alloc))`.
+///
+/// # Safety
+/// `alloc` must be a valid allocator and `ref` a valid ref in it that nothing
+/// uses after this call.
+#[inline]
+pub unsafe fn destroy_ref(r#ref: usize, alloc: *const u8) {
+    // SAFETY: same contract; `translate` returns the node's own address.
+    unsafe { allocator_free(alloc, r#ref, translate(alloc, r#ref)) }
+}
+
+/// `static void Array::destroy_deep(ref_type, Allocator&) noexcept` (inline).
+///
+/// # Safety
+/// `alloc` must be a valid allocator and `ref` a valid ref in it. Nothing may use
+/// that node, or any node below it, after this call.
+#[inline]
+pub unsafe fn destroy_deep_ref(r#ref: usize, alloc: *const u8) {
+    // SAFETY: the caller guarantees the ref, so `addr` is its node. The local
+    // array stays in place while its handle is used.
+    unsafe {
+        let addr = translate(alloc, r#ref);
+        if !get_hasrefs_from_header(addr) {
+            allocator_free(alloc, r#ref, addr);
+            return;
+        }
+        let mut array = stack_array(alloc);
+        let a = array.ptr();
+        a.init_from_mem(MemRef { addr, r#ref });
+        a.destroy_deep();
+    }
+}
+
+/// `Array a(alloc);` on the Rust stack, with `vtable for Array` address points
+/// measured by the layout probe.
+///
+/// # Safety
+/// `alloc` must be a valid allocator for as long as the array is used.
+#[inline]
+pub unsafe fn stack_array(alloc: *const u8) -> StackArray {
+    let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
+    // SAFETY: both address points are inside `vtable for Array`; the caller
+    // guarantees the allocator.
+    unsafe { StackArray::new(vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc) }
 }
 
 /// `static MemRef Array::create(Type, bool, WidthType, size_t, int_fast64_t, Allocator&)`
+///
+/// # Safety
+/// `alloc` must be a valid allocator.
 #[inline]
 pub unsafe fn create_static(
     r#type: i32,
@@ -161,344 +302,667 @@ pub unsafe fn create_static(
     value: i64,
     alloc: *const u8,
 ) -> MemRef {
-    array_create_static(r#type, context_flag, wtype, size, value, alloc)
+    // SAFETY: same contract.
+    unsafe { crate::array::create(r#type, context_flag as u32, wtype, size, value, alloc) }
 }
 
-/// `NodeHeader::header_size`
-pub const HEADER_SIZE: usize = 8;
-
+// Fields. Each accessor goes through the raw place, never through a reference to
+// the whole object: C++ holds pointers to it, and its constructor leaves some
+// fields unset until the array is attached.
 impl ArrayPtr {
     #[inline]
-    unsafe fn field<T>(self, off: usize) -> *mut T {
-        self.0.add(off).cast::<T>()
+    fn repr(self) -> *mut ArrayRepr {
+        self.0.cast()
     }
 
+    /// `m_data`: the payload, or null when detached.
+    ///
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn data(self) -> *mut u8 {
-        *self.field::<*mut u8>(L::Array_m_data)
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_data }
     }
+    /// # Safety
+    /// Needs a valid array. A non-null `v` must point just past a node header.
+    #[inline]
+    pub unsafe fn set_data_field(self, v: *mut u8) {
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_data = v }
+    }
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn r#ref(self) -> usize {
-        *self.field::<usize>(L::Array_m_ref)
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_ref }
     }
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn alloc_ptr(self) -> *const u8 {
-        // `Allocator& m_alloc` — a reference member is a pointer in the layout.
-        *self.field::<*const u8>(L::Array_m_alloc)
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_alloc }
     }
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn size(self) -> usize {
-        *self.field::<usize>(L::Array_m_size)
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_size }
     }
+    /// # Safety
+    /// Needs a valid array. If it is attached, the node must hold `v` elements.
     #[inline]
     pub unsafe fn set_size_field(self, v: usize) {
-        *self.field::<usize>(L::Array_m_size) = v;
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_size = v }
     }
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn width(self) -> u8 {
-        *self.field::<u8>(L::Array_m_width)
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_width }
     }
+    /// The smallest and largest value the current width can hold.
+    ///
+    /// # Safety
+    /// Needs an attached array.
+    #[inline]
+    pub(crate) unsafe fn bounds(self) -> (i64, i64) {
+        // SAFETY: attaching set both fields.
+        unsafe { ((*self.repr()).m_lbound, (*self.repr()).m_ubound) }
+    }
+    /// # Safety
+    /// Needs an attached array.
+    #[inline]
+    pub(crate) unsafe fn vtable(self) -> &'static ArrayVTable {
+        // SAFETY: attaching pointed `m_vtable` at one of the per-width statics.
+        unsafe { &*(*self.repr()).m_vtable }
+    }
+    /// # Safety
+    /// Needs an attached array.
+    #[inline]
+    pub(crate) unsafe fn is_inner_bptree_node(self) -> bool {
+        // SAFETY: attaching set this field.
+        unsafe { (*self.repr()).m_is_inner_bptree_node }
+    }
+    /// # Safety
+    /// Needs an attached array.
+    #[inline]
+    pub unsafe fn has_refs(self) -> bool {
+        // SAFETY: attaching set this field.
+        unsafe { (*self.repr()).m_has_refs }
+    }
+    /// # Safety
+    /// Needs an attached array.
     #[inline]
     pub unsafe fn context_flag_field(self) -> bool {
-        *self.field::<bool>(L::Array_m_context_flag)
+        // SAFETY: attaching set this field.
+        unsafe { (*self.repr()).m_context_flag }
+    }
+    /// `Node::get_parent()`
+    ///
+    /// # Safety
+    /// Needs a valid array.
+    #[inline]
+    pub unsafe fn parent(self) -> *mut u8 {
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_parent }
+    }
+    /// `Node::get_ndx_in_parent()`
+    ///
+    /// # Safety
+    /// Needs a valid array.
+    #[inline]
+    pub unsafe fn ndx_in_parent(self) -> usize {
+        // SAFETY: a valid array has this field.
+        unsafe { (*self.repr()).m_ndx_in_parent as usize }
+    }
+    /// `Node::set_parent(ArrayParent*, size_t)` — note the parent is an
+    /// `ArrayParent*`, i.e. already adjusted to that subobject.
+    ///
+    /// # Safety
+    /// Needs a valid array. `parent` must be null or outlive the array's use of
+    /// it, and hold this array's ref at `ndx_in_parent`.
+    #[inline]
+    pub unsafe fn set_parent(self, parent: *mut u8, ndx_in_parent: usize) {
+        // SAFETY: a valid array has these fields.
+        unsafe {
+            (*self.repr()).m_parent = parent;
+            (*self.repr()).m_ndx_in_parent = ndx_in_parent as u32;
+        }
+    }
+    /// `this` as an `ArrayParent*` (for `set_parent(this, ...)` from inside Array).
+    ///
+    /// # Safety
+    /// Needs a valid array.
+    #[inline]
+    pub unsafe fn as_array_parent(self) -> *mut u8 {
+        // SAFETY: the subobject is inside the array.
+        unsafe { (&raw mut (*self.repr()).parent_vptr).cast() }
+    }
+
+    /// Set the cached type flags, without touching the header.
+    ///
+    /// # Safety
+    /// Needs an attached array whose header says the same.
+    #[inline]
+    pub(crate) unsafe fn set_type_fields(self, is_inner_bptree_node: bool, has_refs: bool) {
+        // SAFETY: a valid array has these fields.
+        unsafe {
+            (*self.repr()).m_is_inner_bptree_node = is_inner_bptree_node;
+            (*self.repr()).m_has_refs = has_refs;
+        }
+    }
+
+    /// Set the fields that depend on the element width.
+    ///
+    /// # Safety
+    /// Needs a valid array whose node stores elements of `width` bits, and
+    /// `vtable` must be the one for that width.
+    #[inline]
+    pub(crate) unsafe fn set_width_cache(self, width: usize, vtable: &'static ArrayVTable) {
+        let (lbound, ubound) = format::bounds_for_width(width);
+        let a = self.repr();
+        // SAFETY: a valid array has these fields.
+        unsafe {
+            (*a).m_lbound = lbound;
+            (*a).m_ubound = ubound;
+            (*a).m_width = width as u8;
+            (*a).m_vtable = vtable;
+            (*a).m_getter = vtable.raw_getter();
+        }
+    }
+
+    /// Point the array at the node `mem` and cache its header, except for the
+    /// width.
+    ///
+    /// # Safety
+    /// Needs a valid array. `mem` must be a node with a readable header.
+    #[inline]
+    pub(crate) unsafe fn attach_node(self, mem: MemRef) {
+        let a = self.repr();
+        // SAFETY: a valid array has these fields; the caller guarantees the header.
+        unsafe {
+            let header = header_at(mem.addr);
+            (*a).m_ref = mem.r#ref;
+            (*a).m_data = get_data_from_header(mem.addr);
+            (*a).m_size = header.size();
+            (*a).m_context_flag = header.context_flag();
+            self.set_type_fields(header.is_inner_bptree_node(), header.has_refs());
+        }
+    }
+}
+
+// The node's memory, as slices and references.
+impl ArrayPtr {
+    /// `Node::is_attached()`
+    ///
+    /// # Safety
+    /// Needs a valid array.
+    #[inline]
+    pub unsafe fn is_attached(self) -> bool {
+        // SAFETY: same contract.
+        !unsafe { self.data() }.is_null()
     }
 
     /// `Node::get_header()`
+    ///
+    /// # Safety
+    /// Needs an attached array.
     #[inline]
     pub unsafe fn header(self) -> *mut u8 {
-        self.data().sub(HEADER_SIZE)
+        // SAFETY: `m_data` points just past the header, in the same allocation.
+        unsafe { self.data().sub(HEADER_SIZE) }
     }
 
-    /// `Node::is_read_only()` → `Allocator::is_read_only(m_ref)`:
-    /// `ref < m_baseline.load(relaxed)`.
+    /// The node's header.
+    ///
+    /// # Safety
+    /// Needs an attached array. The node must not be modified, moved or freed
+    /// while the reference is in use.
+    #[inline]
+    pub(crate) unsafe fn header_ref<'a>(self) -> &'a Header {
+        // SAFETY: an attached array has a readable header; the caller keeps it
+        // unmodified.
+        unsafe { header_at(self.header()) }
+    }
+
+    /// The node's header, for writing.
+    ///
+    /// # Safety
+    /// Needs a writable array. The header must not be used in any other way while
+    /// the reference is in use.
+    #[inline]
+    pub(crate) unsafe fn header_mut<'a>(self) -> &'a mut Header {
+        // SAFETY: a writable node is mapped for writing and used by this array
+        // alone; the caller keeps the borrow exclusive.
+        unsafe { &mut *self.header().cast::<Header>() }
+    }
+
+    /// The array's elements.
+    ///
+    /// # Safety
+    /// Needs an attached array. The node must not be modified, moved or freed
+    /// while the view is in use.
+    #[inline]
+    pub(crate) unsafe fn elements<'a>(self) -> Elements<'a> {
+        // SAFETY: an attached node stores `size` elements of `width`, padded to 8
+        // bytes, after its header; the caller keeps them unmodified.
+        unsafe {
+            let (size, width) = (self.size(), self.width() as usize);
+            let len = self.header_ref().payload_len(size, width);
+            Elements::new(core::slice::from_raw_parts(self.data(), len), width, size)
+        }
+    }
+
+    /// The node's whole payload area, up to its capacity.
+    ///
+    /// # Safety
+    /// Needs a writable array. The payload must not be used in any other way
+    /// while the slice is in use.
+    #[inline]
+    pub(crate) unsafe fn payload_mut<'a>(self) -> &'a mut [u8] {
+        // SAFETY: the header of a writable node holds its allocated size, and the
+        // payload fills the rest of the allocation; the caller keeps the borrow
+        // exclusive.
+        unsafe {
+            let len = self.header_ref().capacity() - HEADER_SIZE;
+            core::slice::from_raw_parts_mut(self.data(), len)
+        }
+    }
+
+    /// `Node::get_mem()` → `MemRef(get_header_from_data(m_data), m_ref, m_alloc)`
+    ///
+    /// # Safety
+    /// Needs an attached array.
+    #[inline]
+    pub unsafe fn get_mem(self) -> MemRef {
+        // SAFETY: same contract.
+        unsafe { MemRef { addr: self.header(), r#ref: self.r#ref() } }
+    }
+}
+
+// The inline members of `Node` and `Array`.
+impl ArrayPtr {
+    /// `Node::is_read_only()`
+    ///
+    /// # Safety
+    /// Needs an attached array.
     #[inline]
     pub unsafe fn is_read_only(self) -> bool {
-        let baseline = &*self
-            .alloc_ptr()
-            .add(L::Allocator_m_baseline)
-            .cast::<core::sync::atomic::AtomicUsize>();
-        self.r#ref() < baseline.load(core::sync::atomic::Ordering::Relaxed)
+        // SAFETY: a valid array holds a valid allocator.
+        unsafe { alloc_is_read_only(self.alloc_ptr(), self.r#ref()) }
     }
 
-    /// `Node::copy_on_write()` (REALM_ENABLE_MEMDEBUG is 0).
+    /// `Node::copy_on_write()` (REALM_ENABLE_MEMDEBUG is 0). Makes the array
+    /// writable.
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent.
     #[inline]
     pub unsafe fn copy_on_write(self) {
-        if self.is_read_only() {
-            node_do_copy_on_write(self.0, 0);
+        // SAFETY: same contract.
+        unsafe {
+            if self.is_read_only() {
+                crate::node::node_do_copy_on_write(self.0, 0);
+            }
         }
     }
 
     /// `NodeHeader::set_size_in_header` via `Node::set_header_size`.
+    ///
+    /// # Safety
+    /// Needs a writable array that holds `value` elements.
     #[inline]
     pub unsafe fn set_header_size(self, value: usize) {
-        let h = self.header();
-        *h.add(5) = ((value >> 16) & 0xFF) as u8;
-        *h.add(6) = ((value >> 8) & 0xFF) as u8;
-        *h.add(7) = (value & 0xFF) as u8;
+        // SAFETY: the array is writable, and the borrow ends with this statement.
+        unsafe { self.header_mut() }.set_size(value);
     }
 
     /// `Array::get_context_flag()`
+    ///
+    /// # Safety
+    /// Needs an attached array.
     #[inline]
     pub unsafe fn get_context_flag(self) -> bool {
-        self.context_flag_field()
+        // SAFETY: same contract.
+        unsafe { self.context_flag_field() }
     }
 
     /// `Array::set_context_flag(bool)`
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent.
     #[inline]
     pub unsafe fn set_context_flag(self, value: bool) {
-        if self.context_flag_field() != value {
-            self.copy_on_write();
-            *self.field::<bool>(L::Array_m_context_flag) = value;
-            // NodeHeader::set_context_flag_in_header
-            let h = self.header();
-            *h.add(4) = ((*h.add(4) as i32 & !0x20) | ((value as i32) << 5)) as u8;
+        // SAFETY: the array is writable after `copy_on_write`.
+        unsafe {
+            if self.context_flag_field() != value {
+                self.copy_on_write();
+                (*self.repr()).m_context_flag = value;
+                self.header_mut().set_context_flag(value);
+            }
         }
     }
 
     /// `Array::alloc(size_t, size_t)` (inline): `Node::alloc` then refresh the
-    /// width cache.
+    /// width cache. Makes the array writable, with room for `init_size` elements
+    /// of `new_width`.
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent.
     #[inline]
     pub unsafe fn alloc(self, init_size: usize, new_width: usize) {
-        node_alloc(self.0, init_size, new_width);
-        array_update_width_cache_from_header(self.0);
+        // SAFETY: same contract; `node_alloc` leaves the array attached.
+        unsafe {
+            crate::node::node_alloc(self.0, init_size, new_width);
+            crate::array::update_width_cache_from_header(self.0);
+        }
     }
 
     /// `Array::truncate(size_t)`
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent and at least
+    /// `new_size` elements.
     #[inline]
     pub unsafe fn truncate(self, new_size: usize) {
-        array_truncate(self.0, new_size);
-    }
-
-    #[inline]
-    pub unsafe fn has_refs(self) -> bool {
-        *self.field::<bool>(L::Array_m_has_refs)
-    }
-    #[inline]
-    pub unsafe fn set_data_field(self, v: *mut u8) {
-        *self.field::<*mut u8>(L::Array_m_data) = v;
-    }
-
-    /// `Node::is_attached()`
-    #[inline]
-    pub unsafe fn is_attached(self) -> bool {
-        !self.data().is_null()
-    }
-
-    /// `Node::set_parent(ArrayParent*, size_t)` — note the parent is an
-    /// `ArrayParent*`, i.e. already adjusted to that subobject.
-    #[inline]
-    pub unsafe fn set_parent(self, parent: *mut u8, ndx_in_parent: usize) {
-        *self.field::<*mut u8>(L::Array_m_parent) = parent;
-        *self.field::<u32>(L::Array_m_ndx_in_parent) = ndx_in_parent as u32;
-    }
-
-    /// `this` as an `ArrayParent*` (for `set_parent(this, ...)` from inside Array).
-    #[inline]
-    pub unsafe fn as_array_parent(self) -> *mut u8 {
-        self.0.add(L::Array_ARRAYPARENT_BASE)
+        // SAFETY: same contract.
+        unsafe { crate::array::truncate(self.0, new_size) }
     }
 
     /// `int64_t Array::get(size_t) const noexcept` — `(this->*m_getter)(ndx)`.
-    /// `m_getter` is an Itanium pointer-to-member-function `{ptr, adj}`; odd `ptr`
-    /// means virtual (vtable byte offset + 1).
+    ///
+    /// # Safety
+    /// Needs an attached array with more than `ndx` elements.
     #[inline]
     pub unsafe fn get(self, ndx: usize) -> i64 {
-        let ptr = *self.field::<usize>(L::Array_m_getter);
-        let adj = *self.field::<isize>(L::Array_m_getter + 8);
-        let obj = self.0.offset(adj);
-        let f: unsafe extern "C" fn(*mut u8, usize) -> i64 = if ptr & 1 != 0 {
-            let vptr = *(obj as *const *const u8);
-            core::mem::transmute(*(vptr.add(ptr - 1) as *const *const u8))
-        } else {
-            core::mem::transmute(ptr)
-        };
-        f(obj, ndx)
+        type Getter = unsafe extern "C" fn(*mut u8, usize) -> i64;
+        // SAFETY: attaching set `m_getter` to a `Getter` for this object; an odd
+        // `ptr` is a vtable offset + 1, as the Itanium ABI defines.
+        unsafe {
+            let RawPmf { ptr, adj } = (*self.repr()).m_getter;
+            let obj = self.0.offset(adj);
+            let f: Getter = if ptr.addr() & 1 != 0 {
+                vtable_fn(obj, ptr.addr() - 1)
+            } else {
+                core::mem::transmute::<*const u8, Getter>(ptr)
+            };
+            f(obj, ndx)
+        }
     }
 
     /// `ref_type Array::get_as_ref(size_t) const noexcept` (`to_ref` is a cast).
+    ///
+    /// # Safety
+    /// Needs an attached array with more than `ndx` elements.
     #[inline]
     pub unsafe fn get_as_ref(self, ndx: usize) -> usize {
-        self.get(ndx) as usize
+        // SAFETY: same contract.
+        unsafe { self.get(ndx) as usize }
     }
 
     /// `void Array::set(size_t, int64_t)` (out of line).
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent and more than `ndx`
+    /// elements.
     #[inline]
     pub unsafe fn set(self, ndx: usize, value: i64) {
-        array_set(self.0, ndx, value);
+        // SAFETY: same contract.
+        unsafe { crate::array::set(self.0, ndx, value) }
     }
 
     /// `void Array::set_as_ref(size_t, ref_type)` (out of line).
+    ///
+    /// # Safety
+    /// As for [`ArrayPtr::set`].
     #[inline]
     pub unsafe fn set_as_ref(self, ndx: usize, r#ref: usize) {
-        array_set_as_ref(self.0, ndx, r#ref);
+        // SAFETY: same contract.
+        unsafe { crate::array::set_as_ref(self.0, ndx, r#ref) }
     }
 
     /// `void Array::insert(size_t, int_fast64_t)` (out of line).
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent.
     #[inline]
     pub unsafe fn insert(self, ndx: usize, value: i64) {
-        array_insert(self.0, ndx, value);
+        // SAFETY: same contract.
+        unsafe { crate::array::insert(self.0, ndx, value) }
+    }
+
+    /// `void Array::add(int_fast64_t)` → `insert(m_size, value)`.
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent.
+    #[inline]
+    pub unsafe fn add(self, value: i64) {
+        // SAFETY: same contract.
+        unsafe { self.insert(self.size(), value) }
     }
 
     /// `Node::get_ref_from_parent()` (inline): a virtual call to
     /// `ArrayParent::get_child_ref(m_ndx_in_parent)`, slot measured by the probe.
+    ///
+    /// # Safety
+    /// Needs a valid array with a live, non-null parent.
     #[inline]
     pub unsafe fn get_ref_from_parent(self) -> usize {
-        let parent = *self.field::<*const u8>(L::Array_m_parent);
-        let ndx = *self.field::<u32>(L::Array_m_ndx_in_parent) as usize;
-        let vptr = *(parent as *const *const u8);
-        let f: unsafe extern "C" fn(*const u8, usize) -> usize =
-            core::mem::transmute(*(vptr.add(L::ArrayParent_get_child_ref_VSLOT) as *const *const u8));
-        f(parent, ndx)
+        type GetChildRef = unsafe extern "C" fn(*const u8, usize) -> usize;
+        // SAFETY: the parent is an `ArrayParent`, whose slot has this signature.
+        unsafe {
+            let parent = self.parent();
+            vtable_fn::<GetChildRef>(parent, L::ArrayParent_get_child_ref_VSLOT)(parent, self.ndx_in_parent())
+        }
     }
 
     /// `Array::init_from_parent()` (inline) → `init_from_ref(get_ref_from_parent())`.
+    ///
+    /// # Safety
+    /// Needs a valid array with a live, non-null parent that holds a valid ref.
     #[inline]
     pub unsafe fn init_from_parent(self) {
-        let r = self.get_ref_from_parent();
-        self.init_from_ref(r);
-    }
-
-    /// `void Array::add(int_fast64_t)` → `insert(m_size, value)`.
-    #[inline]
-    pub unsafe fn add(self, value: i64) {
-        array_insert(self.0, self.size(), value);
+        // SAFETY: same contract.
+        unsafe { self.init_from_ref(self.get_ref_from_parent()) }
     }
 
     /// `size_t Array::blob_size() const noexcept`
+    ///
+    /// # Safety
+    /// Needs an attached array. If its context flag is set, its elements must be
+    /// valid refs.
     #[inline]
     pub unsafe fn blob_size(self) -> usize {
-        array_blob_size(self.0)
+        // SAFETY: same contract.
+        unsafe { crate::array::blob_size(self.0) }
     }
 
     /// `void Array::init_from_mem(MemRef) noexcept`
+    ///
+    /// # Safety
+    /// Needs a valid array. `mem` must be a node in the array's allocator.
     #[inline]
     pub unsafe fn init_from_mem(self, mem: MemRef) {
-        array_init_from_mem(self.0, mem);
+        // SAFETY: same contract.
+        unsafe { crate::array::init_from_mem(self.0, mem) }
+    }
+
+    /// `Array::init_from_ref(ref_type)` (inline).
+    ///
+    /// # Safety
+    /// Needs a valid array. `ref` must be valid in the array's allocator.
+    #[inline]
+    pub unsafe fn init_from_ref(self, r#ref: usize) {
+        // SAFETY: same contract.
+        unsafe {
+            let addr = translate(self.alloc_ptr(), r#ref);
+            self.init_from_mem(MemRef { addr, r#ref });
+        }
     }
 
     /// `void Array::create(Type, bool context_flag, size_t length = 0, int_fast64_t
     /// value = 0)` (inline) → `create_array` → `Array::create(..., wtype_Bits, ...)`.
+    ///
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn create(self, r#type: i32, context_flag: bool) {
-        let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, 0, 0, self.alloc_ptr());
-        self.init_from_mem(mem);
+        // SAFETY: same contract.
+        unsafe { self.create_sized(r#type, context_flag, 0, 0) }
     }
 
     /// `void Array::create(Type, bool context_flag, size_t length, int_fast64_t
     /// value)` (inline) with explicit length and fill value.
+    ///
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn create_sized(self, r#type: i32, context_flag: bool, length: usize, value: i64) {
-        let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, length, value, self.alloc_ptr());
-        self.init_from_mem(mem);
+        // SAFETY: a valid array holds a valid allocator, and `create_static`
+        // returns a new node in it.
+        unsafe {
+            let mem = create_static(r#type, context_flag, L::NodeHeader_wtype_Bits, length, value, self.alloc_ptr());
+            self.init_from_mem(mem);
+        }
     }
 
     /// `Node::detach()`
+    ///
+    /// # Safety
+    /// Needs a valid array.
     #[inline]
     pub unsafe fn detach(self) {
-        self.set_data_field(core::ptr::null_mut());
+        // SAFETY: same contract; null is always allowed.
+        unsafe { self.set_data_field(ptr::null_mut()) }
     }
 
     /// `Node::destroy() noexcept` (inline): free only this node.
+    ///
+    /// # Safety
+    /// Needs a valid array. If it is attached, nothing may use its node after
+    /// this call.
     #[inline]
     pub unsafe fn destroy(self) {
-        if !self.is_attached() {
-            return;
+        // SAFETY: the node came from the array's allocator, and the array is
+        // detached before anything else can reach it.
+        unsafe {
+            if !self.is_attached() {
+                return;
+            }
+            allocator_free(self.alloc_ptr(), self.r#ref(), self.header());
+            self.detach();
         }
-        let header = self.header();
-        allocator_free(self.alloc_ptr(), self.r#ref(), header);
-        self.set_data_field(core::ptr::null_mut());
+    }
+
+    /// `void Array::destroy_deep() noexcept` (inline).
+    ///
+    /// # Safety
+    /// Needs a valid array. If it is attached, nothing may use its node, or any
+    /// node below it, after this call.
+    #[inline]
+    pub unsafe fn destroy_deep(self) {
+        // SAFETY: same contract, for the children and then for the node itself.
+        unsafe {
+            if !self.is_attached() {
+                return;
+            }
+            if self.has_refs() {
+                crate::array::destroy_children(self.0, 0);
+            }
+            self.destroy();
+        }
     }
 
     /// `Node::update_parent()` (inline): a virtual call to
     /// `ArrayParent::update_child_ref`, slot measured by the probe.
+    ///
+    /// # Safety
+    /// Needs a valid array with a live or null parent.
     #[inline]
     pub unsafe fn update_parent(self) {
-        let parent = *self.field::<*mut u8>(L::Array_m_parent);
-        if !parent.is_null() {
-            let ndx = *self.field::<u32>(L::Array_m_ndx_in_parent) as usize;
-            let vptr = *(parent as *const *const u8);
-            let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) =
-                core::mem::transmute(*(vptr.add(L::ArrayParent_update_child_ref_VSLOT) as *const *const u8));
-            f(parent, ndx, self.r#ref());
-        } else {
-            *self.field::<bool>(L::Array_m_missing_parent_update) = true;
+        type UpdateChildRef = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
+        // SAFETY: a non-null parent is an `ArrayParent`, whose slot has this
+        // signature.
+        unsafe {
+            let parent = self.parent();
+            if parent.is_null() {
+                (*self.repr()).m_missing_parent_update = true;
+                return;
+            }
+            let update = vtable_fn::<UpdateChildRef>(parent, L::ArrayParent_update_child_ref_VSLOT);
+            update(parent, self.ndx_in_parent(), self.r#ref());
         }
     }
 
     /// `void Array::erase(size_t)` (inline).
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent and more than `ndx`
+    /// elements.
     #[inline]
     pub unsafe fn erase(self, ndx: usize) {
-        array_move(self.0, ndx + 1, self.size(), ndx);
-        self.set_size_field(self.size() - 1);
-        self.set_header_size(self.size());
+        // SAFETY: `move_range` makes the array writable; one element fewer fits.
+        unsafe {
+            crate::array::move_range(self.0, ndx + 1, self.size(), ndx);
+            self.set_size_field(self.size() - 1);
+            self.set_header_size(self.size());
+        }
     }
 
     /// `void Array::erase(size_t begin, size_t end)` (inline).
+    ///
+    /// # Safety
+    /// Needs an attached array with a valid or null parent, and
+    /// `begin <= end <= size`.
     #[inline]
     pub unsafe fn erase_range(self, begin: usize, end: usize) {
-        if begin != end {
-            array_move(self.0, end, self.size(), begin);
+        if begin == end {
+            return;
+        }
+        // SAFETY: `move_range` makes the array writable; fewer elements fit.
+        unsafe {
+            crate::array::move_range(self.0, end, self.size(), begin);
             self.set_size_field(self.size() - (end - begin));
             self.set_header_size(self.size());
         }
     }
 
     /// `size_t Array::find_first(int64_t value, size_t begin, size_t end) const`
+    ///
+    /// # Safety
+    /// Needs an attached array. `end` must be at most its size, or `usize::MAX`.
     #[inline]
     pub unsafe fn find_first(self, value: i64, begin: usize, end: usize) -> usize {
-        array_find_first(self.0, value, begin, end)
-    }
-
-    /// `void Array::destroy_deep() noexcept` (inline).
-    #[inline]
-    pub unsafe fn destroy_deep(self) {
-        if !self.is_attached() {
-            return;
-        }
-        if self.has_refs() {
-            array_destroy_children(self.0, 0);
-        }
-        let header = self.header();
-        allocator_free(self.alloc_ptr(), self.r#ref(), header);
-        self.set_data_field(core::ptr::null_mut());
+        // SAFETY: same contract.
+        unsafe { crate::array::find_first(self.0, value, begin, end) }
     }
 
     /// `void Array::truncate_and_destroy_children(size_t)`
+    ///
+    /// # Safety
+    /// As for [`ArrayPtr::truncate`]. Nothing may use the removed children, or
+    /// any node below them, after this call.
     #[inline]
     pub unsafe fn truncate_and_destroy_children(self, new_size: usize) {
-        array_truncate_and_destroy_children(self.0, new_size);
-    }
-
-    /// `Node::get_parent()`
-    #[inline]
-    pub unsafe fn parent(self) -> *mut u8 {
-        *self.field::<*mut u8>(L::Array_m_parent)
-    }
-
-    /// `Node::get_ndx_in_parent()`
-    #[inline]
-    pub unsafe fn ndx_in_parent(self) -> usize {
-        *self.field::<u32>(L::Array_m_ndx_in_parent) as usize
-    }
-
-    /// `Node::get_mem()` → `MemRef(get_header_from_data(m_data), m_ref, m_alloc)`
-    #[inline]
-    pub unsafe fn get_mem(self) -> MemRef {
-        MemRef { addr: self.header(), r#ref: self.r#ref() }
-    }
-
-    /// `Array::init_from_ref(ref_type)` (inline).
-    #[inline]
-    pub unsafe fn init_from_ref(self, r#ref: usize) {
-        let header = allocator_translate(self.alloc_ptr(), r#ref);
-        array_init_from_mem(self.0, MemRef { addr: header, r#ref });
+        // SAFETY: same contract.
+        unsafe { crate::array::truncate_and_destroy_children(self.0, new_size) }
     }
 }
 
 /// `memmove`, spelled so the call sites read like the C++.
+///
+/// # Safety
+/// `src` must be readable and `dst` writable for `n` bytes. They may overlap.
 #[inline]
 pub unsafe fn memmove(dst: *mut u8, src: *const u8, n: usize) {
-    ptr::copy(src, dst, n);
+    // SAFETY: same contract.
+    unsafe { ptr::copy(src, dst, n) }
 }
 
 /// A C++ `Array`-derived accessor constructed on the Rust stack, as
@@ -515,15 +979,14 @@ pub struct StackArray {
 }
 
 impl StackArray {
+    /// # Safety
+    /// The two pointers must be the address points of the `Node` and `ArrayParent`
+    /// parts of an `Array`-derived class's vtable, and `alloc` a valid allocator
+    /// for as long as the array is used.
     pub unsafe fn new(primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) -> Self {
         let mut s = StackArray { buf: [0; L::Array_SIZE] };
-        let p = s.buf.as_mut_ptr();
-        *(p as *mut *const u8) = primary_vptr;
-        *(p.add(L::Array_ARRAYPARENT_BASE) as *mut *const u8) = parent_vptr;
-        *(p.add(L::Array_m_alloc) as *mut *const u8) = alloc;
-        // m_data = nullptr, m_size = 0, m_parent = nullptr, m_ndx_in_parent = 0,
-        // m_missing_parent_update = false, m_getter = nullptr, m_vtable = nullptr,
-        // m_width = 0: all zero, already.
+        // SAFETY: the buffer has the size and alignment of an `Array`.
+        unsafe { construct_array_at(s.buf.as_mut_ptr(), primary_vptr, parent_vptr, alloc) };
         s
     }
     /// Valid only while `self` is not moved.
@@ -536,10 +999,19 @@ impl StackArray {
 /// `Array(Allocator&)` constructor does: the two vptrs and `m_alloc`. Fields the
 /// C++ constructor leaves indeterminate are zeroed (nothing reads them before
 /// `init_from_mem`).
+///
+/// # Safety
+/// `p` must be writable for `Array_SIZE` bytes and aligned to 8. The other
+/// arguments are as for [`StackArray::new`].
 #[inline]
 pub unsafe fn construct_array_at(p: *mut u8, primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) {
-    ptr::write_bytes(p, 0, L::Array_SIZE);
-    *(p as *mut *const u8) = primary_vptr;
-    *(p.add(L::Array_ARRAYPARENT_BASE) as *mut *const u8) = parent_vptr;
-    *(p.add(L::Array_m_alloc) as *mut *const u8) = alloc;
+    let a = p.cast::<ArrayRepr>();
+    // SAFETY: the caller guarantees the memory. Zero is a valid value for every
+    // field.
+    unsafe {
+        ptr::write_bytes(a, 0, 1);
+        (*a).vptr = primary_vptr;
+        (*a).parent_vptr = parent_vptr;
+        (*a).m_alloc = alloc;
+    }
 }

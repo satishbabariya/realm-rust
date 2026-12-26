@@ -26,22 +26,30 @@
 //! width, built here at compile time. In C++ they are function-local statics
 //! guarded at runtime.
 //!
+//! The element packing itself is safe code in `format.rs`, and access to the C++
+//! object goes through `ArrayPtr` in `abi/array.rs`, which also defines the terms
+//! the safety comments use: *valid*, *attached* and *writable* arrays, *valid*
+//! allocators and refs.
+//!
 //! Also here: the out-of-line `QueryState*::match` functions plus the vtables
 //! and RTTI of `QueryStateBase`, `QueryStateCount` and `QueryStateFindFirst`.
 
-use crate::cxx::operator_new;
-use crate::abi::array::{get_hasrefs_from_header, stack_array, translate, ArrayPtr, MemRef, HEADER_SIZE};
-use crate::abi::layout as L;
-use crate::node::{
-    allocator_alloc, calc_byte_size, get_width_from_header, get_wtype_from_header, init_header,
-    set_capacity_in_header, set_width_in_header,
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use crate::abi::array::{
+    destroy_deep_ref, get_hasrefs_from_header, get_size_from_header, header_at, read_element, stack_array, translate,
+    vtable_fn, write_element, ArrayPtr, MemRef, RawPmf, HEADER_SIZE,
 };
+use crate::abi::layout as L;
+use crate::cxx::{operator_delete, operator_new};
+use crate::format::{self, bounds_for_width, with_width};
+use crate::node::{allocator_alloc, init_header, set_capacity_in_header};
+use core::mem::{offset_of, size_of};
+
+pub(crate) use crate::abi::array::alloc_is_read_only;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4Node5allocEmm"]
-    fn node_alloc(this: *mut u8, init_size: usize, new_width: usize);
-    #[link_name = "_ZN5realm4Node16do_copy_on_writeEm"]
-    fn node_do_copy_on_write(this: *mut u8, minimum_size: usize);
     #[link_name = "_ZNSt14overflow_errorC1EPKc"]
     fn overflow_error_ctor(this: *mut u8, what: *const u8);
 }
@@ -50,10 +58,6 @@ extern "C" {
     static TYPEINFO_OVERFLOW_ERROR: u8;
     #[link_name = "_ZNSt14overflow_errorD1Ev"]
     fn overflow_error_dtor(this: *mut u8);
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZNK5realm13ArrayUnsigned3getEm"]
-    fn array_unsigned_get(this: *const u8, ndx: usize) -> u64;
 }
 
 const TYPE_NORMAL: i32 = L::NodeHeader_type_Normal;
@@ -61,232 +65,116 @@ const TYPE_INNER_BPTREE_NODE: i32 = L::NodeHeader_type_InnerBptreeNode;
 const TYPE_HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
 const NOT_FOUND: usize = usize::MAX;
 
-// --- field access ----------------------------------------------------------
-
-#[inline]
-unsafe fn fld<T>(this: *const u8, off: usize) -> *mut T {
-    (this as *mut u8).add(off).cast::<T>()
-}
-#[inline]
-unsafe fn m_data(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::Array_m_data)
-}
-#[inline]
-unsafe fn m_size(this: *const u8) -> usize {
-    *fld::<usize>(this, L::Array_m_size)
-}
-#[inline]
-unsafe fn m_width(this: *const u8) -> usize {
-    *fld::<u8>(this, L::Array_m_width) as usize
-}
-#[inline]
-unsafe fn m_alloc(this: *const u8) -> *const u8 {
-    *fld::<*const u8>(this, L::Array_m_alloc)
-}
-#[inline]
-unsafe fn m_lbound(this: *const u8) -> i64 {
-    *fld::<i64>(this, L::Array_m_lbound)
-}
-#[inline]
-unsafe fn m_ubound(this: *const u8) -> i64 {
-    *fld::<i64>(this, L::Array_m_ubound)
-}
-#[inline]
-unsafe fn m_has_refs(this: *const u8) -> bool {
-    *fld::<bool>(this, L::Array_m_has_refs)
-}
-#[inline]
-unsafe fn m_vtable(this: *const u8) -> *const ArrayVTable {
-    *fld::<*const ArrayVTable>(this, L::Array_m_vtable)
-}
-
-/// `(this->*m_getter)(ndx)`
-#[inline]
-unsafe fn get(this: *const u8, ndx: usize) -> i64 {
-    ArrayPtr(this as *mut u8).get(ndx)
-}
-
-/// Call a non-virtual pointer-to-member `{fn, 0}` getter or setter.
-#[inline]
-unsafe fn pmf_get(p: Pmf, this: *const u8, ndx: usize) -> i64 {
-    let f: unsafe extern "C" fn(*const u8, usize) -> i64 = core::mem::transmute(p.ptr);
-    f((this as *const u8).offset(p.adj), ndx)
-}
-#[inline]
-unsafe fn pmf_set(p: Pmf, this: *mut u8, ndx: usize, value: i64) {
-    let f: unsafe extern "C" fn(*mut u8, usize, i64) = core::mem::transmute(p.ptr);
-    f(this.offset(p.adj), ndx, value)
-}
-#[inline]
-unsafe fn vt_setter(this: *const u8) -> Pmf {
-    (*m_vtable(this)).setter
-}
-#[inline]
-unsafe fn m_getter(this: *const u8) -> Pmf {
-    *fld::<Pmf>(this, L::Array_m_getter)
-}
-
-/// `Allocator::is_read_only(ref)`: `ref < m_baseline`.
-#[inline]
-pub(crate) unsafe fn alloc_is_read_only(alloc: *const u8, r#ref: usize) -> bool {
-    let baseline = &*alloc.add(L::Allocator_m_baseline).cast::<core::sync::atomic::AtomicUsize>();
-    r#ref < baseline.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-/// `Node::copy_on_write()` (inline)
-#[inline]
-unsafe fn copy_on_write(this: *mut u8) {
-    if alloc_is_read_only(m_alloc(this), *fld::<usize>(this, L::Array_m_ref)) {
-        node_do_copy_on_write(this, 0);
+/// `(is_inner_bptree_node, has_refs)` for a `NodeHeader::Type`.
+const fn type_flags(r#type: i32) -> (bool, bool) {
+    match r#type {
+        TYPE_INNER_BPTREE_NODE => (true, true),
+        TYPE_HAS_REFS => (false, true),
+        _ => (false, false),
     }
 }
 
-/// `Array::alloc(init_size, new_width)` (inline)
+/// The ref in an element of an array with refs. Zero is an empty subtree and an
+/// odd value is a tagged integer: neither is a ref.
 #[inline]
-unsafe fn alloc(this: *mut u8, init_size: usize, new_width: usize) {
-    node_alloc(this, init_size, new_width);
-    update_width_cache_from_header(this);
+const fn as_ref(value: i64) -> Option<usize> {
+    if value != 0 && value & 1 == 0 {
+        Some(value as usize)
+    } else {
+        None
+    }
+}
+
+/// `this` as a handle, for the `const` members.
+#[inline]
+fn arr(this: *const u8) -> ArrayPtr {
+    ArrayPtr(this.cast_mut())
 }
 
 /// `Array::ensure_minimum_width(value)` (inline)
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent.
 #[inline]
 pub(crate) unsafe fn ensure_minimum_width(this: *mut u8, value: i64) {
-    if value >= m_lbound(this) && value <= m_ubound(this) {
-        return;
+    // SAFETY: same contract.
+    unsafe {
+        let (lbound, ubound) = arr(this).bounds();
+        if value < lbound || value > ubound {
+            do_ensure_minimum_width(this, value);
+        }
     }
-    do_ensure_minimum_width(this, value);
-}
-
-/// `Node::set_header_size(size)` (inline)
-#[inline]
-unsafe fn set_header_size(this: *mut u8, value: usize) {
-    let h = m_data(this).sub(HEADER_SIZE);
-    *h.add(5) = ((value >> 16) & 0xFF) as u8;
-    *h.add(6) = ((value >> 8) & 0xFF) as u8;
-    *h.add(7) = (value & 0xFF) as u8;
 }
 
 /// `Array::get_byte_size()` (inline)
+///
+/// # Safety
+/// Needs an attached array.
 #[inline]
 pub(crate) unsafe fn get_byte_size(this: *const u8) -> usize {
-    let header = m_data(this).sub(HEADER_SIZE);
-    calc_byte_size(get_wtype_from_header(header), m_size(this), m_width(this))
-}
-
-// --- direct element access (array_direct.hpp) -------------------------------
-
-#[inline(always)]
-unsafe fn get_direct<const W: usize>(data: *const u8, ndx: usize) -> i64 {
-    match W {
-        0 => 0,
-        1 => ((*data.add(ndx >> 3) >> (ndx & 7)) & 0x01) as i64,
-        2 => ((*data.add(ndx >> 2) >> ((ndx & 3) << 1)) & 0x03) as i64,
-        4 => ((*data.add(ndx >> 1) >> ((ndx & 1) << 2)) & 0x0F) as i64,
-        8 => *(data.add(ndx) as *const i8) as i64,
-        16 => (data.add(ndx * 2) as *const i16).read_unaligned() as i64,
-        32 => (data.add(ndx * 4) as *const i32).read_unaligned() as i64,
-        _ => (data.add(ndx * 8) as *const i64).read_unaligned(),
-    }
-}
-
-#[inline(always)]
-unsafe fn set_direct<const W: usize>(data: *mut u8, ndx: usize, value: i64) {
-    match W {
-        0 => {}
-        1 => {
-            let p = data.add(ndx / 8);
-            let bit = ndx % 8;
-            *p = ((*p as i32 & !(0x01 << bit)) | ((value as i32) & 0x01) << bit) as u8;
-        }
-        2 => {
-            let p = data.add(ndx / 4);
-            let bit = ndx % 4 * 2;
-            *p = ((*p as i32 & !(0x03 << bit)) | ((value as i32) & 0x03) << bit) as u8;
-        }
-        4 => {
-            let p = data.add(ndx / 2);
-            let bit = ndx % 2 * 4;
-            *p = ((*p as i32 & !(0x0F << bit)) | ((value as i32) & 0x0F) << bit) as u8;
-        }
-        8 => *(data.add(ndx) as *mut i8) = value as i8,
-        16 => (data.add(ndx * 2) as *mut i16).write_unaligned(value as i16),
-        32 => (data.add(ndx * 4) as *mut i32).write_unaligned(value as i32),
-        _ => (data.add(ndx * 8) as *mut i64).write_unaligned(value),
+    // SAFETY: same contract; the header reference ends with this statement.
+    unsafe {
+        let a = arr(this);
+        HEADER_SIZE + a.header_ref().payload_len(a.size(), a.width() as usize)
     }
 }
 
 /// `get_direct(data, width, ndx)` (REALM_TEMPEX dispatch)
+///
+/// # Safety
+/// The bytes holding element `ndx` of the payload at `data` must be readable.
 #[inline]
 pub(crate) unsafe fn get_direct_w(data: *const u8, width: usize, ndx: usize) -> i64 {
-    match width {
-        0 => get_direct::<0>(data, ndx),
-        1 => get_direct::<1>(data, ndx),
-        2 => get_direct::<2>(data, ndx),
-        4 => get_direct::<4>(data, ndx),
-        8 => get_direct::<8>(data, ndx),
-        16 => get_direct::<16>(data, ndx),
-        32 => get_direct::<32>(data, ndx),
-        _ => get_direct::<64>(data, ndx),
-    }
-}
-
-#[inline]
-unsafe fn set_direct_w(data: *mut u8, width: usize, ndx: usize, value: i64) {
-    match width {
-        0 => set_direct::<0>(data, ndx, value),
-        1 => set_direct::<1>(data, ndx, value),
-        2 => set_direct::<2>(data, ndx, value),
-        4 => set_direct::<4>(data, ndx, value),
-        8 => set_direct::<8>(data, ndx, value),
-        16 => set_direct::<16>(data, ndx, value),
-        32 => set_direct::<32>(data, ndx, value),
-        _ => set_direct::<64>(data, ndx, value),
-    }
-}
-
-/// `Array::lbound_for_width` / `ubound_for_width`
-#[inline]
-const fn bounds_for_width(width: usize) -> (i64, i64) {
-    match width {
-        0 => (0, 0),
-        1 => (0, 1),
-        2 => (0, 3),
-        4 => (0, 15),
-        8 => (-0x80, 0x7F),
-        16 => (-0x8000, 0x7FFF),
-        32 => (-0x8000_0000, 0x7FFF_FFFF),
-        _ => (i64::MIN, i64::MAX),
-    }
+    // SAFETY: same contract.
+    with_width!(width, W => unsafe { read_element::<W>(data, ndx) })
 }
 
 // --- per-width VTable -----------------------------------------------------
 
-/// Itanium pointer-to-member-function: `{ptr, this-adjustment}`.
+type Getter = unsafe extern "C" fn(*const u8, usize) -> i64;
+type ChunkGetter = unsafe extern "C" fn(*const u8, usize, *mut [i64; 8]);
+type Setter = unsafe extern "C" fn(*mut u8, usize, i64);
+type Finder = unsafe extern "C" fn(*const u8, i64, usize, usize, usize, *mut u8) -> bool;
+
+/// Itanium pointer-to-member-function to a non-virtual member: `{ptr,
+/// this-adjustment}`. The adjustment is always 0 in these tables.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Pmf {
-    ptr: *const u8,
+struct Pmf<F> {
+    ptr: F,
     adj: isize,
+}
+
+impl<F> Pmf<F> {
+    const fn new(ptr: F) -> Self {
+        Pmf { ptr, adj: 0 }
+    }
 }
 
 /// `struct Array::VTable`
 #[repr(C)]
 pub struct ArrayVTable {
-    getter: Pmf,
-    chunk_getter: Pmf,
-    setter: Pmf,
-    finder: [Pmf; L::cond_VTABLE_FINDER_COUNT],
+    getter: Pmf<Getter>,
+    chunk_getter: Pmf<ChunkGetter>,
+    setter: Pmf<Setter>,
+    finder: [Pmf<Finder>; L::cond_VTABLE_FINDER_COUNT],
 }
-unsafe impl Sync for ArrayVTable {}
+
+impl ArrayVTable {
+    /// The getter as `Array::m_getter` stores it.
+    #[inline]
+    pub(crate) fn raw_getter(&self) -> RawPmf {
+        RawPmf { ptr: self.getter.ptr as *const u8, adj: self.getter.adj }
+    }
+}
 
 const _: () = {
-    use core::mem::{offset_of, size_of};
     assert!(size_of::<ArrayVTable>() == L::ArrayVTable_SIZE);
     assert!(offset_of!(ArrayVTable, getter) == L::ArrayVTable_getter);
     assert!(offset_of!(ArrayVTable, chunk_getter) == L::ArrayVTable_chunk_getter);
     assert!(offset_of!(ArrayVTable, setter) == L::ArrayVTable_setter);
     assert!(offset_of!(ArrayVTable, finder) == L::ArrayVTable_finder);
-    assert!(size_of::<Pmf>() == 16);
+    assert!(size_of::<Pmf<Getter>>() == 16);
     assert!(L::cond_Equal == 0 && L::cond_NotEqual == 1 && L::cond_Greater == 2 && L::cond_Less == 3);
 };
 
@@ -294,33 +182,6 @@ const COND_EQUAL: usize = L::cond_Equal;
 const COND_NOT_EQUAL: usize = L::cond_NotEqual;
 const COND_GREATER: usize = L::cond_Greater;
 const COND_LESS: usize = L::cond_Less;
-
-/// `template <size_t w> void Array::get_chunk(size_t ndx, int64_t res[8]) const`:
-/// up to 8 elements from `ndx`, zero past the end. The C++ reads bytes in bulk
-/// for widths below 8; the values are the same as `get<w>`.
-#[inline(always)]
-unsafe fn get_chunk_impl<const W: usize>(this: *const u8, ndx: usize, res: *mut i64) {
-    let size = m_size(this);
-    let data = m_data(this);
-    let mut i = 0;
-    while i + ndx < size && i < 8 {
-        *res.add(i) = get_direct::<W>(data, ndx + i);
-        i += 1;
-    }
-    while i < 8 {
-        *res.add(i) = 0;
-        i += 1;
-    }
-}
-
-/// `QueryStateBase::match(size_t)` (virtual)
-#[inline]
-unsafe fn state_match(state: *mut u8, index: usize) -> bool {
-    let vptr = *(state as *const *const u8);
-    let f: unsafe extern "C" fn(*mut u8, usize) -> bool =
-        core::mem::transmute(*(vptr.add(L::QueryStateBase_match_VSLOT) as *const *const u8));
-    f(state, index)
-}
 
 /// `Mixed`, passed by value (24 bytes, trivially copyable: on the stack).
 #[repr(C)]
@@ -330,15 +191,46 @@ struct MixedRepr {
     int_val: i64,
     _rest: i64,
 }
-const _: () = assert!(core::mem::size_of::<MixedRepr>() == L::Mixed_SIZE);
+const _: () = assert!(size_of::<MixedRepr>() == L::Mixed_SIZE);
 
-/// `QueryStateBase::match(size_t, Mixed{int64_t(v)})` (virtual)
-#[inline]
-unsafe fn state_match_value(state: *mut u8, index: usize, v: i64) -> bool {
-    let vptr = *(state as *const *const u8);
-    let f: unsafe extern "C" fn(*mut u8, usize, MixedRepr) -> bool =
-        core::mem::transmute(*(vptr.add(L::QueryStateBase_match_mixed_VSLOT) as *const *const u8));
-    f(state, index, MixedRepr { m_type: L::Mixed_TYPE_INT, _pad: 0, int_val: v, _rest: 0 })
+/// A `QueryStateBase*` that a search reports its matches to.
+#[derive(Clone, Copy)]
+struct StatePtr(*mut u8);
+
+impl StatePtr {
+    /// `QueryStateBase::match(size_t)` (virtual). False stops the search.
+    ///
+    /// # Safety
+    /// Needs a live C++ `QueryStateBase`.
+    #[inline]
+    unsafe fn report(self, index: usize) -> bool {
+        type Match = unsafe extern "C" fn(*mut u8, usize) -> bool;
+        // SAFETY: the slot has this signature in every `QueryStateBase`.
+        unsafe { vtable_fn::<Match>(self.0, L::QueryStateBase_match_VSLOT)(self.0, index) }
+    }
+
+    /// `QueryStateBase::match(size_t, Mixed{int64_t(v)})` (virtual)
+    ///
+    /// # Safety
+    /// Needs a live C++ `QueryStateBase`.
+    #[inline]
+    unsafe fn report_value(self, index: usize, v: i64) -> bool {
+        type MatchMixed = unsafe extern "C" fn(*mut u8, usize, MixedRepr) -> bool;
+        let mixed = MixedRepr { m_type: L::Mixed_TYPE_INT, _pad: 0, int_val: v, _rest: 0 };
+        // SAFETY: the slot has this signature in every `QueryStateBase`.
+        unsafe { vtable_fn::<MatchMixed>(self.0, L::QueryStateBase_match_mixed_VSLOT)(self.0, index, mixed) }
+    }
+
+    /// How many more matches the state wants.
+    ///
+    /// # Safety
+    /// Needs a live C++ `QueryStateBase`.
+    #[inline]
+    unsafe fn remaining(self) -> usize {
+        let state = self.0.cast::<QueryStateBaseRepr>();
+        // SAFETY: every query state starts with `QueryStateBaseRepr`.
+        unsafe { (*state).m_limit.wrapping_sub((*state).m_match_count) }
+    }
 }
 
 /// `ArrayWithFind::find_optimized<cond, bitwidth>()`, reached from
@@ -354,6 +246,11 @@ unsafe fn state_match_value(state: *mut u8, index: usize, v: i64) -> bool {
 ///   `m_source_column` when it is set, which the one-argument form requires.
 ///   So `match(index, value)` behaves the same here on every path.
 /// - `find_all_will_match` calls `match(index)` up to the state's limit.
+///
+/// # Safety
+/// Needs an attached array with elements of `W` bits, which nothing modifies
+/// during the search, and a live `state`. `end` must be at most the array's size,
+/// or `NOT_FOUND`.
 #[inline(always)]
 unsafe fn find_optimized<const C: usize, const W: usize>(
     this: *const u8,
@@ -361,9 +258,10 @@ unsafe fn find_optimized<const C: usize, const W: usize>(
     start: usize,
     mut end: usize,
     baseindex: usize,
-    state: *mut u8,
+    state: StatePtr,
 ) -> bool {
-    let size = m_size(this);
+    // SAFETY: the array is attached.
+    let size = unsafe { arr(this).size() };
     if end == NOT_FOUND {
         end = size;
     }
@@ -388,35 +286,36 @@ unsafe fn find_optimized<const C: usize, const W: usize>(
     };
     if will_match {
         // find_all_will_match
-        let match_count = *(state.add(L::QueryStateFindFirst_m_match_count) as *const usize);
-        let limit = *(state.add(L::QueryStateFindFirst_m_limit) as *const usize);
-        let process = limit.wrapping_sub(match_count);
+        // SAFETY: the state is live.
+        let process = unsafe { state.remaining() };
         let end2 = if end - start > process { start + process } else { end };
-        for i in start..end2 {
-            if !state_match(state, i.wrapping_add(baseindex)) {
-                return false;
-            }
-        }
-        return true;
+        // SAFETY: the state is live.
+        return (start..end2).all(|i| unsafe { state.report(i.wrapping_add(baseindex)) });
     }
-    let data = m_data(this);
+    // SAFETY: the array is attached, and nothing modifies it during the search.
+    let payload = unsafe { arr(this).elements() }.payload();
     for i in start..end {
-        let v = get_direct::<W>(data, i);
+        let v = format::get::<W>(payload, i);
         let hit = match C {
             COND_EQUAL => v == value,
             COND_NOT_EQUAL => v != value,
             COND_GREATER => v > value,
             _ => v < value,
         };
-        if hit {
-            let go_on = if C == COND_EQUAL || C == COND_NOT_EQUAL {
-                state_match(state, i.wrapping_add(baseindex))
+        if !hit {
+            continue;
+        }
+        let index = i.wrapping_add(baseindex);
+        // SAFETY: the state is live.
+        let go_on = unsafe {
+            if C == COND_EQUAL || C == COND_NOT_EQUAL {
+                state.report(index)
             } else {
-                state_match_value(state, i.wrapping_add(baseindex), v)
-            };
-            if !go_on {
-                return false;
+                state.report_value(index, v)
             }
+        };
+        if !go_on {
+            return false;
         }
     }
     true
@@ -425,56 +324,76 @@ unsafe fn find_optimized<const C: usize, const W: usize>(
 macro_rules! width_impl {
     ($w:literal, $vt:ident, $get:literal, $set:literal, $chunk:literal,
      $feq:literal, $fne:literal, $fgt:literal, $flt:literal) => {
+        /// The members of `Array` that are templates on the element width. All of
+        /// them are reached through the `VTABLE` of the array's own width.
         pub mod $vt {
             use super::*;
 
             /// `template <size_t w> int64_t Array::get(size_t) const noexcept`
+            ///
+            /// # Safety
+            /// Needs an attached array of this width with more than `ndx` elements.
             #[export_name = $get]
             pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> i64 {
-                get_direct::<$w>(m_data(this), ndx)
+                // SAFETY: the element is inside the payload.
+                unsafe { read_element::<$w>(arr(this).data(), ndx) }
             }
             /// `template <size_t w> void Array::set(size_t, int64_t)`
+            ///
+            /// # Safety
+            /// Needs a writable array of this width with room for element `ndx`.
             #[export_name = $set]
             pub unsafe extern "C" fn set(this: *mut u8, ndx: usize, value: i64) {
-                set_direct::<$w>(m_data(this), ndx, value)
+                // SAFETY: the element is inside the payload, which is writable.
+                unsafe { write_element::<$w>(arr(this).data(), ndx, value) }
             }
             /// `template <size_t w> void Array::get_chunk(size_t, int64_t[8]) const`
+            ///
+            /// The C++ reads bytes in bulk for widths below 8; the values are the
+            /// same.
+            ///
+            /// # Safety
+            /// Needs an attached array of this width and a writable `res`.
             #[export_name = $chunk]
-            pub unsafe extern "C" fn get_chunk(this: *const u8, ndx: usize, res: *mut i64) {
-                get_chunk_impl::<$w>(this, ndx, res)
+            pub unsafe extern "C" fn get_chunk(this: *const u8, ndx: usize, res: *mut [i64; 8]) {
+                // SAFETY: same contract; the view ends with this statement.
+                unsafe { *res = arr(this).elements().chunk::<$w>(ndx) }
             }
+            /// # Safety
+            /// As for `find_optimized`.
             #[export_name = $feq]
             pub unsafe extern "C" fn find_eq(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                find_optimized::<COND_EQUAL, $w>(this, v, s, e, b, st)
+                // SAFETY: same contract.
+                unsafe { find_optimized::<COND_EQUAL, $w>(this, v, s, e, b, StatePtr(st)) }
             }
+            /// # Safety
+            /// As for `find_optimized`.
             #[export_name = $fne]
             pub unsafe extern "C" fn find_ne(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                find_optimized::<COND_NOT_EQUAL, $w>(this, v, s, e, b, st)
+                // SAFETY: same contract.
+                unsafe { find_optimized::<COND_NOT_EQUAL, $w>(this, v, s, e, b, StatePtr(st)) }
             }
+            /// # Safety
+            /// As for `find_optimized`.
             #[export_name = $fgt]
             pub unsafe extern "C" fn find_gt(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                find_optimized::<COND_GREATER, $w>(this, v, s, e, b, st)
+                // SAFETY: same contract.
+                unsafe { find_optimized::<COND_GREATER, $w>(this, v, s, e, b, StatePtr(st)) }
             }
+            /// # Safety
+            /// As for `find_optimized`.
             #[export_name = $flt]
             pub unsafe extern "C" fn find_lt(this: *const u8, v: i64, s: usize, e: usize, b: usize, st: *mut u8) -> bool {
-                find_optimized::<COND_LESS, $w>(this, v, s, e, b, st)
-            }
-
-            const fn pmf(f: *const u8) -> Pmf {
-                Pmf { ptr: f, adj: 0 }
+                // SAFETY: same contract.
+                unsafe { find_optimized::<COND_LESS, $w>(this, v, s, e, b, StatePtr(st)) }
             }
 
             /// `Array::VTableForWidth<w>::vtable`
             pub static VTABLE: ArrayVTable = ArrayVTable {
-                getter: pmf(get as *const u8),
-                chunk_getter: pmf(get_chunk as *const u8),
-                setter: pmf(set as *const u8),
-                finder: [
-                    pmf(find_eq as *const u8),
-                    pmf(find_ne as *const u8),
-                    pmf(find_gt as *const u8),
-                    pmf(find_lt as *const u8),
-                ],
+                getter: Pmf::new(get),
+                chunk_getter: Pmf::new(get_chunk),
+                setter: Pmf::new(set),
+                finder: [Pmf::new(find_eq), Pmf::new(find_ne), Pmf::new(find_gt), Pmf::new(find_lt)],
             };
         }
     };
@@ -540,447 +459,464 @@ fn vtable_for_width(width: usize) -> &'static ArrayVTable {
 /// `static size_t Array::bit_width(int64_t)`
 #[export_name = "_ZN5realm5Array9bit_widthEl"]
 pub extern "C" fn bit_width(v: i64) -> usize {
-    if (v as u64 >> 4) == 0 {
-        const BITS: [usize; 16] = [0, 1, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4];
-        return BITS[v as usize];
-    }
-    // Flip all bits if bit 63 is set (it is then always zero).
-    let v = if v < 0 { !v } else { v } as u64;
-    if v >> 31 != 0 {
-        64
-    } else if v >> 15 != 0 {
-        32
-    } else if v >> 7 != 0 {
-        16
-    } else {
-        8
-    }
+    format::bit_width(v)
 }
 
 /// `void Array::update_width_cache_from_header() noexcept`
+///
+/// # Safety
+/// Needs an attached array.
 #[export_name = "_ZN5realm5Array30update_width_cache_from_headerEv"]
 pub unsafe extern "C" fn update_width_cache_from_header(this: *mut u8) {
-    let width = get_width_from_header(m_data(this).sub(HEADER_SIZE));
-    let (lbound, ubound) = bounds_for_width(width);
-    *fld::<i64>(this, L::Array_m_lbound) = lbound;
-    *fld::<i64>(this, L::Array_m_ubound) = ubound;
-    *fld::<u8>(this, L::Array_m_width) = width as u8;
-    let vt = vtable_for_width(width);
-    *fld::<*const ArrayVTable>(this, L::Array_m_vtable) = vt;
-    *fld::<Pmf>(this, L::Array_m_getter) = vt.getter;
+    // SAFETY: the width comes from the array's own header, and the vtable is the
+    // one for it.
+    unsafe {
+        let width = arr(this).header_ref().width();
+        arr(this).set_width_cache(width, vtable_for_width(width));
+    }
 }
 
 /// `void Array::init_from_mem(MemRef) noexcept`
+///
+/// # Safety
+/// Needs a valid array. `mem` must be a node in the array's allocator.
 #[export_name = "_ZN5realm5Array13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
-    // Node::init_from_mem
-    let header = mem.addr;
-    *fld::<usize>(this, L::Array_m_ref) = mem.r#ref;
-    *fld::<*mut u8>(this, L::Array_m_data) = header.add(HEADER_SIZE);
-    *fld::<usize>(this, L::Array_m_size) = crate::abi::array::get_size_from_header(header);
-    let b4 = *header.add(4);
-    *fld::<bool>(this, L::Array_m_is_inner_bptree_node) = b4 & 0x80 != 0;
-    *fld::<bool>(this, L::Array_m_has_refs) = b4 & 0x40 != 0;
-    *fld::<bool>(this, L::Array_m_context_flag) = b4 & 0x20 != 0;
-    update_width_cache_from_header(this);
+    // SAFETY: same contract; the array is attached once `attach_node` returns.
+    unsafe {
+        arr(this).attach_node(mem);
+        update_width_cache_from_header(this);
+    }
 }
 
 /// `void Array::set_type(Type)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent.
 #[export_name = "_ZN5realm5Array8set_typeENS_10NodeHeader4TypeE"]
 pub unsafe extern "C-unwind" fn set_type(this: *mut u8, r#type: i32) {
-    copy_on_write(this);
-    let (inner, has_refs) = match r#type {
-        TYPE_INNER_BPTREE_NODE => (true, true),
-        TYPE_HAS_REFS => (false, true),
-        _ => (false, false),
-    };
-    *fld::<bool>(this, L::Array_m_is_inner_bptree_node) = inner;
-    *fld::<bool>(this, L::Array_m_has_refs) = has_refs;
-    let h = m_data(this).sub(HEADER_SIZE);
-    *h.add(4) = ((*h.add(4) as i32 & !0x80) | ((inner as i32) << 7)) as u8;
-    *h.add(4) = ((*h.add(4) as i32 & !0x40) | ((has_refs as i32) << 6)) as u8;
+    let a = arr(this);
+    let (inner, has_refs) = type_flags(r#type);
+    // SAFETY: the array is writable after `copy_on_write`.
+    unsafe {
+        a.copy_on_write();
+        a.set_type_fields(inner, has_refs);
+        a.header_mut().set_type_flags(inner, has_refs);
+    }
 }
 
 /// `void Array::destroy_children(size_t offset) noexcept`
+///
+/// # Safety
+/// Needs an attached array with refs and at least `offset` elements. Nothing may
+/// use the children from `offset` on, or any node below them, after this call.
 #[export_name = "_ZN5realm5Array16destroy_childrenEm"]
 pub unsafe extern "C" fn destroy_children(this: *mut u8, offset: usize) {
-    let mut i = offset;
-    while i != m_size(this) {
-        let value = get(this, i);
-        i += 1;
-        // Null refs are empty subtrees; an odd value is not a ref.
-        if value == 0 || (value & 1) != 0 {
-            continue;
-        }
-        crate::abi::array::destroy_deep_ref(value as usize, m_alloc(this));
+    // SAFETY: freeing the children does not modify this array's own node.
+    let (elements, alloc) = unsafe { (arr(this).elements(), arr(this).alloc_ptr()) };
+    for r#ref in (offset..elements.len()).filter_map(|i| as_ref(elements.get(i))) {
+        // SAFETY: the elements of an array with refs are valid refs in its own
+        // allocator, and the caller gives up the children.
+        unsafe { destroy_deep_ref(r#ref, alloc) };
     }
 }
 
 /// `ref_type Array::do_write_shallow(_impl::ArrayWriterBase&) const`
+///
+/// # Safety
+/// Needs an attached array and a live C++ `ArrayWriterBase` at `out`.
 #[export_name = "_ZNK5realm5Array16do_write_shallowERNS_5_impl15ArrayWriterBaseE"]
 pub unsafe extern "C-unwind" fn do_write_shallow(this: *const u8, out: *mut u8) -> usize {
-    let header = m_data(this).sub(HEADER_SIZE);
-    let byte_size = get_byte_size(this);
-    let dummy_checksum: u32 = 0x4141_4141; // "AAAA"
-    let vptr = *(out as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u32) -> usize =
-        core::mem::transmute(*(vptr.add(L::ArrayWriterBase_write_array_VSLOT) as *const *const u8));
-    f(out, header, byte_size, dummy_checksum)
+    type WriteArray = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u32) -> usize;
+    const DUMMY_CHECKSUM: u32 = 0x4141_4141; // "AAAA"
+    // SAFETY: the slot has this signature in every `ArrayWriterBase`, and the
+    // node is readable for its byte size.
+    unsafe {
+        let write_array = vtable_fn::<WriteArray>(out, L::ArrayWriterBase_write_array_VSLOT);
+        write_array(out, arr(this).header(), get_byte_size(this), DUMMY_CHECKSUM)
+    }
 }
 
 /// `static ref_type Array::write(ref_type, Allocator&, ArrayWriterBase&, bool)` (inline)
+///
+/// # Safety
+/// Needs a valid allocator, a valid ref in it, and a live C++ `ArrayWriterBase` at
+/// `out`.
 pub(crate) unsafe fn write_ref(r#ref: usize, alloc: *const u8, out: *mut u8, only_if_modified: bool) -> usize {
-    if only_if_modified && alloc_is_read_only(alloc, r#ref) {
-        return r#ref;
+    // SAFETY: same contract. The local array stays in place while its handle is
+    // used.
+    unsafe {
+        if only_if_modified && alloc_is_read_only(alloc, r#ref) {
+            return r#ref;
+        }
+        let mut array = stack_array(alloc);
+        let a = array.ptr();
+        a.init_from_ref(r#ref);
+        if a.has_refs() {
+            do_write_deep(a.0, out, only_if_modified as u32)
+        } else {
+            do_write_shallow(a.0, out)
+        }
     }
-    let mut array = stack_array(alloc);
-    let a = array.ptr();
-    a.init_from_ref(r#ref);
-    if !m_has_refs(a.0) {
-        return do_write_shallow(a.0, out);
-    }
-    do_write_deep(a.0, out, (only_if_modified) as u32)
 }
 
 /// `ref_type Array::do_write_deep(_impl::ArrayWriterBase&, bool) const`
+///
+/// # Safety
+/// Needs an attached array with refs, valid in its own allocator, and a live C++
+/// `ArrayWriterBase` at `out`.
 #[export_name = "_ZNK5realm5Array13do_write_deepERNS_5_impl15ArrayWriterBaseEb"]
 pub unsafe extern "C-unwind" fn do_write_deep(this: *const u8, out: *mut u8, only_if_modified: u32) -> usize {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let only_if_modified: bool = only_if_modified as u8 != 0;
-    // Temp array for the updated refs, on the default (malloc) allocator.
-    let mut new_array = stack_array(crate::alloc::get_default());
-    let na = new_array.ptr();
-    let r#type = if *fld::<bool>(this, L::Array_m_is_inner_bptree_node) {
-        TYPE_INNER_BPTREE_NODE
-    } else {
-        TYPE_HAS_REFS
-    };
-    let mem = create(r#type, (*fld::<bool>(this, L::Array_m_context_flag)) as u32, L::NodeHeader_wtype_Bits, 0, 0, na.alloc_ptr());
-    init_from_mem(na.0, mem);
+    let a = arr(this);
+    // SAFETY: writing does not modify this array. The temporary array stays in
+    // place while its handle is used, and nothing else refers to its node.
+    unsafe {
+        // Temp array for the updated refs, on the default (malloc) allocator.
+        let mut new_array = stack_array(crate::alloc::get_default());
+        let na = new_array.ptr();
+        let r#type = if a.is_inner_bptree_node() { TYPE_INNER_BPTREE_NODE } else { TYPE_HAS_REFS };
+        na.create(r#type, a.context_flag_field());
 
-    // First write out all sub-arrays.
-    let n = m_size(this);
-    for i in 0..n {
-        let mut value = get(this, i);
-        let is_ref = value != 0 && (value & 1) == 0;
-        if is_ref {
-            let new_subref = write_ref(value as usize, m_alloc(this), out, only_if_modified);
-            value = new_subref as i64;
+        // First write out all sub-arrays.
+        for value in a.elements().iter() {
+            let new_value = match as_ref(value) {
+                Some(r#ref) => write_ref(r#ref, a.alloc_ptr(), out, only_if_modified) as i64,
+                None => value,
+            };
+            na.add(new_value);
         }
-        insert(na.0, m_size(na.0), value);
-    }
 
-    let new_ref = do_write_shallow(na.0, out);
-    // ShallowArrayDestroyGuard: free the temporary.
-    na.destroy();
-    new_ref
+        let new_ref = do_write_shallow(na.0, out);
+        // ShallowArrayDestroyGuard: free the temporary.
+        na.destroy();
+        new_ref
+    }
 }
 
 /// `void Array::move(size_t begin, size_t end, size_t dest_begin)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent.
 #[export_name = "_ZN5realm5Array4moveEmmm"]
-pub unsafe extern "C-unwind" fn move_range(this: *mut u8, begin: usize, end: usize, mut dest_begin: usize) {
-    copy_on_write(this);
-
-    let mut bits_per_elem = m_width(this);
-    let header = m_data(this).sub(HEADER_SIZE);
-    if get_wtype_from_header(header) == L::NodeHeader_wtype_Multiply {
-        bits_per_elem *= 8;
-    }
-
+pub unsafe extern "C-unwind" fn move_range(this: *mut u8, begin: usize, end: usize, dest_begin: usize) {
+    let a = arr(this);
+    // SAFETY: the array is writable after `copy_on_write`, and the payload is
+    // borrowed only here.
+    let (width, multiply, payload) = unsafe {
+        a.copy_on_write();
+        (a.width() as usize, a.header_ref().is_multiply(), a.payload_mut())
+    };
+    let bits_per_elem = if multiply { width * 8 } else { width };
     if bits_per_elem < 8 {
-        let getter = m_getter(this);
-        for i in begin..end {
-            let v = pmf_get(getter, this, i);
-            pmf_set(vt_setter(this), this, dest_begin, v);
-            dest_begin += 1;
-        }
-        return;
+        format::copy_down(payload, width, begin..end, dest_begin);
+    } else if begin < end {
+        // realm::safe_copy_n is std::copy_n, which copies nothing for a negative
+        // count. That happens: `ArrayMixed::erase` erases from its keys array
+        // even when that array ends before `ndx`, so `begin` is past `end`.
+        let bytes_per_elem = bits_per_elem / 8;
+        payload.copy_within(begin * bytes_per_elem..end * bytes_per_elem, dest_begin * bytes_per_elem);
     }
-
-    let bytes_per_elem = bits_per_elem / 8;
-    let data = m_data(this);
-    let begin_2 = data.add(begin * bytes_per_elem);
-    let end_2 = data.add(end * bytes_per_elem);
-    let dest_begin_2 = data.add(dest_begin * bytes_per_elem);
-    // realm::safe_copy_n: std::copy, or std::copy_backward when the ranges
-    // overlap with dest after source. memmove gives the same bytes.
-    core::ptr::copy(begin_2, dest_begin_2, end_2.offset_from(begin_2) as usize);
 }
 
 /// `void Array::move(Array& dst, size_t ndx)`
+///
+/// # Safety
+/// Needs two different attached arrays with valid or null parents. `this` must
+/// have at least `ndx` elements.
 #[export_name = "_ZN5realm5Array4moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_to(this: *mut u8, dst: *mut u8, ndx: usize) {
-    let mut dest_begin = m_size(dst);
-    let nb_to_move = m_size(this) - ndx;
-    copy_on_write(dst);
-    ensure_minimum_width(dst, m_ubound(this));
-    alloc(dst, m_size(dst) + nb_to_move, m_width(dst));
+    let (a, d) = (arr(this), arr(dst));
+    // SAFETY: `alloc` makes `dst` writable, with room for the moved elements. The
+    // arrays have different nodes, so the two borrows do not overlap.
+    unsafe {
+        let dest_begin = d.size();
+        let new_size = dest_begin + (a.size() - ndx);
+        d.copy_on_write();
+        ensure_minimum_width(dst, a.bounds().1);
+        d.alloc(new_size, d.width() as usize);
 
-    let getter = m_getter(this);
-    let setter = vt_setter(dst);
-    let sz = m_size(this);
-    for i in ndx..sz {
-        let v = pmf_get(getter, this, i);
-        pmf_set(setter, dst, dest_begin, v);
-        dest_begin += 1;
+        let (from, to, width) = (a.elements(), d.payload_mut(), d.width() as usize);
+        for i in ndx..from.len() {
+            format::set_w(to, width, dest_begin + (i - ndx), from.get(i));
+        }
+
+        truncate(this, ndx);
     }
-
-    truncate(this, ndx);
 }
 
 /// `void Array::set(size_t ndx, int64_t value)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent and more than `ndx`
+/// elements.
 #[export_name = "_ZN5realm5Array3setEml"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: i64) {
-    if pmf_get((*m_vtable(this)).getter, this, ndx) == value {
-        return;
+    let a = arr(this);
+    // SAFETY: the element is inside the payload, and the array is writable after
+    // `copy_on_write`.
+    unsafe {
+        if get_direct_w(a.data(), a.width() as usize, ndx) == value {
+            return;
+        }
+        a.copy_on_write();
+        ensure_minimum_width(this, value);
+        format::set_w(a.payload_mut(), a.width() as usize, ndx, value);
     }
-    copy_on_write(this);
-    ensure_minimum_width(this, value);
-    pmf_set(vt_setter(this), this, ndx, value);
 }
 
 /// `void Array::set_as_ref(size_t ndx, ref_type ref)`
+///
+/// # Safety
+/// As for [`set`].
 #[export_name = "_ZN5realm5Array10set_as_refEmm"]
 pub unsafe extern "C-unwind" fn set_as_ref(this: *mut u8, ndx: usize, r#ref: usize) {
-    set(this, ndx, r#ref as i64);
+    // SAFETY: same contract.
+    unsafe { set(this, ndx, r#ref as i64) }
 }
 
 /// `size_t Array::blob_size() const noexcept`
+///
+/// # Safety
+/// Needs an attached array. If its context flag is set, its elements must be
+/// valid refs.
 #[export_name = "_ZNK5realm5Array9blob_sizeEv"]
 pub unsafe extern "C" fn blob_size(this: *const u8) -> usize {
-    if *fld::<bool>(this, L::Array_m_context_flag) {
-        let mut total_size = 0usize;
-        for i in 0..m_size(this) {
-            let header = translate(m_alloc(this), get(this, i) as usize);
-            total_size += crate::abi::array::get_size_from_header(header);
+    let a = arr(this);
+    // SAFETY: nothing here modifies a node.
+    unsafe {
+        if !a.context_flag_field() {
+            return a.size();
         }
-        total_size
-    } else {
-        m_size(this)
+        a.elements().iter().map(|r| get_size_from_header(translate(a.alloc_ptr(), r as usize))).sum()
     }
 }
 
 /// `void Array::insert(size_t ndx, int_fast64_t value)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent.
 #[export_name = "_ZN5realm5Array6insertEml"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: i64) {
-    let old_width = m_width(this);
-    let old_size = m_size(this);
-    let old_getter = m_getter(this); // before a possible width expansion
-
-    let do_expand = value < m_lbound(this) || value > m_ubound(this);
-    if do_expand {
-        let width = bit_width(value);
-        alloc(this, m_size(this) + 1, width);
-    } else {
-        alloc(this, m_size(this) + 1, m_width(this));
-    }
+    let a = arr(this);
+    // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
+    // here, after it.
+    let (old_width, old_size, expand, new_width, payload) = unsafe {
+        let (old_width, old_size) = (a.width() as usize, a.size());
+        let (lbound, ubound) = a.bounds();
+        let expand = value < lbound || value > ubound;
+        a.alloc(old_size + 1, if expand { bit_width(value) } else { old_width });
+        (old_width, old_size, expand, a.width() as usize, a.payload_mut())
+    };
 
     // Move the values above the insertion point (expanding them if needed).
-    if do_expand || old_width < 8 {
-        let mut i = old_size;
-        while i > ndx {
-            i -= 1;
-            let v = pmf_get(old_getter, this, i);
-            pmf_set(vt_setter(this), this, i + 1, v);
-        }
-    } else if ndx != old_size {
+    // `ndx` can be past the end: ArrayMixed's keys array is only grown up to the
+    // last keyed row (`set_key`), so `ArrayMixed::insert` reaches this with a
+    // larger index. There is nothing to move then.
+    if expand || old_width < 8 {
+        format::widen(payload, old_width, new_width, ndx..old_size, 1);
+    } else if ndx < old_size {
         // Byte-sized and not expanding: copy_backward.
-        let w = match old_width {
-            64 => 8,
-            32 => 4,
-            16 => 2,
-            _ => 1,
-        };
-        // `std::copy_backward(src_begin, src_end, dst_end)`: a range with
-        // `ndx > old_size` is negative and copies nothing. ArrayMixed's keys
-        // array is only grown up to the last keyed row (`set_key`), so
-        // `ArrayMixed::insert` reaches this with `ndx` past its end.
-        if ndx < old_size {
-            let data = m_data(this);
-            let src_begin = data.add(ndx * w);
-            let len = (old_size - ndx) * w;
-            core::ptr::copy(src_begin, src_begin.add(w), len);
-        }
+        let w = old_width / 8;
+        payload.copy_within(ndx * w..old_size * w, (ndx + 1) * w);
     }
 
-    // Insert the new value.
-    pmf_set(vt_setter(this), this, ndx, value);
+    format::set_w(payload, new_width, ndx, value);
 
     // Expand the values below the insertion point.
-    if do_expand {
-        let mut i = ndx;
-        while i != 0 {
-            i -= 1;
-            let v = pmf_get(old_getter, this, i);
-            pmf_set(vt_setter(this), this, i, v);
+    if expand {
+        format::widen(payload, old_width, new_width, 0..ndx, 0);
+    }
+}
+
+/// Set the size of an array that is losing elements.
+///
+/// # Safety
+/// Needs a writable array with at least `new_size` elements.
+unsafe fn shrink(a: ArrayPtr, new_size: usize) {
+    // SAFETY: the array is writable, and each header borrow ends with its
+    // statement.
+    unsafe {
+        a.set_size_field(new_size);
+        a.set_header_size(new_size);
+        // A fully cleared array drops back to width 0.
+        if new_size == 0 {
+            a.header_mut().clear_width();
+            update_width_cache_from_header(a.0);
         }
     }
 }
 
 /// `void Array::truncate(size_t new_size)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent and at least `new_size`
+/// elements.
 #[export_name = "_ZN5realm5Array8truncateEm"]
 pub unsafe extern "C-unwind" fn truncate(this: *mut u8, new_size: usize) {
-    if new_size == m_size(this) {
-        return;
-    }
-    copy_on_write(this);
-    *fld::<usize>(this, L::Array_m_size) = new_size;
-    set_header_size(this, new_size);
-    // A fully cleared array drops back to width 0.
-    if new_size == 0 {
-        set_width_in_header(0, m_data(this).sub(HEADER_SIZE));
-        update_width_cache_from_header(this);
+    let a = arr(this);
+    // SAFETY: the array is writable after `copy_on_write`.
+    unsafe {
+        if new_size == a.size() {
+            return;
+        }
+        a.copy_on_write();
+        shrink(a, new_size);
     }
 }
 
 /// `void Array::truncate_and_destroy_children(size_t new_size)`
+///
+/// # Safety
+/// As for [`truncate`]. Nothing may use the removed children, or any node below
+/// them, after this call.
 #[export_name = "_ZN5realm5Array29truncate_and_destroy_childrenEm"]
 pub unsafe extern "C-unwind" fn truncate_and_destroy_children(this: *mut u8, new_size: usize) {
-    if new_size == m_size(this) {
-        return;
-    }
-    copy_on_write(this);
-    if m_has_refs(this) {
-        destroy_children(this, new_size);
-    }
-    *fld::<usize>(this, L::Array_m_size) = new_size;
-    set_header_size(this, new_size);
-    if new_size == 0 {
-        set_width_in_header(0, m_data(this).sub(HEADER_SIZE));
-        update_width_cache_from_header(this);
+    let a = arr(this);
+    // SAFETY: the array is writable after `copy_on_write`, and the caller gives up
+    // the removed children.
+    unsafe {
+        if new_size == a.size() {
+            return;
+        }
+        a.copy_on_write();
+        if a.has_refs() {
+            destroy_children(this, new_size);
+        }
+        shrink(a, new_size);
     }
 }
 
 /// `void Array::do_ensure_minimum_width(int_fast64_t value)`
+///
+/// # Safety
+/// Needs an attached array with a valid or null parent. `value` must not fit the
+/// current width.
 #[export_name = "_ZN5realm5Array23do_ensure_minimum_widthEl"]
 pub unsafe extern "C-unwind" fn do_ensure_minimum_width(this: *mut u8, value: i64) {
-    let width = bit_width(value);
-    let old_getter = m_getter(this); // before the width expansion
-    alloc(this, m_size(this), width);
-    let mut i = m_size(this);
-    while i != 0 {
-        i -= 1;
-        let v = pmf_get(old_getter, this, i);
-        pmf_set(vt_setter(this), this, i, v);
-    }
+    let a = arr(this);
+    // SAFETY: `alloc` makes the array writable, and the payload is borrowed only
+    // here, after it.
+    let (old_width, new_width, size, payload) = unsafe {
+        let old_width = a.width() as usize;
+        a.alloc(a.size(), bit_width(value));
+        (old_width, a.width() as usize, a.size(), a.payload_mut())
+    };
+    format::widen(payload, old_width, new_width, 0..size, 0);
 }
 
 /// `int64_t Array::sum(size_t start, size_t end) const`. The C++ sums in
 /// SSE lanes and popcounts; the result is the same wrapping sum.
+///
+/// # Safety
+/// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
 #[export_name = "_ZNK5realm5Array3sumEmm"]
-pub unsafe extern "C" fn sum(this: *const u8, start: usize, mut end: usize) -> i64 {
-    if end == NOT_FOUND {
-        end = m_size(this);
-    }
-    let w = m_width(this);
-    if w == 0 || start == end {
-        return 0;
-    }
-    let data = m_data(this);
-    let mut s = 0i64;
-    for i in start..end {
-        s = s.wrapping_add(get_direct_w(data, w, i));
-    }
-    s
+pub unsafe extern "C" fn sum(this: *const u8, start: usize, end: usize) -> i64 {
+    // SAFETY: nothing modifies the array during the call.
+    let elements = unsafe { arr(this).elements() };
+    elements.sum(start..if end == NOT_FOUND { elements.len() } else { end })
 }
 
 /// `size_t Array::count(int64_t value) const noexcept`
+///
+/// # Safety
+/// Needs an attached array.
 #[export_name = "_ZNK5realm5Array5countEl"]
 pub unsafe extern "C" fn count(this: *const u8, value: i64) -> usize {
-    let size = m_size(this);
-    if m_width(this) == 0 {
-        return if value == 0 { size } else { 0 };
-    }
-    let mut n = 0;
-    for i in 0..size {
-        if get(this, i) == value {
-            n += 1;
-        }
-    }
-    n
+    // SAFETY: nothing modifies the array during the call.
+    unsafe { arr(this).elements() }.count(value)
 }
 
-/// `static size_t Array::calc_aligned_byte_size(size_t size, int width)`
+/// `static size_t Array::calc_aligned_byte_size(size_t size, int width)`. Throws
+/// `std::overflow_error`.
 #[export_name = "_ZN5realm5Array22calc_aligned_byte_sizeEmi"]
-pub unsafe extern "C-unwind" fn calc_aligned_byte_size(size: usize, width: i32) -> usize {
-    let max_2 = usize::MAX & !7usize; // room for upwards 8-byte alignment
+pub extern "C-unwind" fn calc_aligned_byte_size(size: usize, width: i32) -> usize {
+    let max = usize::MAX & !7usize; // room for upwards 8-byte alignment
     let (overflow, byte_size) = if width < 8 {
-        let elems_per_byte = 8 / width as usize;
-        let mut byte_size_0 = size / elems_per_byte;
-        if size % elems_per_byte != 0 {
-            byte_size_0 += 1;
-        }
-        (byte_size_0 > max_2 - HEADER_SIZE, HEADER_SIZE.wrapping_add(byte_size_0))
+        let payload = size.div_ceil(8 / width as usize);
+        (payload > max - HEADER_SIZE, HEADER_SIZE.wrapping_add(payload))
     } else {
         let bytes_per_elem = width as usize / 8;
         (
-            size > (max_2 - HEADER_SIZE) / bytes_per_elem,
+            size > (max - HEADER_SIZE) / bytes_per_elem,
             HEADER_SIZE.wrapping_add(size.wrapping_mul(bytes_per_elem)),
         )
     };
     if overflow {
-        let pe = crate::cxx::PendingException::new(16);
-        let e = pe.ptr();
-        overflow_error_ctor(e, c"Byte size overflow".as_ptr().cast());
-        pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
+        throw_byte_size_overflow();
     }
     ((byte_size - 1) | 7) + 1
 }
 
+/// `throw std::overflow_error("Byte size overflow")`
+#[cold]
+fn throw_byte_size_overflow() -> ! {
+    // SAFETY: the storage has the size of a `std::overflow_error` (16 bytes), is
+    // constructed before it is thrown, and is thrown with that class's typeinfo
+    // and destructor.
+    unsafe {
+        let pe = crate::cxx::PendingException::new(16);
+        overflow_error_ctor(pe.ptr(), c"Byte size overflow".as_ptr().cast());
+        pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor)
+    }
+}
+
 /// `static MemRef Array::clone(MemRef, Allocator& alloc, Allocator& target_alloc)`
+///
+/// # Safety
+/// Needs two valid allocators. `mem` must be a node in `alloc`.
 #[export_name = "_ZN5realm5Array5cloneENS_6MemRefERNS_9AllocatorES3_"]
 pub unsafe extern "C-unwind" fn clone(mem: MemRef, alloc: *const u8, target_alloc: *const u8) -> MemRef {
-    let header = mem.addr;
-    if !get_hasrefs_from_header(header) {
-        // No subarrays: a byte-for-byte copy.
-        let size = crate::alloc::get_byte_size_from_header(header);
-        let clone_mem = allocator_alloc(target_alloc, size);
-        let clone_header = clone_mem.addr;
-        core::ptr::copy_nonoverlapping(header, clone_header, size);
-        set_capacity_in_header(size, clone_header);
-        return clone_mem;
-    }
-
-    let mut array = stack_array(alloc);
-    let a = array.ptr();
-    init_from_mem(a.0, mem);
-
-    // New empty array of refs.
-    let mut new_array = stack_array(target_alloc);
-    let na = new_array.ptr();
-    let b4 = *header.add(4);
-    let r#type = if b4 & 0x80 != 0 {
-        TYPE_INNER_BPTREE_NODE
-    } else if b4 & 0x40 != 0 {
-        TYPE_HAS_REFS
-    } else {
-        TYPE_NORMAL
-    };
-    let context_flag = b4 & 0x20 != 0;
-    let m = create(r#type, (context_flag) as u32, L::NodeHeader_wtype_Bits, 0, 0, target_alloc);
-    init_from_mem(na.0, m);
-
-    let n = m_size(a.0);
-    for i in 0..n {
-        let mut value = get(a.0, i);
-        // Null refs are empty subtrees; an odd value is not a ref.
-        let is_subarray = value != 0 && (value & 1) == 0;
-        if !is_subarray {
-            insert(na.0, m_size(na.0), value);
-            continue;
+    // SAFETY: the source is only read. The local arrays stay in place while their
+    // handles are used, and the new node is this function's own until it returns.
+    unsafe {
+        if !get_hasrefs_from_header(mem.addr) {
+            // No subarrays: a byte-for-byte copy.
+            let size = crate::alloc::get_byte_size_from_header(mem.addr);
+            let clone_mem = allocator_alloc(target_alloc, size);
+            core::ptr::copy_nonoverlapping(mem.addr, clone_mem.addr, size);
+            set_capacity_in_header(size, clone_mem.addr);
+            return clone_mem;
         }
-        let r#ref = value as usize;
-        let sub = MemRef { addr: translate(alloc, r#ref), r#ref };
-        let new_mem = clone(sub, alloc, target_alloc);
-        value = new_mem.r#ref as i64;
-        insert(na.0, m_size(na.0), value);
-    }
 
-    na.get_mem()
+        let mut array = stack_array(alloc);
+        let a = array.ptr();
+        a.init_from_mem(mem);
+
+        // New empty array of refs.
+        let mut new_array = stack_array(target_alloc);
+        let na = new_array.ptr();
+        let header = header_at(mem.addr);
+        let r#type = if header.is_inner_bptree_node() {
+            TYPE_INNER_BPTREE_NODE
+        } else if header.has_refs() {
+            TYPE_HAS_REFS
+        } else {
+            TYPE_NORMAL
+        };
+        na.create(r#type, header.context_flag());
+
+        for value in a.elements().iter() {
+            let new_value = match as_ref(value) {
+                Some(r#ref) => {
+                    let sub = MemRef { addr: translate(alloc, r#ref), r#ref };
+                    clone(sub, alloc, target_alloc).r#ref as i64
+                }
+                None => value,
+            };
+            na.add(new_value);
+        }
+
+        na.get_mem()
+    }
 }
 
 /// `static MemRef Array::create(Type, bool context_flag, WidthType, size_t
 /// size, int_fast64_t value, Allocator&)`
+///
+/// # Safety
+/// `alloc` must be a valid allocator.
 #[export_name = "_ZN5realm5Array6createENS_10NodeHeader4TypeEbNS1_9WidthTypeEmlRNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn create(
     r#type: i32,
@@ -992,106 +928,103 @@ pub unsafe extern "C-unwind" fn create(
 ) -> MemRef {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let context_flag: bool = context_flag as u8 != 0;
-    let (inner, has_refs) = match r#type {
-        TYPE_INNER_BPTREE_NODE => (true, true),
-        TYPE_HAS_REFS => (false, true),
-        _ => (false, false),
-    };
+    let (inner, has_refs) = type_flags(r#type);
 
-    let mut width = 0i32;
-    let mut byte_size_0 = HEADER_SIZE;
+    let mut width = 0;
+    let mut used = HEADER_SIZE;
     if value != 0 {
-        width = bit_width(value) as i32;
-        byte_size_0 = calc_aligned_byte_size(size, width);
+        width = bit_width(value);
+        used = calc_aligned_byte_size(size, width as i32);
     }
-    let byte_size = byte_size_0.max(L::Array_initial_capacity);
-    let mem = allocator_alloc(alloc, byte_size);
-    let header = mem.addr;
-
-    init_header(header, inner, has_refs, context_flag, width_type, width, size, byte_size);
-
+    let byte_size = used.max(L::Array_initial_capacity);
+    // SAFETY: the new node has `byte_size` bytes, and nothing else refers to it.
+    let (mem, payload) = unsafe {
+        let mem = allocator_alloc(alloc, byte_size);
+        init_header(mem.addr, inner, has_refs, context_flag, width_type, width as i32, size, byte_size);
+        let data = mem.addr.add(HEADER_SIZE);
+        (mem, core::slice::from_raw_parts_mut(data, byte_size - HEADER_SIZE))
+    };
     if value != 0 {
-        let data = header.add(HEADER_SIZE);
         for i in 0..size {
-            set_direct_w(data, width as usize, i, value);
+            format::set_w(payload, width, i, value);
         }
     }
     mem
 }
 
 /// `static int_fast64_t Array::get(const char* header, size_t ndx) noexcept`
+///
+/// # Safety
+/// `header` must point to a readable node with more than `ndx` elements.
 #[export_name = "_ZN5realm5Array3getEPKcm"]
 pub unsafe extern "C" fn get_from_header(header: *const u8, ndx: usize) -> i64 {
-    get_direct_w(header.add(HEADER_SIZE), get_width_from_header(header), ndx)
+    // SAFETY: the element is inside the payload.
+    unsafe { get_direct_w(header.add(HEADER_SIZE), header_at(header).width(), ndx) }
 }
 
 #[repr(C)]
 pub struct PairI64(i64, i64);
 
 /// `static std::pair<int64_t, int64_t> Array::get_two(const char* header, size_t ndx) noexcept`
+///
+/// # Safety
+/// `header` must point to a readable node with more than `ndx + 1` elements.
 #[export_name = "_ZN5realm5Array7get_twoEPKcm"]
 pub unsafe extern "C" fn get_two(header: *const u8, ndx: usize) -> PairI64 {
-    let data = header.add(HEADER_SIZE);
-    let w = get_width_from_header(header);
-    PairI64(get_direct_w(data, w, ndx), get_direct_w(data, w, ndx + 1))
-}
-
-/// `lower_bound<width>` / `upper_bound<width>` (array_direct.hpp): a binary
-/// search whose shrinking is independent of the comparisons. The C++ unrolls
-/// the loop three times; each step is the same, and on unsorted data the
-/// probe sequence (so the result) is the same as here.
-#[inline]
-unsafe fn bound(this: *const u8, value: i64, upper: bool) -> usize {
-    let data = m_data(this);
-    let w = m_width(this);
-    let mut size = m_size(this);
-    let mut low = 0usize;
-    while size > 0 {
-        let half = size / 2;
-        let other_half = size - half;
-        let probe = low + half;
-        let other_low = low + other_half;
-        let v = get_direct_w(data, w, probe);
-        size = half;
-        let go_up = if upper { value >= v } else { v < value };
-        low = if go_up { other_low } else { low };
-    }
-    low
+    // SAFETY: both elements are inside the payload.
+    unsafe { PairI64(get_from_header(header, ndx), get_from_header(header, ndx + 1)) }
 }
 
 /// `size_t Array::lower_bound_int(int64_t) const noexcept`
+///
+/// # Safety
+/// Needs an attached array.
 #[export_name = "_ZNK5realm5Array15lower_bound_intEl"]
 pub unsafe extern "C" fn lower_bound_int(this: *const u8, value: i64) -> usize {
-    bound(this, value, false)
+    // SAFETY: nothing modifies the array during the call.
+    unsafe { arr(this).elements() }.partition_point(|v| v < value)
 }
 
 /// `size_t Array::upper_bound_int(int64_t) const noexcept`
+///
+/// # Safety
+/// Needs an attached array.
 #[export_name = "_ZNK5realm5Array15upper_bound_intEl"]
 pub unsafe extern "C" fn upper_bound_int(this: *const u8, value: i64) -> usize {
-    bound(this, value, true)
+    // SAFETY: nothing modifies the array during the call.
+    unsafe { arr(this).elements() }.partition_point(|v| value >= v)
 }
 
 /// `size_t Array::find_first(int64_t value, size_t start, size_t end) const`
 /// → `find_first<Equal>`
+///
+/// # Safety
+/// Needs an attached array. `end` must be at most its size, or `NOT_FOUND`.
 #[export_name = "_ZNK5realm5Array10find_firstElmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, end: usize) -> usize {
+    let a = arr(this);
     if end.wrapping_sub(start) == 1 {
-        return if get(this, start) == value { start } else { NOT_FOUND };
+        // SAFETY: `start` is below `end`, so the element exists.
+        return if unsafe { a.get(start) } == value { start } else { NOT_FOUND };
     }
     let mut state = QueryStateFindFirstRepr {
-        vptr: rtti::QUERY_STATE_FIND_FIRST_VTABLE.as_ptr().wrapping_add(2).cast(),
-        m_minmax_key: -1,
-        m_key_offset: 0,
-        m_key_values: core::ptr::null(),
-        m_match_count: 0,
-        m_limit: 1,
-        m_source_column: core::ptr::null_mut(),
+        base: QueryStateBaseRepr {
+            vptr: rtti::QUERY_STATE_FIND_FIRST_VTABLE.as_ptr().wrapping_add(2).cast(),
+            m_minmax_key: -1,
+            m_key_offset: 0,
+            m_key_values: core::ptr::null(),
+            m_match_count: 0,
+            m_limit: 1,
+            m_source_column: core::ptr::null_mut(),
+        },
         m_state: NOT_FOUND,
     };
-    let finder = (*m_vtable(this)).finder[COND_EQUAL];
-    let f: unsafe extern "C" fn(*const u8, i64, usize, usize, usize, *mut QueryStateFindFirstRepr) -> bool =
-        core::mem::transmute(finder.ptr);
-    f(this.offset(finder.adj), value, start, end, 0, &mut state);
+    // SAFETY: the vtable is the one for the array's width, and the state is a
+    // complete `QueryStateFindFirst` that outlives the search.
+    unsafe {
+        let finder = a.vtable().finder[COND_EQUAL];
+        (finder.ptr)(this.offset(finder.adj), value, start, end, 0, (&raw mut state).cast());
+    }
     state.m_state
 }
 
@@ -1100,52 +1033,96 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: i64, start: usize, e
 pub extern "C" fn verify(_this: *const u8) {}
 
 /// `void Array::_mem_usage(size_t&) const noexcept`
+///
+/// # Safety
+/// Needs an attached array whose refs, if it has any, are valid in its own
+/// allocator, and a writable `mem`.
 #[export_name = "_ZNK5realm5Array10_mem_usageERm"]
 pub unsafe extern "C" fn mem_usage(this: *const u8, mem: *mut usize) {
-    *mem += get_byte_size(this);
-    if m_has_refs(this) {
-        for i in 0..m_size(this) {
-            let val = get(this, i);
-            if val != 0 && (val & 1) == 0 {
-                let mut sub = stack_array(m_alloc(this));
-                let s = sub.ptr();
-                s.init_from_ref(val as usize);
-                mem_usage(s.0, mem);
-            }
+    let a = arr(this);
+    // SAFETY: nothing here modifies a node. Each local array stays in place while
+    // its handle is used.
+    unsafe {
+        *mem += get_byte_size(this);
+        if !a.has_refs() {
+            return;
+        }
+        for r#ref in a.elements().iter().filter_map(as_ref) {
+            let mut sub = stack_array(a.alloc_ptr());
+            let s = sub.ptr();
+            s.init_from_ref(r#ref);
+            mem_usage(s.0, mem);
         }
     }
 }
 
 // --- QueryState ---------------------------------------------------------------
 
+/// `realm::QueryStateBase`, the start of every query state.
 #[repr(C)]
-struct QueryStateFindFirstRepr {
+struct QueryStateBaseRepr {
     vptr: *const u8,
     m_minmax_key: i64,
     m_key_offset: u64,
+    /// `ArrayUnsigned*`, or null.
     m_key_values: *const u8,
     m_match_count: usize,
     m_limit: usize,
     m_source_column: *mut u8,
+}
+
+/// `realm::QueryStateFindFirst`
+#[repr(C)]
+struct QueryStateFindFirstRepr {
+    base: QueryStateBaseRepr,
     m_state: usize,
 }
+
+/// `realm::QueryStateFindAll<T>`, with `T& m_keys`.
+#[repr(C)]
+struct QueryStateFindAllRepr<T> {
+    base: QueryStateBaseRepr,
+    m_keys: *mut T,
+}
+
 const _: () = {
-    use core::mem::{offset_of, size_of};
+    assert!(size_of::<QueryStateBaseRepr>() == L::QueryStateCount_SIZE);
+    assert!(offset_of!(QueryStateBaseRepr, m_minmax_key) == L::QueryStateFindFirst_m_minmax_key);
+    assert!(offset_of!(QueryStateBaseRepr, m_key_offset) == L::QueryStateFindFirst_m_key_offset);
+    assert!(offset_of!(QueryStateBaseRepr, m_key_values) == L::QueryStateFindFirst_m_key_values);
+    assert!(offset_of!(QueryStateBaseRepr, m_match_count) == L::QueryStateFindFirst_m_match_count);
+    assert!(offset_of!(QueryStateBaseRepr, m_limit) == L::QueryStateFindFirst_m_limit);
+    assert!(offset_of!(QueryStateBaseRepr, m_source_column) == L::QueryStateFindFirst_m_source_column);
     assert!(size_of::<QueryStateFindFirstRepr>() == L::QueryStateFindFirst_SIZE);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_minmax_key) == L::QueryStateFindFirst_m_minmax_key);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_key_offset) == L::QueryStateFindFirst_m_key_offset);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_key_values) == L::QueryStateFindFirst_m_key_values);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_match_count) == L::QueryStateFindFirst_m_match_count);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_limit) == L::QueryStateFindFirst_m_limit);
-    assert!(offset_of!(QueryStateFindFirstRepr, m_source_column) == L::QueryStateFindFirst_m_source_column);
     assert!(offset_of!(QueryStateFindFirstRepr, m_state) == L::QueryStateFindFirst_m_state);
+    assert!(size_of::<QueryStateFindAllRepr<u8>>() == L::QueryStateFindAllVec_SIZE);
+    assert!(offset_of!(QueryStateFindAllRepr<StdVecI64>, m_keys) == L::QueryStateFindAllVec_m_keys);
+    assert!(offset_of!(QueryStateFindAllRepr<u8>, m_keys) == L::QueryStateFindAllCol_m_keys);
 };
 
-#[inline]
-unsafe fn qs_bump(this: *mut u8) -> (usize, usize) {
-    let mc = fld::<usize>(this, L::QueryStateFindFirst_m_match_count);
-    *mc += 1;
-    (*mc, *fld::<usize>(this, L::QueryStateFindFirst_m_limit))
+impl QueryStateBaseRepr {
+    /// Count a match. Returns whether the state wants more.
+    #[inline]
+    fn bump(&mut self) -> bool {
+        self.m_match_count += 1;
+        self.m_limit > self.m_match_count
+    }
+
+    /// The key of the object in row `index`.
+    ///
+    /// # Safety
+    /// `m_key_values` must be null or an attached `ArrayUnsigned` with more than
+    /// `index` elements.
+    #[inline]
+    unsafe fn key(&self, index: usize) -> i64 {
+        let base = if self.m_key_values.is_null() {
+            index as u64
+        } else {
+            // SAFETY: the caller guarantees the key array.
+            unsafe { crate::array_unsigned::get(self.m_key_values.cast_mut(), index) }
+        };
+        base.wrapping_add(self.m_key_offset) as i64
+    }
 }
 
 /// `void QueryStateBase::dyncast()`
@@ -1161,87 +1138,126 @@ pub extern "C" fn query_state_base_match_pattern(_this: *mut u8, _i: usize, _p: 
 
 /// `bool QueryStateCount::match(size_t) noexcept` (and the `Mixed` overload,
 /// whose by-value `Mixed` is on the stack and unused)
+///
+/// # Safety
+/// `this` must be a live `QueryStateCount` that nothing else is using.
 #[export_name = "_ZN5realm15QueryStateCount5matchEm"]
 pub unsafe extern "C" fn query_state_count_match(this: *mut u8, _index: usize) -> bool {
-    let (mc, limit) = qs_bump(this);
-    limit > mc
+    // SAFETY: a `QueryStateCount` is exactly a `QueryStateBaseRepr`.
+    unsafe { &mut *this.cast::<QueryStateBaseRepr>() }.bump()
 }
+/// # Safety
+/// As for [`query_state_count_match`].
 #[export_name = "_ZN5realm15QueryStateCount5matchEmNS_5MixedE"]
-pub unsafe extern "C" fn query_state_count_match_mixed(this: *mut u8, _index: usize) -> bool {
-    let (mc, limit) = qs_bump(this);
-    limit > mc
+pub unsafe extern "C" fn query_state_count_match_mixed(this: *mut u8, index: usize) -> bool {
+    // SAFETY: same contract.
+    unsafe { query_state_count_match(this, index) }
 }
 
 /// `bool QueryStateFindFirst::match(size_t) noexcept` (and the `Mixed` overload)
+///
+/// # Safety
+/// `this` must be a live `QueryStateFindFirst` that nothing else is using.
 #[export_name = "_ZN5realm19QueryStateFindFirst5matchEm"]
 pub unsafe extern "C" fn query_state_find_first_match(this: *mut u8, index: usize) -> bool {
-    qs_bump(this);
-    *fld::<usize>(this, L::QueryStateFindFirst_m_state) = index;
+    // SAFETY: same contract.
+    let state = unsafe { &mut *this.cast::<QueryStateFindFirstRepr>() };
+    state.base.bump();
+    state.m_state = index;
     false
 }
+/// # Safety
+/// As for [`query_state_find_first_match`].
 #[export_name = "_ZN5realm19QueryStateFindFirst5matchEmNS_5MixedE"]
 pub unsafe extern "C" fn query_state_find_first_match_mixed(this: *mut u8, index: usize) -> bool {
-    qs_bump(this);
-    *fld::<usize>(this, L::QueryStateFindFirst_m_state) = index;
-    false
+    // SAFETY: same contract.
+    unsafe { query_state_find_first_match(this, index) }
 }
 
-/// `std::vector<ObjKey>::push_back` (libstdc++): grow to `size + max(size, 1)`.
-unsafe fn vector_objkey_push_back(v: *mut u8, key: i64) {
-    let begin = fld::<*mut i64>(v, 0);
-    let end = fld::<*mut i64>(v, 8);
-    let cap = fld::<*mut i64>(v, 16);
-    if *end != *cap {
-        **end = key;
-        *end = (*end).add(1);
-        return;
-    }
-    let size = (*end).offset_from(*begin) as usize;
-    let len = size + size.max(1);
-    let new_begin = operator_new(len * 8) as *mut i64;
-    *new_begin.add(size) = key;
-    if size > 0 {
-        core::ptr::copy_nonoverlapping(*begin, new_begin, size);
-    }
-    if !(*begin).is_null() {
-        operator_delete(*begin as *mut u8, ((*cap).offset_from(*begin) as usize) * 8);
-    }
-    *begin = new_begin;
-    *end = new_begin.add(size + 1);
-    *cap = new_begin.add(len);
+/// `std::vector<ObjKey>` (libstdc++). `ObjKey` is one `int64_t`.
+#[repr(C)]
+struct StdVecI64 {
+    begin: *mut i64,
+    end: *mut i64,
+    cap: *mut i64,
 }
 
-#[inline]
-unsafe fn find_all_key(this: *mut u8, index: usize) -> i64 {
-    let key_values = *fld::<*const u8>(this, L::QueryStateFindFirst_m_key_values);
-    let key_offset = *fld::<u64>(this, L::QueryStateFindFirst_m_key_offset);
-    let base = if key_values.is_null() { index as u64 } else { array_unsigned_get(key_values, index) };
-    base.wrapping_add(key_offset) as i64
+impl StdVecI64 {
+    /// `push_back`: grow to `size + max(size, 1)`.
+    ///
+    /// # Safety
+    /// Needs a constructed vector whose storage came from `operator new`.
+    unsafe fn push_back(&mut self, key: i64) {
+        // SAFETY: `begin..end` is initialised and `end..cap` is spare room in one
+        // allocation, or all three are null. The new block has room for `len`
+        // elements, more than `size`, and does not overlap the old one.
+        unsafe {
+            if self.end != self.cap {
+                self.end.write(key);
+                self.end = self.end.add(1);
+                return;
+            }
+            let size = self.end.offset_from(self.begin) as usize;
+            let len = size + size.max(1);
+            let new_begin = operator_new(len * 8).cast::<i64>();
+            new_begin.add(size).write(key);
+            if size > 0 {
+                core::ptr::copy_nonoverlapping(self.begin, new_begin, size);
+            }
+            if !self.begin.is_null() {
+                operator_delete(self.begin.cast(), self.cap.offset_from(self.begin) as usize * 8);
+            }
+            self.begin = new_begin;
+            self.end = new_begin.add(size + 1);
+            self.cap = new_begin.add(len);
+        }
+    }
 }
 
 /// `bool QueryStateFindAll<std::vector<ObjKey>>::match(size_t) noexcept`
+///
+/// # Safety
+/// `this` must be a live `QueryStateFindAll<std::vector<ObjKey>>` that nothing
+/// else is using, and `index` a row its key array covers.
 #[export_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEE5matchEm"]
 pub unsafe extern "C" fn query_state_find_all_vec_match(this: *mut u8, index: usize) -> bool {
-    let (mc, limit) = qs_bump(this);
-    let key = find_all_key(this, index);
-    vector_objkey_push_back(*fld::<*mut u8>(this, L::QueryStateFindAllVec_m_keys), key);
-    limit > mc
+    // SAFETY: same contract; `m_keys` is a C++ reference to a live vector.
+    unsafe {
+        let state = &mut *this.cast::<QueryStateFindAllRepr<StdVecI64>>();
+        let go_on = state.base.bump();
+        (*state.m_keys).push_back(state.base.key(index));
+        go_on
+    }
 }
+/// # Safety
+/// As for [`query_state_find_all_vec_match`].
 #[export_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEE5matchEmNS_5MixedE"]
 pub unsafe extern "C" fn query_state_find_all_vec_match_mixed(this: *mut u8, index: usize) -> bool {
-    query_state_find_all_vec_match(this, index)
+    // SAFETY: same contract.
+    unsafe { query_state_find_all_vec_match(this, index) }
 }
 
 /// `bool QueryStateFindAll<IntegerColumn>::match(size_t) noexcept`
+///
+/// # Safety
+/// `this` must be a live `QueryStateFindAll<IntegerColumn>` that nothing else is
+/// using.
 #[export_name = "_ZN5realm17QueryStateFindAllINS_13IntegerColumnEE5matchEm"]
 pub unsafe extern "C-unwind" fn query_state_find_all_col_match(this: *mut u8, index: usize) -> bool {
-    let (mc, limit) = qs_bump(this);
-    crate::array_blobs_big::integer_column_add(*fld::<*mut u8>(this, L::QueryStateFindAllCol_m_keys), index as i64);
-    limit > mc
+    // SAFETY: same contract; `m_keys` is a C++ reference to a live column.
+    unsafe {
+        let state = &mut *this.cast::<QueryStateFindAllRepr<u8>>();
+        let go_on = state.base.bump();
+        crate::array_blobs_big::integer_column_add(state.m_keys, index as i64);
+        go_on
+    }
 }
+/// # Safety
+/// As for [`query_state_find_all_col_match`].
 #[export_name = "_ZN5realm17QueryStateFindAllINS_13IntegerColumnEE5matchEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn query_state_find_all_col_match_mixed(this: *mut u8, index: usize) -> bool {
-    query_state_find_all_col_match(this, index)
+    // SAFETY: same contract.
+    unsafe { query_state_find_all_col_match(this, index) }
 }
 
 /// `QueryStateCount` / `QueryStateFindFirst` destructors: trivial; D0 deletes.
@@ -1249,22 +1265,29 @@ pub unsafe extern "C-unwind" fn query_state_find_all_col_match_mixed(this: *mut 
 pub extern "C" fn query_state_count_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm15QueryStateCountD2Ev"]
 pub extern "C" fn query_state_count_d2(_this: *mut u8) {}
+/// # Safety
+/// `this` must come from `new QueryStateCount`; nothing may use it afterwards.
 #[export_name = "_ZN5realm15QueryStateCountD0Ev"]
 pub unsafe extern "C" fn query_state_count_d0(this: *mut u8) {
-    operator_delete(this, L::QueryStateCount_SIZE);
+    // SAFETY: the object has this size, and the caller gives it up.
+    unsafe { operator_delete(this, L::QueryStateCount_SIZE) }
 }
 #[export_name = "_ZN5realm19QueryStateFindFirstD1Ev"]
 pub extern "C" fn query_state_find_first_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm19QueryStateFindFirstD2Ev"]
 pub extern "C" fn query_state_find_first_d2(_this: *mut u8) {}
+/// # Safety
+/// `this` must come from `new QueryStateFindFirst`; nothing may use it afterwards.
 #[export_name = "_ZN5realm19QueryStateFindFirstD0Ev"]
 pub unsafe extern "C" fn query_state_find_first_d0(this: *mut u8) {
-    operator_delete(this, L::QueryStateFindFirst_SIZE);
+    // SAFETY: the object has this size, and the caller gives it up.
+    unsafe { operator_delete(this, L::QueryStateFindFirst_SIZE) }
 }
 
 pub(crate) mod rtti {
     #[repr(transparent)]
     pub struct Slot(pub *const u8);
+    // SAFETY: a slot is an immutable pointer to code or to another static.
     unsafe impl Sync for Slot {}
 
     extern "C" {

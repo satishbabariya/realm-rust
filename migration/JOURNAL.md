@@ -6101,3 +6101,33 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `handler(sel, obj)` between `__cxa_begin_catch` and `__cxa_end_catch`, and a
   cleanup pad ends the catch if the handler unwinds. The probe's `CeActive`
   case checks `std::current_exception()` inside `what()`.
+
+## Unsafe cleanup pilot: array.rs and abi/array.rs
+
+Not a port: the same unit, rewritten so that the format decisions are safe Rust.
+The rules are in `.claude/rules/unsafe-rust.md`.
+
+- `format.rs` (new, `#![forbid(unsafe_code)]`) holds the node header, the element
+  packing, widening and the searches, over byte slices. It needs no C++, so
+  `cargo test` and Miri run it directly.
+- `abi/array.rs` names the C++ fields through a `#[repr(C)]` `ArrayRepr`, checked
+  against `layout.rs`, and turns node memory into slices once. It defines what
+  *valid*, *attached* and *writable* mean for the safety comments.
+- A read view is as long as the elements in use, rounded up to 8. A write view is
+  as long as the header's capacity. The capacity bytes are only real for a
+  writable node: in the file they hold the checksum `"AAAA"`, so never read them
+  before `copy_on_write`.
+- **Bug found by the bounds checks.** `ArrayMixed::erase(ndx)` also erases from
+  its keys array, which can end before `ndx`. `Array::move` then gets `begin >
+  end`. The C++ passes a negative count to `std::copy_n`, which copies nothing.
+  The first port passed the same count to `ptr::copy` as a `usize`, an
+  out-of-bounds copy of almost 2^64 bytes that happened not to crash. It now
+  copies nothing. No trace reaches this; `dictionary_checks` in the unwind probe
+  does. The C++ still shrinks the keys array by one afterwards, and so does the
+  Rust.
+- Speed against the old build, on two throwaway traces (30,000 rows with 200 range
+  queries, and 150,000 random list inserts): within 2% on both.
+- Negative controls: 5 of 5 caught. Widening from the bottom up, a short sub-byte
+  mask and an unrounded payload length fail the unit tests and diff-test. Keeping
+  the width after `truncate(0)` fails diff-test. An off-by-one `upper_bound_int`
+  is not caught by diff-test, only by the unwind probe.
