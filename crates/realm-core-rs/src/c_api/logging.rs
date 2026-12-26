@@ -184,12 +184,12 @@ pub unsafe extern "C" fn realm_set_log_level(level: i32) {
 }
 
 /// The default logger's threshold for `cat` (`get_level_threshold`, inline):
-/// `m_level_thresholds[cat.get_index()]`.
+/// `m_level_thresholds[cat.get_index()]`, a relaxed atomic load.
 unsafe fn default_threshold(cat: *const u8) -> i32 {
     let logger = (*logger_get_default_logger())[0];
-    let thresholds = *fld::<*const u32>(logger, L::Logger_m_level_thresholds);
+    let thresholds = *fld::<*const core::sync::atomic::AtomicI32>(logger, L::Logger_m_level_thresholds);
     let idx = *fld::<usize>(cat, L::LogCategory_m_index);
-    core::ptr::read_volatile(thresholds.add(idx)) as i32
+    (*thresholds.add(idx)).load(core::sync::atomic::Ordering::Relaxed)
 }
 
 unsafe fn category_named(name: *const u8) -> *mut u8 {
