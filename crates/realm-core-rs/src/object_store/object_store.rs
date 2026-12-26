@@ -25,6 +25,26 @@ use crate::exceptions::{exception_d2, logic_error_c2};
 use crate::serializer::{s_append, s_bytes, throw_stale_accessor};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null;
+use crate::cluster_tree::tree_get as cluster_tree_get_ndx;
+use crate::group::{
+    do_get_table as group_do_get_table, group_key2ndx_checked, group_size,
+    remove_table_by_key as group_remove_table, table_key_iterator_deref, table_key_iterator_inc,
+    validate_primary_columns as group_validate_primary_columns,
+};
+use crate::obj::get_t_int as obj_get_int;
+use crate::obj::set::set_int64 as obj_set_int;
+use crate::object_store::object_schema::{object_schema_d1, object_type_print};
+use crate::object_store::schema::{schema_d1, schema_vector_c1 as schema_from_vec};
+use crate::table::columns::remove_column as table_remove_column;
+use crate::table::index::{
+    add_search_index as table_add_search_index, remove_search_index as table_remove_search_index,
+};
+use crate::table::misc::set_table_type as table_set_table_type;
+use crate::table::nullability::set_nullability as table_set_nullability;
+use crate::table::objects::{
+    create_object as table_create_object, set_primary_key_column as table_set_primary_key_column,
+};
+use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -93,94 +113,44 @@ const _: () = assert!(core::mem::size_of::<StdFunction>() == L::StdFunction_SIZE
 extern "C-unwind" {
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(g: *mut u8, ndx: usize) -> *mut u8;
     #[link_name = "_ZN5realm5Group12do_add_tableENS_10StringDataENS_5Table4TypeEb"]
     fn group_do_add_table(g: *mut u8, name: StringData, table_type: i32, do_repl: u32) -> *mut u8;
     #[link_name = "_ZN5realm5Group26add_table_with_primary_keyENS_10StringDataENS_8DataTypeES1_bNS_5Table4TypeE"]
     fn group_add_table_with_primary_key(g: *mut u8, name: StringData, pk_type: i32, pk_name: StringData, nullable: u32, table_type: i32) -> TableRef;
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(g: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12remove_tableENS_8TableKeyE"]
-    fn group_remove_table(g: *mut u8, key: u32);
-    #[link_name = "_ZNK5realm5Group4sizeEv"]
-    fn group_size(g: *const u8) -> usize;
-    #[link_name = "_ZN5realm5Group24validate_primary_columnsEv"]
-    fn group_validate_primary_columns(g: *mut u8);
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(alloc: *mut u8) -> u64;
     #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
     fn ass_find_first(a: *const u8, value: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZN5realm16TableKeyIteratordeEv"]
-    fn table_key_iterator_deref(it: *mut u8) -> u32;
-    #[link_name = "_ZN5realm16TableKeyIteratorppEv"]
-    fn table_key_iterator_inc(it: *mut u8) -> *mut u8;
-
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRef) -> *mut u8;
 
     #[link_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
     fn table_add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, collection: OptCollectionType, key_type: i32) -> i64;
     #[link_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
     fn table_add_link_column(t: *mut u8, target: *mut u8, name: StringData, collection: OptCollectionType, key_type: i32) -> i64;
-    #[link_name = "_ZN5realm5Table16add_search_indexENS_6ColKeyENS_9IndexTypeE"]
-    fn table_add_search_index(t: *mut u8, col: i64, ty: i32);
-    #[link_name = "_ZN5realm5Table19remove_search_indexENS_6ColKeyE"]
-    fn table_remove_search_index(t: *mut u8, col: i64);
-    #[link_name = "_ZN5realm5Table13remove_columnENS_6ColKeyE"]
-    fn table_remove_column(t: *mut u8, col: i64);
-    #[link_name = "_ZN5realm5Table15set_nullabilityENS_6ColKeyEbb"]
-    fn table_set_nullability(t: *mut u8, col: i64, nullable: u32, throw_on_null: u32) -> i64;
-    #[link_name = "_ZN5realm5Table22set_primary_key_columnENS_6ColKeyE"]
-    fn table_set_primary_key_column(t: *mut u8, col: i64);
-    #[link_name = "_ZN5realm5Table14set_table_typeENS0_4TypeEb"]
-    fn table_set_table_type(t: *mut u8, ty: u32, handle_backlinks: u32);
     #[link_name = "_ZN5realm5Table13rename_columnENS_6ColKeyENS_10StringDataE"]
     fn table_rename_column(t: *mut u8, col: i64, name: StringData);
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(t: *const u8, name: StringData) -> i64;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-    fn table_create_object(ret: *mut ObjBuf, t: *mut u8, key: i64, values: *const u8) -> *mut ObjBuf;
-
-    #[link_name = "_ZNK5realm11ClusterTree3getEmRNS_6ObjKeyE"]
-    fn cluster_tree_get_ndx(ret: *mut State, tree: *const u8, ndx: usize, k: *mut i64) -> *mut State;
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut ObjBuf, t: TableRef, mem: MemRef, key: i64, row: usize);
     #[link_name = "_ZNK5realm3Obj14get_column_keyENS_10StringDataE"]
     fn obj_get_column_key(o: *const ObjBuf, name: StringData) -> i64;
-    #[link_name = "_ZNK5realm3Obj3getIlEET_NS_6ColKeyE"]
-    fn obj_get_int(o: *const ObjBuf, col: i64) -> i64;
-    #[link_name = "_ZN5realm3Obj3setIlEERS0_NS_6ColKeyET_b"]
-    fn obj_set_int(o: *mut ObjBuf, col: i64, v: i64, is_default: u32) -> *mut ObjBuf;
 
     #[link_name = "_ZN5realm12ObjectSchemaC1ERKNS_5GroupENS_10StringDataENS_8TableKeyE"]
     fn object_schema_from_group(this: *mut u8, g: *const u8, name: StringData, key: u32);
-    #[link_name = "_ZN5realm12ObjectSchemaD1Ev"]
-    fn object_schema_d1(this: *mut u8);
     #[link_name = "_ZN5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
     fn os_property_for_name(os: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
     fn os_property_for_name_const(os: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZN5realm6SchemaC1ESt6vectorINS_12ObjectSchemaESaIS2_EE"]
-    fn schema_from_vec(this: *mut u8, v: *mut u8);
-    #[link_name = "_ZN5realm6SchemaD1Ev"]
-    fn schema_d1(this: *mut u8);
     #[link_name = "_ZNK5realm6Schema7compareERKS0_NS_10SchemaModeEb"]
     fn schema_compare(ret: *mut u8, this: *const u8, target: *const u8, mode: u32, include_table_removals: u32);
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
     fn schema_find(this: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
     fn schema_find_const(this: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZN5realmlsERSoNS_12ObjectSchema10ObjectTypeE"]
-    fn object_type_print(os: *mut u8, ty: u32) -> *mut u8;
 
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
@@ -357,7 +327,7 @@ unsafe fn table_get_object_at(ret: *mut ObjBuf, t: *const u8, ndx: usize) {
     let tree = t.add(L::Table_m_clusters);
     let mut k: i64 = NULL_OBJ_KEY;
     let mut st = State { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-    cluster_tree_get_ndx(&mut st, tree, ndx, &mut k);
+    cluster_tree_get_ndx((&raw mut st).cast(), tree, ndx, &mut k);
     let index = st.index;
     let tr = cluster_tree_get_table_ref(tree);
     obj_ctor(ret, tr, MemRef { addr: st.mem_addr, r#ref: st.mem_ref }, k, index);
@@ -426,29 +396,29 @@ impl Drop for PropertyGuard {
 /// `create_metadata_tables(group)`
 unsafe fn create_metadata_tables(g: *mut u8) {
     let meta = group_get_or_add_table(g, sd(METADATA_TABLE), TABLE_TOP_LEVEL);
-    let t = table_ref_arrow(&meta);
+    let t = table_ref_arrow((&raw const meta).cast());
     if rd::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) == 0 {
-        let t = table_ref_arrow(&meta);
+        let t = table_ref_arrow((&raw const meta).cast());
         table_add_column(t, TYPE_INT, sd(VERSION_COLUMN), 0, NO_COLLECTION, TYPE_STRING);
-        let t = table_ref_arrow(&meta);
+        let t = table_ref_arrow((&raw const meta).cast());
         // create_object(ObjKey(), FieldValues{}): an empty vector, freed if
         // it ever held storage.
         let values = [0u64; 3];
         let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
-        table_create_object(obj.as_mut_ptr(), t, NULL_OBJ_KEY, values.as_ptr().cast());
+        table_create_object(obj.as_mut_ptr().cast(), t, NULL_OBJ_KEY, values.as_ptr().cast());
         let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
-        obj_set_int(obj.as_mut_ptr(), col, NOT_VERSIONED as i64, 0);
+        obj_set_int(obj.as_mut_ptr().cast(), col, NOT_VERSIONED as i64, 0);
     }
 }
 
 /// `set_schema_version(group, version)` (the file-local one)
 unsafe fn set_version(g: *mut u8, version: u64) {
     let t = group_get_table_by_name(g, sd(METADATA_TABLE));
-    let tp = table_ref_arrow(&t);
+    let tp = table_ref_arrow((&raw const t).cast());
     let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
     table_get_object_at(obj.as_mut_ptr(), tp, 0);
     let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
-    obj_set_int(obj.as_mut_ptr(), col, version as i64, 0);
+    obj_set_int(obj.as_mut_ptr().cast(), col, version as i64, 0);
 }
 
 /// `to_core_type(PropertyType)`
@@ -501,7 +471,7 @@ unsafe fn add_column(g: *mut u8, table: *mut u8, p: *const u8) -> i64 {
         table_name_into(n, sd_of(p.add(P_OBJECT_TYPE)));
         let _g = OnDrop(|| std_string_dispose(n));
         let link_table = group_get_table_by_name(g, sd_of(n));
-        let target = table_ref_deref(&link_table);
+        let target = table_ref_deref((&raw const link_table).cast());
         table_add_link_column(table, target, sd_of(p.add(P_NAME)), collection, TYPE_STRING)
     } else {
         let key = table_add_column(table, to_core_type(t), sd_of(p.add(P_NAME)), is_nullable(t) as u32, collection, TYPE_STRING);
@@ -554,7 +524,7 @@ unsafe fn add_initial_columns(g: *mut u8, os: *const u8) {
     let persisted = os.add(OS_PERSISTED);
     let (mut p, e) = (vbegin(persisted) as *const u8, vend(persisted) as *const u8);
     while p != e {
-        add_column(g, table_ref_deref(&table), p);
+        add_column(g, table_ref_deref((&raw const table).cast()), p);
         p = p.add(PROPERTY_SIZE);
     }
 }
@@ -610,7 +580,7 @@ impl TableHelper {
             self.table = table_for_object_type_mut(self.group, sd_of(os.add(OS_NAME)));
             self.current = os;
         }
-        table_ref_deref(&self.table)
+        table_ref_deref((&raw const self.table).cast())
     }
 }
 
@@ -632,15 +602,15 @@ pub unsafe extern "C-unwind" fn get_schema_version(g: *const u8) -> u64 {
     if !crate::table_ref::const_table_ref_bool((&raw const t).cast()) {
         return NOT_VERSIONED;
     }
-    let tp = const_table_ref_arrow(&t);
+    let tp = const_table_ref_arrow((&raw const t).cast());
     if rd::<usize>(tp, L::Table_m_spec + L::Spec_m_num_public_columns) == 0 {
         return NOT_VERSIONED;
     }
-    let tp = const_table_ref_arrow(&t);
+    let tp = const_table_ref_arrow((&raw const t).cast());
     let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
     table_get_object_at(obj.as_mut_ptr(), tp, 0);
     let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
-    obj_get_int(obj.as_ptr(), col) as u64
+    obj_get_int(obj.as_ptr().cast(), col) as u64
 }
 
 /// `static StringData ObjectStore::object_type_for_table_name(StringData)`
@@ -1082,7 +1052,7 @@ unsafe fn apply_post_migration_changes(g: *mut u8, changes: *const u8, initial_s
                     }
                 }
                 let t = table_for_object_type_mut(g, sd_of(os.add(OS_NAME)));
-                table_remove_column(table_ref_arrow(&t), rd::<i64>(a, P_COLUMN_KEY));
+                table_remove_column(table_ref_arrow((&raw const t).cast()), rd::<i64>(a, P_COLUMN_KEY));
             }
             CHANGE_PRIMARY_KEY => {
                 let t = table.get(os);
@@ -1367,11 +1337,11 @@ pub unsafe extern "C-unwind" fn set_schema_keys(g: *const u8, schema: *mut u8) {
     while os != e {
         let table = table_for_object_type_mut(g as *mut u8, sd_of(os.add(OS_NAME)));
         if crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
-            wr::<u32>(os, OS_TABLE_KEY, table_key(const_table_ref_arrow(&table)));
+            wr::<u32>(os, OS_TABLE_KEY, table_key(const_table_ref_arrow((&raw const table).cast())));
             let persisted = os.add(OS_PERSISTED);
             let (mut p, pe) = (vbegin(persisted), vend(persisted));
             while p != pe {
-                let t = const_table_ref_arrow(&table);
+                let t = const_table_ref_arrow((&raw const table).cast());
                 wr::<i64>(p, P_COLUMN_KEY, table_get_column_key(t, sd_of(p.add(P_NAME))));
                 p = p.add(PROPERTY_SIZE);
             }
@@ -1385,7 +1355,7 @@ pub unsafe extern "C-unwind" fn set_schema_keys(g: *const u8, schema: *mut u8) {
 pub unsafe extern "C-unwind" fn delete_data_for_object(g: *mut u8, object_type: StringData) {
     let table = table_for_object_type_mut(g, object_type);
     if crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
-        group_remove_table(g, table_key(table_ref_arrow(&table)));
+        group_remove_table(g, table_key(table_ref_arrow((&raw const table).cast())));
     }
 }
 
@@ -1395,11 +1365,11 @@ pub unsafe extern "C-unwind" fn is_empty(g: *const u8) -> bool {
     let mut empty = true;
     for_each_table_key(g, |key| {
         let table = group_get_table_by_key(g, key);
-        let object_type = sd_bytes(object_type_for_table_name(table_get_name(const_table_ref_arrow(&table))));
+        let object_type = sd_bytes(object_type_for_table_name(table_get_name(const_table_ref_arrow((&raw const table).cast()))));
         if object_type.is_empty() || object_type.starts_with(b"__") {
             return true;
         }
-        let t = const_table_ref_arrow(&table);
+        let t = const_table_ref_arrow((&raw const table).cast());
         if rd::<usize>(t, L::Table_m_clusters + L::ClusterTree_m_size) != 0 {
             empty = false;
             return false;
@@ -1447,7 +1417,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     }
     let mut osb = [0u64; OS_SIZE / 8];
     let table_os = osb.as_mut_ptr() as *mut u8;
-    object_schema_from_group(table_os, g, object_type, table_key(table_ref_arrow(&table)));
+    object_schema_from_group(table_os, g, object_type, table_key(table_ref_arrow((&raw const table).cast())));
     let _gos = OnDrop(|| object_schema_d1(table_os));
     let old_property = os_property_for_name(table_os, old_name);
     if old_property.is_null() {
@@ -1460,7 +1430,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     let new_property = os_property_for_name(table_os, new_name);
     if new_property.is_null() {
         // Renaming to an intermediate property of a multi-version migration.
-        table_rename_column(table_ref_arrow(&table), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
+        table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
         return;
     }
     let (ot, nt) = (prop_type(old_property), prop_type(new_property));
@@ -1486,8 +1456,8 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
             &[sdp(object_type), sdp(old_name), sdp(new_name)],
         );
     }
-    table_remove_column(table_ref_arrow(&table), rd::<i64>(new_property, P_COLUMN_KEY));
-    table_rename_column(table_ref_arrow(&table), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
+    table_remove_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(new_property, P_COLUMN_KEY));
+    table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
     let prop = os_property_for_name(target, new_name);
     if !prop.is_null() {
         wr::<i64>(prop, P_COLUMN_KEY, rd::<i64>(old_property, P_COLUMN_KEY));
@@ -1499,7 +1469,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
         // make_property_optional(*table, prop) takes another copy.
         let mut slot2 = core::mem::MaybeUninit::uninit();
         let p2 = PropertyCopy::new(&mut slot2, p.ptr());
-        make_property_optional(table_ref_deref(&table), p2.ptr());
+        make_property_optional(table_ref_deref((&raw const table).cast()), p2.ptr());
     }
 }
 

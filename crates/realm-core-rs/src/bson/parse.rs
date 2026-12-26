@@ -28,25 +28,20 @@ use crate::to_json::parse::{accept as json_accept, parse_k, Mode};
 use crate::unicode::{std_string_dispose, std_string_from_bytes, StringDataV};
 use core::ffi::c_char;
 use core::ptr::null_mut;
+use crate::base64::base64_decode_to_vector;
+use crate::bson_regex::regex_c1_str as regex_ctor;
+use crate::object_id::ctor_from_string_c1 as object_id_from_sd;
+use crate::terminate::terminate as util_terminate;
+use crate::uuid::ctor_c1 as uuid_from_sd;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
     fn decimal128_from_sd(this: *mut u8, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm8ObjectIdC1ENS_10StringDataE"]
-    fn object_id_from_sd(this: *mut u8, sd: StringDataV);
-    #[link_name = "_ZN5realm4UUIDC1ENS_10StringDataE"]
-    fn uuid_from_sd(this: *mut u8, sd: StringDataV);
-    #[link_name = "_ZN5realm4bson17RegularExpressionC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKS7_"]
-    fn regex_ctor(this: *mut u8, pattern: *mut u8, options: *const u8);
-    #[link_name = "_ZN5realm4util23base64_decode_to_vectorENS0_4SpanIKcLm18446744073709551615EEE"]
-    fn base64_decode_to_vector(out: *mut u8, p: *const u8, n: usize) -> *mut u8;
     #[link_name = "_ZSt24__throw_invalid_argumentPKc"]
     fn throw_invalid_argument(what: *const c_char) -> !;
     #[link_name = "_ZSt20__throw_out_of_rangePKc"]
     fn throw_out_of_range(what: *const c_char) -> !;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 #[allow(clashing_extern_declarations)]
 extern "C" {
@@ -751,7 +746,7 @@ unsafe fn parse_oid(out: *mut u8, j: *const J) {
     let p = s_ptr(s.p());
     let sd = StringDataV { data: p, size: strlen(p.cast()) };
     let mut oid = [0u8; 12];
-    object_id_from_sd(oid.as_mut_ptr(), sd);
+    object_id_from_sd(oid.as_mut_ptr().cast(), sd);
     set_ty(out, T_OBJECT_ID);
     core::ptr::copy_nonoverlapping(oid.as_ptr(), val(out), 12);
 }
@@ -835,7 +830,7 @@ unsafe fn parse_uuid(out: *mut u8, j: *const J) {
     get_string!(s, j);
     let b = s.bytes();
     let mut u = [0u8; 16];
-    uuid_from_sd(u.as_mut_ptr(), StringDataV { data: b.as_ptr(), size: b.len() });
+    uuid_from_sd(u.as_mut_ptr().cast(), StringDataV { data: b.as_ptr(), size: b.len() });
     set_ty(out, T_UUID);
     core::ptr::copy_nonoverlapping(u.as_ptr(), val(out), 16);
 }

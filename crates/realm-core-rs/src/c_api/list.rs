@@ -41,6 +41,7 @@ use crate::object_store::list::{
 };
 use crate::object_store::object::{object_c1_move, object_c1_obj, object_d1};
 use core::mem::{offset_of, size_of, MaybeUninit};
+use crate::terminate::terminate;
 
 pub(super) const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
 /// `sizeof(List)` and `sizeof(object_store::Dictionary)`.
@@ -146,8 +147,6 @@ extern "C-unwind" {
 
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_4ListEEET_RKSt10shared_ptrINS_5RealmEE"]
     fn tsr_resolve_list(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 extern "C" {

@@ -44,6 +44,24 @@ use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, const_table_
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use super::hashtable as ht;
 use core::sync::atomic::{AtomicBool, Ordering};
+use crate::obj::path::get_id as obj_get_id;
+use crate::object_store::collection_notifier::{
+    any_related_table_was_modified, collection_notifier_ctor, collection_notifier_dtor,
+    collection_notifier_is_alive as is_alive, collection_notifier_lock_target as lock_target,
+    collection_notifier_release_data,
+    collection_notifier_report_collection_root_is_deleted as report_collection_root_is_deleted,
+    collection_notifier_source_shared_group as source_shared_group,
+    notifier_run_logger_ctor_c1 as notifier_run_logger_ctor, update_related_tables,
+};
+use crate::query::inline::{ordering_d1, table_view_d1};
+use crate::query::q::{
+    query_copy_c1 as query_copy, query_d1, query_move_assign, query_move_c1 as query_move,
+};
+use crate::query::q_exec::{
+    get_description_safe as query_get_description_safe,
+    sync_view_if_needed as query_sync_view_if_needed,
+};
+use crate::transaction::duplicate as transaction_duplicate;
 
 core::arch::global_asm!(include_str!("results_notifier_rtti.s"), options(att_syntax));
 
@@ -175,40 +193,16 @@ const TABLE_KEY: usize = L::Table_m_key;
 const TCI_TABLES: usize = 0x18;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierC2ESt10shared_ptrINS_5RealmEE"]
-    fn collection_notifier_ctor(this: *mut u8, realm: *mut [usize; 2]);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierD2Ev"]
-    fn collection_notifier_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier12release_dataEv"]
-    fn collection_notifier_release_data(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier21update_related_tablesERKNS_5TableE"]
-    fn update_related_tables(this: *mut u8, table: *const u8);
     #[link_name = "_ZN5realm5_impl18CollectionNotifier24get_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
     fn get_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier33report_collection_root_is_deletedEv"]
-    fn report_collection_root_is_deleted(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl17NotifierRunLoggerC1EPNS_4util6LoggerESt17basic_string_viewIcSt11char_traitsIcEES8_"]
-    fn notifier_run_logger_ctor(this: *mut u8, logger: *mut u8, name_len: usize, name: *const u8, desc_len: usize, desc: *const u8);
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier8is_aliveEv"]
-    fn is_alive(this: *const u8) -> bool;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier11lock_targetEv"]
-    fn lock_target(ret: *mut UniqueLock, this: *mut u8) -> *mut UniqueLock;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier19source_shared_groupEv"]
-    fn source_shared_group(this: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier30any_related_table_was_modifiedERKNS0_21TransactionChangeInfoE"]
-    fn any_related_table_was_modified(this: *const u8, info: *const u8) -> bool;
     #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
     fn realm_read_transaction_version(realm: *const u8) -> super::object::VersionId;
     #[link_name = "_ZNK5realm7Results9get_queryEv"]
     fn results_get_query(ret: *mut u8, results: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm7Results17is_in_table_orderEv"]
     fn results_is_in_table_order(results: *const u8) -> bool;
-    #[link_name = "_ZNK5realm3Obj6get_idB5cxx11Ev"]
-    fn obj_get_id(ret: *mut u8, this: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
-    #[link_name = "_ZN5realm11Transaction9duplicateEv"]
-    fn transaction_duplicate(ret: *mut [usize; 2], tr: *mut u8) -> *mut [usize; 2];
     /// Weak (dictionary.rs marks it): defined by other object-store members.
     #[link_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
     fn transaction_advance_read_null(tr: *mut u8, observer: *mut u8, version: u64, index: u64);
@@ -218,22 +212,6 @@ extern "C-unwind" {
     fn tr_import_query(ret: *mut *mut u8, tr: *mut u8, q: *mut u8, policy: i32) -> *mut *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
     fn tr_import_tv(ret: *mut *mut u8, tr: *mut u8, tv: *mut u8, policy: i32) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm5Query19sync_view_if_neededEv"]
-    fn query_sync_view_if_needed(ret: *mut u8, q: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query20get_description_safeB5cxx11Ev"]
-    fn query_get_description_safe(ret: *mut u8, q: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryC1EOS0_"]
-    fn query_move(q: *mut u8, src: *mut u8);
-    #[link_name = "_ZN5realm5QueryaSEOS0_"]
-    fn query_move_assign(q: *mut u8, src: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(q: *mut u8);
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(p: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrderingD1Ev"]
-    fn ordering_d1(this: *mut u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
@@ -342,7 +320,7 @@ impl Drop for UniqueLock {
 }
 unsafe fn lock_target_of(this: *mut u8) -> UniqueLock {
     let mut l = core::mem::MaybeUninit::<UniqueLock>::uninit();
-    lock_target(l.as_mut_ptr(), this);
+    lock_target(l.as_mut_ptr().cast(), this);
     l.assume_init()
 }
 
@@ -1074,7 +1052,7 @@ pub unsafe extern "C-unwind" fn results_notifier_do_prepare_handover(this: *mut 
     if const_table_ref_bool(this.add(RN_RUN_TV + TV_TABLE).cast()) {
         if rd::<*mut u8>(this, RN_HANDOVER_TR).is_null() {
             let mut tmp = [0usize; 2];
-            transaction_duplicate(&mut tmp, sg);
+            transaction_duplicate((&raw mut tmp).cast(), sg);
             sp_move_assign(this.add(RN_HANDOVER_TR), tmp);
         }
         // m_handover_tv = m_run_tv.clone_for_handover(m_handover_transaction.get(), PayloadPolicy::Move);
@@ -1124,7 +1102,7 @@ pub unsafe extern "C-unwind" fn results_notifier_prepare_to_deliver(this: *mut u
         transaction_advance_read_null(delivered, core::ptr::null_mut(), v, i);
     } else {
         let mut tmp = [0usize; 2];
-        transaction_duplicate(&mut tmp, handover);
+        transaction_duplicate((&raw mut tmp).cast(), handover);
         sp_move_assign(this.add(RN_DELIVERED_TR), tmp);
     }
     let mut tv: *mut u8 = core::ptr::null_mut();
@@ -1248,7 +1226,7 @@ pub unsafe extern "C-unwind" fn list_results_notifier_ctor2(this: *mut u8, targe
         // m_description = util::format("%1 %2%3%4", m_list->get_collection_type(),
         //                              m_list->get_obj().get_id(), path, sort_order);
         let mut id = StdStringObj::new();
-        obj_get_id(id.ptr(), cb_get_obj(list(this)));
+        obj_get_id(id.ptr(), cb_get_obj(list(this)).cast());
         id.constructed(std_string_dispose);
         let ct = cb_get_collection_type(list(this));
         let mut desc = StdStringObj::new();

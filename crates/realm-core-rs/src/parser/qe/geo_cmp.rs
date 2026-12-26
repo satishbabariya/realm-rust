@@ -20,6 +20,13 @@ use crate::to_string::{
     destroy_stringstream, release_stringstream_buf, stringstream_ctor, stringstream_str, Ostream, STRINGSTREAM_WORDS,
 };
 use crate::unicode::std_string_dispose;
+use crate::exceptions::invalid_argument_c1;
+use crate::geospatial::{
+    error_info_unbind_ptr, geo_region_c1, geo_region_contains, geo_region_d1,
+    geo_region_get_conversion_status, geospatial_ostream_insert, geospatial_point_from_obj,
+};
+use crate::query::q::query_c1_expr as query_from_expression;
+use crate::to_string::{format as util_format, printable_ctor_c1 as printable_from_string_data};
 
 const GWC_LM: usize = 8;
 const GWC_GEO: usize = 0xd8;
@@ -72,32 +79,10 @@ extern "C-unwind" {
     static TYPEINFO_INVALID_ARGUMENT: u8;
     #[link_name = "_ZTISt13runtime_error"]
     static TYPEINFO_STD_RUNTIME_ERROR: u8;
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
-    #[link_name = "_ZN5realm5QueryC1ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
-    fn query_from_expression(this: *mut u8, expr: *mut *mut u8);
-    #[link_name = "_ZN5realm9GeoRegionC1ERKNS_10GeospatialE"]
-    fn geo_region_c1(this: *mut u8, geo: *const u8);
-    #[link_name = "_ZN5realm9GeoRegionD1Ev"]
-    fn geo_region_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm9GeoRegion21get_conversion_statusEv"]
-    fn geo_region_get_conversion_status(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm9GeoRegion8containsERKSt8optionalINS_8GeoPointEE"]
-    fn geo_region_contains(this: *const u8, point: *const u8) -> bool;
-    #[link_name = "_ZN5realm10Geospatial14point_from_objERKNS_3ObjENS_6ColKeyES4_"]
-    fn geospatial_point_from_obj(ret: *mut u8, obj: *const u8, type_col: i64, coords_col: i64) -> *mut u8;
-    #[link_name = "_ZN5realmlsERSoRKNS_10GeospatialE"]
-    fn geospatial_ostream_insert(os: *mut Ostream, geo: *const u8) -> *mut Ostream;
-    #[link_name = "_ZNK5realm6Status9ErrorInfo10unbind_ptrEv"]
-    fn error_info_unbind_ptr(this: *mut u8);
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> crate::array_string_short::StringData;
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_from_string_data(this: *mut u8, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(ret: *mut u8, fmt: *const u8, list: *const Printable, len: usize) -> *mut u8;
 }
 
 extern "C" {
@@ -195,7 +180,7 @@ unsafe fn check_conversion(this: *const u8) {
         p_string(reason),
     ];
     let mut msg = StdStringObj::new();
-    util_format(msg.ptr(), c"Invalid region in GEOWITHIN query for parameter '%1': '%2'".as_ptr().cast(), args.as_ptr(), 2);
+    util_format(msg.ptr(), c"Invalid region in GEOWITHIN query for parameter '%1': '%2'".as_ptr().cast(), args.as_ptr().cast(), 2);
     msg.constructed(std_string_dispose);
     let m = s_bytes(msg.ptr());
     invalid_argument_c1(pe.ptr(), rd::<i32>(status, 4), m.len(), m.as_ptr());
@@ -292,7 +277,7 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
         desc.constructed(std_string_dispose);
         let args = [p_string(s_bytes(desc.ptr()))];
         let mut msg = StdStringObj::new();
-        util_format(msg.ptr(), c"Query '%1' links to data in the wrong format for a geoWithin query".as_ptr().cast(), args.as_ptr(), 1);
+        util_format(msg.ptr(), c"Query '%1' links to data in the wrong format for a geoWithin query".as_ptr().cast(), args.as_ptr().cast(), 1);
         msg.constructed(std_string_dispose);
         std_runtime_error_c1(pe.ptr(), msg.ptr());
         msg.destroy();
@@ -312,7 +297,7 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
             c"A GEOWITHIN query can only operate on a link to an embedded class but '%1' is at the top level"
                 .as_ptr()
                 .cast(),
-            &arg,
+            (&raw const arg).cast(),
             1,
         );
         msg.constructed(std_string_dispose);

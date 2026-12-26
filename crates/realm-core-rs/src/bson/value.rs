@@ -19,6 +19,7 @@ use crate::cxx::{operator_delete, operator_new};
 use crate::serializer::{s_bytes, s_move_construct};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null_mut;
+use crate::bson_regex::{regex_options, regex_pattern};
 
 // `Bson::Type`
 pub(crate) const T_NULL: u32 = 0;
@@ -76,10 +77,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm10Decimal128eqERKS0_"]
     fn decimal128_eq(a: *const u8, b: *const u8) -> bool;
-    #[link_name = "_ZNK5realm4bson17RegularExpression7patternB5cxx11Ev"]
-    fn regex_pattern(ret: *mut u8, re: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4bson17RegularExpression7optionsEv"]
-    fn regex_options(re: *const u8) -> i32;
 }
 
 /// `std::pair<bool, std::size_t>`, returned in registers.

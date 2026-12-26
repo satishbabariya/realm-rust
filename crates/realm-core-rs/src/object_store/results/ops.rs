@@ -17,6 +17,26 @@ use crate::sort_descriptor::{bv_deallocate, bv_push_back, bv_reserve, veck_destr
 use crate::string_data::StringData;
 use core::mem::MaybeUninit;
 use core::ptr::null_mut;
+use crate::lst::links::lnklst_remove_all_target_rows as lnk_lst_remove_all_target_rows;
+use crate::object_store::object_schema::{
+    property_for_name_const as property_for_name,
+    property_for_public_name_const as property_for_public_name,
+};
+use crate::object_store::results::access::{results_get_object_schema, results_get_type};
+use crate::object_store::results_notifier::{
+    list_results_notifier_ctor1 as list_results_notifier_ctor,
+    results_notifier_ctor1 as results_notifier_ctor,
+};
+use crate::object_store::shared_realm::{
+    can_deliver_notifications as realm_can_deliver_notifications, transaction as realm_transaction,
+};
+use crate::query::q::query_and_query_move as query_and_query;
+use crate::query::q_exec::find_all as query_find_all;
+use crate::set::lnkset_remove_all_target_rows as lnk_set_remove_all_target_rows;
+use crate::sort_descriptor::ordering_will_apply_limit;
+use crate::table::objects::clear as table_clear;
+use crate::table_ref::const_table_ref_deref;
+use crate::table_view::table_view_clear;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -28,36 +48,12 @@ extern "C-unwind" {
     fn query_ctor_obj_list(q: *mut u8, t: TableRefRepr, list: *mut *mut u8);
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefESt10unique_ptrINS_9TableViewESt14default_deleteIS3_EE"]
     fn query_ctor_table_view(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8);
-    #[link_name = "_ZNK5realm5Query8find_allEm"]
-    fn query_find_all(ret: *mut u8, q: *const u8, limit: usize) -> *mut u8;
     #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
     fn table_view_sync_if_needed(tv: *const u8) -> u64;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(t: *const TableRefRepr) -> *mut u8;
-    #[link_name = "_ZN5realm5Table5clearEv"]
-    fn table_clear(t: *mut u8);
-    #[link_name = "_ZN5realm9TableView5clearEv"]
-    fn table_view_clear(tv: *mut u8);
-    #[link_name = "_ZN5realm6LnkLst22remove_all_target_rowsEv"]
-    fn lnk_lst_remove_all_target_rows(l: *mut u8);
-    #[link_name = "_ZN5realm6LnkSet22remove_all_target_rowsEv"]
-    fn lnk_set_remove_all_target_rows(s: *mut u8);
-    #[link_name = "_ZNK5realm18DescriptorOrdering16will_apply_limitEv"]
-    fn ordering_will_apply_limit(o: *const u8) -> bool;
-    #[link_name = "_ZN5realm5Query9and_queryEOS0_"]
-    fn query_and_query(q: *mut u8, other: *mut u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool) -> bool;
-    #[link_name = "_ZNK5realm5Realm25can_deliver_notificationsEv"]
-    fn realm_can_deliver_notifications(r: *const u8) -> bool;
-    #[link_name = "_ZN5realm5_impl15ResultsNotifierC1ERNS_7ResultsE"]
-    fn results_notifier_ctor(n: *mut u8, r: *mut u8);
-    #[link_name = "_ZN5realm5_impl19ListResultsNotifierC1ERNS_7ResultsE"]
-    fn list_results_notifier_ctor(n: *mut u8, r: *mut u8);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
     fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
     fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
@@ -66,16 +62,8 @@ extern "C-unwind" {
     fn tr_import_query(ret: *mut *mut u8, tr: *mut u8, q: *mut u8, policy: i32) -> *mut *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
     fn tr_import_tv(ret: *mut *mut u8, tr: *mut u8, tv: *mut u8, policy: i32) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm12ObjectSchema24property_for_public_nameENS_10StringDataE"]
-    fn property_for_public_name(os: *const u8, data: *const u8, size: usize) -> *const u8;
-    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn property_for_name(os: *const u8, data: *const u8, size: usize) -> *const u8;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
     fn schema_find(s: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm7Results17get_object_schemaEv"]
-    fn results_get_object_schema(r: *const u8) -> *const u8;
-    #[link_name = "_ZNK5realm7Results8get_typeEv"]
-    fn results_get_type(r: *const u8) -> u32;
 }
 extern "C" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -250,7 +238,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
     results_validate_write(r);
     results_ensure_up_to_date(r, EVALUATE_NORMAL);
     match mode(r) {
-        MODE_TABLE => table_clear(const_table_ref_deref(r.add(R_TABLE).cast())),
+        MODE_TABLE => table_clear(const_table_ref_deref(r.add(R_TABLE).cast()).cast_mut()),
         MODE_QUERY | MODE_TABLE_VIEW => match policy(r) {
             POLICY_AUTO => table_view_clear(r.add(R_TV)),
             POLICY_ASYNC_ONLY | POLICY_NEVER => {

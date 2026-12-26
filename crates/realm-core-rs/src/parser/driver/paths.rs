@@ -12,6 +12,8 @@ use crate::query_engine::strings::{eck_destroy, ECK_INDEX, ECK_SIZE};
 use crate::query_expression::NewGuard;
 use crate::query_engine::std_string_from_bytes;
 use crate::serializer::{s_assign, s_len};
+use crate::collection_parent::ostream_path_element;
+use crate::table::columns::get_opposite_column as table_get_opposite_column;
 
 const PE_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
@@ -30,10 +32,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, ck: i64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, ck: i64) -> i64;
-    #[link_name = "_ZN5realmlsERSoRKNS_11PathElementE"]
-    fn ostream_path_element(os: *mut u8, pe: *const u8) -> *mut u8;
 }
 
 #[inline]
@@ -46,7 +44,7 @@ unsafe fn pe_is_key(pe: *const u8) -> bool {
 }
 #[inline]
 unsafe fn arrow(t: &TableRef) -> *mut u8 {
-    crate::query_expression::const_table_ref_arrow(t)
+    crate::query_expression::const_table_ref_arrow(core::ptr::from_ref(t).cast()).cast_mut()
 }
 unsafe fn class_name(t: &TableRef) -> StringData {
     crate::table::objects::get_class_name(arrow(t))

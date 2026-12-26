@@ -35,6 +35,7 @@ use crate::error_codes::{code, error_categories};
 use crate::serializer::{s_assign, s_bytes, s_copy_assign, s_len, s_move_assign, s_move_construct, s_ptr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::cell::{Cell, UnsafeCell};
+use crate::exceptions::exception_code;
 
 const ES_SIZE: usize = 0x70;
 const ES_ENGAGED: usize = 0x20;
@@ -82,8 +83,6 @@ extern "C-unwind" {
     fn exception_ptr_addref(p: *mut *mut u8);
     #[link_name = "_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE"]
     fn rethrow_exception(p: *mut *mut u8) -> !;
-    #[link_name = "_ZNK5realm9Exception4codeEv"]
-    fn exception_code(ex: *const u8) -> i32;
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
     fn exception_ptr_release(p: *mut *mut u8);
 

@@ -6,6 +6,11 @@
 use super::*;
 use crate::cxx::operator_new_array;
 use crate::unicode::StringDataV;
+use crate::node::array_payload_d2;
+use crate::query::strings::string_node_base_describe as string_node_base_describe_ext;
+use crate::query_expression::link_map::link_map_get_origin_objkeys;
+pub(crate) use crate::table::index::is_enumerated as table_is_enumerated;
+use crate::table::index::get_string_index as table_get_string_index;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -70,18 +75,10 @@ const _: () = assert!(ECK_SIZE == 48 && ECK_INDEX == 8 && L::PathElement_SIZE ==
 const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table13is_enumeratedENS_6ColKeyE"]
-    pub(crate) fn table_is_enumerated(this: *const u8, col: i64) -> bool;
-    #[link_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
-    fn table_get_string_index(this: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZNK5realm11StringIndex17find_all_fulltextERSt6vectorINS_6ObjKeyESaIS2_EENS_10StringDataE"]
     fn string_index_find_all_fulltext(this: *const u8, result: *mut CxxVec<8>, value: StringDataV);
     #[link_name = "_ZN5realm7LinkMap14set_base_tableENS_13ConstTableRefE"]
     fn link_map_set_base_table(this: *mut u8, table: TableRef);
-    #[link_name = "_ZNK5realm7LinkMap18get_origin_objkeysENS_6ObjKeyEm"]
-    fn link_map_get_origin_objkeys(ret: *mut CxxVec<8>, this: *const u8, key: i64, column: usize) -> *mut CxxVec<8>;
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    fn array_payload_d2(this: *mut u8);
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
     fn prime_rehash_policy_need_rehash(this: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
 }
@@ -819,10 +816,6 @@ pub unsafe extern "C-unwind" fn string_node_equal_describe(ret: *mut u8, this: *
     ret
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-    fn string_node_base_describe_ext(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8;
-}
 unsafe fn string_node_base_describe(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
     string_node_base_describe_ext(ret, this, state)
 }
@@ -1172,7 +1165,7 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_find_first_local_impl(_this
 #[export_name = "_ZN5realm18StringNodeFulltext18_search_index_initEv"]
 pub unsafe extern "C-unwind" fn string_node_fulltext_search_index_init(this: *mut u8) {
     let lm = link_map(this);
-    let target = const_table_ref_arrow(link_map_target_table(lm));
+    let target = const_table_ref_arrow(link_map_target_table(lm).cast());
     let index = table_get_string_index(target, cond_col(this));
     let matches = this.add(FT_INDEX_MATCHES) as *mut CxxVec<8>;
     (*matches).end = (*matches).begin;

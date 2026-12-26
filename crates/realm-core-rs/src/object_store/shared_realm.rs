@@ -44,6 +44,41 @@ pub(crate) mod writes;
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
 use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString, Printable, SharedPtr};
 use core::ptr::null_mut;
+use crate::db::{db_get_number_of_versions, db_get_version_of_latest_snapshot};
+use crate::file::file_exists;
+use crate::object_store::class::class_ctor1 as class_ctor;
+use crate::object_store::object_store::{
+    get_schema_version as os_get_schema_version, is_empty as os_is_empty,
+    schema_from_group as os_schema_from_group,
+    verify_valid_external_changes as os_verify_valid_external_changes,
+};
+use crate::object_store::scheduler::scheduler_make_default;
+use crate::object_store::schema::{
+    schema_c1 as schema_ctor, schema_compare, schema_copy_assign, schema_copy_c1 as schema_copy,
+    schema_copy_keys_from, schema_d1 as schema_dtor, schema_eq, schema_find_key, schema_move_assign,
+    schema_move_c1 as schema_move,
+};
+use crate::object_store::shared_realm::config::{
+    realm_config_copy_c1 as realm_config_copy, realm_config_d1 as realm_config_dtor,
+    realm_config_move_c1 as realm_config_move,
+};
+use crate::object_store::shared_realm::coordinator::{
+    advance_schema_cache as coord_advance_schema_cache,
+    async_request_write_mutex as coord_async_request_write_mutex, begin_read as coord_begin_read,
+    bind_to_context as coord_bind_to_context, cache_schema as coord_cache_schema,
+    can_advance as coord_can_advance,
+    clear_schema_cache_and_set_schema_version as coord_clear_schema_cache_and_set_schema_version,
+    compact as coord_compact, delete_and_reopen as coord_delete_and_reopen,
+    enable_wait_for_change as coord_enable_wait_for_change, freeze_realm as coord_freeze_realm,
+    get_cached_realm as coord_get_cached_realm, get_cached_schema as coord_get_cached_schema,
+    get_schema_version as coord_get_schema_version, unregister_realm as coord_unregister_realm,
+    wait_for_change as coord_wait_for_change,
+    wait_for_change_release as coord_wait_for_change_release, write_copy as coord_write_copy,
+};
+use crate::transaction::{
+    close as transaction_close, get_commit_size as transaction_get_commit_size,
+    prepare_for_close as transaction_prepare_for_close,
+};
 
 core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
 
@@ -242,122 +277,30 @@ impl ChangesBuf {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11RealmConfigC1EOS0_"]
-    fn realm_config_move(this: *mut u8, other: *mut u8);
-    #[link_name = "_ZN5realm11RealmConfigC1ERKS0_"]
-    fn realm_config_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm11RealmConfigD1Ev"]
-    fn realm_config_dtor(this: *mut u8);
-
-    #[link_name = "_ZNK5realm5_impl16RealmCoordinator17get_cached_schemaERNS_6SchemaERmS4_"]
-    fn coord_get_cached_schema(c: *const u8, schema: *mut u8, version: *mut u64, tv: *mut u64) -> bool;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator10begin_readENS_9VersionIDEb"]
-    fn coord_begin_read(ret: *mut Sp, c: *mut u8, version: u64, index: u64, frozen: u32) -> *mut Sp;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator12cache_schemaERKNS_6SchemaEmm"]
-    fn coord_cache_schema(c: *mut u8, schema: *const u8, version: u64, tv: u64);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator16unregister_realmEPNS_5RealmE"]
-    fn coord_unregister_realm(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator22enable_wait_for_changeEv"]
-    fn coord_enable_wait_for_change(c: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator23wait_for_change_releaseEv"]
-    fn coord_wait_for_change_release(c: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator15wait_for_changeESt10shared_ptrINS_11TransactionEE"]
-    fn coord_wait_for_change(c: *mut u8, tr: *mut Sp) -> bool;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator20advance_schema_cacheEmm"]
-    fn coord_advance_schema_cache(c: *mut u8, previous: u64, next: u64);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator41clear_schema_cache_and_set_schema_versionEm"]
-    fn coord_clear_schema_cache_and_set_schema_version(c: *mut u8, version: u64);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17delete_and_reopenEv"]
-    fn coord_delete_and_reopen(c: *mut u8);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator12commit_writeERNS_5RealmEb"]
     fn coord_commit_write(c: *mut u8, realm: *mut u8, commit_to_disk: u32);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator16promote_to_writeERNS_5RealmE"]
     fn coord_promote_to_write(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator25async_request_write_mutexERNS_5RealmE"]
-    fn coord_async_request_write_mutex(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator11can_advanceERNS_5RealmE"]
-    fn coord_can_advance(c: *mut u8, realm: *mut u8) -> bool;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator23process_available_asyncERNS_5RealmE"]
     fn coord_process_available_async(c: *mut u8, realm: *mut u8);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator16advance_to_readyERNS_5RealmE"]
     fn coord_advance_to_ready(c: *mut u8, realm: *mut u8);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator17advance_to_latestERNS_5RealmE"]
     fn coord_advance_to_latest(c: *mut u8, realm: *mut u8) -> bool;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator7compactEv"]
-    fn coord_compact(c: *mut u8) -> bool;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKc"]
-    fn coord_write_copy(c: *mut u8, path_len: usize, path: *const u8, key: *const u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator12freeze_realmERKNS_5RealmE"]
-    fn coord_freeze_realm(ret: *mut Sp, c: *mut u8, realm: *const u8) -> *mut Sp;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator15get_coordinatorENS_10StringDataE"]
     fn coord_get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator9get_realmENS_11RealmConfigESt8optionalINS_9VersionIDEE"]
     fn coord_get_realm(ret: *mut Sp, c: *mut u8, config: *mut u8, version: OptVersionId) -> *mut Sp;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator16get_cached_realmERKNS_11RealmConfigESt10shared_ptrINS_4util9SchedulerEE"]
-    fn coord_get_cached_realm(ret: *mut Sp, c: *mut u8, config: *const u8, scheduler: *mut Sp) -> *mut Sp;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator15bind_to_contextERNS_5RealmE"]
-    fn coord_bind_to_context(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZNK5realm5_impl16RealmCoordinator18get_schema_versionEv"]
-    fn coord_get_schema_version(c: *const u8) -> u64;
-
-    #[link_name = "_ZN5realm2DB22get_number_of_versionsEv"]
-    fn db_get_number_of_versions(db: *mut u8) -> u64;
-    #[link_name = "_ZN5realm2DB30get_version_of_latest_snapshotEv"]
-    fn db_get_version_of_latest_snapshot(db: *mut u8) -> u64;
     #[link_name = "_ZN5realm2DB25needs_file_format_upgradeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_4util4SpanIKcLm18446744073709551615EEE"]
     fn db_needs_file_format_upgrade(path: *const u8, key: *const u8, key_len: usize) -> bool;
-
-    #[link_name = "_ZN5realm11Transaction17prepare_for_closeEv"]
-    fn transaction_prepare_for_close(tr: *mut u8);
-    #[link_name = "_ZN5realm11Transaction5closeEv"]
-    fn transaction_close(tr: *mut u8);
-    #[link_name = "_ZNK5realm11Transaction15get_commit_sizeEv"]
-    fn transaction_get_commit_size(tr: *const u8) -> usize;
     #[link_name = "_ZNK5realm5Group12write_to_memEv"]
     fn group_write_to_mem(g: *const u8) -> StringData;
-
-    #[link_name = "_ZN5realm6SchemaC1Ev"]
-    fn schema_ctor(this: *mut u8);
-    #[link_name = "_ZN5realm6SchemaD1Ev"]
-    fn schema_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm6SchemaC1ERKS0_"]
-    fn schema_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm6SchemaC1EOS0_"]
-    fn schema_move(this: *mut u8, other: *mut u8);
-    #[link_name = "_ZN5realm6SchemaaSERKS0_"]
-    fn schema_copy_assign(this: *mut u8, other: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm6SchemaaSEOS0_"]
-    fn schema_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm6Schema14copy_keys_fromERKS0_NS_16SchemaSubsetModeE"]
-    fn schema_copy_keys_from(this: *mut u8, other: *const u8, subset: u32);
-    #[link_name = "_ZNK5realm6Schema7compareERKS0_NS_10SchemaModeEb"]
-    fn schema_compare(ret: *mut u8, this: *const u8, target: *const u8, mode: u32, include_removals: u32) -> *mut u8;
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
     fn schema_find_name(this: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm6Schema4findENS_8TableKeyE"]
-    fn schema_find_key(this: *mut u8, key: u32) -> *mut u8;
-    #[link_name = "_ZN5realmeqERKNS_6SchemaES2_"]
-    fn schema_eq(a: *const u8, b: *const u8) -> bool;
-
-    #[link_name = "_ZN5realm11ObjectStore18get_schema_versionERKNS_5GroupE"]
-    fn os_get_schema_version(g: *const u8) -> u64;
-    #[link_name = "_ZN5realm11ObjectStore17schema_from_groupERKNS_5GroupE"]
-    fn os_schema_from_group(ret: *mut u8, g: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm11ObjectStore29verify_valid_external_changesERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-    fn os_verify_valid_external_changes(changes: *const u8);
-    #[link_name = "_ZN5realm11ObjectStore8is_emptyERKNS_5GroupE"]
-    fn os_is_empty(g: *const u8) -> bool;
     #[link_name = "_ZN5realm11ObjectStore15rename_propertyERNS_5GroupERNS_6SchemaENS_10StringDataES5_S5_"]
     fn os_rename_property(g: *mut u8, schema: *mut u8, object_type: StringData, old_name: StringData, new_name: StringData);
-
-    #[link_name = "_ZN5realm5ClassC1ESt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaE"]
-    fn class_ctor(this: *mut u8, realm: *mut Sp, schema: *const u8);
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveISt10shared_ptrINS_5RealmEEEET_RKS4_"]
     fn tsr_resolve_realm(ret: *mut Sp, this: *mut u8, realm: *const Sp) -> *mut Sp;
-    #[link_name = "_ZN5realm4util9Scheduler12make_defaultEv"]
-    fn scheduler_make_default(ret: *mut Sp) -> *mut Sp;
-    #[link_name = "_ZN5realm4util4File6existsERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_exists(path: *const u8) -> bool;
 
     #[link_name = "__cxa_rethrow"]
     fn cxa_rethrow() -> !;

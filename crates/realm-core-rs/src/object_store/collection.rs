@@ -25,6 +25,15 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, PendingException};
 use crate::db::{format_into, p_bytes, LocalString, Printable};
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
+use crate::obj::is_valid as obj_is_valid;
+use crate::object_store::list_notifier::list_notifier_ctor1 as list_notifier_ctor;
+use crate::object_store::schema::schema_find_name_const as schema_find_name;
+use crate::object_store::shared_realm::{
+    audit_context as realm_audit_context, is_frozen as realm_is_frozen,
+    is_in_transaction as realm_is_in_transaction, read_group as realm_read_group,
+    verify_thread as realm_verify_thread,
+};
+use crate::query::q::query_d1 as query_dtor;
 
 core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 
@@ -111,24 +120,12 @@ const _: () = assert!(core::mem::size_of::<StrRet>() == 16 && core::mem::size_of
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
-    fn realm_verify_thread(r: *const u8);
-    #[link_name = "_ZNK5realm5Realm17is_in_transactionEv"]
-    fn realm_is_in_transaction(r: *const u8) -> bool;
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZNK5realm5Realm9is_frozenEv"]
-    fn realm_is_frozen(r: *const u8) -> bool;
-    #[link_name = "_ZNK5realm5Realm13audit_contextEv"]
-    fn realm_audit_context(r: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
     fn realm_read_transaction_version(r: *const u8) -> VersionId;
-    #[link_name = "_ZN5realm5Realm10read_groupEv"]
-    fn realm_read_group(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const u8) -> bool;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
@@ -137,10 +134,6 @@ extern "C-unwind" {
     fn object_schema_from_core_type(col: i64) -> u32;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StrRet;
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
-    #[link_name = "_ZN5realm5_impl12ListNotifierC1ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseENS_12PropertyTypeE"]
-    fn list_notifier_ctor(this: *mut u8, realm: *mut [usize; 2], src: *const u8, ty: u32);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
     fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
@@ -159,8 +152,6 @@ extern "C-unwind" {
     fn results_sum(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
     #[link_name = "_ZN5realm7Results7averageENS_6ColKeyE"]
     fn results_average(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_dtor(this: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm12object_store10CollectionE"]
@@ -600,7 +591,7 @@ pub unsafe extern "C-unwind" fn collection_get_object_schema(this: *const u8) ->
 /// `void validate(const Obj&) const`.
 #[export_name = "_ZNK5realm12object_store10Collection8validateERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn collection_validate(this: *const u8, obj: *const u8) {
-    if !obj_is_valid(obj) {
+    if !obj_is_valid(obj.cast()) {
         crate::cluster_tree::throw_stale_accessor(b"Object has been deleted or invalidated");
     }
     let _ = STALE_ACCESSOR;

@@ -13,6 +13,27 @@ use crate::query_engine::strings::{
     link_map_copy, link_map_target_table, ECK_INDEX, ECK_SIZE, LM_KEYS, LM_LEAF, LM_LEAF_INDEX, LM_TABLES, LM_TYPES,
     LM_UNARY, PE_TYPE,
 };
+use crate::array_backlink::{
+    get_backlink as array_backlink_get_backlink,
+    get_backlink_count as array_backlink_get_backlink_count,
+};
+use crate::cluster::{cluster_init_leaf, cluster_tree_get};
+use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
+use crate::dictionary::d1 as dictionary_d1;
+use crate::exceptions::invalid_argument_c1;
+use crate::lst::key::get as bptree_objkey_get;
+use crate::obj::{
+    build_index as obj_build_index, get_alloc as obj_get_alloc, get_t_key as obj_get_objkey,
+};
+use crate::obj::backlinks::{
+    get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
+};
+use crate::obj::collections::{
+    get_dictionary as obj_get_dictionary, get_linkcollection_ptr as obj_get_linkcollection_ptr,
+};
+use crate::table::columns::get_opposite_column as table_get_opposite_column;
+use crate::table_ref::{const_table_ref_bool, const_table_ref_deref};
+use crate::terminate::terminate as util_terminate;
 
 /// `PathElement::Type`
 const PE_KEY: i32 = 1;
@@ -63,44 +84,16 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn const_table_ref_bool(this: *const TableRef) -> bool;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(this: *const TableRef) -> *mut u8;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm17ExtendedColumnKey15get_descriptionB5cxx11ENS_13ConstTableRefERNS_4util10serializer18SerialisationStateE"]
     fn eck_get_description(ret: *mut u8, this: *const u8, table: TableRef, state: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-    fn cluster_tree_get(ret: *mut u8, tree: *const u8, key: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
-    #[link_name = "_ZNK5realm3Obj22get_linkcollection_ptrENS_6ColKeyE"]
-    fn obj_get_linkcollection_ptr(ret: *mut *mut u8, obj: *const u8, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj3getINS_6ObjKeyEEET_NS_6ColKeyE"]
-    fn obj_get_objkey(obj: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE"]
     fn obj_get_all_backlinks(ret: *mut CxxVec<8>, obj: *const u8, col: i64) -> *mut CxxVec<8>;
-    #[link_name = "_ZNK5realm3Obj18get_backlink_countERKNS_5TableENS_6ColKeyE"]
-    fn obj_get_backlink_count(obj: *const u8, origin: *const u8, col: i64) -> usize;
-    #[link_name = "_ZNK5realm3Obj12get_backlinkERKNS_5TableENS_6ColKeyEm"]
-    fn obj_get_backlink(obj: *const u8, origin: *const u8, col: i64, i: usize) -> i64;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZNK5realm10Dictionary7try_getENS_5MixedE"]
     fn dictionary_try_get(ret: *mut u8, this: *const u8, key: Mixed) -> *mut u8;
     #[link_name = "_ZNK5realm6LnkLst4sizeEv"]
     fn lnklst_size(this: *const u8) -> usize;
-    #[link_name = "_ZNK5realm13ArrayBacklink18get_backlink_countEm"]
-    fn array_backlink_get_backlink_count(this: *const u8, row: usize) -> usize;
-    #[link_name = "_ZNK5realm13ArrayBacklink12get_backlinkEmm"]
-    fn array_backlink_get_backlink(this: *const u8, row: usize, i: usize) -> i64;
-    #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE3getEm"]
-    fn bptree_objkey_get(this: *const u8, n: usize) -> i64;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
     #[link_name = "_ZN5realm9BPlusTreeINS_10StringDataEED1Ev"]
@@ -109,26 +102,14 @@ extern "C-unwind" {
     fn bptree_mixed_d1(this: *mut u8);
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
     fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
     fn invalid_argument_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const u8, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE4sizeEv"]
     fn lst_objkey_size(this: *const u8) -> usize;
     #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE16init_from_parentEb"]
     fn lst_objkey_init_from_parent(this: *const u8, allow_create: bool) -> u32;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
-    #[link_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn update_unresolved(vec: *mut CxxVec<8>, tree: *const u8);
-    #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-    fn virtual2real(vec: *const CxxVec<8>, ndx: usize) -> usize;
     #[link_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
     fn collection_out_of_bounds(this: *const u8, msg: *const u8, ndx: usize, size: usize);
     // link_translator.rs weak thunks (copy_replication.o first-defines these).
@@ -200,7 +181,7 @@ fn table_ref_eq(a: TableRef, b: TableRef) -> bool {
 }
 #[inline]
 unsafe fn arrow(t: &TableRef) -> *mut u8 {
-    const_table_ref_arrow(t)
+    const_table_ref_arrow(core::ptr::from_ref(t).cast()).cast_mut()
 }
 
 /// A local `Obj` (trivially destructible, 64 bytes).
@@ -243,7 +224,7 @@ impl Drop for LinkCollection {
 }
 unsafe fn linkcollection_ptr(obj: *const u8, col: i64) -> LinkCollection {
     let mut p: *mut u8 = core::ptr::null_mut();
-    obj_get_linkcollection_ptr(&mut p, obj, col);
+    obj_get_linkcollection_ptr(&mut p, obj.cast(), col);
     LinkCollection(p)
 }
 
@@ -324,7 +305,7 @@ pub unsafe extern "C-unwind" fn link_map_description(ret: *mut u8, lm: *const u8
     let g = StringGuard(ret);
     let n = lm_nb_hops(lm);
     for i in 0..n {
-        if i < lm_tables(lm).len() && const_table_ref_bool(lm_table(lm, i)) {
+        if i < lm_tables(lm).len() && const_table_ref_bool(lm_table(lm, i).cast()) {
             let mut tmp = LocalString::new();
             eck_get_description(tmp.ptr(), lm_key(lm, i), *lm_table(lm, i), state);
             let tg = StringGuard(tmp.ptr());
@@ -467,7 +448,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
             PE_KEY => {
                 let mut d = LocalDict([0; L::Dictionary_SIZE / 8]);
                 let dp = d.0.as_mut_ptr().cast::<u8>();
-                obj_get_dictionary(dp, obj.ptr(), col);
+                obj_get_dictionary(dp, obj.ptr().cast(), col);
                 let _g = DictGuard(dp);
                 let s = s_bytes(pe.add(ECK_INDEX));
                 // Mixed(StringData(key)): a std::string's data is never null.
@@ -500,7 +481,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
         }
         true
     } else if ty == COL_TYPE_LINK {
-        link_map_map_links_key(lm, column + 1, obj_get_objkey(obj.ptr(), col), f)
+        link_map_map_links_key(lm, column + 1, obj_get_objkey(obj.ptr().cast(), col), f)
     } else if ty == COL_TYPE_BACKLINK {
         let mut v = KeyVec(CxxVec::new());
         obj_get_all_backlinks(&mut v.0, obj.ptr(), col);
@@ -760,7 +741,7 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
                     }
                 }
             } else if col_type(link_col) == COL_TYPE_LINK {
-                push_key(r, obj_get_objkey(o.ptr(), link_col));
+                push_key(r, obj_get_objkey(o.ptr().cast(), link_col));
             }
             p = p.add(8);
         }
@@ -769,9 +750,9 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
         let mut p = keys.0.begin;
         while p != keys.0.end {
             let o = LocalObj::get(arrow(&target), rd(p, 0));
-            let cnt = obj_get_backlink_count(o.ptr(), const_table_ref_deref(&origin), origin_col);
+            let cnt = obj_get_backlink_count(o.ptr().cast(), const_table_ref_deref((&raw const origin).cast()), origin_col);
             for i in 0..cnt {
-                let k = obj_get_backlink(o.ptr(), const_table_ref_deref(&origin), origin_col, i);
+                let k = obj_get_backlink(o.ptr().cast(), const_table_ref_deref((&raw const origin).cast()), origin_col, i);
                 push_key(r, k);
             }
             p = p.add(8);
@@ -849,10 +830,10 @@ pub unsafe extern "C-unwind" fn lnklst_c1(this: *mut u8, owner: *const u8, col: 
     let g = LnkLstGuard(this);
     wr::<*mut u8>(this, 0xd0, this.add(0x38));
     core::ptr::copy_nonoverlapping(owner, this.add(0x58), 0x3d);
-    let idx = obj_build_index(owner, col);
+    let idx = obj_build_index(owner.cast(), col);
     wr::<u64>(this, 0xa8, idx);
     if rd::<u64>(owner, 0) != 0 || rd::<u64>(owner, 8) != 0 {
-        wr::<*mut u8>(this, 0xd8, obj_get_alloc(owner));
+        wr::<*mut u8>(this, 0xd8, obj_get_alloc(owner.cast()));
     }
     core::mem::forget(g);
 }
@@ -913,7 +894,7 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
             if reinit {
                 match lst_objkey_init_from_parent(list, false) {
                     0 => detached = true,
-                    1 => update_unresolved(unres, rd(this, TREE)),
+                    1 => update_unresolved(unres.cast(), rd(this, TREE)),
                     _ => {}
                 }
             }
@@ -933,7 +914,7 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
         collection_out_of_bounds(this, c"get()".as_ptr().cast(), ndx, cur);
     }
     let tree_p: *mut u8 = rd(this, TREE);
-    bptree_objkey_get(tree_p, virtual2real(unres, ndx))
+    bptree_objkey_get(tree_p, virtual2real(unres.cast(), ndx))
 }
 
 // ---------------------------------------------------------------------------

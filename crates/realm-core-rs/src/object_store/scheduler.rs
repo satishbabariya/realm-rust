@@ -17,6 +17,7 @@
 //! vtable is `[D1, D0, call]`.
 
 use crate::cxx::{operator_delete, operator_new};
+use crate::terminate::terminate;
 
 core::arch::global_asm!(include_str!("scheduler_rtti.s"), options(att_syntax));
 
@@ -83,8 +84,6 @@ extern "C-unwind" {
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     fn pthread_mutex_lock(m: *mut u8) -> i32;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 // Local vtables and typeinfo of the anonymous classes and their control

@@ -8,6 +8,22 @@ use crate::object_store::collection_change_builder::{builder_copy_construct, ccs
 use crate::object_store::transact_log_handler::{
     tci_destroy, tci_init, CCI_BUILDER, CCI_BYTES, CCI_OBJ, CCI_STABLE_PATH, CCI_TABLE, TCI_BYTES,
 };
+use crate::object_store::collection_change_builder::ccb_merge;
+use crate::object_store::collection_notifier::{
+    collection_notifier_add_required_change_info as cn_add_required_change_info,
+    collection_notifier_after_advance as cn_after_advance,
+    collection_notifier_attach_to as cn_attach_to, collection_notifier_is_alive as cn_is_alive,
+    collection_notifier_is_for_realm as cn_is_for_realm,
+    collection_notifier_package_for_delivery as cn_package_for_delivery,
+    collection_notifier_prepare_handover as cn_prepare_handover,
+    collection_notifier_set_initial_transaction as cn_set_initial_transaction,
+    notifier_package_ctor_c1 as np_ctor_coordinator, notifier_package_ctor_tr_c1 as np_ctor_tr,
+};
+use crate::object_store::transact_log_handler::{
+    advance_notifying as transaction_advance_np, advance_observed as transaction_advance_info,
+    begin as transaction_begin_np, parse as transaction_parse,
+};
+use crate::transaction::duplicate as transaction_duplicate;
 
 /// `NotifierPackage`: `m_pin_tr` (0), `m_notifiers` (0x10), `m_coordinator` (0x28).
 const NP_SIZE: usize = 0x30;
@@ -17,46 +33,11 @@ const BUILDER_SIZE: usize = 0xf0;
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier12is_for_realmERNS_5RealmE"]
-    fn cn_is_for_realm(n: *const u8, realm: *mut u8) -> bool;
     #[link_name = "_ZNK5realm5_impl18CollectionNotifier7versionEv"]
     fn cn_version(n: *const u8) -> VersionId;
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier8is_aliveEv"]
-    fn cn_is_alive(n: *const u8) -> bool;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier13after_advanceEv"]
-    fn cn_after_advance(n: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier16prepare_handoverEv"]
-    fn cn_prepare_handover(n: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier20package_for_deliveryEv"]
-    fn cn_package_for_delivery(n: *mut u8) -> bool;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier23set_initial_transactionERKSt6vectorISt10shared_ptrIS1_ESaIS4_EE"]
-    fn cn_set_initial_transaction(n: *mut u8, notifiers: *const u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier24add_required_change_infoERNS0_21TransactionChangeInfoE"]
-    fn cn_add_required_change_info(n: *mut u8, info: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier9attach_toESt10shared_ptrINS_11TransactionEE"]
-    fn cn_attach_to(n: *mut u8, tr: *mut Sp);
-
-    #[link_name = "_ZN5realm5_impl15NotifierPackageC1ESt6vectorISt10shared_ptrINS0_18CollectionNotifierEESaIS5_EEPNS0_16RealmCoordinatorE"]
-    fn np_ctor_coordinator(this: *mut u8, notifiers: *mut u8, coordinator: *mut u8);
-    #[link_name = "_ZN5realm5_impl15NotifierPackageC1ESt6vectorISt10shared_ptrINS0_18CollectionNotifierEESaIS5_EES3_INS_11TransactionEE"]
-    fn np_ctor_tr(this: *mut u8, notifiers: *mut u8, pin_tr: *const Sp);
-
-    #[link_name = "_ZN5realm5_impl11transaction7advanceERKSt10shared_ptrINS_11TransactionEEPNS_14BindingContextEONS0_15NotifierPackageE"]
-    fn transaction_advance_np(tr: *const Sp, context: *mut u8, notifiers: *mut u8);
-    #[link_name = "_ZN5realm5_impl11transaction5beginERKSt10shared_ptrINS_11TransactionEEPNS_14BindingContextEONS0_15NotifierPackageE"]
-    fn transaction_begin_np(tr: *const Sp, context: *mut u8, notifiers: *mut u8);
-    #[link_name = "_ZN5realm5_impl11transaction7advanceERNS_11TransactionERNS0_21TransactionChangeInfoENS_9VersionIDE"]
-    fn transaction_advance_info(tr: *mut u8, info: *mut u8, version: u64, index: u64);
-    #[link_name = "_ZN5realm5_impl11transaction5parseERNS_11TransactionERNS0_21TransactionChangeInfoEmm"]
-    fn transaction_parse(tr: *mut u8, info: *mut u8, initial_version: u64, end_version: u64);
 
     #[link_name = "_ZN5realm11Transaction27commit_and_continue_as_readEb"]
     fn transaction_commit_and_continue_as_read(tr: *mut u8, commit_to_disk: u32) -> VersionId;
-    #[link_name = "_ZN5realm11Transaction9duplicateEv"]
-    fn transaction_duplicate(ret: *mut Sp, tr: *mut u8) -> *mut Sp;
-
-    #[link_name = "_ZN5realm5_impl23CollectionChangeBuilder5mergeEOS1_"]
-    fn ccb_merge(this: *mut u8, c: *mut u8);
 }
 
 #[inline]
@@ -102,7 +83,7 @@ unsafe fn package_with_tr(notifiers: &mut SpVec, pin: Sp) -> Package {
     let mut np = Package([0; NP_SIZE / 8]);
     let pin_copy = owned(sp_copy((&raw const pin).cast()));
     let mut vec = SpVec(core::mem::replace(&mut notifiers.0, [null_mut(); 3]));
-    np_ctor_tr(np.ptr(), vec.ptr(), &pin_copy.0);
+    np_ctor_tr(np.ptr(), vec.ptr(), (&raw const pin_copy.0).cast());
     drop(vec);
     drop(pin_copy);
     np
@@ -406,7 +387,7 @@ pub unsafe extern "C-unwind" fn run_async_notifiers(this: *mut u8) {
 
     for notifier in new_notifiers.items() {
         let mut tr = owned(sp_copy(this.add(CO_NOTIFIER_TR)));
-        cn_attach_to(notifier, &mut tr.0);
+        cn_attach_to(notifier, (&raw mut tr.0).cast());
         drop(tr);
         vcall0(notifier, CN_RUN);
     }
@@ -524,7 +505,7 @@ pub unsafe extern "C-unwind" fn advance_to_ready(this: *mut u8, realm: *mut u8) 
 
     if notifiers.is_empty() {
         let mut np = Package::empty();
-        transaction_advance_np(&tr.0, binding(realm), np.ptr());
+        transaction_advance_np((&raw const tr.0).cast(), binding(realm), np.ptr());
         return;
     }
     if handover.get().is_null() {
@@ -553,7 +534,7 @@ pub unsafe extern "C-unwind" fn advance_to_ready(this: *mut u8, realm: *mut u8) 
         return;
     }
     let mut np = package_with_tr(&mut notifiers, handover.0);
-    transaction_advance_np(&tr.0, binding(realm), np.ptr());
+    transaction_advance_np((&raw const tr.0).cast(), binding(realm), np.ptr());
 }
 
 /// `bool advance_to_latest(Realm& realm)`
@@ -577,7 +558,7 @@ pub unsafe extern "C-unwind" fn advance_to_latest(this: *mut u8, realm: *mut u8)
     let prev_version = tr_version(tr.get());
     {
         let mut np = package_with_tr(&mut notifiers, pin.0);
-        transaction_advance_np(&tr.0, binding(realm), np.ptr());
+        transaction_advance_np((&raw const tr.0).cast(), binding(realm), np.ptr());
     }
     !is_closed(realm) && prev_version != tr_version(tr.get())
 }
@@ -598,7 +579,7 @@ pub unsafe extern "C-unwind" fn promote_to_write(this: *mut u8, realm: *mut u8) 
     }
     let mut tr = SharedPtr::null();
     transaction_ref(&mut tr.0, realm);
-    transaction_begin_np(&tr.0, binding(realm), np.ptr());
+    transaction_begin_np((&raw const tr.0).cast(), binding(realm), np.ptr());
     drop(tr);
     drop(np);
 }

@@ -39,6 +39,8 @@ mod rtti;
 
 pub(crate) use link_map::*;
 pub(crate) use rtti::*;
+pub(crate) use crate::serializer::{describe_columns, describe_expression_type};
+pub(crate) use crate::table_ref::const_table_ref_arrow;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -195,12 +197,6 @@ extern "C-unwind" {
     fn operator_delete_array(p: *mut u8);
     #[link_name = "__cxa_throw_bad_array_new_length"]
     fn throw_bad_array_new_length() -> !;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    pub(crate) fn const_table_ref_arrow(this: *const TableRef) -> *mut u8;
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState24describe_expression_typeB5cxx11ESt8optionalINS_24ExpressionComparisonTypeEE"]
-    pub(crate) fn describe_expression_type(ret: *mut u8, state: *mut u8, cmp: u32) -> *mut u8;
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState16describe_columnsB5cxx11ERKNS_7LinkMapENS_6ColKeyE"]
-    pub(crate) fn describe_columns(ret: *mut u8, state: *mut u8, link_map: *const u8, col: i64) -> *mut u8;
 }
 
 // ---------------------------------------------------------------------------

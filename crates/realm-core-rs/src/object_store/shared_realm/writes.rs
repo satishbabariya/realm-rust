@@ -6,6 +6,13 @@
 
 use super::*;
 use crate::object_store::schema::Dq;
+use crate::group::write_path as group_write;
+use crate::object_store::transact_log_handler::cancel as transaction_cancel;
+use crate::transaction::{
+    async_complete_writes as transaction_async_complete_writes,
+    promote_to_async as transaction_promote_to_async,
+};
+use crate::transaction::replicate::copy_to as transaction_copy_to;
 
 core::arch::global_asm!(
     r#"
@@ -71,16 +78,6 @@ extern "C" {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl11transaction6cancelERNS_11TransactionEPNS_14BindingContextE"]
-    fn transaction_cancel(tr: *mut u8, context: *mut u8);
-    #[link_name = "_ZN5realm11Transaction16promote_to_asyncEv"]
-    fn transaction_promote_to_async(tr: *mut u8);
-    #[link_name = "_ZN5realm11Transaction21async_complete_writesENS_4util14UniqueFunctionIFvvEEE"]
-    fn transaction_async_complete_writes(tr: *mut u8, when_synchronized: *mut *mut u8);
-    #[link_name = "_ZNK5realm11Transaction7copy_toESt10shared_ptrIS0_E"]
-    fn transaction_copy_to(tr: *const u8, dest: *mut Sp);
-    #[link_name = "_ZNK5realm5Group5writeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcmb"]
-    fn group_write(g: *const u8, path: *const u8, encryption_key: *const u8, version: u64, write_history: u32);
     #[link_name = "_ZSt17current_exceptionv"]
     fn std_current_exception(ret: *mut *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv"]

@@ -31,6 +31,27 @@ use super::*;
 use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release};
 use crate::object_store::hashtable as ht;
 use crate::unicode::std_string_dispose;
+use crate::db::{
+    db_add_commit_listener, db_enable_wait_for_change, db_remove_commit_listener,
+    db_wait_for_change, db_wait_for_change_release,
+};
+use crate::file::file_remove;
+use crate::history::make_in_realm_history;
+use crate::logger::logger_get_default_logger as get_default_logger;
+use crate::object_store::external_commit_helper::{
+    ech_ctor as ech_c1, ech_dtor as ech_d1, ech_notify_others, normalize_dir,
+};
+use crate::object_store::scheduler::scheduler_make_frozen;
+use crate::object_store::shared_realm::schema::copy_schema_from as realm_copy_schema_from;
+use crate::object_store::shared_realm::writes::run_writes as realm_run_writes;
+use crate::object_store::weak_realm_notifier::{
+    weak_realm_notifier_bind_to_scheduler as wrn_bind_to_scheduler,
+    weak_realm_notifier_ctor1 as wrn_c1, weak_realm_notifier_d1 as wrn_d1,
+    weak_realm_notifier_is_cached_for_scheduler as wrn_is_cached_for_scheduler,
+    weak_realm_notifier_notify as wrn_notify,
+};
+use crate::terminate::terminate;
+use crate::transaction::commit as transaction_commit;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -144,30 +165,10 @@ extern "C-unwind" {
     fn throw_bad_function_call() -> !;
     #[link_name = "_ZSt11_Hash_bytesPKvmm"]
     fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEaSEOS4_"]
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
-
-    #[link_name = "_ZN5realm4util9Scheduler11make_frozenENS_9VersionIDE"]
-    fn scheduler_make_frozen(ret: *mut Sp, version: u64, index: u64) -> *mut Sp;
-    #[link_name = "_ZN5realm4util4File6removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_remove(path: *const u8);
-    #[link_name = "_ZN5realm21make_in_realm_historyEv"]
-    fn make_in_realm_history(ret: *mut *mut u8) -> *mut *mut u8;
-    #[link_name = "_ZN5realm4util6Logger18get_default_loggerEv"]
-    fn get_default_logger() -> *mut Sp;
-    #[link_name = "_ZN5realm4util13normalize_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn normalize_dir(ret: *mut u8, path: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReferenceC1ISt10shared_ptrINS_5RealmEEEERKT_"]
     fn tsr_from_realm(this: *mut u8, realm: *const Sp);
-
-    #[link_name = "_ZN5realm5_impl20ExternalCommitHelperC1ERNS0_16RealmCoordinatorERKNS_11RealmConfigE"]
-    fn ech_c1(this: *mut u8, coordinator: *mut u8, config: *const u8);
-    #[link_name = "_ZN5realm5_impl20ExternalCommitHelperD1Ev"]
-    fn ech_d1(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl20ExternalCommitHelper13notify_othersEv"]
-    fn ech_notify_others(this: *mut u8);
 
     #[link_name = "_ZN5realm2DB6createENS_10BinaryDataEb"]
     fn db_create_buffer(ret: *mut Sp, data: *const u8, size: usize, take_ownership: u32) -> *mut Sp;
@@ -189,39 +190,11 @@ extern "C-unwind" {
     fn db_write_copy(db: *mut u8, path_len: usize, path: *const u8, key: *const u8);
     #[link_name = "_ZN5realm2DB5closeEb"]
     fn db_close(db: *mut u8, allow_open_read_transactions: u32);
-    #[link_name = "_ZN5realm2DB19add_commit_listenerEPNS0_14CommitListenerE"]
-    fn db_add_commit_listener(db: *mut u8, listener: *mut u8);
-    #[link_name = "_ZN5realm2DB22remove_commit_listenerEPNS0_14CommitListenerE"]
-    fn db_remove_commit_listener(db: *mut u8, listener: *mut u8);
-    #[link_name = "_ZN5realm2DB22enable_wait_for_changeEv"]
-    fn db_enable_wait_for_change(db: *mut u8);
-    #[link_name = "_ZN5realm2DB15wait_for_changeERSt10shared_ptrINS_11TransactionEE"]
-    fn db_wait_for_change(db: *mut u8, tr: *mut Sp) -> bool;
-    #[link_name = "_ZN5realm2DB23wait_for_change_releaseEv"]
-    fn db_wait_for_change_release(db: *mut u8);
     #[link_name = "_ZN5realm2DB25async_request_write_mutexERSt10shared_ptrINS_11TransactionEEONS_4util14UniqueFunctionIFvvEEE"]
     fn db_async_request_write_mutex(db: *mut u8, tr: *mut Sp, when_acquired: *mut *mut u8);
 
-    #[link_name = "_ZN5realm11Transaction6commitEv"]
-    fn transaction_commit(tr: *mut u8) -> u64;
-
-    #[link_name = "_ZN5realm5_impl17WeakRealmNotifierC1ERKSt10shared_ptrINS_5RealmEEb"]
-    fn wrn_c1(this: *mut u8, realm: *const Sp, cache: u32);
-    #[link_name = "_ZN5realm5_impl17WeakRealmNotifierD1Ev"]
-    fn wrn_d1(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl17WeakRealmNotifier17bind_to_schedulerEv"]
-    fn wrn_bind_to_scheduler(this: *mut u8);
-    #[link_name = "_ZNK5realm5_impl17WeakRealmNotifier23is_cached_for_schedulerESt10shared_ptrINS_4util9SchedulerEE"]
-    fn wrn_is_cached_for_scheduler(this: *const u8, scheduler: *const Sp) -> bool;
-    #[link_name = "_ZN5realm5_impl17WeakRealmNotifier6notifyEv"]
-    fn wrn_notify(this: *mut u8);
-
     #[link_name = "_ZN5realm5Realm13update_schemaENS_6SchemaEmSt8functionIFvSt10shared_ptrIS0_ES4_RS1_EES2_IFvS4_EEb"]
     fn realm_update_schema(this: *mut u8, schema: *mut u8, version: u64, migration: *mut u8, init: *mut u8, in_transaction: u32);
-    #[link_name = "_ZN5realm5Realm16copy_schema_fromERKS0_"]
-    fn realm_copy_schema_from(this: *mut u8, source: *const u8);
-    #[link_name = "_ZN5realm5Realm10run_writesEv"]
-    fn realm_run_writes(this: *mut u8);
 }
 
 // ---------------------------------------------------------------------------

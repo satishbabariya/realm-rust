@@ -25,6 +25,11 @@ use crate::table_ref::{const_table_ref_arrow, const_table_ref_unsafe_create, Tab
 use crate::to_string::{ostream_insert, ostream_put, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null;
+use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
+use crate::spec::get_key as spec_get_key;
+use crate::table::index::search_index_type as table_search_index_type;
+use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
+use crate::terminate::terminate as util_terminate;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -32,24 +37,12 @@ extern "C-unwind" {
     fn table_for_object_type(group: *const u8, data: *const u8, size: usize) -> TableRefRepr;
     #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
     fn object_type_for_table_name(data: *const u8, size: usize) -> StringData;
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(g: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(g: *mut u8, ndx: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Table17search_index_typeENS_6ColKeyE"]
-    fn table_search_index_type(t: *const u8, col: i64) -> i32;
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(t: *mut u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
 }
 
 

@@ -31,6 +31,8 @@ use crate::query_expression::{
 };
 use crate::query_engine::strings::{ECK_INDEX, ECK_SIZE};
 use super::sub::LocalVb;
+use crate::cluster::cluster_init_leaf;
+use crate::table::columns::get_parent_group as table_get_parent_group;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -71,14 +73,10 @@ const MT_INT: u32 = 1;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
     fn array_mixed_d1(this: *mut u8);
     #[link_name = "_ZN5realm14ArrayTimestampD1Ev"]
     fn array_timestamp_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm9ArrayBoolE"]

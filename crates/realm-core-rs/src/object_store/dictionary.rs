@@ -39,6 +39,9 @@ use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};
 use crate::dictionary as core_dict;
 use crate::table_ref::TableRefRepr;
+use crate::cluster::cluster_tree_get;
+use crate::object_store::shared_realm::transaction as realm_transaction;
+use crate::transaction::duplicate as transaction_duplicate;
 
 core::arch::global_asm!(include_str!("dictionary_rtti.s"), options(att_syntax));
 
@@ -101,16 +104,10 @@ extern "C-unwind" {
     fn dict_sort_keys(this: *mut u8, indices: *mut u8, ascending: u32);
     #[link_name = "_ZNK5realm10Dictionary13distinct_keysERSt6vectorImSaImEESt8optionalIbE"]
     fn dict_distinct_keys(this: *mut u8, indices: *mut u8, ascending: u32);
-    #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-    fn cluster_tree_get(ret: *mut u8, tree: *const u8, k: i64) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
     fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm11Transaction9duplicateEv"]
-    fn transaction_duplicate(ret: *mut [usize; 2], tr: *mut u8) -> *mut [usize; 2];
     /// Weak (see the `.weak` below): `results_notifier.o` also emits it, and
     /// a strong reference would pull the oracle's `dictionary.o` in first.
     #[link_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
@@ -1205,7 +1202,7 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
     }
     let hg = HandlerGuard(&mut h);
     let tr = dict_transaction(h.dict);
-    transaction_duplicate(&mut h.prev_rt, tr);
+    transaction_duplicate((&raw mut h.prev_rt).cast(), tr);
     let mut copy = [0usize; 2];
     transaction_import_copy_of(&mut copy, h.prev_rt[0] as *mut u8, h.dict);
     let cast = if copy[0] != 0 {

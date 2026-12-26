@@ -9,6 +9,7 @@
 use super::*;
 use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
 use crate::dictionary::tree;
+use crate::lst::key::get as bptree_objkey_get;
 
 const LT_TARGET_KEYS: usize = L::LinksToNodeBase_m_target_keys;
 const LT_LIST: usize = L::LinksToNodeBase_m_list;
@@ -27,8 +28,6 @@ const OBJKEY_LEAF_ARRAY: usize = L::BPlusTreeObjKey_LeafNode_ARRAY_BASE;
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE3getEm"]
-    fn bptree_objkey_get(this: *const u8, n: usize) -> i64;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
     // collection.rs weak thunks (collection.o is the first definer).

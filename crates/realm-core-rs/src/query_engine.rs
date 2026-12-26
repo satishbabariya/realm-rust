@@ -32,6 +32,14 @@ pub(crate) mod rtti;
 pub(crate) mod strings;
 
 pub(crate) use rtti::*;
+pub(crate) use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+pub(crate) use crate::cluster::cluster_init_leaf;
+use crate::obj::get_alloc as obj_get_alloc;
+pub(crate) use crate::table::index::{
+    get_search_index as table_get_search_index, search_index_type as table_search_index_type,
+};
+pub(crate) use crate::table_ref::const_table_ref_arrow;
+use crate::terminate::terminate as util_terminate;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -176,22 +184,8 @@ pub(crate) unsafe fn table_alloc(table: *const u8) -> *const u8 {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    pub(crate) fn const_table_ref_arrow(this: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(this: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    pub(crate) fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
-    #[link_name = "_ZNK5realm5Table17search_index_typeENS_6ColKeyE"]
-    pub(crate) fn table_search_index_type(this: *const u8, col: i64) -> i32;
-    #[link_name = "_ZNK5realm5Table16get_search_indexENS_6ColKeyE"]
-    pub(crate) fn table_get_search_index(this: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
     fn bptree_int_get(this: *const u8, n: usize) -> i64;
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    pub(crate) fn bptree_init_from_ref(this: *mut u8, r: usize);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
     #[link_name = "_ZSt24__throw_out_of_range_fmtPKcz"]
     pub(crate) fn throw_out_of_range_fmt(fmt: *const u8, ...) -> !;
 }
@@ -667,7 +661,7 @@ pub unsafe extern "C-unwind" fn parent_node_find_first(this: *mut u8, mut start:
 #[export_name = "_ZN5realm10ParentNode5matchERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn parent_node_match(this: *mut u8, obj: *const u8) -> bool {
     let table = crate::table_ref::table_ref_arrow(obj.cast());
-    let alloc = obj_get_alloc(obj);
+    let alloc = obj_get_alloc(obj.cast());
     let mut node = crate::cluster_tree::StackNode::new();
     let cluster = node.cluster(0, alloc, table.add(L::Table_m_clusters));
     crate::cluster::cluster_init(cluster, crate::abi::array::MemRef { addr: rd(obj, OBJ_MEM), r#ref: rd(obj, OBJ_MEM + 8) });
