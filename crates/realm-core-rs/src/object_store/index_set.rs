@@ -169,17 +169,30 @@ pub(crate) unsafe fn for_each_index(set: *const Set, mut f: impl FnMut(usize)) {
 
 /// `for (auto [from, to] : set) if (!f(from, to)) break;`: every range of
 /// every chunk, in order, until `f` returns false.
+///
+/// # Safety
+/// `set` points at a valid `IndexSet`: its chunk vector and each chunk's
+/// range vector are valid `[begin, end)` arrays. They stay valid for the
+/// whole traversal; `f` must not modify or free the set.
+#[deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 pub(crate) unsafe fn for_each_range(set: *const Set, mut f: impl FnMut(usize, usize) -> bool) {
-    let mut c = (*set).b as *const Chunk;
-    while !core::ptr::eq(c, (*set).e) {
-        let mut r = (*c).data.b as *const Pair;
-        while !core::ptr::eq(r, (*c).data.e) {
-            if !f((*r).first, (*r).second) {
+    // SAFETY: `set` is valid (caller contract).
+    let (mut c, chunks_end) = unsafe { ((*set).b as *const Chunk, (*set).e as *const Chunk) };
+    while !core::ptr::eq(c, chunks_end) {
+        // SAFETY: `c` lies in `[begin, end)` of the chunk vector.
+        let (mut r, ranges_end) = unsafe { ((*c).data.b as *const Pair, (*c).data.e as *const Pair) };
+        while !core::ptr::eq(r, ranges_end) {
+            // SAFETY: `r` lies in `[begin, end)` of this chunk's ranges.
+            let (from, to) = unsafe { ((*r).first, (*r).second) };
+            if !f(from, to) {
                 return;
             }
-            r = r.add(1);
+            // SAFETY: `r` is below the end, so one step stays within the
+            // array or reaches its end.
+            r = unsafe { r.add(1) };
         }
-        c = c.add(1);
+        // SAFETY: as above, for the chunk vector.
+        c = unsafe { c.add(1) };
     }
 }
 

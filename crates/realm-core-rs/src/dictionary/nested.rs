@@ -442,9 +442,13 @@ pub(crate) unsafe fn make_nested(
         ctor_colkey(p, ck, lvl.into());
         core::mem::forget(g);
     } else if !lst_ctor_colkey(p, ck, lvl) {
-        lst_partial_destroy(p);
-        operator_delete(block, INPLACE_OBJ + LST_SIZE);
-        throw_invalid_column_key();
+        // The exception is built inside the constructor, while the block is
+        // still allocated; unwinding then destroys the built members and
+        // frees the block, before the exception propagates.
+        throw_invalid_column_key(|| {
+            lst_partial_destroy(p);
+            operator_delete(block, INPLACE_OBJ + LST_SIZE);
+        });
     }
     (*ret)[0] = p;
     (*ret)[1] = block;
@@ -496,15 +500,18 @@ pub(crate) unsafe fn lst_partial_destroy(l: *mut u8) {
     crate::collection::collection_d2(l);
 }
 
-/// `throw InvalidColumnKey()` from `check_column_type<Mixed>`.
+/// `throw InvalidColumnKey()` from `check_column_type<Mixed>`; `unwind`
+/// runs once the exception object is built, as the enclosing
+/// `make_shared`'s cleanup does.
 #[cold]
-unsafe fn throw_invalid_column_key() -> ! {
+unsafe fn throw_invalid_column_key(unwind: impl FnOnce()) -> ! {
     use crate::exceptions::InvalidColumnKey;
     let pe = PendingException::new(L::Exception_SIZE);
     let e = pe.ptr();
     let msg = b"Invalid column key";
     crate::exceptions::invalid_argument_c1(e, crate::error_codes::code::InvalidProperty, msg.len(), msg.as_ptr());
     *(e as *mut *const u8) = (InvalidColumnKey::VTABLE.as_ptr() as *const u8).wrapping_add(16);
+    unwind();
     unsafe extern "C" fn d1(p: *mut u8) {
         InvalidColumnKey::d1(p)
     }

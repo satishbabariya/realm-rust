@@ -8,6 +8,7 @@ pub mod scheduler;
 pub mod set;
 pub mod list;
 pub mod handles;
+pub mod dictionary;
 pub mod notifications;
 pub mod util;
 
