@@ -1693,9 +1693,7 @@ pub unsafe extern "C" fn query_state_find_all_vec_d0(this: *mut u8) {
 
 // ---- RTTI and vtables ----
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]

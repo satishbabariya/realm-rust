@@ -12,6 +12,9 @@
 //! Pure except for `base64_decode_to_vector`'s `operator new`/`delete`, so the
 //! module is also compiled into `cargo test`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 static ENCODING_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// `g_base64_chars`: 0-63 are values ('-' and '_' decode like '+' and '/'),
@@ -47,144 +50,202 @@ pub struct OptionalSize {
     pub value: usize,
     pub engaged: bool,
 }
-const NONE: OptionalSize = OptionalSize { value: 0, engaged: false };
 
-/// `size_t util::base64_encode(Span<const char> in_buffer, Span<char> out_buffer) noexcept`
-#[export_name = "_ZN5realm4util13base64_encodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
-pub unsafe extern "C" fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, _out_len: usize) -> usize {
-    let encoded_size = 4 * ((in_len + 2) / 3);
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < in_len {
-        let mut next = || {
-            if i < in_len {
-                let v = *in_ptr.add(i) as u32;
-                i += 1;
-                v
-            } else {
-                0
-            }
-        };
-        let octet_a = next();
-        let octet_b = next();
-        let octet_c = next();
-        let triple = (octet_a << 0x10) + (octet_b << 0x08) + octet_c;
-        for shift in [18u32, 12, 6, 0] {
-            *out_ptr.add(j) = ENCODING_CHARS[((triple >> shift) & 0x3F) as usize];
-            j += 1;
+/// Writes the encoded form of `input`, which has `base64_encoded_size` characters, and
+/// returns that size.
+pub(crate) fn encode(input: &[u8], out: &mut [u8]) -> usize {
+    let size = 4 * input.len().div_ceil(3);
+    for (chunk, out) in input.chunks(3).zip(out[..size].chunks_exact_mut(4)) {
+        let octet = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let triple = (octet(0) << 16) | (octet(1) << 8) | octet(2);
+        for (i, c) in out.iter_mut().enumerate() {
+            // Characters that stand for no input are padding.
+            *c = if i <= chunk.len() { ENCODING_CHARS[(triple >> (18 - 6 * i)) as usize & 0x3f] } else { b'=' };
         }
     }
-    // The last zero, one or two characters must be set to '='.
-    match in_len % 3 {
-        1 => {
-            *out_ptr.add(encoded_size - 1) = b'=';
-            *out_ptr.add(encoded_size - 2) = b'=';
-        }
-        2 => *out_ptr.add(encoded_size - 1) = b'=',
-        _ => {}
-    }
-    encoded_size
+    size
 }
 
-/// `std::optional<size_t> util::base64_decode(Span<const char> input, Span<char> out_buffer) noexcept`
-#[export_name = "_ZN5realm4util13base64_decodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
-pub unsafe extern "C" fn base64_decode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, _out_len: usize) -> OptionalSize {
-    let p = in_ptr;
-    let mut o = out_ptr;
-    let mut bytes_written: usize = 0;
-    let mut num_trailing_equals: usize = 0;
+/// Writes the bytes that `input` stands for, and returns how many, or `None` if it is
+/// not valid.
+///
+/// A '=' after complete groups counts as two zero bytes, so the count can be one more
+/// than `base64_decoded_size` (for "=" or "Zm9v="). C++ then writes that zero after the
+/// end of its buffer; here it is left out.
+pub(crate) fn decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut written = 0;
+    let mut put = |bytes: &[u8]| {
+        for &b in bytes {
+            if let Some(o) = out.get_mut(written) {
+                *o = b;
+            }
+            written += 1;
+        }
+    };
+    let mut num_trailing_equals = 0;
     let mut buffer: u32 = 0;
-    let mut buffer_size: usize = 0;
-    for i in 0..in_len {
-        let x = BASE64_CHARS[*p.add(i) as usize] as u32;
+    let mut buffer_size = 0;
+    for &c in input {
+        let x = u32::from(BASE64_CHARS[usize::from(c)]);
         match x {
             EQUALS => {
                 num_trailing_equals += 1;
                 continue;
             }
             WHITESPACE => continue,
-            INVALID => return NONE,
+            INVALID => return None,
             _ => {}
         }
         if num_trailing_equals > 0 {
-            return NONE; // data after the end-padding
+            return None; // data after the end-padding
         }
         buffer = (buffer << 6) | x;
         buffer_size += 1;
         if buffer_size == 4 {
-            *o = ((buffer >> 16) & 0xff) as u8;
-            *o.add(1) = ((buffer >> 8) & 0xff) as u8;
-            *o.add(2) = (buffer & 0xff) as u8;
-            o = o.add(3);
+            put(&buffer.to_be_bytes()[1..]);
             buffer = 0;
             buffer_size = 0;
-            bytes_written += 3;
         }
     }
     // no padding
-    let extra = in_len % 4;
+    let extra = input.len() % 4;
     if num_trailing_equals == 0 && extra > 1 {
         num_trailing_equals = 4 - extra;
     }
     // trailing bytes
-    if num_trailing_equals == 0 {
-        if buffer_size != 0 {
-            return NONE; // input was not sufficiently padded
-        }
-    } else if num_trailing_equals == 1 {
-        *o = ((buffer >> 10) & 0xff) as u8;
-        *o.add(1) = ((buffer >> 2) & 0xff) as u8;
-        bytes_written += 2;
-    } else if num_trailing_equals == 2 {
-        *o = ((buffer >> 4) & 0xff) as u8;
-        bytes_written += 1;
-    } else {
-        return NONE;
+    match num_trailing_equals {
+        0 if buffer_size != 0 => return None, // input was not sufficiently padded
+        0 => {}
+        1 => put(&[(buffer >> 10) as u8, (buffer >> 2) as u8]),
+        2 => put(&[(buffer >> 4) as u8]),
+        _ => return None,
     }
-    OptionalSize { value: bytes_written, engaged: true }
+    Some(written)
+}
+
+/// The bytes of a `Span<const char>`.
+///
+/// # Safety
+/// `data` must be readable for `size` bytes, and not modified, during `'a`. It may be
+/// null if `size` is 0.
+unsafe fn span<'a>(data: *const u8, size: usize) -> &'a [u8] {
+    // SAFETY: the pointer is not null; the rest is the caller's guarantee.
+    if data.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(data, size) } }
+}
+
+/// The bytes of a `Span<char>`.
+///
+/// # Safety
+/// As for [`span`], but `data` must be writable and only used through the result.
+unsafe fn span_mut<'a>(data: *mut u8, size: usize) -> &'a mut [u8] {
+    // SAFETY: as in `span`.
+    if data.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(data, size) } }
+}
+
+/// `size_t util::base64_encode(Span<const char> in_buffer, Span<char> out_buffer) noexcept`
+///
+/// # Safety
+/// The spans must be valid and must not overlap. The second must have room for
+/// `base64_encoded_size(in_len)` characters.
+#[export_name = "_ZN5realm4util13base64_encodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
+pub unsafe extern "C" fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, out_len: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { encode(span(in_ptr, in_len), span_mut(out_ptr, out_len)) }
+}
+
+/// `std::optional<size_t> util::base64_decode(Span<const char> input, Span<char> out_buffer) noexcept`
+///
+/// # Safety
+/// The spans must be valid and must not overlap.
+#[export_name = "_ZN5realm4util13base64_decodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
+pub unsafe extern "C" fn base64_decode(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_len: usize,
+) -> OptionalSize {
+    // SAFETY: same contract.
+    match unsafe { decode(span(in_ptr, in_len), span_mut(out_ptr, out_len)) } {
+        Some(value) => OptionalSize { value, engaged: true },
+        None => OptionalSize { value: 0, engaged: false },
+    }
 }
 
 #[cfg(not(test))]
-use crate::abi::layout as L;
-#[cfg(not(test))]
-use crate::cxx::operator_new;
-#[cfg(not(test))]
-const _: () = assert!(L::OptionalVectorChar_SIZE == 32 && L::VectorChar_begin_end_cap);
+pub use to_vector::base64_decode_to_vector;
 
 #[cfg(not(test))]
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, size: usize);
-}
+mod to_vector {
+    use super::{decode, span, span_mut};
+    use crate::abi::layout as L;
+    use crate::cxx::{operator_delete, operator_new};
 
-/// `std::optional<std::vector<char>> util::base64_decode_to_vector(Span<const char> encoded)` (sret).
-/// `std::vector<char> decoded(max_size)` allocates `max_size` zeroed bytes
-/// (nothing for 0). A failed decode frees them. `resize` to a smaller size
-/// moves only `end`.
-#[cfg(not(test))]
-#[export_name = "_ZN5realm4util23base64_decode_to_vectorENS0_4SpanIKcLm18446744073709551615EEE"]
-pub unsafe extern "C" fn base64_decode_to_vector(out: *mut u8, in_ptr: *const u8, in_len: usize) -> *mut u8 {
-    let max_size = (in_len * 3 + 3) / 4; // base64_decoded_size
-    let begin: *mut u8 = if max_size == 0 {
-        core::ptr::null_mut()
-    } else {
-        let p = operator_new(max_size);
-        core::ptr::write_bytes(p, 0, max_size);
-        p
-    };
-    let r = base64_decode(in_ptr, in_len, begin, max_size);
-    let words = out as *mut *mut u8;
-    if !r.engaged {
-        if !begin.is_null() {
-            operator_delete(begin, max_size);
-        }
-        *out.add(L::OptionalVectorChar_engaged) = 0;
-        return out;
+    /// `std::optional<std::vector<char>>`
+    #[repr(C)]
+    pub struct OptionalVector {
+        begin: *mut u8,
+        end: *mut u8,
+        end_of_storage: *mut u8,
+        engaged: bool,
     }
-    *words = begin;
-    *words.add(1) = begin.wrapping_add(r.value);
-    *words.add(2) = begin.wrapping_add(max_size);
-    *out.add(L::OptionalVectorChar_engaged) = 1;
-    out
+    const _: () = assert!(size_of::<OptionalVector>() == L::OptionalVectorChar_SIZE);
+    const _: () = assert!(core::mem::offset_of!(OptionalVector, engaged) == L::OptionalVectorChar_engaged);
+    const _: () = assert!(L::VectorChar_begin_end_cap);
+
+    /// An array of zeros from `operator new`.
+    fn zeroed(size: usize) -> *mut u8 {
+        // SAFETY: the array has `size` bytes.
+        unsafe {
+            let p = operator_new(size);
+            p.write_bytes(0, size);
+            p
+        }
+    }
+
+    /// `std::optional<std::vector<char>> util::base64_decode_to_vector(Span<const char> encoded)` (sret).
+    /// `std::vector<char> decoded(max_size)` allocates `max_size` zeroed bytes
+    /// (nothing for 0). A failed decode frees them. `resize` to a smaller size
+    /// moves only `end`; to a larger one (see [`decode`]) it moves to a new array.
+    ///
+    /// # Safety
+    /// The span must be valid, and `out` writable.
+    #[export_name = "_ZN5realm4util23base64_decode_to_vectorENS0_4SpanIKcLm18446744073709551615EEE"]
+    pub unsafe extern "C" fn base64_decode_to_vector(
+        out: *mut OptionalVector,
+        in_ptr: *const u8,
+        in_len: usize,
+    ) -> *mut OptionalVector {
+        let mut capacity = (in_len * 3).div_ceil(4); // base64_decoded_size
+        let mut begin = if capacity == 0 { core::ptr::null_mut() } else { zeroed(capacity) };
+        // SAFETY: the arrays have the sizes that they are used with here. If nothing was
+        // decoded, only the flag of the optional is set, as in C++.
+        unsafe {
+            match decode(span(in_ptr, in_len), span_mut(begin, capacity)) {
+                Some(size) => {
+                    if size > capacity {
+                        let new = zeroed(2 * capacity);
+                        new.copy_from_nonoverlapping(begin, capacity);
+                        operator_delete(begin, capacity);
+                        begin = new;
+                        capacity *= 2;
+                    }
+                    out.write(OptionalVector {
+                        begin,
+                        end: begin.wrapping_add(size),
+                        end_of_storage: begin.wrapping_add(capacity),
+                        engaged: true,
+                    });
+                }
+                None => {
+                    if !begin.is_null() {
+                        operator_delete(begin, capacity);
+                    }
+                    (*out).engaged = false;
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -192,18 +253,15 @@ mod tests {
     use super::*;
 
     fn enc(s: &[u8]) -> Vec<u8> {
-        let mut out = vec![0u8; 4 * ((s.len() + 2) / 3)];
-        let n = unsafe { base64_encode(s.as_ptr(), s.len(), out.as_mut_ptr(), out.len()) };
-        out.truncate(n);
+        let mut out = vec![0; 4 * s.len().div_ceil(3)];
+        assert_eq!(encode(s, &mut out), out.len());
         out
     }
     fn dec(s: &[u8]) -> Option<Vec<u8>> {
-        let mut out = vec![0u8; (s.len() * 3 + 3) / 4];
-        let r = unsafe { base64_decode(s.as_ptr(), s.len(), out.as_mut_ptr(), out.len()) };
-        r.engaged.then(|| {
-            out.truncate(r.value);
-            out
-        })
+        let mut out = vec![0; (s.len() * 3).div_ceil(4)];
+        let n = decode(s, &mut out)?;
+        out.resize(n, 0);
+        Some(out)
     }
 
     #[test]
@@ -217,5 +275,8 @@ mod tests {
         assert_eq!(dec(b"Z-_v").unwrap(), dec(b"Z+/v").unwrap()); // url-safe
         assert!(dec(b"Zm=8").is_none()); // data after padding
         assert!(dec(b"Zm9v!").is_none());
+        assert_eq!(dec(b"Zm9v=").unwrap(), b"foo\0\0"); // as in C++
+        assert_eq!(dec(b"=").unwrap(), b"\0\0");
+        assert_eq!(dec(b"").unwrap(), b"");
     }
 }

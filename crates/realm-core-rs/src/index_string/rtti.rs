@@ -7,9 +7,7 @@
 use super::{find, fulltext, StringIndex};
 use crate::abi::layout as L;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZdlPvm"]

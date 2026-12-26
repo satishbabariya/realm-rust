@@ -631,7 +631,7 @@ pub unsafe extern "C-unwind" fn print_value_object_id(ret: *mut u8, w0: u64, w1:
     let mut raw = [0u8; 16];
     raw[..8].copy_from_slice(&w0.to_le_bytes());
     raw[8..].copy_from_slice(&w1.to_le_bytes());
-    crate::object_id::to_string(ret, raw.as_ptr().cast());
+    crate::object_id::to_string(ret, &*raw.as_ptr().cast());
     let mut g = string_guard();
     s_move_construct(g.ptr(), ret);
     let s = armed(&mut g);
@@ -750,7 +750,7 @@ unsafe extern "C" fn stale_accessor_d1(this: *mut u8) {
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_4UUIDEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
     let raw = [w0, w1];
-    crate::uuid::to_string(ret, raw.as_ptr().cast());
+    crate::uuid::to_string(ret, &*raw.as_ptr().cast());
     let mut g = string_guard();
     s_move_construct(g.ptr(), ret);
     let s = armed(&mut g);

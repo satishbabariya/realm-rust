@@ -354,9 +354,7 @@ pub unsafe extern "C-unwind" fn binary_column_d0(this: *mut u8) {
     operator_delete_sized(this, COL_SIZE);
 }
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 const fn fp(f: unsafe extern "C" fn()) -> Slot {
     Slot(f as *const u8)

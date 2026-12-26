@@ -14,10 +14,14 @@
 //! archive member emitting them is query.o, which is always linked, so they
 //! are referenced here.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 use crate::cxx::{operator_new_array, CxxObj, PendingException};
-use crate::unicode::std_string_from_bytes;
 use crate::file::{file_d1 as file_dtor, file_read, file_sv_c1 as file_ctor};
+use crate::serializer::s_bytes;
+use crate::unicode::std_string_from_bytes;
 
 const _: () = assert!(L::UtilFile_SIZE == 48 && L::UtilBufferChar_SIZE == 16 && L::File_mode_Read == 0);
 
@@ -32,70 +36,97 @@ extern "C" {
     fn buffer_size_overflow_d1(this: *mut u8);
 }
 
-unsafe fn file_destroy(p: *mut u8) {
-    file_dtor(p)
+/// `util::Buffer<char>`, freed when dropped, also while a C++ exception unwinds.
+struct Buffer {
+    /// Null or an array of `capacity` bytes from `operator new[]`.
+    data: *mut u8,
+    capacity: usize,
 }
 
-/// `util::Buffer<char>`'s `unique_ptr<char[]>` (deleted on unwind).
-struct CharArray(*mut u8);
-impl Drop for CharArray {
+impl Drop for Buffer {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { operator_delete_array(self.0) }
+        if !self.data.is_null() {
+            // SAFETY: the buffer owns the array.
+            unsafe { operator_delete_array(self.data) }
         }
     }
 }
 
+impl Buffer {
+    fn as_slice(&self) -> &[u8] {
+        if self.data.is_null() {
+            return &[];
+        }
+        // SAFETY: `reserve_extra` initializes the whole array.
+        unsafe { core::slice::from_raw_parts(self.data, self.capacity) }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        if self.data.is_null() {
+            return &mut [];
+        }
+        // SAFETY: as in `as_slice`.
+        unsafe { core::slice::from_raw_parts_mut(self.data, self.capacity) }
+    }
+
+    /// `reserve_extra(used, extra)`
+    fn reserve_extra(&mut self, used: usize, extra: usize) {
+        let Some(min_capacity) = used.checked_add(extra) else { throw_buffer_size_overflow() };
+        if self.capacity >= min_capacity {
+            return;
+        }
+        let capacity = (self.capacity.checked_mul(3).unwrap_or(usize::MAX) / 2).max(min_capacity);
+        // SAFETY: the new array has `capacity` bytes.
+        let data = unsafe {
+            let data = operator_new_array(capacity); // Throws
+            data.write_bytes(0, capacity);
+            data
+        };
+        let mut new = Buffer { data, capacity };
+        new.as_mut_slice()[..used].copy_from_slice(&self.as_slice()[..used]);
+        *self = new; // frees the old array
+    }
+}
+
 #[cold]
-unsafe fn throw_buffer_size_overflow() -> ! {
-    let pe = PendingException::new(8);
-    *(pe.ptr() as *mut *const u8) = (BUFFER_SIZE_OVERFLOW_VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(&raw const BUFFER_SIZE_OVERFLOW_TI, buffer_size_overflow_d1)
+fn throw_buffer_size_overflow() -> ! {
+    // SAFETY: the exception is one vptr, and the typeinfo and destructor are those of
+    // its class.
+    unsafe {
+        let pe = PendingException::new(8);
+        pe.ptr().cast::<*const u8>().write((&raw const BUFFER_SIZE_OVERFLOW_VTABLE).cast::<u8>().wrapping_add(16));
+        pe.throw(&raw const BUFFER_SIZE_OVERFLOW_TI, buffer_size_overflow_d1)
+    }
 }
 
 /// `std::string util::load_file(const std::string& path)`
+///
+/// # Safety
+/// `path` must be a `std::string`, and `ret` writable for one.
 #[export_name = "_ZN5realm4util9load_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn load_file(ret: *mut u8, path: *const u8) -> *mut u8 {
     let mut file = CxxObj::<{ L::UtilFile_SIZE / 8 }>::new();
-    let len = *(path.add(L::StdString_len) as *const usize);
-    let data = *(path.add(L::StdString_ptr) as *const *const u8);
-    file_ctor(file.ptr(), len, data, L::File_mode_Read);
-    file.constructed(file_destroy);
+    // SAFETY: `file` has room for the `File`, and stays in place until it is destroyed
+    // when this returns or unwinds.
+    unsafe {
+        let path = s_bytes(path);
+        file_ctor(file.ptr(), path.len(), path.as_ptr(), L::File_mode_Read); // Throws
+        file.constructed(|p| file_dtor(p));
+    }
 
-    let mut buffer = CharArray(core::ptr::null_mut());
-    let mut capacity = 0usize;
-    let mut used = 0usize;
+    let mut buffer = Buffer { data: core::ptr::null_mut(), capacity: 0 };
+    let mut used = 0;
     loop {
-        // buffer.reserve_extra(used_size, 256)
-        let min_capacity = match used.checked_add(256) {
-            Some(v) => v,
-            None => throw_buffer_size_overflow(),
-        };
-        if capacity < min_capacity {
-            let mut new_capacity = capacity.checked_mul(3).unwrap_or(usize::MAX) / 2;
-            if new_capacity < min_capacity {
-                new_capacity = min_capacity;
-            }
-            let new_data = operator_new_array(new_capacity);
-            core::ptr::write_bytes(new_data, 0, new_capacity);
-            if used != 0 {
-                core::ptr::copy(buffer.0, new_data, used);
-            }
-            let old = core::mem::replace(&mut buffer.0, new_data);
-            capacity = new_capacity;
-            if !old.is_null() {
-                operator_delete_array(old);
-            }
-        }
-        let n = file_read(file.ptr(), used as i64, buffer.0.add(used), capacity - used);
+        buffer.reserve_extra(used, 256); // Throws
+        let free = &mut buffer.as_mut_slice()[used..];
+        // SAFETY: the file is open, and `free` is writable.
+        let n = unsafe { file_read(file.ptr(), used as i64, free.as_mut_ptr(), free.len()) }; // Throws
         if n == 0 {
             break;
         }
         used += n;
     }
-    let bytes: &[u8] = if used == 0 { &[] } else { core::slice::from_raw_parts(buffer.0, used) };
-    std_string_from_bytes(ret, bytes);
-    drop(buffer);
-    file.destroy();
+    // SAFETY: the caller provides `ret`.
+    unsafe { std_string_from_bytes(ret, &buffer.as_slice()[..used]) }; // Throws
     ret
 }

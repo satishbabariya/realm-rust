@@ -822,7 +822,7 @@ pub unsafe extern "C" fn hash(this: *const Mixed) -> usize {
             let (s, ns) = timestamp(m);
             (s as usize) ^ (ns as isize as usize)
         }
-        T_OBJECTID => object_id_hash(val(m) as *const ObjectIdV),
+        T_OBJECTID => object_id_hash(&*val(m).cast::<ObjectIdV>()),
         T_UUID => murmur2_or_cityhash(val(m), 16),
         T_TYPEDLINK => murmur2_or_cityhash(val(m), 12),
         T_DECIMAL => murmur2_or_cityhash(val(m), 16),

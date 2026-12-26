@@ -7,17 +7,22 @@
 //! through sret and are built like libstdc++ builds them (see unicode.rs), so
 //! the heap sees the same allocations.
 
-use crate::abi::layout as L;
-use crate::types::StringData;
-use crate::unicode::{std_string_from_bytes, std_string_init_resized};
-use crate::base64::base64_encode;
-use crate::to_string::format as util_format;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+use crate::abi::layout as L;
+use crate::abi::vtable::address_point;
+use crate::base64;
+use crate::cxx::{operator_delete, PendingException, StdStringObj};
+use crate::db::{format_into, p_bytes};
+use crate::object_id::hex_digits;
+use crate::types::StringData;
+use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
+
+pub use crate::abi::vtable::Slot;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct UuidV {
     pub bytes: [u8; 16],
 }
@@ -28,10 +33,6 @@ extern "C-unwind" {
     fn logic_error_ctor_c2(this: *mut u8, what: *const u8);
 }
 extern "C" {
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_from_string_data(this: *mut u8, s: StringData);
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
-    fn std_string_dispose(this: *mut u8);
     #[link_name = "_ZNSt11logic_errorD2Ev"]
     fn logic_error_dtor_d2(this: *mut u8);
     #[link_name = "_ZNKSt11logic_error4whatEv"]
@@ -40,8 +41,6 @@ extern "C" {
     static TYPEINFO_LOGIC_ERROR: u8;
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
 }
 
 // --- InvalidUUIDString : std::logic_error (sizeof == sizeof(std::logic_error)) ---
@@ -68,78 +67,79 @@ pub static INVALID_UUID_STRING_VTABLE: [Slot; 5] = [
     Slot(logic_error_what as *const u8),
 ];
 
-#[inline(always)]
-unsafe fn set_vptr(this: *mut u8) {
-    *(this as *mut *const u8) = (INVALID_UUID_STRING_VTABLE.as_ptr() as *const u8).wrapping_add(16);
-}
-
 /// `InvalidUUIDString::~InvalidUUIDString()` D2: reset the vptr, then destroy the base.
+///
+/// # Safety
+/// `this` must be an `InvalidUUIDString` that is not used again.
 #[export_name = "_ZN5realm17InvalidUUIDStringD2Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d2(this: *mut u8) {
-    set_vptr(this);
-    logic_error_dtor_d2(this);
+    // SAFETY: the object starts with its vptr.
+    unsafe {
+        this.cast::<*const u8>().write(address_point(&INVALID_UUID_STRING_VTABLE));
+        logic_error_dtor_d2(this);
+    }
 }
 
 /// D1 (no virtual bases, so the same as D2).
+///
+/// # Safety
+/// As for [`invalid_uuid_string_d2`].
 #[export_name = "_ZN5realm17InvalidUUIDStringD1Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d1(this: *mut u8) {
-    invalid_uuid_string_d2(this);
+    // SAFETY: same contract.
+    unsafe { invalid_uuid_string_d2(this) }
 }
 
 /// D0: D1, then `operator delete(this, sizeof(InvalidUUIDString))`.
+///
+/// # Safety
+/// As for [`invalid_uuid_string_d2`], and `this` must come from `operator new`.
 #[export_name = "_ZN5realm17InvalidUUIDStringD0Ev"]
 pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
-    invalid_uuid_string_d2(this);
-    operator_delete(this, INVALID_UUID_STRING_SIZE);
+    // SAFETY: same contract.
+    unsafe {
+        invalid_uuid_string_d2(this);
+        operator_delete(this, INVALID_UUID_STRING_SIZE);
+    }
 }
 
 /// `throw InvalidUUIDString{util::format("Invalid string format encountered
 /// when constructing a UUID: '%1'.", init)}`, in GCC's order: allocate,
-/// Printable, format, construct, dispose the temporary, throw. With
-/// `panic=abort`, the unwind aborts at the first Rust frame.
+/// Printable, format, construct, dispose the temporary, throw.
 #[cold]
-unsafe fn throw_invalid_uuid_string(init: StringData) -> ! {
-    let pe = crate::cxx::PendingException::new(INVALID_UUID_STRING_SIZE);
-    let e = pe.ptr();
-    let mut printable = [0u64; 4];
-    printable_from_string_data(printable.as_mut_ptr().cast(), init);
-    let mut s = crate::cxx::StdStringObj::new();
-    let sp = s.ptr();
-    util_format(
-        sp,
-        c"Invalid string format encountered when constructing a UUID: '%1'.".as_ptr().cast(),
-        printable.as_ptr().cast(),
-        1,
-    );
-    s.constructed(|p| unsafe { std_string_dispose(p) });
-    logic_error_ctor_c2(e, sp);
-    set_vptr(e);
-    s.destroy();
-    pe.throw(TI_INVALID_UUID_STRING.as_ptr().cast(), invalid_uuid_string_d1)
+fn throw_invalid_uuid_string(init: &[u8]) -> ! {
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class.
+    unsafe {
+        let pe = PendingException::new(INVALID_UUID_STRING_SIZE);
+        let mut s = StdStringObj::new();
+        format_into(
+            s.ptr(),
+            c"Invalid string format encountered when constructing a UUID: '%1'.",
+            &[p_bytes(init)],
+        );
+        s.constructed(std_string_dispose);
+        logic_error_ctor_c2(pe.ptr(), s.ptr());
+        pe.ptr().cast::<*const u8>().write(address_point(&INVALID_UUID_STRING_VTABLE));
+        s.destroy();
+        pe.throw(TI_INVALID_UUID_STRING.as_ptr().cast(), invalid_uuid_string_d1)
+    }
 }
 
 // --- UUID ---
 
-static HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 const SIZE_OF_UUID_STRING: usize = 36;
-const NULL_UUID_STRING: &[u8; 36] = b"00000000-0000-0000-0000-000000000000";
-const HYPHEN_POS_0: usize = 8;
-const HYPHEN_POS_1: usize = 13;
-const HYPHEN_POS_2: usize = 18;
-const HYPHEN_POS_3: usize = 23;
-const HYPHEN: u8 = b'-';
 
-#[inline(always)]
 fn is_hyphen_pos(i: usize) -> bool {
-    i == HYPHEN_POS_0 || i == HYPHEN_POS_1 || i == HYPHEN_POS_2 || i == HYPHEN_POS_3
+    matches!(i, 8 | 13 | 18 | 23)
 }
 
-#[inline(always)]
-fn is_hex_digit(c: u8) -> bool {
-    c.is_ascii_digit() || (b'a'..=b'f').contains(&c) || (b'A'..=b'F').contains(&c)
+fn is_valid(s: &[u8]) -> bool {
+    s.len() == SIZE_OF_UUID_STRING
+        && s.iter().enumerate().all(|(i, c)| if is_hyphen_pos(i) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
-#[inline(always)]
+/// The value of a hex digit.
 fn parse_xdigit(ch: u8) -> u8 {
     match ch {
         b'0'..=b'9' => ch - b'0',
@@ -149,84 +149,81 @@ fn parse_xdigit(ch: u8) -> u8 {
     }
 }
 
+impl UuidV {
+    fn parse(s: &[u8]) -> Option<UuidV> {
+        if !is_valid(s) {
+            return None;
+        }
+        let mut digits = s.iter().filter(|c| **c != b'-').map(|c| parse_xdigit(*c));
+        let mut bytes = [0; 16];
+        for byte in &mut bytes {
+            *byte = digits.next()? << 4 | digits.next()?;
+        }
+        Some(UuidV { bytes })
+    }
+
+    fn format(&self) -> [u8; SIZE_OF_UUID_STRING] {
+        let mut out = *b"00000000-0000-0000-0000-000000000000";
+        let positions = out.iter_mut().enumerate().filter(|(i, _)| !is_hyphen_pos(*i));
+        for ((_, c), digit) in positions.zip(self.bytes.iter().flat_map(|b| hex_digits(*b))) {
+            *c = digit;
+        }
+        out
+    }
+}
+
 /// `static bool UUID::is_valid_string(StringData str) noexcept`
+///
+/// # Safety
+/// `s` must be null or readable.
 #[export_name = "_ZN5realm4UUID15is_valid_stringENS_10StringDataE"]
 pub unsafe extern "C" fn is_valid_string(s: StringData) -> bool {
-    if s.size != SIZE_OF_UUID_STRING {
-        return false;
-    }
-    let at = |i: usize| *s.data.add(i);
-    if at(HYPHEN_POS_0) != HYPHEN || at(HYPHEN_POS_1) != HYPHEN || at(HYPHEN_POS_2) != HYPHEN || at(HYPHEN_POS_3) != HYPHEN {
-        return false;
-    }
-    let mut i = 0usize;
-    while i < SIZE_OF_UUID_STRING {
-        if is_hyphen_pos(i) {
-            i += 1;
-        }
-        if !is_hex_digit(at(i)) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    // SAFETY: same contract.
+    is_valid(unsafe { s.as_bytes() }.unwrap_or_default())
 }
 
-/// `UUID::UUID(StringData init)`: `m_bytes{}` first, then validate (throws), then parse.
-unsafe fn ctor(this: *mut UuidV, init: StringData) {
-    (*this).bytes = [0; 16];
-    if !is_valid_string(init) {
-        throw_invalid_uuid_string(init);
-    }
-    let mut j = 0usize;
-    for i in 0..16 {
-        if is_hyphen_pos(j) {
-            j += 1;
-        }
-        // `parse_xdigit(..) << 4` is an int shift truncated to uint8_t; `+=` wraps.
-        (*this).bytes[i] = parse_xdigit(*init.data.add(j)) << 4;
-        j += 1;
-        (*this).bytes[i] = (*this).bytes[i].wrapping_add(parse_xdigit(*init.data.add(j)));
-        j += 1;
-    }
-}
-
+/// `UUID::UUID(StringData init)`: throws if the string is not valid.
+///
+/// # Safety
+/// `init` must be null or readable, and `this` writable.
 #[export_name = "_ZN5realm4UUIDC1ENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn ctor_c1(this: *mut UuidV, init: StringData) {
-    ctor(this, init)
+    // SAFETY: same contract.
+    unsafe {
+        let init = init.as_bytes().unwrap_or_default();
+        this.write(UuidV::parse(init).unwrap_or_else(|| throw_invalid_uuid_string(init)));
+    }
 }
 
+/// # Safety
+/// As for [`ctor_c1`].
 #[export_name = "_ZN5realm4UUIDC2ENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn ctor_c2(this: *mut UuidV, init: StringData) {
-    ctor(this, init)
+    // SAFETY: same contract.
+    unsafe { ctor_c1(this, init) } // Throws
 }
 
-/// `std::string UUID::to_string() const`: `std::string ret(null_uuid_string)`
-/// (heap capacity 36), then the hex digits are written over it, skipping hyphens.
+/// `std::string UUID::to_string() const` (heap capacity 36).
+///
+/// # Safety
+/// `out` must be writable for a `std::string`.
 #[export_name = "_ZNK5realm4UUID9to_stringB5cxx11Ev"]
-pub unsafe extern "C" fn to_string(out: *mut u8, this: *const UuidV) -> *mut u8 {
-    std_string_from_bytes(out, NULL_UUID_STRING);
-    let p = *(out.add(L::StdString_ptr) as *const *mut u8);
-    let mut mod_ndx = 0usize;
-    for &b in (*this).bytes.iter() {
-        *p.add(mod_ndx) = HEX_DIGITS[(b >> 4) as usize];
-        mod_ndx += 1;
-        *p.add(mod_ndx) = HEX_DIGITS[(b & 0xf) as usize];
-        mod_ndx += 1;
-        if is_hyphen_pos(mod_ndx) {
-            mod_ndx += 1;
-        }
-    }
+pub unsafe extern "C" fn to_string(out: *mut u8, this: &UuidV) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { std_string_from_bytes(out, &this.format()) };
     out
 }
 
 /// `std::string UUID::to_base64() const`: `encode_buffer.resize(24)` (heap
 /// capacity 30), then `util::base64_encode`.
+///
+/// # Safety
+/// `out` must be writable for a `std::string`.
 #[export_name = "_ZNK5realm4UUID9to_base64B5cxx11Ev"]
-pub unsafe extern "C" fn to_base64(out: *mut u8, this: *const UuidV) -> *mut u8 {
-    let bytes: [u8; 16] = (*this).bytes;
-    let n = 4 * ((16 + 2) / 3); // util::base64_encoded_size(UUID::num_bytes)
-    let p = std_string_init_resized(out, n);
-    base64_encode(bytes.as_ptr(), 16, p, n);
+pub unsafe extern "C" fn to_base64(out: *mut u8, this: &UuidV) -> *mut u8 {
+    let mut encoded = [0; 24];
+    base64::encode(&this.bytes, &mut encoded);
+    // SAFETY: `std_string_init_resized` returns the string's `encoded.len()` characters.
+    unsafe { std_string_init_resized(out, encoded.len()).cast::<[u8; 24]>().write(encoded) };
     out
 }

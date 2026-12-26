@@ -20,9 +20,7 @@ use crate::abi::layout as L;
 use crate::backtrace::{backtrace_capture, backtrace_d1, materialize_message};
 use crate::terminate::terminate as util_terminate;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     fn pthread_mutexattr_init(attr: *mut u32) -> i32;

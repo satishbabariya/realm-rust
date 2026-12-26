@@ -6,6 +6,11 @@
 //! `version_numbers.hpp` (v14.14.0, no extra) and the build's REALM_DEBUG
 //! setting (off in both stacks).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cmp::Ordering;
+
 use crate::abi::layout as L;
 use crate::cxx::CxxObj;
 use crate::to_string::{
@@ -18,8 +23,7 @@ const MAJOR: i32 = 14;
 const MINOR: i32 = 14;
 const PATCH: i32 = 0;
 /// `REALM_VERSION_EXTRA`
-static EXTRA: [u8; 1] = [0];
-
+const EXTRA: StringData = StringData { data: c"".as_ptr().cast(), size: 0 };
 
 extern "C-unwind" {
     #[link_name = "_ZNSolsEi"]
@@ -27,71 +31,51 @@ extern "C-unwind" {
 }
 
 /// `std::string Version::get_version()`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`.
 #[export_name = "_ZN5realm7Version11get_versionB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn get_version(ret: *mut u8) -> *mut u8 {
     let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
     let ss = guard.ptr();
-    stringstream_ctor(ss);
-    guard.constructed(destroy_stringstream);
-    let os = ss.add(L::StdStringstream_ostream);
-    let os = ostream_insert_int(os, MAJOR);
-    let os = ostream_insert(os, b".".as_ptr(), 1);
-    let os = ostream_insert_int(os, MINOR);
-    let os = ostream_insert(os, b".".as_ptr(), 1);
-    ostream_insert_int(os, PATCH);
-    stringstream_str(ret, ss);
-    release_stringstream_buf(ss);
+    // SAFETY: `guard` has room for the stream, which stays in place until it is
+    // destroyed when this returns or unwinds.
+    unsafe {
+        stringstream_ctor(ss);
+        guard.constructed(destroy_stringstream);
+        let os = ss.add(L::StdStringstream_ostream);
+        let os = ostream_insert_int(os, MAJOR);
+        let os = ostream_insert(os, b".".as_ptr(), 1);
+        let os = ostream_insert_int(os, MINOR);
+        let os = ostream_insert(os, b".".as_ptr(), 1);
+        ostream_insert_int(os, PATCH);
+        stringstream_str(ret, ss);
+        release_stringstream_buf(ss);
+    }
     ret
-    // ss is destroyed here (or during unwinding).
 }
 
 /// `StringData Version::get_extra()`
 #[export_name = "_ZN5realm7Version9get_extraEv"]
 pub extern "C" fn get_extra() -> StringData {
-    StringData { data: EXTRA.as_ptr(), size: 0 }
-}
-
-/// `StringData::operator<` (lexicographic on signed `char`).
-unsafe fn string_less(a: StringData, b: StringData) -> bool {
-    let n = a.size.min(b.size);
-    for i in 0..n {
-        let x = *a.data.add(i) as i8;
-        let y = *b.data.add(i) as i8;
-        if x != y {
-            return x < y;
-        }
-    }
-    a.size < b.size
+    EXTRA
 }
 
 /// `bool Version::is_at_least(int, int, int, StringData)`
 #[export_name = "_ZN5realm7Version11is_at_leastEiiiNS_10StringDataE"]
-pub unsafe extern "C" fn is_at_least_extra(major: i32, minor: i32, patch: i32, extra: StringData) -> bool {
-    if MAJOR < major {
-        return false;
+pub extern "C" fn is_at_least_extra(major: i32, minor: i32, patch: i32, extra: StringData) -> bool {
+    match (MAJOR, MINOR, PATCH).cmp(&(major, minor, patch)) {
+        Ordering::Less => false,
+        Ordering::Greater => true,
+        // `!(EXTRA < extra)`. The empty string is less than any that is not empty.
+        Ordering::Equal => extra.size == 0,
     }
-    if MAJOR > major {
-        return true;
-    }
-    if MINOR < minor {
-        return false;
-    }
-    if MINOR > minor {
-        return true;
-    }
-    if PATCH > patch {
-        return true;
-    }
-    if PATCH < patch {
-        return false;
-    }
-    !string_less(get_extra(), extra)
 }
 
 /// `bool Version::is_at_least(int, int, int)`
 #[export_name = "_ZN5realm7Version11is_at_leastEiii"]
-pub unsafe extern "C" fn is_at_least(major: i32, minor: i32, patch: i32) -> bool {
-    is_at_least_extra(major, minor, patch, StringData { data: EXTRA.as_ptr(), size: 0 })
+pub extern "C" fn is_at_least(major: i32, minor: i32, patch: i32) -> bool {
+    (MAJOR, MINOR, PATCH) >= (major, minor, patch)
 }
 
 /// `bool Version::has_feature(Feature)`

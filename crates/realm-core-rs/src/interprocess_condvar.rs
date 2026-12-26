@@ -6,6 +6,9 @@
 //! `CondVar` living in the lock file. Every named-pipe path of the source is
 //! compiled out; what is left is a thin layer over `CondVar` (thread.rs).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 
 extern "C" {
@@ -14,28 +17,44 @@ extern "C" {
     fn pthread_cond_broadcast(c: *mut u8) -> i32;
 }
 
-#[inline(always)]
-unsafe fn shared_part(this: *mut u8) -> *mut *mut u8 {
-    this.add(L::InterprocessCondVar_m_shared_part) as *mut *mut u8
+/// `InterprocessCondVar`. The shared part is a C++ `CondVar`, which is one
+/// `pthread_cond_t`.
+#[repr(C)]
+struct CondVar {
+    shared_part: *mut u8,
 }
+const _: () = assert!(size_of::<CondVar>() == L::InterprocessCondVar_SIZE);
+const _: () = assert!(core::mem::offset_of!(CondVar, shared_part) == L::InterprocessCondVar_m_shared_part);
 
 /// `InterprocessCondVar()`: `m_shared_part = nullptr`.
+///
+/// # Safety
+/// `this` must be writable.
 #[export_name = "_ZN5realm4util19InterprocessCondVarC2Ev"]
 pub unsafe extern "C" fn interprocess_condvar_ctor(this: *mut u8) {
-    *shared_part(this) = core::ptr::null_mut();
+    // SAFETY: same contract.
+    unsafe { this.cast::<CondVar>().write(CondVar { shared_part: core::ptr::null_mut() }) }
 }
 
 /// C1 (no virtual bases, so the same as C2).
+///
+/// # Safety
+/// As for [`interprocess_condvar_ctor`].
 #[export_name = "_ZN5realm4util19InterprocessCondVarC1Ev"]
 pub unsafe extern "C" fn interprocess_condvar_ctor_c1(this: *mut u8) {
-    interprocess_condvar_ctor(this)
+    // SAFETY: same contract.
+    unsafe { interprocess_condvar_ctor(this) }
 }
 
 /// `void close() noexcept`: forgets the shared part, which other
 /// `InterprocessCondVar`s may still use.
+///
+/// # Safety
+/// `this` must be constructed.
 #[export_name = "_ZN5realm4util19InterprocessCondVar5closeEv"]
 pub unsafe extern "C" fn interprocess_condvar_close(this: *mut u8) {
-    *shared_part(this) = core::ptr::null_mut();
+    // SAFETY: same contract.
+    unsafe { (*this.cast::<CondVar>()).shared_part = core::ptr::null_mut() };
 }
 
 /// `~InterprocessCondVar() noexcept`: `close()`. The oracle's destructor is a
@@ -55,6 +74,9 @@ pub extern "C" fn interprocess_condvar_dtor_d1(this: *mut u8) {
 /// at the shared part. The three strings are only used by the emulation. They
 /// are passed by value, which for `std::string` means by invisible reference;
 /// the caller constructs and destroys them.
+///
+/// # Safety
+/// `this` must be constructed.
 #[export_name = "_ZN5realm4util19InterprocessCondVar15set_shared_partERNS0_7CondVarENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_S9_"]
 pub unsafe extern "C" fn interprocess_condvar_set_shared_part(
     this: *mut u8,
@@ -63,15 +85,19 @@ pub unsafe extern "C" fn interprocess_condvar_set_shared_part(
     _condvar_name: *mut u8,
     _tmp_path: *mut u8,
 ) {
-    interprocess_condvar_close(this);
-    *shared_part(this) = shared;
+    // SAFETY: same contract.
+    unsafe { (*this.cast::<CondVar>()).shared_part = shared };
 }
 
 /// `static void init_shared_part(SharedPart&)`: placement-new
 /// `CondVar(CondVar::process_shared_tag())`.
+///
+/// # Safety
+/// `shared` must be writable for a `CondVar`.
 #[export_name = "_ZN5realm4util19InterprocessCondVar16init_shared_partERNS0_7CondVarE"]
 pub unsafe extern "C-unwind" fn interprocess_condvar_init_shared_part(shared: *mut u8) {
-    crate::thread::condvar_ctor_process_shared_c1(shared)
+    // SAFETY: same contract.
+    unsafe { crate::thread::condvar_ctor_process_shared_c1(shared) } // Throws
 }
 
 /// `void release_shared_part()`: nothing to release without emulation.
@@ -84,30 +110,36 @@ pub extern "C" fn interprocess_condvar_release_shared_part(_this: *mut u8) {}
 /// any other error goes to `handle_wait_error`, and if that returns (the
 /// previous owner died), the empty recovery runs and the mutex is marked
 /// consistent.
+///
+/// # Safety
+/// `this` and the `InterprocessMutex` `m` must have constructed shared parts, and
+/// this thread must hold the mutex. `tp` must be null or a `timespec`.
 #[export_name = "_ZN5realm4util19InterprocessCondVar4waitERNS0_17InterprocessMutexEPK8timespec"]
 pub unsafe extern "C-unwind" fn interprocess_condvar_wait(this: *mut u8, m: *mut u8, tp: *const u8) {
-    let cv = *shared_part(this);
-    let mutex = *(m.add(L::InterprocessMutex_m_shared_part) as *const *mut u8);
-    // CondVar::m_impl and Mutex::m_impl are both at offset 0.
-    let r = if tp.is_null() {
-        pthread_cond_wait(cv, mutex)
-    } else {
-        let r = pthread_cond_timedwait(cv, mutex, tp);
-        if r == L::ETIMEDOUT {
+    // SAFETY: CondVar::m_impl and Mutex::m_impl are both at offset 0.
+    unsafe {
+        let cv = (*this.cast::<CondVar>()).shared_part;
+        let mutex = *m.add(L::InterprocessMutex_m_shared_part).cast::<*mut u8>();
+        let r = if tp.is_null() {
+            pthread_cond_wait(cv, mutex)
+        } else {
+            pthread_cond_timedwait(cv, mutex, tp)
+        };
+        if r == 0 || (r == L::ETIMEDOUT && !tp.is_null()) {
             return;
         }
-        r
-    };
-    if r == 0 {
-        return;
+        crate::thread::condvar_handle_wait_error(cv, r); // Throws
+        crate::thread::robust_mutex_mark_as_consistent(mutex);
     }
-    crate::thread::condvar_handle_wait_error(cv, r); // Throws
-    crate::thread::robust_mutex_mark_as_consistent(mutex);
 }
 
 /// `void notify_all() noexcept`: `m_shared_part->notify_all()`, the
 /// header-inline `pthread_cond_broadcast` (its result is only asserted).
+///
+/// # Safety
+/// `this` must have a constructed shared part.
 #[export_name = "_ZN5realm4util19InterprocessCondVar10notify_allEv"]
 pub unsafe extern "C" fn interprocess_condvar_notify_all(this: *mut u8) {
-    pthread_cond_broadcast(*shared_part(this));
+    // SAFETY: same contract.
+    unsafe { pthread_cond_broadcast((*this.cast::<CondVar>()).shared_part) };
 }

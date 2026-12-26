@@ -17,6 +17,11 @@
 //! derived type. An ostream exception unwinding through these frames aborts,
 //! because the crate is built with `panic=abort`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::offset_of;
+
 use crate::abi::layout as L;
 
 extern "C-unwind" {
@@ -33,69 +38,88 @@ extern "C" {
     fn overflow_error_dtor(this: *mut u8);
 }
 
-#[inline(always)]
-unsafe fn next_ref(this: *mut u8) -> *mut usize {
-    this.add(L::OutputStream_m_next_ref) as *mut usize
+/// A C++ `OutputStream`.
+#[repr(C)]
+struct Repr {
+    vptr: *const u8,
+    next_ref: usize,
+    out: *mut u8,
 }
-
-#[inline(always)]
-unsafe fn out(this: *mut u8) -> *mut u8 {
-    *(this.add(L::OutputStream_m_out) as *const *mut u8)
-}
+const _: () = assert!(size_of::<Repr>() == L::OutputStream_SIZE);
+const _: () = assert!(offset_of!(Repr, next_ref) == L::OutputStream_m_next_ref);
+const _: () = assert!(offset_of!(Repr, out) == L::OutputStream_m_out);
 
 /// `throw util::overflow_error("Stream size overflow")` (see module doc).
 #[cold]
-unsafe fn throw_stream_size_overflow() -> ! {
-    let pe = crate::cxx::PendingException::new(L::std_overflow_error_SIZE);
-    let e = pe.ptr();
-    overflow_error_ctor(e, c"Stream size overflow".as_ptr().cast());
-    pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor);
+fn throw_stream_size_overflow() -> ! {
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class.
+    unsafe {
+        let pe = crate::cxx::PendingException::new(L::std_overflow_error_SIZE);
+        overflow_error_ctor(pe.ptr(), c"Stream size overflow".as_ptr().cast());
+        pe.throw(&raw const TYPEINFO_OVERFLOW_ERROR, overflow_error_dtor)
+    }
 }
 
-/// `m_next_ref += size` with `int_add_with_overflow_detect`.
-#[inline(always)]
-unsafe fn advance(this: *mut u8, size: usize) {
-    match (*next_ref(this)).checked_add(size) {
-        Some(v) => *next_ref(this) = v,
-        None => throw_stream_size_overflow(),
+impl Repr {
+    /// `m_next_ref += size` with `int_add_with_overflow_detect`. Returns the old value.
+    fn advance(&mut self, size: usize) -> usize {
+        match self.next_ref.checked_add(size) {
+            Some(next_ref) => core::mem::replace(&mut self.next_ref, next_ref),
+            None => throw_stream_size_overflow(),
+        }
     }
 }
 
 /// `void OutputStream::do_write(const char* data, size_t size)`
+///
+/// # Safety
+/// `this` must be a constructed `OutputStream` whose `std::ostream` is still there.
+/// `data` must be readable for `size` bytes.
 #[export_name = "_ZN5realm5_impl12OutputStream8do_writeEPKcm"]
-pub unsafe extern "C-unwind" fn do_write(this: *mut u8, data: *const u8, size: usize) {
-    let mut data_1 = data;
-    let mut size_1 = size;
-    // Handle the case where 'size_t' has a larger range than 'std::streamsize'.
-    let max_streamsize = isize::MAX;
-    let mut max_put = usize::MAX;
-    if (max_streamsize as u128) < (max_put as u128) {
-        max_put = max_streamsize as usize;
+pub unsafe extern "C-unwind" fn do_write(this: *mut u8, mut data: *const u8, mut size: usize) {
+    // `std::streamsize` is signed, so a larger size takes more than one write.
+    const MAX_PUT: usize = isize::MAX as usize;
+    // SAFETY: same contract; the writes go through `data` once.
+    unsafe {
+        let out = (*this.cast::<Repr>()).out;
+        while size > MAX_PUT {
+            ostream_write(out, data, MAX_PUT as isize); // Throws
+            data = data.add(MAX_PUT);
+            size -= MAX_PUT;
+        }
+        ostream_write(out, data, size as isize); // Throws
     }
-    while max_put < size_1 {
-        ostream_write(out(this), data_1, max_put as isize);
-        data_1 = data_1.add(max_put);
-        size_1 -= max_put;
-    }
-    ostream_write(out(this), data_1, size_1 as isize);
 }
 
 /// `void OutputStream::write(const char* data, size_t size)`
+///
+/// # Safety
+/// `this` must be a constructed `OutputStream` whose `std::ostream` is still there.
+/// `data` must be readable for `size` bytes.
 #[export_name = "_ZN5realm5_impl12OutputStream5writeEPKcm"]
 pub unsafe extern "C-unwind" fn write(this: *mut u8, data: *const u8, size: usize) {
-    do_write(this, data, size);
-    advance(this, size);
+    // SAFETY: same contract.
+    unsafe {
+        do_write(this, data, size); // Throws
+        (*this.cast::<Repr>()).advance(size); // Throws
+    }
 }
 
 /// `ref_type OutputStream::write_array(const char* data, size_t size, uint32_t checksum)`
 /// (virtual, `ArrayWriterBase::write_array`). The checksum is written in place
 /// of the first 4 bytes of `data`, which is the node header's checksum word.
+///
+/// # Safety
+/// `this` must be a constructed `OutputStream` whose `std::ostream` is still there.
+/// `data` must be readable for `size` bytes.
+/// `size` must be at least 4.
 #[export_name = "_ZN5realm5_impl12OutputStream11write_arrayEPKcmj"]
 pub unsafe extern "C-unwind" fn write_array(this: *mut u8, data: *const u8, size: usize, checksum: u32) -> usize {
-    let cksum_bytes = checksum.to_ne_bytes();
-    ostream_write(out(this), cksum_bytes.as_ptr(), 4);
-    do_write(this, data.add(4), size.wrapping_sub(4));
-    let r = *next_ref(this);
-    advance(this, size);
-    r
+    // SAFETY: same contract.
+    unsafe {
+        ostream_write((*this.cast::<Repr>()).out, checksum.to_ne_bytes().as_ptr(), 4); // Throws
+        do_write(this, data.add(4), size - 4); // Throws
+        (*this.cast::<Repr>()).advance(size) // Throws
+    }
 }

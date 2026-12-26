@@ -603,10 +603,7 @@ pub unsafe extern "C-unwind" fn set_mixed_get(ret: *mut crate::set::Mixed, this:
 // RTTI and vtable
 // ---------------------------------------------------------------------------
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
-const _: () = assert!(core::mem::size_of::<Slot>() == 8);
+pub use crate::abi::vtable::Slot;
 
 #[export_name = "_ZTSN5realm14LinkTranslatorE"]
 pub static LINK_TRANSLATOR_TS: [u8; 25] = *b"N5realm14LinkTranslatorE\0";

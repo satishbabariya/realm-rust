@@ -1282,9 +1282,7 @@ pub unsafe extern "C" fn array_unsigned_d0(this: *mut u8) {
 pub mod rtti {
     use super::*;
 
-    #[repr(transparent)]
-    pub struct Slot(*const u8);
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]

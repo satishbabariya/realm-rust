@@ -18,14 +18,19 @@
 //! `std::terminate`. Here these are `extern "C"` (non-unwinding) functions,
 //! so a foreign exception reaching them aborts the same way.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 use crate::backtrace::{backtrace_capture, backtrace_d1 as backtrace_dtor, backtrace_print};
+use crate::cxx::StdStringObj;
+use crate::serializer::s_bytes;
 use crate::thread::thread_get_name;
 use crate::to_string::printable_print_all as print_all;
+use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
 const BACKTRACE_WORDS: usize = L::UtilBacktrace_SIZE / 8;
-const STRING_WORDS: usize = L::StdString_SIZE / 8;
 
 // The libstdc++ calls are declared `C-unwind`, as elsewhere in the crate;
 // an unwind reaching this module's `extern "C"` functions aborts.
@@ -46,34 +51,33 @@ extern "C-unwind" {
     static mut STD_CERR: u8;
 }
 
-extern "C" {
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
-    fn string_dispose(s: *mut u8);
-
-    fn abort() -> !;
-}
-
-const _: () = assert!(L::StdString_ptr == 0 && L::StdString_len == 8 && L::StdString_local_buf == 16);
-
 /// `extern "C" REALM_NORETURN REALM_NOINLINE` so the version shows up in a
 /// crash report's stack trace.
 #[no_mangle]
 #[inline(never)]
 #[cold]
 pub extern "C" fn please_report_this_issue_in_github_realm_realm_core_v_14_14_0() -> ! {
-    unsafe { abort() }
+    std::process::abort()
 }
 
 /// `REALM_NORETURN void terminate(const char* message, const char* file,
 /// long line, std::initializer_list<Printable>&& values) noexcept`.
+///
+/// # Safety
+/// `msg` and `file` must be C strings, and `values` an `initializer_list` of
+/// constructed `Printable`s.
 #[export_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C" fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> ! {
-    terminate_with_info(msg, file, line, core::ptr::null(), values)
+    // SAFETY: same contract.
+    unsafe { terminate_with_info(msg, file, line, core::ptr::null(), values) }
 }
 
 /// `REALM_NORETURN void terminate_with_info(const char* message,
 /// const char* file, long line, const char* interesting_names,
 /// std::initializer_list<Printable>&& values) noexcept`.
+///
+/// # Safety
+/// As for [`terminate`]. `names` must be null or a C string.
 #[export_name = "_ZN5realm4util19terminate_with_infoEPKcS2_lS2_OSt16initializer_listINS0_9PrintableEE"]
 pub unsafe extern "C" fn terminate_with_info(
     msg: *const u8,
@@ -83,51 +87,59 @@ pub unsafe extern "C" fn terminate_with_info(
     values: *mut [usize; 2],
 ) -> ! {
     let mut ss = [0u64; STRINGSTREAM_WORDS];
-    let ss = ss.as_mut_ptr() as *mut u8;
-    stringstream_ctor(ss);
-    let o = ss.add(L::StdStringstream_ostream);
+    let ss: *mut u8 = ss.as_mut_ptr().cast();
+    // SAFETY: `ss` has room for the stream, which is constructed first.
+    let out = unsafe {
+        stringstream_ctor(ss);
+        ss.add(L::StdStringstream_ostream)
+    };
+    let write = |s: &[u8]| {
+        // SAFETY: `out` is constructed.
+        unsafe { ostream_insert(out, s.as_ptr(), s.len() as isize) };
+    };
 
-    let r = insert_cstr(o, file);
-    let r = insert_char(r, b':' as i32);
-    let r = insert_long(r, line);
-    let ver = b": [realm-core-14.14.0] ";
-    ostream_insert(r, ver.as_ptr(), ver.len() as isize);
-    insert_cstr(r, msg);
-    if !names.is_null() {
-        let with = b" with ";
-        ostream_insert(o, with.as_ptr(), with.len() as isize);
-        let r = insert_cstr(o, names);
-        insert_cstr(r, c" = ".as_ptr() as *const u8);
+    // SAFETY: `out` is constructed, and the caller provides the strings and values.
+    unsafe {
+        insert_cstr(out, file);
+        insert_char(out, i32::from(b':'));
+        insert_long(out, line);
+        write(b": [realm-core-14.14.0] ");
+        insert_cstr(out, msg);
+        if !names.is_null() {
+            write(b" with ");
+            insert_cstr(out, names);
+            write(b" = ");
+        }
+        print_all(out, values, i32::from(!names.is_null()));
+        insert_char(out, i32::from(b'\n'));
     }
-    print_all(o, values, i32::from(!names.is_null()));
-    insert_char(o, b'\n' as i32);
 
     // terminate_internal(ss)
     let mut bt = [0u64; BACKTRACE_WORDS];
-    let bt = bt.as_mut_ptr() as *mut u8;
-    backtrace_capture(bt);
-    backtrace_print(bt, o);
-    backtrace_dtor(bt);
-    insert_cstr(
-        o,
-        c"\n!!! IMPORTANT: Please report this at https://github.com/realm/realm-core/issues/new/choose".as_ptr()
-            as *const u8,
-    );
-    let cerr = &raw mut STD_CERR;
-    insert_streambuf(cerr, ss.add(L::StdStringstream_rdbuf));
-
-    let mut name = [0u64; STRING_WORDS];
-    let name = name.as_mut_ptr() as *mut u8;
-    *(name.add(L::StdString_ptr) as *mut *mut u8) = name.add(L::StdString_local_buf);
-    *(name.add(L::StdString_len) as *mut usize) = 0;
-    *name.add(L::StdString_local_buf) = 0;
-    if thread_get_name(name) {
-        let label = b"\nThread name: ";
-        ostream_insert(cerr, label.as_ptr(), label.len() as isize);
-        let p = *(name.add(L::StdString_ptr) as *const *const u8);
-        let n = *(name.add(L::StdString_len) as *const usize);
-        ostream_insert(cerr, p, n as isize);
+    let bt: *mut u8 = bt.as_mut_ptr().cast();
+    // SAFETY: `bt` has room for the `Backtrace`, which `backtrace_capture` constructs.
+    unsafe {
+        backtrace_capture(bt);
+        backtrace_print(bt, out);
+        backtrace_dtor(bt);
     }
-    string_dispose(name);
+    write(b"\n!!! IMPORTANT: Please report this at https://github.com/realm/realm-core/issues/new/choose");
+    let cerr = &raw mut STD_CERR;
+    // SAFETY: `cerr` is constructed when the process starts.
+    unsafe { insert_streambuf(cerr, ss.add(L::StdStringstream_rdbuf)) };
+
+    let mut name = StdStringObj::new();
+    // SAFETY: `name` has room for the string, which stays in place.
+    unsafe {
+        std_string_from_bytes(name.ptr(), b"");
+        name.constructed(std_string_dispose);
+        if thread_get_name(name.ptr()) {
+            let label = b"\nThread name: ";
+            ostream_insert(cerr, label.as_ptr(), label.len() as isize);
+            let name = s_bytes(name.ptr());
+            ostream_insert(cerr, name.as_ptr(), name.len() as isize);
+        }
+    }
+    name.destroy();
     please_report_this_issue_in_github_realm_realm_core_v_14_14_0()
 }

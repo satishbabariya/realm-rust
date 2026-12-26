@@ -248,9 +248,7 @@ unsafe fn throw_out_of_disk_space(msg: &[u8]) -> ! {
 
 // --- the anonymous `Exists` class --------------------------------------------
 
-#[repr(transparent)]
-struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+use crate::abi::vtable::Slot;
 
 /// `typeid(Exists).name()` storage: a local type, so the name starts with `*`
 /// (typeinfos compare by address).

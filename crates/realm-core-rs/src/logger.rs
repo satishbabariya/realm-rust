@@ -818,9 +818,7 @@ pub unsafe extern "C" fn sp_inplace_get_deleter(this: *mut u8, ti: *const u8) ->
 
 // --- vtables and typeinfo ----------------------------------------------------------
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 impl Slot {
     pub(crate) const fn new(p: *const u8) -> Self {
         Slot(p)

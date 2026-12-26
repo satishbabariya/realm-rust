@@ -296,9 +296,9 @@ pub unsafe extern "C-unwind" fn format(this: *mut u8, time: i64, nanoseconds: i6
     let mut tm = [0u64; L::StdTm_SIZE / 8];
     let tm = tm.as_mut_ptr().cast::<u8>();
     if *at::<u8>(this, M_UTC_TIME) != 0 {
-        util_gmtime(tm, time);
+        util_gmtime(tm.cast(), time);
     } else {
-        util_localtime(tm, time);
+        util_localtime(tm.cast(), time);
     }
     // m_out.set_buffer(m_buffer, m_buffer + 64): setp, then clear().
     let os = this.add(M_OUT);

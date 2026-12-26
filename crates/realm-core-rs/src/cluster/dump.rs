@@ -327,7 +327,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 id[..8].copy_from_slice(&v.lo.to_ne_bytes());
                 id[8..].copy_from_slice(&v.hi.to_ne_bytes());
                 let mut s = LocalString::with(|p| {
-                    object_id_to_string(p, id.as_ptr().cast());
+                    object_id_to_string(p, &*id.as_ptr().cast());
                 });
                 std_string(os, &mut s);
             }

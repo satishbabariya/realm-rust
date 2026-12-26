@@ -301,7 +301,7 @@ pub unsafe extern "C-unwind" fn uri_set_scheme(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v[v.len() - 1] != b':' {
-            crate::time::throw_util_invalid_argument(b"URI scheme part must have a trailing ':'\0");
+            crate::time::throw_util_invalid_argument(c"URI scheme part must have a trailing ':'");
         }
         // val.substr(0, val.size() - 1).find_first_of(":/?#")
         let mut sub = StdStringObj::new();
@@ -312,7 +312,7 @@ pub unsafe extern "C-unwind" fn uri_set_scheme(this: *mut u8, val: *const u8) {
         sub.destroy();
         if found {
             crate::time::throw_util_invalid_argument(
-                b"URI scheme part must not contain '/', '?' or '#', nor may it contain more than one ':'\0",
+                c"URI scheme part must not contain '/', '?' or '#', nor may it contain more than one ':'",
             );
         }
     }
@@ -325,11 +325,11 @@ pub unsafe extern "C-unwind" fn uri_set_auth(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v.len() < 2 || v[0] != b'/' || v[1] != b'/' {
-            crate::time::throw_util_invalid_argument(b"URI authority part must have '//' as a prefix\0");
+            crate::time::throw_util_invalid_argument(c"URI authority part must have '//' as a prefix");
         }
         if find_first_of(v, 2, b"/?#") != v.len() {
             crate::time::throw_util_invalid_argument(
-                b"URI authority part must not contain '?' or '#', nor may it contain '/' beyond the two in the prefix\0",
+                c"URI authority part must not contain '?' or '#', nor may it contain '/' beyond the two in the prefix",
             );
         }
     }
@@ -341,7 +341,7 @@ pub unsafe extern "C-unwind" fn uri_set_auth(this: *mut u8, val: *const u8) {
 pub unsafe extern "C-unwind" fn uri_set_path(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if find_first_of(v, 0, b"?#") != v.len() {
-        crate::time::throw_util_invalid_argument(b"URI path part must not contain '?' or '#'\0");
+        crate::time::throw_util_invalid_argument(c"URI path part must not contain '?' or '#'");
     }
     string_m_assign(field(this, L::Uri_m_path), val);
 }
@@ -352,10 +352,10 @@ pub unsafe extern "C-unwind" fn uri_set_query(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v[0] != b'?' {
-            crate::time::throw_util_invalid_argument(b"URI query string must have a leading '?'\0");
+            crate::time::throw_util_invalid_argument(c"URI query string must have a leading '?'");
         }
         if find_first_of(v, 1, b"#") != v.len() {
-            crate::time::throw_util_invalid_argument(b"URI query string must not contain '#'\0");
+            crate::time::throw_util_invalid_argument(c"URI query string must not contain '#'");
         }
     }
     string_m_assign(field(this, L::Uri_m_query), val);
@@ -366,7 +366,7 @@ pub unsafe extern "C-unwind" fn uri_set_query(this: *mut u8, val: *const u8) {
 pub unsafe extern "C-unwind" fn uri_set_frag(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() && v[0] != b'#' {
-        crate::time::throw_util_invalid_argument(b"Fragment identifier must have a leading '#'\0");
+        crate::time::throw_util_invalid_argument(c"Fragment identifier must have a leading '#'");
     }
     string_m_assign(field(this, L::Uri_m_frag), val);
 }

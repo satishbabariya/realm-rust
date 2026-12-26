@@ -24,6 +24,7 @@ use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
 use crate::short_string::{block_width, decode, encode, widen};
 pub use crate::types::StringData;
+use crate::types::StringView;
 
 const _: () = assert!(L::ArrayStringShort_SIZE == 0x70 && L::ArrayStringShort_m_nullable == 108);
 
@@ -50,6 +51,19 @@ impl StringData {
     pub unsafe fn eq(self, other: StringData) -> bool {
         // SAFETY: same contract.
         unsafe { self.as_bytes() == other.as_bytes() }
+    }
+}
+
+impl StringView {
+    /// The view's bytes.
+    ///
+    /// # Safety
+    /// `data` must be readable for `len` bytes, and not modified, during `'a`. It may
+    /// be null if `len` is 0.
+    #[inline]
+    pub unsafe fn as_bytes<'a>(self) -> &'a [u8] {
+        // SAFETY: the pointer is not null; the rest is the caller's guarantee.
+        if self.data.is_null() { &[] } else { unsafe { slice::from_raw_parts(self.data, self.len) } }
     }
 }
 
@@ -311,10 +325,7 @@ pub unsafe extern "C" fn compare_string(this: *const u8, c: *const u8) -> bool {
 pub mod rtti {
     use crate::abi::layout as L;
 
-    #[repr(transparent)]
-    pub struct Slot(*const u8);
-    // SAFETY: a slot is a constant that nothing writes to.
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZdlPvm"]

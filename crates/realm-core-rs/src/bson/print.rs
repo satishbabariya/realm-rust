@@ -346,7 +346,7 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
             lit(out, b":");
             chr(out, b'"');
             let mut s = Slot::new();
-            object_id_to_string(s.p(), oid.as_ptr().cast());
+            object_id_to_string(s.p(), &*oid.as_ptr().cast());
             s.arm();
             lit(out, s.bytes());
             s.dispose();
@@ -461,7 +461,7 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
             core::ptr::copy_nonoverlapping(v, u.as_mut_ptr(), 16);
             lit(out, b"{\"$binary\":{\"base64\":\"");
             let mut s = Slot::new();
-            uuid_to_base64(s.p(), u.as_ptr().cast());
+            uuid_to_base64(s.p(), &*u.as_ptr().cast());
             s.arm();
             lit(out, s.bytes());
             s.dispose();

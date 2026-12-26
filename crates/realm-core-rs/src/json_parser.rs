@@ -21,9 +21,7 @@ use core::cell::UnsafeCell;
 use crate::terminate::terminate as util_terminate;
 pub use crate::types::StringData;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZNSt3_V214error_categoryD2Ev"]

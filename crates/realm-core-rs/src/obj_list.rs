@@ -9,19 +9,18 @@
 //! comes first in the archive, so a Rust reference to them would extract it:
 //! they are defined here as well.
 
-use crate::abi::layout as L;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+use crate::abi::vtable::Slot;
+use crate::cxx::operator_delete;
+use crate::obj::Obj;
 
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "__cxa_pure_virtual"]
     fn cxa_pure_virtual();
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
 }
 
 /// `ObjList::~ObjList()` D1/D2: nothing to destroy.
@@ -30,9 +29,13 @@ pub extern "C" fn obj_list_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm7ObjListD2Ev"]
 pub extern "C" fn obj_list_d2(_this: *mut u8) {}
 /// `ObjList::~ObjList()` D0: `operator delete(this, sizeof(ObjList))`.
+///
+/// # Safety
+/// `this` must be an `ObjList` from `operator new` that is not used again.
 #[export_name = "_ZN5realm7ObjListD0Ev"]
 pub unsafe extern "C" fn obj_list_d0(this: *mut u8) {
-    operator_delete(this, 8);
+    // SAFETY: same contract.
+    unsafe { operator_delete(this, 8) };
 }
 
 /// `virtual bool ObjList::matches(const ObjList&) const { return true; }`
@@ -41,15 +44,14 @@ pub extern "C" fn obj_list_matches(_this: *const u8, _other: *const u8) -> bool 
     true
 }
 
-/// `virtual Obj ObjList::get_owning_obj() const { return {}; }`: a
-/// default-constructed `Obj` (64 bytes, returned through sret). The bytes are
-/// copied from the oracle's code: all zero, except the null `ObjKey` (-1) at
-/// offset 16 and 16 bytes of all ones at offset 40.
+/// `virtual Obj ObjList::get_owning_obj() const { return {}; }` (sret).
+///
+/// # Safety
+/// `ret` must be writable.
 #[export_name = "_ZNK5realm7ObjList14get_owning_objEv"]
-pub unsafe extern "C" fn obj_list_get_owning_obj(ret: *mut u8, _this: *const u8) -> *mut u8 {
-    core::ptr::write_bytes(ret, 0, L::Obj_SIZE);
-    *(ret.add(16) as *mut i64) = -1;
-    core::ptr::write_bytes(ret.add(40), 0xff, 16);
+pub unsafe extern "C" fn obj_list_get_owning_obj(ret: *mut Obj, _this: *const u8) -> *mut Obj {
+    // SAFETY: same contract.
+    unsafe { ret.write(Obj::null()) };
     ret
 }
 

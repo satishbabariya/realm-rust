@@ -468,10 +468,7 @@ pub extern "C" fn verify(_this: *const u8) {}
 pub mod blob_classes {
     use crate::abi::layout as L;
 
-    #[repr(transparent)]
-    pub struct Slot(pub *const u8);
-    // SAFETY: a slot is a constant that nothing writes to.
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     use crate::node::array_payload_d2;
 
