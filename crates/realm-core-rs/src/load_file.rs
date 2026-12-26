@@ -18,74 +18,21 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::cxx::{operator_new_array, CxxObj, PendingException};
+use crate::char_buffer::Buffer;
+use crate::cxx::{CxxObj, PendingException};
 use crate::file::{file_d1 as file_dtor, file_read, file_sv_c1 as file_ctor};
 use crate::serializer::s_bytes;
 use crate::unicode::std_string_from_bytes;
 
-const _: () = assert!(L::UtilFile_SIZE == 48 && L::UtilBufferChar_SIZE == 16 && L::File_mode_Read == 0);
+const _: () = assert!(L::UtilFile_SIZE == 48 && L::File_mode_Read == 0);
 
 extern "C" {
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
     #[link_name = "_ZTVN5realm4util18BufferSizeOverflowE"]
     static BUFFER_SIZE_OVERFLOW_VTABLE: [*const u8; 0];
     #[link_name = "_ZTIN5realm4util18BufferSizeOverflowE"]
     static BUFFER_SIZE_OVERFLOW_TI: u8;
     #[link_name = "_ZN5realm4util18BufferSizeOverflowD1Ev"]
     fn buffer_size_overflow_d1(this: *mut u8);
-}
-
-/// `util::Buffer<char>`, freed when dropped, also while a C++ exception unwinds.
-struct Buffer {
-    /// Null or an array of `capacity` bytes from `operator new[]`.
-    data: *mut u8,
-    capacity: usize,
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        if !self.data.is_null() {
-            // SAFETY: the buffer owns the array.
-            unsafe { operator_delete_array(self.data) }
-        }
-    }
-}
-
-impl Buffer {
-    fn as_slice(&self) -> &[u8] {
-        if self.data.is_null() {
-            return &[];
-        }
-        // SAFETY: `reserve_extra` initializes the whole array.
-        unsafe { core::slice::from_raw_parts(self.data, self.capacity) }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        if self.data.is_null() {
-            return &mut [];
-        }
-        // SAFETY: as in `as_slice`.
-        unsafe { core::slice::from_raw_parts_mut(self.data, self.capacity) }
-    }
-
-    /// `reserve_extra(used, extra)`
-    fn reserve_extra(&mut self, used: usize, extra: usize) {
-        let Some(min_capacity) = used.checked_add(extra) else { throw_buffer_size_overflow() };
-        if self.capacity >= min_capacity {
-            return;
-        }
-        let capacity = (self.capacity.checked_mul(3).unwrap_or(usize::MAX) / 2).max(min_capacity);
-        // SAFETY: the new array has `capacity` bytes.
-        let data = unsafe {
-            let data = operator_new_array(capacity); // Throws
-            data.write_bytes(0, capacity);
-            data
-        };
-        let mut new = Buffer { data, capacity };
-        new.as_mut_slice()[..used].copy_from_slice(&self.as_slice()[..used]);
-        *self = new; // frees the old array
-    }
 }
 
 #[cold]
@@ -114,10 +61,12 @@ pub unsafe extern "C-unwind" fn load_file(ret: *mut u8, path: *const u8) -> *mut
         file.constructed(|p| file_dtor(p));
     }
 
-    let mut buffer = Buffer { data: core::ptr::null_mut(), capacity: 0 };
-    let mut used = 0;
+    let mut buffer = Buffer::new();
+    let mut used: usize = 0;
     loop {
-        buffer.reserve_extra(used, 256); // Throws
+        // buffer.reserve_extra(used, 256)
+        let Some(min_capacity) = used.checked_add(256) else { throw_buffer_size_overflow() };
+        buffer.reserve(used, min_capacity); // Throws
         let free = &mut buffer.as_mut_slice()[used..];
         // SAFETY: the file is open, and `free` is writable.
         let n = unsafe { file_read(file.ptr(), used as i64, free.as_mut_ptr(), free.len()) }; // Throws

@@ -26,39 +26,25 @@
 //! `_M_default_append` (`len = size + max(size, n)`); `std::system_error` is
 //! built as GCC 13's inline constructor builds it.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+use core::mem::{offset_of, MaybeUninit};
+use core::ptr;
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, operator_new_array, PendingException, StdStringObj};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use core::cell::UnsafeCell;
-use crate::terminate::terminate as util_terminate;
+use crate::abi::vtable::address_point;
+use crate::char_buffer::{span, span_mut, AppendBuffer, CharArray};
+use crate::cxx::{operator_delete, operator_new, PendingException, StdStringObj};
+use crate::error_category::{self, destroy, typeinfo, vtable, Category, Message, Slot};
+use crate::serializer::s_prepend;
+use crate::terminate::terminate;
 pub use crate::types::ErrorCode;
+use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
-const _: () = assert!(
-    L::CompressMemoryArena_SIZE == 32
-        && L::CompressMemoryArena_m_size == 8
-        && L::CompressMemoryArena_m_offset == 16
-        && L::CompressMemoryArena_m_buffer == 24
-        && L::SimpleInputStream_SIZE == 24
-        && L::SimpleInputStream_m_data == 8
-        && L::ZStream_SIZE == 112
-        && L::ZStream_msg == 48
-        && L::ZStream_opaque == 80
-        && L::ZStream_adler == 96
-        && L::AppendBufferChar_m_buffer == 0
-        && L::AppendBufferChar_m_size == 16
-        && L::UtilBufferChar_m_data == 0
-        && L::UtilBufferChar_m_size == 8
-        && L::StdVectorChar_SIZE == 24
-        && L::StdVector_start == 0
-        && L::StdVector_finish == 8
-        && L::StdVector_end_of_storage == 16
-        && L::StdSystemError_SIZE == 32
-        && L::StdSystemError_code == 16
-);
-
-// --- externs ---------------------------------------------------------------
-
-pub use crate::abi::vtable::Slot;
+// --- zlib ------------------------------------------------------------------
 
 type AllocFn = unsafe extern "C" fn(*mut u8, u32, u32) -> *mut u8;
 type FreeFn = unsafe extern "C" fn(*mut u8, *mut u8);
@@ -72,7 +58,7 @@ struct ZStream {
     next_out: *mut u8,
     avail_out: u32,
     total_out: u64,
-    msg: *const u8,
+    msg: *const c_char,
     state: *mut u8,
     zalloc: Option<AllocFn>,
     zfree: Option<FreeFn>,
@@ -81,12 +67,28 @@ struct ZStream {
     adler: u64,
     reserved: u64,
 }
-const _: () = assert!(core::mem::size_of::<ZStream>() == L::ZStream_SIZE);
+const _: () = assert!(size_of::<ZStream>() == L::ZStream_SIZE);
+
 
 impl ZStream {
-    fn zeroed() -> Self {
-        // `z_stream strm = {}`
-        unsafe { core::mem::zeroed() }
+    /// `z_stream strm = {}`
+    const fn zeroed() -> Self {
+        ZStream {
+            next_in: ptr::null(),
+            avail_in: 0,
+            total_in: 0,
+            next_out: ptr::null_mut(),
+            avail_out: 0,
+            total_out: 0,
+            msg: ptr::null(),
+            state: ptr::null_mut(),
+            zalloc: None,
+            zfree: None,
+            opaque: ptr::null_mut(),
+            data_type: 0,
+            adler: 0,
+            reserved: 0,
+        }
     }
 }
 
@@ -102,36 +104,25 @@ const Z_BUF_ERROR: i32 = -5;
 
 /// `ZLIB_VERSION` of the zlib.h the oracle object was compiled against
 /// (`.LC1` in compression.o).
-const ZLIB_VERSION: &[u8] = b"1.3\0";
+const ZLIB_VERSION: &CStr = c"1.3";
 
+// The state that zlib allocates points back to the `z_stream`, so a stream must not
+// move between its init and its end.
 extern "C" {
-    fn deflateInit_(strm: *mut ZStream, level: i32, version: *const u8, stream_size: i32) -> i32;
+    fn deflateInit_(strm: *mut ZStream, level: i32, version: *const c_char, stream_size: i32) -> i32;
     fn deflate(strm: *mut ZStream, flush: i32) -> i32;
     fn deflateEnd(strm: *mut ZStream) -> i32;
-    fn inflateInit_(strm: *mut ZStream, version: *const u8, stream_size: i32) -> i32;
+    fn inflateInit_(strm: *mut ZStream, version: *const c_char, stream_size: i32) -> i32;
     fn inflate(strm: *mut ZStream, flush: i32) -> i32;
     fn inflateEnd(strm: *mut ZStream) -> i32;
-    fn strlen(s: *const u8) -> usize;
+}
 
+// --- C++ runtime -------------------------------------------------------------
+
+extern "C" {
     #[link_name = "_ZNSt3_V215system_categoryEv"]
     fn system_category() -> *const *const usize;
-    #[link_name = "_ZNSt3_V214error_categoryD2Ev"]
-    fn error_category_d2(this: *mut u8);
-    #[link_name = "_ZNKSt3_V214error_category10_M_messageB5cxx11Ei"]
-    fn error_category_m_message();
-    #[link_name = "_ZNKSt3_V214error_category23default_error_conditionEi"]
-    fn error_category_default_error_condition();
-    #[link_name = "_ZNKSt3_V214error_category10equivalentEiRKSt15error_condition"]
-    fn error_category_equivalent_condition();
-    #[link_name = "_ZNKSt3_V214error_category10equivalentERKSt10error_codei"]
-    fn error_category_equivalent_code();
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
 
-    #[link_name = "_ZTINSt3_V214error_categoryE"]
-    static TYPEINFO_ERROR_CATEGORY: u8;
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
@@ -140,27 +131,23 @@ extern "C" {
     static VTABLE_STD_SYSTEM_ERROR: [*const u8; 0];
     #[link_name = "_ZTISt12system_error"]
     static TYPEINFO_STD_SYSTEM_ERROR: u8;
+    #[link_name = "_ZNSt12system_errorD1Ev"]
+    fn std_system_error_d1(this: *mut u8);
 }
 extern "C-unwind" {
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt12system_errorD1Ev"]
-    fn std_system_error_d1(this: *mut u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
-}
-
-unsafe extern "C" fn d_std_system_error(p: *mut u8) {
-    std_system_error_d1(p)
 }
 
 const COMPRESSION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/compression.cpp\0");
 
 /// `REALM_UNREACHABLE()` at `line`.
 #[cold]
-unsafe fn unreachable(line: i64) -> ! {
-    let mut empty = [0usize; 2];
-    util_terminate(b"Unreachable code\0".as_ptr(), COMPRESSION_CPP.as_ptr(), line, &mut empty)
+fn unreachable(line: i64) -> ! {
+    // SAFETY: the strings end with a NUL, and the list of values is empty.
+    unsafe { terminate(c"Unreachable code".as_ptr().cast(), COMPRESSION_CPP.as_ptr(), line, &mut [0; 2]) }
 }
 
 // --- Span / InputStream ------------------------------------------------------
@@ -174,24 +161,88 @@ pub struct Span {
 }
 
 impl Span {
-    const fn new(ptr: *const u8, len: usize) -> Self {
-        Span { ptr, len }
-    }
-    /// `sub_span(n)` (the bounds assert is compiled out).
-    fn sub(self, n: usize) -> Self {
-        Span { ptr: self.ptr.wrapping_add(n), len: self.len.wrapping_sub(n) }
+    const EMPTY: Span = Span { ptr: ptr::null(), len: 0 };
+
+    fn of(bytes: &[u8]) -> Self {
+        Span { ptr: bytes.as_ptr(), len: bytes.len() }
     }
 }
 
-/// `is.next_block()`: virtual slot 0.
-unsafe fn next_block(is: *mut u8) -> Span {
-    let vt = *(is as *const *const usize);
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> Span = core::mem::transmute(*vt);
-    f(is)
+/// `util::InputStream&`
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct InputStream(*mut u8);
+
+impl InputStream {
+    /// `next_block()`: virtual slot 0.
+    ///
+    /// # Safety
+    /// The stream must be constructed. The result is readable until the next call.
+    unsafe fn next_block<'a>(self) -> &'a [u8] {
+        // SAFETY: the slot holds a function of this type.
+        unsafe {
+            let next_block = vtable_fn::<unsafe extern "C-unwind" fn(*mut u8) -> Span>(self.0, 0);
+            let block = next_block(self.0); // Throws
+            span(block.ptr, block.len)
+        }
+    }
+}
+
+/// What is left of the current block, and the stream that has the next ones.
+struct Reader<'a> {
+    /// `None` if there is only the one block.
+    stream: Option<InputStream>,
+    block: &'a [u8],
+}
+
+impl Reader<'_> {
+    /// A reader at the first block of a stream.
+    ///
+    /// # Safety
+    /// The stream must be constructed, and not used by others while the reader is.
+    unsafe fn new(stream: InputStream) -> Self {
+        // SAFETY: same contract.
+        Reader { stream: Some(stream), block: unsafe { stream.next_block() } } // Throws
+    }
+
+    fn next_block(&mut self) {
+        self.block = match self.stream {
+            // SAFETY: `new` requires the stream to be constructed. The old block is not
+            // used after this.
+            Some(stream) => unsafe { stream.next_block() }, // Throws
+            None => &[],
+        };
+    }
+
+    /// `read_byte`: refill an empty block once; 0 at end of input.
+    fn byte(&mut self) -> u8 {
+        if self.block.is_empty() {
+            self.next_block(); // Throws
+        }
+        match self.block.split_first() {
+            Some((c, rest)) => {
+                self.block = rest;
+                *c
+            }
+            None => 0,
+        }
+    }
+
+    /// `read_header`: algorithm in the high nibble, little-endian size width in
+    /// the low nibble; a width above 8 gives no size (`-1` in C++, which 8 bytes can
+    /// also spell).
+    fn header(&mut self) -> Header {
+        let first = self.byte(); // Throws
+        let algorithm = first >> 4;
+        let width = usize::from(first & 0b1111);
+        let mut size = [0; 8];
+        let Some(bytes) = size.get_mut(..width) else { return Header { algorithm, size: None } };
+        bytes.fill_with(|| self.byte()); // Throws
+        Header { algorithm, size: Some(usize::from_le_bytes(size)).filter(|size| *size != usize::MAX) }
+    }
 }
 
 // --- error category -------------------------------------------------------------
-
 
 const OUT_OF_MEMORY: i32 = 1;
 const COMPRESS_BUFFER_TOO_SMALL: i32 = 2;
@@ -201,72 +252,46 @@ const INCORRECT_DECOMPRESSED_SIZE: i32 = 6;
 const DECOMPRESS_ERROR: i32 = 7;
 const DECOMPRESS_UNSUPPORTED: i32 = 8;
 
-fn category() -> *const u8 {
-    G_ERROR_CATEGORY.0.get() as *const u8
+/// The error is one of the values of `compression::error`.
+type Result<T = ()> = core::result::Result<T, i32>;
+
+fn to_error_code(result: Result) -> ErrorCode {
+    match result {
+        // SAFETY: this returns a static object.
+        Ok(()) => ErrorCode { value: 0, category: unsafe { system_category() }.cast() },
+        Err(e) => make_error_code(e),
+    }
 }
 
-/// `make_error_code(e)` (implicit conversion of the enum).
-fn err(e: i32) -> ErrorCode {
-    ErrorCode { value: e, category: category().cast() }
+static TYPEINFO: [Slot; 3] = typeinfo(c"*N12_GLOBAL__N_117ErrorCategoryImplE");
+static CATEGORY_VTABLE: [Slot; 10] = vtable(&TYPEINFO, category_d1, category_d0, category_name, category_message);
+static G_ERROR_CATEGORY: Category = Category::new(&CATEGORY_VTABLE);
+
+extern "C" fn category_name(_this: *const u8) -> *const c_char {
+    c"realm::util::compression::error".as_ptr()
 }
 
-/// `std::error_code{}`.
-unsafe fn ok() -> ErrorCode {
-    ErrorCode { value: 0, category: system_category().cast() }
-}
-
-/// `ec == error::X`.
-fn is(ec: ErrorCode, e: i32) -> bool {
-    ec.value == e && ec.category == category().cast()
-}
-
-static TS_CATEGORY: [u8; 37] = *b"*N12_GLOBAL__N_117ErrorCategoryImplE\0";
-
-static TI_CATEGORY: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_CATEGORY.as_ptr()),
-    Slot(&raw const TYPEINFO_ERROR_CATEGORY),
-];
-
-/// offset-to-top, typeinfo, D1, D0, `name`, `_M_message` (inherited),
-/// `message`, `default_error_condition`, both `equivalent`s (inherited).
-static CATEGORY_VTABLE: [Slot; 10] = [
-    Slot(core::ptr::null()),
-    Slot(TI_CATEGORY.as_ptr().cast()),
-    Slot(category_d1 as *const u8),
-    Slot(category_d0 as *const u8),
-    Slot(category_name as *const u8),
-    Slot(error_category_m_message as *const u8),
-    Slot(category_message as *const u8),
-    Slot(error_category_default_error_condition as *const u8),
-    Slot(error_category_equivalent_condition as *const u8),
-    Slot(error_category_equivalent_code as *const u8),
-];
-
-struct Category(UnsafeCell<*const u8>);
-unsafe impl Sync for Category {}
-
-static G_ERROR_CATEGORY: Category =
-    Category(UnsafeCell::new((&raw const CATEGORY_VTABLE).cast::<u8>().wrapping_add(16)));
-
-unsafe extern "C" fn category_name(_this: *const u8) -> *const u8 {
-    b"realm::util::compression::error\0".as_ptr()
-}
-
-/// D1 (= D2): reset the vptr, then `~error_category`.
+/// D1 (= D2)
+///
+/// # Safety
+/// As for [`destroy`].
 unsafe extern "C" fn category_d1(this: *mut u8) {
-    *(this as *mut *const u8) = (&raw const CATEGORY_VTABLE).cast::<u8>().wrapping_add(16);
-    error_category_d2(this);
+    // SAFETY: same contract.
+    unsafe { destroy(this, &CATEGORY_VTABLE) }
 }
 
-/// D0: D1, then `operator delete(this, 8)`.
+/// # Safety
+/// As for [`error_category::delete`].
 unsafe extern "C" fn category_d0(this: *mut u8) {
-    category_d1(this);
-    operator_delete(this, 8);
+    // SAFETY: same contract.
+    unsafe { error_category::delete(this, &CATEGORY_VTABLE) }
 }
 
 /// `std::string message(int) const` (sret): exact-capacity copies of the
 /// literals; any other value is `REALM_UNREACHABLE()` (line 86).
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`.
 unsafe extern "C-unwind" fn category_message(ret: *mut u8, _this: *const u8, value: i32) -> *mut u8 {
     let text: &[u8] = match value {
         1 => b"Out of memory",
@@ -279,20 +304,21 @@ unsafe extern "C-unwind" fn category_message(ret: *mut u8, _this: *const u8, val
         8 => b"Decompression failed due to unsupported input compression",
         _ => unreachable(86),
     };
-    std_string_from_bytes(ret, text);
+    // SAFETY: same contract.
+    unsafe { std_string_from_bytes(ret, text) }; // Throws
     ret
 }
 
 /// `const std::error_category& compression::error_category() noexcept`
 #[export_name = "_ZN5realm4util11compression14error_categoryEv"]
-pub unsafe extern "C" fn error_category() -> *const u8 {
-    category()
+pub extern "C" fn error_category() -> *const u8 {
+    G_ERROR_CATEGORY.as_ptr()
 }
 
 /// `std::error_code compression::make_error_code(error) noexcept`
 #[export_name = "_ZN5realm4util11compression15make_error_codeENS1_5errorE"]
-pub unsafe extern "C" fn make_error_code(e: i32) -> ErrorCode {
-    err(e)
+pub extern "C" fn make_error_code(e: i32) -> ErrorCode {
+    ErrorCode { value: e, category: G_ERROR_CATEGORY.as_ptr().cast() }
 }
 
 /// `throw std::system_error(ec)` (`what` = None) or
@@ -302,28 +328,29 @@ pub unsafe extern "C" fn make_error_code(e: i32) -> ErrorCode {
 /// two `insert(0, ...)` into it (moves between the temporaries allocate
 /// nothing), the `runtime_error` copy, the temporary's release.
 #[cold]
-unsafe fn throw_system_error(ec: ErrorCode, what: Option<*const u8>) -> ! {
-    let pe = PendingException::new(L::StdSystemError_SIZE);
-    let e = pe.ptr();
-    let mut s = StdStringObj::new();
-    let sp = s.ptr();
-    let vt = *(ec.category as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> *mut u8 =
-        core::mem::transmute(*(vt.add(L::ErrorCategory_vt_message) as *const usize));
-    f(sp, ec.category.cast(), ec.value);
-    s.constructed(std_string_dispose);
-    if let Some(w) = what {
-        crate::serializer::s_prepend(sp, b": ");
-        // `traits::length(what)`: a null `what` faults, as in the oracle.
-        let n = strlen(w);
-        crate::serializer::s_prepend(sp, core::slice::from_raw_parts(w, n));
+fn throw_system_error(error: i32, what: Option<&CStr>) -> ! {
+    let ec = make_error_code(error);
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class. The string is constructed before
+    // it is read.
+    unsafe {
+        let pe = PendingException::new(L::StdSystemError_SIZE);
+        let e = pe.ptr();
+        let mut s = StdStringObj::new();
+        let sp = s.ptr();
+        let message = vtable_fn::<Message>(ec.category.cast(), L::ErrorCategory_vt_message);
+        message(sp, ec.category.cast(), ec.value);
+        s.constructed(std_string_dispose);
+        if let Some(what) = what {
+            s_prepend(sp, b": ");
+            s_prepend(sp, what.to_bytes());
+        }
+        std_runtime_error_ctor(e, sp);
+        s.destroy();
+        e.cast::<*const u8>().write((&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16));
+        e.add(L::StdSystemError_code).cast::<ErrorCode>().write(ec);
+        pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, std_system_error_d1)
     }
-    std_runtime_error_ctor(e, sp);
-    s.destroy();
-    *(e as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
-    (e.add(L::StdSystemError_code) as *mut i32).write(ec.value);
-    (e.add(L::StdSystemError_code + 8) as *mut *const u8).write(ec.category.cast());
-    pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
 }
 
 // --- RTTI of the header classes ------------------------------------------------
@@ -365,284 +392,244 @@ pub static VTABLE_ARENA: [Slot; 6] = [
     Slot(arena_d0 as *const u8),
 ];
 
-unsafe fn fld<T>(p: *mut u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
+/// `CompressMemoryArena`: a bump allocator over a buffer of `size` bytes.
+#[repr(C)]
+pub struct Arena {
+    vptr: *const u8,
+    size: usize,
+    offset: usize,
+    buffer: CharArray,
+}
+
+const _: () = assert!(size_of::<Arena>() == L::CompressMemoryArena_SIZE);
+const _: () = assert!(offset_of!(Arena, size) == L::CompressMemoryArena_m_size);
+const _: () = assert!(offset_of!(Arena, offset) == L::CompressMemoryArena_m_offset);
+const _: () = assert!(offset_of!(Arena, buffer) == L::CompressMemoryArena_m_buffer);
+
+impl Arena {
+    fn new() -> Self {
+        Arena { vptr: address_point(&VTABLE_ARENA), size: 0, offset: 0, buffer: CharArray::NULL }
+    }
+
+    /// `resize(n)`: `make_unique<char[]>(n)` (zeroed), the old buffer `delete[]`d
+    /// after the new one is stored, then size / offset.
+    fn resize(&mut self, n: usize) {
+        self.buffer = CharArray::zeroed(n); // Throws
+        self.size = n;
+        self.offset = 0;
+    }
+
+    /// `init_arena`: 270 KiB on first use, else `reset()`.
+    fn init(&mut self) {
+        if self.size == 0 {
+            self.resize(270 * 1024); // Throws
+        } else {
+            self.offset = 0;
+        }
+    }
+
+    /// `grow_arena`: double, saturating at `SIZE_MAX` (asserts compiled out).
+    fn grow(&mut self) {
+        self.resize(self.size.saturating_mul(2)); // Throws
+    }
 }
 
 /// `void* CompressMemoryArena::alloc(size_t) noexcept`: 16-byte aligned bump.
 #[export_name = "_ZN5realm4util11compression19CompressMemoryArena5allocEm"]
-pub unsafe extern "C" fn arena_alloc(this: *mut u8, size: usize) -> *mut u8 {
-    let m_size = *fld::<usize>(this, L::CompressMemoryArena_m_size);
-    let mut offset = *fld::<usize>(this, L::CompressMemoryArena_m_offset);
-    let misalignment = offset % 16;
-    let padding = if misalignment == 0 { 0 } else { 16 - misalignment };
-    if padding > m_size.wrapping_sub(offset) {
-        return core::ptr::null_mut();
+pub extern "C" fn arena_alloc(this: &mut Arena, size: usize) -> *mut u8 {
+    let start = this.offset.next_multiple_of(16);
+    match start.checked_add(size) {
+        Some(end) if end <= this.size => {
+            this.offset = end;
+            this.buffer.as_ptr().wrapping_add(start)
+        }
+        _ => ptr::null_mut(),
     }
-    offset = offset.wrapping_add(padding);
-    let addr = (*fld::<*mut u8>(this, L::CompressMemoryArena_m_buffer)).wrapping_add(offset);
-    if size > m_size.wrapping_sub(offset) {
-        return core::ptr::null_mut();
-    }
-    *fld::<usize>(this, L::CompressMemoryArena_m_offset) = offset.wrapping_add(size);
-    addr
 }
 
 /// `void CompressMemoryArena::free(void*) noexcept`: no-op.
 #[export_name = "_ZN5realm4util11compression19CompressMemoryArena4freeEPv"]
-pub unsafe extern "C" fn arena_free(_this: *mut u8, _addr: *mut u8) {}
+pub extern "C" fn arena_free(_this: *mut Arena, _addr: *mut u8) {}
 
-/// D1 (= D2): reset the vptr, `delete[] m_buffer`.
+/// D1 (= D2): `delete[] m_buffer`.
+///
+/// # Safety
+/// `this` must be constructed, and not used again.
 #[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD1Ev"]
-pub unsafe extern "C" fn arena_d1(this: *mut u8) {
-    *(this as *mut *const u8) = (&raw const VTABLE_ARENA).cast::<u8>().wrapping_add(16);
-    let buf = *fld::<*mut u8>(this, L::CompressMemoryArena_m_buffer);
-    if !buf.is_null() {
-        operator_delete_array(buf);
-    }
+pub unsafe extern "C" fn arena_d1(this: *mut Arena) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
+/// # Safety
+/// As for [`arena_d1`].
 #[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD2Ev"]
-pub unsafe extern "C" fn arena_d2(this: *mut u8) {
-    arena_d1(this)
+pub unsafe extern "C" fn arena_d2(this: *mut Arena) {
+    // SAFETY: same contract.
+    unsafe { arena_d1(this) }
 }
 
 /// D0: D1, then `operator delete(this, 32)`.
+///
+/// # Safety
+/// As for [`arena_d1`], and `this` must come from `operator new`.
 #[export_name = "_ZN5realm4util11compression19CompressMemoryArenaD0Ev"]
-pub unsafe extern "C" fn arena_d0(this: *mut u8) {
-    arena_d1(this);
-    operator_delete(this, L::CompressMemoryArena_SIZE);
-}
-
-/// `CompressMemoryArena::resize(n)`: `make_unique<char[]>(n)` (zeroed), the
-/// old buffer `delete[]`d after the new one is stored, then size / offset.
-unsafe fn arena_resize(a: *mut u8, n: usize) {
-    let p = operator_new_array(n);
-    core::ptr::write_bytes(p, 0, n);
-    let old = core::mem::replace(&mut *fld::<*mut u8>(a, L::CompressMemoryArena_m_buffer), p);
-    if !old.is_null() {
-        operator_delete_array(old);
+pub unsafe extern "C" fn arena_d0(this: *mut Arena) {
+    // SAFETY: same contract.
+    unsafe {
+        arena_d1(this);
+        operator_delete(this.cast(), size_of::<Arena>());
     }
-    *fld::<usize>(a, L::CompressMemoryArena_m_size) = n;
-    *fld::<usize>(a, L::CompressMemoryArena_m_offset) = 0;
-}
-
-/// `init_arena`: 270 KiB on first use, else `reset()`.
-unsafe fn init_arena(a: *mut u8) {
-    if *fld::<usize>(a, L::CompressMemoryArena_m_size) == 0 {
-        arena_resize(a, 270 * 1024);
-    } else {
-        *fld::<usize>(a, L::CompressMemoryArena_m_offset) = 0;
-    }
-}
-
-/// `grow_arena`: double, saturating at `SIZE_MAX` (asserts compiled out).
-unsafe fn grow_arena(a: *mut u8) {
-    let n = *fld::<usize>(a, L::CompressMemoryArena_m_size);
-    arena_resize(a, n.checked_mul(2).unwrap_or(usize::MAX));
 }
 
 /// zlib `zalloc`: `Alloc::alloc(cnt * size)` through the vtable.
+///
+/// # Safety
+/// `opaque` must be a constructed `Alloc`.
 unsafe extern "C" fn custom_alloc(opaque: *mut u8, cnt: u32, size: u32) -> *mut u8 {
-    let vt = *(opaque as *const *const usize);
-    let f: unsafe extern "C" fn(*mut u8, usize) -> *mut u8 = core::mem::transmute(*vt);
-    f(opaque, cnt as usize * size as usize)
+    // SAFETY: the first slot holds a function of this type.
+    unsafe {
+        let alloc = vtable_fn::<unsafe extern "C" fn(*mut u8, usize) -> *mut u8>(opaque, 0);
+        alloc(opaque, cnt as usize * size as usize)
+    }
 }
 
 /// zlib `zfree`: `Alloc::free(addr)` through the vtable.
+///
+/// # Safety
+/// `opaque` must be a constructed `Alloc`, and `addr` come from its `alloc`.
 unsafe extern "C" fn custom_free(opaque: *mut u8, addr: *mut u8) {
-    let vt = *(opaque as *const *const usize);
-    let f: unsafe extern "C" fn(*mut u8, *mut u8) = core::mem::transmute(*vt.add(1));
-    f(opaque, addr)
+    // SAFETY: the second slot holds a function of this type.
+    unsafe { vtable_fn::<FreeFn>(opaque, 8)(opaque, addr) }
 }
 
 // --- SimpleInputStream ---------------------------------------------------------
 
+/// `SimpleInputStream`: one block.
+#[repr(C)]
+pub struct SimpleInputStream {
+    vptr: *const u8,
+    data: Span,
+}
+
+const _: () = assert!(size_of::<SimpleInputStream>() == L::SimpleInputStream_SIZE);
+const _: () = assert!(offset_of!(SimpleInputStream, data) == L::SimpleInputStream_m_data);
+
 /// `Span<const char> SimpleInputStream::next_block()`: the data, then
 /// `m_data = m_data.last(0)`.
 #[export_name = "_ZN5realm4util17SimpleInputStream10next_blockEv"]
-pub unsafe extern "C" fn simple_input_stream_next_block(this: *mut u8) -> Span {
-    let slot = fld::<Span>(this, L::SimpleInputStream_m_data);
-    let ret = *slot;
-    *slot = Span::new(ret.ptr.wrapping_add(ret.len), 0);
-    ret
+pub extern "C" fn simple_input_stream_next_block(this: &mut SimpleInputStream) -> Span {
+    let data = this.data;
+    this.data = Span { ptr: data.ptr.wrapping_add(data.len), len: 0 };
+    data
 }
 
 #[export_name = "_ZN5realm4util17SimpleInputStreamD1Ev"]
-pub unsafe extern "C" fn simple_input_stream_d1(_this: *mut u8) {}
+pub extern "C" fn simple_input_stream_d1(_this: *mut SimpleInputStream) {}
 
 #[export_name = "_ZN5realm4util17SimpleInputStreamD2Ev"]
-pub unsafe extern "C" fn simple_input_stream_d2(_this: *mut u8) {}
+pub extern "C" fn simple_input_stream_d2(_this: *mut SimpleInputStream) {}
 
+/// # Safety
+/// `this` must come from `operator new`, and is not used again.
 #[export_name = "_ZN5realm4util17SimpleInputStreamD0Ev"]
-pub unsafe extern "C" fn simple_input_stream_d0(this: *mut u8) {
-    operator_delete(this, L::SimpleInputStream_SIZE);
+pub unsafe extern "C" fn simple_input_stream_d0(this: *mut SimpleInputStream) {
+    // SAFETY: same contract.
+    unsafe { operator_delete(this.cast(), size_of::<SimpleInputStream>()) }
 }
-
-/// The `SimpleInputStream adapter(compressed_buf)` of `decompress(Span, Span)`:
-/// the oracle inlines it (no vtable is emitted), so a private one-slot table
-/// stands in for it.
-#[repr(C)]
-struct Adapter {
-    vptr: *const usize,
-    data: Span,
-}
-static ADAPTER_VTABLE: [Slot; 1] = [Slot(simple_input_stream_next_block as *const u8)];
 
 // --- header ---------------------------------------------------------------------
 
 const ALG_NONE: u8 = 0;
 const ALG_DEFLATE: u8 = 1;
 
-/// `read_byte`: refill an empty block once; 0 at end of input.
-unsafe fn read_byte(is: *mut u8, buf: &mut Span) -> u8 {
-    if buf.len == 0 {
-        *buf = next_block(is);
-    }
-    if buf.len != 0 {
-        let c = *buf.ptr;
-        *buf = buf.sub(1);
-        return c;
-    }
-    0
-}
-
 struct Header {
     algorithm: u8,
-    size: usize,
+    size: Option<usize>,
 }
 
-/// `read_header`: algorithm in the high nibble, little-endian size width in
-/// the low nibble; a width above 8 gives `size = -1`.
-unsafe fn read_header(is: *mut u8, buf: &mut Span) -> Header {
-    let first = read_byte(is, buf);
-    let mut h = Header { algorithm: first >> 4, size: 0 };
-    let width = (first & 0b1111) as usize;
-    if width > 8 {
-        h.size = usize::MAX;
-    } else {
-        for i in 0..width {
-            h.size = h.size.wrapping_add((read_byte(is, buf) as usize) << (i * 8));
-        }
-    }
-    h
+/// The size of the header for `size` bytes of data.
+fn header_width(size: usize) -> usize {
+    1 + (usize::BITS - size.leading_zeros()).div_ceil(8) as usize
 }
 
-fn header_width(mut size: usize) -> usize {
-    let mut width = 0usize;
-    while size != 0 {
-        width += 1;
-        size >>= 8;
-    }
-    width + 1
-}
-
-/// `write_header`: returns the header length.
-unsafe fn write_header(algorithm: u8, size: usize, target: *mut u8) -> usize {
-    let mut width = 0usize;
-    *target = algorithm << 4;
-    let mut sz = size;
-    while sz != 0 {
-        *target.add(width + 1) = (sz & 0xFF) as u8;
-        *target = (*target).wrapping_add(1);
-        sz >>= 8;
-        width += 1;
-    }
-    width + 1
+/// `write_header`: writes `header_width(size)` bytes.
+fn write_header(algorithm: u8, size: usize, target: &mut [u8]) {
+    let width = header_width(size) - 1;
+    target[0] = algorithm << 4 | width as u8;
+    target[1..=width].copy_from_slice(&size.to_le_bytes()[..width]);
 }
 
 fn bounded_avail(s: usize) -> u32 {
-    if s > u32::MAX as usize {
-        u32::MAX
-    } else {
-        s as u32
-    }
+    u32::try_from(s).unwrap_or(u32::MAX)
 }
 
 /// `inflate_zlib_header`: feed the `78 5e` header the nonportable format
 /// drops (asserts compiled out).
+///
+/// # Safety
+/// `strm` must be initialized by `inflateInit_`.
 unsafe fn inflate_zlib_header(strm: *mut ZStream) {
     let mut out = 0u8;
-    (*strm).avail_in = 2;
-    (*strm).next_in = b"\x78\x5e".as_ptr();
-    (*strm).avail_out = 1;
-    (*strm).next_out = &mut out;
-    inflate(strm, Z_SYNC_FLUSH);
-}
-
-// --- AppendBuffer<char> / vector<char> -----------------------------------------------
-
-/// `AppendBuffer<char>::resize(n)`: `Buffer::reserve(m_size, n)` (growth
-/// 1.5, zeroed `new[]`, copy of the used bytes, `delete[]`), then `m_size`.
-pub(crate) unsafe fn append_buffer_resize(ab: *mut u8, n: usize) {
-    let data_slot = fld::<*mut u8>(ab, L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_data);
-    let cap_slot = fld::<usize>(ab, L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_size);
-    let size_slot = fld::<usize>(ab, L::AppendBufferChar_m_size);
-    let used = *size_slot;
-    let capacity = *cap_slot;
-    if capacity < n {
-        let mut new_capacity = capacity.checked_mul(3).unwrap_or(usize::MAX) / 2;
-        if new_capacity < n {
-            new_capacity = n;
-        }
-        let new_data = operator_new_array(new_capacity);
-        core::ptr::write_bytes(new_data, 0, new_capacity);
-        if used != 0 {
-            core::ptr::copy(*data_slot, new_data, used);
-        }
-        let old = core::mem::replace(&mut *data_slot, new_data);
-        if !old.is_null() {
-            operator_delete_array(old);
-        }
-        *cap_slot = new_capacity;
+    // SAFETY: zlib reads 2 bytes and writes at most 1.
+    unsafe {
+        (*strm).avail_in = 2;
+        (*strm).next_in = b"\x78\x5e".as_ptr();
+        (*strm).avail_out = 1;
+        (*strm).next_out = &mut out;
+        inflate(strm, Z_SYNC_FLUSH);
     }
-    *size_slot = n;
 }
 
-unsafe fn append_buffer_data(ab: *mut u8) -> *mut u8 {
-    *fld::<*mut u8>(ab, L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_data)
-}
-unsafe fn append_buffer_size(ab: *mut u8) -> usize {
-    *fld::<usize>(ab, L::AppendBufferChar_m_size)
+// --- vector<char> --------------------------------------------------------------------
+
+/// `std::vector<char>`
+#[repr(C)]
+pub struct CharVector {
+    start: *mut u8,
+    finish: *mut u8,
+    end_of_storage: *mut u8,
 }
 
-/// `std::vector<char>::resize(n)`.
-unsafe fn vector_resize(v: *mut u8, n: usize) {
-    let start = fld::<*mut u8>(v, L::StdVector_start);
-    let finish = fld::<*mut u8>(v, L::StdVector_finish);
-    let eos = fld::<*mut u8>(v, L::StdVector_end_of_storage);
-    let size = (*finish as usize).wrapping_sub(*start as usize);
-    if n > size {
-        // `_M_default_append(n - size)`
-        let k = n - size;
-        let room = (*eos as usize).wrapping_sub(*finish as usize);
-        if room >= k {
-            core::ptr::write_bytes(*finish, 0, k);
-            *finish = (*finish).add(k);
-            return;
+const _: () = assert!(size_of::<CharVector>() == L::StdVectorChar_SIZE);
+const _: () = assert!(offset_of!(CharVector, start) == L::StdVector_start);
+const _: () = assert!(offset_of!(CharVector, finish) == L::StdVector_finish);
+const _: () = assert!(offset_of!(CharVector, end_of_storage) == L::StdVector_end_of_storage);
+
+impl CharVector {
+    fn len(&self) -> usize {
+        self.finish.addr() - self.start.addr()
+    }
+
+    fn capacity(&self) -> usize {
+        self.end_of_storage.addr() - self.start.addr()
+    }
+
+    /// `resize(n)`. A larger size is `_M_default_append(n - size)`.
+    fn resize(&mut self, n: usize) {
+        let size = self.len();
+        // SAFETY: the array has `capacity()` bytes, of which the first `size` are
+        // initialized. The new array has `capacity` bytes, which is at least `n`.
+        unsafe {
+            if n > self.capacity() {
+                let max = L::StdVectorChar_max_size;
+                if n > max {
+                    throw_length_error(c"vector::_M_default_append".as_ptr().cast());
+                }
+                let capacity = n.max(2 * size).min(max);
+                let start = operator_new(capacity); // Throws
+                if !self.start.is_null() {
+                    start.copy_from_nonoverlapping(self.start, size);
+                    operator_delete(self.start, self.capacity());
+                }
+                self.start = start;
+                self.end_of_storage = start.add(capacity);
+            }
+            if n > size {
+                self.start.add(size).write_bytes(0, n - size);
+            }
         }
-        let max = L::StdVectorChar_max_size;
-        if max - size < k {
-            throw_length_error(b"vector::_M_default_append\0".as_ptr());
-        }
-        let mut len = size + if size > k { size } else { k };
-        if len > max {
-            len = max;
-        }
-        let new_start = operator_new(len);
-        core::ptr::write_bytes(new_start.add(size), 0, k);
-        if size != 0 {
-            core::ptr::copy(*start, new_start, size);
-        }
-        let old = *start;
-        if !old.is_null() {
-            operator_delete(old, (*eos as usize).wrapping_sub(old as usize));
-        }
-        *start = new_start;
-        *finish = new_start.add(size + k);
-        *eos = new_start.add(len);
-    } else if n < size {
-        *finish = (*start).add(n);
+        self.finish = self.start.wrapping_add(n);
     }
 }
 
@@ -658,224 +645,223 @@ pub extern "C" fn compress_bound(size: usize) -> usize {
     size + overhead
 }
 
+/// Compresses `input` to `out`, and stores the compressed size. As in C++, the size is
+/// also there if only the cleanup of the stream fails.
+///
+/// # Safety
+/// `allocator` must be null or a constructed `Alloc`.
+unsafe fn compress_to(
+    input: &[u8],
+    out: &mut [MaybeUninit<u8>],
+    size: &mut usize,
+    level: i32,
+    allocator: *mut u8,
+) -> Result {
+    let mut strm = ZStream::zeroed();
+    if !allocator.is_null() {
+        strm.opaque = allocator;
+        strm.zalloc = Some(custom_alloc);
+        strm.zfree = Some(custom_free);
+    }
+    let strm = &raw mut strm;
+    // SAFETY: the stream stays in place until `deflateEnd`. `avail_in` and `avail_out`
+    // never go past the end of `input` and `out`.
+    unsafe {
+        match deflateInit_(strm, level, ZLIB_VERSION.as_ptr(), size_of::<ZStream>() as i32) {
+            Z_OK => {}
+            Z_MEM_ERROR => return Err(OUT_OF_MEMORY),
+            _ => return Err(COMPRESS_ERROR),
+        }
+        (*strm).next_in = input.as_ptr();
+        (*strm).avail_in = 0;
+        (*strm).next_out = out.as_mut_ptr().cast();
+        (*strm).avail_out = 0;
+        let mut next_in = 0;
+        let mut next_out = 0;
+        let mut rc = Z_OK;
+        while rc == Z_OK || rc == Z_BUF_ERROR {
+            let mut stream_updated = false;
+            if (*strm).avail_in == 0 && next_in < input.len() {
+                let in_size = bounded_avail(input.len() - next_in);
+                next_in += in_size as usize;
+                (*strm).avail_in = in_size;
+                stream_updated = true;
+            }
+            if (*strm).avail_out == 0 && next_out < out.len() {
+                let out_size = bounded_avail(out.len() - next_out);
+                next_out += out_size as usize;
+                (*strm).avail_out = out_size;
+                stream_updated = true;
+            }
+            if rc == Z_BUF_ERROR && !stream_updated {
+                deflateEnd(strm);
+                return Err(COMPRESS_BUFFER_TOO_SMALL);
+            }
+            let flush = if next_in == input.len() { Z_FINISH } else { Z_NO_FLUSH };
+            rc = deflate(strm, flush);
+        }
+        if rc != Z_STREAM_END {
+            deflateEnd(strm);
+            return Err(COMPRESS_ERROR);
+        }
+        *size = next_out - (*strm).avail_out as usize;
+        if deflateEnd(strm) == Z_OK { Ok(()) } else { Err(COMPRESS_ERROR) }
+    }
+}
+
 /// `std::error_code compression::compress(Span<const char>, Span<char>,
 /// size_t&, int, Alloc*)`
+///
+/// # Safety
+/// The spans must be valid and must not overlap. `custom_allocator` must be null or a
+/// constructed `Alloc`.
 #[export_name = "_ZN5realm4util11compression8compressENS0_4SpanIKcLm18446744073709551615EEENS2_IcLm18446744073709551615EEERmiPNS1_5AllocE"]
 pub unsafe extern "C" fn compress(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
     out_len: usize,
-    compressed_size: *mut usize,
+    compressed_size: &mut usize,
     level: i32,
     custom_allocator: *mut u8,
 ) -> ErrorCode {
-    let mut strm = ZStream::zeroed();
-    if !custom_allocator.is_null() {
-        strm.opaque = custom_allocator;
-        strm.zalloc = Some(custom_alloc);
-        strm.zfree = Some(custom_free);
-    }
-    let mut rc = deflateInit_(&mut strm, level, ZLIB_VERSION.as_ptr(), L::ZStream_SIZE as i32);
-    if rc == Z_MEM_ERROR {
-        return err(OUT_OF_MEMORY);
-    }
-    if rc != Z_OK {
-        return err(COMPRESS_ERROR);
-    }
-    strm.next_in = in_ptr;
-    strm.avail_in = 0;
-    strm.next_out = out_ptr;
-    strm.avail_out = 0;
-    let mut next_in_ndx = 0usize;
-    let mut next_out_ndx = 0usize;
-    while rc == Z_OK || rc == Z_BUF_ERROR {
-        let mut stream_updated = false;
-        if strm.avail_in == 0 && next_in_ndx < in_len {
-            let in_size = bounded_avail(in_len - next_in_ndx);
-            next_in_ndx += in_size as usize;
-            strm.avail_in = in_size;
-            stream_updated = true;
-        }
-        if strm.avail_out == 0 && next_out_ndx < out_len {
-            let out_size = bounded_avail(out_len - next_out_ndx);
-            next_out_ndx += out_size as usize;
-            strm.avail_out = out_size;
-            stream_updated = true;
-        }
-        if rc == Z_BUF_ERROR && !stream_updated {
-            deflateEnd(&mut strm);
-            return err(COMPRESS_BUFFER_TOO_SMALL);
-        }
-        let flush = if next_in_ndx == in_len { Z_FINISH } else { Z_NO_FLUSH };
-        rc = deflate(&mut strm, flush);
-    }
-    if rc != Z_STREAM_END {
-        deflateEnd(&mut strm);
-        return err(COMPRESS_ERROR);
-    }
-    *compressed_size = next_out_ndx.wrapping_sub(strm.avail_out as usize);
-    rc = deflateEnd(&mut strm);
-    if rc != Z_OK {
-        return err(COMPRESS_ERROR);
-    }
-    ok()
+    // SAFETY: same contract.
+    to_error_code(unsafe {
+        let (input, out) = (span(in_ptr, in_len), span_mut(out_ptr, out_len));
+        compress_to(input, out, compressed_size, level, custom_allocator)
+    })
 }
 
 /// `compress_lzfse_or_zlib` without libcompression: zlib into the buffer at
-/// `header_width - 2`, then the nonportable header over zlib's two bytes.
-unsafe fn compress_lzfse_or_zlib(
-    input: Span,
-    out: Span,
-    compressed_size: *mut usize,
-    level: i32,
-    alloc: *mut u8,
-) -> ErrorCode {
-    let len = header_width(input.len);
-    let sub = out.sub(len - 2);
-    let ec = compress(input.ptr, input.len, sub.ptr as *mut u8, sub.len, compressed_size, level, alloc);
-    if ec.value == 0 {
-        write_header(ALG_DEFLATE, input.len, out.ptr as *mut u8);
-        *compressed_size = (*compressed_size).wrapping_sub(2);
+/// `header_width - 2`, then the nonportable header over zlib's two bytes. Returns the
+/// size with the header.
+///
+/// # Safety
+/// `arena` must be constructed.
+unsafe fn compress_lzfse_or_zlib(input: &[u8], out: &mut [u8], level: i32, arena: *mut Arena) -> Result<usize> {
+    let start = header_width(input.len()) - 2;
+    let target = &mut out[start..];
+    let mut size = 0;
+    // SAFETY: `compress_to` writes only initialized bytes to `target`.
+    unsafe {
+        let target = span_mut(target.as_mut_ptr(), target.len());
+        compress_to(input, target, &mut size, level, arena.cast())?;
     }
-    ec
+    write_header(ALG_DEFLATE, input.len(), out);
+    Ok(start + size)
 }
 
 /// `std::error_code compression::allocate_and_compress(CompressMemoryArena&,
 /// Span<const char>, std::vector<char>&)`
+///
+/// # Safety
+/// `arena` must be constructed, and the span valid and not in `compressed_buf`.
 #[export_name = "_ZN5realm4util11compression21allocate_and_compressERNS1_19CompressMemoryArenaENS0_4SpanIKcLm18446744073709551615EEERSt6vectorIcSaIcEE"]
 pub unsafe extern "C-unwind" fn allocate_and_compress(
-    arena: *mut u8,
+    arena: *mut Arena,
     in_ptr: *const u8,
     in_len: usize,
-    compressed_buf: *mut u8,
+    compressed_buf: &mut CharVector,
 ) -> ErrorCode {
-    let mut compressed_size = 0usize;
-    let vsize = |v: *mut u8| -> usize {
-        (*fld::<usize>(v, L::StdVector_finish)).wrapping_sub(*fld::<usize>(v, L::StdVector_start))
-    };
-    if vsize(compressed_buf) < 256 {
-        vector_resize(compressed_buf, 256);
+    if compressed_buf.len() < 256 {
+        compressed_buf.resize(256); // Throws
     }
+    let mut size = 0;
     loop {
-        init_arena(arena);
-        let data = *fld::<*mut u8>(compressed_buf, L::StdVector_start);
-        let ec = compress(in_ptr, in_len, data, vsize(compressed_buf), &mut compressed_size, 1, arena);
-        if ec.value != 0 {
-            if is(ec, COMPRESS_BUFFER_TOO_SMALL) {
-                let n = vsize(compressed_buf).checked_mul(2).unwrap_or(usize::MAX);
-                vector_resize(compressed_buf, n);
-                continue;
+        // SAFETY: same contract. The arena is only borrowed while zlib does not use it.
+        let result = unsafe {
+            (*arena).init(); // Throws
+            let out = span_mut(compressed_buf.start, compressed_buf.len());
+            compress_to(span(in_ptr, in_len), out, &mut size, 1, arena.cast())
+        };
+        match result {
+            Ok(()) => {
+                compressed_buf.resize(size);
+                return to_error_code(Ok(()));
             }
-            if is(ec, OUT_OF_MEMORY) {
-                grow_arena(arena);
-                continue;
-            }
-            return ec;
+            Err(COMPRESS_BUFFER_TOO_SMALL) => compressed_buf.resize(compressed_buf.len().saturating_mul(2)), // Throws
+            // SAFETY: same contract.
+            Err(OUT_OF_MEMORY) => unsafe { (*arena).grow() }, // Throws
+            Err(e) => return make_error_code(e),
         }
-        break;
     }
-    vector_resize(compressed_buf, compressed_size);
-    ok()
 }
 
 /// `void compression::allocate_and_compress_nonportable(CompressMemoryArena&,
 /// Span<const char>, AppendBuffer<char>&)`
+///
+/// # Safety
+/// `arena` must be constructed, and the span valid and not in `compressed`.
 #[export_name = "_ZN5realm4util11compression33allocate_and_compress_nonportableERNS1_19CompressMemoryArenaENS0_4SpanIKcLm18446744073709551615EEERNS0_12AppendBufferIcEE"]
 pub unsafe extern "C-unwind" fn allocate_and_compress_nonportable(
-    arena: *mut u8,
+    arena: *mut Arena,
     in_ptr: *const u8,
     in_len: usize,
-    compressed: *mut u8,
+    compressed: &mut AppendBuffer,
 ) {
-    if in_len == 0 {
-        append_buffer_resize(compressed, 0);
+    // SAFETY: same contract.
+    let input = unsafe { span(in_ptr, in_len) };
+    if input.is_empty() {
+        compressed.resize(0);
         return;
     }
-    let header_size = header_width(in_len);
-    append_buffer_resize(compressed, in_len + header_size);
-    let mut compressed_size = 0usize;
-    let input = Span::new(in_ptr, in_len);
-    while in_len > 256 {
-        init_arena(arena);
-        let out = Span::new(append_buffer_data(compressed), append_buffer_size(compressed));
-        let ec = compress_lzfse_or_zlib(input, out, &mut compressed_size, 1, arena);
-        if is(ec, COMPRESS_BUFFER_TOO_SMALL) {
-            compressed_size = 0;
-            break;
-        }
-        if is(ec, OUT_OF_MEMORY) {
-            grow_arena(arena);
-            continue;
-        }
-        if ec.value != 0 {
-            throw_system_error(ec, None);
-        }
-        compressed_size = compressed_size.wrapping_add(header_size);
-        append_buffer_resize(compressed, compressed_size);
-        return;
-    }
-    if compressed_size == 0 {
-        let data = append_buffer_data(compressed);
-        write_header(ALG_NONE, in_len, data);
-        core::ptr::copy_nonoverlapping(in_ptr, data.add(header_size), in_len);
-    }
-}
-
-/// Destroys a `CompressMemoryArena` and an `AppendBuffer<char>` on unwind
-/// (the local arena and the NRVO result of the by-value overload).
-struct NonportableGuard {
-    arena: *mut u8,
-    ret: *mut u8,
-}
-impl Drop for NonportableGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let data = append_buffer_data(self.ret);
-            if !data.is_null() {
-                operator_delete_array(data);
+    let header_size = header_width(input.len());
+    compressed.resize(input.len() + header_size); // Throws
+    if input.len() > 256 {
+        loop {
+            // SAFETY: same contract. The arena is only borrowed while zlib does not use it.
+            let result = unsafe {
+                (*arena).init(); // Throws
+                compress_lzfse_or_zlib(input, compressed.as_mut_slice(), 1, arena)
+            };
+            match result {
+                Ok(size) => return compressed.resize(size),
+                Err(COMPRESS_BUFFER_TOO_SMALL) => break, // store the data as it is
+                // SAFETY: same contract.
+                Err(OUT_OF_MEMORY) => unsafe { (*arena).grow() }, // Throws
+                Err(e) => throw_system_error(e, None),
             }
-            arena_d1(self.arena);
         }
     }
+    let out = compressed.as_mut_slice();
+    write_header(ALG_NONE, input.len(), out);
+    out[header_size..].copy_from_slice(input);
 }
 
 /// `util::AppendBuffer<char> compression::allocate_and_compress_nonportable(Span<const char>)`
+///
+/// # Safety
+/// The span must be valid, and `ret` writable.
 #[export_name = "_ZN5realm4util11compression33allocate_and_compress_nonportableENS0_4SpanIKcLm18446744073709551615EEE"]
 pub unsafe extern "C-unwind" fn allocate_and_compress_nonportable_ret(
-    ret: *mut u8,
+    ret: *mut AppendBuffer,
     in_ptr: *const u8,
     in_len: usize,
-) -> *mut u8 {
-    let mut arena = [0u64; L::CompressMemoryArena_SIZE / 8];
-    let ap = arena.as_mut_ptr().cast::<u8>();
-    *(ap as *mut *const u8) = (&raw const VTABLE_ARENA).cast::<u8>().wrapping_add(16);
-    core::ptr::write_bytes(ret, 0, L::AppendBufferChar_SIZE);
-    let guard = NonportableGuard { arena: ap, ret };
-    allocate_and_compress_nonportable(ap, in_ptr, in_len, ret);
-    core::mem::forget(guard);
-    arena_d1(ap);
+) -> *mut AppendBuffer {
+    let mut arena = Arena::new();
+    let mut compressed = AppendBuffer::new();
+    // SAFETY: same contract.
+    unsafe {
+        allocate_and_compress_nonportable(&mut arena, in_ptr, in_len, &mut compressed); // Throws
+        ret.write(compressed);
+    }
     ret
 }
 
 // --- decompress ---------------------------------------------------------------------
 
-unsafe fn decompress_none(is: *mut u8, mut compressed: Span, mut decompressed: Span) -> ErrorCode {
+fn decompress_none(mut compressed: Reader<'_>, mut out: &mut [MaybeUninit<u8>]) -> Result {
     loop {
-        let count = if decompressed.len < compressed.len { decompressed.len } else { compressed.len };
-        if count != 0 {
-            core::ptr::copy_nonoverlapping(compressed.ptr, decompressed.ptr as *mut u8, count);
-        }
-        decompressed = decompressed.sub(count);
-        compressed = next_block(is);
-        if !(compressed.len != 0 && decompressed.len != 0) {
+        let count = out.len().min(compressed.block.len());
+        let (head, tail) = out.split_at_mut(count);
+        head.write_copy_of_slice(&compressed.block[..count]);
+        out = tail;
+        compressed.next_block(); // Throws
+        if compressed.block.is_empty() || out.is_empty() {
             break;
         }
     }
-    if compressed.len != 0 || decompressed.len != 0 {
-        return err(INCORRECT_DECOMPRESSED_SIZE);
-    }
-    ok()
+    if compressed.block.is_empty() && out.is_empty() { Ok(()) } else { Err(INCORRECT_DECOMPRESSED_SIZE) }
 }
 
 /// The `ScopeExit` of `decompress_zlib`: `inflateEnd` on every exit,
@@ -883,98 +869,96 @@ unsafe fn decompress_none(is: *mut u8, mut compressed: Span, mut decompressed: S
 struct InflateEnd(*mut ZStream);
 impl Drop for InflateEnd {
     fn drop(&mut self) {
-        unsafe {
-            inflateEnd(self.0);
-        }
+        // SAFETY: the stream was initialized, and is dropped after this guard.
+        unsafe { inflateEnd(self.0) };
     }
 }
 
-unsafe fn decompress_zlib(is: *mut u8, mut compressed: Span, mut decompressed: Span, has_header: bool) -> ErrorCode {
+fn decompress_zlib(mut compressed: Reader<'_>, mut out: &mut [MaybeUninit<u8>], has_header: bool) -> Result {
     let mut strm = ZStream::zeroed();
-    let sp: *mut ZStream = &mut strm;
-    if inflateInit_(sp, ZLIB_VERSION.as_ptr(), L::ZStream_SIZE as i32) != Z_OK {
-        return err(DECOMPRESS_ERROR);
-    }
-    let _cleanup = InflateEnd(sp);
-    if !has_header {
-        inflate_zlib_header(sp);
-    }
-    loop {
-        let mut in_offset = 0usize;
-        while in_offset < compressed.len {
-            (*sp).avail_in = bounded_avail(compressed.len - in_offset);
-            (*sp).next_in = compressed.ptr.wrapping_add(in_offset);
-            (*sp).next_out = decompressed.ptr as *mut u8;
-            (*sp).avail_out = bounded_avail(decompressed.len);
-            (*sp).total_in = 0;
-            (*sp).total_out = 0;
-            let rc = inflate(sp, Z_SYNC_FLUSH);
-            in_offset = in_offset.wrapping_add((*sp).total_in as usize);
-            decompressed = decompressed.sub((*sp).total_out as usize);
-            match rc {
-                Z_OK => continue,
-                Z_STREAM_END => {
-                    if (*sp).avail_in != 0 || in_offset < compressed.len || next_block(is).len != 0 {
-                        return err(CORRUPT_INPUT);
-                    }
-                    if decompressed.len != 0 {
-                        return err(INCORRECT_DECOMPRESSED_SIZE);
-                    }
-                    return ok();
-                }
-                Z_NEED_DICT => return err(DECOMPRESS_UNSUPPORTED),
-                Z_DATA_ERROR => return err(CORRUPT_INPUT),
-                Z_BUF_ERROR => {
-                    if (*sp).avail_out == 0 {
-                        if decompressed.len > 0 {
-                            continue;
+    let strm = &raw mut strm;
+    // SAFETY: the stream stays in place until `_cleanup` ends it. For each call,
+    // `next_in` and `next_out` have at least `avail_in` and `avail_out` bytes.
+    unsafe {
+        if inflateInit_(strm, ZLIB_VERSION.as_ptr(), size_of::<ZStream>() as i32) != Z_OK {
+            return Err(DECOMPRESS_ERROR);
+        }
+        let _cleanup = InflateEnd(strm);
+        if !has_header {
+            inflate_zlib_header(strm);
+        }
+        loop {
+            while !compressed.block.is_empty() {
+                (*strm).avail_in = bounded_avail(compressed.block.len());
+                (*strm).next_in = compressed.block.as_ptr();
+                (*strm).next_out = out.as_mut_ptr().cast();
+                (*strm).avail_out = bounded_avail(out.len());
+                (*strm).total_in = 0;
+                (*strm).total_out = 0;
+                let rc = inflate(strm, Z_SYNC_FLUSH);
+                compressed.block = &compressed.block[(*strm).total_in as usize..];
+                out = &mut out[(*strm).total_out as usize..];
+                match rc {
+                    Z_OK => {}
+                    Z_STREAM_END => {
+                        if compressed.block.is_empty() {
+                            compressed.next_block(); // Throws
                         }
-                        return err(INCORRECT_DECOMPRESSED_SIZE);
+                        return match (compressed.block, out) {
+                            ([], []) => Ok(()),
+                            ([], _) => Err(INCORRECT_DECOMPRESSED_SIZE),
+                            _ => Err(CORRUPT_INPUT),
+                        };
                     }
-                    return err(CORRUPT_INPUT);
+                    Z_NEED_DICT => return Err(DECOMPRESS_UNSUPPORTED),
+                    Z_DATA_ERROR => return Err(CORRUPT_INPUT),
+                    Z_BUF_ERROR if (*strm).avail_out != 0 => return Err(CORRUPT_INPUT),
+                    Z_BUF_ERROR if out.is_empty() => return Err(INCORRECT_DECOMPRESSED_SIZE),
+                    Z_BUF_ERROR => {}
+                    _ => unreachable(474),
                 }
-                _ => unreachable(474),
+            }
+            compressed.next_block(); // Throws
+            if compressed.block.is_empty() {
+                break;
             }
         }
-        compressed = next_block(is);
-        if compressed.len == 0 {
-            break;
+        if (*strm).avail_in != 0 && (*strm).avail_out == 0 {
+            return Err(INCORRECT_DECOMPRESSED_SIZE);
         }
+        Err(CORRUPT_INPUT)
     }
-    if (*sp).avail_in != 0 && (*sp).avail_out == 0 {
-        return err(INCORRECT_DECOMPRESSED_SIZE);
-    }
-    err(CORRUPT_INPUT)
 }
 
-unsafe fn decompress_impl(
-    is: *mut u8,
-    compressed: Span,
-    decompressed: Span,
-    algorithm: u8,
-    has_header: bool,
-) -> ErrorCode {
-    if decompressed.len == 0 {
-        return ok();
+fn decompress(compressed: Reader<'_>, out: &mut [MaybeUninit<u8>], algorithm: u8, has_header: bool) -> Result {
+    if out.is_empty() {
+        return Ok(());
     }
-    if compressed.len == 0 {
-        return err(INCORRECT_DECOMPRESSED_SIZE);
+    if compressed.block.is_empty() {
+        return Err(INCORRECT_DECOMPRESSED_SIZE);
     }
     match algorithm {
-        ALG_NONE => decompress_none(is, compressed, decompressed),
-        ALG_DEFLATE => decompress_zlib(is, compressed, decompressed, has_header),
-        _ => err(DECOMPRESS_UNSUPPORTED),
+        ALG_NONE => decompress_none(compressed, out),
+        ALG_DEFLATE => decompress_zlib(compressed, out, has_header),
+        _ => Err(DECOMPRESS_UNSUPPORTED),
     }
 }
 
 /// `std::error_code compression::decompress(InputStream&, Span<char>)`
+///
+/// # Safety
+/// `is` must be constructed, and the span valid and not in a block of the stream.
 #[export_name = "_ZN5realm4util11compression10decompressERNS0_11InputStreamENS0_4SpanIcLm18446744073709551615EEE"]
-pub unsafe extern "C-unwind" fn decompress_stream(is: *mut u8, out_ptr: *mut u8, out_len: usize) -> ErrorCode {
-    let first = next_block(is);
-    decompress_impl(is, first, Span::new(out_ptr, out_len), ALG_DEFLATE, true)
+pub unsafe extern "C-unwind" fn decompress_stream(is: InputStream, out_ptr: *mut u8, out_len: usize) -> ErrorCode {
+    // SAFETY: same contract.
+    let (compressed, out) = unsafe { (Reader::new(is), span_mut(out_ptr, out_len)) }; // Throws
+    to_error_code(decompress(compressed, out, ALG_DEFLATE, true)) // Throws
 }
 
 /// `std::error_code compression::decompress(Span<const char>, Span<char>)`
+///
+/// # Safety
+/// The spans must be valid and must not overlap.
 #[export_name = "_ZN5realm4util11compression10decompressENS0_4SpanIKcLm18446744073709551615EEENS2_IcLm18446744073709551615EEE"]
 pub unsafe extern "C-unwind" fn decompress_span(
     in_ptr: *const u8,
@@ -982,33 +966,38 @@ pub unsafe extern "C-unwind" fn decompress_span(
     out_ptr: *mut u8,
     out_len: usize,
 ) -> ErrorCode {
-    let mut adapter = Adapter { vptr: ADAPTER_VTABLE.as_ptr().cast(), data: Span::new(in_ptr, in_len) };
-    let ap = (&raw mut adapter).cast::<u8>();
-    let first = next_block(ap);
-    decompress_impl(ap, first, Span::new(out_ptr, out_len), ALG_DEFLATE, true)
+    // SAFETY: same contract.
+    let (block, out) = unsafe { (span(in_ptr, in_len), span_mut(out_ptr, out_len)) };
+    to_error_code(decompress(Reader { stream: None, block }, out, ALG_DEFLATE, true))
 }
 
 /// `std::error_code compression::decompress_nonportable(InputStream&, AppendBuffer<char>&)`
+///
+/// # Safety
+/// `is` must be constructed, and its blocks not in `decompressed`.
 #[export_name = "_ZN5realm4util11compression22decompress_nonportableERNS0_11InputStreamERNS0_12AppendBufferIcEE"]
-pub unsafe extern "C-unwind" fn decompress_nonportable(is: *mut u8, decompressed: *mut u8) -> ErrorCode {
-    let mut compressed = next_block(is);
-    let header = read_header(is, &mut compressed);
-    if header.size == usize::MAX {
-        return err(OUT_OF_MEMORY);
-    }
-    append_buffer_resize(decompressed, header.size);
-    if header.size == 0 {
-        return ok();
-    }
-    let out = Span::new(append_buffer_data(decompressed), append_buffer_size(decompressed));
-    decompress_impl(is, compressed, out, header.algorithm, false)
+pub unsafe extern "C-unwind" fn decompress_nonportable(is: InputStream, decompressed: &mut AppendBuffer) -> ErrorCode {
+    // SAFETY: same contract.
+    let mut compressed = unsafe { Reader::new(is) }; // Throws
+    let Header { algorithm, size: Some(size) } = compressed.header() else {
+        return make_error_code(OUT_OF_MEMORY);
+    };
+    decompressed.resize(size); // Throws
+    let out = decompressed.as_mut_slice();
+    // SAFETY: `decompress` writes only initialized bytes to `out`.
+    let out = unsafe { span_mut(out.as_mut_ptr(), out.len()) };
+    to_error_code(decompress(compressed, out, algorithm, false)) // Throws
 }
 
 /// `size_t compression::get_uncompressed_size_from_header(InputStream&)`
+///
+/// # Safety
+/// `source` must be constructed.
 #[export_name = "_ZN5realm4util11compression33get_uncompressed_size_from_headerERNS0_11InputStreamE"]
-pub unsafe extern "C-unwind" fn get_uncompressed_size_from_header(source: *mut u8) -> usize {
-    let mut first = next_block(source);
-    read_header(source, &mut first).size
+pub unsafe extern "C-unwind" fn get_uncompressed_size_from_header(source: InputStream) -> usize {
+    // SAFETY: same contract.
+    let mut reader = unsafe { Reader::new(source) }; // Throws
+    reader.header().size.unwrap_or(usize::MAX) // Throws
 }
 
 // --- decompressing input streams --------------------------------------------------
@@ -1043,161 +1032,201 @@ static VTABLE_ZLIB: [Slot; 5] = [
     Slot(zlib_d0 as *const u8),
 ];
 
-// DecompressInputStreamNone: vptr, InputStream& source, Span current_block.
-const NONE_SOURCE: usize = 8;
-const NONE_CURRENT: usize = 16;
-const NONE_SIZE: usize = 32;
-// DecompressInputStreamZlib: vptr, m_source, m_current_block, z_stream m_strm,
-// AppendBuffer<char> m_buffer (Buffer data, capacity; size).
-const ZLIB_SOURCE: usize = 8;
-const ZLIB_CURRENT: usize = 16;
-const ZLIB_STRM: usize = 32;
-const ZLIB_BUFFER: usize = ZLIB_STRM + L::ZStream_SIZE;
-const ZLIB_SIZE: usize = ZLIB_BUFFER + L::AppendBufferChar_SIZE;
-const _: () = assert!(ZLIB_BUFFER == 0x90 && ZLIB_SIZE == 0xa8);
+/// `DecompressInputStreamNone`
+#[repr(C)]
+struct NoneStream {
+    vptr: *const u8,
+    source: InputStream,
+    current: Span,
+}
 
-unsafe extern "C-unwind" fn none_next_block(this: *mut u8) -> Span {
-    let cur = fld::<Span>(this, NONE_CURRENT);
-    let ret = *cur;
-    if ret.len != 0 {
-        *cur = next_block(*fld::<*mut u8>(this, NONE_SOURCE));
+/// `DecompressInputStreamZlib`
+#[repr(C)]
+struct ZlibStream {
+    vptr: *const u8,
+    source: InputStream,
+    current: Span,
+    strm: ZStream,
+    buffer: AppendBuffer,
+}
+const _: () = assert!(size_of::<NoneStream>() == 32);
+const _: () = assert!(offset_of!(ZlibStream, buffer) == 0x90 && size_of::<ZlibStream>() == 0xa8);
+
+/// # Safety
+/// `this` and its source must be constructed.
+unsafe extern "C-unwind" fn none_next_block(this: *mut NoneStream) -> Span {
+    // SAFETY: same contract.
+    unsafe {
+        let block = (*this).current;
+        if block.len != 0 {
+            (*this).current = Span::of((*this).source.next_block()); // Throws
+        }
+        block
     }
-    ret
 }
 
-unsafe extern "C" fn none_d1(_this: *mut u8) {}
+extern "C" fn none_d1(_this: *mut NoneStream) {}
 
-unsafe extern "C" fn none_d0(this: *mut u8) {
-    operator_delete(this, NONE_SIZE);
+/// # Safety
+/// `this` must come from `operator new`, and is not used again.
+unsafe extern "C" fn none_d0(this: *mut NoneStream) {
+    // SAFETY: same contract.
+    unsafe { operator_delete(this.cast(), size_of::<NoneStream>()) }
 }
 
-unsafe extern "C-unwind" fn zlib_next_block(this: *mut u8) -> Span {
-    let strm = fld::<ZStream>(this, ZLIB_STRM);
-    let buf = this.add(ZLIB_BUFFER);
-    // m_buffer.resize(m_buffer.capacity())
-    let cap = *fld::<usize>(buf, L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_size);
-    append_buffer_resize(buf, cap);
-    (*strm).avail_out = bounded_avail(append_buffer_size(buf));
-    (*strm).next_out = append_buffer_data(buf);
-    loop {
-        if (*strm).avail_in == 0 {
-            let block = next_block(*fld::<*mut u8>(this, ZLIB_SOURCE));
-            *fld::<Span>(this, ZLIB_CURRENT) = block;
-            if block.len != 0 {
-                (*strm).next_in = block.ptr;
-                (*strm).avail_in = bounded_avail(block.len);
+/// # Safety
+/// `this` and its source must be constructed.
+unsafe extern "C-unwind" fn zlib_next_block(this: *mut ZlibStream) -> Span {
+    // SAFETY: same contract. `next_in` has `avail_in` bytes of the current block, and
+    // `next_out` has `avail_out` bytes of the buffer.
+    unsafe {
+        let strm = &raw mut (*this).strm;
+        let buffer = &mut (*this).buffer;
+        buffer.resize(buffer.capacity());
+        let out = buffer.as_mut_slice();
+        (*strm).avail_out = bounded_avail(out.len());
+        (*strm).next_out = out.as_mut_ptr();
+        loop {
+            if (*strm).avail_in == 0 {
+                let block = (*this).source.next_block(); // Throws
+                (*this).current = Span::of(block);
+                if !block.is_empty() {
+                    (*strm).next_in = block.as_ptr();
+                    (*strm).avail_in = bounded_avail(block.len());
+                }
+            }
+            (*strm).total_out = 0;
+            let flush = if (*strm).avail_in != 0 { Z_SYNC_FLUSH } else { Z_FINISH };
+            let rc = inflate(strm, flush);
+            if (*strm).total_out != 0 {
+                let buffer = &mut (*this).buffer;
+                buffer.resize((*strm).total_out as usize);
+                return Span::of(buffer.as_slice());
+            }
+            if rc != Z_OK {
+                return Span::EMPTY;
             }
         }
-        (*strm).total_out = 0;
-        let flush = if (*strm).avail_in != 0 { Z_SYNC_FLUSH } else { Z_FINISH };
-        let rc = inflate(strm, flush);
-        if (*strm).total_out != 0 {
-            append_buffer_resize(buf, (*strm).total_out as usize);
-            return Span::new(append_buffer_data(buf), append_buffer_size(buf));
-        }
-        if rc != Z_OK {
-            return Span::new(core::ptr::null(), 0);
-        }
     }
 }
 
-/// D1 (= D2): vptr, `inflateEnd`, `~AppendBuffer`.
-unsafe extern "C" fn zlib_d1(this: *mut u8) {
-    *(this as *mut *const u8) = (&raw const VTABLE_ZLIB).cast::<u8>().wrapping_add(16);
-    inflateEnd(fld::<ZStream>(this, ZLIB_STRM));
-    let data = append_buffer_data(this.add(ZLIB_BUFFER));
-    if !data.is_null() {
-        operator_delete_array(data);
+/// D1 (= D2): `inflateEnd`, `~AppendBuffer`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+unsafe extern "C" fn zlib_d1(this: *mut ZlibStream) {
+    // SAFETY: same contract.
+    unsafe {
+        inflateEnd(&raw mut (*this).strm);
+        this.drop_in_place();
     }
 }
 
-unsafe extern "C" fn zlib_d0(this: *mut u8) {
-    zlib_d1(this);
-    operator_delete(this, ZLIB_SIZE);
-}
-
-/// `operator delete(p, size)` of a `make_unique` whose constructor threw.
-struct NewGuard {
-    p: *mut u8,
-    size: usize,
-}
-impl Drop for NewGuard {
-    fn drop(&mut self) {
-        unsafe { operator_delete(self.p, self.size) }
+/// # Safety
+/// As for [`zlib_d1`], and `this` must come from `operator new`.
+unsafe extern "C" fn zlib_d0(this: *mut ZlibStream) {
+    // SAFETY: same contract.
+    unsafe {
+        zlib_d1(this);
+        operator_delete(this.cast(), size_of::<ZlibStream>());
     }
 }
 
-/// The constructed `m_buffer` of a `DecompressInputStreamZlib` whose
-/// constructor body threw.
-struct ZlibBufferGuard(*mut u8);
-impl Drop for ZlibBufferGuard {
-    fn drop(&mut self) {
+/// `make_unique<T>` while the C++ constructor's body runs: if that throws, the members
+/// are destroyed and the memory is released.
+struct MakeUnique<T>(*mut T);
+
+impl<T> MakeUnique<T> {
+    fn new(value: T) -> Self {
+        // SAFETY: the memory has the size of `T`.
         unsafe {
-            let data = append_buffer_data(self.0);
-            if !data.is_null() {
-                operator_delete_array(data);
-            }
+            let p = operator_new(size_of::<T>()).cast::<T>(); // Throws
+            p.write(value);
+            MakeUnique(p)
         }
     }
+
+    fn release(self) -> *mut u8 {
+        let p = self.0;
+        core::mem::forget(self);
+        p.cast()
+    }
+}
+
+impl<T> Drop for MakeUnique<T> {
+    fn drop(&mut self) {
+        // SAFETY: `new` made the object, and nothing else owns it.
+        unsafe {
+            self.0.drop_in_place();
+            operator_delete(self.0.cast(), size_of::<T>());
+        }
+    }
+}
+
+/// # Safety
+/// `source` must be constructed, and `first` be in its current block.
+unsafe fn new_none_stream(source: InputStream, first: &[u8]) -> *mut u8 {
+    let stream = MakeUnique::new(NoneStream { vptr: address_point(&VTABLE_NONE), source, current: Span::of(first) }); // Throws
+    if first.is_empty() {
+        // SAFETY: same contract.
+        unsafe { (*stream.0).current = Span::of(source.next_block()) }; // Throws
+    }
+    stream.release()
+}
+
+/// # Safety
+/// As for [`new_none_stream`].
+unsafe fn new_zlib_stream(source: InputStream, first: &[u8], total_size: usize) -> *mut u8 {
+    const MAX_OUT_BUFFER_SIZE: usize = 1024 * 1024;
+    let stream = MakeUnique::new(ZlibStream {
+        vptr: address_point(&VTABLE_ZLIB),
+        source,
+        current: Span::EMPTY,
+        strm: ZStream::zeroed(),
+        buffer: AppendBuffer::new(),
+    }); // Throws
+    let this = stream.0;
+    // SAFETY: the stream does not move after this. `msg` is null or a static string.
+    unsafe {
+        let buffer = &mut (*this).buffer;
+        buffer.reserve(total_size.min(MAX_OUT_BUFFER_SIZE)); // Throws
+        let strm = &raw mut (*this).strm;
+        if inflateInit_(strm, ZLIB_VERSION.as_ptr(), size_of::<ZStream>() as i32) != Z_OK {
+            // C++ crashes if there is no message.
+            let msg = (*strm).msg;
+            let msg = if msg.is_null() { c"" } else { CStr::from_ptr(msg) };
+            throw_system_error(DECOMPRESS_ERROR, Some(msg));
+        }
+        inflate_zlib_header(strm);
+        (*strm).avail_in = bounded_avail(first.len());
+        (*strm).next_in = first.as_ptr();
+        (*this).current = Span::of(&first[(*strm).avail_in as usize..]);
+    }
+    stream.release()
 }
 
 /// `std::unique_ptr<InputStream> compression::decompress_nonportable_input_stream(InputStream&, size_t&)`
+///
+/// # Safety
+/// `source` must be constructed, and outlive the result. `ret` must be writable.
 #[export_name = "_ZN5realm4util11compression35decompress_nonportable_input_streamERNS0_11InputStreamERm"]
 pub unsafe extern "C-unwind" fn decompress_nonportable_input_stream(
     ret: *mut *mut u8,
-    source: *mut u8,
-    total_size: *mut usize,
+    source: InputStream,
+    total_size: &mut usize,
 ) -> *mut *mut u8 {
-    let mut first = next_block(source);
-    let header = read_header(source, &mut first);
-    if header.size == usize::MAX {
-        *ret = core::ptr::null_mut();
-        return ret;
-    }
-    *total_size = header.size;
-    if header.algorithm == ALG_NONE {
-        let p = operator_new(NONE_SIZE);
-        let guard = NewGuard { p, size: NONE_SIZE };
-        *(p as *mut *const u8) = (&raw const VTABLE_NONE).cast::<u8>().wrapping_add(16);
-        *fld::<*mut u8>(p, NONE_SOURCE) = source;
-        *fld::<Span>(p, NONE_CURRENT) = first;
-        if first.len == 0 {
-            *fld::<Span>(p, NONE_CURRENT) = next_block(source);
+    // SAFETY: same contract.
+    unsafe {
+        let mut reader = Reader::new(source); // Throws
+        let header = reader.header(); // Throws
+        if let Some(size) = header.size {
+            *total_size = size;
         }
-        core::mem::forget(guard);
-        *ret = p;
-        return ret;
+        ret.write(match header {
+            Header { algorithm: ALG_NONE, size: Some(_) } => new_none_stream(source, reader.block), // Throws
+            Header { algorithm: ALG_DEFLATE, size: Some(size) } => new_zlib_stream(source, reader.block, size), // Throws
+            _ => ptr::null_mut(),
+        });
     }
-    if header.algorithm == ALG_DEFLATE {
-        let p = operator_new(ZLIB_SIZE);
-        let guard = NewGuard { p, size: ZLIB_SIZE };
-        *(p as *mut *const u8) = (&raw const VTABLE_ZLIB).cast::<u8>().wrapping_add(16);
-        *fld::<*mut u8>(p, ZLIB_SOURCE) = source;
-        *fld::<Span>(p, ZLIB_CURRENT) = Span::new(core::ptr::null(), 0);
-        core::ptr::write_bytes(p.add(ZLIB_STRM), 0, L::ZStream_SIZE + L::AppendBufferChar_SIZE);
-        let buf = p.add(ZLIB_BUFFER);
-        let buffer_guard = ZlibBufferGuard(buf);
-        const MAX_OUT_BUFFER_SIZE: usize = 1024 * 1024;
-        let ts = *total_size;
-        // m_buffer.reserve(min(total_size, 1 MiB)): reserve keeps m_size.
-        let want = if ts < MAX_OUT_BUFFER_SIZE { ts } else { MAX_OUT_BUFFER_SIZE };
-        let used = append_buffer_size(buf);
-        append_buffer_resize(buf, want);
-        *fld::<usize>(buf, L::AppendBufferChar_m_size) = used;
-        let strm = fld::<ZStream>(p, ZLIB_STRM);
-        let rc = inflateInit_(strm, ZLIB_VERSION.as_ptr(), L::ZStream_SIZE as i32);
-        if rc != Z_OK {
-            throw_system_error(err(DECOMPRESS_ERROR), Some((*strm).msg));
-        }
-        inflate_zlib_header(strm);
-        (*strm).avail_in = bounded_avail(first.len);
-        (*strm).next_in = first.ptr;
-        *fld::<Span>(p, ZLIB_CURRENT) = first.sub((*strm).avail_in as usize);
-        core::mem::forget(buffer_guard);
-        core::mem::forget(guard);
-        *ret = p;
-        return ret;
-    }
-    *ret = core::ptr::null_mut();
     ret
 }
