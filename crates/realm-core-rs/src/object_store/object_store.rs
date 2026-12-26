@@ -17,6 +17,8 @@
 //! each copies the property before the table is looked up (GCC evaluates
 //! the arguments right to left), and the copy's strings reach the heap.
 
+pub use crate::types::{StringData, TableRef};
+use crate::types::MemRef;
 use super::object_schema::{property_destroy, type_string};
 use super::schema::*;
 use crate::cxx::PendingException;
@@ -47,24 +49,9 @@ use crate::table::objects::{
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub(crate) data: *const u8,
-    pub(crate) size: usize,
-}
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    pub(crate) table: *mut u8,
-    pub(crate) version: u64,
-}
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
-impl TableRef {
-    const NULL: TableRef = TableRef { table: core::ptr::null_mut(), version: 0 };
-}
 
 /// `Obj` (0x40 bytes), opaque here.
 #[repr(C, align(8))]
@@ -81,12 +68,6 @@ struct State {
 }
 const _: () = assert!(core::mem::size_of::<State>() == L::ClusterNodeState_SIZE);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MemRef {
-    addr: *mut u8,
-    r#ref: usize,
-}
 const _: () = assert!(core::mem::size_of::<MemRef>() == 16);
 
 /// `std::optional<CollectionType>` passed in one register: the value, then

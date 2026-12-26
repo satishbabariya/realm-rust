@@ -22,6 +22,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::types::StringView;
 use super::bison_tables::*;
 use super::keypath_mapping::StrGuard;
 use crate::abi::layout as L;
@@ -331,12 +332,6 @@ extern "C-unwind" {
     fn ostream_ptr(os: *mut u8, v: *const u8) -> *mut u8;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StringView {
-    len: usize,
-    data: *const u8,
-}
 const _: () = assert!(core::mem::size_of::<StringView>() == 16);
 
 /// Distinct addresses standing in for the `typeid(T)` of the non-string

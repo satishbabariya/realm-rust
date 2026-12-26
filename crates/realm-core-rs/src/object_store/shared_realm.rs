@@ -41,6 +41,7 @@ mod schema;
 pub(crate) use schema::{rename_property, update_schema, StdFunction};
 pub(crate) mod writes;
 
+pub use crate::types::StringData;
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
 use crate::db::{db_shared_from_this, p_uint, sp_add_ref, sp_release, LocalString, Printable, SharedPtr};
 use core::ptr::null_mut;
@@ -202,18 +203,7 @@ const UF_CALL: usize = 0x10;
 
 type Sp = [*mut u8; 2];
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    data: *const u8,
-    size: usize,
-}
 const _: () = assert!(core::mem::size_of::<StringData>() == 16);
-impl StringData {
-    pub(crate) fn new(data: *const u8, size: usize) -> Self {
-        StringData { data, size }
-    }
-}
 
 /// `VersionID` returned in `rax:rdx`.
 #[repr(C)]

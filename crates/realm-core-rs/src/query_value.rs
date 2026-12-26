@@ -17,6 +17,7 @@
 //! * `REALM_ASSERT_RELEASE` failures abort with no message
 //!   (`util::terminate` prints one first).
 
+use crate::types::StringData;
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use crate::exceptions::invalid_argument_c2 as invalid_argument_ctor_c2;
@@ -147,12 +148,6 @@ fn data_type_name(t: i32) -> &'static [u8] {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StringData {
-    data: *const u8,
-    size: usize,
-}
 
 extern "C-unwind" {
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]

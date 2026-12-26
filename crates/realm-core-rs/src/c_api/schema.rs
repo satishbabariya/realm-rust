@@ -714,7 +714,7 @@ pub unsafe extern "C-unwind" fn realm_schema_rename_property(
         let (nn, on, ot) = unsafe { (sd(new_name), sd(old_name), sd(object_type)) };
         // SAFETY: caller contract.
         let mut copy = unsafe { SchemaCopy::new(schema_handle_ptr(schema)) };
-        let s = |x: (*const u8, usize)| R::StringData::new(x.0, x.1);
+        let s = |x: (*const u8, usize)| R::StringData { data: x.0, size: x.1 };
         // SAFETY: the realm is live.
         unsafe { R::rename_property(realm_of(realm), copy.ptr(), s(ot), s(on), s(nn)) };
         true
