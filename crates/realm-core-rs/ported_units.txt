@@ -146,3 +146,4 @@ object-store/c_api/list.cpp
 object-store/c_api/notifications.cpp
 object-store/c_api/dictionary.cpp
 object-store/c_api/object.cpp
+object-store/c_api/realm.cpp

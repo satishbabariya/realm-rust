@@ -424,6 +424,11 @@ unsafe fn throw_object_already_exists(class_name: StringData, pk: &Mixed) -> ! {
 /// `throw ObjectAlreadyExists(class_name, pk)` into an exception object
 /// allocated by the caller: the C API allocates it before it evaluates the
 /// constructor's arguments.
+///
+/// # Safety
+/// `pe` holds an unconstructed exception object of `L::Exception_SIZE` bytes,
+/// `class_name` points to readable bytes, and the caller's frames are
+/// unwind-safe (`C-unwind`), because this throws a C++ exception.
 #[cold]
 pub(crate) unsafe fn throw_object_already_exists_in(pe: PendingException, class_name: StringData, pk: &Mixed) -> ! {
     use crate::exceptions::ObjectAlreadyExists as T;
