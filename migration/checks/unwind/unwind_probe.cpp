@@ -22381,7 +22381,10 @@ static void c_api_config_checks()
         ok = realm_config_set_encryption_key(c, key, 65);
         std::printf("  key 65: ok %d\n", int(ok));
         cc_last_error("key 65");
-        ok = realm_config_set_encryption_key(c, key + 1, 64);
+        uint8_t key2[64];
+        for (int i = 0; i < 64; ++i)
+            key2[i] = uint8_t(i * 7 + 10);
+        ok = realm_config_set_encryption_key(c, key2, 64);
         n = realm_config_get_encryption_key(c, out);
         std::printf("  key 64 again: ok %d size %zu first %d last %d cap %zu\n", int(ok), n, int(out[0]),
                     int(out[63]), c->encryption_key.capacity());
@@ -22580,6 +22583,522 @@ static void c_api_config_checks()
     }
     realm_release(c);
     std::printf("  free log after release '%s'\n", g_cc_log.c_str());
+}
+
+static void c_api_list_checks()
+{
+    using namespace realm;
+    std::printf("c_api list:\n");
+    char tmpl[] = "/tmp/rclXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/cl.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"oints", PropertyType::Int | PropertyType::Array | PropertyType::Nullable},
+          {"strs", PropertyType::String | PropertyType::Array},
+          {"links", PropertyType::Object | PropertyType::Array, "B"},
+          {"embs", PropertyType::Object | PropertyType::Array, "E"},
+          {"mixeds", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"z", PropertyType::Int}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+    };
+    auto val_str = [](const realm_value_t& v) {
+        char b[160];
+        switch (v.type) {
+            case RLM_TYPE_NULL:
+                return std::string("null");
+            case RLM_TYPE_INT:
+                std::snprintf(b, sizeof b, "int %lld", (long long)v.integer);
+                break;
+            case RLM_TYPE_STRING:
+                std::snprintf(b, sizeof b, "string '%.*s'", int(v.string.size), v.string.data);
+                break;
+            case RLM_TYPE_LINK:
+                std::snprintf(b, sizeof b, "link %u %lld", unsigned(v.link.target_table), (long long)v.link.target);
+                break;
+            case RLM_TYPE_LIST:
+                return std::string("list");
+            case RLM_TYPE_DICTIONARY:
+                return std::string("dictionary");
+            default:
+                std::snprintf(b, sizeof b, "type %d", int(v.type));
+        }
+        return std::string(b);
+    };
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto shared2 = Realm::get_shared_realm(cfg2);
+        auto& group = shared->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tc = group.get_table("class_C");
+        shared->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 4; ++i)
+            bs.push_back(tb->create_object().set("x", i));
+        Obj c1 = tc->create_object();
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        shared->commit_transaction();
+        Object oa1(shared, a1), oa2(shared, a2);
+        auto& os = *shared->schema().find("A");
+        auto mk = [&](Object& o, const char* name) {
+            return new realm_list_t{List(shared, o.get_obj(), os.property_for_name(name)->column_key)};
+        };
+        realm_t* r = new realm_t{shared};
+        realm_t* r2 = new realm_t{shared2};
+        const char* names[] = {"ints", "oints", "strs", "links", "embs", "mixeds"};
+        std::map<std::string, realm_list_t*> S;
+        for (auto n : names)
+            S[n] = mk(oa1, n);
+
+        auto I = [](int64_t i) { realm_value_t v{}; v.type = RLM_TYPE_INT; v.integer = i; return v; };
+        auto Sv = [](const char* s) {
+            realm_value_t v{};
+            v.type = RLM_TYPE_STRING;
+            v.string.data = s;
+            v.string.size = s ? std::strlen(s) : 0;
+            return v;
+        };
+        auto Lk = [](uint32_t t, int64_t k) { realm_value_t v{}; v.type = RLM_TYPE_LINK; v.link.target_table = t; v.link.target = k; return v; };
+        realm_value_t nul{};
+        nul.type = RLM_TYPE_NULL;
+        uint32_t tbk = tb->get_key().value, tck = tc->get_key().value;
+
+        auto logged = [&](const char* what, bool rc) {
+            g_alloc_log = false;
+            std::printf("  %s: rc %d allocs %zu fnv %016llx\n", what, int(rc), g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+            last_error(what);
+        };
+        auto ins = [&](const char* l, size_t at, const char* what, realm_value_t v) {
+            alloc_begin();
+            bool rc = realm_list_insert(S[l], at, v); g_alloc_log = false;
+            logged((std::string("insert ") + l + " " + what).c_str(), rc);
+        };
+        auto set = [&](const char* l, size_t at, const char* what, realm_value_t v) {
+            alloc_begin();
+            bool rc = realm_list_set(S[l], at, v); g_alloc_log = false;
+            logged((std::string("set ") + l + " " + what).c_str(), rc);
+        };
+        auto fnd = [&](const char* l, const char* what, realm_value_t v) {
+            size_t idx = 12345;
+            bool ok = true;
+            bool rc = realm_list_find(S[l], &v, &idx, &ok);
+            std::printf("  find %s %s: rc %d idx %zd found %d\n", l, what, int(rc), ssize_t(idx), int(ok));
+            last_error("find");
+            rc = realm_list_find(S[l], &v, nullptr, nullptr);
+            std::printf("    no outs: rc %d\n", int(rc));
+            last_error("find no outs");
+        };
+        auto dump_list = [&](const char* label, realm_list_t* l) {
+            size_t n = 0;
+            bool rc = realm_list_size(l, &n);
+            std::string s;
+            for (size_t i = 0; rc && i < n; ++i) {
+                realm_value_t v;
+                if (realm_list_get(l, i, &v))
+                    s += " [" + val_str(v) + "]";
+                else
+                    s += " [err]";
+            }
+            std::printf("  %s: size rc %d n %zu%s\n", label, int(rc), n, s.c_str());
+            last_error("dump");
+            realm_clear_last_error();
+        };
+        auto dump = [&](const char* l) { dump_list(l, S[l]); };
+        auto obj_str = [](realm_object_t* o) {
+            if (!o)
+                return std::string("null");
+            char b[96];
+            std::snprintf(b, sizeof b, "obj key %lld table %u valid %d", (long long)o->get_obj().get_key().value,
+                          unsigned(o->get_obj().get_table()->get_key().value), int(o->is_valid()));
+            return std::string(b);
+        };
+
+        ins("ints", 0, "no txn", I(1));
+        shared->begin_transaction();
+        ins("ints", 0, "7", I(7));
+        ins("ints", 0, "-3", I(-3));
+        ins("ints", 2, "7 again", I(7));
+        ins("ints", 9, "out of range", I(1));
+        ins("ints", 0, "null", nul);
+        ins("ints", 0, "string", Sv("x"));
+        ins("oints", 0, "null", nul);
+        ins("oints", 1, "5", I(5));
+        ins("strs", 0, "abc", Sv("abc"));
+        ins("strs", 1, "empty", Sv(""));
+        ins("strs", 0, "null data", Sv(nullptr));
+        ins("links", 0, "b2", Lk(tbk, bs[2].get_key().value));
+        ins("links", 1, "b0", Lk(tbk, bs[0].get_key().value));
+        ins("links", 0, "c1 wrong table", Lk(tck, c1.get_key().value));
+        ins("mixeds", 0, "int", I(9));
+        ins("mixeds", 1, "string", Sv("m"));
+        ins("mixeds", 2, "null", nul);
+        ins("mixeds", 3, "link", Lk(tck, c1.get_key().value));
+        set("ints", 1, "1 to 70", I(70));
+        set("ints", 5, "out of range", I(1));
+        set("ints", 0, "string", Sv("q"));
+        set("oints", 1, "null", nul);
+        set("mixeds", 1, "string to int", I(-8));
+        {
+            alloc_begin();
+            bool rc = realm_list_move(S["ints"], 0, 2); g_alloc_log = false;
+            logged("move ints 0 to 2", rc);
+            rc = realm_list_move(S["ints"], 0, 7);
+            logged("move ints out of range", rc);
+        }
+
+        // Nested collections in the Mixed list.
+        alloc_begin();
+        realm_list_t* nl = realm_list_insert_list(S["mixeds"], 0); g_alloc_log = false;
+        logged(nl ? "insert_list non-null" : "insert_list null", nl != nullptr);
+        alloc_begin();
+        realm_dictionary_t* nd = realm_list_insert_dictionary(S["mixeds"], 1); g_alloc_log = false;
+        logged(nd ? "insert_dictionary non-null" : "insert_dictionary null", nd != nullptr);
+        if (nl) {
+            realm_value_t v = I(11);
+            alloc_begin();
+            bool rc = realm_list_insert(nl, 0, v); g_alloc_log = false;
+            logged("insert into nested list", rc);
+            std::printf("    nested list frozen %d valid %d\n", int(realm_is_frozen(nl)), int(realm_list_is_valid(nl)));
+        }
+        if (nd) {
+            std::printf("    nested dictionary size %zu valid %d\n", nd->size(), int(nd->is_valid()));
+            nd->insert("k", Mixed(int64_t(3)));
+        }
+        alloc_begin();
+        realm_list_t* sl = realm_list_set_list(S["mixeds"], 3); g_alloc_log = false;
+        logged(sl ? "set_list non-null" : "set_list null", sl != nullptr);
+        alloc_begin();
+        realm_dictionary_t* sd = realm_list_set_dictionary(S["mixeds"], 4); g_alloc_log = false;
+        logged(sd ? "set_dictionary non-null" : "set_dictionary null", sd != nullptr);
+        alloc_begin();
+        realm_list_t* gl = realm_list_get_list(S["mixeds"], 0); g_alloc_log = false;
+        logged(gl ? "get_list non-null" : "get_list null", gl != nullptr);
+        alloc_begin();
+        realm_dictionary_t* gd = realm_list_get_dictionary(S["mixeds"], 1); g_alloc_log = false;
+        logged(gd ? "get_dictionary non-null" : "get_dictionary null", gd != nullptr);
+        if (gd)
+            std::printf("    got dictionary size %zu\n", gd->size());
+        // Virtual calls through the accessor's own vptr (the handle's
+        // secondary vtable).
+        for (object_store::Collection* c : {static_cast<object_store::Collection*>(gl),
+                                            static_cast<object_store::Collection*>(gd),
+                                            static_cast<object_store::Collection*>(nl)}) {
+            if (!c)
+                continue;
+            Mixed first = c->size() ? c->get_any(0) : Mixed();
+            size_t at = c->find_any(first);
+            std::printf("    accessor first %s found at %zd\n", first.is_null() ? "null" : first.is_type(type_Int) ? std::to_string(first.get_int()).c_str() : "other",
+                        ssize_t(at));
+        }
+        if (gl)
+            dump_list("got nested list", gl);
+        alloc_begin();
+        realm_list_t* bl = realm_list_get_list(S["mixeds"], 2); g_alloc_log = false;
+        logged(bl ? "get_list of a scalar non-null" : "get_list of a scalar null", bl != nullptr);
+        alloc_begin();
+        bl = realm_list_get_list(S["mixeds"], 99); g_alloc_log = false;
+        logged(bl ? "get_list out of range non-null" : "get_list out of range null", bl != nullptr);
+        alloc_begin();
+        realm_dictionary_t* bd = realm_list_get_dictionary(S["mixeds"], 0); g_alloc_log = false;
+        logged(bd ? "get_dictionary of a list non-null" : "get_dictionary of a list null", bd != nullptr);
+        alloc_begin();
+        bl = realm_list_insert_list(S["ints"], 0); g_alloc_log = false;
+        logged(bl ? "insert_list into ints non-null" : "insert_list into ints null", bl != nullptr);
+        alloc_begin();
+        bd = realm_list_set_dictionary(S["mixeds"], 50); g_alloc_log = false;
+        logged(bd ? "set_dictionary out of range non-null" : "set_dictionary out of range null", bd != nullptr);
+
+        // Embedded objects and links.
+        alloc_begin();
+        realm_object_t* e0 = realm_list_insert_embedded(S["embs"], 0); g_alloc_log = false;
+        logged(("insert_embedded " + obj_str(e0)).c_str(), e0 != nullptr);
+        alloc_begin();
+        realm_object_t* e1 = realm_list_insert_embedded(S["embs"], 1); g_alloc_log = false;
+        logged(("insert_embedded 2 " + obj_str(e1)).c_str(), e1 != nullptr);
+        alloc_begin();
+        realm_object_t* eb = realm_list_insert_embedded(S["embs"], 9); g_alloc_log = false;
+        logged(("insert_embedded out of range " + obj_str(eb)).c_str(), eb != nullptr);
+        alloc_begin();
+        realm_object_t* es = realm_list_set_embedded(S["embs"], 0); g_alloc_log = false;
+        logged(("set_embedded " + obj_str(es)).c_str(), es != nullptr);
+        std::printf("    old embedded valid %d\n", int(e0 && e0->is_valid()));
+        alloc_begin();
+        eb = realm_list_set_embedded(S["embs"], 9); g_alloc_log = false;
+        logged(("set_embedded out of range " + obj_str(eb)).c_str(), eb != nullptr);
+        alloc_begin();
+        eb = realm_list_insert_embedded(S["links"], 0); g_alloc_log = false;
+        logged(("insert_embedded into links " + obj_str(eb)).c_str(), eb != nullptr);
+        alloc_begin();
+        realm_object_t* lo = realm_list_get_linked_object(S["links"], 1); g_alloc_log = false;
+        logged(("get_linked_object " + obj_str(lo)).c_str(), lo != nullptr);
+        alloc_begin();
+        realm_object_t* le = realm_list_get_linked_object(S["embs"], 1); g_alloc_log = false;
+        logged(("get_linked_object embedded " + obj_str(le)).c_str(), le != nullptr);
+        alloc_begin();
+        eb = realm_list_get_linked_object(S["links"], 9); g_alloc_log = false;
+        logged(("get_linked_object out of range " + obj_str(eb)).c_str(), eb != nullptr);
+        alloc_begin();
+        eb = realm_list_get_linked_object(S["ints"], 0); g_alloc_log = false;
+        logged(("get_linked_object of ints " + obj_str(eb)).c_str(), eb != nullptr);
+        shared->commit_transaction();
+
+        alloc_begin();
+        eb = realm_list_insert_embedded(S["embs"], 0); g_alloc_log = false;
+        logged(("insert_embedded no txn " + obj_str(eb)).c_str(), eb != nullptr);
+        alloc_begin();
+        bl = realm_list_insert_list(S["mixeds"], 0); g_alloc_log = false;
+        logged(bl ? "insert_list no txn non-null" : "insert_list no txn null", bl != nullptr);
+
+        for (auto n : names)
+            dump(n);
+
+        fnd("ints", "7", I(7));
+        fnd("ints", "8", I(8));
+        fnd("ints", "null", nul);
+        fnd("ints", "string", Sv("7"));
+        fnd("oints", "null", nul);
+        fnd("strs", "abc", Sv("abc"));
+        fnd("links", "b0", Lk(tbk, bs[0].get_key().value));
+        fnd("links", "wrong table", Lk(tck, c1.get_key().value));
+        fnd("mixeds", "link", Lk(tck, c1.get_key().value));
+        fnd("mixeds", "absent", I(12345));
+
+        {
+            realm_value_t v;
+            bool rc = realm_list_get(S["ints"], 99, &v);
+            std::printf("  get out of range: rc %d\n", int(rc));
+            last_error("get");
+            rc = realm_list_get(S["ints"], 0, nullptr);
+            std::printf("  get no out: rc %d\n", int(rc));
+            rc = realm_list_size(S["ints"], nullptr);
+            std::printf("  size no out: rc %d\n", int(rc));
+        }
+
+        shared->begin_transaction();
+        alloc_begin();
+        bool rc = realm_list_erase(S["ints"], 0); g_alloc_log = false;
+        logged("erase ints 0", rc);
+        rc = realm_list_erase(S["ints"], 40);
+        logged("erase ints out of range", rc);
+        alloc_begin();
+        rc = realm_list_clear(S["oints"]); g_alloc_log = false;
+        logged("clear oints", rc);
+        size_t nb = tb->size();
+        rc = realm_list_remove_all(S["links"]);
+        std::printf("  remove_all links: rc %d B count %zu -> %zu\n", int(rc), nb, tb->size());
+        rc = realm_list_clear(S["embs"]);
+        std::printf("  clear embs: rc %d E count %zu\n", int(rc), group.get_table("class_E")->size());
+        shared->commit_transaction();
+        dump("oints");
+        dump("links");
+        dump("ints");
+        rc = realm_list_clear(S["ints"]);
+        std::printf("  clear outside txn: rc %d\n", int(rc));
+        last_error("clear");
+        rc = realm_list_remove_all(S["ints"]);
+        std::printf("  remove_all outside txn: rc %d\n", int(rc));
+        last_error("remove_all");
+        rc = realm_list_erase(S["ints"], 0);
+        std::printf("  erase outside txn: rc %d\n", int(rc));
+        last_error("erase");
+        rc = realm_list_move(S["ints"], 0, 1);
+        std::printf("  move outside txn: rc %d\n", int(rc));
+        last_error("move");
+
+        // Thread-safe references.
+        alloc_begin();
+        auto* tsr = realm_create_thread_safe_reference(S["ints"]); g_alloc_log = false;
+        realm_list_t* back = realm_list_from_thread_safe_reference(r2, tsr);
+        logged(back ? "tsr round trip non-null" : "tsr round trip null", back != nullptr);
+        if (back) {
+            dump_list("tsr back", back);
+            std::printf("  equals orig/back %d\n", int(realm_equals(S["ints"], back)));
+            realm_release(back);
+        }
+        realm_release(tsr);
+        auto* rtsr = realm_create_thread_safe_reference(r);
+        last_error("realm tsr");
+        realm_list_t* bad = realm_list_from_thread_safe_reference(r2, rtsr);
+        std::printf("  tsr of a realm: %s\n", bad ? "non-null" : "null");
+        last_error("tsr mismatch");
+        bad = realm_list_from_thread_safe_reference(r2, nullptr);
+        std::printf("  null tsr: %s\n", bad ? "non-null" : "null");
+        last_error("null tsr");
+        if (rtsr)
+            realm_release(rtsr);
+
+        // resolve_in a frozen realm.
+        realm_t* fr = new realm_t{shared->freeze()};
+        realm_list_t* out = reinterpret_cast<realm_list_t*>(0x1);
+        alloc_begin();
+        rc = realm_list_resolve_in(S["mixeds"], fr, &out); g_alloc_log = false;
+        logged(out ? "resolve_in non-null" : "resolve_in null", rc);
+        if (out) {
+            std::printf("    frozen %d valid %d\n", int(realm_is_frozen(out)), int(realm_list_is_valid(out)));
+            dump_list("resolved mixeds", out);
+            realm_release(out);
+        }
+        shared->begin_transaction();
+        Obj a3 = ta->create_object_with_primary_key(3);
+        shared->commit_transaction();
+        Object oa3(shared, a3);
+        realm_list_t* l3 = mk(oa3, "ints");
+        out = reinterpret_cast<realm_list_t*>(0x1);
+        rc = realm_list_resolve_in(l3, fr, &out);
+        std::printf("  resolve_in newer object: rc %d %s\n", int(rc), out ? "non-null" : "null");
+        last_error("resolve_in newer");
+        {
+            RealmConfig ocfg;
+            ocfg.path = dir + "/other.realm";
+            ocfg.schema = Schema{};
+            ocfg.schema_version = 0;
+            ocfg.automatic_change_notifications = false;
+            ocfg.scheduler = util::Scheduler::make_dummy();
+            auto other = Realm::get_shared_realm(ocfg);
+            realm_t* ofr = new realm_t{other->freeze()};
+            out = reinterpret_cast<realm_list_t*>(0x1);
+            rc = realm_list_resolve_in(S["links"], ofr, &out);
+            std::printf("  resolve_in other file: rc %d %s\n", int(rc),
+                        out == reinterpret_cast<realm_list_t*>(0x1) ? "untouched" : out ? "non-null" : "null");
+            last_error("resolve_in other file");
+            realm_release(ofr);
+        }
+        realm_list_t* l2 = mk(oa2, "ints");
+        shared->begin_transaction();
+        a2.remove();
+        shared->commit_transaction();
+        std::printf("  is_valid null %d live %d deleted %d\n", int(realm_list_is_valid(nullptr)),
+                    int(realm_list_is_valid(S["ints"])), int(realm_list_is_valid(l2)));
+        realm_t* fr2 = new realm_t{shared->freeze()};
+        out = reinterpret_cast<realm_list_t*>(0x1);
+        rc = realm_list_resolve_in(l2, fr2, &out);
+        std::printf("  resolve_in deleted: rc %d %s\n", int(rc), out ? "non-null" : "null");
+        last_error("resolve_in deleted");
+        size_t n = 7;
+        rc = realm_list_size(l2, &n);
+        std::printf("  size deleted: rc %d n %zu\n", int(rc), n);
+        last_error("size deleted");
+        realm_value_t gv;
+        rc = realm_list_get(l2, 0, &gv);
+        std::printf("  get deleted: rc %d\n", int(rc));
+        last_error("get deleted");
+        size_t fi = 9;
+        bool ff = true;
+        realm_value_t one = I(1);
+        rc = realm_list_find(l2, &one, &fi, &ff);
+        std::printf("  find deleted: rc %d idx %zd found %d\n", int(rc), ssize_t(fi), int(ff));
+        last_error("find deleted");
+        alloc_begin();
+        realm_list_t* dl = realm_list_get_list(l2, 0); g_alloc_log = false;
+        logged(dl ? "get_list deleted non-null" : "get_list deleted null", dl != nullptr);
+        alloc_begin();
+        realm_object_t* dobj = realm_list_get_linked_object(l2, 0); g_alloc_log = false;
+        logged(dobj ? "get_linked_object deleted non-null" : "get_linked_object deleted null", dobj != nullptr);
+
+        // The handle classes behind the returned pointers.
+        {
+            alloc_begin();
+            void* cl = gl ? realm_clone(gl) : nullptr; g_alloc_log = false;
+            std::printf("  clone nested list: %s allocs %zu fnv %016llx\n", cl ? "non-null" : "null", g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+            int eq1 = cl ? int(realm_equals(cl, gl)) : -1;
+            int eq2 = cl ? int(realm_equals(cl, nl)) : -1;
+            int eq3 = cl ? int(realm_equals(cl, sl)) : -1;
+            int eq4 = cl ? int(realm_equals(cl, gd)) : -1;
+            std::printf("    equals self-clone %d same %d other %d dictionary %d\n", eq1, eq2, eq3, eq4);
+            alloc_begin();
+            void* cd = gd ? realm_clone(gd) : nullptr; g_alloc_log = false;
+            std::printf("  clone dictionary: %s allocs %zu fnv %016llx\n", cd ? "non-null" : "null", g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+            int deq1 = cd ? int(realm_equals(cd, nd)) : -1;
+            int deq2 = cd ? int(realm_equals(cd, sd)) : -1;
+            int deq3 = cd ? int(realm_equals(cd, gl)) : -1;
+            int dfz = cd ? int(realm_is_frozen(cd)) : -1;
+            std::printf("    equals same %d other %d list %d frozen %d\n", deq1, deq2, deq3, dfz);
+            alloc_begin();
+            void* co = e1 ? realm_clone(e1) : nullptr; g_alloc_log = false;
+            std::printf("  clone object: %s allocs %zu fnv %016llx\n", co ? "non-null" : "null", g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+            int oeq1 = co ? int(realm_equals(co, e1)) : -1;
+            int oeq2 = co ? int(realm_equals(co, le)) : -1;
+            int oeq3 = co ? int(realm_equals(co, lo)) : -1;
+            int oeq4 = co ? int(realm_equals(co, gl)) : -1;
+            int oeq5 = co && es ? int(realm_equals(co, es)) : -1;
+            int ofz = co ? int(realm_is_frozen(co)) : -1;
+            std::printf("    equals self %d same key %d other table %d list %d other key %d frozen %d\n", oeq1, oeq2,
+                        oeq3, oeq4, oeq5, ofz);
+            alloc_begin();
+            auto* dtsr = gd ? realm_create_thread_safe_reference(gd) : nullptr;
+            auto* otsr = lo ? realm_create_thread_safe_reference(lo) : nullptr;
+            auto* ltsr = gl ? realm_create_thread_safe_reference(gl) : nullptr;
+            g_alloc_log = false;
+            std::printf("  tsrs of handles: %d %d %d allocs %zu fnv %016llx\n", dtsr != nullptr, otsr != nullptr,
+                        ltsr != nullptr, g_alloc_len, (unsigned long long)gw_alloc_fnv());
+            last_error("handle tsrs");
+            if (dtsr && otsr) {
+                // The WrapC members a reference handle inherits.
+                void* tc = realm_clone(dtsr);
+                std::printf("    clone of a tsr: %s\n", tc ? "non-null" : "null");
+                last_error("clone tsr");
+                int tf = int(realm_is_frozen(dtsr));
+                int te1 = int(realm_equals(dtsr, dtsr));
+                int te2 = int(realm_equals(dtsr, otsr));
+                std::printf("    tsr frozen %d equals self %d other %d\n", tf, te1, te2);
+                auto* tt = realm_create_thread_safe_reference(otsr);
+                std::printf("    tsr of a tsr: %s\n", tt ? "non-null" : "null");
+                last_error("tsr of tsr");
+            }
+            realm_list_t* lback = ltsr ? realm_list_from_thread_safe_reference(r2, ltsr) : nullptr;
+            std::printf("    nested list back: %s\n", lback ? "non-null" : "null");
+            last_error("nested list back");
+            realm_list_t* dback = dtsr ? realm_list_from_thread_safe_reference(r2, dtsr) : nullptr;
+            std::printf("    list from a dictionary tsr: %s\n", dback ? "non-null" : "null");
+            last_error("list from dictionary tsr");
+            if (lback) {
+                dump_list("nested list back", lback);
+                realm_release(lback);
+            }
+            alloc_begin();
+            for (void* p : {(void*)dtsr, (void*)otsr, (void*)ltsr, cl, cd, co})
+                if (p)
+                    realm_release(p);
+            g_alloc_log = false;
+            std::printf("  released clones and tsrs: allocs %zu fnv %016llx\n", g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+        }
+        for (void* p : {(void*)nl, (void*)nd, (void*)sl, (void*)sd, (void*)gl, (void*)gd, (void*)e0, (void*)e1,
+                        (void*)es, (void*)lo, (void*)le})
+            if (p)
+                realm_release(p);
+        realm_release(l3);
+        realm_release(l2);
+        realm_release(fr);
+        realm_release(fr2);
+        for (auto& kv : S)
+            realm_release(kv.second);
+        realm_release(r);
+        realm_release(r2);
+    }
+    std::filesystem::remove_all(dir);
 }
 
 int main()
@@ -22806,6 +23325,7 @@ int main()
     c_api_set_checks();
     c_api_error_checks();
     c_api_config_checks();
+    c_api_list_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

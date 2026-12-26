@@ -142,3 +142,4 @@ object-store/c_api/logging.cpp
 object-store/c_api/set.cpp
 object-store/c_api/error.cpp
 object-store/c_api/config.cpp
+object-store/c_api/list.cpp

@@ -206,6 +206,8 @@ exception_class!(UnsupportedFileFormatVersion, "N5realm28UnsupportedFileFormatVe
 exception_class!(KeyAlreadyUsed, "N5realm14KeyAlreadyUsed", ti!(Exception), L::Exception_SIZE, exception_d2);
 exception_class!(LogicError, "N5realm10LogicError", ti!(Exception), L::Exception_SIZE, exception_d2);
 exception_class!(RuntimeError, "N5realm12RuntimeError", ti!(Exception), L::Exception_SIZE, exception_d2);
+// `c_api::NotClonable` (c_api/types.hpp), thrown by `WrapC::clone()`.
+exception_class!(NotClonable, "N5realm5c_api11NotClonable", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
 exception_class!(MaximumFileSizeExceeded, "N5realm23MaximumFileSizeExceeded", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 exception_class!(OutOfDiskSpace, "N5realm14OutOfDiskSpace", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
