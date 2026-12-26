@@ -21,6 +21,10 @@
 use crate::abi::array::{create_static, translate, ArrayPtr, MemRef, StackArray};
 use crate::abi::layout as L;
 use crate::array_blob::{self, BinaryData};
+use crate::array::{
+    get_from_header as array_get_static, insert as array_insert, move_range as array_move,
+    set as array_set,
+};
 
 const _: () = assert!(L::ArraySmallBlobs_SIZE == 448);
 
@@ -53,26 +57,11 @@ pub struct StringData {
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
-    /// `static int_fast64_t Array::get(const char* header, size_t ndx) noexcept`
-    #[link_name = "_ZN5realm5Array3getEPKcm"]
-    fn array_get_static(header: *const u8, ndx: usize) -> i64;
     /// `static std::pair<int64_t,int64_t> Array::get_two(const char*, size_t) noexcept`
     #[link_name = "_ZN5realm5Array7get_twoEPKcm"]
     fn array_get_two(header: *const u8, ndx: usize) -> PairI64;
     #[link_name = "_ZTVN5realm5ArrayE"]
     static ARRAY_VTABLE: [*const u8; 0];
-}
-
-extern "C-unwind" {
-    /// `void Array::set(size_t, int64_t)` — may throw.
-    #[link_name = "_ZN5realm5Array3setEml"]
-    fn array_set(this: *mut u8, ndx: usize, value: i64);
-    /// `void Array::insert(size_t, int_fast64_t)` — may throw.
-    #[link_name = "_ZN5realm5Array6insertEml"]
-    fn array_insert(this: *mut u8, ndx: usize, value: i64);
-    /// `void Array::move(size_t begin, size_t end, size_t dest_begin)` — may throw.
-    #[link_name = "_ZN5realm5Array4moveEmmm"]
-    fn array_move(this: *mut u8, begin: usize, end: usize, dest_begin: usize);
 }
 
 // --- inline Array members this TU used -------------------------------------

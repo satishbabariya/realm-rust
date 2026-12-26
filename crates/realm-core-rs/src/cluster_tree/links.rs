@@ -204,7 +204,7 @@ unsafe extern "C-unwind" fn for_all_mixed_cb(obj: *mut u8, node: *mut u8, _offse
     let sz = arr(am.add(L::ArrayMixed_m_composite)).size();
     for i in 0..sz {
         let mut m = MixedVal([0; 3]);
-        array_mixed_get(&mut m, am, i);
+        array_mixed_get((&raw mut m).cast(), am, i);
         if mixed_is_typed_link(&m) {
             v.push(&mixed_link_bytes(&m));
         }
@@ -393,7 +393,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
         let sz = arr(values.add(L::ArrayMixed_m_composite)).size();
         for i in 0..sz {
             let mut m = MixedVal([0; 3]);
-            array_mixed_get(&mut m, values, i);
+            array_mixed_get((&raw mut m).cast(), values, i);
             if mixed_is_typed_link(&m) {
                 let one = CxxVec::<16>::one(&mixed_link_bytes(&m));
                 let table = cluster_node_get_owning_table(cluster);

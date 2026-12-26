@@ -29,6 +29,7 @@ use crate::to_string::{
     release_ostringstream_buf,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::exceptions::runtime_error_c1;
 
 const _: () = assert!(
     L::ChunkedBinaryData_SIZE == L::BinaryIterator_SIZE
@@ -54,8 +55,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm12RuntimeErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn runtime_error_c1(this: *mut u8, code: i32, len: usize, data: *const u8);
     #[link_name = "_ZNSo5writeEPKcl"]
     fn ostream_write(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]

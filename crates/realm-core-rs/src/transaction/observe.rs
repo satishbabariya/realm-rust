@@ -22,15 +22,13 @@ use crate::db::{
 };
 use crate::group::TlParser;
 use core::ptr::null_mut;
+use crate::db::db_get_version_of_latest_snapshot;
+use crate::db::txn::db_end_write_on_correct_thread;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
-    #[link_name = "_ZN5realm2DB27end_write_on_correct_threadEv"]
-    fn db_end_write_on_correct_thread(db: *mut u8);
-    #[link_name = "_ZN5realm2DB30get_version_of_latest_snapshotEv"]
-    fn db_get_version_of_latest_snapshot(db: *mut u8) -> u64;
 }
 
 /// `Replication::_get_history_write()`

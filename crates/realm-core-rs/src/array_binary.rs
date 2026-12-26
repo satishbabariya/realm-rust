@@ -465,11 +465,11 @@ pub mod blob_classes {
     pub struct Slot(pub *const u8);
     unsafe impl Sync for Slot {}
 
+    use crate::node::array_payload_d2;
+
     extern "C" {
         #[link_name = "_ZdlPvm"]
         pub fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-        fn array_payload_d2(this: *mut u8);
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
         pub static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "_ZTIN5realm5ArrayE"]

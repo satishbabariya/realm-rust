@@ -28,10 +28,21 @@ use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, PendingException};
 use crate::db::{sp_add_ref, sp_release};
+pub(crate) use crate::collection_parent::{
+    check_level as collection_parent_check_level, collection_parent_d2,
+    set_key as collection_parent_set_key,
+};
+pub(crate) use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
+pub(crate) use crate::table::columns::{
+    get_opposite_table_key as table_get_opposite_table_key,
+    get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
+};
+pub(crate) use crate::table_ref::table_ref_arrow;
+use crate::terminate::terminate as util_terminate;
 
 mod agg;
 pub(crate) mod json;
-mod links;
+pub(crate) mod links;
 pub(crate) mod nested;
 mod rtti;
 pub(crate) mod tree;
@@ -277,34 +288,14 @@ const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    pub(crate) fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    pub(crate) fn obj_build_index(obj: *const u8, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    pub(crate) fn obj_get_alloc(obj: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    pub(crate) fn collection_parent_d2(p: *mut u8);
-    #[link_name = "_ZNK5realm16CollectionParent11check_levelEv"]
-    pub(crate) fn collection_parent_check_level(p: *const u8);
-    #[link_name = "_ZN5realm16CollectionParent7set_keyERNS_14BPlusTreeMixedEm"]
-    pub(crate) fn collection_parent_set_key(tree: *mut u8, index: usize);
-    #[link_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
-    pub(crate) fn table_get_opposite_table_key(t: *const u8, col: i64) -> u32;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     pub(crate) fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    pub(crate) fn table_get_parent_group(t: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    pub(crate) fn table_remove_recursive(t: *mut u8, state: *mut u8);
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     pub(crate) fn group_validate(g: *const u8, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE"]
     pub(crate) fn obj_replace_backlink(obj: *const u8, col: i64, old: ObjLink, new: ObjLink, state: *mut u8) -> bool;
     #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
     pub(crate) fn obj_remove_backlink(obj: *const u8, col: i64, link: ObjLink, state: *mut u8) -> bool;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 // ---------------------------------------------------------------------------
@@ -452,7 +443,7 @@ pub(crate) unsafe fn bump_content_version(this: *mut u8) {
 /// `get_replication()`
 pub(crate) unsafe fn get_replication(this: *const u8) -> *mut u8 {
     let t = cp_get_table(parent(this));
-    let table = table_ref_arrow(&t);
+    let table = table_ref_arrow((&raw const t).cast());
     *rd::<*const *mut u8>(table, L::Table_m_repl)
 }
 
@@ -479,7 +470,7 @@ unsafe fn base_set_collection_ref(this: *mut u8, r: usize) {
 /// `get_table()` = `get_obj().get_table()`, then `operator->`.
 unsafe fn table_of_obj(this: *const u8) -> *mut u8 {
     let t: TableRef = rd(this, OBJ + L::Obj_m_table);
-    table_ref_arrow(&t)
+    table_ref_arrow((&raw const t).cast())
 }
 
 /// `replace_backlink(col_key, old, new, state)`
@@ -1281,9 +1272,9 @@ pub unsafe extern "C-unwind" fn set_owner_obj(this: *mut u8, obj: *const u8, ck:
     // Base::set_owner(obj, ck)
     core::ptr::copy(obj, this.add(OBJ), OBJ_COPY);
     wr(this, PARENT, this.add(OCP));
-    wr(this, INDEX, obj_build_index(obj, ck));
+    wr(this, INDEX, obj_build_index(obj.cast(), ck));
     if obj_truthy(obj) {
-        wr(this, ALLOC, obj_get_alloc(obj));
+        wr(this, ALLOC, obj_get_alloc(obj.cast()));
     }
     get_key_type(this);
 }
@@ -1325,7 +1316,7 @@ pub unsafe extern "C-unwind" fn set_owner_parent(this: *mut u8, parent: *mut [*m
     wr::<*mut u8>(this, PARENT, rd(this, COL_PARENT));
     wr(this, INDEX, index);
     if obj_truthy(this.add(OBJ)) {
-        wr(this, ALLOC, obj_get_alloc(this.add(OBJ)));
+        wr(this, ALLOC, obj_get_alloc(this.add(OBJ).cast()));
     }
     wr::<u64>(this, CONTENT_VERSION, 0);
     drop(rel);
@@ -1444,12 +1435,12 @@ pub(crate) unsafe fn insert_impl(this: *mut u8, key: Mixed, mut value: Mixed) ->
         let target_table = table_get_opposite_table(my_table, ck);
         let k = m_objkey(&value);
         if !(k <= -2) {
-            let tt = table_ref_arrow(&target_table);
+            let tt = table_ref_arrow((&raw const target_table).cast());
             if !(k != -1 && crate::cluster_tree::tree_is_valid(tt.add(L::Table_m_clusters), k)) {
                 throw(Exc::InvalidArgument, code::KeyNotFound, b"Target object not found");
             }
         }
-        let tt = table_ref_arrow(&target_table);
+        let tt = table_ref_arrow((&raw const target_table).cast());
         new_link = ObjLink { key: k, table: rd(tt, L::Table_m_key), _pad: 0 };
         value = m_link(new_link);
     }

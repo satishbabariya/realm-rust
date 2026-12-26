@@ -11,49 +11,36 @@ use crate::dictionary::{self as dict, Cascade, ObjLink};
 use crate::obj::{Obj, TRef};
 use crate::collection_parent::wr;
 use crate::cxx::{operator_delete, operator_new};
+use crate::collection::{
+    check_for_last_unresolved, collection_d2, update_unresolved, virtual2real_vec,
+};
+use crate::index_string::fulltext::erase_list as string_index_erase_list;
+use crate::obj::{get_replication as obj_get_replication, get_target_table as obj_get_target_table};
+use crate::obj::backlinks::remove_one_backlink as obj_remove_one_backlink;
+use crate::obj_list::obj_list_d2;
+use crate::query::inline::table_view_d1;
+use crate::sort_descriptor::sort_d1 as sort_descriptor_d1;
+use crate::table::columns::get_opposite_column as table_get_opposite_column;
+use crate::table::index::get_string_index as table_get_string_index;
+use crate::table::objects::{
+    batch_erase_rows as table_batch_erase_rows, create_linked_object as table_create_linked_object,
+    create_object as table_create_object, remove_object as table_remove_object,
+};
+use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arrow, table_ref_deref};
+use crate::table_view::table_view_do_sync;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
-    fn table_get_string_index(t: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZN5realm11StringIndex6insertENS_6ObjKeyERKNS_5MixedE"]
     fn string_index_insert(index: *mut u8, key: i64, value: *const M);
     #[link_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
     fn string_index_erase_string(index: *mut u8, key: i64, value: Str);
-    #[link_name = "_ZN5realm11StringIndex10erase_listENS_6ObjKeyERKNS_3LstINS_10StringDataEEE"]
-    fn string_index_erase_list(index: *mut u8, key: i64, list: *const u8);
     #[link_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
     fn node_set_context_flag(node: *mut u8, b: bool);
-    #[link_name = "_ZN5realm5_impl25check_for_last_unresolvedEPNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn check_for_last_unresolved(tree: *mut u8);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
     fn obj_set_backlink(obj: *const u8, col: i64, link: ObjLink);
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm3Obj15get_replicationEv"]
-    fn obj_get_replication(obj: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col: i64) -> i64;
-    #[link_name = "_ZN5realm3Obj19remove_one_backlinkENS_6ColKeyENS_6ObjKeyE"]
-    fn obj_remove_one_backlink(obj: *mut Obj, col: i64, origin: i64) -> bool;
-    #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-    fn table_create_object(ret: *mut Obj, t: *mut u8, key: i64, values: *const u8) -> *mut Obj;
-    #[link_name = "_ZN5realm5Table20create_linked_objectEv"]
-    fn table_create_linked_object(ret: *mut Obj, t: *mut u8) -> *mut Obj;
-    #[link_name = "_ZN5realm5Table13remove_objectENS_6ObjKeyE"]
-    fn table_remove_object(t: *mut u8, key: i64);
-    #[link_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn table_batch_erase_rows(t: *mut u8, keys: *const u8);
-    #[link_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn update_unresolved(vec: *mut u8, tree: *const u8);
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
-    #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-    fn virtual2real_vec(vec: *const u8, ndx: usize) -> usize;
 }
 
 /// `ObjKey::is_unresolved()`
@@ -141,7 +128,7 @@ pub(crate) unsafe fn string_do_remove(this: *mut u8, ndx: usize) {
 pub(crate) unsafe fn string_do_clear(this: *mut u8) {
     let index = table_get_string_index(dict::get_table_unchecked(this), col_key(this));
     if !index.is_null() {
-        string_index_erase_list(index, owner_key(this), this);
+        string_index_erase_list(index.cast(), owner_key(this), this);
     }
     bpt::clear::<StrE>(tree(this));
 }
@@ -208,9 +195,9 @@ pub(crate) unsafe fn objkey_do_remove(this: *mut u8, ndx: usize) {
 /// `void Lst<ObjKey>::do_clear()`
 pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
     let origin_table = dict::get_table_unchecked(this);
-    let target_table = obj_get_target_table(obj(this), col_key(this));
+    let target_table = obj_get_target_table(obj(this).cast(), col_key(this));
     let sz = size::<KeyE>(this);
-    if !crate::obj::table_is_embedded(table_ref_arrow(&target_table)) {
+    if !crate::obj::table_is_embedded(table_ref_arrow((&raw const target_table).cast())) {
         let mut ndx = sz;
         while ndx > 0 {
             ndx -= 1;
@@ -221,12 +208,12 @@ pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
         return;
     }
 
-    let target_table_key: u32 = rd(table_ref_arrow(&target_table), L::Table_m_key);
+    let target_table_key: u32 = rd(table_ref_arrow((&raw const target_table).cast()), L::Table_m_key);
     let backlink_col = table_get_opposite_column(origin_table, col_key(this));
     let mut state = Cascade::with_mode(L::CascadeState_Mode_Strong as u32);
     for ndx in 0..sz {
         let target_key = bpt::get::<KeyE>(tree(this), ndx);
-        let mut target_obj = crate::obj::table_get_object(table_ref_arrow(&target_table), target_key);
+        let mut target_obj = crate::obj::table_get_object(table_ref_arrow((&raw const target_table).cast()), target_key);
         obj_remove_one_backlink(&mut target_obj, backlink_col, owner_key(this));
         // state.m_to_be_deleted.emplace_back(target_table_key, target_key)
         let mut e = [0u8; 16];
@@ -331,10 +318,10 @@ pub(crate) unsafe fn lnk_get(this: *mut u8, ndx: usize) -> i64 {
 /// `get_target_table()->is_embedded() && value != ObjKey()` throws.
 unsafe fn lnk_check_not_embedded(this: *mut u8, value: i64) {
     let l = list(this);
-    let tt = obj_get_target_table(obj(l), col_key(l));
-    if crate::obj::table_is_embedded(table_ref_arrow(&tt)) && value != -1 {
+    let tt = obj_get_target_table(obj(l).cast(), col_key(l));
+    if crate::obj::table_is_embedded(table_ref_arrow((&raw const tt).cast())) && value != -1 {
         let prop = collection_base_get_property_name(this);
-        let class_name = crate::obj::table_get_class_name(table_ref_arrow(&(*(obj(l) as *const Obj)).table));
+        let class_name = crate::obj::table_get_class_name(table_ref_arrow((&raw const (*(obj(l) as *const Obj)).table).cast()));
         crate::obj::throw_illegal_operation_fmt(
             c"Cannot insert an already managed object into list of embedded objects '%1.%2'",
             &[crate::obj::set::string_printable(class_name), crate::obj::set::string_printable(prop)],
@@ -362,16 +349,16 @@ pub(crate) unsafe fn lnk_set(this: *mut u8, ndx: usize, value: i64) -> i64 {
 pub(crate) unsafe fn lnk_get_object(this: *mut u8, ndx: usize) -> Obj {
     let key = lnk_get(this, ndx);
     let l = list(this);
-    let tt = obj_get_target_table(obj(l), col_key(l));
-    crate::obj::table_get_object(table_ref_arrow(&tt), key)
+    let tt = obj_get_target_table(obj(l).cast(), col_key(l));
+    crate::obj::table_get_object(table_ref_arrow((&raw const tt).cast()), key)
 }
 
 /// `Table& t = *get_target_table(); t.is_embedded() ? t.create_linked_object()
 /// : t.create_object()`
 unsafe fn create_target(ret: *mut Obj, this: *mut u8) {
     let l = list(this);
-    let tt = obj_get_target_table(obj(l), col_key(l));
-    let t = table_ref_deref(&tt);
+    let tt = obj_get_target_table(obj(l).cast(), col_key(l));
+    let t = table_ref_deref((&raw const tt).cast());
     if crate::obj::table_is_embedded(t) {
         table_create_linked_object(ret, t);
     } else {
@@ -408,8 +395,8 @@ pub unsafe extern "C-unwind" fn lnklst_remove_target_row(this: *mut u8, link_ndx
     let real = virtual2real_vec(unres(this), link_ndx);
     let k = bpt::get::<KeyE>(tree(list(this)), real);
     let l = list(this);
-    let tt = obj_get_target_table(obj(l), col_key(l));
-    table_remove_object(table_ref_arrow(&tt), k);
+    let tt = obj_get_target_table(obj(l).cast(), col_key(l));
+    table_remove_object(table_ref_arrow((&raw const tt).cast()), k);
 }
 
 /// `CollectionBaseImpl::is_attached()` of the inner list.
@@ -424,8 +411,8 @@ pub unsafe extern "C-unwind" fn lnklst_remove_all_target_rows(this: *mut u8) {
         lnk_update_if_needed(this);
         let l = list(this);
         let t = tree(l);
-        let tt = obj_get_target_table(obj(l), col_key(l));
-        table_batch_erase_rows(table_ref_deref(&tt), t);
+        let tt = obj_get_target_table(obj(l).cast(), col_key(l));
+        table_batch_erase_rows(table_ref_deref((&raw const tt).cast()), t);
     }
 }
 
@@ -447,7 +434,7 @@ pub unsafe extern "C-unwind" fn lnklst_replace_link(this: *mut u8, old_val: i64,
     let l = list(this);
     let t = tree(l);
     let n = bpt::find_first::<KeyE>(t, old_val);
-    let repl = obj_get_replication(obj(l));
+    let repl = obj_get_replication(obj(l).cast());
     if !repl.is_null() {
         super::repl_set(repl, l, n, KeyE::to_mixed(new_val));
     }
@@ -480,20 +467,8 @@ extern "C" {
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9TableView7do_syncEv"]
-    fn table_view_do_sync(this: *mut u8);
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(this: *mut u8);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_tref_arrow(t: *const TRef) -> *mut u8;
-    #[link_name = "_ZN5realm7ObjListD2Ev"]
-    fn obj_list_d2(this: *mut u8);
-    #[link_name = "_ZN5realm10CollectionD2Ev"]
-    fn collection_d2(this: *mut u8);
-    #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
-    fn sort_descriptor_d1(p: *mut u8);
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
     fn throw_bad_array_new_length() -> !;
 }
@@ -592,9 +567,9 @@ pub unsafe extern "C-unwind" fn table_view_from_collection(this: *mut u8, coll: 
     wr::<u8>(this, L::TableView_m_key_values + L::KeyValues_m_attached, 1);
     let g = TvGuard(this);
     let tr = this.add(L::TableView_m_table).cast::<TRef>();
-    if crate::obj::tref_bool(tr) {
-        let cv = allocator_get_content_version(const_tref_arrow(tr));
-        let tk = crate::obj::table_key(const_tref_arrow(tr));
+    if crate::obj::tref_bool(tr.cast()) {
+        let cv = allocator_get_content_version(const_tref_arrow(tr.cast()).cast_mut());
+        let tk = crate::obj::table_key(const_tref_arrow(tr.cast()));
         seen_versions_push(this.add(L::TableView_m_last_seen_versions), tk, cv);
     }
     core::mem::forget(g);

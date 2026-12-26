@@ -15,16 +15,11 @@ use crate::cluster::cluster_init_leaf;
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::collection_parent::elem::{self as el, Elem};
 use crate::db::{p_bytes, Printable};
+use crate::cluster_tree::tree_update;
 
 const PAYLOAD_GET_ANY: usize = 0x20;
 const TREE_D1: usize = 0;
 const NODE_GET_REF: usize = 0x20;
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11ClusterTree6updateENS_4util11FunctionRefIFvPNS_7ClusterEEEE"]
-    fn tree_update(tree: *mut u8, obj: *mut u8, cb: *const ());
-}
 
 fn p_sd(s: StringData) -> Printable {
     unsafe { p_bytes(core::slice::from_raw_parts(s.data, s.size)) }

@@ -20,6 +20,7 @@
 use crate::abi::array::{get_size_from_header, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use crate::terminate::terminate as util_terminate;
 
 extern "C-unwind" {
     #[link_name = "_ZN5realm4util26do_encryption_read_barrierEPKvmPNS0_20EncryptedFileMappingEb"]
@@ -283,10 +284,6 @@ mod rtti {
 
 // --- translate (header inline; query.o was its last out-of-line emitter) ----
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-}
 static ALLOC_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0").as_bytes();
 const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
 

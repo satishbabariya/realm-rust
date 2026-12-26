@@ -20,6 +20,16 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::to_string::{ostream_insert, Ostream};
 use core::mem::MaybeUninit;
+use crate::collection::check_for_last_unresolved;
+use crate::lst::key::insert_trampoline as insert_fun_objkey;
+use crate::table::columns::{
+    get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
+};
+use crate::table::objects::{
+    batch_erase_rows as table_batch_erase_rows, remove_object as table_remove_object,
+};
+use crate::table_ref::{table_ref_arrow, table_ref_deref};
+pub(crate) use crate::to_json::mixed_to_json;
 
 const _: () = assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0);
 const _: () = assert!(L::SetObjKey_COLLECTION_BASE == 0);
@@ -92,8 +102,6 @@ extern "C" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
     #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
     fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32;
-    #[link_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
-    pub(crate) fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32);
 }
 
 #[allow(clashing_extern_declarations)]
@@ -112,22 +120,8 @@ extern "C-unwind" {
     fn obj_get_target_table(obj: *const u8, col: u64) -> TableRef;
     #[link_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
     fn table_get_opposite_table_key(table: *const u8, col: u64) -> u32;
-    #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    fn table_remove_recursive(table: *mut u8, state: *mut u8);
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(table: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Table13remove_objectENS_6ObjKeyE"]
-    fn table_remove_object(table: *mut u8, key: i64);
-    #[link_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn table_batch_erase_rows(table: *mut u8, tree: *const u8);
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     fn group_validate(group: *const u8, link: ObjLink);
-    #[link_name = "_ZN5realm5_impl25check_for_last_unresolvedEPNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn check_for_last_unresolved(tree: *mut u8);
 
     #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv"]
     fn set_objkey_update_if_needed(this: *const u8) -> i32;
@@ -152,9 +146,6 @@ extern "C-unwind" {
     fn array_typed_link_get(this: *const u8, ndx: usize) -> ObjLink;
     #[link_name = "_ZNK5realm9BPlusTreeINS_7ObjLinkEE12get_uncachedEm"]
     fn bptree_objlink_get_uncached(this: *const u8, ndx: usize) -> ObjLink;
-
-    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_6ObjKeyEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
-    fn insert_fun_objkey(obj: *mut u8, node: *mut u8, ndx: usize) -> usize;
     #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_7ObjLinkEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
     fn insert_fun_objlink(obj: *mut u8, node: *mut u8, ndx: usize) -> usize;
     #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_5MixedEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
@@ -1303,7 +1294,7 @@ pub unsafe extern "C-unwind" fn to_json(this: *const u8, out: *mut Ostream, mode
             let call: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) = core::mem::transmute(fn_.call);
             call(fn_.obj, &val);
         } else {
-            mixed_to_json(&val, out, mode);
+            mixed_to_json((&raw const val).cast(), out, mode);
         }
     }
     put(b"]");
@@ -1321,7 +1312,7 @@ pub unsafe extern "C-unwind" fn lnkset_remove_target_row(this: *mut u8, link_ndx
     let k = lnkset_get_key(this, link_ndx);
     let set = this.add(L::LnkSet_m_set);
     let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE), col_key(set));
-    table_remove_object(table_ref_arrow(&t), k);
+    table_remove_object(table_ref_arrow((&raw const t).cast()), k);
 }
 
 /// `void LnkSet::remove_all_target_rows()`
@@ -1331,7 +1322,7 @@ pub unsafe extern "C-unwind" fn lnkset_remove_all_target_rows(this: *mut u8) {
     if set_objkey_update_if_needed(set) != L::UpdateStatus_Detached {
         let tree = m_tree(set);
         let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE), col_key(set));
-        table_batch_erase_rows(table_ref_deref(&t), tree);
+        table_batch_erase_rows(table_ref_deref((&raw const t).cast()), tree);
     }
 }
 

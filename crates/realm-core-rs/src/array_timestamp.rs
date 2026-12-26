@@ -26,6 +26,11 @@
 
 use crate::abi::array::{create_static, ArrayPtr, MemRef};
 use crate::abi::layout as L;
+use crate::array_integer::{
+    avoid_null_collision as int_null_avoid_null_collision,
+    find_first_in_range as int_null_find_first_in_range,
+    init_from_parent as int_null_init_from_parent,
+};
 
 const ARRAY_BASE: usize = L::ArrayTimestamp_ARRAY_BASE;
 const SECONDS: usize = L::ArrayTimestamp_m_seconds;
@@ -59,22 +64,12 @@ extern "C" {
     static ARRAY_INT_NULL_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm12ArrayIntegerE"]
     static ARRAY_INTEGER_VTABLE: [*const u8; 0];
-
-    /// `size_t ArrayIntNull::find_first_in_range(int64_t, int64_t, size_t, size_t) const`
-    #[link_name = "_ZNK5realm12ArrayIntNull19find_first_in_rangeEllmm"]
-    fn int_null_find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize;
 }
 
 extern "C-unwind" {
     /// `static MemRef ArrayIntNull::create_array(Type, bool, size_t, Allocator&)`
     #[link_name = "_ZN5realm12ArrayIntNull12create_arrayENS_10NodeHeader4TypeEbmRNS_9AllocatorE"]
     fn int_null_create_array(r#type: i32, context_flag: bool, size: usize, alloc: *const u8) -> MemRef;
-    /// `void ArrayIntNull::init_from_parent()`
-    #[link_name = "_ZN5realm12ArrayIntNull16init_from_parentEv"]
-    fn int_null_init_from_parent(this: *mut u8);
-    /// `void ArrayIntNull::avoid_null_collision(int64_t)`
-    #[link_name = "_ZN5realm12ArrayIntNull20avoid_null_collisionEl"]
-    fn int_null_avoid_null_collision(this: *mut u8, value: i64);
 }
 
 #[inline]

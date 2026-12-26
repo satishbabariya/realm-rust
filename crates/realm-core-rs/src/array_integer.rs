@@ -21,6 +21,8 @@
 use crate::abi::array::{create_static, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
+use crate::array::{bit_width as array_bit_width, find_first as array_find_first};
+use crate::array_with_find::find_equal as array_with_find_equal;
 
 /// Offset of the `ArrayPayload` subobject (after Array's 112 bytes).
 const PAYLOAD_BASE: usize = 112;
@@ -63,17 +65,6 @@ impl OptI64 {
 }
 
 extern "C" {
-    /// `static size_t Array::bit_width(int64_t)`
-    #[link_name = "_ZN5realm5Array9bit_widthEl"]
-    fn array_bit_width(v: i64) -> usize;
-    /// `bool ArrayWithFind::find<Equal>(int64_t, size_t, size_t, size_t,
-    /// QueryStateBase*) const` (template instance array_with_find.o emits)
-    #[link_name = "_ZNK5realm13ArrayWithFind4findINS_5EqualEEEblmmmPNS_14QueryStateBaseE"]
-    fn array_with_find_equal(awf: *const *const u8, value: i64, start: usize, end: usize, baseindex: usize, state: *mut u8)
-        -> bool;
-    /// `size_t Array::find_first(int64_t, size_t begin, size_t end) const`
-    #[link_name = "_ZNK5realm5Array10find_firstElmm"]
-    fn array_find_first(this: *const u8, value: i64, begin: usize, end: usize) -> usize;
     #[link_name = "_ZTVN5realm19QueryStateFindFirstE"]
     static QUERY_STATE_FIND_FIRST_VTABLE: [*const u8; 0];
 }
@@ -508,11 +499,11 @@ pub mod rtti {
     pub struct Slot(*const u8);
     unsafe impl Sync for Slot {}
 
+    use crate::node::array_payload_d2;
+
     extern "C" {
         #[link_name = "_ZdlPvm"]
         fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-        fn array_payload_d2(this: *mut u8);
         #[link_name = "_ZTVN10__cxxabiv121__vmi_class_type_infoE"]
         static VMI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "_ZTIN5realm5ArrayE"]

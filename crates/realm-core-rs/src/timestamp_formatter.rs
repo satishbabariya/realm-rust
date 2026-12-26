@@ -26,6 +26,7 @@
 
 use crate::abi::layout as L;
 use crate::cxx::PendingException;
+use crate::time::{util_gmtime, util_localtime};
 
 const M_UTC_TIME: usize = 0;
 const M_PRECISION: usize = 4;
@@ -117,10 +118,6 @@ extern "C-unwind" {
     ) -> OstreambufIterator;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     fn ostream_insert_long(out: *mut u8, v: i64) -> *mut u8;
-    #[link_name = "_ZN5realm4util6gmtimeEl"]
-    fn util_gmtime(ret: *mut u8, t: i64) -> *mut u8;
-    #[link_name = "_ZN5realm4util9localtimeEl"]
-    fn util_localtime(ret: *mut u8, t: i64) -> *mut u8;
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
 }

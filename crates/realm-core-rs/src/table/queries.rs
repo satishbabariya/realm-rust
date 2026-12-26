@@ -10,6 +10,19 @@ use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster::{cluster_init_leaf, get_real_key};
 use crate::cluster_tree::tree_traverse;
 use crate::cxx::{CxxObj, PendingException};
+use crate::array::find_first as array_find_first;
+use crate::array_mixed::find_first as array_mixed_find_first;
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::cluster_tree::tree_enumerate_string_column;
+use crate::dictionary::links::clone_as_obj_list as dictionary_clone_as_obj_list;
+use crate::query::inline::table_view_d1;
+use crate::query::q::query_d1;
+use crate::query::q_exec::{count as query_count, find as query_find, find_all as query_find_all};
+use crate::sort_descriptor::{sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1};
+use crate::spec::{
+    get_enumkeys_ref as spec_get_enumkeys_ref, is_string_enum_type as spec_is_string_enum_type,
+};
+use crate::table_view::table_view_sort;
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const VS_SI_COUNT: usize = 0x38;
@@ -84,8 +97,6 @@ extern "C-unwind" {
     fn query_c1(this: *mut u8, table: TRef, tv: *mut u8);
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
     fn query_c1_list(this: *mut u8, table: TRef, list: *mut *mut u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(this: *mut u8);
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEl"]
     fn query_equal_int(q: *mut u8, col: i64, v: i64) -> *mut u8;
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEb"]
@@ -100,44 +111,14 @@ extern "C-unwind" {
     fn query_equal_null(q: *mut u8, col: i64) -> *mut u8;
     #[link_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataE"]
     fn query_fulltext(q: *mut u8, col: i64, terms: StringData) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query5countEv"]
-    fn query_count(q: *const u8) -> usize;
-    #[link_name = "_ZNK5realm5Query4findEv"]
-    fn query_find(q: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Query8find_allEm"]
-    fn query_find_all(ret: *mut u8, q: *const u8, limit: usize) -> *mut u8;
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(tv: *mut u8);
     #[link_name = "_ZN5realm9TableView4sortENS_6ColKeyEb"]
     fn table_view_sort_col(tv: *mut u8, col: i64, ascending: bool);
-    #[link_name = "_ZN5realm9TableView4sortENS_14SortDescriptorE"]
-    fn table_view_sort(tv: *mut u8, order: *mut u8);
-    #[link_name = "_ZN5realm14SortDescriptorC1ERKS0_"]
-    fn sort_descriptor_copy_c1(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
-    fn sort_descriptor_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary17clone_as_obj_listEv"]
-    fn dictionary_clone_as_obj_list(ret: *mut *mut u8, d: *const u8) -> *mut *mut u8;
-
-    #[link_name = "_ZNK5realm4Spec19is_string_enum_typeEm"]
-    fn spec_is_string_enum_type(spec: *const u8, ndx: usize) -> bool;
-    #[link_name = "_ZN5realm4Spec16get_enumkeys_refEmRPNS_11ArrayParentE"]
-    fn spec_get_enumkeys_ref(spec: *mut u8, ndx: usize, parent: *mut *mut u8) -> usize;
-    #[link_name = "_ZN5realm11ClusterTree23enumerate_string_columnENS_6ColKeyE"]
-    fn tree_enumerate_string_column(tree: *mut u8, col: i64);
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(tree: *mut u8, r: usize);
-
-    #[link_name = "_ZNK5realm5Array10find_firstElmm"]
-    fn array_find_first(a: *const u8, v: i64, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm12ArrayIntNull10find_firstESt8optionalIlEmm"]
     fn array_int_null_find_first(a: *const u8, v: OptI64, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
     fn array_string_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
     fn array_binary_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm10ArrayMixed10find_firstENS_5MixedEmm"]
-    fn array_mixed_find_first(a: *const u8, v: Mixed, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
     fn array_timestamp_find_first(a: *const u8, v: Ts, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm15ArrayDecimal12810find_firstENS_10Decimal128Emm"]

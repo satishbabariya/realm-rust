@@ -5,6 +5,11 @@
 
 use super::catch::{catch_file_access, catch_invalid_database, catch_retry};
 use super::*;
+use crate::group::{
+    default_table_writer_write_history, default_table_writer_write_names as dtw_write_names,
+    default_table_writer_write_tables as dtw_write_tables,
+};
+use crate::interprocess_condvar::interprocess_condvar_dtor_d1 as ipc_condvar_d1;
 
 extern "C-unwind" {
     #[link_name = "_ZNSt13random_device7_M_initERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
@@ -13,8 +18,6 @@ extern "C-unwind" {
     fn random_device_getval(this: *mut u8) -> u32;
     #[link_name = "_ZNSt13random_device7_M_finiEv"]
     fn random_device_fini(this: *mut u8);
-    #[link_name = "_ZN5realm5Group18DefaultTableWriter13write_historyERNS_5_impl12OutputStreamE"]
-    fn default_table_writer_write_history(ret: *mut u8, this: *mut u8, out: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group18set_history_schema_versionEi"]
     fn group_set_history_schema_version_dummy(this: *mut u8, v: i32);
 }
@@ -1176,10 +1179,6 @@ static NC_TI: NcTypeInfo = NcTypeInfo([
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_TI_VTABLE: [*const u8; 0];
-    #[link_name = "_ZN5realm5Group18DefaultTableWriter11write_namesERNS_5_impl12OutputStreamE"]
-    fn dtw_write_names(this: *mut u8, out: *mut u8) -> usize;
-    #[link_name = "_ZN5realm5Group18DefaultTableWriter12write_tablesERNS_5_impl12OutputStreamE"]
-    fn dtw_write_tables(this: *mut u8, out: *mut u8) -> usize;
 }
 static NC_VTABLE: NcVTable = NcVTable([
     null(),
@@ -1438,11 +1437,6 @@ unsafe fn db_destroy_from_logger(this: *mut u8) {
     if !wcb.is_null() {
         sp_weak_release(wcb);
     }
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util19InterprocessCondVarD1Ev"]
-    fn ipc_condvar_d1(this: *mut u8);
 }
 
 // ---------------------------------------------------------------------------

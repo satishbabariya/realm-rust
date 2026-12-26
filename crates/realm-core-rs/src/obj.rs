@@ -32,6 +32,34 @@ use crate::array_timestamp::Timestamp;
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
+pub(crate) use crate::alloc::translate as allocator_translate;
+pub(crate) use crate::array::get_from_header as array_get_from_header;
+use crate::cluster::{cluster_is_leaf, cluster_node_get};
+use crate::cluster_tree::tree_try_get as cluster_tree_try_get;
+pub(crate) use crate::cluster_tree::{
+    tree_erase as cluster_tree_erase, tree_is_valid as cluster_tree_is_valid,
+};
+pub(crate) use crate::geospatial::table_get_column_key;
+pub(crate) use crate::query::inline::table_check_column;
+use crate::spec::is_string_enum_type as spec_is_string_enum_type;
+pub(crate) use crate::spec::get_key as spec_get_key;
+pub(crate) use crate::table::columns::{
+    find_backlink_column as table_find_backlink_column,
+    find_or_add_backlink_column as table_find_or_add_backlink_column,
+    get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
+    remove_recursive as table_remove_recursive,
+};
+pub(crate) use crate::table::index::get_search_index as table_get_search_index;
+pub(crate) use crate::table::objects::{
+    create_linked_object as table_create_linked_object, create_object as table_create_object,
+    get_primary_key as table_get_primary_key,
+    get_primary_key_column as table_get_primary_key_column,
+};
+use crate::table::objects::{
+    invalidate_object as table_invalidate_object, remove_object as table_remove_object,
+};
+pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
+use crate::table_ref::const_table_ref_check as tref_check;
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
@@ -98,7 +126,7 @@ impl Obj {
     }
     /// `ObjLink(m_table->get_key(), m_key)` (`get_link()`).
     pub(crate) unsafe fn link(&self) -> ObjLink {
-        ObjLink { key: self.key, table: table_key(tref_arrow(&self.table)) as u64 }
+        ObjLink { key: self.key, table: table_key(tref_arrow((&raw const self.table).cast())) as u64 }
     }
 }
 
@@ -347,14 +375,14 @@ pub(crate) unsafe fn table_get_object(t: *const u8, key: i64) -> Obj {
 /// `ClusterTree::get(ObjKey)` (inline): throws `KeyNotFound`.
 pub(crate) unsafe fn tree_get(tree: *const u8, key: i64) -> Obj {
     let mut st = State::new();
-    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, &mut st);
+    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
     let t = cluster_tree_get_table_ref(tree);
     obj_new(t, st.mem(), key, st.index)
 }
 /// `ClusterTree::try_get_obj(ObjKey)` (inline).
 pub(crate) unsafe fn tree_try_get_obj(tree: *const u8, key: i64) -> Obj {
     let mut st = State::new();
-    cluster_tree_try_get(&mut st, tree, key);
+    cluster_tree_try_get((&raw mut st).cast(), tree, key);
     if st.index != usize::MAX {
         let t = cluster_tree_get_table_ref(tree);
         return obj_new(t, st.mem(), key, st.index);
@@ -417,75 +445,22 @@ impl Drop for CascadeState {
 
 // ABI-identical redeclarations of symbols other modules declare with other
 // pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C" {
-    #[link_name = "_ZN5realm5Array3getEPKcm"]
-    pub(crate) fn array_get_from_header(header: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZNK5realm9Allocator9translateEm"]
-    pub(crate) fn allocator_translate(alloc: *const u8, r: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    pub(crate) fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    pub(crate) fn tref_bool(t: *const TRef) -> bool;
-}
-
 // ABI-identical redeclarations of symbols other modules declare with other
 // pointee types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    pub(crate) fn tref_arrow(t: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRef5checkEv"]
-    fn tref_check(t: *const TRef);
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut State);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     pub(crate) fn cluster_tree_get_table_ref(tree: *const u8) -> TRef;
-    #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
-    fn cluster_tree_try_get(ret: *mut State, tree: *const u8, key: i64) -> *mut State;
-    #[link_name = "_ZNK5realm11ClusterTree8is_validENS_6ObjKeyE"]
-    pub(crate) fn cluster_tree_is_valid(tree: *const u8, key: i64) -> bool;
-    #[link_name = "_ZN5realm11ClusterTree5eraseENS_6ObjKeyERNS_12CascadeStateE"]
-    pub(crate) fn cluster_tree_erase(tree: *mut u8, key: i64, state: *mut u8);
-
-    #[link_name = "_ZNK5realm5Table12check_columnENS_6ColKeyE"]
-    pub(crate) fn table_check_column(t: *const u8, col: i64);
-    #[link_name = "_ZNK5realm5Table16get_search_indexENS_6ColKeyE"]
-    pub(crate) fn table_get_search_index(t: *const u8, col: i64) -> *mut u8;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     pub(crate) fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    pub(crate) fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    pub(crate) fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     pub(crate) fn table_get_opposite_table(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    pub(crate) fn table_get_opposite_column(t: *const u8, col: i64) -> i64;
-    #[link_name = "_ZNK5realm5Table20find_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-    pub(crate) fn table_find_backlink_column(t: *const u8, col: i64, tk: u32) -> i64;
-    #[link_name = "_ZN5realm5Table27find_or_add_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-    pub(crate) fn table_find_or_add_backlink_column(t: *mut u8, col: i64, tk: u32) -> i64;
     #[link_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
     pub(crate) fn table_get_collection_type(t: *const u8, col: i64) -> i32;
-    #[link_name = "_ZN5realm5Table13remove_objectENS_6ObjKeyE"]
-    fn table_remove_object(t: *mut u8, key: i64);
-    #[link_name = "_ZN5realm5Table17invalidate_objectENS_6ObjKeyE"]
-    fn table_invalidate_object(t: *mut u8, key: i64) -> i64;
-    #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    pub(crate) fn table_remove_recursive(t: *mut u8, state: *mut u8);
-    #[link_name = "_ZN5realm5Table20create_linked_objectEv"]
-    pub(crate) fn table_create_linked_object(ret: *mut Obj, t: *mut u8) -> *mut Obj;
-    #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-    pub(crate) fn table_create_object(ret: *mut Obj, t: *mut u8, key: i64, values: *const u8) -> *mut Obj;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     pub(crate) fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-    pub(crate) fn table_get_primary_key(ret: *mut Mixed, t: *const u8, key: i64) -> *mut Mixed;
     #[link_name = "_ZN5realm5_impl11TableFriend23get_opposite_link_tableERKNS_5TableENS_6ColKeyE"]
     fn table_friend_get_opposite_link_table(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    pub(crate) fn table_get_column_key(t: *const u8, name: StringData) -> i64;
 
     #[link_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
     pub(crate) fn group_get_table(g: *const u8, tk: u32) -> TRef;
@@ -493,9 +468,6 @@ extern "C-unwind" {
     pub(crate) fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     pub(crate) fn group_validate(g: *const u8, key: i64, table: u64);
-
-    #[link_name = "_ZNK5realm4Spec19is_string_enum_typeEm"]
-    fn spec_is_string_enum_type(spec: *const u8, ndx: usize) -> bool;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_c1_string_data(this: *mut Printable, s: StringData);
 }
@@ -508,13 +480,13 @@ pub(crate) unsafe fn tp(o: *const Obj) -> *mut u8 {
 /// `m_table->` (the checked `TableRef::operator->`).
 #[inline]
 pub(crate) unsafe fn tarrow(o: *const Obj) -> *mut u8 {
-    tref_arrow(&raw const (*o).table)
+    tref_arrow((&raw const (*o).table).cast())
 }
 /// `get_table()->` on a copy of `m_table`.
 #[inline]
 pub(crate) unsafe fn get_table_arrow(o: *const Obj) -> *mut u8 {
     let t = (*o).table;
-    tref_arrow(&t)
+    tref_arrow((&raw const t).cast())
 }
 
 /// `Obj::get_tree_top()`
@@ -541,7 +513,7 @@ pub(crate) unsafe fn obj_new(t: TRef, mem: MemRef, key: i64, row: usize) -> Obj 
         valid: true,
         _pad: [0; 3],
     };
-    o.storage_version = storage_version(tref_arrow(&o.table));
+    o.storage_version = storage_version(tref_arrow((&raw const o.table).cast()));
     o
 }
 
@@ -693,7 +665,7 @@ pub unsafe extern "C-unwind" fn ctor_c1(this: *mut Obj, t_ptr: *mut u8, t_ver: u
     o.storage_version = u64::MAX;
     o.version_counter = 0;
     o.valid = true;
-    o.storage_version = storage_version(tref_arrow(&raw const o.table));
+    o.storage_version = storage_version(tref_arrow((&raw const o.table).cast()));
 }
 
 /// `Allocator& Obj::get_alloc() const`: the checked `m_table->m_alloc`.
@@ -756,13 +728,13 @@ const UPDATE_STATUS_NO_CHANGE: i32 = 2;
 #[export_name = "_ZNK5realm3Obj16update_if_neededEv"]
 pub unsafe extern "C-unwind" fn update_if_needed(this: *const Obj) -> i32 {
     let o = this as *mut Obj;
-    if !tref_bool(&raw const (*o).table) {
+    if !tref_bool((&raw const (*o).table).cast()) {
         return UPDATE_STATUS_DETACHED;
     }
     let current = storage_version(tp(o));
     if current != (*o).storage_version {
         let mut st = State::new();
-        cluster_tree_try_get(&mut st, tree_top(o), (*o).key);
+        cluster_tree_try_get((&raw mut st).cast(), tree_top(o), (*o).key);
         if st.index == usize::MAX {
             return UPDATE_STATUS_DETACHED;
         }
@@ -782,7 +754,7 @@ pub unsafe extern "C-unwind" fn update_if_needed(this: *const Obj) -> i32 {
 #[export_name = "_ZNK5realm3Obj24checked_update_if_neededEv"]
 pub unsafe extern "C-unwind" fn checked_update_if_needed(this: *const Obj) {
     if update_if_needed(this) == UPDATE_STATUS_DETACHED {
-        tref_check(&raw const (*this).table);
+        tref_check((&raw const (*this).table).cast());
         // get_tree_top()->get(m_key): should always throw. The inlined
         // ClusterTree::get still builds the Obj, whose constructor reads the
         // storage version through the checked TableRef::operator->.
@@ -795,7 +767,7 @@ pub unsafe extern "C-unwind" fn checked_update_if_needed(this: *const Obj) {
 pub unsafe extern "C" fn is_valid(this: *const Obj) -> bool {
     let o = this as *mut Obj;
     if (*o).valid {
-        (*o).valid = tref_bool(&raw const (*o).table)
+        (*o).valid = tref_bool((&raw const (*o).table).cast())
             && (storage_version(tp(o)) == (*o).storage_version || cluster_tree_is_valid(tree_top_valid(o), (*o).key));
     }
     (*o).valid
@@ -835,7 +807,7 @@ pub unsafe extern "C-unwind" fn get_link(this: *const Obj) -> ObjLink {
 /// `TableRef Obj::get_target_table(ColKey) const`
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> TRef {
-    if tref_bool(&raw const (*this).table) {
+    if tref_bool((&raw const (*this).table).cast()) {
         table_friend_get_opposite_link_table(tp(this), col)
     } else {
         TRef::NULL
@@ -845,7 +817,7 @@ pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> 
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE"]
 pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, key: i64, table: u64) -> TRef {
     let _ = key;
-    if tref_bool(&raw const (*this).table) {
+    if tref_bool((&raw const (*this).table).cast()) {
         group_get_table(table_get_parent_group(tp(this)), table as u32)
     } else {
         TRef::NULL
@@ -1603,7 +1575,7 @@ pub(crate) unsafe fn linked_object(this: *const Obj, col: i64, link: &Mixed) -> 
     } else {
         get_target_table(this, col)
     };
-    table_get_object(tref_arrow(&target), m_key(link))
+    table_get_object(tref_arrow((&raw const target).cast()), m_key(link))
 }
 
 /// `Obj Obj::get_parent_object() const`
@@ -1618,7 +1590,7 @@ pub unsafe extern "C-unwind" fn get_parent_object(ret: *mut Obj, this: *const Ob
         if backlinks::get_backlink_cnt(this, bl_col) == 1 {
             let k = backlinks::get_backlink(this, bl_col, 0);
             let t = table_get_opposite_table(tarrow(this), bl_col);
-            obj = table_get_object(tref_arrow(&t), k);
+            obj = table_get_object(tref_arrow((&raw const t).cast()), k);
             return true;
         }
         false
@@ -1731,11 +1703,6 @@ pub unsafe extern "C-unwind" fn get_fields_accessor(this: *const u8, fallback: *
     ArrayPtr(fallback).init_from_mem(MemRef { addr: mem_addr, r#ref: mem_ref });
     fallback
 }
-extern "C" {
-    #[link_name = "_ZNK5realm7Cluster7is_leafEv"]
-    fn cluster_is_leaf(this: *const u8) -> bool;
-}
-
 /// The `Array fallback(alloc); Array& fields = get_tree_top()->get_fields_accessor(
 /// fallback, m_mem);` pair every setter opens with.
 pub(crate) struct Fields {

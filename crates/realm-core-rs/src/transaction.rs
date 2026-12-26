@@ -37,6 +37,30 @@ pub(crate) mod replicate;
 mod statics;
 
 pub(crate) use statics::init_statics;
+use crate::alloc_slab::reset_free_space_tracking as slab_reset_free_space_tracking;
+use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
+use crate::db::txn::{
+    db_do_begin_possibly_async_write, db_do_release_read_lock, db_end_write_on_correct_thread,
+    db_leak_read_lock, db_release_read_lock, db_start_frozen, db_start_read,
+};
+use crate::group::{
+    do_get_table as group_do_get_table,
+    flush_accessors_for_commit as group_flush_accessors_for_commit,
+    get_file_format_version as group_get_file_format_version, group_c2_slab as group_c2, group_d2,
+    group_detach, group_key2ndx_checked, group_size, table_key_iterator_deref,
+    table_key_iterator_inc,
+};
+use crate::group_writer::{group_committer_c1, group_committer_d1};
+use crate::table::index::do_add_search_index as table_do_add_search_index;
+use crate::table::migrations::{
+    migrate_set_orderings as table_migrate_set_orderings,
+    migrate_sets_and_dictionaries as table_migrate_sets_and_dictionaries,
+};
+use crate::table::misc::migrate_col_keys as table_migrate_col_keys;
+use crate::table::objects::{
+    clear as table_clear, get_primary_key_column as table_get_primary_key_column,
+};
+use crate::table_ref::table_ref_arrow;
 
 pub(crate) const TRANSACTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.cpp\0");
 
@@ -153,50 +177,15 @@ impl Rli {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5GroupC2EPNS_9SlabAllocE"]
-    fn group_c2(this: *mut u8, alloc: *mut u8);
-    #[link_name = "_ZN5realm5GroupD2Ev"]
-    fn group_d2(this: *mut u8);
     #[link_name = "_ZN5realm5Group13attach_sharedEmmbNS_9VersionIDE"]
     fn group_attach_shared(this: *mut u8, top_ref: u64, file_size: u64, writable: bool, version: u64, index: u64);
-    #[link_name = "_ZN5realm5Group6detachEv"]
-    fn group_detach(this: *mut u8);
-    #[link_name = "_ZN5realm5Group26flush_accessors_for_commitEv"]
-    fn group_flush_accessors_for_commit(this: *mut u8);
     #[link_name = "_ZN5realm5Group21remap_and_update_refsEmmb"]
     fn group_remap_and_update_refs(this: *mut u8, top_ref: u64, file_size: u64, writable: bool);
-    #[link_name = "_ZNK5realm5Group23get_file_format_versionEv"]
-    fn group_get_file_format_version(this: *const u8) -> i32;
 
     #[link_name = "_ZN5realm2DB9do_commitERNS_11TransactionEb"]
     fn db_do_commit(db: *mut u8, tr: *mut u8, commit_to_disk: bool) -> u64;
     #[link_name = "_ZN5realm2DB14grab_read_lockENS0_12ReadLockInfo4TypeENS_9VersionIDE"]
     fn db_grab_read_lock(ret: *mut u8, db: *mut u8, ty: u32, version: u64, index: u64) -> *mut u8;
-    #[link_name = "_ZN5realm2DB17release_read_lockERNS0_12ReadLockInfoE"]
-    fn db_release_read_lock(db: *mut u8, rl: *mut u8);
-    #[link_name = "_ZN5realm2DB20do_release_read_lockERNS0_12ReadLockInfoE"]
-    fn db_do_release_read_lock(db: *mut u8, rl: *mut u8);
-    #[link_name = "_ZN5realm2DB14leak_read_lockERNS0_12ReadLockInfoE"]
-    fn db_leak_read_lock(db: *mut u8, rl: *mut u8);
-    #[link_name = "_ZN5realm2DB27end_write_on_correct_threadEv"]
-    fn db_end_write_on_correct_thread(db: *mut u8);
-    #[link_name = "_ZN5realm2DB29do_begin_possibly_async_writeEv"]
-    fn db_do_begin_possibly_async_write(db: *mut u8);
-    #[link_name = "_ZN5realm2DB15async_end_writeEv"]
-    fn db_async_end_write(db: *mut u8);
-    #[link_name = "_ZN5realm2DB18async_sync_to_diskENS_4util14UniqueFunctionIFvvEEE"]
-    fn db_async_sync_to_disk(db: *mut u8, f: *mut *mut u8);
-    #[link_name = "_ZN5realm2DB10start_readENS_9VersionIDE"]
-    fn db_start_read(ret: *mut [*mut u8; 2], db: *mut u8, version: u64, index: u64) -> *mut [*mut u8; 2];
-    #[link_name = "_ZN5realm2DB12start_frozenENS_9VersionIDE"]
-    fn db_start_frozen(ret: *mut [*mut u8; 2], db: *mut u8, version: u64, index: u64) -> *mut [*mut u8; 2];
-
-    #[link_name = "_ZN5realm9SlabAlloc25reset_free_space_trackingEv"]
-    fn slab_reset_free_space_tracking(this: *mut u8);
-    #[link_name = "_ZN5realm14GroupCommitterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-    fn group_committer_c1(this: *mut u8, tr: *mut u8, dura: i32, marker: *mut u8);
-    #[link_name = "_ZN5realm14GroupCommitterD1Ev"]
-    fn group_committer_d1(this: *mut u8);
     #[link_name = "_ZN5realm14GroupCommitter6commitEm"]
     fn group_committer_commit(this: *mut u8, new_top_ref: u64);
 
@@ -998,30 +987,6 @@ pub unsafe extern "C-unwind" fn close_read_with_lock(this: *mut u8) {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Group4sizeEv"]
-    fn group_size(this: *const u8) -> usize;
-    #[link_name = "_ZN5realm16TableKeyIteratordeEv"]
-    fn table_key_iterator_deref(it: *mut u8) -> u32;
-    #[link_name = "_ZN5realm16TableKeyIteratorppEv"]
-    fn table_key_iterator_inc(it: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZN5realm5Table19do_add_search_indexENS_6ColKeyENS_9IndexTypeE"]
-    fn table_do_add_search_index(t: *mut u8, col: i64, ty: i32);
-    #[link_name = "_ZN5realm5Table5clearEv"]
-    fn table_clear(t: *mut u8);
-    #[link_name = "_ZN5realm5Table29migrate_sets_and_dictionariesEv"]
-    fn table_migrate_sets_and_dictionaries(t: *mut u8);
-    #[link_name = "_ZN5realm5Table21migrate_set_orderingsEv"]
-    fn table_migrate_set_orderings(t: *mut u8);
-    #[link_name = "_ZN5realm5Table16migrate_col_keysEv"]
-    fn table_migrate_col_keys(t: *mut u8);
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(this: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(this: *mut u8, ndx: usize) -> *mut u8;
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *mut u8) -> u64;
 }
@@ -1036,7 +1001,7 @@ pub struct TableRef {
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 impl TableRef {
     unsafe fn arrow(&self) -> *mut u8 {
-        table_ref_arrow(self)
+        table_ref_arrow(core::ptr::from_ref(self).cast())
     }
 }
 

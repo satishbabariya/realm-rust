@@ -186,10 +186,7 @@ pub unsafe extern "C-unwind" fn blob_replace(
     }
 
     // REALM_UNREACHABLE() — calls util::terminate in every build type.
-    extern "C" {
-        #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-        fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
-    }
+    use crate::terminate::terminate;
     let mut empty: [usize; 2] = [0, 0];
     terminate(
         b"Unreachable code\0".as_ptr(),

@@ -17,6 +17,10 @@ use crate::abi::layout as L;
 use crate::bplustree::FRef;
 use crate::cxx::{operator_delete, operator_new};
 use core::mem::MaybeUninit;
+use crate::array_binary::ctor_c2 as array_binary_c2;
+use crate::array_mixed::ctor_base as array_mixed_c2;
+use crate::array_string::ctor_c2 as array_string_c2;
+use crate::array_timestamp::ctor_base as array_timestamp_c2;
 
 // `Set<T>` layout (all instantiations are 0xc0 bytes).
 pub(crate) const SET_SIZE: usize = 0xc0;
@@ -88,14 +92,6 @@ extern "C-unwind" {
     fn out_of_bounds(this: *const u8, msg: *const u8, index: usize, size: usize);
     #[link_name = "_ZN5realm7SetBase18throw_invalid_nullEv"]
     fn throw_invalid_null(this: *mut u8);
-    #[link_name = "_ZN5realm14ArrayTimestampC2ERNS_9AllocatorE"]
-    fn array_timestamp_c2(this: *mut u8, alloc: *mut u8);
-    #[link_name = "_ZN5realm11ArrayStringC2ERNS_9AllocatorE"]
-    fn array_string_c2(this: *mut u8, alloc: *mut u8);
-    #[link_name = "_ZN5realm11ArrayBinaryC2ERNS_9AllocatorE"]
-    fn array_binary_c2(this: *mut u8, alloc: *mut u8);
-    #[link_name = "_ZN5realm10ArrayMixedC2ERNS_9AllocatorE"]
-    fn array_mixed_c2(this: *mut u8, alloc: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm13BPlusTreeLeafE"]

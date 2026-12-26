@@ -7,6 +7,7 @@ use crate::cluster_tree::{tree_erase, tree_get_table_ref, tree_init_from_parent,
 use crate::group::{do_get_table, group_key2ndx_checked};
 use crate::obj::State;
 use crate::spec;
+use crate::terminate::terminate as util_terminate;
 
 // ClusterNode vtable slots (cluster_tree.rs).
 const VS_NODE_INSERT_COLUMN: usize = 0x80;
@@ -23,11 +24,6 @@ pub(crate) const COLL_LIST: u32 = 19;
 pub(crate) const COLL_SET: u32 = 20;
 pub(crate) const COLL_DICTIONARY: u32 = 21;
 
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-}
 pub(crate) static TABLE_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp\0").as_bytes();
 
 /// `REALM_ASSERT_RELEASE(cond)` failing: `util::terminate("Assertion failed: " #cond, __FILE__, __LINE__)`.

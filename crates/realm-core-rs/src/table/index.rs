@@ -7,6 +7,10 @@ use crate::array_mixed::Mixed;
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, Printable};
+use crate::cluster::cluster_init_leaf;
+use crate::cluster_tree::tree_traverse;
+use crate::index_string::create_node as string_index_create_node;
+pub(crate) use crate::node::array_payload_d2;
 
 // SearchIndex vtable slots.
 pub(crate) const VS_SI_INSERT: usize = 0x10;
@@ -33,18 +37,6 @@ extern "C" {
     #[link_name = "_ZTVN5realm9ArrayBoolE"]
     static ARRAY_BOOL_VTABLE: [*const u8; 0];
 }
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11StringIndex11create_nodeERNS_9AllocatorEb"]
-    fn string_index_create_node(ret: *mut *mut u8, alloc: *const u8, is_leaf: i32) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
-    #[link_name = "_ZNK5realm11ClusterTree8traverseENS_4util11FunctionRefIFNS_15IteratorControlEPKNS_7ClusterEEEE"]
-    fn tree_traverse(this: *const u8, fobj: *mut u8, fcb: *const ()) -> bool;
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    pub(crate) fn array_payload_d2(p: *mut u8);
-}
-
 /// `ClusterColumn(const ClusterTree*, ColKey, IndexType)` (24 bytes).
 #[repr(C)]
 #[derive(Clone, Copy)]

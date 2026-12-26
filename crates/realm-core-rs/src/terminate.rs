@@ -19,6 +19,8 @@
 //! so a foreign exception reaching them aborts the same way.
 
 use crate::abi::layout as L;
+use crate::backtrace::{backtrace_capture, backtrace_d1 as backtrace_dtor, backtrace_print};
+use crate::thread::thread_get_name;
 
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
 const BACKTRACE_WORDS: usize = L::UtilBacktrace_SIZE / 8;
@@ -46,14 +48,6 @@ extern "C-unwind" {
 extern "C" {
     #[link_name = "_ZN5realm4util9Printable9print_allERSoRKSt16initializer_listIS1_Eb"]
     fn print_all(out: *mut u8, values: *const [usize; 2], quote: bool);
-    #[link_name = "_ZN5realm4util9Backtrace7captureEv"]
-    fn backtrace_capture(ret: *mut u8);
-    #[link_name = "_ZNK5realm4util9Backtrace5printERSo"]
-    fn backtrace_print(bt: *const u8, out: *mut u8);
-    #[link_name = "_ZN5realm4util9BacktraceD1Ev"]
-    fn backtrace_dtor(bt: *mut u8);
-    #[link_name = "_ZN5realm4util6Thread8get_nameERNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn thread_get_name(name: *mut u8) -> bool;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
     fn string_dispose(s: *mut u8);
 

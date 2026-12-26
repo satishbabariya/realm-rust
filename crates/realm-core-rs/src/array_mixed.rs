@@ -38,6 +38,14 @@ use crate::abi::array::{
 };
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
+use crate::array_string::{
+    create as array_string_create, ctor_c1 as array_string_ctor, destroy as array_string_destroy,
+    detach as array_string_detach, erase as array_string_erase,
+    init_from_mem as array_string_init_from_mem, size as array_string_size,
+};
+use crate::mixed::{
+    compare as mixed_compare, data_types_are_comparable as mixed_data_types_are_comparable,
+};
 
 const ARRAY_BASE: usize = L::ArrayMixed_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
@@ -143,19 +151,6 @@ extern "C" {
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ArrayString3getEm"]
     fn array_string_get(this: *const u8, ndx: usize) -> StringData;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ArrayString4sizeEv"]
-    fn array_string_size(this: *const u8) -> usize;
-    #[link_name = "_ZN5realm11ArrayString13init_from_memENS_6MemRefE"]
-    fn array_string_init_from_mem(this: *mut u8, mem: MemRef);
-    #[link_name = "_ZN5realm11ArrayString6detachEv"]
-    fn array_string_detach(this: *mut u8);
-    #[link_name = "_ZN5realm11ArrayString7destroyEv"]
-    fn array_string_destroy(this: *mut u8);
-    #[link_name = "_ZN5realm5Mixed25data_types_are_comparableENS_8DataTypeES1_"]
-    fn mixed_data_types_are_comparable(l: i32, r: i32) -> bool;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32;
     #[link_name = "_ZTVN5realm10ArrayMixedE"]
     static ARRAY_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm5ArrayE"]
@@ -165,16 +160,10 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
-    fn array_string_ctor(this: *mut u8, alloc: *const u8);
-    #[link_name = "_ZN5realm11ArrayString6createEv"]
-    fn array_string_create(this: *mut u8);
     #[link_name = "_ZN5realm11ArrayString3addENS_10StringDataE"]
     fn array_string_add(this: *mut u8, value: StringData);
     #[link_name = "_ZN5realm11ArrayString3setEmNS_10StringDataE"]
     fn array_string_set(this: *mut u8, ndx: usize, value: StringData);
-    #[link_name = "_ZN5realm11ArrayString5eraseEm"]
-    fn array_string_erase(this: *mut u8, ndx: usize);
 }
 
 // ---------------------------------------------------------------------------

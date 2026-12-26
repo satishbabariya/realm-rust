@@ -9,6 +9,7 @@ use super::*;
 use crate::db::SharedPtr;
 use crate::dictionary::nested::{ctor_parent, lst_ctor_parent, path_element_from_string};
 use crate::link_translator as lt;
+use crate::table_ref::const_table_ref_arrow as const_tref_arrow;
 
 const SET_OBJ: usize = 0x38;
 const SET_COL: usize = 0x90;
@@ -23,8 +24,6 @@ extern "C-unwind" {
     fn cbi_set_set_owner(this: *mut u8, obj: *const Obj, col: i64);
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_tref_arrow(t: *const TRef) -> *mut u8;
 }
 
 #[inline]
@@ -52,7 +51,7 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         let o1 = linked_object(this, ck, &val1);
         let oc = get_column_key(&other, col_name);
         let o2 = linked_object(&other, oc, &val2);
-        if table_is_embedded(tref_arrow(&o1.table)) {
+        if table_is_embedded(tref_arrow((&raw const o1.table).cast())) {
             return obj_eq(&o1, &o2);
         }
         let mut p1 = mixed_null();
@@ -256,10 +255,10 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
     // for (auto ck : m_table->get_column_keys())
     let t = tarrow(this);
     let ct = TRef { ptr: t, ver: allocator_get_instance_version(t) };
-    let n = *fld::<usize>(const_tref_arrow(&ct).add(L::Table_m_spec), L::Spec_m_num_public_columns);
+    let n = *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns);
     for pos in 0..n {
-        let ck = if pos < *fld::<usize>(const_tref_arrow(&ct).add(L::Table_m_spec), L::Spec_m_num_public_columns) {
-            spec_get_key(table_spec(const_tref_arrow(&ct)), pos)
+        let ck = if pos < *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns) {
+            spec_get_key(table_spec(const_tref_arrow((&raw const ct).cast())), pos)
         } else {
             COL_NULL
         };
