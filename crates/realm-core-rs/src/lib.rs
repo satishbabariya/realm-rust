@@ -199,6 +199,8 @@ pub mod version;
 #[cfg(not(test))]
 pub mod misc_ext_errors;
 #[cfg(not(test))]
+pub(crate) mod error_category;
+#[cfg(not(test))]
 pub mod misc_errors;
 #[cfg(not(test))]
 pub mod random;

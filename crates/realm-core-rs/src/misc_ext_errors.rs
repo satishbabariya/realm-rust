@@ -16,93 +16,64 @@
 //! unknown value (`REALM_ASSERT(false)` compiles to nothing on this path in
 //! the oracle object; checked in its disassembly).
 
-use core::cell::UnsafeCell;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
-const _: () = assert!(core::mem::size_of::<Slot>() == 8);
+use core::ffi::{c_char, CStr};
 
-extern "C" {
-    #[link_name = "_ZNSt3_V214error_categoryD2Ev"]
-    fn error_category_d2(this: *mut u8);
-    #[link_name = "_ZNKSt3_V214error_category10_M_messageB5cxx11Ei"]
-    fn error_category_m_message();
-    #[link_name = "_ZNKSt3_V214error_category23default_error_conditionEi"]
-    fn error_category_default_error_condition();
-    #[link_name = "_ZNKSt3_V214error_category10equivalentEiRKSt15error_condition"]
-    fn error_category_equivalent_condition();
-    #[link_name = "_ZNKSt3_V214error_category10equivalentERKSt10error_codei"]
-    fn error_category_equivalent_code();
-    #[link_name = "_ZTINSt3_V214error_categoryE"]
-    static TYPEINFO_ERROR_CATEGORY: u8;
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-}
+use crate::error_category::{delete, destroy, typeinfo, vtable, Category, Slot};
 
 #[export_name = "_ZTSN5realm4util20MiscExtErrorCategoryE"]
 pub static TS_MISC_EXT: [u8; 36] = *b"N5realm4util20MiscExtErrorCategoryE\0";
 
 #[export_name = "_ZTIN5realm4util20MiscExtErrorCategoryE"]
-pub static TI_MISC_EXT: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_MISC_EXT.as_ptr()),
-    Slot(&raw const TYPEINFO_ERROR_CATEGORY),
-];
+pub static TI_MISC_EXT: [Slot; 3] = typeinfo(match CStr::from_bytes_with_nul(&TS_MISC_EXT) {
+    Ok(name) => name,
+    Err(_) => panic!("the name ends with its only NUL"),
+});
 
-/// offset-to-top, typeinfo, D1, D0, `name`, `_M_message` (inherited),
-/// `message`, `default_error_condition`, both `equivalent`s (inherited).
 #[export_name = "_ZTVN5realm4util20MiscExtErrorCategoryE"]
-pub static VTABLE_MISC_EXT: [Slot; 10] = [
-    Slot(core::ptr::null()),
-    Slot(TI_MISC_EXT.as_ptr().cast()),
-    Slot(misc_ext_d1 as *const u8),
-    Slot(misc_ext_d0 as *const u8),
-    Slot(misc_ext_name as *const u8),
-    Slot(error_category_m_message as *const u8),
-    Slot(misc_ext_message as *const u8),
-    Slot(error_category_default_error_condition as *const u8),
-    Slot(error_category_equivalent_condition as *const u8),
-    Slot(error_category_equivalent_code as *const u8),
-];
-
-/// The global object: one vptr, set at compile time (constexpr ctor).
-#[repr(transparent)]
-pub struct Category(UnsafeCell<*const u8>);
-unsafe impl Sync for Category {}
+pub static VTABLE_MISC_EXT: [Slot; 10] =
+    vtable(&TI_MISC_EXT, misc_ext_d1, misc_ext_d0, misc_ext_name, misc_ext_message);
 
 /// `util::MiscExtErrorCategory util::misc_ext_error_category`
 #[export_name = "_ZN5realm4util23misc_ext_error_categoryE"]
-pub static MISC_EXT_ERROR_CATEGORY: Category =
-    Category(UnsafeCell::new((&raw const VTABLE_MISC_EXT).cast::<u8>().wrapping_add(16)));
+pub static MISC_EXT_ERROR_CATEGORY: Category = Category::new(&VTABLE_MISC_EXT);
 
 /// `const char* MiscExtErrorCategory::name() const noexcept`
 #[export_name = "_ZNK5realm4util20MiscExtErrorCategory4nameEv"]
-pub unsafe extern "C" fn misc_ext_name(_this: *const u8) -> *const u8 {
-    b"realm.util.misc_ext\0".as_ptr()
+pub extern "C" fn misc_ext_name(_this: *const u8) -> *const c_char {
+    c"realm.util.misc_ext".as_ptr()
 }
 
-/// D2 / D1: reset the vptr, then `~error_category`.
+/// # Safety
+/// `this` must be a `MiscExtErrorCategory` that is not used again.
 #[export_name = "_ZN5realm4util20MiscExtErrorCategoryD2Ev"]
 pub unsafe extern "C" fn misc_ext_d2(this: *mut u8) {
-    *(this as *mut *const u8) = (&raw const VTABLE_MISC_EXT).cast::<u8>().wrapping_add(16);
-    error_category_d2(this);
-}
-#[export_name = "_ZN5realm4util20MiscExtErrorCategoryD1Ev"]
-pub unsafe extern "C" fn misc_ext_d1(this: *mut u8) {
-    misc_ext_d2(this)
+    // SAFETY: same contract.
+    unsafe { destroy(this, &VTABLE_MISC_EXT) }
 }
 
-/// D0: D1, then `operator delete(this, 8)`.
+/// # Safety
+/// As for [`misc_ext_d2`].
+#[export_name = "_ZN5realm4util20MiscExtErrorCategoryD1Ev"]
+pub unsafe extern "C" fn misc_ext_d1(this: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { misc_ext_d2(this) }
+}
+
+/// # Safety
+/// As for [`misc_ext_d2`], and `this` must come from `operator new`.
 #[export_name = "_ZN5realm4util20MiscExtErrorCategoryD0Ev"]
 pub unsafe extern "C" fn misc_ext_d0(this: *mut u8) {
-    misc_ext_d1(this);
-    operator_delete(this, 8);
+    // SAFETY: same contract.
+    unsafe { delete(this, &VTABLE_MISC_EXT) }
 }
 
 /// `std::string MiscExtErrorCategory::message(int) const` (sret).
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`.
 #[export_name = "_ZNK5realm4util20MiscExtErrorCategory7messageB5cxx11Ei"]
 pub unsafe extern "C-unwind" fn misc_ext_message(ret: *mut u8, _this: *const u8, value: i32) -> *mut u8 {
     let text: &[u8] = match value {
@@ -112,6 +83,7 @@ pub unsafe extern "C-unwind" fn misc_ext_message(ret: *mut u8, _this: *const u8,
         4 => b"Operation not supported",
         _ => b"",
     };
-    crate::unicode::std_string_from_bytes(ret, text);
+    // SAFETY: same contract.
+    unsafe { crate::unicode::std_string_from_bytes(ret, text) }; // Throws
     ret
 }

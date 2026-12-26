@@ -1134,9 +1134,7 @@ pub unsafe extern "C" fn copy_replication_d0(this: *mut u8) {
     operator_delete(this, L::CopyReplication_SIZE);
 }
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 #[export_name = "_ZTSN5realm5_impl15CopyReplicationE"]
 pub static COPY_REPLICATION_TYPEINFO_NAME: [u8; 32] = *b"N5realm5_impl15CopyReplicationE\0";

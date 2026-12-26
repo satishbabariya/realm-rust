@@ -22,9 +22,7 @@ use crate::abi::layout as L;
 use crate::thread::{EWB_BASE_VTABLE, TI_EWB_BASE};
 use crate::backtrace::{backtrace_capture, backtrace_d1, materialize_message};
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     fn EVP_sha1() -> *const u8;

@@ -6659,3 +6659,18 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   last one of its array, and the first word that refers to that last one is changed.
 - `ArrayMixed::find_key` and `get_key` now treat a leaf without a key slot, as old
   files have, as one without keys. C++ reads past the array there.
+
+## Unsafe cleanup: small utility files
+
+- `abi/vtable.rs` has the one `Slot` type for vtable and typeinfo words, and
+  `error_category.rs` has what the Rust subclasses of `std::error_category` share.
+- A category in a function-local static is ready at compile time. Its guard is still
+  used, because C++ registers the destructor on the first use.
+- `base64_decode` can report one byte more than `base64_decoded_size` when a '='
+  follows complete groups ("=" or "Zm9v="). C++ writes that byte, always 0, after the
+  end of the buffer. The port reports the same size and leaves the byte out.
+  `base64_decode_to_vector` then grows its vector, as `resize` does.
+- `ErrorCodes::from_string` relies on the generated table being sorted, which is now
+  checked at compile time.
+- `ObjectId` and `UUID` text is parsed and written by safe code. `ObjectId` still uses
+  `strtol`, whose result for digits that are not valid is upstream behavior.

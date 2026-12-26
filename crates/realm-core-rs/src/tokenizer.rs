@@ -26,9 +26,7 @@ use crate::cxx::{operator_new, PendingException};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::exceptions::invalid_argument_msg_c1 as invalid_argument_ctor;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZdlPvm"]

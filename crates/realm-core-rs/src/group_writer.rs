@@ -39,9 +39,7 @@ use crate::alloc_slab::{
 };
 use crate::group::get_file_format_version as group_get_file_format_version;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZdlPvm"]

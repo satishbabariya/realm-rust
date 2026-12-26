@@ -487,9 +487,7 @@ pub unsafe extern "C-unwind" fn append_to_file_logger_d0(this: *mut u8) {
     operator_delete(this, AL_SIZE);
 }
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 #[export_name = "_ZTSN5realm4util18AppendToFileLoggerE"]
 pub static APPEND_TO_FILE_LOGGER_TYPEINFO_NAME: [u8; 34] = *b"N5realm4util18AppendToFileLoggerE\0";

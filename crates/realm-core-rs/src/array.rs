@@ -1305,10 +1305,7 @@ pub unsafe extern "C" fn query_state_find_first_d0(this: *mut u8) {
 }
 
 pub(crate) mod rtti {
-    #[repr(transparent)]
-    pub struct Slot(pub *const u8);
-    // SAFETY: a slot is an immutable pointer to code or to another static.
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]

@@ -162,10 +162,7 @@ unsafe fn write_mixed<const N: usize>(ret: *mut Mixed, m_type: u32, value: Optio
     }
 }
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-// SAFETY: a slot is a constant that nothing writes to.
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 const fn word(v: i64) -> Slot {
     Slot(v as usize as *const u8)

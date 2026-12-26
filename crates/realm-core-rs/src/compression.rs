@@ -58,9 +58,7 @@ const _: () = assert!(
 
 // --- externs ---------------------------------------------------------------
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 type AllocFn = unsafe extern "C" fn(*mut u8, u32, u32) -> *mut u8;
 type FreeFn = unsafe extern "C" fn(*mut u8, *mut u8);

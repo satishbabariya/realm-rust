@@ -36,9 +36,7 @@ use crate::demangle::util_demangle;
 use crate::to_string::format as util_format;
 use crate::error_codes::error_string;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZdlPvm"]

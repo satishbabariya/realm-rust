@@ -13,42 +13,52 @@
 //! Assertions are off, so the `REALM_ASSERT`s on the returned pointer are
 //! unevaluated. `__cxa_demangle` never reports status 0 with a null result.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+use core::ptr;
+
 use crate::abi::layout as L;
+use crate::unicode::std_string_from_bytes;
 
 extern "C" {
-    fn __cxa_demangle(mangled: *const u8, buf: *mut u8, len: *mut usize, status: *mut i32) -> *mut u8;
+    fn __cxa_demangle(mangled: *const c_char, buf: *mut c_char, len: *mut usize, status: *mut i32) -> *mut c_char;
     fn free(p: *mut u8);
-    fn strlen(s: *const u8) -> usize;
 }
 
-/// `std::free`s the `__cxa_demangle` buffer when dropped, including while a
-/// C++ exception unwinds.
-struct FreeOnDrop(*mut u8);
+/// The buffer from `__cxa_demangle`, freed when dropped, also while a C++ exception
+/// unwinds.
+struct FreeOnDrop(*mut c_char);
 impl Drop for FreeOnDrop {
     fn drop(&mut self) {
-        unsafe { free(self.0) }
+        // SAFETY: the buffer comes from `malloc`, and nothing else frees it.
+        unsafe { free(self.0.cast()) }
     }
 }
 
 /// `std::string util::demangle(const std::string&)` (sret).
+///
+/// # Safety
+/// `mangled` must be a `std::string`, and `ret` writable for one.
 #[export_name = "_ZN5realm4util8demangleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn util_demangle(ret: *mut u8, mangled: *const u8) -> *mut u8 {
-    let mut status: i32 = 0;
-    let p = __cxa_demangle(*(mangled.add(L::StdString_ptr) as *const *const u8), core::ptr::null_mut(), core::ptr::null_mut(), &mut status);
-    match status {
-        0 => {
-            let owner = FreeOnDrop(p);
-            let bytes = core::slice::from_raw_parts(p, strlen(p));
-            crate::unicode::std_string_from_bytes(ret, bytes);
-            drop(owner);
-        }
-        -1 => crate::thread::throw_util_bad_alloc(),
-        _ => {
-            let bytes = core::slice::from_raw_parts(
-                *(mangled.add(L::StdString_ptr) as *const *const u8),
-                *(mangled.add(L::StdString_len) as *const usize),
-            );
-            crate::unicode::std_string_from_bytes(ret, bytes);
+    // SAFETY: a `std::string` ends with a NUL that its length does not count. With
+    // status 0, `__cxa_demangle` returns a new string.
+    unsafe {
+        let data = *mangled.add(L::StdString_ptr).cast::<*const u8>();
+        let mut status = 0;
+        let demangled = __cxa_demangle(data.cast(), ptr::null_mut(), ptr::null_mut(), &mut status);
+        match status {
+            0 => {
+                let owner = FreeOnDrop(demangled);
+                std_string_from_bytes(ret, CStr::from_ptr(owner.0).to_bytes()); // Throws
+            }
+            -1 => crate::thread::throw_util_bad_alloc(),
+            _ => {
+                let len = *mangled.add(L::StdString_len).cast::<usize>();
+                std_string_from_bytes(ret, core::slice::from_raw_parts(data, len)); // Throws
+            }
         }
     }
     ret

@@ -841,10 +841,7 @@ extern "C" {
 // Collection vtable and RTTI
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-pub struct Slot(*const u8);
-const _: () = assert!(core::mem::size_of::<Slot>() == 8);
-unsafe impl Sync for Slot {}
+use crate::abi::vtable::Slot;
 
 #[export_name = "_ZTSN5realm10CollectionE"]
 pub static TS_COLLECTION: [u8; 21] = *b"N5realm10CollectionE\0";

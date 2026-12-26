@@ -11,3 +11,4 @@ pub mod layout;
 
 pub mod array;
 pub mod decimal;
+pub mod vtable;

@@ -12,13 +12,18 @@
 //! Only sync code calls this, so no trace reaches it; history.cpp links it
 //! through object-store's dictionary.o. The unwind probe checks it.
 
-use crate::abi::layout as L;
-pub use crate::types::BinaryData;
-use crate::array_binary::get_at as array_binary_get_at;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::abi::layout as L;
+use crate::array_binary::get_at as array_binary_get_at;
+use crate::bpt::n_bptree_access;
+pub use crate::types::BinaryData;
+use crate::types::FunctionRef;
 
 const _: () = assert!(L::BPlusTreeBinary_LeafNode_NODE_BASE == 0);
 
+/// What the lambda captures.
 #[repr(C)]
 struct Capture {
     value: *mut BinaryData,
@@ -26,29 +31,37 @@ struct Capture {
 }
 
 /// The lambda's `FunctionRef` trampoline: `value = leaf->get_at(ndx, pos)`.
+///
+/// # Safety
+/// `obj` must point to a [`Capture`] of valid pointers, and `node` to an attached
+/// leaf of a binary column with more than `ndx_in_leaf` elements.
 unsafe extern "C-unwind" fn access_cb(obj: *mut u8, node: *mut u8, ndx_in_leaf: usize) {
-    let cap = &*(obj as *const Capture);
-    let leaf = node.add(L::BPlusTreeBinary_LeafNode_ARRAY_BASE);
-    *cap.value = array_binary_get_at(leaf, ndx_in_leaf, cap.pos);
+    // SAFETY: the leaf's array is inside the node object.
+    unsafe {
+        let cap = &*obj.cast::<Capture>();
+        let leaf = node.add(L::BPlusTreeBinary_LeafNode_ARRAY_BASE);
+        *cap.value = array_binary_get_at(leaf, ndx_in_leaf, cap.pos);
+    }
 }
 
-unsafe fn vfn(node: *mut u8, slot: usize) -> *const u8 {
-    let vt = *(node as *const *const u8);
-    *(vt.add(slot) as *const *const u8)
-}
-
+/// # Safety
+/// `this` must be an attached `BinaryColumn` with more than `ndx` elements, and `pos`
+/// must be valid. `*pos` must be 0 or what the last call for `ndx` left there.
 #[export_name = "_ZNK5realm12BinaryColumn6get_atEmRm"]
 pub unsafe extern "C" fn binary_column_get_at(this: *const u8, ndx: usize, pos: *mut usize) -> BinaryData {
-    let b = *(this.add(L::BPlusTreeBase_m_cached_leaf_begin) as *const usize);
-    if b <= ndx && ndx < *(this.add(L::BPlusTreeBase_m_cached_leaf_end) as *const usize) {
-        let leaf = this.add(L::BPlusTreeBinary_m_leaf_cache + L::BPlusTreeBinary_LeafNode_ARRAY_BASE);
-        return array_binary_get_at(leaf, ndx - b, pos);
+    // SAFETY: the cached leaf is attached if its range is not empty, and the root of
+    // an attached column is a live node.
+    unsafe {
+        let begin = *this.add(L::BPlusTreeBase_m_cached_leaf_begin).cast::<usize>();
+        let end = *this.add(L::BPlusTreeBase_m_cached_leaf_end).cast::<usize>();
+        if (begin..end).contains(&ndx) {
+            let leaf = this.add(L::BPlusTreeBinary_m_leaf_cache + L::BPlusTreeBinary_LeafNode_ARRAY_BASE);
+            return array_binary_get_at(leaf, ndx - begin, pos);
+        }
+        let mut value = BinaryData::NULL;
+        let mut cap = Capture { value: &mut value, pos };
+        let root = *this.add(L::BPlusTreeBase_m_root).cast::<*mut u8>();
+        n_bptree_access(root, ndx, FunctionRef { obj: (&raw mut cap).cast(), call: access_cb as *const u8 });
+        value
     }
-    let mut value = BinaryData { data: core::ptr::null(), size: 0 };
-    let mut cap = Capture { value: &mut value, pos };
-    let root = *(this.add(L::BPlusTreeBase_m_root) as *const *mut u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize, *mut u8, unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize)) =
-        core::mem::transmute(vfn(root, L::BPlusTreeNode_bptree_access_VSLOT));
-    f(root, ndx, (&mut cap as *mut Capture).cast(), access_cb);
-    value
 }

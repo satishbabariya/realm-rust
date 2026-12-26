@@ -220,9 +220,7 @@ pub unsafe extern "C-unwind" fn translate_less_critical(this: *const u8, ref_tra
 mod rtti {
     use crate::abi::layout as L;
 
-    #[repr(transparent)]
-    pub struct Slot(pub *const u8);
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]

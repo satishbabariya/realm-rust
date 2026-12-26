@@ -890,10 +890,7 @@ pub unsafe extern "C-unwind" fn store(this: *mut u8, value: *const Mixed) -> i64
 pub mod array_ref {
     use crate::abi::layout as L;
 
-    #[repr(transparent)]
-    pub struct Slot(*const u8);
-    // SAFETY: a slot is a constant that nothing writes to.
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZdlPvm"]

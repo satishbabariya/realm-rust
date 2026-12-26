@@ -429,10 +429,7 @@ pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
 // (objdump -r of .data.rel.ro._ZTVN5realm15ArrayDecimal128E in the oracle).
 // ---------------------------------------------------------------------------
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-// SAFETY: a slot is a constant that nothing writes to.
-unsafe impl Sync for Slot {}
+pub use crate::abi::vtable::Slot;
 
 /// A function symbol whose address goes in a table. Declared with no signature:
 /// only the address is used.

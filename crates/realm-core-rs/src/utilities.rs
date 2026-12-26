@@ -8,59 +8,51 @@
 //! timestamp literals in RQL, and the harness judges it by query stdout
 //! (trace `queries_ts`).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::sync::atomic::{AtomicI8, AtomicU64, Ordering};
 
 /// `signed char realm::sse_support = -1;` (written by `cpuid_init`, read inline
 /// by `sseavx<N>()` in C++ headers).
 #[export_name = "_ZN5realm11sse_supportE"]
-pub static mut SSE_SUPPORT: i8 = -1;
+pub static SSE_SUPPORT: AtomicI8 = AtomicI8::new(-1);
 
 /// `signed char realm::avx_support = -1;`
 #[export_name = "_ZN5realm11avx_supportE"]
-pub static mut AVX_SUPPORT: i8 = -1;
-
-#[inline(always)]
-unsafe fn cpuid1_ecx() -> u32 {
-    core::arch::x86_64::__cpuid(1).ecx
-}
-
-/// The `_xgetbv` helper from the anonymous namespace (GCC inline asm `xgetbv`).
-#[inline(always)]
-unsafe fn xgetbv(index: u32) -> u64 {
-    let eax: u32;
-    let edx: u32;
-    core::arch::asm!("xgetbv", in("ecx") index, out("eax") eax, out("edx") edx, options(nomem, nostack));
-    ((edx as u64) << 32) | eax as u64
-}
+pub static AVX_SUPPORT: AtomicI8 = AtomicI8::new(-1);
 
 /// `void realm::cpuid_init()`. The oracle is built with GCC, so the
 /// `!defined __clang__ && defined __GNUC__` AVX branch is compiled in.
 #[export_name = "_ZN5realm10cpuid_initEv"]
-pub unsafe extern "C" fn cpuid_init() {
-    let cret = cpuid1_ecx() as i32;
-
-    // Byte is atomic. Race can/will occur but that's fine (as in the C++).
-    if cret & 0x100000 != 0 {
-        // SSE 4.2
-        SSE_SUPPORT = 1;
-    } else if cret & 0x1 != 0 {
-        // SSE 3
-        SSE_SUPPORT = 0;
+pub extern "C" fn cpuid_init() {
+    let has = {
+        let features = core::arch::x86_64::__cpuid(1).ecx;
+        move |bit: u32| features & (1 << bit) != 0
+    };
+    let sse = if has(20) {
+        1 // SSE 4.2
+    } else if has(0) {
+        0 // SSE 3
     } else {
-        SSE_SUPPORT = -2;
-    }
+        -2
+    };
+    // Threads can race here, but they all store the same values.
+    SSE_SUPPORT.store(sse, Ordering::Relaxed);
 
-    let mut avx_supported = false;
-    let os_uses_xsave_xrstore = cret & (1 << 27) != 0;
-    let cpu_avx_support = cret & (1 << 28) != 0;
-    if os_uses_xsave_xrstore && cpu_avx_support {
-        // Check if the OS will save the YMM registers
-        let xcr_feature_mask = xgetbv(0); // _XCR_XFEATURE_ENABLED_MASK
-        avx_supported = (xcr_feature_mask & 0x6) != 0;
-    }
-
-    AVX_SUPPORT = if avx_supported { 0 } else { -1 };
+    let os_uses_xsave_xrstore = has(27);
+    let cpu_avx_support = has(28);
+    // The OS must also save the YMM registers.
+    let avx = os_uses_xsave_xrstore && cpu_avx_support && {
+        let mask: u32;
+        // SAFETY: the OS has enabled `xgetbv`, and register 0 always exists.
+        unsafe {
+            core::arch::asm!("xgetbv", in("ecx") 0, out("eax") mask, out("edx") _, options(nomem, nostack));
+        }
+        mask & 0x6 != 0
+    };
     // 1 is reserved for AVX2
+    AVX_SUPPORT.store(if avx { 0 } else { -1 }, Ordering::Relaxed);
 }
 
 static A_POPCOUNT_BITS: [u8; 256] = {
@@ -130,9 +122,9 @@ pub struct FastRand {
 
 /// `uint64_t realm::FastRand::operator()(uint64_t max)`
 #[export_name = "_ZN5realm8FastRandclEm"]
-pub unsafe extern "C" fn fast_rand_call(this: *mut FastRand, max: u64) -> u64 {
-    let x = xorshift((*this).m_state);
-    (*this).m_state = x;
+pub extern "C" fn fast_rand_call(this: &mut FastRand, max: u64) -> u64 {
+    let x = xorshift(this.m_state);
+    this.m_state = x;
     scale(x, max)
 }
 
@@ -160,25 +152,25 @@ pub struct Tm {
 }
 const _: () = assert!(core::mem::size_of::<Tm>() == 56);
 
-extern "C" {
-    fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> i32;
-    fn timegm(tm: *mut Tm) -> i64;
+unsafe extern "C" {
+    safe fn nanosleep(req: &Timespec, rem: Option<&mut Timespec>) -> i32;
+    safe fn timegm(tm: &mut Tm) -> i64;
 }
 
 /// `void realm::millisleep(unsigned long milliseconds)`
 #[export_name = "_ZN5realm10millisleepEm"]
-pub unsafe extern "C" fn millisleep(milliseconds: u64) {
+pub extern "C" fn millisleep(milliseconds: u64) {
     let secs = milliseconds / 1000;
     let ms = milliseconds % 1000;
     let ts = Timespec { tv_sec: secs as i64, tv_nsec: (ms * 1000 * 1000) as i64 };
-    nanosleep(&ts, core::ptr::null_mut());
+    nanosleep(&ts, None);
 }
 
 /// `int64_t realm::platform_timegm(tm time)`. `tm` is 56 bytes, so it is passed
 /// in memory (the same as `byval` in the SysV ABI). Note the C++ truncation to
 /// `int32_t` ("unix_time comes as a int32_t"), mirrored here.
 #[export_name = "_ZN5realm15platform_timegmE2tm"]
-pub unsafe extern "C" fn platform_timegm(mut time: Tm) -> i64 {
+pub extern "C" fn platform_timegm(mut time: Tm) -> i64 {
     let unix_time = timegm(&mut time);
     unix_time as i32 as i64
 }
@@ -197,7 +189,7 @@ mod tests {
     #[test]
     fn fastrand_scale_full_range() {
         let mut r = FastRand { m_state: 1 };
-        let a = unsafe { fast_rand_call(&mut r, u64::MAX) };
+        let a = fast_rand_call(&mut r, u64::MAX);
         assert_eq!(a, xorshift(1).wrapping_mul(XORSHIFT_MUL) % u64::MAX);
     }
 }

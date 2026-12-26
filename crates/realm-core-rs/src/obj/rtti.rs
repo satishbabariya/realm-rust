@@ -13,10 +13,7 @@ use crate::query::arrays::{
     need_spec as array_payload_need_spec, set_spec as array_payload_set_spec,
 };
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
-const _: () = assert!(core::mem::size_of::<Slot>() == 8);
+pub use crate::abi::vtable::Slot;
 
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]

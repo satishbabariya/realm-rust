@@ -308,9 +308,7 @@ pub unsafe extern "C" fn array_payload_d0(this: *mut u8) {
 }
 
 mod rtti {
-    #[repr(transparent)]
-    pub struct Slot(*const u8);
-    unsafe impl Sync for Slot {}
+    pub use crate::abi::vtable::Slot;
 
     use crate::query::arrays::{need_spec as need_spec_, set_spec as set_spec_};
 

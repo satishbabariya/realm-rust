@@ -24,10 +24,7 @@ const ARG_VALUE: usize = 40;
 const SLOT_ASSIGN: usize = 2;
 const SLOT_EXPECTS_VALUE: usize = 3;
 
-#[repr(transparent)]
-pub struct Slot(*const u8);
-unsafe impl Sync for Slot {}
-const _: () = assert!(core::mem::size_of::<Slot>() == 8);
+pub use crate::abi::vtable::Slot;
 
 /// `std::string_view` as passed in two registers (len, ptr).
 #[repr(C)]
