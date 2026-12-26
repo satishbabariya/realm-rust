@@ -9,8 +9,14 @@
 //! the `std::runtime_error` is libstdc++'s own, so its copy-on-write
 //! message allocates exactly as the C++'s does.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::{offset_of, size_of};
+
 use crate::cxx::{operator_delete, PendingException};
-use crate::serializer::{s_append, s_bytes, s_ptr, string_reserve};
+use crate::libstdcxx::StdString;
+use crate::serializer::{s_append, string_reserve};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 core::arch::global_asm!(include_str!("rtti.s"), options(att_syntax));
@@ -75,45 +81,110 @@ extern "C-unwind" {
     fn runtime_error_c1_string(this: *mut u8, what: *const u8);
 }
 
-const EX_M: usize = 16;
-const EX_SIZE: usize = 32;
-const PARSE_ERROR_BYTE: usize = 32;
-const PARSE_ERROR_SIZE: usize = 40;
+/// `std::runtime_error`: the vptr and the copy-on-write message.
+#[repr(C)]
+struct RuntimeError([u64; 2]);
+/// `nlohmann::detail::exception`: `std::exception` (the vptr), `int id`,
+/// then the `std::runtime_error m` holding the message.
+#[repr(C)]
+struct JsonException {
+    vptr: *const u8,
+    id: i32,
+    m: RuntimeError,
+}
+/// `nlohmann::detail::parse_error`: the exception, then `std::size_t byte`.
+#[repr(C)]
+struct ParseError {
+    base: JsonException,
+    byte: usize,
+}
+const EX_SIZE: usize = size_of::<JsonException>();
+const PARSE_ERROR_SIZE: usize = size_of::<ParseError>();
+const BSON_ERROR_SIZE: usize = size_of::<RuntimeError>();
+const _: () = assert!(offset_of!(JsonException, id) == 8);
+const _: () = assert!(offset_of!(JsonException, m) == 16);
+const _: () = assert!(EX_SIZE == 32);
+const _: () = assert!(offset_of!(ParseError, byte) == 32);
+const _: () = assert!(PARSE_ERROR_SIZE == 40);
+
+/// The address point of a vtable symbol (past offset-to-top and typeinfo).
+fn address_point(tv: *const u8) -> *const u8 {
+    tv.wrapping_add(16)
+}
+fn m_of(this: *mut u8) -> *mut u8 {
+    this.wrapping_add(offset_of!(JsonException, m))
+}
 
 // --- nlohmann::detail::exception and subclasses ------------------------------
 
+/// # Safety
+///
+/// `this` points to a constructed json exception, not used again.
 #[export_name = "_ZN8nlohmann16json_abi_v3_11_26detail9exceptionD2Ev"]
 pub unsafe extern "C" fn json_exception_d2(this: *mut u8) {
-    runtime_error_d2(this.add(EX_M));
-    std_exception_d2(this);
+    // SAFETY: the caller guarantees `this` is a constructed exception: the
+    // member, then the base, are destroyed.
+    unsafe {
+        runtime_error_d2(m_of(this));
+        std_exception_d2(this);
+    }
 }
+/// # Safety
+///
+/// As [`json_exception_d2`].
 #[export_name = "_ZN8nlohmann16json_abi_v3_11_26detail9exceptionD1Ev"]
 pub unsafe extern "C" fn json_exception_d1(this: *mut u8) {
-    json_exception_d2(this)
+    // SAFETY: the caller's guarantee.
+    unsafe { json_exception_d2(this) }
 }
+/// # Safety
+///
+/// `this` is a heap json exception of `EX_SIZE` bytes, not used again.
 #[export_name = "_ZN8nlohmann16json_abi_v3_11_26detail9exceptionD0Ev"]
 pub unsafe extern "C" fn json_exception_d0(this: *mut u8) {
-    json_exception_d2(this);
-    operator_delete(this, EX_SIZE);
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        json_exception_d2(this);
+        operator_delete(this, EX_SIZE);
+    }
 }
+/// # Safety
+///
+/// `this` points to a constructed json exception.
 #[export_name = "_ZNK8nlohmann16json_abi_v3_11_26detail9exception4whatEv"]
 pub unsafe extern "C" fn json_exception_what(this: *const u8) -> *const u8 {
-    runtime_error_what(this.add(EX_M))
+    // SAFETY: the caller guarantees `this`, so `m` is a constructed
+    // `std::runtime_error`.
+    unsafe { runtime_error_what(m_of(this.cast_mut())) }
 }
 macro_rules! subclass_dtors {
     ($($d2:ident $d1:ident $d0:ident $s2:literal $s1:literal $s0:literal $size:expr;)*) => {$(
+        /// # Safety
+        ///
+        /// `this` points to a constructed exception, not used again.
         #[export_name = $s2]
         pub unsafe extern "C" fn $d2(this: *mut u8) {
-            json_exception_d2(this)
+            // SAFETY: the caller's guarantee.
+            unsafe { json_exception_d2(this) }
         }
+        /// # Safety
+        ///
+        /// `this` points to a constructed exception, not used again.
         #[export_name = $s1]
         pub unsafe extern "C" fn $d1(this: *mut u8) {
-            json_exception_d2(this)
+            // SAFETY: the caller's guarantee.
+            unsafe { json_exception_d2(this) }
         }
+        /// # Safety
+        ///
+        /// `this` is a heap exception of this class's size, not used again.
         #[export_name = $s0]
         pub unsafe extern "C" fn $d0(this: *mut u8) {
-            json_exception_d2(this);
-            operator_delete(this, $size);
+            // SAFETY: the caller's guarantee.
+            unsafe {
+                json_exception_d2(this);
+                operator_delete(this, $size);
+            }
         }
     )*};
 }
@@ -134,73 +205,111 @@ subclass_dtors! {
 
 // --- message construction ----------------------------------------------------
 
+/// Storage for one `std::string`, aligned as the C++ object.
+#[repr(C, align(8))]
+struct StringBuf([u8; 32]);
+const _: () = assert!(size_of::<StringBuf>() == size_of::<StdString>());
+
 /// A `std::string` built in place, destroyed when dropped only once armed
 /// (so a constructor that throws leaves nothing to destroy). Never moved
 /// after it is built.
-pub(crate) struct Slot([u64; 4], pub(crate) bool);
+pub(crate) struct Slot(StringBuf, pub(crate) bool);
 impl Slot {
     pub(crate) const fn new() -> Slot {
-        Slot([0; 4], false)
+        Slot(StringBuf([0; 32]), false)
     }
     pub(crate) fn p(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
+        (&raw mut self.0).cast()
     }
-    pub(crate) fn arm(&mut self) {
+    /// Marks the slot as holding a string that something built at `p()`.
+    ///
+    /// # Safety
+    ///
+    /// A `std::string` was constructed at `p()` since the slot was last
+    /// disposed, and the slot has not moved since.
+    pub(crate) unsafe fn arm(&mut self) {
         self.1 = true;
     }
     /// `std::string(bytes)` in place, then armed.
-    pub(crate) unsafe fn build(&mut self, bytes: &[u8]) {
-        std_string_from_bytes(self.p(), bytes);
-        self.arm();
+    pub(crate) fn build(&mut self, bytes: &[u8]) {
+        self.dispose();
+        // SAFETY: the slot holds no string, so `p()` is free storage for one.
+        unsafe { std_string_from_bytes(self.p(), bytes) };
+        self.1 = true;
     }
-    pub(crate) unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        s_bytes(self.0.as_ptr().cast())
+    /// The string's bytes; empty until armed.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        if !self.1 {
+            return &[];
+        }
+        // SAFETY: an armed slot holds a constructed string (see `arm`).
+        unsafe { &*(&raw const self.0).cast::<StdString>() }.as_bytes()
+    }
+    /// The string's data pointer (`c_str()`); armed slots only.
+    fn c_str(&self) -> *const u8 {
+        self.bytes().as_ptr()
     }
     /// Destroy now (in place).
-    pub(crate) unsafe fn dispose(&mut self) {
+    pub(crate) fn dispose(&mut self) {
         if self.1 {
             self.1 = false;
-            std_string_dispose(self.p());
+            // SAFETY: an armed slot holds a constructed string, destroyed once.
+            unsafe { std_string_dispose(self.p()) };
         }
     }
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        unsafe { self.dispose() }
+        self.dispose()
     }
 }
 
 /// A `std::string` temporary, disposed when dropped. A local string points
 /// into itself, so it is always built in place (see `Temp::unbuilt`) and
 /// never moved.
-pub(crate) struct Temp([u64; 4]);
+pub(crate) struct Temp(StringBuf);
 impl Temp {
     pub(crate) fn p(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
+        (&raw mut self.0).cast()
     }
-    pub(crate) unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        s_bytes(self.0.as_ptr().cast())
+    /// The string's bytes.
+    ///
+    /// # Safety
+    ///
+    /// A string was built at `p()` and the `Temp` has not moved since.
+    pub(crate) unsafe fn bytes(&self) -> &[u8] {
+        // SAFETY: the caller guarantees a constructed string.
+        unsafe { &*(&raw const self.0).cast::<StdString>() }.as_bytes()
+    }
+    /// Storage for a string that `concat` (or another constructor) builds in
+    /// place before the value can be dropped.
+    pub(crate) const fn unbuilt() -> Temp {
+        Temp(StringBuf([0; 32]))
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
+        // SAFETY: every `Temp` is built in place right after `unbuilt()`,
+        // before anything can unwind, and is dropped once.
         unsafe { std_string_dispose(self.p()) }
-    }
-}
-impl Temp {
-    /// Storage for a string that `concat` (or another constructor) builds in
-    /// place before the value can be dropped.
-    pub(crate) const fn unbuilt() -> Temp {
-        Temp([0; 4])
     }
 }
 
 /// nlohmann's `concat(args...)`: reserve the total, then append each.
+///
+/// # Safety
+///
+/// `out` points to writable storage for one `std::string`, holding nothing
+/// to destroy; none of `parts` lies in it.
 pub(crate) unsafe fn concat(out: *mut u8, parts: &[&[u8]]) {
-    std_string_from_bytes(out, b"");
-    string_reserve(out, parts.iter().map(|p| p.len()).sum());
-    for p in parts {
-        s_append(out, p);
+    // SAFETY: the caller's guarantee; the string is constructed first, then
+    // grown and appended to.
+    unsafe {
+        std_string_from_bytes(out, b"");
+        string_reserve(out, parts.iter().map(|p| p.len()).sum());
+        for p in parts {
+            s_append(out, p);
+        }
     }
 }
 
@@ -219,10 +328,10 @@ fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
 }
 
 /// `exception::create`'s `w = concat(name(ename, id), diagnostics(nullptr),
-/// what_arg)` into the uninitialized `w`: the arguments are built right to
-/// left (`diagnostics`' empty string, the `ename` string, the name) and
+/// what_arg)` into the slot `w`: the arguments are built right to left
+/// (`diagnostics`' empty string, the `ename` string, the name) and
 /// destroyed at the end of the statement.
-unsafe fn create_what(w: *mut u8, ename: &[u8], id: u64, what_arg: &[u8]) {
+fn create_what(w: &mut Slot, ename: &[u8], id: u64, what_arg: &[u8]) {
     let mut diag = Slot::new();
     diag.build(b"");
     let mut en = Slot::new();
@@ -231,10 +340,18 @@ unsafe fn create_what(w: *mut u8, ename: &[u8], id: u64, what_arg: &[u8]) {
     {
         let mut buf = [0u8; 20];
         let ids = utoa(id, &mut buf);
-        concat(name.p(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
-        name.arm();
+        // SAFETY: `name` is empty slot storage that stays put; the parts
+        // live elsewhere. It is armed once `concat` has built it.
+        unsafe {
+            concat(name.p(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
+            name.arm();
+        }
     }
-    concat(w, &[name.bytes(), diag.bytes(), what_arg]);
+    // SAFETY: as above, for `w`.
+    unsafe {
+        concat(w.p(), &[name.bytes(), diag.bytes(), what_arg]);
+        w.arm();
+    }
     name.dispose();
     en.dispose();
     diag.dispose();
@@ -242,70 +359,115 @@ unsafe fn create_what(w: *mut u8, ename: &[u8], id: u64, what_arg: &[u8]) {
 
 /// `JSON_THROW(type_error::create(id, what_arg, nullptr))`: the exception
 /// object is built in place (the prvalue initializes it).
-pub(crate) unsafe fn throw_type_error(id: u64, what_arg: &[u8]) -> ! {
-    throw_simple(&TYPE_ERROR_TV, &TYPE_ERROR_TI, type_error_d1, b"type_error", id, what_arg)
+pub(crate) fn throw_type_error(id: u64, what_arg: &[u8]) -> ! {
+    // SAFETY: the vtable and typeinfo are type_error's, `type_error_d1` its
+    // destructor, and `EX_SIZE` its size.
+    unsafe { throw_simple(&raw const TYPE_ERROR_TV, &raw const TYPE_ERROR_TI, type_error_d1, b"type_error", id, what_arg) }
 }
+/// # Safety
+///
+/// `tv`, `ti` and `d1` are the vtable, typeinfo and complete destructor of
+/// one json exception class of `EX_SIZE` bytes.
 unsafe fn throw_simple(
-    tv: &u8,
-    ti: &u8,
+    tv: *const u8,
+    ti: *const u8,
     d1: unsafe extern "C" fn(*mut u8),
     ename: &[u8],
     id: u64,
     what_arg: &[u8],
 ) -> ! {
-    let ex = PendingException::new(EX_SIZE);
+    // SAFETY: `__cxa_allocate_exception` has no precondition.
+    let ex = unsafe { PendingException::new(EX_SIZE) };
     let mut w = Slot::new();
-    create_what(w.p(), ename, id, what_arg);
-    w.arm();
-    let p = ex.ptr();
-    runtime_error_c1(p.add(EX_M), s_ptr(w.p()));
-    (p as *mut *const u8).write((tv as *const u8).add(16));
-    (p.add(8) as *mut i32).write(id as i32);
+    create_what(&mut w, ename, id, what_arg);
+    let p = ex.ptr().cast::<JsonException>();
+    // SAFETY: `p` is fresh exception storage of `EX_SIZE` bytes: the
+    // runtime_error member is built from the message, then the vptr and id
+    // are set, completing the object before it is thrown.
+    unsafe {
+        runtime_error_c1(m_of(p.cast()), w.c_str());
+        (&raw mut (*p).vptr).write(address_point(tv));
+        (&raw mut (*p).id).write(id as i32);
+    }
     w.dispose();
-    ex.throw(ti, d1)
+    // SAFETY: the caller guarantees `ti` and `d1` match the object.
+    unsafe { ex.throw(ti, d1) }
 }
 
 /// `JSON_THROW(ex)` for a `parse_error` (or `out_of_range`) the parser built
 /// as a local: the thrown object is a copy (the `std::runtime_error` copy
 /// shares the message). `m` is the local's `std::runtime_error`.
+///
+/// # Safety
+///
+/// `m` points to a constructed `std::runtime_error`.
 pub(crate) unsafe fn throw_parse_error_copy(id: i32, m: *const u8, byte: usize) -> ! {
-    let ex = PendingException::new(PARSE_ERROR_SIZE);
-    let p = ex.ptr();
-    runtime_error_copy(p.add(EX_M), m);
-    (p as *mut *const u8).write((&PARSE_ERROR_TV as *const u8).add(16));
-    (p.add(8) as *mut i32).write(id);
-    (p.add(PARSE_ERROR_BYTE) as *mut usize).write(byte);
-    ex.throw(&PARSE_ERROR_TI, parse_error_d1)
+    // SAFETY: `__cxa_allocate_exception` has no precondition.
+    let ex = unsafe { PendingException::new(PARSE_ERROR_SIZE) };
+    let p = ex.ptr().cast::<ParseError>();
+    // SAFETY: `p` is fresh exception storage for a parse_error; the caller
+    // guarantees `m`. The object is complete before it is thrown with
+    // parse_error's typeinfo and destructor.
+    unsafe {
+        runtime_error_copy(m_of(p.cast()), m);
+        (&raw mut (*p).base.vptr).write(address_point(&raw const PARSE_ERROR_TV));
+        (&raw mut (*p).base.id).write(id);
+        (&raw mut (*p).byte).write(byte);
+        ex.throw(&raw const PARSE_ERROR_TI, parse_error_d1)
+    }
 }
+/// # Safety
+///
+/// `m` points to a constructed `std::runtime_error`.
 pub(crate) unsafe fn throw_out_of_range_copy(id: i32, m: *const u8) -> ! {
-    let ex = PendingException::new(EX_SIZE);
-    let p = ex.ptr();
-    runtime_error_copy(p.add(EX_M), m);
-    (p as *mut *const u8).write((&OUT_OF_RANGE_TV as *const u8).add(16));
-    (p.add(8) as *mut i32).write(id);
-    ex.throw(&OUT_OF_RANGE_TI, out_of_range_d1)
+    // SAFETY: `__cxa_allocate_exception` has no precondition.
+    let ex = unsafe { PendingException::new(EX_SIZE) };
+    let p = ex.ptr().cast::<JsonException>();
+    // SAFETY: as in `throw_parse_error_copy`, for out_of_range.
+    unsafe {
+        runtime_error_copy(m_of(p.cast()), m);
+        (&raw mut (*p).vptr).write(address_point(&raw const OUT_OF_RANGE_TV));
+        (&raw mut (*p).id).write(id);
+        ex.throw(&raw const OUT_OF_RANGE_TI, out_of_range_d1)
+    }
 }
 
 // --- BsonError ---------------------------------------------------------------
 
+/// # Safety
+///
+/// `this` points to a constructed `BsonError`, not used again.
 unsafe extern "C" fn bson_error_d1(this: *mut u8) {
-    runtime_error_d2(this);
+    // SAFETY: the caller's guarantee; a BsonError is a runtime_error.
+    unsafe { runtime_error_d2(this) };
 }
+/// # Safety
+///
+/// `this` is a heap `BsonError`, not used again.
 unsafe extern "C" fn bson_error_d0(this: *mut u8) {
-    runtime_error_d2(this);
-    operator_delete(this, 16);
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        runtime_error_d2(this);
+        operator_delete(this, BSON_ERROR_SIZE);
+    }
 }
 
 /// `throw BsonError(msg)`: the `std::string` parameter is built from the
 /// literal, `std::runtime_error(const std::string&)` copies it, and the
 /// parameter is destroyed before the throw.
-pub(crate) unsafe fn throw_bson_error(msg: &[u8]) -> ! {
-    let ex = PendingException::new(16);
+pub(crate) fn throw_bson_error(msg: &[u8]) -> ! {
+    // SAFETY: `__cxa_allocate_exception` has no precondition.
+    let ex = unsafe { PendingException::new(BSON_ERROR_SIZE) };
     let mut s = Slot::new();
     s.build(msg);
     let p = ex.ptr();
-    runtime_error_c1_string(p, s.p());
-    (p as *mut *const u8).write((&realm_bson_BsonError_tv as *const u8).add(16));
-    s.dispose();
-    ex.throw(&realm_bson_BsonError_ti, bson_error_d1)
+    // SAFETY: `p` is fresh exception storage for a BsonError; it is built
+    // from the constructed string in `s`, then given BsonError's vptr, and
+    // thrown with its typeinfo and destructor.
+    unsafe {
+        runtime_error_c1_string(p, s.p());
+        p.cast::<*const u8>().write(address_point(&raw const realm_bson_BsonError_tv));
+        s.dispose();
+        ex.throw(&raw const realm_bson_BsonError_ti, bson_error_d1)
+    }
 }
