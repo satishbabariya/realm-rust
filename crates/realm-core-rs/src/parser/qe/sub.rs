@@ -1,5 +1,15 @@
 //! Virtual calls on `Subexpr` and `Expression` objects (the slot offsets
 //! from the oracle vtables), and a `ValueBase` local.
+//!
+//! ## Pointer terms
+//!
+//! A *live expression* is a constructed C++ `Subexpr` (or `Expression`)
+//! object that is not destroyed: its vptr is the address point of a vtable
+//! whose slots have the signatures these wrappers call them with (the slot
+//! offsets are asserted against the oracle's layout).
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::array_mixed::Mixed;
 use crate::query_engine::{rd, TableRef};
@@ -32,12 +42,23 @@ const _: () = {
     assert!(L::Expression_set_base_table_VSLOT == 0x20 && L::Expression_description_VSLOT == 0x40);
 };
 
+/// The function in slot `off` of `obj`'s vtable.
+///
+/// # Safety
+///
+/// `obj` is a live expression and `off` one of its vtable's slots.
 #[inline]
 pub(crate) unsafe fn slot(obj: *const u8, off: usize) -> *const () {
-    let vt: *const u8 = rd(obj, 0);
-    rd(vt, off)
+    // SAFETY: the caller guarantees `obj` has a vptr and `off` is a slot.
+    unsafe {
+        let vt: *const u8 = rd(obj, 0);
+        rd(vt, off)
+    }
 }
 
+/// Calls slot `$off` of `$obj` with the given signature. Used inside an
+/// `unsafe` block whose caller guarantees `$obj` is a live expression and
+/// the arguments are valid for that virtual function.
 macro_rules! vcall {
     ($obj:expr, $off:expr, fn($($t:ty),*) $(-> $r:ty)?, $($a:expr),*) => {{
         let f: unsafe extern "C-unwind" fn($($t),*) $(-> $r)? = core::mem::transmute(slot($obj, $off));
@@ -45,69 +66,198 @@ macro_rules! vcall {
     }};
 }
 
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_clone(e: *const u8) -> *mut u8 {
-    let mut p: *mut u8 = core::ptr::null_mut();
-    vcall!(e, S_CLONE, fn(*mut *mut u8, *const u8) -> *mut *mut u8, &mut p, e);
-    p
-}
-/// `delete e` (the deleting destructor), if not null.
-pub(crate) unsafe fn s_delete(e: *mut u8) {
-    if !e.is_null() {
-        vcall!(e, 8, fn(*mut u8), e);
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        let mut p: *mut u8 = core::ptr::null_mut();
+        vcall!(e, S_CLONE, fn(*mut *mut u8, *const u8) -> *mut *mut u8, &mut p, e);
+        p
     }
 }
+/// `delete e` (the deleting destructor), if not null.
+///
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
+pub(crate) unsafe fn s_delete(e: *mut u8) {
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        if !e.is_null() {
+            vcall!(e, 8, fn(*mut u8), e);
+        }
+    }
+}
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_set_base_table(e: *mut u8, t: TableRef) {
-    vcall!(e, S_SET_BASE_TABLE, fn(*mut u8, TableRef), e, t)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_SET_BASE_TABLE, fn(*mut u8, TableRef), e, t)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_description(ret: *mut u8, e: *const u8, state: *mut u8) {
-    vcall!(e, S_DESCRIPTION, fn(*mut u8, *const u8, *mut u8) -> *mut u8, ret, e, state);
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_DESCRIPTION, fn(*mut u8, *const u8, *mut u8) -> *mut u8, ret, e, state);
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_set_cluster(e: *mut u8, c: *const u8) {
-    vcall!(e, S_SET_CLUSTER, fn(*mut u8, *const u8), e, c)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_SET_CLUSTER, fn(*mut u8, *const u8), e, c)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_get_base_table(e: *const u8) -> TableRef {
-    vcall!(e, S_GET_BASE_TABLE, fn(*const u8) -> TableRef, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_GET_BASE_TABLE, fn(*const u8) -> TableRef, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_collect_dependencies(e: *const u8, v: *mut u8) {
-    vcall!(e, S_COLLECT_DEPENDENCIES, fn(*const u8, *mut u8), e, v)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_COLLECT_DEPENDENCIES, fn(*const u8, *mut u8), e, v)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_has_constant_evaluation(e: *const u8) -> bool {
-    vcall!(e, S_HAS_CONSTANT_EVALUATION, fn(*const u8) -> bool, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_HAS_CONSTANT_EVALUATION, fn(*const u8) -> bool, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_has_single_value(e: *const u8) -> bool {
-    vcall!(e, S_HAS_SINGLE_VALUE, fn(*const u8) -> bool, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_HAS_SINGLE_VALUE, fn(*const u8) -> bool, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_has_multiple_values(e: *const u8) -> bool {
-    vcall!(e, S_HAS_MULTIPLE_VALUES, fn(*const u8) -> bool, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_HAS_MULTIPLE_VALUES, fn(*const u8) -> bool, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_has_search_index(e: *const u8) -> bool {
-    vcall!(e, S_HAS_SEARCH_INDEX, fn(*const u8) -> bool, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_HAS_SEARCH_INDEX, fn(*const u8) -> bool, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_has_indexes_in_link_map(e: *const u8) -> bool {
-    vcall!(e, S_HAS_INDEXES_IN_LINK_MAP, fn(*const u8) -> bool, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_HAS_INDEXES_IN_LINK_MAP, fn(*const u8) -> bool, e)
+    }
 }
 /// `std::vector<ObjKey> find_all(Mixed) const` into `ret` (three words).
+///
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_find_all(ret: *mut u8, e: *const u8, m: Mixed) {
-    vcall!(e, S_FIND_ALL, fn(*mut u8, *const u8, Mixed) -> *mut u8, ret, e, m);
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_FIND_ALL, fn(*mut u8, *const u8, Mixed) -> *mut u8, ret, e, m);
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_get_target_table(e: *const u8) -> TableRef {
-    vcall!(e, S_GET_TARGET_TABLE, fn(*const u8) -> TableRef, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_GET_TARGET_TABLE, fn(*const u8) -> TableRef, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_get_type(e: *const u8) -> i32 {
-    vcall!(e, S_GET_TYPE, fn(*const u8) -> i32, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_GET_TYPE, fn(*const u8) -> i32, e)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_evaluate(e: *mut u8, index: *mut u8, dest: *mut u8) {
-    vcall!(e, S_EVALUATE, fn(*mut u8, *mut u8, *mut u8), e, index, dest)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_EVALUATE, fn(*mut u8, *mut u8, *mut u8), e, index, dest)
+    }
 }
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_get_mixed(e: *const u8) -> Mixed {
-    let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-    vcall!(e, S_GET_MIXED, fn(*mut Mixed, *const u8) -> *mut Mixed, &mut m, e);
-    m
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
+        vcall!(e, S_GET_MIXED, fn(*mut Mixed, *const u8) -> *mut Mixed, &mut m, e);
+        m
+    }
 }
 /// `util::Optional<ExpressionComparisonType>` as returned in a register: the
 /// value in the low byte, engaged in the next.
+///
+/// # Safety
+///
+/// `e` is a live expression, and the other arguments are valid for the
+/// virtual function (output storage writable and free).
 pub(crate) unsafe fn s_get_comparison_type(e: *const u8) -> u16 {
-    vcall!(e, S_GET_COMPARISON_TYPE, fn(*const u8) -> u16, e)
+    // SAFETY: the caller guarantees the expression and the arguments.
+    unsafe {
+        vcall!(e, S_GET_COMPARISON_TYPE, fn(*const u8) -> u16, e)
+    }
 }
 
 /// A `ValueBase` on the Rust stack. It points into itself once built, so it
@@ -119,8 +269,16 @@ impl LocalVb {
         LocalVb([0; VB_BYTES], false)
     }
     /// `ValueBase()` in place.
+    ///
+    /// # Safety
+    ///
+    /// The local is not moved while the value is used (it points into
+    /// itself), and `init` is called once.
     pub(crate) unsafe fn init(&mut self) -> *mut u8 {
-        vb_default(self.0.as_mut_ptr());
+        assert!(!self.1);
+        // SAFETY: the storage is 8-byte aligned and holds nothing; the
+        // caller keeps it in place.
+        unsafe { vb_default(self.0.as_mut_ptr()) };
         self.1 = true;
         self.0.as_mut_ptr()
     }
@@ -128,6 +286,8 @@ impl LocalVb {
 impl Drop for LocalVb {
     fn drop(&mut self) {
         if self.1 {
+            // SAFETY: the value was constructed by `init`; `dealloc` only
+            // frees an array it allocated and never reads the cache.
             unsafe { vb_dealloc(self.0.as_mut_ptr()) }
         }
     }
