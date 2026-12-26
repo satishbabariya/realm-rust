@@ -36,28 +36,17 @@ pub(crate) mod columns;
 pub(crate) mod dictionary;
 pub(crate) mod link_map;
 mod rtti;
+pub(crate) mod value_base;
 
 pub(crate) use link_map::*;
 pub(crate) use rtti::*;
+pub(crate) use value_base::*;
 pub(crate) use crate::serializer::{describe_columns, describe_expression_type};
 pub(crate) use crate::table_ref::const_table_ref_arrow;
 
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
-
-// ValueBase: from-list flag, eight inline QueryValues, the value pointer,
-// the size and the sorted flag.
-pub(crate) const VB_FROM_LIST: usize = L::ValueBase_m_from_list;
-pub(crate) const VB_CACHE: usize = L::ValueBase_m_cache;
-pub(crate) const VB_FIRST: usize = L::ValueBase_m_first;
-pub(crate) const VB_SIZE: usize = L::ValueBase_m_size;
-pub(crate) const VB_SORTED: usize = L::ValueBase_m_sorted;
-pub(crate) const VB_BYTES: usize = L::ValueBase_SIZE;
-pub(crate) const VB_PREALLOC: usize = 8;
-pub(crate) const QV_SIZE: usize = L::QueryValue_SIZE;
-const _: () = assert!(VB_FROM_LIST == 0 && VB_CACHE == 8 && VB_FIRST == 200 && VB_SIZE == 208);
-const _: () = assert!(VB_SORTED == 216 && VB_BYTES == 224 && QV_SIZE == 24 && L::Mixed_SIZE == 24);
 
 // Value<int64_t>: the Subexpr vptr, ValueBase, then the comparison type in
 // ValueBase's tail padding.
@@ -186,20 +175,6 @@ impl NewGuard {
 }
 
 // ---------------------------------------------------------------------------
-// externs
-// ---------------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_Znam"]
-    fn operator_new_array(n: usize) -> *mut u8;
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
-    #[link_name = "__cxa_throw_bad_array_new_length"]
-    fn throw_bad_array_new_length() -> !;
-}
-
-// ---------------------------------------------------------------------------
 // std::string operator+
 // ---------------------------------------------------------------------------
 
@@ -216,129 +191,6 @@ pub(crate) unsafe fn s_plus_rr(ret: *mut u8, lhs: *mut u8, rhs: *mut u8) {
     } else {
         s_append(lhs, s_bytes(rhs));
         s_move_construct(ret, lhs);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ValueBase
-// ---------------------------------------------------------------------------
-
-#[inline]
-pub(crate) unsafe fn vb_first(vb: *const u8) -> *mut u8 {
-    rd(vb, VB_FIRST)
-}
-#[inline]
-pub(crate) unsafe fn vb_size(vb: *const u8) -> usize {
-    rd(vb, VB_SIZE)
-}
-#[inline]
-pub(crate) unsafe fn vb_from_list(vb: *const u8) -> bool {
-    rd::<u8>(vb, VB_FROM_LIST) != 0
-}
-#[inline]
-pub(crate) unsafe fn vb_at(vb: *const u8, i: usize) -> *mut u8 {
-    vb_first(vb).add(i * QV_SIZE)
-}
-
-/// `ValueBase()`: eight null values, `m_first` on the cache, one value.
-pub(crate) unsafe fn vb_default(vb: *mut u8) {
-    for i in 0..VB_PREALLOC {
-        wr::<u32>(vb, VB_CACHE + i * QV_SIZE, MT_NULL);
-    }
-    wr::<*mut u8>(vb, VB_FIRST, vb.add(VB_CACHE));
-    wr::<usize>(vb, VB_SIZE, 1);
-    wr::<u8>(vb, VB_SORTED, 0);
-    wr::<u8>(vb, VB_FROM_LIST, 0);
-}
-
-/// `ValueBase::dealloc()` (also the destructor).
-pub(crate) unsafe fn vb_dealloc(vb: *mut u8) {
-    let first = vb_first(vb);
-    if !first.is_null() {
-        if vb_size(vb) > VB_PREALLOC {
-            operator_delete_array(first);
-        }
-        wr::<*mut u8>(vb, VB_FIRST, core::ptr::null_mut());
-    }
-}
-
-/// `void ValueBase::resize(size_t size)`
-#[export_name = "_ZN5realm9ValueBase6resizeEm"]
-pub unsafe extern "C-unwind" fn value_base_resize(vb: *mut u8, size: usize) {
-    if size == vb_size(vb) {
-        return;
-    }
-    vb_dealloc(vb);
-    wr::<usize>(vb, VB_SIZE, size);
-    if size > 0 {
-        if size > VB_PREALLOC {
-            if size > usize::MAX / 2 / QV_SIZE {
-                throw_bad_array_new_length();
-            }
-            // `new QueryValue[size]`: no cookie, each value made null.
-            let p = operator_new_array(size * QV_SIZE);
-            for i in 0..size {
-                wr::<u32>(p, i * QV_SIZE, MT_NULL);
-            }
-            wr::<*mut u8>(vb, VB_FIRST, p);
-        } else {
-            wr::<*mut u8>(vb, VB_FIRST, vb.add(VB_CACHE));
-        }
-    }
-}
-
-/// `ValueBase::init(from_link_list, nb_values)`
-pub(crate) unsafe fn vb_init(vb: *mut u8, from_list: bool, n: usize) {
-    wr::<u8>(vb, VB_FROM_LIST, from_list as u8);
-    wr::<u8>(vb, VB_SORTED, 0);
-    value_base_resize(vb, n);
-}
-
-/// `void ValueBase::init_for_links(bool only_unary_links, size_t size)`
-#[export_name = "_ZN5realm9ValueBase14init_for_linksEbm"]
-pub unsafe extern "C-unwind" fn value_base_init_for_links(vb: *mut u8, only_unary_links: u32, size: usize) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let only_unary_links: bool = only_unary_links as u8 != 0;
-    if only_unary_links {
-        vb_init(vb, false, 1);
-        vb_set_null(vb, 0);
-    } else {
-        vb_init(vb, true, size);
-    }
-}
-
-/// `set_null(ndx)`: `m_first[ndx] = QueryValue()` stores the type only.
-#[inline]
-pub(crate) unsafe fn vb_set_null(vb: *mut u8, i: usize) {
-    wr::<u32>(vb_at(vb, i), 0, MT_NULL);
-}
-/// `set(ndx, int64_t)`
-#[inline]
-pub(crate) unsafe fn vb_set_int(vb: *mut u8, i: usize, v: i64) {
-    let p = vb_at(vb, i);
-    wr::<u32>(p, 0, MT_INT);
-    wr::<i64>(p, 8, v);
-}
-/// `set(ndx, ObjKey)`: a `Link` value (the key, then a null table key).
-#[inline]
-pub(crate) unsafe fn vb_set_obj_key(vb: *mut u8, i: usize, key: i64) {
-    let p = vb_at(vb, i);
-    wr::<u32>(p, 0, if key == NULL_KEY { MT_NULL } else { MT_LINK });
-    wr::<i64>(p, 8, key);
-}
-/// `set(ndx, Mixed)` / `set(ndx, QueryValue)`: the whole value.
-#[inline]
-pub(crate) unsafe fn vb_set_mixed(vb: *mut u8, i: usize, m: *const u8) {
-    core::ptr::copy_nonoverlapping(m, vb_at(vb, i), QV_SIZE);
-}
-
-/// `ValueBase::operator=(const ValueBase&)`: init, then copy every value.
-pub(crate) unsafe fn vb_assign(dst: *mut u8, src: *const u8) {
-    vb_init(dst, vb_from_list(src), vb_size(src));
-    let n = vb_size(src);
-    let from = vb_first(src);
-    for i in 0..n {
-        vb_set_mixed(dst, i, from.add(i * QV_SIZE));
     }
 }
 
@@ -374,12 +226,6 @@ impl Drop for LocalValueInt {
 /// A zeroed (not yet constructed) local; call `init()` before use.
 pub(crate) fn local_value_int() -> LocalValueInt {
     LocalValueInt([0; VAL_SIZE])
-}
-
-/// `QueryValue::get_int()` of value `i` (the payload as stored).
-#[inline]
-pub(crate) unsafe fn vb_get_int(vb: *const u8, i: usize) -> i64 {
-    rd(vb_at(vb, i), 8)
 }
 
 // ---------------------------------------------------------------------------
