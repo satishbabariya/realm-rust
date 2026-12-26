@@ -32,6 +32,7 @@
 use core::mem::{offset_of, size_of, ManuallyDrop};
 use core::ptr::{addr_of_mut, null_mut};
 
+use crate::abi::decimal::Decimal128;
 use crate::bson_regex::{regex_options, regex_pattern};
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::{StdString, StdVec};
@@ -92,6 +93,78 @@ pub(crate) struct Bson {
 const _: () = assert!(size_of::<Bson>() == BSON_SIZE);
 const _: () = assert!(offset_of!(Bson, val) == B_VAL);
 
+/// What a `Bson` holds, borrowed: the union member its type tag names.
+#[derive(Clone, Copy)]
+pub(crate) enum View<'a> {
+    Null,
+    Int32(i32),
+    Int64(i64),
+    Bool(bool),
+    Double(f64),
+    String(&'a [u8]),
+    Binary(&'a [u8]),
+    /// `MongoTimestamp`: seconds, then increment.
+    Timestamp([u32; 2]),
+    Datetime(Timestamp),
+    ObjectId([u8; 12]),
+    Decimal128(Decimal128),
+    Regex { pattern: &'a [u8], options: i32 },
+    MaxKey,
+    MinKey,
+    Document(&'a Document),
+    Array(&'a Array),
+    Uuid([u8; 16]),
+    /// A tag no `Bson::Type` names; the C++ prints nothing for it.
+    Other,
+}
+
+impl Bson {
+    /// The member that `ty` says is constructed.
+    pub(crate) fn view(&self) -> View<'_> {
+        let v = &self.val;
+        // SAFETY (every union read below): a `&Bson` is a constructed `Bson`,
+        // whose `ty` names the constructed union member; a document or array
+        // pointer is the live `unique_ptr` the value owns.
+        match self.ty {
+            T_NULL => View::Null,
+            // SAFETY: see above.
+            T_INT32 => View::Int32(unsafe { v.int32 }),
+            // SAFETY: see above.
+            T_INT64 => View::Int64(unsafe { v.int64 }),
+            // SAFETY: see above.
+            T_BOOL => View::Bool(unsafe { v.boolean }),
+            // SAFETY: see above.
+            T_DOUBLE => View::Double(unsafe { v.double }),
+            // SAFETY: see above.
+            T_STRING => View::String(unsafe { v.string.as_bytes() }),
+            // SAFETY: see above.
+            T_BINARY => View::Binary(unsafe { v.binary.as_slice() }),
+            // SAFETY: see above.
+            T_TIMESTAMP => View::Timestamp(unsafe { v.mongo_ts }),
+            // SAFETY: see above.
+            T_DATETIME => View::Datetime(unsafe { v.datetime }),
+            // SAFETY: see above.
+            T_OBJECT_ID => View::ObjectId(unsafe { v.object_id }),
+            // SAFETY: see above.
+            T_DECIMAL128 => View::Decimal128(unsafe { v.decimal }),
+            T_REGEX => {
+                // SAFETY: see above.
+                let r = unsafe { &v.regex };
+                View::Regex { pattern: r.pattern.as_bytes(), options: r.options }
+            }
+            T_MAX_KEY => View::MaxKey,
+            T_MIN_KEY => View::MinKey,
+            // SAFETY: see above.
+            T_DOCUMENT => View::Document(unsafe { &*v.document }),
+            // SAFETY: see above.
+            T_ARRAY => View::Array(unsafe { &*v.array }),
+            // SAFETY: see above.
+            T_UUID => View::Uuid(unsafe { v.uuid }),
+            _ => View::Other,
+        }
+    }
+}
+
 /// `RegularExpression`: the pattern, then the option flags.
 #[repr(C)]
 struct Regex {
@@ -111,6 +184,7 @@ union Val {
     mongo_ts: [u32; 2],
     datetime: Timestamp,
     object_id: [u8; 12],
+    decimal: Decimal128,
     uuid: [u8; 16],
     string: ManuallyDrop<StdString>,
     binary: ManuallyDrop<StdVec<u8>>,
@@ -238,15 +312,6 @@ fn hash_string(k: &[u8]) -> usize {
 pub(crate) unsafe fn v_init(v: *mut u8) {
     // SAFETY: the caller guarantees `v` is writable vector storage.
     unsafe { v.cast::<StdVec<u8>>().write(StdVec::EMPTY) }
-}
-/// The bytes of the `std::vector<char>` at `v`.
-///
-/// # Safety
-///
-/// `v` points to a constructed `std::vector<char>` that outlives `'a`.
-pub(crate) unsafe fn v_bytes<'a>(v: *const u8) -> &'a [u8] {
-    // SAFETY: the caller guarantees `v` is a constructed vector living for 'a.
-    unsafe { (*v.cast::<StdVec<u8>>()).as_slice() }
 }
 /// `_M_deallocate(begin, cap)`: frees the buffer, leaving the elements (if
 /// any) to the caller.
@@ -398,25 +463,6 @@ unsafe fn vstring_push_back(v: *mut StdVec<StdString>, k: &[u8]) {
         v_free(v);
         v.write(StdVec::from_raw_parts(p, p.add(len + 1), p.add(n)));
     }
-}
-
-/// `BsonArray` (`std::vector<Bson>`) length.
-///
-/// # Safety
-///
-/// `a` points to a constructed array.
-pub(crate) unsafe fn arr_len(a: *const u8) -> usize {
-    // SAFETY: the caller guarantees `a` is constructed.
-    unsafe { (*a.cast::<Array>()).len() }
-}
-/// The address of element `i`.
-///
-/// # Safety
-///
-/// `a` points to a constructed array and `i <= len`.
-pub(crate) unsafe fn arr_at(a: *const u8, i: usize) -> *mut u8 {
-    // SAFETY: the caller guarantees `i` is in (or one past) the elements.
-    unsafe { (*a.cast::<Array>()).begin().add(i).cast() }
 }
 /// Value-initializes the array at `a`.
 ///
@@ -953,12 +999,16 @@ unsafe fn h_move(dst: *mut Hashtable, src: *mut Hashtable) {
 // ---------------------------------------------------------------------------
 
 impl Document {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
     /// `m_keys[i]`
-    fn key(&self, i: usize) -> &[u8] {
+    pub(crate) fn key(&self, i: usize) -> &[u8] {
         self.keys.as_slice()[i].as_bytes()
+    }
+    /// `m_map.at(k)`: the keys vector and the map always agree.
+    pub(crate) fn at(&self, k: &[u8]) -> &Bson {
+        &self.map.find(k).expect("IndexedMap keys and map agree").val
     }
 }
 
@@ -987,36 +1037,6 @@ pub(crate) unsafe fn doc_destroy(d: *mut u8) {
         vstring_destroy(addr_of_mut!((*d).keys));
         h_destroy(addr_of_mut!((*d).map));
     }
-}
-/// The number of entries.
-///
-/// # Safety
-///
-/// `d` points to a constructed document.
-pub(crate) unsafe fn doc_len(d: *const u8) -> usize {
-    // SAFETY: the caller guarantees `d` is constructed.
-    unsafe { (*d.cast::<Document>()).len() }
-}
-/// `m_keys[i]`
-///
-/// # Safety
-///
-/// `d` points to a constructed document outliving `'a`, and `i < len`.
-pub(crate) unsafe fn doc_key<'a>(d: *const u8, i: usize) -> &'a [u8] {
-    // SAFETY: the caller guarantees `d` is constructed and lives for 'a.
-    unsafe { &*d.cast::<Document>() }.key(i)
-}
-/// `m_map.at(k)`: the keys vector and the map always agree.
-///
-/// # Safety
-///
-/// `d` points to a constructed document that has key `k`.
-pub(crate) unsafe fn doc_at(d: *const u8, k: &[u8]) -> *mut u8 {
-    // SAFETY: the caller guarantees `d` is constructed.
-    let n = unsafe { &*d.cast::<Document>() }.map.find_ptr(k);
-    assert!(!n.is_null(), "IndexedMap keys and map agree");
-    // SAFETY: `n` is a live node, as the table stores it.
-    unsafe { addr_of_mut!((*n).val).cast() }
 }
 /// `IndexedMap::operator[](k)`: an existing value, or the key appended to
 /// `m_keys` and then a new node.
