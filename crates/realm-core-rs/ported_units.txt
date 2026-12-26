@@ -137,3 +137,4 @@ parser/generated/query_flex.cpp
 parser/generated/query_bison.cpp
 parser/driver.cpp
 object-store/c_api/util.cpp
+object-store/c_api/scheduler.cpp
