@@ -235,6 +235,13 @@ impl OptI64 {
     pub const fn some(v: i64) -> OptI64 {
         OptI64 { v, engaged: true }
     }
+    pub const fn get(self) -> Option<i64> {
+        if self.engaged {
+            Some(self.v)
+        } else {
+            None
+        }
+    }
 }
 
 /// `std::optional<bool>`. The payload is a `u8`: while disengaged, C++ leaves it

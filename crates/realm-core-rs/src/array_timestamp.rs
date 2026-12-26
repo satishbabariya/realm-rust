@@ -13,8 +13,8 @@
 //! constructors, `create`, `init_from_mem`, `set`, `insert`, `verify`, the six
 //! `find_first<Cond>` specialisations and `find_first_in_range`. The other four
 //! are weak `ArrayIntNull::find_first<Cond>(std::optional<long>, ...)`
-//! instantiations that no other object references; they are mirrored as a
-//! private scan (`int_null_find_first`). The class's vtable has no key function
+//! instantiations that no other object references; they are not needed: every
+//! search here compares element by element. The class's vtable has no key function
 //! and is a COMDAT every user emits, so it is referenced, not defined.
 //!
 //! ## Layout (`layout.rs`, measured by the probe)
@@ -24,27 +24,25 @@
 //! at 0xf0; 0x168 bytes. Both members are `Array` + `ArrayPayload` (0x78 bytes)
 //! with the `Array` at offset 0.
 
-pub use crate::types::Timestamp;
-use crate::abi::array::{create_static, ArrayPtr, MemRef};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cmp::Ordering;
+
+use crate::abi::array::{construct_array_at, create_static, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_integer::{
-    avoid_null_collision as int_null_avoid_null_collision,
-    find_first_in_range as int_null_find_first_in_range,
-    init_from_parent as int_null_init_from_parent,
+    avoid_null_collision as int_null_avoid_null_collision, create_array as int_null_create_array,
+    init_from_parent as int_null_init_from_parent, NullableInts,
 };
-use crate::array_integer::create_array as int_null_create_array;
+pub use crate::types::Timestamp;
 
-const ARRAY_BASE: usize = L::ArrayTimestamp_ARRAY_BASE;
-const SECONDS: usize = L::ArrayTimestamp_m_seconds;
-const NANOS: usize = L::ArrayTimestamp_m_nanoseconds;
-const _: () = assert!(ARRAY_BASE == 8);
+const _: () = assert!(L::ArrayTimestamp_ARRAY_BASE == 8);
 const _: () = assert!(L::ArrayTimestamp_SIZE == 0x168);
 const _: () = assert!(L::ArrayIntNull_SIZE == L::Array_SIZE + 8);
 const _: () = assert!(L::ArrayInteger_SIZE == L::Array_SIZE + 8);
 
-const NOT_FOUND: usize = usize::MAX;
 const NPOS: usize = usize::MAX;
-
 
 extern "C" {
     #[link_name = "_ZTVN5realm14ArrayTimestampE"]
@@ -55,339 +53,293 @@ extern "C" {
     static ARRAY_INTEGER_VTABLE: [*const u8; 0];
 }
 
-#[inline]
-unsafe fn arr(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(ARRAY_BASE))
-}
-#[inline]
-unsafe fn seconds(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(SECONDS))
-}
-#[inline]
-unsafe fn nanos(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(NANOS))
-}
-
-// ---- ArrayIntNull inline mirrors (seconds column) ----
-
-/// `ArrayIntNull::null_value()` = `Array::get(0)`.
-#[inline]
-unsafe fn null_value(s: ArrayPtr) -> i64 {
-    s.get(0)
-}
-
-/// `ArrayIntNull::get(ndx)` — `None` when the stored value equals the sentinel.
-#[inline]
-unsafe fn int_null_get(s: ArrayPtr, ndx: usize) -> Option<i64> {
-    let v = s.get(ndx + 1);
-    if v == null_value(s) {
-        None
-    } else {
-        Some(v)
-    }
-}
-
-/// `ArrayIntNull::size()` = `Array::size() - 1`.
-#[inline]
-unsafe fn int_null_size(s: ArrayPtr) -> usize {
-    s.size().wrapping_sub(1)
-}
-
+/// The three arrays of a C++ `ArrayTimestamp`. It is **attached** when all three
+/// are; both columns then have the same number of elements.
 #[derive(Clone, Copy)]
-enum Cond {
-    Equal,
-    NotEqual,
-    GreaterEqual,
-    LessEqual,
+struct Timestamps {
+    root: ArrayPtr,
+    seconds: NullableInts,
+    nanos: ArrayPtr,
 }
 
-/// `query_conditions.hpp` `operator()(v1, v2, v1null, v2null)` for the four
-/// conditions the seconds column is searched with.
-#[inline]
-fn cond_matches(c: Cond, v1: i64, v2: i64, v1null: bool, v2null: bool) -> bool {
-    match c {
-        Cond::Equal => (v1null && v2null) || (!v1null && !v2null && v1 == v2),
-        Cond::NotEqual => {
-            if !v1null && !v2null {
-                v1 != v2
+impl Timestamps {
+    fn new(this: *mut u8) -> Self {
+        let part = |offset| ArrayPtr(this.wrapping_add(offset));
+        Timestamps {
+            root: part(L::ArrayTimestamp_ARRAY_BASE),
+            seconds: NullableInts(part(L::ArrayTimestamp_m_seconds)),
+            nanos: part(L::ArrayTimestamp_m_nanoseconds),
+        }
+    }
+
+    /// How element `ndx` compares with `value`, or `None` if it is null. The
+    /// nanoseconds are read only if the seconds are equal.
+    ///
+    /// # Safety
+    /// Needs an attached leaf with more than `ndx` elements.
+    unsafe fn cmp(self, ndx: usize, value: Timestamp) -> Option<Ordering> {
+        // SAFETY: same contract.
+        unsafe {
+            let seconds = self.seconds.get(ndx)?;
+            let nanos = || self.nanos.get(ndx).cmp(&i64::from(value.nanoseconds));
+            Some(seconds.cmp(&value.seconds).then_with(nanos))
+        }
+    }
+
+    /// The first element of `begin..end` whose order relative to `value` is
+    /// accepted, or `NPOS`; `end` may be `NPOS` for the size. For a null `value`,
+    /// `null_matches` gets whether each element is null.
+    ///
+    /// # Safety
+    /// As for [`find_first_equal`].
+    unsafe fn find(
+        self,
+        value: Timestamp,
+        begin: usize,
+        end: usize,
+        accept: fn(Option<Ordering>) -> bool,
+        null_matches: fn(bool) -> bool,
+    ) -> usize {
+        // SAFETY: every index is below the leaf's size.
+        unsafe {
+            let end = if end == NPOS { self.seconds.size() } else { end };
+            let found = if value.is_null {
+                (begin..end).find(|&i| null_matches(self.seconds.get(i).is_none()))
             } else {
-                !(v1null && v2null)
-            }
+                (begin..end).find(|&i| accept(self.cmp(i, value)))
+            };
+            found.unwrap_or(NPOS)
         }
-        Cond::GreaterEqual => (v1null && v2null) || (!v1null && !v2null && v1 >= v2),
-        Cond::LessEqual => (v1null && v2null) || (!v1null && !v2null && v1 <= v2),
     }
-}
-
-/// `ArrayIntNull::find_first<cond>(std::optional<int64_t>, start, end)`
-/// (`array_integer_tpl.hpp`), with `find_impl` inlined. The `end - start == 1`
-/// shortcut and the `Equal` fall-back to a raw `ArrayWithFind` search for the
-/// sentinel both select the same index as this scan: a non-null search value
-/// equal to the sentinel can match no element, and the sentinel matches exactly
-/// the null slots. `QueryStateFindFirst` with `baseindex2 = size_t(-1)` reports
-/// `i - 1`.
-unsafe fn int_null_find_first(s: ArrayPtr, c: Cond, value: Option<i64>, start: usize, end: usize) -> usize {
-    let nv = null_value(s);
-    let find_null = value.is_none();
-    let v2 = value.unwrap_or(nv);
-    let end2 = (if end == NPOS { int_null_size(s) } else { end }).wrapping_add(1);
-    let mut i = start.wrapping_add(1);
-    while i < end2 {
-        let v = s.get(i);
-        if cond_matches(c, v, v2, v == nv, find_null) {
-            return i - 1;
-        }
-        i += 1;
-    }
-    NOT_FOUND
-}
-
-/// `ArrayIntNull::set(ndx, some(v))` (inline).
-#[inline]
-unsafe fn int_null_set_value(s: ArrayPtr, ndx: usize, v: i64) {
-    int_null_avoid_null_collision(s.0, v);
-    s.set(ndx + 1, v);
 }
 
 // ---- exported ----
 
 /// `ArrayTimestamp::ArrayTimestamp(Allocator&)`. The inline base/member
 /// constructors set the vptrs (address points measured by the layout probe
-/// from a constructed object; they match the oracle constructor's relocations), `m_alloc`, and zero the rest; `set_parent(this, 0/1)` points
-/// both columns at this object's `ArrayParent`. Fields the C++ leaves
-/// indeterminate (`m_ref`, bounds) are zero here.
+/// from a constructed object; they match the oracle constructor's relocations),
+/// `m_alloc`, and zero the rest; `set_parent(this, 0/1)` points both columns at
+/// this object's `ArrayParent`. Fields the C++ leaves indeterminate (`m_ref`,
+/// bounds) are zero here.
+///
+/// # Safety
+/// `this` must be writable for `ArrayTimestamp_SIZE` bytes and aligned to 8.
+/// `alloc` must be a valid allocator for as long as the object is used.
 #[export_name = "_ZN5realm14ArrayTimestampC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_base(this: *mut u8, alloc: *const u8) {
-    core::ptr::write_bytes(this, 0, L::ArrayTimestamp_SIZE);
-    let w = |off: usize, p: *const u8| *(this.add(off) as *mut *const u8) = p;
+    let leaf = Timestamps::new(this);
     let ats = (&raw const ARRAY_TIMESTAMP_VTABLE).cast::<u8>();
     let ain = (&raw const ARRAY_INT_NULL_VTABLE).cast::<u8>();
     let ai = (&raw const ARRAY_INTEGER_VTABLE).cast::<u8>();
-    // ArrayTimestamp: ArrayPayload group, Array (Node) group, ArrayParent group.
-    w(0, ats.add(L::ArrayTimestamp_VT_PAYLOAD));
-    w(ARRAY_BASE, ats.add(L::ArrayTimestamp_VT_NODE));
-    w(ARRAY_BASE + L::Array_ARRAYPARENT_BASE, ats.add(L::ArrayTimestamp_VT_PARENT));
-    w(ARRAY_BASE + L::Array_m_alloc, alloc);
-    // Members: Node group, ArrayParent group, ArrayPayload group.
-    let members = [
-        (SECONDS, ain, L::ArrayIntNull_VT_NODE, L::ArrayIntNull_VT_PARENT, L::ArrayIntNull_VT_PAYLOAD),
-        (NANOS, ai, L::ArrayInteger_VT_NODE, L::ArrayInteger_VT_PARENT, L::ArrayInteger_VT_PAYLOAD),
+    let arrays = [
+        (leaf.root, ats, L::ArrayTimestamp_VT_NODE, L::ArrayTimestamp_VT_PARENT),
+        (leaf.seconds.0, ain, L::ArrayIntNull_VT_NODE, L::ArrayIntNull_VT_PARENT),
+        (leaf.nanos, ai, L::ArrayInteger_VT_NODE, L::ArrayInteger_VT_PARENT),
     ];
-    for (base, vt, node, parent_ap, payload) in members {
-        w(base, vt.add(node));
-        w(base + L::Array_ARRAYPARENT_BASE, vt.add(parent_ap));
-        w(base + L::Array_SIZE, vt.add(payload));
-        w(base + L::Array_m_alloc, alloc);
+    // The `ArrayPayload` subobject is first in this class and after the array in
+    // its members.
+    let payloads = [
+        (this, ats, L::ArrayTimestamp_VT_PAYLOAD),
+        (leaf.seconds.0 .0.wrapping_add(L::Array_SIZE), ain, L::ArrayIntNull_VT_PAYLOAD),
+        (leaf.nanos.0.wrapping_add(L::Array_SIZE), ai, L::ArrayInteger_VT_PAYLOAD),
+    ];
+    // SAFETY: all subobjects are inside the object, and each gets the vtable of its
+    // class. The parent is the object that the columns are in.
+    unsafe {
+        this.write_bytes(0, L::ArrayTimestamp_SIZE);
+        for (a, vt, node, parent) in arrays {
+            construct_array_at(a.0, vt.wrapping_add(node), vt.wrapping_add(parent), alloc);
+        }
+        for (p, vt, payload) in payloads {
+            p.cast::<*const u8>().write(vt.wrapping_add(payload));
+        }
+        let parent = leaf.root.as_array_parent();
+        leaf.seconds.0.set_parent(parent, 0);
+        leaf.nanos.set_parent(parent, 1);
     }
-    let parent = arr(this).as_array_parent();
-    seconds(this).set_parent(parent, 0);
-    nanos(this).set_parent(parent, 1);
 }
 
 /// Complete-object constructor; identical (no virtual bases).
+///
+/// # Safety
+/// As for [`ctor_base`].
 #[export_name = "_ZN5realm14ArrayTimestampC1ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_complete(this: *mut u8, alloc: *const u8) {
-    ctor_base(this, alloc)
+    // SAFETY: same contract.
+    unsafe { ctor_base(this, alloc) }
 }
 
 /// `void ArrayTimestamp::create()`
+///
+/// # Safety
+/// `this` must be a constructed `ArrayTimestamp`.
 #[export_name = "_ZN5realm14ArrayTimestamp6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-    let a = arr(this);
-    let alloc = a.alloc_ptr();
-    // Array::create(type_HasRefs, false, 2) → create_array(..., size 2, value 0)
-    let mem = create_static(L::NodeHeader_type_HasRefs, false, L::NodeHeader_wtype_Bits, 2, 0, alloc);
-    a.init_from_mem(mem);
+    let leaf = Timestamps::new(this);
+    // SAFETY: the arrays have a valid allocator, and each new node is attached
+    // before it is used. The order decides where each node is allocated.
+    unsafe {
+        let alloc = leaf.root.alloc_ptr();
+        // Array::create(type_HasRefs, false, 2) → create_array(..., size 2, value 0)
+        leaf.root.create_sized(L::NodeHeader_type_HasRefs, false, 2, 0); // Throws
 
-    let secs = int_null_create_array(L::NodeHeader_type_Normal, 0, 0, alloc);
-    a.set_as_ref(0, secs.r#ref);
-    // ArrayInteger::create_empty_array(type_Normal, false, alloc) (inline)
-    let ns = create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, 0, 0, alloc);
-    a.set_as_ref(1, ns.r#ref);
+        let seconds = int_null_create_array(L::NodeHeader_type_Normal, 0, 0, alloc); // Throws
+        leaf.root.set_as_ref(0, seconds.r#ref);
+        // ArrayInteger::create_empty_array(type_Normal, false, alloc) (inline)
+        let nanos = create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, 0, 0, alloc); // Throws
+        leaf.root.set_as_ref(1, nanos.r#ref);
 
-    int_null_init_from_parent(seconds(this).0);
-    nanos(this).init_from_parent();
+        int_null_init_from_parent(leaf.seconds.0 .0);
+        leaf.nanos.init_from_parent();
+    }
 }
 
 /// `void ArrayTimestamp::init_from_mem(MemRef) noexcept`
+///
+/// # Safety
+/// `this` must be a constructed `ArrayTimestamp`, and `mem` the root of a timestamp
+/// leaf in its allocator.
 #[export_name = "_ZN5realm14ArrayTimestamp13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
-    arr(this).init_from_mem(mem);
-    int_null_init_from_parent(seconds(this).0);
-    nanos(this).init_from_parent();
+    let leaf = Timestamps::new(this);
+    // SAFETY: the root holds the refs of both columns.
+    unsafe {
+        leaf.root.init_from_mem(mem);
+        int_null_init_from_parent(leaf.seconds.0 .0);
+        leaf.nanos.init_from_parent();
+    }
 }
 
 /// `void ArrayTimestamp::set(size_t, Timestamp)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayTimestamp` with a valid or null parent and more
+/// than `ndx` elements.
 #[export_name = "_ZN5realm14ArrayTimestamp3setEmNS_9TimestampE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Timestamp) {
-    let s = seconds(this);
-    if value.is_null {
-        // set_null: the nanoseconds slot is left as it was.
-        s.set(ndx + 1, null_value(s));
-        return;
+    let Timestamps { seconds, nanos, .. } = Timestamps::new(this);
+    // SAFETY: same contract. A new null value is chosen before the seconds are
+    // stored, so they cannot be read back as null.
+    unsafe {
+        if value.is_null {
+            // set_null: the nanoseconds slot is left as it was.
+            seconds.0.set(ndx + 1, seconds.null());
+            return;
+        }
+        int_null_avoid_null_collision(seconds.0 .0, value.seconds);
+        seconds.0.set(ndx + 1, value.seconds);
+        nanos.set(ndx, i64::from(value.nanoseconds));
     }
-    int_null_set_value(s, ndx, value.seconds);
-    nanos(this).set(ndx, value.nanoseconds as i64);
 }
 
 /// `void ArrayTimestamp::insert(size_t, Timestamp)`
+///
+/// # Safety
+/// As for [`set`], but the leaf must have at least `ndx` elements.
 #[export_name = "_ZN5realm14ArrayTimestamp6insertEmNS_9TimestampE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Timestamp) {
-    let s = seconds(this);
-    if value.is_null {
-        s.insert(ndx + 1, null_value(s));
-        nanos(this).insert(ndx, 0);
-    } else {
-        int_null_avoid_null_collision(s.0, value.seconds);
-        s.insert(ndx + 1, value.seconds);
-        nanos(this).insert(ndx, value.nanoseconds as i64);
-    }
-}
-
-/// `int32_t(m_nanoseconds.get(ndx))`
-#[inline]
-unsafe fn nanos_at(this: *mut u8, ndx: usize) -> i32 {
-    nanos(this).get(ndx) as i32
-}
-
-/// Shared body of `find_first<Greater/Less/GreaterEqual/LessEqual>` for a
-/// non-null value: find a candidate by seconds with `<=`/`>=`, accept on a
-/// strict seconds win, otherwise compare nanoseconds.
-unsafe fn find_ordered(
-    this: *mut u8,
-    value: Timestamp,
-    mut begin: usize,
-    end: usize,
-    sec_cond: Cond,
-    strict_sec: fn(i64, i64) -> bool,
-    nano_ok: fn(i32, i32) -> bool,
-) -> usize {
-    let s = seconds(this);
-    let sec = value.seconds;
-    while begin < end {
-        let ret = int_null_find_first(s, sec_cond, Some(sec), begin, end);
-        if ret == NOT_FOUND {
-            return NOT_FOUND;
+    let Timestamps { seconds, nanos, .. } = Timestamps::new(this);
+    // SAFETY: as in `set`.
+    unsafe {
+        if value.is_null {
+            seconds.0.insert(ndx + 1, seconds.null());
+            nanos.insert(ndx, 0);
+        } else {
+            int_null_avoid_null_collision(seconds.0 .0, value.seconds);
+            seconds.0.insert(ndx + 1, value.seconds);
+            nanos.insert(ndx, i64::from(value.nanoseconds));
         }
-        // Non-null: the seconds condition never matches a null against a value.
-        let secs = s.get(ret + 1);
-        if strict_sec(secs, sec) {
-            return ret;
-        }
-        if nano_ok(nanos_at(this, ret), value.nanoseconds) {
-            return ret;
-        }
-        begin = ret + 1;
     }
-    NOT_FOUND
 }
 
-/// `find_first<Greater>`
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_7GreaterEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_greater(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    if value.is_null {
-        return NOT_FOUND;
-    }
-    find_ordered(this, value, begin, end, Cond::GreaterEqual, |a, b| a > b, |a, b| a > b)
-}
-
-/// `find_first<Less>`
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_4LessEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_less(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    if value.is_null {
-        return NOT_FOUND;
-    }
-    find_ordered(this, value, begin, end, Cond::LessEqual, |a, b| a < b, |a, b| a < b)
-}
-
-/// `find_first<GreaterEqual>`
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_12GreaterEqualEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_greater_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    if value.is_null {
-        return int_null_find_first(seconds(this), Cond::Equal, None, begin, end);
-    }
-    find_ordered(this, value, begin, end, Cond::GreaterEqual, |a, b| a > b, |a, b| a >= b)
-}
-
-/// `find_first<LessEqual>`
-#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_9LessEqualEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_less_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
-    if value.is_null {
-        return int_null_find_first(seconds(this), Cond::Equal, None, begin, end);
-    }
-    find_ordered(this, value, begin, end, Cond::LessEqual, |a, b| a < b, |a, b| a <= b)
-}
-
-/// `find_first<Equal>`. The non-null path calls the out-of-line
-/// `ArrayIntNull::find_first(value, begin, end)`, which is `find_first<Equal>`.
+/// `find_first<Equal>`
+///
+/// # Safety
+/// `this` must be an attached `ArrayTimestamp`. `end` must be `usize::MAX` or at
+/// most its size.
 #[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, mut begin: usize, end: usize) -> usize {
-    let s = seconds(this);
-    if value.is_null {
-        return int_null_find_first(s, Cond::Equal, None, begin, end);
-    }
-    while begin < end {
-        let res = int_null_find_first(s, Cond::Equal, Some(value.seconds), begin, end);
-        if res == NPOS {
-            return NOT_FOUND;
-        }
-        // int64 == int32 promoted: no truncation of the stored value.
-        if nanos(this).get(res) == value.nanoseconds as i64 {
-            return res;
-        }
-        begin = res + 1;
-    }
-    NOT_FOUND
+pub unsafe extern "C" fn find_first_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o == Some(Ordering::Equal), |null| null) }
 }
 
 /// `find_first<NotEqual>`
+///
+/// # Safety
+/// As for [`find_first_equal`].
 #[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_8NotEqualEEEmNS_9TimestampEmm"]
-pub unsafe extern "C" fn find_first_not_equal(this: *mut u8, value: Timestamp, mut begin: usize, end: usize) -> usize {
-    let s = seconds(this);
-    if value.is_null {
-        return int_null_find_first(s, Cond::NotEqual, None, begin, end);
-    }
-    let sec = value.seconds;
-    while begin < end {
-        match int_null_get(s, begin) {
-            Some(v) if v == sec => {}
-            _ => return begin,
-        }
-        if nanos_at(this, begin) != value.nanoseconds {
-            return begin;
-        }
-        begin += 1;
-    }
-    NOT_FOUND
+pub unsafe extern "C" fn find_first_not_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o != Some(Ordering::Equal), |null| !null) }
+}
+
+/// `find_first<Greater>`
+///
+/// # Safety
+/// As for [`find_first_equal`].
+#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_7GreaterEEEmNS_9TimestampEmm"]
+pub unsafe extern "C" fn find_first_greater(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_gt), |_| false) }
+}
+
+/// `find_first<Less>`
+///
+/// # Safety
+/// As for [`find_first_equal`].
+#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_4LessEEEmNS_9TimestampEmm"]
+pub unsafe extern "C" fn find_first_less(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_lt), |_| false) }
+}
+
+/// `find_first<GreaterEqual>`
+///
+/// # Safety
+/// As for [`find_first_equal`].
+#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_12GreaterEqualEEEmNS_9TimestampEmm"]
+pub unsafe extern "C" fn find_first_greater_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_ge), |null| null) }
+}
+
+/// `find_first<LessEqual>`
+///
+/// # Safety
+/// As for [`find_first_equal`].
+#[export_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_9LessEqualEEEmNS_9TimestampEmm"]
+pub unsafe extern "C" fn find_first_less_equal(this: *mut u8, value: Timestamp, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { Timestamps::new(this).find(value, begin, end, |o| o.is_some_and(Ordering::is_le), |null| null) }
 }
 
 /// `size_t ArrayTimestamp::find_first_in_range(Timestamp from, Timestamp to,
-/// size_t start, size_t end) const`
+/// size_t start, size_t end) const`. Nulls are never in range.
+///
+/// # Safety
+/// `this` must be an attached `ArrayTimestamp` with at least `end` elements.
 #[export_name = "_ZNK5realm14ArrayTimestamp19find_first_in_rangeENS_9TimestampES1_mm"]
 pub unsafe extern "C" fn find_first_in_range(
     this: *mut u8,
     from: Timestamp,
     to: Timestamp,
-    mut start: usize,
+    start: usize,
     end: usize,
 ) -> usize {
-    let s = seconds(this);
-    while start < end {
-        start = int_null_find_first_in_range(s.0, from.seconds, to.seconds, start, end);
-        if start != NOT_FOUND {
-            // find_first_in_range only returns non-null slots; `*seconds` reads
-            // the stored value.
-            let secs = s.get(start + 1);
-            let ns = nanos_at(this, start);
-            if (from.seconds < secs || from.nanoseconds <= ns) && (to.seconds > secs || ns <= to.nanoseconds) {
-                return start;
-            }
-            start += 1;
+    let leaf = Timestamps::new(this);
+    // SAFETY: every index is below the leaf's size.
+    unsafe {
+        let (lbound, ubound) = leaf.seconds.0.bounds();
+        if ubound < from.seconds || lbound > to.seconds {
+            return NPOS;
         }
+        let in_range = |i| {
+            leaf.cmp(i, from).is_some_and(Ordering::is_ge) && leaf.cmp(i, to).is_some_and(Ordering::is_le)
+        };
+        (start..end).find(|&i| in_range(i)).unwrap_or(NPOS)
     }
-    NOT_FOUND
 }
 
-/// `void ArrayTimestamp::verify() const` — empty without `REALM_DEBUG`.
+/// `void ArrayTimestamp::verify() const`: empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm14ArrayTimestamp6verifyEv"]
 pub extern "C" fn verify(_this: *const u8) {}

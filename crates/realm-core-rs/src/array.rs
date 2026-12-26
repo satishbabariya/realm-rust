@@ -168,6 +168,23 @@ impl ArrayVTable {
     }
 }
 
+impl ArrayPtr {
+    /// `Array::get_chunk(size_t, int64_t[8]) const noexcept` (inline): eight
+    /// elements from `ndx` on, with zeros after the last one.
+    ///
+    /// # Safety
+    /// Needs an attached array with more than `ndx` elements.
+    pub(crate) unsafe fn get_chunk(self, ndx: usize) -> [i64; 8] {
+        let mut chunk = [0; 8];
+        // SAFETY: the vtable is the one for the array's width.
+        unsafe {
+            let getter = self.vtable().chunk_getter;
+            (getter.ptr)(self.0.offset(getter.adj), ndx, &mut chunk);
+        }
+        chunk
+    }
+}
+
 const _: () = {
     assert!(size_of::<ArrayVTable>() == L::ArrayVTable_SIZE);
     assert!(offset_of!(ArrayVTable, getter) == L::ArrayVTable_getter);

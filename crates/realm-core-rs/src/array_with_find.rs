@@ -13,6 +13,9 @@
 //! object (every caller uses the header templates directly), so they are dead
 //! in this link and not ported; see JOURNAL.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 /// `size_t ArrayWithFind::first_set_bit(uint32_t v) const` — De Bruijn
 /// multiply. `INT_MIN` is special-cased in the C++ (`v & -v` would overflow).
 #[export_name = "_ZNK5realm13ArrayWithFind13first_set_bitEj"]
@@ -49,71 +52,53 @@ pub extern "C" fn first_set_bit64(this: *const u8, v: i64) -> usize {
 /// makes the same calls. Mirrored exactly: the bounds early-outs, and the
 /// width-0 "every element matches" path, which honours `limit - match_count`
 /// and then returns TRUE even if the limit was hit.
+///
+/// # Safety
+/// `this` must point to a pointer to an attached array, and `state` to a live
+/// `QueryStateBase` that outlives the call. If `end` is not `usize::MAX`, it must
+/// be at most the array's size.
 #[cfg(not(test))]
 #[export_name = "_ZNK5realm13ArrayWithFind4findINS_5EqualEEEblmmmPNS_14QueryStateBaseE"]
 pub unsafe extern "C" fn find_equal(
     this: *const *const u8,
     value: i64,
     start: usize,
-    mut end: usize,
+    end: usize,
     baseindex: usize,
     state: *mut u8,
 ) -> bool {
-    use crate::abi::array::ArrayPtr;
+    use crate::abi::array::{vtable_fn, ArrayPtr};
     use crate::abi::layout as L;
+    type Match = unsafe extern "C" fn(*mut u8, usize) -> bool;
 
-    let a = ArrayPtr(*this as *mut u8);
-    let size = a.size();
-    if end == usize::MAX {
-        end = size;
-    }
-    if !(size > start && start < end) {
-        return true;
-    }
-    let (lbound, ubound) = bounds_for_width(a.width());
-    // Equal::can_match
-    if !(value >= lbound && value <= ubound) {
-        return true;
-    }
-    let state_match = |i: usize| -> bool {
-        let vptr = *(state as *const *const u8);
-        let f: unsafe extern "C" fn(*mut u8, usize) -> bool =
-            core::mem::transmute(*(vptr.add(L::QueryStateBase_match_VSLOT) as *const *const u8));
-        f(state, i)
-    };
-    // Equal::will_match → find_all_will_match
-    if value == 0 && ubound == 0 && lbound == 0 {
-        let match_count = *(state.add(L::QueryStateFindFirst_m_match_count) as *const usize);
-        let limit = *(state.add(L::QueryStateFindFirst_m_limit) as *const usize);
-        let process = limit.wrapping_sub(match_count);
-        let end2 = if end - start > process { start + process } else { end };
-        for i in start..end2 {
-            if !state_match(i.wrapping_add(baseindex)) {
-                return false;
-            }
+    // SAFETY: every index is below the array's size. The state is a
+    // `QueryStateBase`, whose slot has this type; all its subclasses that reach
+    // here keep `m_match_count` and `m_limit` at these offsets.
+    unsafe {
+        let a = ArrayPtr((*this).cast_mut());
+        let size = a.size();
+        let end = if end == usize::MAX { size } else { end };
+        if !(size > start && start < end) {
+            return true;
         }
-        return true;
-    }
-    for i in start..end {
-        if a.get(i) == value && !state_match(i.wrapping_add(baseindex)) {
-            return false;
+        let (lbound, ubound) = crate::format::bounds_for_width(usize::from(a.width()));
+        // Equal::can_match
+        if !(lbound..=ubound).contains(&value) {
+            return true;
         }
-    }
-    true
-}
-
-/// `Array::lbound_for_width` / `ubound_for_width`
-#[cfg(not(test))]
-fn bounds_for_width(width: u8) -> (i64, i64) {
-    match width {
-        0 => (0, 0),
-        1 => (0, 1),
-        2 => (0, 3),
-        4 => (0, 15),
-        8 => (-0x80, 0x7F),
-        16 => (-0x8000, 0x7FFF),
-        32 => (-0x8000_0000, 0x7FFF_FFFF),
-        _ => (i64::MIN, i64::MAX),
+        let state_match = |i: usize| {
+            let f: Match = vtable_fn(state, L::QueryStateBase_match_VSLOT);
+            f(state, i.wrapping_add(baseindex))
+        };
+        // Equal::will_match → find_all_will_match
+        if value == 0 && ubound == 0 && lbound == 0 {
+            let match_count = *state.add(L::QueryStateFindFirst_m_match_count).cast::<usize>();
+            let limit = *state.add(L::QueryStateFindFirst_m_limit).cast::<usize>();
+            let process = limit.wrapping_sub(match_count);
+            let end2 = if end - start > process { start + process } else { end };
+            return (start..end2).all(state_match);
+        }
+        (start..end).all(|i| a.get(i) != value || state_match(i))
     }
 }
 
