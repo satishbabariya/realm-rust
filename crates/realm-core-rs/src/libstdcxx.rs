@@ -97,6 +97,31 @@ impl StdString {
         unsafe { core::slice::from_raw_parts_mut(Self::construct(this, len, capacity), len) } // Throws
     }
 
+    /// `basic_string(basic_string&&)`: takes a heap buffer, or copies a local one. `src`
+    /// is left empty.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `src` constructed. Both must stay in place.
+    pub(crate) unsafe fn move_construct(this: *mut Self, src: *mut Self) {
+        // SAFETY: same contract. A local buffer has room for the NUL too.
+        unsafe {
+            let (src_local, len) = (Self::local_buf(src), (*src).len);
+            if (*src).ptr == src_local {
+                let local = Self::local_buf(this);
+                local.copy_from_nonoverlapping(src_local, len + 1);
+                (&raw mut (*this).ptr).write(local);
+            } else {
+                (&raw mut (*this).ptr).write((*src).ptr);
+                let capacity = (&raw const (*src).buf).cast::<usize>().read();
+                (&raw mut (*this).buf).cast::<usize>().write(capacity);
+            }
+            (&raw mut (*this).len).write(len);
+            (*src).ptr = src_local;
+            (*src).len = 0;
+            src_local.write(0);
+        }
+    }
+
     /// `~basic_string()`.
     ///
     /// # Safety

@@ -56,7 +56,8 @@ pub struct TimestampFormatter {
     utc_time: bool,
     precision: Precision,
     segments: Segments,
-    buffer: [u8; BUFFER_SIZE],
+    /// The part that `out` has written is initialized.
+    buffer: MaybeUninit<[u8; BUFFER_SIZE]>,
     out: MemoryOutputStream,
 }
 const _: () = assert!(size_of::<TimestampFormatter>() == L::TimestampFormatter_SIZE);
@@ -251,7 +252,7 @@ pub unsafe extern "C-unwind" fn format(this: &mut TimestampFormatter, time: i64,
         }
         tm.assume_init()
     };
-    let buffer = this.buffer.as_mut_ptr();
+    let buffer = this.buffer.as_mut_ptr().cast::<u8>();
     let out = &mut this.out;
     // SAFETY: the buffer is part of the formatter, as is the stream.
     unsafe { out.set_buffer(buffer, BUFFER_SIZE) }; // Throws

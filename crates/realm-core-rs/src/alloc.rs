@@ -17,11 +17,19 @@
 //! vtable and RTTI are local symbols here too. `typeinfo for realm::Allocator`
 //! is COMDAT and also emitted by alloc_slab.o and table.o, which are linked.
 
-use crate::abi::array::{get_size_from_header, MemRef, HEADER_SIZE};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::offset_of;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+
+use crate::abi::array::{MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
-use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
-use crate::terminate::terminate as util_terminate;
+use crate::cxx::{operator_delete, PendingException};
 use crate::file_mapper::do_encryption_read_barrier;
+use crate::format::Header;
+use crate::terminate::terminate as util_terminate;
+use crate::types::Printable;
 
 extern "C" {
     #[link_name = "_ZTISt9bad_alloc"]
@@ -30,95 +38,166 @@ extern "C" {
     static VTABLE_BAD_ALLOC: [*const u8; 0];
     #[link_name = "_ZNSt9bad_allocD1Ev"]
     fn bad_alloc_dtor(this: *mut u8);
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
     fn malloc(size: usize) -> *mut u8;
     fn realloc(p: *mut u8, size: usize) -> *mut u8;
     fn free(p: *mut u8);
 }
 
 /// libc `free`, for callers outside this module.
+///
+/// # Safety
+/// `p` must be null or from `malloc`, and is not used again.
 pub(crate) unsafe fn c_free(p: *mut u8) {
-    free(p)
+    // SAFETY: same contract.
+    unsafe { free(p) }
 }
 
 /// `throw std::bad_alloc();`
 #[cold]
-unsafe fn throw_bad_alloc() -> ! {
-    let pe = crate::cxx::PendingException::new(8);
-    let e = pe.ptr();
-    *(e as *mut *const u8) = (&raw const VTABLE_BAD_ALLOC).cast::<u8>().wrapping_add(16);
-    pe.throw(&raw const TYPEINFO_BAD_ALLOC, bad_alloc_dtor)
+fn throw_bad_alloc() -> ! {
+    // SAFETY: the storage has the size of the exception, which is one vptr. The typeinfo
+    // and destructor are those of its class.
+    unsafe {
+        let e = PendingException::new(size_of::<*const u8>());
+        e.ptr().cast::<*const u8>().write((&raw const VTABLE_BAD_ALLOC).cast::<u8>().wrapping_add(16));
+        e.throw(&raw const TYPEINFO_BAD_ALLOC, bad_alloc_dtor)
+    }
 }
 
 /// `util::encryption_read_barrier(addr, size, mapping)` (inline): only an
 /// encrypted mapping needs the out-of-line call.
+///
+/// # Safety
+/// `mapping` must be null, or the `EncryptedFileMapping` that `size` bytes at `addr` are
+/// part of.
 #[inline]
 unsafe fn encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8) {
     if !mapping.is_null() {
-        do_encryption_read_barrier(addr, size, mapping, 0);
+        // SAFETY: same contract.
+        unsafe { do_encryption_read_barrier(addr, size, mapping, 0) }; // Throws
     }
 }
 
 /// `NodeHeader::get_byte_size_from_header(const char*)`
+///
+/// # Safety
+/// `h` must point to a readable node header.
 #[inline]
 pub(crate) unsafe fn get_byte_size_from_header(h: *const u8) -> usize {
-    let size = get_size_from_header(h);
-    let b4 = *h.add(4) as i32;
-    let width = (1usize << (b4 & 0x7)) >> 1;
-    let wtype = (b4 & 0x18) >> 3;
-    crate::node::calc_byte_size(wtype, size, width)
+    // SAFETY: same contract.
+    unsafe { &*h.cast::<Header>() }.byte_size()
+}
+
+// --- Allocator ----------------------------------------------------------------
+
+/// The virtual functions of an `Allocator`. Those that take `*mut u8` first take the
+/// allocator.
+#[repr(C)]
+pub(crate) struct AllocatorMethods {
+    destroy: unsafe extern "C" fn(*mut u8),
+    delete: unsafe extern "C" fn(*mut u8),
+    verify: unsafe extern "C" fn(*const u8),
+    pub(crate) do_alloc: unsafe extern "C-unwind" fn(*mut u8, usize) -> MemRef,
+    pub(crate) do_realloc: unsafe extern "C-unwind" fn(*mut u8, usize, *mut u8, usize, usize) -> MemRef,
+    do_free: unsafe extern "C" fn(*mut u8, usize, *mut u8),
+    do_translate: unsafe extern "C-unwind" fn(*const u8, usize) -> *mut u8,
+    get_or_add_xover_mapping: unsafe extern "C-unwind" fn(*const u8, *mut RefTranslation, usize, usize, usize),
+}
+const _: () = {
+    assert!(offset_of!(AllocatorMethods, verify) == L::Allocator_verify_VSLOT);
+    assert!(offset_of!(AllocatorMethods, do_alloc) == L::Allocator_do_alloc_VSLOT);
+    assert!(offset_of!(AllocatorMethods, do_realloc) == L::Allocator_do_realloc_VSLOT);
+    assert!(offset_of!(AllocatorMethods, do_free) == L::Allocator_do_free_VSLOT);
+    assert!(offset_of!(AllocatorMethods, do_translate) == L::Allocator_do_translate_VSLOT);
+    assert!(offset_of!(AllocatorMethods, get_or_add_xover_mapping) == L::Allocator_get_or_add_xover_mapping_VSLOT);
+};
+
+/// A C++ `Allocator`. Other threads can change all but the vptr and `is_read_only`.
+#[repr(C)]
+pub(crate) struct Allocator {
+    methods: *const AllocatorMethods,
+    /// Refs below this one are read-only.
+    baseline: AtomicUsize,
+    debug_watch: AtomicUsize,
+    /// The mapping of each section of the file, or null for an allocator with none.
+    ref_translation_ptr: AtomicPtr<RefTranslation>,
+    content_versioning_counter: AtomicU64,
+    storage_versioning_counter: AtomicU64,
+    instance_versioning_counter: AtomicU64,
+    is_read_only: AtomicBool,
+}
+const _: () = {
+    assert!(size_of::<Allocator>() == L::Allocator_SIZE);
+    assert!(offset_of!(Allocator, baseline) == L::Allocator_m_baseline);
+    assert!(offset_of!(Allocator, debug_watch) == L::Allocator_m_debug_watch);
+    assert!(offset_of!(Allocator, ref_translation_ptr) == L::Allocator_m_ref_translation_ptr);
+    assert!(offset_of!(Allocator, content_versioning_counter) == L::Allocator_m_content_versioning_counter);
+    assert!(offset_of!(Allocator, storage_versioning_counter) == L::Allocator_m_storage_versioning_counter);
+    assert!(offset_of!(Allocator, instance_versioning_counter) == L::Allocator_m_instance_versioning_counter);
+    assert!(offset_of!(Allocator, is_read_only) == L::Allocator_m_is_read_only);
+};
+// SAFETY: the methods never change, and the rest is atomic.
+unsafe impl Sync for Allocator {}
+
+impl Allocator {
+    /// Whether the allocator is in a read transaction, where it cannot allocate.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.is_read_only.load(Ordering::Relaxed)
+    }
+
+    /// # Safety
+    /// `this` must be a valid allocator.
+    pub(crate) unsafe fn methods(this: *const Self) -> *const AllocatorMethods {
+        // SAFETY: same contract.
+        unsafe { (*this).methods }
+    }
 }
 
 // --- DefaultAllocator ------------------------------------------------------
 
-// `DefaultAllocator()` sets `m_baseline = 0`; every other member keeps the
-// `Allocator` default (all zero).
-#[repr(C)]
-struct DefaultAllocator {
-    vptr: rtti::Slot,
-    m_baseline: AtomicUsize,
-    m_debug_watch: AtomicUsize,
-    m_ref_translation_ptr: AtomicUsize,
-    m_content_versioning_counter: AtomicU64,
-    m_storage_versioning_counter: AtomicU64,
-    m_instance_versioning_counter: AtomicU64,
-    // `bool m_is_read_only` and the tail padding.
-    m_is_read_only: AtomicU64,
-}
-
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    assert!(size_of::<DefaultAllocator>() == L::Allocator_SIZE);
-    assert!(offset_of!(DefaultAllocator, m_baseline) == L::Allocator_m_baseline);
-    assert!(offset_of!(DefaultAllocator, m_ref_translation_ptr) == L::Allocator_m_ref_translation_ptr);
-    assert!(offset_of!(DefaultAllocator, m_content_versioning_counter) == L::Allocator_m_content_versioning_counter);
-    assert!(offset_of!(DefaultAllocator, m_storage_versioning_counter) == L::Allocator_m_storage_versioning_counter);
-    assert!(offset_of!(DefaultAllocator, m_instance_versioning_counter) == L::Allocator_m_instance_versioning_counter);
-    assert!(offset_of!(DefaultAllocator, m_is_read_only) == L::Allocator_m_is_read_only);
+/// `DefaultAllocator()` sets `m_baseline = 0`; every other member keeps the
+/// `Allocator` default (all zero).
+static DEFAULT_ALLOC: Allocator = Allocator {
+    methods: &raw const rtti::DEFAULT_ALLOCATOR_VTABLE.methods,
+    baseline: AtomicUsize::new(0),
+    debug_watch: AtomicUsize::new(0),
+    ref_translation_ptr: AtomicPtr::new(core::ptr::null_mut()),
+    content_versioning_counter: AtomicU64::new(0),
+    storage_versioning_counter: AtomicU64::new(0),
+    instance_versioning_counter: AtomicU64::new(0),
+    is_read_only: AtomicBool::new(false),
 };
 
-static DEFAULT_ALLOC: DefaultAllocator = DefaultAllocator {
-    vptr: rtti::Slot(rtti::DEFAULT_ALLOCATOR_VTABLE.as_ptr().wrapping_add(2).cast()),
-    m_baseline: AtomicUsize::new(0),
-    m_debug_watch: AtomicUsize::new(0),
-    m_ref_translation_ptr: AtomicUsize::new(0),
-    m_content_versioning_counter: AtomicU64::new(0),
-    m_storage_versioning_counter: AtomicU64::new(0),
-    m_instance_versioning_counter: AtomicU64::new(0),
-    m_is_read_only: AtomicU64::new(0),
+/// The functions of a `DefaultAllocator`. A ref is the address.
+const DEFAULT_METHODS: AllocatorMethods = AllocatorMethods {
+    destroy: default_d1,
+    delete: default_d0,
+    verify: default_verify,
+    do_alloc: default_do_alloc,
+    do_realloc: default_do_realloc,
+    do_free: default_do_free,
+    do_translate: default_do_translate,
+    get_or_add_xover_mapping: default_get_or_add_xover_mapping,
 };
 
-/// `MemRef DefaultAllocator::do_alloc(size_t)`
-unsafe extern "C-unwind" fn default_do_alloc(_this: *mut u8, size: usize) -> MemRef {
-    let addr = malloc(size);
+/// The node that `malloc` or `realloc` returned.
+fn node_at(addr: *mut u8) -> MemRef {
     if addr.is_null() {
         throw_bad_alloc();
     }
     MemRef { addr, r#ref: addr as usize }
 }
 
+/// `MemRef DefaultAllocator::do_alloc(size_t)`
+extern "C-unwind" fn default_do_alloc(_this: *mut u8, size: usize) -> MemRef {
+    // SAFETY: any size is valid.
+    node_at(unsafe { malloc(size) }) // Throws
+}
+
 /// `MemRef DefaultAllocator::do_realloc(ref_type, char*, size_t, size_t)`
+///
+/// # Safety
+/// `addr` must be a node of this allocator, and is not used again.
 unsafe extern "C-unwind" fn default_do_realloc(
     _this: *mut u8,
     _ref: usize,
@@ -126,20 +205,21 @@ unsafe extern "C-unwind" fn default_do_realloc(
     _old_size: usize,
     new_size: usize,
 ) -> MemRef {
-    let new_addr = realloc(addr, new_size);
-    if new_addr.is_null() {
-        throw_bad_alloc();
-    }
-    MemRef { addr: new_addr, r#ref: new_addr as usize }
+    // SAFETY: same contract.
+    node_at(unsafe { realloc(addr, new_size) }) // Throws
 }
 
 /// `void DefaultAllocator::do_free(ref_type, char*)`
+///
+/// # Safety
+/// `addr` must be a node of this allocator, and is not used again.
 unsafe extern "C" fn default_do_free(_this: *mut u8, _ref: usize, addr: *mut u8) {
-    free(addr);
+    // SAFETY: same contract.
+    unsafe { free(addr) }
 }
 
 /// `char* DefaultAllocator::do_translate(ref_type) const noexcept`
-extern "C" fn default_do_translate(_this: *const u8, r#ref: usize) -> *mut u8 {
+extern "C-unwind" fn default_do_translate(_this: *const u8, r#ref: usize) -> *mut u8 {
     r#ref as *mut u8
 }
 
@@ -148,12 +228,25 @@ extern "C" fn default_verify(_this: *const u8) {}
 
 /// `void DefaultAllocator::get_or_add_xover_mapping(RefTranslation&, size_t, size_t, size_t)`:
 /// `REALM_ASSERT(false)`, compiled out in this build.
-extern "C" fn default_get_or_add_xover_mapping(_this: *mut u8, _txl: *mut u8, _i: usize, _o: usize, _s: usize) {}
+extern "C-unwind" fn default_get_or_add_xover_mapping(
+    _this: *const u8,
+    _txl: *mut RefTranslation,
+    _index: usize,
+    _offset: usize,
+    _size: usize,
+) {
+}
 
-/// `DefaultAllocator::~DefaultAllocator()` D1 (trivial) and D0.
+/// `DefaultAllocator::~DefaultAllocator()` D1: trivial.
 extern "C" fn default_d1(_this: *mut u8) {}
+
+/// The deleting destructor.
+///
+/// # Safety
+/// `this` must be from `operator new`, and is not used again.
 unsafe extern "C" fn default_d0(this: *mut u8) {
-    operator_delete(this, L::Allocator_SIZE);
+    // SAFETY: same contract.
+    unsafe { operator_delete(this, size_of::<Allocator>()) }
 }
 
 /// `static Allocator& Allocator::get_default() noexcept`
@@ -162,65 +255,108 @@ pub extern "C" fn get_default() -> *const u8 {
     (&raw const DEFAULT_ALLOC).cast()
 }
 
-// --- translate_less_critical ----------------------------------------------
+// --- ref translation -------------------------------------------------------
+
+/// A C++ `Allocator::RefTranslation`: how one section of the file is mapped.
+///
+/// An array can cross the end of the section. It then has a mapping of its own, the
+/// cross-over mapping, which another thread can set. `xover_mapping_base` and
+/// `xover_encrypted_mapping` can be read once `xover_mapping_addr` is not null.
+#[repr(C)]
+pub(crate) struct RefTranslation {
+    mapping_addr: *mut u8,
+    cookie: u64,
+    /// An array that starts below this offset does not cross the end of the section.
+    lowest_possible_xover_offset: AtomicUsize,
+    xover_mapping_addr: AtomicPtr<u8>,
+    xover_mapping_base: usize,
+    encrypted_mapping: *mut u8,
+    xover_encrypted_mapping: *mut u8,
+}
+const _: () = {
+    assert!(size_of::<RefTranslation>() == L::RefTranslation_SIZE);
+    assert!(offset_of!(RefTranslation, mapping_addr) == L::RefTranslation_mapping_addr);
+    assert!(offset_of!(RefTranslation, cookie) == L::RefTranslation_cookie);
+    assert!(
+        offset_of!(RefTranslation, lowest_possible_xover_offset) == L::RefTranslation_lowest_possible_xover_offset
+    );
+    assert!(offset_of!(RefTranslation, xover_mapping_addr) == L::RefTranslation_xover_mapping_addr);
+    assert!(offset_of!(RefTranslation, xover_mapping_base) == L::RefTranslation_xover_mapping_base);
+    assert!(offset_of!(RefTranslation, encrypted_mapping) == L::RefTranslation_encrypted_mapping);
+    assert!(offset_of!(RefTranslation, xover_encrypted_mapping) == L::RefTranslation_xover_encrypted_mapping);
+};
+
+const SECTION_SIZE: usize = 1 << L::Allocator_section_shift;
+
+/// The section of a ref, and the offset in it.
+fn split_ref(r#ref: usize) -> (usize, usize) {
+    (r#ref / SECTION_SIZE, r#ref % SECTION_SIZE)
+}
+
+/// Decrypts the node at `addr` if it is encrypted, and returns its size in bytes.
+///
+/// # Safety
+/// `addr` must be a node in `mapping`, or in no encrypted mapping if that is null.
+unsafe fn read_node(addr: *const u8, mapping: *mut u8) -> usize {
+    // SAFETY: same contract. The header is readable after the first barrier.
+    unsafe {
+        encryption_read_barrier(addr, HEADER_SIZE, mapping); // Throws
+        get_byte_size_from_header(addr)
+    }
+}
 
 /// `char* Allocator::translate_less_critical(RefTranslation*, ref_type) const noexcept`
+///
+/// # Safety
+/// `this` must be a valid allocator with those translations, and `ref` a valid ref.
 #[export_name = "_ZNK5realm9Allocator23translate_less_criticalEPNS0_14RefTranslationEm"]
-pub unsafe extern "C-unwind" fn translate_less_critical(this: *const u8, ref_translation_ptr: *mut u8, r#ref: usize) -> *mut u8 {
-    let idx = r#ref >> L::Allocator_section_shift;
-    let txl = ref_translation_ptr.add(idx * L::RefTranslation_SIZE);
-    let offset = r#ref - (idx << L::Allocator_section_shift);
-    let mapping_addr = *(txl.add(L::RefTranslation_mapping_addr) as *const *mut u8);
-    let encrypted_mapping = *(txl.add(L::RefTranslation_encrypted_mapping) as *const *mut u8);
-    let addr = mapping_addr.add(offset);
-    encryption_read_barrier(addr, HEADER_SIZE, encrypted_mapping);
-    let size = get_byte_size_from_header(addr);
-    let crosses_mapping = offset + size > (1usize << L::Allocator_section_shift);
+pub(crate) unsafe extern "C-unwind" fn translate_less_critical(
+    this: *const u8,
+    ref_translation_ptr: *mut RefTranslation,
+    r#ref: usize,
+) -> *mut u8 {
+    let (idx, offset) = split_ref(r#ref);
+    // SAFETY: a valid ref is in a mapped section, at a node that starts there. No
+    // reference to the whole entry is made, because another thread may write to it.
+    let (txl, addr, mapping, size) = unsafe {
+        let txl = ref_translation_ptr.add(idx);
+        let addr = (*txl).mapping_addr.add(offset);
+        let mapping = (*txl).encrypted_mapping;
+        (txl, addr, mapping, read_node(addr, mapping)) // Throws
+    };
+    let crosses_mapping = offset + size > SECTION_SIZE;
 
     // Move the limit on use of the existing primary mapping. Another thread may
     // move it concurrently; only ever raise it.
-    let lowest = &*(txl.add(L::RefTranslation_lowest_possible_xover_offset) as *const AtomicUsize);
-    let mut lowest_possible_xover_offset = lowest.load(Ordering::Relaxed);
-    let new_lowest_possible_xover_offset = offset + if crosses_mapping { 0 } else { size };
-    while new_lowest_possible_xover_offset > lowest_possible_xover_offset {
-        match lowest.compare_exchange_weak(
-            lowest_possible_xover_offset,
-            new_lowest_possible_xover_offset,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => break,
-            Err(current) => lowest_possible_xover_offset = current,
-        }
-    }
+    let new_limit = if crosses_mapping { offset } else { offset + size };
+    // SAFETY: as above, and the field is atomic.
+    unsafe { &(*txl).lowest_possible_xover_offset }.fetch_max(new_limit, Ordering::Relaxed);
     if !crosses_mapping {
         // Array fits inside the primary mapping.
-        encryption_read_barrier(addr, size, encrypted_mapping);
+        // SAFETY: as above.
+        unsafe { encryption_read_barrier(addr, size, mapping) }; // Throws
         return addr;
     }
 
     // A cross-over mapping is needed: use the established one, or establish it
     // (the virtual call synchronizes on a mutex inside the slab allocator).
-    let xover = &*(txl.add(L::RefTranslation_xover_mapping_addr) as *const AtomicPtr<u8>);
-    let mut xover_mapping_addr = xover.load(Ordering::Acquire);
-    if xover_mapping_addr.is_null() {
-        let vptr = *(this as *const *const u8);
-        let f: unsafe extern "C-unwind" fn(*const u8, *mut u8, usize, usize, usize) =
-            core::mem::transmute(*(vptr.add(L::Allocator_get_or_add_xover_mapping_VSLOT) as *const *const u8));
-        f(this, txl, idx, offset, size);
-        xover_mapping_addr = xover.load(Ordering::Relaxed);
+    // SAFETY: as above. The mapping has the whole array, from its base in the section.
+    unsafe {
+        let xover = &(*txl).xover_mapping_addr;
+        let mut xover_addr = xover.load(Ordering::Acquire);
+        if xover_addr.is_null() {
+            let methods = Allocator::methods(this.cast());
+            ((*methods).get_or_add_xover_mapping)(this, txl, idx, offset, size); // Throws
+            xover_addr = xover.load(Ordering::Relaxed);
+        }
+        let addr = xover_addr.add(offset - (*txl).xover_mapping_base);
+        encryption_read_barrier(addr, size, (*txl).xover_encrypted_mapping); // Throws
+        addr
     }
-    let xover_base = *(txl.add(L::RefTranslation_xover_mapping_base) as *const usize);
-    let xover_encrypted = *(txl.add(L::RefTranslation_xover_encrypted_mapping) as *const *mut u8);
-    let addr = xover_mapping_addr.add(offset - xover_base);
-    encryption_read_barrier(addr, size, xover_encrypted);
-    addr
 }
 
 mod rtti {
-    use crate::abi::layout as L;
-
-    pub use crate::abi::vtable::Slot;
+    use crate::abi::vtable::Slot;
 
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
@@ -239,12 +375,6 @@ mod rtti {
         Slot(TS_ALLOCATOR.as_ptr()),
     ];
 
-    macro_rules! f {
-        ($e:expr) => {
-            Slot($e as *const u8)
-        };
-    }
-
     static TS_DEFAULT_ALLOCATOR: [u8; 35] = *b"N12_GLOBAL__N_116DefaultAllocatorE\0";
     static TI_DEFAULT_ALLOCATOR: [Slot; 3] = [
         Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
@@ -252,41 +382,25 @@ mod rtti {
         Slot(TI_ALLOCATOR.as_ptr().cast()),
     ];
 
-    // Address point is index 2; slot byte offsets are checked against the probe.
-    const AP: usize = 2;
-    const _: () = {
-        assert!(L::Allocator_verify_VSLOT == 16);
-        assert!(L::Allocator_do_alloc_VSLOT == 24);
-        assert!(L::Allocator_do_realloc_VSLOT == 32);
-        assert!(L::Allocator_do_free_VSLOT == 40);
-        assert!(L::Allocator_do_translate_VSLOT == 48);
-        assert!(L::Allocator_get_or_add_xover_mapping_VSLOT == 56);
-        assert!(AP == 2);
+    /// The offset to top, the typeinfo, then the functions.
+    #[repr(C)]
+    pub(super) struct Vtable {
+        prefix: [Slot; 2],
+        pub(super) methods: super::AllocatorMethods,
+    }
+
+    pub(super) static DEFAULT_ALLOCATOR_VTABLE: Vtable = Vtable {
+        prefix: [Slot(core::ptr::null()), Slot(TI_DEFAULT_ALLOCATOR.as_ptr().cast())],
+        methods: super::DEFAULT_METHODS,
     };
-    pub static DEFAULT_ALLOCATOR_VTABLE: [Slot; 10] = [
-        Slot(core::ptr::null()),
-        Slot(TI_DEFAULT_ALLOCATOR.as_ptr().cast()),
-        f!(super::default_d1),
-        f!(super::default_d0),
-        f!(super::default_verify),
-        f!(super::default_do_alloc),
-        f!(super::default_do_realloc),
-        f!(super::default_do_free),
-        f!(super::default_do_translate),
-        f!(super::default_get_or_add_xover_mapping),
-    ];
 }
 
-// --- translate (header inline; query.o was its last out-of-line emitter) ----
-
-static ALLOC_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0").as_bytes();
 const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
-
-use crate::types::Printable;
 
 /// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
 #[cold]
-unsafe fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
+fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
+    const FILE: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0");
     let args = [
         Printable::uint(cookie),
         Printable::int(REF_TRANSLATION_COOKIE as i64),
@@ -294,38 +408,54 @@ unsafe fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
         Printable::uint(idx as u64),
     ];
     let mut list = [args.as_ptr() as usize, args.len()];
-    util_terminate(c"Invalid ref translation entry".as_ptr().cast(), ALLOC_HPP.as_ptr(), 565, &mut list)
+    // SAFETY: both strings end with a NUL, and `list` is an `initializer_list` of `args`.
+    unsafe { util_terminate(c"Invalid ref translation entry".as_ptr().cast(), FILE.as_ptr(), 565, &mut list) }
 }
 
 /// `char* Allocator::translate(ref_type) const noexcept`: `translate_critical`
-/// through `m_ref_translation_ptr`, else the virtual `do_translate`.
+/// through `m_ref_translation_ptr`, else the virtual `do_translate`. (Header inline;
+/// query.o was its last out-of-line emitter.)
+///
+/// # Safety
+/// `this` must be a valid allocator, and `ref` a valid ref in it.
 #[export_name = "_ZNK5realm9Allocator9translateEm"]
 pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut u8 {
-    let ptr = (*(this.add(L::Allocator_m_ref_translation_ptr) as *const AtomicPtr<u8>)).load(Ordering::Acquire);
-    if ptr.is_null() {
-        let vptr = *(this as *const *const u8);
-        let f: unsafe extern "C-unwind" fn(*const u8, usize) -> *mut u8 =
-            core::mem::transmute(*(vptr.add(L::Allocator_do_translate_VSLOT) as *const *const u8));
-        return f(this, r#ref);
+    let alloc = this.cast::<Allocator>();
+    let (idx, offset) = split_ref(r#ref);
+    // SAFETY: same contract. A valid ref is in a mapped section, at a node that starts
+    // there. No reference to the whole entry is made, because another thread may write
+    // to it.
+    unsafe {
+        let ptr = (*alloc).ref_translation_ptr.load(Ordering::Acquire);
+        if ptr.is_null() {
+            return ((*Allocator::methods(alloc)).do_translate)(this, r#ref); // Throws
+        }
+        let txl = ptr.add(idx);
+        let cookie = (*txl).cookie;
+        if cookie != REF_TRANSLATION_COOKIE {
+            bad_translation_entry(cookie, r#ref, idx);
+        }
+        let limit = &(*txl).lowest_possible_xover_offset;
+        if offset < limit.load(Ordering::Relaxed) {
+            let addr = (*txl).mapping_addr.add(offset);
+            let mapping = (*txl).encrypted_mapping;
+            let size = read_node(addr, mapping); // Throws
+            encryption_read_barrier(addr, size, mapping); // Throws
+            return addr;
+        }
+        translate_less_critical(this, ptr, r#ref) // Throws
     }
-    let idx = r#ref >> L::Allocator_section_shift;
-    let txl = ptr.add(idx * L::RefTranslation_SIZE);
-    let cookie = *(txl.add(L::RefTranslation_cookie) as *const u64);
-    if cookie != REF_TRANSLATION_COOKIE {
-        bad_translation_entry(cookie, r#ref, idx);
-    }
-    let offset = r#ref - (idx << L::Allocator_section_shift);
-    let lowest = (*(txl.add(L::RefTranslation_lowest_possible_xover_offset) as *const AtomicUsize)).load(Ordering::Relaxed);
-    if offset < lowest {
-        let addr = (*(txl.add(L::RefTranslation_mapping_addr) as *const *mut u8)).add(offset);
-        let mapping = txl.add(L::RefTranslation_encrypted_mapping) as *const *mut u8;
-        encryption_read_barrier(addr, HEADER_SIZE, *mapping);
-        let size = get_byte_size_from_header(addr);
-        encryption_read_barrier(addr, size, *mapping);
-        return addr;
-    }
-    translate_less_critical(this, ptr, r#ref)
 }
+
+// --- WrappedAllocator --------------------------------------------------------
+
+/// A C++ `WrappedAllocator`, which forwards to another allocator.
+#[repr(C)]
+pub(crate) struct WrappedAllocator {
+    base: Allocator,
+    alloc: *mut Allocator,
+}
+const _: () = assert!(offset_of!(WrappedAllocator, alloc) == L::WrappedAllocator_m_alloc);
 
 /// `MemRef WrappedAllocator::do_alloc(size_t)`: the underlying allocator's
 /// `do_alloc`, `bump_storage_version()`, then the baseline (relaxed) and the
@@ -334,25 +464,30 @@ pub unsafe extern "C-unwind" fn translate(this: *const u8, r#ref: usize) -> *mut
 /// Header-inline; object-store `set.o` was the first member of its archive to
 /// emit it, so the `WrappedAllocator` vtable in `table/rtti.s` re-extracted
 /// `set.o` once that unit was ported. Defined here instead.
+///
+/// # Safety
+/// `this` must be constructed, and the allocator that it wraps valid.
 #[export_name = "_ZN5realm16WrappedAllocator8do_allocEm"]
-pub unsafe extern "C-unwind" fn wrapped_do_alloc(this: *mut u8, size: usize) -> MemRef {
-    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *mut u8);
-    let vt = *(a as *const *const usize);
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize) -> MemRef =
-        core::mem::transmute(*vt.add(L::Allocator_do_alloc_VSLOT / 8));
-    let result = f(a, size);
-    (*(this.add(L::Allocator_m_storage_versioning_counter) as *const AtomicU64)).fetch_add(1, Ordering::SeqCst);
-    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *const u8);
-    let baseline = (*(a.add(L::Allocator_m_baseline) as *const AtomicUsize)).load(Ordering::Relaxed);
-    (*(this.add(L::Allocator_m_baseline) as *const AtomicUsize)).store(baseline, Ordering::Relaxed);
-    let a = *(this.add(L::WrappedAllocator_m_alloc) as *const *const u8);
-    let rt = (*(a.add(L::Allocator_m_ref_translation_ptr) as *const AtomicUsize)).load(Ordering::Relaxed);
-    (*(this.add(L::Allocator_m_ref_translation_ptr) as *const AtomicUsize)).store(rt, Ordering::SeqCst);
-    result
+pub(crate) unsafe extern "C-unwind" fn wrapped_do_alloc(this: *mut WrappedAllocator, size: usize) -> MemRef {
+    // SAFETY: same contract.
+    unsafe {
+        let alloc = (*this).alloc;
+        let result = ((*Allocator::methods(alloc)).do_alloc)(alloc.cast(), size); // Throws
+        let (base, alloc) = (&(*this).base, &*alloc);
+        base.storage_versioning_counter.fetch_add(1, Ordering::SeqCst);
+        base.baseline.store(alloc.baseline.load(Ordering::Relaxed), Ordering::Relaxed);
+        let translations = alloc.ref_translation_ptr.load(Ordering::Relaxed);
+        base.ref_translation_ptr.store(translations, Ordering::SeqCst);
+        result
+    }
 }
 
 /// `char* WrappedAllocator::do_translate(ref_type) const noexcept`
+///
+/// # Safety
+/// `this` must be constructed, and `ref` a valid ref in the allocator that it wraps.
 #[export_name = "_ZNK5realm16WrappedAllocator12do_translateEm"]
-pub unsafe extern "C-unwind" fn wrapped_do_translate(this: *const u8, r#ref: usize) -> *mut u8 {
-    translate(*(this.add(L::WrappedAllocator_m_alloc) as *const *const u8), r#ref)
+pub(crate) unsafe extern "C-unwind" fn wrapped_do_translate(this: *const WrappedAllocator, r#ref: usize) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { translate((*this).alloc.cast(), r#ref) } // Throws
 }

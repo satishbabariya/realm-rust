@@ -49,7 +49,7 @@ use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj, StdStringObj};
 use crate::to_string::Ostream;
-use crate::transact_log::{encode_i64, encode_uint, TransactLogEncoder, MAX_ENC_BYTES_PER_INT};
+use crate::transact_log::{Arg, TransactLogEncoder};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::CStr;
 use crate::cluster::cluster_node_get;
@@ -179,28 +179,9 @@ unsafe fn encoder(this: *mut u8) -> &'static mut TransactLogEncoder {
     &mut *(this.add(R_ENCODER) as *mut TransactLogEncoder)
 }
 
-/// An operand of `TransactLogEncoder::append_simple_instr`: keys and
-/// `int64_t` are encoded as `int64_t`, `size_t` as unsigned (both reserve
-/// `max_enc_bytes_per_int`).
-#[derive(Clone, Copy)]
-enum Arg {
-    I(i64),
-    U(u64),
-}
-
-/// `append_simple_instr(instr, args...)`: reserve `1 + 10 * n` bytes (the
-/// instruction counts 1), then encode everything and advance.
+/// `m_encoder.append_simple_instr(instr, args...)`.
 unsafe fn append_simple_instr(this: *mut u8, instr: i64, args: &[Arg]) {
-    let enc = encoder(this);
-    let mut ptr = enc.reserve(1 + MAX_ENC_BYTES_PER_INT * args.len());
-    ptr = encode_i64(ptr, instr);
-    for a in args {
-        ptr = match *a {
-            Arg::I(v) => encode_i64(ptr, v),
-            Arg::U(v) => encode_uint(ptr, v, MAX_ENC_BYTES_PER_INT),
-        };
-    }
-    enc.m_transact_log_free_begin = ptr;
+    encoder(this).append_instr(instr, args);
 }
 
 /// `TableKey(table->m_key)` (inline `Table::get_key`).
@@ -596,9 +577,7 @@ pub extern "C" fn initialize(_this: *mut u8, _db: *mut u8) {}
 pub unsafe extern "C" fn do_initiate_transact(this: *mut u8, _group: *mut u8, _version: u64, _updated: i32) {
     let data = *fld::<*mut u8>(this, R_STREAM_DATA);
     let size = *fld::<usize>(this, R_STREAM_SIZE);
-    let enc = encoder(this);
-    enc.m_transact_log_free_begin = data;
-    enc.m_transact_log_free_end = data.wrapping_add(size);
+    encoder(this).set_buffer(data, data.wrapping_add(size));
     // m_most_recently_created_object.clear()
     *fld::<*mut u8>(this, R_RECENT + VEC_END) = *fld::<*mut u8>(this, R_RECENT + VEC_BEGIN);
 }
@@ -607,7 +586,7 @@ pub unsafe extern "C" fn do_initiate_transact(this: *mut u8, _group: *mut u8, _v
 /// stream's data up to the encoder's write position.
 pub(crate) unsafe fn uncommitted_changes(this: *mut u8) -> (*const u8, usize) {
     let data = *fld::<*const u8>(this, R_STREAM_DATA);
-    let size = encoder(this).m_transact_log_free_begin as usize - data as usize;
+    let size = encoder(this).write_position() as usize - data as usize;
     (data, size)
 }
 
@@ -616,7 +595,7 @@ pub(crate) unsafe fn uncommitted_changes(this: *mut u8) -> (*const u8, usize) {
 #[export_name = "_ZN5realm11Replication14prepare_commitEm"]
 pub unsafe extern "C-unwind" fn prepare_commit(this: *mut u8, orig_version: u64) -> u64 {
     let data = *fld::<*const u8>(this, R_STREAM_DATA);
-    let size = encoder(this).m_transact_log_free_begin as usize - data as usize;
+    let size = encoder(this).write_position() as usize - data as usize;
     let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u64) -> u64 =
         core::mem::transmute(vslot(this, V_PREPARE_CHANGESET));
     f(this, data, size, orig_version)
@@ -972,7 +951,7 @@ pub unsafe extern "C-unwind" fn do_select_collection(this: *mut u8, c: *const u8
         coll_stable_path(&mut sp, c);
         let ok = coll_owner_key(c);
         let ck = coll_col_key(c);
-        encoder_select_collection(encoder(this), ck, ok, sp.ptr().cast());
+        encoder_select_collection(encoder(this), ck, ok, &*sp.ptr().cast());
         sp.destroy();
         // m_selected_collection = CollectionId(coll)
         let mut path = VecObj::new();

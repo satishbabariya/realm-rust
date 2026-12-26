@@ -14,133 +14,201 @@
 //! The header-inline template `append_simple_instr<...>` instances that the
 //! C++ object emits as weak symbols are not exported; they are inlined here,
 //! and every other object that uses them emits its own copy.
-//!
-//! Deviation (off every traced path): `parser_error` constructs its
-//! `realm::Exception` through the out-of-line C++ constructor and reads the
-//! type_info and destructor from the vtable that constructor installed,
-//! instead of naming the weak `_ZTIN5realm9ExceptionE` / `~Exception`
-//! symbols (which would make the linker pull in another archive member).
-//! If that constructor throws (`std::bad_alloc`), the exception storage is
-//! freed, as in a C++ throw expression (`cxx::PendingException`).
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::{offset_of, MaybeUninit};
+use core::ptr::slice_from_raw_parts_mut;
 
 use crate::abi::layout as L;
-use crate::exceptions::exception_c1 as exception_ctor_c1;
+use crate::cxx::PendingException;
+use crate::exceptions::exception_c1;
+use crate::libstdcxx::StdVec;
+use crate::types::StringData;
 
-pub(crate) const MAX_ENC_BYTES_PER_INT: usize = 10;
-const _: () = assert!(L::TransactLogEncoder_SIZE == 24);
-const _: () = assert!(L::StableIndex_SIZE == 8);
+const MAX_ENC_BYTES_PER_INT: usize = 10;
 
+extern "C" {
+    #[link_name = "_ZTIN5realm9ExceptionE"]
+    static TYPEINFO_EXCEPTION: u8;
+    #[link_name = "_ZN5realm9ExceptionD1Ev"]
+    fn exception_d1(this: *mut u8);
+}
+
+/// The virtual functions of a `TransactLogStream`.
+#[repr(C)]
+pub(crate) struct StreamMethods {
+    destroy: unsafe extern "C" fn(*mut TransactLogStream),
+    delete: unsafe extern "C" fn(*mut TransactLogStream),
+    /// Makes room for this many bytes, and sets the free region.
+    transact_log_reserve: unsafe extern "C-unwind" fn(*mut TransactLogStream, usize, *mut *mut u8, *mut *mut u8),
+}
+const _: () =
+    assert!(offset_of!(StreamMethods, transact_log_reserve) == L::TransactLogStream_vt_transact_log_reserve);
+
+/// A C++ `TransactLogStream`.
+#[repr(C)]
+pub(crate) struct TransactLogStream {
+    methods: *const StreamMethods,
+}
+
+/// A C++ `TransactLogEncoder`. The free region is a part of the stream's buffer that
+/// nothing else uses.
 #[repr(C)]
 pub struct TransactLogEncoder {
-    pub(crate) m_stream: *mut *const usize,
-    pub(crate) m_transact_log_free_begin: *mut u8,
-    pub(crate) m_transact_log_free_end: *mut u8,
+    stream: *mut TransactLogStream,
+    free_begin: *mut u8,
+    free_end: *mut u8,
 }
-const _: () = assert!(core::mem::size_of::<TransactLogEncoder>() == L::TransactLogEncoder_SIZE);
-const _: () = assert!(core::mem::offset_of!(TransactLogEncoder, m_stream) == L::TransactLogEncoder_m_stream);
-const _: () = assert!(
-    core::mem::offset_of!(TransactLogEncoder, m_transact_log_free_begin)
-        == L::TransactLogEncoder_m_transact_log_free_begin
-);
-const _: () = assert!(
-    core::mem::offset_of!(TransactLogEncoder, m_transact_log_free_end) == L::TransactLogEncoder_m_transact_log_free_end
-);
+const _: () = {
+    assert!(size_of::<TransactLogEncoder>() == L::TransactLogEncoder_SIZE);
+    assert!(offset_of!(TransactLogEncoder, stream) == L::TransactLogEncoder_m_stream);
+    assert!(offset_of!(TransactLogEncoder, free_begin) == L::TransactLogEncoder_m_transact_log_free_begin);
+    assert!(offset_of!(TransactLogEncoder, free_end) == L::TransactLogEncoder_m_transact_log_free_end);
+};
 
-type ReserveFn = unsafe extern "C-unwind" fn(this: *mut *const usize, size: usize, b: *mut *mut u8, e: *mut *mut u8);
+/// An operand of an instruction: keys and `int64_t` are encoded as `int64_t`, `size_t`
+/// as unsigned.
+#[derive(Clone, Copy)]
+pub(crate) enum Arg {
+    I(i64),
+    U(u64),
+}
+
+/// The bytes of an encoded integer.
+struct Encoded {
+    bytes: [u8; MAX_ENC_BYTES_PER_INT],
+    len: usize,
+}
+
+impl AsRef<[u8]> for Encoded {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+impl Arg {
+    /// `encode_int`. A negative number is stored as `-(v + 1)` (`!v`) with the sign bit
+    /// (0x40) set in the last byte.
+    fn encode(self) -> Encoded {
+        let (mut value, sign) = match self {
+            Arg::I(v) if v < 0 => (!v as u64, 0x40),
+            Arg::I(v) => (v as u64, 0),
+            Arg::U(v) => (v, 0),
+        };
+        let mut bytes = [0; MAX_ENC_BYTES_PER_INT];
+        let mut last = 0;
+        while value >> 6 != 0 {
+            bytes[last] = 0x80 | (value & 0x7f) as u8;
+            value >>= 7;
+            last += 1;
+        }
+        bytes[last] = sign | value as u8;
+        Encoded { bytes, len: last + 1 }
+    }
+}
 
 impl TransactLogEncoder {
-    /// `TransactLogEncoder::reserve(size_t)`: ask the stream (virtual
-    /// `transact_log_reserve`) only when the free region is too small.
-    pub(crate) unsafe fn reserve(&mut self, n: usize) -> *mut u8 {
-        let free = (self.m_transact_log_free_end as usize).wrapping_sub(self.m_transact_log_free_begin as usize);
-        if free < n {
-            let stream = self.m_stream;
-            let vtable = *stream as *const u8;
-            let f: ReserveFn = core::mem::transmute(*(vtable.add(L::TransactLogStream_vt_transact_log_reserve) as *const usize));
-            f(stream, n, &mut self.m_transact_log_free_begin, &mut self.m_transact_log_free_end);
-        }
-        self.m_transact_log_free_begin
+    /// Sets the free region.
+    ///
+    /// # Safety
+    /// It must be a part of the stream's buffer that nothing else uses.
+    pub(crate) unsafe fn set_buffer(&mut self, begin: *mut u8, end: *mut u8) {
+        self.free_begin = begin;
+        self.free_end = end;
     }
+
+    /// Where the next instruction goes.
+    pub(crate) fn write_position(&self) -> *mut u8 {
+        self.free_begin
+    }
+
+    /// `TransactLogEncoder::reserve(size_t)`: the free region, with room for `n` bytes.
+    /// Asks the stream only when the region is too small.
+    fn reserve(&mut self, n: usize) -> &mut [MaybeUninit<u8>] {
+        if self.free_end.addr() - self.free_begin.addr() < n {
+            // SAFETY: the stream is constructed, and gives this encoder more room.
+            unsafe {
+                let reserve = (*(*self.stream).methods).transact_log_reserve;
+                reserve(self.stream, n, &mut self.free_begin, &mut self.free_end); // Throws
+            }
+        }
+        let len = self.free_end.addr() - self.free_begin.addr();
+        if len == 0 {
+            return &mut [];
+        }
+        // SAFETY: the type's invariant.
+        unsafe { &mut *slice_from_raw_parts_mut(self.free_begin.cast(), len) }
+    }
+
+    /// Reserves `max_size` bytes, then appends the parts, which must fit in them.
+    fn append<T: AsRef<[u8]>>(&mut self, max_size: usize, parts: impl IntoIterator<Item = T>) {
+        let free = self.reserve(max_size); // Throws
+        let mut size = 0;
+        for part in parts {
+            let part = part.as_ref();
+            free[size..size + part.len()].write_copy_of_slice(part);
+            size += part.len();
+        }
+        self.free_begin = self.free_begin.wrapping_add(size);
+    }
+
+    /// `append_simple_instr(instr, args...)`. `max_size_list` reserves one byte for the
+    /// instruction and ten for each operand.
+    pub(crate) fn append_instr(&mut self, instr: i64, args: &[Arg]) {
+        let instr = Arg::I(instr);
+        let numbers = core::iter::once(&instr).chain(args).map(|arg| arg.encode());
+        self.append(1 + MAX_ENC_BYTES_PER_INT * args.len(), numbers); // Throws
+    }
+
+    /// `append_simple_instr(number)`, where the number continues an instruction.
+    fn append_number(&mut self, number: Arg) {
+        self.append(MAX_ENC_BYTES_PER_INT, [number.encode()]); // Throws
+    }
+
 }
 
-/// `encode_int<T>` for an unsigned `T` whose `digits` give `max_bytes`
-/// (`(1 + digits + 6) / 7`): 5 for `unsigned`, 10 for `size_t`.
-pub(crate) unsafe fn encode_uint(mut ptr: *mut u8, mut value: u64, max_bytes: usize) -> *mut u8 {
-    for _ in 0..max_bytes {
-        if value >> 6 == 0 {
-            break;
-        }
-        *ptr = (0x80 | (value & 0x7f)) as u8;
-        ptr = ptr.add(1);
-        value >>= 7;
-    }
-    *ptr = value as u8;
-    ptr.add(1)
-}
-
-/// `encode_int<int64_t>`: a negative `v` is stored as `-(v + 1)` (`!v`) with
-/// the sign bit (0x40) set in the last byte. `max_bytes` is 10.
-pub(crate) unsafe fn encode_i64(mut ptr: *mut u8, v: i64) -> *mut u8 {
-    let negative = v < 0;
-    let mut value = if negative { !v } else { v } as u64;
-    for _ in 0..MAX_ENC_BYTES_PER_INT {
-        if value >> 6 == 0 {
-            break;
-        }
-        *ptr = (0x80 | (value & 0x7f)) as u8;
-        ptr = ptr.add(1);
-        value >>= 7;
-    }
-    *ptr = if negative { 0x40 | value as u8 } else { value as u8 };
-    ptr.add(1)
-}
-
-/// `bool TransactLogEncoder::select_table(TableKey)`:
-/// `append_simple_instr(instr_SelectTable, size_t levels = 0, key.value)`.
+/// `bool TransactLogEncoder::select_table(TableKey)`.
 #[export_name = "_ZN5realm5_impl18TransactLogEncoder12select_tableENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn select_table(this: *mut TransactLogEncoder, key: u32) -> bool {
-    let this = &mut *this;
-    let levels: u64 = 0;
-    // max_size_list(Instruction, size_t, unsigned) = 1 + 10 + 10
-    let ptr = this.reserve(1 + MAX_ENC_BYTES_PER_INT + MAX_ENC_BYTES_PER_INT);
-    let ptr = encode_i64(ptr, L::Instruction_SelectTable);
-    let ptr = encode_uint(ptr, levels, 10);
-    let ptr = encode_uint(ptr, key as u64, 5);
-    this.m_transact_log_free_begin = ptr;
+pub extern "C-unwind" fn select_table(this: &mut TransactLogEncoder, key: u32) -> bool {
+    let levels = 0;
+    this.append_instr(L::Instruction_SelectTable, &[Arg::U(levels), Arg::U(u64::from(key))]); // Throws
     true
 }
 
+/// A C++ `StableIndex`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct StableIndex {
+    is_column: bool,
+    is_collection: bool,
+    col_index: i16,
+    salt: i32,
+}
+const _: () = {
+    assert!(size_of::<StableIndex>() == L::StableIndex_SIZE);
+    assert!(offset_of!(StableIndex, is_column) == L::StableIndex_m_is_column);
+    assert!(offset_of!(StableIndex, col_index) == L::StableIndex_m_col_index);
+    assert!(offset_of!(StableIndex, salt) == L::StableIndex_m_salt);
+};
+
 /// `bool TransactLogEncoder::select_collection(ColKey, ObjKey, const StablePath&)`.
 #[export_name = "_ZN5realm5_impl18TransactLogEncoder17select_collectionENS_6ColKeyENS_6ObjKeyERKNS_10StablePathE"]
-pub unsafe extern "C-unwind" fn select_collection(
-    this: *mut TransactLogEncoder,
+pub(crate) extern "C-unwind" fn select_collection(
+    this: &mut TransactLogEncoder,
     col_key: i64,
     key: i64,
-    path: *const [*const u8; 2],
+    path: &StdVec<StableIndex>,
 ) -> bool {
-    let this = &mut *this;
-    // StablePath is a std::vector<StableIndex>: { begin, end, end_of_storage }.
-    let begin = (*path)[0];
-    let end = (*path)[1];
-    let path_size = (end as usize - begin as usize) / L::StableIndex_SIZE;
-    let instr = if path_size > 1 { L::Instruction_SelectCollectionByPath } else { L::Instruction_SelectCollection };
-    // append_simple_instr(instr, col_key, key.value): 1 + 10 + 10
-    let ptr = this.reserve(1 + MAX_ENC_BYTES_PER_INT + MAX_ENC_BYTES_PER_INT);
-    let ptr = encode_i64(ptr, instr);
-    let ptr = encode_i64(ptr, col_key);
-    let ptr = encode_i64(ptr, key);
-    this.m_transact_log_free_begin = ptr;
-    if path_size > 1 {
-        // append_simple_instr(size_t path_size - 1)
-        let ptr = this.reserve(MAX_ENC_BYTES_PER_INT);
-        let ptr = encode_uint(ptr, (path_size - 1) as u64, 10);
-        this.m_transact_log_free_begin = ptr;
-        for n in 1..path_size {
-            // append_simple_instr(int64_t path[n].get_salt()); m_salt is int32_t
-            let salt = *(begin.add(n * L::StableIndex_SIZE + L::StableIndex_m_salt) as *const i32) as i64;
-            let ptr = this.reserve(MAX_ENC_BYTES_PER_INT);
-            let ptr = encode_i64(ptr, salt);
-            this.m_transact_log_free_begin = ptr;
+    let nested = path.as_slice().get(1..).unwrap_or_default();
+    let instr =
+        if nested.is_empty() { L::Instruction_SelectCollection } else { L::Instruction_SelectCollectionByPath };
+    this.append_instr(instr, &[Arg::I(col_key), Arg::I(key)]); // Throws
+    if !nested.is_empty() {
+        this.append_number(Arg::U(nested.len() as u64)); // Throws
+        for index in nested {
+            this.append_number(Arg::I(i64::from(index.salt))); // Throws
         }
     }
     true
@@ -148,33 +216,27 @@ pub unsafe extern "C-unwind" fn select_collection(
 
 /// `void TransactLogEncoder::encode_string(StringData)`: the size as a
 /// `size_t`, then the bytes.
+///
+/// # Safety
+/// `string` must be readable.
 #[export_name = "_ZN5realm5_impl18TransactLogEncoder13encode_stringENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn encode_string(this: *mut TransactLogEncoder, data: *const u8, size: usize) {
-    let this = &mut *this;
-    let max_required_bytes = MAX_ENC_BYTES_PER_INT.wrapping_add(size);
-    let ptr = this.reserve(max_required_bytes);
-    let ptr = encode_uint(ptr, size as u64, 10);
-    if size != 0 {
-        core::ptr::copy_nonoverlapping(data, ptr, size);
-    }
-    this.m_transact_log_free_begin = ptr.add(size);
-}
-
-extern "C" {
+pub unsafe extern "C-unwind" fn encode_string(this: &mut TransactLogEncoder, string: StringData) {
+    // SAFETY: same contract.
+    let bytes = unsafe { string.as_bytes() }.unwrap_or_default();
+    let size = Arg::U(bytes.len() as u64).encode();
+    this.append(MAX_ENC_BYTES_PER_INT + bytes.len(), [size.as_ref(), bytes]); // Throws
 }
 
 /// `[[noreturn]] void TransactLogParser::parser_error() const`:
 /// `throw Exception(ErrorCodes::BadChangeset, "Bad transaction log");`
 #[export_name = "_ZNK5realm5_impl17TransactLogParser12parser_errorEv"]
-pub unsafe extern "C-unwind" fn parser_error(_this: *const u8) -> ! {
+pub extern "C-unwind" fn parser_error(_this: *const u8) -> ! {
     let msg = b"Bad transaction log";
-    let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    exception_ctor_c1(e, L::ErrorCodes_BadChangeset, msg.len(), msg.as_ptr());
-    // vptr -> vtable + 16; the type_info pointer sits just before it and the
-    // complete-object destructor is the first virtual slot.
-    let vptr = *(e as *const *const usize);
-    let tinfo = *vptr.sub(1) as *const u8;
-    let dtor: unsafe extern "C" fn(*mut u8) = core::mem::transmute(*vptr);
-    pe.throw(tinfo, dtor)
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class.
+    unsafe {
+        let e = PendingException::new(L::Exception_SIZE);
+        exception_c1(e.ptr(), L::ErrorCodes_BadChangeset, msg.len(), msg.as_ptr()); // Throws
+        e.throw(&raw const TYPEINFO_EXCEPTION, exception_d1)
+    }
 }

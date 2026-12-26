@@ -31,11 +31,26 @@ const WTYPE_IGNORE: u8 = 2;
 pub struct Header([u8; HEADER_SIZE]);
 
 impl Header {
+    /// The header of a node with no elements. `wtype` is a `NodeHeader::WidthType`.
+    pub fn new(wtype: i32, width: usize) -> Self {
+        let mut header = Header([0; HEADER_SIZE]);
+        header.0[4] = (wtype as u8 & 0x03) << 3;
+        header.set_width(width);
+        header
+    }
+
     /// Allocated bytes, header included. Meaningful only for a writable node:
     /// a node in the file holds a checksum here.
     #[inline]
     pub fn capacity(&self) -> usize {
         ((self.0[0] as usize) << 19) + ((self.0[1] as usize) << 11) + ((self.0[2] as usize) << 3)
+    }
+    /// Set the allocated bytes, a multiple of 8.
+    #[inline]
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.0[0] = (capacity >> 19) as u8;
+        self.0[1] = (capacity >> 11) as u8;
+        self.0[2] = (capacity >> 3) as u8;
     }
     /// Bits per element (bytes per element for the "multiply" width type).
     #[inline]
@@ -104,6 +119,12 @@ impl Header {
             _ => 0,
         };
         (bytes + 7) & !7
+    }
+
+    /// Bytes that the node takes up with its current size, header included.
+    #[inline]
+    pub fn byte_size(&self) -> usize {
+        HEADER_SIZE + self.payload_len(self.size(), self.width())
     }
 }
 
