@@ -99,6 +99,7 @@ use crate::group::{
     read_only_version_check as group_read_only_version_check,
     validate_top_array as group_validate_top_array,
 };
+use crate::file::rw_lock as file_rw_lock;
 
 pub(crate) const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp\0");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp\0");
@@ -149,8 +150,6 @@ extern "C-unwind" {
     fn throw_length_error(msg: *const u8) -> !;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
-    #[link_name = "_ZN5realm4util4File7rw_lockEbb"]
-    fn file_rw_lock(this: *mut u8, exclusive: bool, non_blocking: bool) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -390,28 +389,28 @@ pub(crate) unsafe fn top_ref_map_move_assign(dst: *mut u8, src: *mut u8) {
 // Logging (`m_logger->log(...)`)
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
+pub(crate) use crate::types::Printable;
+const _: () = {
+    assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
+    assert!(L::Printable_m_uint == 8 && L::Printable_m_string_len == 8 && L::StringView_len_then_ptr);
+    assert!(L::Printable_m_callback_data == 8 && L::Printable_m_callback_fn == 16);
+    assert!(L::Printable_Type_Int == Printable::INT && L::Printable_Type_Uint == Printable::UINT);
+    assert!(L::Printable_Type_Double == Printable::DOUBLE && L::Printable_Type_String == Printable::STRING);
+    assert!(L::Printable_Type_Callback == Printable::CALLBACK);
+};
 
 pub(crate) fn p_uint(v: u64) -> Printable {
-    Printable { kind: L::Printable_Type_Uint, _pad: 0, a: v, b: 0 }
+    Printable::uint(v)
 }
 pub(crate) fn p_int(v: i64) -> Printable {
-    Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
+    Printable::int(v)
 }
 /// `Printable` of kind `Callback`: `f(os, data)` prints the value.
 pub(crate) fn p_callback(data: *const u8, f: unsafe extern "C-unwind" fn(*mut u8, *const u8)) -> Printable {
-    Printable { kind: L::Printable_Type_Callback, _pad: 0, a: data as u64, b: f as usize as u64 }
+    Printable::callback(data, f)
 }
 pub(crate) fn p_bytes(s: &[u8]) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: s.len() as u64, b: s.as_ptr() as u64 }
+    Printable::str(s.as_ptr(), s.len())
 }
 pub(crate) unsafe fn p_string(s: *const u8) -> Printable {
     p_bytes(s_bytes(s))
@@ -1381,7 +1380,7 @@ pub(crate) unsafe fn file_open(file: *mut u8, path: &[u8], access: i32, create: 
 }
 /// `File::try_rw_lock_exclusive()` (inline): `rw_lock(true, true)`.
 pub(crate) unsafe fn file_try_rw_lock_exclusive(file: *mut u8) -> bool {
-    file_rw_lock(file, true, true)
+    file_rw_lock(file, i32::from(true), i32::from(true))
 }
 
 /// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`

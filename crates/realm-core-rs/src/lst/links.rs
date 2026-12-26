@@ -6,7 +6,7 @@ use super::{col_key, get, rd, size, tree, KeyE, M};
 use crate::collection_parent::elem::{LinkE, StrE};
 use crate::abi::layout as L;
 use crate::bpt;
-use crate::collection_parent::elem::{Elem, Link, Str};
+use crate::collection_parent::elem::{Elem, Str};
 use crate::dictionary::{self as dict, Cascade, ObjLink};
 use crate::types::TableRef;
 use crate::obj::Obj;
@@ -31,13 +31,12 @@ use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arro
 use crate::table_view::table_view_do_sync;
 use crate::bplustree::node_set_context_flag;
 use crate::index_string::fulltext::insert as string_index_insert;
+use crate::obj::backlinks::set_backlink_export as obj_set_backlink;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
     fn string_index_erase_string(index: *mut u8, key: i64, value: Str);
-    #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
-    fn obj_set_backlink(obj: *const u8, col: i64, link: ObjLink);
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
 }
@@ -143,8 +142,8 @@ pub(crate) unsafe fn objkey_do_set(this: *mut u8, ndx: usize, target_key: i64) {
     let mut state = Cascade::with_mode(L::CascadeState_Mode_Strong as u32);
     let recurse = dict::replace_backlink(
         this,
-        ObjLink { key: old_key, table: target_table_key, _pad: 0 },
-        ObjLink { key: target_key, table: target_table_key, _pad: 0 },
+        ObjLink::new(old_key, target_table_key),
+        ObjLink::new(target_key, target_table_key),
         state.ptr(),
     );
     bpt::set::<KeyE>(tree(this), ndx, target_key);
@@ -167,7 +166,7 @@ pub(crate) unsafe fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64
     let target_table_key = dict::table_get_opposite_table_key(origin_table, col_key(this));
     // set_backlink(col, link) = get_obj().set_backlink(...)
     let o = dict::cp_get_object(dict::parent(this));
-    obj_set_backlink(o, col_key(this), ObjLink { key: target_key, table: target_table_key, _pad: 0 });
+    obj_set_backlink(o.cast(), col_key(this), ObjLink::new(target_key, target_table_key));
     bpt::insert::<KeyE>(tree(this), ndx, target_key);
     if unresolved(target_key) {
         set_context_flag(this, true);
@@ -181,7 +180,7 @@ pub(crate) unsafe fn objkey_do_remove(this: *mut u8, ndx: usize) {
     let old_key = super::do_get::<KeyE>(this, ndx, super::MSG_GET);
     let mode = if unresolved(old_key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = Cascade::with_mode(mode as u32);
-    let recurse = dict::remove_backlink(this, ObjLink { key: old_key, table: target_table_key, _pad: 0 }, state.ptr());
+    let recurse = dict::remove_backlink(this, ObjLink::new(old_key, target_table_key), state.ptr());
     bpt::erase::<KeyE>(tree(this), ndx);
     if recurse {
         dict::table_remove_recursive(origin_table, state.ptr());
@@ -229,16 +228,13 @@ pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
 // ---------------------------------------------------------------------------
 // Lst<ObjLink>
 
-fn objlink(l: Link) -> ObjLink {
-    ObjLink { key: l.key, table: l.table, _pad: 0 }
-}
 
 /// `void Lst<ObjLink>::do_set(size_t, ObjLink)`
-pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: Link) {
+pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: ObjLink) {
     let old_link = get::<LinkE>(this, ndx);
     let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = Cascade::with_mode(mode as u32);
-    let recurse = dict::replace_backlink(this, objlink(old_link), objlink(target_link), state.ptr());
+    let recurse = dict::replace_backlink(this, old_link, target_link, state.ptr());
     bpt::set::<LinkE>(tree(this), ndx, target_link);
     if recurse {
         dict::table_remove_recursive(dict::get_table_unchecked(this), state.ptr());
@@ -246,9 +242,9 @@ pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: Link
 }
 
 /// `void Lst<ObjLink>::do_insert(size_t, ObjLink)`
-pub(crate) unsafe fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: Link) {
+pub(crate) unsafe fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
     let o = dict::cp_get_object(dict::parent(this));
-    obj_set_backlink(o, col_key(this), objlink(target_link));
+    obj_set_backlink(o.cast(), col_key(this), target_link);
     bpt::insert::<LinkE>(tree(this), ndx, target_link);
 }
 
@@ -257,7 +253,7 @@ pub(crate) unsafe fn objlink_do_remove(this: *mut u8, ndx: usize) {
     let old_link = get::<LinkE>(this, ndx);
     let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = Cascade::with_mode(mode as u32);
-    let recurse = dict::remove_backlink(this, objlink(old_link), state.ptr());
+    let recurse = dict::remove_backlink(this, old_link, state.ptr());
     bpt::erase::<LinkE>(tree(this), ndx);
     if recurse {
         dict::table_remove_recursive(dict::get_table_unchecked(this), state.ptr());

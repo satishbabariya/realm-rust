@@ -33,8 +33,7 @@ use crate::query::q::query_import_c1 as query_c1_handover;
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
 use crate::table_view::table_view_ctor_handover_c1 as table_view_c1_handover;
 
-const OBJ_WORDS: usize = L::Obj_SIZE / 8;
-type Obj = [u64; OBJ_WORDS];
+use crate::obj::Obj;
 /// The bytes of `Obj` its copy constructor copies (the trailing padding after
 /// the last `bool` is not).
 const OBJ_COPY_BYTES: usize = 0x3d;
@@ -122,16 +121,7 @@ unsafe fn vcall<R>(obj: *const u8, slot: usize) -> unsafe extern "C-unwind" fn(*
 /// `Obj::operator bool()` as inlined here: either word of the `TableRef`.
 #[inline]
 fn obj_truthy(o: &Obj) -> bool {
-    o[0] != 0 || o[1] != 0
-}
-
-/// `Obj()`
-fn null_obj() -> Obj {
-    let mut o = [0u64; OBJ_WORDS];
-    o[2] = u64::MAX; // m_key
-    o[5] = u64::MAX; // m_row_ndx
-    o[6] = u64::MAX; // m_storage_version
-    o
+    o.table != TableRef::NULL
 }
 
 /// Frees a `new`-ed object if its construction unwinds.
@@ -153,9 +143,9 @@ impl Drop for NewGuard {
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const Obj) -> *mut Obj {
     if obj_truthy(&*original) && obj_is_valid(original.cast()) {
-        let orig_table = TableRef { table: (*original)[0] as *mut u8, version: (*original)[1] };
+        let orig_table = (*original).table;
         let tk = *fld::<u32>(table_ref_arrow((&raw const orig_table).cast()), L::Table_m_key);
-        let rk = (*original)[2] as i64;
+        let rk = (*original).key;
         let table = group_get_table(this, tk);
         let t = table_ref_arrow((&raw const table).cast());
         // table->is_valid(rk)
@@ -165,7 +155,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8,
             return ret;
         }
     }
-    *ret = null_obj();
+    *ret = Obj::null();
     ret
 }
 
@@ -198,10 +188,10 @@ unsafe fn lnklst_construct_at(p: *mut u8, owner: &Obj, col: i64) {
     *fld::<[u64; 3]>(p, 0x10) = [0; 3];
     lst_objkey_c1(p.add(LL_LIST), col);
     *fld::<*mut u8>(p, LL_LIST + LST_PARENT) = p.add(LL_LIST + LST_OCP);
-    core::ptr::copy_nonoverlapping(owner.as_ptr().cast::<u8>(), p.add(LL_LIST + LST_OBJ), OBJ_COPY_BYTES);
-    *fld::<u64>(p, LL_LIST + LST_INDEX) = obj_build_index(owner.as_ptr().cast(), col);
+    core::ptr::copy_nonoverlapping(core::ptr::from_ref(owner).cast::<u8>(), p.add(LL_LIST + LST_OBJ), OBJ_COPY_BYTES);
+    *fld::<u64>(p, LL_LIST + LST_INDEX) = obj_build_index(core::ptr::from_ref(owner).cast(), col);
     if obj_truthy(owner) {
-        *fld::<*mut u8>(p, LL_LIST + LST_ALLOC) = obj_get_alloc(owner.as_ptr().cast());
+        *fld::<*mut u8>(p, LL_LIST + LST_ALLOC) = obj_get_alloc(core::ptr::from_ref(owner).cast());
     }
 }
 
@@ -267,17 +257,17 @@ unsafe fn lnkset_construct_at(p: *mut u8, owner: &Obj, col: i64) {
     }
     check_column_type_objkey(col);
     *fld::<*mut u8>(s, SET_PARENT) = s.add(SET_OCP);
-    core::ptr::copy_nonoverlapping(owner.as_ptr().cast::<u8>(), s.add(SET_OBJ), OBJ_COPY_BYTES);
-    *fld::<u64>(s, SET_INDEX) = obj_build_index(owner.as_ptr().cast(), col);
+    core::ptr::copy_nonoverlapping(core::ptr::from_ref(owner).cast::<u8>(), s.add(SET_OBJ), OBJ_COPY_BYTES);
+    *fld::<u64>(s, SET_INDEX) = obj_build_index(core::ptr::from_ref(owner).cast(), col);
     if obj_truthy(owner) {
-        *fld::<*mut u8>(s, SET_ALLOC) = obj_get_alloc(owner.as_ptr().cast());
+        *fld::<*mut u8>(s, SET_ALLOC) = obj_get_alloc(core::ptr::from_ref(owner).cast());
     }
 }
 
 /// `LnkLst Transaction::import_copy_of(const LnkLst& original)`
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_6LnkLstE"]
 pub unsafe extern "C-unwind" fn import_copy_of_lnklst(ret: *mut u8, this: *mut u8, original: *const u8) -> *mut u8 {
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     import_copy_of_obj(&mut obj, this, original.add(LL_LIST + LST_OBJ).cast());
     if obj_truthy(&obj) {
         let ck = *fld::<i64>(original, LL_LIST + LST_COL);
@@ -292,12 +282,12 @@ pub unsafe extern "C-unwind" fn import_copy_of_lnklst(ret: *mut u8, this: *mut u
 /// `LstBasePtr Transaction::import_copy_of(const LstBase& original)`
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_7LstBaseE"]
 pub unsafe extern "C-unwind" fn import_copy_of_lstbase(ret: *mut *mut u8, this: *mut u8, original: *const u8) -> *mut *mut u8 {
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     let o: *const Obj = vcall::<*const Obj>(original, CB_GET_OBJ)(original);
     import_copy_of_obj(&mut obj, this, o);
     if obj_truthy(&obj) {
         let ck = vcall::<i64>(original, CB_GET_COL_KEY)(original);
-        obj_get_listbase_ptr(ret, obj.as_ptr().cast(), ck);
+        obj_get_listbase_ptr(ret, (&raw const obj).cast(), ck);
     } else {
         *ret = null_mut();
     }
@@ -307,12 +297,12 @@ pub unsafe extern "C-unwind" fn import_copy_of_lstbase(ret: *mut *mut u8, this: 
 /// `SetBasePtr Transaction::import_copy_of(const SetBase& original)`
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_7SetBaseE"]
 pub unsafe extern "C-unwind" fn import_copy_of_setbase(ret: *mut *mut u8, this: *mut u8, original: *const u8) -> *mut *mut u8 {
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     let o: *const Obj = vcall::<*const Obj>(original, CB_GET_OBJ)(original);
     import_copy_of_obj(&mut obj, this, o);
     if obj_truthy(&obj) {
         let ck = vcall::<i64>(original, CB_GET_COL_KEY)(original);
-        obj_get_setbase_ptr(ret, obj.as_ptr().cast(), ck);
+        obj_get_setbase_ptr(ret, (&raw const obj).cast(), ck);
     } else {
         *ret = null_mut();
     }
@@ -326,7 +316,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_collection(
     this: *mut u8,
     original: *const u8,
 ) -> *mut [*mut u8; 2] {
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     let o: *const Obj = vcall::<*const Obj>(original, CB_GET_OBJ)(original);
     import_copy_of_obj(&mut obj, this, o);
     if obj_truthy(&obj) {
@@ -345,7 +335,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_collection(
         f(raw.as_mut_ptr().cast(), original);
         let path = Path(raw.assume_init());
         // static_pointer_cast<CollectionBase>: Collection is CollectionBase's primary base
-        obj_get_collection_ptr(ret, obj.as_ptr().cast(), path.0.as_ptr().cast());
+        obj_get_collection_ptr(ret, (&raw const obj).cast(), path.0.as_ptr().cast());
     } else {
         *ret = [null_mut(); 2];
     }
@@ -360,7 +350,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_lnklst_ptr(ret: *mut *mut u8, thi
         *ret = null_mut();
         return ret;
     }
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     import_copy_of_obj(&mut obj, this, orig.add(LL_LIST + LST_OBJ).cast());
     if obj_truthy(&obj) {
         let ck = *fld::<i64>(*original, LL_LIST + LST_COL);
@@ -384,7 +374,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_lnkset_ptr(ret: *mut *mut u8, thi
         *ret = null_mut();
         return ret;
     }
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     import_copy_of_obj(&mut obj, this, orig.add(LS_SET + SET_OBJ).cast());
     if obj_truthy(&obj) {
         let ck = *fld::<i64>(*original, LS_SET + SET_COL);
@@ -412,16 +402,16 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
         *ret = null_mut();
         return ret;
     }
-    let mut owning = null_obj();
+    let mut owning = Obj::null();
     let f: unsafe extern "C-unwind" fn(*mut Obj, *const u8) -> *mut Obj =
         core::mem::transmute(super::vfn(orig, OL_GET_OWNING_OBJ));
     f(&mut owning, orig);
-    let mut obj = null_obj();
+    let mut obj = Obj::null();
     import_copy_of_obj(&mut obj, this, &owning);
     if obj_truthy(&obj) {
         let orig = *original;
         let ck = vcall::<i64>(orig, OL_GET_OWNING_COL_KEY)(orig);
-        obj_get_linkcollection_ptr(ret, obj.as_ptr().cast(), ck);
+        obj_get_linkcollection_ptr(ret, (&raw const obj).cast(), ck);
     } else {
         // some empty collection where size() == 0: an LnkLst, as its ObjList base
         let p = operator_new(LNKLST_SIZE);

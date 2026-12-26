@@ -18,6 +18,10 @@ use crate::table::objects::{
 };
 use crate::table_ref::table_ref_deref;
 use crate::obj::get_target_table as obj_get_target_table;
+use crate::group::get_object as group_get_object;
+pub(super) use crate::lst::mixed::{
+    nullify as lst_mixed_nullify, replace_link as lst_mixed_replace_link,
+};
 
 // ---------------------------------------------------------------------------
 // StableIndex
@@ -309,10 +313,6 @@ pub(crate) unsafe fn lst_ctor_colkey(l: *mut u8, ck: i64, lvl: u8) -> bool {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3LstINS_5MixedEE7nullifyENS_7ObjLinkE"]
-    pub(super) fn lst_mixed_nullify(l: *mut u8, link: ObjLink) -> bool;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]
-    pub(super) fn lst_mixed_replace_link(l: *mut u8, old: ObjLink, new: ObjLink) -> bool;
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE"]
     fn cbi_lst_set_owner_parent(l: *mut u8, parent: *mut [*mut u8; 2], index: u64);
 }
@@ -758,12 +758,6 @@ pub unsafe extern "C-unwind" fn clone_collection(ret: *mut [*mut u8; 2], this: *
 // ---------------------------------------------------------------------------
 // Linked objects
 // ---------------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, g: *mut u8, link: ObjLink) -> *mut u8;
-}
 
 /// `Obj Dictionary::create_and_insert_linked_object(Mixed key)`
 #[export_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]

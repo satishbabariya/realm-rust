@@ -471,8 +471,8 @@ pub(crate) unsafe fn make_condition_node(t: *const u8, col: i64, c: C, v: V) -> 
             if nullable(col) {
                 match v {
                     V::Int(i) => int_null_node(c, OptI64::some(i), col),
-                    V::Null => int_null_node(c, OptI64::none(), col),
-                    V::Mixed(m) => int_null_node(c, if m.m_type == 0 { OptI64::none() } else { OptI64::some(m.w[0] as i64) }, col),
+                    V::Null => int_null_node(c, OptI64::NONE, col),
+                    V::Mixed(m) => int_null_node(c, if m.m_type == 0 { OptI64::NONE } else { OptI64::some(m.w[0] as i64) }, col),
                     _ => throw_type_mismatch(),
                 }
             } else {

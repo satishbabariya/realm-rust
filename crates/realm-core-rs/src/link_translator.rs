@@ -487,15 +487,7 @@ pub(crate) unsafe fn with_set_mixed(obj: *const u8, col: i64, body: impl FnOnce(
     g.run();
 }
 
-/// `util::Printable` (24 bytes).
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
+use crate::types::Printable;
 
 /// `operator<<(std::ostream&, ColumnType)` as `util::format` sees it: the
 /// name for the known values, the number otherwise.
@@ -518,9 +510,9 @@ fn column_type_printable(t: i64) -> Printable {
         5 => b"col_type_OldTable",
         7 => b"col_type_OldDateTime",
         3 => b"col_type_OldStringEnum",
-        _ => return Printable { kind: L::Printable_Type_Int, _pad: 0, a: t as i32 as i64 as u64, b: 0 },
+        _ => return Printable::int(t as i32 as i64),
     };
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: name.len() as u64, b: name.as_ptr() as u64 }
+    Printable::str(name.as_ptr(), name.len())
 }
 
 /// `throw std::runtime_error(util::format(fmt, m_origin_col_key.get_type()))`

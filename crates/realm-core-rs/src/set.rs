@@ -39,6 +39,12 @@ use crate::table::columns::get_opposite_table_key as table_get_opposite_table_ke
 use crate::array_mixed::get as array_mixed_get;
 use crate::bplustree::base_bptree_insert as bptree_insert;
 use crate::mixed::compare as mixed_compare;
+use crate::bpt::array_typed_link_get;
+use crate::group::validate as group_validate;
+use crate::obj::get_target_table as obj_get_target_table;
+use crate::obj::backlinks::{
+    remove_backlink_export as obj_remove_backlink, set_backlink_export as obj_set_backlink,
+};
 
 const _: () = assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0);
 const _: () = assert!(L::SetObjKey_COLLECTION_BASE == 0);
@@ -51,17 +57,11 @@ const _: () = assert!(L::TableRef_SIZE == 16);
 
 impl Mixed {
     fn link(&self) -> ObjLink {
-        ObjLink { key: self.w[0] as i64, table: self.w[1] as u32, _pad: 0 }
+        ObjLink::new(self.w[0] as i64, self.w[1] as u32)
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ObjLink {
-    key: i64,
-    table: u32,
-    _pad: u32,
-}
+pub use crate::types::ObjLink;
 
 
 #[repr(C)]
@@ -87,15 +87,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
-    fn obj_set_backlink(obj: *const u8, col: u64, link: ObjLink);
-    #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
-    fn obj_remove_backlink(obj: *const u8, col: u64, link: ObjLink, state: *mut u8) -> bool;
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: u64) -> TableRef;
-    #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-    fn group_validate(group: *const u8, link: ObjLink);
-
     #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv"]
     fn set_objkey_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZNK5realm3SetINS_7ObjLinkEE16update_if_neededEv"]
@@ -112,8 +103,6 @@ extern "C-unwind" {
     fn lnkset_get_key(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
     fn bptree_mixed_get_uncached(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm14ArrayTypedLink3getEm"]
-    fn array_typed_link_get(this: *const u8, ndx: usize) -> ObjLink;
     #[link_name = "_ZNK5realm9BPlusTreeINS_7ObjLinkEE12get_uncachedEm"]
     fn bptree_objlink_get_uncached(this: *const u8, ndx: usize) -> ObjLink;
     #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_7ObjLinkEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
@@ -341,7 +330,7 @@ pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, targ
     let origin_table = table_unchecked(this);
     let col = col_key(this);
     let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
-    obj_set_backlink(parent_obj(this), col, ObjLink { key: target_key, table: target_table_key, _pad: 0 });
+    obj_set_backlink(parent_obj(this).cast(), col as i64, ObjLink::new(target_key, target_table_key));
     let tree = m_tree(this);
     tree_insert(tree, ndx, target_key, insert_fun_objkey);
     if target_key < -1 {
@@ -357,8 +346,8 @@ pub unsafe extern "C-unwind" fn objkey_do_erase(this: *mut u8, ndx: usize) {
     let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
     let old_key = set_objkey_get(this, ndx);
     let mut state = Cascade::new(old_key);
-    let link = ObjLink { key: old_key, table: target_table_key, _pad: 0 };
-    let recurse = obj_remove_backlink(parent_obj(this), col, link, state.ptr());
+    let link = ObjLink::new(old_key, target_table_key);
+    let recurse = obj_remove_backlink(parent_obj(this).cast(), col as i64, link, state.ptr());
     tree_erase(m_tree(this), ndx);
     if recurse {
         table_remove_recursive(origin_table, state.ptr());
@@ -389,7 +378,7 @@ pub unsafe extern "C" fn objkey_migrate(_this: *mut u8) {}
 /// `void Set<ObjLink>::do_insert(size_t, ObjLink)`
 #[export_name = "_ZN5realm3SetINS_7ObjLinkEE9do_insertEmS1_"]
 pub unsafe extern "C-unwind" fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
-    obj_set_backlink(parent_obj(this), col_key(this), target_link);
+    obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
     tree_insert(m_tree(this), ndx, target_link, insert_fun_objlink);
 }
 
@@ -398,7 +387,7 @@ pub unsafe extern "C-unwind" fn objlink_do_insert(this: *mut u8, ndx: usize, tar
 pub unsafe extern "C-unwind" fn objlink_do_erase(this: *mut u8, ndx: usize) {
     let old_link = set_objlink_get(this, ndx);
     let mut state = Cascade::new(old_link.key);
-    let recurse = obj_remove_backlink(parent_obj(this), col_key(this), old_link, state.ptr());
+    let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
     tree_erase(m_tree(this), ndx);
     if recurse {
         table_remove_recursive(table_unchecked(this), state.ptr());
@@ -414,7 +403,7 @@ pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value
     if value.is_type(L::DataType_TypedLink) {
         let target_link = value.link();
         group_validate(table_get_parent_group(table_unchecked(this)), target_link);
-        obj_set_backlink(parent_obj(this), col_key(this), target_link);
+        obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
     }
     tree_insert(m_tree(this), ndx, value, insert_fun_mixed);
 }
@@ -426,7 +415,7 @@ pub unsafe extern "C-unwind" fn mixed_do_erase(this: *mut u8, ndx: usize) {
     if old_value.is_type(L::DataType_TypedLink) {
         let old_link = old_value.link();
         let mut state = Cascade::new(old_link.key);
-        let recurse = obj_remove_backlink(parent_obj(this), col_key(this), old_link, state.ptr());
+        let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
         tree_erase(m_tree(this), ndx);
         if recurse {
             table_remove_recursive(table_unchecked(this), state.ptr());
@@ -1281,7 +1270,7 @@ pub unsafe extern "C-unwind" fn to_json(this: *const u8, out: *mut Ostream, mode
 pub unsafe extern "C-unwind" fn lnkset_remove_target_row(this: *mut u8, link_ndx: usize) {
     let k = lnkset_get_key(this, link_ndx);
     let set = this.add(L::LnkSet_m_set);
-    let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE), col_key(set));
+    let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
     table_remove_object(table_ref_arrow((&raw const t).cast()), k);
 }
 
@@ -1291,7 +1280,7 @@ pub unsafe extern "C-unwind" fn lnkset_remove_all_target_rows(this: *mut u8) {
     let set = this.add(L::LnkSet_m_set);
     if set_objkey_update_if_needed(set) != L::UpdateStatus_Detached {
         let tree = m_tree(set);
-        let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE), col_key(set));
+        let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
         table_batch_erase_rows(table_ref_deref((&raw const t).cast()), tree);
     }
 }

@@ -246,25 +246,16 @@ unsafe fn s_move_into_empty(dst: *mut u8, src: *mut u8) {
     *src_local = 0;
 }
 
-/// `util::Printable` (24 bytes): type, then the value.
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
-const _: () = assert!(L::Printable_m_uint == 8 && L::Printable_m_string_len == 8 && L::StringView_len_then_ptr);
+use crate::types::Printable;
 
 fn p_string(data: *const u8, len: usize) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: len as u64, b: data as u64 }
+    Printable::str(data, len)
 }
 fn p_int(v: i64) -> Printable {
-    Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
+    Printable::int(v)
 }
 fn p_double(v: f64) -> Printable {
-    Printable { kind: L::Printable_Type_Double, _pad: 0, a: v.to_bits(), b: 0 }
+    Printable::double(v)
 }
 
 /// `util::format(fmt, {args...})` into a guarded string.

@@ -464,7 +464,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 );
                 (*(info as *const core::sync::atomic::AtomicU8)).swap(1, Ordering::SeqCst);
             }
-            file_rw_lock(file, false, false);
+            file_rw_lock(file, i32::from(false), i32::from(false));
             let mut ulg = UnlockGuard(file);
             try_make_dir(coordination_dir.ptr());
 

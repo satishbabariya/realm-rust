@@ -41,6 +41,7 @@ use crate::table::objects::{
 use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::obj::get_target_table as obj_get_target_table;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
+use crate::obj::ctor_c1 as obj_c1;
 
 pub(crate) mod dom;
 pub(crate) mod insert;
@@ -56,8 +57,6 @@ extern "C-unwind" {
     fn std_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     fn ostream_insert_f64(out: *mut Ostream, v: f64) -> *mut Ostream;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);
 
@@ -599,7 +598,7 @@ unsafe fn table_get_object(t: *const u8, key: i64) -> ObjBuf {
     cluster_node_get(root, key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
     let mut obj = ObjBuf([0; L::Obj_SIZE]);
-    obj_c1(obj.0.as_mut_ptr(), tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_c1(obj.0.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
     obj
 }
 

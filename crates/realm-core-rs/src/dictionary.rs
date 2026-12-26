@@ -41,6 +41,10 @@ pub(crate) use crate::table_ref::table_ref_arrow;
 use crate::terminate::terminate as util_terminate;
 pub use crate::types::TableRef;
 pub(crate) use crate::table::columns::get_opposite_table as table_get_opposite_table;
+pub(crate) use crate::group::validate as group_validate;
+pub(crate) use crate::obj::backlinks::{
+    remove_backlink_export as obj_remove_backlink, replace_backlink_export as obj_replace_backlink,
+};
 
 pub(crate) mod agg;
 pub(crate) mod json;
@@ -198,13 +202,13 @@ fn m_string_val(m: &Mixed) -> StringData {
 /// `Mixed(ObjLink)`: null unless both keys are set.
 fn m_link(l: ObjLink) -> Mixed {
     if l.truthy() {
-        Mixed { m_type: (T_TYPED_LINK + 1) as u32, _pad: 0, w: [l.key as u64, (l.table as u64) | ((l._pad as u64) << 32)] }
+        Mixed { m_type: (T_TYPED_LINK + 1) as u32, _pad: 0, w: l.payload() }
     } else {
         NULL_MIXED
     }
 }
 fn m_link_val(m: &Mixed) -> ObjLink {
-    ObjLink { key: m.w[0] as i64, table: m.w[1] as u32, _pad: (m.w[1] >> 32) as u32 }
+    ObjLink::from_payload(m.w)
 }
 /// `Mixed(ref, CollectionType)`
 fn m_ref(r: usize, ct: u32) -> Mixed {
@@ -250,45 +254,12 @@ unsafe fn m_eq(a: &Mixed, b: &Mixed) -> bool {
     m_compare(a, b) == 0
 }
 
-/// `ObjLink` (`ObjKey`, `TableKey`, 4 bytes of padding).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct ObjLink {
-    pub(crate) key: i64,
-    pub(crate) table: u32,
-    pub(crate) _pad: u32,
-}
-const _: () = assert!(core::mem::size_of::<ObjLink>() == 16);
-const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
-const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
-
-impl ObjLink {
-    pub(crate) const NULL: ObjLink = ObjLink { key: -1, table: NULL_TABLE_KEY, _pad: 0 };
-    pub(crate) fn truthy(&self) -> bool {
-        self.table != NULL_TABLE_KEY && self.key != -1
-    }
-    pub(crate) fn is_unresolved(&self) -> bool {
-        self.key <= -2
-    }
-    pub(crate) fn ne(&self, o: &ObjLink) -> bool {
-        self.key != o.key || self.table != o.table
-    }
-}
+pub(crate) use crate::types::ObjLink;
 
 
 // ---------------------------------------------------------------------------
 // Externals
 // ---------------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-    pub(crate) fn group_validate(g: *const u8, link: ObjLink);
-    #[link_name = "_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE"]
-    pub(crate) fn obj_replace_backlink(obj: *const u8, col: i64, old: ObjLink, new: ObjLink, state: *mut u8) -> bool;
-    #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
-    pub(crate) fn obj_remove_backlink(obj: *const u8, col: i64, link: ObjLink, state: *mut u8) -> bool;
-}
 
 // ---------------------------------------------------------------------------
 // Assertions and exceptions
@@ -468,12 +439,12 @@ unsafe fn table_of_obj(this: *const u8) -> *mut u8 {
 /// `replace_backlink(col_key, old, new, state)`
 pub(crate) unsafe fn replace_backlink(this: *const u8, old: ObjLink, new: ObjLink, state: *mut u8) -> bool {
     let obj = cp_get_object(parent(this));
-    obj_replace_backlink(obj, col_key(this), old, new, state)
+    obj_replace_backlink(obj.cast(), col_key(this), old, new, state)
 }
 /// `remove_backlink(col_key, old, state)`
 pub(crate) unsafe fn remove_backlink(this: *const u8, old: ObjLink, state: *mut u8) -> bool {
     let obj = cp_get_object(parent(this));
-    obj_remove_backlink(obj, col_key(this), old, state)
+    obj_remove_backlink(obj.cast(), col_key(this), old, state)
 }
 
 /// `Replication` virtuals.
@@ -1433,7 +1404,7 @@ pub(crate) unsafe fn insert_impl(this: *mut u8, key: Mixed, mut value: Mixed) ->
             }
         }
         let tt = table_ref_arrow((&raw const target_table).cast());
-        new_link = ObjLink { key: k, table: rd(tt, L::Table_m_key), _pad: 0 };
+        new_link = ObjLink::new(k, rd(tt, L::Table_m_key));
         value = m_link(new_link);
     }
 

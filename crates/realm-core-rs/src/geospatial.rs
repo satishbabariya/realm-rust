@@ -30,6 +30,7 @@ use crate::obj::{get_t_string as obj_get_string, remove as obj_remove};
 use crate::terminate::terminate as util_terminate;
 use crate::table::columns::get_link_target as table_get_link_target;
 use crate::table::objects::get_class_name as table_get_class_name;
+use crate::obj::set::set_string as obj_set_string;
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
 const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
@@ -127,8 +128,6 @@ extern "C-unwind" {
     fn lst_insert(this: *mut u8, ndx: usize, v: f64);
     #[link_name = "_ZN5realm3LstIdE6removeEmm"]
     fn lst_remove(this: *mut u8, from: usize, to: usize);
-    #[link_name = "_ZN5realm3Obj3setINS_10StringDataEEERS0_NS_6ColKeyET_b"]
-    fn obj_set_string(this: *mut u8, col: i64, v: StringData, is_default: bool) -> *mut u8;
 }
 
 extern "C" {
@@ -206,38 +205,27 @@ unsafe fn poly_vec_destroy(v: *const PolyVec) {
 
 // --- util::Printable -------------------------------------------------------
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = {
-    assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
-    assert!(L::Printable_m_string_len == 8 && L::Printable_m_callback_data == 8 && L::Printable_m_callback_fn == 16);
-};
+use crate::types::Printable;
 fn p_uint(v: usize) -> Printable {
-    Printable { kind: L::Printable_Type_Uint, _pad: 0, a: v as u64, b: 0 }
+    Printable::uint(v as u64)
 }
 fn p_int(v: i64) -> Printable {
-    Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
+    Printable::int(v)
 }
 fn p_double(v: f64) -> Printable {
-    Printable { kind: L::Printable_Type_Double, _pad: 0, a: v.to_bits(), b: 0 }
+    Printable::double(v)
 }
 fn p_bytes(s: &[u8]) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: s.len() as u64, b: s.as_ptr() as u64 }
+    Printable::str(s.as_ptr(), s.len())
 }
 /// `Printable(const GeoPoint&)`: a callback printing `Geospatial(point)`.
 fn p_geo_point(p: *const GeoPoint) -> Printable {
     let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) = printable_geo_point_fn;
-    Printable { kind: L::Printable_Type_Callback, _pad: 0, a: p as u64, b: f as usize as u64 }
+    Printable::callback(p.cast(), f)
 }
 /// `Printable(StringData)` (out of line in to_string.cpp).
 unsafe fn p_string_data(s: StringData) -> Printable {
-    let mut p = Printable { kind: 0, _pad: 0, a: 0, b: 0 };
+    let mut p = Printable::EMPTY;
     printable_ctor_c1((&raw mut p).cast(), s.data, s.size);
     p
 }
@@ -1131,7 +1119,7 @@ pub unsafe extern "C-unwind" fn geospatial_assign_to(this: *const u8, link: *mut
         let t = local_string(&mut t_obj, |p| {
             geospatial_get_type_string(p, this);
         });
-        obj_set_string(link, type_col, sd(s_bytes(t)), false);
+        obj_set_string(link.cast(), type_col, sd(s_bytes(t)), u32::from(false));
         t_obj.destroy();
     }
     let mut lst = LstObj::new();

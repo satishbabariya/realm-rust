@@ -26,38 +26,12 @@ const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct OptI64 {
-    pub v: i64,
-    pub e: bool,
-}
-/// `std::optional<bool>`; the payload byte is read as `u8` because it is
-/// unspecified while disengaged.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptBool {
-    pub v: u8,
-    pub e: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptF32 {
-    pub v: f32,
-    pub e: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptF64 {
-    pub v: f64,
-    pub e: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
 pub(crate) struct Oid(pub [u8; 12]);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct OptOid {
     pub v: Oid,
-    pub e: bool,
+    pub engaged: bool,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -66,14 +40,9 @@ pub(crate) struct Uuid(pub [u8; 16]);
 #[derive(Clone, Copy)]
 pub(crate) struct OptUuid {
     pub v: Uuid,
-    pub e: bool,
+    pub engaged: bool,
 }
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Link {
-    pub key: i64,
-    pub table: u32,
-}
+pub(crate) use crate::types::{ObjLink as Link, OptBool, OptF32, OptF64, OptI64};
 
 const _: () = assert!(core::mem::size_of::<OptI64>() == 16 && core::mem::size_of::<OptBool>() == 2);
 const _: () = assert!(core::mem::size_of::<OptF32>() == 8 && core::mem::size_of::<OptF64>() == 16);
@@ -895,7 +864,7 @@ impl Elem for LinkE {
         a.table < b.table || (a.table == b.table && a.key < b.key)
     }
     fn default_value(_: bool) -> Link {
-        Link { key: L::ObjKey_null_value, table: L::TableKey_null_value }
+        Link::new(L::ObjKey_null_value, L::TableKey_null_value)
     }
     fn to_mixed(v: Link) -> M {
         if link_bool(&v) {
@@ -905,7 +874,7 @@ impl Elem for LinkE {
         }
     }
     fn from_mixed(m: &M) -> Link {
-        Link { key: m.w[0] as i64, table: m.w[1] as u32 }
+        Link::new(m.w[0] as i64, m.w[1] as u32)
     }
 }
 
@@ -928,29 +897,29 @@ impl Elem for OptI64E {
         ins_ol as *const u8
     }
     fn is_null(v: &OptI64) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptI64, b: &OptI64) -> bool {
-        opt_eq(a.e, b.e, || a.v == b.v)
+        opt_eq(a.engaged, b.engaged, || a.v == b.v)
     }
     fn lt(a: &OptI64, b: &OptI64) -> bool {
-        opt_lt::<i64>(a.e, b.e, || a.v < b.v)
+        opt_lt::<i64>(a.engaged, b.engaged, || a.v < b.v)
     }
     fn default_value(nullable: bool) -> OptI64 {
-        OptI64 { v: 0, e: !nullable }
+        OptI64 { v: 0, engaged: !nullable }
     }
     fn to_mixed(v: OptI64) -> M {
-        if v.e {
+        if v.engaged {
             M::with(MT_INT, v.v)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptI64 {
-        OptI64 { v: m.val(), e: true }
+        OptI64 { v: m.val(), engaged: true }
     }
     fn agg(v: &OptI64) -> Option<Agg> {
-        v.e.then_some(Agg::I(v.v))
+        v.engaged.then_some(Agg::I(v.v))
     }
 }
 
@@ -971,26 +940,26 @@ impl Elem for OptBoolE {
         ins_ob as *const u8
     }
     fn is_null(v: &OptBool) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptBool, b: &OptBool) -> bool {
-        opt_eq(a.e, b.e, || (a.v != 0) == (b.v != 0))
+        opt_eq(a.engaged, b.engaged, || (a.v != 0) == (b.v != 0))
     }
     fn lt(a: &OptBool, b: &OptBool) -> bool {
-        opt_lt::<bool>(a.e, b.e, || a.v == 0 && b.v != 0)
+        opt_lt::<bool>(a.engaged, b.engaged, || a.v == 0 && b.v != 0)
     }
     fn default_value(nullable: bool) -> OptBool {
-        OptBool { v: 0, e: !nullable }
+        OptBool { v: 0, engaged: !nullable }
     }
     fn to_mixed(v: OptBool) -> M {
-        if v.e {
+        if v.engaged {
             M::with(MT_BOOL, v.v != 0)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptBool {
-        OptBool { v: (m.val::<u8>() != 0) as u8, e: true }
+        OptBool { v: (m.val::<u8>() != 0) as u8, engaged: true }
     }
 }
 
@@ -1013,30 +982,30 @@ impl Elem for OptF32E {
         ins_of as *const u8
     }
     fn is_null(v: &OptF32) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptF32, b: &OptF32) -> bool {
-        opt_eq(a.e, b.e, || a.v == b.v)
+        opt_eq(a.engaged, b.engaged, || a.v == b.v)
     }
     fn lt(a: &OptF32, b: &OptF32) -> bool {
-        opt_lt::<f32>(a.e, b.e, || a.v < b.v)
+        opt_lt::<f32>(a.engaged, b.engaged, || a.v < b.v)
     }
     fn default_value(nullable: bool) -> OptF32 {
-        OptF32 { v: 0.0, e: !nullable }
+        OptF32 { v: 0.0, engaged: !nullable }
     }
     fn to_mixed(v: OptF32) -> M {
         // `Mixed(util::Optional<float>)`
-        if v.e && v.v.to_bits() != NULL_FLOAT {
+        if v.engaged && v.v.to_bits() != NULL_FLOAT {
             M::with(MT_FLOAT, v.v)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptF32 {
-        OptF32 { v: m.val(), e: true }
+        OptF32 { v: m.val(), engaged: true }
     }
     fn agg(v: &OptF32) -> Option<Agg> {
-        (v.e && f32_ok(v.v)).then_some(Agg::F(v.v))
+        (v.engaged && f32_ok(v.v)).then_some(Agg::F(v.v))
     }
 }
 
@@ -1059,29 +1028,29 @@ impl Elem for OptF64E {
         ins_od as *const u8
     }
     fn is_null(v: &OptF64) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptF64, b: &OptF64) -> bool {
-        opt_eq(a.e, b.e, || a.v == b.v)
+        opt_eq(a.engaged, b.engaged, || a.v == b.v)
     }
     fn lt(a: &OptF64, b: &OptF64) -> bool {
-        opt_lt::<f64>(a.e, b.e, || a.v < b.v)
+        opt_lt::<f64>(a.engaged, b.engaged, || a.v < b.v)
     }
     fn default_value(nullable: bool) -> OptF64 {
-        OptF64 { v: 0.0, e: !nullable }
+        OptF64 { v: 0.0, engaged: !nullable }
     }
     fn to_mixed(v: OptF64) -> M {
-        if v.e && v.v.to_bits() != NULL_DOUBLE {
+        if v.engaged && v.v.to_bits() != NULL_DOUBLE {
             M::with(MT_DOUBLE, v.v)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptF64 {
-        OptF64 { v: m.val(), e: true }
+        OptF64 { v: m.val(), engaged: true }
     }
     fn agg(v: &OptF64) -> Option<Agg> {
-        (v.e && f64_ok(v.v)).then_some(Agg::D(v.v))
+        (v.engaged && f64_ok(v.v)).then_some(Agg::D(v.v))
     }
 }
 
@@ -1102,26 +1071,26 @@ impl Elem for OptOidE {
         ins_ooid as *const u8
     }
     fn is_null(v: &OptOid) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptOid, b: &OptOid) -> bool {
-        opt_eq(a.e, b.e, || a.v.0 == b.v.0)
+        opt_eq(a.engaged, b.engaged, || a.v.0 == b.v.0)
     }
     fn lt(a: &OptOid, b: &OptOid) -> bool {
-        opt_lt::<Oid>(a.e, b.e, || a.v.0 < b.v.0)
+        opt_lt::<Oid>(a.engaged, b.engaged, || a.v.0 < b.v.0)
     }
     fn default_value(nullable: bool) -> OptOid {
-        OptOid { v: Oid([0; 12]), e: !nullable }
+        OptOid { v: Oid([0; 12]), engaged: !nullable }
     }
     fn to_mixed(v: OptOid) -> M {
-        if v.e {
+        if v.engaged {
             M::with(MT_OBJECTID, v.v)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptOid {
-        OptOid { v: m.val(), e: true }
+        OptOid { v: m.val(), engaged: true }
     }
 }
 
@@ -1142,26 +1111,26 @@ impl Elem for OptUuidE {
         ins_ouuid as *const u8
     }
     fn is_null(v: &OptUuid) -> bool {
-        !v.e
+        !v.engaged
     }
     fn eq(a: &OptUuid, b: &OptUuid) -> bool {
-        opt_eq(a.e, b.e, || a.v.0 == b.v.0)
+        opt_eq(a.engaged, b.engaged, || a.v.0 == b.v.0)
     }
     fn lt(a: &OptUuid, b: &OptUuid) -> bool {
-        opt_lt::<Uuid>(a.e, b.e, || a.v.0 < b.v.0)
+        opt_lt::<Uuid>(a.engaged, b.engaged, || a.v.0 < b.v.0)
     }
     fn default_value(nullable: bool) -> OptUuid {
-        OptUuid { v: Uuid([0; 16]), e: !nullable }
+        OptUuid { v: Uuid([0; 16]), engaged: !nullable }
     }
     fn to_mixed(v: OptUuid) -> M {
-        if v.e {
+        if v.engaged {
             M::with(MT_UUID, v.v)
         } else {
             M::NULL
         }
     }
     fn from_mixed(m: &M) -> OptUuid {
-        OptUuid { v: m.val(), e: true }
+        OptUuid { v: m.val(), engaged: true }
     }
 }
 

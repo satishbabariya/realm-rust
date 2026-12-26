@@ -71,6 +71,11 @@ use crate::dictionary::{find_any_key as dictionary_find_any_key, insert as dicti
 use crate::dictionary::nested::create_and_insert_linked_object as dictionary_create_and_insert_linked_object;
 use crate::obj::get_any as obj_get_any;
 use crate::table::objects::get_object_with_primary_key as table_get_object_with_primary_key;
+use crate::obj::_get_linked_object as obj_get_linked_object_;
+use crate::obj::set::{
+    create_and_set_linked_object as obj_create_and_set_linked_object, set_any as obj_set_any,
+};
+use crate::table::objects::create_object_with_primary_key as table_create_object_with_primary_key;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -99,7 +104,6 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const NPOS: usize = usize::MAX;
 
-const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 const LNKLST_WORDS: usize = L::LnkLst_SIZE / 8;
 const DICT_WORDS: usize = L::Dictionary_SIZE / 8;
 const PATH_WORDS: usize = L::StdVector_SIZE / 8;
@@ -134,7 +138,7 @@ impl Mixed {
     }
 }
 
-type Obj = [u64; OBJ_WORDS];
+use crate::obj::Obj;
 
 /// `util::FunctionRef<void(TableRef)>` callback.
 type EmbeddedFn = unsafe extern "C-unwind" fn(*mut u8, TableRef);
@@ -178,24 +182,9 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(p: *mut u8, s: StringData);
-    #[link_name = "_ZN5realm5Table30create_object_with_primary_keyERKNS_5MixedEONS_11FieldValuesENS0_10UpdateModeEPb"]
-    fn table_create_object_with_primary_key(
-        ret: *mut Obj,
-        t: *mut u8,
-        pk: *const Mixed,
-        values: *mut u8,
-        mode: i32,
-        did_create: *mut bool,
-    ) -> *mut Obj;
 
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
-    fn obj_set_any(obj: *mut u8, col_key: i64, value: Mixed, is_default: bool) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj18_get_linked_objectENS_6ColKeyENS_5MixedE"]
-    fn obj_get_linked_object_(ret: *mut Obj, obj: *const u8, col_key: i64, link: Mixed) -> *mut Obj;
-    #[link_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
-    fn obj_create_and_set_linked_object(ret: *mut Obj, obj: *mut u8, col_key: i64, is_default: bool) -> *mut Obj;
     #[link_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
     fn obj_get_listbase_ptr(ret: *mut u8, obj: *const u8, col_key: i64) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
@@ -631,17 +620,17 @@ pub unsafe extern "C-unwind" fn sync(this: *mut u8, t: *const u8, key: i64) {
             return;
         }
     }
-    let mut obj: Obj = [0; OBJ_WORDS];
+    let mut obj = Obj::null();
     cluster_tree_get((&raw mut obj).cast(), t.add(L::Table_m_clusters), key);
     let pk_col = table_get_primary_key_column(t);
     if pk_col != NULL_COL_KEY {
         // A primary object.
         let mut pk = Mixed::NULL;
-        obj_get_any(&mut pk, obj.as_ptr().cast(), pk_col);
+        obj_get_any(&mut pk, (&raw const obj).cast(), pk_col);
         *fld::<*const u8>(this, M_CUR + ST_TABLE) = t;
         *fld::<i64>(this, M_CUR + ST_KEY) = key;
         let dest = get_table_in_destination_realm(this);
-        let mut found: Obj = [0; OBJ_WORDS];
+        let mut found: Obj = Obj::null();
         table_get_object_with_primary_key((&raw mut found).cast(), dest, pk);
         obj_assign(cur_obj(this), &found);
     } else {
@@ -649,7 +638,7 @@ pub unsafe extern "C-unwind" fn sync(this: *mut u8, t: *const u8, key: i64) {
         let mut visit = SyncVisit { first: true, this };
         let mut sizer = 0u8;
         obj_traverse_path(
-            obj.as_ptr().cast(),
+            (&raw const obj).cast(),
             (&raw mut visit).cast(),
             sync_visit,
             &raw mut sizer,
@@ -671,8 +660,8 @@ unsafe extern "C-unwind" fn sync_visit(data: *mut u8, o: *const u8, ck: i64, ind
         visit.first = false;
     }
     let dest_col_key = get_colkey_in_destination_realm(this, ck);
-    let mut src_obj: Obj = [0; OBJ_WORDS];
-    let mut tmp: Obj = [0; OBJ_WORDS];
+    let mut src_obj: Obj = Obj::null();
+    let mut tmp: Obj = Obj::null();
     if dest_col_key as u64 & ATTR_LIST != 0 {
         let ndx = index.w[0] as usize;
         {
@@ -706,13 +695,13 @@ unsafe extern "C-unwind" fn sync_visit(data: *mut u8, o: *const u8, ck: i64, ind
         // Obj::get_linked_object(ck): _get_linked_object(ck, get_any(ck))
         let mut link = Mixed::NULL;
         obj_get_any(&mut link, o.cast(), ck);
-        obj_get_linked_object_(&mut src_obj, o, ck, link);
+        obj_get_linked_object_(&mut src_obj, o.cast(), ck, link);
         obj_get_any(&mut link, cur_obj(this).cast(), dest_col_key);
-        obj_get_linked_object_(&mut tmp, cur_obj(this), dest_col_key, link);
+        obj_get_linked_object_(&mut tmp, cur_obj(this).cast(), dest_col_key, link);
         obj_assign(cur_obj(this), &tmp);
     }
-    *fld::<*const u8>(this, M_CUR + ST_TABLE) = obj_table(src_obj.as_ptr().cast());
-    *fld::<i64>(this, M_CUR + ST_KEY) = obj_key(src_obj.as_ptr().cast());
+    *fld::<*const u8>(this, M_CUR + ST_TABLE) = src_obj.table.table;
+    *fld::<i64>(this, M_CUR + ST_KEY) = src_obj.key;
 }
 
 // --- handle_link ---------------------------------------------------------------------
@@ -750,10 +739,10 @@ pub unsafe extern "C-unwind" fn handle_link(
     let pk_col = table_get_primary_key_column(table_ref_arrow((&raw const target_table).cast()));
     if pk_col != NULL_COL_KEY {
         let tt = table_ref_arrow((&raw const target_table).cast());
-        let mut target_obj: Obj = [0; OBJ_WORDS];
+        let mut target_obj: Obj = Obj::null();
         cluster_tree_get((&raw mut target_obj).cast(), tt.add(L::Table_m_clusters), val.int_val());
         let mut pk = Mixed::NULL;
-        obj_get_any(&mut pk, target_obj.as_ptr().cast(), pk_col);
+        obj_get_any(&mut pk, (&raw const target_obj).cast(), pk_col);
         let obj_key = table_get_objkey_from_primary_key(table_ref_arrow((&raw const dest_target_table).cast()), (&raw const pk).cast());
         let table_key = *fld::<u32>(table_ref_arrow((&raw const dest_target_table).cast()), L::Table_m_key);
         // Mixed(ObjLink(table_key, obj_key)): null unless both are set.
@@ -896,8 +885,8 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(this: *mut u8, t:
     let mut values = CxxObj::<FIELD_VALUES_WORDS>::new();
     field_values_ctor(values.ptr(), core::ptr::null(), 0);
     values.constructed(destroy_field_values);
-    let mut obj: Obj = [0; OBJ_WORDS];
-    table_create_object_with_primary_key(&mut obj, dest, &pk, values.ptr(), L::Table_UpdateMode_all, core::ptr::null_mut());
+    let mut obj = Obj::null();
+    table_create_object_with_primary_key(&mut obj, dest, &pk, values.ptr().cast(), L::Table_UpdateMode_all, core::ptr::null_mut());
     values.destroy();
     obj_assign(cur_obj(this), &obj);
 }
@@ -923,7 +912,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
             return;
         }
     }
-    obj_set_any(cur_obj(this), dest_col_key, value, false);
+    obj_set_any(cur_obj(this).cast(), dest_col_key, value, u32::from(false));
 }
 
 /// The `set` lambda: reuse the destination's embedded object, or create it.
@@ -931,12 +920,12 @@ unsafe extern "C-unwind" fn set_embedded(data: *mut u8, dest_target_table: Table
     let cap = &*(data as *const SetCapture);
     let this = cap.this;
     let dest_col_key = *cap.dest_col_key;
-    let mut embedded: Obj = [0; OBJ_WORDS];
+    let mut embedded: Obj = Obj::null();
     let key = obj_get_obj_key(cur_obj(this).cast(), dest_col_key);
     if key != NULL_OBJ_KEY {
         cluster_tree_get((&raw mut embedded).cast(), table_ref_arrow((&raw const dest_target_table).cast()).add(L::Table_m_clusters), key);
     } else {
-        obj_create_and_set_linked_object(&mut embedded, cur_obj(this), dest_col_key, false);
+        obj_create_and_set_linked_object(&mut embedded, cur_obj(this).cast(), dest_col_key, u32::from(false));
     }
     obj_assign(cur_obj(this), &embedded);
 }
@@ -1017,7 +1006,7 @@ unsafe extern "C-unwind" fn list_embedded(data: *mut u8, _dest_target_table: Tab
     let mut ll = CxxObj::<LNKLST_WORDS>::new();
     lnklst_ctor(ll.ptr(), cur_obj(this), *cap.dest_col_key);
     ll.constructed(destroy_lnklst);
-    let mut obj: Obj = [0; OBJ_WORDS];
+    let mut obj = Obj::null();
     lnklst_create_and_insert_linked_object((&raw mut obj).cast(), ll.ptr(), *cap.idx);
     obj_assign(cur_obj(this), &obj);
     ll.destroy();
@@ -1100,7 +1089,7 @@ unsafe extern "C-unwind" fn dictionary_embedded(data: *mut u8, dest_target_table
     let this = cap.this;
     let dict = *cap.dict;
     let ndx = dictionary_find_any_key(dict, *cap.key);
-    let mut obj: Obj = [0; OBJ_WORDS];
+    let mut obj = Obj::null();
     if ndx != NPOS {
         let mut val = Mixed::NULL;
         dictionary_get_any((&raw mut val).cast(), dict, ndx);

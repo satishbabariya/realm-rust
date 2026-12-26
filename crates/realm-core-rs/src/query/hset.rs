@@ -58,33 +58,18 @@ impl HKey for i64 {
 /// `std::hash<optional<T>>`: `hash<T>` of the value, or `-3333` when empty.
 const NULLOPT_HASH: usize = (-3333i64) as usize;
 
-/// `std::optional<int64_t>` as laid out by libstdc++ (value, engaged flag).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct OptI64 {
-    pub(crate) value: i64,
-    pub(crate) engaged: bool,
-    _pad: [u8; 7],
-}
-impl OptI64 {
-    pub(crate) fn some(v: i64) -> Self {
-        OptI64 { value: v, engaged: true, _pad: [0; 7] }
-    }
-    pub(crate) fn none() -> Self {
-        OptI64 { value: 0, engaged: false, _pad: [0; 7] }
-    }
-}
+pub(crate) use crate::types::OptI64;
 impl HKey for OptI64 {
     const NODE: usize = 24;
     fn hash(&self) -> usize {
         if self.engaged {
-            self.value as usize
+            self.v as usize
         } else {
             NULLOPT_HASH
         }
     }
     fn eq(&self, o: &Self) -> bool {
-        self.engaged == o.engaged && (!self.engaged || self.value == o.value)
+        self.engaged == o.engaged && (!self.engaged || self.v == o.v)
     }
 }
 

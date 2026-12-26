@@ -50,6 +50,7 @@ use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
 use crate::to_string::format as util_format;
+use crate::obj::ctor_c1 as obj_c1;
 
 // ---------------------------------------------------------------------------
 // ABI pieces
@@ -68,8 +69,7 @@ impl Mixed {
 const MIXED_LIST: u32 = 0x14;
 const MIXED_DICTIONARY: u32 = 0x16;
 
-const OBJ_WORDS: usize = L::Obj_SIZE / 8;
-pub(crate) type Obj = [u64; OBJ_WORDS];
+use crate::obj::Obj;
 const OBJ_COPY_BYTES: usize = 0x3d;
 
 /// `ColKey` attribute bits.
@@ -149,8 +149,6 @@ extern "C-unwind" {
     fn allocator_get_instance_version(this: *const u8) -> u64;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn ct_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut Obj, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any_raw(ret: *mut crate::array_mixed::Mixed, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm10DictionaryC1ENS_6ColKeyEh"]
@@ -176,7 +174,7 @@ unsafe fn obj_get_any(ret: *mut Mixed, obj: *const Obj, col: i64) {
 
 #[inline]
 fn obj_truthy(o: &Obj) -> bool {
-    o[0] != 0 || o[1] != 0
+    o.table != TableRef::NULL
 }
 
 unsafe fn delete_virtual(p: *mut u8) {
@@ -368,7 +366,7 @@ unsafe extern "C-unwind" fn ue_call(p: *mut u8, val: *const Mixed) {
     }
     let embedded_table = **fld::<*const *mut u8>(p, UE_TABLE);
     let key = (*val).w[0] as i64;
-    let mut obj = [0u64; OBJ_WORDS];
+    let mut obj = Obj::null();
     table_get_object(&mut obj, embedded_table, key);
     generate_properties_for_obj(*fld::<*mut u8>(p, UE_REPL), &obj, &**fld::<*const ColInfo>(p, UE_COLS));
 }
@@ -379,7 +377,7 @@ unsafe fn table_get_object(ret: *mut Obj, t: *const u8, key: i64) {
     let tree = t.add(L::Table_m_clusters);
     cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(tree);
-    obj_c1(ret, tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_c1(ret, tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
 }
 
 // ---------------------------------------------------------------------------
@@ -562,7 +560,7 @@ pub(crate) unsafe fn lst_mixed_finish(p: *mut u8, obj: &Obj, col: i64) {
 /// [`dictionary_c1`]) then the inline `set_owner(obj, col)` and the
 /// constructor's `get_key_type()`.
 pub(crate) unsafe fn dictionary_finish(d: *mut u8, obj: &Obj, col: i64) {
-    core::ptr::copy_nonoverlapping(obj.as_ptr().cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
+    core::ptr::copy_nonoverlapping(core::ptr::from_ref(obj).cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
     *fld::<*mut u8>(d, CBI_PARENT) = d.add(CBI_OCP);
     *fld::<u64>(d, CBI_INDEX) = obj_build_index(core::ptr::from_ref(obj).cast(), col);
     if obj_truthy(obj) {
@@ -638,8 +636,8 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
             obj_get_any(&mut val, obj, col);
             let set: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, Mixed, i32) =
                 core::mem::transmute(vfn(repl, R_SET));
-            let table = obj[0] as *const u8;
-            let key = obj[2] as i64;
+            let table = obj.table.table.cast_const();
+            let key = obj.key;
             if val.ty() == MIXED_LIST {
                 set(repl, table, col, key, Mixed::collection(MIXED_LIST), INSTR_SET);
                 // Lst<Mixed> list(obj, col);
@@ -810,7 +808,7 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
         table_end(end.ptr(), t);
         while it.key() != end.key() {
             let o: Obj = *ct_iterator_arrow(it.ptr());
-            let obj_key = o[2] as i64;
+            let obj_key = o.key;
             let mut pk = Mixed::NULL;
             obj_get_any(&mut pk, &o, pk_col);
             let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, Mixed) =

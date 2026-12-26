@@ -620,26 +620,7 @@ fn export_to_data(m: &Mixed) -> StringData {
 // std::optional<T> is `{T payload; bool engaged}`, trivially copyable here; the
 // repr(C) mirrors below get the same SysV classification as the C++ type.
 
-#[repr(C)]
-pub struct OptI64 {
-    v: i64,
-    engaged: bool,
-}
-#[repr(C)]
-pub struct OptBool {
-    v: bool,
-    engaged: bool,
-}
-#[repr(C)]
-pub struct OptF32 {
-    v: f32,
-    engaged: bool,
-}
-#[repr(C)]
-pub struct OptF64 {
-    v: f64,
-    engaged: bool,
-}
+pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
 #[repr(C)]
 pub struct OptObjectId {
     v: [u8; 12],
@@ -660,7 +641,7 @@ pub unsafe extern "C" fn get_opt_i64(this: *const Mixed) -> OptI64 {
 #[export_name = "_ZNK5realm5Mixed3getISt8optionalIbEEET_v"]
 pub unsafe extern "C" fn get_opt_bool(this: *const Mixed) -> OptBool {
     let m = &*this;
-    OptBool { v: !is_null(m) && bool_val(m), engaged: !is_null(m) }
+    OptBool { v: (!is_null(m) && bool_val(m)) as u8, engaged: !is_null(m) }
 }
 #[export_name = "_ZNK5realm5Mixed3getISt8optionalIfEEET_v"]
 pub unsafe extern "C" fn get_opt_f32(this: *const Mixed) -> OptF32 {

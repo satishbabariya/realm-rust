@@ -44,25 +44,8 @@ const COND_LESS: i32 = 3;
 const COND_NONE: i32 = 5;
 const COND_LEFT_NOT_NULL: i32 = 6;
 
-/// `std::optional<int64_t>` — 16 bytes, trivially copyable, two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    pub value: i64,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptI64>() == 16);
+pub use crate::types::OptI64;
 
-impl OptI64 {
-    #[inline]
-    fn none() -> OptI64 {
-        OptI64 { value: 0, engaged: false }
-    }
-    #[inline]
-    fn some(v: i64) -> OptI64 {
-        OptI64 { value: v, engaged: true }
-    }
-}
 
 extern "C" {
     #[link_name = "_ZTVN5realm19QueryStateFindFirstE"]
@@ -182,7 +165,7 @@ unsafe fn null_size(this: *const u8) -> usize {
 unsafe fn null_get(this: *const u8, ndx: usize) -> OptI64 {
     let value = arr(this).get(ndx + 1);
     if value == null_value(this) {
-        OptI64::none()
+        OptI64::NONE
     } else {
         OptI64::some(value)
     }
@@ -191,8 +174,8 @@ unsafe fn null_get(this: *const u8, ndx: usize) -> OptI64 {
 /// `void ArrayIntNull::add(value_type)` (inline)
 unsafe fn null_add(this: *mut u8, value: OptI64) {
     if value.engaged {
-        avoid_null_collision(this, value.value);
-        arr(this).add(value.value);
+        avoid_null_collision(this, value.v);
+        arr(this).add(value.v);
     } else {
         arr(this).add(null_value(this));
     }
@@ -324,7 +307,7 @@ pub unsafe extern "C-unwind" fn find_all(
     for i in begin..end {
         let v = null_get(this, i);
         // optional == optional: both empty, or both engaged and equal
-        let eq = v.engaged == value.engaged && (!v.engaged || v.value == value.value);
+        let eq = v.engaged == value.engaged && (!v.engaged || v.v == value.v);
         if eq {
             integer_column_add(result, (col_offset + i) as i64);
         }
@@ -351,18 +334,18 @@ unsafe fn find_impl(this: *const u8, cond: i32, opt_value: OptI64, start: usize,
     if cond == COND_EQUAL {
         let value = if find_null {
             null
-        } else if opt_value.value == null {
+        } else if opt_value.v == null {
             // The value equals the null value: it cannot be in the array.
             return true;
         } else {
-            opt_value.value
+            opt_value.v
         };
         // Fall back to plain Array find.
         let awf: *const u8 = this; // ArrayWithFind { const Array& m_array }
         return array_with_find_equal(&awf, value, start2, end2, baseindex2, state);
     }
 
-    let value = if opt_value.engaged { opt_value.value } else { null };
+    let value = if opt_value.engaged { opt_value.v } else { null };
     for i in start2..end2 {
         let v = arr(this).get(i);
         let v_null = v == null;
@@ -423,7 +406,7 @@ pub unsafe extern "C" fn find_first(this: *const u8, value: OptI64, start: usize
         let opt_int = null_get(this, start);
         let v1null = !opt_int.engaged;
         let v2null = !value.engaged;
-        let hit = (v1null && v2null) || (!v1null && !v2null && opt_int.value == value.value);
+        let hit = (v1null && v2null) || (!v1null && !v2null && opt_int.v == value.v);
         return if hit { start } else { NPOS };
     }
     let mut state = FindFirstState::new();
@@ -438,7 +421,7 @@ pub unsafe extern "C" fn find_first_in_range(this: *const u8, from: i64, to: i64
     if ubound(this) >= from && lbound(this) <= to {
         for i in start..end {
             let val = null_get(this, i);
-            if val.engaged && val.value >= from && val.value <= to {
+            if val.engaged && val.v >= from && val.v <= to {
                 return i;
             }
         }
@@ -468,7 +451,7 @@ pub unsafe extern "C" fn get_chunk(this: *const u8, ndx: usize, res: *mut OptI64
 pub unsafe extern "C" fn get_any(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
     let v = null_get(this, ndx);
     if v.engaged {
-        write_mixed_int(ret, v.value);
+        write_mixed_int(ret, v.v);
     } else {
         ret.add(L::Mixed_m_type).cast::<u32>().write(0);
     }

@@ -1053,23 +1053,15 @@ pub unsafe extern "C" fn describe_expression_type(ret: *mut u8, _this: *mut u8, 
 
 // --- Printable -------------------------------------------------------------------
 
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
-const _: () = assert!(L::Printable_m_string_len == 8 && L::StringView_len_then_ptr);
+use crate::types::Printable;
 
 /// `Printable(const std::string&)` (inline): a string view of it.
 unsafe fn p_std_string(s: *const u8) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: s_len(s) as u64, b: s_ptr(s) as u64 }
+    Printable::str(s_ptr(s), s_len(s))
 }
 /// `Printable(StringData)` (out of line).
 unsafe fn p_sd(s: StringData) -> Printable {
-    let mut p = Printable { kind: 0, _pad: 0, a: 0, b: 0 };
+    let mut p = Printable::EMPTY;
     crate::to_string::printable_ctor_c1((&mut p as *mut Printable).cast(), s.data, s.size);
     p
 }

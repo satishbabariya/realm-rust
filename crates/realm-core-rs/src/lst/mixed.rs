@@ -28,6 +28,11 @@ use crate::table::columns::{
     get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
 };
 use crate::to_json::mixed_to_json;
+use crate::dictionary::links::{
+    nullify_link as dictionary_nullify, replace_link as dictionary_replace_link,
+};
+use crate::group::validate as group_validate;
+use crate::obj::backlinks::set_backlink_export as obj_set_backlink;
 
 pub(crate) const SIZE: usize = nested::LST_SIZE;
 pub(crate) const CP: usize = 0xb8;
@@ -44,18 +49,6 @@ const MT_LINK: u32 = L::DataType_Link as u32 + 1;
 const MT_TYPED_LINK: u32 = L::DataType_TypedLink as u32 + 1;
 const MT_LIST: u32 = L::DataType_List as u32 + 1;
 const MT_DICTIONARY: u32 = L::DataType_Dictionary as u32 + 1;
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-    fn group_validate(g: *mut u8, link: ObjLink);
-    #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
-    fn obj_set_backlink(obj: *const u8, col: i64, link: ObjLink);
-    #[link_name = "_ZN5realm10Dictionary7nullifyENS_7ObjLinkE"]
-    fn dictionary_nullify(d: *mut u8, link: ObjLink) -> bool;
-    #[link_name = "_ZN5realm10Dictionary12replace_linkENS_7ObjLinkES1_"]
-    fn dictionary_replace_link(d: *mut u8, old: ObjLink, new: ObjLink) -> bool;
-}
 
 extern "C" {
     #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm3LstINS0_5MixedEEESt14default_deleteIS3_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
@@ -80,12 +73,12 @@ fn is(m: &M, mt: u32) -> bool {
 }
 #[inline]
 fn link_of(m: &M) -> ObjLink {
-    ObjLink { key: m.w[0] as i64, table: m.w[1] as u32, _pad: (m.w[1] >> 32) as u32 }
+    ObjLink::from_payload(m.w)
 }
 /// `Mixed(ObjLink)`: null unless both keys are set.
 fn m_link(l: ObjLink) -> M {
     if l.truthy() {
-        M { m_type: MT_TYPED_LINK, _pad: 0, w: [l.key as u64, (l.table as u64) | ((l._pad as u64) << 32)] }
+        M { m_type: MT_TYPED_LINK, _pad: 0, w: l.payload() }
     } else {
         M::NULL
     }
@@ -582,7 +575,7 @@ pub unsafe extern "C-unwind" fn do_set(this: *mut u8, ndx: usize, value: M) {
 pub unsafe extern "C-unwind" fn do_insert(this: *mut u8, ndx: usize, value: M) {
     if is(&value, MT_TYPED_LINK) {
         let o = dict::cp_get_object(dict::parent(this));
-        obj_set_backlink(o, col_key(this), link_of(&value));
+        obj_set_backlink(o.cast(), col_key(this), link_of(&value));
     }
     bpt::insert::<MixE>(tree(this), ndx, value);
 }

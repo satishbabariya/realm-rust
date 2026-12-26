@@ -64,6 +64,9 @@ use crate::table_ref::table_ref_arrow;
 pub use crate::types::TableRef;
 use crate::db::txn::{db_do_commit, db_grab_read_lock};
 use crate::group_writer::group_committer_commit;
+use crate::group::{
+    attach_shared as group_attach_shared, remap_and_update_refs as group_remap_and_update_refs,
+};
 
 pub(crate) const TRANSACTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.cpp\0");
 
@@ -180,11 +183,6 @@ impl Rli {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5Group13attach_sharedEmmbNS_9VersionIDE"]
-    fn group_attach_shared(this: *mut u8, top_ref: u64, file_size: u64, writable: bool, version: u64, index: u64);
-    #[link_name = "_ZN5realm5Group21remap_and_update_refsEmmb"]
-    fn group_remap_and_update_refs(this: *mut u8, top_ref: u64, file_size: u64, writable: bool);
-
     #[link_name = "_ZNSt18condition_variableC1Ev"]
     fn cv_c1(cv: *mut u8);
     #[link_name = "_ZNSt18condition_variableD1Ev"]
@@ -387,9 +385,9 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
     *fld::<i32>(this, T_STAGE) = stage;
     group_attach_shared(
         this,
-        *fld::<u64>(this, T_RL + L::RLI_m_top_ref),
-        *fld::<u64>(this, T_RL + L::RLI_m_file_size),
-        writable,
+        (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
+        (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+        u32::from(writable),
         *fld::<u64>(rli, L::RLI_m_version),
         *fld::<u64>(rli, L::RLI_m_reader_idx),
     );
@@ -620,9 +618,9 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
             // Remap the file if it has grown, and update refs in the node structure.
             group_remap_and_update_refs(
                 this,
-                *fld::<u64>(this, T_RL + L::RLI_m_top_ref),
-                *fld::<u64>(this, T_RL + L::RLI_m_file_size),
-                false,
+                (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
+                (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+                u32::from(false),
             );
             reader_idx = new_read_lock.reader_idx();
         },
@@ -664,9 +662,9 @@ pub unsafe extern "C-unwind" fn commit_and_continue_writing(this: *mut u8) -> Ve
     }
     group_remap_and_update_refs(
         this,
-        *fld::<u64>(this, T_RL + L::RLI_m_top_ref),
-        *fld::<u64>(this, T_RL + L::RLI_m_file_size),
-        true,
+        (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
+        (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+        u32::from(true),
     );
     VersionID { version, index: lock_after_commit.reader_idx() }
 }

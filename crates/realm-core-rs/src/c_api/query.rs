@@ -506,7 +506,7 @@ unsafe extern "C-unwind" fn qa_objlink(this: *mut Adapter, i: usize) -> ObjLink 
     // padding may be uninitialised, so it is not read).
     let (table, key) =
         unsafe { (first_value(this, i).cast::<u32>().read_unaligned(), word(this, i, 8) as i64) };
-    ObjLink { key, table: table as u64 }
+    ObjLink::new(key, table)
 }
 /// `throw LogicError{RuntimeError, util::format("geospatial in the C-API is
 /// not yet implemented (for argument %1)", i)}`: the exception is allocated

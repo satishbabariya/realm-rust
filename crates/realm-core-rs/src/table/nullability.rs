@@ -430,7 +430,7 @@ pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, t
                 if nullable {
                     change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw_on_null, |v| v.v);
                 } else {
-                    change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw_on_null, |v| el::OptI64 { v, e: true });
+                    change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw_on_null, |v| el::OptI64 { v, engaged: true });
                 }
             }
             COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw_on_null, same),
@@ -443,7 +443,7 @@ pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, t
                 if nullable {
                     change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw_on_null, |v| v.v);
                 } else {
-                    change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw_on_null, |v| el::OptOid { v, e: true });
+                    change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw_on_null, |v| el::OptOid { v, engaged: true });
                 }
             }
             COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw_on_null, same),
@@ -451,7 +451,7 @@ pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, t
                 if nullable {
                     change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw_on_null, |v| v.v);
                 } else {
-                    change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw_on_null, |v| el::OptUuid { v, e: true });
+                    change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw_on_null, |v| el::OptUuid { v, engaged: true });
                 }
             }
             COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),

@@ -448,20 +448,20 @@ impl Bpt for OptBoolE {
     unsafe fn get(a: *mut u8, i: usize) -> OptBool {
         let v = ArrayPtr(a).get(i);
         if v == BOOL_NULL {
-            OptBool { v: 0, e: false }
+            OptBool { v: 0, engaged: false }
         } else {
-            OptBool { v: (v != 0) as u8, e: true }
+            OptBool { v: (v != 0) as u8, engaged: true }
         }
     }
     unsafe fn set(a: *mut u8, i: usize, v: OptBool) {
-        ArrayPtr(a).set(i, if v.e { (v.v != 0) as i64 } else { BOOL_NULL })
+        ArrayPtr(a).set(i, if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL })
     }
     unsafe fn insert(a: *mut u8, i: usize, v: OptBool) {
-        ArrayPtr(a).insert(i, if v.e { (v.v != 0) as i64 } else { BOOL_NULL })
+        ArrayPtr(a).insert(i, if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL })
     }
     /// `ArrayBool::find_first(util::Optional<bool>, begin, end)`
     unsafe fn find_first(a: *mut u8, v: OptBool, b: usize, e: usize) -> usize {
-        ArrayPtr(a).find_first(if v.e { (v.v != 0) as i64 } else { BOOL_NULL }, b, e)
+        ArrayPtr(a).find_first(if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL }, b, e)
     }
     unsafe fn size(a: *mut u8) -> usize {
         ArrayPtr(a).size()
@@ -481,14 +481,14 @@ impl Bpt for OptI64E {
         let arr = ArrayPtr(a);
         let v = arr.get(i + 1);
         if v == arr.get(0) {
-            OptI64 { v: 0, e: false }
+            OptI64 { v: 0, engaged: false }
         } else {
-            OptI64 { v, e: true }
+            OptI64 { v, engaged: true }
         }
     }
     unsafe fn set(a: *mut u8, i: usize, v: OptI64) {
         let arr = ArrayPtr(a);
-        if v.e {
+        if v.engaged {
             crate::array_integer::avoid_null_collision(a, v.v);
             arr.set(i + 1, v.v);
         } else {
@@ -497,7 +497,7 @@ impl Bpt for OptI64E {
     }
     unsafe fn insert(a: *mut u8, i: usize, v: OptI64) {
         let arr = ArrayPtr(a);
-        if v.e {
+        if v.engaged {
             crate::array_integer::avoid_null_collision(a, v.v);
             arr.insert(i + 1, v.v);
         } else {
@@ -662,23 +662,23 @@ impl Bpt for OptF32E {
     unsafe fn get(a: *mut u8, i: usize) -> OptF32 {
         let bits = *ArrayPtr(a).data().cast::<u32>().add(i);
         if bits == NULL_FLOAT {
-            OptF32 { v: 0.0, e: false }
+            OptF32 { v: 0.0, engaged: false }
         } else {
-            OptF32 { v: f32::from_bits(bits), e: true }
+            OptF32 { v: f32::from_bits(bits), engaged: true }
         }
     }
     unsafe fn set(a: *mut u8, i: usize, v: OptF32) {
-        if v.e {
+        if v.engaged {
             basic_set_f32(ArrayPtr(a), i, v.v)
         } else {
             basic_set_bits_f32(ArrayPtr(a), i, NULL_FLOAT)
         }
     }
     unsafe fn insert(a: *mut u8, i: usize, v: OptF32) {
-        basic_array_float_insert(a, i, if v.e { v.v } else { f32::from_bits(NULL_FLOAT) })
+        basic_array_float_insert(a, i, if v.engaged { v.v } else { f32::from_bits(NULL_FLOAT) })
     }
     unsafe fn find_first(a: *mut u8, v: OptF32, b: usize, e: usize) -> usize {
-        if v.e {
+        if v.engaged {
             basic_find_f32(ArrayPtr(a), v.v, b, e)
         } else {
             basic_find_null(ArrayPtr(a), 4, b, e)
@@ -704,23 +704,23 @@ impl Bpt for OptF64E {
     unsafe fn get(a: *mut u8, i: usize) -> OptF64 {
         let bits = *ArrayPtr(a).data().cast::<u64>().add(i);
         if bits == NULL_DOUBLE {
-            OptF64 { v: 0.0, e: false }
+            OptF64 { v: 0.0, engaged: false }
         } else {
-            OptF64 { v: f64::from_bits(bits), e: true }
+            OptF64 { v: f64::from_bits(bits), engaged: true }
         }
     }
     unsafe fn set(a: *mut u8, i: usize, v: OptF64) {
-        if v.e {
+        if v.engaged {
             basic_set_f64(ArrayPtr(a), i, v.v)
         } else {
             basic_set_bits_f64(ArrayPtr(a), i, NULL_DOUBLE)
         }
     }
     unsafe fn insert(a: *mut u8, i: usize, v: OptF64) {
-        basic_array_double_insert(a, i, if v.e { v.v } else { f64::from_bits(NULL_DOUBLE) })
+        basic_array_double_insert(a, i, if v.engaged { v.v } else { f64::from_bits(NULL_DOUBLE) })
     }
     unsafe fn find_first(a: *mut u8, v: OptF64, b: usize, e: usize) -> usize {
-        if v.e {
+        if v.engaged {
             basic_find_f64(ArrayPtr(a), v.v, b, e)
         } else {
             basic_find_null(ArrayPtr(a), 8, b, e)
@@ -859,7 +859,7 @@ impl Bpt for OptOidE {
     const KIND: Kind = Kind::ObjectIdNull;
     unsafe fn get(a: *mut u8, i: usize) -> OptOid {
         let r = object_id::null_get(a, i);
-        let mut v = OptOid { v: Oid([0; 12]), e: false };
+        let mut v = OptOid { v: Oid([0; 12]), engaged: false };
         core::ptr::copy_nonoverlapping((&raw const r).cast::<u8>(), (&raw mut v).cast::<u8>(), 13);
         v
     }
@@ -886,7 +886,7 @@ impl Bpt for OptOidE {
 impl Bpt for OptUuidE {
     const KIND: Kind = Kind::UuidNull;
     unsafe fn get(a: *mut u8, i: usize) -> OptUuid {
-        let mut v = OptUuid { v: Uuid([0; 16]), e: false };
+        let mut v = OptUuid { v: Uuid([0; 16]), engaged: false };
         uuid::null_get((&raw mut v).cast(), a, i);
         v
     }
@@ -949,7 +949,7 @@ pub(crate) unsafe extern "C" fn array_typed_link_get(this: *const u8, ndx: usize
     let arr = arr8(this.cast_mut());
     let n = ndx << 1;
     let tk = ((arr.get(n) - 1) as u32) & 0x7FFF_FFFF;
-    Link { key: arr.get(n + 1) - 1, table: tk }
+    Link::new(arr.get(n + 1) - 1, tk)
 }
 
 impl Bpt for LinkE {
