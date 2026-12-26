@@ -3,7 +3,6 @@
 use super::columns::*;
 use super::*;
 use crate::abi::array::ArrayPtr;
-use crate::array_string_short::StringData;
 use crate::dictionary::tree;
 use crate::query_engine::strings::link_map_destroy;
 use crate::array_string::{get as array_string_get, size as array_string_size};

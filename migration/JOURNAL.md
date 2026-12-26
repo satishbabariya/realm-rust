@@ -6568,3 +6568,13 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   but a single byte from `*const u8`. Check every dereference of a retyped field.
 - Still declared: symbols defined in `query/arrays.rs` (a private module), and
   functions that pass `Mixed`, `Obj` or `Decimal128`, which still have copies.
+
+## Unsafe cleanup: Mixed, Timestamp, Decimal128, StringView and FunctionRef
+
+- `types.rs` now also has `Mixed`, `Timestamp`, `StringView` and `FunctionRef`;
+  storage code uses `abi::decimal::Decimal128` everywhere. 25 private copies are gone.
+- `Mixed` keeps its 4 padding bytes in the field `_pad`, so a copy still moves all
+  24 bytes as the `[u64; 3]` copies did.
+- 41 more declarations became direct calls. About 200 are left in this half. Most
+  are only addresses for a vtable, pass C++ results by return value where the port
+  takes a pointer, or split a struct into registers (`ObjLink`, `Obj`).

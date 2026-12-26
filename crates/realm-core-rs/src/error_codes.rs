@@ -14,6 +14,7 @@
 //! freed with a sized `operator delete`. 160 rows never reach `max_size`, so
 //! the `length_error` path is not mirrored.
 
+use crate::types::StringView;
 use crate::abi::layout as L;
 use crate::cxx::operator_new;
 use core::ffi::CStr;
@@ -39,12 +40,6 @@ pub(crate) struct MapElem {
 
 include!("error_codes_tables.rs");
 
-/// `std::string_view` returned in RAX (size) / RDX (data).
-#[repr(C)]
-pub struct StrView {
-    len: usize,
-    data: *const u8,
-}
 
 const _: () = assert!(
     L::StdVector_start == 0 && L::StdVector_finish == 8 && L::StdVector_end_of_storage == 16 && L::StringView_len_then_ptr
@@ -61,14 +56,14 @@ fn name_of(code: i32) -> &'static CStr {
     c"unknown"
 }
 
-fn view(s: &'static CStr) -> StrView {
+fn view(s: &'static CStr) -> StringView {
     let p = s.as_ptr() as *const u8;
-    StrView { len: unsafe { strlen(p) }, data: p }
+    StringView { len: unsafe { strlen(p) }, data: p }
 }
 
 /// `std::string_view ErrorCodes::error_string(Error)`.
 #[export_name = "_ZN5realm10ErrorCodes12error_stringENS0_5ErrorE"]
-pub extern "C" fn error_string(code: i32) -> StrView {
+pub extern "C" fn error_string(code: i32) -> StringView {
     view(name_of(code))
 }
 
@@ -179,7 +174,7 @@ pub unsafe extern "C-unwind" fn get_all_names(ret: *mut u8) -> *mut u8 {
 /// `std::pair<std::string_view, ErrorCodes::Error>` (24 bytes).
 #[repr(C)]
 struct NameCode {
-    name: StrView,
+    name: StringView,
     code: i32,
     _pad: u32,
 }

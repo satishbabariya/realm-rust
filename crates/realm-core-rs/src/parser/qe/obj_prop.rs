@@ -242,7 +242,7 @@ sqs_col!(EObjectId, LObjectId,
     |o, c| mixed_opt_object_id(obj::get_t_opt_object_id(o, c)));
 sqs_col!(EDecimal, LDecimal,
     |m| mixed_decimal(m.w),
-    |o, c| { let d = obj::get_t_decimal(o, c); mixed_decimal([d.lo, d.hi]) });
+    |o, c| { let d = obj::get_t_decimal(o, c); mixed_decimal(d.w) });
 sqs_col!(EUuid, LUuid,
     |m| mixed(MT_UUID, m.w[0], m.w[1]),
     |o, c| {

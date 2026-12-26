@@ -21,6 +21,7 @@ use crate::dictionary::{
 };
 use crate::mixed::ostream_mixed;
 use crate::to_json::obj_to_json;
+use crate::dictionary::find_first as dictionary_find_first;
 
 const PE_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
@@ -44,8 +45,6 @@ extern "C-unwind" {
     fn lst_objkey_find_first(this: *const u8, key: *const i64) -> usize;
     #[link_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE8get_pathEv"]
     fn cbi_lst_get_path(ret: *mut u8, this: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary10find_firstENS_5MixedE"]
-    fn dictionary_find_first(this: *const u8, v: Mixed) -> usize;
 }
 
 /// `Dictionary::Iterator`: the cached pair, the dictionary, the position.

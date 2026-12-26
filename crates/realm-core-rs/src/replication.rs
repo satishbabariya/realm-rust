@@ -44,6 +44,7 @@
 //! virtual calls; the `Printable` callbacks are Rust functions doing what the
 //! C++ lambdas do.
 
+use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj, StdStringObj};
@@ -104,17 +105,6 @@ const NPOS: usize = usize::MAX;
 
 const _: () = assert!(L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
 
-
-/// `realm::Mixed` passed by value (24 bytes: in memory, as for the C++ type).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Mixed {
-    m_type: u32,
-    _pad: u32,
-    w: [u64; 2],
-}
-const _: () = assert!(core::mem::size_of::<Mixed>() == L::Mixed_SIZE);
-const _: () = assert!(L::Mixed_m_type == 0 && L::Mixed_int_val == 8 && L::Mixed_link_val == 8);
 
 /// `util::Printable` (24 bytes): type, then the value.
 #[repr(C)]

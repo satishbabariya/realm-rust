@@ -13,6 +13,8 @@
 
 #![allow(clashing_extern_declarations)]
 
+pub use crate::types::Mixed;
+pub use crate::types::Mixed as MixedV;
 use crate::abi::array::{stack_array, ArrayPtr};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
@@ -35,6 +37,7 @@ use crate::geospatial::table_get_column_key;
 use crate::obj::get_target_table as obj_get_target_table;
 use crate::bplustree::node_set_context_flag;
 use crate::table::objects::get_class_name as table_get_class_name;
+use crate::obj::get_any as obj_get_any;
 
 const NPOS: usize = usize::MAX;
 const MIXED: usize = L::Mixed_SIZE;
@@ -77,23 +80,6 @@ unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
     *(vt.add(slot) as *const *const u8)
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MixedV([u64; 3]);
-const _: () = assert!(core::mem::size_of::<MixedV>() == L::Mixed_SIZE);
-
-impl MixedV {
-    const NULL: MixedV = MixedV([0; 3]);
-    #[inline]
-    fn type_is(&self, dt: i32) -> bool {
-        self.0[0] as u32 == (dt + 1) as u32
-    }
-    #[inline]
-    fn int_val(&self) -> i64 {
-        self.0[1] as i64
-    }
-}
-
 
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -111,8 +97,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE12get_uncachedEm"]
     fn bptree_objkey_get_uncached(tree: *const u8, n: usize) -> i64;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64) -> *mut MixedV;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_get_property_name(this: *const u8) -> StringData;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
@@ -192,7 +176,7 @@ extern "C-unwind" {
     fn realm_rs_bpt_string_d1(this: *mut u8);
     fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
     fn realm_rs_bpt_mixed_d1(this: *mut u8);
-    fn realm_rs_bpt_mixed_get(ret: *mut MixedV, this: *const u8, n: usize) -> *mut MixedV;
+    fn realm_rs_bpt_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,30 +239,30 @@ pub(crate) unsafe fn vec_append(v: *mut u8, es: usize, elem: *const u8) -> *mut 
 }
 
 /// `ctrl.matches.back().push_back(val)`
-unsafe fn push_match(ctrl: *mut u8, val: &MixedV) {
+unsafe fn push_match(ctrl: *mut u8, val: &Mixed) {
     let matches = ctrl.add(L::QueryCtrlBlock_matches);
     let back = vend(matches).sub(VEC);
-    vec_append(back, MIXED, (val as *const MixedV).cast());
+    vec_append(back, MIXED, (val as *const Mixed).cast());
 }
 
 /// `Mixed(StringData)`: null data gives a null Mixed.
 #[inline]
-fn mixed_from_string(s: StringData) -> MixedV {
+fn mixed_from_string(s: StringData) -> Mixed {
     if s.data.is_null() {
-        MixedV::NULL
+        Mixed::NULL
     } else {
-        MixedV([(L::DataType_String + 1) as u64, s.data as u64, s.size as u64])
+        Mixed::from_words([(L::DataType_String + 1) as u64, s.data as u64, s.size as u64])
     }
 }
 
 /// `Mixed(ObjLink(table_key, obj_key))`: an ObjLink is falsy (null Mixed)
 /// unless both keys are set.
 #[inline]
-fn mixed_from_link(table: u32, key: i64) -> MixedV {
+fn mixed_from_link(table: u32, key: i64) -> Mixed {
     if table != L::TableKey_null_value && key != -1 {
-        MixedV([(L::DataType_TypedLink + 1) as u64, key as u64, table as u64])
+        Mixed::from_words([(L::DataType_TypedLink + 1) as u64, key as u64, table as u64])
     } else {
-        MixedV::NULL
+        Mixed::NULL
     }
 }
 
@@ -566,7 +550,7 @@ unsafe fn pe_key(pe: *const u8) -> StringData {
 
 /// `static void Collection::get_any(QueryCtrlBlock&, Mixed, size_t)`
 #[export_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
-pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: usize) {
+pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usize) {
     // Mixed is trivially copyable: passed by value, in memory.
     let mut val = val_in;
     let path = ctrl.add(L::QueryCtrlBlock_path);
@@ -585,7 +569,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
     let is_all = t == L::PathElement_Type_all;
     let is_ndx = t == L::PathElement_Type_index;
 
-    if val.type_is(L::DataType_Dictionary) && (is_key || is_all) {
+    if val.is_type(L::DataType_Dictionary) && (is_key || is_all) {
         let r = val.int_val() as usize;
         if r == 0 {
             return;
@@ -611,7 +595,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
                         }
                         traverse(keys.ptr(), ctrl, for_all_keys_cb);
                     } else if end_of_path {
-                        push_match(ctrl, &MixedV::NULL);
+                        push_match(ctrl, &Mixed::NULL);
                     }
                     return;
                 }
@@ -629,7 +613,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
                 start += 1;
             }
         }
-    } else if val.type_is(L::DataType_List) && (is_ndx || is_all) {
+    } else if val.is_type(L::DataType_List) && (is_ndx || is_all) {
         let r = val.int_val() as usize;
         if r == 0 {
             return;
@@ -659,19 +643,19 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
                 start += 1;
             }
         }
-    } else if val.type_is(L::DataType_TypedLink) && is_key {
+    } else if val.is_type(L::DataType_TypedLink) && is_key {
         let group = *fld::<*mut u8>(ctrl, L::QueryCtrlBlock_group);
         let mut obj = [0u64; L::Obj_SIZE / 8];
         let o = obj.as_mut_ptr() as *mut u8;
-        group_get_object(o, group, val.0[1] as i64, val.0[2] as u32);
+        group_get_object(o, group, val.w[0] as i64, val.w[1] as u32);
         let table = *fld::<TableRef>(o, L::Obj_m_table);
         let col = table_get_column_key(table_ref_arrow((&raw const table).cast()), pe_key(pe));
         if col != L::ColKey_null_value {
-            obj_get_any(&mut val, o, col);
+            obj_get_any(&mut val, o.cast(), col);
             if end_of_path {
                 push_match(ctrl, &val);
             } else {
-                if val.type_is(L::DataType_Link) {
+                if val.is_type(L::DataType_Link) {
                     let key = val.int_val();
                     let target = obj_get_target_table(o.cast(), col);
                     let tk = *fld::<u32>(table_ref_arrow((&raw const target).cast()), L::Table_m_key);

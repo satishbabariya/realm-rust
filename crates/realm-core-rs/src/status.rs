@@ -20,15 +20,13 @@
 
 use crate::abi::layout as L;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use crate::error_codes::error_string;
 
 extern "C" {
     fn __cxa_guard_acquire(g: *mut u64) -> i32;
     fn __cxa_guard_release(g: *mut u64);
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
-
-    #[link_name = "_ZN5realm10ErrorCodes12error_stringENS0_5ErrorE"]
-    fn error_string(code: i32) -> StrView;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev"]
     fn std_string_d1(s: *mut u8);
     #[link_name = "_ZZNK5realm6Status6reasonB5cxx11EvE5empty"]
@@ -42,12 +40,6 @@ extern "C-unwind" {
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
 }
 
-/// `std::string_view` returned in RAX (size) / RDX (data).
-#[repr(C)]
-pub struct StrView {
-    len: usize,
-    data: *const u8,
-}
 
 const ERRORINFO_M_CODE: usize = 4;
 

@@ -16,6 +16,7 @@
 //! here. Where GCC speculatively devirtualised the `update_embedded` call, the
 //! call goes through the vtable here; the body is the same function.
 
+pub(super) use crate::types::Mixed;
 use super::{fld, for_each_table_key, group_get_table, vfn, TableRef};
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
@@ -54,18 +55,13 @@ use crate::to_string::format as util_format;
 // ABI pieces
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Mixed([u64; 3]);
-const _: () = assert!(core::mem::size_of::<Mixed>() == L::Mixed_SIZE && L::Mixed_m_type == 0);
 impl Mixed {
-    const NULL: Mixed = Mixed([0; 3]);
     fn ty(&self) -> u32 {
-        self.0[0] as u32
+        self.m_type
     }
     /// `Mixed{0, CollectionType::...}`: the type word and a zero payload.
     fn collection(ty: u32) -> Mixed {
-        Mixed([ty as u64, 0, 0])
+        Mixed::from_words([ty as u64, 0, 0])
     }
 }
 /// `Mixed::m_type` values (`DataType + 1`).
@@ -371,7 +367,7 @@ unsafe extern "C-unwind" fn ue_call(p: *mut u8, val: *const Mixed) {
         return;
     }
     let embedded_table = **fld::<*const *mut u8>(p, UE_TABLE);
-    let key = (*val).0[1] as i64;
+    let key = (*val).w[0] as i64;
     let mut obj = [0u64; OBJ_WORDS];
     table_get_object(&mut obj, embedded_table, key);
     generate_properties_for_obj(*fld::<*mut u8>(p, UE_REPL), &obj, &**fld::<*const ColInfo>(p, UE_COLS));
@@ -416,7 +412,7 @@ impl PathElem {
     /// into itself, so the local must not move afterwards (no `drop(pe)`).
     unsafe fn init_key(&mut self, key: &Mixed) {
         let pe = self;
-        let (data, size) = if key.ty() == 0 { (core::ptr::null(), 0) } else { (key.0[1] as *const u8, key.0[2] as usize) };
+        let (data, size) = if key.ty() == 0 { (core::ptr::null(), 0) } else { (key.w[0] as *const u8, key.w[1] as usize) };
         let bytes: &[u8] = if size == 0 { &[] } else { core::slice::from_raw_parts(data, size) };
         crate::unicode::std_string_from_bytes(pe.0.as_mut_ptr().cast(), bytes);
         pe.0[PE_TYPE / 8] = PE_TYPE_KEY as u64;

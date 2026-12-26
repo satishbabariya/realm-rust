@@ -17,6 +17,7 @@ use crate::mixed::ostream_mixed;
 use crate::query::inline::table_view_d1;
 use crate::query::q::query_d1;
 use crate::query::q_exec::find_all as query_find_all;
+use crate::query::q::query_c1_tv as query_c1;
 
 pub(crate) const MODE_NONE: i32 = 2;
 const _: () = assert!(crate::obj::MODE_ALL == 0 && MODE_STRONG == 1);
@@ -75,8 +76,6 @@ impl GKey {
 extern "C-unwind" {
     #[link_name = "_ZN5realm9GlobalKeyC1ENS_5MixedE"]
     fn global_key_from_mixed(this: *mut GKey, pk: Mixed);
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_tree_insert_and_rebalance(insert_left: bool, node: *mut u8, parent: *mut u8, header: *mut u8);
     #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]

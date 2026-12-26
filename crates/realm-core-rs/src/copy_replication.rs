@@ -28,6 +28,7 @@
 //! which run the same code. `Table::get_column_name` / `get_column_key` /
 //! `get_dictionary_key_type` and the `Group` checks are inlined as in C++.
 
+pub use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj, PendingException, StdStringObj};
@@ -66,6 +67,10 @@ use crate::table::columns::{
 };
 use crate::table::objects::get_name as table_get_name;
 use crate::to_string::format as util_format;
+use crate::dictionary::{find_any_key as dictionary_find_any_key, insert as dictionary_insert_kv};
+use crate::dictionary::nested::create_and_insert_linked_object as dictionary_create_and_insert_linked_object;
+use crate::obj::get_any as obj_get_any;
+use crate::table::objects::get_object_with_primary_key as table_get_object_with_primary_key;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -122,37 +127,10 @@ const D0_VSLOT: usize = 8;
 // --- C++ types passed by value ---------------------------------------------------
 
 
-/// `realm::Mixed` by value (24 bytes: in memory).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Mixed {
-    m_type: u32,
-    _pad: u32,
-    w: [u64; 2],
-}
-const _: () = assert!(core::mem::size_of::<Mixed>() == L::Mixed_SIZE);
-const _: () = assert!(L::Mixed_m_type == 0 && L::Mixed_int_val == 8 && L::Mixed_string_val == 8);
-const _: () = assert!(L::Mixed_link_val == 8 && L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
-
 impl Mixed {
-    const fn null() -> Mixed {
-        Mixed { m_type: 0, _pad: 0, w: [0, 0] }
-    }
     /// `is_type(type_Link, type_TypedLink)`
-    fn is_link(&self) -> bool {
+    pub(crate) fn is_link(&self) -> bool {
         self.m_type == L::Mixed_TYPE_LINK || self.m_type == L::Mixed_TYPE_TYPEDLINK
-    }
-    /// `get<ObjKey>()` (also the object key of a typed link)
-    fn obj_key(&self) -> i64 {
-        self.w[0] as i64
-    }
-    /// `get_string()`: a null Mixed gives a null `StringData`.
-    fn get_string(&self) -> StringData {
-        if self.m_type == 0 {
-            StringData { data: core::ptr::null(), size: 0 }
-        } else {
-            StringData { data: self.w[0] as *const u8, size: self.w[1] as usize }
-        }
     }
 }
 
@@ -200,8 +178,6 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(p: *mut u8, s: StringData);
-    #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
-    fn table_get_object_with_primary_key(ret: *mut Obj, t: *const u8, pk: Mixed) -> *mut Obj;
     #[link_name = "_ZN5realm5Table30create_object_with_primary_keyERKNS_5MixedEONS_11FieldValuesENS0_10UpdateModeEPb"]
     fn table_create_object_with_primary_key(
         ret: *mut Obj,
@@ -214,9 +190,6 @@ extern "C-unwind" {
 
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut Mixed, obj: *const u8, col_key: i64) -> *mut Mixed;
     #[link_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
     fn obj_set_any(obj: *mut u8, col_key: i64, value: Mixed, is_default: bool) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj18_get_linked_objectENS_6ColKeyENS_5MixedE"]
@@ -242,12 +215,6 @@ extern "C-unwind" {
     fn lnklst_d1(this: *mut u8);
     #[link_name = "_ZNK5realm6LnkLst10get_objectEm"]
     fn lnklst_get_object(ret: *mut Obj, this: *const u8, ndx: usize) -> *mut Obj;
-    #[link_name = "_ZNK5realm10Dictionary12find_any_keyENS_5MixedE"]
-    fn dictionary_find_any_key(this: *const u8, key: Mixed) -> usize;
-    #[link_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]
-    fn dictionary_create_and_insert_linked_object(ret: *mut Obj, this: *mut u8, key: Mixed) -> *mut Obj;
-    #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
-    fn dictionary_insert_kv(ret: *mut u8, this: *mut u8, key: Mixed, value: Mixed) -> *mut u8;
 }
 
 // --- small helpers --------------------------------------------------------------
@@ -669,13 +636,13 @@ pub unsafe extern "C-unwind" fn sync(this: *mut u8, t: *const u8, key: i64) {
     let pk_col = table_get_primary_key_column(t);
     if pk_col != NULL_COL_KEY {
         // A primary object.
-        let mut pk = Mixed::null();
+        let mut pk = Mixed::NULL;
         obj_get_any(&mut pk, obj.as_ptr().cast(), pk_col);
         *fld::<*const u8>(this, M_CUR + ST_TABLE) = t;
         *fld::<i64>(this, M_CUR + ST_KEY) = key;
         let dest = get_table_in_destination_realm(this);
         let mut found: Obj = [0; OBJ_WORDS];
-        table_get_object_with_primary_key(&mut found, dest, pk);
+        table_get_object_with_primary_key((&raw mut found).cast(), dest, pk);
         obj_assign(cur_obj(this), &found);
     } else {
         // An embedded object: walk down from its primary owner.
@@ -737,10 +704,10 @@ unsafe extern "C-unwind" fn sync_visit(data: *mut u8, o: *const u8, ck: i64, ind
         d.destroy();
     } else {
         // Obj::get_linked_object(ck): _get_linked_object(ck, get_any(ck))
-        let mut link = Mixed::null();
-        obj_get_any(&mut link, o, ck);
+        let mut link = Mixed::NULL;
+        obj_get_any(&mut link, o.cast(), ck);
         obj_get_linked_object_(&mut src_obj, o, ck, link);
-        obj_get_any(&mut link, cur_obj(this), dest_col_key);
+        obj_get_any(&mut link, cur_obj(this).cast(), dest_col_key);
         obj_get_linked_object_(&mut tmp, cur_obj(this), dest_col_key, link);
         obj_assign(cur_obj(this), &tmp);
     }
@@ -784,8 +751,8 @@ pub unsafe extern "C-unwind" fn handle_link(
     if pk_col != NULL_COL_KEY {
         let tt = table_ref_arrow((&raw const target_table).cast());
         let mut target_obj: Obj = [0; OBJ_WORDS];
-        cluster_tree_get((&raw mut target_obj).cast(), tt.add(L::Table_m_clusters), val.obj_key());
-        let mut pk = Mixed::null();
+        cluster_tree_get((&raw mut target_obj).cast(), tt.add(L::Table_m_clusters), val.int_val());
+        let mut pk = Mixed::NULL;
         obj_get_any(&mut pk, target_obj.as_ptr().cast(), pk_col);
         let obj_key = table_get_objkey_from_primary_key(table_ref_arrow((&raw const dest_target_table).cast()), (&raw const pk).cast());
         let table_key = *fld::<u32>(table_ref_arrow((&raw const dest_target_table).cast()), L::Table_m_key);
@@ -800,7 +767,7 @@ pub unsafe extern "C-unwind" fn handle_link(
     }
     // Push the state and switch to the child, which is processed next.
     states_push_back(this);
-    *fld::<i64>(this, M_CUR + ST_KEY) = val.obj_key();
+    *fld::<i64>(this, M_CUR + ST_KEY) = val.int_val();
     *fld::<*const u8>(this, M_CUR + ST_TABLE) = target_table.table;
     func(func_obj, dest_target_table);
     (*ret).m_type = 0;
@@ -949,7 +916,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
     let mut value = value;
     if value.is_link() {
         let mut cap = SetCapture { this, dest_col_key: &dest_col_key };
-        let mut r = Mixed::null();
+        let mut r = Mixed::NULL;
         handle_link(&mut r, this, col_key, (&raw mut cap).cast(), set_embedded, value);
         value = r;
         if value.m_type == 0 {
@@ -1026,7 +993,7 @@ pub unsafe extern "C-unwind" fn list_insert(this: *mut u8, coll: *const u8, idx:
     let mut value = value;
     if value.is_link() {
         let mut cap = ListCapture { this, dest_col_key: &dest_col_key, idx: &idx };
-        let mut r = Mixed::null();
+        let mut r = Mixed::NULL;
         handle_link(&mut r, this, col_key, (&raw mut cap).cast(), list_embedded, value);
         value = r;
         if value.m_type == 0 {
@@ -1068,7 +1035,7 @@ pub unsafe extern "C-unwind" fn set_insert(this: *mut u8, coll: *const u8, _ndx:
     let mut value = value;
     if value.is_link() {
         let mut nothing = 0u8;
-        let mut r = Mixed::null();
+        let mut r = Mixed::NULL;
         handle_link(&mut r, this, col_key, &raw mut nothing, set_embedded_none, value);
         value = r;
     }
@@ -1111,7 +1078,7 @@ pub unsafe extern "C-unwind" fn dictionary_insert(this: *mut u8, coll: *const u8
     let mut value = value;
     if value.is_link() {
         let mut cap = DictCapture { dict: &dict, key: &key, this };
-        let mut r = Mixed::null();
+        let mut r = Mixed::NULL;
         handle_link(&mut r, this, col_key, (&raw mut cap).cast(), dictionary_embedded, value);
         value = r;
         if value.m_type == 0 {
@@ -1135,15 +1102,15 @@ unsafe extern "C-unwind" fn dictionary_embedded(data: *mut u8, dest_target_table
     let ndx = dictionary_find_any_key(dict, *cap.key);
     let mut obj: Obj = [0; OBJ_WORDS];
     if ndx != NPOS {
-        let mut val = Mixed::null();
+        let mut val = Mixed::NULL;
         dictionary_get_any((&raw mut val).cast(), dict, ndx);
         if val.m_type == L::Mixed_TYPE_LINK {
-            cluster_tree_get((&raw mut obj).cast(), table_ref_arrow((&raw const dest_target_table).cast()).add(L::Table_m_clusters), val.obj_key());
+            cluster_tree_get((&raw mut obj).cast(), table_ref_arrow((&raw const dest_target_table).cast()).add(L::Table_m_clusters), val.int_val());
             obj_assign(cur_obj(this), &obj);
             return;
         }
     }
-    dictionary_create_and_insert_linked_object(&mut obj, dict, *cap.key);
+    dictionary_create_and_insert_linked_object((&raw mut obj).cast(), dict, *cap.key);
     obj_assign(cur_obj(this), &obj);
 }
 
