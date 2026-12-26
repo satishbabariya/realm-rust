@@ -6602,11 +6602,21 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - The order of the calls is part of the format, even where it looks free. Small leaves
   free blob, offsets, nulls and then the root; `clear` truncates blob, offsets, nulls,
   but `truncate` does offsets, blob, nulls. A different order reuses other free blocks.
-- In `blob_replace` the data is copied before the terminator is written, because the
-  data may overlap the blob.
+- In `ArrayBlob::replace` the data is copied after the tail moves and before the
+  terminator is written, as in C++. This does not make data that overlaps the blob
+  safe, and `blob_replace` requires that it does not point into the blob.
 - `ArrayBigBlobs::get` returns null for a value that is split over several nodes. That
   is upstream behavior; only `get_at` reads those.
 - Fourteen more declarations became direct calls once `query::arrays` was visible to
   the storage half.
 - `abi::array::vtable_fn` takes a byte offset, not a slot number. A slot number
   compiles and then jumps through a misaligned pointer.
+
+## Unsafe cleanup: ArrayStringShort
+
+- The block format (text, zero padding, padding count) is safe code over slices in
+  `short_string.rs`, and `cargo test` checks its bytes without the C++ build.
+- Widening goes back to front in place. Widths at least double, so a block's new place
+  never covers an old block that has not moved yet.
+- In a leaf of width 0, `find_first` compares `begin` with the size and ignores `end`.
+  That is upstream behavior and is kept.
