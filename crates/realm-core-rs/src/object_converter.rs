@@ -59,6 +59,11 @@ pub use crate::types::TableRef;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
 use crate::lst::mixed::insert as lst_mixed_insert;
+use crate::obj::collections::{
+    dictionary_c1, get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
+    get_setbase_ptr as obj_get_setbase_ptr, lst_mixed_c1,
+};
+use crate::obj::set::{set_any as obj_set_any, set_collection as obj_set_collection};
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
@@ -111,22 +116,9 @@ struct MixedPair {
 
 const NULL_TABLE_REF: TableRef = TableRef { table: null_mut(), version: 0 };
 
-/// `Obj` (64 bytes; the copy constructor copies 0x3d of them).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Obj([u64; 8]);
-const _: () = assert!(size_of::<Obj>() == L::Obj_SIZE);
+use crate::obj::Obj;
+/// The bytes of `Obj` its copy constructor copies (not the trailing padding).
 const OBJ_COPY_BYTES: usize = 0x3d;
-
-impl Obj {
-    /// `Obj()`: null table, null key, `m_row_ndx` / `m_storage_version` -1.
-    const DEFAULT: Obj = Obj([0, 0, u64::MAX, 0, 0, u64::MAX, u64::MAX, 0]);
-
-    #[inline]
-    fn key(&self) -> i64 {
-        self.0[L::Obj_m_key / 8] as i64
-    }
-}
 
 unsafe fn copy_obj(dst: *mut Obj, src: *const Obj) {
     core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, OBJ_COPY_BYTES);
@@ -147,7 +139,7 @@ const _: () = assert!(offset_of!(ConversionResult, src_embedded_to_check) == L::
 
 impl ConversionResult {
     fn new() -> Self {
-        ConversionResult { converted_value: Mixed::NULL, requires_new_embedded_object: false, src_embedded_to_check: Obj::DEFAULT }
+        ConversionResult { converted_value: Mixed::NULL, requires_new_embedded_object: false, src_embedded_to_check: Obj::null() }
     }
 }
 
@@ -301,24 +293,10 @@ extern "C-unwind" {
     fn cluster_tree_get(tree: *const u8, key: i64) -> Obj;
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-
-    #[link_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
-    fn obj_get_listbase_ptr(ret: *mut *mut u8, obj: *const Obj, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
-    fn obj_get_setbase_ptr(ret: *mut *mut u8, obj: *const Obj, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const Obj, col: i64) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any(obj: *const Obj, col: i64) -> Mixed;
-    #[link_name = "_ZN5realm3Obj14set_collectionENS_6ColKeyENS_14CollectionTypeE"]
-    fn obj_set_collection(obj: *mut Obj, col: i64, ty: u32) -> *mut Obj;
     #[link_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
     fn obj_create_and_set_linked_object(obj: *mut Obj, col: i64, is_default: bool) -> Obj;
-    #[link_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
-    fn obj_set_any(obj: *mut Obj, col: i64, value: Mixed, is_default: bool) -> *mut Obj;
-
-    #[link_name = "_ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE"]
-    fn lst_mixed_c1(this: *mut u8, obj: *const Obj, col: i64);
     #[link_name = "_ZN5realm3LstINS_5MixedEE3setEmS1_"]
     fn lst_mixed_set(this: *mut u8, ndx: usize, value: Mixed) -> Mixed;
     #[link_name = "_ZN5realm3LstINS_5MixedEE6removeEm"]
@@ -336,9 +314,6 @@ extern "C-unwind" {
     fn lst_objkey_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZN5realm3LstINS_6ObjKeyEE6removeEm"]
     fn lst_objkey_remove(this: *mut u8, ndx: usize) -> i64;
-
-    #[link_name = "_ZN5realm10DictionaryC1ERKNS_3ObjENS_6ColKeyE"]
-    fn dictionary_c1(this: *mut u8, obj: *const Obj, col: i64);
     #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
     fn dictionary_get_pair(this: *const u8, ndx: usize) -> MixedPair;
     #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
@@ -402,7 +377,7 @@ unsafe fn make_table_ref(t: *mut u8) -> TableRef {
 
 /// `Obj::operator bool` (the `TableRef` test).
 fn obj_is_set(o: &Obj) -> bool {
-    o.0[0] != 0 || o.0[1] != 0
+    o.table != TableRef::NULL
 }
 
 /// `Table::create_object()` with the default `FieldValues{}`, destroyed after.
@@ -585,7 +560,7 @@ pub unsafe extern "C-unwind" fn vector_size_t_push_back(v: *mut u8, value: *cons
 
 #[export_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]
 pub unsafe extern "C-unwind" fn track(this: *mut Eoc, e_src: *const Obj, e_dst: *const Obj) {
-    let mut entry = EmbeddedToCheck { embedded_in_src: Obj::DEFAULT, embedded_in_dst: Obj::DEFAULT };
+    let mut entry = EmbeddedToCheck { embedded_in_src: Obj::null(), embedded_in_dst: Obj::null() };
     copy_obj(&mut entry.embedded_in_src, e_src);
     copy_obj(&mut entry.embedded_in_dst, e_dst);
     (*this).embedded_pending.push(entry);
@@ -681,12 +656,12 @@ pub unsafe extern "C-unwind" fn process_pending(this: *mut Eoc) {
         let pending: EmbeddedToCheck = *pending_vec.end.sub(1);
         pending_vec.end = pending_vec.end.sub(1);
 
-        let dst_table = TableRef { table: pending.embedded_in_dst.0[0] as *mut u8, version: pending.embedded_in_dst.0[1] };
+        let dst_table = pending.embedded_in_dst.table;
         let dst_table_key: u32 = rd(table_ref_arrow((&raw const dst_table).cast()), L::Table_m_key);
         let mut pos = converters.lower_bound(dst_table_key);
         if pos == converters.0.len() || (*converters.0.begin.add(pos)).key != dst_table_key {
             let src_table =
-                TableRef { table: pending.embedded_in_src.0[0] as *mut u8, version: pending.embedded_in_src.0[1] };
+                pending.embedded_in_src.table;
             let mut conv = core::mem::MaybeUninit::<Iroc>::uninit();
             iroc_ctor(conv.as_mut_ptr(), src_table, dst_table, this);
             let conv = conv.assume_init();
@@ -799,7 +774,7 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
             if dst.is_link() {
                 // No need to set the link: there is an embedded object here.
                 let dst_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), dst.w[0] as i64);
-                converted_src = Mixed::from_obj_key(dst_embedded.key());
+                converted_src = Mixed::from_obj_key(dst_embedded.key);
                 track(me.embedded_converter, &src_embedded, &dst_embedded);
                 if !converted_src_out.is_null() {
                     (*converted_src_out).converted_value = converted_src;
@@ -814,12 +789,12 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
         } else {
             let dst_key = if me.opposite_of_dst == me.opposite_of_src {
                 // The same Realm: the ObjKey carries over.
-                table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_key).key()
+                table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_key).key
             } else if table_get_primary_key_column(table_ref_arrow((&raw const me.opposite_of_src).cast())) != NULL_COL_KEY {
                 let src_link_pk = table_get_primary_key(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
-                table_get_object_with_primary_key(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_pk).key()
+                table_get_object_with_primary_key(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_pk).key
             } else {
-                create_object(table_ref_arrow((&raw const me.opposite_of_dst).cast())).key()
+                create_object(table_ref_arrow((&raw const me.opposite_of_dst).cast())).key
             };
             converted_src = Mixed::from_obj_key(dst_key);
             if dst.m_type == MT_TYPED_LINK {
@@ -849,16 +824,16 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
                 let dst_link = table_get_object_with_primary_key(table_ref_arrow((&raw const dst_link_table).cast()), src_pk);
                 if obj_is_set(&dst_link) {
                     let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                    converted_src = Mixed::from_obj_link(tk, dst_link.key());
+                    converted_src = Mixed::from_obj_link(tk, dst_link.key);
                 }
             } else if src_link_table == dst_link_table {
                 let dst_link = table_get_object(table_ref_arrow((&raw const dst_link_table).cast()), src_key);
                 let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                converted_src = Mixed::from_obj_link(tk, dst_link.key());
+                converted_src = Mixed::from_obj_link(tk, dst_link.key);
             } else {
                 let dst_link = create_object(table_ref_arrow((&raw const dst_link_table).cast()));
                 let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                converted_src = Mixed::from_obj_link(tk, dst_link.key());
+                converted_src = Mixed::from_obj_link(tk, dst_link.key);
             }
             cmp = mixed_compare(&converted_src, &dst);
         }
@@ -1168,7 +1143,7 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
         // Nested collections.
         let src_mixed = obj_get_any(src_obj, src_col);
         if src_mixed.m_type == MT_LIST {
-            obj_set_collection(dst_obj, me.dst_col, L::CollectionType_List);
+            obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_List) as i32);
             let mut src_list = LstMixedObj::new();
             lst_mixed_c1(src_list.ptr(), src_obj, src_col);
             src_list.constructed(destroy_lst_mixed);
@@ -1177,7 +1152,7 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
             dst_list.constructed(destroy_lst_mixed);
             handle_list_in_mixed(this, src_list.ptr(), dst_list.ptr());
         } else if src_mixed.m_type == MT_DICTIONARY {
-            obj_set_collection(dst_obj, me.dst_col, L::CollectionType_Dictionary);
+            obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_Dictionary) as i32);
             let mut src_dict = DictionaryObj::new();
             dictionary_c1(src_dict.ptr(), src_obj, src_col);
             src_dict.constructed(destroy_dictionary);
@@ -1193,7 +1168,7 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
                     let new_embedded = obj_create_and_set_linked_object(dst_obj, me.dst_col, false);
                     track_new_embedded(this, &converted_src.src_embedded_to_check, &new_embedded);
                 } else {
-                    obj_set_any(dst_obj, me.dst_col, converted_src.converted_value, false);
+                    obj_set_any(dst_obj, me.dst_col, converted_src.converted_value, u32::from(false));
                 }
             }
         }

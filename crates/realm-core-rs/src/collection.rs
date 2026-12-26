@@ -15,6 +15,7 @@
 
 pub use crate::types::Mixed;
 pub use crate::types::Mixed as MixedV;
+use crate::types::ObjLink;
 use crate::abi::array::{stack_array, ArrayPtr};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
@@ -647,7 +648,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usi
         let group = *fld::<*mut u8>(ctrl, L::QueryCtrlBlock_group);
         let mut obj = [0u64; L::Obj_SIZE / 8];
         let o = obj.as_mut_ptr() as *mut u8;
-        group_get_object(o, group, val.w[0] as i64, val.w[1] as u32);
+        group_get_object(o, group, ObjLink::from_payload(val.w));
         let table = *fld::<TableRef>(o, L::Obj_m_table);
         let col = table_get_column_key(table_ref_arrow((&raw const table).cast()), pe_key(pe));
         if col != L::ColKey_null_value {
@@ -777,24 +778,10 @@ impl Drop for LocalString {
     }
 }
 
-/// `util::Printable` (24 bytes): type, then the value.
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(
-    core::mem::size_of::<Printable>() == L::Printable_SIZE
-        && L::Printable_m_string_len == 8
-        && L::Printable_m_callback_data == 8
-        && L::Printable_m_callback_fn == 16
-        && L::StringView_len_then_ptr
-);
+use crate::types::Printable;
 
 fn p_string(data: *const u8, len: usize) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: len as u64, b: data as u64 }
+    Printable::str(data, len)
 }
 
 /// The callback of `Printable(const std::vector<PathElement>&)`:
@@ -837,12 +824,7 @@ pub unsafe extern "C-unwind" fn out_of_bounds(this: *const u8, msg: *const u8, i
         p_string(type_name.as_ptr(), type_name.len()),
         p_string(class_name.data, class_name.size),
         p_string(prop.data, prop.size),
-        Printable {
-            kind: L::Printable_Type_Callback,
-            _pad: 0,
-            a: path.ptr() as u64,
-            b: print_path as *const () as usize as u64,
-        },
+        Printable::callback(path.ptr(), print_path),
     ];
     let mut s = LocalString([0; L::StdString_SIZE / 8]);
     util_format(s.ptr(), b"%1 on %2 '%3.%4%5'\0".as_ptr(), args.as_ptr().cast(), args.len());

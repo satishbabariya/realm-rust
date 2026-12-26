@@ -179,26 +179,13 @@ const _: () = assert!(L::ArrayWriterBase_write_array_VSLOT == 16);
 
 // ---- REALM_ASSERT_RELEASE[_EX] ----
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
+use crate::types::Printable;
 
 fn p_uint(v: u64) -> Printable {
-    Printable { kind: L::Printable_Type_Uint, _pad: 0, a: v, b: 0 }
+    Printable::uint(v)
 }
 unsafe fn p_std_string(s: *const u8) -> Printable {
-    Printable {
-        kind: L::Printable_Type_String,
-        _pad: 0,
-        a: *fld::<usize>(s, L::StdString_len) as u64,
-        b: *fld::<*const u8>(s, L::StdString_ptr) as u64,
-    }
+    Printable::str(*fld::<*const u8>(s, L::StdString_ptr), *fld::<usize>(s, L::StdString_len))
 }
 
 /// `REALM_ASSERT_RELEASE(c)` failure.

@@ -124,7 +124,7 @@ pub(crate) unsafe fn leaf_set(leaf: Leaf, ndx: usize, v: &Val) {
         (Kind::Key, Val::Key(k)) => a.set(ndx, k.wrapping_add(1)),
         (Kind::TypedLink, Val::Link(l)) => {
             let n = ndx << 1;
-            let tk = ((l.table_key() as i64) + 1) & 0x7fff_ffff;
+            let tk = ((l.table as i64) + 1) & 0x7fff_ffff;
             a.set(n, tk);
             a.set(n + 1, l.key.wrapping_add(1));
         }
@@ -369,7 +369,7 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
                 throw_illegal_operation(b"Links not allowed in asymmetric tables");
             }
             let new_link = m_link(&value);
-            group_validate(table_get_parent_group(tarrow(o)), new_link.key, new_link.table as u32);
+            group_validate(table_get_parent_group(tarrow(o)), new_link);
             backlinks::set_backlink(o, col, new_link);
         }
         let index = table_get_search_index(tarrow(o), col);
@@ -450,7 +450,7 @@ pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, 
             set_key(this, col, w[0] as i64, (is_default) as u32);
         }
         CT_TYPEDLINK => {
-            set_obj_link(this, col, w[0] as i64, w[1], (is_default) as u32);
+            set_obj_link(this, col, ObjLink::from_payload(w), (is_default) as u32);
         }
         _ => {}
     }
@@ -574,8 +574,8 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i6
         recurse = backlinks::replace_backlink(
             o,
             col,
-            ObjLink { key: old_key, table: target_table_key as u64 },
-            ObjLink { key: target_key, table: target_table_key as u64 },
+            ObjLink::new(old_key, target_table_key),
+            ObjLink::new(target_key, target_table_key),
             state.ptr(),
         );
         _update_if_needed(o);
@@ -607,17 +607,16 @@ extern "C-unwind" {
 
 /// `template <> Obj& Obj::set<ObjLink>(ColKey, ObjLink, bool)`
 #[export_name = "_ZN5realm3Obj3setINS_7ObjLinkEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, key: i64, table: u64, is_default: u32) -> *mut Obj {
+pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, target_link: ObjLink, is_default: u32) -> *mut Obj {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let is_default: bool = is_default as u8 != 0;
     let o = this;
-    let target_link = ObjLink { key, table };
     checked_update_if_needed(o);
     table_check_column(get_table_arrow(o), col);
     if col_type(col) != CT_TYPEDLINK {
         throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a typed link");
     }
-    group_validate(table_get_parent_group(tarrow(o)), key, table as u32);
+    group_validate(table_get_parent_group(tarrow(o)), target_link);
     let old_link = get_t_obj_link(o, col);
     let mode = if key_unresolved(old_link.key) { MODE_ALL } else { MODE_STRONG };
     let mut state = CascadeState::new(mode);
@@ -670,8 +669,8 @@ pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this
     let recurse = backlinks::replace_backlink(
         o,
         col,
-        ObjLink { key: old_key, table: target_table_key as u64 },
-        ObjLink { key: target_key, table: target_table_key as u64 },
+        ObjLink::new(old_key, target_table_key),
+        ObjLink::new(target_key, target_table_key),
         state.ptr(),
     );
     _update_if_needed(o);

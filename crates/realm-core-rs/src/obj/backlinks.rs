@@ -18,6 +18,11 @@ use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_dere
 use crate::table_view::table_view_do_sync;
 use crate::dictionary::{find_any as dictionary_find_any, insert as dictionary_insert};
 use crate::lst::mixed::insert as lst_mixed_insert;
+use crate::dictionary::links::{
+    nullify_link as dictionary_nullify, replace_link as dictionary_replace_link,
+};
+use crate::lst::mixed::{nullify as lst_mixed_nullify, replace_link as lst_mixed_replace_link};
+use crate::object_converter::track as eoc_track;
 
 // Replication vtable slots.
 const R_SET_ERASE: usize = 0x88;
@@ -96,18 +101,8 @@ extern "C-unwind" {
     fn set_mixed_erase(this: *mut u8, v: Mixed) -> Pair;
     #[link_name = "_ZN5realm3SetINS_5MixedEE6insertES1_"]
     fn set_mixed_insert(this: *mut u8, v: Mixed) -> Pair;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE7nullifyENS_7ObjLinkE"]
-    fn lst_mixed_nullify(this: *mut u8, key: i64, table: u64) -> bool;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]
-    fn lst_mixed_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
-    #[link_name = "_ZN5realm10Dictionary7nullifyENS_7ObjLinkE"]
-    fn dictionary_nullify(this: *mut u8, key: i64, table: u64) -> bool;
-    #[link_name = "_ZN5realm10Dictionary12replace_linkENS_7ObjLinkES1_"]
-    fn dictionary_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> StringData;
-    #[link_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]
-    fn eoc_track(this: *mut u8, src: *const Obj, dst: *const Obj);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
 }
@@ -277,14 +272,14 @@ pub unsafe extern "C-unwind" fn remove_one_backlink(this: *mut Obj, col: i64, or
 
 /// `void Obj::set_backlink(ColKey, ObjLink) const`
 #[export_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn set_backlink_export(this: *const Obj, col: i64, key: i64, table: u64) {
-    set_backlink(this as *mut Obj, col, ObjLink { key, table })
+pub unsafe extern "C-unwind" fn set_backlink_export(this: *const Obj, col: i64, link: ObjLink) {
+    set_backlink(this as *mut Obj, col, link)
 }
 pub(crate) unsafe fn set_backlink(o: *mut Obj, col: i64, new_link: ObjLink) {
     if !new_link.truthy() {
         return;
     }
-    let target_table = group_get_table(table_get_parent_group(tarrow(o)), new_link.table_key());
+    let target_table = group_get_table(table_get_parent_group(tarrow(o)), new_link.table);
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
         let bl = table_find_or_add_backlink_column(tref_arrow((&raw const target_table).cast()), col, table_key(tarrow(o)));
@@ -308,8 +303,8 @@ pub(crate) unsafe fn set_backlink(o: *mut Obj, col: i64, new_link: ObjLink) {
 
 /// `bool Obj::replace_backlink(ColKey, ObjLink, ObjLink, CascadeState&) const`
 #[export_name = "_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE"]
-pub unsafe extern "C-unwind" fn replace_backlink_export(this: *const Obj, col: i64, ok: i64, ot: u64, nk: i64, nt: u64, state: *mut u8) -> bool {
-    replace_backlink(this as *mut Obj, col, ObjLink { key: ok, table: ot }, ObjLink { key: nk, table: nt }, state)
+pub unsafe extern "C-unwind" fn replace_backlink_export(this: *const Obj, col: i64, old: ObjLink, new: ObjLink, state: *mut u8) -> bool {
+    replace_backlink(this as *mut Obj, col, old, new, state)
 }
 pub(crate) unsafe fn replace_backlink(o: *mut Obj, col: i64, old_link: ObjLink, new_link: ObjLink, state: *mut u8) -> bool {
     let recurse = remove_backlink(o, col, old_link, state);
@@ -319,8 +314,8 @@ pub(crate) unsafe fn replace_backlink(o: *mut Obj, col: i64, old_link: ObjLink, 
 
 /// `bool Obj::remove_backlink(ColKey, ObjLink, CascadeState&) const`
 #[export_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
-pub unsafe extern "C-unwind" fn remove_backlink_export(this: *const Obj, col: i64, key: i64, table: u64, state: *mut u8) -> bool {
-    remove_backlink(this as *mut Obj, col, ObjLink { key, table }, state)
+pub unsafe extern "C-unwind" fn remove_backlink_export(this: *const Obj, col: i64, link: ObjLink, state: *mut u8) -> bool {
+    remove_backlink(this as *mut Obj, col, link, state)
 }
 pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, state: *mut u8) -> bool {
     if !old_link.truthy() {
@@ -328,7 +323,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     }
     let old_key = old_link.key;
     let mut target_obj = Obj::null();
-    group_get_object((&raw mut target_obj).cast(), table_get_parent_group(tarrow(o)), old_link.key, old_link.table as u32);
+    group_get_object((&raw mut target_obj).cast(), table_get_parent_group(tarrow(o)), old_link);
     let target_table = target_obj.table;
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
@@ -497,7 +492,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_links(this: *mut u8, _ll: *
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<LnState>(this);
-    lst_mixed_nullify(list, t.extra.key, t.extra.table);
+    lst_mixed_nullify(list, t.extra);
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_links(this: *mut u8, _s: *mut u8) {
     let t = tr::<LnState>(this);
@@ -509,7 +504,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_mixed(this: *mut u8, _s: *mu
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<LnState>(this);
-    dictionary_nullify(dict, t.extra.key, t.extra.table);
+    dictionary_nullify(dict, t.extra);
 }
 /// `nullify_single_link<ObjKey>(col, key)`
 pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i64) {
@@ -567,20 +562,20 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
         super::collections::dictionary_c1(d.ptr(), o, col);
         d.armed = true;
         let l = m_link(&target);
-        dictionary_nullify(d.ptr(), l.key, l.table);
+        dictionary_nullify(d.ptr(), l);
     } else if m_is(&val, MT_LIST) {
         let mut l = LstMixedBuf::new();
         super::collections::lst_mixed_c1(l.ptr(), o, col);
         l.armed = true;
         let k = m_link(&target);
-        lst_mixed_nullify(l.ptr(), k.key, k.table);
+        lst_mixed_nullify(l.ptr(), k);
     }
 }
 
 /// `void Obj::nullify_link(ColKey, ObjLink) &&`
 #[export_name = "_ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn nullify_link(this: *mut Obj, col: i64, key: i64, table: u64) {
-    let mut n = Translator::new(&rtti::LINK_NULLIFIER_VTABLE, *this, col, ObjLink { key, table });
+pub unsafe extern "C-unwind" fn nullify_link(this: *mut Obj, col: i64, link: ObjLink) {
+    let mut n = Translator::new(&rtti::LINK_NULLIFIER_VTABLE, *this, col, link);
     n.run();
     bump_content_version(get_alloc(this));
 }
@@ -638,7 +633,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_list_of_mixed(this: *mut u8, list: 
     let t = tr::<LrState>(this);
     let n = (*t.extra.dest_replace).link();
     let o = (*t.extra.dest_orig).link();
-    lst_mixed_replace_link(list, o.key, o.table, n.key, n.table);
+    lst_mixed_replace_link(list, o, n);
 }
 /// `replace_in_linkset<T>(obj, col, target, replacement)`
 unsafe fn replace_in_linkset(obj: *mut Obj, col: i64, target: Mixed, replacement: Mixed, objkey: bool) {
@@ -682,7 +677,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_dictionary(this: *mut u8, dict: *mu
     let t = tr::<LrState>(this);
     let n = (*t.extra.dest_replace).link();
     let o = (*t.extra.dest_orig).link();
-    dictionary_replace_link(dict, o.key, o.table, n.key, n.table);
+    dictionary_replace_link(dict, o, n);
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<LrState>(this);
@@ -704,14 +699,14 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: 
         d.armed = true;
         let n = (*t.extra.dest_replace).link();
         let ol = (*t.extra.dest_orig).link();
-        dictionary_replace_link(d.ptr(), ol.key, ol.table, n.key, n.table);
+        dictionary_replace_link(d.ptr(), ol, n);
     } else if m_is(&val, MT_LIST) {
         let mut l = LstMixedBuf::new();
         super::collections::lst_mixed_c1(l.ptr(), o, t.col);
         l.armed = true;
         let n = (*t.extra.dest_replace).link();
         let ol = (*t.extra.dest_orig).link();
-        lst_mixed_replace_link(l.ptr(), ol.key, ol.table, n.key, n.table);
+        lst_mixed_replace_link(l.ptr(), ol, n);
     } else {
         super::set::set_mixed(o, col, mixed_link((*t.extra.dest_replace).link()), (false) as u32);
     }
@@ -854,7 +849,7 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
             let mut obj = Obj::null();
             let fv = [0usize; 3];
             table_create_object(&mut obj, tarrow(this), NULL_KEY, fv.as_ptr().cast());
-            eoc_track(tracker_p, this, &obj);
+            eoc_track(tracker_p.cast(), this, &obj);
             let linking_obj = table_get_object(tref_arrow((&raw const opposite_table).cast()), backlink);
             let mut m = Translator::new(
                 &rtti::EMBEDDED_MIGRATOR_VTABLE,

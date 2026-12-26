@@ -8,7 +8,6 @@ use super::cond::Fixed;
 use crate::abi::array::ArrayPtr;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::cluster::leaf::{construct_at, Kind};

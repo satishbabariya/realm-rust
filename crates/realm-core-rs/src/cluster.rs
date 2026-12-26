@@ -14,6 +14,7 @@
 //! `Lst<Mixed>`, the `ClusterKeyArray` vtable) are reached through weak GOT
 //! thunks so that taking them never pulls cluster.o back in.
 
+use crate::types::ObjLink;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -48,6 +49,7 @@ use crate::group::get_object as group_get_object;
 use crate::obj::backlinks::remove_backlink_export as obj_remove_backlink;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
+use crate::obj::backlinks::has_backlinks as obj_has_backlinks;
 
 #[inline(always)]
 pub(crate) unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -263,8 +265,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZNK5realm3Obj13has_backlinksEb"]
-    fn obj_has_backlinks(this: *const u8, only_strong: bool) -> bool;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
 
@@ -272,7 +272,7 @@ extern "C-unwind" {
     fn realm_rs_cl_lst_mixed_c1(this: *mut u8, obj: *const u8, col: i64);
     fn realm_rs_cl_lst_mixed_d1(this: *mut u8);
     fn realm_rs_cl_bpt_objlink_d1(this: *mut u8);
-    fn realm_rs_cl_bpt_objlink_get_uncached(this: *const u8, n: usize) -> ObjLinkRet;
+    fn realm_rs_cl_bpt_objlink_get_uncached(this: *const u8, n: usize) -> ObjLink;
 }
 extern "C" {
     fn realm_rs_cl_vt_typed_link() -> *const u8;
@@ -285,14 +285,6 @@ extern "C" {
     static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ObjLinkRet {
-    key: i64,
-    table: u64,
-}
-// ObjLink {ObjKey, TableKey (padded)}: 16 bytes in rax:rdx.
-const _: () = assert!(core::mem::size_of::<ObjLinkRet>() == 16);
 
 // Weak references to inline templates whose first archive definer is
 // cluster.o but which later, unported members also emit.
@@ -1447,7 +1439,7 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
             let origin_table = owning_table(this);
             if !origin_table.is_null() {
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), key, tk as u32);
+                group_get_object(target.ptr(), table_get_parent_group(origin_table), ObjLink::new(key, tk as u32));
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
@@ -1508,7 +1500,7 @@ unsafe fn do_erase_mixed(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {
     if value.m_type == MT_TYPEDLINK {
         let mut obj = ObjBuf::new();
         make_obj(&mut obj, this, origin_table, get_real_key(this, ndx), ndx);
-        obj_remove_backlink(obj.ptr().cast(), col, value.w[0] as i64, value.w[1] & 0xffff_ffff, state);
+        obj_remove_backlink(obj.ptr().cast(), col, ObjLink::new(value.w[0] as i64, value.w[1] as u32), state);
     }
     if value.m_type == MT_LIST {
         let mut obj = ObjBuf::new();
@@ -1588,7 +1580,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
             while i < lk::bptree_size(links) {
                 let link = bptree_objlink_get(links, i);
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), link.key, link.table as u32);
+                group_get_object(target.ptr(), table_get_parent_group(origin_table), link);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
@@ -1606,14 +1598,14 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
 }
 
 /// `BPlusTree<ObjLink>::get(n)` (inline): the cached leaf when `n` is in it.
-unsafe fn bptree_objlink_get(t: *const u8, n: usize) -> ObjLinkRet {
+unsafe fn bptree_objlink_get(t: *const u8, n: usize) -> ObjLink {
     let begin = *fld::<usize>(t, L::BPlusTreeBase_m_cached_leaf_begin);
     let end = *fld::<usize>(t, L::BPlusTreeBase_m_cached_leaf_end);
     if begin <= n && n < end {
         let a = ArrayPtr(t.add(crate::cluster_tree::links::LEAF_CACHE + 24).cast_mut());
         let m = (n - begin) << 1;
         let tk = (a.get(m).wrapping_sub(1) as u32) & 0x7fff_ffff;
-        ObjLinkRet { key: a.get(m + 1).wrapping_sub(1), table: tk as u64 }
+        ObjLink::new(a.get(m + 1).wrapping_sub(1), tk)
     } else {
         realm_rs_cl_bpt_objlink_get_uncached(t, n)
     }
@@ -1707,7 +1699,7 @@ pub(crate) unsafe fn enqueue_for_cascade(state: *mut u8, target: &mut ObjBuf, st
         return false;
     }
     if mode == CASCADE_MODE_ALL || strong {
-        if !obj_has_backlinks(target.ptr(), mode == CASCADE_MODE_STRONG) {
+        if !obj_has_backlinks(target.ptr().cast(), u32::from(mode == CASCADE_MODE_STRONG)) {
             let tt = target.table();
             let tk = *fld::<u32>(table_ref_arrow((&raw const tt).cast()), L::Table_m_key);
             let mut e = [0u8; 16];
@@ -1758,7 +1750,7 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_keys(
         }
         let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
         if is_unres {
-            if last_removed && !obj_has_backlinks(target.ptr(), false) {
+            if last_removed && !obj_has_backlinks(target.ptr().cast(), u32::from(false)) {
                 crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
             }
         } else {
@@ -1791,12 +1783,12 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
         }
         let is_unres = key <= -2;
         let mut target = ObjBuf::new();
-        group_get_object(target.ptr(), group, key, tk as u32);
+        group_get_object(target.ptr(), group, ObjLink::new(key, tk as u32));
         let target_table = target.table();
         let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), origin_col, origin_tk);
         let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
         if is_unres {
-            if last_removed && !obj_has_backlinks(target.ptr(), false) {
+            if last_removed && !obj_has_backlinks(target.ptr().cast(), u32::from(false)) {
                 crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
             }
         } else {

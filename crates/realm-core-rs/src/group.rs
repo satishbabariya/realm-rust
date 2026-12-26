@@ -22,6 +22,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::types::ObjLink;
 use crate::abi::layout as L;
 use core::ptr;
 use crate::alloc_slab::{
@@ -68,6 +69,7 @@ use crate::table::columns::{
 use crate::table::misc::{detach as table_detach, do_set_table_type as table_do_set_table_type};
 use crate::table::objects::{begin as table_begin, end as table_end, get_name as table_get_name};
 use crate::to_string::format as util_format;
+use crate::table::columns::init as table_init;
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -451,8 +453,6 @@ extern "C-unwind" {
     fn throw_system_error(err: i32) -> !;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
-    fn table_init(this: *mut u8, r#ref: usize, parent: *mut u8, ndx: usize, writable: bool, frozen: bool);
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *mut u8) -> u64;
 }
@@ -1519,7 +1519,7 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
             .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         (*(fld::<u64>(t, L::Allocator_m_storage_versioning_counter) as *const core::sync::atomic::AtomicU64))
             .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-        table_init(t, r#ref, this, table_ndx, is_writable(this), group_frozen(this));
+        table_init(t, r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
     } else {
         let t = operator_new(L::Table_SIZE);
         struct Free(*mut u8);
@@ -1543,7 +1543,7 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
             }
         }
         let owned = Owned(t);
-        table_init(t, r#ref, this, table_ndx, is_writable(this), group_frozen(this));
+        table_init(t, r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
         core::mem::forget(owned);
         table = t;
     }
@@ -1940,20 +1940,20 @@ unsafe fn tree_for(t: *mut u8, key: i64) -> *mut u8 {
 
 /// `Obj Group::get_object(ObjLink link)`
 #[export_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn get_object(ret: *mut u8, this: *mut u8, obj_key: i64, table_key_v: u32) -> *mut u8 {
-    let target = get_table_by_key(this, table_key_v);
-    let ct = tree_for(table_ref_arrow(&target), obj_key);
-    cluster_tree_get(ret, ct, obj_key);
+pub unsafe extern "C-unwind" fn get_object(ret: *mut u8, this: *mut u8, link: ObjLink) -> *mut u8 {
+    let target = get_table_by_key(this, link.table);
+    let ct = tree_for(table_ref_arrow(&target), link.key);
+    cluster_tree_get(ret, ct, link.key);
     ret
 }
 
 /// `Obj Group::try_get_object(ObjLink link) noexcept`
 #[export_name = "_ZN5realm5Group14try_get_objectENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, obj_key: i64, table_key_v: u32) -> *mut u8 {
-    let target = get_table_by_key(this, table_key_v);
-    let ct = tree_for(table_ref_arrow(&target), obj_key);
+pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, link: ObjLink) -> *mut u8 {
+    let target = get_table_by_key(this, link.table);
+    let ct = tree_for(table_ref_arrow(&target), link.key);
     let mut state = [0u64; L::ClusterNodeState_SIZE / 8];
-    cluster_tree_try_get(state.as_mut_ptr().cast(), ct, obj_key);
+    cluster_tree_try_get(state.as_mut_ptr().cast(), ct, link.key);
     let index = state[L::ClusterNodeState_index / 8];
     if index == u64::MAX {
         let o = ret as *mut u64;
@@ -1965,19 +1965,19 @@ pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, obj_
     let tr = cluster_tree_get_table_ref(ct);
     let mem_addr = state[L::ClusterNodeState_mem / 8] as *mut u8;
     let mem_ref = state[L::ClusterNodeState_mem / 8 + 1] as usize;
-    obj_c1(ret.cast(), tr.table, tr.version, mem_addr, mem_ref, obj_key, index as usize);
+    obj_c1(ret.cast(), tr.table, tr.version, mem_addr, mem_ref, link.key, index as usize);
     ret
 }
 
 /// `void Group::validate(ObjLink link) const`
 #[export_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn validate(this: *mut u8, obj_key: i64, tk: u32) {
-    if tk == NULL_TABLE_KEY {
+pub unsafe extern "C-unwind" fn validate(this: *mut u8, link: ObjLink) {
+    if link.table == NULL_TABLE_KEY {
         return;
     }
-    let target = get_table_by_key(this, tk);
-    let ct = tree_for(const_table_ref_arrow(&target).cast_mut(), obj_key);
-    if !cluster_tree_is_valid(ct, obj_key) {
+    let target = get_table_by_key(this, link.table);
+    let ct = tree_for(const_table_ref_arrow(&target).cast_mut(), link.key);
+    if !cluster_tree_is_valid(ct, link.key) {
         throw_target_not_found();
     }
     if *fld::<u8>(const_table_ref_arrow(&target), L::Table_m_table_type) == L::Table_Type_Embedded {

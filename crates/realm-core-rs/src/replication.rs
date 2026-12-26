@@ -106,17 +106,7 @@ const NPOS: usize = usize::MAX;
 const _: () = assert!(L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
 
 
-/// `util::Printable` (24 bytes): type, then the value.
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
-const _: () = assert!(L::Printable_m_uint == 8 && L::Printable_m_string_len == 8 && L::StringView_len_then_ptr);
-const _: () = assert!(L::Printable_m_callback_data == 8 && L::Printable_m_callback_fn == 16);
+use crate::types::Printable;
 
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -415,31 +405,26 @@ unsafe fn log(logger: *mut u8, level: i32, fmt: &CStr, args: &[Printable]) {
 }
 
 fn p_cstr(s: *const u8) -> Printable {
-    Printable { kind: L::Printable_Type_String, _pad: 0, a: unsafe { strlen(s) } as u64, b: s as u64 }
+    Printable::str(s, unsafe { strlen(s) })
 }
 fn p_std_string(s: *const u8) -> Printable {
     unsafe {
-        Printable {
-            kind: L::Printable_Type_String,
-            _pad: 0,
-            a: *fld::<usize>(s, L::StdString_len) as u64,
-            b: *fld::<*const u8>(s, L::StdString_ptr) as u64,
-        }
+        Printable::str(*fld::<*const u8>(s, L::StdString_ptr), *fld::<usize>(s, L::StdString_len))
     }
 }
 fn p_sd(s: StringData) -> Printable {
-    let mut p = Printable { kind: 0, _pad: 0, a: 0, b: 0 };
+    let mut p = Printable::EMPTY;
     unsafe { printable_from_string_data(&mut p, s.data, s.size) };
     p
 }
 fn p_int(v: i64) -> Printable {
-    Printable { kind: L::Printable_Type_Int, _pad: 0, a: v as u64, b: 0 }
+    Printable::int(v)
 }
 fn p_uint(v: u64) -> Printable {
-    Printable { kind: L::Printable_Type_Uint, _pad: 0, a: v, b: 0 }
+    Printable::uint(v)
 }
 fn p_callback(data: *const u8, f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8)) -> Printable {
-    Printable { kind: L::Printable_Type_Callback, _pad: 0, a: data as u64, b: f as usize as u64 }
+    Printable::callback(data, f)
 }
 fn p_mixed(m: *const Mixed) -> Printable {
     p_callback(m.cast(), print_mixed_cb)

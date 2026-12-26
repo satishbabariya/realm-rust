@@ -146,3 +146,155 @@ const _: () = {
     assert!(offset_of!(TableRef, table) == L::ConstTableRef_m_table);
     assert!(offset_of!(TableRef, version) == L::ConstTableRef_m_instance_version);
 };
+
+/// `realm::ObjLink`: an object key and its table's key. C++ passes it in two
+/// registers and leaves the 4 bytes after the table key unspecified; `_pad` keeps
+/// them, so a link copied into a [`Mixed`] and back is unchanged.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ObjLink {
+    pub key: i64,
+    pub table: u32,
+    pub _pad: u32,
+}
+
+impl ObjLink {
+    /// `ObjKey()` and `TableKey()`: the null keys.
+    const NULL_KEY: i64 = -1;
+    const NULL_TABLE: u32 = 0x7fff_ffff;
+    /// `ObjLink()`
+    pub const NULL: ObjLink = ObjLink::new(Self::NULL_KEY, Self::NULL_TABLE);
+
+    pub const fn new(key: i64, table: u32) -> ObjLink {
+        ObjLink { key, table, _pad: 0 }
+    }
+    /// The payload of a `Mixed` that holds a link.
+    pub const fn from_payload(w: [u64; 2]) -> ObjLink {
+        ObjLink { key: w[0] as i64, table: w[1] as u32, _pad: (w[1] >> 32) as u32 }
+    }
+    /// The inverse of [`ObjLink::from_payload`].
+    pub const fn payload(&self) -> [u64; 2] {
+        [self.key as u64, self.table as u64 | ((self._pad as u64) << 32)]
+    }
+    /// `explicit operator bool()`: both keys are set.
+    pub const fn truthy(&self) -> bool {
+        self.table != Self::NULL_TABLE && self.key != Self::NULL_KEY
+    }
+    /// `is_unresolved()`: the object key is a tombstone's.
+    pub const fn is_unresolved(&self) -> bool {
+        self.key <= -2
+    }
+}
+
+/// `ObjLink::operator==`: the two keys, not the padding.
+impl PartialEq for ObjLink {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.table == other.table
+    }
+}
+impl Eq for ObjLink {}
+
+/// `CascadeState::Link`: a link that must be nullified once the cascade is done.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CascadeLink {
+    pub origin_table: u32,
+    pub _pad: u32,
+    pub origin_col_key: i64,
+    pub origin_key: i64,
+    pub old_target_link: ObjLink,
+}
+
+/// `std::optional<int64_t>`. In each of these, `v` means nothing unless `engaged`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptI64 {
+    pub v: i64,
+    pub engaged: bool,
+}
+
+impl OptI64 {
+    pub const NONE: OptI64 = OptI64 { v: 0, engaged: false };
+    pub const fn some(v: i64) -> OptI64 {
+        OptI64 { v, engaged: true }
+    }
+}
+
+/// `std::optional<bool>`. The payload is a `u8`: while disengaged, C++ leaves it
+/// unspecified, and a `bool` other than 0 or 1 is undefined behavior in Rust.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptBool {
+    pub v: u8,
+    pub engaged: bool,
+}
+
+/// `std::optional<float>`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptF32 {
+    pub v: f32,
+    pub engaged: bool,
+}
+
+/// `std::optional<double>`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptF64 {
+    pub v: f64,
+    pub engaged: bool,
+}
+
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(size_of::<ObjLink>() == 16 && offset_of!(ObjLink, table) == 8);
+    assert!(size_of::<CascadeLink>() == 40 && offset_of!(CascadeLink, old_target_link) == 24);
+    assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
+    assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
+};
+
+/// `util::Printable`: one argument of `util::format`. It borrows what it prints.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Printable {
+    kind: i32,
+    _pad: u32,
+    a: u64,
+    b: u64,
+}
+
+impl Printable {
+    // `Printable::Type`; the layout check compares these with C++ (see db.rs).
+    pub(crate) const INT: i32 = 1;
+    pub(crate) const UINT: i32 = 2;
+    pub(crate) const DOUBLE: i32 = 3;
+    pub(crate) const STRING: i32 = 4;
+    pub(crate) const CALLBACK: i32 = 5;
+
+    /// Storage for a C++ constructor to fill in.
+    pub const EMPTY: Printable = Printable::new(0, 0, 0);
+
+    const fn new(kind: i32, a: u64, b: u64) -> Printable {
+        Printable { kind, _pad: 0, a, b }
+    }
+    pub const fn uint(v: u64) -> Printable {
+        Self::new(Self::UINT, v, 0)
+    }
+    pub const fn int(v: i64) -> Printable {
+        Self::new(Self::INT, v as u64, 0)
+    }
+    pub const fn double(v: f64) -> Printable {
+        Self::new(Self::DOUBLE, v.to_bits(), 0)
+    }
+    /// A `std::string_view`: the length, then the pointer.
+    pub fn str(data: *const u8, len: usize) -> Printable {
+        Self::new(Self::STRING, len as u64, data as u64)
+    }
+    pub fn bytes(s: &[u8]) -> Printable {
+        Self::str(s.as_ptr(), s.len())
+    }
+    /// `f(os, data)` prints the value; `S` is how the callback names the stream.
+    pub fn callback<S>(data: *const u8, f: unsafe extern "C-unwind" fn(*mut S, *const u8)) -> Printable {
+        Self::new(Self::CALLBACK, data as u64, f as usize as u64)
+    }
+}

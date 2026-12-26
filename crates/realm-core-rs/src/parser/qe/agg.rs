@@ -108,7 +108,7 @@ impl AggT for EInt {
         Some(v)
     }
     unsafe fn opt(v: ce::OptI64) -> Option<i64> {
-        if v.e {
+        if v.engaged {
             Some(v.v)
         } else {
             None

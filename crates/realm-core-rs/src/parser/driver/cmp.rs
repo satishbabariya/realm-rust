@@ -437,7 +437,7 @@ pub(crate) unsafe fn print_pretty_objlink(ret: *mut u8, link: crate::obj::ObjLin
     }
     let mut done = false;
     let caught = crate::cxx::try_catch_all(|| {
-        let table = crate::transaction::group_get_table(g, link.table_key());
+        let table = crate::transaction::group_get_table(g, link.table);
         if !crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
             std_string_from_bytes(ret, b"link to an invalid table");
             done = true;
@@ -488,7 +488,7 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
             (left_dest_table_key, m_val::<i64>(&val))
         } else if val.m_type as i32 == T_TYPED_LINK + 1 {
             let l: crate::obj::ObjLink = m_val(&val);
-            (l.table_key(), l.key)
+            (l.table, l.key)
         } else {
             let target_type = type_name(m_type(&val));
             let pe = PendingException::new(L::Exception_SIZE);
@@ -520,7 +520,7 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
             let mut pp = LocalString::new();
             print_pretty_objlink(
                 pp.ptr(),
-                crate::obj::ObjLink { key: right_obj_key, table: right_table_key as u64 },
+                crate::obj::ObjLink::new(right_obj_key, right_table_key),
                 grp,
             );
             let pg = StringGuard(pp.ptr());

@@ -57,8 +57,7 @@ fn col_type(col: i64) -> i64 {
 // Obj access
 // ---------------------------------------------------------------------------
 
-const OBJ_WORDS: usize = L::Obj_SIZE / 8;
-pub(super) type Obj = [u64; OBJ_WORDS];
+use crate::obj::Obj;
 /// The bytes `CollectionBaseImpl::set_owner` copies into `m_obj_mem`.
 const OBJ_COPY_BYTES: usize = 0x3d;
 
@@ -117,9 +116,9 @@ pub unsafe extern "C" fn get_data_type(this: *const ClusterColumn) -> i32 {
 /// `Mixed ClusterColumn::get_value(ObjKey) const`
 #[export_name = "_ZNK5realm13ClusterColumn9get_valueENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn get_value(ret: *mut Mixed, this: *const ClusterColumn, key: i64) -> *mut Mixed {
-    let mut obj: Obj = [0; OBJ_WORDS];
+    let mut obj = Obj::null();
     tree_get(&mut obj, (*this).tree, key);
-    obj_get_any(ret, obj.as_ptr().cast(), (*this).col);
+    obj_get_any(ret, (&raw const obj).cast(), (*this).col);
     ret
 }
 
@@ -145,7 +144,7 @@ const _: () = assert!(LST_SIZE == 0xc0);
 /// `set_owner(obj, col)`.
 #[export_name = "_ZNK5realm13ClusterColumn8get_listENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn get_list(ret: *mut u8, this: *const ClusterColumn, key: i64) -> *mut u8 {
-    let mut obj: Obj = [0; OBJ_WORDS];
+    let mut obj = Obj::null();
     tree_get(&mut obj, (*this).tree, key);
     let col = (*this).col;
 
@@ -178,11 +177,11 @@ pub unsafe extern "C-unwind" fn get_list(ret: *mut u8, this: *const ClusterColum
     }
 
     // set_owner(obj, col)
-    core::ptr::copy_nonoverlapping(obj.as_ptr().cast::<u8>(), p.add(LST_OBJ), OBJ_COPY_BYTES);
+    core::ptr::copy_nonoverlapping((&raw const obj).cast::<u8>(), p.add(LST_OBJ), OBJ_COPY_BYTES);
     *fld::<*mut u8>(p, LST_PARENT) = p.add(LST_OCP);
-    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj.as_ptr().cast(), col);
-    if obj[0] != 0 || obj[1] != 0 {
-        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj.as_ptr().cast());
+    *fld::<u64>(p, LST_INDEX) = obj_build_index((&raw const obj).cast(), col);
+    if obj.table != crate::types::TableRef::NULL {
+        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc((&raw const obj).cast());
     }
     ret
 }

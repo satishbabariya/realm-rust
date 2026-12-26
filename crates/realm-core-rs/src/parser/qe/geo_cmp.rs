@@ -62,14 +62,7 @@ const EXPR_DESCRIPTION_VSLOT: usize = 0x40;
 const ECT_ALL: u8 = 1;
 const ECT_NONE: u8 = 2;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Printable {
-    kind: u32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
+use crate::types::Printable;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -153,7 +146,7 @@ unsafe fn geospatial_move(this: *mut u8, other: *mut u8) {
 
 /// `util::Printable(const std::string&)`
 fn p_string(s: &[u8]) -> Printable {
-    Printable { kind: L::Printable_Type_String as u32, _pad: 0, a: s.len() as u64, b: s.as_ptr() as u64 }
+    Printable::str(s.as_ptr(), s.len())
 }
 
 /// The `Printable(const Geospatial&)` callback: `os << geo`.
@@ -176,7 +169,7 @@ unsafe fn check_conversion(this: *const u8) {
     let reason = s_bytes(status.add(L::StatusErrorInfo_m_reason));
     let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) = printable_geospatial_fun;
     let args = [
-        Printable { kind: L::Printable_Type_Callback as u32, _pad: 0, a: this.add(GWC_GEO) as u64, b: f as usize as u64 },
+        Printable::callback(this.add(GWC_GEO), f),
         p_string(reason),
     ];
     let mut msg = StdStringObj::new();
@@ -289,7 +282,7 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
         let pe = PendingException::new(L::StdRuntimeError_SIZE);
         let t = lm_target_table(lm(this));
         let name = table_get_class_name(arrow(&t));
-        let mut arg = Printable { kind: 0, _pad: 0, a: 0, b: 0 };
+        let mut arg = Printable::EMPTY;
         printable_from_string_data((&raw mut arg).cast(), name.data, name.size);
         let mut msg = StdStringObj::new();
         util_format(

@@ -31,35 +31,13 @@ use crate::table_view::table_view_sort_col;
 use crate::array_decimal128::find_first as array_decimal_find_first;
 use crate::array_timestamp::find_first_equal as array_timestamp_find_first;
 use crate::query::q::{query_c1_list_ptr as query_c1_list, query_c1_tv as query_c1};
+use crate::array_integer::find_first as array_int_null_find_first;
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const VS_SI_COUNT: usize = 0x38;
 const VS_CLUSTER_NODE_SIZE: usize = 0x48;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    v: i64,
-    engaged: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBool {
-    v: bool,
-    engaged: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF32 {
-    v: f32,
-    engaged: bool,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF64 {
-    v: f64,
-    engaged: bool,
-}
+pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
 /// `ObjectId` (12 bytes) / `UUID` (16 bytes), passed by value.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -101,8 +79,6 @@ extern "C-unwind" {
     fn query_equal_string(q: *mut u8, col: i64, v: StringData, case_sensitive: bool) -> *mut u8;
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyENS_4nullE"]
     fn query_equal_null(q: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm12ArrayIntNull10find_firstESt8optionalIlEmm"]
-    fn array_int_null_find_first(a: *const u8, v: OptI64, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
     fn array_binary_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm15ArrayFixedBytesINS_8ObjectIdELi12EE10find_firstERKS1_mm"]
@@ -625,7 +601,7 @@ pub unsafe extern "C-unwind" fn find_first_bool(t: *const u8, col: i64, value: u
     // GCC leaves the upper bits of narrow argument registers undefined.
     let value: bool = value as u8 != 0;
     if super::objects::is_nullable(t, col) {
-        find_first(t, col, OptBool { v: value, engaged: true })
+        find_first(t, col, OptBool { v: value as u8, engaged: true })
     } else {
         find_first(t, col, value)
     }
@@ -941,4 +917,4 @@ pub unsafe extern "C-unwind" fn set_col_key_sequence_number(t: *mut u8, seq: u64
 /// `static const uint64_t Table::max_num_columns`
 #[export_name = "_ZN5realm5Table15max_num_columnsE"]
 pub static MAX_NUM_COLUMNS: u64 = 0xFFFF;
-crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, Uuid, OptOid, OptUuid);
+crate::narrow_identity!(Oid, Uuid, OptOid, OptUuid);

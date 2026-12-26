@@ -289,7 +289,7 @@ pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mu
         if m_is(&second, MT_TYPEDLINK) {
             let l = m_link(&second);
             let d = t.extra.dest.link();
-            if l.key == d.key && l.table_key() == d.table_key() {
+            if l == d {
                 t.extra.index = first;
                 break;
             }

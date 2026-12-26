@@ -42,6 +42,7 @@ use crate::table_ref::table_ref_deref as tableref_deref;
 use crate::types::TableRef;
 use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::obj::backlinks::nullify_link as obj_nullify_link;
 
 const NPOS: usize = usize::MAX;
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
@@ -436,13 +437,7 @@ pub extern "C" fn verify_backlink(_this: *mut u8, _ndx: usize, _link: i64) -> bo
 // ---------------------------------------------------------------------------
 
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ObjLink {
-    obj_key: i64,
-    table_key: u32,
-}
-const _: () = assert!(core::mem::size_of::<ObjLink>() == 16 && L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
+use crate::types::{CascadeLink, ObjLink};
 
 #[repr(C)]
 struct ClusterState {
@@ -456,21 +451,6 @@ const _: () = assert!(
         && core::mem::offset_of!(ClusterState, index) == L::ClusterNodeState_index
 );
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Link {
-    origin_table: u32,
-    origin_col_key: i64,
-    origin_key: i64,
-    old_target_link: ObjLink,
-}
-const _: () = assert!(
-    core::mem::size_of::<Link>() == L::CascadeLink_SIZE
-        && core::mem::offset_of!(Link, origin_table) == L::CascadeLink_origin_table
-        && core::mem::offset_of!(Link, origin_col_key) == L::CascadeLink_origin_col_key
-        && core::mem::offset_of!(Link, origin_key) == L::CascadeLink_origin_key
-        && core::mem::offset_of!(Link, old_target_link) == L::CascadeLink_old_target_link
-);
 
 extern "C-unwind" {
     #[allow(clashing_extern_declarations)]
@@ -479,8 +459,6 @@ extern "C-unwind" {
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row_ndx: usize);
-    #[link_name = "_ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkE"]
-    fn obj_nullify_link(this: *mut u8, col: i64, target: ObjLink);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
 }
@@ -506,16 +484,16 @@ unsafe fn cluster_get_real_key(cluster: *mut u8, ndx: usize) -> i64 {
 
 /// `std::vector<CascadeState::Link>::push_back` (libstdc++: double the
 /// capacity, at least 1, capped at max_size()).
-unsafe fn push_link(vec: *mut u8, link: Link) {
-    let begin = vec as *mut *mut Link;
-    let end = vec.add(8) as *mut *mut Link;
-    let cap = vec.add(16) as *mut *mut Link;
+unsafe fn push_link(vec: *mut u8, link: CascadeLink) {
+    let begin = vec as *mut *mut CascadeLink;
+    let end = vec.add(8) as *mut *mut CascadeLink;
+    let cap = vec.add(16) as *mut *mut CascadeLink;
     if *end != *cap {
         (*end).write(link);
         *end = (*end).add(1);
         return;
     }
-    const MAX: usize = isize::MAX as usize / core::mem::size_of::<Link>();
+    const MAX: usize = isize::MAX as usize / core::mem::size_of::<CascadeLink>();
     let old_begin = *begin;
     let len = (*end).offset_from(old_begin) as usize;
     if len == MAX {
@@ -525,7 +503,7 @@ unsafe fn push_link(vec: *mut u8, link: Link) {
     if new_len < len || new_len > MAX {
         new_len = MAX;
     }
-    let new_begin = operator_new(new_len * core::mem::size_of::<Link>()) as *mut Link;
+    let new_begin = operator_new(new_len * core::mem::size_of::<CascadeLink>()) as *mut CascadeLink;
     new_begin.add(len).write(link);
     core::ptr::copy_nonoverlapping(old_begin, new_begin, len);
     if !old_begin.is_null() {
@@ -553,13 +531,13 @@ unsafe fn enqueue_for_nullification(state: *mut u8, src_table: *mut u8, src_col_
         let o = obj.as_mut_ptr() as *mut u8;
         obj_ctor(o, tref, st.mem, origin_key, st.index);
         if !(*(o.add(L::Obj_m_table) as *const *const u8)).is_null() {
-            obj_nullify_link(o, src_col_key, target);
+            obj_nullify_link(o.cast(), src_col_key, target);
         }
         return;
     }
     push_link(
         state.add(L::CascadeState_m_to_be_nullified),
-        Link { origin_table: table_key(src_table), origin_col_key: src_col_key, origin_key, old_target_link: target },
+        CascadeLink { origin_table: table_key(src_table), _pad: 0, origin_col_key: src_col_key, origin_key, old_target_link: target },
     );
 }
 
@@ -580,7 +558,7 @@ pub unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usize, sta
 
     let source_table = table_get_opposite_table(target_table, target_col_key);
     let src_col_key = table_get_opposite_column(target_table, target_col_key);
-    let target = ObjLink { obj_key: target_key, table_key: table_key(target_table) };
+    let target = ObjLink::new(target_key, table_key(target_table));
 
     if value & 1 != 0 {
         let src = tableref_deref((&raw const source_table).cast());
