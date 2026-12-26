@@ -21,6 +21,18 @@ pub struct OptMixed {
     engaged: u8,
 }
 const _: () = assert!(core::mem::size_of::<OptMixed>() == 32 && L::Mixed_SIZE == 24);
+impl OptMixed {
+    /// An unengaged optional, as storage for a by-value return.
+    pub(crate) const NONE: OptMixed = OptMixed { mixed: [0; 3], engaged: 0 };
+    /// The value, if engaged.
+    pub(crate) fn get(&self) -> Option<crate::collection_parent::M> {
+        if self.engaged == 0 {
+            return None;
+        }
+        // SAFETY: `M` is the same 24-byte `Mixed` (type word, then two value words).
+        Some(unsafe { core::mem::transmute::<[u64; 3], crate::collection_parent::M>(self.mixed) })
+    }
+}
 
 extern "C-unwind" {
     #[link_name = "_ZNK5realm13ConstTableRefdeEv"]

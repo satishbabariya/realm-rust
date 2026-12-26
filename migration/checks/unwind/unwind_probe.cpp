@@ -24786,7 +24786,415 @@ static void c_api_schema_checks()
     realm_release(none);
     realm_delete_files((dir + "/sc.realm").c_str(), nullptr);
     realm_delete_files((dir + "/fresh.realm").c_str(), nullptr);
-    rmdir(dir.c_str());
+    std::filesystem::remove_all(dir);
+}
+
+static void c_api_query_checks()
+{
+    using namespace realm;
+    std::printf("c_api query:\n");
+    char tmpl[] = "/tmp/rcqXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto last_error = [&dir](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::string m = err.message ? err.message : "(null)";
+            for (size_t pos; (pos = m.find(dir)) != std::string::npos;)
+                m.replace(pos, dir.size(), "DIR");
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), m.c_str());
+            realm_clear_last_error();
+        }
+    };
+    auto pv = [](const char* what, const realm_value_t& v) {
+        switch (v.type) {
+            case RLM_TYPE_INT:
+                std::printf("    %s: int %lld\n", what, (long long)v.integer);
+                break;
+            case RLM_TYPE_DOUBLE:
+                std::printf("    %s: double %g\n", what, v.dnum);
+                break;
+            case RLM_TYPE_FLOAT:
+                std::printf("    %s: float %g\n", what, double(v.fnum));
+                break;
+            case RLM_TYPE_DECIMAL128:
+                std::printf("    %s: decimal %llx %llx\n", what, (unsigned long long)v.decimal128.w[0],
+                            (unsigned long long)v.decimal128.w[1]);
+                break;
+            case RLM_TYPE_LINK:
+                std::printf("    %s: link key %lld\n", what, (long long)v.link.target);
+                break;
+            case RLM_TYPE_STRING:
+                std::printf("    %s: string '%.*s'\n", what, int(v.string.size), v.string.data);
+                break;
+            default:
+                std::printf("    %s: type %d\n", what, int(v.type));
+        }
+    };
+    auto rcount = [](realm_results_t* x) -> size_t {
+        size_t k = 0;
+        if (!x || !realm_results_count(x, &k))
+            return size_t(-1);
+        return k;
+    };
+    auto qcount = [](realm_query_t* x) -> size_t {
+        size_t k = 0;
+        if (!x || !realm_query_count(x, &k))
+            return size_t(-1);
+        return k;
+    };
+    RealmConfig cfg;
+    cfg.path = dir + "/cq.realm";
+    cfg.schema = Schema{
+        ObjectSchema("Q",
+                     {{"x", PropertyType::Int},
+                      {"s", PropertyType::String, Property::IsPrimary{false}, Property::IsIndexed{false}, "name"},
+                      {"b", PropertyType::Bool | PropertyType::Nullable},
+                      {"f", PropertyType::Float},
+                      {"d", PropertyType::Double},
+                      {"bin", PropertyType::Data},
+                      {"ts", PropertyType::Date},
+                      {"oid", PropertyType::ObjectId},
+                      {"dec", PropertyType::Decimal},
+                      {"uuid", PropertyType::UUID},
+                      {"link", PropertyType::Object | PropertyType::Nullable, "T"},
+                      {"links", PropertyType::Object | PropertyType::Array, "T"},
+                      {"tags", PropertyType::Object | PropertyType::Set, "T"},
+                      {"dict", PropertyType::Int | PropertyType::Dictionary},
+                      {"mix", PropertyType::Mixed | PropertyType::Nullable}}),
+        ObjectSchema("T", {{"n", PropertyType::Int}},
+                     {{"srcs", PropertyType::LinkingObjects | PropertyType::Array, "Q", "link"}}, "Tgt"),
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        auto q_t = shared->read_group().get_table("class_Q");
+        auto t_t = shared->read_group().get_table("class_T");
+        shared->begin_transaction();
+        std::vector<Obj> ts;
+        for (int i = 0; i < 4; ++i)
+            ts.push_back(t_t->create_object().set("n", i * 10));
+        for (int i = 0; i < 6; ++i) {
+            Obj o = q_t->create_object();
+            o.set("x", i);
+            o.set("s", std::string(i % 2 ? "odd" : "even_with_a_long_string_value_") + char('a' + i));
+            o.set("d", i * 1.5);
+            o.set("f", float(i) / 2);
+            o.set("ts", Timestamp(i, 0));
+            o.set("dec", Decimal128(i));
+            o.set_any("mix", i % 3 ? Mixed(i) : Mixed("m"));
+            if (i < 4)
+                o.set("link", ts[i % 2].get_key());
+            auto ll = o.get_linklist("links");
+            for (int k = 0; k <= i % 3; ++k)
+                ll.add(ts[k].get_key());
+            o.get_linkset(q_t->get_column_key("tags")).insert(ts[3 - i % 4].get_key());
+            o.get_dictionary("dict").insert("k", i);
+        }
+        shared->commit_transaction();
+        realm_t* r = new realm_t{shared};
+        realm_class_key_t kq = q_t->get_key().value, kt = t_t->get_key().value;
+        auto col = [&](const char* n) {
+            return q_t->get_column_key(n).value;
+        };
+
+        realm_value_t a0{};
+        a0.type = RLM_TYPE_INT;
+        a0.integer = 2;
+        realm_query_arg_t arg_int{1, false, &a0};
+        alloc_begin();
+        realm_query_t* q = realm_query_parse(r, kq, "x > $0 SORT(x DESC)", 1, &arg_int);
+        alloc_end("parse x > $0 SORT");
+        last_error("parse");
+        alloc_begin();
+        const char* desc = realm_query_get_description(q);
+        alloc_end("description");
+        std::printf("    description '%s'\n", desc);
+        size_t n = 99;
+        alloc_begin();
+        bool rc = n = qcount(q);
+        alloc_end("count");
+        std::printf("    count rc %d n %zu\n", int(rc), n);
+        realm_value_t v{};
+        bool found = false;
+        alloc_begin();
+        rc = realm_query_find_first(q, &v, &found);
+        alloc_end("find_first");
+        std::printf("    find_first rc %d found %d\n", int(rc), int(found));
+        pv("first", v);
+        alloc_begin();
+        realm_results_t* res = realm_query_find_all(q);
+        alloc_end("find_all");
+        rc = n = rcount(res);
+        std::printf("    results count rc %d n %zu\n", int(rc), n);
+        bool valid = false;
+        realm_results_is_valid(res, &valid);
+        std::printf("    valid %d\n", int(valid));
+        alloc_begin();
+        rc = realm_results_get(res, 0, &v);
+        alloc_end("results_get");
+        pv("get 0", v);
+        rc = realm_results_get(res, 99, &v);
+        last_error("get 99");
+        alloc_begin();
+        realm_object_t* ro = realm_results_get_object(res, 1);
+        alloc_end("get_object");
+        std::printf("    get_object %d\n", ro != nullptr);
+        size_t idx = 7;
+        alloc_begin();
+        rc = realm_results_find_object(res, ro, &idx, &found);
+        alloc_end("find_object");
+        std::printf("    find_object rc %d idx %zu found %d\n", int(rc), idx, int(found));
+        realm_value_t lv{};
+        lv.type = RLM_TYPE_LINK;
+        lv.link.target_table = kq;
+        lv.link.target = realm_object_get_key(ro);
+        rc = realm_results_find(res, &lv, &idx, &found);
+        std::printf("    find link rc %d idx %zu found %d\n", int(rc), idx, int(found));
+        rc = realm_results_find(res, &a0, nullptr, &found);
+        std::printf("    find no index rc %d found %d\n", int(rc), int(found));
+        using AggFn = bool (*)(realm_results_t*, realm_property_key_t, realm_value_t*, bool*);
+        const std::pair<const char*, AggFn> aggs[] = {
+            {"min", &realm_results_min}, {"max", &realm_results_max},
+            {"sum", &realm_results_sum}, {"average", &realm_results_average}};
+        for (auto [name, f] : aggs) {
+            for (const char* c : {"x", "d", "dec", "s"}) {
+                realm_value_t av{};
+                found = false;
+                alloc_begin();
+                rc = f(res, col(c), &av, &found);
+                alloc_end(name);
+                std::printf("    %s(%s) rc %d found %d\n", name, c, int(rc), int(found));
+                pv(name, av);
+                last_error(name);
+            }
+        }
+        alloc_begin();
+        // Sorting parses without the keypath mapping: the public name fails.
+        realm_results_t* by_pub = realm_results_sort(res, "name ASC");
+        std::printf("    sort by public name %d\n", by_pub != nullptr);
+        last_error("sort by public name");
+        realm_results_t* sorted = realm_results_sort(res, "s ASC");
+        alloc_end("sort");
+        last_error("sort");
+        if (sorted && realm_results_get(sorted, 0, &v))
+            pv("sorted 0", v);
+        alloc_begin();
+        realm_results_t* dist = realm_results_distinct(res, "link");
+        alloc_end("distinct");
+        n = rcount(dist);
+        std::printf("    distinct n %zu\n", n);
+        realm_results_t* bad_sort = realm_results_sort(res, "nope ASC");
+        std::printf("    bad sort %d\n", bad_sort != nullptr);
+        last_error("bad sort");
+        bad_sort = realm_results_sort(res, nullptr);
+        last_error("null sort");
+        alloc_begin();
+        realm_results_t* lim = realm_results_limit(res, 2);
+        alloc_end("limit");
+        n = rcount(lim);
+        std::printf("    limit n %zu\n", n);
+        alloc_begin();
+        realm_results_t* snap = realm_results_snapshot(res);
+        alloc_end("snapshot");
+        n = rcount(snap);
+        std::printf("    snapshot n %zu\n", n);
+        alloc_begin();
+        realm_query_t* rq = realm_results_get_query(sorted);
+        alloc_end("results_get_query");
+        std::printf("    results query '%s'\n", rq ? realm_query_get_description(rq) : "-");
+        realm_query_t* fq = realm_query_parse(r, kq, "x < 5", 0, nullptr);
+        alloc_begin();
+        realm_results_t* filt = realm_results_filter(res, fq);
+        alloc_end("filter");
+        n = rcount(filt);
+        std::printf("    filter n %zu\n", n);
+        alloc_begin();
+        realm_query_t* aq = realm_query_append_query(q, "name BEGINSWITH 'e' SORT(x ASC)", 0, nullptr);
+        alloc_end("append_query");
+        last_error("append_query");
+        std::printf("    appended '%s'\n", aq ? realm_query_get_description(aq) : "-");
+        alloc_begin();
+        realm_query_t* pr = realm_query_parse_for_results(res, "d >= 4.5", 0, nullptr);
+        alloc_end("parse_for_results");
+        n = qcount(pr);
+        std::printf("    for_results n %zu '%s'\n", n, pr ? realm_query_get_description(pr) : "-");
+        realm_query_t* cl = pr ? static_cast<realm_query_t*>(realm_clone(pr)) : nullptr;
+        std::printf("    clone '%s'\n", cl ? realm_query_get_description(cl) : "-");
+        realm_results_t* rcl = static_cast<realm_results_t*>(realm_clone(res));
+        n = rcount(rcl);
+        std::printf("    results clone n %zu frozen %d\n", n, int(rcl && realm_is_frozen(rcl)));
+
+        // Collections and backlinks.
+        alloc_begin();
+        realm_list_t* links = realm_get_list(ro, col("links"));
+        realm_query_t* lq = realm_query_parse_for_list(links, "n > 0", 0, nullptr);
+        alloc_end("parse_for_list");
+        n = qcount(lq);
+        std::printf("    for_list n %zu\n", n);
+        realm_set_t* tags = realm_get_set(ro, col("tags"));
+        alloc_begin();
+        realm_query_t* sq = realm_query_parse_for_set(tags, "n >= 0", 0, nullptr);
+        alloc_end("parse_for_set");
+        n = qcount(sq);
+        std::printf("    for_set n %zu\n", n);
+        realm_dictionary_t* dict = realm_get_dictionary(ro, col("dict"));
+        alloc_begin();
+        realm_results_t* lr = realm_list_to_results(links);
+        realm_results_t* sr = realm_set_to_results(tags);
+        realm_results_t* dr = realm_dictionary_to_results(dict);
+        alloc_end("to_results");
+        size_t n1 = 0, n2 = 0, n3 = 0;
+        n1 = rcount(lr);
+        n2 = rcount(sr);
+        n3 = rcount(dr);
+        std::printf("    to_results %zu %zu %zu\n", n1, n2, n3);
+        realm_results_get_list(lr, 0);
+        last_error("get_list of links");
+        realm_list_t* gl = realm_results_get_list(dr, 0);
+        std::printf("    get_list of ints %d\n", gl != nullptr);
+        last_error("get_list of ints");
+        realm_dictionary_t* gd = realm_results_get_dictionary(dr, 0);
+        std::printf("    get_dictionary %d\n", gd != nullptr);
+        last_error("get_dictionary");
+        realm_object_t* t0 = realm_get_object(r, kt, ts[0].get_key().value);
+        alloc_begin();
+        realm_results_t* bl = realm_get_backlinks(t0, kq, col("link"));
+        alloc_end("backlinks");
+        n = rcount(bl);
+        std::printf("    backlinks n %zu\n", n);
+        realm_results_t* bad_bl = realm_get_backlinks(t0, 0x7777, col("link"));
+        std::printf("    backlinks bad table %d\n", bad_bl != nullptr);
+        last_error("backlinks bad table");
+        // The keypath mapping: public names, the class alias and @links.
+        alloc_begin();
+        realm_query_t* kq1 = realm_query_parse(r, kt, "srcs.name BEGINSWITH 'even' AND @links.Q.link.x >= 0", 0, nullptr);
+        alloc_end("parse with mapping");
+        last_error("mapping");
+        n = qcount(kq1);
+        std::printf("    mapping n %zu\n", n);
+        realm_query_t* kq2 = realm_query_parse(r, kq, "link.@links.Tgt.n == 0 OR s == 'x'", 0, nullptr);
+        last_error("alias/native name");
+        std::printf("    alias query %d\n", kq2 != nullptr);
+
+        // Arguments of every kind.
+        realm_value_t vals[12]{};
+        vals[0].type = RLM_TYPE_BOOL, vals[0].boolean = true;
+        vals[1].type = RLM_TYPE_FLOAT, vals[1].fnum = 1.0f;
+        vals[2].type = RLM_TYPE_DOUBLE, vals[2].dnum = 3.0;
+        vals[3].type = RLM_TYPE_STRING, vals[3].string = {"odd", 3};
+        vals[4].type = RLM_TYPE_BINARY, vals[4].binary = {(const uint8_t*)"\x01\x02", 2};
+        vals[5].type = RLM_TYPE_TIMESTAMP, vals[5].timestamp = {3, 0};
+        vals[6].type = RLM_TYPE_OBJECT_ID;
+        for (int i = 0; i < 12; ++i)
+            vals[6].object_id.bytes[i] = uint8_t(i);
+        vals[7].type = RLM_TYPE_DECIMAL128;
+        vals[7].decimal128.w[0] = 2, vals[7].decimal128.w[1] = 0x3040000000000000ull;
+        vals[8].type = RLM_TYPE_UUID;
+        for (int i = 0; i < 16; ++i)
+            vals[8].uuid.bytes[i] = uint8_t(i * 3);
+        vals[9].type = RLM_TYPE_LINK, vals[9].link = {kt, ts[1].get_key().value};
+        vals[10].type = RLM_TYPE_NULL;
+        vals[11].type = RLM_TYPE_INT, vals[11].integer = 4;
+        realm_query_arg_t args[12];
+        for (int i = 0; i < 12; ++i)
+            args[i] = {1, false, &vals[i]};
+        const char* qs[] = {"b == $0",  "f > $1",   "d == $2",     "name == $3", "bin == $4",  "ts == $5",
+                            "oid == $6", "dec == $7", "uuid == $8", "link == $9", "b == $10",  "mix == $11",
+                            "x == $12",  "link.n == $9", "mix == $3", "b == nil || x IN {$11, $2}"};
+        for (const char* s : qs) {
+            alloc_begin();
+            realm_query_t* aq2 = realm_query_parse(r, kq, s, 12, args);
+            alloc_end(s);
+            n = 99;
+            if (aq2)
+                n = qcount(aq2);
+            std::printf("    '%s': %d n %zu\n", s, aq2 != nullptr, n);
+            last_error(s);
+            if (aq2)
+                realm_release(aq2);
+        }
+        realm_value_t lst[3]{};
+        lst[0].type = RLM_TYPE_INT, lst[0].integer = 1;
+        lst[1].type = RLM_TYPE_INT, lst[1].integer = 3;
+        lst[2].type = RLM_TYPE_STRING, lst[2].string = {"zz", 2};
+        realm_query_arg_t list_args[2] = {{3, true, lst}, {0, true, nullptr}};
+        for (const char* s : {"x IN $0", "x IN $1", "mix IN $0", "x == $0"}) {
+            alloc_begin();
+            realm_query_t* lq2 = realm_query_parse(r, kq, s, 2, list_args);
+            alloc_end(s);
+            n = 99;
+            if (lq2)
+                n = qcount(lq2);
+            std::printf("    list '%s': %d n %zu\n", s, lq2 != nullptr, n);
+            last_error(s);
+            if (lq2)
+                realm_release(lq2);
+        }
+        realm_value_t bad_type{};
+        bad_type.type = RLM_TYPE_LIST;
+        realm_query_arg_t bad_arg{1, false, &bad_type};
+        realm_query_t* bq = realm_query_parse(r, kq, "mix == $0", 1, &bad_arg);
+        std::printf("    list-typed arg %d\n", bq != nullptr);
+        last_error("list-typed arg");
+        if (bq)
+            realm_release(bq);
+        bq = realm_query_parse(r, kq, "x == ", 0, nullptr);
+        last_error("syntax");
+        bq = realm_query_parse(r, kq, nullptr, 0, nullptr);
+        last_error("null query");
+        bq = realm_query_parse(r, 0x7777, "x == 1", 0, nullptr);
+        last_error("bad table");
+        bq = realm_query_parse(r, kq, "nope == 1", 0, nullptr);
+        last_error("bad property");
+
+        // Thread-safe reference, resolve_in, delete_all.
+        alloc_begin();
+        void* tsr = realm_create_thread_safe_reference(snap);
+        realm_results_t* rt = realm_results_from_thread_safe_reference(r, static_cast<realm_thread_safe_reference_t*>(tsr));
+        alloc_end("from_thread_safe_reference");
+        n = rcount(rt);
+        std::printf("    resolved n %zu\n", n);
+        realm_results_t* rt2 = realm_results_from_thread_safe_reference(r, static_cast<realm_thread_safe_reference_t*>(tsr));
+        std::printf("    resolved twice %d\n", rt2 != nullptr);
+        last_error("resolve twice");
+        if (rt2)
+            realm_release(rt2);
+        void* otsr = realm_create_thread_safe_reference(ro);
+        rt2 = realm_results_from_thread_safe_reference(r, static_cast<realm_thread_safe_reference_t*>(otsr));
+        last_error("tsr mismatch");
+        rt2 = realm_results_from_thread_safe_reference(r, nullptr);
+        last_error("tsr null");
+        realm_t* frozen = static_cast<realm_t*>(realm_freeze(r));
+        alloc_begin();
+        realm_results_t* fr = realm_results_resolve_in(res, frozen);
+        alloc_end("resolve_in");
+        n = rcount(fr);
+        std::printf("    resolve_in n %zu frozen %d\n", n, int(fr && realm_is_frozen(fr)));
+        rc = realm_results_delete_all(lim);
+        std::printf("    delete_all outside write rc %d\n", int(rc));
+        last_error("delete_all outside write");
+        realm_begin_write(r);
+        alloc_begin();
+        rc = realm_results_delete_all(lim);
+        alloc_end("delete_all");
+        realm_commit(r);
+        n = rcount(res);
+        std::printf("    after delete_all rc %d n %zu\n", int(rc), n);
+        // An expired realm: find_all on a query whose realm is gone is
+        // REALM_ASSERT_RELEASE (not exercised); the weak handle survives.
+        for (void* h : {(void*)q, (void*)res, (void*)ro, (void*)sorted, (void*)dist, (void*)lim, (void*)snap,
+                        (void*)rq, (void*)fq, (void*)filt, (void*)aq, (void*)pr, (void*)cl, (void*)rcl,
+                        (void*)links, (void*)lq, (void*)tags, (void*)sq, (void*)dict, (void*)lr, (void*)sr,
+                        (void*)dr, (void*)gl, (void*)gd, (void*)t0, (void*)bl, (void*)kq1, (void*)kq2, tsr, otsr,
+                        (void*)rt, (void*)fr, (void*)frozen})
+            if (h)
+                realm_release(h);
+        realm_close(r);
+        realm_release(r);
+    }
+    std::filesystem::remove_all(dir);
 }
 
 static void c_api_notifications_checks()
@@ -25268,6 +25676,7 @@ int main()
     c_api_dictionary_checks();
     c_api_object_checks();
     c_api_realm_checks();
+    c_api_query_checks();
     c_api_schema_checks();
 
     if (failures) {

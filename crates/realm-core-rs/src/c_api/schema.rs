@@ -273,43 +273,47 @@ unsafe fn property_type_from_capi(t: u32) -> u16 {
 /// # Safety
 /// `info`'s four strings are NUL-terminated.
 unsafe fn property_from_capi(p: &mut StackProperty, info: &PropertyInfo) {
-    let d = p.ptr();
-    // SAFETY: `d` is the zeroed buffer; `Property()` is four empty strings,
-    // `Int`, three false flags and the null column key.
-    unsafe {
-        for off in PROPERTY_STRINGS {
-            s_init_empty(d.add(off));
+    // Upstream's `from_capi(const realm_property_info_t&)` is `noexcept`: an
+    // exception escaping it (from a string assignment) terminates.
+    crate::cxx::noexcept(|| {
+        let d = p.ptr();
+        // SAFETY: `d` is the zeroed buffer; `Property()` is four empty strings,
+        // `Int`, three false flags and the null column key.
+        unsafe {
+            for off in PROPERTY_STRINGS {
+                s_init_empty(d.add(off));
+            }
+            wr::<i64>(d, P_COLUMN_KEY, NULL_COL_KEY);
         }
-        wr::<i64>(d, P_COLUMN_KEY, NULL_COL_KEY);
-    }
-    p.live = Some(destroy_property);
-    // SAFETY: caller contract; the strings are live.
-    unsafe {
-        assign_cstr(d.add(P_NAME), info.name);
-        assign_cstr(d.add(P_PUBLIC_NAME), info.public_name);
-    }
-    // SAFETY: may terminate.
-    let mut ty = unsafe { property_type_from_capi(info.ty) };
-    // SAFETY: as above.
-    unsafe {
-        wr::<u16>(d, P_TYPE, ty);
-        assign_cstr(d.add(P_OBJECT_TYPE), info.link_target);
-        assign_cstr(d.add(P_LINK_ORIGIN), info.link_origin_property_name);
-        wr::<u8>(d, P_IS_PRIMARY, (info.flags & RLM_PROPERTY_PRIMARY_KEY != 0) as u8);
-        wr::<u8>(d, P_IS_INDEXED, (info.flags & RLM_PROPERTY_INDEXED != 0) as u8);
-        wr::<u8>(d, P_IS_FULLTEXT, (info.flags & RLM_PROPERTY_FULLTEXT_INDEXED != 0) as u8);
-    }
-    if info.flags & RLM_PROPERTY_NULLABLE != 0 {
-        ty |= PT_NULLABLE;
-    }
-    match info.collection_type {
-        RLM_COLLECTION_TYPE_LIST => ty |= PT_ARRAY,
-        RLM_COLLECTION_TYPE_SET => ty |= PT_SET,
-        RLM_COLLECTION_TYPE_DICTIONARY => ty |= PT_DICTIONARY,
-        _ => {}
-    }
-    // SAFETY: as above.
-    unsafe { wr::<u16>(d, P_TYPE, ty) };
+        p.live = Some(destroy_property);
+        // SAFETY: caller contract; the strings are live.
+        unsafe {
+            assign_cstr(d.add(P_NAME), info.name);
+            assign_cstr(d.add(P_PUBLIC_NAME), info.public_name);
+        }
+        // SAFETY: may terminate.
+        let mut ty = unsafe { property_type_from_capi(info.ty) };
+        // SAFETY: as above.
+        unsafe {
+            wr::<u16>(d, P_TYPE, ty);
+            assign_cstr(d.add(P_OBJECT_TYPE), info.link_target);
+            assign_cstr(d.add(P_LINK_ORIGIN), info.link_origin_property_name);
+            wr::<u8>(d, P_IS_PRIMARY, (info.flags & RLM_PROPERTY_PRIMARY_KEY != 0) as u8);
+            wr::<u8>(d, P_IS_INDEXED, (info.flags & RLM_PROPERTY_INDEXED != 0) as u8);
+            wr::<u8>(d, P_IS_FULLTEXT, (info.flags & RLM_PROPERTY_FULLTEXT_INDEXED != 0) as u8);
+        }
+        if info.flags & RLM_PROPERTY_NULLABLE != 0 {
+            ty |= PT_NULLABLE;
+        }
+        match info.collection_type {
+            RLM_COLLECTION_TYPE_LIST => ty |= PT_ARRAY,
+            RLM_COLLECTION_TYPE_SET => ty |= PT_SET,
+            RLM_COLLECTION_TYPE_DICTIONARY => ty |= PT_DICTIONARY,
+            _ => {}
+        }
+        // SAFETY: as above.
+        unsafe { wr::<u16>(d, P_TYPE, ty) };
+    })
 }
 
 /// `push_back(std::move(prop))` into a vector with room for it; `prop` is

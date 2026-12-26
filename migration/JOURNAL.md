@@ -6477,3 +6477,69 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   - computed properties listed before persisted ones.
 
   A ninth mutation turned out to change nothing and is not counted.
+
+## Unit 147: object-store/c_api/query.cpp (last C API unit)
+
+- query.o was the only definer of the `realm_query` and `realm_results`
+  handle families (with `realm_results::thread_safe_reference`), the
+  `Results` typeinfo, and `WrapC`'s own vtable and D0/D1/D2. They are weak
+  Rust aliases in `handles.rs` and `.weak` RTTI in `handles_rtti.s`, as for
+  the other header-inline handles. Its other sole symbols
+  (`populate_keypath_mapping`, `make_bind<DescriptorOrdering>`, the two
+  keypath `_Hashtable` destructors, `~vector<variant<Mixed, vector<Mixed>>>`)
+  are referenced by no unported object, so they stay internal Rust.
+- `QueryArgumentsAdapter` is a local class: its vtable, typeinfo and the
+  typeinfo name `*N5realm5c_api12_GLOBAL__N_121QueryArgumentsAdapterE` are
+  private to `query.rs`, with the slots bound by `sym` in `global_asm!`. The
+  last slot is the base `Arguments::mixed_for_argument`. `REALM_ASSERT`s
+  are compiled out. `list_for_argument` reserves exactly `nb_args`
+  (throwing `vector::reserve` above `max_size`), so no push grows.
+  `geospatial_for_argument` allocates the exception before formatting its
+  message; a NULL first value in `type_for_argument` terminates at line 146.
+- `populate_keypath_mapping`: each class's table is looked up lazily, once.
+  The by-value native-name `std::string` of `add_mapping` is built before
+  `get_table()` (right-to-left argument evaluation). The linking-objects
+  test is `(type ^ 8) & 0xfc3f == 0`, so the collection flags are ignored.
+- `new realm_query_t{...}` and `new realm_results{...}` allocate the
+  handle first, then build the by-value arguments (a `Query` moved in, the
+  `bind_ptr`, a `weak_ptr` with one more weak count). The arguments are
+  destroyed after the constructor. Where the source is a named local built
+  earlier (`resolve<Results>`, `freeze`), that local comes first.
+- `realm_query::get_ordering()` returns a function-local static empty
+  `DescriptorOrdering` when there is no ordering. Here it is a read-only
+  64-byte object holding only the vptr. It is only ever read (copied,
+  counted, appended from), and its destructor would free nothing.
+- `realm_query_find_first` copies a non-empty ordering into a fresh
+  binding, then hands a second reference to `Query::set_ordering`. That
+  releases the query's previous ordering.
+- `realm_results_sort` / `distinct` build `"TRUEPREDICATE " + op + "(" +
+  ordering + ")"`. `std::string(ordering)` is constructed before
+  `std::string(op)`. The `string&& + string&&` step follows the libstdc++
+  capacity rule. The string is parsed without the keypath mapping, so a
+  public property name fails there (the probe checks this).
+- `get_description` builds `" " + ordering_description` as
+  `insert(0, " ")` and moves the result into a temporary before appending.
+- `drop(x)` of a stack `Results` or collection moves it and breaks its
+  self-pointers ("free(): invalid pointer" on the first trace with
+  `realm_query_find_all`). `StackResults` and `StackColl` now have in-place
+  `destroy()`.
+- Probe `c_api_query_checks()` (before the schema section). A null
+  `realm_results_t*` from a failed sort crashes the oracle in
+  `realm_results_get_query`, so the probe checks each handle before using it.
+- Negative controls: 9 caught by unwind-check. They covered:
+  - `out_found` inverted in `find_first`;
+  - `RLM_TYPE_FLOAT` mapped to `type_Double`;
+  - the linking-objects test inverted in `populate_keypath_mapping`;
+  - no space before the ordering description;
+  - `[` for `(` in the sort string;
+  - `out_found` inverted in `find`;
+  - `out_found` inverted in `sum`;
+  - the existing ordering not copied in `append_query`;
+  - a handle allocation 8 bytes larger.
+
+  A tenth mutation (`is_list || type == NULL` in `is_argument_null`)
+  changed nothing: the parser asks `is_argument_list` first and never asks
+  `is_argument_null` about a list. It is not counted.
+- Carried from PR161: `property_from_capi` runs inside `cxx::noexcept`,
+  like upstream's `noexcept` `from_capi`. The probe's schema section removes
+  its directory with `remove_all`.
