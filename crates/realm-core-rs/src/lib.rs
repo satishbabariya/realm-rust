@@ -25,6 +25,7 @@ pub mod disable_sync_to_disk;
 pub(crate) mod format;
 pub(crate) mod short_string;
 pub mod types;
+#[cfg(not(test))]
 pub(crate) mod libstdcxx;
 pub mod string_data;
 pub mod utilities;
