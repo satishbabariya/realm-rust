@@ -1131,7 +1131,7 @@ pub unsafe extern "C-unwind" fn get_opt_uuid(ret: *mut u8, this: *const Obj, idx
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::UuidNull, tp(this), this, idx);
-    crate::array_fixed_bytes::uuid::null_get(ret, leaf.p, (*this).row);
+    crate::array_fixed_bytes::uuid::null_get(ret.cast(), leaf.p, (*this).row);
     ret
 }
 

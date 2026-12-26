@@ -336,7 +336,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             let a = b.construct(Kind::UuidNull, alloc);
             a.init_from_ref(r);
             let mut v = [0u8; 17];
-            crate::array_fixed_bytes::uuid::null_get(v.as_mut_ptr(), a.p, i);
+            crate::array_fixed_bytes::uuid::null_get(v.as_mut_ptr().cast(), a.p, i);
             if v[16] == 0 {
                 lit(os, b", null");
             } else {

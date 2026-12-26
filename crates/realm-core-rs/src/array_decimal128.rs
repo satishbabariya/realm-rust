@@ -29,10 +29,16 @@
 //! so a C++ exception reaching a Rust frame aborts the process instead of
 //! propagating. No trace reaches those throws. Recorded in JOURNAL.
 
-use crate::abi::array::{memmove, ArrayPtr};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::{ptr, slice};
+
+use crate::abi::array::ArrayPtr;
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
 use crate::node::array_payload_d2;
+use crate::types::Mixed;
 
 const ARRAY_BASE: usize = L::ArrayDecimal128_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
@@ -40,19 +46,12 @@ const _: () = assert!(L::ArrayDecimal128_SIZE == 120);
 /// Offset of the `ArrayParent` subobject from the start of `ArrayDecimal128`.
 const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
 const _: () = assert!(PARENT_BASE == 64);
-
-#[inline]
-unsafe fn arr(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(ARRAY_BASE))
-}
+const _: () = assert!(L::Mixed_decimal_val == 8);
 
 /// `realm::npos`
 const NPOS: usize = usize::MAX;
 
-// ---------------------------------------------------------------------------
-// The width decision. Mirrors the anonymous-namespace `min_width` exactly.
-// ---------------------------------------------------------------------------
-
+/// The width decision. Mirrors the anonymous-namespace `min_width` exactly.
 fn min_width(value: &Decimal128, zero_width_is_zero: bool) -> u8 {
     if value.is_null() {
         return if zero_width_is_zero { 4 } else { 0 };
@@ -73,32 +72,79 @@ fn min_width(value: &Decimal128, zero_width_is_zero: bool) -> u8 {
     16
 }
 
-// ---------------------------------------------------------------------------
-// Header-inline accessors used by the out-of-line methods.
-// ---------------------------------------------------------------------------
-
-/// `ArrayDecimal128::get(size_t) const` (inline in the header).
-pub(crate) unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
-    let a = arr(this);
-    match a.width() {
-        0 => {
-            if a.get_context_flag() {
-                Decimal128::new()
-            } else {
-                Decimal128::null()
+/// The value in `bytes`, an element of 4, 8 or 16 bytes.
+fn decode(bytes: &[u8]) -> Decimal128 {
+    match *bytes {
+        [a, b, c, d] => Decimal128::from_bid32(u32::from_le_bytes([a, b, c, d])),
+        [a, b, c, d, e, f, g, h] => Decimal128::from_bid64(u64::from_le_bytes([a, b, c, d, e, f, g, h])),
+        _ => match <[u8; 16]>::try_from(bytes) {
+            Ok(bytes) => {
+                let v = u128::from_le_bytes(bytes);
+                Decimal128 { w: [v as u64, (v >> 64) as u64] }
             }
-        }
-        4 => Decimal128::from_bid32(a.data().cast::<u32>().add(ndx).read_unaligned()),
-        8 => Decimal128::from_bid64(a.data().cast::<u64>().add(ndx).read_unaligned()),
-        16 => a.data().cast::<Decimal128>().add(ndx).read_unaligned(),
-        _ => Decimal128::new(), // `return {};` (the default constructor)
+            Err(_) => Decimal128::new(), // `return {};` for any other width
+        },
     }
 }
 
-/// `void add(Decimal128 value) { insert(size(), value); }`
-unsafe fn add(this: *mut u8, value: Decimal128) {
-    let sz = arr(this).size();
-    insert(this, sz, value);
+/// Write `value` to `bytes`, an element of 4, 8 or 16 bytes. `value` must fit.
+fn encode(value: &Decimal128, bytes: &mut [u8]) {
+    match bytes.len() {
+        4 => bytes.copy_from_slice(&value.to_bid32_unchecked().to_le_bytes()),
+        8 => bytes.copy_from_slice(&value.to_bid64_unchecked().to_le_bytes()),
+        16 => {
+            bytes[..8].copy_from_slice(&value.w[0].to_le_bytes());
+            bytes[8..].copy_from_slice(&value.w[1].to_le_bytes());
+        }
+        _ => {}
+    }
+}
+
+/// The array of a C++ `ArrayDecimal128`. It is **attached** or **writable** when
+/// its array is. The array's width is that of an element in bytes; at width 0,
+/// every element is zero if the context flag is set, and null if not.
+#[derive(Clone, Copy)]
+struct Decimals(ArrayPtr);
+
+impl Decimals {
+    fn new(this: *mut u8) -> Self {
+        Decimals(ArrayPtr(this.wrapping_add(ARRAY_BASE)))
+    }
+
+    /// # Safety
+    /// Needs an attached leaf.
+    unsafe fn width(self) -> usize {
+        // SAFETY: same contract.
+        unsafe { usize::from(self.0.width()) }
+    }
+
+    /// The bytes of elements `begin..end`.
+    ///
+    /// # Safety
+    /// Needs an attached leaf with at least `end` elements, which must not change
+    /// while the slice is in use.
+    unsafe fn payload<'a>(self, begin: usize, end: usize) -> &'a [u8] {
+        // SAFETY: the payload holds `size` elements of `width` bytes.
+        unsafe {
+            let width = self.width();
+            slice::from_raw_parts(self.0.data().add(begin * width), (end - begin) * width)
+        }
+    }
+}
+
+/// `ArrayDecimal128::get(size_t) const` (inline in the header).
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128` with more than `ndx` elements.
+pub(crate) unsafe fn get(this: *mut u8, ndx: usize) -> Decimal128 {
+    let leaf = Decimals::new(this);
+    // SAFETY: nothing changes the leaf during the call.
+    unsafe {
+        if leaf.width() == 0 && !leaf.0.get_context_flag() {
+            return Decimal128::null();
+        }
+        decode(leaf.payload(ndx, ndx + 1))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -106,285 +152,207 @@ unsafe fn add(this: *mut u8, value: Decimal128) {
 // ---------------------------------------------------------------------------
 
 /// `void ArrayDecimal128::set(size_t ndx, Decimal128 value)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128` with a valid or null parent and
+/// more than `ndx` elements.
 #[export_name = "_ZN5realm15ArrayDecimal1283setEmNS_10Decimal128E"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Decimal128) {
-    let a = arr(this);
-    a.copy_on_write();
-    // m_data may move in upgrade_leaf; read it after.
-    match upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()) {
-        0 => {}
-        4 => {
-            let v = value.to_bid32_unchecked();
-            a.data().cast::<u32>().add(ndx).write_unaligned(v);
-        }
-        8 => {
-            let v = value.to_bid64_unchecked();
-            a.data().cast::<u64>().add(ndx).write_unaligned(v);
-        }
-        16 => {
-            a.data().cast::<Decimal128>().add(ndx).write_unaligned(value);
-        }
-        _ => {}
+    let a = Decimals::new(this).0;
+    // SAFETY: `copy_on_write` and `upgrade_leaf` leave the leaf writable. The
+    // payload is borrowed only after they return.
+    unsafe {
+        a.copy_on_write(); // Throws
+        let width = upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()); // Throws
+        encode(&value, &mut a.payload_mut()[ndx * width..][..width]);
     }
 }
 
 /// `void ArrayDecimal128::insert(size_t ndx, Decimal128 value)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128` with a valid or null parent and at
+/// least `ndx` elements.
 #[export_name = "_ZN5realm15ArrayDecimal1286insertEmNS_10Decimal128E"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Decimal128) {
-    let a = arr(this);
-    if a.size() == 0 && value.cxx_eq(&Decimal128::new()) {
-        // zero width should be interpreted as 0
-        a.copy_on_write();
-        a.set_context_flag(true);
-    }
-    // Allocate room for the new value
-    match upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()) {
-        0 => {
-            a.set_size_field(a.size() + 1);
-            a.copy_on_write();
-            a.set_header_size(a.size());
+    let a = Decimals::new(this).0;
+    // SAFETY: `copy_on_write` and `alloc` make the leaf writable, `alloc` with room
+    // for one more element. The payload is borrowed only after they return.
+    unsafe {
+        let old_size = a.size();
+        if old_size == 0 && value.cxx_eq(&Decimal128::new()) {
+            // zero width should be interpreted as 0
+            a.copy_on_write(); // Throws
+            a.set_context_flag(true);
         }
-        4 => {
-            a.alloc(a.size() + 1, 4); // Throws
-            let src = a.data().cast::<u32>().add(ndx);
-            let dst = src.add(1);
-            // Make gap for new value
-            memmove(dst.cast(), src.cast(), 4 * (a.size() - 1 - ndx));
-            src.write_unaligned(value.to_bid32_unchecked());
+        let width = upgrade_leaf(this, min_width(&value, a.get_context_flag()).into()); // Throws
+        if width == 0 {
+            a.set_size_field(old_size + 1);
+            a.copy_on_write(); // Throws
+            a.set_header_size(old_size + 1);
+            return;
         }
-        8 => {
-            a.alloc(a.size() + 1, 8); // Throws
-            let src = a.data().cast::<u64>().add(ndx);
-            let dst = src.add(1);
-            memmove(dst.cast(), src.cast(), 8 * (a.size() - 1 - ndx));
-            src.write_unaligned(value.to_bid64_unchecked());
-        }
-        16 => {
-            a.alloc(a.size() + 1, core::mem::size_of::<Decimal128>()); // Throws
-            let src = a.data().cast::<Decimal128>().add(ndx);
-            let dst = src.add(1);
-            memmove(dst.cast(), src.cast(), 16 * (a.size() - 1 - ndx));
-            src.write_unaligned(value);
-        }
-        _ => {}
+        // Allocate room for the new value
+        a.alloc(old_size + 1, width); // Throws
+        let payload = a.payload_mut();
+        // Make gap for new value
+        payload.copy_within(ndx * width..old_size * width, (ndx + 1) * width);
+        encode(&value, &mut payload[ndx * width..][..width]);
     }
 }
 
 /// `void ArrayDecimal128::erase(size_t ndx)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128` with a valid or null parent and
+/// more than `ndx` elements. The bytes of one element after the last one must be
+/// readable; see below.
 #[export_name = "_ZN5realm15ArrayDecimal1285eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    let a = arr(this);
-    a.copy_on_write();
+    let leaf = Decimals::new(this);
+    let a = leaf.0;
+    // SAFETY: `copy_on_write` makes the leaf writable. As in C++, `size - ndx`
+    // elements move, one more than there are after `ndx`. Its bytes land in the slot
+    // that becomes unused, which can be in the node's padding and so in the file. It
+    // can lie after the node, so this is a raw copy and not one within a slice.
+    unsafe {
+        a.copy_on_write(); // Throws
+        let (size, width) = (a.size(), leaf.width());
+        let dst = a.data().add(ndx * width);
+        ptr::copy(dst.add(width), dst, (size - ndx) * width);
 
-    let w = a.width() as usize;
-    if w != 0 {
-        let dst = a.data().add(ndx * w);
-        // Mirrors upstream: moves (m_size - ndx) elements, i.e. one element past
-        // the last live one. That element is within capacity and is discarded by
-        // the size update below; reproduced rather than "fixed".
-        memmove(dst, dst.add(w), w * (a.size() - ndx));
+        // Update size (also in header)
+        a.set_size_field(size - 1);
+        a.set_header_size(size - 1);
     }
-
-    // Update size (also in header)
-    a.set_size_field(a.size() - 1);
-    a.set_header_size(a.size());
 }
 
 /// `void ArrayDecimal128::move(ArrayDecimal128& dst_arr, size_t ndx)`
+///
+/// # Safety
+/// `this` and `dst_arr` must be attached and different `ArrayDecimal128`s with valid
+/// or null parents, and `this` must have at least `ndx` elements.
 #[export_name = "_ZN5realm15ArrayDecimal1284moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usize) {
-    let a = arr(this);
-    let d = arr(dst_arr);
-    let elements_to_move = a.size() - ndx;
-    if elements_to_move != 0 {
-        let w = a.width();
-        if w >= d.width() {
-            upgrade_leaf(dst_arr, w.into());
-            let old_dst_size = d.size();
-            d.alloc(old_dst_size + elements_to_move, w as usize);
-            let dst = d.data().add(old_dst_size * w as usize);
-            let src = a.data().add(ndx * w as usize);
-            memmove(dst, src, elements_to_move * w as usize);
-        } else {
-            for i in 0..elements_to_move {
-                add(dst_arr, get(this, ndx + i));
+    let (src, dst) = (Decimals::new(this), Decimals::new(dst_arr));
+    // SAFETY: the elements are copied before they are removed. The two leaves have
+    // different nodes, and `dst`'s payload is borrowed only after `alloc` returns.
+    unsafe {
+        let (size, width) = (src.0.size(), src.width());
+        if ndx < size {
+            if width >= dst.width() {
+                upgrade_leaf(dst_arr, width as u32); // Throws
+                let old_size = dst.0.size();
+                dst.0.alloc(old_size + size - ndx, width); // Throws
+                let moved = src.payload(ndx, size);
+                dst.0.payload_mut()[old_size * width..][..moved.len()].copy_from_slice(moved);
+            } else {
+                for i in ndx..size {
+                    // `ArrayDecimal128::add(Decimal128)` (inline)
+                    insert(dst_arr, dst.0.size(), get(this, i)); // Throws
+                }
             }
         }
+        src.0.truncate(ndx);
     }
-    a.truncate(ndx);
 }
 
 /// `size_t ArrayDecimal128::find_first(Decimal128, size_t, size_t) const noexcept`
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128`. `end` must be `usize::MAX` or at
+/// most its size, and `start` at most `end`.
 #[export_name = "_ZNK5realm15ArrayDecimal12810find_firstENS_10Decimal128Emm"]
-pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usize, mut end: usize) -> usize {
-    let a = arr(this);
-    let sz = a.size();
-    if end == usize::MAX {
-        end = sz;
+pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usize, end: usize) -> usize {
+    let leaf = Decimals::new(this);
+    // SAFETY: nothing changes the leaf during the call.
+    let (width, zero_width_is_zero, payload) = unsafe {
+        let end = if end == NPOS { leaf.0.size() } else { end };
+        (leaf.width(), leaf.0.get_context_flag(), leaf.payload(start, end.max(start)))
+    };
+    if width == 0 {
+        // As in C++, `start` is not looked at.
+        let hit = if zero_width_is_zero { value.cxx_eq(&Decimal128::new()) } else { value.is_null() };
+        return if hit { 0 } else { NPOS };
     }
-
-    let zero_width_is_zero = a.get_context_flag();
-    let width = min_width(&value, zero_width_is_zero);
-    match a.width() {
-        0 => {
-            if zero_width_is_zero {
-                if value.cxx_eq(&Decimal128::new()) {
-                    return 0;
-                }
-            } else if value.is_null() {
-                return 0;
-            }
-        }
-        4 => {
-            if width <= 4 {
-                let val32 = value.to_bid32_unchecked();
-                let values = a.data().cast::<u32>();
-                for i in start..end {
-                    if bid32_eq(values.add(i).read_unaligned(), val32) {
-                        return i;
-                    }
-                }
-            }
-        }
-        8 => {
-            if width <= 8 {
-                let values = a.data().cast::<u64>();
-                for i in start..end {
-                    if Decimal128::from_bid64(values.add(i).read_unaligned()).cxx_eq(&value) {
-                        return i;
-                    }
-                }
-            }
-        }
-        16 => {
-            let values = a.data().cast::<Decimal128>();
-            for i in start..end {
-                if values.add(i).read_unaligned().cxx_eq(&value) {
-                    return i;
-                }
-            }
-        }
-        _ => {}
+    if usize::from(min_width(&value, zero_width_is_zero)) > width {
+        return NPOS; // the value would have widened the leaf
     }
-
-    NPOS
+    let mut elements = payload.chunks_exact(width);
+    let found = if width == 4 {
+        let value = value.to_bid32_unchecked();
+        elements.position(|e| e.try_into().is_ok_and(|e| bid32_eq(u32::from_le_bytes(e), value)))
+    } else {
+        elements.position(|e| decode(e).cxx_eq(&value))
+    };
+    found.map_or(NPOS, |i| start + i)
 }
 
-/// `Mixed ArrayDecimal128::get_any(size_t) const` — returns a 24-byte `Mixed`
-/// through the hidden sret pointer, which comes before `this`.
+/// `Mixed ArrayDecimal128::get_any(size_t) const`: returns a 24-byte `Mixed`
+/// through the hidden sret pointer, which comes before `this`. As in C++, a null
+/// sets only the type, and the padding is never written.
+///
+/// # Safety
+/// As for [`get`], and `ret` must be writable.
 #[export_name = "_ZNK5realm15ArrayDecimal1287get_anyEm"]
-pub unsafe extern "C" fn get_any(ret: *mut u8, this: *mut u8, ndx: usize) -> *mut u8 {
-    let v = get(this, ndx);
-    // inline Mixed::Mixed(Decimal128): only m_type, and the value when non-null,
-    // are written. The rest of the Mixed is left as the caller's storage had it.
-    if !v.is_null() {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(L::Mixed_TYPE_DECIMAL + 1);
-        ret.add(L::Mixed_decimal_val).cast::<Decimal128>().write_unaligned(v);
-    } else {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(0);
+pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *mut u8, ndx: usize) -> *mut Mixed {
+    // SAFETY: same contract.
+    unsafe {
+        let v = get(this, ndx);
+        if v.is_null() {
+            (*ret).m_type = 0;
+        } else {
+            (*ret).m_type = L::Mixed_TYPE_DECIMAL + 1;
+            (*ret).w = v.w;
+        }
     }
     ret
 }
 
-/// `size_t ArrayDecimal128::upgrade_leaf(uint8_t width)` (protected)
+/// `size_t ArrayDecimal128::upgrade_leaf(uint8_t width)` (protected): widen the
+/// elements to `width` bytes, if they are narrower, and return their width.
+///
+/// # Safety
+/// `this` must be an attached `ArrayDecimal128` with a valid or null parent.
 #[export_name = "_ZN5realm15ArrayDecimal12812upgrade_leafEh"]
 pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, width: u32) -> usize {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let width: u8 = width as u8;
-    let a = arr(this);
-    let m_width = a.width();
-    if m_width == 16 {
-        return 16;
-    }
-    if width <= m_width {
-        return m_width as usize;
-    }
-
-    let m_size = a.size();
-    if m_size == 0 {
-        a.alloc(m_size, width as usize);
-        return width as usize;
-    }
-
-    if m_width == 8 {
-        // Upgrade to 16 bytes
-        a.alloc(m_size, 16);
-        let src = a.data().cast::<u64>();
-        let dst = a.data().cast::<Decimal128>();
-        // Back to front: the 16-byte slots overlap the 8-byte ones.
-        let mut i = m_size;
-        while i > 0 {
-            let val = Decimal128::from_bid64(src.add(i - 1).read_unaligned());
-            dst.add(i - 1).write_unaligned(val.raw());
-            i -= 1;
+    let new_width = usize::from(width as u8);
+    let leaf = Decimals::new(this);
+    // SAFETY: `alloc` makes the leaf writable with room for the wider elements. The
+    // payload is borrowed only after it returns.
+    unsafe {
+        let old_width = leaf.width();
+        if new_width <= old_width {
+            return old_width;
         }
-        return 16;
-    }
+        let size = leaf.0.size();
+        // What an element of width 0 stands for: either 0 or null.
+        let fill = if leaf.0.get_context_flag() { Decimal128::from_int(0) } else { Decimal128::null() };
+        // C++ goes from 8 to 16 whatever is asked for, but only 16 is more than 8.
+        leaf.0.alloc(size, new_width); // Throws
 
-    if m_width == 4 {
-        a.alloc(m_size, width as usize);
-        let src = a.data().cast::<u32>();
-        if width == 8 {
-            // Upgrade to 8 bytes
-            let dst = a.data().cast::<u64>();
-            let mut i = m_size;
-            while i > 0 {
-                let val = Decimal128::from_bid32(src.add(i - 1).read_unaligned());
-                dst.add(i - 1).write_unaligned(val.to_bid64_unchecked());
-                i -= 1;
-            }
-        } else if width == 16 {
-            // Upgrade to 16 bytes
-            let dst = a.data().cast::<Decimal128>();
-            let mut i = m_size;
-            while i > 0 {
-                let val = Decimal128::from_bid32(src.add(i - 1).read_unaligned());
-                dst.add(i - 1).write_unaligned(val.raw());
-                i -= 1;
-            }
+        let payload = leaf.0.payload_mut();
+        // Back to front: the wider elements overlap the narrower ones.
+        for i in (0..size).rev() {
+            let value = if old_width == 0 { fill } else { decode(&payload[i * old_width..][..old_width]) };
+            encode(&value, &mut payload[i * new_width..][..new_width]);
         }
-        return width as usize;
+        new_width
     }
-
-    // Upgrade from zero width. Fill with either 0 or null.
-    let fill_value = if a.get_context_flag() {
-        Decimal128::from_int(0)
-    } else {
-        Decimal128::null()
-    };
-
-    if width == 4 {
-        a.alloc(m_size, 4);
-        let values = a.data().cast::<u32>();
-        let fill = fill_value.to_bid32_unchecked();
-        for i in 0..m_size {
-            values.add(i).write_unaligned(fill);
-        }
-        return 4;
-    } else if width == 8 {
-        a.alloc(m_size, 8);
-        let values = a.data().cast::<u64>();
-        let fill = fill_value.to_bid64_unchecked();
-        for i in 0..m_size {
-            values.add(i).write_unaligned(fill);
-        }
-        return 8;
-    }
-
-    a.alloc(m_size, 16);
-    let values = a.data().cast::<Decimal128>();
-    for i in 0..m_size {
-        values.add(i).write_unaligned(fill_value);
-    }
-    16
 }
 
-/// `void ArrayDecimal128::init_from_ref(ref_type) noexcept override` — inline in
+/// `void ArrayDecimal128::init_from_ref(ref_type) noexcept override`: inline in
 /// the header, but the vtable needs an out-of-line copy and this TU emitted the
 /// only one.
+///
+/// # Safety
+/// `this` must be a constructed `ArrayDecimal128`, and `ref` a decimal leaf in its
+/// allocator.
 #[export_name = "_ZN5realm15ArrayDecimal12813init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-    arr(this).init_from_ref(r#ref);
+    // SAFETY: same contract.
+    unsafe { Decimals::new(this).0.init_from_ref(r#ref) };
 }
 
 // ---------------------------------------------------------------------------
@@ -399,38 +367,61 @@ extern "C" {
     fn operator_delete_sized(p: *mut u8, size: usize);
 }
 
+/// # Safety
+/// `this` must be a constructed `ArrayDecimal128` that is not used again.
 #[export_name = "_ZN5realm15ArrayDecimal128D2Ev"]
 pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-    this.cast::<*const u8>().write(vtable_address_point());
+    // SAFETY: the object starts with its vptr.
+    unsafe { this.cast::<*const u8>().write(vtable_address_point()) };
     array_payload_d2(this);
 }
 
+/// # Safety
+/// As for [`dtor_d2`].
 #[export_name = "_ZN5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-    dtor_d2(this);
+    // SAFETY: same contract.
+    unsafe { dtor_d2(this) };
 }
 
+/// # Safety
+/// As for [`dtor_d2`], and `this` must come from `operator new`.
 #[export_name = "_ZN5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-    dtor_d1(this);
-    operator_delete_sized(this, L::ArrayDecimal128_SIZE);
+    // SAFETY: same contract.
+    unsafe {
+        dtor_d1(this);
+        operator_delete_sized(this, L::ArrayDecimal128_SIZE);
+    }
 }
 
+/// # Safety
+/// As for [`dtor_d1`], with `this` at the `Array` subobject.
 #[export_name = "_ZThn8_N5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn thunk8_d1(this: *mut u8) {
-    dtor_d1(this.sub(ARRAY_BASE));
+    // SAFETY: the subobject is this far into the object.
+    unsafe { dtor_d1(this.sub(ARRAY_BASE)) };
 }
+/// # Safety
+/// As for [`dtor_d0`], with `this` at the `Array` subobject.
 #[export_name = "_ZThn8_N5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn thunk8_d0(this: *mut u8) {
-    dtor_d0(this.sub(ARRAY_BASE));
+    // SAFETY: the subobject is this far into the object.
+    unsafe { dtor_d0(this.sub(ARRAY_BASE)) };
 }
+/// # Safety
+/// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
 #[export_name = "_ZThn64_N5realm15ArrayDecimal128D1Ev"]
 pub unsafe extern "C" fn thunk64_d1(this: *mut u8) {
-    dtor_d1(this.sub(PARENT_BASE));
+    // SAFETY: the subobject is this far into the object.
+    unsafe { dtor_d1(this.sub(PARENT_BASE)) };
 }
+/// # Safety
+/// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
 #[export_name = "_ZThn64_N5realm15ArrayDecimal128D0Ev"]
 pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
-    dtor_d0(this.sub(PARENT_BASE));
+    // SAFETY: the subobject is this far into the object.
+    unsafe { dtor_d0(this.sub(PARENT_BASE)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -440,6 +431,7 @@ pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
+// SAFETY: a slot is a constant that nothing writes to.
 unsafe impl Sync for Slot {}
 
 /// A function symbol whose address goes in a table. Declared with no signature:
