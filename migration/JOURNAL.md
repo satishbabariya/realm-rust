@@ -6620,3 +6620,15 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   never covers an old block that has not moved yet.
 - In a leaf of width 0, `find_first` compares `begin` with the size and ignores `end`.
   That is upstream behavior and is kept.
+
+## Unsafe cleanup: ArrayInteger, ArrayIntNull, ArrayTimestamp and ArrayWithFind
+
+- `NullableInts` is the shared handle for `ArrayIntNull`; it gives `Option<i64>`, whose
+  order (null first) is not that of the query conditions, so `find` checks for nulls
+  explicitly before `Greater` and `Less`.
+- A search for the value that currently stands for null finds nothing, because that
+  value cannot be an element. `can_use_as_null` relies on this.
+- `ArrayTimestamp` searches compare (seconds, nanoseconds) in one pass. C++ finds a
+  candidate by seconds and then checks nanoseconds, which selects the same index.
+- `set` and `insert` choose a new null value before they store the seconds. The order
+  matters: the null value is part of the file.
