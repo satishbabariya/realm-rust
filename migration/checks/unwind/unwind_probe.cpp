@@ -20898,6 +20898,10 @@ static void c_api_logging_checks()
     g_alloc_log = false;
     std::printf("  all %zu allocs %zu fnv %016llx last %s tail %s\n", nall, g_alloc_len,
                 (unsigned long long)gw_alloc_fnv(), names[nall - 1], names[nall] ? names[nall] : "(null)");
+    std::printf("  all names:");
+    for (size_t i = 0; i < nall; ++i)
+        std::printf(" %s", names[i] ? names[i] : "(null)");
+    std::printf("\n");
 
     realm_set_log_level_category("Realm.Storage.Query", orig_query);
     realm_set_log_level_category("Realm.Storage", orig_storage);
@@ -21537,6 +21541,259 @@ static void c_api_set_checks()
     });
     std::string cmd = "rm -rf " + dir;
     (void)std::system(cmd.c_str());
+}
+
+// ---- unit 139: object-store/c_api/error.cpp ----
+#include <realm/object-store/c_api/error.hpp>
+
+struct CeCustom : std::exception {
+    const char* what() const noexcept override
+    {
+        return "custom std::exception subclass with a long message";
+    }
+};
+
+static int g_ce_uce_token;
+
+static std::string ce_err_str(const realm_error_t& e)
+{
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "error %d categories %d uce %s ", int(e.error), int(e.categories),
+                  e.user_code_error == nullptr ? "null" : e.user_code_error == &g_ce_uce_token ? "token" : "other");
+    std::string s = buf;
+    s += "msg '";
+    s += e.message ? e.message : "(null)";
+    s += "' path ";
+    s += e.path ? std::string("'") + e.path + "'" : std::string("(null)");
+    return s;
+}
+
+static void ce_dump(const char* name, bool ret)
+{
+    realm_error_t e{};
+    bool has = realm_get_last_error(&e);
+    std::printf("  %s: ret %d has %d %s\n", name, int(ret), int(has), has ? ce_err_str(e).c_str() : "");
+}
+
+static void c_api_error_checks()
+{
+    std::printf("c_api error:\n");
+    using realm::c_api::ErrorStorage;
+    realm_clear_last_error();
+    realm_error_t none{};
+    bool i1 = realm_get_last_error(&none);
+    bool i2 = realm_clear_last_error();
+    bool i3 = realm_get_last_error(nullptr);
+    std::printf("  initial: get %d clear %d get(null) %d async %p\n", int(i1), int(i2), int(i3),
+                (void*)realm_get_last_error_as_async_error());
+
+    ce_dump("no throw", realm_wrap_exceptions([] {}));
+    ce_dump("realm LogicError", realm_wrap_exceptions([] {
+                throw realm::LogicError(realm::ErrorCodes::IllegalOperation, "illegal operation here");
+            }));
+    ce_dump("realm InvalidArgument", realm_wrap_exceptions([] {
+                throw realm::InvalidArgument("bad arg");
+            }));
+    ce_dump("std invalid_argument", realm_wrap_exceptions([] {
+                throw std::invalid_argument("std invalid argument");
+            }));
+    ce_dump("std out_of_range", realm_wrap_exceptions([] {
+                throw std::out_of_range("std out of range, long enough to allocate");
+            }));
+    ce_dump("std logic_error", realm_wrap_exceptions([] {
+                throw std::logic_error("std logic");
+            }));
+    ce_dump("std runtime_error", realm_wrap_exceptions([] {
+                throw std::runtime_error("std runtime");
+            }));
+    ce_dump("std range_error", realm_wrap_exceptions([] {
+                throw std::range_error("std range (runtime_error)");
+            }));
+    ce_dump("std bad_alloc", realm_wrap_exceptions([] {
+                throw std::bad_alloc();
+            }));
+    ce_dump("std exception subclass", realm_wrap_exceptions([] {
+                throw CeCustom();
+            }));
+    ce_dump("std bad_cast", realm_wrap_exceptions([] {
+                throw std::bad_cast();
+            }));
+    ce_dump("int", realm_wrap_exceptions([] {
+                throw 42;
+            }));
+    ce_dump("CallbackFailed", realm_wrap_exceptions([] {
+                throw realm::c_api::CallbackFailed(&g_ce_uce_token);
+            }));
+    {
+        realm_error_t e{};
+        realm_get_last_error(&e);
+        std::printf("  CallbackFailed uce is token %d\n", int(e.user_code_error == &g_ce_uce_token));
+    }
+    ce_dump("FileAccessError", realm_wrap_exceptions([] {
+                throw realm::FileAccessError(realm::ErrorCodes::FileNotFound, "no such file",
+                                             "/some/where/missing.realm", 2);
+            }));
+    ce_dump("PermissionDenied (file access)", realm_wrap_exceptions([] {
+                throw realm::FileAccessError(realm::ErrorCodes::PermissionDenied, "denied", "p", 13);
+            }));
+    // a later non-file error keeps the old path buffer but resets path to null
+    ce_dump("after file error, LogicError", realm_wrap_exceptions([] {
+                throw realm::LogicError(realm::ErrorCodes::NotSupported, "x");
+            }));
+    bool c1 = realm_clear_last_error();
+    bool c2 = realm_clear_last_error();
+    std::printf("  clear: %d then %d\n", int(c1), int(c2));
+
+    // message buffer reuse: a long then a short then a long message
+    alloc_begin();
+    realm_wrap_exceptions([] {
+        throw std::runtime_error("a fairly long first message that needs a heap buffer");
+    });
+    realm_wrap_exceptions([] {
+        throw std::runtime_error("short");
+    });
+    realm_wrap_exceptions([] {
+        throw std::runtime_error("an even longer second message that needs a bigger heap buffer than before");
+    });
+    g_alloc_log = false;
+    std::printf("  reuse allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    ce_dump("reuse last", true);
+
+    // user code error slot
+    realm_register_user_code_callback_error(&g_ce_uce_token);
+    void* got = ErrorStorage::get_thread_local()->get_and_clear_user_code_error();
+    // (evaluated in order: separate statements)
+    void* got2 = ErrorStorage::get_thread_local()->get_and_clear_user_code_error();
+    std::printf("  user code error: %d %p\n", int(got == &g_ce_uce_token), got2);
+
+    // async errors
+    realm_wrap_exceptions([] {
+        throw realm::FileAccessError(realm::ErrorCodes::FileNotFound, "async message long enough for heap",
+                                     "/a/path", 2);
+    });
+    alloc_begin();
+    realm_async_error_t* a1 = realm_get_last_error_as_async_error();
+    g_alloc_log = false;
+    std::printf("  async new allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    realm_error_t ae{};
+    bool ag = realm_get_async_error(a1, &ae);
+    realm_error_t tls{};
+    realm_get_last_error(&tls);
+    std::printf("  async get %d %s msg-own %d path-aliases-tls %d\n", int(ag), ce_err_str(ae).c_str(),
+                int(ae.message != tls.message), int(ae.path == tls.path));
+    bool n1 = realm_get_async_error(a1, nullptr);
+    bool n2 = realm_get_async_error(nullptr, &ae);
+    std::printf("  async get(null out) %d get(null) %d\n", int(n1), int(n2));
+    alloc_begin();
+    auto a2 = static_cast<realm_async_error_t*>(realm_clone(a1));
+    g_alloc_log = false;
+    std::printf("  async clone allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    std::printf("  async clone equals %d\n", int(realm_equals(a1, a2)));
+    realm_wrap_exceptions([] {
+        throw realm::FileAccessError(realm::ErrorCodes::FileNotFound, "async message long enough for heap",
+                                     "/other/path", 2);
+    });
+    realm_async_error_t* a3 = realm_get_last_error_as_async_error();
+    std::printf("  same code+message, other path equals %d\n", int(realm_equals(a1, a3)));
+    realm_wrap_exceptions([] {
+        throw realm::FileAccessError(realm::ErrorCodes::PermissionDenied, "async message long enough for heap",
+                                     "/a/path", 2);
+    });
+    realm_async_error_t* a4 = realm_get_last_error_as_async_error();
+    realm_wrap_exceptions([] {
+        throw realm::FileAccessError(realm::ErrorCodes::FileNotFound, "different message", "/a/path", 2);
+    });
+    realm_async_error_t* a5 = realm_get_last_error_as_async_error();
+    std::printf("  other code equals %d other message equals %d\n", int(realm_equals(a1, a4)),
+                int(realm_equals(a1, a5)));
+    realm_wrap_exceptions([] {
+        throw realm::FileAccessError(realm::ErrorCodes::FileNotFound, "async message long enough for HEAP",
+                                     "/a/path", 2);
+    });
+    realm_async_error_t* a6 = realm_get_last_error_as_async_error();
+    std::printf("  same-length other message equals %d\n", int(realm_equals(a1, a6)));
+    realm_release(a6);
+    realm_clear_last_error();
+    std::printf("  async after clear %p\n", (void*)realm_get_last_error_as_async_error());
+    alloc_begin();
+    realm_release(a1);
+    realm_release(a2);
+    realm_release(a3);
+    realm_release(a4);
+    realm_release(a5);
+    g_alloc_log = false;
+    std::printf("  async release allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+
+    // ErrorStorage members directly
+    {
+        auto ep = std::make_exception_ptr(
+            realm::FileAccessError(realm::ErrorCodes::FileNotFound, "direct storage message, long", "/d/p", 2));
+        alloc_begin();
+        ErrorStorage s1(ep);
+        ErrorStorage s2(s1);
+        ErrorStorage s3(std::move(s2));
+        ErrorStorage s4(std::exception_ptr{});
+        g_alloc_log = false;
+        std::printf("  storage ctors allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        realm_error_t e1{}, e2{}, e3{}, e4{};
+        bool g1 = s1.get_as_realm_error_t(&e1);
+        std::printf("  s1 %d %s\n", int(g1), ce_err_str(e1).c_str());
+        std::printf("  s2 moved-from has %d get %d\n", int(s2.has_error()), int(s2.get_as_realm_error_t(&e2)));
+        bool g3 = s3.get_as_realm_error_t(&e3);
+        std::printf("  s3 %d %s path-aliases-s1 %d msg-own %d\n", int(g3), ce_err_str(e3).c_str(),
+                    int(e3.path == e1.path), int(e3.message != e1.message));
+        std::printf("  s4 has %d get %d\n", int(s4.has_error()), int(s4.get_as_realm_error_t(&e4)));
+        std::printf("  eq s1 s3 %d s1 s4 %d s4 s2 %d s1 s1 %d\n", int(s1 == s3), int(s1 == s4), int(s4 == s2),
+                    int(s1 == s1));
+        alloc_begin();
+        s4 = s1;
+        s2 = std::move(s3);
+        s1 = s1;
+        g_alloc_log = false;
+        std::printf("  storage assigns allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        bool g4 = s4.get_as_realm_error_t(&e4);
+        std::printf("  s4 %d %s path-aliases-s1 %d\n", int(g4), ce_err_str(e4).c_str(), int(e4.path == e1.path));
+        bool g2 = s2.get_as_realm_error_t(&e2);
+        std::printf("  s2 %d %s s3 has %d\n", int(g2), ce_err_str(e2).c_str(), int(s3.has_error()));
+        g1 = s1.get_as_realm_error_t(&e1);
+        std::printf("  s1 self %d %s\n", int(g1), ce_err_str(e1).c_str());
+        s2 = std::move(s2);
+        std::printf("  s2 self-move has %d msg '%s'\n", int(s2.has_error()),
+                    s2.get_as_realm_error_t(&e2) ? e2.message : "-");
+        s1.assign(std::make_exception_ptr(std::runtime_error("short")));
+        g1 = s1.get_as_realm_error_t(&e1);
+        std::printf("  s1 reassigned %d %s\n", int(g1), ce_err_str(e1).c_str());
+        s1.assign(std::exception_ptr{});
+        bool h1 = s1.has_error();
+        std::printf("  s1 assign null has %d clear %d\n", int(h1), int(s1.clear()));
+        s1.set_user_code_error(&g_ce_uce_token);
+        void* u1 = s1.get_and_clear_user_code_error();
+        void* u2 = s1.get_and_clear_user_code_error();
+        std::printf("  s1 uce %d then %p\n", int(u1 == &g_ce_uce_token), u2);
+        alloc_begin();
+    }
+    g_alloc_log = false;
+    std::printf("  storage dtors allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+
+    // set_last_exception directly, and a thread with its own slot
+    realm::c_api::set_last_exception(std::make_exception_ptr(std::logic_error("set directly")));
+    ce_dump("set_last_exception", true);
+    std::string tmsg;
+    alloc_begin();
+    std::thread t([&] {
+        realm_error_t te{};
+        tmsg = std::to_string(int(realm_get_last_error(&te)));
+        realm_wrap_exceptions([] {
+            throw std::runtime_error("thread message that is long enough for the heap");
+        });
+        realm_get_last_error(&te);
+        tmsg += std::string(" ") + te.message;
+    });
+    t.join();
+    g_alloc_log = false;
+    std::printf("  thread: %s (allocs %zu)\n", tmsg.c_str(), g_alloc_len);
+    ce_dump("main after thread", true);
+    realm_clear_last_error();
 }
 
 static void driver_checks()
@@ -22203,6 +22460,7 @@ int main()
     c_api_scheduler_checks();
     c_api_logging_checks();
     c_api_set_checks();
+    c_api_error_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
