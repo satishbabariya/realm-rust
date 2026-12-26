@@ -477,8 +477,6 @@ unsafe extern "C" fn realm_rs_ma_d0(this: *mut u8) {
 extern "C-unwind" {
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
     fn throw_bad_array_new_length() -> !;
-    #[link_name = "_ZN5mpark24throw_bad_variant_accessEv"]
-    fn throw_bad_variant_access() -> !;
 }
 
 #[no_mangle]
@@ -491,7 +489,7 @@ unsafe extern "C-unwind" fn realm_rs_ma_is_null(this: *mut u8, n: usize) -> bool
     arguments_verify_ndx(this, n);
     let a = ma_arg(this, n);
     match rd::<u32>(a, ARG_INDEX) {
-        u32::MAX => throw_bad_variant_access(),
+        u32::MAX => super::linkage::throw_bad_variant_access(),
         0 => rd::<u32>(a, 0) == 0,
         _ => false,
     }
@@ -501,7 +499,7 @@ unsafe extern "C-unwind" fn realm_rs_ma_list(ret: *mut CxxVec<24>, this: *mut u8
     arguments_verify_ndx(this, n);
     let a = ma_arg(this, n);
     if rd::<u32>(a, ARG_INDEX) != 1 {
-        throw_bad_variant_access();
+        super::linkage::throw_bad_variant_access();
     }
     mixed_vec_copy(ret, a.cast());
     ret
@@ -513,7 +511,7 @@ unsafe extern "C-unwind" fn realm_rs_ma_mixed(this: *mut u8, n: usize) -> Mixed 
     arguments_verify_ndx(this, n);
     let a = ma_arg(this, n);
     match rd::<u32>(a, ARG_INDEX) {
-        u32::MAX => throw_bad_variant_access(),
+        u32::MAX => super::linkage::throw_bad_variant_access(),
         1 => throw_fmt(QErr::Arg, c"Request for scalar argument at index %1 but a list was provided", || {
             [p_u(n as u64)]
         }),

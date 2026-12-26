@@ -73,11 +73,6 @@ extern "C" {
     fn need_rehash(policy: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
     fn memcmp(a: *const core::ffi::c_void, b: *const core::ffi::c_void, n: usize) -> i32;
 }
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm10Decimal128eqERKS0_"]
-    fn decimal128_eq(a: *const u8, b: *const u8) -> bool;
-}
 
 /// `std::pair<bool, std::size_t>`, returned in registers.
 #[repr(C)]
@@ -883,7 +878,7 @@ pub unsafe extern "C-unwind" fn bson_eq(this: *const u8, other: *const u8) -> bo
         T_DATETIME => timestamp_eq(a, b),
         T_TIMESTAMP => rd::<u32>(a, 0) == rd::<u32>(b, 0) && rd::<u32>(a, 4) == rd::<u32>(b, 4),
         T_OBJECT_ID => memcmp(a.cast(), b.cast(), 12) == 0,
-        T_DECIMAL128 => decimal128_eq(a, b),
+        T_DECIMAL128 => crate::decimal128::eq(a.cast(), b.cast()),
         T_MAX_KEY | T_MIN_KEY => true,
         T_STRING => s_bytes(a) == s_bytes(b),
         // RegularExpression::operator== is noexcept.

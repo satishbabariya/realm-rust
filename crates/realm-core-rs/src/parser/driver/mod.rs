@@ -554,10 +554,6 @@ const _: () = assert!(crate::parser::keypath_mapping::KPM_SIZE == 0x70);
 extern "C" {
     #[link_name = "_ZTVN5realm12query_parser11NoArgumentsE"]
     static VT_NO_ARGUMENTS: [*const u8; 0];
-    #[link_name = "_ZN5realm12query_parser11NoArgumentsD1Ev"]
-    fn no_arguments_d1(this: *mut u8);
-    #[link_name = "_ZN5realm12query_parser14KeyPathMappingD1Ev"]
-    fn key_path_mapping_d1(this: *mut u8);
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
 }
@@ -570,10 +566,10 @@ pub(crate) unsafe fn init_statics() {
     // NoArguments(): Arguments(0)
     wr::<usize>(args, 8, 0);
     wr::<*const u8>(args, 0, (&raw const VT_NO_ARGUMENTS).cast::<u8>().add(16));
-    __cxa_atexit(no_arguments_d1, args, (&raw const __dso_handle).cast_mut());
+    __cxa_atexit(linkage::na_d1, args, (&raw const __dso_handle).cast_mut());
     let mapping = (&raw mut S_DEFAULT_MAPPING).cast::<u8>();
     crate::parser::keypath_mapping::kpm_init(mapping);
-    __cxa_atexit(key_path_mapping_d1, mapping, (&raw const __dso_handle).cast_mut());
+    __cxa_atexit(linkage::kpm_d1, mapping, (&raw const __dso_handle).cast_mut());
 }
 pub(crate) unsafe fn default_args() -> *mut u8 {
     (&raw mut S_DEFAULT_ARGS).cast()

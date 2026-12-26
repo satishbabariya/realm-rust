@@ -278,8 +278,6 @@ impl ChangesBuf {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
-    fn schema_find_name(this: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveISt10shared_ptrINS_5RealmEEEET_RKS4_"]
     fn tsr_resolve_realm(ret: *mut Sp, this: *mut u8, realm: *const Sp) -> *mut Sp;
 
@@ -1194,7 +1192,7 @@ pub unsafe extern "C-unwind" fn is_empty(this: *mut u8) -> bool {
 /// `Class get_class(StringData object_type)`
 #[export_name = "_ZN5realm5Realm9get_classENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn get_class(ret: *mut u8, this: *mut u8, object_type: StringData) -> *mut u8 {
-    let it = schema_find_name(schema(this), object_type);
+    let it = crate::object_store::schema::schema_find_name(schema(this), object_type.data, object_type.size);
     if it == rd::<*mut u8>(this, R_SCHEMA + 8) {
         throw_logic_error_fmt(crate::error_codes::code::NoSuchTable, c"No type '%1'", &[p_sd(object_type)]);
     }

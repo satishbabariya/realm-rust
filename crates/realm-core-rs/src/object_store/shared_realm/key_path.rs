@@ -11,17 +11,6 @@ use super::*;
 use crate::table_ref::table_ref_arrow;
 use crate::object_store::object_store::table_for_object_type as os_table_for_object_type;
 
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find_name_const(this: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn os_property_for_name(this: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm12ObjectSchema24property_for_public_nameENS_10StringDataE"]
-    fn os_property_for_public_name(this: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col: u64) -> u64;
-}
 
 // --- layouts ---------------------------------------------------------------
 
@@ -326,14 +315,14 @@ impl KeyPathResolver {
         let mut target_schema: *const u8 = core::ptr::null();
         let ty: u16 = rd(prop, P_TYPE);
         if (ty ^ PT_OBJECT) & PT_MASK == 0 || (ty ^ PT_LINKING_OBJECTS) & PT_MASK == 0 {
-            let found = schema_find_name_const(self.schema, string_data(prop.add(P_OBJECT_TYPE)));
+            let found = { let n = string_data(prop.add(P_OBJECT_TYPE)); crate::object_store::schema::schema_find_name_const(self.schema, n.data, n.size) };
             if found != rd::<*const u8>(self.schema, 8) {
                 target_schema = found;
                 if (rd::<u16>(prop, P_TYPE) ^ PT_LINKING_OBJECTS) & PT_MASK == 0 {
-                    let origin_prop = os_property_for_name(target_schema, string_data(prop.add(P_LINK_ORIGIN)));
+                    let origin_prop = { let n = string_data(prop.add(P_LINK_ORIGIN)); crate::object_store::object_schema::property_for_name_const(target_schema, n.data, n.size) };
                     let origin_table = os_table_for_object_type(self.group, string_data(target_schema.add(OS_NAME)));
                     let t = table_ref_arrow((&raw const origin_table).cast());
-                    col_key = table_get_opposite_column(t, rd(origin_prop, P_COLUMN_KEY));
+                    col_key = crate::table::columns::get_opposite_column(t, rd(origin_prop, P_COLUMN_KEY)) as u64;
                 }
             }
         }
@@ -363,7 +352,7 @@ impl KeyPathResolver {
             let p = find_dot(path);
             let property = StringData { data: path, size: p as usize - path as usize };
             path = p;
-            let prop = os_property_for_public_name(object_schema, property);
+            let prop = crate::object_store::object_schema::property_for_public_name_const(object_schema, property.data, property.size);
             if !prop.is_null() {
                 let (col_key, target_schema) = self.get_col_key(prop);
                 prop_vec_emplace_back(props, tk, col_key, prop, target_schema, true);
@@ -525,7 +514,7 @@ pub unsafe extern "C-unwind" fn create_key_path_array_name(
     for i in 0..n {
         *(vec.0 as *mut *const u8).add(i) = rd(kp[0], i * STRING_SIZE);
     }
-    let it = schema_find_name(schema(this), table_name);
+    let it = crate::object_store::schema::schema_find_name(schema(this), table_name.data, table_name.size);
     let table_key: u32 = rd(it, OS_TABLE_KEY);
     create_key_path_array_key(ret, this, table_key, n, vec.0 as *const *const u8);
     drop(vec);

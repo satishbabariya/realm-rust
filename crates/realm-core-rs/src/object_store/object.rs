@@ -87,14 +87,6 @@ const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
-    fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
-    fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
-    fn object_type_for_table_name(data: *const u8, size: usize) -> StrRet;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(what: *const u8) -> !;
     fn __cxa_allocate_exception(size: usize) -> *mut u8;
@@ -579,7 +571,7 @@ unsafe fn find_object_schema_for_obj(r: *const u8, o: *const u8) -> *const u8 {
         return core::ptr::null();
     }
     let name = table_get_name(table_ref_arrow((&raw const table).cast()));
-    let ty = object_type_for_table_name(name.data, name.size);
+    let ty = crate::object_store::object_store::object_type_for_table_name(crate::types::StringData { data: name.data, size: name.size });
     schema_find_name(r.add(REALM_SCHEMA), ty.data, ty.size)
 }
 
@@ -605,7 +597,7 @@ unsafe fn construct_from_link(this: *mut u8, r: *const [usize; 2], key: i64, tab
     let rp = (*r)[0] as *mut u8;
     let parent = Obj::null();
     let mut o = Obj::null();
-    group_get_object(&mut o as *mut Obj as *mut u8, realm_read_group(rp), key, table_key);
+    crate::group::get_object((&raw mut o).cast(), realm_read_group(rp), crate::types::ObjLink::new(key, table_key as u32));
     let s = schema_find_key(rp.add(REALM_SCHEMA), table_key as u32);
     construct_copying(this, r, s, &o as *const Obj as *const u8, &parent as *const Obj as *const u8, NULL_COL_KEY);
 }
@@ -764,7 +756,7 @@ pub unsafe extern "C-unwind" fn object_copy_assign(this: *mut u8, other: *const 
 #[export_name = "_ZNK5realm6Object6freezeESt10shared_ptrINS_5RealmEE"]
 pub unsafe extern "C-unwind" fn object_freeze(ret: *mut u8, this: *const u8, frozen: *mut [usize; 2]) -> *mut u8 {
     let mut o = Obj::null();
-    tr_import_obj(&mut o as *mut Obj as *mut u8, realm_transaction((*frozen)[0] as *mut u8), this.add(OBJ));
+    crate::transaction::import::import_copy_of_obj((&raw mut o).cast(), realm_transaction((*frozen)[0] as *mut u8), this.add(OBJ).cast());
     construct_from_obj(ret, frozen, &o as *const Obj as *const u8);
     ret
 }
@@ -924,7 +916,7 @@ pub unsafe extern "C-unwind" fn object_add_notification_callback(
     key_paths: *mut OptKeyPathsRepr,
 ) -> *mut u8 {
     verify_attached(this);
-    realm_verify_notifications_available(realm(this), true);
+    crate::object_store::shared_realm::verify_notifications_available(realm(this), 1);
     if (*f::<[usize; 2]>(this, NOTIFIER))[0] == 0 {
         create_notifier(this);
     }

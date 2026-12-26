@@ -13,7 +13,6 @@ use crate::abi::layout as L;
 use crate::collection_parent::M;
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
-use crate::array_string_short::StringData;
 use crate::table_ref::TableRefRepr;
 use crate::decimal128::is_null as decimal_is_null;
 use crate::object_store::schema::schema_find_key_const as schema_find_key;
@@ -104,20 +103,8 @@ const REALM_SCHEMA_END: usize = REALM_SCHEMA + 8;
 /// `Collection::m_realm`.
 const COLLECTION_REALM: usize = 0x08;
 
-/// `ObjectId` / `ObjectId::ObjectIdBytes` (12 bytes, returned in rax:edx).
-#[repr(C)]
-struct OidBytes([u8; 12]);
-const _: () = assert!(core::mem::size_of::<OidBytes>() == 12);
-
 const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/conversion.hpp\0");
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm8ObjectId8to_bytesEv"]
-    fn object_id_to_bytes(this: *const OidBytes) -> OidBytes;
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    pub(crate) fn printable_c1_string_data(this: *mut Printable, s: StringData);
-}
 
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
 #[cold]
@@ -243,9 +230,9 @@ unsafe fn to_capi_fill(m: &M, v: &mut CapiOut) {
             let mut id = [0u8; 12];
             id[..8].copy_from_slice(&a.to_le_bytes());
             id[8..].copy_from_slice(&(b as u32).to_le_bytes());
-            let bytes = object_id_to_bytes(&OidBytes(id));
+            let bytes = crate::object_id::to_bytes(&crate::object_id::ObjectIdV { bytes: id });
             let mut w = [0u8; 16];
-            w[..12].copy_from_slice(&bytes.0);
+            w[..12].copy_from_slice(&bytes.bytes);
             v.u = [u64::from_le_bytes(w[..8].try_into().unwrap()), u64::from_le_bytes(w[8..].try_into().unwrap())];
         }
         T_TYPED_LINK => {
@@ -295,7 +282,7 @@ unsafe fn throw_property_error(
     let pe = PendingException::new(L::Exception_SIZE);
     let column = crate::replication::table_get_column_name(table, col);
     let mut args = [p_bytes(crate::serializer::s_bytes(schema)), core::mem::zeroed::<Printable>()];
-    printable_c1_string_data(&mut args[1], column);
+    crate::to_string::printable_ctor_c1((&raw mut args[1]).cast(), column.data, column.size);
     {
         let mut msg = LocalString::format(fmt, &args);
         let m = msg.bytes();

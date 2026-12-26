@@ -35,10 +35,6 @@ use crate::table::objects::get_name as table_get_name;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11ObjectStore21table_for_object_typeERKNS_5GroupENS_10StringDataE"]
-    fn table_for_object_type(group: *const u8, data: *const u8, size: usize) -> TableRefRepr;
-    #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
-    fn object_type_for_table_name(data: *const u8, size: usize) -> StringData;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -391,7 +387,7 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
     let table = if key != NULL_TABLE_KEY {
         group_get_table(group, key)
     } else {
-        table_for_object_type(group, data, size)
+        crate::object_store::object_store::table_for_object_type_const(group, crate::types::StringData { data, size })
     };
     let table: *const TableRefRepr = &table;
     wr::<u32>(this, OS_TABLE_KEY, rd(const_table_ref_arrow(table), L::Table_m_key));
@@ -454,7 +450,7 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
             let name = table_get_name(const_table_ref_arrow(&link_table));
             // StringData(const char*)
             let len = if name.data.is_null() { 0 } else { core::ffi::CStr::from_ptr(name.data.cast()).count_bytes() };
-            let ot = object_type_for_table_name(name.data, len);
+            let ot = crate::object_store::object_store::object_type_for_table_name(crate::types::StringData { data: name.data, size: len });
             std_string_dispose(prop.add(P_OBJECT_TYPE));
             std_string_from_bytes(prop.add(P_OBJECT_TYPE), sd_bytes(ot.data, ot.size));
         }

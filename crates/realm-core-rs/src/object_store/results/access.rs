@@ -47,17 +47,6 @@ use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find(s: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
-    pub(crate) fn from_core_type(col: i64) -> u32;
-    #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-    fn cluster_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
-}
 extern "C" {
     #[link_name = "_ZTVN5realm4ListE"]
     static VT_LIST: u8;
@@ -245,7 +234,7 @@ pub(crate) unsafe fn list_index(r: *const u8, ndx: usize) -> usize {
 #[export_name = "_ZNK5realm7Results11do_get_typeEv"]
 pub unsafe extern "C-unwind" fn results_do_get_type(r: *const u8) -> u32 {
     if mode(r) == MODE_COLLECTION {
-        from_core_type(coll_col_key(collection(r)))
+        u32::from(crate::object_store::object_schema::from_core_type_col(coll_col_key(collection(r))))
     } else {
         PT_OBJECT
     }
@@ -291,7 +280,7 @@ pub unsafe extern "C-unwind" fn results_get_object_schema(r: *const u8) -> *cons
         return os;
     }
     let schema = realm(r).add(REALM_SCHEMA);
-    let it = schema_find(schema, results_get_object_type(r));
+    let it = { let n = results_get_object_type(r); crate::object_store::schema::schema_find_name_const(schema, n.data, n.size) };
     slot.swap(it as *mut u8, Ordering::SeqCst);
     it
 }
@@ -616,7 +605,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
     }
     let it: *mut u8 = rd(this, 0);
     cluster_iterator_go(it, ndx);
-    ret.write(*cluster_iterator_arrow(rd(this, 0)));
+    ret.write(*crate::cluster_tree::iterator_arrow(rd(this, 0)).cast::<Obj>());
     ret
 }
 
@@ -653,7 +642,7 @@ pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8
                     o.write(crate::obj::table_get_object(const_table_ref_arrow(r.add(R_TABLE).cast()), m.w[0] as i64));
                 } else if m.m_type - 1 == MT_TYPED_LINK - 1 {
                     let g = table_get_parent_group(const_table_ref_arrow(r.add(R_TABLE).cast()));
-                    group_get_object(o, g, m.w[0] as i64, m.w[1] as u32 as u64);
+                    crate::group::get_object(o.cast(), g, crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32));
                 } else {
                     (*ret).e = false;
                     return ret;

@@ -36,8 +36,6 @@ use crate::uuid::ctor_c1 as uuid_from_sd;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
-    fn decimal128_from_sd(this: *mut u8, data: *const u8, size: usize);
     #[link_name = "_ZSt24__throw_invalid_argumentPKc"]
     fn throw_invalid_argument(what: *const c_char) -> !;
     #[link_name = "_ZSt20__throw_out_of_rangePKc"]
@@ -713,7 +711,7 @@ unsafe fn parse_number_decimal(out: *mut u8, j: *const J) {
     get_string!(s, j);
     let b = s.bytes();
     let mut d = [0u64; 2];
-    decimal128_from_sd(d.as_mut_ptr().cast(), b.as_ptr(), b.len());
+    crate::decimal128::ctor_string_c1(d.as_mut_ptr().cast(), crate::types::StringData { data: b.as_ptr(), size: b.len() });
     set_ty(out, T_DECIMAL128);
     core::ptr::copy_nonoverlapping(d.as_ptr().cast::<u8>(), val(out), 16);
 }

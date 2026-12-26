@@ -72,7 +72,7 @@ no_args_accessor!(na_type, "_ZN5realm12query_parser11NoArguments17type_for_argum
 #[export_name = "_ZN5realm12query_parser11NoArgumentsD2Ev"]
 unsafe extern "C" fn na_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm12query_parser11NoArgumentsD1Ev"]
-unsafe extern "C" fn na_d1(_this: *mut u8) {}
+pub(crate) unsafe extern "C" fn na_d1(_this: *mut u8) {}
 #[export_name = "_ZN5realm12query_parser11NoArgumentsD0Ev"]
 unsafe extern "C" fn na_d0(this: *mut u8) {
     operator_delete(this, NO_ARGUMENTS_SIZE);
@@ -162,7 +162,7 @@ unsafe extern "C" fn kpm_d2(this: *mut u8) {
     crate::parser::keypath_mapping::kpm_destroy(this)
 }
 #[export_name = "_ZN5realm12query_parser14KeyPathMappingD1Ev"]
-unsafe extern "C" fn kpm_d1(this: *mut u8) {
+pub(crate) unsafe extern "C" fn kpm_d1(this: *mut u8) {
     crate::parser::keypath_mapping::kpm_destroy(this)
 }
 
@@ -216,7 +216,7 @@ unsafe extern "C" fn bva_what(_this: *const u8) -> *const u8 {
 }
 /// `[[noreturn]] void mpark::throw_bad_variant_access()`
 #[export_name = "_ZN5mpark24throw_bad_variant_accessEv"]
-unsafe extern "C-unwind" fn throw_bad_variant_access() -> ! {
+pub(crate) unsafe extern "C-unwind" fn throw_bad_variant_access() -> ! {
     let pe = PendingException::new(BAD_VARIANT_ACCESS_SIZE);
     bva_set_vptr(pe.ptr());
     pe.throw((&raw const BAD_VARIANT_ACCESS_TI).cast(), bva_d1)

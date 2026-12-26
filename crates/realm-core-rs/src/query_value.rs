@@ -17,7 +17,6 @@
 //! * `REALM_ASSERT_RELEASE` failures abort with no message
 //!   (`util::terminate` prints one first).
 
-use crate::types::StringData;
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use crate::exceptions::invalid_argument_c2 as invalid_argument_ctor_c2;
@@ -151,8 +150,6 @@ fn data_type_name(t: i32) -> &'static [u8] {
 
 
 extern "C" {
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_from_string_data(this: *mut u8, s: StringData);
     #[link_name = "_ZTIN5realm12query_parser20InvalidQueryArgErrorE"]
     static TYPEINFO_INVALID_QUERY_ARG_ERROR: u8;
     #[link_name = "_ZTVN5realm12query_parser20InvalidQueryArgErrorE"]
@@ -176,7 +173,7 @@ unsafe fn throw_invalid_query_arg(msg: &[u8]) -> ! {
 unsafe fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
     let mut printables = [[0u64; 4]; 2];
     for (i, a) in args.iter().enumerate() {
-        printable_from_string_data(printables[i].as_mut_ptr().cast(), StringData { data: a.as_ptr(), size: a.len() });
+        crate::to_string::printable_ctor_c1(printables[i].as_mut_ptr().cast(), a.as_ptr(), a.len());
     }
     let mut s = [0u64; L::StdString_SIZE / 8];
     let sp = s.as_mut_ptr().cast::<u8>();

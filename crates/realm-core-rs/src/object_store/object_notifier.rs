@@ -84,10 +84,6 @@ unsafe fn column_add(this: *mut u8, col: u64) {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
-    fn deletions_contains(this: *const u8, obj: i64) -> bool;
-    #[link_name = "_ZNK5realm15ObjectChangeSet20get_columns_modifiedENS_6ObjKeyE"]
-    fn get_columns_modified(this: *const u8, obj: i64) -> *const u8;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
 }
@@ -297,7 +293,7 @@ pub unsafe extern "C-unwind" fn object_notifier_run(this: *mut u8) {
     let node = ht::find::<TablesMap>(info.add(TCI_TABLES), key as u64);
     let change = if node.is_null() { core::ptr::null::<u8>() } else { node.add(0x10) as *const u8 };
     let obj_key = *f::<i64>(this, ON_OBJ_KEY);
-    if !change.is_null() && deletions_contains(change, obj_key) {
+    if !change.is_null() && crate::object_store::object_changeset::deletions_contains(change.cast_mut(), obj_key as u64) {
         // The object was deleted: report it and release everything.
         index_set_add(f::<IndexSet>(this, CN_CHANGE_DELETIONS), 0);
         *f::<[u64; 2]>(this, ON_TABLE) = [0, 0];
@@ -339,7 +335,7 @@ pub unsafe extern "C-unwind" fn object_notifier_run(this: *mut u8) {
     if change.is_null() {
         return;
     }
-    let cols = get_columns_modified(change, *f::<i64>(this, ON_OBJ_KEY));
+    let cols = crate::object_store::object_changeset::get_columns_modified(change.cast_mut(), *f::<i64>(this, ON_OBJ_KEY) as u64);
     if cols.is_null() {
         return;
     }
