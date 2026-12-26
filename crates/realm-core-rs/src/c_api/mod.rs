@@ -8,6 +8,7 @@ pub mod scheduler;
 pub mod set;
 pub mod list;
 pub mod handles;
+pub mod notifications;
 pub mod util;
 
 extern "C-unwind" {

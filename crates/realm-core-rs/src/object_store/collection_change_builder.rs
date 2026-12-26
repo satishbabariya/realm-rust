@@ -37,18 +37,18 @@ use crate::cluster::introsort;
 use crate::cxx::{operator_delete, operator_new};
 use core::ptr::null_mut;
 
-const DELETIONS: usize = 0x00;
-const INSERTIONS: usize = 0x18;
-const MODIFICATIONS: usize = 0x30;
-const MODIFICATIONS_NEW: usize = 0x48;
-const MOVES: usize = 0x60;
-const ROOT_WAS_DELETED: usize = 0x78;
-const WAS_CLEARED: usize = 0x79;
-const COLUMNS: usize = 0x80;
+pub(crate) const DELETIONS: usize = 0x00;
+pub(crate) const INSERTIONS: usize = 0x18;
+pub(crate) const MODIFICATIONS: usize = 0x30;
+pub(crate) const MODIFICATIONS_NEW: usize = 0x48;
+pub(crate) const MOVES: usize = 0x60;
+pub(crate) const ROOT_WAS_DELETED: usize = 0x78;
+pub(crate) const WAS_CLEARED: usize = 0x79;
+pub(crate) const COLUMNS: usize = 0x80;
 const PATHS: usize = 0xb8;
 const TRACK_COLUMNS: usize = 0xe8;
 /// `sizeof(CollectionChangeSet)`
-const CCS_SIZE: usize = 0xe8;
+pub(crate) const CCS_SIZE: usize = 0xe8;
 
 const NPOS: usize = usize::MAX;
 
@@ -216,7 +216,7 @@ unsafe fn init_tail(this: *mut u8) {
 }
 
 /// `~CollectionChangeSet()`: members in reverse order.
-pub(super) unsafe fn ccs_destroy(this: *mut u8) {
+pub(crate) unsafe fn ccs_destroy(this: *mut u8) {
     rb_erase(*(this.add(PATHS + RB_ROOT) as *const *mut u8));
     ht::destroy::<ColumnsMap>(this.add(COLUMNS));
     (*moves(this)).dealloc();
@@ -314,7 +314,7 @@ unsafe fn copy_column(dst: *mut u8, src: *const u8) {
 /// `CollectionChangeSet(const CollectionChangeSet&)` into uninitialized
 /// storage: members in order (the moves vector gets exactly its size); a
 /// throw destroys the members already built.
-pub(super) unsafe fn ccs_copy_construct(this: *mut u8, src: *const u8) {
+pub(crate) unsafe fn ccs_copy_construct(this: *mut u8, src: *const u8) {
     let s = |off: usize| src.add(off) as *const IndexSet;
     index_set_copy_construct(set(this, DELETIONS), s(DELETIONS));
     let g0 = super::object::OnUnwind(|| index_set_destroy(set(this, DELETIONS)));
@@ -343,7 +343,7 @@ pub(super) unsafe fn ccs_copy_construct(this: *mut u8, src: *const u8) {
 }
 
 /// `CollectionChangeSet(CollectionChangeSet&&)` into uninitialized storage.
-pub(super) unsafe fn ccs_move_construct(this: *mut u8, src: *mut u8) {
+pub(crate) unsafe fn ccs_move_construct(this: *mut u8, src: *mut u8) {
     index_set_move_construct(set(this, DELETIONS), set(src, DELETIONS));
     index_set_move_construct(set(this, INSERTIONS), set(src, INSERTIONS));
     index_set_move_construct(set(this, MODIFICATIONS), set(src, MODIFICATIONS));

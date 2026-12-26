@@ -35,6 +35,7 @@
 mod config;
 mod coordinator;
 mod key_path;
+pub(crate) use key_path::{create_key_path_array_key, kpa_destroy};
 mod schema;
 pub(crate) mod writes;
 
