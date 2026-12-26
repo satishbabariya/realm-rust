@@ -1,5 +1,6 @@
 //! Ports of `upstream/src/realm/object-store/c_api/`.
 
+pub mod logging;
 pub mod scheduler;
 pub mod util;
 
