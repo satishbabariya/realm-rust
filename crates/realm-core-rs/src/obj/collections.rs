@@ -252,7 +252,7 @@ pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t
     *fld::<u8>(this, 24) = 0;
     let o = this.add(L::DummyParent_m_obj).cast::<Obj>();
     core::ptr::write(o, Obj::null());
-    (*o).table = TRef { ptr: t_ptr, ver: t_ver };
+    (*o).table = TableRef { table: t_ptr, version: t_ver };
     (*o).row = 0;
     (*o).valid = true;
     let g = Guard(Some(|| lt::collection_parent_d2(this)));

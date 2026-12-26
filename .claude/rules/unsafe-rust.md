@@ -41,3 +41,7 @@ Byte-identity and allocation order still come first.
 - **Keep raw pointer fields private** to the module that upholds their invariants.
 - **Run modules that need no C++ under Miri:**
   `cargo +nightly miri test <module>::`.
+- **Use the shared value types.** `src/types.rs` defines `StringData`, `BinaryData`,
+  `TableRef`, `MemRef` and `ErrorCode` once. Do not write a private copy.
+- **The unsafe count must not rise.** CI runs `migration/tools/unsafe_count.py`.
+  After lowering a count, run it with `--update` in the same PR.

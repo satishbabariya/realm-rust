@@ -62,6 +62,11 @@ use crate::table::objects::{
 use crate::transact_log::{
     select_collection as encoder_select_collection, select_table as encoder_select_table,
 };
+use crate::types::{MemRef, TableRef};
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::table::table_type_out as ostream_table_type;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::table::objects::get_class_name as table_get_class_name;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -97,22 +102,8 @@ const NPOS: usize = usize::MAX;
 
 // --- externs --------------------------------------------------------------------
 
-/// `{ Table*, instance_version }`, returned in RAX:RDX.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TableRef {
-    table: *mut u8,
-    version: u64,
-}
-const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 const _: () = assert!(L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
 
-/// `realm::MemRef` (16 bytes, by value in two registers).
-#[repr(C)]
-struct MemRef {
-    addr: *mut u8,
-    r#ref: usize,
-}
 
 /// `realm::Mixed` passed by value (24 bytes: in memory, as for the C++ type).
 #[repr(C)]
@@ -164,17 +155,8 @@ extern "C" {
 // of the same symbols with its own, ABI-identical, types).
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col_key: i64) -> TableRef;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row: usize);
-
-    #[link_name = "_ZN5realmlsERSoNS_5Table4TypeE"]
-    fn ostream_table_type(os: *mut Ostream, t: i32) -> *mut Ostream;
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
@@ -523,7 +505,7 @@ unsafe extern "C-unwind" fn print_path_cb(os: *mut Ostream, p: *const u8) {
     ostream_path(os, p);
 }
 unsafe extern "C-unwind" fn print_table_type_cb(os: *mut Ostream, p: *const u8) {
-    ostream_table_type(os, *p as i32);
+    ostream_table_type(os, (*p as i32) as u32);
 }
 
 // --- selection state ------------------------------------------------------------

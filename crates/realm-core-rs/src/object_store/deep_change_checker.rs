@@ -428,7 +428,7 @@ unsafe fn do_check_mixed_for_link(
     let tk = value.w[1] as u32;
     if !crate::table_ref::const_table_ref_bool(cached.cast()) || table_key(table_ref_arrow(cached)) != tk {
         let t = crate::transaction::group_get_table(group, tk);
-        *cached = TRef { ptr: t.table, ver: t.version };
+        *cached = TRef { table: t.table, version: t.version };
     }
     check_row(this, table_ref_deref(cached), key, filtered, depth + 1)
 }
@@ -578,7 +578,7 @@ unsafe fn find_changed_columns(
             let k = v.w[0] as i64;
             let group = table_get_parent_group(table);
             let t = crate::transaction::group_get_table(group, v.w[1] as u32);
-            let target = TRef { ptr: t.table, ver: t.version };
+            let target = TRef { table: t.table, version: t.version };
             find_changed_columns(this, changed, kp, depth, table_ref_deref(&target), &k);
         }
     };

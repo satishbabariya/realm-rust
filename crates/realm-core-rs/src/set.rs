@@ -30,6 +30,10 @@ use crate::table::objects::{
 };
 use crate::table_ref::{table_ref_arrow, table_ref_deref};
 pub(crate) use crate::to_json::mixed_to_json;
+pub use crate::types::TableRef;
+use crate::bplustree::node_set_context_flag as set_context_flag;
+use crate::collection::out_of_bounds;
+use crate::table::columns::get_opposite_table_key as table_get_opposite_table_key;
 
 const _: () = assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0);
 const _: () = assert!(L::SetObjKey_COLLECTION_BASE == 0);
@@ -67,12 +71,6 @@ pub struct ObjLink {
     _pad: u32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    ptr: *mut u8,
-    ver: u64,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -108,18 +106,12 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZN5realm13BPlusTreeBase13bptree_insertEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
     fn bptree_insert(tree: *mut u8, n: usize, f: FunctionRef);
-    #[link_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
-    fn set_context_flag(node: *mut u8, b: bool);
-    #[link_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-    fn out_of_bounds(this: *const u8, msg: *const u8, index: usize, size: usize);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
     fn obj_set_backlink(obj: *const u8, col: u64, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
     fn obj_remove_backlink(obj: *const u8, col: u64, link: ObjLink, state: *mut u8) -> bool;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: u64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
-    fn table_get_opposite_table_key(table: *const u8, col: u64) -> u32;
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     fn group_validate(group: *const u8, link: ObjLink);
 
@@ -214,7 +206,7 @@ unsafe fn table_unchecked(this: *const u8) -> *mut u8 {
     let p = parent(this);
     let f: unsafe extern "C-unwind" fn(*const u8) -> TableRef =
         core::mem::transmute(vfn(p, L::CollectionParent_get_table_VSLOT));
-    f(p).ptr
+    f(p).table
 }
 
 /// `get_obj()`: `m_parent->get_object()`.
@@ -370,12 +362,12 @@ pub unsafe extern "C-unwind" fn clear_repl(this: *const u8, repl: *mut u8) {
 pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64) {
     let origin_table = table_unchecked(this);
     let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(origin_table, col);
+    let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
     obj_set_backlink(parent_obj(this), col, ObjLink { key: target_key, table: target_table_key, _pad: 0 });
     let tree = m_tree(this);
     tree_insert(tree, ndx, target_key, insert_fun_objkey);
     if target_key < -1 {
-        set_context_flag(rd(tree, L::BPlusTreeBase_m_root), true);
+        set_context_flag(rd(tree, L::BPlusTreeBase_m_root), 1);
     }
 }
 
@@ -384,7 +376,7 @@ pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, targ
 pub unsafe extern "C-unwind" fn objkey_do_erase(this: *mut u8, ndx: usize) {
     let origin_table = table_unchecked(this);
     let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(origin_table, col);
+    let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
     let old_key = set_objkey_get(this, ndx);
     let mut state = Cascade::new(old_key);
     let link = ObjLink { key: old_key, table: target_table_key, _pad: 0 };
@@ -406,7 +398,7 @@ pub unsafe extern "C-unwind" fn objkey_do_clear(this: *mut u8) {
         ndx -= 1;
         objkey_do_erase(this, ndx);
     }
-    set_context_flag(rd(m_tree(this), L::BPlusTreeBase_m_root), false);
+    set_context_flag(rd(m_tree(this), L::BPlusTreeBase_m_root), 0);
 }
 
 /// `void Set<ObjKey>::migrate()` (empty)

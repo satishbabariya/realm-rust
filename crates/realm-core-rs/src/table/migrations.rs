@@ -105,7 +105,7 @@ impl Drop for StackDict {
 /// The column keys of `t` (`get_column_keys()`) that `keep` accepts.
 unsafe fn collect(t: *const u8, keep: impl Fn(i64) -> bool) -> OwnedVec<i64> {
     let mut v = OwnedVec::<i64>::new();
-    let cref = crate::table_ref::TableRefRepr { m_table: t as *mut u8, m_instance_version: allocator_get_instance_version(t as *mut u8) };
+    let cref = crate::types::TableRef { table: t as *mut u8, version: allocator_get_instance_version(t as *mut u8) };
     let n = public_column_count(crate::table_ref::const_table_ref_arrow(&cref));
     for i in 0..n {
         let tt = crate::table_ref::const_table_ref_arrow(&cref);

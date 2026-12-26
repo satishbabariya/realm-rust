@@ -521,7 +521,7 @@ pub unsafe extern "C-unwind" fn realm_dictionary_get_linked_object(dict: *mut u8
             dictionary_get_object(o.as_mut_ptr().cast(), coll(dict), k);
             o.assume_init()
         };
-        if o.table.ptr.is_null() {
+        if o.table.table.is_null() {
             return Ptr(core::ptr::null_mut());
         }
         let g = NewGuard::alloc(size_of::<super::list::ObjectWrapper>());

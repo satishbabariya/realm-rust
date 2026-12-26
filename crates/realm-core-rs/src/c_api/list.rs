@@ -647,7 +647,7 @@ pub unsafe extern "C-unwind" fn realm_list_get_linked_object(list: *mut u8, inde
         }
         // SAFETY: `list_get_object` constructed `o`.
         let o = unsafe { o.assume_init() };
-        if o.table.ptr.is_null() && o.table.ver == 0 {
+        if o.table.table.is_null() && o.table.version == 0 {
             return Ptr(core::ptr::null_mut());
         }
         let g = NewGuard::alloc(size_of::<ObjectWrapper>());

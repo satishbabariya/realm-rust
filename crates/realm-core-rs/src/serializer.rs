@@ -16,7 +16,8 @@
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::{operator_new, CxxObj, StdStringObj};
-use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow, TableRefRepr};
+use crate::types::TableRef;
+use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow};
 use crate::to_string::{
     destroy_ostringstream, destroy_stringstream, insert_char, insert_cstr, ostream_insert, ostream_insert_long,
     ostream_insert_ulong, ostringstream_ctor, ostringstream_str, release_ostringstream_buf,
@@ -30,6 +31,14 @@ use crate::mixed::ostream_mixed as ostream_insert_mixed;
 use crate::query_expression::link_map::link_map_description;
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
+use crate::types::MemRef;
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+pub(crate) use crate::obj::get_any as obj_get_any;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::table::objects::{
+    find_backlink_origin as table_find_backlink_origin, get_class_name as table_get_class_name,
+    get_name as table_get_name,
+};
 
 const _: () = assert!(L::SerialisationState_subquery_prefix_list == 0 && L::SerialisationState_group == 24);
 const _: () = assert!(L::ConstTableRef_SIZE == 16 && L::Timestamp_SIZE == 16 && L::ObjectId_SIZE == 12);
@@ -41,12 +50,6 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
 const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MemRef {
-    addr: *mut u8,
-    r#ref: usize,
-}
 
 /// `ClusterNode::State` (returned in memory).
 #[repr(C)]
@@ -61,25 +64,12 @@ const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index 
 extern "C-unwind" {
     #[link_name = "_ZNSolsEi"]
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table20find_backlink_originENS_6ColKeyE"]
-    fn table_find_backlink_origin(ret: *mut u8, t: *const u8, col_key: i64);
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col_key: i64) -> TableRefRepr;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
     #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
-    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut u8, table: TableRefRepr, mem: MemRef, key: i64, index: usize);
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    pub(crate) fn obj_get_any(ret: *mut Mixed, obj: *const u8, col_key: i64);
+    fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, index: usize);
 }
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -823,7 +813,7 @@ unsafe fn table_get_column_name(t: *const u8, col_key: i64) -> StringData {
 /// first of `$x, $y, $z, $a, ..., $w, $xx, ...` that is neither a prefix in
 /// use nor a column name.
 #[export_name = "_ZN5realm4util10serializer18SerialisationState17get_variable_nameB5cxx11ENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRefRepr) -> *mut u8 {
+pub unsafe extern "C-unwind" fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) -> *mut u8 {
     let mut pg = string_guard();
     std_string_from_bytes(pg.ptr(), b"$");
     let guess_prefix = armed(&mut pg);
@@ -873,13 +863,13 @@ const TAIL_FIRST: bool = true;
 /// column name with a backslash before every whitespace character (tab, CR
 /// and LF also become `t`, `r`, `n`).
 #[export_name = "_ZN5realm4util10serializer18SerialisationState15get_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_column_name(ret: *mut u8, this: *mut u8, table: TableRefRepr, col_key: i64) -> *mut u8 {
+pub unsafe extern "C-unwind" fn get_column_name(ret: *mut u8, this: *mut u8, table: TableRef, col_key: i64) -> *mut u8 {
     let col_type = ((col_key as u64 >> 16) & 0x3F) as u32;
     if col_type == L::ColType_BackLink {
         let mut origin = [0u64; L::BacklinkOrigin_SIZE / 8];
         let o = origin.as_mut_ptr().cast::<u8>();
-        table_find_backlink_origin(o, const_table_ref_arrow(&table), col_key);
-        let first = *(o as *const TableRefRepr);
+        table_find_backlink_origin(o.cast(), const_table_ref_arrow(&table), col_key);
+        let first = *(o as *const TableRef);
         let second = *fld::<i64>(o, L::BacklinkOrigin_second);
         let source_table_name = table_get_class_name(const_table_ref_arrow(&first));
         let mut sg = string_guard();
@@ -964,7 +954,7 @@ fn find_ws(s: &[u8], from: usize) -> usize {
 
 /// `std::string SerialisationState::describe_column(ConstTableRef, ColKey)`
 #[export_name = "_ZN5realm4util10serializer18SerialisationState15describe_columnB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn describe_column(ret: *mut u8, this: *mut u8, table: TableRefRepr, col_key: i64) -> *mut u8 {
+pub unsafe extern "C-unwind" fn describe_column(ret: *mut u8, this: *mut u8, table: TableRef, col_key: i64) -> *mut u8 {
     if const_table_ref_bool(&table) && col_key != NULL_COL_KEY {
         let mut dg = string_guard();
         s_init_empty(dg.ptr());
@@ -998,7 +988,7 @@ pub unsafe extern "C-unwind" fn describe_column(ret: *mut u8, this: *mut u8, tab
 
 /// `std::string SerialisationState::get_backlink_column_name(ConstTableRef, ColKey)`
 #[export_name = "_ZN5realm4util10serializer18SerialisationState24get_backlink_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_backlink_column_name(ret: *mut u8, this: *mut u8, from: TableRefRepr, col_key: i64) -> *mut u8 {
+pub unsafe extern "C-unwind" fn get_backlink_column_name(ret: *mut u8, this: *mut u8, from: TableRef, col_key: i64) -> *mut u8 {
     let target_table = table_get_opposite_table(const_table_ref_arrow(&from), col_key);
     let backlink_col = table_get_opposite_column(const_table_ref_arrow(&from), col_key);
     get_column_name(ret, this, target_table, backlink_col)
@@ -1027,7 +1017,7 @@ pub unsafe extern "C-unwind" fn describe_columns(ret: *mut u8, this: *mut u8, li
     }
     let tables = link_map.add(L::LinkMap_m_tables);
     let last = (*fld::<*const u8>(tables, L::StdVector_finish)).sub(L::ConstTableRef_SIZE);
-    let target = *(last as *const TableRefRepr);
+    let target = *(last as *const TableRef);
     if const_table_ref_bool(&target) && target_col_key != NULL_COL_KEY {
         if s_len(desc) != 0 {
             s_append(desc, b".");

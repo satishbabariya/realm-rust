@@ -20,20 +20,13 @@ use crate::abi::array::{
     get_size_from_header, memmove, translate, ArrayPtr, StackArray,
 };
 use crate::abi::layout as L;
+pub use crate::types::BinaryData;
 
 /// `ArrayBlob::max_binary_size` = 0xFFFFF8 - header_size.
 const MAX_BINARY_SIZE: usize = L::ArrayBlob_max_binary_size;
 const _: () = assert!(MAX_BINARY_SIZE == 0xFFFFF8 - 8);
 const _: () = assert!(L::ArrayBlob_SIZE == L::Array_SIZE);
 
-/// `realm::BinaryData` — `{const char* m_data; size_t m_size}`, returned in
-/// `rax:rdx`.
-#[repr(C)]
-pub struct BinaryData {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<BinaryData>() == L::BinaryData_SIZE);
 
 /// The `""` in `return {"", 0};` — any non-null pointer; callers only look at
 /// `is_null()` (pointer == nullptr) and the zero size.

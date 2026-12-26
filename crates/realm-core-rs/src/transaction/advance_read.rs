@@ -12,17 +12,13 @@
 
 use super::{db, fld, log_id, stage, vfn, Rli, RLI_LIVE, STAGE_READING, T_RL};
 use crate::db::txn::db_release_read_lock;
+use crate::db::txn::db_grab_read_lock;
 
 const TRANSACTION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.hpp\0");
 use crate::abi::array::stack_array;
 use crate::abi::layout as L;
 use crate::column_binary::{binary_column_get_at, BinaryData};
 use crate::db::{cat_transaction, db_logger, logger_do_log, p_uint, throw_wrong_transaction_state, would_log, LEVEL_TRACE};
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm2DB14grab_read_lockENS0_12ReadLockInfo4TypeENS_9VersionIDE"]
-    fn db_grab_read_lock(ret: *mut u8, db: *mut u8, ty: u32, version: u64, index: u64) -> *mut u8;
-}
 
 /// `_impl::History` vtable slots.
 const HISTORY_UPDATE_FROM_REF_AND_VERSION: usize = 0x10;
@@ -197,7 +193,7 @@ pub(super) unsafe fn internal_advance_read(
 ) -> bool {
     let dbp = db(this);
     let mut new_read_lock = Rli::new();
-    db_grab_read_lock(new_read_lock.ptr(), dbp, RLI_LIVE, version, index);
+    db_grab_read_lock(new_read_lock.ptr(), dbp, RLI_LIVE as i32, version, index);
     let cur = *fld::<u64>(this, T_RL + L::RLI_m_version);
     if new_read_lock.version() == cur {
         db_release_read_lock(dbp, new_read_lock.ptr());

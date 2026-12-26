@@ -27,23 +27,21 @@ use crate::exceptions::{
 };
 use crate::file::page_size;
 use crate::status::error_info_create;
+pub(crate) use crate::types::ErrorCode;
+use crate::basic_system_errors::make_error_code as make_basic_error_code;
+use crate::encrypted_file_mapping::{
+    encrypted_file_add_mapping as add_mapping, mapping_read_barrier as read_barrier,
+};
 
 const _: () = assert!(L::FileAttributes_SIZE == 16);
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
 
-#[repr(C)]
-pub(crate) struct ErrorCode {
-    pub(crate) value: i32,
-    pub(crate) cat: *const *const usize,
-}
 
 extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn msync(addr: *mut u8, len: usize, flags: i32) -> i32;
     fn __errno_location() -> *mut i32;
-    #[link_name = "_ZN5realm4util5error15make_error_codeENS1_19basic_system_errorsE"]
-    fn make_basic_error_code(err: i32) -> ErrorCode;
     #[link_name = "_ZNSt3_V215system_categoryEv"]
     fn system_category() -> *const *const usize;
     #[link_name = "_ZNSt3_V216generic_categoryEv"]
@@ -67,10 +65,6 @@ extern "C" {
     static TYPEINFO_STD_RUNTIME_ERROR: u8;
 }
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util13EncryptedFile11add_mappingElPvmNS0_4File10AccessModeE"]
-    fn add_mapping(ret: *mut *mut u8, this: *mut u8, offset: i64, addr: *mut u8, size: usize, access: i32);
-    #[link_name = "_ZN5realm4util20EncryptedFileMapping12read_barrierEPKvmb"]
-    fn read_barrier(this: *mut u8, addr: *const u8, size: usize, to_modify: bool);
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
     #[link_name = "_ZN5realm11SystemErrorD1Ev"]
@@ -109,12 +103,12 @@ fn is_mmap_memory_error(err: i32) -> bool {
 /// `std::error_code(value, cat).message()`: the virtual
 /// `error_category::message(int)` (cxx11 ABI), read as bytes.
 pub(crate) unsafe fn error_message(code: &ErrorCode) -> Vec<u8> {
-    let vtable = *code.cat as *const u8;
+    let vtable = *code.category as *const u8;
     let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
         core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
     let mut s = [0u64; L::StdString_SIZE / 8];
     let sp = s.as_mut_ptr().cast::<u8>();
-    f(sp, code.cat, code.value);
+    f(sp, code.category.cast(), code.value);
     let v = std_string_bytes(sp).to_vec();
     std_string_dispose(sp);
     v
@@ -178,13 +172,13 @@ unsafe fn throw_address_space_exhausted(msg: Vec<u8>) -> ! {
 /// the end of the full expression, in reverse order: the formatted string,
 /// then the `message()` string. Then the `SystemError` vptr.
 pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8]) {
-    let code = ErrorCode { value: err_no, cat: generic_category() };
+    let code = ErrorCode { value: err_no, category: generic_category() };
     let mut message = StdStringObj::new();
     let mp = message.ptr();
-    let vtable = *code.cat as *const u8;
+    let vtable = *code.category as *const u8;
     let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
         core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
-    f(mp, code.cat, code.value);
+    f(mp, code.category.cast(), code.value);
     message.constructed(std_string_dispose);
     let values = [printable_str(msg), printable_str(std_string_bytes(mp)), printable_int(err_no as i64)];
     let mut text = StdStringObj::new();
@@ -249,7 +243,7 @@ impl Drop for StatusGuard {
 /// `runtime_error(what + (": " + ec.message()))`, then `_M_code`.
 #[cold]
 pub(crate) unsafe fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
-    let code = ErrorCode { value: err, cat: system_category() };
+    let code = ErrorCode { value: err, category: system_category() };
     let mut text = what.to_vec();
     text.extend_from_slice(b": ");
     text.extend_from_slice(&error_message(&code));
@@ -263,7 +257,7 @@ pub(crate) unsafe fn throw_std_system_error(err: i32, what: &[u8]) -> ! {
     s.destroy();
     *(e as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
     (e.add(L::StdSystemError_code) as *mut i32).write(code.value);
-    (e.add(L::StdSystemError_code + 8) as *mut *const *const usize).write(code.cat);
+    (e.add(L::StdSystemError_code + 8) as *mut *const *const usize).write(code.category);
     pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
 }
 
@@ -441,7 +435,7 @@ pub unsafe extern "C-unwind" fn msync_export(_fd: i32, addr: *mut u8, size: usiz
 /// `void do_encryption_read_barrier(const void*, size_t, EncryptedFileMapping*, bool)`.
 #[export_name = "_ZN5realm4util26do_encryption_read_barrierEPKvmPNS0_20EncryptedFileMappingEb"]
 pub unsafe extern "C-unwind" fn do_encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8, to_modify: i32) {
-    read_barrier(mapping, addr, size, to_modify as u8 != 0)
+    read_barrier(mapping, addr, size, i32::from(to_modify as u8 != 0))
 }
 
 /// `void do_encryption_write_barrier(const void*, size_t, EncryptedFileMapping*)`.

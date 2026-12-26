@@ -18,24 +18,18 @@
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::unicode::std_string_dispose;
+use crate::basic_system_errors::make_error_code as make_basic_system_error_code;
 
 const S: usize = L::StdString_SIZE;
 const FIELDS: usize = 5;
 /// `struct utsname`: six 65-byte fields on Linux/glibc.
 const UTS_LEN: usize = 65;
 
-#[repr(C)]
-struct ErrorCode {
-    value: i32,
-    cat: *const *const usize,
-}
 
 extern "C" {
     fn uname(buf: *mut u8) -> i32;
     fn strlen(s: *const u8) -> usize;
     fn __errno_location() -> *mut i32;
-    #[link_name = "_ZN5realm4util5error15make_error_codeENS1_19basic_system_errorsE"]
-    fn make_basic_system_error_code(err: i32) -> ErrorCode;
     #[link_name = "_ZTVSt12system_error"]
     static VTABLE_STD_SYSTEM_ERROR: [*const u8; 0];
     #[link_name = "_ZTISt12system_error"]
@@ -164,8 +158,8 @@ unsafe fn throw_uname_error(err: i32) -> ! {
     let mut msg = [0u8; S];
     let m = msg.as_mut_ptr();
     let message: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) -> *mut u8 =
-        core::mem::transmute(*(*ec.cat).add(4));
-    message(m, ec.cat, ec.value);
+        core::mem::transmute(*(*ec.category).add(4));
+    message(m, ec.category.cast(), ec.value);
     struct Disp(*mut u8);
     impl Drop for Disp {
         fn drop(&mut self) {
@@ -177,7 +171,7 @@ unsafe fn throw_uname_error(err: i32) -> ! {
     drop(d);
     *(e as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
     (e.add(L::StdSystemError_code) as *mut i32).write(ec.value);
-    (e.add(L::StdSystemError_code + 8) as *mut *const *const usize).write(ec.cat);
+    (e.add(L::StdSystemError_code + 8) as *mut *const *const usize).write(ec.category);
     pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
 }
 

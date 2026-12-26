@@ -99,9 +99,9 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
 /// A `DummyParent(other.get_table(), ref)` on the stack.
 struct Dummy([u64; DP_WORDS], bool);
 impl Dummy {
-    unsafe fn new(t: TRef, r: usize) -> Self {
+    unsafe fn new(t: TableRef, r: usize) -> Self {
         let mut d = Dummy([0; DP_WORDS], false);
-        dummy_parent_c1(d.0.as_mut_ptr().cast(), t.ptr, t.ver, r);
+        dummy_parent_c1(d.0.as_mut_ptr().cast(), t.table, t.version, r);
         d.1 = true;
         d
     }
@@ -254,7 +254,7 @@ pub unsafe extern "C-unwind" fn compare_dict_in_mixed(this: *const Obj, val1: *m
 pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> bool {
     // for (auto ck : m_table->get_column_keys())
     let t = tarrow(this);
-    let ct = TRef { ptr: t, ver: allocator_get_instance_version(t) };
+    let ct = TableRef { table: t, version: allocator_get_instance_version(t) };
     let n = *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns);
     for pos in 0..n {
         let ck = if pos < *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns) {

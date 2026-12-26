@@ -48,7 +48,7 @@ use crate::abi::layout as L;
 use crate::array_backlink::BTree;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_new;
-use crate::unicode::StringDataV as StringData;
+use crate::types::StringData as StringData;
 use core::ptr::null_mut;
 
 pub(crate) use column::ClusterColumn;

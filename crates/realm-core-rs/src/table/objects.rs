@@ -76,7 +76,7 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm9GlobalKeyC1ENS_5MixedE"]
     fn global_key_from_mixed(this: *mut GKey, pk: Mixed);
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_c1(this: *mut u8, table: TRef, tv: *mut u8);
+    fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_tree_insert_and_rebalance(insert_left: bool, node: *mut u8, parent: *mut u8, header: *mut u8);
     #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
@@ -112,7 +112,7 @@ pub(crate) unsafe fn tree_try_get_obj(tree: *const u8, key: i64) -> Obj {
     let mut obj = Obj::null();
     if st.index != usize::MAX {
         let tr = tree_get_table_ref(tree);
-        crate::obj::ctor_c1(&mut obj, tr.ptr as *mut u8, tr.ver, st.mem_addr, st.mem_ref, key, st.index);
+        crate::obj::ctor_c1(&mut obj, tr.table as *mut u8, tr.version, st.mem_addr, st.mem_ref, key, st.index);
     }
     obj
 }
@@ -1116,7 +1116,7 @@ pub unsafe extern "C-unwind" fn contains_unique_values(t: *const u8, col: i64) -
     }
     // TableView tv = where().find_all(); tv.distinct(col);
     let mut q = crate::cxx::CxxObj::<{ L::Query_SIZE / 8 }>::new();
-    query_c1(q.ptr(), rd::<TRef>(t, OWN_REF), core::ptr::null_mut());
+    query_c1(q.ptr(), rd::<TableRef>(t, OWN_REF), core::ptr::null_mut());
     q.constructed(query_d1_shim);
     let mut tv = crate::cxx::CxxObj::<{ L::TableView_SIZE / 8 }>::new();
     query_find_all(tv.ptr(), q.ptr(), usize::MAX);
@@ -1179,7 +1179,7 @@ pub unsafe extern "C-unwind" fn validate_primary_column(t: *mut u8) {
 /// `std::optional<BacklinkOrigin>` {ConstTableRef, ColKey; engaged} (32 bytes).
 #[repr(C)]
 pub(crate) struct OptBacklinkOrigin {
-    table: TRef,
+    table: TableRef,
     col: i64,
     engaged: bool,
     _pad: [u8; 7],
@@ -1198,10 +1198,10 @@ pub unsafe extern "C-unwind" fn find_backlink_origin(ret: *mut OptBacklinkOrigin
     let g = get_parent_group(t);
     if !g.is_null() {
         // try { group->get_table(key) } catch (...) {}
-        let mut r = TRef { ptr: core::ptr::null_mut(), ver: 0 };
+        let mut r = TableRef { table: core::ptr::null_mut(), version: 0 };
         let caught = crate::cxx::try_catch_all(|| {
             let tr = crate::transaction::group_get_table(g, linked_table_key);
-            r = TRef { ptr: tr.table, ver: tr.version };
+            r = TableRef { table: tr.table, version: tr.version };
         });
         if !caught {
             *ret = OptBacklinkOrigin { table: r, col: linked_column_key, engaged: true, _pad: [0; 7] };
@@ -1375,7 +1375,7 @@ impl OptBacklinkOrigin {
         self.engaged = false;
     }
     /// `ret = BacklinkOrigin{{table, col}};`
-    pub(crate) fn set(&mut self, table: TRef, col: i64) {
+    pub(crate) fn set(&mut self, table: TableRef, col: i64) {
         *self = OptBacklinkOrigin { table, col, engaged: true, _pad: [0; 7] };
     }
 }

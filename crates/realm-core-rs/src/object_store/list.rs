@@ -458,7 +458,7 @@ pub unsafe extern "C-unwind" fn list_get_object(ret: *mut Obj, this: *mut u8, nd
 pub unsafe extern "C-unwind" fn list_eq(this: *const u8, rgt: *const u8) -> bool {
     let r = cb_get_obj(base(rgt)) as *const Obj;
     let l = cb_get_obj(base(this)) as *const Obj;
-    if (*l).table.ver != (*r).table.ver || (*l).table.ptr != (*r).table.ptr {
+    if (*l).table.version != (*r).table.version || (*l).table.table != (*r).table.table {
         return false;
     }
     let r = cb_get_obj(base(rgt)) as *const Obj;

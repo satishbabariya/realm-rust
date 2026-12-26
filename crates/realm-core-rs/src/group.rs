@@ -56,6 +56,18 @@ use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
     table_ref_deref,
 };
+use crate::alloc_slab::slab_alloc_detach as slab_detach;
+use crate::cluster::cluster_tree_get;
+use crate::cluster_tree::{
+    tree_get_table_ref as cluster_tree_get_table_ref, tree_try_get as cluster_tree_try_get,
+};
+use crate::table::columns::{
+    do_insert_root_column as table_do_insert_root_column,
+    generate_col_key as table_generate_col_key,
+};
+use crate::table::misc::{detach as table_detach, do_set_table_type as table_do_set_table_type};
+use crate::table::objects::{begin as table_begin, end as table_end, get_name as table_get_name};
+use crate::to_string::format as util_format;
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -426,7 +438,7 @@ pub unsafe extern "C" fn default_table_writer_d0(this: *mut u8) {
 
 use crate::abi::array::{construct_array_at, create_static, stack_array, ArrayPtr};
 use crate::cxx::{operator_new, PendingException};
-use crate::table_ref::TableRefRepr as TableRef;
+use crate::types::TableRef as TableRef;
 
 extern "C" {
     fn pthread_mutex_lock(m: *mut u8) -> i32;
@@ -441,30 +453,8 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
     fn table_init(this: *mut u8, r#ref: usize, parent: *mut u8, ndx: usize, writable: bool, frozen: bool);
-    #[link_name = "_ZN5realm5Table6detachENS0_15LifeCycleCookieE"]
-    fn table_detach(this: *mut u8, cookie: i32);
-    #[link_name = "_ZN5realm5Table17do_set_table_typeENS0_4TypeE"]
-    fn table_do_set_table_type(this: *mut u8, t: i32);
-    #[link_name = "_ZN5realm5Table16generate_col_keyENS_10ColumnTypeENS_14ColumnAttrMaskE"]
-    fn table_generate_col_key(this: *mut u8, ty: i32, attr: i32) -> i64;
-    #[link_name = "_ZN5realm5Table21do_insert_root_columnENS_6ColKeyENS_10ColumnTypeENS_10StringDataENS_8DataTypeE"]
-    fn table_do_insert_root_column(this: *mut u8, col: i64, ty: i32, name: StringData, key_type: i32) -> i64;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(this: *const u8) -> StringData;
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *mut u8) -> u64;
-
-
-    #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-    fn cluster_tree_get(ret: *mut u8, ct: *const u8, key: i64);
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
-    fn cluster_tree_try_get(ret: *mut u8, ct: *const u8, key: i64);
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(ct: *const u8) -> TableRef;
-
-    #[link_name = "_ZN5realm9SlabAlloc6detachEb"]
-    fn slab_detach(this: *mut u8, keep_file_open: bool);
 }
 
 use crate::array_string_short::{find_first as ass_find_first, insert as ass_insert, set as ass_set, StringData};
@@ -1099,7 +1089,7 @@ pub unsafe extern "C" fn group_d1(this: *mut u8) {
         group_detach(this);
         let la = *fld::<*mut u8>(this, L::Group_m_local_alloc);
         if !la.is_null() {
-            slab_detach(la, false);
+            slab_detach(la, 0);
         }
     }
     destroy_members(this);
@@ -1290,7 +1280,7 @@ pub unsafe extern "C-unwind" fn detach_table_accessors(this: *mut u8) {
     while p != end {
         let t = *p;
         if !t.is_null() {
-            table_detach(t, L::Table_cookie_transaction_ended as i32);
+            table_detach(t, L::Table_cookie_transaction_ended as u32);
             recycle_table_accessor(this, t);
             *p = ptr::null_mut();
         }
@@ -1374,7 +1364,7 @@ pub unsafe extern "C-unwind" fn group_attach(
         let back = v_finish::<*mut u8>(acc).sub(1);
         let t = *back;
         if !t.is_null() {
-            table_detach(t, L::Table_cookie_void as i32);
+            table_detach(t, L::Table_cookie_void as u32);
             recycle_table_accessor(this, t);
         }
         *fld::<*mut *mut u8>(acc, 8) = back;
@@ -1633,7 +1623,7 @@ pub unsafe extern "C-unwind" fn refresh_dirty_accessors(this: *mut u8) {
             if same_table {
                 table_refresh_accessor_tree(t);
             } else {
-                table_detach(t, L::Table_cookie_removed as i32);
+                table_detach(t, L::Table_cookie_removed as u32);
                 recycle_table_accessor(this, t);
                 *v_start::<*mut u8>(acc).add(i) = ptr::null_mut();
             }
@@ -1645,11 +1635,6 @@ pub unsafe extern "C-unwind" fn refresh_dirty_accessors(this: *mut u8) {
 // ---------------------------------------------------------------------------
 // Adding, removing and renaming tables
 // ---------------------------------------------------------------------------
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-}
 
 /// `util::format(fmt, StringData)` into the (unconstructed) string `out`;
 /// the `Printable` is built by its out-of-line constructor, as in C++.
@@ -1699,7 +1684,7 @@ unsafe fn check_table_name_uniqueness(g: *const u8, name: StringData) {
 /// `TableRef(table, table->m_alloc.get_instance_version())`
 #[inline]
 unsafe fn table_ref_of(t: *mut u8) -> TableRef {
-    TableRef { m_table: t, m_instance_version: allocator_get_instance_version(t) }
+    TableRef { table: t, version: allocator_get_instance_version(t) }
 }
 
 /// `TableRef Group::get_table(TableKey) const` (inline): `check_attached()`,
@@ -1729,7 +1714,7 @@ pub unsafe extern "C-unwind" fn add_table_with_primary_key(
     check_table_name_uniqueness(this, name);
     let table = do_add_table(this, name, table_type, (false) as u32);
     let attr = (nullable as i32) << 4; // col_attr_Nullable
-    let pk_col = table_generate_col_key(table, pk_type, attr);
+    let pk_col = table_generate_col_key(table, pk_type, attr as u32);
     table_do_insert_root_column(table, pk_col, pk_type, pk_name, 0);
     table_do_set_primary_key_column(table, pk_col);
     let repl = *get_repl(this);
@@ -1803,7 +1788,7 @@ pub unsafe extern "C-unwind" fn do_add_table(this: *mut u8, name: StringData, ta
     *fld::<i32>(this, L::Group_m_num_tables) += 1;
 
     let table = create_table_accessor(this, j as usize);
-    table_do_set_table_type(table, table_type);
+    table_do_set_table_type(table, table_type as u32);
     table
 }
 
@@ -1886,9 +1871,9 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
     acc_store(this, table_ndx, ptr::null_mut());
     *fld::<i32>(this, L::Group_m_num_tables) -= 1;
 
-    table_detach(table_ref_arrow(&table), L::Table_cookie_removed as i32);
+    table_detach(table_ref_arrow(&table), L::Table_cookie_removed as u32);
     crate::abi::array::destroy_deep_ref(r#ref, alloc(this));
-    recycle_table_accessor(this, table.m_table);
+    recycle_table_accessor(this, table.table);
 }
 
 /// `void Group::rename_table(StringData name, StringData new_name, bool)`
@@ -1980,7 +1965,7 @@ pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, obj_
     let tr = cluster_tree_get_table_ref(ct);
     let mem_addr = state[L::ClusterNodeState_mem / 8] as *mut u8;
     let mem_ref = state[L::ClusterNodeState_mem / 8 + 1] as usize;
-    obj_c1(ret.cast(), tr.m_table, tr.m_instance_version, mem_addr, mem_ref, obj_key, index as usize);
+    obj_c1(ret.cast(), tr.table, tr.version, mem_addr, mem_ref, obj_key, index as usize);
     ret
 }
 
@@ -2167,7 +2152,7 @@ pub unsafe extern "C-unwind" fn read_only_version_check(alloc: *mut u8, top_ref:
 struct SlabDetachGuard(*mut u8);
 impl Drop for SlabDetachGuard {
     fn drop(&mut self) {
-        unsafe { slab_detach(self.0, false) }
+        unsafe { slab_detach(self.0, 0) }
     }
 }
 
@@ -2431,7 +2416,7 @@ pub unsafe extern "C-unwind" fn group_eq(this: *mut u8, g: *mut u8) -> bool {
         // g.get_table(table_name)
         check_attached(g);
         let t2 = do_get_table_by_name(g, table_name.data, table_name.size);
-        let table_2 = if t2.is_null() { TableRef { m_table: ptr::null_mut(), m_instance_version: 0 } } else { table_ref_of(t2) };
+        let table_2 = if t2.is_null() { TableRef { table: ptr::null_mut(), version: 0 } } else { table_ref_of(t2) };
         if !const_table_ref_bool(&table_2) {
             return false;
         }
@@ -3351,10 +3336,6 @@ pub unsafe extern "C-unwind" fn advance_transact(this: *mut u8, new_top_ref: usi
 // ---------------------------------------------------------------------------
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table5beginEv"]
-    fn table_begin(ret: *mut u8, t: *const u8);
-    #[link_name = "_ZNK5realm5Table3endEv"]
-    fn table_end(ret: *mut u8, t: *const u8);
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
@@ -3439,7 +3420,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
     pk_table_ptr: *mut u8,
     pk_table_version: u64,
 ) -> *mut u8 {
-    let pk_table = TableRef { m_table: pk_table_ptr, m_instance_version: pk_table_version };
+    let pk_table = TableRef { table: pk_table_ptr, version: pk_table_version };
     // std::map<TableRef, ColKey> ret;
     let header = ret.add(L::RbTree_header);
     *(header.add(L::RbNode_color) as *mut i32) = L::RbNode_red;
@@ -3504,7 +3485,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         check_attached(this);
         let tp = do_get_table_by_name(this, name.data(), name.len());
         let table_ref = if tp.is_null() {
-            TableRef { m_table: core::ptr::null_mut(), m_instance_version: 0 }
+            TableRef { table: core::ptr::null_mut(), version: 0 }
         } else {
             table_ref_of(tp)
         };
@@ -3515,12 +3496,12 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         let k_less = |n: *mut u8| -> bool {
             let nk = *(n.add(L::RbNode_value) as *const *mut u8);
             let nv = *(n.add(L::RbNode_value + 8) as *const u64);
-            (table_ref.m_table as usize, table_ref.m_instance_version) < (nk as usize, nv)
+            (table_ref.table as usize, table_ref.version) < (nk as usize, nv)
         };
         let node_less = |n: *mut u8| -> bool {
             let nk = *(n.add(L::RbNode_value) as *const *mut u8);
             let nv = *(n.add(L::RbNode_value + 8) as *const u64);
-            (nk as usize, nv) < (table_ref.m_table as usize, table_ref.m_instance_version)
+            (nk as usize, nv) < (table_ref.table as usize, table_ref.version)
         };
         let mut x = *(header.add(L::RbNode_parent) as *const *mut u8);
         let mut y = header;
@@ -3534,8 +3515,8 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         }
         if y == header || k_less(y) {
             let z = operator_new(PK_MAP_NODE_SIZE);
-            *(z.add(L::RbNode_value) as *mut *mut u8) = table_ref.m_table;
-            *(z.add(L::RbNode_value + 8) as *mut u64) = table_ref.m_instance_version;
+            *(z.add(L::RbNode_value) as *mut *mut u8) = table_ref.table;
+            *(z.add(L::RbNode_value + 8) as *mut u64) = table_ref.version;
             *(z.add(L::RbNode_value + 16) as *mut i64) = pk_col;
             // The unique slot of a new key (same as the hint position).
             let mut x = *(header.add(L::RbNode_parent) as *const *mut u8);

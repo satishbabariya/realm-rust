@@ -12,6 +12,8 @@ use crate::collection::collection_d2;
 use crate::collection_parent::collection_parent_d2;
 use crate::exceptions::invalid_argument_c1;
 use crate::obj::{build_index as obj_build_index, ctor_c1 as obj_c1, get_alloc as obj_get_alloc};
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::obj::get_any as obj_get_any;
 
 /// `realm::ClusterColumn`
 #[repr(C)]
@@ -60,17 +62,8 @@ pub(super) type Obj = [u64; OBJ_WORDS];
 /// The bytes `CollectionBaseImpl::set_owner` copies into `m_obj_mem`.
 const OBJ_COPY_BYTES: usize = 0x3d;
 
-#[repr(C)]
-struct TableRef {
-    table: *mut u8,
-    version: u64,
-}
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut Mixed, obj: *const u8, col: i64);
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_release(cb: *mut u8);
 }

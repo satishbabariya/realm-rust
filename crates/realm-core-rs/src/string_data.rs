@@ -13,16 +13,12 @@
 //! Only `operator new` / `delete` are referenced (the matcher's two
 //! `std::vector<size_t>`); under `cargo test` they fall back to `malloc`.
 
-/// `realm::StringData` as passed by const reference: `{const char* m_data; size_t m_size}`.
-#[repr(C)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
-}
+
+pub use crate::types::StringData;
 
 impl StringData {
     #[inline(always)]
-    unsafe fn at(&self, i: usize) -> u8 {
+    pub(crate) unsafe fn at(&self, i: usize) -> u8 {
         *self.data.add(i)
     }
 }

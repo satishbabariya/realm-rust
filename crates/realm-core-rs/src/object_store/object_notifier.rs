@@ -319,7 +319,7 @@ pub unsafe extern "C-unwind" fn object_notifier_run(this: *mut u8) {
     let modifications = f::<IndexSet>(this, CN_CHANGE_MODIFICATIONS);
     if !index_set_contains(modifications, 0) && any_callbacks_filtered(this) {
         let mut checker = Checker(core::ptr::null_mut());
-        let t = TableRefRepr { m_table: *f::<*mut u8>(this, ON_TABLE), m_instance_version: *f::<u64>(this, ON_TABLE + 8) };
+        let t = TableRefRepr { table: *f::<*mut u8>(this, ON_TABLE), version: *f::<u64>(this, ON_TABLE + 8) };
         get_object_modification_checker(&mut checker.0, this, info, t);
         let mut k = *f::<i64>(this, ON_OBJ_KEY);
         let mut changed = ColVec { b: core::ptr::null_mut(), e: core::ptr::null_mut(), c: core::ptr::null_mut() };

@@ -13,19 +13,9 @@
 //! through object-store's dictionary.o. The unwind probe checks it.
 
 use crate::abi::layout as L;
+pub use crate::types::BinaryData;
+use crate::array_binary::get_at as array_binary_get_at;
 
-/// `BinaryData` returned in RAX (data) / RDX (size).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct BinaryData {
-    pub(crate) data: *const u8,
-    pub(crate) size: usize,
-}
-
-extern "C" {
-    #[link_name = "_ZNK5realm11ArrayBinary6get_atEmRm"]
-    fn array_binary_get_at(arr: *const u8, ndx: usize, pos: *mut usize) -> BinaryData;
-}
 
 const _: () = assert!(L::BPlusTreeBinary_LeafNode_NODE_BASE == 0);
 

@@ -16,6 +16,7 @@
 use super::M;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
+pub(crate) use crate::types::StringData as Str;
 
 const _: () = assert!(L::Timestamp_SIZE == 16 && L::Timestamp_m_nanoseconds == 8 && L::Timestamp_m_is_null == 12);
 const _: () = assert!(L::ObjectId_SIZE == 12 && L::UUID_SIZE == 16 && L::OPTIONAL_UUID_SIZE == 17);
@@ -74,15 +75,6 @@ pub(crate) struct OptUuid {
     pub v: Uuid,
     pub e: bool,
 }
-/// `ObjLink`
-/// `StringData` / `BinaryData`: `{data, size}`, in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Str {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<Str>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Link {
@@ -1358,4 +1350,4 @@ impl Elem for MixE {
         Some(Agg::M(*v))
     }
 }
-crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Ts, Oid, OptOid, Uuid, OptUuid, Str, Link);
+crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Ts, Oid, OptOid, Uuid, OptUuid, Link);

@@ -17,6 +17,7 @@ use crate::table::objects::{
     create_linked_object as table_create_linked_object, create_object as table_create_object,
 };
 use crate::table_ref::table_ref_deref;
+use crate::obj::get_target_table as obj_get_target_table;
 
 // ---------------------------------------------------------------------------
 // StableIndex
@@ -760,8 +761,6 @@ pub unsafe extern "C-unwind" fn clone_collection(ret: *mut [*mut u8; 2], this: *
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, g: *mut u8, link: ObjLink) -> *mut u8;
 }
@@ -770,7 +769,7 @@ extern "C-unwind" {
 #[export_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]
 pub unsafe extern "C-unwind" fn create_and_insert_linked_object(ret: *mut u8, this: *mut u8, key: Mixed) -> *mut u8 {
     // get_target_table() = get_obj().get_target_table(m_col_key)
-    let tr = obj_get_target_table(this.add(OBJ), col_key(this));
+    let tr = obj_get_target_table(this.add(OBJ).cast(), col_key(this));
     let t = table_ref_deref((&raw const tr).cast());
     if rd::<u8>(t, L::Table_m_table_type) == L::Table_Type_Embedded as u8 {
         table_create_linked_object(ret.cast(), t);

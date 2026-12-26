@@ -21,11 +21,8 @@ use crate::abi::array::{get_size_from_header, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use crate::terminate::terminate as util_terminate;
+use crate::file_mapper::do_encryption_read_barrier;
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util26do_encryption_read_barrierEPKvmPNS0_20EncryptedFileMappingEb"]
-    fn do_encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8, to_modify: bool);
-}
 extern "C" {
     #[link_name = "_ZTISt9bad_alloc"]
     static TYPEINFO_BAD_ALLOC: u8;
@@ -59,7 +56,7 @@ unsafe fn throw_bad_alloc() -> ! {
 #[inline]
 unsafe fn encryption_read_barrier(addr: *const u8, size: usize, mapping: *mut u8) {
     if !mapping.is_null() {
-        do_encryption_read_barrier(addr, size, mapping, false);
+        do_encryption_read_barrier(addr, size, mapping, 0);
     }
 }
 

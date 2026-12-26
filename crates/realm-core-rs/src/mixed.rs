@@ -41,11 +41,16 @@ use crate::to_string::{
     stringstream_str, Ostream, OSTRINGSTREAM_WORDS, STRINGSTREAM_WORDS,
 };
 use crate::serializer::{s_append, s_bytes};
-use crate::unicode::{std_string_dispose, std_string_from_bytes, StringDataV};
+use crate::types::StringData;
+use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::query_value::ctor_attributes_c1 as type_of_value_ctor;
 use crate::serializer::timestamp_to_string;
 use crate::table_ref::table_ref_arrow;
 use crate::terminate::terminate as util_terminate;
+use crate::serializer::{
+    print_value_binary, print_value_obj_key, print_value_object_id, print_value_string,
+    print_value_timestamp, print_value_uuid,
+};
 
 const _: () = assert!(L::Mixed_SIZE == 24 && L::Mixed_m_type == 0 && L::Mixed_int_val == 8);
 const _: () = assert!(L::Obj_m_table == 0 && L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
@@ -90,21 +95,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(msg: *const u8) -> !;
-
-    // util::serializer::print_value<T>(T) -> std::string (sret). Every T here is
-    // trivially copyable and at most 16 bytes, so it travels in rsi[:rdx].
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_10StringDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_string(ret: *mut u8, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_10BinaryDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_binary(ret: *mut u8, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_9TimestampEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64);
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_8ObjectIdEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_object_id(ret: *mut u8, w0: u64, w1: u64);
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_6ObjKeyEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_obj_key(ret: *mut u8, key: i64);
-    #[link_name = "_ZN5realm4util10serializer11print_valueINS_4UUIDEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
-    fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64);
 }
 
 /// `__FILE__` of mixed.cpp as the oracle was compiled.
@@ -611,19 +601,19 @@ pub unsafe extern "C" fn export_to_decimal(this: *const Mixed) -> Decimal128 {
 
 /// String or Binary as `{data, size}`, else a null `StringData`/`BinaryData`.
 #[export_name = "_ZNK5realm5Mixed14export_to_typeINS_10StringDataEEET_v"]
-pub unsafe extern "C" fn export_to_string(this: *const Mixed) -> StringDataV {
+pub unsafe extern "C" fn export_to_string(this: *const Mixed) -> StringData {
     export_to_data(&*this)
 }
 #[export_name = "_ZNK5realm5Mixed14export_to_typeINS_10BinaryDataEEET_v"]
-pub unsafe extern "C" fn export_to_binary(this: *const Mixed) -> StringDataV {
+pub unsafe extern "C" fn export_to_binary(this: *const Mixed) -> StringData {
     export_to_data(&*this)
 }
-fn export_to_data(m: &Mixed) -> StringDataV {
+fn export_to_data(m: &Mixed) -> StringData {
     if is_type(m, T_STRING) || is_type(m, T_BINARY) {
         let (data, size) = data_val(m);
-        return StringDataV { data, size };
+        return StringData { data, size };
     }
-    StringDataV { data: core::ptr::null(), size: 0 }
+    StringData { data: core::ptr::null(), size: 0 }
 }
 
 // --- get<std::optional<T>> ----------------------------------------------------
@@ -864,18 +854,18 @@ pub unsafe extern "C" fn hash(this: *const Mixed) -> usize {
 
 // --- get_index_data -------------------------------------------------------------
 
-unsafe fn index_int(buffer: *mut [u8; 16], i: i64) -> StringDataV {
+unsafe fn index_int(buffer: *mut [u8; 16], i: i64) -> StringData {
     let b = buffer as *mut u8;
     core::ptr::copy_nonoverlapping(i.to_ne_bytes().as_ptr(), b, 8);
-    StringDataV { data: b, size: 8 }
+    StringData { data: b, size: 8 }
 }
 
 /// `StringData Mixed::get_index_data(std::array<char, 16>&) const noexcept`
 #[export_name = "_ZNK5realm5Mixed14get_index_dataERSt5arrayIcLm16EE"]
-pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16]) -> StringDataV {
+pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16]) -> StringData {
     let m = &*this;
     if is_null(m) {
-        return StringDataV { data: core::ptr::null(), size: 0 };
+        return StringData { data: core::ptr::null(), size: 0 };
     }
     let b = buffer as *mut u8;
     let ty = get_type(m);
@@ -889,7 +879,7 @@ pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16
                 return index_int(buffer, i as i64);
             }
             core::ptr::copy_nonoverlapping(val(m), b, 4);
-            return StringDataV { data: b, size: 4 };
+            return StringData { data: b, size: 4 };
         }
         T_DOUBLE => {
             let v = double_val(m);
@@ -898,21 +888,21 @@ pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16
                 return index_int(buffer, i as i64);
             }
             core::ptr::copy_nonoverlapping(val(m), b, 8);
-            return StringDataV { data: b, size: 8 };
+            return StringData { data: b, size: 8 };
         }
         T_STRING | T_BINARY => {
             let (data, size) = data_val(m);
-            return StringDataV { data, size };
+            return StringData { data, size };
         }
         T_TIMESTAMP => {
             let (s, ns) = timestamp(m);
             core::ptr::copy_nonoverlapping(s.to_ne_bytes().as_ptr(), b, 8);
             core::ptr::copy_nonoverlapping(ns.to_ne_bytes().as_ptr(), b.add(8), 4);
-            return StringDataV { data: b, size: 12 };
+            return StringData { data: b, size: 12 };
         }
         T_OBJECTID => {
             core::ptr::copy_nonoverlapping(val(m), b, 12);
-            return StringDataV { data: b, size: 12 };
+            return StringData { data: b, size: 12 };
         }
         T_DECIMAL => {
             let v = decimal_val(m);
@@ -921,25 +911,25 @@ pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16
                 return index_int(buffer, i);
             }
             core::ptr::copy_nonoverlapping(val(m), b, 16);
-            return StringDataV { data: b, size: 16 };
+            return StringData { data: b, size: 16 };
         }
         T_UUID => {
             core::ptr::copy_nonoverlapping(val(m), b, 16);
-            return StringDataV { data: b, size: 16 };
+            return StringData { data: b, size: 16 };
         }
         T_TYPEDLINK => {
             let (k2, k1) = link(m);
             core::ptr::copy_nonoverlapping(k1.to_ne_bytes().as_ptr(), b, 4);
             core::ptr::copy_nonoverlapping(k2.to_ne_bytes().as_ptr(), b.add(4), 8);
-            return StringDataV { data: b, size: 12 };
+            return StringData { data: b, size: 12 };
         }
         T_MIXED | T_LINK => {}
         _ => {
             if ty == T_DICTIONARY {
-                return StringDataV { data: b"__Dictionary__\0".as_ptr(), size: 14 };
+                return StringData { data: b"__Dictionary__\0".as_ptr(), size: 14 };
             }
             if ty == T_LIST {
-                return StringDataV { data: b"__List__\0".as_ptr(), size: 8 };
+                return StringData { data: b"__List__\0".as_ptr(), size: 8 };
             }
         }
     }

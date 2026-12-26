@@ -14,7 +14,8 @@
 use crate::abi::layout as L;
 use crate::array_timestamp::Timestamp;
 use crate::string_data::murmur2_or_cityhash;
-use crate::unicode::{std_string_from_bytes, StringDataV};
+use crate::types::StringData;
+use crate::unicode::std_string_from_bytes;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
@@ -66,14 +67,14 @@ static HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 /// `static bool ObjectId::is_valid_str(StringData str) noexcept`. `std::isxdigit`
 /// in the "C" locale, which the trace runner never changes, is ASCII hex.
 #[export_name = "_ZN5realm8ObjectId12is_valid_strENS_10StringDataE"]
-pub unsafe extern "C" fn is_valid_str(s: StringDataV) -> bool {
+pub unsafe extern "C" fn is_valid_str(s: StringData) -> bool {
     s.size == 24 && (0..s.size).all(|i| (*s.data.add(i)).is_ascii_hexdigit())
 }
 
 /// `ObjectId::ObjectId(StringData init) noexcept`. Each byte comes from `strtol`
 /// on a NUL-terminated pair of characters. Calling libc's strtol directly keeps
 /// its behaviour on input the (compiled-out) assert would have rejected.
-unsafe fn ctor_from_string(this: *mut ObjectIdV, init: StringDataV) {
+unsafe fn ctor_from_string(this: *mut ObjectIdV, init: StringData) {
     let mut buf = [0u8; 3];
     let mut j = 0usize;
     for i in 0..12 {
@@ -86,12 +87,12 @@ unsafe fn ctor_from_string(this: *mut ObjectIdV, init: StringDataV) {
 }
 
 #[export_name = "_ZN5realm8ObjectIdC1ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_from_string_c1(this: *mut ObjectIdV, init: StringDataV) {
+pub unsafe extern "C" fn ctor_from_string_c1(this: *mut ObjectIdV, init: StringData) {
     ctor_from_string(this, init)
 }
 
 #[export_name = "_ZN5realm8ObjectIdC2ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_from_string_c2(this: *mut ObjectIdV, init: StringDataV) {
+pub unsafe extern "C" fn ctor_from_string_c2(this: *mut ObjectIdV, init: StringData) {
     ctor_from_string(this, init)
 }
 

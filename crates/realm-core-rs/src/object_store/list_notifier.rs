@@ -186,7 +186,7 @@ pub(super) unsafe fn cb_is_attached(c: *const u8) -> bool {
 /// `get_table()` (inline): a copy of `get_obj().get_table()`.
 pub(super) unsafe fn cb_get_table(c: *const u8) -> TableRefRepr {
     let obj = cb_get_obj(c) as *const TableRefRepr;
-    TableRefRepr { m_table: (*obj).m_table, m_instance_version: (*obj).m_instance_version }
+    TableRefRepr { table: (*obj).table, version: (*obj).version }
 }
 /// `get_table()->get_key()`
 pub(super) unsafe fn cb_table_key(c: *const u8) -> u32 {
@@ -392,7 +392,7 @@ pub unsafe extern "C-unwind" fn list_notifier_attach(this: *mut u8, src: *const 
     let tr = *f::<*mut u8>(this, CN_TRANSACTION);
     let key = cb_table_key(src);
     let t = group_get_table(tr, key);
-    let tref = TableRefRepr { m_table: t.table, m_instance_version: t.version };
+    let tref = TableRefRepr { table: t.table, version: t.version };
     let tree = table_ref_arrow(&tref).add(L::Table_m_clusters);
     let mut obj = [0u64; L::Obj_SIZE / 8];
     try_get_obj(obj.as_mut_ptr().cast(), tree, cb_owner_key(src));

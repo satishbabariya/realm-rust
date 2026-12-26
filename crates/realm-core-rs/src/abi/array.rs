@@ -46,6 +46,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::format::HEADER_SIZE;
 pub(crate) use crate::node::node_alloc;
+pub use crate::types::MemRef;
 
 /// Itanium pointer-to-member-function as stored in an object: `{ptr, this
 /// adjustment}`. An odd `ptr` means virtual (vtable byte offset + 1).
@@ -107,13 +108,6 @@ const _: () = {
 #[repr(transparent)]
 pub struct ArrayPtr(pub *mut u8);
 
-/// `realm::MemRef` — two words, trivially copyable, passed in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MemRef {
-    pub addr: *mut u8,
-    pub r#ref: usize,
-}
 const _: () = assert!(size_of::<MemRef>() == L::MemRef_SIZE);
 
 extern "C" {

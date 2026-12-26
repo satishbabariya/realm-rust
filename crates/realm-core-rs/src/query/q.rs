@@ -724,7 +724,7 @@ pub unsafe extern "C-unwind" fn query_c1_expr(q: *mut u8, expr: *mut *mut u8) {
 /// `void Query::set_table(TableRef tr)`
 pub(crate) unsafe fn set_table(q: *mut u8, t: TableRefRepr) {
     let cur = table(q);
-    if t.m_table == cur.m_table && t.m_instance_version == cur.m_instance_version {
+    if t.table == cur.table && t.version == cur.version {
         return;
     }
     let tp = crate::table_ref::table_ref_arrow(&t);

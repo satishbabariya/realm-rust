@@ -418,7 +418,7 @@ unsafe extern "C-unwind" fn embed_cb(obj: *mut u8, cluster: *const u8) -> i32 {
             let source_col = get_opposite_column(t, col);
             if col_type(source_col) == COL_TYPE_MIXED {
                 let source_table = get_opposite_table(t, col);
-                let st = source_table.ptr;
+                let st = source_table.table;
                 // GCC evaluates the arguments right to left.
                 let col_name = get_column_name(st, source_col);
                 let src_class = super::objects::get_class_name(st);

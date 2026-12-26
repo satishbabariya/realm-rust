@@ -19,7 +19,6 @@ use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::dictionary::json::{DummyParent, FunctionRef};
 use crate::dictionary::TableRef;
-use crate::table_ref::TableRefRepr;
 use crate::to_string::{ostream_insert, ostream_insert_long, ostream_insert_ulong, ostream_put, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::cluster::{cluster_d1, cluster_node_get};
@@ -39,6 +38,9 @@ use crate::table::objects::{
     begin as table_begin, end as table_end, get_primary_key as table_get_primary_key,
     get_primary_key_column as table_get_primary_key_column,
 };
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::obj::get_target_table as obj_get_target_table;
+use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
 
 pub(crate) mod dom;
 pub(crate) mod insert;
@@ -54,17 +56,8 @@ extern "C-unwind" {
     fn std_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     fn ostream_insert_f64(out: *mut Ostream, v: f64) -> *mut Ostream;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_c1(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
-
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);
 
@@ -466,7 +459,7 @@ unsafe fn check_attached(g: *const u8) {
 }
 
 /// `ConstTableRef Group::get_table(TableKey) const` (inline).
-unsafe fn group_get_table(g: *const u8, key: u32) -> TableRefRepr {
+unsafe fn group_get_table(g: *const u8, key: u32) -> TableRef {
     check_attached(g);
     let ndx = group_key2ndx_checked(g, key);
     let t = group_do_get_table(g as *mut u8, ndx);
@@ -606,7 +599,7 @@ unsafe fn table_get_object(t: *const u8, key: i64) -> ObjBuf {
     cluster_node_get(root, key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
     let mut obj = ObjBuf([0; L::Obj_SIZE]);
-    obj_c1(obj.0.as_mut_ptr(), tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_c1(obj.0.as_mut_ptr(), tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
     obj
 }
 
@@ -622,7 +615,7 @@ struct PrintLink {
     this: *const u8,
     out: *mut Ostream,
     mode: i32,
-    target_table: TableRefRepr,
+    target_table: TableRef,
     pk_col_key: i64,
 }
 
@@ -635,7 +628,7 @@ unsafe extern "C-unwind" fn print_link_cb(obj: *mut u8, val: *const Mixed) {
     let mut typed_link = false;
     if !crate::table_ref::const_table_ref_bool(&tt) {
         // It must be a typed link
-        let my_table = crate::table_ref::table_ref_arrow(c.this as *const TableRefRepr);
+        let my_table = crate::table_ref::table_ref_arrow(c.this as *const TableRef);
         let g = table_get_parent_group(my_table);
         tt = group_get_table_mut(g, typed_link_table_key(val));
         typed_link = true;
@@ -675,7 +668,7 @@ unsafe extern "C-unwind" fn print_link_cb(obj: *mut u8, val: *const Mixed) {
 }
 
 /// `TableRef Group::get_table(TableKey)` (inline, non-const).
-unsafe fn group_get_table_mut(g: *mut u8, key: u32) -> TableRefRepr {
+unsafe fn group_get_table_mut(g: *mut u8, key: u32) -> TableRef {
     check_attached(g);
     let ndx = group_key2ndx_checked(g, key);
     let t = group_do_get_table(g, ndx);
@@ -685,7 +678,7 @@ unsafe fn group_get_table_mut(g: *mut u8, key: u32) -> TableRefRepr {
 /// `void Obj::to_json(std::ostream& out, JSONOutputMode output_mode) const`
 #[export_name = "_ZNK5realm3Obj7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    let m_table = this.add(L::Obj_m_table) as *const TableRefRepr;
+    let m_table = this.add(L::Obj_m_table) as *const TableRef;
     let m_key: i64 = rd(this, L::Obj_m_key);
     let mut prefix_comma = false;
     put(out, b"{");
@@ -700,7 +693,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
 
     // auto col_keys = m_table->get_column_keys(); for (auto ck : col_keys)
     let ct = crate::table_ref::const_table_ref_unsafe_create(crate::table_ref::table_ref_arrow(m_table));
-    let col_count = |r: &TableRefRepr| -> usize {
+    let col_count = |r: &TableRef| -> usize {
         rd(crate::table_ref::const_table_ref_arrow(r), L::Table_m_spec + L::Spec_m_num_public_columns)
     };
     let end = col_count(&ct);
@@ -726,11 +719,11 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
             this,
             out,
             mode,
-            target_table: TableRefRepr { m_table: core::ptr::null_mut(), m_instance_version: 0 },
+            target_table: TableRef { table: core::ptr::null_mut(), version: 0 },
             pk_col_key: NULL_COL_KEY,
         };
         if ty == COL_TYPE_LINK {
-            pl.target_table = obj_get_target_table(this, ck);
+            pl.target_table = obj_get_target_table(this.cast(), ck);
             pl.pk_col_key = table_get_primary_key_column(crate::table_ref::table_ref_arrow(&pl.target_table));
         }
         let f = FunctionRef { obj: (&mut pl as *mut PrintLink).cast(), call: print_link_cb as *const u8 };

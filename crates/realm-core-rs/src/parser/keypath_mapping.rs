@@ -387,7 +387,7 @@ pub unsafe extern "C" fn table_and_col_hash(_this: *const u8, p: *const u8) -> u
 /// `bool KeyPathMapping::add_mapping(ConstTableRef, const std::string& name, std::string alias)`
 #[export_name = "_ZN5realm12query_parser14KeyPathMapping11add_mappingENS_13ConstTableRefERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
 pub unsafe extern "C-unwind" fn kpm_add_mapping(this: *mut u8, t_ptr: *mut u8, t_ver: u64, name: *const u8, alias: *const u8) -> bool {
-    let table = TableRefRepr { m_table: t_ptr, m_instance_version: t_ver };
+    let table = TableRefRepr { table: t_ptr, version: t_ver };
     let tk = table_key_of(&table);
     let h = this.add(M_MAPPING);
     // {{table_key, name}, alias}: the inner pair, the outer pair's copy of
@@ -445,7 +445,7 @@ impl Drop for RawNode {
 /// `bool KeyPathMapping::remove_mapping(ConstTableRef, const std::string& name)`
 #[export_name = "_ZN5realm12query_parser14KeyPathMapping14remove_mappingENS_13ConstTableRefERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn kpm_remove_mapping(this: *mut u8, t_ptr: *mut u8, t_ver: u64, name: *const u8) -> bool {
-    let table = TableRefRepr { m_table: t_ptr, m_instance_version: t_ver };
+    let table = TableRefRepr { table: t_ptr, version: t_ver };
     let tk = table_key_of(&table);
     let h = this.add(M_MAPPING);
     let mut key = StrGuard::new();
@@ -475,7 +475,7 @@ pub unsafe extern "C-unwind" fn kpm_has_mapping(this: *const u8, t_ptr: *mut u8,
     if ht::len(h) == 0 {
         return false;
     }
-    let table = TableRefRepr { m_table: t_ptr, m_instance_version: t_ver };
+    let table = TableRefRepr { table: t_ptr, version: t_ver };
     let tk = table_key_of(&table);
     let mut key = StrGuard::new();
     string_copy(key.p(), name);
@@ -495,7 +495,7 @@ pub unsafe extern "C-unwind" fn kpm_get_mapping(ret: *mut u8, this: *const u8, t
 /// `bool KeyPathMapping::add_table_mapping(ConstTableRef, const std::string& alias)`
 #[export_name = "_ZN5realm12query_parser14KeyPathMapping17add_table_mappingENS_13ConstTableRefERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn kpm_add_table_mapping(this: *mut u8, t_ptr: *mut u8, t_ver: u64, alias: *const u8) -> bool {
-    let table = TableRefRepr { m_table: t_ptr, m_instance_version: t_ver };
+    let table = TableRefRepr { table: t_ptr, version: t_ver };
     let t = table_ref_arrow(&table);
     let name = table_get_name(t);
     let mut real = StrGuard::new();
@@ -670,7 +670,7 @@ pub unsafe extern "C-unwind" fn kpm_translate(
     id_len: usize,
     id_ptr: *const u8,
 ) -> *mut u8 {
-    let table = TableRefRepr { m_table: t_ptr, m_instance_version: t_ver };
+    let table = TableRefRepr { table: t_ptr, version: t_ver };
     let mut substitutions = 0usize;
     let tk = table_key_of(&table);
     string_from_raw(ret, id_ptr, id_len);
@@ -711,7 +711,7 @@ pub unsafe extern "C-unwind" fn kpm_translate_link_chain(
     string_from_raw(id.p(), id_ptr, id_len);
     id.arm();
     let b = s_bytes(id.p());
-    kpm_translate(ret, this, table.m_table, table.m_instance_version, b.len(), b.as_ptr());
+    kpm_translate(ret, this, table.table, table.version, b.len(), b.as_ptr());
     id.destroy();
     ret
 }

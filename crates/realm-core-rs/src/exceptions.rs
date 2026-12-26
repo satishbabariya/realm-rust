@@ -32,6 +32,7 @@ use crate::status::error_info_create;
 use crate::unicode::std_string_dispose;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use crate::demangle::util_demangle;
+use crate::to_string::format as util_format;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -72,8 +73,6 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt17__throw_bad_allocv"]
     fn throw_bad_alloc() -> !;
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
 }
