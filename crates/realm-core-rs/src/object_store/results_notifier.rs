@@ -64,6 +64,11 @@ use crate::query::q_exec::{
 use crate::transaction::duplicate as transaction_duplicate;
 use crate::object_store::results::access::results_is_in_table_order;
 use crate::object_store::results::ops::results_get_query;
+use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
+use crate::transaction::import::{
+    import_copy_of_collection as transaction_import_copy_of,
+    import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
+};
 
 core::arch::global_asm!(include_str!("results_notifier_rtti.s"), options(att_syntax));
 
@@ -201,15 +206,6 @@ extern "C-unwind" {
     fn realm_read_transaction_version(realm: *const u8) -> super::object::VersionId;
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
-    /// Weak (dictionary.rs marks it): defined by other object-store members.
-    #[link_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
-    fn transaction_advance_read_null(tr: *mut u8, observer: *mut u8, version: u64, index: u64);
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-    fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_5QueryENS_13PayloadPolicyE"]
-    fn tr_import_query(ret: *mut *mut u8, tr: *mut u8, q: *mut u8, policy: i32) -> *mut *mut u8;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
-    fn tr_import_tv(ret: *mut *mut u8, tr: *mut u8, tv: *mut u8, policy: i32) -> *mut *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
@@ -1500,7 +1496,7 @@ pub unsafe extern "C-unwind" fn list_results_notifier_prepare_to_deliver(this: *
 pub unsafe extern "C-unwind" fn list_results_notifier_reattach(this: *mut u8) {
     if cb_is_attached(list(this)) {
         let mut tmp = [0usize; 2];
-        transaction_import_copy_of(&mut tmp, rd(this, CN_TRANSACTION), list(this));
+        transaction_import_copy_of((&raw mut tmp).cast(), rd(this, CN_TRANSACTION), list(this));
         sp_move_assign(this.add(LRN_LIST), tmp);
     }
 }

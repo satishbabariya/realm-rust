@@ -35,6 +35,7 @@ use crate::query::q::{
     query_copy_c1 as query_copy, query_d1 as query_dtor,
 };
 use crate::query::q_exec::find as query_find;
+use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 
 core::arch::global_asm!(include_str!("list_rtti.s"), options(att_syntax));
 
@@ -65,8 +66,6 @@ const _: () = assert!(L::Obj_SIZE == 0x40 && L::Table_m_own_ref == 0x520);
 extern "C-unwind" {
     #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
     fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-    fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
     fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -475,7 +474,7 @@ pub unsafe extern "C-unwind" fn list_std_hash(_this: *const u8, list: *const u8)
 pub unsafe extern "C-unwind" fn list_freeze(ret: *mut u8, this: *const u8, frozen_realm: *const [usize; 2]) -> *mut u8 {
     let tr = realm_transaction((*frozen_realm)[0] as *mut u8);
     let mut frozen = super::object::SpTemp([0, 0]);
-    transaction_import_copy_of(&mut frozen.0, tr, base(this));
+    transaction_import_copy_of((&raw mut frozen.0).cast(), tr, base(this));
     if frozen.0[0] != 0 {
         let mut r = super::object::SpTemp([0, 0]);
         sp_copy(&mut r.0, frozen_realm);

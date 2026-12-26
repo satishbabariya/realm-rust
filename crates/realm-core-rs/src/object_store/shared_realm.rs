@@ -84,6 +84,7 @@ use crate::object_store::shared_realm::coordinator::notify::{
     commit_write as coord_commit_write, process_available_async as coord_process_available_async,
     promote_to_write as coord_promote_to_write,
 };
+use crate::db::open::db_needs_file_format_upgrade;
 
 core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
 
@@ -286,8 +287,6 @@ extern "C-unwind" {
     fn coord_get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator9get_realmENS_11RealmConfigESt8optionalINS_9VersionIDEE"]
     fn coord_get_realm(ret: *mut Sp, c: *mut u8, config: *mut u8, version: OptVersionId) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB25needs_file_format_upgradeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_4util4SpanIKcLm18446744073709551615EEE"]
-    fn db_needs_file_format_upgrade(path: *const u8, key: *const u8, key_len: usize) -> bool;
     #[link_name = "_ZNK5realm5Group12write_to_memEv"]
     fn group_write_to_mem(g: *const u8) -> StringData;
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]

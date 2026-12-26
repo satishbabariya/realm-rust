@@ -20,6 +20,9 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::query::inline::table_view_copy;
 use crate::query_engine::expression_node_c1;
+use crate::transaction::import::{
+    import_copy_of_obj_list_ptr as tr_import_list, import_copy_of_table_view as tr_import_tv,
+};
 
 pub(crate) const Q_ERROR: usize = 0;
 pub(crate) const Q_GROUPS: usize = 0x20;
@@ -54,10 +57,6 @@ const VS_EXPR_GET_BASE_TABLE: usize = L::Expression_collect_dependencies_VSLOT +
 const _: () = assert!(VS_EXPR_GET_BASE_TABLE + 8 == L::Expression_description_VSLOT);
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
-    fn tr_import_tv(ret: *mut *mut u8, tr: *mut u8, tv: *mut u8, policy: i32) -> *mut *mut u8;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
-    fn tr_import_list(ret: *mut *mut u8, tr: *mut u8, list: *const *mut u8) -> *mut *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
     fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
 }

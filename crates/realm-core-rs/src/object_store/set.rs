@@ -54,6 +54,7 @@ use crate::set::{
     set_equals as setbase_set_equals,
 };
 use crate::table_ref::table_ref_arrow;
+use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 
 core::arch::global_asm!(include_str!("set_rtti.s"), options(att_syntax));
 
@@ -90,8 +91,6 @@ const _: () = assert!(core::mem::size_of::<Pair>() == 16 && core::mem::size_of::
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-    fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
     fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -754,7 +753,7 @@ pub(crate) unsafe extern "C-unwind" fn set_std_hash(_this: *const u8, set: *cons
 pub(crate) unsafe extern "C-unwind" fn set_freeze(ret: *mut u8, this: *const u8, frozen_realm: *const [usize; 2]) -> *mut u8 {
     let tr = realm_transaction((*frozen_realm)[0] as *mut u8);
     let mut frozen = super::object::SpTemp([0, 0]);
-    transaction_import_copy_of(&mut frozen.0, tr, base(this));
+    transaction_import_copy_of((&raw mut frozen.0).cast(), tr, base(this));
     if frozen.0[0] != 0 {
         let mut r = super::object::SpTemp([0, 0]);
         sp_copy(&mut r.0, frozen_realm);

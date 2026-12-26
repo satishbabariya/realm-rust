@@ -57,6 +57,7 @@ use crate::db::async_helper::{
     db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
 };
 use crate::db::txn::{db_start_frozen, db_start_read, db_start_write};
+use crate::db::open::{db_close, db_compact, db_write_copy};
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -174,12 +175,6 @@ extern "C-unwind" {
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReferenceC1ISt10shared_ptrINS_5RealmEEEERKT_"]
     fn tsr_from_realm(this: *mut u8, realm: *const Sp);
-    #[link_name = "_ZN5realm2DB7compactEbSt8optionalIPKcE"]
-    fn db_compact(db: *mut u8, bump_version_number: u32, key: *const u8, key_set: u32) -> bool;
-    #[link_name = "_ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKc"]
-    fn db_write_copy(db: *mut u8, path_len: usize, path: *const u8, key: *const u8);
-    #[link_name = "_ZN5realm2DB5closeEb"]
-    fn db_close(db: *mut u8, allow_open_read_transactions: u32);
 
     #[link_name = "_ZN5realm5Realm13update_schemaENS_6SchemaEmSt8functionIFvSt10shared_ptrIS0_ES4_RS1_EES2_IFvS4_EEb"]
     fn realm_update_schema(this: *mut u8, schema: *mut u8, version: u64, migration: *mut u8, init: *mut u8, in_transaction: u32);
