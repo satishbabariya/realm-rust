@@ -6674,3 +6674,14 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   checked at compile time.
 - `ObjectId` and `UUID` text is parsed and written by safe code. `ObjectId` still uses
   `strtol`, whose result for digits that are not valid is upstream behavior.
+
+## Unsafe cleanup: JSON parser, compression and ChunkedBinaryData
+
+- `char_buffer.rs` has `util::Buffer<char>` and `util::AppendBuffer<char>`, which
+  `load_file`, `compression` and `chunked_binary` each had their own code for.
+- `compress` stores the compressed size even if `deflateEnd` then fails. The size is
+  visible to the caller next to the error, and the unwind probe checks it.
+- zlib's state points back to its `z_stream`, so a stream is used through one raw
+  pointer and does not move between its init and its end.
+- A decompressing stream whose `inflateInit_` fails without a message throws with an
+  empty text. C++ crashes there, because it reads the null message.

@@ -20,16 +20,23 @@
 //! used bytes, `delete[]`) followed by the chunk copies.
 //! `get_first_chunk`'s REALM_ASSERT is compiled out in this build.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+
 use crate::abi::layout as L;
-use crate::column_binary::BinaryData;
-use crate::cxx::{operator_new_array, CxxObj, PendingException, StdStringObj};
-use crate::global_key::{set_fill, set_flags_field, set_width};
+use crate::char_buffer::AppendBuffer;
+use crate::column_binary::{binary_column_get_at, BinaryData};
+use crate::cxx::{CxxObj, PendingException, StdStringObj};
+use crate::exceptions::runtime_error_c1;
+use crate::global_key::{ios_of, set_fill, set_flags_field, set_width};
+use crate::serializer::{s_append, s_bytes};
 use crate::to_string::{
     destroy_ostringstream, ostream_insert, ostream_insert_long, ostringstream_ctor, ostringstream_str,
     release_ostringstream_buf,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::exceptions::runtime_error_c1;
 
 const _: () = assert!(
     L::ChunkedBinaryData_SIZE == L::BinaryIterator_SIZE
@@ -39,15 +46,9 @@ const _: () = assert!(
         && L::BinaryIterator_m_ndx == 16
         && L::BinaryIterator_m_pos == 24
         && L::BinaryIterator_m_binary == 32
-        && L::AppendBufferChar_m_buffer == 0
-        && L::UtilBufferChar_m_data == 0
-        && L::UtilBufferChar_m_size == 8
-        && L::AppendBufferChar_m_size == 16
 );
 
 extern "C" {
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
     #[link_name = "_ZN5realm12RuntimeErrorD1Ev"]
     fn runtime_error_d1(this: *mut u8);
     #[link_name = "_ZTIN5realm12RuntimeErrorE"]
@@ -64,210 +65,226 @@ extern "C-unwind" {
 /// A copy of `m_begin` (`BinaryIterator copy = m_begin;`).
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Iter {
+pub struct Iter {
     end_of_data: bool,
     col: *const u8,
     ndx: usize,
     pos: usize,
     binary: BinaryData,
 }
-const _: () = assert!(core::mem::size_of::<Iter>() == L::BinaryIterator_SIZE);
+const _: () = assert!(size_of::<Iter>() == L::BinaryIterator_SIZE);
 
 impl Iter {
-    unsafe fn of(this: *const u8) -> Iter {
-        *(this as *const Iter)
+    /// `BinaryIterator::get_next() noexcept`. After the last chunk, and for null, the
+    /// data is null.
+    ///
+    /// # Safety
+    /// The column must be null or attached, with more than `ndx` elements, and `binary`
+    /// null or readable.
+    unsafe fn get_next(&mut self) -> BinaryData {
+        if self.end_of_data {
+            return BinaryData::NULL;
+        }
+        if self.col.is_null() {
+            self.end_of_data = !self.binary.is_null();
+            return self.binary;
+        }
+        // SAFETY: same contract; `pos` is 0 or what the last call left.
+        let chunk = unsafe { binary_column_get_at(self.col, self.ndx, &mut self.pos) };
+        self.end_of_data = self.pos == 0;
+        chunk
     }
 
-    /// `BinaryIterator::get_next() noexcept`
-    unsafe fn get_next(&mut self) -> BinaryData {
-        if !self.end_of_data {
-            if !self.col.is_null() {
-                let ret = crate::column_binary::binary_column_get_at(self.col, self.ndx, &mut self.pos);
-                self.end_of_data = self.pos == 0;
-                return ret;
-            } else if !self.binary.data.is_null() {
-                self.end_of_data = true;
-                return self.binary;
+    /// The chunks up to the first null one.
+    ///
+    /// # Safety
+    /// As for [`get_next`](Self::get_next). The data must not change during `'a`.
+    unsafe fn chunks<'a>(mut self) -> impl Iterator<Item = &'a [u8]> {
+        core::iter::from_fn(move || {
+            // SAFETY: same contract; a chunk that is not null is readable.
+            unsafe {
+                let BinaryData { data, size } = self.get_next();
+                (!data.is_null()).then(|| core::slice::from_raw_parts(data, size))
             }
-        }
-        BinaryData { data: core::ptr::null(), size: 0 }
+        })
     }
 }
 
 /// `BinaryIterator ChunkedBinaryData::iterator() const noexcept`
+///
+/// # Safety
+/// `ret` must be writable.
 #[export_name = "_ZNK5realm17ChunkedBinaryData8iteratorEv"]
-pub unsafe extern "C" fn iterator(ret: *mut u8, this: *const u8) -> *mut u8 {
-    *(ret as *mut Iter) = Iter::of(this);
+pub unsafe extern "C" fn iterator(ret: *mut Iter, this: &Iter) -> *mut Iter {
+    // SAFETY: same contract.
+    unsafe { ret.write(*this) };
     ret
 }
 
 /// `size_t ChunkedBinaryData::size() const noexcept`
+///
+/// # Safety
+/// The data that `this` refers to must still be there.
 #[export_name = "_ZNK5realm17ChunkedBinaryData4sizeEv"]
-pub unsafe extern "C" fn size(this: *const u8) -> usize {
-    let mut copy = Iter::of(this);
-    let mut result = 0usize;
-    loop {
-        let chunk = copy.get_next();
-        result = result.wrapping_add(chunk.size);
-        if chunk.size == 0 {
-            break;
-        }
-    }
-    result
+pub unsafe extern "C" fn size(this: &Iter) -> usize {
+    // SAFETY: same contract.
+    let chunks = unsafe { this.chunks() };
+    chunks.map(<[u8]>::len).take_while(|n| *n != 0).sum()
 }
 
 /// `bool ChunkedBinaryData::is_null() const`
+///
+/// # Safety
+/// As for [`size`].
 #[export_name = "_ZNK5realm17ChunkedBinaryData7is_nullEv"]
-pub unsafe extern "C" fn is_null(this: *const u8) -> bool {
-    let mut copy = Iter::of(this);
-    copy.get_next().data.is_null()
+pub unsafe extern "C" fn is_null(this: &Iter) -> bool {
+    // SAFETY: same contract.
+    unsafe { { *this }.get_next() }.is_null()
 }
 
 /// `bool ChunkedBinaryData::empty() const`
+///
+/// # Safety
+/// As for [`size`].
 #[export_name = "_ZNK5realm17ChunkedBinaryData5emptyEv"]
-pub unsafe extern "C" fn empty(this: *const u8) -> bool {
-    let mut copy = Iter::of(this);
-    copy.get_next().size == 0
+pub unsafe extern "C" fn empty(this: &Iter) -> bool {
+    // SAFETY: same contract.
+    unsafe { { *this }.get_next() }.size == 0
 }
 
 /// `char ChunkedBinaryData::operator[](size_t index) const`
+///
+/// # Safety
+/// As for [`size`].
 #[export_name = "_ZNK5realm17ChunkedBinaryDataixEm"]
-pub unsafe extern "C-unwind" fn index(this: *const u8, index: usize) -> u8 {
-    let mut copy = Iter::of(this);
-    let mut i = index;
-    loop {
-        let chunk = copy.get_next();
-        if chunk.size > i {
-            return *chunk.data.add(i);
-        }
-        i = i.wrapping_sub(chunk.size);
-        if chunk.size == 0 {
-            break;
+pub unsafe extern "C-unwind" fn index(this: &Iter, mut index: usize) -> u8 {
+    // SAFETY: same contract.
+    let chunks = unsafe { this.chunks() };
+    for chunk in chunks.take_while(|chunk| !chunk.is_empty()) {
+        match chunk.get(index) {
+            Some(c) => return *c,
+            None => index -= chunk.len(),
         }
     }
-    let pe = PendingException::new(L::Exception_SIZE);
     let msg = b"Offset is out of range";
-    runtime_error_c1(pe.ptr(), L::ErrorCodes_RangeError, msg.len(), msg.as_ptr());
-    pe.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1)
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class.
+    unsafe {
+        let pe = PendingException::new(L::Exception_SIZE);
+        runtime_error_c1(pe.ptr(), L::ErrorCodes_RangeError, msg.len(), msg.as_ptr());
+        pe.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1)
+    }
 }
 
 type OstringstreamObj = CxxObj<{ L::StdOstringstream_SIZE / 8 }>;
 
 /// `util::hex_dump<char>(data, size, separator, min_digits)` into `ret`.
-unsafe fn hex_dump_chars(ret: *mut u8, data: *const u8, size: usize, separator: *const u8, min_digits: i32) {
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`.
+unsafe fn hex_dump_chars(ret: *mut u8, data: &[u8], separator: Option<&CStr>, min_digits: i32) {
     let min_digits = if min_digits < 0 { 2 } else { min_digits };
     let mut out = OstringstreamObj::new();
-    ostringstream_ctor(out.ptr());
-    out.constructed(destroy_ostringstream);
     let os = out.ptr();
-    for k in 0..size {
-        if k != 0 {
-            if separator.is_null() {
-                let ios = crate::global_key::ios_of(os);
-                let state = *(ios.add(L::IosBase_M_streambuf_state) as *const i32);
-                ios_clear(ios, state | L::IosState_badbit);
-            } else {
-                let n = core::ffi::CStr::from_ptr(separator.cast()).to_bytes().len();
-                ostream_insert(os, separator, n as isize);
+    // SAFETY: `out` has room for the stream, which stays in place until it is
+    // destroyed.
+    unsafe {
+        ostringstream_ctor(os); // Throws
+        out.constructed(destroy_ostringstream);
+        for (k, byte) in data.iter().enumerate() {
+            if k != 0 {
+                match separator {
+                    Some(s) => {
+                        ostream_insert(os, s.as_ptr().cast(), s.count_bytes() as isize);
+                    }
+                    None => {
+                        let ios = ios_of(os);
+                        let state = *ios.add(L::IosBase_M_streambuf_state).cast::<i32>();
+                        ios_clear(ios, state | L::IosState_badbit);
+                    }
+                }
             }
+            set_width(os, i64::from(min_digits));
+            set_fill(os, b'0');
+            set_flags_field(os, L::IosFmt_basefield, L::IosFmt_hex);
+            set_flags_field(os, 0, L::IosFmt_uppercase);
+            ostream_insert_long(os, i64::from(*byte)); // Throws
         }
-        set_width(os, min_digits as i64);
-        set_fill(os, b'0');
-        set_flags_field(os, L::IosFmt_basefield, L::IosFmt_hex);
-        set_flags_field(os, 0, L::IosFmt_uppercase);
-        ostream_insert_long(os, *data.add(k) as i64);
+        ostringstream_str(ret, os); // Throws
+        release_ostringstream_buf(os);
     }
-    ostringstream_str(ret, os);
-    release_ostringstream_buf(os);
-    out.destroy();
 }
 
 /// `std::string ChunkedBinaryData::hex_dump(const char* separator, int
 /// min_digits) const`
+///
+/// # Safety
+/// As for [`size`]. `separator` must be null or a C string, and `ret` writable for a
+/// `std::string`.
 #[export_name = "_ZNK5realm17ChunkedBinaryData8hex_dumpB5cxx11EPKci"]
-pub unsafe extern "C-unwind" fn hex_dump(ret: *mut u8, this: *const u8, separator: *const u8, min_digits: i32) -> *mut u8 {
-    let mut copy = Iter::of(this);
-    std_string_from_bytes(ret, b"");
-    let mut guard = StdStringObj::new();
+pub unsafe extern "C-unwind" fn hex_dump(
+    ret: *mut u8,
+    this: &Iter,
+    separator: *const c_char,
+    min_digits: i32,
+) -> *mut u8 {
     // `dump` is constructed in the return slot (NRVO); destroy it on unwind.
     struct RetGuard(*mut u8);
     impl Drop for RetGuard {
         fn drop(&mut self) {
+            // SAFETY: the string is constructed, and the caller does not see it.
             unsafe { std_string_dispose(self.0) }
         }
     }
-    let ret_guard = RetGuard(ret);
-    loop {
-        let chunk = copy.get_next();
-        if chunk.data.is_null() {
-            break;
+    // SAFETY: same contract; the strings are constructed before they are read.
+    unsafe {
+        let separator = (!separator.is_null()).then(|| CStr::from_ptr(separator));
+        std_string_from_bytes(ret, b"");
+        let ret_guard = RetGuard(ret);
+        for chunk in this.chunks() {
+            let mut dump = StdStringObj::new();
+            hex_dump_chars(dump.ptr(), chunk, separator, min_digits); // Throws
+            dump.constructed(std_string_dispose);
+            s_append(ret, s_bytes(dump.ptr())); // Throws
         }
-        hex_dump_chars(guard.ptr(), chunk.data, chunk.size, separator, min_digits);
-        guard.constructed(std_string_dispose);
-        crate::serializer::s_append(ret, crate::serializer::s_bytes(guard.ptr()));
-        guard.destroy();
+        core::mem::forget(ret_guard);
     }
-    core::mem::forget(ret_guard);
     ret
 }
 
 /// `void ChunkedBinaryData::write_to(util::ResettableExpandableBufferOutputStream&) const`
+///
+/// # Safety
+/// As for [`size`]. `out` must be a constructed stream.
 #[export_name = "_ZNK5realm17ChunkedBinaryData8write_toERNS_4util43BasicResettableExpandableBufferOutputStreamIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn write_to(this: *const u8, out: *mut u8) {
-    let mut copy = Iter::of(this);
-    loop {
-        let chunk = copy.get_next();
-        if chunk.data.is_null() {
-            break;
+pub unsafe extern "C-unwind" fn write_to(this: &Iter, out: *mut u8) {
+    // SAFETY: same contract.
+    unsafe {
+        for chunk in this.chunks() {
+            ostream_write(out, chunk.as_ptr(), chunk.len() as isize); // Throws
         }
-        ostream_write(out, chunk.data, chunk.size as isize);
     }
 }
 
 /// `void ChunkedBinaryData::copy_to(util::AppendBuffer<char>& dest) const`
+///
+/// # Safety
+/// As for [`size`]. The data must not be in `dest`.
 #[export_name = "_ZNK5realm17ChunkedBinaryData7copy_toERNS_4util12AppendBufferIcEE"]
-pub unsafe extern "C-unwind" fn copy_to(this: *const u8, dest: *mut u8) {
-    let sz = size(this);
-    // dest.resize(sz): m_buffer.reserve(m_size, sz); m_size = sz.
-    let data_slot = dest.add(L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_data) as *mut *mut u8;
-    let cap_slot = dest.add(L::AppendBufferChar_m_buffer + L::UtilBufferChar_m_size) as *mut usize;
-    let size_slot = dest.add(L::AppendBufferChar_m_size) as *mut usize;
-    let used = *size_slot;
-    let capacity = *cap_slot;
-    if capacity < sz {
-        let mut new_capacity = capacity.checked_mul(3).unwrap_or(usize::MAX) / 2;
-        if new_capacity < sz {
-            new_capacity = sz;
-        }
-        let new_data = operator_new_array(new_capacity);
-        core::ptr::write_bytes(new_data, 0, new_capacity);
-        if used != 0 {
-            core::ptr::copy(*data_slot, new_data, used);
-        }
-        let old = core::mem::replace(&mut *data_slot, new_data);
-        if !old.is_null() {
-            operator_delete_array(old);
-        }
-        *cap_slot = new_capacity;
-    }
-    *size_slot = sz;
-    // util::Span out(dest); copy each chunk, then out = out.sub_span(n).
-    let mut out = *data_slot;
-    let mut copy = Iter::of(this);
-    loop {
-        let chunk = copy.get_next();
-        if chunk.data.is_null() {
-            break;
-        }
-        if chunk.size != 0 {
-            core::ptr::copy(chunk.data, out, chunk.size);
-        }
-        out = out.add(chunk.size);
+pub unsafe extern "C-unwind" fn copy_to(this: &Iter, dest: &mut AppendBuffer) {
+    // SAFETY: same contract.
+    let (size, chunks) = unsafe { (size(this), this.chunks()) };
+    dest.resize(size); // Throws
+    let mut out = dest.as_mut_slice();
+    for chunk in chunks {
+        let (head, tail) = out.split_at_mut(chunk.len());
+        head.copy_from_slice(chunk);
+        out = tail;
     }
 }
 
 /// `BinaryData ChunkedBinaryData::get_first_chunk() const`
 #[export_name = "_ZNK5realm17ChunkedBinaryData15get_first_chunkEv"]
-pub unsafe extern "C" fn get_first_chunk(this: *const u8) -> BinaryData {
-    Iter::of(this).binary
+pub extern "C" fn get_first_chunk(this: &Iter) -> BinaryData {
+    this.binary
 }
