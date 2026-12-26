@@ -24,6 +24,7 @@ use crate::to_string::{
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::libstdcxx::StdString;
+use core::pin::{pin, Pin};
 use core::mem::MaybeUninit;
 use crate::base64::base64_encode;
 use crate::bson_regex::{regex_option_insert, regex_options, regex_pattern};
@@ -91,11 +92,11 @@ impl Out {
         unsafe { regex_option_insert(self.0, &opt) };
     }
     /// A string built into a slot by `make`, streamed, then destroyed.
-    fn built(self, make: impl FnOnce(&mut Slot)) {
-        let mut s = Slot::new();
-        make(&mut s);
+    fn built(self, make: impl FnOnce(Pin<&mut Slot>)) {
+        let mut s = pin!(Slot::new());
+        make(s.as_mut());
         self.lit(s.bytes());
-        s.dispose();
+        s.as_mut().dispose();
     }
 }
 
@@ -217,7 +218,7 @@ fn hex_bytes(byte: u8) -> [u8; 2] {
 
 /// `serializer::dump_escaped(s, ensure_ascii = false)` with the strict
 /// error handler, writing to `result` (`write_characters` = append).
-fn dump_escaped(result: &mut Slot, s: &[u8]) {
+fn dump_escaped(mut result: Pin<&mut Slot>, s: &[u8]) {
     let mut buf = [0u8; 512];
     let mut codepoint = 0u32;
     let mut state = UTF8_ACCEPT;
@@ -257,7 +258,7 @@ fn dump_escaped(result: &mut Slot, s: &[u8]) {
                     bytes += 1;
                 }
                 if 512 - bytes < 13 {
-                    result.append(&buf[..bytes]);
+                    result.as_mut().append(&buf[..bytes]);
                     bytes = 0;
                 }
             }
@@ -278,7 +279,7 @@ fn dump_escaped(result: &mut Slot, s: &[u8]) {
     }
     if state == UTF8_ACCEPT {
         if bytes > 0 {
-            result.append(&buf[..bytes]);
+            result.as_mut().append(&buf[..bytes]);
         }
     } else {
         let hex = hex_bytes(*s.last().unwrap());
@@ -288,11 +289,11 @@ fn dump_escaped(result: &mut Slot, s: &[u8]) {
 
 /// `JSON_THROW(type_error::create(316, concat(parts...), nullptr))`
 fn throw_concat(parts: &[&[u8]]) -> ! {
-    let mut what = Temp::unbuilt();
+    let mut what = pin!(Temp::unbuilt());
     // SAFETY: `what` is unbuilt storage that `concat` constructs a string in;
     // it is not moved before it is read.
     unsafe {
-        concat(what.p(), parts);
+        concat(what.as_mut().p(), parts);
         throw_type_error(316, what.bytes())
     }
 }
@@ -313,13 +314,13 @@ fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
 
 /// `basic_json::dump()` of a string value, built in `result` (NRVO: the
 /// slot is armed first, so it is destroyed if the dump throws).
-fn dump_string(result: &mut Slot, s: &[u8]) {
-    result.build(b"");
+fn dump_string(mut result: Pin<&mut Slot>, s: &[u8]) {
+    result.as_mut().build(b"");
     let mut ser = Serializer { cb: core::ptr::null_mut(), indent: MaybeUninit::uninit(), indent_live: false };
     ser.build();
-    result.push(b'"');
-    dump_escaped(result, s);
-    result.push(b'"');
+    result.as_mut().push(b'"');
+    dump_escaped(result.as_mut(), s);
+    result.as_mut().push(b'"');
     ser.destroy();
 }
 
@@ -327,10 +328,10 @@ fn dump_string(result: &mut Slot, s: &[u8]) {
 /// json.
 fn json_string(out: Out, s: &[u8]) {
     let mut j = JsonStr::new(s);
-    let mut r = Slot::new();
-    dump_string(&mut r, j.bytes());
+    let mut r = pin!(Slot::new());
+    dump_string(r.as_mut(), j.bytes());
     out.lit(r.bytes());
-    r.dispose();
+    r.as_mut().dispose();
     j.destroy();
 }
 
@@ -412,16 +413,16 @@ fn insert(out: Out, b: &Bson) {
         }
         View::String(v) => json_string(out, v),
         View::Binary(data) => {
-            let mut enc = Slot::new();
-            enc.build(b"");
-            let buf = enc.resize(4 * data.len().div_ceil(3), 0);
+            let mut enc = pin!(Slot::new());
+            enc.as_mut().build(b"");
+            let buf = enc.as_mut().resize(4 * data.len().div_ceil(3), 0);
             // SAFETY: `buf` is the string's buffer of `buf.len()` bytes, the
             // exact encoded length of `data`.
             unsafe { base64_encode(data.as_ptr(), data.len(), buf.as_mut_ptr(), buf.len()) };
             out.lit(b"{\"$binary\":{\"base64\":\"");
             out.lit(enc.bytes());
             out.lit(b"\",\"subType\":\"00\"}}");
-            enc.dispose();
+            enc.as_mut().dispose();
         }
         View::Timestamp([t, i]) => {
             out.lit(b"{\"$timestamp\":{\"t\":");
@@ -445,9 +446,9 @@ fn insert(out: Out, b: &Bson) {
             out.chr(b'"');
             // SAFETY: `to_string` constructs its result in the unbuilt slot
             // (or throws, leaving nothing), which is then armed.
-            out.built(|s| unsafe {
-                object_id_to_string(s.p(), &oid);
-                s.arm();
+            out.built(|mut s: Pin<&mut Slot>| unsafe {
+                object_id_to_string(s.as_mut().p(), &oid);
+                s.as_mut().arm();
             });
             out.chr(b'"');
             out.lit(b"}");
@@ -466,9 +467,9 @@ fn insert(out: Out, b: &Bson) {
             } else {
                 // SAFETY: `to_string` constructs its result in the unbuilt
                 // slot (or throws, leaving nothing), which is then armed.
-                out.built(|s| unsafe {
-                    decimal128_to_string(s.p(), &d);
-                    s.arm();
+                out.built(|mut s: Pin<&mut Slot>| unsafe {
+                    decimal128_to_string(s.as_mut().p(), &d);
+                    s.as_mut().arm();
                 });
             }
             out.chr(b'"');
@@ -479,19 +480,19 @@ fn insert(out: Out, b: &Bson) {
             let mut re = RegexCopy([0; 5], false);
             re.build(pattern, options);
             out.lit(b"{\"$regularExpression\":{\"pattern\":\"");
-            let mut pat = Slot::new();
+            let mut pat = pin!(Slot::new());
             // SAFETY: `re` is a constructed `RegularExpression`; `pattern()`
             // constructs its result in the unbuilt slot, which is then armed.
             unsafe {
-                regex_pattern(pat.p(), re.p());
-                pat.arm();
+                regex_pattern(pat.as_mut().p(), re.p());
+                pat.as_mut().arm();
             }
             out.lit(pat.bytes());
             out.lit(b"\",\"options\":\"");
             // SAFETY: `re` is a constructed `RegularExpression`.
             out.regex_options(unsafe { regex_options(re.p()) });
             out.lit(b"\"}}");
-            pat.dispose();
+            pat.as_mut().dispose();
             re.destroy();
         }
         View::MaxKey => out.lit(b"{\"$maxKey\":1}"),
@@ -509,22 +510,22 @@ fn insert(out: Out, b: &Bson) {
                 // `*it`: `auto key = m_keys[idx]; return {key, m_map.at(key)};`
                 let mut e = Entry::new();
                 {
-                    let mut key = Slot::new();
-                    key.build(d.key(i));
+                    let mut key = pin!(Slot::new());
+                    key.as_mut().build(d.key(i));
                     e.set_key(key.bytes());
                     e.set_value(d.at(key.bytes()));
-                    key.dispose();
+                    key.as_mut().dispose();
                 }
                 if i != 0 {
                     out.chr(b',');
                 }
                 let mut j = JsonStr::new(e.key());
-                let mut r = Slot::new();
-                dump_string(&mut r, j.bytes());
+                let mut r = pin!(Slot::new());
+                dump_string(r.as_mut(), j.bytes());
                 out.lit(r.bytes());
                 out.chr(b':');
                 insert(out, e.value());
-                r.dispose();
+                r.as_mut().dispose();
                 j.destroy();
                 e.destroy();
             }
@@ -553,9 +554,9 @@ fn insert(out: Out, b: &Bson) {
             out.lit(b"{\"$binary\":{\"base64\":\"");
             // SAFETY: `to_base64` constructs its result in the unbuilt slot
             // (or throws, leaving nothing), which is then armed.
-            out.built(|s| unsafe {
-                uuid_to_base64(s.p(), &u);
-                s.arm();
+            out.built(|mut s: Pin<&mut Slot>| unsafe {
+                uuid_to_base64(s.as_mut().p(), &u);
+                s.as_mut().arm();
             });
             out.lit(b"\",\"subType\":\"04\"}}");
         }

@@ -12,7 +12,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::marker::PhantomPinned;
 use core::mem::{offset_of, size_of};
+use core::pin::{pin, Pin};
 
 use crate::cxx::{operator_delete, PendingException};
 use crate::libstdcxx::StdString;
@@ -211,60 +213,81 @@ struct StringBuf([u8; 32]);
 const _: () = assert!(size_of::<StringBuf>() == size_of::<StdString>());
 
 /// A `std::string` built in place, destroyed when dropped only once armed
-/// (so a constructor that throws leaves nothing to destroy). Never moved
-/// after it is built.
-pub(crate) struct Slot(StringBuf, pub(crate) bool);
+/// (so a constructor that throws leaves nothing to destroy). A local string
+/// points into itself, so a slot is used only pinned (`pin!(Slot::new())`)
+/// and never moves once built.
+pub(crate) struct Slot {
+    buf: StringBuf,
+    armed: bool,
+    _pin: PhantomPinned,
+}
 impl Slot {
     pub(crate) const fn new() -> Slot {
-        Slot(StringBuf([0; 32]), false)
+        Slot { buf: StringBuf([0; 32]), armed: false, _pin: PhantomPinned }
     }
-    pub(crate) fn p(&mut self) -> *mut u8 {
-        (&raw mut self.0).cast()
+    /// The fields, for in-place use.
+    fn fields(self: Pin<&mut Self>) -> (*mut u8, &mut bool) {
+        // SAFETY: nothing is moved out of the pinned slot; the buffer is
+        // only used through its address.
+        let this = unsafe { self.get_unchecked_mut() };
+        ((&raw mut this.buf).cast(), &mut this.armed)
+    }
+    pub(crate) fn p(self: Pin<&mut Self>) -> *mut u8 {
+        self.fields().0
     }
     /// Marks the slot as holding a string that something built at `p()`.
     ///
     /// # Safety
     ///
     /// A `std::string` was constructed at `p()` since the slot was last
-    /// disposed, and the slot has not moved since.
-    pub(crate) unsafe fn arm(&mut self) {
-        self.1 = true;
+    /// disposed.
+    pub(crate) unsafe fn arm(self: Pin<&mut Self>) {
+        *self.fields().1 = true;
     }
     /// `std::string(bytes)` in place, then armed.
-    pub(crate) fn build(&mut self, bytes: &[u8]) {
-        self.dispose();
-        // SAFETY: the slot holds no string, so `p()` is free storage for one.
-        unsafe { std_string_from_bytes(self.p(), bytes) };
-        self.1 = true;
+    pub(crate) fn build(mut self: Pin<&mut Self>, bytes: &[u8]) {
+        self.as_mut().dispose();
+        let (p, armed) = self.fields();
+        // SAFETY: the slot holds no string, so `p` is free storage for one,
+        // pinned for as long as the string lives.
+        unsafe { std_string_from_bytes(p, bytes) };
+        *armed = true;
     }
     /// The string's bytes; empty until armed.
     pub(crate) fn bytes(&self) -> &[u8] {
-        if !self.1 {
+        if !self.armed {
             return &[];
         }
         // SAFETY: an armed slot holds a constructed string (see `arm`).
-        unsafe { &*(&raw const self.0).cast::<StdString>() }.as_bytes()
+        unsafe { &*(&raw const self.buf).cast::<StdString>() }.as_bytes()
+    }
+    /// The built string's address; armed slots only.
+    fn built(self: Pin<&mut Self>) -> *mut u8 {
+        let (p, armed) = self.fields();
+        assert!(*armed, "string slot is built");
+        p
     }
     /// `append(bytes)`; armed slots only.
-    pub(crate) fn append(&mut self, bytes: &[u8]) {
-        assert!(self.1, "string slot is built");
+    pub(crate) fn append(self: Pin<&mut Self>, bytes: &[u8]) {
+        let p = self.built();
         // SAFETY: an armed slot holds a constructed string (see `arm`).
-        unsafe { s_append(self.p(), bytes) }
+        unsafe { s_append(p, bytes) }
     }
     /// `push_back(c)`; armed slots only.
-    pub(crate) fn push(&mut self, c: u8) {
-        assert!(self.1, "string slot is built");
+    pub(crate) fn push(self: Pin<&mut Self>, c: u8) {
+        let p = self.built();
         // SAFETY: an armed slot holds a constructed string (see `arm`).
-        unsafe { string_push_back(self.p(), c) }
+        unsafe { string_push_back(p, c) }
     }
     /// `resize(n, c)`, then the string's bytes for writing; armed slots only.
-    pub(crate) fn resize(&mut self, n: usize, c: u8) -> &mut [u8] {
-        assert!(self.1, "string slot is built");
+    pub(crate) fn resize(self: Pin<&mut Self>, n: usize, c: u8) -> &mut [u8] {
+        let p = self.built();
         // SAFETY: an armed slot holds a constructed string (see `arm`); after
-        // `resize` its buffer holds `n` bytes, owned by the slot.
+        // `resize` its buffer holds `n` bytes, owned by the slot, which is
+        // borrowed for the slice's lifetime.
         unsafe {
-            string_resize(self.p(), n, c);
-            core::slice::from_raw_parts_mut(s_ptr(self.p()), n)
+            string_resize(p, n, c);
+            core::slice::from_raw_parts_mut(s_ptr(p), n)
         }
     }
     /// The string's data pointer (`c_str()`); armed slots only.
@@ -272,48 +295,54 @@ impl Slot {
         self.bytes().as_ptr()
     }
     /// Destroy now (in place).
-    pub(crate) fn dispose(&mut self) {
-        if self.1 {
-            self.1 = false;
+    pub(crate) fn dispose(self: Pin<&mut Self>) {
+        let (p, armed) = self.fields();
+        if *armed {
+            *armed = false;
             // SAFETY: an armed slot holds a constructed string, destroyed once.
-            unsafe { std_string_dispose(self.p()) };
+            unsafe { std_string_dispose(p) };
         }
     }
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.dispose()
+        // SAFETY: `drop` treats the slot as pinned: it is not moved.
+        unsafe { Pin::new_unchecked(self) }.dispose()
     }
 }
 
 /// A `std::string` temporary, disposed when dropped. A local string points
-/// into itself, so it is always built in place (see `Temp::unbuilt`) and
-/// never moved.
-pub(crate) struct Temp(StringBuf);
+/// into itself, so it is used only pinned (`pin!(Temp::unbuilt())`), built
+/// in place before anything can unwind, and never moved.
+pub(crate) struct Temp {
+    buf: StringBuf,
+    _pin: PhantomPinned,
+}
 impl Temp {
-    pub(crate) fn p(&mut self) -> *mut u8 {
-        (&raw mut self.0).cast()
+    pub(crate) fn p(self: Pin<&mut Self>) -> *mut u8 {
+        // SAFETY: nothing is moved out; the buffer is used by address only.
+        (&raw mut unsafe { self.get_unchecked_mut() }.buf).cast()
     }
     /// The string's bytes.
     ///
     /// # Safety
     ///
-    /// A string was built at `p()` and the `Temp` has not moved since.
+    /// A string was built at `p()`.
     pub(crate) unsafe fn bytes(&self) -> &[u8] {
         // SAFETY: the caller guarantees a constructed string.
-        unsafe { &*(&raw const self.0).cast::<StdString>() }.as_bytes()
+        unsafe { &*(&raw const self.buf).cast::<StdString>() }.as_bytes()
     }
     /// Storage for a string that `concat` (or another constructor) builds in
     /// place before the value can be dropped.
     pub(crate) const fn unbuilt() -> Temp {
-        Temp(StringBuf([0; 32]))
+        Temp { buf: StringBuf([0; 32]), _pin: PhantomPinned }
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
         // SAFETY: every `Temp` is built in place right after `unbuilt()`,
-        // before anything can unwind, and is dropped once.
-        unsafe { std_string_dispose(self.p()) }
+        // before anything can unwind, and is dropped once, unmoved.
+        unsafe { std_string_dispose((&raw mut self.buf).cast()) }
     }
 }
 
@@ -353,26 +382,26 @@ fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
 /// what_arg)` into the slot `w`: the arguments are built right to left
 /// (`diagnostics`' empty string, the `ename` string, the name) and
 /// destroyed at the end of the statement.
-fn create_what(w: &mut Slot, ename: &[u8], id: u64, what_arg: &[u8]) {
-    let mut diag = Slot::new();
-    diag.build(b"");
-    let mut en = Slot::new();
-    en.build(ename);
-    let mut name = Slot::new();
+fn create_what(mut w: Pin<&mut Slot>, ename: &[u8], id: u64, what_arg: &[u8]) {
+    let mut diag = pin!(Slot::new());
+    diag.as_mut().build(b"");
+    let mut en = pin!(Slot::new());
+    en.as_mut().build(ename);
+    let mut name = pin!(Slot::new());
     {
         let mut buf = [0u8; 20];
         let ids = utoa(id, &mut buf);
         // SAFETY: `name` is empty slot storage that stays put; the parts
         // live elsewhere. It is armed once `concat` has built it.
         unsafe {
-            concat(name.p(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
-            name.arm();
+            concat(name.as_mut().p(), &[b"[json.exception.", en.bytes(), b".", ids, b"] "]);
+            name.as_mut().arm();
         }
     }
     // SAFETY: as above, for `w`.
     unsafe {
-        concat(w.p(), &[name.bytes(), diag.bytes(), what_arg]);
-        w.arm();
+        concat(w.as_mut().p(), &[name.bytes(), diag.bytes(), what_arg]);
+        w.as_mut().arm();
     }
     name.dispose();
     en.dispose();
@@ -400,8 +429,8 @@ unsafe fn throw_simple(
 ) -> ! {
     // SAFETY: `__cxa_allocate_exception` has no precondition.
     let ex = unsafe { PendingException::new(EX_SIZE) };
-    let mut w = Slot::new();
-    create_what(&mut w, ename, id, what_arg);
+    let mut w = pin!(Slot::new());
+    create_what(w.as_mut(), ename, id, what_arg);
     let p = ex.ptr().cast::<JsonException>();
     // SAFETY: `p` is fresh exception storage of `EX_SIZE` bytes: the
     // runtime_error member is built from the message, then the vptr and id
@@ -411,7 +440,7 @@ unsafe fn throw_simple(
         (&raw mut (*p).vptr).write(address_point(tv));
         (&raw mut (*p).id).write(id as i32);
     }
-    w.dispose();
+    w.as_mut().dispose();
     // SAFETY: the caller guarantees `ti` and `d1` match the object.
     unsafe { ex.throw(ti, d1) }
 }
@@ -480,16 +509,16 @@ unsafe extern "C" fn bson_error_d0(this: *mut u8) {
 pub(crate) fn throw_bson_error(msg: &[u8]) -> ! {
     // SAFETY: `__cxa_allocate_exception` has no precondition.
     let ex = unsafe { PendingException::new(BSON_ERROR_SIZE) };
-    let mut s = Slot::new();
-    s.build(msg);
+    let mut s = pin!(Slot::new());
+    s.as_mut().build(msg);
     let p = ex.ptr();
     // SAFETY: `p` is fresh exception storage for a BsonError; it is built
     // from the constructed string in `s`, then given BsonError's vptr, and
     // thrown with its typeinfo and destructor.
     unsafe {
-        runtime_error_c1_string(p, s.p());
+        runtime_error_c1_string(p, s.as_mut().p());
         p.cast::<*const u8>().write(address_point(&raw const realm_bson_BsonError_tv));
-        s.dispose();
+        s.as_mut().dispose();
         ex.throw(&raw const realm_bson_BsonError_ti, bson_error_d1)
     }
 }

@@ -488,11 +488,11 @@ fn type_name(t: u8) -> &'static [u8] {
 
 /// `JSON_THROW(type_error::create(302, concat(what, j.type_name()), &j))`
 fn throw_302(what: &[u8], j: Dom) -> ! {
-    let mut msg = Temp::unbuilt();
+    let mut msg = core::pin::pin!(Temp::unbuilt());
     // SAFETY: `msg` is unbuilt storage that `concat` constructs a string in;
     // it is not moved before it is read.
     unsafe {
-        concat(msg.p(), &[what, type_name(j.t())]);
+        concat(msg.as_mut().p(), &[what, type_name(j.t())]);
         throw_type_error(302, msg.bytes())
     }
 }
