@@ -31,6 +31,15 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::c_char;
 use core::ptr::null_mut;
 use crate::parser::query_flex::kp_yylex as yylex;
+use crate::parser::driver::args::{get_arg_for_coordinate, get_arg_for_index};
+use crate::parser::driver::geo::{
+    geospatial_node_add_loop_to_polygon as add_loop_to_polygon,
+    geospatial_node_add_point_to_loop as add_point_to_loop,
+    geospatial_node_c1_box as geospatial_node_box,
+    geospatial_node_c1_circle as geospatial_node_circle,
+    geospatial_node_c1_loop as geospatial_node_loop,
+};
+use crate::parser::driver::nodes::parser_node_d2;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -302,24 +311,8 @@ extern "C-unwind" {
     fn runtime_error_c2_string(this: *mut u8, what: *const u8);
     #[link_name = "_ZNSt13runtime_errorD2Ev"]
     fn runtime_error_d2(this: *mut u8);
-    #[link_name = "_ZN5realm12query_parser10ParserNodeD2Ev"]
-    fn parser_node_d2(this: *mut u8);
     #[link_name = "_ZN5realm12query_parser9QueryNodeD2Ev"]
     fn query_node_d2(this: *mut u8);
-    #[link_name = "_ZN5realm12query_parser12ParserDriver22get_arg_for_coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn get_arg_for_coordinate(drv: *mut u8, s: *const u8) -> f64;
-    #[link_name = "_ZN5realm12query_parser12ParserDriver17get_arg_for_indexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn get_arg_for_index(ret: *mut u8, drv: *mut u8, s: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_3BoxERNS_8GeoPointES4_"]
-    fn geospatial_node_box(this: *mut u8, p1: *mut u8, p2: *mut u8);
-    #[link_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_6CircleERNS_8GeoPointEd"]
-    fn geospatial_node_circle(this: *mut u8, p: *mut u8, radius: f64);
-    #[link_name = "_ZN5realm12query_parser14GeospatialNodeC1ENS1_4LoopERNS_8GeoPointE"]
-    fn geospatial_node_loop(this: *mut u8, p: *mut u8);
-    #[link_name = "_ZN5realm12query_parser14GeospatialNode17add_point_to_loopERNS_8GeoPointE"]
-    fn add_point_to_loop(this: *mut u8, p: *mut u8);
-    #[link_name = "_ZN5realm12query_parser14GeospatialNode19add_loop_to_polygonEPS1_"]
-    fn add_loop_to_polygon(this: *mut u8, other: *mut u8);
     #[link_name = "_ZN5realm12query_parser13string_for_opENS0_11CompareTypeE"]
     fn string_for_op(op: u32) -> StringView;
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]

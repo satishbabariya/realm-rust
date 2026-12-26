@@ -34,6 +34,17 @@ use crate::cxx::{operator_delete, operator_new, operator_new_array, PendingExcep
 use core::ptr::null_mut;
 use crate::object_store::shared_realm::read_group as realm_read_group;
 use crate::table_ref::const_table_ref_arrow;
+use crate::object_store::results::access::{
+    results_ensure_up_to_date, results_get_any, results_get_type, results_has_changed,
+    results_is_frozen, results_is_valid, results_size, results_validate_read,
+};
+use crate::object_store::results::core_impl::{
+    results_copy_c1 as results_copy_ctor, results_d1 as results_dtor,
+    results_default_c1 as results_default_ctor, results_move_assign,
+};
+use crate::object_store::results::ops::{
+    results_add_notification_callback, results_freeze, results_snapshot as results_snapshot_const,
+};
 
 // ---------------------------------------------------------------------------
 // Layouts
@@ -170,38 +181,8 @@ const N_VALUE: usize = 0x20;
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm7ResultsC1ERKS0_"]
-    fn results_copy_ctor(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm7ResultsC1Ev"]
-    fn results_default_ctor(this: *mut u8);
-    #[link_name = "_ZN5realm7ResultsD1Ev"]
-    fn results_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm7ResultsaSEOS0_"]
-    fn results_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
-    #[link_name = "_ZNKR5realm7Results8snapshotEv"]
-    fn results_snapshot_const(ret: *mut u8, this: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm7Results6freezeERKSt10shared_ptrINS_5RealmEE"]
-    fn results_freeze(ret: *mut u8, this: *mut u8, realm: *const [usize; 2]) -> *mut u8;
-    #[link_name = "_ZNK5realm7Results13validate_readEv"]
-    fn results_validate_read(this: *const u8);
-    #[link_name = "_ZNK5realm7Results8is_validEv"]
-    fn results_is_valid(this: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7Results9is_frozenEv"]
-    fn results_is_frozen(this: *const u8) -> bool;
-    #[link_name = "_ZN5realm7Results11has_changedEv"]
-    fn results_has_changed(this: *mut u8) -> bool;
-    #[link_name = "_ZN5realm7Results17ensure_up_to_dateENS0_12EvaluateModeE"]
-    fn results_ensure_up_to_date(this: *mut u8, mode: u32);
-    #[link_name = "_ZN5realm7Results4sizeEv"]
-    fn results_size(this: *mut u8) -> usize;
-    #[link_name = "_ZN5realm7Results7get_anyEm"]
-    fn results_get_any(ret: *mut Mixed, this: *mut u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm7Results8get_typeEv"]
-    fn results_get_type(this: *const u8) -> u32;
     #[link_name = "_ZNK5realm7Results9get_tableEv"]
     fn results_get_table(this: *const u8) -> TRef;
-    #[link_name = "_ZNR5realm7Results25add_notification_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS3_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS7_EESaIS9_EEE"]
-    fn results_add_notification_callback(ret: *mut u8, this: *mut u8, cb: *mut [usize; 2], kp: *mut OptKeyPaths) -> *mut u8;
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(t: *const u8, data: *const u8, size: usize) -> i64;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
@@ -808,7 +789,7 @@ pub unsafe extern "C-unwind" fn calculate_sections(this: *mut u8) {
 
     for i in 0..size {
         let mut value = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-        results_get_any(&mut value, results, i);
+        results_get_any((&raw mut value).cast(), results, i);
         let f = *at::<*mut u8>(this, SR_CALLBACK);
         let vt = *(f as *const *const unsafe extern "C-unwind" fn(*mut Mixed, *mut u8, *mut Mixed, *const u8) -> *mut Mixed);
         let mut key = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
@@ -1002,7 +983,7 @@ unsafe fn add_callback(ret: *mut u8, this: *mut u8, cb: *mut *mut u8, key_paths:
     core::ptr::write_bytes(hp, 0, HANDLER_SIZE);
     let mut callback = SpTemp([imp as usize, block as usize]);
 
-    results_add_notification_callback(ret, this.add(SR_RESULTS), &mut callback.0, kpp);
+    results_add_notification_callback(ret, this.add(SR_RESULTS), &mut callback.0, kpp.cast());
     drop(callback);
     drop(hg);
     ret
@@ -1216,7 +1197,7 @@ pub unsafe extern "C-unwind" fn results_section_at(ret: *mut Mixed, this: *const
         crate::cluster_tree::throw_out_of_bounds(b"ResultsSection[]", idx, size);
     }
     let parent = *at::<*mut u8>(this, RS_PARENT);
-    results_get_any(ret, parent.add(SR_RESULTS), *(*s).indices.b.add(idx))
+    results_get_any(ret.cast(), parent.add(SR_RESULTS), *(*s).indices.b.add(idx)).cast()
 }
 
 /// `Mixed key()`

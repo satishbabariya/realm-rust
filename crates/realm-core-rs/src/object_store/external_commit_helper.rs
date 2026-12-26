@@ -22,6 +22,7 @@ use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_move_assign, s
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::sync::atomic::{AtomicU8, Ordering};
 use crate::terminate::terminate as util_terminate;
+use crate::object_store::shared_realm::coordinator::notify::on_change as coordinator_on_change;
 
 core::arch::global_asm!(include_str!("external_commit_helper.s"), options(att_syntax));
 
@@ -125,8 +126,6 @@ extern "C-unwind" {
     fn thread_start(t: *mut u8, state: *mut *mut u8, depend: unsafe extern "C" fn());
     #[link_name = "_ZNSt6thread6_StateD2Ev"]
     fn thread_state_d2(p: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator9on_changeEv"]
-    fn coordinator_on_change(c: *mut u8);
 }
 
 #[inline]

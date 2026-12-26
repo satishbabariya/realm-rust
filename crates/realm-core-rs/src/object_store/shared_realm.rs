@@ -32,8 +32,8 @@
 //! `shared_realm_catch.s`, which GCC 13 produced for
 //! `try { f(d); return false; } catch (T& e) { h(d, &e); return true; }`.
 
-mod config;
-mod coordinator;
+pub(crate) mod config;
+pub(crate) mod coordinator;
 mod key_path;
 pub(crate) use config::{realm_config_copy_c1, realm_config_d1};
 pub(crate) use key_path::{create_key_path_array_key, kpa_destroy};
@@ -78,6 +78,11 @@ use crate::object_store::shared_realm::coordinator::{
 use crate::transaction::{
     close as transaction_close, get_commit_size as transaction_get_commit_size,
     prepare_for_close as transaction_prepare_for_close,
+};
+use crate::object_store::shared_realm::coordinator::notify::{
+    advance_to_latest as coord_advance_to_latest, advance_to_ready as coord_advance_to_ready,
+    commit_write as coord_commit_write, process_available_async as coord_process_available_async,
+    promote_to_write as coord_promote_to_write,
 };
 
 core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
@@ -277,16 +282,6 @@ impl ChangesBuf {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator12commit_writeERNS_5RealmEb"]
-    fn coord_commit_write(c: *mut u8, realm: *mut u8, commit_to_disk: u32);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator16promote_to_writeERNS_5RealmE"]
-    fn coord_promote_to_write(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator23process_available_asyncERNS_5RealmE"]
-    fn coord_process_available_async(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator16advance_to_readyERNS_5RealmE"]
-    fn coord_advance_to_ready(c: *mut u8, realm: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17advance_to_latestERNS_5RealmE"]
-    fn coord_advance_to_latest(c: *mut u8, realm: *mut u8) -> bool;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator15get_coordinatorENS_10StringDataE"]
     fn coord_get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator9get_realmENS_11RealmConfigESt8optionalINS_9VersionIDEE"]

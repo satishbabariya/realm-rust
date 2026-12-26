@@ -37,6 +37,7 @@ use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::table_view_clear;
+use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -52,8 +53,6 @@ extern "C-unwind" {
     fn table_view_sync_if_needed(tv: *const u8) -> u64;
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool) -> bool;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
-    fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
     fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
@@ -968,7 +967,7 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
     handle_reset(h);
     handle_assign(h, [block.add(16) as usize, block as usize]);
     let mut arg = Sp::copy_of(h);
-    realm_coordinator_register_notifier(&mut arg.0);
+    realm_coordinator_register_notifier((&raw mut arg.0).cast());
 }
 
 /// `NotificationToken Results::add_notification_callback(CollectionChangeCallback,
