@@ -54,6 +54,9 @@ use crate::spec::get_key as spec_get_key;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow};
+pub use crate::types::TableRef;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::table::objects::get_name as table_get_name;
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
@@ -132,13 +135,6 @@ struct MixedPair {
     second: Mixed,
 }
 
-/// `TableRef` / `ConstTableRef`: the table and its instance version.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct TableRef {
-    table: *mut u8,
-    version: u64,
-}
 const NULL_TABLE_REF: TableRef = TableRef { table: null_mut(), version: 0 };
 
 /// `Obj` (64 bytes; the copy constructor copies 0x3d of them).
@@ -321,16 +317,12 @@ extern "C-unwind" {
     fn throw_logic_error(msg: *const u8) -> !;
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(alloc: *mut u8) -> u64;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
     fn table_get_primary_key(t: *const u8, key: i64) -> Mixed;
     #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
     fn table_get_object_with_primary_key(t: *const u8, pk: Mixed) -> Obj;
     #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
     fn table_create_object(t: *mut u8, key: i64, values: *const [u64; 3]) -> Obj;
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
     fn cluster_tree_get(tree: *const u8, key: i64) -> Obj;
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]

@@ -23,6 +23,7 @@ mod cxx;
 pub(crate) mod abi_narrow;
 pub mod disable_sync_to_disk;
 pub(crate) mod format;
+pub mod types;
 pub mod string_data;
 pub mod utilities;
 pub mod base64;

@@ -31,6 +31,7 @@ use crate::cxx::{operator_new, operator_new_array, PendingException, StdStringOb
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::cell::UnsafeCell;
 use crate::terminate::terminate as util_terminate;
+pub use crate::types::ErrorCode;
 
 const _: () = assert!(
     L::CompressMemoryArena_SIZE == 32
@@ -193,13 +194,6 @@ unsafe fn next_block(is: *mut u8) -> Span {
 
 // --- error category -------------------------------------------------------------
 
-/// `std::error_code`: value in RAX, category in RDX.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ErrorCode {
-    value: i32,
-    category: *const u8,
-}
 
 const OUT_OF_MEMORY: i32 = 1;
 const COMPRESS_BUFFER_TOO_SMALL: i32 = 2;
@@ -215,7 +209,7 @@ fn category() -> *const u8 {
 
 /// `make_error_code(e)` (implicit conversion of the enum).
 fn err(e: i32) -> ErrorCode {
-    ErrorCode { value: e, category: category() }
+    ErrorCode { value: e, category: category().cast() }
 }
 
 /// `std::error_code{}`.
@@ -225,7 +219,7 @@ unsafe fn ok() -> ErrorCode {
 
 /// `ec == error::X`.
 fn is(ec: ErrorCode, e: i32) -> bool {
-    ec.value == e && ec.category == category()
+    ec.value == e && ec.category == category().cast()
 }
 
 static TS_CATEGORY: [u8; 37] = *b"*N12_GLOBAL__N_117ErrorCategoryImplE\0";
@@ -318,7 +312,7 @@ unsafe fn throw_system_error(ec: ErrorCode, what: Option<*const u8>) -> ! {
     let vt = *(ec.category as *const *const u8);
     let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> *mut u8 =
         core::mem::transmute(*(vt.add(L::ErrorCategory_vt_message) as *const usize));
-    f(sp, ec.category, ec.value);
+    f(sp, ec.category.cast(), ec.value);
     s.constructed(std_string_dispose);
     if let Some(w) = what {
         crate::serializer::s_prepend(sp, b": ");
@@ -330,7 +324,7 @@ unsafe fn throw_system_error(ec: ErrorCode, what: Option<*const u8>) -> ! {
     s.destroy();
     *(e as *mut *const u8) = (&raw const VTABLE_STD_SYSTEM_ERROR).cast::<u8>().wrapping_add(16);
     (e.add(L::StdSystemError_code) as *mut i32).write(ec.value);
-    (e.add(L::StdSystemError_code + 8) as *mut *const u8).write(ec.category);
+    (e.add(L::StdSystemError_code + 8) as *mut *const u8).write(ec.category.cast());
     pe.throw(&raw const TYPEINFO_STD_SYSTEM_ERROR, d_std_system_error)
 }
 

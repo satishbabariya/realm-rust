@@ -25,11 +25,8 @@ use crate::array_string_short::{
     insert as ass_insert,
 };
 use crate::exceptions::invalid_argument_c1 as invalid_argument_ctor;
+use crate::to_string::format as util_format;
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-}
 extern "C" {
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(this: *mut u8, s: StringData);

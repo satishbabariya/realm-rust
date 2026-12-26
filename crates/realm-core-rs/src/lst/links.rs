@@ -8,7 +8,8 @@ use crate::abi::layout as L;
 use crate::bpt;
 use crate::collection_parent::elem::{Elem, Link, Str};
 use crate::dictionary::{self as dict, Cascade, ObjLink};
-use crate::obj::{Obj, TRef};
+use crate::types::TableRef;
+use crate::obj::Obj;
 use crate::collection_parent::wr;
 use crate::cxx::{operator_delete, operator_new};
 use crate::collection::{
@@ -28,6 +29,7 @@ use crate::table::objects::{
 };
 use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arrow, table_ref_deref};
 use crate::table_view::table_view_do_sync;
+use crate::bplustree::node_set_context_flag;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -35,8 +37,6 @@ extern "C-unwind" {
     fn string_index_insert(index: *mut u8, key: i64, value: *const M);
     #[link_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
     fn string_index_erase_string(index: *mut u8, key: i64, value: Str);
-    #[link_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
-    fn node_set_context_flag(node: *mut u8, b: bool);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
     fn obj_set_backlink(obj: *const u8, col: i64, link: ObjLink);
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
@@ -62,7 +62,7 @@ unsafe fn owner_key(this: *const u8) -> i64 {
 /// `m_tree->set_context_flag(b)`
 #[inline]
 unsafe fn set_context_flag(this: *const u8, b: bool) {
-    node_set_context_flag(rd(tree(this), L::BPlusTreeBase_m_root), b);
+    node_set_context_flag(rd(tree(this), L::BPlusTreeBase_m_root), u32::from(b));
 }
 
 /// `Mixed(StringData)`
@@ -88,7 +88,7 @@ unsafe fn count_upto_two(this: *const u8, old: &Str) -> usize {
 
 /// `void Lst<StringData>::do_insert(size_t, StringData)`
 pub(crate) unsafe fn string_do_insert(this: *mut u8, ndx: usize, value: Str) {
-    let index = table_get_string_index(dict::cp_get_table(dict::parent(this)).ptr, col_key(this));
+    let index = table_get_string_index(dict::cp_get_table(dict::parent(this)).table, col_key(this));
     if !index.is_null() {
         // Inserting a value already present is idempotent
         let m = str_mixed(value);
@@ -549,7 +549,7 @@ pub unsafe extern "C-unwind" fn table_view_from_collection(this: *mut u8, coll: 
     wr(this, 0, super::vt_at(&raw const TABLE_VIEW_VTABLE, 0x10));
     // collection->get_target_table() (ObjList vslot 3)
     let c = *coll;
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> TRef = core::mem::transmute(super::vfn(c, 0x18));
+    let f: unsafe extern "C-unwind" fn(*mut u8) -> TableRef = core::mem::transmute(super::vfn(c, 0x18));
     let t = f(c);
     wr(this, L::TableView_m_table, t);
     wr::<i64>(this, L::TableView_m_source_column_key, L::ColKey_null_value);
@@ -566,7 +566,7 @@ pub unsafe extern "C-unwind" fn table_view_from_collection(this: *mut u8, coll: 
     wr::<u8>(this, L::TableView_m_race_detector, 0);
     wr::<u8>(this, L::TableView_m_key_values + L::KeyValues_m_attached, 1);
     let g = TvGuard(this);
-    let tr = this.add(L::TableView_m_table).cast::<TRef>();
+    let tr = this.add(L::TableView_m_table).cast::<TableRef>();
     if crate::obj::tref_bool(tr.cast()) {
         let cv = allocator_get_content_version(const_tref_arrow(tr.cast()).cast_mut());
         let tk = crate::obj::table_key(const_tref_arrow(tr.cast()));

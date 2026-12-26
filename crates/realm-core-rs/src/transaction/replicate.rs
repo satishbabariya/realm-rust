@@ -45,6 +45,10 @@ use crate::table::objects::{
 use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
 };
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::table::objects::get_name as table_get_name;
+use crate::to_string::format as util_format;
 
 // ---------------------------------------------------------------------------
 // ABI pieces
@@ -147,14 +151,8 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *const u8) -> u64;
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn ct_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_c1(this: *mut Obj, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
@@ -165,8 +163,6 @@ extern "C-unwind" {
     fn dictionary_get_key_type(this: *mut u8) -> i32;
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
     fn lstbase_impl_set_owner(this: *mut u8, obj: *const Obj, col: i64);
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
 }

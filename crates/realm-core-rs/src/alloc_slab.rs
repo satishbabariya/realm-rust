@@ -33,6 +33,7 @@ use crate::file_mapper::printable_str;
 use crate::unicode::std_string_dispose;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use crate::to_string::format as util_format;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -90,8 +91,6 @@ extern "C-unwind" {
     fn std_runtime_error_d1(this: *mut u8);
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
 }
 
 use crate::file::{

@@ -46,6 +46,9 @@ jobs:
           key: ccache-${{ runner.os }}-${{ hashFiles('.gitmodules', 'harness/**', 'crates/**', 'Makefile') }}
           restore-keys: ccache-${{ runner.os }}-
 
+      - name: Unsafe count must not rise
+        run: python3 migration/tools/unsafe_count.py
+
       - name: Rust unit tests
         run: cargo test --release
 

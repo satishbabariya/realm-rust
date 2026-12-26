@@ -169,29 +169,26 @@ unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
 /// `t` is a valid `Table`; `col` is a link column of it.
 unsafe fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr {
     // SAFETY: caller contract; `get_link_target` only reads the table.
-    let r = unsafe { crate::table::columns::get_link_target(t.cast_mut(), col) };
-    TableRefRepr { m_table: r.ptr as *mut u8, m_instance_version: r.ver }
+    unsafe { crate::table::columns::get_link_target(t.cast_mut(), col) }
 }
 /// # Safety
 /// `tree` is a valid `ClusterTree`.
 unsafe fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr {
     // SAFETY: caller contract.
-    let r = unsafe { crate::cluster_tree::tree_get_table_ref(tree) };
-    TableRefRepr { m_table: r.ptr as *mut u8, m_instance_version: r.ver }
+    unsafe { crate::cluster_tree::tree_get_table_ref(tree) }
 }
 /// # Safety
 /// `g` is a valid `Group`; `key` names one of its tables.
 unsafe fn group_get_table(g: *const u8, key: u32) -> TableRefRepr {
     // SAFETY: caller contract; the const overload only reads the group.
-    let r = unsafe { crate::transaction::group_get_table_const_export(g.cast_mut(), key) };
-    TableRefRepr { m_table: r.table, m_instance_version: r.version }
+    unsafe { crate::transaction::group_get_table_const_export(g.cast_mut(), key) }
 }
 /// # Safety
 /// `ret` is uninitialised storage for a `std::string`; `state` is a valid
 /// `SerialisationState` and `t`/`ver` a live table.
 unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u64, col: i64) -> *mut u8 {
     // SAFETY: caller contract.
-    unsafe { state_get_column_name_raw(ret, state, TableRefRepr { m_table: t, m_instance_version: ver }, col) }
+    unsafe { state_get_column_name_raw(ret, state, TableRefRepr { table: t, version: ver }, col) }
 }
 
 #[repr(C)]
@@ -321,7 +318,7 @@ unsafe fn table_get_object(ret: *mut u8, t: *const u8, key: i64) {
     let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
     cluster_node_get(root, key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(tree);
-    obj_ctor(ret, tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_ctor(ret, tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
 }
 
 /// `Table::get_column_name(ColKey)` (inline) as a `std::string` constructed
@@ -1041,7 +1038,7 @@ pub unsafe extern "C-unwind" fn eck_get_target_table(this: *const u8, table: *co
     if colkey_type(ck) == COL_TYPE_LINK {
         table_get_link_target(table, ck)
     } else {
-        TableRefRepr { m_table: core::ptr::null_mut(), m_instance_version: 0 }
+        TableRefRepr { table: core::ptr::null_mut(), version: 0 }
     }
 }
 
@@ -1209,7 +1206,7 @@ pub unsafe extern "C-unwind" fn eck_get_value(ret: *mut MixedV, this: *const u8,
 #[export_name = "_ZN5realm12LinkPathPartC2ENS_6ColKeyENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn link_path_part_c2(this: *mut u8, col: i64, t: *mut u8, ver: u64) {
     *fld::<i64>(this, 0) = col;
-    let r = TableRefRepr { m_table: t, m_instance_version: ver };
+    let r = TableRefRepr { table: t, version: ver };
     *fld::<u32>(this, 8) = *fld::<u32>(const_table_ref_arrow(&r), L::Table_m_key);
 }
 
@@ -1275,7 +1272,7 @@ pub unsafe extern "C-unwind" fn columns_descriptor_collect_dependencies(this: *c
                     return;
                 }
                 table_keys_push(keys, *fld::<u32>(const_table_ref_arrow(&target), L::Table_m_key));
-                t = target.m_table;
+                t = target.table;
             }
         }
         columns = columns.add(VEC);
@@ -1299,7 +1296,7 @@ unsafe fn columns_description(ret: *mut u8, this: *const u8, t: *mut u8, ascendi
             d.destroy();
             if j < chain_size - 1 {
                 s_append(ret, b".");
-                cur = eck_get_target_table(col, cur).m_table;
+                cur = eck_get_target_table(col, cur).table;
             }
         }
         if let Some(asc) = ascending {
@@ -2003,7 +2000,7 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
             if !(colkey_type(col) == COL_TYPE_LINK && !colkey_is_list(col)) {
                 throw_invalid_sort(b"All but last property must be a link");
             }
-            *tables.add(j + 1) = table_get_link_target(*tables.add(j), col).m_table;
+            *tables.add(j + 1) = table_get_link_target(*tables.add(j), col).table;
         }
         sorter_emplace_column(this, *tables.add(sz - 1), back, a);
 

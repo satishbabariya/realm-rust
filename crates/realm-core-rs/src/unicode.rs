@@ -7,7 +7,7 @@
 //!
 //! ABI notes (x86-64 SysV, GCC):
 //! * `StringData` (16 bytes, two INTEGER eightbytes) is passed by value in two
-//!   registers. `StringDataV` below has that layout.
+//!   registers. `StringData` below has that layout.
 //! * `case_map` returns `util::Optional<std::string>` (40 bytes) or `std::string`
 //!   (32 bytes) through a hidden sret pointer passed first. rax returns it too.
 //! * `char` and `bool` parameters are taken as `i32` and truncated. GCC does not
@@ -16,28 +16,14 @@
 
 use crate::cxx::operator_new;
 use crate::abi::layout as L;
-use crate::string_data::{matchlike_ins, StringData};
+use crate::string_data::matchlike_ins;
+pub use crate::types::StringData;
+pub use crate::types::StringData as StringDataV;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringDataV {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringDataV>() == L::StringData_SIZE);
-
-impl StringDataV {
+impl StringData {
     #[inline(always)]
-    fn is_null(&self) -> bool {
-        self.data.is_null()
-    }
-    #[inline(always)]
-    unsafe fn at(&self, i: usize) -> u8 {
-        *self.data.add(i)
-    }
-    #[inline(always)]
-    fn substr(&self, i: usize, n: usize) -> StringDataV {
-        StringDataV { data: self.data.wrapping_add(i), size: n }
+    fn substr(&self, i: usize, n: usize) -> StringData {
+        StringData { data: self.data.wrapping_add(i), size: n }
     }
 }
 
@@ -109,7 +95,7 @@ unsafe fn equal_sequence(begin: &mut *const u8, end: *const u8, begin2: *const u
 /// Each UTF-8 character keeps its byte length: only ASCII and some Latin-1
 /// supplement letters (2-byte sequences) are mapped. 3- and 4-byte sequences
 /// are copied after their continuation bytes are checked.
-unsafe fn case_map_into(source: StringDataV, upper: bool, result: *mut u8) -> bool {
+unsafe fn case_map_into(source: StringData, upper: bool, result: *mut u8) -> bool {
     let sz = source.size;
     let mut i: usize = 0;
     while i < sz {
@@ -244,7 +230,7 @@ pub(crate) unsafe fn std_string_dispose(s: *mut u8) {
 /// The body of `case_map(source, upper)` building its `std::string result`
 /// at `s`. On failure the string is destroyed (as the C++ local is) and
 /// false is returned; `s` is then uninitialized again.
-unsafe fn case_map_string(s: *mut u8, source: StringDataV, upper: bool) -> bool {
+unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
     let p = std_string_init_resized(s, source.size);
     if case_map_into(source, upper, p) {
         true
@@ -256,7 +242,7 @@ unsafe fn case_map_string(s: *mut u8, source: StringDataV, upper: bool) -> bool 
 
 /// `util::Optional<std::string> realm::case_map(StringData source, bool upper)`
 #[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEb"]
-pub unsafe extern "C" fn case_map(out: *mut u8, source: StringDataV, upper: i32) -> *mut u8 {
+pub unsafe extern "C" fn case_map(out: *mut u8, source: StringData, upper: i32) -> *mut u8 {
     // The C++ builds a local string and move-constructs the optional from it:
     // a heap buffer is handed over, so building it in place allocates the same.
     let ok = case_map_string(out, source, upper as u8 != 0);
@@ -267,7 +253,7 @@ pub unsafe extern "C" fn case_map(out: *mut u8, source: StringDataV, upper: i32)
 /// `std::string realm::case_map(StringData source, bool upper, IgnoreErrorsTag)`
 /// — `case_map(source, upper).value_or("")`.
 #[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEbNS_15IgnoreErrorsTagE"]
-pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringDataV, upper: i32, _tag: i32) -> *mut u8 {
+pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
     if !case_map_string(out, source, upper as u8 != 0) {
         std_string_init_empty(out);
     }
@@ -276,7 +262,7 @@ pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringData
 
 /// `bool realm::equal_case_fold(StringData haystack, const char* needle_upper, const char* needle_lower)`
 #[export_name = "_ZN5realm15equal_case_foldENS_10StringDataEPKcS2_"]
-pub unsafe extern "C" fn equal_case_fold(haystack: StringDataV, needle_upper: *const u8, needle_lower: *const u8) -> bool {
+pub unsafe extern "C" fn equal_case_fold(haystack: StringData, needle_upper: *const u8, needle_lower: *const u8) -> bool {
     // Fast byte-wise pass first...
     for i in 0..haystack.size {
         let c = haystack.at(i);
@@ -301,7 +287,7 @@ pub unsafe extern "C" fn equal_case_fold(haystack: StringDataV, needle_upper: *c
 ///                                 const char* needle_lower, size_t needle_size)`
 #[export_name = "_ZN5realm16search_case_foldENS_10StringDataEPKcS2_m"]
 pub unsafe extern "C" fn search_case_fold(
-    haystack: StringDataV,
+    haystack: StringData,
     needle_upper: *const u8,
     needle_lower: *const u8,
     needle_size: usize,
@@ -321,7 +307,7 @@ pub unsafe extern "C" fn search_case_fold(
 /// — Boyer-Moore-Horspool with the caller's skip table.
 #[export_name = "_ZN5realm12contains_insENS_10StringDataEPKcS2_mRKSt5arrayIhLm256EE"]
 pub unsafe extern "C" fn contains_ins(
-    haystack: StringDataV,
+    haystack: StringData,
     needle_upper: *const u8,
     needle_lower: *const u8,
     needle_size: usize,
@@ -353,7 +339,7 @@ pub unsafe extern "C" fn contains_ins(
 }
 
 #[inline(always)]
-unsafe fn like_ins(text: StringDataV, pattern_upper: StringDataV, pattern_lower: StringDataV) -> bool {
+unsafe fn like_ins(text: StringData, pattern_upper: StringData, pattern_lower: StringData) -> bool {
     matchlike_ins(
         &StringData { data: text.data, size: text.size },
         &StringData { data: pattern_upper.data, size: pattern_upper.size },
@@ -363,7 +349,7 @@ unsafe fn like_ins(text: StringDataV, pattern_upper: StringDataV, pattern_lower:
 
 /// `bool realm::string_like_ins(StringData text, StringData upper, StringData lower) noexcept`
 #[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_S0_"]
-pub unsafe extern "C" fn string_like_ins3(text: StringDataV, upper: StringDataV, lower: StringDataV) -> bool {
+pub unsafe extern "C" fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
     if text.is_null() || lower.is_null() {
         return text.is_null() && lower.is_null();
     }
@@ -373,7 +359,7 @@ pub unsafe extern "C" fn string_like_ins3(text: StringDataV, upper: StringDataV,
 
 /// `bool realm::string_like_ins(StringData text, StringData pattern) noexcept`
 #[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_"]
-pub unsafe extern "C" fn string_like_ins2(text: StringDataV, pattern: StringDataV) -> bool {
+pub unsafe extern "C" fn string_like_ins2(text: StringData, pattern: StringData) -> bool {
     if text.is_null() || pattern.is_null() {
         return text.is_null() && pattern.is_null();
     }
@@ -389,8 +375,8 @@ pub unsafe extern "C" fn string_like_ins2(text: StringDataV, pattern: StringData
     let lp = *(lower.add(L::StdString_ptr) as *const *const u8);
     // The C++ passes `lower.c_str()` / `upper.c_str()`, which become StringData
     // through `StringData(const char*)`: the length is strlen, not size().
-    let l = StringDataV { data: lp, size: strlen(lp) };
-    let u = StringDataV { data: up, size: strlen(up) };
+    let l = StringData { data: lp, size: strlen(lp) };
+    let u = StringData { data: up, size: strlen(up) };
     let r = like_ins(text, l, u);
     // Destroyed in reverse order of construction.
     std_string_dispose(lower);

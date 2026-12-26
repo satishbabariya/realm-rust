@@ -1835,7 +1835,7 @@ pub unsafe extern "C-unwind" fn realm_remove_table(realm: *mut u8, table_name: *
         let name = OsStringData { data: table_name, size };
         // SAFETY: the handle's Realm is live.
         let table = unsafe { table_for_object_type(R::read_group(realm_ptr(realm)), name) };
-        let tref = crate::table_ref::TableRefRepr { m_table: table.table, m_instance_version: table.version };
+        let tref = crate::table_ref::TableRefRepr { table: table.table, version: table.version };
         // SAFETY: a plain TableRef check.
         if unsafe { crate::table_ref::const_table_ref_bool(&tref) } {
             // SAFETY: the Realm is live; its schema vector is at R_SCHEMA.

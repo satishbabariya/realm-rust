@@ -46,6 +46,10 @@ use crate::array_string::{
 use crate::mixed::{
     compare as mixed_compare, data_types_are_comparable as mixed_data_types_are_comparable,
 };
+pub use crate::types::StringData;
+use crate::array_string::{
+    add as array_string_add, get as array_string_get, set as array_string_set,
+};
 
 const ARRAY_BASE: usize = L::ArrayMixed_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
@@ -138,32 +142,14 @@ impl Mixed {
     }
 }
 
-/// `realm::StringData` / `BinaryData` — `{const char*, size_t}`, in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ArrayString3getEm"]
-    fn array_string_get(this: *const u8, ndx: usize) -> StringData;
     #[link_name = "_ZTVN5realm10ArrayMixedE"]
     static ARRAY_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm5ArrayE"]
     static ARRAY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm8ArrayRefE"]
     static ARRAY_REF_VTABLE: [*const u8; 0];
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11ArrayString3addENS_10StringDataE"]
-    fn array_string_add(this: *mut u8, value: StringData);
-    #[link_name = "_ZN5realm11ArrayString3setEmNS_10StringDataE"]
-    fn array_string_set(this: *mut u8, ndx: usize, value: StringData);
 }
 
 // ---------------------------------------------------------------------------

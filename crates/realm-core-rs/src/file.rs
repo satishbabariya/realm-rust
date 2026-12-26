@@ -42,7 +42,7 @@ use crate::cxx::{noexcept, operator_new, operator_new_array, try_catch_all, Pend
 use crate::exceptions::{file_access_error_c1, file_access_error_d2, runtime_error_c1};
 use crate::file_mapper::{
     do_encryption_read_barrier, do_encryption_write_barrier, format, mmap_export, mmap_fixed, msync_export, munmap_export,
-    printable_str, reserve_mapping, system_error_construct, throw_std_system_error, throw_system_error, ErrorCode,
+    printable_str, reserve_mapping, system_error_construct, throw_std_system_error, throw_system_error,
 };
 use crate::serializer::{s_append, s_assign, s_bytes, s_copy_assign, s_len, s_ptr, string_push_back};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -54,6 +54,8 @@ use crate::encrypted_file_mapping::{
     mapping_sync as encrypted_file_mapping_sync,
 };
 use crate::terminate::terminate as util_terminate;
+use crate::basic_system_errors::make_error_code as make_basic_error_code;
+use crate::encrypted_file_mapping::mapping_flush as encrypted_file_mapping_flush;
 
 const _: () = assert!(
     L::File_m_fd == 0
@@ -107,9 +109,6 @@ extern "C" {
     fn strlen(s: *const u8) -> usize;
     fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8;
     fn __errno_location() -> *mut i32;
-
-    #[link_name = "_ZN5realm4util5error15make_error_codeENS1_19basic_system_errorsE"]
-    fn make_basic_error_code(err: i32) -> ErrorCode;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZdaPv"]
@@ -117,11 +116,6 @@ extern "C" {
 
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util20EncryptedFileMapping5flushEb"]
-    fn encrypted_file_mapping_flush(this: *mut u8, skip_validate: bool);
 }
 
 // --- small helpers ---------------------------------------------------------
@@ -180,10 +174,10 @@ unsafe fn assert_attached(this: *const u8, line: i64) {
 pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[[u64; 3]]) {
     let code = make_basic_error_code(err);
     let mut m = StdStringObj::new();
-    let vtable = *code.cat as *const u8;
+    let vtable = *code.category as *const u8;
     let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
         core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
-    f(m.ptr(), code.cat, code.value);
+    f(m.ptr(), code.category.cast(), code.value);
     m.constructed(std_string_dispose);
     let mut values = [[0u64; 3]; 4];
     values[0] = printable_str(s_bytes(m.ptr()));
@@ -1712,7 +1706,7 @@ pub unsafe extern "C-unwind" fn mapbase_sync(this: *mut u8) {
 pub unsafe extern "C-unwind" fn mapbase_flush(this: *mut u8, skip_validate: i32) {
     let mapping = *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
     if !mapping.is_null() {
-        encrypted_file_mapping_flush(mapping, skip_validate as u8 != 0);
+        encrypted_file_mapping_flush(mapping, i32::from(skip_validate as u8 != 0));
     }
 }
 

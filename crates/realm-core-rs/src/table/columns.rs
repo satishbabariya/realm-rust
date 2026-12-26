@@ -641,7 +641,7 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
             let mut obj = Obj::null();
             if st.index != usize::MAX {
                 let tr = tree_get_table_ref(ot.add(CLUSTERS));
-                crate::obj::ctor_c1(&mut obj, tr.ptr as *mut u8, tr.ver, st.mem_addr, st.mem_ref, l.origin_key, st.index);
+                crate::obj::ctor_c1(&mut obj, tr.table as *mut u8, tr.version, st.mem_addr, st.mem_ref, l.origin_key, st.index);
             }
             if obj.truthy() {
                 crate::obj::backlinks::nullify_link(&mut obj, l.origin_col_key, l.old_target_key, l.old_target_table);
@@ -697,13 +697,13 @@ pub unsafe extern "C" fn links_to_self(t: *const u8, col_key: i64) -> bool {
 
 /// `TableRef Table::get_opposite_table(ColKey) const`
 #[export_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_opposite_table(t: *const u8, col_key: i64) -> TRef {
+pub unsafe extern "C-unwind" fn get_opposite_table(t: *const u8, col_key: i64) -> TableRef {
     let k = get_opposite_table_key(t, col_key);
     if k != TABLEKEY_NULL as u32 {
         let r = crate::transaction::group_get_table(get_parent_group(t), k);
-        return TRef { ptr: r.table, ver: r.version };
+        return TableRef { table: r.table, version: r.version };
     }
-    TRef::NULL
+    TableRef::NULL
 }
 
 /// `ColKey Table::get_opposite_column(ColKey) const`
@@ -714,7 +714,7 @@ pub unsafe extern "C" fn get_opposite_column(t: *const u8, col_key: i64) -> i64 
 
 /// `TableRef Table::get_link_target(ColKey) noexcept`
 #[export_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_link_target(t: *mut u8, col_key: i64) -> TRef {
+pub unsafe extern "C-unwind" fn get_link_target(t: *mut u8, col_key: i64) -> TableRef {
     get_opposite_table(t, col_key)
 }
 
@@ -751,9 +751,9 @@ pub unsafe extern "C-unwind" fn find_or_add_backlink_column(t: *mut u8, origin_c
 
 /// `TableRef _impl::TableFriend::get_opposite_link_table(const Table&, ColKey)`
 #[export_name = "_ZN5realm5_impl11TableFriend23get_opposite_link_tableERKNS_5TableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_opposite_link_table(t: *const u8, col_key: i64) -> TRef {
+pub unsafe extern "C-unwind" fn get_opposite_link_table(t: *const u8, col_key: i64) -> TableRef {
     if col_key == COLKEY_NULL {
-        return TRef::NULL;
+        return TableRef::NULL;
     }
     get_opposite_table(t, col_key)
 }

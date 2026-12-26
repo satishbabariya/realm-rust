@@ -17,20 +17,12 @@
 use crate::abi::array::{memmove, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
+pub use crate::types::StringData;
 
 const _: () = assert!(L::ArrayStringShort_SIZE == 0x70 && L::ArrayStringShort_m_nullable == 108);
 
 const NPOS: usize = usize::MAX;
 
-/// `realm::StringData` — `{const char*, size_t}`, passed and returned in two
-/// registers. `data == null` is `realm::null()`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 /// The literal `""` the C++ returns for a non-nullable empty value.
 static EMPTY: [u8; 1] = [0];

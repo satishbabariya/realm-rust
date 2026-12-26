@@ -629,13 +629,13 @@ unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
     let (begin, end) = unsafe { (vbegin(realm.add(R_SCHEMA)), vend(realm.add(R_SCHEMA))) };
     let mut os = begin;
     while os != end {
-        let mut table = TableRefRepr { m_table: null_mut(), m_instance_version: 0 };
+        let mut table = TableRefRepr { table: null_mut(), version: 0 };
         let get_table = |table: &mut TableRefRepr| -> TableRefRepr {
             // SAFETY: `table` is a TableRef; `realm` and `os` are live.
             unsafe {
                 if !const_table_ref_bool(table) {
                     let t = group_get_table(read_group(realm), rd::<u32>(os, OS_TABLE_KEY));
-                    *table = TableRefRepr { m_table: t.table, m_instance_version: t.version };
+                    *table = TableRefRepr { table: t.table, version: t.version };
                 }
             }
             *table
@@ -645,7 +645,7 @@ unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
         if unsafe { s_len(alias) } != 0 {
             let t = get_table(&mut table);
             // SAFETY: `mapping` is live, `alias` a live string.
-            unsafe { kpm_add_table_mapping(mapping, t.m_table, t.m_instance_version, alias) };
+            unsafe { kpm_add_table_mapping(mapping, t.table, t.version, alias) };
         }
         // SAFETY: the persisted properties are a vector of Property.
         let (mut p, pend) = unsafe { (vbegin(os.add(OS_PERSISTED)), vend(os.add(OS_PERSISTED))) };
@@ -661,7 +661,7 @@ unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
                 let t = get_table(&mut table);
                 // SAFETY: `mapping` is live; `native` is the caller-owned
                 // by-value argument.
-                unsafe { kpm_add_mapping(mapping, t.m_table, t.m_instance_version, public, native.ptr()) };
+                unsafe { kpm_add_mapping(mapping, t.table, t.version, public, native.ptr()) };
                 native.destroy();
             }
             p = p.wrapping_add(PROPERTY_SIZE);
@@ -685,7 +685,7 @@ unsafe fn populate_keypath_mapping(mapping: *mut u8, realm: *mut u8) {
                 let t = get_table(&mut table);
                 // SAFETY: `mapping` is live; `arg` is the caller-owned
                 // by-value argument.
-                unsafe { kpm_add_mapping(mapping, t.m_table, t.m_instance_version, p.add(P_NAME), arg.ptr()) };
+                unsafe { kpm_add_mapping(mapping, t.table, t.version, p.add(P_NAME), arg.ptr()) };
                 arg.destroy();
                 native.destroy();
             }
@@ -845,7 +845,7 @@ pub unsafe extern "C-unwind" fn realm_query_parse(
         let sp = unsafe { realm.add(REALM_SP).cast::<[*mut u8; 2]>().read() };
         // SAFETY: the realm is live.
         let t = unsafe { group_get_table(read_group(sp[0]), target_table_key) };
-        let table = TableRefRepr { m_table: t.table, m_instance_version: t.version };
+        let table = TableRefRepr { table: t.table, version: t.version };
         let mut query = StackQuery::new();
         // SAFETY: as above; `query` is unconstructed.
         unsafe { parse_and_apply_query(query.p(), sp[0], table, query_string, num_args, args) };
@@ -884,7 +884,7 @@ pub unsafe extern "C-unwind" fn realm_query_get_description(query: *mut u8) -> *
             let table: TableRefRepr = unsafe { rd(query_of(query), L::Query_m_table) };
             // SAFETY: the ordering is live; the result is unconstructed.
             let mut od = unsafe {
-                LocalString::with(|p| _ = ordering_get_description(p, ordering, table.m_table, table.m_instance_version))
+                LocalString::with(|p| _ = ordering_get_description(p, ordering, table.table, table.version))
             };
             // `" " + od` is `od.insert(0, " ")`, moved into a temporary.
             // SAFETY: `od` is live; the temporary is unconstructed.

@@ -31,6 +31,7 @@ use crate::array_integer::{
     find_first_in_range as int_null_find_first_in_range,
     init_from_parent as int_null_init_from_parent,
 };
+use crate::array_integer::create_array as int_null_create_array;
 
 const ARRAY_BASE: usize = L::ArrayTimestamp_ARRAY_BASE;
 const SECONDS: usize = L::ArrayTimestamp_m_seconds;
@@ -64,12 +65,6 @@ extern "C" {
     static ARRAY_INT_NULL_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm12ArrayIntegerE"]
     static ARRAY_INTEGER_VTABLE: [*const u8; 0];
-}
-
-extern "C-unwind" {
-    /// `static MemRef ArrayIntNull::create_array(Type, bool, size_t, Allocator&)`
-    #[link_name = "_ZN5realm12ArrayIntNull12create_arrayENS_10NodeHeader4TypeEbmRNS_9AllocatorE"]
-    fn int_null_create_array(r#type: i32, context_flag: bool, size: usize, alloc: *const u8) -> MemRef;
 }
 
 #[inline]
@@ -216,7 +211,7 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8) {
     let mem = create_static(L::NodeHeader_type_HasRefs, false, L::NodeHeader_wtype_Bits, 2, 0, alloc);
     a.init_from_mem(mem);
 
-    let secs = int_null_create_array(L::NodeHeader_type_Normal, false, 0, alloc);
+    let secs = int_null_create_array(L::NodeHeader_type_Normal, 0, 0, alloc);
     a.set_as_ref(0, secs.r#ref);
     // ArrayInteger::create_empty_array(type_Normal, false, alloc) (inline)
     let ns = create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, 0, 0, alloc);

@@ -28,6 +28,7 @@ pub(crate) use crate::lst::mixed::lst_mixed_d1;
 use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
 use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::obj_list::obj_list_d2;
+use crate::to_string::format as util_format;
 
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 const _: () = assert!(L::Obj_SIZE == 0x40);
@@ -148,8 +149,6 @@ extern "C-unwind" {
     pub(crate) fn cbi_set_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEED2Ev"]
     pub(crate) fn cbi_set_d2(this: *mut u8);
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
 }

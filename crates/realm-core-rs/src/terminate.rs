@@ -21,6 +21,7 @@
 use crate::abi::layout as L;
 use crate::backtrace::{backtrace_capture, backtrace_d1 as backtrace_dtor, backtrace_print};
 use crate::thread::thread_get_name;
+use crate::to_string::printable_print_all as print_all;
 
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
 const BACKTRACE_WORDS: usize = L::UtilBacktrace_SIZE / 8;
@@ -46,8 +47,6 @@ extern "C-unwind" {
 }
 
 extern "C" {
-    #[link_name = "_ZN5realm4util9Printable9print_allERSoRKSt16initializer_listIS1_Eb"]
-    fn print_all(out: *mut u8, values: *const [usize; 2], quote: bool);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
     fn string_dispose(s: *mut u8);
 
@@ -100,7 +99,7 @@ pub unsafe extern "C" fn terminate_with_info(
         let r = insert_cstr(o, names);
         insert_cstr(r, c" = ".as_ptr() as *const u8);
     }
-    print_all(o, values, !names.is_null());
+    print_all(o, values, i32::from(!names.is_null()));
     insert_char(o, b'\n' as i32);
 
     // terminate_internal(ss)

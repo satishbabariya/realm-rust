@@ -390,7 +390,7 @@ pub(crate) unsafe fn check_value_assignable(coll: *const u8, val: &M) {
     let key = crate::object_store::collection::collection_get_parent_table_key(coll);
     let g = realm_read_group(realm.0[0]);
     let t = crate::transaction::group_get_table(g, key);
-    let table_ref = TableRefRepr { m_table: t.table, m_instance_version: t.version };
+    let table_ref = TableRefRepr { table: t.table, version: t.version };
     let col = crate::object_store::collection::collection_get_parent_column_key(coll);
     let table = table_ref_deref(&table_ref);
     check_value_assignable_in(realm.0[0], table, col, val);

@@ -35,6 +35,7 @@ mod rtti;
 
 pub(crate) use key::KeyE;
 use crate::collection::collection_d2;
+use crate::collection::{do_init_from_parent, out_of_bounds};
 
 // ---------------------------------------------------------------------------
 // Layout. `CollectionBaseImpl<LstBase>` is laid out like the Dictionary's
@@ -102,10 +103,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-    fn out_of_bounds(this: *const u8, msg: *const u8, index: usize, size: usize);
-    #[link_name = "_ZN5realm14CollectionBase19do_init_from_parentEPNS_13BPlusTreeBaseEmb"]
-    fn do_init_from_parent(tree: *mut u8, r: usize, allow_create: bool) -> i32;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn get_property_name(this: *const u8) -> el::Str;
     #[link_name = "_ZN5realm4util6formatIJNS_10StringDataEEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcDpOT_"]
@@ -672,7 +669,7 @@ pub(crate) unsafe fn init_from_parent<E: LstE>(this: *mut u8, allow_create: bool
     }
     dict::base_update_content_version(this);
     let r = get_collection_ref(this);
-    do_init_from_parent(tree(this), r, allow_create)
+    do_init_from_parent(tree(this), r, u32::from(allow_create))
 }
 
 /// `Lst<T>::ensure_created()`

@@ -68,7 +68,7 @@ impl DetachGuard {
 impl Drop for DetachGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { slab_detach(self.0, false) }
+            unsafe { slab_detach(self.0, 0) }
         }
     }
 }
@@ -589,7 +589,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 );
                 backup.1 = true;
                 if backup_must_restore_from_backup(backup.ptr(), current_file_format_version) {
-                    slab_detach(alloc, false);
+                    slab_detach(alloc, 0);
                     backup_restore_from_backup(backup.ptr());
                     return Step::Retry;
                 }
@@ -604,7 +604,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                             let mut top = crate::abi::array::stack_array(alloc);
                             let t = top.ptr();
                             t.init_from_ref(tr);
-                            group_validate_top_array(t.0.cast(), alloc, 0, false, 0, false);
+                            group_validate_top_array(t.0.cast(), alloc, 0, 0, 0, 0);
                         },
                         |e| {
                             let p = e.add(L::FileAccessError_m_path);
@@ -1088,7 +1088,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) += 1;
         }
         transaction_close_read_with_lock(tr.get());
-        slab_detach(db_alloc(this), false);
+        slab_detach(db_alloc(this), 0);
         file_move(tmp_path.ptr(), this.add(L::DB_m_db_path));
         let mut cfg = [0u64; 2];
         let c: *mut u8 = cfg.as_mut_ptr().cast();
@@ -1257,7 +1257,7 @@ pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transact
             }
         }
         if slab_is_attached(db_alloc(this)) {
-            slab_detach(db_alloc(this), false);
+            slab_detach(db_alloc(this), 0);
         }
         let p = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_fake_read_lock_if_immutable), null_mut());
         if !p.is_null() {
@@ -1315,7 +1315,7 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
             (*lock).owns = true;
         }
         if slab_is_attached(db_alloc(this)) {
-            slab_detach(db_alloc(this), false);
+            slab_detach(db_alloc(this), 0);
         }
         if *fld::<bool>(this, L::DB_m_is_sync_agent) {
             *fld::<u8>(info, SI_SYNC_AGENT_PRESENT) = 0;

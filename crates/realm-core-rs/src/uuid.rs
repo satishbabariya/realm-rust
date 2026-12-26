@@ -8,8 +8,10 @@
 //! the heap sees the same allocations.
 
 use crate::abi::layout as L;
-use crate::unicode::{std_string_from_bytes, std_string_init_resized, StringDataV};
+use crate::types::StringData;
+use crate::unicode::{std_string_from_bytes, std_string_init_resized};
 use crate::base64::base64_encode;
+use crate::to_string::format as util_format;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -22,14 +24,12 @@ pub struct UuidV {
 const _: () = assert!(core::mem::size_of::<UuidV>() == L::UUID_SIZE);
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZNSt11logic_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn logic_error_ctor_c2(this: *mut u8, what: *const u8);
 }
 extern "C" {
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_from_string_data(this: *mut u8, s: StringDataV);
+    fn printable_from_string_data(this: *mut u8, s: StringData);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]
     fn std_string_dispose(this: *mut u8);
     #[link_name = "_ZNSt11logic_errorD2Ev"]
@@ -98,7 +98,7 @@ pub unsafe extern "C" fn invalid_uuid_string_d0(this: *mut u8) {
 /// Printable, format, construct, dispose the temporary, throw. With
 /// `panic=abort`, the unwind aborts at the first Rust frame.
 #[cold]
-unsafe fn throw_invalid_uuid_string(init: StringDataV) -> ! {
+unsafe fn throw_invalid_uuid_string(init: StringData) -> ! {
     let pe = crate::cxx::PendingException::new(INVALID_UUID_STRING_SIZE);
     let e = pe.ptr();
     let mut printable = [0u64; 4];
@@ -151,7 +151,7 @@ fn parse_xdigit(ch: u8) -> u8 {
 
 /// `static bool UUID::is_valid_string(StringData str) noexcept`
 #[export_name = "_ZN5realm4UUID15is_valid_stringENS_10StringDataE"]
-pub unsafe extern "C" fn is_valid_string(s: StringDataV) -> bool {
+pub unsafe extern "C" fn is_valid_string(s: StringData) -> bool {
     if s.size != SIZE_OF_UUID_STRING {
         return false;
     }
@@ -173,7 +173,7 @@ pub unsafe extern "C" fn is_valid_string(s: StringDataV) -> bool {
 }
 
 /// `UUID::UUID(StringData init)`: `m_bytes{}` first, then validate (throws), then parse.
-unsafe fn ctor(this: *mut UuidV, init: StringDataV) {
+unsafe fn ctor(this: *mut UuidV, init: StringData) {
     (*this).bytes = [0; 16];
     if !is_valid_string(init) {
         throw_invalid_uuid_string(init);
@@ -192,12 +192,12 @@ unsafe fn ctor(this: *mut UuidV, init: StringDataV) {
 }
 
 #[export_name = "_ZN5realm4UUIDC1ENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn ctor_c1(this: *mut UuidV, init: StringDataV) {
+pub unsafe extern "C-unwind" fn ctor_c1(this: *mut UuidV, init: StringData) {
     ctor(this, init)
 }
 
 #[export_name = "_ZN5realm4UUIDC2ENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn ctor_c2(this: *mut UuidV, init: StringDataV) {
+pub unsafe extern "C-unwind" fn ctor_c2(this: *mut UuidV, init: StringData) {
     ctor(this, init)
 }
 

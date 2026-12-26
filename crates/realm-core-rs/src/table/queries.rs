@@ -23,6 +23,9 @@ use crate::spec::{
     get_enumkeys_ref as spec_get_enumkeys_ref, is_string_enum_type as spec_is_string_enum_type,
 };
 use crate::table_view::table_view_sort;
+use crate::array_string::find_first as array_string_find_first;
+use crate::query::q_build::fulltext as query_fulltext;
+use crate::table_view::table_view_sort_col;
 
 const QUERY_WORDS: usize = L::Query_SIZE / 8;
 const VS_SI_COUNT: usize = 0x38;
@@ -94,9 +97,9 @@ const _: () = {
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_c1(this: *mut u8, table: TRef, tv: *mut u8);
+    fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
-    fn query_c1_list(this: *mut u8, table: TRef, list: *mut *mut u8);
+    fn query_c1_list(this: *mut u8, table: TableRef, list: *mut *mut u8);
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEl"]
     fn query_equal_int(q: *mut u8, col: i64, v: i64) -> *mut u8;
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEb"]
@@ -109,14 +112,8 @@ extern "C-unwind" {
     fn query_equal_string(q: *mut u8, col: i64, v: StringData, case_sensitive: bool) -> *mut u8;
     #[link_name = "_ZN5realm5Query5equalENS_6ColKeyENS_4nullE"]
     fn query_equal_null(q: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataE"]
-    fn query_fulltext(q: *mut u8, col: i64, terms: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm9TableView4sortENS_6ColKeyEb"]
-    fn table_view_sort_col(tv: *mut u8, col: i64, ascending: bool);
     #[link_name = "_ZNK5realm12ArrayIntNull10find_firstESt8optionalIlEmm"]
     fn array_int_null_find_first(a: *const u8, v: OptI64, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
-    fn array_string_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
     fn array_binary_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
@@ -140,7 +137,7 @@ unsafe fn query_d1_shim(p: *mut u8) {
 /// `where()`: `Query(m_own_ref)` built in place in `q` (a `Query` points
 /// into itself, so it is never moved), destroyed on scope exit.
 unsafe fn where_(q: &mut CxxObj<QUERY_WORDS>, t: *const u8) {
-    query_c1(q.ptr(), rd::<TRef>(t, OWN_REF), core::ptr::null_mut());
+    query_c1(q.ptr(), rd::<TableRef>(t, OWN_REF), core::ptr::null_mut());
     q.constructed(query_d1_shim);
 }
 
@@ -775,7 +772,7 @@ pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: *mut u8, co
     let ascending: bool = ascending as u8 != 0;
     find_all_where(ret, t, |q| q);
     let mut g = TvGuard(ret);
-    table_view_sort_col(ret, col, ascending);
+    table_view_sort_col(ret, col, i32::from(ascending));
     g.0 = core::ptr::null_mut();
     ret
 }
@@ -836,7 +833,7 @@ pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: *const u8, dic
     }
     let mut list = Uptr(core::ptr::null_mut());
     dictionary_clone_as_obj_list(&mut list.0, dict);
-    query_c1_list(ret, rd::<TRef>(t, OWN_REF), &mut list.0);
+    query_c1_list(ret, rd::<TableRef>(t, OWN_REF), &mut list.0);
     ret
 }
 
@@ -910,7 +907,7 @@ pub unsafe extern "C-unwind" fn find_backlink_origin_by_name(
         }
         let origin_table = get_opposite_table(t, col);
         let origin_link_col = get_opposite_column(t, col);
-        let r = crate::table_ref::TableRefRepr { m_table: origin_table.ptr as *mut u8, m_instance_version: origin_table.ver };
+        let r = crate::types::TableRef { table: origin_table.table as *mut u8, version: origin_table.version };
         let ot = crate::table_ref::table_ref_arrow(&r);
         if crate::query_engine::strings::sd_eq(super::objects::get_name(ot), origin_table_name) {
             let ot = crate::table_ref::table_ref_arrow(&r);

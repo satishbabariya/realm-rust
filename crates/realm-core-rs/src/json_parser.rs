@@ -19,6 +19,7 @@
 
 use core::cell::UnsafeCell;
 use crate::terminate::terminate as util_terminate;
+pub use crate::types::StringData;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -136,12 +137,6 @@ pub unsafe extern "C" fn make_error_condition(e: i32) -> ErrorCondition {
     ErrorCondition { value: e, category: ERROR_CATEGORY.0.get() as *const u8 }
 }
 
-/// `StringData` returned in RAX (data) / RDX (size).
-#[repr(C)]
-pub struct StringDataRet {
-    data: *const u8,
-    size: usize,
-}
 
 const EVENT_RANGE_DATA: usize = 8;
 const EVENT_RANGE_SIZE: usize = 16;
@@ -207,7 +202,7 @@ unsafe fn convert_utf32_to_utf8(utf32: u32, p: *mut u8) -> usize {
 }
 
 #[export_name = "_ZNK5realm4util10JSONParser5Event15unescape_stringEPc"]
-pub unsafe extern "C" fn unescape_string(this: *const u8, buffer: *mut u8) -> StringDataRet {
+pub unsafe extern "C" fn unescape_string(this: *const u8, buffer: *mut u8) -> StringData {
     // escaped_string_value(): StringData(range.data() + 1, range.size() - 2).
     let data = (*(this.add(EVENT_RANGE_DATA) as *const *const u8)).wrapping_add(1);
     let size = (*(this.add(EVENT_RANGE_SIZE) as *const usize)).wrapping_sub(2);
@@ -277,5 +272,5 @@ pub unsafe extern "C" fn unescape_string(this: *const u8, buffer: *mut u8) -> St
         }
         i += 1;
     }
-    StringDataRet { data: buffer, size: o }
+    StringData { data: buffer, size: o }
 }

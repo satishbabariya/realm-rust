@@ -12,6 +12,7 @@ use super::*;
 use crate::cxx::operator_delete;
 use crate::db::SharedPtr;
 use crate::obj_list::obj_list_d2;
+use crate::obj::get_target_table as obj_get_target_table;
 
 // ---------------------------------------------------------------------------
 // Backlinks
@@ -599,18 +600,12 @@ pub unsafe extern "C-unwind" fn ocb_clone_as_obj_list(ret: *mut *mut u8, p: *con
     f(ret, p)
 }
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRef;
-}
-
 /// `TableRef get_target_table() const` = `get_obj().get_target_table(get_col_key())`
 #[export_name = "_ZNK5realm17ObjCollectionBaseINS_14CollectionBaseEE16get_target_tableEv"]
 pub unsafe extern "C-unwind" fn ocb_get_target_table(p: *const u8) -> TableRef {
     let obj: *const u8 = vcall(p, L::CollectionBase_get_obj_VSLOT);
     let ck: i64 = vcall(p, L::CollectionBase_get_col_key_VSLOT);
-    obj_get_target_table(obj, ck)
+    obj_get_target_table(obj.cast(), ck)
 }
 
 /// `bool matches(const ObjList& other) const`

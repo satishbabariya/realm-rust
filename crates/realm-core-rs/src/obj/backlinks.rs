@@ -332,7 +332,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     }
     let old_key = old_link.key;
     let mut target_obj = Obj::null();
-    group_get_object(&mut target_obj, table_get_parent_group(tarrow(o)), old_link.key, old_link.table);
+    group_get_object((&raw mut target_obj).cast(), table_get_parent_group(tarrow(o)), old_link.key, old_link.table as u32);
     let target_table = target_obj.table;
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
@@ -360,7 +360,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
 pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj, t_ptr: *mut u8, t_ver: u64, col: i64) -> *mut u8 {
     core::ptr::write_bytes(ret, 0, L::TableView_SIZE);
     *fld::<*const u8>(ret, 0) = (&raw const TABLE_VIEW_VTABLE).cast::<u8>().add(0x10);
-    *fld::<TRef>(ret, L::TableView_m_table) = TRef { ptr: t_ptr, ver: t_ver };
+    *fld::<TableRef>(ret, L::TableView_m_table) = TableRef { table: t_ptr, version: t_ver };
     *fld::<i64>(ret, L::TableView_m_source_column_key) = col;
     *fld::<Obj>(ret, L::TableView_m_linked_obj) = *this;
     *fld::<*const u8>(ret, L::TableView_m_descriptor_ordering) = (&raw const DESCRIPTOR_ORDERING_VTABLE).cast::<u8>().add(0x10);
@@ -368,7 +368,7 @@ pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj
     // m_key_values.create(); the race detector
     *fld::<u8>(ret, 0x170) = 1;
     let g = Guard(Some(|| table_view_d1(ret)));
-    let tr = ret.add(L::TableView_m_table).cast::<TRef>();
+    let tr = ret.add(L::TableView_m_table).cast::<TableRef>();
     if tref_bool(tr.cast()) {
         let cv = allocator_get_content_version(const_tref_arrow(tr.cast()).cast_mut());
         let tk = table_key(const_tref_arrow(tr.cast()));
