@@ -1,0 +1,239 @@
+//! `object-store/c_api/logging.cpp`: `realm_set_log_callback` and its
+//! anonymous-namespace `CLogger`, and the level / category entry points.
+//!
+//! `CLogger` (0x38 bytes) is a `Logger` (vptr, thresholds buffer 8, level
+//! thresholds 0x10, category 0x18) followed by a `UserdataPtr`
+//! (`unique_ptr<void, free_func>`: deleter 0x20, pointer 0x28) and the log
+//! callback 0x30. `std::make_shared` puts it in a 0x48
+//! `_Sp_counted_ptr_inplace` block. The anonymous vtables and typeinfo are
+//! local, named with a leading `*`, as in the oracle; the control block reuses
+//! unit 106's trivial members and `_M_get_deleter`.
+//!
+//! `logging.o` was also the first archive definer of `util::Logger`'s own
+//! vtable, typeinfo and typeinfo name (header-inline, so weak in every user),
+//! which `logger.rs` references; dropping the object needs them here
+//! (`logging_rtti.s`, copied by `gen_rtti.py`; the abstract class's
+//! destructor slots are null in the oracle too).
+//!
+//! Every entry point but `realm_get_category_names` is `noexcept`.
+
+use crate::abi::layout as L;
+use crate::cxx::{noexcept, operator_delete, operator_new};
+use crate::db::sp_release;
+use crate::logger::{
+    log_category_get_category, log_category_get_category_names, log_category_set_default_level_threshold,
+    logger_base_ctor, logger_base_dtor, logger_get_default_logger, logger_set_default_logger, CAT_REALM,
+};
+
+const CLOGGER_SIZE: usize = 0x38;
+const CLOGGER_BLOCK: usize = 0x48;
+const SP_OBJECT: usize = 0x10;
+const CL_FREE: usize = 0x20;
+const CL_USERDATA: usize = 0x28;
+const CL_CALLBACK: usize = 0x30;
+const _: () = assert!(L::Logger_SIZE == CL_FREE);
+
+type FreeFn = unsafe extern "C-unwind" fn(*mut u8);
+type LogFn = unsafe extern "C-unwind" fn(*mut u8, *const u8, i32, *const u8);
+
+core::arch::global_asm!(include_str!("logging_rtti.s"), options(att_syntax));
+
+extern "C" {
+    static realm_rs_clogger_vt: [*const u8; 5];
+    static realm_rs_clogger_vt_sp: [*const u8; 7];
+}
+
+core::arch::global_asm!(
+    r#"
+    .weak _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
+
+    .section .rodata.realm_rs_clogger_names,"a"
+    .p2align 4
+realm_rs_clogger_ts:
+    .asciz "*N5realm5c_api12_GLOBAL__N_17CLoggerE"
+    .p2align 4
+realm_rs_clogger_ts_sp:
+    .asciz "*St23_Sp_counted_ptr_inplaceIN5realm5c_api12_GLOBAL__N_17CLoggerESaIvELN9__gnu_cxx12_Lock_policyE2EE"
+
+    .section .data.rel.ro.realm_rs_clogger_rtti,"aw"
+    .p2align 3
+realm_rs_clogger_ti:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad realm_rs_clogger_ts
+    .quad _ZTIN5realm4util6LoggerE
+realm_rs_clogger_ti_sp:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad realm_rs_clogger_ts_sp
+    .quad _ZTISt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE
+
+    .globl realm_rs_clogger_vt
+    .hidden realm_rs_clogger_vt
+realm_rs_clogger_vt:
+    .quad 0
+    .quad realm_rs_clogger_ti
+    .quad realm_rs_clogger_d1
+    .quad realm_rs_clogger_d0
+    .quad realm_rs_clogger_do_log
+    .globl realm_rs_clogger_vt_sp
+    .hidden realm_rs_clogger_vt_sp
+realm_rs_clogger_vt_sp:
+    .quad 0
+    .quad realm_rs_clogger_ti_sp
+    .quad realm_rs_sched_nop
+    .quad realm_rs_clogger_sp_free
+    .quad realm_rs_clogger_sp_dispose
+    .quad realm_rs_clogger_sp_free
+    .quad realm_rs_sched_sp_get_deleter
+    .text
+"#,
+    options(att_syntax)
+);
+
+#[inline]
+unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
+    p.add(off) as *mut T
+}
+
+#[inline]
+unsafe fn vptr_of<const N: usize>(vt: *const [*const u8; N]) -> *const u8 {
+    (vt as *const *const u8).add(2) as *const u8
+}
+
+// ---- CLogger ----
+
+/// `do_log(category, level, message)`:
+/// `m_log_callback(m_userdata.get(), category.get_name().c_str(), level, message.c_str())`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn realm_rs_clogger_do_log(this: *mut u8, category: *const u8, level: i32, message: *const u8) {
+    let cb: LogFn = *fld::<LogFn>(this, CL_CALLBACK);
+    let name = *fld::<*const u8>(category, L::LogCategory_m_name + L::StdString_ptr);
+    let msg = *fld::<*const u8>(message, L::StdString_ptr);
+    cb(*fld::<*mut u8>(this, CL_USERDATA), name, level, msg)
+}
+
+/// `~CLogger()`: the `UserdataPtr` (its deleter runs only for a non-null
+/// pointer and a non-null deleter), then `~Logger()`.
+unsafe fn clogger_destroy(this: *mut u8) {
+    *fld::<*const u8>(this, 0) = vptr_of(&raw const realm_rs_clogger_vt);
+    let ud = *fld::<*mut u8>(this, CL_USERDATA);
+    if !ud.is_null() {
+        if let Some(f) = *fld::<Option<FreeFn>>(this, CL_FREE) {
+            f(ud);
+        }
+    }
+    logger_base_dtor(this);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn realm_rs_clogger_d1(this: *mut u8) {
+    clogger_destroy(this)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn realm_rs_clogger_d0(this: *mut u8) {
+    clogger_destroy(this);
+    operator_delete(this, CLOGGER_SIZE);
+}
+
+/// Control block `_M_dispose()`: `~CLogger()` on the object.
+#[no_mangle]
+pub unsafe extern "C" fn realm_rs_clogger_sp_dispose(this: *mut u8) {
+    clogger_destroy(this.add(SP_OBJECT))
+}
+
+/// Control block deleting destructor and `_M_destroy()`.
+#[no_mangle]
+pub unsafe extern "C" fn realm_rs_clogger_sp_free(this: *mut u8) {
+    operator_delete(this, CLOGGER_BLOCK);
+}
+
+// ---- entry points ----
+
+/// `void realm_set_log_callback(callback, userdata, userdata_free) noexcept`:
+/// `make_shared<CLogger>` (block first, then the `Logger` base with its
+/// thresholds buffer) for a non-null callback, else an empty pointer; then
+/// `Logger::set_default_logger`, and the local `shared_ptr` is released.
+#[no_mangle]
+pub unsafe extern "C" fn realm_set_log_callback(callback: Option<LogFn>, userdata: *mut u8, userdata_free: Option<FreeFn>) {
+    noexcept(|| unsafe {
+        let mut sp: [*mut u8; 2] = [core::ptr::null_mut(); 2];
+        if let Some(cb) = callback {
+            let block = operator_new(CLOGGER_BLOCK);
+            *fld::<[u32; 2]>(block, 8) = [1, 1];
+            *fld::<*const u8>(block, 0) = vptr_of(&raw const realm_rs_clogger_vt_sp);
+            let obj = block.add(SP_OBJECT);
+            logger_base_ctor(obj);
+            *fld::<*const u8>(obj, 0) = vptr_of(&raw const realm_rs_clogger_vt);
+            *fld::<Option<FreeFn>>(obj, CL_FREE) = userdata_free;
+            *fld::<*mut u8>(obj, CL_USERDATA) = userdata;
+            *fld::<LogFn>(obj, CL_CALLBACK) = cb;
+            sp = [obj, block];
+        }
+        logger_set_default_logger(&sp);
+        if !sp[1].is_null() {
+            sp_release(sp[1]);
+        }
+    })
+}
+
+/// `void realm_set_log_level(realm_log_level_e) noexcept`:
+/// `LogCategory::realm.set_default_level_threshold(level)`.
+#[no_mangle]
+pub unsafe extern "C" fn realm_set_log_level(level: i32) {
+    noexcept(|| unsafe { log_category_set_default_level_threshold((&raw mut CAT_REALM).cast(), level) })
+}
+
+/// The default logger's threshold for `cat` (`get_level_threshold`, inline):
+/// `m_level_thresholds[cat.get_index()]`, a relaxed atomic load.
+unsafe fn default_threshold(cat: *const u8) -> i32 {
+    let logger = (*logger_get_default_logger())[0];
+    let thresholds = *fld::<*const core::sync::atomic::AtomicI32>(logger, L::Logger_m_level_thresholds);
+    let idx = *fld::<usize>(cat, L::LogCategory_m_index);
+    (*thresholds.add(idx)).load(core::sync::atomic::Ordering::Relaxed)
+}
+
+unsafe fn category_named(name: *const u8) -> *mut u8 {
+    let len = core::ffi::CStr::from_ptr(name.cast()).to_bytes().len();
+    log_category_get_category(len, name)
+}
+
+/// `realm_log_level_e realm_set_log_level_category(name, level) noexcept`:
+/// returns the default logger's previous threshold for the category.
+#[no_mangle]
+pub unsafe extern "C" fn realm_set_log_level_category(category_name: *const u8, level: i32) -> i32 {
+    noexcept(|| unsafe {
+        let cat = category_named(category_name);
+        let prev = default_threshold(cat);
+        log_category_set_default_level_threshold(cat, level);
+        prev
+    })
+}
+
+/// `realm_log_level_e realm_get_log_level_category(name) noexcept`
+#[no_mangle]
+pub unsafe extern "C" fn realm_get_log_level_category(category_name: *const u8) -> i32 {
+    noexcept(|| unsafe { default_threshold(category_named(category_name)) })
+}
+
+/// `size_t realm_get_category_names(num_values, out_values)`: copies up to
+/// `num_values` name pointers (all of them counted when `num_values` is 0).
+#[no_mangle]
+pub unsafe extern "C-unwind" fn realm_get_category_names(num_values: usize, out_values: *mut *const u8) -> usize {
+    let mut vec = [0usize; 3];
+    log_category_get_category_names(vec.as_mut_ptr().cast());
+    let begin = vec[0] as *const [usize; 2];
+    let size = (vec[1] - vec[0]) / 16;
+    let mut n = size;
+    if num_values > 0 {
+        if n > num_values {
+            n = num_values;
+        }
+        for i in 0..n {
+            *out_values.add(i) = (*begin.add(i))[1] as *const u8;
+        }
+    }
+    if !begin.is_null() {
+        operator_delete(begin as *mut u8, vec[2] - vec[0]);
+    }
+    n
+}

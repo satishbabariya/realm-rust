@@ -20789,6 +20789,127 @@ static void c_api_util_checks()
     std::printf("  free: ok\n");
 }
 
+// --- object-store/c_api/logging.cpp ---
+// realm_set_log_callback's CLogger (as the default logger: messages with
+// their category name and level, its type and deleter, the userdata free
+// callback when it is replaced or cleared, a null free callback), clearing
+// the callback, realm_set_log_level, the per-category getters/setters (the
+// previous level they return), and realm_get_category_names with a zero,
+// small and large buffer. Every threshold touched is restored afterwards.
+static std::string g_clog;
+static void c_api_logging_checks()
+{
+    using namespace realm::util;
+    std::printf("c_api logging:\n");
+    std::shared_ptr<Logger> orig = Logger::get_default_logger();
+    realm_log_level_e orig_realm = realm_get_log_level_category("Realm");
+    realm_log_level_e orig_storage = realm_get_log_level_category("Realm.Storage");
+    realm_log_level_e orig_query = realm_get_log_level_category("Realm.Storage.Query");
+    std::printf("  levels realm %d storage %d query %d\n", int(orig_realm), int(orig_storage), int(orig_query));
+    static int ud1, ud2;
+    realm_log_func_t cb = [](realm_userdata_t ud, const char* category, realm_log_level_e level, const char* msg) {
+        g_clog += std::string(" [") + (ud == &ud1 ? "ud1" : ud == &ud2 ? "ud2" : "?") + " " + category + " " +
+                  std::to_string(int(level)) + " " + msg + "]";
+    };
+    realm_free_userdata_func_t freef = [](realm_userdata_t ud) {
+        g_clog += std::string(" free:") + (ud == &ud1 ? "ud1" : ud == &ud2 ? "ud2" : "?");
+    };
+    auto flush = [](const char* what) {
+        std::printf("  %s:%s\n", what, g_clog.c_str());
+        g_clog.clear();
+    };
+
+    alloc_begin();
+    realm_set_log_callback(cb, &ud1, freef);
+    g_alloc_log = false;
+    std::printf("  set callback: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    {
+        auto& d = Logger::get_default_logger();
+        std::printf("  default: %s use %ld deleter %d thresholds %s\n", typeid(*d).name(), d.use_count(),
+                    std::get_deleter<std::default_delete<Logger>>(d) != nullptr, LgPeek::thresholds(*d).c_str());
+        d->log(LogCategory::storage, Logger::Level::error, "storage error %1", 7);
+        d->log(LogCategory::query, Logger::Level::warn, "query warn");
+        d->log(LogCategory::sdk, Logger::Level::info, "sdk info");
+        d->log(LogCategory::realm, Logger::Level::debug, "suppressed");
+    }
+    flush("logged");
+
+    realm_set_log_level(RLM_LOG_LEVEL_TRACE);
+    std::printf("  after set_log_level(trace): realm %d storage %d sdk %d thresholds %s\n",
+                int(realm_get_log_level_category("Realm")), int(realm_get_log_level_category("Realm.Storage")),
+                int(realm_get_log_level_category("Realm.SDK")),
+                LgPeek::thresholds(*Logger::get_default_logger()).c_str());
+    Logger::get_default_logger()->log(LogCategory::realm, Logger::Level::trace, "now traced");
+    flush("traced");
+    realm_log_level_e prev = realm_set_log_level_category("Realm.Storage", RLM_LOG_LEVEL_ERROR);
+    realm_log_level_e prev2 = realm_set_log_level_category("Realm.Storage", RLM_LOG_LEVEL_OFF);
+    std::printf("  set_category storage: prev %d prev2 %d now %d query %d\n", int(prev), int(prev2),
+                int(realm_get_log_level_category("Realm.Storage")),
+                int(realm_get_log_level_category("Realm.Storage.Query")));
+    Logger::get_default_logger()->log(LogCategory::query, Logger::Level::fatal, "off");
+    flush("storage off");
+
+    // Replacing the logger frees the old userdata.
+    alloc_begin();
+    realm_set_log_callback(cb, &ud2, nullptr);
+    g_alloc_log = false;
+    std::printf("  replace callback: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    flush("replaced");
+    Logger::get_default_logger()->log(LogCategory::app, Logger::Level::error, "app %1 %2", "x", 2.5);
+    flush("ud2 logged");
+    alloc_begin();
+    realm_set_log_callback(nullptr, &ud1, freef);
+    g_alloc_log = false;
+    std::printf("  clear callback: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    flush("cleared (null free: nothing)");
+    // A null userdata with a free callback: the deleter does not run.
+    realm_set_log_callback(cb, nullptr, freef);
+    Logger::get_default_logger()->log(LogCategory::realm, Logger::Level::error, "null ud");
+    realm_set_log_callback(nullptr, nullptr, nullptr);
+    flush("null userdata");
+    {
+        // A held reference keeps the CLogger alive past its replacement.
+        realm_set_log_callback(cb, &ud1, freef);
+        std::shared_ptr<Logger> held = Logger::get_default_logger();
+        realm_set_log_callback(nullptr, nullptr, nullptr);
+        flush("replaced while held");
+        held->log(LogCategory::session, Logger::Level::fatal, "still alive");
+        flush("held logged");
+        held.reset();
+        flush("held released");
+    }
+
+    report_terminate_full("unknown category (noexcept)", [] {
+        realm_get_log_level_category("Realm.Nope");
+    });
+    report_terminate_full("set unknown category (noexcept)", [] {
+        realm_set_log_level_category("", RLM_LOG_LEVEL_INFO);
+    });
+
+    size_t n0 = realm_get_category_names(0, nullptr);
+    std::vector<const char*> names(n0 + 4, nullptr);
+    size_t n3 = realm_get_category_names(3, names.data());
+    std::printf("  category names: count %zu first3 %zu:", n0, n3);
+    for (size_t i = 0; i < 4; ++i)
+        std::printf(" %s", names[i] ? names[i] : "(null)");
+    std::printf("\n");
+    alloc_begin();
+    size_t nall = realm_get_category_names(names.size(), names.data());
+    g_alloc_log = false;
+    std::printf("  all %zu allocs %zu fnv %016llx last %s tail %s\n", nall, g_alloc_len,
+                (unsigned long long)gw_alloc_fnv(), names[nall - 1], names[nall] ? names[nall] : "(null)");
+
+    realm_set_log_level_category("Realm.Storage.Query", orig_query);
+    realm_set_log_level_category("Realm.Storage", orig_storage);
+    realm_set_log_level(orig_realm);
+    realm_set_log_level_category("Realm.Storage", orig_storage);
+    realm_set_log_level_category("Realm.Storage.Query", orig_query);
+    Logger::set_default_logger(orig);
+    std::printf("  restored: realm %d storage %d query %d thresholds %s\n",
+                int(realm_get_log_level_category("Realm")), int(realm_get_log_level_category("Realm.Storage")),
+                int(realm_get_log_level_category("Realm.Storage.Query")), LgPeek::thresholds(*orig).c_str());
+}
+
 // --- object-store/c_api/scheduler.cpp ---
 // realm_scheduler_new's CAPIScheduler: invoke with and without a notify
 // callback (queued functions run by realm_scheduler_perform_work, or
@@ -21634,6 +21755,7 @@ int main()
     driver_checks();
     c_api_util_checks();
     c_api_scheduler_checks();
+    c_api_logging_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

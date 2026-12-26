@@ -5905,3 +5905,33 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `clone`, and leaking pending callables).
 - Also narrows unit 135's note: `realm_scheduler_make_default()` terminates
   only without a registered factory or `REALM_USE_UV`.
+
+## Unit 137 — object-store/c_api/logging.cpp
+
+- **Logger vtable re-extraction:** after `logging.cpp` was registered, lld
+  pulled `logging.o` back in for `vtable for realm::util::Logger`. `logger.rs`
+  references it, and the ffi archive now comes right after the Rust lib, so
+  `logging.o` was the first archive member to define it. `c_api/logging_rtti.s`
+  now defines `util::Logger`'s vtable, typeinfo and typeinfo name, copied by
+  `gen_rtti.py`. The vtable is `[0, TI, 0, 0, __cxa_pure_virtual]`: the
+  abstract class's destructor slots are null in the oracle too.
+- `CLogger` is 0x38 bytes: the 0x20-byte `Logger` base (`logger_base_ctor` /
+  `logger_base_dtor` from unit 58), then the `UserdataPtr`
+  (`unique_ptr<void, free_func>`: deleter at 0x20, pointer at 0x28), then the
+  callback at 0x30. It sits in a 0x48 `make_shared` block. The deleter runs
+  only when both the pointer and the deleter are non-null. Its vtable is
+  `[0, TI, D1, D0, do_log]`, local, as in the oracle.
+- `realm_set_log_callback(nullptr, ud, free)` builds no `UserdataPtr`, so it
+  never frees `ud`.
+- The `noexcept` entry points wrap their bodies in `cxx::noexcept`. An unknown
+  category name (`map::at` throwing `out_of_range`) therefore terminates
+  exactly as in the oracle; the probe checks this with `report_terminate_full`.
+- `realm_get_log_level_category` reads `m_level_thresholds[cat.m_index]` of
+  the default logger directly (the header-inline `get_level_threshold`).
+- Probe `c_api_logging_checks()`: messages through the C callback (category
+  name, level, formatted text), level and category setters and getters, the
+  free callback on replacement, a held logger outliving its replacement, a
+  null userdata, the noexcept terminations, and `realm_get_category_names`.
+  Every threshold it touches is restored afterwards.
+- Negative controls: 4 of 4 caught. The null-userdata deleter mutant was missed
+  at first; the probe gained the null-userdata case to catch it.
