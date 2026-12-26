@@ -264,6 +264,8 @@ unsafe fn proto_columns(p: *mut u8, vt: *const u8, fam: Fam, col: i64, table: Ta
         }
         Fam::Coll | Fam::Dict => {
             fresh_link_map(p.add(CC_LM), table, links);
+            // A later throw destroys the completed link map, as the C++ ctor does.
+            let lmg = LinkMapGuard(p.add(CC_LM));
             wr::<i64>(p, CC_COL, col);
             wr::<u16>(p, CC_CMP, cmp);
             wr::<u8>(p, CC_NULLABLE, (col & ATTR_NULLABLE != 0) as u8);
@@ -274,15 +276,12 @@ unsafe fn proto_columns(p: *mut u8, vt: *const u8, fam: Fam, col: i64, table: Ta
                     col,
                 );
                 wr::<i32>(p, CD_KEY_TYPE, kt);
-                // m_ctrl.path.push_back(PathElement::AllTag()); a throw here
-                // destroys the completed link map, as the C++ ctor does.
-                let lm = p.add(CC_LM);
-                let lmg = LinkMapGuard(lm);
+                // m_ctrl.path.push_back(PathElement::AllTag())
                 let mut pe = [0u8; L::PathElement_SIZE];
                 wr::<i32>(pe.as_mut_ptr(), L::PathElement_m_type, PE_ALL);
                 (*(p.add(CD_PATH) as *mut CxxVec<{ L::PathElement_SIZE }>)).push(&pe);
-                core::mem::forget(lmg);
             }
+            core::mem::forget(lmg);
         }
         Fam::Link => {
             fresh_link_map(p.add(CL_LM), table, links);
