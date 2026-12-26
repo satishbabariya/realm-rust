@@ -6039,3 +6039,65 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   `get_and_clear_user_code_error` not clearing). Equality was missed at
   first because every unequal message pair in the probe had different
   lengths. The probe now compares two messages of the same length.
+
+## Unit 140 — object-store/c_api/config.cpp
+
+- `realm_config` is 0x188 bytes: `WrapC` (vptr, cookie), the `RealmConfig`
+  (0x148) at 0x10, then `std::map<void*, realm_free_userdata_func_t>` at
+  0x158 (header node 0x160, count 0x180). `realm_config_new` zero-fills all
+  0x188 bytes, then sets `backup_at_file_format_change` and
+  `automatic_change_notifications` to 1, `schema_version` and
+  `max_number_of_active_versions` to -1, the two string SSO pointers, the
+  vptr and the map header's left/right links.
+- **Link surprise: first archive member.** config.o is the first member of
+  librealm-ffi-static.a, so it was the first definer of 263 header-inline
+  members the crate references (`LnkLst`/`LnkSet`, `Set<ObjKey>`,
+  `BPlusTree<ObjKey>`, `File::Streambuf`, `TransactLogBufferStream`,
+  collection bases, `Array::~Array`, ...). Any strong undefined reference
+  re-extracted config.o and every Rust `realm_config_*` became a duplicate.
+  Fix: `config_weak.s` makes all 263 weak references (the crate is one
+  codegen unit, so one `.weak` list covers every use). A weak undefined
+  reference never extracts a member; they bind to the identical copies in
+  dictionary.o, list.o, object.o, which trace_runner links anyway. Checked
+  that none stays undefined in trace_runner. `Array::~Array` (D0/D1/D2 and
+  the `_ZThn56_` thunks) is now defined in `c_api/config.rs`. The list was
+  made as: crate undefined symbols, minus crate definitions, intersected with
+  config.o's global and weak definitions. Expect the same at the next
+  first-member unit. `lld --why-extract` writes nothing when the link fails;
+  add `--allow-multiple-definition` to see why a member was extracted.
+- The three lambdas capture `{func, userdata}`, so `std::function` stores
+  them in place. Their managers return local typeinfo (names start with `*`),
+  `&src`, a 16-byte copy, and nothing to destroy. Setting a function is
+  `function(lambda).swap(f)`, then the temporary is destroyed through the old
+  manager. Setting null calls `manager(f, f, 3)`, then clears manager and
+  invoker. `free_functions.emplace` keeps the first callback for a userdata
+  (lower_bound, then `_M_emplace_hint_unique` only when absent).
+- The migration and init invokers move their `shared_ptr` arguments into
+  locals, build stack `realm_t` copies and a non-owning `realm_schema`, and
+  throw `CallbackFailed`. The exception storage is allocated *before*
+  `get_and_clear_user_code_error()` is evaluated. should_compact reads the
+  user code error after the callback and throws only when it is non-null,
+  whatever the callback returned. `CallbackFailed` (0x18: RuntimeError, then
+  `user_code_error`) had its vtable and typeinfo only in config.o.
+- `to_capi(SchemaSubsetMode)` tests AllClasses, AllProperties, Complete,
+  Strict in that order on the two flag bits. `from_capi` writes only those
+  bits; the oracle leaves the padding bits as whatever was in a register.
+  `SchemaSubsetMode::Complete` is `inline constexpr {true, true}`, so it is a
+  literal 3 rather than a reference to the gnu_unique global (which would
+  have needed one more weak reference).
+- `set_encryption_key` clears the vector and push_backs byte by byte, so
+  capacity grows 1, 2, 4, ... 64 on first use (the probe prints capacity).
+- Probe `c_api_config_checks()`: defaults, path and fifo (SSO and heap),
+  encryption key sizes 64/10/65/0 with errors and capacity, schema
+  set/get/reassign/reset, every schema mode and subset mode, all flags,
+  scheduler use counts, the three callbacks (true, false, false with a user
+  code error, a copied `std::function`, the lambda type names), re-setting
+  with the same and new userdata, clearing, clone/equals, file format upgrade
+  on a missing and a fresh file, and the free-function order at release.
+  Watch out: `Realm::get_shared_realm` without a scheduler terminates on
+  Linux, so the fresh file comes from `Group::write`.
+- Also carried (promised on PR153, CodeRabbit Minor): `ErrorStorage::assign`
+  now runs its handler bodies inside the catch. The classify frame calls
+  `handler(sel, obj)` between `__cxa_begin_catch` and `__cxa_end_catch`, and a
+  cleanup pad ends the catch if the handler unwinds. The probe's `CeActive`
+  case checks `std::current_exception()` inside `what()`.

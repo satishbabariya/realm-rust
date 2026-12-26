@@ -21555,6 +21555,13 @@ struct CeCustom : std::exception {
 
 static int g_ce_uce_token;
 
+struct CeActive : std::exception {
+    const char* what() const noexcept override
+    {
+        return std::current_exception() ? "handler active" : "no active handler";
+    }
+};
+
 static std::string ce_err_str(const realm_error_t& e)
 {
     char buf[128];
@@ -21775,6 +21782,17 @@ static void c_api_error_checks()
     g_alloc_log = false;
     std::printf("  storage dtors allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
 
+    // what() runs while assign's catch is active (no outer catch here)
+    {
+        ErrorStorage sa(std::make_exception_ptr(CeActive{}));
+        realm_error_t ea{};
+        bool ga = sa.get_as_realm_error_t(&ea);
+        std::printf("  what() inside the catch: %d '%s'\n", int(ga), ea.message);
+        sa.assign(std::make_exception_ptr(std::runtime_error("x")));
+        sa.assign(std::make_exception_ptr(CeActive{}));
+        ga = sa.get_as_realm_error_t(&ea);
+        std::printf("  what() inside the catch (assign): %d '%s'\n", int(ga), ea.message);
+    }
     // set_last_exception directly, and a thread with its own slot
     realm::c_api::set_last_exception(std::make_exception_ptr(std::logic_error("set directly")));
     ce_dump("set_last_exception", true);
@@ -22238,6 +22256,332 @@ static void query_bison_checks()
     });
 }
 
+// ---------------------------------------------------------------------------
+// c_api/config.cpp (unit 140)
+// ---------------------------------------------------------------------------
+static int g_cc_ud[4];
+static std::string g_cc_log;
+static void cc_free(void* ud)
+{
+    g_cc_log += char('0' + int(static_cast<int*>(ud) - g_cc_ud));
+}
+static int g_cc_uce_token;
+static bool g_cc_ret = true;
+static bool g_cc_set_uce = false;
+static std::string g_cc_calls;
+static bool cc_migration(void* ud, realm_t* r1, realm_t* r2, const realm_schema_t* sch)
+{
+    g_cc_calls += "m" + std::to_string(int(static_cast<int*>(ud) - g_cc_ud));
+    g_cc_calls += (r1->get() ? "R" : "n");
+    g_cc_calls += (r2->get() ? "R" : "n");
+    g_cc_calls += sch->owned ? "o" : "-";
+    g_cc_calls += std::to_string(sch->ptr->size());
+    g_cc_calls += ";";
+    if (g_cc_set_uce)
+        realm_register_user_code_callback_error(&g_cc_uce_token);
+    return g_cc_ret;
+}
+static bool cc_init(void* ud, realm_t* r)
+{
+    g_cc_calls += "i" + std::to_string(int(static_cast<int*>(ud) - g_cc_ud)) + (r->get() ? "R" : "n") + ";";
+    if (g_cc_set_uce)
+        realm_register_user_code_callback_error(&g_cc_uce_token);
+    return g_cc_ret;
+}
+static bool cc_compact(void* ud, uint64_t total, uint64_t used)
+{
+    g_cc_calls += "c" + std::to_string(int(static_cast<int*>(ud) - g_cc_ud)) + ":" + std::to_string(total) + "/" +
+                  std::to_string(used) + ";";
+    if (g_cc_set_uce)
+        realm_register_user_code_callback_error(&g_cc_uce_token);
+    return g_cc_ret;
+}
+template <class F>
+static void cc_try(const char* what, F&& f)
+{
+    try {
+        f();
+        std::printf("    %s: ok, calls '%s'\n", what, g_cc_calls.c_str());
+    }
+    catch (const realm::c_api::CallbackFailed& e) {
+        std::printf("    %s: CallbackFailed code %d '%s' uce %s, calls '%s'\n", what, int(e.code()), e.what(),
+                    e.user_code_error == &g_cc_uce_token ? "token" : (e.user_code_error ? "other" : "null"),
+                    g_cc_calls.c_str());
+    }
+    catch (const std::exception& e) {
+        std::printf("    %s: exception '%s'\n", what, e.what());
+    }
+    g_cc_calls.clear();
+    realm_clear_last_error();
+}
+static void cc_last_error(const char* what)
+{
+    realm_error_t e{};
+    bool has = realm_get_last_error(&e);
+    std::printf("    %s: error %d code %d msg '%s'\n", what, int(has), has ? int(e.error) : 0,
+                has ? e.message : "");
+    realm_clear_last_error();
+}
+static void c_api_config_checks()
+{
+    using namespace realm;
+    std::printf("c_api config:\n");
+    realm_clear_last_error();
+    realm_config_t* c = realm_config_new();
+    {
+        std::printf("  defaults: path '%s' fifo '%s' key %zu", realm_config_get_path(c), realm_config_get_fifo_path(c),
+                    realm_config_get_encryption_key(c, nullptr));
+        uint64_t sv = realm_config_get_schema_version(c);
+        uint64_t mv = realm_config_get_max_number_of_active_versions(c);
+        int mode = int(realm_config_get_schema_mode(c));
+        int sub = int(realm_config_get_schema_subset_mode(c));
+        std::printf(" version %llx maxv %llx mode %d subset %d", (unsigned long long)sv, (unsigned long long)mv, mode,
+                    sub);
+        bool b1 = realm_config_get_disable_format_upgrade(c);
+        bool b2 = realm_config_get_force_sync_history(c);
+        bool b3 = realm_config_get_automatic_change_notifications(c);
+        bool b4 = realm_config_get_in_memory(c);
+        bool b5 = realm_config_get_cached(c);
+        std::printf(" flags %d%d%d%d%d backup %d backlinks %d clear %d\n", int(b1), int(b2), int(b3), int(b4), int(b5),
+                    int(c->backup_at_file_format_change), int(c->automatically_handle_backlinks_in_migrations),
+                    int(c->clear_on_invalid_file));
+        realm_schema_t* none = realm_config_get_schema(c);
+        std::printf("  no schema: %p, migration %d init %d compact %d free_functions %zu\n", (void*)none,
+                    int(bool(c->migration_function)), int(bool(c->initialization_function)),
+                    int(bool(c->should_compact_on_launch_function)), c->free_functions.size());
+    }
+    {
+        realm_config_set_path(c, "short.realm");
+        std::printf("  path '%s'", realm_config_get_path(c));
+        realm_config_set_path(c, "/a/much/longer/path/that/does/not/fit/in/the/local/buffer.realm");
+        std::printf(" -> '%s'", realm_config_get_path(c));
+        realm_config_set_path(c, "s");
+        std::printf(" -> '%s' (%zu)\n", realm_config_get_path(c), c->path.size());
+        realm_config_set_fifo_path(c, "/tmp/fifo/fallback/directory/name/long");
+        std::printf("  fifo '%s'", realm_config_get_fifo_path(c));
+        realm_config_set_fifo_path(c, "");
+        std::printf(" -> '%s'\n", realm_config_get_fifo_path(c));
+    }
+    {
+        uint8_t key[64];
+        for (int i = 0; i < 64; ++i)
+            key[i] = uint8_t(i * 7 + 3);
+        alloc_begin();
+        bool ok = realm_config_set_encryption_key(c, key, 64);
+        alloc_end("key 64");
+        uint8_t out[64] = {};
+        size_t n = realm_config_get_encryption_key(c, out);
+        int sum = 0;
+        for (size_t i = 0; i < n; ++i)
+            sum += out[i] * int(i + 1);
+        std::printf("  key 64: ok %d size %zu sum %d cap %zu\n", int(ok), n, sum, c->encryption_key.capacity());
+        ok = realm_config_set_encryption_key(c, key, 10);
+        std::printf("  key 10: ok %d size %zu\n", int(ok), realm_config_get_encryption_key(c, nullptr));
+        cc_last_error("key 10");
+        ok = realm_config_set_encryption_key(c, key, 65);
+        std::printf("  key 65: ok %d\n", int(ok));
+        cc_last_error("key 65");
+        ok = realm_config_set_encryption_key(c, key + 1, 64);
+        n = realm_config_get_encryption_key(c, out);
+        std::printf("  key 64 again: ok %d size %zu first %d last %d cap %zu\n", int(ok), n, int(out[0]),
+                    int(out[63]), c->encryption_key.capacity());
+        ok = realm_config_set_encryption_key(c, nullptr, 0);
+        std::printf("  key 0: ok %d size %zu cap %zu\n", int(ok), realm_config_get_encryption_key(c, out),
+                    c->encryption_key.capacity());
+    }
+    {
+        Schema s1{{"A", {{"x", PropertyType::Int}}}, {"B", {{"y", PropertyType::String}}}};
+        Schema s2{{"C", {{"z", PropertyType::Int}}}};
+        realm_schema_t w1{&s1};
+        realm_schema_t w2{&s2};
+        realm_config_set_schema(c, &w1);
+        alloc_begin();
+        realm_schema_t* g1 = realm_config_get_schema(c);
+        alloc_end("get_schema");
+        std::printf("  schema set: engaged %d size %zu; get: owned %d same %d size %zu first '%s'\n",
+                    int(bool(c->schema)), c->schema->size(), int(bool(g1->owned)), int(g1->ptr == g1->owned.get()),
+                    g1->ptr->size(), g1->ptr->begin()->name.c_str());
+        realm_config_set_schema(c, &w2);
+        realm_schema_t* g2 = realm_config_get_schema(c);
+        std::printf("  schema reassigned: size %zu first '%s'; old copy still %zu\n", g2->ptr->size(),
+                    g2->ptr->begin()->name.c_str(), g1->ptr->size());
+        realm_release(g1);
+        realm_release(g2);
+        alloc_begin();
+        realm_config_set_schema(c, nullptr);
+        alloc_end("schema reset");
+        std::printf("  schema reset: engaged %d get %p\n", int(bool(c->schema)), (void*)realm_config_get_schema(c));
+        realm_config_set_schema(c, nullptr);
+        realm_config_set_schema(c, &w2);
+        std::printf("  schema set again: size %zu\n", c->schema->size());
+    }
+    {
+        realm_config_set_schema_version(c, 42);
+        std::printf("  version %llu", (unsigned long long)realm_config_get_schema_version(c));
+        std::printf("  modes");
+        for (int m = 0; m < 8; ++m) {
+            realm_config_set_schema_mode(c, realm_schema_mode_e(m));
+            std::printf(" %d/%d", int(c->schema_mode), int(realm_config_get_schema_mode(c)));
+        }
+        std::printf("  subsets");
+        for (int m = 0; m < 4; ++m) {
+            realm_config_set_schema_subset_mode(c, realm_schema_subset_mode_e(m));
+            std::printf(" %d%d/%d", int(c->schema_subset_mode.include_types),
+                        int(c->schema_subset_mode.include_properties), int(realm_config_get_schema_subset_mode(c)));
+        }
+        std::printf("\n");
+        realm_config_set_disable_format_upgrade(c, true);
+        realm_config_set_force_sync_history(c, true);
+        realm_config_set_automatic_change_notifications(c, false);
+        realm_config_set_in_memory(c, true);
+        realm_config_set_cached(c, true);
+        realm_config_set_automatic_backlink_handling(c, true);
+        realm_config_set_max_number_of_active_versions(c, 17);
+        bool b1 = realm_config_get_disable_format_upgrade(c);
+        bool b2 = realm_config_get_force_sync_history(c);
+        bool b3 = realm_config_get_automatic_change_notifications(c);
+        bool b4 = realm_config_get_in_memory(c);
+        bool b5 = realm_config_get_cached(c);
+        uint64_t mv = realm_config_get_max_number_of_active_versions(c);
+        std::printf("  flags set: %d%d%d%d%d backlinks %d maxv %llu; raw %d%d%d%d%d\n", int(b1), int(b2), int(b3),
+                    int(b4), int(b5), int(c->automatically_handle_backlinks_in_migrations), (unsigned long long)mv,
+                    int(c->disable_format_upgrade), int(c->force_sync_history),
+                    int(c->automatic_change_notifications), int(c->in_memory), int(c->cache));
+        realm_config_set_disable_format_upgrade(c, false);
+        realm_config_set_in_memory(c, false);
+        realm_config_set_cached(c, false);
+        realm_config_set_automatic_backlink_handling(c, false);
+        bool b6 = realm_config_get_disable_format_upgrade(c);
+        bool b7 = realm_config_get_in_memory(c);
+        bool b8 = realm_config_get_cached(c);
+        std::printf("  flags cleared: %d%d%d backlinks %d\n", int(b6), int(b7), int(b8),
+                    int(c->automatically_handle_backlinks_in_migrations));
+    }
+    {
+        auto f1 = util::Scheduler::make_frozen(VersionID(5, 2));
+        realm_scheduler_t sw{f1};
+        long before = f1.use_count();
+        realm_config_set_scheduler(c, &sw);
+        long after = f1.use_count();
+        realm_config_set_scheduler(c, &sw);
+        long again = f1.use_count();
+        realm_scheduler_t empty{nullptr};
+        realm_config_set_scheduler(c, &empty);
+        std::printf("  scheduler: use %ld -> %ld -> %ld, same %d, cleared %ld null %d\n", before, after, again,
+                    int(true), f1.use_count(), int(c->scheduler == nullptr));
+        realm_config_set_scheduler(c, &sw);
+        std::printf("  scheduler set: same %d use %ld\n", int(c->scheduler == f1), f1.use_count());
+    }
+    {
+        std::printf("  callbacks:\n");
+        Schema s{{"A", {{"x", PropertyType::Int}}}};
+        realm_config_set_migration_function(c, cc_migration, &g_cc_ud[2], cc_free);
+        realm_config_set_data_initialization_function(c, cc_init, &g_cc_ud[1], cc_free);
+        realm_config_set_should_compact_on_launch_function(c, cc_compact, &g_cc_ud[3], cc_free);
+        std::printf("    free_functions %zu; types '%s' '%s' '%s'\n", c->free_functions.size(),
+                    c->migration_function.target_type().name(), c->initialization_function.target_type().name(),
+                    c->should_compact_on_launch_function.target_type().name());
+        cc_try("migration true", [&] {
+            c->migration_function(nullptr, nullptr, s);
+        });
+        cc_try("migration copy", [&] {
+            auto copy = c->migration_function;
+            copy(nullptr, nullptr, s);
+        });
+        g_cc_ret = false;
+        cc_try("migration false", [&] {
+            c->migration_function(nullptr, nullptr, s);
+        });
+        g_cc_set_uce = true;
+        cc_try("migration false uce", [&] {
+            c->migration_function(nullptr, nullptr, s);
+        });
+        g_cc_set_uce = false;
+        g_cc_ret = true;
+        cc_try("init true", [&] {
+            c->initialization_function(nullptr);
+        });
+        g_cc_ret = false;
+        cc_try("init false", [&] {
+            c->initialization_function(nullptr);
+        });
+        g_cc_set_uce = true;
+        cc_try("init false uce", [&] {
+            c->initialization_function(nullptr);
+        });
+        g_cc_set_uce = false;
+        g_cc_ret = true;
+        cc_try("compact true", [&] {
+            bool r = c->should_compact_on_launch_function(1000, 250);
+            g_cc_calls += r ? "T" : "F";
+        });
+        g_cc_ret = false;
+        cc_try("compact false", [&] {
+            bool r = c->should_compact_on_launch_function(7, 3);
+            g_cc_calls += r ? "T" : "F";
+        });
+        g_cc_set_uce = true;
+        cc_try("compact uce", [&] {
+            bool r = c->should_compact_on_launch_function(9, 9);
+            g_cc_calls += r ? "T" : "F";
+        });
+        g_cc_set_uce = false;
+        g_cc_ret = true;
+        // Same userdata again (kept once), a new one, a null callback, null functions.
+        alloc_begin();
+        realm_config_set_migration_function(c, cc_migration, &g_cc_ud[2], nullptr);
+        realm_config_set_data_initialization_function(c, cc_init, &g_cc_ud[1], cc_free);
+        realm_config_set_should_compact_on_launch_function(c, nullptr, &g_cc_ud[0], cc_free);
+        alloc_end("re-set");
+        std::printf("    after re-set: free_functions %zu, compact set %d\n", c->free_functions.size(),
+                    int(bool(c->should_compact_on_launch_function)));
+        cc_try("migration again", [&] {
+            c->migration_function(nullptr, nullptr, s);
+        });
+        realm_config_set_migration_function(c, nullptr, nullptr, nullptr);
+        realm_config_set_data_initialization_function(c, nullptr, nullptr, nullptr);
+        std::printf("    cleared: migration %d init %d free_functions %zu\n", int(bool(c->migration_function)),
+                    int(bool(c->initialization_function)), c->free_functions.size());
+        realm_config_set_should_compact_on_launch_function(c, cc_compact, &g_cc_ud[3], nullptr);
+        std::printf("    log before release '%s'\n", g_cc_log.c_str());
+    }
+    {
+        realm_config_t* c2 = realm_config_new();
+        realm_config_set_path(c2, "x");
+        void* cl = realm_clone(c2);
+        std::printf("  clone: %p\n", cl);
+        cc_last_error("clone");
+        std::printf("  equals self %d other %d\n", int(realm_equals(c2, c2)), int(realm_equals(c2, c)));
+        realm_release(c2);
+    }
+    {
+        char tmpl[] = "/tmp/rccXXXXXX";
+        std::string dir = mkdtemp(tmpl);
+        realm_config_set_path(c, (dir + "/none.realm").c_str());
+        bool up = false;
+        try {
+            up = realm_config_needs_file_format_upgrade(c);
+            std::printf("  needs upgrade (missing file): %d\n", int(up));
+        }
+        catch (const std::exception& e) {
+            std::printf("  needs upgrade (missing file): threw\n");
+        }
+        {
+            Group g;
+            g.write(dir + "/made.realm");
+        }
+        realm_config_set_path(c, (dir + "/made.realm").c_str());
+        up = realm_config_needs_file_format_upgrade(c);
+        std::printf("  needs upgrade (fresh file): %d\n", int(up));
+        unlink((dir + "/made.realm").c_str());
+        unlink((dir + "/made.realm.lock").c_str());
+        unlink((dir + "/made.realm.note").c_str());
+        std::system(("rm -rf '" + dir + "'").c_str());
+    }
+    realm_release(c);
+    std::printf("  free log after release '%s'\n", g_cc_log.c_str());
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -22461,6 +22805,7 @@ int main()
     c_api_logging_checks();
     c_api_set_checks();
     c_api_error_checks();
+    c_api_config_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
