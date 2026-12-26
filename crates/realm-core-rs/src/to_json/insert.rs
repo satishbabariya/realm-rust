@@ -31,6 +31,7 @@ use crate::lst::mixed::{
     get_list as lst_mixed_get_list, insert_collection as lst_mixed_insert_collection, lst_mixed_d1,
     update_if_needed as lst_mixed_update_if_needed,
 };
+use crate::lst::mixed::insert as lst_mixed_insert;
 
 const COLLECTION_LIST: u32 = 19;
 const COLLECTION_DICTIONARY: u32 = 21;
@@ -47,8 +48,6 @@ extern "C-unwind" {
     fn obj_set_collection(obj: *mut u8, col: i64, ty: u32) -> *mut u8;
     #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
     fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
-    fn lst_mixed_insert(this: *mut u8, ndx: usize, value: Mixed);
 
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);

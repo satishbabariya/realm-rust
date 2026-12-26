@@ -10,6 +10,7 @@ use crate::dictionary::{get_any as dictionary_get_any, get_key as dictionary_get
 use crate::dictionary::links::dlv_c1_dict as dlv_c1;
 use crate::dictionary::nested::find_index as dictionary_find_index;
 use crate::lst::mixed::{do_get_c as lst_mixed_do_get, find_index as lst_mixed_find_index};
+use crate::dictionary::get as dictionary_get;
 
 pub(crate) const LST_MIXED_SIZE: usize = 0xe0;
 pub(crate) const SET_MIXED_SIZE: usize = 0xc0;
@@ -71,8 +72,6 @@ extern "C-unwind" {
     fn cp_get_setbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8;
     #[link_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
     fn cp_get_collection_ptr(ret: *mut [*mut u8; 2], col: i64, level: u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm10Dictionary3getENS_5MixedE"]
-    fn dictionary_get(ret: *mut Mixed, this: *const u8, key: Mixed) -> *mut Mixed;
 }
 extern "C" {
     #[link_name = "__dynamic_cast"]

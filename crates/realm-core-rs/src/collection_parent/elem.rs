@@ -13,6 +13,7 @@
 //! definer in archive order can be an already ported member, and a weak
 //! reference never extracts one (JOURNAL, unit 94).
 
+pub(crate) use crate::types::Timestamp as Ts;
 use super::M;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
@@ -48,14 +49,6 @@ pub(crate) struct OptF32 {
 pub(crate) struct OptF64 {
     pub v: f64,
     pub e: bool,
-}
-/// `Timestamp`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Ts {
-    pub s: i64,
-    pub n: i32,
-    pub null: bool,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -134,7 +127,7 @@ impl M {
     }
     /// `Mixed(Timestamp)`
     pub(crate) fn ts(v: Ts) -> M {
-        if v.null {
+        if v.is_null {
             M::NULL
         } else {
             M::with(MT_TIMESTAMP, v)
@@ -431,31 +424,31 @@ extern "C-unwind" {
 // Value semantics shared by several element types
 
 fn ts_lt(a: &Ts, b: &Ts) -> bool {
-    if b.null {
+    if b.is_null {
         return false;
     }
-    if a.null {
+    if a.is_null {
         return true;
     }
-    a.s < b.s || (a.s == b.s && a.n < b.n)
+    a.seconds < b.seconds || (a.seconds == b.seconds && a.nanoseconds < b.nanoseconds)
 }
 fn ts_gt(a: &Ts, b: &Ts) -> bool {
-    if a.null {
+    if a.is_null {
         return false;
     }
-    if b.null {
+    if b.is_null {
         return true;
     }
-    a.s > b.s || (a.s == b.s && a.n > b.n)
+    a.seconds > b.seconds || (a.seconds == b.seconds && a.nanoseconds > b.nanoseconds)
 }
 fn ts_eq(a: &Ts, b: &Ts) -> bool {
-    if a.null && b.null {
+    if a.is_null && b.is_null {
         return true;
     }
-    if a.null != b.null {
+    if a.is_null != b.is_null {
         return false;
     }
-    a.s == b.s && a.n == b.n
+    a.seconds == b.seconds && a.nanoseconds == b.nanoseconds
 }
 /// `valid_for_agg(float|double)`: neither the null pattern nor any NaN.
 fn f32_ok(v: f32) -> bool {
@@ -722,7 +715,7 @@ impl Elem for TsE {
         ins_ts as *const u8
     }
     fn is_null(v: &Ts) -> bool {
-        v.null
+        v.is_null
     }
     fn eq(a: &Ts, b: &Ts) -> bool {
         ts_eq(a, b)
@@ -732,7 +725,7 @@ impl Elem for TsE {
     }
     fn default_value(nullable: bool) -> Ts {
         // `Timestamp{}` is null; `Timestamp{0, 0}` is the epoch.
-        Ts { s: 0, n: 0, null: nullable }
+        Ts { seconds: 0, nanoseconds: 0, is_null: nullable }
     }
     fn to_mixed(v: Ts) -> M {
         M::ts(v)
@@ -741,7 +734,7 @@ impl Elem for TsE {
         m.val::<[u8; 16]>().pipe_ts()
     }
     fn agg(v: &Ts) -> Option<Agg> {
-        (!v.null).then_some(Agg::T(*v))
+        (!v.is_null).then_some(Agg::T(*v))
     }
 }
 
@@ -752,9 +745,9 @@ trait PipeTs {
 impl PipeTs for [u8; 16] {
     fn pipe_ts(self) -> Ts {
         Ts {
-            s: i64::from_le_bytes(self[0..8].try_into().unwrap()),
-            n: i32::from_le_bytes(self[8..12].try_into().unwrap()),
-            null: self[12] != 0,
+            seconds: i64::from_le_bytes(self[0..8].try_into().unwrap()),
+            nanoseconds: i32::from_le_bytes(self[8..12].try_into().unwrap()),
+            is_null: self[12] != 0,
         }
     }
 }
@@ -1350,4 +1343,4 @@ impl Elem for MixE {
         Some(Agg::M(*v))
     }
 }
-crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Ts, Oid, OptOid, Uuid, OptUuid, Link);
+crate::narrow_identity!(OptI64, OptBool, OptF32, OptF64, Oid, OptOid, Uuid, OptUuid, Link);

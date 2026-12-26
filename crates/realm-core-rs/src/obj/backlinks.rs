@@ -16,6 +16,8 @@ use crate::object_converter::process_pending as eoc_process_pending;
 use crate::query::inline::table_view_d1;
 use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_deref as tref_deref};
 use crate::table_view::table_view_do_sync;
+use crate::dictionary::{find_any as dictionary_find_any, insert as dictionary_insert};
+use crate::lst::mixed::insert as lst_mixed_insert;
 
 // Replication vtable slots.
 const R_SET_ERASE: usize = 0x88;
@@ -98,16 +100,10 @@ extern "C-unwind" {
     fn lst_mixed_nullify(this: *mut u8, key: i64, table: u64) -> bool;
     #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]
     fn lst_mixed_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
-    fn lst_mixed_insert(this: *mut u8, ndx: usize, v: Mixed);
     #[link_name = "_ZN5realm10Dictionary7nullifyENS_7ObjLinkE"]
     fn dictionary_nullify(this: *mut u8, key: i64, table: u64) -> bool;
     #[link_name = "_ZN5realm10Dictionary12replace_linkENS_7ObjLinkES1_"]
     fn dictionary_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
-    #[link_name = "_ZNK5realm10Dictionary8find_anyENS_5MixedE"]
-    fn dictionary_find_any(this: *const u8, v: Mixed) -> usize;
-    #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
-    fn dictionary_insert(ret: *mut u8, this: *mut u8, key: Mixed, value: Mixed) -> *mut u8;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> StringData;
     #[link_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]

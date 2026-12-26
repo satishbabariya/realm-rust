@@ -16,6 +16,8 @@
 //! the `std::vector<Mixed>` growth (`size + max(size, 1)`) so the heap history
 //! matches the C++.
 
+pub use crate::types::FunctionRef;
+pub use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::to_string::{ostream_insert, Ostream};
@@ -34,6 +36,9 @@ pub use crate::types::TableRef;
 use crate::bplustree::node_set_context_flag as set_context_flag;
 use crate::collection::out_of_bounds;
 use crate::table::columns::get_opposite_table_key as table_get_opposite_table_key;
+use crate::array_mixed::get as array_mixed_get;
+use crate::bplustree::base_bptree_insert as bptree_insert;
+use crate::mixed::compare as mixed_compare;
 
 const _: () = assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0);
 const _: () = assert!(L::SetObjKey_COLLECTION_BASE == 0);
@@ -44,20 +49,7 @@ const _: () = assert!(L::CascadeState_m_to_be_deleted == 8 && L::CascadeState_m_
 const _: () = assert!(L::CascadeState_m_group == 56);
 const _: () = assert!(L::TableRef_SIZE == 16);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Mixed {
-    m_type: u32,
-    _pad: u32,
-    w: [u64; 2],
-}
-
 impl Mixed {
-    const NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-    /// `Mixed::is_type(t)` for the stored `type + 1`.
-    pub(crate) fn is(&self, t: i32) -> bool {
-        self.m_type == (t + 1) as u32
-    }
     fn link(&self) -> ObjLink {
         ObjLink { key: self.w[0] as i64, table: self.w[1] as u32, _pad: 0 }
     }
@@ -79,13 +71,6 @@ pub struct InsertResult {
     flag: usize,
 }
 
-/// `util::FunctionRef<Sig>`: a callable's address and its trampoline.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FunctionRef {
-    pub(crate) obj: *mut u8,
-    pub(crate) call: *const u8,
-}
 
 type InsertFun = unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize;
 
@@ -98,14 +83,10 @@ extern "C" {
     #[link_name = "_ZTIN5realm7SetBaseE"]
     static TI_SET_BASE: u8;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32;
 }
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm13BPlusTreeBase13bptree_insertEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-    fn bptree_insert(tree: *mut u8, n: usize, f: FunctionRef);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
     fn obj_set_backlink(obj: *const u8, col: u64, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
@@ -129,9 +110,6 @@ extern "C-unwind" {
     fn set_objkey_get(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZNK5realm6LnkSet7get_keyEm"]
     fn lnkset_get_key(this: *const u8, ndx: usize) -> i64;
-
-    #[link_name = "_ZNK5realm10ArrayMixed3getEm"]
-    fn array_mixed_get(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
     fn bptree_mixed_get_uncached(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
     #[link_name = "_ZNK5realm14ArrayTypedLink3getEm"]
@@ -433,7 +411,7 @@ pub unsafe extern "C-unwind" fn objlink_do_erase(this: *mut u8, ndx: usize) {
 /// `void Set<Mixed>::do_insert(size_t, Mixed)`
 #[export_name = "_ZN5realm3SetINS_5MixedEE9do_insertEmS1_"]
 pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value: Mixed) {
-    if value.is(L::DataType_TypedLink) {
+    if value.is_type(L::DataType_TypedLink) {
         let target_link = value.link();
         group_validate(table_get_parent_group(table_unchecked(this)), target_link);
         obj_set_backlink(parent_obj(this), col_key(this), target_link);
@@ -445,7 +423,7 @@ pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value
 #[export_name = "_ZN5realm3SetINS_5MixedEE8do_eraseEm"]
 pub unsafe extern "C-unwind" fn mixed_do_erase(this: *mut u8, ndx: usize) {
     let old_value = set_mixed_get(this, ndx);
-    if old_value.is(L::DataType_TypedLink) {
+    if old_value.is_type(L::DataType_TypedLink) {
         let old_link = old_value.link();
         let mut state = Cascade::new(old_link.key);
         let recurse = obj_remove_backlink(parent_obj(this), col_key(this), old_link, state.ptr());
@@ -476,7 +454,7 @@ pub unsafe extern "C-unwind" fn mixed_migrate(this: *mut u8) {
     let my_tree = m_tree(this);
     let mut n = 0;
     while n < size(this) {
-        if mixed_tree_get(my_tree, n).is(L::DataType_Binary) {
+        if mixed_tree_get(my_tree, n).is_type(L::DataType_Binary) {
             first_binary = n;
             break;
         }
@@ -484,7 +462,7 @@ pub unsafe extern "C-unwind" fn mixed_migrate(this: *mut u8) {
     }
     let mut n = first_binary;
     while n < size(this) {
-        if mixed_tree_get(my_tree, n).is(L::DataType_String) {
+        if mixed_tree_get(my_tree, n).is_type(L::DataType_String) {
             tree_insert(my_tree, first_binary, Mixed::NULL, insert_fun_mixed);
             tree_swap(my_tree, n + 1, first_binary);
             tree_erase(my_tree, n + 1);
@@ -519,7 +497,7 @@ pub unsafe extern "C-unwind" fn mixed_migration_resort(this: *mut u8) {
         let half = len >> 1;
         let mid = first + half as usize;
         let v = set_mixed_get(this, mid);
-        if v.is(L::DataType_String) || v.is(L::DataType_Binary) {
+        if v.is_type(L::DataType_String) || v.is_type(L::DataType_Binary) {
             first = mid + 1;
             len = len - half - 1;
         } else {
@@ -1282,7 +1260,7 @@ pub unsafe extern "C-unwind" fn to_json(this: *const u8, out: *mut Ostream, mode
             put(b",");
         }
         let val = v_get_any(this, i);
-        if val.is(L::DataType_Link) || val.is(L::DataType_TypedLink) {
+        if val.is_type(L::DataType_Link) || val.is_type(L::DataType_TypedLink) {
             let call: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) = core::mem::transmute(fn_.call);
             call(fn_.obj, &val);
         } else {

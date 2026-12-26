@@ -106,15 +106,15 @@ fn objlink_bytes(key: i64, table_key: u32) -> [u8; 16] {
 }
 /// `ObjLink` held by a `Mixed` of type TypedLink (`link_val` at +8).
 #[inline]
-unsafe fn mixed_link_bytes(m: &MixedVal) -> [u8; 16] {
-    let p = (m as *const MixedVal).cast::<u8>().add(8);
+unsafe fn mixed_link_bytes(m: &Mixed) -> [u8; 16] {
+    let p = (m as *const Mixed).cast::<u8>().add(8);
     let mut b = [0u8; 16];
     core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), 16);
     b
 }
 #[inline]
-unsafe fn mixed_is_typed_link(m: &MixedVal) -> bool {
-    *(m as *const MixedVal).cast::<u32>() == MIXED_TYPE_TYPEDLINK
+unsafe fn mixed_is_typed_link(m: &Mixed) -> bool {
+    *(m as *const Mixed).cast::<u32>() == MIXED_TYPE_TYPEDLINK
 }
 
 /// Placement-construct an `ArrayPayload`-first leaf array (`ArrayKey`,
@@ -203,7 +203,7 @@ unsafe extern "C-unwind" fn for_all_mixed_cb(obj: *mut u8, node: *mut u8, _offse
     let am = node.add(16);
     let sz = arr(am.add(L::ArrayMixed_m_composite)).size();
     for i in 0..sz {
-        let mut m = MixedVal([0; 3]);
+        let mut m = Mixed::NULL;
         array_mixed_get((&raw mut m).cast(), am, i);
         if mixed_is_typed_link(&m) {
             v.push(&mixed_link_bytes(&m));
@@ -314,7 +314,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                     let msz = bptree_size(mix_arr);
                     let mut links = CxxVec::<16>::new();
                     for j in 0..msz {
-                        let mut m = MixedVal([0; 3]);
+                        let mut m = Mixed::NULL;
                         realm_rs_bpt_mixed_get(&mut m, mix_arr, j);
                         if mixed_is_typed_link(&m) {
                             links.push(&mixed_link_bytes(&m));
@@ -392,7 +392,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
         cluster_init_leaf(cluster, col_key, values);
         let sz = arr(values.add(L::ArrayMixed_m_composite)).size();
         for i in 0..sz {
-            let mut m = MixedVal([0; 3]);
+            let mut m = Mixed::NULL;
             array_mixed_get((&raw mut m).cast(), values, i);
             if mixed_is_typed_link(&m) {
                 let one = CxxVec::<16>::one(&mixed_link_bytes(&m));

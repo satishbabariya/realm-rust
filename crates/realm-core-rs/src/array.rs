@@ -963,7 +963,10 @@ pub unsafe extern "C" fn get_from_header(header: *const u8, ndx: usize) -> i64 {
 }
 
 #[repr(C)]
-pub struct PairI64(i64, i64);
+pub struct PairI64 {
+    pub(crate) first: i64,
+    pub(crate) second: i64,
+}
 
 /// `static std::pair<int64_t, int64_t> Array::get_two(const char* header, size_t ndx) noexcept`
 ///
@@ -972,7 +975,7 @@ pub struct PairI64(i64, i64);
 #[export_name = "_ZN5realm5Array7get_twoEPKcm"]
 pub unsafe extern "C" fn get_two(header: *const u8, ndx: usize) -> PairI64 {
     // SAFETY: both elements are inside the payload.
-    unsafe { PairI64(get_from_header(header, ndx), get_from_header(header, ndx + 1)) }
+    unsafe { PairI64 { first: get_from_header(header, ndx), second: get_from_header(header, ndx + 1) } }
 }
 
 /// `size_t Array::lower_bound_int(int64_t) const noexcept`

@@ -437,7 +437,7 @@ pub unsafe extern "C-unwind" fn cbi_to_json(
             put(b",");
         }
         let val = crate::set::v_get_any(this, i);
-        if val.is(L::DataType_Link) || val.is(L::DataType_TypedLink) {
+        if val.is_type(L::DataType_Link) || val.is_type(L::DataType_TypedLink) {
             let call: unsafe extern "C-unwind" fn(*mut u8, *const crate::set::Mixed) = core::mem::transmute(fn_.call);
             call(fn_.obj, &val);
         } else {

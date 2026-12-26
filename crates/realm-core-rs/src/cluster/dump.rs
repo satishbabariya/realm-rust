@@ -9,6 +9,7 @@
 //! `put(widen('\n'))` + `flush()` for `std::endl`. `std::hex` / `std::dec`
 //! rewrite the basefield bits of `ios_base::_M_flags`.
 
+use crate::abi::decimal::Decimal128;
 use super::*;
 use crate::array_blob::BinaryData;
 use crate::array_string_short::StringData;
@@ -17,6 +18,7 @@ use crate::global_key::{ios_of, set_flags_field};
 use crate::mixed::ostream_mixed as insert_mixed;
 use crate::object_id::to_string as object_id_to_string;
 use crate::serializer::timestamp_to_string;
+use crate::decimal128::{is_null as decimal_is_null, to_string as decimal_to_string};
 
 extern "C" {
     #[link_name = "_ZSt4cout"]
@@ -47,21 +49,10 @@ extern "C-unwind" {
     fn throw_bad_cast() -> !;
     #[link_name = "_ZNK5realm4util9Printable5printERSob"]
     fn printable_print(this: *const Printable, out: *mut u8, quote: bool);
-    #[link_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
-    fn decimal_to_string(ret: *mut u8, this: *const [u64; 2]) -> *mut u8;
-    #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
-    fn decimal_is_null(this: *const [u64; 2]) -> bool;
     #[link_name = "_ZNK5realm15ArrayDecimal1283getEm"]
-    fn array_decimal_get(this: *const u8, ndx: usize) -> Dec;
+    fn array_decimal_get(this: *const u8, ndx: usize) -> Decimal128;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Dec {
-    lo: u64,
-    hi: u64,
-}
-const _: () = assert!(core::mem::size_of::<Dec>() == L::Decimal128_SIZE);
 
 /// `std::ios_base::dec`
 const IOS_DEC: u32 = 2;
@@ -314,7 +305,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 *base.header().add(4) & 0x20 == 0
             } else {
                 let d = array_decimal_get(a.p, i);
-                decimal_is_null(&[d.lo, d.hi])
+                decimal_is_null((&raw const d).cast())
             };
             if null {
                 lit(os, b", null");
@@ -322,7 +313,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 lit(os, b", ");
                 let d = array_decimal_get(a.p, i);
                 let mut s = LocalString::with(|p| {
-                    decimal_to_string(p, &[d.lo, d.hi]);
+                    decimal_to_string(p, (&raw const d).cast());
                 });
                 std_string(os, &mut s);
             }

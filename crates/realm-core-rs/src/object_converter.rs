@@ -26,6 +26,7 @@
 //! Release builds compile `REALM_ASSERT` out, so the asserts in the source
 //! have no code here either.
 
+pub use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj};
@@ -57,23 +58,13 @@ use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_ar
 pub use crate::types::TableRef;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
+use crate::lst::mixed::insert as lst_mixed_insert;
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
 // ---------------------------------------------------------------------------
 // Value types, as the C++ lays them out
 // ---------------------------------------------------------------------------
-
-/// `Mixed`: `int m_type` (data type + 1, 0 = null) and a 16-byte payload.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Mixed {
-    ty: u32,
-    pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(size_of::<Mixed>() == L::Mixed_SIZE);
 
 const MT_STRING: u32 = 3;
 const MT_LINK: u32 = 13;
@@ -82,18 +73,10 @@ const MT_LIST: u32 = 20;
 const MT_DICTIONARY: u32 = 22;
 
 impl Mixed {
-    const NULL: Mixed = Mixed { ty: 0, pad: 0, a: 0, b: 0 };
-
-    /// `is_type(type_Link, type_TypedLink)`
-    #[inline]
-    fn is_link(&self) -> bool {
-        self.ty.wrapping_sub(MT_LINK) & !4 == 0
-    }
-
     /// `Mixed(ObjKey)`: null for the null key.
     fn from_obj_key(key: i64) -> Mixed {
         if key != -1 {
-            Mixed { ty: MT_LINK, pad: 0, a: key as u64, b: 0 }
+            Mixed { m_type: MT_LINK, _pad: 0, w: [key as u64, 0] }
         } else {
             Mixed::NULL
         }
@@ -104,7 +87,7 @@ impl Mixed {
         if key == -1 || table == NULL_TABLE_KEY {
             Mixed::NULL
         } else {
-            Mixed { ty: MT_TYPED_LINK, pad: 0, a: key as u64, b: table as u64 }
+            Mixed { m_type: MT_TYPED_LINK, _pad: 0, w: [key as u64, table as u64] }
         }
     }
 
@@ -113,16 +96,7 @@ impl Mixed {
         if s.data.is_null() {
             Mixed::NULL
         } else {
-            Mixed { ty: MT_STRING, pad: 0, a: s.data as u64, b: s.size as u64 }
-        }
-    }
-
-    /// `get_string()` (null for a null value).
-    fn get_string(&self) -> StringData {
-        if self.ty == 0 {
-            StringData { data: null(), size: 0 }
-        } else {
-            StringData { data: self.a as *const u8, size: self.b as usize }
+            Mixed { m_type: MT_STRING, _pad: 0, w: [s.data as u64, s.size as u64] }
         }
     }
 }
@@ -347,8 +321,6 @@ extern "C-unwind" {
     fn lst_mixed_c1(this: *mut u8, obj: *const Obj, col: i64);
     #[link_name = "_ZN5realm3LstINS_5MixedEE3setEmS1_"]
     fn lst_mixed_set(this: *mut u8, ndx: usize, value: Mixed) -> Mixed;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
-    fn lst_mixed_insert(this: *mut u8, ndx: usize, value: Mixed);
     #[link_name = "_ZN5realm3LstINS_5MixedEE6removeEm"]
     fn lst_mixed_remove(this: *mut u8, ndx: usize) -> Mixed;
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
@@ -573,8 +545,8 @@ unsafe fn lst_get(l: *const u8, ndx: usize) -> Mixed {
         bptree_mixed_get_uncached(tree, ndx)
     };
     // An unresolved link reads as null.
-    if (v.ty == MT_TYPED_LINK || v.ty == MT_LINK) && (v.a as i64) < -1 {
-        v.ty = 0;
+    if (v.m_type == MT_TYPED_LINK || v.m_type == MT_LINK) && (v.w[0] as i64) < -1 {
+        v.m_type = 0;
     }
     v
 }
@@ -792,14 +764,14 @@ pub unsafe extern "C-unwind" fn track_new_embedded(this: *const Irvc, src: *cons
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter13is_collectionENS_5MixedE"]
 pub unsafe extern "C-unwind" fn is_collection(_this: *const Irvc, mixed: Mixed) -> bool {
-    mixed.ty & !2 == MT_LIST
+    mixed.m_type & !2 == MT_LIST
 }
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter18to_collection_typeENS_5MixedE"]
 pub unsafe extern "C-unwind" fn to_collection_type(_this: *const Irvc, mixed: Mixed) -> u32 {
-    if mixed.ty == MT_LIST || mixed.ty == MT_DICTIONARY {
+    if mixed.m_type == MT_LIST || mixed.m_type == MT_DICTIONARY {
         // CollectionType::List / Dictionary are the data types.
-        return mixed.ty - 1;
+        return mixed.m_type - 1;
     }
     // REALM_UNREACHABLE()
     let mut empty = [0usize; 2];
@@ -821,12 +793,12 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
         converted_src = src;
         cmp = mixed_compare(&src, &dst);
     } else if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
-        let src_link_key = src.a as i64;
+        let src_link_key = src.w[0] as i64;
         if me.is_embedded_link {
             let src_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
             if dst.is_link() {
                 // No need to set the link: there is an embedded object here.
-                let dst_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), dst.a as i64);
+                let dst_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), dst.w[0] as i64);
                 converted_src = Mixed::from_obj_key(dst_embedded.key());
                 track(me.embedded_converter, &src_embedded, &dst_embedded);
                 if !converted_src_out.is_null() {
@@ -850,16 +822,16 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
                 create_object(table_ref_arrow((&raw const me.opposite_of_dst).cast())).key()
             };
             converted_src = Mixed::from_obj_key(dst_key);
-            if dst.ty == MT_TYPED_LINK {
-                let dst_key = Mixed::from_obj_key(dst.a as i64);
+            if dst.m_type == MT_TYPED_LINK {
+                let dst_key = Mixed::from_obj_key(dst.w[0] as i64);
                 cmp = mixed_compare(&converted_src, &dst_key);
             } else {
                 cmp = mixed_compare(&converted_src, &dst);
             }
         }
     } else {
-        let src_key = src.a as i64;
-        let src_table_key = src.b as u32;
+        let src_key = src.w[0] as i64;
+        let src_table_key = src.w[1] as u32;
         if src_key < -1 {
             // An unresolved link is not transferred.
             cmp = mixed_compare(&converted_src, &dst);
@@ -942,7 +914,7 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
     len_min -= ndx + suffix_len;
 
     let dst_as_link_list = dynamic_cast(dst, &TI_LSTBASE, &TI_LNKLST, 0);
-    let is_link_to_deleted_object = |v: &Mixed| !dst_as_link_list.is_null() && v.ty == 0;
+    let is_link_to_deleted_object = |v: &Mixed| !dst_as_link_list.is_null() && v.m_type == 0;
 
     let mut dst_to_erase = LocalVec(CVec::<usize>::new());
     for _ in 0..len_min {
@@ -1195,7 +1167,7 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
     } else {
         // Nested collections.
         let src_mixed = obj_get_any(src_obj, src_col);
-        if src_mixed.ty == MT_LIST {
+        if src_mixed.m_type == MT_LIST {
             obj_set_collection(dst_obj, me.dst_col, L::CollectionType_List);
             let mut src_list = LstMixedObj::new();
             lst_mixed_c1(src_list.ptr(), src_obj, src_col);
@@ -1204,7 +1176,7 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
             lst_mixed_c1(dst_list.ptr(), dst_obj, me.dst_col);
             dst_list.constructed(destroy_lst_mixed);
             handle_list_in_mixed(this, src_list.ptr(), dst_list.ptr());
-        } else if src_mixed.ty == MT_DICTIONARY {
+        } else if src_mixed.m_type == MT_DICTIONARY {
             obj_set_collection(dst_obj, me.dst_col, L::CollectionType_Dictionary);
             let mut src_dict = DictionaryObj::new();
             dictionary_c1(src_dict.ptr(), src_obj, src_col);
@@ -1266,7 +1238,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
         right_dst -= 1;
     }
 
-    let is_link_to_deleted_object = |src_value: &Mixed, converted: &Mixed| converted.ty == 0 && src_value.ty == MT_TYPED_LINK;
+    let is_link_to_deleted_object = |src_value: &Mixed, converted: &Mixed| converted.m_type == 0 && src_value.m_type == MT_TYPED_LINK;
 
     // Replace the differing elements in [left, right].
     let mut left_src = left;
@@ -1276,9 +1248,9 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
         let src_any = lst_get(src_list, left_src as i64 as usize);
         let dst_any = lst_get(dst_list, left_dst as i64 as usize);
 
-        if src_any.ty & !2 == MT_LIST {
-            let coll_type = src_any.ty - 1;
-            if dst_any.ty != src_any.ty {
+        if src_any.m_type & !2 == MT_LIST {
+            let coll_type = src_any.m_type - 1;
+            if dst_any.m_type != src_any.m_type {
                 // Primitive vs collection, or different collection types.
                 {
                     let path = PathElement::index(left_dst as i64 as usize);
@@ -1315,8 +1287,8 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
     while i <= right_src {
         let ndx = i as i64 as usize;
         let src_any = lst_get(src_list, ndx);
-        if src_any.ty & !2 == MT_LIST {
-            let coll_type = src_any.ty - 1;
+        if src_any.m_type & !2 == MT_LIST {
+            let coll_type = src_any.m_type - 1;
             {
                 let path = PathElement::index(ndx);
                 lst_mixed_insert_collection(dst_list, path.ptr(), coll_type);
@@ -1358,7 +1330,7 @@ pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, sr
         if cmp == 0 {
             if mixed_compare(&src_any, &dst_any) != 0 {
                 to_insert.0.push(src_ndx);
-            } else if src_any.ty & !2 == MT_LIST
+            } else if src_any.m_type & !2 == MT_LIST
                 && !check_if_dictionary_elements_match(this, src_dictionary, dst_dictionary, key_src.get_string())
             {
                 to_insert.0.push(src_ndx);
@@ -1397,8 +1369,8 @@ pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, sr
     for i in 0..n {
         let pair = dictionary_get_pair(src_dictionary, to_insert.0.at(i));
         let (key, any) = (pair.first, pair.second);
-        if any.ty & !2 == MT_LIST {
-            let coll_type = any.ty - 1;
+        if any.m_type & !2 == MT_LIST {
+            let coll_type = any.m_type - 1;
             let key_str = key.get_string();
             {
                 let mut path = PathElement::key_slot();
@@ -1432,7 +1404,7 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
     if mixed_compare(&src_any, &dst_any) != 0 {
         return false;
     }
-    if src_any.ty == MT_LIST {
+    if src_any.m_type == MT_LIST {
         let mut src_element = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
@@ -1453,7 +1425,7 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
                 return false;
             }
         }
-    } else if src_any.ty == MT_DICTIONARY {
+    } else if src_any.m_type == MT_DICTIONARY {
         let mut src_element = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
@@ -1495,7 +1467,7 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
     if mixed_compare(&src_any, &dst_any) != 0 {
         return false;
     }
-    if src_any.ty == MT_LIST {
+    if src_any.m_type == MT_LIST {
         let mut src_element = SharedPtr::new();
         {
             let mut path = PathElement::key_slot();
@@ -1518,7 +1490,7 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
                 return false;
             }
         }
-    } else if src_any.ty == MT_DICTIONARY {
+    } else if src_any.m_type == MT_DICTIONARY {
         let mut src_element = SharedPtr::new();
         {
             let mut path = PathElement::key_slot();

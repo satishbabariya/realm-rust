@@ -25,6 +25,7 @@
 //! `Status::reason()` (and its guard) are comdat objects that exceptions.o
 //! is the first archive member to emit; they are emitted here the same way.
 
+use crate::types::StringView;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, StdStringObj};
 use crate::file_mapper::{printable_int, printable_str};
@@ -33,6 +34,7 @@ use crate::unicode::std_string_dispose;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use crate::demangle::util_demangle;
 use crate::to_string::format as util_format;
+use crate::error_codes::error_string;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -58,9 +60,6 @@ extern "C" {
     static mut REASON_EMPTY: [u64; 4];
     #[link_name = "_ZGVZNK5realm6Status6reasonB5cxx11EvE5empty"]
     static mut REASON_EMPTY_GUARD: u64;
-
-    #[link_name = "_ZN5realm10ErrorCodes12error_stringENS0_5ErrorE"]
-    fn error_string(code: i32) -> StrView;
     #[link_name = "_ZN5realm10ErrorCodes16error_categoriesENS0_5ErrorE"]
     fn error_categories(code: i32) -> u32;
     fn strlen(s: *const u8) -> usize;
@@ -77,12 +76,6 @@ extern "C-unwind" {
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
 }
 
-/// `std::string_view` returned in RAX (size) / RDX (data).
-#[repr(C)]
-pub struct StrView {
-    len: usize,
-    data: *const u8,
-}
 
 const ERRORINFO_M_CODE: usize = 4;
 const UNREACHABLE_LINE: i64 = 82;
@@ -333,9 +326,9 @@ pub unsafe extern "C" fn exception_to_status_member(this: *const u8) -> *const u
 
 /// `std::string_view Exception::reason() const noexcept`.
 #[export_name = "_ZNK5realm9Exception6reasonEv"]
-pub unsafe extern "C" fn exception_reason(this: *const u8) -> StrView {
+pub unsafe extern "C" fn exception_reason(this: *const u8) -> StringView {
     let s = reason_string(this);
-    StrView { len: *(s.add(L::StdString_len) as *const usize), data: *(s as *const *const u8) }
+    StringView { len: *(s.add(L::StdString_len) as *const usize), data: *(s as *const *const u8) }
 }
 
 /// `ErrorCodes::Error Exception::code() const noexcept` (OK for a null status).
@@ -352,7 +345,7 @@ pub unsafe extern "C" fn exception_category(this: *const u8) -> u32 {
 
 /// `std::string_view Exception::code_string() const noexcept`.
 #[export_name = "_ZNK5realm9Exception11code_stringEv"]
-pub unsafe extern "C" fn exception_code_string(this: *const u8) -> StrView {
+pub unsafe extern "C" fn exception_code_string(this: *const u8) -> StringView {
     error_string(status_code(this))
 }
 

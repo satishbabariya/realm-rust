@@ -958,14 +958,6 @@ pub struct R2 {
     pub hi: u64,
 }
 const _: () = assert!(core::mem::size_of::<R2>() == 16);
-/// `Decimal128` returned in rax:rdx.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Dec {
-    pub lo: u64,
-    pub hi: u64,
-}
-const _: () = assert!(core::mem::size_of::<Dec>() == 16);
 
 /// `template <> int64_t Obj::_get<int64_t>(ColKey::Idx) const`
 #[export_name = "_ZNK5realm3Obj4_getIlEET_NS_6ColKey3IdxE"]
@@ -1173,12 +1165,11 @@ pub unsafe extern "C-unwind" fn get_timestamp(this: *const Obj, idx: u32) -> Tim
 
 /// `_get<Decimal128>`
 #[export_name = "_ZNK5realm3Obj4_getINS_10Decimal128EEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_decimal(this: *const Obj, idx: u32) -> Dec {
+pub unsafe extern "C-unwind" fn get_decimal(this: *const Obj, idx: u32) -> Decimal128 {
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Decimal, tp(this), this, idx);
-    let d: Decimal128 = crate::array_decimal128::get(leaf.p, (*this).row);
-    core::mem::transmute::<Decimal128, Dec>(d)
+    crate::array_decimal128::get(leaf.p, (*this).row)
 }
 
 /// `_get<util::Optional<ObjectId>>`
@@ -1355,7 +1346,7 @@ pub unsafe extern "C-unwind" fn get_t_timestamp(this: *const Obj, col: i64) -> T
     get_timestamp(this, col_idx(col))
 }
 #[export_name = "_ZNK5realm3Obj3getINS_10Decimal128EEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_decimal(this: *const Obj, col: i64) -> Dec {
+pub unsafe extern "C-unwind" fn get_t_decimal(this: *const Obj, col: i64) -> Decimal128 {
     check(this, col);
     get_decimal(this, col_idx(col))
 }
@@ -1521,12 +1512,12 @@ pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
     }
 }
 /// `Mixed(Decimal128)`: null for the null decimal.
-pub(crate) unsafe fn mixed_decimal(d: Dec) -> Mixed {
+pub(crate) unsafe fn mixed_decimal(d: Decimal128) -> Mixed {
     let dd: Decimal128 = core::mem::transmute(d);
     if crate::decimal128::is_null(&raw const dd) {
         mixed_null()
     } else {
-        Mixed { m_type: MT_DECIMAL, _pad: 0, w: [d.lo, d.hi] }
+        Mixed { m_type: MT_DECIMAL, _pad: 0, w: d.w }
     }
 }
 

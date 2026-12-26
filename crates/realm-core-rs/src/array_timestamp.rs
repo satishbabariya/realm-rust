@@ -24,6 +24,7 @@
 //! at 0xf0; 0x168 bytes. Both members are `Array` + `ArrayPayload` (0x78 bytes)
 //! with the `Array` at offset 0.
 
+pub use crate::types::Timestamp;
 use crate::abi::array::{create_static, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_integer::{
@@ -44,19 +45,6 @@ const _: () = assert!(L::ArrayInteger_SIZE == L::Array_SIZE + 8);
 const NOT_FOUND: usize = usize::MAX;
 const NPOS: usize = usize::MAX;
 
-/// `realm::Timestamp` — `{int64_t m_seconds; int32_t m_nanoseconds; bool
-/// m_is_null}`, 16 bytes, passed in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Timestamp {
-    pub seconds: i64,
-    pub nanoseconds: i32,
-    pub is_null: bool,
-}
-const _: () = assert!(core::mem::size_of::<Timestamp>() == L::Timestamp_SIZE);
-const _: () = assert!(L::Timestamp_m_seconds == 0);
-const _: () = assert!(L::Timestamp_m_nanoseconds == 8);
-const _: () = assert!(L::Timestamp_m_is_null == 12);
 
 extern "C" {
     #[link_name = "_ZTVN5realm14ArrayTimestampE"]

@@ -210,7 +210,7 @@ impl ScaCol for EDecimal {
     unsafe fn value(p: *const u8, key: i64) -> Mixed {
         let o = checked_obj(p, key);
         let d = obj::get_t_decimal(optr(&o), col_key(p));
-        mixed_decimal([d.lo, d.hi])
+        mixed_decimal(d.w)
     }
 }
 impl ScaCol for ETimestamp {
