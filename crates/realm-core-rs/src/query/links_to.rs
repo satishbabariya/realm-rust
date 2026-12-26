@@ -9,6 +9,7 @@ use crate::query_engine::*;
 use crate::serializer::{s_append, s_bytes, s_move_construct};
 use crate::node::array_payload_d2;
 use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 const LT_TARGET_KEYS: usize = L::LinksToNodeBase_m_target_keys;
 const LT_LIST: usize = L::LinksToNodeBase_m_list;
@@ -28,10 +29,6 @@ extern "C" {
     static LINKS_TO_NODE_BASE_VTABLE: [usize; 0];
     #[link_name = "_ZTVN5realm9ArrayListE"]
     static ARRAY_LIST_VTABLE: [usize; 0];
-}
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
 }
 #[inline]
 fn base_vt() -> *const u8 {

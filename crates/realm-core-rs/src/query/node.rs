@@ -31,6 +31,7 @@ use crate::array_integer::{
 };
 use crate::mixed::ostream_mixed;
 use crate::table::objects::is_nullable as table_is_nullable;
+pub(crate) use crate::serializer::describe_column;
 
 /// A node class's vtable address point.
 pub(crate) trait Vt {
@@ -38,8 +39,6 @@ pub(crate) trait Vt {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState15describe_columnB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-    pub(crate) fn describe_column(ret: *mut u8, state: *mut u8, table: TableRef, col: i64) -> *mut u8;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
 }

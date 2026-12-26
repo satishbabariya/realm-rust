@@ -14,6 +14,8 @@ use crate::table_view::{
     table_view_avg as tv_avg, table_view_max as tv_max, table_view_min as tv_min,
     table_view_sum as tv_sum,
 };
+use crate::table::columns::get_collection_type as table_get_collection_type;
+use crate::table::objects::get_class_name as table_get_class_name;
 
 core::arch::global_asm!(include_str!("../results_rtti.s"));
 
@@ -56,10 +58,6 @@ extern "C-unwind" {
     fn query_sum(ret: *mut OptMixed, q: *const u8, col: i64) -> *mut OptMixed;
     #[link_name = "_ZNK5realm5Query3avgENS_6ColKeyEPm"]
     fn query_avg(ret: *mut OptMixed, q: *const u8, col: i64, cnt: *mut usize) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(table: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
-    fn table_get_collection_type(t: *const u8, col: i64) -> i32;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
 }

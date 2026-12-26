@@ -69,6 +69,8 @@ use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
 };
+use crate::object_store::collection_notifier::get_modification_checker;
+use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
 
 core::arch::global_asm!(include_str!("results_notifier_rtti.s"), options(att_syntax));
 
@@ -200,10 +202,6 @@ const TABLE_KEY: usize = L::Table_m_key;
 const TCI_TABLES: usize = 0x18;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier24get_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
-    fn get_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
-    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
-    fn realm_read_transaction_version(realm: *const u8) -> super::object::VersionId;
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
     #[link_name = "_ZSt20__throw_length_errorPKc"]

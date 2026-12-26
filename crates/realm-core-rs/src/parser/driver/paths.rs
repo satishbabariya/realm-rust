@@ -14,6 +14,7 @@ use crate::query_engine::std_string_from_bytes;
 use crate::serializer::{s_assign, s_len};
 use crate::collection_parent::ostream_path_element;
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 const PE_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
@@ -29,11 +30,6 @@ extern "C" {
     #[link_name = "_ZTVN5realm20ColumnDictionaryKeysE"]
     static VT_COLUMN_DICTIONARY_KEYS: [*const u8; 0];
 }
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, ck: i64) -> TableRef;
-}
-
 #[inline]
 unsafe fn pe_type(pe: *const u8) -> i32 {
     rd(pe, PE_TYPE)

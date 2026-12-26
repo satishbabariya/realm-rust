@@ -14,6 +14,7 @@ use crate::dictionary::{
 use crate::obj::get_any as obj_get_any;
 use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::collection::get_any as collection_get_any;
 
 // Columns<Dictionary>: ColumnsCollection<Mixed>, the key type, the
 // QueryCtrlBlock.
@@ -51,8 +52,6 @@ const MT_DICTIONARY: u32 = 22;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
-    fn collection_get_any(ctrl: *mut u8, val: Mixed, level: usize);
     #[link_name = "_ZN5realm9BPlusTreeINS_10StringDataEED1Ev"]
     fn bptree_string_d1(this: *mut u8);
 }

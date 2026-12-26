@@ -21,13 +21,11 @@ use crate::query::q_exec::{
     eval_object as query_eval_object, get_description_state as query_get_description,
     init as query_init,
 };
+use crate::query::q::query_set_table;
+use crate::serializer::get_variable_name as state_get_variable_name;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5Query9set_tableENS_8TableRefE"]
-    fn query_set_table(this: *mut u8, t: TableRef);
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState17get_variable_nameB5cxx11ENS_13ConstTableRefE"]
-    fn state_get_variable_name(ret: *mut u8, state: *mut u8, t: TableRef) -> *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_Znam"]

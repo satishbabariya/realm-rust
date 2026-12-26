@@ -20,6 +20,7 @@ use crate::object_store::schema::schema_find_key_const as schema_find_key;
 use crate::object_store::shared_realm::read_group as realm_read_group;
 use crate::table_ref::{const_table_ref_arrow, table_ref_deref};
 use crate::terminate::terminate;
+use crate::table::columns::get_link_target as table_get_link_target;
 
 /// `realm_value_t`: a 16-byte union, then `realm_value_type_e type` at 0x10.
 /// A C caller initializes only the active member, so the payload and the
@@ -114,8 +115,6 @@ const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/
 extern "C-unwind" {
     #[link_name = "_ZNK5realm8ObjectId8to_bytesEv"]
     fn object_id_to_bytes(this: *const OidBytes) -> OidBytes;
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     pub(crate) fn printable_c1_string_data(this: *mut Printable, s: StringData);
 }
@@ -360,7 +359,7 @@ pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8,
     }
     let val_type = val.m_type - 1;
     if val_type == T_TYPED_LINK && col_type == COL_TYPE_LINK {
-        let target = table_get_link_target(table, col);
+        let target = table_get_link_target(table.cast_mut(), col);
         let t = const_table_ref_arrow(&target);
         if *(t.add(L::Table_m_key) as *const u32) != val.w[1] as u32 {
             report_type_mismatch(realm, table, col);

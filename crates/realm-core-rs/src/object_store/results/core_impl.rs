@@ -27,6 +27,7 @@ use crate::sort_descriptor::{
     sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1 as sort_descriptor_copy,
 };
 pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
+pub(crate) use crate::obj::get_target_table as obj_get_target_table;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -34,8 +35,6 @@ pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
 extern "C-unwind" {
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     pub(crate) fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    pub(crate) fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
@@ -64,7 +63,7 @@ pub(crate) unsafe fn coll_target_table(coll: *const u8) -> TableRefRepr {
     let obj = get_obj(coll);
     let get_col: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vfn(coll, VS_CB_GET_COL_KEY));
     let col = get_col(coll);
-    obj_get_target_table(obj, col)
+    obj_get_target_table(obj.cast(), col)
 }
 /// `collection.get_col_key()`
 pub(crate) unsafe fn coll_col_key(coll: *const u8) -> i64 {

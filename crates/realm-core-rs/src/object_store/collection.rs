@@ -43,6 +43,9 @@ use crate::object_store::results::ops::{
 };
 use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 use crate::obj::get_target_table as obj_get_target_table;
+use crate::object_store::object_schema::from_core_type_col as object_schema_from_core_type;
+use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
+use crate::table::objects::get_class_name as table_get_class_name;
 
 core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 
@@ -121,16 +124,10 @@ const _: () = assert!(core::mem::size_of::<StrRet>() == 16 && core::mem::size_of
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
-    fn realm_read_transaction_version(r: *const u8) -> VersionId;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
     fn obj_get_collection_ptr(ret: *mut [usize; 2], obj: *const u8, col: i64) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
-    fn object_schema_from_core_type(col: i64) -> u32;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StrRet;
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
     fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
 }

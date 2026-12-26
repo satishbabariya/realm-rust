@@ -27,6 +27,7 @@ use crate::geospatial::{
 };
 use crate::query::q::query_c1_expr as query_from_expression;
 use crate::to_string::{format as util_format, printable_ctor_c1 as printable_from_string_data};
+use crate::table::objects::get_class_name as table_get_class_name;
 
 const GWC_LM: usize = 8;
 const GWC_GEO: usize = 0xd8;
@@ -74,8 +75,6 @@ extern "C-unwind" {
     static TYPEINFO_STD_RUNTIME_ERROR: u8;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> crate::array_string_short::StringData;
 }
 
 extern "C" {

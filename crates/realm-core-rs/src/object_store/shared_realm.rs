@@ -88,6 +88,9 @@ use crate::object_store::shared_realm::coordinator::notify::{
 use crate::db::open::db_needs_file_format_upgrade;
 use crate::group::write_to_mem as group_write_to_mem;
 use crate::object_store::object_store::rename_property as os_rename_property;
+use crate::object_store::shared_realm::coordinator::{
+    get_coordinator as coord_get_coordinator, get_realm as coord_get_realm,
+};
 
 core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
 
@@ -275,10 +278,6 @@ impl ChangesBuf {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator15get_coordinatorENS_10StringDataE"]
-    fn coord_get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator9get_realmENS_11RealmConfigESt8optionalINS_9VersionIDEE"]
-    fn coord_get_realm(ret: *mut Sp, c: *mut u8, config: *mut u8, version: OptVersionId) -> *mut Sp;
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
     fn schema_find_name(this: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveISt10shared_ptrINS_5RealmEEEET_RKS4_"]

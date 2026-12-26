@@ -34,6 +34,9 @@ use crate::obj::collections::{
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table_ref::{const_table_ref_bool, const_table_ref_deref};
 use crate::terminate::terminate as util_terminate;
+use crate::collection::out_of_bounds as collection_out_of_bounds;
+use crate::dictionary::try_get as dictionary_try_get;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 /// `PathElement::Type`
 const PE_KEY: i32 = 1;
@@ -84,14 +87,10 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm17ExtendedColumnKey15get_descriptionB5cxx11ENS_13ConstTableRefERNS_4util10serializer18SerialisationStateE"]
     fn eck_get_description(ret: *mut u8, this: *const u8, table: TableRef, state: *mut u8) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE"]
     fn obj_get_all_backlinks(ret: *mut CxxVec<8>, obj: *const u8, col: i64) -> *mut CxxVec<8>;
-    #[link_name = "_ZNK5realm10Dictionary7try_getENS_5MixedE"]
-    fn dictionary_try_get(ret: *mut u8, this: *const u8, key: Mixed) -> *mut u8;
     #[link_name = "_ZNK5realm6LnkLst4sizeEv"]
     fn lnklst_size(this: *const u8) -> usize;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
@@ -110,8 +109,6 @@ extern "C-unwind" {
     fn lst_objkey_init_from_parent(this: *const u8, allow_create: bool) -> u32;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
-    #[link_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-    fn collection_out_of_bounds(this: *const u8, msg: *const u8, ndx: usize, size: usize);
     // link_translator.rs weak thunks (copy_replication.o first-defines these).
     fn realm_rs_lt_lst_objkey_d1(this: *mut u8);
     fn realm_rs_lt_ocb_lst_d2(this: *mut u8);

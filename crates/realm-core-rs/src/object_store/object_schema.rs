@@ -30,6 +30,8 @@ use crate::spec::get_key as spec_get_key;
 use crate::table::index::search_index_type as table_search_index_type;
 use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
 use crate::terminate::terminate as util_terminate;
+use crate::table::columns::get_link_target as table_get_link_target;
+use crate::table::objects::get_name as table_get_name;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -37,10 +39,6 @@ extern "C-unwind" {
     fn table_for_object_type(group: *const u8, data: *const u8, size: usize) -> TableRefRepr;
     #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
     fn object_type_for_table_name(data: *const u8, size: usize) -> StringData;
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(t: *mut u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }

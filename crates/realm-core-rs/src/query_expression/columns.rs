@@ -22,6 +22,9 @@ use crate::obj::get_int as obj_get_int_idx;
 use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1};
 use crate::to_string::printable_str;
+use crate::decimal128::div_usize as decimal_div;
+use crate::query::q::query_c1_tv as query_c1;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -85,23 +88,13 @@ const _: () = assert!(L::Query_SIZE == 136 && L::Table_m_own_ref == 0x520);
 
 const MT_DECIMAL: u32 = 12;
 
-/// `Decimal128` returned by value (two INTEGER eightbytes, rax:rdx).
-#[repr(C)]
-struct Dec {
-    lo: u64,
-    hi: u64,
-}
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
     fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
     #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
     fn bptree_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
     #[link_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataERKNS_7LinkMapE"]
     fn query_fulltext(this: *mut u8, col: i64, data: *const u8, size: usize, lm: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm10Dictionary6do_maxEPm"]
@@ -112,8 +105,6 @@ extern "C-unwind" {
     fn dictionary_do_sum(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
     #[link_name = "_ZNK5realm10Dictionary6do_avgEPm"]
     fn dictionary_do_avg(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
-    #[link_name = "_ZNK5realm10Decimal128dvEm"]
-    fn decimal_div(this: *const [u64; 2], n: usize) -> Dec;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -1188,8 +1179,8 @@ impl Accum {
             AggOp::Min | AggOp::Max => self.best.unwrap_or_else(mixed_null),
             AggOp::Sum => mixed_decimal(self.dec),
             AggOp::Avg => {
-                let d = decimal_div(&self.dec, self.count);
-                mixed_decimal([d.lo, d.hi])
+                let d = decimal_div((&raw const self.dec).cast(), self.count);
+                mixed_decimal(d.w)
             }
         }
     }
