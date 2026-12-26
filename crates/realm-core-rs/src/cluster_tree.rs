@@ -69,6 +69,10 @@ use crate::table::objects::{
     free_local_id_after_hash_collision as table_free_local_id_after_hash_collision,
     get_primary_key_column as table_get_primary_key_column,
 };
+use crate::types::StringData;
+pub use crate::types::TableRef;
+use crate::array_string::get as array_string_get;
+use crate::obj::ctor_c1 as obj_c1;
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -177,12 +181,6 @@ const FV_VALUE: usize = 8;
 const FV_IS_DEFAULT: usize = 0x20;
 const INSTR_SET: i32 = 13; // _impl::instr_Set; instr_SetDefault = 14
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TRef {
-    pub(crate) ptr: u64,
-    pub(crate) ver: u64,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -208,19 +206,12 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut u8, t_ptr: u64, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, ndx: usize);
-
     #[link_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
     fn array_string_c1(this: *mut u8, alloc: *const u8);
     #[link_name = "_ZN5realm11ArrayStringD1Ev"]
     fn array_string_d1(this: *mut u8);
     #[link_name = "_ZN5realm11ArrayString6createEv"]
     fn array_string_create(this: *mut u8);
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ArrayString3getEm"]
-    fn array_string_get(this: *const u8, ndx: usize) -> StrData;
     #[link_name = "_ZN5realm11ArrayString11lower_boundENS_10StringDataE"]
     fn array_string_lower_bound(this: *mut u8, data: *const u8, size: usize) -> usize;
     #[link_name = "_ZN5realm11ArrayString6insertEmNS_10StringDataE"]
@@ -262,12 +253,6 @@ extern "C" {
     static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StrData {
-    data: *const u8,
-    size: usize,
-}
 
 // ---------------------------------------------------------------------------
 // Class objects: ClusterNodeInner and ClusterTree vtables and typeinfo.
@@ -1594,7 +1579,7 @@ pub unsafe extern "C-unwind" fn tree_insert(ret: *mut u8, this: *mut u8, k: i64,
     }
 
     let tr = tree_get_table_ref(this);
-    obj_c1(ret, tr.ptr, tr.ver, state[1] as *mut u8, state[2] as usize, k, state[3] as usize);
+    obj_c1(ret.cast(), tr.table, tr.version, state[1] as *mut u8, state[2] as usize, k, state[3] as usize);
     ret
 }
 
@@ -1758,8 +1743,8 @@ pub unsafe extern "C-unwind" fn tree_set_spec(this: *const u8, arr_payload: *mut
 
 /// `TableRef ClusterTree::get_table_ref() const`: `m_owner->m_own_ref`
 #[export_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-pub unsafe extern "C" fn tree_get_table_ref(this: *const u8) -> TRef {
-    *fld::<TRef>(ct_owner(this), TABLE_M_OWN_REF)
+pub unsafe extern "C" fn tree_get_table_ref(this: *const u8) -> TableRef {
+    *fld::<TableRef>(ct_owner(this), TABLE_M_OWN_REF)
 }
 
 /// `void ClusterTree::verify() const` — empty without `REALM_DEBUG`.
@@ -1896,7 +1881,7 @@ pub unsafe extern "C-unwind" fn tree_enumerate_string_column(this: *mut u8, col_
 /// `StringData::operator==` (inline): sizes equal, both null or both non-null,
 /// then the bytes.
 #[inline]
-unsafe fn string_data_eq(a: StrData, b: StrData) -> bool {
+unsafe fn string_data_eq(a: StringData, b: StringData) -> bool {
     a.size == b.size
         && a.data.is_null() == b.data.is_null()
         && (a.size == 0 || core::slice::from_raw_parts(a.data, a.size) == core::slice::from_raw_parts(b.data, b.size))
@@ -2150,7 +2135,7 @@ pub unsafe extern "C-unwind" fn iterator_arrow(it: *const u8) -> *mut u8 {
     if iterator_update(it) || *fld::<i64>(it, IT_KEY) != *fld::<i64>(obj, L::Obj_m_key) {
         let tr = tree_get_table_ref(it_tree(it));
         let mem = arr(it_leaf(it)).get_mem();
-        obj_c1(obj, tr.ptr, tr.ver, mem.addr, mem.r#ref, *fld::<i64>(it, IT_KEY), *it_current_index(it));
+        obj_c1(obj.cast(), tr.table, tr.version, mem.addr, mem.r#ref, *fld::<i64>(it, IT_KEY), *it_current_index(it));
     }
     obj
 }

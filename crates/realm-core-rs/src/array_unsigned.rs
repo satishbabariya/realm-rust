@@ -23,26 +23,13 @@
 
 use crate::abi::array::{node_alloc, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
+use crate::node::create_node as node_create_node;
 
 const M_WIDTH: usize = L::ArrayUnsigned_m_width;
 const M_UBOUND: usize = L::ArrayUnsigned_m_ubound;
 const _: () = assert!(L::ArrayUnsigned_SIZE == 64);
 const _: () = assert!(M_WIDTH >= L::Node_SIZE - 8 && M_UBOUND >= L::Node_SIZE);
 const NPOS: usize = usize::MAX;
-
-extern "C-unwind" {
-    /// `static MemRef Node::create_node(size_t size, Allocator&, bool context_flag,
-    /// Type, WidthType, int width)`
-    #[link_name = "_ZN5realm4Node11create_nodeEmRNS_9AllocatorEbNS_10NodeHeader4TypeENS3_9WidthTypeEi"]
-    fn node_create_node(
-        size: usize,
-        alloc: *const u8,
-        context_flag: bool,
-        r#type: i32,
-        wtype: i32,
-        width: i32,
-    ) -> MemRef;
-}
 
 #[derive(Clone, Copy)]
 struct Au(*mut u8);
@@ -180,7 +167,7 @@ pub unsafe extern "C-unwind" fn create(this: *mut u8, initial_size: usize, uboun
     let mem = node_create_node(
         initial_size,
         a.node().alloc_ptr(),
-        false,
+        0,
         L::NodeHeader_type_Normal,
         L::NodeHeader_wtype_Bits,
         bit_width(ubound_value) as i32,

@@ -604,7 +604,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
             let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
             cluster_tree_get_ndx_key((&raw mut st).cast(), tree, ndx, &mut key);
             let t = cluster_tree_get_table_ref(tree);
-            obj_ctor(ret, t.m_table, t.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
+            obj_ctor(ret, t.table, t.version, st.mem_addr, st.mem_ref, key, st.index);
             return ret;
         }
         let mut it = [0u64; ITERATOR_SIZE / 8];
@@ -908,7 +908,7 @@ pub unsafe extern "C-unwind" fn results_index_of_obj(r: *mut u8, obj: *const Obj
         crate::obj::throw_stale_accessor(b"Attempting to access an invalid object");
     }
     let t = r.add(R_TABLE) as *const TableRefRepr;
-    if const_table_ref_bool(t) && (*obj).table.ptr != (*t).m_table {
+    if const_table_ref_bool(t) && (*obj).table.table != (*t).table {
         let ot = (*obj).table;
         let theirs = table_get_class_name(crate::table_ref::table_ref_arrow((&raw const ot).cast()));
         let ours = table_get_class_name(const_table_ref_arrow(t));

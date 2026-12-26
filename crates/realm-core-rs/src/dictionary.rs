@@ -39,8 +39,10 @@ pub(crate) use crate::table::columns::{
 };
 pub(crate) use crate::table_ref::table_ref_arrow;
 use crate::terminate::terminate as util_terminate;
+pub use crate::types::TableRef;
+pub(crate) use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
-mod agg;
+pub(crate) mod agg;
 pub(crate) mod json;
 pub(crate) mod links;
 pub(crate) mod nested;
@@ -273,14 +275,6 @@ impl ObjLink {
     }
 }
 
-/// `TableRef` (`{Table*, instance_version}`), returned in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    pub(crate) ptr: *mut u8,
-    pub(crate) ver: u64,
-}
-const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 
 // ---------------------------------------------------------------------------
 // Externals
@@ -288,8 +282,6 @@ const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    pub(crate) fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     pub(crate) fn group_validate(g: *const u8, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj16replace_backlinkENS_6ColKeyENS_7ObjLinkES2_RNS_12CascadeStateE"]
@@ -449,7 +441,7 @@ pub(crate) unsafe fn get_replication(this: *const u8) -> *mut u8 {
 
 /// `get_table_unchecked()`
 pub(crate) unsafe fn get_table_unchecked(this: *const u8) -> *mut u8 {
-    cp_get_table(parent(this)).ptr
+    cp_get_table(parent(this)).table
 }
 
 /// `Base::get_collection_ref()`

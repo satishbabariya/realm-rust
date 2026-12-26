@@ -9,6 +9,7 @@
 //! misc_ext_errors.rs, that exit-time vptr reset is not mirrored.
 
 use core::cell::UnsafeCell;
+pub use crate::types::ErrorCode;
 
 #[repr(transparent)]
 struct Slot(*const u8);
@@ -96,14 +97,8 @@ unsafe extern "C-unwind" fn category_message(ret: *mut u8, _this: *const u8, val
     ret
 }
 
-/// `std::error_code` returned in RAX (value) / RDX (category).
-#[repr(C)]
-pub struct ErrorCode {
-    value: i32,
-    category: *const u8,
-}
 
 #[export_name = "_ZN5realm5_impl15make_error_codeENS0_16SimulatedFailure11FailureTypeE"]
 pub unsafe extern "C" fn make_error_code(failure_type: i32) -> ErrorCode {
-    ErrorCode { value: failure_type, category: G_ERROR_CATEGORY.0.get() as *const u8 }
+    ErrorCode { value: failure_type, category: G_ERROR_CATEGORY.0.get().cast() }
 }

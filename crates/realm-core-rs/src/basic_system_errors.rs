@@ -16,6 +16,7 @@
 //! null the result is "Unknown error"), copied into an exact-capacity string.
 
 use core::cell::UnsafeCell;
+pub use crate::types::ErrorCode;
 
 #[repr(transparent)]
 struct Slot(*const u8);
@@ -121,17 +122,11 @@ unsafe fn category() -> *const u8 {
     obj
 }
 
-/// `std::error_code` returned in RAX (value) / RDX (category).
-#[repr(C)]
-pub struct ErrorCode {
-    value: i32,
-    category: *const u8,
-}
 
 /// `std::error_code make_error_code(basic_system_errors) noexcept`.
 #[export_name = "_ZN5realm4util5error15make_error_codeENS1_19basic_system_errorsE"]
 pub unsafe extern "C" fn make_error_code(err: i32) -> ErrorCode {
-    ErrorCode { value: err, category: category() }
+    ErrorCode { value: err, category: category().cast() }
 }
 
 /// `const std::error_category& basic_system_error_category()`.

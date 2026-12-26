@@ -198,7 +198,7 @@ unsafe fn realm_ptr(sp: *const [usize; 2]) -> *mut u8 {
 
 /// `TableRef` as the `TableRef` accessors take it.
 fn table_ref(t: TRef) -> TableRefRepr {
-    TableRefRepr { m_table: t.ptr, m_instance_version: t.ver }
+    TableRefRepr { table: t.table, version: t.version }
 }
 
 /// `TableKey Table::get_key() const`.
@@ -220,7 +220,7 @@ unsafe fn get_table(sp: *const [usize; 2], key: u32) -> TableRefRepr {
         let g = crate::object_store::shared_realm::read_group(realm_ptr(sp));
         crate::transaction::group_get_table(g, key)
     };
-    TableRefRepr { m_table: t.table, m_instance_version: t.version }
+    TableRefRepr { table: t.table, version: t.version }
 }
 
 fn m_to_mixed(m: M) -> Mixed {
@@ -1217,7 +1217,7 @@ pub unsafe extern "C-unwind" fn realm_get_linked_object(obj: *mut u8, col: i64) 
             crate::obj::_get_linked_object(&mut linked, o, col, link);
         }
         // `explicit operator bool`: `m_table != nullptr` (pointer or version).
-        if linked.table.ptr.is_null() && linked.table.ver == 0 {
+        if linked.table.table.is_null() && linked.table.version == 0 {
             return Ptr(core::ptr::null_mut());
         }
         // SAFETY: `obj` is a realm_object and `linked` constructed.

@@ -12,6 +12,7 @@ use crate::to_string::{
     destroy_stringstream, ostream_insert, release_stringstream_buf, stringstream_ctor, stringstream_str,
     Ostream, STRINGSTREAM_WORDS,
 };
+pub use crate::types::StringData;
 
 const MAJOR: i32 = 14;
 const MINOR: i32 = 14;
@@ -19,14 +20,6 @@ const PATCH: i32 = 0;
 /// `REALM_VERSION_EXTRA`
 static EXTRA: [u8; 1] = [0];
 
-/// `realm::StringData` passed and returned in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C-unwind" {
     #[link_name = "_ZNSolsEi"]

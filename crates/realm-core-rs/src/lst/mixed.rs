@@ -283,7 +283,7 @@ pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: u3
     }
     let g = Detach(this);
     let r = super::get_collection_ref(this);
-    let st = super::do_init_from_parent(tree(this), r, allow_create);
+    let st = super::do_init_from_parent(tree(this), r, u32::from(allow_create));
     core::mem::forget(g);
     st
 }
@@ -770,11 +770,11 @@ pub unsafe extern "C" fn get_col_key_n184(this: *const u8) -> i64 {
 }
 /// `TableRef get_table() const noexcept` = `get_obj().get_table()`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE9get_tableEv"]
-pub unsafe extern "C" fn get_table(this: *const u8) -> crate::obj::TRef {
+pub unsafe extern "C" fn get_table(this: *const u8) -> crate::types::TableRef {
     rd(this, super::OBJ + L::Obj_m_table)
 }
 #[export_name = "_ZThn184_NK5realm3LstINS_5MixedEE9get_tableEv"]
-pub unsafe extern "C" fn get_table_n184(this: *const u8) -> crate::obj::TRef {
+pub unsafe extern "C" fn get_table_n184(this: *const u8) -> crate::types::TableRef {
     get_table(this.sub(CP))
 }
 /// `const Obj& get_object() const noexcept`
@@ -1087,8 +1087,8 @@ pub unsafe extern "C" fn spi_get_deleter(cb: *mut u8, ti: *const u8) -> *mut u8 
     super::misc::inplace_get_deleter(cb, ti)
 }
 
-fn table_ref(t: crate::obj::TRef) -> dict::TableRef {
-    dict::TableRef { ptr: t.ptr, ver: t.ver }
+fn table_ref(t: crate::types::TableRef) -> dict::TableRef {
+    dict::TableRef { table: t.table, version: t.version }
 }
 
 // ---------------------------------------------------------------------------

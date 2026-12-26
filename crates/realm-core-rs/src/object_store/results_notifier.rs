@@ -997,7 +997,7 @@ pub unsafe extern "C-unwind" fn results_notifier_run(this: *mut u8) {
     let mut new_versions = nv.assume_init();
     let nvp: *mut u8 = new_versions.0.as_mut_ptr().cast();
     let ordering = this.add(RN_ORDERING);
-    crate::sort_descriptor::ordering_collect_dependencies(ordering, (*query_table(this)).m_table as *const u8);
+    crate::sort_descriptor::ordering_collect_dependencies(ordering, (*query_table(this)).table as *const u8);
     let group = crate::obj::table_get_parent_group(const_table_ref_arrow(query_table(this)));
     crate::sort_descriptor::ordering_get_versions(ordering, group, nvp);
     if rd::<u8>(this, CN_HAS_RUN) != 0 && crate::table::table_versions_eq(nvp, this.add(RN_LAST_SEEN)) {

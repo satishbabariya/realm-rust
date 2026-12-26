@@ -28,7 +28,7 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_check, const_table_ref_deref, table_ref_arrow,
-    table_ref_deref, TableRefRepr,
+    table_ref_deref, TableRef,
 };
 use crate::cluster::cluster_node_get;
 use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
@@ -64,6 +64,14 @@ use crate::table::objects::{
     batch_erase_objects as table_batch_erase_objects, is_nullable as table_is_nullable,
 };
 use crate::to_json::obj_to_json;
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::array::{
+    query_state_base_dyncast, query_state_base_match_pattern, query_state_find_all_vec_match,
+    query_state_find_all_vec_match_mixed,
+};
+use crate::cluster_tree::tree_try_get as cluster_tree_try_get;
+use crate::obj_list::{obj_list_get_owning_col_key, obj_list_get_owning_obj, obj_list_matches};
+use crate::query::inline::table_view_d0;
 
 const NULL_KEY: i64 = -1;
 const NULL_COL: i64 = 0x7fff_ffff_ffff_ffff;
@@ -113,8 +121,6 @@ extern "C" {
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
-    fn cluster_tree_try_get(ret: *mut ClusterState, tree: *const u8, key: i64);
     #[link_name = "_ZNK5realm10Decimal128gtERKS0_"]
     fn decimal_gt(a: *const Dec, b: *const Dec) -> bool;
     #[link_name = "_ZNK5realm10Decimal128ltERKS0_"]
@@ -142,8 +148,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
@@ -165,7 +169,7 @@ extern "C-unwind" {
     #[link_name = "_ZNK5realm5Mixed21accumulate_numeric_toERNS_10Decimal128E"]
     fn mixed_accumulate_numeric_to(m: *const MixedV, d: *mut Dec) -> bool;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
-    fn tr_import_table(tr: *mut u8, t: *mut u8, ver: u64) -> TableRefRepr;
+    fn tr_import_table(tr: *mut u8, t: *mut u8, ver: u64) -> TableRef;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
     fn tr_import_obj_list(ret: *mut *mut u8, tr: *mut u8, src: *const *mut u8);
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
@@ -318,8 +322,8 @@ impl Drop for LocalVec {
 // ---- TableView field access ----
 
 #[inline]
-unsafe fn tv_table(this: *const u8) -> *const TableRefRepr {
-    fld::<TableRefRepr>(this, L::TableView_m_table)
+unsafe fn tv_table(this: *const u8) -> *const TableRef {
+    fld::<TableRef>(this, L::TableView_m_table)
 }
 #[inline]
 unsafe fn tv_keys(this: *const u8) -> *mut u8 {
@@ -402,13 +406,13 @@ unsafe fn write_null_obj(ret: *mut u8) {
 /// table_view.o emits it, and only table_view.o calls it).
 pub(crate) unsafe fn try_get_obj(ret: *mut u8, tree: *const u8, key: i64) {
     let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
-    cluster_tree_try_get(&mut st, tree, key);
+    cluster_tree_try_get((&raw mut st).cast(), tree, key);
     if st.index == usize::MAX {
         write_null_obj(ret);
         return;
     }
     let t = cluster_tree_get_table_ref(tree);
-    obj_ctor(ret, t.m_table, t.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_ctor(ret, t.table, t.version, st.mem_addr, st.mem_ref, key, st.index);
 }
 
 /// `m_table->try_get_object(key)`
@@ -439,9 +443,9 @@ pub unsafe extern "C" fn table_view_get_key(this: *const u8, ndx: usize) -> i64 
 
 /// `TableRef TableView::get_target_table() const`
 #[export_name = "_ZNK5realm9TableView16get_target_tableEv"]
-pub unsafe extern "C" fn table_view_get_target_table(this: *const u8) -> TableRefRepr {
+pub unsafe extern "C" fn table_view_get_target_table(this: *const u8) -> TableRef {
     let r = &*tv_table(this);
-    TableRefRepr { m_table: r.m_table, m_instance_version: r.m_instance_version }
+    TableRef { table: r.table, version: r.version }
 }
 
 /// `Obj TableView::get_object(size_t) const noexcept`
@@ -474,12 +478,12 @@ pub unsafe extern "C-unwind" fn table_view_clone_obj_list(ret: *mut *mut u8, thi
 /// `void TableView::get_dependencies(TableVersions&) const`
 #[export_name = "_ZNK5realm9TableView16get_dependenciesERNS_13TableVersionsE"]
 pub unsafe extern "C-unwind" fn table_view_get_dependencies(this: *const u8, ret: *mut u8) {
-    let table: *const u8 = if const_table_ref_bool(tv_table(this)) { (*tv_table(this)).m_table } else { core::ptr::null() };
+    let table: *const u8 = if const_table_ref_bool(tv_table(this)) { (*tv_table(this)).table } else { core::ptr::null() };
     let lo = tv_linked_obj(this);
-    let lo_table = &*(lo as *const TableRefRepr);
-    if tv_src_col(this) != NULL_COL && (!lo_table.m_table.is_null() || lo_table.m_instance_version != 0) {
+    let lo_table = &*(lo as *const TableRef);
+    if tv_src_col(this) != NULL_COL && (!lo_table.table.is_null() || lo_table.version != 0) {
         // m_source_column_key is set when this TableView was created by Table::get_backlink_view().
-        let linked = TableRefRepr { m_table: lo_table.m_table, m_instance_version: lo_table.m_instance_version };
+        let linked = TableRef { table: lo_table.table, version: lo_table.version };
         if const_table_ref_bool(&linked) {
             let version = allocator_get_content_version(table_ref_arrow(&linked));
             let key = *(table_ref_arrow(&linked).add(L::Table_m_key) as *const u32);
@@ -583,7 +587,7 @@ pub unsafe extern "C-unwind" fn table_view_do_sync(this: *mut u8) {
     }
     else {
         let q = tv_query(this);
-        const_table_ref_check(fld::<TableRefRepr>(q, L::Query_m_table));
+        const_table_ref_check(fld::<TableRef>(q, L::Query_m_table));
 
         // valid query, so clear earlier results and reexecute it.
         if *tv_attached(this) != 0 {
@@ -819,7 +823,7 @@ pub unsafe extern "C-unwind" fn table_view_apply_descriptors(this: *mut u8, orde
 #[export_name = "_ZN5realm9TableView25apply_descriptor_orderingERKNS_18DescriptorOrderingE"]
 pub unsafe extern "C-unwind" fn table_view_apply_descriptor_ordering(this: *mut u8, new_ordering: *const u8) {
     ordering_assign(tv_ordering(this), new_ordering);
-    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).m_table);
+    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).table);
     table_view_do_sync(this);
 }
 
@@ -846,7 +850,7 @@ pub unsafe extern "C-unwind" fn table_view_sort(this: *mut u8, order: *mut u8) {
         let mut arg = DescTemp(tmp.assume_init(), sort_descriptor_d1);
         ordering_append_sort(tv_ordering(this), arg.ptr(), L::SortDescriptor_MergeMode_prepend);
     }
-    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).m_table);
+    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).table);
     table_view_apply_descriptors(this, tv_ordering(this));
 }
 
@@ -936,7 +940,7 @@ pub unsafe extern "C-unwind" fn table_view_distinct(this: *mut u8, columns: *mut
     core::ptr::write_bytes(src, 0, L::StdVector_SIZE);
     ordering_append_distinct(tv_ordering(this), t);
     drop(tmp);
-    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).m_table);
+    ordering_collect_dependencies(tv_ordering(this), (*tv_table(this)).table);
     table_view_do_sync(this);
 }
 
@@ -1015,7 +1019,7 @@ pub unsafe extern "C-unwind" fn table_view_update_query(this: *mut u8, q: *const
 #[export_name = "_ZNK5realm9TableView35get_descriptor_ordering_descriptionB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn table_view_get_descriptor_ordering_description(ret: *mut u8, this: *const u8) -> *mut u8 {
     let t = &*tv_table(this);
-    ordering_get_description(ret, tv_ordering(this), t.m_table, t.m_instance_version)
+    ordering_get_description(ret, tv_ordering(this), t.table, t.version)
 }
 
 /// `bool TableView::is_in_table_order() const`
@@ -1035,7 +1039,7 @@ pub unsafe extern "C-unwind" fn table_view_is_in_table_order(this: *const u8) ->
     }
     else {
         let q = tv_query(this);
-        const_table_ref_check(fld::<TableRefRepr>(q, L::Query_m_table));
+        const_table_ref_check(fld::<TableRef>(q, L::Query_m_table));
         (*fld::<*mut u8>(q, L::Query_m_view)).is_null() && !ordering_will_apply_sort(tv_ordering(this))
     }
 }
@@ -1142,7 +1146,7 @@ pub unsafe extern "C-unwind" fn table_view_to_json(this: *const u8, out: *mut u8
             cluster_node_get(root, key, (&raw mut st).cast());
             let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
             let mut obj = [0u64; L::Obj_SIZE / 8];
-            obj_ctor(obj.as_mut_ptr().cast(), tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
+            obj_ctor(obj.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
             obj_to_json(obj.as_ptr().cast(), out, mode);
         }
     }
@@ -1189,8 +1193,8 @@ pub unsafe extern "C-unwind" fn table_view_ctor_handover(this: *mut u8, src: *mu
         }
     }
     let st = &*tv_table(src);
-    let t = tr_import_table(tr, st.m_table, st.m_instance_version);
-    *(tv_table(this) as *mut TableRefRepr) = t;
+    let t = tr_import_table(tr, st.table, st.version);
+    *(tv_table(this) as *mut TableRef) = t;
 
     if policy == L::PayloadPolicy_Stay {
         was_in_sync = false;
@@ -1203,8 +1207,8 @@ pub unsafe extern "C-unwind" fn table_view_ctor_handover(this: *mut u8, src: *mu
     }
 
     let st = &*tv_table(src);
-    let t = tr_import_table(tr, st.m_table, st.m_instance_version);
-    *(tv_table(this) as *mut TableRefRepr) = t;
+    let t = tr_import_table(tr, st.table, st.version);
+    *(tv_table(this) as *mut TableRef) = t;
     let mut cs: *mut u8 = core::ptr::null_mut();
     tr_import_obj_list(&mut cs, tr, fld::<*mut u8>(src, L::TableView_m_collection_source));
     let slot = fld::<*mut u8>(this, L::TableView_m_collection_source);
@@ -1735,22 +1739,6 @@ extern "C" {
     static TI_OBJ_LIST: u8;
     #[link_name = "_ZTIN5realm14QueryStateBaseE"]
     static TI_QUERY_STATE_BASE: u8;
-    #[link_name = "_ZNK5realm7ObjList7matchesERKS0_"]
-    fn obj_list_matches();
-    #[link_name = "_ZNK5realm7ObjList14get_owning_objEv"]
-    fn obj_list_get_owning_obj();
-    #[link_name = "_ZNK5realm7ObjList18get_owning_col_keyEv"]
-    fn obj_list_get_owning_col_key();
-    #[link_name = "_ZN5realm9TableViewD0Ev"]
-    fn table_view_d0();
-    #[link_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEE5matchEmNS_5MixedE"]
-    fn query_state_find_all_vec_match_mixed();
-    #[link_name = "_ZN5realm17QueryStateFindAllISt6vectorINS_6ObjKeyESaIS2_EEE5matchEm"]
-    fn query_state_find_all_vec_match();
-    #[link_name = "_ZN5realm14QueryStateBase13match_patternEmm"]
-    fn query_state_base_match_pattern();
-    #[link_name = "_ZN5realm14QueryStateBase7dyncastEv"]
-    fn query_state_base_dyncast();
 }
 
 #[export_name = "_ZTSN5realm9TableViewE"]

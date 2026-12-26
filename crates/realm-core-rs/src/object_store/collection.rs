@@ -589,7 +589,7 @@ pub unsafe extern "C-unwind" fn collection_validate(this: *const u8, obj: *const
     let _ = STALE_ACCESSOR;
     let target = cb_get_target_table(coll(this));
     let obj_table: TableRefRepr = *(obj as *const TableRefRepr);
-    if obj_table.m_table == target.m_table && obj_table.m_instance_version == target.m_instance_version {
+    if obj_table.table == target.table && obj_table.version == target.version {
         return;
     }
     throw_type_mismatch(this, &obj_table, &target)

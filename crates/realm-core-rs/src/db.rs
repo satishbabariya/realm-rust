@@ -34,7 +34,7 @@ use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 pub(crate) mod async_helper;
 mod catch;
-mod open;
+pub(crate) mod open;
 pub(crate) use open::LocalOptions;
 mod shared;
 pub(crate) mod txn;
@@ -94,6 +94,11 @@ use crate::transaction::{
 };
 use crate::transaction::replicate::replicate as transaction_replicate;
 use crate::utilities::millisleep;
+use crate::alloc_slab::slab_alloc_detach as slab_detach;
+use crate::group::{
+    read_only_version_check as group_read_only_version_check,
+    validate_top_array as group_validate_top_array,
+};
 
 pub(crate) const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp\0");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp\0");
@@ -146,12 +151,6 @@ extern "C-unwind" {
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZN5realm4util4File7rw_lockEbb"]
     fn file_rw_lock(this: *mut u8, exclusive: bool, non_blocking: bool) -> bool;
-    #[link_name = "_ZN5realm9SlabAlloc6detachEb"]
-    fn slab_detach(this: *mut u8, keep_file_open: bool);
-    #[link_name = "_ZN5realm5Group23read_only_version_checkERNS_9SlabAllocEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn group_read_only_version_check(alloc: *mut u8, top_ref: usize, path: *const u8);
-    #[link_name = "_ZN5realm5Group18validate_top_arrayERKNS_5ArrayERKNS_9SlabAllocESt8optionalImES8_"]
-    fn group_validate_top_array(top: *const u8, alloc: *const u8, a: usize, a_set: bool, b: usize, b_set: bool);
 }
 
 // ---------------------------------------------------------------------------

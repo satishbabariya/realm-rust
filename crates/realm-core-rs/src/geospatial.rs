@@ -22,11 +22,14 @@ use crate::error_codes::code;
 use crate::index_string::vec::{CVec, LocalVec};
 use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_ptr};
 use crate::status::error_info_create;
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow, TableRefRepr};
+use crate::types::TableRef;
+use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::{ostream_insert, printable_ctor_c1, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::obj::{get_t_string as obj_get_string, remove as obj_remove};
 use crate::terminate::terminate as util_terminate;
+use crate::table::columns::get_link_target as table_get_link_target;
+use crate::table::objects::get_class_name as table_get_class_name;
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
 const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
@@ -126,10 +129,6 @@ extern "C-unwind" {
     fn lst_remove(this: *mut u8, from: usize, to: usize);
     #[link_name = "_ZN5realm3Obj3setINS_10StringDataEEERS0_NS_6ColKeyET_b"]
     fn obj_set_string(this: *mut u8, col: i64, v: StringData, is_default: bool) -> *mut u8;
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(this: *mut u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(this: *const u8) -> StringData;
 }
 
 extern "C" {
@@ -930,7 +929,7 @@ pub unsafe extern "C" fn table_get_column_key(t: *const u8, name: StringData) ->
 
 /// `obj.get_table()->get_column_key(name)`
 unsafe fn obj_column_key(obj: *const u8, name: &[u8]) -> i64 {
-    let tr = *(obj.add(L::Obj_m_table) as *const TableRefRepr);
+    let tr = *(obj.add(L::Obj_m_table) as *const TableRef);
     table_get_column_key(table_ref_arrow(&tr), sd(name))
 }
 
@@ -945,7 +944,7 @@ const TABLE_TYPE_EMBEDDED: u8 = 1;
 /// `bool Geospatial::is_geospatial(const TableRef table, ColKey link_col)`
 #[export_name = "_ZN5realm10Geospatial13is_geospatialENS_8TableRefENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn geospatial_is_geospatial(t: *mut u8, version: u64, col: i64) -> bool {
-    let table = TableRefRepr { m_table: t, m_instance_version: version };
+    let table = TableRef { table: t, version: version };
     if !const_table_ref_bool(&table) || col == NO_COL {
         return false;
     }
@@ -1034,8 +1033,8 @@ unsafe fn set_monostate(ret: *mut u8) {
 /// `Geospatial Geospatial::from_link(const Obj& link)`
 #[export_name = "_ZN5realm10Geospatial9from_linkERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn geospatial_from_link(ret: *mut u8, link: *const u8) -> *mut u8 {
-    let tr = *(link.add(L::Obj_m_table) as *const TableRefRepr);
-    if tr.m_table.is_null() && tr.m_instance_version == 0 {
+    let tr = *(link.add(L::Obj_m_table) as *const TableRef);
+    if tr.table.is_null() && tr.version == 0 {
         set_monostate(ret);
         return ret;
     }
@@ -1084,7 +1083,7 @@ unsafe fn throw_store_non_point(this: *const u8, link: *const u8) -> ! {
         C::d1(p)
     }
     let pe = PendingException::new(L::Exception_SIZE);
-    let tr = *(link.add(L::Obj_m_table) as *const TableRefRepr);
+    let tr = *(link.add(L::Obj_m_table) as *const TableRef);
     let class_name = table_get_class_name(table_ref_arrow(&tr));
     let mut t_obj = StdStringObj::new();
     let t = local_string(&mut t_obj, |p| {

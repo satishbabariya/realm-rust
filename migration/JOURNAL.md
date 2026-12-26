@@ -6556,3 +6556,15 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   declared only for its address (vtables). They need a shared type first.
 - `db::{txn, async_helper}`, `dictionary::links` and `index_string::fulltext` are
   `pub(crate)` so other modules can import from them.
+
+## Unsafe cleanup: shared value types
+
+- `types.rs` replaces 35 private copies of `StringData`, `BinaryData`, `TableRef`,
+  `MemRef` and `std::error_code`. Old names other modules import stay as aliases.
+- That let 129 more declarations become direct calls, with `bool` and integer
+  arguments converted explicitly where the port reads a full register.
+- Trap: changing the pointee of a field can compile and still be wrong.
+  `*code.category as *const u8` reads a vtable pointer from `*const *const usize`
+  but a single byte from `*const u8`. Check every dereference of a retyped field.
+- Still declared: symbols defined in `query/arrays.rs` (a private module), and
+  functions that pass `Mixed`, `Obj` or `Decimal128`, which still have copies.

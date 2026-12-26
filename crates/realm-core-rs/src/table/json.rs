@@ -2,7 +2,8 @@
 
 use super::index::{get_column_name, search_index_type};
 use super::*;
-use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
+use crate::types::TableRef;
+use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
 use crate::to_string::insert_char;
 
 /// `out << StringData`: `<null>` for a null string, otherwise one
@@ -53,7 +54,7 @@ pub unsafe extern "C-unwind" fn schema_to_json(t: *const u8, out: *mut Ostream) 
     put(o, b"\"");
     put(out, b",\"properties\":[");
     // `get_column_keys()`: a lazy range over a `ConstTableRef`.
-    let cref = TableRefRepr { m_table: t as *mut u8, m_instance_version: allocator_get_instance_version(t as *mut u8) };
+    let cref = TableRef { table: t as *mut u8, version: allocator_get_instance_version(t as *mut u8) };
     let sz = public_column_count(const_table_ref_arrow(&cref)) as i32;
     let mut i = 0i32;
     while i < sz {
@@ -69,7 +70,7 @@ pub unsafe extern "C-unwind" fn schema_to_json(t: *const u8, out: *mut Ostream) 
         if ty == 12 {
             put(out, b",\"type\":\"object\"");
             let r = get_opposite_table(t, col_key);
-            let r = TableRefRepr { m_table: r.ptr as *mut u8, m_instance_version: r.ver };
+            let r = TableRef { table: r.table as *mut u8, version: r.version };
             name = super::objects::get_name(table_ref_arrow(&r));
             put(out, b",\"objectType\":\"");
             put_sd(out, name);

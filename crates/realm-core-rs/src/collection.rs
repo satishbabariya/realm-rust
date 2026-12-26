@@ -28,6 +28,13 @@ use crate::group::get_object as group_get_object;
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
 use crate::terminate::terminate as util_terminate;
 use crate::to_string::format as util_format;
+use crate::types::StringData;
+pub use crate::types::TableRef;
+use crate::array_string::{find_first as array_string_find_first, get as array_string_get};
+use crate::geospatial::table_get_column_key;
+use crate::obj::get_target_table as obj_get_target_table;
+use crate::bplustree::node_set_context_flag;
+use crate::table::objects::get_class_name as table_get_class_name;
 
 const NPOS: usize = usize::MAX;
 const MIXED: usize = L::Mixed_SIZE;
@@ -87,21 +94,6 @@ impl MixedV {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    ptr: *mut u8,
-    ver: u64,
-}
-const _: () = assert!(core::mem::size_of::<TableRef>() == 16);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StringData {
-    data: *const u8,
-    size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -117,22 +109,10 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
-    fn node_set_context_flag(node: *mut u8, cf: bool);
     #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE12get_uncachedEm"]
     fn bptree_objkey_get_uncached(tree: *const u8, n: usize) -> i64;
-    #[link_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
-    fn array_string_find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm11ArrayString3getEm"]
-    fn array_string_get(this: *const u8, ndx: usize) -> StringData;
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    fn table_get_column_key(table: *const u8, name: StringData) -> i64;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(table: *const u8) -> StringData;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64) -> *mut MixedV;
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_get_property_name(this: *const u8) -> StringData;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
@@ -452,7 +432,7 @@ pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
             return;
         }
     }
-    node_set_context_flag(*fld::<*mut u8>(tree, L::BPlusTreeBase_m_root), false);
+    node_set_context_flag(*fld::<*mut u8>(tree, L::BPlusTreeBase_m_root), 0);
 }
 
 /// `size_t _impl::get_collection_size_from_ref(ref_type, Allocator&)`
@@ -693,7 +673,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
             } else {
                 if val.type_is(L::DataType_Link) {
                     let key = val.int_val();
-                    let target = obj_get_target_table(o, col);
+                    let target = obj_get_target_table(o.cast(), col);
                     let tk = *fld::<u32>(table_ref_arrow((&raw const target).cast()), L::Table_m_key);
                     val = mixed_from_link(tk, key);
                 }

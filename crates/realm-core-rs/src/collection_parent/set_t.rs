@@ -21,6 +21,7 @@ use crate::array_binary::ctor_c2 as array_binary_c2;
 use crate::array_mixed::ctor_base as array_mixed_c2;
 use crate::array_string::ctor_c2 as array_string_c2;
 use crate::array_timestamp::ctor_base as array_timestamp_c2;
+use crate::collection::out_of_bounds;
 
 // `Set<T>` layout (all instantiations are 0xc0 bytes).
 pub(crate) const SET_SIZE: usize = 0xc0;
@@ -88,8 +89,6 @@ extern "C-unwind" {
     fn bump_content_version(this: *mut u8);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEED2Ev"]
     pub(crate) fn cbi_set_d2(this: *mut u8);
-    #[link_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-    fn out_of_bounds(this: *const u8, msg: *const u8, index: usize, size: usize);
     #[link_name = "_ZN5realm7SetBase18throw_invalid_nullEv"]
     fn throw_invalid_null(this: *mut u8);
 }

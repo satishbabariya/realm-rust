@@ -39,6 +39,9 @@ use crate::cluster::{
 };
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table_ref::table_ref_deref as tableref_deref;
+use crate::types::TableRef;
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 const NPOS: usize = usize::MAX;
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
@@ -432,12 +435,6 @@ pub extern "C" fn verify_backlink(_this: *mut u8, _ndx: usize, _link: i64) -> bo
 // nullify_fwd_links
 // ---------------------------------------------------------------------------
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TableRef {
-    table: *mut u8,
-    instance_version: u64,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -476,13 +473,9 @@ const _: () = assert!(
 );
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(table: *const u8, col: i64) -> TableRef;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row_ndx: usize);

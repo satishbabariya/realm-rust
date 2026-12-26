@@ -369,7 +369,7 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
                 throw_illegal_operation(b"Links not allowed in asymmetric tables");
             }
             let new_link = m_link(&value);
-            group_validate(table_get_parent_group(tarrow(o)), new_link.key, new_link.table);
+            group_validate(table_get_parent_group(tarrow(o)), new_link.key, new_link.table as u32);
             backlinks::set_backlink(o, col, new_link);
         }
         let index = table_get_search_index(tarrow(o), col);
@@ -617,7 +617,7 @@ pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, key: i64,
     if col_type(col) != CT_TYPEDLINK {
         throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a typed link");
     }
-    group_validate(table_get_parent_group(tarrow(o)), key, table);
+    group_validate(table_get_parent_group(tarrow(o)), key, table as u32);
     let old_link = get_t_obj_link(o, col);
     let mode = if key_unresolved(old_link.key) { MODE_ALL } else { MODE_STRONG };
     let mut state = CascadeState::new(mode);

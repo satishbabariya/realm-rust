@@ -25,6 +25,7 @@ use crate::array::{
     get_from_header as array_get_static, insert as array_insert, move_range as array_move,
     set as array_set,
 };
+pub use crate::types::StringData;
 
 const _: () = assert!(L::ArraySmallBlobs_SIZE == 448);
 
@@ -48,13 +49,6 @@ struct PairI64 {
     second: i64,
 }
 
-/// `realm::StringData` — `{const char* m_data; size_t m_size}`, `rax:rdx`.
-#[repr(C)]
-pub struct StringData {
-    pub data: *const u8,
-    pub size: usize,
-}
-const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 extern "C" {
     /// `static std::pair<int64_t,int64_t> Array::get_two(const char*, size_t) noexcept`

@@ -42,6 +42,12 @@ use crate::table::columns::{
     get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
 };
 use crate::table_ref::table_ref_arrow;
+use crate::types::{StringData, TableRef};
+use crate::transaction::group_get_table_const_export as group_get_table;
+use crate::group::get_object as group_get_object;
+use crate::obj::backlinks::remove_backlink_export as obj_remove_backlink;
+use crate::table::columns::get_opposite_table as table_get_opposite_table;
+use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
 
 #[inline(always)]
 pub(crate) unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -218,19 +224,7 @@ unsafe fn for_each_column(table: *const u8, mut f: impl FnMut(i64)) {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TRef {
-    ptr: *mut u8,
-    ver: u64,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StrRet {
-    data: *const u8,
-    size: usize,
-}
-impl StrRet {
+impl StringData {
     unsafe fn bytes<'a>(self) -> &'a [u8] {
         if self.data.is_null() {
             &[]
@@ -240,8 +234,6 @@ impl StrRet {
     }
 }
 
-const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
-const _: () = assert!(core::mem::size_of::<StrRet>() == L::StringData_SIZE);
 
 /// An `Obj` (64 bytes, trivially destructible).
 #[repr(C, align(8))]
@@ -255,8 +247,8 @@ impl ObjBuf {
         self.0.as_mut_ptr().cast()
     }
     /// `Obj::get_table()` → the `TableRef` at offset 0.
-    unsafe fn table(&mut self) -> TRef {
-        *fld::<TRef>(self.ptr(), L::Obj_m_table)
+    unsafe fn table(&mut self) -> TableRef {
+        *fld::<TableRef>(self.ptr(), L::Obj_m_table)
     }
     unsafe fn key(&mut self) -> i64 {
         *fld::<i64>(self.ptr(), L::Obj_m_key)
@@ -273,19 +265,6 @@ extern "C-unwind" {
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZNK5realm3Obj13has_backlinksEb"]
     fn obj_has_backlinks(this: *const u8, only_strong: bool) -> bool;
-    #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
-    fn obj_remove_backlink(this: *const u8, col: i64, link_key: i64, link_table: u64, state: *mut u8);
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(this: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(this: *const u8) -> StrRet;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(this: *const u8) -> StrRet;
-
-    #[link_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
-    fn group_get_table(this: *const u8, tk: u32) -> TRef;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
 
@@ -857,9 +836,9 @@ pub unsafe extern "C-unwind" fn cluster_tree_get(ret: *mut u8, tree: *const u8, 
     let root = *fld::<*const u8>(tree, CT_M_ROOT);
     cluster_node_get(root, k, st);
     // ClusterTree::get_table_ref() (cluster_tree.rs); TableRef is {Table*, version}.
-    let t: TRef = core::mem::transmute(crate::cluster_tree::tree_get_table_ref(tree));
+    let t: TableRef = core::mem::transmute(crate::cluster_tree::tree_get_table_ref(tree));
     let mem = *fld::<MemRef>(st, ST_MEM);
-    obj_c1(ret.cast(), t.ptr, t.ver, mem.addr, mem.r#ref, k, *fld::<usize>(st, ST_INDEX));
+    obj_c1(ret.cast(), t.table, t.version, mem.addr, mem.r#ref, k, *fld::<usize>(st, ST_INDEX));
     ret
 }
 
@@ -1468,7 +1447,7 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
             let origin_table = owning_table(this);
             if !origin_table.is_null() {
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), key, tk as u64);
+                group_get_object(target.ptr(), table_get_parent_group(origin_table), key, tk as u32);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
@@ -1481,9 +1460,9 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
 
 /// `Obj obj(origin_table->m_own_ref, get_mem(), key, ndx);`
 unsafe fn make_obj(out: &mut ObjBuf, this: *const u8, origin_table: *const u8, key: i64, ndx: usize) {
-    let t = *fld::<TRef>(origin_table, L::Table_m_own_ref);
+    let t = *fld::<TableRef>(origin_table, L::Table_m_own_ref);
     let mem = arr(this).get_mem();
-    obj_c1(out.ptr().cast(), t.ptr, t.ver, mem.addr, mem.r#ref, key, ndx);
+    obj_c1(out.ptr().cast(), t.table, t.version, mem.addr, mem.r#ref, key, ndx);
 }
 
 /// `Dictionary dict(obj, col); dict.remove_backlinks(state);`
@@ -1529,7 +1508,7 @@ unsafe fn do_erase_mixed(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {
     if value.m_type == MT_TYPEDLINK {
         let mut obj = ObjBuf::new();
         make_obj(&mut obj, this, origin_table, get_real_key(this, ndx), ndx);
-        obj_remove_backlink(obj.ptr(), col, value.w[0] as i64, value.w[1] & 0xffff_ffff, state);
+        obj_remove_backlink(obj.ptr().cast(), col, value.w[0] as i64, value.w[1] & 0xffff_ffff, state);
     }
     if value.m_type == MT_LIST {
         let mut obj = ObjBuf::new();
@@ -1609,7 +1588,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
             while i < lk::bptree_size(links) {
                 let link = bptree_objlink_get(links, i);
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), link.key, link.table);
+                group_get_object(target.ptr(), table_get_parent_group(origin_table), link.key, link.table as u32);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
@@ -1812,7 +1791,7 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
         }
         let is_unres = key <= -2;
         let mut target = ObjBuf::new();
-        group_get_object(target.ptr(), group, key, tk as u64);
+        group_get_object(target.ptr(), group, key, tk as u32);
         let target_table = target.table();
         let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), origin_col, origin_tk);
         let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);

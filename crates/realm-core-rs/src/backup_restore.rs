@@ -39,6 +39,9 @@ use crate::file::{
 };
 use crate::logger::log_category_set_default_level_threshold_logger as log_category_set_default_level_threshold;
 use crate::time::util_gmtime;
+use crate::file::file_copy;
+use crate::logger::stream_logger_do_log;
+use crate::to_string::format as util_format;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -122,9 +125,6 @@ extern "C" {
     static VTABLE_OSTREAM: [*const u8; 0];
     #[link_name = "_ZTVSt9basic_iosIcSt11char_traitsIcEE"]
     static VTABLE_BASIC_IOS: [*const u8; 0];
-
-    #[link_name = "_ZN5realm4util12StreamLogger6do_logERKNS0_11LogCategoryENS2_5LevelERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn stream_logger_do_log();
 }
 
 extern "C" {
@@ -133,10 +133,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-    #[link_name = "_ZN5realm4util4File4copyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_b"]
-    fn file_copy(from: *const u8, to: *const u8, overwrite: bool);
     #[link_name = "_ZN5realm4util4File9StreambufD2Ev"]
     fn file_streambuf_d2(this: *mut u8);
     #[link_name = "_ZNSt6localeC1Ev"]
@@ -709,7 +705,7 @@ pub unsafe extern "C-unwind" fn backup_realm_if_needed(this: *mut u8, current: i
     s_concat(part.ptr(), s_bytes(name.ptr()), b".part");
     part.constructed(std_string_dispose);
     let failed = try_catch_all(|| {
-        file_copy(path, part.ptr(), true);
+        file_copy(path, part.ptr(), 1);
         file_move(part.ptr(), name.ptr());
         prep_logging(this);
         if would_log(this, L::LogLevel_info) {

@@ -730,7 +730,7 @@ pub(crate) unsafe extern "C-unwind" fn set_remove_obj(this: *mut u8, o: *const O
 pub(crate) unsafe extern "C-unwind" fn set_eq(this: *const u8, rgt: *const u8) -> bool {
     let r = cb_get_obj(base(rgt)) as *const Obj;
     let l = cb_get_obj(base(this)) as *const Obj;
-    if (*l).table.ver != (*r).table.ver || (*l).table.ptr != (*r).table.ptr {
+    if (*l).table.version != (*r).table.version || (*l).table.table != (*r).table.table {
         return false;
     }
     let r = cb_get_obj(base(rgt)) as *const Obj;

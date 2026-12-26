@@ -60,6 +60,19 @@ use crate::table::objects::{
 };
 pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
 use crate::table_ref::const_table_ref_check as tref_check;
+pub use crate::types::TableRef;
+pub use crate::types::TableRef as TRef;
+pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+pub(crate) use crate::transaction::group_get_table_const_export as group_get_table;
+pub(crate) use crate::group::{get_object as group_get_object, validate as group_validate};
+pub(crate) use crate::table::columns::{
+    get_collection_type as table_get_collection_type,
+    get_opposite_table as table_get_opposite_table,
+};
+use crate::table::columns::get_opposite_link_table as table_friend_get_opposite_link_table;
+pub(crate) use crate::table::objects::{
+    get_class_name as table_get_class_name, get_name as table_get_name,
+};
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
@@ -72,23 +85,11 @@ pub(crate) mod set;
 // Layout
 // ---------------------------------------------------------------------------
 
-/// `TableRef` / `ConstTableRef`: {Table*, instance version}.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TRef {
-    pub(crate) ptr: *mut u8,
-    pub(crate) ver: u64,
-}
-const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
-impl TRef {
-    pub(crate) const NULL: TRef = TRef { ptr: core::ptr::null_mut(), ver: 0 };
-}
-
 /// `class Obj`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Obj {
-    pub(crate) table: TRef,
+    pub(crate) table: TableRef,
     pub(crate) key: i64,
     pub(crate) mem_addr: *mut u8,
     pub(crate) mem_ref: usize,
@@ -106,7 +107,7 @@ impl Obj {
     /// all ones, `m_valid` false.
     pub(crate) const fn null() -> Obj {
         Obj {
-            table: TRef::NULL,
+            table: TableRef::NULL,
             key: NULL_KEY,
             mem_addr: core::ptr::null_mut(),
             mem_ref: 0,
@@ -122,7 +123,7 @@ impl Obj {
     }
     /// `explicit operator bool()`: `m_table != nullptr`.
     pub(crate) fn truthy(&self) -> bool {
-        !self.table.ptr.is_null()
+        !self.table.table.is_null()
     }
     /// `ObjLink(m_table->get_key(), m_key)` (`get_link()`).
     pub(crate) unsafe fn link(&self) -> ObjLink {
@@ -449,25 +450,6 @@ impl Drop for CascadeState {
 // pointee types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    pub(crate) fn cluster_tree_get_table_ref(tree: *const u8) -> TRef;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    pub(crate) fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    pub(crate) fn table_get_opposite_table(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
-    pub(crate) fn table_get_collection_type(t: *const u8, col: i64) -> i32;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    pub(crate) fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZN5realm5_impl11TableFriend23get_opposite_link_tableERKNS_5TableENS_6ColKeyE"]
-    fn table_friend_get_opposite_link_table(t: *const u8, col: i64) -> TRef;
-
-    #[link_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
-    pub(crate) fn group_get_table(g: *const u8, tk: u32) -> TRef;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    pub(crate) fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
-    #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
-    pub(crate) fn group_validate(g: *const u8, key: i64, table: u64);
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_c1_string_data(this: *mut Printable, s: StringData);
 }
@@ -475,7 +457,7 @@ extern "C-unwind" {
 /// `m_table.unchecked_ptr()`
 #[inline]
 pub(crate) unsafe fn tp(o: *const Obj) -> *mut u8 {
-    (*o).table.ptr
+    (*o).table.table
 }
 /// `m_table->` (the checked `TableRef::operator->`).
 #[inline]
@@ -501,7 +483,7 @@ pub(crate) unsafe fn tree_top(o: *const Obj) -> *mut u8 {
 
 /// `Obj(TableRef, MemRef, ObjKey, size_t)`; `m_storage_version` from
 /// `get_alloc()` (the checked `TableRef::operator->`).
-pub(crate) unsafe fn obj_new(t: TRef, mem: MemRef, key: i64, row: usize) -> Obj {
+pub(crate) unsafe fn obj_new(t: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
     let mut o = Obj {
         table: t,
         key,
@@ -657,7 +639,7 @@ pub unsafe extern "C-unwind" fn ctor_c2(this: *mut Obj, t_ptr: *mut u8, t_ver: u
 #[export_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
 pub unsafe extern "C-unwind" fn ctor_c1(this: *mut Obj, t_ptr: *mut u8, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, row: usize) {
     let o = &mut *this;
-    o.table = TRef { ptr: t_ptr, ver: t_ver };
+    o.table = TableRef { table: t_ptr, version: t_ver };
     o.key = key;
     o.mem_addr = mem_addr;
     o.mem_ref = mem_ref;
@@ -806,21 +788,21 @@ pub unsafe extern "C-unwind" fn get_link(this: *const Obj) -> ObjLink {
 }
 /// `TableRef Obj::get_target_table(ColKey) const`
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> TRef {
+pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> TableRef {
     if tref_bool((&raw const (*this).table).cast()) {
         table_friend_get_opposite_link_table(tp(this), col)
     } else {
-        TRef::NULL
+        TableRef::NULL
     }
 }
 /// `TableRef Obj::get_target_table(ObjLink) const`
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, key: i64, table: u64) -> TRef {
+pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, key: i64, table: u64) -> TableRef {
     let _ = key;
     if tref_bool((&raw const (*this).table).cast()) {
         group_get_table(table_get_parent_group(tp(this)), table as u32)
     } else {
-        TRef::NULL
+        TableRef::NULL
     }
 }
 /// `ColKey Obj::get_primary_key_column() const`
@@ -844,7 +826,7 @@ pub unsafe extern "C-unwind" fn colkey2spec_ndx(this: *mut Obj, col: i64) -> usi
 #[inline]
 pub(crate) fn stable_index(col: i64, salt: i64) -> u64 {
     let is_coll = col_has(col, ATTR_COLLECTION) as u64;
-    1 | (is_coll << 8) | (((col_idx(col) as u16) as u64) << 16) | (((salt as i32) as u32 as u64) << 32)
+    1 | (is_coll << 8) | (((col_idx(col) as u16) as u64) << 16) | ((salt as u32 as u64) << 32)
 }
 #[inline]
 pub(crate) fn si_is_collection(si: u64) -> bool {
@@ -1433,7 +1415,7 @@ pub unsafe extern "C-unwind" fn get_any(ret: *mut Mixed, this: *const Obj, col: 
     if col_has(col, ATTR_COLLECTION) {
         let r = get_int(this, idx) as usize;
         let t = table_get_collection_type(get_table_arrow(this), col);
-        *ret = mixed_ref(r, t);
+        *ret = mixed_ref(r, t as i32);
         return ret;
     }
     *ret = match col_type(col) {
