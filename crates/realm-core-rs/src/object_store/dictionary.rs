@@ -42,6 +42,9 @@ use crate::table_ref::TableRefRepr;
 use crate::cluster::cluster_tree_get;
 use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::transaction::duplicate as transaction_duplicate;
+use crate::dictionary::agg::{distinct_keys as dict_distinct_keys, sort_keys as dict_sort_keys};
+use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
+use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 
 core::arch::global_asm!(include_str!("dictionary_rtti.s"), options(att_syntax));
 
@@ -100,18 +103,8 @@ const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE && IMPL_BLOCK == 0x10
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm10Dictionary9sort_keysERSt6vectorImSaImEEb"]
-    fn dict_sort_keys(this: *mut u8, indices: *mut u8, ascending: u32);
-    #[link_name = "_ZNK5realm10Dictionary13distinct_keysERSt6vectorImSaImEESt8optionalIbE"]
-    fn dict_distinct_keys(this: *mut u8, indices: *mut u8, ascending: u32);
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-    fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
-    /// Weak (see the `.weak` below): `results_notifier.o` also emits it, and
-    /// a strong reference would pull the oracle's `dictionary.o` in first.
-    #[link_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
-    fn transaction_advance_read_null(tr: *mut u8, observer: *mut u8, version: u64, index: u64);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -593,7 +586,7 @@ pub unsafe extern "C-unwind" fn dictionary_get_keys(ret: *mut u8, this: *const u
 pub unsafe extern "C-unwind" fn dictionary_freeze(ret: *mut u8, this: *const u8, frozen_realm: *const [usize; 2]) -> *mut u8 {
     let tr = realm_transaction((*frozen_realm)[0] as *mut u8);
     let mut frozen = SpTemp([0, 0]);
-    transaction_import_copy_of(&mut frozen.0, tr, dict(this));
+    transaction_import_copy_of((&raw mut frozen.0).cast(), tr, dict(this));
     if frozen.0[0] != 0 {
         let mut r = SpTemp([0, 0]);
         sp_copy(&mut r.0, frozen_realm);
@@ -1204,7 +1197,7 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
     let tr = dict_transaction(h.dict);
     transaction_duplicate((&raw mut h.prev_rt).cast(), tr);
     let mut copy = [0usize; 2];
-    transaction_import_copy_of(&mut copy, h.prev_rt[0] as *mut u8, h.dict);
+    transaction_import_copy_of((&raw mut copy).cast(), h.prev_rt[0] as *mut u8, h.dict);
     let cast = if copy[0] != 0 {
         __dynamic_cast(copy[0] as *const u8, &raw const TI_COLLECTION_BASE, &raw const TI_DICTIONARY, 0)
     } else {

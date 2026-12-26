@@ -38,6 +38,10 @@ use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::table_view_clear;
 use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
+use crate::transaction::import::{
+    import_copy_of_collection as transaction_import_copy_of,
+    import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
+};
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -55,12 +59,6 @@ extern "C-unwind" {
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool) -> bool;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
     fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
-    fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_5QueryENS_13PayloadPolicyE"]
-    fn tr_import_query(ret: *mut *mut u8, tr: *mut u8, q: *mut u8, policy: i32) -> *mut *mut u8;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
-    fn tr_import_tv(ret: *mut *mut u8, tr: *mut u8, tv: *mut u8, policy: i32) -> *mut *mut u8;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
     fn schema_find(s: *const u8, name: StringData) -> *const u8;
 }
@@ -1005,7 +1003,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
         }
         MODE_COLLECTION => {
             let mut coll = Sp([0, 0]);
-            transaction_import_copy_of(&mut coll.0, realm_transaction(target_realm), collection(r));
+            transaction_import_copy_of((&raw mut coll.0).cast(), realm_transaction(target_realm), collection(r));
             if coll.0[0] != 0 {
                 let mut buf = OrderingBuf::uninit();
                 let ordering = copy_ordering(&mut buf, r);

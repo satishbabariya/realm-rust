@@ -37,6 +37,8 @@ use crate::table::objects::begin as table_begin;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::{table_view_get_dependencies, table_view_is_in_table_order};
 use crate::terminate::terminate as util_terminate;
+use crate::geospatial::table_get_column_key;
+use crate::mixed::compare as mixed_compare;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -52,8 +54,6 @@ extern "C-unwind" {
     fn object_type_for_table_name(name: StringData) -> StringData;
     #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
     pub(crate) fn from_core_type(col: i64) -> u32;
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    fn table_get_column_key(t: *const u8, name: StringData) -> i64;
     #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
     fn table_view_sync_if_needed(tv: *const u8) -> u64;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
@@ -62,8 +62,6 @@ extern "C-unwind" {
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(a: *const M, b: *const M) -> i32;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StringData;
 }
