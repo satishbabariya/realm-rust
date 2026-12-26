@@ -14,208 +14,224 @@
 //! ## Layout (measured): 112 bytes
 //! The `Array` base, then `m_nullable` at 108 (in Array's tail padding).
 
-use crate::abi::array::{memmove, ArrayPtr, HEADER_SIZE};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::{iter, slice};
+
+use crate::abi::array::{ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
+use crate::short_string::{block_width, decode, encode, widen};
 pub use crate::types::StringData;
 
 const _: () = assert!(L::ArrayStringShort_SIZE == 0x70 && L::ArrayStringShort_m_nullable == 108);
 
 const NPOS: usize = usize::MAX;
 
-
-/// The literal `""` the C++ returns for a non-nullable empty value.
-static EMPTY: [u8; 1] = [0];
-
 impl StringData {
-    pub const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
+    /// The string's bytes, or `None` for null. Their order is that of
+    /// `operator<(StringData, StringData)`: null first, then `memcmp`, then the
+    /// shorter one.
+    ///
+    /// # Safety
+    /// `data` must be null or readable for `size` bytes, and not modified, during
+    /// `'a`.
     #[inline]
-    fn empty() -> StringData {
-        StringData { data: EMPTY.as_ptr(), size: 0 }
+    pub unsafe fn as_bytes<'a>(self) -> Option<&'a [u8]> {
+        // SAFETY: the pointer is not null; the rest is the caller's guarantee.
+        (!self.is_null()).then(|| unsafe { slice::from_raw_parts(self.data, self.size) })
     }
-    #[inline]
-    pub fn is_null(self) -> bool {
-        self.data.is_null()
-    }
-    /// `operator==(StringData, StringData)`: size, nullness, then bytes.
-    pub unsafe fn eq(self, b: StringData) -> bool {
-        self.size == b.size
-            && self.is_null() == b.is_null()
-            && (self.size == 0 || core::slice::from_raw_parts(self.data, self.size) == core::slice::from_raw_parts(b.data, b.size))
+
+    /// `operator==(StringData, StringData)`: null is not equal to "".
+    ///
+    /// # Safety
+    /// As for [`as_bytes`](Self::as_bytes), for both strings.
+    pub unsafe fn eq(self, other: StringData) -> bool {
+        // SAFETY: same contract.
+        unsafe { self.as_bytes() == other.as_bytes() }
     }
 }
 
-#[inline]
-unsafe fn nullable(this: *const u8) -> bool {
-    *this.add(L::ArrayStringShort_m_nullable) != 0
-}
-#[inline]
-unsafe fn width(a: ArrayPtr) -> usize {
-    a.width() as usize
-}
-
-/// Round up to the nearest block length: 0, 1, 2, 4, 8, 16, 32, 64, 128, 256.
-fn round_up(mut size: usize) -> usize {
-    if size <= 2 {
-        return size;
+/// The value as the leaf sees it: if it is not nullable, a null counts as "".
+fn normalize(value: Option<&[u8]>, nullable: bool) -> Option<&[u8]> {
+    if nullable {
+        value
+    } else {
+        Some(value.unwrap_or_default())
     }
-    size -= 1;
-    size |= size >> 1;
-    size |= size >> 2;
-    size |= size >> 4;
-    size += 1;
-    size
 }
 
-/// `(m_width - 1) - data[m_width - 1]`: `uint8_t` and (signed) `char` promote
-/// to `int`; the result converts to `size_t`, so a null (last byte == width)
-/// gives `size_t(-1)`.
-#[inline]
-unsafe fn block_size(data: *const u8, w: usize) -> usize {
-    ((w as i32 - 1) - (*data.add(w - 1) as i8 as i32)) as isize as usize
+/// A C++ `ArrayStringShort`. It is **attached** or **writable** when its array is.
+/// The array's width is that of a block in bytes; at width 0, every element is the
+/// default.
+#[derive(Clone, Copy)]
+struct ShortStrings(ArrayPtr);
+
+impl ShortStrings {
+    fn new(this: *const u8) -> Self {
+        ShortStrings(ArrayPtr(this.cast_mut()))
+    }
+
+    /// # Safety
+    /// Needs a constructed `ArrayStringShort`.
+    unsafe fn nullable(self) -> bool {
+        // SAFETY: the flag is inside the object.
+        unsafe { *self.0 .0.add(L::ArrayStringShort_m_nullable) != 0 }
+    }
+
+    /// Element `ndx`. The result points into the leaf, or to a static "".
+    ///
+    /// # Safety
+    /// Needs an attached leaf with more than `ndx` elements, which must not change
+    /// during `'a`.
+    unsafe fn get<'a>(self, ndx: usize) -> Option<&'a [u8]> {
+        // SAFETY: the payload holds `size` blocks of `width` bytes.
+        unsafe {
+            let width = usize::from(self.0.width());
+            let value = if width == 0 {
+                None
+            } else {
+                decode(slice::from_raw_parts(self.0.data().add(ndx * width), width))
+            };
+            normalize(value, self.nullable())
+        }
+    }
+
+    /// The first match in `begin..end`; `end` may be `NPOS` for the size.
+    ///
+    /// # Safety
+    /// As for [`find_first`].
+    unsafe fn find(self, value: StringData, begin: usize, end: usize) -> Option<usize> {
+        // SAFETY: every index is below the leaf's size, and nothing changes the
+        // leaf during the search.
+        unsafe {
+            let size = self.0.size();
+            let nullable = self.nullable();
+            let value = normalize(value.as_bytes(), nullable);
+            if self.0.width() == 0 {
+                // All elements are the default. As in C++, `end` is not looked at.
+                return (value == normalize(None, nullable) && begin < size).then_some(begin);
+            }
+            (begin..if end == NPOS { size } else { end }).find(|&i| self.get(i) == value)
+        }
+    }
 }
 
 /// `StringData ArrayStringShort::get(size_t) const noexcept` (inline)
+///
+/// # Safety
+/// `this` must be an attached `ArrayStringShort` with more than `ndx` elements.
 pub(crate) unsafe fn get(this: *const u8, ndx: usize) -> StringData {
-    let a = ArrayPtr(this.cast_mut());
-    let w = width(a);
-    if w == 0 {
-        return if nullable(this) { StringData::NULL } else { StringData::empty() };
+    // SAFETY: same contract; only the pointer and size are kept.
+    match unsafe { ShortStrings::new(this).get(ndx) } {
+        Some(value) => StringData { data: value.as_ptr(), size: value.len() },
+        None => StringData::NULL,
     }
-    let data = a.data().add(ndx * w);
-    let array_size = block_size(data, w);
-    if array_size == usize::MAX {
-        return if nullable(this) { StringData::NULL } else { StringData::empty() };
-    }
-    StringData { data, size: array_size }
 }
 
 /// `bool ArrayStringShort::is_null(size_t) const`
+///
+/// # Safety
+/// As for [`get`].
 #[export_name = "_ZNK5realm16ArrayStringShort7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    get(this, ndx).is_null()
+    // SAFETY: same contract.
+    unsafe { get(this, ndx) }.is_null()
 }
 
 /// `void ArrayStringShort::set_null(size_t)`
+///
+/// # Safety
+/// As for [`set`].
 #[export_name = "_ZN5realm16ArrayStringShort8set_nullEm"]
 pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
-    set(this, ndx, StringData::NULL);
+    // SAFETY: same contract.
+    unsafe { set(this, ndx, StringData::NULL) };
 }
 
 /// `void ArrayStringShort::set(size_t, StringData)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayStringShort` with a valid or null parent and
+/// more than `ndx` elements. `value.data` must be null or readable for
+/// `value.size` bytes, which must be less than 64 and outside this leaf.
 #[export_name = "_ZN5realm16ArrayStringShort3setEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData) {
-    let a = ArrayPtr(this);
-
-    // m_width == 0: every element is already null (nullable) or "" (not).
-    let matches_zero_width = if nullable(this) { value.is_null() } else { value.size == 0 };
-    if matches_zero_width && width(a) == 0 {
-        return;
-    }
-
-    // Make room for the new value plus a zero-termination
-    if width(a) <= value.size {
-        let new_width = round_up(value.size + 1);
-        let old_width = width(a);
-        let size = a.size();
-        a.alloc(size, new_width); // Throws
-
-        let base = a.data();
-        let mut new_end = base.add(size * new_width);
-
-        if old_width > 0 {
-            // Expand the old values in reverse order
-            let mut old_end = base.add(size * old_width) as *const u8;
-            while new_end != base {
-                new_end = new_end.sub(1);
-                old_end = old_end.sub(1);
-                // char(*old_end + (new_width - old_width)): int arithmetic, truncated
-                *new_end = ((*old_end as i8 as i64) + (new_width - old_width) as i64) as u8;
-                // extend 0-padding
-                let new_begin = new_end.sub(new_width - old_width);
-                core::ptr::write_bytes(new_begin, 0, new_width - old_width);
-                new_end = new_begin;
-                // copy string payload. `old_end - old_begin` is old_width - 1,
-                // always < old_width, so the payload is always copied (nulls too).
-                let old_begin = old_end.sub(old_width - 1);
-                if ((old_end as usize) - (old_begin as usize)) < old_width {
-                    let n = old_width - 1;
-                    // std::copy_backward: memmove semantics for dest past src
-                    memmove(new_end.sub(n), old_begin, n);
-                    new_end = new_end.sub(n);
-                }
-                old_end = old_begin;
-            }
-        } else {
-            // old_width == 0. Expand to new width.
-            while new_end != base {
-                new_end = new_end.sub(1);
-                *new_end = new_width as u8;
-                let new_begin = new_end.sub(new_width - 1);
-                core::ptr::write_bytes(new_begin, 0, new_width - 1);
-                new_end = new_begin;
-            }
+    let leaf = ShortStrings::new(this);
+    let a = leaf.0;
+    // SAFETY: the leaf is attached. `alloc` and `copy_on_write` make it writable,
+    // and every range is inside its `size` blocks. The payload is borrowed only
+    // after they return.
+    unsafe {
+        let value = value.as_bytes();
+        let old_width = usize::from(leaf.0.width());
+        let nullable = leaf.nullable();
+        if old_width == 0 && normalize(value, nullable) == normalize(None, nullable) {
+            return; // every element already has this value
         }
-    } else if a.is_read_only() {
-        if get(this, ndx).eq(value) {
-            return;
+
+        // Make room for the new value plus the padding count
+        let len = value.map_or(0, <[u8]>::len);
+        if old_width <= len {
+            let new_width = block_width(len + 1);
+            let size = a.size();
+            a.alloc(size, new_width); // Throws
+            widen(&mut a.payload_mut()[..size * new_width], old_width, new_width);
+        } else if a.is_read_only() {
+            if leaf.get(ndx) == value {
+                return;
+            }
+            a.copy_on_write(); // Throws
         }
-        a.copy_on_write();
-    }
 
-    // Set the value
-    let w = width(a);
-    let mut begin = a.data().add(ndx * w);
-    let end = begin.add(w - 1);
-    if value.size != 0 {
-        core::ptr::copy_nonoverlapping(value.data, begin, value.size);
-    }
-    begin = begin.add(value.size);
-    core::ptr::write_bytes(begin, 0, end as usize - begin as usize); // Pad with zero bytes
-
-    if value.is_null() {
-        *end = w as u8;
-    } else {
-        *end = (end as usize - begin as usize) as u8;
+        let width = usize::from(leaf.0.width());
+        encode(&mut a.payload_mut()[ndx * width..][..width], value);
     }
 }
 
 /// `void ArrayStringShort::insert(size_t, StringData)`
+///
+/// # Safety
+/// As for [`set`], but the leaf must have at least `ndx` elements.
 #[export_name = "_ZN5realm16ArrayStringShort6insertEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringData) {
-    let a = ArrayPtr(this);
-    let old_size = a.size();
-    let w = width(a);
-    a.alloc(old_size + 1, w); // Throws
+    let leaf = ShortStrings::new(this);
+    // SAFETY: `alloc` makes the leaf writable with room for one more block.
+    unsafe {
+        let old_size = leaf.0.size();
+        let width = usize::from(leaf.0.width());
+        leaf.0.alloc(old_size + 1, width); // Throws
 
-    // Make gap for new value
-    let d = a.data();
-    memmove(d.add(w * (ndx + 1)), d.add(w * ndx), w * (old_size - ndx));
+        // Make gap for new value
+        leaf.0.payload_mut().copy_within(width * ndx..width * old_size, width * (ndx + 1));
 
-    set(this, ndx, value);
+        set(this, ndx, value);
+    }
 }
 
 /// `void ArrayStringShort::erase(size_t)`
+///
+/// # Safety
+/// `this` must be an attached `ArrayStringShort` with a valid or null parent and
+/// more than `ndx` elements.
 #[export_name = "_ZN5realm16ArrayStringShort5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    let a = ArrayPtr(this);
-    a.copy_on_write(); // Throws
+    let leaf = ShortStrings::new(this);
+    let a = leaf.0;
+    // SAFETY: `copy_on_write` makes the leaf writable, and the blocks after `ndx`
+    // are inside it.
+    unsafe {
+        a.copy_on_write(); // Throws
 
-    let size = a.size();
-    if ndx < size - 1 {
-        let w = width(a);
-        let new_begin = a.data().add(ndx * w);
-        let old_begin = new_begin.add(w);
-        let old_end = a.data().add(size * w);
-        // safe_copy_n: a forward copy onto a lower address
-        memmove(new_begin, old_begin, old_end as usize - old_begin as usize);
+        let (size, width) = (a.size(), usize::from(leaf.0.width()));
+        a.payload_mut().copy_within(width * (ndx + 1)..width * size, width * ndx);
+        a.set_size_field(size - 1);
+        a.set_header_size(size - 1);
     }
-
-    a.set_size_field(size - 1);
-    a.set_header_size(size - 1);
 }
 
-/// `size_t ArrayStringShort::calc_byte_len(size_t, size_t) const` — no rounding.
+/// `size_t ArrayStringShort::calc_byte_len(size_t, size_t) const`: no rounding.
 #[export_name = "_ZNK5realm16ArrayStringShort13calc_byte_lenEmm"]
 pub extern "C" fn calc_byte_len(_this: *const u8, num_items: usize, width: usize) -> usize {
     HEADER_SIZE + num_items.wrapping_mul(width)
@@ -231,108 +247,63 @@ pub extern "C" fn calc_item_count(_this: *const u8, bytes: usize, width: usize) 
 }
 
 /// `size_t ArrayStringShort::count(StringData, size_t, size_t) const noexcept`
+///
+/// # Safety
+/// As for [`find_first`].
 #[export_name = "_ZNK5realm16ArrayStringShort5countENS_10StringDataEmm"]
 pub unsafe extern "C" fn count(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
-    let mut num_matches = 0;
-    let mut begin_2 = begin;
-    loop {
-        let ndx = find_first(this, value, begin_2, end);
-        if ndx == NPOS {
-            break;
-        }
-        num_matches += 1;
-        begin_2 = ndx + 1;
-    }
-    num_matches
+    // SAFETY: same contract; the search continues after each match.
+    let next = |from| unsafe { ShortStrings::new(this).find(value, from, end) };
+    iter::successors(next(begin), |i| next(i + 1)).count()
 }
 
 /// `size_t ArrayStringShort::find_first(StringData, size_t, size_t) const noexcept`
+///
+/// # Safety
+/// `this` must be an attached `ArrayStringShort`. `end` must be `usize::MAX` or at
+/// most its size. `value.data` must be null or readable for `value.size` bytes.
 #[export_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
-pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, mut end: usize) -> usize {
-    let a = ArrayPtr(this.cast_mut());
-    let size = a.size();
-    if end == usize::MAX {
-        end = size;
-    }
-    let w = width(a);
-    let nl = nullable(this);
-
-    if w == 0 {
-        let hit = if nl { value.is_null() } else { value.size == 0 };
-        return if hit && begin < size { begin } else { NPOS };
-    }
-
-    let value_size = value.size;
-    // A string can never be wider than the column width
-    if w <= value_size {
-        return NPOS;
-    }
-
-    if if nl { value.is_null() } else { value_size == 0 } {
-        for i in begin..end {
-            let hit = if nl { is_null(this, i) } else { get(this, i).size == 0 };
-            if hit {
-                return i;
-            }
-        }
-    } else if value_size == 0 {
-        let data = a.data().add(w - 1);
-        for i in begin..end {
-            let data_i_size = ((w - 1) as isize - (*data.add(i * w) as i8 as isize)) as usize;
-            if data_i_size == 0 {
-                return i;
-            }
-        }
-    } else {
-        let needle = core::slice::from_raw_parts(value.data, value_size);
-        for i in begin..end {
-            let data = a.data().add(i * w);
-            if core::slice::from_raw_parts(data, value_size) == needle {
-                let data_size = block_size(data, w);
-                if data_size == value_size {
-                    return i;
-                }
-            }
-        }
-    }
-    NPOS
+pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
+    // SAFETY: same contract.
+    unsafe { ShortStrings::new(this).find(value, begin, end) }.unwrap_or(NPOS)
 }
 
 /// `void ArrayStringShort::find_all(IntegerColumn&, StringData, size_t add_offset,
 /// size_t begin, size_t end)`
+///
+/// # Safety
+/// As for [`find_first`]. `result` must be an attached `IntegerColumn` that does
+/// not hold this leaf.
 #[export_name = "_ZN5realm16ArrayStringShort8find_allERNS_13IntegerColumnENS_10StringDataEmmm"]
 pub unsafe extern "C-unwind" fn find_all(
     this: *mut u8,
     result: *mut u8,
     value: StringData,
     add_offset: usize,
-    begin: usize,
+    mut begin: usize,
     end: usize,
 ) {
-    let mut begin_2 = begin;
-    loop {
-        let ndx = find_first(this, value, begin_2, end);
-        if ndx == NPOS {
-            break;
+    // SAFETY: same contract; the search continues after each match.
+    unsafe {
+        while let Some(ndx) = ShortStrings::new(this).find(value, begin, end) {
+            integer_column_add(result, (add_offset + ndx) as i64); // Throws
+            begin = ndx + 1;
         }
-        integer_column_add(result, (add_offset + ndx) as i64); // Throws
-        begin_2 = ndx + 1;
     }
 }
 
 /// `bool ArrayStringShort::compare_string(const ArrayStringShort&) const noexcept`
+///
+/// # Safety
+/// `this` and `c` must be attached `ArrayStringShort`s.
 #[export_name = "_ZNK5realm16ArrayStringShort14compare_stringERKS0_"]
 pub unsafe extern "C" fn compare_string(this: *const u8, c: *const u8) -> bool {
-    let n = ArrayPtr(this.cast_mut()).size();
-    if ArrayPtr(c.cast_mut()).size() != n {
-        return false;
+    let (a, b) = (ShortStrings::new(this), ShortStrings::new(c));
+    // SAFETY: every index is below both sizes.
+    unsafe {
+        let n = a.0.size();
+        b.0.size() == n && (0..n).all(|i| a.get(i) == b.get(i))
     }
-    for i in 0..n {
-        if !get(this, i).eq(get(c, i)) {
-            return false;
-        }
-    }
-    true
 }
 
 // --- RTTI, vtable, destructors (sole definitions: this object) ---------------
@@ -342,6 +313,7 @@ pub mod rtti {
 
     #[repr(transparent)]
     pub struct Slot(*const u8);
+    // SAFETY: a slot is a constant that nothing writes to.
     unsafe impl Sync for Slot {}
 
     extern "C" {
@@ -373,15 +345,21 @@ pub mod rtti {
     pub extern "C" fn dtor_d2(_this: *mut u8) {}
     #[export_name = "_ZN5realm16ArrayStringShortD1Ev"]
     pub extern "C" fn dtor_d1(_this: *mut u8) {}
+    /// # Safety
+    /// `this` must be an `ArrayStringShort` from `operator new`.
     #[export_name = "_ZN5realm16ArrayStringShortD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        operator_delete_sized(this, L::ArrayStringShort_SIZE);
+        // SAFETY: same contract; the class has this size.
+        unsafe { operator_delete_sized(this, L::ArrayStringShort_SIZE) };
     }
     #[export_name = "_ZThn56_N5realm16ArrayStringShortD1Ev"]
     pub extern "C" fn thunk56_d1(_this: *mut u8) {}
+    /// # Safety
+    /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
     #[export_name = "_ZThn56_N5realm16ArrayStringShortD0Ev"]
     pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-        dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE));
+        // SAFETY: the subobject is this far into the object.
+        unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
 
     #[export_name = "_ZTSN5realm16ArrayStringShortE"]

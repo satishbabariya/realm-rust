@@ -22,6 +22,15 @@ pub struct BinaryData {
     pub size: usize,
 }
 
+impl StringData {
+    pub const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
+
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.data.is_null()
+    }
+}
+
 impl BinaryData {
     pub const NULL: BinaryData = BinaryData { data: core::ptr::null(), size: 0 };
 

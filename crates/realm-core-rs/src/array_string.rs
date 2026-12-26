@@ -24,7 +24,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::{offset_of, size_of, MaybeUninit};
-use core::{ptr, slice};
+use core::ptr;
 
 use crate::abi::array::{
     construct_array_at, create_static, destroy_deep_ref, header_at, translate, vtable_fn, ArrayPtr, MemRef,
@@ -153,17 +153,6 @@ fn bin_to_string(bin: BinaryData) -> StringData {
     } else {
         StringData { data: bin.data, size: bin.size - 1 }
     }
-}
-
-/// The string's bytes, or `None` for null. Their order is that of
-/// `operator<(StringData, StringData)`: null first, then `memcmp`, then the
-/// shorter one.
-///
-/// # Safety
-/// `v.data` must be null or readable for `v.size` bytes during `'a`.
-unsafe fn bytes<'a>(v: StringData) -> Option<&'a [u8]> {
-    // SAFETY: the pointer is not null; the rest is the caller's guarantee.
-    (!v.is_null()).then(|| unsafe { slice::from_raw_parts(v.data, v.size) })
 }
 
 // --- placement constructors -------------------------------------------------------
@@ -686,8 +675,8 @@ pub unsafe extern "C" fn lower_bound(this: *mut u8, value: StringData) -> usize 
         if let Leaf::Enum(..) = Leaf::of(this) {
             return NPOS;
         }
-        let value = bytes(value);
-        lower_bound_string(size(this), |i| bytes(get(this, i)) < value)
+        let value = value.as_bytes();
+        lower_bound_string(size(this), |i| get(this, i).as_bytes() < value)
     }
 }
 
