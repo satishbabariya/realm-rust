@@ -7,6 +7,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+pub use crate::types::StringView;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::{operator_delete, PendingException};
@@ -254,12 +255,6 @@ pub(crate) fn type_name(t: i32) -> *const u8 {
 
 // --- string_for_op / check_escapes -------------------------------------------
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringView {
-    pub(crate) len: usize,
-    pub(crate) data: *const u8,
-}
 
 pub(crate) fn op_str(op: u8) -> &'static [u8] {
     match op {

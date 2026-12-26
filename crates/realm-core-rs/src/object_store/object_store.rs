@@ -17,6 +17,8 @@
 //! each copies the property before the table is looked up (GCC evaluates
 //! the arguments right to left), and the copy's strings reach the heap.
 
+pub use crate::types::{StringData, TableRef};
+use crate::types::MemRef;
 use super::object_schema::{property_destroy, type_string};
 use super::schema::*;
 use crate::cxx::PendingException;
@@ -46,25 +48,18 @@ use crate::table::objects::{
 };
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
+use crate::array_string_short::find_first as ass_find_first;
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::geospatial::table_get_column_key;
+use crate::group::{
+    add_table_with_primary_key as group_add_table_with_primary_key,
+    do_add_table as group_do_add_table,
+};
+use crate::obj::get_column_key as obj_get_column_key;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    pub(crate) data: *const u8,
-    pub(crate) size: usize,
-}
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    pub(crate) table: *mut u8,
-    pub(crate) version: u64,
-}
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
-impl TableRef {
-    const NULL: TableRef = TableRef { table: core::ptr::null_mut(), version: 0 };
-}
 
 /// `Obj` (0x40 bytes), opaque here.
 #[repr(C, align(8))]
@@ -81,12 +76,6 @@ struct State {
 }
 const _: () = assert!(core::mem::size_of::<State>() == L::ClusterNodeState_SIZE);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MemRef {
-    addr: *mut u8,
-    r#ref: usize,
-}
 const _: () = assert!(core::mem::size_of::<MemRef>() == 16);
 
 /// `std::optional<CollectionType>` passed in one register: the value, then
@@ -114,12 +103,6 @@ const _: () = assert!(core::mem::size_of::<StdFunction>() == L::StdFunction_SIZE
 extern "C-unwind" {
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm5Group12do_add_tableENS_10StringDataENS_5Table4TypeEb"]
-    fn group_do_add_table(g: *mut u8, name: StringData, table_type: i32, do_repl: u32) -> *mut u8;
-    #[link_name = "_ZN5realm5Group26add_table_with_primary_keyENS_10StringDataENS_8DataTypeES1_bNS_5Table4TypeE"]
-    fn group_add_table_with_primary_key(g: *mut u8, name: StringData, pk_type: i32, pk_name: StringData, nullable: u32, table_type: i32) -> TableRef;
-    #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
-    fn ass_find_first(a: *const u8, value: StringData, begin: usize, end: usize) -> usize;
 
     #[link_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
     fn table_add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, collection: OptCollectionType, key_type: i32) -> i64;
@@ -127,16 +110,10 @@ extern "C-unwind" {
     fn table_add_link_column(t: *mut u8, target: *mut u8, name: StringData, collection: OptCollectionType, key_type: i32) -> i64;
     #[link_name = "_ZN5realm5Table13rename_columnENS_6ColKeyENS_10StringDataE"]
     fn table_rename_column(t: *mut u8, col: i64, name: StringData);
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    fn table_get_column_key(t: *const u8, name: StringData) -> i64;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut ObjBuf, t: TableRef, mem: MemRef, key: i64, row: usize);
-    #[link_name = "_ZNK5realm3Obj14get_column_keyENS_10StringDataE"]
-    fn obj_get_column_key(o: *const ObjBuf, name: StringData) -> i64;
 
     #[link_name = "_ZN5realm12ObjectSchemaC1ERKNS_5GroupENS_10StringDataENS_8TableKeyE"]
     fn object_schema_from_group(this: *mut u8, g: *const u8, name: StringData, key: u32);
@@ -405,7 +382,7 @@ unsafe fn create_metadata_tables(g: *mut u8) {
         let values = [0u64; 3];
         let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
         table_create_object(obj.as_mut_ptr().cast(), t, NULL_OBJ_KEY, values.as_ptr().cast());
-        let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
+        let col = obj_get_column_key(obj.as_ptr().cast(), sd(VERSION_COLUMN));
         obj_set_int(obj.as_mut_ptr().cast(), col, NOT_VERSIONED as i64, 0);
     }
 }
@@ -416,7 +393,7 @@ unsafe fn set_version(g: *mut u8, version: u64) {
     let tp = table_ref_arrow((&raw const t).cast());
     let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
     table_get_object_at(obj.as_mut_ptr(), tp, 0);
-    let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
+    let col = obj_get_column_key(obj.as_ptr().cast(), sd(VERSION_COLUMN));
     obj_set_int(obj.as_mut_ptr().cast(), col, version as i64, 0);
 }
 
@@ -608,7 +585,7 @@ pub unsafe extern "C-unwind" fn get_schema_version(g: *const u8) -> u64 {
     let tp = const_table_ref_arrow((&raw const t).cast());
     let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
     table_get_object_at(obj.as_mut_ptr(), tp, 0);
-    let col = obj_get_column_key(obj.as_ptr(), sd(VERSION_COLUMN));
+    let col = obj_get_column_key(obj.as_ptr().cast(), sd(VERSION_COLUMN));
     obj_get_int(obj.as_ptr().cast(), col) as u64
 }
 

@@ -22,6 +22,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::types::StringView;
 use super::bison_tables::*;
 use super::keypath_mapping::StrGuard;
 use crate::abi::layout as L;
@@ -40,6 +41,7 @@ use crate::parser::driver::geo::{
     geospatial_node_c1_loop as geospatial_node_loop,
 };
 use crate::parser::driver::nodes::parser_node_d2;
+use crate::parser::driver::string_for_op;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -313,8 +315,6 @@ extern "C-unwind" {
     fn runtime_error_d2(this: *mut u8);
     #[link_name = "_ZN5realm12query_parser9QueryNodeD2Ev"]
     fn query_node_d2(this: *mut u8);
-    #[link_name = "_ZN5realm12query_parser13string_for_opENS0_11CompareTypeE"]
-    fn string_for_op(op: u32) -> StringView;
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(os: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc"]
@@ -331,12 +331,6 @@ extern "C-unwind" {
     fn ostream_ptr(os: *mut u8, v: *const u8) -> *mut u8;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StringView {
-    len: usize,
-    data: *const u8,
-}
 const _: () = assert!(core::mem::size_of::<StringView>() == 16);
 
 /// Distinct addresses standing in for the `typeid(T)` of the non-string

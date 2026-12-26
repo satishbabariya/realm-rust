@@ -24,6 +24,7 @@
 
 #![allow(clashing_extern_declarations)]
 
+pub use crate::types::StringData;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, CxxObj, PendingException};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
@@ -191,12 +192,6 @@ unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u
     unsafe { state_get_column_name_raw(ret, state, TableRefRepr { table: t, version: ver }, col) }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct StringData {
-    data: *const u8,
-    size: usize,
-}
 
 /// `BaseDescriptor::IndexPair` as passed by value (40 bytes, in memory).
 #[repr(C)]
