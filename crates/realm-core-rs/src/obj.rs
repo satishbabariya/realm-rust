@@ -60,7 +60,7 @@ use crate::table::objects::{
 };
 pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
 use crate::table_ref::const_table_ref_check as tref_check;
-pub use crate::types::TableRef;
+pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
 pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 pub(crate) use crate::transaction::group_get_table_const_export as group_get_table;
@@ -127,38 +127,10 @@ impl Obj {
     }
     /// `ObjLink(m_table->get_key(), m_key)` (`get_link()`).
     pub(crate) unsafe fn link(&self) -> ObjLink {
-        ObjLink { key: self.key, table: table_key(tref_arrow((&raw const self.table).cast())) as u64 }
+        ObjLink::new(self.key, table_key(tref_arrow((&raw const self.table).cast())))
     }
 }
 
-/// `ObjLink` {ObjKey, TableKey}: 16 bytes in rax:rdx.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct ObjLink {
-    pub(crate) key: i64,
-    pub(crate) table: u64,
-}
-const _: () = assert!(core::mem::size_of::<ObjLink>() == 16);
-/// `ObjLink::operator==`: the key and the 32-bit `TableKey`. The upper half
-/// of the ABI table word is padding (unspecified when it comes from C++).
-impl PartialEq for ObjLink {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.table_key() == other.table_key()
-    }
-}
-impl Eq for ObjLink {}
-impl ObjLink {
-    pub(crate) fn table_key(&self) -> u32 {
-        self.table as u32
-    }
-    /// `explicit operator bool()`: both keys non-null.
-    pub(crate) fn truthy(&self) -> bool {
-        self.table_key() != TABLE_KEY_NULL && self.key != NULL_KEY
-    }
-    pub(crate) fn null() -> ObjLink {
-        ObjLink { key: NULL_KEY, table: TABLE_KEY_NULL as u64 }
-    }
-}
 
 pub(crate) const NULL_KEY: i64 = -1;
 pub(crate) const TABLE_KEY_NULL: u32 = 0x7fff_ffff;
@@ -250,7 +222,7 @@ pub(crate) fn mixed_link(l: ObjLink) -> Mixed {
     if !l.truthy() {
         mixed_null()
     } else {
-        Mixed { m_type: MT_TYPEDLINK, _pad: 0, w: [l.key as u64, l.table] }
+        Mixed { m_type: MT_TYPEDLINK, _pad: 0, w: l.payload() }
     }
 }
 /// `Mixed(ref, CollectionType)`
@@ -262,7 +234,7 @@ pub(crate) fn m_is(m: &Mixed, mt: u32) -> bool {
     m.m_type == mt
 }
 pub(crate) fn m_link(m: &Mixed) -> ObjLink {
-    ObjLink { key: m.w[0] as i64, table: m.w[1] }
+    ObjLink::from_payload(m.w)
 }
 /// `Mixed::is_unresolved_link()`
 pub(crate) fn m_is_unresolved_link(m: &Mixed) -> bool {
@@ -797,10 +769,9 @@ pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> 
 }
 /// `TableRef Obj::get_target_table(ObjLink) const`
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, key: i64, table: u64) -> TableRef {
-    let _ = key;
+pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, link: ObjLink) -> TableRef {
     if tref_bool((&raw const (*this).table).cast()) {
-        group_get_table(table_get_parent_group(tp(this)), table as u32)
+        group_get_table(table_get_parent_group(tp(this)), link.table)
     } else {
         TableRef::NULL
     }
@@ -922,34 +893,6 @@ pub(crate) unsafe fn timestamp_get(p: *mut u8, ndx: usize) -> Timestamp {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    pub v: i64,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptI64>() == 16);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptBool {
-    pub v: bool,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptBool>() == 2);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF32 {
-    pub v: f32,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptF32>() == 8);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptF64 {
-    pub v: f64,
-    pub engaged: bool,
-}
-const _: () = assert!(core::mem::size_of::<OptF64>() == 16);
 /// `std::optional<ObjectId>` (13 bytes, returned in rax:rdx).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -1001,9 +944,9 @@ pub unsafe extern "C-unwind" fn get_opt_bool(this: *const Obj, idx: u32) -> OptB
     let leaf = leaf_at(&mut buf, Kind::BoolNull, tp(this), this, idx);
     let v = leaf.base().get((*this).row);
     if v == 3 {
-        OptBool { v: false, engaged: false }
+        OptBool { v: 0, engaged: false }
     } else {
-        OptBool { v: v != 0, engaged: true }
+        OptBool { v: (v != 0) as u8, engaged: true }
     }
 }
 
@@ -1260,10 +1203,10 @@ pub(crate) unsafe fn typed_link_get(a: ArrayPtr, ndx: usize) -> ObjLink {
     let n = ndx << 1;
     let tk = a.get(n);
     if tk == 0 {
-        return ObjLink::null();
+        return ObjLink::NULL;
     }
     let k = a.get(n + 1);
-    ObjLink { key: k.wrapping_sub(1), table: (tk.wrapping_sub(1) as u32 & 0x7fff_ffff) as u64 }
+    ObjLink::new(k.wrapping_sub(1), tk.wrapping_sub(1) as u32 & 0x7fff_ffff)
 }
 
 /// `get<T>` common prologue: `m_table->check_column(col_key)`.
@@ -1295,7 +1238,7 @@ pub unsafe extern "C-unwind" fn get_t_bool(this: *const Obj, col: i64) -> bool {
         if !v.engaged {
             throw_illegal_operation(b"Obj::get<int64_t> cannot return null");
         }
-        v.v
+        v.v != 0
     } else {
         get_bool(this, col_idx(col))
     }
@@ -1544,7 +1487,7 @@ pub(crate) unsafe fn linked_object(this: *const Obj, col: i64, link: &Mixed) -> 
         return Obj::null();
     }
     let target = if m_is(link, MT_TYPEDLINK) {
-        group_get_table(table_get_parent_group(tarrow(this)), m_link(link).table_key())
+        group_get_table(table_get_parent_group(tarrow(this)), m_link(link).table)
     } else {
         get_target_table(this, col)
     };

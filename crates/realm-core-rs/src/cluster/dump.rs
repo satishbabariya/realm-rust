@@ -19,6 +19,7 @@ use crate::mixed::ostream_mixed as insert_mixed;
 use crate::object_id::to_string as object_id_to_string;
 use crate::serializer::timestamp_to_string;
 use crate::decimal128::{is_null as decimal_is_null, to_string as decimal_to_string};
+use crate::to_string::printable_print;
 
 extern "C" {
     #[link_name = "_ZSt4cout"]
@@ -47,8 +48,6 @@ extern "C-unwind" {
     fn ctype_widen_init(ct: *const u8);
     #[link_name = "_ZSt16__throw_bad_castv"]
     fn throw_bad_cast() -> !;
-    #[link_name = "_ZNK5realm4util9Printable5printERSob"]
-    fn printable_print(this: *const Printable, out: *mut u8, quote: bool);
     #[link_name = "_ZNK5realm15ArrayDecimal1283getEm"]
     fn array_decimal_get(this: *const u8, ndx: usize) -> Decimal128;
 }
@@ -140,7 +139,7 @@ unsafe fn insert_column_type(os: *mut u8, t: u64) {
         _ => b"",
     };
     let p = if name.is_empty() { p_int(t as i64) } else { p_bytes(name) };
-    printable_print(&p, os, false);
+    printable_print((&raw const p).cast(), os, i32::from(false));
 }
 
 #[export_name = "_ZNK5realm7Cluster12dump_objectsElNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]

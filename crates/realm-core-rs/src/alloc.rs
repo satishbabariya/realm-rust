@@ -284,25 +284,16 @@ mod rtti {
 static ALLOC_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc.hpp\0").as_bytes();
 const REF_TRANSLATION_COOKIE: u64 = 0x12_3456_7890;
 
-/// `util::Printable` (24 bytes).
-#[repr(C)]
-struct Printable {
-    kind: i32,
-    _pad: u32,
-    value: u64,
-    _b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE && L::Printable_m_uint == 8);
+use crate::types::Printable;
 
 /// `REALM_TERMINATE` at alloc.hpp:565 (`translate_critical`'s bad cookie).
 #[cold]
 unsafe fn bad_translation_entry(cookie: u64, r#ref: usize, idx: usize) -> ! {
-    let p = |kind: i32, value: u64| Printable { kind, _pad: 0, value, _b: 0 };
     let args = [
-        p(L::Printable_Type_Uint, cookie),
-        p(L::Printable_Type_Int, REF_TRANSLATION_COOKIE),
-        p(L::Printable_Type_Uint, r#ref as u64),
-        p(L::Printable_Type_Uint, idx as u64),
+        Printable::uint(cookie),
+        Printable::int(REF_TRANSLATION_COOKIE as i64),
+        Printable::uint(r#ref as u64),
+        Printable::uint(idx as u64),
     ];
     let mut list = [args.as_ptr() as usize, args.len()];
     util_terminate(c"Invalid ref translation entry".as_ptr().cast(), ALLOC_HPP.as_ptr(), 565, &mut list)

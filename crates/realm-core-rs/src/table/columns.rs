@@ -535,18 +535,7 @@ pub(crate) const CLUSTER_TREE_SIZE: usize = TOMBSTONES - CLUSTERS;
 // Cascades
 // ---------------------------------------------------------------------------
 
-/// `CascadeState::Link` (40 bytes).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct CsLink {
-    origin_table: u32,
-    _pad: u32,
-    origin_col_key: i64,
-    origin_key: i64,
-    old_target_key: i64,
-    old_target_table: u64,
-}
-const _: () = assert!(core::mem::size_of::<CsLink>() == 40);
+pub(crate) use crate::types::CascadeLink as CsLink;
 
 /// `{TableKey, ObjKey}` (16 bytes).
 #[repr(C)]
@@ -610,7 +599,7 @@ unsafe fn send_notifications(cs: *mut u8) {
             _pad: 0,
             origin_col_key: l.origin_col_key,
             origin_key: l.origin_key,
-            old_target_key: l.old_target_key,
+            old_target_key: l.old_target_link.key,
         });
     }
     // m_notify_handler(notification): the UniqueFunction's call slot.
@@ -644,7 +633,7 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
                 crate::obj::ctor_c1(&mut obj, tr.table as *mut u8, tr.version, st.mem_addr, st.mem_ref, l.origin_key, st.index);
             }
             if obj.truthy() {
-                crate::obj::backlinks::nullify_link(&mut obj, l.origin_col_key, l.old_target_key, l.old_target_table);
+                crate::obj::backlinks::nullify_link(&mut obj, l.origin_col_key, l.old_target_link);
             }
         }
         nul.clear();

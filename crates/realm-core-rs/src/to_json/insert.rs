@@ -15,9 +15,10 @@ use super::parse::parse;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
+use crate::obj::Obj;
 use crate::serializer::{s_bytes, s_copy_assign};
 use crate::transaction::replicate::{
-    dictionary_ctor_col, dictionary_finish, lst_mixed_finish, lst_mixed_init, Obj, DICTIONARY_SIZE, LST_MIXED_SIZE,
+    dictionary_ctor_col, dictionary_finish, lst_mixed_finish, lst_mixed_init, DICTIONARY_SIZE, LST_MIXED_SIZE,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::dictionary::d1 as dictionary_d1;
@@ -32,6 +33,7 @@ use crate::lst::mixed::{
     update_if_needed as lst_mixed_update_if_needed,
 };
 use crate::lst::mixed::insert as lst_mixed_insert;
+use crate::obj::set::{set_collection as obj_set_collection, set_mixed as obj_set_mixed};
 
 const COLLECTION_LIST: u32 = 19;
 const COLLECTION_DICTIONARY: u32 = 21;
@@ -42,10 +44,6 @@ struct DictInsertResult([u64; L::DictionaryInsertResult_SIZE / 8]);
 
 #[allow(clashing_extern_declarations, improper_ctypes)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3Obj3setINS_5MixedEEERS0_NS_6ColKeyET_b"]
-    fn obj_set_mixed(obj: *mut u8, col: i64, value: Mixed, is_default: bool) -> *mut u8;
-    #[link_name = "_ZN5realm3Obj14set_collectionENS_6ColKeyENS_14CollectionTypeE"]
-    fn obj_set_collection(obj: *mut u8, col: i64, ty: u32) -> *mut u8;
     #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
     fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
 
@@ -319,10 +317,10 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
     let j = doc.0;
     match j.t {
         T_NULL | T_STRING | T_BOOLEAN | T_INTEGER | T_UNSIGNED | T_FLOAT => with_scalar(&j, |m| {
-            obj_set_mixed(this, col, m, false);
+            obj_set_mixed(this.cast(), col, m, u32::from(false));
         }),
         T_OBJECT => {
-            obj_set_collection(this, col, COLLECTION_DICTIONARY);
+            obj_set_collection(this.cast(), col, COLLECTION_DICTIONARY as i32);
             unsafe extern "C-unwind" fn d1(p: *mut u8) {
                 dictionary_d1(p)
             }
@@ -335,7 +333,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
             }
         }
         T_ARRAY => {
-            obj_set_collection(this, col, COLLECTION_LIST);
+            obj_set_collection(this.cast(), col, COLLECTION_LIST as i32);
             unsafe extern "C-unwind" fn d1(p: *mut u8) {
                 lst_mixed_d1(p)
             }

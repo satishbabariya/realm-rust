@@ -1264,7 +1264,7 @@ unsafe fn int_null_find_impl<C: Cond>(leaf: *const u8, v: OptI64, start: usize, 
     let null_value = a.get(0);
     let find_null = !v.engaged;
     let end2 = (if end == NPOS { a.size() - 1 } else { end }) + 1;
-    let value = if find_null { null_value } else { v.value };
+    let value = if find_null { null_value } else { v.v };
     for i in start + 1..end2 {
         let x = a.get(i);
         if C::t(&x, &value, x == null_value, find_null) && !hit(i - 1) {
@@ -1285,17 +1285,17 @@ impl IntLeaf for LIntNull {
         OptI64::some(v)
     }
     fn cv_null() -> Option<OptI64> {
-        Some(OptI64::none())
+        Some(OptI64::NONE)
     }
     unsafe fn key(leaf: *const u8, i: usize) -> OptI64 {
         match LIntNull::get(leaf, i) {
             Some(v) => OptI64::some(v),
-            None => OptI64::none(),
+            None => OptI64::NONE,
         }
     }
     unsafe fn mixed(v: OptI64) -> Mixed {
         if v.engaged {
-            mixed(L::DataType_Int, [v.value as u64, 0])
+            mixed(L::DataType_Int, [v.v as u64, 0])
         } else {
             mixed_null()
         }
@@ -1303,7 +1303,7 @@ impl IntLeaf for LIntNull {
     /// `print_value(std::optional<int64_t>)`
     unsafe fn print(ret: *mut u8, v: OptI64) {
         if v.engaged {
-            print_value_long(ret, v.value);
+            print_value_long(ret, v.v);
         } else {
             std_string_from_bytes(ret, b"NULL");
         }
@@ -1312,7 +1312,7 @@ impl IntLeaf for LIntNull {
         if end.wrapping_sub(start) == 1 {
             // c(opt_int, value, !opt_int, !value)
             let x = LIntNull::get(leaf, start);
-            let r = C::t(&x.unwrap_or(0), &v.value, x.is_none(), !v.engaged);
+            let r = C::t(&x.unwrap_or(0), &v.v, x.is_none(), !v.engaged);
             return if r { start } else { NPOS };
         }
         let mut found = NPOS;

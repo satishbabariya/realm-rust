@@ -13,6 +13,7 @@ use crate::cxx::operator_delete;
 use crate::db::SharedPtr;
 use crate::obj_list::obj_list_d2;
 use crate::obj::get_target_table as obj_get_target_table;
+use crate::group::get_object as group_get_object;
 
 // ---------------------------------------------------------------------------
 // Backlinks
@@ -446,12 +447,6 @@ pub unsafe extern "C-unwind" fn dlv_get_key(p: *const u8, ndx: usize) -> i64 {
         return m_objkey(&val);
     }
     -1
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, g: *mut u8, link: ObjLink) -> *mut u8;
 }
 
 /// `Obj DictionaryLinkValues::get_object(size_t row_ndx) const`

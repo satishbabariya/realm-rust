@@ -390,7 +390,7 @@ pub unsafe extern "C-unwind" fn constant_node_get_value(this: *mut u8) -> Mixed 
                 tmp!(s, substr_checked(text, colon_pos.wrapping_add(1)));
                 __isoc23_strtol(s.c(), core::ptr::null_mut(), 0)
             };
-            mixed_link(ObjLink { key: obj_key_val, table: table_key_val as u64 })
+            mixed_link(ObjLink::new(obj_key_val, table_key_val))
         }
         NULL_VAL => mixed_null(),
         TRUE => mixed_bool(true),
@@ -670,7 +670,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
         let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
         let obj_key = crate::table::objects::find_primary_key(t, value);
         let table_key: u32 = rd(t, L::Table_m_key);
-        value = mixed_link(ObjLink { key: obj_key, table: table_key as u64 });
+        value = mixed_link(ObjLink::new(obj_key, table_key));
     }
 
     if m_is_null(&value) {

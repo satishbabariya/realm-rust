@@ -88,6 +88,7 @@ use crate::transaction::import::{
     import_copy_of_obj as tr_import_obj, import_copy_of_obj_list_ptr as tr_import_obj_list,
     import_copy_of_table as tr_import_table,
 };
+use crate::obj::{ctor_c1 as obj_ctor, get_t_opt_int as obj_get_opt_int};
 
 const NULL_KEY: i64 = -1;
 const NULL_COL: i64 = 0x7fff_ffff_ffff_ffff;
@@ -100,13 +101,7 @@ const ACT_MIN: u32 = 3;
 const ACT_AVERAGE: u32 = 6;
 
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptI64 {
-    value: i64,
-    engaged: u8,
-    pad: [u8; 7],
-}
+pub use crate::types::OptI64;
 
 #[repr(C)]
 pub(crate) struct ClusterState {
@@ -140,14 +135,10 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE"]
     fn obj_get_all_backlinks(ret: *mut u8, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm3Obj3getISt8optionalIlEEET_NS_6ColKeyE"]
-    fn obj_get_opt_int(obj: *const u8, col: i64) -> OptI64;
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
 }
@@ -386,7 +377,7 @@ pub(crate) unsafe fn try_get_obj(ret: *mut u8, tree: *const u8, key: i64) {
         return;
     }
     let t = cluster_tree_get_table_ref(tree);
-    obj_ctor(ret, t.table, t.version, st.mem_addr, st.mem_ref, key, st.index);
+    obj_ctor(ret.cast(), t.table, t.version, st.mem_addr, st.mem_ref as usize, key, st.index);
 }
 
 /// `m_table->try_get_object(key)`
@@ -1120,7 +1111,7 @@ pub unsafe extern "C-unwind" fn table_view_to_json(this: *const u8, out: *mut u8
             cluster_node_get(root, key, (&raw mut st).cast());
             let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
             let mut obj = [0u64; L::Obj_SIZE / 8];
-            obj_ctor(obj.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
+            obj_ctor(obj.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
             obj_to_json(obj.as_ptr().cast(), out, mode);
         }
     }
@@ -1391,10 +1382,10 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
         L::ColType_Int if nullable_int => minmax(
             this,
             col,
-            |o| obj_get_opt_int(o, col),
-            |v: &OptI64| v.engaged != 0,
-            |a, b| if max { a.value > b.value } else { a.value < b.value },
-            |v| mixed_int(v.value),
+            |o| obj_get_opt_int(o.cast(), col),
+            |v: &OptI64| v.engaged,
+            |a, b| if max { a.v > b.v } else { a.v < b.v },
+            |v| mixed_int(v.v),
         ),
         L::ColType_Int => minmax(
             this,
@@ -1463,11 +1454,11 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
             let mut dsum = 0f64;
             for_each_obj(this, col, true, |o, _| {
                 let v = if nullable_int {
-                    let v = obj_get_opt_int(o, col);
-                    if v.engaged == 0 {
+                    let v = obj_get_opt_int(o.cast(), col);
+                    if !v.engaged {
                         return;
                     }
-                    v.value
+                    v.v
                 }
                 else {
                     obj_get_int(o.cast(), col)
@@ -1646,8 +1637,8 @@ unsafe fn aggregate_count(this: *const u8, col: i64, mut eq: impl FnMut(*const u
 pub unsafe extern "C-unwind" fn table_view_count_int(this: *const u8, col: i64, target: i64) -> usize {
     if table_is_nullable(const_table_ref_arrow(tv_table(this)), col) {
         aggregate_count(this, col, |o| {
-            let v = obj_get_opt_int(o, col);
-            v.engaged != 0 && v.value == target
+            let v = obj_get_opt_int(o.cast(), col);
+            v.engaged && v.v == target
         })
     }
     else {

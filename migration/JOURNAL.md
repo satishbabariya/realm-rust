@@ -6578,3 +6578,16 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - 41 more declarations became direct calls. About 200 are left in this half. Most
   are only addresses for a vtable, pass C++ results by return value where the port
   takes a pointer, or split a struct into registers (`ObjLink`, `Obj`).
+
+## Unsafe cleanup: ObjLink, Obj, Printable, CascadeLink and std::optional
+
+- `types.rs` now has the only definitions of `ObjLink`, `CascadeLink`, `Printable` and
+  `std::optional` of int, bool, float and double. The five other views of `Obj` (four
+  `[u64; 8]` aliases and a wrapper) are gone; everything uses `obj::Obj`.
+- C++ passes an `ObjLink` by value in two registers, and leaves the 4 bytes after the
+  table key unspecified. Exports that took `(key: i64, table: u64)` now take `ObjLink`.
+  Its `_pad` field keeps those bytes on the way into a `Mixed` and back, as before.
+- `OptBool` stores its payload as `u8`. C++ leaves the payload unspecified while the
+  optional is empty, and a Rust `bool` that is not 0 or 1 is undefined behavior.
+- Some inlined copies of `Obj::operator bool` test both words of the `TableRef`, while
+  `Obj::truthy` tests the table pointer. Both forms were kept.

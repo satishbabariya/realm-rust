@@ -753,22 +753,8 @@ pub unsafe extern "C-unwind" fn string_node_equal_find_first_local_impl(this: *m
     NPOS
 }
 
-/// One `util::Printable` (24 bytes).
-#[repr(C)]
-pub(crate) struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-const _: () = assert!(core::mem::size_of::<Printable>() == L::Printable_SIZE);
-const PRINTABLE_STRING: i32 = 4;
+pub(crate) use crate::types::Printable;
 impl Printable {
-    /// `Printable(const char*)` / `Printable(const std::string&)`: a
-    /// `string_view` (length, then pointer).
-    pub(crate) fn str(p: *const u8, len: usize) -> Self {
-        Printable { kind: PRINTABLE_STRING, _pad: 0, a: len as u64, b: p as u64 }
-    }
     pub(crate) unsafe fn std_string(s: *const u8) -> Self {
         Self::str(crate::serializer::s_ptr(s), crate::serializer::s_len(s))
     }
