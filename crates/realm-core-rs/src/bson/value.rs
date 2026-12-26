@@ -118,7 +118,68 @@ pub(crate) enum View<'a> {
     Other,
 }
 
+/// Constructors of the trivially copyable kinds. The rest of the union is
+/// zero, as in the zeroed temporaries the parser builds them in.
 impl Bson {
+    const fn tagged(ty: u32) -> Bson {
+        Bson { ty, val: Val { words: [0; 5] } }
+    }
+    pub(crate) const fn null() -> Bson {
+        Bson::tagged(T_NULL)
+    }
+    pub(crate) const fn max_key() -> Bson {
+        Bson::tagged(T_MAX_KEY)
+    }
+    pub(crate) const fn min_key() -> Bson {
+        Bson::tagged(T_MIN_KEY)
+    }
+    pub(crate) fn int32(v: i32) -> Bson {
+        let mut b = Bson::tagged(T_INT32);
+        b.val.int32 = v;
+        b
+    }
+    pub(crate) fn int64(v: i64) -> Bson {
+        let mut b = Bson::tagged(T_INT64);
+        b.val.int64 = v;
+        b
+    }
+    pub(crate) fn boolean(v: bool) -> Bson {
+        let mut b = Bson::tagged(T_BOOL);
+        b.val.boolean = v;
+        b
+    }
+    pub(crate) fn double(v: f64) -> Bson {
+        let mut b = Bson::tagged(T_DOUBLE);
+        b.val.double = v;
+        b
+    }
+    /// `MongoTimestamp`: seconds, then increment.
+    pub(crate) fn timestamp(v: [u32; 2]) -> Bson {
+        let mut b = Bson::tagged(T_TIMESTAMP);
+        b.val.mongo_ts = v;
+        b
+    }
+    pub(crate) fn datetime(v: Timestamp) -> Bson {
+        let mut b = Bson::tagged(T_DATETIME);
+        b.val.datetime = v;
+        b
+    }
+    pub(crate) fn object_id(v: [u8; 12]) -> Bson {
+        let mut b = Bson::tagged(T_OBJECT_ID);
+        b.val.object_id = v;
+        b
+    }
+    pub(crate) fn decimal(v: Decimal128) -> Bson {
+        let mut b = Bson::tagged(T_DECIMAL128);
+        b.val.decimal = v;
+        b
+    }
+    pub(crate) fn uuid(v: [u8; 16]) -> Bson {
+        let mut b = Bson::tagged(T_UUID);
+        b.val.uuid = v;
+        b
+    }
+
     /// The member that `ty` says is constructed.
     pub(crate) fn view(&self) -> View<'_> {
         let v = &self.val;
@@ -176,6 +237,8 @@ struct Regex {
 /// members are trivially copyable and need no destruction.
 #[repr(C)]
 union Val {
+    /// All 40 bytes, to start a scalar from zeros.
+    words: [u64; 5],
     int32: i32,
     int64: i64,
     boolean: bool,
