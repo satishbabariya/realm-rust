@@ -24,7 +24,9 @@ use crate::abi::layout as L;
 pub(crate) struct StdString {
     ptr: *mut u8,
     len: usize,
-    buf: [u64; 2],
+    /// The local buffer or the heap capacity: only some bytes are written
+    /// (a short string's characters and NUL, or the capacity word).
+    buf: core::mem::MaybeUninit<[u64; 2]>,
 }
 const _: () = assert!(size_of::<StdString>() == L::StdString_SIZE);
 const _: () = assert!(offset_of!(StdString, ptr) == L::StdString_ptr);

@@ -561,30 +561,49 @@ impl Hashtable {
     /// threshold, then the bucket of the cached hash. Keys are unique, so
     /// both find the same node; neither allocates.
     fn find(&self, k: &[u8]) -> Option<&Node> {
+        let n = self.find_ptr(k);
+        // SAFETY: `find_ptr` returns null or a live node of this table,
+        // which lives as long as the table is borrowed.
+        (!n.is_null()).then(|| unsafe { &*n })
+    }
+    /// [`Hashtable::find`] as the node pointer stored in the table, so a
+    /// caller that owns the table mutably may write through it.
+    fn find_ptr(&self, k: &[u8]) -> *mut Node {
         if self.len() <= H_SMALL_SIZE {
-            return self.nodes().find(|n| n.key.as_bytes() == k);
+            let mut n = self.first();
+            while !n.is_null() {
+                // SAFETY: every node reachable from `before_begin` is live
+                // (the table invariant).
+                let node = unsafe { &*n };
+                if node.key.as_bytes() == k {
+                    return n;
+                }
+                n = node.base.next;
+            }
+            return null_mut();
         }
         let code = hash_string(k);
         let bkt = code % self.bucket_count;
         // SAFETY: `buckets` holds `bucket_count` slots (the table invariant).
         let prev = unsafe { *self.buckets.add(bkt) };
         if prev.is_null() {
-            return None;
+            return null_mut();
         }
         // SAFETY: a non-null slot points at the node base preceding the
         // bucket's first node, which is a live node.
-        let mut n = unsafe { &*(*prev).next };
+        let mut n = unsafe { (*prev).next };
         loop {
-            if n.hash == code && n.key.as_bytes() == k {
-                return Some(n);
+            // SAFETY: `n` is a live node of this table.
+            let node = unsafe { &*n };
+            if node.hash == code && node.key.as_bytes() == k {
+                return n;
             }
-            let next = n.base.next;
+            let next = node.base.next;
             // SAFETY: `next` is null or a live node of this table.
             if next.is_null() || unsafe { (*next).hash } % self.bucket_count != bkt {
-                return None;
+                return null_mut();
             }
-            // SAFETY: as above, `next` is a live node.
-            n = unsafe { &*next };
+            n = next;
         }
     }
     /// `_Equality::_M_equal`: every node of `self` has an equal node (key,
@@ -994,8 +1013,10 @@ pub(crate) unsafe fn doc_key<'a>(d: *const u8, i: usize) -> &'a [u8] {
 /// `d` points to a constructed document that has key `k`.
 pub(crate) unsafe fn doc_at(d: *const u8, k: &[u8]) -> *mut u8 {
     // SAFETY: the caller guarantees `d` is constructed.
-    let n = unsafe { &*d.cast::<Document>() }.map.find(k).expect("IndexedMap keys and map agree");
-    (&raw const n.val).cast_mut().cast()
+    let n = unsafe { &*d.cast::<Document>() }.map.find_ptr(k);
+    assert!(!n.is_null(), "IndexedMap keys and map agree");
+    // SAFETY: `n` is a live node, as the table stores it.
+    unsafe { addr_of_mut!((*n).val).cast() }
 }
 /// `IndexedMap::operator[](k)`: an existing value, or the key appended to
 /// `m_keys` and then a new node.
@@ -1005,9 +1026,12 @@ pub(crate) unsafe fn doc_at(d: *const u8, k: &[u8]) -> *mut u8 {
 /// `d` points to a constructed document.
 pub(crate) unsafe fn doc_index(d: *mut u8, k: &[u8]) -> *mut u8 {
     let d = d.cast::<Document>();
-    // SAFETY: the caller guarantees `d` is constructed.
-    if let Some(n) = unsafe { &*d }.map.find(k) {
-        return (&raw const n.val).cast_mut().cast();
+    // SAFETY: the caller guarantees `d` is constructed. The node pointer is
+    // the one the table stores, so the value may be written through it.
+    let n = unsafe { &*d }.map.find_ptr(k);
+    if !n.is_null() {
+        // SAFETY: `n` is a live node of the table.
+        return unsafe { addr_of_mut!((*n).val).cast() };
     }
     // SAFETY: as above; `k` is absent from the map.
     unsafe {
