@@ -52,7 +52,6 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../upstream" realm-core EXCLUDE_FR
 
 add_executable(trace_runner trace_runner.cpp)
 target_include_directories(trace_runner PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../upstream/src")
-target_link_libraries(trace_runner PRIVATE RealmFFIStatic)
 
 # Fault injection, used only by `make fault-check` to prove the gate can still fail.
 option(HARNESS_FAULT "Perturb one written integer so diff-test MUST diverge" OFF)
@@ -98,3 +97,8 @@ if(HARNESS_STACK STREQUAL "hybrid")
             "unit is ported; a bug at any point after.")
     endif()
 endif()
+
+# After the Rust staticlib (hybrid only): CMake keeps link order, and the C API
+# archive must come second so the crate's definitions of realm_* entry points
+# win over the C++ members.
+target_link_libraries(trace_runner PRIVATE RealmFFIStatic)

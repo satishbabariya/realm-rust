@@ -39,6 +39,11 @@ extern "C" {
     fn free(p: *mut u8);
 }
 
+/// libc `free`, for callers outside this module.
+pub(crate) unsafe fn c_free(p: *mut u8) {
+    free(p)
+}
+
 /// `throw std::bad_alloc();`
 #[cold]
 unsafe fn throw_bad_alloc() -> ! {

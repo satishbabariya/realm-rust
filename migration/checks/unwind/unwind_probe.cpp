@@ -20704,6 +20704,90 @@ static void bison_run(realm::query_parser::ParserDriver& drv, const std::string&
 // subqueries, aggregates, @size/@type, sort/distinct/limit, mapped key paths,
 // and the visitors' error texts. Each query prints its result, description
 // and allocation hash.
+// --- object-store/c_api/util.cpp ---
+// The generic C API entry points on any wrapper: release, clone (a clonable
+// schema and a non-clonable config, whose NotClonable lands in the last
+// error), is_frozen, equals (same pointer, null, equal and unequal
+// schedulers) and thread-safe references (a LogicError for a config).
+#include <realm.h>
+static void c_api_util_checks()
+{
+    std::printf("c_api util:\n");
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("  %s: error %d categories %d message \"%s\"\n", what, int(err.error), int(err.categories),
+                        err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+        else {
+            std::printf("  %s: no error\n", what);
+        }
+    };
+    alloc_begin();
+    realm_config_t* config = realm_config_new();
+    realm_schema_t* schema = realm_schema_new(nullptr, 0, nullptr);
+    g_alloc_log = false;
+    std::printf("  new: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+
+    alloc_begin();
+    void* c2 = realm_clone(config);
+    g_alloc_log = false;
+    std::printf("  clone config: %s allocs %zu fnv %016llx\n", c2 ? "non-null" : "null", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    last_error("clone config");
+
+    alloc_begin();
+    void* s2 = realm_clone(schema);
+    g_alloc_log = false;
+    std::printf("  clone schema: %s allocs %zu fnv %016llx\n", s2 ? "non-null" : "null", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    last_error("clone schema");
+
+    std::printf("  is_frozen config %d schema %d\n", int(realm_is_frozen(config)), int(realm_is_frozen(schema)));
+    std::printf("  equals same %d null-a %d null-b %d both-null %d config/schema %d schema/clone %d\n",
+                int(realm_equals(config, config)), int(realm_equals(nullptr, config)),
+                int(realm_equals(config, nullptr)), int(realm_equals(nullptr, nullptr)),
+                int(realm_equals(config, schema)), int(realm_equals(schema, s2)));
+
+    // realm_scheduler_make_default() terminates on Linux; a scheduler of our own.
+    static int ud1, ud2;
+    auto mk = [](int* ud) {
+        return realm_scheduler_new(
+            ud, nullptr, [](realm_userdata_t, realm_work_queue_t*) {}, [](realm_userdata_t) { return true; },
+            [](const realm_userdata_t a, const realm_userdata_t b) { return a == b; },
+            [](realm_userdata_t) { return false; });
+    };
+    realm_scheduler_t* sch = mk(&ud1);
+    realm_scheduler_t* sch_other = mk(&ud2);
+    void* sch2 = realm_clone(sch);
+    last_error("scheduler clone");
+    std::printf("  equals scheduler/clone %d scheduler/other %d\n", int(realm_equals(sch, sch2)),
+                int(realm_equals(sch, sch_other)));
+
+    alloc_begin();
+    void* tsr = realm_create_thread_safe_reference(config);
+    g_alloc_log = false;
+    std::printf("  tsr config: %s allocs %zu fnv %016llx\n", tsr ? "non-null" : "null", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    last_error("tsr config");
+
+    alloc_begin();
+    realm_release(nullptr);
+    realm_release(s2);
+    realm_release(schema);
+    realm_release(config);
+    realm_release(sch2);
+    realm_release(sch);
+    realm_release(sch_other);
+    g_alloc_log = false;
+    std::printf("  release: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+
+    realm_free(nullptr);
+    realm_free(std::malloc(24));
+    std::printf("  free: ok\n");
+}
+
 static void driver_checks()
 {
     using namespace realm;
@@ -21364,6 +21448,7 @@ int main()
     query_flex_checks();
     query_bison_checks();
     driver_checks();
+    c_api_util_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

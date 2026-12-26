@@ -287,3 +287,5 @@ pub mod lst;
 pub mod object_store;
 #[cfg(not(test))]
 pub mod parser;
+#[cfg(not(test))]
+pub mod c_api;

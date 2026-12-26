@@ -399,12 +399,14 @@ unwind-check: oracle hybrid
 	         | tail -1 | tr ' ' '\n' | grep '^-D' | tr '\n' ' '); \
 	if [ -z "$$defs" ]; then echo "$(R)unwind-check: could not read the hybrid's compile flags$(N)"; exit 1; fi; \
 	$(CXX) $$defs -I$(UPSTREAM)/src -I$(HYBRID_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
-	  $(UNWIND_PROBE) -Wl,--start-group $(RUST_LIB) $(HYBRID_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
+	  $(UNWIND_PROBE) -Wl,--start-group $(RUST_LIB) $(HYBRID_DIR)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
+	  $(HYBRID_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
 	  $(HYBRID_DIR)/realm-core/src/realm/parser/librealm-parser.a \
 	  $(HYBRID_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
 	  -o $(BUILD)/unwind/unwind_probe_hybrid && \
 	$(CXX) $$defs -I$(UPSTREAM)/src -I$(ORACLE_DIR)/realm-core/src -std=c++20 -O2 -DNDEBUG -w \
-	  $(UNWIND_PROBE) -Wl,--start-group $(ORACLE_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
+	  $(UNWIND_PROBE) -Wl,--start-group $(ORACLE_DIR)/realm-core/src/realm/object-store/c_api/librealm-ffi-static.a \
+	  $(ORACLE_DIR)/realm-core/src/realm/object-store/librealm-object-store.a \
 	  $(ORACLE_DIR)/realm-core/src/realm/parser/librealm-parser.a \
 	  $(ORACLE_DIR)/realm-core/src/realm/librealm.a -Wl,--end-group $(LAYOUT_LIBS) -ldl \
 	  -o $(BUILD)/unwind/unwind_probe_oracle

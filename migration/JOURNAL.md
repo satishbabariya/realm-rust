@@ -5840,3 +5840,32 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
 - Negative controls: 4 of 4 caught (the `NoArgsError` text, `FalseExpression`'s
   description, the BETWEEN list-size message, and the sized-free regression
   in `print_value<std::string>`).
+
+## Unit 135 — object-store/c_api/util.cpp
+
+- First C API unit. **Link order:** `harness/CMakeLists.txt` linked
+  `RealmFFIStatic` before the Rust staticlib, even though its comment says Rust
+  links first. A `realm_*` symbol that trace_runner references directly
+  therefore always pulled the C++ member, and Rust's definition collided with
+  it. Satish approved moving `target_link_libraries(... RealmFFIStatic)` after
+  the hybrid block. It is the only harness change. The oracle's link line is
+  unchanged.
+- The unwind probe now links `librealm-ffi-static.a` on both stacks, after the
+  Rust lib inside the hybrid's `--start-group`, so the probe can call the C API.
+- `util.cpp` only dispatches through the `WrapC` vtable:
+  `[D1, D0, clone, is_frozen, equals, get_thread_safe_reference]`. The release
+  build compiles `cast_ptr`'s cookie `REALM_ASSERT` out, so the Rust omits it.
+  `realm_release` tail-calls the deleting destructor.
+- `wrap_err` (`c_api::wrap_err`) uses `shared_realm_catch.s`'s
+  `realm_rs_catch_all_with`. The handler runs inside the catch, so
+  `std::current_exception()` sees the exception. `set_last_exception` takes
+  its `exception_ptr` by value, which the ABI passes as a pointer to a
+  caller-owned temporary; the caller then releases that temporary.
+- Probe `c_api_util_checks()`: clone of a clonable schema and of a
+  non-clonable config (whose "Not clonable" lands in the last error),
+  `is_frozen`, `equals` (same pointer, nulls, equal and unequal schedulers),
+  a thread-safe reference of a config (a LogicError), and release and free.
+  `realm_scheduler_make_default()` terminates on Linux, so the probe builds
+  its own schedulers.
+- Negative controls: 3 of 3 caught (the `is_frozen` slot, dropping
+  `set_last_exception`, and `equals` on two null pointers).
