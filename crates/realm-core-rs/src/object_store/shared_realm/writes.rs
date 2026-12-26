@@ -1039,7 +1039,7 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
 
 /// `throw InvalidEncryptionKey()`
 #[cold]
-pub(super) unsafe fn throw_invalid_encryption_key() -> ! {
+pub(crate) unsafe fn throw_invalid_encryption_key() -> ! {
     use crate::exceptions::InvalidEncryptionKey as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)

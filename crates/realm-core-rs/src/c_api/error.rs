@@ -21,10 +21,13 @@
 //!
 //! `assign` rethrows the `exception_ptr` and classifies it with one hand-made
 //! catch frame (`realm_rs_capi_error_classify`) whose clauses are the C++
-//! catch clauses in order. The caught object stays alive after the catch
-//! ends because the caller's `exception_ptr` still owns it, so the handler
-//! bodies run in Rust afterwards, inside `noexcept` (an exception leaving
-//! them terminates, as it does from the `noexcept` C++ function).
+//! catch clauses in order. The frame calls the Rust handler with the selector
+//! and the caught object between `__cxa_begin_catch` and `__cxa_end_catch`,
+//! so the handler runs while the catch is active, as the C++ handlers do
+//! (`what()` may look at `std::current_exception()`). Everything runs inside
+//! `noexcept`: an exception leaving a handler ends the catch through the
+//! frame's cleanup pad, then terminates, as it does from the `noexcept` C++
+//! function.
 
 use super::wrap_err;
 use crate::cxx::{noexcept, operator_delete, operator_new};
@@ -84,12 +87,12 @@ extern "C-unwind" {
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
     fn exception_ptr_release(p: *mut *mut u8);
 
-    /// `try { f(d); return 0; } catch (T_n& e) { *out = &e; return n; }`
+    /// `try { f(d); return 0; } catch (T_n& e) { h(d, n, &e); return n; }`
     /// for the clauses of `ErrorStorage::assign`, `catch (...)` being 8.
     fn realm_rs_capi_error_classify(
         f: unsafe extern "C-unwind" fn(*mut u8),
         d: *mut u8,
-        out: *mut *mut u8,
+        h: unsafe extern "C-unwind" fn(*mut u8, u32, *mut u8),
     ) -> u32;
     fn realm_rs_capi_error_catch_bad_alloc(f: unsafe extern "C-unwind" fn(*mut u8), d: *mut u8) -> bool;
 }
@@ -122,8 +125,10 @@ core::arch::global_asm!(
 // clauses `realm::Exception`, `std::invalid_argument`, `std::out_of_range`,
 // `std::logic_error`, `std::runtime_error`, `std::bad_alloc`,
 // `std::exception`, `...` in that order (filters 1 to 8; filter 8 is the null
-// type-table entry). The landing pad begins the catch, stores the adjusted
-// object pointer, ends the catch and returns the selector.
+// type-table entry). The landing pad begins the catch, calls the handler
+// with the selector and the adjusted object pointer, ends the catch and
+// returns the selector. If the handler unwinds, a cleanup pad ends the catch
+// and resumes.
 core::arch::global_asm!(
     ".text",
     ".p2align 4",
@@ -142,17 +147,19 @@ core::arch::global_asm!(
     "pushq %rbx",
     ".cfi_def_cfa_offset 24",
     ".cfi_offset 3, -24",
-    "subq $8, %rsp",
+    "pushq %r12",
     ".cfi_def_cfa_offset 32",
+    ".cfi_offset 12, -32",
     "movq %rdi, %rax",
-    "movq %rdx, %rbx",
+    "movq %rsi, %rbx",
+    "movq %rdx, %r12",
     "movq %rsi, %rdi",
     ".Lrrcec_b0:",
     "call *%rax",
     ".Lrrcec_e0:",
     "xorl %eax, %eax",
     ".Lrrcec_ret:",
-    "addq $8, %rsp",
+    "popq %r12",
     ".cfi_remember_state",
     ".cfi_def_cfa_offset 24",
     "popq %rbx",
@@ -166,10 +173,21 @@ core::arch::global_asm!(
     "movq %rdx, %rbp",
     "movq %rax, %rdi",
     "call __cxa_begin_catch@PLT",
-    "movq %rax, (%rbx)",
+    "movq %rax, %rdx",
+    "movl %ebp, %esi",
+    "movq %rbx, %rdi",
+    ".Lrrcec_b1:",
+    "call *%r12",
+    ".Lrrcec_e1:",
     "call __cxa_end_catch@PLT",
     "movl %ebp, %eax",
     "jmp .Lrrcec_ret",
+    ".Lrrcec_pad2:",
+    "endbr64",
+    "movq %rax, %rbx",
+    "call __cxa_end_catch@PLT",
+    "movq %rbx, %rdi",
+    "call _Unwind_Resume@PLT",
     ".Lrrcec_end:",
     ".cfi_endproc",
     ".size realm_rs_capi_error_classify, .-realm_rs_capi_error_classify",
@@ -188,9 +206,19 @@ core::arch::global_asm!(
     ".uleb128 .Lrrcec_e0-.Lrrcec_b0",
     ".uleb128 .Lrrcec_pad-.Lrrcec_fb",
     ".uleb128 0x1",
-    // __cxa_begin_catch / __cxa_end_catch: no landing pad
+    // __cxa_begin_catch: no landing pad
     ".uleb128 .Lrrcec_e0-.Lrrcec_fb",
-    ".uleb128 .Lrrcec_end-.Lrrcec_e0",
+    ".uleb128 .Lrrcec_b1-.Lrrcec_e0",
+    ".uleb128 0",
+    ".uleb128 0",
+    // the handler: end the catch, then resume (cleanup only)
+    ".uleb128 .Lrrcec_b1-.Lrrcec_fb",
+    ".uleb128 .Lrrcec_e1-.Lrrcec_b1",
+    ".uleb128 .Lrrcec_pad2-.Lrrcec_fb",
+    ".uleb128 0",
+    // __cxa_end_catch and _Unwind_Resume: no landing pad
+    ".uleb128 .Lrrcec_e1-.Lrrcec_fb",
+    ".uleb128 .Lrrcec_end-.Lrrcec_e1",
     ".uleb128 0",
     ".uleb128 0",
     ".Lrrcec_cse:",
@@ -378,8 +406,51 @@ unsafe fn populate_error(es: *mut u8, ex: *const u8, error_code: i32) {
     }
 }
 
+/// State shared by `assign`'s body and handler: the `rethrow_exception`
+/// argument (first, so the body can pass its address) and the storage.
+#[repr(C)]
+struct AssignState {
+    tmp: *mut u8,
+    es: *mut u8,
+}
+
 unsafe extern "C-unwind" fn rethrow_body(d: *mut u8) {
-    rethrow_exception(d as *mut *mut u8)
+    rethrow_exception(&raw mut (*(d as *mut AssignState)).tmp)
+}
+
+/// The catch clauses of `assign`, run while the catch is active.
+unsafe extern "C-unwind" fn assign_handler(d: *mut u8, sel: u32, ex: *mut u8) {
+    let st = &mut *(d as *mut AssignState);
+    // The rethrow_exception argument is destroyed on entry to the landing pad.
+    if !st.tmp.is_null() {
+        exception_ptr_release(&mut st.tmp);
+    }
+    let es = st.es;
+    match sel {
+        SEL_EXCEPTION => {
+            populate_error(es, ex, exception_code(ex));
+            if exception_code(ex) == code::CallbackFailed {
+                *fld::<*mut u8>(es, RE_USER_CODE_ERROR) = *fld::<*mut u8>(ex, EX_DERIVED);
+            }
+            if error_categories(exception_code(ex)) & CATEGORY_FILE_ACCESS != 0 {
+                let data = *fld::<*const u8>(ex, EX_DERIVED);
+                let len = *fld::<usize>(ex, EX_DERIVED + 8);
+                s_assign(es.add(ES_PATH), core::slice::from_raw_parts(data, len));
+                *fld::<*const u8>(es, RE_PATH) = s_ptr(es.add(ES_PATH));
+            }
+        }
+        SEL_INVALID_ARGUMENT => populate_error(es, ex, code::InvalidArgument),
+        SEL_OUT_OF_RANGE => populate_error(es, ex, code::OutOfBounds),
+        SEL_LOGIC_ERROR => populate_error(es, ex, code::LogicError),
+        SEL_RUNTIME_ERROR => populate_error(es, ex, code::RuntimeError),
+        SEL_BAD_ALLOC => populate_error(es, ex, code::OutOfMemory),
+        SEL_STD_EXCEPTION => populate_error(es, ex, code::UnknownError),
+        _ => {
+            *fld::<i32>(es, RE_ERROR) = code::UnknownError;
+            s_assign(es.add(ES_MSG), b"Unknown error");
+            *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+        }
+    }
 }
 
 /// `void assign(std::exception_ptr) noexcept`
@@ -394,39 +465,11 @@ unsafe fn es_assign(es: *mut u8, eptr: *mut *mut u8) {
         core::ptr::write_bytes(es, 0, RE_SIZE);
 
         // std::rethrow_exception(eptr): a copy of the pointer is the argument;
-        // it is destroyed before the handler runs.
+        // the handler destroys it before running the clause.
         let mut tmp = *eptr;
         exception_ptr_addref(&mut tmp);
-        let mut ex: *mut u8 = core::ptr::null_mut();
-        let sel = realm_rs_capi_error_classify(rethrow_body, (&raw mut tmp).cast(), &mut ex);
-        if !tmp.is_null() {
-            exception_ptr_release(&mut tmp);
-        }
-        match sel {
-            SEL_EXCEPTION => {
-                populate_error(es, ex, exception_code(ex));
-                if exception_code(ex) == code::CallbackFailed {
-                    *fld::<*mut u8>(es, RE_USER_CODE_ERROR) = *fld::<*mut u8>(ex, EX_DERIVED);
-                }
-                if error_categories(exception_code(ex)) & CATEGORY_FILE_ACCESS != 0 {
-                    let data = *fld::<*const u8>(ex, EX_DERIVED);
-                    let len = *fld::<usize>(ex, EX_DERIVED + 8);
-                    s_assign(es.add(ES_PATH), core::slice::from_raw_parts(data, len));
-                    *fld::<*const u8>(es, RE_PATH) = s_ptr(es.add(ES_PATH));
-                }
-            }
-            SEL_INVALID_ARGUMENT => populate_error(es, ex, code::InvalidArgument),
-            SEL_OUT_OF_RANGE => populate_error(es, ex, code::OutOfBounds),
-            SEL_LOGIC_ERROR => populate_error(es, ex, code::LogicError),
-            SEL_RUNTIME_ERROR => populate_error(es, ex, code::RuntimeError),
-            SEL_BAD_ALLOC => populate_error(es, ex, code::OutOfMemory),
-            SEL_STD_EXCEPTION => populate_error(es, ex, code::UnknownError),
-            _ => {
-                *fld::<i32>(es, RE_ERROR) = code::UnknownError;
-                s_assign(es.add(ES_MSG), b"Unknown error");
-                *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
-            }
-        }
+        let mut st = AssignState { tmp, es };
+        realm_rs_capi_error_classify(rethrow_body, (&raw mut st).cast(), assign_handler);
     })
 }
 #[export_name = "_ZN5realm5c_api12ErrorStorage6assignENSt15__exception_ptr13exception_ptrE"]

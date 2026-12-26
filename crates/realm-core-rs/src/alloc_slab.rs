@@ -889,7 +889,7 @@ core::arch::global_asm!(
 // (m_free_read_only): 48-byte nodes, key at `RbNode_value`, mapped value 8
 // bytes later.
 
-trait Key: Copy + PartialOrd {
+pub(crate) trait Key: Copy + PartialOrd {
     unsafe fn read(n: *const u8) -> Self;
     unsafe fn write(n: *mut u8, k: Self);
 }
@@ -913,11 +913,11 @@ impl Key for usize {
 const NODE_SIZE: usize = 48;
 
 #[inline]
-unsafe fn rb_header(m: *const u8) -> *mut u8 {
+pub(crate) unsafe fn rb_header(m: *const u8) -> *mut u8 {
     m.add(L::RbTree_header) as *mut u8
 }
 #[inline]
-unsafe fn rb_root(m: *const u8) -> *mut u8 {
+pub(crate) unsafe fn rb_root(m: *const u8) -> *mut u8 {
     *fld::<*mut u8>(m, L::RbTree_header + L::RbNode_parent)
 }
 #[inline]
@@ -942,7 +942,7 @@ unsafe fn n_right(n: *const u8) -> *mut u8 {
 }
 /// `it->second` (8 bytes for both maps).
 #[inline]
-unsafe fn n_val<T>(n: *const u8) -> *mut T {
+pub(crate) unsafe fn n_val<T>(n: *const u8) -> *mut T {
     fld::<T>(n, L::RbNode_value + 8)
 }
 
@@ -960,7 +960,7 @@ unsafe fn rb_init(m: *mut u8) {
 }
 
 /// `_M_erase(x)`: right subtree, then the node, then down the left.
-unsafe fn rb_erase_subtree(mut x: *mut u8) {
+pub(crate) unsafe fn rb_erase_subtree(mut x: *mut u8) {
     while !x.is_null() {
         rb_erase_subtree(n_right(x));
         let y = n_left(x);
@@ -975,7 +975,7 @@ unsafe fn rb_clear(m: *mut u8) {
     rb_reset(m);
 }
 
-unsafe fn rb_lower_bound<K: Key>(m: *const u8, k: K) -> *mut u8 {
+pub(crate) unsafe fn rb_lower_bound<K: Key>(m: *const u8, k: K) -> *mut u8 {
     let mut x = rb_root(m);
     let mut y = rb_header(m);
     while !x.is_null() {
@@ -1087,7 +1087,7 @@ unsafe fn rb_new_node<K: Key>(k: K, v: usize) -> *mut u8 {
 }
 
 /// `_M_emplace_hint_unique(hint, k, v)`.
-unsafe fn rb_emplace_hint<K: Key>(m: *mut u8, hint: *mut u8, k: K, v: usize) -> *mut u8 {
+pub(crate) unsafe fn rb_emplace_hint<K: Key>(m: *mut u8, hint: *mut u8, k: K, v: usize) -> *mut u8 {
     let z = rb_new_node(k, v);
     let (x, p) = rb_insert_hint_unique_pos(m, hint, k);
     if !p.is_null() {
