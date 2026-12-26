@@ -825,12 +825,12 @@ type StdString = [u64; 4];
 /// `DictionaryChangeSet`
 #[repr(C)]
 pub struct ChangeSet {
-    deletions: RawVec<Mixed>,
-    insertions: RawVec<Mixed>,
-    modifications: RawVec<Mixed>,
-    collection_root_was_deleted: bool,
-    collection_was_cleared: bool,
-    strings: RawVec<StdString>,
+    pub(crate) deletions: RawVec<Mixed>,
+    pub(crate) insertions: RawVec<Mixed>,
+    pub(crate) modifications: RawVec<Mixed>,
+    pub(crate) collection_root_was_deleted: bool,
+    pub(crate) collection_was_cleared: bool,
+    pub(crate) strings: RawVec<StdString>,
 }
 const _: () = {
     assert!(core::mem::size_of::<ChangeSet>() == 0x68);

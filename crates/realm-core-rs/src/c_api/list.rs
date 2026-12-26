@@ -42,7 +42,7 @@ use crate::object_store::list::{
 use crate::object_store::object::{object_c1_move, object_c1_obj, object_d1};
 use core::mem::{offset_of, size_of, MaybeUninit};
 
-const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
+pub(super) const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
 /// `sizeof(List)` and `sizeof(object_store::Dictionary)`.
 const COLLECTION_SIZE: usize = 0x50;
 /// `sizeof(Object)`.
@@ -51,11 +51,11 @@ const OBJECT_SIZE: usize = 0x68;
 /// primary address point.
 const VT_SECONDARY: usize = 0x40;
 /// Offset of a vtable's primary address point (past offset-to-top and RTTI).
-const VT_ADDRESS_POINT: usize = 0x10;
+pub(super) const VT_ADDRESS_POINT: usize = 0x10;
 /// `Collection::m_realm`, the `shared_ptr<Realm>` that `get_realm()` returns.
 const COLLECTION_REALM: usize = 0x08;
 /// `realm_t`: `WrapC`, then its `shared_ptr<Realm>`.
-const REALM_SP: usize = 0x10;
+pub(super) const REALM_SP: usize = 0x10;
 /// `realm_list::thread_safe_reference`: `realm_thread_safe_reference`
 /// (vptr, cookie), then its `ThreadSafeReference` base.
 const TSR_BASE: usize = 0x10;
@@ -65,9 +65,9 @@ const COLLECTION_TYPE_DICTIONARY: u32 = 21;
 
 /// `class WrapC`: the polymorphic base of every c_api handle.
 #[repr(C)]
-struct WrapC {
-    vptr: *const u8,
-    cookie: u64,
+pub(super) struct WrapC {
+    pub(super) vptr: *const u8,
+    pub(super) cookie: u64,
 }
 
 /// `realm_list` / `realm_dictionary`: `WrapC`, then the 0x50-byte accessor.
@@ -220,17 +220,17 @@ impl Drop for StackObject {
 
 /// A freshly allocated wrapper that is freed again (sized delete) if the
 /// expression filling it throws, as the `new`-expression's cleanup does.
-struct NewGuard {
+pub(super) struct NewGuard {
     p: *mut u8,
     size: usize,
 }
 impl NewGuard {
-    fn alloc(size: usize) -> Self {
+    pub(super) fn alloc(size: usize) -> Self {
         // SAFETY: plain `operator new(size)`; it throws on failure.
         NewGuard { p: unsafe { operator_new(size) }, size }
     }
     /// The construction finished: hand the wrapper over.
-    fn release(self) -> *mut u8 {
+    pub(super) fn release(self) -> *mut u8 {
         let p = self.p;
         core::mem::forget(self);
         p

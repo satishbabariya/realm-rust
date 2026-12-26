@@ -6195,3 +6195,43 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   object, other file, deleted parent), and is_valid. Also carried (CodeRabbit
   Minor on PR154): the config probe's second 64-byte key is now its own
   64-byte array instead of `key + 1`.
+
+## Unit 142 — object-store/c_api/notifications.cpp
+
+- Handles: `realm_key_path_array` and `realm_notification_token` are 0x28
+  (`WrapC` + a vector / a `NotificationToken`), `realm_object_changes` and
+  `realm_collection_changes` 0xf8 (`WrapC` + `CollectionChangeSet`),
+  `realm_dictionary_changes` 0x78 (`WrapC` + `DictionaryChangeSet`).
+  notifications.o is the only archive member with their vtables and
+  typeinfo, and with the typeinfo of the bases they name (`NotificationToken`,
+  `CollectionChangeSet`, `DictionaryChangeSet`, `KeyPathArray` and its
+  `_Vector_base`, `UniqueFunction<void(DictionaryChangeSet)>::Impl`), found by
+  checking every `_ZT[VIS]` symbol of the object against the non-ported
+  archive members. They are copied by `gen_rtti.py` into
+  `notifications_rtti.s`, `.globl` turned into `.weak` as in unit 141, and
+  the members (D1/D2/D0, the three `clone`s) are weak aliases of Rust.
+- Callbacks: `{UserdataPtr (deleter, pointer), on_change}` 0x18. Object, list,
+  set and results callbacks become `CollectionChangeCallback::Impl<T>` (0x20)
+  in a 0x30 `make_shared` block; dictionary callbacks a 0x20
+  `UniqueFunction::SpecificImpl<T>`, released after the call through its
+  virtual deleting destructor (slot 1) if the callee left it. If allocating
+  the callback object throws, the moved callback's destructor frees the user
+  data. Order in every entry point: key paths moved into a local optional
+  (source vector emptied), callback block, accessor call, callback released,
+  optional destroyed, then token handle `new` (0x28) and two token moves
+  through a by-value temporary.
+- Delivery: `realm_*_changes_t c{changes}` copies the change set into a
+  temporary, moves it into the handle and destroys the temporary before the
+  user function runs; `c` is destroyed after it (and on unwind). The
+  dictionary move leaves the temporary's four vectors empty, so its
+  destructor frees nothing; `clone()` skips that destructor entirely.
+- Getters: `std::distance` over an `IndexSet` counts ranges; `count()` is
+  `IndexSet::count(0, npos)`; `get_modified_properties` walks the `columns`
+  hash table's node list (key at node+8); `get_changed_keys` writes nothing
+  but `*n = 0` when the vector is empty or the buffer too small.
+  `get_num_changes` writes `collection_was_cleared` before
+  `collection_root_was_deleted` (argument order).
+- Negative controls (unwind probe): skipped user-data free, wrong deleting
+  size of a collection-changes handle, swapped cleared/deleted flags, off by
+  one in each of the range, index, move and modified-property copies, and
+  the dictionary room check.

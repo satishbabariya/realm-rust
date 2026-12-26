@@ -269,7 +269,7 @@ unsafe fn kpa_push_back(v: *mut Vec3, kp: &Vec3) {
 }
 
 /// `~KeyPathArray()`
-unsafe fn kpa_destroy(v: *mut Vec3) {
+pub(crate) unsafe fn kpa_destroy(v: *mut Vec3) {
     let v = *v;
     let mut p = v[0];
     while p != v[1] {

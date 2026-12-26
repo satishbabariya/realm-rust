@@ -970,8 +970,8 @@ pub(super) unsafe fn token_for_new_callback(
 /// The caller's `std::optional<KeyPathArray>` argument.
 #[repr(C)]
 pub struct OptKeyPathsRepr {
-    words: [usize; 3],
-    engaged: bool,
+    pub(crate) words: [usize; 3],
+    pub(crate) engaged: bool,
 }
 const _: () = assert!(core::mem::size_of::<OptKeyPathsRepr>() == 32);
 

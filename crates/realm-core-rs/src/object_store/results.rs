@@ -26,6 +26,7 @@ mod core_impl;
 mod ops;
 
 pub(crate) use core_impl::*;
+pub(crate) use ops::results_add_notification_callback;
 
 use super::results_notifier::{f, rd};
 use crate::abi::layout as L;

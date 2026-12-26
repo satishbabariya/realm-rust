@@ -167,6 +167,22 @@ pub(crate) unsafe fn for_each_index(set: *const Set, mut f: impl FnMut(usize)) {
     }
 }
 
+/// `for (auto [from, to] : set) if (!f(from, to)) break;`: every range of
+/// every chunk, in order, until `f` returns false.
+pub(crate) unsafe fn for_each_range(set: *const Set, mut f: impl FnMut(usize, usize) -> bool) {
+    let mut c = (*set).b as *const Chunk;
+    while !core::ptr::eq(c, (*set).e) {
+        let mut r = (*c).data.b as *const Pair;
+        while !core::ptr::eq(r, (*c).data.e) {
+            if !f((*r).first, (*r).second) {
+                return;
+            }
+            r = r.add(1);
+        }
+        c = c.add(1);
+    }
+}
+
 impl RawVec<Pair> {
     /// `erase(begin() + pos)`
     unsafe fn erase(&mut self, pos: usize) {

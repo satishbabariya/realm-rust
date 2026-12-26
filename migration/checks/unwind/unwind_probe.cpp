@@ -23101,6 +23101,404 @@ static void c_api_list_checks()
     std::filesystem::remove_all(dir);
 }
 
+
+// c_api/notifications.cpp: key path arrays, the five add_notification_callback
+// entry points, the change handles they deliver (getters, clone, release) and
+// the token handle. Every callback prints what the getters return; the user
+// data deleter prints when it runs.
+static std::string g_cn_log;
+static void cn_free(void* ud)
+{
+    g_cn_log += "      free " + std::string(static_cast<const char*>(ud)) + "\n";
+}
+static std::string cn_ranges(const realm_collection_changes_t* c, size_t max)
+{
+    size_t nd = 9, ni = 9, nm = 9, nmv = 9;
+    realm_collection_changes_get_num_ranges(c, &nd, &ni, &nm, &nmv);
+    size_t d = 9, i = 9, m = 9, mv = 9;
+    bool cleared = true, deleted = true;
+    realm_collection_changes_get_num_changes(c, &d, &i, &m, &mv, &cleared, &deleted);
+    realm_collection_changes_get_num_changes(c, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    realm_collection_changes_get_num_ranges(c, nullptr, nullptr, nullptr, nullptr);
+    char b[200];
+    std::snprintf(b, sizeof b, "ranges %zu/%zu/%zu/%zu counts %zu/%zu/%zu/%zu cleared %d deleted %d", nd, ni, nm,
+                  nmv, d, i, m, mv, int(cleared), int(deleted));
+    std::string s = b;
+    realm_index_range_t r[4][8];
+    realm_collection_move_t mvs[8];
+    for (auto& a : r)
+        for (auto& x : a)
+            x = {77, 77};
+    for (auto& x : mvs)
+        x = {77, 77};
+    realm_collection_changes_get_ranges(c, r[0], max, r[1], max, r[2], max, r[3], max, mvs, max);
+    s += " |";
+    for (auto& a : r) {
+        for (size_t k = 0; k < 3; ++k)
+            s += " " + std::to_string(a[k].from) + "-" + std::to_string(a[k].to);
+        s += ";";
+    }
+    for (size_t k = 0; k < 3; ++k)
+        s += " " + std::to_string(mvs[k].from) + ">" + std::to_string(mvs[k].to);
+    size_t ix[4][8];
+    for (auto& a : ix)
+        for (auto& x : a)
+            x = 77;
+    for (auto& x : mvs)
+        x = {77, 77};
+    realm_collection_changes_get_changes(c, ix[0], max, ix[1], max, ix[2], max, ix[3], max, mvs, max);
+    realm_collection_changes_get_changes(c, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0);
+    realm_collection_changes_get_ranges(c, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0);
+    s += " |";
+    for (auto& a : ix) {
+        for (size_t k = 0; k < 4; ++k)
+            s += " " + std::to_string(a[k]);
+        s += ";";
+    }
+    for (size_t k = 0; k < 3; ++k)
+        s += " " + std::to_string(mvs[k].from) + ">" + std::to_string(mvs[k].to);
+    return s;
+}
+static void cn_on_collection(void* ud, const realm_collection_changes_t* c)
+{
+    g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_ranges(c, 8) + "\n";
+    g_cn_log += "        max 1: " + cn_ranges(c, 1) + "\n";
+    g_cn_log += "        max 0: " + cn_ranges(c, 0) + "\n";
+    alloc_begin();
+    auto copy = static_cast<realm_collection_changes_t*>(realm_clone(c));
+    g_alloc_log = false;
+    std::string a = std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv());
+    g_cn_log += "        clone: " + cn_ranges(copy, 8) + " allocs " + a + " equals " +
+                std::to_string(int(realm_equals(c, copy))) + std::to_string(int(realm_equals(copy, copy))) +
+                " frozen " + std::to_string(int(realm_is_frozen(copy))) + "\n";
+    alloc_begin();
+    realm_release(copy);
+    g_alloc_log = false;
+    g_cn_log += "        release allocs " + std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv()) + "\n";
+}
+static std::string cn_object(const realm_object_changes_t* c)
+{
+    std::string s = "deleted " + std::to_string(int(realm_object_changes_is_deleted(c))) + " n " +
+                    std::to_string(realm_object_changes_get_num_modified_properties(c)) + " null-out " +
+                    std::to_string(realm_object_changes_get_modified_properties(c, nullptr, 0));
+    realm_property_key_t keys[8];
+    for (size_t max : {size_t(0), size_t(1), size_t(8)}) {
+        for (auto& k : keys)
+            k = 77;
+        size_t n = realm_object_changes_get_modified_properties(c, keys, max);
+        s += " max" + std::to_string(max) + "=" + std::to_string(n);
+        for (size_t k = 0; k < n; ++k)
+            s += ":" + std::to_string(keys[k]);
+    }
+    return s;
+}
+static void cn_on_object(void* ud, const realm_object_changes_t* c)
+{
+    g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_object(c) + "\n";
+    alloc_begin();
+    auto copy = static_cast<realm_object_changes_t*>(realm_clone(c));
+    g_alloc_log = false;
+    g_cn_log += "        clone: " + cn_object(copy) + " allocs " + std::to_string(g_alloc_len) + " " +
+                std::to_string(gw_alloc_fnv()) + "\n";
+    realm_release(copy);
+}
+static std::string cn_dict(const realm_dictionary_changes_t* c)
+{
+    size_t d = 9, i = 9, m = 9;
+    bool del = true;
+    realm_dictionary_get_changes(c, &d, &i, &m, &del);
+    realm_dictionary_get_changes(c, nullptr, nullptr, nullptr, nullptr);
+    std::string s = "sizes " + std::to_string(d) + "/" + std::to_string(i) + "/" + std::to_string(m) + " deleted " +
+                    std::to_string(int(del));
+    auto vs = [](const realm_value_t& v) {
+        if (v.type == RLM_TYPE_STRING)
+            return "'" + std::string(v.string.data, v.string.size) + "'";
+        if (v.type == RLM_TYPE_INT)
+            return std::to_string(v.integer);
+        return "t" + std::to_string(int(v.type));
+    };
+    for (size_t room : {size_t(0), size_t(1), size_t(8)}) {
+        realm_value_t k[3][8];
+        size_t n[3] = {room, room, room};
+        bool cleared = true;
+        realm_dictionary_get_changed_keys(c, k[0], &n[0], k[1], &n[1], k[2], &n[2], &cleared);
+        s += " room" + std::to_string(room) + " cleared " + std::to_string(int(cleared));
+        for (int a = 0; a < 3; ++a) {
+            s += " [";
+            for (size_t j = 0; j < n[a]; ++j)
+                s += vs(k[a][j]) + ",";
+            s += "]";
+        }
+    }
+    size_t n = 5;
+    realm_dictionary_get_changed_keys(c, nullptr, &n, nullptr, &n, nullptr, nullptr, nullptr);
+    s += " null-outs " + std::to_string(n);
+    return s;
+}
+static void cn_on_dict(void* ud, const realm_dictionary_changes_t* c)
+{
+    g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_dict(c) + "\n";
+    alloc_begin();
+    auto copy = static_cast<realm_dictionary_changes_t*>(realm_clone(c));
+    g_alloc_log = false;
+    g_cn_log += "        clone: " + cn_dict(copy) + " allocs " + std::to_string(g_alloc_len) + " " +
+                std::to_string(gw_alloc_fnv()) + "\n";
+    alloc_begin();
+    realm_release(copy);
+    g_alloc_log = false;
+    g_cn_log += "        release allocs " + std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv()) + "\n";
+}
+
+static void c_api_notifications_checks()
+{
+    using namespace realm;
+    std::printf("c_api notifications:\n");
+    char tmpl[] = "/tmp/rcnXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/cn.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"v", PropertyType::Int},
+          {"s", PropertyType::String},
+          {"link", PropertyType::Object | PropertyType::Nullable, "B"},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"iset", PropertyType::Int | PropertyType::Set},
+          {"dict", PropertyType::Int | PropertyType::Dictionary | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+    };
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto holder = Realm::get_shared_realm(cfg2);
+        auto coord = _impl::RealmCoordinator::get_coordinator(cfg.path);
+        auto& group = shared->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        ColKey cv = ta->get_column_key("v"), cs = ta->get_column_key("s"), cl = ta->get_column_key("link");
+        ColKey ci = ta->get_column_key("ints"), cset = ta->get_column_key("iset"), cd = ta->get_column_key("dict");
+        shared->begin_transaction();
+        Obj b1 = tb->create_object().set("x", 1);
+        Obj a1 = ta->create_object_with_primary_key(1).set(cv, 10).set(cl, b1.get_key());
+        Obj a2 = ta->create_object_with_primary_key(2).set(cv, 20);
+        Obj a3 = ta->create_object_with_primary_key(3).set(cv, 30);
+        {
+            auto l = a1.get_list<int64_t>(ci);
+            for (int i = 0; i < 6; ++i)
+                l.add(i);
+            auto st = a1.get_set<int64_t>(cset);
+            st.insert(1);
+            st.insert(2);
+            auto d = a1.get_dictionary(cd);
+            d.insert("a", 1);
+            d.insert("b", 2);
+            d.insert("c", 3);
+        }
+        shared->commit_transaction();
+        auto advance = [&] {
+            coord->on_change();
+            shared->notify();
+        };
+        realm_t* r = new realm_t{shared};
+        uint32_t tak = ta->get_key().value;
+
+        // Key path arrays.
+        const char* paths_v[] = {"v"};
+        const char* paths_link[] = {"link.x", "s"};
+        const char* paths_bad[] = {"nope"};
+        alloc_begin();
+        realm_key_path_array_t* kp_v = realm_create_key_path_array(r, tak, 1, paths_v);
+        alloc_end("key path v");
+        alloc_begin();
+        realm_key_path_array_t* kp_link = realm_create_key_path_array(r, tak, 2, paths_link);
+        alloc_end("key path link.x s");
+        alloc_begin();
+        realm_key_path_array_t* kp_none = realm_create_key_path_array(r, tak, 3, nullptr);
+        alloc_end("key path null");
+        alloc_begin();
+        realm_key_path_array_t* kp_bad = realm_create_key_path_array(r, tak, 1, paths_bad);
+        alloc_end("key path bad");
+        std::printf("    kp: %d %d %d bad %d\n", kp_v != nullptr, kp_link != nullptr, kp_none != nullptr,
+                    kp_bad != nullptr);
+        last_error("key path bad");
+        realm_key_path_array_t* kp_unused = realm_create_key_path_array(r, tak, 1, paths_v);
+        alloc_begin();
+        realm_release(kp_unused);
+        alloc_end("release key path");
+        {
+            auto c = realm_clone(kp_none);
+            std::printf("    clone key path: %d frozen %d equals %d%d\n", c != nullptr, int(realm_is_frozen(kp_none)),
+                        int(realm_equals(kp_none, kp_none)), int(realm_equals(kp_none, kp_v)));
+            last_error("clone key path");
+        }
+
+        // Handles.
+        auto ro1 = new realm_object_t{Object(shared, a1)};
+        auto ro2 = new realm_object_t{Object(shared, a2)};
+        auto ro3 = new realm_object_t{Object(shared, a3)};
+        auto& os = *shared->schema().find("A");
+        auto rl = new realm_list_t{List(shared, a1, ci)};
+        auto rs = new realm_set_t{object_store::Set(shared, a1, cset)};
+        auto rd = new realm_dictionary_t{object_store::Dictionary(shared, a1, cd)};
+        auto rres = new realm_results_t{Results(shared, ta)};
+        (void)os;
+
+        auto add = [&](const char* what, auto fn) {
+            alloc_begin();
+            realm_notification_token_t* t = fn();
+            g_alloc_log = false;
+            std::printf("  add %s: token %d allocs %zu fnv %016llx\n", what, t != nullptr, g_alloc_len,
+                        (unsigned long long)gw_alloc_fnv());
+            last_error(what);
+            return t;
+        };
+        realm_free_userdata_func_t F = cn_free;
+        void* ud_o1 = const_cast<char*>("o1");
+        auto t_o1 = add("object", [&] {
+            return realm_object_add_notification_callback(ro1, ud_o1, F, nullptr, cn_on_object);
+        });
+        auto t_o2 = add("object kp v", [&] {
+            return realm_object_add_notification_callback(ro2, const_cast<char*>("o2 v"), F, kp_v, cn_on_object);
+        });
+        auto t_o3 = add("object kp link", [&] {
+            return realm_object_add_notification_callback(ro3, const_cast<char*>("o3 link"), F, kp_link,
+                                                          cn_on_object);
+        });
+        auto t_on = add("object no func", [&] {
+            return realm_object_add_notification_callback(ro1, const_cast<char*>("o1 nofunc"), F, nullptr, nullptr);
+        });
+        auto t_l = add("list", [&] {
+            return realm_list_add_notification_callback(rl, const_cast<char*>("list"), F, nullptr, cn_on_collection);
+        });
+        auto t_l2 = add("list kp empty", [&] {
+            return realm_list_add_notification_callback(rl, const_cast<char*>("list kp"), F, kp_none,
+                                                        cn_on_collection);
+        });
+        auto t_s = add("set", [&] {
+            return realm_set_add_notification_callback(rs, const_cast<char*>("set"), nullptr, nullptr,
+                                                       cn_on_collection);
+        });
+        auto t_d = add("dictionary", [&] {
+            return realm_dictionary_add_notification_callback(rd, const_cast<char*>("dict"), F, nullptr, cn_on_dict);
+        });
+        auto t_dn = add("dictionary no func", [&] {
+            return realm_dictionary_add_notification_callback(rd, const_cast<char*>("dict nofunc"), F, nullptr,
+                                                              nullptr);
+        });
+        auto t_r = add("results", [&] {
+            return realm_results_add_notification_callback(rres, const_cast<char*>("results"), F, nullptr,
+                                                           cn_on_collection);
+        });
+        std::printf("    kp after move: clone null %d\n", int(realm_clone(kp_v) == nullptr));
+        last_error("clone after move");
+        {
+            auto c = realm_clone(t_o1);
+            std::printf("    token clone %d frozen %d equals %d%d\n", c != nullptr, int(realm_is_frozen(t_o1)),
+                        int(realm_equals(t_o1, t_o1)), int(realm_equals(t_o1, t_o2)));
+            last_error("token clone");
+        }
+
+        g_cn_log.clear();
+        alloc_begin();
+        advance();
+        alloc_end("initial run");
+        std::printf("    initial:\n%s", g_cn_log.c_str());
+
+        auto run = [&](const char* what, auto fn) {
+            shared->begin_transaction();
+            fn();
+            shared->commit_transaction();
+            g_cn_log.clear();
+            advance();
+            std::printf("    %s:\n%s", what, g_cn_log.c_str());
+        };
+        run("modify v and s", [&] {
+            a1.set(cv, 11).set(cs, "x");
+            a2.set(cs, "y");
+            a3.set(cs, "z");
+        });
+        run("link target and list", [&] {
+            b1.set("x", 5);
+            auto l = a1.get_list<int64_t>(ci);
+            l.insert(0, 100);
+            l.remove(3);
+            l.set(4, 50);
+            l.move(5, 1);
+            l.add(7);
+            l.add(8);
+        });
+        run("list clear, set and dict", [&] {
+            a1.get_list<int64_t>(ci).clear();
+            auto st = a1.get_set<int64_t>(cset);
+            st.insert(3);
+            st.erase(1);
+            auto d = a1.get_dictionary(cd);
+            d.insert("d", 4);
+            d.insert("a", 10);
+            d.erase("b");
+            d.insert("e", Mixed());
+        });
+        run("new objects", [&] {
+            ta->create_object_with_primary_key(4).set(cv, 40);
+            ta->create_object_with_primary_key(5).set(cv, 50);
+            a2.set(cv, 21);
+        });
+
+        g_cn_log.clear();
+        alloc_begin();
+        realm_release(t_o2);
+        realm_release(t_on);
+        realm_release(t_dn);
+        alloc_end("release tokens");
+        std::printf("%s", g_cn_log.c_str());
+        run("after release", [&] {
+            a2.set(cv, 22);
+            a1.get_dictionary(cd).insert("f", 6);
+        });
+        run("delete object 1", [&] { a1.remove(); });
+
+        // Adding to a deleted object: the callback is destroyed, its user data freed.
+        g_cn_log.clear();
+        auto t_dead = add("object deleted", [&] {
+            return realm_object_add_notification_callback(ro1, const_cast<char*>("dead"), F, nullptr, cn_on_object);
+        });
+        auto t_deadl = add("list deleted", [&] {
+            return realm_list_add_notification_callback(rl, const_cast<char*>("deadl"), F, kp_link,
+                                                        cn_on_collection);
+        });
+        auto t_deadd = add("dictionary deleted", [&] {
+            return realm_dictionary_add_notification_callback(rd, const_cast<char*>("deadd"), F, nullptr, cn_on_dict);
+        });
+        std::printf("    dead tokens %d %d %d\n%s", t_dead != nullptr, t_deadl != nullptr, t_deadd != nullptr,
+                    g_cn_log.c_str());
+
+        g_cn_log.clear();
+        for (auto t : {t_o1, t_o3, t_l, t_l2, t_s, t_d, t_r})
+            realm_release(t);
+        for (void* h : {(void*)ro1, (void*)ro2, (void*)ro3, (void*)rl, (void*)rs, (void*)rd, (void*)rres})
+            realm_release(h);
+        alloc_begin();
+        realm_release(kp_v);
+        realm_release(kp_link);
+        realm_release(kp_none);
+        alloc_end("release key paths");
+        std::printf("    final frees:\n%s", g_cn_log.c_str());
+        realm_release(r);
+    }
+    std::filesystem::remove_all(dir);
+}
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -23326,6 +23724,7 @@ int main()
     c_api_error_checks();
     c_api_config_checks();
     c_api_list_checks();
+    c_api_notifications_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
