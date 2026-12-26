@@ -40,6 +40,7 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::status::error_info_create;
 use crate::terminate::terminate as util_terminate;
 use crate::to_string::format as util_format;
+use crate::parser::driver::linkage::string_m_assign;
 
 const _: () = assert!(
     L::Uri_SIZE == 160
@@ -70,8 +71,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-    fn string_m_assign(dst: *mut u8, src: *const u8);
     #[link_name = "_ZNSolsEi"]
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
 }

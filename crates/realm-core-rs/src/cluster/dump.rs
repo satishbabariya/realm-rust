@@ -9,7 +9,6 @@
 //! `put(widen('\n'))` + `flush()` for `std::endl`. `std::hex` / `std::dec`
 //! rewrite the basefield bits of `ios_base::_M_flags`.
 
-use crate::abi::decimal::Decimal128;
 use super::*;
 use crate::array_blob::BinaryData;
 use crate::array_string_short::StringData;
@@ -20,6 +19,7 @@ use crate::object_id::to_string as object_id_to_string;
 use crate::serializer::timestamp_to_string;
 use crate::decimal128::{is_null as decimal_is_null, to_string as decimal_to_string};
 use crate::to_string::printable_print;
+use crate::query::arrays::decimal_get as array_decimal_get;
 
 extern "C" {
     #[link_name = "_ZSt4cout"]
@@ -48,8 +48,6 @@ extern "C-unwind" {
     fn ctype_widen_init(ct: *const u8);
     #[link_name = "_ZSt16__throw_bad_castv"]
     fn throw_bad_cast() -> !;
-    #[link_name = "_ZNK5realm15ArrayDecimal1283getEm"]
-    fn array_decimal_get(this: *const u8, ndx: usize) -> Decimal128;
 }
 
 

@@ -50,6 +50,7 @@ pub(crate) use crate::array_string_short::set as array_string_short_set;
 pub(crate) use crate::cluster_tree::{tree_c1 as cluster_tree_c1, tree_d1 as cluster_tree_d1};
 pub(crate) use crate::query::inline::table_check_column as check_column;
 use crate::spec::spec_d1;
+pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 pub(crate) mod aggregates;
 pub(crate) mod columns;
@@ -278,12 +279,6 @@ pub(crate) unsafe fn spec_column_attr(t: *const u8, spec_ndx: usize) -> u32 {
 // ---------------------------------------------------------------------------
 // Out-of-line members of other units
 // ---------------------------------------------------------------------------
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    pub(crate) fn allocator_get_instance_version(a: *mut u8) -> u64;
-}
 
 #[allow(improper_ctypes)]
 extern "C" {

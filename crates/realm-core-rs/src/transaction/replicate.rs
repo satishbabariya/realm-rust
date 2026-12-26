@@ -51,6 +51,7 @@ use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
 use crate::to_string::format as util_format;
 use crate::obj::ctor_c1 as obj_c1;
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 // ---------------------------------------------------------------------------
 // ABI pieces
@@ -145,8 +146,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(this: *const u8) -> u64;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn ct_iterator_arrow(it: *const u8) -> *const Obj;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]

@@ -20,19 +20,26 @@
 //! (448 bytes), `m_arr` at 472, `m_spec` at 480, `m_col_ndx` at 488,
 //! `m_nullable` at 496, `m_string_enum_values` (`unique_ptr<ArrayString>`) at 504.
 
-use crate::cxx::operator_new;
-use crate::abi::array::{construct_array_at, destroy_deep_ref, translate, ArrayPtr, MemRef};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::{offset_of, size_of, MaybeUninit};
+use core::{ptr, slice};
+
+use crate::abi::array::{
+    construct_array_at, create_static, destroy_deep_ref, header_at, translate, vtable_fn, ArrayPtr, MemRef,
+    ARRAY_VTABLE,
+};
 use crate::abi::layout as L;
-use crate::array_binary::{bb, construct_big, construct_small, sb};
 use crate::array_blob::BinaryData;
-use crate::array_blobs_big as big;
-use crate::array_blobs_small as small;
+use crate::array_blobs_big::{self as big, BigBlobs};
+use crate::array_blobs_small::{self as small, SmallBlobs};
 use crate::array_string_short::{self as short, StringData};
+use crate::cxx::operator_new;
 use crate::spec::get_enumkeys_ref as spec_get_enumkeys_ref;
+use crate::types::Mixed;
 
-const _: () = assert!(L::ArrayString_SIZE == 0x200 && L::ArrayString_m_string_enum_values == 0x1f8);
-const _: () = assert!(L::ArrayString_m_storage + L::ArraySmallBlobs_SIZE <= L::ArrayString_m_arr);
-
+// `ArrayString::Type`
 const SMALL: u32 = 0;
 const MEDIUM: u32 = 1;
 const BIG: u32 = 2;
@@ -45,52 +52,92 @@ const MEDIUM_STRING_MAX_SIZE: usize = 63;
 /// `type_String` (2) + 1, the `Mixed::m_type` of a non-null string.
 const MIXED_TYPE_STRING: u32 = 3;
 
-/// Primary-vtable byte offsets (address point = D1).
-const VOFF_D0: usize = 8;
-const VOFF_INIT_FROM_REF: usize = 16;
-const VOFF_SET_PARENT: usize = 24;
+/// The `add_zero_term`/`is_string` argument of the blob leaves: strings are
+/// stored with a terminator.
+const ZERO_TERM: u32 = 1;
+
+/// Byte offsets of the slots of the primary vtable (the first is D1).
+const VSLOT_D0: usize = 8;
+const VSLOT_INIT_FROM_REF: usize = 16;
+const VSLOT_SET_PARENT: usize = 24;
 
 const NPOS: usize = usize::MAX;
 
 extern "C" {
-    #[link_name = "_ZTVN5realm5ArrayE"]
-    static ARRAY_VTABLE: [*const u8; 0];
     fn abort() -> !;
 }
 
-// --- fields -------------------------------------------------------------------
+/// The C++ object.
+///
+/// Below, `this` is **constructed** when the constructor has run on it, and
+/// **attached** when `create` or an `init_from_*` has also run. In both cases
+/// `arr` points to `storage`, which holds a leaf accessor of the kind that
+/// `r#type` says. For an enum leaf, `enum_values` is an attached `ArrayString`
+/// that holds the column's distinct values. A changing function also needs a valid
+/// or null parent.
+#[repr(C)]
+struct Repr {
+    vptr: *const u8,
+    r#type: u32,
+    alloc: *const u8,
+    storage: MaybeUninit<[u64; 56]>,
+    arr: *mut u8,
+    spec: *mut u8,
+    col_ndx: usize,
+    nullable: u8,
+    enum_values: *mut u8,
+}
 
-#[inline]
-unsafe fn ty(this: *const u8) -> u32 {
-    *(this.add(L::ArrayString_m_type) as *const u32)
+const _: () = {
+    assert!(size_of::<Repr>() == L::ArrayString_SIZE);
+    assert!(offset_of!(Repr, r#type) == L::ArrayString_m_type);
+    assert!(offset_of!(Repr, alloc) == L::ArrayString_m_alloc);
+    assert!(offset_of!(Repr, storage) == L::ArrayString_m_storage);
+    assert!(offset_of!(Repr, arr) == L::ArrayString_m_arr);
+    assert!(offset_of!(Repr, spec) == L::ArrayString_m_spec);
+    assert!(offset_of!(Repr, col_ndx) == L::ArrayString_m_col_ndx);
+    assert!(offset_of!(Repr, nullable) == L::ArrayString_m_nullable);
+    assert!(offset_of!(Repr, enum_values) == L::ArrayString_m_string_enum_values);
+    let room = size_of::<[u64; 56]>();
+    assert!(L::ArraySmallBlobs_SIZE <= room);
+    assert!(L::ArrayBigBlobs_SIZE <= room);
+    assert!(L::ArrayStringShort_SIZE <= room && L::Array_SIZE <= room);
+};
+
+/// The leaf accessor in `m_storage`.
+#[derive(Clone, Copy)]
+enum Leaf {
+    /// `ArrayStringShort`
+    Small(ArrayPtr),
+    Medium(SmallBlobs),
+    Big(BigBlobs),
+    /// The indexes, and the `ArrayString` that holds the values.
+    Enum(ArrayPtr, *mut u8),
 }
-#[inline]
-unsafe fn set_ty(this: *mut u8, t: u32) {
-    *(this.add(L::ArrayString_m_type) as *mut u32) = t;
-}
-#[inline]
-unsafe fn alloc_of(this: *const u8) -> *const u8 {
-    *(this.add(L::ArrayString_m_alloc) as *const *const u8)
-}
-#[inline]
-unsafe fn arr(this: *const u8) -> ArrayPtr {
-    ArrayPtr(*(this.add(L::ArrayString_m_arr) as *const *mut u8))
-}
-#[inline]
-unsafe fn storage(this: *mut u8) -> *mut u8 {
-    this.add(L::ArrayString_m_storage)
-}
-#[inline]
-unsafe fn set_arr(this: *mut u8, p: *mut u8) {
-    *(this.add(L::ArrayString_m_arr) as *mut *mut u8) = p;
-}
-#[inline]
-unsafe fn nullable(this: *const u8) -> bool {
-    *this.add(L::ArrayString_m_nullable) != 0
-}
-#[inline]
-unsafe fn enum_values(this: *const u8) -> *mut u8 {
-    *(this.add(L::ArrayString_m_string_enum_values) as *const *mut u8)
+
+impl Leaf {
+    /// # Safety
+    /// `this` must be constructed.
+    unsafe fn of(this: *const u8) -> Leaf {
+        let this = this.cast::<Repr>();
+        // SAFETY: the constructor set these fields.
+        let (arr, kind, enum_values) = unsafe { ((*this).arr, (*this).r#type, (*this).enum_values) };
+        match kind {
+            SMALL => Leaf::Small(ArrayPtr(arr)),
+            MEDIUM => Leaf::Medium(SmallBlobs::new(arr)),
+            BIG => Leaf::Big(BigBlobs::new(arr)),
+            _ => Leaf::Enum(ArrayPtr(arr), enum_values),
+        }
+    }
+
+    /// The leaf's root array.
+    fn root(self) -> ArrayPtr {
+        match self {
+            Leaf::Small(a) | Leaf::Enum(a, _) => a,
+            Leaf::Medium(leaf) => leaf.root,
+            Leaf::Big(leaf) => leaf.0,
+        }
+    }
 }
 
 #[inline]
@@ -101,390 +148,522 @@ fn as_binary(v: StringData) -> BinaryData {
 /// `BinaryData` → `StringData` without the zero terminator (`get_string`).
 #[inline]
 fn bin_to_string(bin: BinaryData) -> StringData {
-    if bin.data.is_null() {
+    if bin.is_null() {
         StringData::NULL
     } else {
         StringData { data: bin.data, size: bin.size - 1 }
     }
 }
 
-/// `operator<(StringData, StringData)`: nulls first, then `memcmp` on the
-/// common prefix, then the shorter one.
-unsafe fn string_less(a: StringData, b: StringData) -> bool {
-    if a.is_null() || b.is_null() {
-        return (!a.is_null() as u8) < (!b.is_null() as u8);
-    }
-    let n = a.size.min(b.size);
-    let sa = if n == 0 { &[][..] } else { core::slice::from_raw_parts(a.data, n) };
-    let sb_ = if n == 0 { &[][..] } else { core::slice::from_raw_parts(b.data, n) };
-    let cmp = sa.cmp(sb_);
-    if cmp == core::cmp::Ordering::Equal && a.size < b.size {
-        return true;
-    }
-    cmp == core::cmp::Ordering::Less
+/// The string's bytes, or `None` for null. Their order is that of
+/// `operator<(StringData, StringData)`: null first, then `memcmp`, then the
+/// shorter one.
+///
+/// # Safety
+/// `v.data` must be null or readable for `v.size` bytes during `'a`.
+unsafe fn bytes<'a>(v: StringData) -> Option<&'a [u8]> {
+    // SAFETY: the pointer is not null; the rest is the caller's guarantee.
+    (!v.is_null()).then(|| unsafe { slice::from_raw_parts(v.data, v.size) })
 }
 
 // --- placement constructors -------------------------------------------------------
 
-/// `new (p) ArrayStringShort(alloc, nullable)`
-unsafe fn construct_short(p: *mut u8, alloc: *const u8, nullable: bool) {
+/// `new (&m_storage) ArrayStringShort(alloc, nullable)`, over the old accessor.
+/// The type is left for the caller to set.
+///
+/// # Safety
+/// `this` must have its allocator set. The accessor in `m_storage` is gone after
+/// this call.
+unsafe fn construct_short(this: *mut Repr, nullable: bool) -> ArrayPtr {
     let vt = (&raw const short::rtti::VTABLE).cast::<u8>();
-    construct_array_at(p, vt.add(L::ArrayStringShort_VT_NODE), vt.add(L::ArrayStringShort_VT_PARENT), alloc);
-    *p.add(L::ArrayStringShort_m_nullable) = nullable as u8;
+    let (node, parent) =
+        (vt.wrapping_add(L::ArrayStringShort_VT_NODE), vt.wrapping_add(L::ArrayStringShort_VT_PARENT));
+    // SAFETY: `storage` has room for the array and its flag and is aligned to 8.
+    unsafe {
+        let p = (&raw mut (*this).storage).cast::<u8>();
+        construct_array_at(p, node, parent, (*this).alloc);
+        *p.add(L::ArrayStringShort_m_nullable) = u8::from(nullable);
+        ArrayPtr(p)
+    }
 }
 
-/// `new (p) Array(alloc)`
-unsafe fn construct_plain(p: *mut u8, alloc: *const u8) {
+/// `new (&m_storage) Array(alloc)`, over the old accessor.
+///
+/// # Safety
+/// As for [`construct_short`].
+unsafe fn construct_plain(this: *mut Repr) -> ArrayPtr {
     let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
-    construct_array_at(p, vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc);
+    // SAFETY: `storage` has room for the array and is aligned to 8.
+    unsafe {
+        let p = (&raw mut (*this).storage).cast::<u8>();
+        construct_array_at(p, vt.wrapping_add(L::Array_VT_NODE), vt.wrapping_add(L::Array_VT_PARENT), (*this).alloc);
+        ArrayPtr(p)
+    }
 }
 
-/// `ArrayStringShort::create()` → `create_array(0, alloc)` =
-/// `Array::create(type_Normal, false, wtype_Multiply, 0, 0, alloc)`, then attach.
-unsafe fn short_create(a: ArrayPtr) {
-    let mem = crate::abi::array::create_static(
-        L::NodeHeader_type_Normal,
-        false,
-        L::NodeHeader_wtype_Multiply,
-        0,
-        0,
-        a.alloc_ptr(),
-    ); // Throws
-    a.init_from_mem(mem);
+/// `new (&m_storage) ArraySmallBlobs(alloc)`, over the old accessor.
+///
+/// # Safety
+/// As for [`construct_short`].
+unsafe fn construct_medium(this: *mut Repr) -> SmallBlobs {
+    // SAFETY: `storage` has room for the leaf and is aligned to 8.
+    unsafe { SmallBlobs::construct_at((&raw mut (*this).storage).cast(), (*this).alloc) }
 }
 
-// --- per-format string helpers (inline in C++) ------------------------------------
-
-#[inline]
-unsafe fn medium_get_string(a: ArrayPtr, ndx: usize) -> StringData {
-    bin_to_string(sb::get(a, ndx))
-}
-#[inline]
-unsafe fn big_get_string(a: ArrayPtr, ndx: usize) -> StringData {
-    bin_to_string(bb::get(a, ndx))
+/// `new (&m_storage) ArrayBigBlobs(alloc, nullable)`, over the old accessor.
+///
+/// # Safety
+/// As for [`construct_short`].
+unsafe fn construct_big(this: *mut Repr, nullable: bool) -> BigBlobs {
+    // SAFETY: `storage` has room for the leaf and is aligned to 8.
+    unsafe { BigBlobs::construct_at((&raw mut (*this).storage).cast(), (*this).alloc, nullable) }
 }
 
 // --- exported -----------------------------------------------------------------------
 
 /// `ArrayString::ArrayString(Allocator&)`
+///
+/// # Safety
+/// `this` must be writable for `ArrayString_SIZE` bytes and aligned to 8. `alloc`
+/// must be a valid allocator for as long as the object is used.
 #[export_name = "_ZN5realm11ArrayStringC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
     let vt = (&raw const rtti::VTABLE).cast::<u8>();
-    *(this as *mut *const u8) = vt.add(L::ArrayString_VT_PAYLOAD);
-    set_ty(this, SMALL);
-    *(this.add(L::ArrayString_m_alloc) as *mut *const u8) = alloc;
-    *(this.add(L::ArrayString_m_spec) as *mut *mut u8) = core::ptr::null_mut();
-    *(this.add(L::ArrayString_m_col_ndx) as *mut usize) = NPOS;
-    *this.add(L::ArrayString_m_nullable) = 1;
-    *(this.add(L::ArrayString_m_string_enum_values) as *mut *mut u8) = core::ptr::null_mut();
-    let s = storage(this);
-    construct_short(s, alloc, true);
-    set_arr(this, s);
-}
-#[export_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
-pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
-    ctor_c2(this, alloc)
+    let repr = this.cast::<Repr>();
+    // SAFETY: the caller guarantees the memory; the allocator is set before the
+    // leaf accessor needs it.
+    unsafe {
+        (*repr).vptr = vt.wrapping_add(L::ArrayString_VT_PAYLOAD);
+        (*repr).r#type = SMALL;
+        (*repr).alloc = alloc;
+        (*repr).spec = ptr::null_mut();
+        (*repr).col_ndx = NPOS;
+        (*repr).nullable = 1;
+        (*repr).enum_values = ptr::null_mut();
+        (*repr).arr = construct_short(repr, true).0;
+    }
 }
 
-/// `void ArrayString::create()`
+/// The complete-object constructor.
+///
+/// # Safety
+/// As for [`ctor_c2`].
+#[export_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
+pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
+    // SAFETY: same contract.
+    unsafe { ctor_c2(this, alloc) }
+}
+
+/// `void ArrayString::create()` → `ArrayStringShort::create()`: an empty leaf
+/// whose width counts bytes.
+///
+/// # Safety
+/// `this` must be constructed and not yet attached.
 #[export_name = "_ZN5realm11ArrayString6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-    short_create(arr(this));
+    // SAFETY: the array's allocator is valid, and `create_static` returns a new
+    // node in it.
+    unsafe {
+        let a = Leaf::of(this).root();
+        let alloc = a.alloc_ptr();
+        let mem = create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Multiply, 0, 0, alloc); // Throws
+        a.init_from_mem(mem);
+    }
 }
 
 /// `void ArrayString::init_from_mem(MemRef) noexcept`
+///
+/// # Safety
+/// `this` must be constructed. `mem` must be the root of a string leaf in its
+/// allocator. If the leaf is an enum leaf, the spec and column must be set.
 #[export_name = "_ZN5realm11ArrayString13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
-    let header = mem.addr;
-    let parent = arr(this).parent();
-    let ndx_in_parent = arr(this).ndx_in_parent();
-    let alloc = alloc_of(this);
-    let s = storage(this);
+    let repr = this.cast::<Repr>();
+    // SAFETY: the header says which kind of leaf `mem` is. The parent is read
+    // before the accessor that holds it is overwritten.
+    unsafe {
+        let old = Leaf::of(this).root();
+        let (parent, ndx_in_parent) = (old.parent(), old.ndx_in_parent());
+        let nullable = (*repr).nullable != 0;
+        let header = header_at(mem.addr);
 
-    let long_strings = crate::abi::array::get_hasrefs_from_header(header);
-    if !long_strings {
-        // Small strings
-        let is_small = ((*header.add(4) & 0x18) >> 3) as i32 == L::NodeHeader_wtype_Multiply;
-        if is_small {
-            construct_short(s, alloc, nullable(this));
-            ArrayPtr(s).init_from_mem(mem);
-            set_ty(this, SMALL);
-        } else {
-            construct_plain(s, alloc);
-            ArrayPtr(s).init_from_mem(mem);
-            // m_string_enum_values = std::make_unique<ArrayString>(m_alloc);
-            let fresh = operator_new(L::ArrayString_SIZE);
-            ctor_c2(fresh, alloc);
-            let old = enum_values(this);
-            *(this.add(L::ArrayString_m_string_enum_values) as *mut *mut u8) = fresh;
-            if !old.is_null() {
-                vcall_d0(old);
+        let (kind, root) = if header.has_refs() {
+            if header.context_flag() {
+                let leaf = construct_big(repr, nullable);
+                leaf.0.init_from_mem(mem);
+                (BIG, leaf.0)
+            } else {
+                let leaf = construct_medium(repr);
+                small::init_from_mem(leaf.root.0, mem);
+                (MEDIUM, leaf.root)
             }
-            let mut p: *mut u8 = core::ptr::null_mut();
-            let spec = *(this.add(L::ArrayString_m_spec) as *const *mut u8);
-            let col_ndx = *(this.add(L::ArrayString_m_col_ndx) as *const usize);
-            let r = spec_get_enumkeys_ref(spec, col_ndx, &mut p);
-            vcall_init_from_ref(fresh, r);
-            vcall_set_parent(fresh, p, col_ndx);
-            set_ty(this, ENUM);
-        }
-    } else {
-        let is_big = (*header.add(4) & 0x20) != 0;
-        if !is_big {
-            construct_small(s, alloc);
-            small::init_from_mem(s, mem);
-            set_ty(this, MEDIUM);
+        } else if header.is_multiply() {
+            let a = construct_short(repr, nullable);
+            a.init_from_mem(mem);
+            (SMALL, a)
         } else {
-            construct_big(s, alloc, nullable(this));
-            ArrayPtr(s).init_from_mem(mem);
-            set_ty(this, BIG);
-        }
+            let a = construct_plain(repr);
+            a.init_from_mem(mem);
+            load_enum_values(repr);
+            (ENUM, a)
+        };
+        (*repr).r#type = kind;
+        root.set_parent(parent, ndx_in_parent);
     }
-    arr(this).set_parent(parent, ndx_in_parent);
 }
 
-#[inline]
-unsafe fn vslot(obj: *const u8, off: usize) -> *const u8 {
-    let vptr = *(obj as *const *const u8);
-    *(vptr.add(off) as *const *const u8)
+/// `m_string_enum_values = std::make_unique<ArrayString>(m_alloc)`, attached to
+/// the column's distinct values in the spec.
+///
+/// # Safety
+/// `this` must be constructed, with the spec and column of an enum column.
+unsafe fn load_enum_values(this: *mut Repr) {
+    // SAFETY: the new object is constructed before use. The old one is owned by
+    // `this` and is replaced before it is deleted.
+    unsafe {
+        let fresh = operator_new(L::ArrayString_SIZE);
+        ctor_c2(fresh, (*this).alloc);
+        let old = (*this).enum_values;
+        (*this).enum_values = fresh;
+        if !old.is_null() {
+            vcall_d0(old);
+        }
+        let col_ndx = (*this).col_ndx;
+        let mut parent = ptr::null_mut();
+        let r = spec_get_enumkeys_ref((*this).spec, col_ndx, &mut parent);
+        vcall_init_from_ref(fresh, r);
+        vcall_set_parent(fresh, parent, col_ndx);
+    }
 }
+
+/// The deleting destructor.
+///
+/// # Safety
+/// `obj` must be a constructed `ArrayString` from `operator new` that is not used
+/// again.
 unsafe fn vcall_d0(obj: *mut u8) {
-    let f: unsafe extern "C" fn(*mut u8) = core::mem::transmute(vslot(obj, VOFF_D0));
-    f(obj)
+    type DeletingDtor = unsafe extern "C" fn(*mut u8);
+    // SAFETY: this slot has this type in every `ArrayPayload`.
+    unsafe { vtable_fn::<DeletingDtor>(obj, VSLOT_D0)(obj) }
 }
+
+/// `obj->init_from_ref(r)`
+///
+/// # Safety
+/// As for [`init_from_ref`].
 unsafe fn vcall_init_from_ref(obj: *mut u8, r: usize) {
-    let f: unsafe extern "C" fn(*mut u8, usize) = core::mem::transmute(vslot(obj, VOFF_INIT_FROM_REF));
-    f(obj, r)
+    type InitFromRef = unsafe extern "C" fn(*mut u8, usize);
+    // SAFETY: this slot has this type in every `ArrayPayload`.
+    unsafe { vtable_fn::<InitFromRef>(obj, VSLOT_INIT_FROM_REF)(obj, r) }
 }
+
+/// `obj->set_parent(parent, ndx)`
+///
+/// # Safety
+/// `obj` must be constructed. `parent` must outlive its use of it.
 unsafe fn vcall_set_parent(obj: *mut u8, parent: *mut u8, ndx: usize) {
-    let f: unsafe extern "C" fn(*mut u8, *mut u8, usize) = core::mem::transmute(vslot(obj, VOFF_SET_PARENT));
-    f(obj, parent, ndx)
+    type SetParent = unsafe extern "C" fn(*mut u8, *mut u8, usize);
+    // SAFETY: this slot has this type in every `ArrayPayload`.
+    unsafe { vtable_fn::<SetParent>(obj, VSLOT_SET_PARENT)(obj, parent, ndx) }
 }
 
 /// `void ArrayString::init_from_ref(ref_type) noexcept override` (inline; this
 /// object's weak copy is the only one).
+///
+/// # Safety
+/// As for [`init_from_mem`]; `ref` must be a string leaf in the allocator.
 #[export_name = "_ZN5realm11ArrayString13init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-    init_from_mem(this, MemRef { addr: translate(alloc_of(this), r#ref), r#ref });
+    // SAFETY: same contract.
+    unsafe {
+        let addr = translate((*this.cast::<Repr>()).alloc, r#ref);
+        init_from_mem(this, MemRef { addr, r#ref });
+    }
 }
 
-/// `void ArrayString::init_from_parent()` — `init_from_ref` is a virtual call.
+/// `void ArrayString::init_from_parent()`: `init_from_ref` is a virtual call.
+///
+/// # Safety
+/// As for [`init_from_mem`]; the parent must hold the ref of a string leaf.
 #[export_name = "_ZN5realm11ArrayString16init_from_parentEv"]
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
-    let r = arr(this).get_ref_from_parent();
-    vcall_init_from_ref(this, r);
+    // SAFETY: same contract.
+    unsafe { vcall_init_from_ref(this, Leaf::of(this).root().get_ref_from_parent()) }
 }
 
 /// `void ArrayString::destroy() noexcept`
+///
+/// # Safety
+/// `this` must be constructed. Nothing may use its nodes after this call.
 #[export_name = "_ZN5realm11ArrayString7destroyEv"]
 pub unsafe extern "C" fn destroy(this: *mut u8) {
-    let a = arr(this);
-    if a.is_attached() {
-        destroy_deep_ref(a.r#ref(), alloc_of(this));
-        detach(this);
+    // SAFETY: same contract; an attached leaf has a valid ref.
+    unsafe {
+        let a = Leaf::of(this).root();
+        if a.is_attached() {
+            destroy_deep_ref(a.r#ref(), (*this.cast::<Repr>()).alloc);
+            detach(this);
+        }
     }
 }
 
 /// `void ArrayString::detach() noexcept`: back to the just-constructed state.
+///
+/// # Safety
+/// `this` must be constructed.
 #[export_name = "_ZN5realm11ArrayString6detachEv"]
 pub unsafe extern "C" fn detach(this: *mut u8) {
-    arr(this).detach();
-    let s = storage(this);
-    construct_short(s, alloc_of(this), true);
-    set_arr(this, s);
-    set_ty(this, SMALL);
+    let repr = this.cast::<Repr>();
+    // SAFETY: same contract. The accessors have trivial destructors, so the old
+    // one can be overwritten.
+    unsafe {
+        Leaf::of(this).root().detach();
+        (*repr).arr = construct_short(repr, true).0;
+        (*repr).r#type = SMALL;
+    }
 }
 
 /// `size_t ArrayString::size() const`
+///
+/// # Safety
+/// `this` must be attached.
 #[export_name = "_ZNK5realm11ArrayString4sizeEv"]
 pub unsafe extern "C" fn size(this: *const u8) -> usize {
-    match ty(this) {
-        MEDIUM => sb::size(arr(this)),
-        SMALL | BIG | ENUM => arr(this).size(),
-        _ => 0,
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Medium(leaf) => leaf.size(),
+            leaf => leaf.root().size(),
+        }
     }
 }
 
 /// `void ArrayString::add(StringData)`
+///
+/// # Safety
+/// `this` must be attached. `value.data` must be null or readable for
+/// `value.size` bytes.
 #[export_name = "_ZN5realm11ArrayString3addENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: StringData) {
-    match upgrade_leaf(this, value.size) {
-        SMALL => {
-            let a = arr(this);
-            short::insert(a.0, a.size(), value);
+    // SAFETY: same contract.
+    unsafe {
+        match upgraded_leaf(this, value.size) {
+            Leaf::Small(a) => short::insert(a.0, a.size(), value),
+            Leaf::Medium(leaf) => small::add(leaf.root.0, as_binary(value), ZERO_TERM),
+            Leaf::Big(leaf) => big::add(leaf.0 .0, as_binary(value), ZERO_TERM),
+            Leaf::Enum(a, _) => {
+                let ndx = a.size();
+                a.add(0);
+                set(this, ndx, value);
+            }
         }
-        MEDIUM => small::add(arr(this).0, as_binary(value), (true) as u32),
-        BIG => big::add(arr(this).0, value.data, value.size, (true) as u32),
-        ENUM => {
-            let a = arr(this);
-            let ndx = a.size();
-            a.add(0);
-            set(this, ndx, value);
-        }
-        _ => {}
     }
 }
 
 /// `void ArrayString::set(size_t, StringData)`
+///
+/// # Safety
+/// As for [`add`], and there must be more than `ndx` elements.
 #[export_name = "_ZN5realm11ArrayString3setEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: StringData) {
-    match upgrade_leaf(this, value.size) {
-        SMALL => short::set(arr(this).0, ndx, value),
-        MEDIUM => small::set(arr(this).0, ndx, as_binary(value), (true) as u32),
-        BIG => big::set(arr(this).0, ndx, value.data, value.size, (true) as u32),
-        ENUM => {
-            let ev = enum_values(this);
-            let sz = size(ev);
-            let mut res = find_first(ev, value, 0, sz);
-            if res == NPOS {
-                add(ev, value);
-                res = sz;
+    // SAFETY: same contract. An enum leaf stores the index of the value, which is
+    // added to the values first if it is new.
+    unsafe {
+        match upgraded_leaf(this, value.size) {
+            Leaf::Small(a) => short::set(a.0, ndx, value),
+            Leaf::Medium(leaf) => small::set(leaf.root.0, ndx, as_binary(value), ZERO_TERM),
+            Leaf::Big(leaf) => big::set(leaf.0 .0, ndx, as_binary(value), ZERO_TERM),
+            Leaf::Enum(a, values) => {
+                let sz = size(values);
+                let mut index = find_first(values, value, 0, sz);
+                if index == NPOS {
+                    add(values, value);
+                    index = sz;
+                }
+                a.set(ndx, index as i64);
             }
-            arr(this).set(ndx, res as i64);
         }
-        _ => {}
     }
 }
 
 /// `void ArrayString::insert(size_t, StringData)`
+///
+/// # Safety
+/// As for [`add`], and there must be at least `ndx` elements.
 #[export_name = "_ZN5realm11ArrayString6insertEmNS_10StringDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: StringData) {
-    match upgrade_leaf(this, value.size) {
-        SMALL => short::insert(arr(this).0, ndx, value),
-        MEDIUM => small::insert(arr(this).0, ndx, as_binary(value), (true) as u32),
-        BIG => big::insert(arr(this).0, ndx, value.data, value.size, (true) as u32),
-        ENUM => {
-            arr(this).insert(ndx, 0);
-            set(this, ndx, value);
+    // SAFETY: same contract.
+    unsafe {
+        match upgraded_leaf(this, value.size) {
+            Leaf::Small(a) => short::insert(a.0, ndx, value),
+            Leaf::Medium(leaf) => small::insert(leaf.root.0, ndx, as_binary(value), ZERO_TERM),
+            Leaf::Big(leaf) => big::insert(leaf.0 .0, ndx, as_binary(value), ZERO_TERM),
+            Leaf::Enum(a, _) => {
+                a.insert(ndx, 0);
+                set(this, ndx, value);
+            }
         }
-        _ => {}
     }
 }
 
 /// `StringData ArrayString::get(size_t) const`
+///
+/// # Safety
+/// `this` must be attached with more than `ndx` elements.
 #[export_name = "_ZNK5realm11ArrayString3getEm"]
 pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> StringData {
-    match ty(this) {
-        SMALL => short::get(arr(this).0, ndx),
-        MEDIUM => medium_get_string(arr(this), ndx),
-        BIG => big_get_string(arr(this), ndx),
-        ENUM => {
-            let index = arr(this).get(ndx) as usize;
-            get(enum_values(this), index)
+    // SAFETY: same contract; an enum leaf's elements are indexes of its values.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(a) => short::get(a.0, ndx),
+            Leaf::Medium(leaf) => bin_to_string(leaf.get(ndx)),
+            Leaf::Big(leaf) => bin_to_string(leaf.get(ndx)),
+            Leaf::Enum(a, values) => get(values, a.get(ndx) as usize),
         }
-        _ => StringData::NULL,
     }
 }
 
 /// `StringData ArrayString::get_legacy(size_t) const`
+///
+/// # Safety
+/// As for [`get`].
 #[export_name = "_ZNK5realm11ArrayString10get_legacyEm"]
 pub unsafe extern "C" fn get_legacy(this: *const u8, ndx: usize) -> StringData {
-    match ty(this) {
-        MEDIUM => {
-            let s = small::get_string_legacy(arr(this).0, ndx);
-            StringData { data: s.data, size: s.size }
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Medium(leaf) => {
+                let s = small::get_string_legacy(leaf.root.0, ndx);
+                StringData { data: s.data, size: s.size }
+            }
+            _ => get(this, ndx),
         }
-        _ => get(this, ndx),
     }
 }
 
 /// `Mixed ArrayString::get_any(size_t) const override` → `Mixed(get(ndx))`,
-/// returned through `sret`. A null sets only `m_type = 0`.
+/// returned through `sret`. As in C++, a null sets only the type, and the padding
+/// is never written.
+///
+/// # Safety
+/// As for [`get`], and `ret` must be writable.
 #[export_name = "_ZNK5realm11ArrayString7get_anyEm"]
-pub unsafe extern "C" fn get_any(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
-    let v = get(this, ndx);
-    if !v.is_null() {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(MIXED_TYPE_STRING);
-        ret.add(L::Mixed_string_val).cast::<StringData>().write(v);
-    } else {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(0);
+pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
+    // SAFETY: same contract.
+    unsafe {
+        let v = get(this, ndx);
+        if v.is_null() {
+            (*ret).m_type = 0;
+        } else {
+            (*ret).m_type = MIXED_TYPE_STRING;
+            (*ret).w = [v.data as u64, v.size as u64];
+        }
     }
     ret
 }
 
 /// `bool ArrayString::is_null(size_t) const`
+///
+/// # Safety
+/// As for [`get`].
 #[export_name = "_ZNK5realm11ArrayString7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    match ty(this) {
-        SMALL => short::is_null(arr(this).0, ndx),
-        MEDIUM => sb::is_null(arr(this), ndx),
-        BIG => bb::is_null(arr(this), ndx),
-        ENUM => {
-            let index = arr(this).get(ndx) as usize;
-            is_null(enum_values(this), index)
+    // SAFETY: same contract; an enum leaf's elements are indexes of its values.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(a) => short::is_null(a.0, ndx),
+            Leaf::Medium(leaf) => leaf.is_null(ndx),
+            Leaf::Big(leaf) => leaf.is_null(ndx),
+            Leaf::Enum(a, values) => is_null(values, a.get(ndx) as usize),
         }
-        _ => false,
     }
 }
 
 /// `void ArrayString::erase(size_t)`
+///
+/// # Safety
+/// As for [`get`]. Nothing may use the element after this call.
 #[export_name = "_ZN5realm11ArrayString5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    match ty(this) {
-        SMALL => short::erase(arr(this).0, ndx),
-        MEDIUM => small::erase(arr(this).0, ndx),
-        BIG => bb::erase(arr(this), ndx),
-        ENUM => arr(this).erase(ndx),
-        _ => {}
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(a) => short::erase(a.0, ndx),
+            Leaf::Medium(leaf) => small::erase(leaf.root.0, ndx),
+            Leaf::Big(leaf) => leaf.erase(ndx),
+            Leaf::Enum(a, _) => a.erase(ndx),
+        }
     }
 }
 
 /// `void ArrayString::move(ArrayString& dst, size_t ndx)`
+///
+/// # Safety
+/// `this` and `dst` must be attached and different, and `this` must have at
+/// least `ndx` elements.
 #[export_name = "_ZN5realm11ArrayString4moveERS0_m"]
 pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) {
-    let sz = size(this);
-    for i in ndx..sz {
-        add(dst, get(this, i));
-    }
-    match ty(this) {
-        SMALL => arr(this).truncate(ndx),
-        MEDIUM => sb::truncate(arr(this), ndx),
-        BIG => arr(this).truncate_and_destroy_children(ndx),
-        ENUM => abort(), // REALM_UNREACHABLE
-        _ => {}
+    // SAFETY: every index is below the size, and the elements are copied before
+    // they are removed.
+    unsafe {
+        for i in ndx..size(this) {
+            add(dst, get(this, i));
+        }
+        match Leaf::of(this) {
+            Leaf::Small(a) => a.truncate(ndx),
+            Leaf::Medium(leaf) => leaf.truncate(ndx),
+            Leaf::Big(leaf) => leaf.0.truncate_and_destroy_children(ndx),
+            Leaf::Enum(..) => abort(), // REALM_UNREACHABLE
+        }
     }
 }
 
 /// `void ArrayString::clear()`
+///
+/// # Safety
+/// `this` must be attached. Nothing may use its elements after this call.
 #[export_name = "_ZN5realm11ArrayString5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
-    match ty(this) {
-        SMALL | ENUM => arr(this).truncate(0),
-        MEDIUM => sb::clear(arr(this)),
-        BIG => arr(this).truncate_and_destroy_children(0),
-        _ => {}
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(a) | Leaf::Enum(a, _) => a.truncate(0),
+            Leaf::Medium(leaf) => leaf.clear(),
+            Leaf::Big(leaf) => leaf.0.truncate_and_destroy_children(0),
+        }
     }
 }
 
 /// `size_t ArrayString::find_first(StringData, size_t, size_t) const noexcept`
+///
+/// # Safety
+/// `this` must be attached. `end` must be `usize::MAX` or at most its size.
+/// `value.data` must be null or readable for `value.size` bytes.
 #[export_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize {
-    match ty(this) {
-        SMALL => short::find_first(arr(this).0, value, begin, end),
-        MEDIUM => small::find_first(arr(this).0, as_binary(value), (true) as u32, begin, end),
-        BIG => big::find_first(arr(this).0, value.data, value.size, (true) as u32, begin, end),
-        ENUM => {
-            let ev = enum_values(this);
-            let sz = size(ev);
-            let res = find_first(ev, value, 0, sz);
-            if res != NPOS {
-                return arr(this).find_first(res as i64, begin, end);
-            }
-            NPOS
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(a) => short::find_first(a.0, value, begin, end),
+            Leaf::Medium(leaf) => small::find_first(leaf.root.0, as_binary(value), ZERO_TERM, begin, end),
+            Leaf::Big(leaf) => big::find_first(leaf.0 .0, as_binary(value), ZERO_TERM, begin, end),
+            Leaf::Enum(a, values) => match find_first(values, value, 0, size(values)) {
+                NPOS => NPOS,
+                index => a.find_first(index as i64, begin, end),
+            },
         }
-        _ => NPOS,
     }
 }
 
-/// `lower_bound_string<T>`: binary search with `operator<` on StringData.
-unsafe fn lower_bound_string(n: usize, get_string: impl Fn(usize) -> StringData, value: StringData) -> usize {
+/// `lower_bound_string<T>`: the first of `0..n` for which `is_less` is false.
+/// The probe order is that of C++, which matters if the strings are not sorted.
+fn lower_bound_string(n: usize, is_less: impl Fn(usize) -> bool) -> usize {
     let mut i = 0;
     let mut sz = n;
     while 0 < sz {
         let half = sz / 2;
         let mid = i + half;
-        let probe = get_string(mid);
-        if string_less(probe, value) {
+        if is_less(mid) {
             i = mid + 1;
             sz -= half + 1;
         } else {
@@ -495,121 +674,101 @@ unsafe fn lower_bound_string(n: usize, get_string: impl Fn(usize) -> StringData,
 }
 
 /// `size_t ArrayString::lower_bound(StringData)`
+///
+/// # Safety
+/// `this` must be attached. `value.data` must be null or readable for
+/// `value.size` bytes.
 #[export_name = "_ZN5realm11ArrayString11lower_boundENS_10StringDataE"]
 pub unsafe extern "C" fn lower_bound(this: *mut u8, value: StringData) -> usize {
-    let a = arr(this);
-    match ty(this) {
-        SMALL => lower_bound_string(a.size(), |i| short::get(a.0, i), value),
-        MEDIUM => lower_bound_string(sb::size(a), |i| medium_get_string(a, i), value),
-        BIG => lower_bound_string(a.size(), |i| big_get_string(a, i), value),
-        _ => NPOS,
+    // SAFETY: every probe is below the leaf's size, and nothing changes the leaf
+    // while its strings are compared.
+    unsafe {
+        if let Leaf::Enum(..) = Leaf::of(this) {
+            return NPOS;
+        }
+        let value = bytes(value);
+        lower_bound_string(size(this), |i| bytes(get(this, i)) < value)
     }
 }
 
 /// `ArrayString::Type ArrayString::upgrade_leaf(size_t value_size)`
+///
+/// # Safety
+/// `this` must be attached.
 #[export_name = "_ZN5realm11ArrayString12upgrade_leafEm"]
 pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -> u32 {
-    let t = ty(this);
-    if t == BIG {
-        return BIG;
+    // SAFETY: same contract; `upgraded_leaf` keeps the type up to date.
+    unsafe {
+        upgraded_leaf(this, value_size);
+        (*this.cast::<Repr>()).r#type
     }
-    if t == ENUM {
-        return ENUM;
-    }
-    let alloc = alloc_of(this);
-    let s = storage(this);
-
-    if t == MEDIUM {
-        if value_size <= MEDIUM_STRING_MAX_SIZE {
-            return MEDIUM;
-        }
-        // Upgrade root leaf from medium to big strings
-        let string_medium = arr(this);
-        let mut buf = BigBuf([0; L::ArrayBigBlobs_SIZE]);
-        let big_blobs = ArrayPtr(buf.0.as_mut_ptr());
-        construct_big(big_blobs.0, alloc, true);
-        bb::create(big_blobs); // Throws
-
-        let n = sb::size(string_medium);
-        for i in 0..n {
-            let v = medium_get_string(string_medium, i);
-            big::add(big_blobs.0, v.data, v.size, (true) as u32); // Throws
-        }
-        let parent = string_medium.parent();
-        let ndx_in_parent = string_medium.ndx_in_parent();
-        sb::destroy(string_medium);
-
-        construct_big(s, alloc, true);
-        replace_root(s, big_blobs.get_mem(), parent, ndx_in_parent);
-        set_ty(this, BIG);
-        return BIG;
-    }
-
-    // m_type == small
-    if value_size <= SMALL_STRING_MAX_SIZE {
-        return SMALL;
-    }
-
-    let string_short = arr(this);
-    if value_size <= MEDIUM_STRING_MAX_SIZE {
-        // Upgrade root leaf from small to medium strings
-        let mut buf = SmallBuf([0; L::ArraySmallBlobs_SIZE]);
-        let string_long = ArrayPtr(buf.0.as_mut_ptr());
-        construct_small(string_long.0, alloc);
-        sb::create(string_long); // Throws
-
-        let n = string_short.size();
-        for i in 0..n {
-            small::add(string_long.0, as_binary(short::get(string_short.0, i)), (true) as u32); // Throws
-        }
-        let parent = string_short.parent();
-        let ndx_in_parent = string_short.ndx_in_parent();
-        string_short.destroy();
-
-        construct_small(s, alloc);
-        small::init_from_mem(s, string_long.get_mem());
-        let a = ArrayPtr(s);
-        a.set_parent(parent, ndx_in_parent);
-        a.update_parent(); // Throws
-        set_ty(this, MEDIUM);
-    } else {
-        // Upgrade root leaf from small to big strings
-        let mut buf = BigBuf([0; L::ArrayBigBlobs_SIZE]);
-        let big_blobs = ArrayPtr(buf.0.as_mut_ptr());
-        construct_big(big_blobs.0, alloc, true);
-        bb::create(big_blobs); // Throws
-
-        let n = string_short.size();
-        for i in 0..n {
-            let v = short::get(string_short.0, i);
-            big::add(big_blobs.0, v.data, v.size, (true) as u32); // Throws
-        }
-        let parent = string_short.parent();
-        let ndx_in_parent = string_short.ndx_in_parent();
-        string_short.destroy();
-
-        construct_big(s, alloc, true);
-        replace_root(s, big_blobs.get_mem(), parent, ndx_in_parent);
-        set_ty(this, BIG);
-    }
-    ty(this)
 }
 
-#[repr(C, align(8))]
-struct BigBuf([u8; L::ArrayBigBlobs_SIZE]);
-#[repr(C, align(8))]
-struct SmallBuf([u8; L::ArraySmallBlobs_SIZE]);
+/// Room for a leaf accessor on the stack.
+type LeafBuf<const SIZE: usize> = MaybeUninit<[u64; SIZE]>;
+const _: () = assert!(L::ArraySmallBlobs_SIZE.is_multiple_of(8) && L::ArrayBigBlobs_SIZE.is_multiple_of(8));
 
-/// `arr->init_from_mem(mem); arr->set_parent(parent, ndx); arr->update_parent();`
-/// for a freshly constructed ArrayBigBlobs.
-unsafe fn replace_root(s: *mut u8, mem: MemRef, parent: *mut u8, ndx_in_parent: usize) {
-    let a = ArrayPtr(s);
-    a.init_from_mem(mem);
-    a.set_parent(parent, ndx_in_parent);
-    a.update_parent(); // Throws
+/// Change the leaf to a format that can hold a value of `value_size` bytes, if it
+/// is not one already, and return it.
+///
+/// # Safety
+/// `this` must be attached.
+unsafe fn upgraded_leaf(this: *mut u8, value_size: usize) -> Leaf {
+    let repr = this.cast::<Repr>();
+    // SAFETY: the new leaf is complete before the old one is destroyed, and the
+    // old accessor is not used after a constructor overwrites it. The order of the
+    // calls decides where each node is allocated.
+    unsafe {
+        let old = Leaf::of(this);
+        let root = old.root();
+        match old {
+            Leaf::Big(_) | Leaf::Enum(..) => return old,
+            Leaf::Medium(_) if value_size <= MEDIUM_STRING_MAX_SIZE => return old,
+            Leaf::Small(_) if value_size <= SMALL_STRING_MAX_SIZE => return old,
+            Leaf::Small(_) if value_size <= MEDIUM_STRING_MAX_SIZE => {
+                // Upgrade root leaf from small to medium strings
+                let mut buf = LeafBuf::<{ L::ArraySmallBlobs_SIZE / 8 }>::uninit();
+                let new = SmallBlobs::construct_at(buf.as_mut_ptr().cast(), (*repr).alloc);
+                new.create(); // Throws
+                for i in 0..root.size() {
+                    small::add(new.root.0, as_binary(short::get(root.0, i)), ZERO_TERM); // Throws
+                }
+                let (parent, ndx_in_parent) = (root.parent(), root.ndx_in_parent());
+                root.destroy();
+
+                let leaf = construct_medium(repr);
+                small::init_from_mem(leaf.root.0, new.root.get_mem());
+                leaf.root.set_parent(parent, ndx_in_parent);
+                leaf.root.update_parent(); // Throws
+                (*repr).r#type = MEDIUM;
+                return Leaf::Medium(leaf);
+            }
+            Leaf::Small(_) | Leaf::Medium(_) => {}
+        }
+
+        // Upgrade root leaf from small or medium to big strings
+        let mut buf = LeafBuf::<{ L::ArrayBigBlobs_SIZE / 8 }>::uninit();
+        let new = BigBlobs::construct_at(buf.as_mut_ptr().cast(), (*repr).alloc, true);
+        new.create(); // Throws
+        for i in 0..size(this) {
+            big::add(new.0 .0, as_binary(get(this, i)), ZERO_TERM); // Throws
+        }
+        let (parent, ndx_in_parent) = (root.parent(), root.ndx_in_parent());
+        match old {
+            Leaf::Medium(leaf) => leaf.destroy(),
+            _ => root.destroy(),
+        }
+
+        let leaf = construct_big(repr, true);
+        leaf.0.init_from_mem(new.0.get_mem());
+        leaf.0.set_parent(parent, ndx_in_parent);
+        leaf.0.update_parent(); // Throws
+        (*repr).r#type = BIG;
+        Leaf::Big(leaf)
+    }
 }
 
-/// `void ArrayString::verify() const` — empty without `REALM_DEBUG`.
+/// `void ArrayString::verify() const`: empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm11ArrayString6verifyEv"]
 pub extern "C" fn verify(_this: *const u8) {}
 
@@ -620,6 +779,7 @@ pub mod rtti {
 
     #[repr(transparent)]
     pub struct Slot(*const u8);
+    // SAFETY: a slot is a constant that nothing writes to.
     unsafe impl Sync for Slot {}
 
     use crate::node::array_payload_d2;
@@ -648,23 +808,38 @@ pub mod rtti {
     /// `m_string_enum_values` (virtual deleting destructor), then
     /// `~ArrayPayload` (what GCC emitted). Defined here as well as in the
     /// objects that emit weak copies, so this strong one is what links.
+    ///
+    /// # Safety
+    /// `this` must be a constructed `ArrayString` that is not used again.
     #[export_name = "_ZN5realm11ArrayStringD2Ev"]
     pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-        *(this as *mut *const u8) = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayString_VT_PAYLOAD);
-        let ev = *(this.add(L::ArrayString_m_string_enum_values) as *const *mut u8);
-        if !ev.is_null() {
-            super::vcall_d0(ev);
+        let repr = this.cast::<super::Repr>();
+        // SAFETY: a constructed object owns its values, if it has any.
+        unsafe {
+            (*repr).vptr = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayString_VT_PAYLOAD);
+            let values = (*repr).enum_values;
+            if !values.is_null() {
+                super::vcall_d0(values);
+            }
         }
         array_payload_d2(this);
     }
+    /// # Safety
+    /// As for [`dtor_d2`].
     #[export_name = "_ZN5realm11ArrayStringD1Ev"]
     pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-        dtor_d2(this);
+        // SAFETY: same contract.
+        unsafe { dtor_d2(this) };
     }
+    /// # Safety
+    /// As for [`dtor_d2`], and `this` must come from `operator new`.
     #[export_name = "_ZN5realm11ArrayStringD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        dtor_d2(this);
-        operator_delete_sized(this, L::ArrayString_SIZE);
+        // SAFETY: same contract.
+        unsafe {
+            dtor_d2(this);
+            operator_delete_sized(this, L::ArrayString_SIZE);
+        }
     }
 
     #[export_name = "_ZTSN5realm11ArrayStringE"]
