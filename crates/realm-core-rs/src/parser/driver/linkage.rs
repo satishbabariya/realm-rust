@@ -307,7 +307,7 @@ unsafe extern "C" fn string_d1(this: *mut u8) {
 
 /// `void std::string::_M_assign(const std::string&)`
 #[export_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-unsafe extern "C-unwind" fn string_m_assign(this: *mut u8, src: *const u8) {
+pub(crate) unsafe extern "C-unwind" fn string_m_assign(this: *mut u8, src: *const u8) {
     if this.cast_const() == src {
         return;
     }
