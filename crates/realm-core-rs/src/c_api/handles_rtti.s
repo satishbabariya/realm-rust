@@ -542,3 +542,133 @@ _ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE:
     .size _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,53
 _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE:
     .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\064\125\156\151\161\165\145\106\165\156\143\164\151\157\156\111\106\166\122\113\116\123\137\066\123\143\150\145\155\141\105\105\105\064\111\155\160\154\105\000"
+// Added with c_api/query.cpp (the last c_api unit): realm_query,
+// realm_results and its thread_safe_reference, Results' typeinfo and the
+// WrapC vtable, of which query.o was the only definer.
+    .section .data.rel.ro._ZTV11realm_query,"aw"
+    .p2align 3
+    .weak _ZTV11realm_query
+    .type _ZTV11realm_query,@object
+    .size _ZTV11realm_query,64
+_ZTV11realm_query:
+    .quad 0
+    .quad _ZTI11realm_query
+    .quad _ZN11realm_queryD1Ev
+    .quad _ZN11realm_queryD0Ev
+    .quad _ZNK11realm_query5cloneEv
+    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
+    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
+    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTI11realm_query,"aw"
+    .p2align 3
+    .weak _ZTI11realm_query
+    .type _ZTI11realm_query,@object
+    .size _ZTI11realm_query,24
+_ZTI11realm_query:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad _ZTS11realm_query
+    .quad _ZTIN5realm5c_api5WrapCE
+    .section .rodata._ZTS11realm_query,"a"
+    .p2align 0
+    .weak _ZTS11realm_query
+    .type _ZTS11realm_query,@object
+    .size _ZTS11realm_query,14
+_ZTS11realm_query:
+    .ascii "\061\061\162\145\141\154\155\137\161\165\145\162\171\000"
+    .section .data.rel.ro._ZTV13realm_results,"aw"
+    .p2align 3
+    .weak _ZTV13realm_results
+    .type _ZTV13realm_results,@object
+    .size _ZTV13realm_results,64
+_ZTV13realm_results:
+    .quad 0
+    .quad _ZTI13realm_results
+    .quad _ZN13realm_resultsD1Ev
+    .quad _ZN13realm_resultsD0Ev
+    .quad _ZNK13realm_results5cloneEv
+    .quad _ZNK13realm_results9is_frozenEv
+    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
+    .quad _ZNK13realm_results25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTI13realm_results,"aw"
+    .p2align 3
+    .weak _ZTI13realm_results
+    .type _ZTI13realm_results,@object
+    .size _ZTI13realm_results,56
+_ZTI13realm_results:
+    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
+    .quad _ZTS13realm_results
+    .quad 8589934592
+    .quad _ZTIN5realm5c_api5WrapCE
+    .quad 2
+    .quad _ZTIN5realm7ResultsE
+    .quad 4098
+    .section .rodata._ZTS13realm_results,"a"
+    .p2align 0
+    .weak _ZTS13realm_results
+    .type _ZTS13realm_results,@object
+    .size _ZTS13realm_results,16
+_ZTS13realm_results:
+    .ascii "\061\063\162\145\141\154\155\137\162\145\163\165\154\164\163\000"
+    .section .data.rel.ro._ZTVN13realm_results21thread_safe_referenceE,"aw"
+    .p2align 3
+    .weak _ZTVN13realm_results21thread_safe_referenceE
+    .type _ZTVN13realm_results21thread_safe_referenceE,@object
+    .size _ZTVN13realm_results21thread_safe_referenceE,64
+_ZTVN13realm_results21thread_safe_referenceE:
+    .quad 0
+    .quad _ZTIN13realm_results21thread_safe_referenceE
+    .quad _ZN13realm_results21thread_safe_referenceD1Ev
+    .quad _ZN13realm_results21thread_safe_referenceD0Ev
+    .quad _ZNK5realm5c_api5WrapC5cloneEv
+    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
+    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
+    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTIN13realm_results21thread_safe_referenceE,"aw"
+    .p2align 3
+    .weak _ZTIN13realm_results21thread_safe_referenceE
+    .type _ZTIN13realm_results21thread_safe_referenceE,@object
+    .size _ZTIN13realm_results21thread_safe_referenceE,56
+_ZTIN13realm_results21thread_safe_referenceE:
+    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
+    .quad _ZTSN13realm_results21thread_safe_referenceE
+    .quad 8589934592
+    .quad _ZTI27realm_thread_safe_reference
+    .quad 2
+    .quad _ZTIN5realm19ThreadSafeReferenceE
+    .quad 4098
+    .section .rodata._ZTSN13realm_results21thread_safe_referenceE,"a"
+    .p2align 0
+    .weak _ZTSN13realm_results21thread_safe_referenceE
+    .type _ZTSN13realm_results21thread_safe_referenceE,@object
+    .size _ZTSN13realm_results21thread_safe_referenceE,41
+_ZTSN13realm_results21thread_safe_referenceE:
+    .ascii "\116\061\063\162\145\141\154\155\137\162\145\163\165\154\164\163\062\061\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\105\000"
+    .section .data.rel.ro._ZTIN5realm7ResultsE,"aw"
+    .p2align 3
+    .weak _ZTIN5realm7ResultsE
+    .type _ZTIN5realm7ResultsE,@object
+    .size _ZTIN5realm7ResultsE,16
+_ZTIN5realm7ResultsE:
+    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
+    .quad _ZTSN5realm7ResultsE
+    .section .rodata._ZTSN5realm7ResultsE,"a"
+    .p2align 0
+    .weak _ZTSN5realm7ResultsE
+    .type _ZTSN5realm7ResultsE,@object
+    .size _ZTSN5realm7ResultsE,17
+_ZTSN5realm7ResultsE:
+    .ascii "\116\065\162\145\141\154\155\067\122\145\163\165\154\164\163\105\000"
+    .section .data.rel.ro._ZTVN5realm5c_api5WrapCE,"aw"
+    .p2align 3
+    .weak _ZTVN5realm5c_api5WrapCE
+    .type _ZTVN5realm5c_api5WrapCE,@object
+    .size _ZTVN5realm5c_api5WrapCE,64
+_ZTVN5realm5c_api5WrapCE:
+    .quad 0
+    .quad _ZTIN5realm5c_api5WrapCE
+    .quad _ZN5realm5c_api5WrapCD1Ev
+    .quad _ZN5realm5c_api5WrapCD0Ev
+    .quad _ZNK5realm5c_api5WrapC5cloneEv
+    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
+    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
+    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv

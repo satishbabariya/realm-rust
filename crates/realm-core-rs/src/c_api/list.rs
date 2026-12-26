@@ -185,8 +185,9 @@ impl StackColl {
         self.buf.as_mut_ptr()
     }
 }
-impl Drop for StackColl {
-    fn drop(&mut self) {
+impl StackColl {
+    /// Destroys the accessor now, in place (`drop(x)` would move it first).
+    pub(super) fn destroy(&mut self) {
         if !self.live {
             return;
         }
@@ -199,6 +200,11 @@ impl Drop for StackColl {
             // SAFETY: `live` says a List was constructed in `buf`.
             unsafe { list_d2(p) }
         }
+    }
+}
+impl Drop for StackColl {
+    fn drop(&mut self) {
+        self.destroy()
     }
 }
 

@@ -27,7 +27,16 @@ mod ops;
 
 pub(crate) use core_impl::*;
 pub(crate) use access::results_size;
+pub(crate) use access::{
+    results_get_any, results_get_dictionary, results_get_list, results_get_obj, results_get_table,
+    results_index_of_mixed, results_index_of_obj, results_is_frozen, results_is_valid,
+};
+pub(crate) use aggregate::{results_average, results_max, results_min, results_sum, OptMixed};
 pub(crate) use ops::results_add_notification_callback;
+pub(crate) use ops::{
+    results_apply_ordering, results_clear, results_filter, results_freeze, results_get_query, results_limit,
+    results_snapshot,
+};
 
 use super::results_notifier::{f, rd};
 use crate::abi::layout as L;

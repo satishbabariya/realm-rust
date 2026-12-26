@@ -11,6 +11,7 @@ pub mod handles;
 pub mod dictionary;
 pub mod object;
 pub mod notifications;
+pub mod query;
 pub mod realm;
 pub mod schema;
 pub mod util;
