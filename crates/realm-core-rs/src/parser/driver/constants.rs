@@ -645,7 +645,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
         let bt = base_table(drv);
         let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
         let mut table = group_get_table(g, s_bytes(target));
-        if table.ptr.is_null() {
+        if table.table.is_null() {
             // Perhaps class prefix is missing
             let name = s_bytes(target);
             if name.len() > 57 {
@@ -664,7 +664,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             buffer[6..6 + len].copy_from_slice(&name[..len]);
             table = group_get_table(g, &buffer[..6 + len]);
         }
-        if table.ptr.is_null() {
+        if table.table.is_null() {
             throw_fmt(QErr::Query, c"Unknown object type '%1'", || [p_str(target)]);
         }
         let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
@@ -743,7 +743,7 @@ unsafe fn group_get_table(g: *mut u8, name: &[u8]) -> TableRef {
         crate::serializer::throw_stale_accessor();
     }
     let t = crate::group::do_get_table_by_name(g, name.as_ptr(), name.len());
-    TableRef { ptr: t, ver: if t.is_null() { 0 } else { crate::table::allocator_get_instance_version(t) } }
+    TableRef { table: t, version: if t.is_null() { 0 } else { crate::table::allocator_get_instance_version(t) } }
 }
 
 /// `std::unique_ptr<ConstantMixedList> ConstantNode::copy_list_of_args(std::vector<Mixed>&)`

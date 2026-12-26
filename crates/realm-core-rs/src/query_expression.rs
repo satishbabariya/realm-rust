@@ -392,11 +392,11 @@ pub unsafe extern "C-unwind" fn subexpr_set_base_table(_this: *mut u8, _t: Table
 pub unsafe extern "C-unwind" fn subexpr_set_cluster(_this: *mut u8, _c: *const u8) {}
 #[export_name = "_ZNK5realm7Subexpr14get_base_tableEv"]
 pub unsafe extern "C-unwind" fn subexpr_get_base_table(_this: *const u8) -> TableRef {
-    TableRef { ptr: core::ptr::null_mut(), ver: 0 }
+    TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 #[export_name = "_ZNK5realm7Subexpr16get_target_tableEv"]
 pub unsafe extern "C-unwind" fn subexpr_get_target_table(_this: *const u8) -> TableRef {
-    TableRef { ptr: core::ptr::null_mut(), ver: 0 }
+    TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 #[export_name = "_ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE"]
 pub unsafe extern "C-unwind" fn subexpr_collect_dependencies(_this: *const u8, _tables: *mut u8) {}

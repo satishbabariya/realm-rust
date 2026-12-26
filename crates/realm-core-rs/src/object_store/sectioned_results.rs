@@ -136,21 +136,11 @@ struct Path {
 const _: () = assert!(core::mem::size_of::<Path>() == 16);
 
 /// `StringData` / `BinaryData` returned in registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Sd {
-    data: *const u8,
-    size: usize,
-}
+use crate::types::StringData as Sd;
 const _: () = assert!(core::mem::size_of::<Sd>() == 16);
 
 /// `ConstTableRef` returned in registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TRef {
-    p: usize,
-    v: usize,
-}
+use crate::types::TableRef as TRef;
 const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
 
 /// `std::optional<KeyPathArray>`: the vector, then the engaged flag.

@@ -107,7 +107,7 @@ unsafe fn links_exist(this: *const u8) -> bool {
 }
 #[inline]
 fn table_ref_eq(a: TableRef, b: TableRef) -> bool {
-    a.ptr == b.ptr && a.ver == b.ver
+    a.table == b.table && a.version == b.version
 }
 
 /// `m_link_map.get_target_table()->get_object(key)`

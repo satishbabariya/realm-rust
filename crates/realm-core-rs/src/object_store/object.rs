@@ -77,19 +77,9 @@ const EXC2_SIZE: usize = 0x50;
 const EXC_STR1: usize = 0x10;
 const EXC_STR2: usize = 0x30;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StrRet {
-    data: *const u8,
-    size: usize,
-}
+use crate::types::StringData as StrRet;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct VersionId {
-    pub(super) version: u64,
-    pub(super) index: u64,
-}
+pub(super) use crate::object_store::shared_realm::VersionId;
 const _: () = assert!(core::mem::size_of::<StrRet>() == 16);
 const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 

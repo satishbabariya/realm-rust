@@ -113,18 +113,8 @@ const WRONG_TRANSACTION_STATE: i32 = 0x7d5;
 const STALE_ACCESSOR: i32 = 0x7d9;
 const OBJECT_TYPE_MISMATCH: i32 = 0xbcb;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StrRet {
-    data: *const u8,
-    size: usize,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct VersionId {
-    version: u64,
-    index: u64,
-}
+use crate::types::StringData as StrRet;
+use crate::object_store::shared_realm::VersionId;
 const _: () = assert!(core::mem::size_of::<StrRet>() == 16 && core::mem::size_of::<VersionId>() == 16);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]

@@ -102,7 +102,7 @@ pub unsafe extern "C-unwind" fn count_all_backlinks_fun(obj: *mut u8, key: i64) 
 /// `size_t LinkMap::count_all_backlinks(size_t row) const`
 unsafe fn count_all_backlinks(lm: *const u8, row: usize) -> usize {
     let mut count: usize = 0;
-    let table: *const u8 = lm_target_table(lm).ptr;
+    let table: *const u8 = lm_target_table(lm).table;
     let mut cap: [*mut u8; 2] = [(&raw mut count).cast(), (&raw const table) as *mut u8];
     link_map_map_links_row(lm, 0, row, LinkFn { obj: cap.as_mut_ptr().cast(), cb: count_all_backlinks_fun });
     count

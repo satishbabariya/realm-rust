@@ -197,7 +197,7 @@ unsafe fn group_get_table_by_name(g: *mut u8, name: &[u8]) -> TableRef {
         crate::serializer::throw_stale_accessor();
     }
     let t = crate::group::do_get_table_by_name(g, name.as_ptr(), name.len());
-    TableRef { ptr: t, ver: if t.is_null() { 0 } else { crate::table::allocator_get_instance_version(t) } }
+    TableRef { table: t, version: if t.is_null() { 0 } else { crate::table::allocator_get_instance_version(t) } }
 }
 
 // --- PathNode ------------------------------------------------------------------
@@ -355,8 +355,8 @@ pub unsafe extern "C-unwind" fn parser_driver_backlink(
         crate::parser::keypath_mapping::kpm_translate(
             t.ptr(),
             mapping,
-            origin_table.ptr,
-            origin_table.ver,
+            origin_table.table,
+            origin_table.version,
             cb.len(),
             cb.as_ptr(),
         );
@@ -632,7 +632,7 @@ pub unsafe extern "C-unwind" fn subquery_node_visit(ret: *mut *mut u8, this: *mu
         let mut empty = LocalString::new();
         std_string_from_bytes(empty.ptr(), b"");
         let _eg = StringGuard(empty.ptr());
-        crate::parser::keypath_mapping::kpm_add_mapping(drv.add(D_MAPPING), cur_t.ptr, cur_t.ver, var, empty.ptr())
+        crate::parser::keypath_mapping::kpm_add_mapping(drv.add(D_MAPPING), cur_t.table, cur_t.version, var, empty.ptr())
     };
     if !did_add {
         throw_fmt(
@@ -646,7 +646,7 @@ pub unsafe extern "C-unwind" fn subquery_node_visit(ret: *mut *mut u8, this: *mu
     vf::<unsafe extern "C-unwind" fn(*mut u8, *mut u8, *mut u8) -> *mut u8>(sq, VS_QUERY_VISIT)(sub.p(), sq, drv);
     sub.arm();
     let bt: TableRef = rd(drv, D_BASE_TABLE);
-    crate::parser::keypath_mapping::kpm_remove_mapping(drv.add(D_MAPPING), bt.ptr, bt.ver, var);
+    crate::parser::keypath_mapping::kpm_remove_mapping(drv.add(D_MAPPING), bt.table, bt.version, var);
     wr(drv, D_BASE_TABLE, previous_table);
 
     // return lc.subquery(sub): the Query is passed by value.

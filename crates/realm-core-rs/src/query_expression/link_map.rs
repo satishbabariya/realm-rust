@@ -161,7 +161,7 @@ pub(crate) unsafe fn lm_nb_hops(lm: *const u8) -> usize {
 #[inline]
 pub(crate) unsafe fn lm_base_table(lm: *const u8) -> TableRef {
     if lm_tables(lm).len() == 0 {
-        TableRef { ptr: core::ptr::null_mut(), ver: 0 }
+        TableRef { table: core::ptr::null_mut(), version: 0 }
     } else {
         *lm_table(lm, 0)
     }
@@ -177,7 +177,7 @@ unsafe fn pe_type(eck: *const u8) -> i32 {
 }
 #[inline]
 fn table_ref_eq(a: TableRef, b: TableRef) -> bool {
-    a.ptr == b.ptr && a.ver == b.ver
+    a.table == b.table && a.version == b.version
 }
 #[inline]
 unsafe fn arrow(t: &TableRef) -> *mut u8 {
@@ -263,15 +263,15 @@ pub unsafe extern "C-unwind" fn link_map_set_base_table(lm: *mut u8, mut table: 
             wr::<u8>(lm, LM_UNARY, 0);
         }
         lm_types(lm).push(&(ty as i32).to_ne_bytes());
-        table = table_get_opposite_table(table.ptr, col);
+        table = table_get_opposite_table(table.table, col);
         push_table(lm_tables(lm), table);
     }
 }
 #[inline]
 unsafe fn push_table(v: &mut CxxVec<16>, t: TableRef) {
     let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&(t.ptr as usize).to_ne_bytes());
-    b[8..].copy_from_slice(&t.ver.to_ne_bytes());
+    b[..8].copy_from_slice(&(t.table as usize).to_ne_bytes());
+    b[8..].copy_from_slice(&t.version.to_ne_bytes());
     v.push(&b);
 }
 
@@ -730,7 +730,7 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
         let link_col = table_get_opposite_column(arrow(&origin), origin_col);
         let mut p = keys.0.begin;
         while p != keys.0.end {
-            let o = LocalObj::get(link_table.ptr, rd(p, 0));
+            let o = LocalObj::get(link_table.table, rd(p, 0));
             if link_col & ATTR_COLLECTION != 0 {
                 let coll = linkcollection_ptr(o.ptr(), link_col);
                 let sz = coll.size();
