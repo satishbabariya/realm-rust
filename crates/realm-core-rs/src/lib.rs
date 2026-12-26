@@ -170,6 +170,8 @@ pub mod array_integer;
 #[cfg(not(test))]
 pub mod array_backlink;
 #[cfg(not(test))]
+pub(crate) mod int_tree;
+#[cfg(not(test))]
 pub mod bplustree;
 #[cfg(not(test))]
 pub mod node;

@@ -82,8 +82,8 @@ pub unsafe extern "C-unwind" fn find_start_of_unsorted(this: *const Slc, value: 
     let value = &*value;
     let kv = col_ref(key_values);
     if kv.size() >= 2 {
-        let first = value_of(col, kv.get_inline(0));
-        let last = value_of(col, kv.get_inline(kv.size() - 1));
+        let first = value_of(col, kv.get(0));
+        let last = value_of(col, kv.get(kv.size() - 1));
         if mixed_eq(&first, &last) {
             if mixed_compare(value, &first) <= 0 {
                 return cbegin(&kv);
@@ -243,7 +243,7 @@ from_list_export!(
 /// `from_list_full_word<method>(result_ref, key_values)`
 unsafe fn from_list_full_word<const M: u8>(result_ref: *mut InternalFindResult, kv: &BTree) -> i64 {
     match M {
-        INDEX_FIND_FIRST => kv.get_inline(0),
+        INDEX_FIND_FIRST => kv.get(0),
         INDEX_COUNT => kv.size() as i64,
         _ => {
             (*result_ref).payload = kv.get_ref() as i64;
@@ -1143,8 +1143,8 @@ pub(super) unsafe fn has_duplicate_values(node: ArrayPtr, target_col: &ClusterCo
         // Child is root of B+-tree of row indexes
         int_col!(sub, alloc, r);
         if sub.size() > 1 {
-            let first_key = sub.get_inline(0);
-            let last_key = sub.get_inline(sub.size() - 1);
+            let first_key = sub.get(0);
+            let last_key = sub.get(sub.size() - 1);
             let first = value_of(target_col, first_key);
             let last = value_of(target_col, last_key);
             // Since the list is kept in sorted order, the first and

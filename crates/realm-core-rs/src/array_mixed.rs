@@ -33,31 +33,21 @@
 //! `Mixed` is 24 bytes and trivially copyable. By value it is passed in memory
 //! (on the stack), and it is returned through sret.
 
-pub use crate::types::Mixed;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::array::{
-    destroy_deep_ref, destroy_ref, stack_array, translate, ArrayPtr, MemRef,
+    construct_array_at, destroy_deep_ref, destroy_ref, stack_array, ArrayPtr, MemRef, ARRAY_VTABLE,
 };
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::array_string::{
-    create as array_string_create, ctor_c1 as array_string_ctor, destroy as array_string_destroy,
-    detach as array_string_detach, erase as array_string_erase,
-    init_from_mem as array_string_init_from_mem, size as array_string_size,
-};
-use crate::mixed::{
-    compare as mixed_compare, data_types_are_comparable as mixed_data_types_are_comparable,
-};
-pub use crate::types::StringData;
-use crate::array_string::{
-    add as array_string_add, get as array_string_get, set as array_string_set,
-};
+use crate::array_string as strings;
+use crate::mixed::{compare, data_types_are_comparable};
+pub use crate::types::{Mixed, StringData};
 
 const ARRAY_BASE: usize = L::ArrayMixed_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
 const _: () = assert!(L::ArrayMixed_SIZE == 1080);
-/// `this` as an `ArrayParent*` (`const_cast<ArrayMixed*>(this)` passed to
-/// `set_parent`).
-const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
 
 const NPOS: usize = usize::MAX;
 
@@ -69,11 +59,6 @@ const PAYLOAD_IDX_STR: usize = 3;
 const PAYLOAD_IDX_REF: usize = 4;
 const PAYLOAD_IDX_KEY: usize = 5;
 const PAYLOAD_IDX_SIZE: usize = 6;
-
-const S_DATA_TYPE_MASK: i64 = 0b0001_1111;
-const S_PAYLOAD_IDX_MASK: i64 = 0b1110_0000;
-const S_PAYLOAD_IDX_SHIFT: i64 = 5;
-const S_DATA_SHIFT: i64 = 8;
 
 // DataType values (data_type.hpp)
 const TYPE_INT: i32 = 0;
@@ -92,19 +77,74 @@ const TYPE_UUID: i32 = 17;
 const TYPE_NORMAL: i32 = L::NodeHeader_type_Normal;
 const TYPE_HAS_REFS: i32 = L::NodeHeader_type_HasRefs;
 
+/// The null values that a payload array can hold for these types.
+const NULL_FLOAT: u32 = 0x7fc0_00aa;
+const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
+const NULL_OBJ_KEY: i64 = -1;
+const NULL_TABLE_KEY: u32 = u32::MAX >> 1;
+
+/// An element of `m_composite`, laid out as the module docs describe. 0 is null.
+#[derive(Clone, Copy, PartialEq)]
+struct Word(i64);
+
+impl Word {
+    const NULL: Word = Word(0);
+    const TYPE_MASK: i64 = 0b0001_1111;
+    const PAYLOAD_SHIFT: u32 = 5;
+    const VALUE_SHIFT: u32 = 8;
+
+    /// A word that holds the value itself.
+    fn inline(data_type: i32, value: i64) -> Word {
+        Word((value << Self::VALUE_SHIFT).wrapping_add(i64::from(data_type) + 1))
+    }
+
+    /// A word that refers to element `ndx` of payload array `payload`.
+    fn indexed(data_type: i32, payload: usize, ndx: usize) -> Word {
+        Word(Word::inline(data_type, ndx as i64).0 | (payload as i64) << Self::PAYLOAD_SHIFT)
+    }
+
+    /// The same word with another index.
+    fn with_index(self, ndx: usize) -> Word {
+        Word((ndx << Self::VALUE_SHIFT) as i64 | (self.0 & 0xff))
+    }
+
+    /// -1 for null.
+    fn data_type(self) -> i32 {
+        ((self.0 & Self::TYPE_MASK) - 1) as i32
+    }
+
+    /// The payload array it refers to, or 0 if it holds the value itself.
+    fn payload(self) -> usize {
+        ((self.0 >> Self::PAYLOAD_SHIFT) & 0b111) as usize
+    }
+
+    fn value(self) -> i64 {
+        self.0 >> Self::VALUE_SHIFT
+    }
+
+    fn index(self) -> usize {
+        self.value() as usize
+    }
+}
+
 impl Mixed {
     #[inline]
-    fn of_type(data_type: i32) -> Self {
-        Mixed { m_type: (data_type + 1) as u32, _pad: 0, w: [0; 2] }
+    fn new(data_type: i32, w: [u64; 2]) -> Self {
+        Mixed { m_type: (data_type + 1) as u32, _pad: 0, w }
     }
-    #[inline]
-    fn payload_mut(&mut self) -> *mut u8 {
-        (self as *mut Mixed).cast::<u8>().wrapping_add(8)
+
+    /// A value whose bytes are `bytes`, at most 16.
+    fn from_bytes(data_type: i32, bytes: &[u8]) -> Self {
+        let mut payload = [0; 16];
+        payload[..bytes.len()].copy_from_slice(bytes);
+        let v = u128::from_le_bytes(payload);
+        Mixed::new(data_type, [v as u64, (v >> 64) as u64])
     }
-    #[inline]
-    fn payload(&self) -> *const u8 {
-        (self as *const Mixed).cast::<u8>().wrapping_add(8)
+
+    fn payload_bytes(&self) -> [u8; 16] {
+        (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()
     }
+
     /// `DataType get_type() const` → `DataType(m_type - 1)`
     #[inline]
     fn get_type(&self) -> i32 {
@@ -112,736 +152,729 @@ impl Mixed {
     }
 }
 
+fn string_of(bytes: &[u8]) -> StringData {
+    StringData { data: bytes.as_ptr(), size: bytes.len() }
+}
 
 extern "C" {
     #[link_name = "_ZTVN5realm10ArrayMixedE"]
     static ARRAY_MIXED_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm5ArrayE"]
-    static ARRAY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm8ArrayRefE"]
-    static ARRAY_REF_VTABLE: [*const u8; 0];
 }
 
-// ---------------------------------------------------------------------------
-// Member accessors
-// ---------------------------------------------------------------------------
+/// A C++ `ArrayMixed`.
+///
+/// It is **constructed** once its constructor has run, and **attached** when its
+/// base array and `m_composite` are attached too. The payload arrays are attached on
+/// first use, by the `ensure` methods. A change also needs a valid or null parent.
+#[derive(Clone, Copy)]
+struct Leaf(*mut u8);
 
-#[inline]
-unsafe fn base(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(ARRAY_BASE))
-}
-#[inline]
-unsafe fn composite(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(L::ArrayMixed_m_composite))
-}
-#[inline]
-unsafe fn ints(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(L::ArrayMixed_m_ints))
-}
-#[inline]
-unsafe fn int_pairs(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(L::ArrayMixed_m_int_pairs))
-}
-#[inline]
-unsafe fn refs(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(L::ArrayMixed_m_refs))
-}
-#[inline]
-unsafe fn strings(this: *const u8) -> *mut u8 {
-    this.cast_mut().add(L::ArrayMixed_m_strings)
-}
-#[inline]
-unsafe fn as_parent(this: *const u8) -> *mut u8 {
-    this.cast_mut().add(PARENT_BASE)
-}
-
-/// `ArrayString::m_arr` — the `Array*` the inline ArrayString members forward to.
-#[inline]
-unsafe fn strings_arr(this: *const u8) -> ArrayPtr {
-    ArrayPtr(*(strings(this).add(L::ArrayString_m_arr) as *const *mut u8))
-}
-
-#[inline]
-unsafe fn strings_size(this: *const u8) -> usize {
-    array_string_size(strings(this))
-}
-
-/// `Array::get_alloc()` of the base.
-#[inline]
-unsafe fn alloc(this: *const u8) -> *const u8 {
-    base(this).alloc_ptr()
-}
-
-/// `DataType get_type(size_t ndx) const`
-#[inline]
-unsafe fn get_type_at(this: *const u8, ndx: usize) -> i32 {
-    ((composite(this).get(ndx) & S_DATA_TYPE_MASK) - 1) as i32
-}
-
-#[inline]
-fn payload_index(val: i64) -> usize {
-    ((val & S_PAYLOAD_IDX_MASK) >> S_PAYLOAD_IDX_SHIFT) as usize
-}
-
-/// `Array keys(Array::get_alloc()); keys.set_parent(this, payload_idx_key);
-/// keys.init_from_ref(ref);` — the caller keeps the StackArray alive.
-macro_rules! keys_from_ref {
-    ($keys:ident, $this:expr, $ref:expr) => {
-        let mut storage = stack_array(alloc($this));
-        let $keys = storage.ptr();
-        $keys.set_parent(as_parent($this), PAYLOAD_IDX_KEY);
-        $keys.init_from_ref($ref);
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Constructor
-// ---------------------------------------------------------------------------
-
-/// `ArrayMixed::ArrayMixed(Allocator&)`. The inline Array/Node constructors set
-/// the vptrs, `m_alloc` and the default member initialisers. Fields the C++
-/// leaves indeterminate (`m_ref`, bounds, ...) are zero here.
-#[export_name = "_ZN5realm10ArrayMixedC2ERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn ctor_base(this: *mut u8, a: *const u8) {
-    core::ptr::write_bytes(this, 0, L::ArrayMixed_SIZE);
-    let w = |off: usize, p: *const u8| *(this.add(off) as *mut *const u8) = p;
-    let am = (&raw const ARRAY_MIXED_VTABLE).cast::<u8>();
-    let ar = (&raw const ARRAY_VTABLE).cast::<u8>();
-    let rf = (&raw const ARRAY_REF_VTABLE).cast::<u8>();
-    w(0, am.add(L::ArrayMixed_VT_PAYLOAD));
-    w(ARRAY_BASE, am.add(L::ArrayMixed_VT_NODE));
-    w(PARENT_BASE, am.add(L::ArrayMixed_VT_PARENT));
-    w(ARRAY_BASE + L::Array_m_alloc, a);
-    for off in [L::ArrayMixed_m_composite, L::ArrayMixed_m_ints, L::ArrayMixed_m_int_pairs] {
-        w(off, ar.add(L::Array_VT_NODE));
-        w(off + L::Array_ARRAYPARENT_BASE, ar.add(L::Array_VT_PARENT));
-        w(off + L::Array_m_alloc, a);
+impl Leaf {
+    fn new(this: *const u8) -> Self {
+        Leaf(this.cast_mut())
     }
-    array_string_ctor(strings(this), a);
-    let r = L::ArrayMixed_m_refs;
-    w(r, rf.add(L::ArrayRef_VT_NODE));
-    w(r + L::Array_ARRAYPARENT_BASE, rf.add(L::ArrayRef_VT_PARENT));
-    w(r + L::Array_m_alloc, a);
-    composite(this).set_parent(as_parent(this), PAYLOAD_IDX_TYPE);
-}
 
-#[export_name = "_ZN5realm10ArrayMixedC1ERNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn ctor_complete(this: *mut u8, a: *const u8) {
-    ctor_base(this, a);
+    fn member(self, offset: usize) -> ArrayPtr {
+        ArrayPtr(self.0.wrapping_add(offset))
+    }
+
+    fn base(self) -> ArrayPtr {
+        self.member(ARRAY_BASE)
+    }
+
+    fn composite(self) -> ArrayPtr {
+        self.member(L::ArrayMixed_m_composite)
+    }
+
+    fn ints(self) -> ArrayPtr {
+        self.member(L::ArrayMixed_m_ints)
+    }
+
+    fn int_pairs(self) -> ArrayPtr {
+        self.member(L::ArrayMixed_m_int_pairs)
+    }
+
+    fn refs(self) -> ArrayPtr {
+        self.member(L::ArrayMixed_m_refs)
+    }
+
+    /// The `ArrayString`.
+    fn strings(self) -> *mut u8 {
+        self.0.wrapping_add(L::ArrayMixed_m_strings)
+    }
+
+    /// `this` as the `ArrayParent*` of the payload arrays.
+    fn as_parent(self) -> *mut u8 {
+        self.base().0.wrapping_add(L::Array_ARRAYPARENT_BASE)
+    }
+
+    /// # Safety
+    /// Needs an attached leaf with more than `ndx` elements.
+    unsafe fn word(self, ndx: usize) -> Word {
+        // SAFETY: same contract.
+        Word(unsafe { self.composite().get(ndx) })
+    }
+
+    /// Call `f` with the keys, if there are any.
+    ///
+    /// # Safety
+    /// Needs an attached leaf.
+    unsafe fn with_keys(self, f: impl FnOnce(ArrayPtr)) {
+        let base = self.base();
+        // SAFETY: the ref is that of an array. The local array stays in place while
+        // its handle is used.
+        unsafe {
+            if base.size() <= PAYLOAD_IDX_KEY {
+                return;
+            }
+            let r#ref = base.get_as_ref(PAYLOAD_IDX_KEY);
+            if r#ref != 0 {
+                let mut storage = stack_array(base.alloc_ptr());
+                let keys = storage.ptr();
+                keys.set_parent(self.as_parent(), PAYLOAD_IDX_KEY);
+                keys.init_from_ref(r#ref);
+                f(keys);
+            }
+        }
+    }
+
+    /// Element `ndx`. A string or binary points into the leaf.
+    ///
+    /// # Safety
+    /// Needs an attached leaf with more than `ndx` elements.
+    unsafe fn get(self, ndx: usize) -> Mixed {
+        // SAFETY: a word that is not null refers to an element of the payload array
+        // for its type, or to two elements of `m_int_pairs`. ObjectIds and UUIDs are
+        // stored as strings of their size.
+        unsafe {
+            let word = self.word(ndx);
+            if word == Word::NULL {
+                return Mixed::NULL;
+            }
+            let ty = word.data_type();
+            let int = || {
+                ensure_int_array(self.0);
+                self.ints().get(word.index())
+            };
+            let pair = || {
+                ensure_int_pair_array(self.0);
+                let first = word.index() << 1;
+                (self.int_pairs().get(first), self.int_pairs().get(first + 1))
+            };
+            let string = || {
+                ensure_string_array(self.0);
+                strings::get(self.strings(), word.index())
+            };
+            // As in C++, a payload that is the null value of its type is a null.
+            match ty {
+                TYPE_INT if word.payload() != 0 => Mixed::new(ty, [int() as u64, 0]),
+                TYPE_INT => Mixed::new(ty, [word.value() as u64, 0]),
+                TYPE_BOOL => Mixed::new(ty, [u64::from(word.value() != 0), 0]),
+                TYPE_FLOAT => match int() as u32 {
+                    NULL_FLOAT => Mixed::NULL,
+                    bits => Mixed::new(ty, [u64::from(bits), 0]),
+                },
+                TYPE_DOUBLE => match int() as u64 {
+                    NULL_DOUBLE => Mixed::NULL,
+                    bits => Mixed::new(ty, [bits, 0]),
+                },
+                TYPE_LINK => match int() {
+                    NULL_OBJ_KEY => Mixed::NULL,
+                    key => Mixed::new(ty, [key as u64, 0]),
+                },
+                TYPE_STRING | TYPE_BINARY => {
+                    let s = string();
+                    if s.is_null() {
+                        return Mixed::NULL;
+                    }
+                    Mixed::new(ty, [s.data as u64, s.size as u64])
+                }
+                TYPE_OBJECT_ID => Mixed::from_bytes(ty, &string().as_bytes().unwrap_or_default()[..L::ObjectId_SIZE]),
+                TYPE_UUID => Mixed::from_bytes(ty, &string().as_bytes().unwrap_or_default()[..L::UUID_SIZE]),
+                TYPE_TIMESTAMP => {
+                    let (seconds, nanoseconds) = pair();
+                    // The null flag, after the nanoseconds, is false.
+                    Mixed::new(ty, [seconds as u64, u64::from(nanoseconds as u32)])
+                }
+                TYPE_DECIMAL => {
+                    let (low, high) = pair();
+                    let value = Decimal128 { w: [low as u64, high as u64] };
+                    if value.is_null() {
+                        return Mixed::NULL;
+                    }
+                    Mixed::new(ty, value.w)
+                }
+                TYPE_TYPED_LINK => {
+                    let (table_key, obj_key) = pair();
+                    let table_key = table_key as u32;
+                    if table_key == NULL_TABLE_KEY || obj_key == NULL_OBJ_KEY {
+                        return Mixed::NULL;
+                    }
+                    Mixed::new(ty, [obj_key as u64, u64::from(table_key)])
+                }
+                _ if word.payload() == PAYLOAD_IDX_REF => {
+                    ensure_ref_array(self.0);
+                    Mixed::new(ty, [self.refs().get(word.index()) as u64, 0])
+                }
+                _ => Mixed::NULL,
+            }
+        }
+    }
+
+    /// The word for `value`, whose payload is added to the leaf if it has one.
+    ///
+    /// # Safety
+    /// Needs an attached leaf. A string or binary in `value` must be readable and not
+    /// in this leaf.
+    unsafe fn store(self, value: &Mixed) -> Word {
+        let ty = value.get_type();
+        // SAFETY: the `ensure` functions attach the array that is then added to.
+        unsafe {
+            let int = |v: i64| {
+                ensure_int_array(self.0); // Throws
+                let ndx = self.ints().size();
+                self.ints().add(v); // Throws
+                Word::indexed(ty, PAYLOAD_IDX_INT, ndx)
+            };
+            let pair = |first: i64, second: i64| {
+                ensure_int_pair_array(self.0); // Throws
+                let ndx = self.int_pairs().size() / 2;
+                self.int_pairs().add(first); // Throws
+                self.int_pairs().add(second); // Throws
+                Word::indexed(ty, PAYLOAD_IDX_PAIR, ndx)
+            };
+            let string = |v: StringData| {
+                ensure_string_array(self.0); // Throws
+                let ndx = strings::size(self.strings());
+                strings::add(self.strings(), v); // Throws
+                Word::indexed(ty, PAYLOAD_IDX_STR, ndx)
+            };
+            let [low, high] = value.w;
+            match ty {
+                TYPE_INT if i32::try_from(value.int_val()).is_ok() => Word::inline(ty, value.int_val()),
+                TYPE_INT | TYPE_DOUBLE | TYPE_LINK => int(value.int_val()),
+                TYPE_BOOL => Word::inline(ty, i64::from(low as u8 != 0)),
+                TYPE_FLOAT => int(i64::from(low as u32)),
+                TYPE_STRING | TYPE_BINARY => string(value.get_string()),
+                TYPE_OBJECT_ID => string(string_of(&value.payload_bytes()[..L::ObjectId_SIZE])),
+                TYPE_UUID => string(string_of(&value.payload_bytes()[..L::UUID_SIZE])),
+                TYPE_TIMESTAMP => pair(low as i64, i64::from(high as i32)),
+                TYPE_DECIMAL => pair(low as i64, high as i64),
+                // An ObjLink has its object key first, but the leaf its table key.
+                TYPE_TYPED_LINK => pair(i64::from(high as u32), low as i64),
+                _ => {
+                    // type_List or type_Dictionary
+                    ensure_ref_array(self.0); // Throws
+                    let ndx = self.refs().size();
+                    self.refs().add(value.int_val()); // Throws
+                    Word::indexed(ty, PAYLOAD_IDX_REF, ndx)
+                }
+            }
+        }
+    }
+
+    /// Remove element `ndx` of `array`, the payload array `payload`, by moving the
+    /// last one there.
+    ///
+    /// # Safety
+    /// Needs an attached leaf and an attached `array` with more than `ndx` elements.
+    unsafe fn swap_remove(self, array: ArrayPtr, payload: usize, ndx: usize) {
+        // SAFETY: same contract.
+        unsafe {
+            let last_ndx = array.size() - 1;
+            if ndx != last_ndx {
+                array.set(ndx, array.get(last_ndx)); // Throws
+                replace_index(self.0, last_ndx, ndx, payload); // Throws
+            }
+            array.erase(last_ndx); // Throws
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Exported members
 // ---------------------------------------------------------------------------
 
+/// `ArrayMixed::ArrayMixed(Allocator&)`. The inline Array/Node constructors set
+/// the vptrs, `m_alloc` and the default member initialisers. Fields the C++
+/// leaves indeterminate (`m_ref`, bounds, ...) are zero here.
+///
+/// # Safety
+/// `this` must be writable for `ArrayMixed_SIZE` bytes and aligned to 8. `alloc` must
+/// be a valid allocator that outlives it.
+#[export_name = "_ZN5realm10ArrayMixedC2ERNS_9AllocatorE"]
+pub unsafe extern "C-unwind" fn ctor_base(this: *mut u8, alloc: *const u8) {
+    let leaf = Leaf::new(this);
+    // SAFETY: the members are inside the object, and the address points inside the
+    // vtables.
+    unsafe {
+        this.write_bytes(0, L::ArrayMixed_SIZE);
+        let vtable = (&raw const ARRAY_MIXED_VTABLE).cast::<u8>();
+        this.cast::<*const u8>().write(vtable.add(L::ArrayMixed_VT_PAYLOAD));
+        let (node, parent) = (vtable.add(L::ArrayMixed_VT_NODE), vtable.add(L::ArrayMixed_VT_PARENT));
+        construct_array_at(leaf.base().0, node, parent, alloc);
+
+        let vtable = (&raw const ARRAY_VTABLE).cast::<u8>();
+        for array in [leaf.composite(), leaf.ints(), leaf.int_pairs()] {
+            construct_array_at(array.0, vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc);
+        }
+        strings::ctor_c1(leaf.strings(), alloc);
+        let vtable = array_ref::VTABLE.as_ptr().cast::<u8>();
+        let (node, parent) = (vtable.add(L::ArrayRef_VT_NODE), vtable.add(L::ArrayRef_VT_PARENT));
+        construct_array_at(leaf.refs().0, node, parent, alloc);
+        leaf.composite().set_parent(leaf.as_parent(), PAYLOAD_IDX_TYPE);
+    }
+}
+
+/// # Safety
+/// As for [`ctor_base`].
+#[export_name = "_ZN5realm10ArrayMixedC1ERNS_9AllocatorE"]
+pub unsafe extern "C-unwind" fn ctor_complete(this: *mut u8, alloc: *const u8) {
+    // SAFETY: same contract.
+    unsafe { ctor_base(this, alloc) }
+}
+
+/// # Safety
+/// `this` must be a constructed `ArrayMixed`.
 #[export_name = "_ZN5realm10ArrayMixed6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-    base(this).create_sized(TYPE_HAS_REFS, false, PAYLOAD_IDX_SIZE, 0);
-    composite(this).create_sized(TYPE_NORMAL, false, 0, 0);
-    composite(this).update_parent();
+    let leaf = Leaf::new(this);
+    // SAFETY: the base array is attached before the first element is set.
+    unsafe {
+        leaf.base().create_sized(TYPE_HAS_REFS, false, PAYLOAD_IDX_SIZE, 0); // Throws
+        leaf.composite().create_sized(TYPE_NORMAL, false, 0, 0); // Throws
+        leaf.composite().update_parent(); // Throws
+    }
 }
 
+/// # Safety
+/// `this` must be a constructed `ArrayMixed`, and `mem` a mixed leaf in its allocator.
 #[export_name = "_ZN5realm10ArrayMixed13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
-    base(this).init_from_mem(mem);
-    composite(this).init_from_parent();
-    ints(this).detach();
-    int_pairs(this).detach();
-    array_string_detach(strings(this));
-    refs(this).detach();
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract. The payload arrays are attached again on first use.
+    unsafe {
+        leaf.base().init_from_mem(mem);
+        leaf.composite().init_from_parent();
+        leaf.ints().detach();
+        leaf.int_pairs().detach();
+        strings::detach(leaf.strings());
+        leaf.refs().detach();
+    }
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`. A string or binary in `value` must be
+/// readable and not in this leaf.
 #[export_name = "_ZN5realm10ArrayMixed3addENS_5MixedE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: Mixed) {
-    if value.is_null() {
-        composite(this).add(0);
-        return;
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract.
+    unsafe {
+        let word = if value.is_null() { Word::NULL } else { leaf.store(&value) }; // Throws
+        leaf.composite().add(word.0); // Throws
     }
-    let v = store(this, &value);
-    composite(this).add(v);
 }
 
+/// # Safety
+/// As for [`add`], and the leaf must have more than `ndx` elements.
 #[export_name = "_ZN5realm10ArrayMixed3setEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: Mixed) {
-    let old_type = get_type_at(this, ndx);
-    // Overwriting a collection with a value of another type destroys the
-    // collection and its key.
-    let destroy_collection = !value.is_type(old_type);
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract.
+    unsafe {
+        // Overwriting a collection with a value of another type destroys the
+        // collection and its key.
+        let destroy_collection = !value.is_type(leaf.word(ndx).data_type());
 
-    if value.is_null() {
-        set_null(this, ndx);
-    } else {
-        erase_linked_payload(this, ndx, (destroy_collection) as u32);
-        let v = store(this, &value);
-        composite(this).set(ndx, v);
-    }
+        if value.is_null() {
+            set_null(this, ndx); // Throws
+        } else {
+            erase_linked_payload(this, ndx, destroy_collection.into()); // Throws
+            let word = leaf.store(&value); // Throws
+            leaf.composite().set(ndx, word.0); // Throws
+        }
 
-    if destroy_collection && base(this).size() > PAYLOAD_IDX_KEY {
-        let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-        if r != 0 {
-            keys_from_ref!(keys, this, r);
-            if ndx < keys.size() {
-                keys.set(ndx, 0);
-            }
+        if destroy_collection {
+            leaf.with_keys(|keys| {
+                if ndx < keys.size() {
+                    keys.set(ndx, 0); // Throws
+                }
+            });
         }
     }
 }
 
+/// # Safety
+/// As for [`add`], and the leaf must have at least `ndx` elements.
 #[export_name = "_ZN5realm10ArrayMixed6insertEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: Mixed) {
-    if value.is_null() {
-        composite(this).insert(ndx, 0);
-    } else {
-        let v = store(this, &value);
-        composite(this).insert(ndx, v);
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract. The keys, if any, are as many as the elements.
+    unsafe {
+        let word = if value.is_null() { Word::NULL } else { leaf.store(&value) }; // Throws
+        leaf.composite().insert(ndx, word.0); // Throws
+        leaf.with_keys(|keys| keys.insert(ndx, 0)); // Throws
     }
-    if base(this).size() > PAYLOAD_IDX_KEY {
-        let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-        if r != 0 {
-            keys_from_ref!(keys, this, r);
-            keys.insert(ndx, 0);
+}
+
+/// # Safety
+/// `this` must be an attached `ArrayMixed` with more than `ndx` elements.
+#[export_name = "_ZN5realm10ArrayMixed8set_nullEm"]
+pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract.
+    unsafe {
+        if leaf.word(ndx) != Word::NULL {
+            erase_linked_payload(this, ndx, 1); // Throws
+            leaf.composite().set(ndx, 0); // Throws
         }
     }
 }
 
-#[export_name = "_ZN5realm10ArrayMixed8set_nullEm"]
-pub unsafe extern "C-unwind" fn set_null(this: *mut u8, ndx: usize) {
-    let val = composite(this).get(ndx);
-    if val != 0 {
-        erase_linked_payload(this, ndx, (true) as u32);
-        composite(this).set(ndx, 0);
-    }
-}
-
-/// `Mixed ArrayMixed::get(size_t) const` — sret.
+/// `Mixed ArrayMixed::get(size_t) const`: returns through sret.
+///
+/// # Safety
+/// As for [`set_null`], and `ret` must be writable.
 #[export_name = "_ZNK5realm10ArrayMixed3getEm"]
 pub unsafe extern "C-unwind" fn get(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    ret.write(get_(this, ndx));
+    // SAFETY: same contract.
+    unsafe { ret.write(Leaf::new(this).get(ndx)) };
     ret
 }
 
-unsafe fn get_(this: *const u8, ndx: usize) -> Mixed {
-    let val = composite(this).get(ndx);
-    if val == 0 {
-        return Mixed::NULL;
-    }
-    let int_val = val >> S_DATA_SHIFT;
-    let mut payload_ndx = int_val as usize;
-    let ty = ((val & S_DATA_TYPE_MASK) - 1) as i32;
-    match ty {
-        TYPE_INT => {
-            let mut m = Mixed::of_type(TYPE_INT);
-            if val & S_PAYLOAD_IDX_MASK != 0 {
-                ensure_int_array(this);
-                m.w[0] = ints(this).get(payload_ndx) as u64;
-            } else {
-                m.w[0] = int_val as u64;
-            }
-            m
-        }
-        TYPE_BOOL => {
-            let mut m = Mixed::of_type(TYPE_BOOL);
-            *m.payload_mut() = (int_val != 0) as u8;
-            m
-        }
-        TYPE_FLOAT => {
-            ensure_int_array(this);
-            // type_punning<float>(int64): the low 4 bytes
-            let bits = ints(this).get(payload_ndx) as u64 as u32;
-            // Mixed(float): the null float (0x7fc000aa) becomes a null Mixed
-            if bits == 0x7fc0_00aa {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(TYPE_FLOAT);
-            m.payload_mut().cast::<u32>().write_unaligned(bits);
-            m
-        }
-        TYPE_DOUBLE => {
-            ensure_int_array(this);
-            let bits = ints(this).get(payload_ndx) as u64;
-            if bits == 0x7ff8_0000_0000_00aa {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(TYPE_DOUBLE);
-            m.w[0] = bits;
-            m
-        }
-        TYPE_STRING | TYPE_BINARY => {
-            ensure_string_array(this);
-            let s = array_string_get(strings(this), payload_ndx);
-            // Mixed(StringData) / Mixed(BinaryData): a null data pointer is null
-            if s.data.is_null() {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(ty);
-            m.w[0] = s.data as u64;
-            m.w[1] = s.size as u64;
-            m
-        }
-        TYPE_TIMESTAMP => {
-            ensure_int_pair_array(this);
-            payload_ndx <<= 1;
-            let seconds = int_pairs(this).get(payload_ndx);
-            let nanos = int_pairs(this).get(payload_ndx + 1) as i32;
-            // Timestamp(int64, int32) is never null
-            let mut m = Mixed::of_type(TYPE_TIMESTAMP);
-            let p = m.payload_mut();
-            p.cast::<i64>().write_unaligned(seconds);
-            p.add(L::Timestamp_m_nanoseconds).cast::<i32>().write_unaligned(nanos);
-            *p.add(L::Timestamp_m_is_null) = 0;
-            m
-        }
-        TYPE_OBJECT_ID => {
-            ensure_string_array(this);
-            let s = array_string_get(strings(this), payload_ndx);
-            let mut m = Mixed::of_type(TYPE_OBJECT_ID);
-            core::ptr::copy_nonoverlapping(s.data, m.payload_mut(), L::ObjectId_SIZE);
-            m
-        }
-        TYPE_DECIMAL => {
-            ensure_int_pair_array(this);
-            payload_ndx <<= 1;
-            let d = Decimal128 {
-                w: [
-                    int_pairs(this).get(payload_ndx) as u64,
-                    int_pairs(this).get(payload_ndx + 1) as u64,
-                ],
-            };
-            // Mixed(Decimal128): a null decimal is a null Mixed
-            if d.is_null() {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(TYPE_DECIMAL);
-            m.w = d.w;
-            m
-        }
-        TYPE_LINK => {
-            ensure_int_array(this);
-            let key = ints(this).get(payload_ndx);
-            // Mixed(ObjKey): ObjKey(-1) is null
-            if key == -1 {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(TYPE_LINK);
-            m.w[0] = key as u64;
-            m
-        }
-        TYPE_TYPED_LINK => {
-            ensure_int_pair_array(this);
-            payload_ndx <<= 1;
-            let table_key = int_pairs(this).get(payload_ndx) as u64 as u32;
-            let obj_key = int_pairs(this).get(payload_ndx + 1);
-            // Mixed(ObjLink): null unless both keys are valid
-            const TABLE_KEY_NULL: u32 = u32::MAX >> 1;
-            if !(table_key != TABLE_KEY_NULL && obj_key != -1) {
-                return Mixed::NULL;
-            }
-            let mut m = Mixed::of_type(TYPE_TYPED_LINK);
-            m.w[0] = obj_key as u64; // ObjLink::m_obj_key at 0
-            m.w[1] = table_key as u64; // ObjLink::m_table_key at 8
-            m
-        }
-        TYPE_UUID => {
-            ensure_string_array(this);
-            let s = array_string_get(strings(this), payload_ndx);
-            let mut m = Mixed::of_type(TYPE_UUID);
-            core::ptr::copy_nonoverlapping(s.data, m.payload_mut(), L::UUID_SIZE);
-            m
-        }
-        _ => {
-            if payload_index(val) == PAYLOAD_IDX_REF {
-                ensure_ref_array(this);
-                // Mixed(ref_type, CollectionType): m_type = type + 1
-                let mut m = Mixed::of_type(ty);
-                m.w[0] = refs(this).get(payload_ndx) as u64;
-                return m;
-            }
-            Mixed::NULL
-        }
-    }
-}
-
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZN5realm10ArrayMixed5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
-    composite(this).truncate(0);
-    ints(this).destroy();
-    int_pairs(this).destroy();
-    array_string_destroy(strings(this));
-    refs(this).destroy_deep();
-    let b = base(this);
-    b.set(PAYLOAD_IDX_INT, 0);
-    b.set(PAYLOAD_IDX_PAIR, 0);
-    b.set(PAYLOAD_IDX_STR, 0);
-    if b.size() > PAYLOAD_IDX_REF {
-        b.set(PAYLOAD_IDX_REF, 0);
-    }
-    if b.size() > PAYLOAD_IDX_KEY {
-        let r = b.get_as_ref(PAYLOAD_IDX_KEY);
-        if r != 0 {
-            destroy_ref(r, composite(this).alloc_ptr());
-            b.set(PAYLOAD_IDX_KEY, 0);
+    let leaf = Leaf::new(this);
+    let base = leaf.base();
+    // SAFETY: only this leaf refers to the arrays that are destroyed. As in C++, a
+    // payload array that is not attached is left alone.
+    unsafe {
+        leaf.composite().truncate(0); // Throws
+        leaf.ints().destroy();
+        leaf.int_pairs().destroy();
+        strings::destroy(leaf.strings());
+        leaf.refs().destroy_deep();
+        base.set(PAYLOAD_IDX_INT, 0); // Throws
+        base.set(PAYLOAD_IDX_PAIR, 0); // Throws
+        base.set(PAYLOAD_IDX_STR, 0); // Throws
+        if base.size() > PAYLOAD_IDX_REF {
+            base.set(PAYLOAD_IDX_REF, 0); // Throws
+        }
+        if base.size() > PAYLOAD_IDX_KEY {
+            let r#ref = base.get_as_ref(PAYLOAD_IDX_KEY);
+            if r#ref != 0 {
+                destroy_ref(r#ref, base.alloc_ptr());
+                base.set(PAYLOAD_IDX_KEY, 0); // Throws
+            }
         }
     }
 }
 
+/// # Safety
+/// As for [`set_null`].
 #[export_name = "_ZN5realm10ArrayMixed5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    erase_linked_payload(this, ndx, (true) as u32);
-    composite(this).erase(ndx);
-    if base(this).size() > PAYLOAD_IDX_KEY {
-        let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-        if r != 0 {
-            keys_from_ref!(keys, this, r);
-            keys.erase(ndx);
-        }
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract. The keys, if any, are as many as the elements.
+    unsafe {
+        erase_linked_payload(this, ndx, 1); // Throws
+        leaf.composite().erase(ndx); // Throws
+        leaf.with_keys(|keys| keys.erase(ndx)); // Throws
     }
 }
 
+/// # Safety
+/// `this` and `dst` must be attached and different `ArrayMixed`s, and `this` must have
+/// at least `ndx` elements.
 #[export_name = "_ZN5realm10ArrayMixed4moveERS0_m"]
 pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst: *mut u8, ndx: usize) {
-    let sz = composite(this).size();
-    let mut i = ndx;
-    let original_dst_size = composite(dst).size();
-    while i < sz {
-        let val = get_(this, i);
-        i += 1;
-        add(dst, val);
-    }
-    if base(this).size() > PAYLOAD_IDX_KEY {
-        let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-        if r != 0 {
-            ensure_keys(dst);
-            keys_from_ref!(keys, this, r);
-            let mut j = original_dst_size;
-            let mut k = ndx;
-            while k < sz {
-                set_key(dst, j, keys.get(k));
-                k += 1;
-                j += 1;
-            }
-            keys.truncate(ndx);
+    let leaf = Leaf::new(this);
+    // SAFETY: the elements are copied before they are removed. Nested collections now
+    // belong to `dst`, so they are not freed.
+    unsafe {
+        let size = leaf.composite().size();
+        let original_dst_size = Leaf::new(dst).composite().size();
+        for i in ndx..size {
+            add(dst, leaf.get(i)); // Throws
         }
+        leaf.with_keys(|keys| {
+            ensure_keys(dst); // Throws
+            for (to, from) in (original_dst_size..).zip(ndx..size) {
+                set_key(dst, to, keys.get(from)); // Throws
+            }
+            keys.truncate(ndx); // Throws
+        });
+        for i in (ndx..size).rev() {
+            erase_linked_payload(this, i, 0); // Throws
+        }
+        leaf.composite().truncate(ndx); // Throws
     }
-    while i > ndx {
-        i -= 1;
-        erase_linked_payload(this, i, (false) as u32);
-    }
-    composite(this).truncate(ndx);
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`. `end` must be `NPOS` or at most its size.
+/// A string or binary in `value` must be readable.
 #[export_name = "_ZNK5realm10ArrayMixed10find_firstENS_5MixedEmm"]
-pub unsafe extern "C-unwind" fn find_first(this: *const u8, value: Mixed, begin: usize, mut end: usize) -> usize {
-    if value.is_null() {
-        return composite(this).find_first(0, begin, end);
-    }
-    let ty = value.get_type();
-    if end == NPOS {
-        end = composite(this).size();
-    }
-    for i in begin..end {
-        if mixed_data_types_are_comparable(get_type_at(this, i), ty) {
-            let v = get_(this, i);
-            if mixed_compare(&v, &value) == 0 {
-                return i;
-            }
+pub unsafe extern "C-unwind" fn find_first(this: *const u8, value: Mixed, begin: usize, end: usize) -> usize {
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract.
+    unsafe {
+        if value.is_null() {
+            return leaf.composite().find_first(Word::NULL.0, begin, end);
         }
+        let end = if end == NPOS { leaf.composite().size() } else { end };
+        let is_match = |&i: &usize| {
+            data_types_are_comparable(leaf.word(i).data_type(), value.get_type())
+                && compare(&leaf.get(i), &value) == 0
+        };
+        (begin..end).find(is_match).unwrap_or(NPOS)
     }
-    NPOS
 }
 
+/// Create the keys if there are none. Returns whether there were.
+///
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZN5realm10ArrayMixed11ensure_keysEv"]
 pub unsafe extern "C-unwind" fn ensure_keys(this: *mut u8) -> bool {
-    let b = base(this);
-    if b.size() < PAYLOAD_IDX_KEY + 1 || b.get(PAYLOAD_IDX_KEY) == 0 {
-        let mut storage = stack_array(alloc(this));
+    let leaf = Leaf::new(this);
+    let base = leaf.base();
+    // SAFETY: same contract. The local array stays in place while its handle is used.
+    unsafe {
+        if base.size() > PAYLOAD_IDX_KEY && base.get(PAYLOAD_IDX_KEY) != 0 {
+            return true;
+        }
+        let mut storage = stack_array(base.alloc_ptr());
         let keys = storage.ptr();
-        keys.set_parent(as_parent(this), PAYLOAD_IDX_KEY);
-        keys.create_sized(TYPE_NORMAL, false, composite(this).size(), 0);
-        keys.update_parent();
-        return false;
+        keys.set_parent(leaf.as_parent(), PAYLOAD_IDX_KEY);
+        keys.create_sized(TYPE_NORMAL, false, leaf.composite().size(), 0); // Throws
+        keys.update_parent(); // Throws
+        false
     }
-    true
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed` with room for keys.
 #[export_name = "_ZNK5realm10ArrayMixed8find_keyEl"]
 pub unsafe extern "C" fn find_key(this: *const u8, key: i64) -> usize {
-    let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-    if r != 0 {
-        let mut storage = stack_array(alloc(this));
-        let keys = storage.ptr();
-        keys.init_from_ref(r);
-        return keys.find_first(key, 0, NPOS);
-    }
-    NPOS // realm::not_found
+    let mut found = NPOS; // realm::not_found
+    // SAFETY: same contract.
+    unsafe { Leaf::new(this).with_keys(|keys| found = keys.find_first(key, 0, NPOS)) };
+    found
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZN5realm10ArrayMixed7set_keyEml"]
 pub unsafe extern "C-unwind" fn set_key(this: *mut u8, ndx: usize, key: i64) {
-    let mut storage = stack_array(alloc(this));
-    let keys = storage.ptr();
-    ensure_array_accessor(this, keys.0, PAYLOAD_IDX_KEY);
-    while keys.size() <= ndx {
-        keys.add(0);
+    // SAFETY: same contract. The local array stays in place while its handle is used.
+    unsafe {
+        let mut storage = stack_array(Leaf::new(this).base().alloc_ptr());
+        let keys = storage.ptr();
+        ensure_array_accessor(this, keys.0, PAYLOAD_IDX_KEY); // Throws
+        while keys.size() <= ndx {
+            keys.add(0); // Throws
+        }
+        keys.set(ndx, key); // Throws
     }
-    keys.set(ndx, key);
 }
 
+/// The key of element `ndx`, or 0 if it has none.
+///
+/// # Safety
+/// `this` must be an attached `ArrayMixed` with room for keys.
 #[export_name = "_ZNK5realm10ArrayMixed7get_keyEm"]
 pub unsafe extern "C" fn get_key(this: *const u8, ndx: usize) -> i64 {
-    let mut storage = stack_array(alloc(this));
-    let keys = storage.ptr();
-    let r = base(this).get_as_ref(PAYLOAD_IDX_KEY);
-    if r != 0 {
-        keys.init_from_ref(r);
-        return if ndx < keys.size() { keys.get(ndx) } else { 0 };
+    let mut key = 0;
+    // SAFETY: same contract.
+    unsafe {
+        Leaf::new(this).with_keys(|keys| {
+            if ndx < keys.size() {
+                key = keys.get(ndx);
+            }
+        });
     }
-    0
+    key
 }
 
-/// `void ArrayMixed::verify() const` — `// TODO: Implement` upstream.
+/// `void ArrayMixed::verify() const`: `// TODO: Implement` upstream.
 #[export_name = "_ZNK5realm10ArrayMixed6verifyEv"]
 pub extern "C" fn verify(_this: *const u8) {}
 
+/// Attach `arr` to slot `ndx_in_parent`, with a new array if the slot is empty.
+///
+/// # Safety
+/// `this` must be an attached `ArrayMixed` with that slot. `arr` must be a constructed
+/// array with the same allocator.
 #[export_name = "_ZNK5realm10ArrayMixed21ensure_array_accessorERNS_5ArrayEm"]
 pub unsafe extern "C-unwind" fn ensure_array_accessor(this: *const u8, arr: *mut u8, ndx_in_parent: usize) {
-    let a = ArrayPtr(arr);
-    if !a.is_attached() {
-        let r = base(this).get_as_ref(ndx_in_parent);
-        a.set_parent(as_parent(this), ndx_in_parent);
-        if r != 0 {
-            a.init_from_ref(r);
+    let leaf = Leaf::new(this);
+    let array = ArrayPtr(arr);
+    // SAFETY: same contract.
+    unsafe {
+        if array.is_attached() {
+            return;
+        }
+        let r#ref = leaf.base().get_as_ref(ndx_in_parent);
+        array.set_parent(leaf.as_parent(), ndx_in_parent);
+        if r#ref != 0 {
+            array.init_from_ref(r#ref);
         } else {
-            a.create_sized(
-                if ndx_in_parent == PAYLOAD_IDX_REF { TYPE_HAS_REFS } else { TYPE_NORMAL },
-                false,
-                0,
-                0,
-            );
-            a.update_parent();
+            let r#type = if ndx_in_parent == PAYLOAD_IDX_REF { TYPE_HAS_REFS } else { TYPE_NORMAL };
+            array.create_sized(r#type, false, 0, 0); // Throws
+            array.update_parent(); // Throws
         }
     }
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZNK5realm10ArrayMixed16ensure_int_arrayEv"]
 pub unsafe extern "C-unwind" fn ensure_int_array(this: *const u8) {
-    ensure_array_accessor(this, ints(this).0, PAYLOAD_IDX_INT);
+    // SAFETY: same contract.
+    unsafe { ensure_array_accessor(this, Leaf::new(this).ints().0, PAYLOAD_IDX_INT) } // Throws
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZNK5realm10ArrayMixed21ensure_int_pair_arrayEv"]
 pub unsafe extern "C-unwind" fn ensure_int_pair_array(this: *const u8) {
-    ensure_array_accessor(this, int_pairs(this).0, PAYLOAD_IDX_PAIR);
+    // SAFETY: same contract.
+    unsafe { ensure_array_accessor(this, Leaf::new(this).int_pairs().0, PAYLOAD_IDX_PAIR) } // Throws
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZNK5realm10ArrayMixed19ensure_string_arrayEv"]
 pub unsafe extern "C-unwind" fn ensure_string_array(this: *const u8) {
-    let s = strings(this);
-    // ArrayString::is_attached() → m_arr->is_attached()
-    if !strings_arr(this).is_attached() {
-        let r = base(this).get_as_ref(PAYLOAD_IDX_STR);
-        // ArrayString::set_parent → m_arr->set_parent
-        strings_arr(this).set_parent(as_parent(this), PAYLOAD_IDX_STR);
-        if r != 0 {
-            // ArrayString::init_from_ref (inline)
-            let sa = *(s.add(L::ArrayString_m_alloc) as *const *const u8);
-            array_string_init_from_mem(s, MemRef { addr: translate(sa, r), r#ref: r });
+    let leaf = Leaf::new(this);
+    // SAFETY: `m_arr` always points to the array of a constructed `ArrayString`.
+    // `create` can change it, so it is read again.
+    unsafe {
+        let array = || ArrayPtr(*leaf.strings().add(L::ArrayString_m_arr).cast::<*mut u8>());
+        if array().is_attached() {
+            return;
+        }
+        let r#ref = leaf.base().get_as_ref(PAYLOAD_IDX_STR);
+        array().set_parent(leaf.as_parent(), PAYLOAD_IDX_STR);
+        if r#ref != 0 {
+            strings::init_from_ref(leaf.strings(), r#ref);
         } else {
-            array_string_create(s);
-            // ArrayString::update_parent → m_arr->update_parent (m_arr may
-            // have changed in create)
-            strings_arr(this).update_parent();
+            strings::create(leaf.strings()); // Throws
+            array().update_parent(); // Throws
         }
     }
 }
 
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZNK5realm10ArrayMixed16ensure_ref_arrayEv"]
 pub unsafe extern "C-unwind" fn ensure_ref_array(this: *const u8) {
-    while base(this).size() < PAYLOAD_IDX_REF + 1 {
-        base(this).add(0);
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract. Old files have leaves without this slot.
+    unsafe {
+        while leaf.base().size() <= PAYLOAD_IDX_REF {
+            leaf.base().add(0); // Throws
+        }
+        ensure_array_accessor(this, leaf.refs().0, PAYLOAD_IDX_REF); // Throws
     }
-    ensure_array_accessor(this, refs(this).0, PAYLOAD_IDX_REF);
 }
 
+/// Make the element that refers to `old_ndx` of a payload array refer to `new_ndx`.
+///
+/// # Safety
+/// `this` must be an attached `ArrayMixed`.
 #[export_name = "_ZN5realm10ArrayMixed13replace_indexEmmm"]
-pub unsafe extern "C-unwind" fn replace_index(this: *mut u8, old_ndx: usize, new_ndx: usize, payload_arr_index: usize) {
-    if old_ndx != new_ndx {
-        let c = composite(this);
-        let sz = c.size();
-        for i in 0..sz {
-            let val = c.get(i);
-            if payload_index(val) == payload_arr_index && (val >> S_DATA_SHIFT) == old_ndx as i64 {
-                c.set(i, (new_ndx << S_DATA_SHIFT) as i64 | (val & 0xff));
+pub unsafe extern "C-unwind" fn replace_index(
+    this: *mut u8,
+    old_ndx: usize,
+    new_ndx: usize,
+    payload_arr_index: usize,
+) {
+    if old_ndx == new_ndx {
+        return;
+    }
+    let leaf = Leaf::new(this);
+    // SAFETY: same contract.
+    unsafe {
+        for i in 0..leaf.composite().size() {
+            let word = leaf.word(i);
+            if word.payload() == payload_arr_index && word.index() == old_ndx {
+                leaf.composite().set(i, word.with_index(new_ndx).0); // Throws
                 return;
             }
         }
     }
 }
 
+/// Remove the payload of element `ndx`, but not the element. A nested collection is
+/// freed only if `free_linked_arrays` is set.
+///
+/// # Safety
+/// As for [`set_null`].
 #[export_name = "_ZN5realm10ArrayMixed20erase_linked_payloadEmb"]
 pub unsafe extern "C-unwind" fn erase_linked_payload(this: *mut u8, ndx: usize, free_linked_arrays: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let free_linked_arrays: bool = free_linked_arrays as u8 != 0;
-    let val = composite(this).get(ndx);
-    let payload_arr_index = payload_index(val);
-
-    if payload_arr_index == 0 {
-        return;
-    }
-    let mut erase_ndx = (val >> S_DATA_SHIFT) as usize;
-    // Clean up current value by moving last over
-    match payload_arr_index {
-        PAYLOAD_IDX_INT => {
-            ensure_int_array(this);
-            let m = ints(this);
-            let last_ndx = m.size() - 1;
-            if erase_ndx != last_ndx {
-                m.set(erase_ndx, m.get(last_ndx));
-                replace_index(this, last_ndx, erase_ndx, payload_arr_index);
+    let leaf = Leaf::new(this);
+    // SAFETY: a word with a payload refers to an element of that array, and no other
+    // word refers to it.
+    unsafe {
+        let word = leaf.word(ndx);
+        let (payload, erase_ndx) = (word.payload(), word.index());
+        // Clean up current value by moving last over
+        match payload {
+            PAYLOAD_IDX_INT => {
+                ensure_int_array(this); // Throws
+                leaf.swap_remove(leaf.ints(), payload, erase_ndx); // Throws
             }
-            m.erase(last_ndx);
-        }
-        PAYLOAD_IDX_STR => {
-            ensure_string_array(this);
-            let s = strings(this);
-            let last_ndx = strings_size(this) - 1;
-            if erase_ndx != last_ndx {
-                let tmp = array_string_get(s, last_ndx);
-                // std::string tmp_val(tmp.data(), tmp.size()); a copy, because
-                // set() may reallocate the leaf tmp points into. The copy's
-                // data pointer is never null, even when empty.
-                let mut tmp_val: Vec<u8> = Vec::with_capacity(tmp.size.max(1));
-                if tmp.size > 0 {
-                    tmp_val.extend_from_slice(core::slice::from_raw_parts(tmp.data, tmp.size));
+            PAYLOAD_IDX_STR => {
+                ensure_string_array(this); // Throws
+                let last_ndx = strings::size(leaf.strings()) - 1;
+                if erase_ndx != last_ndx {
+                    // A copy, because `set` can move the node that the string is in.
+                    // It is never null, even when empty.
+                    let last = strings::get(leaf.strings(), last_ndx).as_bytes().unwrap_or_default().to_vec();
+                    strings::set(leaf.strings(), erase_ndx, string_of(&last)); // Throws
+                    replace_index(this, last_ndx, erase_ndx, payload); // Throws
                 }
-                array_string_set(s, erase_ndx, StringData { data: tmp_val.as_ptr(), size: tmp_val.len() });
-                replace_index(this, last_ndx, erase_ndx, payload_arr_index);
+                strings::erase(leaf.strings(), last_ndx); // Throws
             }
-            array_string_erase(s, last_ndx);
+            PAYLOAD_IDX_PAIR => {
+                ensure_int_pair_array(this); // Throws
+                let pairs = leaf.int_pairs();
+                let last_ndx = pairs.size() / 2 - 1;
+                if erase_ndx != last_ndx {
+                    pairs.set(erase_ndx * 2, pairs.get(last_ndx * 2)); // Throws
+                    pairs.set(erase_ndx * 2 + 1, pairs.get(last_ndx * 2 + 1)); // Throws
+                    replace_index(this, last_ndx, erase_ndx, payload); // Throws
+                }
+                pairs.truncate(last_ndx * 2); // Throws
+            }
+            PAYLOAD_IDX_REF => {
+                ensure_ref_array(this); // Throws
+                let old_ref = leaf.refs().get(erase_ndx) as usize;
+                leaf.swap_remove(leaf.refs(), payload, erase_ndx); // Throws
+                if old_ref != 0 && free_linked_arrays {
+                    destroy_deep_ref(old_ref, leaf.base().alloc_ptr());
+                }
+            }
+            _ => {}
         }
-        PAYLOAD_IDX_PAIR => {
-            ensure_int_pair_array(this);
-            let m = int_pairs(this);
-            let last_ndx = m.size() - 2;
-            erase_ndx <<= 1;
-            if erase_ndx != last_ndx {
-                m.set(erase_ndx, m.get(last_ndx));
-                m.set(erase_ndx + 1, m.get(last_ndx + 1));
-                replace_index(this, last_ndx >> 1, erase_ndx >> 1, payload_arr_index);
-            }
-            m.truncate(last_ndx);
-        }
-        PAYLOAD_IDX_REF => {
-            ensure_ref_array(this);
-            let m = refs(this);
-            let last_ndx = m.size() - 1;
-            let old_ref = m.get(erase_ndx) as usize;
-            if erase_ndx != last_ndx {
-                m.set(erase_ndx, m.get(last_ndx));
-                replace_index(this, last_ndx, erase_ndx, payload_arr_index);
-            }
-            m.erase(last_ndx);
-            if old_ref != 0 && free_linked_arrays {
-                destroy_deep_ref(old_ref, composite(this).alloc_ptr());
-            }
-        }
-        _ => {}
     }
 }
 
+/// `int64_t ArrayMixed::store(const Mixed&)`
+///
+/// # Safety
+/// As for [`add`]. `value` must point to a `Mixed` that is not null.
 #[export_name = "_ZN5realm10ArrayMixed5storeERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn store(this: *mut u8, value: *const Mixed) -> i64 {
-    let value = &*value;
-    let ty = value.get_type();
-    let p = value.payload();
-    let idx = |ndx: usize, payload: usize| ((ndx << S_DATA_SHIFT) as i64) | ((payload as i64) << S_PAYLOAD_IDX_SHIFT);
-    let val: i64 = match ty {
-        TYPE_INT => {
-            let int_val = value.int_val();
-            if i32::MIN as i64 <= int_val && int_val <= i32::MAX as i64 {
-                ((int_val as u64) << S_DATA_SHIFT) as i64
-            } else {
-                ensure_int_array(this);
-                let ndx = ints(this).size();
-                ints(this).add(int_val);
-                idx(ndx, PAYLOAD_IDX_INT)
-            }
-        }
-        TYPE_BOOL => ((*p != 0) as i64) << S_DATA_SHIFT,
-        TYPE_FLOAT => {
-            ensure_int_array(this);
-            let ndx = ints(this).size();
-            // type_punning<int64_t>(float): upper 4 bytes zero
-            ints(this).add(p.cast::<u32>().read_unaligned() as i64);
-            idx(ndx, PAYLOAD_IDX_INT)
-        }
-        TYPE_DOUBLE => {
-            ensure_int_array(this);
-            let ndx = ints(this).size();
-            ints(this).add(value.w[0] as i64);
-            idx(ndx, PAYLOAD_IDX_INT)
-        }
-        TYPE_STRING | TYPE_BINARY => {
-            ensure_string_array(this);
-            let ndx = strings_size(this);
-            let sd = StringData { data: value.w[0] as *const u8, size: value.w[1] as usize };
-            array_string_add(strings(this), sd);
-            idx(ndx, PAYLOAD_IDX_STR)
-        }
-        TYPE_TIMESTAMP => {
-            ensure_int_pair_array(this);
-            let ndx = int_pairs(this).size() / 2;
-            let seconds = p.cast::<i64>().read_unaligned();
-            let nanos = p.add(L::Timestamp_m_nanoseconds).cast::<i32>().read_unaligned();
-            int_pairs(this).add(seconds);
-            int_pairs(this).add(nanos as i64);
-            idx(ndx, PAYLOAD_IDX_PAIR)
-        }
-        TYPE_OBJECT_ID => {
-            ensure_string_array(this);
-            let ndx = strings_size(this);
-            let mut buffer = [0u8; L::ObjectId_SIZE];
-            core::ptr::copy_nonoverlapping(p, buffer.as_mut_ptr(), L::ObjectId_SIZE);
-            array_string_add(strings(this), StringData { data: buffer.as_ptr(), size: L::ObjectId_SIZE });
-            idx(ndx, PAYLOAD_IDX_STR)
-        }
-        TYPE_DECIMAL => {
-            ensure_int_pair_array(this);
-            let ndx = int_pairs(this).size() / 2;
-            int_pairs(this).add(value.w[0] as i64);
-            int_pairs(this).add(value.w[1] as i64);
-            idx(ndx, PAYLOAD_IDX_PAIR)
-        }
-        TYPE_LINK => {
-            ensure_int_array(this);
-            let ndx = ints(this).size();
-            ints(this).add(value.int_val());
-            idx(ndx, PAYLOAD_IDX_INT)
-        }
-        TYPE_TYPED_LINK => {
-            ensure_int_pair_array(this);
-            let ndx = int_pairs(this).size() / 2;
-            let obj_key = value.w[0] as i64; // m_obj_key at 0
-            let table_key = value.w[1] as u32; // m_table_key at 8
-            int_pairs(this).add(table_key as i64);
-            int_pairs(this).add(obj_key);
-            idx(ndx, PAYLOAD_IDX_PAIR)
-        }
-        TYPE_UUID => {
-            ensure_string_array(this);
-            let ndx = strings_size(this);
-            let mut bytes = [0u8; L::UUID_SIZE];
-            core::ptr::copy_nonoverlapping(p, bytes.as_mut_ptr(), L::UUID_SIZE);
-            array_string_add(strings(this), StringData { data: bytes.as_ptr(), size: L::UUID_SIZE });
-            idx(ndx, PAYLOAD_IDX_STR)
-        }
-        _ => {
-            // type_List or type_Dictionary
-            ensure_ref_array(this);
-            let ndx = refs(this).size();
-            refs(this).add(value.int_val()); // get_ref()
-            idx(ndx, PAYLOAD_IDX_REF)
-        }
-    };
-    val.wrapping_add(ty as i64 + 1)
+    // SAFETY: same contract.
+    unsafe { Leaf::new(this).store(&*value).0 } // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -859,6 +892,7 @@ pub mod array_ref {
 
     #[repr(transparent)]
     pub struct Slot(*const u8);
+    // SAFETY: a slot is a constant that nothing writes to.
     unsafe impl Sync for Slot {}
 
     extern "C" {
@@ -894,15 +928,21 @@ pub mod array_ref {
     pub extern "C" fn dtor_d2(_this: *mut u8) {}
     #[export_name = "_ZN5realm8ArrayRefD1Ev"]
     pub extern "C" fn dtor_d1(_this: *mut u8) {}
+    /// # Safety
+    /// `this` must be an `ArrayRef` from `operator new` that is not used again.
     #[export_name = "_ZN5realm8ArrayRefD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        operator_delete_sized(this, L::ArrayRef_SIZE);
+        // SAFETY: same contract.
+        unsafe { operator_delete_sized(this, L::ArrayRef_SIZE) };
     }
     #[export_name = "_ZThn56_N5realm8ArrayRefD1Ev"]
     pub extern "C" fn thunk56_d1(_this: *mut u8) {}
+    /// # Safety
+    /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
     #[export_name = "_ZThn56_N5realm8ArrayRefD0Ev"]
     pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-        dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE));
+        // SAFETY: the subobject is this far into the object.
+        unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
     }
 
     #[export_name = "_ZTSN5realm8ArrayRefE"]

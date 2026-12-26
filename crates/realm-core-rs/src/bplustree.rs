@@ -152,7 +152,7 @@ unsafe fn n_is_compact(n: *mut u8) -> bool {
     vcall!(n, V_IS_COMPACT, fn() -> bool,)
 }
 #[inline]
-unsafe fn n_get_ref(n: *mut u8) -> usize {
+pub(crate) unsafe fn n_get_ref(n: *mut u8) -> usize {
     vcall!(n, V_GET_REF, fn() -> usize,)
 }
 #[inline]
@@ -160,7 +160,7 @@ unsafe fn n_init_from_ref(n: *mut u8, r: usize) {
     vcall!(n, V_INIT_FROM_REF, fn(usize), r)
 }
 #[inline]
-unsafe fn n_bp_set_parent(n: *mut u8, p: *mut u8, ndx: usize) {
+pub(crate) unsafe fn n_bp_set_parent(n: *mut u8, p: *mut u8, ndx: usize) {
     vcall!(n, V_BP_SET_PARENT, fn(*mut u8, usize), p, ndx)
 }
 #[inline]
@@ -168,7 +168,7 @@ unsafe fn n_update_parent(n: *mut u8) {
     vcall!(n, V_UPDATE_PARENT, fn(),)
 }
 #[inline]
-unsafe fn n_get_node_size(n: *mut u8) -> usize {
+pub(crate) unsafe fn n_get_node_size(n: *mut u8) -> usize {
     vcall!(n, V_GET_NODE_SIZE, fn() -> usize,)
 }
 #[inline]
