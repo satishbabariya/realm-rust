@@ -29,16 +29,16 @@ use core::ptr::null;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StringData {
-    data: *const u8,
-    size: usize,
+    pub(crate) data: *const u8,
+    pub(crate) size: usize,
 }
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TableRef {
-    table: *mut u8,
-    version: u64,
+    pub(crate) table: *mut u8,
+    pub(crate) version: u64,
 }
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::TableRef_SIZE);
 impl TableRef {

@@ -35,6 +35,7 @@
 mod config;
 mod coordinator;
 mod key_path;
+pub(crate) use config::{realm_config_copy_c1, realm_config_d1};
 pub(crate) use key_path::{create_key_path_array_key, kpa_destroy};
 mod schema;
 pub(crate) mod writes;
@@ -50,15 +51,15 @@ core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax
 // ---------------------------------------------------------------------------
 
 const R_WEAK: usize = 0x00;
-const R_COORD: usize = 0x10;
+pub(crate) const R_COORD: usize = 0x10;
 const R_CONFIG: usize = 0x20;
 const R_FROZEN: usize = 0x168;
 const R_FROZEN_ENGAGED: usize = 0x178;
 const R_SCHED: usize = 0x180;
 const R_AUTO_REFRESH: usize = 0x190;
-const R_TR: usize = 0x198;
+pub(crate) const R_TR: usize = 0x198;
 const R_SCHEMA_VERSION: usize = 0x1a8;
-const R_SCHEMA: usize = 0x1b0;
+pub(crate) const R_SCHEMA: usize = 0x1b0;
 const R_NEW_SCHEMA: usize = 0x1c8;
 const R_NEW_SCHEMA_ENGAGED: usize = 0x1e0;
 const R_SCHEMA_TV: usize = 0x1e8;
@@ -73,7 +74,7 @@ const R_NOTIFY_ONLY: usize = 0x280;
 const R_RUNNING_COMPLETIONS: usize = 0x288;
 const R_BARRIER: usize = 0x290;
 const R_EXC_HANDLER: usize = 0x298;
-const R_BINDING: usize = 0x2a0;
+pub(crate) const R_BINDING: usize = 0x2a0;
 const REALM_SIZE: usize = 0x2a8;
 const _: () = assert!(R_BINDING + 8 == REALM_SIZE && R_CONFIG + CONFIG_SIZE == R_FROZEN);
 
@@ -171,8 +172,8 @@ const _: () = assert!(core::mem::size_of::<StringData>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VersionId {
-    version: u64,
-    index: u64,
+    pub(crate) version: u64,
+    pub(crate) index: u64,
 }
 const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 
@@ -180,17 +181,17 @@ const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OptVersionId {
-    version: u64,
-    index: u64,
-    engaged: u64,
+    pub(crate) version: u64,
+    pub(crate) index: u64,
+    pub(crate) engaged: u64,
 }
 const _: () = assert!(core::mem::size_of::<OptVersionId>() == 24);
 
 /// `std::optional<DB::version_type>` returned in `rax:rdx`.
 #[repr(C)]
 pub struct OptVersion {
-    value: u64,
-    engaged: u64,
+    pub(crate) value: u64,
+    pub(crate) engaged: u64,
 }
 const _: () = assert!(core::mem::size_of::<OptVersion>() == 16);
 
@@ -399,7 +400,7 @@ unsafe fn immutable(r: *const u8) -> bool {
 }
 /// `bool is_closed() const { return !m_transaction && !m_coordinator; }`
 #[inline(always)]
-unsafe fn is_closed(r: *const u8) -> bool {
+pub(crate) unsafe fn is_closed(r: *const u8) -> bool {
     tr(r).is_null() && coord(r).is_null()
 }
 #[inline(always)]

@@ -23720,10 +23720,8 @@ static void c_api_object_checks()
         std::printf("    did_create %d\n", int(did));
         obj_case("create_with_pk 2", [&] { return realm_object_create_with_primary_key(r, tp, I(2)); });
         obj_case("create_with_pk 1 exists", [&] { return realm_object_create_with_primary_key(r, tp, I(1)); });
-        obj_case("create_with_pk S exists", [&] {
-            realm_object_create_with_primary_key(r, ts, Sv("a string key"));
-            return realm_object_create_with_primary_key(r, ts, Sv("a string key"));
-        });
+        obj_case("create_with_pk S first", [&] { return realm_object_create_with_primary_key(r, ts, Sv("a string key")); });
+        obj_case("create_with_pk S exists", [&] { return realm_object_create_with_primary_key(r, ts, Sv("a string key")); });
         obj_case("create_with_pk N null", [&] { return realm_object_create_with_primary_key(r, tn, nul); });
         obj_case("create_with_pk on B", [&] { return realm_object_create_with_primary_key(r, tb, I(3)); });
         obj_case("create_with_pk bad table", [&] { return realm_object_create_with_primary_key(r, 12345, I(3)); });
@@ -23906,7 +23904,8 @@ static void c_api_object_checks()
         auto* gs = static_cast<realm_set_t*>(coll("get_set st", realm_get_set(p1, col("st"))));
         if (gs) {
             bool ins = false;
-            std::printf("    insert: rc %d inserted %d\n", int(realm_set_insert(gs, I(9), nullptr, &ins)), int(ins));
+            bool ins_rc = realm_set_insert(gs, I(9), nullptr, &ins);
+            std::printf("    insert: rc %d inserted %d\n", int(ins_rc), int(ins));
             size_t n = 0;
             realm_set_size(gs, &n);
             std::printf("    size %zu frozen %d\n", n, int(realm_is_frozen(gs)));
@@ -24162,6 +24161,313 @@ static void cn_on_dict(void* ud, const realm_dictionary_changes_t* c)
     g_cn_log += "        clone: " + cn_dict(copy) + " allocs " + a + "\n";
     std::string r = cn_nested_sample([&] { realm_release(copy); });
     g_cn_log += "        release allocs " + r + "\n";
+}
+
+// c_api/realm.cpp: open, versions, transactions, the binding context's
+// callback registries (changed / refresh tokens), freeze, compact, convert,
+// remove_table, native pointers, delete_files and thread-safe references.
+static int g_rcb_calls[4];
+static void rcb_changed(void* ud)
+{
+    int i = *static_cast<int*>(ud);
+    ++g_rcb_calls[i];
+    std::printf("      changed cb %d\n", i);
+}
+static void rcb_free(void* ud)
+{
+    std::printf("      free userdata %d\n", *static_cast<int*>(ud));
+}
+static void rcb_begin_write(void* ud)
+{
+    std::printf("      begin_write cb %d\n", *static_cast<int*>(ud));
+}
+static void rcb_commit(void* ud, bool error, const char* msg)
+{
+    std::printf("      commit cb %d error %d msg %s\n", *static_cast<int*>(ud), int(error), msg ? msg : "(null)");
+}
+static void c_api_realm_checks()
+{
+    using namespace realm;
+    std::printf("c_api realm:\n");
+    char tmpl[] = "/tmp/rcrXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    // Messages can name the temporary directory, which differs per run.
+    auto last_error = [&dir](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::string m = err.message ? err.message : "(null)";
+            for (size_t pos; (pos = m.find(dir)) != std::string::npos;)
+                m.replace(pos, dir.size(), "DIR");
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), m.c_str());
+            realm_clear_last_error();
+        }
+    };
+    RealmConfig cfg;
+    cfg.path = dir + "/cr.realm";
+    cfg.schema = Schema{
+        {"A", {{"id", PropertyType::Int, Property::IsPrimary{true}}, {"v", PropertyType::Int}}},
+        {"B", {{"x", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    {
+        auto holder = Realm::get_shared_realm(cfg);
+        holder->begin_transaction();
+        holder->read_group().get_table("class_A")->create_object_with_primary_key(1).set("v", 10);
+        holder->commit_transaction();
+
+        std::printf("    library %s\n", realm_get_library_version());
+        int maj = -1, min = -1, pat = -1;
+        const char* extra = "unset";
+        realm_get_library_version_numbers(&maj, &min, &pat, &extra);
+        std::printf("    numbers %d.%d.%d extra \"%s\"\n", maj, min, pat, extra);
+
+        realm_config_t* c = realm_config_new();
+        realm_config_set_path(c, cfg.path.c_str());
+        realm_scheduler_t sw{util::Scheduler::make_dummy()};
+        realm_config_set_scheduler(c, &sw);
+        realm_config_set_automatic_change_notifications(c, false);
+        alloc_begin();
+        realm_t* r = realm_open(c);
+        alloc_end("open");
+        std::printf("    open: %d\n", r != nullptr);
+        last_error("open");
+        realm_config_t* bad_cfg = realm_config_new();
+        realm_config_set_path(bad_cfg, "/nonexistent-dir/x/y.realm");
+        realm_config_set_scheduler(bad_cfg, &sw);
+        realm_t* bad = realm_open(bad_cfg);
+        std::printf("    open bad path: %d\n", bad != nullptr);
+        last_error("open bad");
+        realm_release(bad_cfg);
+
+        bool found = false;
+        realm_version_id_t vid{99, 99};
+        bool rc = realm_get_version_id(r, &found, &vid);
+        std::printf("    version id (no txn): rc %d found %d %llu/%llu\n", int(rc), int(found),
+                    (unsigned long long)vid.version, (unsigned long long)vid.index);
+        rc = realm_begin_read(r);
+        std::printf("    begin_read rc %d\n", int(rc));
+        rc = realm_get_version_id(r, &found, &vid);
+        std::printf("    version id: rc %d found %d %llu\n", int(rc), int(found), (unsigned long long)vid.version);
+        rc = realm_get_version_id(r, nullptr, nullptr);
+        uint64_t nv = 0;
+        bool rc2 = realm_get_num_versions(r, &nv);
+        std::printf("    null outs rc %d; num versions rc %d %llu\n", int(rc), int(rc2), (unsigned long long)nv);
+        std::printf("    closed %d writable %d frozen %d\n", int(realm_is_closed(r)), int(realm_is_writable(r)),
+                    int(realm_is_frozen(r)));
+
+        // Changed callbacks: three registered, the middle one released.
+        static int ids[4] = {0, 1, 2, 3};
+        alloc_begin();
+        realm_callback_token_t* t0 = realm_add_realm_changed_callback(r, rcb_changed, &ids[0], rcb_free);
+        alloc_end("changed cb 0 (creates binding context)");
+        alloc_begin();
+        realm_callback_token_t* t1 = realm_add_realm_changed_callback(r, rcb_changed, &ids[1], rcb_free);
+        alloc_end("changed cb 1");
+        realm_callback_token_t* t2 = realm_add_realm_changed_callback(r, rcb_changed, &ids[2], nullptr);
+        std::printf("    tokens %d%d%d\n", t0 != nullptr, t1 != nullptr, t2 != nullptr);
+        alloc_begin();
+        realm_release(t1);
+        alloc_end("release changed cb 1");
+
+        // A newer version from the other Realm, then a refresh callback.
+        holder->begin_transaction();
+        holder->read_group().get_table("class_A")->create_object_with_primary_key(2).set("v", 20);
+        holder->commit_transaction();
+        alloc_begin();
+        realm_refresh_callback_token_t* rt = realm_add_realm_refresh_callback(r, rcb_changed, &ids[3], rcb_free);
+        alloc_end("refresh cb");
+        std::printf("    refresh token %d\n", rt != nullptr);
+        bool did = false;
+        rc = realm_refresh(r, &did);
+        std::printf("    refresh rc %d did %d calls %d %d %d %d\n", int(rc), int(did), g_rcb_calls[0], g_rcb_calls[1],
+                    g_rcb_calls[2], g_rcb_calls[3]);
+        realm_refresh_callback_token_t* rt2 = realm_add_realm_refresh_callback(r, rcb_changed, &ids[3], rcb_free);
+        std::printf("    refresh token when current %d\n", rt2 != nullptr);
+        if (rt)
+            realm_release(rt);
+        if (rt2)
+            realm_release(rt2);
+
+        // Writes.
+        rc = realm_begin_write(r);
+        std::printf("    begin_write rc %d writable %d\n", int(rc), int(realm_is_writable(r)));
+        rc = realm_begin_write(r);
+        std::printf("    begin_write again rc %d\n", int(rc));
+        last_error("begin_write again");
+        r->get()->read_group().get_table("class_A")->create_object_with_primary_key(3);
+        rc = realm_rollback(r);
+        std::printf("    rollback rc %d writable %d\n", int(rc), int(realm_is_writable(r)));
+        rc = realm_rollback(r);
+        std::printf("    rollback again rc %d\n", int(rc));
+        last_error("rollback again");
+        rc = realm_commit(r);
+        std::printf("    commit outside txn rc %d\n", int(rc));
+        last_error("commit outside");
+        rc = realm_begin_write(r);
+        r->get()->read_group().get_table("class_A")->create_object_with_primary_key(4);
+        alloc_begin();
+        rc = realm_commit(r);
+        alloc_end("commit");
+        std::printf("    commit rc %d calls %d %d %d\n", int(rc), g_rcb_calls[0], g_rcb_calls[1], g_rcb_calls[2]);
+
+        // remove_table.
+        bool deleted = true;
+        rc = realm_remove_table(r, "class_A", &deleted);
+        std::printf("    remove_table A outside txn rc %d deleted %d\n", int(rc), int(deleted));
+        last_error("remove A outside");
+        realm_begin_write(r);
+        deleted = true;
+        rc = realm_remove_table(r, "A", &deleted);
+        std::printf("    remove_table schema A rc %d deleted %d\n", int(rc), int(deleted));
+        last_error("remove schema A");
+        deleted = true;
+        rc = realm_remove_table(r, "Nope", &deleted);
+        std::printf("    remove_table Nope rc %d deleted %d\n", int(rc), int(deleted));
+        r->get()->read_group().add_table("class_Extra");
+        deleted = false;
+        alloc_begin();
+        rc = realm_remove_table(r, "Extra", &deleted);
+        alloc_end("remove Extra");
+        std::printf("    remove_table Extra rc %d deleted %d has %d\n", int(rc), int(deleted),
+                    int(r->get()->read_group().has_table("class_Extra")));
+        last_error("remove Extra");
+        realm_rollback(r);
+
+        // Async writes on a scheduler that never runs anything.
+        unsigned id = 77;
+        alloc_begin();
+        rc = realm_async_begin_write(r, rcb_begin_write, &ids[0], rcb_free, false, &id);
+        alloc_end("async begin");
+        std::printf("    async begin rc %d id %u writable %d\n", int(rc), id, int(realm_is_writable(r)));
+        last_error("async begin");
+        bool cancelled = false;
+        rc = realm_async_cancel(r, id, &cancelled);
+        std::printf("    async cancel rc %d cancelled %d\n", int(rc), int(cancelled));
+        rc = realm_async_cancel(r, 12345, &cancelled);
+        std::printf("    async cancel unknown rc %d cancelled %d\n", int(rc), int(cancelled));
+        id = 77;
+        rc = realm_async_commit(r, rcb_commit, &ids[1], rcb_free, true, &id);
+        std::printf("    async commit outside txn rc %d id %u\n", int(rc), id);
+        last_error("async commit outside");
+
+        // Freeze.
+        alloc_begin();
+        realm_t* fr = realm_freeze(r);
+        alloc_end("freeze");
+        std::printf("    freeze %d frozen %d equals %d%d\n", fr != nullptr, fr ? int(realm_is_frozen(fr)) : -1,
+                    int(realm_equals(r, r)), fr ? int(realm_equals(r, fr)) : -1);
+        if (fr) {
+            auto* frt = realm_add_realm_refresh_callback(fr, rcb_changed, &ids[3], rcb_free);
+            std::printf("    frozen refresh token %d\n", frt != nullptr);
+            bool fw = realm_begin_write(fr);
+            std::printf("    frozen begin_write rc %d\n", int(fw));
+            last_error("frozen begin_write");
+            realm_release(fr);
+        }
+        realm_t* cl = static_cast<realm_t*>(realm_clone(r));
+        std::printf("    clone equals %d\n", int(realm_equals(r, cl)));
+        realm_release(cl);
+
+        // Native pointers.
+        SharedRealm sp;
+        _realm_get_native_ptr(r, &sp, sizeof(sp));
+        long uc = sp.use_count();
+        _realm_get_native_ptr(r, &sp, sizeof(sp));
+        std::printf("    native: same %d use %ld again %ld\n", int(sp == *r), uc, sp.use_count());
+        realm_t* nr = _realm_from_native_ptr(&sp, sizeof(sp));
+        std::printf("    from native equals %d use %ld\n", int(realm_equals(r, nr)), sp.use_count());
+        realm_release(nr);
+        sp.reset();
+
+        // Thread-safe references.
+        auto* tsr = realm_create_thread_safe_reference(r);
+        alloc_begin();
+        realm_t* tr = realm_from_thread_safe_reference(tsr, &sw);
+        alloc_end("from tsr");
+        std::printf("    from tsr %d equals %d\n", tr != nullptr, tr ? int(realm_equals(r, tr)) : -1);
+        last_error("from tsr");
+        if (tr)
+            realm_release(tr);
+        realm_release(tsr);
+        realm_t* nt = realm_from_thread_safe_reference(nullptr, nullptr);
+        std::printf("    null tsr %d\n", nt != nullptr);
+        last_error("null tsr");
+        realm_begin_read(r);
+        realm_object_t* o = realm_get_object(r, r->get()->read_group().get_table("class_A")->get_key().value,
+                                             r->get()->read_group().get_table("class_A")->get_object_with_primary_key(1).get_key().value);
+        auto* otsr = o ? realm_create_thread_safe_reference(o) : nullptr;
+        nt = realm_from_thread_safe_reference(otsr, &sw);
+        std::printf("    object tsr %d %d\n", otsr != nullptr, nt != nullptr);
+        last_error("object tsr");
+        if (otsr)
+            realm_release(otsr);
+        if (o)
+            realm_release(o);
+
+        // Compact and convert.
+        bool compacted = true;
+        rc = realm_compact(r, &compacted);
+        std::printf("    compact rc %d did %d\n", int(rc), int(compacted));
+        last_error("compact");
+        std::string conv = dir + "/converted.realm";
+        rc = realm_convert_with_path(r, conv.c_str(), realm_binary_t{nullptr, 0}, false);
+        std::printf("    convert path rc %d\n", int(rc));
+        last_error("convert path");
+        rc = realm_convert_with_path(r, conv.c_str(), realm_binary_t{nullptr, 0}, false);
+        std::printf("    convert path exists rc %d\n", int(rc));
+        last_error("convert path exists");
+        // (merge_with_existing opens the target with the default scheduler,
+        // which terminates on this platform.)
+        char key[3] = {1, 2, 3};
+        rc = realm_convert_with_path(r, (dir + "/k.realm").c_str(), realm_binary_t{(const uint8_t*)key, 3}, false);
+        std::printf("    convert bad key rc %d\n", int(rc));
+        last_error("convert bad key");
+        realm_config_t* c2 = realm_config_new();
+        realm_config_set_path(c2, (dir + "/c2.realm").c_str());
+        rc = realm_convert_with_config(r, c2, false);
+        std::printf("    convert config rc %d\n", int(rc));
+        last_error("convert config");
+        realm_release(c2);
+
+        // An async commit last: its sync to disk runs on a worker thread
+        // (whose allocations the logger would see) until close() waits for it.
+        realm_begin_write(r);
+        id = 77;
+        rc = realm_async_commit(r, rcb_commit, &ids[2], rcb_free, false, &id);
+        std::printf("    async commit rc %d id %u writable %d\n", int(rc), id, int(realm_is_writable(r)));
+        last_error("async commit");
+        // Close.
+        rc = realm_close(r);
+        std::printf("    close rc %d closed %d\n", int(rc), int(realm_is_closed(r)));
+        rc = realm_begin_read(r);
+        std::printf("    begin_read closed rc %d\n", int(rc));
+        last_error("begin_read closed");
+        alloc_begin();
+        realm_release(t0);
+        realm_release(t2);
+        alloc_end("release tokens after close");
+        realm_release(r);
+        if (bad)
+            realm_release(bad);
+        realm_release(c);
+    }
+    // delete_files.
+    bool did_delete = true;
+    bool rc = realm_delete_files(nullptr, &did_delete);
+    std::printf("    delete null rc %d did %d\n", int(rc), int(did_delete));
+    last_error("delete null");
+    rc = realm_delete_files((dir + "/missing.realm").c_str(), &did_delete);
+    std::printf("    delete missing rc %d did %d\n", int(rc), int(did_delete));
+    rc = realm_delete_files((dir + "/converted.realm").c_str(), &did_delete);
+    std::printf("    delete converted rc %d did %d\n", int(rc), int(did_delete));
+    // A path short enough for the string's local buffer (deleting it creates
+    // its lock file, which is removed again).
+    rc = realm_delete_files("/tmp/rcr-x", nullptr);
+    std::printf("    delete short rc %d\n", int(rc));
+    last_error("delete short");
+    std::remove("/tmp/rcr-x.lock");
 }
 
 static void c_api_notifications_checks()
@@ -24642,6 +24948,7 @@ int main()
     c_api_notifications_checks();
     c_api_dictionary_checks();
     c_api_object_checks();
+    c_api_realm_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -11,6 +11,7 @@ pub mod handles;
 pub mod dictionary;
 pub mod object;
 pub mod notifications;
+pub mod realm;
 pub mod util;
 
 extern "C-unwind" {

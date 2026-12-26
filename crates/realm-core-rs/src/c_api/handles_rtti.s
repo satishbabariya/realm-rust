@@ -376,3 +376,121 @@ _ZTIN9realm_set21thread_safe_referenceE:
     .size _ZTSN9realm_set21thread_safe_referenceE,36
 _ZTSN9realm_set21thread_safe_referenceE:
     .ascii "\116\071\162\145\141\154\155\137\163\145\164\062\061\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\105\000"
+
+// shared_realm (realm_t), its thread_safe_reference and the shared_ptr<Realm>
+// base typeinfo: from the oracle c_api/realm.o, its only other definer.
+    .section .data.rel.ro._ZTV12shared_realm,"aw"
+    .p2align 3
+    .weak _ZTV12shared_realm
+    .type _ZTV12shared_realm,@object
+    .size _ZTV12shared_realm,64
+_ZTV12shared_realm:
+    .quad 0
+    .quad _ZTI12shared_realm
+    .quad _ZN12shared_realmD1Ev
+    .quad _ZN12shared_realmD0Ev
+    .quad _ZNK12shared_realm5cloneEv
+    .quad _ZNK12shared_realm9is_frozenEv
+    .quad _ZNK12shared_realm6equalsERKN5realm5c_api5WrapCE
+    .quad _ZNK12shared_realm25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTI12shared_realm,"aw"
+    .p2align 3
+    .weak _ZTI12shared_realm
+    .type _ZTI12shared_realm,@object
+    .size _ZTI12shared_realm,56
+_ZTI12shared_realm:
+    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
+    .quad _ZTS12shared_realm
+    .quad 8589934592
+    .quad _ZTIN5realm5c_api5WrapCE
+    .quad 2
+    .quad _ZTISt10shared_ptrIN5realm5RealmEE
+    .quad 4098
+    .section .rodata._ZTS12shared_realm,"a"
+    .p2align 0
+    .weak _ZTS12shared_realm
+    .type _ZTS12shared_realm,@object
+    .size _ZTS12shared_realm,15
+_ZTS12shared_realm:
+    .ascii "\061\062\163\150\141\162\145\144\137\162\145\141\154\155\000"
+    .section .data.rel.ro._ZTVN12shared_realm21thread_safe_referenceE,"aw"
+    .p2align 3
+    .weak _ZTVN12shared_realm21thread_safe_referenceE
+    .type _ZTVN12shared_realm21thread_safe_referenceE,@object
+    .size _ZTVN12shared_realm21thread_safe_referenceE,64
+_ZTVN12shared_realm21thread_safe_referenceE:
+    .quad 0
+    .quad _ZTIN12shared_realm21thread_safe_referenceE
+    .quad _ZN12shared_realm21thread_safe_referenceD1Ev
+    .quad _ZN12shared_realm21thread_safe_referenceD0Ev
+    .quad _ZNK5realm5c_api5WrapC5cloneEv
+    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
+    .quad _ZNK5realm5c_api5WrapC6equalsERKS1_
+    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTIN12shared_realm21thread_safe_referenceE,"aw"
+    .p2align 3
+    .weak _ZTIN12shared_realm21thread_safe_referenceE
+    .type _ZTIN12shared_realm21thread_safe_referenceE,@object
+    .size _ZTIN12shared_realm21thread_safe_referenceE,56
+_ZTIN12shared_realm21thread_safe_referenceE:
+    .quad _ZTVN10__cxxabiv121__vmi_class_type_infoE+16
+    .quad _ZTSN12shared_realm21thread_safe_referenceE
+    .quad 8589934592
+    .quad _ZTI27realm_thread_safe_reference
+    .quad 2
+    .quad _ZTIN5realm19ThreadSafeReferenceE
+    .quad 4098
+    .section .rodata._ZTSN12shared_realm21thread_safe_referenceE,"a"
+    .p2align 0
+    .weak _ZTSN12shared_realm21thread_safe_referenceE
+    .type _ZTSN12shared_realm21thread_safe_referenceE,@object
+    .size _ZTSN12shared_realm21thread_safe_referenceE,40
+_ZTSN12shared_realm21thread_safe_referenceE:
+    .ascii "\116\061\062\163\150\141\162\145\144\137\162\145\141\154\155\062\061\164\150\162\145\141\144\137\163\141\146\145\137\162\145\146\145\162\145\156\143\145\105\000"
+    .section .data.rel.ro._ZTISt10shared_ptrIN5realm5RealmEE,"aw"
+    .p2align 3
+    .weak _ZTISt10shared_ptrIN5realm5RealmEE
+    .type _ZTISt10shared_ptrIN5realm5RealmEE,@object
+    .size _ZTISt10shared_ptrIN5realm5RealmEE,24
+_ZTISt10shared_ptrIN5realm5RealmEE:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad _ZTSSt10shared_ptrIN5realm5RealmEE
+    .quad _ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE
+    .section .rodata._ZTSSt10shared_ptrIN5realm5RealmEE,"a"
+    .p2align 0
+    .weak _ZTSSt10shared_ptrIN5realm5RealmEE
+    .type _ZTSSt10shared_ptrIN5realm5RealmEE,@object
+    .size _ZTSSt10shared_ptrIN5realm5RealmEE,31
+_ZTSSt10shared_ptrIN5realm5RealmEE:
+    .ascii "\123\164\061\060\163\150\141\162\145\144\137\160\164\162\111\116\065\162\145\141\154\155\065\122\145\141\154\155\105\105\000"
+    .section .data.rel.ro._ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,"aw"
+    .p2align 3
+    .weak _ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE
+    .type _ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,@object
+    .size _ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,24
+_ZTISt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad _ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE
+    .quad _ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE
+    .section .rodata._ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,"a"
+    .p2align 0
+    .weak _ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE
+    .type _ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,@object
+    .size _ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE,62
+_ZTSSt12__shared_ptrIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2EE:
+    .ascii "\123\164\061\062\137\137\163\150\141\162\145\144\137\160\164\162\111\116\065\162\145\141\154\155\065\122\145\141\154\155\105\114\116\071\137\137\147\156\165\137\143\170\170\061\062\137\114\157\143\153\137\160\157\154\151\143\171\105\062\105\105\000"
+    .section .data.rel.ro._ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,"aw"
+    .p2align 3
+    .weak _ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE
+    .type _ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,@object
+    .size _ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,16
+_ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE:
+    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
+    .quad _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE
+    .section .rodata._ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,"a"
+    .p2align 0
+    .weak _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE
+    .type _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,@object
+    .size _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,77
+_ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE:
+    .ascii "\123\164\061\071\137\137\163\150\141\162\145\144\137\160\164\162\137\141\143\143\145\163\163\111\116\065\162\145\141\154\155\065\122\145\141\154\155\105\114\116\071\137\137\147\156\165\137\143\170\170\061\062\137\114\157\143\153\137\160\157\154\151\143\171\105\062\105\114\142\060\105\114\142\060\105\105\000"

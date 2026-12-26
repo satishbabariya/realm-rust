@@ -390,15 +390,25 @@ exception_exports!(
 
 /// `throw MissingPrimaryKeyException(object_type)` (`object_type` is a
 /// `const std::string*`).
+///
+/// # Safety
+/// `object_type` points to a live `std::string`. The caller's frames must be
+/// unwind-safe (`C-unwind`), because this throws a C++ exception.
 pub(crate) unsafe fn throw_missing_primary_key(object_type: *const u8) -> ! {
-    let e = ExceptionAlloc(__cxa_allocate_exception(EXC1_SIZE));
-    missing_primary_key_ctor(e.0, object_type);
+    // SAFETY: allocating an exception object has no precondition; the guard
+    // frees it if the constructor throws.
+    let e = ExceptionAlloc(unsafe { __cxa_allocate_exception(EXC1_SIZE) });
+    // SAFETY: e.0 is EXC1_SIZE bytes of fresh exception storage and
+    // object_type is a live std::string (caller contract).
+    unsafe { missing_primary_key_ctor(e.0, object_type) };
     let p = e.0;
     core::mem::forget(e);
     unsafe extern "C" fn dtor(p: *mut u8) {
-        exc1_d2(p, &raw const VT_MISSING_PK)
+        // SAFETY: the runtime calls this once on the constructed exception.
+        unsafe { exc1_d2(p, &raw const VT_MISSING_PK) }
     }
-    __cxa_throw(p, &raw const TI_MISSING_PK, dtor)
+    // SAFETY: p is a constructed MissingPrimaryKeyException; TI and dtor match it.
+    unsafe { __cxa_throw(p, &raw const TI_MISSING_PK, dtor) }
 }
 
 /// Frees an allocated, unconstructed exception object if dropped.

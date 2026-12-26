@@ -602,16 +602,20 @@ unsafe fn field_values_construct(this: *mut u8, init: *const u8, n: usize) {
 /// `this` is a live `std::vector<FieldValue>`, destroyed once.
 #[export_name = "_ZNSt6vectorIN5realm10FieldValueESaIS1_EED2Ev"]
 pub unsafe extern "C" fn field_values_d2(this: *mut u8) {
-    let v = &*(this as *const RawVec);
+    // SAFETY: the caller passes a live std::vector<FieldValue>, whose layout
+    // is RawVec {begin, end, cap}.
+    let v = unsafe { &*(this as *const RawVec) };
     if !v.begin.is_null() {
-        operator_delete(v.begin, v.cap as usize - v.begin as usize);
+        // SAFETY: begin..cap is the vector's own operator-new storage, freed once.
+        unsafe { operator_delete(v.begin, v.cap as usize - v.begin as usize) };
     }
 }
 /// # Safety
 /// As for [`field_values_d2`].
 #[export_name = "_ZNSt6vectorIN5realm10FieldValueESaIS1_EED1Ev"]
 pub unsafe extern "C" fn field_values_d1(this: *mut u8) {
-    field_values_d2(this)
+    // SAFETY: same contract as field_values_d2, forwarded from the caller.
+    unsafe { field_values_d2(this) }
 }
 
 #[export_name = "_ZN5realm11FieldValuesC1ESt16initializer_listINS_10FieldValueEE"]

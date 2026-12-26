@@ -6297,13 +6297,16 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   `Group::get_class_name` run (key2ndx_checked, then the table name with
   `class_` stripped). `table/objects.rs` gained
   `throw_object_already_exists_in` for that caller-allocated case.
-- `realm_get_values` does not check the column. A collection key throws
+- `realm_get_values` checks every scalar column through `Obj::get_any`
+  (`Table::check_column`), even when `out_values` is null. A collection key throws
+  before `get_any`:
   `PropertyTypeMismatch` (schema, allocate, column name). A null key also has
   the collection bits set, and the oracle reads its column name out of
   bounds and crashes, so the probe never passes one. Out-values are
   converted through `objkey_to_typed_link`: a `type_Link` value becomes
   `Mixed(ObjLink)`, which is null when either key is null. With no
-  out-array the table is never dereferenced.
+  out-array only the out-value conversion is skipped; the column check still
+  reads the table.
 - `realm_set_values` validates everything first: `check_column`, the
   collection check, then `check_value_assignable`. Only then does it write
   each value into a copy of the `Obj`.
@@ -6326,3 +6329,100 @@ The rules are in `.claude/rules/unsafe-rust.md`.
 - `realm_set` handles (vtable, typeinfo, D0/D1/D2, clone, equals,
   get_thread_safe_reference and the nested `thread_safe_reference`) moved
   to `handles.rs`, because object.o was their last definer.
+
+## Unit 145: object-store/c_api/realm.cpp
+
+- Ported to `src/c_api/realm.rs`. It holds the 27 `realm_*` / `_realm_*`
+  entry points, `c_api::CBindingContext` and the callback-token classes.
+- `CBindingContext` is 0xc0 bytes: the `BindingContext` base (vptr, then
+  `weak_ptr<Realm>`), then three registries of 0x38 bytes each. The
+  registries are realm-changed, pending-refresh and schema-changed. Each
+  registry is a `std::map<uint64_t, ...>` followed by `next_token`.
+- The maps are mirrored node for node, and the rebalancing is left to
+  libstdc++'s out-of-line `_Rb_tree_*` functions:
+  - `add` is `emplace_hint(end(), ...)`. The node is built first. It goes
+    right of the rightmost node when its key is larger; otherwise it is
+    placed by `_M_get_insert_unique_pos`.
+  - `remove` is `erase(key)`. When the range spans the whole tree, it takes
+    the `clear()` path, which frees nodes in `_M_erase` order. Otherwise it
+    takes the `rebalance_for_erase` path. The two free the nodes in
+    different orders.
+  - Function nodes are 0x30 bytes (the `UniqueFunction` at +0x28). Version
+    nodes are 0x38 bytes (the version at +0x28, the function at +0x30).
+- `CBindingContext::get` is called from schema.o, so it keeps its mangled
+  name. Its by-value `SharedRealm` is a pointer to the caller's temporary.
+  - A Realm with no context gets `new CBindingContext`. Its constructor
+    takes another by-value copy, which is released after
+    `m_binding_context.reset()`.
+  - The result is `__dynamic_cast` of the re-read context.
+    `REALM_ASSERT(ctx)` is compiled out.
+- `did_change` runs the pending-refresh callbacks first, but only when
+  `realm.lock()` succeeds:
+  - It reserves a `vector<uint64_t>` of exactly the map's size, so an empty
+    map allocates nothing.
+  - Each callback whose version is at or below the current read version
+    runs, and its token is pushed to the vector.
+  - Then each recorded token is erased.
+  - After that, every realm-changed callback runs.
+- The four lambda implementations (`UniqueFunction<...>::SpecificImpl`) are
+  hand-written vtables and typeinfo in `global_asm!`, local as in the
+  oracle. Each is `{vptr, callback, UserdataPtr{deleter, userdata}}`, 0x20
+  bytes.
+  - The outer lambda in `realm_async_begin_write` / `realm_async_commit`
+    still owns the userdata if `UniqueFunction` was never built. That
+    happens when `async_*_transaction` throws before taking it; the userdata
+    is freed when the outer lambda goes out of scope, after `wrap_err`.
+  - The commit lambda moves the `exception_ptr` argument into its
+    parameter. It rethrows a copy and reports a `std::exception`'s `what()`.
+- `BindingContext`'s inline members (D0/D1/D2, the no-op notifications, and
+  `get_observed_rows`, which returns an empty vector) and its vtable and
+  typeinfo are also emitted by schema.o, so they are weak. The
+  `shared_realm` handle family moved to `handles.rs` (realm.o was its last
+  definer). `clone` skips the intermediate `WrapC` vptr store, because
+  `_ZTVN5realm5c_api5WrapCE` is defined only in query.o.
+- `realm_open` / `realm_freeze` / `realm_from_thread_safe_reference`
+  allocate the 0x20-byte handle at the point the oracle's `new` expression
+  does:
+  - `realm_open` allocates it before the by-value `RealmConfig` copy.
+  - `realm_freeze` allocates it before `freeze()`.
+  - `realm_from_thread_safe_reference` allocates it after
+    `get_shared_realm`.
+- `realm_convert_with_path` builds a default `RealmConfig` in place:
+  - empty strings in their local buffers;
+  - `schema_version` and `max_number_of_active_versions` set to -1;
+  - `automatically_handle_backlinks_in_migrations` and
+    `automatic_change_notifications` set.
+
+  A non-null key is `vector<char>::assign`: exactly `size` bytes, and
+  nothing for 0.
+- `realm_remove_table` writes `*table_deleted = true` without checking the
+  pointer, as upstream does. A table that is part of the Realm's schema
+  throws `InvalidSchemaChange`.
+- `_realm_*_native_ptr` check `n == 16` with `REALM_ASSERT_RELEASE` (lines
+  109 and 116). Getting the pointer is `shared_ptr` copy-assignment: the
+  new reference is taken before the old one is released, and nothing
+  happens when the control blocks are equal.
+- Gotcha hit twice in this unit: `drop(x)` on a stack `RealmConfig` or
+  `std::string` moves it first, so a local-buffer string frees a stack
+  address. The config is now destroyed at scope end. The path string is
+  built in a never-moved buffer with a guard that holds only its address.
+- Probe (`c_api_realm_checks`): the userdata free callbacks and the error
+  messages are printed, and the temporary directory is masked in messages.
+  `convert` with `merge_with_existing` opens the target with the default
+  scheduler, which terminates on Linux, so it is not probed.
+- Negative controls: 7 of 8 caught by unwind-check. They covered:
+  - the `table_deleted` write;
+  - skipping the pending-refresh invoke;
+  - `<=` changed to `<` in the refresh-callback version check;
+  - erasing the wrong token;
+  - `found` forced true;
+  - the missing add_ref in `_realm_get_native_ptr`;
+  - allocating the handle after `get_shared_realm` in `realm_open`.
+
+  The miss was the outer lambda's userdata free. It is equivalent: it is
+  reachable only when the `UniqueFunction` allocation itself throws.
+- Probe timing trap: `realm_async_commit` hands the sync to disk to a
+  worker thread. Its allocations and its references to the Realm raced
+  with later alloc-logged cases (`from tsr` differed once in about 15
+  runs). The async commit case now runs last, just before `realm_close`,
+  which waits for it.
