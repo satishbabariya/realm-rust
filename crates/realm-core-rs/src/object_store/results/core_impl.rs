@@ -10,55 +10,32 @@ use crate::object_store::results_notifier::{
 };
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
+use crate::cluster::cluster_d1;
+use crate::cluster_tree::iterator_copy_c1 as cluster_iterator_copy;
+pub(crate) use crate::object_store::collection_notifier::collection_notifier_unregister as notifier_unregister;
+pub(crate) use crate::object_store::shared_realm::is_frozen as realm_is_frozen;
+pub(crate) use crate::query::inline::{ordering_d1, table_view_copy, table_view_d1};
+pub(crate) use crate::query::q::{
+    query_c1 as query_default, query_copy_assign, query_copy_c1 as query_copy, query_d1,
+    query_move_assign, query_move_c1 as query_move,
+};
+pub(crate) use crate::sort_descriptor::{
+    ordering_append_sort, ordering_assign as ordering_copy_assign,
+    ordering_copy_c1 as ordering_copy,
+};
+use crate::sort_descriptor::{
+    sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1 as sort_descriptor_copy,
+};
+pub(crate) use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool};
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5QueryC1Ev"]
-    pub(crate) fn query_default(q: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1EOS0_"]
-    pub(crate) fn query_move(q: *mut u8, src: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    pub(crate) fn query_copy(q: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm5QueryaSEOS0_"]
-    pub(crate) fn query_move_assign(q: *mut u8, src: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryaSERKS0_"]
-    pub(crate) fn query_copy_assign(q: *mut u8, src: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    pub(crate) fn query_d1(q: *mut u8);
-    #[link_name = "_ZN5realm9TableViewC1ERKS0_"]
-    pub(crate) fn table_view_copy(tv: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    pub(crate) fn table_view_d1(tv: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrderingC1ERKS0_"]
-    pub(crate) fn ordering_copy(o: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm18DescriptorOrderingaSERKS0_"]
-    pub(crate) fn ordering_copy_assign(o: *mut u8, src: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm18DescriptorOrderingD1Ev"]
-    pub(crate) fn ordering_d1(o: *mut u8);
-    #[link_name = "_ZNK5realm5Realm9is_frozenEv"]
-    pub(crate) fn realm_is_frozen(r: *const u8) -> bool;
-    #[link_name = "_ZN5realm11ClusterTree8IteratorC1ERKS1_"]
-    fn cluster_iterator_copy(it: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier10unregisterEv"]
-    pub(crate) fn notifier_unregister(n: *mut u8);
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    pub(crate) fn const_table_ref_bool(t: *const TableRefRepr) -> bool;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    pub(crate) fn const_table_ref_arrow(t: *const TableRefRepr) -> *mut u8;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     pub(crate) fn allocator_get_content_version(alloc: *const u8) -> u64;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     pub(crate) fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZN5realm14SortDescriptorC1ERKS0_"]
-    fn sort_descriptor_copy(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
-    fn sort_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrdering11append_sortENS_14SortDescriptorENS1_9MergeModeE"]
-    pub(crate) fn ordering_append_sort(o: *mut u8, sort: *mut u8, mode: i32);
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]

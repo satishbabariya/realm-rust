@@ -22,6 +22,28 @@ use crate::cxx::{operator_delete, operator_new};
 use crate::obj::{table_get_object, Obj, TRef};
 use crate::collection_parent::elem::Elem;
 use core::ptr::null_mut;
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::dictionary::{
+    begin as dictionary_begin, d1 as dictionary_d1, end as dictionary_end,
+    update_if_needed as dictionary_update_if_needed,
+};
+use crate::group::group_size;
+use crate::link_translator::set_mixed_get;
+use crate::lst::key::get as bptree_objkey_get;
+use crate::obj::{
+    get_alloc as obj_get_alloc, get_any as obj_get_any, get_t_key as obj_get_objkey,
+    get_t_mixed as obj_get_mixed, internal_get_ref as obj_internal_get_ref,
+};
+use crate::obj::backlinks::{
+    get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
+};
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::table::columns::{
+    get_opposite_column as table_get_opposite_column,
+    get_opposite_table_key as table_get_opposite_table_key,
+    get_parent_group as table_get_parent_group,
+};
+use crate::table_ref::{const_table_ref_deref, table_ref_arrow, table_ref_deref};
 
 // ---- layouts -----------------------------------------------------------------
 
@@ -122,63 +144,15 @@ const _: () = assert!(core::mem::size_of::<DictIter>() == 0x40);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(t: *const u8, col: i64) -> TRef;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col: i64) -> i64;
-    #[link_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
-    fn table_get_opposite_table_key(t: *const u8, col: i64) -> u32;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(r: *const TRef) -> *const u8;
-
-    #[link_name = "_ZNK5realm3Obj3getINS_6ObjKeyEEET_NS_6ColKeyE"]
-    fn obj_get_objkey(obj: *const Obj, col: i64) -> i64;
-    #[link_name = "_ZNK5realm3Obj3getINS_5MixedEEET_NS_6ColKeyE"]
-    fn obj_get_mixed(ret: *mut M, obj: *const Obj, col: i64) -> *mut M;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut M, obj: *const Obj, col: i64) -> *mut M;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const Obj, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const Obj) -> *mut u8;
-    #[link_name = "_ZN5realm3Obj8Internal7get_refERKS0_NS_6ColKeyE"]
-    fn obj_internal_get_ref(obj: *const Obj, col: i64) -> usize;
-    #[link_name = "_ZNK5realm3Obj18get_backlink_countERKNS_5TableENS_6ColKeyE"]
-    fn obj_get_backlink_count(obj: *const Obj, origin: *const u8, col: i64) -> usize;
-    #[link_name = "_ZNK5realm3Obj12get_backlinkERKNS_5TableENS_6ColKeyEm"]
-    fn obj_get_backlink(obj: *const Obj, origin: *const u8, col: i64, ndx: usize) -> i64;
-
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(tree: *mut u8, r#ref: usize);
-    #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE3getEm"]
-    fn bptree_objkey_get(tree: *mut u8, ndx: usize) -> i64;
-
-    #[link_name = "_ZNK5realm10Dictionary5beginEv"]
-    fn dictionary_begin(ret: *mut DictIter, d: *const u8) -> *mut DictIter;
-    #[link_name = "_ZNK5realm10Dictionary3endEv"]
-    fn dictionary_end(ret: *mut DictIter, d: *const u8) -> *mut DictIter;
     #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
     fn dictionary_get_pair(ret: *mut [M; 2], d: *const u8, ndx: usize) -> *mut [M; 2];
-    #[link_name = "_ZNK5realm10Dictionary16update_if_neededEv"]
-    fn dictionary_update_if_needed(d: *const u8) -> i32;
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(d: *mut u8);
 
     #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
     fn set_mixed_update_if_needed(s: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_5MixedEE3getEm"]
-    fn set_mixed_get(ret: *mut M, s: *const u8, ndx: usize) -> *mut M;
-
-    #[link_name = "_ZNK5realm5Group4sizeEv"]
-    fn group_size(g: *const u8) -> usize;
 }
 
 static DEEP_CHANGE_CHECKER_CPP: &[u8] =
@@ -398,7 +372,7 @@ unsafe fn linked_object_changed(
     if col_type(col) == CT_MIXED {
         let mut no_cached = TRef::NULL;
         let mut value = M::NULL;
-        obj_get_mixed(&mut value, obj, col);
+        obj_get_mixed((&raw mut value).cast(), obj, col);
         return do_check_mixed_for_link(this, table_get_parent_group(table), &mut no_cached, value, filtered, depth);
     }
     let dst_table = table_get_link_target(table, col);
@@ -406,7 +380,7 @@ unsafe fn linked_object_changed(
     if dst_key == NULL_KEY {
         return false;
     }
-    check_row(this, const_table_ref_deref(&dst_table), dst_key, filtered, depth + 1)
+    check_row(this, const_table_ref_deref((&raw const dst_table).cast()), dst_key, filtered, depth + 1)
 }
 
 /// `bool do_check_mixed_for_link(Group&, TableRef& cached, Mixed, const vector<ColKey>&, size_t)`
@@ -426,11 +400,11 @@ unsafe fn do_check_mixed_for_link(
         return false;
     }
     let tk = value.w[1] as u32;
-    if !crate::table_ref::const_table_ref_bool(cached.cast()) || table_key(table_ref_arrow(cached)) != tk {
+    if !crate::table_ref::const_table_ref_bool(cached.cast()) || table_key(table_ref_arrow(cached.cast())) != tk {
         let t = crate::transaction::group_get_table(group, tk);
         *cached = TRef { table: t.table, version: t.version };
     }
-    check_row(this, table_ref_deref(cached), key, filtered, depth + 1)
+    check_row(this, table_ref_deref(cached.cast()), key, filtered, depth + 1)
 }
 
 /// `bool do_check_for_collection_modifications(const Obj&, ColKey, const vector<ColKey>&, size_t)`
@@ -459,11 +433,11 @@ unsafe fn do_check_for_collection_modifications(
         let guard = OnDrop(Some(|| dictionary_d1(d)));
         let mut cached = TRef::NULL;
         let owner_table = (*obj).table;
-        let group = table_get_parent_group(table_ref_arrow(&owner_table));
+        let group = table_get_parent_group(table_ref_arrow((&raw const owner_table).cast()));
         let mut end = core::mem::MaybeUninit::<DictIter>::uninit();
-        dictionary_end(end.as_mut_ptr(), d);
+        dictionary_end(end.as_mut_ptr().cast(), d);
         let mut begin = core::mem::MaybeUninit::<DictIter>::uninit();
-        dictionary_begin(begin.as_mut_ptr(), d);
+        dictionary_begin(begin.as_mut_ptr().cast(), d);
         let (b, e) = ((*begin.as_ptr()).ndx, (*end.as_ptr()).ndx);
         let list = (*begin.as_ptr()).list;
         let mut found = false;
@@ -501,10 +475,10 @@ unsafe fn check_collection_objkey(
         return false;
     }
     let owner_table = (*obj).table;
-    let target = table_get_link_target(table_ref_arrow(&owner_table), col);
+    let target = table_get_link_target(table_ref_arrow((&raw const owner_table).cast()), col);
     for i in 0..size {
         let key = bptree_objkey_get(tree.p(), i);
-        if key >= 0 && check_row(this, table_ref_deref(&target), key, filtered, depth + 1) {
+        if key >= 0 && check_row(this, table_ref_deref((&raw const target).cast()), key, filtered, depth + 1) {
             return true;
         }
     }
@@ -523,7 +497,7 @@ unsafe fn check_collection_mixed(this: *mut Dcc, r: usize, obj: *const Obj, filt
     }
     let mut cached = TRef::NULL;
     let owner_table = (*obj).table;
-    let group = table_get_parent_group(table_ref_arrow(&owner_table));
+    let group = table_get_parent_group(table_ref_arrow((&raw const owner_table).cast()));
     for i in 0..size {
         let v = crate::bpt::get::<MixE>(tree.p(), i);
         if do_check_mixed_for_link(this, group, &mut cached, v, filtered, depth) {
@@ -600,7 +574,7 @@ unsafe fn find_changed_columns(
                 let mut i = 0;
                 while i < crate::lst::links::lnk_size(p) {
                     let k = crate::lst::links::lnk_get(p, i);
-                    find_changed_columns(this, changed, kp, depth, const_table_ref_deref(&target), &k);
+                    find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
                     i += 1;
                 }
             });
@@ -612,7 +586,7 @@ unsafe fn find_changed_columns(
                     let n = crate::set::tree_size(crate::set::m_tree(p));
                     for i in 0..n {
                         let mut v = M::NULL;
-                        set_mixed_get(&mut v, p, i);
+                        set_mixed_get((&raw mut v).cast(), p, i);
                         check_mixed(v);
                     }
                 }
@@ -623,7 +597,7 @@ unsafe fn find_changed_columns(
                 let n = super::set::ls_size(p);
                 for i in 0..n {
                     let k = super::set::ls_get(p, i);
-                    find_changed_columns(this, changed, kp, depth, const_table_ref_deref(&target), &k);
+                    find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
                 }
             });
         }
@@ -644,7 +618,7 @@ unsafe fn find_changed_columns(
         guard.run();
     } else if t == CT_MIXED {
         let mut v = M::NULL;
-        obj_get_any(&mut v, &obj, col);
+        obj_get_any((&raw mut v).cast(), &obj, col);
         check_mixed(v);
     } else if t == CT_LINK {
         let k = obj_get_objkey(&obj, col);
@@ -652,16 +626,16 @@ unsafe fn find_changed_columns(
             return;
         }
         let target = table_get_link_target(table, col);
-        find_changed_columns(this, changed, kp, depth, const_table_ref_deref(&target), &k);
+        find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
     } else if t == CT_BACKLINK {
         let origin = table_get_opposite_table(table, col);
         let origin_col = table_get_opposite_column(table, col);
-        let count = obj_get_backlink_count(&obj, table_ref_deref(&origin), origin_col);
+        let count = obj_get_backlink_count(&obj, table_ref_deref((&raw const origin).cast()), origin_col);
         for i in 0..count {
-            let k = obj_get_backlink(&obj, table_ref_deref(&origin), origin_col, i);
+            let k = obj_get_backlink(&obj, table_ref_deref((&raw const origin).cast()), origin_col, i);
             if depth == len(kp) {
                 let info = (*this).info;
-                let n = tci_find(info, table_key(table_ref_arrow(&origin)));
+                let n = tci_find(info, table_key(table_ref_arrow((&raw const origin).cast())));
                 if !n.is_null() {
                     let changes = n.add(NODE_CHANGES);
                     let mut tmp = vec_one(origin_col);
@@ -675,7 +649,7 @@ unsafe fn find_changed_columns(
                     }
                 }
             } else {
-                find_changed_columns(this, changed, kp, depth, table_ref_deref(&origin), &k);
+                find_changed_columns(this, changed, kp, depth, table_ref_deref((&raw const origin).cast()), &k);
             }
         }
     } else {
@@ -842,7 +816,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
             }
             if wanted {
                 let target = table_get_link_target(cur, backlink_col);
-                let k = table_key(table_ref_arrow(&target));
+                let k = table_key(table_ref_arrow((&raw const target).cast()));
                 (*backlinks).backlink_tables.push(k);
             }
             false

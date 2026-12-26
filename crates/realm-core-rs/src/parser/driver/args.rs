@@ -583,10 +583,7 @@ unsafe extern "C-unwind" fn realm_rs_ma_geospatial(ret: *mut u8, this: *mut u8, 
     let m = realm_rs_ma_mixed(this, n);
     if m.m_type != 23 {
         // `REALM_UNREACHABLE()` in `Mixed::get<Geospatial>()`
-        extern "C-unwind" {
-            #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-            fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-        }
+        use crate::terminate::terminate as util_terminate;
         const MIXED_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/mixed.hpp\0");
         let mut empty = [0usize; 2];
         util_terminate(c"Unreachable code".as_ptr().cast(), MIXED_HPP.as_ptr(), 815, &mut empty);

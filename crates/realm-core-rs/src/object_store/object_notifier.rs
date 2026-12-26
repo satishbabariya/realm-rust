@@ -19,6 +19,12 @@ use crate::db::{logger_do_log, p_string, sp_release, would_log};
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_deref, TableRefRepr};
 use crate::transaction::group_get_table;
 use crate::unicode::std_string_dispose;
+use crate::obj::path::get_id as obj_get_id;
+use crate::object_store::collection_notifier::{
+    all_callbacks_filtered, any_callbacks_filtered, collection_notifier_ctor,
+    collection_notifier_dtor, notifier_run_logger_ctor_c1 as notifier_run_logger_ctor,
+    notifier_run_logger_dtor_d1 as notifier_run_logger_dtor, update_related_tables,
+};
 
 core::arch::global_asm!(include_str!("object_notifier_rtti.s"), options(att_syntax));
 
@@ -77,24 +83,8 @@ unsafe fn column_add(this: *mut u8, col: u64) {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierC2ESt10shared_ptrINS_5RealmEE"]
-    fn collection_notifier_ctor(this: *mut u8, realm: *mut [usize; 2]);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierD2Ev"]
-    fn collection_notifier_dtor(this: *mut u8);
-    #[link_name = "_ZNK5realm3Obj6get_idB5cxx11Ev"]
-    fn obj_get_id(ret: *mut u8, this: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier21update_related_tablesERKNS_5TableE"]
-    fn update_related_tables(this: *mut u8, table: *const u8);
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier22any_callbacks_filteredEv"]
-    fn any_callbacks_filtered(this: *const u8) -> bool;
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier22all_callbacks_filteredEv"]
-    fn all_callbacks_filtered(this: *const u8) -> bool;
     #[link_name = "_ZN5realm5_impl18CollectionNotifier31get_object_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
     fn get_object_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
-    #[link_name = "_ZN5realm5_impl17NotifierRunLoggerC1EPNS_4util6LoggerESt17basic_string_viewIcSt11char_traitsIcEES8_"]
-    fn notifier_run_logger_ctor(this: *mut u8, logger: *mut u8, name_len: usize, name: *const u8, desc_len: usize, desc: *const u8);
-    #[link_name = "_ZN5realm5_impl17NotifierRunLoggerD1Ev"]
-    fn notifier_run_logger_dtor(this: *mut u8);
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
     #[link_name = "_ZNK5realm15ObjectChangeSet20get_columns_modifiedENS_6ObjKeyE"]
@@ -162,7 +152,7 @@ pub unsafe extern "C-unwind" fn object_notifier_ctor2(this: *mut u8, realm: *mut
     if !logger.is_null() {
         // m_description = obj.get_id();
         let mut id = StdStringObj::new();
-        obj_get_id(id.ptr(), obj);
+        obj_get_id(id.ptr(), obj.cast());
         id.constructed(std_string_dispose);
         crate::serializer::s_move_assign(this.add(CN_DESCRIPTION), id.ptr());
         id.destroy();

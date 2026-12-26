@@ -36,6 +36,24 @@ use crate::cxx::{operator_delete, PendingException};
 use crate::lst::KeyE;
 use crate::obj::Obj;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
+use crate::collection::{real2virtual, update_unresolved, virtual2real_vec as virtual2real};
+use crate::object_store::shared_realm::transaction as realm_transaction;
+use crate::query::q::{
+    query_and_query_move as query_and_query, query_c1_list as query_ctor_list,
+    query_copy_c1 as query_copy, query_d1 as query_dtor,
+};
+use crate::query::q_exec::find as query_find;
+use crate::set::{
+    assign_difference as setbase_assign_difference,
+    assign_intersection as setbase_assign_intersection,
+    assign_symmetric_difference as setbase_assign_symmetric_difference,
+    assign_union as setbase_assign_union, intersects as setbase_intersects,
+    is_strict_subset_of as setbase_is_strict_subset_of,
+    is_strict_superset_of as setbase_is_strict_superset_of, is_subset_of as setbase_is_subset_of,
+    is_superset_of as setbase_is_superset_of, lnkset_remove_all_target_rows,
+    set_equals as setbase_set_equals,
+};
+use crate::table_ref::table_ref_arrow;
 
 core::arch::global_asm!(include_str!("set_rtti.s"), options(att_syntax));
 
@@ -72,26 +90,10 @@ const _: () = assert!(core::mem::size_of::<Pair>() == 16 && core::mem::size_of::
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefERKNS_7ObjListE"]
-    fn query_ctor_list(this: *mut u8, table: TableRefRepr, list: *const u8);
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5Query9and_queryEOS0_"]
-    fn query_and_query(this: *mut u8, q: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query4findEv"]
-    fn query_find(this: *const u8) -> i64;
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
     fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
     fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
-    #[link_name = "_ZN5realm5_impl12real2virtualERKSt6vectorImSaImEEm"]
-    fn real2virtual(vec: *const u8, ndx: usize) -> usize;
-    #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-    fn virtual2real(vec: *const u8, ndx: usize) -> usize;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 
     #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv"]
@@ -102,37 +104,10 @@ extern "C-unwind" {
     fn set_objkey_erase(this: *mut u8, key: i64) -> Pair;
     #[link_name = "_ZN5realm3SetINS_6ObjKeyEE6insertES1_"]
     fn set_objkey_insert(this: *mut u8, key: i64) -> Pair;
-    #[link_name = "_ZN5realm6LnkSet22remove_all_target_rowsEv"]
-    fn lnkset_remove_all_target_rows(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn update_unresolved(vec: *mut u8, tree: *const u8);
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(this: *const TableRefRepr) -> *mut u8;
-
-    #[link_name = "_ZNK5realm7SetBase12is_subset_ofERKNS_14CollectionBaseE"]
-    fn setbase_is_subset_of(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7SetBase19is_strict_subset_ofERKNS_14CollectionBaseE"]
-    fn setbase_is_strict_subset_of(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7SetBase14is_superset_ofERKNS_14CollectionBaseE"]
-    fn setbase_is_superset_of(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7SetBase21is_strict_superset_ofERKNS_14CollectionBaseE"]
-    fn setbase_is_strict_superset_of(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7SetBase10intersectsERKNS_14CollectionBaseE"]
-    fn setbase_intersects(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZNK5realm7SetBase10set_equalsERKNS_14CollectionBaseE"]
-    fn setbase_set_equals(this: *const u8, rhs: *const u8) -> bool;
-    #[link_name = "_ZN5realm7SetBase19assign_intersectionERKNS_14CollectionBaseE"]
-    fn setbase_assign_intersection(this: *mut u8, rhs: *const u8);
-    #[link_name = "_ZN5realm7SetBase12assign_unionERKNS_14CollectionBaseE"]
-    fn setbase_assign_union(this: *mut u8, rhs: *const u8);
-    #[link_name = "_ZN5realm7SetBase17assign_differenceERKNS_14CollectionBaseE"]
-    fn setbase_assign_difference(this: *mut u8, rhs: *const u8);
-    #[link_name = "_ZN5realm7SetBase27assign_symmetric_differenceERKNS_14CollectionBaseE"]
-    fn setbase_assign_symmetric_difference(this: *mut u8, rhs: *const u8);
 }
 extern "C" {
 

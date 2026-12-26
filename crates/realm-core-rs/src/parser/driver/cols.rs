@@ -21,6 +21,9 @@ use crate::parser::qe::sub::*;
 use crate::query_engine::strings::{eck_copy, link_map_default, link_map_destroy, ECK_SIZE, LM_KEYS};
 use crate::query_expression::columns::{CC_CLB, CC_CMP, CC_COL, CC_LIST_REFS, CC_LM, CC_NULLABLE};
 use crate::query_expression::{link_map_copy_c1, link_map_set_base_table, lm_target_table, NewGuard};
+pub(crate) use crate::geospatial::table_get_column_key;
+pub(crate) use crate::table::misc::link_chain_add;
+pub(crate) use crate::terminate::terminate as util_terminate;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -170,15 +173,6 @@ extern "C" {
     static TI_SUB_COLUMN_BASE: u8;
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    pub(crate) fn table_get_column_key(t: *const u8, name: crate::array_string_short::StringData) -> i64;
-    #[link_name = "_ZN5realm9LinkChain3addENS_6ColKeyE"]
-    pub(crate) fn link_chain_add(lc: *mut u8, ck: i64) -> bool;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    pub(crate) fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-}
-
 #[inline]
 pub(crate) unsafe fn vt16(vt: *const [*const u8; 0]) -> *const u8 {
     vt.cast::<u8>().add(16)
@@ -272,7 +266,7 @@ unsafe fn proto_columns(p: *mut u8, vt: *const u8, fam: Fam, col: i64, table: Ta
             if fam == Fam::Dict {
                 let target = lm_target_table(p.add(CC_LM));
                 let kt = crate::query_expression::columns::dictionary_key_type(
-                    crate::query_expression::const_table_ref_arrow(&target),
+                    crate::query_expression::const_table_ref_arrow((&raw const target).cast()),
                     col,
                 );
                 wr::<i32>(p, CD_KEY_TYPE, kt);
@@ -408,7 +402,7 @@ fn expression_cmp_type_to_str(t: u16) -> &'static [u8] {
 pub unsafe extern "C-unwind" fn link_chain_column(ret: *mut *mut u8, this: *mut u8, col: *const u8, has_path: u32) -> *mut *mut u8 {
     let has_path = has_path as u8 != 0;
     let cur = lc_table(this, LCH_CURRENT);
-    let ck = table_get_column_key(crate::query_expression::const_table_ref_arrow(&cur), sd_of(col));
+    let ck = table_get_column_key(crate::query_expression::const_table_ref_arrow((&raw const cur).cast()), sd_of(col));
     if ck == L::ColKey_null_value {
         *ret = core::ptr::null_mut();
         return ret;
@@ -756,7 +750,7 @@ pub unsafe extern "C-unwind" fn link_aggr_node_visit(ret: *mut *mut u8, this: *m
         drop(tg);
     }
     let cur = lc_table(link_chain, LCH_CURRENT);
-    let col_key = table_get_column_key(crate::query_expression::const_table_ref_arrow(&cur), sd_of(name));
+    let col_key = table_get_column_key(crate::query_expression::const_table_ref_arrow((&raw const cur).cast()), sd_of(name));
     let lm = link_prop.add(CL_LM);
     match ck_type(col_key) {
         CT_INT => sub_columns::<EInt>(subexpr.slot(), &raw const VT_SC_INT, &raw const VT_C_INT, col_key, lm),

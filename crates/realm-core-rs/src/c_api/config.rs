@@ -34,6 +34,11 @@ use crate::object_store::shared_realm::{
 };
 use crate::serializer::{s_assign, s_ptr};
 use core::ptr::null_mut;
+use crate::object_store::schema::{
+    schema_copy_assign, schema_copy_c1 as schema_copy, schema_d1 as schema_dtor,
+};
+use crate::object_store::shared_realm::realm_config_needs_file_format_upgrade as config_needs_file_format_upgrade;
+use crate::terminate::terminate as util_terminate;
 
 core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
 // The crate references 263 header-inline members (collection templates,
@@ -88,20 +93,10 @@ type Manager = unsafe extern "C" fn(*mut u8, *const u8, i32) -> bool;
 extern "C-unwind" {
     #[link_name = "_ZN5realm11RealmConfigD2Ev"]
     fn realm_config_base_d2(this: *mut u8);
-    #[link_name = "_ZNK5realm11RealmConfig25needs_file_format_upgradeEv"]
-    fn config_needs_file_format_upgrade(this: *const u8) -> bool;
     #[link_name = "_ZN5realm12RuntimeErrorD2Ev"]
     fn runtime_error_d2(this: *mut u8);
-    #[link_name = "_ZN5realm6SchemaD1Ev"]
-    fn schema_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm6SchemaC1ERKS0_"]
-    fn schema_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm6SchemaaSERKS0_"]
-    fn schema_copy_assign(this: *mut u8, other: *const u8) -> *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, args: *mut [usize; 2]) -> !;
 }
 
 extern "C" {

@@ -8,6 +8,9 @@
 //! swapped; a released control block is released after the unlock.
 
 use crate::db::{sp_add_ref, sp_release};
+use crate::object_store::collection_notifier::{
+    collection_notifier_remove_callback, collection_notifier_suppress_next_notification,
+};
 
 /// `sizeof(NotificationToken)`: the `shared_ptr` (two words), then the token.
 const TOKEN_SIZE: usize = 24;
@@ -24,10 +27,6 @@ extern "C-unwind" {
     fn sp_locker_ctor(this: *mut SpLocker, p: *const u8);
     #[link_name = "_ZNSt10_Sp_lockerD1Ev"]
     fn sp_locker_dtor(this: *mut SpLocker);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier26suppress_next_notificationEm"]
-    fn collection_notifier_suppress_next_notification(this: *mut u8, token: u64);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier15remove_callbackEm"]
-    fn collection_notifier_remove_callback(this: *mut u8, token: u64);
 }
 
 /// The `shared_ptr` words `[ptr, control block]` of a token.

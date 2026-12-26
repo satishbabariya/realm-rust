@@ -11,17 +11,37 @@ use crate::obj::Obj;
 use crate::object_store::results_notifier::{sp_copy, table_view_move_assign, TvAt, TvBuf};
 use crate::string_data::StringData;
 use core::sync::atomic::Ordering;
+use crate::cluster::cluster_d1;
+use crate::cluster_tree::{
+    iterator_copy_c1 as cluster_iterator_copy, iterator_go as cluster_iterator_go,
+    tree_get as cluster_tree_get_ndx_key, tree_get_ndx as cluster_tree_get_ndx,
+    tree_is_valid as cluster_tree_is_valid,
+};
+use crate::dictionary::{get_pair as dictionary_get_pair, size as dictionary_size};
+use crate::obj::{ctor_c1 as obj_ctor, is_valid as obj_is_valid};
+use crate::object_store::collection::collection_c2_ptr as collection_ctor_ptr;
+use crate::object_store::shared_realm::{
+    audit_context as realm_audit_context, verify_thread as realm_verify_thread,
+};
+pub(crate) use crate::object_store::shared_realm::is_in_transaction as realm_is_in_transaction;
+pub(crate) use crate::query::q::query_and_query_move as query_and_query;
+use crate::query::q_exec::{
+    count_ordering as query_count, find as query_find, find_all_ordering as query_find_all_ordering,
+    sync_view_if_needed as query_sync_view_if_needed,
+};
+pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
+use crate::sort_descriptor::{ordering_at, ordering_will_apply_distinct};
+use crate::table::table_versions_eq;
+use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::table::objects::begin as table_begin;
+use crate::table_ref::const_table_ref_deref;
+use crate::table_view::{table_view_get_dependencies, table_view_is_in_table_order};
+use crate::terminate::terminate as util_terminate;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
-    fn realm_verify_thread(r: *const u8);
-    #[link_name = "_ZNK5realm5Realm17is_in_transactionEv"]
-    pub(crate) fn realm_is_in_transaction(r: *const u8) -> bool;
-    #[link_name = "_ZNK5realm5Realm13audit_contextEv"]
-    fn realm_audit_context(r: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
     fn realm_read_transaction_version(r: *const u8) -> VersionId;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
@@ -34,68 +54,18 @@ extern "C-unwind" {
     pub(crate) fn from_core_type(col: i64) -> u32;
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(t: *const u8, name: StringData) -> i64;
-    #[link_name = "_ZNK5realm9TableView17is_in_table_orderEv"]
-    fn table_view_is_in_table_order(tv: *const u8) -> bool;
-    #[link_name = "_ZNK5realm18DescriptorOrdering15will_apply_sortEv"]
-    pub(crate) fn ordering_will_apply_sort(o: *const u8) -> bool;
-    #[link_name = "_ZNK5realm18DescriptorOrdering19will_apply_distinctEv"]
-    fn ordering_will_apply_distinct(o: *const u8) -> bool;
-    #[link_name = "_ZNK5realm18DescriptorOrderingixEm"]
-    fn ordering_at(o: *const u8, i: usize) -> *const u8;
-    #[link_name = "_ZNK5realm5Query5countERKNS_18DescriptorOrderingE"]
-    fn query_count(q: *const u8, o: *const u8) -> usize;
-    #[link_name = "_ZNK5realm5Query19sync_view_if_neededEv"]
-    fn query_sync_view_if_needed(ret: *mut u8, q: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query8find_allERKNS_18DescriptorOrderingE"]
-    fn query_find_all_ordering(ret: *mut u8, q: *const u8, o: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
     fn table_view_sync_if_needed(tv: *const u8) -> u64;
-    #[link_name = "_ZNK5realm9TableView16get_dependenciesERNS_13TableVersionsE"]
-    fn table_view_get_dependencies(tv: *const u8, v: *mut [usize; 3]);
-    #[link_name = "_ZNK5realm13TableVersionseqERKS0_"]
-    fn table_versions_eq(a: *const u8, b: *const [usize; 3]) -> bool;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(t: *const TableRefRepr) -> *mut u8;
-    #[link_name = "_ZN5realm11ClusterTree8IteratorC1ERKS1_"]
-    fn cluster_iterator_copy(it: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm11ClusterTree8Iterator2goEm"]
-    fn cluster_iterator_go(it: *mut u8, ndx: usize);
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn cluster_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZNK5realm11ClusterTree3getEmRNS_6ObjKeyE"]
-    fn cluster_tree_get_ndx_key(ret: *mut ClusterState, tree: *const u8, ndx: usize, key: *mut i64) -> *mut ClusterState;
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(ret: *mut Obj, t: *mut u8, iv: u64, addr: *mut u8, r: usize, key: i64, row: usize);
-    #[link_name = "_ZNK5realm5Table5beginEv"]
-    fn table_begin(ret: *mut u8, t: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
-    #[link_name = "_ZNK5realm11ClusterTree8is_validENS_6ObjKeyE"]
-    fn cluster_tree_is_valid(tree: *const u8, key: i64) -> bool;
-    #[link_name = "_ZNK5realm11ClusterTree7get_ndxENS_6ObjKeyE"]
-    fn cluster_tree_get_ndx(tree: *const u8, key: i64) -> usize;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
     #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
     fn mixed_compare(a: *const M, b: *const M) -> i32;
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(d: *const u8) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
-    fn dictionary_get_pair(ret: *mut [M; 2], d: *const u8, ndx: usize) -> *mut [M; 2];
-    #[link_name = "_ZN5realm12object_store10CollectionC2ESt10shared_ptrINS_5RealmEES2_INS_14CollectionBaseEE"]
-    fn collection_ctor_ptr(this: *mut u8, r: *mut [usize; 2], c: *mut [usize; 2]);
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(o: *const Obj) -> bool;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZN5realm5Query9and_queryEOS0_"]
-    pub(crate) fn query_and_query(q: *mut u8, other: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query4findEv"]
-    fn query_find(q: *const u8) -> i64;
 }
 extern "C" {
     #[link_name = "_ZTVN5realm4ListE"]
@@ -152,10 +122,6 @@ const MT_TYPED_LINK: u32 = 17;
 
 static RESULTS_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/results.cpp\0").as_bytes();
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-}
 /// `REALM_UNREACHABLE()`
 #[cold]
 pub(crate) unsafe fn unreachable(line: i64) -> ! {
@@ -383,8 +349,8 @@ pub unsafe extern "C-unwind" fn results_has_changed(r: *mut u8) -> bool {
         return last != collection_content_version(c);
     }
     let mut v = [0usize; 3];
-    table_view_get_dependencies(r.add(R_TV), &mut v);
-    let changed = !table_versions_eq(r.add(R_TV + L::TableView_m_last_seen_versions), &v);
+    table_view_get_dependencies(r.add(R_TV), (&raw mut v).cast());
+    let changed = !table_versions_eq(r.add(R_TV + L::TableView_m_last_seen_versions), (&raw const v).cast());
     vec_free(&mut v);
     changed
 }
@@ -636,7 +602,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
             let tree = table.add(L::Table_m_clusters);
             let mut key: i64 = NULL_KEY;
             let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-            cluster_tree_get_ndx_key(&mut st, tree, ndx, &mut key);
+            cluster_tree_get_ndx_key((&raw mut st).cast(), tree, ndx, &mut key);
             let t = cluster_tree_get_table_ref(tree);
             obj_ctor(ret, t.table, t.version, st.mem_addr, st.mem_ref, key, st.index);
             return ret;
@@ -862,7 +828,7 @@ pub unsafe extern "C-unwind" fn results_get_dictionary_element(ret: *mut StrMixe
     let actual = results_actual_index(r, ndx);
     if actual < dictionary_size(dict) {
         let mut pair = [M::NULL; 2];
-        dictionary_get_pair(&mut pair, dict, ndx);
+        dictionary_get_pair((&raw mut pair).cast(), dict, ndx);
         let key = if pair[0].m_type == 0 {
             StringData { data: core::ptr::null(), size: 0 }
         } else {

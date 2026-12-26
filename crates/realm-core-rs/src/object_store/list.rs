@@ -28,6 +28,13 @@ use crate::cxx::operator_delete;
 use crate::lst::{self, links};
 use crate::obj::Obj;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
+use crate::obj::is_valid as obj_is_valid;
+use crate::object_store::shared_realm::transaction as realm_transaction;
+use crate::query::q::{
+    query_and_query_move as query_and_query, query_c1_list as query_ctor_list,
+    query_copy_c1 as query_copy, query_d1 as query_dtor,
+};
+use crate::query::q_exec::find as query_find;
 
 core::arch::global_asm!(include_str!("list_rtti.s"), options(att_syntax));
 
@@ -56,22 +63,8 @@ const _: () = assert!(L::Obj_SIZE == 0x40 && L::Table_m_own_ref == 0x520);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefERKNS_7ObjListE"]
-    fn query_ctor_list(this: *mut u8, table: TableRefRepr, list: *const u8);
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5Query9and_queryEOS0_"]
-    fn query_and_query(this: *mut u8, q: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Query4findEv"]
-    fn query_find(this: *const u8) -> i64;
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_dtor(this: *mut u8);
     #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
     fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const Obj) -> bool;
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_14CollectionBaseE"]
     fn transaction_import_copy_of(ret: *mut [usize; 2], tr: *mut u8, src: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]

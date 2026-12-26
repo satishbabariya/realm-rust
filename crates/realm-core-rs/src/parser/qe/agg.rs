@@ -22,24 +22,11 @@ use crate::query_expression::{
     lm_base_table, lm_nb_hops, lm_only_unary, lm_target_table, local_value_int, vb_from_list, vb_get_int,
     vb_set_null, vb_size, LocalObj, NewGuard, AggOp, VALUE_SEPARATOR,
 };
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r: usize);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
-    #[link_name = "_ZN5realm10DictionaryC1ERNS_9AllocatorENS_6ColKeyEm"]
-    fn dictionary_c1(this: *mut u8, alloc: *mut u8, col: i64, r: usize);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
-    #[link_name = "_ZN5realm9ValueBase14init_for_linksEbm"]
-    fn value_base_init_for_links(this: *mut u8, only_unary_links: u32, size: usize);
-}
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::dictionary::{ctor_alloc as dictionary_c1, d1 as dictionary_d1, size as dictionary_size};
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::query_expression::value_base_init_for_links;
+use crate::terminate::terminate as util_terminate;
 
 static QE_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hpp\0").as_bytes();
 
@@ -409,7 +396,7 @@ pub(crate) unsafe fn evaluate<T: AggT>(op: AggOp, this: *mut u8, index: *mut u8,
                 let obj = LocalObj::get(arrow(&target), key_at(&links, t));
                 let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
                 let dp = d.0.as_mut_ptr().cast::<u8>();
-                obj_get_dictionary(dp, obj.ptr(), col);
+                obj_get_dictionary(dp, obj.ptr().cast(), col);
                 let _g = DictGuard(dp);
                 if dictionary_size(dp) > 0 {
                     dictionary_agg_unreachable();

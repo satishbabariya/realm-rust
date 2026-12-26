@@ -5,16 +5,11 @@
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 use core::sync::atomic::{AtomicBool, Ordering};
+use crate::obj_list::obj_list_d2;
+use crate::query::q::{query_copy_c1 as query_copy, query_d1};
+use crate::sort_descriptor::ordering_copy_c1 as ordering_copy;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm7ObjListD2Ev"]
-    fn obj_list_d2(this: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrderingC1ERKS0_"]
-    fn ordering_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(this: *mut u8);
     #[link_name = "_ZSt28__throw_bad_array_new_lengthv"]
     fn throw_bad_array_new_length() -> !;
 }

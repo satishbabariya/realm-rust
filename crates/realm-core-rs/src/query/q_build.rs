@@ -30,22 +30,17 @@ use super::hset::OptI64;
 use super::links_to::{links_to_node_base_c2, lt_construct_vt, LT_SIZE};
 use super::mixed_node::{mn_construct, MN_SIZE};
 use super::strings::{sc_construct, si_construct, sn_construct, SC_SIZE, SI_SIZE, SN_SIZE};
+use crate::exceptions::logic_error_c1 as logic_error_ctor;
+use crate::query_engine::expression_node_c1;
+use crate::query_engine::strings::string_node_equal_c1 as string_node_equal_list_c1;
+use crate::query_expression::link_map::link_map_copy_c1 as link_map_copy;
+use crate::table::index::get_string_index as table_get_string_index;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm10LogicErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn logic_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
-    fn table_get_string_index(t: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm7LinkMapC1ERKS0_"]
-    fn link_map_copy(this: *mut u8, other: *const u8);
     #[link_name = "_ZN5realm18StringNodeFulltextC1ENS_10StringDataENS_6ColKeyESt10unique_ptrINS_7LinkMapESt14default_deleteIS4_EE"]
     fn string_node_fulltext_c1(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8);
-    #[link_name = "_ZN5realm10StringNodeINS_5EqualEEC1ENS_6ColKeyEPKNS_5MixedES6_"]
-    fn string_node_equal_list_c1(this: *mut u8, col: i64, begin: *const Mixed, end: *const Mixed);
-    #[link_name = "_ZN5realm14ExpressionNodeC1ESt10unique_ptrINS_10ExpressionESt14default_deleteIS2_EE"]
-    fn expression_node_c1(this: *mut u8, expr: *mut *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTIN5realm10LogicErrorE"]

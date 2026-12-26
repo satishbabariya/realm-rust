@@ -32,6 +32,8 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::{operator_delete, operator_new, operator_new_array, PendingException, StdStringObj};
 use core::ptr::null_mut;
+use crate::object_store::shared_realm::read_group as realm_read_group;
+use crate::table_ref::const_table_ref_arrow;
 
 // ---------------------------------------------------------------------------
 // Layouts
@@ -200,12 +202,8 @@ extern "C-unwind" {
     fn results_get_table(this: *const u8) -> TRef;
     #[link_name = "_ZNR5realm7Results25add_notification_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS3_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS7_EESaIS9_EEE"]
     fn results_add_notification_callback(ret: *mut u8, this: *mut u8, cb: *mut [usize; 2], kp: *mut OptKeyPaths) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TRef) -> *mut u8;
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(t: *const u8, data: *const u8, size: usize) -> i64;
-    #[link_name = "_ZN5realm5Realm10read_groupEv"]
-    fn realm_read_group(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj3getINS_10StringDataEEET_NS_6ColKeyE"]
@@ -645,7 +643,7 @@ pub unsafe extern "C-unwind" fn sectioned_results_op_ctor2(this: *mut u8, result
     }
     let f = if (results_get_type(results) ^ PROPERTY_TYPE_OBJECT) & !PROPERTY_TYPE_FLAGS == 0 {
         let t = results_get_table(results);
-        let table = const_table_ref_arrow(&t);
+        let table = const_table_ref_arrow((&raw const t).cast());
         let col = table_get_column_key(table, name, name_size);
         let f = operator_new(0x10);
         *(f as *mut *const usize) = (&raw const realm_rs_sr_vt_first_letter_link).cast::<usize>().add(2);

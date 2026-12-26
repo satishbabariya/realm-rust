@@ -26,6 +26,11 @@ use crate::serializer::{
     print_value_bool, print_value_double, print_value_float, print_value_null, s_bytes, s_move_construct,
 };
 use crate::unicode::std_string_from_bytes;
+use crate::array_integer::{
+    find_first_in_range as int_null_find_first_in_range, int_find_first_in_range,
+};
+use crate::mixed::ostream_mixed;
+use crate::table::objects::is_nullable as table_is_nullable;
 
 /// A node class's vtable address point.
 pub(crate) trait Vt {
@@ -33,10 +38,6 @@ pub(crate) trait Vt {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn ostream_mixed(os: *mut Ostream, m: *const Mixed) -> *mut Ostream;
-    #[link_name = "_ZNK5realm5Table11is_nullableENS_6ColKeyE"]
-    fn table_is_nullable(t: *const u8, col: i64) -> bool;
     #[link_name = "_ZN5realm4util10serializer18SerialisationState15describe_columnB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
     pub(crate) fn describe_column(ret: *mut u8, state: *mut u8, table: TableRef, col: i64) -> *mut u8;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
@@ -1575,13 +1576,6 @@ pub(crate) unsafe fn in_eq_describe<T: IntLeaf>(ret: *mut u8, this: *const u8, s
 // ---------------------------------------------------------------------------
 // BetweenNode<L> (L = ArrayInteger | ArrayIntNull | ArrayTimestamp)
 // ---------------------------------------------------------------------------
-
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm12ArrayInteger19find_first_in_rangeEllmm"]
-    fn int_find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm12ArrayIntNull19find_first_in_rangeEllmm"]
-    fn int_null_find_first_in_range(this: *const u8, from: i64, to: i64, start: usize, end: usize) -> usize;
-}
 
 pub(crate) trait BetweenLeaf: LeafT {
     type CV: Copy;

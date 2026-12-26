@@ -15,6 +15,11 @@ use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
 use crate::array_string_short::StringData;
 use crate::table_ref::TableRefRepr;
+use crate::decimal128::is_null as decimal_is_null;
+use crate::object_store::schema::schema_find_key_const as schema_find_key;
+use crate::object_store::shared_realm::read_group as realm_read_group;
+use crate::table_ref::{const_table_ref_arrow, table_ref_deref};
+use crate::terminate::terminate;
 
 /// `realm_value_t`: a 16-byte union, then `realm_value_type_e type` at 0x10.
 /// A C caller initializes only the active member, so the payload and the
@@ -107,20 +112,8 @@ const CONVERSION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
-    #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
-    fn decimal_is_null(d: *const [u64; 2]) -> bool;
     #[link_name = "_ZNK5realm8ObjectId8to_bytesEv"]
     fn object_id_to_bytes(this: *const OidBytes) -> OidBytes;
-    #[link_name = "_ZN5realm5Realm10read_groupEv"]
-    fn realm_read_group(realm: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm6Schema4findENS_8TableKeyE"]
-    fn schema_find_key(s: *const u8, key: u32) -> *const u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TableRefRepr) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRefRepr) -> *const u8;
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
@@ -168,7 +161,7 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
         RLM_TYPE_DOUBLE => mixed(M_DOUBLE, u64_at(0), 0),
         RLM_TYPE_DECIMAL128 => {
             let w = [u64_at(0), u64_at(8)];
-            if decimal_is_null(&w) {
+            if decimal_is_null((&raw const w).cast()) {
                 M::NULL
             } else {
                 mixed(M_DECIMAL, w[0], w[1])

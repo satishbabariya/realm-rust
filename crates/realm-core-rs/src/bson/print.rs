@@ -20,6 +20,13 @@ use crate::to_string::{
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
+use crate::base64::base64_encode;
+use crate::bson_regex::{regex_option_insert, regex_options, regex_pattern};
+use crate::decimal128::{
+    eq as decimal128_eq, is_nan as decimal128_is_nan, to_string as decimal128_to_string,
+};
+use crate::object_id::to_string as object_id_to_string;
+use crate::uuid::to_base64 as uuid_to_base64;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -27,26 +34,8 @@ extern "C-unwind" {
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
     fn ostream_insert_char(out: *mut Ostream, c: i32) -> *mut Ostream;
-    #[link_name = "_ZNK5realm8ObjectId9to_stringB5cxx11Ev"]
-    fn object_id_to_string(ret: *mut u8, oid: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
-    fn decimal128_to_string(ret: *mut u8, d: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm10Decimal1286is_nanEv"]
-    fn decimal128_is_nan(d: *const u8) -> bool;
-    #[link_name = "_ZNK5realm10Decimal128eqERKS0_"]
-    fn decimal128_eq(a: *const u8, b: *const u8) -> bool;
     #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
     fn decimal128_from_sd(this: *mut u8, data: *const u8, size: usize);
-    #[link_name = "_ZNK5realm4UUID9to_base64B5cxx11Ev"]
-    fn uuid_to_base64(ret: *mut u8, u: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4bson17RegularExpression7patternB5cxx11Ev"]
-    fn regex_pattern(ret: *mut u8, re: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4bson17RegularExpression7optionsEv"]
-    fn regex_options(re: *const u8) -> i32;
-    #[link_name = "_ZN5realm4bsonlsERSoRKNS0_17RegularExpression6OptionE"]
-    fn regex_option_insert(out: *mut Ostream, o: *const i32) -> *mut Ostream;
-    #[link_name = "_ZN5realm4util13base64_encodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
-    fn base64_encode(in_p: *const u8, in_n: usize, out_p: *mut u8, out_n: usize) -> usize;
 }
 extern "C" {
     fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
@@ -359,7 +348,7 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
             lit(out, b":");
             chr(out, b'"');
             let mut s = Slot::new();
-            object_id_to_string(s.p(), oid.as_ptr());
+            object_id_to_string(s.p(), oid.as_ptr().cast());
             s.arm();
             lit(out, s.bytes());
             s.dispose();
@@ -374,23 +363,23 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
             lit(out, b"\"$numberDecimal\"");
             lit(out, b":");
             chr(out, b'"');
-            if decimal128_is_nan(dp) {
+            if decimal128_is_nan(dp.cast()) {
                 lit(out, b"NaN");
             } else if {
                 let mut inf = [0u64; 2];
                 decimal128_from_sd(inf.as_mut_ptr().cast(), b"Infinity\0".as_ptr(), 8);
-                decimal128_eq(dp, inf.as_ptr().cast())
+                decimal128_eq(dp.cast(), inf.as_ptr().cast())
             } {
                 lit(out, b"Infinity");
             } else if {
                 let mut ninf = [0u64; 2];
                 decimal128_from_sd(ninf.as_mut_ptr().cast(), b"-Infinity\0".as_ptr(), 9);
-                decimal128_eq(dp, ninf.as_ptr().cast())
+                decimal128_eq(dp.cast(), ninf.as_ptr().cast())
             } {
                 lit(out, b"-Infinity");
             } else {
                 let mut s = Slot::new();
-                decimal128_to_string(s.p(), dp);
+                decimal128_to_string(s.p(), dp.cast());
                 s.arm();
                 lit(out, s.bytes());
                 s.dispose();
@@ -474,7 +463,7 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
             core::ptr::copy_nonoverlapping(v, u.as_mut_ptr(), 16);
             lit(out, b"{\"$binary\":{\"base64\":\"");
             let mut s = Slot::new();
-            uuid_to_base64(s.p(), u.as_ptr());
+            uuid_to_base64(s.p(), u.as_ptr().cast());
             s.arm();
             lit(out, s.bytes());
             s.dispose();

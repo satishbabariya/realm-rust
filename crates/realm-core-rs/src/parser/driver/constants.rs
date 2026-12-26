@@ -14,6 +14,9 @@ use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::utilities::Tm;
 use crate::serializer::s_len;
 use core::arch::x86_64::{_mm_cvttsd_si64, _mm_cvttss_si64, _mm_set_sd, _mm_set_ss};
+use crate::decimal128::{ctor_double_c1 as decimal_from_double, ctor_i64_c1 as decimal_from_int};
+use crate::query_value::ctor_tags_c1 as type_of_value_from_tags;
+use crate::terminate::terminate_with_info;
 
 core::arch::global_asm!(include_str!("catch.s"), options(att_syntax));
 
@@ -115,14 +118,6 @@ extern "C-unwind" {
     fn object_id_c1(this: *mut [u8; 12], data: *const u8, size: usize);
     #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
     fn decimal_from_string(this: *mut Decimal128, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm10Decimal128C1EdNS0_7RoundToE"]
-    fn decimal_from_double(this: *mut Decimal128, d: f64, round: i32);
-    #[link_name = "_ZN5realm10Decimal128C1El"]
-    fn decimal_from_int(this: *mut Decimal128, v: i64);
-    #[link_name = "_ZN5realm11TypeOfValueC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn type_of_value_from_tags(this: *mut i64, len: usize, ptr: *const u8);
-    #[link_name = "_ZN5realm4util19terminate_with_infoEPKcS2_lS2_OSt16initializer_listINS0_9PrintableEE"]
-    fn terminate_with_info(msg: *const u8, file: *const u8, line: i64, names: *const u8, values: *mut [usize; 2]) -> !;
 }
 
 const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp\0");
@@ -623,7 +618,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             } else if m_type(&value) == T_TYPED_LINK {
                 let link: ObjLink = m_val(&value);
                 let bt = base_table(drv);
-                let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow(&bt));
+                let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
                 let mut pretty = LocalString::new();
                 print_pretty_objlink(pretty.ptr(), link, g);
                 let _pg = StringGuard(pretty.ptr());
@@ -648,7 +643,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
         // There is a table name set. This must be an ObjLink
         let target = this.add(CN_TARGET);
         let bt = base_table(drv);
-        let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow(&bt));
+        let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
         let mut table = group_get_table(g, s_bytes(target));
         if table.ptr.is_null() {
             // Perhaps class prefix is missing
@@ -672,7 +667,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
         if table.ptr.is_null() {
             throw_fmt(QErr::Query, c"Unknown object type '%1'", || [p_str(target)]);
         }
-        let t = crate::query_expression::const_table_ref_arrow(&table);
+        let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
         let obj_key = crate::table::objects::find_primary_key(t, value);
         let table_key: u32 = rd(t, L::Table_m_key);
         value = mixed_link(ObjLink { key: obj_key, table: table_key as u64 });
@@ -711,7 +706,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             let size: usize = rd((&raw const value).cast(), 16);
             if hint == T_TYPE_OF_VALUE {
                 let mut attrs = 0i64;
-                type_of_value_from_tags(&mut attrs, size, data);
+                type_of_value_from_tags((&raw mut attrs).cast(), size, data);
                 let tv = Mixed { m_type: (T_TYPE_OF_VALUE + 1) as u32, _pad: 0, w: [attrs as u64, 0] };
                 new_value(&raw const VT_VALUE_TYPE_OF_VALUE, &tv)
             } else {

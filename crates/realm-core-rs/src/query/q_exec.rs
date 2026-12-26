@@ -22,6 +22,14 @@ use crate::table::aggregates::{self as agg, AggLeaf, OptMixed};
 use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow, TableRefRepr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
+use crate::cluster::cluster_d1;
+use crate::cluster_tree::iterator_arrow as ct_iterator_arrow;
+use crate::sort_descriptor::ordering_at;
+use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::table_view::{
+    table_view_apply_descriptor_ordering as tv_apply_descriptor_ordering,
+    table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
+};
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -31,28 +39,14 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
     fn int_column_get(this: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group9get_tableENS_8TableKeyE"]
     fn group_get_table(g: *mut u8, key: u32) -> TableRefRepr;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZN5realm9TableView25apply_descriptor_orderingERKNS_18DescriptorOrderingE"]
-    fn tv_apply_descriptor_ordering(tv: *mut u8, o: *const u8);
-    #[link_name = "_ZN5realm9TableView7do_syncEv"]
-    fn tv_do_sync(tv: *mut u8);
-    #[link_name = "_ZN5realm9TableView5clearEv"]
-    fn tv_clear(tv: *mut u8);
-    #[link_name = "_ZNK5realm18DescriptorOrderingixEm"]
-    fn ordering_at(o: *const u8, i: usize) -> *const u8;
     #[link_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]
     fn ordering_get_description(ret: *mut u8, o: *const u8, t: TableRefRepr) -> *mut u8;
-    #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-    fn ct_iterator_arrow(it: *const u8) -> *const u8;
     #[link_name = "_ZNK5realm5Table5beginEv"]
     fn table_begin(ret: *mut u8, t: *const u8);
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
 }
 
 const QS_KEY_OFFSET: usize = 16;

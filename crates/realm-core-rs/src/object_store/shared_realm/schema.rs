@@ -4,6 +4,16 @@
 //! change notification handler and the schema cache.
 
 use super::*;
+use crate::object_store::object_store::{
+    apply_schema_changes as os_apply_schema_changes, invalid_schema_version_c1,
+    needs_migration as os_needs_migration,
+    verify_compatible_for_immutable_and_readonly as os_verify_compatible_for_immutable_and_readonly,
+    verify_no_changes_required as os_verify_no_changes_required,
+    verify_no_migration_required as os_verify_no_migration_required,
+    verify_valid_additive_changes as os_verify_valid_additive_changes,
+};
+use crate::object_store::schema::schema_validate;
+use crate::terminate::terminate as util_terminate;
 
 core::arch::global_asm!(
     r#"
@@ -48,33 +58,6 @@ extern "C" {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm6Schema8validateENS_20SchemaValidationModeE"]
-    fn schema_validate(this: *const u8, mode: i32);
-    #[link_name = "_ZN5realm11ObjectStore29verify_valid_additive_changesERKSt6vectorINS_12SchemaChangeESaIS2_EEb"]
-    fn os_verify_valid_additive_changes(changes: *const u8, update_indexes: u32) -> bool;
-    #[link_name = "_ZN5realm11ObjectStore44verify_compatible_for_immutable_and_readonlyERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-    fn os_verify_compatible_for_immutable_and_readonly(changes: *const u8);
-    #[link_name = "_ZN5realm11ObjectStore26verify_no_changes_requiredERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-    fn os_verify_no_changes_required(changes: *const u8);
-    #[link_name = "_ZN5realm11ObjectStore28verify_no_migration_requiredERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-    fn os_verify_no_migration_required(changes: *const u8);
-    #[link_name = "_ZN5realm11ObjectStore15needs_migrationERKSt6vectorINS_12SchemaChangeESaIS2_EE"]
-    fn os_needs_migration(changes: *const u8) -> bool;
-    #[link_name = "_ZN5realm11ObjectStore20apply_schema_changesERNS_11TransactionEmRNS_6SchemaEmNS_10SchemaModeERKSt6vectorINS_12SchemaChangeESaIS7_EEbSt8functionIFvvEE"]
-    fn os_apply_schema_changes(
-        tr: *mut u8,
-        schema_version: u64,
-        target_schema: *mut u8,
-        target_schema_version: u64,
-        mode: u32,
-        changes: *const u8,
-        handle_backlinks: u32,
-        migration_function: *mut StdFunction,
-    );
-    #[link_name = "_ZN5realm29InvalidSchemaVersionExceptionC1Emmb"]
-    fn invalid_schema_version_c1(this: *mut u8, old_version: u64, new_version: u64, must_exactly_equal: u32);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
     #[link_name = "_ZSt25__throw_bad_function_callv"]
     fn throw_bad_function_call() -> !;
 }
@@ -598,7 +581,7 @@ pub unsafe extern "C-unwind" fn update_schema(
                 m as u32,
                 required_changes,
                 backlinks,
-                &mut wrapper,
+                (&raw mut wrapper).cast(),
             );
         }
         drop(restore);
@@ -613,7 +596,7 @@ pub unsafe extern "C-unwind" fn update_schema(
             m as u32,
             required_changes,
             backlinks,
-            &mut empty,
+            (&raw mut empty).cast(),
         );
         if let Some(mgr) = empty.manager {
             mgr((&raw mut empty).cast(), (&raw mut empty).cast(), 3);

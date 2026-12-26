@@ -42,7 +42,7 @@ use crate::terminate::terminate as util_terminate;
 pub use crate::types::TableRef;
 pub(crate) use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
-mod agg;
+pub(crate) mod agg;
 pub(crate) mod json;
 pub(crate) mod links;
 pub(crate) mod nested;

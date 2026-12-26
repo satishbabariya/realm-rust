@@ -21,6 +21,7 @@ use crate::db::{db_get_core_file, format_into, p_string, p_uint};
 use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_move_assign, s_ptr, string_push_back, string_reserve};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::sync::atomic::{AtomicU8, Ordering};
+use crate::terminate::terminate as util_terminate;
 
 core::arch::global_asm!(include_str!("external_commit_helper.s"), options(att_syntax));
 
@@ -118,8 +119,6 @@ extern "C-unwind" {
     fn std_runtime_error_c2(this: *mut u8, what: *const u8);
     #[link_name = "_ZNSt12system_errorD1Ev"]
     fn std_system_error_d1(this: *mut u8);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, list: *mut [usize; 2]) -> !;
     #[link_name = "_ZNSt6thread4joinEv"]
     fn thread_join(t: *mut u8);
     #[link_name = "_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE"]

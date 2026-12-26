@@ -28,6 +28,12 @@ mod linkage;
 pub(crate) use linkage::string_m_assign;
 
 pub(crate) use args::*;
+use crate::parser::query_bison::{
+    parser_c1, parser_call, parser_d1, set_debug_level as parser_set_debug_level,
+};
+use crate::parser::query_flex::{
+    kp_scan_begin as scan_begin, kp_yylex_destroy as yylex_destroy, kp_yylex_init as yylex_init,
+};
 
 // --- ParserDriver ------------------------------------------------------------
 
@@ -66,20 +72,6 @@ pub(crate) const CODE_SYNTAX: i32 = 3008;
 pub(crate) const CODE_INVALID_QUERY_ARG: i32 = 3015;
 
 extern "C-unwind" {
-    #[link_name = "_Z10yylex_initPPv"]
-    fn yylex_init(scanner: *mut *mut u8) -> i32;
-    #[link_name = "_Z13yylex_destroyPv"]
-    fn yylex_destroy(scanner: *mut u8) -> i32;
-    #[link_name = "_ZN5realm12query_parser12ParserDriver10scan_beginEPvb"]
-    fn scan_begin(drv: *mut u8, scanner: *mut u8, trace: u32);
-    #[link_name = "_ZN2yy6parserC1ERN5realm12query_parser12ParserDriverEPv"]
-    fn parser_c1(this: *mut u8, drv: *mut u8, scanner: *mut u8);
-    #[link_name = "_ZN2yy6parser15set_debug_levelEi"]
-    fn parser_set_debug_level(this: *mut u8, l: i32);
-    #[link_name = "_ZN2yy6parserclEv"]
-    fn parser_call(this: *mut u8) -> i32;
-    #[link_name = "_ZN2yy6parserD1Ev"]
-    fn parser_d1(this: *mut u8);
     fn __cxa_bad_typeid() -> !;
 }
 extern "C" {

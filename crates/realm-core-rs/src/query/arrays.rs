@@ -20,22 +20,16 @@ use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::operator_delete;
+use crate::array::{init_from_mem as array_init_from_mem, set as array_set};
+use crate::array_mixed::init_from_mem as array_mixed_init_from_mem;
+use crate::array_timestamp::init_from_mem as array_timestamp_init_from_mem;
+use crate::node::array_payload_d2 as payload_d2;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    fn payload_d2(this: *mut u8);
     #[link_name = "_ZN5realm11ArrayStringD2Ev"]
     fn array_string_d2(this: *mut u8);
     #[link_name = "_ZN5realm12ArrayIntegerD2Ev"]
     fn array_integer_d2(this: *mut u8);
-    #[link_name = "_ZN5realm5Array13init_from_memENS_6MemRefE"]
-    fn array_init_from_mem(this: *mut u8, mem: MemRef);
-    #[link_name = "_ZN5realm10ArrayMixed13init_from_memENS_6MemRefE"]
-    fn array_mixed_init_from_mem(this: *mut u8, mem: MemRef);
-    #[link_name = "_ZN5realm14ArrayTimestamp13init_from_memENS_6MemRefE"]
-    fn array_timestamp_init_from_mem(this: *mut u8, mem: MemRef);
-    #[link_name = "_ZN5realm5Array3setEml"]
-    fn array_set(this: *mut u8, ndx: usize, value: i64);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm9ArrayBoolE"]

@@ -44,6 +44,8 @@ use crate::transaction::observe::{
     version_of_current_transaction, version_of_latest_snapshot, InstructionHandler,
 };
 use core::ptr::null_mut;
+use crate::object_store::shared_realm::read_group as realm_read_group;
+use crate::spec::get_key as spec_get_key;
 
 // ---------------------------------------------------------------------------
 // Layouts
@@ -291,10 +293,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNSt11logic_errorC2EPKc"]
     fn logic_error_c2(this: *mut u8, what: *const u8);
-    #[link_name = "_ZN5realm5Realm10read_groupEv"]
-    fn realm_read_group(realm: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
 }
 
 /// offset-to-top, typeinfo, D1, D0, `what` (inherited).
