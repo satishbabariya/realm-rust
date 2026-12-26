@@ -68,6 +68,7 @@ use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::table::table_type_out as ostream_table_type;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_class_name as table_get_class_name;
+use crate::parser::driver::linkage::string_m_assign as std_string_assign;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -141,9 +142,6 @@ extern "C-unwind" {
     fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
-
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-    fn std_string_assign(this: *mut u8, other: *const u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]

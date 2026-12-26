@@ -10,6 +10,7 @@ use crate::db::SharedPtr;
 use crate::dictionary::nested::{ctor_parent, lst_ctor_parent, path_element_from_string};
 use crate::link_translator as lt;
 use crate::table_ref::const_table_ref_arrow as const_tref_arrow;
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 const SET_OBJ: usize = 0x38;
 const SET_COL: usize = 0x90;
@@ -22,8 +23,6 @@ const DP_WORDS: usize = L::DummyParent_SIZE / 8;
 extern "C-unwind" {
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
     fn cbi_set_set_owner(this: *mut u8, obj: *const Obj, col: i64);
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(alloc: *const u8) -> u64;
 }
 
 #[inline]

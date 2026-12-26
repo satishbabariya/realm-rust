@@ -39,6 +39,7 @@ use crate::obj::get_target_table as obj_get_target_table;
 use crate::bplustree::node_set_context_flag;
 use crate::table::objects::get_class_name as table_get_class_name;
 use crate::obj::get_any as obj_get_any;
+use crate::parser::driver::linkage::string_m_assign as std_string_assign;
 
 const NPOS: usize = usize::MAX;
 const MIXED: usize = L::Mixed_SIZE;
@@ -100,8 +101,6 @@ extern "C-unwind" {
     fn bptree_objkey_get_uncached(tree: *const u8, n: usize) -> i64;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_get_property_name(this: *const u8) -> StringData;
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-    fn std_string_assign(dst: *mut u8, src: *const u8);
     #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
     fn collection_to_json();
     #[link_name = "_ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]

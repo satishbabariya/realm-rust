@@ -312,6 +312,8 @@ mod rtti {
     pub struct Slot(*const u8);
     unsafe impl Sync for Slot {}
 
+    use crate::query::arrays::{need_spec as need_spec_, set_spec as set_spec_};
+
     extern "C" {
         #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
         static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
@@ -319,10 +321,6 @@ mod rtti {
         static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "__cxa_pure_virtual"]
         fn cxa_pure_virtual();
-        #[link_name = "_ZNK5realm12ArrayPayload9need_specEv"]
-        fn need_spec_();
-        #[link_name = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm"]
-        fn set_spec_();
     }
 
     macro_rules! f {

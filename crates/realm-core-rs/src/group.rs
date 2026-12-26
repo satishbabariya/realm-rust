@@ -70,6 +70,7 @@ use crate::table::misc::{detach as table_detach, do_set_table_type as table_do_s
 use crate::table::objects::{begin as table_begin, end as table_end, get_name as table_get_name};
 use crate::to_string::format as util_format;
 use crate::table::columns::init as table_init;
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -453,8 +454,6 @@ extern "C-unwind" {
     fn throw_system_error(err: i32) -> !;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(this: *mut u8) -> u64;
 }
 
 use crate::array_string_short::{find_first as ass_find_first, insert as ass_insert, set as ass_set, StringData};

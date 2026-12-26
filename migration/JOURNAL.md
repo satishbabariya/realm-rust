@@ -6591,3 +6591,22 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   optional is empty, and a Rust `bool` that is not 0 or 1 is undefined behavior.
 - Some inlined copies of `Obj::operator bool` test both words of the `TableRef`, while
   `Obj::truthy` tests the table pointer. Both forms were kept.
+
+## Unsafe cleanup: the blob leaves, ArrayBinary and ArrayString
+
+- `array_blob`, `array_blobs_small`, `array_blobs_big`, `array_binary` and
+  `array_string` now follow `.claude/rules/unsafe-rust.md` in full. The inline
+  members of the two blob leaves are methods of `SmallBlobs` and `BigBlobs`, which
+  `ArrayBinary` and `ArrayString` share. Those two are `#[repr(C)]` structs with
+  their offsets asserted, and the leaf's kind is read once into an enum.
+- The order of the calls is part of the format, even where it looks free. Small leaves
+  free blob, offsets, nulls and then the root; `clear` truncates blob, offsets, nulls,
+  but `truncate` does offsets, blob, nulls. A different order reuses other free blocks.
+- In `blob_replace` the data is copied before the terminator is written, because the
+  data may overlap the blob.
+- `ArrayBigBlobs::get` returns null for a value that is split over several nodes. That
+  is upstream behavior; only `get_at` reads those.
+- Fourteen more declarations became direct calls once `query::arrays` was visible to
+  the storage half.
+- `abi::array::vtable_fn` takes a byte offset, not a slot number. A slot number
+  compiles and then jumps through a misaligned pointer.
