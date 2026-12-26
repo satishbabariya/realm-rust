@@ -24,7 +24,7 @@ use crate::to_string::{ostream_insert, ostream_insert_long, ostream_insert_ulong
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 pub(crate) mod dom;
-mod insert;
+pub(crate) mod insert;
 pub(crate) mod parse;
 
 // ---------------------------------------------------------------------------

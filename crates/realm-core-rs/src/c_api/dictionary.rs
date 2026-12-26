@@ -58,10 +58,10 @@ const STRING_KEYS_ONLY: &[u8] = b"Only string keys are supported in dictionaries
 
 /// `realm_results`: `WrapC`, then the `Results` (which has no vptr).
 #[repr(C)]
-struct ResultsWrapper {
-    vptr: *const u8,
-    cookie: u64,
-    results: [usize; RESULTS_SIZE / 8],
+pub(super) struct ResultsWrapper {
+    pub(super) vptr: *const u8,
+    pub(super) cookie: u64,
+    pub(super) results: [usize; RESULTS_SIZE / 8],
 }
 const _: () = assert!(size_of::<ResultsWrapper>() == 0x2e0);
 const _: () = assert!(offset_of!(ResultsWrapper, results) == 0x10);
@@ -198,15 +198,15 @@ impl Drop for KeyElement {
 
 /// A stack `Results`, destroyed with the scope once constructed.
 #[repr(C, align(8))]
-struct StackResults {
+pub(super) struct StackResults {
     buf: [u8; RESULTS_SIZE],
-    live: bool,
+    pub(super) live: bool,
 }
 impl StackResults {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         StackResults { buf: [0; RESULTS_SIZE], live: false }
     }
-    fn ptr(&mut self) -> *mut u8 {
+    pub(super) fn ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr()
     }
 }

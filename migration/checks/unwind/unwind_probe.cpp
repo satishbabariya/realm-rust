@@ -23569,6 +23569,440 @@ static void c_api_dictionary_checks()
     std::filesystem::remove_all(dir);
 }
 
+// c_api/object.cpp: object lookup and creation, the value getters and
+// setters (validated before any write), embedded objects, links, nested
+// collections, native pointers, resolve_in and thread safe references.
+static void c_api_object_checks()
+{
+    using namespace realm;
+    std::printf("c_api object:\n");
+    char tmpl[] = "/tmp/rcoXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/co.realm";
+    cfg.schema = Schema{
+        {"P",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"i", PropertyType::Int},
+          {"ni", PropertyType::Int | PropertyType::Nullable},
+          {"s", PropertyType::String},
+          {"link", PropertyType::Object | PropertyType::Nullable, "B"},
+          {"emb", PropertyType::Object | PropertyType::Nullable, "E"},
+          {"mx", PropertyType::Mixed | PropertyType::Nullable},
+          {"mx2", PropertyType::Mixed | PropertyType::Nullable},
+          {"lst", PropertyType::Int | PropertyType::Array},
+          {"st", PropertyType::Int | PropertyType::Set},
+          {"dict", PropertyType::Int | PropertyType::Dictionary}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"z", PropertyType::Int}}},
+        {"N", {{"id", PropertyType::Int | PropertyType::Nullable, Property::IsPrimary{true}}}},
+        {"S", {{"id", PropertyType::String, Property::IsPrimary{true}}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+    };
+    auto val_str = [](const realm_value_t& v) {
+        char b[160];
+        switch (v.type) {
+            case RLM_TYPE_NULL:
+                return std::string("null");
+            case RLM_TYPE_INT:
+                std::snprintf(b, sizeof b, "int %lld", (long long)v.integer);
+                break;
+            case RLM_TYPE_STRING:
+                std::snprintf(b, sizeof b, "string '%.*s'", int(v.string.size), v.string.data);
+                break;
+            case RLM_TYPE_LINK:
+                std::snprintf(b, sizeof b, "link %u %lld", unsigned(v.link.target_table), (long long)v.link.target);
+                break;
+            default:
+                std::snprintf(b, sizeof b, "type %d", int(v.type));
+        }
+        return std::string(b);
+    };
+    auto I = [](int64_t i) { realm_value_t v{}; v.type = RLM_TYPE_INT; v.integer = i; return v; };
+    auto Sv = [](const char* s) {
+        realm_value_t v{};
+        v.type = RLM_TYPE_STRING;
+        v.string.data = s;
+        v.string.size = s ? std::strlen(s) : 0;
+        return v;
+    };
+    auto Lk = [](uint32_t t, int64_t k) { realm_value_t v{}; v.type = RLM_TYPE_LINK; v.link.target_table = t; v.link.target = k; return v; };
+    realm_value_t nul{};
+    nul.type = RLM_TYPE_NULL;
+    auto logged = [&](const std::string& what, bool rc) {
+        g_alloc_log = false;
+        std::printf("  %s: rc %d allocs %zu fnv %016llx\n", what.c_str(), int(rc), g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+        last_error(what.c_str());
+    };
+    auto obj_str = [](realm_object_t* o) {
+        if (!o)
+            return std::string("null");
+        char b[96];
+        std::snprintf(b, sizeof b, "obj key %lld table %u valid %d", (long long)realm_object_get_key(o),
+                      unsigned(realm_object_get_table(o)), int(realm_object_is_valid(o)));
+        return std::string(b);
+    };
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto shared2 = Realm::get_shared_realm(cfg2);
+        auto& group = shared->read_group();
+        uint32_t tp = group.get_table("class_P")->get_key().value;
+        uint32_t tb = group.get_table("class_B")->get_key().value;
+        uint32_t tc = group.get_table("class_C")->get_key().value;
+        uint32_t tn = group.get_table("class_N")->get_key().value;
+        uint32_t ts = group.get_table("class_S")->get_key().value;
+        uint32_t te = group.get_table("class_E")->get_key().value;
+        auto& os = *shared->schema().find("P");
+        auto col = [&](const char* n) { return os.property_for_name(n)->column_key.value; };
+        realm_t* r = new realm_t{shared};
+        realm_t* r2 = new realm_t{shared2};
+        std::vector<void*> handles;
+        auto keep = [&](void* p) {
+            if (p)
+                handles.push_back(p);
+            return p;
+        };
+        auto obj_case = [&](const std::string& what, auto f) {
+            alloc_begin();
+            realm_object_t* o = f();
+            g_alloc_log = false;
+            logged(what + " " + obj_str(o), o != nullptr);
+            keep(o);
+            return o;
+        };
+
+        for (uint32_t k : {tp, tb, uint32_t(12345)}) {
+            size_t n = 777;
+            bool rc = realm_get_num_objects(r, k, &n);
+            std::printf("  num_objects %u: rc %d n %zu\n", k, int(rc), n);
+            last_error("num_objects");
+        }
+        std::printf("  num_objects no out: rc %d\n", int(realm_get_num_objects(r, tp, nullptr)));
+
+        obj_case("create no txn", [&] { return realm_object_create(r, tb); });
+        shared->begin_transaction();
+        realm_object_t* b0 = obj_case("create B", [&] { return realm_object_create(r, tb); });
+        realm_object_t* b1 = obj_case("create B again", [&] { return realm_object_create(r, tb); });
+        obj_case("create C", [&] { return realm_object_create(r, tc); });
+        obj_case("create P (has pk)", [&] { return realm_object_create(r, tp); });
+        obj_case("create embedded", [&] { return realm_object_create(r, te); });
+        obj_case("create bad table", [&] { return realm_object_create(r, 12345); });
+        bool did = true;
+        realm_object_t* p1 = obj_case("get_or_create 1", [&] {
+            return realm_object_get_or_create_with_primary_key(r, tp, I(1), &did);
+        });
+        std::printf("    did_create %d\n", int(did));
+        did = true;
+        realm_object_t* p1b = obj_case("get_or_create 1 again", [&] {
+            return realm_object_get_or_create_with_primary_key(r, tp, I(1), &did);
+        });
+        std::printf("    did_create %d equals %d\n", int(did), int(realm_equals(p1, p1b)));
+        obj_case("get_or_create no out", [&] {
+            return realm_object_get_or_create_with_primary_key(r, tp, I(5), nullptr);
+        });
+        did = true;
+        obj_case("get_or_create string pk", [&] {
+            return realm_object_get_or_create_with_primary_key(r, tp, Sv("x"), &did);
+        });
+        std::printf("    did_create %d\n", int(did));
+        obj_case("create_with_pk 2", [&] { return realm_object_create_with_primary_key(r, tp, I(2)); });
+        obj_case("create_with_pk 1 exists", [&] { return realm_object_create_with_primary_key(r, tp, I(1)); });
+        obj_case("create_with_pk S exists", [&] {
+            realm_object_create_with_primary_key(r, ts, Sv("a string key"));
+            return realm_object_create_with_primary_key(r, ts, Sv("a string key"));
+        });
+        obj_case("create_with_pk N null", [&] { return realm_object_create_with_primary_key(r, tn, nul); });
+        obj_case("create_with_pk on B", [&] { return realm_object_create_with_primary_key(r, tb, I(3)); });
+        obj_case("create_with_pk bad table", [&] { return realm_object_create_with_primary_key(r, 12345, I(3)); });
+
+        for (auto [what, t, pk] : std::initializer_list<std::tuple<const char*, uint32_t, realm_value_t>>{
+                 {"P 1", tp, I(1)},
+                 {"P 9", tp, I(9)},
+                 {"P null", tp, nul},
+                 {"P string", tp, Sv("1")},
+                 {"N null", tn, nul},
+                 {"N 4", tn, I(4)},
+                 {"S string", ts, Sv("a string key")},
+                 {"S int", ts, I(1)},
+                 {"B", tb, I(0)},
+                 {"bad table", 12345, I(1)}}) {
+            bool found = true;
+            obj_case(std::string("find ") + what, [&] {
+                return realm_object_find_with_primary_key(r, t, pk, &found);
+            });
+            std::printf("    found %d\n", int(found));
+        }
+        obj_case("find no out", [&] { return realm_object_find_with_primary_key(r, tp, I(2), nullptr); });
+        for (uint32_t k : {tp, uint32_t(12345)}) {
+            alloc_begin();
+            realm_results_t* res = realm_object_find_all(r, k);
+            g_alloc_log = false;
+            size_t n = 777;
+            if (res)
+                realm_results_count(res, &n);
+            logged("find_all " + std::to_string(k) + " count " + std::to_string(n), res != nullptr);
+            keep(res);
+        }
+        obj_case("get_object B1", [&] { return realm_get_object(r, tb, realm_object_get_key(b1)); });
+        obj_case("get_object missing", [&] { return realm_get_object(r, tb, 999); });
+        obj_case("get_object bad table", [&] { return realm_get_object(r, 12345, 0); });
+        {
+            realm_link_t l = realm_object_as_link(p1);
+            std::printf("  as_link %u %lld\n", unsigned(l.target_table), (long long)l.target);
+        }
+
+        // Setters.
+        auto set = [&](const std::string& what, realm_property_key_t c, realm_value_t v, bool is_default = false) {
+            alloc_begin();
+            bool rc = realm_set_value(p1, c, v, is_default);
+            logged("set " + what, rc);
+        };
+        set("i 42", col("i"), I(42));
+        set("i default", col("i"), I(43), true);
+        set("i null", col("i"), nul);
+        set("ni null", col("ni"), nul);
+        set("i string", col("i"), Sv("x"));
+        set("s", col("s"), Sv("a string that does not fit in place"));
+        set("link b0", col("link"), Lk(tb, realm_object_get_key(b0)));
+        set("link wrong table", col("link"), Lk(tc, 0));
+        set("link int", col("link"), I(1));
+        set("mx link", col("mx"), Lk(tc, 0));
+        set("mx int", col("mx"), I(7));
+        set("lst", col("lst"), I(1));
+        set("dict", col("dict"), I(1));
+        set("bad col", 0x7fffffffffffffffLL, I(1));
+        set("bad col 2", col("i") + 0x10000000000LL, I(1));
+        set("id (pk)", col("id"), I(77));
+        {
+            realm_property_key_t ks[3] = {col("i"), col("ni"), col("s")};
+            realm_value_t vs[3] = {I(100), I(101), I(102)};
+            alloc_begin();
+            bool rc = realm_set_values(p1, 3, ks, vs, false);
+            logged("set_values third invalid", rc);
+            vs[2] = Sv("ok");
+            alloc_begin();
+            rc = realm_set_values(p1, 3, ks, vs, false);
+            logged("set_values", rc);
+            rc = realm_set_values(p1, 0, nullptr, nullptr, false);
+            std::printf("  set_values none: rc %d\n", int(rc));
+        }
+        alloc_begin();
+        logged("set_json mx", realm_set_json(p1, col("mx2"), "[1, {\"a\": 2}, \"three\"]"));
+        alloc_begin();
+        logged("set_json bad", realm_set_json(p1, col("mx2"), "[1, "));
+        alloc_begin();
+        logged("set_json null", realm_set_json(p1, col("mx2"), nullptr));
+        alloc_begin();
+        logged("set_json int", realm_set_json(p1, col("i"), "1"));
+        alloc_begin();
+        logged("add_int", realm_object_add_int(p1, col("i"), 5));
+        alloc_begin();
+        logged("add_int ni null", realm_object_add_int(p1, col("ni"), 5));
+        alloc_begin();
+        logged("add_int s", realm_object_add_int(p1, col("s"), 5));
+
+        // Getters.
+        auto get = [&](const std::string& what, realm_object_t* o, realm_property_key_t c) {
+            realm_value_t v = I(-7);
+            alloc_begin();
+            bool rc = realm_get_value(o, c, &v);
+            g_alloc_log = false;
+            logged("get " + what + " = " + val_str(v), rc);
+        };
+        for (auto n : {"id", "i", "ni", "s", "link", "emb", "mx", "mx2", "lst", "st", "dict"})
+            get(n, p1, col(n));
+        // (A null key reads as a collection column and the oracle reads its name out of bounds.)
+        {
+            realm_property_key_t ks[4] = {col("i"), col("link"), col("s"), col("lst")};
+            realm_value_t vs[4];
+            for (auto& v : vs)
+                v = I(-9);
+            alloc_begin();
+            bool rc = realm_get_values(p1, 4, ks, vs);
+            logged("get_values with list = " + val_str(vs[0]) + ", " + val_str(vs[1]) + ", " + val_str(vs[2]) + ", " +
+                       val_str(vs[3]),
+                   rc);
+            rc = realm_get_values(p1, 3, ks, nullptr);
+            std::printf("  get_values no out: rc %d\n", int(rc));
+        }
+
+        // Embedded objects and links.
+        realm_object_t* e1 = obj_case("set_embedded", [&] { return realm_set_embedded(p1, col("emb")); });
+        obj_case("set_embedded again", [&] { return realm_set_embedded(p1, col("emb")); });
+        std::printf("    old embedded valid %d\n", int(realm_object_is_valid(e1)));
+        obj_case("set_embedded on link", [&] { return realm_set_embedded(p1, col("link")); });
+        obj_case("set_embedded on int", [&] { return realm_set_embedded(p1, col("i")); });
+        realm_object_t* e2 = obj_case("get_linked emb", [&] { return realm_get_linked_object(p1, col("emb")); });
+        obj_case("get_linked link", [&] { return realm_get_linked_object(p1, col("link")); });
+        obj_case("get_linked int", [&] { return realm_get_linked_object(p1, col("i")); });
+        obj_case("get_linked mx", [&] { return realm_get_linked_object(p1, col("mx")); });
+        obj_case("get_linked null", [&] {
+            realm_object_t* p2 = realm_object_find_with_primary_key(r, tp, I(2), nullptr);
+            realm_object_t* o = realm_get_linked_object(p2, col("link"));
+            realm_release(p2);
+            return o;
+        });
+        for (bool want_parent : {true, false}) {
+            for (bool want_key : {true, false}) {
+                realm_object_t* parent = nullptr;
+                realm_class_key_t ck = 777;
+                alloc_begin();
+                bool rc = realm_object_get_parent(e2, want_parent ? &parent : nullptr, want_key ? &ck : nullptr);
+                g_alloc_log = false;
+                logged("get_parent " + std::to_string(want_parent) + std::to_string(want_key) + " " +
+                           obj_str(parent) + " class " + std::to_string(ck),
+                       rc);
+                keep(parent);
+            }
+        }
+
+        // Nested collections.
+        auto coll = [&](const std::string& what, void* p) {
+            g_alloc_log = false;
+            logged(what + (p ? " non-null" : " null"), p != nullptr);
+            keep(p);
+            return p;
+        };
+        alloc_begin();
+        auto* ml = static_cast<realm_list_t*>(coll("set_list mx", realm_set_list(p1, col("mx"))));
+        if (ml)
+            std::printf("    insert: rc %d\n", int(realm_list_insert(ml, 0, I(3))));
+        alloc_begin();
+        coll("get_list mx", realm_get_list(p1, col("mx")));
+        alloc_begin();
+        auto* md = static_cast<realm_dictionary_t*>(coll("set_dictionary mx2", realm_set_dictionary(p1, col("mx2"))));
+        if (md)
+            std::printf("    insert: rc %d\n", int(realm_dictionary_insert(md, Sv("k"), I(4), nullptr, nullptr)));
+        alloc_begin();
+        coll("get_dictionary mx2", realm_get_dictionary(p1, col("mx2")));
+        alloc_begin();
+        coll("set_list on int", realm_set_list(p1, col("i")));
+        alloc_begin();
+        coll("set_dictionary on lst", realm_set_dictionary(p1, col("lst")));
+        alloc_begin();
+        auto* gl = static_cast<realm_list_t*>(coll("get_list lst", realm_get_list(p1, col("lst"))));
+        if (gl)
+            std::printf("    insert: rc %d\n", int(realm_list_insert(gl, 0, I(8))));
+        alloc_begin();
+        coll("get_list st", realm_get_list(p1, col("st")));
+        alloc_begin();
+        coll("get_list i", realm_get_list(p1, col("i")));
+        alloc_begin();
+        coll("get_list bad col", realm_get_list(p1, 0x7fffffffffffffffLL));
+        alloc_begin();
+        auto* gs = static_cast<realm_set_t*>(coll("get_set st", realm_get_set(p1, col("st"))));
+        if (gs) {
+            bool ins = false;
+            std::printf("    insert: rc %d inserted %d\n", int(realm_set_insert(gs, I(9), nullptr, &ins)), int(ins));
+            size_t n = 0;
+            realm_set_size(gs, &n);
+            std::printf("    size %zu frozen %d\n", n, int(realm_is_frozen(gs)));
+        }
+        alloc_begin();
+        coll("get_set mx2", realm_get_set(p1, col("mx2")));
+        alloc_begin();
+        coll("get_set dict", realm_get_set(p1, col("dict")));
+        alloc_begin();
+        coll("get_dictionary dict", realm_get_dictionary(p1, col("dict")));
+        alloc_begin();
+        coll("get_dictionary s", realm_get_dictionary(p1, col("s")));
+        alloc_begin();
+        coll("get_dictionary bad col", realm_get_dictionary(p1, col("s") ^ 0x5));
+
+        // Native pointers.
+        {
+            const void* np = _realm_object_get_native_ptr(p1);
+            std::printf("  native ptr offset %td null %d\n", static_cast<const char*>(np) - reinterpret_cast<char*>(p1),
+                        int(_realm_object_get_native_ptr(nullptr) == nullptr));
+            obj_case("from_native_copy", [&] { return _realm_object_from_native_copy(np, sizeof(Object)); });
+            Object tmp = *static_cast<const Object*>(np);
+            obj_case("from_native_move", [&] { return _realm_object_from_native_move(&tmp, sizeof(Object)); });
+            std::printf("    moved-from valid %d\n", int(tmp.is_valid()));
+        }
+        alloc_begin();
+        char* str = realm_object_to_string(p1);
+        logged(std::string("to_string ") + (str ? str : "(null)"), str != nullptr);
+        realm_free(str);
+        alloc_begin();
+        str = realm_object_to_string(b1);
+        logged(std::string("to_string B ") + (str ? str : "(null)"), str != nullptr);
+        realm_free(str);
+
+        // Deletion.
+        alloc_begin();
+        logged("delete b1", realm_object_delete(b1));
+        std::printf("    valid %d\n", int(realm_object_is_valid(b1)));
+        alloc_begin();
+        logged("delete b1 again", realm_object_delete(b1));
+        get("i of deleted", b1, col("i"));
+        alloc_begin();
+        logged("set on deleted", realm_set_value(b1, col("i"), I(1), false));
+        obj_case("get_list on deleted", [&] { return (realm_object_t*)realm_get_list(b1, col("lst")); });
+        alloc_begin();
+        str = realm_object_to_string(b1);
+        logged("to_string deleted", str != nullptr);
+        realm_free(str);
+        shared->commit_transaction();
+        alloc_begin();
+        logged("set no txn", realm_set_value(p1, col("i"), I(1), false));
+        alloc_begin();
+        logged("delete no txn", realm_object_delete(b0));
+        obj_case("set_embedded no txn", [&] { return realm_set_embedded(p1, col("emb")); });
+
+        // resolve_in and thread safe references.
+        auto resolve = [&](const std::string& what, realm_object_t* o, realm_t* target) {
+            realm_object_t* res = reinterpret_cast<realm_object_t*>(0x1);
+            alloc_begin();
+            bool rc = realm_object_resolve_in(o, target, &res);
+            g_alloc_log = false;
+            logged("resolve_in " + what + " " + (res == reinterpret_cast<realm_object_t*>(0x1) ? "untouched" : obj_str(res)), rc);
+            if (res != reinterpret_cast<realm_object_t*>(0x1))
+                keep(res);
+        };
+        resolve("stale r2", p1, r2);
+        shared2->refresh();
+        resolve("r2", p1, r2);
+        resolve("self", p1, r);
+        resolve("deleted", b1, r2);
+        realm_t* fr = realm_freeze(r);
+        resolve("frozen", p1, fr);
+        {
+            alloc_begin();
+            realm_thread_safe_reference_t* t = realm_create_thread_safe_reference(p1);
+            logged("tsr create", t != nullptr);
+            obj_case("from tsr", [&] { return realm_object_from_thread_safe_reference(r2, t); });
+            obj_case("from tsr again", [&] { return realm_object_from_thread_safe_reference(r2, t); });
+            realm_release(t);
+            realm_thread_safe_reference_t* lt = ml ? realm_create_thread_safe_reference(ml) : nullptr;
+            obj_case("from list tsr", [&] { return realm_object_from_thread_safe_reference(r2, lt); });
+            realm_release(lt);
+            obj_case("from null tsr", [&] { return realm_object_from_thread_safe_reference(r2, nullptr); });
+        }
+
+        alloc_begin();
+        for (void* p : handles)
+            realm_release(p);
+        logged("released handles", true);
+        realm_release(fr);
+        realm_release(r);
+        realm_release(r2);
+    }
+    std::filesystem::remove_all(dir);
+}
+
 
 // c_api/notifications.cpp: key path arrays, the five add_notification_callback
 // entry points, the change handles they deliver (getters, clone, release) and
@@ -24207,6 +24641,7 @@ int main()
     c_api_list_checks();
     c_api_notifications_checks();
     c_api_dictionary_checks();
+    c_api_object_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

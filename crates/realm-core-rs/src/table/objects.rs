@@ -418,11 +418,18 @@ unsafe fn tables_to_clear_insert(g: *mut u8, k: u32) {
 /// `throw ObjectAlreadyExists(class_name, pk)`
 #[cold]
 unsafe fn throw_object_already_exists(class_name: StringData, pk: &Mixed) -> ! {
+    throw_object_already_exists_in(PendingException::new(L::Exception_SIZE), class_name, pk)
+}
+
+/// `throw ObjectAlreadyExists(class_name, pk)` into an exception object
+/// allocated by the caller: the C API allocates it before it evaluates the
+/// constructor's arguments.
+#[cold]
+pub(crate) unsafe fn throw_object_already_exists_in(pe: PendingException, class_name: StringData, pk: &Mixed) -> ! {
     use crate::exceptions::ObjectAlreadyExists as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
     }
-    let pe = PendingException::new(L::Exception_SIZE);
     let args = [p_sd(class_name), p_cb((pk as *const Mixed).cast(), print_mixed_cb)];
     let mut msg = crate::db::LocalString::format(
         c"Attempting to create an object of type '%1' with an existing primary key value '%2'",
