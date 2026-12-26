@@ -144,3 +144,4 @@ object-store/c_api/error.cpp
 object-store/c_api/config.cpp
 object-store/c_api/list.cpp
 object-store/c_api/notifications.cpp
+object-store/c_api/dictionary.cpp

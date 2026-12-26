@@ -60,8 +60,8 @@ pub(super) const REALM_SP: usize = 0x10;
 /// (vptr, cookie), then its `ThreadSafeReference` base.
 const TSR_BASE: usize = 0x10;
 /// `CollectionType::List` / `CollectionType::Dictionary`.
-const COLLECTION_TYPE_LIST: u32 = 19;
-const COLLECTION_TYPE_DICTIONARY: u32 = 21;
+pub(super) const COLLECTION_TYPE_LIST: u32 = 19;
+pub(super) const COLLECTION_TYPE_DICTIONARY: u32 = 21;
 
 /// `class WrapC`: the polymorphic base of every c_api handle.
 #[repr(C)]
@@ -72,7 +72,7 @@ pub(super) struct WrapC {
 
 /// `realm_list` / `realm_dictionary`: `WrapC`, then the 0x50-byte accessor.
 #[repr(C)]
-struct CollectionWrapper {
+pub(super) struct CollectionWrapper {
     base: WrapC,
     coll: [usize; COLLECTION_SIZE / 8],
 }
@@ -81,7 +81,7 @@ const _: () = assert!(offset_of!(CollectionWrapper, coll) == 0x10);
 
 /// `realm_object`: `WrapC`, then the `Object`.
 #[repr(C)]
-struct ObjectWrapper {
+pub(super) struct ObjectWrapper {
     base: WrapC,
     object: [usize; OBJECT_SIZE / 8],
 }
@@ -164,7 +164,7 @@ fn refs() -> &'static Refs {
 
 /// The `List` inside a `realm_list`.
 #[inline]
-fn coll(list: *const u8) -> *mut u8 {
+pub(super) fn coll(list: *const u8) -> *mut u8 {
     list.wrapping_add(offset_of!(CollectionWrapper, coll)) as *mut u8
 }
 
@@ -172,16 +172,16 @@ fn coll(list: *const u8) -> *mut u8 {
 /// with the scope once constructed (moved-from ones included, as in the
 /// oracle).
 #[repr(C, align(8))]
-struct StackColl {
+pub(super) struct StackColl {
     buf: [u8; COLLECTION_SIZE],
-    live: bool,
+    pub(super) live: bool,
     dict: bool,
 }
 impl StackColl {
-    fn new(dict: bool) -> Self {
+    pub(super) fn new(dict: bool) -> Self {
         StackColl { buf: [0; COLLECTION_SIZE], live: false, dict }
     }
-    fn ptr(&mut self) -> *mut u8 {
+    pub(super) fn ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr()
     }
 }
@@ -250,7 +250,7 @@ impl Drop for NewGuard {
 /// # Safety
 /// `p` is an unconstructed 0x60-byte allocation and `arg` holds a live
 /// accessor of the kind `vt` wraps.
-unsafe fn construct_wrapper(p: *mut u8, arg: &mut StackColl, vt: *const u8) {
+pub(super) unsafe fn construct_wrapper(p: *mut u8, arg: &mut StackColl, vt: *const u8) {
     let w = p.cast::<CollectionWrapper>();
     // SAFETY: `p` is a writable, suitably aligned 0x60-byte block.
     unsafe { (&raw mut (*w).base.cookie).write(WRAPC_COOKIE) };
@@ -323,8 +323,8 @@ unsafe fn new_nested(list: *const u8, index: usize, dict: bool) -> *mut u8 {
 /// `Object` that the base is move-constructed from.
 ///
 /// # Safety
-/// `list` is a `realm_list`; `obj` fills the `Obj` it is given.
-unsafe fn new_object(list: *const u8, obj: impl FnOnce(*mut Obj)) -> *mut u8 {
+/// `list` is a `realm_list` or `realm_dictionary`; `obj` fills the `Obj` it is given.
+pub(super) unsafe fn new_object(list: *const u8, obj: impl FnOnce(*mut Obj)) -> *mut u8 {
     let g = NewGuard::alloc(size_of::<ObjectWrapper>());
     let mut o = MaybeUninit::<Obj>::uninit();
     obj(o.as_mut_ptr());
@@ -336,8 +336,9 @@ unsafe fn new_object(list: *const u8, obj: impl FnOnce(*mut Obj)) -> *mut u8 {
 /// constructor from it.
 ///
 /// # Safety
-/// `list` is a `realm_list`, `o` a constructed `Obj`.
-unsafe fn build_object(g: NewGuard, list: *const u8, o: *const Obj) -> *mut u8 {
+/// `list` is a `realm_list` or `realm_dictionary` (the accessor, and its
+/// realm, sit at the same offsets in both), `o` a constructed `Obj`.
+pub(super) unsafe fn build_object(g: NewGuard, list: *const u8, o: *const Obj) -> *mut u8 {
     let realm = coll(list).wrapping_add(COLLECTION_REALM) as *const [usize; 2];
     let mut tmp = StackObject { buf: [0; OBJECT_SIZE], live: false };
     // SAFETY: `realm` is the list's shared_ptr<Realm>, `o` a valid Obj and

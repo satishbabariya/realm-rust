@@ -23101,6 +23101,474 @@ static void c_api_list_checks()
     std::filesystem::remove_all(dir);
 }
 
+// c_api/dictionary.cpp: every realm_dictionary_* entry point, with allocation
+// samples around the ones that build handles (short and long keys: a key
+// over 15 bytes puts the key PathElement's string on the heap).
+static void c_api_dictionary_checks()
+{
+    using namespace realm;
+    std::printf("c_api dictionary:\n");
+    char tmpl[] = "/tmp/rcdXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/cd.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"ints", PropertyType::Int | PropertyType::Dictionary},
+          {"links", PropertyType::Object | PropertyType::Dictionary | PropertyType::Nullable, "B"},
+          {"embs", PropertyType::Object | PropertyType::Dictionary | PropertyType::Nullable, "E"},
+          {"mixeds", PropertyType::Mixed | PropertyType::Dictionary | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"z", PropertyType::Int}}},
+        {"E", ObjectSchema::ObjectType::Embedded, {{"e", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+    };
+    auto val_str = [](const realm_value_t& v) {
+        char b[160];
+        switch (v.type) {
+            case RLM_TYPE_NULL:
+                return std::string("null");
+            case RLM_TYPE_INT:
+                std::snprintf(b, sizeof b, "int %lld", (long long)v.integer);
+                break;
+            case RLM_TYPE_STRING:
+                std::snprintf(b, sizeof b, "string '%.*s'", int(v.string.size), v.string.data);
+                break;
+            case RLM_TYPE_LINK:
+                std::snprintf(b, sizeof b, "link %u %lld", unsigned(v.link.target_table), (long long)v.link.target);
+                break;
+            default:
+                std::snprintf(b, sizeof b, "type %d", int(v.type));
+        }
+        return std::string(b);
+    };
+    auto I = [](int64_t i) { realm_value_t v{}; v.type = RLM_TYPE_INT; v.integer = i; return v; };
+    auto Sv = [](const char* s) {
+        realm_value_t v{};
+        v.type = RLM_TYPE_STRING;
+        v.string.data = s;
+        v.string.size = s ? std::strlen(s) : 0;
+        return v;
+    };
+    auto Lk = [](uint32_t t, int64_t k) { realm_value_t v{}; v.type = RLM_TYPE_LINK; v.link.target_table = t; v.link.target = k; return v; };
+    realm_value_t nul{};
+    nul.type = RLM_TYPE_NULL;
+    auto logged = [&](const std::string& what, bool rc) {
+        g_alloc_log = false;
+        std::printf("  %s: rc %d allocs %zu fnv %016llx\n", what.c_str(), int(rc), g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+        last_error(what.c_str());
+    };
+    auto obj_str = [](realm_object_t* o) {
+        if (!o)
+            return std::string("null");
+        char b[96];
+        std::snprintf(b, sizeof b, "obj key %lld table %u valid %d", (long long)o->get_obj().get_key().value,
+                      unsigned(o->get_obj().get_table()->get_key().value), int(o->is_valid()));
+        return std::string(b);
+    };
+    const char* LONG = "a key that is longer than fifteen bytes";
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto shared2 = Realm::get_shared_realm(cfg2);
+        auto& group = shared->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tc = group.get_table("class_C");
+        shared->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 3; ++i)
+            bs.push_back(tb->create_object().set("x", i));
+        Obj c1 = tc->create_object();
+        Obj a1 = ta->create_object_with_primary_key(1);
+        shared->commit_transaction();
+        uint32_t tbk = tb->get_key().value, tck = tc->get_key().value;
+        auto& os = *shared->schema().find("A");
+        auto mk = [&](const char* name) {
+            return new realm_dictionary_t{object_store::Dictionary(shared, a1, os.property_for_name(name)->column_key)};
+        };
+        realm_t* r = new realm_t{shared};
+        realm_t* r2 = new realm_t{shared2};
+        std::map<std::string, realm_dictionary_t*> D;
+        for (auto n : {"ints", "links", "embs", "mixeds"})
+            D[n] = mk(n);
+        auto dump = [&](const char* label, realm_dictionary_t* d) {
+            size_t n = 0;
+            bool rc = realm_dictionary_size(d, &n);
+            std::string s;
+            for (size_t i = 0; rc && i < n; ++i) {
+                realm_value_t k, v;
+                if (realm_dictionary_get(d, i, &k, &v))
+                    s += " [" + val_str(k) + " = " + val_str(v) + "]";
+                else
+                    s += " [err]";
+            }
+            std::printf("  %s: size rc %d n %zu%s\n", label, int(rc), n, s.c_str());
+            last_error("dump");
+        };
+        auto ins = [&](const char* d, const char* what, realm_value_t k, realm_value_t v) {
+            size_t idx = 777;
+            bool inserted = true;
+            alloc_begin();
+            bool rc = realm_dictionary_insert(D[d], k, v, &idx, &inserted);
+            g_alloc_log = false;
+            logged(std::string("insert ") + d + " " + what + " idx " + std::to_string(ssize_t(idx)) + " inserted " +
+                       std::to_string(int(inserted)),
+                   rc);
+        };
+
+        ins("ints", "no txn", Sv("a"), I(1));
+        shared->begin_transaction();
+        ins("ints", "a=1", Sv("a"), I(1));
+        ins("ints", "b=2", Sv("b"), I(2));
+        ins("ints", "a=3 again", Sv("a"), I(3));
+        ins("ints", "long", Sv(LONG), I(4));
+        ins("ints", "int key", I(5), I(5));
+        ins("ints", "null value", Sv("n"), nul);
+        ins("ints", "string value", Sv("s"), Sv("x"));
+        ins("ints", "empty key", Sv(""), I(6));
+        {
+            size_t idx = 777;
+            bool rc = realm_dictionary_insert(D["ints"], Sv("q"), I(7), nullptr, nullptr);
+            std::printf("  insert no outs: rc %d\n", int(rc));
+            rc = realm_dictionary_insert(D["ints"], Sv("r"), I(8), &idx, nullptr);
+            std::printf("  insert idx only: rc %d idx %zu\n", int(rc), idx);
+        }
+        ins("links", "b1", Sv("b1"), Lk(tbk, bs[1].get_key().value));
+        ins("links", "null", Sv("none"), nul);
+        ins("links", "wrong table", Sv("c"), Lk(tck, c1.get_key().value));
+        ins("mixeds", "int", Sv("i"), I(9));
+        ins("mixeds", "link", Sv("l"), Lk(tck, c1.get_key().value));
+        ins("mixeds", "null", Sv("z"), nul);
+
+        // Nested collections in the Mixed dictionary.
+        std::vector<void*> handles;
+        auto nested = [&](const std::string& what, void* p) {
+            logged(what + (p ? " non-null" : " null"), p != nullptr);
+            if (p)
+                handles.push_back(p);
+        };
+        alloc_begin();
+        realm_list_t* nl = realm_dictionary_insert_list(D["mixeds"], Sv("nl"));
+        nested("insert_list short", nl);
+        alloc_begin();
+        realm_list_t* nll = realm_dictionary_insert_list(D["mixeds"], Sv(LONG));
+        nested("insert_list long", nll);
+        alloc_begin();
+        realm_dictionary_t* nd = realm_dictionary_insert_dictionary(D["mixeds"], Sv("nd"));
+        nested("insert_dictionary short", nd);
+        alloc_begin();
+        realm_dictionary_t* ndl = realm_dictionary_insert_dictionary(D["mixeds"], Sv("nested dictionary long key"));
+        nested("insert_dictionary long", ndl);
+        alloc_begin();
+        nested("insert_list int key", realm_dictionary_insert_list(D["mixeds"], I(1)));
+        alloc_begin();
+        nested("insert_list into ints", realm_dictionary_insert_list(D["ints"], Sv(LONG)));
+        alloc_begin();
+        nested("insert_dictionary into ints", realm_dictionary_insert_dictionary(D["ints"], Sv("x")));
+        if (nl) {
+            bool rc = realm_list_insert(nl, 0, I(11));
+            std::printf("    insert into nested list: rc %d\n", int(rc));
+        }
+        if (ndl) {
+            bool rc = realm_dictionary_insert(ndl, Sv("inner"), I(12), nullptr, nullptr);
+            std::printf("    insert into nested dictionary: rc %d\n", int(rc));
+            dump("nested dictionary", ndl);
+        }
+        alloc_begin();
+        realm_list_t* gl = realm_dictionary_get_list(D["mixeds"], Sv("nl"));
+        nested("get_list short", gl);
+        alloc_begin();
+        nested("get_list long", realm_dictionary_get_list(D["mixeds"], Sv(LONG)));
+        alloc_begin();
+        realm_dictionary_t* gd = realm_dictionary_get_dictionary(D["mixeds"], Sv("nested dictionary long key"));
+        nested("get_dictionary long", gd);
+        alloc_begin();
+        nested("get_dictionary short", realm_dictionary_get_dictionary(D["mixeds"], Sv("nd")));
+        alloc_begin();
+        nested("get_list missing long key", realm_dictionary_get_list(D["mixeds"], Sv("missing key that is long")));
+        alloc_begin();
+        nested("get_list of a scalar", realm_dictionary_get_list(D["mixeds"], Sv("i")));
+        alloc_begin();
+        nested("get_dictionary of a list", realm_dictionary_get_dictionary(D["mixeds"], Sv("nl")));
+        alloc_begin();
+        nested("get_list int key", realm_dictionary_get_list(D["mixeds"], I(3)));
+        alloc_begin();
+        nested("get_dictionary int key", realm_dictionary_get_dictionary(D["mixeds"], I(3)));
+        if (gl) {
+            size_t n = 0;
+            realm_list_size(gl, &n);
+            std::printf("    got nested list size %zu frozen %d valid %d\n", n, int(realm_is_frozen(gl)),
+                        int(realm_list_is_valid(gl)));
+        }
+        if (gd)
+            dump("got nested dictionary", gd);
+        for (object_store::Collection* c :
+             {static_cast<object_store::Collection*>(gl), static_cast<object_store::Collection*>(gd)}) {
+            if (!c)
+                continue;
+            Mixed first = c->size() ? c->get_any(0) : Mixed();
+            std::printf("    accessor first %s found at %zd\n",
+                        first.is_type(type_Int) ? std::to_string(first.get_int()).c_str() : "other",
+                        ssize_t(c->find_any(first)));
+        }
+
+        // Embedded objects and links.
+        alloc_begin();
+        realm_object_t* e0 = realm_dictionary_insert_embedded(D["embs"], Sv("e"));
+        logged("insert_embedded short " + obj_str(e0), e0 != nullptr);
+        alloc_begin();
+        realm_object_t* e1 = realm_dictionary_insert_embedded(D["embs"], Sv(LONG));
+        logged("insert_embedded long " + obj_str(e1), e1 != nullptr);
+        alloc_begin();
+        realm_object_t* e2 = realm_dictionary_insert_embedded(D["embs"], Sv("e"));
+        logged("insert_embedded replace " + obj_str(e2), e2 != nullptr);
+        std::printf("    old embedded valid %d\n", int(e0 && e0->is_valid()));
+        alloc_begin();
+        realm_object_t* eb = realm_dictionary_insert_embedded(D["embs"], I(1));
+        logged("insert_embedded int key " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        eb = realm_dictionary_insert_embedded(D["links"], Sv("x"));
+        logged("insert_embedded into links " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        realm_object_t* lo = realm_dictionary_get_linked_object(D["links"], Sv("b1"));
+        logged("get_linked_object " + obj_str(lo), lo != nullptr);
+        alloc_begin();
+        realm_object_t* le = realm_dictionary_get_linked_object(D["embs"], Sv(LONG));
+        logged("get_linked_object embedded " + obj_str(le), le != nullptr);
+        alloc_begin();
+        eb = realm_dictionary_get_linked_object(D["links"], Sv("none"));
+        logged("get_linked_object null link " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        eb = realm_dictionary_get_linked_object(D["links"], Sv("absent"));
+        logged("get_linked_object absent " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        eb = realm_dictionary_get_linked_object(D["links"], I(2));
+        logged("get_linked_object int key " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        eb = realm_dictionary_get_linked_object(D["ints"], Sv("a"));
+        logged("get_linked_object of ints " + obj_str(eb), eb != nullptr);
+        shared->commit_transaction();
+
+        alloc_begin();
+        eb = realm_dictionary_insert_embedded(D["embs"], Sv("t"));
+        logged("insert_embedded no txn " + obj_str(eb), eb != nullptr);
+        alloc_begin();
+        nested("insert_list no txn", realm_dictionary_insert_list(D["mixeds"], Sv(LONG)));
+
+        for (auto& kv : D)
+            dump(kv.first.c_str(), kv.second);
+
+        // find / contains.
+        for (auto [what, k] : std::initializer_list<std::pair<const char*, realm_value_t>>{
+                 {"a", Sv("a")}, {"long", Sv(LONG)}, {"absent", Sv("absent")}, {"int key", I(1)}, {"null key", nul}}) {
+            realm_value_t v = I(-1);
+            bool found = true;
+            bool rc = realm_dictionary_find(D["ints"], k, &v, &found);
+            std::printf("  find %s: rc %d found %d value %s\n", what, int(rc), int(found), val_str(v).c_str());
+            last_error("find");
+            rc = realm_dictionary_find(D["ints"], k, nullptr, nullptr);
+            std::printf("    no outs: rc %d\n", int(rc));
+            bool c = true;
+            rc = realm_dictionary_contains_key(D["ints"], k, &c);
+            std::printf("    contains_key: rc %d %d\n", int(rc), int(c));
+            last_error("contains_key");
+        }
+        for (auto [what, v] : std::initializer_list<std::pair<const char*, realm_value_t>>{
+                 {"3", I(3)}, {"99", I(99)}, {"null", nul}, {"string", Sv("a")}}) {
+            size_t idx = 777;
+            bool rc = realm_dictionary_contains_value(D["ints"], v, &idx);
+            std::printf("  contains_value %s: rc %d idx %zd\n", what, int(rc), ssize_t(idx));
+            last_error("contains_value");
+        }
+        {
+            size_t idx = 777;
+            bool rc = realm_dictionary_contains_value(D["links"], Lk(tbk, bs[1].get_key().value), &idx);
+            std::printf("  contains_value link: rc %d idx %zd\n", int(rc), ssize_t(idx));
+            realm_value_t k, v;
+            rc = realm_dictionary_get(D["ints"], 99, &k, &v);
+            std::printf("  get out of range: rc %d\n", int(rc));
+            last_error("get");
+            rc = realm_dictionary_get(D["ints"], 0, nullptr, nullptr);
+            std::printf("  get no outs: rc %d\n", int(rc));
+            rc = realm_dictionary_size(D["ints"], nullptr);
+            std::printf("  size no out: rc %d\n", int(rc));
+        }
+
+        // Keys as results.
+        for (auto n : {"ints", "mixeds"}) {
+            size_t sz = 777;
+            realm_results_t* keys = nullptr;
+            alloc_begin();
+            bool rc = realm_dictionary_get_keys(D[n], &sz, &keys);
+            logged(std::string("get_keys ") + n + " size " + std::to_string(sz), rc);
+            if (keys) {
+                size_t cnt = 0;
+                realm_results_count(keys, &cnt);
+                std::string s;
+                for (size_t i = 0; i < cnt; ++i) {
+                    realm_value_t v;
+                    if (realm_results_get(keys, i, &v))
+                        s += " " + val_str(v);
+                }
+                std::printf("    keys %zu:%s\n", cnt, s.c_str());
+                alloc_begin();
+                realm_release(keys);
+                logged("release keys", true);
+            }
+        }
+
+        // erase / clear.
+        shared->begin_transaction();
+        for (auto [what, k] : std::initializer_list<std::pair<const char*, realm_value_t>>{
+                 {"b", Sv("b")}, {"b again", Sv("b")}, {"long", Sv(LONG)}, {"int key", I(1)}}) {
+            bool erased = true;
+            alloc_begin();
+            bool rc = realm_dictionary_erase(D["ints"], k, &erased);
+            logged(std::string("erase ") + what + " erased " + std::to_string(int(erased)), rc);
+        }
+        {
+            bool rc = realm_dictionary_erase(D["ints"], Sv("a"), nullptr);
+            std::printf("  erase no out: rc %d\n", int(rc));
+            size_t nb = tb->size();
+            alloc_begin();
+            rc = realm_dictionary_clear(D["links"]);
+            logged("clear links B " + std::to_string(nb) + " -> " + std::to_string(tb->size()), rc);
+            rc = realm_dictionary_clear(D["embs"]);
+            std::printf("  clear embs: rc %d E count %zu\n", int(rc), group.get_table("class_E")->size());
+        }
+        shared->commit_transaction();
+        dump("ints after erase", D["ints"]);
+        {
+            bool erased = true;
+            bool rc = realm_dictionary_erase(D["mixeds"], Sv("i"), &erased);
+            std::printf("  erase outside txn: rc %d erased %d\n", int(rc), int(erased));
+            last_error("erase");
+            rc = realm_dictionary_clear(D["mixeds"]);
+            std::printf("  clear outside txn: rc %d\n", int(rc));
+            last_error("clear");
+        }
+
+        // Thread-safe references.
+        alloc_begin();
+        auto* tsr = realm_create_thread_safe_reference(D["mixeds"]);
+        g_alloc_log = false;
+        alloc_begin();
+        realm_dictionary_t* back = realm_dictionary_from_thread_safe_reference(r2, tsr);
+        logged(back ? "tsr round trip non-null" : "tsr round trip null", back != nullptr);
+        if (back) {
+            dump("tsr back", back);
+            std::printf("  equals orig/back %d\n", int(realm_equals(D["mixeds"], back)));
+            realm_release(back);
+        }
+        realm_release(tsr);
+        auto* ltsr = gl ? realm_create_thread_safe_reference(gl) : nullptr;
+        realm_dictionary_t* bad = ltsr ? realm_dictionary_from_thread_safe_reference(r2, ltsr) : nullptr;
+        std::printf("  dictionary from a list tsr: %s\n", bad ? "non-null" : "null");
+        last_error("tsr mismatch");
+        if (ltsr)
+            realm_release(ltsr);
+        bad = realm_dictionary_from_thread_safe_reference(r2, nullptr);
+        std::printf("  null tsr: %s\n", bad ? "non-null" : "null");
+        last_error("null tsr");
+
+        // resolve_in a frozen realm.
+        realm_t* fr = new realm_t{shared->freeze()};
+        realm_dictionary_t* out = reinterpret_cast<realm_dictionary_t*>(0x1);
+        alloc_begin();
+        bool rc = realm_dictionary_resolve_in(D["mixeds"], fr, &out);
+        logged(out ? "resolve_in non-null" : "resolve_in null", rc);
+        if (out) {
+            std::printf("    frozen %d valid %d\n", int(realm_is_frozen(out)), int(realm_dictionary_is_valid(out)));
+            dump("resolved mixeds", out);
+            realm_release(out);
+        }
+        shared->begin_transaction();
+        Obj a2 = ta->create_object_with_primary_key(2);
+        shared->commit_transaction();
+        auto* d2 = new realm_dictionary_t{object_store::Dictionary(shared, a2, os.property_for_name("ints")->column_key)};
+        out = reinterpret_cast<realm_dictionary_t*>(0x1);
+        rc = realm_dictionary_resolve_in(d2, fr, &out);
+        std::printf("  resolve_in newer object: rc %d %s\n", int(rc), out ? "non-null" : "null");
+        last_error("resolve_in newer");
+        {
+            RealmConfig ocfg;
+            ocfg.path = dir + "/other.realm";
+            ocfg.schema = Schema{};
+            ocfg.schema_version = 0;
+            ocfg.automatic_change_notifications = false;
+            ocfg.scheduler = util::Scheduler::make_dummy();
+            auto other = Realm::get_shared_realm(ocfg);
+            realm_t* ofr = new realm_t{other->freeze()};
+            out = reinterpret_cast<realm_dictionary_t*>(0x1);
+            rc = realm_dictionary_resolve_in(D["links"], ofr, &out);
+            std::printf("  resolve_in other file: rc %d %s\n", int(rc),
+                        out == reinterpret_cast<realm_dictionary_t*>(0x1) ? "untouched" : out ? "non-null" : "null");
+            last_error("resolve_in other file");
+            realm_release(ofr);
+        }
+
+        // A deleted parent.
+        shared->begin_transaction();
+        a2.remove();
+        shared->commit_transaction();
+        std::printf("  is_valid deleted %d null %d\n", int(realm_dictionary_is_valid(d2)),
+                    int(realm_dictionary_is_valid(nullptr)));
+        {
+            size_t n = 9;
+            rc = realm_dictionary_size(d2, &n);
+            std::printf("  size deleted: rc %d n %zu\n", int(rc), n);
+            last_error("size deleted");
+            realm_value_t v = I(-1);
+            bool found = true;
+            rc = realm_dictionary_find(d2, Sv("a"), &v, &found);
+            std::printf("  find deleted: rc %d found %d\n", int(rc), int(found));
+            last_error("find deleted");
+            realm_value_t k;
+            rc = realm_dictionary_get(d2, 0, &k, &v);
+            std::printf("  get deleted: rc %d\n", int(rc));
+            last_error("get deleted");
+            size_t sz = 9;
+            realm_results_t* keys = nullptr;
+            rc = realm_dictionary_get_keys(d2, &sz, &keys);
+            std::printf("  get_keys deleted: rc %d %s\n", int(rc), keys ? "non-null" : "null");
+            last_error("get_keys deleted");
+            if (keys)
+                realm_release(keys);
+            alloc_begin();
+            realm_list_t* dl = realm_dictionary_get_list(d2, Sv(LONG));
+            logged(dl ? "get_list deleted non-null" : "get_list deleted null", dl != nullptr);
+        }
+
+        alloc_begin();
+        for (void* p : handles)
+            realm_release(p);
+        for (void* p : {(void*)e0, (void*)e1, (void*)e2, (void*)lo, (void*)le})
+            if (p)
+                realm_release(p);
+        logged("released handles", true);
+        realm_release(d2);
+        realm_release(fr);
+        for (auto& kv : D)
+            realm_release(kv.second);
+        realm_release(r);
+        realm_release(r2);
+    }
+    std::filesystem::remove_all(dir);
+}
+
 
 // c_api/notifications.cpp: key path arrays, the five add_notification_callback
 // entry points, the change handles they deliver (getters, clone, release) and
@@ -23159,22 +23627,41 @@ static std::string cn_ranges(const realm_collection_changes_t* c, size_t max)
         s += " " + std::to_string(mvs[k].from) + ">" + std::to_string(mvs[k].to);
     return s;
 }
+// A sample taken inside a callback that may run during an outer sample
+// ("initial run"): the outer records are saved, `f` is measured on its own,
+// then the outer sample is put back with the inner records appended, so it
+// still covers everything that ran during delivery. Returns "len fnv".
+template <class F>
+static std::string cn_nested_sample(F f)
+{
+    bool outer = g_alloc_log;
+    g_alloc_log = false;
+    std::string saved(g_alloc_buf, g_alloc_len);
+    alloc_begin();
+    f();
+    g_alloc_log = false;
+    std::string inner(g_alloc_buf, g_alloc_len);
+    std::string r = std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv());
+    std::string all = saved + inner;
+    size_t n = std::min(all.size(), sizeof g_alloc_buf - 1);
+    std::memcpy(g_alloc_buf, all.data(), n);
+    g_alloc_buf[n] = 0;
+    g_alloc_len = n;
+    g_alloc_log = outer;
+    return r;
+}
 static void cn_on_collection(void* ud, const realm_collection_changes_t* c)
 {
     g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_ranges(c, 8) + "\n";
     g_cn_log += "        max 1: " + cn_ranges(c, 1) + "\n";
     g_cn_log += "        max 0: " + cn_ranges(c, 0) + "\n";
-    alloc_begin();
-    auto copy = static_cast<realm_collection_changes_t*>(realm_clone(c));
-    g_alloc_log = false;
-    std::string a = std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv());
+    realm_collection_changes_t* copy = nullptr;
+    std::string a = cn_nested_sample([&] { copy = static_cast<realm_collection_changes_t*>(realm_clone(c)); });
     g_cn_log += "        clone: " + cn_ranges(copy, 8) + " allocs " + a + " equals " +
                 std::to_string(int(realm_equals(c, copy))) + std::to_string(int(realm_equals(copy, copy))) +
                 " frozen " + std::to_string(int(realm_is_frozen(copy))) + "\n";
-    alloc_begin();
-    realm_release(copy);
-    g_alloc_log = false;
-    g_cn_log += "        release allocs " + std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv()) + "\n";
+    std::string r = cn_nested_sample([&] { realm_release(copy); });
+    g_cn_log += "        release allocs " + r + "\n";
 }
 static std::string cn_object(const realm_object_changes_t* c)
 {
@@ -23195,11 +23682,9 @@ static std::string cn_object(const realm_object_changes_t* c)
 static void cn_on_object(void* ud, const realm_object_changes_t* c)
 {
     g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_object(c) + "\n";
-    alloc_begin();
-    auto copy = static_cast<realm_object_changes_t*>(realm_clone(c));
-    g_alloc_log = false;
-    g_cn_log += "        clone: " + cn_object(copy) + " allocs " + std::to_string(g_alloc_len) + " " +
-                std::to_string(gw_alloc_fnv()) + "\n";
+    realm_object_changes_t* copy = nullptr;
+    std::string a = cn_nested_sample([&] { copy = static_cast<realm_object_changes_t*>(realm_clone(c)); });
+    g_cn_log += "        clone: " + cn_object(copy) + " allocs " + a + "\n";
     realm_release(copy);
 }
 static std::string cn_dict(const realm_dictionary_changes_t* c)
@@ -23238,15 +23723,11 @@ static std::string cn_dict(const realm_dictionary_changes_t* c)
 static void cn_on_dict(void* ud, const realm_dictionary_changes_t* c)
 {
     g_cn_log += "      " + std::string(static_cast<const char*>(ud)) + ": " + cn_dict(c) + "\n";
-    alloc_begin();
-    auto copy = static_cast<realm_dictionary_changes_t*>(realm_clone(c));
-    g_alloc_log = false;
-    g_cn_log += "        clone: " + cn_dict(copy) + " allocs " + std::to_string(g_alloc_len) + " " +
-                std::to_string(gw_alloc_fnv()) + "\n";
-    alloc_begin();
-    realm_release(copy);
-    g_alloc_log = false;
-    g_cn_log += "        release allocs " + std::to_string(g_alloc_len) + " " + std::to_string(gw_alloc_fnv()) + "\n";
+    realm_dictionary_changes_t* copy = nullptr;
+    std::string a = cn_nested_sample([&] { copy = static_cast<realm_dictionary_changes_t*>(realm_clone(c)); });
+    g_cn_log += "        clone: " + cn_dict(copy) + " allocs " + a + "\n";
+    std::string r = cn_nested_sample([&] { realm_release(copy); });
+    g_cn_log += "        release allocs " + r + "\n";
 }
 
 static void c_api_notifications_checks()
@@ -23725,6 +24206,7 @@ int main()
     c_api_config_checks();
     c_api_list_checks();
     c_api_notifications_checks();
+    c_api_dictionary_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

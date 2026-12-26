@@ -6235,3 +6235,40 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   size of a collection-changes handle, swapped cleared/deleted flags, off by
   one in each of the range, index, move and modified-property copies, and
   the dictionary room check.
+
+## Unit 143: object-store/c_api/dictionary.cpp
+
+- `realm_dictionary` has the `realm_list` layout (`WrapC`, then the 0x50-byte
+  accessor, its vptr at the wrapper vtable's secondary address point), so
+  `construct_wrapper`, `new_object` and `build_object` are shared with
+  `list.rs`.
+- Nested collections are addressed by a key `PathElement` holding a
+  `std::string`. The `new`-expression order is: wrapper `operator new(0x60)`,
+  then the key string (heap for keys over 15 bytes), then `get_list`. On
+  unwind the key is disposed before the wrapper is freed. `insert_list` and
+  `insert_dictionary` build and dispose a first key element around
+  `insert_collection` before the wrapper is allocated.
+- `get_linked_object` tests only the `Obj`'s table pointer (`Obj::operator
+  bool`) before allocating the 0x78 `realm_object`.
+- `get_keys`: `*out_size` is stored before the 0x2e0 `realm_results` is
+  allocated. The by-value argument is copy-constructed from the named `keys`
+  and moved into the base, and `*out_keys` is stored before both temporaries
+  are destroyed. Both out-parameters are written unchecked.
+- `find`, `erase` and `contains_key` differ on non-string keys. `find` returns
+  not found before `wrap_err`, `erase` reports nothing erased, and
+  `contains_key` reads the string member of the union whatever the type.
+  `contains_value` does not run `check_value_assignable`.
+- No orphan data: every `_ZT[VIS]` and inline symbol of the object is also
+  defined by `c_api/object.cpp` or `c_api/query.cpp`. The orphan check must
+  qualify members by archive. A basename-only filter counts `c_api/object.cpp`
+  as ported because `object-store/object.cpp` is ported.
+- Fix to unit `dictionary/nested.rs` (core `Dictionary::do_get_collection`):
+  when `make_shared<Lst<Mixed>>` throws `InvalidColumnKey` (a deleted
+  parent), the oracle builds the exception while the 240-byte block is still
+  allocated and frees the block during unwinding. The port freed it first.
+  The new probe case (get_list on a dictionary whose object was deleted)
+  caught the difference.
+- Probe: callback sampling now nests (`cn_nested_sample`). The outer
+  "initial run" sample keeps its records and gains the inner ones (CodeRabbit
+  on PR 157). `index_set::for_each_range` now has a `# Safety` section and
+  SAFETY blocks.
