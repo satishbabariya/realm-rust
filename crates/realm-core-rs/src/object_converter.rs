@@ -325,8 +325,6 @@ extern "C-unwind" {
     fn table_get_object_with_primary_key(t: *const u8, pk: Mixed) -> Obj;
     #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
     fn table_create_object(t: *mut u8, key: i64, values: *const [u64; 3]) -> Obj;
-    #[link_name = "_ZNSt6vectorIN5realm10FieldValueESaIS1_EED1Ev"]
-    fn field_values_d1(v: *mut [u64; 3]);
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
@@ -478,7 +476,7 @@ fn obj_is_set(o: &Obj) -> bool {
 unsafe fn create_object(t: *mut u8) -> Obj {
     let mut values = [0u64; 3];
     let obj = table_create_object(t, -1, &values);
-    field_values_d1(&mut values);
+    crate::cluster::field_values_d1((&raw mut values).cast());
     obj
 }
 

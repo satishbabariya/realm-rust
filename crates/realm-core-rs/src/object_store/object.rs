@@ -148,6 +148,8 @@ extern "C" {
     static VT_MODIFY_PK: [*const u8; 5];
     #[link_name = "_ZTIN5realm26InvalidatedObjectExceptionE"]
     static TI_INVALIDATED: u8;
+    #[link_name = "_ZTIN5realm26MissingPrimaryKeyExceptionE"]
+    static TI_MISSING_PK: u8;
     #[link_name = "_ZTIN5realm24InvalidPropertyExceptionE"]
     static TI_INVALID_PROPERTY: u8;
     #[link_name = "_ZTIN5realm25ModifyPrimaryKeyExceptionE"]
@@ -385,6 +387,19 @@ exception_exports!(
     },
     exc2_d2
 );
+
+/// `throw MissingPrimaryKeyException(object_type)` (`object_type` is a
+/// `const std::string*`).
+pub(crate) unsafe fn throw_missing_primary_key(object_type: *const u8) -> ! {
+    let e = ExceptionAlloc(__cxa_allocate_exception(EXC1_SIZE));
+    missing_primary_key_ctor(e.0, object_type);
+    let p = e.0;
+    core::mem::forget(e);
+    unsafe extern "C" fn dtor(p: *mut u8) {
+        exc1_d2(p, &raw const VT_MISSING_PK)
+    }
+    __cxa_throw(p, &raw const TI_MISSING_PK, dtor)
+}
 
 /// Frees an allocated, unconstructed exception object if dropped.
 struct ExceptionAlloc(*mut u8);

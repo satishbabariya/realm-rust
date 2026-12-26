@@ -6272,3 +6272,57 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   "initial run" sample keeps its records and gains the inner ones (CodeRabbit
   on PR 157). `index_set::for_each_range` now has a `# Safety` section and
   SAFETY blocks.
+
+## Unit 144: object-store/c_api/object.cpp
+
+- The 32 entry points are in `src/c_api/object.rs`. `realm_object` is
+  `WrapC` + `Object` (0x68: realm, `Obj` at 0x10, schema 0x50, notifier
+  0x58), mirrored as named `repr(C)` structs.
+- Allocation order depends on how the `new`-expression's argument is spelled.
+  `new realm_object_t{std::move(object)}` for a named `Object`
+  (`get_object`, `create`, `get_or_create`, `from_thread_safe_reference`,
+  `resolve_in`) builds the `Object` first, then `operator new(0x78)`, then
+  moves twice (into the by-value argument, then into the base).
+  `new realm_object_t{Object{...}}` and `({realm, obj})` (`get_parent`,
+  `find_with_primary_key`, `set_embedded`, `get_linked_object`) allocate
+  first and build the `Object` straight into the argument. `set_embedded`
+  allocates before `create_and_set_linked_object` runs. The collection
+  creators (`set_list`, `get_list`, `get_set`, `get_dictionary`,
+  `set_dictionary`, `find_all`) allocate, copy the `shared_ptr<Realm>` for
+  the by-value constructor argument, build the accessor, and destroy the
+  accessor before the moved-from realm argument.
+- `realm_object_create_with_primary_key` deletes an existing object through
+  the vtable, then throws `ObjectAlreadyExists` inside a fresh `wrap_err`.
+  The exception object is allocated before `from_capi(pk)` and
+  `Group::get_class_name` run (key2ndx_checked, then the table name with
+  `class_` stripped). `table/objects.rs` gained
+  `throw_object_already_exists_in` for that caller-allocated case.
+- `realm_get_values` does not check the column. A collection key throws
+  `PropertyTypeMismatch` (schema, allocate, column name). A null key also has
+  the collection bits set, and the oracle reads its column name out of
+  bounds and crashes, so the probe never passes one. Out-values are
+  converted through `objkey_to_typed_link`: a `type_Link` value becomes
+  `Mixed(ObjLink)`, which is null when either key is null. With no
+  out-array the table is never dereferenced.
+- `realm_set_values` validates everything first: `check_column`, the
+  collection check, then `check_value_assignable`. Only then does it write
+  each value into a copy of the `Obj`.
+- `find_with_primary_key` reports not found, without searching, for a null
+  key on a non-nullable PK column, and for a type mismatch unless the PK
+  column is `Mixed`.
+- Link trap: `std::vector<FieldValue>::~vector()` was referenced strongly by
+  `object_converter.rs`, and `c_api/object.cpp.o` was its first archive
+  definer (librealm-ffi-static.a comes before librealm.a). With the unit's
+  entry points in Rust, lld still extracted object.o for that symbol, which
+  gave duplicate `realm_*` definitions. The vector destructor is now Rust
+  (`cluster::field_values_d1/d2`), and object_converter calls it directly.
+  `--why-extract` named `realm_get_num_objects`, which is wrong. Tracing
+  every global the .o defines (`--trace-symbol`), and taking the first
+  lazy definer of each, found the real trigger.
+- Probe bug caught: `drop(arg)` on a stack `Results` moves it before
+  destroying it, so its self-pointing members free a stack address. The
+  stack accessors are now only dropped in place, in reverse declaration
+  order.
+- `realm_set` handles (vtable, typeinfo, D0/D1/D2, clone, equals,
+  get_thread_safe_reference and the nested `thread_safe_reference`) moved
+  to `handles.rs`, because object.o was their last definer.

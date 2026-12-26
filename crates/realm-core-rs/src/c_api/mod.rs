@@ -9,6 +9,7 @@ pub mod set;
 pub mod list;
 pub mod handles;
 pub mod dictionary;
+pub mod object;
 pub mod notifications;
 pub mod util;
 

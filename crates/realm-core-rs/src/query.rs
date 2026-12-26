@@ -11,7 +11,7 @@ pub(crate) mod strings;
 mod exports;
 mod state;
 mod arrays;
-mod inline;
+pub(crate) mod inline;
 pub(crate) mod q;
 pub(crate) mod q_build;
 mod catch;

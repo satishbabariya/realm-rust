@@ -1,6 +1,6 @@
 //! The header-inline handle classes of `c_api/types.hpp` that
 //! `c_api/list.cpp` creates: `realm_list`, `realm_dictionary`,
-//! `realm_object`, their nested `thread_safe_reference` classes and the
+//! `realm_object`, and `realm_set` (which `c_api/object.cpp` creates), their nested `thread_safe_reference` classes and the
 //! `realm_thread_safe_reference` base.
 //!
 //! The C++ compiler emits these members, vtables and typeinfo as weak
@@ -28,6 +28,7 @@ use crate::object_store::collection::{
 use crate::object_store::dictionary::dictionary_d2;
 use crate::object_store::list::{list_c1_copy, list_d2};
 use crate::object_store::object::{object_c1_copy, object_d1, object_is_frozen};
+use crate::object_store::set::{set_c1_copy, set_d2};
 use core::mem::{offset_of, size_of};
 
 core::arch::global_asm!(include_str!("handles_rtti.s"), options(att_syntax));
@@ -88,6 +89,19 @@ weak_aliases! {
     "_ZN12realm_object21thread_safe_referenceD1Ev" = realm_rs_h_object_tsr_d1;
     "_ZN12realm_object21thread_safe_referenceD2Ev" = realm_rs_h_object_tsr_d1;
     "_ZN12realm_object21thread_safe_referenceD0Ev" = realm_rs_h_object_tsr_d0;
+
+    "_ZN9realm_setD1Ev" = realm_rs_h_set_d1;
+    "_ZN9realm_setD2Ev" = realm_rs_h_set_d1;
+    "_ZN9realm_setD0Ev" = realm_rs_h_set_d0;
+    "_ZThn16_N9realm_setD1Ev" = realm_rs_h_set_thunk_d1;
+    "_ZThn16_N9realm_setD0Ev" = realm_rs_h_set_thunk_d0;
+    "_ZNK9realm_set5cloneEv" = realm_rs_h_set_clone;
+    "_ZNK9realm_set9is_frozenEv" = realm_rs_h_coll_is_frozen;
+    "_ZNK9realm_set6equalsERKN5realm5c_api5WrapCE" = realm_rs_h_set_equals;
+    "_ZNK9realm_set25get_thread_safe_referenceEv" = realm_rs_h_set_get_tsr;
+    "_ZN9realm_set21thread_safe_referenceD1Ev" = realm_rs_h_set_tsr_d1;
+    "_ZN9realm_set21thread_safe_referenceD2Ev" = realm_rs_h_set_tsr_d1;
+    "_ZN9realm_set21thread_safe_referenceD0Ev" = realm_rs_h_set_tsr_d0;
 }
 
 const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
@@ -159,6 +173,12 @@ extern "C" {
     static TI_REALM_OBJECT: u8;
     #[link_name = "_ZTIN5realm5c_api5WrapCE"]
     static TI_WRAPC: u8;
+    #[link_name = "_ZTV9realm_set"]
+    static VT_REALM_SET: u8;
+    #[link_name = "_ZTVN9realm_set21thread_safe_referenceE"]
+    static VT_SET_TSR: u8;
+    #[link_name = "_ZTI9realm_set"]
+    static TI_REALM_SET: u8;
 
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
@@ -170,6 +190,8 @@ extern "C-unwind" {
     fn tsr_c2_dictionary(this: *mut u8, dict: *const u8);
     #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_6ObjectEEERKT_"]
     fn tsr_c2_object(this: *mut u8, object: *const u8);
+    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_12object_store3SetEEERKT_"]
+    fn tsr_c2_set(this: *mut u8, set: *const u8);
     #[link_name = "_ZN5realm19ThreadSafeReferenceD2Ev"]
     fn tsr_d2(this: *mut u8);
 }
@@ -618,3 +640,77 @@ unsafe extern "C-unwind" fn realm_rs_h_object_tsr_d0(this: *mut u8) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// realm_set (laid out like realm_list: WrapC, then the 0x50-byte Set)
+// ---------------------------------------------------------------------------
+
+/// # Safety
+/// `this` is a live `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_d1(this: *mut u8) {
+    // SAFETY: forwarded caller contract.
+    unsafe { coll_destroy(this, &VT_REALM_SET, set_d2) }
+}
+/// # Safety
+/// `this` is a heap `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_d0(this: *mut u8) {
+    // SAFETY: forwarded caller contract; the 0x60-byte block is freed after.
+    unsafe {
+        coll_destroy(this, &VT_REALM_SET, set_d2);
+        operator_delete(this, size_of::<CollectionHandle>());
+    }
+}
+/// # Safety
+/// `this` is the `Set` inside a live `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_thunk_d1(this: *mut u8) {
+    // SAFETY: the handle starts one WrapC before its Set.
+    unsafe { realm_rs_h_set_d1(this.wrapping_sub(size_of::<WrapC>())) }
+}
+/// # Safety
+/// `this` is the `Set` inside a heap `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_thunk_d0(this: *mut u8) {
+    // SAFETY: as above.
+    unsafe { realm_rs_h_set_d0(this.wrapping_sub(size_of::<WrapC>())) }
+}
+/// # Safety
+/// `this` is a live `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_clone(this: *const u8) -> *mut u8 {
+    // SAFETY: forwarded caller contract.
+    unsafe { coll_clone(this, &VT_REALM_SET, set_c1_copy) }
+}
+/// # Safety
+/// `this` is a live `realm_set`, `other` a live `WrapC`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_equals(this: *const u8, other: *const u8) -> bool {
+    // SAFETY: forwarded caller contract.
+    unsafe { coll_equals(this, other, &TI_REALM_SET) }
+}
+/// # Safety
+/// `this` is a live `realm_set`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_get_tsr(this: *const u8) -> *mut u8 {
+    // SAFETY: the Set inside is what the constructor reads.
+    unsafe { new_tsr(inner(this), tsr_c2_set, &VT_SET_TSR) }
+}
+/// # Safety
+/// `this` is a live `realm_set::thread_safe_reference`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_tsr_d1(this: *mut u8) {
+    // SAFETY: forwarded caller contract.
+    unsafe { tsr_destroy(this, &VT_SET_TSR) }
+}
+/// # Safety
+/// `this` is a heap `realm_set::thread_safe_reference`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_set_tsr_d0(this: *mut u8) {
+    // SAFETY: forwarded caller contract; the 0x18-byte block is freed after.
+    unsafe {
+        tsr_destroy(this, &VT_SET_TSR);
+        operator_delete(this, size_of::<TsrHandle>());
+    }
+}
