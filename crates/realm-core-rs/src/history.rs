@@ -44,6 +44,11 @@ use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
 use crate::bplustree::FRef;
 use crate::transact_log::{encode_i64, TransactLogEncoder, MAX_ENC_BYTES_PER_INT};
+use crate::bplustree::node_d2 as bptree_node_d2;
+use crate::group::prepare_top_for_history as group_prepare_top_for_history;
+use crate::replication::{
+    do_select_table as replication_do_select_table, initialize as replication_initialize,
+};
 
 // --- layout ---------------------------------------------------------------------
 
@@ -139,17 +144,6 @@ extern "C" {
     static VTABLE_BPTREE_BINARY_LEAF: [*const u8; 0];
     #[link_name = "_ZTVN5realm13BPlusTreeLeafE"]
     static VTABLE_BPTREE_LEAF: [*const u8; 0];
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11Replication10initializeERNS_2DBE"]
-    fn replication_initialize(this: *mut u8, db: *mut u8);
-    #[link_name = "_ZN5realm11Replication15do_select_tableEPKNS_5TableE"]
-    fn replication_do_select_table(this: *mut u8, table: *const u8);
-    #[link_name = "_ZN5realm5Group23prepare_top_for_historyEiim"]
-    fn group_prepare_top_for_history(group: *mut u8, history_type: i32, schema_version: i32, file_ident: u64);
-    #[link_name = "_ZN5realm13BPlusTreeNodeD2Ev"]
-    fn bptree_node_d2(this: *mut u8);
 }
 
 // Slots of the vtables below that stay C++.

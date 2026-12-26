@@ -25,6 +25,23 @@ mod dump;
 pub(crate) mod leaf;
 
 use leaf::{Kind, LeafBuf};
+use crate::array::get_from_header as array_get_from_header;
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::dictionary::d1 as dictionary_d1;
+pub(crate) use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
+pub(crate) use crate::lst::mixed::remove_backlinks as lst_mixed_remove_backlinks;
+use crate::obj::ctor_c1 as obj_c1;
+use crate::obj::backlinks::{
+    add_backlink as obj_add_backlink, remove_one_backlink as obj_remove_one_backlink,
+};
+use crate::obj::collections::dictionary_c1;
+use crate::query::inline::table_check_column;
+use crate::table::columns::{
+    find_backlink_column as table_find_backlink_column,
+    find_or_add_backlink_column as table_find_or_add_backlink_column,
+    get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
+};
+use crate::table_ref::table_ref_arrow;
 
 #[inline(always)]
 pub(crate) unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -247,8 +264,6 @@ impl ObjBuf {
 }
 
 extern "C" {
-    #[link_name = "_ZN5realm5Array3getEPKcm"]
-    fn array_get_from_header(header: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
 }
@@ -256,53 +271,21 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut u8, t_ptr: *mut u8, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, ndx: usize);
-    #[link_name = "_ZN5realm3Obj12add_backlinkENS_6ColKeyENS_6ObjKeyE"]
-    fn obj_add_backlink(this: *mut u8, col: i64, origin: i64);
-    #[link_name = "_ZN5realm3Obj19remove_one_backlinkENS_6ColKeyENS_6ObjKeyE"]
-    fn obj_remove_one_backlink(this: *mut u8, col: i64, origin: i64) -> bool;
     #[link_name = "_ZNK5realm3Obj13has_backlinksEb"]
     fn obj_has_backlinks(this: *const u8, only_strong: bool) -> bool;
     #[link_name = "_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeStateE"]
     fn obj_remove_backlink(this: *const u8, col: i64, link_key: i64, link_table: u64, state: *mut u8);
-
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(this: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(this: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(this: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(this: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Table27find_or_add_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-    fn table_find_or_add_backlink_column(this: *mut u8, col: i64, tk: u32) -> i64;
-    #[link_name = "_ZNK5realm5Table20find_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-    fn table_find_backlink_column(this: *const u8, col: i64, tk: u32) -> i64;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(this: *const u8) -> StrRet;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(this: *const u8) -> StrRet;
-    #[link_name = "_ZNK5realm5Table12check_columnENS_6ColKeyE"]
-    fn table_check_column(this: *const u8, col: i64);
 
     #[link_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
     fn group_get_table(this: *const u8, tk: u32) -> TRef;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZN5realm10DictionaryC1ERKNS_3ObjENS_6ColKeyE"]
-    fn dictionary_c1(this: *mut u8, obj: *const u8, col: i64);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary16remove_backlinksERNS_12CascadeStateE"]
-    pub(crate) fn dictionary_remove_backlinks(this: *const u8, state: *mut u8) -> bool;
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE16remove_backlinksERNS_12CascadeStateE"]
-    pub(crate) fn lst_mixed_remove_backlinks(this: *const u8, state: *mut u8) -> bool;
-
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r#ref: usize);
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
 
@@ -876,7 +859,7 @@ pub unsafe extern "C-unwind" fn cluster_tree_get(ret: *mut u8, tree: *const u8, 
     // ClusterTree::get_table_ref() (cluster_tree.rs); TableRef is {Table*, version}.
     let t: TRef = core::mem::transmute(crate::cluster_tree::tree_get_table_ref(tree));
     let mem = *fld::<MemRef>(st, ST_MEM);
-    obj_c1(ret, t.ptr, t.ver, mem.addr, mem.r#ref, k, *fld::<usize>(st, ST_INDEX));
+    obj_c1(ret.cast(), t.ptr, t.ver, mem.addr, mem.r#ref, k, *fld::<usize>(st, ST_INDEX));
     ret
 }
 
@@ -1278,8 +1261,8 @@ unsafe fn do_insert_key(this: *mut u8, ndx: usize, col: i64, init: &Mixed, origi
         let opp_col = table_get_opposite_column(origin_table, col);
         let opp_table = table_get_opposite_table(origin_table, col);
         let mut target = ObjBuf::new();
-        table_get_object(&mut target, table_ref_arrow(&opp_table), target_key);
-        obj_add_backlink(target.ptr(), opp_col, origin_key);
+        table_get_object(&mut target, table_ref_arrow((&raw const opp_table).cast()), target_key);
+        obj_add_backlink(target.ptr().cast(), opp_col, origin_key);
     }
 }
 
@@ -1298,14 +1281,14 @@ unsafe fn do_insert_mixed(this: *mut u8, ndx: usize, col: i64, init: &Mixed, ori
             let (lkey, ltk) = (init.w[0] as i64, init.w[1] as u32);
             let group = table_get_parent_group(origin_table);
             let target_table = group_get_table(group, ltk);
-            if *fld::<u8>(table_ref_arrow(&target_table), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
+            if *fld::<u8>(table_ref_arrow((&raw const target_table).cast()), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
                 throw_illegal_operation(b"Ephemeral object value not supported");
             }
             let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-            let backlink_col = table_find_or_add_backlink_column(table_ref_arrow(&target_table), col, origin_tk);
+            let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), col, origin_tk);
             let mut target = ObjBuf::new();
-            table_get_object(&mut target, table_ref_arrow(&target_table), lkey);
-            obj_add_backlink(target.ptr(), backlink_col, origin_key);
+            table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
+            obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
         }
     }
 }
@@ -1327,10 +1310,10 @@ unsafe fn do_insert_link(this: *mut u8, ndx: usize, col: i64, init: &Mixed, orig
         let group = table_get_parent_group(origin_table);
         let target_table = group_get_table(group, ltk);
         let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow(&target_table), col, origin_tk);
+        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), col, origin_tk);
         let mut target = ObjBuf::new();
-        table_get_object(&mut target, table_ref_arrow(&target_table), lkey);
-        obj_add_backlink(target.ptr(), backlink_col, origin_key);
+        table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
+        obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
     }
 }
 
@@ -1488,8 +1471,8 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
                 group_get_object(target.ptr(), table_get_parent_group(origin_table), key, tk as u64);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-                let backlink_col = table_find_backlink_column(table_ref_arrow(&tt), col, origin_tk);
-                obj_remove_one_backlink(target.ptr(), backlink_col, get_real_key(this, ndx));
+                let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
+                obj_remove_one_backlink(target.ptr().cast(), backlink_col, get_real_key(this, ndx));
             }
         }
     }
@@ -1500,7 +1483,7 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
 unsafe fn make_obj(out: &mut ObjBuf, this: *const u8, origin_table: *const u8, key: i64, ndx: usize) {
     let t = *fld::<TRef>(origin_table, L::Table_m_own_ref);
     let mem = arr(this).get_mem();
-    obj_c1(out.ptr(), t.ptr, t.ver, mem.addr, mem.r#ref, key, ndx);
+    obj_c1(out.ptr().cast(), t.ptr, t.ver, mem.addr, mem.r#ref, key, ndx);
 }
 
 /// `Dictionary dict(obj, col); dict.remove_backlinks(state);`
@@ -1512,7 +1495,7 @@ unsafe fn dictionary_remove(obj: &mut ObjBuf, col: i64, state: *mut u8) {
         }
     }
     let mut d = core::mem::MaybeUninit::<[u64; L::Dictionary_SIZE / 8]>::zeroed();
-    dictionary_c1(d.as_mut_ptr().cast(), obj.ptr(), col);
+    dictionary_c1(d.as_mut_ptr().cast(), obj.ptr().cast(), col);
     let mut d = D(d.assume_init());
     // The object is not moved after construction: `D` is constructed by value
     // from the MaybeUninit, so re-point nothing — Dictionary holds no pointer to
@@ -1629,8 +1612,8 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
                 group_get_object(target.ptr(), table_get_parent_group(origin_table), link.key, link.table);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-                let backlink_col = table_find_backlink_column(table_ref_arrow(&tt), col, origin_tk);
-                obj_remove_one_backlink(target.ptr(), backlink_col, real_key);
+                let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
+                obj_remove_one_backlink(target.ptr().cast(), backlink_col, real_key);
                 i += 1;
             }
         } else if ct == CT_MIXED {
@@ -1747,7 +1730,7 @@ pub(crate) unsafe fn enqueue_for_cascade(state: *mut u8, target: &mut ObjBuf, st
     if mode == CASCADE_MODE_ALL || strong {
         if !obj_has_backlinks(target.ptr(), mode == CASCADE_MODE_STRONG) {
             let tt = target.table();
-            let tk = *fld::<u32>(table_ref_arrow(&tt), L::Table_m_key);
+            let tk = *fld::<u32>(table_ref_arrow((&raw const tt).cast()), L::Table_m_key);
             let mut e = [0u8; 16];
             e[..4].copy_from_slice(&tk.to_ne_bytes());
             e[8..].copy_from_slice(&target.key().to_ne_bytes());
@@ -1777,7 +1760,7 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_keys(
 ) {
     let target_table = table_get_opposite_table(origin_table, origin_col);
     let backlink_col = table_get_opposite_column(origin_table, origin_col);
-    let strong = *fld::<u8>(table_ref_arrow(&target_table), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED;
+    let strong = *fld::<u8>(table_ref_arrow((&raw const target_table).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED;
     let v = &*(keys_vec as *const RawVec);
     let mut p = v.begin as *const i64;
     let end = v.end as *const i64;
@@ -1790,14 +1773,14 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_keys(
         let is_unres = key <= -2;
         let mut target = ObjBuf::new();
         if is_unres {
-            cluster_tree_get(target.ptr(), tombstones(table_ref_arrow(&target_table)), key);
+            cluster_tree_get(target.ptr(), tombstones(table_ref_arrow((&raw const target_table).cast())), key);
         } else {
-            table_get_object(&mut target, table_ref_arrow(&target_table), key);
+            table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), key);
         }
-        let last_removed = obj_remove_one_backlink(target.ptr(), backlink_col, origin_key);
+        let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
         if is_unres {
             if last_removed && !obj_has_backlinks(target.ptr(), false) {
-                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow(&target_table)), key, state);
+                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
             }
         } else {
             enqueue_for_cascade(state, &mut target, strong, last_removed);
@@ -1831,11 +1814,11 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
         let mut target = ObjBuf::new();
         group_get_object(target.ptr(), group, key, tk as u64);
         let target_table = target.table();
-        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow(&target_table), origin_col, origin_tk);
-        let last_removed = obj_remove_one_backlink(target.ptr(), backlink_col, origin_key);
+        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), origin_col, origin_tk);
+        let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
         if is_unres {
             if last_removed && !obj_has_backlinks(target.ptr(), false) {
-                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow(&target_table)), key, state);
+                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
             }
         } else {
             enqueue_for_cascade(state, &mut target, false, last_removed);

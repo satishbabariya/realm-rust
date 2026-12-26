@@ -25,6 +25,8 @@ use crate::status::error_info_create;
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow, TableRefRepr};
 use crate::to_string::{ostream_insert, printable_ctor_c1, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::obj::{get_t_string as obj_get_string, remove as obj_remove};
+use crate::terminate::terminate as util_terminate;
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
 const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
@@ -76,8 +78,6 @@ const DEG_TO_RAD: f64 = f64::from_bits(0x3f91df46a2529d39);
 extern "C-unwind" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
     #[link_name = "_ZN5mpark24throw_bad_variant_accessEv"]
     fn throw_bad_variant_access() -> !;
 
@@ -124,14 +124,8 @@ extern "C-unwind" {
     fn lst_insert(this: *mut u8, ndx: usize, v: f64);
     #[link_name = "_ZN5realm3LstIdE6removeEmm"]
     fn lst_remove(this: *mut u8, from: usize, to: usize);
-
-    // --- Obj / Table ---
-    #[link_name = "_ZNK5realm3Obj3getINS_10StringDataEEET_NS_6ColKeyE"]
-    fn obj_get_string(this: *const u8, col: i64) -> StringData;
     #[link_name = "_ZN5realm3Obj3setINS_10StringDataEEERS0_NS_6ColKeyET_b"]
     fn obj_set_string(this: *mut u8, col: i64, v: StringData, is_default: bool) -> *mut u8;
-    #[link_name = "_ZN5realm3Obj6removeEv"]
-    fn obj_remove(this: *mut u8);
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(this: *mut u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
@@ -1013,7 +1007,7 @@ pub unsafe extern "C-unwind" fn geospatial_point_from_obj(ret: *mut u8, obj: *co
     if coords_col == NO_COL {
         coords_col = obj_column_key(obj, COORDS_COL);
     }
-    if !type_is_valid(obj_get_string(obj, type_col)) {
+    if !type_is_valid(obj_get_string(obj.cast(), type_col)) {
         *ret.add(L::GeoPoint_SIZE) = 0;
         return ret;
     }
@@ -1047,7 +1041,7 @@ pub unsafe extern "C-unwind" fn geospatial_from_link(ret: *mut u8, link: *const 
     }
     let type_col = obj_column_key(link, TYPE_COL);
     let coords_col = obj_column_key(link, COORDS_COL);
-    if type_col == NO_COL || coords_col == NO_COL || !type_is_valid(obj_get_string(link, type_col)) {
+    if type_col == NO_COL || coords_col == NO_COL || !type_is_valid(obj_get_string(link.cast(), type_col)) {
         set_monostate(ret);
         return ret;
     }
@@ -1126,7 +1120,7 @@ pub unsafe extern "C-unwind" fn geospatial_assign_to(this: *const u8, link: *mut
     }
     let ty = geospatial_get_type(this) as u32;
     if ty == T_INVALID {
-        obj_remove(link);
+        obj_remove(link.cast());
         return;
     }
     if ty != T_POINT {

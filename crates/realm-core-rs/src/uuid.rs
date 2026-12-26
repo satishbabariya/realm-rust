@@ -9,6 +9,7 @@
 
 use crate::abi::layout as L;
 use crate::unicode::{std_string_from_bytes, std_string_init_resized, StringDataV};
+use crate::base64::base64_encode;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -41,9 +42,6 @@ extern "C" {
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    /// `size_t util::base64_encode(Span<const char> in, Span<char> out) noexcept`
-    #[link_name = "_ZN5realm4util13base64_encodeENS0_4SpanIKcLm18446744073709551615EEENS1_IcLm18446744073709551615EEE"]
-    fn base64_encode(in_ptr: *const u8, in_len: usize, out_ptr: *mut u8, out_len: usize) -> usize;
 }
 
 // --- InvalidUUIDString : std::logic_error (sizeof == sizeof(std::logic_error)) ---

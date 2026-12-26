@@ -29,6 +29,16 @@ use core::mem::MaybeUninit;
 use crate::abi::array::{construct_array_at, destroy_deep_ref, translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
+use crate::bplustree::{
+    base_create as bptree_base_create, base_destroy as bptree_base_destroy,
+    base_init_from_ref as bptree_base_init_from_ref,
+    base_size_from_header as bptree_size_from_header, bptree_int_split_root,
+};
+use crate::cluster::{
+    cluster_get_col_key, cluster_node_get_owning_table as cluster_get_owning_table,
+};
+use crate::table::columns::get_opposite_column as table_get_opposite_column;
+use crate::table_ref::table_ref_deref as tableref_deref;
 
 const NPOS: usize = usize::MAX;
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
@@ -59,25 +69,12 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZN5realm9BPlusTreeIlED1Ev"]
     fn bptree_int_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase6createEv"]
-    fn bptree_base_create(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_base_init_from_ref(this: *mut u8, r#ref: usize);
-    #[link_name = "_ZN5realm13BPlusTreeBase7destroyEv"]
-    fn bptree_base_destroy(this: *mut u8);
-    #[link_name = "_ZN5realm9BPlusTreeIlE10split_rootEv"]
-    fn bptree_int_split_root(this: *mut u8);
     #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
     fn bptree_int_get(this: *const u8, n: usize) -> i64;
     #[link_name = "_ZNK5realm9BPlusTreeIlE12get_uncachedEm"]
     fn bptree_int_get_uncached(this: *const u8, n: usize) -> i64;
     #[link_name = "_ZN5realm13BPlusTreeBase12bptree_eraseEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
     fn bptree_erase(this: *mut u8, n: usize, obj: *mut u8, cb: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize);
-}
-
-extern "C" {
-    #[link_name = "_ZN5realm13BPlusTreeBase16size_from_headerEPKc"]
-    fn bptree_size_from_header(header: *const u8) -> usize;
 }
 
 /// Leaf array of a `BPlusTree<int64_t>::LeafNode`, given the node as a
@@ -479,17 +476,8 @@ const _: () = assert!(
 );
 
 extern "C-unwind" {
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ClusterNode16get_owning_tableEv"]
-    fn cluster_get_owning_table(cluster: *const u8) -> *const u8;
-    #[link_name = "_ZNK5realm7Cluster11get_col_keyEm"]
-    fn cluster_get_col_key(cluster: *const u8, ndx_in_parent: usize) -> i64;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(table: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(table: *const u8, col: i64) -> i64;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn tableref_deref(r: *const TableRef) -> *mut u8;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
@@ -602,7 +590,7 @@ pub unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usize, sta
     let target = ObjLink { obj_key: target_key, table_key: table_key(target_table) };
 
     if value & 1 != 0 {
-        let src = tableref_deref(&source_table);
+        let src = tableref_deref((&raw const source_table).cast());
         enqueue_for_nullification(state, src, src_col_key, (value >> 1) as i64, target);
         return;
     }
@@ -613,7 +601,7 @@ pub unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usize, sta
     let sz = list.size();
     for i in 0..sz {
         let origin = list.get_inline(i);
-        let src = tableref_deref(&source_table);
+        let src = tableref_deref((&raw const source_table).cast());
         enqueue_for_nullification(state, src, src_col_key, origin, target);
     }
 }

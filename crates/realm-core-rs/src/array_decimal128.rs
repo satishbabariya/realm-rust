@@ -32,6 +32,7 @@
 use crate::abi::array::{memmove, ArrayPtr};
 use crate::abi::decimal::{bid32_eq, Decimal128};
 use crate::abi::layout as L;
+use crate::node::array_payload_d2;
 
 const ARRAY_BASE: usize = L::ArrayDecimal128_ARRAY_BASE;
 const _: () = assert!(ARRAY_BASE == 8);
@@ -394,8 +395,6 @@ pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
 // ---------------------------------------------------------------------------
 
 extern "C" {
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    fn array_payload_d2(this: *mut u8);
     #[link_name = "_ZdlPvm"]
     fn operator_delete_sized(p: *mut u8, size: usize);
 }

@@ -12,6 +12,8 @@
 
 use crate::abi::layout as L;
 use core::sync::atomic::{AtomicU64, Ordering};
+use crate::exceptions::logic_error_c2 as logic_error_ctor;
+use crate::table::objects::get_state as table_get_state;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -25,10 +27,6 @@ const _: () = {
     assert!(core::mem::offset_of!(TableRefRepr, m_instance_version) == L::ConstTableRef_m_instance_version);
 };
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm10LogicErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn logic_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-}
 extern "C" {
     #[link_name = "_ZTIN5realm15InvalidTableRefE"]
     static TYPEINFO_INVALID_TABLE_REF: u8;
@@ -36,8 +34,6 @@ extern "C" {
     static VTABLE_INVALID_TABLE_REF: [*const u8; 0];
     #[link_name = "_ZN5realm15InvalidTableRefD1Ev"]
     fn invalid_table_ref_dtor(this: *mut u8);
-    #[link_name = "_ZNK5realm5Table9get_stateEv"]
-    fn table_get_state(this: *const u8) -> *const u8;
     fn strlen(s: *const u8) -> usize;
 }
 

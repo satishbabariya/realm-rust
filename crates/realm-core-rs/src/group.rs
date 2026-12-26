@@ -24,6 +24,38 @@
 
 use crate::abi::layout as L;
 use core::ptr;
+use crate::alloc_slab::{
+    get_committed_file_format_version as slab_get_committed_file_format_version, slab_alloc_d1,
+    update_reader_view as slab_update_reader_view,
+};
+use crate::cluster::cluster_d1;
+use crate::cluster_tree::{
+    iterator_arrow as ct_iterator_arrow, iterator_inc as ct_iterator_inc,
+    tree_is_valid as cluster_tree_is_valid,
+};
+use crate::file_mapper::round_up_to_page_size;
+use crate::obj::{ctor_c1 as obj_c1, get_t_string as obj_get_string};
+use crate::table::{table_c1, table_d1};
+use crate::table::columns::{
+    get_key_direct as table_get_key_direct, remove_columns as table_remove_columns,
+};
+use crate::table::index::refresh_index_accessors as table_refresh_index_accessors;
+use crate::table::misc::{
+    create_empty_table as table_create_empty_table, flush_for_commit as table_flush_for_commit,
+    fully_detach as table_fully_detach,
+    is_cross_table_link_target as table_is_cross_table_link_target,
+    refresh_accessor_tree as table_refresh_accessor_tree, table_eq,
+    update_from_parent as table_update_from_parent,
+};
+use crate::table::objects::{
+    do_set_primary_key_column as table_do_set_primary_key_column,
+    get_primary_key_column as table_get_primary_key_column,
+    validate_primary_column as table_validate_primary_column,
+};
+use crate::table_ref::{
+    const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
+    table_ref_deref,
+};
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -407,55 +439,20 @@ extern "C-unwind" {
     fn throw_system_error(err: i32) -> !;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
-
-    #[link_name = "_ZN5realm5TableC1EPKPNS_11ReplicationERNS_9AllocatorE"]
-    fn table_c1(this: *mut u8, repl: *const *mut u8, alloc: *mut u8);
-    #[link_name = "_ZN5realm5TableD1Ev"]
-    fn table_d1(this: *mut u8);
     #[link_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
     fn table_init(this: *mut u8, r#ref: usize, parent: *mut u8, ndx: usize, writable: bool, frozen: bool);
-    #[link_name = "_ZN5realm5Table23refresh_index_accessorsEv"]
-    fn table_refresh_index_accessors(this: *mut u8);
-    #[link_name = "_ZN5realm5Table12fully_detachEv"]
-    fn table_fully_detach(this: *mut u8);
     #[link_name = "_ZN5realm5Table6detachENS0_15LifeCycleCookieE"]
     fn table_detach(this: *mut u8, cookie: i32);
-    #[link_name = "_ZN5realm5Table14get_key_directERNS_9AllocatorEm"]
-    fn table_get_key_direct(alloc: *mut u8, r#ref: usize) -> u32;
-    #[link_name = "_ZN5realm5Table18create_empty_tableERNS_9AllocatorENS_8TableKeyE"]
-    fn table_create_empty_table(alloc: *mut u8, key: u32) -> usize;
     #[link_name = "_ZN5realm5Table17do_set_table_typeENS0_4TypeE"]
     fn table_do_set_table_type(this: *mut u8, t: i32);
     #[link_name = "_ZN5realm5Table16generate_col_keyENS_10ColumnTypeENS_14ColumnAttrMaskE"]
     fn table_generate_col_key(this: *mut u8, ty: i32, attr: i32) -> i64;
     #[link_name = "_ZN5realm5Table21do_insert_root_columnENS_6ColKeyENS_10ColumnTypeENS_10StringDataENS_8DataTypeE"]
     fn table_do_insert_root_column(this: *mut u8, col: i64, ty: i32, name: StringData, key_type: i32) -> i64;
-    #[link_name = "_ZN5realm5Table25do_set_primary_key_columnENS_6ColKeyE"]
-    fn table_do_set_primary_key_column(this: *mut u8, col: i64);
-    #[link_name = "_ZN5realm5Table14remove_columnsEv"]
-    fn table_remove_columns(this: *mut u8);
-    #[link_name = "_ZNK5realm5Table26is_cross_table_link_targetEv"]
-    fn table_is_cross_table_link_target(this: *const u8) -> bool;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(this: *const u8) -> StringData;
-    #[link_name = "_ZN5realm5Table18update_from_parentEv"]
-    fn table_update_from_parent(this: *mut u8);
-    #[link_name = "_ZN5realm5Table21refresh_accessor_treeEv"]
-    fn table_refresh_accessor_tree(this: *mut u8);
-    #[link_name = "_ZN5realm5Table16flush_for_commitEv"]
-    fn table_flush_for_commit(this: *mut u8);
-    #[link_name = "_ZN5realm5Table23validate_primary_columnEv"]
-    fn table_validate_primary_column(this: *mut u8);
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *mut u8) -> u64;
-
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(this: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(this: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(this: *const TableRef) -> *mut u8;
 
 
     #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
@@ -465,18 +462,9 @@ extern "C-unwind" {
     fn cluster_tree_try_get(ret: *mut u8, ct: *const u8, key: i64);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(ct: *const u8) -> TableRef;
-    #[link_name = "_ZNK5realm11ClusterTree8is_validENS_6ObjKeyE"]
-    fn cluster_tree_is_valid(ct: *const u8, key: i64) -> bool;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut u8, t: *mut u8, tv: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, row: usize);
 
     #[link_name = "_ZN5realm9SlabAlloc6detachEb"]
     fn slab_detach(this: *mut u8, keep_file_open: bool);
-    #[link_name = "_ZN5realm9SlabAlloc18update_reader_viewEm"]
-    fn slab_update_reader_view(this: *mut u8, file_size: usize);
-    #[link_name = "_ZN5realm9SlabAlloc33get_committed_file_format_versionEv"]
-    fn slab_get_committed_file_format_version(this: *mut u8) -> i32;
 }
 
 use crate::array_string_short::{find_first as ass_find_first, insert as ass_insert, set as ass_set, StringData};
@@ -1992,7 +1980,7 @@ pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, obj_
     let tr = cluster_tree_get_table_ref(ct);
     let mem_addr = state[L::ClusterNodeState_mem / 8] as *mut u8;
     let mem_ref = state[L::ClusterNodeState_mem / 8 + 1] as usize;
-    obj_c1(ret, tr.m_table, tr.m_instance_version, mem_addr, mem_ref, obj_key, index as usize);
+    obj_c1(ret.cast(), tr.m_table, tr.m_instance_version, mem_addr, mem_ref, obj_key, index as usize);
     ret
 }
 
@@ -2003,7 +1991,7 @@ pub unsafe extern "C-unwind" fn validate(this: *mut u8, obj_key: i64, tk: u32) {
         return;
     }
     let target = get_table_by_key(this, tk);
-    let ct = tree_for(const_table_ref_arrow(&target), obj_key);
+    let ct = tree_for(const_table_ref_arrow(&target).cast_mut(), obj_key);
     if !cluster_tree_is_valid(ct, obj_key) {
         throw_target_not_found();
     }
@@ -2415,17 +2403,6 @@ pub unsafe extern "C-unwind" fn validate_primary_columns(this: *mut u8) {
     }
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn const_table_ref_bool(this: *const TableRef) -> bool;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(this: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(this: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5TableeqERKS0_"]
-    fn table_eq(this: *const u8, other: *const u8) -> bool;
-}
-
 /// `StringData Group::get_table_name(TableKey key) const`
 ///
 /// # Safety
@@ -2561,13 +2538,6 @@ pub unsafe extern "C-unwind" fn default_table_writer_write_history(ret: *mut u8,
     info.sync_file_id = get_sync_file_id(g);
     *(ret as *mut HistoryInfo) = info;
     ret
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util21round_up_to_page_sizeEm"]
-    fn round_up_to_page_size(size: usize) -> usize;
-    #[link_name = "_ZN5realm9SlabAllocD1Ev"]
-    fn slab_alloc_d1(this: *mut u8);
 }
 
 /// `_impl::ShallowArrayDestroyGuard` / `DeepArrayDestroyGuard` that can be
@@ -3385,14 +3355,6 @@ extern "C-unwind" {
     fn table_begin(ret: *mut u8, t: *const u8);
     #[link_name = "_ZNK5realm5Table3endEv"]
     fn table_end(ret: *mut u8, t: *const u8);
-    #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-    fn ct_iterator_arrow(it: *const u8) -> *const u8;
-    #[link_name = "_ZN5realm11ClusterTree8IteratorppEv"]
-    fn ct_iterator_inc(it: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
-    #[link_name = "_ZNK5realm3Obj3getINS_10StringDataEEET_NS_6ColKeyE"]
-    fn obj_get_string(obj: *const u8, col: i64) -> StringData;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
@@ -3510,7 +3472,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         let mut pk_obj = [0u64; L::Obj_SIZE / 8];
         core::ptr::copy_nonoverlapping(ct_iterator_arrow(it.ptr()), pk_obj.as_mut_ptr().cast::<u8>(), L::Obj_SIZE);
         let obj: *const u8 = pk_obj.as_ptr().cast();
-        let object_type = obj_get_string(obj, col_table);
+        let object_type = obj_get_string(obj.cast(), col_table);
         // std::string(g_class_name_prefix) + std::string(object_type): the
         // rhs is built first; with the SSO "class_" as lhs, operator+ appends
         // to the lhs (the rhs's exact capacity never fits the sum).
@@ -3546,7 +3508,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         } else {
             table_ref_of(tp)
         };
-        let pk_col_name = obj_get_string(obj, col_prop);
+        let pk_col_name = obj_get_string(obj.cast(), col_prop);
         let pk_col = table_get_column_key(table_ref_arrow(&table_ref), pk_col_name);
 
         // ret.emplace(table, pk_col): lower_bound, then emplace_hint.

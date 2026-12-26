@@ -10,6 +10,13 @@ use super::*;
 use crate::cluster::cluster_d1;
 use crate::cluster_tree::{iterator_arrow, iterator_inc};
 use crate::link_translator::{cbi_set_d2, cbi_set_set_owner, set_init_at};
+use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::links::migrate as dictionary_migrate;
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::set::{
+    binary_migration_resort as set_binary_resort, mixed_migrate as set_mixed_migrate,
+    mixed_migration_resort as set_mixed_resort, string_migration_resort as set_string_resort,
+};
 
 const ITER_SIZE: usize = L::ClusterTreeIterator_SIZE;
 const ITER_LEAF: usize = L::ClusterTreeIterator_m_leaf;
@@ -31,24 +38,6 @@ extern "C" {
     static SET_STRING_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_10BinaryDataEEE"]
     static SET_BINARY_VTABLE: [*const u8; 0];
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm3SetINS_5MixedEE7migrateEv"]
-    fn set_mixed_migrate(s: *mut u8);
-    #[link_name = "_ZN5realm3SetINS_5MixedEE16migration_resortEv"]
-    fn set_mixed_resort(s: *mut u8);
-    #[link_name = "_ZN5realm3SetINS_10StringDataEE16migration_resortEv"]
-    fn set_string_resort(s: *mut u8);
-    #[link_name = "_ZN5realm3SetINS_10BinaryDataEE16migration_resortEv"]
-    fn set_binary_resort(s: *mut u8);
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm10Dictionary7migrateEv"]
-    fn dictionary_migrate(d: *mut u8);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(d: *mut u8);
 }
 
 /// A local `ClusterTree::Iterator`, its leaf destroyed in place on exit.
@@ -155,7 +144,7 @@ pub unsafe extern "C-unwind" fn migrate_sets_and_dictionaries(t: *mut u8) {
             } else if col_attrs(col) & ATTR_DICTIONARY != 0 {
                 let mut d = StackDict { buf: [0; DICTIONARY_SIZE / 8], built: false };
                 let p = d.buf.as_mut_ptr().cast::<u8>();
-                obj_get_dictionary(p, obj, col);
+                obj_get_dictionary(p, obj.cast(), col);
                 d.built = true;
                 dictionary_migrate(p);
             }

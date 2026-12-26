@@ -18,6 +18,15 @@ use crate::abi::layout as L;
 use crate::to_string::{format as util_format, printable_str as printable_to_string};
 use crate::cxx::StdStringObj;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::encrypted_file_mapping::{
+    mapping_d1 as encrypted_file_mapping_d1, mapping_write_barrier as write_barrier,
+};
+use crate::exceptions::{
+    runtime_error_c1 as runtime_error_ctor,
+    runtime_error_from_status_c1 as runtime_error_from_status,
+};
+use crate::file::page_size;
+use crate::status::error_info_create;
 
 const _: () = assert!(L::FileAttributes_SIZE == 16);
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
@@ -29,8 +38,6 @@ pub(crate) struct ErrorCode {
 }
 
 extern "C" {
-    #[link_name = "_ZN5realm4util9page_sizeEv"]
-    fn page_size() -> usize;
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn msync(addr: *mut u8, len: usize, flags: i32) -> i32;
@@ -43,8 +50,6 @@ extern "C" {
     fn generic_category() -> *const *const usize;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
-    fn encrypted_file_mapping_d1(this: *mut u8);
 
     #[link_name = "_ZTVN5realm11SystemErrorE"]
     static VTABLE_SYSTEM_ERROR: [*const u8; 0];
@@ -66,14 +71,6 @@ extern "C-unwind" {
     fn add_mapping(ret: *mut *mut u8, this: *mut u8, offset: i64, addr: *mut u8, size: usize, access: i32);
     #[link_name = "_ZN5realm4util20EncryptedFileMapping12read_barrierEPKvmb"]
     fn read_barrier(this: *mut u8, addr: *const u8, size: usize, to_modify: bool);
-    #[link_name = "_ZN5realm4util20EncryptedFileMapping13write_barrierEPKvm"]
-    fn write_barrier(this: *mut u8, addr: *const u8, size: usize);
-    #[link_name = "_ZN5realm12RuntimeErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn runtime_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-    #[link_name = "_ZN5realm12RuntimeErrorC1EONS_6StatusE"]
-    fn runtime_error_from_status(this: *mut u8, status: *mut *mut u8);
-    #[link_name = "_ZN5realm6Status9ErrorInfo6createENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn std_runtime_error_ctor(this: *mut u8, what: *const u8);
     #[link_name = "_ZN5realm11SystemErrorD1Ev"]

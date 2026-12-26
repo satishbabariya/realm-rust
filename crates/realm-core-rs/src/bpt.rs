@@ -28,6 +28,10 @@ use crate::collection_parent::elem::*;
 use crate::collection_parent::set_t::construct_leaf;
 use crate::collection_parent::{rd, wr, M};
 use crate::cxx::{operator_delete, operator_new};
+use crate::array::verify as array_verify;
+use crate::bplustree::{
+    base_bptree_erase, base_bptree_insert, base_create, base_d2, base_destroy, base_replace_root,
+};
 
 pub(crate) mod swap;
 
@@ -313,20 +317,6 @@ const _: () = assert!(V_BPTREE_ACCESS == 0x58 && V_BPTREE_TRAVERSE == 0x68);
 const V_UPDATE_CHILD_REF: usize = 0x18;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm13BPlusTreeBaseD2Ev"]
-    fn base_d2(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase6createEv"]
-    fn base_create(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase7destroyEv"]
-    fn base_destroy(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase12replace_rootESt10unique_ptrINS_13BPlusTreeNodeESt14default_deleteIS2_EE"]
-    fn base_replace_root(this: *mut u8, new_root: *mut *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase13bptree_insertEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-    fn base_bptree_insert(this: *mut u8, n: usize, func: FRef);
-    #[link_name = "_ZN5realm13BPlusTreeBase12bptree_eraseEmNS_4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEE"]
-    fn base_bptree_erase(this: *mut u8, n: usize, func: FRef);
-    #[link_name = "_ZNK5realm5Array6verifyEv"]
-    fn array_verify(this: *const u8);
     #[link_name = "_ZNK5realm14ArrayTimestamp10find_firstINS_5EqualEEEmNS_9TimestampEmm"]
     fn timestamp_find_first_equal(this: *const u8, v: Ts, begin: usize, end: usize) -> usize;
 }

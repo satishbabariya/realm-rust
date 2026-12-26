@@ -42,6 +42,10 @@ use crate::to_string::{
 };
 use crate::serializer::{s_append, s_bytes};
 use crate::unicode::{std_string_dispose, std_string_from_bytes, StringDataV};
+use crate::query_value::ctor_attributes_c1 as type_of_value_ctor;
+use crate::serializer::timestamp_to_string;
+use crate::table_ref::table_ref_arrow;
+use crate::terminate::terminate as util_terminate;
 
 const _: () = assert!(L::Mixed_SIZE == 24 && L::Mixed_m_type == 0 && L::Mixed_int_val == 8);
 const _: () = assert!(L::Obj_m_table == 0 && L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
@@ -81,18 +85,9 @@ const SORTING_RANK: [i32; 23] = [-1, 1, 0, 2, -1, 3, -1, -1, -1, 4, 1, 1, 1, 8, 
 static HEX_CHARS_WITH_PREFIX: [u8; 25] = *b"\0\0\0\0\0\0\0\00123456789ABCDEF\0";
 
 extern "C" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(this: *const u8) -> *const u8;
-    #[link_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]
-    fn timestamp_to_string(this: *const u8, buffer: *mut [u8; 32]) -> *const u8;
     fn strlen(s: *const u8) -> usize;
 }
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11TypeOfValueC1El"]
-    fn type_of_value_ctor(this: *mut i64, attributes: i64);
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(msg: *const u8) -> !;
 
@@ -460,7 +455,7 @@ fn compare_long_to_double(lhs: i64, rhs: f64) -> i32 {
 /// `TypeOfValue(int64_t)`: throws on 0 (out-of-line, in query_value).
 unsafe fn type_of_value(attributes: i64) -> i64 {
     let mut t: i64 = 0;
-    type_of_value_ctor(&mut t, attributes);
+    type_of_value_ctor((&raw mut t).cast(), attributes);
     t
 }
 

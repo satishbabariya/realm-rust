@@ -51,6 +51,17 @@ use crate::to_string::Ostream;
 use crate::transact_log::{encode_i64, encode_uint, TransactLogEncoder, MAX_ENC_BYTES_PER_INT};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::CStr;
+use crate::cluster::cluster_node_get;
+use crate::collection_parent::ostream_path;
+use crate::mixed::{ostream_mixed, to_string as mixed_to_string};
+use crate::obj::path::get_id as obj_get_id;
+use crate::table::objects::{
+    get_index_in_group as table_get_index_in_group, get_primary_key as table_get_primary_key,
+    get_primary_key_column as table_get_primary_key_column,
+};
+use crate::transact_log::{
+    select_collection as encoder_select_collection, select_table as encoder_select_table,
+};
 
 // --- layout ---------------------------------------------------------------------
 
@@ -155,35 +166,15 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table18get_index_in_groupEv"]
-    fn table_get_index_in_group(t: *const u8) -> usize;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-    fn table_get_primary_key(ret: *mut Mixed, t: *const u8, key: i64) -> *mut Mixed;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col_key: i64) -> TableRef;
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, state: *mut u8);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row: usize);
-    #[link_name = "_ZNK5realm3Obj6get_idB5cxx11Ev"]
-    fn obj_get_id(ret: *mut u8, this: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Mixed9to_stringB5cxx11Em"]
-    fn mixed_to_string(ret: *mut u8, this: *const Mixed, max_size: usize) -> *mut u8;
-    #[link_name = "_ZN5realm5_impl18TransactLogEncoder12select_tableENS_8TableKeyE"]
-    fn encoder_select_table(this: *mut TransactLogEncoder, key: u32) -> bool;
-    #[link_name = "_ZN5realm5_impl18TransactLogEncoder17select_collectionENS_6ColKeyENS_6ObjKeyERKNS_10StablePathE"]
-    fn encoder_select_collection(this: *mut TransactLogEncoder, col_key: i64, key: i64, path: *const u8) -> bool;
 
     #[link_name = "_ZN5realmlsERSoNS_5Table4TypeE"]
     fn ostream_table_type(os: *mut Ostream, t: i32) -> *mut Ostream;
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn ostream_mixed(os: *mut Ostream, m: *const Mixed) -> *mut Ostream;
-    #[link_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn ostream_path(os: *mut Ostream, path: *const u8) -> *mut Ostream;
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
@@ -936,7 +927,7 @@ pub unsafe extern "C-unwind" fn remove_object(this: *mut u8, t: *const u8, key: 
             log(logger, DEBUG, c"Remove embedded object '%1'", &[p_sd(class_name)]);
         } else if table_get_primary_key_column(t) != NULL_COL_KEY {
             let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key(&mut pk, t, key);
+            table_get_primary_key((&raw mut pk).cast(), t, key);
             let class_name = table_get_class_name(t);
             log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
         } else {
@@ -999,13 +990,13 @@ pub unsafe extern "C-unwind" fn do_select_obj(this: *mut u8, key: i64, t: *const
         let class_name = table_get_class_name(t);
         if table_get_primary_key_column(t) != NULL_COL_KEY {
             let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key(&mut pk, t, key);
+            table_get_primary_key((&raw mut pk).cast(), t, key);
             log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
         } else if table_is_embedded(t) {
             let mut obj = CxxObj::<{ L::Obj_SIZE / 8 }>::new();
             table_get_object(obj.ptr(), t, key);
             let mut id = StdStringObj::new();
-            obj_get_id(id.ptr(), obj.ptr());
+            obj_get_id(id.ptr(), obj.ptr().cast());
             id.constructed(std_string_dispose);
             log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[p_sd(class_name), p_std_string(id.ptr())]);
             id.destroy();
@@ -1026,7 +1017,7 @@ pub unsafe extern "C-unwind" fn do_select_collection(this: *mut u8, c: *const u8
         coll_stable_path(&mut sp, c);
         let ok = coll_owner_key(c);
         let ck = coll_col_key(c);
-        encoder_select_collection(encoder(this), ck, ok, sp.ptr());
+        encoder_select_collection(encoder(this), ck, ok, sp.ptr().cast());
         sp.destroy();
         // m_selected_collection = CollectionId(coll)
         let mut path = VecObj::new();
@@ -1074,7 +1065,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
         } else if table_get_primary_key_column(table_ref_arrow(&target)) != NULL_COL_KEY {
             let link = value.w[0] as i64;
             let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key(&mut pk, table_ref_arrow(&target), link);
+            table_get_primary_key((&raw mut pk).cast(), table_ref_arrow(&target), link);
             let col_name = table_get_column_name(t, col_key);
             let target_name = table_get_class_name(table_ref_arrow(&target));
             log(
@@ -1095,7 +1086,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
         }
     } else {
         let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
+        mixed_to_string(text.ptr(), (&raw const value).cast(), L::Logger_max_width_of_value);
         text.constructed(std_string_dispose);
         let col_name = table_get_column_name(t, col_key);
         log(logger, TRACE, c"   Set '%1' to %2", &[p_sd(col_name), p_std_string(text.ptr())]);
@@ -1202,7 +1193,7 @@ pub unsafe extern "C-unwind" fn log_collection_operation(
         } else if table_get_primary_key_column(table_ref_arrow(&target)) != NULL_COL_KEY {
             let link = value.w[0] as i64;
             let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key(&mut pk, table_ref_arrow(&target), link);
+            table_get_primary_key((&raw mut pk).cast(), table_ref_arrow(&target), link);
             let target_name = table_get_class_name(table_ref_arrow(&target));
             log(
                 logger,
@@ -1222,7 +1213,7 @@ pub unsafe extern "C-unwind" fn log_collection_operation(
         }
     } else {
         let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
+        mixed_to_string(text.ptr(), (&raw const value).cast(), L::Logger_max_width_of_value);
         text.constructed(std_string_dispose);
         log(
             logger,

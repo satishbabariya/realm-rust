@@ -37,6 +37,9 @@ use crate::to_string::{
     release_ostringstream_buf, Ostream,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::status::error_info_create;
+use crate::terminate::terminate as util_terminate;
+use crate::to_string::format as util_format;
 
 const _: () = assert!(
     L::Uri_SIZE == 160
@@ -64,17 +67,11 @@ extern "C" {
     fn isalnum(c: i32) -> i32;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 extern "C-unwind" {
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
     fn string_m_assign(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(ret: *mut u8, fmt: *const u8, args: *const u8, n: usize) -> *mut u8;
-    #[link_name = "_ZN5realm6Status9ErrorInfo6createENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSolsEi"]
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
 }

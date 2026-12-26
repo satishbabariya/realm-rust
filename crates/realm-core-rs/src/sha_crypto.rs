@@ -20,6 +20,7 @@
 
 use crate::abi::layout as L;
 use crate::thread::{EWB_BASE_VTABLE, TI_EWB_BASE};
+use crate::backtrace::{backtrace_capture, backtrace_d1, materialize_message};
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -43,13 +44,6 @@ extern "C" {
         out: *mut u8,
         out_len: *mut u32,
     ) -> *mut u8;
-
-    #[link_name = "_ZN5realm4util9BacktraceD1Ev"]
-    fn backtrace_d1(this: *mut u8);
-    #[link_name = "_ZN5realm4util9Backtrace7captureEv"]
-    fn backtrace_capture(out: *mut u8);
-    #[link_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
-    fn materialize_message(base: *const u8) -> *const u8;
     #[link_name = "_ZNSt13runtime_errorD2Ev"]
     fn std_runtime_error_d2(this: *mut u8);
     #[link_name = "_ZNKSt13runtime_error4whatEv"]

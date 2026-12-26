@@ -3,6 +3,10 @@
 
 use super::*;
 use crate::logger::Slot;
+use crate::interprocess_condvar::{
+    interprocess_condvar_ctor_c1 as ipc_condvar_c1, interprocess_condvar_dtor_d1 as ipc_condvar_d1,
+};
+use crate::lst::misc::sp_weak_release as sp_weak_release_raw;
 
 // ---------------------------------------------------------------------------
 // libstdc++ pieces
@@ -1050,15 +1054,6 @@ pub(super) unsafe fn set_logger_part(this: *mut u8, logger: *const [*mut u8; 2])
 
 pub(super) const DB_BLOCK_SIZE: usize = 0x3d8;
 const _: () = assert!(DB_BLOCK_SIZE == SP_OBJ + L::DB_SIZE);
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util19InterprocessCondVarC1Ev"]
-    fn ipc_condvar_c1(this: *mut u8);
-    #[link_name = "_ZN5realm4util19InterprocessCondVarD1Ev"]
-    fn ipc_condvar_d1(this: *mut u8);
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE15_M_weak_releaseEv"]
-    fn sp_weak_release_raw(cb: *mut u8);
-}
 
 /// `std::function<void(int, int)>` manager call: `op` 2 = clone, 3 = destroy.
 /// `src._M_manager(dest, src, op)`

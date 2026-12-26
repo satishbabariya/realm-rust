@@ -34,6 +34,7 @@ pub(crate) mod misc;
 mod rtti;
 
 pub(crate) use key::KeyE;
+use crate::collection::collection_d2;
 
 // ---------------------------------------------------------------------------
 // Layout. `CollectionBaseImpl<LstBase>` is laid out like the Dictionary's
@@ -109,8 +110,6 @@ extern "C-unwind" {
     fn get_property_name(this: *const u8) -> el::Str;
     #[link_name = "_ZN5realm4util6formatIJNS_10StringDataEEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcDpOT_"]
     fn util_format_sd(out: *mut u8, fmt: *const u8, arg: *mut el::Str) -> *mut u8;
-    #[link_name = "_ZN5realm10CollectionD2Ev"]
-    fn collection_d2(this: *mut u8);
 }
 
 #[inline]
@@ -445,7 +444,7 @@ pub unsafe extern "C-unwind" fn cbi_to_json(
             let call: unsafe extern "C-unwind" fn(*mut u8, *const crate::set::Mixed) = core::mem::transmute(fn_.call);
             call(fn_.obj, &val);
         } else {
-            crate::set::mixed_to_json(&val, out, mode);
+            crate::set::mixed_to_json((&raw const val).cast(), out, mode);
         }
     }
     put(b"]");

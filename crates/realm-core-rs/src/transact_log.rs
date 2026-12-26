@@ -24,6 +24,7 @@
 //! freed, as in a C++ throw expression (`cxx::PendingException`).
 
 use crate::abi::layout as L;
+use crate::exceptions::exception_c1 as exception_ctor_c1;
 
 pub(crate) const MAX_ENC_BYTES_PER_INT: usize = 10;
 const _: () = assert!(L::TransactLogEncoder_SIZE == 24);
@@ -159,10 +160,6 @@ pub unsafe extern "C-unwind" fn encode_string(this: *mut TransactLogEncoder, dat
     this.m_transact_log_free_begin = ptr.add(size);
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9ExceptionC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn exception_ctor_c1(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-}
 extern "C" {
 }
 

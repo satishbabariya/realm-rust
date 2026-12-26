@@ -5,6 +5,8 @@
 use super::nested::{ctor_parent, lst_ctor_parent, lst_mixed_d1, print_mixed_cb, LST_SIZE};
 use super::*;
 use crate::to_string::{ostream_insert, Ostream};
+use crate::lst::mixed::to_json as lst_mixed_to_json;
+use crate::to_json::mixed_to_json;
 
 /// `util::FunctionRef<void(const Mixed&)>` by value.
 #[repr(C)]
@@ -16,10 +18,6 @@ pub struct FunctionRef {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
-    fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32);
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKS1_EEE"]
-    fn lst_mixed_to_json(l: *const u8, out: *mut Ostream, mode: i32, f: FunctionRef);
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_c1(this: *mut u8, t: TableRef, mem: MemRef, key: i64, row_ndx: usize);
 }

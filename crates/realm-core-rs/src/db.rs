@@ -32,14 +32,68 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
-mod async_helper;
+pub(crate) mod async_helper;
 mod catch;
 mod open;
 pub(crate) use open::LocalOptions;
 mod shared;
-mod txn;
+pub(crate) mod txn;
 
 use shared::*;
+use crate::alloc_slab::{
+    align_filesize_for_mmap as slab_align_filesize_for_mmap, attach_buffer as slab_attach_buffer,
+    attach_file as slab_attach_file,
+    convert_from_streaming_form as slab_convert_from_streaming_form,
+    get_allocated_size as slab_get_allocated_size,
+    get_committed_file_format_version as slab_get_committed_file_format_version,
+    get_file as slab_get_file, init_in_memory_buffer as slab_init_in_memory_buffer,
+    init_mapping_management as slab_init_mapping_management,
+    purge_old_mappings_export as slab_purge_old_mappings,
+    reset_free_space_tracking as slab_reset_free_space_tracking, slab_alloc_c1 as slab_c1,
+    slab_alloc_d1 as slab_d1,
+};
+use crate::backup_restore::{
+    backup_realm_if_needed, cleanup_backups as backup_cleanup_backups, ctor_c1 as backup_handler_c1,
+    is_accepted_file_format as backup_is_accepted_file_format,
+    must_restore_from_backup as backup_must_restore_from_backup,
+    restore_from_backup as backup_restore_from_backup,
+};
+use crate::disable_sync_to_disk::get_disable_sync_to_disk;
+use crate::file::{
+    file_c1, file_close_export as file_close, file_d1, file_move, file_remove, file_sync,
+    file_try_remove, get_encryption as file_get_encryption, get_size as file_get_size_raw,
+    mapbase_c2, mapbase_d2, mapbase_map, mapbase_unmap_export as mapbase_unmap,
+    open_internal as file_open_internal, prealloc as file_prealloc_raw, resize as file_resize,
+    rw_unlock as file_rw_unlock, try_make_dir, try_remove_dir_recursive,
+};
+use crate::group::{
+    clear_history as group_clear_history, do_get_table as group_do_get_table,
+    get_free_space_size as group_get_free_space_size,
+    get_history_schema_version as group_get_history_schema_version,
+    get_history_size as group_get_history_size,
+    get_target_file_format_version_for_session as group_get_target_file_format_version_for_session,
+    get_version_and_history_info as group_get_version_and_history_info, group_key2ndx_checked,
+    set_file_format_version as group_set_file_format_version, write_file as group_write_to_file,
+};
+use crate::group_writer::{
+    group_committer_c1, group_committer_commit, group_committer_d1, group_writer_c1,
+    group_writer_d1, group_writer_prepare_evacuation, group_writer_sync_according_to_durability,
+    group_writer_write_group,
+};
+use crate::replication::{
+    history_type_name as replication_history_type_name,
+    prepare_commit as replication_prepare_commit,
+};
+use crate::table::objects::clear as table_clear;
+use crate::transaction::{
+    close as transaction_close, close_read_with_lock as transaction_close_read_with_lock,
+    commit as transaction_commit, cow_outliers as transaction_cow_outliers,
+    get_history as transaction_get_history,
+    initialize_replication as transaction_initialize_replication, transaction_c1,
+    upgrade_file_format as transaction_upgrade_file_format,
+};
+use crate::transaction::replicate::replicate as transaction_replicate;
+use crate::utilities::millisleep;
 
 pub(crate) const DB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.cpp\0");
 const DB_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/db.hpp\0");
@@ -80,16 +134,8 @@ extern "C" {
     static LOG_CATEGORY_TRANSACTION: [u8; 0];
     #[link_name = "_ZN5realm4util11LogCategory7storageE"]
     static LOG_CATEGORY_STORAGE: [u8; 0];
-    #[link_name = "_ZN5realm24get_disable_sync_to_diskEv"]
-    fn get_disable_sync_to_disk() -> bool;
-    #[link_name = "_ZNK5realm9SlabAlloc18get_allocated_sizeEv"]
-    fn slab_get_allocated_size(this: *const u8) -> usize;
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
-    #[link_name = "_ZNK5realm11Transaction11get_historyEv"]
-    fn transaction_get_history(this: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4util4File14get_encryptionEv"]
-    fn file_get_encryption(this: *const u8) -> *mut u8;
 }
 
 #[allow(clashing_extern_declarations)]
@@ -98,160 +144,14 @@ extern "C-unwind" {
     fn throw_length_error(msg: *const u8) -> !;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
-
-    // --- util::File / File::MapBase
-    #[link_name = "_ZN5realm4util4FileC1Ev"]
-    fn file_c1(this: *mut u8);
-    #[link_name = "_ZN5realm4util4FileD1Ev"]
-    fn file_d1(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File13open_internalESt17basic_string_viewIcSt11char_traitsIcEENS1_10AccessModeENS1_10CreateModeEiPb"]
-    fn file_open_internal(this: *mut u8, len: usize, path: *const u8, a: i32, c: i32, flags: i32, success: *mut bool);
-    #[link_name = "_ZN5realm4util4File5closeEv"]
-    fn file_close(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File6resizeEl"]
-    fn file_resize(this: *mut u8, size: i64);
-    #[link_name = "_ZN5realm4util4File8preallocEl"]
-    fn file_prealloc_raw(this: *mut u8, size: i64);
-    #[link_name = "_ZNK5realm4util4File8get_sizeEv"]
-    fn file_get_size_raw(this: *const u8) -> i64;
     #[link_name = "_ZN5realm4util4File7rw_lockEbb"]
     fn file_rw_lock(this: *mut u8, exclusive: bool, non_blocking: bool) -> bool;
-    #[link_name = "_ZN5realm4util4File9rw_unlockEv"]
-    fn file_rw_unlock(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File4syncEv"]
-    fn file_sync(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File10try_removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_try_remove(path: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util4File6removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_remove(path: *const u8);
-    #[link_name = "_ZN5realm4util4File4moveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_"]
-    fn file_move(from: *const u8, to: *const u8);
-    #[link_name = "_ZN5realm4util12try_make_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn try_make_dir(path: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util24try_remove_dir_recursiveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn try_remove_dir_recursive(path: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util4File7MapBaseC2Ev"]
-    fn mapbase_c2(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File7MapBaseD2Ev"]
-    fn mapbase_d2(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File7MapBase5unmapEv"]
-    fn mapbase_unmap(this: *mut u8);
-    #[link_name = "_ZN5realm4util4File7MapBase3mapERKS1_NS1_10AccessModeEmlPNS0_13WriteObserverE"]
-    fn mapbase_map(this: *mut u8, file: *const u8, access: i32, size: usize, offset: i64, observer: *mut u8);
-
-    // --- SlabAlloc
-    #[link_name = "_ZN5realm9SlabAllocC1Ev"]
-    fn slab_c1(this: *mut u8);
-    #[link_name = "_ZN5realm9SlabAllocD1Ev"]
-    fn slab_d1(this: *mut u8);
-    #[link_name = "_ZN5realm9SlabAlloc11attach_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERNS0_6ConfigEPNS_4util13WriteObserverE"]
-    fn slab_attach_file(this: *mut u8, path: *const u8, cfg: *mut u8, observer: *mut u8) -> usize;
-    #[link_name = "_ZN5realm9SlabAlloc13attach_bufferEPKcm"]
-    fn slab_attach_buffer(this: *mut u8, data: *const u8, size: usize) -> usize;
-    #[link_name = "_ZN5realm9SlabAlloc21init_in_memory_bufferEv"]
-    fn slab_init_in_memory_buffer(this: *mut u8);
     #[link_name = "_ZN5realm9SlabAlloc6detachEb"]
     fn slab_detach(this: *mut u8, keep_file_open: bool);
-    #[link_name = "_ZN5realm9SlabAlloc18purge_old_mappingsEmm"]
-    fn slab_purge_old_mappings(this: *mut u8, oldest: u64, youngest: u64);
-    #[link_name = "_ZN5realm9SlabAlloc23init_mapping_managementEm"]
-    fn slab_init_mapping_management(this: *mut u8, version: u64);
-    #[link_name = "_ZN5realm9SlabAlloc25reset_free_space_trackingEv"]
-    fn slab_reset_free_space_tracking(this: *mut u8);
-    #[link_name = "_ZN5realm9SlabAlloc27convert_from_streaming_formEm"]
-    fn slab_convert_from_streaming_form(this: *mut u8, top_ref: usize);
-    #[link_name = "_ZN5realm9SlabAlloc23align_filesize_for_mmapEmRNS0_6ConfigE"]
-    fn slab_align_filesize_for_mmap(this: *mut u8, top_ref: usize, cfg: *mut u8) -> bool;
-    #[link_name = "_ZN5realm9SlabAlloc33get_committed_file_format_versionEv"]
-    fn slab_get_committed_file_format_version(this: *mut u8) -> i32;
-    #[link_name = "_ZN5realm9SlabAlloc8get_fileEv"]
-    fn slab_get_file(this: *mut u8) -> *mut u8;
-
-    // --- Group / Transaction
-    #[link_name = "_ZN5realm5Group23set_file_format_versionEi"]
-    fn group_set_file_format_version(this: *mut u8, v: i32);
-    #[link_name = "_ZN5realm5Group26get_history_schema_versionEv"]
-    fn group_get_history_schema_version(this: *mut u8) -> i32;
-    #[link_name = "_ZN5realm5Group13clear_historyEv"]
-    fn group_clear_history(this: *mut u8);
-    #[link_name = "_ZN5realm5Group16get_history_sizeERKNS_5ArrayE"]
-    fn group_get_history_size(top: *const u8) -> usize;
-    #[link_name = "_ZN5realm5Group19get_free_space_sizeERKNS_5ArrayE"]
-    fn group_get_free_space_size(top: *const u8) -> usize;
-    #[link_name = "_ZN5realm5Group42get_target_file_format_version_for_sessionEii"]
-    fn group_get_target_file_format_version_for_session(current: i32, hist_type: i32) -> i32;
-    #[link_name = "_ZN5realm5Group28get_version_and_history_infoERKNS_5ArrayERmRiS5_"]
-    fn group_get_version_and_history_info(top: *const u8, version: *mut u64, ht: *mut i32, hsv: *mut i32);
     #[link_name = "_ZN5realm5Group23read_only_version_checkERNS_9SlabAllocEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn group_read_only_version_check(alloc: *mut u8, top_ref: usize, path: *const u8);
     #[link_name = "_ZN5realm5Group18validate_top_arrayERKNS_5ArrayERKNS_9SlabAllocESt8optionalImES8_"]
     fn group_validate_top_array(top: *const u8, alloc: *const u8, a: usize, a_set: bool, b: usize, b_set: bool);
-    #[link_name = "_ZNK5realm5Group5writeERNS_4util4FileEPKcmRNS0_11TableWriterE"]
-    fn group_write_to_file(this: *const u8, file: *mut u8, key: *const u8, version: u64, writer: *mut u8);
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(this: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(this: *mut u8, ndx: usize) -> *mut u8;
-    #[link_name = "_ZN5realm5Table5clearEv"]
-    fn table_clear(this: *mut u8);
-    #[link_name = "_ZN5realm11TransactionC1ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-    fn transaction_c1(this: *mut u8, db: *mut [*mut u8; 2], alloc: *mut u8, rli: *mut u8, stage: i32);
-    #[link_name = "_ZN5realm11Transaction5closeEv"]
-    fn transaction_close(this: *mut u8);
-    #[link_name = "_ZN5realm11Transaction6commitEv"]
-    fn transaction_commit(this: *mut u8) -> u64;
-    #[link_name = "_ZN5realm11Transaction20close_read_with_lockEv"]
-    fn transaction_close_read_with_lock(this: *mut u8);
-    #[link_name = "_ZN5realm11Transaction19upgrade_file_formatEi"]
-    fn transaction_upgrade_file_format(this: *mut u8, v: i32);
-    #[link_name = "_ZN5realm11Transaction22initialize_replicationEv"]
-    fn transaction_initialize_replication(this: *mut u8);
-    #[link_name = "_ZN5realm11Transaction12cow_outliersERSt6vectorImSaImEEmm"]
-    fn transaction_cow_outliers(this: *mut u8, progress: *mut u8, limit: usize, work_limit: usize);
-    #[link_name = "_ZNK5realm11Transaction9replicateEPS0_RNS_11ReplicationE"]
-    fn transaction_replicate(this: *const u8, dest: *mut u8, repl: *mut u8);
-
-    // --- Replication
-    #[link_name = "_ZN5realm11Replication14prepare_commitEm"]
-    fn replication_prepare_commit(this: *mut u8, current: u64) -> u64;
-    #[link_name = "_ZN5realm11Replication17history_type_nameEi"]
-    fn replication_history_type_name(ht: i32) -> *const u8;
-
-    // --- GroupWriter / GroupCommitter
-    #[link_name = "_ZN5realm11GroupWriterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-    fn group_writer_c1(this: *mut u8, tr: *mut u8, dura: i32, marker: *mut u8);
-    #[link_name = "_ZN5realm11GroupWriterD1Ev"]
-    fn group_writer_d1(this: *mut u8);
-    #[link_name = "_ZN5realm11GroupWriter18prepare_evacuationEv"]
-    fn group_writer_prepare_evacuation(this: *mut u8);
-    #[link_name = "_ZN5realm11GroupWriter11write_groupEv"]
-    fn group_writer_write_group(this: *mut u8) -> usize;
-    #[link_name = "_ZN5realm11GroupWriter28sync_according_to_durabilityEv"]
-    fn group_writer_sync_according_to_durability(this: *mut u8);
-    #[link_name = "_ZN5realm14GroupCommitterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-    fn group_committer_c1(this: *mut u8, tr: *mut u8, dura: i32, marker: *mut u8);
-    #[link_name = "_ZN5realm14GroupCommitterD1Ev"]
-    fn group_committer_d1(this: *mut u8);
-    #[link_name = "_ZN5realm14GroupCommitter6commitEm"]
-    fn group_committer_commit(this: *mut u8, top_ref: usize);
-
-    // --- BackupHandler
-    #[link_name = "_ZN5realm13BackupHandlerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
-    fn backup_handler_c1(this: *mut u8, path: *const u8, accepted: *const u8, to_be_deleted: *const u8);
-    #[link_name = "_ZNK5realm13BackupHandler24must_restore_from_backupEi"]
-    fn backup_must_restore_from_backup(this: *const u8, v: i32) -> bool;
-    #[link_name = "_ZNK5realm13BackupHandler23is_accepted_file_formatEi"]
-    fn backup_is_accepted_file_format(this: *const u8, v: i32) -> bool;
-    #[link_name = "_ZN5realm13BackupHandler19restore_from_backupEv"]
-    fn backup_restore_from_backup(this: *mut u8);
-    #[link_name = "_ZN5realm13BackupHandler15cleanup_backupsEv"]
-    fn backup_cleanup_backups(this: *mut u8);
-    #[link_name = "_ZN5realm13BackupHandler22backup_realm_if_neededEii"]
-    fn backup_realm_if_needed(this: *mut u8, current: i32, target: i32);
-
-    // --- misc
-    #[link_name = "_ZN5realm10millisleepEm"]
-    fn millisleep(ms: u64);
 }
 
 // ---------------------------------------------------------------------------

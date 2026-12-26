@@ -30,6 +30,14 @@ use crate::abi::array::{construct_array_at, destroy_ref, stack_array, ArrayPtr};
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_new, PendingException, StdStringObj};
 use core::ptr;
+use crate::alloc_slab::{
+    consolidate_free_read_only as slab_consolidate_free_read_only,
+    find_section_in_range as slab_find_section_in_range, get_file as slab_get_file,
+    get_file_path_for_assertions as slab_get_file_path_for_assertions,
+    get_free_read_only as slab_get_free_read_only, get_total_size as slab_get_total_size,
+    resize_file as slab_resize_file, translate_memory_pos as slab_translate_memory_pos,
+};
+use crate::group::get_file_format_version as group_get_file_format_version;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -45,15 +53,6 @@ extern "C" {
     #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
     fn rb_increment(n: *mut u8) -> *mut u8;
 
-    #[link_name = "_ZNK5realm9SlabAlloc20translate_memory_posEm"]
-    fn slab_translate_memory_pos(alloc: *const u8, r#ref: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm9SlabAlloc14get_total_sizeEv"]
-    fn slab_get_total_size(alloc: *const u8) -> usize;
-    #[link_name = "_ZNK5realm9SlabAlloc21find_section_in_rangeEmmm"]
-    fn slab_find_section_in_range(alloc: *const u8, start: usize, chunk: usize, request: usize) -> usize;
-    #[link_name = "_ZNK5realm5Group23get_file_format_versionEv"]
-    fn group_get_file_format_version(g: *const u8) -> i32;
-
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTIN5realm5_impl15ArrayWriterBaseE"]
@@ -61,16 +60,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9SlabAlloc8get_fileEv"]
-    fn slab_get_file(alloc: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm9SlabAlloc11resize_fileEm"]
-    fn slab_resize_file(alloc: *mut u8, new_size: usize);
-    #[link_name = "_ZN5realm9SlabAlloc26consolidate_free_read_onlyEv"]
-    fn slab_consolidate_free_read_only(alloc: *mut u8) -> usize;
-    #[link_name = "_ZNK5realm9SlabAlloc18get_free_read_onlyEv"]
-    fn slab_get_free_read_only(alloc: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm9SlabAlloc28get_file_path_for_assertionsB5cxx11Ev"]
-    fn slab_get_file_path_for_assertions(ret: *mut u8, alloc: *const u8) -> *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -1733,7 +1722,7 @@ pub unsafe extern "C-unwind" fn group_writer_recreate_freelist(this: *mut u8, re
         }
         let current = *m_current_version(this);
         let mut it = rb_begin(new_free_space);
-        while it != rb_header(new_free_space) {
+        while it != rb_header(new_free_space.cast_mut()) {
             v_push(fif, FreeSpaceEntry { r#ref: n_key(it), size: n_val(it), released_at_version: current });
             locked_space_size = locked_space_size.wrapping_add(n_val(it));
             it = rb_increment(it);
@@ -1764,7 +1753,7 @@ pub unsafe extern "C-unwind" fn group_writer_recreate_freelist(this: *mut u8, re
             let free_space = *s.add(i);
             let r = free_space.r#ref;
             if prev_ref.wrapping_add(prev_size) > r {
-                recreate_freelist_overlap(this, new_free_space, prev_ref, prev_size, r, i, limit);
+                recreate_freelist_overlap(this, new_free_space.cast_mut(), prev_ref, prev_size, r, i, limit);
             }
             if reserve_pos == r {
                 reserve_ndx = i;

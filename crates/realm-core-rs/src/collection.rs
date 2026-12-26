@@ -18,6 +18,16 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::table_view::throw_length_error;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::bplustree::{
+    base_create as bptree_base_create, base_init_from_ref as bptree_base_init_from_ref,
+    node_get_context_flag,
+};
+use crate::collection_parent::ostream_path as ostream_insert_path;
+use crate::exceptions::out_of_bounds_c1 as out_of_bounds_ctor;
+use crate::group::get_object as group_get_object;
+use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
+use crate::terminate::terminate as util_terminate;
+use crate::to_string::format as util_format;
 
 const NPOS: usize = usize::MAX;
 const MIXED: usize = L::Mixed_SIZE;
@@ -107,28 +117,14 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
-    #[link_name = "_ZNK5realm13BPlusTreeNode16get_context_flagEv"]
-    fn node_get_context_flag(node: *const u8) -> bool;
     #[link_name = "_ZN5realm13BPlusTreeNode16set_context_flagEb"]
     fn node_set_context_flag(node: *mut u8, cf: bool);
     #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE12get_uncachedEm"]
     fn bptree_objkey_get_uncached(tree: *const u8, n: usize) -> i64;
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_base_init_from_ref(tree: *mut u8, r: usize);
-    #[link_name = "_ZN5realm13BPlusTreeBase6createEv"]
-    fn bptree_base_create(tree: *mut u8);
     #[link_name = "_ZNK5realm11ArrayString10find_firstENS_10StringDataEmm"]
     fn array_string_find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize;
     #[link_name = "_ZNK5realm11ArrayString3getEm"]
     fn array_string_get(this: *const u8, ndx: usize) -> StringData;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, group: *mut u8, key: i64, table: u32) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(table: *const u8, name: StringData) -> i64;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
@@ -139,14 +135,8 @@ extern "C-unwind" {
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_get_property_name(this: *const u8) -> StringData;
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(ret: *mut u8, fmt: *const u8, args: *const u8, n: usize) -> *mut u8;
-    #[link_name = "_ZN5realm11OutOfBoundsC1ESt17basic_string_viewIcSt11char_traitsIcEEmm"]
-    fn out_of_bounds_ctor(this: *mut u8, len: usize, data: *const u8, idx: usize, sz: usize);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
     fn std_string_assign(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn ostream_insert_path(os: *mut u8, path: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
     fn collection_to_json();
     #[link_name = "_ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
@@ -385,7 +375,7 @@ unsafe extern "C-unwind" fn virtual2real_cb(obj: *mut u8, node: *mut u8, offset:
 #[export_name = "_ZN5realm5_impl12virtual2realEPKNS_9BPlusTreeINS_6ObjKeyEEEm"]
 pub unsafe extern "C-unwind" fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
     let root = *fld::<*const u8>(tree, L::BPlusTreeBase_m_root);
-    if node_get_context_flag(root) {
+    if node_get_context_flag(root.cast_mut()) {
         let mut cap = V2R { adjust: 0, ndx };
         traverse(tree, (&mut cap as *mut V2R).cast(), virtual2real_cb);
         return ndx.wrapping_sub(cap.adjust);
@@ -433,7 +423,7 @@ pub unsafe extern "C-unwind" fn update_unresolved(vec: *mut u8, tree: *const u8)
     *fld::<*mut u8>(vec, L::StdVector_finish) = vbegin(vec);
     if !tree.is_null() {
         let root = *fld::<*const u8>(tree, L::BPlusTreeBase_m_root);
-        if !root.is_null() && node_get_context_flag(root) {
+        if !root.is_null() && node_get_context_flag(root.cast_mut()) {
             traverse(tree, vec, update_unresolved_cb);
         }
     }
@@ -695,7 +685,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
         let o = obj.as_mut_ptr() as *mut u8;
         group_get_object(o, group, val.0[1] as i64, val.0[2] as u32);
         let table = *fld::<TableRef>(o, L::Obj_m_table);
-        let col = table_get_column_key(table_ref_arrow(&table), pe_key(pe));
+        let col = table_get_column_key(table_ref_arrow((&raw const table).cast()), pe_key(pe));
         if col != L::ColKey_null_value {
             obj_get_any(&mut val, o, col);
             if end_of_path {
@@ -704,7 +694,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: MixedV, index: us
                 if val.type_is(L::DataType_Link) {
                     let key = val.int_val();
                     let target = obj_get_target_table(o, col);
-                    let tk = *fld::<u32>(table_ref_arrow(&target), L::Table_m_key);
+                    let tk = *fld::<u32>(table_ref_arrow((&raw const target).cast()), L::Table_m_key);
                     val = mixed_from_link(tk, key);
                 }
                 get_any(ctrl, val, index + 1);
@@ -874,7 +864,7 @@ pub unsafe extern "C-unwind" fn out_of_bounds(this: *const u8, msg: *const u8, i
     let get_obj: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
         core::mem::transmute(vfn(this, L::CollectionBase_get_obj_VSLOT));
     let table = *fld::<TableRef>(get_obj(this), L::Obj_m_table);
-    let class_name = table_get_class_name(const_table_ref_arrow(&table));
+    let class_name = table_get_class_name(const_table_ref_arrow((&raw const table).cast()));
     let gct: unsafe extern "C-unwind" fn(*const u8) -> i32 = core::mem::transmute(vfn(this, VS_GET_COLLECTION_TYPE));
     let type_name = collection_type_name(gct(this));
     let msg_len = libc_strlen(msg);

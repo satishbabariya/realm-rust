@@ -182,9 +182,9 @@ unsafe fn copy_obj(this: *mut u8, obj: *const u8) {
 pub unsafe extern "C-unwind" fn dict_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
     copy_obj(this, obj);
     wr(this, PARENT, this.add(super::OCP));
-    wr(this, INDEX, dict::obj_build_index(obj, ck));
+    wr(this, INDEX, dict::obj_build_index(obj.cast(), ck));
     if rd::<u64>(obj, 0) != 0 || rd::<u64>(obj, 8) != 0 {
-        wr(this, ALLOC, dict::obj_get_alloc(obj));
+        wr(this, ALLOC, dict::obj_get_alloc(obj.cast()));
     }
 }
 
@@ -206,7 +206,7 @@ pub unsafe extern "C-unwind" fn dict_set_owner_parent(this: *mut u8, parent: *mu
     wr(this, INDEX, index);
     wr(this, PARENT, rd::<*mut u8>(this, COL_PARENT));
     if rd::<u64>(this, OBJ) != 0 || rd::<u64>(this, OBJ + 8) != 0 {
-        let a = dict::obj_get_alloc(this.add(OBJ));
+        let a = dict::obj_get_alloc(this.add(OBJ).cast());
         wr::<u64>(this, CONTENT_VERSION, 0);
         wr(this, ALLOC, a);
     } else {

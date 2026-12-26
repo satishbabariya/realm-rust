@@ -24,6 +24,7 @@
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::exceptions::invalid_argument_msg_c1 as invalid_argument_ctor;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -48,11 +49,6 @@ extern "C" {
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     fn __cxa_pure_virtual();
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm15InvalidArgumentC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor(this: *mut u8, len: usize, data: *const u8);
 }
 
 const _: () = assert!(

@@ -25,6 +25,7 @@ use crate::cxx::StdStringObj;
 use crate::db::{format_into, p_bytes, p_string};
 use crate::serializer::s_bytes;
 use crate::unicode::std_string_dispose;
+use crate::exceptions::file_access_error_c1 as file_access_error_ctor;
 
 extern "C" {
     fn mkfifo(path: *const u8, mode: u32) -> i32;
@@ -35,19 +36,6 @@ extern "C" {
     fn file_access_error_d1(this: *mut u8);
     #[link_name = "_ZTIN5realm15FileAccessErrorE"]
     static TYPEINFO_FILE_ACCESS_ERROR: u8;
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm15FileAccessErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEES6_i"]
-    fn file_access_error_ctor(
-        this: *mut u8,
-        code: i32,
-        msg_len: usize,
-        msg: *const u8,
-        path_len: usize,
-        path: *const u8,
-        err: i32,
-    );
 }
 
 const _: () = assert!(L::StructStat_st_mode + 4 <= L::StructStat_SIZE);

@@ -20,6 +20,17 @@ use crate::transaction::replicate::{
     dictionary_ctor_col, dictionary_finish, lst_mixed_finish, lst_mixed_init, Obj, DICTIONARY_SIZE, LST_MIXED_SIZE,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::nested::{
+    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
+    insert_collection as dictionary_insert_collection,
+};
+use crate::exceptions::invalid_argument_c1 as invalid_argument_ctor;
+use crate::lst::mixed::{
+    clear as lst_mixed_clear, get_dictionary as lst_mixed_get_dictionary,
+    get_list as lst_mixed_get_list, insert_collection as lst_mixed_insert_collection, lst_mixed_d1,
+    update_if_needed as lst_mixed_update_if_needed,
+};
 
 const COLLECTION_LIST: u32 = 19;
 const COLLECTION_DICTIONARY: u32 = 21;
@@ -34,38 +45,13 @@ extern "C-unwind" {
     fn obj_set_mixed(obj: *mut u8, col: i64, value: Mixed, is_default: bool) -> *mut u8;
     #[link_name = "_ZN5realm3Obj14set_collectionENS_6ColKeyENS_14CollectionTypeE"]
     fn obj_set_collection(obj: *mut u8, col: i64, ty: u32) -> *mut u8;
-
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
     fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
-    #[link_name = "_ZN5realm10Dictionary17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn dictionary_insert_collection(this: *mut u8, path: *const u8, ty: u32);
-    #[link_name = "_ZNK5realm10Dictionary8get_listERKNS_11PathElementE"]
-    fn dictionary_get_list(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm10Dictionary14get_dictionaryERKNS_11PathElementE"]
-    fn dictionary_get_dictionary(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
-
-    #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    fn lst_mixed_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE16update_if_neededEv"]
-    fn lst_mixed_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE5clearEv"]
-    fn lst_mixed_clear(this: *mut u8);
     #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
     fn lst_mixed_insert(this: *mut u8, ndx: usize, value: Mixed);
-    #[link_name = "_ZN5realm3LstINS_5MixedEE17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn lst_mixed_insert_collection(this: *mut u8, path: *const u8, ty: u32);
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE8get_listERKNS_11PathElementE"]
-    fn lst_mixed_get_list(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE14get_dictionaryERKNS_11PathElementE"]
-    fn lst_mixed_get_dictionary(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
 
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);
-
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
 }
 extern "C" {
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
@@ -241,7 +227,7 @@ unsafe fn dictionary_insert_json(dict: *mut u8, key: &[u8], j: &J) {
 
 /// `Lst<Mixed>::size()`
 unsafe fn lst_size(l: *const u8) -> usize {
-    if lst_mixed_update_if_needed(l) != L::UpdateStatus_Detached {
+    if lst_mixed_update_if_needed(l.cast_mut()) != L::UpdateStatus_Detached {
         let tree = *l.add(L::LstMixed_m_tree).cast::<*const u8>();
         *tree.add(L::BPlusTreeBase_m_size).cast::<usize>()
     } else {

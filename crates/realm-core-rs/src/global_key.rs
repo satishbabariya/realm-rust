@@ -26,6 +26,8 @@
 
 use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
+use crate::exceptions::invalid_argument_c1 as invalid_argument_ctor;
+use crate::sha_crypto::sha1;
 
 const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
 
@@ -39,9 +41,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    // Throws util::runtime_error when a digest step fails.
-    #[link_name = "_ZN5realm4util4sha1EPKcmPh"]
-    fn sha1(input: *const u8, n: usize, out: *mut u8);
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
     fn insert_char(out: *mut u8, c: i32) -> *mut u8;
     #[link_name = "_ZNSo9_M_insertImEERSoT_"]
@@ -62,8 +61,6 @@ extern "C-unwind" {
     fn ostringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
     fn ostringstream_str(ret: *mut u8, this: *const u8);
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
 }
 
 const _: () = assert!(

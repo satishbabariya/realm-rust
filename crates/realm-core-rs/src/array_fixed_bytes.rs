@@ -32,6 +32,7 @@
 
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
+use crate::node::array_payload_d2;
 
 const ARRAY_BASE: usize = 8;
 const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
@@ -96,8 +97,6 @@ const fn cstr<const M: usize>(s: &str) -> [u8; M] {
 }
 
 extern "C" {
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    fn array_payload_d2(this: *mut u8);
     #[link_name = "_ZdlPvm"]
     fn operator_delete_sized(p: *mut u8, size: usize);
 

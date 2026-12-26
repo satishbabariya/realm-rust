@@ -28,6 +28,7 @@ use crate::array_blob::BinaryData;
 use crate::array_blobs_big as big;
 use crate::array_blobs_small as small;
 use crate::array_string_short::{self as short, StringData};
+use crate::spec::get_enumkeys_ref as spec_get_enumkeys_ref;
 
 const _: () = assert!(L::ArrayString_SIZE == 0x200 && L::ArrayString_m_string_enum_values == 0x1f8);
 const _: () = assert!(L::ArrayString_m_storage + L::ArraySmallBlobs_SIZE <= L::ArrayString_m_arr);
@@ -52,9 +53,6 @@ const VOFF_SET_PARENT: usize = 24;
 const NPOS: usize = usize::MAX;
 
 extern "C" {
-    /// `ref_type Spec::get_enumkeys_ref(size_t, ArrayParent*&) noexcept`
-    #[link_name = "_ZN5realm4Spec16get_enumkeys_refEmRPNS_11ArrayParentE"]
-    fn spec_get_enumkeys_ref(spec: *mut u8, column_ndx: usize, keys_parent: *mut *mut u8) -> usize;
     #[link_name = "_ZTVN5realm5ArrayE"]
     static ARRAY_VTABLE: [*const u8; 0];
     fn abort() -> !;
@@ -624,11 +622,11 @@ pub mod rtti {
     pub struct Slot(*const u8);
     unsafe impl Sync for Slot {}
 
+    use crate::node::array_payload_d2;
+
     extern "C" {
         #[link_name = "_ZdlPvm"]
         fn operator_delete_sized(p: *mut u8, size: usize);
-        #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-        fn array_payload_d2(this: *mut u8);
         #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
         static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
         #[link_name = "_ZTIN5realm12ArrayPayloadE"]

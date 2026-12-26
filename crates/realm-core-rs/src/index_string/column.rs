@@ -7,6 +7,11 @@ use crate::abi::layout as L;
 use crate::cxx::PendingException;
 use crate::table_view::ClusterState;
 use core::ptr::null_mut;
+use crate::cluster::cluster_node_get;
+use crate::collection::collection_d2;
+use crate::collection_parent::collection_parent_d2;
+use crate::exceptions::invalid_argument_c1;
+use crate::obj::{build_index as obj_build_index, ctor_c1 as obj_c1, get_alloc as obj_get_alloc};
 
 /// `realm::ClusterColumn`
 #[repr(C)]
@@ -62,26 +67,12 @@ struct TableRef {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut ClusterState);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_c1(this: *mut u8, t: *mut u8, tv: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, row: usize);
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any(ret: *mut Mixed, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const u8, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, data: *const u8);
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_release(cb: *mut u8);
-    #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    fn collection_parent_d2(this: *mut u8);
-    #[link_name = "_ZN5realm10CollectionD2Ev"]
-    fn collection_d2(this: *mut u8);
 }
 
 extern "C" {
@@ -114,7 +105,7 @@ unsafe fn vt(table: *const [*const u8; 0], off: usize) -> *const u8 {
 /// `ClusterNode::get` + `ClusterTree::get_table_ref` + `Obj(...)`.
 unsafe fn tree_get(ret: *mut Obj, tree: *const u8, key: i64) {
     let mut st = ClusterState { split_key: 0, mem_addr: null_mut(), mem_ref: 0, index: usize::MAX };
-    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, &mut st);
+    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(tree);
     obj_c1(ret.cast(), tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
 }

@@ -22,6 +22,29 @@ use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, PendingException};
 use crate::table_view::ClusterState;
 use core::ptr::null_mut;
+use crate::cluster::{cluster_d1, cluster_node_get};
+use crate::cluster_tree::iterator_inc as ct_iterator_inc;
+use crate::collection_parent::check_column_type_mixed;
+use crate::copy_replication::copy_replication_d1;
+use crate::dictionary::{
+    d1 as dictionary_d1, get_pair as dictionary_get_pair, size as dictionary_size,
+};
+use crate::dictionary::nested::{
+    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
+};
+use crate::lst::mixed::lst_mixed_d1;
+use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
+use crate::obj::collections::{
+    get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
+    get_setbase_ptr as obj_get_setbase_ptr,
+};
+use crate::spec::get_key as spec_get_key;
+use crate::table::objects::{
+    begin as table_begin, end as table_end, get_primary_key_column as table_get_primary_key_column,
+};
+use crate::table_ref::{
+    const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
+};
 
 // ---------------------------------------------------------------------------
 // ABI pieces
@@ -122,76 +145,28 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn const_table_ref_bool(r: *const TableRef) -> bool;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(this: *const u8) -> u64;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Table5beginEv"]
-    fn table_begin(ret: *mut u8, t: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table3endEv"]
-    fn table_end(ret: *mut u8, t: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn ct_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZN5realm11ClusterTree8IteratorppEv"]
-    fn ct_iterator_inc(it: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut ClusterState);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRef;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_c1(this: *mut Obj, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any_raw(ret: *mut crate::array_mixed::Mixed, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
-    fn obj_get_listbase_ptr(ret: *mut *mut u8, obj: *const Obj, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
-    fn obj_get_setbase_ptr(ret: *mut *mut u8, obj: *const Obj, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const Obj, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const Obj, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const Obj) -> *mut u8;
     #[link_name = "_ZN5realm10DictionaryC1ENS_6ColKeyEh"]
     fn dictionary_c1(this: *mut u8, col: i64, level: u8);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZN5realm10Dictionary12get_key_typeEv"]
     fn dictionary_get_key_type(this: *mut u8) -> i32;
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
-    fn dictionary_get_pair(ret: *mut [Mixed; 2], this: *const u8, ndx: usize) -> *mut [Mixed; 2];
-    #[link_name = "_ZNK5realm10Dictionary8get_listERKNS_11PathElementE"]
-    fn dictionary_get_list(ret: *mut [*mut u8; 2], this: *const u8, pe: *const u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm10Dictionary14get_dictionaryERKNS_11PathElementE"]
-    fn dictionary_get_dictionary(ret: *mut [*mut u8; 2], this: *const u8, pe: *const u8) -> *mut [*mut u8; 2];
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
     fn lstbase_impl_set_owner(this: *mut u8, obj: *const Obj, col: i64);
-    #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    fn lst_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm17check_column_typeINS_5MixedEEEvNS_6ColKeyE"]
-    fn check_column_type_mixed(col: i64);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-    #[link_name = "_ZN5realm5_impl15CopyReplicationD1Ev"]
-    fn copy_replication_d1(this: *mut u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
 }
@@ -299,12 +274,12 @@ const _: () = assert!(core::mem::size_of::<(i64, *mut u8)>() == 16);
 /// `ConstTableRef`, the end being `get_column_count()` read once.
 unsafe fn for_each_column_key(table: *mut u8, mut f: impl FnMut(i64)) {
     let tr = TableRef { table, version: allocator_get_instance_version(table) };
-    let n = *fld::<usize>(const_table_ref_arrow(&tr), L::Table_m_spec + L::Spec_m_num_public_columns);
+    let n = *fld::<usize>(const_table_ref_arrow((&raw const tr).cast()), L::Table_m_spec + L::Spec_m_num_public_columns);
     let mut pos = 0usize;
     while pos != n {
-        let t = const_table_ref_arrow(&tr);
+        let t = const_table_ref_arrow((&raw const tr).cast());
         let col = if pos < *fld::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) {
-            let t = const_table_ref_arrow(&tr);
+            let t = const_table_ref_arrow((&raw const tr).cast());
             spec_get_key(t.add(L::Table_m_spec), pos)
         } else {
             COL_NULL
@@ -321,7 +296,7 @@ unsafe fn get_col_info(table: *mut u8) -> ColInfo {
         for_each_column_key(table, |col| {
             let mut embedded_table = null_mut();
             let target = table_get_opposite_table(table, col);
-            if const_table_ref_bool(&target) && *fld::<u8>(table_ref_arrow(&target), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
+            if const_table_ref_bool((&raw const target).cast()) && *fld::<u8>(table_ref_arrow((&raw const target).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
                 embedded_table = target.table;
             }
             cols.push((col, embedded_table));
@@ -410,7 +385,7 @@ unsafe extern "C-unwind" fn ue_call(p: *mut u8, val: *const Mixed) {
 unsafe fn table_get_object(ret: *mut Obj, t: *const u8, key: i64) {
     let mut st = ClusterState { split_key: 0, mem_addr: null_mut(), mem_ref: 0, index: usize::MAX };
     let tree = t.add(L::Table_m_clusters);
-    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, &mut st);
+    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(tree);
     obj_c1(ret, tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
 }
@@ -508,7 +483,7 @@ unsafe fn add_dictionary_to_repl(dict: *mut u8, repl: *mut u8, update_embedded: 
     let sz = dictionary_size(dict);
     for n in 0..sz {
         let mut pair = [Mixed::NULL; 2];
-        dictionary_get_pair(&mut pair, dict, n);
+        dictionary_get_pair((&raw mut pair).cast(), dict, n);
         let [key, val] = pair;
         let dictionary_insert: DictInsertFn = core::mem::transmute(vfn(repl, R_DICTIONARY_INSERT));
         if val.ty() == MIXED_LIST {
@@ -597,9 +572,9 @@ pub(crate) unsafe fn lst_mixed_finish(p: *mut u8, obj: &Obj, col: i64) {
 pub(crate) unsafe fn dictionary_finish(d: *mut u8, obj: &Obj, col: i64) {
     core::ptr::copy_nonoverlapping(obj.as_ptr().cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
     *fld::<*mut u8>(d, CBI_PARENT) = d.add(CBI_OCP);
-    *fld::<u64>(d, CBI_INDEX) = obj_build_index(obj, col);
+    *fld::<u64>(d, CBI_INDEX) = obj_build_index(core::ptr::from_ref(obj).cast(), col);
     if obj_truthy(obj) {
-        *fld::<*mut u8>(d, CBI_ALLOC) = obj_get_alloc(obj);
+        *fld::<*mut u8>(d, CBI_ALLOC) = obj_get_alloc(core::ptr::from_ref(obj).cast());
     }
     dictionary_get_key_type(d);
 }
@@ -626,7 +601,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
 
         if col & COL_ATTR_LIST != 0 {
             let mut list: *mut u8 = null_mut();
-            obj_get_listbase_ptr(&mut list, obj, col);
+            obj_get_listbase_ptr(&mut list, core::ptr::from_ref(obj).cast(), col);
             struct Owned(*mut u8);
             impl Drop for Owned {
                 fn drop(&mut self) {
@@ -639,7 +614,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
             add_list_to_repl(list.0, repl, update_embedded.take());
         } else if col & COL_ATTR_SET != 0 {
             let mut set: *mut u8 = null_mut();
-            obj_get_setbase_ptr(&mut set, obj, col);
+            obj_get_setbase_ptr(&mut set, core::ptr::from_ref(obj).cast(), col);
             struct Owned(*mut u8);
             impl Drop for Owned {
                 fn drop(&mut self) {
@@ -663,7 +638,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
                 dictionary_d1(p)
             }
             let mut dict = Local::<{ DICTIONARY_SIZE / 8 }>::new(d1);
-            obj_get_dictionary(dict.ptr(), obj, col);
+            obj_get_dictionary(dict.ptr(), core::ptr::from_ref(obj).cast(), col);
             dict.live = true;
             add_dictionary_to_repl(dict.ptr(), repl, update_embedded.take());
         } else {
@@ -779,13 +754,13 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
     // Create tables
     for &tk in keys {
         let table = group_get_table(this, tk);
-        let table_name = table_get_name(const_table_ref_arrow(&table));
-        if *fld::<u8>(const_table_ref_arrow(&table), L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
-            let pk_col = table_get_primary_key_column(const_table_ref_arrow(&table));
+        let table_name = table_get_name(const_table_ref_arrow((&raw const table).cast()));
+        if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
+            let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
             if pk_col == COL_NULL {
                 throw_broken_invariant(c"Class '%1' must have a primary key", table_name, None);
             }
-            let pk_name = table_get_column_name(const_table_ref_arrow(&table), pk_col);
+            let pk_name = table_get_column_name(const_table_ref_arrow((&raw const table).cast()), pk_col);
             if !(pk_name.size == 3 && !pk_name.data.is_null() && core::slice::from_raw_parts(pk_name.data, 3) == b"_id") {
                 throw_broken_invariant(
                     c"Primary key of class '%1' must be named '_id'. Current is '%2'",
@@ -795,7 +770,7 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
             }
             let f: unsafe extern "C-unwind" fn(*mut u8, u32, StringData, i32, StringData, bool, u8) =
                 core::mem::transmute(vfn(repl, R_ADD_CLASS_WITH_PK));
-            let table_type = *fld::<u8>(const_table_ref_arrow(&table), L::Table_m_table_type);
+            let table_type = *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type);
             f(
                 repl,
                 tk,
@@ -813,16 +788,16 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
     // Create columns
     for &tk in keys {
         let table = group_get_table(this, tk);
-        let pk_col = table_get_primary_key_column(const_table_ref_arrow(&table));
-        let t = const_table_ref_arrow(&table);
-        for_each_column_key(t, |col| {
+        let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
+        let t = const_table_ref_arrow((&raw const table).cast());
+        for_each_column_key(t.cast_mut(), |col| {
             if col == pk_col {
                 return;
             }
             let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i32, StringData, *const u8) =
                 core::mem::transmute(vfn(repl, R_INSERT_COLUMN));
-            let target = table_get_opposite_table(const_table_ref_arrow(&table), col);
-            let name = table_get_column_name(const_table_ref_arrow(&table), col);
+            let target = table_get_opposite_table(const_table_ref_arrow((&raw const table).cast()), col);
+            let name = table_get_column_name(const_table_ref_arrow((&raw const table).cast()), col);
             f(repl, table.table, col, ((col >> 16) & 0x3f) as i32, name, target.table);
         });
     }
@@ -831,12 +806,12 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
     let mut n = OBJECTS_PER_COMMIT;
     for &tk in keys {
         let table = group_get_table(this, tk);
-        if *fld::<u8>(const_table_ref_arrow(&table), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
+        if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
             continue;
         }
-        let pk_col = table_get_primary_key_column(const_table_ref_arrow(&table));
+        let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
         let cols = get_col_info(table.table);
-        let t = const_table_ref_deref(&table);
+        let t = const_table_ref_deref((&raw const table).cast());
         let mut it = CtIter([0; ITER_SIZE / 8]);
         table_begin(it.ptr(), t);
         let mut end = CtIter([0; ITER_SIZE / 8]);

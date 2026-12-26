@@ -6543,3 +6543,16 @@ The rules are in `.claude/rules/unsafe-rust.md`.
 - Carried from PR161: `property_from_capi` runs inside `cxx::noexcept`,
   like upstream's `noexcept` `from_capi`. The probe's schema section removes
   its directory with `remove_all`.
+
+## Unsafe cleanup: direct calls in the storage half
+
+Not a port. 668 `extern` declarations of functions that are already Rust are now
+`use` imports, so the compiler checks each call against the real signature.
+
+- Converted only where the two signatures agree, or differ only in what a pointer
+  points to; those calls got a `.cast()` or `.cast_mut()`.
+- 370 declarations are left because the types disagree: a struct against its split
+  registers, `bool` against `u32`, private copies of the same struct, or a symbol
+  declared only for its address (vtables). They need a shared type first.
+- `db::{txn, async_helper}`, `dictionary::links` and `index_string::fulltext` are
+  `pub(crate)` so other modules can import from them.
