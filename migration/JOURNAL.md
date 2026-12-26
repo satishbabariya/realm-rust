@@ -5948,7 +5948,9 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
 - `from_capi` returns `Mixed()` for null string or binary data, the null
   float (`0x7fc000aa`) and double (`0x7ff80000000000aa`) bit patterns, a null
   `Decimal128`, and a link with table key `0x7fffffff` or object key -1. An
-  unknown type terminates at conversion.hpp:152. `to_capi` terminates for
+  unknown type terminates at conversion.hpp:152. `RealmValue`'s payload is
+  `MaybeUninit` and `from_capi` reads only the bytes of the active member,
+  because C callers initialize nothing else. `to_capi` terminates for
   `type_Link` (line 205) and `type_Mixed` (line 227). Any other type without
   a case (such as `Set`) leaves `type` unset in the oracle.
 - `check_value_assignable(Collection&, Mixed)` copies the realm `shared_ptr`

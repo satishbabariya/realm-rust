@@ -17,12 +17,15 @@ use crate::array_string_short::StringData;
 use crate::table_ref::TableRefRepr;
 
 /// `realm_value_t`: a 16-byte union, then `realm_value_type_e type` at 0x10.
+/// A C caller initializes only the active member, so the payload and the
+/// tail padding are `MaybeUninit` and `from_capi` reads only the bytes of
+/// the member `type` selects.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RealmValue {
-    pub u: [u64; 2],
+    pub u: core::mem::MaybeUninit<[u64; 2]>,
     pub ty: u32,
-    pub _pad: u32,
+    pub _pad: core::mem::MaybeUninit<u32>,
 }
 const _: () = assert!(core::mem::size_of::<RealmValue>() == 24 && core::mem::offset_of!(RealmValue, ty) == 0x10);
 
@@ -141,39 +144,49 @@ fn mixed(m_type: u32, w0: u64, w1: u64) -> M {
 /// patterns, a null `Decimal128` and a link with a null table or object key
 /// into `Mixed()`.
 pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
-    let [a, b] = v.u;
+    let p = v.u.as_ptr() as *const u8;
+    let u64_at = |off: usize| unsafe { (p.add(off) as *const u64).read_unaligned() };
+    let u32_at = |off: usize| unsafe { (p.add(off) as *const u32).read_unaligned() as u64 };
     match v.ty {
         RLM_TYPE_NULL => M::NULL,
-        RLM_TYPE_INT => mixed(M_INT, a, 0),
-        RLM_TYPE_BOOL => mixed(M_BOOL, a & 0xff, 0),
-        RLM_TYPE_STRING if a == 0 => M::NULL,
-        RLM_TYPE_STRING => mixed(M_STRING, a, b),
-        RLM_TYPE_BINARY if a == 0 => M::NULL,
-        RLM_TYPE_BINARY => mixed(M_BINARY, a, b),
-        // Timestamp(seconds, nanoseconds): m_is_null (byte 0x14) false.
-        RLM_TYPE_TIMESTAMP => mixed(M_TIMESTAMP, a, b & 0xffff_ffff),
-        RLM_TYPE_FLOAT if a as u32 == NULL_FLOAT_BITS => M::NULL,
-        RLM_TYPE_FLOAT => mixed(M_FLOAT, a & 0xffff_ffff, 0),
-        RLM_TYPE_DOUBLE if a == NULL_DOUBLE_BITS => M::NULL,
-        RLM_TYPE_DOUBLE => mixed(M_DOUBLE, a, 0),
-        RLM_TYPE_DECIMAL128 => {
-            if decimal_is_null(&v.u) {
+        RLM_TYPE_INT => mixed(M_INT, u64_at(0), 0),
+        RLM_TYPE_BOOL => mixed(M_BOOL, *p as u64, 0),
+        // realm_string_t / realm_binary_t { data, size }
+        RLM_TYPE_STRING | RLM_TYPE_BINARY => {
+            let data = u64_at(0);
+            if data == 0 {
                 M::NULL
             } else {
-                mixed(M_DECIMAL, a, b)
+                mixed(if v.ty == RLM_TYPE_STRING { M_STRING } else { M_BINARY }, data, u64_at(8))
+            }
+        }
+        // Timestamp(seconds, nanoseconds): m_is_null (byte 0x14) false.
+        RLM_TYPE_TIMESTAMP => mixed(M_TIMESTAMP, u64_at(0), u32_at(8)),
+        RLM_TYPE_FLOAT if u32_at(0) as u32 == NULL_FLOAT_BITS => M::NULL,
+        RLM_TYPE_FLOAT => mixed(M_FLOAT, u32_at(0), 0),
+        RLM_TYPE_DOUBLE if u64_at(0) == NULL_DOUBLE_BITS => M::NULL,
+        RLM_TYPE_DOUBLE => mixed(M_DOUBLE, u64_at(0), 0),
+        RLM_TYPE_DECIMAL128 => {
+            let w = [u64_at(0), u64_at(8)];
+            if decimal_is_null(&w) {
+                M::NULL
+            } else {
+                mixed(M_DECIMAL, w[0], w[1])
             }
         }
         // ObjectId(const ObjectIdBytes&): the 12 bytes.
-        RLM_TYPE_OBJECT_ID => mixed(M_OBJECT_ID, a, b & 0xffff_ffff),
+        RLM_TYPE_OBJECT_ID => mixed(M_OBJECT_ID, u64_at(0), u32_at(8)),
+        // realm_link_t { target_table (u32), target (i64 at 8) }
         RLM_TYPE_LINK => {
-            let table = a as u32;
-            if table == NULL_TABLE_KEY || b == NULL_OBJ_KEY {
+            let table = u32_at(0) as u32;
+            let key = u64_at(8);
+            if table == NULL_TABLE_KEY || key == NULL_OBJ_KEY {
                 M::NULL
             } else {
-                mixed(M_TYPED_LINK, b, table as u64)
+                mixed(M_TYPED_LINK, key, table as u64)
             }
         }
-        RLM_TYPE_UUID => mixed(M_UUID, a, b),
+        RLM_TYPE_UUID => mixed(M_UUID, u64_at(0), u64_at(8)),
         RLM_TYPE_LIST => mixed(M_LIST, 0, 0),
         RLM_TYPE_DICTIONARY => mixed(M_DICTIONARY, 0, 0),
         _ => conversion_terminate(b"Invalid realm_value_t\0", 152),
@@ -184,10 +197,20 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
 /// (`Set`, the unused type numbers) leaves `type` unset; it reads as
 /// `RLM_TYPE_NULL` here.
 pub(crate) unsafe fn to_capi(m: &M) -> RealmValue {
-    let mut v = RealmValue { u: [0; 2], ty: RLM_TYPE_NULL, _pad: 0 };
-    if m.m_type == M_NULL {
-        return v;
+    let mut v = CapiOut { u: [0; 2], ty: RLM_TYPE_NULL };
+    if m.m_type != M_NULL {
+        to_capi_fill(m, &mut v);
     }
+    RealmValue { u: core::mem::MaybeUninit::new(v.u), ty: v.ty, _pad: core::mem::MaybeUninit::new(0) }
+}
+
+/// `to_capi`'s result before it becomes a `RealmValue`.
+struct CapiOut {
+    u: [u64; 2],
+    ty: u32,
+}
+
+unsafe fn to_capi_fill(m: &M, v: &mut CapiOut) {
     let [a, b] = m.w;
     match m.m_type - 1 {
         T_INT => {
@@ -247,7 +270,6 @@ pub(crate) unsafe fn to_capi(m: &M) -> RealmValue {
         T_DICTIONARY => v.ty = RLM_TYPE_DICTIONARY,
         _ => {}
     }
-    v
 }
 
 /// `const ObjectSchema& schema_for_table(const std::shared_ptr<Realm>&, TableKey)`

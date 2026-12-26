@@ -21158,18 +21158,29 @@ static void c_api_set_checks()
             case RLM_TYPE_STRING:
                 std::snprintf(b, sizeof b, "string '%.*s' %zu", int(v.string.size), v.string.data, v.string.size);
                 break;
-            case RLM_TYPE_BINARY:
-                std::snprintf(b, sizeof b, "binary %zu %02x", v.binary.size, v.binary.size ? v.binary.data[0] : 0);
-                break;
+            case RLM_TYPE_BINARY: {
+                std::string s = "binary " + std::to_string(v.binary.size) + " ";
+                for (size_t i = 0; i < v.binary.size; ++i) {
+                    std::snprintf(b, sizeof b, "%02x", v.binary.data[i]);
+                    s += b;
+                }
+                return s;
+            }
             case RLM_TYPE_TIMESTAMP:
                 std::snprintf(b, sizeof b, "ts %lld %d", (long long)v.timestamp.seconds, int(v.timestamp.nanoseconds));
                 break;
-            case RLM_TYPE_FLOAT:
-                std::snprintf(b, sizeof b, "float %g", double(v.fnum));
+            case RLM_TYPE_FLOAT: {
+                uint32_t bits;
+                std::memcpy(&bits, &v.fnum, 4);
+                std::snprintf(b, sizeof b, "float %g bits %08x", double(v.fnum), unsigned(bits));
                 break;
-            case RLM_TYPE_DOUBLE:
-                std::snprintf(b, sizeof b, "double %g", v.dnum);
+            }
+            case RLM_TYPE_DOUBLE: {
+                uint64_t bits;
+                std::memcpy(&bits, &v.dnum, 8);
+                std::snprintf(b, sizeof b, "double %g bits %016llx", v.dnum, (unsigned long long)bits);
                 break;
+            }
             case RLM_TYPE_DECIMAL128:
                 std::snprintf(b, sizeof b, "dec %016llx %016llx", (unsigned long long)v.decimal128.w[0],
                               (unsigned long long)v.decimal128.w[1]);
