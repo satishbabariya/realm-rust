@@ -25,6 +25,7 @@ mod constants;
 mod geo;
 mod ordering;
 mod linkage;
+pub(crate) use linkage::string_m_assign;
 
 pub(crate) use args::*;
 

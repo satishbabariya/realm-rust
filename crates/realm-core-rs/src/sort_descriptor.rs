@@ -35,6 +35,17 @@ use crate::to_string::{
     destroy_stringstream, ostream_insert_ulong, stringstream_ctor, stringstream_str, STRINGSTREAM_WORDS,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::cluster::cluster_node_get;
+use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
+use crate::dictionary::d1 as dictionary_d1;
+use crate::exceptions::{
+    invalid_argument_c1 as invalid_argument_ctor, logic_error_c2, out_of_bounds_c1 as out_of_bounds_ctor,
+};
+use crate::obj::collections::get_dictionary as obj_get_dictionary_raw;
+use crate::obj::{ctor_c1 as obj_ctor_raw, get_any as obj_get_any_raw, get_t_key, is_valid, Obj};
+use crate::serializer::get_column_name as state_get_column_name_raw;
+use crate::terminate::{terminate as util_terminate, terminate_with_info};
+use crate::to_string::format as util_format;
 
 const NULL_KEY: i64 = -1;
 const ECK: usize = L::ExtendedColumnKey_SIZE;
@@ -92,6 +103,97 @@ const _: () = assert!(
 #[derive(Clone, Copy)]
 pub struct MixedV(pub [u64; 3]);
 
+// `MixedV` and `crate::array_mixed::Mixed` are both the 24-byte
+// `realm::Mixed` (repr(C), align 8), so a pointer to one is a pointer to
+// the other.
+const _: () = assert!(
+    size_of::<MixedV>() == size_of::<crate::array_mixed::Mixed>()
+        && align_of::<MixedV>() == align_of::<crate::array_mixed::Mixed>()
+);
+impl MixedV {
+    fn to_mixed(self) -> crate::array_mixed::Mixed {
+        let [t, a, b] = self.0;
+        crate::array_mixed::Mixed { m_type: t as u32, _pad: (t >> 32) as u32, w: [a, b] }
+    }
+}
+
+// Thin adapters from this module's raw pointers to the ported Rust
+// functions; each passes its arguments through unchanged.
+
+/// # Safety
+/// `obj` is a valid `Obj`.
+unsafe fn obj_is_valid(obj: *const u8) -> bool {
+    // SAFETY: caller contract.
+    unsafe { is_valid(obj.cast::<Obj>()) }
+}
+/// # Safety
+/// `obj` is a valid attached `Obj`; `col` is an `ObjKey` column of it.
+unsafe fn obj_get_obj_key(obj: *const u8, col: i64) -> i64 {
+    // SAFETY: caller contract.
+    unsafe { get_t_key(obj.cast::<Obj>(), col) }
+}
+/// # Safety
+/// `ret` is writable for a `Mixed`; `obj` is a valid attached `Obj`.
+unsafe fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64) {
+    // SAFETY: caller contract; `MixedV` is a `Mixed` (asserted above).
+    unsafe { obj_get_any_raw(ret.cast(), obj.cast::<Obj>(), col) };
+}
+/// # Safety
+/// `ret` is uninitialised storage for a `Dictionary`; `obj` is a valid
+/// attached `Obj` and `col` a dictionary column of it.
+unsafe fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) {
+    // SAFETY: caller contract.
+    unsafe { obj_get_dictionary_raw(ret, obj.cast::<Obj>(), col) };
+}
+/// # Safety
+/// `this` is uninitialised storage for an `Obj`; the rest is a live cluster
+/// row of table `t` at version `ver`.
+unsafe fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize) {
+    // SAFETY: caller contract.
+    unsafe { obj_ctor_raw(this.cast::<Obj>(), t, ver, addr, r as usize, key, row) }
+}
+/// # Safety
+/// `ret` is writable for an `optional<Mixed>`; `dict` is a valid attached
+/// `Dictionary`.
+unsafe fn dictionary_try_get(ret: *mut [u64; 4], dict: *const u8, key: MixedV) {
+    // SAFETY: caller contract; `[u64; 4]` is the 32-byte `OptMixed`.
+    unsafe { crate::dictionary::try_get(ret.cast(), dict.cast_mut(), key.to_mixed()) };
+}
+/// # Safety
+/// Both point to valid `Mixed` values.
+unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
+    // SAFETY: caller contract; `MixedV` is a `Mixed` (asserted above).
+    unsafe { crate::mixed::compare(a.cast(), b.cast()) }
+}
+/// # Safety
+/// `t` is a valid `Table`; `col` is a link column of it.
+unsafe fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr {
+    // SAFETY: caller contract; `get_link_target` only reads the table.
+    let r = unsafe { crate::table::columns::get_link_target(t.cast_mut(), col) };
+    TableRefRepr { m_table: r.ptr as *mut u8, m_instance_version: r.ver }
+}
+/// # Safety
+/// `tree` is a valid `ClusterTree`.
+unsafe fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr {
+    // SAFETY: caller contract.
+    let r = unsafe { crate::cluster_tree::tree_get_table_ref(tree) };
+    TableRefRepr { m_table: r.ptr as *mut u8, m_instance_version: r.ver }
+}
+/// # Safety
+/// `g` is a valid `Group`; `key` names one of its tables.
+unsafe fn group_get_table(g: *const u8, key: u32) -> TableRefRepr {
+    // SAFETY: caller contract; the const overload only reads the group.
+    let r = unsafe { crate::transaction::group_get_table_const_export(g.cast_mut(), key) };
+    TableRefRepr { m_table: r.table, m_instance_version: r.version }
+}
+/// # Safety
+/// `ret` is uninitialised storage for a `std::string`; `state` is a valid
+/// `SerialisationState` and `t`/`ver` a live table.
+unsafe fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u64, col: i64) -> *mut u8 {
+    // SAFETY: caller contract.
+    unsafe { state_get_column_name_raw(ret, state, TableRefRepr { m_table: t, m_instance_version: ver }, col) }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StringData {
@@ -135,49 +237,9 @@ extern "C" {
     static SERIALIZATION_ERROR_VTABLE: [*const u8; 5];
     #[link_name = "_ZN5realm18SerializationErrorD1Ev"]
     fn serialization_error_d1(p: *mut u8);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(p: *mut u8);
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util19terminate_with_infoEPKcS2_lS2_OSt16initializer_listINS0_9PrintableEE"]
-    fn terminate_with_info(msg: *const u8, file: *const u8, line: i64, names: *const u8, values: *mut [usize; 2]) -> !;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor(this: *mut u8, code: i32, len: usize, data: *const u8);
-    #[link_name = "_ZN5realm11OutOfBoundsC1ESt17basic_string_viewIcSt11char_traitsIcEEmm"]
-    fn out_of_bounds_ctor(this: *mut u8, len: usize, data: *const u8, idx: usize, sz: usize);
-    #[link_name = "_ZN5realm10LogicErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn logic_error_c2(this: *mut u8, code: i32, len: usize, data: *const u8);
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm5Group9get_tableENS_8TableKeyE"]
-    fn group_get_table(g: *const u8, key: u32) -> TableRefRepr;
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut ClusterState);
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
-    #[link_name = "_ZNK5realm3Obj3getINS_6ObjKeyEEET_NS_6ColKeyE"]
-    fn obj_get_obj_key(obj: *const u8, col: i64) -> i64;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm10Dictionary7try_getENS_5MixedE"]
-    fn dictionary_try_get(ret: *mut [u64; 4], dict: *const u8, key: MixedV);
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32;
-    #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-    fn util_format(ret: *mut u8, fmt: *const u8, values: *const u8, len: usize) -> *mut u8;
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState15get_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-    fn state_get_column_name(ret: *mut u8, state: *mut u8, t: *mut u8, ver: u64, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realmlsERSoRKNS_11PathElementE"]
-    fn ostream_insert_path_element(out: *mut u8, pe: *const u8) -> *mut u8;
     #[link_name = "_ZSt25__throw_bad_function_callv"]
     fn throw_bad_function_call() -> !;
 }
@@ -257,7 +319,7 @@ unsafe fn table_get_object(ret: *mut u8, t: *const u8, key: i64) {
     let tree = t.add(L::Table_m_clusters);
     let root = *(tree.add(L::ClusterTree_m_root) as *const *const u8);
     let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-    cluster_node_get(root, key, &mut st);
+    cluster_node_get(root, key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(tree);
     obj_ctor(ret, tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
 }
@@ -321,12 +383,8 @@ unsafe fn pe_assign(dst: *mut u8, src: *const u8) {
 
 /// `std::string::operator=(const std::string&)` (`_M_assign`).
 unsafe fn string_assign(dst: *mut u8, src: *const u8) {
-    extern "C-unwind" {
-        #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-        fn string_m_assign(dst: *mut u8, src: *const u8);
-    }
     if dst as *const u8 != src {
-        string_m_assign(dst, src);
+        crate::parser::driver::string_m_assign(dst, src);
     }
 }
 
