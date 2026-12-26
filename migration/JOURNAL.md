@@ -5935,3 +5935,47 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   Every threshold it touches is restored afterwards.
 - Negative controls: 4 of 4 caught. The null-userdata deleter mutant was missed
   at first; the probe gained the null-userdata case to catch it.
+
+## Unit 138 — object-store/c_api/set.cpp
+
+- `c_api/conversion.rs` holds the header-inline helpers the collection units
+  share: `from_capi(realm_value_t)`, `to_capi(Mixed)`, `schema_for_table`,
+  `report_type_mismatch` and both `check_value_assignable` overloads. The
+  oracle emits `schema_for_table` and `report_type_mismatch` as weak
+  out-of-line copies in dictionary, list, object, schema and set. They stay
+  crate-private: an exported definition would be fine, but a strong
+  reference would pull one of those objects into the link.
+- `from_capi` returns `Mixed()` for null string or binary data, the null
+  float (`0x7fc000aa`) and double (`0x7ff80000000000aa`) bit patterns, a null
+  `Decimal128`, and a link with table key `0x7fffffff` or object key -1. An
+  unknown type terminates at conversion.hpp:152. `to_capi` terminates for
+  `type_Link` (line 205) and `type_Mixed` (line 227). Any other type without
+  a case (such as `Set`) leaves `type` unset in the oracle.
+- `check_value_assignable(Collection&, Mixed)` copies the realm `shared_ptr`
+  first, then `get_parent_table_key`, `read_group().get_table(key)` and
+  `get_parent_column_key`. On the error paths `schema_for_table` runs first,
+  then the exception is allocated, and only then are the column name read
+  and the message formatted.
+- `realm_set` is `WrapC` + `Set`: 0x60 bytes, with the `Set` vptr at 0x10
+  pointing to the secondary address point (`vtable for realm_set` + 0x50).
+  object.o also emits that vtable and the `realm_set::thread_safe_reference`
+  typeinfo, so they are weak references, read through a data word so that a
+  missing definition reads as null. `new realm_set_t{std::move(set)}`
+  allocates first, then moves into the by-value argument, then into the base,
+  then destroys the argument.
+- `catch (A) ... catch (B)` on one `try` becomes two nested
+  `try_catch_type!` helpers. This is safe because NotNullable and
+  PropertyTypeMismatch are unrelated, and so are NoSuchTable and KeyNotFound.
+- Probe `c_api_set_checks()` exercises sets of every element type: insert,
+  find and erase with assignable and non-assignable values (allocation
+  counts and order are hashed), get through `to_capi`, size, clear and
+  remove_all, thread-safe references (round trip, mismatch, null),
+  resolve_in a frozen realm, a deleted parent, and both terminations. It
+  includes `c_api/types.hpp` to build `realm_t` and `realm_set_t`
+  directly.
+- Negative controls: 6 of 6 caught (nullable bit, null-float pattern, typed-link
+  check, find's not-found index, resolve_in's catch, timestamp nanoseconds).
+  The resolve_in catch mutant was missed at first. An object missing from the
+  frozen version, or a table key that lands on another table, only makes
+  `freeze` return an invalid `Set`. The probe now resolves into a frozen
+  *empty* file, where `Group::get_table` throws `NoSuchTable`.

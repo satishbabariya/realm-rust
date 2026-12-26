@@ -1,7 +1,9 @@
 //! Ports of `upstream/src/realm/object-store/c_api/`.
 
+pub mod conversion;
 pub mod logging;
 pub mod scheduler;
+pub mod set;
 pub mod util;
 
 extern "C-unwind" {
