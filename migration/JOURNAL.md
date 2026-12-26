@@ -6131,3 +6131,64 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   mask and an unrounded payload length fail the unit tests and diff-test. Keeping
   the width after `truncate(0)` fails diff-test. An off-by-one `upper_bound_int`
   is not caught by diff-test, only by the unwind probe.
+
+## Unit 141 — object-store/c_api/list.cpp
+
+- `realm_list` and `realm_dictionary` are 0x60 bytes: `WrapC`, then the
+  0x50-byte accessor, whose vptr is the wrapper vtable's address point
+  +0x40. `realm_object` is 0x78: `WrapC`, then `Object` (0x68, no vptr).
+- Allocation order: every `new realm_X_t{expr}` allocates the wrapper
+  *before* `expr` runs (`get_list`, `get_dictionary`, `insert_embedded`,
+  `set_embedded`) and frees it (sized delete) if `expr` throws. `set_embedded`
+  and `get_linked_object` call `verify_attached` before that; `insert_embedded`
+  does not. `get_linked_object` fetches the `Obj` first and allocates only
+  when its `TableRef` is non-null (pointer or instance version). Nested
+  lists and dictionaries go straight from `get_list` into the by-value
+  constructor argument (one move); `from_thread_safe_reference` and
+  `resolve_in` move a named list into it first (two moves), as in set.rs.
+- `insert_list`/`set_list` build a `PathElement(index)` (type Index = 2,
+  0x28 bytes) for `insert_collection`/`set_collection`, destroy it, then
+  build another for `get_list`. The Dictionary move is the inline
+  `Collection` move; the wrapper's vptr stores replace the Dictionary vptr.
+- `realm_list_find` resets `*out_index = not_found` and `*out_found = false`
+  *before* `wrap_err`, and a value the list cannot hold is an error (unlike
+  `realm_set_find`, which catches it). The value is passed by pointer.
+- **Link surprise: handle classes nobody else defines.** The handle classes'
+  members, vtables and typeinfo are header-inline, so each c_api object that
+  creates one has a weak copy. The probe was the first program to hit the
+  gap: it makes a dictionary handle with `realm_list_insert_dictionary` and
+  an object handle with `realm_list_insert_embedded`, but links neither
+  dictionary.o nor object.o, so the weak vtable reference was null and
+  `realm_release` crashed. trace_runner was unaffected (it links both).
+  Fix: `c_api/handles.rs` defines `realm_list`, `realm_dictionary`,
+  `realm_object`, their nested `thread_safe_reference` classes and
+  `realm_thread_safe_reference` as *weak* definitions: data from
+  `gen_rtti.py` with `.globl` turned into `.weak` (`handles_rtti.s`, also
+  `WrapC`, `Object` and `ThreadSafeReference` typeinfo), and Rust functions
+  under their C++ names through `.weak X` + `.set X, rust_fn` aliases. Weak
+  lets an unported object's identical copy win without a clash. The `WrapC`
+  base members stay weak references. `clone` copies the source's cookie;
+  `realm_object::equals` compares table version, table pointer and key
+  without short-circuiting; the collection `equals` compares the other's
+  parent keys first.
+- The same gap exists for `realm_schema`, which `realm_config_get_schema`
+  (unit 140) creates through a weak vtable reference. It needs schema.o in
+  the link today; define it in handles.rs when schema.cpp is ported.
+  `realm_set` is safe: a set handle can only come from object.o or from a
+  set thread-safe reference, which needs a set handle first.
+- `set.rs` now shares `try_catch2`, `catch_resolve_errors`,
+  `throw_tsr_mismatch` and `Ptr` with list.rs. list.rs and handles.rs follow
+  the new unsafe rules: `#![deny(unsafe_op_in_unsafe_fn)]`, a `// SAFETY:`
+  comment on every unsafe block, `# Safety` docs, `repr(C)` handle structs
+  with size and offset asserts, and direct calls to the ported Rust
+  accessors.
+- Probe `c_api_list_checks()`: insert/set/move/erase/clear/remove_all on
+  int, nullable int, string, link, embedded and Mixed lists (in and out of a
+  write transaction, out of range, wrong type, null), find with and without
+  out-parameters, nested lists and dictionaries (insert, set, get, wrong
+  kind, out of range), embedded objects and linked objects, clone, equals
+  and is_frozen of every handle kind, thread-safe references of list,
+  dictionary and object handles (and a mismatch), resolve_in (frozen, newer
+  object, other file, deleted parent), and is_valid. Also carried (CodeRabbit
+  Minor on PR154): the config probe's second 64-byte key is now its own
+  64-byte array instead of `key + 1`.

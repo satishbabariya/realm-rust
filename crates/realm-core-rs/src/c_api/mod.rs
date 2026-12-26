@@ -6,6 +6,8 @@ pub mod error;
 pub mod logging;
 pub mod scheduler;
 pub mod set;
+pub mod list;
+pub mod handles;
 pub mod util;
 
 extern "C-unwind" {

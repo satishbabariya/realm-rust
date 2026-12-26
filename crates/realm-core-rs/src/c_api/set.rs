@@ -82,7 +82,7 @@ const SET_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/c_api/s
 /// `try { f(); } catch (const A&) { return true; } catch (const B&) { return true; }`
 /// as two nested single-clause helpers (A and B are unrelated, so the
 /// nesting order cannot change which one matches).
-fn try_catch2<F: FnOnce()>(outer: Catcher, inner: Catcher, f: F) -> bool {
+pub(super) fn try_catch2<F: FnOnce()>(outer: Catcher, inner: Catcher, f: F) -> bool {
     unsafe extern "C-unwind" fn run<F: FnOnce()>(d: *mut u8) {
         let f = (*(d as *mut Option<F>)).take().unwrap();
         f()
@@ -153,7 +153,7 @@ unsafe fn new_wrapper(set: &mut StackSet) -> *mut u8 {
 
 /// `throw LogicError{ErrorCodes::IllegalOperation, "Thread safe reference type mismatch"}`
 #[cold]
-unsafe fn throw_tsr_mismatch() -> ! {
+pub(super) unsafe fn throw_tsr_mismatch() -> ! {
     use crate::exceptions::LogicError as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
@@ -165,7 +165,7 @@ unsafe fn throw_tsr_mismatch() -> ! {
 }
 
 /// A raw pointer with `{}` = null, for `wrap_err`.
-struct Ptr(*mut u8);
+pub(super) struct Ptr(pub(super) *mut u8);
 impl Default for Ptr {
     fn default() -> Self {
         Ptr(core::ptr::null_mut())
@@ -317,12 +317,18 @@ pub unsafe extern "C-unwind" fn realm_set_from_thread_safe_reference(realm: *con
     .0
 }
 
+/// `try { f(); } catch (NoSuchTable&) {...} catch (KeyNotFound&) {...}`, the
+/// clauses of every `realm_*_resolve_in`: `true` if `f` threw either.
+pub(super) fn catch_resolve_errors<F: FnOnce()>(f: F) -> bool {
+    try_catch2(realm_rs_capi_set_catch_key_not_found, realm_rs_capi_set_catch_no_such_table, f)
+}
+
 /// `bool realm_set_resolve_in(const realm_set_t*, const realm_t*, realm_set_t** resolved)`:
 /// `NoSuchTable` and `KeyNotFound` resolve to null.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_set_resolve_in(from_set: *const u8, target_realm: *const u8, resolved: *mut *mut u8) -> bool {
     wrap_err(|| unsafe {
-        let caught = try_catch2(realm_rs_capi_set_catch_key_not_found, realm_rs_capi_set_catch_no_such_table, || {
+        let caught = catch_resolve_errors(|| {
             let mut frozen = StackSet::new();
             set_freeze(frozen.ptr(), obj(from_set), target_realm.add(REALM_SP) as *const [usize; 2]);
             frozen.live = true;
