@@ -1021,6 +1021,38 @@ unsafe fn objkey_to_typed_link(val: &Mixed, col: i64, t: *mut u8) -> M {
     M { m_type: M_TYPED_LINK, _pad: 0, w: [obj_key as u64, u64::from(target_key)] }
 }
 
+/// The body of `realm_get_value_by_property_index` (schema.cpp): the value
+/// of the object's `prop_index`th persisted property, converted as
+/// `realm_get_values` does (no collection check; `REALM_ASSERT` on the index
+/// is compiled out).
+///
+/// # Safety
+/// `obj` is a `realm_object` whose schema has more than `prop_index`
+/// persisted properties.
+pub(super) unsafe fn value_by_property_index(obj: *const u8, prop_index: usize) -> RealmValue {
+    // SAFETY: `obj` is a realm_object.
+    unsafe { verify_attached(obj) };
+    // SAFETY: as above; the schema is live while the object is.
+    let col = unsafe {
+        let os = (*object_of(obj).cast::<ObjectRepr>()).object_schema;
+        let props = crate::object_store::schema::vbegin(os.add(crate::object_store::schema::OS_PERSISTED));
+        props
+            .add(prop_index * crate::object_store::schema::PROPERTY_SIZE + crate::object_store::schema::P_COLUMN_KEY)
+            .cast::<i64>()
+            .read()
+    };
+    // SAFETY: as above.
+    let o: Obj = unsafe { *obj_of(obj) };
+    let mut val = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
+    // SAFETY: `o` is attached; `val` receives the value.
+    unsafe { crate::obj::get_any(&mut val, &o, col) };
+    let table = table_ref(o.table);
+    // SAFETY: the object's table reference.
+    let t = unsafe { table_ref_deref(&table) };
+    // SAFETY: `t` is live.
+    unsafe { to_capi(&objkey_to_typed_link(&val, col, t)) }
+}
+
 /// `bool realm_set_value(realm_object_t*, realm_property_key_t, realm_value_t new_value, bool is_default)`
 ///
 /// # Safety

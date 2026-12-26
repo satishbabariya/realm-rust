@@ -6349,6 +6349,11 @@ The rules are in `.claude/rules/unsafe-rust.md`.
     different orders.
   - Function nodes are 0x30 bytes (the `UniqueFunction` at +0x28). Version
     nodes are 0x38 bytes (the version at +0x28, the function at +0x30).
+- The registry walks keep the current node across each callback, exactly
+  as upstream's range-for `invoke` does (`c_api/util.hpp`). A callback that
+  releases its own token frees that node mid-walk, which is undefined
+  behaviour in both stacks. The port keeps the oracle's free order rather
+  than deferring the erase.
 - `CBindingContext::get` is called from schema.o, so it keeps its mangled
   name. Its by-value `SharedRealm` is a pointer to the caller's temporary.
   - A Realm with no context gets `new CBindingContext`. Its constructor
@@ -6390,8 +6395,8 @@ The rules are in `.claude/rules/unsafe-rust.md`.
 - `realm_convert_with_path` builds a default `RealmConfig` in place:
   - empty strings in their local buffers;
   - `schema_version` and `max_number_of_active_versions` set to -1;
-  - `automatically_handle_backlinks_in_migrations` and
-    `automatic_change_notifications` set.
+  - `backup_at_file_format_change` and `automatic_change_notifications` set
+    (`automatically_handle_backlinks_in_migrations` stays false).
 
   A non-null key is `vector<char>::assign`: exactly `size` bytes, and
   nothing for 0.
@@ -6426,3 +6431,49 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   with later alloc-logged cases (`from tsr` differed once in about 15
   runs). The async commit case now runs last, just before `realm_close`,
   which waits for it.
+
+## Unit 146: object-store/c_api/schema.cpp
+
+- schema.o was the only definer of the `realm_schema` handle family
+  (D0/D1/D2, `clone`, `equals`, vtable/TI/TS) and of the
+  `UniqueFunction<void(const Schema&)>::Impl` typeinfo. The handle functions
+  are weak Rust aliases in `handles.rs` and the RTTI is `.weak` in
+  `handles_rtti.s`, as for the other header-inline handles (config.o also
+  emits the `realm_schema` family). The schema-changed lambda's vtable and
+  typeinfo sit with the other callback lambdas in `realm.rs`.
+- Other sole symbols (`Property` move ctor and dtor, `vector<Property>::reserve`,
+  `~vector<ObjectSchema>`, `Group::get_class_name`, `schema_for_table`) are
+  referenced by no other unported object, so they stay internal Rust.
+- `realm_schema_new` order: `reserve(num_classes)` (exact; nothing for 0),
+  then per class a default `ObjectSchema`, `name` then `primary_key` via
+  `assign(const char*)`, both property vectors reserved exactly, every
+  `Property` built on the stack by `from_capi` and moved in, the
+  `ObjectSchema` moved in. Then `new realm_schema` (0x20) before
+  `make_unique<Schema>` (0x18); the vector goes through a by-value temporary.
+  Because every vector is reserved to size, no push ever grows.
+- `from_capi(property)` assigns name and public name before the type
+  switch; an unknown type terminates ("Unsupported property type",
+  conversion.hpp:394) after those strings are allocated. `RLM_CLASS_MASK`
+  keeps 3 as a table type; `to_capi(ObjectSchema)` then terminates with
+  "Invalid table type: 3" (line 501).
+- `realm_get_property` with an unknown key allocates the `InvalidColumnKey`
+  before reading the group, and the message uses `Printable(StringData)` of
+  the class name (the table name without `class_`).
+- `realm_get_persisted_schema_version` is not wrapped: errors reach the
+  caller as C++ exceptions. It opens through a by-value copy of the config
+  with the default scheduler, which terminates on Linux unless a default
+  factory is registered; the probe registers `make_dummy` for that reason
+  (its section runs last).
+- `realm_update_schema` and `realm_schema_rename_property` pass a `Schema`
+  copy by value; the caller destroys it after the call.
+- Negative controls: 8 caught by unwind-check. They covered:
+  - the nullable flag ignored in `from_capi`;
+  - no `reserve(num_classes)` (the vector grows instead);
+  - the fulltext flag dropped in `to_capi`;
+  - `max + 1 >= n` in `realm_get_class_keys`;
+  - every table type reported as normal;
+  - the `class_` prefix kept in the `InvalidColumnKey` message;
+  - `find_property` searching public names;
+  - computed properties listed before persisted ones.
+
+  A ninth mutation turned out to change nothing and is not counted.

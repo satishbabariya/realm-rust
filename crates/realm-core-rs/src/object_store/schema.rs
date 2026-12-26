@@ -36,37 +36,37 @@ use core::ptr::null_mut;
 pub(super) const STR: usize = 32;
 const _: () = assert!(L::StdString_SIZE == STR);
 
-pub(super) const P_NAME: usize = 0x00;
-pub(super) const P_PUBLIC_NAME: usize = 0x20;
-pub(super) const P_TYPE: usize = 0x40;
-pub(super) const P_OBJECT_TYPE: usize = 0x48;
-pub(super) const P_LINK_ORIGIN: usize = 0x68;
-pub(super) const P_IS_PRIMARY: usize = 0x88;
-pub(super) const P_IS_INDEXED: usize = 0x89;
-pub(super) const P_IS_FULLTEXT: usize = 0x8a;
-pub(super) const P_COLUMN_KEY: usize = 0x90;
-pub(super) const PROPERTY_SIZE: usize = 0x98;
-pub(super) const PROPERTY_STRINGS: [usize; 4] = [P_NAME, P_PUBLIC_NAME, P_OBJECT_TYPE, P_LINK_ORIGIN];
+pub(crate) const P_NAME: usize = 0x00;
+pub(crate) const P_PUBLIC_NAME: usize = 0x20;
+pub(crate) const P_TYPE: usize = 0x40;
+pub(crate) const P_OBJECT_TYPE: usize = 0x48;
+pub(crate) const P_LINK_ORIGIN: usize = 0x68;
+pub(crate) const P_IS_PRIMARY: usize = 0x88;
+pub(crate) const P_IS_INDEXED: usize = 0x89;
+pub(crate) const P_IS_FULLTEXT: usize = 0x8a;
+pub(crate) const P_COLUMN_KEY: usize = 0x90;
+pub(crate) const PROPERTY_SIZE: usize = 0x98;
+pub(crate) const PROPERTY_STRINGS: [usize; 4] = [P_NAME, P_PUBLIC_NAME, P_OBJECT_TYPE, P_LINK_ORIGIN];
 
-pub(super) const OS_NAME: usize = 0x00;
-pub(super) const OS_PERSISTED: usize = 0x20;
-pub(super) const OS_COMPUTED: usize = 0x38;
-pub(super) const OS_PRIMARY_KEY: usize = 0x50;
-pub(super) const OS_TABLE_KEY: usize = 0x70;
-pub(super) const OS_TABLE_TYPE: usize = 0x74;
-pub(super) const OS_ALIAS: usize = 0x78;
-pub(super) const OS_SIZE: usize = 0x98;
-pub(super) const OS_STRINGS: [usize; 3] = [OS_NAME, OS_PRIMARY_KEY, OS_ALIAS];
+pub(crate) const OS_NAME: usize = 0x00;
+pub(crate) const OS_PERSISTED: usize = 0x20;
+pub(crate) const OS_COMPUTED: usize = 0x38;
+pub(crate) const OS_PRIMARY_KEY: usize = 0x50;
+pub(crate) const OS_TABLE_KEY: usize = 0x70;
+pub(crate) const OS_TABLE_TYPE: usize = 0x74;
+pub(crate) const OS_ALIAS: usize = 0x78;
+pub(crate) const OS_SIZE: usize = 0x98;
+pub(crate) const OS_STRINGS: [usize; 3] = [OS_NAME, OS_PRIMARY_KEY, OS_ALIAS];
 
 /// `ObjectSchema::ObjectType::Embedded`
 pub(super) const EMBEDDED: u8 = 1;
 /// `PropertyType::Object` (`==` on property types ignores the flags)
 pub(super) const PT_OBJECT: u16 = 7;
-pub(super) const PT_NULLABLE: u16 = 64;
-pub(super) const PT_ARRAY: u16 = 128;
-pub(super) const PT_SET: u16 = 256;
-pub(super) const PT_DICTIONARY: u16 = 512;
-pub(super) const PT_FLAGS: u16 = PT_NULLABLE | PT_ARRAY | PT_SET | PT_DICTIONARY;
+pub(crate) const PT_NULLABLE: u16 = 64;
+pub(crate) const PT_ARRAY: u16 = 128;
+pub(crate) const PT_SET: u16 = 256;
+pub(crate) const PT_DICTIONARY: u16 = 512;
+pub(crate) const PT_FLAGS: u16 = PT_NULLABLE | PT_ARRAY | PT_SET | PT_DICTIONARY;
 
 /// `SchemaMode::AdditiveDiscovered`
 pub(super) const MODE_ADDITIVE_DISCOVERED: u8 = 5;
@@ -129,11 +129,11 @@ extern "C" {
 }
 
 #[inline]
-pub(super) unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
+pub(crate) unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
     (p.add(off) as *const T).read_unaligned()
 }
 #[inline]
-pub(super) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
+pub(crate) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
     (p.add(off) as *mut T).write_unaligned(v)
 }
 
@@ -177,7 +177,7 @@ pub(super) unsafe fn str_copy_assign(dst: *mut u8, src: *const u8) {
 /// repointing every local `std::string` (at the offsets `strings`) at its new
 /// buffer. `src` is left as raw bytes (a moved-from object that frees
 /// nothing).
-pub(super) unsafe fn relocate(dst: *mut u8, src: *const u8, size: usize, strings: &[usize]) {
+pub(crate) unsafe fn relocate(dst: *mut u8, src: *const u8, size: usize, strings: &[usize]) {
     core::ptr::copy_nonoverlapping(src, dst, size);
     for &off in strings {
         if rd::<*const u8>(src, off + L::StdString_ptr) == src.add(off + L::StdString_local_buf) {
@@ -196,39 +196,39 @@ pub(super) const V_CAP: usize = 16;
 pub(super) const VECTOR_SIZE: usize = 24;
 
 #[inline]
-pub(super) unsafe fn vbegin(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vbegin(v: *const u8) -> *mut u8 {
     rd(v, V_BEGIN)
 }
 #[inline]
-pub(super) unsafe fn vend(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vend(v: *const u8) -> *mut u8 {
     rd(v, V_END)
 }
 #[inline]
-pub(super) unsafe fn vcap(v: *const u8) -> *mut u8 {
+pub(crate) unsafe fn vcap(v: *const u8) -> *mut u8 {
     rd(v, V_CAP)
 }
 #[inline]
-pub(super) unsafe fn vlen(v: *const u8, elem: usize) -> usize {
+pub(crate) unsafe fn vlen(v: *const u8, elem: usize) -> usize {
     (vend(v) as usize - vbegin(v) as usize) / elem
 }
 #[inline]
-pub(super) unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
+pub(crate) unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
     wr(v, V_BEGIN, b);
     wr(v, V_END, e);
     wr(v, V_CAP, c);
 }
-pub(super) unsafe fn vinit(v: *mut u8) {
+pub(crate) unsafe fn vinit(v: *mut u8) {
     vset(v, null_mut(), null_mut(), null_mut());
 }
 /// `_M_deallocate(begin, capacity)`
-pub(super) unsafe fn vdeallocate(v: *const u8) {
+pub(crate) unsafe fn vdeallocate(v: *const u8) {
     let b = vbegin(v);
     if !b.is_null() {
         operator_delete(b, vcap(v) as usize - b as usize);
     }
 }
 /// `_M_allocate(n)`: no allocation for 0.
-pub(super) unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
+pub(crate) unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
     if n == 0 {
         null_mut()
     } else {
@@ -237,14 +237,14 @@ pub(super) unsafe fn vallocate(n: usize, elem: usize) -> *mut u8 {
 }
 
 /// A vector element type: its size and its special members.
-pub(super) trait Elem {
+pub(crate) trait Elem {
     const SIZE: usize;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8);
     unsafe fn copy_assign(dst: *mut u8, src: *const u8);
     unsafe fn destroy(p: *mut u8);
 }
 
-pub(super) struct PropertyElem;
+pub(crate) struct PropertyElem;
 impl Elem for PropertyElem {
     const SIZE: usize = PROPERTY_SIZE;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8) {
@@ -267,7 +267,7 @@ impl Elem for PropertyElem {
     }
 }
 
-pub(super) struct ObjectSchemaElem;
+pub(crate) struct ObjectSchemaElem;
 impl Elem for ObjectSchemaElem {
     const SIZE: usize = OS_SIZE;
     unsafe fn copy_construct(dst: *mut u8, src: *const u8) {
@@ -326,7 +326,7 @@ pub(super) unsafe fn vector_copy_construct<E: Elem>(dst: *mut u8, src: *const u8
 }
 
 /// `~vector()`
-pub(super) unsafe fn vector_destroy<E: Elem>(v: *mut u8) {
+pub(crate) unsafe fn vector_destroy<E: Elem>(v: *mut u8) {
     destroy_range::<E>(vbegin(v), vend(v));
     vdeallocate(v);
 }
@@ -390,7 +390,7 @@ pub(super) unsafe fn check_len(size: usize, max: usize, msg: &core::ffi::CStr) -
 /// `push_back(x)` / `emplace_back(x)` of an element built by `build` (which
 /// may throw), relocating the old elements as bytes when the storage grows:
 /// the new element is built first, at its final place.
-pub(super) unsafe fn vector_push(v: *mut u8, elem: usize, strings: &[usize], max: usize, msg: &core::ffi::CStr, build: &mut dyn FnMut(*mut u8)) {
+pub(crate) unsafe fn vector_push(v: *mut u8, elem: usize, strings: &[usize], max: usize, msg: &core::ffi::CStr, build: &mut dyn FnMut(*mut u8)) {
     let e = vend(v);
     if e != vcap(v) {
         build(e);
@@ -575,7 +575,7 @@ pub unsafe extern "C-unwind" fn schema_move_assign(this: *mut u8, other: *mut u8
 
 /// `Schema(base types) noexcept : base(std::move(types)) { sort_schema(); }`
 /// (`types` is the caller's by-value argument).
-pub(super) unsafe fn schema_from_vector(this: *mut u8, types: *mut u8) {
+pub(crate) unsafe fn schema_from_vector(this: *mut u8, types: *mut u8) {
     schema_move_construct(this, types);
     sort_schema(this);
 }
@@ -1427,7 +1427,7 @@ pub unsafe extern "C-unwind" fn schema_validate(this: *const u8, mode: i32) {
 }
 
 /// `~vector<ObjectSchemaValidationException>()`
-pub(super) unsafe fn vector_destroy_strings(v: *mut u8) {
+pub(crate) unsafe fn vector_destroy_strings(v: *mut u8) {
     let mut p = vbegin(v);
     while p != vend(v) {
         std_string_dispose(p);
