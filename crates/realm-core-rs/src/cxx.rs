@@ -65,7 +65,7 @@ pub(crate) struct CxxObj<const WORDS: usize> {
 }
 
 impl<const WORDS: usize> CxxObj<WORDS> {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         CxxObj { buf: [0; WORDS], dtor: None }
     }
 

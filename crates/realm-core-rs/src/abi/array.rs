@@ -332,6 +332,18 @@ impl ArrayPtr {
         // SAFETY: a valid array has this field.
         unsafe { (*self.repr()).m_ref }
     }
+    /// Points the array to the node at `mem`: `m_ref` and `m_data`.
+    ///
+    /// # Safety
+    /// Needs a valid array, and a node of its allocator.
+    #[inline]
+    pub(crate) unsafe fn set_mem(self, mem: MemRef) {
+        // SAFETY: same contract. The payload follows the header.
+        unsafe {
+            (*self.repr()).m_ref = mem.r#ref;
+            (*self.repr()).m_data = mem.addr.add(HEADER_SIZE);
+        }
+    }
     /// # Safety
     /// Needs a valid array.
     #[inline]

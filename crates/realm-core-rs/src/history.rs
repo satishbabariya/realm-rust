@@ -43,7 +43,7 @@ use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
 use crate::bplustree::FRef;
-use crate::transact_log::{encode_i64, TransactLogEncoder, MAX_ENC_BYTES_PER_INT};
+use crate::transact_log::{Arg, TransactLogEncoder};
 use crate::bplustree::node_d2 as bptree_node_d2;
 use crate::group::prepare_top_for_history as group_prepare_top_for_history;
 use crate::replication::{
@@ -418,11 +418,7 @@ pub unsafe extern "C-unwind" fn replication_rename_column(
 ) {
     select_table(this, table);
     let enc = &mut *fld::<TransactLogEncoder>(this, R_ENCODER);
-    // max_size_list(Instruction, ColKey) = 1 + 10
-    let ptr = enc.reserve(1 + MAX_ENC_BYTES_PER_INT);
-    let ptr = encode_i64(ptr, L::Instruction_RenameColumn);
-    let ptr = encode_i64(ptr, col_key);
-    enc.m_transact_log_free_begin = ptr;
+    enc.append_instr(L::Instruction_RenameColumn, &[Arg::I(col_key)]);
 }
 
 /// `void Replication::typed_link_change(const Table*, ColKey, TableKey)`:
@@ -437,12 +433,7 @@ pub unsafe extern "C-unwind" fn replication_typed_link_change(
 ) {
     select_table(this, table);
     let enc = &mut *fld::<TransactLogEncoder>(this, R_ENCODER);
-    // max_size_list(Instruction, ColKey, TableKey) = 1 + 10 + 10
-    let ptr = enc.reserve(1 + 2 * MAX_ENC_BYTES_PER_INT);
-    let ptr = encode_i64(ptr, L::Instruction_TypedLinkChange);
-    let ptr = encode_i64(ptr, col);
-    let ptr = encode_i64(ptr, dest_table as i64);
-    enc.m_transact_log_free_begin = ptr;
+    enc.append_instr(L::Instruction_TypedLinkChange, &[Arg::I(col), Arg::I(dest_table as i64)]);
 }
 
 // --- InRealmHistory -------------------------------------------------------------

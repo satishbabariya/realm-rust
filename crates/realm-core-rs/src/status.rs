@@ -18,9 +18,16 @@
 //! exceptions.o (a `STB_GNU_UNIQUE` symbol), so only its guard / `atexit`
 //! registration is mirrored here.
 
-use crate::abi::layout as L;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+
+use crate::abi::layout as L;
+use crate::cxx::operator_new;
 use crate::error_codes::error_string;
+use crate::libstdcxx::StdString;
 
 extern "C" {
     fn __cxa_guard_acquire(g: *mut u64) -> i32;
@@ -40,80 +47,90 @@ extern "C-unwind" {
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
 }
 
-
-const ERRORINFO_M_CODE: usize = 4;
-
-const _: () = assert!(
-    L::StatusErrorInfo_SIZE == 40
-        && L::StatusErrorInfo_m_refs == 0
-        && L::StatusErrorInfo_m_reason == 8
-        && L::StdString_SIZE == 32
-        && L::StdString_ptr == 0
-        && L::StdString_len == 8
-        && L::StdString_local_buf == 16
-        && L::StdString_heap_capacity == 16
-);
-
-/// libstdc++'s `basic_string(basic_string&&)` from `src` into `dst`.
-unsafe fn std_string_move_construct(dst: *mut u8, src: *mut u8) {
-    let dst_local = dst.add(L::StdString_local_buf);
-    let src_local = src.add(L::StdString_local_buf);
-    let src_ptr = *(src as *const *mut u8);
-    let len = *(src.add(L::StdString_len) as *const usize);
-    *(dst as *mut *mut u8) = dst_local;
-    if src_ptr == src_local {
-        core::ptr::copy_nonoverlapping(src_local, dst_local, len + 1);
-    } else {
-        *(dst as *mut *mut u8) = src_ptr;
-        *(dst.add(L::StdString_heap_capacity) as *mut usize) =
-            *(src.add(L::StdString_heap_capacity) as *const usize);
-    }
-    *(dst.add(L::StdString_len) as *mut usize) = len;
-    *(src as *mut *mut u8) = src_local;
-    *(src.add(L::StdString_len) as *mut usize) = 0;
-    *src_local = 0;
+/// A C++ `Status::ErrorInfo`.
+#[repr(C)]
+pub struct ErrorInfo {
+    refs: AtomicU32,
+    code: i32,
+    reason: StdString,
 }
+const _: () = assert!(size_of::<ErrorInfo>() == L::StatusErrorInfo_SIZE);
+const _: () = assert!(offset_of!(ErrorInfo, refs) == L::StatusErrorInfo_m_refs);
+const _: () = assert!(offset_of!(ErrorInfo, reason) == L::StatusErrorInfo_m_reason);
 
 /// `Status::ErrorInfo::ErrorInfo(ErrorCodes::Error, std::string&&)`.
+///
+/// # Safety
+/// `this` must be writable, and `reason` a constructed `std::string`. It is left empty.
 #[export_name = "_ZN5realm6Status9ErrorInfoC1ENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C" fn error_info_c1(this: *mut u8, code: i32, reason: *mut u8) {
-    *(this.add(ERRORINFO_M_CODE) as *mut i32) = code;
-    *(this.add(L::StatusErrorInfo_m_refs) as *mut u32) = 0;
-    std_string_move_construct(this.add(L::StatusErrorInfo_m_reason), reason);
+pub unsafe extern "C" fn error_info_c1(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
+    // SAFETY: same contract.
+    unsafe {
+        (&raw mut (*this).refs).write(AtomicU32::new(0));
+        (&raw mut (*this).code).write(code);
+        StdString::move_construct(&raw mut (*this).reason, reason.cast());
+    }
 }
 
 /// Base-object constructor: identical.
+///
+/// # Safety
+/// As for [`error_info_c1`].
 #[export_name = "_ZN5realm6Status9ErrorInfoC2ENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C" fn error_info_c2(this: *mut u8, code: i32, reason: *mut u8) {
-    error_info_c1(this, code, reason)
+pub unsafe extern "C" fn error_info_c2(this: *mut ErrorInfo, code: i32, reason: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { error_info_c1(this, code, reason) }
 }
 
 /// `static bind_ptr<ErrorInfo> create(ErrorCodes::Error, std::string&&)`
 /// (sret: the `bind_ptr` is one pointer).
+///
+/// # Safety
+/// `ret` must be writable, and `reason` a constructed `std::string`. It is left empty.
 #[export_name = "_ZN5realm6Status9ErrorInfo6createENS_10ErrorCodes5ErrorEONSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn error_info_create(ret: *mut *mut u8, code: i32, reason: *mut u8) -> *mut *mut u8 {
-    let info = crate::cxx::operator_new(L::StatusErrorInfo_SIZE);
-    error_info_c1(info, code, reason);
-    (*(info.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_add(1, Ordering::SeqCst);
-    *ret = info;
+    // SAFETY: same contract. The new block has room for the object.
+    unsafe {
+        let info = operator_new(size_of::<ErrorInfo>()).cast::<ErrorInfo>(); // Throws
+        error_info_c1(info, code, reason);
+        (*info).refs.fetch_add(1, Ordering::SeqCst);
+        ret.write(info.cast());
+    }
     ret
+}
+
+/// `static const std::string empty` of `Status::reason()`. The first call
+/// registers its destructor.
+fn empty_reason() -> &'static StdString {
+    // SAFETY: the guard makes one thread do the registration. The string is constant until
+    // the process exits.
+    unsafe {
+        let guard = &raw mut REASON_EMPTY_GUARD;
+        let initialized = AtomicU8::from_ptr(guard.cast()).load(Ordering::Acquire) != 0;
+        if !initialized && __cxa_guard_acquire(guard) != 0 {
+            __cxa_atexit(std_string_d1, (&raw mut REASON_EMPTY).cast(), (&raw const __dso_handle).cast_mut());
+            __cxa_guard_release(guard);
+        }
+        &*(&raw const REASON_EMPTY).cast()
+    }
 }
 
 /// `std::ostream& operator<<(std::ostream&, const Status&)`. A `Status` is
 /// one `bind_ptr<ErrorInfo>` (null for OK).
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
 #[export_name = "_ZN5realmlsERSoRKNS_6StatusE"]
-pub unsafe extern "C-unwind" fn status_insert(out: *mut u8, status: *const *const u8) -> *mut u8 {
-    let info = *status;
-    let code = if info.is_null() { 0 } else { *(info.add(ERRORINFO_M_CODE) as *const i32) };
+pub unsafe extern "C-unwind" fn status_insert(out: *mut u8, status: &Option<&ErrorInfo>) -> *mut u8 {
+    let code = status.map_or(0, |info| info.code);
     let name = error_string(code);
-    ostream_insert(out, name.data, name.len as isize);
-    let o = ostream_insert(out, b": ".as_ptr(), 2);
-    let guard = &raw mut REASON_EMPTY_GUARD;
-    if AtomicU8::from_ptr(guard as *mut u8).load(Ordering::Acquire) == 0 && __cxa_guard_acquire(guard) != 0 {
-        __cxa_atexit(std_string_d1, (&raw mut REASON_EMPTY).cast(), (&raw const __dso_handle).cast_mut());
-        __cxa_guard_release(guard);
+    // SAFETY: same contract. The name of a code is a constant.
+    unsafe {
+        ostream_insert(out, name.data, name.len as isize); // Throws
+        ostream_insert(out, b": ".as_ptr(), 2); // Throws
+        let empty = empty_reason();
+        let reason = status.map_or(empty, |info| &info.reason).as_bytes();
+        ostream_insert(out, reason.as_ptr(), reason.len() as isize); // Throws
     }
-    let s: *const u8 = if info.is_null() { (&raw const REASON_EMPTY).cast() } else { info.add(L::StatusErrorInfo_m_reason) };
-    ostream_insert(o, *(s as *const *const u8), *(s.add(L::StdString_len) as *const usize) as isize);
     out
 }

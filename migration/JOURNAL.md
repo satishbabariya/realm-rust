@@ -6696,7 +6696,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `capture`.
 - The LIKE matcher's two position stacks use `libstdcxx::LocalVec`, not `Vec`. `Vec`
   calls `malloc`, and the unwind probe logs calls of `operator new`, so it reported a
-  difference. `make verify` did not.
+  difference.
 - `ios::widen`, `ios::fill` and `use_facet<time_put>` are now calls to libstdc++, which
   exports them. The hand-inlined copies did the same through more offsets.
 - `MemoryOutputStream` is `!Unpin`: its `ios` points to its streambuf, so libstdc++
@@ -6704,3 +6704,23 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - A needle for `equal_case_fold` can be shorter than its size says: `IgnoreErrors` turns
   malformed UTF-8 into "". It is therefore read byte by byte, and only becomes a slice
   after that pass has read all of it.
+
+## Unsafe cleanup: allocator, node, status, transaction log and platform info
+
+- `format::Header` is now the only code that knows the bits of a node header. `node.rs`
+  and `alloc.rs` go through it, also for a new header and for the capacity.
+- `alloc.rs` has `Allocator`, `AllocatorMethods` (the vtable), `RefTranslation` and
+  `WrappedAllocator` as types. The fields that other threads change are atomics, and no
+  reference to a whole `RefTranslation` is made, because `get_or_add_xover_mapping` writes
+  to its other fields.
+- `TransactLogEncoder` has one safe `append_instr(instr, args)`. It reserves
+  `1 + 10 * args` bytes before it writes, as `append_simple_instr` does, because that size
+  decides when the stream's buffer grows. `select_table` and `select_collection` are safe
+  functions.
+- A `StableIndex` is 8 bytes: `is_column`, `is_collection`, `col_index` (i16), `salt`
+  (i32). The first version of this change had it wrong and without an assert.
+  `make diff-test` passed all the same. The unwind probe found it: the changesets of
+  nested collections were 2 bytes shorter.
+  Every `repr(C)` struct needs its size and offset asserts, also a small one.
+- The unwind probe is not safe to run twice at the same time: both runs use the same
+  temporary files, and then both report differences.
