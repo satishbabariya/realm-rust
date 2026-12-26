@@ -506,12 +506,22 @@ pub(crate) unsafe fn lst_partial_destroy(l: *mut u8) {
 #[cold]
 unsafe fn throw_invalid_column_key(unwind: impl FnOnce()) -> ! {
     use crate::exceptions::InvalidColumnKey;
+    /// Runs the cleanup once, also if building the exception throws.
+    struct Cleanup<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for Cleanup<F> {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                f()
+            }
+        }
+    }
+    let cleanup = Cleanup(Some(unwind));
     let pe = PendingException::new(L::Exception_SIZE);
     let e = pe.ptr();
     let msg = b"Invalid column key";
     crate::exceptions::invalid_argument_c1(e, crate::error_codes::code::InvalidProperty, msg.len(), msg.as_ptr());
     *(e as *mut *const u8) = (InvalidColumnKey::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    unwind();
+    drop(cleanup);
     unsafe extern "C" fn d1(p: *mut u8) {
         InvalidColumnKey::d1(p)
     }

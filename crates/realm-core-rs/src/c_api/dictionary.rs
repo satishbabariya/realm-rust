@@ -41,6 +41,7 @@ use crate::object_store::dictionary::{
     dictionary_try_erase, dictionary_try_get_any, StringMixed,
 };
 use crate::object_store::results::{results_copy_c1, results_d1, results_move_c1, results_size};
+use crate::terminate::terminate;
 use crate::tokenizer::throw_invalid_argument;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::{offset_of, size_of, MaybeUninit};
@@ -102,8 +103,6 @@ extern "C-unwind" {
 
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_12object_store10DictionaryEEET_RKSt10shared_ptrINS_5RealmEE"]
     fn tsr_resolve_dictionary(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(what: *const u8) -> !;
 }
@@ -150,20 +149,19 @@ fn string_key(key: &RealmValue) -> StringData {
 /// and never moved afterwards; dropping it disposes the string.
 #[repr(C)]
 struct KeyElement {
-    words: [u64; L::PathElement_SIZE / 8],
+    /// The union: `int_val`, or the `std::string` of a key.
+    string: [u64; 4],
+    ty: i32,
+    _pad: u32,
 }
+const _: () = assert!(size_of::<KeyElement>() == L::PathElement_SIZE);
+const _: () = assert!(offset_of!(KeyElement, string) == L::PathElement_string_val);
+const _: () = assert!(offset_of!(KeyElement, ty) == L::PathElement_m_type);
 impl KeyElement {
     /// An element that owns nothing yet (an index type, so dropping it does
     /// not dispose a string).
     fn empty() -> Self {
-        let mut e = KeyElement { words: [0; L::PathElement_SIZE / 8] };
-        e.set_type(L::PathElement_Type_index);
-        e
-    }
-    fn set_type(&mut self, t: i32) {
-        let p = self.words.as_mut_ptr().cast::<u8>().wrapping_add(L::PathElement_m_type);
-        // SAFETY: `m_type` lies inside `words` and is 4-byte aligned.
-        unsafe { p.cast::<i32>().write(t) };
+        KeyElement { string: [0; 4], ty: L::PathElement_Type_index, _pad: 0 }
     }
     /// Build the key string from `k`, as `std::string(k.data(), k.size())`.
     ///
@@ -181,23 +179,19 @@ impl KeyElement {
             // SAFETY: `k` points at `k.size` readable bytes.
             unsafe { core::slice::from_raw_parts(k.data, k.size) }
         };
-        let s = self.words.as_mut_ptr().cast::<u8>().wrapping_add(L::PathElement_string_val);
-        // SAFETY: `s` is the 32-byte string slot, unconstructed.
-        unsafe { std_string_from_bytes(s, bytes) };
-        self.set_type(L::PathElement_Type_key);
+        // SAFETY: `string` is the 32-byte string slot, unconstructed.
+        unsafe { std_string_from_bytes(self.string.as_mut_ptr().cast(), bytes) };
+        self.ty = L::PathElement_Type_key;
     }
     fn as_ptr(&self) -> *const u8 {
-        self.words.as_ptr().cast()
+        (self as *const Self).cast()
     }
 }
 impl Drop for KeyElement {
     fn drop(&mut self) {
-        let p = self.words.as_mut_ptr().cast::<u8>();
-        // SAFETY: `m_type` lies inside `words` and is 4-byte aligned.
-        let ty = unsafe { p.wrapping_add(L::PathElement_m_type).cast::<i32>().read() };
-        if ty == L::PathElement_Type_key {
+        if self.ty == L::PathElement_Type_key {
             // SAFETY: a key element holds a string built by `init`.
-            unsafe { std_string_dispose(p.wrapping_add(L::PathElement_string_val)) };
+            unsafe { std_string_dispose(self.string.as_mut_ptr().cast()) };
         }
     }
 }
@@ -328,8 +322,11 @@ pub unsafe extern "C-unwind" fn realm_dictionary_find(
     wrap_err(|| {
         // SAFETY: `dict` is a realm_dictionary.
         unsafe { collection_verify_attached(coll(dict)) };
-        let mut val = MaybeUninit::<OptMixed>::uninit();
-        // SAFETY: `dict` is a realm_dictionary; `val` is the sret slot.
+        // Zeroed, not uninitialised: a disengaged result writes only the
+        // flag, and an all-zero `OptMixed` (null Mixed, disengaged) is valid.
+        let mut val = MaybeUninit::<OptMixed>::zeroed();
+        // SAFETY: `dict` is a realm_dictionary; `val` is the sret slot, fully
+        // initialised before the call and only overwritten by it.
         let val = unsafe {
             dictionary_try_get_any(val.as_mut_ptr(), coll(dict), key_string(&key));
             val.assume_init()
