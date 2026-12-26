@@ -17,6 +17,7 @@
 use crate::abi::layout as L;
 use crate::cxx::{operator_new_array, CxxObj, PendingException};
 use crate::unicode::std_string_from_bytes;
+use crate::file::{file_d1 as file_dtor, file_read, file_sv_c1 as file_ctor};
 
 const _: () = assert!(L::UtilFile_SIZE == 48 && L::UtilBufferChar_SIZE == 16 && L::File_mode_Read == 0);
 
@@ -29,15 +30,6 @@ extern "C" {
     static BUFFER_SIZE_OVERFLOW_TI: u8;
     #[link_name = "_ZN5realm4util18BufferSizeOverflowD1Ev"]
     fn buffer_size_overflow_d1(this: *mut u8);
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util4FileC1ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
-    fn file_ctor(this: *mut u8, len: usize, data: *const u8, mode: i32);
-    #[link_name = "_ZN5realm4util4File4readElPcm"]
-    fn file_read(this: *mut u8, pos: i64, data: *mut u8, size: usize) -> usize;
-    #[link_name = "_ZN5realm4util4FileD1Ev"]
-    fn file_dtor(this: *mut u8);
 }
 
 unsafe fn file_destroy(p: *mut u8) {

@@ -48,6 +48,12 @@ use crate::serializer::{s_append, s_assign, s_bytes, s_copy_assign, s_len, s_ptr
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::to_string::format as util_format;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::encrypted_file_mapping::{
+    aes_cryptor_d1, data_size_to_encrypted_size, encrypted_file_c1, encrypted_size_to_data_size,
+    mapping_d1 as encrypted_file_mapping_d1, mapping_extend_to as encrypted_file_mapping_extend_to,
+    mapping_sync as encrypted_file_mapping_sync,
+};
+use crate::terminate::terminate as util_terminate;
 
 const _: () = assert!(
     L::File_m_fd == 0
@@ -104,32 +110,16 @@ extern "C" {
 
     #[link_name = "_ZN5realm4util5error15make_error_codeENS1_19basic_system_errorsE"]
     fn make_basic_error_code(err: i32) -> ErrorCode;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
-    #[link_name = "_ZN5realm4util27encrypted_size_to_data_sizeEl"]
-    fn encrypted_size_to_data_size(size: i64) -> i64;
-    #[link_name = "_ZN5realm4util27data_size_to_encrypted_sizeEl"]
-    fn data_size_to_encrypted_size(size: i64) -> i64;
-    #[link_name = "_ZN5realm4util10AESCryptorD1Ev"]
-    fn aes_cryptor_d1(this: *mut u8);
-    #[link_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
-    fn encrypted_file_mapping_d1(this: *mut u8);
 
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
     static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm4util13EncryptedFileC1EPKci"]
-    fn encrypted_file_c1(this: *mut u8, key: *const u8, fd: i32);
-    #[link_name = "_ZN5realm4util20EncryptedFileMapping9extend_toElm"]
-    fn encrypted_file_mapping_extend_to(this: *mut u8, offset: i64, new_size: usize);
-    #[link_name = "_ZN5realm4util20EncryptedFileMapping4syncEv"]
-    fn encrypted_file_mapping_sync(this: *mut u8);
     #[link_name = "_ZN5realm4util20EncryptedFileMapping5flushEb"]
     fn encrypted_file_mapping_flush(this: *mut u8, skip_validate: bool);
 }

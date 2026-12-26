@@ -17,6 +17,21 @@ use super::{fld, group_get_table, TableRef};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use core::ptr::null_mut;
+use crate::cluster::cluster_tree_get;
+use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
+use crate::collection_parent::check_column_type_objkey;
+use crate::exceptions::invalid_argument_c1;
+use crate::obj::{
+    build_index as obj_build_index, get_alloc as obj_get_alloc, is_valid as obj_is_valid,
+};
+use crate::obj::collections::{
+    get_collection_ptr_path as obj_get_collection_ptr,
+    get_linkcollection_ptr as obj_get_linkcollection_ptr, get_listbase_ptr as obj_get_listbase_ptr,
+    get_setbase_ptr as obj_get_setbase_ptr,
+};
+use crate::query::q::query_import_c1 as query_c1_handover;
+use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
+use crate::table_view::table_view_ctor_handover_c1 as table_view_c1_handover;
 
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 type Obj = [u64; OBJ_WORDS];
@@ -77,40 +92,10 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const u8) -> bool;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm11ClusterTree8is_validENS_6ObjKeyE"]
-    fn cluster_tree_is_valid(tree: *const u8, key: i64) -> bool;
-    #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-    fn cluster_tree_get(ret: *mut Obj, tree: *const u8, key: i64) -> *mut Obj;
     #[link_name = "_ZN5realm3LstINS_6ObjKeyEEC1ENS_6ColKeyE"]
     fn lst_objkey_c1(this: *mut u8, col: i64);
-    #[link_name = "_ZN5realm17check_column_typeINS_6ObjKeyEEEvNS_6ColKeyE"]
-    fn check_column_type_objkey(col: i64);
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const u8, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
-    fn obj_get_listbase_ptr(ret: *mut *mut u8, obj: *const u8, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
-    fn obj_get_setbase_ptr(ret: *mut *mut u8, obj: *const u8, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj22get_linkcollection_ptrENS_6ColKeyE"]
-    fn obj_get_linkcollection_ptr(ret: *mut *mut u8, obj: *const u8, col: i64) -> *mut *mut u8;
-    #[link_name = "_ZNK5realm3Obj18get_collection_ptrERKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn obj_get_collection_ptr(ret: *mut [*mut u8; 2], obj: *const u8, path: *const u8) -> *mut [*mut u8; 2];
     #[link_name = "_ZNSt6vectorIN5realm11PathElementESaIS1_EED1Ev"]
     fn path_vector_d1(v: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1EPKS0_PNS_11TransactionENS_13PayloadPolicyE"]
-    fn query_c1_handover(this: *mut u8, src: *const u8, tr: *mut u8, policy: i32);
-    #[link_name = "_ZN5realm9TableViewC1ERS0_PNS_11TransactionENS_13PayloadPolicyE"]
-    fn table_view_c1_handover(this: *mut u8, src: *mut u8, tr: *mut u8, policy: i32);
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
 }
 
 /// `ObjCollectionBase` virtuals.
@@ -169,14 +154,14 @@ impl Drop for NewGuard {
 pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8, original: *const Obj) -> *mut Obj {
     if obj_truthy(&*original) && obj_is_valid(original.cast()) {
         let orig_table = TableRef { table: (*original)[0] as *mut u8, version: (*original)[1] };
-        let tk = *fld::<u32>(table_ref_arrow(&orig_table), L::Table_m_key);
+        let tk = *fld::<u32>(table_ref_arrow((&raw const orig_table).cast()), L::Table_m_key);
         let rk = (*original)[2] as i64;
         let table = group_get_table(this, tk);
-        let t = table_ref_arrow(&table);
+        let t = table_ref_arrow((&raw const table).cast());
         // table->is_valid(rk)
         if rk != L::ObjKey_null_value && cluster_tree_is_valid(t.add(L::Table_m_clusters), rk) {
-            let t = table_ref_arrow(&table);
-            cluster_tree_get(ret, t.add(L::Table_m_clusters), rk);
+            let t = table_ref_arrow((&raw const table).cast());
+            cluster_tree_get(ret.cast(), t.add(L::Table_m_clusters), rk);
             return ret;
         }
     }
@@ -188,7 +173,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj(ret: *mut Obj, this: *mut u8,
 #[export_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn import_copy_of_table(this: *mut u8, table: *mut u8, version: u64) -> TableRef {
     let orig = TableRef { table, version };
-    let tk = *fld::<u32>(const_table_ref_arrow(&orig), L::Table_m_key);
+    let tk = *fld::<u32>(const_table_ref_arrow((&raw const orig).cast()), L::Table_m_key);
     group_get_table(this, tk)
 }
 

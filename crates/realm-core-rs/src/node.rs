@@ -13,11 +13,8 @@
 
 use crate::abi::array::{get_data_from_header, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
+use crate::exceptions::logic_error_c1 as logic_error_ctor;
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm10LogicErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn logic_error_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
-}
 extern "C" {
     #[link_name = "_ZTIN5realm10LogicErrorE"]
     static TYPEINFO_LOGIC_ERROR: u8;

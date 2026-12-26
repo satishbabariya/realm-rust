@@ -30,6 +30,40 @@ use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_check, const_table_ref_deref, table_ref_arrow,
     table_ref_deref, TableRefRepr,
 };
+use crate::cluster::cluster_node_get;
+use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
+use crate::decimal128::{
+    ctor_default_c1 as decimal_ctor, is_nan as decimal_is_nan, is_null as decimal_is_null,
+};
+use crate::obj::{
+    get_t_double as obj_get_double, get_t_float as obj_get_float, get_t_int as obj_get_int,
+    is_null as obj_is_null, is_valid as obj_is_valid,
+};
+use crate::query::inline::{table_check_column, table_view_copy, table_view_d1};
+use crate::query::q::{
+    query_copy_assign as query_assign, query_copy_c1 as query_copy, query_d1,
+    query_import_c1 as query_ctor_handover, query_move_assign, query_move_c1 as query_move,
+};
+use crate::query::q_exec::{
+    do_find_all as query_do_find_all, get_outside_versions as query_get_outside_versions,
+};
+use crate::sort_descriptor::{
+    columns_descriptor_c2 as columns_descriptor_ctor, distinct_d1 as distinct_descriptor_d1,
+    filter_d1 as filter_descriptor_d1, limit_d1 as limit_descriptor_d1, ordering_append_distinct,
+    ordering_append_filter, ordering_append_limit, ordering_append_sort, ordering_assign,
+    ordering_at, ordering_collect_dependencies, ordering_get_description, ordering_get_versions,
+    ordering_will_apply_distinct, ordering_will_apply_sort, sort_d1 as sort_descriptor_d1,
+    sort_descriptor_c1 as sort_descriptor_ctor, sort_descriptor_copy_c1 as sort_descriptor_copy,
+    sorter_cache_first_column,
+};
+use crate::table::table_versions_eq;
+use crate::table::columns::{
+    get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
+};
+use crate::table::objects::{
+    batch_erase_objects as table_batch_erase_objects, is_nullable as table_is_nullable,
+};
+use crate::to_json::obj_to_json;
 
 const NULL_KEY: i64 = -1;
 const NULL_COL: i64 = 0x7fff_ffff_ffff_ffff;
@@ -79,24 +113,8 @@ extern "C" {
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *const u8;
-    #[link_name = "_ZNK5realm13TableVersionseqERKS0_"]
-    fn table_versions_eq(a: *const u8, b: *const u8) -> bool;
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const u8) -> bool;
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(ret: *mut ClusterState, tree: *const u8, key: i64);
-    #[link_name = "_ZNK5realm11ClusterTree8is_validENS_6ObjKeyE"]
-    fn cluster_tree_is_valid(tree: *const u8, key: i64) -> bool;
-    #[link_name = "_ZNK5realm18DescriptorOrdering15will_apply_sortEv"]
-    fn ordering_will_apply_sort(o: *const u8) -> bool;
-    #[link_name = "_ZNK5realm18DescriptorOrdering19will_apply_distinctEv"]
-    fn ordering_will_apply_distinct(o: *const u8) -> bool;
-    #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
-    fn decimal_is_null(d: *const Dec) -> bool;
-    #[link_name = "_ZNK5realm10Decimal1286is_nanEv"]
-    fn decimal_is_nan(d: *const Dec) -> bool;
     #[link_name = "_ZNK5realm10Decimal128gtERKS0_"]
     fn decimal_gt(a: *const Dec, b: *const Dec) -> bool;
     #[link_name = "_ZNK5realm10Decimal128ltERKS0_"]
@@ -105,18 +123,6 @@ extern "C" {
     fn decimal_eq(a: *const Dec, b: *const Dec) -> bool;
     #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
     fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32;
-    #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
-    fn sort_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm18DistinctDescriptorD1Ev"]
-    fn distinct_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm15LimitDescriptorD1Ev"]
-    fn limit_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm16FilterDescriptorD1Ev"]
-    fn filter_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(p: *mut u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(q: *mut u8);
     #[link_name = "__dynamic_cast"]
     fn dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *const u8;
     #[link_name = "_ZTIN5realm5GroupE"]
@@ -140,92 +146,30 @@ extern "C-unwind" {
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize);
-    #[link_name = "_ZNK5realm3Obj7to_jsonERSoNS_14JSONOutputModeE"]
-    fn obj_to_json(obj: *const u8, out: *mut u8, mode: i32);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
-    #[link_name = "_ZNK5realm18DescriptorOrdering12get_versionsEPKNS_5GroupERNS_13TableVersionsE"]
-    fn ordering_get_versions(o: *const u8, g: *const u8, ret: *mut u8);
-    #[link_name = "_ZNK5realm5Query20get_outside_versionsERNS_13TableVersionsE"]
-    fn query_get_outside_versions(q: *const u8, ret: *mut u8);
-    #[link_name = "_ZNK5realm18DescriptorOrderingixEm"]
-    fn ordering_at(o: *const u8, i: usize) -> *const u8;
-    #[link_name = "_ZNK5realm5Query11do_find_allERNS_14QueryStateBaseE"]
-    fn query_do_find_all(q: *const u8, st: *mut u8);
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE"]
     fn obj_get_all_backlinks(ret: *mut u8, obj: *const u8, col: i64);
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut ClusterState);
-    #[link_name = "_ZNK5realm5Table12check_columnENS_6ColKeyE"]
-    fn table_check_column(t: *const u8, col: i64);
-    #[link_name = "_ZNK5realm5Table11is_nullableENS_6ColKeyE"]
-    fn table_is_nullable(t: *const u8, col: i64) -> bool;
-    #[link_name = "_ZNK5realm3Obj7is_nullENS_6ColKeyE"]
-    fn obj_is_null(obj: *const u8, col: i64) -> bool;
-    #[link_name = "_ZNK5realm3Obj3getIlEET_NS_6ColKeyE"]
-    fn obj_get_int(obj: *const u8, col: i64) -> i64;
     #[link_name = "_ZNK5realm3Obj3getISt8optionalIlEEET_NS_6ColKeyE"]
     fn obj_get_opt_int(obj: *const u8, col: i64) -> OptI64;
-    #[link_name = "_ZNK5realm3Obj3getIfEET_NS_6ColKeyE"]
-    fn obj_get_float(obj: *const u8, col: i64) -> f32;
-    #[link_name = "_ZNK5realm3Obj3getIdEET_NS_6ColKeyE"]
-    fn obj_get_double(obj: *const u8, col: i64) -> f64;
     #[link_name = "_ZNK5realm3Obj3getINS_9TimestampEEET_NS_6ColKeyE"]
     fn obj_get_timestamp(obj: *const u8, col: i64) -> TimestampV;
     #[link_name = "_ZNK5realm3Obj3getINS_10Decimal128EEET_NS_6ColKeyE"]
     fn obj_get_decimal(obj: *const u8, col: i64) -> Dec;
     #[link_name = "_ZNK5realm3Obj3getINS_5MixedEEET_NS_6ColKeyE"]
     fn obj_get_mixed(ret: *mut MixedV, obj: *const u8, col: i64);
-    #[link_name = "_ZN5realm10Decimal128C1Ev"]
-    fn decimal_ctor(d: *mut Dec);
     #[link_name = "_ZN5realm10Decimal128pLES0_"]
     fn decimal_add_assign(d: *mut Dec, v: Dec) -> *mut Dec;
     #[link_name = "_ZNK5realm10Decimal128dvEm"]
     fn decimal_div(d: *const Dec, n: usize) -> Dec;
     #[link_name = "_ZNK5realm5Mixed21accumulate_numeric_toERNS_10Decimal128E"]
     fn mixed_accumulate_numeric_to(m: *const MixedV, d: *mut Dec) -> bool;
-    #[link_name = "_ZN5realm5Table19batch_erase_objectsERSt6vectorINS_6ObjKeyESaIS2_EE"]
-    fn table_batch_erase_objects(t: *mut u8, keys: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrderingaSERKS0_"]
-    fn ordering_assign(o: *mut u8, src: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm18DescriptorOrdering20collect_dependenciesEPKNS_5TableE"]
-    fn ordering_collect_dependencies(o: *mut u8, t: *const u8);
-    #[link_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]
-    fn ordering_get_description(ret: *mut u8, o: *const u8, t: *mut u8, ver: u64) -> *mut u8;
-    #[link_name = "_ZN5realm18DescriptorOrdering11append_sortENS_14SortDescriptorENS1_9MergeModeE"]
-    fn ordering_append_sort(o: *mut u8, sort: *mut u8, mode: i32);
-    #[link_name = "_ZN5realm18DescriptorOrdering15append_distinctENS_18DistinctDescriptorE"]
-    fn ordering_append_distinct(o: *mut u8, d: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrdering12append_limitENS_15LimitDescriptorE"]
-    fn ordering_append_limit(o: *mut u8, d: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrdering13append_filterENS_16FilterDescriptorE"]
-    fn ordering_append_filter(o: *mut u8, d: *mut u8);
-    #[link_name = "_ZN5realm14SortDescriptorC1ERKS0_"]
-    fn sort_descriptor_copy(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm14SortDescriptorC1ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EES1_IbSaIbEE"]
-    fn sort_descriptor_ctor(this: *mut u8, cols: *mut u8, asc: *mut u8);
-    #[link_name = "_ZN5realm17ColumnsDescriptorC2ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EE"]
-    fn columns_descriptor_ctor(this: *mut u8, cols: *mut u8);
-    #[link_name = "_ZN5realm5QueryaSERKS0_"]
-    fn query_assign(q: *mut u8, src: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(q: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm5QueryC1EPKS0_PNS_11TransactionENS_13PayloadPolicyE"]
-    fn query_ctor_handover(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32);
-    #[link_name = "_ZN5realm5QueryC1EOS0_"]
-    fn query_move(q: *mut u8, src: *mut u8);
-    #[link_name = "_ZN5realm5QueryaSEOS0_"]
-    fn query_move_assign(q: *mut u8, src: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
     fn tr_import_table(tr: *mut u8, t: *mut u8, ver: u64) -> TableRefRepr;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
     fn tr_import_obj_list(ret: *mut *mut u8, tr: *mut u8, src: *const *mut u8);
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
     fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm9TableViewC1ERKS0_"]
-    fn table_view_copy(dst: *mut u8, src: *const u8);
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
 }
@@ -620,7 +564,7 @@ pub unsafe extern "C-unwind" fn table_view_do_sync(this: *mut u8) {
     }
     else if tv_src_col(this) != NULL_COL {
         vclear(kv);
-        if const_table_ref_bool(tv_table(this)) && obj_is_valid(tv_linked_obj(this)) {
+        if const_table_ref_bool(tv_table(this)) && obj_is_valid(tv_linked_obj(this).cast()) {
             let t = const_table_ref_arrow(tv_table(this));
             let src_col = tv_src_col(this);
             // return empty result, if column has been removed
@@ -871,11 +815,6 @@ pub unsafe extern "C-unwind" fn table_view_apply_descriptors(this: *mut u8, orde
     }
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm14BaseDescriptor6Sorter18cache_first_columnERNS0_10IndexPairsE"]
-    fn sorter_cache_first_column(s: *mut u8, v: *mut u8);
-}
-
 /// `void TableView::apply_descriptor_ordering(const DescriptorOrdering&)`
 #[export_name = "_ZN5realm9TableView25apply_descriptor_orderingERKNS_18DescriptorOrderingE"]
 pub unsafe extern "C-unwind" fn table_view_apply_descriptor_ordering(this: *mut u8, new_ordering: *const u8) {
@@ -1114,7 +1053,7 @@ pub unsafe extern "C-unwind" fn table_view_depends_on_deleted_object(this: *cons
             get_owning_obj(obj.as_mut_ptr().cast(), cs);
             return !obj_is_valid(obj.as_ptr().cast());
         }
-        if tv_src_col(tv) != NULL_COL && !obj_is_valid(tv_linked_obj(tv)) {
+        if tv_src_col(tv) != NULL_COL && !obj_is_valid(tv_linked_obj(tv).cast()) {
             return true;
         }
         if !tv_has_query(tv) {
@@ -1163,7 +1102,7 @@ pub unsafe extern "C-unwind" fn table_view_clear(this: *mut u8) {
     *(kv.add(8) as *mut *mut u8) = b.add(first).cast();
 
     let parent = table_view_get_target_table(this);
-    table_batch_erase_objects(table_ref_deref(&parent), kv); // Throws
+    table_batch_erase_objects(table_ref_deref(&parent), kv.cast()); // Throws
 
     // It is important to not accidentally bring us in sync, if we were
     // not in sync to start with:
@@ -1200,7 +1139,7 @@ pub unsafe extern "C-unwind" fn table_view_to_json(this: *const u8, out: *mut u8
             let t = const_table_ref_arrow(tv_table(this));
             let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
             let root = *(t.add(L::Table_m_clusters + L::ClusterTree_m_root) as *const *const u8);
-            cluster_node_get(root, key, &mut st);
+            cluster_node_get(root, key, (&raw mut st).cast());
             let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
             let mut obj = [0u64; L::Obj_SIZE / 8];
             obj_ctor(obj.as_mut_ptr().cast(), tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
@@ -1339,10 +1278,10 @@ unsafe fn for_each_obj(this: *const u8, col: i64, skip_null: bool, mut f: impl F
         let o: *mut u8 = obj.as_mut_ptr().cast();
         tv_try_get_object(o, this, key);
         // aggregation must be robust in the face of stale keys:
-        if !obj_is_valid(o) {
+        if !obj_is_valid(o.cast()) {
             continue;
         }
-        if skip_null && obj_is_null(o, col) {
+        if skip_null && obj_is_null(o.cast(), col) {
             continue;
         }
         f(o, key);
@@ -1375,7 +1314,7 @@ fn mixed_timestamp(v: TimestampV) -> MixedV {
     MixedV([L::Mixed_TYPE_TIMESTAMP as u64, w[0], w[1]])
 }
 unsafe fn mixed_decimal(v: Dec) -> MixedV {
-    if decimal_is_null(&v) {
+    if decimal_is_null((&raw const v).cast()) {
         return mixed_null();
     }
     MixedV([(L::Mixed_TYPE_DECIMAL + 1) as u64, v.0[0], v.0[1]])
@@ -1392,7 +1331,7 @@ fn double_valid(v: f64) -> bool {
     v.to_bits() != NULL_DOUBLE_BITS && !v.is_nan()
 }
 unsafe fn decimal_valid(v: &Dec) -> bool {
-    !decimal_is_null(v) && !decimal_is_nan(v)
+    !decimal_is_null(core::ptr::from_ref(v).cast()) && !decimal_is_nan(core::ptr::from_ref(v).cast())
 }
 unsafe fn mixed_valid(v: &MixedV) -> bool {
     if mixed_type(v) == 0 {
@@ -1402,7 +1341,7 @@ unsafe fn mixed_valid(v: &MixedV) -> bool {
         return true;
     }
     let d = Dec([v.0[1], v.0[2]]);
-    !decimal_is_nan(&d)
+    !decimal_is_nan((&raw const d).cast())
 }
 fn timestamp_lt(a: &TimestampV, b: &TimestampV) -> bool {
     if b.is_null != 0 {
@@ -1482,7 +1421,7 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
         L::ColType_Int => minmax(
             this,
             col,
-            |o| obj_get_int(o, col),
+            |o| obj_get_int(o.cast(), col),
             |_| true,
             |a, b| if max { a > b } else { a < b },
             mixed_int,
@@ -1490,7 +1429,7 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
         L::ColType_Float => minmax(
             this,
             col,
-            |o| obj_get_float(o, col),
+            |o| obj_get_float(o.cast(), col),
             |v| float_valid(*v),
             |a, b| if max { a > b } else { a < b },
             mixed_float,
@@ -1498,7 +1437,7 @@ unsafe fn aggregate_minmax(this: *const u8, col: i64, ty: i64, nullable_int: boo
         L::ColType_Double => minmax(
             this,
             col,
-            |o| obj_get_double(o, col),
+            |o| obj_get_double(o.cast(), col),
             |v| double_valid(*v),
             |a, b| if max { a > b } else { a < b },
             mixed_double,
@@ -1553,7 +1492,7 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
                     v.value
                 }
                 else {
-                    obj_get_int(o, col)
+                    obj_get_int(o.cast(), col)
                 };
                 if avg {
                     count += 1;
@@ -1580,14 +1519,14 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
             let mut dsum = 0f64;
             for_each_obj(this, col, true, |o, _| {
                 let v = if ty == L::ColType_Float {
-                    let f = obj_get_float(o, col);
+                    let f = obj_get_float(o.cast(), col);
                     if !float_valid(f) {
                         return;
                     }
                     f as f64
                 }
                 else {
-                    let d = obj_get_double(o, col);
+                    let d = obj_get_double(o.cast(), col);
                     if !double_valid(d) {
                         return;
                     }
@@ -1610,7 +1549,7 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
         }
         L::ColType_Decimal | L::ColType_Mixed => {
             let mut acc = Dec([0; 2]);
-            decimal_ctor(&mut acc);
+            decimal_ctor((&raw mut acc).cast());
             for_each_obj(this, col, true, |o, _| {
                 if ty == L::ColType_Decimal {
                     let v = obj_get_decimal(o, col);
@@ -1734,20 +1673,20 @@ pub unsafe extern "C-unwind" fn table_view_count_int(this: *const u8, col: i64, 
         })
     }
     else {
-        aggregate_count(this, col, |o| obj_get_int(o, col) == target)
+        aggregate_count(this, col, |o| obj_get_int(o.cast(), col) == target)
     }
 }
 
 /// `size_t TableView::count_float(ColKey, float) const`
 #[export_name = "_ZNK5realm9TableView11count_floatENS_6ColKeyEf"]
 pub unsafe extern "C-unwind" fn table_view_count_float(this: *const u8, col: i64, target: f32) -> usize {
-    aggregate_count(this, col, |o| obj_get_float(o, col) == target)
+    aggregate_count(this, col, |o| obj_get_float(o.cast(), col) == target)
 }
 
 /// `size_t TableView::count_double(ColKey, double) const`
 #[export_name = "_ZNK5realm9TableView12count_doubleENS_6ColKeyEd"]
 pub unsafe extern "C-unwind" fn table_view_count_double(this: *const u8, col: i64, target: f64) -> usize {
-    aggregate_count(this, col, |o| obj_get_double(o, col) == target)
+    aggregate_count(this, col, |o| obj_get_double(o.cast(), col) == target)
 }
 
 /// `size_t TableView::count_timestamp(ColKey, Timestamp) const`

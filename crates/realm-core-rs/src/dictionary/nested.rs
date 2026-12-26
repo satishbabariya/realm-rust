@@ -11,6 +11,12 @@
 use super::*;
 use crate::cxx::{operator_delete, StdStringObj};
 use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, Printable, SharedPtr};
+pub(super) use crate::lst::mixed::remove_backlinks as lst_mixed_remove_backlinks;
+pub(crate) use crate::lst::mixed::lst_mixed_d1;
+use crate::table::objects::{
+    create_linked_object as table_create_linked_object, create_object as table_create_object,
+};
+use crate::table_ref::table_ref_deref;
 
 // ---------------------------------------------------------------------------
 // StableIndex
@@ -256,7 +262,7 @@ unsafe fn cbi_from_parent(p: *mut u8, parent: *mut u8, index: u64) {
     wr::<u32>(p, PARENT_VERSION, 0);
     wr::<u8>(p, NULLABLE, 0);
     wr(p, PARENT, parent);
-    wr(p, ALLOC, obj_get_alloc(p.add(OBJ)));
+    wr(p, ALLOC, obj_get_alloc(p.add(OBJ).cast()));
 }
 const _: () = assert!(LST_OCP == OCP && LST_OBJ == OBJ && LST_COL_PARENT == COL_PARENT && LST_INDEX == INDEX);
 const _: () = assert!(LST_COL == COL_KEY && LST_NULLABLE == NULLABLE && LST_PARENT == PARENT && LST_ALLOC == ALLOC);
@@ -302,10 +308,6 @@ pub(crate) unsafe fn lst_ctor_colkey(l: *mut u8, ck: i64, lvl: u8) -> bool {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE16remove_backlinksERNS_12CascadeStateE"]
-    pub(super) fn lst_mixed_remove_backlinks(l: *const u8, state: *mut u8) -> bool;
-    #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    pub(crate) fn lst_mixed_d1(l: *mut u8);
     #[link_name = "_ZN5realm3LstINS_5MixedEE7nullifyENS_7ObjLinkE"]
     pub(super) fn lst_mixed_nullify(l: *mut u8, link: ObjLink) -> bool;
     #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]
@@ -760,14 +762,8 @@ pub unsafe extern "C-unwind" fn clone_collection(ret: *mut [*mut u8; 2], this: *
 extern "C-unwind" {
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRef;
-    #[link_name = "_ZN5realm5Table20create_linked_objectEv"]
-    fn table_create_linked_object(ret: *mut u8, t: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-    fn table_create_object(ret: *mut u8, t: *mut u8, key: i64, values: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, g: *mut u8, link: ObjLink) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn table_ref_deref(r: *const TableRef) -> *mut u8;
 }
 
 /// `Obj Dictionary::create_and_insert_linked_object(Mixed key)`
@@ -775,13 +771,13 @@ extern "C-unwind" {
 pub unsafe extern "C-unwind" fn create_and_insert_linked_object(ret: *mut u8, this: *mut u8, key: Mixed) -> *mut u8 {
     // get_target_table() = get_obj().get_target_table(m_col_key)
     let tr = obj_get_target_table(this.add(OBJ), col_key(this));
-    let t = table_ref_deref(&tr);
+    let t = table_ref_deref((&raw const tr).cast());
     if rd::<u8>(t, L::Table_m_table_type) == L::Table_Type_Embedded as u8 {
-        table_create_linked_object(ret, t);
+        table_create_linked_object(ret.cast(), t);
     } else {
         // create_object(ObjKey(), {}): an empty FieldValues (a vector).
         let fv = [0u64; 3];
-        table_create_object(ret, t, -1, fv.as_ptr().cast());
+        table_create_object(ret.cast(), t, -1, fv.as_ptr().cast());
     }
     let k: i64 = rd(ret, L::Obj_m_key);
     insert_impl(this, key, if k != -1 { Mixed { m_type: (T_LINK + 1) as u32, _pad: 0, w: [k as u64, 0] } } else { NULL_MIXED });
@@ -794,7 +790,7 @@ pub unsafe extern "C-unwind" fn get_object_by_key(ret: *mut u8, this: *mut u8, k
     if let Some(val) = try_get_impl(this, m_string(key)) {
         if m_is(&val, T_TYPED_LINK) {
             let tr = get_table(this);
-            let t = table_ref_arrow(&tr);
+            let t = table_ref_arrow((&raw const tr).cast());
             group_get_object(ret, table_get_parent_group(t), m_get_link(&val));
             return ret;
         }

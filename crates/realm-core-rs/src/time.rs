@@ -15,6 +15,7 @@
 
 use crate::abi::layout as L;
 use crate::thread::{EWB_BASE_VTABLE, TI_EWB_BASE};
+use crate::backtrace::{backtrace_capture, backtrace_d1, materialize_message};
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -23,14 +24,6 @@ unsafe impl Sync for Slot {}
 extern "C" {
     fn localtime_r(t: *const i64, out: *mut u8) -> *mut u8;
     fn gmtime_r(t: *const i64, out: *mut u8) -> *mut u8;
-
-    #[link_name = "_ZN5realm4util9BacktraceD1Ev"]
-    fn backtrace_d1(this: *mut u8);
-    /// `static Backtrace Backtrace::capture() noexcept` (sret).
-    #[link_name = "_ZN5realm4util9Backtrace7captureEv"]
-    fn backtrace_capture(out: *mut u8);
-    #[link_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
-    fn materialize_message(base: *const u8) -> *const u8;
     #[link_name = "_ZNSt16invalid_argumentD2Ev"]
     fn std_invalid_argument_d2(this: *mut u8);
     #[link_name = "_ZNKSt11logic_error4whatEv"]

@@ -20,6 +20,14 @@ use crate::collection_parent::{rd, vfn, wr, OptM, M};
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::SharedPtr;
 use crate::dictionary::{self as dict, nested, tree as dtree, Cascade, ObjLink};
+use crate::collection_parent::collection_parent_d2;
+use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::json::to_json as dictionary_to_json;
+use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
+use crate::table::columns::{
+    get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
+};
+use crate::to_json::mixed_to_json;
 
 pub(crate) const SIZE: usize = nested::LST_SIZE;
 pub(crate) const CP: usize = 0xb8;
@@ -39,24 +47,10 @@ const MT_DICTIONARY: u32 = L::DataType_Dictionary as u32 + 1;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    fn collection_parent_d2(p: *mut u8);
-    #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    fn table_remove_recursive(t: *mut u8, state: *mut u8);
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Group8validateENS_7ObjLinkE"]
     fn group_validate(g: *mut u8, link: ObjLink);
     #[link_name = "_ZNK5realm3Obj12set_backlinkENS_6ColKeyENS_7ObjLinkE"]
     fn obj_set_backlink(obj: *const u8, col: i64, link: ObjLink);
-    #[link_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
-    fn mixed_to_json(this: *const M, out: *mut crate::to_string::Ostream, mode: i32);
-    #[link_name = "_ZNK5realm10Dictionary7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-    fn dictionary_to_json(d: *mut u8, out: *mut crate::to_string::Ostream, mode: i32, f: FunctionRef);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(d: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary16remove_backlinksERNS_12CascadeStateE"]
-    fn dictionary_remove_backlinks(d: *mut u8, state: *mut u8) -> bool;
     #[link_name = "_ZN5realm10Dictionary7nullifyENS_7ObjLinkE"]
     fn dictionary_nullify(d: *mut u8, link: ObjLink) -> bool;
     #[link_name = "_ZN5realm10Dictionary12replace_linkENS_7ObjLinkES1_"]
@@ -441,7 +435,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: M) {
     validate_index(this, MSG_INSERT, ndx, sz + 1);
     if is(&value, MT_TYPED_LINK) {
         let t = dict::cp_get_table(dict::parent(this));
-        group_validate(table_get_parent_group(dict::table_ref_arrow(&t)), link_of(&value));
+        group_validate(table_get_parent_group(dict::table_ref_arrow((&raw const t).cast())), link_of(&value));
     }
     let repl = cbi_get_replication(this);
     if !repl.is_null() {
@@ -1030,7 +1024,7 @@ pub unsafe extern "C-unwind" fn to_json(this: *mut u8, out: *mut crate::to_strin
             drop(g);
             drop(parent);
         } else {
-            mixed_to_json(&val, out, mode);
+            mixed_to_json((&raw const val).cast(), out, mode);
         }
     }
     put(b"]");

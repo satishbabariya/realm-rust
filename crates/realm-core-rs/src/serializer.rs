@@ -24,6 +24,12 @@ use crate::to_string::{
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use core::sync::atomic::{AtomicPtr, Ordering};
+use crate::geospatial::geospatial_to_string;
+use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
+use crate::mixed::ostream_mixed as ostream_insert_mixed;
+use crate::query_expression::link_map::link_map_description;
+use crate::table::columns::get_opposite_column as table_get_opposite_column;
+use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
 
 const _: () = assert!(L::SerialisationState_subquery_prefix_list == 0 && L::SerialisationState_group == 24);
 const _: () = assert!(L::ConstTableRef_SIZE == 16 && L::Timestamp_SIZE == 16 && L::ObjectId_SIZE == 12);
@@ -55,20 +61,6 @@ const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index 
 extern "C-unwind" {
     #[link_name = "_ZNSolsEi"]
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn ostream_insert_mixed(out: *mut Ostream, m: *const Mixed) -> *mut Ostream;
-
-    #[link_name = "_ZNK5realm10Geospatial9to_stringB5cxx11Ev"]
-    fn geospatial_to_string(ret: *mut u8, geo: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm7LinkMap11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
-    fn link_map_description(ret: *mut u8, link_map: *const u8, state: *mut u8) -> *mut u8;
-
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(g: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(g: *mut u8, ndx: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
@@ -77,8 +69,6 @@ extern "C-unwind" {
     fn table_find_backlink_origin(ret: *mut u8, t: *const u8, col_key: i64);
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col_key: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-    fn table_get_opposite_column(t: *const u8, col_key: i64) -> i64;
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
     fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;

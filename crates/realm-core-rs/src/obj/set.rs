@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::cluster::leaf::Leaf;
+pub(crate) use crate::collection_parent::generate_key as collection_parent_generate_key;
 
 /// A value for one of the leaf kinds.
 #[derive(Clone, Copy)]
@@ -401,11 +402,6 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
     o
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm16CollectionParent12generate_keyEm"]
-    pub(crate) fn collection_parent_generate_key(sz: usize) -> i64;
-}
-
 /// `Obj& Obj::set_any(ColKey, Mixed, bool)`
 #[export_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
 pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, is_default: u32) -> *mut Obj {
@@ -553,10 +549,10 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i6
         throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a link");
     }
     let target_table = get_target_table(o, col);
-    let tt = tref_arrow(&target_table);
+    let tt = tref_arrow((&raw const target_table).cast());
     let target_table_key = table_key(tt);
     if target_key != NULL_KEY {
-        let ct = if key_unresolved(target_key) { table_tombstones(tref_arrow(&target_table)) } else { table_clusters(tref_arrow(&target_table)) };
+        let ct = if key_unresolved(target_key) { table_tombstones(tref_arrow((&raw const target_table).cast())) } else { table_clusters(tref_arrow((&raw const target_table).cast())) };
         // `if (!ct->is_valid(target_key)) InvalidArgument(...)`: a temporary,
         // constructed and destroyed, never thrown.
         if !cluster_tree_is_valid(ct, target_key) {
@@ -566,7 +562,7 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i6
             crate::exceptions::invalid_argument_c1(e, crate::error_codes::code::KeyNotFound, msg.len(), msg.as_ptr());
             crate::exceptions::InvalidArgument::d1(e);
         }
-        if table_is_embedded(tref_arrow(&target_table)) {
+        if table_is_embedded(tref_arrow((&raw const target_table).cast())) {
             let name = table_column_name(tarrow(o), col);
             throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[string_printable(name)]);
         }
@@ -590,7 +586,7 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i6
         repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
     }
     if recurse {
-        table_remove_recursive(tref_arrow(&target_table), state.ptr());
+        table_remove_recursive(tref_arrow((&raw const target_table).cast()), state.ptr());
     }
     o
 }
@@ -653,7 +649,7 @@ pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this
         throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a link type");
     }
     let target_table = get_target_table(o, col);
-    let t = tref_arrow(&target_table);
+    let t = tref_arrow((&raw const target_table).cast());
     let target_table_key = table_key(t);
     let mut result = Obj::null();
     if table_is_embedded(t) {
@@ -685,7 +681,7 @@ pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this
         repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
     }
     if recurse {
-        table_remove_recursive(tref_arrow(&target_table), state.ptr());
+        table_remove_recursive(tref_arrow((&raw const target_table).cast()), state.ptr());
     }
     *ret = result;
     ret

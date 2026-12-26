@@ -14,6 +14,9 @@ use crate::array_blob::BinaryData;
 use crate::array_string_short::StringData;
 use crate::array_timestamp::Timestamp;
 use crate::global_key::{ios_of, set_flags_field};
+use crate::mixed::ostream_mixed as insert_mixed;
+use crate::object_id::to_string as object_id_to_string;
+use crate::serializer::timestamp_to_string;
 
 extern "C" {
     #[link_name = "_ZSt4cout"]
@@ -42,15 +45,8 @@ extern "C-unwind" {
     fn ctype_widen_init(ct: *const u8);
     #[link_name = "_ZSt16__throw_bad_castv"]
     fn throw_bad_cast() -> !;
-
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn insert_mixed(out: *mut u8, m: *const Mixed) -> *mut u8;
     #[link_name = "_ZNK5realm4util9Printable5printERSob"]
     fn printable_print(this: *const Printable, out: *mut u8, quote: bool);
-    #[link_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]
-    fn timestamp_to_string(this: *const Timestamp, buf: *mut [u8; 32]) -> *const u8;
-    #[link_name = "_ZNK5realm8ObjectId9to_stringB5cxx11Ev"]
-    fn object_id_to_string(ret: *mut u8, this: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
     fn decimal_to_string(ret: *mut u8, this: *const [u64; 2]) -> *mut u8;
     #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
@@ -307,7 +303,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 lit(os, b", ");
                 let ts = Timestamp { seconds: s, nanoseconds: nanos.get(i) as i32, is_null: false };
                 let mut buf = [0u8; 32];
-                insert_cstr(os, timestamp_to_string(&ts, &mut buf));
+                insert_cstr(os, timestamp_to_string((&raw const ts).cast(), &mut buf));
             }
         }
         CT_DECIMAL => {
@@ -343,7 +339,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 id[..8].copy_from_slice(&v.lo.to_ne_bytes());
                 id[8..].copy_from_slice(&v.hi.to_ne_bytes());
                 let mut s = LocalString::with(|p| {
-                    object_id_to_string(p, id.as_ptr());
+                    object_id_to_string(p, id.as_ptr().cast());
                 });
                 std_string(os, &mut s);
             }

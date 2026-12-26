@@ -17,6 +17,8 @@
 //! the file and line are the oracle's, so the printed text is identical.
 
 use crate::abi::layout as L;
+use crate::backtrace::{backtrace_capture, backtrace_d1, materialize_message};
+use crate::terminate::terminate as util_terminate;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -36,18 +38,6 @@ extern "C" {
     fn pthread_condattr_setpshared(attr: *mut u32, pshared: i32) -> i32;
     fn pthread_condattr_destroy(attr: *mut u32) -> i32;
     fn pthread_cond_init(c: *mut u8, attr: *const u32) -> i32;
-
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
-
-    /// `static Backtrace Backtrace::capture() noexcept` (sret).
-    #[link_name = "_ZN5realm4util9Backtrace7captureEv"]
-    fn backtrace_capture(out: *mut u8);
-
-    #[link_name = "_ZN5realm4util9BacktraceD1Ev"]
-    fn backtrace_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
-    fn materialize_message(base: *const u8) -> *const u8;
     #[link_name = "_ZTVSt9bad_alloc"]
     static VTABLE_STD_BAD_ALLOC: [*const u8; 0];
     #[link_name = "_ZTISt9bad_alloc"]

@@ -11,6 +11,12 @@ use crate::cluster_tree::{tree_clear, tree_erase, tree_get_table_ref, tree_inser
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, p_callback, Printable};
 use crate::obj::{throw_invalid_argument_fmt, CascadeState, State, MODE_STRONG};
+use crate::array::lower_bound_int as array_lower_bound_int;
+use crate::lst::key::get as bptree_objkey_get;
+use crate::mixed::ostream_mixed;
+use crate::query::inline::table_view_d1;
+use crate::query::q::query_d1;
+use crate::query::q_exec::find_all as query_find_all;
 
 pub(crate) const MODE_NONE: i32 = 2;
 const _: () = assert!(crate::obj::MODE_ALL == 0 && MODE_STRONG == 1);
@@ -71,12 +77,6 @@ extern "C-unwind" {
     fn global_key_from_mixed(this: *mut GKey, pk: Mixed);
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
     fn query_c1(this: *mut u8, table: TRef, tv: *mut u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm5Query8find_allEm"]
-    fn query_find_all(ret: *mut u8, this: *const u8, limit: usize) -> *mut u8;
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(this: *mut u8);
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_tree_insert_and_rebalance(insert_left: bool, node: *mut u8, parent: *mut u8, header: *mut u8);
     #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
@@ -89,8 +89,6 @@ extern "C" {
 }
 #[allow(improper_ctypes)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn ostream_mixed(os: *mut crate::to_string::Ostream, m: *const Mixed) -> *mut crate::to_string::Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     fn ostream_insert_long(os: *mut crate::to_string::Ostream, v: i64) -> *mut crate::to_string::Ostream;
 }
@@ -687,12 +685,6 @@ pub unsafe extern "C-unwind" fn global_to_local_object_id_hashed(t: *const u8, o
     optimistic
 }
 
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Array15lower_bound_intEl"]
-    fn array_lower_bound_int(a: *const u8, v: i64) -> usize;
-}
-
 /// `ObjKey Table::allocate_local_id_after_hash_collision(GlobalKey, GlobalKey, ObjKey)`
 #[export_name = "_ZN5realm5Table38allocate_local_id_after_hash_collisionENS_9GlobalKeyES1_NS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn allocate_local_id_after_hash_collision(
@@ -977,7 +969,7 @@ pub unsafe extern "C-unwind" fn batch_erase_rows(t: *mut u8, keys: *const u8) {
     let mut v = OwnedVec::<i64>::new();
     v.0.reserve(num_objs);
     for i in 0..num_objs {
-        let key = bptree_objkey_get(keys, i);
+        let key = bptree_objkey_get(keys.cast_mut(), i);
         if key != NULL_KEY && tree_is_valid(t.add(CLUSTERS), key) {
             v.0.push(key);
         }
@@ -995,12 +987,6 @@ pub unsafe extern "C-unwind" fn batch_erase_rows(t: *mut u8, keys: *const u8) {
     v.0.e = v.0.b.add(w);
     batch_erase_objects(t, &mut v.0);
     drop(v);
-}
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE3getEm"]
-    fn bptree_objkey_get(tree: *const u8, n: usize) -> i64;
 }
 
 /// `void Table::clear()`

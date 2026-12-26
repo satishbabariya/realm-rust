@@ -20,22 +20,17 @@ use crate::abi::array::{create_static, destroy_deep_ref, stack_array, ArrayPtr, 
 use crate::abi::layout as L;
 
 use crate::array_string_short::StringData;
+use crate::array_string_short::{
+    compare_string as ass_compare_string, erase as ass_erase, find_first as ass_find_first,
+    insert as ass_insert,
+};
+use crate::exceptions::invalid_argument_c1 as invalid_argument_ctor;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm16ArrayStringShort6insertEmNS_10StringDataE"]
-    fn ass_insert(this: *mut u8, ndx: usize, value: StringData);
-    #[link_name = "_ZN5realm16ArrayStringShort5eraseEm"]
-    fn ass_erase(this: *mut u8, ndx: usize);
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor(this: *mut u8, code: i32, len: usize, ptr: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
 }
 extern "C" {
-    #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
-    fn ass_find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm16ArrayStringShort14compare_stringERKS0_"]
-    fn ass_compare_string(this: *const u8, other: *const u8) -> bool;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
     fn printable_from_string_data(this: *mut u8, s: StringData);
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv"]

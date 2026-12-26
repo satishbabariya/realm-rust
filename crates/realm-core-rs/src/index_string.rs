@@ -38,7 +38,7 @@
 
 mod column;
 mod find;
-mod fulltext;
+pub(crate) mod fulltext;
 mod modify;
 mod rtti;
 pub(crate) mod vec;
@@ -52,6 +52,7 @@ use crate::unicode::StringDataV as StringData;
 use core::ptr::null_mut;
 
 pub(crate) use column::ClusterColumn;
+use crate::array::set_type as array_set_type;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -431,11 +432,6 @@ unsafe fn array_clear(a: ArrayPtr) {
 #[inline]
 unsafe fn ensure_minimum_width(a: ArrayPtr, value: i64) {
     crate::array::ensure_minimum_width(a.0, value);
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Array8set_typeENS_10NodeHeader4TypeE"]
-    fn array_set_type(this: *mut u8, ty: i32);
 }
 
 #[inline]

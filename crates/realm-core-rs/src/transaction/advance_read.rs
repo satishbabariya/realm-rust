@@ -11,6 +11,7 @@
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
 use super::{db, fld, log_id, stage, vfn, Rli, RLI_LIVE, STAGE_READING, T_RL};
+use crate::db::txn::db_release_read_lock;
 
 const TRANSACTION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.hpp\0");
 use crate::abi::array::stack_array;
@@ -21,8 +22,6 @@ use crate::db::{cat_transaction, db_logger, logger_do_log, p_uint, throw_wrong_t
 extern "C-unwind" {
     #[link_name = "_ZN5realm2DB14grab_read_lockENS0_12ReadLockInfo4TypeENS_9VersionIDE"]
     fn db_grab_read_lock(ret: *mut u8, db: *mut u8, ty: u32, version: u64, index: u64) -> *mut u8;
-    #[link_name = "_ZN5realm2DB17release_read_lockERNS0_12ReadLockInfoE"]
-    fn db_release_read_lock(db: *mut u8, rl: *mut u8);
 }
 
 /// `_impl::History` vtable slots.

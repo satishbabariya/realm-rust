@@ -11,6 +11,7 @@ use super::nested::{
 use super::*;
 use crate::cxx::operator_delete;
 use crate::db::SharedPtr;
+use crate::obj_list::obj_list_d2;
 
 // ---------------------------------------------------------------------------
 // Backlinks
@@ -298,12 +299,6 @@ pub unsafe extern "C-unwind" fn dlv_c1_obj(p: *mut u8, obj: *const u8, ck: i64) 
     dlv_c2_obj(p, obj, ck)
 }
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm7ObjListD2Ev"]
-    fn obj_list_d2(p: *mut u8);
-}
-
 /// `~DictionaryLinkValues()` (D2 = D1)
 #[export_name = "_ZN5realm20DictionaryLinkValuesD2Ev"]
 pub unsafe extern "C-unwind" fn dlv_d2(p: *mut u8) {
@@ -466,7 +461,7 @@ pub unsafe extern "C-unwind" fn dlv_get_object(ret: *mut u8, p: *const u8, ndx: 
     if m_is(&val, T_TYPED_LINK) {
         // get_table() = get_obj().get_table()
         let tr: TableRef = rd(dlv_get_obj(p), L::Obj_m_table);
-        let t = table_ref_arrow(&tr);
+        let t = table_ref_arrow((&raw const tr).cast());
         group_get_object(ret, table_get_parent_group(t), m_get_link(&val));
         return ret;
     }

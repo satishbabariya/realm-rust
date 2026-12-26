@@ -14,6 +14,13 @@ use crate::to_string::{
     ostringstream_str, release_ostringstream_buf, OSTRINGSTREAM_WORDS,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::collection_parent::ostream_path;
+use crate::dictionary::{
+    begin as dictionary_begin, end as dictionary_end, get_key as dictionary_get_key,
+    get_pair as dictionary_get_pair,
+};
+use crate::mixed::ostream_mixed;
+use crate::to_json::obj_to_json;
 
 const PE_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
@@ -39,20 +46,6 @@ extern "C-unwind" {
     fn cbi_lst_get_path(ret: *mut u8, this: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm10Dictionary10find_firstENS_5MixedE"]
     fn dictionary_find_first(this: *const u8, v: Mixed) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
-    fn dictionary_get_key(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm10Dictionary5beginEv"]
-    fn dictionary_begin(ret: *mut DictIter, this: *const u8) -> *mut DictIter;
-    #[link_name = "_ZNK5realm10Dictionary3endEv"]
-    fn dictionary_end(ret: *mut DictIter, this: *const u8) -> *mut DictIter;
-    #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
-    fn dictionary_get_pair(ret: *mut [Mixed; 2], this: *const u8, ndx: usize) -> *mut [Mixed; 2];
-    #[link_name = "_ZN5realmlsERSoRKNS_5MixedE"]
-    fn ostream_mixed(out: *mut u8, m: *const Mixed) -> *mut u8;
-    #[link_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn ostream_path(out: *mut u8, p: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj7to_jsonERSoNS_14JSONOutputModeE"]
-    fn obj_to_json(this: *const Obj, out: *mut u8, mode: i32);
 }
 
 /// `Dictionary::Iterator`: the cached pair, the dictionary, the position.
@@ -286,13 +279,13 @@ pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_links(this: *mut u8, ll: *m
 pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = &mut *this.cast::<Translator<BtState>>();
     let mut it = core::mem::MaybeUninit::<DictIter>::uninit();
-    dictionary_begin(it.as_mut_ptr(), dict);
+    dictionary_begin(it.as_mut_ptr().cast(), dict);
     let mut it = it.assume_init();
     let mut end = core::mem::MaybeUninit::<DictIter>::uninit();
-    dictionary_end(end.as_mut_ptr(), dict);
+    dictionary_end(end.as_mut_ptr().cast(), dict);
     let end = end.assume_init();
     while it.ndx != end.ndx {
-        dictionary_get_pair(&mut it.val, it.list, it.ndx);
+        dictionary_get_pair(&mut it.val, it.list.cast_mut(), it.ndx);
         let [first, second] = it.val;
         if m_is(&second, MT_TYPEDLINK) {
             let l = m_link(&second);
@@ -337,7 +330,7 @@ pub unsafe extern "C-unwind" fn traverse_path(this: *const Obj, v: FnRef, ps: Fn
                 return false;
             }
             let tr = table_get_opposite_table(tarrow(this), col);
-            let obj = table_get_object(tref_arrow(&tr), *backlinks[0]);
+            let obj = table_get_object(tref_arrow((&raw const tr).cast()), *backlinks[0]);
             let next_col = table_get_opposite_column(tarrow(this), col);
             let mut traverser =
                 Translator::new(&rtti::BACKLINK_TRAVERSER_VTABLE, obj, next_col, BtState { index: mixed_null(), dest: *this });
@@ -383,7 +376,7 @@ unsafe fn get_path_step(ret: *mut u8, this: *const Obj, col: i64) -> bool {
         return false;
     }
     let origin_table = table_get_opposite_table(tarrow(this), col);
-    let obj = table_get_object(tref_arrow(&origin_table), *backlinks[0]);
+    let obj = table_get_object(tref_arrow((&raw const origin_table).cast()), *backlinks[0]);
     let next_col = table_get_opposite_column(tarrow(this), col);
     let mut tmp = [0u64; L::FullPath_SIZE / 8];
     let tp_: *mut u8 = tmp.as_mut_ptr().cast();
@@ -462,12 +455,12 @@ pub unsafe extern "C-unwind" fn get_id(ret: *mut u8, this: *const Obj) -> *mut u
     let pv = pp.add(FP_PATH);
     let pg = Guard(Some(|| path_dispose(pv)));
     let top_table = group_get_table(table_get_parent_group(tarrow(this)), *fld::<u32>(pp, FP_TOP_TABLE));
-    insert_string_data(o, table_get_class_name(tref_arrow(&top_table)));
+    insert_string_data(o, table_get_class_name(tref_arrow((&raw const top_table).cast())));
     insert_char(o, b'[');
     let top_key = *fld::<i64>(pp, FP_TOP_OBJKEY);
-    if table_get_primary_key_column(tref_arrow(&top_table)) != COL_NULL {
+    if table_get_primary_key_column(tref_arrow((&raw const top_table).cast())) != COL_NULL {
         let mut pk = mixed_null();
-        table_get_primary_key(&mut pk, tref_arrow(&top_table), top_key);
+        table_get_primary_key(&mut pk, tref_arrow((&raw const top_table).cast()), top_key);
         ostream_mixed(o, &pk);
     } else {
         insert_cstr(o, c"ObjKey(");
@@ -477,7 +470,7 @@ pub unsafe extern "C-unwind" fn get_id(ret: *mut u8, this: *const Obj) -> *mut u
     insert_char(o, b']');
     let first = *fld::<*mut u8>(pv, 0);
     if first != *fld::<*mut u8>(pv, 8) {
-        let prop_name = table_column_name(tref_arrow(&top_table), *fld::<i64>(first, 0));
+        let prop_name = table_column_name(tref_arrow((&raw const top_table).cast()), *fld::<i64>(first, 0));
         let mut tmp = [0u64; PE_SIZE / 8];
         let t: *mut u8 = tmp.as_mut_ptr().cast();
         path_element_from_string(t, prop_name);
@@ -538,7 +531,7 @@ pub unsafe extern "C-unwind" fn to_string(ret: *mut u8, this: *const Obj) -> *mu
     ostringstream_ctor(ostr.ptr());
     ostr.constructed(destroy_ostringstream);
     let o = ostr.ptr().add(L::StdOstringstream_ostream);
-    obj_to_json(this, o, 0);
+    obj_to_json(this.cast(), o, 0);
     finish_ostringstream(ret, &mut ostr);
     ret
 }

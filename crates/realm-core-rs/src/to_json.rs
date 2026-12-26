@@ -22,6 +22,23 @@ use crate::dictionary::TableRef;
 use crate::table_ref::TableRefRepr;
 use crate::to_string::{ostream_insert, ostream_insert_long, ostream_insert_ulong, ostream_put, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::cluster::{cluster_d1, cluster_node_get};
+use crate::cluster_tree::{iterator_arrow as ct_iterator_arrow, iterator_inc as ct_iterator_inc};
+use crate::dictionary::json::to_json as dictionary_to_json;
+use crate::group::{
+    do_get_table as group_do_get_table, group_key2ndx_checked, group_size, table_keys_index,
+};
+use crate::lst::mixed::to_json as lst_mixed_to_json;
+use crate::obj::get_any as obj_get_any;
+use crate::obj::collections::get_collection_ptr as obj_get_collection_ptr;
+use crate::serializer::timestamp_to_string;
+use crate::spec::get_key as spec_get_key;
+use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::table::json::schema_to_json as table_schema_to_json;
+use crate::table::objects::{
+    begin as table_begin, end as table_end, get_primary_key as table_get_primary_key,
+    get_primary_key_column as table_get_primary_key_column,
+};
 
 pub(crate) mod dom;
 pub(crate) mod insert;
@@ -37,43 +54,10 @@ extern "C-unwind" {
     fn std_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     fn ostream_insert_f64(out: *mut Ostream, v: f64) -> *mut Ostream;
-
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(g: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(g: *mut u8, ndx: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm9TableKeysixEm"]
-    fn table_keys_index(this: *mut u8, p: usize) -> u32;
-    #[link_name = "_ZNK5realm5Group4sizeEv"]
-    fn group_size(g: *const u8) -> usize;
-
-    #[link_name = "_ZNK5realm5Table14schema_to_jsonERSo"]
-    fn table_schema_to_json(t: *const u8, out: *mut Ostream);
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StringData;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
-    #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-    fn table_get_primary_key(ret: *mut Mixed, t: *const u8, key: i64) -> *mut Mixed;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table5beginEv"]
-    fn table_begin(ret: *mut u8, t: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table3endEv"]
-    fn table_end(ret: *mut u8, t: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
-
-    #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-    fn ct_iterator_arrow(it: *const u8) -> *const u8;
-    #[link_name = "_ZN5realm11ClusterTree8IteratorppEv"]
-    fn ct_iterator_inc(it: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(c: *mut u8);
-    #[link_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
-    fn cluster_node_get(node: *const u8, key: i64, st: *mut crate::table_view::ClusterState);
     #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
     fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
@@ -81,12 +65,8 @@ extern "C-unwind" {
 
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
-    fn obj_get_collection_ptr(ret: *mut [*mut u8; 2], obj: *const u8, col: i64) -> *mut [*mut u8; 2];
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut Mixed, obj: *const u8, col: i64) -> *mut Mixed;
 
     #[link_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
     fn decimal_to_string(ret: *mut u8, d: *const u8) -> *mut u8;
@@ -96,13 +76,6 @@ extern "C-unwind" {
     fn uuid_to_string(ret: *mut u8, id: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm4UUID9to_base64B5cxx11Ev"]
     fn uuid_to_base64(ret: *mut u8, id: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]
-    fn timestamp_to_string(ts: *const u8, buf: *mut [u8; 32]) -> *const u8;
-
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKS1_EEE"]
-    fn lst_mixed_to_json(l: *const u8, out: *mut Ostream, mode: i32, f: FunctionRef);
-    #[link_name = "_ZNK5realm10Dictionary7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-    fn dictionary_to_json(d: *const u8, out: *mut Ostream, mode: i32, f: FunctionRef);
 }
 
 
@@ -630,7 +603,7 @@ struct ObjBuf([u8; L::Obj_SIZE]);
 unsafe fn table_get_object(t: *const u8, key: i64) -> ObjBuf {
     let mut st = crate::table_view::ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
     let root: *const u8 = rd(t, L::Table_m_clusters + L::ClusterTree_m_root);
-    cluster_node_get(root, key, &mut st);
+    cluster_node_get(root, key, (&raw mut st).cast());
     let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
     let mut obj = ObjBuf([0; L::Obj_SIZE]);
     obj_c1(obj.0.as_mut_ptr(), tr.m_table, tr.m_instance_version, st.mem_addr, st.mem_ref, key, st.index);
@@ -773,7 +746,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
                 }
             }
             let mut coll = Shared([core::ptr::null_mut(); 2]);
-            obj_get_collection_ptr(&mut coll.0, this, ck);
+            obj_get_collection_ptr(&mut coll.0, this.cast(), ck);
             let c = coll.0[0];
             let to_json: unsafe extern "C-unwind" fn(*const u8, *mut Ostream, i32, FunctionRef) =
                 core::mem::transmute(vfn(c, L::CollectionBase_to_json_VSLOT));
@@ -781,7 +754,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
             drop(coll);
         } else {
             let mut val = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
-            obj_get_any(&mut val, this, ck);
+            obj_get_any(&mut val, this.cast(), ck);
             if val.m_type != 0 {
                 if val.m_type == MT_LINK || val.m_type == MT_TYPED_LINK {
                     print_link_cb(f.obj, &val);

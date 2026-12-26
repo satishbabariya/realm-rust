@@ -33,6 +33,27 @@ use crate::index_string::vec::{CVec, LocalVec};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::{offset_of, size_of};
 use core::ptr::{null, null_mut};
+use crate::array_string_short::find_first as array_string_short_find_first;
+use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
+use crate::dictionary::{
+    d1 as dictionary_d1, get_value_data_type as dictionary_get_value_data_type,
+    size as dictionary_size,
+};
+use crate::dictionary::nested::{
+    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
+    insert_collection as dictionary_insert_collection,
+};
+use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
+use crate::lst::mixed::{
+    get_dictionary as lst_mixed_get_dictionary, get_list as lst_mixed_get_list,
+    insert_collection as lst_mixed_insert_collection, lst_mixed_d1,
+    set_collection as lst_mixed_set_collection, update_if_needed as lst_mixed_update_if_needed,
+};
+use crate::mixed::compare as mixed_compare_raw;
+use crate::spec::get_key as spec_get_key;
+use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
+use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow};
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
@@ -290,10 +311,6 @@ extern "C" {
     static TI_LST_MIXED: u8;
     #[link_name = "__dynamic_cast"]
     fn dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare_raw(this: *const crate::array_mixed::Mixed, other: *const crate::array_mixed::Mixed) -> i32;
-    #[link_name = "_ZNK5realm16ArrayStringShort10find_firstENS_10StringDataEmm"]
-    fn array_string_short_find_first(this: *const u8, value: StringData, begin: usize, end: usize) -> usize;
 }
 
 #[allow(clashing_extern_declarations, improper_ctypes)]
@@ -302,23 +319,10 @@ extern "C-unwind" {
     fn throw_length_error(msg: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(msg: *const u8) -> !;
-
-
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn const_table_ref_bool(r: *const TableRef) -> bool;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_table_ref_arrow(r: *const TableRef) -> *mut u8;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     fn allocator_get_instance_version(alloc: *mut u8) -> u64;
-
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(t: *const u8) -> i64;
     #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
     fn table_get_primary_key(t: *const u8, key: i64) -> Mixed;
     #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
@@ -329,13 +333,6 @@ extern "C-unwind" {
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
     fn cluster_tree_get(tree: *const u8, key: i64) -> Obj;
-    #[link_name = "_ZNK5realm4Spec7get_keyEm"]
-    fn spec_get_key(spec: *const u8, ndx: usize) -> i64;
-
-    #[link_name = "_ZNK5realm5Group15key2ndx_checkedENS_8TableKeyE"]
-    fn group_key2ndx_checked(g: *const u8, key: u32) -> usize;
-    #[link_name = "_ZN5realm5Group12do_get_tableEm"]
-    fn group_do_get_table(g: *mut u8, ndx: usize) -> *mut u8;
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
 
@@ -356,24 +353,12 @@ extern "C-unwind" {
 
     #[link_name = "_ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE"]
     fn lst_mixed_c1(this: *mut u8, obj: *const Obj, col: i64);
-    #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    fn lst_mixed_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE16update_if_neededEv"]
-    fn lst_mixed_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE14set_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn lst_mixed_set_collection(this: *mut u8, path: *const u8, ty: u32);
-    #[link_name = "_ZN5realm3LstINS_5MixedEE17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn lst_mixed_insert_collection(this: *mut u8, path: *const u8, ty: u32);
     #[link_name = "_ZN5realm3LstINS_5MixedEE3setEmS1_"]
     fn lst_mixed_set(this: *mut u8, ndx: usize, value: Mixed) -> Mixed;
     #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
     fn lst_mixed_insert(this: *mut u8, ndx: usize, value: Mixed);
     #[link_name = "_ZN5realm3LstINS_5MixedEE6removeEm"]
     fn lst_mixed_remove(this: *mut u8, ndx: usize) -> Mixed;
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE8get_listERKNS_11PathElementE"]
-    fn lst_mixed_get_list(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE14get_dictionaryERKNS_11PathElementE"]
-    fn lst_mixed_get_dictionary(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
     fn bptree_mixed_get_uncached(tree: *const u8, ndx: usize) -> Mixed;
     #[link_name = "_ZNK5realm10ArrayMixed3getEm"]
@@ -387,19 +372,9 @@ extern "C-unwind" {
     fn lst_objkey_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZN5realm3LstINS_6ObjKeyEE6removeEm"]
     fn lst_objkey_remove(this: *mut u8, ndx: usize) -> i64;
-    #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-    fn virtual2real(vec: *const u8, ndx: usize) -> usize;
-    #[link_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
-    fn update_unresolved(vec: *mut u8, tree: *const u8);
 
     #[link_name = "_ZN5realm10DictionaryC1ERKNS_3ObjENS_6ColKeyE"]
     fn dictionary_c1(this: *mut u8, obj: *const Obj, col: i64);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary19get_value_data_typeEv"]
-    fn dictionary_get_value_data_type(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
     #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
     fn dictionary_get_pair(this: *const u8, ndx: usize) -> MixedPair;
     #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
@@ -414,12 +389,6 @@ extern "C-unwind" {
     fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
     #[link_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]
     fn dictionary_create_and_insert_linked_object(this: *mut u8, key: Mixed) -> Obj;
-    #[link_name = "_ZN5realm10Dictionary17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn dictionary_insert_collection(this: *mut u8, path: *const u8, ty: u32);
-    #[link_name = "_ZNK5realm10Dictionary8get_listERKNS_11PathElementE"]
-    fn dictionary_get_list(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZNK5realm10Dictionary14get_dictionaryERKNS_11PathElementE"]
-    fn dictionary_get_dictionary(ret: *mut [*mut u8; 2], this: *const u8, path: *const u8) -> *mut [*mut u8; 2];
 
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
     fn sp_counted_base_release(ctrl: *mut u8);
@@ -591,7 +560,7 @@ unsafe fn lst_tree(l: *const u8) -> *const u8 {
 
 /// `Lst<Mixed>::size()`
 unsafe fn lst_size(l: *const u8) -> usize {
-    if lst_mixed_update_if_needed(l) != L::UpdateStatus_Detached {
+    if lst_mixed_update_if_needed(l.cast_mut()) != L::UpdateStatus_Detached {
         rd::<usize>(lst_tree(l), L::BPlusTreeBase_m_size)
     } else {
         0
@@ -749,7 +718,7 @@ pub unsafe extern "C-unwind" fn process_pending(this: *mut Eoc) {
         pending_vec.end = pending_vec.end.sub(1);
 
         let dst_table = TableRef { table: pending.embedded_in_dst.0[0] as *mut u8, version: pending.embedded_in_dst.0[1] };
-        let dst_table_key: u32 = rd(table_ref_arrow(&dst_table), L::Table_m_key);
+        let dst_table_key: u32 = rd(table_ref_arrow((&raw const dst_table).cast()), L::Table_m_key);
         let mut pos = converters.lower_bound(dst_table_key);
         if pos == converters.0.len() || (*converters.0.begin.add(pos)).key != dst_table_key {
             let src_table =
@@ -792,10 +761,10 @@ unsafe fn irvc_ctor(this: *mut Irvc, src_table: TableRef, src_col: i64, dst_tabl
     });
     if !primitive {
         let me = &mut *this;
-        me.opposite_of_src = table_get_opposite_table(const_table_ref_arrow(&src_table), src_col);
-        me.opposite_of_dst = table_get_opposite_table(const_table_ref_arrow(&dst_table), dst_col);
-        if const_table_ref_bool(&me.opposite_of_src) {
-            me.is_embedded_link = rd::<u8>(table_ref_arrow(&me.opposite_of_src), L::Table_m_table_type) == L::Table_Type_Embedded;
+        me.opposite_of_src = table_get_opposite_table(const_table_ref_arrow((&raw const src_table).cast()), src_col);
+        me.opposite_of_dst = table_get_opposite_table(const_table_ref_arrow((&raw const dst_table).cast()), dst_col);
+        if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
+            me.is_embedded_link = rd::<u8>(table_ref_arrow((&raw const me.opposite_of_src).cast()), L::Table_m_table_type) == L::Table_Type_Embedded;
         }
     }
 }
@@ -859,13 +828,13 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
     if me.primitive_types_only || !src.is_link() {
         converted_src = src;
         cmp = mixed_compare(&src, &dst);
-    } else if const_table_ref_bool(&me.opposite_of_src) {
+    } else if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
         let src_link_key = src.a as i64;
         if me.is_embedded_link {
-            let src_embedded = table_get_object(table_ref_arrow(&me.opposite_of_src), src_link_key);
+            let src_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
             if dst.is_link() {
                 // No need to set the link: there is an embedded object here.
-                let dst_embedded = table_get_object(table_ref_arrow(&me.opposite_of_dst), dst.a as i64);
+                let dst_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), dst.a as i64);
                 converted_src = Mixed::from_obj_key(dst_embedded.key());
                 track(me.embedded_converter, &src_embedded, &dst_embedded);
                 if !converted_src_out.is_null() {
@@ -881,12 +850,12 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
         } else {
             let dst_key = if me.opposite_of_dst == me.opposite_of_src {
                 // The same Realm: the ObjKey carries over.
-                table_get_object(table_ref_arrow(&me.opposite_of_dst), src_link_key).key()
-            } else if table_get_primary_key_column(table_ref_arrow(&me.opposite_of_src)) != NULL_COL_KEY {
-                let src_link_pk = table_get_primary_key(table_ref_arrow(&me.opposite_of_src), src_link_key);
-                table_get_object_with_primary_key(table_ref_arrow(&me.opposite_of_dst), src_link_pk).key()
+                table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_key).key()
+            } else if table_get_primary_key_column(table_ref_arrow((&raw const me.opposite_of_src).cast())) != NULL_COL_KEY {
+                let src_link_pk = table_get_primary_key(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
+                table_get_object_with_primary_key(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_pk).key()
             } else {
-                create_object(table_ref_arrow(&me.opposite_of_dst)).key()
+                create_object(table_ref_arrow((&raw const me.opposite_of_dst).cast())).key()
             };
             converted_src = Mixed::from_obj_key(dst_key);
             if dst.ty == MT_TYPED_LINK {
@@ -903,28 +872,28 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
             // An unresolved link is not transferred.
             cmp = mixed_compare(&converted_src, &dst);
         } else {
-            let g = table_get_parent_group(const_table_ref_arrow(&me.src_table));
+            let g = table_get_parent_group(const_table_ref_arrow((&raw const me.src_table).cast()));
             check_attached(g);
             let ndx = group_key2ndx_checked(g, src_table_key);
             let src_link_table = make_table_ref(group_do_get_table(g, ndx));
-            let dst_group = table_get_parent_group(const_table_ref_arrow(&me.dst_table));
-            let name = table_get_name(table_ref_arrow(&src_link_table));
+            let dst_group = table_get_parent_group(const_table_ref_arrow((&raw const me.dst_table).cast()));
+            let name = table_get_name(table_ref_arrow((&raw const src_link_table).cast()));
             check_attached(dst_group);
             let dst_link_table = make_table_ref(group_do_get_table_by_name(dst_group, name));
-            if table_get_primary_key_column(table_ref_arrow(&src_link_table)) != NULL_COL_KEY {
-                let src_pk = table_get_primary_key(table_ref_arrow(&src_link_table), src_key);
-                let dst_link = table_get_object_with_primary_key(table_ref_arrow(&dst_link_table), src_pk);
+            if table_get_primary_key_column(table_ref_arrow((&raw const src_link_table).cast())) != NULL_COL_KEY {
+                let src_pk = table_get_primary_key(table_ref_arrow((&raw const src_link_table).cast()), src_key);
+                let dst_link = table_get_object_with_primary_key(table_ref_arrow((&raw const dst_link_table).cast()), src_pk);
                 if obj_is_set(&dst_link) {
-                    let tk: u32 = rd(table_ref_arrow(&dst_link_table), L::Table_m_key);
+                    let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
                     converted_src = Mixed::from_obj_link(tk, dst_link.key());
                 }
             } else if src_link_table == dst_link_table {
-                let dst_link = table_get_object(table_ref_arrow(&dst_link_table), src_key);
-                let tk: u32 = rd(table_ref_arrow(&dst_link_table), L::Table_m_key);
+                let dst_link = table_get_object(table_ref_arrow((&raw const dst_link_table).cast()), src_key);
+                let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
                 converted_src = Mixed::from_obj_link(tk, dst_link.key());
             } else {
-                let dst_link = create_object(table_ref_arrow(&dst_link_table));
-                let tk: u32 = rd(table_ref_arrow(&dst_link_table), L::Table_m_key);
+                let dst_link = create_object(table_ref_arrow((&raw const dst_link_table).cast()));
+                let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
                 converted_src = Mixed::from_obj_link(tk, dst_link.key());
             }
             cmp = mixed_compare(&converted_src, &dst);
@@ -1132,10 +1101,10 @@ pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: *const u
 
     let mut dst_ndx = 0usize;
     let mut src_ndx = 0usize;
-    while src_ndx < dictionary_size(src) {
+    while src_ndx < dictionary_size(src.cast_mut()) {
         if dst_ndx == dictionary_size(dst) {
             // Past the end of dst: every remaining src item is added.
-            while src_ndx < dictionary_size(src) {
+            while src_ndx < dictionary_size(src.cast_mut()) {
                 to_insert.0.push(src_ndx);
                 src_ndx += 1;
             }
@@ -1475,7 +1444,7 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
         let mut src_element = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(&mut src_element.0, src_list, path.ptr());
+            lst_mixed_get_list(&mut src_element.0, src_list.cast_mut(), path.ptr());
         }
         let mut dst_element = SharedPtr::new();
         {
@@ -1496,7 +1465,7 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
         let mut src_element = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(&mut src_element.0, src_list, path.ptr());
+            lst_mixed_get_dictionary(&mut src_element.0, src_list.cast_mut(), path.ptr());
         }
         let mut dst_element = SharedPtr::new();
         {
@@ -1539,13 +1508,13 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut src_element.0, src_dictionary, path.ptr());
+            dictionary_get_list(&mut src_element.0, src_dictionary.cast_mut(), path.ptr());
         }
         let mut dst_element = SharedPtr::new();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut dst_element.0, dst_dictionary, path.ptr());
+            dictionary_get_list(&mut dst_element.0, dst_dictionary.cast_mut(), path.ptr());
         }
         let src_element_size = lst_size(src_element.get());
         let dst_element_size = lst_size(dst_element.get());
@@ -1562,13 +1531,13 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut src_element.0, src_dictionary, path.ptr());
+            dictionary_get_dictionary(&mut src_element.0, src_dictionary.cast_mut(), path.ptr());
         }
         let mut dst_element = SharedPtr::new();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut dst_element.0, dst_dictionary, path.ptr());
+            dictionary_get_dictionary(&mut dst_element.0, dst_dictionary.cast_mut(), path.ptr());
         }
         let src_element_size = dictionary_size(src_element.get());
         let dst_element_size = dictionary_size(dst_element.get());
@@ -1602,7 +1571,7 @@ pub unsafe extern "C-unwind" fn copy_list_in_mixed(
         let mut n_src_list = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(&mut n_src_list.0, src_list, path.ptr());
+            lst_mixed_get_list(&mut n_src_list.0, src_list.cast_mut(), path.ptr());
         }
         let mut n_dst_list = SharedPtr::new();
         {
@@ -1614,7 +1583,7 @@ pub unsafe extern "C-unwind" fn copy_list_in_mixed(
         let mut n_src_dict = SharedPtr::new();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(&mut n_src_dict.0, src_list, path.ptr());
+            lst_mixed_get_dictionary(&mut n_src_dict.0, src_list.cast_mut(), path.ptr());
         }
         let mut n_dst_dict = SharedPtr::new();
         {
@@ -1638,7 +1607,7 @@ pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut n_src_list.0, src_dictionary, path.ptr());
+            dictionary_get_list(&mut n_src_list.0, src_dictionary.cast_mut(), path.ptr());
         }
         let mut n_dst_list = SharedPtr::new();
         {
@@ -1652,7 +1621,7 @@ pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut n_src_dictionary.0, src_dictionary, path.ptr());
+            dictionary_get_dictionary(&mut n_src_dictionary.0, src_dictionary.cast_mut(), path.ptr());
         }
         let mut n_dst_dictionary = SharedPtr::new();
         {
@@ -1723,24 +1692,24 @@ unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, e
     let cache = &mut *(guard.0 as *mut CVecRaw<Irvc> as *mut CVec<Irvc>);
 
     // m_columns_cache.reserve(table_src->get_column_count())
-    let n = column_count(const_table_ref_arrow(&table_src));
+    let n = column_count(const_table_ref_arrow((&raw const table_src).cast()));
     cache.reserve(n);
 
-    let pk_col = table_get_primary_key_column(const_table_ref_arrow(&table_src));
+    let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table_src).cast()));
     // for (ColKey col_key_src : table_src->get_column_keys())
-    let keys = make_table_ref(const_table_ref_arrow(&table_src));
+    let keys = make_table_ref(const_table_ref_arrow((&raw const table_src).cast()).cast_mut());
     let it_table = keys;
-    let end = column_count(const_table_ref_arrow(&keys));
+    let end = column_count(const_table_ref_arrow((&raw const keys).cast()));
     let mut pos = 0usize;
     while pos != end {
-        let col_key_src = if pos < column_count(const_table_ref_arrow(&it_table)) {
-            spec_get_key(const_table_ref_arrow(&it_table).add(L::Table_m_spec), pos)
+        let col_key_src = if pos < column_count(const_table_ref_arrow((&raw const it_table).cast())) {
+            spec_get_key(const_table_ref_arrow((&raw const it_table).cast()).add(L::Table_m_spec), pos)
         } else {
             NULL_COL_KEY
         };
         if col_key_src != pk_col {
-            let col_name = column_name(const_table_ref_arrow(&table_src), col_key_src);
-            let col_key_dst = column_key(table_ref_arrow(&table_dst), col_name);
+            let col_name = column_name(const_table_ref_arrow((&raw const table_src).cast()), col_key_src);
+            let col_key_dst = column_key(table_ref_arrow((&raw const table_dst).cast()), col_name);
             // m_columns_cache.emplace_back(table_src, col_key_src, table_dst, col_key_dst, m_embedded_tracker)
             emplace_converter(cache, |p| irvc_ctor(p, table_src, col_key_src, table_dst, col_key_dst, tracker));
         }

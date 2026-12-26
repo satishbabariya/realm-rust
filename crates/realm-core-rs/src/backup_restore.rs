@@ -32,6 +32,13 @@ use crate::cxx::{operator_new, operator_new_array};
 use crate::abi::layout as L;
 use crate::cxx::{try_catch_all, StdStringObj};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::file::{
+    file_d1 as file_dtor, file_exists, file_move, file_remove, file_sv_c1 as file_ctor,
+    file_try_remove, get_free_space as file_get_free_space,
+    get_size_static_path as file_get_size_static, last_write_time as file_last_write_time,
+};
+use crate::logger::log_category_set_default_level_threshold_logger as log_category_set_default_level_threshold;
+use crate::time::util_gmtime;
 
 // --- layout ---------------------------------------------------------------------
 
@@ -128,32 +135,10 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
-    #[link_name = "_ZN5realm4util4File6existsERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_exists(path: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util4File15last_write_timeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_last_write_time(path: *const u8) -> i64;
-    #[link_name = "_ZN5realm4util4File6removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_remove(path: *const u8);
-    #[link_name = "_ZN5realm4util4File10try_removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_try_remove(path: *const u8) -> bool;
-    #[link_name = "_ZN5realm4util4File4moveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_"]
-    fn file_move(from: *const u8, to: *const u8);
     #[link_name = "_ZN5realm4util4File4copyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_b"]
     fn file_copy(from: *const u8, to: *const u8, overwrite: bool);
-    #[link_name = "_ZN5realm4util4File14get_free_spaceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_get_free_space(path: *const u8) -> i64;
-    #[link_name = "_ZN5realm4util4File15get_size_staticERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn file_get_size_static(path: *const u8) -> i64;
-    #[link_name = "_ZN5realm4util4FileC1ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
-    fn file_ctor(this: *mut u8, len: usize, data: *const u8, mode: i32);
-    #[link_name = "_ZN5realm4util4FileD1Ev"]
-    fn file_dtor(this: *mut u8);
     #[link_name = "_ZN5realm4util4File9StreambufD2Ev"]
     fn file_streambuf_d2(this: *mut u8);
-    #[link_name = "_ZN5realm4util6gmtimeEl"]
-    fn util_gmtime(ret: *mut u8, t: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm4util11LogCategory27set_default_level_thresholdEPNS0_6LoggerE"]
-    fn log_category_set_default_level_threshold(this: *const u8, logger: *mut u8);
     #[link_name = "_ZNSt6localeC1Ev"]
     fn locale_ctor(this: *mut u8);
     #[link_name = "_ZNSt8ios_baseC2Ev"]

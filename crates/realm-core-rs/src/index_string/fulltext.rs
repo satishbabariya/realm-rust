@@ -8,22 +8,18 @@ use super::modify::{erase_string, insert_with_offset};
 use super::vec::{CVec, LocalVec};
 use super::*;
 use crate::tokenizer::string_set;
+use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
+use crate::tokenizer::{
+    tokenizer_get_all_tokens, tokenizer_get_instance, tokenizer_get_search_tokens,
+};
 
 const SET_SIZE: usize = L::RbTree_SIZE;
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm9Tokenizer12get_instanceEv"]
-    fn tokenizer_get_instance(out: *mut *mut u8) -> *mut *mut u8;
-    #[link_name = "_ZN5realm9Tokenizer14get_all_tokensB5cxx11Ev"]
-    fn tokenizer_get_all_tokens(out: *mut u8, this: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm9Tokenizer17get_search_tokensB5cxx11Ev"]
-    fn tokenizer_get_search_tokens(out: *mut u8, this: *mut u8) -> *mut u8;
     #[link_name = "_ZNK5realm3LstINS_10StringDataEE4sizeEv"]
     fn lst_string_size(this: *const u8) -> usize;
     #[link_name = "_ZNK5realm3LstINS_10StringDataEE3getEm"]
     fn lst_string_get(this: *const u8, ndx: usize) -> StringData;
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_base_init_from_ref(tree: *mut u8, r: usize);
     fn realm_rs_bpt_string_c1(this: *mut u8, alloc: *const u8);
     fn realm_rs_bpt_string_d1(this: *mut u8);
 }

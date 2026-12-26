@@ -42,6 +42,33 @@ use crate::abi::layout as L;
 use crate::array_unsigned as au;
 use crate::cxx::{operator_new, PendingException};
 use core::sync::atomic::{AtomicU64, Ordering};
+use crate::array::get_from_header as array_get_from_header;
+use crate::array_backlink::nullify_fwd_links as array_backlink_nullify_fwd_links;
+use crate::array_mixed::{ctor_complete as array_mixed_c1, get as array_mixed_get};
+use crate::array_string::size as array_string_size;
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::cluster::{
+    cluster_create, cluster_d1, cluster_ensure_general_form, cluster_init, cluster_init_leaf,
+    cluster_node_get_owning_table, cluster_node_size_from_header, cluster_remove_backlinks_keys,
+    cluster_remove_backlinks_links, cluster_upgrade_string_to_enum, iterator_state_clear,
+    iterator_state_init,
+};
+use crate::spec::{
+    is_string_enum_type as spec_is_string_enum_type,
+    upgrade_string_to_enum as spec_upgrade_string_to_enum,
+};
+use crate::table::columns::{
+    links_to_self as table_links_to_self, remove_recursive as table_remove_recursive,
+};
+use crate::table::index::{
+    clear_indexes as table_clear_indexes,
+    erase_from_search_indexes as table_erase_from_search_indexes,
+    update_indexes as table_update_indexes,
+};
+use crate::table::objects::{
+    free_local_id_after_hash_collision as table_free_local_id_after_hash_collision,
+    get_primary_key_column as table_get_primary_key_column,
+};
 
 #[inline(always)]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -176,62 +203,14 @@ extern "C" {
     static INNER_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm11ClusterTreeE"]
     static CLUSTER_TREE_VTABLE: [*const u8; 0];
-
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZN5realm7ClusterD1Ev"]
-    fn cluster_d1(this: *mut u8);
-    #[link_name = "_ZN5realm7Cluster21node_size_from_headerERNS_9AllocatorEPKc"]
-    fn cluster_node_size_from_header(alloc: *const u8, header: *const u8) -> usize;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ClusterNode16get_owning_tableEv"]
-    fn cluster_node_get_owning_table(this: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Array3getEPKcm"]
-    fn array_get_from_header(header: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm7Cluster4initENS_6MemRefE"]
-    fn cluster_init(this: *mut u8, mem: MemRef);
-    #[link_name = "_ZN5realm7Cluster6createEv"]
-    fn cluster_create(this: *mut u8);
-    #[link_name = "_ZN5realm7Cluster19ensure_general_formEv"]
-    fn cluster_ensure_general_form(this: *mut u8);
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
-    #[link_name = "_ZN5realm7Cluster22upgrade_string_to_enumENS_6ColKeyERNS_11ArrayStringE"]
-    fn cluster_upgrade_string_to_enum(this: *mut u8, col: i64, keys: *mut u8);
-    #[link_name = "_ZN5realm7Cluster16remove_backlinksEPKNS_5TableENS_6ObjKeyENS_6ColKeyERKSt6vectorIS4_SaIS4_EERNS_12CascadeStateE"]
-    fn cluster_remove_backlinks_keys(table: *const u8, origin: i64, col: i64, keys: *const u8, state: *mut u8);
-    #[link_name = "_ZN5realm7Cluster16remove_backlinksEPKNS_5TableENS_6ObjKeyENS_6ColKeyERKSt6vectorINS_7ObjLinkESaIS7_EERNS_12CascadeStateE"]
-    fn cluster_remove_backlinks_links(table: *const u8, origin: i64, col: i64, links: *const u8, state: *mut u8);
-    #[link_name = "_ZN5realm11ClusterNode13IteratorState5clearEv"]
-    fn iterator_state_clear(this: *mut u8);
-    #[link_name = "_ZN5realm11ClusterNode13IteratorState4initERNS0_5StateENS_6ObjKeyE"]
-    fn iterator_state_init(this: *mut u8, s: *mut u8, key: i64);
     #[allow(clashing_extern_declarations)]
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_c1(this: *mut u8, t_ptr: u64, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, ndx: usize);
-
-    #[link_name = "_ZN5realm5Table14update_indexesENS_6ObjKeyERKNS_11FieldValuesE"]
-    fn table_update_indexes(this: *mut u8, key: i64, values: *const u8);
-    #[link_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-    fn table_get_primary_key_column(this: *const u8) -> i64;
-    #[link_name = "_ZN5realm5Table13clear_indexesEv"]
-    fn table_clear_indexes(this: *mut u8);
-    #[link_name = "_ZN5realm5Table34free_local_id_after_hash_collisionENS_6ObjKeyE"]
-    fn table_free_local_id_after_hash_collision(this: *mut u8, key: i64);
-    #[link_name = "_ZN5realm5Table25erase_from_search_indexesENS_6ObjKeyE"]
-    fn table_erase_from_search_indexes(this: *mut u8, key: i64);
-    #[link_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-    fn table_remove_recursive(this: *mut u8, state: *mut u8);
-    #[link_name = "_ZNK5realm5Table13links_to_selfENS_6ColKeyE"]
-    fn table_links_to_self(this: *const u8, col: i64) -> bool;
-    #[link_name = "_ZN5realm4Spec22upgrade_string_to_enumEmm"]
-    fn spec_upgrade_string_to_enum(this: *mut u8, spec_ndx: usize, keys_ref: usize);
-    #[link_name = "_ZNK5realm4Spec19is_string_enum_typeEm"]
-    fn spec_is_string_enum_type(this: *const u8, spec_ndx: usize) -> bool;
 
     #[link_name = "_ZN5realm11ArrayStringC1ERNS_9AllocatorE"]
     fn array_string_c1(this: *mut u8, alloc: *const u8);
@@ -240,22 +219,14 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm11ArrayString6createEv"]
     fn array_string_create(this: *mut u8);
     #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ArrayString4sizeEv"]
-    fn array_string_size(this: *const u8) -> usize;
-    #[allow(clashing_extern_declarations)]
     #[link_name = "_ZNK5realm11ArrayString3getEm"]
     fn array_string_get(this: *const u8, ndx: usize) -> StrData;
     #[link_name = "_ZN5realm11ArrayString11lower_boundENS_10StringDataE"]
     fn array_string_lower_bound(this: *mut u8, data: *const u8, size: usize) -> usize;
     #[link_name = "_ZN5realm11ArrayString6insertEmNS_10StringDataE"]
     fn array_string_insert(this: *mut u8, ndx: usize, data: *const u8, size: usize);
-
-    #[link_name = "_ZN5realm10ArrayMixedC1ERNS_9AllocatorE"]
-    fn array_mixed_c1(this: *mut u8, alloc: *const u8);
     #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
     fn array_mixed_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm10ArrayMixed3getEm"]
-    fn array_mixed_get(ret: *mut MixedVal, this: *const u8, ndx: usize) -> *mut MixedVal;
     #[link_name = "_ZN5realm12ArrayIntegerD1Ev"]
     fn array_integer_d1(this: *mut u8);
     #[link_name = "_ZN5realm8ArrayKeyD1Ev"]
@@ -265,11 +236,6 @@ extern "C-unwind" {
     fn array_typed_link_d1(this: *mut u8);
     #[link_name = "_ZN5realm13ArrayBacklinkD1Ev"]
     fn array_backlink_d1(this: *mut u8);
-    #[link_name = "_ZN5realm13ArrayBacklink17nullify_fwd_linksEmRNS_12CascadeStateE"]
-    fn array_backlink_nullify_fwd_links(this: *mut u8, ndx: usize, state: *mut u8);
-
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r#ref: usize);
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
     #[link_name = "realm_rs_cl_bpt_objlink_d1"]
@@ -552,7 +518,7 @@ impl StackNode {
 impl Drop for StackNode {
     fn drop(&mut self) {
         if self.kind == 1 {
-            unsafe { cluster_d1(self.buf.as_mut_ptr().cast()) }
+            cluster_d1(self.buf.as_mut_ptr().cast());
         }
     }
 }
@@ -1603,7 +1569,7 @@ pub unsafe extern "C-unwind" fn tree_insert(ret: *mut u8, this: *mut u8, k: i64,
     let sp = state.as_mut_ptr().cast::<u8>();
     tree_insert_fast(this, k, init_values, sp);
     let owner = ct_owner(this);
-    table_update_indexes(owner, k, init_values);
+    table_update_indexes(owner, k, init_values.cast());
 
     bump_content_version(this);
     bump_storage_version(this);

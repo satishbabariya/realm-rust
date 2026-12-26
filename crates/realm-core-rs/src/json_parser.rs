@@ -18,6 +18,7 @@
 //! trailing lone backslash is dropped. Its `REALM_ASSERT`s are compiled out.
 
 use core::cell::UnsafeCell;
+use crate::terminate::terminate as util_terminate;
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -41,11 +42,6 @@ extern "C" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
     fn isxdigit(c: i32) -> i32;
-}
-
-extern "C" {
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 const JSON_PARSER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/json_parser.cpp\0");

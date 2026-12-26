@@ -30,6 +30,7 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_new, operator_new_array, PendingException, StdStringObj};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::cell::UnsafeCell;
+use crate::terminate::terminate as util_terminate;
 
 const _: () = assert!(
     L::CompressMemoryArena_SIZE == 32
@@ -125,8 +126,6 @@ extern "C" {
     fn error_category_equivalent_condition();
     #[link_name = "_ZNKSt3_V214error_category10equivalentERKSt10error_codei"]
     fn error_category_equivalent_code();
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn util_terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
     #[link_name = "_ZdaPv"]

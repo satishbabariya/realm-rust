@@ -8,6 +8,14 @@ use super::rtti::Slot;
 use super::*;
 use crate::cluster::leaf::Leaf;
 use crate::link_translator as lt;
+use crate::collection::virtual2real_vec as virtual2real;
+use crate::dictionary::get_key as dictionary_get_key;
+use crate::lst::links::lnklst_replace_link;
+use crate::lst::mixed::find_first as lst_mixed_find_first;
+use crate::object_converter::process_pending as eoc_process_pending;
+use crate::query::inline::table_view_d1;
+use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_deref as tref_deref};
+use crate::table_view::table_view_do_sync;
 
 // Replication vtable slots.
 const R_SET_ERASE: usize = 0x88;
@@ -74,10 +82,6 @@ extern "C-unwind" {
     fn lst_objkey_set(this: *mut u8, ndx: usize, key: i64) -> i64;
     #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
     fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZN5realm6LnkLst12replace_linkENS_6ObjKeyES1_"]
-    fn lnklst_replace_link(this: *mut u8, old: i64, new: i64);
-    #[link_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-    fn virtual2real(v: *const u8, ndx: usize) -> usize;
     #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE4findES1_"]
     fn set_objkey_find(this: *const u8, key: i64) -> usize;
     #[link_name = "_ZN5realm3SetINS_6ObjKeyEE5eraseES1_"]
@@ -94,8 +98,6 @@ extern "C-unwind" {
     fn lst_mixed_nullify(this: *mut u8, key: i64, table: u64) -> bool;
     #[link_name = "_ZN5realm3LstINS_5MixedEE12replace_linkENS_7ObjLinkES3_"]
     fn lst_mixed_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE10find_firstERKS1_"]
-    fn lst_mixed_find_first(this: *const u8, v: *const Mixed) -> usize;
     #[link_name = "_ZN5realm3LstINS_5MixedEE6insertEmS1_"]
     fn lst_mixed_insert(this: *mut u8, ndx: usize, v: Mixed);
     #[link_name = "_ZN5realm10Dictionary7nullifyENS_7ObjLinkE"]
@@ -104,26 +106,14 @@ extern "C-unwind" {
     fn dictionary_replace_link(this: *mut u8, ok: i64, ot: u64, nk: i64, nt: u64) -> bool;
     #[link_name = "_ZNK5realm10Dictionary8find_anyENS_5MixedE"]
     fn dictionary_find_any(this: *const u8, v: Mixed) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
-    fn dictionary_get_key(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
     #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
     fn dictionary_insert(ret: *mut u8, this: *mut u8, key: Mixed, value: Mixed) -> *mut u8;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> StringData;
     #[link_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]
     fn eoc_track(this: *mut u8, src: *const Obj, dst: *const Obj);
-    #[link_name = "_ZN5realm10converters23EmbeddedObjectConverter15process_pendingEv"]
-    fn eoc_process_pending(this: *mut u8);
-    #[link_name = "_ZN5realm9TableView7do_syncEv"]
-    fn table_view_do_sync(this: *mut u8);
-    #[link_name = "_ZN5realm9TableViewD1Ev"]
-    fn table_view_d1(this: *mut u8);
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
-    #[link_name = "_ZNK5realm8TableRefdeEv"]
-    fn tref_deref(t: *const TRef) -> *mut u8;
-    #[link_name = "_ZNK5realm13ConstTableRefptEv"]
-    fn const_tref_arrow(t: *const TRef) -> *mut u8;
 }
 extern "C" {
     #[link_name = "_ZTVN5realm9TableViewE"]
@@ -251,7 +241,7 @@ pub unsafe extern "C-unwind" fn get_all_backlinks(ret: *mut [*mut i64; 3], this:
 pub unsafe extern "C-unwind" fn has_backlinks(this: *const Obj, only_strong: u32) -> bool {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let only_strong: bool = only_strong as u8 != 0;
-    let target_table = tref_deref(&(*this).table);
+    let target_table = tref_deref((&raw const (*this).table).cast());
     if only_strong && !table_is_embedded(target_table) {
         return false;
     }
@@ -301,14 +291,14 @@ pub(crate) unsafe fn set_backlink(o: *mut Obj, col: i64, new_link: ObjLink) {
     let target_table = group_get_table(table_get_parent_group(tarrow(o)), new_link.table_key());
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
-        let bl = table_find_or_add_backlink_column(tref_arrow(&target_table), col, table_key(tarrow(o)));
+        let bl = table_find_or_add_backlink_column(tref_arrow((&raw const target_table).cast()), col, table_key(tarrow(o)));
         update_if_needed(o);
         bl
     } else {
         table_get_opposite_column(tarrow(o), col)
     };
     let key = new_link.key;
-    let tt = tref_arrow(&target_table);
+    let tt = tref_arrow((&raw const target_table).cast());
     let mut target_obj = if key_unresolved(key) {
         tree_try_get_obj(table_tombstones(tt), key)
     } else {
@@ -346,16 +336,16 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     let target_table = target_obj.table;
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
-        table_find_or_add_backlink_column(tref_arrow(&target_table), col, table_key(tarrow(o)))
+        table_find_or_add_backlink_column(tref_arrow((&raw const target_table).cast()), col, table_key(tarrow(o)))
     } else {
         table_get_opposite_column(tarrow(o), col)
     };
-    let strong_links = table_is_embedded(tref_arrow(&target_table));
+    let strong_links = table_is_embedded(tref_arrow((&raw const target_table).cast()));
     let is_unres = key_unresolved(old_key);
     let last_removed = remove_one_backlink(&mut target_obj, bl, (*o).key);
     if is_unres {
         if last_removed && !has_backlinks(&target_obj, (false) as u32) {
-            cluster_tree_erase(table_tombstones(tref_arrow(&target_table)), old_key, state);
+            cluster_tree_erase(table_tombstones(tref_arrow((&raw const target_table).cast())), old_key, state);
         }
     } else {
         let mut b: crate::cluster::ObjBuf = core::mem::transmute(target_obj);
@@ -379,13 +369,13 @@ pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj
     *fld::<u8>(ret, 0x170) = 1;
     let g = Guard(Some(|| table_view_d1(ret)));
     let tr = ret.add(L::TableView_m_table).cast::<TRef>();
-    if tref_bool(tr) {
-        let cv = allocator_get_content_version(const_tref_arrow(tr));
-        let tk = table_key(const_tref_arrow(tr));
+    if tref_bool(tr.cast()) {
+        let cv = allocator_get_content_version(const_tref_arrow(tr.cast()).cast_mut());
+        let tk = table_key(const_tref_arrow(tr.cast()));
         seen_versions_push(ret.add(L::TableView_m_last_seen_versions), tk, cv);
         let ot = (*this).table;
-        let cv2 = allocator_get_content_version(tref_arrow(&ot));
-        let tk2 = table_key(tref_arrow(&ot));
+        let cv2 = allocator_get_content_version(tref_arrow((&raw const ot).cast()));
+        let tk2 = table_key(tref_arrow((&raw const ot).cast()));
         seen_versions_push(ret.add(L::TableView_m_last_seen_versions), tk2, cv2);
     }
     table_view_do_sync(ret);
@@ -763,7 +753,7 @@ pub unsafe extern "C-unwind" fn assign_pk_and_backlinks(this: *mut Obj, other: *
         while p != backlinks[1] {
             let bl = *p;
             p = p.add(1);
-            let linking_obj = table_get_object(tref_arrow(&tt), bl);
+            let linking_obj = table_get_object(tref_arrow((&raw const tt).cast()), bl);
             let mut r = Translator::new(&rtti::LINK_REPLACER_VTABLE, linking_obj, c, LrState { dest_orig: other, dest_replace: this });
             r.run();
         }
@@ -794,8 +784,8 @@ pub(crate) unsafe extern "C-unwind" fn em_on_list_of_links(this: *mut u8, list: 
     let owner = lst.add(0x30).cast::<Obj>();
     let col = *fld::<i64>(lst, 0x88);
     let target = get_target_table(owner, col);
-    if table_is_embedded(tref_arrow(&target)) && value != NULL_KEY {
-        let class_name = table_get_class_name(tref_arrow(&(*owner).table));
+    if table_is_embedded(tref_arrow((&raw const target).cast())) && value != NULL_KEY {
+        let class_name = table_get_class_name(tref_arrow((&raw const (*owner).table).cast()));
         let prop = collection_base_get_property_name(list);
         throw_illegal_operation_fmt(
             c"Cannot insert an already managed object into list of embedded objects '%1.%2'",
@@ -829,7 +819,7 @@ pub(crate) unsafe extern "C-unwind" fn em_on_set_of_mixed(this: *mut u8, set: *m
 pub(crate) unsafe extern "C-unwind" fn em_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<EmState>(this);
     let v = mixed_link(t.extra.dest_orig.link());
-    let n = lst_mixed_find_first(list, &v);
+    let n = lst_mixed_find_first(list, (&raw const v).cast());
     lst_mixed_insert(list, n, mixed_link(t.extra.dest_replace.link()));
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_mixed_property(this: *mut u8, col: i64) {
@@ -869,7 +859,7 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
             let fv = [0usize; 3];
             table_create_object(&mut obj, tarrow(this), NULL_KEY, fv.as_ptr().cast());
             eoc_track(tracker_p, this, &obj);
-            let linking_obj = table_get_object(tref_arrow(&opposite_table), backlink);
+            let linking_obj = table_get_object(tref_arrow((&raw const opposite_table).cast()), backlink);
             let mut m = Translator::new(
                 &rtti::EMBEDDED_MIGRATOR_VTABLE,
                 linking_obj,
@@ -878,7 +868,7 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
             );
             m.run();
         }
-        eoc_process_pending(tracker_p);
+        eoc_process_pending(tracker_p.cast());
         false
     });
 }

@@ -20,6 +20,14 @@
 use crate::abi::layout as L;
 use crate::cxx::{PendingException, StdStringObj};
 use crate::unicode::std_string_dispose;
+use crate::collection::collection_d2;
+pub(crate) use crate::collection_parent::{check_column_type_objkey, collection_parent_d2};
+pub(crate) use crate::dictionary::d1 as dictionary_d1;
+pub(crate) use crate::exceptions::invalid_argument_c1;
+pub(crate) use crate::lst::mixed::lst_mixed_d1;
+use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::obj_list::obj_list_d2;
 
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 const _: () = assert!(L::Obj_SIZE == 0x40);
@@ -140,26 +148,6 @@ extern "C-unwind" {
     pub(crate) fn cbi_set_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEED2Ev"]
     pub(crate) fn cbi_set_d2(this: *mut u8);
-    #[link_name = "_ZN5realm17check_column_typeINS_6ObjKeyEEEvNS_6ColKeyE"]
-    pub(crate) fn check_column_type_objkey(col: i64);
-    #[link_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-    fn obj_build_index(obj: *const u8, col: i64) -> u64;
-    #[link_name = "_ZNK5realm3Obj9get_allocEv"]
-    fn obj_get_alloc(obj: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    pub(crate) fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZN5realm3LstINS_5MixedEED1Ev"]
-    pub(crate) fn lst_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm16CollectionParentD2Ev"]
-    pub(crate) fn collection_parent_d2(this: *mut u8);
-    #[link_name = "_ZN5realm10CollectionD2Ev"]
-    fn collection_d2(this: *mut u8);
-    #[link_name = "_ZN5realm7ObjListD2Ev"]
-    fn obj_list_d2(this: *mut u8);
-    #[link_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    pub(crate) fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, msg: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
@@ -283,7 +271,7 @@ pub unsafe extern "C-unwind" fn run(this: *mut u8) {
     } else if col & COL_ATTR_DICTIONARY != 0 {
         let mut buf = [0u64; DICTIONARY_SIZE / 8];
         let d = buf.as_mut_ptr().cast::<u8>();
-        obj_get_dictionary(d, obj, col);
+        obj_get_dictionary(d, obj.cast(), col);
         let g = Cleanup(Some(|| dictionary_d1(d)));
         let f: OnCollection = core::mem::transmute(vfn(this, ON_DICTIONARY));
         f(this, d);
@@ -355,9 +343,9 @@ pub(crate) unsafe fn with_lst_mixed(obj: *const u8, col: i64, body: impl FnOnce(
     core::ptr::copy_nonoverlapping(obj, p.add(LST_OBJ), OBJ_COPY_BYTES);
     *fld::<*mut u8>(p, LST_PARENT) = p.add(LST_OCP);
     let g = Cleanup(Some(|| lst_mixed_d1(p)));
-    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj, col);
+    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj.cast(), col);
     if obj_truthy(obj) {
-        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj);
+        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj.cast());
     }
     body(p);
     g.run();

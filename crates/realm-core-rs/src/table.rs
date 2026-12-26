@@ -45,6 +45,10 @@ use crate::array_string_short::StringData;
 use crate::cxx::{operator_delete, operator_new};
 use crate::obj::{Obj, TRef};
 use crate::to_string::{ostream_insert, Ostream};
+pub(crate) use crate::array_string_short::set as array_string_short_set;
+pub(crate) use crate::cluster_tree::{tree_c1 as cluster_tree_c1, tree_d1 as cluster_tree_d1};
+pub(crate) use crate::query::inline::table_check_column as check_column;
+use crate::spec::spec_d1;
 
 pub(crate) mod aggregates;
 pub(crate) mod columns;
@@ -276,14 +280,6 @@ pub(crate) unsafe fn spec_column_attr(t: *const u8, spec_ndx: usize) -> u32 {
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table12check_columnENS_6ColKeyE"]
-    pub(crate) fn check_column(t: *const u8, ck: i64);
-    #[link_name = "_ZN5realm16ArrayStringShort3setEmNS_10StringDataE"]
-    pub(crate) fn array_string_short_set(a: *mut u8, ndx: usize, v: StringData);
-    #[link_name = "_ZN5realm11ClusterTreeC1EPNS_5TableERNS_9AllocatorEm"]
-    pub(crate) fn cluster_tree_c1(ct: *mut u8, owner: *mut u8, alloc: *mut u8, top_position: usize);
-    #[link_name = "_ZN5realm11ClusterTreeD1Ev"]
-    pub(crate) fn cluster_tree_d1(ct: *mut u8);
     #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
     pub(crate) fn allocator_get_instance_version(a: *mut u8) -> u64;
 }
@@ -451,11 +447,6 @@ pub unsafe extern "C-unwind" fn table_c1(t: *mut u8, repl: *const *mut u8, a: *m
     wr::<u32>(t, OPPOSITE_COLUMN + 0x30, TOP_OPPOSITE_COLUMN as u32);
     wr::<[u64; 9]>(t, LEAF_NDX2COLKEY, [0; 9]);
     wr::<u32>(t, COOKIE, COOKIE_CREATED);
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4SpecD1Ev"]
-    fn spec_d1(s: *mut u8);
 }
 
 /// `delete p` through the virtual deleting destructor (vtable slot 1).

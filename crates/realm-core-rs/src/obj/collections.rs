@@ -6,6 +6,10 @@
 use super::*;
 use crate::db::SharedPtr;
 use crate::link_translator as lt;
+use crate::dictionary::{get_any as dictionary_get_any, get_key as dictionary_get_key};
+use crate::dictionary::links::dlv_c1_dict as dlv_c1;
+use crate::dictionary::nested::find_index as dictionary_find_index;
+use crate::lst::mixed::{do_get_c as lst_mixed_do_get, find_index as lst_mixed_find_index};
 
 pub(crate) const LST_MIXED_SIZE: usize = 0xe0;
 pub(crate) const SET_MIXED_SIZE: usize = 0xc0;
@@ -67,20 +71,8 @@ extern "C-unwind" {
     fn cp_get_setbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8;
     #[link_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
     fn cp_get_collection_ptr(ret: *mut [*mut u8; 2], col: i64, level: u8) -> *mut [*mut u8; 2];
-    #[link_name = "_ZN5realm20DictionaryLinkValuesC1ERKNS_10DictionaryE"]
-    fn dlv_c1(this: *mut u8, dict: *const u8);
     #[link_name = "_ZNK5realm10Dictionary3getENS_5MixedE"]
     fn dictionary_get(ret: *mut Mixed, this: *const u8, key: Mixed) -> *mut Mixed;
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE10find_indexERKNS_11StableIndexE"]
-    fn lst_mixed_find_index(this: *const u8, si: *const u64) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary10find_indexERKNS_11StableIndexE"]
-    fn dictionary_find_index(this: *const u8, si: *const u64) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary7get_anyEm"]
-    fn dictionary_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
-    fn dictionary_get_key(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm3LstINS_5MixedEE6do_getEmPKc"]
-    fn lst_mixed_do_get(ret: *mut Mixed, this: *const u8, ndx: usize, msg: *const u8) -> *mut Mixed;
 }
 extern "C" {
     #[link_name = "__dynamic_cast"]
@@ -199,7 +191,7 @@ pub(crate) unsafe fn set_owner_inline(p: *mut u8, obj: *const Obj, col: i64) {
     *fld::<*mut u8>(p, CB_PARENT) = p.add(CB_OCP);
     *fld::<u64>(p, CB_INDEX) = build_index(obj, col);
     if (*obj).truthy() {
-        *fld::<*mut u8>(p, CB_ALLOC) = tref_arrow(&(*obj).table);
+        *fld::<*mut u8>(p, CB_ALLOC) = tref_arrow((&raw const (*obj).table).cast());
     }
 }
 
@@ -264,7 +256,7 @@ pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t
     (*o).row = 0;
     (*o).valid = true;
     let g = Guard(Some(|| lt::collection_parent_d2(this)));
-    let t = tref_arrow(&(*o).table);
+    let t = tref_arrow((&raw const (*o).table).cast());
     (*o).storage_version = storage_version(t);
     *fld::<usize>(this, L::DummyParent_m_ref) = r;
     g.disarm();
@@ -508,7 +500,7 @@ pub unsafe extern "C-unwind" fn get_collection_by_stable_path(ret: *mut [*mut u8
             let l = as_lst_mixed(c);
             let ndx = lst_mixed_find_index(l, index);
             if ndx != usize::MAX {
-                lst_mixed_do_get(&mut r, l, ndx, c"get()".as_ptr().cast());
+                lst_mixed_do_get((&raw mut r).cast(), l, ndx, c"get()".as_ptr().cast());
                 pe.set_index(ndx);
             }
         } else {
