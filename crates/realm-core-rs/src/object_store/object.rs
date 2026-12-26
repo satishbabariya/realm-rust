@@ -37,6 +37,7 @@ use crate::object_store::shared_realm::{
 };
 use crate::table::objects::set_primary_key_column as table_set_primary_key_column;
 use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow};
+use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 
 core::arch::global_asm!(include_str!("object_rtti.s"), options(att_syntax));
 
@@ -108,8 +109,6 @@ extern "C-unwind" {
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(what: *const u8) -> !;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
-    fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
     fn __cxa_allocate_exception(size: usize) -> *mut u8;
     fn __cxa_throw(obj: *mut u8, ti: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> !;
 }
@@ -925,7 +924,7 @@ unsafe fn create_notifier(this: *mut u8) {
 
     let mut arg = SpTemp([0, 0]);
     sp_copy(&mut arg.0, h);
-    realm_coordinator_register_notifier(&mut arg.0);
+    realm_coordinator_register_notifier((&raw mut arg.0).cast());
 }
 
 /// `NotificationToken Object::add_notification_callback(CollectionChangeCallback, std::optional<KeyPathArray>) &`.

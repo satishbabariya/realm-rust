@@ -20,10 +20,10 @@
 //! templates), `results/ops.rs` (sort, distinct, filter, snapshot, freeze,
 //! notifications) and `results/aggregate.rs`.
 
-mod access;
-mod aggregate;
-mod core_impl;
-mod ops;
+pub(crate) mod access;
+pub(crate) mod aggregate;
+pub(crate) mod core_impl;
+pub(crate) mod ops;
 
 pub(crate) use core_impl::*;
 pub(crate) use access::results_size;

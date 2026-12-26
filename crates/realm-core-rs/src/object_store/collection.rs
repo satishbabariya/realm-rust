@@ -34,6 +34,14 @@ use crate::object_store::shared_realm::{
     verify_thread as realm_verify_thread,
 };
 use crate::query::q::query_d1 as query_dtor;
+use crate::object_store::results::aggregate::{
+    results_average, results_max, results_min, results_sum,
+};
+use crate::object_store::results::core_impl::results_d1 as results_dtor;
+use crate::object_store::results::ops::{
+    results_snapshot_rvalue as results_snapshot, results_sort_keypaths,
+};
+use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 
 core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 
@@ -134,24 +142,8 @@ extern "C-unwind" {
     fn object_schema_from_core_type(col: i64) -> u32;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(t: *const u8) -> StrRet;
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
-    fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
     #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
     fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
-    #[link_name = "_ZN5realm7ResultsD1Ev"]
-    fn results_dtor(this: *mut u8);
-    #[link_name = "_ZNK5realm7Results4sortERKSt6vectorISt4pairINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbESaIS9_EE"]
-    fn results_sort_keypaths(ret: *mut u8, this: *const u8, keypaths: *const u8) -> *mut u8;
-    #[link_name = "_ZNO5realm7Results8snapshotEv"]
-    fn results_snapshot(ret: *mut u8, this: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm7Results3maxENS_6ColKeyE"]
-    fn results_max(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm7Results3minENS_6ColKeyE"]
-    fn results_min(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm7Results3sumENS_6ColKeyE"]
-    fn results_sum(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm7Results7averageENS_6ColKeyE"]
-    fn results_average(ret: *mut u8, this: *mut u8, col: i64) -> *mut u8;
 }
 extern "C" {
     #[link_name = "_ZTVN5realm12object_store10CollectionE"]
@@ -854,7 +846,7 @@ impl Drop for ResultsTemp {
 pub unsafe extern "C-unwind" fn collection_sort_keypaths(ret: *mut u8, this: *const u8, keypaths: *const u8) -> *mut u8 {
     let mut r = ResultsTemp::new();
     let rp = r.fill(this);
-    results_sort_keypaths(ret, rp, keypaths);
+    results_sort_keypaths(ret, rp, keypaths.cast());
     ret
 }
 
@@ -870,7 +862,7 @@ pub unsafe extern "C-unwind" fn collection_snapshot(ret: *mut u8, this: *const u
 pub unsafe extern "C-unwind" fn collection_max(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
     let mut r = ResultsTemp::new();
     let rp = r.fill(this);
-    results_max(ret, rp, col);
+    results_max(ret.cast(), rp, col);
     ret
 }
 
@@ -878,7 +870,7 @@ pub unsafe extern "C-unwind" fn collection_max(ret: *mut u8, this: *const u8, co
 pub unsafe extern "C-unwind" fn collection_min(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
     let mut r = ResultsTemp::new();
     let rp = r.fill(this);
-    results_min(ret, rp, col);
+    results_min(ret.cast(), rp, col);
     ret
 }
 
@@ -886,7 +878,7 @@ pub unsafe extern "C-unwind" fn collection_min(ret: *mut u8, this: *const u8, co
 pub unsafe extern "C-unwind" fn collection_average(ret: *mut u8, this: *const u8, col: i64) -> *mut u8 {
     let mut r = ResultsTemp::new();
     let rp = r.fill(this);
-    results_average(ret, rp, col);
+    results_average(ret.cast(), rp, col);
     ret
 }
 
@@ -937,7 +929,7 @@ unsafe fn create_notifier(this: *mut u8) {
 
     let mut arg = SpTemp([0, 0]);
     sp_copy(&mut arg.0, h);
-    realm_coordinator_register_notifier(&mut arg.0);
+    realm_coordinator_register_notifier((&raw mut arg.0).cast());
 }
 
 /// `NotificationToken add_notification_callback(CollectionChangeCallback, std::optional<KeyPathArray>) &`:

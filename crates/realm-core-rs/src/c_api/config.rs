@@ -39,6 +39,7 @@ use crate::object_store::schema::{
 };
 use crate::object_store::shared_realm::realm_config_needs_file_format_upgrade as config_needs_file_format_upgrade;
 use crate::terminate::terminate as util_terminate;
+use crate::object_store::shared_realm::config::realm_config_d2 as realm_config_base_d2;
 
 core::arch::global_asm!(include_str!("config_rtti.s"), options(att_syntax));
 // The crate references 263 header-inline members (collection templates,
@@ -91,8 +92,6 @@ type Manager = unsafe extern "C" fn(*mut u8, *const u8, i32) -> bool;
 
 #[allow(improper_ctypes)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11RealmConfigD2Ev"]
-    fn realm_config_base_d2(this: *mut u8);
     #[link_name = "_ZN5realm12RuntimeErrorD2Ev"]
     fn runtime_error_d2(this: *mut u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]

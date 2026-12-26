@@ -24,7 +24,7 @@
 //! `.init_array` entry runs before every C++ initializer of the hybrid, so it
 //! runs there (the startup heap history reaches files, see `logger.rs`).
 
-mod notify;
+pub(crate) mod notify;
 
 use super::config::{config_copy, config_copy_assign, config_destroy, config_move, function_destroy, function_move, string_move};
 use super::*;
@@ -52,6 +52,11 @@ use crate::object_store::weak_realm_notifier::{
 };
 use crate::terminate::terminate;
 use crate::transaction::commit as transaction_commit;
+use crate::db::async_helper::{
+    db_async_request_write_mutex, db_create, db_create_buffer,
+    db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
+};
+use crate::db::txn::{db_start_frozen, db_start_read, db_start_write};
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -169,29 +174,12 @@ extern "C-unwind" {
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReferenceC1ISt10shared_ptrINS_5RealmEEEERKT_"]
     fn tsr_from_realm(this: *mut u8, realm: *const Sp);
-
-    #[link_name = "_ZN5realm2DB6createENS_10BinaryDataEb"]
-    fn db_create_buffer(ret: *mut Sp, data: *const u8, size: usize, take_ownership: u32) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB6createERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-    fn db_create(ret: *mut Sp, path: *const u8, options: *const u8) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_9DBOptionsE"]
-    fn db_create_history_path(ret: *mut Sp, history: *mut *mut u8, path: *const u8, options: *const u8) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB6createESt10unique_ptrINS_11ReplicationESt14default_deleteIS2_EERKNS_9DBOptionsE"]
-    fn db_create_history(ret: *mut Sp, history: *mut *mut u8, options: *const u8) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB10start_readENS_9VersionIDE"]
-    fn db_start_read(ret: *mut Sp, db: *mut u8, version: u64, index: u64) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB12start_frozenENS_9VersionIDE"]
-    fn db_start_frozen(ret: *mut Sp, db: *mut u8, version: u64, index: u64) -> *mut Sp;
-    #[link_name = "_ZN5realm2DB11start_writeEb"]
-    fn db_start_write(ret: *mut Sp, db: *mut u8, nonblocking: u32) -> *mut Sp;
     #[link_name = "_ZN5realm2DB7compactEbSt8optionalIPKcE"]
     fn db_compact(db: *mut u8, bump_version_number: u32, key: *const u8, key_set: u32) -> bool;
     #[link_name = "_ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKc"]
     fn db_write_copy(db: *mut u8, path_len: usize, path: *const u8, key: *const u8);
     #[link_name = "_ZN5realm2DB5closeEb"]
     fn db_close(db: *mut u8, allow_open_read_transactions: u32);
-    #[link_name = "_ZN5realm2DB25async_request_write_mutexERSt10shared_ptrINS_11TransactionEEONS_4util14UniqueFunctionIFvvEEE"]
-    fn db_async_request_write_mutex(db: *mut u8, tr: *mut Sp, when_acquired: *mut *mut u8);
 
     #[link_name = "_ZN5realm5Realm13update_schemaENS_6SchemaEmSt8functionIFvSt10shared_ptrIS0_ES4_RS1_EES2_IFvS4_EEb"]
     fn realm_update_schema(this: *mut u8, schema: *mut u8, version: u64, migration: *mut u8, init: *mut u8, in_transaction: u32);

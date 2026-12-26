@@ -15,7 +15,7 @@
 pub(crate) mod elem;
 pub(crate) mod geo;
 pub(crate) mod geo_cmp;
-mod exports;
+pub(crate) mod exports;
 pub(crate) mod compare;
 pub(crate) mod sub;
 pub(crate) mod value;

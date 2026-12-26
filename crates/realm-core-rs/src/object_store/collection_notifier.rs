@@ -45,6 +45,8 @@ use crate::object_store::shared_realm::{
     transaction_ref as realm_transaction_ref, verify_thread as realm_verify_thread,
 };
 use crate::transaction::duplicate as transaction_duplicate;
+use crate::object_store::shared_realm::coordinator::wake_up_notifier_worker;
+use crate::object_store::shared_realm::coordinator::notify::package_notifiers;
 
 core::arch::global_asm!(include_str!("collection_notifier_rtti.s"), options(att_syntax));
 
@@ -159,11 +161,6 @@ extern "C-unwind" {
     fn ckpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
     #[link_name = "_ZN5realm5_impl26ObjectKeyPathChangeCheckerC1ERKNS0_21TransactionChangeInfoERKNS_5TableERKSt6vectorINS0_17DeepChangeChecker12RelatedTableESaISA_EERKS8_IS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISI_EESaISK_EEb"]
     fn okpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
-
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator23wake_up_notifier_workerEv"]
-    fn wake_up_notifier_worker(coordinator: *mut u8);
-    #[link_name = "_ZN5realm5_impl16RealmCoordinator17package_notifiersERSt6vectorISt10shared_ptrINS0_18CollectionNotifierEESaIS5_EEm"]
-    fn package_notifiers(ret: *mut [usize; 2], coordinator: *mut u8, notifiers: *mut u8, version: u64) -> *mut [usize; 2];
 
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
@@ -1463,7 +1460,7 @@ pub unsafe extern "C-unwind" fn notifier_package_package_and_wait(this: *mut u8,
         return;
     }
     let mut tr = [0usize; 2];
-    package_notifiers(&mut tr, coordinator, notifiers, target_version);
+    package_notifiers((&raw mut tr).cast(), coordinator, notifiers, target_version);
     sp_move_assign(f(this, NP_PIN), &mut tr);
     sp_destroy(&mut tr);
     let pin = *f::<*const u8>(this, NP_PIN);

@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::parser::driver::linkage::string_m_assign;
 
 /// `std::function` at `off`: functor storage (16 bytes), manager, invoker.
 const F_MANAGER: usize = 0x10;
@@ -237,14 +238,6 @@ pub unsafe extern "C-unwind" fn realm_config_d1(this: *mut u8) {
 #[export_name = "_ZN5realm11RealmConfigD2Ev"]
 pub unsafe extern "C-unwind" fn realm_config_d2(this: *mut u8) {
     config_destroy(this)
-}
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    /// `std::string::_M_assign(const std::string&)` (libstdc++'s explicit
-    /// instantiation; the inline copy assignment is this call).
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_"]
-    fn string_m_assign(this: *mut u8, other: *const u8);
 }
 
 /// `std::vector<char>::operator=(const vector&)`
