@@ -45,6 +45,8 @@ use crate::object_store::results::core_impl::{
 use crate::object_store::results::ops::{
     results_add_notification_callback, results_freeze, results_snapshot as results_snapshot_const,
 };
+use crate::obj::get_t_string as obj_get_string;
+use crate::object_store::results::access::results_get_table;
 
 // ---------------------------------------------------------------------------
 // Layouts
@@ -136,21 +138,11 @@ struct Path {
 const _: () = assert!(core::mem::size_of::<Path>() == 16);
 
 /// `StringData` / `BinaryData` returned in registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Sd {
-    data: *const u8,
-    size: usize,
-}
+use crate::types::StringData as Sd;
 const _: () = assert!(core::mem::size_of::<Sd>() == 16);
 
 /// `ConstTableRef` returned in registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct TRef {
-    p: usize,
-    v: usize,
-}
+use crate::types::TableRef as TRef;
 const _: () = assert!(core::mem::size_of::<TRef>() == L::TableRef_SIZE);
 
 /// `std::optional<KeyPathArray>`: the vector, then the engaged flag.
@@ -181,14 +173,10 @@ const N_VALUE: usize = 0x20;
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm7Results9get_tableEv"]
-    fn results_get_table(this: *const u8) -> TRef;
     #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
     fn table_get_column_key(t: *const u8, data: *const u8, size: usize) -> i64;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj3getINS_10StringDataEEET_NS_6ColKeyE"]
-    fn obj_get_string(obj: *const u8, col: i64) -> Sd;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZNSt8__detail15_List_node_base7_M_hookEPS0_"]

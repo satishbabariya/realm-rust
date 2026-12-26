@@ -35,13 +35,9 @@ use crate::query_engine::expression_node_c1;
 use crate::query_engine::strings::string_node_equal_c1 as string_node_equal_list_c1;
 use crate::query_expression::link_map::link_map_copy_c1 as link_map_copy;
 use crate::table::index::get_string_index as table_get_string_index;
+use crate::query_engine::strings::string_node_fulltext_c1;
+use crate::table::columns::get_link_target as table_get_link_target;
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
-    #[link_name = "_ZN5realm18StringNodeFulltextC1ENS_10StringDataENS_6ColKeyESt10unique_ptrINS_7LinkMapESt14default_deleteIS4_EE"]
-    fn string_node_fulltext_c1(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8);
-}
 extern "C" {
     #[link_name = "_ZTIN5realm10LogicErrorE"]
     static TYPEINFO_LOGIC_ERROR: u8;
@@ -542,7 +538,7 @@ pub(crate) unsafe fn make_condition_node(t: *const u8, col: i64, c: C, v: V) -> 
                 if m.m_type == MT_LINK {
                     key = m.w[0] as i64;
                 } else if m.m_type == MT_TYPED_LINK {
-                    let target = table_get_link_target(t, col);
+                    let target = table_get_link_target(t.cast_mut(), col);
                     let tt = crate::table_ref::const_table_ref_arrow(&target);
                     if rd::<u32>(tt, L::Table_m_key) != m.w[1] as u32 {
                         // new ExpressionNode(std::make_unique<FalseExpression>())

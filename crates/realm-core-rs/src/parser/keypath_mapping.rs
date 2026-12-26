@@ -27,12 +27,12 @@ use crate::cxx::PendingException;
 use crate::db::{format_into, p_bytes, Printable};
 use crate::object_store::hashtable as ht;
 use crate::serializer::s_bytes;
-use crate::string_data::StringData;
 use crate::table_ref::{table_ref_arrow, TableRefRepr};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::marker::PhantomData;
 use ht::Kind as _;
 use crate::parser::driver::linkage::string_m_assign;
+use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
 
 const M_MAPPING: usize = 0;
 const M_TABLE_MAPPINGS: usize = ht::TABLE_SIZE;
@@ -67,10 +67,6 @@ extern "C" {
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StringData;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn runtime_error_c1_string(this: *mut u8, what: *const u8);
     #[link_name = "_ZSt19__throw_logic_errorPKc"]

@@ -339,7 +339,7 @@ const MT_DICTIONARY: u32 = L::DataType_Dictionary as u32 + 1;
 /// and the size of the nested `Lst<Mixed>` (`list`) or `Dictionary`.
 unsafe fn nested_size(e: *const u8, r: usize, list: bool) -> usize {
     let t = s_get_base_table(e);
-    let mut parent = crate::dictionary::json::DummyParent::new(crate::dictionary::TableRef { table: t.ptr, version: t.ver }, r);
+    let mut parent = crate::dictionary::json::DummyParent::new(crate::dictionary::TableRef { table: t.table, version: t.version }, r);
     if list {
         let mut l = [0u64; crate::dictionary::nested::LST_SIZE / 8];
         let lp = l.as_mut_ptr().cast::<u8>();

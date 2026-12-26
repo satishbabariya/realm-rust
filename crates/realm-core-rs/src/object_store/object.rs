@@ -38,6 +38,8 @@ use crate::object_store::shared_realm::{
 use crate::table::objects::set_primary_key_column as table_set_primary_key_column;
 use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow};
 use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
+use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
+use crate::table::objects::get_name as table_get_name;
 
 core::arch::global_asm!(include_str!("object_rtti.s"), options(att_syntax));
 
@@ -77,19 +79,9 @@ const EXC2_SIZE: usize = 0x50;
 const EXC_STR1: usize = 0x10;
 const EXC_STR2: usize = 0x30;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct StrRet {
-    data: *const u8,
-    size: usize,
-}
+use crate::types::StringData as StrRet;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct VersionId {
-    pub(super) version: u64,
-    pub(super) index: u64,
-}
+pub(super) use crate::object_store::shared_realm::VersionId;
 const _: () = assert!(core::mem::size_of::<StrRet>() == 16);
 const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 
@@ -97,14 +89,10 @@ const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 extern "C-unwind" {
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
-    fn realm_read_transaction_version(r: *const u8) -> VersionId;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
     fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
     #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
     fn object_type_for_table_name(data: *const u8, size: usize) -> StrRet;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(this: *const u8) -> StrRet;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]

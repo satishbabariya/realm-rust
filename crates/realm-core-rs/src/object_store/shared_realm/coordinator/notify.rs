@@ -24,21 +24,14 @@ use crate::object_store::transact_log_handler::{
     begin as transaction_begin_np, parse as transaction_parse,
 };
 use crate::transaction::duplicate as transaction_duplicate;
+use crate::object_store::collection_notifier::collection_notifier_version as cn_version;
+use crate::transaction::commit_and_continue_as_read as transaction_commit_and_continue_as_read;
 
 /// `NotifierPackage`: `m_pin_tr` (0), `m_notifiers` (0x10), `m_coordinator` (0x28).
 const NP_SIZE: usize = 0x30;
 const NP_NOTIFIERS: usize = 0x10;
 /// `sizeof(CollectionChangeBuilder)`
 const BUILDER_SIZE: usize = 0xf0;
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5_impl18CollectionNotifier7versionEv"]
-    fn cn_version(n: *const u8) -> VersionId;
-
-    #[link_name = "_ZN5realm11Transaction27commit_and_continue_as_readEb"]
-    fn transaction_commit_and_continue_as_read(tr: *mut u8, commit_to_disk: u32) -> VersionId;
-}
 
 #[inline]
 unsafe fn has_run(n: *const u8) -> bool {

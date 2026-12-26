@@ -40,29 +40,23 @@ use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
 use crate::object_store::object_store::object_type_for_table_name;
+use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
+use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
+use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
-    fn realm_read_transaction_version(r: *const u8) -> VersionId;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
     fn schema_find(s: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
     pub(crate) fn from_core_type(col: i64) -> u32;
-    #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
-    fn table_view_sync_if_needed(tv: *const u8) -> u64;
     #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
     fn cluster_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZNK5realm11ClusterTree13get_table_refEv"]
-    fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut Obj, g: *mut u8, key: i64, table: u64) -> *mut Obj;
-    #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
-    fn table_get_class_name(t: *const u8) -> StringData;
 }
 extern "C" {
     #[link_name = "_ZTVN5realm4ListE"]
@@ -72,12 +66,7 @@ extern "C" {
 }
 
 /// `VersionID` (returned in two registers).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct VersionId {
-    pub(crate) version: u64,
-    pub(crate) index: u32,
-}
+pub(crate) use crate::object_store::shared_realm::VersionId;
 
 /// `ClusterNode::State`
 #[repr(C)]
@@ -609,7 +598,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
         struct Leaf(*mut u8);
         impl Drop for Leaf {
             fn drop(&mut self) {
-                unsafe { cluster_d1(self.0) }
+                cluster_d1(self.0)
             }
         }
         let _leaf = Leaf(it.as_mut_ptr().cast::<u8>().add(ITERATOR_LEAF));

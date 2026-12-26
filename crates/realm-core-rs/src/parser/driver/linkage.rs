@@ -246,7 +246,7 @@ unsafe extern "C" fn fe_set_base_table(_this: *mut u8, _ptr: *mut u8, _ver: u64)
 unsafe extern "C" fn fe_set_cluster(_this: *mut u8, _cluster: *const u8) {}
 #[export_name = "_ZNK5realm15FalseExpression14get_base_tableEv"]
 unsafe extern "C" fn fe_get_base_table(_this: *const u8) -> TableRef {
-    TableRef { ptr: core::ptr::null_mut(), ver: 0 }
+    TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 /// `std::string FalseExpression::description(SerialisationState&) const`
 #[export_name = "_ZNK5realm15FalseExpression11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]

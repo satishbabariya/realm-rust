@@ -21,13 +21,11 @@ use crate::query::q_exec::{
     eval_object as query_eval_object, get_description_state as query_get_description,
     init as query_init,
 };
+use crate::query::q::query_set_table;
+use crate::serializer::get_variable_name as state_get_variable_name;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5Query9set_tableENS_8TableRefE"]
-    fn query_set_table(this: *mut u8, t: TableRef);
-    #[link_name = "_ZN5realm4util10serializer18SerialisationState17get_variable_nameB5cxx11ENS_13ConstTableRefE"]
-    fn state_get_variable_name(ret: *mut u8, state: *mut u8, t: TableRef) -> *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_Znam"]
@@ -102,7 +100,7 @@ pub unsafe extern "C-unwind" fn count_all_backlinks_fun(obj: *mut u8, key: i64) 
 /// `size_t LinkMap::count_all_backlinks(size_t row) const`
 unsafe fn count_all_backlinks(lm: *const u8, row: usize) -> usize {
     let mut count: usize = 0;
-    let table: *const u8 = lm_target_table(lm).ptr;
+    let table: *const u8 = lm_target_table(lm).table;
     let mut cap: [*mut u8; 2] = [(&raw mut count).cast(), (&raw const table) as *mut u8];
     link_map_map_links_row(lm, 0, row, LinkFn { obj: cap.as_mut_ptr().cast(), cb: count_all_backlinks_fun });
     count

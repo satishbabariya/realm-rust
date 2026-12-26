@@ -25,6 +25,7 @@ use crate::object_store::collection_notifier::{
     collection_notifier_dtor, notifier_run_logger_ctor_c1 as notifier_run_logger_ctor,
     notifier_run_logger_dtor_d1 as notifier_run_logger_dtor, update_related_tables,
 };
+use crate::object_store::collection_notifier::get_object_modification_checker;
 
 core::arch::global_asm!(include_str!("object_notifier_rtti.s"), options(att_syntax));
 
@@ -83,8 +84,6 @@ unsafe fn column_add(this: *mut u8, col: u64) {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier31get_object_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
-    fn get_object_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
     #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
     fn deletions_contains(this: *const u8, obj: i64) -> bool;
     #[link_name = "_ZNK5realm15ObjectChangeSet20get_columns_modifiedENS_6ObjKeyE"]

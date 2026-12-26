@@ -8708,7 +8708,7 @@ pub unsafe extern "C-unwind" fn x1399(this: *const u8) -> bool {
 /// `realm::TrueExpression::get_base_table() const`
 #[export_name = "_ZNK5realm14TrueExpression14get_base_tableEv"]
 pub unsafe extern "C-unwind" fn x1400(_this: *const u8) -> TableRef {
-    TableRef { ptr: core::ptr::null_mut(), ver: 0 }
+    TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 
 /// `realm::Allocator::get_instance_version()`

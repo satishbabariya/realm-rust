@@ -11,6 +11,7 @@ use crate::query::strings::string_node_base_describe as string_node_base_describ
 use crate::query_expression::link_map::link_map_get_origin_objkeys;
 pub(crate) use crate::table::index::is_enumerated as table_is_enumerated;
 use crate::table::index::get_string_index as table_get_string_index;
+use crate::query_expression::link_map::link_map_set_base_table;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -77,8 +78,6 @@ const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
 extern "C-unwind" {
     #[link_name = "_ZNK5realm11StringIndex17find_all_fulltextERSt6vectorINS_6ObjKeyESaIS2_EENS_10StringDataE"]
     fn string_index_find_all_fulltext(this: *const u8, result: *mut CxxVec<8>, value: StringDataV);
-    #[link_name = "_ZN5realm7LinkMap14set_base_tableENS_13ConstTableRefE"]
-    fn link_map_set_base_table(this: *mut u8, table: TableRef);
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
     fn prime_rehash_policy_need_rehash(this: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
 }

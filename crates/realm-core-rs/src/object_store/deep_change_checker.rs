@@ -45,6 +45,9 @@ use crate::table::columns::{
 };
 use crate::table_ref::{const_table_ref_deref, table_ref_arrow, table_ref_deref};
 use crate::dictionary::get_pair as dictionary_get_pair;
+use crate::table::columns::{
+    get_link_target as table_get_link_target, get_opposite_table as table_get_opposite_table,
+};
 
 // ---- layouts -----------------------------------------------------------------
 
@@ -145,11 +148,6 @@ const _: () = assert!(core::mem::size_of::<DictIter>() == 0x40);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-    fn table_get_link_target(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-    fn table_get_opposite_table(t: *const u8, col: i64) -> TRef;
-
     #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
     fn set_mixed_update_if_needed(s: *const u8) -> i32;
 }
@@ -374,7 +372,7 @@ unsafe fn linked_object_changed(
         obj_get_mixed((&raw mut value).cast(), obj, col);
         return do_check_mixed_for_link(this, table_get_parent_group(table), &mut no_cached, value, filtered, depth);
     }
-    let dst_table = table_get_link_target(table, col);
+    let dst_table = table_get_link_target(table.cast_mut(), col);
     let dst_key = obj_get_objkey(obj, col);
     if dst_key == NULL_KEY {
         return false;
@@ -569,7 +567,7 @@ unsafe fn find_changed_columns(
             });
         } else {
             crate::link_translator::with_lnklst(&raw const obj as *const u8, col, |p| {
-                let target = table_get_link_target(table, col);
+                let target = table_get_link_target(table.cast_mut(), col);
                 let mut i = 0;
                 while i < crate::lst::links::lnk_size(p) {
                     let k = crate::lst::links::lnk_get(p, i);
@@ -592,7 +590,7 @@ unsafe fn find_changed_columns(
             });
         } else {
             crate::link_translator::with_lnkset(&raw const obj as *const u8, col, |p| {
-                let target = table_get_link_target(table, col);
+                let target = table_get_link_target(table.cast_mut(), col);
                 let n = super::set::ls_size(p);
                 for i in 0..n {
                     let k = super::set::ls_get(p, i);
@@ -624,7 +622,7 @@ unsafe fn find_changed_columns(
         if k < 0 {
             return;
         }
-        let target = table_get_link_target(table, col);
+        let target = table_get_link_target(table.cast_mut(), col);
         find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
     } else if t == CT_BACKLINK {
         let origin = table_get_opposite_table(table, col);
@@ -814,7 +812,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
                 kp = kp.add(1);
             }
             if wanted {
-                let target = table_get_link_target(cur, backlink_col);
+                let target = table_get_link_target(cur.cast_mut(), backlink_col);
                 let k = table_key(table_ref_arrow((&raw const target).cast()));
                 (*backlinks).backlink_tables.push(k);
             }

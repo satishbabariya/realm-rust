@@ -151,12 +151,7 @@ pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
 }
 
 /// `ConstTableRef`: `{Table*, instance_version}`, passed in two registers.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct TableRef {
-    pub(crate) ptr: *mut u8,
-    pub(crate) ver: u64,
-}
+pub use crate::types::TableRef;
 const _: () = assert!(core::mem::size_of::<TableRef>() == L::ConstTableRef_SIZE);
 
 #[inline]
@@ -256,7 +251,7 @@ pub(crate) unsafe fn v_delete(node: *mut u8) {
 pub(crate) unsafe fn set_table(node: *mut u8, table: TableRef) {
     let cur = table_ref(node);
     // `ConstTableRef::operator==` compares the table pointers only.
-    if cur.ptr == table.ptr {
+    if cur.table == table.table {
         return;
     }
     wr(node, PN_TABLE, table);

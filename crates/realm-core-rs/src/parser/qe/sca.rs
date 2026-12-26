@@ -130,7 +130,7 @@ unsafe fn col_lm(p: *const u8) -> *mut u8 {
 #[inline]
 unsafe fn unchecked_obj(p: *const u8, key: i64) -> LocalObj {
     let t = lm_target_table(col_lm(p));
-    LocalObj::get(t.ptr, key)
+    LocalObj::get(t.table, key)
 }
 /// `m_link_map.get_target_table()->get_object(key)`
 #[inline]

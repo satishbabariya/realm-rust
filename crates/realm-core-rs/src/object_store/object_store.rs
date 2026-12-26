@@ -56,6 +56,9 @@ use crate::group::{
     do_add_table as group_do_add_table,
 };
 use crate::obj::get_column_key as obj_get_column_key;
+use crate::object_store::schema::schema_compare;
+use crate::table::columns::rename_column as table_rename_column;
+use crate::table::objects::get_name as table_get_name;
 
 const _: () = assert!(core::mem::size_of::<StringData>() == L::StringData_SIZE);
 
@@ -108,10 +111,6 @@ extern "C-unwind" {
     fn table_add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, collection: OptCollectionType, key_type: i32) -> i64;
     #[link_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
     fn table_add_link_column(t: *mut u8, target: *mut u8, name: StringData, collection: OptCollectionType, key_type: i32) -> i64;
-    #[link_name = "_ZN5realm5Table13rename_columnENS_6ColKeyENS_10StringDataE"]
-    fn table_rename_column(t: *mut u8, col: i64, name: StringData);
-    #[link_name = "_ZNK5realm5Table8get_nameEv"]
-    fn table_get_name(t: *const u8) -> StringData;
     #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
     fn obj_ctor(this: *mut ObjBuf, t: TableRef, mem: MemRef, key: i64, row: usize);
 
@@ -121,8 +120,6 @@ extern "C-unwind" {
     fn os_property_for_name(os: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
     fn os_property_for_name_const(os: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZNK5realm6Schema7compareERKS0_NS_10SchemaModeEb"]
-    fn schema_compare(ret: *mut u8, this: *const u8, target: *const u8, mode: u32, include_table_removals: u32);
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
     fn schema_find(this: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]

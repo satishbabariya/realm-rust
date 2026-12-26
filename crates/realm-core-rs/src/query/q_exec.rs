@@ -30,6 +30,7 @@ use crate::table_view::{
     table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
 };
 use crate::transaction::group_get_table_export as group_get_table;
+use crate::table::objects::begin as table_begin;
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -43,8 +44,6 @@ extern "C-unwind" {
     fn allocator_get_content_version(alloc: *const u8) -> u64;
     #[link_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]
     fn ordering_get_description(ret: *mut u8, o: *const u8, t: TableRefRepr) -> *mut u8;
-    #[link_name = "_ZNK5realm5Table5beginEv"]
-    fn table_begin(ret: *mut u8, t: *const u8);
 }
 
 const QS_KEY_OFFSET: usize = 16;

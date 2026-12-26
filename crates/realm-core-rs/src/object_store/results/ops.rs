@@ -42,19 +42,16 @@ use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
 };
+use crate::query::q::{
+    query_c1_list_ptr as query_ctor_obj_list, query_c1_owned_tv as query_ctor_table_view,
+    query_c1_tv as query_ctor_table,
+};
+use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
-    fn query_ctor_table(q: *mut u8, t: TableRefRepr, tv: *mut u8);
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEOSt10unique_ptrINS_7ObjListESt14default_deleteIS3_EE"]
-    fn query_ctor_obj_list(q: *mut u8, t: TableRefRepr, list: *mut *mut u8);
-    #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefESt10unique_ptrINS_9TableViewESt14default_deleteIS3_EE"]
-    fn query_ctor_table_view(q: *mut u8, t: TableRefRepr, tv: *mut *mut u8);
-    #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
-    fn table_view_sync_if_needed(tv: *const u8) -> u64;
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool) -> bool;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]

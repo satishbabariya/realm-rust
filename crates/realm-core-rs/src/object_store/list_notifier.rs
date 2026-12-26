@@ -33,6 +33,7 @@ use crate::object_store::collection_notifier::{
     notifier_run_logger_dtor_d1 as notifier_run_logger_dtor, update_related_tables,
 };
 use crate::obj::get_target_table as obj_get_target_table;
+use crate::object_store::collection_notifier::get_modification_checker;
 
 core::arch::global_asm!(include_str!("list_notifier_rtti.s"), options(att_syntax));
 
@@ -83,8 +84,6 @@ const PT_FLAGS: u16 = 0x3c0;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier24get_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
-    fn get_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
     #[link_name = "_ZNK5realm3Obj29get_collection_by_stable_pathERKNS_10StablePathE"]
     fn obj_get_collection_by_stable_path(ret: *mut [usize; 2], this: *const u8, path: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
