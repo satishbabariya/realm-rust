@@ -23054,6 +23054,19 @@ static void c_api_list_checks()
             std::printf("  tsrs of handles: %d %d %d allocs %zu fnv %016llx\n", dtsr != nullptr, otsr != nullptr,
                         ltsr != nullptr, g_alloc_len, (unsigned long long)gw_alloc_fnv());
             last_error("handle tsrs");
+            if (dtsr && otsr) {
+                // The WrapC members a reference handle inherits.
+                void* tc = realm_clone(dtsr);
+                std::printf("    clone of a tsr: %s\n", tc ? "non-null" : "null");
+                last_error("clone tsr");
+                int tf = int(realm_is_frozen(dtsr));
+                int te1 = int(realm_equals(dtsr, dtsr));
+                int te2 = int(realm_equals(dtsr, otsr));
+                std::printf("    tsr frozen %d equals self %d other %d\n", tf, te1, te2);
+                auto* tt = realm_create_thread_safe_reference(otsr);
+                std::printf("    tsr of a tsr: %s\n", tt ? "non-null" : "null");
+                last_error("tsr of tsr");
+            }
             realm_list_t* lback = ltsr ? realm_list_from_thread_safe_reference(r2, ltsr) : nullptr;
             std::printf("    nested list back: %s\n", lback ? "non-null" : "null");
             last_error("nested list back");

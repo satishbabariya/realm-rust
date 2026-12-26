@@ -6167,7 +6167,10 @@ The rules are in `.claude/rules/unsafe-rust.md`.
   `WrapC`, `Object` and `ThreadSafeReference` typeinfo), and Rust functions
   under their C++ names through `.weak X` + `.set X, rust_fn` aliases. Weak
   lets an unported object's identical copy win without a clash. The `WrapC`
-  base members stay weak references. `clone` copies the source's cookie;
+  base members that `realm_thread_safe_reference` inherits (`clone` throws
+  `NotClonable`, `is_frozen`, `equals`, `get_thread_safe_reference` throws a
+  `LogicError`) are defined the same way (CodeRabbit Major on PR156), and
+  `NotClonable` now lives in exceptions.rs. `clone` copies the source's cookie;
   `realm_object::equals` compares table version, table pointer and key
   without short-circuiting; the collection `equals` compares the other's
   parent keys first.

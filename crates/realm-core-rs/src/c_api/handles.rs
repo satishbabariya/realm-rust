@@ -13,8 +13,9 @@
 //!
 //! The data comes from `migration/tools/gen_rtti.py` (`handles_rtti.s`); the
 //! functions are Rust, published under their C++ names as weak aliases.
-//! The `WrapC` base members stay weak references, as everywhere else until
-//! the last c_api unit.
+//! The `WrapC` base members that `realm_thread_safe_reference` inherits
+//! (`clone`, `is_frozen`, `equals`, `get_thread_safe_reference`) are
+//! defined here too, so a reference handle never has a null slot.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -42,6 +43,11 @@ macro_rules! weak_aliases {
 }
 
 weak_aliases! {
+    "_ZNK5realm5c_api5WrapC5cloneEv" = realm_rs_h_wrapc_clone;
+    "_ZNK5realm5c_api5WrapC9is_frozenEv" = realm_rs_h_wrapc_is_frozen;
+    "_ZNK5realm5c_api5WrapC6equalsERKS1_" = realm_rs_h_wrapc_equals;
+    "_ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv" = realm_rs_h_wrapc_get_tsr;
+
     "_ZN27realm_thread_safe_referenceD1Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD2Ev" = realm_rs_h_tsr_d1;
     "_ZN27realm_thread_safe_referenceD0Ev" = realm_rs_h_tsr_d0;
@@ -200,6 +206,60 @@ impl Drop for NewGuard {
     fn drop(&mut self) {
         // SAFETY: `p` came from `operator new(size)` and was never handed out.
         unsafe { operator_delete(self.p, self.size) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WrapC base members
+// ---------------------------------------------------------------------------
+
+/// `WrapC::clone()`: `throw NotClonable()` (`RuntimeError(NotCloneable, "Not clonable")`).
+#[no_mangle]
+extern "C-unwind" fn realm_rs_h_wrapc_clone(_this: *const u8) -> *mut u8 {
+    use crate::exceptions::NotClonable as T;
+    unsafe extern "C" fn d1(p: *mut u8) {
+        // SAFETY: called by the C++ runtime on the thrown NotClonable.
+        unsafe { T::d1(p) }
+    }
+    // SAFETY: allocates exception storage; nothing is thrown yet.
+    let pe = unsafe { crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let msg = b"Not clonable";
+    // SAFETY: `pe` is fresh exception storage of the class's size; the
+    // RuntimeError base is built first, then the derived vptr is set.
+    unsafe {
+        crate::exceptions::runtime_error_c1(pe.ptr(), crate::error_codes::code::NotCloneable, msg.len(), msg.as_ptr());
+        pe.ptr().cast::<*const u8>().write(T::VTABLE.as_ptr().cast::<u8>().wrapping_add(VT_ADDRESS_POINT));
+        pe.throw(T::TI.as_ptr().cast(), d1)
+    }
+}
+
+/// `WrapC::is_frozen()`: `false`.
+#[no_mangle]
+extern "C" fn realm_rs_h_wrapc_is_frozen(_this: *const u8) -> bool {
+    false
+}
+
+/// `WrapC::equals(other)`: identity.
+#[no_mangle]
+extern "C" fn realm_rs_h_wrapc_equals(this: *const u8, other: *const u8) -> bool {
+    core::ptr::eq(this, other)
+}
+
+/// `WrapC::get_thread_safe_reference()`: `throw LogicError{IllegalOperation, ...}`.
+#[no_mangle]
+extern "C-unwind" fn realm_rs_h_wrapc_get_tsr(_this: *const u8) -> *mut u8 {
+    use crate::exceptions::LogicError as T;
+    unsafe extern "C" fn d1(p: *mut u8) {
+        // SAFETY: called by the C++ runtime on the thrown LogicError.
+        unsafe { T::d1(p) }
+    }
+    // SAFETY: allocates exception storage; nothing is thrown yet.
+    let pe = unsafe { crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let msg = b"Thread safe references cannot be created for this object type";
+    // SAFETY: `pe` is fresh exception storage of LogicError's size.
+    unsafe {
+        crate::exceptions::logic_error_c1(pe.ptr(), crate::error_codes::code::IllegalOperation, msg.len(), msg.as_ptr());
+        pe.throw(T::TI.as_ptr().cast(), d1)
     }
 }
 
