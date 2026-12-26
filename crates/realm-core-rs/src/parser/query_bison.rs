@@ -30,6 +30,7 @@ use crate::serializer::{s_append, s_assign, s_bytes, s_copy_assign, s_move_const
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::c_char;
 use core::ptr::null_mut;
+use crate::parser::query_flex::kp_yylex as yylex;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -301,8 +302,6 @@ extern "C-unwind" {
     fn runtime_error_c2_string(this: *mut u8, what: *const u8);
     #[link_name = "_ZNSt13runtime_errorD2Ev"]
     fn runtime_error_d2(this: *mut u8);
-    #[link_name = "_Z5yylexPv"]
-    fn yylex(ret: *mut u8, scanner: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm12query_parser10ParserNodeD2Ev"]
     fn parser_node_d2(this: *mut u8);
     #[link_name = "_ZN5realm12query_parser9QueryNodeD2Ev"]

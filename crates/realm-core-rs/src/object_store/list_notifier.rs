@@ -24,6 +24,14 @@ use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
 use crate::table_view::try_get_obj;
 use crate::transaction::group_get_table;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::collection_parent::ostream_path;
+use crate::obj::path::get_id as obj_get_id;
+use crate::object_store::collection_notifier::{
+    collection_notifier_ctor, collection_notifier_dtor, collection_notifier_release_data,
+    collection_notifier_report_collection_root_is_deleted as report_collection_root_is_deleted,
+    notifier_run_logger_ctor_c1 as notifier_run_logger_ctor,
+    notifier_run_logger_dtor_d1 as notifier_run_logger_dtor, update_related_tables,
+};
 
 core::arch::global_asm!(include_str!("list_notifier_rtti.s"), options(att_syntax));
 
@@ -74,30 +82,12 @@ const PT_FLAGS: u16 = 0x3c0;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierC2ESt10shared_ptrINS_5RealmEE"]
-    fn collection_notifier_ctor(this: *mut u8, realm: *mut [usize; 2]);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifierD2Ev"]
-    fn collection_notifier_dtor(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier12release_dataEv"]
-    fn collection_notifier_release_data(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier21update_related_tablesERKNS_5TableE"]
-    fn update_related_tables(this: *mut u8, table: *const u8);
     #[link_name = "_ZN5realm5_impl18CollectionNotifier24get_modification_checkerERKNS0_21TransactionChangeInfoENS_13ConstTableRefE"]
     fn get_modification_checker(ret: *mut *mut u8, this: *mut u8, info: *const u8, table: TableRefRepr);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier33report_collection_root_is_deletedEv"]
-    fn report_collection_root_is_deleted(this: *mut u8);
-    #[link_name = "_ZN5realm5_impl17NotifierRunLoggerC1EPNS_4util6LoggerESt17basic_string_viewIcSt11char_traitsIcEES8_"]
-    fn notifier_run_logger_ctor(this: *mut u8, logger: *mut u8, name_len: usize, name: *const u8, desc_len: usize, desc: *const u8);
-    #[link_name = "_ZN5realm5_impl17NotifierRunLoggerD1Ev"]
-    fn notifier_run_logger_dtor(this: *mut u8);
-    #[link_name = "_ZNK5realm3Obj6get_idB5cxx11Ev"]
-    fn obj_get_id(ret: *mut u8, this: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
     fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm3Obj29get_collection_by_stable_pathERKNS_10StablePathE"]
     fn obj_get_collection_by_stable_path(ret: *mut [usize; 2], this: *const u8, path: *const u8) -> *mut [usize; 2];
-    #[link_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8;
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(os: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "__dynamic_cast"]
@@ -321,7 +311,7 @@ pub unsafe extern "C-unwind" fn list_notifier_ctor2(this: *mut u8, realm: *mut [
         // m_description = util::format("%1 %2%3", list.get_collection_type(),
         //                              m_list->get_obj().get_id(), path);
         let mut id = StdStringObj::new();
-        obj_get_id(id.ptr(), cb_get_obj(lst));
+        obj_get_id(id.ptr(), cb_get_obj(lst).cast());
         id.constructed(std_string_dispose);
         let ct = cb_get_collection_type(src);
         let mut desc = StdStringObj::new();

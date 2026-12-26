@@ -32,6 +32,13 @@ use crate::serializer::{s_append, s_bytes, s_copy_assign, s_len, s_move_construc
 use crate::to_string::{ostream_insert, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null_mut;
+use crate::object_store::object_schema::{
+    object_schema_d1, object_schema_eq, object_schema_validate_export as os_validate,
+    property_for_name as os_property_for_name,
+    property_for_name_const as os_property_for_name_const,
+    property_is_computed as os_property_is_computed,
+};
+use crate::object_store::object_store::property_c1 as property_copy_construct;
 
 pub(super) const STR: usize = 32;
 const _: () = assert!(L::StdString_SIZE == STR);
@@ -99,20 +106,6 @@ pub(super) const STRING_HASH_SEED: usize = 0xc70f_6907;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm8PropertyC1ERKS0_"]
-    fn property_copy_construct(dst: *mut u8, src: *const u8);
-    #[link_name = "_ZN5realm12ObjectSchemaD1Ev"]
-    fn object_schema_d1(p: *mut u8);
-    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn os_property_for_name_const(os: *const u8, data: *const u8, size: usize) -> *const u8;
-    #[link_name = "_ZN5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn os_property_for_name(os: *mut u8, data: *const u8, size: usize) -> *mut u8;
-    #[link_name = "_ZNK5realm12ObjectSchema20property_is_computedERKNS_8PropertyE"]
-    fn os_property_is_computed(os: *const u8, p: *const u8) -> bool;
-    #[link_name = "_ZN5realmeqERKNS_12ObjectSchemaES2_"]
-    fn object_schema_eq(a: *const u8, b: *const u8) -> bool;
-    #[link_name = "_ZNK5realm12ObjectSchema8validateERKNS_6SchemaERSt6vectorINS_31ObjectSchemaValidationExceptionESaIS5_EENS_20SchemaValidationModeE"]
-    fn os_validate(os: *const u8, schema: *const u8, exceptions: *mut u8, mode: i32);
     #[link_name = "_ZN5realm25SchemaValidationExceptionC1ERKSt6vectorINS_31ObjectSchemaValidationExceptionESaIS2_EE"]
     fn schema_validation_exception_ctor(this: *mut u8, errors: *const u8);
     #[link_name = "_ZSt20__throw_length_errorPKc"]

@@ -19,6 +19,7 @@
 
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
+use crate::exceptions::invalid_argument_c2 as invalid_argument_ctor_c2;
 
 #[repr(C)]
 pub struct TypeOfValue {
@@ -154,8 +155,6 @@ struct StringData {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm15InvalidArgumentC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-    fn invalid_argument_ctor_c2(this: *mut u8, code: i32, len: usize, ptr: *const u8);
     #[link_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
     fn util_format(out: *mut u8, fmt: *const u8, list: *const u8, len: usize);
 }

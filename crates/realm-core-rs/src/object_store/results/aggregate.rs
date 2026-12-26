@@ -9,6 +9,11 @@ use crate::db::p_bytes;
 use crate::object_store::schema::string_for_property_type;
 use crate::string_data::StringData;
 use core::mem::MaybeUninit;
+use crate::table_ref::const_table_ref_deref;
+use crate::table_view::{
+    table_view_avg as tv_avg, table_view_max as tv_max, table_view_min as tv_min,
+    table_view_sum as tv_sum,
+};
 
 core::arch::global_asm!(include_str!("../results_rtti.s"));
 
@@ -35,8 +40,6 @@ impl OptMixed {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefdeEv"]
-    fn const_table_ref_deref(t: *const TableRefRepr) -> *mut u8;
     #[link_name = "_ZNK5realm5Table3maxENS_6ColKeyEPNS_6ObjKeyE"]
     fn table_max(ret: *mut OptMixed, t: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
     #[link_name = "_ZNK5realm5Table3minENS_6ColKeyEPNS_6ObjKeyE"]
@@ -53,14 +56,6 @@ extern "C-unwind" {
     fn query_sum(ret: *mut OptMixed, q: *const u8, col: i64) -> *mut OptMixed;
     #[link_name = "_ZNK5realm5Query3avgENS_6ColKeyEPm"]
     fn query_avg(ret: *mut OptMixed, q: *const u8, col: i64, cnt: *mut usize) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm9TableView3maxENS_6ColKeyEPNS_6ObjKeyE"]
-    fn tv_max(ret: *mut OptMixed, tv: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm9TableView3minENS_6ColKeyEPNS_6ObjKeyE"]
-    fn tv_min(ret: *mut OptMixed, tv: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm9TableView3sumENS_6ColKeyE"]
-    fn tv_sum(ret: *mut OptMixed, tv: *const u8, col: i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm9TableView3avgENS_6ColKeyEPm"]
-    fn tv_avg(ret: *mut OptMixed, tv: *const u8, col: i64, cnt: *mut usize) -> *mut OptMixed;
     #[link_name = "_ZNK5realm5Table14get_class_nameEv"]
     fn table_get_class_name(table: *const u8) -> StringData;
     #[link_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
@@ -117,10 +112,10 @@ unsafe fn on_query(ret: *mut OptMixed, q: *const u8, col: i64, a: Agg) {
 }
 unsafe fn on_table_view(ret: *mut OptMixed, tv: *const u8, col: i64, a: Agg) {
     match a {
-        Agg::Min => tv_min(ret, tv, col, core::ptr::null_mut()),
-        Agg::Max => tv_max(ret, tv, col, core::ptr::null_mut()),
-        Agg::Sum => tv_sum(ret, tv, col),
-        Agg::Avg => tv_avg(ret, tv, col, core::ptr::null_mut()),
+        Agg::Min => tv_min(ret.cast(), tv, col, core::ptr::null_mut()),
+        Agg::Max => tv_max(ret.cast(), tv, col, core::ptr::null_mut()),
+        Agg::Sum => tv_sum(ret.cast(), tv, col),
+        Agg::Avg => tv_avg(ret.cast(), tv, col, core::ptr::null_mut()),
     };
 }
 

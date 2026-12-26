@@ -20,17 +20,13 @@ use crate::query_expression::{
     vb_assign, vb_at, vb_dealloc, vb_from_list, vb_init, vb_set_int, vb_set_mixed, vb_set_null, vb_size, NewGuard,
     VALUE_SEPARATOR,
 };
+use crate::dictionary::{d1 as dictionary_d1, size as dictionary_size};
+use crate::table_ref::const_table_ref_bool;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn const_table_ref_bool(t: *const TableRef) -> bool;
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +118,7 @@ pub(crate) unsafe fn operator_set_cluster(this: *mut u8, c: *const u8) {
 pub(crate) unsafe fn operator_get_base_table(this: *const u8) -> TableRef {
     let l = s_get_base_table(left(this));
     let r = s_get_base_table(right(this));
-    if const_table_ref_bool(&l) {
+    if const_table_ref_bool((&raw const l).cast()) {
         l
     } else {
         r

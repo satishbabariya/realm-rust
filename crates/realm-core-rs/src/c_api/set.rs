@@ -19,6 +19,7 @@ use crate::object_store::set::{
     set_c1_move, set_d2, set_delete_all, set_find_any, set_freeze, set_get_any, set_insert_any, set_remove_all,
     set_remove_any,
 };
+use crate::terminate::terminate;
 
 const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
 /// `sizeof(realm_set)`, the `Set` subobject, its secondary vptr's offset
@@ -69,8 +70,6 @@ extern "C-unwind" {
 
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_12object_store3SetEEET_RKSt10shared_ptrINS_5RealmEE"]
     fn tsr_resolve_set(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm4util9terminateEPKcS2_lOSt16initializer_listINS0_9PrintableEE"]
-    fn terminate(msg: *const u8, file: *const u8, line: i64, values: *mut [usize; 2]) -> !;
 }
 
 extern "C" {

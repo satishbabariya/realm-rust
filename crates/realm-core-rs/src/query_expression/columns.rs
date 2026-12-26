@@ -8,6 +8,20 @@ use super::*;
 use crate::abi::array::ArrayPtr;
 use crate::cluster::leaf::{construct_at, Kind};
 use crate::query_engine::strings::{link_map_destroy, LM_SIZE};
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::cluster::cluster_init_leaf;
+use crate::collection::get_collection_size_from_ref;
+use crate::collection_parent::{ostream_path, ostream_path_element};
+use crate::decimal128::{
+    ctor_default_c1 as decimal_c1, is_nan as decimal_is_nan, is_null as decimal_is_null,
+};
+use crate::dictionary::{ctor_alloc as dictionary_c1, d1 as dictionary_d1, size as dictionary_size};
+use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
+use crate::node::array_payload_d2;
+use crate::obj::get_int as obj_get_int_idx;
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::query::q::{query_copy_c1 as query_copy, query_d1};
+use crate::to_string::printable_str;
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -80,44 +94,16 @@ struct Dec {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj4_getIlEET_NS_6ColKey3IdxE"]
-    fn obj_get_int_idx(obj: *const u8, idx: u32) -> i64;
-    #[link_name = "_ZN5realm5_impl28get_collection_size_from_refEmRNS_9AllocatorE"]
-    fn get_collection_size_from_ref(r: usize, alloc: *mut u8) -> usize;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TableRef;
     #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
     fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
     #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
     fn bptree_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r: usize);
-    #[link_name = "_ZNK5realm4util9Printable3strB5cxx11Ev"]
-    fn printable_str(ret: *mut u8, this: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realmlsERSoRKNS_11PathElementE"]
-    fn ostream_path_element(os: *mut u8, pe: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realmlsERSoRKSt6vectorINS_11PathElementESaIS2_EE"]
-    fn ostream_path(os: *mut u8, path: *const u8) -> *mut u8;
     #[link_name = "_ZN5realm5QueryC1ENS_13ConstTableRefEPNS_9TableViewE"]
     fn query_c1(this: *mut u8, table: TableRef, tv: *mut u8);
     #[link_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataERKNS_7LinkMapE"]
     fn query_fulltext(this: *mut u8, col: i64, data: *const u8, size: usize, lm: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5QueryC1ERKS0_"]
-    fn query_copy(this: *mut u8, other: *const u8);
-    #[link_name = "_ZN5realm5QueryD1Ev"]
-    fn query_d1(this: *mut u8);
-    #[link_name = "_ZN5realm12ArrayPayloadD2Ev"]
-    fn array_payload_d2(this: *mut u8);
-    #[link_name = "_ZNK5realm7Cluster9init_leafENS_6ColKeyEPNS_12ArrayPayloadE"]
-    fn cluster_init_leaf(this: *const u8, col: i64, leaf: *mut u8);
-    #[link_name = "_ZN5realm10DictionaryC1ERNS_9AllocatorENS_6ColKeyEm"]
-    fn dictionary_c1(this: *mut u8, alloc: *mut u8, col: i64, r: usize);
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
     #[link_name = "_ZNK5realm10Dictionary6do_maxEPm"]
     fn dictionary_do_max(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
     #[link_name = "_ZNK5realm10Dictionary6do_minEPm"]
@@ -126,18 +112,8 @@ extern "C-unwind" {
     fn dictionary_do_sum(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
     #[link_name = "_ZNK5realm10Dictionary6do_avgEPm"]
     fn dictionary_do_avg(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
-    #[link_name = "_ZN5realm10Decimal128C1Ev"]
-    fn decimal_c1(this: *mut [u64; 2]);
-    #[link_name = "_ZNK5realm10Decimal1287is_nullEv"]
-    fn decimal_is_null(this: *const [u64; 2]) -> bool;
-    #[link_name = "_ZNK5realm10Decimal1286is_nanEv"]
-    fn decimal_is_nan(this: *const [u64; 2]) -> bool;
     #[link_name = "_ZNK5realm10Decimal128dvEm"]
     fn decimal_div(this: *const [u64; 2], n: usize) -> Dec;
-    #[link_name = "_ZNK5realm5Mixed21accumulate_numeric_toERNS_10Decimal128E"]
-    fn mixed_accumulate_numeric_to(this: *const Mixed, dest: *mut [u64; 2]) -> bool;
-    #[link_name = "_ZNK5realm5Mixed7compareERKS0_"]
-    fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -171,7 +147,7 @@ pub(crate) unsafe fn idx_next(index: *mut u8) -> usize {
 
 #[inline]
 pub(crate) unsafe fn arrow(t: &TableRef) -> *mut u8 {
-    const_table_ref_arrow(t)
+    const_table_ref_arrow(core::ptr::from_ref(t).cast()).cast_mut()
 }
 
 /// `ColKey::get_index().val`
@@ -185,7 +161,7 @@ pub(crate) fn mixed_null() -> Mixed {
 }
 /// `Mixed(Decimal128)`: null when the decimal is the null value.
 pub(crate) unsafe fn mixed_decimal(d: [u64; 2]) -> Mixed {
-    if decimal_is_null(&d) {
+    if decimal_is_null((&raw const d).cast()) {
         mixed_null()
     } else {
         Mixed { m_type: MT_DECIMAL, _pad: 0, w: d }
@@ -381,7 +357,7 @@ pub unsafe extern "C-unwind" fn link_count_evaluate(this: *mut u8, index: *mut u
             for i in 0..sz {
                 let target = lm_target_table(lm);
                 let obj = LocalObj::get(arrow(&target), key_at(&links, i));
-                let val = obj_get_int_idx(obj.ptr(), col_index(col));
+                let val = obj_get_int_idx(obj.ptr().cast(), col_index(col));
                 let s = if col_type(col) == COL_TYPE_LINK && col & ATTR_COLLECTION == 0 {
                     (val != 0) as usize
                 } else if val & 1 != 0 {
@@ -556,7 +532,7 @@ pub unsafe extern "C-unwind" fn column_list_base_get_lists(clb: *mut u8, index: 
             if sz == 1 {
                 let target = lm_target_table(lm);
                 let obj = LocalObj::get(arrow(&target), key_at(&links, 0));
-                val = obj_get_int_idx(obj.ptr(), col_index(col));
+                val = obj_get_int_idx(obj.ptr().cast(), col_index(col));
             }
             vb_init(dest, false, 1);
             vb_set_int(dest, 0, val);
@@ -565,7 +541,7 @@ pub unsafe extern "C-unwind" fn column_list_base_get_lists(clb: *mut u8, index: 
             for t in 0..sz {
                 let target = lm_target_table(lm);
                 let obj = LocalObj::get(arrow(&target), key_at(&links, t));
-                let val = obj_get_int_idx(obj.ptr(), col_index(col));
+                let val = obj_get_int_idx(obj.ptr().cast(), col_index(col));
                 vb_set_int(dest, t, val);
             }
         }
@@ -1165,13 +1141,13 @@ impl Accum {
     pub(crate) unsafe fn new(op: AggOp) -> Accum {
         let mut dec = [0u64; 2];
         if matches!(op, AggOp::Sum | AggOp::Avg) {
-            decimal_c1(&mut dec);
+            decimal_c1((&raw mut dec).cast());
         }
         Accum { op, best: None, dec, count: 0 }
     }
     /// `valid_for_agg(Mixed)`
     unsafe fn valid(v: &Mixed) -> bool {
-        v.m_type != MT_NULL && (v.m_type != MT_DECIMAL || !decimal_is_nan(&v.w))
+        v.m_type != MT_NULL && (v.m_type != MT_DECIMAL || !decimal_is_nan((&raw const v.w).cast()))
     }
     pub(crate) unsafe fn accumulate(&mut self, v: &Mixed) {
         match self.op {
@@ -1194,7 +1170,7 @@ impl Accum {
                 }
             }
             AggOp::Sum | AggOp::Avg => {
-                if mixed_accumulate_numeric_to(v, &mut self.dec) {
+                if mixed_accumulate_numeric_to(v, (&raw mut self.dec).cast()) {
                     self.count += 1;
                 }
             }
@@ -1271,7 +1247,7 @@ unsafe fn aggregate_evaluate(op: AggOp, this: *mut u8, index: *mut u8, dest: *mu
                 let obj = LocalObj::get(arrow(&target), key_at(&links, t));
                 let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
                 let dp = d.0.as_mut_ptr().cast::<u8>();
-                obj_get_dictionary(dp, obj.ptr(), col);
+                obj_get_dictionary(dp, obj.ptr().cast(), col);
                 let _g = DictGuard(dp);
                 if dictionary_size(dp) > 0 {
                     let m = do_dictionary_agg(op, dp);

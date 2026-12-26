@@ -6,6 +6,15 @@ use crate::abi::array::ArrayPtr;
 use crate::array_string_short::StringData;
 use crate::dictionary::tree;
 use crate::query_engine::strings::link_map_destroy;
+use crate::array_string::{get as array_string_get, size as array_string_size};
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::collection::get_collection_size_from_ref;
+use crate::dictionary::{
+    d1 as dictionary_d1, size as dictionary_size, update_if_needed as dictionary_update_if_needed,
+};
+use crate::obj::get_any as obj_get_any;
+use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::table::columns::get_parent_group as table_get_parent_group;
 
 // Columns<Dictionary>: ColumnsCollection<Mixed>, the key type, the
 // QueryCtrlBlock.
@@ -45,28 +54,8 @@ const MT_DICTIONARY: u32 = 22;
 extern "C-unwind" {
     #[link_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
     fn collection_get_any(ctrl: *mut u8, val: Mixed, level: usize);
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(ret: *mut Mixed, obj: *const u8, col: i64) -> *mut Mixed;
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
-    #[link_name = "_ZN5realm5_impl28get_collection_size_from_refEmRNS_9AllocatorE"]
-    fn get_collection_size_from_ref(r: usize, alloc: *mut u8) -> usize;
-    #[link_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-    fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) -> *mut u8;
-    #[link_name = "_ZN5realm10DictionaryD1Ev"]
-    fn dictionary_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm10Dictionary4sizeEv"]
-    fn dictionary_size(this: *const u8) -> usize;
-    #[link_name = "_ZNK5realm10Dictionary16update_if_neededEv"]
-    fn dictionary_update_if_needed(this: *const u8) -> i32;
     #[link_name = "_ZN5realm9BPlusTreeINS_10StringDataEED1Ev"]
     fn bptree_string_d1(this: *mut u8);
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r: usize);
-    #[link_name = "_ZNK5realm11ArrayString3getEm"]
-    fn array_string_get(this: *const u8, i: usize) -> StringData;
-    #[link_name = "_ZNK5realm11ArrayString4sizeEv"]
-    fn array_string_size(this: *const u8) -> usize;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +386,7 @@ pub unsafe extern "C-unwind" fn columns_dictionary_evaluate(this: *mut u8, index
                 let target = lm_target_table(lm);
                 let obj = LocalObj::get(arrow(&target), key_at(&links, t));
                 let mut val = mixed_null();
-                obj_get_any(&mut val, obj.ptr(), cc_col(this));
+                obj_get_any(&mut val, obj.ptr().cast(), cc_col(this));
                 if val.m_type != MT_NULL {
                     collection_get_any(ctrl, val, 0);
                 }
@@ -605,7 +594,7 @@ pub unsafe extern "C-unwind" fn dictionary_keys_evaluate(this: *mut u8, index: *
         let obj = LocalObj::get(arrow(&target), k);
         let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
         let dp = d.0.as_mut_ptr().cast::<u8>();
-        obj_get_dictionary(dp, obj.ptr(), rd(this, DK_COL));
+        obj_get_dictionary(dp, obj.ptr().cast(), rd(this, DK_COL));
         let _g = DictGuard(dp);
         vb_init(dest, true, dictionary_size(dp));
         // dict.for_all_keys<StringData>(...)

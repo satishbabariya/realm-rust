@@ -15,6 +15,7 @@
 
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_add_ref_lock, sp_release, sp_weak_add_ref, sp_weak_release};
+use crate::object_store::shared_realm::writes::notify as realm_notify;
 
 const M_REALM: usize = 0;
 const M_REALM_KEY: usize = 0x10;
@@ -37,12 +38,6 @@ type Words = [*mut u8; 2];
 
 extern "C" {
     static realm_rs_wrn_impl_vtable: [*const u8; 5];
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Realm6notifyEv"]
-    fn realm_notify(realm: *mut u8);
 }
 
 core::arch::global_asm!(

@@ -8,6 +8,7 @@
 //! `KeyPathArray` a `std::vector<KeyPath>`.
 
 use super::*;
+use crate::table_ref::table_ref_arrow;
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
@@ -19,8 +20,6 @@ extern "C-unwind" {
     fn os_property_for_public_name(this: *const u8, name: StringData) -> *const u8;
     #[link_name = "_ZN5realm11ObjectStore21table_for_object_typeERNS_5GroupENS_10StringDataE"]
     fn os_table_for_object_type(g: *mut u8, object_type: StringData) -> [*mut u8; 2];
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(this: *const [*mut u8; 2]) -> *mut u8;
     #[link_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
     fn table_get_opposite_column(t: *const u8, col: u64) -> u64;
 }
@@ -334,7 +333,7 @@ impl KeyPathResolver {
                 if (rd::<u16>(prop, P_TYPE) ^ PT_LINKING_OBJECTS) & PT_MASK == 0 {
                     let origin_prop = os_property_for_name(target_schema, string_data(prop.add(P_LINK_ORIGIN)));
                     let origin_table = os_table_for_object_type(self.group, string_data(target_schema.add(OS_NAME)));
-                    let t = table_ref_arrow(&origin_table);
+                    let t = table_ref_arrow((&raw const origin_table).cast());
                     col_key = table_get_opposite_column(t, rd(origin_prop, P_COLUMN_KEY));
                 }
             }

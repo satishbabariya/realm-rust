@@ -472,7 +472,7 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
     let lm = link_column.add(CL_LINK_MAP);
     let value = dyn_cast_hint(expr.0, &raw const TI_SUBEXPR, &raw const TI_VALUE_BASE, -2);
     let target = crate::query_expression::link_map::lm_target_table(lm);
-    let left_dest_table_key: u32 = rd(crate::query_expression::const_table_ref_arrow(&target), L::Table_m_key);
+    let left_dest_table_key: u32 = rd(crate::query_expression::const_table_ref_arrow((&raw const target).cast()), L::Table_m_key);
     let sz = vb_size(value);
     let mut obj_keys = UPtr(new_value_obj_key());
     let multi = s_has_multiple_values(expr.0);
@@ -510,13 +510,13 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
             vb_set_obj_key(obj_keys.0.add(VAL_BASE), i, right_obj_key);
         } else {
             let bt = base_table(drv);
-            let grp = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow(&bt));
+            let grp = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
             let pe = PendingException::new(L::Exception_SIZE);
             let mut d = LocalString::new();
             crate::query_expression::link_map::link_map_description(d.ptr(), lm, drv.add(D_STATE));
             let dg = StringGuard(d.ptr());
             let target = crate::query_expression::link_map::lm_target_table(lm);
-            let name = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow(&target));
+            let name = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow((&raw const target).cast()));
             let mut pp = LocalString::new();
             print_pretty_objlink(
                 pp.ptr(),

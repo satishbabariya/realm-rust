@@ -36,6 +36,15 @@ use crate::serializer::s_bytes;
 use crate::table_ref::{const_table_ref_deref, TableRefRepr};
 use crate::to_string::{ostream_insert, ostream_insert_ulong, ostream_put, ostringstream_ctor, OSTRINGSTREAM_WORDS};
 use crate::unicode::std_string_dispose;
+use crate::object_store::deep_change_checker::{
+    ckpcc_call_export as ckpcc_call, dcc_call, find_related_tables_export as find_related_tables,
+    okpcc_call_export as okpcc_call,
+};
+use crate::object_store::shared_realm::{
+    is_in_transaction as realm_is_in_transaction, transaction as realm_transaction,
+    transaction_ref as realm_transaction_ref, verify_thread as realm_verify_thread,
+};
+use crate::transaction::duplicate as transaction_duplicate;
 
 core::arch::global_asm!(include_str!("collection_notifier_rtti.s"), options(att_syntax));
 
@@ -150,29 +159,11 @@ extern "C-unwind" {
     fn ckpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
     #[link_name = "_ZN5realm5_impl26ObjectKeyPathChangeCheckerC1ERKNS0_21TransactionChangeInfoERKNS_5TableERKSt6vectorINS0_17DeepChangeChecker12RelatedTableESaISA_EERKS8_IS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISI_EESaISK_EEb"]
     fn okpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
-    #[link_name = "_ZN5realm5_impl17DeepChangeCheckerclENS_6ObjKeyE"]
-    fn dcc_call(this: *mut u8, key: i64) -> bool;
-    #[link_name = "_ZN5realm5_impl30CollectionKeyPathChangeCheckerclENS_6ObjKeyE"]
-    fn ckpcc_call(this: *mut u8, key: i64) -> bool;
-    #[link_name = "_ZN5realm5_impl26ObjectKeyPathChangeCheckerclENS_6ObjKeyE"]
-    fn okpcc_call(ret: *mut u8, this: *mut u8, key: i64) -> *mut u8;
-    #[link_name = "_ZN5realm5_impl17DeepChangeChecker19find_related_tablesERSt6vectorINS1_12RelatedTableESaIS3_EERKNS_5TableERKS2_IS2_ISt4pairINS_8TableKeyENS_6ColKeyEESaISD_EESaISF_EE"]
-    fn find_related_tables(out: *mut u8, table: *const u8, kpa: *const u8);
 
     #[link_name = "_ZN5realm5_impl16RealmCoordinator23wake_up_notifier_workerEv"]
     fn wake_up_notifier_worker(coordinator: *mut u8);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator17package_notifiersERSt6vectorISt10shared_ptrINS0_18CollectionNotifierEESaIS5_EEm"]
     fn package_notifiers(ret: *mut [usize; 2], coordinator: *mut u8, notifiers: *mut u8, version: u64) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm5Realm15transaction_refEv"]
-    fn realm_transaction_ref(ret: *mut [usize; 2], realm: *mut u8) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
-    fn realm_verify_thread(r: *const u8);
-    #[link_name = "_ZNK5realm5Realm17is_in_transactionEv"]
-    fn realm_is_in_transaction(r: *const u8) -> bool;
-    #[link_name = "_ZN5realm11Transaction9duplicateEv"]
-    fn transaction_duplicate(ret: *mut [usize; 2], tr: *mut u8) -> *mut [usize; 2];
 
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
@@ -1365,7 +1356,7 @@ pub unsafe extern "C-unwind" fn collection_notifier_set_initial_transaction(this
         p = p.add(16);
     }
     let mut tr = [0usize; 2];
-    transaction_duplicate(&mut tr, own);
+    transaction_duplicate((&raw mut tr).cast(), own);
     attach_to(this, &mut tr);
 }
 

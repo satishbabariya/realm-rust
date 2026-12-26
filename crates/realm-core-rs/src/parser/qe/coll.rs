@@ -28,14 +28,8 @@ use crate::query_expression::{
     vb_set_mixed, vb_size, KeyVec, NewGuard, NPOS, SECONDARY_VPTR, VAL_BASE,
 };
 use super::sub::LocalVb;
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm13BPlusTreeBase13init_from_refEm"]
-    fn bptree_init_from_ref(this: *mut u8, r: usize);
-    #[link_name = "_ZNK5realm5Table16get_parent_groupEv"]
-    fn table_get_parent_group(t: *const u8) -> *mut u8;
-}
+use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
+use crate::table::columns::get_parent_group as table_get_parent_group;
 
 /// The vptr pair of a `ColumnsCollection<T>`-derived class from its primary
 /// vptr (vtable + 16): the `ColumnListBase` vptr follows the same number of

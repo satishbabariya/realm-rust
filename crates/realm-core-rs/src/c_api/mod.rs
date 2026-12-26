@@ -16,6 +16,8 @@ pub mod realm;
 pub mod schema;
 pub mod util;
 
+use crate::c_api::error::set_last_exception;
+
 extern "C-unwind" {
     // `try { f(d); } catch (...) { h(d, nullptr); return true; } return false;`
     // (object_store/shared_realm_catch.s); `h` runs inside the handler.
@@ -28,8 +30,6 @@ extern "C-unwind" {
     fn std_current_exception(ret: *mut *mut u8) -> *mut *mut u8;
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
     fn exception_ptr_release(p: *mut *mut u8);
-    #[link_name = "_ZN5realm5c_api18set_last_exceptionENSt15__exception_ptr13exception_ptrE"]
-    fn set_last_exception(e: *mut *mut u8);
 }
 
 /// `wrap_err(f)` from `c_api/util.hpp`:

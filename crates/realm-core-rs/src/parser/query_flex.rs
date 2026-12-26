@@ -21,6 +21,8 @@ use super::keypath_mapping::{string_from_raw, string_move, StrGuard};
 use crate::cxx::PendingException;
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
+use crate::parser::driver::check_escapes;
+use crate::parser::query_bison::syntax_error_d1;
 
 // --- layouts -----------------------------------------------------------------
 
@@ -144,12 +146,8 @@ extern "C" {
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm12query_parser13check_escapesB5cxx11EPKc"]
-    fn check_escapes(ret: *mut u8, s: *const u8) -> *mut u8;
     #[link_name = "_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn runtime_error_c1_string(this: *mut u8, what: *const u8);
-    #[link_name = "_ZN2yy6parser12syntax_errorD1Ev"]
-    fn syntax_error_d1(this: *mut u8);
 }
 unsafe extern "C" fn syntax_error_d1_c(this: *mut u8) {
     syntax_error_d1(this)

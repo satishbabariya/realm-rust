@@ -5,6 +5,10 @@ use super::nodes::*;
 use super::*;
 use crate::parser::query_bison::PeTemp;
 use crate::sort_descriptor::{bv_copy, vveck_copy, vveck_destroy, vveck_push_back_copy, veck_destroy, veck_emplace_back};
+use crate::sort_descriptor::{
+    bv_deallocate, columns_descriptor_c2 as columns_descriptor_ctor, ordering_append_distinct,
+    ordering_append_limit, ordering_append_sort, sort_descriptor_c1 as sort_descriptor_ctor,
+};
 
 const ECK_SIZE: usize = L::ExtendedColumnKey_SIZE;
 const ECK_INDEX: usize = L::ExtendedColumnKey_m_index;
@@ -26,24 +30,12 @@ extern "C" {
 }
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm18DescriptorOrdering11append_sortENS_14SortDescriptorENS1_9MergeModeE"]
-    fn ordering_append_sort(o: *mut u8, sort: *mut u8, mode: i32);
-    #[link_name = "_ZN5realm18DescriptorOrdering15append_distinctENS_18DistinctDescriptorE"]
-    fn ordering_append_distinct(o: *mut u8, d: *mut u8);
-    #[link_name = "_ZN5realm18DescriptorOrdering12append_limitENS_15LimitDescriptorE"]
-    fn ordering_append_limit(o: *mut u8, d: *mut u8);
-    #[link_name = "_ZN5realm14SortDescriptorC1ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EES1_IbSaIbEE"]
-    fn sort_descriptor_ctor(this: *mut u8, cols: *mut u8, asc: *mut u8);
-    #[link_name = "_ZN5realm17ColumnsDescriptorC2ESt6vectorIS1_INS_17ExtendedColumnKeyESaIS2_EESaIS4_EE"]
-    fn columns_descriptor_ctor(this: *mut u8, cols: *mut u8);
     #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
     fn sort_descriptor_d1(p: *mut u8);
     #[link_name = "_ZN5realm18DistinctDescriptorD1Ev"]
     fn distinct_descriptor_d1(p: *mut u8);
     #[link_name = "_ZN5realm15LimitDescriptorD1Ev"]
     fn limit_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZNSt13_Bvector_baseISaIbEE13_M_deallocateEv"]
-    fn bv_deallocate(bv: *mut u8);
 }
 
 /// A local object destroyed on scope exit by `d` (once armed).
@@ -137,14 +129,14 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
                     index.destroy();
                 } else {
                     let cur_t: TableRef = rd(lc, super::cols::LCH_CURRENT);
-                    col_key = table_get_column_key(crate::query_expression::const_table_ref_arrow(&cur_t), sd_of(prop_name.ptr()));
+                    col_key = table_get_column_key(crate::query_expression::const_table_ref_arrow((&raw const cur_t).cast()), sd_of(prop_name.ptr()));
                     if col_key == L::ColKey_null_value {
                         let pp = prop_name.ptr();
                         throw_fmt(
                             QErr::Query,
                             c"No property '%1' found on object type '%2' specified in '%3' clause",
                             || {
-                                let cn = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow(&cur_t));
+                                let cn = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow((&raw const cur_t).cast()));
                                 [
                                     p_str(pp),
                                     p_sv(if cn.data.is_null() { &[][..] } else { core::slice::from_raw_parts(cn.data, cn.size) }),

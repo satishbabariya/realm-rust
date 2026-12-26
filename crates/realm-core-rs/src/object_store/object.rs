@@ -20,6 +20,23 @@ use crate::obj::{cluster_tree_get_table_ref, obj_new, table_get_object, Obj, Sta
 use crate::serializer::{s_append, s_bytes, s_init_empty, string_reserve};
 use crate::transaction::{group_get_table, TableRef};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::cluster_tree::tree_get as cluster_tree_get_ndx;
+use crate::obj::is_valid as obj_is_valid;
+use crate::object_store::collection_notifications::notification_token_ctor;
+use crate::object_store::collection_notifier::{
+    collection_notifier_add_callback, collection_notifier_unregister,
+};
+use crate::object_store::object_schema::property_for_name_const as object_schema_property_for_name;
+use crate::object_store::schema::{
+    schema_find_key_const as schema_find_key, schema_find_name_const as schema_find_name,
+};
+use crate::object_store::shared_realm::{
+    audit_context as realm_audit_context, is_frozen as realm_is_frozen,
+    read_group as realm_read_group, transaction as realm_transaction,
+    verify_in_write as realm_verify_in_write, verify_thread as realm_verify_thread,
+};
+use crate::table::objects::set_primary_key_column as table_set_primary_key_column;
+use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow};
 
 core::arch::global_asm!(include_str!("object_rtti.s"), options(att_syntax));
 
@@ -77,54 +94,20 @@ const _: () = assert!(core::mem::size_of::<VersionId>() == 16);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm13verify_threadEv"]
-    fn realm_verify_thread(r: *const u8);
-    #[link_name = "_ZNK5realm5Realm15verify_in_writeEv"]
-    fn realm_verify_in_write(r: *const u8);
     #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
     fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZNK5realm5Realm9is_frozenEv"]
-    fn realm_is_frozen(r: *const u8) -> bool;
-    #[link_name = "_ZNK5realm5Realm13audit_contextEv"]
-    fn realm_audit_context(r: *const u8) -> *mut u8;
     #[link_name = "_ZNK5realm5Realm24read_transaction_versionEv"]
     fn realm_read_transaction_version(r: *const u8) -> VersionId;
-    #[link_name = "_ZN5realm5Realm10read_groupEv"]
-    fn realm_read_group(r: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm5Realm11transactionEv"]
-    fn realm_transaction(r: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm11Transaction14import_copy_ofERKNS_3ObjE"]
     fn tr_import_obj(ret: *mut u8, tr: *mut u8, src: *const u8);
-    #[link_name = "_ZNK5realm3Obj8is_validEv"]
-    fn obj_is_valid(obj: *const u8) -> bool;
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
-    #[link_name = "_ZNK5realm6Schema4findENS_8TableKeyE"]
-    fn schema_find_key(s: *const u8, key: u32) -> *const u8;
     #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
     fn object_type_for_table_name(data: *const u8, size: usize) -> StrRet;
-    #[link_name = "_ZNK5realm13ConstTableRefcvbEv"]
-    fn tref_bool(t: *const TableRef) -> bool;
-    #[link_name = "_ZNK5realm8TableRefptEv"]
-    fn table_ref_arrow(r: *const TableRef) -> *mut u8;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(this: *const u8) -> StrRet;
-    #[link_name = "_ZN5realm5Table22set_primary_key_columnENS_6ColKeyE"]
-    fn table_set_primary_key_column(t: *mut u8, col: i64);
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-    #[link_name = "_ZNK5realm11ClusterTree3getEmRNS_6ObjKeyE"]
-    fn cluster_tree_get_ndx(ret: *mut State, this: *const u8, ndx: usize, k: *mut i64) -> *mut State;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(what: *const u8) -> !;
-    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn object_schema_property_for_name(s: *const u8, data: *const u8, size: usize) -> *const u8;
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier10unregisterEv"]
-    fn collection_notifier_unregister(n: *mut u8);
-    #[link_name = "_ZN5realm5_impl18CollectionNotifier12add_callbackENS_24CollectionChangeCallbackESt8optionalISt6vectorIS4_ISt4pairINS_8TableKeyENS_6ColKeyEESaIS8_EESaISA_EEE"]
-    fn collection_notifier_add_callback(n: *mut u8, cb: *mut u8, kpa: *mut u8) -> u64;
-    #[link_name = "_ZN5realm17NotificationTokenC1ESt10shared_ptrINS_5_impl18CollectionNotifierEEm"]
-    fn notification_token_ctor(this: *mut u8, notifier: *mut [usize; 2], token: u64);
     #[link_name = "_ZN5realm5_impl16RealmCoordinator17register_notifierESt10shared_ptrINS0_18CollectionNotifierEE"]
     fn realm_coordinator_register_notifier(notifier: *mut [usize; 2]);
     fn __cxa_allocate_exception(size: usize) -> *mut u8;
@@ -605,10 +588,10 @@ pub unsafe extern "C-unwind" fn object_c1_schema_ref(this: *mut u8, r: *const [u
 /// compiled out).
 unsafe fn find_object_schema_for_obj(r: *const u8, o: *const u8) -> *const u8 {
     let table = *(o as *const TableRef);
-    if !tref_bool(&table) {
+    if !tref_bool((&raw const table).cast()) {
         return core::ptr::null();
     }
-    let name = table_get_name(table_ref_arrow(&table));
+    let name = table_get_name(table_ref_arrow((&raw const table).cast()));
     let ty = object_type_for_table_name(name.data, name.size);
     schema_find_name(r.add(REALM_SCHEMA), ty.data, ty.size)
 }
@@ -653,7 +636,7 @@ pub unsafe extern "C-unwind" fn object_c1_link(this: *mut u8, r: *const [usize; 
 unsafe fn schema_table(r: *const [usize; 2], s: *const u8) -> *mut u8 {
     let g = realm_read_group((*r)[0] as *mut u8);
     let t = group_get_table(g, *f::<u32>(s, OBJECT_SCHEMA_TABLE_KEY));
-    table_ref_arrow(&t)
+    table_ref_arrow((&raw const t).cast())
 }
 
 /// `template <> Object(const std::shared_ptr<Realm>&, const ObjectSchema*, ObjKey)`.
@@ -670,7 +653,7 @@ unsafe fn construct_from_index(this: *mut u8, r: *const [usize; 2], s: *const u8
     let clusters = t.add(crate::abi::layout::Table_m_clusters);
     let mut key: i64 = 0;
     let mut st = State::new();
-    cluster_tree_get_ndx(&mut st, clusters, ndx, &mut key);
+    cluster_tree_get_ndx((&raw mut st).cast(), clusters, ndx, &mut key);
     let o = obj_new(cluster_tree_get_table_ref(clusters), st.mem(), key, st.index);
     construct_via_temp(this, r, s, &o as *const Obj as *const u8);
 }
@@ -807,7 +790,7 @@ pub unsafe extern "C-unwind" fn object_is_frozen(this: *const u8) -> bool {
 /// `void Object::verify_attached() const`.
 unsafe fn verify_attached(this: *const u8) {
     realm_verify_thread(realm(this));
-    if !obj_is_valid(this.add(OBJ)) {
+    if !obj_is_valid(this.add(OBJ).cast()) {
         throw_invalidated(this);
     }
 }
@@ -865,7 +848,7 @@ pub unsafe extern "C-unwind" fn object_validate_property_for_setter(this: *const
             __cxa_throw(p, &raw const TI_MODIFY_PK, dtor)
         }
         let table = *f::<TableRef>(this, OBJ);
-        table_set_primary_key_column(table_ref_arrow(&table), NULL_COL_KEY);
+        table_set_primary_key_column(table_ref_arrow((&raw const table).cast()), NULL_COL_KEY);
     }
 }
 
@@ -985,7 +968,7 @@ pub(super) unsafe fn token_for_new_callback(
     let mut cb = SpTemp(*callback);
     *callback = [0, 0];
     let token = collection_notifier_add_callback(notifier, cb.0.as_mut_ptr() as *mut u8, &mut kp as *mut OptKeyPaths as *mut u8);
-    notification_token_ctor(ret, &mut token_sp.0, token);
+    notification_token_ctor(ret, (&raw mut token_sp.0).cast(), token);
     drop(cb);
     drop(kp);
     drop(token_sp);
