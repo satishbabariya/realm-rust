@@ -5,6 +5,9 @@
 //! that frame's automatic objects and freed a half-built exception on the way
 //! out; these guards do the same.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 extern "C" {
     fn __cxa_allocate_exception(size: usize) -> *mut u8;
     fn __cxa_free_exception(p: *mut u8);
@@ -19,8 +22,11 @@ extern "C-unwind" {
 pub(crate) struct PendingException(*mut u8);
 
 impl PendingException {
-    pub(crate) unsafe fn new(size: usize) -> Self {
-        PendingException(__cxa_allocate_exception(size))
+    /// Storage for an exception object of `size` bytes. If there is no memory, this
+    /// terminates.
+    pub(crate) fn new(size: usize) -> Self {
+        // SAFETY: any size is valid.
+        PendingException(unsafe { __cxa_allocate_exception(size) })
     }
 
     pub(crate) fn ptr(&self) -> *mut u8 {
@@ -28,15 +34,21 @@ impl PendingException {
     }
 
     /// `__cxa_throw` the constructed object; ownership passes to the runtime.
+    ///
+    /// # Safety
+    /// The object must be constructed, and `tinfo` and `dtor` must be those of its
+    /// class.
     pub(crate) unsafe fn throw(self, tinfo: *const u8, dtor: unsafe extern "C" fn(*mut u8)) -> ! {
         let p = self.0;
         core::mem::forget(self);
-        __cxa_throw(p, tinfo, dtor)
+        // SAFETY: same contract.
+        unsafe { __cxa_throw(p, tinfo, dtor) }
     }
 }
 
 impl Drop for PendingException {
     fn drop(&mut self) {
+        // SAFETY: the storage was not thrown, so it is still owned here.
         unsafe { __cxa_free_exception(self.0) }
     }
 }
@@ -66,6 +78,7 @@ impl<const WORDS: usize> CxxObj<WORDS> {
     /// short `std::string` would then be destroyed at the wrong address.
     pub(crate) fn destroy(&mut self) {
         if let Some(d) = self.dtor.take() {
+            // SAFETY: the object is constructed, and `take` lets this happen once.
             unsafe { d(self.buf.as_mut_ptr().cast()) }
         }
     }
@@ -176,15 +189,23 @@ extern "C-unwind" {
     fn realm_rs_try_catch_all(f: unsafe extern "C-unwind" fn(*mut u8), data: *mut u8) -> bool;
 }
 
+/// Calls the closure in `data`.
+///
+/// # Safety
+/// `data` must point to an `Option<F>` that is not in use elsewhere.
+unsafe extern "C-unwind" fn call_once<F: FnOnce()>(data: *mut u8) {
+    // SAFETY: same contract.
+    if let Some(f) = unsafe { &mut *data.cast::<Option<F>>() }.take() {
+        f()
+    }
+}
+
 /// `try { f(); } catch (...) {}` — returns `true` if a C++ exception was
 /// caught (and discarded). A Rust panic still aborts (see `panic_abort.rs`).
 pub(crate) fn try_catch_all<F: FnOnce()>(f: F) -> bool {
-    unsafe extern "C-unwind" fn trampoline<F: FnOnce()>(data: *mut u8) {
-        let f = (*(data as *mut Option<F>)).take().unwrap();
-        f()
-    }
     let mut slot = Some(f);
-    unsafe { realm_rs_try_catch_all(trampoline::<F>, (&raw mut slot).cast()) }
+    // SAFETY: `slot` is what `call_once` expects.
+    unsafe { realm_rs_try_catch_all(call_once::<F>, (&raw mut slot).cast()) }
 }
 
 // `catch (const T&)` for Rust code, one helper per exception type `T`.
@@ -433,12 +454,9 @@ extern "C-unwind" {
 /// `try { f(); } catch (const InvalidArgument&) {}` — returns `true` if an
 /// `InvalidArgument` (or a subclass) was caught; anything else propagates.
 pub(crate) fn try_catch_invalid_argument<F: FnOnce()>(f: F) -> bool {
-    unsafe extern "C-unwind" fn trampoline<F: FnOnce()>(data: *mut u8) {
-        let f = (*(data as *mut Option<F>)).take().unwrap();
-        f()
-    }
     let mut slot = Some(f);
-    unsafe { realm_rs_try_catch_invalid_argument(trampoline::<F>, (&raw mut slot).cast()) }
+    // SAFETY: `slot` is what `call_once` expects.
+    unsafe { realm_rs_try_catch_invalid_argument(call_once::<F>, (&raw mut slot).cast()) }
 }
 
 // `noexcept` for Rust code.
@@ -487,14 +505,14 @@ extern "C-unwind" {
 /// Runs `f` as the body of a C++ `noexcept` function: a C++ exception that
 /// escapes it calls `std::terminate`.
 pub(crate) fn noexcept<R, F: FnOnce() -> R>(f: F) -> R {
-    unsafe extern "C-unwind" fn trampoline<R, F: FnOnce() -> R>(data: *mut u8) {
-        let slot = &mut *(data as *mut (Option<F>, Option<R>));
-        let f = slot.0.take().unwrap();
-        slot.1 = Some(f());
+    fn call<F: FnOnce()>(f: F) {
+        let mut slot = Some(f);
+        // SAFETY: `slot` is what `call_once` expects.
+        unsafe { realm_rs_call_noexcept(call_once::<F>, (&raw mut slot).cast()) }
     }
-    let mut slot: (Option<F>, Option<R>) = (Some(f), None);
-    unsafe { realm_rs_call_noexcept(trampoline::<R, F>, (&raw mut slot).cast()) };
-    slot.1.unwrap()
+    let mut result = None;
+    call(|| result = Some(f()));
+    result.unwrap()
 }
 
 // `operator new` / `operator new[]` throw `std::bad_alloc` on failure, so they

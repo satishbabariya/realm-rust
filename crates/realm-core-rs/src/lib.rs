@@ -117,6 +117,8 @@ pub mod terminate;
 #[cfg(not(test))]
 pub mod backtrace;
 #[cfg(not(test))]
+pub mod util_exception;
+#[cfg(not(test))]
 pub mod sha_crypto;
 #[cfg(not(test))]
 pub mod column_binary;
@@ -224,6 +226,8 @@ pub mod bson_regex;
 pub mod bson;
 #[cfg(not(test))]
 pub mod simulated_failure;
+#[cfg(not(test))]
+pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
 pub mod timestamp_formatter;
 #[cfg(not(test))]

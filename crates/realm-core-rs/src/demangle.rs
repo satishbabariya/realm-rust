@@ -54,7 +54,7 @@ pub unsafe extern "C-unwind" fn util_demangle(ret: *mut u8, mangled: *const u8) 
                 let owner = FreeOnDrop(demangled);
                 std_string_from_bytes(ret, CStr::from_ptr(owner.0).to_bytes()); // Throws
             }
-            -1 => crate::thread::throw_util_bad_alloc(),
+            -1 => crate::util_exception::throw_util_bad_alloc(),
             _ => {
                 let len = *mangled.add(L::StdString_len).cast::<usize>();
                 std_string_from_bytes(ret, core::slice::from_raw_parts(data, len)); // Throws
