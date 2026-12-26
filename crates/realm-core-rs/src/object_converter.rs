@@ -64,6 +64,7 @@ use crate::obj::collections::{
     get_setbase_ptr as obj_get_setbase_ptr, lst_mixed_c1,
 };
 use crate::obj::set::{set_any as obj_set_any, set_collection as obj_set_collection};
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
@@ -281,8 +282,6 @@ extern "C-unwind" {
     fn throw_length_error(msg: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(msg: *const u8) -> !;
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(alloc: *mut u8) -> u64;
     #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
     fn table_get_primary_key(t: *const u8, key: i64) -> Mixed;
     #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]

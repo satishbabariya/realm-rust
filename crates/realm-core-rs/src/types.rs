@@ -22,6 +22,14 @@ pub struct BinaryData {
     pub size: usize,
 }
 
+impl BinaryData {
+    pub const NULL: BinaryData = BinaryData { data: core::ptr::null(), size: 0 };
+
+    pub fn is_null(&self) -> bool {
+        self.data.is_null()
+    }
+}
+
 /// `realm::TableRef` and `realm::ConstTableRef`: the table and the allocator's
 /// instance version when the ref was made. The ref is stale once they differ.
 #[repr(C)]

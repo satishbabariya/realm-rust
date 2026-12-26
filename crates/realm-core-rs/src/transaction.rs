@@ -67,6 +67,7 @@ use crate::group_writer::group_committer_commit;
 use crate::group::{
     attach_shared as group_attach_shared, remap_and_update_refs as group_remap_and_update_refs,
 };
+use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 pub(crate) const TRANSACTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.cpp\0");
 
@@ -978,12 +979,6 @@ pub unsafe extern "C-unwind" fn close_read_with_lock(this: *mut u8) {
 }
 
 // --- file format upgrade ---------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9Allocator20get_instance_versionEv"]
-    fn allocator_get_instance_version(this: *mut u8) -> u64;
-}
 
 impl TableRef {
     unsafe fn arrow(&self) -> *mut u8 {

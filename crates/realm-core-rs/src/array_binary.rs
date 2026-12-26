@@ -22,15 +22,17 @@
 //! (inline, COMDAT) vtables, typeinfo and destructors of `ArraySmallBlobs` and
 //! `ArrayBigBlobs`, so they are defined here too.
 
-use crate::abi::array::{construct_array_at, translate, ArrayPtr, MemRef};
-use crate::abi::layout as L;
-use crate::array_blob::{array_blob_vptrs, BinaryData};
-use crate::array_blobs_big as big;
-use crate::array_blobs_small as small;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-const _: () = assert!(L::ArrayBinary_SIZE == 0x1e0);
-const _: () = assert!(L::ArrayBinary_m_storage + L::ArraySmallBlobs_SIZE <= L::ArrayBinary_m_is_big);
-const _: () = assert!(L::ArrayBigBlobs_SIZE <= L::ArraySmallBlobs_SIZE);
+use core::mem::{offset_of, size_of, MaybeUninit};
+
+use crate::abi::array::{header_at, translate, vtable_fn, ArrayPtr, MemRef};
+use crate::abi::layout as L;
+use crate::array_blob::BinaryData;
+use crate::array_blobs_big::{self as big, BigBlobs};
+use crate::array_blobs_small::{self as small, SmallBlobs};
+use crate::types::Mixed;
 
 /// `ArrayBinary::small_blob_max_size`
 const SMALL_BLOB_MAX_SIZE: usize = 64;
@@ -38,421 +40,426 @@ const SMALL_BLOB_MAX_SIZE: usize = 64;
 /// `type_Binary` (4) + 1, the `Mixed::m_type` of a non-null binary.
 const MIXED_TYPE_BINARY: u32 = 5;
 
-/// Primary-vtable byte offset of `init_from_ref` (after D1, D0).
-const INIT_FROM_REF_VOFF: usize = 2 * 8;
+/// The `add_zero_term`/`is_string` argument of the blob leaves: binaries are
+/// stored without a terminator.
+const NO_ZERO_TERM: u32 = 0;
 
-// --- fields -----------------------------------------------------------------
+/// Byte offset of `init_from_ref` in the primary vtable (after D1, D0).
+const VSLOT_INIT_FROM_REF: usize = 16;
 
-#[inline]
-unsafe fn alloc_of(this: *const u8) -> *const u8 {
-    *(this.add(L::ArrayBinary_m_alloc) as *const *const u8)
-}
-#[inline]
-unsafe fn arr(this: *const u8) -> ArrayPtr {
-    ArrayPtr(*(this.add(L::ArrayBinary_m_arr) as *const *mut u8))
-}
-#[inline]
-unsafe fn storage(this: *mut u8) -> *mut u8 {
-    this.add(L::ArrayBinary_m_storage)
-}
-#[inline]
-unsafe fn is_big(this: *const u8) -> bool {
-    *this.add(L::ArrayBinary_m_is_big) != 0
-}
-#[inline]
-unsafe fn set_is_big(this: *mut u8, v: bool) {
-    *this.add(L::ArrayBinary_m_is_big) = v as u8;
+/// The C++ object.
+///
+/// Below, `this` is **constructed** when the constructor has run on it, and
+/// **attached** when `create` or an `init_from_*` has also run. In both cases
+/// `arr` points to `storage`, which holds a leaf accessor of the kind that
+/// `is_big` says. A changing function also needs a valid or null parent.
+#[repr(C)]
+struct Repr {
+    vptr: *const u8,
+    alloc: *const u8,
+    arr: *mut u8,
+    storage: MaybeUninit<[u64; 56]>,
+    is_big: u8,
 }
 
-/// `NodeHeader::get_context_flag_from_header`
-#[inline]
-unsafe fn context_flag_from_header(header: *const u8) -> bool {
-    (*header.add(4) & 0x20) != 0
+const _: () = {
+    assert!(size_of::<Repr>() == L::ArrayBinary_SIZE);
+    assert!(offset_of!(Repr, alloc) == L::ArrayBinary_m_alloc);
+    assert!(offset_of!(Repr, arr) == L::ArrayBinary_m_arr);
+    assert!(offset_of!(Repr, storage) == L::ArrayBinary_m_storage);
+    assert!(offset_of!(Repr, is_big) == L::ArrayBinary_m_is_big);
+    assert!(L::ArraySmallBlobs_SIZE <= size_of::<[u64; 56]>());
+    assert!(L::ArrayBigBlobs_SIZE <= size_of::<[u64; 56]>());
+};
+
+/// The leaf accessor in `m_storage`.
+#[derive(Clone, Copy)]
+enum Leaf {
+    Small(SmallBlobs),
+    Big(BigBlobs),
 }
 
-// --- placement constructors (inline in C++) ----------------------------------
-
-/// `new (p) ArraySmallBlobs(alloc)`: the Array base, the three member accessors,
-/// and `m_offsets/m_blob/m_nulls.set_parent(this, 0/1/2)`.
-pub(crate) unsafe fn construct_small(p: *mut u8, alloc: *const u8) {
-    let vt = (&raw const blob_classes::small_rtti::VTABLE).cast::<u8>();
-    construct_array_at(p, vt.add(L::ArraySmallBlobs_VT_NODE), vt.add(L::ArraySmallBlobs_VT_PARENT), alloc);
-    let avt = (&raw const ARRAY_VTABLE).cast::<u8>();
-    let (bvt_node, bvt_parent) = array_blob_vptrs();
-    let o = p.add(L::ArraySmallBlobs_m_offsets);
-    let b = p.add(L::ArraySmallBlobs_m_blob);
-    let n = p.add(L::ArraySmallBlobs_m_nulls);
-    construct_array_at(o, avt.add(L::Array_VT_NODE), avt.add(L::Array_VT_PARENT), alloc);
-    construct_array_at(b, bvt_node, bvt_parent, alloc);
-    construct_array_at(n, avt.add(L::Array_VT_NODE), avt.add(L::Array_VT_PARENT), alloc);
-    let parent = ArrayPtr(p).as_array_parent();
-    ArrayPtr(o).set_parent(parent, 0);
-    ArrayPtr(b).set_parent(parent, 1);
-    ArrayPtr(n).set_parent(parent, 2);
-}
-
-/// `new (p) ArrayBigBlobs(alloc, nullable)`
-pub(crate) unsafe fn construct_big(p: *mut u8, alloc: *const u8, nullable: bool) {
-    let vt = (&raw const blob_classes::big_rtti::VTABLE).cast::<u8>();
-    construct_array_at(p, vt.add(L::ArrayBigBlobs_VT_NODE), vt.add(L::ArrayBigBlobs_VT_PARENT), alloc);
-    *p.add(L::ArrayBigBlobs_m_nullable) = nullable as u8;
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm5ArrayE"]
-    static ARRAY_VTABLE: [*const u8; 0];
-}
-
-// --- ArraySmallBlobs inline members ------------------------------------------
-
-pub(crate) mod sb {
-    use super::*;
-
-    #[inline]
-    pub unsafe fn offsets(p: ArrayPtr) -> ArrayPtr {
-        ArrayPtr(p.0.add(L::ArraySmallBlobs_m_offsets))
-    }
-    #[inline]
-    pub unsafe fn blob(p: ArrayPtr) -> ArrayPtr {
-        ArrayPtr(p.0.add(L::ArraySmallBlobs_m_blob))
-    }
-    #[inline]
-    pub unsafe fn nulls(p: ArrayPtr) -> ArrayPtr {
-        ArrayPtr(p.0.add(L::ArraySmallBlobs_m_nulls))
-    }
-
-    /// `ArraySmallBlobs::create()`
-    pub unsafe fn create(p: ArrayPtr) {
-        let defaults = BinaryData { data: core::ptr::null(), size: 0 };
-        let mem = small::create_array(0, p.alloc_ptr(), defaults); // Throws
-        small::init_from_mem(p.0, mem);
-    }
-
-    /// `ArraySmallBlobs::size()` → `m_offsets.size()`
-    #[inline]
-    pub unsafe fn size(p: ArrayPtr) -> usize {
-        offsets(p).size()
-    }
-
-    /// `ArraySmallBlobs::get(size_t)`
-    pub unsafe fn get(p: ArrayPtr, ndx: usize) -> BinaryData {
-        if nulls(p).get(ndx) != 0 {
-            return BinaryData { data: core::ptr::null(), size: 0 };
+impl Leaf {
+    /// # Safety
+    /// `this` must be constructed.
+    unsafe fn of(this: *const u8) -> Leaf {
+        let this = this.cast::<Repr>();
+        // SAFETY: the constructor set both fields.
+        let (arr, is_big) = unsafe { ((*this).arr, (*this).is_big != 0) };
+        if is_big {
+            Leaf::Big(BigBlobs::new(arr))
+        } else {
+            Leaf::Small(SmallBlobs::new(arr))
         }
-        let o = offsets(p);
-        let begin = if ndx != 0 { o.get(ndx - 1) as usize } else { 0 };
-        let end = o.get(ndx) as usize;
-        // `ArrayBlob::get(begin)` → `m_data + begin`
-        BinaryData { data: blob(p).data().add(begin), size: end - begin }
     }
 
-    /// `ArraySmallBlobs::is_null(size_t)`
-    #[inline]
-    pub unsafe fn is_null(p: ArrayPtr, ndx: usize) -> bool {
-        nulls(p).get(ndx) != 0
-    }
-
-    /// `ArraySmallBlobs::truncate(size_t)`
-    pub unsafe fn truncate(p: ArrayPtr, new_size: usize) {
-        let sz = if new_size != 0 { offsets(p).get(new_size - 1) as usize } else { 0 };
-        offsets(p).truncate(new_size);
-        blob(p).truncate(sz);
-        nulls(p).truncate(new_size);
-    }
-
-    /// `ArraySmallBlobs::clear()`: each child `Array::clear()` → `truncate(0)`.
-    pub unsafe fn clear(p: ArrayPtr) {
-        blob(p).truncate(0);
-        offsets(p).truncate(0);
-        nulls(p).truncate(0);
-    }
-
-    /// `ArraySmallBlobs::destroy()`
-    pub unsafe fn destroy(p: ArrayPtr) {
-        blob(p).destroy();
-        offsets(p).destroy();
-        nulls(p).destroy();
-        p.destroy();
+    /// The leaf's root array.
+    fn root(self) -> ArrayPtr {
+        match self {
+            Leaf::Small(leaf) => leaf.root,
+            Leaf::Big(leaf) => leaf.0,
+        }
     }
 }
 
-// --- ArrayBigBlobs inline members --------------------------------------------
-
-pub(crate) mod bb {
-    use super::*;
-
-    /// `ArrayBigBlobs::create()` → `Array::create(type_HasRefs, context_flag = true)`
-    pub unsafe fn create(p: ArrayPtr) {
-        p.create(L::NodeHeader_type_HasRefs, true); // Throws
-    }
-
-    /// `ArrayBigBlobs::get(size_t)`
-    pub unsafe fn get(p: ArrayPtr, ndx: usize) -> BinaryData {
-        let r = p.get_as_ref(ndx);
-        if r == 0 {
-            return BinaryData { data: core::ptr::null(), size: 0 };
+/// Construct a big or small leaf accessor in `m_storage`, over the old one.
+///
+/// # Safety
+/// `this` must have its allocator set. The accessor in `m_storage` is gone after
+/// this call.
+unsafe fn construct_leaf(this: *mut u8, is_big: bool) -> Leaf {
+    let this = this.cast::<Repr>();
+    // SAFETY: `storage` has room for either accessor and is aligned to 8. The
+    // accessors have trivial destructors, so the old one can be overwritten.
+    unsafe {
+        let storage = (&raw mut (*this).storage).cast::<u8>();
+        (*this).is_big = u8::from(is_big);
+        if is_big {
+            Leaf::Big(BigBlobs::construct_at(storage, (*this).alloc, true))
+        } else {
+            Leaf::Small(SmallBlobs::construct_at(storage, (*this).alloc))
         }
-        let blob_header = translate(p.alloc_ptr(), r);
-        if !context_flag_from_header(blob_header) {
-            let value = blob_header.add(crate::abi::array::HEADER_SIZE);
-            let sz = crate::abi::array::get_size_from_header(blob_header);
-            return BinaryData { data: value, size: sz };
-        }
-        BinaryData { data: core::ptr::null(), size: 0 }
-    }
-
-    /// `ArrayBigBlobs::is_null(size_t)`
-    #[inline]
-    pub unsafe fn is_null(p: ArrayPtr, ndx: usize) -> bool {
-        p.get_as_ref(ndx) == 0
-    }
-
-    /// `ArrayBigBlobs::erase(size_t)`
-    pub unsafe fn erase(p: ArrayPtr, ndx: usize) {
-        let blob_ref = p.get_as_ref(ndx);
-        if blob_ref != 0 {
-            crate::abi::array::destroy_deep_ref(blob_ref, p.alloc_ptr());
-        }
-        p.erase(ndx);
-    }
-
-    #[inline]
-    pub unsafe fn add(p: ArrayPtr, v: BinaryData) {
-        big::add(p.0, v.data, v.size, (false) as u32);
     }
 }
 
 // --- exported -----------------------------------------------------------------
 
 /// `ArrayBinary::ArrayBinary(Allocator&)`
+///
+/// # Safety
+/// `this` must be writable for `ArrayBinary_SIZE` bytes and aligned to 8.
+/// `alloc` must be a valid allocator for as long as the object is used.
 #[export_name = "_ZN5realm11ArrayBinaryC2ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c2(this: *mut u8, alloc: *const u8) {
     let vt = (&raw const blob_classes::VTABLE).cast::<u8>();
-    *(this as *mut *const u8) = vt.add(L::ArrayBinary_VT_PAYLOAD);
-    *(this.add(L::ArrayBinary_m_alloc) as *mut *const u8) = alloc;
-    set_is_big(this, false);
-    let s = storage(this);
-    construct_small(s, alloc);
-    *(this.add(L::ArrayBinary_m_arr) as *mut *mut u8) = s;
+    let repr = this.cast::<Repr>();
+    // SAFETY: the caller guarantees the memory; the allocator is set before the
+    // leaf accessor needs it.
+    unsafe {
+        (*repr).vptr = vt.wrapping_add(L::ArrayBinary_VT_PAYLOAD);
+        (*repr).alloc = alloc;
+        (*repr).arr = construct_leaf(this, false).root().0;
+    }
 }
+
+/// The complete-object constructor.
+///
+/// # Safety
+/// As for [`ctor_c2`].
 #[export_name = "_ZN5realm11ArrayBinaryC1ERNS_9AllocatorE"]
 pub unsafe extern "C" fn ctor_c1(this: *mut u8, alloc: *const u8) {
-    ctor_c2(this, alloc)
+    // SAFETY: same contract.
+    unsafe { ctor_c2(this, alloc) }
 }
 
 /// `void ArrayBinary::create()`
+///
+/// # Safety
+/// `this` must be constructed and not yet attached.
 #[export_name = "_ZN5realm11ArrayBinary6createEv"]
 pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-    sb::create(arr(this));
+    // SAFETY: the constructor made a small leaf, which is what C++ assumes too.
+    unsafe { SmallBlobs::new((*this.cast::<Repr>()).arr).create() }
 }
 
 /// `void ArrayBinary::init_from_mem(MemRef) noexcept`
+///
+/// # Safety
+/// `this` must be constructed. `mem` must be the root of a binary leaf in its
+/// allocator.
 #[export_name = "_ZN5realm11ArrayBinary13init_from_memENS_6MemRefE"]
 pub unsafe extern "C" fn init_from_mem(this: *mut u8, mem: MemRef) {
-    let header = mem.addr;
-    let a = arr(this);
-    let parent = a.parent();
-    let ndx_in_parent = a.ndx_in_parent();
+    // SAFETY: the context flag says which kind of leaf `mem` is. The parent is
+    // read before the accessor that holds it is overwritten.
+    unsafe {
+        let old = Leaf::of(this).root();
+        let (parent, ndx_in_parent) = (old.parent(), old.ndx_in_parent());
 
-    let big_ = context_flag_from_header(header);
-    set_is_big(this, big_);
-    let s = storage(this);
-    if !big_ {
-        construct_small(s, alloc_of(this));
-        small::init_from_mem(s, mem);
-    } else {
-        construct_big(s, alloc_of(this), true);
-        ArrayPtr(s).init_from_mem(mem);
+        let leaf = construct_leaf(this, header_at(mem.addr).context_flag());
+        match leaf {
+            Leaf::Small(leaf) => small::init_from_mem(leaf.root.0, mem),
+            Leaf::Big(leaf) => leaf.0.init_from_mem(mem),
+        }
+        leaf.root().set_parent(parent, ndx_in_parent);
     }
-    arr(this).set_parent(parent, ndx_in_parent);
 }
 
 /// `void ArrayBinary::init_from_ref(ref_type) noexcept override` (inline; this
 /// object's weak copy is the only one).
+///
+/// # Safety
+/// `this` must be constructed. `ref` must be a binary leaf in its allocator.
 #[export_name = "_ZN5realm11ArrayBinary13init_from_refEm"]
 pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-    init_from_mem(this, MemRef { addr: translate(alloc_of(this), r#ref), r#ref });
+    // SAFETY: same contract.
+    unsafe {
+        let addr = translate((*this.cast::<Repr>()).alloc, r#ref);
+        init_from_mem(this, MemRef { addr, r#ref });
+    }
 }
 
-/// `void ArrayBinary::init_from_parent()` — `init_from_ref` is a virtual call.
+/// `void ArrayBinary::init_from_parent()`: `init_from_ref` is a virtual call.
+///
+/// # Safety
+/// `this` must be constructed and have a parent that holds the ref of a binary
+/// leaf.
 #[export_name = "_ZN5realm11ArrayBinary16init_from_parentEv"]
 pub unsafe extern "C" fn init_from_parent(this: *mut u8) {
-    let r = arr(this).get_ref_from_parent();
-    let vptr = *(this as *const *const u8);
-    let f: unsafe extern "C" fn(*mut u8, usize) =
-        core::mem::transmute(*(vptr.add(INIT_FROM_REF_VOFF) as *const *const u8));
-    f(this, r);
+    type InitFromRef = unsafe extern "C" fn(*mut u8, usize);
+    // SAFETY: the object starts with its vptr, and this slot has this type in
+    // every `ArrayPayload`.
+    unsafe {
+        let r = Leaf::of(this).root().get_ref_from_parent();
+        vtable_fn::<InitFromRef>(this, VSLOT_INIT_FROM_REF)(this, r);
+    }
 }
 
 /// `size_t ArrayBinary::size() const`
+///
+/// # Safety
+/// `this` must be attached.
 #[export_name = "_ZNK5realm11ArrayBinary4sizeEv"]
 pub unsafe extern "C" fn size(this: *const u8) -> usize {
-    if !is_big(this) {
-        sb::size(arr(this))
-    } else {
-        arr(this).size()
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => leaf.size(),
+            Leaf::Big(leaf) => leaf.0.size(),
+        }
     }
 }
 
 /// `bool ArrayBinary::upgrade_leaf(size_t value_size)`
+///
+/// # Safety
+/// `this` must be attached.
 #[export_name = "_ZN5realm11ArrayBinary12upgrade_leafEm"]
 pub unsafe extern "C-unwind" fn upgrade_leaf(this: *mut u8, value_size: usize) -> bool {
-    if is_big(this) {
-        return true;
-    }
-    if value_size <= SMALL_BLOB_MAX_SIZE {
-        return false;
-    }
-
-    // Upgrade root leaf from small to big blobs
-    let small_blobs = arr(this);
-    let alloc = alloc_of(this);
-    #[repr(C, align(8))]
-    struct Buf([u8; L::ArrayBigBlobs_SIZE]);
-    let mut buf = Buf([0; L::ArrayBigBlobs_SIZE]);
-    let big_blobs = ArrayPtr(buf.0.as_mut_ptr());
-    construct_big(big_blobs.0, alloc, true);
-    bb::create(big_blobs); // Throws
-
-    let n = sb::size(small_blobs);
-    for i in 0..n {
-        bb::add(big_blobs, sb::get(small_blobs, i)); // Throws
-    }
-    let parent = small_blobs.parent();
-    let ndx_in_parent = small_blobs.ndx_in_parent();
-    sb::destroy(small_blobs);
-
-    let s = storage(this);
-    construct_big(s, alloc, true);
-    let a = ArrayPtr(s);
-    a.init_from_mem(big_blobs.get_mem());
-    a.set_parent(parent, ndx_in_parent);
-    a.update_parent(); // Throws
-
-    set_is_big(this, true);
-    true
+    // SAFETY: same contract.
+    unsafe { upgraded_leaf(this, value_size).0 }
 }
 
+/// Make the leaf big if a value of `value_size` bytes needs that, and return
+/// whether it is big, with the leaf itself.
+///
+/// # Safety
+/// `this` must be attached.
+unsafe fn upgraded_leaf(this: *mut u8, value_size: usize) -> (bool, Leaf) {
+    // SAFETY: the new leaf is complete before the old one is destroyed, and the
+    // old accessor is not used after `construct_leaf` overwrites it. The order of
+    // the calls decides where each node is allocated.
+    unsafe {
+        let old = match Leaf::of(this) {
+            leaf @ Leaf::Big(_) => return (true, leaf),
+            leaf @ Leaf::Small(_) if value_size <= SMALL_BLOB_MAX_SIZE => return (false, leaf),
+            Leaf::Small(leaf) => leaf,
+        };
+
+        // Upgrade root leaf from small to big blobs
+        let mut buf = BigBlobsBuf::uninit();
+        let new = BigBlobs::construct_at(buf.as_mut_ptr().cast(), (*this.cast::<Repr>()).alloc, true);
+        new.create(); // Throws
+        for i in 0..old.size() {
+            big::add(new.0 .0, old.get(i), NO_ZERO_TERM); // Throws
+        }
+        let (parent, ndx_in_parent) = (old.root.parent(), old.root.ndx_in_parent());
+        old.destroy();
+
+        let leaf = construct_leaf(this, true);
+        let root = leaf.root();
+        root.init_from_mem(new.0.get_mem());
+        root.set_parent(parent, ndx_in_parent);
+        root.update_parent(); // Throws
+        (true, leaf)
+    }
+}
+
+/// Room for an `ArrayBigBlobs` on the stack.
+type BigBlobsBuf = MaybeUninit<[u64; L::ArrayBigBlobs_SIZE / 8]>;
+const _: () = assert!(L::ArrayBigBlobs_SIZE.is_multiple_of(8));
+
 /// `void ArrayBinary::add(BinaryData)`
+///
+/// # Safety
+/// `this` must be attached. `value.data` must be null or readable for
+/// `value.size` bytes.
 #[export_name = "_ZN5realm11ArrayBinary3addENS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn add(this: *mut u8, value: BinaryData) {
-    if !upgrade_leaf(this, value.size) {
-        small::add(arr(this).0, value, (false) as u32);
-    } else {
-        big::add(arr(this).0, value.data, value.size, (false) as u32);
+    // SAFETY: same contract.
+    unsafe {
+        match upgraded_leaf(this, value.size).1 {
+            Leaf::Small(leaf) => small::add(leaf.root.0, value, NO_ZERO_TERM),
+            Leaf::Big(leaf) => big::add(leaf.0 .0, value, NO_ZERO_TERM),
+        }
     }
 }
 
 /// `void ArrayBinary::set(size_t, BinaryData)`
+///
+/// # Safety
+/// As for [`add`], and there must be more than `ndx` elements.
 #[export_name = "_ZN5realm11ArrayBinary3setEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: BinaryData) {
-    if !upgrade_leaf(this, value.size) {
-        small::set(arr(this).0, ndx, value, (false) as u32);
-    } else {
-        big::set(arr(this).0, ndx, value.data, value.size, (false) as u32);
+    // SAFETY: same contract.
+    unsafe {
+        match upgraded_leaf(this, value.size).1 {
+            Leaf::Small(leaf) => small::set(leaf.root.0, ndx, value, NO_ZERO_TERM),
+            Leaf::Big(leaf) => big::set(leaf.0 .0, ndx, value, NO_ZERO_TERM),
+        }
     }
 }
 
 /// `void ArrayBinary::insert(size_t, BinaryData)`
+///
+/// # Safety
+/// As for [`add`], and there must be at least `ndx` elements.
 #[export_name = "_ZN5realm11ArrayBinary6insertEmNS_10BinaryDataE"]
 pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: BinaryData) {
-    if !upgrade_leaf(this, value.size) {
-        small::insert(arr(this).0, ndx, value, (false) as u32);
-    } else {
-        big::insert(arr(this).0, ndx, value.data, value.size, (false) as u32);
+    // SAFETY: same contract.
+    unsafe {
+        match upgraded_leaf(this, value.size).1 {
+            Leaf::Small(leaf) => small::insert(leaf.root.0, ndx, value, NO_ZERO_TERM),
+            Leaf::Big(leaf) => big::insert(leaf.0 .0, ndx, value, NO_ZERO_TERM),
+        }
     }
 }
 
 /// `BinaryData ArrayBinary::get(size_t) const`
+///
+/// # Safety
+/// `this` must be attached with more than `ndx` elements.
 #[export_name = "_ZNK5realm11ArrayBinary3getEm"]
 pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> BinaryData {
-    if !is_big(this) {
-        sb::get(arr(this), ndx)
-    } else {
-        bb::get(arr(this), ndx)
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => leaf.get(ndx),
+            Leaf::Big(leaf) => leaf.get(ndx),
+        }
     }
 }
 
 /// `BinaryData ArrayBinary::get_at(size_t, size_t& pos) const`
+///
+/// # Safety
+/// As for [`get`], and `pos` must be valid for reads and writes.
 #[export_name = "_ZNK5realm11ArrayBinary6get_atEmRm"]
 pub unsafe extern "C" fn get_at(this: *const u8, ndx: usize, pos: *mut usize) -> BinaryData {
-    if !is_big(this) {
-        *pos = 0;
-        sb::get(arr(this), ndx)
-    } else {
-        big::get_at(arr(this).0, ndx, pos)
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => {
+                *pos = 0;
+                leaf.get(ndx)
+            }
+            Leaf::Big(leaf) => big::get_at(leaf.0 .0, ndx, pos),
+        }
     }
 }
 
 /// `Mixed ArrayBinary::get_any(size_t) const override` → `Mixed(get(ndx))`.
-/// `Mixed` is returned through `sret`. A null value sets only `m_type = 0`.
+/// `Mixed` is returned through `sret`. As in C++, a null value sets only the
+/// type, and the padding is never written.
+///
+/// # Safety
+/// As for [`get`], and `ret` must be writable.
 #[export_name = "_ZNK5realm11ArrayBinary7get_anyEm"]
-pub unsafe extern "C" fn get_any(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
-    let v = get(this, ndx);
-    if !v.data.is_null() {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(MIXED_TYPE_BINARY);
-        ret.add(L::Mixed_binary_val).cast::<BinaryData>().write(v);
-    } else {
-        ret.add(L::Mixed_m_type).cast::<u32>().write(0);
+pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
+    // SAFETY: same contract.
+    unsafe {
+        let v = get(this, ndx);
+        if v.is_null() {
+            (*ret).m_type = 0;
+        } else {
+            (*ret).m_type = MIXED_TYPE_BINARY;
+            (*ret).w = [v.data as u64, v.size as u64];
+        }
     }
     ret
 }
 
 /// `bool ArrayBinary::is_null(size_t) const`
+///
+/// # Safety
+/// As for [`get`].
 #[export_name = "_ZNK5realm11ArrayBinary7is_nullEm"]
 pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-    if !is_big(this) {
-        sb::is_null(arr(this), ndx)
-    } else {
-        bb::is_null(arr(this), ndx)
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => leaf.is_null(ndx),
+            Leaf::Big(leaf) => leaf.is_null(ndx),
+        }
     }
 }
 
 /// `void ArrayBinary::erase(size_t)`
+///
+/// # Safety
+/// As for [`get`]. Nothing may use the element after this call.
 #[export_name = "_ZN5realm11ArrayBinary5eraseEm"]
 pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-    if !is_big(this) {
-        small::erase(arr(this).0, ndx);
-    } else {
-        bb::erase(arr(this), ndx);
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => small::erase(leaf.root.0, ndx),
+            Leaf::Big(leaf) => leaf.erase(ndx),
+        }
     }
 }
 
 /// `void ArrayBinary::move(ArrayBinary& dst, size_t ndx)`
+///
+/// # Safety
+/// `this` and `dst` must be attached and different, and `this` must have at
+/// least `ndx` elements.
 #[export_name = "_ZN5realm11ArrayBinary4moveERS0_m"]
 pub unsafe extern "C-unwind" fn r#move(this: *mut u8, dst: *mut u8, ndx: usize) {
-    let sz = size(this);
-    for i in ndx..sz {
-        add(dst, get(this, i));
-    }
-    if !is_big(this) {
-        sb::truncate(arr(this), ndx);
-    } else {
-        arr(this).truncate_and_destroy_children(ndx);
+    // SAFETY: every index is below the size, and the elements are copied before
+    // they are removed.
+    unsafe {
+        for i in ndx..size(this) {
+            add(dst, get(this, i));
+        }
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => leaf.truncate(ndx),
+            Leaf::Big(leaf) => leaf.0.truncate_and_destroy_children(ndx),
+        }
     }
 }
 
 /// `void ArrayBinary::clear()`
+///
+/// # Safety
+/// `this` must be attached. Nothing may use its elements after this call.
 #[export_name = "_ZN5realm11ArrayBinary5clearEv"]
 pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
-    if !is_big(this) {
-        sb::clear(arr(this));
-    } else {
-        arr(this).truncate_and_destroy_children(0);
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => leaf.clear(),
+            Leaf::Big(leaf) => leaf.0.truncate_and_destroy_children(0),
+        }
     }
 }
 
 /// `size_t ArrayBinary::find_first(BinaryData, size_t begin, size_t end) const noexcept`
+///
+/// # Safety
+/// `this` must be attached. `end` must be `usize::MAX` or at most its size.
+/// `value.data` must be null or readable for `value.size` bytes.
 #[export_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
 pub unsafe extern "C" fn find_first(this: *const u8, value: BinaryData, begin: usize, end: usize) -> usize {
-    if !is_big(this) {
-        small::find_first(arr(this).0, value, (false) as u32, begin, end)
-    } else {
-        big::find_first(arr(this).0, value.data, value.size, (false) as u32, begin, end)
+    // SAFETY: same contract.
+    unsafe {
+        match Leaf::of(this) {
+            Leaf::Small(leaf) => small::find_first(leaf.root.0, value, NO_ZERO_TERM, begin, end),
+            Leaf::Big(leaf) => big::find_first(leaf.0 .0, value, NO_ZERO_TERM, begin, end),
+        }
     }
 }
 
-/// `void ArrayBinary::verify() const` — empty without `REALM_DEBUG`.
+/// `void ArrayBinary::verify() const`: empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm11ArrayBinary6verifyEv"]
 pub extern "C" fn verify(_this: *const u8) {}
 
@@ -463,6 +470,7 @@ pub mod blob_classes {
 
     #[repr(transparent)]
     pub struct Slot(pub *const u8);
+    // SAFETY: a slot is a constant that nothing writes to.
     unsafe impl Sync for Slot {}
 
     use crate::node::array_payload_d2;
@@ -516,14 +524,20 @@ pub mod blob_classes {
                 #[export_name = concat!("_ZN5realm", $name, "D1Ev")]
                 pub extern "C" fn dtor_d1(_this: *mut u8) {}
                 #[export_name = concat!("_ZN5realm", $name, "D0Ev")]
+                /// # Safety
+                /// `this` must be an object of this class from `operator new`.
                 pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-                    operator_delete_sized(this, $size);
+                    // SAFETY: same contract; the class has this size.
+                    unsafe { operator_delete_sized(this, $size) };
                 }
                 #[export_name = concat!("_ZThn56_N5realm", $name, "D1Ev")]
                 pub extern "C" fn thunk56_d1(_this: *mut u8) {}
                 #[export_name = concat!("_ZThn56_N5realm", $name, "D0Ev")]
+                /// # Safety
+                /// As for `dtor_d0`, with `this` at the `ArrayParent` subobject.
                 pub unsafe extern "C" fn thunk56_d0(this: *mut u8) {
-                    dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE));
+                    // SAFETY: the subobject is this far into the object.
+                    unsafe { dtor_d0(this.sub(L::Array_ARRAYPARENT_BASE)) };
                 }
 
                 const NAME: &str = concat!("N5realm", $name, "E\0");
@@ -577,19 +591,30 @@ pub mod blob_classes {
     // ArrayBinary: destructors store ArrayBinary's own primary vptr, then
     // tail-call ~ArrayPayload (what GCC emitted).
 
+    /// # Safety
+    /// `this` must be a constructed `ArrayBinary` that is not used again.
     #[export_name = "_ZN5realm11ArrayBinaryD2Ev"]
     pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-        *(this as *mut *const u8) = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayBinary_VT_PAYLOAD);
+        // SAFETY: the object starts with its vptr.
+        unsafe { (*this.cast::<super::Repr>()).vptr = VTABLE.as_ptr().cast::<u8>().wrapping_add(L::ArrayBinary_VT_PAYLOAD) };
         array_payload_d2(this);
     }
+    /// # Safety
+    /// As for [`dtor_d2`].
     #[export_name = "_ZN5realm11ArrayBinaryD1Ev"]
     pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-        dtor_d2(this);
+        // SAFETY: same contract.
+        unsafe { dtor_d2(this) };
     }
+    /// # Safety
+    /// As for [`dtor_d2`], and `this` must come from `operator new`.
     #[export_name = "_ZN5realm11ArrayBinaryD0Ev"]
     pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-        dtor_d2(this);
-        operator_delete_sized(this, L::ArrayBinary_SIZE);
+        // SAFETY: same contract.
+        unsafe {
+            dtor_d2(this);
+            operator_delete_sized(this, L::ArrayBinary_SIZE);
+        }
     }
 
     #[export_name = "_ZTSN5realm11ArrayBinaryE"]

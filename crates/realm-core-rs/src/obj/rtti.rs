@@ -9,6 +9,9 @@
 //!   destructor, seven `on_*` slots after the RTTI header.
 
 use super::*;
+use crate::query::arrays::{
+    need_spec as array_payload_need_spec, set_spec as array_payload_set_spec,
+};
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
@@ -53,10 +56,6 @@ extern "C" {
     fn ba_d_thn_init_from_ref();
     #[link_name = "_ZThn56_N5realm10BasicArrayIdE10set_parentEPNS_11ArrayParentEm"]
     fn ba_d_thn_set_parent();
-    #[link_name = "_ZNK5realm12ArrayPayload9need_specEv"]
-    fn array_payload_need_spec();
-    #[link_name = "_ZNK5realm12ArrayPayload8set_specEPNS_4SpecEm"]
-    fn array_payload_set_spec();
 }
 
 // ---------------------------------------------------------------------------
