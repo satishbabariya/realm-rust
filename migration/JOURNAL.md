@@ -5865,7 +5865,43 @@ This is `realm::util::uuid_string()`, not the core `uuid.cpp` (unit 29).
   non-clonable config (whose "Not clonable" lands in the last error),
   `is_frozen`, `equals` (same pointer, nulls, equal and unequal schedulers),
   a thread-safe reference of a config (a LogicError), and release and free.
-  `realm_scheduler_make_default()` terminates on Linux, so the probe builds
-  its own schedulers.
+  `realm_scheduler_make_default()` terminates in the probe's configuration
+  (no default factory registered, no `REALM_USE_UV`), so the probe builds its
+  own schedulers.
 - Negative controls: 3 of 3 caught (the `is_frozen` slot, dropping
   `set_last_exception`, and `equals` on two null pointers).
+
+## Unit 136 — object-store/c_api/scheduler.cpp
+
+- `scheduler.o` was the only definer of the header-inline `realm_scheduler`
+  wrapper (`c_api/types.hpp`): its vtable `[D1, D0, clone, WrapC::is_frozen,
+  equals, WrapC::get_thread_safe_reference]`, its `__vmi_class_type_info`
+  (bases `WrapC` at 0 and `shared_ptr<Scheduler>` at 0x10) and the
+  `shared_ptr` / `__shared_ptr` / `__shared_ptr_access<Scheduler>` typeinfo
+  chain. All of it is generated into `c_api/scheduler_rtti.s` by
+  `gen_rtti.py`. The `WrapC` members and typeinfo stay `.weak` references:
+  every other C API object defines them too.
+- `CAPIScheduler` is 0x78 bytes (vptr, userdata, free, notify, is_on_thread,
+  is_same_as, can_invoke, then the `InvocationQueue` at 0x38) inside a 0x88
+  `make_shared` block. Its destructor calls `m_free(m_userdata)` first, then
+  destroys pending queued callables, then `~Scheduler()`. The anonymous
+  vtables and typeinfo are local, named with a leading `*` (type_info equality
+  by address); the control block reuses unit 106's `realm_rs_sched_nop` and
+  `realm_rs_sched_sp_get_deleter`.
+- `realm_scheduler_new` allocates the block before the wrapper. If the wrapper
+  allocation throws, the shared pointer is released, which runs `m_free`.
+  `realm_scheduler_make_default` allocates the wrapper first, then calls
+  `Scheduler::make_default()`, and frees the wrapper if that throws.
+- `realm_scheduler::equals` devirtualises `is_same_as` for a `CAPIScheduler`
+  in the oracle; calling the virtual is equivalent.
+- Probe `c_api_scheduler_checks()` reaches the `shared_ptr<Scheduler>` at
+  wrapper+0x10 to call `invoke`, `is_on_thread`, `can_invoke` and
+  `is_same_as` directly. It covers queued work and `perform_work`, invoke with
+  no notify callback, pending callables destroyed with the scheduler, the
+  free callback on the last release, and `make_default` through a registered
+  `make_dummy` factory (restored to `make_platform_default` afterwards).
+- Negative controls: 5 of 5 caught (`can_invoke` default, `m_free` order,
+  dropping `m_is_same_as` from the callback comparison, a double reference in
+  `clone`, and leaking pending callables).
+- Also narrows unit 135's note: `realm_scheduler_make_default()` terminates
+  only without a registered factory or `REALM_USE_UV`.

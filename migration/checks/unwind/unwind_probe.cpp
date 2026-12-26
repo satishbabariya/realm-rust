@@ -20750,7 +20750,8 @@ static void c_api_util_checks()
                 int(realm_equals(config, nullptr)), int(realm_equals(nullptr, nullptr)),
                 int(realm_equals(config, schema)), int(realm_equals(schema, s2)));
 
-    // realm_scheduler_make_default() terminates on Linux; a scheduler of our own.
+    // realm_scheduler_make_default() terminates without a registered default
+    // factory (and without REALM_USE_UV); a scheduler of our own.
     static int ud1, ud2;
     auto mk = [](int* ud) {
         return realm_scheduler_new(
@@ -20786,6 +20787,189 @@ static void c_api_util_checks()
     realm_free(nullptr);
     realm_free(std::malloc(24));
     std::printf("  free: ok\n");
+}
+
+// --- object-store/c_api/scheduler.cpp ---
+// realm_scheduler_new's CAPIScheduler: invoke with and without a notify
+// callback (queued functions run by realm_scheduler_perform_work, or
+// destroyed with the scheduler), is_on_thread / can_invoke with and without
+// callbacks, is_same_as (same userdata, the is_same_as callback both ways,
+// differing callbacks, a non-C-API scheduler), equals between wrappers,
+// clone, the free callback when the last reference drops, make_default
+// through a registered factory, and get_frozen.
+static std::string g_sched_log;
+static void c_api_scheduler_checks()
+{
+    using realm::util::Scheduler;
+    std::printf("c_api scheduler:\n");
+    g_sched_log.clear();
+    static int ud1, ud2, ud3;
+    static realm_work_queue_t* last_queue;
+    auto sp_of = [](void* w) -> std::shared_ptr<Scheduler>& {
+        return *reinterpret_cast<std::shared_ptr<Scheduler>*>(static_cast<char*>(w) + 16);
+    };
+    auto name = [](const void* ud) {
+        return ud == &ud1 ? "ud1" : ud == &ud2 ? "ud2" : ud == &ud3 ? "ud3" : ud ? "?" : "null";
+    };
+    static auto s_name = name;
+    realm_free_userdata_func_t freef = [](realm_userdata_t ud) {
+        g_sched_log += std::string(" free:") + s_name(ud);
+    };
+    realm_scheduler_notify_func_t notify = [](realm_userdata_t ud, realm_work_queue_t* q) {
+        g_sched_log += std::string(" notify:") + s_name(ud);
+        last_queue = q;
+    };
+    realm_scheduler_is_on_thread_func_t on_thread = [](realm_userdata_t ud) {
+        return ud == &ud1;
+    };
+    realm_scheduler_is_same_as_func_t same = [](const realm_userdata_t a, const realm_userdata_t b) {
+        g_sched_log += std::string(" same:") + s_name(a) + "/" + s_name(b);
+        return a == &ud1 || b == &ud1;
+    };
+    realm_scheduler_can_deliver_notifications_func_t can = [](realm_userdata_t ud) {
+        return ud != &ud3;
+    };
+    auto flush = [](const char* what) {
+        std::printf("  %s:%s\n", what, g_sched_log.c_str());
+        g_sched_log.clear();
+    };
+
+    alloc_begin();
+    realm_scheduler_t* a = realm_scheduler_new(&ud1, freef, notify, on_thread, same, can);
+    g_alloc_log = false;
+    std::printf("  new: %s allocs %zu fnv %016llx\n", a ? "non-null" : "null", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    realm_scheduler_t* b = realm_scheduler_new(&ud2, freef, notify, on_thread, same, can);
+    realm_scheduler_t* c = realm_scheduler_new(&ud3, freef, notify, on_thread, same, can);
+    realm_scheduler_t* bare = realm_scheduler_new(&ud2, nullptr, nullptr, nullptr, nullptr, nullptr);
+    realm_scheduler_t* bare2 = realm_scheduler_new(&ud3, nullptr, nullptr, nullptr, nullptr, nullptr);
+    realm_scheduler_t* nosame = realm_scheduler_new(&ud2, freef, notify, on_thread, nullptr, can);
+    realm_scheduler_t* nosame2 = realm_scheduler_new(&ud3, freef, notify, on_thread, nullptr, can);
+
+    std::printf("  on_thread a %d b %d bare %d; can_invoke a %d c %d bare %d\n", int(sp_of(a)->is_on_thread()),
+                int(sp_of(b)->is_on_thread()), int(sp_of(bare)->is_on_thread()), int(sp_of(a)->can_invoke()),
+                int(sp_of(c)->can_invoke()), int(sp_of(bare)->can_invoke()));
+
+    auto dummy = Scheduler::make_dummy();
+    std::printf("  same_as a/a %d a/b %d b/c %d b/a %d bare/bare2 %d bare/bare %d nosame/nosame2 %d a/nosame %d "
+                "a/dummy %d a/null %d\n",
+                int(sp_of(a)->is_same_as(sp_of(a).get())), int(sp_of(a)->is_same_as(sp_of(b).get())),
+                int(sp_of(b)->is_same_as(sp_of(c).get())), int(sp_of(b)->is_same_as(sp_of(a).get())),
+                int(sp_of(bare)->is_same_as(sp_of(bare2).get())), int(sp_of(bare)->is_same_as(sp_of(bare).get())),
+                int(sp_of(nosame)->is_same_as(sp_of(nosame2).get())),
+                int(sp_of(a)->is_same_as(sp_of(nosame).get())), int(sp_of(a)->is_same_as(dummy.get())),
+                int(sp_of(a)->is_same_as(nullptr)));
+    flush("same_as log");
+
+    realm_config_t* config = realm_config_new();
+    std::printf("  equals a/b %d b/c %d c/b %d bare/bare2 %d a/config %d\n", int(realm_equals(a, b)),
+                int(realm_equals(b, c)), int(realm_equals(c, b)), int(realm_equals(bare, bare2)),
+                int(realm_equals(a, config)));
+    flush("equals log");
+
+    // invoke: queued and notified; perform_work runs the queue in order.
+    alloc_begin();
+    for (int i = 0; i < 3; ++i)
+        sp_of(b)->invoke([i] {
+            g_sched_log += " run" + std::to_string(i);
+        });
+    g_alloc_log = false;
+    std::printf("  invoke x3: allocs %zu fnv %016llx queue %s\n", g_alloc_len, (unsigned long long)gw_alloc_fnv(),
+                last_queue == reinterpret_cast<realm_work_queue_t*>(reinterpret_cast<char*>(sp_of(b).get()) + 0x38)
+                    ? "in object"
+                    : "elsewhere");
+    flush("invoke log");
+    alloc_begin();
+    realm_scheduler_perform_work(last_queue);
+    g_alloc_log = false;
+    std::printf("  perform_work: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    flush("perform_work log");
+    realm_scheduler_perform_work(last_queue);
+    flush("perform_work again");
+
+    // invoke without notify: the function stays with the caller.
+    {
+        realm::util::UniqueFunction<void()> fn([] {
+            g_sched_log += " bare-run";
+        });
+        sp_of(bare)->invoke(std::move(fn));
+        std::printf("  bare invoke: caller keeps fn %d\n", int(bool(fn)));
+        fn();
+        flush("bare log");
+    }
+
+    // Pending functions are destroyed with the scheduler.
+    struct Noisy {
+        int n;
+        Noisy(int n)
+            : n(n)
+        {
+        }
+        Noisy(Noisy&& o)
+            : n(std::exchange(o.n, -1))
+        {
+        }
+        ~Noisy()
+        {
+            if (n >= 0)
+                g_sched_log += " dtor" + std::to_string(n);
+        }
+        void operator()()
+        {
+            g_sched_log += " noisy" + std::to_string(n);
+        }
+    };
+    sp_of(c)->invoke(Noisy(7));
+    sp_of(c)->invoke(Noisy(8));
+    flush("c invoke log");
+
+    alloc_begin();
+    void* a2 = realm_clone(a);
+    g_alloc_log = false;
+    std::printf("  clone: %s allocs %zu fnv %016llx use_count %ld equals %d\n", a2 ? "non-null" : "null",
+                g_alloc_len, (unsigned long long)gw_alloc_fnv(), sp_of(a).use_count(), int(realm_equals(a, a2)));
+    flush("clone log");
+
+    alloc_begin();
+    realm_release(a);
+    g_alloc_log = false;
+    std::printf("  release a (clone alive): allocs %zu fnv %016llx\n", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    flush("release a log");
+    alloc_begin();
+    realm_release(a2);
+    g_alloc_log = false;
+    std::printf("  release clone: allocs %zu fnv %016llx\n", g_alloc_len, (unsigned long long)gw_alloc_fnv());
+    flush("release clone log");
+    alloc_begin();
+    realm_release(c);
+    g_alloc_log = false;
+    std::printf("  release c (2 pending): allocs %zu fnv %016llx\n", g_alloc_len,
+                (unsigned long long)gw_alloc_fnv());
+    flush("release c log");
+    realm_release(b);
+    realm_release(bare);
+    realm_release(bare2);
+    realm_release(nosame);
+    realm_release(nosame2);
+    realm_release(config);
+    flush("release rest log");
+
+    // make_default through a registered factory, then back to the platform default.
+    Scheduler::set_default_factory(&Scheduler::make_dummy);
+    alloc_begin();
+    realm_scheduler_t* d = realm_scheduler_make_default();
+    g_alloc_log = false;
+    std::printf("  make_default (dummy factory): %s allocs %zu fnv %016llx on_thread %d same_as_dummy %d\n",
+                d ? "non-null" : "null", g_alloc_len, (unsigned long long)gw_alloc_fnv(),
+                int(sp_of(d)->is_on_thread()), int(sp_of(d)->is_same_as(dummy.get())));
+    void* d2 = realm_clone(d);
+    std::printf("  make_default clone equals %d\n", int(realm_equals(d, d2)));
+    realm_release(d2);
+    realm_release(d);
+    Scheduler::set_default_factory(&Scheduler::make_platform_default);
+
+    std::printf("  get_frozen: %s\n", realm_scheduler_get_frozen() ? "non-null" : "null");
 }
 
 static void driver_checks()
@@ -21449,6 +21633,7 @@ int main()
     query_bison_checks();
     driver_checks();
     c_api_util_checks();
+    c_api_scheduler_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);
