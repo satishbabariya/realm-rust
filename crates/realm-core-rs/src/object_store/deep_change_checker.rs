@@ -44,6 +44,7 @@ use crate::table::columns::{
     get_parent_group as table_get_parent_group,
 };
 use crate::table_ref::{const_table_ref_deref, table_ref_arrow, table_ref_deref};
+use crate::dictionary::get_pair as dictionary_get_pair;
 
 // ---- layouts -----------------------------------------------------------------
 
@@ -148,8 +149,6 @@ extern "C-unwind" {
     fn table_get_link_target(t: *const u8, col: i64) -> TRef;
     #[link_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
     fn table_get_opposite_table(t: *const u8, col: i64) -> TRef;
-    #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
-    fn dictionary_get_pair(ret: *mut [M; 2], d: *const u8, ndx: usize) -> *mut [M; 2];
 
     #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
     fn set_mixed_update_if_needed(s: *const u8) -> i32;
@@ -444,7 +443,7 @@ unsafe fn do_check_for_collection_modifications(
         let mut i = b;
         while i != e {
             let mut pair = [M::NULL; 2];
-            dictionary_get_pair(&mut pair, list, i);
+            dictionary_get_pair(&mut pair, list.cast_mut(), i);
             if do_check_mixed_for_link(this, group, &mut cached, pair[1], filtered, depth) {
                 found = true;
                 break;
