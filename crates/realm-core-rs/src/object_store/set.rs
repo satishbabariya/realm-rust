@@ -55,6 +55,7 @@ use crate::set::{
 };
 use crate::table_ref::table_ref_arrow;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
+use crate::obj::get_target_table as obj_get_target_table;
 
 core::arch::global_asm!(include_str!("set_rtti.s"), options(att_syntax));
 
@@ -105,8 +106,6 @@ extern "C-unwind" {
     fn set_objkey_insert(this: *mut u8, key: i64) -> Pair;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
 }
 extern "C" {
 
@@ -247,7 +246,7 @@ unsafe fn ls_get_object(ls: *mut u8, ndx: usize) -> Obj {
     let s = ls_set(ls);
     let obj = s.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE);
     let col: i64 = rd(s, L::SetImpl_m_col_key);
-    let tt = obj_get_target_table(obj, col);
+    let tt = obj_get_target_table(obj.cast(), col);
     crate::obj::table_get_object(table_ref_arrow(&tt), key)
 }
 

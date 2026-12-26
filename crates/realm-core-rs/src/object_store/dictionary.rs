@@ -45,6 +45,7 @@ use crate::transaction::duplicate as transaction_duplicate;
 use crate::dictionary::agg::{distinct_keys as dict_distinct_keys, sort_keys as dict_sort_keys};
 use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
+use crate::obj::get_target_table as obj_get_target_table;
 
 core::arch::global_asm!(include_str!("dictionary_rtti.s"), options(att_syntax));
 
@@ -103,8 +104,6 @@ const _: () = assert!(DKA_INPLACE_BLOCK == 0x10 + DKA_SIZE && IMPL_BLOCK == 0x10
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
@@ -477,7 +476,7 @@ pub unsafe extern "C-unwind" fn dictionary_get_object_const(ret: *mut u8, this: 
     let k = v.w[0] as i64;
     let obj = cb_get_obj(d);
     let col = cb_get_col_key(d);
-    let target = obj_get_target_table(obj, col);
+    let target = obj_get_target_table(obj.cast(), col);
     let t = crate::table_ref::table_ref_arrow(&target);
     cluster_tree_get(ret, t.add(L::Table_m_clusters), k)
 }

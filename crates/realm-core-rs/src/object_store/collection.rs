@@ -42,6 +42,7 @@ use crate::object_store::results::ops::{
     results_snapshot_rvalue as results_snapshot, results_sort_keypaths,
 };
 use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
+use crate::obj::get_target_table as obj_get_target_table;
 
 core::arch::global_asm!(include_str!("collection_rtti.s"), options(att_syntax));
 
@@ -134,8 +135,6 @@ extern "C-unwind" {
     fn realm_read_transaction_version(r: *const u8) -> VersionId;
     #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
     fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-    fn obj_get_target_table(obj: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
     fn obj_get_collection_ptr(ret: *mut [usize; 2], obj: *const u8, col: i64) -> *mut [usize; 2];
     #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
@@ -207,7 +206,7 @@ unsafe fn element_type(col: i64) -> u16 {
 pub(super) unsafe fn cb_get_target_table(c: *const u8) -> TableRefRepr {
     let obj = cb_get_obj(c);
     let col = cb_get_col_key(c);
-    obj_get_target_table(obj, col)
+    obj_get_target_table(obj.cast(), col)
 }
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ use crate::table_view::{
     table_view_apply_descriptor_ordering as tv_apply_descriptor_ordering,
     table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
 };
+use crate::transaction::group_get_table_export as group_get_table;
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -38,8 +39,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZNK5realm9BPlusTreeIlE3getEm"]
     fn int_column_get(this: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZN5realm5Group9get_tableENS_8TableKeyE"]
-    fn group_get_table(g: *mut u8, key: u32) -> TableRefRepr;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
     #[link_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]

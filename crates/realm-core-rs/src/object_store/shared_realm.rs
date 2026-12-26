@@ -86,6 +86,8 @@ use crate::object_store::shared_realm::coordinator::notify::{
     promote_to_write as coord_promote_to_write,
 };
 use crate::db::open::db_needs_file_format_upgrade;
+use crate::group::write_to_mem as group_write_to_mem;
+use crate::object_store::object_store::rename_property as os_rename_property;
 
 core::arch::global_asm!(include_str!("shared_realm_catch.s"), options(att_syntax));
 
@@ -277,12 +279,8 @@ extern "C-unwind" {
     fn coord_get_coordinator(ret: *mut Sp, path: StringData) -> *mut Sp;
     #[link_name = "_ZN5realm5_impl16RealmCoordinator9get_realmENS_11RealmConfigESt8optionalINS_9VersionIDEE"]
     fn coord_get_realm(ret: *mut Sp, c: *mut u8, config: *mut u8, version: OptVersionId) -> *mut Sp;
-    #[link_name = "_ZNK5realm5Group12write_to_memEv"]
-    fn group_write_to_mem(g: *const u8) -> StringData;
     #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
     fn schema_find_name(this: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZN5realm11ObjectStore15rename_propertyERNS_5GroupERNS_6SchemaENS_10StringDataES5_S5_"]
-    fn os_rename_property(g: *mut u8, schema: *mut u8, object_type: StringData, old_name: StringData, new_name: StringData);
     #[link_name = "_ZN5realm19ThreadSafeReference7resolveISt10shared_ptrINS_5RealmEEEET_RKS4_"]
     fn tsr_resolve_realm(ret: *mut Sp, this: *mut u8, realm: *const Sp) -> *mut Sp;
 

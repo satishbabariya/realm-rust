@@ -39,6 +39,7 @@ use crate::table_view::{table_view_get_dependencies, table_view_is_in_table_orde
 use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
+use crate::object_store::object_store::object_type_for_table_name;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -50,8 +51,6 @@ extern "C-unwind" {
     fn schema_find(s: *const u8, name: StringData) -> *const u8;
     #[link_name = "_ZNK5realm5Table8get_nameEv"]
     fn table_get_name(t: *const u8) -> StringData;
-    #[link_name = "_ZN5realm11ObjectStore26object_type_for_table_nameENS_10StringDataE"]
-    fn object_type_for_table_name(name: StringData) -> StringData;
     #[link_name = "_ZN5realm12ObjectSchema14from_core_typeENS_6ColKeyE"]
     pub(crate) fn from_core_type(col: i64) -> u32;
     #[link_name = "_ZNK5realm9TableView14sync_if_neededEv"]
