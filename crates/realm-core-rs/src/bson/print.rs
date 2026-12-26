@@ -9,24 +9,28 @@
 //! `nlohmann::json` and its `dump()`; all of those allocations are mirrored,
 //! including the end-of-full-expression destruction order of temporaries.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::exc::{concat, throw_type_error, Slot, Temp};
 use super::value::*;
+use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, CxxObj};
-use crate::serializer::{s_append, s_bytes, string_push_back};
+use crate::object_id::{to_string as object_id_to_string, ObjectIdV};
 use crate::to_string::{
     ostream_insert, ostream_insert_double, ostream_insert_long, ostream_insert_ulong, release_stringstream_buf,
     stringstream_ctor, stringstream_str, Ostream, STRINGSTREAM_WORDS,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::libstdcxx::StdString;
 use core::mem::MaybeUninit;
 use crate::base64::base64_encode;
 use crate::bson_regex::{regex_option_insert, regex_options, regex_pattern};
 use crate::decimal128::{
     eq as decimal128_eq, is_nan as decimal128_is_nan, to_string as decimal128_to_string,
 };
-use crate::object_id::to_string as object_id_to_string;
-use crate::uuid::to_base64 as uuid_to_base64;
+use crate::uuid::{to_base64 as uuid_to_base64, UuidV};
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -35,30 +39,65 @@ extern "C-unwind" {
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
     fn ostream_insert_char(out: *mut Ostream, c: i32) -> *mut Ostream;
 }
-extern "C" {
-    fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
-}
 
-/// Destroy a guard holding a live C++ object in place (`drop(x)` would move
-/// it first, breaking a local string's self-pointer).
-macro_rules! destroy {
-    ($x:ident) => {{
-        core::ptr::drop_in_place(&mut $x);
-        core::mem::forget($x);
-    }};
+/// A live `std::ostream` that the printer writes to.
+#[derive(Clone, Copy)]
+struct Out(*mut Ostream);
+impl Out {
+    /// # Safety
+    ///
+    /// `p` is a constructed `std::ostream` that stays alive, and is not
+    /// written by anything else, while the `Out` (or a copy) is used.
+    unsafe fn new(p: *mut Ostream) -> Out {
+        Out(p)
+    }
+    fn lit(self, s: &[u8]) {
+        // SAFETY: `self.0` is a live stream (`Out::new`); the inserter reads
+        // `s.len()` bytes of `s`.
+        unsafe { ostream_insert(self.0, s.as_ptr(), s.len() as isize) };
+    }
+    fn chr(self, c: u8) {
+        // SAFETY: `self.0` is a live stream (`Out::new`).
+        unsafe { ostream_insert_char(self.0, c as i8 as i32) };
+    }
+    fn int(self, v: i32) {
+        // SAFETY: `self.0` is a live stream (`Out::new`).
+        unsafe { ostream_insert_int(self.0, v) };
+    }
+    fn long(self, v: i64) {
+        // SAFETY: `self.0` is a live stream (`Out::new`).
+        unsafe { ostream_insert_long(self.0, v) };
+    }
+    fn ulong(self, v: u64) {
+        // SAFETY: `self.0` is a live stream (`Out::new`).
+        unsafe { ostream_insert_ulong(self.0, v) };
+    }
+    fn double(self, v: f64) {
+        // SAFETY: `self.0` is a live stream (`Out::new`).
+        unsafe { ostream_insert_double(self.0, v) };
+    }
+    /// `out.precision(p)`, returning the old precision.
+    fn precision(self, p: i64) -> i64 {
+        // SAFETY: `self.0` is a live stream (`Out::new`), so its vptr gives
+        // the offset of its `ios_base`, whose `_M_precision` is an i64.
+        unsafe {
+            let prec = crate::global_key::ios_of(self.0).add(L::IosBase_M_precision).cast::<i64>();
+            core::mem::replace(&mut *prec, p)
+        }
+    }
+    /// `regex_option_insert(out, option)`
+    fn regex_options(self, opt: i32) {
+        // SAFETY: `self.0` is a live stream (`Out::new`); `opt` is read only.
+        unsafe { regex_option_insert(self.0, &opt) };
+    }
+    /// A string built into a slot by `make`, streamed, then destroyed.
+    fn built(self, make: impl FnOnce(&mut Slot)) {
+        let mut s = Slot::new();
+        make(&mut s);
+        self.lit(s.bytes());
+        s.dispose();
+    }
 }
-
-#[inline]
-unsafe fn lit(out: *mut Ostream, s: &[u8]) {
-    ostream_insert(out, s.as_ptr(), s.len() as isize);
-}
-#[inline]
-unsafe fn chr(out: *mut Ostream, c: u8) {
-    ostream_insert_char(out, c as i8 as i32);
-}
-
-/// A `std::string` result slot, armed for destruction only once the call
-/// that builds it has returned (a throwing callee destroys its own result).
 
 // ---------------------------------------------------------------------------
 // nlohmann::json(std::string).dump()
@@ -66,40 +105,67 @@ unsafe fn chr(out: *mut Ostream, c: u8) {
 
 /// A temporary `nlohmann::json` holding a string: the 32-byte string object
 /// (`create<string_t>`), then its copy-constructed buffer.
-struct JsonStr(*mut u8);
+struct JsonStr(*mut StdString);
 impl JsonStr {
-    unsafe fn new(s: &[u8]) -> JsonStr {
-        let p = operator_new(32);
-        let guard = Block(p, 32);
-        std_string_from_bytes(p, s);
-        core::mem::forget(guard);
-        JsonStr(p)
+    fn new(s: &[u8]) -> JsonStr {
+        // SAFETY: `operator_new` returns a fresh 32-byte block (or throws),
+        // freed by the guard if the string constructor throws; a string is
+        // then constructed in it, owned by the `JsonStr`.
+        unsafe {
+            let p = operator_new(32);
+            let guard = Block(p, 32);
+            std_string_from_bytes(p, s);
+            core::mem::forget(guard);
+            JsonStr(p.cast())
+        }
+    }
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: a live `JsonStr` owns a constructed heap string.
+        unsafe { &*self.0 }.as_bytes()
     }
     /// `~basic_json()`: `json_value::destroy(string)`.
-    unsafe fn destroy(&mut self) {
+    fn destroy(&mut self) {
         if !self.0.is_null() {
-            std_string_dispose(self.0);
-            operator_delete(self.0, 32);
+            // SAFETY: the block holds the constructed string from `new`,
+            // destroyed and freed once (the pointer is cleared).
+            unsafe {
+                std_string_dispose(self.0.cast());
+                operator_delete(self.0.cast(), 32);
+            }
             self.0 = core::ptr::null_mut();
         }
     }
 }
 impl Drop for JsonStr {
     fn drop(&mut self) {
-        unsafe { self.destroy() }
+        self.destroy()
     }
 }
 
 /// The serializer's heap: the `make_shared<output_string_adapter>` control
 /// block (32 bytes) and `indent_string(512, ' ')`; destroyed as the
-/// serializer's members are (the indent string, then the adapter).
+/// serializer's members are (the indent string, then the adapter). Built in
+/// place and never moved.
 struct Serializer {
     cb: *mut u8,
     indent: MaybeUninit<[u64; 4]>,
     indent_live: bool,
 }
+impl Serializer {
+    fn build(&mut self) {
+        // SAFETY: a fresh 32-byte block for the control block, then a string
+        // constructed in `indent`, which holds nothing yet.
+        unsafe {
+            self.cb = operator_new(32);
+            std_string_from_bytes(self.indent.as_mut_ptr().cast(), &[b' '; 512]);
+        }
+        self.indent_live = true;
+    }
+}
 impl Drop for Serializer {
     fn drop(&mut self) {
+        // SAFETY: `indent` holds a constructed string while `indent_live`,
+        // and `cb` is null or the 32-byte block from `build`.
         unsafe {
             if self.indent_live {
                 std_string_dispose(self.indent.as_mut_ptr().cast());
@@ -151,7 +217,7 @@ fn hex_bytes(byte: u8) -> [u8; 2] {
 
 /// `serializer::dump_escaped(s, ensure_ascii = false)` with the strict
 /// error handler, writing to `result` (`write_characters` = append).
-unsafe fn dump_escaped(result: *mut u8, s: &[u8]) {
+fn dump_escaped(result: &mut Slot, s: &[u8]) {
     let mut buf = [0u8; 512];
     let mut codepoint = 0u32;
     let mut state = UTF8_ACCEPT;
@@ -174,14 +240,24 @@ unsafe fn dump_escaped(result: *mut u8, s: &[u8]) {
                     buf[bytes + 1] = e;
                     bytes += 2;
                 } else if codepoint <= 0x1f {
-                    snprintf(buf.as_mut_ptr().add(bytes), 7, c"\\u%04x".as_ptr().cast(), codepoint as u16 as u32);
+                    // snprintf("\\u%04x", codepoint)
+                    const H: &[u8; 16] = b"0123456789abcdef";
+                    let c = codepoint as u16;
+                    buf[bytes..bytes + 6].copy_from_slice(&[
+                        b'\\',
+                        b'u',
+                        H[(c >> 12) as usize & 15],
+                        H[(c >> 8) as usize & 15],
+                        H[(c >> 4) as usize & 15],
+                        H[c as usize & 15],
+                    ]);
                     bytes += 6;
                 } else {
                     buf[bytes] = byte;
                     bytes += 1;
                 }
                 if 512 - bytes < 13 {
-                    s_append(result, &buf[..bytes]);
+                    result.append(&buf[..bytes]);
                     bytes = 0;
                 }
             }
@@ -192,9 +268,7 @@ unsafe fn dump_escaped(result: *mut u8, s: &[u8]) {
                 let mut ib = [0u8; 20];
                 let idx = utoa(i as u64, &mut ib);
                 let hex = hex_bytes(byte);
-                let mut what = Temp::unbuilt();
-                concat(what.p(), &[b"invalid UTF-8 byte at index ", idx, b": 0x", &hex]);
-                throw_type_error(316, what.bytes());
+                throw_concat(&[b"invalid UTF-8 byte at index ", idx, b": 0x", &hex]);
             }
             _ => {
                 buf[bytes] = byte;
@@ -204,13 +278,22 @@ unsafe fn dump_escaped(result: *mut u8, s: &[u8]) {
     }
     if state == UTF8_ACCEPT {
         if bytes > 0 {
-            s_append(result, &buf[..bytes]);
+            result.append(&buf[..bytes]);
         }
     } else {
         let hex = hex_bytes(*s.last().unwrap());
-        let mut what = Temp::unbuilt();
-        concat(what.p(), &[b"incomplete UTF-8 string; last byte: 0x", &hex]);
-        throw_type_error(316, what.bytes());
+        throw_concat(&[b"incomplete UTF-8 string; last byte: 0x", &hex]);
+    }
+}
+
+/// `JSON_THROW(type_error::create(316, concat(parts...), nullptr))`
+fn throw_concat(parts: &[&[u8]]) -> ! {
+    let mut what = Temp::unbuilt();
+    // SAFETY: `what` is unbuilt storage that `concat` constructs a string in;
+    // it is not moved before it is read.
+    unsafe {
+        concat(what.p(), parts);
+        throw_type_error(316, what.bytes())
     }
 }
 
@@ -228,20 +311,44 @@ fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
     &buf[i..]
 }
 
-/// `basic_json::dump()` of a string value into the uninitialized `result`
-/// (NRVO: destroyed here only if the dump throws).
-unsafe fn dump_string(result: &mut Slot, s: &[u8]) {
-    std_string_from_bytes(result.p(), b"");
-    result.arm();
+/// `basic_json::dump()` of a string value, built in `result` (NRVO: the
+/// slot is armed first, so it is destroyed if the dump throws).
+fn dump_string(result: &mut Slot, s: &[u8]) {
+    result.build(b"");
     let mut ser = Serializer { cb: core::ptr::null_mut(), indent: MaybeUninit::uninit(), indent_live: false };
-    ser.cb = operator_new(32);
-    std_string_from_bytes(ser.indent.as_mut_ptr().cast(), &[b' '; 512]);
-    ser.indent_live = true;
-    string_push_back(result.p(), b'"');
-    dump_escaped(result.p(), s);
-    string_push_back(result.p(), b'"');
-    destroy!(ser);
-    result.1 = false; // ownership passes to the caller's slot
+    ser.build();
+    result.push(b'"');
+    dump_escaped(result, s);
+    result.push(b'"');
+    ser.destroy();
+}
+
+/// `out << nlohmann::json(s).dump()`: the dump result dies first, then the
+/// json.
+fn json_string(out: Out, s: &[u8]) {
+    let mut j = JsonStr::new(s);
+    let mut r = Slot::new();
+    dump_string(&mut r, j.bytes());
+    out.lit(r.bytes());
+    r.dispose();
+    j.destroy();
+}
+
+impl Serializer {
+    /// Destroy now (in place), leaving nothing for `Drop`.
+    fn destroy(&mut self) {
+        // SAFETY: as in `Drop`; both are cleared so they are freed once.
+        unsafe {
+            if self.indent_live {
+                self.indent_live = false;
+                std_string_dispose(self.indent.as_mut_ptr().cast());
+            }
+            if !self.cb.is_null() {
+                operator_delete(self.cb, 32);
+                self.cb = core::ptr::null_mut();
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -249,318 +356,390 @@ unsafe fn dump_string(result: &mut Slot, s: &[u8]) {
 // ---------------------------------------------------------------------------
 
 /// `std::ostream& operator<<(std::ostream&, const Bson&)`
+///
+/// # Safety
+///
+/// `out` is a constructed `std::ostream` and `b` a constructed `Bson`, both
+/// live for the call.
 #[export_name = "_ZN5realm4bsonlsERSoRKNS0_4BsonE"]
 pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> *mut Ostream {
-    let v = val(b);
-    match ty(b) {
-        T_NULL => lit(out, b"null"),
-        T_INT32 => {
-            lit(out, b"{");
-            lit(out, b"\"$numberInt\"");
-            lit(out, b":");
-            chr(out, b'"');
-            ostream_insert_int(out, v.cast::<i32>().read());
-            chr(out, b'"');
-            lit(out, b"}");
+    // SAFETY: the caller guarantees both objects.
+    insert(unsafe { Out::new(out) }, unsafe { &*b.cast::<Bson>() });
+    out
+}
+
+fn insert(out: Out, b: &Bson) {
+    match b.view() {
+        View::Null => out.lit(b"null"),
+        View::Int32(v) => {
+            out.lit(b"{");
+            out.lit(b"\"$numberInt\"");
+            out.lit(b":");
+            out.chr(b'"');
+            out.int(v);
+            out.chr(b'"');
+            out.lit(b"}");
         }
-        T_INT64 => {
-            lit(out, b"{");
-            lit(out, b"\"$numberLong\"");
-            lit(out, b":");
-            chr(out, b'"');
-            ostream_insert_long(out, v.cast::<i64>().read());
-            chr(out, b'"');
-            lit(out, b"}");
+        View::Int64(v) => {
+            out.lit(b"{");
+            out.lit(b"\"$numberLong\"");
+            out.lit(b":");
+            out.chr(b'"');
+            out.long(v);
+            out.chr(b'"');
+            out.lit(b"}");
         }
-        T_BOOL => lit(out, if *v != 0 { &b"true"[..] } else { &b"false"[..] }),
-        T_DOUBLE => {
-            let d = v.cast::<f64>().read();
-            lit(out, b"{");
-            lit(out, b"\"$numberDouble\"");
-            lit(out, b":");
-            chr(out, b'"');
+        View::Bool(v) => out.lit(if v { &b"true"[..] } else { &b"false"[..] }),
+        View::Double(d) => {
+            out.lit(b"{");
+            out.lit(b"\"$numberDouble\"");
+            out.lit(b":");
+            out.chr(b'"');
             if d.is_nan() {
-                lit(out, b"NaN");
+                out.lit(b"NaN");
             } else if d == f64::INFINITY {
-                lit(out, b"Infinity");
+                out.lit(b"Infinity");
             } else if d == -f64::INFINITY {
-                lit(out, b"-Infinity");
+                out.lit(b"-Infinity");
             } else {
                 // PrecisionGuard(out, max_digits10)
-                let prec = crate::global_key::ios_of(out).add(L::IosBase_M_precision).cast::<i64>();
-                let old = prec.read();
-                prec.write(17);
-                let guard = PrecisionGuard(prec, old);
-                ostream_insert_double(out, d);
+                let guard = PrecisionGuard(out, out.precision(17));
+                out.double(d);
                 drop(guard);
             }
-            chr(out, b'"');
-            lit(out, b"}");
+            out.chr(b'"');
+            out.lit(b"}");
         }
-        T_STRING => {
-            // out << nlohmann::json(str).dump(): the dump result dies first,
-            // then the json.
-            let mut j = JsonStr::new(s_bytes(v));
-            let mut r = Slot::new();
-            dump_string(&mut r, s_bytes(j.0));
-            r.arm();
-            lit(out, r.bytes());
-            r.dispose();
-            j.destroy();
-        }
-        T_BINARY => {
-            let n = v_bytes(v).len();
+        View::String(v) => json_string(out, v),
+        View::Binary(data) => {
             let mut enc = Slot::new();
-            std_string_from_bytes(enc.p(), b"");
-            enc.arm();
-            crate::serializer::string_resize(enc.p(), 4 * ((n + 2) / 3), 0);
-            let data = v_bytes(v);
-            base64_encode(data.as_ptr(), data.len(), crate::serializer::s_ptr(enc.p()), enc.bytes().len());
-            lit(out, b"{\"$binary\":{\"base64\":\"");
-            lit(out, enc.bytes());
-            lit(out, b"\",\"subType\":\"00\"}}");
-            enc.1 = false;
-            std_string_dispose(enc.p());
+            enc.build(b"");
+            let buf = enc.resize(4 * data.len().div_ceil(3), 0);
+            // SAFETY: `buf` is the string's buffer of `buf.len()` bytes, the
+            // exact encoded length of `data`.
+            unsafe { base64_encode(data.as_ptr(), data.len(), buf.as_mut_ptr(), buf.len()) };
+            out.lit(b"{\"$binary\":{\"base64\":\"");
+            out.lit(enc.bytes());
+            out.lit(b"\",\"subType\":\"00\"}}");
+            enc.dispose();
         }
-        T_TIMESTAMP => {
-            lit(out, b"{\"$timestamp\":{\"t\":");
-            ostream_insert_ulong(out, v.cast::<u32>().read() as u64);
-            lit(out, b",\"i\":");
-            ostream_insert_ulong(out, v.add(4).cast::<u32>().read() as u64);
-            lit(out, b"}}");
+        View::Timestamp([t, i]) => {
+            out.lit(b"{\"$timestamp\":{\"t\":");
+            out.ulong(t as u64);
+            out.lit(b",\"i\":");
+            out.ulong(i as u64);
+            out.lit(b"}}");
         }
-        T_DATETIME => {
-            let secs = v.cast::<i64>().read();
-            let nanos = v.add(8).cast::<i32>().read();
-            lit(out, b"{\"$date\":{\"$numberLong\":\"");
+        View::Datetime(ts) => {
+            out.lit(b"{\"$date\":{\"$numberLong\":\"");
             // (secs * 1000) + nanos / 1000000, wrapping like the C++'s
             // 64-bit arithmetic.
-            ostream_insert_long(out, secs.wrapping_mul(1000).wrapping_add((nanos / 1_000_000) as i64));
-            lit(out, b"\"}}");
+            out.long(ts.seconds.wrapping_mul(1000).wrapping_add((ts.nanoseconds / 1_000_000) as i64));
+            out.lit(b"\"}}");
         }
-        T_OBJECT_ID => {
-            let mut oid = [0u8; 12];
-            core::ptr::copy_nonoverlapping(v, oid.as_mut_ptr(), 12);
-            lit(out, b"{");
-            lit(out, b"\"$oid\"");
-            lit(out, b":");
-            chr(out, b'"');
-            let mut s = Slot::new();
-            object_id_to_string(s.p(), &*oid.as_ptr().cast());
-            s.arm();
-            lit(out, s.bytes());
-            s.dispose();
-            chr(out, b'"');
-            lit(out, b"}");
-        }
-        T_DECIMAL128 => {
-            let mut d = [0u64; 2];
-            core::ptr::copy_nonoverlapping(v, d.as_mut_ptr().cast(), 16);
-            let dp: *const u8 = d.as_ptr().cast();
-            lit(out, b"{");
-            lit(out, b"\"$numberDecimal\"");
-            lit(out, b":");
-            chr(out, b'"');
-            if decimal128_is_nan(dp.cast()) {
-                lit(out, b"NaN");
-            } else if {
-                let mut inf = [0u64; 2];
-                crate::decimal128::ctor_string_c1(inf.as_mut_ptr().cast(), crate::types::StringData { data: b"Infinity\0".as_ptr(), size: 8 });
-                decimal128_eq(dp.cast(), inf.as_ptr().cast())
-            } {
-                lit(out, b"Infinity");
-            } else if {
-                let mut ninf = [0u64; 2];
-                crate::decimal128::ctor_string_c1(ninf.as_mut_ptr().cast(), crate::types::StringData { data: b"-Infinity\0".as_ptr(), size: 9 });
-                decimal128_eq(dp.cast(), ninf.as_ptr().cast())
-            } {
-                lit(out, b"-Infinity");
-            } else {
-                let mut s = Slot::new();
-                decimal128_to_string(s.p(), dp.cast());
+        View::ObjectId(bytes) => {
+            let oid = ObjectIdV { bytes };
+            out.lit(b"{");
+            out.lit(b"\"$oid\"");
+            out.lit(b":");
+            out.chr(b'"');
+            // SAFETY: `to_string` constructs its result in the unbuilt slot
+            // (or throws, leaving nothing), which is then armed.
+            out.built(|s| unsafe {
+                object_id_to_string(s.p(), &oid);
                 s.arm();
-                lit(out, s.bytes());
-                s.dispose();
-            }
-            chr(out, b'"');
-            lit(out, b"}");
+            });
+            out.chr(b'"');
+            out.lit(b"}");
         }
-        T_REGEX => {
+        View::Decimal128(d) => {
+            out.lit(b"{");
+            out.lit(b"\"$numberDecimal\"");
+            out.lit(b":");
+            out.chr(b'"');
+            if decimal_is_nan(&d) {
+                out.lit(b"NaN");
+            } else if decimal_eq(&d, &decimal_from(b"Infinity\0")) {
+                out.lit(b"Infinity");
+            } else if decimal_eq(&d, &decimal_from(b"-Infinity\0")) {
+                out.lit(b"-Infinity");
+            } else {
+                // SAFETY: `to_string` constructs its result in the unbuilt
+                // slot (or throws, leaving nothing), which is then armed.
+                out.built(|s| unsafe {
+                    decimal128_to_string(s.p(), &d);
+                    s.arm();
+                });
+            }
+            out.chr(b'"');
+            out.lit(b"}");
+        }
+        View::Regex { pattern, options } => {
             // const RegularExpression& regex = static_cast<RegularExpression>(b)
             let mut re = RegexCopy([0; 5], false);
-            std_string_from_bytes(re.p(), s_bytes(v));
-            re.1 = true;
-            re.0[4] = v.add(32).cast::<u32>().read() as u64;
-            lit(out, b"{\"$regularExpression\":{\"pattern\":\"");
+            re.build(pattern, options);
+            out.lit(b"{\"$regularExpression\":{\"pattern\":\"");
             let mut pat = Slot::new();
-            regex_pattern(pat.p(), re.p());
-            pat.arm();
-            lit(out, pat.bytes());
-            lit(out, b"\",\"options\":\"");
-            let opt = regex_options(re.p());
-            regex_option_insert(out, &opt);
-            lit(out, b"\"}}");
+            // SAFETY: `re` is a constructed `RegularExpression`; `pattern()`
+            // constructs its result in the unbuilt slot, which is then armed.
+            unsafe {
+                regex_pattern(pat.p(), re.p());
+                pat.arm();
+            }
+            out.lit(pat.bytes());
+            out.lit(b"\",\"options\":\"");
+            // SAFETY: `re` is a constructed `RegularExpression`.
+            out.regex_options(unsafe { regex_options(re.p()) });
+            out.lit(b"\"}}");
             pat.dispose();
-            destroy!(re);
+            re.destroy();
         }
-        T_MAX_KEY => lit(out, b"{\"$maxKey\":1}"),
-        T_MIN_KEY => lit(out, b"{\"$minKey\":1}"),
-        T_DOCUMENT => {
+        View::MaxKey => out.lit(b"{\"$maxKey\":1}"),
+        View::MinKey => out.lit(b"{\"$minKey\":1}"),
+        View::Document(src) => {
             let mut doc = DocGuard(DocCopy([0; DOC_SIZE / 8]), false);
-            doc.0.of(v.cast::<*const u8>().read());
+            // SAFETY: `src` is a constructed document; `doc` holds nothing.
+            unsafe { doc.0.of((src as *const Document).cast()) };
             doc.1 = true;
-            let d = doc.0.p();
-            lit(out, b"{");
-            let n = doc_len(d);
-            for i in 0..n {
+            // SAFETY: `doc` holds the constructed copy until `destroy` below,
+            // and is not otherwise touched while `d` is used.
+            let d = unsafe { &*doc.0.p().cast::<Document>() };
+            out.lit(b"{");
+            for i in 0..d.len() {
                 // `*it`: `auto key = m_keys[idx]; return {key, m_map.at(key)};`
                 let mut e = Entry::new();
                 {
                     let mut key = Slot::new();
-                    key.build(doc_key(d, i));
-                    std_string_from_bytes(e.key(), key.bytes());
-                    e.key_live = true;
-                    bson_copy_construct(e.val(), doc_at(d, key.bytes()));
-                    e.val_live = true;
+                    key.build(d.key(i));
+                    e.set_key(key.bytes());
+                    e.set_value(d.at(key.bytes()));
                     key.dispose();
                 }
                 if i != 0 {
-                    chr(out, b',');
+                    out.chr(b',');
                 }
-                let mut j = JsonStr::new(s_bytes(e.key()));
+                let mut j = JsonStr::new(e.key());
                 let mut r = Slot::new();
-                dump_string(&mut r, s_bytes(j.0));
-                r.arm();
-                lit(out, r.bytes());
-                chr(out, b':');
-                bson_insert(out, e.val());
+                dump_string(&mut r, j.bytes());
+                out.lit(r.bytes());
+                out.chr(b':');
+                insert(out, e.value());
                 r.dispose();
                 j.destroy();
-                destroy!(e);
+                e.destroy();
             }
-            lit(out, b"}");
-            destroy!(doc);
+            out.lit(b"}");
+            doc.destroy();
         }
-        T_ARRAY => {
-            let mut arr = ArrGuard2(ArrCopy([0; 3]), false);
-            arr.0.of(v.cast::<*const u8>().read());
+        View::Array(src) => {
+            let mut arr = ArrGuard(ArrCopy([0; 3]), false);
+            // SAFETY: `src` is a constructed array; `arr` holds nothing.
+            unsafe { arr.0.of((src as *const Array).cast()) };
             arr.1 = true;
-            let a = arr.0.p();
-            lit(out, b"[");
-            for i in 0..arr_len(a) {
+            // SAFETY: `arr` holds the constructed copy until `destroy` below.
+            let a = unsafe { &*arr.0.p().cast::<Array>() }.as_slice();
+            out.lit(b"[");
+            for (i, v) in a.iter().enumerate() {
                 if i != 0 {
-                    chr(out, b',');
+                    out.chr(b',');
                 }
-                bson_insert(out, arr_at(a, i));
+                insert(out, v);
             }
-            lit(out, b"]");
-            destroy!(arr);
+            out.lit(b"]");
+            arr.destroy();
         }
-        T_UUID => {
-            let mut u = [0u8; 16];
-            core::ptr::copy_nonoverlapping(v, u.as_mut_ptr(), 16);
-            lit(out, b"{\"$binary\":{\"base64\":\"");
-            let mut s = Slot::new();
-            uuid_to_base64(s.p(), &*u.as_ptr().cast());
-            s.arm();
-            lit(out, s.bytes());
-            s.dispose();
-            lit(out, b"\",\"subType\":\"04\"}}");
+        View::Uuid(bytes) => {
+            let u = UuidV { bytes };
+            out.lit(b"{\"$binary\":{\"base64\":\"");
+            // SAFETY: `to_base64` constructs its result in the unbuilt slot
+            // (or throws, leaving nothing), which is then armed.
+            out.built(|s| unsafe {
+                uuid_to_base64(s.p(), &u);
+                s.arm();
+            });
+            out.lit(b"\",\"subType\":\"04\"}}");
         }
-        _ => {}
+        View::Other => {}
     }
-    out
 }
 
-struct PrecisionGuard(*mut i64, i64);
+fn decimal_is_nan(d: &Decimal128) -> bool {
+    // SAFETY: `is_nan` reads the value only.
+    unsafe { decimal128_is_nan(d) }
+}
+fn decimal_eq(a: &Decimal128, b: &Decimal128) -> bool {
+    // SAFETY: `operator==` reads both values only.
+    unsafe { decimal128_eq(a, b) }
+}
+/// `Decimal128(StringData(s))`; `s` ends with a NUL that is not counted.
+fn decimal_from(s: &[u8]) -> Decimal128 {
+    let mut d = Decimal128 { w: [0; 2] };
+    let init = crate::types::StringData { data: s.as_ptr(), size: s.len() - 1 };
+    // SAFETY: the constructor writes `d` and reads `init.size` bytes of `s`.
+    unsafe { crate::decimal128::ctor_string_c1(&mut d, init) };
+    d
+}
+
+struct PrecisionGuard(Out, i64);
 impl Drop for PrecisionGuard {
     fn drop(&mut self) {
-        unsafe { self.0.write(self.1) }
+        self.0.precision(self.1);
     }
 }
 
-/// A stack `RegularExpression` copy (pattern string, then options).
+/// A stack `RegularExpression` copy (pattern string, then options), built
+/// in place and never moved.
 struct RegexCopy([u64; 5], bool);
 impl RegexCopy {
+    fn build(&mut self, pattern: &[u8], options: i32) {
+        self.destroy();
+        // SAFETY: the copy holds no string, so its first 32 bytes are free
+        // string storage.
+        unsafe { std_string_from_bytes(self.p(), pattern) };
+        self.1 = true;
+        self.0[4] = options as u32 as u64;
+    }
     fn p(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
-}
-impl Drop for RegexCopy {
-    fn drop(&mut self) {
+    fn destroy(&mut self) {
         if self.1 {
+            self.1 = false;
+            // SAFETY: the pattern string is constructed while `self.1`.
             unsafe { std_string_dispose(self.p()) }
         }
     }
 }
+impl Drop for RegexCopy {
+    fn drop(&mut self) {
+        self.destroy()
+    }
+}
 
 struct DocGuard(DocCopy, bool);
-impl Drop for DocGuard {
-    fn drop(&mut self) {
+impl DocGuard {
+    fn destroy(&mut self) {
         if self.1 {
+            self.1 = false;
+            // SAFETY: the copy is constructed while `self.1`.
             unsafe { doc_destroy(self.0.p()) }
         }
     }
 }
-struct ArrGuard2(ArrCopy, bool);
-impl Drop for ArrGuard2 {
+impl Drop for DocGuard {
     fn drop(&mut self) {
+        self.destroy()
+    }
+}
+struct ArrGuard(ArrCopy, bool);
+impl ArrGuard {
+    fn destroy(&mut self) {
         if self.1 {
+            self.1 = false;
+            // SAFETY: the copy is constructed while `self.1`.
             unsafe { arr_destroy(self.0.p()) }
         }
     }
 }
+impl Drop for ArrGuard {
+    fn drop(&mut self) {
+        self.destroy()
+    }
+}
 
 /// `std::pair<std::string, Bson>` returned by `IndexedMap::operator[](idx)`;
-/// destroyed value first, then key.
+/// destroyed value first, then key. Built in place and never moved.
 struct Entry {
-    buf: [u64; 10],
+    key: MaybeUninit<StdString>,
+    val: MaybeUninit<Bson>,
     key_live: bool,
     val_live: bool,
 }
 impl Entry {
     fn new() -> Entry {
-        Entry { buf: [0; 10], key_live: false, val_live: false }
+        Entry { key: MaybeUninit::uninit(), val: MaybeUninit::uninit(), key_live: false, val_live: false }
     }
-    fn key(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
+    fn set_key(&mut self, k: &[u8]) {
+        assert!(!self.key_live);
+        // SAFETY: the key storage holds nothing.
+        unsafe { std_string_from_bytes(self.key.as_mut_ptr().cast(), k) };
+        self.key_live = true;
     }
-    fn val(&mut self) -> *mut u8 {
-        unsafe { self.key().add(32) }
+    fn set_value(&mut self, v: &Bson) {
+        assert!(!self.val_live);
+        // SAFETY: the value storage holds nothing; `v` is constructed.
+        unsafe { bson_copy_construct(self.val.as_mut_ptr().cast(), (v as *const Bson).cast()) };
+        self.val_live = true;
     }
-}
-impl Drop for Entry {
-    fn drop(&mut self) {
+    fn key(&self) -> &[u8] {
+        assert!(self.key_live);
+        // SAFETY: the key is constructed while `key_live`.
+        unsafe { self.key.assume_init_ref() }.as_bytes()
+    }
+    fn value(&self) -> &Bson {
+        assert!(self.val_live);
+        // SAFETY: the value is constructed while `val_live`.
+        unsafe { self.val.assume_init_ref() }
+    }
+    fn destroy(&mut self) {
+        // SAFETY: each member is constructed while its flag is set, and is
+        // destroyed once (the flag is cleared).
         unsafe {
             if self.val_live {
-                bson_destroy(self.val());
+                self.val_live = false;
+                bson_destroy(self.val.as_mut_ptr().cast());
             }
             if self.key_live {
-                std_string_dispose(self.key());
+                self.key_live = false;
+                std_string_dispose(self.key.as_mut_ptr().cast());
             }
         }
     }
 }
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.destroy()
+    }
+}
 
 /// `std::stringstream s; s << *this; return s.str();`
+///
+/// # Safety
+///
+/// `ret` is writable `std::string` storage holding nothing, and `this` a
+/// constructed `Bson`.
 unsafe fn to_string_impl(ret: *mut u8, this: *const u8) -> *mut u8 {
     let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
     let ss = guard.ptr();
-    stringstream_ctor(ss);
-    guard.constructed(crate::to_string::destroy_stringstream);
-    bson_insert(ss.add(L::StdStringstream_ostream), this);
-    stringstream_str(ret, ss);
-    release_stringstream_buf(ss);
+    // SAFETY: `ss` is stringstream-sized storage, destroyed by the guard once
+    // constructed; `ret` and `this` are as the caller guarantees.
+    unsafe {
+        stringstream_ctor(ss);
+        guard.constructed(crate::to_string::destroy_stringstream);
+        bson_insert(ss.add(L::StdStringstream_ostream), this);
+        stringstream_str(ret, ss);
+        release_stringstream_buf(ss);
+    }
     ret
 }
 
 /// `std::string Bson::to_string() const`
+///
+/// # Safety
+///
+/// As [`to_string_impl`].
 #[export_name = "_ZNK5realm4bson4Bson9to_stringB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn bson_to_string(ret: *mut u8, this: *const u8) -> *mut u8 {
-    to_string_impl(ret, this)
+    // SAFETY: the caller's guarantees are those of `to_string_impl`.
+    unsafe { to_string_impl(ret, this) }
 }
 /// `std::string Bson::toJson() const`
+///
+/// # Safety
+///
+/// As [`to_string_impl`].
 #[export_name = "_ZNK5realm4bson4Bson6toJsonB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn bson_to_json(ret: *mut u8, this: *const u8) -> *mut u8 {
-    to_string_impl(ret, this)
+    // SAFETY: the caller's guarantees are those of `to_string_impl`.
+    unsafe { to_string_impl(ret, this) }
 }

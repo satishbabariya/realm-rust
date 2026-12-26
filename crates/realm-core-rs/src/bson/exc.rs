@@ -16,7 +16,7 @@ use core::mem::{offset_of, size_of};
 
 use crate::cxx::{operator_delete, PendingException};
 use crate::libstdcxx::StdString;
-use crate::serializer::{s_append, string_reserve};
+use crate::serializer::{s_append, s_ptr, string_push_back, string_reserve, string_resize};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 core::arch::global_asm!(include_str!("rtti.s"), options(att_syntax));
@@ -244,6 +244,28 @@ impl Slot {
         }
         // SAFETY: an armed slot holds a constructed string (see `arm`).
         unsafe { &*(&raw const self.0).cast::<StdString>() }.as_bytes()
+    }
+    /// `append(bytes)`; armed slots only.
+    pub(crate) fn append(&mut self, bytes: &[u8]) {
+        assert!(self.1, "string slot is built");
+        // SAFETY: an armed slot holds a constructed string (see `arm`).
+        unsafe { s_append(self.p(), bytes) }
+    }
+    /// `push_back(c)`; armed slots only.
+    pub(crate) fn push(&mut self, c: u8) {
+        assert!(self.1, "string slot is built");
+        // SAFETY: an armed slot holds a constructed string (see `arm`).
+        unsafe { string_push_back(self.p(), c) }
+    }
+    /// `resize(n, c)`, then the string's bytes for writing; armed slots only.
+    pub(crate) fn resize(&mut self, n: usize, c: u8) -> &mut [u8] {
+        assert!(self.1, "string slot is built");
+        // SAFETY: an armed slot holds a constructed string (see `arm`); after
+        // `resize` its buffer holds `n` bytes, owned by the slot.
+        unsafe {
+            string_resize(self.p(), n, c);
+            core::slice::from_raw_parts_mut(s_ptr(self.p()), n)
+        }
     }
     /// The string's data pointer (`c_str()`); armed slots only.
     fn c_str(&self) -> *const u8 {
