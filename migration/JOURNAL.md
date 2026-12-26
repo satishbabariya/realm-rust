@@ -6632,3 +6632,18 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   candidate by seconds and then checks nanoseconds, which selects the same index.
 - `set` and `insert` choose a new null value before they store the seconds. The order
   matters: the null value is part of the file.
+
+## Unsafe cleanup: ArrayUnsigned, ArrayDecimal128 and ArrayFixedBytes
+
+- The element formats of `ArrayUnsigned` (`unsigned_ints.rs`) and `ArrayFixedBytes`
+  (`fixed_blocks.rs`) are safe code over slices, and `cargo test` checks them without
+  the C++ build.
+- `ArrayDecimal128::erase` moves one element more than there is. Its bytes land in the
+  slot that becomes unused, which can be in the file, so the port keeps the extra
+  move. It can read past the node, so it stays a raw copy.
+- `ArrayDecimal128::find_first` returns 0 for a hit in a leaf of width 0, whatever
+  `start` is. That is upstream behavior and is kept.
+- `ArrayFixedBytes::move` clears the null bits of the last new block only. Every other
+  new block gets all of its 8 bits set, so clearing each new block gives the same bytes.
+- `std::optional<ObjectId>` and `std::optional<UUID>` arguments are read through
+  `Opt::read`, because C++ leaves the value of an empty one uninitialized.

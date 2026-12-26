@@ -30,9 +30,16 @@
 //! * `Mixed` (24 bytes) is returned through sret. Only `m_type`, and the value
 //!   when non-null, are written.
 
-use crate::abi::array::ArrayPtr;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::{ops::Range, slice};
+
+use crate::abi::array::{vtable_fn, ArrayPtr};
 use crate::abi::layout as L;
+use crate::fixed_blocks as blocks;
 use crate::node::array_payload_d2;
+use crate::types::Mixed;
 
 const ARRAY_BASE: usize = 8;
 const PARENT_BASE: usize = ARRAY_BASE + L::Array_ARRAYPARENT_BASE;
@@ -59,24 +66,105 @@ pub struct Pos {
     pub offset: usize,
 }
 
-#[inline]
-unsafe fn arr(this: *const u8) -> ArrayPtr {
-    ArrayPtr(this.cast_mut().add(ARRAY_BASE))
+/// `std::optional<T>`, for a `T` of `N` bytes. C++ leaves the value of an empty one
+/// uninitialized, so read it only through [`Opt::read`].
+#[repr(C)]
+pub struct Opt<const N: usize> {
+    value: [u8; N],
+    engaged: u8,
+}
+const _: () = assert!(size_of::<Opt<12>>() == L::OPTIONAL_OBJECTID_SIZE);
+const _: () = assert!(size_of::<Opt<16>>() == L::OPTIONAL_UUID_SIZE);
+
+impl<const N: usize> Opt<N> {
+    /// # Safety
+    /// `this` must point to a C++ `std::optional`.
+    unsafe fn read(this: *const Self) -> Option<[u8; N]> {
+        // SAFETY: the flag is always set, and the value is if the flag says so.
+        unsafe { ((*this).engaged != 0).then(|| (*this).value) }
+    }
+
+    /// Store `value`. As in C++, null sets only the flag.
+    ///
+    /// # Safety
+    /// `this` must be writable.
+    unsafe fn write(this: *mut Self, value: Option<[u8; N]>) {
+        // SAFETY: same contract.
+        unsafe {
+            (*this).engaged = u8::from(value.is_some());
+            if let Some(value) = value {
+                (*this).value = value;
+            }
+        }
+    }
 }
 
 /// Up to 16 value bytes packed into two little-endian words.
 #[inline]
-unsafe fn pack(p: *const u8, n: usize) -> R2 {
-    let mut b = [0u8; 16];
-    core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), n);
-    R2 {
-        lo: u64::from_le_bytes(b[0..8].try_into().unwrap()),
-        hi: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+fn pack(value: &[u8]) -> R2 {
+    let mut bytes = [0; 16];
+    bytes[..value.len()].copy_from_slice(value);
+    let words = u128::from_le_bytes(bytes);
+    R2 { lo: words as u64, hi: (words >> 64) as u64 }
+}
+
+/// The array of a C++ `ArrayFixedBytes` or `ArrayFixedBytesNull` with values of `N`
+/// bytes. It is **attached** or **writable** when its array is.
+#[derive(Clone, Copy)]
+struct Leaf<const N: usize>(ArrayPtr);
+
+impl<const N: usize> Leaf<N> {
+    fn new(this: *const u8) -> Self {
+        Leaf(ArrayPtr(this.cast_mut().wrapping_add(ARRAY_BASE)))
+    }
+
+    /// The number of elements.
+    ///
+    /// # Safety
+    /// Needs an attached leaf.
+    unsafe fn size(self) -> usize {
+        // SAFETY: same contract. The array's own size is in bytes.
+        blocks::element_count(N, unsafe { self.0.size() })
+    }
+
+    /// The blocks.
+    ///
+    /// # Safety
+    /// Needs an attached leaf, which must not change while the slice is in use.
+    unsafe fn payload<'a>(self) -> &'a [u8] {
+        // SAFETY: the array's size is the length of its payload in bytes.
+        unsafe { slice::from_raw_parts(self.0.data(), self.0.size()) }
+    }
+
+    /// The range that `begin` and `end` name, where `NPOS` stands for the size.
+    ///
+    /// # Safety
+    /// Needs an attached leaf.
+    unsafe fn range(self, begin: usize, end: usize) -> Range<usize> {
+        // SAFETY: same contract.
+        begin..if end == NPOS { unsafe { self.size() } } else { end }
+    }
+}
+
+/// Store `value` as a `Mixed` of type `m_type`. As in C++, null sets only the type,
+/// and the bytes that a value does not use are never written.
+///
+/// # Safety
+/// `ret` must be writable.
+unsafe fn write_mixed<const N: usize>(ret: *mut Mixed, m_type: u32, value: Option<[u8; N]>) {
+    const { assert!(N <= 16 && L::Mixed_id_val == 8 && L::Mixed_uuid_val == 8) };
+    // SAFETY: the value fits in the two words after the type.
+    unsafe {
+        (*ret).m_type = if value.is_some() { m_type } else { 0 };
+        if let Some(value) = value {
+            (&raw mut (*ret).w).cast::<[u8; N]>().write(value);
+        }
     }
 }
 
 #[repr(transparent)]
 pub struct Slot(*const u8);
+// SAFETY: a slot is a constant that nothing writes to.
 unsafe impl Sync for Slot {}
 
 const fn word(v: i64) -> Slot {
@@ -143,271 +231,264 @@ macro_rules! fixed_bytes {
         tag = $tag:literal;
         sentinel = $sentinel:expr;
         mixed_type = $mixed_type:expr;
-        mixed_val = $mixed_val:expr;
         $($extra:item)*
     ) => {
         pub mod $m {
             use super::*;
 
             pub const N: usize = $n;
-            /// `s_block_size`: one null byte plus 8 values.
-            pub const BLOCK: usize = N * 8 + 1;
             pub const SENTINEL: [u8; N] = $sentinel;
 
-            // ---------------------------------------------------------------
-            // Static and Pos helpers
-            // ---------------------------------------------------------------
-
-            /// `static Pos get_pos(size_t ndx)`. Wrapping, as the C++ is: `move`
-            /// calls it with `size_t(-1)` when the destination is empty.
-            #[inline]
-            pub fn pos(ndx: usize) -> Pos {
-                Pos { base_byte: (ndx / 8).wrapping_mul(BLOCK), offset: ndx % 8 }
+            fn leaf(this: *const u8) -> Leaf<N> {
+                Leaf::new(this)
             }
 
-            /// `static size_t calc_required_bytes(size_t)`
-            #[inline]
-            pub fn required_bytes(n: usize) -> usize {
-                n.wrapping_mul(N).wrapping_add(n.wrapping_add(7) / 8)
-            }
-
-            #[inline]
-            unsafe fn value_ptr(this: *const u8, p: Pos) -> *mut u8 {
-                arr(this).data().add(p.base_byte + 1 + p.offset * N)
-            }
-
-            #[inline]
-            unsafe fn set_value(this: *mut u8, p: Pos, v: *const u8) {
-                // A struct assignment in C++; source and destination never
-                // overlap (different slots), but memmove semantics are harmless.
-                core::ptr::copy(v, value_ptr(this, p), N);
-            }
-
-            #[inline]
-            unsafe fn set_null_bit(this: *mut u8, p: Pos, new_is_null: bool) {
-                let b = arr(this).data().add(p.base_byte);
-                if new_is_null {
-                    *b = (*b as i32 | (1i32 << p.offset)) as u8;
-                } else {
-                    *b = (*b as i32 & !(1i32 << p.offset)) as u8;
-                }
-            }
-
-            #[inline]
-            unsafe fn null_bit(this: *const u8, p: Pos) -> bool {
-                (*arr(this).data().add(p.base_byte) as i32) & (1i32 << p.offset) != 0
-            }
-
-            #[inline]
-            unsafe fn size_(this: *const u8) -> usize {
-                let m = arr(this).size();
-                (m - (m + BLOCK - 1) / BLOCK) / N
-            }
-
-            #[inline]
-            unsafe fn eq_value(a: *const u8, b: *const u8) -> bool {
-                core::slice::from_raw_parts(a, N) == core::slice::from_raw_parts(b, N)
+            /// The index of the element at `p`.
+            fn index(p: Pos) -> usize {
+                p.base_byte / blocks::block_len(N) * 8 + p.offset
             }
 
             // ---------------------------------------------------------------
             // ArrayFixedBytes
+            //
+            // In the contracts below, a leaf is one of the two C++ classes for
+            // this type of value, and a change needs a valid or null parent.
             // ---------------------------------------------------------------
 
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "7get_posEm")]
             pub extern "C" fn get_pos(ndx: usize) -> Pos {
-                pos(ndx)
+                Pos { base_byte: (ndx / 8).wrapping_mul(blocks::block_len(N)), offset: ndx % 8 }
             }
 
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "19calc_required_bytesEm")]
             pub extern "C" fn calc_required_bytes(n: usize) -> usize {
-                required_bytes(n)
+                blocks::payload_len(N, n)
             }
 
+            /// # Safety
+            /// `p` must be the position of an element in the leaf `this`, which must be writable.
+            /// `v` must point to a value.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos9set_valueEPS2_RKS1_")]
-            pub unsafe extern "C" fn pos_set_value(p: *const Pos, this: *mut u8, v: *const u8) {
-                set_value(this, *p, v);
+            pub unsafe extern "C" fn pos_set_value(p: *const Pos, this: *mut u8, v: *const [u8; N]) {
+                // SAFETY: same contract.
+                unsafe {
+                    let value = *v;
+                    blocks::set_value(leaf(this).0.payload_mut(), index(*p), &value);
+                }
             }
 
+            /// # Safety
+            /// `p` must be the position of an element in the leaf `this`, which must be attached.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos9get_valueEPKS2_")]
-            pub unsafe extern "C" fn pos_get_value(p: *const Pos, this: *const u8) -> *const u8 {
-                value_ptr(this, *p)
+            pub unsafe extern "C" fn pos_get_value(p: *const Pos, this: *const u8) -> *const [u8; N] {
+                // SAFETY: the value is this far into the payload.
+                unsafe {
+                    let Pos { base_byte, offset } = *p;
+                    leaf(this).0.data().add(base_byte + 1 + offset * N).cast()
+                }
             }
 
+            /// # Safety
+            /// `p` must be the position of an element in the leaf `this`, which must be writable.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos8set_nullEPS2_b")]
             pub unsafe extern "C" fn pos_set_null(p: *const Pos, this: *mut u8, new_is_null: u32) {
                 // GCC leaves the upper bits of narrow argument registers undefined.
                 let new_is_null: bool = new_is_null as u8 != 0;
-                set_null_bit(this, *p, new_is_null);
+                // SAFETY: same contract.
+                unsafe { blocks::set_null_bit::<N>(leaf(this).0.payload_mut(), index(*p), new_is_null) }
             }
 
+            /// # Safety
+            /// `p` must be the position of an element in the leaf `this`, which must be attached.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3Pos7is_nullEPKS2_")]
             pub unsafe extern "C" fn pos_is_null(p: *const Pos, this: *const u8) -> bool {
-                null_bit(this, *p)
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe { blocks::is_null::<N>(leaf(this).payload(), index(*p)) }
             }
 
             /// `static ObjectType default_value(bool)` → `ObjectType()`, all zero.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "13default_valueEb")]
             pub extern "C" fn default_value(_nullable: u32) -> R2 {
-                // GCC leaves the upper bits of narrow argument registers undefined.
-                let _nullable: bool = _nullable as u8 != 0;
                 R2 { lo: 0, hi: 0 }
             }
 
+            /// # Safety
+            /// `this` must be a constructed leaf.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "6createEv")]
             pub unsafe extern "C-unwind" fn create(this: *mut u8) {
-                let a = arr(this);
-                let mem = crate::abi::array::create_static(
-                    0, // type_Normal
-                    false,
-                    L::NodeHeader_wtype_Multiply,
-                    0,
-                    0,
-                    a.alloc_ptr(),
-                ); // Throws
-                a.init_from_mem(mem);
+                // SAFETY: a constructed leaf holds a valid allocator, and `create_static`
+                // returns a new node in it.
+                unsafe {
+                    let a = leaf(this).0;
+                    let mem = crate::abi::array::create_static(
+                        0, // type_Normal
+                        false,
+                        L::NodeHeader_wtype_Multiply,
+                        0,
+                        0,
+                        a.alloc_ptr(),
+                    ); // Throws
+                    a.init_from_mem(mem);
+                }
             }
 
+            /// # Safety
+            /// `this` must be a constructed leaf, and `ref` one of its kind in its allocator.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "13init_from_refEm")]
             pub unsafe extern "C" fn init_from_ref(this: *mut u8, r#ref: usize) {
-                arr(this).init_from_ref(r#ref);
+                // SAFETY: same contract.
+                unsafe { leaf(this).0.init_from_ref(r#ref) };
             }
 
+            /// # Safety
+            /// `this` must be a constructed leaf. `parent` must be null, or an `ArrayParent`
+            /// that outlives it.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "10set_parentEPNS_11ArrayParentEm")]
             pub unsafe extern "C" fn set_parent(this: *mut u8, parent: *mut u8, ndx_in_parent: usize) {
-                arr(this).set_parent(parent, ndx_in_parent);
+                // SAFETY: same contract.
+                unsafe { leaf(this).0.set_parent(parent, ndx_in_parent) };
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "4sizeEv")]
             pub unsafe extern "C" fn size(this: *const u8) -> usize {
-                size_(this)
+                // SAFETY: same contract.
+                unsafe { leaf(this).size() }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "7is_nullEm")]
             pub unsafe extern "C" fn is_null(this: *const u8, ndx: usize) -> bool {
-                arr(this).width() == 0 || null_bit(this, pos(ndx))
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe { leaf(this).0.width() == 0 || blocks::is_null::<N>(leaf(this).payload(), ndx) }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "3getEm")]
             pub unsafe extern "C" fn get(this: *const u8, ndx: usize) -> R2 {
-                pack(value_ptr(this, pos(ndx)), N)
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe { pack(&blocks::value::<N>(leaf(this).payload(), ndx)) }
             }
 
             /// `Mixed get_any(size_t) const override` → `Mixed(get(ndx))`. No null
             /// check in the base class.
+            ///
+            /// # Safety
+            /// As for [`get`], and `ret` must be writable.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "7get_anyEm")]
-            pub unsafe extern "C" fn get_any(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
-                ret.add(L::Mixed_m_type).cast::<u32>().write($mixed_type);
-                core::ptr::copy_nonoverlapping(value_ptr(this, pos(ndx)), ret.add($mixed_val), N);
-                ret
+            pub unsafe extern "C" fn get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe {
+                    let value = blocks::value::<N>(leaf(this).payload(), ndx);
+                    write_mixed(ret, $mixed_type, Some(value));
+                    ret
+                }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf. `value` must point to a value that is not in the leaf.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "3addERKS1_")]
-            pub unsafe extern "C-unwind" fn add(this: *mut u8, value: *const u8) {
-                insert(this, size_(this), value);
+            pub unsafe extern "C-unwind" fn add(this: *mut u8, value: *const [u8; N]) {
+                // SAFETY: same contract.
+                unsafe { insert(this, leaf(this).size(), value) };
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
+            /// `value` must point to a value that is not in the leaf.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "3setEmRKS1_")]
-            pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: *const u8) {
-                arr(this).copy_on_write();
-                let p = pos(ndx);
-                set_value(this, p, value);
-                set_null_bit(this, p, false);
+            pub unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, value: *const [u8; N]) {
+                // SAFETY: `copy_on_write` makes the leaf writable.
+                unsafe {
+                    leaf(this).0.copy_on_write(); // Throws
+                    let payload = leaf(this).0.payload_mut();
+                    blocks::set_value(payload, ndx, &*value);
+                    blocks::set_null_bit::<N>(payload, ndx, false);
+                }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with at least `ndx` elements.
+            /// `value` must point to a value that is not in the leaf.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "6insertEmRKS1_")]
-            pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: *const u8) {
-                let old_size = size_(this);
-                // Allocate room for the new value
-                arr(this).alloc(required_bytes(old_size + 1), 1); // Throws
-
-                let mut dest = pos(old_size);
-
-                // Initialize null byte when a new section is taken into use
-                if old_size % 8 == 0 {
-                    *arr(this).data().add(dest.base_byte) = 0;
+            pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: *const [u8; N]) {
+                // SAFETY: `alloc` makes the leaf writable, with room for one more element.
+                unsafe {
+                    let old_size = leaf(this).size();
+                    // Allocate room for the new value
+                    leaf(this).0.alloc(blocks::payload_len(N, old_size + 1), 1); // Throws
+                    blocks::insert(leaf(this).0.payload_mut(), old_size, ndx, &*value);
                 }
-
-                // Make gap for new value
-                let mut i = old_size;
-                while i > ndx {
-                    let src = pos(i - 1);
-                    set_value(this, dest, value_ptr(this, src));
-                    set_null_bit(this, dest, null_bit(this, src));
-                    dest = src;
-                    i -= 1;
-                }
-
-                // Set new value
-                // Read through the reference only now, as the C++ does.
-                set_value(this, dest, value);
-                set_null_bit(this, dest, false);
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "5eraseEm")]
             pub unsafe extern "C-unwind" fn erase(this: *mut u8, ndx: usize) {
-                let a = arr(this);
-                a.copy_on_write();
-
-                let new_size = size_(this) - 1;
-                a.set_size_field(required_bytes(new_size));
-                a.set_header_size(a.size());
-
-                let mut dest = pos(ndx);
-                for i in ndx..new_size {
-                    let src = pos(i + 1);
-                    set_value(this, dest, value_ptr(this, src));
-                    set_null_bit(this, dest, null_bit(this, src));
-                    dest = src;
+                // SAFETY: `copy_on_write` makes the leaf writable.
+                unsafe {
+                    let a = leaf(this).0;
+                    a.copy_on_write(); // Throws
+                    let old_size = leaf(this).size();
+                    let new_len = blocks::payload_len(N, old_size - 1);
+                    a.set_size_field(new_len);
+                    a.set_header_size(new_len);
+                    blocks::erase::<N>(a.payload_mut(), old_size, ndx);
                 }
             }
 
+            /// # Safety
+            /// `this` and `dst_arr` must be attached and different leaves, and `this` must
+            /// have at least `ndx` elements.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "4moveERS2_m")]
             pub unsafe extern "C-unwind" fn move_(this: *mut u8, dst_arr: *mut u8, ndx: usize) {
-                let old_src_size = size_(this);
-                let old_dst_size = size_(dst_arr);
-                let n_to_move = old_src_size - ndx;
-
-                arr(dst_arr).alloc(required_bytes(old_dst_size + n_to_move), 1); // Throws
-
-                let last_in_dst = pos((old_dst_size + n_to_move).wrapping_sub(1));
-                let first_in_dst = pos(old_dst_size.wrapping_sub(1));
-                if last_in_dst.base_byte != first_in_dst.base_byte {
-                    *arr(dst_arr).data().add(last_in_dst.base_byte) = 0;
+                // SAFETY: `alloc` makes `dst` writable, with room for the elements. The two
+                // leaves have different nodes.
+                unsafe {
+                    let (src, dst) = (leaf(this), leaf(dst_arr));
+                    let (src_size, dst_size) = (src.size(), dst.size());
+                    dst.0.alloc(blocks::payload_len(N, dst_size + src_size - ndx), 1); // Throws
+                    blocks::append::<N>(dst.0.payload_mut(), dst_size, src.payload(), ndx..src_size);
+                    truncate(this, ndx); // Throws
                 }
-
-                for i in 0..n_to_move {
-                    let src = pos(ndx + i);
-                    let dst = pos(old_dst_size + i);
-                    set_value(dst_arr, dst, value_ptr(this, src));
-                    set_null_bit(dst_arr, dst, null_bit(this, src));
-                }
-
-                truncate(this, ndx);
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "5clearEv")]
             pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
-                truncate(this, 0);
+                // SAFETY: same contract.
+                unsafe { truncate(this, 0) }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with at least `ndx` elements.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "8truncateEm")]
             pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
-                arr(this).truncate(required_bytes(ndx));
+                // SAFETY: same contract.
+                unsafe { leaf(this).0.truncate(blocks::payload_len(N, ndx)) }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf, and `value` must point to a value.
+            /// `end` must be `NPOS` or at most the size.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "10find_firstERKS1_mm")]
-            pub unsafe extern "C" fn find_first(this: *const u8, value: *const u8, start: usize, mut end: usize) -> usize {
-                let sz = size_(this);
-                if end == usize::MAX {
-                    end = sz;
+            pub unsafe extern "C" fn find_first(
+                this: *const u8,
+                value: *const [u8; N],
+                start: usize,
+                end: usize,
+            ) -> usize {
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe {
+                    let payload = leaf(this).payload();
+                    let value = Some(*value);
+                    let found = leaf(this).range(start, end).find(|&i| blocks::get(payload, i) == value);
+                    found.unwrap_or(NPOS)
                 }
-                for i in start..end {
-                    let p = pos(i);
-                    if !null_bit(this, p) && eq_value(value_ptr(this, p), value) {
-                        return i;
-                    }
-                }
-                NPOS
             }
 
             /// `size_t calc_byte_len(size_t num_items, size_t) const override`
@@ -423,12 +504,16 @@ macro_rules! fixed_bytes {
 
             /// `bool is_valid_ndx(size_t) const` — a virtual call to
             /// `calc_byte_len` (GCC guards a devirtualised copy; same result).
+            ///
+            /// # Safety
+            /// `this` must be an attached leaf.
             #[export_name = concat!("_ZNK5realm15ArrayFixedBytes", $tag, "12is_valid_ndxEm")]
             pub unsafe extern "C" fn is_valid_ndx(this: *const u8, ndx: usize) -> bool {
-                let vptr = *(this as *const *const u8);
-                let f: unsafe extern "C" fn(*const u8, usize, usize) -> usize =
-                    core::mem::transmute(*(vptr.add(CALC_BYTE_LEN_VOFF) as *const *const u8));
-                f(this, ndx, 0) <= arr(this).size()
+                // SAFETY: the slot holds a function of this type.
+                unsafe {
+                    let f: unsafe extern "C" fn(*const u8, usize, usize) -> usize = vtable_fn(this, CALC_BYTE_LEN_VOFF);
+                    f(this, ndx, 0) <= leaf(this).0.size()
+                }
             }
 
             // ---------------------------------------------------------------
@@ -437,104 +522,118 @@ macro_rules! fixed_bytes {
             // `const std::optional<T>&` is a pointer to {T value; bool engaged}.
             // ---------------------------------------------------------------
 
-            #[inline]
-            unsafe fn engaged(opt: *const u8) -> bool {
-                *opt.add(N) != 0
-            }
-
+            /// # Safety
+            /// `this` must be writable for `OBJECT_SIZE` bytes. `alloc` must be a valid
+            /// allocator that outlives it.
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "C2ERNS_9AllocatorE")]
             pub unsafe extern "C" fn null_ctor_base(this: *mut u8, alloc: *const u8) {
-                // Fields the C++ leaves indeterminate (m_ref, bounds) are zero here.
-                core::ptr::write_bytes(this, 0, OBJECT_SIZE);
-                let vt = NULL_VTABLE.as_ptr().cast::<u8>();
-                *(this as *mut *const u8) = vt.add(0x10);
-                *(this.add(ARRAY_BASE) as *mut *const u8) = vt.add(0x60);
-                *(this.add(PARENT_BASE) as *mut *const u8) = vt.add(0xa0);
-                *(this.add(ARRAY_BASE + L::Array_m_alloc) as *mut *const u8) = alloc;
+                // SAFETY: all of these are inside the object and the vtable.
+                unsafe {
+                    // Fields the C++ leaves indeterminate (m_ref, bounds) are zero here.
+                    this.write_bytes(0, OBJECT_SIZE);
+                    let vt = NULL_VTABLE.as_ptr().cast::<u8>();
+                    this.cast::<*const u8>().write(vt.add(0x10));
+                    this.add(ARRAY_BASE).cast::<*const u8>().write(vt.add(0x60));
+                    this.add(PARENT_BASE).cast::<*const u8>().write(vt.add(0xa0));
+                    this.add(ARRAY_BASE + L::Array_m_alloc).cast::<*const u8>().write(alloc);
+                }
             }
 
+            /// # Safety
+            /// As for [`null_ctor_base`].
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "C1ERNS_9AllocatorE")]
             pub unsafe extern "C" fn null_ctor_complete(this: *mut u8, alloc: *const u8) {
-                null_ctor_base(this, alloc);
+                // SAFETY: same contract.
+                unsafe { null_ctor_base(this, alloc) }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
+            /// `value` must point to a `std::optional` that is not in the leaf.
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "3setEmRKSt8optionalIS1_E")]
-            pub unsafe extern "C-unwind" fn null_set(this: *mut u8, ndx: usize, value: *const u8) {
-                if engaged(value) {
-                    set(this, ndx, value);
-                } else {
-                    null_set_null(this, ndx);
+            pub unsafe extern "C-unwind" fn null_set(this: *mut u8, ndx: usize, value: *const Opt<N>) {
+                // SAFETY: same contract.
+                unsafe {
+                    match Opt::read(value) {
+                        Some(value) => set(this, ndx, &value),
+                        None => null_set_null(this, ndx),
+                    }
                 }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf.
+            /// `value` must point to a `std::optional` that is not in the leaf.
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "3addERKSt8optionalIS1_E")]
-            pub unsafe extern "C-unwind" fn null_add(this: *mut u8, value: *const u8) {
-                null_insert(this, size_(this), value);
+            pub unsafe extern "C-unwind" fn null_add(this: *mut u8, value: *const Opt<N>) {
+                // SAFETY: same contract.
+                unsafe { null_insert(this, leaf(this).size(), value) }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with at least `ndx` elements.
+            /// `value` must point to a `std::optional` that is not in the leaf.
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "6insertEmRKSt8optionalIS1_E")]
-            pub unsafe extern "C-unwind" fn null_insert(this: *mut u8, ndx: usize, value: *const u8) {
-                if engaged(value) {
-                    insert(this, ndx, value);
-                } else {
-                    insert(this, ndx, SENTINEL.as_ptr());
-                    null_set_null(this, ndx);
+            pub unsafe extern "C-unwind" fn null_insert(this: *mut u8, ndx: usize, value: *const Opt<N>) {
+                // SAFETY: same contract.
+                unsafe {
+                    let value = Opt::read(value);
+                    insert(this, ndx, &value.unwrap_or(SENTINEL)); // Throws
+                    if value.is_none() {
+                        null_set_null(this, ndx);
+                    }
                 }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf with more than `ndx` elements.
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "8set_nullEm")]
             pub unsafe extern "C-unwind" fn null_set_null(this: *mut u8, ndx: usize) {
-                arr(this).copy_on_write();
-                let p = pos(ndx);
-                set_value(this, p, SENTINEL.as_ptr());
-                set_null_bit(this, p, true);
+                // SAFETY: `copy_on_write` makes the leaf writable.
+                unsafe {
+                    leaf(this).0.copy_on_write(); // Throws
+                    let payload = leaf(this).0.payload_mut();
+                    blocks::set_value(payload, ndx, &SENTINEL);
+                    blocks::set_null_bit::<N>(payload, ndx, true);
+                }
             }
 
+            /// # Safety
+            /// As for [`get`], and `ret` must be writable.
             #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "7get_anyEm")]
-            pub unsafe extern "C" fn null_get_any(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
-                let p = pos(ndx);
-                if null_bit(this, p) {
-                    ret.add(L::Mixed_m_type).cast::<u32>().write(0);
-                } else {
-                    ret.add(L::Mixed_m_type).cast::<u32>().write($mixed_type);
-                    core::ptr::copy_nonoverlapping(value_ptr(this, p), ret.add($mixed_val), N);
+            pub unsafe extern "C" fn null_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe {
+                    write_mixed(ret, $mixed_type, blocks::get::<N>(leaf(this).payload(), ndx));
+                    ret
                 }
-                ret
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf, and `value` must point to a `std::optional`.
+            /// `end` must be `NPOS` or at most the size.
             #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "10find_firstERKSt8optionalIS1_Emm")]
-            pub unsafe extern "C" fn null_find_first(this: *const u8, value: *const u8, begin: usize, end: usize) -> usize {
-                if engaged(value) {
-                    find_first(this, value, begin, end)
-                } else {
-                    null_find_first_null(this, begin, end)
+            pub unsafe extern "C" fn null_find_first(
+                this: *const u8,
+                value: *const Opt<N>,
+                begin: usize,
+                end: usize,
+            ) -> usize {
+                // SAFETY: same contract.
+                unsafe {
+                    match Opt::read(value) {
+                        Some(value) => find_first(this, &value, begin, end),
+                        None => null_find_first_null(this, begin, end),
+                    }
                 }
             }
 
+            /// # Safety
+            /// `this` must be an attached leaf. `end` must be `NPOS` or at most the size.
             #[export_name = concat!("_ZNK5realm19ArrayFixedBytesNull", $tag, "15find_first_nullEmm")]
-            pub unsafe extern "C" fn null_find_first_null(this: *const u8, start: usize, mut end: usize) -> usize {
-                let sz = size_(this);
-                if end == usize::MAX {
-                    end = sz;
-                }
-
-                let mut ndx = start;
-                let mut bit_ptr = arr(this).data().add(pos(ndx).base_byte) as *const u8;
-                let mut offset = ndx % 8;
-
-                // Look at the bit vector at the start of each block.
-                while ndx < end {
-                    // `uint8_t(*bit_ptr >> offset)` on a (signed) char
-                    let bit_vec = ((*bit_ptr as i8 as i32) >> offset) as u8;
-                    if bit_vec != 0 {
-                        ndx += bit_vec.trailing_zeros() as usize;
-                        return if ndx >= end { NPOS } else { ndx };
-                    }
-                    ndx += 8 - offset;
-                    bit_ptr = bit_ptr.add(BLOCK);
-                    offset = 0; // offset only used during first pass of loop.
-                }
-                NPOS
+            pub unsafe extern "C" fn null_find_first_null(this: *const u8, start: usize, end: usize) -> usize {
+                // SAFETY: nothing changes the leaf during the call.
+                unsafe { blocks::find_null::<N>(leaf(this).payload(), leaf(this).range(start, end)).unwrap_or(NPOS) }
             }
 
             // ---------------------------------------------------------------
@@ -542,50 +641,114 @@ macro_rules! fixed_bytes {
             // class's primary vptr and tail-call ~ArrayPayload (what GCC emitted).
             // ---------------------------------------------------------------
 
+            /// # Safety
+            /// `this` must be a constructed leaf that is not used again.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D2Ev")]
             pub unsafe extern "C" fn dtor_d2(this: *mut u8) {
-                *(this as *mut *const u8) = VTABLE.as_ptr().cast::<u8>().wrapping_add(16);
-                array_payload_d2(this);
+                // SAFETY: the object starts with its vptr.
+                unsafe {
+                    this.cast::<*const u8>().write(VTABLE.as_ptr().cast::<u8>().wrapping_add(16));
+                    array_payload_d2(this);
+                }
             }
+            /// # Safety
+            /// As for [`dtor_d2`].
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D1Ev")]
             pub unsafe extern "C" fn dtor_d1(this: *mut u8) {
-                dtor_d2(this);
+                // SAFETY: same contract.
+                unsafe { dtor_d2(this) }
             }
+            /// # Safety
+            /// As for [`dtor_d2`], and `this` must come from `operator new`.
             #[export_name = concat!("_ZN5realm15ArrayFixedBytes", $tag, "D0Ev")]
             pub unsafe extern "C" fn dtor_d0(this: *mut u8) {
-                dtor_d1(this);
-                operator_delete_sized(this, OBJECT_SIZE);
+                // SAFETY: same contract.
+                unsafe {
+                    dtor_d1(this);
+                    operator_delete_sized(this, OBJECT_SIZE);
+                }
             }
+            /// # Safety
+            /// As for [`dtor_d2`].
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D2Ev")]
             pub unsafe extern "C" fn null_dtor_d2(this: *mut u8) {
-                dtor_d2(this);
+                // SAFETY: same contract.
+                unsafe { dtor_d2(this) }
             }
+            /// # Safety
+            /// As for [`dtor_d2`].
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
             pub unsafe extern "C" fn null_dtor_d1(this: *mut u8) {
-                dtor_d2(this);
+                // SAFETY: same contract.
+                unsafe { dtor_d2(this) }
             }
+            /// # Safety
+            /// As for [`dtor_d0`].
             #[export_name = concat!("_ZN5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
             pub unsafe extern "C" fn null_dtor_d0(this: *mut u8) {
-                dtor_d2(this);
-                operator_delete_sized(this, OBJECT_SIZE);
+                // SAFETY: same contract.
+                unsafe {
+                    dtor_d2(this);
+                    operator_delete_sized(this, OBJECT_SIZE);
+                }
             }
 
+            /// # Safety
+            /// As for [`dtor_d1`], with `this` at the `Array` subobject.
             #[export_name = concat!("_ZThn8_N5realm15ArrayFixedBytes", $tag, "D1Ev")]
-            pub unsafe extern "C" fn thunk8_d1(this: *mut u8) { dtor_d1(this.sub(ARRAY_BASE)); }
+            pub unsafe extern "C" fn thunk8_d1(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { dtor_d1(this.sub(ARRAY_BASE)) }
+            }
+            /// # Safety
+            /// As for [`dtor_d0`], with `this` at the `Array` subobject.
             #[export_name = concat!("_ZThn8_N5realm15ArrayFixedBytes", $tag, "D0Ev")]
-            pub unsafe extern "C" fn thunk8_d0(this: *mut u8) { dtor_d0(this.sub(ARRAY_BASE)); }
+            pub unsafe extern "C" fn thunk8_d0(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { dtor_d0(this.sub(ARRAY_BASE)) }
+            }
+            /// # Safety
+            /// As for [`dtor_d1`], with `this` at the `ArrayParent` subobject.
             #[export_name = concat!("_ZThn64_N5realm15ArrayFixedBytes", $tag, "D1Ev")]
-            pub unsafe extern "C" fn thunk64_d1(this: *mut u8) { dtor_d1(this.sub(PARENT_BASE)); }
+            pub unsafe extern "C" fn thunk64_d1(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { dtor_d1(this.sub(PARENT_BASE)) }
+            }
+            /// # Safety
+            /// As for [`dtor_d0`], with `this` at the `ArrayParent` subobject.
             #[export_name = concat!("_ZThn64_N5realm15ArrayFixedBytes", $tag, "D0Ev")]
-            pub unsafe extern "C" fn thunk64_d0(this: *mut u8) { dtor_d0(this.sub(PARENT_BASE)); }
+            pub unsafe extern "C" fn thunk64_d0(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { dtor_d0(this.sub(PARENT_BASE)) }
+            }
+            /// # Safety
+            /// As for [`null_dtor_d1`], with `this` at the `Array` subobject.
             #[export_name = concat!("_ZThn8_N5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
-            pub unsafe extern "C" fn null_thunk8_d1(this: *mut u8) { null_dtor_d1(this.sub(ARRAY_BASE)); }
+            pub unsafe extern "C" fn null_thunk8_d1(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { null_dtor_d1(this.sub(ARRAY_BASE)) }
+            }
+            /// # Safety
+            /// As for [`null_dtor_d0`], with `this` at the `Array` subobject.
             #[export_name = concat!("_ZThn8_N5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
-            pub unsafe extern "C" fn null_thunk8_d0(this: *mut u8) { null_dtor_d0(this.sub(ARRAY_BASE)); }
+            pub unsafe extern "C" fn null_thunk8_d0(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { null_dtor_d0(this.sub(ARRAY_BASE)) }
+            }
+            /// # Safety
+            /// As for [`null_dtor_d1`], with `this` at the `ArrayParent` subobject.
             #[export_name = concat!("_ZThn64_N5realm19ArrayFixedBytesNull", $tag, "D1Ev")]
-            pub unsafe extern "C" fn null_thunk64_d1(this: *mut u8) { null_dtor_d1(this.sub(PARENT_BASE)); }
+            pub unsafe extern "C" fn null_thunk64_d1(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { null_dtor_d1(this.sub(PARENT_BASE)) }
+            }
+            /// # Safety
+            /// As for [`null_dtor_d0`], with `this` at the `ArrayParent` subobject.
             #[export_name = concat!("_ZThn64_N5realm19ArrayFixedBytesNull", $tag, "D0Ev")]
-            pub unsafe extern "C" fn null_thunk64_d0(this: *mut u8) { null_dtor_d0(this.sub(PARENT_BASE)); }
+            pub unsafe extern "C" fn null_thunk64_d0(this: *mut u8) {
+                // SAFETY: the subobject is this far into the object.
+                unsafe { null_dtor_d0(this.sub(PARENT_BASE)) }
+            }
 
             // ---------------------------------------------------------------
             // typeinfo names, typeinfo, vtables — slot for slot as GCC emitted
@@ -688,18 +851,20 @@ fixed_bytes! {
     tag = "INS_8ObjectIdELi12EE";
     sentinel = L::ObjectId_NULL_SENTINEL;
     mixed_type = L::Mixed_TYPE_OBJECTID;
-    mixed_val = L::Mixed_id_val;
 
     /// `std::optional<ObjectId> get(size_t) const noexcept` — 13 bytes in
     /// rax:rdx; engaged flag is byte 12 (bit 32 of rdx). A disengaged result's
     /// value bytes are indeterminate in C++; zero here.
+    ///
+    /// # Safety
+    /// As for [`get`].
     #[export_name = "_ZNK5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE3getEm"]
     pub unsafe extern "C" fn null_get(this: *const u8, ndx: usize) -> R2 {
-        let p = pos(ndx);
-        if null_bit(this, p) {
+        // SAFETY: nothing changes the leaf during the call.
+        let Some(value) = (unsafe { blocks::get::<N>(leaf(this).payload(), ndx) }) else {
             return R2 { lo: 0, hi: 0 };
-        }
-        let r = pack(value_ptr(this, p), N);
+        };
+        let r = pack(&value);
         R2 { lo: r.lo, hi: r.hi | (1u64 << 32) }
     }
 
@@ -722,33 +887,29 @@ fixed_bytes! {
     tag = "INS_4UUIDELi16EE";
     sentinel = L::UUID_NULL_SENTINEL;
     mixed_type = L::Mixed_TYPE_UUID;
-    mixed_val = L::Mixed_uuid_val;
 
     /// `std::optional<UUID> get(size_t) const noexcept` — 17 bytes, returned
     /// through sret. A disengaged result writes only the flag (byte 16).
+    ///
+    /// # Safety
+    /// As for [`get`], and `ret` must be writable.
     #[export_name = "_ZNK5realm19ArrayFixedBytesNullINS_4UUIDELi16EE3getEm"]
-    pub unsafe extern "C" fn null_get(ret: *mut u8, this: *const u8, ndx: usize) -> *mut u8 {
-        let p = pos(ndx);
-        if null_bit(this, p) {
-            *ret.add(N) = 0;
-        } else {
-            *ret.add(N) = 1;
-            core::ptr::copy_nonoverlapping(value_ptr(this, p), ret, N);
-        }
+    pub unsafe extern "C" fn null_get(ret: *mut Opt<N>, this: *const u8, ndx: usize) -> *mut Opt<N> {
+        // SAFETY: nothing changes the leaf during the call.
+        unsafe { Opt::write(ret, blocks::get(leaf(this).payload(), ndx)) };
         ret
     }
 
     /// `static constexpr std::optional<UUID> default_value(bool nullable)`
+    ///
+    /// # Safety
+    /// `ret` must be writable.
     #[export_name = "_ZN5realm19ArrayFixedBytesNullINS_4UUIDELi16EE13default_valueEb"]
-    pub unsafe extern "C" fn null_default_value(ret: *mut u8, nullable: u32) -> *mut u8 {
+    pub unsafe extern "C" fn null_default_value(ret: *mut Opt<N>, nullable: u32) -> *mut Opt<N> {
         // GCC leaves the upper bits of narrow argument registers undefined.
         let nullable: bool = nullable as u8 != 0;
-        if nullable {
-            *ret.add(N) = 0;
-        } else {
-            core::ptr::write_bytes(ret, 0, N);
-            *ret.add(N) = 1;
-        }
+        // SAFETY: same contract.
+        unsafe { Opt::write(ret, (!nullable).then_some([0; N])) };
         ret
     }
 }

@@ -80,6 +80,11 @@ impl Header {
     pub fn clear_width(&mut self) {
         self.0[4] &= !0x07;
     }
+    /// Set the width, in bits per element: 0 or a power of two up to 64.
+    #[inline]
+    pub fn set_width(&mut self, width: usize) {
+        self.0[4] = (self.0[4] & !0x07) | (usize::BITS - width.leading_zeros()) as u8;
+    }
     #[inline]
     pub fn set_type_flags(&mut self, is_inner_bptree_node: bool, has_refs: bool) {
         self.0[4] = (self.0[4] & !0xC0) | ((is_inner_bptree_node as u8) << 7) | ((has_refs as u8) << 6);
