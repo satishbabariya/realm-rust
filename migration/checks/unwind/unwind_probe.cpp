@@ -21093,6 +21093,452 @@ static void c_api_scheduler_checks()
     std::printf("  get_frozen: %s\n", realm_scheduler_get_frozen() ? "non-null" : "null");
 }
 
+// --- object-store/c_api/set.cpp ---
+// realm_set_* on sets of every element type: insert/find/erase with values
+// the set can and cannot hold (wrong type, null in a non-nullable set, a
+// link into the wrong table, the null float/double/string/link encodings
+// from_capi maps to Mixed()), get (to_capi of each type), size, clear and
+// remove_all, thread-safe references (round trip, type mismatch, null),
+// resolve_in a frozen realm (valid, deleted object, object not yet in that
+// version), is_valid, and the two terminations (get_property, an invalid
+// realm_value_t type). Allocation counts and order are hashed per call.
+#include <realm/object-store/c_api/types.hpp>
+static void c_api_set_checks()
+{
+    using namespace realm;
+    using OSet = object_store::Set;
+    std::printf("c_api set:\n");
+    char tmpl[] = "/tmp/rcsXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    RealmConfig cfg;
+    cfg.path = dir + "/cs.realm";
+    cfg.schema = Schema{
+        {"A",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"ints", PropertyType::Int | PropertyType::Set},
+          {"oints", PropertyType::Int | PropertyType::Set | PropertyType::Nullable},
+          {"bools", PropertyType::Bool | PropertyType::Set},
+          {"strs", PropertyType::String | PropertyType::Set},
+          {"ostrs", PropertyType::String | PropertyType::Set | PropertyType::Nullable},
+          {"bins", PropertyType::Data | PropertyType::Set},
+          {"dates", PropertyType::Date | PropertyType::Set},
+          {"flts", PropertyType::Float | PropertyType::Set},
+          {"oflts", PropertyType::Float | PropertyType::Set | PropertyType::Nullable},
+          {"dbls", PropertyType::Double | PropertyType::Set},
+          {"odbls", PropertyType::Double | PropertyType::Set | PropertyType::Nullable},
+          {"decs", PropertyType::Decimal | PropertyType::Set | PropertyType::Nullable},
+          {"oids", PropertyType::ObjectId | PropertyType::Set},
+          {"uuids", PropertyType::UUID | PropertyType::Set},
+          {"links", PropertyType::Object | PropertyType::Set, "B"},
+          {"mixeds", PropertyType::Mixed | PropertyType::Set | PropertyType::Nullable}}},
+        {"B", {{"x", PropertyType::Int}}},
+        {"C", {{"z", PropertyType::Int}}},
+    };
+    cfg.schema_version = 0;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    auto last_error = [](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), err.message ? err.message : "(null)");
+            realm_clear_last_error();
+        }
+    };
+    auto val_str = [](const realm_value_t& v) {
+        char b[160];
+        switch (v.type) {
+            case RLM_TYPE_NULL:
+                return std::string("null");
+            case RLM_TYPE_INT:
+                std::snprintf(b, sizeof b, "int %lld", (long long)v.integer);
+                break;
+            case RLM_TYPE_BOOL:
+                std::snprintf(b, sizeof b, "bool %d", int(v.boolean));
+                break;
+            case RLM_TYPE_STRING:
+                std::snprintf(b, sizeof b, "string '%.*s' %zu", int(v.string.size), v.string.data, v.string.size);
+                break;
+            case RLM_TYPE_BINARY: {
+                std::string s = "binary " + std::to_string(v.binary.size) + " ";
+                for (size_t i = 0; i < v.binary.size; ++i) {
+                    std::snprintf(b, sizeof b, "%02x", v.binary.data[i]);
+                    s += b;
+                }
+                return s;
+            }
+            case RLM_TYPE_TIMESTAMP:
+                std::snprintf(b, sizeof b, "ts %lld %d", (long long)v.timestamp.seconds, int(v.timestamp.nanoseconds));
+                break;
+            case RLM_TYPE_FLOAT: {
+                uint32_t bits;
+                std::memcpy(&bits, &v.fnum, 4);
+                std::snprintf(b, sizeof b, "float %g bits %08x", double(v.fnum), unsigned(bits));
+                break;
+            }
+            case RLM_TYPE_DOUBLE: {
+                uint64_t bits;
+                std::memcpy(&bits, &v.dnum, 8);
+                std::snprintf(b, sizeof b, "double %g bits %016llx", v.dnum, (unsigned long long)bits);
+                break;
+            }
+            case RLM_TYPE_DECIMAL128:
+                std::snprintf(b, sizeof b, "dec %016llx %016llx", (unsigned long long)v.decimal128.w[0],
+                              (unsigned long long)v.decimal128.w[1]);
+                break;
+            case RLM_TYPE_OBJECT_ID: {
+                std::string s = "oid ";
+                for (auto c : v.object_id.bytes) {
+                    std::snprintf(b, sizeof b, "%02x", c);
+                    s += b;
+                }
+                return s;
+            }
+            case RLM_TYPE_LINK:
+                std::snprintf(b, sizeof b, "link %u %lld", unsigned(v.link.target_table), (long long)v.link.target);
+                break;
+            case RLM_TYPE_UUID: {
+                std::string s = "uuid ";
+                for (auto c : v.uuid.bytes) {
+                    std::snprintf(b, sizeof b, "%02x", c);
+                    s += b;
+                }
+                return s;
+            }
+            default:
+                std::snprintf(b, sizeof b, "type %d", int(v.type));
+        }
+        return std::string(b);
+    };
+    {
+        auto shared = Realm::get_shared_realm(cfg);
+        RealmConfig cfg2 = cfg;
+        cfg2.scheduler = util::Scheduler::make_dummy();
+        auto shared2 = Realm::get_shared_realm(cfg2);
+        auto& group = shared->read_group();
+        TableRef ta = group.get_table("class_A");
+        TableRef tb = group.get_table("class_B");
+        TableRef tc = group.get_table("class_C");
+        shared->begin_transaction();
+        std::vector<Obj> bs;
+        for (int i = 0; i < 4; ++i)
+            bs.push_back(tb->create_object().set("x", i));
+        Obj c1 = tc->create_object();
+        Obj a1 = ta->create_object_with_primary_key(1);
+        Obj a2 = ta->create_object_with_primary_key(2);
+        shared->commit_transaction();
+        Object oa1(shared, a1), oa2(shared, a2);
+        auto& os = *shared->schema().find("A");
+        auto mk = [&](Object& o, const char* name) {
+            return new realm_set_t{OSet(o, os.property_for_name(name))};
+        };
+        realm_t* r = new realm_t{shared};
+        realm_t* r2 = new realm_t{shared2};
+        const char* names[] = {"ints", "oints", "bools", "strs", "ostrs", "bins", "dates", "flts", "oflts",
+                               "dbls", "odbls", "decs", "oids", "uuids", "links", "mixeds"};
+        std::map<std::string, realm_set_t*> S;
+        for (auto n : names)
+            S[n] = mk(oa1, n);
+
+        auto I = [](int64_t i) { realm_value_t v{}; v.type = RLM_TYPE_INT; v.integer = i; return v; };
+        auto Bv = [](bool b) { realm_value_t v{}; v.type = RLM_TYPE_BOOL; v.boolean = b; return v; };
+        auto Sv = [](const char* s) {
+            realm_value_t v{};
+            v.type = RLM_TYPE_STRING;
+            v.string.data = s;
+            v.string.size = s ? std::strlen(s) : 0;
+            return v;
+        };
+        static const uint8_t bin[] = {0xab, 1, 2};
+        auto Bin = [](const uint8_t* d, size_t n) { realm_value_t v{}; v.type = RLM_TYPE_BINARY; v.binary.data = d; v.binary.size = n; return v; };
+        auto Ts = [](int64_t s, int32_t ns) { realm_value_t v{}; v.type = RLM_TYPE_TIMESTAMP; v.timestamp.seconds = s; v.timestamp.nanoseconds = ns; return v; };
+        auto Fl = [](uint32_t bits) { realm_value_t v{}; v.type = RLM_TYPE_FLOAT; std::memcpy(&v.fnum, &bits, 4); return v; };
+        auto Db = [](uint64_t bits) { realm_value_t v{}; v.type = RLM_TYPE_DOUBLE; std::memcpy(&v.dnum, &bits, 8); return v; };
+        auto Dec = [](Decimal128 d) { realm_value_t v{}; v.type = RLM_TYPE_DECIMAL128; std::memcpy(v.decimal128.w, d.raw(), 16); return v; };
+        auto Oid = [](uint8_t seed) { realm_value_t v{}; v.type = RLM_TYPE_OBJECT_ID; for (int i = 0; i < 12; ++i) v.object_id.bytes[i] = uint8_t(seed + i); return v; };
+        auto Uu = [](uint8_t seed) { realm_value_t v{}; v.type = RLM_TYPE_UUID; for (int i = 0; i < 16; ++i) v.uuid.bytes[i] = uint8_t(seed * 3 + i); return v; };
+        auto Lk = [](uint32_t t, int64_t k) { realm_value_t v{}; v.type = RLM_TYPE_LINK; v.link.target_table = t; v.link.target = k; return v; };
+        realm_value_t nul{};
+        nul.type = RLM_TYPE_NULL;
+        uint32_t tbk = tb->get_key().value, tck = tc->get_key().value;
+
+        auto ins = [&](const char* set, const char* what, realm_value_t v) {
+            size_t idx = 12345;
+            bool ok = true;
+            alloc_begin();
+            bool rc = realm_set_insert(S[set], v, &idx, &ok);
+            g_alloc_log = false;
+            std::printf("  insert %s %s: rc %d idx %zu inserted %d allocs %zu fnv %016llx\n", set, what, int(rc),
+                        rc ? idx : 0, int(rc && ok), g_alloc_len, (unsigned long long)gw_alloc_fnv());
+            last_error("insert");
+        };
+        auto fnd = [&](const char* set, const char* what, realm_value_t v) {
+            size_t idx = 12345;
+            bool ok = true;
+            bool rc = realm_set_find(S[set], v, &idx, &ok);
+            std::printf("  find %s %s: rc %d idx %zd found %d\n", set, what, int(rc), rc ? ssize_t(idx) : 0,
+                        int(rc && ok));
+            last_error("find");
+            rc = realm_set_find(S[set], v, nullptr, nullptr);
+            std::printf("    no outs: rc %d\n", int(rc));
+        };
+        auto era = [&](const char* set, const char* what, realm_value_t v) {
+            bool ok = true;
+            alloc_begin();
+            bool rc = realm_set_erase(S[set], v, &ok);
+            g_alloc_log = false;
+            std::printf("  erase %s %s: rc %d erased %d allocs %zu fnv %016llx\n", set, what, int(rc), int(rc && ok),
+                        g_alloc_len, (unsigned long long)gw_alloc_fnv());
+            last_error("erase");
+        };
+        auto dump = [&](const char* set) {
+            size_t n = 0;
+            bool rc = realm_set_size(S[set], &n);
+            std::string s;
+            for (size_t i = 0; rc && i < n; ++i) {
+                realm_value_t v;
+                if (realm_set_get(S[set], i, &v))
+                    s += " [" + val_str(v) + "]";
+                else
+                    s += " [err]";
+            }
+            std::printf("  %s: size rc %d n %zu%s\n", set, int(rc), n, s.c_str());
+            last_error("dump");
+        };
+
+        // Outside a write transaction.
+        ins("ints", "no txn", I(1));
+        shared->begin_transaction();
+        ins("ints", "7", I(7));
+        ins("ints", "-3", I(-3));
+        ins("ints", "7 again", I(7));
+        ins("ints", "null", nul);
+        ins("ints", "string", Sv("x"));
+        ins("ints", "bool", Bv(true));
+        ins("oints", "null", nul);
+        ins("oints", "5", I(5));
+        ins("bools", "true", Bv(true));
+        ins("bools", "false", Bv(false));
+        ins("bools", "int", I(1));
+        ins("strs", "abc", Sv("abc"));
+        ins("strs", "empty", Sv(""));
+        ins("strs", "null data", Sv(nullptr));
+        ins("ostrs", "null data", Sv(nullptr));
+        ins("ostrs", "q", Sv("q"));
+        ins("bins", "bin", Bin(bin, 3));
+        ins("bins", "null data", Bin(nullptr, 0));
+        ins("dates", "ts", Ts(1700000000, 123));
+        ins("dates", "neg", Ts(-5, -7));
+        ins("flts", "1.5", Fl(0x3fc00000));
+        ins("flts", "null bits", Fl(0x7fc000aa));
+        ins("flts", "other nan", Fl(0x7fc000ab));
+        ins("oflts", "null bits", Fl(0x7fc000aa));
+        ins("oflts", "2", Fl(0x40000000));
+        ins("dbls", "0.25", Db(0x3fd0000000000000ull));
+        ins("dbls", "null bits", Db(0x7ff80000000000aaull));
+        ins("odbls", "null bits", Db(0x7ff80000000000aaull));
+        ins("odbls", "-1", Db(0xbff0000000000000ull));
+        ins("decs", "1.25", Dec(Decimal128("1.25")));
+        ins("decs", "null", Dec(Decimal128(realm::null())));
+        ins("decs", "int", I(4));
+        ins("oids", "a", Oid(1));
+        ins("oids", "b", Oid(100));
+        ins("uuids", "a", Uu(1));
+        ins("uuids", "float", Fl(0x3f800000));
+        ins("links", "b2", Lk(tbk, bs[2].get_key().value));
+        ins("links", "b0", Lk(tbk, bs[0].get_key().value));
+        ins("links", "c1 wrong table", Lk(tck, c1.get_key().value));
+        ins("links", "null table", Lk(0x7fffffff, 3));
+        ins("links", "null key", Lk(tbk, -1));
+        ins("links", "int", I(3));
+        ins("mixeds", "int", I(9));
+        ins("mixeds", "string", Sv("m"));
+        ins("mixeds", "null", nul);
+        ins("mixeds", "link", Lk(tck, c1.get_key().value));
+        ins("mixeds", "double", Db(0x4000000000000000ull));
+        ins("mixeds", "uuid", Uu(7));
+        shared->commit_transaction();
+
+        for (auto n : names)
+            dump(n);
+
+        fnd("ints", "7", I(7));
+        fnd("ints", "8", I(8));
+        fnd("ints", "null", nul);
+        fnd("ints", "string", Sv("7"));
+        fnd("oints", "null", nul);
+        fnd("strs", "abc", Sv("abc"));
+        fnd("flts", "null bits", Fl(0x7fc000aa));
+        fnd("links", "b2", Lk(tbk, bs[2].get_key().value));
+        fnd("links", "wrong table", Lk(tck, c1.get_key().value));
+        fnd("mixeds", "link", Lk(tck, c1.get_key().value));
+        fnd("mixeds", "absent", Bv(false));
+
+        shared->begin_transaction();
+        era("ints", "-3", I(-3));
+        era("ints", "-3 again", I(-3));
+        era("ints", "null", nul);
+        era("ints", "string", Sv("q"));
+        era("oints", "null", nul);
+        era("links", "wrong table", Lk(tck, c1.get_key().value));
+        era("links", "b0", Lk(tbk, bs[0].get_key().value));
+        era("mixeds", "null", nul);
+        dump("ints");
+        dump("mixeds");
+
+        {
+            realm_value_t v;
+            bool rc = realm_set_get(S["ints"], 99, &v);
+            std::printf("  get out of range: rc %d\n", int(rc));
+            last_error("get");
+            rc = realm_set_get(S["ints"], 0, nullptr);
+            std::printf("  get no out: rc %d\n", int(rc));
+            size_t n = 0;
+            rc = realm_set_size(S["ints"], nullptr);
+            std::printf("  size no out: rc %d %zu\n", int(rc), n);
+        }
+
+        alloc_begin();
+        bool rc = realm_set_clear(S["oints"]);
+        g_alloc_log = false;
+        std::printf("  clear oints: rc %d allocs %zu fnv %016llx\n", int(rc), g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+        rc = realm_set_remove_all(S["links"]);
+        std::printf("  remove_all links: rc %d B count %zu\n", int(rc), tb->size());
+        rc = realm_set_remove_all(S["strs"]);
+        std::printf("  remove_all strs: rc %d\n", int(rc));
+        shared->commit_transaction();
+        dump("oints");
+        dump("links");
+        dump("strs");
+        rc = realm_set_clear(S["ints"]);
+        std::printf("  clear outside txn: rc %d\n", int(rc));
+        last_error("clear");
+        rc = realm_set_remove_all(S["ints"]);
+        std::printf("  remove_all outside txn: rc %d\n", int(rc));
+        last_error("remove_all");
+
+        // Thread-safe references.
+        alloc_begin();
+        auto* tsr = realm_create_thread_safe_reference(S["ints"]);
+        realm_set_t* back = realm_set_from_thread_safe_reference(r2, tsr);
+        g_alloc_log = false;
+        std::printf("  tsr round trip: %s allocs %zu fnv %016llx\n", back ? "non-null" : "null", g_alloc_len,
+                    (unsigned long long)gw_alloc_fnv());
+        last_error("tsr");
+        if (back) {
+            dump("ints");
+            std::swap(S["ints"], back);
+            dump("ints");
+            std::swap(S["ints"], back);
+            std::printf("  equals orig/back %d\n", int(realm_equals(S["ints"], back)));
+            realm_release(back);
+        }
+        realm_release(tsr);
+        auto* rtsr = realm_create_thread_safe_reference(r);
+        last_error("realm tsr");
+        realm_set_t* bad = realm_set_from_thread_safe_reference(r2, rtsr);
+        std::printf("  tsr of a realm: %s\n", bad ? "non-null" : "null");
+        last_error("tsr mismatch");
+        bad = realm_set_from_thread_safe_reference(r2, nullptr);
+        std::printf("  null tsr: %s\n", bad ? "non-null" : "null");
+        last_error("null tsr");
+        if (rtsr)
+            realm_release(rtsr);
+
+        // resolve_in a frozen realm.
+        realm_t* fr = new realm_t{shared->freeze()};
+        realm_set_t* out = reinterpret_cast<realm_set_t*>(0x1);
+        alloc_begin();
+        rc = realm_set_resolve_in(S["mixeds"], fr, &out);
+        g_alloc_log = false;
+        std::printf("  resolve_in: rc %d %s allocs %zu fnv %016llx\n", int(rc), out ? "non-null" : "null",
+                    g_alloc_len, (unsigned long long)gw_alloc_fnv());
+        last_error("resolve_in");
+        if (out) {
+            std::printf("    frozen %d valid %d\n", int(realm_is_frozen(out)), int(realm_set_is_valid(out)));
+            std::swap(S["mixeds"], out);
+            dump("mixeds");
+            std::swap(S["mixeds"], out);
+            realm_release(out);
+        }
+        shared->begin_transaction();
+        Obj a3 = ta->create_object_with_primary_key(3);
+        shared->commit_transaction();
+        Object oa3(shared, a3);
+        realm_set_t* s3 = mk(oa3, "ints");
+        out = reinterpret_cast<realm_set_t*>(0x1);
+        rc = realm_set_resolve_in(s3, fr, &out);
+        std::printf("  resolve_in newer object: rc %d %s\n", int(rc), out ? "non-null" : "null");
+        last_error("resolve_in newer");
+        {
+            // A frozen realm of an empty file, whose group lacks the set's
+            // table: freeze throws, resolve_in reports null.
+            RealmConfig ocfg;
+            ocfg.path = dir + "/other.realm";
+            ocfg.schema = Schema{};
+            ocfg.schema_version = 0;
+            ocfg.automatic_change_notifications = false;
+            ocfg.scheduler = util::Scheduler::make_dummy();
+            auto other = Realm::get_shared_realm(ocfg);
+            realm_t* ofr = new realm_t{other->freeze()};
+            out = reinterpret_cast<realm_set_t*>(0x1);
+            rc = realm_set_resolve_in(S["links"], ofr, &out);
+            std::printf("  resolve_in other file: rc %d %s\n", int(rc),
+                        out == reinterpret_cast<realm_set_t*>(0x1) ? "untouched" : out ? "non-null" : "null");
+            last_error("resolve_in other file");
+            realm_release(ofr);
+        }
+        realm_set_t* s2 = mk(oa2, "ints");
+        shared->begin_transaction();
+        a2.remove();
+        shared->commit_transaction();
+        std::printf("  is_valid null %d live %d deleted %d\n", int(realm_set_is_valid(nullptr)),
+                    int(realm_set_is_valid(S["ints"])), int(realm_set_is_valid(s2)));
+        realm_t* fr2 = new realm_t{shared->freeze()};
+        out = reinterpret_cast<realm_set_t*>(0x1);
+        rc = realm_set_resolve_in(s2, fr2, &out);
+        std::printf("  resolve_in deleted: rc %d %s\n", int(rc), out ? "non-null" : "null");
+        last_error("resolve_in deleted");
+        size_t n = 7;
+        rc = realm_set_size(s2, &n);
+        std::printf("  size deleted: rc %d n %zu\n", int(rc), n);
+        last_error("size deleted");
+        realm_value_t gv;
+        rc = realm_set_get(s2, 0, &gv);
+        std::printf("  get deleted: rc %d\n", int(rc));
+        last_error("get deleted");
+        size_t fi = 9;
+        bool ff = true;
+        rc = realm_set_find(s2, I(1), &fi, &ff);
+        std::printf("  find deleted: rc %d\n", int(rc));
+        last_error("find deleted");
+        shared->begin_transaction();
+        ins("ints", "into s2 slot", I(1));
+        std::swap(S["ints"], s2);
+        ins("ints", "deleted", I(1));
+        era("ints", "deleted", I(1));
+        std::swap(S["ints"], s2);
+        shared->cancel_transaction();
+
+        realm_release(s3);
+        realm_release(s2);
+        realm_release(fr);
+        realm_release(fr2);
+        for (auto& kv : S)
+            realm_release(kv.second);
+        realm_release(r);
+        realm_release(r2);
+    }
+    report_terminate_full("get_property", [] { realm_set_get_property(nullptr, nullptr); });
+    report_terminate_full("invalid value type", [] {
+        realm_value_t v{};
+        v.type = realm_value_type_e(14);
+        realm_set_insert(reinterpret_cast<realm_set_t*>(16), v, nullptr, nullptr);
+    });
+    std::string cmd = "rm -rf " + dir;
+    (void)std::system(cmd.c_str());
+}
+
 static void driver_checks()
 {
     using namespace realm;
@@ -21756,6 +22202,7 @@ int main()
     c_api_util_checks();
     c_api_scheduler_checks();
     c_api_logging_checks();
+    c_api_set_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

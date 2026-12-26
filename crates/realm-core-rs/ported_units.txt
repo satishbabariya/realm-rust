@@ -139,3 +139,4 @@ parser/driver.cpp
 object-store/c_api/util.cpp
 object-store/c_api/scheduler.cpp
 object-store/c_api/logging.cpp
+object-store/c_api/set.cpp

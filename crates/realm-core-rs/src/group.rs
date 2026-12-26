@@ -705,7 +705,7 @@ unsafe fn throw_logic_error_class(
 
 /// `throw NoSuchTable()`
 #[cold]
-unsafe fn throw_no_such_table() -> ! {
+pub(crate) unsafe fn throw_no_such_table() -> ! {
     use crate::exceptions::NoSuchTable as C;
     unsafe extern "C" fn d1(p: *mut u8) {
         C::d1(p)
