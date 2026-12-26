@@ -66,8 +66,6 @@ const _: () = assert!(L::Obj_SIZE == 0x40 && L::Table_m_own_ref == 0x520);
 extern "C-unwind" {
     #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
     fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
-    fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
 extern "C" {
@@ -310,10 +308,10 @@ pub unsafe extern "C-unwind" fn list_filter(ret: *mut u8, this: *const u8, q: *m
         }
     }
     sp_copy(&raw mut (*p).realm, f(this, REALM));
-    results_ctor(
+    crate::object_store::results::core_impl::results_collection_sort_c1(
         ret,
-        &raw mut (*p).realm,
-        &raw mut (*p).coll,
+        (&raw mut (*p).realm).cast(),
+        (&raw mut (*p).coll).cast(),
         (*p).query.as_mut_ptr().cast(),
         (&raw mut (*p).sort).cast(),
     );

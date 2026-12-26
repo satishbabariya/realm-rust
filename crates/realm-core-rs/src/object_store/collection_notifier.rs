@@ -155,13 +155,6 @@ extern "C-unwind" {
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 
-    #[link_name = "_ZN5realm5_impl17DeepChangeCheckerC1ERKNS0_21TransactionChangeInfoERKNS_5TableERKSt6vectorINS1_12RelatedTableESaIS9_EERKS8_IS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISH_EESaISJ_EEb"]
-    fn dcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
-    #[link_name = "_ZN5realm5_impl30CollectionKeyPathChangeCheckerC1ERKNS0_21TransactionChangeInfoERKNS_5TableERKSt6vectorINS0_17DeepChangeChecker12RelatedTableESaISA_EERKS8_IS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISI_EESaISK_EEb"]
-    fn ckpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
-    #[link_name = "_ZN5realm5_impl26ObjectKeyPathChangeCheckerC1ERKNS0_21TransactionChangeInfoERKNS_5TableERKSt6vectorINS0_17DeepChangeChecker12RelatedTableESaISA_EERKS8_IS8_ISt4pairINS_8TableKeyENS_6ColKeyEESaISI_EESaISK_EEb"]
-    fn okpcc_ctor(this: *mut u8, info: *const u8, table: *const u8, related: *const u8, kpa: *const u8, all_filtered: bool);
-
     #[link_name = "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"]
     fn ostringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKRSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEE3strEv"]
@@ -679,7 +672,7 @@ pub unsafe extern "C-unwind" fn get_modification_checker(
     if all {
         let mut a = CheckerBuf([0; DCC_SIZE]);
         let ap = a.0.as_mut_ptr();
-        ckpcc_ctor(ap, info, const_table_ref_deref(&t), related, kpa, true);
+        crate::object_store::deep_change_checker::ckpcc_c1(ap, info, const_table_ref_deref(&t), related, kpa, 1);
         let _ga = OnUnwind(|| dcc_destroy(ap));
         *ret = wrap_checker(&raw const VT_CKPCC, ap);
         return ret;
@@ -687,11 +680,11 @@ pub unsafe extern "C-unwind" fn get_modification_checker(
     if *f::<bool>(this, ANY_FILTERED) {
         let mut a = CheckerBuf([0; DCC_SIZE]);
         let ap = a.0.as_mut_ptr();
-        ckpcc_ctor(ap, info, const_table_ref_deref(&t), related, kpa, false);
+        crate::object_store::deep_change_checker::ckpcc_c1(ap, info, const_table_ref_deref(&t), related, kpa, 0);
         let _ga = OnUnwind(|| dcc_destroy(ap));
         let mut b = CheckerBuf([0; DCC_SIZE]);
         let bp = b.0.as_mut_ptr();
-        dcc_ctor(bp, info, const_table_ref_deref(&t), related, kpa, *f::<bool>(this, ALL_FILTERED));
+        crate::object_store::deep_change_checker::dcc_c1(bp, info, const_table_ref_deref(&t), related, kpa, u32::from(*f::<bool>(this, ALL_FILTERED)));
         let _gb = OnUnwind(|| dcc_destroy(bp));
         // The lambda temporary: both checkers moved in.
         let mut c0 = CheckerBuf([0; DCC_SIZE]);
@@ -711,7 +704,7 @@ pub unsafe extern "C-unwind" fn get_modification_checker(
     }
     let mut a = CheckerBuf([0; DCC_SIZE]);
     let ap = a.0.as_mut_ptr();
-    dcc_ctor(ap, info, const_table_ref_deref(&t), related, kpa, false);
+    crate::object_store::deep_change_checker::dcc_c1(ap, info, const_table_ref_deref(&t), related, kpa, 0);
     let _ga = OnUnwind(|| dcc_destroy(ap));
     *ret = wrap_checker(&raw const VT_DCC, ap);
     ret
@@ -729,7 +722,7 @@ pub unsafe extern "C-unwind" fn get_object_modification_checker(
     let all = *f::<bool>(this, ALL_FILTERED);
     let mut a = CheckerBuf([0; DCC_SIZE]);
     let ap = a.0.as_mut_ptr();
-    okpcc_ctor(ap, info, const_table_ref_deref(&t), this.add(RELATED), this.add(KPA), all);
+    crate::object_store::deep_change_checker::okpcc_c1(ap, info, const_table_ref_deref(&t), this.add(RELATED), this.add(KPA), u32::from(all));
     let _ga = OnUnwind(|| dcc_destroy(ap));
     *ret = wrap_checker(&raw const VT_OKPCC, ap);
     ret

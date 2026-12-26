@@ -1,7 +1,7 @@
 //! `min`, `max`, `sum` and `average`, the libstdc++ / control-block members
 //! whose only definer in the archive was results.o, and the RTTI hookup.
 
-use super::access::{from_core_type, is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read};
+use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read};
 use super::ops::results_do_get_query;
 use super::*;
 use crate::cxx::operator_delete;
@@ -42,22 +42,6 @@ impl OptMixed {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table3maxENS_6ColKeyEPNS_6ObjKeyE"]
-    fn table_max(ret: *mut OptMixed, t: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Table3minENS_6ColKeyEPNS_6ObjKeyE"]
-    fn table_min(ret: *mut OptMixed, t: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Table3sumENS_6ColKeyE"]
-    fn table_sum(ret: *mut OptMixed, t: *const u8, col: i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Table3avgENS_6ColKeyEPm"]
-    fn table_avg(ret: *mut OptMixed, t: *const u8, col: i64, cnt: *mut usize) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Query3maxENS_6ColKeyEPNS_6ObjKeyE"]
-    fn query_max(ret: *mut OptMixed, q: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Query3minENS_6ColKeyEPNS_6ObjKeyE"]
-    fn query_min(ret: *mut OptMixed, q: *const u8, col: i64, key: *mut i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Query3sumENS_6ColKeyE"]
-    fn query_sum(ret: *mut OptMixed, q: *const u8, col: i64) -> *mut OptMixed;
-    #[link_name = "_ZNK5realm5Query3avgENS_6ColKeyEPm"]
-    fn query_avg(ret: *mut OptMixed, q: *const u8, col: i64, cnt: *mut usize) -> *mut OptMixed;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
 }
@@ -94,18 +78,18 @@ impl Agg {
 
 unsafe fn on_table(ret: *mut OptMixed, t: *const u8, col: i64, a: Agg) {
     match a {
-        Agg::Min => table_min(ret, t, col, core::ptr::null_mut()),
-        Agg::Max => table_max(ret, t, col, core::ptr::null_mut()),
-        Agg::Sum => table_sum(ret, t, col),
-        Agg::Avg => table_avg(ret, t, col, core::ptr::null_mut()),
+        Agg::Min => crate::table::aggregates::min(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Max => crate::table::aggregates::max(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Sum => crate::table::aggregates::sum(ret.cast(), t, col).cast::<u8>(),
+        Agg::Avg => crate::table::aggregates::avg(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
     };
 }
 unsafe fn on_query(ret: *mut OptMixed, q: *const u8, col: i64, a: Agg) {
     match a {
-        Agg::Min => query_min(ret, q, col, core::ptr::null_mut()),
-        Agg::Max => query_max(ret, q, col, core::ptr::null_mut()),
-        Agg::Sum => query_sum(ret, q, col),
-        Agg::Avg => query_avg(ret, q, col, core::ptr::null_mut()),
+        Agg::Min => crate::query::q_exec::min(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Max => crate::query::q_exec::max(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Sum => crate::query::q_exec::sum(ret.cast(), q, col).cast::<u8>(),
+        Agg::Avg => crate::query::q_exec::avg(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
     };
 }
 unsafe fn on_table_view(ret: *mut OptMixed, tv: *const u8, col: i64, a: Agg) {
@@ -120,7 +104,7 @@ unsafe fn on_table_view(ret: *mut OptMixed, tv: *const u8, col: i64, a: Agg) {
 /// `[[noreturn]] static void unsupported_operation(ColKey, Table const&, const char*)`
 #[cold]
 unsafe fn unsupported_operation(col: i64, table: *const u8, operation: &[u8]) -> ! {
-    let ty = from_core_type(col);
+    let ty = u32::from(crate::object_store::object_schema::from_core_type_col(col));
     let collection_type: &[u8] = if col & 0x3800_0000 != 0 {
         match table_get_collection_type(table, col) {
             19 => b"list",

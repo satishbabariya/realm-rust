@@ -313,8 +313,6 @@ extern "C-unwind" {
     fn runtime_error_c2_string(this: *mut u8, what: *const u8);
     #[link_name = "_ZNSt13runtime_errorD2Ev"]
     fn runtime_error_d2(this: *mut u8);
-    #[link_name = "_ZN5realm12query_parser9QueryNodeD2Ev"]
-    fn query_node_d2(this: *mut u8);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(os: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc"]
@@ -1274,8 +1272,8 @@ unsafe fn create(drv: *mut u8, size: usize, f: impl FnOnce(*mut u8)) -> *mut u8 
 /// A `vector<ExpressionNode*>`/`vector<QueryNode*>` member with two
 /// `emplace_back`s; the vector is freed and the base destroyed if the
 /// second one throws.
-unsafe fn two_children(p: *mut u8, off: usize, a: *mut u8, b: *mut u8, base_d2: unsafe extern "C-unwind" fn(*mut u8)) {
-    struct G(*mut u8, usize, unsafe extern "C-unwind" fn(*mut u8));
+unsafe fn two_children(p: *mut u8, off: usize, a: *mut u8, b: *mut u8, base_d2: unsafe extern "C" fn(*mut u8)) {
+    struct G(*mut u8, usize, unsafe extern "C" fn(*mut u8));
     impl Drop for G {
         fn drop(&mut self) {
             unsafe {
@@ -1294,7 +1292,7 @@ unsafe fn create_logical(drv: *mut u8, vt: &u8, l: *mut u8, r: *mut u8) -> *mut 
     create(drv, LOGICAL_NODE_SIZE, |p| {
         wr(p, 0, tv(vt));
         core::ptr::write_bytes(p.add(8), 0, 0x18);
-        two_children(p, 8, l, r, query_node_d2);
+        two_children(p, 8, l, r, crate::parser::driver::nodes::query_node_d2);
         wr(p, 0, tv(vt));
     })
 }
@@ -1307,7 +1305,7 @@ unsafe fn create_compare(drv: *mut u8, vt: &u8, l: *mut u8, op: u8, r: *mut u8, 
         if case {
             wr::<u8>(p, 0x21, 1);
         }
-        two_children(p, 8, l, r, query_node_d2);
+        two_children(p, 8, l, r, crate::parser::driver::nodes::query_node_d2);
     })
 }
 
@@ -1350,7 +1348,7 @@ unsafe fn create_geo_within_arg(drv: *mut u8, prop: *mut u8, arg: *const u8) -> 
             fn drop(&mut self) {
                 unsafe {
                     std_string_dispose(self.0.add(0x18));
-                    query_node_d2(self.0);
+                    crate::parser::driver::nodes::query_node_d2(self.0);
                 }
             }
         }

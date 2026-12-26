@@ -15,7 +15,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::conversion::{conversion_terminate, printable_c1_string_data, schema_for_table, RealmValue};
+use super::conversion::{conversion_terminate, schema_for_table, RealmValue};
 use super::handles::{schema_handle_init, schema_handle_ptr, SchemaHandle};
 use super::list::{NewGuard, WrapC};
 use super::wrap_err;
@@ -937,7 +937,7 @@ unsafe fn throw_invalid_column_key(r: *mut u8, key: u32) -> ! {
     // SAFETY: `Printable` is plain data; filled by its constructor.
     let mut args = [unsafe { core::mem::zeroed::<Printable>() }];
     // SAFETY: `args[0]` is writable.
-    unsafe { printable_c1_string_data(&mut args[0], name) };
+    unsafe { crate::to_string::printable_ctor_c1((&raw mut args[0]).cast(), name.data, name.size) };
     {
         // SAFETY: the format arguments are live.
         let mut msg = unsafe { LocalString::format(c"Invalid property for object type: %1", &args) };

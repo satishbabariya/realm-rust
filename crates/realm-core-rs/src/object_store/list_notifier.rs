@@ -84,8 +84,6 @@ const PT_FLAGS: u16 = 0x3c0;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3Obj29get_collection_by_stable_pathERKNS_10StablePathE"]
-    fn obj_get_collection_by_stable_path(ret: *mut [usize; 2], this: *const u8, path: *const u8) -> *mut [usize; 2];
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(os: *mut u8, s: *const u8, n: isize) -> *mut u8;
     #[link_name = "__dynamic_cast"]
@@ -394,7 +392,7 @@ pub unsafe extern "C-unwind" fn list_notifier_attach(this: *mut u8, src: *const 
     cb_get_vector(src, VS_GET_STABLE_PATH, path.ptr());
     path.constructed(vec_free);
     let mut coll = [0usize; 2];
-    obj_get_collection_by_stable_path(&mut coll, obj, path.ptr());
+    crate::obj::collections::get_collection_by_stable_path((&raw mut coll).cast(), obj.cast(), path.ptr().cast());
     set_list(this, coll);
     let l = list(this);
     *f::<*mut u8>(this, LN_COLLECTION_PARENT) = if l.is_null() {

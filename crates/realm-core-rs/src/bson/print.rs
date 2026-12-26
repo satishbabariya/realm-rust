@@ -34,8 +34,6 @@ extern "C-unwind" {
     fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
     #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
     fn ostream_insert_char(out: *mut Ostream, c: i32) -> *mut Ostream;
-    #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
-    fn decimal128_from_sd(this: *mut u8, data: *const u8, size: usize);
 }
 extern "C" {
     fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
@@ -367,13 +365,13 @@ pub unsafe extern "C-unwind" fn bson_insert(out: *mut Ostream, b: *const u8) -> 
                 lit(out, b"NaN");
             } else if {
                 let mut inf = [0u64; 2];
-                decimal128_from_sd(inf.as_mut_ptr().cast(), b"Infinity\0".as_ptr(), 8);
+                crate::decimal128::ctor_string_c1(inf.as_mut_ptr().cast(), crate::types::StringData { data: b"Infinity\0".as_ptr(), size: 8 });
                 decimal128_eq(dp.cast(), inf.as_ptr().cast())
             } {
                 lit(out, b"Infinity");
             } else if {
                 let mut ninf = [0u64; 2];
-                decimal128_from_sd(ninf.as_mut_ptr().cast(), b"-Infinity\0".as_ptr(), 9);
+                crate::decimal128::ctor_string_c1(ninf.as_mut_ptr().cast(), crate::types::StringData { data: b"-Infinity\0".as_ptr(), size: 9 });
                 decimal128_eq(dp.cast(), ninf.as_ptr().cast())
             } {
                 lit(out, b"-Infinity");

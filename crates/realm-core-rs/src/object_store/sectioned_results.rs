@@ -173,10 +173,6 @@ const N_VALUE: usize = 0x20;
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-    fn table_get_column_key(t: *const u8, data: *const u8, size: usize) -> i64;
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZNSt8__detail15_List_node_base7_M_hookEPS0_"]
@@ -613,7 +609,7 @@ pub unsafe extern "C-unwind" fn sectioned_results_op_ctor2(this: *mut u8, result
     let f = if (results_get_type(results) ^ PROPERTY_TYPE_OBJECT) & !PROPERTY_TYPE_FLAGS == 0 {
         let t = results_get_table(results);
         let table = const_table_ref_arrow((&raw const t).cast());
-        let col = table_get_column_key(table, name, name_size);
+        let col = crate::geospatial::table_get_column_key(table, crate::types::StringData { data: name, size: name_size });
         let f = operator_new(0x10);
         *(f as *mut *const usize) = (&raw const realm_rs_sr_vt_first_letter_link).cast::<usize>().add(2);
         *at::<i64>(f, 8) = col;
@@ -660,7 +656,7 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_first_letter_link_call(
     let table = (*value).w[1] as u32;
     let group = realm_read_group((*realm)[0] as *mut u8);
     let mut obj = [0u64; L::Obj_SIZE / 8];
-    group_get_object(obj.as_mut_ptr().cast(), group, key, table as u64);
+    crate::group::get_object(obj.as_mut_ptr().cast(), group, crate::types::ObjLink::new(key, table as u32));
     let v = obj_get_string(obj.as_ptr().cast(), *at::<i64>(this, 8));
     first_letter(ret, v.data, v.size)
 }

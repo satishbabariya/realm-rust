@@ -76,8 +76,6 @@ const _: () = assert!(ECK_SIZE == 48 && ECK_INDEX == 8 && L::PathElement_SIZE ==
 const _: () = assert!(L::SearchIndex_find_all_VSLOT == 0x28);
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm11StringIndex17find_all_fulltextERSt6vectorINS_6ObjKeyESaIS2_EENS_10StringDataE"]
-    fn string_index_find_all_fulltext(this: *const u8, result: *mut CxxVec<8>, value: StringDataV);
     #[link_name = "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm"]
     fn prime_rehash_policy_need_rehash(this: *const u8, n_bkt: usize, n_elt: usize, n_ins: usize) -> NeedRehash;
 }
@@ -1154,7 +1152,7 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_search_index_init(this: *mu
     let index = table_get_string_index(target, cond_col(this));
     let matches = this.add(FT_INDEX_MATCHES) as *mut CxxVec<8>;
     (*matches).end = (*matches).begin;
-    string_index_find_all_fulltext(index, matches, sdv(string_value(this)));
+    crate::index_string::fulltext::find_all_fulltext(index.cast(), matches.cast(), string_value(this));
 
     if (*(lm.add(LM_KEYS) as *const CxxVec<ECK_SIZE>)).len() != 0 {
         let mut tmp = KeySet::new();

@@ -95,16 +95,6 @@ extern "C-unwind" {
     fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
     #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
     fn bptree_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataERKNS_7LinkMapE"]
-    fn query_fulltext(this: *mut u8, col: i64, data: *const u8, size: usize, lm: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary6do_maxEPm"]
-    fn dictionary_do_max(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary6do_minEPm"]
-    fn dictionary_do_min(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary6do_sumEPm"]
-    fn dictionary_do_sum(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
-    #[link_name = "_ZNK5realm10Dictionary6do_avgEPm"]
-    fn dictionary_do_avg(ret: *mut u8, this: *const u8, ndx: *mut usize) -> *mut u8;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -1196,10 +1186,10 @@ unsafe fn do_dictionary_agg(op: AggOp, dict: *const u8) -> Mixed {
     let mut opt = [0u64; 4];
     let o = opt.as_mut_ptr().cast::<u8>();
     match op {
-        AggOp::Max => dictionary_do_max(o, dict, core::ptr::null_mut()),
-        AggOp::Min => dictionary_do_min(o, dict, core::ptr::null_mut()),
-        AggOp::Avg => dictionary_do_avg(o, dict, core::ptr::null_mut()),
-        AggOp::Sum => dictionary_do_sum(o, dict, core::ptr::null_mut()),
+        AggOp::Max => crate::dictionary::agg::do_max(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
+        AggOp::Min => crate::dictionary::agg::do_min(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
+        AggOp::Avg => crate::dictionary::agg::do_avg(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
+        AggOp::Sum => crate::dictionary::agg::do_sum(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
     };
     core::ptr::read(o.cast::<Mixed>())
 }
@@ -1457,7 +1447,7 @@ pub unsafe extern "C-unwind" fn columns_string_fulltext(ret: *mut u8, this: *con
     let qp = q.as_mut_ptr().cast::<u8>();
     query_c1(qp, own, core::ptr::null_mut());
     let _g = QueryGuard(qp);
-    let r = query_fulltext(qp, rd(this, CS_COL), data, size, lm);
+    let r = crate::query::q_build::fulltext_link_map(qp, rd(this, CS_COL), crate::types::StringData { data, size }, lm);
     query_copy(ret, r);
     ret
 }

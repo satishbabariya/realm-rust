@@ -120,17 +120,6 @@ use crate::types::StringData as StrRet;
 use crate::object_store::shared_realm::VersionId;
 const _: () = assert!(core::mem::size_of::<StrRet>() == 16 && core::mem::size_of::<VersionId>() == 16);
 
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
-    fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool);
-    #[link_name = "_ZN5realm5Group10get_objectENS_7ObjLinkE"]
-    fn group_get_object(ret: *mut u8, this: *mut u8, link_key: i64, link_table: u64) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
-    fn obj_get_collection_ptr(ret: *mut [usize; 2], obj: *const u8, col: i64) -> *mut [usize; 2];
-    #[link_name = "_ZN5realm7ResultsC1ESt10shared_ptrINS_5RealmEES1_INS_14CollectionBaseEESt8optionalINS_5QueryEENS_14SortDescriptorE"]
-    fn results_ctor(this: *mut u8, realm: *mut [usize; 2], coll: *mut [usize; 2], query: *mut u8, sort: *mut u8);
-}
 extern "C" {
     #[link_name = "_ZTVN5realm12object_store10CollectionE"]
     static VT_COLLECTION: [*const u8; 7];
@@ -310,7 +299,7 @@ unsafe fn collection_from_object(this: *mut u8, parent: *const u8, prop: *const 
     let ty = *f::<u16>(prop, 0x40) as u32;
     let col = *f::<i64>(prop, 0x90);
     let mut c = SpTemp([0, 0]);
-    obj_get_collection_ptr(&mut c.0, parent.add(0x10), col);
+    crate::obj::collections::get_collection_ptr((&raw mut c.0).cast(), parent.add(0x10).cast(), col);
     let mut r = SpTemp([0, 0]);
     sp_copy(&mut r.0, parent as *const [usize; 2]);
     collection_main(this, &mut r.0, &mut c.0, ty);
@@ -328,7 +317,7 @@ pub unsafe extern "C-unwind" fn collection_c1_object(this: *mut u8, parent: *con
 unsafe fn collection_from_obj(this: *mut u8, r: *mut [usize; 2], obj: *const u8, col: i64) {
     let ty = element_type(col);
     let mut c = SpTemp([0, 0]);
-    obj_get_collection_ptr(&mut c.0, obj, col);
+    crate::obj::collections::get_collection_ptr((&raw mut c.0).cast(), obj.cast(), col);
     collection_main(this, r, &mut c.0, ty as u32);
 }
 #[export_name = "_ZN5realm12object_store10CollectionC2ESt10shared_ptrINS_5RealmEERKNS_3ObjENS_6ColKeyE"]
@@ -630,11 +619,10 @@ pub unsafe extern "C-unwind" fn collection_record_audit_read_mixed(this: *const 
     let parent = cb_get_obj(coll(this));
     let group = realm_read_group(realm(this));
     let mut obj = [0u64; OBJ_SIZE / 8];
-    group_get_object(
+    crate::group::get_object(
         obj.as_mut_ptr().cast(),
         group,
-        *f::<i64>(value, MIXED_LINK_KEY),
-        *f::<u32>(value, MIXED_LINK_TABLE) as u64,
+        crate::types::ObjLink::new(*f::<i64>(value, MIXED_LINK_KEY), *f::<u32>(value, MIXED_LINK_TABLE)),
     );
     let version = realm_read_transaction_version(realm(this));
     record(audit, version, obj.as_ptr().cast(), parent, col)
@@ -755,10 +743,10 @@ unsafe fn results_build(
     let guard = ResultsArgsGuard(p);
     make_coll(&raw mut (*p).coll);
     sp_copy(&raw mut (*p).realm, f(this, REALM));
-    results_ctor(
+    crate::object_store::results::core_impl::results_collection_sort_c1(
         ret,
-        &raw mut (*p).realm,
-        &raw mut (*p).coll,
+        (&raw mut (*p).realm).cast(),
+        (&raw mut (*p).coll).cast(),
         (*p).query.as_mut_ptr().cast(),
         (&raw mut (*p).sort).cast(),
     );
@@ -928,7 +916,7 @@ pub unsafe extern "C-unwind" fn collection_add_notification_callback(
     key_paths: *mut OptKeyPathsRepr,
 ) -> *mut u8 {
     verify_attached(this);
-    realm_verify_notifications_available(realm(this), true);
+    crate::object_store::shared_realm::verify_notifications_available(realm(this), 1);
     let h: *mut [usize; 2] = f(this, NOTIFIER);
     let n = (*h)[0] as *const u8;
     if !n.is_null() && *n.add(NOTIFIER_HAVE_CALLBACKS) == 0 {

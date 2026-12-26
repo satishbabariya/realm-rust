@@ -18,7 +18,7 @@ use crate::obj::{self, Obj};
 use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, PN_CHILD, PN_CHILDREN, PN_DD, PN_DT};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign, s_prepend};
 use crate::table::aggregates::{self as agg, AggLeaf, OptMixed};
-use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow, TableRefRepr};
+use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
 use crate::cluster::cluster_d1;
@@ -42,8 +42,6 @@ extern "C-unwind" {
     fn int_column_get(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *const u8) -> u64;
-    #[link_name = "_ZNK5realm18DescriptorOrdering15get_descriptionB5cxx11ENS_13ConstTableRefE"]
-    fn ordering_get_description(ret: *mut u8, o: *const u8, t: TableRefRepr) -> *mut u8;
 }
 
 const QS_KEY_OFFSET: usize = 16;
@@ -859,7 +857,7 @@ pub unsafe extern "C-unwind" fn get_description_state(ret: *mut u8, q: *const u8
         // " " + m_ordering->get_description(m_table): insert(0, " ") on the
         // temporary, which is then moved into the operator's result.
         let mut d = Str::new();
-        ordering_get_description(d.p(), o, table(q));
+        { let t = table(q); crate::sort_descriptor::ordering_get_description(d.p(), o, t.table, t.version) };
         d.arm();
         s_prepend(d.p(), b" ");
         let mut moved = Str::new();

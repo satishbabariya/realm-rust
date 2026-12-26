@@ -87,10 +87,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm17ExtendedColumnKey15get_descriptionB5cxx11ENS_13ConstTableRefERNS_4util10serializer18SerialisationStateE"]
-    fn eck_get_description(ret: *mut u8, this: *const u8, table: TableRef, state: *mut u8) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj17get_all_backlinksENS_6ColKeyE"]
-    fn obj_get_all_backlinks(ret: *mut CxxVec<8>, obj: *const u8, col: i64) -> *mut CxxVec<8>;
     #[link_name = "_ZNK5realm6LnkLst4sizeEv"]
     fn lnklst_size(this: *const u8) -> usize;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
@@ -304,7 +300,7 @@ pub unsafe extern "C-unwind" fn link_map_description(ret: *mut u8, lm: *const u8
     for i in 0..n {
         if i < lm_tables(lm).len() && const_table_ref_bool(lm_table(lm, i).cast()) {
             let mut tmp = LocalString::new();
-            eck_get_description(tmp.ptr(), lm_key(lm, i), *lm_table(lm, i), state);
+            { let t = *lm_table(lm, i); crate::sort_descriptor::eck_get_description_state(tmp.ptr(), lm_key(lm, i), t.table, t.version, state) };
             let tg = StringGuard(tmp.ptr());
             s_append(ret, s_bytes(tmp.ptr()));
             drop(tg);
@@ -481,7 +477,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
         link_map_map_links_key(lm, column + 1, obj_get_objkey(obj.ptr().cast(), col), f)
     } else if ty == COL_TYPE_BACKLINK {
         let mut v = KeyVec(CxxVec::new());
-        obj_get_all_backlinks(&mut v.0, obj.ptr(), col);
+        crate::obj::backlinks::get_all_backlinks((&raw mut v.0).cast(), obj.ptr().cast(), col);
         let mut p = v.0.begin;
         while p != v.0.end {
             if !link_map_map_links_key(lm, column + 1, rd(p, 0), f) {

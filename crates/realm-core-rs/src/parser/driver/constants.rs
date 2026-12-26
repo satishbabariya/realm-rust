@@ -111,13 +111,6 @@ extern "C-unwind" {
     fn istream_extract_float(this: *mut u8, v: *mut f32) -> *mut u8;
     #[link_name = "_ZNSi10_M_extractIdEERSiRT_"]
     fn istream_extract_double(this: *mut u8, v: *mut f64) -> *mut u8;
-
-    #[link_name = "_ZN5realm4UUIDC1ENS_10StringDataE"]
-    fn uuid_c1(this: *mut [u8; 16], data: *const u8, size: usize);
-    #[link_name = "_ZN5realm8ObjectIdC1ENS_10StringDataE"]
-    fn object_id_c1(this: *mut [u8; 12], data: *const u8, size: usize);
-    #[link_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
-    fn decimal_from_string(this: *mut Decimal128, data: *const u8, size: usize);
 }
 
 const DRIVER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/parser/driver.cpp\0");
@@ -285,7 +278,7 @@ unsafe fn string_to(str: &[u8], hint: i32) -> Option<Mixed> {
         _ => {
             // T_DECIMAL
             let mut d = Decimal128 { w: [0; 2] };
-            decimal_from_string(&mut d, s_ptr(sp), s_len(sp));
+            crate::decimal128::ctor_string_c1((&raw mut d).cast(), crate::types::StringData { data: s_ptr(sp), size: s_len(sp) });
             let _ = s.c();
             if crate::decimal128::is_nan(&d) {
                 return None;
@@ -364,7 +357,7 @@ pub unsafe extern "C-unwind" fn constant_node_get_value(this: *mut u8) -> Mixed 
             tmp!(s, substr(text, 5, text.len().wrapping_sub(6)));
             let sp = s.0.ptr();
             let mut u = [0u8; 16];
-            uuid_c1(&mut u, s_ptr(sp), s_len(sp));
+            crate::uuid::ctor_c1((&raw mut u).cast(), crate::types::StringData { data: s_ptr(sp), size: s_len(sp) });
             let _ = s.c();
             crate::parser::driver::args::mixed_uuid(core::mem::transmute(u))
         }
@@ -373,7 +366,7 @@ pub unsafe extern "C-unwind" fn constant_node_get_value(this: *mut u8) -> Mixed 
             let c = s.c();
             let n = core::ffi::CStr::from_ptr(c.cast()).to_bytes().len();
             let mut o = [0u8; 12];
-            object_id_c1(&mut o, c, n);
+            crate::object_id::ctor_from_string_c1((&raw mut o).cast(), crate::types::StringData { data: c, size: n });
             crate::parser::driver::args::mixed_objectid(core::mem::transmute(o))
         }
         LINK => {
@@ -497,7 +490,7 @@ unsafe fn convert_if_needed(value: &mut Mixed, hint: i32, this: *const u8) {
                         decimal_from_double(&mut d, double_val, 1);
                     } else {
                         let t = s_bytes(this.add(CN_TEXT));
-                        decimal_from_string(&mut d, t.as_ptr(), t.len());
+                        crate::decimal128::ctor_string_c1((&raw mut d).cast(), crate::types::StringData { data: t.as_ptr(), size: t.len() });
                     }
                     *value = mixed_dec(d);
                 }

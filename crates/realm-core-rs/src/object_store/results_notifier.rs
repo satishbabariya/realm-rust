@@ -202,8 +202,6 @@ const TABLE_KEY: usize = L::Table_m_key;
 const TCI_TABLES: usize = 0x18;
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm15ObjectChangeSet18deletions_containsENS_6ObjKeyE"]
-    fn deletions_contains(this: *const u8, obj: i64) -> bool;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
@@ -918,7 +916,7 @@ pub unsafe extern "C-unwind" fn results_notifier_calculate_changes(this: *mut u8
             let (b, e) = (v_begin(prev) as *mut i64, v_end(prev) as *mut i64);
             let mut p = b;
             while p != e {
-                if deletions_contains(changes, *p) {
+                if crate::object_store::object_changeset::deletions_contains(changes, *p as u64) {
                     *p = -1;
                 }
                 p = p.add(1);

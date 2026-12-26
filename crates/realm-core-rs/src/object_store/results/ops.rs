@@ -50,15 +50,6 @@ use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm5Realm30verify_notifications_availableEb"]
-    fn realm_verify_notifications_available(r: *const u8, throw_on_error: bool) -> bool;
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
-    fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find(s: *const u8, name: StringData) -> *const u8;
-}
 extern "C" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
     #[link_name = "_ZTIN5realm14CollectionBaseE"]
@@ -606,7 +597,7 @@ unsafe fn parse_keypath(out: *mut u8, keypath: StringData, schema: *const u8, mu
         }
         if is_object {
             let ot = s_bytes(prop.add(P_OBJECT_TYPE));
-            object_schema = schema_find(schema, StringData { data: ot.as_ptr(), size: ot.len() });
+            object_schema = crate::object_store::schema::schema_find_name_const(schema, ot.as_ptr(), ot.len());
         }
         index.destroy();
     }
@@ -912,7 +903,7 @@ pub unsafe extern "C-unwind" fn results_prepare_async(r: *mut u8, force: u32) {
     if !notifier(r).is_null() {
         return;
     }
-    if !realm_verify_notifications_available(realm(r), force) {
+    if !crate::object_store::shared_realm::verify_notifications_available(realm(r), u32::from(force)) {
         return;
     }
     if policy(r) == POLICY_NEVER {
@@ -994,7 +985,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
     let target_realm = (*target)[0] as *mut u8;
     match mode(r) {
         MODE_TABLE => {
-            let t = tr_import_table(realm_transaction(target_realm), table_ref(r));
+            let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(realm_transaction(target_realm), s.table, s.version) };
             let mut realm = Sp::copy_of(target.cast());
             results_table_c1(ret, realm.ptr(), t);
         }
@@ -1018,7 +1009,7 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
                 let op = buf.as_mut_ptr().cast::<u8>();
                 ordering_default(op);
                 let ordering = OrderingAt(op);
-                let t = tr_import_table(realm_transaction(target_realm), table_ref(r));
+                let t = { let s = table_ref(r); crate::transaction::import::import_copy_of_table(realm_transaction(target_realm), s.table, s.version) };
                 let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
                 let tp = tv.as_mut_ptr().cast::<u8>();
                 table_view_from_table(tp, t);

@@ -90,6 +90,12 @@ struct OptCollectionType {
     engaged: u8,
     _pad: [u8; 3],
 }
+impl OptCollectionType {
+    /// The 8 bytes as one little-endian word, as `add_column` takes them.
+    const fn to_bits(self) -> u64 {
+        (self.value as u32 as u64) | ((self.engaged as u64) << 32)
+    }
+}
 const _: () = assert!(core::mem::size_of::<OptCollectionType>() == 8);
 const NO_COLLECTION: OptCollectionType = OptCollectionType { value: 0, engaged: 0, _pad: [0; 3] };
 
@@ -104,33 +110,11 @@ const _: () = assert!(core::mem::size_of::<StdFunction>() == L::StdFunction_SIZE
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
-    fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-
-    #[link_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
-    fn table_add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, collection: OptCollectionType, key_type: i32) -> i64;
-    #[link_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
-    fn table_add_link_column(t: *mut u8, target: *mut u8, name: StringData, collection: OptCollectionType, key_type: i32) -> i64;
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut ObjBuf, t: TableRef, mem: MemRef, key: i64, row: usize);
-
-    #[link_name = "_ZN5realm12ObjectSchemaC1ERKNS_5GroupENS_10StringDataENS_8TableKeyE"]
-    fn object_schema_from_group(this: *mut u8, g: *const u8, name: StringData, key: u32);
-    #[link_name = "_ZN5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn os_property_for_name(os: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZNK5realm12ObjectSchema17property_for_nameENS_10StringDataE"]
-    fn os_property_for_name_const(os: *const u8, name: StringData) -> *const u8;
-    #[link_name = "_ZN5realm6Schema4findENS_10StringDataE"]
-    fn schema_find(this: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZNK5realm6Schema4findENS_10StringDataE"]
-    fn schema_find_const(this: *const u8, name: StringData) -> *const u8;
 
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
     #[link_name = "_ZSt25__throw_bad_function_callv"]
     fn throw_bad_function_call() -> !;
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_from_string_data(this: *mut Printable, s: StringData);
 }
 #[allow(clashing_extern_declarations)]
 extern "C" {
@@ -228,13 +212,13 @@ unsafe fn table_ref_of(t: *mut u8) -> TableRef {
 /// `TableRef Group::get_table(StringData)` (inline).
 unsafe fn group_get_table_by_name(g: *mut u8, name: StringData) -> TableRef {
     check_attached(g);
-    table_ref_of(group_do_get_table_by_name(g, name))
+    table_ref_of(crate::group::do_get_table_by_name(g, name.data, name.size))
 }
 
 /// `TableRef Group::get_or_add_table(StringData, Table::Type)` (inline).
 unsafe fn group_get_or_add_table(g: *mut u8, name: StringData, table_type: i32) -> TableRef {
     check_attached(g);
-    let mut t = group_do_get_table_by_name(g, name);
+    let mut t = crate::group::do_get_table_by_name(g, name.data, name.size);
     if t.is_null() {
         t = group_do_add_table(g, name, table_type, 1);
     }
@@ -303,7 +287,7 @@ unsafe fn table_get_object_at(ret: *mut ObjBuf, t: *const u8, ndx: usize) {
     cluster_tree_get_ndx((&raw mut st).cast(), tree, ndx, &mut k);
     let index = st.index;
     let tr = cluster_tree_get_table_ref(tree);
-    obj_ctor(ret, tr, MemRef { addr: st.mem_addr, r#ref: st.mem_ref }, k, index);
+    crate::obj::ctor_c1(ret.cast(), tr.table, tr.version, st.mem_addr, st.mem_ref, k, index);
 }
 
 // ---------------------------------------------------------------------------
@@ -372,7 +356,7 @@ unsafe fn create_metadata_tables(g: *mut u8) {
     let t = table_ref_arrow((&raw const meta).cast());
     if rd::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) == 0 {
         let t = table_ref_arrow((&raw const meta).cast());
-        table_add_column(t, TYPE_INT, sd(VERSION_COLUMN), 0, NO_COLLECTION, TYPE_STRING);
+        crate::table::columns::add_column(t, TYPE_INT, sd(VERSION_COLUMN), 0, NO_COLLECTION.to_bits(), TYPE_STRING);
         let t = table_ref_arrow((&raw const meta).cast());
         // create_object(ObjKey(), FieldValues{}): an empty vector, freed if
         // it ever held storage.
@@ -445,9 +429,9 @@ unsafe fn add_column(g: *mut u8, table: *mut u8, p: *const u8) -> i64 {
         let _g = OnDrop(|| std_string_dispose(n));
         let link_table = group_get_table_by_name(g, sd_of(n));
         let target = table_ref_deref((&raw const link_table).cast());
-        table_add_link_column(table, target, sd_of(p.add(P_NAME)), collection, TYPE_STRING)
+        crate::table::columns::add_link_column(table, target, sd_of(p.add(P_NAME)), collection.to_bits(), TYPE_STRING)
     } else {
-        let key = table_add_column(table, to_core_type(t), sd_of(p.add(P_NAME)), is_nullable(t) as u32, collection, TYPE_STRING);
+        let key = crate::table::columns::add_column(table, to_core_type(t), sd_of(p.add(P_NAME)), is_nullable(t) as u32, collection.to_bits(), TYPE_STRING);
         if requires_index(p) {
             table_add_search_index(table, key, INDEX_GENERAL as i32);
         } else if requires_fulltext_index(p) {
@@ -473,7 +457,7 @@ unsafe fn create_table(g: *mut u8, os: *const u8) {
     if crate::table_ref::const_table_ref_bool((&raw const existing).cast()) {
         return;
     }
-    let pk = os_property_for_name_const(os, sd_of(os.add(OS_PRIMARY_KEY)));
+    let pk = { let n = sd_of(os.add(OS_PRIMARY_KEY)); crate::object_store::object_schema::property_for_name_const(os, n.data, n.size) };
     let ty = os_table_type(os) as i32;
     if !pk.is_null() {
         let pt = prop_type(pk);
@@ -1015,8 +999,8 @@ unsafe fn apply_post_migration_changes(g: *mut u8, changes: *const u8, initial_s
         match sc_kind(c) {
             REMOVE_PROPERTY => {
                 if vbegin(initial_schema) != vend(initial_schema) {
-                    let target = schema_find_const(initial_schema, sd_of(os.add(OS_NAME)));
-                    if os_property_for_name_const(target, sd_of(a.add(P_NAME))).is_null() {
+                    let target = { let n = sd_of(os.add(OS_NAME)); crate::object_store::schema::schema_find_name_const(initial_schema, n.data, n.size) };
+                    if { let n = sd_of(a.add(P_NAME)); crate::object_store::object_schema::property_for_name_const(target, n.data, n.size) }.is_null() {
                         throw_logic_error_formatted(
                             ERR_INVALID_PROPERTY,
                             c"Renamed property '%1.%2' does not exist.",
@@ -1275,7 +1259,7 @@ pub unsafe extern "C-unwind" fn schema_from_group(ret: *mut u8, g: *const u8) ->
                 if e == vcap(v) {
                     unreachable_realloc();
                 }
-                object_schema_from_group(e, g, object_type, key);
+                crate::object_store::object_schema::object_schema_c1_group(e, g, object_type.data, object_type.size, key);
                 wr(v, V_END, e.add(OS_SIZE));
             }
             true
@@ -1363,7 +1347,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     let table = table_for_object_type_mut(g, object_type);
     let sdp = |s: StringData| -> Printable {
         let mut p = core::mem::MaybeUninit::<Printable>::uninit();
-        printable_from_string_data(p.as_mut_ptr(), s);
+        crate::to_string::printable_ctor_c1(p.as_mut_ptr().cast(), s.data, s.size);
         p.assume_init()
     };
     if !crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
@@ -1373,7 +1357,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
             &[sdp(object_type)],
         );
     }
-    let target = schema_find(target_schema, object_type);
+    let target = crate::object_store::schema::schema_find_name(target_schema, object_type.data, object_type.size);
     if target == vend(target_schema) {
         throw_logic_error_formatted(
             ERR_NO_SUCH_TABLE,
@@ -1381,7 +1365,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
             &[sdp(object_type)],
         );
     }
-    if !os_property_for_name(target, old_name).is_null() {
+    if !crate::object_store::object_schema::property_for_name(target, old_name.data, old_name.size).is_null() {
         throw_logic_error_formatted(
             ERR_ILLEGAL_OPERATION,
             c"Cannot rename property '%1.%2' to '%3' because the source property still exists.",
@@ -1390,9 +1374,9 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     }
     let mut osb = [0u64; OS_SIZE / 8];
     let table_os = osb.as_mut_ptr() as *mut u8;
-    object_schema_from_group(table_os, g, object_type, table_key(table_ref_arrow((&raw const table).cast())));
+    crate::object_store::object_schema::object_schema_c1_group(table_os, g, object_type.data, object_type.size, table_key(table_ref_arrow((&raw const table).cast())));
     let _gos = OnDrop(|| object_schema_d1(table_os));
-    let old_property = os_property_for_name(table_os, old_name);
+    let old_property = crate::object_store::object_schema::property_for_name(table_os, old_name.data, old_name.size);
     if old_property.is_null() {
         throw_logic_error_formatted(
             ERR_INVALID_PROPERTY,
@@ -1400,7 +1384,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
             &[sdp(object_type), sdp(old_name)],
         );
     }
-    let new_property = os_property_for_name(table_os, new_name);
+    let new_property = crate::object_store::object_schema::property_for_name(table_os, new_name.data, new_name.size);
     if new_property.is_null() {
         // Renaming to an intermediate property of a multi-version migration.
         table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
@@ -1431,7 +1415,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     }
     table_remove_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(new_property, P_COLUMN_KEY));
     table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
-    let prop = os_property_for_name(target, new_name);
+    let prop = crate::object_store::object_schema::property_for_name(target, new_name.data, new_name.size);
     if !prop.is_null() {
         wr::<i64>(prop, P_COLUMN_KEY, rd::<i64>(old_property, P_COLUMN_KEY));
     }

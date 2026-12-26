@@ -28,20 +28,11 @@ extern "C" {
     #[link_name = "_ZTVN5realm15LimitDescriptorE"]
     static VT_LIMIT_DESCRIPTOR: [*const u8; 0];
 }
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm14SortDescriptorD1Ev"]
-    fn sort_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm18DistinctDescriptorD1Ev"]
-    fn distinct_descriptor_d1(p: *mut u8);
-    #[link_name = "_ZN5realm15LimitDescriptorD1Ev"]
-    fn limit_descriptor_d1(p: *mut u8);
-}
 
 /// A local object destroyed on scope exit by `d` (once armed).
-struct Local<const W: usize>([u64; W], unsafe extern "C-unwind" fn(*mut u8), bool);
+struct Local<const W: usize>([u64; W], unsafe extern "C" fn(*mut u8), bool);
 impl<const W: usize> Local<W> {
-    fn new(d: unsafe extern "C-unwind" fn(*mut u8)) -> Self {
+    fn new(d: unsafe extern "C" fn(*mut u8)) -> Self {
         Local([0; W], d, false)
     }
     fn p(&mut self) -> *mut u8 {
@@ -58,16 +49,16 @@ impl<const W: usize> Drop for Local<W> {
         }
     }
 }
-unsafe extern "C-unwind" fn vveck_d(v: *mut u8) {
+unsafe extern "C" fn vveck_d(v: *mut u8) {
     vveck_destroy(v)
 }
-unsafe extern "C-unwind" fn veck_d(v: *mut u8) {
+unsafe extern "C" fn veck_d(v: *mut u8) {
     veck_destroy(v)
 }
-unsafe extern "C-unwind" fn bv_d(v: *mut u8) {
+unsafe extern "C" fn bv_d(v: *mut u8) {
     bv_deallocate(v)
 }
-unsafe extern "C-unwind" fn lc_d(lc: *mut u8) {
+unsafe extern "C" fn lc_d(lc: *mut u8) {
     eck_vec_destroy(lc.add(super::cols::LCH_COLS))
 }
 
@@ -87,7 +78,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
         }
         let ty: i32 = rd(cur, DN_TYPE);
         if ty == DN_LIMIT_TYPE {
-            let mut lim = Local::<{ L::LimitDescriptor_SIZE / 8 }>::new(limit_descriptor_d1);
+            let mut lim = Local::<{ L::LimitDescriptor_SIZE / 8 }>::new(crate::sort_descriptor::limit_d1);
             wr(lim.p(), 0, (&raw const VT_LIMIT_DESCRIPTOR).cast::<u8>().add(16));
             wr::<usize>(lim.p(), L::LimitDescriptor_m_limit, rd(cur, DN_LIMIT));
             lim.arm();
@@ -164,7 +155,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
             core::ptr::copy_nonoverlapping(p1.p(), p2.p(), 24);
             core::ptr::write_bytes(p1.p(), 0, 24);
             p2.arm();
-            let mut dd = Local::<{ L::DistinctDescriptor_SIZE / 8 }>::new(distinct_descriptor_d1);
+            let mut dd = Local::<{ L::DistinctDescriptor_SIZE / 8 }>::new(crate::sort_descriptor::distinct_d1);
             columns_descriptor_ctor(dd.p(), p2.p());
             wr(dd.p(), 0, (&raw const VT_DISTINCT_DESCRIPTOR).cast::<u8>().add(16));
             dd.arm();
@@ -179,7 +170,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
             let mut p1 = Local::<3>::new(vveck_d);
             vveck_copy(p1.p(), property_columns.p());
             p1.arm();
-            let mut sd = Local::<{ L::SortDescriptor_SIZE / 8 }>::new(sort_descriptor_d1);
+            let mut sd = Local::<{ L::SortDescriptor_SIZE / 8 }>::new(crate::sort_descriptor::sort_d1);
             sort_descriptor_ctor(sd.p(), p1.p(), asc.p());
             sd.arm();
             ordering_append_sort(ordering.0, sd.p(), L::SortDescriptor_MergeMode_prepend);

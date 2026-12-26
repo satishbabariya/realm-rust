@@ -25,12 +25,6 @@ use crate::array_mixed::init_from_mem as array_mixed_init_from_mem;
 use crate::array_timestamp::init_from_mem as array_timestamp_init_from_mem;
 use crate::node::array_payload_d2 as payload_d2;
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11ArrayStringD2Ev"]
-    fn array_string_d2(this: *mut u8);
-    #[link_name = "_ZN5realm12ArrayIntegerD2Ev"]
-    fn array_integer_d2(this: *mut u8);
-}
 extern "C" {
     #[link_name = "_ZTVN5realm9ArrayBoolE"]
     static VT_ARRAY_BOOL: [usize; 0];
@@ -440,12 +434,12 @@ unsafe fn three_vptrs(this: *mut u8, v: *const [usize; 0]) {
 /// `~ArrayMixed`: its members other than `m_strings` are plain `Array`s.
 unsafe fn mixed_own(this: *mut u8) {
     three_vptrs(this, &raw const VT_ARRAY_MIXED);
-    array_string_d2(this.add(L::ArrayMixed_m_strings));
+    crate::array_string::rtti::dtor_d2(this.add(L::ArrayMixed_m_strings));
 }
 /// `~ArrayTimestamp`: `m_nanoseconds`, then `m_seconds`.
 unsafe fn timestamp_own(this: *mut u8) {
     three_vptrs(this, &raw const VT_ARRAY_TIMESTAMP);
-    array_integer_d2(this.add(L::ArrayTimestamp_m_nanoseconds));
+    crate::array_integer::rtti::dtor_d2(this.add(L::ArrayTimestamp_m_nanoseconds));
     array_derived_d2(this.add(L::ArrayTimestamp_m_seconds), &raw const VT_ARRAY_INT_NULL);
 }
 payload_first_dtors!(key_base_own, ARRAY_DERIVED_SIZE, ["_ZN5realm12ArrayKeyBaseILi1EED1Ev",

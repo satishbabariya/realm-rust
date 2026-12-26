@@ -56,10 +56,6 @@ const EXPR_NODE_SIZE: usize = L::ExpressionNode_SIZE;
 const VS_EXPR_GET_BASE_TABLE: usize = L::Expression_collect_dependencies_VSLOT + 8;
 const _: () = assert!(VS_EXPR_GET_BASE_TABLE + 8 == L::Expression_description_VSLOT);
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm11Transaction14import_copy_ofENS_13ConstTableRefE"]
-    fn tr_import_table(tr: *mut u8, t: TableRefRepr) -> TableRefRepr;
-}
 
 // --- small accessors --------------------------------------------------------
 
@@ -689,7 +685,7 @@ unsafe fn query_import(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32) {
     }
     groups_copy_assign(groups(q), groups(src));
     if table_valid(src) {
-        let t = tr_import_table(tr, table(src));
+        let t = { let s = table(src); crate::transaction::import::import_copy_of_table(tr, s.table, s.version) };
         set_table(q, t);
     }
     g.disarm();

@@ -175,9 +175,6 @@ extern "C-unwind" {
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
     #[link_name = "_ZN5realm19ThreadSafeReferenceC1ISt10shared_ptrINS_5RealmEEEERKT_"]
     fn tsr_from_realm(this: *mut u8, realm: *const Sp);
-
-    #[link_name = "_ZN5realm5Realm13update_schemaENS_6SchemaEmSt8functionIFvSt10shared_ptrIS0_ES4_RS1_EES2_IFvS4_EEb"]
-    fn realm_update_schema(this: *mut u8, schema: *mut u8, version: u64, migration: *mut u8, init: *mut u8, in_transaction: u32);
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,7 +1442,7 @@ pub unsafe extern "C-unwind" fn do_get_realm(
         let mut mig = LocalFunction::empty();
         let mut tmp = LocalSchema::uninit();
         let t = tmp.build(|p| schema_move(p, schema.ptr()));
-        realm_update_schema((*realm)[0], t, 0, mig.ptr(), init.ptr(), 0);
+        crate::object_store::shared_realm::schema::update_schema((*realm)[0], t, 0, mig.ptr().cast(), init.ptr().cast(), 0);
         drop(tmp);
         drop(mig);
         drop(init);
@@ -1460,7 +1457,7 @@ pub unsafe extern "C-unwind" fn do_get_realm(
         function_move(mig.ptr(), migration.ptr());
         let mut tmp = LocalSchema::uninit();
         let t = tmp.build(|p| schema_move(p, schema.ptr()));
-        realm_update_schema((*realm)[0], t, rd(config, C_SCHEMA_VERSION), mig.ptr(), init.ptr(), 0);
+        crate::object_store::shared_realm::schema::update_schema((*realm)[0], t, rd(config, C_SCHEMA_VERSION), mig.ptr().cast(), init.ptr().cast(), 0);
         drop(tmp);
         drop(mig);
         drop(init);
