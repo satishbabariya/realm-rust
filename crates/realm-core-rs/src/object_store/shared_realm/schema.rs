@@ -84,10 +84,16 @@ static SHARED_REALM_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/object-st
 /// `std::function<void()>` (and the other `std::function`s: functor storage,
 /// manager, invoker).
 #[repr(C)]
-pub(super) struct StdFunction {
+pub(crate) struct StdFunction {
     functor: [*mut u8; 2],
     manager: Option<unsafe extern "C-unwind" fn(*mut u8, *const u8, i32) -> bool>,
     invoker: *const u8,
+}
+impl StdFunction {
+    /// A default-constructed (empty) `std::function`, which owns nothing.
+    pub(crate) fn empty() -> Self {
+        StdFunction { functor: [core::ptr::null_mut(); 2], manager: None, invoker: core::ptr::null() }
+    }
 }
 const _: () = assert!(core::mem::size_of::<StdFunction>() == crate::abi::layout::StdFunction_SIZE);
 

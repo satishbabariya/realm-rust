@@ -2426,6 +2426,16 @@ extern "C-unwind" {
     fn table_eq(this: *const u8, other: *const u8) -> bool;
 }
 
+/// `StringData Group::get_table_name(TableKey key) const`
+///
+/// # Safety
+/// `g` is a live `Group`.
+pub(crate) unsafe fn get_table_name(g: *const u8, key: u32) -> crate::array_string_short::StringData {
+    check_attached(g);
+    let ndx = group_key2ndx_checked(g, key);
+    crate::array_string_short::get(table_names(g).0, ndx)
+}
+
 /// `bool Group::operator==(const Group& g) const`
 #[export_name = "_ZNK5realm5GroupeqERKS0_"]
 pub unsafe extern "C-unwind" fn group_eq(this: *mut u8, g: *mut u8) -> bool {

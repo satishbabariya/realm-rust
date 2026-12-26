@@ -114,6 +114,11 @@ weak_aliases! {
     "_ZN12shared_realm21thread_safe_referenceD1Ev" = realm_rs_h_realm_tsr_d1;
     "_ZN12shared_realm21thread_safe_referenceD2Ev" = realm_rs_h_realm_tsr_d1;
     "_ZN12shared_realm21thread_safe_referenceD0Ev" = realm_rs_h_realm_tsr_d0;
+    "_ZN12realm_schemaD1Ev" = realm_rs_h_schema_d1;
+    "_ZN12realm_schemaD2Ev" = realm_rs_h_schema_d1;
+    "_ZN12realm_schemaD0Ev" = realm_rs_h_schema_d0;
+    "_ZNK12realm_schema5cloneEv" = realm_rs_h_schema_clone;
+    "_ZNK12realm_schema6equalsERKN5realm5c_api5WrapCE" = realm_rs_h_schema_equals;
 }
 
 const WRAPC_COOKIE: u64 = 0xdead_beef_dead_beef;
@@ -206,6 +211,10 @@ extern "C" {
     static VT_REALM_TSR: u8;
     #[link_name = "_ZTI12shared_realm"]
     static TI_SHARED_REALM: u8;
+    #[link_name = "_ZTV12realm_schema"]
+    static VT_REALM_SCHEMA: u8;
+    #[link_name = "_ZTI12realm_schema"]
+    static TI_REALM_SCHEMA: u8;
 
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
@@ -857,4 +866,120 @@ unsafe extern "C-unwind" fn realm_rs_h_realm_tsr_d0(this: *mut u8) {
         tsr_destroy(this, &VT_REALM_TSR);
         operator_delete(this, size_of::<TsrHandle>());
     }
+}
+
+// ---------------------------------------------------------------------------
+// realm_schema
+// ---------------------------------------------------------------------------
+
+/// `realm_schema`: `WrapC`, `unique_ptr<Schema> owned`, `const Schema* ptr`.
+#[repr(C)]
+pub(crate) struct SchemaHandle {
+    base: WrapC,
+    owned: *mut u8,
+    ptr: *const u8,
+}
+const _: () = assert!(size_of::<SchemaHandle>() == 0x20 && offset_of!(SchemaHandle, ptr) == 0x18);
+/// `sizeof(Schema)`: a `std::vector<ObjectSchema>`.
+const SCHEMA_SIZE: usize = 0x18;
+
+/// Builds a `realm_schema` in a fresh block: `realm_schema(std::move(owned), ptr)`
+/// (the pointer defaults to the owned schema).
+///
+/// # Safety
+/// `h` is a fresh 0x20-byte block; `owned` is null or a heap `Schema` that
+/// moves in; `ptr` is null (with `owned` non-null) or a `Schema` that outlives the handle.
+pub(crate) unsafe fn schema_handle_init(h: *mut u8, owned: *mut u8, ptr: *const u8) {
+    let ptr = if ptr.is_null() { owned.cast_const() } else { ptr };
+    // SAFETY: `h` is writable per the caller's contract.
+    unsafe {
+        h.cast::<SchemaHandle>().write(SchemaHandle {
+            base: WrapC { vptr: vptr(&VT_REALM_SCHEMA), cookie: WRAPC_COOKIE },
+            owned,
+            ptr,
+        })
+    }
+}
+
+/// The `const Schema*` of a `realm_schema`.
+///
+/// # Safety
+/// `h` is a live `realm_schema`.
+pub(crate) unsafe fn schema_handle_ptr(h: *const u8) -> *const u8 {
+    // SAFETY: caller contract.
+    unsafe { (*h.cast::<SchemaHandle>()).ptr }
+}
+
+/// `~realm_schema()`: the vptr, then `~unique_ptr<Schema>`.
+///
+/// # Safety
+/// `this` is a live `realm_schema`, destroyed once.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_schema_d1(this: *mut u8) {
+    let h = this.cast::<SchemaHandle>();
+    // SAFETY: `this` is live; the owned schema is destroyed once.
+    unsafe {
+        (&raw mut (*h).base.vptr).write(vptr(&VT_REALM_SCHEMA));
+        let owned = (*h).owned;
+        if !owned.is_null() {
+            crate::object_store::schema::schema_d1(owned);
+            operator_delete(owned, SCHEMA_SIZE);
+        }
+    }
+}
+/// # Safety
+/// `this` is a heap `realm_schema`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_schema_d0(this: *mut u8) {
+    // SAFETY: forwarded caller contract; the 0x20-byte block is freed after.
+    unsafe {
+        realm_rs_h_schema_d1(this);
+        operator_delete(this, size_of::<SchemaHandle>());
+    }
+}
+/// `new realm_schema_t{std::make_unique<Schema>(*ptr)}`: the copy first.
+///
+/// # Safety
+/// `this` is a live `realm_schema`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_schema_clone(this: *const u8) -> *mut u8 {
+    /// The `unique_ptr<Schema>`: freed (and destroyed once built) on unwind.
+    struct Owned {
+        p: *mut u8,
+        built: bool,
+    }
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: `p` is the fresh 0x18-byte block, built iff `built`.
+            unsafe {
+                if self.built {
+                    crate::object_store::schema::schema_d1(self.p);
+                }
+                operator_delete(self.p, SCHEMA_SIZE);
+            }
+        }
+    }
+    // SAFETY: plain allocation.
+    let mut o = Owned { p: unsafe { operator_new(SCHEMA_SIZE) }, built: false };
+    // SAFETY: `this` is live; `o.p` is a fresh Schema-sized block.
+    unsafe { crate::object_store::schema::schema_copy_c1(o.p, schema_handle_ptr(this)) };
+    o.built = true;
+    let g = NewGuard::alloc(size_of::<SchemaHandle>());
+    let owned = o.p;
+    core::mem::forget(o);
+    let h = g.release();
+    // SAFETY: `h` is a fresh handle block; the copy moves in.
+    unsafe { schema_handle_init(h, owned, core::ptr::null()) };
+    h
+}
+/// Another `realm_schema` whose schema compares equal.
+///
+/// # Safety
+/// `this` is a live `realm_schema`, `other` a live `WrapC`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_h_schema_equals(this: *const u8, other: *const u8) -> bool {
+    // SAFETY: `other` is a polymorphic WrapC.
+    let o = unsafe { __dynamic_cast(other, &TI_WRAPC, &TI_REALM_SCHEMA, 0) };
+    // SAFETY: both handles and their schemas are live.
+    !o.is_null() && unsafe { crate::object_store::schema::schema_eq(schema_handle_ptr(this), schema_handle_ptr(o)) }
 }

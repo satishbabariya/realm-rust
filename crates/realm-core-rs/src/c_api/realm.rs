@@ -95,6 +95,9 @@ realm_rs_rlm_ts_changed:
     .p2align 4
 realm_rs_rlm_ts_refresh:
     .asciz "*N5realm4util14UniqueFunctionIFvvEE12SpecificImplIZ32realm_add_realm_refresh_callbackEUlvE_EE"
+    .p2align 4
+realm_rs_rlm_ts_schema:
+    .asciz "*N5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE12SpecificImplIZ33realm_add_schema_changed_callbackEUlS4_E_EE"
 
     .section .data.rel.ro.realm_rs_rlm_rtti,"aw"
     .p2align 3
@@ -114,6 +117,10 @@ realm_rs_rlm_ti_refresh:
     .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
     .quad realm_rs_rlm_ts_refresh
     .quad _ZTIN5realm4util14UniqueFunctionIFvvEE4ImplE
+realm_rs_rlm_ti_schema:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad realm_rs_rlm_ts_schema
+    .quad _ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE
 
     .globl realm_rs_rlm_vt_begin_write
     .hidden realm_rs_rlm_vt_begin_write
@@ -150,6 +157,15 @@ realm_rs_rlm_vt_refresh:
     .quad realm_rs_rlm_fn_refresh_d1
     .quad realm_rs_rlm_fn_refresh_d0
     .quad realm_rs_rlm_fn_call
+
+    .globl realm_rs_rlm_vt_schema
+    .hidden realm_rs_rlm_vt_schema
+realm_rs_rlm_vt_schema:
+    .quad 0
+    .quad realm_rs_rlm_ti_schema
+    .quad realm_rs_rlm_fn_schema_d1
+    .quad realm_rs_rlm_fn_schema_d0
+    .quad realm_rs_rlm_fn_schema_call
     .text
 "#,
     options(att_syntax)
@@ -160,6 +176,7 @@ extern "C" {
     static realm_rs_rlm_vt_commit: u8;
     static realm_rs_rlm_vt_changed: u8;
     static realm_rs_rlm_vt_refresh: u8;
+    static realm_rs_rlm_vt_schema: u8;
 
     #[link_name = "_ZTVN5realm5c_api15CBindingContextE"]
     static VT_CBINDING_CONTEXT: u8;
@@ -480,6 +497,28 @@ callback_impl_dtors! {
     realm_rs_rlm_fn_commit_d1, realm_rs_rlm_fn_commit_d0, realm_rs_rlm_vt_commit;
     realm_rs_rlm_fn_changed_d1, realm_rs_rlm_fn_changed_d0, realm_rs_rlm_vt_changed;
     realm_rs_rlm_fn_refresh_d1, realm_rs_rlm_fn_refresh_d0, realm_rs_rlm_vt_refresh;
+    realm_rs_rlm_fn_schema_d1, realm_rs_rlm_fn_schema_d0, realm_rs_rlm_vt_schema;
+}
+
+/// `call(const Schema& schema)` of the `realm_add_schema_changed_callback`
+/// lambda: `new realm_schema_t(&schema)`, `callback(userdata, c_schema)`,
+/// then `realm_release(c_schema)`.
+///
+/// # Safety
+/// `this` is a live implementation of that lambda; `schema` a live `Schema`.
+#[no_mangle]
+unsafe extern "C-unwind" fn realm_rs_rlm_fn_schema_call(this: *mut u8, schema: *const u8) {
+    let p = this.cast::<CallbackImpl>();
+    // SAFETY: plain allocation.
+    let h = unsafe { operator_new(size_of::<super::handles::SchemaHandle>()) };
+    // SAFETY: `h` is a fresh handle block; the schema outlives the call.
+    unsafe { super::handles::schema_handle_init(h, null_mut(), schema) };
+    // SAFETY: the callback is a `realm_on_schema_change_func_t`.
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut c_void, *const u8) = core::mem::transmute((*p).callback);
+        f((*p).userdata, h);
+        super::util::realm_release(h);
+    }
 }
 
 /// `call()` of the three `void()` lambdas: `callback(userdata.get())`.
@@ -1249,16 +1288,16 @@ pub unsafe extern "C" fn realm_get_library_version_numbers(out_major: *mut i32, 
 
 /// A `RealmConfig` temporary on the stack, destroyed on scope exit once built.
 #[repr(C, align(16))]
-struct StackConfig {
+pub(super) struct StackConfig {
     buf: [u64; CONFIG_SIZE / 8],
-    live: bool,
+    pub(super) live: bool,
 }
 const CONFIG_SIZE: usize = 0x148;
 impl StackConfig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         StackConfig { buf: [0; CONFIG_SIZE / 8], live: false }
     }
-    fn ptr(&mut self) -> *mut u8 {
+    pub(super) fn ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr().cast()
     }
 }
@@ -1357,12 +1396,12 @@ pub unsafe extern "C-unwind" fn realm_convert_with_path(realm: *const u8, path: 
 
 /// `RealmConfig()` in a zeroed buffer: empty strings in their local buffers,
 /// `schema_version = -1`, `max_number_of_active_versions = -1`,
-/// `automatically_handle_backlinks_in_migrations` and
-/// `automatic_change_notifications` set.
+/// `backup_at_file_format_change` and `automatic_change_notifications` set
+/// (`automatically_handle_backlinks_in_migrations` stays false).
 ///
 /// # Safety
 /// `c` is a zeroed, writable 0x148-byte buffer.
-unsafe fn default_config(c: *mut u8) {
+pub(super) unsafe fn default_config(c: *mut u8) {
     // SAFETY: caller contract.
     unsafe {
         for s in [R::C_PATH, R::C_FIFO] {
@@ -1380,7 +1419,7 @@ unsafe fn default_config(c: *mut u8) {
 ///
 /// # Safety
 /// `v` is an empty `std::vector<char>` with no storage; `src` covers `n` bytes.
-unsafe fn char_vector_assign_fresh(v: *mut u8, src: *const u8, n: usize) {
+pub(super) unsafe fn char_vector_assign_fresh(v: *mut u8, src: *const u8, n: usize) {
     if n == 0 {
         return;
     }
@@ -1897,4 +1936,36 @@ pub unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, s
         Ptr(p)
     })
     .0
+}
+
+/// `realm_callback_token_t* realm_add_schema_changed_callback(realm_t*, callback, userdata, free_userdata)`
+/// (schema.cpp): as for the realm-changed callbacks, in the schema-changed
+/// registry.
+///
+/// # Safety
+/// `realm` is a live `realm_t`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn realm_add_schema_changed_callback(
+    realm: *mut u8,
+    callback: *const c_void,
+    userdata: *mut c_void,
+    free_userdata: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
+) -> *mut u8 {
+    let mut cb = Lambda { callback, free_userdata, userdata };
+    // SAFETY: the vtable is the schema-callback lambda's.
+    let mut f = unsafe { cb.make_function(&realm_rs_rlm_vt_schema) };
+    // SAFETY: plain allocation.
+    let tok = unsafe { NewBlock::alloc(size_of::<CallbackToken>()) };
+    // SAFETY: the handle's shared_ptr is live (the by-value temporary).
+    let tmp = unsafe { OwnedSp::copy(realm_sp(realm)) };
+    // SAFETY: `tmp` holds the Realm.
+    let c = unsafe { realm_rs_rlm_cbc_get(&tmp.0) };
+    // SAFETY: the context is live.
+    let token = unsafe { add_to(&raw mut (*c).schema_changed, &mut f, None) };
+    let p = tok.release();
+    // SAFETY: `p` is a fresh token block.
+    unsafe { token_init(p, &VT_TOKEN_SCHEMA, realm, token) };
+    drop(tmp);
+    drop(f);
+    p
 }

@@ -124,12 +124,12 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
     fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr;
     #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_c1_string_data(this: *mut Printable, s: StringData);
+    pub(crate) fn printable_c1_string_data(this: *mut Printable, s: StringData);
 }
 
 /// `REALM_TERMINATE(msg)` at `conversion.hpp:line`.
 #[cold]
-unsafe fn conversion_terminate(msg: &'static [u8], line: i64) -> ! {
+pub(crate) unsafe fn conversion_terminate(msg: &'static [u8], line: i64) -> ! {
     let mut none = [0usize; 2];
     terminate(msg.as_ptr(), CONVERSION_HPP.as_ptr(), line, &mut none)
 }

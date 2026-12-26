@@ -12,6 +12,7 @@ pub mod dictionary;
 pub mod object;
 pub mod notifications;
 pub mod realm;
+pub mod schema;
 pub mod util;
 
 extern "C-unwind" {

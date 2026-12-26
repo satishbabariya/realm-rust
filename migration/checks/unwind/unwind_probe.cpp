@@ -24462,12 +24462,331 @@ static void c_api_realm_checks()
     std::printf("    delete missing rc %d did %d\n", int(rc), int(did_delete));
     rc = realm_delete_files((dir + "/converted.realm").c_str(), &did_delete);
     std::printf("    delete converted rc %d did %d\n", int(rc), int(did_delete));
-    // A path short enough for the string's local buffer (deleting it creates
-    // its lock file, which is removed again).
-    rc = realm_delete_files("/tmp/rcr-x", nullptr);
-    std::printf("    delete short rc %d\n", int(rc));
-    last_error("delete short");
-    std::remove("/tmp/rcr-x.lock");
+    // A path short enough for the string's local buffer: its own directory
+    // ("/tmp/rXXXXXX/x" is 15 characters); deleting creates only its lock file.
+    char stmpl[] = "/tmp/rXXXXXX";
+    if (char* sdir = mkdtemp(stmpl)) {
+        std::string sp = std::string(sdir) + "/x";
+        rc = realm_delete_files(sp.c_str(), nullptr);
+        std::printf("    delete short rc %d\n", int(rc));
+        last_error("delete short");
+        std::remove((sp + ".lock").c_str());
+        rmdir(sdir);
+    }
+}
+
+static int g_scb_calls = 0;
+static void scb_changed(void* ud, const realm_schema_t* s)
+{
+    ++g_scb_calls;
+    std::printf("    schema cb %d: classes %zu\n", *static_cast<int*>(ud), s->ptr->size());
+}
+static void scb_free(void* ud)
+{
+    std::printf("    schema cb free %d\n", *static_cast<int*>(ud));
+}
+static void sc_print_prop(const char* what, const realm_property_info_t& p)
+{
+    std::printf("    %s: '%s' pub '%s' type %d coll %d target '%s' origin '%s' flags %d key %s\n", what, p.name,
+                p.public_name, int(p.type), int(p.collection_type), p.link_target, p.link_origin_property_name,
+                int(p.flags), p.key == realm::ColKey().value ? "null" : "set");
+}
+static void sc_print_class(const char* what, const realm_class_info_t& c)
+{
+    std::printf("    %s: '%s' pk '%s' props %zu computed %zu flags %d\n", what, c.name, c.primary_key,
+                c.num_properties, c.num_computed_properties, int(c.flags));
+}
+
+static void c_api_schema_checks()
+{
+    using namespace realm;
+    std::printf("c_api schema:\n");
+    // realm_get_persisted_schema_version opens with the default scheduler,
+    // which has no implementation on Linux: register the dummy one (this is
+    // the last section, so nothing else sees it).
+    util::Scheduler::set_default_factory(util::Scheduler::make_dummy);
+    char tmpl[] = "/tmp/rcsXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto last_error = [&dir](const char* what) {
+        realm_error_t err;
+        if (realm_get_last_error(&err)) {
+            std::string m = err.message ? err.message : "(null)";
+            for (size_t pos; (pos = m.find(dir)) != std::string::npos;)
+                m.replace(pos, dir.size(), "DIR");
+            std::printf("    %s: error %d \"%s\"\n", what, int(err.error), m.c_str());
+            realm_clear_last_error();
+        }
+    };
+    // Every property type, nullable/indexed/primary/fulltext flags, the three
+    // collections, a long name (heap string) and a computed property.
+    const realm_property_info_t a_props[] = {
+        {"id", "", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_PRIMARY_KEY | RLM_PROPERTY_INDEXED},
+        {"b", "pub_b", RLM_PROPERTY_TYPE_BOOL, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+        {"s_with_a_rather_long_property_name", "", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE, "", "",
+         RLM_INVALID_PROPERTY_KEY, RLM_PROPERTY_FULLTEXT_INDEXED},
+        {"bin", "", RLM_PROPERTY_TYPE_BINARY, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+        {"mix", "", RLM_PROPERTY_TYPE_MIXED, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+        {"ts", "", RLM_PROPERTY_TYPE_TIMESTAMP, RLM_COLLECTION_TYPE_LIST, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NORMAL},
+        {"f", "", RLM_PROPERTY_TYPE_FLOAT, RLM_COLLECTION_TYPE_SET, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NORMAL},
+        {"d", "", RLM_PROPERTY_TYPE_DOUBLE, RLM_COLLECTION_TYPE_DICTIONARY, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+        {"dec", "", RLM_PROPERTY_TYPE_DECIMAL128, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NORMAL},
+        {"link", "", RLM_PROPERTY_TYPE_OBJECT, RLM_COLLECTION_TYPE_NONE, "B", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+        {"oid", "", RLM_PROPERTY_TYPE_OBJECT_ID, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_INDEXED},
+        {"uuid", "", RLM_PROPERTY_TYPE_UUID, RLM_COLLECTION_TYPE_LIST, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NULLABLE},
+    };
+    const realm_property_info_t b_props[] = {
+        {"x", "", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NORMAL},
+        {"owners", "", RLM_PROPERTY_TYPE_LINKING_OBJECTS, RLM_COLLECTION_TYPE_LIST, "A", "link",
+         RLM_INVALID_PROPERTY_KEY, RLM_PROPERTY_NORMAL},
+    };
+    const realm_property_info_t e_props[] = {
+        {"y", "", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+         RLM_PROPERTY_NORMAL},
+    };
+    const realm_class_info_t classes[] = {
+        {"A", "id", 12, 0, RLM_INVALID_CLASS_KEY, RLM_CLASS_NORMAL},
+        {"B_class_with_a_long_name_xx", "", 1, 1, RLM_INVALID_CLASS_KEY, RLM_CLASS_NORMAL},
+        {"E", "", 1, 0, RLM_INVALID_CLASS_KEY, RLM_CLASS_EMBEDDED},
+    };
+    const realm_property_info_t* class_props[] = {a_props, b_props, e_props};
+    alloc_begin();
+    realm_schema_t* bad_link = realm_schema_new(classes, 3, class_props);
+    alloc_end("schema_new");
+    last_error("schema_new");
+    std::printf("    schema_new: %d classes %zu\n", bad_link != nullptr, bad_link ? bad_link->ptr->size() : 0);
+    alloc_begin();
+    bool rc = realm_schema_validate(bad_link, RLM_SCHEMA_VALIDATION_BASIC);
+    alloc_end("validate (B link target misnamed)");
+    std::printf("    validate rc %d\n", int(rc));
+    last_error("validate");
+    alloc_begin();
+    realm_schema_t* none = realm_schema_new(nullptr, 0, nullptr);
+    alloc_end("schema_new empty");
+    std::printf("    empty schema classes %zu validate %d\n", none->ptr->size(),
+                int(realm_schema_validate(none, RLM_SCHEMA_VALIDATION_BASIC)));
+    alloc_begin();
+    realm_schema_t* cl = static_cast<realm_schema_t*>(realm_clone(bad_link));
+    alloc_end("clone");
+    std::printf("    clone equals %d, empty equals %d\n", int(realm_equals(cl, bad_link)),
+                int(realm_equals(none, bad_link)));
+    alloc_begin();
+    realm_release(cl);
+    realm_release(bad_link);
+    alloc_end("release schema");
+
+    // A valid schema: B is named B so A.link and B.owners resolve.
+    realm_class_info_t good[] = {
+        {"A", "id", 12, 0, RLM_INVALID_CLASS_KEY, RLM_CLASS_NORMAL},
+        {"B", "", 1, 1, RLM_INVALID_CLASS_KEY, RLM_CLASS_NORMAL},
+        {"E", "", 1, 0, RLM_INVALID_CLASS_KEY, RLM_CLASS_EMBEDDED},
+    };
+    realm_schema_t* schema = realm_schema_new(good, 3, class_props);
+    rc = realm_schema_validate(schema, RLM_SCHEMA_VALIDATION_BASIC);
+    std::printf("    good validate rc %d\n", int(rc));
+    last_error("good validate");
+
+    realm_config_t* c = realm_config_new();
+    realm_config_set_path(c, (dir + "/sc.realm").c_str());
+    realm_scheduler_t sw{util::Scheduler::make_dummy()};
+    realm_config_set_scheduler(c, &sw);
+    realm_config_set_automatic_change_notifications(c, false);
+    realm_config_set_schema(c, schema);
+    realm_config_set_schema_version(c, 0);
+    realm_t* r = realm_open(c);
+    std::printf("    open %d\n", r != nullptr);
+    last_error("open");
+    if (r) {
+        std::printf("    schema version %llu persisted %llu\n", (unsigned long long)realm_get_schema_version(r),
+                    (unsigned long long)realm_get_persisted_schema_version(c));
+        std::printf("    num classes %zu\n", realm_get_num_classes(r));
+        realm_class_key_t keys[8] = {};
+        size_t n = 99;
+        rc = realm_get_class_keys(r, keys, 2, &n);
+        std::printf("    class keys max 2: rc %d n %zu first %s\n", int(rc), n,
+                    keys[0] == 0 ? "untouched" : "written");
+        rc = realm_get_class_keys(r, keys, 8, nullptr);
+        std::printf("    class keys max 8: rc %d keys distinct %d\n", int(rc),
+                    int(keys[0] != keys[1] && keys[1] != keys[2]));
+        bool found = true;
+        realm_class_info_t ci{};
+        rc = realm_find_class(r, "B", &found, &ci);
+        std::printf("    find B: rc %d found %d\n", int(rc), int(found));
+        sc_print_class("B", ci);
+        rc = realm_find_class(r, "Nope", &found, &ci);
+        std::printf("    find Nope: rc %d found %d\n", int(rc), int(found));
+        rc = realm_find_class(r, nullptr, nullptr, nullptr);
+        std::printf("    find null: rc %d\n", int(rc));
+        realm_class_key_t ka = 0, kb = 0, ke = 0;
+        realm_find_class(r, "A", &found, &ci);
+        ka = ci.key;
+        sc_print_class("A", ci);
+        realm_find_class(r, "B", &found, &ci);
+        kb = ci.key;
+        realm_find_class(r, "E", &found, &ci);
+        ke = ci.key;
+        sc_print_class("E", ci);
+        realm_class_info_t gi{};
+        rc = realm_get_class(r, kb, &gi);
+        std::printf("    get_class B rc %d same %d\n", int(rc), int(gi.key == kb));
+        rc = realm_get_class(r, 0x7777, &gi);
+        std::printf("    get_class bad rc %d\n", int(rc));
+        last_error("get_class bad");
+
+        realm_property_info_t props[16];
+        n = 0;
+        rc = realm_get_class_properties(r, ka, props, 3, &n);
+        std::printf("    A props max 3: rc %d n %zu\n", int(rc), n);
+        rc = realm_get_class_properties(r, ka, props, 16, &n);
+        std::printf("    A props: rc %d n %zu\n", int(rc), n);
+        for (size_t i = 0; i < n; ++i)
+            sc_print_prop("  A", props[i]);
+        rc = realm_get_class_properties(r, kb, props, 16, &n);
+        std::printf("    B props: rc %d n %zu\n", int(rc), n);
+        for (size_t i = 0; i < n; ++i)
+            sc_print_prop("  B", props[i]);
+        realm_property_key_t pkeys[16];
+        rc = realm_get_property_keys(r, kb, pkeys, 16, &n);
+        std::printf("    B keys: rc %d n %zu same %d %d\n", int(rc), n, int(pkeys[0] == props[0].key),
+                    int(pkeys[1] == props[1].key));
+        rc = realm_get_property_keys(r, 0x7777, pkeys, 16, &n);
+        std::printf("    keys bad class rc %d\n", int(rc));
+        last_error("keys bad class");
+
+        realm_property_info_t pi{};
+        rc = realm_get_property(r, kb, props[0].key, &pi);
+        std::printf("    get_property B.x rc %d\n", int(rc));
+        sc_print_prop("B.x", pi);
+        rc = realm_get_property(r, kb, props[1].key, &pi);
+        std::printf("    get_property B.owners rc %d\n", int(rc));
+        alloc_begin();
+        rc = realm_get_property(r, kb, 0x1234, &pi);
+        alloc_end("get_property invalid key");
+        std::printf("    get_property bad rc %d\n", int(rc));
+        last_error("get_property bad");
+        rc = realm_get_property(r, ke, 0x1234, &pi);
+        last_error("get_property bad (E)");
+
+        rc = realm_find_property(r, ka, "b", &found, &pi);
+        std::printf("    find_property b: rc %d found %d name %s\n", int(rc), int(found), pi.name);
+        rc = realm_find_property(r, ka, "pub_b", &found, &pi);
+        std::printf("    find_property pub_b: rc %d found %d\n", int(rc), int(found));
+        rc = realm_find_property_by_public_name(r, ka, "pub_b", &found, &pi);
+        std::printf("    find_by_public pub_b: rc %d found %d name %s\n", int(rc), int(found), pi.name);
+        rc = realm_find_property_by_public_name(r, ka, "id", &found, &pi);
+        std::printf("    find_by_public id: rc %d found %d\n", int(rc), int(found));
+        rc = realm_find_property(r, ka, nullptr, nullptr, nullptr);
+        std::printf("    find_property null: rc %d\n", int(rc));
+        rc = realm_find_property(r, 0x7777, "b", &found, &pi);
+        last_error("find_property bad class");
+
+        // Values by property index.
+        realm_begin_write(r);
+        realm_object_t* o = realm_object_create_with_primary_key(r, ka, realm_value_t{{.integer = 7}, RLM_TYPE_INT});
+        realm_value_t v{};
+        rc = realm_get_value_by_property_index(o, 0, &v);
+        std::printf("    value idx 0: rc %d type %d int %lld\n", int(rc), int(v.type), (long long)v.integer);
+        rc = realm_get_value_by_property_index(o, 1, &v);
+        std::printf("    value idx 1: rc %d type %d\n", int(rc), int(v.type));
+        rc = realm_get_value_by_property_index(o, 2, &v);
+        std::printf("    value idx 2: rc %d type %d size %zu\n", int(rc), int(v.type), v.string.size);
+        realm_object_delete(o);
+        rc = realm_get_value_by_property_index(o, 0, &v);
+        std::printf("    value deleted: rc %d\n", int(rc));
+        last_error("value deleted");
+        realm_release(o);
+        realm_commit(r);
+
+        // get_schema (non-owning) and the schema-changed callback.
+        alloc_begin();
+        realm_schema_t* live = realm_get_schema(r);
+        alloc_end("get_schema");
+        std::printf("    get_schema classes %zu same %d\n", live->ptr->size(), int(live->ptr == &(*r)->schema()));
+        static int sid[2] = {0, 1};
+        alloc_begin();
+        realm_callback_token_t* t0 = realm_add_schema_changed_callback(r, scb_changed, &sid[0], scb_free);
+        alloc_end("schema cb 0");
+        realm_callback_token_t* t1 = realm_add_schema_changed_callback(r, scb_changed, &sid[1], nullptr);
+
+        // update_schema: add a class "C".
+        const realm_property_info_t c_props[] = {
+            {"z", "", RLM_PROPERTY_TYPE_INT, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+             RLM_PROPERTY_NORMAL},
+        };
+        realm_class_info_t more[] = {good[0], good[1], good[2], {"C", "", 1, 0, RLM_INVALID_CLASS_KEY, 0}};
+        const realm_property_info_t* more_props[] = {a_props, b_props, e_props, c_props};
+        realm_schema_t* s2 = realm_schema_new(more, 4, more_props);
+        alloc_begin();
+        rc = realm_update_schema(r, s2);
+        alloc_end("update_schema add C");
+        std::printf("    update_schema rc %d classes now %zu (live handle %zu) cb calls %d\n", int(rc),
+                    realm_get_num_classes(r), live->ptr->size(), g_scb_calls);
+        last_error("update_schema");
+        rc = realm_update_schema(r, none);
+        std::printf("    update_schema to empty rc %d classes %zu\n", int(rc), realm_get_num_classes(r));
+        last_error("update_schema empty");
+        // An incompatible change outside a migration.
+        const realm_property_info_t c2_props[] = {
+            {"z", "", RLM_PROPERTY_TYPE_STRING, RLM_COLLECTION_TYPE_NONE, "", "", RLM_INVALID_PROPERTY_KEY,
+             RLM_PROPERTY_NORMAL},
+        };
+        const realm_property_info_t* bad_props[] = {a_props, b_props, e_props, c2_props};
+        realm_schema_t* s3 = realm_schema_new(more, 4, bad_props);
+        rc = realm_update_schema(r, s3);
+        std::printf("    update_schema incompatible rc %d\n", int(rc));
+        last_error("update_schema incompatible");
+        alloc_begin();
+        rc = realm_schema_rename_property(r, s2, "C", "z", "zz");
+        alloc_end("rename_property outside migration");
+        std::printf("    rename rc %d\n", int(rc));
+        last_error("rename");
+        rc = realm_schema_rename_property(r, s2, nullptr, nullptr, nullptr);
+        std::printf("    rename null rc %d\n", int(rc));
+        last_error("rename null");
+        rc = realm_schema_validate(s2, RLM_SCHEMA_VALIDATION_REJECT_EMBEDDED_ORPHANS);
+        std::printf("    validate orphans rc %d\n", int(rc));
+        last_error("validate orphans");
+        alloc_begin();
+        realm_release(t0);
+        alloc_end("release schema token");
+        realm_release(t1);
+        realm_release(live);
+        realm_release(s3);
+        realm_release(s2);
+        realm_close(r);
+        realm_release(r);
+    }
+    // persisted version of a missing file creates it; of a bad path throws
+    // (unwrapped: caught here).
+    realm_config_t* c2 = realm_config_new();
+    realm_config_set_path(c2, (dir + "/fresh.realm").c_str());
+    std::printf("    persisted fresh %llu\n", (unsigned long long)realm_get_persisted_schema_version(c2));
+    realm_config_set_path(c2, "/nonexistent-dir/x/y.realm");
+    try {
+        realm_get_persisted_schema_version(c2);
+        std::printf("    persisted bad: returned\n");
+    }
+    catch (const std::exception& e) {
+        std::printf("    persisted bad threw\n");
+    }
+    realm_release(c2);
+    realm_release(c);
+    realm_release(schema);
+    realm_release(none);
+    realm_delete_files((dir + "/sc.realm").c_str(), nullptr);
+    realm_delete_files((dir + "/fresh.realm").c_str(), nullptr);
+    rmdir(dir.c_str());
 }
 
 static void c_api_notifications_checks()
@@ -24949,6 +25268,7 @@ int main()
     c_api_dictionary_checks();
     c_api_object_checks();
     c_api_realm_checks();
+    c_api_schema_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

@@ -38,6 +38,7 @@ mod key_path;
 pub(crate) use config::{realm_config_copy_c1, realm_config_d1};
 pub(crate) use key_path::{create_key_path_array_key, kpa_destroy};
 mod schema;
+pub(crate) use schema::{rename_property, update_schema, StdFunction};
 pub(crate) mod writes;
 
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
@@ -58,7 +59,7 @@ const R_FROZEN_ENGAGED: usize = 0x178;
 const R_SCHED: usize = 0x180;
 const R_AUTO_REFRESH: usize = 0x190;
 pub(crate) const R_TR: usize = 0x198;
-const R_SCHEMA_VERSION: usize = 0x1a8;
+pub(crate) const R_SCHEMA_VERSION: usize = 0x1a8;
 pub(crate) const R_SCHEMA: usize = 0x1b0;
 const R_NEW_SCHEMA: usize = 0x1c8;
 const R_NEW_SCHEMA_ENGAGED: usize = 0x1e0;
@@ -167,6 +168,11 @@ pub struct StringData {
     size: usize,
 }
 const _: () = assert!(core::mem::size_of::<StringData>() == 16);
+impl StringData {
+    pub(crate) fn new(data: *const u8, size: usize) -> Self {
+        StringData { data, size }
+    }
+}
 
 /// `VersionID` returned in `rax:rdx`.
 #[repr(C)]

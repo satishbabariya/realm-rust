@@ -98,7 +98,7 @@ const _: () = assert!(core::mem::size_of::<TableRefRepr>() == 16);
 // ---------------------------------------------------------------------------
 
 /// `Property::~Property()`: the strings in reverse member order.
-pub(super) unsafe fn property_destroy(p: *mut u8) {
+pub(crate) unsafe fn property_destroy(p: *mut u8) {
     std_string_dispose(p.add(P_LINK_ORIGIN));
     std_string_dispose(p.add(P_OBJECT_TYPE));
     std_string_dispose(p.add(P_PUBLIC_NAME));

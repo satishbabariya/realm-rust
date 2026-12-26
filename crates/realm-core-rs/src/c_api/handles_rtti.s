@@ -494,3 +494,51 @@ _ZTISt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE
     .size _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE,77
 _ZTSSt19__shared_ptr_accessIN5realm5RealmELN9__gnu_cxx12_Lock_policyE2ELb0ELb0EE:
     .ascii "\123\164\061\071\137\137\163\150\141\162\145\144\137\160\164\162\137\141\143\143\145\163\163\111\116\065\162\145\141\154\155\065\122\145\141\154\155\105\114\116\071\137\137\147\156\165\137\143\170\170\061\062\137\114\157\143\153\137\160\157\154\151\143\171\105\062\105\114\142\060\105\114\142\060\105\105\000"
+
+// realm_schema (realm_schema_t) and UniqueFunction<void(const Schema&)>::Impl
+// typeinfo: c_api/schema.o was their last definer (.weak like the others).
+    .section .data.rel.ro._ZTV12realm_schema,"aw"
+    .p2align 3
+    .weak _ZTV12realm_schema
+    .type _ZTV12realm_schema,@object
+    .size _ZTV12realm_schema,64
+_ZTV12realm_schema:
+    .quad 0
+    .quad _ZTI12realm_schema
+    .quad _ZN12realm_schemaD1Ev
+    .quad _ZN12realm_schemaD0Ev
+    .quad _ZNK12realm_schema5cloneEv
+    .quad _ZNK5realm5c_api5WrapC9is_frozenEv
+    .quad _ZNK12realm_schema6equalsERKN5realm5c_api5WrapCE
+    .quad _ZNK5realm5c_api5WrapC25get_thread_safe_referenceEv
+    .section .data.rel.ro._ZTI12realm_schema,"aw"
+    .p2align 3
+    .weak _ZTI12realm_schema
+    .type _ZTI12realm_schema,@object
+    .size _ZTI12realm_schema,24
+_ZTI12realm_schema:
+    .quad _ZTVN10__cxxabiv120__si_class_type_infoE+16
+    .quad _ZTS12realm_schema
+    .quad _ZTIN5realm5c_api5WrapCE
+    .section .rodata._ZTS12realm_schema,"a"
+    .p2align 0
+    .weak _ZTS12realm_schema
+    .type _ZTS12realm_schema,@object
+    .size _ZTS12realm_schema,15
+_ZTS12realm_schema:
+    .ascii "\061\062\162\145\141\154\155\137\163\143\150\145\155\141\000"
+    .section .data.rel.ro._ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,"aw"
+    .p2align 3
+    .weak _ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE
+    .type _ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,@object
+    .size _ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,16
+_ZTIN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE:
+    .quad _ZTVN10__cxxabiv117__class_type_infoE+16
+    .quad _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE
+    .section .rodata._ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,"a"
+    .p2align 0
+    .weak _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE
+    .type _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,@object
+    .size _ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE,53
+_ZTSN5realm4util14UniqueFunctionIFvRKNS_6SchemaEEE4ImplE:
+    .ascii "\116\065\162\145\141\154\155\064\165\164\151\154\061\064\125\156\151\161\165\145\106\165\156\143\164\151\157\156\111\106\166\122\113\116\123\137\066\123\143\150\145\155\141\105\105\105\064\111\155\160\154\105\000"
