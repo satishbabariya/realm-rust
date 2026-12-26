@@ -22,7 +22,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::layout as L;
-use crate::backtrace::{backtrace_capture, backtrace_d1 as backtrace_dtor, backtrace_print};
+use crate::backtrace;
 use crate::cxx::StdStringObj;
 use crate::serializer::s_bytes;
 use crate::thread::thread_get_name;
@@ -30,7 +30,6 @@ use crate::to_string::printable_print_all as print_all;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
-const BACKTRACE_WORDS: usize = L::UtilBacktrace_SIZE / 8;
 
 // The libstdc++ calls are declared `C-unwind`, as elsewhere in the crate;
 // an unwind reaching this module's `extern "C"` functions aborts.
@@ -115,14 +114,8 @@ pub unsafe extern "C" fn terminate_with_info(
     }
 
     // terminate_internal(ss)
-    let mut bt = [0u64; BACKTRACE_WORDS];
-    let bt: *mut u8 = bt.as_mut_ptr().cast();
-    // SAFETY: `bt` has room for the `Backtrace`, which `backtrace_capture` constructs.
-    unsafe {
-        backtrace_capture(bt);
-        backtrace_print(bt, out);
-        backtrace_dtor(bt);
-    }
+    // SAFETY: `out` is constructed.
+    unsafe { backtrace::capture().print(out) };
     write(b"\n!!! IMPORTANT: Please report this at https://github.com/realm/realm-core/issues/new/choose");
     let cerr = &raw mut STD_CERR;
     // SAFETY: `cerr` is constructed when the process starts.

@@ -12,16 +12,18 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
+use core::ops::{Deref, DerefMut};
 use core::ptr::null_mut;
 
 use crate::abi::layout as L;
+use crate::cxx::{operator_delete, operator_new};
 
 /// libstdc++'s `std::__cxx11::basic_string<char>`: the data pointer, the
 /// length, then 16 bytes that hold either the local (SSO) buffer or the heap
 /// capacity. The data is NUL-terminated.
 #[repr(C)]
-pub(crate) struct StdString {
+pub struct StdString {
     ptr: *mut u8,
     len: usize,
     /// The local buffer or the heap capacity: only some bytes are written
@@ -39,6 +41,74 @@ impl StdString {
         // SAFETY: `self` is a constructed string (the type's invariant), so
         // `ptr` points to `len` initialized bytes that live as long as it.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    /// The local buffer, which has room for 15 characters and the NUL.
+    ///
+    /// # Safety
+    /// `this` must be writable.
+    unsafe fn local_buf(this: *mut Self) -> *mut u8 {
+        // SAFETY: same contract.
+        unsafe { (&raw mut (*this).buf).cast() }
+    }
+
+    /// Constructs a string of `len` bytes, all zero. If they do not fit in the
+    /// string, they go in a new block with room for `heap_capacity`.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `heap_capacity` not less than `len`.
+    unsafe fn construct(this: *mut Self, len: usize, heap_capacity: usize) -> *mut u8 {
+        // SAFETY: same contract, so either buffer has room for the NUL too.
+        unsafe {
+            let ptr = if len <= L::StdString_local_capacity {
+                Self::local_buf(this)
+            } else {
+                let block = operator_new(heap_capacity + 1); // Throws
+                (&raw mut (*this).buf).cast::<usize>().write(heap_capacity);
+                block
+            };
+            ptr.write_bytes(0, len + 1);
+            (&raw mut (*this).ptr).write(ptr);
+            (&raw mut (*this).len).write(len);
+            ptr
+        }
+    }
+
+    /// `std::string(const char*, size_t)`: a heap buffer has no spare capacity.
+    ///
+    /// # Safety
+    /// `this` must be writable. The string must stay in place.
+    pub(crate) unsafe fn construct_from(this: *mut Self, bytes: &[u8]) {
+        // SAFETY: same contract. The new buffer has room for `bytes`.
+        unsafe {
+            let ptr = Self::construct(this, bytes.len(), bytes.len()); // Throws
+            ptr.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        }
+    }
+
+    /// `std::string s; s.resize(len);`: a heap buffer has at least double the
+    /// capacity of the local one.
+    ///
+    /// # Safety
+    /// `this` must be writable. The string must stay in place.
+    pub(crate) unsafe fn construct_resized<'a>(this: *mut Self, len: usize) -> &'a mut [u8] {
+        let capacity = len.max(2 * L::StdString_local_capacity);
+        // SAFETY: same contract. The buffer has `len` initialized bytes.
+        unsafe { core::slice::from_raw_parts_mut(Self::construct(this, len, capacity), len) } // Throws
+    }
+
+    /// `~basic_string()`.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract. The capacity is set when the buffer is not local.
+        unsafe {
+            let ptr = (*this).ptr;
+            if ptr != Self::local_buf(this) {
+                operator_delete(ptr, (&raw const (*this).buf).cast::<usize>().read() + 1);
+            }
+        }
     }
 }
 
@@ -114,5 +184,71 @@ impl<T> StdVec<T> {
         // SAFETY: the caller guarantees `end < cap`, so `end + 1` stays in
         // (or one past) the buffer.
         self.end = unsafe { self.end.add(1) };
+    }
+}
+
+/// A `std::vector<T>` that Rust owns: it frees its buffer when dropped. The elements
+/// need no destructor. It allocates as libstdc++ does, because the sequence of
+/// allocations can reach the file.
+pub(crate) struct LocalVec<T: Copy>(StdVec<T>);
+
+impl<T: Copy> LocalVec<T> {
+    pub(crate) const fn new() -> Self {
+        LocalVec(StdVec::EMPTY)
+    }
+
+    /// `push_back`: a full vector gets a new buffer of double the size.
+    pub(crate) fn push(&mut self, value: T) {
+        if self.0.is_full() {
+            let len = self.len();
+            let capacity = len + len.max(1);
+            // SAFETY: the new buffer has room for the old elements, which are `Copy`, and
+            // `operator new` aligns it for them.
+            let grown = unsafe {
+                const { assert!(align_of::<T>() <= 16) };
+                let begin = operator_new(capacity * size_of::<T>()).cast::<T>(); // Throws
+                begin.copy_from_nonoverlapping(self.as_ptr(), len);
+                StdVec::from_raw_parts(begin, begin.add(len), begin.add(capacity))
+            };
+            *self = LocalVec(grown); // frees the old buffer
+        }
+        // SAFETY: the vector is not full, so there is room for one more at its end.
+        unsafe {
+            self.0.end.write(value);
+            self.0.grow_by_one();
+        }
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        let last = *self.last()?;
+        self.0.end = self.0.end.wrapping_sub(1);
+        Some(last)
+    }
+
+    /// Gives up the ownership of the buffer.
+    pub(crate) fn into_inner(mut self) -> StdVec<T> {
+        core::mem::replace(&mut self.0, StdVec::EMPTY)
+    }
+}
+
+impl<T: Copy> Deref for LocalVec<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.0.as_slice()
+    }
+}
+
+impl<T: Copy> DerefMut for LocalVec<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.0.as_mut_slice()
+    }
+}
+
+impl<T: Copy> Drop for LocalVec<T> {
+    fn drop(&mut self) {
+        if !self.0.begin.is_null() {
+            // SAFETY: the buffer is from `operator new`, with this size.
+            unsafe { operator_delete(self.0.begin.cast(), self.0.capacity_bytes()) }
+        }
     }
 }

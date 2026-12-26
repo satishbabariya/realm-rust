@@ -2,86 +2,82 @@
 //! `TimestampFormatter(Config)` (C1 = C2), `format(time_t, long)` and
 //! `make_format_segments(const Config&)`.
 //!
-//! Layout (448 bytes): `bool m_utc_time` @0, `Precision m_precision` @4,
-//! `pair<string, const char*> m_format_segments` @8, `char m_buffer[64]` @48,
-//! `MemoryOutputStream m_out` @112. `m_out` is an `std::ostream` whose
-//! `MemoryOutputStreambuf m_streambuf` member sits right after the ostream
-//! vptr (@120, 64 bytes) and whose virtual `basic_ios` base follows (@184).
-//!
-//! The constructor builds `m_out` in place exactly as GCC inlines
-//! `MemoryOutputStream()`: `ios_base()` on the virtual base, the basic_ios
-//! fields zeroed, the construction vtable (ostream-in-MemoryOutputStream)
-//! installed, `basic_ios::init(&m_streambuf)`, the final vtables, the
-//! streambuf constructed (null pointers, `locale()`), then
-//! `imbue(locale::classic())` and `fill('0')`. The vtables, VTT and
-//! construction vtable are weak and first emitted by group.o (always linked),
-//! so they are referenced, not defined, here.
-//!
-//! `format` mirrors the inlined `util::put_time` (getloc copy, `use_facet`
-//! fast path for the standard `time_put<char>`, locale released, `strlen`,
-//! `widen(' ')`, `time_put::put`), the `'.' << setw(n) << value` fraction and
-//! the `!m_out` check that throws `std::runtime_error`.
+//! `format` mirrors the inlined `util::put_time` (getloc copy, `use_facet`, locale
+//! released, `strlen`, `widen(' ')`, `time_put::put`), the `'.' << setw(n) << value`
+//! fraction and the `!m_out` check that throws `std::runtime_error`.
 
 #![allow(clashing_extern_declarations)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+use core::mem::{offset_of, MaybeUninit};
+use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::cxx::PendingException;
+use crate::libstdcxx::StdString;
+use crate::memory_output_stream::{Locale, MemoryOutputStream, Streambuf};
 use crate::time::{util_gmtime, util_localtime};
+use crate::to_string::insert_char;
+use crate::types::StringView;
+use crate::utilities::Tm;
 
-const M_UTC_TIME: usize = 0;
-const M_PRECISION: usize = 4;
-const M_SEGMENTS: usize = 8;
-const M_SEGMENTS_SECOND: usize = M_SEGMENTS + L::StdString_SIZE;
-const M_BUFFER: usize = 48;
-const M_BUFFER_LEN: usize = 64;
-const M_OUT: usize = M_BUFFER + M_BUFFER_LEN;
-const M_STREAMBUF: usize = M_OUT + 8;
-const M_IOS: usize = M_STREAMBUF + L::MemoryOutputStreambuf_SIZE;
+const BUFFER_SIZE: usize = 64;
 
-// libstdc++ basic_ios fields after ios_base.
-const IOS_TIE: usize = L::StdIosBase_SIZE;
-const IOS_STREAMBUF: usize = L::StdIosBase_SIZE + 16;
-// ios_base::_M_ios_locale (the locale getloc() copies).
-const IOS_LOCALE: usize = 208;
-// basic_streambuf: vptr, eback, gptr, egptr, pbase, pptr, epptr, locale.
-const SB_PBASE: usize = 32;
-const SB_PPTR: usize = 40;
-const SB_EPPTR: usize = 48;
-const SB_LOCALE: usize = 56;
-// locale::_Impl: refcount, _M_facets, _M_facets_size.
-const LOCALE_IMPL_FACETS: usize = 8;
-const LOCALE_IMPL_FACETS_SIZE: usize = 16;
+/// `enum class Precision`, as C++ stores it.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct Precision(i32);
 
-const _: () = assert!(
-    L::TimestampFormatter_SIZE == M_IOS + L::StdBasicIos_SIZE
-        && L::MemoryOutputStream_SIZE == 8 + L::MemoryOutputStreambuf_SIZE + L::StdBasicIos_SIZE
-        && L::TimestampFormatterConfig_SIZE == 16
-        && L::BasicIos_M_fill == L::StdIosBase_SIZE + 8
-        && L::BasicIos_M_fill_init == L::BasicIos_M_fill + 1
-        && L::BasicIos_M_ctype == L::StdIosBase_SIZE + 24
-        && L::StdBasicIos_SIZE == L::StdIosBase_SIZE + 48
-        && L::IosBase_vs_BasicIos == 0
-        && L::StdTm_SIZE == 56
-);
+impl Precision {
+    /// The number of digits and what one unit of the last one is in nanoseconds.
+    fn digits(self) -> Option<(i64, i64)> {
+        match self.0 {
+            1 => Some((3, 1_000_000)),
+            2 => Some((6, 1_000)),
+            3 => Some((9, 1)),
+            _ => None,
+        }
+    }
+}
+
+/// `std::pair<std::string, const char*>`: the format up to and including its first
+/// `%S` or `%T`, and the rest. The fraction goes between them.
+#[repr(C)]
+pub(crate) struct Segments {
+    first: StdString,
+    second: *const c_char,
+}
+
+/// A C++ `TimestampFormatter`.
+#[repr(C)]
+pub struct TimestampFormatter {
+    utc_time: bool,
+    precision: Precision,
+    segments: Segments,
+    buffer: [u8; BUFFER_SIZE],
+    out: MemoryOutputStream,
+}
+const _: () = assert!(size_of::<TimestampFormatter>() == L::TimestampFormatter_SIZE);
+const _: () = assert!(offset_of!(TimestampFormatter, precision) == 4);
+const _: () = assert!(offset_of!(TimestampFormatter, segments) == 8);
+const _: () = assert!(offset_of!(TimestampFormatter, buffer) == 48);
+const _: () = assert!(offset_of!(TimestampFormatter, out) == 112);
+
+/// A C++ `TimestampFormatter::Config`. It is passed in two registers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Config {
+    utc_time: bool,
+    precision: Precision,
+    format: *const c_char,
+}
+const _: () = assert!(size_of::<Config>() == L::TimestampFormatterConfig_SIZE);
 
 extern "C" {
-    #[link_name = "_ZTCN5realm4util18MemoryOutputStreamE0_So"]
-    static CV_OSTREAM_IN_MOS: [u8; 0];
-    #[link_name = "_ZTVN5realm4util18MemoryOutputStreamE"]
-    static VT_MOS: [u8; 0];
-    #[link_name = "_ZTVN5realm4util21MemoryOutputStreambufE"]
-    static VT_MOSB: [u8; 0];
-    #[link_name = "_ZTVSt15basic_streambufIcSt11char_traitsIcEE"]
-    static VT_BASIC_STREAMBUF: [u8; 0];
-    #[link_name = "_ZNKSt6locale2id5_M_idEv"]
-    fn locale_id_m_id(id: *const u8) -> usize;
-    #[link_name = "_ZNSt8time_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEE2idE"]
-    static TIME_PUT_ID: u8;
     #[link_name = "_ZNSt6localeD1Ev"]
     fn locale_d1(l: *mut u8);
-    #[link_name = "_ZNSt6locale7classicEv"]
-    fn locale_classic() -> *const u8;
-    fn strlen(s: *const u8) -> usize;
     #[link_name = "_ZNSt13runtime_errorD1Ev"]
     fn runtime_error_d1(p: *mut u8);
     #[link_name = "_ZTISt13runtime_error"]
@@ -89,30 +85,19 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt8ios_baseC2Ev"]
-    fn ios_base_c2(this: *mut u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E"]
-    fn basic_ios_init(this: *mut u8, sb: *mut u8);
-    #[link_name = "_ZNSt6localeC1Ev"]
-    fn locale_c1(l: *mut u8);
     #[link_name = "_ZNSt6localeC1ERKS_"]
     fn locale_copy(l: *mut u8, other: *const u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
-    fn basic_ios_imbue(ret: *mut u8, this: *mut u8, loc: *const u8) -> *mut u8;
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
-    fn ios_clear(ios: *mut u8, state: i32);
-    #[link_name = "_ZNKSt5ctypeIcE13_M_widen_initEv"]
-    fn ctype_widen_init(ct: *const u8);
-    #[link_name = "_ZSt16__throw_bad_castv"]
-    fn throw_bad_cast() -> !;
+    #[link_name = "_ZSt9use_facetISt8time_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEEERKT_RKSt6locale"]
+    fn use_facet_time_put(l: *const u8) -> *const u8;
+    #[link_name = "_ZNKSt9basic_iosIcSt11char_traitsIcEE5widenEc"]
+    fn basic_ios_widen(ios: *const u8, c: i32) -> i8;
     #[link_name = "_ZNKSt8time_putIcSt19ostreambuf_iteratorIcSt11char_traitsIcEEE3putES3_RSt8ios_basecPK2tmPKcSB_"]
     fn time_put_put(
         this: *const u8,
-        sb: *mut u8,
-        failed: u64,
+        out: OstreambufIterator,
         io: *mut u8,
         fill: i32,
-        tm: *const u8,
+        tm: &Tm,
         beg: *const u8,
         end: *const u8,
     ) -> OstreambufIterator;
@@ -122,212 +107,167 @@ extern "C-unwind" {
     fn runtime_error_ctor(p: *mut u8, what: *const u8);
 }
 
-/// `std::ostreambuf_iterator<char>`: `_M_sbuf`, `_M_failed` (16 bytes,
-/// trivially copyable: passed in two registers, returned in RAX:RDX).
+/// `std::ostreambuf_iterator<char>`, which is passed and returned in two registers.
 #[repr(C)]
 pub struct OstreambufIterator {
-    sbuf: *mut u8,
+    sbuf: *mut Streambuf,
     failed: u64,
 }
 
-#[inline]
-unsafe fn at<T>(base: *mut u8, off: usize) -> *mut T {
-    base.add(off) as *mut T
-}
-
-/// `basic_ios::widen(c)` / the first-use part of `fill()`.
-unsafe fn ctype_of(ios: *mut u8) -> *const u8 {
-    let ct = *at::<*const u8>(ios, L::BasicIos_M_ctype);
-    if ct.is_null() {
-        throw_bad_cast();
-    }
-    ct
-}
-
-unsafe fn widen(ios: *mut u8, c: u8) -> u8 {
-    let ct = ctype_of(ios);
-    if *ct.add(L::CtypeChar_M_widen_ok) != 0 {
-        // _M_widen[256] follows _M_widen_ok.
-        return *ct.add(L::CtypeChar_M_widen_ok + 1 + c as usize);
-    }
-    ctype_widen_init(ct);
-    let vt = *(ct as *const *const u8);
-    let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-    if f as *const () == crate::global_key::do_widen_addr() {
-        c
-    } else {
-        f(ct, c as i32) as u8
-    }
-}
-
-/// `basic_ios::fill(c)`: initialises the fill with `widen(' ')` first.
-unsafe fn set_fill(ios: *mut u8, c: u8) {
-    if *ios.add(L::BasicIos_M_fill_init) == 0 {
-        let ct = ctype_of(ios);
-        if *ct.add(L::CtypeChar_M_widen_ok) == 0 {
-            ctype_widen_init(ct);
-            let vt = *(ct as *const *const u8);
-            let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-            if f as *const () != crate::global_key::do_widen_addr() {
-                f(ct, b' ' as i32);
+/// The length of the first segment of `format`, or `None` if it has no seconds.
+fn first_segment(format: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < format.len() {
+        if format[i] == b'%' {
+            i += 1;
+            if matches!(format.get(i), Some(b'S' | b'T')) {
+                return Some(i + 1);
             }
         }
-        *ios.add(L::BasicIos_M_fill_init) = 1;
+        i += 1;
     }
-    *ios.add(L::BasicIos_M_fill) = c;
+    None
 }
 
-#[inline(always)]
-unsafe fn ios_of(os: *mut u8) -> *mut u8 {
-    let vptr = *(os as *const *const isize);
-    os.offset(*vptr.offset(-3))
-}
-
-/// `make_format_segments(config)` into `ret` (pair<string, const char*>).
-unsafe fn segments(ret: *mut u8, format: *const u8) {
-    let mut i = format;
-    loop {
-        let mut ch = *i;
-        i = i.add(1);
-        if ch == b'%' {
-            ch = *i;
-            i = i.add(1);
-            if ch == b'S' || ch == b'T' {
-                break;
-            }
-        }
-        if ch == 0 {
-            crate::unicode::std_string_from_bytes(ret, b"");
-            *at::<*const u8>(ret, L::StdString_SIZE) = format;
-            return;
-        }
+/// # Safety
+/// `ret` must be writable, and `format` a C string that outlives it.
+unsafe fn construct_segments(ret: *mut Segments, format: *const c_char) {
+    // SAFETY: same contract.
+    let bytes = unsafe { CStr::from_ptr(format) }.to_bytes();
+    let len = first_segment(bytes).unwrap_or(0);
+    // SAFETY: same contract.
+    unsafe {
+        StdString::construct_from(&raw mut (*ret).first, &bytes[..len]); // Throws
+        (&raw mut (*ret).second).write(format.add(len));
     }
-    let n = i.offset_from(format) as usize;
-    crate::unicode::std_string_from_bytes(ret, core::slice::from_raw_parts(format, n));
-    *at::<*const u8>(ret, L::StdString_SIZE) = i;
 }
 
+/// `static auto TimestampFormatter::make_format_segments(const Config&)` (sret).
+///
+/// # Safety
+/// `ret` must be writable, and the format a C string that outlives it.
 #[export_name = "_ZN5realm4util18TimestampFormatter20make_format_segmentsB5cxx11ERKNS1_6ConfigE"]
-pub unsafe extern "C-unwind" fn make_format_segments(ret: *mut u8, config: *const u8) -> *mut u8 {
-    segments(ret, *(config.add(8) as *const *const u8));
+pub(crate) unsafe extern "C-unwind" fn make_format_segments(ret: *mut Segments, config: &Config) -> *mut Segments {
+    // SAFETY: same contract.
+    unsafe { construct_segments(ret, config.format) }; // Throws
     ret
 }
 
-unsafe fn ctor(this: *mut u8, utc_and_precision: u64, format: *const u8) {
-    *at::<u8>(this, M_UTC_TIME) = utc_and_precision as u8;
-    *at::<i32>(this, M_PRECISION) = (utc_and_precision >> 32) as i32;
-    segments(this.add(M_SEGMENTS), format);
+impl TimestampFormatter {
+    /// The constructor.
+    ///
+    /// # Safety
+    /// `this` must be writable, and the format a C string that outlives it. The
+    /// formatter must stay in place.
+    pub(crate) unsafe fn construct(this: *mut Self, config: Config) {
+        // SAFETY: same contract.
+        unsafe {
+            (&raw mut (*this).utc_time).write(config.utc_time);
+            (&raw mut (*this).precision).write(config.precision);
+            construct_segments(&raw mut (*this).segments, config.format); // Throws
+            MemoryOutputStream::construct(&raw mut (*this).out); // Throws
+            (*this).out.imbue_classic(b'0'); // Throws
+        }
+    }
 
-    // MemoryOutputStream(): virtual base first.
-    let ios = this.add(M_IOS);
-    let os = this.add(M_OUT);
-    let sb = this.add(M_STREAMBUF);
-    ios_base_c2(ios);
-    *at::<u16>(ios, L::BasicIos_M_fill) = 0;
-    *at::<usize>(ios, IOS_TIE) = 0;
-    let cv = (&raw const CV_OSTREAM_IN_MOS).cast::<u8>();
-    *at::<*const u8>(os, 0) = cv.add(24);
-    *at::<*const u8>(ios, 0) = cv.add(64);
-    core::ptr::write_bytes(ios.add(IOS_STREAMBUF), 0, 32);
-    basic_ios_init(ios, sb);
-    let vt = (&raw const VT_MOS).cast::<u8>();
-    *at::<*const u8>(ios, 0) = vt.add(64);
-    *at::<*const u8>(os, 0) = vt.add(24);
-    // m_streambuf: basic_streambuf() then MemoryOutputStreambuf's vptr.
-    *at::<*const u8>(sb, 0) = (&raw const VT_BASIC_STREAMBUF).cast::<u8>().add(16);
-    core::ptr::write_bytes(sb.add(8), 0, 48);
-    locale_c1(sb.add(SB_LOCALE));
-    *at::<*const u8>(sb, 0) = (&raw const VT_MOSB).cast::<u8>().add(16);
-
-    // m_out.imbue(std::locale::classic()); m_out.fill('0');
-    let classic = locale_classic();
-    let mut old = [0u64; 1];
-    basic_ios_imbue(old.as_mut_ptr().cast(), ios, classic);
-    locale_d1(old.as_mut_ptr().cast());
-    set_fill(ios, b'0');
+    /// The destructor.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe {
+            MemoryOutputStream::destroy(&raw mut (*this).out);
+            StdString::destroy(&raw mut (*this).segments.first);
+        }
+    }
 }
 
+/// The base object constructor.
+///
+/// # Safety
+/// As for [`TimestampFormatter::construct`].
 #[export_name = "_ZN5realm4util18TimestampFormatterC2ENS1_6ConfigE"]
-pub unsafe extern "C-unwind" fn timestamp_formatter_c2(this: *mut u8, a: u64, format: *const u8) {
-    ctor(this, a, format)
+pub unsafe extern "C-unwind" fn timestamp_formatter_c2(this: *mut TimestampFormatter, config: Config) {
+    // SAFETY: same contract.
+    unsafe { TimestampFormatter::construct(this, config) } // Throws
 }
 
+/// The complete object constructor, which is the same.
+///
+/// # Safety
+/// As for [`TimestampFormatter::construct`].
 #[export_name = "_ZN5realm4util18TimestampFormatterC1ENS1_6ConfigE"]
-pub unsafe extern "C-unwind" fn timestamp_formatter_c1(this: *mut u8, a: u64, format: *const u8) {
-    ctor(this, a, format)
+pub unsafe extern "C-unwind" fn timestamp_formatter_c1(this: *mut TimestampFormatter, config: Config) {
+    // SAFETY: same contract.
+    unsafe { TimestampFormatter::construct(this, config) } // Throws
 }
 
-/// The inlined `util::put_time(m_out, tm, format)`.
-unsafe fn put_time(os: *mut u8, tm: *const u8, format: *const u8) {
-    let ios = ios_of(os);
-    // use_facet<time_put<char>>(out.getloc())
-    let mut loc = [0u64; 1];
-    let loc = loc.as_mut_ptr().cast::<u8>();
-    locale_copy(loc, ios.add(IOS_LOCALE));
-    let idx = locale_id_m_id(&raw const TIME_PUT_ID);
-    let imp = *(loc as *const *const u8);
-    let facets = *(imp.add(LOCALE_IMPL_FACETS) as *const *const *const u8);
-    let nfacets = *(imp.add(LOCALE_IMPL_FACETS_SIZE) as *const usize);
-    if idx >= nfacets || (*facets.add(idx)).is_null() {
-        throw_bad_cast();
+/// The inlined `util::put_time(out, tm, format)`.
+fn put_time(out: &mut MemoryOutputStream, tm: &Tm, format: &[u8]) {
+    let ios = out.ios();
+    let mut locale = Locale(null_mut());
+    let range = format.as_ptr_range();
+    // SAFETY: the stream is constructed. `locale` is a copy that is destroyed once; the
+    // stream's own locale keeps the facet. `range` is a readable format.
+    unsafe {
+        let locale = (&raw mut locale).cast();
+        locale_copy(locale, (&raw const ios.locale).cast());
+        let facet = use_facet_time_put(locale); // Throws
+        locale_d1(locale);
+        let sbuf = ios.streambuf();
+        let begin = OstreambufIterator { sbuf, failed: u64::from(sbuf.is_null()) };
+        let ios = (&raw mut *ios).cast();
+        let fill = basic_ios_widen(ios, i32::from(b' ')); // Throws
+        time_put_put(facet, begin, ios, i32::from(fill), tm, range.start, range.end); // Throws
     }
-    let facet = *facets.add(idx);
-    locale_d1(loc);
-    let end = format.add(strlen(format));
-    let fill = widen(ios, b' ');
-    let sbuf = *at::<*mut u8>(ios, IOS_STREAMBUF);
-    let _ = time_put_put(facet, sbuf, (sbuf.is_null()) as u64, ios, fill as i8 as i32, tm, format, end);
 }
 
-/// libstdc++ `operator<<(ostream&, char)`.
-unsafe fn insert_char(os: *mut u8, c: u8) {
-    crate::to_string::insert_char(os, c);
-}
-
-/// `std::string_view` returned in RAX (length) / RDX (pointer).
-#[repr(C)]
-pub struct StringView {
-    pub(crate) len: usize,
-    pub(crate) ptr: *const u8,
-}
-
-#[export_name = "_ZN5realm4util18TimestampFormatter6formatEll"]
-pub unsafe extern "C-unwind" fn format(this: *mut u8, time: i64, nanoseconds: i64) -> StringView {
-    let mut tm = [0u64; L::StdTm_SIZE / 8];
-    let tm = tm.as_mut_ptr().cast::<u8>();
-    if *at::<u8>(this, M_UTC_TIME) != 0 {
-        util_gmtime(tm.cast(), time);
-    } else {
-        util_localtime(tm.cast(), time);
-    }
-    // m_out.set_buffer(m_buffer, m_buffer + 64): setp, then clear().
-    let os = this.add(M_OUT);
-    let sb = this.add(M_STREAMBUF);
-    let buf = this.add(M_BUFFER);
-    *at::<*mut u8>(sb, SB_PBASE) = buf;
-    *at::<*mut u8>(sb, SB_PPTR) = buf;
-    *at::<*mut u8>(sb, SB_EPPTR) = buf.add(M_BUFFER_LEN);
-    ios_clear(ios_of(os), 0);
-    let first = *at::<*const u8>(this, M_SEGMENTS + L::StdString_ptr);
-    put_time(os, tm, first);
-    let (width, div) = match *at::<i32>(this, M_PRECISION) {
-        1 => (3, 1_000_000),
-        2 => (6, 1_000),
-        3 => (9, 1),
-        _ => (0, 0),
-    };
-    if width != 0 {
-        insert_char(os, b'.');
-        *at::<i64>(ios_of(os), L::IosBase_M_width) = width;
-        ostream_insert_long(os, nanoseconds / div);
-    }
-    put_time(os, tm, *at::<*const u8>(this, M_SEGMENTS_SECOND));
-    let state = *at::<i32>(ios_of(os), L::IosBase_M_streambuf_state);
-    if state & L::IosBase_failbit_badbit != 0 {
+#[cold]
+fn throw_format_failed() -> ! {
+    // SAFETY: the storage has the size of the exception that is built in it, and the
+    // typeinfo and destructor are those of its class.
+    unsafe {
         let e = PendingException::new(L::StdRuntimeError_SIZE);
-        runtime_error_ctor(e.ptr(), c"Failed to format timestamp".as_ptr().cast());
-        e.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1);
+        runtime_error_ctor(e.ptr(), c"Failed to format timestamp".as_ptr().cast()); // Throws
+        e.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1)
     }
-    let len = (*at::<*mut u8>(sb, SB_PPTR)).offset_from(*at::<*mut u8>(sb, SB_PBASE)) as usize;
-    StringView { len, ptr: buf }
+}
+
+/// `std::string_view TimestampFormatter::format(std::time_t, long)`. The result is in
+/// the formatter's buffer.
+///
+/// # Safety
+/// `this` must be constructed, and its format must still exist.
+#[export_name = "_ZN5realm4util18TimestampFormatter6formatEll"]
+pub unsafe extern "C-unwind" fn format(this: &mut TimestampFormatter, time: i64, nanoseconds: i64) -> StringView {
+    let mut tm = MaybeUninit::<Tm>::uninit();
+    // SAFETY: both write all of `tm` or throw.
+    let tm = unsafe {
+        if this.utc_time {
+            util_gmtime(tm.as_mut_ptr(), time); // Throws
+        } else {
+            util_localtime(tm.as_mut_ptr(), time); // Throws
+        }
+        tm.assume_init()
+    };
+    let buffer = this.buffer.as_mut_ptr();
+    let out = &mut this.out;
+    // SAFETY: the buffer is part of the formatter, as is the stream.
+    unsafe { out.set_buffer(buffer, BUFFER_SIZE) }; // Throws
+    put_time(out, &tm, this.segments.first.as_bytes()); // Throws
+    if let Some((width, unit)) = this.precision.digits() {
+        // SAFETY: the stream is constructed.
+        unsafe {
+            insert_char(out.as_ostream(), b'.'); // Throws
+            out.ios().set_width(width);
+            ostream_insert_long(out.as_ostream(), nanoseconds / unit); // Throws
+        }
+    }
+    // SAFETY: the second segment is the end of the format, which is a C string.
+    put_time(out, &tm, unsafe { CStr::from_ptr(this.segments.second) }.to_bytes()); // Throws
+    if out.ios().fail() {
+        throw_format_failed();
+    }
+    StringView { len: out.size(), data: buffer }
 }

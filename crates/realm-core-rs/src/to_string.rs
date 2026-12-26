@@ -60,7 +60,7 @@ extern "C-unwind" {
     pub(crate) fn ostringstream_str(ret: *mut u8, this: *const u8);
 
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
-    fn ios_imbue(ret: *mut u8, ios: *mut u8, loc: *const u8);
+    fn ios_imbue(ret: *mut u8, ios: *mut u8, loc: *const u8) -> *mut u8;
     #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
     fn ios_clear(ios: *mut u8, state: i32);
 }

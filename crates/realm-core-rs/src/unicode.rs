@@ -14,26 +14,17 @@
 //!   promise to extend sub-int arguments, but rustc's `u8`/`bool` parameters
 //!   assume that it does.
 
-use crate::cxx::operator_new;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
-use crate::string_data::matchlike_ins;
+use crate::cxx::StdStringObj;
+use crate::libstdcxx::StdString;
+use crate::serializer::s_bytes;
+use crate::string_data::like;
 pub use crate::types::StringData;
 pub use crate::types::StringData as StringDataV;
 
-impl StringData {
-    #[inline(always)]
-    fn substr(&self, i: usize, n: usize) -> StringData {
-        StringData { data: self.data.wrapping_add(i), size: n }
-    }
-}
-
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, size: usize);
-    fn strlen(s: *const u8) -> usize;
-}
-
-// clang-format off
 static LENGTHS: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -48,243 +39,217 @@ pub extern "C" fn sequence_length(lead: i32) -> usize {
 }
 
 /// `uint32_t realm::utf8value(const char* character)`. Like the C++, it does not
-/// check for invalid UTF-8 and may read past the end of the string.
+/// check for invalid UTF-8.
+///
+/// # Safety
+/// The bytes that the first one asks for must be readable at `character`, even if the
+/// string ends before.
 #[export_name = "_ZN5realm9utf8valueEPKc"]
 pub unsafe extern "C" fn utf8value(character: *const u8) -> u32 {
-    let c = character;
-    let len = LENGTHS[*c as usize] as usize;
-    let mut res: u32 = *c as u32;
-    if len == 1 {
-        return res;
+    // SAFETY: same contract.
+    let bytes = unsafe { core::slice::from_raw_parts(character, LENGTHS[*character as usize] as usize) };
+    match bytes {
+        [c] => u32::from(*c),
+        _ => {
+            let first = u32::from(bytes[0]) & (0x3f >> (bytes.len() - 1));
+            bytes[1..].iter().fold(first, |res, b| (res << 6) | (u32::from(*b) & 0x3f))
+        }
     }
-    res &= 0x3f >> (len - 1);
-    for i in 1..len {
-        res = (res << 6) | (*c.add(i) as u32 & 0x3f);
-    }
-    res
 }
 
-/// `equal_sequence(const char*& begin, const char* end, const char* begin2)`
-/// (external linkage in the C++, but not declared in any header and unreferenced
-/// outside unicode.cpp, so it is not exported).
-#[inline(always)]
-unsafe fn equal_sequence(begin: &mut *const u8, end: *const u8, begin2: *const u8) -> bool {
-    let b = *begin;
-    if *b != *begin2 {
-        return false;
-    }
-    let mut i: usize = 1;
-    if (*b & 0x80) != 0 {
+/// `equal_sequence(const char*& begin, const char* end, const char* begin2)`: the
+/// length of the first character of `a` if `b` starts with it too.
+fn equal_sequence(a: &[u8], b: &[u8]) -> Option<usize> {
+    let mut len = 1;
+    if a[0] & 0x80 != 0 {
         // All following bytes matching '10xxxxxx' are part of this character.
-        while b.add(i) != end {
-            if (*b.add(i) & (0x80 + 0x40)) != 0x80 {
-                break;
-            }
-            if *b.add(i) != *begin2.add(i) {
-                return false;
-            }
-            i += 1;
-        }
+        len += a[1..].iter().take_while(|&&c| c & 0xc0 == 0x80).count();
     }
-    *begin = b.add(i);
-    true
+    (a[..len] == b[..len]).then_some(len)
 }
 
-/// The non-Windows body of `case_map(StringData, bool)`, writing into `result`,
-/// a buffer of `source.size` bytes. Returns false where the C++ returns `{}`.
-/// Each UTF-8 character keeps its byte length: only ASCII and some Latin-1
-/// supplement letters (2-byte sequences) are mapped. 3- and 4-byte sequences
-/// are copied after their continuation bytes are checked.
-unsafe fn case_map_into(source: StringData, upper: bool, result: *mut u8) -> bool {
-    let sz = source.size;
-    let mut i: usize = 0;
-    while i < sz {
-        let mut c: u8 = source.at(i);
-        let int_val: u32 = c as u32; // traits::to_int_type(char) is (unsigned char)
-
-        // `copy_bytes(n)` lambda; mirrors its in-place advance of `i` and `c`.
-        macro_rules! copy_bytes {
-            ($n:expr) => {{
-                let n: usize = $n;
-                if i + n > sz {
-                    false
-                } else {
-                    let mut ok = true;
-                    for _j in 1..n {
-                        *result.add(i) = c;
-                        i += 1;
-                        c = source.at(i);
-                        if (c & 0xC0) != 0x80 {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    ok
-                }
-            }};
-        }
-
-        if int_val < 0x80 {
-            // ASCII
-            if upper && (b'a'..=b'z').contains(&c) {
-                c -= 0x20;
-            } else if !upper && (b'A'..=b'Z').contains(&c) {
-                c += 0x20;
-            }
-        } else if (int_val & 0xE0) == 0xc0 {
-            // 2 byte utf-8
-            if i + 2 > sz {
-                return false;
-            }
-            c = source.at(i + 1);
-            if (c & 0xC0) != 0x80 {
-                return false;
-            }
-            let mut u: u32 = ((int_val << 6) + (c as u32 & 0x3F)) & 0x7FF;
-            // Some Latin-1 supplement characters
-            if upper && (0xE0..=0xFE).contains(&u) && u != 0xF7 {
-                u -= 0x20;
-            } else if !upper && (0xC0..=0xDE).contains(&u) && u != 0xD7 {
-                u += 0x20;
-            }
-            *result.add(i) = ((u >> 6) | 0xC0) as u8;
-            i += 1;
-            c = ((u & 0x3f) | 0x80) as u8;
-        } else if (int_val & 0xF0) == 0xE0 {
-            // 3 byte utf-8
-            if !copy_bytes!(3) {
-                return false;
-            }
-        } else if (int_val & 0xF8) == 0xF0 {
-            // 4 byte utf-8
-            if !copy_bytes!(4) {
-                return false;
-            }
-        } else {
+/// The non-Windows body of `case_map(StringData, bool)`. `result` is as long as
+/// `source`. Returns false where the C++ returns `{}`. Each UTF-8 character keeps
+/// its byte length: only ASCII and some Latin-1 supplement letters (2-byte
+/// sequences) are mapped. 3- and 4-byte sequences are copied after their
+/// continuation bytes are checked.
+fn case_map_into(source: &[u8], upper: bool, result: &mut [u8]) -> bool {
+    let mut i = 0;
+    while let Some(&c) = source.get(i) {
+        let len = match c {
+            _ if c < 0x80 => 1,
+            _ if c & 0xE0 == 0xC0 => 2,
+            _ if c & 0xF0 == 0xE0 => 3,
+            _ if c & 0xF8 == 0xF0 => 4,
+            _ => return false,
+        };
+        let Some(char) = source.get(i..i + len) else { return false };
+        if char[1..].iter().any(|b| b & 0xC0 != 0x80) {
             return false;
         }
-        *result.add(i) = c;
-        i += 1;
+        let out = &mut result[i..i + len];
+        match *char {
+            [c] if upper => out[0] = c.to_ascii_uppercase(),
+            [c] => out[0] = c.to_ascii_lowercase(),
+            [c0, c1] => {
+                let mut u = u32::from(c0 & 0x1F) << 6 | u32::from(c1 & 0x3F);
+                // Some Latin-1 supplement characters
+                if upper && (0xE0..=0xFE).contains(&u) && u != 0xF7 {
+                    u -= 0x20;
+                } else if !upper && (0xC0..=0xDE).contains(&u) && u != 0xD7 {
+                    u += 0x20;
+                }
+                out.copy_from_slice(&[(u >> 6) as u8 | 0xC0, (u & 0x3F) as u8 | 0x80]);
+            }
+            _ => out.copy_from_slice(char),
+        }
+        i += len;
     }
     true
 }
 
-/// `std::string s; s.resize(n);` on the uninitialized 32 bytes at `s` (libstdc++).
-/// Returns the data pointer. The heap behaviour matches the C++ on purpose:
-/// `_M_create` doubles the SSO capacity (15 → 30) when `n` falls in (15, 30), and
-/// the buffer comes from `operator new(cap + 1)`. The heap matters because
-/// `Array::do_write_deep` builds nodes in malloc'd memory at compaction and copies
-/// their padding to the file, so the allocation sequence can reach the bytes.
+/// `std::string s; s.resize(n);` at `s`. Returns the data pointer. The heap
+/// behaviour matches the C++ on purpose: `Array::do_write_deep` builds nodes in
+/// malloc'd memory at compaction and copies their padding to the file, so the
+/// allocation sequence can reach the bytes.
+///
+/// # Safety
+/// `s` must be writable for a `std::string`, which must stay in place.
 pub(crate) unsafe fn std_string_init_resized(s: *mut u8, n: usize) -> *mut u8 {
-    let local = s.add(L::StdString_local_buf);
-    let p: *mut u8 = if n <= L::StdString_local_capacity {
-        local
-    } else {
-        let old = L::StdString_local_capacity;
-        let cap = if n < 2 * old { 2 * old } else { n };
-        let p = operator_new(cap + 1);
-        (s.add(L::StdString_heap_capacity) as *mut usize).write(cap);
-        p
-    };
-    core::ptr::write_bytes(p, 0, n + 1);
-    (s.add(L::StdString_ptr) as *mut *mut u8).write(p);
-    (s.add(L::StdString_len) as *mut usize).write(n);
-    p
+    // SAFETY: same contract.
+    unsafe { StdString::construct_resized(s.cast(), n) }.as_mut_ptr() // Throws
 }
 
-/// `std::string(const char* p, size_t n)` on the uninitialized 32 bytes at `s`
-/// (libstdc++ `_M_construct`). A heap buffer gets capacity exactly `n`: there
-/// is no SSO doubling here, because `_M_create` sees an old capacity of 0.
+/// `std::string(const char* p, size_t n)` at `s`.
+///
+/// # Safety
+/// `s` must be writable for a `std::string`, which must stay in place.
 pub(crate) unsafe fn std_string_from_bytes(s: *mut u8, bytes: &[u8]) {
-    let n = bytes.len();
-    let p: *mut u8 = if n <= L::StdString_local_capacity {
-        s.add(L::StdString_local_buf)
-    } else {
-        let p = operator_new(n + 1);
-        (s.add(L::StdString_heap_capacity) as *mut usize).write(n);
-        p
-    };
-    core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, n);
-    *p.add(n) = 0;
-    (s.add(L::StdString_ptr) as *mut *mut u8).write(p);
-    (s.add(L::StdString_len) as *mut usize).write(n);
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(s.cast(), bytes) } // Throws
 }
 
-/// `std::string` constructed from `""` (SSO, no allocation).
-unsafe fn std_string_init_empty(s: *mut u8) {
-    let local = s.add(L::StdString_local_buf);
-    *local = 0;
-    (s.add(L::StdString_ptr) as *mut *mut u8).write(local);
-    (s.add(L::StdString_len) as *mut usize).write(0);
-}
-
-/// `std::string::~basic_string()` (`_M_dispose`: sized delete of a heap buffer).
+/// `std::string::~basic_string()`.
+///
+/// # Safety
+/// `s` must be a constructed `std::string` that is not used again.
 pub(crate) unsafe fn std_string_dispose(s: *mut u8) {
-    let p = *(s.add(L::StdString_ptr) as *const *mut u8);
-    if p != s.add(L::StdString_local_buf) {
-        let cap = *(s.add(L::StdString_heap_capacity) as *const usize);
-        operator_delete(p, cap + 1);
-    }
+    // SAFETY: same contract.
+    unsafe { StdString::destroy(s.cast()) }
 }
 
 /// The body of `case_map(source, upper)` building its `std::string result`
 /// at `s`. On failure the string is destroyed (as the C++ local is) and
 /// false is returned; `s` is then uninitialized again.
+///
+/// # Safety
+/// `s` must be writable for a `std::string`, and `source` readable.
 unsafe fn case_map_string(s: *mut u8, source: StringData, upper: bool) -> bool {
-    let p = std_string_init_resized(s, source.size);
-    if case_map_into(source, upper, p) {
-        true
-    } else {
-        std_string_dispose(s);
-        false
+    let s = s.cast::<StdString>();
+    // SAFETY: same contract. The string is not used after it is destroyed.
+    unsafe {
+        let result = StdString::construct_resized(s, source.size);
+        let ok = case_map_into(source.as_bytes().unwrap_or_default(), upper, result);
+        if !ok {
+            StdString::destroy(s);
+        }
+        ok
     }
 }
 
 /// `util::Optional<std::string> realm::case_map(StringData source, bool upper)`
+///
+/// # Safety
+/// `out` must be writable for the result, and `source` readable.
 #[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEb"]
 pub unsafe extern "C" fn case_map(out: *mut u8, source: StringData, upper: i32) -> *mut u8 {
-    // The C++ builds a local string and move-constructs the optional from it:
-    // a heap buffer is handed over, so building it in place allocates the same.
-    let ok = case_map_string(out, source, upper as u8 != 0);
-    *out.add(L::OptionalStdString_engaged) = ok as u8;
+    // SAFETY: same contract. The C++ builds a local string and move-constructs the
+    // optional from it: a heap buffer is handed over, so building it in place
+    // allocates the same.
+    unsafe {
+        let ok = case_map_string(out, source, upper as u8 != 0);
+        out.add(L::OptionalStdString_engaged).cast::<bool>().write(ok);
+    }
     out
 }
 
 /// `std::string realm::case_map(StringData source, bool upper, IgnoreErrorsTag)`
 /// — `case_map(source, upper).value_or("")`.
+///
+/// # Safety
+/// `out` must be writable for the result, and `source` readable.
 #[export_name = "_ZN5realm8case_mapB5cxx11ENS_10StringDataEbNS_15IgnoreErrorsTagE"]
 pub unsafe extern "C" fn case_map_ignore_errors(out: *mut u8, source: StringData, upper: i32, _tag: i32) -> *mut u8 {
-    if !case_map_string(out, source, upper as u8 != 0) {
-        std_string_init_empty(out);
+    // SAFETY: same contract.
+    unsafe {
+        if !case_map_string(out, source, upper as u8 != 0) {
+            std_string_from_bytes(out, b"");
+        }
     }
     out
 }
 
+/// A needle in both cases. The strings have the same length, but if they are malformed
+/// UTF-8 they are both empty, and shorter than the needle's size.
+#[derive(Clone, Copy)]
+struct Needle {
+    upper: *const u8,
+    lower: *const u8,
+}
+
+impl Needle {
+    /// `equal_case_fold`.
+    ///
+    /// # Safety
+    /// Both strings must be readable up to the first byte where neither equals
+    /// `haystack`, or for its length.
+    unsafe fn equals(self, haystack: &[u8]) -> bool {
+        // Fast byte-wise pass first...
+        for (i, &c) in haystack.iter().enumerate() {
+            // SAFETY: same contract. The bytes before `i` were equal.
+            if unsafe { *self.lower.add(i) != c && *self.upper.add(i) != c } {
+                return false;
+            }
+        }
+        // SAFETY: the loop has read all of it.
+        let [upper, lower] =
+            [self.upper, self.lower].map(|s| unsafe { core::slice::from_raw_parts(s, haystack.len()) });
+        // ...then one whole UTF-8 character at a time.
+        let mut i = 0;
+        while i != haystack.len() {
+            let rest = &haystack[i..];
+            match equal_sequence(rest, &lower[i..]).or_else(|| equal_sequence(rest, &upper[i..])) {
+                Some(len) => i += len,
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
 /// `bool realm::equal_case_fold(StringData haystack, const char* needle_upper, const char* needle_lower)`
+///
+/// # Safety
+/// `haystack` must be readable, and both needles for its size or up to the first byte
+/// where neither equals it.
 #[export_name = "_ZN5realm15equal_case_foldENS_10StringDataEPKcS2_"]
-pub unsafe extern "C" fn equal_case_fold(haystack: StringData, needle_upper: *const u8, needle_lower: *const u8) -> bool {
-    // Fast byte-wise pass first...
-    for i in 0..haystack.size {
-        let c = haystack.at(i);
-        if *needle_lower.add(i) != c && *needle_upper.add(i) != c {
-            return false;
-        }
-    }
-    // ...then one whole UTF-8 character at a time.
-    let begin = haystack.data;
-    let end = begin.wrapping_add(haystack.size);
-    let mut i = begin;
-    while i != end {
-        let off = i.offset_from(begin) as usize;
-        if !equal_sequence(&mut i, end, needle_lower.add(off)) && !equal_sequence(&mut i, end, needle_upper.add(off)) {
-            return false;
-        }
-    }
-    true
+pub unsafe extern "C" fn equal_case_fold(
+    haystack: StringData,
+    needle_upper: *const u8,
+    needle_lower: *const u8,
+) -> bool {
+    let needle = Needle { upper: needle_upper, lower: needle_lower };
+    // SAFETY: same contract.
+    unsafe { needle.equals(haystack.as_bytes().unwrap_or_default()) }
 }
 
 /// `size_t realm::search_case_fold(StringData haystack, const char* needle_upper,
-///                                 const char* needle_lower, size_t needle_size)`
+///                                 const char* needle_lower, size_t needle_size)`:
+/// the size of `haystack` if it is not found.
+///
+/// # Safety
+/// `haystack` must be readable, and both needles for `needle_size` or up to a NUL that
+/// is not in `haystack`.
 #[export_name = "_ZN5realm16search_case_foldENS_10StringDataEPKcS2_m"]
 pub unsafe extern "C" fn search_case_fold(
     haystack: StringData,
@@ -292,19 +257,21 @@ pub unsafe extern "C" fn search_case_fold(
     needle_lower: *const u8,
     needle_size: usize,
 ) -> usize {
-    let mut i: usize = 0;
-    while needle_size <= haystack.size.wrapping_sub(i) {
-        if equal_case_fold(haystack.substr(i, needle_size), needle_upper, needle_lower) {
-            return i;
-        }
-        i += 1;
-    }
-    haystack.size // Not found
+    let needle = Needle { upper: needle_upper, lower: needle_lower };
+    // SAFETY: same contract.
+    let bytes = unsafe { haystack.as_bytes() }.unwrap_or_default();
+    let candidates = 0..(bytes.len() + 1).saturating_sub(needle_size);
+    // SAFETY: same contract.
+    let mut found = candidates.filter(|&i| unsafe { needle.equals(&bytes[i..i + needle_size]) });
+    found.next().unwrap_or(haystack.size)
 }
 
 /// `bool realm::contains_ins(StringData haystack, const char* needle_upper, const char* needle_lower,
 ///                           size_t needle_size, const std::array<uint8_t, 256>& charmap)`
 /// — Boyer-Moore-Horspool with the caller's skip table.
+///
+/// # Safety
+/// `haystack` must be readable, and both needles for `needle_size`.
 #[export_name = "_ZN5realm12contains_insENS_10StringDataEPKcS2_mRKSt5arrayIhLm256EE"]
 pub unsafe extern "C" fn contains_ins(
     haystack: StringData,
@@ -316,70 +283,59 @@ pub unsafe extern "C" fn contains_ins(
     if needle_size == 0 {
         return haystack.size != 0;
     }
-    let last_char_pos = needle_size - 1;
-    let last_u = *needle_upper.add(last_char_pos);
-    let last_l = *needle_lower.add(last_char_pos);
-    let mut p = last_char_pos;
-    while p < haystack.size {
-        let c = haystack.at(p);
-        if c == last_u || c == last_l {
-            // size_t arithmetic: `p - needle_size` wraps when p == last_char_pos, and `+ 1` brings it back.
-            let candidate = haystack.substr(p.wrapping_sub(needle_size).wrapping_add(1), needle_size);
-            if equal_case_fold(candidate, needle_upper, needle_lower) {
-                return true;
-            }
+    let needle = Needle { upper: needle_upper, lower: needle_lower };
+    let last = needle_size - 1;
+    // SAFETY: same contract.
+    let (bytes, last_chars) =
+        unsafe { (haystack.as_bytes().unwrap_or_default(), [*needle_upper.add(last), *needle_lower.add(last)]) };
+    let mut p = last;
+    while let Some(&c) = bytes.get(p) {
+        // SAFETY: same contract.
+        if last_chars.contains(&c) && unsafe { needle.equals(&bytes[p - last..=p]) } {
+            return true;
         }
-        if charmap[c as usize] == 0 {
-            p += needle_size;
-        } else {
-            p += charmap[c as usize] as usize;
-        }
+        p += match charmap[c as usize] {
+            0 => needle_size,
+            skip => skip as usize,
+        };
     }
     false
 }
 
-#[inline(always)]
-unsafe fn like_ins(text: StringData, pattern_upper: StringData, pattern_lower: StringData) -> bool {
-    matchlike_ins(
-        &StringData { data: text.data, size: text.size },
-        &StringData { data: pattern_upper.data, size: pattern_upper.size },
-        &StringData { data: pattern_lower.data, size: pattern_lower.size },
-    )
-}
-
 /// `bool realm::string_like_ins(StringData text, StringData upper, StringData lower) noexcept`
+///
+/// # Safety
+/// The strings must be readable.
 #[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_S0_"]
 pub unsafe extern "C" fn string_like_ins3(text: StringData, upper: StringData, lower: StringData) -> bool {
-    if text.is_null() || lower.is_null() {
-        return text.is_null() && lower.is_null();
+    // SAFETY: same contract.
+    let (text, upper, lower) = unsafe { (text.as_bytes(), upper.as_bytes(), lower.as_bytes()) };
+    match (text, lower) {
+        (Some(text), Some(lower)) => like(text, lower, Some(upper.unwrap_or_default())),
+        _ => text.is_none() && lower.is_none(),
     }
-    // The C++ passes (text, lower, upper): `lower` is matchlike_ins's first pattern.
-    like_ins(text, lower, upper)
 }
 
 /// `bool realm::string_like_ins(StringData text, StringData pattern) noexcept`
+///
+/// # Safety
+/// The strings must be readable.
 #[export_name = "_ZN5realm15string_like_insENS_10StringDataES0_"]
 pub unsafe extern "C" fn string_like_ins2(text: StringData, pattern: StringData) -> bool {
     if text.is_null() || pattern.is_null() {
         return text.is_null() && pattern.is_null();
     }
-    // std::string upper = case_map(pattern, true, IgnoreErrors); likewise lower.
-    // u64 storage: std::string's words need 8-byte alignment.
-    let mut upper = [0u64; L::StdString_SIZE / 8];
-    let mut lower = [0u64; L::StdString_SIZE / 8];
-    let upper = upper.as_mut_ptr() as *mut u8;
-    let lower = lower.as_mut_ptr() as *mut u8;
-    case_map_ignore_errors(upper, pattern, 1, 0);
-    case_map_ignore_errors(lower, pattern, 0, 0);
-    let up = *(upper.add(L::StdString_ptr) as *const *const u8);
-    let lp = *(lower.add(L::StdString_ptr) as *const *const u8);
-    // The C++ passes `lower.c_str()` / `upper.c_str()`, which become StringData
-    // through `StringData(const char*)`: the length is strlen, not size().
-    let l = StringData { data: lp, size: strlen(lp) };
-    let u = StringData { data: up, size: strlen(up) };
-    let r = like_ins(text, l, u);
-    // Destroyed in reverse order of construction.
-    std_string_dispose(lower);
-    std_string_dispose(upper);
-    r
+    let mut upper = StdStringObj::new();
+    let mut lower = StdStringObj::new();
+    // SAFETY: same contract. The guards have room for the strings, which stay in place.
+    unsafe {
+        case_map_ignore_errors(upper.ptr(), pattern, 1, 0);
+        upper.constructed(std_string_dispose);
+        case_map_ignore_errors(lower.ptr(), pattern, 0, 0);
+        lower.constructed(std_string_dispose);
+        // The C++ passes `c_str()`, so a pattern ends at its first NUL.
+        let until_nul = |s: &'static [u8]| s.split(|&c| c == 0).next();
+        let text = text.as_bytes().unwrap_or_default();
+        like(text, until_nul(s_bytes(lower.ptr())).unwrap_or_default(), until_nul(s_bytes(upper.ptr())))
+    }
 }

@@ -6685,3 +6685,22 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   pointer and does not move between its init and its end.
 - A decompressing stream whose `inflateInit_` fails without a message throws with an
   empty text. C++ crashes there, because it reads the null message.
+
+## Unsafe cleanup: exceptions with a backtrace, threads, text, CLI arguments and timestamps
+
+- `util_exception.rs` has `ExceptionWithBacktrace<E>` once, for `util::bad_alloc`,
+  `util::runtime_error` and `util::invalid_argument`. `thread.rs`, `sha_crypto.rs` and
+  `time.rs` each had a copy, because each of their objects was the first to define one.
+- `Backtrace` is a Rust type with `Drop` and `Clone`. `capture` stays a function of its
+  own that is not inlined: the result leaves out one frame, which must be that of
+  `capture`.
+- The LIKE matcher's two position stacks use `libstdcxx::LocalVec`, not `Vec`. `Vec`
+  calls `malloc`, and the unwind probe logs calls of `operator new`, so it reported a
+  difference. `make verify` did not.
+- `ios::widen`, `ios::fill` and `use_facet<time_put>` are now calls to libstdc++, which
+  exports them. The hand-inlined copies did the same through more offsets.
+- `MemoryOutputStream` is `!Unpin`: its `ios` points to its streambuf, so libstdc++
+  changes the streambuf while Rust has a `&mut` to the stream.
+- A needle for `equal_case_fold` can be shorter than its size says: `IgnoreErrors` turns
+  malformed UTF-8 into "". It is therefore read byte by byte, and only becomes a slice
+  after that pass has read all of it.

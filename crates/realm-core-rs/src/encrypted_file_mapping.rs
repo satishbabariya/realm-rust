@@ -35,7 +35,7 @@
 //! `validate` are empty without `REALM_DEBUG`.
 
 use crate::abi::layout as L;
-use crate::backtrace::{backtrace_capture, backtrace_d1, backtrace_print};
+use crate::backtrace;
 use crate::cxx::{noexcept, operator_new, operator_new_array, CxxObj, PendingException, StdStringObj};
 use crate::exceptions::file_access_error_c1;
 use crate::file::{get_size_static_fd, read_static, write_static};
@@ -1492,10 +1492,6 @@ pub unsafe extern "C-unwind" fn decryption_failed_c2(this: *mut u8, msg: *const 
     decryption_failed_c1(this, msg)
 }
 
-unsafe fn destroy_backtrace(p: *mut u8) {
-    backtrace_d1(p)
-}
-
 /// `static std::string get_message_with_bt(std::string_view msg)` (sret):
 /// `format("Decryption failed: %1\n%2\n", msg, ss.str())` where `ss` holds
 /// the printed `Backtrace::capture()`. The `str()` temporary dies first,
@@ -1507,13 +1503,11 @@ pub unsafe extern "C-unwind" fn decryption_failed_get_message_with_bt(
     len: usize,
     data: *const u8,
 ) -> *mut u8 {
-    let mut bt: CxxObj<{ L::Backtrace_SIZE / 8 }> = CxxObj::new();
-    backtrace_capture(bt.ptr());
-    bt.constructed(destroy_backtrace);
+    let bt = backtrace::capture();
     let mut ss: CxxObj<STRINGSTREAM_WORDS> = CxxObj::new();
     stringstream_ctor(ss.ptr());
     ss.constructed(destroy_stringstream);
-    backtrace_print(bt.ptr(), ss.ptr().add(L::StdStringstream_ostream));
+    bt.print(ss.ptr().add(L::StdStringstream_ostream));
     let mut s = StdStringObj::new();
     stringstream_str(s.ptr(), ss.ptr());
     s.constructed(std_string_dispose);
@@ -1525,6 +1519,6 @@ pub unsafe extern "C-unwind" fn decryption_failed_get_message_with_bt(
     s.destroy();
     release_stringstream_buf(ss.ptr());
     ss.destroy();
-    bt.destroy();
+    drop(bt);
     ret
 }

@@ -301,7 +301,7 @@ pub unsafe extern "C-unwind" fn uri_set_scheme(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v[v.len() - 1] != b':' {
-            crate::time::throw_util_invalid_argument(c"URI scheme part must have a trailing ':'");
+            crate::util_exception::throw_util_invalid_argument(c"URI scheme part must have a trailing ':'");
         }
         // val.substr(0, val.size() - 1).find_first_of(":/?#")
         let mut sub = StdStringObj::new();
@@ -311,7 +311,7 @@ pub unsafe extern "C-unwind" fn uri_set_scheme(this: *mut u8, val: *const u8) {
         let found = find_first_of(sb, 0, b":/?#") != sb.len();
         sub.destroy();
         if found {
-            crate::time::throw_util_invalid_argument(
+            crate::util_exception::throw_util_invalid_argument(
                 c"URI scheme part must not contain '/', '?' or '#', nor may it contain more than one ':'",
             );
         }
@@ -325,10 +325,10 @@ pub unsafe extern "C-unwind" fn uri_set_auth(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v.len() < 2 || v[0] != b'/' || v[1] != b'/' {
-            crate::time::throw_util_invalid_argument(c"URI authority part must have '//' as a prefix");
+            crate::util_exception::throw_util_invalid_argument(c"URI authority part must have '//' as a prefix");
         }
         if find_first_of(v, 2, b"/?#") != v.len() {
-            crate::time::throw_util_invalid_argument(
+            crate::util_exception::throw_util_invalid_argument(
                 c"URI authority part must not contain '?' or '#', nor may it contain '/' beyond the two in the prefix",
             );
         }
@@ -341,7 +341,7 @@ pub unsafe extern "C-unwind" fn uri_set_auth(this: *mut u8, val: *const u8) {
 pub unsafe extern "C-unwind" fn uri_set_path(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if find_first_of(v, 0, b"?#") != v.len() {
-        crate::time::throw_util_invalid_argument(c"URI path part must not contain '?' or '#'");
+        crate::util_exception::throw_util_invalid_argument(c"URI path part must not contain '?' or '#'");
     }
     string_m_assign(field(this, L::Uri_m_path), val);
 }
@@ -352,10 +352,10 @@ pub unsafe extern "C-unwind" fn uri_set_query(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() {
         if v[0] != b'?' {
-            crate::time::throw_util_invalid_argument(c"URI query string must have a leading '?'");
+            crate::util_exception::throw_util_invalid_argument(c"URI query string must have a leading '?'");
         }
         if find_first_of(v, 1, b"#") != v.len() {
-            crate::time::throw_util_invalid_argument(c"URI query string must not contain '#'");
+            crate::util_exception::throw_util_invalid_argument(c"URI query string must not contain '#'");
         }
     }
     string_m_assign(field(this, L::Uri_m_query), val);
@@ -366,7 +366,7 @@ pub unsafe extern "C-unwind" fn uri_set_query(this: *mut u8, val: *const u8) {
 pub unsafe extern "C-unwind" fn uri_set_frag(this: *mut u8, val: *const u8) {
     let v = bytes(val);
     if !v.is_empty() && v[0] != b'#' {
-        crate::time::throw_util_invalid_argument(c"Fragment identifier must have a leading '#'");
+        crate::util_exception::throw_util_invalid_argument(c"Fragment identifier must have a leading '#'");
     }
     string_m_assign(field(this, L::Uri_m_frag), val);
 }
@@ -546,9 +546,9 @@ unsafe fn throw_invalid_escape(escaped: *const u8) -> ! {
     string_reserve(tmp.ptr(), PREFIX.len() + s_len(escaped));
     s_append(tmp.ptr(), PREFIX);
     s_append(tmp.ptr(), bytes(escaped));
-    crate::sha_crypto::util_runtime_error_ctor_string(pe.ptr(), tmp.ptr());
+    crate::util_exception::util_runtime_error_ctor_string(pe.ptr(), tmp.ptr());
     tmp.destroy();
-    crate::sha_crypto::throw_constructed_util_runtime_error(pe)
+    crate::util_exception::throw_constructed_util_runtime_error(pe)
 }
 
 /// `std::string util::uri_percent_decode(const std::string&)`

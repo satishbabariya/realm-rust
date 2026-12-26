@@ -7,45 +7,36 @@
 //! or the copy assignment's `malloc`); `m_strs` points into it, or at one of
 //! the file's static error-string pointers.
 //!
-//! `materialize_message` builds `message() + "\n" + "Exception backtrace:\n"
-//! + backtrace` in a `std::stringstream` inside `try { } catch (...)`, move
+//! `materialize_message` builds the message, "\nException backtrace:\n"
+//! and the backtrace in a `std::stringstream` inside `try { } catch (...)`, move
 //! assigns `ss.str()` to `m_materialized_message` and sets the flag. GCC
 //! inlines the stream constructor and `str()`; the library functions called
 //! here are the same code (libstdc++'s explicit instantiations), so the
 //! string's capacity follows the same rules (`str()` assigns into an empty
 //! local string, so a 16..29-byte result gets capacity 30).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, c_void, CStr};
+use core::mem::offset_of;
+use core::ptr::{null, null_mut};
+
 use crate::abi::layout as L;
-use crate::cxx::{try_catch_all, CxxObj};
+use crate::cxx::{try_catch_all, CxxObj, StdStringObj};
+use crate::libstdcxx::StdString;
+use crate::unicode::{std_string_dispose, std_string_from_bytes};
 
 const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
-const STRING_WORDS: usize = L::StdString_SIZE / 8;
 
-const _: () = assert!(L::Backtrace_SIZE == 24);
-
-// Field offsets of `Backtrace`.
-const M_MEMORY: usize = 0;
-const M_STRS: usize = 8;
-const M_LEN: usize = 16;
-
-/// A `static const char*` whose address goes into `m_strs`.
-#[repr(transparent)]
-pub struct CStrSlot(*const u8);
-unsafe impl Sync for CStrSlot {}
-
-static G_BACKTRACE_ERROR: CStrSlot = CStrSlot(c"<error calculating backtrace>".as_ptr() as *const u8);
-static G_BACKTRACE_ALLOC_ERROR: CStrSlot = CStrSlot(c"<error allocating backtrace>".as_ptr() as *const u8);
-static G_BACKTRACE_SYMBOLICATE_ERROR: CStrSlot =
-    CStrSlot(c"<error symbolicating backtrace>".as_ptr() as *const u8);
-
-const G_BACKTRACE_DEPTH: usize = 128;
+/// The most frames that `capture` records.
+const MAX_FRAMES: usize = 128;
 
 extern "C" {
-    fn backtrace(buf: *mut *mut u8, size: i32) -> i32;
-    fn backtrace_symbols(buf: *const *mut u8, size: i32) -> *mut u8;
-    fn malloc(n: usize) -> *mut u8;
-    fn free(p: *mut u8);
-    fn strlen(s: *const u8) -> usize;
+    fn backtrace(buf: *mut *mut c_void, size: i32) -> i32;
+    fn backtrace_symbols(buf: *const *mut c_void, size: i32) -> *mut *mut c_char;
+    fn malloc(n: usize) -> *mut c_void;
+    fn free(p: *mut c_void);
 }
 
 extern "C-unwind" {
@@ -63,184 +54,314 @@ extern "C-unwind" {
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
 }
 
+/// # Safety
+/// `p` must be a constructed `std::stringstream` that is not used again.
 unsafe fn destroy_stringstream(p: *mut u8) {
-    stringstream_dtor(p)
-}
-unsafe fn destroy_string(p: *mut u8) {
-    crate::unicode::std_string_dispose(p)
+    // SAFETY: same contract.
+    unsafe { stringstream_dtor(p) }
 }
 
-#[inline(always)]
-unsafe fn field<T>(bt: *const u8, off: usize) -> *mut T {
-    bt.add(off) as *mut T
-}
+// --- util::Backtrace ------------------------------------------------------------
 
-unsafe fn set(bt: *mut u8, memory: *mut u8, strs: *const *const u8, len: usize) {
-    *field::<*mut u8>(bt, M_MEMORY) = memory;
-    *field::<*const *const u8>(bt, M_STRS) = strs;
-    *field::<usize>(bt, M_LEN) = len;
-}
+/// The one string of a backtrace that could not be made.
+struct ErrorText([*const c_char; 1]);
+// SAFETY: it points to a constant string.
+unsafe impl Sync for ErrorText {}
 
-/// `Backtrace::~Backtrace()` (D1 / D2): `std::free(m_memory)`.
-#[export_name = "_ZN5realm4util9BacktraceD1Ev"]
-pub unsafe extern "C" fn backtrace_d1(this: *mut u8) {
-    free(*field::<*mut u8>(this, M_MEMORY));
-}
-#[export_name = "_ZN5realm4util9BacktraceD2Ev"]
-pub unsafe extern "C" fn backtrace_d2(this: *mut u8) {
-    free(*field::<*mut u8>(this, M_MEMORY));
-}
+static CALCULATE_ERROR: ErrorText = ErrorText([c"<error calculating backtrace>".as_ptr()]);
+static ALLOC_ERROR: ErrorText = ErrorText([c"<error allocating backtrace>".as_ptr()]);
+static SYMBOLICATE_ERROR: ErrorText = ErrorText([c"<error symbolicating backtrace>".as_ptr()]);
 
-/// `Backtrace& Backtrace::operator=(Backtrace&&) noexcept`: swap the three
-/// fields.
-#[export_name = "_ZN5realm4util9BacktraceaSEOS1_"]
-pub unsafe extern "C" fn backtrace_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
-    for off in [M_MEMORY, M_STRS, M_LEN] {
-        core::ptr::swap(field::<usize>(this, off), field::<usize>(other, off));
-    }
-    this
+/// A C++ `util::Backtrace`.
+///
+/// `strs` points to `len` C strings, which live as long as `memory` or are static.
+/// `memory` is null or from `malloc`, and this frees it.
+#[repr(C)]
+pub struct Backtrace {
+    memory: *mut u8,
+    strs: *const *const c_char,
+    len: usize,
 }
+const _: () = assert!(size_of::<Backtrace>() == L::Backtrace_SIZE);
 
-/// `Backtrace(Backtrace&&) noexcept : Backtrace() { *this = std::move(other); }`
-#[export_name = "_ZN5realm4util9BacktraceC1EOS1_"]
-pub unsafe extern "C" fn backtrace_move_c1(this: *mut u8, other: *mut u8) {
-    set(this, core::ptr::null_mut(), core::ptr::null(), 0);
-    backtrace_move_assign(this, other);
-}
-#[export_name = "_ZN5realm4util9BacktraceC2EOS1_"]
-pub unsafe extern "C" fn backtrace_move_c2(this: *mut u8, other: *mut u8) {
-    backtrace_move_c1(this, other)
-}
-
-/// `Backtrace& Backtrace::operator=(const Backtrace&) noexcept`: one
-/// `malloc` holding the pointer array followed by the strings. `m_len` is
-/// stored first and re-read from `other` at the end, as in the C++.
-#[export_name = "_ZN5realm4util9BacktraceaSERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
-    let len = *field::<usize>(other, M_LEN);
-    *field::<usize>(this, M_LEN) = len;
-    let other_strs = *field::<*const *const u8>(other, M_STRS);
-    let mut required = len.wrapping_mul(8);
-    for i in 0..len {
-        required = required.wrapping_add(strlen(*other_strs.add(i)).wrapping_add(1));
-    }
-    let new_memory = malloc(required);
-    if new_memory.is_null() {
-        free(*field::<*mut u8>(this, M_MEMORY));
-        set(this, core::ptr::null_mut(), &G_BACKTRACE_ALLOC_ERROR.0, 1);
-        return this;
-    }
-    let new_strs = new_memory as *mut *mut u8;
-    let mut p = new_memory.add(8 * len);
-    for i in 0..len {
-        *new_strs.add(i) = p;
-        let s = *other_strs.add(i);
-        let n = strlen(s);
-        core::ptr::copy_nonoverlapping(s, p, n);
-        *p.add(n) = 0;
-        p = p.add(n + 1);
-    }
-    free(*field::<*mut u8>(this, M_MEMORY));
-    *field::<*mut u8>(this, M_MEMORY) = new_memory;
-    *field::<*const u8>(this, M_STRS) = new_memory;
-    *field::<usize>(this, M_LEN) = *field::<usize>(other, M_LEN);
-    this
-}
-
-/// `Backtrace(const Backtrace&) noexcept : Backtrace() { *this = other; }`
-#[export_name = "_ZN5realm4util9BacktraceC1ERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_c1(this: *mut u8, other: *const u8) {
-    set(this, core::ptr::null_mut(), core::ptr::null(), 0);
-    backtrace_copy_assign(this, other);
-}
-#[export_name = "_ZN5realm4util9BacktraceC2ERKS1_"]
-pub unsafe extern "C" fn backtrace_copy_c2(this: *mut u8, other: *const u8) {
-    backtrace_copy_c1(this, other)
-}
-
-/// `static Backtrace Backtrace::capture() noexcept` (sret). The frame of
-/// `capture` itself is left out of the symbols.
-#[export_name = "_ZN5realm4util9Backtrace7captureEv"]
-#[inline(never)]
-pub unsafe extern "C" fn backtrace_capture(ret: *mut u8) {
-    let mut callstack = [core::ptr::null_mut::<u8>(); G_BACKTRACE_DEPTH];
-    let frames = backtrace(callstack.as_mut_ptr(), G_BACKTRACE_DEPTH as i32);
-    if frames <= 1 {
-        set(ret, core::ptr::null_mut(), &G_BACKTRACE_ERROR.0, 1);
-        return;
-    }
-    let frames = frames - 1;
-    let memory = backtrace_symbols(callstack.as_ptr().add(1), frames);
-    if memory.is_null() {
-        set(ret, core::ptr::null_mut(), &G_BACKTRACE_SYMBOLICATE_ERROR.0, 1);
-    } else {
-        set(ret, memory, memory as *const *const u8, frames as isize as usize);
+impl Drop for Backtrace {
+    fn drop(&mut self) {
+        // SAFETY: `memory` is null or from `malloc`, and nothing uses it after this.
+        unsafe { free(self.memory.cast()) }
     }
 }
 
-/// `void Backtrace::print(std::ostream&) const`: the strings separated by
-/// `"\n"`. A null string sets badbit, as `os << (const char*)nullptr` does.
-#[export_name = "_ZNK5realm4util9Backtrace5printERSo"]
-pub unsafe extern "C-unwind" fn backtrace_print(this: *const u8, os: *mut u8) {
-    let len = *field::<usize>(this, M_LEN);
-    let mut i = 0;
-    while i < len {
-        let strs = *field::<*const *const u8>(this, M_STRS);
-        insert_cstr(os, *strs.add(i));
-        i += 1;
-        if i != *field::<usize>(this, M_LEN) {
-            ostream_insert(os, c"\n".as_ptr() as *const u8, 1);
+impl Backtrace {
+    const EMPTY: Self = Backtrace { memory: null_mut(), strs: null(), len: 0 };
+
+    fn error(text: &'static ErrorText) -> Self {
+        Backtrace { memory: null_mut(), strs: text.0.as_ptr(), len: 1 }
+    }
+
+    fn strings(&self) -> &[*const c_char] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: the type's invariant.
+        unsafe { core::slice::from_raw_parts(self.strs, self.len) }
+    }
+
+    /// Writes the strings, with a newline between two, to an `std::ostream`.
+    ///
+    /// # Safety
+    /// `out` must be constructed.
+    pub(crate) unsafe fn print(&self, out: *mut u8) {
+        for (i, &s) in self.strings().iter().enumerate() {
+            // SAFETY: `s` is a C string. For a null one, the stream sets its badbit.
+            unsafe {
+                if i != 0 {
+                    ostream_insert(out, c"\n".as_ptr().cast(), 1); // Throws
+                }
+                insert_cstr(out, s.cast()); // Throws
+            }
         }
     }
 }
 
-// `detail::ExceptionWithBacktraceBase` layout: vptr, then
-// `Backtrace m_backtrace`, `bool m_has_materialized_message`,
-// `std::string m_materialized_message`.
-const EWBB_M_BACKTRACE: usize = 8;
-const EWBB_M_HAS_MATERIALIZED: usize = 32;
-const EWBB_M_MATERIALIZED: usize = 40;
+impl Clone for Backtrace {
+    /// One block has the array of pointers and then the strings.
+    fn clone(&self) -> Self {
+        // SAFETY: the type's invariant. The strings of a captured backtrace are not null.
+        let strings = || self.strings().iter().map(|&s| unsafe { CStr::from_ptr(s) }.to_bytes_with_nul());
+        let array_size = self.len * size_of::<*const c_char>();
+        let size = array_size + strings().map(<[u8]>::len).sum::<usize>();
+        // SAFETY: any size is valid.
+        let memory = unsafe { malloc(size) }.cast::<u8>();
+        if memory.is_null() {
+            return Backtrace::error(&ALLOC_ERROR);
+        }
+        let strs = memory.cast::<*const c_char>();
+        let mut offset = array_size;
+        for (i, s) in strings().enumerate() {
+            // SAFETY: the block has room for `len` pointers and all strings, and
+            // `malloc` aligns it for a pointer.
+            unsafe {
+                let copy = memory.add(offset);
+                copy.copy_from_nonoverlapping(s.as_ptr(), s.len());
+                strs.add(i).write(copy.cast());
+            }
+            offset += s.len();
+        }
+        Backtrace { memory, strs, len: self.len }
+    }
+}
 
-const _: () = assert!(
-    L::UtilBadAlloc_m_backtrace - L::UtilBadAlloc_base == EWBB_M_BACKTRACE
-        && L::UtilBadAlloc_m_has_materialized_message - L::UtilBadAlloc_base == EWBB_M_HAS_MATERIALIZED
-        && L::UtilBadAlloc_m_materialized_message - L::UtilBadAlloc_base == EWBB_M_MATERIALIZED
-);
+/// `static Backtrace Backtrace::capture() noexcept`. The result leaves out the
+/// frame of this function, so it is not inlined.
+#[export_name = "_ZN5realm4util9Backtrace7captureEv"]
+#[inline(never)]
+pub extern "C" fn capture() -> Backtrace {
+    let mut frames = [null_mut(); MAX_FRAMES];
+    // SAFETY: `frames` has room for this many.
+    let count = unsafe { backtrace(frames.as_mut_ptr(), MAX_FRAMES as i32) };
+    let callers = frames.get(1..count as usize).unwrap_or(&[]);
+    if callers.is_empty() {
+        return Backtrace::error(&CALCULATE_ERROR);
+    }
+    // SAFETY: `callers` are return addresses from `backtrace`.
+    let strs = unsafe { backtrace_symbols(callers.as_ptr(), callers.len() as i32) };
+    if strs.is_null() {
+        return Backtrace::error(&SYMBOLICATE_ERROR);
+    }
+    Backtrace { memory: strs.cast(), strs: strs.cast_const().cast(), len: callers.len() }
+}
 
-/// `const char* ExceptionWithBacktraceBase::materialize_message() const noexcept`.
-#[export_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
-pub unsafe extern "C" fn materialize_message(this: *const u8) -> *const u8 {
-    let this = this as *mut u8;
-    let materialized = this.add(EWBB_M_MATERIALIZED);
-    if *this.add(EWBB_M_HAS_MATERIALIZED) != 0 {
-        return *(materialized.add(L::StdString_ptr) as *const *const u8);
+/// `Backtrace::~Backtrace()`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+#[export_name = "_ZN5realm4util9BacktraceD1Ev"]
+pub unsafe extern "C" fn backtrace_d1(this: *mut Backtrace) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+/// The base object destructor, which is the same.
+///
+/// # Safety
+/// As for [`backtrace_d1`].
+#[export_name = "_ZN5realm4util9BacktraceD2Ev"]
+pub unsafe extern "C" fn backtrace_d2(this: *mut Backtrace) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+/// `Backtrace& Backtrace::operator=(Backtrace&&) noexcept`: a swap.
+///
+/// # Safety
+/// Both must be constructed. They can be the same object.
+#[export_name = "_ZN5realm4util9BacktraceaSEOS1_"]
+pub unsafe extern "C" fn backtrace_move_assign(this: *mut Backtrace, other: *mut Backtrace) -> *mut Backtrace {
+    // SAFETY: same contract.
+    unsafe { core::ptr::swap(this, other) };
+    this
+}
+
+/// `Backtrace(Backtrace&&) noexcept`.
+///
+/// # Safety
+/// `this` must be writable, and `other` constructed.
+#[export_name = "_ZN5realm4util9BacktraceC1EOS1_"]
+pub unsafe extern "C" fn backtrace_move_c1(this: *mut Backtrace, other: &mut Backtrace) {
+    // SAFETY: same contract.
+    unsafe { this.write(core::mem::replace(other, Backtrace::EMPTY)) }
+}
+
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// As for [`backtrace_move_c1`].
+#[export_name = "_ZN5realm4util9BacktraceC2EOS1_"]
+pub unsafe extern "C" fn backtrace_move_c2(this: *mut Backtrace, other: &mut Backtrace) {
+    // SAFETY: same contract.
+    unsafe { backtrace_move_c1(this, other) }
+}
+
+/// `Backtrace& Backtrace::operator=(const Backtrace&) noexcept`.
+///
+/// # Safety
+/// Both must be constructed. They can be the same object.
+#[export_name = "_ZN5realm4util9BacktraceaSERKS1_"]
+pub unsafe extern "C" fn backtrace_copy_assign(this: *mut Backtrace, other: *const Backtrace) -> *mut Backtrace {
+    // SAFETY: same contract. The copy is complete before `*this` is dropped.
+    unsafe {
+        let copy = (*other).clone();
+        *this = copy;
+    }
+    this
+}
+
+/// `Backtrace(const Backtrace&) noexcept`.
+///
+/// # Safety
+/// `this` must be writable.
+#[export_name = "_ZN5realm4util9BacktraceC1ERKS1_"]
+pub unsafe extern "C" fn backtrace_copy_c1(this: *mut Backtrace, other: &Backtrace) {
+    // SAFETY: same contract.
+    unsafe { this.write(other.clone()) }
+}
+
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// As for [`backtrace_copy_c1`].
+#[export_name = "_ZN5realm4util9BacktraceC2ERKS1_"]
+pub unsafe extern "C" fn backtrace_copy_c2(this: *mut Backtrace, other: &Backtrace) {
+    // SAFETY: same contract.
+    unsafe { this.write(other.clone()) }
+}
+
+/// `void Backtrace::print(std::ostream&) const`.
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
+#[export_name = "_ZNK5realm4util9Backtrace5printERSo"]
+pub unsafe extern "C-unwind" fn backtrace_print(this: &Backtrace, out: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { this.print(out) } // Throws
+}
+
+// --- detail::ExceptionWithBacktraceBase -------------------------------------------
+
+/// The virtual functions of an `ExceptionWithBacktraceBase`.
+#[repr(C)]
+pub struct ExceptionBaseMethods {
+    message: unsafe extern "C" fn(*const ExceptionBase) -> *const u8,
+}
+
+/// A C++ `detail::ExceptionWithBacktraceBase`.
+#[repr(C)]
+pub struct ExceptionBase {
+    methods: *const ExceptionBaseMethods,
+    backtrace: Backtrace,
+    has_materialized_message: bool,
+    materialized_message: StdString,
+}
+const _: () = {
+    const BASE: usize = L::UtilBadAlloc_base;
+    assert!(offset_of!(ExceptionBase, backtrace) == L::UtilBadAlloc_m_backtrace - BASE);
+    assert!(
+        offset_of!(ExceptionBase, has_materialized_message) == L::UtilBadAlloc_m_has_materialized_message - BASE
+    );
+    assert!(offset_of!(ExceptionBase, materialized_message) == L::UtilBadAlloc_m_materialized_message - BASE);
+};
+
+impl ExceptionBase {
+    /// Captures the backtrace. The message is made when it is first read.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `methods` the functions of its class.
+    pub(crate) unsafe fn construct(this: *mut Self, methods: *const ExceptionBaseMethods) {
+        // SAFETY: same contract.
+        unsafe {
+            (&raw mut (*this).methods).write(methods);
+            (&raw mut (*this).backtrace).write(capture());
+            (&raw mut (*this).has_materialized_message).write(false);
+            std_string_from_bytes((&raw mut (*this).materialized_message).cast(), b"");
+        }
     }
 
-    // `message()` is the first slot of this base's vtable.
-    let vtbl = *(this as *const *const unsafe extern "C" fn(*const u8) -> *const u8);
-    let msg = (*vtbl)(this);
+    /// Destroys the message, then the backtrace.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe {
+            std_string_dispose((&raw mut (*this).materialized_message).cast());
+            (&raw mut (*this).backtrace).drop_in_place();
+        }
+    }
+}
+
+/// `const char* ExceptionWithBacktraceBase::materialize_message() const noexcept`.
+/// If making the message fails, the result is the message without a backtrace.
+///
+/// # Safety
+/// `this` must be constructed. C++ declares the members that this changes `mutable`.
+#[export_name = "_ZNK5realm4util6detail26ExceptionWithBacktraceBase19materialize_messageEv"]
+pub unsafe extern "C" fn materialize_message(this: *const ExceptionBase) -> *const u8 {
+    let this = this.cast_mut();
+    // SAFETY: same contract.
+    let text = || unsafe { (*this).materialized_message.as_bytes().as_ptr() };
+    // SAFETY: same contract.
+    if unsafe { (*this).has_materialized_message } {
+        return text();
+    }
+    // SAFETY: same contract, so `methods` are the functions of the object's class.
+    let msg = unsafe { ((*(*this).methods).message)(this) };
 
     let caught = try_catch_all(|| {
         let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-        stringstream_ctor(ss.ptr());
-        ss.constructed(destroy_stringstream);
-        let o = ss.ptr().add(L::StdStringstream_ostream);
-        insert_cstr(o, msg);
-        ostream_insert(o, c"\n".as_ptr() as *const u8, 1);
-        let head = b"Exception backtrace:\n";
-        ostream_insert(o, head.as_ptr(), head.len() as isize);
-        backtrace_print(this.add(EWBB_M_BACKTRACE), o);
-        let mut tmp = CxxObj::<STRING_WORDS>::new();
-        stringstream_str(tmp.ptr(), ss.ptr());
-        tmp.constructed(destroy_string);
-        string_move_assign(materialized, tmp.ptr());
-        tmp.destroy();
-        *this.add(EWBB_M_HAS_MATERIALIZED) = 1;
-        crate::to_string::release_stringstream_buf(ss.ptr());
+        let mut whole = StdStringObj::new();
+        // SAFETY: the stream and the string are constructed in room of their size and
+        // stay there. `msg` is a C string.
+        unsafe {
+            stringstream_ctor(ss.ptr()); // Throws
+            ss.constructed(destroy_stringstream);
+            let out = ss.ptr().add(L::StdStringstream_ostream);
+            insert_cstr(out, msg); // Throws
+            ostream_insert(out, c"\n".as_ptr().cast(), 1); // Throws
+            let head = b"Exception backtrace:\n";
+            ostream_insert(out, head.as_ptr(), head.len() as isize); // Throws
+            (*this).backtrace.print(out); // Throws
+            stringstream_str(whole.ptr(), ss.ptr()); // Throws
+            whole.constructed(std_string_dispose);
+            string_move_assign((&raw mut (*this).materialized_message).cast(), whole.ptr());
+            whole.destroy();
+            (*this).has_materialized_message = true;
+            crate::to_string::release_stringstream_buf(ss.ptr());
+        }
         ss.destroy();
     });
     if caught {
-        return msg;
+        msg
+    } else {
+        text()
     }
-    *(materialized.add(L::StdString_ptr) as *const *const u8)
 }

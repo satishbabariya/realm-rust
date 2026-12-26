@@ -30,30 +30,6 @@ const _: () = assert!(L::ArrayStringShort_SIZE == 0x70 && L::ArrayStringShort_m_
 
 const NPOS: usize = usize::MAX;
 
-impl StringData {
-    /// The string's bytes, or `None` for null. Their order is that of
-    /// `operator<(StringData, StringData)`: null first, then `memcmp`, then the
-    /// shorter one.
-    ///
-    /// # Safety
-    /// `data` must be null or readable for `size` bytes, and not modified, during
-    /// `'a`.
-    #[inline]
-    pub unsafe fn as_bytes<'a>(self) -> Option<&'a [u8]> {
-        // SAFETY: the pointer is not null; the rest is the caller's guarantee.
-        (!self.is_null()).then(|| unsafe { slice::from_raw_parts(self.data, self.size) })
-    }
-
-    /// `operator==(StringData, StringData)`: null is not equal to "".
-    ///
-    /// # Safety
-    /// As for [`as_bytes`](Self::as_bytes), for both strings.
-    pub unsafe fn eq(self, other: StringData) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.as_bytes() == other.as_bytes() }
-    }
-}
-
 impl StringView {
     /// The view's bytes.
     ///
