@@ -12,6 +12,9 @@
 //! `m_change.columns[col]` is `unordered_map<int64_t, IndexSet>::operator[]`
 //! (40-byte nodes, no cached hash), both through `hashtable.rs`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::hashtable as ht;
 use super::index_set::{index_set_add, index_set_contains, Set as IndexSet};
 use crate::cxx::{operator_delete, StdStringObj};
@@ -59,11 +62,17 @@ impl ht::Kind for TablesMap {
     // Only reached from `_Scoped_node` when inserting a fresh node throws:
     // its three tables are still empty and own nothing.
 }
+/// # Safety
+///
+/// `n` points to a fresh `TablesMap` node (0xc0 bytes).
 pub(super) unsafe fn init_object_change_set(n: *mut u8) {
-    core::ptr::write_bytes(n.add(0x10), 0, 0xa8);
-    ht::init(n.add(0x10));
-    ht::init(n.add(0x10 + ht::TABLE_SIZE));
-    ht::init(n.add(0x10 + 2 * ht::TABLE_SIZE));
+    // SAFETY: the node's change-set slot at +0x10 is 0xa8 writable bytes.
+    unsafe {
+        core::ptr::write_bytes(n.add(0x10), 0, 0xa8);
+        ht::init(n.add(0x10));
+        ht::init(n.add(0x10 + ht::TABLE_SIZE));
+        ht::init(n.add(0x10 + 2 * ht::TABLE_SIZE));
+    }
 }
 
 /// `unordered_map<int64_t, IndexSet>`: `next`, key, `IndexSet`; no cached hash.
@@ -73,13 +82,26 @@ impl ht::Kind for ColumnsMap {
     const CACHED: bool = false;
     // As above: a fresh `IndexSet` owns nothing.
 }
+/// # Safety
+///
+/// `n` points to a fresh `columns` node (0x28 bytes).
 unsafe fn init_index_set(n: *mut u8) {
-    core::ptr::write_bytes(n.add(0x10), 0, 24);
+    // SAFETY: the IndexSet slot at +0x10 is 24 writable bytes; zero is empty.
+    unsafe {
+        core::ptr::write_bytes(n.add(0x10), 0, 24);
+    }
 }
 /// `m_change.columns[col].add(0)`
+///
+/// # Safety
+///
+/// `this` points to a live `ObjectNotifier`.
 unsafe fn column_add(this: *mut u8, col: u64) {
-    let n = ht::map_index::<ColumnsMap>(this.add(CN_CHANGE_COLUMNS), col, init_index_set);
-    index_set_add(n.add(0x10) as *mut IndexSet, 0);
+    // SAFETY: the caller guarantees the notifier; the node's IndexSet is at +0x10.
+    unsafe {
+        let n = ht::map_index::<ColumnsMap>(this.add(CN_CHANGE_COLUMNS), col, init_index_set);
+        index_set_add(n.add(0x10) as *mut IndexSet, 0);
+    }
 }
 
 #[allow(clashing_extern_declarations)]
@@ -97,16 +119,24 @@ extern "C" {
     static OBJECT_NOTIFIER_VTABLE: [usize; 10];
 }
 
+/// The address of the member at `off` (computing it reads nothing).
 #[inline]
-unsafe fn f<T>(p: *mut u8, off: usize) -> *mut T {
-    p.add(off).cast()
+fn f<T>(p: *mut u8, off: usize) -> *mut T {
+    p.wrapping_add(off).cast()
 }
+/// # Safety
+///
+/// `this` points to `ObjectNotifier` storage (at least one word).
 #[inline]
 unsafe fn set_vptr(this: *mut u8) {
-    *f::<*const usize>(this, 0) = (&raw const OBJECT_NOTIFIER_VTABLE).cast::<usize>().add(2);
+    // SAFETY: the caller guarantees the storage; the address point is two words in.
+    unsafe {
+        *f::<*const usize>(this, 0) = (&raw const OBJECT_NOTIFIER_VTABLE).cast::<usize>().add(2);
+    }
 }
+/// The address of `m_table`.
 #[inline]
-unsafe fn table(this: *mut u8) -> *const TableRefRepr {
+fn table(this: *mut u8) -> *const TableRefRepr {
     f::<TableRefRepr>(this, ON_TABLE)
 }
 
@@ -115,6 +145,7 @@ struct RealmParam([usize; 2]);
 impl Drop for RealmParam {
     fn drop(&mut self) {
         if self.0[1] != 0 {
+            // SAFETY: the parameter object owns one reference to this control block.
             unsafe { sp_release(self.0[1] as *mut u8) }
         }
     }
@@ -123,86 +154,135 @@ impl Drop for RealmParam {
 struct BaseGuard(*mut u8);
 impl Drop for BaseGuard {
     fn drop(&mut self) {
+        // SAFETY: the base is constructed; the guard runs only on unwind
+        // (forgotten on success).
         unsafe { collection_notifier_dtor(self.0) }
     }
 }
 
 /// `ObjectNotifier(std::shared_ptr<Realm> realm, const Obj& obj)`
+///
+/// # Safety
+///
+/// `this` points to uninitialised notifier storage (0x248 bytes); `realm` points
+/// to a live `shared_ptr<Realm>` that is moved from; `obj` points to a live `Obj`.
 #[export_name = "_ZN5realm5_impl14ObjectNotifierC2ESt10shared_ptrINS_5RealmEERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn object_notifier_ctor2(this: *mut u8, realm: *mut [usize; 2], obj: *const u8) {
-    // CollectionNotifier(std::move(realm)): the by-value parameter is a
-    // temporary moved from the caller's pointer, destroyed after the call.
-    {
-        let mut param = RealmParam(*realm);
-        *realm = [0, 0];
-        collection_notifier_ctor(this, &mut param.0);
-    }
-    let base = BaseGuard(this);
-    set_vptr(this);
-    *f::<*mut u8>(this, ON_INFO) = core::ptr::null_mut();
-    core::ptr::copy_nonoverlapping(obj, this.add(ON_TABLE), 16);
-    *f::<u64>(this, ON_OBJ_KEY) = *(obj.add(OBJ_KEY) as *const u64);
-
-    let logger = *f::<*mut u8>(this, CN_LOGGER);
-    if !logger.is_null() {
-        // m_description = obj.get_id();
-        let mut id = StdStringObj::new();
-        obj_get_id(id.ptr(), obj.cast());
-        id.constructed(std_string_dispose);
-        crate::serializer::s_move_assign(this.add(CN_DESCRIPTION), id.ptr());
-        id.destroy();
-        let cat = (&raw const crate::logger::CAT_NOTIFICATION).cast::<u8>();
-        if would_log(logger, cat, LEVEL_DEBUG) {
-            let desc = p_string(this.add(CN_DESCRIPTION));
-            logger_do_log(logger, cat, LEVEL_DEBUG, c"Creating ObjectNotifier for %1", &[desc]);
+    // SAFETY: the caller guarantees all pointers.
+    unsafe {
+        // CollectionNotifier(std::move(realm)): the by-value parameter is a
+        // temporary moved from the caller's pointer, destroyed after the call.
+        {
+            let mut param = RealmParam(*realm);
+            *realm = [0, 0];
+            collection_notifier_ctor(this, &mut param.0);
         }
+        let base = BaseGuard(this);
+        set_vptr(this);
+        *f::<*mut u8>(this, ON_INFO) = core::ptr::null_mut();
+        core::ptr::copy_nonoverlapping(obj, this.add(ON_TABLE), 16);
+        *f::<u64>(this, ON_OBJ_KEY) = *(obj.add(OBJ_KEY) as *const u64);
+
+        let logger = *f::<*mut u8>(this, CN_LOGGER);
+        if !logger.is_null() {
+            // m_description = obj.get_id();
+            let mut id = StdStringObj::new();
+            obj_get_id(id.ptr(), obj.cast());
+            id.constructed(std_string_dispose);
+            crate::serializer::s_move_assign(this.add(CN_DESCRIPTION), id.ptr());
+            id.destroy();
+            let cat = (&raw const crate::logger::CAT_NOTIFICATION).cast::<u8>();
+            if would_log(logger, cat, LEVEL_DEBUG) {
+                let desc = p_string(this.add(CN_DESCRIPTION));
+                logger_do_log(logger, cat, LEVEL_DEBUG, c"Creating ObjectNotifier for %1", &[desc]);
+            }
+        }
+        core::mem::forget(base);
     }
-    core::mem::forget(base);
 }
+/// # Safety
+///
+/// As [`object_notifier_ctor2`].
 #[export_name = "_ZN5realm5_impl14ObjectNotifierC1ESt10shared_ptrINS_5RealmEERKNS_3ObjE"]
 pub unsafe extern "C-unwind" fn object_notifier_ctor1(this: *mut u8, realm: *mut [usize; 2], obj: *const u8) {
-    object_notifier_ctor2(this, realm, obj)
+    // SAFETY: same contract.
+    unsafe {
+        object_notifier_ctor2(this, realm, obj)
+    }
 }
 
 /// `~ObjectNotifier()`: the members are trivial.
+///
+/// # Safety
+///
+/// `this` points to a live `ObjectNotifier`; it is not used again.
 #[export_name = "_ZN5realm5_impl14ObjectNotifierD2Ev"]
 pub unsafe extern "C-unwind" fn object_notifier_dtor2(this: *mut u8) {
-    set_vptr(this);
-    collection_notifier_dtor(this)
+    // SAFETY: the caller guarantees a live notifier destroyed once.
+    unsafe {
+        set_vptr(this);
+        collection_notifier_dtor(this)
+    }
 }
+/// # Safety
+///
+/// As [`object_notifier_dtor2`].
 #[export_name = "_ZN5realm5_impl14ObjectNotifierD1Ev"]
 pub unsafe extern "C-unwind" fn object_notifier_dtor1(this: *mut u8) {
-    object_notifier_dtor2(this)
+    // SAFETY: same contract.
+    unsafe {
+        object_notifier_dtor2(this)
+    }
 }
+/// # Safety
+///
+/// As [`object_notifier_dtor2`]; the notifier's block came from `operator new`.
 #[export_name = "_ZN5realm5_impl14ObjectNotifierD0Ev"]
 pub unsafe extern "C-unwind" fn object_notifier_dtor0(this: *mut u8) {
-    object_notifier_dtor2(this);
-    operator_delete(this, ON_SIZE);
+    // SAFETY: the caller guarantees the notifier and its 0x248-byte block.
+    unsafe {
+        object_notifier_dtor2(this);
+        operator_delete(this, ON_SIZE);
+    }
 }
 
 /// `reattach()`: `m_table = transaction().get_table(m_table->get_key())`
+///
+/// # Safety
+///
+/// `this` points to a live `ObjectNotifier` with a live table and transaction.
 #[export_name = "_ZN5realm5_impl14ObjectNotifier8reattachEv"]
 pub unsafe extern "C-unwind" fn object_notifier_reattach(this: *mut u8) {
-    let tr = *f::<*mut u8>(this, CN_TRANSACTION);
-    let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
-    let t = group_get_table(tr, key);
-    *f::<*mut u8>(this, ON_TABLE) = t.table;
-    *f::<u64>(this, ON_TABLE + 8) = t.version;
+    // SAFETY: the caller guarantees the notifier, its table and its transaction.
+    unsafe {
+        let tr = *f::<*mut u8>(this, CN_TRANSACTION);
+        let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
+        let t = group_get_table(tr, key);
+        *f::<*mut u8>(this, ON_TABLE) = t.table;
+        *f::<u64>(this, ON_TABLE + 8) = t.version;
+    }
 }
 
 /// `CheckedLockGuard` over `m_callback_mutex`.
 struct Lock(*mut u8);
 impl Lock {
+    /// # Safety
+    ///
+    /// `m` points to a live `pthread_mutex_t`.
     unsafe fn new(m: *mut u8) -> Lock {
-        let e = pthread_mutex_lock(m);
-        if e != 0 {
-            throw_system_error(e);
+        // SAFETY: the caller guarantees a live mutex.
+        unsafe {
+            let e = pthread_mutex_lock(m);
+            if e != 0 {
+                throw_system_error(e);
+            }
+            Lock(m)
         }
-        Lock(m)
     }
 }
 impl Drop for Lock {
     fn drop(&mut self) {
+        // SAFETY: `Lock::new` locked this mutex on this thread.
         unsafe {
             pthread_mutex_unlock(self.0);
         }
@@ -210,21 +290,29 @@ impl Drop for Lock {
 }
 
 /// `do_add_required_change_info(TransactionChangeInfo& info)`
+///
+/// # Safety
+///
+/// `this` points to a live `ObjectNotifier`; `info` points to a live
+/// `TransactionChangeInfo` that outlives the next `run()`.
 #[export_name = "_ZN5realm5_impl14ObjectNotifier27do_add_required_change_infoERNS0_21TransactionChangeInfoE"]
 pub unsafe extern "C-unwind" fn object_notifier_do_add_required_change_info(this: *mut u8, info: *mut u8) -> bool {
-    if !const_table_ref_bool(table(this)) {
-        return false;
-    }
-    *f::<*mut u8>(this, ON_INFO) = info;
-    let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
-    ht::map_index::<TablesMap>(info.add(TCI_TABLES), key as u64, init_object_change_set);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe {
+        if !const_table_ref_bool(table(this)) {
+            return false;
+        }
+        *f::<*mut u8>(this, ON_INFO) = info;
+        let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
+        ht::map_index::<TablesMap>(info.add(TCI_TABLES), key as u64, init_object_change_set);
 
-    let lock = Lock::new(this.add(CN_CALLBACK_MUTEX));
-    if *f::<bool>(this, CN_DID_MODIFY_CALLBACKS) {
-        update_related_tables(this, table_ref_deref(table(this)));
+        let lock = Lock::new(this.add(CN_CALLBACK_MUTEX));
+        if *f::<bool>(this, CN_DID_MODIFY_CALLBACKS) {
+            update_related_tables(this, table_ref_deref(table(this)));
+        }
+        drop(lock);
+        true
     }
-    drop(lock);
-    true
 }
 
 /// `NotifierRunLogger` (0x38 bytes) in place on the stack.
@@ -232,6 +320,7 @@ pub unsafe extern "C-unwind" fn object_notifier_do_add_required_change_info(this
 struct RunLog([u64; 7]);
 impl Drop for RunLog {
     fn drop(&mut self) {
+        // SAFETY: a `RunLog` exists only after the logger ctor built it in place.
         unsafe { notifier_run_logger_dtor(self.0.as_mut_ptr().cast()) }
     }
 }
@@ -241,6 +330,8 @@ struct Checker(*mut u8);
 impl Drop for Checker {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: a non-null pointer is the callable this local owns;
+            // slot 1 of its vtable is the deleting destructor.
             unsafe {
                 let vt = *(self.0 as *const *const unsafe extern "C-unwind" fn(*mut u8));
                 (*vt.add(1))(self.0)
@@ -260,89 +351,99 @@ const _: () = assert!(core::mem::size_of::<TableRefRepr>() == 16);
 impl Drop for ColVec {
     fn drop(&mut self) {
         if !self.b.is_null() {
+            // SAFETY: a non-null buffer came from `operator new` with
+            // capacity `c - b` and is owned by this vector.
             unsafe { operator_delete(self.b.cast(), self.c as usize - self.b as usize) }
         }
     }
 }
 
 /// `run()`
+///
+/// # Safety
+///
+/// `this` points to a live `ObjectNotifier`; its `m_info` is null or still live.
 #[export_name = "_ZN5realm5_impl14ObjectNotifier3runEv"]
 pub unsafe extern "C-unwind" fn object_notifier_run(this: *mut u8) {
-    if !const_table_ref_bool(table(this)) {
-        return;
-    }
-    let info = *f::<*mut u8>(this, ON_INFO);
-    if info.is_null() {
-        return;
-    }
-    // Zeroed: the constructor sets `m_start` only when it will log.
-    let mut log = core::mem::MaybeUninit::<RunLog>::zeroed();
-    let desc = this.add(CN_DESCRIPTION);
-    let name = b"ObjectNotifier";
-    notifier_run_logger_ctor(
-        log.as_mut_ptr().cast(),
-        *f::<*mut u8>(this, CN_LOGGER),
-        name.len(),
-        name.as_ptr(),
-        *(desc.add(8) as *const usize),
-        *(desc as *const *const u8),
-    );
-    let _log = log.assume_init();
-
-    let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
-    let node = ht::find::<TablesMap>(info.add(TCI_TABLES), key as u64);
-    let change = if node.is_null() { core::ptr::null::<u8>() } else { node.add(0x10) as *const u8 };
-    let obj_key = *f::<i64>(this, ON_OBJ_KEY);
-    if !change.is_null() && crate::object_store::object_changeset::deletions_contains(change.cast_mut(), obj_key as u64) {
-        // The object was deleted: report it and release everything.
-        index_set_add(f::<IndexSet>(this, CN_CHANGE_DELETIONS), 0);
-        *f::<[u64; 2]>(this, ON_TABLE) = [0, 0];
-        *f::<i64>(this, ON_OBJ_KEY) = -1;
-        return;
-    }
-
-    let modifications = f::<IndexSet>(this, CN_CHANGE_MODIFICATIONS);
-    if !index_set_contains(modifications, 0) && any_callbacks_filtered(this) {
-        let mut checker = Checker(core::ptr::null_mut());
-        let t = TableRefRepr { table: *f::<*mut u8>(this, ON_TABLE), version: *f::<u64>(this, ON_TABLE + 8) };
-        get_object_modification_checker(&mut checker.0, this, info, t);
-        let mut k = *f::<i64>(this, ON_OBJ_KEY);
-        let mut changed = ColVec { b: core::ptr::null_mut(), e: core::ptr::null_mut(), c: core::ptr::null_mut() };
-        {
-            let vt = *(checker.0 as *const *const usize);
-            let call: unsafe extern "C-unwind" fn(*mut ColVec, *mut u8, *mut i64) -> *mut ColVec =
-                core::mem::transmute(*vt.add(2));
-            let mut out = core::mem::MaybeUninit::<[*mut u64; 3]>::uninit();
-            call(out.as_mut_ptr().cast(), checker.0, &mut k);
-            let [b, e, c] = out.assume_init();
-            changed.b = b;
-            changed.e = e;
-            changed.c = c;
-        }
-        if changed.b != changed.e {
-            index_set_add(modifications, 0);
-            let mut p = changed.b;
-            while p != changed.e {
-                column_add(this, *p);
-                p = p.add(1);
-            }
-        }
-        if all_callbacks_filtered(this) {
+    // SAFETY: the caller guarantees the notifier and its info; the checker callable's slot 2
+    // is its call operator, returning the vector by hidden pointer.
+    unsafe {
+        if !const_table_ref_bool(table(this)) {
             return;
         }
-    }
+        let info = *f::<*mut u8>(this, ON_INFO);
+        if info.is_null() {
+            return;
+        }
+        // Zeroed: the constructor sets `m_start` only when it will log.
+        let mut log = core::mem::MaybeUninit::<RunLog>::zeroed();
+        let desc = this.add(CN_DESCRIPTION);
+        let name = b"ObjectNotifier";
+        notifier_run_logger_ctor(
+            log.as_mut_ptr().cast(),
+            *f::<*mut u8>(this, CN_LOGGER),
+            name.len(),
+            name.as_ptr(),
+            *(desc.add(8) as *const usize),
+            *(desc as *const *const u8),
+        );
+        let _log = log.assume_init();
 
-    if change.is_null() {
-        return;
-    }
-    let cols = crate::object_store::object_changeset::get_columns_modified(change.cast_mut(), *f::<i64>(this, ON_OBJ_KEY) as u64);
-    if cols.is_null() {
-        return;
-    }
-    index_set_add(modifications, 0);
-    let mut n = ht::begin(cols);
-    while !n.is_null() {
-        column_add(this, ht::key(n));
-        n = ht::next(n);
+        let key = *(table_ref_arrow(table(this)).add(TABLE_KEY) as *const u32);
+        let node = ht::find::<TablesMap>(info.add(TCI_TABLES), key as u64);
+        let change = if node.is_null() { core::ptr::null::<u8>() } else { node.add(0x10) as *const u8 };
+        let obj_key = *f::<i64>(this, ON_OBJ_KEY);
+        if !change.is_null() && crate::object_store::object_changeset::deletions_contains(change.cast_mut(), obj_key as u64) {
+            // The object was deleted: report it and release everything.
+            index_set_add(f::<IndexSet>(this, CN_CHANGE_DELETIONS), 0);
+            *f::<[u64; 2]>(this, ON_TABLE) = [0, 0];
+            *f::<i64>(this, ON_OBJ_KEY) = -1;
+            return;
+        }
+
+        let modifications = f::<IndexSet>(this, CN_CHANGE_MODIFICATIONS);
+        if !index_set_contains(modifications, 0) && any_callbacks_filtered(this) {
+            let mut checker = Checker(core::ptr::null_mut());
+            let t = TableRefRepr { table: *f::<*mut u8>(this, ON_TABLE), version: *f::<u64>(this, ON_TABLE + 8) };
+            get_object_modification_checker(&mut checker.0, this, info, t);
+            let mut k = *f::<i64>(this, ON_OBJ_KEY);
+            let mut changed = ColVec { b: core::ptr::null_mut(), e: core::ptr::null_mut(), c: core::ptr::null_mut() };
+            {
+                let vt = *(checker.0 as *const *const usize);
+                let call: unsafe extern "C-unwind" fn(*mut ColVec, *mut u8, *mut i64) -> *mut ColVec =
+                    core::mem::transmute(*vt.add(2));
+                let mut out = core::mem::MaybeUninit::<[*mut u64; 3]>::uninit();
+                call(out.as_mut_ptr().cast(), checker.0, &mut k);
+                let [b, e, c] = out.assume_init();
+                changed.b = b;
+                changed.e = e;
+                changed.c = c;
+            }
+            if changed.b != changed.e {
+                index_set_add(modifications, 0);
+                let mut p = changed.b;
+                while p != changed.e {
+                    column_add(this, *p);
+                    p = p.add(1);
+                }
+            }
+            if all_callbacks_filtered(this) {
+                return;
+            }
+        }
+
+        if change.is_null() {
+            return;
+        }
+        let cols = crate::object_store::object_changeset::get_columns_modified(change.cast_mut(), *f::<i64>(this, ON_OBJ_KEY) as u64);
+        if cols.is_null() {
+            return;
+        }
+        index_set_add(modifications, 0);
+        let mut n = ht::begin(cols);
+        while !n.is_null() {
+            column_add(this, ht::key(n));
+            n = ht::next(n);
+        }
     }
 }
