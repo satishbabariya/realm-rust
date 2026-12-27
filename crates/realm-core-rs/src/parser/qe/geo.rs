@@ -19,13 +19,16 @@ const _: () = assert!(L::GeoPoint_SIZE == 24 && L::GeoBox_SIZE == 48 && L::GeoCi
 /// `GeoPoint`: longitude, latitude and altitude, trivially copyable.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct GeoPoint([f64; 3]);
+pub(crate) struct GeoPoint(pub(crate) [f64; 3]);
 const _: () = assert!(size_of::<GeoPoint>() == L::GeoPoint_SIZE);
 
 /// `std::vector<GeoPoint>`, one ring of a polygon.
-type Ring = StdVec<GeoPoint>;
+pub(crate) type Ring = StdVec<GeoPoint>;
 /// `std::vector<std::vector<GeoPoint>>`
-type Rings = StdVec<Ring>;
+pub(crate) type Rings = StdVec<Ring>;
+// SAFETY: a ring's three pointers point into its own heap buffer, never into
+// the `StdVec` itself, so a ring can move as Rust moves it.
+unsafe impl crate::libstdcxx::Movable for Ring {}
 const _: () = assert!(size_of::<Ring>() == 24 && size_of::<Rings>() == 24);
 
 const VALUELESS: u32 = u32::MAX;

@@ -595,8 +595,8 @@ pub unsafe extern "C-unwind" fn table_query_args(
     args: *mut u8,
     mapping: *const u8,
 ) -> *mut u8 {
-    // SAFETY: the caller's contract; the driver, query, ordering and bind guards drop in that
-    // order, as the C++ locals do.
+    // SAFETY: the caller's contract; the bind, ordering, query and driver guards drop in
+    // that order (the reverse of construction), as the C++ locals do.
     unsafe {
         struct Drv([u64; D_SIZE / 8], bool);
         impl Drop for Drv {
