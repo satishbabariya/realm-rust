@@ -28,23 +28,15 @@
 
 pub use crate::types::Mixed;
 use crate::table::Table;
-use crate::shared_ptr::SharedPtr;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
-use crate::cxx::{operator_new, CxxObj};
+use crate::cxx::{operator_new};
 use crate::libstdcxx::{LocalVec, StdVec};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::{offset_of, size_of};
 use core::ptr::{null, null_mut};
 use crate::array_string_short::find_first as array_string_short_find_first;
-use crate::dictionary::{
-    d1 as dictionary_d1, get_value_data_type as dictionary_get_value_data_type,
-    size as dictionary_size,
-};
-use crate::dictionary::nested::{
-    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
-    insert_collection as dictionary_insert_collection,
-};
+use crate::dictionary::{string_bytes, Dictionary};
+use crate::path_element::PathElement;
 use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
 use crate::collection::base::CollectionType;
 use crate::lst::lnk_lst::LnkLst;
@@ -58,7 +50,7 @@ pub use crate::types::TableRef;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
 use crate::obj::collections::{
-    dictionary_c1, get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
+    get_listbase_ptr as obj_get_listbase_ptr,
     get_setbase_ptr as obj_get_setbase_ptr,
 };
 use crate::obj::set::{set_any as obj_set_any, set_collection as obj_set_collection};
@@ -70,7 +62,6 @@ const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_
 // Value types, as the C++ lays them out
 // ---------------------------------------------------------------------------
 
-const MT_STRING: u32 = 3;
 const MT_LINK: u32 = 13;
 const MT_TYPED_LINK: u32 = 17;
 const MT_LIST: u32 = 20;
@@ -94,23 +85,6 @@ impl Mixed {
             Mixed { m_type: MT_TYPED_LINK, _pad: 0, w: [key as u64, table as u64] }
         }
     }
-
-    /// `Mixed(StringData)`: null for a null string.
-    fn from_string(s: StringData) -> Mixed {
-        if s.data.is_null() {
-            Mixed::NULL
-        } else {
-            Mixed { m_type: MT_STRING, _pad: 0, w: [s.data as u64, s.size as u64] }
-        }
-    }
-}
-
-/// `std::pair<Mixed, Mixed>` from `Dictionary::get_pair`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MixedPair {
-    first: Mixed,
-    second: Mixed,
 }
 
 const NULL_TABLE_REF: TableRef = TableRef { table: null_mut(), version: 0 };
@@ -220,15 +194,6 @@ struct ConverterPair {
 const _: () = assert!(size_of::<ConverterPair>() == L::ConverterPair_SIZE);
 const _: () = assert!(offset_of!(ConverterPair, conv) == L::ConverterPair_second);
 
-/// `Dictionary::Iterator` (trivially copyable, passed by value).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DictIter([u64; L::DictIter_SIZE / 8]);
-
-/// `std::pair<Dictionary::Iterator, bool>` from `Dictionary::insert`.
-#[repr(C)]
-struct DictInsertResult([u64; L::DictionaryInsertResult_SIZE / 8]);
-
 /// `std::pair<size_t, bool>` from `SetBase::insert_any` / `erase_any`.
 #[repr(C)]
 struct SizeBool {
@@ -275,8 +240,6 @@ extern "C" {
 extern "C-unwind" {
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(msg: *const u8) -> !;
     #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
     fn table_get_primary_key(t: *const u8, key: i64) -> Mixed;
     #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
@@ -291,22 +254,6 @@ extern "C-unwind" {
     fn obj_get_any(obj: *const Obj, col: i64) -> Mixed;
     #[link_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
     fn obj_create_and_set_linked_object(obj: *mut Obj, col: i64, is_default: bool) -> Obj;
-
-    #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
-    fn dictionary_get_pair(this: *const u8, ndx: usize) -> MixedPair;
-    #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
-    fn dictionary_get_key(this: *const u8, ndx: usize) -> Mixed;
-    #[link_name = "_ZNK5realm10Dictionary3getENS_5MixedE"]
-    fn dictionary_get(this: *const u8, key: Mixed) -> Mixed;
-    #[link_name = "_ZNK5realm10Dictionary5beginEv"]
-    fn dictionary_begin(this: *const u8) -> DictIter;
-    #[link_name = "_ZN5realm10Dictionary5eraseENS0_8IteratorE"]
-    fn dictionary_erase(this: *mut u8, it: DictIter) -> DictIter;
-    #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
-    fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
-    #[link_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]
-    fn dictionary_create_and_insert_linked_object(this: *mut u8, key: Mixed) -> Obj;
-
 }
 
 // ---------------------------------------------------------------------------
@@ -381,55 +328,6 @@ impl Drop for UniquePtr {
             }
         }
     }
-}
-
-/// A `PathElement` temporary: an index, or a key holding a `std::string`.
-struct PathElement {
-    buf: [u64; L::PathElement_SIZE / 8],
-}
-
-impl PathElement {
-    /// `PathElement(StringData)`. The guard must not move once the string is
-    /// built (a short string points into itself), so it is built in place.
-    unsafe fn init_key(&mut self, s: StringData) {
-        if s.data.is_null() && s.size != 0 {
-            throw_logic_error(b"basic_string: construction from null is not valid\0".as_ptr());
-        }
-        let bytes: &[u8] = if s.size == 0 { &[] } else { core::slice::from_raw_parts(s.data, s.size) };
-        std_string_from_bytes(self.buf.as_mut_ptr().cast(), bytes);
-        self.set_type(L::PathElement_Type_key);
-    }
-
-    fn key_slot() -> Self {
-        let mut p = PathElement { buf: [0; L::PathElement_SIZE / 8] };
-        unsafe { p.set_type(L::PathElement_Type_index) };
-        p
-    }
-
-    unsafe fn set_type(&mut self, t: i32) {
-        (self.buf.as_mut_ptr() as *mut u8).add(L::PathElement_m_type).cast::<i32>().write(t);
-    }
-
-    fn ptr(&self) -> *const u8 {
-        self.buf.as_ptr().cast()
-    }
-}
-
-impl Drop for PathElement {
-    fn drop(&mut self) {
-        unsafe {
-            let p = self.buf.as_mut_ptr() as *mut u8;
-            if *(p.add(L::PathElement_m_type) as *const i32) == L::PathElement_Type_key {
-                std_string_dispose(p);
-            }
-        }
-    }
-}
-
-type DictionaryObj = CxxObj<{ L::Dictionary_SIZE / 8 }>;
-
-unsafe fn destroy_dictionary(p: *mut u8) {
-    dictionary_d1(p)
 }
 
 // ---------------------------------------------------------------------------
@@ -913,37 +811,30 @@ pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst:
     }
 }
 
-/// `dst.erase(dst.begin() + ndx)`
-unsafe fn dictionary_erase_at(dst: *mut u8, ndx: usize) {
-    let mut it = dictionary_begin(dst);
-    it.0[L::DictIter_m_ndx / 8] = it.0[L::DictIter_m_ndx / 8].wrapping_add(ndx as u64);
-    dictionary_erase(dst, it);
-}
-
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter15copy_dictionaryERKNS_10DictionaryERS2_Pb"]
-pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: *const u8, dst: *mut u8, update_out: *mut bool) {
+pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: &Dictionary, dst: &Dictionary, update_out: *mut bool) {
     let mut to_insert = LocalVec::<usize>::new();
     let mut to_delete = LocalVec::<usize>::new();
 
     let mut dst_ndx = 0usize;
     let mut src_ndx = 0usize;
-    while src_ndx < dictionary_size(src.cast_mut()) {
-        if dst_ndx == dictionary_size(dst) {
+    while src_ndx < src.len() {
+        if dst_ndx == dst.len() {
             // Past the end of dst: every remaining src item is added.
-            while src_ndx < dictionary_size(src.cast_mut()) {
+            while src_ndx < src.len() {
                 to_insert.0.push(src_ndx);
                 src_ndx += 1;
             }
             break;
         }
 
-        let src_val = dictionary_get_pair(src, src_ndx);
-        while dst_ndx < dictionary_size(dst) {
-            let dst_val = dictionary_get_pair(dst, dst_ndx);
-            let cmp = mixed_compare(&src_val.first, &dst_val.first);
+        let src_val = src.get_pair(src_ndx);
+        while dst_ndx < dst.len() {
+            let dst_val = dst.get_pair(dst_ndx);
+            let cmp = mixed_compare(&src_val.0, &dst_val.0);
             if cmp == 0 {
                 // Same key: do the values differ?
-                if cmp_src_to_dst(this, src_val.second, dst_val.second, null_mut(), update_out) != 0 {
+                if cmp_src_to_dst(this, src_val.1, dst_val.1, null_mut(), update_out) != 0 {
                     to_insert.0.push(src_ndx);
                 }
                 dst_ndx += 1;
@@ -960,25 +851,25 @@ pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: *const u
         }
     }
     // The dst items left over are not in src.
-    while dst_ndx < dictionary_size(dst) {
+    while dst_ndx < dst.len() {
         to_delete.0.push(dst_ndx);
         dst_ndx += 1;
     }
 
     let n = to_delete.0.len();
     for i in (0..n).rev() {
-        dictionary_erase_at(dst, to_delete[i]);
+        dst.erase_at(to_delete[i]);
     }
     let n = to_insert.0.len();
     for i in 0..n {
-        let pair = dictionary_get_pair(src, to_insert[i]);
+        let pair = src.get_pair(to_insert[i]);
         let mut converted_val = ConversionResult::new();
-        cmp_src_to_dst(this, pair.second, Mixed::NULL, &mut converted_val, update_out);
+        cmp_src_to_dst(this, pair.1, Mixed::NULL, &mut converted_val, update_out);
         if converted_val.requires_new_embedded_object {
-            let new_embedded = dictionary_create_and_insert_linked_object(dst, pair.first);
+            let new_embedded = dst.create_and_insert(pair.0);
             track_new_embedded(this, &converted_val.src_embedded_to_check, &new_embedded);
         } else {
-            dictionary_insert(dst, pair.first, converted_val.converted_value);
+            dst.insert(pair.0, converted_val.converted_value);
         }
     }
     if !update_out.is_null() && (!to_delete.0.is_empty() || !to_insert.0.is_empty()) {
@@ -1007,17 +898,15 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
         }
         copy_list(this, src.0, dst.0, update_out);
     } else if src_col & COL_ATTR_DICTIONARY != 0 {
-        let mut src = DictionaryObj::new();
-        obj_get_dictionary(src.ptr(), src_obj, src_col);
-        src.constructed(destroy_dictionary);
-        let mut dst = DictionaryObj::new();
-        obj_get_dictionary(dst.ptr(), dst_obj, me.dst_col);
-        dst.constructed(destroy_dictionary);
-        if dictionary_get_value_data_type(src.ptr()) == DATA_TYPE_MIXED {
-            handle_dictionary_in_mixed(this, src.ptr(), dst.ptr());
-            return;
-        }
-        copy_dictionary(this, src.ptr(), dst.ptr(), update_out);
+        Dictionary::with_updated_owner(src_obj, src_col, |src| {
+            Dictionary::with_updated_owner(dst_obj, me.dst_col, |dst| {
+                if src.value_type() == DATA_TYPE_MIXED {
+                    handle_dictionary_in_mixed(this, src, dst);
+                } else {
+                    copy_dictionary(this, src, dst, update_out);
+                }
+            })
+        });
     } else if src_col & COL_ATTR_SET != 0 {
         let mut src = UniquePtr(null_mut());
         obj_get_setbase_ptr(&mut src.0, src_obj, src_col);
@@ -1036,13 +925,11 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
             });
         } else if src_mixed.m_type == MT_DICTIONARY {
             obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_Dictionary) as i32);
-            let mut src_dict = DictionaryObj::new();
-            dictionary_c1(src_dict.ptr(), src_obj, src_col);
-            src_dict.constructed(destroy_dictionary);
-            let mut dst_dict = DictionaryObj::new();
-            dictionary_c1(dst_dict.ptr(), dst_obj, me.dst_col);
-            dst_dict.constructed(destroy_dictionary);
-            handle_dictionary_in_mixed(this, src_dict.ptr(), dst_dict.ptr());
+            Dictionary::with_owner(&*src_obj, src_col, |src_dict| {
+                Dictionary::with_owner(&*dst_obj, me.dst_col, |dst_dict| {
+                    handle_dictionary_in_mixed(this, src_dict, dst_dict)
+                })
+            });
         } else {
             let mut converted_src = ConversionResult::new();
             let dst_mixed = obj_get_any(dst_obj, me.dst_col);
@@ -1167,16 +1054,16 @@ pub(crate) unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, s
 }
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter26handle_dictionary_in_mixedERNS_10DictionaryES3_"]
-pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, src_dictionary: *mut u8, dst_dictionary: *mut u8) {
+pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, src_dictionary: &Dictionary, dst_dictionary: &Dictionary) {
     let mut to_insert = LocalVec::<usize>::new();
     let mut to_delete = LocalVec::<usize>::new();
     let mut src_ndx = 0usize;
     let mut dst_ndx = 0usize;
-    while src_ndx < dictionary_size(src_dictionary) && dst_ndx < dictionary_size(dst_dictionary) {
-        let src_pair = dictionary_get_pair(src_dictionary, src_ndx);
-        let dst_pair = dictionary_get_pair(dst_dictionary, dst_ndx);
-        let (key_src, src_any) = (src_pair.first, src_pair.second);
-        let (key_dst, dst_any) = (dst_pair.first, dst_pair.second);
+    while src_ndx < src_dictionary.len() && dst_ndx < dst_dictionary.len() {
+        let src_pair = src_dictionary.get_pair(src_ndx);
+        let dst_pair = dst_dictionary.get_pair(dst_ndx);
+        let (key_src, src_any) = (src_pair.0, src_pair.1);
+        let (key_dst, dst_any) = (dst_pair.0, dst_pair.1);
 
         let cmp = mixed_compare(&key_src, &key_dst);
         if cmp == 0 {
@@ -1199,45 +1086,41 @@ pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, sr
     }
 
     // Append the rest of src.
-    while src_ndx < dictionary_size(src_dictionary) {
+    while src_ndx < src_dictionary.len() {
         to_insert.0.push(src_ndx);
         src_ndx += 1;
     }
 
     // Delete what is left past src's end.
-    while dst_ndx < dictionary_size(dst_dictionary) {
+    while dst_ndx < dst_dictionary.len() {
         to_delete.0.push(dst_ndx);
         dst_ndx += 1;
     }
 
     // Delete the keys that did not match.
     while !to_delete.0.is_empty() {
-        dictionary_erase_at(dst_dictionary, *to_delete.0.end.sub(1));
+        dst_dictionary.erase_at(*to_delete.0.end.sub(1));
         to_delete.0.end = to_delete.0.end.sub(1);
     }
 
     // Insert into dst.
     let n = to_insert.0.len();
     for i in 0..n {
-        let pair = dictionary_get_pair(src_dictionary, to_insert[i]);
-        let (key, any) = (pair.first, pair.second);
+        let pair = src_dictionary.get_pair(to_insert[i]);
+        let (key, any) = (pair.0, pair.1);
         if any.m_type & !2 == MT_LIST {
-            let coll_type = any.m_type - 1;
+            let coll_type = if any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
             let key_str = key.get_string();
-            {
-                let mut path = PathElement::key_slot();
-                path.init_key(key_str);
-                dictionary_insert_collection(dst_dictionary, path.ptr(), coll_type);
-            }
+            PathElement::with_key(string_bytes(&key), |path| dst_dictionary.insert_collection(path, coll_type));
             copy_dictionary_in_mixed(this, src_dictionary, dst_dictionary, key_str, coll_type);
         } else {
             let mut converted_src = ConversionResult::new();
             let mut update_out = false;
             cmp_src_to_dst(this, any, Mixed::NULL, &mut converted_src, &mut update_out);
             if update_out {
-                dictionary_insert(dst_dictionary, key, converted_src.converted_value);
+                dst_dictionary.insert(key, converted_src.converted_value);
             } else {
-                dictionary_insert(dst_dictionary, key, any);
+                dst_dictionary.insert(key, any);
             }
         }
     }
@@ -1272,18 +1155,20 @@ pub(crate) unsafe extern "C-unwind" fn check_if_list_elements_match(
     } else if src_any.m_type == MT_DICTIONARY {
         let src_element = src_list.dictionary_at(ndx_src);
         let dst_element = dst_list.dictionary_at(ndx_dst);
-        let src_element_size = dictionary_size(src_element.get());
-        let dst_element_size = dictionary_size(dst_element.get());
+        let src_element = Dictionary::from_ptr(src_element.get());
+        let dst_element = Dictionary::from_ptr(dst_element.get());
+        let src_element_size = src_element.len();
+        let dst_element_size = dst_element.len();
         if src_element_size != dst_element_size {
             return false;
         }
         for i in 0..src_element_size {
-            let src_key = dictionary_get_key(src_element.get(), i);
-            let dst_key = dictionary_get_key(dst_element.get(), i);
+            let src_key = src_element.get_key(i);
+            let dst_key = dst_element.get_key(i);
             if mixed_compare(&src_key, &dst_key) != 0 {
                 return false;
             }
-            if !check_if_dictionary_elements_match(this, src_element.get(), dst_element.get(), src_key.get_string()) {
+            if !check_if_dictionary_elements_match(this, src_element, dst_element, src_key.get_string()) {
                 return false;
             }
         }
@@ -1294,28 +1179,20 @@ pub(crate) unsafe extern "C-unwind" fn check_if_list_elements_match(
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter34check_if_dictionary_elements_matchERKNS_10DictionaryES4_NS_10StringDataE"]
 pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
     this: *const Irvc,
-    src_dictionary: *const u8,
-    dst_dictionary: *const u8,
+    src_dictionary: &Dictionary,
+    dst_dictionary: &Dictionary,
     key: StringData,
 ) -> bool {
-    let src_any = dictionary_get(src_dictionary, Mixed::from_string(StringData { data: key.data, size: key.size }));
-    let dst_any = dictionary_get(dst_dictionary, Mixed::from_string(StringData { data: key.data, size: key.size }));
+    let key = Mixed::from(key);
+    let key_bytes = string_bytes(&key);
+    let src_any = src_dictionary.get(&key);
+    let dst_any = dst_dictionary.get(&key);
     if mixed_compare(&src_any, &dst_any) != 0 {
         return false;
     }
     if src_any.m_type == MT_LIST {
-        let mut src_element = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(src_element.out_ptr(), src_dictionary.cast_mut(), path.ptr());
-        }
-        let mut dst_element = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(dst_element.out_ptr(), dst_dictionary.cast_mut(), path.ptr());
-        }
+        let src_element = PathElement::with_key(key_bytes, |path| src_dictionary.list_at(path));
+        let dst_element = PathElement::with_key(key_bytes, |path| dst_dictionary.list_at(path));
         let src_element_size = LstMixed::from_ptr(src_element.get()).len();
         let dst_element_size = LstMixed::from_ptr(dst_element.get()).len();
         if src_element_size != dst_element_size {
@@ -1327,30 +1204,22 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
             }
         }
     } else if src_any.m_type == MT_DICTIONARY {
-        let mut src_element = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(src_element.out_ptr(), src_dictionary.cast_mut(), path.ptr());
-        }
-        let mut dst_element = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(dst_element.out_ptr(), dst_dictionary.cast_mut(), path.ptr());
-        }
-        let src_element_size = dictionary_size(src_element.get());
-        let dst_element_size = dictionary_size(dst_element.get());
+        let src_element = PathElement::with_key(key_bytes, |path| src_dictionary.dictionary_at(path));
+        let dst_element = PathElement::with_key(key_bytes, |path| dst_dictionary.dictionary_at(path));
+        let src_element = Dictionary::from_ptr(src_element.get());
+        let dst_element = Dictionary::from_ptr(dst_element.get());
+        let src_element_size = src_element.len();
+        let dst_element_size = dst_element.len();
         if src_element_size != dst_element_size {
             return false;
         }
         for i in 0..src_element_size {
-            let left_key = dictionary_get_key(src_element.get(), i);
-            let right_key = dictionary_get_key(dst_element.get(), i);
+            let left_key = src_element.get_key(i);
+            let right_key = dst_element.get_key(i);
             if mixed_compare(&left_key, &right_key) != 0 {
                 return false;
             }
-            if !check_if_dictionary_elements_match(this, src_element.get(), dst_element.get(), left_key.get_string()) {
+            if !check_if_dictionary_elements_match(this, src_element, dst_element, left_key.get_string()) {
                 return false;
             }
         }
@@ -1374,46 +1243,27 @@ pub(crate) unsafe extern "C-unwind" fn copy_list_in_mixed(
     } else if matches!(ty, CollectionType::Dictionary) {
         let n_src_dict = src_list.dictionary_at(ndx_src);
         let n_dst_dict = dst_list.dictionary_at(ndx_dst);
-        handle_dictionary_in_mixed(this, n_src_dict.get(), n_dst_dict.get());
+        handle_dictionary_in_mixed(this, Dictionary::from_ptr(n_src_dict.get()), Dictionary::from_ptr(n_dst_dict.get()));
     }
 }
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter24copy_dictionary_in_mixedERKNS_10DictionaryERS2_NS_10StringDataENS_14CollectionTypeE"]
 pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
     this: *const Irvc,
-    src_dictionary: *const u8,
-    dst_dictionary: *mut u8,
+    src_dictionary: &Dictionary,
+    dst_dictionary: &Dictionary,
     key: StringData,
-    ty: u32,
+    ty: CollectionType,
 ) {
-    if ty == L::CollectionType_List {
-        let mut n_src_list = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(n_src_list.out_ptr(), src_dictionary.cast_mut(), path.ptr());
-        }
-        let mut n_dst_list = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(n_dst_list.out_ptr(), dst_dictionary, path.ptr());
-        }
+    let key_bytes = key.as_bytes().unwrap_or(&[]);
+    if matches!(ty, CollectionType::List) {
+        let n_src_list = PathElement::with_key(key_bytes, |path| src_dictionary.list_at(path));
+        let n_dst_list = PathElement::with_key(key_bytes, |path| dst_dictionary.list_at(path));
         handle_list_in_mixed(this, LstMixed::from_ptr(n_src_list.get()), LstMixed::from_ptr(n_dst_list.get()));
-    } else if ty == L::CollectionType_Dictionary {
-        let mut n_src_dictionary = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(n_src_dictionary.out_ptr(), src_dictionary.cast_mut(), path.ptr());
-        }
-        let mut n_dst_dictionary = SharedPtr::null();
-        {
-            let mut path = PathElement::key_slot();
-            path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(n_dst_dictionary.out_ptr(), dst_dictionary, path.ptr());
-        }
-        handle_dictionary_in_mixed(this, n_src_dictionary.get(), n_dst_dictionary.get());
+    } else if matches!(ty, CollectionType::Dictionary) {
+        let n_src_dictionary = PathElement::with_key(key_bytes, |path| src_dictionary.dictionary_at(path));
+        let n_dst_dictionary = PathElement::with_key(key_bytes, |path| dst_dictionary.dictionary_at(path));
+        handle_dictionary_in_mixed(this, Dictionary::from_ptr(n_src_dictionary.get()), Dictionary::from_ptr(n_dst_dictionary.get()));
     }
 }
 

@@ -108,12 +108,6 @@ impl SharedPtr {
         SharedPtr(raw)
     }
 
-    /// Where a function that returns a `shared_ptr` in memory can put it. Drops the old one.
-    pub(crate) fn out_ptr(&mut self) -> *mut [*mut u8; 2] {
-        self.reset();
-        &mut self.0
-    }
-
     /// The result of a function that returns a `shared_ptr` in memory.
     ///
     /// # Safety

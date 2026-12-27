@@ -38,12 +38,16 @@ use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};
-use crate::dictionary as core_dict;
+use crate::dictionary::{exports as core_exports, Dictionary};
+use crate::libstdcxx::LocalVec;
+use crate::obj::Obj;
+use crate::path_element::{FullPath, Path};
+use crate::shared_ptr::SharedPtr;
+use crate::types::OptMixed;
 use crate::table_ref::TableRefRepr;
 use crate::cluster::cluster_tree_get;
 use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::transaction::duplicate as transaction_duplicate;
-use crate::dictionary::agg::{distinct_keys as dict_distinct_keys, sort_keys as dict_sort_keys};
 use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
 use crate::obj::get_target_table as obj_get_target_table;
@@ -64,7 +68,6 @@ const COLLECTION_TYPE_LIST: u32 = 19;
 /// `realm::Dictionary`: the owner `Obj` (`m_obj_mem`, `get_obj()`), whose
 /// `TableRef` comes first, and the column key (`get_col_key()`).
 const DICT_OBJ: usize = 0x30;
-const DICT_COL_KEY: usize = 0x88;
 const _: () = assert!(L::Obj_SIZE == 0x40);
 
 /// `Transaction::m_read_lock`: `{version, reader index}` = the `VersionID`
@@ -286,8 +289,8 @@ realm_rs_osdict_vt_sp_impl_inplace:
 
 /// `dict()`: the core dictionary.
 #[inline]
-unsafe fn dict(this: *const u8) -> *mut u8 {
-    coll(this)
+unsafe fn dict<'a>(this: *const u8) -> &'a Dictionary {
+    Dictionary::from_ptr(coll(this))
 }
 
 /// `Mixed(StringData)`: a string, or null for a null `StringData`.
@@ -365,7 +368,7 @@ pub extern "C" fn dictionary_type_name(_this: *const u8) -> *const u8 {
 #[export_name = "_ZNK5realm12object_store10Dictionary7get_anyEm"]
 pub unsafe extern "C-unwind" fn dictionary_get_any_ndx(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
     verify_attached(this);
-    core_dict::get_any(ret, dict(this), ndx);
+    ret.write(dict(this).get_any(ndx));
     collection_record_audit_read_mixed(this, ret.cast());
     ret
 }
@@ -373,7 +376,7 @@ pub unsafe extern "C-unwind" fn dictionary_get_any_ndx(ret: *mut Mixed, this: *c
 /// `size_t find_any(Mixed value) const final`
 #[export_name = "_ZNK5realm12object_store10Dictionary8find_anyENS_5MixedE"]
 pub unsafe extern "C-unwind" fn dictionary_find_any(this: *const u8, value: Mixed) -> usize {
-    core_dict::find_any(dict(this), value)
+    dict(this).find_first(value).unwrap_or(usize::MAX)
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +387,7 @@ pub unsafe extern "C-unwind" fn dictionary_find_any(this: *const u8, value: Mixe
 /// `CollectionBase::operator==` (same table, owner key and column).
 #[export_name = "_ZNK5realm12object_store10DictionaryeqERKS1_"]
 pub unsafe extern "C-unwind" fn dictionary_eq(this: *const u8, rgt: *const u8) -> bool {
-    let (l, r) = (dict(this), dict(rgt));
+    let (l, r) = (dict(this).as_ptr(), dict(rgt).as_ptr());
     let ro = cb_get_obj(r);
     let (r_table, r_ver) = (*(ro as *const usize), *(ro.add(8) as *const u64));
     let lo = cb_get_obj(l);
@@ -411,7 +414,8 @@ pub unsafe extern "C-unwind" fn dictionary_ne(this: *const u8, rgt: *const u8) -
 /// `Obj insert_embedded(StringData key)`
 #[export_name = "_ZN5realm12object_store10Dictionary15insert_embeddedENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_insert_embedded(ret: *mut u8, this: *mut u8, key: StringData) -> *mut u8 {
-    core_dict::nested::create_and_insert_linked_object(ret, dict(this), m_str(key))
+    ret.cast::<Obj>().write(dict(this).create_and_insert(m_str(key)));
+    ret
 }
 
 /// `std::pair<size_t, bool>`, returned in `rax:rdx`.
@@ -425,34 +429,29 @@ const _: () = assert!(core::mem::size_of::<IndexInserted>() == 16);
 /// `std::pair<size_t, bool> insert_any(StringData key, Mixed value)`
 #[export_name = "_ZN5realm12object_store10Dictionary10insert_anyENS_10StringDataENS_5MixedE"]
 pub unsafe extern "C-unwind" fn dictionary_insert_any(this: *mut u8, key: StringData, value: Mixed) -> IndexInserted {
-    let mut r = core::mem::MaybeUninit::<core_dict::InsertResult>::uninit();
-    core_dict::insert(r.as_mut_ptr(), dict(this), m_str(key), value);
-    let p = r.as_ptr().cast::<u8>();
-    IndexInserted {
-        index: *(p.add(L::DictIter_m_ndx) as *const usize),
-        inserted: *p.add(L::DictionaryInsertResult_second) as u64,
-    }
+    let (index, inserted) = dict(this).insert(m_str(key), value);
+    IndexInserted { index, inserted: inserted.into() }
 }
 
 /// `void erase(StringData key)`
 #[export_name = "_ZN5realm12object_store10Dictionary5eraseENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_erase(this: *mut u8, key: StringData) {
     verify_in_transaction(this);
-    core_dict::erase(dict(this), m_str(key))
+    dict(this).erase(m_str(key))
 }
 
 /// `bool try_erase(StringData key)`
 #[export_name = "_ZN5realm12object_store10Dictionary9try_eraseENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_try_erase(this: *mut u8, key: StringData) -> bool {
     verify_in_transaction(this);
-    core_dict::try_erase(dict(this), m_str(key))
+    dict(this).try_erase(m_str(key))
 }
 
 /// `void remove_all()`
 #[export_name = "_ZN5realm12object_store10Dictionary10remove_allEv"]
 pub unsafe extern "C-unwind" fn dictionary_remove_all(this: *mut u8) {
     verify_in_transaction(this);
-    core_dict::clear(dict(this))
+    dict(this).clear()
 }
 
 // ---------------------------------------------------------------------------
@@ -462,7 +461,7 @@ pub unsafe extern "C-unwind" fn dictionary_remove_all(this: *mut u8) {
 /// `Obj get_object(StringData key)`: the core lookup, then the audit read.
 #[export_name = "_ZN5realm12object_store10Dictionary10get_objectENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_get_object(ret: *mut u8, this: *mut u8, key: StringData) -> *mut u8 {
-    core_dict::nested::get_object_by_key(ret, dict(this), key);
+    ret.cast::<Obj>().write(dict(this).get_object(&m_str(key)));
     collection_record_audit_read_obj(this, ret);
     ret
 }
@@ -472,11 +471,10 @@ pub unsafe extern "C-unwind" fn dictionary_get_object(ret: *mut u8, this: *mut u
 #[export_name = "_ZNK5realm12object_store10Dictionary10get_objectENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_get_object_const(ret: *mut u8, this: *const u8, key: StringData) -> *mut u8 {
     let d = dict(this);
-    let mut v = m_null();
-    core_dict::get(&mut v, d, m_str(key));
+    let v = d.get(&m_str(key));
     let k = v.w[0] as i64;
-    let obj = cb_get_obj(d);
-    let col = cb_get_col_key(d);
+    let obj = cb_get_obj(d.as_ptr());
+    let col = cb_get_col_key(d.as_ptr());
     let target = obj_get_target_table(obj.cast(), col);
     let t = crate::table_ref::table_ref_arrow(&target);
     cluster_tree_get(ret, t.add(L::Table_m_clusters), k)
@@ -485,7 +483,7 @@ pub unsafe extern "C-unwind" fn dictionary_get_object_const(ret: *mut u8, this: 
 /// `Mixed get_any(StringData key)`
 #[export_name = "_ZN5realm12object_store10Dictionary7get_anyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_get_any_key(ret: *mut Mixed, this: *mut u8, key: StringData) -> *mut Mixed {
-    core_dict::get(ret, dict(this), m_str(key));
+    ret.write(dict(this).get(&m_str(key)));
     collection_record_audit_read_mixed(this, ret.cast());
     ret
 }
@@ -493,12 +491,12 @@ pub unsafe extern "C-unwind" fn dictionary_get_any_key(ret: *mut Mixed, this: *m
 /// `util::Optional<Mixed> try_get_any(StringData key) const`
 #[export_name = "_ZNK5realm12object_store10Dictionary11try_get_anyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_try_get_any(
-    ret: *mut core_dict::OptMixed,
+    ret: *mut OptMixed,
     this: *const u8,
     key: StringData,
-) -> *mut core_dict::OptMixed {
-    core_dict::try_get(ret, dict(this), m_str(key));
-    if (*ret).engaged() {
+) -> *mut OptMixed {
+    ret.write(dict(this).try_get(&m_str(key)).into());
+    if (*ret).engaged {
         collection_record_audit_read_mixed(this, ret.cast());
     }
     ret
@@ -516,8 +514,7 @@ const _: () = assert!(core::mem::size_of::<StringMixed>() == 40);
 #[export_name = "_ZNK5realm12object_store10Dictionary8get_pairEm"]
 pub unsafe extern "C-unwind" fn dictionary_get_pair(ret: *mut StringMixed, this: *const u8, ndx: usize) -> *mut StringMixed {
     verify_attached(this);
-    let mut pair = [m_null(), m_null()];
-    core_dict::get_pair(&mut pair, dict(this), ndx);
+    let pair = <[Mixed; 2]>::from(dict(this).get_pair(ndx));
     collection_record_audit_read_mixed(this, (&raw const pair[1]).cast());
     // key.get_string(): the string, or a null StringData for a null key.
     let key = if pair[0].m_type == 0 {
@@ -532,19 +529,21 @@ pub unsafe extern "C-unwind" fn dictionary_get_pair(ret: *mut StringMixed, this:
 /// `bool contains(StringData key) const`
 #[export_name = "_ZNK5realm12object_store10Dictionary8containsENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn dictionary_contains(this: *const u8, key: StringData) -> bool {
-    core_dict::contains(dict(this), m_str(key))
+    dict(this).find_key(&m_str(key)).is_some()
 }
 
 /// `Iterator begin() const`
 #[export_name = "_ZNK5realm12object_store10Dictionary5beginEv"]
-pub unsafe extern "C-unwind" fn dictionary_begin(ret: *mut core_dict::Iter, this: *const u8) -> *mut core_dict::Iter {
-    core_dict::begin(ret, dict(this))
+pub unsafe extern "C-unwind" fn dictionary_begin(ret: *mut core_exports::Iter, this: *const u8) -> *mut core_exports::Iter {
+    ret.write(core_exports::Iter::begin(dict(this)));
+    ret
 }
 
 /// `Iterator end() const`
 #[export_name = "_ZNK5realm12object_store10Dictionary3endEv"]
-pub unsafe extern "C-unwind" fn dictionary_end(ret: *mut core_dict::Iter, this: *const u8) -> *mut core_dict::Iter {
-    core_dict::end(ret, dict(this))
+pub unsafe extern "C-unwind" fn dictionary_end(ret: *mut core_exports::Iter, this: *const u8) -> *mut core_exports::Iter {
+    ret.write(core_exports::Iter::end(dict(this)));
+    ret
 }
 
 // ---------------------------------------------------------------------------
@@ -586,7 +585,7 @@ pub unsafe extern "C-unwind" fn dictionary_get_keys(ret: *mut u8, this: *const u
 pub unsafe extern "C-unwind" fn dictionary_freeze(ret: *mut u8, this: *const u8, frozen_realm: *const [usize; 2]) -> *mut u8 {
     let tr = realm_transaction((*frozen_realm)[0] as *mut u8);
     let mut frozen = SpTemp([0, 0]);
-    transaction_import_copy_of((&raw mut frozen.0).cast(), tr, dict(this));
+    transaction_import_copy_of((&raw mut frozen.0).cast(), tr, dict(this).as_ptr());
     if frozen.0[0] != 0 {
         let mut r = SpTemp([0, 0]);
         sp_copy(&mut r.0, frozen_realm);
@@ -606,8 +605,8 @@ pub unsafe extern "C-unwind" fn dictionary_freeze(ret: *mut u8, this: *const u8,
 
 /// The adapter's `shared_ptr<realm::Dictionary>` pointer.
 #[inline]
-unsafe fn dka_dict(this: *const u8) -> *mut u8 {
-    *(this.add(DKA_DICT) as *const *mut u8)
+unsafe fn dka_dict<'a>(this: *const u8) -> &'a Dictionary {
+    Dictionary::from_ptr(*(this.add(DKA_DICT) as *const *mut u8))
 }
 
 /// `~DictionaryKeyAdapter()`: release the dictionary, then the
@@ -633,12 +632,13 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_d0(this: *mut u8) {
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_size(this: *const u8) -> usize {
-    core_dict::size(dka_dict(this))
+    dka_dict(this).len()
 }
 /// `get_any(ndx)` answers the key.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
-    core_dict::get_key(ret, dka_dict(this), ndx)
+    ret.write(dka_dict(this).get_key(ndx));
+    ret
 }
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_osdict_dka_get_collection_type(_this: *const u8) -> u32 {
@@ -647,25 +647,28 @@ pub unsafe extern "C" fn realm_rs_osdict_dka_get_collection_type(_this: *const u
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_path(ret: *mut u8, this: *const u8) -> *mut u8 {
     // `noexcept final` upstream: an escaping exception terminates.
-    crate::cxx::noexcept(|| core_dict::nested::get_path(ret, dka_dict(this)))
+    crate::cxx::noexcept(|| ret.cast::<FullPath>().write(dka_dict(this).base().path()));
+    ret
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_short_path(ret: *mut u8, this: *const u8) -> *mut u8 {
     // `noexcept final` upstream: an escaping exception terminates.
-    crate::cxx::noexcept(|| core_dict::nested::get_short_path(ret, dka_dict(this)))
+    crate::cxx::noexcept(|| ret.cast::<Path>().write(dka_dict(this).base().short_path()));
+    ret
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_stable_path(ret: *mut u8, this: *const u8) -> *mut u8 {
     // `noexcept final` upstream: an escaping exception terminates.
-    crate::cxx::noexcept(|| core_dict::nested::get_stable_path(ret, dka_dict(this)))
+    crate::cxx::noexcept(|| ret.cast::<LocalVec<u64>>().write(dka_dict(this).base().stable_path()));
+    ret
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_is_null(this: *const u8, ndx: usize) -> bool {
-    core_dict::is_null(dka_dict(this), ndx)
+    dka_dict(this).get_any(ndx).is_null()
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_clear(this: *mut u8) {
-    core_dict::clear(dka_dict(this))
+    dka_dict(this).clear()
 }
 
 /// `min`/`max`/`sum`/`avg`: `REALM_TERMINATE("not implemented")` (only
@@ -715,30 +718,30 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_clone_collection(ret: *mut [
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_sort(this: *const u8, indices: *mut u8, ascending: u32) {
-    dict_sort_keys(dka_dict(this), indices, ascending & 0xff)
+    dka_dict(this).sort_keys(&mut *indices.cast(), ascending as u8 != 0)
 }
 /// `std::optional<bool>` arrives as its two bytes in one register.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_distinct(this: *const u8, indices: *mut u8, sort_order: u32) {
-    dict_distinct_keys(dka_dict(this), indices, sort_order)
+pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_distinct(this: *const u8, indices: *mut u8, _sort_order: u32) {
+    dka_dict(this).align_indices(&mut *indices.cast())
 }
 /// `find_any(value)` looks the value up among the keys.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_find_any(this: *const u8, value: Mixed) -> usize {
-    core_dict::find_any_key(dka_dict(this), value)
+    dka_dict(this).find_key(&value).unwrap_or(usize::MAX)
 }
 /// `get_obj()`: the dictionary's owner object.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_osdict_dka_get_obj(this: *const u8) -> *const u8 {
-    dka_dict(this).add(DICT_OBJ)
+    dka_dict(this).as_ptr().add(DICT_OBJ)
 }
 /// `get_col_key()`: the dictionary's column key with the key type as its
 /// column type.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_col_key(this: *const u8) -> i64 {
     let d = dka_dict(this);
-    let col = *(d.add(DICT_COL_KEY) as *const u64);
-    let key_type = core_dict::get_key_data_type(d) as u32 as u64;
+    let col = d.base().col_key() as u64;
+    let key_type = d.key_type() as u32 as u64;
     let index = col & 0xffff;
     let ty = (key_type << 16) & 0x3f_0000;
     let attrs = ((col >> 22) & 0xff) << 22;
@@ -747,15 +750,15 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_col_key(this: *const u8)
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_has_changed(this: *const u8) -> bool {
-    crate::lst::misc::DictionaryBase::from_ptr(dka_dict(this)).has_changed()
+    crate::dictionary::base::DictionaryBase::from_ptr(dka_dict(this).as_ptr()).has_changed()
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
-    core_dict::set_owner_obj(dka_dict(this), obj, ck)
+    Dictionary::set_owner(dka_dict(this).as_ptr().cast(), &*obj.cast(), ck)
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_parent(this: *mut u8, parent: *mut [*mut u8; 2], index: u64) {
-    core_dict::set_owner_parent(dka_dict(this), parent, index)
+    Dictionary::set_owner_parent(dka_dict(this).as_ptr().cast(), SharedPtr::from_raw(core::mem::replace(&mut *parent, [core::ptr::null_mut(); 2])), index)
 }
 
 // ---- the adapter's control blocks ----
@@ -1071,15 +1074,15 @@ unsafe fn handler_call(h: *mut Handler, c: *const u8) {
         let mut key = m_null();
         let prev = (*h).prev_dict[0] as *mut u8;
         for_each_index(set(CCS_DELETIONS), |ndx| {
-            core_dict::get_key(&mut key, prev, ndx);
+            key = Dictionary::from_ptr(prev).get_key(ndx);
             change_set_add(cs, &raw mut (*cs).deletions, &key);
         });
         for_each_index(set(CCS_INSERTIONS), |ndx| {
-            core_dict::get_key(&mut key, (*h).dict, ndx);
+            key = Dictionary::from_ptr((*h).dict).get_key(ndx);
             change_set_add(cs, &raw mut (*cs).insertions, &key);
         });
         for_each_index(set(CCS_MODIFICATIONS_NEW), |ndx| {
-            core_dict::get_key(&mut key, (*h).dict, ndx);
+            key = Dictionary::from_ptr((*h).dict).get_key(ndx);
             change_set_add(cs, &raw mut (*cs).modifications, &key);
         });
     }
@@ -1185,7 +1188,7 @@ pub unsafe extern "C-unwind" fn dictionary_add_key_based_notification_callback(
     let _kp_guard = KeyPaths(kpp);
 
     // NotificationHandler(dict(), std::move(cb))
-    let mut h = Handler { dict: dict(this), prev_rt: [0, 0], prev_dict: [0, 0], cb: *cb };
+    let mut h = Handler { dict: dict(this).as_ptr(), prev_rt: [0, 0], prev_dict: [0, 0], cb: *cb };
     *cb = core::ptr::null_mut();
     struct HandlerGuard(*mut Handler);
     impl Drop for HandlerGuard {

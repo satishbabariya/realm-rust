@@ -343,6 +343,12 @@ impl Table {
         self.with_spec(|spec| spec.column_name(spec_ndx))
     }
 
+    /// `get_dictionary_key_type(ColKey)`
+    pub(crate) fn dictionary_key_type(&self, col_key: i64) -> i32 {
+        let spec_ndx = self.colkey2spec_ndx(col_key);
+        self.with_spec(|spec| spec.dictionary_key_type(spec_ndx))
+    }
+
     /// `check_column(ColKey)`: throws if the table does not have the column.
     pub(crate) fn check_column(&self, col_key: i64) {
         // SAFETY: the table is valid.

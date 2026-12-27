@@ -18,7 +18,7 @@ use crate::cluster_tree::{
     tree_get as cluster_tree_get_ndx_key, tree_get_ndx as cluster_tree_get_ndx,
     tree_is_valid as cluster_tree_is_valid,
 };
-use crate::dictionary::{get_pair as dictionary_get_pair, size as dictionary_size};
+use crate::dictionary::Dictionary;
 use crate::obj::{ctor_c1 as obj_ctor, is_valid as obj_is_valid};
 use crate::object_store::collection::collection_c2_ptr as collection_ctor_ptr;
 use crate::object_store::shared_realm::{
@@ -799,21 +799,15 @@ pub(crate) struct StrMixed {
 #[export_name = "_ZN5realm7Results22get_dictionary_elementEm"]
 pub unsafe extern "C-unwind" fn results_get_dictionary_element(ret: *mut StrMixed, r: *mut u8, ndx: usize) -> *mut StrMixed {
     let _l = ResultsLock::new(r);
-    let dict = collection(r);
+    let dict = Dictionary::from_ptr(collection(r));
     results_ensure_up_to_date(r, EVALUATE_NORMAL);
     let actual = results_actual_index(r, ndx);
-    if actual < dictionary_size(dict) {
-        let mut pair = [M::NULL; 2];
-        dictionary_get_pair((&raw mut pair).cast(), dict, ndx);
-        let key = if pair[0].m_type == 0 {
-            StringData { data: core::ptr::null(), size: 0 }
-        } else {
-            StringData { data: pair[0].w[0] as *const u8, size: pair[0].w[1] as usize }
-        };
-        ret.write(StrMixed { key, value: pair[1] });
+    if actual < dict.len() {
+        let (key, value) = dict.get_pair(ndx);
+        ret.write(StrMixed { key: key.get_string(), value });
         return ret;
     }
-    throw_out_of_bounds_with(b"get_dictionary_element() on Results", ndx, || dictionary_size(dict))
+    throw_out_of_bounds_with(b"get_dictionary_element() on Results", ndx, || dict.len())
 }
 
 // ---------------------------------------------------------------------------

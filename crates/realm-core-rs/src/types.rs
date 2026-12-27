@@ -320,6 +320,17 @@ impl OptI64 {
     }
 }
 
+impl From<StringData> for Mixed {
+    /// `Mixed(StringData)`: null for a null string.
+    fn from(string: StringData) -> Self {
+        if string.data.is_null() {
+            Mixed::NULL
+        } else {
+            Mixed::new(data_type::STRING, [string.data as u64, string.size as u64])
+        }
+    }
+}
+
 /// `std::optional<Mixed>`
 #[repr(C)]
 #[derive(Clone, Copy)]

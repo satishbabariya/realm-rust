@@ -29,7 +29,7 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::collection_parent::M;
-use crate::dictionary::OptMixed;
+use crate::types::OptMixed;
 use crate::obj::Obj;
 use crate::object_store::collection::{
     collection_c1_move, collection_get_dictionary, collection_get_list, collection_insert_collection,
@@ -329,11 +329,11 @@ pub unsafe extern "C-unwind" fn realm_dictionary_find(
             dictionary_try_get_any(val.as_mut_ptr(), coll(dict), key_string(&key));
             val.assume_init()
         };
-        let found = val.engaged();
+        let found = val.engaged;
         if found && !out_value.is_null() {
             // SAFETY: the value came from the dictionary; the out-parameter
             // is writable.
-            unsafe { *out_value = to_capi(&to_m(val.value())) };
+            unsafe { *out_value = to_capi(&to_m(val.v)) };
         }
         if !out_found.is_null() {
             // SAFETY: non-null out-parameters are writable.

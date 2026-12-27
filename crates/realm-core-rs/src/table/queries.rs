@@ -15,6 +15,7 @@ use crate::cluster::leaf::Kind;
 use crate::cluster_tree::handle::Step;
 use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
+use crate::dictionary::Dictionary;
 use crate::libstdcxx::LocalVec;
 use crate::query::inline::table_view_d1;
 use crate::query::q::{query_c1_list_ptr, query_c1_tv, query_d1};
@@ -775,7 +776,7 @@ pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: &Table, dictio
     let mut list = ObjList(null_mut());
     // SAFETY: same contract. The query takes the list.
     unsafe {
-        crate::dictionary::links::clone_as_obj_list(&mut list.0, dictionary); // Throws
+        list.0 = Dictionary::from_ptr(dictionary).clone_as_obj_list(); // Throws
         query_c1_list_ptr(ret, t.own_ref(), &mut list.0); // Throws
     }
     ret

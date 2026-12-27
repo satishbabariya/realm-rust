@@ -267,7 +267,7 @@ pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
     unsafe {
         let tree = TreeRef::from_ptr(tree);
         let mut key = generate_key(tree.len());
-        while crate::dictionary::tree::mixed_find_key(tree.as_ptr(), key) != usize::MAX {
+        while crate::bpt::Tree::<elem::MixE>::from_ptr(tree.as_ptr()).find_key(key).is_some() {
             key += 1;
         }
         tree.access(index, NodeFn::from_raw((&raw mut key).cast(), set_key_fun as *const u8)); // Throws
@@ -276,9 +276,6 @@ pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
 
 // ---------------------------------------------------------------------------
 // The collection factories
-
-/// Memory for a collection of `WORDS` words. It frees the block when dropped, not the collection.
-type Block<const WORDS: usize> = CxxBox<[u64; WORDS]>;
 
 /// Runs a function when dropped, to undo part of a constructor that throws.
 struct OnUnwind<F: FnMut()>(F);
@@ -423,14 +420,7 @@ fn new_lst_for_column(col: i64, level: u8) -> *mut u8 {
 
 /// `new Dictionary(col_key, level)`
 fn new_dictionary(col: i64, level: u8) -> *mut u8 {
-    // SAFETY: this constructs a dictionary. The box does not know that.
-    unsafe {
-        Block::<{ L::Dictionary_SIZE / 8 }>::construct(|this| {
-            crate::dictionary::ctor_colkey(this.cast(), col, level.into()) // Throws
-        })
-    }
-    .into_raw()
-    .cast()
+    crate::dictionary::Dictionary::new_unique(col, level).cast() // Throws
 }
 
 /// A `std::unique_ptr` to a collection, in the memory that the caller has for the result.
@@ -633,7 +623,7 @@ unsafe fn delete_virtual(collection: *mut u8) {
 /// As for [`delete_virtual`].
 unsafe fn delete_dictionary(dictionary: *mut u8) {
     // SAFETY: same contract.
-    unsafe { crate::dictionary::d0(dictionary) }
+    unsafe { crate::dictionary::Dictionary::delete(dictionary) }
 }
 
 sp_base!(

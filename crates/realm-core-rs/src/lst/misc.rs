@@ -1,121 +1,21 @@
 //! Members that list.o has a copy of, and that the archive needs from no other object:
-//! `CollectionBaseImpl<DictionaryBase>`, `DummyParent`, the block of `make_shared<Dictionary>`, the
-//! destructors of `BPlusTreeMixed`, and a few of libstdc++.
+//! `DummyParent`, the block of `make_shared<Dictionary>`, the destructors of `BPlusTreeMixed`, and a
+//! few of libstdc++.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::offset_of;
-
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::bpt::export;
-use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
+use crate::collection::base::UpdateStatus;
 use crate::cxx::operator_delete;
 use crate::dictionary::json::DummyParent;
+use crate::dictionary::Dictionary;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::obj::Obj;
 use crate::path_element::{FullPath, Path};
-use crate::shared_ptr::{InPlaceBlock, SharedPtr};
+use crate::shared_ptr::InPlaceBlock;
 use crate::types::{CascadeLink, ObjLink, TableRef};
-
-// ---------------------------------------------------------------------------
-// CollectionBaseImpl<DictionaryBase>
-
-/// `CollectionBaseImpl<DictionaryBase>`: an interface without fields, then the state.
-#[repr(C)]
-pub(crate) struct DictionaryBase {
-    vptr: *const u8,
-    base: CollectionBaseImpl,
-}
-const _: () = assert!(offset_of!(DictionaryBase, base) == L::Dictionary_ARRAYPARENT_BASE);
-
-impl DictionaryBase {
-    /// # Safety
-    /// `this` must be a `Dictionary` that is alive during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
-    /// The virtual `update_if_needed()`
-    fn update_if_needed(&self) -> UpdateStatus {
-        /// Where the vtable of this class has it.
-        const UPDATE_IF_NEEDED: usize = 0x118;
-        type Update = unsafe extern "C-unwind" fn(&DictionaryBase) -> UpdateStatus;
-        // SAFETY: the slot has this signature.
-        unsafe { vtable_fn::<Update>(core::ptr::from_ref(self).cast(), UPDATE_IF_NEEDED)(self) } // Throws
-    }
-
-    /// `has_changed()`. This does not throw.
-    pub(crate) fn has_changed(&self) -> bool {
-        self.base.has_changed(|| {
-            self.update_if_needed(); // Throws
-        })
-    }
-}
-
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE11is_attachedEv", noexcept fn(this: &DictionaryBase) -> bool {
-    this.base.is_attached(CollectionType::Dictionary)
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE11has_changedEv", noexcept fn(this: &DictionaryBase) -> bool {
-    this.has_changed()
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE11get_col_keyEv", noexcept fn(this: &DictionaryBase) -> i64 {
-    this.base.col_key()
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE19get_collection_typeEv",
-    noexcept fn(_this: *const u8) -> CollectionType {
-        CollectionType::Dictionary
-    }
-);
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE7get_objEv", noexcept fn(this: &DictionaryBase) -> *const Obj {
-    this.base.obj()
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE13get_child_refEm",
-    fn(this: &DictionaryBase, _ndx: usize) -> usize {
-        this.base.collection_ref(CollectionType::Dictionary) // Throws
-    }
-);
-export!("_ZThn8_NK5realm18CollectionBaseImplINS_14DictionaryBaseEE13get_child_refEm",
-    fn(this: &CollectionBaseImpl, _ndx: usize) -> usize {
-        this.collection_ref(CollectionType::Dictionary) // Throws
-    }
-);
-export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEE16update_child_refEmm",
-    fn(this: &DictionaryBase, _ndx: usize, r#ref: usize) {
-        this.base.set_collection_ref(r#ref, CollectionType::Dictionary) // Throws
-    }
-);
-export!("_ZThn8_N5realm18CollectionBaseImplINS_14DictionaryBaseEE16update_child_refEmm",
-    fn(this: &CollectionBaseImpl, _ndx: usize, r#ref: usize) {
-        this.set_collection_ref(r#ref, CollectionType::Dictionary) // Throws
-    }
-);
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE8get_pathEv", fn(this: &DictionaryBase) -> FullPath {
-    this.base.path() // Throws
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE14get_short_pathEv", fn(this: &DictionaryBase) -> Path {
-    this.base.short_path() // Throws
-});
-export!("_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE15get_stable_pathEv", fn(this: &DictionaryBase) -> LocalVec<u64> {
-    this.base.stable_path() // Throws
-});
-export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE",
-    unsafe fn(this: *mut DictionaryBase, owner: &Obj, col: i64) {
-        // SAFETY: C++ passes a dictionary.
-        unsafe { CollectionBaseImpl::set_owner(&raw mut (*this).base, owner, col) } // Throws
-    }
-);
-export!("_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE",
-    unsafe fn(this: *mut DictionaryBase, parent: &mut SharedPtr, index: u64) {
-        // SAFETY: C++ passes a dictionary, and a parent that is not null.
-        unsafe {
-            let parent = core::mem::replace(parent, SharedPtr::null());
-            CollectionBaseImpl::set_owner_parent(&raw mut (*this).base, parent, index) // Throws
-        }
-    }
-);
 
 // ---------------------------------------------------------------------------
 // DummyParent
@@ -181,13 +81,13 @@ export!("_ZNK5realm16CollectionParent20check_collection_refENS_11StableIndexENS_
 // ---------------------------------------------------------------------------
 // _Sp_counted_ptr_inplace<Dictionary, std::allocator<void>>
 
-/// The block of `std::make_shared<Dictionary>`. The dictionary is not typed yet.
-type DictionaryBlock = InPlaceBlock<[u64; L::Dictionary_SIZE / 8]>;
+/// The block of `std::make_shared<Dictionary>`.
+type DictionaryBlock = InPlaceBlock<Dictionary>;
 
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv",
     unsafe noexcept fn(this: *mut DictionaryBlock) {
         // SAFETY: the last reference to the dictionary is gone.
-        unsafe { crate::dictionary::d1(InPlaceBlock::object(this).cast()) }
+        unsafe { Dictionary::destroy(InPlaceBlock::object(this)) }
     }
 );
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv",
@@ -203,9 +103,9 @@ export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_
     }
 );
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info",
-    unsafe noexcept fn(this: *mut DictionaryBlock, type_info: *const u8) -> *mut u8 {
+    unsafe noexcept fn(this: *mut DictionaryBlock, type_info: *const u8) -> *mut Dictionary {
         // SAFETY: C++ passes a block and a `type_info`.
-        unsafe { InPlaceBlock::get_deleter(this, type_info).cast() }
+        unsafe { InPlaceBlock::get_deleter(this, type_info) }
     }
 );
 export!("_ZNSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev",

@@ -42,11 +42,10 @@ use crate::to_string::{
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::cluster::cluster_node_get;
 use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
-use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::Dictionary;
 use crate::exceptions::{
     invalid_argument_c1 as invalid_argument_ctor, logic_error_c2, out_of_bounds_c1 as out_of_bounds_ctor,
 };
-use crate::obj::collections::get_dictionary as obj_get_dictionary_raw;
 use crate::obj::{ctor_c1 as obj_ctor_raw, get_any as obj_get_any_raw, get_t_key, is_valid, Obj};
 use crate::serializer::get_column_name as state_get_column_name_raw;
 use crate::terminate::{terminate as util_terminate, terminate_with_info};
@@ -63,7 +62,6 @@ const SC: usize = L::SortColumn_SIZE;
 const IP: usize = L::IndexPair_SIZE;
 const OC: usize = 32; // Sorter::ObjCache: ObjKey + Mixed
 const STR_WORDS: usize = L::StdString_SIZE / 8;
-const DICT_WORDS: usize = L::Dictionary_SIZE / 8;
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 
 const COL_TYPE_LINK: u64 = 12;
@@ -144,25 +142,11 @@ unsafe fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64) {
     unsafe { obj_get_any_raw(ret.cast(), obj.cast::<Obj>(), col) };
 }
 /// # Safety
-/// `ret` is uninitialised storage for a `Dictionary`; `obj` is a valid
-/// attached `Obj` and `col` a dictionary column of it.
-unsafe fn obj_get_dictionary(ret: *mut u8, obj: *const u8, col: i64) {
-    // SAFETY: caller contract.
-    unsafe { obj_get_dictionary_raw(ret, obj.cast::<Obj>(), col) };
-}
-/// # Safety
 /// `this` is uninitialised storage for an `Obj`; the rest is a live cluster
 /// row of table `t` at version `ver`.
 unsafe fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize) {
     // SAFETY: caller contract.
     unsafe { obj_ctor_raw(this.cast::<Obj>(), t, ver, addr, r as usize, key, row) }
-}
-/// # Safety
-/// `ret` is writable for an `optional<Mixed>`; `dict` is a valid attached
-/// `Dictionary`.
-unsafe fn dictionary_try_get(ret: *mut [u64; 4], dict: *const u8, key: MixedV) {
-    // SAFETY: caller contract; `[u64; 4]` is the 32-byte `OptMixed`.
-    unsafe { crate::dictionary::try_get(ret.cast(), dict.cast_mut(), key.to_mixed()) };
 }
 /// # Safety
 /// Both point to valid `Mixed` values.
@@ -1571,13 +1555,16 @@ unsafe fn dictionary_key_mixed(this: *const u8) -> MixedV {
     }
 }
 
+/// `obj.get_dictionary(ck).try_get(m_index.get_key())`
+///
 /// # Safety
 ///
-/// `p` points to a live `Dictionary`, which is dead afterwards.
-unsafe fn dictionary_dtor(p: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
+/// `this` points to a live `ExtendedColumnKey` whose index is a key; `obj` points to a live
+/// `Obj`, and `ck` is a dictionary column of it.
+unsafe fn indexed_value(this: *const u8, obj: *const u8, ck: i64) -> Option<crate::types::Mixed> {
+    // SAFETY: the caller's contract (see `# Safety`). The key outlives the lookup.
     unsafe {
-        dictionary_d1(p)
+        Dictionary::with_updated_owner(obj.cast(), ck, |dict| dict.try_get(&dictionary_key_mixed(this).to_mixed()))
     }
 }
 
@@ -1594,18 +1581,11 @@ pub unsafe extern "C-unwind" fn eck_get_link_target(this: *const u8, obj: *const
         if !eck_has_index(this) {
             return obj_get_obj_key(obj, ck);
         } else if colkey_is_dictionary(ck) {
-            let mut dict = CxxObj::<DICT_WORDS>::new();
-            obj_get_dictionary(dict.ptr(), obj, ck);
-            dict.constructed(dictionary_dtor);
-            let mut val = [0u64; 4];
-            dictionary_try_get(&mut val, dict.ptr(), dictionary_key_mixed(this));
-            let engaged = *((val.as_ptr() as *const u8).add(24)) != 0;
-            if engaged && val[0] as u32 == L::Mixed_TYPE_TYPEDLINK {
-                let key = *((val.as_ptr() as *const u8).add(L::Mixed_link_val + L::ObjLink_m_obj_key) as *const i64);
-                dict.destroy();
-                return key;
+            if let Some(val) = indexed_value(this, obj, ck) {
+                if val.m_type == L::Mixed_TYPE_TYPEDLINK {
+                    return val.link().key;
+                }
             }
-            dict.destroy();
         }
         NULL_KEY
     }
@@ -1626,17 +1606,10 @@ pub unsafe extern "C-unwind" fn eck_get_value(ret: *mut MixedV, this: *const u8,
             obj_get_any(ret, obj, ck);
             return ret;
         } else if colkey_is_dictionary(ck) {
-            let mut dict = CxxObj::<DICT_WORDS>::new();
-            obj_get_dictionary(dict.ptr(), obj, ck);
-            dict.constructed(dictionary_dtor);
-            let mut val = [0u64; 4];
-            dictionary_try_get(&mut val, dict.ptr(), dictionary_key_mixed(this));
-            if *((val.as_ptr() as *const u8).add(24)) != 0 {
-                (*ret).0 = [val[0], val[1], val[2]];
-                dict.destroy();
+            if let Some(val) = indexed_value(this, obj, ck) {
+                ret.cast::<crate::types::Mixed>().write(val);
                 return ret;
             }
-            dict.destroy();
         }
         *(ret as *mut u32) = 0;
         ret

@@ -10,7 +10,8 @@ use crate::table::Table;
 use super::*;
 use crate::abi::array::ArrayPtr;
 use crate::cluster::leaf::{construct_at, Kind};
-use crate::dictionary::tree;
+use crate::bpt::{with_tree, Tree};
+use crate::collection_parent::elem::{MixE, StrE};
 use crate::query_engine::strings::{
     link_map_copy, link_map_target_table, ECK_INDEX, ECK_SIZE, LM_KEYS, LM_LEAF, LM_LEAF_INDEX, LM_TABLES, LM_TYPES,
     LM_UNARY, PE_TYPE,
@@ -21,9 +22,8 @@ use crate::array_backlink::{
 };
 use crate::cluster::{cluster_init_leaf, cluster_tree_get};
 use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
-use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::Dictionary;
 use crate::exceptions::invalid_argument_c1;
-use crate::bpt::Tree;
 use crate::lst::key::KeyE;
 use crate::obj::{
     build_index as obj_build_index, get_alloc as obj_get_alloc, get_t_key as obj_get_objkey,
@@ -32,13 +32,12 @@ use crate::obj::backlinks::{
     get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
 };
 use crate::obj::collections::{
-    get_dictionary as obj_get_dictionary, get_linkcollection_ptr as obj_get_linkcollection_ptr,
+    get_linkcollection_ptr as obj_get_linkcollection_ptr,
 };
 use crate::table::columns::get_opposite_column as table_get_opposite_column;
 use crate::table_ref::{const_table_ref_bool, const_table_ref_deref};
 use crate::terminate::terminate as util_terminate;
 use crate::collection::out_of_bounds as collection_out_of_bounds;
-use crate::dictionary::try_get as dictionary_try_get;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 /// `PathElement::Type`
@@ -94,12 +93,6 @@ extern "C-unwind" {
     fn lnklst_size(this: *const u8) -> usize;
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
-    #[link_name = "_ZN5realm9BPlusTreeINS_10StringDataEED1Ev"]
-    fn bptree_string_d1(this: *mut u8);
-    #[link_name = "_ZN5realm9BPlusTreeINS_5MixedEED1Ev"]
-    fn bptree_mixed_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE3getEm"]
-    fn bptree_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
     fn invalid_argument_d1(this: *mut u8);
     #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE4sizeEv"]
@@ -554,16 +547,6 @@ fn terminate_map_links() -> ! {
     }
 }
 
-/// A `Dictionary` local destroyed on scope exit.
-struct LocalDict([u64; L::Dictionary_SIZE / 8]);
-struct DictGuard(*mut u8);
-impl Drop for DictGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `DictGuard` is made only over a built `Dictionary`.
-        unsafe { dictionary_d1(self.0) }
-    }
-}
-
 /// A `LnkLst` local destroyed on scope exit (`~LnkLst()`: own vptrs, then
 /// `~Lst<ObjKey>` and `~ObjCollectionBase<LstBase>`).
 #[repr(C, align(16))]
@@ -615,18 +598,11 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
                     }
                 }
                 PE_KEY => {
-                    let mut d = LocalDict([0; L::Dictionary_SIZE / 8]);
-                    let dp = d.0.as_mut_ptr().cast::<u8>();
-                    obj_get_dictionary(dp, obj.ptr().cast(), col);
-                    let _g = DictGuard(dp);
-                    let s = s_bytes(pe.add(ECK_INDEX));
                     // Mixed(StringData(key)): a std::string's data is never null.
-                    let k = Mixed { m_type: MT_STRING, _pad: 0, w: [s.as_ptr() as u64, s.len() as u64] };
-                    let mut opt = [0u64; 4];
-                    dictionary_try_get(opt.as_mut_ptr().cast(), dp, k);
-                    if opt[3] as u8 != 0 && !link_map_map_links_key(lm, column + 1, opt[1] as i64, f) {
-                        return false;
-                    }
+                    let key = Mixed::from_text(s_bytes(pe.add(ECK_INDEX)));
+                    return Dictionary::with_updated_owner(obj.ptr().cast(), col, |dict| {
+                        dict.try_get(&key).is_none_or(|link| link_map_map_links_key(lm, column + 1, link.int_val(), f))
+                    });
                 }
                 PE_NDX => {
                     let mut l = LocalLnkLst([0; L::LnkLst_SIZE]);
@@ -677,59 +653,6 @@ impl Drop for KeyTreeGuard {
         unsafe { bptree_objkey_d1(self.0) }
     }
 }
-/// A `BPlusTree<Mixed>` / `BPlusTree<StringData>` local destroyed on exit.
-#[repr(C, align(16))]
-struct LocalTree([u8; TREE_BYTES]);
-const TREE_BYTES: usize = if L::BPlusTreeString_SIZE > L::BPlusTreeMixed_SIZE { L::BPlusTreeString_SIZE } else { L::BPlusTreeMixed_SIZE };
-struct TreeGuard(*mut u8, unsafe extern "C-unwind" fn(*mut u8));
-impl Drop for TreeGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `TreeGuard` is made only over a built tree, with that tree's destructor.
-        unsafe { (self.1)(self.0) }
-    }
-}
-
-/// `BPlusTree<StringData>::find_first(value)`: the C++ lambda, traversed by
-/// its out-of-line `FunctionRef` trampoline.
-///
-/// # Safety
-///
-/// `t` points to a live `BPlusTree<StringData>`.
-unsafe fn string_tree_find_first(t: *const u8, s: &[u8]) -> usize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        #[repr(C)]
-        struct Cap {
-            result: *mut usize,
-            data: *const u8,
-            size: usize,
-        }
-        let mut result = NPOS;
-        let mut c = Cap { result: &mut result, data: s.as_ptr(), size: s.len() };
-        // The lambda's body (its `_FUN` comdat is first defined by
-        // collection.cpp.o, so it is mirrored here rather than called).
-        /// # Safety
-        ///
-        /// `obj` points to the traversal's `Cap` and `node` to a live leaf of the tree.
-        unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, offset: usize) -> u32 {
-            // SAFETY: the caller's contract (see `# Safety`).
-            unsafe {
-                let c = &*(obj as *const Cap);
-                let leaf = node.add(L::BPlusTreeString_LeafNode_ARRAY_BASE);
-                let sz = crate::array_string::size(leaf);
-                let value = crate::array_string_short::StringData { data: c.data, size: c.size };
-                let i = crate::array_string::find_first(leaf, value, 0, sz);
-                if i < sz {
-                    *c.result = i + offset;
-                    return tree::STOP;
-                }
-                tree::ADVANCE
-            }
-        }
-        tree::traverse(t, (&raw mut c).cast(), cb as *const u8);
-        result
-    }
-}
 
 /// `void LinkMap::map_links(size_t column, size_t row, LinkMapFunction) const`
 ///
@@ -755,35 +678,27 @@ pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: us
                     let tp = top.ptr();
                     tp.set_parent(leaf.as_array_parent(), row);
                     tp.init_from_parent();
-                    let mut vb = LocalTree([0; TREE_BYTES]);
-                    let values = vb.0.as_mut_ptr();
-                    bptree_mixed_c1(values, alloc);
-                    let _vg = TreeGuard(values, bptree_mixed_d1);
-                    tree::set_parent(values, tp.as_array_parent(), 1);
-                    tree::init_from_parent(values);
-                    let mut start = 0usize;
-                    let mut end = tree::size(values);
-                    if pe_type(pe) == PE_KEY {
-                        let mut kb = LocalTree([0; TREE_BYTES]);
-                        let keys = kb.0.as_mut_ptr();
-                        bptree_string_c1(keys, alloc);
-                        let _kg = TreeGuard(keys, bptree_string_d1);
-                        tree::set_parent(keys, tp.as_array_parent(), 0);
-                        tree::init_from_parent(keys);
-                        start = string_tree_find_first(keys, s_bytes(pe.add(ECK_INDEX)));
-                        if start == NPOS {
-                            return;
+                    let attach = |tree: TreeRef<'_>, slot| {
+                        tree.set_parent(tp.as_array_parent(), slot);
+                        tree.init_from_parent();
+                    };
+                    with_tree(alloc, |values| attach(values, 1), |values: Tree<'_, MixE>| {
+                        let range = if pe_type(pe) == PE_KEY {
+                            let key = Mixed::from_text(s_bytes(pe.add(ECK_INDEX))).get_string();
+                            let find = |keys: Tree<'_, StrE>| keys.find_first(key);
+                            let Some(ndx) = with_tree(alloc, |keys| attach(keys, 0), find) else { return };
+                            ndx..ndx + 1
+                        } else {
+                            0..values.len()
+                        };
+                        for ndx in range {
+                            let m = values.get(ndx);
+                            let is_link = m.m_type == MT_TYPED_LINK;
+                            if is_link && !link_map_map_links_key(lm, column + 1, m.link().key, f) {
+                                break;
+                            }
                         }
-                        end = start + 1;
-                    }
-                    while start < end {
-                        let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-                        bptree_mixed_get(&mut m, values, start);
-                        if m.m_type == MT_TYPED_LINK && !link_map_map_links_key(lm, column + 1, m.w[0] as i64, f) {
-                            break;
-                        }
-                        start += 1;
-                    }
+                    });
                 }
             } else {
                 // ArrayList::get(row) or ArrayKey::get_as_ref(row): both read the Array.
@@ -1192,31 +1107,6 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
 // BPlusTree<Mixed|StringData>(Allocator&)
 // ---------------------------------------------------------------------------
 
-#[allow(clashing_extern_declarations)]
-extern "C" {
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_5MixedEEE"]
-    static BPT_MIXED_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_5MixedEE8LeafNodeE"]
-    static BPT_MIXED_LEAF_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_10StringDataEEE"]
-    static BPT_STRING_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_10StringDataEE8LeafNodeE"]
-    static BPT_STRING_LEAF_VTABLE: [*const u8; 0];
-}
-
-/// `BPlusTreeBase(alloc)` + `BPlusTreeLeaf(this)`.
-///
-/// # Safety
-///
-/// `p` is uninitialized storage for the tree, `tree_vt` is its vtable and
-/// `alloc` points to a live `Allocator`.
-unsafe fn tree_base_init(p: *mut u8, tree_vt: *const u8, alloc: *const u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        crate::bplustree::construct_tree_base(p, tree_vt.add(0x10), alloc);
-    }
-}
-
 /// `BPlusTree<Mixed>::BPlusTree(Allocator&)`
 ///
 /// # Safety
@@ -1226,15 +1116,7 @@ unsafe fn tree_base_init(p: *mut u8, tree_vt: *const u8, alloc: *const u8) {
 #[export_name = "_ZN5realm9BPlusTreeINS_5MixedEEC1ERNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn bptree_mixed_c1(p: *mut u8, alloc: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        tree_base_init(p, (&raw const BPT_MIXED_VTABLE).cast(), alloc);
-        crate::array_mixed::ctor_complete(p.add(tree::LEAF + tree::LEAF_ARRAY), alloc);
-        let lv = (&raw const BPT_MIXED_LEAF_VTABLE).cast::<u8>();
-        wr::<*const u8>(p, tree::LEAF, lv.add(0x10));
-        wr::<*const u8>(p, tree::LEAF + tree::LEAF_ARRAY, lv.add(0xa0));
-        wr::<*const u8>(p, tree::LEAF + tree::LEAF_ARRAY + L::ArrayMixed_ARRAY_BASE, lv.add(0xe8));
-        wr::<*const u8>(p, tree::LEAF + tree::LEAF_ARRAY + L::ArrayMixed_ARRAY_BASE + L::Array_ARRAYPARENT_BASE, lv.add(0x128));
-    }
+    unsafe { crate::bpt::construct_tree::<MixE>(p, alloc) }
 }
 
 /// `BPlusTree<StringData>::BPlusTree(Allocator&)`
@@ -1246,11 +1128,5 @@ pub unsafe extern "C-unwind" fn bptree_mixed_c1(p: *mut u8, alloc: *const u8) {
 #[export_name = "_ZN5realm9BPlusTreeINS_10StringDataEEC1ERNS_9AllocatorE"]
 pub unsafe extern "C-unwind" fn bptree_string_c1(p: *mut u8, alloc: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        tree_base_init(p, (&raw const BPT_STRING_VTABLE).cast(), alloc);
-        crate::array_string::ctor_c1(p.add(tree::LEAF + tree::LEAF_ARRAY), alloc);
-        let lv = (&raw const BPT_STRING_LEAF_VTABLE).cast::<u8>();
-        wr::<*const u8>(p, tree::LEAF, lv.add(0x10));
-        wr::<*const u8>(p, tree::LEAF + tree::LEAF_ARRAY, lv.add(0xa0));
-    }
+    unsafe { crate::bpt::construct_tree::<StrE>(p, alloc) }
 }

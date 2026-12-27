@@ -10,8 +10,8 @@ use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
 use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
-use crate::dictionary::tree;
-use crate::bpt::Tree;
+use crate::bpt::{with_tree, Tree};
+use crate::collection_parent::elem::MixE;
 use crate::lst::key::KeyE;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
@@ -25,16 +25,9 @@ const _: () = assert!(LT_TARGET_KEYS == 112 && LT_LIST == 136 && LT_LINKLIST == 
 const _: () = assert!(LT_LIST + PAYLOAD_ARRAY + L::Array_SIZE == LT_LIST_ENGAGED);
 const _: () = assert!(L::Table_m_key == 0x398 && L::BPlusTreeMixed_SIZE % 8 == 0);
 
-/// The `BPlusTree<ObjKey>` leaf: `ArrayKeyNonNullable`, its `Array` 24 bytes
-/// into the leaf node.
-const OBJKEY_LEAF_ARRAY: usize = L::BPlusTreeObjKey_LeafNode_ARRAY_BASE;
-
 extern "C-unwind" {
     #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
     fn bptree_objkey_d1(this: *mut u8);
-    // collection.rs weak thunks (collection.o is the first definer).
-    fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
-    fn realm_rs_bpt_mixed_d1(this: *mut u8);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE"]
@@ -95,7 +88,6 @@ pub unsafe extern "C-unwind" fn links_to_node_base_get_ref(this: *mut u8, i: usi
 }
 
 const ATTR_COLLECTION_MASK: i64 = ATTR_COLLECTION;
-const MT_WORDS: usize = L::BPlusTreeMixed_SIZE / 8;
 
 /// `m_table->get_opposite_table(col)->get_key()`
 ///
@@ -121,29 +113,20 @@ fn mixed_link(table_key: u32, key: i64) -> Mixed {
     }
 }
 
-/// Constructs `BPlusTree<Mixed>(alloc)` in `buf`, attaches it below `top`
-/// (`set_parent(&top, 1)` + `init_from_parent()`), runs `f`, destroys it.
+/// Runs `f` with a `BPlusTree<Mixed>(alloc)` for the values of the dictionary whose top array is `top`.
 ///
 /// # Safety
 ///
 /// `alloc` points to a live `Allocator`; `top` is a live array whose slot 1
 /// holds the values tree's ref.
-unsafe fn with_values<R>(buf: &mut [u64; MT_WORDS], alloc: *const u8, top: ArrayPtr, f: impl FnOnce(*mut u8) -> R) -> R {
+unsafe fn with_values<R>(alloc: *const u8, top: ArrayPtr, f: impl FnOnce(Tree<'_, MixE>) -> R) -> R {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let t = buf.as_mut_ptr().cast::<u8>();
-        realm_rs_bpt_mixed_c1(t, alloc);
-        struct D(*mut u8);
-        impl Drop for D {
-            fn drop(&mut self) {
-                // SAFETY: `D` is made once the tree is built.
-                unsafe { realm_rs_bpt_mixed_d1(self.0) }
-            }
-        }
-        let _d = D(t);
-        tree::set_parent(t, top.as_array_parent(), 1);
-        tree::init_from_parent(t);
-        f(t)
+        let attach = |values: TreeRef<'_>| {
+            values.set_parent(top.as_array_parent(), 1);
+            values.init_from_parent();
+        };
+        with_tree(alloc, attach, f)
     }
 }
 
@@ -172,43 +155,6 @@ impl Drop for KeyTreeGuard {
 }
 const _: () = assert!(BPT_SIZE % 8 == 0 && LEAF_CACHE == 64);
 
-/// `BPlusTree<ObjKey>::find_first(key)`: per leaf, `Array::find_first`.
-///
-/// # Safety
-///
-/// `t` points to a live `BPlusTree<ObjKey>`.
-unsafe fn objkey_find_first(t: *const u8, key: i64) -> usize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        #[repr(C)]
-        struct Cap {
-            result: usize,
-            key: i64,
-        }
-        /// # Safety
-        ///
-        /// `obj` points to the traversal's capture and `node` to a live leaf of the
-        /// tree.
-        unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, offset: usize) -> u32 {
-            // SAFETY: the caller's contract (see `# Safety`).
-            unsafe {
-                let c = &mut *(obj as *mut Cap);
-                let a = ArrayPtr(node.add(OBJKEY_LEAF_ARRAY));
-                let sz = a.size();
-                let i = a.find_first(c.key, 0, sz);
-                if i < sz {
-                    c.result = i + offset;
-                    return tree::STOP;
-                }
-                tree::ADVANCE
-            }
-        }
-        let mut c = Cap { result: NPOS, key };
-        tree::traverse(t, (&raw mut c).cast(), cb as *const u8);
-        c.result
-    }
-}
-
 /// `size_t LinksToNode<Equal>::find_first_local(size_t start, size_t end)`
 ///
 /// # Safety
@@ -231,11 +177,10 @@ pub unsafe extern "C-unwind" fn links_to_node_equal_find_first_local(this: *mut 
                     let r = links_to_node_base_get_ref(this, i);
                     if r != 0 {
                         tp.init_from_ref(r);
-                        let mut buf = [0u64; MT_WORDS];
-                        let found = with_values(&mut buf, alloc, tp, |values| {
+                        let found = with_values(alloc, tp, |values| {
                             for k in 0..nkeys {
                                 let link = mixed_link(target_table_key, target_key(this, k));
-                                if tree::mixed_find_first(values, link) != NPOS {
+                                if values.find_first(link).is_some() {
                                     return true;
                                 }
                             }
@@ -260,7 +205,7 @@ pub unsafe extern "C-unwind" fn links_to_node_equal_find_first_local(this: *mut 
                         bptree_init_from_ref(TreeRef::from_ptr(links), r);
                         for k in 0..nkeys {
                             let key = target_key(this, k);
-                            if key != NULL_KEY && objkey_find_first(links, key) != NPOS {
+                            if key != NULL_KEY && Tree::<KeyE>::from_ptr(links).find_first(key).is_some() {
                                 return i;
                             }
                         }
@@ -303,9 +248,8 @@ pub unsafe extern "C-unwind" fn links_to_node_not_equal_find_first_local(this: *
                     let r = links_to_node_base_get_ref(this, i);
                     if r != 0 {
                         tp.init_from_ref(r);
-                        let mut buf = [0u64; MT_WORDS];
                         let link = mixed_link(target_table_key, key);
-                        let found = with_values(&mut buf, alloc, tp, |values| mixed_any_differs(values, &link));
+                        let found = with_values(alloc, tp, |values| mixed_any_differs(values, &link));
                         if found {
                             return i;
                         }
@@ -346,38 +290,14 @@ pub unsafe extern "C-unwind" fn links_to_node_not_equal_find_first_local(this: *
 /// # Safety
 ///
 /// `values` points to a live `BPlusTree<Mixed>`.
-unsafe fn mixed_any_differs(values: *const u8, link: &Mixed) -> bool {
-    // SAFETY: the caller's contract (see `# Safety`).
+unsafe fn mixed_any_differs(values: Tree<'_, MixE>, link: &Mixed) -> bool {
+    let mut found = false;
+    // SAFETY: the function does not use the tree.
     unsafe {
-        #[repr(C)]
-        struct Cap {
-            found: bool,
-            link: *const Mixed,
-        }
-        /// # Safety
-        ///
-        /// `obj` points to the traversal's capture and `node` to a live leaf of the
-        /// tree.
-        unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, _offset: usize) -> u32 {
-            // SAFETY: the caller's contract (see `# Safety`).
-            unsafe {
-                let c = &mut *(obj as *mut Cap);
-                let leaf = tree::mixed_leaf(node);
-                let sz = tree::mixed_leaf_size(leaf);
-                for i in 0..sz {
-                    let val = tree::mixed_leaf_get(leaf, i);
-                    if crate::mixed::compare(&val, c.link) != 0 {
-                        c.found = true;
-                    }
-                    if c.found {
-                        return tree::STOP;
-                    }
-                }
-                tree::ADVANCE
-            }
-        }
-        let mut c = Cap { found: false, link };
-        tree::traverse(values, (&raw mut c).cast(), cb as *const u8);
-        c.found
+        values.for_all(|value| {
+            found = crate::mixed::compare(&value, link) != 0;
+            !found
+        });
     }
+    found
 }

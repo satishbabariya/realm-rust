@@ -32,14 +32,12 @@ pub(crate) mod leaf;
 use leaf::{Kind, LeafBuf};
 use crate::array::get_from_header as array_get_from_header;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::dictionary::d1 as dictionary_d1;
-pub(crate) use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
+use crate::dictionary::Dictionary;
 use crate::lst::mixed::LstMixed;
 use crate::obj::ctor_c1 as obj_c1;
 use crate::obj::backlinks::{
     add_backlink as obj_add_backlink, remove_one_backlink as obj_remove_one_backlink,
 };
-use crate::obj::collections::dictionary_c1;
 use crate::query::inline::table_check_column;
 use crate::table::columns::{
     find_backlink_column as table_find_backlink_column,
@@ -1284,19 +1282,7 @@ unsafe fn make_obj(out: &mut ObjBuf, this: *const u8, origin_table: *const u8, k
 
 /// `Dictionary dict(obj, col); dict.remove_backlinks(state);`
 unsafe fn dictionary_remove(obj: &mut ObjBuf, col: i64, state: *mut u8) {
-    struct D([u64; L::Dictionary_SIZE / 8]);
-    impl Drop for D {
-        fn drop(&mut self) {
-            unsafe { dictionary_d1(self.0.as_mut_ptr().cast()) }
-        }
-    }
-    let mut d = core::mem::MaybeUninit::<[u64; L::Dictionary_SIZE / 8]>::zeroed();
-    dictionary_c1(d.as_mut_ptr().cast(), obj.ptr().cast(), col);
-    let mut d = D(d.assume_init());
-    // The object is not moved after construction: `D` is constructed by value
-    // from the MaybeUninit, so re-point nothing — Dictionary holds no pointer to
-    // itself (its leaf is reached through a unique_ptr/cache set up lazily).
-    dictionary_remove_backlinks(d.0.as_mut_ptr().cast(), state);
+    Dictionary::with_owner(&*obj.ptr().cast(), col, |dictionary| dictionary.remove_backlinks(&mut *state.cast()));
 }
 
 /// `Lst<Mixed> list(obj, col); list.remove_backlinks(state);`

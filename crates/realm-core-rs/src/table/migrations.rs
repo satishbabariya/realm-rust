@@ -6,11 +6,9 @@
 use super::*;
 use crate::cluster_tree::handle::Step;
 use crate::cxx::CxxObj;
-use crate::dictionary::d1 as dictionary_d1;
-use crate::dictionary::links::migrate as migrate_dictionary;
+use crate::dictionary::Dictionary;
 use crate::libstdcxx::LocalVec;
 use crate::link_translator::{cbi_set_d2, cbi_set_set_owner, set_init_at};
-use crate::obj::collections::get_dictionary;
 use crate::obj::Obj;
 use crate::set::{binary_migration_resort, mixed_migrate, mixed_migration_resort, string_migration_resort};
 
@@ -55,20 +53,6 @@ unsafe fn with_set(obj: &Obj, col_key: i64, of: SetOf, migrate: unsafe extern "C
     }
 }
 
-/// `obj.get_dictionary(col_key).migrate()`
-///
-/// # Safety
-/// The column must have dictionaries.
-unsafe fn with_dictionary(obj: &Obj, col_key: i64) {
-    let mut dictionary = CxxObj::<{ L::Dictionary_SIZE / 8 }>::new();
-    // SAFETY: same contract. The dictionary stays in place.
-    unsafe {
-        get_dictionary(dictionary.ptr(), obj, col_key); // Throws
-        dictionary.constructed(|dictionary| dictionary_d1(dictionary));
-        migrate_dictionary(dictionary.ptr()); // Throws
-    }
-}
-
 /// Runs `migrate` with each object and each of the columns that `is_old` picks.
 fn migrate_columns(t: &Table, is_old: impl Fn(i64) -> bool, migrate: impl Fn(&Obj, i64)) {
     let mut col_keys = LocalVec::new();
@@ -103,7 +87,7 @@ pub extern "C-unwind" fn migrate_sets_and_dictionaries(t: &Table) {
         if is_set(col_key) {
             with_set(obj, col_key, SetOf::Mixed, mixed_migrate); // Throws
         } else {
-            with_dictionary(obj, col_key); // Throws
+            Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate); // Throws
         }
     });
 }

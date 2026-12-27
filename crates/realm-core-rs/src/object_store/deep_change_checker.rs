@@ -16,7 +16,6 @@ use super::hashtable as ht;
 use super::index_set::RawVec;
 use super::object_changeset::{insertions_contains, modifications_contains, VecColKey};
 use super::object_notifier::TablesMap;
-use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::M;
@@ -25,10 +24,7 @@ use crate::obj::{table_get_object, Obj, TRef};
 use crate::bpt::{Bpt, Tree};
 use core::ptr::null_mut;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::dictionary::{
-    begin as dictionary_begin, d1 as dictionary_d1, end as dictionary_end,
-    update_if_needed as dictionary_update_if_needed,
-};
+use crate::dictionary::Dictionary;
 use crate::group::group_size;
 use crate::link_translator::set_mixed_get;
 use crate::lst::key::KeyE;
@@ -39,14 +35,12 @@ use crate::obj::{
 use crate::obj::backlinks::{
     get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
 };
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
     get_opposite_table_key as table_get_opposite_table_key,
     get_parent_group as table_get_parent_group,
 };
 use crate::table_ref::{const_table_ref_deref, table_ref_arrow, table_ref_deref};
-use crate::dictionary::get_pair as dictionary_get_pair;
 use crate::table::columns::{
     get_link_target as table_get_link_target, get_opposite_table as table_get_opposite_table,
 };
@@ -426,32 +420,14 @@ unsafe fn do_check_for_collection_modifications(
         }
     }
     if col & COL_DICTIONARY != 0 {
-        let mut dict = [0u64; L::Dictionary_SIZE / 8];
-        let d = dict.as_mut_ptr().cast::<u8>();
-        obj_get_dictionary(d, obj, col);
-        let guard = OnDrop(Some(|| dictionary_d1(d)));
-        let mut cached = TRef::NULL;
-        let owner_table = (*obj).table;
-        let group = table_get_parent_group(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())));
-        let mut end = core::mem::MaybeUninit::<DictIter>::uninit();
-        dictionary_end(end.as_mut_ptr().cast(), d);
-        let mut begin = core::mem::MaybeUninit::<DictIter>::uninit();
-        dictionary_begin(begin.as_mut_ptr().cast(), d);
-        let (b, e) = ((*begin.as_ptr()).ndx, (*end.as_ptr()).ndx);
-        let list = (*begin.as_ptr()).list;
-        let mut found = false;
-        let mut i = b;
-        while i != e {
-            let mut pair = [M::NULL; 2];
-            dictionary_get_pair(&mut pair, list.cast_mut(), i);
-            if do_check_mixed_for_link(this, group, &mut cached, pair[1], filtered, depth) {
-                found = true;
-                break;
-            }
-            i += 1;
-        }
-        guard.run();
-        return found;
+        return Dictionary::with_updated_owner(obj, col, |dict| {
+            let mut cached = TRef::NULL;
+            let owner_table = (*obj).table;
+            let group = table_get_parent_group(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())));
+            let len = dict.len();
+            dict.update();
+            (0..len).any(|i| do_check_mixed_for_link(this, group, &mut cached, dict.get_pair(i).1, filtered, depth))
+        });
     }
     unreachable(242)
 }
@@ -599,20 +575,7 @@ unsafe fn find_changed_columns(
             });
         }
     } else if col & COL_DICTIONARY != 0 {
-        let mut dict = [0u64; L::Dictionary_SIZE / 8];
-        let d = dict.as_mut_ptr().cast::<u8>();
-        obj_get_dictionary(d, &obj, col);
-        let guard = OnDrop(Some(|| dictionary_d1(d)));
-        // Dictionary::for_all_values(check_mixed)
-        if dictionary_update_if_needed(d) != 0 {
-            let alloc = crate::dictionary::alloc(d);
-    let mut tree = StackTree { buf: [0; 0x500 / 8] };
-    tree.construct::<MixE>(alloc);
-            let top = *(d.add(L::Dictionary_m_dictionary_top) as *const *mut u8);
-            bptree_init_from_ref(TreeRef::from_ptr(tree.p()), ArrayPtr(top).get_as_ref(1));
-            Tree::<MixE>::from_ptr(tree.p()).for_each(|v, _| check_mixed(v));
-        }
-        guard.run();
+        Dictionary::with_updated_owner(&obj, col, |dict| dict.for_each_value(check_mixed));
     } else if t == CT_MIXED {
         let mut v = M::NULL;
         obj_get_any((&raw mut v).cast(), &obj, col);

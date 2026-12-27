@@ -24,8 +24,8 @@ use crate::collection_parent::set_t::{sp_fn, OptBoolArg};
 use crate::collection_parent::{enable_shared_from_this, throw_invalid_column_key, OptM, Owner, SpDeleter};
 use crate::cxx::{noexcept, operator_delete, with_object};
 use crate::dictionary::json::element_to_json;
-use crate::dictionary::links as dictionary_links;
-use crate::dictionary::nested::{self, salt_of, stable_index};
+use crate::dictionary::nested::{salt_of, stable_index};
+use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::group;
 use crate::libstdcxx::{CxxBox, LocalVec, StdVec};
@@ -79,7 +79,7 @@ const _: () = {
 };
 
 /// The link in `value`, or the null link if that is not a typed link.
-fn typed_link(value: &Mixed) -> ObjLink {
+pub(crate) fn typed_link(value: &Mixed) -> ObjLink {
     if value.is_type(data_type::TYPED_LINK) {
         value.link()
     } else {
@@ -88,7 +88,7 @@ fn typed_link(value: &Mixed) -> ObjLink {
 }
 
 /// `unresolved_to_null(value)`
-fn unresolved_to_null(value: Mixed) -> Mixed {
+pub(crate) fn unresolved_to_null(value: Mixed) -> Mixed {
     if value.is_unresolved_link() {
         Mixed::NULL
     } else {
@@ -96,7 +96,7 @@ fn unresolved_to_null(value: Mixed) -> Mixed {
     }
 }
 
-fn is_collection(value: &Mixed) -> bool {
+pub(crate) fn is_collection(value: &Mixed) -> bool {
     value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST)
 }
 
@@ -661,7 +661,7 @@ impl LstMixed {
 }
 
 /// `group->validate(link)`: throws if the group of the table does not have the object.
-fn validate_link(table: &Table, link: ObjLink) {
+pub(crate) fn validate_link(table: &Table, link: ObjLink) {
     // SAFETY: a table of a list has a group, which is alive.
     unsafe { group::validate(get_parent_group(table), link) } // Throws
 }
@@ -678,10 +678,7 @@ impl LstMixed {
             Self::with_parent(&self.parent, self.index_of(ndx), |list| list.remove_backlinks(state)) // Throws
         } else if value.is_type(data_type::DICTIONARY) {
             // Throws
-            nested::with_dictionary_in(&self.parent, self.index_of(ndx), |dictionary| {
-                // SAFETY: this is a dictionary.
-                unsafe { dictionary_links::remove_backlinks(dictionary, state.ptr()) } // Throws
-            })
+            Dictionary::with_parent(&self.parent, self.index_of(ndx), |dictionary| dictionary.remove_backlinks(state))
         } else {
             false
         }
@@ -694,12 +691,14 @@ impl LstMixed {
     }
 
     /// Whether one of the functions is true for a collection in the list.
-    fn any_nested(&self, in_dictionary: impl Fn(*mut u8) -> bool, in_list: impl Fn(&Self) -> bool) -> bool {
+    fn any_nested(&self, in_dictionary: impl Fn(&Dictionary) -> bool, in_list: impl Fn(&Self) -> bool) -> bool {
         // Throws
         (0..self.len()).any(|ndx| {
             let value = self.tree().get(ndx); // Throws
             if value.is_type(data_type::DICTIONARY) {
-                in_dictionary(self.dictionary_at(ndx).get()) // Throws
+                let dictionary = self.dictionary_at(ndx); // Throws
+                // SAFETY: this is a dictionary, and `dictionary` keeps it alive.
+                in_dictionary(unsafe { Dictionary::from_ptr(dictionary.get()) }) // Throws
             } else if value.is_type(data_type::LIST) {
                 let list = self.list_at(ndx); // Throws
                 // SAFETY: this is such a list, and `list` keeps it alive.
@@ -720,8 +719,7 @@ impl LstMixed {
             return true;
         }
         self.any_nested(
-            // SAFETY: this is a dictionary.
-            |dictionary| unsafe { dictionary_links::nullify_link(dictionary, link) },
+            |dictionary| dictionary.nullify(link),
             |list| list.nullify(link),
         ) // Throws
     }
@@ -734,8 +732,7 @@ impl LstMixed {
             return true;
         }
         self.any_nested(
-            // SAFETY: this is a dictionary.
-            |dictionary| unsafe { dictionary_links::replace_link(dictionary, old_link, new_link) },
+            |dictionary| dictionary.replace_link(old_link, new_link),
             |list| list.replace_link(old_link, new_link),
         ) // Throws
     }
@@ -775,7 +772,7 @@ impl LstMixed {
         self.update_if_needed(); // Throws
         let (parent, level) = (self.shared_parent(), self.parent.level().wrapping_add(1)); // Throws
         // SAFETY: this is such a pointer.
-        unsafe { nested::new_nested_dictionary(parent, self.base().col_key(), level, || self.index_of(ndx)) } // Throws
+        unsafe { Dictionary::new_nested(parent, self.base().col_key(), level, || self.index_of(ndx)) } // Throws
     }
 
     /// `get_list(ndx)`

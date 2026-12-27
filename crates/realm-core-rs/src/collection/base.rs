@@ -127,14 +127,6 @@ impl CollectionParent {
         CollectionParent { vptr: Cell::new(vptr.cast()), weak_self: Cell::new([null_mut(); 2]), level }
     }
 
-    /// # Safety
-    /// `this` must point to the `CollectionParent` base of an object that is constructed, during
-    /// `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     pub(crate) fn set_vptr(&self, vptr: *const u8) {
         self.vptr.set(vptr.cast());
     }
@@ -405,6 +397,15 @@ impl CollectionBaseImpl {
                 (*this).alloc = obj_get_alloc(owner); // Throws
             }
         }
+    }
+
+    /// `m_alloc = alloc`, for a collection whose owner has no table.
+    ///
+    /// # Safety
+    /// `this` must be constructed. The allocator must outlive the collection.
+    pub(crate) unsafe fn set_allocator(this: *mut Self, alloc: *mut u8) {
+        // SAFETY: same contract.
+        unsafe { (*this).alloc = alloc }
     }
 
     /// `set_owner(parent, index)`: the collection that is an element of `parent`.

@@ -4,10 +4,10 @@
 
 use crate::table::Table;
 use super::backlinks::{get_all_backlinks, Translator};
-use super::collections::{DictionaryBuf, Guard};
+use super::collections::Guard;
 use super::*;
 use crate::cxx::CxxObj;
-use crate::dictionary::nested::{path_dispose, path_element_from_string};
+use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::{KeyE, Lst};
 use crate::serializer::{s_bytes, s_move_construct};
@@ -17,13 +17,9 @@ use crate::to_string::{
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::collection_parent::ostream_path;
-use crate::dictionary::{
-    begin as dictionary_begin, end as dictionary_end, get_key as dictionary_get_key,
-    get_pair as dictionary_get_pair,
-};
 use crate::mixed::ostream_mixed;
+use crate::path_element::{FullPath, Path, PathElement};
 use crate::to_json::obj_to_json;
-use crate::dictionary::find_first as dictionary_find_first;
 
 const PE_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
@@ -42,17 +38,6 @@ const _: () = assert!(L::FullPath_SIZE == 40);
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
 }
-
-/// `Dictionary::Iterator`: the cached pair, the dictionary, the position.
-#[repr(C)]
-struct DictIter {
-    val: [Mixed; 2],
-    list: *const u8,
-    ndx: usize,
-}
-const _: () = assert!(core::mem::size_of::<DictIter>() == L::DictIter_SIZE);
-const _: () = assert!(core::mem::offset_of!(DictIter, list) == L::DictIter_m_list);
-const _: () = assert!(core::mem::offset_of!(DictIter, ndx) == L::DictIter_m_ndx);
 
 // ---------------------------------------------------------------------------
 // PathElement / Path
@@ -123,6 +108,24 @@ impl Drop for PathElementBuf {
             }
         }
     }
+}
+
+/// `PathElement(StringData)`. A null string gives an empty key.
+///
+/// # Safety
+/// `dst` must be writable, and the data of the string readable.
+pub(crate) unsafe fn path_element_from_string(dst: *mut u8, s: StringData) {
+    // SAFETY: same contract.
+    unsafe { PathElement::construct_key(dst.cast(), s.as_bytes().unwrap_or(&[])) }
+}
+
+/// `~vector<PathElement>()`
+///
+/// # Safety
+/// `path` must be a constructed `Path` that is not used again.
+unsafe fn path_dispose(path: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { path.cast::<Path>().drop_in_place() }
 }
 
 /// `PathElement(const PathElement&)` into the uninitialized `dst`.
@@ -273,15 +276,9 @@ pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_links(this: *mut u8, ll: *m
 }
 pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = &mut *this.cast::<Translator<BtState>>();
-    let mut it = core::mem::MaybeUninit::<DictIter>::uninit();
-    dictionary_begin(it.as_mut_ptr().cast(), dict);
-    let mut it = it.assume_init();
-    let mut end = core::mem::MaybeUninit::<DictIter>::uninit();
-    dictionary_end(end.as_mut_ptr().cast(), dict);
-    let end = end.assume_init();
-    while it.ndx != end.ndx {
-        dictionary_get_pair(&mut it.val, it.list.cast_mut(), it.ndx);
-        let [first, second] = it.val;
+    let dictionary = Dictionary::from_ptr(dict);
+    for ndx in 0..dictionary.len() {
+        let (first, second) = dictionary.get_pair(ndx);
         if m_is(&second, MT_TYPEDLINK) {
             let l = m_link(&second);
             let d = t.extra.dest.link();
@@ -290,7 +287,6 @@ pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mu
                 break;
             }
         }
-        it.ndx += 1;
     }
 }
 pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_mixed(_this: *mut u8, _l: *mut u8) {
@@ -378,24 +374,19 @@ unsafe fn get_path_step(ret: *mut u8, this: *const Obj, col: i64) -> bool {
     if col_has(next_col, ATTR_LIST) {
         Lst::<KeyE>::with_owner(&obj, next_col, |list| {
             let i = list.find_first((*this).key);
-            tp_.cast::<crate::path_element::FullPath>().write(list.path());
+            tp_.cast::<FullPath>().write(list.path());
             full_path_move_assign(ret, tp_);
             path_emplace_with(ret.add(FP_PATH), |e| pe_set_int(e, i as i64, PE_INDEX));
         });
     } else if col_has(next_col, ATTR_DICTIONARY) {
-        let mut d = DictionaryBuf::new();
-        let dp = d.ptr();
-        crate::dictionary::ctor_colkey(dp, next_col, 1);
-        d.armed = true;
-        super::collections::set_owner_inline(dp, &obj, next_col);
-        crate::dictionary::get_key_type(dp);
-        let ndx = dictionary_find_first(dp, mixed_link((*this).link()));
-        crate::dictionary::nested::get_path(tp_, dp);
-        full_path_move_assign(ret, tp_);
-        let mut k = mixed_null();
-        dictionary_get_key(&mut k, dp, ndx);
-        let s = StringData { data: k.w[0] as *const u8, size: k.w[1] as usize };
-        path_push_back_temp(ret.add(FP_PATH), |t| path_element_from_string(t, s));
+        Dictionary::with_owner(&obj, next_col, |dictionary| {
+            let ndx = dictionary.find_first(mixed_link((*this).link()));
+            tp_.cast::<FullPath>().write(dictionary.base().path());
+            full_path_move_assign(ret, tp_);
+            let k = dictionary.get_key(ndx.unwrap_or(usize::MAX));
+            let s = StringData { data: k.w[0] as *const u8, size: k.w[1] as usize };
+            path_push_back_temp(ret.add(FP_PATH), |t| path_element_from_string(t, s));
+        });
     } else {
         get_path(tp_, &obj);
         full_path_move_assign(ret, tp_);

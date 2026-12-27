@@ -5,6 +5,7 @@
 //! and null checks, the search index update, `bump_content_version`, the field
 //! accessor and the leaf write, `sync`, then the replication instruction.
 
+use crate::dictionary::Dictionary;
 use crate::lst::mixed::LstMixed;
 use crate::table::Table;
 use super::*;
@@ -319,10 +320,7 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
         if m_is(&old, MT_TYPEDLINK) {
             recurse = backlinks::remove_backlink(o, col, m_link(&old), state.ptr());
         } else if m_is(&old, MT_DICTIONARY) {
-            let mut d = collections::DictionaryBuf::new();
-            collections::dictionary_c1(d.ptr(), o, col);
-            d.armed = true;
-            recurse = crate::cluster::dictionary_remove_backlinks(d.ptr(), state.ptr());
+            recurse = Dictionary::with_owner(&*o, col, |dictionary| dictionary.remove_backlinks(&mut state));
         } else if m_is(&old, MT_LIST) {
             recurse = LstMixed::with_owner(&*o, col, |list| list.remove_backlinks(&mut state));
         }
