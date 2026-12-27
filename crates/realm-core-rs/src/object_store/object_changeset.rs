@@ -274,6 +274,9 @@ unsafe fn move_assign(this: *mut u8, other: *mut u8) {
 /// # Safety
 ///
 /// `this` points to a live `ObjectChangeSet`; `other` points to a distinct live one, left empty.
+/// No key that `this` inserted may be in `other`'s deletions: upstream then
+/// erases a node of `other.m_deletions` from `this->m_deletions`, which
+/// walks a bucket that never holds it (mirrored, see `migration/JOURNAL.md`).
 #[export_name = "_ZN5realm15ObjectChangeSet5mergeEOS0_"]
 pub unsafe extern "C-unwind" fn merge(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller guarantees both change sets; `tmp` is local change-set storage.
