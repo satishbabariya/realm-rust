@@ -489,7 +489,7 @@ unsafe fn add_initial_columns(g: *mut u8, os: *const u8) {
 /// `make_property_optional(table, Property property)` on the copy `p`.
 unsafe fn make_property_optional(table: *mut u8, p: *mut u8) {
     wr::<u16>(p, P_TYPE, prop_type(p) | PT_NULLABLE);
-    let col = table_set_nullability(table, rd::<i64>(p, P_COLUMN_KEY), 1, 0);
+    let col = table_set_nullability(Table::from_ptr(table), rd::<i64>(p, P_COLUMN_KEY), 1, 0);
     wr::<i64>(p, P_COLUMN_KEY, col);
 }
 

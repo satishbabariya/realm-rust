@@ -18,7 +18,8 @@ use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, wo
 use crate::obj::{self, Obj};
 use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, PN_CHILD, PN_CHILDREN, PN_DD, PN_DT};
 use crate::serializer::{s_append, s_assign, s_bytes, s_len, s_move_assign, s_prepend};
-use crate::table::aggregates::{self as agg, AggLeaf, OptMixed};
+use crate::table::aggregates::{self as agg, AggLeaf, Extreme};
+use crate::types::OptMixed;
 use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
@@ -310,11 +311,11 @@ pub unsafe extern "C-unwind" fn eval_object(q: *const u8, obj: *const Obj) -> bo
 /// `obj.get<T>(col)` as the `Mixed` handed to `st.match(0, ...)`.
 unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
     match kind {
-        AggLeaf::Int => agg::mixed_int(obj::get_t_int(o, col)),
+        AggLeaf::Int => Mixed::from_int(obj::get_t_int(o, col)),
         AggLeaf::IntNull => {
             let v = obj::get_t_opt_int(o, col);
             if v.engaged {
-                agg::mixed_int(v.v)
+                Mixed::from_int(v.v)
             } else {
                 MIXED_NULL
             }
@@ -327,7 +328,7 @@ unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
         }
         AggLeaf::Timestamp => {
             let t = obj::get_t_timestamp(o, col);
-            agg::mixed_timestamp((&raw const t).cast())
+            agg::mixed_timestamp(&t)
         }
         AggLeaf::Mixed => {
             let mut m = MaybeUninit::<Mixed>::uninit();
@@ -340,7 +341,7 @@ unsafe fn obj_get_as_mixed(o: &Obj, col: i64, kind: AggLeaf) -> Mixed {
 /// `template <typename T> void Query::aggregate(QueryStateBase&, ColKey) const`
 pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLeaf) {
     if !has_conditions(q) && view(q).is_null() {
-        agg::aggregate(table_ptr(q), st, col, kind);
+        agg::aggregate(Table::from_ptr(table_ptr(q)), st, col, kind);
         return;
     }
     init(q);
@@ -362,7 +363,7 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
             }
         } else {
             let t = table_ptr(q);
-            agg::with_leaf(t, kind, |_leaf, payload| {
+            agg::with_leaf(Table::from_ptr(t), kind, |payload| {
                 traverse_clusters(t, |cluster| {
                     let e = cluster_node_size(cluster);
                     set_cluster(pn, cluster);
@@ -403,29 +404,29 @@ query_aggregate_export!(aggregate_timestamp, "_ZNK5realm5Query9aggregateINS_9Tim
 
 /// `*m_table` (checked)
 #[inline]
-unsafe fn table_deref(q: *const u8) -> *const u8 {
-    const_table_ref_deref(q.add(Q_TABLE).cast())
+unsafe fn table_deref<'a>(q: *const u8) -> &'a Table {
+    Table::from_ptr(const_table_ref_deref(q.add(Q_TABLE).cast()))
 }
 
 /// `std::optional<Mixed> Query::sum(ColKey) const`
 #[export_name = "_ZNK5realm5Query3sumENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn sum(ret: *mut OptMixed, q: *const u8, col: i64) -> *mut OptMixed {
-    agg::helper_sum(ret, table_deref(q), q, aggregate, col)
+pub unsafe extern "C-unwind" fn sum(q: *const u8, col: i64) -> OptMixed {
+    agg::helper_sum(table_deref(q), col, |st, kind| aggregate(q, st, col, kind))
 }
 /// `std::optional<Mixed> Query::avg(ColKey, size_t*) const`
 #[export_name = "_ZNK5realm5Query3avgENS_6ColKeyEPm"]
-pub unsafe extern "C-unwind" fn avg(ret: *mut OptMixed, q: *const u8, col: i64, value_count: *mut usize) -> *mut OptMixed {
-    agg::helper_avg(ret, table_deref(q), q, aggregate, col, value_count)
+pub unsafe extern "C-unwind" fn avg(q: *const u8, col: i64, value_count: Option<&mut usize>) -> OptMixed {
+    agg::helper_avg(table_deref(q), col, value_count, |st, kind| aggregate(q, st, col, kind))
 }
 /// `std::optional<Mixed> Query::min(ColKey, ObjKey*) const`
 #[export_name = "_ZNK5realm5Query3minENS_6ColKeyEPNS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn min(ret: *mut OptMixed, q: *const u8, col: i64, return_ndx: *mut i64) -> *mut OptMixed {
-    agg::helper_minmax(ret, table_deref(q), q, aggregate, col, return_ndx, false)
+pub unsafe extern "C-unwind" fn min(q: *const u8, col: i64, return_ndx: Option<&mut i64>) -> OptMixed {
+    agg::helper_minmax(table_deref(q), col, return_ndx, Extreme::Min, |st, kind| aggregate(q, st, col, kind))
 }
 /// `std::optional<Mixed> Query::max(ColKey, ObjKey*) const`
 #[export_name = "_ZNK5realm5Query3maxENS_6ColKeyEPNS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn max(ret: *mut OptMixed, q: *const u8, col: i64, return_ndx: *mut i64) -> *mut OptMixed {
-    agg::helper_minmax(ret, table_deref(q), q, aggregate, col, return_ndx, true)
+pub unsafe extern "C-unwind" fn max(q: *const u8, col: i64, return_ndx: Option<&mut i64>) -> OptMixed {
+    agg::helper_minmax(table_deref(q), col, return_ndx, Extreme::Max, |st, kind| aggregate(q, st, col, kind))
 }
 
 // --- find -------------------------------------------------------------------------

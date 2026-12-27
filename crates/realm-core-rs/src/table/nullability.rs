@@ -1,418 +1,254 @@
-//! `Table::set_nullability`, `convert_column` and the
-//! `change_nullability(_list)<F, T>` instantiations it dispatches to.
-//!
-//! Each conversion walks the clusters with `ClusterTree::update`, reading
-//! the old column's leaf and writing the new one with the same leaf setters
-//! the C++ instantiations call (out of line or inlined), in the same order.
+//! `Table::set_nullability` and `Table::convert_column`, which copies a column to one that is
+//! nullable, or no longer is.
 
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::raw::*;
 use super::columns::{do_insert_root_column, erase_root_column, generate_col_key, remove_column};
 use super::index::{do_add_search_index, search_index_type, INDEX_NONE};
+use super::leaf::{with_leaf, Leaf, LeafClass};
+use super::misc::text;
 use super::objects::{do_set_primary_key_column, get_name};
+use super::tree::{with_new_tree, with_tree_at};
 use super::*;
 use crate::abi::decimal::Decimal128;
-use crate::array_mixed::Mixed;
-use crate::cluster::cluster_init_leaf;
-use crate::cluster::leaf::{Kind, LeafBuf};
+use crate::array_fixed_bytes::{object_id, uuid};
+use crate::cluster::leaf::Kind;
+use crate::cluster_tree::handle::Cluster;
 use crate::collection_parent::elem::{self as el, Elem};
-use crate::db::{p_bytes, Printable};
-use crate::cluster_tree::tree_update;
+use crate::throw::{throw_format, Class};
+use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 
-const PAYLOAD_GET_ANY: usize = 0x20;
-const TREE_D1: usize = 0;
-const NODE_GET_REF: usize = 0x20;
+const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
+const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
 
-fn p_sd(s: StringData) -> Printable {
-    unsafe { p_bytes(core::slice::from_raw_parts(s.data, s.size)) }
-}
-
-/// `throw RuntimeError(BrokenInvariant, util::format(msg, get_name(), get_column_name(key_from)))`
+/// `throw RuntimeError(BrokenInvariant, ...)`: the new column cannot have the nulls.
 #[cold]
-unsafe fn throw_has_nulls(t: *const u8, key_from: i64, list: bool) -> ! {
-    // GCC evaluates the arguments right to left.
-    let col = get_column_name(t, key_from);
-    let name = get_name(Table::from_ptr(t));
-    let fmt = if list {
+fn throw_has_nulls(t: &Table, col_key: i64) -> ! {
+    let fmt = if col_attrs(col_key) & ATTR_LIST != 0 {
         c"Objects in '%1' has null value(s) in list property '%2'"
     } else {
         c"Objects in '%1' has null value(s) in property '%2'"
     };
-    crate::throw::throw_format(crate::throw::Class::RuntimeError, crate::error_codes::code::BrokenInvariant, fmt, &[p_sd(name), p_sd(col)])
+    let names = [text(get_name(t)), text(t.column_name(col_key))];
+    throw_format(Class::RuntimeError, crate::error_codes::code::BrokenInvariant, fmt, &names)
 }
 
 // ---------------------------------------------------------------------------
-// Scalar columns
+// Columns of values
 // ---------------------------------------------------------------------------
 
-/// The `cluster_leaf_type`s involved.
-#[derive(Clone, Copy, PartialEq)]
-enum LK {
-    Int,
-    IntNull,
-    Float,
-    Double,
-    BoolNull,
-    String,
-    Binary,
-    Timestamp,
-    Decimal,
-    ObjectId,
-    ObjectIdNull,
-    Uuid,
-    UuidNull,
-}
-
-/// A leaf accessor on the stack: `obj` is the object (`this` of its
-/// members), `payload` its `ArrayPayload` base, `base` its first `Array`.
-struct LeafObj {
-    buf: LeafBuf,
-    raw: [u64; 16],
-    kind: LK,
-    obj: *mut u8,
-    payload: *mut u8,
-    base: ArrayPtr,
-}
-
-impl LeafObj {
-    /// Constructed in place: `self` must not move afterwards (boxed by the
-    /// caller's stack slot).
-    unsafe fn init(&mut self, kind: LK, alloc: *const u8) {
-        self.kind = kind;
-        let rp = self.raw.as_mut_ptr().cast::<u8>();
-        let (obj, payload) = match kind {
-            LK::Int => {
-                let p = self.buf.construct(Kind::Int, alloc).p;
-                (p, p.add(L::Array_SIZE))
-            }
-            LK::IntNull => {
-                let p = self.buf.construct(Kind::IntNull, alloc).p;
-                (p, p.add(L::Array_SIZE))
-            }
-            LK::BoolNull => {
-                let p = self.buf.construct(Kind::BoolNull, alloc).p;
-                (p, p.add(L::Array_SIZE))
-            }
-            LK::Float | LK::Double => {
-                let p = self.buf.construct(if kind == LK::Float { Kind::Float } else { Kind::Double }, alloc).p;
-                (p, p.add(L::Node_SIZE))
-            }
-            LK::String => (self.buf.construct(Kind::String, alloc).p, core::ptr::null_mut()),
-            LK::Binary => (self.buf.construct(Kind::Binary, alloc).p, core::ptr::null_mut()),
-            LK::Timestamp => (self.buf.construct(Kind::Timestamp, alloc).p, core::ptr::null_mut()),
-            LK::Decimal => (self.buf.construct(Kind::Decimal, alloc).p, core::ptr::null_mut()),
-            LK::ObjectIdNull => (self.buf.construct(Kind::ObjectIdNull, alloc).p, core::ptr::null_mut()),
-            LK::UuidNull => (self.buf.construct(Kind::UuidNull, alloc).p, core::ptr::null_mut()),
-            LK::ObjectId | LK::Uuid => {
-                let vt: *const u8 = if kind == LK::ObjectId {
-                    crate::array_fixed_bytes::object_id::VTABLE.as_ptr().cast()
-                } else {
-                    crate::array_fixed_bytes::uuid::VTABLE.as_ptr().cast()
-                };
-                core::ptr::write_bytes(rp, 0, 120);
-                wr(rp, 0, vt.add(0x10));
-                wr(rp, 8, vt.add(0x60));
-                wr(rp, 8 + L::Array_ARRAYPARENT_BASE, vt.add(0xa0));
-                wr(rp, 8 + L::Array_m_alloc, alloc);
-                (rp, core::ptr::null_mut())
-            }
-        };
-        self.obj = obj;
-        // The payload-first leaves have their ArrayPayload at the object.
-        self.payload = if payload.is_null() { obj } else { payload };
-        self.base = match kind {
-            LK::Int | LK::IntNull | LK::BoolNull | LK::Float | LK::Double => ArrayPtr(obj),
-            _ => ArrayPtr(obj.add(8)),
-        };
-    }
-
-    unsafe fn get_any(&self, i: usize) -> Mixed {
-        let mut m = Mixed::NULL;
-        let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = vslot(self.payload, PAYLOAD_GET_ANY);
-        f(&mut m, self.payload, i);
-        m
-    }
-}
-
-impl Drop for LeafObj {
-    fn drop(&mut self) {
+impl Leaf<'_> {
+    /// Element `ndx`, and whether it is null.
+    ///
+    /// # Safety
+    /// The array must be attached and have this element.
+    unsafe fn get(&self, ndx: usize) -> (Mixed, bool) {
+        // SAFETY: same contract. The numbers are copied as they are, also when they are null.
         unsafe {
-            match self.kind {
-                LK::Int | LK::IntNull | LK::BoolNull | LK::Float | LK::Double => array_payload_d2(self.payload),
-                LK::ObjectId => crate::array_fixed_bytes::object_id::dtor_d1(self.obj),
-                LK::Uuid => crate::array_fixed_bytes::uuid::dtor_d1(self.obj),
-                LK::ObjectIdNull => crate::array_fixed_bytes::object_id::dtor_d1(self.obj),
-                LK::UuidNull => crate::array_fixed_bytes::uuid::dtor_d1(self.obj),
-                _ => {} // `buf` runs the class destructor
+            match self.class {
+                LeafClass::Cluster(Kind::Float) => {
+                    let bits = *self.elements::<u32>().add(ndx);
+                    (Mixed::new(data_type::FLOAT, [bits.into(), 0]), bits == NULL_FLOAT_BITS)
+                }
+                LeafClass::Cluster(Kind::Double) => {
+                    let bits = *self.elements::<u64>().add(ndx);
+                    (Mixed::new(data_type::DOUBLE, [bits, 0]), bits == NULL_DOUBLE_BITS)
+                }
+                _ => {
+                    let value = self.value(ndx); // Throws
+                    (value, value.is_null())
+                }
             }
         }
     }
-}
 
-fn new_leaf() -> LeafObj {
-    LeafObj {
-        buf: LeafBuf::new(),
-        raw: [0; 16],
-        kind: LK::Int,
-        obj: core::ptr::null_mut(),
-        payload: core::ptr::null_mut(),
-        base: ArrayPtr(core::ptr::null_mut()),
-    }
-}
-
-/// A value moving between the leaves: the Mixed of `get_any`, or the raw
-/// bits of a float/double element.
-#[derive(Clone, Copy)]
-enum Val {
-    M(Mixed),
-    Raw(u64),
-}
-
-/// `from_arr.is_null(i)` and `remove_optional(from_arr.get(i))`.
-unsafe fn read(from: &LeafObj, i: usize) -> (bool, Val) {
-    match from.kind {
-        LK::Float => {
-            let bits = *(from.base.data() as *const u32).add(i);
-            (bits == 0x7fc0_00aa, Val::Raw(bits as u64))
-        }
-        LK::Double => {
-            let bits = *(from.base.data() as *const u64).add(i);
-            (bits == 0x7ff8_0000_0000_00aa, Val::Raw(bits))
-        }
-        _ => {
-            let m = from.get_any(i);
-            (m.m_type == 0, Val::M(m))
-        }
-    }
-}
-
-/// `to_arr.set(i, v)`
-unsafe fn write(to: &LeafObj, i: usize, v: Val) {
-    let m = match v {
-        Val::M(m) => m,
-        Val::Raw(bits) => {
-            to.base.copy_on_write();
-            if to.kind == LK::Float {
-                *(to.base.data() as *mut u32).add(i) = bits as u32;
-            } else {
-                *(to.base.data() as *mut u64).add(i) = bits;
+    /// `set(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`Self::get`]. The value must be of the type of the array.
+    unsafe fn set(&self, ndx: usize, value: &Mixed) {
+        let [w0, w1] = value.w;
+        let bytes: *const u8 = value.w.as_ptr().cast();
+        // SAFETY: same contract.
+        unsafe {
+            let kind = match self.class {
+                LeafClass::Cluster(kind) => kind,
+                LeafClass::Bool => Kind::BoolNull,
+                LeafClass::ObjectId => Kind::ObjectIdNull,
+                LeafClass::Uuid => Kind::UuidNull,
+            };
+            match kind {
+                Kind::Int => self.array.set(ndx, value.int_val()), // Throws
+                Kind::IntNull => {
+                    crate::array_integer::avoid_null_collision(self.object, value.int_val()); // Throws
+                    self.array.set(ndx + 1, value.int_val()); // Throws
+                }
+                Kind::BoolNull => self.array.set(ndx, (w0 as u8 != 0).into()), // Throws
+                Kind::Float => {
+                    self.array.as_ptr().copy_on_write(); // Throws
+                    *self.elements::<u32>().add(ndx) = w0 as u32;
+                }
+                Kind::Double => {
+                    self.array.as_ptr().copy_on_write(); // Throws
+                    *self.elements::<u64>().add(ndx) = w0;
+                }
+                Kind::String => crate::array_string::set(self.object, ndx, value.get_string()), // Throws
+                Kind::Binary => {
+                    let binary = BinaryData { data: w0 as *const u8, size: w1 as usize };
+                    crate::array_binary::set(self.object, ndx, binary); // Throws
+                }
+                Kind::Timestamp => {
+                    let time = Timestamp { seconds: w0 as i64, nanoseconds: w1 as i32, is_null: false };
+                    crate::array_timestamp::set(self.object, ndx, time); // Throws
+                }
+                Kind::Decimal => crate::array_decimal128::set(self.object, ndx, Decimal128 { w: value.w }), // Throws
+                Kind::ObjectIdNull => object_id::set(self.object, ndx, bytes.cast()), // Throws
+                Kind::UuidNull => uuid::set(self.object, ndx, bytes.cast()),          // Throws
+                _ => unreachable!("not the type of a value"),
             }
-            return;
-        }
-    };
-    match to.kind {
-        LK::Int => to.base.set(i, m.w[0] as i64),
-        LK::IntNull => {
-            crate::array_integer::avoid_null_collision(to.obj, m.w[0] as i64);
-            to.base.set(i + 1, m.w[0] as i64);
-        }
-        LK::BoolNull => to.base.set(i, (m.w[0] & 0xff != 0) as i64),
-        LK::String => crate::array_string::set(to.obj, i, StringData { data: m.w[0] as *const u8, size: m.w[1] as usize }),
-        LK::Binary => crate::array_binary::set(to.obj, i, core::mem::transmute::<[u64; 2], crate::array_blob::BinaryData>(m.w)),
-        LK::Timestamp => crate::array_timestamp::set(to.obj, i, core::mem::transmute::<[u64; 2], crate::array_timestamp::Timestamp>(m.w)),
-        LK::Decimal => crate::array_decimal128::set(to.obj, i, Decimal128 { w: m.w }),
-        LK::ObjectId | LK::ObjectIdNull => crate::array_fixed_bytes::object_id::set(to.obj, i, m.w.as_ptr().cast()),
-        LK::Uuid | LK::UuidNull => crate::array_fixed_bytes::uuid::set(to.obj, i, m.w.as_ptr().cast()),
-        LK::Float | LK::Double => unreachable_code(0),
-    }
-}
-
-/// `ColumnTypeTraits<T>::cluster_leaf_type::default_value(false)`
-unsafe fn default_value(to: LK) -> Val {
-    let zero = Mixed { m_type: 1, _pad: 0, w: [0, 0] };
-    match to {
-        LK::Float | LK::Double => Val::Raw(0),
-        LK::String | LK::Binary => Val::M(Mixed { m_type: 1, _pad: 0, w: [b"\0".as_ptr() as u64, 0] }),
-        LK::Decimal => {
-            Val::M(Mixed { m_type: 1, _pad: 0, w: Decimal128::from_int(0).w })
-        }
-        // Int, BoolNull (false), Timestamp(0, 0), ObjectId(), UUID()
-        _ => Val::M(zero),
-    }
-}
-
-struct ScalarCtx {
-    t: *const u8,
-    from_kind: LK,
-    to_kind: LK,
-    key_from: i64,
-    key_to: i64,
-    from_nullability: bool,
-    throw_on_null: bool,
-}
-
-unsafe extern "C-unwind" fn scalar_cb(obj: *mut u8, cluster: *mut u8) {
-    let c = &*(obj as *const ScalarCtx);
-    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, VS_NODE_SIZE);
-    let sz = node_size(cluster);
-    let mut from = new_leaf();
-    from.init(c.from_kind, c.t);
-    let mut to = new_leaf();
-    to.init(c.to_kind, c.t);
-    cluster_init_leaf(cluster, c.key_from, from.payload);
-    cluster_init_leaf(cluster, c.key_to, to.payload);
-    for i in 0..sz {
-        let (null, v) = read(&from, i);
-        if c.from_nullability && null {
-            if c.throw_on_null {
-                throw_has_nulls(c.t, c.key_from, false);
-            }
-            write(&to, i, default_value(c.to_kind));
-        } else {
-            write(&to, i, v);
         }
     }
-    // ~to_arr, ~from_arr
+
+    /// `default_value(false)`
+    fn default_value(&self) -> Mixed {
+        match self.class {
+            LeafClass::Cluster(Kind::String | Kind::Binary) => Mixed::from_text(c"".to_bytes()),
+            LeafClass::Cluster(Kind::Decimal) => Mixed::new(data_type::DECIMAL, Decimal128::from_int(0).w),
+            // The other values are zero.
+            _ => Mixed::from_int(0),
+        }
+    }
 }
 
 /// `void Table::change_nullability<F, T>(ColKey, ColKey, bool)`
-unsafe fn change_nullability(t: *mut u8, from_kind: LK, to_kind: LK, key_from: i64, key_to: i64, throw_on_null: bool) {
-    let mut ctx = ScalarCtx {
-        t,
-        from_kind,
-        to_kind,
-        key_from,
-        key_to,
-        from_nullability: col_attrs(key_from) & ATTR_NULLABLE != 0,
-        throw_on_null,
-    };
-    tree_update(t.add(CLUSTERS), (&raw mut ctx).cast(), scalar_cb as *const ());
-}
-
-// ---------------------------------------------------------------------------
-// List columns
-// ---------------------------------------------------------------------------
-
-/// A `BPlusTree<T>` on the stack, destroyed with its (virtual) destructor.
-pub(crate) struct StackTree {
-    buf: [u64; 0x250 / 8],
-}
-impl StackTree {
-    pub(crate) fn new() -> Self {
-        StackTree { buf: [0; 0x250 / 8] }
-    }
-    pub(crate) fn p(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for StackTree {
-    fn drop(&mut self) {
+///
+/// # Safety
+/// The columns must be in the table and have arrays of these classes.
+unsafe fn change_nullability(
+    t: &Table,
+    from: LeafClass,
+    to: LeafClass,
+    key_from: i64,
+    key_to: i64,
+    throw_on_null: bool,
+) {
+    let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
+    let copy = |cluster: Cluster, from: &Leaf, to: &Leaf| {
+        // SAFETY: same contract. Both arrays have an element for each object.
         unsafe {
-            let p = self.p();
-            let f: unsafe extern "C-unwind" fn(*mut u8) = vslot(p, TREE_D1);
-            f(p)
-        }
-    }
-}
-/// `BPlusTree<E>(alloc)` in place: the tree points into itself, so it is
-/// never moved once constructed.
-pub(crate) unsafe fn construct_tree<E: Elem>(s: &mut StackTree, alloc: *mut u8) {
-    const { assert!(E::TREE_SIZE <= 0x250) };
-    crate::collection_parent::set_t::construct_tree::<E>(s.p(), alloc);
-}
-
-/// `aggregate_operations::valid_for_agg(v)` for the list element types.
-trait Valid: Elem {
-    fn valid(v: &Self::V) -> bool;
-}
-macro_rules! valid_by_null {
-    ($($e:ty),*) => {$(
-        impl Valid for $e {
-            fn valid(v: &Self::V) -> bool {
-                !<$e as Elem>::is_null(v)
+            cluster.init_leaf(key_from, from.payload); // Throws
+            cluster.init_leaf(key_to, to.payload); // Throws
+            for ndx in 0..cluster.len() {
+                let (value, is_null) = from.get(ndx); // Throws
+                if !(from_nullable && is_null) {
+                    to.set(ndx, &value); // Throws
+                } else if throw_on_null {
+                    throw_has_nulls(t, key_from);
+                } else {
+                    to.set(ndx, &to.default_value()); // Throws
+                }
             }
         }
-    )*};
+    };
+    // SAFETY: the allocator is that of the table.
+    t.clusters.update(|cluster| unsafe {
+        with_leaf(from, t.allocator(), |from| with_leaf(to, t.allocator(), |to| copy(cluster, from, to))) // Throws
+    })
 }
-valid_by_null!(el::I64, el::OptI64E, el::OptBoolE, el::StrE, el::BinE, el::TsE, el::OidE, el::OptOidE, el::UuidE, el::OptUuidE);
+
+// ---------------------------------------------------------------------------
+// Columns of lists
+// ---------------------------------------------------------------------------
+
+/// `aggregate_operations::valid_for_agg(value)` for the types of the lists: an old list that is
+/// nullable has a default value in the new one where this is false.
+trait Valid: Elem {
+    fn valid(value: &Self::V) -> bool {
+        !Self::is_null(value)
+    }
+}
+impl Valid for el::I64 {}
+impl Valid for el::OptI64E {}
+impl Valid for el::OptBoolE {}
+impl Valid for el::StrE {}
+impl Valid for el::BinE {}
+impl Valid for el::TsE {}
+impl Valid for el::OidE {}
+impl Valid for el::OptOidE {}
+impl Valid for el::UuidE {}
+impl Valid for el::OptUuidE {}
+// Null is one of the values that are not a number.
 impl Valid for el::F32 {
-    fn valid(v: &f32) -> bool {
-        v.to_bits() != 0x7fc0_00aa && !v.is_nan()
+    fn valid(value: &f32) -> bool {
+        !value.is_nan()
     }
 }
 impl Valid for el::F64 {
-    fn valid(v: &f64) -> bool {
-        v.to_bits() != 0x7ff8_0000_0000_00aa && !v.is_nan()
+    fn valid(value: &f64) -> bool {
+        !value.is_nan()
     }
 }
 impl Valid for el::Dec {
-    fn valid(v: &Decimal128) -> bool {
-        !v.is_nan()
+    fn valid(value: &Decimal128) -> bool {
+        !value.is_nan()
     }
 }
 
-struct ListCtx<EF: Elem, ET: Elem> {
-    t: *mut u8,
+/// `void Table::change_nullability_list<F, T>(ColKey, ColKey, bool)`
+///
+/// # Safety
+/// The columns must be in the table and have lists of these types.
+unsafe fn change_nullability_list<From: Valid, To: Elem>(
+    t: &Table,
     key_from: i64,
     key_to: i64,
-    from_nullability: bool,
     throw_on_null: bool,
-    conv: fn(EF::V) -> ET::V,
-}
-
-unsafe extern "C-unwind" fn list_cb<EF: Valid, ET: Elem>(obj: *mut u8, cluster: *mut u8) {
-    let c = &*(obj as *const ListCtx<EF, ET>);
-    let t = c.t;
-    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, VS_NODE_SIZE);
-    let sz = node_size(cluster);
-    let mut from = new_leaf();
-    from.init(LK::Int, t);
-    let mut to = new_leaf();
-    to.init(LK::Int, t);
-    cluster_init_leaf(cluster, c.key_from, from.payload);
-    cluster_init_leaf(cluster, c.key_to, to.payload);
-    for i in 0..sz {
-        let ref_from = from.base.get(i) as usize;
-        if ref_from != 0 {
-            let mut from_list = StackTree { buf: [0; 0x250 / 8] };
-            construct_tree::<EF>(&mut from_list, t);
-            let mut to_list = StackTree { buf: [0; 0x250 / 8] };
-            construct_tree::<ET>(&mut to_list, t);
-            crate::bplustree::base_init_from_ref(from_list.p(), ref_from);
-            crate::bplustree::base_create(to_list.p());
-            let n: usize = rd(from_list.p(), L::BPlusTreeBase_m_size);
-            for j in 0..n {
-                let v = EF::get_uncached(from_list.p(), j);
-                let out = if !c.from_nullability || EF::valid(&v) {
-                    (c.conv)(v)
-                } else {
-                    if c.throw_on_null {
-                        throw_has_nulls(t, c.key_from, true);
-                    }
-                    ET::default_value(false)
-                };
-                // to_list.add(value): insert at m_size, then ++m_size.
-                let tp = to_list.p();
-                let size: usize = rd(tp, L::BPlusTreeBase_m_size);
-                let mut lambda = out;
-                crate::bplustree::base_bptree_insert(tp, size, crate::bplustree::FRef::new((&raw mut lambda).cast(), ET::insert_fun()));
-                wr(tp, L::BPlusTreeBase_m_size, size + 1);
-            }
-            let root: *mut u8 = rd(to_list.p(), L::BPlusTreeBase_m_root);
-            let get_ref: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(root, NODE_GET_REF);
-            to.base.set(i, get_ref(root) as i64);
-            // ~to_list, ~from_list (reverse declaration order)
+    convert: fn(From::V) -> To::V,
+) {
+    let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
+    let convert = |value| {
+        if !from_nullable || From::valid(&value) {
+            return convert(value);
         }
-    }
-    // ~to_arr, ~from_arr
-}
-
-unsafe fn change_nullability_list<EF: Valid, ET: Elem>(t: *mut u8, key_from: i64, key_to: i64, throw_on_null: bool, conv: fn(EF::V) -> ET::V) {
-    let mut ctx = ListCtx::<EF, ET> {
-        t,
-        key_from,
-        key_to,
-        from_nullability: col_attrs(key_from) & ATTR_NULLABLE != 0,
-        throw_on_null,
-        conv,
+        if throw_on_null {
+            throw_has_nulls(t, key_from);
+        }
+        To::default_value(false)
     };
-    tree_update(t.add(CLUSTERS), (&raw mut ctx).cast(), list_cb::<EF, ET> as *const ());
+    // The arrays have the refs of the lists.
+    let copy = |cluster: Cluster, from: &Leaf, to: &Leaf| {
+        // SAFETY: same contract.
+        unsafe {
+            cluster.init_leaf(key_from, from.payload); // Throws
+            cluster.init_leaf(key_to, to.payload); // Throws
+        }
+        for ndx in 0..cluster.len() {
+            let list_ref = from.array.get_ref(ndx);
+            if list_ref == 0 {
+                continue;
+            }
+            // SAFETY: same contract. A value points into the old list, which does not change.
+            unsafe {
+                with_tree_at::<From, _>(t, list_ref, |from_list| {
+                    with_new_tree::<To, _>(t, |to_list| {
+                        for ndx in 0..from_list.len() {
+                            to_list.push(convert(from_list.get(ndx))); // Throws
+                        }
+                        to.array.set(ndx, to_list.node_ref() as i64); // Throws
+                    })
+                })
+            } // Throws
+        }
+    };
+    let refs = LeafClass::Cluster(Kind::Int);
+    // SAFETY: the allocator is that of the table.
+    t.clusters.update(|cluster| unsafe {
+        with_leaf(refs, t.allocator(), |from| with_leaf(refs, t.allocator(), |to| copy(cluster, from, to))) // Throws
+    })
 }
 
-fn same<T>(v: T) -> T {
-    v
+fn same<T>(value: T) -> T {
+    value
 }
 
 // ---------------------------------------------------------------------------
@@ -420,136 +256,118 @@ fn same<T>(v: T) -> T {
 // ---------------------------------------------------------------------------
 
 /// `void Table::convert_column(ColKey, ColKey, bool)`
+///
+/// # Safety
+/// The columns must be in the table. They must have the same type, and `to` be nullable if `from`
+/// is not.
 #[export_name = "_ZN5realm5Table14convert_columnENS_6ColKeyES1_b"]
-pub unsafe extern "C-unwind" fn convert_column(t: *mut u8, from: i64, to: i64, throw_on_null: u32) {
+pub unsafe extern "C-unwind" fn convert_column(t: &Table, from: i64, to: i64, throw_on_null: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let throw_on_null: bool = throw_on_null as u8 != 0;
-    let type_id = col_type(from);
+    let throw = throw_on_null as u8 != 0;
     let nullable = col_attrs(from) & ATTR_NULLABLE != 0;
     if col_attrs(from) & ATTR_LIST != 0 {
-        match type_id {
-            COL_TYPE_INT => {
-                if nullable {
-                    change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw_on_null, |v| v.v);
-                } else {
-                    change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw_on_null, |v| el::OptI64 { v, engaged: true });
+        // SAFETY: same contract. The lists are of the type of the column.
+        unsafe {
+            match col_type(from) {
+                COL_TYPE_INT if nullable => {
+                    change_nullability_list::<el::OptI64E, el::I64>(t, from, to, throw, |opt| opt.v)
                 }
-            }
-            COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw_on_null, same),
-            COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw_on_null, same),
-            COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw_on_null, same),
-            COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw_on_null, same),
-            COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw_on_null, same),
-            COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw_on_null, same),
-            COL_TYPE_OBJECTID => {
-                if nullable {
-                    change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw_on_null, |v| v.v);
-                } else {
-                    change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw_on_null, |v| el::OptOid { v, engaged: true });
+                COL_TYPE_INT => change_nullability_list::<el::I64, el::OptI64E>(t, from, to, throw, |v| {
+                    el::OptI64 { v, engaged: true }
+                }),
+                COL_TYPE_FLOAT => change_nullability_list::<el::F32, el::F32>(t, from, to, throw, same),
+                COL_TYPE_DOUBLE => change_nullability_list::<el::F64, el::F64>(t, from, to, throw, same),
+                COL_TYPE_BOOL => change_nullability_list::<el::OptBoolE, el::OptBoolE>(t, from, to, throw, same),
+                COL_TYPE_STRING => change_nullability_list::<el::StrE, el::StrE>(t, from, to, throw, same),
+                COL_TYPE_BINARY => change_nullability_list::<el::BinE, el::BinE>(t, from, to, throw, same),
+                COL_TYPE_TIMESTAMP => change_nullability_list::<el::TsE, el::TsE>(t, from, to, throw, same),
+                COL_TYPE_OBJECTID if nullable => {
+                    change_nullability_list::<el::OptOidE, el::OidE>(t, from, to, throw, |opt| opt.v)
                 }
-            }
-            COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw_on_null, same),
-            COL_TYPE_UUID => {
-                if nullable {
-                    change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw_on_null, |v| v.v);
-                } else {
-                    change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw_on_null, |v| el::OptUuid { v, engaged: true });
+                COL_TYPE_OBJECTID => change_nullability_list::<el::OidE, el::OptOidE>(t, from, to, throw, |v| {
+                    el::OptOid { v, engaged: true }
+                }),
+                COL_TYPE_DECIMAL => change_nullability_list::<el::Dec, el::Dec>(t, from, to, throw, same),
+                COL_TYPE_UUID if nullable => {
+                    change_nullability_list::<el::OptUuidE, el::UuidE>(t, from, to, throw, |opt| opt.v)
                 }
+                COL_TYPE_UUID => change_nullability_list::<el::UuidE, el::OptUuidE>(t, from, to, throw, |v| {
+                    el::OptUuid { v, engaged: true }
+                }),
+                COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),
+                _ => {}
             }
-            COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3133),
-            _ => {}
         }
-    } else {
-        let pair = match type_id {
-            COL_TYPE_INT => {
-                if nullable {
-                    (LK::IntNull, LK::Int)
-                } else {
-                    (LK::Int, LK::IntNull)
-                }
-            }
-            COL_TYPE_FLOAT => (LK::Float, LK::Float),
-            COL_TYPE_DOUBLE => (LK::Double, LK::Double),
-            COL_TYPE_BOOL => (LK::BoolNull, LK::BoolNull),
-            COL_TYPE_STRING => (LK::String, LK::String),
-            COL_TYPE_BINARY => (LK::Binary, LK::Binary),
-            COL_TYPE_TIMESTAMP => (LK::Timestamp, LK::Timestamp),
-            COL_TYPE_OBJECTID => {
-                if nullable {
-                    (LK::ObjectIdNull, LK::ObjectId)
-                } else {
-                    (LK::ObjectId, LK::ObjectIdNull)
-                }
-            }
-            COL_TYPE_DECIMAL => (LK::Decimal, LK::Decimal),
-            COL_TYPE_UUID => {
-                if nullable {
-                    (LK::UuidNull, LK::Uuid)
-                } else {
-                    (LK::Uuid, LK::UuidNull)
-                }
-            }
-            COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3196),
-            _ => return,
-        };
-        change_nullability(t, pair.0, pair.1, from, to, throw_on_null);
+        return; // Throws
     }
+
+    let same = |kind| (LeafClass::Cluster(kind), LeafClass::Cluster(kind));
+    // The arrays of a column that is not nullable, and of one that is.
+    let (required, optional) = match col_type(from) {
+        COL_TYPE_INT => (LeafClass::Cluster(Kind::Int), LeafClass::Cluster(Kind::IntNull)),
+        COL_TYPE_FLOAT => same(Kind::Float),
+        COL_TYPE_DOUBLE => same(Kind::Double),
+        COL_TYPE_BOOL => same(Kind::BoolNull),
+        COL_TYPE_STRING => same(Kind::String),
+        COL_TYPE_BINARY => same(Kind::Binary),
+        COL_TYPE_TIMESTAMP => same(Kind::Timestamp),
+        COL_TYPE_OBJECTID => (LeafClass::ObjectId, LeafClass::Cluster(Kind::ObjectIdNull)),
+        COL_TYPE_DECIMAL => same(Kind::Decimal),
+        COL_TYPE_UUID => (LeafClass::Uuid, LeafClass::Cluster(Kind::UuidNull)),
+        COL_TYPE_LINK | COL_TYPE_TYPEDLINK | COL_TYPE_MIXED => unreachable_code(3196),
+        _ => return,
+    };
+    let (from_class, to_class) = if nullable { (optional, required) } else { (required, optional) };
+    // SAFETY: same contract.
+    unsafe { change_nullability(t, from_class, to_class, from, to, throw) } // Throws
 }
 
 /// `ColKey Table::set_nullability(ColKey, bool, bool)`
 #[export_name = "_ZN5realm5Table15set_nullabilityENS_6ColKeyEbb"]
-pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
+pub extern "C-unwind" fn set_nullability(t: &Table, col_key: i64, nullable: u32, throw_on_null: u32) -> i64 {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable: bool = nullable as u8 != 0;
-    let throw_on_null: bool = throw_on_null as u8 != 0;
-    if (col_attrs(col_key) & ATTR_NULLABLE != 0) == nullable {
+    let nullable = nullable as u8 != 0;
+    let mut attr = col_attrs(col_key);
+    if (attr & ATTR_NULLABLE != 0) == nullable {
         return col_key;
     }
-    check_column(t, col_key);
-    let index_type = search_index_type(Table::from_ptr(t), col_key);
-    // std::string column_name(get_column_name(col_key))
-    let mut column_name = crate::db::LocalString::from_bytes({ let n = get_column_name(t, col_key); core::slice::from_raw_parts(n.data, n.size) });
-    let ty = col_type(col_key);
-    let mut attr = col_attrs(col_key);
-    let is_pk_col = col_key == rd::<i64>(t, PRIMARY_KEY_COL);
-    if nullable {
-        attr |= ATTR_NULLABLE;
-    } else {
-        attr &= !ATTR_NULLABLE;
-    }
-    let new_col = generate_col_key(Table::from_ptr(t), ty, attr);
-    do_insert_root_column(Table::from_ptr(t), new_col, ty, StringData { data: b"__temporary\0".as_ptr(), size: 11 }, 0);
+    t.check_column(col_key); // Throws
+    let index_type = search_index_type(t, col_key);
+    // SAFETY: the spec has the name.
+    crate::cxx::with_string(unsafe { t.column_name(col_key).as_bytes().unwrap_or_default() }, |column_name| {
+        let column_type = col_type(col_key);
+        let is_primary_key = col_key == t.primary_key_col();
+        attr ^= ATTR_NULLABLE;
+        let new_col = generate_col_key(t, column_type, attr);
+        const TEMPORARY: &[u8] = b"__temporary";
+        let name = StringData { data: TEMPORARY.as_ptr(), size: TEMPORARY.len() };
+        do_insert_root_column(t, new_col, column_type, name, 0); // Throws
 
-    // try { convert_column(...) } catch (...) { remove_column(new_col); throw; }
-    struct Undo(*mut u8, i64, bool);
-    impl Drop for Undo {
-        fn drop(&mut self) {
-            if self.2 {
-                unsafe { remove_column(Table::from_ptr(self.0), self.1) }
+        /// Removes the new column if the conversion throws.
+        struct RemoveColumn<'a>(&'a Table, i64);
+        impl Drop for RemoveColumn<'_> {
+            fn drop(&mut self) {
+                remove_column(self.0, self.1);
             }
         }
-    }
-    let mut undo = Undo(t, new_col, true);
-    convert_column(t, col_key, new_col, (throw_on_null) as u32);
-    undo.2 = false;
+        let undo = RemoveColumn(t, new_col);
+        // SAFETY: the new column is like the old one, except that one of them is nullable.
+        unsafe { convert_column(t, col_key, new_col, throw_on_null) }; // Throws
+        core::mem::forget(undo);
 
-    if is_pk_col {
-        do_set_primary_key_column(Table::from_ptr(t), if nullable { new_col } else { COLKEY_NULL });
-    }
-    erase_root_column(Table::from_ptr(t), col_key);
-    // m_spec.rename_column(colkey2spec_ndx(new_col), column_name)
-    let b = column_name.bytes();
-    let table = Table::from_ptr(t);
-    let spec_ndx = colkey2spec_ndx(t, new_col);
-    table.with_spec(|spec| spec.rename_column(spec_ndx, StringData { data: b.as_ptr(), size: b.len() }));
-    if index_type != INDEX_NONE {
-        do_add_search_index(Table::from_ptr(t), new_col, index_type);
-    }
-    column_name.destroy();
-    new_col
-}
-
-#[allow(dead_code)]
-fn _vfn(_: *const u8) {
-    let _ = vfn;
+        if is_primary_key {
+            // The values stay the same if the column becomes nullable. If it no longer is, there can be
+            // duplicates.
+            do_set_primary_key_column(t, if nullable { new_col } else { COLKEY_NULL }); // Throws
+        }
+        erase_root_column(t, col_key); // Throws
+        let spec_ndx = t.colkey2spec_ndx(new_col);
+        let column_name = column_name.as_bytes();
+        let column_name = StringData { data: column_name.as_ptr(), size: column_name.len() };
+        t.with_spec(|spec| spec.rename_column(spec_ndx, column_name)); // Throws
+        if index_type != INDEX_NONE {
+            do_add_search_index(t, new_col, index_type); // Throws
+        }
+        new_col
+    })
 }

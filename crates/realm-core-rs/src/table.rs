@@ -44,7 +44,7 @@ pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
 pub(crate) mod queries;
-pub(crate) mod raw;
+mod tree;
 
 core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
 

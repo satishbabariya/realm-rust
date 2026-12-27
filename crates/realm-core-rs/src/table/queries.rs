@@ -1,805 +1,783 @@
-//! The `Table` lookups built on `Query`, `find_first<T>`, and the small
-//! public members that the traces never reach (counts, sorted views,
-//! `where(Dictionary)`, enumerated strings, incoming link columns).
+//! The searches of `Table` for a value, those that make a `Query`, and small public members that no
+//! trace calls (sorted views, enumerated strings, columns of incoming links).
 
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::raw::*;
-use crate::types::Timestamp as Ts;
-use crate::abi::decimal::Decimal128 as Dec;
-use super::columns::{get_opposite_column, get_opposite_table};
-use super::index::get_search_index;
-use super::objects::OptBacklinkOrigin;
+use super::columns::{get_opposite_column, get_opposite_table, get_opposite_table_key};
+use super::leaf::{with_leaf, Leaf, LeafClass};
+use super::objects::{find_primary_key, OptBacklinkOrigin};
+use super::tree::with_tree_at;
 use super::*;
-use crate::array_mixed::Mixed;
-use crate::cluster::leaf::{Kind, LeafBuf};
-use crate::cluster::{cluster_init_leaf, get_real_key};
-use crate::cluster_tree::tree_traverse;
-use crate::cxx::{CxxObj, PendingException};
-use crate::array::find_first as array_find_first;
-use crate::array_mixed::find_first as array_mixed_find_first;
-use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::cluster_tree::tree_enumerate_string_column;
-use crate::dictionary::links::clone_as_obj_list as dictionary_clone_as_obj_list;
+use crate::abi::array::vtable_fn;
+use crate::abi::decimal::Decimal128;
+use crate::array_fixed_bytes::{object_id, uuid};
+use crate::cluster::leaf::Kind;
+use crate::cluster_tree::handle::Step;
+use crate::collection_parent::elem::StrE;
+use crate::cxx::CxxObj;
+use crate::libstdcxx::LocalVec;
 use crate::query::inline::table_view_d1;
-use crate::query::q::query_d1;
-use crate::query::q_exec::{count as query_count, find as query_find, find_all as query_find_all};
-use crate::sort_descriptor::{sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1};
-use crate::spec::{
-    get_enumkeys_ref as spec_get_enumkeys_ref, is_string_enum_type as spec_is_string_enum_type,
-    spec_of, spec_of_mut,
-};
-use crate::table_view::table_view_sort;
-use crate::array_string::find_first as array_string_find_first;
-use crate::query::q_build::fulltext as query_fulltext;
-use crate::table_view::table_view_sort_col;
-use crate::array_decimal128::find_first as array_decimal_find_first;
-use crate::array_timestamp::find_first_equal as array_timestamp_find_first;
-use crate::query::q::{query_c1_list_ptr as query_c1_list, query_c1_tv as query_c1};
-use crate::array_integer::find_first as array_int_null_find_first;
-
-const QUERY_WORDS: usize = L::Query_SIZE / 8;
-const VS_SI_COUNT: usize = 0x38;
-const VS_CLUSTER_NODE_SIZE: usize = 0x48;
-
+use crate::query::q::{query_c1_list_ptr, query_c1_tv, query_d1};
+use crate::query::{q_build, q_exec};
+use crate::sort_descriptor::{sort_d1, sort_descriptor_copy_c1};
+use crate::table_view::{table_view_sort, table_view_sort_col};
+use crate::throw::{throw, Class};
+use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
-/// `ObjectId` (12 bytes) / `UUID` (16 bytes), passed by value.
+
+const NULL_KEY: i64 = -1;
+
+/// `ObjectId` or `UUID`
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Oid([u8; 12]);
+pub struct Bytes<const N: usize>([u8; N]);
+/// `std::optional` of one
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Uuid([u8; 16]);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptOid {
-    v: Oid,
+pub struct OptBytes<const N: usize> {
+    v: Bytes<N>,
     engaged: bool,
 }
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptUuid {
-    v: Uuid,
-    engaged: bool,
-}
-const _: () = {
-    assert!(core::mem::size_of::<OptI64>() == 16 && core::mem::size_of::<OptBool>() == 2);
-    assert!(core::mem::size_of::<OptF32>() == 8 && core::mem::size_of::<OptF64>() == 16);
-    assert!(core::mem::size_of::<Oid>() == L::ObjectId_SIZE && core::mem::size_of::<Uuid>() == L::UUID_SIZE);
-    assert!(core::mem::size_of::<OptOid>() == 13 && core::mem::size_of::<OptUuid>() == 17);
-    assert!(core::mem::size_of::<Ts>() == 16 && core::mem::size_of::<Dec>() == 16);
-};
+type ObjectId = Bytes<{ L::ObjectId_SIZE }>;
+type Uuid = Bytes<{ L::UUID_SIZE }>;
+type OptObjectId = OptBytes<{ L::ObjectId_SIZE }>;
+type OptUuid = OptBytes<{ L::UUID_SIZE }>;
 
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEl"]
-    fn query_equal_int(q: *mut u8, col: i64, v: i64) -> *mut u8;
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEb"]
-    fn query_equal_bool(q: *mut u8, col: i64, v: bool) -> *mut u8;
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEf"]
-    fn query_equal_float(q: *mut u8, col: i64, v: f32) -> *mut u8;
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyEd"]
-    fn query_equal_double(q: *mut u8, col: i64, v: f64) -> *mut u8;
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyENS_10StringDataEb"]
-    fn query_equal_string(q: *mut u8, col: i64, v: StringData, case_sensitive: bool) -> *mut u8;
-    #[link_name = "_ZN5realm5Query5equalENS_6ColKeyENS_4nullE"]
-    fn query_equal_null(q: *mut u8, col: i64) -> *mut u8;
-    #[link_name = "_ZNK5realm11ArrayBinary10find_firstENS_10BinaryDataEmm"]
-    fn array_binary_find_first(a: *const u8, v: StringData, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm15ArrayFixedBytesINS_8ObjectIdELi12EE10find_firstERKS1_mm"]
-    fn array_oid_find_first(a: *const u8, v: *const Oid, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm19ArrayFixedBytesNullINS_8ObjectIdELi12EE15find_first_nullEmm"]
-    fn array_oid_find_first_null(a: *const u8, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm15ArrayFixedBytesINS_4UUIDELi16EE10find_firstERKS1_mm"]
-    fn array_uuid_find_first(a: *const u8, v: *const Uuid, begin: usize, end: usize) -> usize;
-    #[link_name = "_ZNK5realm19ArrayFixedBytesNullINS_4UUIDELi16EE15find_first_nullEmm"]
-    fn array_uuid_find_first_null(a: *const u8, begin: usize, end: usize) -> usize;
+/// Runs `f` with `where()`, a query for all objects of the table.
+fn with_query<R>(t: &Table, f: impl FnOnce(*mut u8) -> R) -> R {
+    let mut query = CxxObj::<{ L::Query_SIZE / 8 }>::new();
+    // SAFETY: the query stays in place, because it points into itself.
+    unsafe {
+        query_c1_tv(query.ptr(), t.own_ref(), null_mut()); // Throws
+        query.constructed(|query| query_d1(query));
+    }
+    let result = f(query.ptr()); // Throws
+    query.destroy();
+    result
 }
 
-unsafe fn query_d1_shim(p: *mut u8) {
-    query_d1(p)
+/// `where().condition().count()`
+///
+/// # Safety
+/// `condition` gets a query, and must return it.
+unsafe fn count_where(t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> usize {
+    // SAFETY: same contract.
+    with_query(t, |query| unsafe { q_exec::count(condition(query)) }) // Throws
 }
 
-/// `where()`: `Query(m_own_ref)` built in place in `q` (a `Query` points
-/// into itself, so it is never moved), destroyed on scope exit.
-unsafe fn where_(q: &mut CxxObj<QUERY_WORDS>, t: *const u8) {
-    query_c1(q.ptr(), rd::<TableRef>(t, OWN_REF), core::ptr::null_mut());
-    q.constructed(query_d1_shim);
-}
-
-/// `where().<cond>.count()`
-unsafe fn count_where(t: *const u8, cond: impl FnOnce(*mut u8) -> *mut u8) -> usize {
-    let mut q = CxxObj::<QUERY_WORDS>::new();
-    where_(&mut q, t);
-    let r = query_count(cond(q.ptr()));
-    q.destroy();
-    r
-}
-/// `where().<cond>.find_all()` into `ret`
-unsafe fn find_all_where(ret: *mut u8, t: *const u8, cond: impl FnOnce(*mut u8) -> *mut u8) -> *mut u8 {
-    let mut q = CxxObj::<QUERY_WORDS>::new();
-    where_(&mut q, t);
-    query_find_all(ret, cond(q.ptr()), usize::MAX);
-    q.destroy();
-    ret
+/// `where().condition().find_all()`
+///
+/// # Safety
+/// As for [`count_where`]. `ret` is writable, and gets the `TableView`.
+unsafe fn find_all_where(ret: *mut u8, t: &Table, condition: impl FnOnce(*mut u8) -> *mut u8) -> *mut u8 {
+    // SAFETY: same contract.
+    with_query(t, |query| unsafe { q_exec::find_all(ret, condition(query), usize::MAX) }) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // count
 // ---------------------------------------------------------------------------
 
-unsafe fn index_count(index: *mut u8, v: &Mixed) -> usize {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) -> usize = vslot(index, VS_SI_COUNT);
-    f(index, v)
-}
-
 /// `size_t Table::count_int(ColKey, int64_t) const`
 #[export_name = "_ZNK5realm5Table9count_intENS_6ColKeyEl"]
-pub unsafe extern "C-unwind" fn count_int(t: *const u8, col: i64, value: i64) -> usize {
-    let index = get_search_index(Table::from_ptr(t), col);
-    if !index.is_null() {
-        return index_count(index, &mixed_of(0, value as u64, 0));
+pub extern "C-unwind" fn count_int(t: &Table, col_key: i64, value: i64) -> usize {
+    t.check_column(col_key); // Throws
+    if let Some(index) = t.index(col_index(col_key)) {
+        return index.count(&Mixed::from_int(value));
     }
-    count_where(t, |q| query_equal_int(q, col, value))
-}
-/// `size_t Table::count_float(ColKey, float) const`
-#[export_name = "_ZNK5realm5Table11count_floatENS_6ColKeyEf"]
-pub unsafe extern "C-unwind" fn count_float(t: *const u8, col: i64, value: f32) -> usize {
-    count_where(t, |q| query_equal_float(q, col, value))
-}
-/// `size_t Table::count_double(ColKey, double) const`
-#[export_name = "_ZNK5realm5Table12count_doubleENS_6ColKeyEd"]
-pub unsafe extern "C-unwind" fn count_double(t: *const u8, col: i64, value: f64) -> usize {
-    count_where(t, |q| query_equal_double(q, col, value))
-}
-/// `size_t Table::count_string(ColKey, StringData) const`
-#[export_name = "_ZNK5realm5Table12count_stringENS_6ColKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn count_string(t: *const u8, col: i64, value: StringData) -> usize {
-    let index = get_search_index(Table::from_ptr(t), col);
-    if !index.is_null() {
-        return index_count(index, &mixed_string(value));
-    }
-    count_where(t, |q| query_equal_string(q, col, value, true))
+    // SAFETY: the condition returns the query.
+    unsafe { count_where(t, |query| q_build::equal_long(query, col_key, value)) } // Throws
 }
 
-struct CountDecimal {
-    leaf: *mut u8,
-    col: i64,
-    value: Dec,
-    null_value: bool,
-    cnt: usize,
+/// `size_t Table::count_float(ColKey, float) const`
+#[export_name = "_ZNK5realm5Table11count_floatENS_6ColKeyEf"]
+pub extern "C-unwind" fn count_float(t: &Table, col_key: i64, value: f32) -> usize {
+    // SAFETY: the condition returns the query.
+    unsafe { count_where(t, |query| q_build::equal_float(query, col_key, value)) } // Throws
 }
-unsafe extern "C-unwind" fn count_decimal_cb(obj: *mut u8, cluster: *const u8) -> i32 {
-    let c = &mut *(obj as *mut CountDecimal);
-    cluster_init_leaf(cluster, c.col, c.leaf);
-    let arr = c.leaf.add(8);
-    let sz = ArrayPtr(arr).size();
-    for i in 0..sz {
-        let v = crate::array_decimal128::get(c.leaf, i);
-        if (c.null_value && crate::decimal128::is_null(&v)) || crate::decimal128::eq(&v, &c.value) {
-            c.cnt += 1;
-        }
+
+/// `size_t Table::count_double(ColKey, double) const`
+#[export_name = "_ZNK5realm5Table12count_doubleENS_6ColKeyEd"]
+pub extern "C-unwind" fn count_double(t: &Table, col_key: i64, value: f64) -> usize {
+    // SAFETY: the condition returns the query.
+    unsafe { count_where(t, |query| q_build::equal_double(query, col_key, value)) } // Throws
+}
+
+/// `size_t Table::count_string(ColKey, StringData) const`
+///
+/// # Safety
+/// The string must be readable.
+#[export_name = "_ZNK5realm5Table12count_stringENS_6ColKeyENS_10StringDataE"]
+pub unsafe extern "C-unwind" fn count_string(t: &Table, col_key: i64, value: StringData) -> usize {
+    t.check_column(col_key); // Throws
+    if let Some(index) = t.index(col_index(col_key)) {
+        return index.count(&mixed_string(value));
     }
-    0
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { count_where(t, |query| q_build::equal_str(query, col_key, value, 1)) } // Throws
 }
+
 /// `size_t Table::count_decimal(ColKey, Decimal128) const`
+///
+/// # Safety
+/// The column must have values of this type.
 #[export_name = "_ZNK5realm5Table13count_decimalENS_6ColKeyENS_10Decimal128E"]
-pub unsafe extern "C-unwind" fn count_decimal(t: *const u8, col: i64, value: Dec) -> usize {
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(Kind::Decimal, t);
-    let null_value = value.is_null();
-    let mut c = CountDecimal { leaf: leaf.p, col, value, null_value, cnt: 0 };
-    tree_traverse(t.add(CLUSTERS), (&raw mut c).cast(), count_decimal_cb as *const ());
-    c.cnt
+pub unsafe extern "C-unwind" fn count_decimal(t: &Table, col_key: i64, value: Decimal128) -> usize {
+    let mut count = 0;
+    let mut count_in = |leaf: &Leaf| {
+        t.clusters.traverse(|cluster| {
+            // SAFETY: same contract. The array is attached to that of the column.
+            unsafe {
+                cluster.init_leaf(col_key, leaf.payload); // Throws
+                for ndx in 0..leaf.array.len() {
+                    let element = crate::array_decimal128::get(leaf.object, ndx);
+                    if value.is_null() && element.is_null() || crate::decimal128::eq(&element, &value) {
+                        count += 1;
+                    }
+                }
+            }
+            Step::Next
+        }) // Throws
+    };
+    // SAFETY: the allocator is that of the table.
+    unsafe { with_leaf(LeafClass::Cluster(Kind::Decimal), t.allocator(), &mut count_in) }; // Throws
+    count
 }
 
 // ---------------------------------------------------------------------------
 // find_first
 // ---------------------------------------------------------------------------
 
-/// `Mixed(StringData)` / `Mixed(BinaryData)`: null for a null string.
-fn mixed_string(v: StringData) -> Mixed {
-    if v.data.is_null() {
-        Mixed::NULL
-    } else {
-        mixed_of(2, v.data as u64, v.size as u64)
-    }
-}
-fn mixed_binary(v: StringData) -> Mixed {
-    if v.data.is_null() {
-        Mixed::NULL
-    } else {
-        mixed_of(4, v.data as u64, v.size as u64)
-    }
+/// `Mixed(StringData)`
+fn mixed_string(value: StringData) -> Mixed {
+    if value.is_null() { Mixed::NULL } else { Mixed::new(data_type::STRING, [value.data as u64, value.size as u64]) }
 }
 
-/// One `find_first<T>` instantiation: the null test, the `Mixed` the index
-/// and primary-key paths see, and the leaf scan.
-trait FindFirst: Copy {
+/// `Mixed(ObjectId)` or `Mixed(UUID)`
+fn mixed_bytes<const N: usize>(data_type: i32, value: &Bytes<N>) -> Mixed {
+    let mut words = [0; 16];
+    words[..N].copy_from_slice(&value.0);
+    let words = u128::from_le_bytes(words);
+    Mixed::new(data_type, [words as u64, (words >> 64) as u64])
+}
+
+/// A type that `find_first` looks for.
+trait Value: Copy {
+    /// The type of the arrays.
     const KIND: Kind;
-    /// `ColKey::is_nullable()` is irrelevant / `value_is_null(value)`
-    fn is_null(&self) -> bool;
-    /// `Mixed(value)`; `None` for `ObjKey`, which skips both paths.
-    unsafe fn mixed(&self) -> Option<Mixed>;
-    /// `leaf.find_first(value, begin, end)`
-    unsafe fn leaf_find(&self, leaf: *mut u8, begin: usize, end: usize) -> usize;
-}
 
-/// The `ArrayPayload` of a constructed leaf (what `init_leaf` fills).
-unsafe fn payload(leaf: *mut u8, kind: Kind) -> *mut u8 {
-    match kind {
-        Kind::Int | Kind::IntNull | Kind::BoolNull => leaf.add(L::Array_SIZE),
-        Kind::Float | Kind::Double => leaf.add(L::Node_SIZE),
-        _ => leaf,
+    /// `value_is_null(value)`
+    fn is_null(&self) -> bool {
+        false
     }
+
+    /// `Mixed(value)`, which a search index and the primary key take. `None` for an `ObjKey`, for
+    /// which there is neither.
+    fn mixed(&self) -> Option<Mixed>;
+
+    /// `leaf.find_first(value, 0, len)`: the index, or `usize::MAX`.
+    ///
+    /// # Safety
+    /// `leaf` must be an attached array of this kind with `len` elements. If the value has a
+    /// pointer, its data must be readable.
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize;
 }
 
-struct FfCtx<T> {
-    key: i64,
-    col: i64,
-    value: T,
-    leaf: *mut u8,
-    payload: *mut u8,
-}
-unsafe extern "C-unwind" fn find_first_cb<T: FindFirst>(obj: *mut u8, cluster: *const u8) -> i32 {
-    let c = &mut *(obj as *mut FfCtx<T>);
-    cluster_init_leaf(cluster, c.col, c.payload);
-    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, VS_CLUSTER_NODE_SIZE);
-    let row = c.value.leaf_find(c.leaf, 0, node_size(cluster));
-    if row != usize::MAX {
-        c.key = get_real_key(cluster, row);
-        return 1;
-    }
-    0
-}
-
-unsafe fn find_first<T: FindFirst>(t: *const u8, col: i64, value: T) -> i64 {
-    check_column(t, col);
-    if col_attrs(col) & ATTR_NULLABLE == 0 && value.is_null() {
+/// `Table::find_first<T>(ColKey, T)`
+///
+/// # Safety
+/// The column must have values of this type. If the value has a pointer, its data must be readable.
+unsafe fn find_first<T: Value>(t: &Table, col_key: i64, value: T) -> i64 {
+    t.check_column(col_key); // Throws
+    if col_attrs(col_key) & ATTR_NULLABLE == 0 && value.is_null() {
         return NULL_KEY;
     }
-    if let Some(m) = value.mixed() {
-        if let Some(index) = table(t).index(col_index(col)) {
-            return index.find_first(&m).unwrap_or(NULL_KEY);
+    if let Some(mixed) = value.mixed() {
+        if let Some(index) = t.index(col_index(col_key)) {
+            return index.find_first(&mixed).unwrap_or(NULL_KEY); // Throws
         }
-        if col == rd::<i64>(t, PRIMARY_KEY_COL) {
-            return super::objects::find_primary_key(Table::from_ptr(t), m);
+        if col_key == t.primary_key_col() {
+            return find_primary_key(t, mixed); // Throws
         }
     }
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(T::KIND, t);
-    let mut c = FfCtx { key: NULL_KEY, col, value, leaf: leaf.p, payload: payload(leaf.p, T::KIND) };
-    tree_traverse(t.add(CLUSTERS), (&raw mut c).cast(), find_first_cb::<T> as *const ());
-    // ~LeafType for the Array/Node-derived leaves ends in ~ArrayPayload.
-    match T::KIND {
-        Kind::Int | Kind::IntNull | Kind::BoolNull | Kind::Float | Kind::Double => {
-            array_payload_d2(c.payload)
-        }
-        _ => {}
-    }
-    c.key
+    let mut found = NULL_KEY;
+    let mut find_in = |leaf: &Leaf| {
+        t.clusters.traverse(|cluster| {
+            // SAFETY: same contract. The array is attached to that of the column, which has an
+            // element for each object.
+            let ndx = unsafe {
+                cluster.init_leaf(col_key, leaf.payload); // Throws
+                value.find_in(leaf, cluster.len())
+            };
+            if ndx == usize::MAX {
+                return Step::Next;
+            }
+            found = cluster.key(ndx);
+            Step::Stop
+        }) // Throws
+    };
+    // SAFETY: the allocator is that of the table.
+    unsafe { with_leaf(LeafClass::Cluster(T::KIND), t.allocator(), &mut find_in) }; // Throws
+    found
 }
-const NULL_KEY: i64 = -1;
 
-impl FindFirst for i64 {
+impl Value for i64 {
     const KIND: Kind = Kind::Int;
-    fn is_null(&self) -> bool {
-        false
+    fn mixed(&self) -> Option<Mixed> {
+        Some(Mixed::from_int(*self))
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_of(0, *self as u64, 0))
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_find_first(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array::find_first(leaf.object, *self, 0, len) }
     }
 }
-impl FindFirst for bool {
-    const KIND: Kind = Kind::BoolNull;
-    fn is_null(&self) -> bool {
-        false
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_of(1, *self as u64, 0))
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_find_first(leaf, *self as i64, b, e)
-    }
-}
-impl FindFirst for OptBool {
-    const KIND: Kind = Kind::BoolNull;
-    fn is_null(&self) -> bool {
-        !self.engaged
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.engaged { mixed_of(1, self.v as u64, 0) } else { Mixed::NULL })
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        // ArrayBool::find_first(Optional<bool>): `null_value` is 3.
-        array_find_first(leaf, if self.engaged { self.v as i64 } else { 3 }, b, e)
-    }
-}
-impl FindFirst for OptI64 {
+
+impl Value for OptI64 {
     const KIND: Kind = Kind::IntNull;
     fn is_null(&self) -> bool {
         !self.engaged
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.engaged { mixed_of(0, self.v as u64, 0) } else { Mixed::NULL })
+    fn mixed(&self) -> Option<Mixed> {
+        Some(self.get().map_or(Mixed::NULL, Mixed::from_int))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_int_null_find_first(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_integer::find_first(leaf.object, *self, 0, len) }
     }
 }
-/// `BasicArray<T>::find_first`: `std::find` with `==` (a NaN never matches).
-unsafe fn basic_find<T: Copy + PartialEq>(leaf: *mut u8, v: T, b: usize, e: usize) -> usize {
-    let a = ArrayPtr(leaf);
-    let end = if e == usize::MAX { a.size() } else { e };
-    let data = a.data() as *const T;
-    let mut i = b;
-    while i != end {
-        if *data.add(i) == v {
-            return i;
-        }
-        i += 1;
+
+impl Value for bool {
+    const KIND: Kind = Kind::BoolNull;
+    fn mixed(&self) -> Option<Mixed> {
+        Some(Mixed::from_bool(*self))
     }
-    usize::MAX
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array::find_first(leaf.object, (*self).into(), 0, len) }
+    }
 }
-impl FindFirst for f32 {
+
+impl Value for OptBool {
+    const KIND: Kind = Kind::BoolNull;
+    fn is_null(&self) -> bool {
+        !self.engaged
+    }
+    fn mixed(&self) -> Option<Mixed> {
+        Some(if self.engaged { Mixed::from_bool(self.v != 0) } else { Mixed::NULL })
+    }
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        /// `ArrayBoolNull::null_value`
+        const NULL: i64 = 3;
+        // SAFETY: same contract.
+        unsafe { crate::array::find_first(leaf.object, if self.engaged { self.v.into() } else { NULL }, 0, len) }
+    }
+}
+
+/// `BasicArray<T>::find_first`: a NaN is not equal to itself.
+///
+/// # Safety
+/// As for [`Value::find_in`].
+unsafe fn find_number<T: Copy + PartialEq>(leaf: &Leaf, value: T, len: usize) -> usize {
+    if len == 0 {
+        return usize::MAX;
+    }
+    // SAFETY: same contract. Nothing changes the array.
+    let elements = unsafe { core::slice::from_raw_parts(leaf.elements::<T>(), len) };
+    elements.iter().position(|element| *element == value).unwrap_or(usize::MAX)
+}
+
+impl Value for f32 {
     const KIND: Kind = Kind::Float;
     fn is_null(&self) -> bool {
         crate::obj::is_null_float_bits(self.to_bits())
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_of(9, self.to_bits() as u64, 0))
+    fn mixed(&self) -> Option<Mixed> {
+        Some(Mixed::new(data_type::FLOAT, [self.to_bits().into(), 0]))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        basic_find(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { find_number(leaf, *self, len) }
     }
 }
-impl FindFirst for f64 {
+
+impl Value for f64 {
     const KIND: Kind = Kind::Double;
     fn is_null(&self) -> bool {
         crate::obj::is_null_double_bits(self.to_bits())
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_of(10, self.to_bits(), 0))
+    fn mixed(&self) -> Option<Mixed> {
+        Some(Mixed::from_double(*self))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        basic_find(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { find_number(leaf, *self, len) }
     }
 }
-impl FindFirst for Dec {
+
+impl Value for Decimal128 {
     const KIND: Kind = Kind::Decimal;
     fn is_null(&self) -> bool {
-        Dec::is_null(self)
+        Decimal128::is_null(self)
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.is_null() { Mixed::NULL } else { mixed_of(11, self.w[0], self.w[1]) })
+    fn mixed(&self) -> Option<Mixed> {
+        Some(super::aggregates::mixed_decimal(self))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_decimal_find_first(leaf, *self, b, e)
-    }
-}
-impl FindFirst for Oid {
-    const KIND: Kind = Kind::ObjectIdNull;
-    fn is_null(&self) -> bool {
-        false
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        let mut m = mixed_of(15, 0, 0);
-        core::ptr::copy_nonoverlapping(self.0.as_ptr(), (&raw mut m).cast::<u8>().add(8), 12);
-        Some(m)
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_oid_find_first(leaf, self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_decimal128::find_first(leaf.object, *self, 0, len) }
     }
 }
-impl FindFirst for OptOid {
-    const KIND: Kind = Kind::ObjectIdNull;
-    fn is_null(&self) -> bool {
-        !self.engaged
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        if self.engaged {
-            self.v.mixed()
-        } else {
-            Some(Mixed::NULL)
+
+macro_rules! fixed_bytes_value {
+    ($value:ty, $optional:ty, $kind:expr, $data_type:expr, $array:ident) => {
+        impl Value for $value {
+            const KIND: Kind = $kind;
+            fn mixed(&self) -> Option<Mixed> {
+                Some(mixed_bytes($data_type, self))
+            }
+            unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+                // SAFETY: same contract.
+                unsafe { $array::find_first(leaf.object, &self.0, 0, len) }
+            }
         }
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        if self.engaged {
-            array_oid_find_first(leaf, &self.v, b, e)
-        } else {
-            array_oid_find_first_null(leaf, b, e)
+
+        impl Value for $optional {
+            const KIND: Kind = $kind;
+            fn is_null(&self) -> bool {
+                !self.engaged
+            }
+            fn mixed(&self) -> Option<Mixed> {
+                if self.engaged { self.v.mixed() } else { Some(Mixed::NULL) }
+            }
+            unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+                // SAFETY: same contract.
+                unsafe {
+                    if self.engaged {
+                        self.v.find_in(leaf, len)
+                    } else {
+                        $array::null_find_first_null(leaf.object, 0, len)
+                    }
+                }
+            }
         }
-    }
+    };
 }
-impl FindFirst for Uuid {
-    const KIND: Kind = Kind::UuidNull;
-    fn is_null(&self) -> bool {
-        false
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        let mut m = mixed_of(17, 0, 0);
-        core::ptr::copy_nonoverlapping(self.0.as_ptr(), (&raw mut m).cast::<u8>().add(8), 16);
-        Some(m)
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_uuid_find_first(leaf, self, b, e)
-    }
-}
-impl FindFirst for OptUuid {
-    const KIND: Kind = Kind::UuidNull;
-    fn is_null(&self) -> bool {
-        !self.engaged
-    }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        if self.engaged {
-            self.v.mixed()
-        } else {
-            Some(Mixed::NULL)
-        }
-    }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        if self.engaged {
-            array_uuid_find_first(leaf, &self.v, b, e)
-        } else {
-            array_uuid_find_first_null(leaf, b, e)
-        }
-    }
-}
-impl FindFirst for Ts {
+fixed_bytes_value!(ObjectId, OptObjectId, Kind::ObjectIdNull, data_type::OBJECT_ID, object_id);
+fixed_bytes_value!(Uuid, OptUuid, Kind::UuidNull, data_type::UUID, uuid);
+
+impl Value for Timestamp {
     const KIND: Kind = Kind::Timestamp;
     fn is_null(&self) -> bool {
         self.is_null
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.is_null {
-            Mixed::NULL
-        } else {
-            mixed_of(8, self.seconds as u64, self.nanoseconds as u32 as u64)
-        })
+    fn mixed(&self) -> Option<Mixed> {
+        Some(super::aggregates::mixed_timestamp(self))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_timestamp_find_first(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_timestamp::find_first_equal(leaf.object, *self, 0, len) }
     }
 }
-/// `StringData`
-#[derive(Clone, Copy)]
-struct Str(StringData);
-impl FindFirst for Str {
+
+impl Value for StringData {
     const KIND: Kind = Kind::String;
     fn is_null(&self) -> bool {
-        self.0.data.is_null()
+        StringData::is_null(*self)
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_string(self.0))
+    fn mixed(&self) -> Option<Mixed> {
+        Some(mixed_string(*self))
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_string_find_first(leaf, self.0, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_string::find_first(leaf.object, *self, 0, len) }
     }
 }
-/// `BinaryData`
-#[derive(Clone, Copy)]
-struct Bin(StringData);
-impl FindFirst for Bin {
+
+impl Value for BinaryData {
     const KIND: Kind = Kind::Binary;
     fn is_null(&self) -> bool {
-        self.0.data.is_null()
+        self.data.is_null()
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(mixed_binary(self.0))
+    fn mixed(&self) -> Option<Mixed> {
+        Some(if self.data.is_null() {
+            Mixed::NULL
+        } else {
+            Mixed::new(data_type::BINARY, [self.data as u64, self.size as u64])
+        })
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_binary_find_first(leaf, self.0, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_binary::find_first(leaf.object, *self, 0, len) }
     }
 }
-impl FindFirst for Mixed {
+
+impl Value for Mixed {
     const KIND: Kind = Kind::Mixed;
     fn is_null(&self) -> bool {
-        unsafe { (*(self as *const Mixed as *const u32)) == 0 }
+        Mixed::is_null(self)
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
+    fn mixed(&self) -> Option<Mixed> {
         Some(*self)
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        array_mixed_find_first(leaf, *self, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // SAFETY: same contract.
+        unsafe { crate::array_mixed::find_first(leaf.object, *self, 0, len) } // Throws
     }
 }
-/// `ObjKey`: no index or primary-key path.
+
+/// `ObjKey`
 #[derive(Clone, Copy)]
 struct Key(i64);
-impl FindFirst for Key {
+impl Value for Key {
     const KIND: Kind = Kind::Key;
     fn is_null(&self) -> bool {
         self.0 == NULL_KEY
     }
-    unsafe fn mixed(&self) -> Option<Mixed> {
+    fn mixed(&self) -> Option<Mixed> {
         None
     }
-    unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
-        // ArrayKey::find_first: keys are stored + 1.
-        array_find_first(leaf.add(8), self.0 + 1, b, e)
+    unsafe fn find_in(&self, leaf: &Leaf, len: usize) -> usize {
+        // The array has the keys plus one, so that null is 0.
+        // SAFETY: same contract.
+        unsafe { crate::array::find_first(leaf.array.as_ptr().0, self.0 + 1, 0, len) }
     }
 }
 
 macro_rules! find_first_export {
-    ($name:ident, $sym:literal, $ty:ty, $wrap:expr) => {
-        #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(t: *const u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> i64 {
-            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
-            find_first(t, col, $wrap(value))
+    ($($name:ident, $symbol:literal, $argument:ty, $value:expr;)*) => {$(
+        /// `find_first` for this type.
+        ///
+        /// # Safety
+        /// The column must have values of this type. If the value has a pointer, its data must be
+        /// readable.
+        #[export_name = concat!("_ZNK5realm5Table", $symbol)]
+        pub unsafe extern "C-unwind" fn $name(t: &Table, col_key: i64, value: $argument) -> i64 {
+            // SAFETY: same contract.
+            unsafe { find_first(t, col_key, $value(value)) } // Throws
         }
-    };
+    )*};
 }
-fn id<T>(v: T) -> T {
-    v
+fn same<T>(value: T) -> T {
+    value
 }
-find_first_export!(find_first_i64, "_ZNK5realm5Table10find_firstIlEENS_6ObjKeyENS_6ColKeyET_", i64, id);
-find_first_export!(find_first_bool_t, "_ZNK5realm5Table10find_firstIbEENS_6ObjKeyENS_6ColKeyET_", bool, id);
-find_first_export!(find_first_f32, "_ZNK5realm5Table10find_firstIfEENS_6ObjKeyENS_6ColKeyET_", f32, id);
-find_first_export!(find_first_f64, "_ZNK5realm5Table10find_firstIdEENS_6ObjKeyENS_6ColKeyET_", f64, id);
-find_first_export!(find_first_dec, "_ZNK5realm5Table10find_firstINS_10Decimal128EEENS_6ObjKeyENS_6ColKeyET_", Dec, id);
-find_first_export!(find_first_oid, "_ZNK5realm5Table10find_firstINS_8ObjectIdEEENS_6ObjKeyENS_6ColKeyET_", Oid, id);
-find_first_export!(find_first_key, "_ZNK5realm5Table10find_firstINS_6ObjKeyEEES2_NS_6ColKeyET_", i64, Key);
-find_first_export!(find_first_opt_bool, "_ZNK5realm5Table10find_firstISt8optionalIbEEENS_6ObjKeyENS_6ColKeyET_", OptBool, id);
-find_first_export!(find_first_opt_i64, "_ZNK5realm5Table10find_firstISt8optionalIlEEENS_6ObjKeyENS_6ColKeyET_", OptI64, id);
-find_first_export!(find_first_str, "_ZNK5realm5Table10find_firstINS_10StringDataEEENS_6ObjKeyENS_6ColKeyET_", StringData, Str);
-find_first_export!(find_first_bin, "_ZNK5realm5Table10find_firstINS_10BinaryDataEEENS_6ObjKeyENS_6ColKeyET_", StringData, Bin);
-find_first_export!(find_first_ts, "_ZNK5realm5Table10find_firstINS_9TimestampEEENS_6ObjKeyENS_6ColKeyET_", Ts, id);
-find_first_export!(find_first_uuid_t, "_ZNK5realm5Table10find_firstINS_4UUIDEEENS_6ObjKeyENS_6ColKeyET_", Uuid, id);
-find_first_export!(find_first_opt_oid, "_ZNK5realm5Table10find_firstISt8optionalINS_8ObjectIdEEEENS_6ObjKeyENS_6ColKeyET_", OptOid, id);
-find_first_export!(find_first_opt_uuid, "_ZNK5realm5Table10find_firstISt8optionalINS_4UUIDEEEENS_6ObjKeyENS_6ColKeyET_", OptUuid, id);
+/// A `bool` argument. GCC leaves the upper bits of narrow argument registers undefined.
+fn is_true(value: u32) -> bool {
+    value as u8 != 0
+}
+find_first_export! {
+    find_first_i64, "10find_firstIlEENS_6ObjKeyENS_6ColKeyET_", i64, same;
+    find_first_bool_t, "10find_firstIbEENS_6ObjKeyENS_6ColKeyET_", u32, is_true;
+    find_first_f32, "10find_firstIfEENS_6ObjKeyENS_6ColKeyET_", f32, same;
+    find_first_f64, "10find_firstIdEENS_6ObjKeyENS_6ColKeyET_", f64, same;
+    find_first_dec, "10find_firstINS_10Decimal128EEENS_6ObjKeyENS_6ColKeyET_", Decimal128, same;
+    find_first_oid, "10find_firstINS_8ObjectIdEEENS_6ObjKeyENS_6ColKeyET_", ObjectId, same;
+    find_first_key, "10find_firstINS_6ObjKeyEEES2_NS_6ColKeyET_", i64, Key;
+    find_first_opt_bool, "10find_firstISt8optionalIbEEENS_6ObjKeyENS_6ColKeyET_", OptBool, same;
+    find_first_opt_i64, "10find_firstISt8optionalIlEEENS_6ObjKeyENS_6ColKeyET_", OptI64, same;
+    find_first_str, "10find_firstINS_10StringDataEEENS_6ObjKeyENS_6ColKeyET_", StringData, same;
+    find_first_bin, "10find_firstINS_10BinaryDataEEENS_6ObjKeyENS_6ColKeyET_", BinaryData, same;
+    find_first_ts, "10find_firstINS_9TimestampEEENS_6ObjKeyENS_6ColKeyET_", Timestamp, same;
+    find_first_uuid_t, "10find_firstINS_4UUIDEEENS_6ObjKeyENS_6ColKeyET_", Uuid, same;
+    find_first_opt_oid, "10find_firstISt8optionalINS_8ObjectIdEEEENS_6ObjKeyENS_6ColKeyET_", OptObjectId, same;
+    find_first_opt_uuid, "10find_firstISt8optionalINS_4UUIDEEEENS_6ObjKeyENS_6ColKeyET_", OptUuid, same;
+    find_first_mixed, "10find_firstINS_5MixedEEENS_6ObjKeyENS_6ColKeyET_", Mixed, same;
 
-/// `find_first<Mixed>`: the `Mixed` is passed in memory.
-#[export_name = "_ZNK5realm5Table10find_firstINS_5MixedEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_mixed(t: *const u8, col: i64, value: Mixed) -> i64 {
-    find_first(t, col, value)
+    find_first_timestamp, "20find_first_timestampENS_6ColKeyENS_9TimestampE", Timestamp, same;
+    find_first_object_id, "20find_first_object_idENS_6ColKeyENS_8ObjectIdE", ObjectId, same;
+    find_first_float, "16find_first_floatENS_6ColKeyEf", f32, same;
+    find_first_double, "17find_first_doubleENS_6ColKeyEd", f64, same;
+    find_first_decimal, "18find_first_decimalENS_6ColKeyENS_10Decimal128E", Decimal128, same;
+    find_first_string, "17find_first_stringENS_6ColKeyENS_10StringDataE", StringData, same;
+    find_first_binary, "17find_first_binaryENS_6ColKeyENS_10BinaryDataE", BinaryData, same;
+    find_first_uuid, "15find_first_uuidENS_6ColKeyENS_4UUIDE", Uuid, same;
 }
 
 /// `ObjKey Table::find_first_null(ColKey) const`
 #[export_name = "_ZNK5realm5Table15find_first_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_first_null(t: *const u8, col: i64) -> i64 {
-    let mut q = CxxObj::<QUERY_WORDS>::new();
-    where_(&mut q, t);
-    let r = query_find(query_equal_null(q.ptr(), col));
-    q.destroy();
-    r
+pub extern "C-unwind" fn find_first_null(t: &Table, col_key: i64) -> i64 {
+    // SAFETY: the query is valid.
+    with_query(t, |query| unsafe { q_exec::find(q_build::equal_null(query, col_key)) }) // Throws
 }
+
 /// `find_first<null>`
 #[export_name = "_ZNK5realm5Table10find_firstINS_4nullEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_null_t(t: *const u8, col: i64) -> i64 {
-    find_first_null(t, col)
+pub extern "C-unwind" fn find_first_null_t(t: &Table, col_key: i64) -> i64 {
+    find_first_null(t, col_key) // Throws
 }
+
 /// `find_first<util::Optional<float>>`
+///
+/// # Safety
+/// The column must have values of this type.
 #[export_name = "_ZNK5realm5Table10find_firstISt8optionalIfEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_opt_f32(t: *const u8, col: i64, value: OptF32) -> i64 {
-    if value.engaged {
-        find_first(t, col, value.v)
-    } else {
-        find_first_null(t, col)
-    }
+pub unsafe extern "C-unwind" fn find_first_opt_f32(t: &Table, col_key: i64, value: OptF32) -> i64 {
+    // SAFETY: same contract.
+    if value.engaged { unsafe { find_first(t, col_key, value.v) } } else { find_first_null(t, col_key) } // Throws
 }
+
 /// `find_first<util::Optional<double>>`
+///
+/// # Safety
+/// The column must have values of this type.
 #[export_name = "_ZNK5realm5Table10find_firstISt8optionalIdEEENS_6ObjKeyENS_6ColKeyET_"]
-pub unsafe extern "C-unwind" fn find_first_opt_f64(t: *const u8, col: i64, value: OptF64) -> i64 {
-    if value.engaged {
-        find_first(t, col, value.v)
-    } else {
-        find_first_null(t, col)
-    }
+pub unsafe extern "C-unwind" fn find_first_opt_f64(t: &Table, col_key: i64, value: OptF64) -> i64 {
+    // SAFETY: same contract.
+    if value.engaged { unsafe { find_first(t, col_key, value.v) } } else { find_first_null(t, col_key) } // Throws
 }
 
 /// `ObjKey Table::find_first_int(ColKey, int64_t) const`
+///
+/// # Safety
+/// The column must have values of this type.
 #[export_name = "_ZNK5realm5Table14find_first_intENS_6ColKeyEl"]
-pub unsafe extern "C-unwind" fn find_first_int(t: *const u8, col: i64, value: i64) -> i64 {
-    if super::objects::is_nullable(t, col) {
-        find_first(t, col, OptI64 { v: value, engaged: true })
-    } else {
-        find_first(t, col, value)
+pub unsafe extern "C-unwind" fn find_first_int(t: &Table, col_key: i64, value: i64) -> i64 {
+    // SAFETY: same contract.
+    unsafe {
+        if col_attrs(col_key) & ATTR_NULLABLE != 0 {
+            find_first(t, col_key, OptI64::some(value)) // Throws
+        } else {
+            find_first(t, col_key, value) // Throws
+        }
     }
 }
+
 /// `ObjKey Table::find_first_bool(ColKey, bool) const`
+///
+/// # Safety
+/// The column must have values of this type.
 #[export_name = "_ZNK5realm5Table15find_first_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_first_bool(t: *const u8, col: i64, value: u32) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let value: bool = value as u8 != 0;
-    if super::objects::is_nullable(t, col) {
-        find_first(t, col, OptBool { v: value as u8, engaged: true })
-    } else {
-        find_first(t, col, value)
+pub unsafe extern "C-unwind" fn find_first_bool(t: &Table, col_key: i64, value: u32) -> i64 {
+    let value = is_true(value);
+    // SAFETY: same contract.
+    unsafe {
+        if col_attrs(col_key) & ATTR_NULLABLE != 0 {
+            find_first(t, col_key, OptBool { v: value.into(), engaged: true }) // Throws
+        } else {
+            find_first(t, col_key, value) // Throws
+        }
     }
 }
-find_first_export!(find_first_timestamp, "_ZNK5realm5Table20find_first_timestampENS_6ColKeyENS_9TimestampE", Ts, id);
-find_first_export!(find_first_object_id, "_ZNK5realm5Table20find_first_object_idENS_6ColKeyENS_8ObjectIdE", Oid, id);
-find_first_export!(find_first_float, "_ZNK5realm5Table16find_first_floatENS_6ColKeyEf", f32, id);
-find_first_export!(find_first_double, "_ZNK5realm5Table17find_first_doubleENS_6ColKeyEd", f64, id);
-find_first_export!(find_first_decimal, "_ZNK5realm5Table18find_first_decimalENS_6ColKeyENS_10Decimal128E", Dec, id);
-find_first_export!(find_first_string, "_ZNK5realm5Table17find_first_stringENS_6ColKeyENS_10StringDataE", StringData, Str);
-find_first_export!(find_first_binary, "_ZNK5realm5Table17find_first_binaryENS_6ColKeyENS_10BinaryDataE", StringData, Bin);
-find_first_export!(find_first_uuid, "_ZNK5realm5Table15find_first_uuidENS_6ColKeyENS_4UUIDE", Uuid, id);
 
 // ---------------------------------------------------------------------------
 // find_all and sorted views
 // ---------------------------------------------------------------------------
 
 macro_rules! find_all_export {
-    ($name:ident, $sym:literal, $cname:ident, $csym:literal, $ty:ty, $eq:expr) => {
-        #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(ret: *mut u8, t: *mut u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> *mut u8 {
-            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
-            find_all_where(ret, t, |q| $eq(q, col, value))
+    ($($name:ident, $name_const:ident, $symbol:literal, $argument:ty, $condition:expr;)*) => {$(
+        /// `find_all` for this type.
+        ///
+        /// # Safety
+        /// `ret` must be writable, and gets the `TableView`. If the value has a pointer, its data
+        /// must be readable.
+        #[export_name = concat!("_ZNK5realm5Table", $symbol)]
+        pub unsafe extern "C-unwind" fn $name_const(
+            ret: *mut u8,
+            t: &Table,
+            col_key: i64,
+            value: $argument,
+        ) -> *mut u8 {
+            // SAFETY: same contract. The condition returns the query.
+            unsafe { find_all_where(ret, t, |query| $condition(query, col_key, value)) } // Throws
         }
-        #[export_name = $csym]
-        pub unsafe extern "C-unwind" fn $cname(ret: *mut u8, t: *const u8, col: i64, value: <$ty as crate::abi_narrow::Narrow>::Reg) -> *mut u8 {
-            let value = <$ty as crate::abi_narrow::Narrow>::from_reg(value);
-            find_all_where(ret, t, |q| $eq(q, col, value))
+
+        /// The same for a table that is not const.
+        ///
+        /// # Safety
+        /// The same.
+        #[export_name = concat!("_ZN5realm5Table", $symbol)]
+        pub unsafe extern "C-unwind" fn $name(ret: *mut u8, t: &Table, col_key: i64, value: $argument) -> *mut u8 {
+            // SAFETY: same contract.
+            unsafe { $name_const(ret, t, col_key, value) } // Throws
         }
-    };
+    )*};
 }
-find_all_export!(
-    find_all_int,
-    "_ZN5realm5Table12find_all_intENS_6ColKeyEl",
-    find_all_int_c,
-    "_ZNK5realm5Table12find_all_intENS_6ColKeyEl",
-    i64,
-    |q, c, v| query_equal_int(q, c, v)
-);
-find_all_export!(
-    find_all_float,
-    "_ZN5realm5Table14find_all_floatENS_6ColKeyEf",
-    find_all_float_c,
-    "_ZNK5realm5Table14find_all_floatENS_6ColKeyEf",
-    f32,
-    |q, c, v| query_equal_float(q, c, v)
-);
-find_all_export!(
-    find_all_double,
-    "_ZN5realm5Table15find_all_doubleENS_6ColKeyEd",
-    find_all_double_c,
-    "_ZNK5realm5Table15find_all_doubleENS_6ColKeyEd",
-    f64,
-    |q, c, v| query_equal_double(q, c, v)
-);
-find_all_export!(
-    find_all_string,
-    "_ZN5realm5Table15find_all_stringENS_6ColKeyENS_10StringDataE",
-    find_all_string_c,
-    "_ZNK5realm5Table15find_all_stringENS_6ColKeyENS_10StringDataE",
-    StringData,
-    |q, c, v| query_equal_string(q, c, v, true)
-);
+find_all_export! {
+    find_all_int, find_all_int_c, "12find_all_intENS_6ColKeyEl", i64, q_build::equal_long;
+    find_all_float, find_all_float_c, "14find_all_floatENS_6ColKeyEf", f32, q_build::equal_float;
+    find_all_double, find_all_double_c, "15find_all_doubleENS_6ColKeyEd", f64, q_build::equal_double;
+    find_all_string, find_all_string_c, "15find_all_stringENS_6ColKeyENS_10StringDataE", StringData,
+        |query, col_key, value| q_build::equal_str(query, col_key, value, 1);
+}
 
 /// `TableView Table::find_all_bool(ColKey, bool)`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
 #[export_name = "_ZN5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool(ret: *mut u8, t: *mut u8, col: i64, value: u32) -> *mut u8 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let value: bool = value as u8 != 0;
-    find_all_where(ret, t, |q| query_equal_bool(q, col, value))
+pub unsafe extern "C-unwind" fn find_all_bool(ret: *mut u8, t: &Table, col_key: i64, value: u32) -> *mut u8 {
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { find_all_where(ret, t, |query| q_build::equal_bool(query, col_key, is_true(value).into())) } // Throws
 }
-/// `TableView Table::find_all_bool(ColKey, bool) const`: the C++ calls
-/// `find_all<int64_t>`, so the query compares as an integer.
+
+/// `TableView Table::find_all_bool(ColKey, bool) const`: this one calls `find_all<int64_t>`, so it
+/// compares integers.
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
 #[export_name = "_ZNK5realm5Table13find_all_boolENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn find_all_bool_c(ret: *mut u8, t: *const u8, col: i64, value: u32) -> *mut u8 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let value: bool = value as u8 != 0;
-    find_all_where(ret, t, |q| query_equal_int(q, col, value as i64))
+pub unsafe extern "C-unwind" fn find_all_bool_c(ret: *mut u8, t: &Table, col_key: i64, value: u32) -> *mut u8 {
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { find_all_where(ret, t, |query| q_build::equal_long(query, col_key, is_true(value).into())) } // Throws
+}
+
+/// `TableView Table::find_all_null(ColKey) const`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
+#[export_name = "_ZNK5realm5Table13find_all_nullENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn find_all_null_c(ret: *mut u8, t: &Table, col_key: i64) -> *mut u8 {
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { find_all_where(ret, t, |query| q_build::equal_null(query, col_key)) } // Throws
 }
 
 /// `TableView Table::find_all_null(ColKey)`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
 #[export_name = "_ZN5realm5Table13find_all_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_all_null(ret: *mut u8, t: *mut u8, col: i64) -> *mut u8 {
-    find_all_where(ret, t, |q| query_equal_null(q, col))
-}
-#[export_name = "_ZNK5realm5Table13find_all_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_all_null_c(ret: *mut u8, t: *const u8, col: i64) -> *mut u8 {
-    find_all_where(ret, t, |q| query_equal_null(q, col))
+pub unsafe extern "C-unwind" fn find_all_null(ret: *mut u8, t: &Table, col_key: i64) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { find_all_null_c(ret, t, col_key) } // Throws
 }
 
-/// `TableView Table::find_all_binary(ColKey, BinaryData)`: not supported.
+/// `TableView Table::find_all_binary(ColKey, BinaryData)`, which throws.
 #[export_name = "_ZN5realm5Table15find_all_binaryENS_6ColKeyENS_10BinaryDataE"]
-pub unsafe extern "C-unwind" fn find_all_binary(_ret: *mut u8, _t: *mut u8, _col: i64, _value: StringData) -> *mut u8 {
-    use crate::exceptions::Exception as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let msg = b"Table::find_all_binary not supported";
-    crate::exceptions::exception_c1(pe.ptr(), crate::error_codes::code::IllegalOperation, msg.len(), msg.as_ptr());
-    pe.throw(T::TI.as_ptr().cast(), d1)
+pub extern "C-unwind" fn find_all_binary(_ret: *mut u8, _t: &Table, _col_key: i64, _value: BinaryData) -> *mut u8 {
+    throw(
+        Class::Exception,
+        crate::error_codes::code::IllegalOperation,
+        b"Table::find_all_binary not supported",
+    )
 }
+
+/// `TableView Table::find_all_binary(ColKey, BinaryData) const`, which throws.
 #[export_name = "_ZNK5realm5Table15find_all_binaryENS_6ColKeyENS_10BinaryDataE"]
-pub unsafe extern "C-unwind" fn find_all_binary_c(ret: *mut u8, t: *const u8, col: i64, value: StringData) -> *mut u8 {
-    find_all_binary(ret, t.cast_mut(), col, value)
+pub extern "C-unwind" fn find_all_binary_c(ret: *mut u8, t: &Table, col_key: i64, value: BinaryData) -> *mut u8 {
+    find_all_binary(ret, t, col_key, value) // Throws
 }
 
 /// `TableView Table::find_all_fulltext(ColKey, StringData) const`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`. The string must be readable.
 #[export_name = "_ZNK5realm5Table17find_all_fulltextENS_6ColKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn find_all_fulltext(ret: *mut u8, t: *const u8, col: i64, terms: StringData) -> *mut u8 {
-    find_all_where(ret, t, |q| query_fulltext(q, col, terms))
+pub unsafe extern "C-unwind" fn find_all_fulltext(
+    ret: *mut u8,
+    t: &Table,
+    col_key: i64,
+    terms: StringData,
+) -> *mut u8 {
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { find_all_where(ret, t, |query| q_build::fulltext(query, col_key, terms)) } // Throws
 }
 
-/// `TableView tv = where().find_all();` built in `ret`, destroyed if a
-/// later step unwinds.
-struct TvGuard(*mut u8);
-impl Drop for TvGuard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
+/// `TableView view = where().find_all(); sort(view); return view;`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
+unsafe fn sorted_view(ret: *mut u8, t: &Table, sort: impl FnOnce(*mut u8)) -> *mut u8 {
+    /// Destroys the view if the sort throws.
+    struct DestroyView(*mut u8);
+    impl Drop for DestroyView {
+        fn drop(&mut self) {
+            // SAFETY: the view is constructed, and nothing uses it again.
             unsafe { table_view_d1(self.0) }
         }
     }
+    // SAFETY: same contract. The condition returns the query.
+    unsafe { find_all_where(ret, t, |query| query) }; // Throws
+    let destroy_view = DestroyView(ret);
+    sort(ret); // Throws
+    core::mem::forget(destroy_view);
+    ret
+}
+
+/// `TableView Table::get_sorted_view(ColKey, bool) const`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
+#[export_name = "_ZNK5realm5Table15get_sorted_viewENS_6ColKeyEb"]
+pub unsafe extern "C-unwind" fn get_sorted_view_col_c(
+    ret: *mut u8,
+    t: &Table,
+    col_key: i64,
+    ascending: u32,
+) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { sorted_view(ret, t, |view| table_view_sort_col(view, col_key, is_true(ascending).into())) } // Throws
 }
 
 /// `TableView Table::get_sorted_view(ColKey, bool)`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`.
 #[export_name = "_ZN5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: *mut u8, col: i64, ascending: u32) -> *mut u8 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let ascending: bool = ascending as u8 != 0;
-    find_all_where(ret, t, |q| q);
-    let mut g = TvGuard(ret);
-    table_view_sort_col(ret, col, i32::from(ascending));
-    g.0 = core::ptr::null_mut();
-    ret
-}
-#[export_name = "_ZNK5realm5Table15get_sorted_viewENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn get_sorted_view_col_c(ret: *mut u8, t: *const u8, col: i64, ascending: u32) -> *mut u8 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let ascending: bool = ascending as u8 != 0;
-    get_sorted_view_col(ret, t.cast_mut(), col, (ascending) as u32)
+pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: &Table, col_key: i64, ascending: u32) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { get_sorted_view_col_c(ret, t, col_key, ascending) } // Throws
 }
 
-/// A `SortDescriptor` copy (a user-declared destructor means no move
-/// constructor: `std::move` into a by-value parameter copies).
-struct SdCopy(CxxObj<{ L::SortDescriptor_SIZE / 8 }>);
-impl SdCopy {
-    /// The copy is built in place, never moved afterwards.
-    unsafe fn copy_from(&mut self, from: *const u8) {
-        sort_descriptor_copy_c1(self.0.ptr(), from);
-        self.0.constructed(sd_d1_shim);
+/// Runs `f` with a copy of a `SortDescriptor`, which is what `std::move` makes of one that is
+/// passed by value: the class has no move constructor.
+///
+/// # Safety
+/// `order` must be a constructed `SortDescriptor`.
+unsafe fn with_order_copy<R>(order: *const u8, f: impl FnOnce(*mut u8) -> R) -> R {
+    let mut copy = CxxObj::<{ L::SortDescriptor_SIZE / 8 }>::new();
+    // SAFETY: same contract. The copy stays in place.
+    unsafe {
+        sort_descriptor_copy_c1(copy.ptr(), order); // Throws
+        copy.constructed(|copy| sort_d1(copy));
     }
-}
-unsafe fn sd_d1_shim(p: *mut u8) {
-    sort_descriptor_d1(p)
+    let result = f(copy.ptr()); // Throws
+    copy.destroy();
+    result
 }
 
 /// `TableView Table::get_sorted_view(SortDescriptor)`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `TableView`. `order` must be a constructed
+/// `SortDescriptor`.
 #[export_name = "_ZN5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
-pub unsafe extern "C-unwind" fn get_sorted_view(ret: *mut u8, t: *mut u8, order: *mut u8) -> *mut u8 {
-    find_all_where(ret, t, |q| q);
-    let mut g = TvGuard(ret);
-    {
-        let mut tmp = SdCopy(CxxObj::new());
-        tmp.copy_from(order);
-        table_view_sort(ret, tmp.0.ptr());
-        tmp.0.destroy();
-    }
-    g.0 = core::ptr::null_mut();
-    ret
+pub unsafe extern "C-unwind" fn get_sorted_view(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { sorted_view(ret, t, |view| with_order_copy(order, |order| table_view_sort(view, order))) } // Throws
 }
+
+/// `TableView Table::get_sorted_view(SortDescriptor) const`, which calls the other one.
+///
+/// # Safety
+/// As for [`get_sorted_view`].
 #[export_name = "_ZNK5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
-pub unsafe extern "C-unwind" fn get_sorted_view_c(ret: *mut u8, t: *const u8, order: *mut u8) -> *mut u8 {
-    let mut tmp = SdCopy(CxxObj::new());
-        tmp.copy_from(order);
-    get_sorted_view(ret, t.cast_mut(), tmp.0.ptr());
-    tmp.0.destroy();
-    ret
+pub unsafe extern "C-unwind" fn get_sorted_view_c(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { with_order_copy(order, |order| get_sorted_view(ret, t, order)) } // Throws
 }
 
 /// `Query Table::where(const Dictionary&) const`
+///
+/// # Safety
+/// `ret` must be writable, and gets the `Query`. `dictionary` must be a constructed `Dictionary`.
 #[export_name = "_ZNK5realm5Table5whereERKNS_10DictionaryE"]
-pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: *const u8, dict: *const u8) -> *mut u8 {
-    struct Uptr(*mut u8);
-    impl Drop for Uptr {
+pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: &Table, dictionary: *const u8) -> *mut u8 {
+    /// A `std::unique_ptr<ObjList>`
+    struct ObjList(*mut u8);
+    impl Drop for ObjList {
         fn drop(&mut self) {
+            type Delete = unsafe extern "C-unwind" fn(*mut u8);
             if !self.0.is_null() {
-                unsafe { virtual_d0(self.0) }
+                // SAFETY: this owns the list. The second slot is that of the deleting destructor.
+                unsafe { vtable_fn::<Delete>(self.0, size_of::<usize>())(self.0) }
             }
         }
     }
-    let mut list = Uptr(core::ptr::null_mut());
-    dictionary_clone_as_obj_list(&mut list.0, dict);
-    query_c1_list(ret, rd::<TableRef>(t, OWN_REF), &mut list.0);
+    let mut list = ObjList(null_mut());
+    // SAFETY: same contract. The query takes the list.
+    unsafe {
+        crate::dictionary::links::clone_as_obj_list(&mut list.0, dictionary); // Throws
+        query_c1_list_ptr(ret, t.own_ref(), &mut list.0); // Throws
+    }
     ret
 }
 
@@ -807,28 +785,33 @@ pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: *const u8, dic
 // Enumerated strings
 // ---------------------------------------------------------------------------
 
+/// Whether a column of strings has the indexes of its unique values.
+fn is_enumerated(t: &Table, col_key: i64) -> bool {
+    let spec_ndx = t.colkey2spec_ndx(col_key);
+    t.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
+}
+
 /// `void Table::enumerate_string_column(ColKey)`
 #[export_name = "_ZN5realm5Table23enumerate_string_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn enumerate_string_column(t: *mut u8, col: i64) {
-    check_column(t, col);
-    let column_ndx = colkey2spec_ndx(t, col);
-    if col_type(col) == COL_TYPE_STRING && col_attrs(col) & ATTR_COLLECTION == 0 && !spec_is_string_enum_type(spec_of(t), column_ndx) {
-        tree_enumerate_string_column(t.add(CLUSTERS), col);
+pub extern "C-unwind" fn enumerate_string_column(t: &Table, col_key: i64) {
+    t.check_column(col_key); // Throws
+    let is_string = col_type(col_key) == COL_TYPE_STRING && col_attrs(col_key) & ATTR_COLLECTION == 0;
+    if is_string && !is_enumerated(t, col_key) {
+        t.clusters.enumerate_string_column(col_key); // Throws
     }
 }
 
 /// `size_t Table::get_num_unique_values(ColKey) const`
 #[export_name = "_ZNK5realm5Table21get_num_unique_valuesENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_num_unique_values(t: *const u8, col: i64) -> usize {
-    if !spec_is_string_enum_type(spec_of(t), colkey2spec_ndx(t, col)) {
+pub extern "C-unwind" fn get_num_unique_values(t: &Table, col_key: i64) -> usize {
+    if !is_enumerated(t, col_key) {
         return 0;
     }
-    let mut parent = core::ptr::null_mut();
-    let r = spec_get_enumkeys_ref(spec_of_mut(t.cast_mut()), colkey2spec_ndx(t, col), &mut parent);
-    let mut tree = super::nullability::StackTree::new();
-    super::nullability::construct_tree::<crate::collection_parent::elem::StrE>(&mut tree, t.cast_mut());
-    bptree_init_from_ref(tree.p(), r);
-    rd::<usize>(tree.p(), L::BPlusTreeBase_m_size)
+    let spec_ndx = t.colkey2spec_ndx(col_key);
+    let mut parent = null_mut();
+    let keys_ref = t.with_spec(|spec| crate::spec::get_enumkeys_ref(spec, spec_ndx, &mut parent));
+    // SAFETY: the ref is that of the unique values, which are strings.
+    unsafe { with_tree_at::<StrE, _>(t, keys_ref, |keys| keys.len()) } // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -837,17 +820,12 @@ pub unsafe extern "C-unwind" fn get_num_unique_values(t: *const u8, col: i64) ->
 
 /// `std::vector<std::pair<TableKey, ColKey>> Table::get_incoming_link_columns() const noexcept`
 #[export_name = "_ZNK5realm5Table25get_incoming_link_columnsEv"]
-pub unsafe extern "C-unwind" fn get_incoming_link_columns(ret: *mut StdVec<[u64; 2]>, t: *const u8) -> *mut StdVec<[u64; 2]> {
-    ret.write(StdVec::EMPTY);
-    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
-        if col == COLKEY_NULL || col_type(col) != COL_TYPE_BACKLINK {
-            continue;
-        }
-        let origin_table_key = super::columns::get_opposite_table_key(Table::from_ptr(t), col);
-        let origin_link_col = get_opposite_column(Table::from_ptr(t), col);
-        (*ret).push([origin_table_key as u64, origin_link_col as u64]);
+pub extern "C-unwind" fn get_incoming_link_columns(t: &Table) -> StdVec<[u64; 2]> {
+    let mut columns = LocalVec::new();
+    for col_key in t.backlink_columns_by_leaf() {
+        columns.push([get_opposite_table_key(t, col_key).into(), get_opposite_column(t, col_key) as u64]); // Throws
     }
-    ret
+    columns.into_inner()
 }
 
 /// `Table::BacklinkOrigin Table::find_backlink_origin(StringData, StringData) const noexcept`
@@ -879,15 +857,12 @@ pub unsafe extern "C-unwind" fn find_backlink_origin_by_name(
 
 /// `ColKey Table::find_opposite_column(ColKey) const`
 #[export_name = "_ZNK5realm5Table20find_opposite_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_opposite_column(t: *const u8, col: i64) -> i64 {
-    let a = arr(t, OPPOSITE_COLUMN);
-    let n = a.size();
-    for i in 0..n {
-        if a.get(i) == col {
-            return crate::spec::get_key(spec_of(t), leaf_ndx2spec_ndx(t, i));
-        }
-    }
-    COLKEY_NULL
+pub extern "C" fn find_opposite_column(t: &Table, col_key: i64) -> i64 {
+    let ndx = (0..t.opposite_column.len()).find(|ndx| t.opposite_column.get(*ndx) == col_key);
+    ndx.map_or(COLKEY_NULL, |ndx| {
+        let spec_ndx = t.leaf_ndx2spec_ndx(ndx);
+        t.with_spec(|spec| crate::spec::get_key(spec, spec_ndx))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -896,13 +871,13 @@ pub unsafe extern "C-unwind" fn find_opposite_column(t: *const u8, col: i64) -> 
 
 /// `bool Table::is_list(ColKey) const`
 #[export_name = "_ZNK5realm5Table7is_listENS_6ColKeyE"]
-pub extern "C" fn is_list(_t: *const u8, col: i64) -> bool {
-    col_attrs(col) & ATTR_LIST != 0
+pub extern "C" fn is_list(_t: &Table, col_key: i64) -> bool {
+    col_attrs(col_key) & ATTR_LIST != 0
 }
 
 /// `void Table::verify() const`: empty without `REALM_DEBUG`.
 #[export_name = "_ZNK5realm5Table6verifyEv"]
-pub extern "C" fn verify(_t: *const u8) {}
+pub extern "C" fn verify(_t: &Table) {}
 
 /// `void Table::set_col_key_sequence_number(uint64_t)`
 #[export_name = "_ZN5realm5Table27set_col_key_sequence_numberEm"]
@@ -913,4 +888,3 @@ pub extern "C-unwind" fn set_col_key_sequence_number(t: &Table, seq: u64) {
 /// `static const uint64_t Table::max_num_columns`
 #[export_name = "_ZN5realm5Table15max_num_columnsE"]
 pub static MAX_NUM_COLUMNS: u64 = 0xFFFF;
-crate::narrow_identity!(Oid, Uuid, OptOid, OptUuid);
