@@ -1244,8 +1244,7 @@ pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_tabl
         // SAFETY: `tmp` is live.
         let p = unsafe { new_results_handle(g, &mut tmp) };
         tmp.destroy();
-        // SAFETY: plain release of the copies.
-        unsafe { r.reset() };
+        r.reset();
         drop(realm);
         Ptr(p)
     })
