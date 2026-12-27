@@ -27,8 +27,6 @@
 //! have no code here either.
 
 pub use crate::types::Mixed;
-use crate::bpt::Tree;
-use crate::collection_parent::elem::MixE;
 use crate::table::Table;
 use crate::shared_ptr::SharedPtr;
 use crate::abi::layout as L;
@@ -39,7 +37,6 @@ use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::{offset_of, size_of};
 use core::ptr::{null, null_mut};
 use crate::array_string_short::find_first as array_string_short_find_first;
-use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
 use crate::dictionary::{
     d1 as dictionary_d1, get_value_data_type as dictionary_get_value_data_type,
     size as dictionary_size,
@@ -49,11 +46,9 @@ use crate::dictionary::nested::{
     insert_collection as dictionary_insert_collection,
 };
 use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
-use crate::lst::mixed::{
-    get_dictionary as lst_mixed_get_dictionary, get_list as lst_mixed_get_list,
-    insert_collection as lst_mixed_insert_collection, lst_mixed_d1,
-    set_collection as lst_mixed_set_collection, update_if_needed as lst_mixed_update_if_needed,
-};
+use crate::collection::base::CollectionType;
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
 use crate::mixed::compare as mixed_compare_raw;
 use crate::spec::get_key as spec_get_key;
 use crate::table::columns::get_parent_group as table_get_parent_group;
@@ -62,10 +57,9 @@ use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_ar
 pub use crate::types::TableRef;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_name as table_get_name;
-use crate::lst::mixed::insert as lst_mixed_insert;
 use crate::obj::collections::{
     dictionary_c1, get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
-    get_setbase_ptr as obj_get_setbase_ptr, lst_mixed_c1,
+    get_setbase_ptr as obj_get_setbase_ptr,
 };
 use crate::obj::set::{set_any as obj_set_any, set_collection as obj_set_collection};
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
@@ -255,12 +249,9 @@ const COL_ATTR_SET: i64 = 1 << (22 + 7);
 const LINKISH_COL_TYPES: u64 = (1 << 6) | (1 << 12) | (1 << 16);
 const DATA_TYPE_MIXED: i32 = 6;
 
-/// `LnkLst::get_mutable_tree()`'s vtable slot, as the oracle reads it.
-const LNKLST_GET_MUTABLE_TREE_VSLOT: usize = 0x180;
 /// The deleting destructor's slot.
 const D0_VSLOT: usize = 8;
 
-const GET_MSG: &[u8] = b"get()\0";
 
 // ---------------------------------------------------------------------------
 // Out-of-line callees
@@ -300,19 +291,7 @@ extern "C-unwind" {
     fn obj_get_any(obj: *const Obj, col: i64) -> Mixed;
     #[link_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
     fn obj_create_and_set_linked_object(obj: *mut Obj, col: i64, is_default: bool) -> Obj;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE3setEmS1_"]
-    fn lst_mixed_set(this: *mut u8, ndx: usize, value: Mixed) -> Mixed;
-    #[link_name = "_ZN5realm3LstINS_5MixedEE6removeEm"]
-    fn lst_mixed_remove(this: *mut u8, ndx: usize) -> Mixed;
 
-    #[link_name = "_ZN5realm6LnkLst28create_and_set_linked_objectEm"]
-    fn lnklst_create_and_set_linked_object(this: *mut u8, ndx: usize) -> Obj;
-    #[link_name = "_ZN5realm6LnkLst31create_and_insert_linked_objectEm"]
-    fn lnklst_create_and_insert_linked_object(this: *mut u8, ndx: usize) -> Obj;
-    #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE16update_if_neededEv"]
-    fn lst_objkey_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZN5realm3LstINS_6ObjKeyEE6removeEm"]
-    fn lst_objkey_remove(this: *mut u8, ndx: usize) -> i64;
     #[link_name = "_ZNK5realm10Dictionary8get_pairEm"]
     fn dictionary_get_pair(this: *const u8, ndx: usize) -> MixedPair;
     #[link_name = "_ZNK5realm10Dictionary7get_keyEm"]
@@ -410,15 +389,6 @@ struct PathElement {
 }
 
 impl PathElement {
-    fn index(ndx: usize) -> Self {
-        let mut p = PathElement { buf: [0; L::PathElement_SIZE / 8] };
-        unsafe {
-            (p.buf.as_mut_ptr() as *mut u8).add(L::PathElement_int_val).cast::<i64>().write(ndx as i64);
-            p.set_type(L::PathElement_Type_index);
-        }
-        p
-    }
-
     /// `PathElement(StringData)`. The guard must not move once the string is
     /// built (a short string points into itself), so it is built in place.
     unsafe fn init_key(&mut self, s: StringData) {
@@ -456,64 +426,10 @@ impl Drop for PathElement {
     }
 }
 
-type LstMixedObj = CxxObj<{ L::LstMixed_SIZE / 8 }>;
 type DictionaryObj = CxxObj<{ L::Dictionary_SIZE / 8 }>;
 
-unsafe fn destroy_lst_mixed(p: *mut u8) {
-    lst_mixed_d1(p)
-}
 unsafe fn destroy_dictionary(p: *mut u8) {
     dictionary_d1(p)
-}
-
-// ---------------------------------------------------------------------------
-// Inlined Lst<Mixed> / LnkLst members
-// ---------------------------------------------------------------------------
-
-unsafe fn lst_tree(l: *const u8) -> *const u8 {
-    rd::<*const u8>(l, L::LstMixed_m_tree)
-}
-
-/// `Lst<Mixed>::size()`
-unsafe fn lst_size(l: *const u8) -> usize {
-    if lst_mixed_update_if_needed(l.cast_mut()) != L::UpdateStatus_Detached {
-        rd::<usize>(lst_tree(l), L::BPlusTreeBase_m_size)
-    } else {
-        0
-    }
-}
-
-/// `Lst<Mixed>::get(ndx)` / `get_any(ndx)` (`do_get(ndx, "get()")`).
-unsafe fn lst_get(l: *const u8, ndx: usize) -> Mixed {
-    let sz = lst_size(l);
-    if ndx >= sz {
-        crate::collection::out_of_bounds(l, GET_MSG.as_ptr(), ndx, sz);
-    }
-    let mut v = Tree::<MixE>::from_ptr(lst_tree(l)).get(ndx);
-    // An unresolved link reads as null.
-    if (v.m_type == MT_TYPED_LINK || v.m_type == MT_LINK) && (v.w[0] as i64) < -1 {
-        v.m_type = 0;
-    }
-    v
-}
-
-/// `LnkLst::remove(ndx)`
-unsafe fn lnklst_remove(lnk: *mut u8, ndx: usize) {
-    let list = lnk.add(L::LnkLst_m_list);
-    let unresolved = lnk.add(L::LnkLst_m_unresolved);
-    // ObjCollectionBase::update_if_needed()
-    let status = lst_objkey_update_if_needed(list);
-    if status == L::UpdateStatus_Detached {
-        let v = unresolved as *mut [*mut u8; 3];
-        (*v)[1] = (*v)[0];
-    } else if status == L::UpdateStatus_Updated {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
-            core::mem::transmute(vfn(lnk, LNKLST_GET_MUTABLE_TREE_VSLOT));
-        update_unresolved(unresolved, f(lnk));
-    }
-    let real = virtual2real(unresolved, ndx);
-    lst_objkey_remove(list, real);
-    update_unresolved(unresolved, rd::<*const u8>(list, L::LstObjKey_m_tree));
 }
 
 // ---------------------------------------------------------------------------
@@ -869,7 +785,7 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
         let dst_value = vcall_get_any(dst, L::LstBase_get_any_VSLOT, ndx);
         if cmp_src_to_dst(this, src_value, dst_value, &mut converted_src, update_out) != 0 {
             if converted_src.requires_new_embedded_object {
-                let embedded = lnklst_create_and_set_linked_object(dst_as_link_list, ndx);
+                let embedded = LnkLst::from_ptr(dst_as_link_list).create_and_set(ndx);
                 track_new_embedded(this, &converted_src.src_embedded_to_check, &embedded);
             } else if is_link_to_deleted_object(&converted_src.converted_value) {
                 // Lists cannot hold a null link: erase it afterwards.
@@ -891,7 +807,7 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
         cmp_src_to_dst(this, src_value, Mixed::NULL, &mut converted_src, update_out);
         let dst_ndx_to_insert = vcall_size(dst) - suffix_len;
         if converted_src.requires_new_embedded_object {
-            let embedded = lnklst_create_and_insert_linked_object(dst_as_link_list, dst_ndx_to_insert);
+            let embedded = LnkLst::from_ptr(dst_as_link_list).create_and_insert(dst_ndx_to_insert);
             track_new_embedded(this, &converted_src.src_embedded_to_check, &embedded);
         } else if is_link_to_deleted_object(&converted_src.converted_value) {
             // A link to an object that no longer exists is not inserted.
@@ -914,7 +830,7 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
 
     while !dst_to_erase.0.is_empty() {
         let ndx_to_remove = *dst_to_erase.0.end.sub(1);
-        lnklst_remove(dst_as_link_list, ndx_to_remove);
+        LnkLst::from_ptr(dst_as_link_list).remove(ndx_to_remove);
         dst_to_erase.0.end = dst_to_erase.0.end.sub(1);
     }
     if updated && !update_out.is_null() {
@@ -1082,13 +998,11 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
         let get_data_type: unsafe extern "C-unwind" fn(*const u8) -> i32 =
             core::mem::transmute(vfn(src.0, L::LstBase_get_data_type_VSLOT));
         if get_data_type(src.0) == DATA_TYPE_MIXED {
-            let mut src_list = LstMixedObj::new();
-            lst_mixed_c1(src_list.ptr(), src_obj, src_col);
-            src_list.constructed(destroy_lst_mixed);
-            let mut dst_list = LstMixedObj::new();
-            lst_mixed_c1(dst_list.ptr(), dst_obj, me.dst_col);
-            dst_list.constructed(destroy_lst_mixed);
-            handle_list_in_mixed(this, src_list.ptr(), dst_list.ptr());
+            LstMixed::with_owner(&*src_obj, src_col, |src_list| {
+                LstMixed::with_owner(&*dst_obj, me.dst_col, |dst_list| {
+                    handle_list_in_mixed(this, src_list, dst_list)
+                })
+            });
             return;
         }
         copy_list(this, src.0, dst.0, update_out);
@@ -1115,13 +1029,11 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
         let src_mixed = obj_get_any(src_obj, src_col);
         if src_mixed.m_type == MT_LIST {
             obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_List) as i32);
-            let mut src_list = LstMixedObj::new();
-            lst_mixed_c1(src_list.ptr(), src_obj, src_col);
-            src_list.constructed(destroy_lst_mixed);
-            let mut dst_list = LstMixedObj::new();
-            lst_mixed_c1(dst_list.ptr(), dst_obj, me.dst_col);
-            dst_list.constructed(destroy_lst_mixed);
-            handle_list_in_mixed(this, src_list.ptr(), dst_list.ptr());
+            LstMixed::with_owner(&*src_obj, src_col, |src_list| {
+                LstMixed::with_owner(&*dst_obj, me.dst_col, |dst_list| {
+                    handle_list_in_mixed(this, src_list, dst_list)
+                })
+            });
         } else if src_mixed.m_type == MT_DICTIONARY {
             obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_Dictionary) as i32);
             let mut src_dict = DictionaryObj::new();
@@ -1151,7 +1063,7 @@ pub unsafe extern "C-unwind" fn copy_list_any(this: *const Irvc, src_list: *cons
     let src_as_lst_mixed = dynamic_cast(src_list, &TI_LSTBASE, &TI_LST_MIXED, 0);
     let dst_as_lst_mixed = dynamic_cast(dst_list, &TI_LSTBASE, &TI_LST_MIXED, 0);
     if !src_as_lst_mixed.is_null() {
-        return handle_list_in_mixed(this, src_as_lst_mixed, dst_as_lst_mixed);
+        return handle_list_in_mixed(this, LstMixed::from_ptr(src_as_lst_mixed), LstMixed::from_ptr(dst_as_lst_mixed));
     }
     copy_list(this, src_list, dst_list, null_mut())
 }
@@ -1161,10 +1073,10 @@ pub unsafe extern "C-unwind" fn copy_list_any(this: *const Irvc, src_list: *cons
 // ---------------------------------------------------------------------------
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter20handle_list_in_mixedERKNS_3LstINS_5MixedEEERS4_"]
-pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list: *const u8, dst_list: *mut u8) {
+pub(crate) unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list: &LstMixed, dst_list: &LstMixed) {
     // std::min's arguments are evaluated right to left.
-    let dst_size = lst_size(dst_list);
-    let src_size = lst_size(src_list);
+    let dst_size = dst_list.len();
+    let src_size = src_list.len();
     let sz = src_size.min(dst_size) as i32;
     let mut left: i32 = 0;
 
@@ -1174,8 +1086,8 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
     }
 
     // The first mismatch from the end.
-    let mut right_src = lst_size(src_list) as i32 - 1;
-    let mut right_dst = lst_size(dst_list) as i32 - 1;
+    let mut right_src = src_list.len() as i32 - 1;
+    let mut right_dst = dst_list.len() as i32 - 1;
     while right_src >= left
         && right_dst >= left
         && check_if_list_elements_match(this, src_list, dst_list, right_src as usize, right_dst as usize)
@@ -1191,17 +1103,14 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
     let mut left_dst = left;
     let mut dst_to_erase = LocalVec::<usize>::new();
     while left_src <= right_src && left_dst <= right_dst {
-        let src_any = lst_get(src_list, left_src as i64 as usize);
-        let dst_any = lst_get(dst_list, left_dst as i64 as usize);
+        let src_any = src_list.get(left_src as i64 as usize);
+        let dst_any = dst_list.get(left_dst as i64 as usize);
 
         if src_any.m_type & !2 == MT_LIST {
-            let coll_type = src_any.m_type - 1;
+            let coll_type = if src_any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
             if dst_any.m_type != src_any.m_type {
                 // Primitive vs collection, or different collection types.
-                {
-                    let path = PathElement::index(left_dst as i64 as usize);
-                    lst_mixed_set_collection(dst_list, path.ptr(), coll_type);
-                }
+                dst_list.set_collection(left_dst as i64 as usize, coll_type);
                 copy_list_in_mixed(this, src_list, dst_list, left_src as i64 as usize, left_dst as i64 as usize, coll_type);
             } else if !check_if_list_elements_match(this, src_list, dst_list, left_src as i64 as usize, left_dst as i64 as usize) {
                 // Same collection type, different contents.
@@ -1215,7 +1124,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
             if is_link_to_deleted_object(&src_any, &converted_src.converted_value) {
                 dst_to_erase.0.push(left_dst as i64 as usize);
             } else {
-                lst_mixed_set(dst_list, left_dst as i64 as usize, converted_src.converted_value);
+                dst_list.set(left_dst as i64 as usize, converted_src.converted_value);
             }
         }
         left_src += 1;
@@ -1224,7 +1133,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
 
     // Remove the dst elements not in src.
     while right_dst > right_src {
-        lst_mixed_remove(dst_list, right_dst as i64 as usize);
+        dst_list.remove(right_dst as i64 as usize);
         right_dst -= 1;
     }
 
@@ -1232,13 +1141,10 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
     let mut i = left_src;
     while i <= right_src {
         let ndx = i as i64 as usize;
-        let src_any = lst_get(src_list, ndx);
+        let src_any = src_list.get(ndx);
         if src_any.m_type & !2 == MT_LIST {
-            let coll_type = src_any.m_type - 1;
-            {
-                let path = PathElement::index(ndx);
-                lst_mixed_insert_collection(dst_list, path.ptr(), coll_type);
-            }
+            let coll_type = if src_any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
+            dst_list.insert_collection(ndx, coll_type);
             copy_list_in_mixed(this, src_list, dst_list, ndx, ndx, coll_type);
         } else {
             let mut converted_src = ConversionResult::new();
@@ -1247,7 +1153,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
             if is_link_to_deleted_object(&src_any, &converted_src.converted_value) {
                 // A link to an object that no longer exists is not inserted.
             } else {
-                lst_mixed_insert(dst_list, ndx, converted_src.converted_value);
+                dst_list.insert(ndx, converted_src.converted_value);
             }
         }
         i += 1;
@@ -1255,7 +1161,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
 
     while !dst_to_erase.0.is_empty() {
         let ndx_to_remove = *dst_to_erase.0.end.sub(1);
-        lst_mixed_remove(dst_list, ndx_to_remove);
+        dst_list.remove(ndx_to_remove);
         dst_to_erase.0.end = dst_to_erase.0.end.sub(1);
     }
 }
@@ -1338,50 +1244,34 @@ pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, sr
 }
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter28check_if_list_elements_matchERKNS_3LstINS_5MixedEEERS4_mm"]
-pub unsafe extern "C-unwind" fn check_if_list_elements_match(
+pub(crate) unsafe extern "C-unwind" fn check_if_list_elements_match(
     this: *const Irvc,
-    src_list: *const u8,
-    dst_list: *mut u8,
+    src_list: &LstMixed,
+    dst_list: &LstMixed,
     ndx_src: usize,
     ndx_dst: usize,
 ) -> bool {
-    let src_any = lst_get(src_list, ndx_src);
-    let dst_any = lst_get(dst_list, ndx_dst);
+    let src_any = src_list.get(ndx_src);
+    let dst_any = dst_list.get(ndx_dst);
     if mixed_compare(&src_any, &dst_any) != 0 {
         return false;
     }
     if src_any.m_type == MT_LIST {
-        let mut src_element = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(src_element.out_ptr(), src_list.cast_mut(), path.ptr());
-        }
-        let mut dst_element = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_dst);
-            lst_mixed_get_list(dst_element.out_ptr(), dst_list, path.ptr());
-        }
-        let src_element_size = lst_size(src_element.get());
-        let dst_element_size = lst_size(dst_element.get());
+        let src_element = src_list.list_at(ndx_src);
+        let dst_element = dst_list.list_at(ndx_dst);
+        let src_element_size = LstMixed::from_ptr(src_element.get()).len();
+        let dst_element_size = LstMixed::from_ptr(dst_element.get()).len();
         if src_element_size != dst_element_size {
             return false;
         }
         for i in 0..src_element_size {
-            if !check_if_list_elements_match(this, src_element.get(), dst_element.get(), i, i) {
+            if !check_if_list_elements_match(this, LstMixed::from_ptr(src_element.get()), LstMixed::from_ptr(dst_element.get()), i, i) {
                 return false;
             }
         }
     } else if src_any.m_type == MT_DICTIONARY {
-        let mut src_element = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(src_element.out_ptr(), src_list.cast_mut(), path.ptr());
-        }
-        let mut dst_element = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_dst);
-            lst_mixed_get_dictionary(dst_element.out_ptr(), dst_list, path.ptr());
-        }
+        let src_element = src_list.dictionary_at(ndx_src);
+        let dst_element = dst_list.dictionary_at(ndx_dst);
         let src_element_size = dictionary_size(src_element.get());
         let dst_element_size = dictionary_size(dst_element.get());
         if src_element_size != dst_element_size {
@@ -1426,13 +1316,13 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
             path.init_key(StringData { data: key.data, size: key.size });
             dictionary_get_list(dst_element.out_ptr(), dst_dictionary.cast_mut(), path.ptr());
         }
-        let src_element_size = lst_size(src_element.get());
-        let dst_element_size = lst_size(dst_element.get());
+        let src_element_size = LstMixed::from_ptr(src_element.get()).len();
+        let dst_element_size = LstMixed::from_ptr(dst_element.get()).len();
         if src_element_size != dst_element_size {
             return false;
         }
         for i in 0..src_element_size {
-            if !check_if_list_elements_match(this, src_element.get(), dst_element.get(), i, i) {
+            if !check_if_list_elements_match(this, LstMixed::from_ptr(src_element.get()), LstMixed::from_ptr(dst_element.get()), i, i) {
                 return false;
             }
         }
@@ -1469,37 +1359,21 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
 }
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter18copy_list_in_mixedERKNS_3LstINS_5MixedEEERS4_mmNS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn copy_list_in_mixed(
+pub(crate) unsafe extern "C-unwind" fn copy_list_in_mixed(
     this: *const Irvc,
-    src_list: *const u8,
-    dst_list: *mut u8,
+    src_list: &LstMixed,
+    dst_list: &LstMixed,
     ndx_src: usize,
     ndx_dst: usize,
-    ty: u32,
+    ty: CollectionType,
 ) {
-    if ty == L::CollectionType_List {
-        let mut n_src_list = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(n_src_list.out_ptr(), src_list.cast_mut(), path.ptr());
-        }
-        let mut n_dst_list = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_dst);
-            lst_mixed_get_list(n_dst_list.out_ptr(), dst_list, path.ptr());
-        }
-        handle_list_in_mixed(this, n_src_list.get(), n_dst_list.get());
-    } else if ty == L::CollectionType_Dictionary {
-        let mut n_src_dict = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(n_src_dict.out_ptr(), src_list.cast_mut(), path.ptr());
-        }
-        let mut n_dst_dict = SharedPtr::null();
-        {
-            let path = PathElement::index(ndx_dst);
-            lst_mixed_get_dictionary(n_dst_dict.out_ptr(), dst_list, path.ptr());
-        }
+    if matches!(ty, CollectionType::List) {
+        let n_src_list = src_list.list_at(ndx_src);
+        let n_dst_list = dst_list.list_at(ndx_dst);
+        handle_list_in_mixed(this, LstMixed::from_ptr(n_src_list.get()), LstMixed::from_ptr(n_dst_list.get()));
+    } else if matches!(ty, CollectionType::Dictionary) {
+        let n_src_dict = src_list.dictionary_at(ndx_src);
+        let n_dst_dict = dst_list.dictionary_at(ndx_dst);
         handle_dictionary_in_mixed(this, n_src_dict.get(), n_dst_dict.get());
     }
 }
@@ -1525,7 +1399,7 @@ pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
             path.init_key(StringData { data: key.data, size: key.size });
             dictionary_get_list(n_dst_list.out_ptr(), dst_dictionary, path.ptr());
         }
-        handle_list_in_mixed(this, n_src_list.get(), n_dst_list.get());
+        handle_list_in_mixed(this, LstMixed::from_ptr(n_src_list.get()), LstMixed::from_ptr(n_dst_list.get()));
     } else if ty == L::CollectionType_Dictionary {
         let mut n_src_dictionary = SharedPtr::null();
         {

@@ -23,7 +23,7 @@ use crate::query_expression::{
     vb_assign, vb_at, vb_dealloc, vb_from_list, vb_init, vb_set_int, vb_set_mixed, vb_set_null, vb_size, NewGuard,
     VALUE_SEPARATOR,
 };
-use crate::dictionary::{d1 as dictionary_d1, size as dictionary_size};
+use crate::dictionary::{size as dictionary_size};
 use crate::table_ref::const_table_ref_bool;
 
 #[allow(clashing_extern_declarations)]
@@ -569,39 +569,11 @@ unsafe fn nested_size(e: *const u8, r: usize, list: bool) -> usize {
     // collection is constructed before its guard destroys it.
     unsafe {
         let t = s_get_base_table(e);
-        let mut parent = crate::dictionary::json::DummyParent::new(crate::dictionary::TableRef { table: t.table, version: t.version }, r);
+        let parent = crate::dictionary::json::DummyParent::new(crate::dictionary::TableRef { table: t.table, version: t.version }, r);
         if list {
-            let mut l = [0u64; crate::dictionary::nested::LST_SIZE / 8];
-            let lp = l.as_mut_ptr().cast::<u8>();
-            crate::dictionary::nested::lst_ctor_parent(lp, parent.ptr(), 0);
-            struct Lg(*mut u8);
-            impl Drop for Lg {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is made right after what it frees exists.
-                    unsafe { crate::dictionary::nested::lst_mixed_d1(self.0) }
-                }
-            }
-            let g = Lg(lp);
-            let n = crate::lst::mixed::size(lp);
-            drop(g);
-            drop(parent);
-            n
+            crate::lst::mixed::LstMixed::with_parent(parent.as_parent(), 0, |list| list.len())
         } else {
-            let mut d = [0u64; crate::dictionary::SIZE / 8];
-            let dp = d.as_mut_ptr().cast::<u8>();
-            crate::dictionary::nested::ctor_parent(dp, parent.ptr(), 0);
-            struct Dg(*mut u8);
-            impl Drop for Dg {
-                fn drop(&mut self) {
-                    // SAFETY: the guard is made right after what it frees exists.
-                    unsafe { dictionary_d1(self.0) }
-                }
-            }
-            let g = Dg(dp);
-            let n = dictionary_size(dp);
-            drop(g);
-            drop(parent);
-            n
+            crate::dictionary::nested::with_dictionary_in(parent.as_parent(), 0, |dictionary| dictionary_size(dictionary))
         }
     }
 }

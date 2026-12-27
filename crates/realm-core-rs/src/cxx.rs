@@ -97,6 +97,29 @@ impl<const WORDS: usize> Drop for CxxObj<WORDS> {
     }
 }
 
+/// Runs `f` with a local `T` that never moves, and then destroys that.
+///
+/// # Safety
+/// `construct` must construct a `T` at its argument, and `destroy` must be the destructor for it.
+pub(crate) unsafe fn with_object<T, R>(
+    construct: impl FnOnce(*mut T),
+    destroy: unsafe fn(*mut T),
+    f: impl FnOnce(&T) -> R,
+) -> R {
+    struct Guard<T>(*mut T, unsafe fn(*mut T));
+    impl<T> Drop for Guard<T> {
+        fn drop(&mut self) {
+            // SAFETY: the object is constructed, and this happens once.
+            unsafe { (self.1)(self.0) }
+        }
+    }
+    let mut object = core::mem::MaybeUninit::<T>::uninit();
+    construct(object.as_mut_ptr()); // Throws
+    let object = Guard(object.as_mut_ptr(), destroy);
+    // SAFETY: same contract. The guard destroys the object after this.
+    f(unsafe { &*object.0 }) // Throws
+}
+
 /// A `std::string` in a guard (libstdc++: 32 bytes).
 pub(crate) type StdStringObj = CxxObj<{ crate::abi::layout::StdString_SIZE / 8 }>;
 

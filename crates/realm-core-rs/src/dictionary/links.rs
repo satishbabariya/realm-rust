@@ -5,11 +5,10 @@
 //! `DictionaryLinkValues`.
 
 use crate::table::Table;
-use super::nested::{
-    ctor_parent, get_nested, lst_ctor_parent, lst_mixed_d1, lst_mixed_nullify, lst_mixed_remove_backlinks,
-    lst_mixed_replace_link, LST_SIZE,
-};
+use super::nested::{get_nested, with_dictionary_in};
 use super::*;
+use crate::collection::base::CollectionParent;
+use crate::lst::mixed::LstMixed;
 use crate::cxx::operator_delete;
 use crate::db::SharedPtr;
 use crate::obj_list::obj_list_d2;
@@ -20,31 +19,6 @@ use crate::group::get_object as group_get_object;
 // Backlinks
 // ---------------------------------------------------------------------------
 
-/// A nested `Dictionary` in a stack buffer, destroyed with the scope.
-struct LocalDict([u64; SIZE / 8]);
-impl LocalDict {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalDict {
-    fn drop(&mut self) {
-        unsafe { d2(self.ptr()) }
-    }
-}
-/// A nested `Lst<Mixed>` in a stack buffer, destroyed with the scope.
-struct LocalList([u64; LST_SIZE / 8]);
-impl LocalList {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalList {
-    fn drop(&mut self) {
-        unsafe { lst_mixed_d1(self.ptr()) }
-    }
-}
-
 /// `bool Dictionary::clear_backlink(size_t ndx, CascadeState&) const`
 #[export_name = "_ZNK5realm10Dictionary14clear_backlinkEmRNS_12CascadeStateE"]
 pub unsafe extern "C-unwind" fn clear_backlink(this: *mut u8, ndx: usize, state: *mut u8) -> bool {
@@ -54,15 +28,13 @@ pub unsafe extern "C-unwind" fn clear_backlink(this: *mut u8, ndx: usize, state:
     }
     if m_is(&value, T_DICTIONARY) {
         let key = tree::mixed_get_key(values(this), ndx);
-        let mut d = LocalDict([0; SIZE / 8]);
-        ctor_parent(d.ptr(), this.add(CP), nested::stable_index(key));
-        return remove_backlinks(d.ptr(), state);
+        let parent = CollectionParent::from_ptr(this.add(CP));
+        return with_dictionary_in(parent, nested::stable_index(key), |nested| remove_backlinks(nested, state));
     }
     if m_is(&value, T_LIST) {
         let key = tree::mixed_get_key(values(this), ndx);
-        let mut l = LocalList([0; LST_SIZE / 8]);
-        lst_ctor_parent(l.ptr(), this.add(CP), nested::stable_index(key));
-        return lst_mixed_remove_backlinks(l.ptr(), state);
+        let parent = CollectionParent::from_ptr(this.add(CP));
+        return LstMixed::with_parent(parent, nested::stable_index(key), |list| list.remove_backlinks(&mut *state.cast()));
     }
     false
 }
@@ -121,7 +93,7 @@ pub unsafe extern "C-unwind" fn nullify_link(this: *mut u8, target: ObjLink) -> 
         nullify_ndx(this, ndx);
         return true;
     }
-    in_nested(this, |d| nullify_link(d, target), |l| lst_mixed_nullify(l, target))
+    in_nested(this, |d| nullify_link(d, target), |l| LstMixed::from_ptr(l).nullify(target))
 }
 
 /// `bool Dictionary::replace_link(ObjLink old_link, ObjLink replace_link)`
@@ -133,7 +105,7 @@ pub unsafe extern "C-unwind" fn replace_link(this: *mut u8, old: ObjLink, new: O
         insert_impl(this, key, m_link(new));
         return true;
     }
-    in_nested(this, |d| replace_link(d, old, new), |l| lst_mixed_replace_link(l, old, new))
+    in_nested(this, |d| replace_link(d, old, new), |l| LstMixed::from_ptr(l).replace_link(old, new))
 }
 
 /// `LinkCollectionPtr Dictionary::clone_as_obj_list() const`: a

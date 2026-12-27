@@ -24,16 +24,14 @@ use crate::collection::collection_d2;
 pub(crate) use crate::collection_parent::{check_column_type_objkey, collection_parent_d2};
 pub(crate) use crate::dictionary::d1 as dictionary_d1;
 pub(crate) use crate::exceptions::invalid_argument_c1;
-pub(crate) use crate::lst::mixed::lst_mixed_d1;
-use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
 use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::obj_list::obj_list_d2;
 use crate::to_string::format as util_format;
 
 const OBJ_WORDS: usize = L::Obj_SIZE / 8;
 const _: () = assert!(L::Obj_SIZE == 0x40);
-/// The bytes of `Obj` its copy constructor copies (not the tail padding).
-const OBJ_COPY_BYTES: usize = 0x3d;
 
 /// `LinkTranslator`: vptr, `Obj m_origin_obj`, `ColKey m_origin_col_key`.
 const LT_OBJ: usize = 8;
@@ -64,21 +62,8 @@ fn col_type(col: i64) -> i64 {
 /// `LnkLst` (0xe8): `ObjCollectionBase<LstBase>` vptrs at 0 / 8, the
 /// unresolved vector at 0x10, `Lst<ObjKey> m_list` at 0x28.
 const LNKLST_SIZE: usize = L::LnkLst_SIZE;
-const LL_LIST: usize = 0x28;
 const _: () = assert!(LNKLST_SIZE == 0xe8);
 
-/// `Lst<Mixed>` (0xe0). Member offsets as the inlined constructor stores them.
-const LST_MIXED_SIZE: usize = 0xe0;
-const LST_OCP: usize = 0x10;
-const LST_SHARED: usize = 0x78;
-const LST_OBJ: usize = 0x30;
-const LST_INDEX: usize = 0x80;
-const LST_COL: usize = 0x88;
-const LST_NULLABLE: usize = 0xa4;
-const LST_PARENT: usize = 0xa8;
-const LST_ALLOC: usize = 0xb0;
-const LST_CP2: usize = 0xb8;
-const LST_TREE: usize = 0xd8;
 
 /// `LnkSet` (0xf0): vptrs at 0 / 0x10, `Set<ObjKey> m_set` at 0x30.
 const LNKSET_SIZE: usize = 0xf0;
@@ -95,20 +80,14 @@ const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
 
 #[allow(clashing_extern_declarations)]
 extern "C" {
-    #[link_name = "_ZTVN5realm6LnkLstE"]
-    pub(crate) static LNKLST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm6LnkSetE"]
     pub(crate) static LNKSET_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
-    pub(crate) static LST_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_6ObjKeyEEE"]
     pub(crate) static SET_OBJKEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_5MixedEEE"]
     pub(crate) static SET_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
     static OCP_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE"]
-    static CBI_LST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm17ObjCollectionBaseINS_7SetBaseEEE"]
     static OCB_SET_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm7SetBaseE"]
@@ -141,10 +120,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3LstINS_6ObjKeyEEC1ENS_6ColKeyE"]
-    pub(crate) fn lst_objkey_c1(this: *mut u8, col: i64);
-    #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
-    pub(crate) fn cbi_lst_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
     pub(crate) fn cbi_set_set_owner(this: *mut u8, obj: *const u8, col: i64);
     #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEED2Ev"]
@@ -175,8 +150,6 @@ core::arch::global_asm!(
 );
 
 extern "C-unwind" {
-    pub(crate) fn realm_rs_lt_lst_objkey_d1(this: *mut u8);
-    pub(crate) fn realm_rs_lt_ocb_lst_d2(this: *mut u8);
 }
 
 #[inline]
@@ -202,9 +175,6 @@ impl<F: FnMut()> Cleanup<F> {
             f()
         }
     }
-    fn disarm(mut self) {
-        self.0 = None;
-    }
 }
 impl<F: FnMut()> Drop for Cleanup<F> {
     fn drop(&mut self) {
@@ -214,11 +184,6 @@ impl<F: FnMut()> Drop for Cleanup<F> {
     }
 }
 
-/// `Obj::operator bool()` as inlined: either word of the `TableRef`.
-#[inline]
-unsafe fn obj_truthy(obj: *const u8) -> bool {
-    *fld::<u64>(obj, 0) != 0 || *fld::<u64>(obj, 8) != 0
-}
 
 // ---------------------------------------------------------------------------
 // Constructor
@@ -293,106 +258,18 @@ pub unsafe extern "C-unwind" fn run(this: *mut u8) {
 
 /// `LnkLst link_list = m_origin_obj.get_linklist(col); on_list_of_links(link_list);`
 unsafe fn on_lnklst(this: *mut u8, obj: *const u8, col: i64) {
-    with_lnklst(obj, col, |p| {
+    LnkLst::with_owner(&*obj.cast(), col, |list| {
         let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_LINKS));
-        f(this, p)
+        f(this, list.as_ptr())
     })
-}
-
-/// The `LnkLst` of `obj`'s column `col`, built in place as the inline
-/// accessor builds it, handed to `body`, then destroyed.
-pub(crate) unsafe fn with_lnklst(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
-    let mut buf = [0u64; LNKLST_SIZE / 8];
-    let p = buf.as_mut_ptr().cast::<u8>();
-    let vp0 = vt(&raw const LNKLST_VTABLE, 0x10);
-    let vp1 = vt(&raw const LNKLST_VTABLE, 0x1d8);
-    *fld::<*const u8>(p, 0) = vp0;
-    *fld::<*const u8>(p, 8) = vp1;
-    // the unresolved vector at 0x10..0x28 stays zero
-    let base = Cleanup(Some(|| realm_rs_lt_ocb_lst_d2(p)));
-    lst_objkey_c1(p.add(LL_LIST), col);
-    base.disarm();
-    let g = Cleanup(Some(|| {
-        // ~LnkLst(): own vptrs, then ~Lst<ObjKey> m_list, then the base.
-        *fld::<*const u8>(p, 0) = vp0;
-        *fld::<*const u8>(p, 8) = vp1;
-        realm_rs_lt_lst_objkey_d1(p.add(LL_LIST));
-        realm_rs_lt_ocb_lst_d2(p);
-    }));
-    cbi_lst_set_owner(p.add(LL_LIST), obj, col);
-    body(p);
-    g.run();
 }
 
 /// `Lst<Mixed> list = m_origin_obj.get_list<Mixed>(col); on_list_of_mixed(list);`
 unsafe fn on_lst_mixed(this: *mut u8, obj: *const u8, col: i64) {
-    with_lst_mixed(obj, col, |p| {
+    LstMixed::with_owner(&*obj.cast(), col, |list| {
         let f: OnCollection = core::mem::transmute(vfn(this, ON_LIST_OF_MIXED));
-        f(this, p)
+        f(this, list.as_ptr())
     })
-}
-
-/// The `Lst<Mixed>` of `obj`'s column `col`, built in place as the inline
-/// accessor builds it, handed to `body`, then destroyed.
-pub(crate) unsafe fn with_lst_mixed(obj: *const u8, col: i64, body: impl FnOnce(*mut u8)) {
-    let mut buf = [0u64; LST_MIXED_SIZE / 8];
-    let p = buf.as_mut_ptr().cast::<u8>();
-    lst_mixed_init_colkey(p, col);
-    // set_owner(obj, col), inlined
-    core::ptr::copy_nonoverlapping(obj, p.add(LST_OBJ), OBJ_COPY_BYTES);
-    *fld::<*mut u8>(p, LST_PARENT) = p.add(LST_OCP);
-    let g = Cleanup(Some(|| lst_mixed_d1(p)));
-    *fld::<u64>(p, LST_INDEX) = obj_build_index(obj.cast(), col);
-    if obj_truthy(obj) {
-        *fld::<*mut u8>(p, LST_ALLOC) = obj_get_alloc(obj.cast());
-    }
-    body(p);
-    g.run();
-}
-
-/// The inlined `Lst<Mixed>(ColKey)` on the zeroed 0xe0 bytes at `p`: every
-/// member as the oracle's stores leave it, then `check_column_type<Mixed>`.
-pub(crate) unsafe fn lst_mixed_init_colkey(p: *mut u8, col: i64) {
-    // Lst<Mixed>(ColKey): every member as the oracle's stores leave it.
-    *fld::<*const u8>(p, 0) = vt(&raw const LST_MIXED_VTABLE, 0x10);
-    *fld::<*const u8>(p, 8) = vt(&raw const LST_MIXED_VTABLE, 0x1d8);
-    *fld::<*const u8>(p, LST_OCP) = vt(&raw const OCP_VTABLE, 0x10);
-    *fld::<i64>(p, LST_OBJ + 16) = L::ObjKey_null_value;
-    *fld::<u64>(p, LST_OBJ + 40) = u64::MAX;
-    *fld::<u64>(p, LST_OBJ + 48) = u64::MAX;
-    *fld::<i64>(p, LST_COL) = col;
-    *fld::<u8>(p, LST_NULLABLE) = ((col as u64 >> COL_NULLABLE_SHIFT) & 1) as u8;
-    *fld::<*const u8>(p, LST_CP2) = vt(&raw const LST_MIXED_VTABLE, 0x208);
-    *fld::<u8>(p, 0xd0) = 1;
-    // check_column_type<Mixed>(col)
-    if col != L::ColKey_null_value && col_type(col) != COL_TYPE_MIXED {
-        let partial = Cleanup(Some(|| lst_mixed_partial_destroy(p)));
-        let e = PendingException::new(L::InvalidArgument_SIZE);
-        let msg = b"Invalid column key";
-        invalid_argument_c1(e.ptr(), crate::error_codes::code::InvalidProperty, msg.len(), msg.as_ptr());
-        *fld::<*const u8>(e.ptr(), 0) = vt(&raw const INVALID_COLUMN_KEY_VTABLE, 0x10);
-        let _keep = &partial;
-        e.throw(&raw const TI_INVALID_COLUMN_KEY, invalid_column_key_d1);
-    }
-}
-
-/// What the oracle's landing pad destroys when the inlined `Lst<Mixed>`
-/// constructor throws: the members and bases built so far, all still empty.
-unsafe fn lst_mixed_partial_destroy(p: *mut u8) {
-    let tree = *fld::<*mut u8>(p, LST_TREE);
-    if !tree.is_null() {
-        let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(tree, 8));
-        d0(tree);
-    }
-    collection_parent_d2(p.add(LST_CP2));
-    *fld::<*const u8>(p, 0) = vt(&raw const CBI_LST_VTABLE, 0x10);
-    *fld::<*const u8>(p, 8) = vt(&raw const CBI_LST_VTABLE, 0x190);
-    // The shared_ptr at LST_SHARED is still empty here, so the oracle's
-    // `_M_release` call is skipped; nothing can have set it.
-    debug_assert!((*fld::<u64>(p, LST_SHARED + 8)) == 0);
-    collection_parent_d2(p.add(LST_OCP));
-    *fld::<*const u8>(p, 0) = vt(&raw const COLLECTION_BASE_VTABLE, 0x10);
-    collection_d2(p);
 }
 
 /// The stores of the inlined `Set<T>(ColKey)` at `s` (vptrs given).

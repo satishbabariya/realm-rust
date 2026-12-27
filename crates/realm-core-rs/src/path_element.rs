@@ -6,7 +6,8 @@
 use core::mem::{offset_of, size_of, ManuallyDrop};
 
 use crate::abi::layout as L;
-use crate::libstdcxx::StdString;
+use crate::dictionary::nested::{path_dispose, path_emplace_back_index};
+use crate::libstdcxx::{StdString, StdVec};
 use crate::to_string::OStream;
 
 #[repr(C)]
@@ -48,6 +49,13 @@ impl PathElement {
         f(&element) // Throws
     }
 
+    /// `get_ndx()`, for an element that is an index.
+    pub(crate) fn get_index(&self) -> usize {
+        assert!(self.element_type == L::PathElement_Type_index, "the path element is an index");
+        // SAFETY: an element of this type has an index.
+        unsafe { self.value.index }
+    }
+
     pub(crate) fn as_ptr(&self) -> *const u8 {
         (&raw const *self).cast()
     }
@@ -85,3 +93,45 @@ impl Drop for PathElement {
         }
     }
 }
+
+/// `Path`: a `std::vector<PathElement>`, with its elements.
+#[repr(transparent)]
+pub(crate) struct Path(StdVec<PathElement>);
+
+impl Path {
+    pub(crate) const EMPTY: Self = Path(StdVec::EMPTY);
+
+    fn as_mut_ptr(&mut self) -> *mut u8 {
+        (&raw mut *self).cast()
+    }
+
+    /// `emplace_back(ndx)`
+    pub(crate) fn push_index(&mut self, ndx: usize) {
+        // SAFETY: this is a `std::vector<PathElement>`.
+        unsafe { path_emplace_back_index(self.as_mut_ptr(), ndx) } // Throws
+    }
+}
+
+impl Drop for Path {
+    fn drop(&mut self) {
+        // SAFETY: this is a `std::vector<PathElement>`, which is not used again.
+        unsafe { path_dispose(self.as_mut_ptr()) }
+    }
+}
+
+/// `FullPath`
+#[repr(C)]
+pub(crate) struct FullPath {
+    top_table: u32,
+    top_objkey: i64,
+    pub(crate) path_from_top: Path,
+}
+impl FullPath {
+    /// `{TableKey(), ObjKey(), {}}`
+    pub(crate) const EMPTY: Self = FullPath { top_table: 0x7fff_ffff, top_objkey: -1, path_from_top: Path::EMPTY };
+}
+const _: () = {
+    assert!(size_of::<FullPath>() == L::FullPath_SIZE);
+    assert!(offset_of!(FullPath, top_objkey) == L::FullPath_top_objkey);
+    assert!(offset_of!(FullPath, path_from_top) == L::FullPath_path_from_top);
+};

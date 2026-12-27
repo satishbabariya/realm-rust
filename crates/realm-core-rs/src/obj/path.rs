@@ -8,7 +8,8 @@ use super::collections::{DictionaryBuf, Guard};
 use super::*;
 use crate::cxx::CxxObj;
 use crate::dictionary::nested::{path_dispose, path_element_from_string};
-use crate::link_translator as lt;
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::{KeyE, Lst};
 use crate::serializer::{s_bytes, s_move_construct};
 use crate::to_string::{
     destroy_ostringstream, insert_char, insert_cstr, ostream_insert_long, ostringstream_ctor,
@@ -40,12 +41,6 @@ const _: () = assert!(L::FullPath_SIZE == 40);
 // pointee types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
-    fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE10find_firstERKS1_"]
-    fn lst_objkey_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE8get_pathEv"]
-    fn cbi_lst_get_path(ret: *mut u8, this: *const u8) -> *mut u8;
 }
 
 /// `Dictionary::Iterator`: the cached pair, the dictionary, the position.
@@ -273,7 +268,7 @@ const _: () = assert!(core::mem::offset_of!(BtState, dest) == 24);
 
 pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_links(this: *mut u8, ll: *mut u8) {
     let t = &mut *this.cast::<Translator<BtState>>();
-    let i = lnklst_find_first(ll, &t.extra.dest.key);
+    let i = LnkLst::from_ptr(ll).find_first(t.extra.dest.key);
     t.extra.index = mixed_int(i as i64);
 }
 pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mut u8) {
@@ -381,15 +376,12 @@ unsafe fn get_path_step(ret: *mut u8, this: *const Obj, col: i64) -> bool {
     let mut tmp = [0u64; L::FullPath_SIZE / 8];
     let tp_: *mut u8 = tmp.as_mut_ptr().cast();
     if col_has(next_col, ATTR_LIST) {
-        let mut l = [0u64; 0xc0 / 8];
-        let p: *mut u8 = l.as_mut_ptr().cast();
-        lt::lst_objkey_c1(p, next_col);
-        let _d = Guard(Some(|| lt::realm_rs_lt_lst_objkey_d1(p)));
-        lt::cbi_lst_set_owner(p, (&raw const obj).cast(), next_col);
-        let i = lst_objkey_find_first(p, &(*this).key);
-        cbi_lst_get_path(tp_, p);
-        full_path_move_assign(ret, tp_);
-        path_emplace_with(ret.add(FP_PATH), |e| pe_set_int(e, i as i64, PE_INDEX));
+        Lst::<KeyE>::with_owner(&obj, next_col, |list| {
+            let i = list.find_first((*this).key);
+            tp_.cast::<crate::path_element::FullPath>().write(list.path());
+            full_path_move_assign(ret, tp_);
+            path_emplace_with(ret.add(FP_PATH), |e| pe_set_int(e, i as i64, PE_INDEX));
+        });
     } else if col_has(next_col, ATTR_DICTIONARY) {
         let mut d = DictionaryBuf::new();
         let dp = d.ptr();

@@ -42,6 +42,8 @@ use crate::db::LocalString;
 use crate::types::{data_type, BinaryData};
 use crate::{array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp, mixed};
 
+mod mixed_keys;
+
 /// `m_leaf_cache`
 const LEAF_CACHE: usize = L::BPlusTreeInt_m_leaf_cache;
 /// The leaf array in a `LeafNode`.

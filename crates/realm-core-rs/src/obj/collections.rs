@@ -9,10 +9,10 @@ use crate::link_translator as lt;
 use crate::dictionary::{get_any as dictionary_get_any, get_key as dictionary_get_key};
 use crate::dictionary::links::dlv_c1_dict as dlv_c1;
 use crate::dictionary::nested::find_index as dictionary_find_index;
-use crate::lst::mixed::{do_get_c as lst_mixed_do_get, find_index as lst_mixed_find_index};
+use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
+use crate::lst::mixed::LstMixed;
 use crate::dictionary::get as dictionary_get;
 
-pub(crate) const LST_MIXED_SIZE: usize = 0xe0;
 pub(crate) const SET_MIXED_SIZE: usize = 0xc0;
 pub(crate) const DICT_SIZE: usize = L::Dictionary_SIZE;
 const LNKLST_SIZE: usize = L::LnkLst_SIZE;
@@ -86,8 +86,6 @@ extern "C" {
     static TI_LST_MIXED: u8;
     #[link_name = "_ZTVN5realm11DummyParentE"]
     static DUMMY_PARENT_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_LST_MIXED_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
     static SP_DICTIONARY_VTABLE: [*const u8; 0];
 }
@@ -110,28 +108,6 @@ unsafe fn as_lst_mixed(p: *const u8) -> *mut u8 {
 // ---------------------------------------------------------------------------
 // Stack-built collections
 // ---------------------------------------------------------------------------
-
-/// A `Lst<Mixed>` on the stack; destroyed with the scope once `armed`.
-/// Never move it after construction (it points into itself).
-pub(crate) struct LstMixedBuf {
-    buf: [u64; LST_MIXED_SIZE / 8],
-    pub(crate) armed: bool,
-}
-impl LstMixedBuf {
-    pub(crate) fn new() -> Self {
-        LstMixedBuf { buf: [0; LST_MIXED_SIZE / 8], armed: false }
-    }
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for LstMixedBuf {
-    fn drop(&mut self) {
-        if self.armed {
-            unsafe { lt::lst_mixed_d1(self.ptr()) }
-        }
-    }
-}
 
 /// A `Dictionary` on the stack; destroyed with the scope once `armed`.
 pub(crate) struct DictionaryBuf {
@@ -192,16 +168,6 @@ pub(crate) unsafe fn set_owner_inline(p: *mut u8, obj: *const Obj, col: i64) {
     if (*obj).truthy() {
         *fld::<*mut u8>(p, CB_ALLOC) = tref_arrow((&raw const (*obj).table).cast());
     }
-}
-
-/// `Lst<Mixed>::Lst(const Obj& owner, ColKey col_key)`
-#[export_name = "_ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn lst_mixed_c1(this: *mut u8, obj: *const Obj, col: i64) {
-    core::ptr::write_bytes(this, 0, LST_MIXED_SIZE);
-    lt::lst_mixed_init_colkey(this, col);
-    let g = Guard(Some(|| lt::lst_mixed_d1(this)));
-    set_owner_inline(this, obj, col);
-    g.disarm();
 }
 
 /// `Dictionary::Dictionary(const Obj& obj, ColKey col_key)`: `Dictionary(col_key)`,
@@ -322,27 +288,18 @@ unsafe fn hook_weak_this(cb: *mut u8, cp: *mut u8) {
     *weak_cb = cb;
 }
 
-/// `std::make_shared<T>(*this, col)` for `Lst<Mixed>` / `Dictionary`.
-unsafe fn make_shared_collection(ret: *mut [*mut u8; 2], this: *const Obj, col: i64, dict: bool) {
-    let size = 0x10 + if dict { DICT_SIZE } else { LST_MIXED_SIZE };
+/// `std::make_shared<Dictionary>(*this, col)`
+unsafe fn make_shared_dictionary(this: *const Obj, col: i64) -> SharedPtr {
+    let size = 0x10 + DICT_SIZE;
     let cb = crate::cxx::operator_new(size);
     *fld::<u64>(cb, 8) = 0x0000_0001_0000_0001; // use and weak counts 1
-    *fld::<*const u8>(cb, 0) = if dict {
-        (&raw const SP_DICTIONARY_VTABLE).cast::<u8>().add(0x10)
-    } else {
-        (&raw const SP_LST_MIXED_VTABLE).cast::<u8>().add(0x10)
-    };
+    *fld::<*const u8>(cb, 0) = (&raw const SP_DICTIONARY_VTABLE).cast::<u8>().add(0x10);
     let obj = cb.add(0x10);
     let g = Guard(Some(|| crate::cxx::operator_delete(cb, size)));
-    if dict {
-        dictionary_c1(obj, this, col);
-    } else {
-        lst_mixed_c1(obj, this, col);
-    }
+    dictionary_c1(obj, this, col);
     g.disarm();
     hook_weak_this(cb, obj.add(0xb8));
-    (*ret)[0] = obj;
-    (*ret)[1] = cb;
+    SharedPtr::from_raw([obj, cb])
 }
 
 /// `DictionaryPtr Obj::get_dictionary_ptr(ColKey) const`:
@@ -415,7 +372,12 @@ pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], this:
     // get<Mixed>(col_key)
     table_check_column(get_table_arrow(this), col);
     let val = mixed_at(this, col_idx(col));
-    make_shared_collection(ret, this, col, !m_is(&val, MT_LIST));
+    let collection = if m_is(&val, MT_LIST) {
+        LstMixed::new_shared(&*this, col)
+    } else {
+        make_shared_dictionary(this, col)
+    };
+    ret.cast::<SharedPtr>().write(collection);
     ret
 }
 
@@ -497,9 +459,10 @@ pub unsafe extern "C-unwind" fn get_collection_by_stable_path(ret: *mut [*mut u8
         let mut pe = super::path::PathElementBuf::new();
         if ct(c) == COLL_LIST {
             let l = as_lst_mixed(c);
-            let ndx = lst_mixed_find_index(l, index);
+            let l = LstMixed::from_ptr(l);
+            let ndx = l.find_index(*index);
             if ndx != usize::MAX {
-                lst_mixed_do_get((&raw mut r).cast(), l, ndx, c"get()".as_ptr().cast());
+                r = l.get(ndx);
                 pe.set_index(ndx);
             }
         } else {
@@ -541,24 +504,7 @@ pub unsafe extern "C-unwind" fn get_collection_by_stable_path(ret: *mut [*mut u8
 pub unsafe extern "C-unwind" fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
     if col_has(col, ATTR_LIST) {
         // std::make_unique<LnkLst>(*this, col_key)
-        let p = crate::cxx::operator_new(LNKLST_SIZE);
-        core::ptr::write_bytes(p, 0, LNKLST_SIZE);
-        let vt = (&raw const lt::LNKLST_VTABLE).cast::<u8>();
-        *fld::<*const u8>(p, 0) = vt.add(0x10);
-        *fld::<*const u8>(p, 8) = vt.add(0x1d8);
-        let g = Guard(Some(|| {
-            lt::realm_rs_lt_ocb_lst_d2(p);
-            crate::cxx::operator_delete(p, LNKLST_SIZE);
-        }));
-        lt::lst_objkey_c1(p.add(0x28), col);
-        g.disarm();
-        let g = Guard(Some(|| {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(p, VS_D0));
-            d0(p);
-        }));
-        lt::cbi_lst_set_owner(p.add(0x28), this.cast(), col);
-        g.disarm();
-        *ret = p.add(8);
+        *ret = LnkLst::new_unique(&*this, col).cast::<u8>().add(OBJ_LIST);
     } else if col_has(col, ATTR_SET) {
         // std::make_unique<LnkSet>(*this, col_key)
         let p = crate::cxx::operator_new(LNKSET_SIZE);

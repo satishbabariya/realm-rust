@@ -7,11 +7,11 @@
 use core::mem::{offset_of, transmute};
 use core::ptr::null_mut;
 
-use super::nested::{ctor_parent, lst_ctor_parent, lst_mixed_d1, print_mixed_cb, LST_SIZE};
-use super::{collection_parent_d2, d2, do_get, do_get_key, get_table, size, SIZE};
+use super::nested::{print_mixed_cb, with_dictionary_in};
+use super::{collection_parent_d2, do_get, do_get_key, get_table, size};
 use crate::abi::layout as L;
-use crate::cxx::CxxObj;
-use crate::lst::mixed::to_json as lst_mixed_to_json;
+use crate::collection::base::CollectionParent;
+use crate::lst::mixed::LstMixed;
 use crate::obj::{ctor_c1 as obj_c1, Obj};
 use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
@@ -26,11 +26,9 @@ extern "C" {
 /// the ref of its only collection.
 #[repr(C)]
 pub(crate) struct DummyParent {
-    vptr: *const u8,
-    /// The other members of `CollectionParent`.
-    base: [usize; 3],
-    obj: Obj,
-    r#ref: usize,
+    parent: CollectionParent,
+    pub(crate) obj: Obj,
+    pub(crate) r#ref: usize,
 }
 const _: () = {
     assert!(size_of::<DummyParent>() == L::DummyParent_SIZE);
@@ -50,7 +48,11 @@ impl DummyParent {
             obj_c1(&mut obj, table.table, table.version, null_mut(), 0, -1, 0); // Throws
             realm_rs_dict_vt_dummy_parent().add(0x10)
         };
-        DummyParent { vptr, base: [0; 3], obj, r#ref }
+        DummyParent { parent: CollectionParent::new(vptr, 0), obj, r#ref }
+    }
+
+    pub(crate) fn as_parent(&self) -> &CollectionParent {
+        &self.parent
     }
 
     pub(crate) fn ptr(&mut self) -> *mut u8 {
@@ -89,32 +91,13 @@ pub(crate) unsafe fn nested_to_json(
     mode: i32,
     print_link: FunctionRef,
 ) {
-    /// # Safety
-    /// `this` must be a constructed `Dictionary` that is not used again.
-    unsafe fn destroy_dictionary(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { d2(this) }
-    }
-    /// # Safety
-    /// `this` must be a constructed `Lst<Mixed>` that is not used again.
-    unsafe fn destroy_list(this: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { lst_mixed_d1(this) }
-    }
-    // SAFETY: same contract. The guards have room for the collections. They and the parent stay
-    // in place, and the parent is dropped last.
+    // SAFETY: same contract. The dictionary is constructed.
     unsafe {
-        let mut parent = DummyParent::new(table, value.w[0] as usize); // Throws
+        let parent = DummyParent::new(table, value.w[0] as usize); // Throws
         if value.is_type(data_type::DICTIONARY) {
-            let mut dict = CxxObj::<{ SIZE / 8 }>::new();
-            ctor_parent(dict.ptr(), parent.ptr(), index);
-            dict.constructed(destroy_dictionary);
-            to_json(dict.ptr(), out.as_mut_ptr(), mode, print_link); // Throws
+            with_dictionary_in(parent.as_parent(), index, |dict| to_json(dict, out.as_mut_ptr(), mode, print_link)); // Throws
         } else {
-            let mut list = CxxObj::<{ LST_SIZE / 8 }>::new();
-            lst_ctor_parent(list.ptr(), parent.ptr(), index);
-            list.constructed(destroy_list);
-            lst_mixed_to_json(list.ptr(), out.as_mut_ptr(), mode, print_link); // Throws
+            LstMixed::with_parent(parent.as_parent(), index, |list| list.to_json(out, mode, print_link)); // Throws
         }
     }
 }

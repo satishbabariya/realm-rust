@@ -13,6 +13,7 @@
 //! still empty at that point (no heap, no registrations), so here only the
 //! storage is freed.
 
+use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use super::{fld, group_get_table, TableRef};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
@@ -45,13 +46,6 @@ const _: () = assert!(LNKLST_SIZE == 0xe8);
 /// `LnkLst`: `ObjCollectionBase<LstBase>` vptrs at 0 / 8 (the `ObjList`
 /// base), the unresolved-index vector at 0x10, `Lst<ObjKey> m_list` at 0x28.
 const LL_LIST: usize = 0x28;
-/// `Lst<ObjKey>` members: `m_obj_mem` 0x30, `m_index` 0x80, `m_col_key` 0x88,
-/// the `ObjCollectionParent` subobject 0x10, `m_parent` 0xa8, `m_alloc` 0xb0.
-const LST_OCP: usize = 0x10;
-const LST_OBJ: usize = 0x30;
-const LST_INDEX: usize = 0x80;
-const LST_COL: usize = 0x88;
-const LST_PARENT: usize = 0xa8;
 const LST_ALLOC: usize = 0xb0;
 /// `LnkSet`: vptrs at 0 / 0x10, `Set<ObjKey> m_set` at 0x30.
 const LS_SET: usize = 0x30;
@@ -71,12 +65,8 @@ const COL_ATTR_SET: i64 = 0x2000_0000;
 const COL_NULLABLE_SHIFT: u32 = 26;
 
 extern "C" {
-    #[link_name = "_ZTVN5realm6LnkLstE"]
-    static LNKLST_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm6LnkSetE"]
     static LNKSET_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3LstINS_6ObjKeyEEE"]
-    static LST_OBJKEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm3SetINS_6ObjKeyEEE"]
     static SET_OBJKEY_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
@@ -91,8 +81,6 @@ extern "C" {
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3LstINS_6ObjKeyEEC1ENS_6ColKeyE"]
-    fn lst_objkey_c1(this: *mut u8, col: i64);
     #[link_name = "_ZNSt6vectorIN5realm11PathElementESaIS1_EED1Ev"]
     fn path_vector_d1(v: *mut u8);
 }
@@ -165,34 +153,6 @@ pub unsafe extern "C-unwind" fn import_copy_of_table(this: *mut u8, table: *mut 
     let orig = TableRef { table, version };
     let tk = *fld::<u32>(const_table_ref_arrow((&raw const orig).cast()), L::Table_m_key);
     group_get_table(this, tk)
-}
-
-/// The stores of the inline `LnkLst()` into zeroed storage at `p`.
-unsafe fn lnklst_default_at(p: *mut u8) {
-    core::ptr::write_bytes(p, 0, LNKLST_SIZE);
-    *fld::<*const u8>(p, 0) = vt(&raw const LNKLST_VTABLE, 0x10);
-    *fld::<*const u8>(p, 8) = vt(&raw const LNKLST_VTABLE, 0x1d8);
-    *fld::<*const u8>(p, LL_LIST) = vt(&raw const LST_OBJKEY_VTABLE, 0x10);
-    *fld::<*const u8>(p, LL_LIST + 8) = vt(&raw const LST_OBJKEY_VTABLE, 0x190);
-    *fld::<*const u8>(p, LL_LIST + LST_OCP) = vt(&raw const OCP_VTABLE, 0x10);
-    *fld::<i64>(p, LL_LIST + LST_OBJ + 16) = L::ObjKey_null_value;
-    *fld::<u64>(p, LL_LIST + LST_OBJ + 40) = u64::MAX;
-    *fld::<u64>(p, LL_LIST + LST_OBJ + 48) = u64::MAX;
-    *fld::<i64>(p, LL_LIST + LST_COL) = i64::MAX;
-}
-
-/// The inline `LnkLst(const Obj& owner, ColKey col_key)` at `p`.
-unsafe fn lnklst_construct_at(p: *mut u8, owner: &Obj, col: i64) {
-    *fld::<*const u8>(p, 0) = vt(&raw const LNKLST_VTABLE, 0x10);
-    *fld::<*const u8>(p, 8) = vt(&raw const LNKLST_VTABLE, 0x1d8);
-    *fld::<[u64; 3]>(p, 0x10) = [0; 3];
-    lst_objkey_c1(p.add(LL_LIST), col);
-    *fld::<*mut u8>(p, LL_LIST + LST_PARENT) = p.add(LL_LIST + LST_OCP);
-    core::ptr::copy_nonoverlapping(core::ptr::from_ref(owner).cast::<u8>(), p.add(LL_LIST + LST_OBJ), OBJ_COPY_BYTES);
-    *fld::<u64>(p, LL_LIST + LST_INDEX) = obj_build_index(core::ptr::from_ref(owner).cast(), col);
-    if obj_truthy(owner) {
-        *fld::<*mut u8>(p, LL_LIST + LST_ALLOC) = obj_get_alloc(core::ptr::from_ref(owner).cast());
-    }
 }
 
 /// The stores of the inline `LnkSet()` into storage at `p`.
@@ -268,13 +228,13 @@ unsafe fn lnkset_construct_at(p: *mut u8, owner: &Obj, col: i64) {
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERKNS_6LnkLstE"]
 pub unsafe extern "C-unwind" fn import_copy_of_lnklst(ret: *mut u8, this: *mut u8, original: *const u8) -> *mut u8 {
     let mut obj = Obj::null();
-    import_copy_of_obj(&mut obj, this, original.add(LL_LIST + LST_OBJ).cast());
+    let original = LnkLst::from_ptr(original);
+    import_copy_of_obj(&mut obj, this, original.obj());
     if obj_truthy(&obj) {
-        let ck = *fld::<i64>(original, LL_LIST + LST_COL);
         // obj.get_linklist(ck)
-        lnklst_construct_at(ret, &obj, ck);
+        LnkLst::construct_with_owner(ret.cast(), &obj, original.col_key());
     } else {
-        lnklst_default_at(ret);
+        LnkLst::construct_empty(ret.cast());
     }
     ret
 }
@@ -351,18 +311,15 @@ pub unsafe extern "C-unwind" fn import_copy_of_lnklst_ptr(ret: *mut *mut u8, thi
         return ret;
     }
     let mut obj = Obj::null();
-    import_copy_of_obj(&mut obj, this, orig.add(LL_LIST + LST_OBJ).cast());
-    if obj_truthy(&obj) {
-        let ck = *fld::<i64>(*original, LL_LIST + LST_COL);
-        // obj.get_linklist_ptr(ck): std::make_unique<LnkLst>(obj, ck)
-        let g = NewGuard(operator_new(LNKLST_SIZE), LNKLST_SIZE);
-        lnklst_construct_at(g.0, &obj, ck);
-        *ret = g.release();
+    let orig = LnkLst::from_ptr(orig);
+    import_copy_of_obj(&mut obj, this, orig.obj());
+    let copy = if obj_truthy(&obj) {
+        // obj.get_linklist_ptr(ck)
+        LnkLst::new_unique(&obj, orig.col_key())
     } else {
-        let p = operator_new(LNKLST_SIZE);
-        *ret = p;
-        lnklst_default_at(p);
-    }
+        LnkLst::new_unique_empty()
+    };
+    *ret = copy.cast();
     ret
 }
 
@@ -414,9 +371,7 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
         obj_get_linkcollection_ptr(ret, (&raw const obj).cast(), ck);
     } else {
         // some empty collection where size() == 0: an LnkLst, as its ObjList base
-        let p = operator_new(LNKLST_SIZE);
-        lnklst_default_at(p);
-        *ret = p.add(8);
+        *ret = LnkLst::new_unique_empty().cast::<u8>().add(OBJ_LIST);
     }
     ret
 }

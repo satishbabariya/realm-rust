@@ -18,7 +18,6 @@ use crate::sort_descriptor::{bv_deallocate, bv_push_back, bv_reserve, veck_destr
 use crate::string_data::StringData;
 use core::mem::MaybeUninit;
 use core::ptr::null_mut;
-use crate::lst::links::lnklst_remove_all_target_rows as lnk_lst_remove_all_target_rows;
 use crate::object_store::object_schema::{
     property_for_name_const as property_for_name,
     property_for_public_name_const as property_for_public_name,
@@ -249,7 +248,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
                 let ti_base = (&raw const TI_COLLECTION_BASE).cast::<u8>();
                 let list = __dynamic_cast(coll, ti_base, (&raw const TI_LNK_LST).cast(), 0);
                 if !list.is_null() {
-                    lnk_lst_remove_all_target_rows(list);
+                    crate::lst::lnk_lst::LnkLst::from_ptr(list).remove_all_target_rows();
                     return;
                 }
                 let set = __dynamic_cast(coll, ti_base, (&raw const TI_LNK_SET).cast(), 0);

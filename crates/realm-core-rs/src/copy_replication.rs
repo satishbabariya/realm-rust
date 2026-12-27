@@ -39,10 +39,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::cluster::{cluster_tree_get, field_values_c1 as field_values_ctor};
 use crate::dictionary::{d1 as dictionary_d1, get_any as dictionary_get_any};
 use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
-use crate::lst::links::lnklst_create_and_insert_linked_object;
+use crate::lst::lnk_lst::LnkLst;
 use crate::obj::get_t_key as obj_get_obj_key;
 use crate::obj::collections::get_dictionary as obj_get_dictionary;
-use crate::query_expression::link_map::lnklst_c1 as lnklst_ctor;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::index::{
     add_search_index as table_add_search_index, search_index_type as table_search_index_type,
@@ -105,7 +104,6 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const NPOS: usize = usize::MAX;
 
-const LNKLST_WORDS: usize = L::LnkLst_SIZE / 8;
 const DICT_WORDS: usize = L::Dictionary_SIZE / 8;
 const PATH_WORDS: usize = L::StdVector_SIZE / 8;
 const FIELD_VALUES_WORDS: usize = L::FieldValues_SIZE / 8;
@@ -201,10 +199,6 @@ extern "C-unwind" {
         size_fn: unsafe extern "C-unwind" fn(*mut u8, usize),
         level: usize,
     );
-    #[link_name = "_ZN5realm6LnkLstD1Ev"]
-    fn lnklst_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm6LnkLst10get_objectEm"]
-    fn lnklst_get_object(ret: *mut Obj, this: *const u8, ndx: usize) -> *mut Obj;
 }
 
 // --- small helpers --------------------------------------------------------------
@@ -334,9 +328,6 @@ unsafe extern "C" fn table_name_in_use_d1(this: *mut u8) {
 
 // --- guards for C++ temporaries ---------------------------------------------------
 
-unsafe fn destroy_lnklst(p: *mut u8) {
-    lnklst_d1(p)
-}
 unsafe fn destroy_dictionary(p: *mut u8) {
     dictionary_d1(p)
 }
@@ -664,19 +655,9 @@ unsafe extern "C-unwind" fn sync_visit(data: *mut u8, o: *const u8, ck: i64, ind
     let mut tmp: Obj = Obj::null();
     if dest_col_key as u64 & ATTR_LIST != 0 {
         let ndx = index.w[0] as usize;
-        {
-            let mut ll = CxxObj::<LNKLST_WORDS>::new();
-            lnklst_ctor(ll.ptr(), o, ck);
-            ll.constructed(destroy_lnklst);
-            lnklst_get_object(&mut src_obj, ll.ptr(), ndx);
-            ll.destroy();
-        }
-        let mut ll = CxxObj::<LNKLST_WORDS>::new();
-        lnklst_ctor(ll.ptr(), cur_obj(this), dest_col_key);
-        ll.constructed(destroy_lnklst);
-        lnklst_get_object(&mut tmp, ll.ptr(), ndx);
+        src_obj = LnkLst::with_owner(&*o.cast(), ck, |list| list.object(ndx));
+        tmp = LnkLst::with_owner(&*cur_obj(this).cast(), dest_col_key, |list| list.object(ndx));
         obj_assign(cur_obj(this), &tmp);
-        ll.destroy();
     } else if dest_col_key as u64 & ATTR_DICTIONARY != 0 {
         {
             let mut d = CxxObj::<DICT_WORDS>::new();
@@ -1008,13 +989,8 @@ pub unsafe extern "C-unwind" fn list_insert(this: *mut u8, coll: *const u8, idx:
 unsafe extern "C-unwind" fn list_embedded(data: *mut u8, _dest_target_table: TableRef) {
     let cap = &*(data as *const ListCapture);
     let this = cap.this;
-    let mut ll = CxxObj::<LNKLST_WORDS>::new();
-    lnklst_ctor(ll.ptr(), cur_obj(this), *cap.dest_col_key);
-    ll.constructed(destroy_lnklst);
-    let mut obj = Obj::null();
-    lnklst_create_and_insert_linked_object((&raw mut obj).cast(), ll.ptr(), *cap.idx);
+    let obj = LnkLst::with_owner(&*cur_obj(this).cast(), *cap.dest_col_key, |list| list.create_and_insert(*cap.idx));
     obj_assign(cur_obj(this), &obj);
-    ll.destroy();
 }
 
 /// `void set_insert(const CollectionBase& coll, size_t, Mixed value)`

@@ -14,15 +14,18 @@ use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::bpt::{construct_tree, Bpt};
 use crate::collection_parent::collection_parent_d2;
-use crate::cxx::{operator_delete, operator_new};
+use crate::cxx::{operator_delete, operator_new, try_catch_all};
+use crate::db::{p_bytes, sp_add_ref_lock};
 use crate::error_codes::code;
+use crate::libstdcxx::LocalVec;
 use crate::obj::backlinks::{remove_backlink, replace_backlink, set_backlink};
-use crate::obj::{get_target_table, CascadeState, Obj};
+use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
+use crate::path_element::{FullPath, Path};
 use crate::replication::handle::Replication;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
-use crate::throw::{throw, Class};
-use crate::types::{ObjLink, TableRef};
+use crate::throw::{throw, throw_format, Class};
+use crate::types::{Mixed, ObjLink, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -42,22 +45,62 @@ pub enum UpdateStatus {
 pub(crate) enum CollectionType {
     List = L::CollectionType_List,
     Set = L::CollectionType_Set,
+    Dictionary = L::CollectionType_Dictionary,
+}
+
+impl CollectionType {
+    /// The type of a `Mixed` that is such a collection.
+    pub(crate) const fn data_type(self) -> i32 {
+        self as i32
+    }
+
+    /// `Mixed(ref, type)`
+    pub(crate) const fn mixed(self, r#ref: usize) -> Mixed {
+        Mixed::new(self.data_type(), [r#ref as u64, 0])
+    }
+
+    /// `throw IllegalOperation(util::format("Not a %1", type))`
+    #[cold]
+    pub(crate) fn throw_not_this(self) -> ! {
+        throw_format(Class::IllegalOperation, code::IllegalOperation, c"Not a %1", &[p_bytes(self.name())])
+    }
+
+    /// What `operator<<` writes.
+    const fn name(self) -> &'static [u8] {
+        match self {
+            Self::List => b"list",
+            Self::Set => b"set",
+            Self::Dictionary => b"dictionary",
+        }
+    }
 }
 
 /// The start of the vtable of a `CollectionParent`, with the slots that a collection calls.
 #[repr(C)]
 struct ParentVTable {
-    _path_slots: [*const u8; 6],
+    get_path: unsafe extern "C-unwind" fn(*const u8) -> FullPath,
+    get_short_path: unsafe extern "C-unwind" fn(*const u8) -> Path,
+    get_col_key: unsafe extern "C-unwind" fn(*const u8) -> i64,
+    get_stable_path: unsafe extern "C-unwind" fn(*const u8) -> LocalVec<u64>,
+    add_index: unsafe extern "C-unwind" fn(*const u8, &mut Path, &u64),
+    _find_index: *const u8,
     get_table: unsafe extern "C-unwind" fn(*const u8) -> TableRef,
     update_content_version: unsafe extern "C-unwind" fn(*const u8),
     _slots: [*const u8; 2],
     update_if_needed: unsafe extern "C-unwind" fn(*const u8) -> UpdateStatus,
     get_object: unsafe extern "C-unwind" fn(*const u8) -> *const Obj,
     get_collection_ref: unsafe extern "C-unwind" fn(*const u8, u64, CollectionType) -> usize,
-    _ref_slots: [*const u8; 2],
+    check_collection_ref: unsafe extern "C-unwind" fn(*const u8, u64, CollectionType) -> bool,
+    set_collection_ref: unsafe extern "C-unwind" fn(*const u8, u64, usize, CollectionType),
     parent_version: unsafe extern "C-unwind" fn(*const u8) -> u32,
 }
 const _: () = {
+    assert!(offset_of!(ParentVTable, get_path) == L::CollectionParent_get_path_VSLOT);
+    assert!(offset_of!(ParentVTable, get_short_path) == L::CollectionParent_get_short_path_VSLOT);
+    assert!(offset_of!(ParentVTable, get_stable_path) == L::CollectionParent_get_stable_path_VSLOT);
+    assert!(offset_of!(ParentVTable, add_index) == L::CollectionParent_add_index_VSLOT);
+    assert!(offset_of!(ParentVTable, check_collection_ref) == L::CollectionParent_check_collection_ref_VSLOT);
+    assert!(offset_of!(ParentVTable, set_collection_ref) == L::CollectionParent_set_collection_ref_VSLOT);
     assert!(offset_of!(ParentVTable, get_table) == L::CollectionParent_get_table_VSLOT);
     assert!(offset_of!(ParentVTable, update_content_version) == L::CollectionParent_update_content_version_VSLOT);
     assert!(offset_of!(ParentVTable, update_if_needed) == L::CollectionParent_update_if_needed_VSLOT);
@@ -79,13 +122,99 @@ const _: () = {
 };
 
 impl CollectionParent {
+    /// `CollectionParent(level)`, with the vptr of the derived class.
+    pub(crate) fn new(vptr: *const u8, level: u8) -> Self {
+        CollectionParent { vptr: Cell::new(vptr.cast()), weak_self: Cell::new([null_mut(); 2]), level }
+    }
+
+    /// # Safety
+    /// `this` must point to the `CollectionParent` base of an object that is constructed, during
+    /// `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
+
+    pub(crate) fn set_vptr(&self, vptr: *const u8) {
+        self.vptr.set(vptr.cast());
+    }
+
+    /// `weak_from_this().lock()`: `None` if no `shared_ptr` owns the object.
+    pub(crate) fn shared_from_this(&self) -> Option<SharedPtr> {
+        let [object, control] = self.weak_self.get();
+        // SAFETY: the weak pointer is null or has a reference to its block. If this adds one to the
+        // object, it is that of the result.
+        unsafe {
+            (!control.is_null() && sp_add_ref_lock(control)).then(|| SharedPtr::from_raw([object, control]))
+        }
+    }
+
+    /// `get_level()`: how deep the collection is nested.
+    pub(crate) fn level(&self) -> u8 {
+        self.level
+    }
+
+    pub(crate) fn set_level(&mut self, level: u8) {
+        self.level = level;
+    }
+
+    /// `check_level()`
+    pub(crate) fn check_level(&self) {
+        const MAX_LEVEL: u8 = 100;
+        if self.level >= MAX_LEVEL {
+            throw(Class::LogicError, code::LimitExceeded, b"Max nesting level reached");
+        }
+    }
+
     fn vtable(&self) -> &'static ParentVTable {
         // SAFETY: the vptr of a constructed object is that of its class.
         unsafe { &*self.vptr.get() }
     }
 
-    fn as_ptr(&self) -> *const u8 {
+    pub(crate) fn as_ptr(&self) -> *const u8 {
         core::ptr::from_ref(self).cast()
+    }
+
+    /// `get_path()`
+    fn path(&self) -> FullPath {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().get_path)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_short_path()`
+    fn short_path(&self) -> Path {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().get_short_path)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_stable_path()`
+    fn stable_path(&self) -> LocalVec<u64> {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().get_stable_path)(self.as_ptr()) } // Throws
+    }
+
+    /// `add_index(path, index)`: adds the element with this index to `path`.
+    fn add_index(&self, path: &mut Path, index: u64) {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().add_index)(self.as_ptr(), path, &index) } // Throws
+    }
+
+    /// `get_col_key()`
+    fn col_key(&self) -> i64 {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().get_col_key)(self.as_ptr()) }
+    }
+
+    /// `check_collection_ref(index, type)`: whether the index has a collection of this type.
+    fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().check_collection_ref)(self.as_ptr(), index, collection_type) }
+    }
+
+    /// `set_collection_ref(index, ref, type)`
+    fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().set_collection_ref)(self.as_ptr(), index, r#ref, collection_type) } // Throws
     }
 
     /// `update_if_needed()`
@@ -144,8 +273,7 @@ impl ObjCollectionParent {
         }
         // SAFETY: only the address of the vtable is taken. It has the slots, after 2 other words.
         let vptr = unsafe { (&raw const VTABLE).cast::<*const u8>().add(2) };
-        let parent =
-            CollectionParent { vptr: Cell::new(vptr.cast()), weak_self: Cell::new([null_mut(); 2]), level };
+        let parent = CollectionParent::new(vptr.cast(), level);
         ObjCollectionParent { parent, obj: UnsafeCell::new(obj) }
     }
 }
@@ -213,6 +341,29 @@ impl CollectionBaseImpl {
         }
     }
 
+    /// `CollectionBaseImpl()`: a collection without a column.
+    pub(crate) fn empty(vptr: *const u8) -> Self {
+        CollectionBaseImpl { nullable: false, ..Self::new(vptr, L::ColKey_null_value) }
+    }
+
+    /// `CollectionBaseImpl(parent, index)`: the collection that is an element of `parent`.
+    ///
+    /// # Safety
+    /// `parent` must outlive the collection. Its object must have a table.
+    pub(crate) unsafe fn in_parent(vptr: *const u8, parent: &CollectionParent, index: u64) -> Self {
+        // SAFETY: same contract. The object is a plain value.
+        let obj = unsafe { *parent.object() };
+        CollectionBaseImpl {
+            obj_mem: ObjCollectionParent::new(obj, 0),
+            index,
+            nullable: false,
+            parent,
+            // SAFETY: same contract.
+            alloc: unsafe { obj_get_alloc(&obj) }, // Throws
+            ..Self::new(vptr, parent.col_key())
+        }
+    }
+
     /// The copy constructor. The copy has the same owner, and is not up to date.
     ///
     /// # Safety
@@ -237,6 +388,68 @@ impl CollectionBaseImpl {
             } else {
                 col_parent.cast()
             };
+        }
+    }
+
+    /// `set_owner(obj, col_key)`: the collection of this column of the object.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and stay in place.
+    pub(crate) unsafe fn set_owner(this: *mut Self, owner: &Obj, col_key: i64) {
+        // SAFETY: same contract. The object is a plain value that is valid if it has a table.
+        unsafe {
+            *(*this).obj_mem.obj.get() = *owner;
+            (*this).parent = addr_of_mut!((*this).obj_mem.parent);
+            (*this).index = build_index(owner, col_key); // Throws
+            if owner.truthy() {
+                (*this).alloc = obj_get_alloc(owner); // Throws
+            }
+        }
+    }
+
+    /// `set_owner(parent, index)`: the collection that is an element of `parent`.
+    ///
+    /// # Safety
+    /// `this` must be constructed. `parent` must be a `shared_ptr<CollectionParent>` that is not
+    /// null.
+    pub(crate) unsafe fn set_owner_parent(this: *mut Self, parent: SharedPtr, index: u64) {
+        // SAFETY: same contract. The object of the parent is a plain value that is valid if it has a
+        // table.
+        unsafe {
+            let col_parent = parent.get().cast::<CollectionParent>();
+            let owner = *(*col_parent).object(); // Throws
+            *(*this).obj_mem.obj.get() = owner;
+            (*this).col_parent = parent;
+            (*this).parent = col_parent;
+            (*this).index = index;
+            if owner.truthy() {
+                (*this).alloc = obj_get_alloc(&owner); // Throws
+            }
+            // The next access must read the collection.
+            (*this).content_version.set(0);
+        }
+    }
+
+    /// `operator=(other)`. The versions stay as they are.
+    ///
+    /// # Safety
+    /// `this` must be constructed, stay in place, and not be `other`.
+    pub(crate) unsafe fn assign(this: *mut Self, other: &Self) {
+        // SAFETY: same contract.
+        unsafe {
+            *(*this).obj_mem.obj.get() = *other.obj_mem.obj.get();
+            (*this).obj_mem.parent.level = other.obj_mem.parent.level;
+            let col_parent = other.col_parent.clone();
+            (*this).parent = if col_parent.get().is_null() {
+                addr_of_mut!((*this).obj_mem.parent)
+            } else {
+                col_parent.get().cast()
+            };
+            (*this).col_parent = col_parent;
+            (*this).alloc = other.alloc;
+            (*this).index = other.index;
+            (*this).col_key = other.col_key;
+            (*this).nullable = other.nullable;
         }
     }
 
@@ -267,6 +480,76 @@ impl CollectionBaseImpl {
 
     pub(crate) fn col_key(&self) -> i64 {
         self.col_key
+    }
+
+    /// `&get_obj()`: the object of the owner. It has no table if there is no owner.
+    pub(crate) fn obj(&self) -> *const Obj {
+        self.obj_mem.obj.get()
+    }
+
+    /// `get_obj().get_table()`
+    pub(crate) fn obj_table(&self) -> TableRef {
+        // SAFETY: the object is a plain value, and nothing changes it now.
+        unsafe { (*self.obj()).table }
+    }
+
+    /// `get_path()`: where the collection is, from its table.
+    pub(crate) fn path(&self) -> FullPath {
+        let parent = self.parent();
+        let mut path = parent.path(); // Throws
+        parent.add_index(&mut path.path_from_top, self.index); // Throws
+        path
+    }
+
+    /// `get_short_path()`: where the collection is in its object.
+    pub(crate) fn short_path(&self) -> Path {
+        let parent = self.parent();
+        let mut path = parent.short_path(); // Throws
+        parent.add_index(&mut path, self.index); // Throws
+        path
+    }
+
+    /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change
+    /// when elements move.
+    pub(crate) fn stable_path(&self) -> LocalVec<u64> {
+        let mut path = self.parent().stable_path(); // Throws
+        path.push(self.index); // Throws
+        path
+    }
+
+    /// `is_attached()`: whether the owner has a place for the collection. This does not throw.
+    pub(crate) fn is_attached(&self, collection_type: CollectionType) -> bool {
+        let Some(parent) = self.try_parent() else { return false };
+        let mut attached = false;
+        try_catch_all(|| {
+            let status = parent.update_if_needed(); // Throws
+            if status == UpdateStatus::Updated {
+                // The next access must read the collection.
+                self.content_version.set(0);
+            }
+            attached = status != UpdateStatus::Detached && parent.has_collection(self.index, collection_type);
+        });
+        attached
+    }
+
+    /// `has_changed()`: whether the content is another than at the last call. `update` is the
+    /// `update_if_needed()` of the class. This does not throw.
+    pub(crate) fn has_changed(&self, update: impl FnOnce()) -> bool {
+        // If the update throws, the answer is no.
+        try_catch_all(update) && {
+            let version = self.content_version.get();
+            self.last_content_version.replace(version) != version
+        }
+    }
+
+    /// `parent_version()`
+    pub(crate) fn parent_version(&self) -> u32 {
+        self.parent_version.get()
+    }
+
+    /// `reset_content_version()`: the next access must read the collection.
+    pub(crate) fn reset_content_version(&self) {
+        self.content_version.set(0);
     }
 
     /// `get_owner_key()`
@@ -385,16 +668,26 @@ impl CollectionBaseImpl {
         unsafe { remove_backlink(object, self.col_key, link, state.ptr()) } // Throws
     }
 
-    /// `get_replication()`
-    pub(crate) fn replication(&self) -> Option<&Replication> {
+    /// `*get_table()`: the table of the owner. Throws if its accessor is for another table now.
+    pub(crate) fn checked_table(&self) -> &Table {
         let table = self.parent().table(); // Throws
         // SAFETY: the table of the parent is alive as long as the collection is used.
-        unsafe { Table::from_ref(&table) }.repl() // Throws
+        unsafe { Table::from_ref(&table) } // Throws
+    }
+
+    /// `get_replication()`
+    pub(crate) fn replication(&self) -> Option<&Replication> {
+        self.checked_table().repl() // Throws
     }
 
     /// `get_collection_ref()`
     pub(crate) fn collection_ref(&self, collection_type: CollectionType) -> usize {
         self.parent().collection_ref(self.index, collection_type) // Throws
+    }
+
+    /// `update_child_ref(ndx, ref)`: stores the ref of the collection in its owner.
+    pub(crate) fn set_collection_ref(&self, r#ref: usize, collection_type: CollectionType) {
+        self.parent().set_collection_ref(self.index, r#ref, collection_type) // Throws
     }
 
     /// `new BPlusTree<T>(get_alloc())` with this collection as its parent, for the collection to

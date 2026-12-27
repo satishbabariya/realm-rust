@@ -150,10 +150,6 @@ pub(crate) unsafe fn traverse(t: *const u8, obj: *mut u8, cb: *const u8) -> bool
     TreeRef::from_ptr(t.cast_mut()).traverse(NodeFn::from_raw(obj, cb))
 }
 
-/// `m_root->bptree_access(n, func)`
-unsafe fn access(t: *const u8, n: usize, obj: *mut u8, cb: *const u8) {
-    TreeRef::from_ptr(t.cast_mut()).access(n, NodeFn::from_raw(obj, cb))
-}
 
 // ---------------------------------------------------------------------------
 // BPlusTree<StringData>
@@ -285,45 +281,17 @@ pub(crate) unsafe fn mixed_find_first(t: *const u8, value: Mixed) -> usize {
 
 /// `BPlusTreeMixed::find_key(key)`
 pub(crate) unsafe fn mixed_find_key(t: *const u8, key: i64) -> usize {
-    #[repr(C)]
-    struct Cap {
-        ret: usize,
-        key: i64,
-    }
-    unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, offset: usize) -> u32 {
-        let c = &mut *(obj as *mut Cap);
-        let pos = crate::array_mixed::find_key(mixed_leaf(node), c.key);
-        if pos != usize::MAX {
-            c.ret = pos + offset;
-            return STOP;
-        }
-        ADVANCE
-    }
-    let mut c = Cap { ret: usize::MAX, key };
-    traverse(t, (&raw mut c).cast(), cb as *const u8);
-    c.ret
+    Tree::<MixE>::from_ptr(t).find_key(key).unwrap_or(usize::MAX)
 }
 
 /// `BPlusTreeMixed::get_key(ndx)`
 pub(crate) unsafe fn mixed_get_key(t: *const u8, ndx: usize) -> i64 {
-    unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, ndx: usize) {
-        *(obj as *mut i64) = crate::array_mixed::get_key(mixed_leaf(node), ndx);
-    }
-    let mut ret = 0i64;
-    access(t, ndx, (&raw mut ret).cast(), cb as *const u8);
-    ret
+    Tree::<MixE>::from_ptr(t).key_at(ndx)
 }
 
 /// `BPlusTreeMixed::ensure_keys()`
 pub(crate) unsafe fn mixed_ensure_keys(t: *mut u8) {
-    unsafe extern "C-unwind" fn cb(_obj: *mut u8, node: *mut u8, _offset: usize) -> u32 {
-        if crate::array_mixed::ensure_keys(mixed_leaf(node)) {
-            STOP
-        } else {
-            ADVANCE
-        }
-    }
-    traverse(t, core::ptr::null_mut(), cb as *const u8);
+    Tree::<MixE>::from_ptr(t).ensure_keys()
 }
 
 /// Calls `f(state, value, index)` for every value of a `BPlusTree<Mixed>`.

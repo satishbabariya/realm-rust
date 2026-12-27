@@ -755,7 +755,7 @@ pub unsafe extern "C" fn realm_rs_ntf_sp_free(block: *mut u8) {
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_ntf_sp_get_deleter(block: *mut u8, ti: *const u8) -> *mut u8 {
     // SAFETY: the caller's contract.
-    unsafe { crate::lst::misc::inplace_get_deleter(block, ti) }
+    unsafe { crate::shared_ptr::InPlaceBlock::<u128>::get_deleter(block.cast(), ti).cast() }
 }
 
 // ---------------------------------------------------------------------------
