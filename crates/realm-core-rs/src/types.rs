@@ -188,6 +188,10 @@ impl Mixed {
     pub const fn is_unresolved_link(&self) -> bool {
         (self.is_type(data_type::TYPED_LINK) || self.is_type(data_type::LINK)) && self.int_val() <= -2
     }
+    /// `is_type(type_Link, type_TypedLink)`
+    pub const fn is_link(&self) -> bool {
+        self.is_type(data_type::LINK) || self.is_type(data_type::TYPED_LINK)
+    }
     /// The payload in memory order.
     pub fn payload_bytes(&self) -> [u8; 16] {
         (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()

@@ -1320,7 +1320,7 @@ pub unsafe extern "C-unwind" fn columns_collection_get_element_length_thunk(ret:
 pub(crate) unsafe fn dictionary_key_type(t: *const u8, col: i64) -> i32 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        crate::copy_replication::table_get_dictionary_key_type(t, col)
+        crate::table::Table::from_ptr(t).dictionary_key_type(col)
     }
 }
 

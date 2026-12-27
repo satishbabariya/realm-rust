@@ -49,6 +49,34 @@ impl Replication {
         self.0.get().cast()
     }
 
+    /// `add_class(TableKey, StringData name, Table::Type)`
+    pub(crate) fn add_class(&self, key: u32, name: StringData, table_type: u8) {
+        let slot = L::Replication_add_class_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (key => u32, name => StringData, table_type.into() => i32)) } // Throws
+    }
+
+    /// `add_class_with_primary_key(TableKey, StringData name, DataType, StringData pk_name, bool nullable,
+    /// Table::Type)`
+    pub(crate) fn add_class_with_primary_key(
+        &self,
+        key: u32,
+        name: StringData,
+        pk_type: i32,
+        pk_name: StringData,
+        nullable: bool,
+        table_type: u8,
+    ) {
+        let slot = L::Replication_add_class_with_primary_key_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe {
+            call_virtual!(self, slot, (
+                key => u32, name => StringData, pk_type => i32, pk_name => StringData, nullable.into() => u32,
+                table_type.into() => i32
+            )) // Throws
+        }
+    }
+
     /// `insert_column(const Table*, ColKey, DataType, StringData, Table* target)`
     pub(crate) fn insert_column(
         &self,
@@ -99,6 +127,19 @@ impl Replication {
     pub(crate) fn typed_link_change(&self, table: &Table, col_key: i64, destination: u32) {
         // SAFETY: as in `insert_column`.
         unsafe { call_virtual!(self, 0xd0, (table.as_ptr() => *const u8, col_key => i64, destination => u32)) } // Throws
+    }
+
+    /// `set(const Table*, ColKey, ObjKey, Mixed, instr_Set)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn set(&self, table: &Table, col_key: i64, key: i64, value: Mixed) {
+        let (table, instr) = (table.as_ptr(), L::Instruction_Set as i32);
+        // SAFETY: as in `insert_column`.
+        unsafe {
+            call_virtual!(self, 0x50, (table => *const u8, col_key => i64, key => i64, value => Mixed, instr => i32))
+            // Throws
+        }
     }
 
     /// `list_set(const CollectionBase&, size_t ndx, Mixed)`

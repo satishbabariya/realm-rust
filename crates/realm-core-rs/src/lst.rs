@@ -26,7 +26,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::bpt::{export, Bpt, Tree};
-use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
+use crate::collection::base::{CollectionBase, CollectionBaseImpl, CollectionType, UpdateStatus};
 use crate::collection::{collection_d2, do_init_from_parent, out_of_bounds};
 use crate::collection_parent::elem::{self as el, Elem};
 use crate::collection_parent::set_t::OptBoolArg;
@@ -94,6 +94,22 @@ impl ListBase {
 
     fn as_ptr(&self) -> *mut u8 {
         core::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    pub(crate) fn collection(&self) -> &CollectionBase {
+        // SAFETY: a list is a collection.
+        unsafe { CollectionBase::from_ptr(self.as_ptr()) }
+    }
+
+    /// The virtual `insert_any(ndx, value)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable, and not in the list.
+    pub(crate) unsafe fn insert_any(&self, ndx: usize, value: M) {
+        type Insert = unsafe extern "C-unwind" fn(*mut u8, usize, M);
+        // SAFETY: same contract. The slot has this signature.
+        unsafe { vtable_fn::<Insert>(self.as_ptr(), L::LstBase_insert_any_VSLOT)(self.as_ptr(), ndx, value) }
+        // Throws
     }
 
     /// Makes the list one of the class with this vtable.

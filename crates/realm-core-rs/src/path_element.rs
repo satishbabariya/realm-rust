@@ -41,6 +41,11 @@ impl PathElement {
         PathElement { value: Value { index }, element_type: L::PathElement_Type_index }
     }
 
+    /// `PathElement(ColKey)`.
+    pub(crate) const fn column(col_key: i64) -> Self {
+        PathElement { value: Value { index: col_key as usize }, element_type: L::PathElement_Type_column }
+    }
+
     /// `PathElement(StringData)`
     ///
     /// # Safety
@@ -91,10 +96,6 @@ impl PathElement {
         assert!(self.element_type == L::PathElement_Type_index, "the path element is an index");
         // SAFETY: an element of this type has an index.
         unsafe { self.value.index }
-    }
-
-    pub(crate) fn as_ptr(&self) -> *const u8 {
-        (&raw const *self).cast()
     }
 
     /// `out << *this`
@@ -182,6 +183,11 @@ impl Path {
             // SAFETY: the buffer is from `operator new`, with this size.
             unsafe { operator_delete(old.begin().cast(), old.capacity_bytes()) }
         }
+    }
+
+    /// `path[0] = col_key`. The path must not be empty.
+    pub(crate) fn set_column(&mut self, col_key: i64) {
+        self.0.as_mut_slice()[0] = PathElement::column(col_key);
     }
 
     /// `emplace_back(ndx)`

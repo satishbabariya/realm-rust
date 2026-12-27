@@ -998,8 +998,9 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
         begin_transaction(d);
         let destination = owned(sp_copy(d.add(R_TR)));
         {
-            let mut arg = owned(sp_copy((&raw const destination.0).cast()));
-            transaction_copy_to(tr(this), &mut arg.0);
+            let arg = owned(sp_copy((&raw const destination.0).cast()));
+            let source = crate::group::handle::Group::from_ptr(tr(this)).expect("the transaction is not null");
+            transaction_copy_to(source, &arg);
         }
         commit_transaction(d);
         drop(destination);

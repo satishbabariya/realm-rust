@@ -231,6 +231,11 @@ impl Dictionary {
         core::ptr::from_ref(self).cast_mut().cast()
     }
 
+    /// What the replication takes.
+    pub(crate) fn dictionary_base(&self) -> &DictionaryBase {
+        &self.base
+    }
+
     pub(crate) fn base(&self) -> &CollectionBaseImpl {
         &self.base.base
     }

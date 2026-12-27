@@ -982,7 +982,9 @@ pub unsafe extern "C-unwind" fn db_create_new_history(this: *mut u8, repl: *mut 
     *fld::<*mut u8>(this, L::DB_m_replication) = repl;
     let tr = super::txn::start_write_local(this);
     group_clear_history(tr.get());
-    transaction_replicate(tr.get(), tr.get(), repl);
+    let source = crate::group::handle::Group::from_ptr(tr.get()).expect("the transaction is not null");
+    let new_history = crate::replication::handle::Replication::from_ptr(repl).expect("the history is not null");
+    transaction_replicate(source, tr.get(), new_history);
     transaction_commit(tr.get());
     drop(tr);
     core::mem::forget(g);

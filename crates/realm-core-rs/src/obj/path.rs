@@ -338,6 +338,29 @@ pub unsafe extern "C-unwind" fn traverse_path(this: *const Obj, v: FnRef, ps: Fn
     }
 }
 
+impl Obj {
+    /// `traverse_path(visit, [](auto) {})`: for an embedded object, `visit` gets each object above it
+    /// with the column and the index of the link, from the top object down.
+    pub(crate) fn traverse_parents<F: FnMut(&Obj, i64, Mixed)>(&self, mut visit: F) {
+        /// # Safety
+        /// `visit` must be the argument below.
+        unsafe extern "C-unwind" fn call<F: FnMut(&Obj, i64, Mixed)>(
+            visit: *mut u8,
+            parent: *const Obj,
+            col: i64,
+            index: Mixed,
+        ) {
+            // SAFETY: same contract. The traversal makes one call at a time.
+            unsafe { (*visit.cast::<F>())(&*parent, col, index) } // Throws
+        }
+        unsafe extern "C-unwind" fn ignore_len(_: *mut u8, _len: usize) {}
+        let visit = FnRef { obj: (&raw mut visit).cast(), cb: call::<F> as *const u8 };
+        let path_len = FnRef { obj: core::ptr::null_mut(), cb: ignore_len as *const u8 };
+        // SAFETY: this is an object of its table, which it checks. The functions take what they get.
+        unsafe { traverse_path(self, visit, path_len, 0) } // Throws
+    }
+}
+
 // ---------------------------------------------------------------------------
 // get_path
 // ---------------------------------------------------------------------------

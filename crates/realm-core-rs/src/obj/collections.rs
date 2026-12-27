@@ -8,7 +8,11 @@ use crate::bpt::export;
 use crate::collection_parent::collection_parent_d2;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
+use crate::collection::base::UniqueCollection;
 use crate::dictionary::Dictionary;
+use crate::lst::ListBase;
+use crate::path_element::Path;
+use crate::set::SetBase;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use crate::lst::mixed::LstMixed;
 use crate::set::lnk_set::{self, LnkSet};
@@ -114,6 +118,40 @@ pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t
 // ---------------------------------------------------------------------------
 // Obj members
 // ---------------------------------------------------------------------------
+
+/// The collections of a property. All of these throw if the object is not valid, or if the column
+/// does not have such a collection.
+impl Obj {
+    /// `get_listbase_ptr(ColKey)`
+    pub(crate) fn list(&self, col: i64) -> UniqueCollection<ListBase> {
+        let mut list = core::ptr::null_mut();
+        // SAFETY: this is an object of its table, which it checks. The result is a new list.
+        unsafe {
+            get_listbase_ptr(&mut list, self, col); // Throws
+            UniqueCollection::from_raw(list)
+        }
+    }
+
+    /// `get_setbase_ptr(ColKey)`
+    pub(crate) fn set(&self, col: i64) -> UniqueCollection<SetBase> {
+        let mut set = core::ptr::null_mut();
+        // SAFETY: as in `list`. The result is a new set.
+        unsafe {
+            get_setbase_ptr(&mut set, self, col); // Throws
+            UniqueCollection::from_raw(set)
+        }
+    }
+
+    /// `get_collection_ptr(const Path&)`: a [`CollectionBase`](crate::collection::base::CollectionBase).
+    pub(crate) fn collection_at(&self, path: &Path) -> SharedPtr {
+        // SAFETY: as in `list`. A `Path` is a vector.
+        unsafe {
+            SharedPtr::returned_by(|ret| {
+                get_collection_ptr_path(ret, self, core::ptr::from_ref(path).cast()); // Throws
+            })
+        }
+    }
+}
 
 /// `LstBasePtr Obj::get_listbase_ptr(ColKey) const`
 #[export_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]

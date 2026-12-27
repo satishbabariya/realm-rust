@@ -2486,6 +2486,9 @@ int main()
             &CollectionBase::set_owner;
         std::printf("pub const CollectionBase_set_owner_obj_VSLOT: usize = %zu;\n", slot(so1));
         std::printf("pub const CollectionBase_set_owner_parent_VSLOT: usize = %zu;\n", slot(so2));
+        std::printf("pub const CollectionBase_get_list_VSLOT: usize = %zu;\n", slot(&CollectionBase::get_list));
+        std::printf("pub const CollectionBase_get_dictionary_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::get_dictionary));
     }
     {
         // query_engine.cpp (unit 95)
