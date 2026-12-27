@@ -56,6 +56,17 @@ impl SharedPtr {
     }
 }
 
+impl Clone for SharedPtr {
+    fn clone(&self) -> Self {
+        let [object, control] = self.0;
+        if !control.is_null() {
+            // SAFETY: `self` has a reference to the block, so it is alive.
+            unsafe { crate::db::sp_add_ref(control) }
+        }
+        SharedPtr([object, control])
+    }
+}
+
 impl Drop for SharedPtr {
     fn drop(&mut self) {
         self.reset();

@@ -22,6 +22,7 @@ pub(crate) enum Class {
     MigrationFailed,
     ObjectAlreadyExists,
     RuntimeError,
+    StaleAccessor,
 }
 
 /// A `Class(ErrorCodes::Error, std::string_view)` constructor.
@@ -58,6 +59,7 @@ impl Class {
             Class::MigrationFailed => parts!(MigrationFailed, logic_error_c1),
             Class::ObjectAlreadyExists => parts!(ObjectAlreadyExists, runtime_error_c1),
             Class::RuntimeError => parts!(RuntimeError, runtime_error_c1),
+            Class::StaleAccessor => parts!(StaleAccessor, logic_error_c1),
         }
     }
 }

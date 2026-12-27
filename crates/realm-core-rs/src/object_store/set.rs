@@ -31,7 +31,7 @@ use crate::collection_parent::elem::{
     BinE, Bool, Dec, Elem, MixE, OidE, OptBoolE, OptF32E, OptF64E, OptI64E, OptOidE, OptUuidE, StrE, TsE, UuidE, F32,
     F64, I64,
 };
-use crate::collection_parent::set_t::{self, Pair};
+use crate::collection_parent::set_t::{Pair, Set as CoreSet};
 use crate::collection_parent::{rd, wr, M};
 use crate::cxx::{operator_delete, PendingException};
 use crate::lst::KeyE;
@@ -585,23 +585,23 @@ macro_rules! set_prim {
         const _: () = {
             #[export_name = concat!("_ZNK5realm12object_store3Set3getI", $m, "EET_m")]
             unsafe extern "C-unwind" fn get(this: *const u8, ndx: usize) -> <$e as Elem>::V {
-                set_t::get::<$e>(base(this), ndx)
+                CoreSet::<$e>::from_ptr(base(this)).get(ndx)
             }
             #[export_name = concat!("_ZNK5realm12object_store3Set4findI", $m, "EEmRKT_")]
             unsafe extern "C-unwind" fn find(this: *const u8, v: *const <$e as Elem>::V) -> usize {
                 verify_attached(this);
-                set_t::find::<$e>(base(this), *v)
+                CoreSet::<$e>::from_ptr(base(this)).find(*v)
             }
             #[export_name = concat!("_ZN5realm12object_store3Set6insertI", $m, "EESt4pairImbET_")]
             unsafe extern "C-unwind" fn insert(this: *mut u8, v: <<$e as Elem>::V as Narrow>::Reg) -> Pair {
                 let v = <<$e as Elem>::V as Narrow>::from_reg(v);
                 verify_in_transaction(this);
-                set_t::insert::<$e>(base(this), v)
+                CoreSet::<$e>::from_ptr(base(this)).insert(v)
             }
             #[export_name = concat!("_ZN5realm12object_store3Set6removeI", $m, "EESt4pairImbERKT_")]
             unsafe extern "C-unwind" fn remove(this: *mut u8, v: *const <$e as Elem>::V) -> Pair {
                 verify_in_transaction(this);
-                set_t::erase::<$e>(base(this), *v)
+                CoreSet::<$e>::from_ptr(base(this)).erase(*v)
             }
         };
     };
@@ -629,17 +629,17 @@ set_prim!(OptUuidE, "St8optionalINS_4UUIDEE");
 #[export_name = "_ZN5realm12object_store3Set6insertIiEESt4pairImbET_"]
 pub(crate) unsafe extern "C-unwind" fn set_insert_int(this: *mut u8, v: u32) -> Pair {
     verify_in_transaction(this);
-    set_t::insert::<I64>(base(this), v as i32 as i64)
+    CoreSet::<I64>::from_ptr(base(this)).insert(v as i32 as i64)
 }
 #[export_name = "_ZN5realm12object_store3Set6removeIiEESt4pairImbERKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_remove_int(this: *mut u8, v: *const i32) -> Pair {
     verify_in_transaction(this);
-    set_t::erase::<I64>(base(this), *v as i64)
+    CoreSet::<I64>::from_ptr(base(this)).erase(*v as i64)
 }
 #[export_name = "_ZNK5realm12object_store3Set4findIiEEmRKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_find_int(this: *const u8, v: *const i32) -> usize {
     verify_attached(this);
-    set_t::find::<I64>(base(this), *v as i64)
+    CoreSet::<I64>::from_ptr(base(this)).find(*v as i64)
 }
 
 // Mixed
@@ -647,24 +647,24 @@ pub(crate) unsafe extern "C-unwind" fn set_find_int(this: *const u8, v: *const i
 #[export_name = "_ZNK5realm12object_store3Set3getINS_5MixedEEET_m"]
 pub(crate) unsafe extern "C-unwind" fn set_get_mixed(ret: *mut M, this: *const u8, ndx: usize) -> *mut M {
     verify_attached(this);
-    ret.write(set_t::get::<MixE>(base(this), ndx));
+    ret.write(CoreSet::<MixE>::from_ptr(base(this)).get(ndx));
     super::collection::collection_record_audit_read_mixed(this, ret.cast());
     ret
 }
 #[export_name = "_ZNK5realm12object_store3Set4findINS_5MixedEEEmRKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_find_mixed(this: *const u8, v: *const M) -> usize {
     verify_attached(this);
-    set_t::find::<MixE>(base(this), *v)
+    CoreSet::<MixE>::from_ptr(base(this)).find(*v)
 }
 #[export_name = "_ZN5realm12object_store3Set6insertINS_5MixedEEESt4pairImbET_"]
 pub(crate) unsafe extern "C-unwind" fn set_insert_mixed(this: *mut u8, v: M) -> Pair {
     verify_in_transaction(this);
-    set_t::insert::<MixE>(base(this), v)
+    CoreSet::<MixE>::from_ptr(base(this)).insert(v)
 }
 #[export_name = "_ZN5realm12object_store3Set6removeINS_5MixedEEESt4pairImbERKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_remove_mixed(this: *mut u8, v: *const M) -> Pair {
     verify_in_transaction(this);
-    set_t::erase::<MixE>(base(this), *v)
+    CoreSet::<MixE>::from_ptr(base(this)).erase(*v)
 }
 
 // ObjKey: `as<ObjKey>()` is the `LnkSet`; `get<ObjKey>` checks nothing.

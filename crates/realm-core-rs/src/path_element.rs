@@ -7,6 +7,7 @@ use core::mem::{offset_of, size_of, ManuallyDrop};
 
 use crate::abi::layout as L;
 use crate::libstdcxx::StdString;
+use crate::to_string::OStream;
 
 #[repr(C)]
 union Value {
@@ -49,6 +50,30 @@ impl PathElement {
 
     pub(crate) fn as_ptr(&self) -> *const u8 {
         (&raw const *self).cast()
+    }
+
+    /// `out << *this`
+    pub(crate) fn write_to(&self, out: &mut OStream) {
+        // SAFETY: the type says which member of the union is constructed. An index and a column
+        // key are both one word.
+        let (index, key) = unsafe {
+            match self.element_type == L::PathElement_Type_key {
+                true => (0, self.value.key.as_bytes()),
+                false => (self.value.index, &[][..]),
+            }
+        };
+        // Throws
+        match self.element_type {
+            L::PathElement_Type_column => out.write(b"ColKey(").long(index as i64).write(b")"),
+            L::PathElement_Type_key => out.write(b"'").write(key).write(b"'"),
+            L::PathElement_Type_index => match index {
+                0 => out.write(b"FIRST"),
+                usize::MAX => out.write(b"LAST"),
+                _ => out.ulong(index as u64),
+            },
+            L::PathElement_Type_all => out.put(b'*'),
+            _ => out,
+        };
     }
 }
 

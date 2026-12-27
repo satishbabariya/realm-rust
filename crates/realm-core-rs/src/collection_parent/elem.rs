@@ -158,9 +158,6 @@ pub(crate) trait Elem: 'static {
     const MINMAX: bool = false;
     /// `SumHelper<T>` / `AverageHelper<T>` are the real ones.
     const SUM: Option<SumKind> = None;
-    /// `ObjLink` sets keep backlinks: `do_insert`/`do_erase` are the set.cpp
-    /// members, and inserting a null link into a non-nullable set throws.
-    const LINK: bool = false;
     /// `Set<Mixed>`: the `*_any` members pass the value through, and
     /// `do_insert`/`do_erase`/`do_clear` are the set.cpp specialisations.
     const MIXED: bool = false;
@@ -407,7 +404,6 @@ impl Elem for UuidE {
 
 impl Elem for LinkE {
     type V = Link;
-    const LINK: bool = true;
     fn is_null(v: &Link) -> bool {
         !v.truthy()
     }

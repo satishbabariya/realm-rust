@@ -186,6 +186,18 @@ pub struct StableIndex {
     col_index: i16,
     salt: i32,
 }
+
+impl PartialEq for StableIndex {
+    /// A column is compared by its index, an element by its key.
+    fn eq(&self, other: &Self) -> bool {
+        if self.is_column {
+            self.col_index == other.col_index
+        } else {
+            self.salt == other.salt
+        }
+    }
+}
+
 const _: () = {
     assert!(size_of::<StableIndex>() == L::StableIndex_SIZE);
     assert!(offset_of!(StableIndex, is_column) == L::StableIndex_m_is_column);

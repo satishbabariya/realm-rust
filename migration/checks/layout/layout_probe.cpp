@@ -2151,6 +2151,13 @@ int main()
         OFF(SetImpl, m_obj_mem);
         OFF(SetImpl, m_col_key);
         OFF(SetImpl, m_parent);
+        OFF(SetImpl, m_col_parent);
+        OFF(SetImpl, m_index);
+        OFF(SetImpl, m_content_version);
+        OFF(SetImpl, m_last_content_version);
+        OFF(SetImpl, m_parent_version);
+        OFF(SetImpl, m_nullable);
+        OFF(SetImpl, m_alloc);
         OFF(LnkSet, m_set);
         OFF(LnkSet, m_unresolved);
         {

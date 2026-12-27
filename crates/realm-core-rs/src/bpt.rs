@@ -696,6 +696,14 @@ impl<'t, E: Bpt> Tree<'t, E> {
         unsafe { LeafNode::new(NodeRef::from_ptr(self.0.as_ptr().add(LEAF_CACHE))) }
     }
 
+    pub(crate) fn as_ptr(self) -> *mut u8 {
+        self.0.as_ptr()
+    }
+
+    pub(crate) fn is_attached(self) -> bool {
+        self.0.is_attached()
+    }
+
     /// `size()`
     pub(crate) fn len(self) -> usize {
         self.0.len()
@@ -875,6 +883,8 @@ macro_rules! export {
         };
     };
 }
+
+pub(crate) use export;
 
 /// The captures of the lambda in `find_first`.
 #[repr(C)]

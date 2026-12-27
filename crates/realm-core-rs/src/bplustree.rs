@@ -1136,6 +1136,11 @@ impl<'t> TreeRef<'t> {
         drop(old);
     }
 
+    /// `detach()`: deletes the root.
+    pub(crate) fn detach(self) {
+        drop(self.take_root());
+    }
+
     pub(crate) fn is_attached(self) -> bool {
         self.try_root().is_some()
     }
@@ -1221,6 +1226,15 @@ impl<'t> TreeRef<'t> {
             }
         }
         self.set_len(0);
+    }
+
+    /// `delete this`
+    ///
+    /// # Safety
+    /// The tree must be from `operator new`. It is not used again.
+    pub(crate) unsafe fn delete(self) {
+        // SAFETY: same contract.
+        unsafe { (self.vtable().d0)(self) }
     }
 
     /// `set_parent(parent, ndx_in_parent)`

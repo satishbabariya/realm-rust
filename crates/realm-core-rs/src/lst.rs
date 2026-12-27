@@ -19,6 +19,7 @@
 //!   `ObjKey` / `ObjLink` / `Mixed` lists keep backlinks (list/links.rs).
 
 use crate::abi::layout as L;
+use crate::bplustree::TreeRef;
 use crate::bpt::{construct_tree, Bpt, Tree};
 use crate::collection_parent::elem::{self as el, Elem};
 use crate::collection_parent::{rd, vfn, wr, OptM, M};
@@ -35,6 +36,7 @@ mod rtti;
 
 pub(crate) use key::KeyE;
 use crate::collection::collection_d2;
+use crate::collection::base::CollectionBaseImpl;
 use crate::collection::{do_init_from_parent, out_of_bounds};
 
 // ---------------------------------------------------------------------------
@@ -371,50 +373,43 @@ pub unsafe extern "C-unwind" fn cbi_bump_both_versions(this: *mut u8) {
     dict::cp_update_content_version(rd(this, PARENT));
 }
 
+/// The [`CollectionBaseImpl`] of a list, which comes after the vptr.
+///
+/// # Safety
+/// `this` must be a constructed list, and stay alive during `'a`.
+unsafe fn base<'a>(this: *const u8) -> &'a CollectionBaseImpl {
+    // SAFETY: same contract.
+    unsafe { &*this.add(AP).cast() }
+}
+
 /// `CollectionBaseImpl<LstBase>::CollectionBaseImpl(const CollectionBaseImpl&)`
+///
+/// # Safety
+/// `this` must be writable, and `other` a constructed list.
 #[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEEC2ERKS2_"]
 pub unsafe extern "C-unwind" fn cbi_copy_c2(this: *mut u8, other: *const u8) {
-    wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
-    wr(this, AP, vt_at(&raw const CBI_LST_VTABLE, VT_AP));
-    // ObjCollectionParent m_obj_mem: the Obj copied, the CollectionParent
-    // base (level only) rebuilt.
-    core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), 0x3d);
-    wr::<u64>(this, OCP + 8, 0);
-    wr::<u64>(this, OCP + 16, 0);
-    wr::<u8>(this, OCP + L::CollectionParent_m_level, rd(other, OCP + L::CollectionParent_m_level));
-    wr(this, OCP, vt_at(&raw const OCP_VTABLE, 0x10));
-    // std::shared_ptr<CollectionParent> m_col_parent
-    let cp: *mut u8 = rd(other, COL_PARENT);
-    let cb: *mut u8 = rd(other, COL_PARENT + 8);
-    wr(this, COL_PARENT, cp);
-    wr(this, COL_PARENT + 8, cb);
-    if !cb.is_null() {
-        crate::db::sp_add_ref(cb);
+    // SAFETY: same contract. The vtable has these address points.
+    unsafe {
+        wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
+        let vptr = vt_at(&raw const CBI_LST_VTABLE, VT_AP);
+        CollectionBaseImpl::copy_construct(this.add(AP).cast(), base(other), vptr);
     }
-    wr::<u32>(this, PARENT_VERSION, 0);
-    wr::<u64>(this, CONTENT_VERSION, 0);
-    wr::<u64>(this, LAST_CONTENT_VERSION, 0);
-    wr::<u64>(this, INDEX, rd(other, INDEX));
-    wr::<i64>(this, COL_KEY, rd(other, COL_KEY));
-    wr::<u8>(this, NULLABLE, rd(other, NULLABLE));
-    let parent = if cp.is_null() { this.add(OCP) } else { cp };
-    wr(this, PARENT, parent);
-    wr::<*mut u8>(this, ALLOC, rd(other, ALLOC));
 }
 
 /// `CollectionBaseImpl<LstBase>::~CollectionBaseImpl()` (D2)
+///
+/// # Safety
+/// `this` must be a constructed list that is not used again.
 #[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEED2Ev"]
 pub unsafe extern "C-unwind" fn cbi_d2(this: *mut u8) {
-    wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
-    wr(this, AP, vt_at(&raw const CBI_LST_VTABLE, VT_AP));
-    let cb: *mut u8 = rd(this, COL_PARENT + 8);
-    if !cb.is_null() {
-        crate::db::sp_release(cb);
+    // SAFETY: same contract. Each vptr is that of the class whose destructor runs.
+    unsafe {
+        wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
+        base(this).set_vptr(vt_at(&raw const CBI_LST_VTABLE, VT_AP));
+        CollectionBaseImpl::destroy(this.add(AP).cast());
+        wr(this, 0, vt_at(&raw const COLLECTION_BASE_VTABLE, 0x10));
+        collection_d2(this);
     }
-    wr(this, OCP, vt_at(&raw const OCP_VTABLE, 0x10));
-    dict::collection_parent_d2(this.add(OCP));
-    wr(this, 0, vt_at(&raw const COLLECTION_BASE_VTABLE, 0x10));
-    collection_d2(this);
 }
 
 /// `void CollectionBaseImpl<LstBase>::to_json(std::ostream&, JSONOutputMode,
@@ -669,7 +664,7 @@ pub(crate) unsafe fn init_from_parent<E: LstE>(this: *mut u8, allow_create: bool
     }
     dict::base_update_content_version(this);
     let r = get_collection_ref(this);
-    do_init_from_parent(tree(this), r, u32::from(allow_create))
+    do_init_from_parent(TreeRef::from_ptr(tree(this)), r, u32::from(allow_create)) as i32
 }
 
 /// `Lst<T>::ensure_created()`
@@ -1353,7 +1348,7 @@ macro_rules! lst_sp_fn {
         const _: () = {
             #[export_name = $sym]
             unsafe extern "C-unwind" fn f(this: *mut u8) {
-                operator_delete(this, crate::collection_parent::SP_DELETER_SIZE)
+                operator_delete(this, size_of::<crate::collection_parent::SpDeleter>())
             }
         };
     };
@@ -1367,7 +1362,7 @@ macro_rules! lst_sp_fn {
         const _: () = {
             #[export_name = $sym]
             unsafe extern "C-unwind" fn f(this: *mut u8) {
-                operator_delete(this, crate::collection_parent::SP_DELETER_SIZE)
+                operator_delete(this, size_of::<crate::collection_parent::SpDeleter>())
             }
         };
     };

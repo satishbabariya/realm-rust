@@ -276,7 +276,7 @@ pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: u3
     }
     let g = Detach(this);
     let r = super::get_collection_ref(this);
-    let st = super::do_init_from_parent(tree(this), r, u32::from(allow_create));
+    let st = super::do_init_from_parent(super::TreeRef::from_ptr(tree(this)), r, u32::from(allow_create)) as i32;
     core::mem::forget(g);
     st
 }

@@ -6848,3 +6848,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **A leaf node's vtable holds the one of its array at 0x90,** with the same offsets as in the array's own vtable.
   So one constructor makes every kind of leaf, given the vtable to use.
 - **`BPlusTree<StringData>::get` must stay exported.** No linked C++ object has it after dictionary.o is gone.
+- **`collection/base.rs` has the state that every collection shares,** `CollectionBaseImpl`: the part after the
+  collection's own vptr, which starts at the `ArrayParent` base. A set and a list have it at different offsets. `Set<E>`
+  holds it as a field, and `SetElem` has the insert, erase and clear that differ for links and `Mixed`.
+- **`create_collection` constructs a collection before it checks the column.** A wrong column therefore allocates,
+  destroys the bases and frees, in that order. `CxxBox::construct` and `OnUnwind` keep this order.
+- **`generate_key` uses mt19937 with libstdc++'s seeding.** The test checks the 10,000th number, which the C++
+  standard gives. The generator is safe Rust behind a `Mutex`.

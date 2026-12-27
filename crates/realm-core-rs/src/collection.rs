@@ -13,6 +13,9 @@
 
 #![allow(clashing_extern_declarations)]
 
+pub(crate) mod base;
+
+use base::UpdateStatus;
 pub use crate::types::Mixed;
 pub use crate::types::Mixed as MixedV;
 use crate::bplustree::TreeRef;
@@ -68,7 +71,6 @@ const _: () = assert!(
 // `get_short_path` the `call *0x48(%rax)` in `out_of_bounds`.
 const VS_GET_COLLECTION_TYPE: usize = 40;
 const VS_GET_SHORT_PATH: usize = 72;
-const VS_NODE_D0: usize = 8;
 const _: () = assert!(L::CollectionBase_get_short_path_VSLOT == VS_GET_SHORT_PATH);
 
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp\0");
@@ -659,30 +661,25 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usi
 // CollectionBase
 // ---------------------------------------------------------------------------
 
-/// `UpdateStatus CollectionBase::do_init_from_parent(BPlusTreeBase*, ref_type, bool)`
+/// `UpdateStatus CollectionBase::do_init_from_parent(BPlusTreeBase*, ref_type, bool)`: attaches
+/// the tree to a ref, or creates it if there is none and that is allowed.
+///
+/// # Safety
+/// `tree` must be a tree whose parent, if any, is alive. The ref must be 0 or that of a tree of
+/// this class.
 #[export_name = "_ZN5realm14CollectionBase19do_init_from_parentEPNS_13BPlusTreeBaseEmb"]
-pub unsafe extern "C-unwind" fn do_init_from_parent(tree: *mut u8, r: usize, allow_create: u32) -> i32 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let allow_create: bool = allow_create as u8 != 0;
+pub unsafe extern "C-unwind" fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32) -> UpdateStatus {
     if r != 0 {
-        bptree_base_init_from_ref(TreeRef::from_ptr(tree), r);
+        // SAFETY: same contract.
+        unsafe { bptree_base_init_from_ref(tree, r) }; // Throws
+    } else if allow_create as u8 != 0 {
+        // GCC leaves the upper bits of narrow argument registers undefined.
+        bptree_base_create(tree); // Throws
     } else {
-        if !allow_create {
-            // tree->detach(): m_root = nullptr
-            let root = core::mem::replace(&mut *fld::<*mut u8>(tree, L::BPlusTreeBase_m_root), core::ptr::null_mut());
-            if !root.is_null() {
-                let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(root, VS_NODE_D0));
-                d0(root);
-            }
-            return L::UpdateStatus_Detached;
-        }
-        // The ref in the column was NULL, create the tree in place.
-        bptree_base_create(TreeRef::from_ptr(tree));
-        if (*fld::<*mut u8>(tree, L::BPlusTreeBase_m_root)).is_null() {
-            assert_failed(252, b"Assertion failed: tree->is_attached()\0");
-        }
+        tree.detach();
+        return UpdateStatus::Detached;
     }
-    L::UpdateStatus_Updated
+    UpdateStatus::Updated
 }
 
 /// `std::vector<PathElement>` local, destroyed on scope exit and on unwind.
