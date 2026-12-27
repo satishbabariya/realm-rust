@@ -14,10 +14,11 @@ use core::slice;
 use super::dom::{Json, StdMap};
 use super::parse::parse;
 use crate::abi::layout as L;
+use crate::collection::base::CollectionType;
 use crate::cxx::{with_string, CxxObj};
 use crate::dictionary::{self, nested as dictionary_nested};
-use crate::lst::mixed as lst_mixed;
-use crate::obj::collections::{dictionary_c1, lst_mixed_c1};
+use crate::lst::mixed::LstMixed;
+use crate::obj::collections::dictionary_c1;
 use crate::obj::set::{set_collection, set_mixed};
 use crate::obj::{throw_invalid_argument, Obj};
 use crate::path_element::PathElement;
@@ -88,7 +89,7 @@ unsafe fn dictionary_insert_json(dict: *mut u8, key: &[u8], value: &Json<StdMap>
                     })
                 });
                 for element in elements.iter() {
-                    lst_add_json(nested.get(), element); // Throws
+                    lst_add_json(LstMixed::from_ptr(nested.get()), element); // Throws
                 }
             }
             Json::Discarded => terminate_discarded(134),
@@ -100,52 +101,30 @@ unsafe fn dictionary_insert_json(dict: *mut u8, key: &[u8], value: &Json<StdMap>
     }
 }
 
-/// `Lst<Mixed>::size()`
-///
-/// # Safety
-/// `list` must be a constructed `Lst<Mixed>`.
-unsafe fn lst_size(list: *mut u8) -> usize {
-    // SAFETY: same contract. An attached list has a tree.
-    unsafe {
-        if lst_mixed::update_if_needed(list) == L::UpdateStatus_Detached {
-            return 0;
-        }
-        let tree = list.add(L::LstMixed_m_tree).cast::<*const u8>().read();
-        tree.add(L::BPlusTreeBase_m_size).cast::<usize>().read()
-    }
-}
-
 /// `void Lst<Mixed>::add_json<Json>(const Json& value)`
-///
-/// # Safety
-/// `list` must be a constructed `Lst<Mixed>`.
-unsafe fn lst_add_json(list: *mut u8, value: &Json<StdMap>) {
-    // SAFETY: same contract. The new collection lives as long as its shared pointer.
-    unsafe {
-        let ndx = lst_size(list);
-        let end = PathElement::index(ndx);
-        match value {
-            Json::Object(members) => {
-                lst_mixed::insert_collection(list, end.as_ptr(), data_type::DICTIONARY as u32); // Throws
-                let nested = SharedPtr::returned_by(|ret| {
-                    lst_mixed::get_dictionary(ret, list, end.as_ptr()); // Throws
-                });
-                for member in members.iter() {
-                    dictionary_insert_json(nested.get(), member.key(), &member.value); // Throws
-                }
+fn lst_add_json(list: &LstMixed, value: &Json<StdMap>) {
+    let ndx = list.len(); // Throws
+    match value {
+        Json::Object(members) => {
+            list.insert_collection(ndx, CollectionType::Dictionary); // Throws
+            let nested = list.dictionary_at(ndx); // Throws
+            for member in members.iter() {
+                // SAFETY: this is a dictionary, which `nested` keeps alive.
+                unsafe { dictionary_insert_json(nested.get(), member.key(), &member.value) } // Throws
             }
-            Json::Array(elements) => {
-                lst_mixed::insert_collection(list, end.as_ptr(), data_type::LIST as u32); // Throws
-                let nested = SharedPtr::returned_by(|ret| {
-                    lst_mixed::get_list(ret, list, end.as_ptr()); // Throws
-                });
-                for element in elements.iter() {
-                    lst_add_json(nested.get(), element); // Throws
-                }
-            }
-            Json::Discarded => terminate_discarded(178),
-            scalar => with_scalar(scalar, |value| lst_mixed::insert(list, ndx, value)), // Throws
         }
+        Json::Array(elements) => {
+            list.insert_collection(ndx, CollectionType::List); // Throws
+            let nested = list.list_at(ndx); // Throws
+            // SAFETY: this is such a list, which `nested` keeps alive.
+            let nested_list = unsafe { LstMixed::from_ptr(nested.get()) };
+            for element in elements.iter() {
+                lst_add_json(nested_list, element); // Throws
+            }
+        }
+        Json::Discarded => terminate_discarded(178),
+        // SAFETY: the scalar has its own data.
+        scalar => with_scalar(scalar, |value| unsafe { list.insert(ndx, value) }), // Throws
     }
 }
 
@@ -161,13 +140,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
         // SAFETY: same contract.
         unsafe { dictionary::d1(p) }
     }
-    /// # Safety
-    /// `p` must be a constructed `Lst<Mixed>` that is not used again.
-    unsafe fn destroy_list(p: *mut u8) {
-        // SAFETY: same contract.
-        unsafe { lst_mixed::lst_mixed_d1(p) }
-    }
-    // SAFETY: same contract. The guards have room for the collections, and stay in place.
+    // SAFETY: same contract. The guard has room for the dictionary, and stays in place.
     unsafe {
         let obj = this.cast::<Obj>();
         let text = if json.size == 0 { &[] } else { slice::from_raw_parts(json.data, json.size) };
@@ -184,13 +157,12 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
             }
             Json::Array(elements) => {
                 set_collection(obj, col, data_type::LIST); // Throws
-                let mut list = CxxObj::<{ L::LstMixed_SIZE / 8 }>::new();
-                lst_mixed_c1(list.ptr(), obj, col); // Throws
-                list.constructed(destroy_list);
-                lst_mixed::clear(list.ptr()); // Throws
-                for element in elements.iter() {
-                    lst_add_json(list.ptr(), element); // Throws
-                }
+                LstMixed::with_owner(&*obj, col, |list| {
+                    list.clear(); // Throws
+                    for element in elements.iter() {
+                        lst_add_json(list, element); // Throws
+                    }
+                });
             }
             Json::Discarded => throw_invalid_argument(L::ErrorCodes_MalformedJson, b"Illegal json"),
             scalar => with_scalar(scalar, |value| {

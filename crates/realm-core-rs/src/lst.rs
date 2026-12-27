@@ -1,5 +1,5 @@
 //! Port of `realm/list.cpp` and of the `Lst<T>` templates in list.hpp, for every element type
-//! except `Mixed` (lst/mixed.rs). `LnkLst` is in lst/links.rs.
+//! except `Mixed` (lst/mixed.rs). `LnkLst` is in lst/lnk_lst.rs.
 //!
 //! Every member follows the header template's calls one for one: `size()` and `do_get()` go
 //! through `update_if_needed()`, the tree is changed through the members of `bpt.rs`, and
@@ -31,11 +31,12 @@ use crate::collection::{collection_d2, do_init_from_parent, out_of_bounds};
 use crate::collection_parent::elem::{self as el, Elem};
 use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::{OptM, Owner, SpDeleter, M};
-use crate::cxx::{operator_delete, PendingException};
+use crate::cxx::{operator_delete, with_object, PendingException};
 use crate::dictionary::json::call_with_mixed;
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::obj::Obj;
+use crate::path_element::FullPath;
 use crate::replication::handle::Replication;
 use crate::throw::{throw, throw_format_in, Class};
 use crate::to_json::mixed_to_json;
@@ -44,11 +45,11 @@ use crate::types::{data_type, FunctionRef, StringData};
 
 pub(crate) mod agg;
 pub(crate) mod key;
-pub(crate) mod links;
+pub(crate) mod lnk_lst;
 pub(crate) mod misc;
 pub(crate) mod mixed;
-mod raw;
 mod rtti;
+pub(crate) mod sorted_view;
 mod specialized;
 
 pub(crate) use key::KeyE;
@@ -98,13 +99,15 @@ impl ListBase {
     /// Makes the list one of the class with this vtable.
     ///
     /// # Safety
-    /// `vtable` must be that of a list class.
+    /// `vtable` must be that of a `Lst<T>` or of its base.
     unsafe fn set_vtable(&self, vtable: *const u8) {
         // SAFETY: the vtable has these address points.
-        unsafe {
-            self.vptr.set(vtable.add(VPTR));
-            self.base.set_vptr(vtable.add(ARRAY_PARENT_VPTR));
-        }
+        unsafe { self.set_vptrs(vtable.add(VPTR), vtable.add(ARRAY_PARENT_VPTR)) }
+    }
+
+    fn set_vptrs(&self, vptr: *const u8, array_parent_vptr: *const u8) {
+        self.vptr.set(vptr);
+        self.base.set_vptr(array_parent_vptr);
     }
 
     /// The virtual `size()`
@@ -390,6 +393,10 @@ impl<E: LstE> Lst<E> {
         self.list.as_ptr()
     }
 
+    fn as_list(&self) -> &ListBase {
+        &self.list
+    }
+
     fn base(&self) -> &CollectionBaseImpl {
         &self.list.base
     }
@@ -416,6 +423,24 @@ impl<E: LstE> Lst<E> {
         E::check_column_type(col); // Throws
     }
 
+    /// `Lst()`: a list without a column.
+    ///
+    /// # Safety
+    /// As for [`construct`](Self::construct).
+    unsafe fn construct_empty(this: *mut Self) {
+        // SAFETY: same contract. The vtable has these address points.
+        unsafe {
+            this.write(Lst {
+                list: ListBase {
+                    vptr: Cell::new(E::vt().add(VPTR)),
+                    base: CollectionBaseImpl::empty(E::vt().add(ARRAY_PARENT_VPTR)),
+                },
+                tree: Cell::new(null_mut()),
+                element: PhantomData,
+            });
+        }
+    }
+
     /// `Lst(obj, col_key)`
     ///
     /// # Safety
@@ -432,7 +457,7 @@ impl<E: LstE> Lst<E> {
         unsafe {
             Self::construct(this, col); // Throws
             let constructed = OnUnwind(this);
-            crate::link_translator::cbi_lst_set_owner(this.cast(), core::ptr::from_ref(owner).cast(), col); // Throws
+            CollectionBaseImpl::set_owner(addr_of_mut!((*this).list.base), owner, col); // Throws
             core::mem::forget(constructed);
         }
     }
@@ -814,6 +839,30 @@ impl<E: LstE> Lst<E> {
         }
         self.tree().swap(ndx1, ndx2); // Throws
         self.base().bump_content_version(); // Throws
+    }
+}
+
+impl Lst<KeyE> {
+    /// Runs `f` with `Lst(owner, col_key)`.
+    pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
+        // SAFETY: this constructs a list, which stays in place and is destroyed as one.
+        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
+    }
+
+    /// `get_path()`
+    pub(crate) fn path(&self) -> FullPath {
+        self.base().path() // Throws
+    }
+
+    /// `nullify_linklist`: removes the first link to `target`, which the list has. The object of the
+    /// list updates the content version.
+    pub(crate) fn nullify_link(&self, target: i64) {
+        // SAFETY: a key has no data.
+        let ndx = unsafe { self.find_first(target) }; // Throws
+        if let Some(replication) = self.base().replication() {
+            replication.link_list_nullify(&self.list, ndx); // Throws
+        }
+        self.tree().erase(ndx); // Throws
     }
 }
 

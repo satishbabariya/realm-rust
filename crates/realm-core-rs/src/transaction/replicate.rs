@@ -26,7 +26,6 @@ use crate::table_view::ClusterState;
 use core::ptr::null_mut;
 use crate::cluster::{cluster_d1, cluster_node_get};
 use crate::cluster_tree::iterator_inc as ct_iterator_inc;
-use crate::collection_parent::check_column_type_mixed;
 use crate::copy_replication::copy_replication_d1;
 use crate::dictionary::{
     d1 as dictionary_d1, get_pair as dictionary_get_pair, size as dictionary_size,
@@ -34,7 +33,7 @@ use crate::dictionary::{
 use crate::dictionary::nested::{
     get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
 };
-use crate::lst::mixed::lst_mixed_d1;
+use crate::lst::mixed::LstMixed;
 use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
 use crate::obj::collections::{
     get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
@@ -79,8 +78,6 @@ const COL_ATTR_LIST: i64 = 0x0800_0000;
 const COL_ATTR_DICTIONARY: i64 = 0x1000_0000;
 const COL_ATTR_SET: i64 = 0x2000_0000;
 const COL_NULL: i64 = i64::MAX;
-const COL_TYPE_MASK: i64 = 0x3f_0000;
-const COL_TYPE_MIXED: i64 = 0x6_0000;
 
 const TABLE_TYPE_EMBEDDED: u8 = 1;
 
@@ -112,13 +109,11 @@ const PE_TYPE_KEY: i32 = L::PathElement_Type_key;
 const PE_TYPE_INDEX: i32 = 2;
 const _: () = assert!(PATH_ELEMENT_SIZE == 40 && PE_TYPE == 32 && PE_TYPE_KEY == 1 && L::PathElement_int_val == 0);
 
-pub(crate) const LST_MIXED_SIZE: usize = 0xe0;
 pub(crate) const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
 /// `CollectionBaseImpl` members shared by both inline constructors.
 const CBI_OCP: usize = 0x10;
 const CBI_OBJ: usize = 0x30;
 const CBI_INDEX: usize = 0x80;
-const CBI_COL: usize = 0x88;
 const CBI_PARENT: usize = 0xa8;
 const CBI_ALLOC: usize = 0xb0;
 
@@ -131,10 +126,6 @@ const _: () = assert!(ITER_SIZE == 0x150 && ITER_LEAF == 0x10 && ITER_KEY == 0xf
 const OBJECTS_PER_COMMIT: i32 = 1000;
 
 extern "C" {
-    #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
-    static LST_MIXED_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
-    static OCP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm5_impl15CopyReplicationE"]
     static COPY_REPLICATION_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm5_impl23TransactLogBufferStreamE"]
@@ -155,8 +146,6 @@ extern "C-unwind" {
     fn dictionary_c1(this: *mut u8, col: i64, level: u8);
     #[link_name = "_ZN5realm10Dictionary12get_key_typeEv"]
     fn dictionary_get_key_type(this: *mut u8) -> i32;
-    #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
-    fn lstbase_impl_set_owner(this: *mut u8, obj: *const Obj, col: i64);
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
 }
@@ -531,31 +520,6 @@ impl<const W: usize> Drop for Local<W> {
     }
 }
 
-/// The stores of the inline `Lst<Mixed>(ColKey)` part of `Lst<Mixed>(obj, col)`.
-pub(crate) unsafe fn lst_mixed_init(p: *mut u8, col: i64) {
-    core::ptr::write_bytes(p, 0, LST_MIXED_SIZE);
-    *fld::<*const u8>(p, 0) = vt(&raw const LST_MIXED_VTABLE, 0x10);
-    *fld::<*const u8>(p, 8) = vt(&raw const LST_MIXED_VTABLE, 0x1d8);
-    *fld::<*const u8>(p, CBI_OCP) = vt(&raw const OCP_VTABLE, 0x10);
-    // m_obj_mem = Obj()
-    *fld::<i64>(p, CBI_OBJ + 16) = L::ObjKey_null_value;
-    *fld::<u64>(p, CBI_OBJ + 40) = u64::MAX;
-    *fld::<u64>(p, CBI_OBJ + 48) = u64::MAX;
-    *fld::<i64>(p, CBI_COL) = col;
-    *fld::<u8>(p, 0xa4) = ((col as u64 >> 26) & 1) as u8;
-    *fld::<*const u8>(p, 0xb8) = vt(&raw const LST_MIXED_VTABLE, 0x208);
-    *fld::<u8>(p, 0xd0) = 1;
-}
-
-/// The rest of the inline `Lst<Mixed>(obj, col)` after [`lst_mixed_init`]:
-/// `check_column_type<Mixed>(col)` and `set_owner(obj, col)`.
-pub(crate) unsafe fn lst_mixed_finish(p: *mut u8, obj: &Obj, col: i64) {
-    if col != COL_NULL && col & COL_TYPE_MASK != COL_TYPE_MIXED {
-        check_column_type_mixed(col);
-    }
-    lstbase_impl_set_owner(p, obj, col);
-}
-
 /// `Dictionary(obj, col)`: `Dictionary(col, 1)` (by the caller, through
 /// [`dictionary_c1`]) then the inline `set_owner(obj, col)` and the
 /// constructor's `get_key_type()`.
@@ -636,14 +600,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
             if val.ty() == MIXED_LIST {
                 set(repl, table, col, key, Mixed::collection(MIXED_LIST), INSTR_SET);
                 // Lst<Mixed> list(obj, col);
-                unsafe extern "C-unwind" fn d1(p: *mut u8) {
-                    lst_mixed_d1(p)
-                }
-                let mut list = Local::<{ LST_MIXED_SIZE / 8 }>::new(d1);
-                lst_mixed_init(list.ptr(), col);
-                list.live = true;
-                lst_mixed_finish(list.ptr(), obj, col);
-                add_list_to_repl(list.ptr(), repl, update_embedded.take());
+                LstMixed::with_owner(obj, col, |list| add_list_to_repl(list.as_ptr(), repl, update_embedded.take()));
             } else if val.ty() == MIXED_DICTIONARY {
                 set(repl, table, col, key, Mixed::collection(MIXED_DICTIONARY), INSTR_SET);
                 // Dictionary dict(obj, col);

@@ -6,7 +6,6 @@ use crate::logger::Slot;
 use crate::interprocess_condvar::{
     interprocess_condvar_ctor_c1 as ipc_condvar_c1, interprocess_condvar_dtor_d1 as ipc_condvar_d1,
 };
-use crate::lst::misc::sp_weak_release as sp_weak_release_raw;
 
 // ---------------------------------------------------------------------------
 // libstdc++ pieces
@@ -1122,7 +1121,7 @@ unsafe fn db_construct(this: *mut u8, options: *const u8) {
                     slab_d1(db_alloc(db));
                     let cb = *fld::<*mut u8>(db, 8);
                     if !cb.is_null() {
-                        sp_weak_release_raw(cb);
+                        sp_weak_release(cb);
                     }
                 }
             }

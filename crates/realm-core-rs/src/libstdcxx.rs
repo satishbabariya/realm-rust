@@ -584,6 +584,16 @@ impl<T: Copy> VecCell<T> {
         self.change(|vec| vec.resize(len, value)) // Throws
     }
 
+    /// Makes a vector without a buffer a copy of `other`. The new buffer has no spare room.
+    pub(crate) fn copy_from(&self, other: &Self) {
+        assert!(self.vec().capacity() == 0);
+        // Throws
+        self.change(|vec| {
+            vec.reserve(other.len());
+            other.iter().for_each(|value| vec.push(value));
+        });
+    }
+
     /// `~vector()`. The vector is then empty.
     pub(crate) fn free(&self) {
         self.change(StdVec::free)
@@ -592,6 +602,7 @@ impl<T: Copy> VecCell<T> {
 
 /// A `std::vector<T>` that Rust owns: it frees its buffer when dropped. The elements
 /// are not destroyed.
+#[repr(transparent)]
 pub(crate) struct LocalVec<T: Movable>(pub(crate) StdVec<T>);
 
 // SAFETY: a vector has pointers only to its buffer.

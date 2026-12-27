@@ -134,6 +134,13 @@ impl Replication {
         unsafe { call_virtual!(self, 0x70, (list => *const u8, ndx => usize)) } // Throws
     }
 
+    /// `link_list_nullify(const Lst<ObjKey>&, size_t ndx)`
+    pub(crate) fn link_list_nullify(&self, list: &ListBase, ndx: usize) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0xe0, (list => *const u8, ndx => usize)) } // Throws
+    }
+
     /// `list_clear(const CollectionBase&)`
     pub(crate) fn list_clear(&self, list: &ListBase) {
         let list = core::ptr::from_ref(list).cast();

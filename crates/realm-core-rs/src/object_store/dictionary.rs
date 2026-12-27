@@ -747,7 +747,7 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_get_col_key(this: *const u8)
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_has_changed(this: *const u8) -> bool {
-    crate::lst::misc::dict_has_changed(dka_dict(this))
+    crate::lst::misc::DictionaryBase::from_ptr(dka_dict(this)).has_changed()
 }
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_osdict_dka_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
@@ -802,7 +802,7 @@ pub unsafe extern "C-unwind" fn realm_rs_osdict_sp_dka_inplace_dispose(this: *mu
 /// `_Sp_counted_ptr_inplace::_M_get_deleter`: the `make_shared` tag.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_osdict_sp_inplace_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    crate::lst::misc::inplace_get_deleter(this, ti)
+    crate::shared_ptr::InPlaceBlock::<u128>::get_deleter(this.cast(), ti).cast()
 }
 
 // ---------------------------------------------------------------------------

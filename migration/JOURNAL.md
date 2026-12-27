@@ -6856,6 +6856,12 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`generate_key` uses mt19937 with libstdc++'s seeding.** The test checks the 10,000th number, which the C++
   standard gives. The generator is safe Rust behind a `Mutex`.
 - **`Lst<E>` is a typed list,** with `LstE` for the insert, set and erase that differ. `lst/specialized.rs` has those of
-  strings (the string index) and links (the backlinks). `lst/raw.rs` is temporary, for the files that still use offsets.
+  strings (the string index) and links (the backlinks).
 - **A list's `to_json` reads the size before it writes `[`.** The first `size()` can create the tree, and that must
   come before the stream's buffer grows. The files are the same in either order; only `unwind-check` sees it.
+- **`LnkLst` and `LstMixed` are typed,** and no caller uses their offsets any more. `with_owner(obj, col, f)` and
+  `with_parent(parent, index, f)` run a closure with a list that stays in place and is always destroyed.
+  `Lst<Mixed>::to_json` writes `[` before it reads the size, the other way round than the other lists.
+- **`BPlusTreeMixed::get_key` accepts any index.** It gives 0 for one that is past the end, and the caller then throws
+  for the element. `get_list` and `get_dictionary` on a list rely on this, so it must not check the index.
+- **`InPlaceBlock<T>` is the block of `std::make_shared<T>`,** for every class whose vtable we have.

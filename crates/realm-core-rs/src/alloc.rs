@@ -504,6 +504,10 @@ impl WrappedAllocator {
         self.base.is_read_only.store(read_only, Ordering::Relaxed);
     }
 
+    pub(crate) fn content_version(&self) -> u64 {
+        self.base.content_versioning_counter.load(Ordering::Acquire)
+    }
+
     pub(crate) fn bump_content_version(&self) {
         self.base.content_versioning_counter.fetch_add(1, Ordering::AcqRel);
     }

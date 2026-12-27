@@ -172,6 +172,22 @@ impl Mixed {
     pub const fn int_val(&self) -> i64 {
         self.w[0] as i64
     }
+    /// `Mixed(ObjLink)`: null unless both keys are set.
+    pub const fn from_link(link: ObjLink) -> Mixed {
+        if link.truthy() {
+            Mixed::new(data_type::TYPED_LINK, link.payload())
+        } else {
+            Mixed::NULL
+        }
+    }
+    /// `get_link()`, for a typed link.
+    pub const fn link(&self) -> ObjLink {
+        ObjLink::from_payload(self.w)
+    }
+    /// `is_unresolved_link()`: a link to a tombstone.
+    pub const fn is_unresolved_link(&self) -> bool {
+        (self.is_type(data_type::TYPED_LINK) || self.is_type(data_type::LINK)) && self.int_val() <= -2
+    }
     /// The payload in memory order.
     pub fn payload_bytes(&self) -> [u8; 16] {
         (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()

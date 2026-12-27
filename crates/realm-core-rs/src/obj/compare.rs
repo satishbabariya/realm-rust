@@ -2,12 +2,14 @@
 //! `compare_list_in_mixed`, `compare_dict_in_mixed`, `operator==`.
 
 use super::collections::{
-    as_dictionary, dummy_parent_c1, vfn, DictionaryBuf, Guard, LstMixedBuf, SetBuf, VS_GET_ANY, VS_GET_DICTIONARY,
+    as_dictionary, vfn, DictionaryBuf, Guard, SetBuf, VS_GET_ANY, VS_GET_DICTIONARY,
     VS_GET_LIST, VS_SIZE,
 };
 use super::*;
 use crate::db::SharedPtr;
-use crate::dictionary::nested::{ctor_parent, lst_ctor_parent, path_element_from_string};
+use crate::dictionary::json::DummyParent;
+use crate::dictionary::nested::{path_element_from_string, with_dictionary_in};
+use crate::lst::mixed::LstMixed;
 use crate::link_translator as lt;
 use crate::table_ref::const_table_ref_arrow as const_tref_arrow;
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
@@ -15,7 +17,6 @@ use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 const SET_OBJ: usize = 0x38;
 const SET_COL: usize = 0x90;
 const PE_WORDS: usize = L::PathElement_SIZE / 8;
-const DP_WORDS: usize = L::DummyParent_SIZE / 8;
 
 // ABI-identical redeclarations of symbols other modules declare with other
 // pointee types.
@@ -60,14 +61,12 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         return mcmp(&p1, &p2);
     }
     if m_is(&val1, MT_LIST) {
-        let mut l1 = LstMixedBuf::new();
-        super::collections::lst_mixed_c1(l1.ptr(), this, ck);
-        l1.armed = true;
-        let oc = get_column_key(&other, col_name);
-        let mut l2 = LstMixedBuf::new();
-        super::collections::lst_mixed_c1(l2.ptr(), &other, oc);
-        l2.armed = true;
-        return compare_list_in_mixed(this, l1.ptr(), l2.ptr(), ck, other, col_name);
+        return LstMixed::with_owner(&*this, ck, |l1| {
+            let oc = get_column_key(&other, col_name);
+            LstMixed::with_owner(&other, oc, |l2| {
+                compare_list_in_mixed(this, l1.as_ptr(), l2.as_ptr(), ck, other, col_name)
+            })
+        });
     }
     if m_is(&val1, MT_SET) {
         let mut s1 = SetBuf::new(&raw const lt::SET_MIXED_VTABLE);
@@ -95,27 +94,6 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
     mcmp(&val1, &val2)
 }
 
-/// A `DummyParent(other.get_table(), ref)` on the stack.
-struct Dummy([u64; DP_WORDS], bool);
-impl Dummy {
-    unsafe fn new(t: TableRef, r: usize) -> Self {
-        let mut d = Dummy([0; DP_WORDS], false);
-        dummy_parent_c1(d.0.as_mut_ptr().cast(), t.table, t.version, r);
-        d.1 = true;
-        d
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for Dummy {
-    fn drop(&mut self) {
-        if self.1 {
-            unsafe { lt::collection_parent_d2(self.ptr()) }
-        }
-    }
-}
-
 /// `coll.get_list(elem)` / `coll.get_dictionary(elem)` through the vtable.
 unsafe fn get_nested(coll: *mut u8, slot: usize, elem: *const u8) -> SharedPtr {
     let mut sp = SharedPtr::null();
@@ -138,39 +116,27 @@ unsafe fn compare_nested(
     other: Obj,
     col_name: StringData,
 ) -> bool {
-    let mut parent = Dummy::new(other.table, m2_ref);
+    let parent = DummyParent::new(other.table, m2_ref);
+    let with_element = |slot: usize, compare: &dyn Fn(*mut u8) -> bool| {
+        let mut pe = [0u64; PE_WORDS];
+        let pp: *mut u8 = pe.as_mut_ptr().cast();
+        elem(pp);
+        let _pg = Guard(Some(|| {
+            if elem_is_key {
+                crate::unicode::std_string_dispose(pp)
+            }
+        }));
+        let nested = get_nested(val1, slot, pp);
+        compare(nested.get())
+    };
     if list {
-        let mut l = LstMixedBuf::new();
-        lst_ctor_parent(l.ptr(), parent.ptr(), 0);
-        l.armed = true;
-        let mut pe = [0u64; PE_WORDS];
-        let pp: *mut u8 = pe.as_mut_ptr().cast();
-        elem(pp);
-        let _pg = Guard(Some(|| {
-            if elem_is_key {
-                crate::unicode::std_string_dispose(pp)
-            }
-        }));
-        let sp = get_nested(val1, VS_GET_LIST, pp);
-        let r = compare_list_in_mixed(this, sp.get(), l.ptr(), ck, other, col_name);
-        drop(sp);
-        r
+        LstMixed::with_parent(parent.as_parent(), 0, |val2| {
+            with_element(VS_GET_LIST, &|val1| compare_list_in_mixed(this, val1, val2.as_ptr(), ck, other, col_name))
+        })
     } else {
-        let mut d = DictionaryBuf::new();
-        ctor_parent(d.ptr(), parent.ptr(), 0);
-        d.armed = true;
-        let mut pe = [0u64; PE_WORDS];
-        let pp: *mut u8 = pe.as_mut_ptr().cast();
-        elem(pp);
-        let _pg = Guard(Some(|| {
-            if elem_is_key {
-                crate::unicode::std_string_dispose(pp)
-            }
-        }));
-        let sp = get_nested(val1, VS_GET_DICTIONARY, pp);
-        let r = compare_dict_in_mixed(this, sp.get(), d.ptr(), ck, other, col_name);
-        drop(sp);
-        r
+        with_dictionary_in(parent.as_parent(), 0, |val2| {
+            with_element(VS_GET_DICTIONARY, &|val1| compare_dict_in_mixed(this, val1, val2, ck, other, col_name))
+        })
     }
 }
 
