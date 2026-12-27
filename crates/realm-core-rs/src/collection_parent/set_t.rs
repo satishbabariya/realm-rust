@@ -595,11 +595,7 @@ unsafe fn bptree_sum<E: Elem>(this: *mut u8, kind: SumKind) -> (SumAcc, usize) {
 
 /// `Decimal128()`
 fn dec_zero() -> Decimal128 {
-    let mut d = MaybeUninit::<Decimal128>::uninit();
-    unsafe {
-        crate::decimal128::ctor_default(d.as_mut_ptr());
-        d.assume_init()
-    }
+    Decimal128::new()
 }
 
 fn acc_mixed(a: SumAcc) -> M {

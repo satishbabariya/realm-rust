@@ -146,7 +146,7 @@ impl AggT for ADecimal {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
         let x = decimal_of(v);
         if decimal_ok(&x) {
-            crate::decimal128::add_assign(st.cast(), x);
+            crate::decimal128::add_assign(&mut *st.cast(), x);
             count_up(st, 16);
             return true;
         }
@@ -157,7 +157,7 @@ impl AggT for ADecimal {
         let has = rd::<u8>(st, 16) != 0;
         let cur = st.cast::<Decimal128>();
         if decimal_ok(&x)
-            && (!has || (if max { crate::decimal128::gt(&x, cur) } else { crate::decimal128::lt(&x, cur) }))
+            && (!has || (if max { crate::decimal128::gt(&x, &*cur) } else { crate::decimal128::lt(&x, &*cur) }))
         {
             wr(st, 0, x);
             wr::<u8>(st, 16, 1);

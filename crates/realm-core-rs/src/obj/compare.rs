@@ -257,7 +257,7 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
     let n = *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns);
     for pos in 0..n {
         let ck = if pos < *fld::<usize>(const_tref_arrow((&raw const ct).cast()).add(L::Table_m_spec), L::Spec_m_num_public_columns) {
-            spec_get_key(table_spec(const_tref_arrow((&raw const ct).cast())), pos)
+            spec_get_key(crate::spec::spec_of(const_tref_arrow((&raw const ct).cast())), pos)
         } else {
             COL_NULL
         };

@@ -319,7 +319,7 @@ unsafe fn load_enum_values(this: *mut Repr) {
         }
         let col_ndx = (*this).col_ndx;
         let mut parent = ptr::null_mut();
-        let r = spec_get_enumkeys_ref((*this).spec, col_ndx, &mut parent);
+        let r = spec_get_enumkeys_ref(&mut *(*this).spec.cast(), col_ndx, &mut parent);
         vcall_init_from_ref(fresh, r);
         vcall_set_parent(fresh, parent, col_ndx);
     }

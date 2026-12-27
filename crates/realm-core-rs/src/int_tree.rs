@@ -8,7 +8,7 @@
 
 use core::mem::{offset_of, MaybeUninit};
 
-use crate::abi::array::{construct_array_at, ArrayRepr};
+use crate::abi::array::{construct_array_at, Array};
 use crate::abi::layout as L;
 use crate::bplustree::{
     base_create, base_destroy, base_init_from_ref, bptree_int_split_root, n_bp_set_parent, n_get_node_size, n_get_ref,
@@ -54,7 +54,7 @@ const _: () = assert!(offset_of!(TreeRepr, m_leaf_cache) == L::BPlusTreeInt_m_le
 struct LeafRepr {
     node_vptr: *const u8,
     m_tree: *mut TreeRepr,
-    array: ArrayRepr,
+    array: Array,
     payload_vptr: *const u8,
 }
 const _: () = assert!(offset_of!(LeafRepr, node_vptr) == L::BPlusTreeInt_LeafNode_NODE_BASE);

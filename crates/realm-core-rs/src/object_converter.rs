@@ -1641,7 +1641,7 @@ unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, e
     let mut pos = 0usize;
     while pos != end {
         let col_key_src = if pos < column_count(const_table_ref_arrow((&raw const it_table).cast())) {
-            spec_get_key(const_table_ref_arrow((&raw const it_table).cast()).add(L::Table_m_spec), pos)
+            spec_get_key(crate::spec::spec_of(const_table_ref_arrow((&raw const it_table).cast())), pos)
         } else {
             NULL_COL_KEY
         };

@@ -500,14 +500,8 @@ fn default_timestamp(nullable: bool) -> Timestamp {
     Timestamp { seconds: 0, nanoseconds: 0, is_null: nullable }
 }
 /// `Decimal128(realm::null())` or `Decimal128(0)`.
-unsafe fn default_decimal(nullable: bool) -> Decimal128 {
-    let mut d = core::mem::MaybeUninit::<Decimal128>::uninit();
-    if nullable {
-        crate::decimal128::ctor_null_c1(d.as_mut_ptr());
-    } else {
-        crate::decimal128::ctor_int_c1(d.as_mut_ptr(), 0);
-    }
-    d.assume_init()
+fn default_decimal(nullable: bool) -> Decimal128 {
+    if nullable { Decimal128::null() } else { Decimal128::from_int(0) }
 }
 
 /// `Node::init_from_mem(MemRef)` (inline).

@@ -302,7 +302,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 *base.header().add(4) & 0x20 == 0
             } else {
                 let d = array_decimal_get(a.p, i);
-                decimal_is_null((&raw const d).cast())
+                decimal_is_null(&d)
             };
             if null {
                 lit(os, b", null");
@@ -310,7 +310,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
                 lit(os, b", ");
                 let d = array_decimal_get(a.p, i);
                 let mut s = LocalString::with(|p| {
-                    decimal_to_string(p, (&raw const d).cast());
+                    decimal_to_string(p, &d);
                 });
                 std_string(os, &mut s);
             }

@@ -785,7 +785,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_column(this: *const Obj) -> i64 
 #[export_name = "_ZN5realm3Obj15spec_ndx2colkeyEm"]
 pub unsafe extern "C-unwind" fn spec_ndx2colkey(this: *mut Obj, ndx: usize) -> i64 {
     // Table::spec_ndx2colkey (inline): m_spec.get_key(ndx)
-    spec_get_key(table_spec(get_table_arrow(this)), ndx)
+    spec_get_key(crate::spec::spec_of(get_table_arrow(this)), ndx)
 }
 /// `size_t Obj::colkey2spec_ndx(ColKey)`
 #[export_name = "_ZN5realm3Obj15colkey2spec_ndxENS_6ColKeyE"]
@@ -1020,11 +1020,11 @@ pub unsafe extern "C-unwind" fn get_string(this: *const Obj, idx: u32) -> String
     }
     let r = col_ref(this, idx);
     let spec_ndx = leaf_ndx2spec_ndx(tarrow(this), idx);
-    let spec = table_spec(tp(this));
+    let spec = crate::spec::spec_of(tp(this));
     if spec_is_string_enum_type(spec, spec_ndx) {
         let mut buf = LeafBuf::new();
         let leaf = buf.construct(Kind::String, get_alloc(this));
-        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = spec;
+        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = table_spec(tp(this));
         *fld::<usize>(leaf.p, L::ArrayString_m_col_ndx) = spec_ndx;
         crate::array_string::init_from_ref(leaf.p, r);
         crate::array_string::get(leaf.p, (*this).row)
@@ -1457,7 +1457,7 @@ pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
 /// `Mixed(Decimal128)`: null for the null decimal.
 pub(crate) unsafe fn mixed_decimal(d: Decimal128) -> Mixed {
     let dd: Decimal128 = core::mem::transmute(d);
-    if crate::decimal128::is_null(&raw const dd) {
+    if dd.is_null() {
         mixed_null()
     } else {
         Mixed { m_type: MT_DECIMAL, _pad: 0, w: d.w }
@@ -1552,7 +1552,7 @@ unsafe fn do_is_null(this: *const Obj, kind: Kind, idx: u32) -> bool {
         Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::is_null(leaf.p, row),
         Kind::Decimal => {
             let d = crate::array_decimal128::get(leaf.p, row);
-            crate::decimal128::is_null(&raw const d)
+            d.is_null()
         }
         Kind::UuidNull => crate::array_fixed_bytes::uuid::is_null(leaf.p, row),
         _ => false,

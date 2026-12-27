@@ -72,7 +72,7 @@ impl Val {
             Val::Ts(t) => t.is_null,
             Val::Dec(d) => {
                 let dd: Decimal128 = core::mem::transmute(d);
-                crate::decimal128::is_null(&raw const dd)
+                dd.is_null()
             }
             Val::Key(k) => k == NULL_KEY,
             _ => false,
@@ -152,9 +152,7 @@ pub(crate) unsafe fn leaf_set_null(leaf: Leaf, ndx: usize) {
             secs.set(ndx + 1, null);
         }
         Kind::Decimal => {
-            let mut d = core::mem::MaybeUninit::<Decimal128>::uninit();
-            crate::decimal128::ctor_null_c1(d.as_mut_ptr());
-            crate::array_decimal128::set(leaf.p, ndx, d.assume_init());
+            crate::array_decimal128::set(leaf.p, ndx, Decimal128::null());
         }
         Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::null_set_null(leaf.p, ndx),
         Kind::UuidNull => crate::array_fixed_bytes::uuid::null_set_null(leaf.p, ndx),

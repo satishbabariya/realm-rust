@@ -6756,3 +6756,18 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `erase` for every `std::vector` of `Copy` elements.
 - `ClusterColumn::get_list` calls the ported `Lst<String>` constructor, where it had an
   inlined copy.
+
+## Unsafe cleanup: URI, decimal and spec
+
+- The BID library needs its operands aligned to 16 bytes (`BID_UINT128`), which
+  `Decimal128` is not. The first port passed 8-byte aligned locals, which worked by luck of
+  the stack layout. `decimal128.rs` now copies each operand to an aligned `BidUint128`, as
+  the C++ does.
+- `libstdcxx::StdString` has the members that change a string (`append`, `assign`,
+  `reserve`, `move_assign` and so on) as safe methods, with the growth of libstdc++. The
+  `s_*` functions of `serializer.rs` call them.
+- `cxx::with_string` and `to_string::ostringstream_str_of` run a closure with a local
+  `std::string` or stream, so that the object cannot move.
+- `abi::array::Array` has safe methods for a reference to an array. They check the index,
+  which the C++ does not. `ArrayStringShort` and `Spec` are built on it.
+- `Decimal128` compares bits with `==`. `cxx_eq` and `cxx_cmp` are the C++ operators.

@@ -699,7 +699,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
     let mut pos = 0usize;
     while pos != end {
         let ck = if pos < col_count(&ct) {
-            spec_get_key(crate::table_ref::const_table_ref_arrow(&ct).add(L::Table_m_spec), pos)
+            spec_get_key(crate::spec::spec_of(crate::table_ref::const_table_ref_arrow(&ct)), pos)
         } else {
             NULL_COL_KEY
         };

@@ -119,6 +119,16 @@ impl StdStringObj {
     }
 }
 
+/// Runs `f` with a local `std::string` that is a copy of `bytes`.
+pub(crate) fn with_string<R>(bytes: &[u8], f: impl FnOnce(&mut StdString) -> R) -> R {
+    let mut string = StdStringObj::new();
+    // SAFETY: the guard has room for the string, and stays in place.
+    unsafe { string.construct(|string| StdString::construct_from(string.cast(), bytes)) }; // Throws
+    let result = f(string.string()); // Throws
+    string.destroy();
+    result
+}
+
 // `catch (...)` for Rust code.
 //
 // Rust cannot catch a C++ exception (`catch_unwind` aborts on a foreign

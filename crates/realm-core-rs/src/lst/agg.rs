@@ -11,7 +11,6 @@ use crate::bpt::{self, Bpt};
 use crate::collection_parent::elem::{Agg, SumKind, MT_INT};
 use crate::collection_parent::{rd, wr, OptM, M};
 use crate::cxx::{operator_delete, operator_new};
-use core::mem::MaybeUninit;
 
 unsafe fn put(ret: *mut OptM, v: Option<M>) -> *mut OptM {
     ret.write(match v {
@@ -79,11 +78,7 @@ enum SumAcc {
 
 /// `Decimal128()`
 fn dec_zero() -> Decimal128 {
-    let mut d = MaybeUninit::<Decimal128>::uninit();
-    unsafe {
-        crate::decimal128::ctor_default(d.as_mut_ptr());
-        d.assume_init()
-    }
+    Decimal128::new()
 }
 
 fn zero(kind: SumKind) -> SumAcc {

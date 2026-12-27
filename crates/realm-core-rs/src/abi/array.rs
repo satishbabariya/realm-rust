@@ -1,7 +1,7 @@
 //! Access to C++ `realm::Node` / `realm::Array` objects.
 //!
 //! C++ owns these objects, so this module is where raw pointers stop:
-//! - [`ArrayRepr`] gives the object's fields names and types;
+//! - [`Array`] gives the object's fields names and types;
 //! - [`ArrayPtr`] is a handle to one object, with the header-inline members of
 //!   `Node` and `Array` as methods;
 //! - [`ArrayPtr::elements`], [`ArrayPtr::payload_mut`], [`ArrayPtr::header_ref`]
@@ -57,10 +57,15 @@ pub(crate) struct RawPmf {
     pub(crate) adj: isize,
 }
 
-/// `realm::Array`, as laid out by the C++ compiler. Never built or moved as a
-/// value: only used to name fields behind an [`ArrayPtr`].
+/// `realm::Array`, as laid out by the C++ compiler. Never built or moved as a value.
+///
+/// A reference to one is a promise that it is a valid array (see the contracts in the module
+/// docs), with a parent that is null or alive. If it is attached, its node is alive, and
+/// attached to nothing else that is used while the array changes. Every way to get a reference
+/// from a raw pointer is `unsafe` and carries that obligation, so that the methods are safe.
+/// They panic if the array is not attached or an index is out of range.
 #[repr(C)]
-pub(crate) struct ArrayRepr {
+pub struct Array {
     /// The `Node` subobject's vptr.
     vptr: *const u8,
     m_data: *mut u8,
@@ -84,23 +89,23 @@ pub(crate) struct ArrayRepr {
 }
 
 const _: () = {
-    assert!(size_of::<ArrayRepr>() == L::Array_SIZE);
-    assert!(offset_of!(ArrayRepr, m_data) == L::Array_m_data);
-    assert!(offset_of!(ArrayRepr, m_ref) == L::Array_m_ref);
-    assert!(offset_of!(ArrayRepr, m_alloc) == L::Array_m_alloc);
-    assert!(offset_of!(ArrayRepr, m_size) == L::Array_m_size);
-    assert!(offset_of!(ArrayRepr, m_parent) == L::Array_m_parent);
-    assert!(offset_of!(ArrayRepr, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
-    assert!(offset_of!(ArrayRepr, m_missing_parent_update) == L::Array_m_missing_parent_update);
-    assert!(offset_of!(ArrayRepr, parent_vptr) == L::Array_ARRAYPARENT_BASE);
-    assert!(offset_of!(ArrayRepr, m_getter) == L::Array_m_getter);
-    assert!(offset_of!(ArrayRepr, m_vtable) == L::Array_m_vtable);
-    assert!(offset_of!(ArrayRepr, m_lbound) == L::Array_m_lbound);
-    assert!(offset_of!(ArrayRepr, m_ubound) == L::Array_m_ubound);
-    assert!(offset_of!(ArrayRepr, m_width) == L::Array_m_width);
-    assert!(offset_of!(ArrayRepr, m_is_inner_bptree_node) == L::Array_m_is_inner_bptree_node);
-    assert!(offset_of!(ArrayRepr, m_has_refs) == L::Array_m_has_refs);
-    assert!(offset_of!(ArrayRepr, m_context_flag) == L::Array_m_context_flag);
+    assert!(size_of::<Array>() == L::Array_SIZE);
+    assert!(offset_of!(Array, m_data) == L::Array_m_data);
+    assert!(offset_of!(Array, m_ref) == L::Array_m_ref);
+    assert!(offset_of!(Array, m_alloc) == L::Array_m_alloc);
+    assert!(offset_of!(Array, m_size) == L::Array_m_size);
+    assert!(offset_of!(Array, m_parent) == L::Array_m_parent);
+    assert!(offset_of!(Array, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
+    assert!(offset_of!(Array, m_missing_parent_update) == L::Array_m_missing_parent_update);
+    assert!(offset_of!(Array, parent_vptr) == L::Array_ARRAYPARENT_BASE);
+    assert!(offset_of!(Array, m_getter) == L::Array_m_getter);
+    assert!(offset_of!(Array, m_vtable) == L::Array_m_vtable);
+    assert!(offset_of!(Array, m_lbound) == L::Array_m_lbound);
+    assert!(offset_of!(Array, m_ubound) == L::Array_m_ubound);
+    assert!(offset_of!(Array, m_width) == L::Array_m_width);
+    assert!(offset_of!(Array, m_is_inner_bptree_node) == L::Array_m_is_inner_bptree_node);
+    assert!(offset_of!(Array, m_has_refs) == L::Array_m_has_refs);
+    assert!(offset_of!(Array, m_context_flag) == L::Array_m_context_flag);
 };
 
 /// Pointer to the `realm::Array` subobject of some C++ object.
@@ -300,12 +305,92 @@ pub unsafe fn create_static(
     unsafe { crate::array::create(r#type, context_flag as u32, wtype, size, value, alloc) }
 }
 
+impl Array {
+    /// The handle for the `unsafe` operations. It must not be used to change the array.
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> ArrayPtr {
+        ArrayPtr((&raw const *self).cast_mut().cast())
+    }
+
+    /// The handle for the `unsafe` operations.
+    #[inline]
+    pub(crate) fn as_mut_ptr(&mut self) -> ArrayPtr {
+        ArrayPtr((&raw mut *self).cast())
+    }
+
+    /// `m_alloc`.
+    pub(crate) fn allocator(&self) -> *const u8 {
+        self.m_alloc
+    }
+
+    #[inline]
+    pub(crate) fn is_attached(&self) -> bool {
+        !self.m_data.is_null()
+    }
+
+    /// `m_size`. The array must be attached.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        assert!(self.is_attached());
+        self.m_size
+    }
+
+    #[inline]
+    pub(crate) fn elements(&self) -> Elements<'_> {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached, and not changed while it is borrowed.
+        unsafe { self.as_ptr().elements() }
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, ndx: usize) -> i64 {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { self.as_ptr().get(ndx) }
+    }
+
+    /// `get_as_ref`.
+    #[inline]
+    pub(crate) fn get_ref(&self, ndx: usize) -> usize {
+        self.get(ndx) as usize
+    }
+
+    /// `set`. In an array of refs, `value` must be 0, a tagged integer or a valid ref.
+    #[inline]
+    pub(crate) fn set(&mut self, ndx: usize, value: i64) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { self.as_mut_ptr().set(ndx, value) } // Throws
+    }
+
+    /// `insert`. The value is as for [`Self::set`].
+    #[inline]
+    pub(crate) fn insert(&mut self, ndx: usize, value: i64) {
+        assert!(ndx <= self.len());
+        // SAFETY: the array is attached, and `ndx` is not past its end.
+        unsafe { self.as_mut_ptr().insert(ndx, value) } // Throws
+    }
+
+    /// `erase`.
+    #[inline]
+    pub(crate) fn remove(&mut self, ndx: usize) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { self.as_mut_ptr().erase(ndx) } // Throws
+    }
+
+    #[inline]
+    pub(crate) fn detach(&mut self) {
+        self.m_data = ptr::null_mut();
+    }
+}
+
 // Fields. Each accessor goes through the raw place, never through a reference to
 // the whole object: C++ holds pointers to it, and its constructor leaves some
 // fields unset until the array is attached.
 impl ArrayPtr {
     #[inline]
-    fn repr(self) -> *mut ArrayRepr {
+    fn repr(self) -> *mut Array {
         self.0.cast()
     }
 
@@ -1011,7 +1096,7 @@ impl StackArray {
 /// arguments are as for [`StackArray::new`].
 #[inline]
 pub unsafe fn construct_array_at(p: *mut u8, primary_vptr: *const u8, parent_vptr: *const u8, alloc: *const u8) {
-    let a = p.cast::<ArrayRepr>();
+    let a = p.cast::<Array>();
     // SAFETY: the caller guarantees the memory. Zero is a valid value for every
     // field.
     unsafe {

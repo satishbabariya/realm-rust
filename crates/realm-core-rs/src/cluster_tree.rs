@@ -55,7 +55,7 @@ use crate::cluster::{
     iterator_state_init,
 };
 use crate::spec::{
-    is_string_enum_type as spec_is_string_enum_type,
+    is_string_enum_type as spec_is_string_enum_type, spec_of, spec_of_mut,
     upgrade_string_to_enum as spec_upgrade_string_to_enum,
 };
 use crate::table::columns::{
@@ -1761,7 +1761,7 @@ pub unsafe extern "C-unwind" fn tree_nullify_incoming_links(this: *mut u8, key: 
 pub unsafe extern "C-unwind" fn tree_is_string_enum_type(this: *const u8, col_ndx: u32) -> bool {
     let owner = ct_owner(this);
     let spec_ndx = leaf_ndx2spec_ndx(owner, col_ndx);
-    spec_is_string_enum_type(owner.add(TABLE_M_SPEC), spec_ndx)
+    spec_is_string_enum_type(spec_of(owner), spec_ndx)
 }
 
 /// `void ClusterTree::clear(CascadeState&)`
@@ -1870,7 +1870,7 @@ pub unsafe extern "C-unwind" fn tree_enumerate_string_column(this: *mut u8, col_
     let owner = ct_owner(this);
     let spec_ndx = leaf_ndx2spec_ndx(owner, (col_key as u64 & 0xffff) as u32);
     let keys_arr = *fld::<*const u8>(keys_p, L::ArrayString_m_arr);
-    spec_upgrade_string_to_enum(owner.add(TABLE_M_SPEC), spec_ndx, *fld::<usize>(keys_arr, L::Array_m_ref));
+    spec_upgrade_string_to_enum(spec_of_mut(owner), spec_ndx, *fld::<usize>(keys_arr, L::Array_m_ref));
 
     tree_update(this, (&raw mut upg).cast(), upgrade as *const ());
 }

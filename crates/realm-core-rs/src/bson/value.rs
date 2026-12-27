@@ -1476,7 +1476,7 @@ fn bson_eq_ref(x: &Bson, y: &Bson) -> bool {
         // SAFETY: see above.
         T_OBJECT_ID => unsafe { a.object_id == b.object_id },
         // SAFETY: see above; `Decimal128::operator==` reads both values.
-        T_DECIMAL128 => unsafe { crate::decimal128::eq((a as *const Val).cast(), (b as *const Val).cast()) },
+        T_DECIMAL128 => unsafe { crate::decimal128::eq(&*(a as *const Val).cast(), &*(b as *const Val).cast()) },
         T_MAX_KEY | T_MIN_KEY => true,
         // SAFETY: see above.
         T_STRING => unsafe { a.string.as_bytes() == b.string.as_bytes() },

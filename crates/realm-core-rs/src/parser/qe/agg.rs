@@ -246,9 +246,7 @@ impl AggT for EDecimal {
         mixed_decimal(v.w)
     }
     unsafe fn sum_zero() -> Decimal128 {
-        let mut d = Decimal128 { w: [0; 2] };
-        crate::decimal128::ctor_default_c1(&mut d);
-        d
+        Decimal128::new()
     }
     unsafe fn sum_add(s: &mut Decimal128, v: Decimal128) -> bool {
         if Self::valid(v) {

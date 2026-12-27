@@ -23,6 +23,7 @@ use crate::query::q_exec::{count as query_count, find as query_find, find_all as
 use crate::sort_descriptor::{sort_d1 as sort_descriptor_d1, sort_descriptor_copy_c1};
 use crate::spec::{
     get_enumkeys_ref as spec_get_enumkeys_ref, is_string_enum_type as spec_is_string_enum_type,
+    spec_of, spec_of_mut,
 };
 use crate::table_view::table_view_sort;
 use crate::array_string::find_first as array_string_find_first;
@@ -171,7 +172,7 @@ unsafe extern "C-unwind" fn count_decimal_cb(obj: *mut u8, cluster: *const u8) -
     let sz = ArrayPtr(arr).size();
     for i in 0..sz {
         let v = crate::array_decimal128::get(c.leaf, i);
-        if (c.null_value && crate::decimal128::is_null(&v)) || crate::decimal128::eq(&v, (&raw const c.value).cast()) {
+        if (c.null_value && crate::decimal128::is_null(&v)) || crate::decimal128::eq(&v, &c.value) {
             c.cnt += 1;
         }
     }
@@ -182,7 +183,7 @@ unsafe extern "C-unwind" fn count_decimal_cb(obj: *mut u8, cluster: *const u8) -
 pub unsafe extern "C-unwind" fn count_decimal(t: *const u8, col: i64, value: Dec) -> usize {
     let mut buf = LeafBuf::new();
     let leaf = buf.construct(Kind::Decimal, t);
-    let null_value = crate::decimal128::is_null((&raw const value).cast());
+    let null_value = value.is_null();
     let mut c = CountDecimal { leaf: leaf.p, col, value, null_value, cnt: 0 };
     tree_traverse(t.add(CLUSTERS), (&raw mut c).cast(), count_decimal_cb as *const ());
     c.cnt
@@ -367,7 +368,7 @@ impl FindFirst for f64 {
 impl FindFirst for Dec {
     const KIND: Kind = Kind::Decimal;
     fn is_null(&self) -> bool {
-        unsafe { crate::decimal128::is_null((self as *const Dec).cast()) }
+        Dec::is_null(self)
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
         Some(if self.is_null() { MIXED_NULL } else { super::index::mixed_of(11, self.w[0], self.w[1]) })
@@ -807,7 +808,7 @@ pub unsafe extern "C-unwind" fn where_dictionary(ret: *mut u8, t: *const u8, dic
 pub unsafe extern "C-unwind" fn enumerate_string_column(t: *mut u8, col: i64) {
     check_column(t, col);
     let column_ndx = colkey2spec_ndx(t, col);
-    if col_type(col) == COL_TYPE_STRING && col_attrs(col) & ATTR_COLLECTION == 0 && !spec_is_string_enum_type(t.add(SPEC), column_ndx) {
+    if col_type(col) == COL_TYPE_STRING && col_attrs(col) & ATTR_COLLECTION == 0 && !spec_is_string_enum_type(spec_of(t), column_ndx) {
         tree_enumerate_string_column(t.add(CLUSTERS), col);
     }
 }
@@ -815,11 +816,11 @@ pub unsafe extern "C-unwind" fn enumerate_string_column(t: *mut u8, col: i64) {
 /// `size_t Table::get_num_unique_values(ColKey) const`
 #[export_name = "_ZNK5realm5Table21get_num_unique_valuesENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_num_unique_values(t: *const u8, col: i64) -> usize {
-    if !spec_is_string_enum_type(t.add(SPEC), colkey2spec_ndx(t, col)) {
+    if !spec_is_string_enum_type(spec_of(t), colkey2spec_ndx(t, col)) {
         return 0;
     }
     let mut parent = core::ptr::null_mut();
-    let r = spec_get_enumkeys_ref(t.add(SPEC).cast_mut(), colkey2spec_ndx(t, col), &mut parent);
+    let r = spec_get_enumkeys_ref(spec_of_mut(t.cast_mut()), colkey2spec_ndx(t, col), &mut parent);
     let mut tree = super::nullability::StackTree::new();
     super::nullability::construct_tree::<crate::collection_parent::elem::StrE>(&mut tree, t.cast_mut());
     bptree_init_from_ref(tree.p(), r);
@@ -888,7 +889,7 @@ pub unsafe extern "C-unwind" fn find_opposite_column(t: *const u8, col: i64) -> 
     let n = a.size();
     for i in 0..n {
         if a.get(i) == col {
-            return crate::spec::get_key(t.add(SPEC), leaf_ndx2spec_ndx(t, i));
+            return crate::spec::get_key(spec_of(t), leaf_ndx2spec_ndx(t, i));
         }
     }
     COLKEY_NULL

@@ -11,34 +11,63 @@
 //! by value it travels in two integer registers and is returned in
 //! `rax:rdx`, as `#[repr(C)] Decimal128` does.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 mod tables;
 
+use core::cmp::Ordering;
+use core::mem::MaybeUninit;
+
 use crate::abi::decimal::{Bid128, Decimal128, OptBid32, OptBid64};
-use crate::string_data::StringData;
+use crate::libstdcxx::StdString;
+use crate::types::StringData;
 use tables::*;
 
 type Flags = u32; // _IDEC_flags
 
-extern "C" {
-    fn __bid128_add(res: *mut Bid128, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_sub(res: *mut Bid128, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_mul(res: *mut Bid128, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_div(res: *mut Bid128, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_quantize(res: *mut Bid128, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_quiet_equal(res: *mut i32, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_quiet_less(res: *mut i32, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_quiet_greater(res: *mut i32, x: *const Bid128, y: *const Bid128, flags: *mut Flags);
-    fn __bid128_from_string(res: *mut Bid128, s: *const u8, flags: *mut Flags);
-    fn __bid128_to_string(out: *mut u8, x: *const Bid128, flags: *mut Flags);
-    fn __bid128_from_uint64(res: *mut Bid128, x: *const u64);
-    fn __bid128_to_int64_int(res: *mut i64, x: *const Bid128, flags: *mut Flags);
-    fn __bid128_to_bid32(res: *mut u32, x: *const Bid128, flags: *mut Flags);
-    fn __bid128_to_bid64(res: *mut u64, x: *const Bid128, flags: *mut Flags);
-    fn __bid32_to_bid128(res: *mut Bid128, x: *const u32, flags: *mut Flags);
-    fn __bid64_to_bid128(res: *mut Bid128, x: *const u64, flags: *mut Flags);
-    fn frexp(x: f64, exp: *mut i32) -> f64;
+/// `BID_UINT128`, the operand of the BID library. The library relies on its alignment, which
+/// `Decimal128` does not have.
+#[repr(C, align(16))]
+struct BidUint128([u64; 2]);
+
+impl BidUint128 {
+    const ZERO: Self = BidUint128([0; 2]);
+}
+
+impl From<&Decimal128> for BidUint128 {
+    fn from(value: &Decimal128) -> Self {
+        BidUint128(value.w)
+    }
+}
+
+impl From<BidUint128> for Decimal128 {
+    fn from(value: BidUint128) -> Self {
+        Decimal128 { w: value.0 }
+    }
+}
+
+// SAFETY: these are the signatures of the C functions. The safe ones only use their arguments,
+// for the duration of the call, and accept any value.
+unsafe extern "C" {
+    safe fn __bid128_add(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_sub(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_mul(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_div(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_quantize(res: &mut BidUint128, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_quiet_equal(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_quiet_less(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_quiet_greater(res: &mut i32, x: &BidUint128, y: &BidUint128, flags: &mut Flags);
+    fn __bid128_from_string(res: &mut BidUint128, s: *const u8, flags: &mut Flags);
+    fn __bid128_to_string(out: *mut u8, x: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_from_uint64(res: &mut BidUint128, x: &u64);
+    safe fn __bid128_to_int64_int(res: &mut i64, x: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_to_bid32(res: &mut u32, x: &BidUint128, flags: &mut Flags);
+    safe fn __bid128_to_bid64(res: &mut u64, x: &BidUint128, flags: &mut Flags);
+    safe fn __bid32_to_bid128(res: &mut BidUint128, x: &u32, flags: &mut Flags);
+    safe fn __bid64_to_bid128(res: &mut BidUint128, x: &u64, flags: &mut Flags);
+    safe fn frexp(x: f64, exp: &mut i32) -> f64;
     fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
-    fn strlen(s: *const u8) -> usize;
 }
 
 const DECIMAL_EXPONENT_BIAS_128: i32 = 6176;
@@ -46,13 +75,14 @@ const DECIMAL_COEFF_HIGH_BITS: u32 = 49;
 const DECIMAL_EXP_BITS: u32 = 14;
 const DECIMAL_NULL_32: u32 = 0x7c00_00aa;
 const DECIMAL_NULL_64: u64 = 0x7c00_0000_0000_00aa;
-const DECIMAL_NULL_128: Decimal128 = Decimal128 { w: [0xaa, 0x7c00_0000_0000_0000] };
 const MASK_COEFF: u64 = (1u64 << DECIMAL_COEFF_HIGH_BITS) - 1;
 const MASK_EXP: u64 = ((1u64 << DECIMAL_EXP_BITS) - 1) << DECIMAL_COEFF_HIGH_BITS;
 const MASK_SIGN: u64 = 1u64 << (DECIMAL_COEFF_HIGH_BITS + DECIMAL_EXP_BITS);
 const BID_INEXACT_EXCEPTION: u32 = 0x20;
-
-const D0: Decimal128 = Decimal128 { w: [0, 0] };
+/// Set in the high word of any NaN.
+const NAN_BITS: u64 = 0x7c00_0000_0000_0000;
+/// Set in the high word of any infinity or NaN.
+const INFINITY_BITS: u64 = 0x7800_0000_0000_0000;
 
 #[inline(always)]
 fn coefficient_high(d: &Decimal128) -> u64 {
@@ -71,6 +101,7 @@ fn coefficient_low(d: &Decimal128) -> u64 {
 #[inline(always)]
 fn bid_glbround() -> u32 {
     let v: u32;
+    // SAFETY: this only reads the variable, which every thread has.
     unsafe {
         core::arch::asm!(
             "mov {p}, qword ptr [rip + __bid_IDEC_glbround@GOTTPOFF]",
@@ -150,11 +181,10 @@ fn binary64_to_bid128(x: f64, pfpsf: &mut Flags) -> Decimal128 {
     let mut c = [0u64; 2];
     // Unpack the input
     let mut e: i32;
-    let s: i32;
     let mut t: i32;
     c[1] = x.to_bits();
     e = ((c[1] >> 52) & ((1u64 << 11) - 1)) as i32;
-    s = (c[1] >> 63) as i32;
+    let s = (c[1] >> 63) as i32;
     c[1] &= (1u64 << 52) - 1;
     if e == 0 {
         if c[1] == 0 {
@@ -297,531 +327,486 @@ static BID_ROUNDBOUND_128: [[u64; 2]; 20] = {
     ]
 };
 
+// --- the BID library ------------------------------------------------------------
+
+type BinaryOp = extern "C" fn(&mut BidUint128, &BidUint128, &BidUint128, &mut Flags);
+
+/// The result of an operation whose flags are not used.
+fn binary(op: BinaryOp, x: &Decimal128, y: &Decimal128) -> Decimal128 {
+    let mut res = BidUint128::ZERO;
+    op(&mut res, &x.into(), &y.into(), &mut 0);
+    res.into()
+}
+
+type Comparison = extern "C" fn(&mut i32, &BidUint128, &BidUint128, &mut Flags);
+
+fn compares(op: Comparison, x: &Decimal128, y: &Decimal128) -> bool {
+    let mut res = 0;
+    op(&mut res, &x.into(), &y.into(), &mut 0);
+    res != 0
+}
+
+// --- values -----------------------------------------------------------------------
+
+impl Decimal128 {
+    /// `Decimal128()`, which is `Decimal128(0)`.
+    pub fn new() -> Self {
+        Self::from_int(0)
+    }
+
+    /// `Decimal128(null)`.
+    pub const fn null() -> Self {
+        Decimal128 { w: [0xaa, NAN_BITS] }
+    }
+
+    /// `Decimal128(int)`.
+    pub fn from_int(val: i32) -> Self {
+        Self::from_i64(val.into())
+    }
+
+    /// `Decimal128(int64_t)`: sign and magnitude, exponent 0. `INT64_MIN` keeps its bit
+    /// pattern, which is its magnitude.
+    pub fn from_i64(val: i64) -> Self {
+        let sign = if val < 0 { MASK_SIGN } else { 0 };
+        Decimal128 { w: [val.unsigned_abs(), sign | (DECIMAL_EXPONENT_BIAS_128 as u64) << DECIMAL_COEFF_HIGH_BITS] }
+    }
+
+    /// `Decimal128(uint64_t)`.
+    pub fn from_u64(val: u64) -> Self {
+        let mut res = BidUint128::ZERO;
+        __bid128_from_uint64(&mut res, &val);
+        res.into()
+    }
+
+    /// `Decimal128(double, RoundTo)` (ported from MongoDB's Decimal128): converts, then
+    /// quantizes to 7 or 15 significant digits, unless the value already has few enough
+    /// or is infinite or NaN.
+    pub fn from_f64(val: f64, digits7: bool) -> Self {
+        let (digits, largest_coeff) = if digits7 { (7, 9_999_999) } else { (15, 999_999_999_999_999) };
+        let converted = binary64_to_bid128(val, &mut 0);
+        if (coefficient_low(&converted) <= largest_coeff && coefficient_high(&converted) == 0) || !val.is_finite() {
+            return converted;
+        }
+
+        // The base-2 exponent of val (frexp normalizes to [0.5, 1)).
+        let mut base2_exp = 0;
+        frexp(val, &mut base2_exp);
+        base2_exp -= 1;
+
+        // Lower bound of the base-10 exponent; integer division truncates.
+        let mut base10_exp = (base2_exp * 30103) / (100 * 1000);
+        if base2_exp < 0 {
+            base10_exp -= 1;
+        }
+        let quantize = |exponent: i32| {
+            let biased = i64::from(exponent + DECIMAL_EXPONENT_BIAS_128) as u64;
+            binary(__bid128_quantize, &converted, &Decimal128 { w: [1, biased << DECIMAL_COEFF_HIGH_BITS] })
+        };
+        let quantized = quantize(base10_exp - (digits - 1));
+        // If that gives too many digits, the exponent was one too low.
+        if coefficient_low(&quantized) > largest_coeff {
+            return quantize(base10_exp - (digits - 2));
+        }
+        quantized
+    }
+
+    /// `Decimal128(Bid32)`: the 32-bit null maps to the 128-bit null.
+    pub fn from_bid32(val: u32) -> Self {
+        if val == DECIMAL_NULL_32 {
+            return Self::null();
+        }
+        let mut res = BidUint128::ZERO;
+        __bid32_to_bid128(&mut res, &val, &mut 0);
+        res.into()
+    }
+
+    /// `Decimal128(Bid64)`: the 64-bit null maps to the 128-bit null.
+    pub fn from_bid64(val: u64) -> Self {
+        if val == DECIMAL_NULL_64 {
+            return Self::null();
+        }
+        let mut res = BidUint128::ZERO;
+        __bid64_to_bid128(&mut res, &val, &mut 0);
+        res.into()
+    }
+
+    /// The number that is the text at `text`.
+    ///
+    /// # Safety
+    /// `text` must be a C string.
+    pub unsafe fn from_c_str(text: *const u8) -> Self {
+        let mut res = BidUint128::ZERO;
+        // SAFETY: same contract.
+        unsafe { __bid128_from_string(&mut res, text, &mut 0) };
+        res.into()
+    }
+
+    pub fn is_null(&self) -> bool {
+        *self == Self::null()
+    }
+
+    /// Also true for null.
+    pub fn is_nan(&self) -> bool {
+        self.w[1] & NAN_BITS == NAN_BITS
+    }
+
+    /// The coefficient, the exponent and whether the sign is negative.
+    pub fn unpack(&self) -> (Bid128, i32, bool) {
+        let exponent = ((self.w[1] & MASK_EXP) >> DECIMAL_COEFF_HIGH_BITS) as i32 - DECIMAL_EXPONENT_BIAS_128;
+        let coefficient = Decimal128 { w: [coefficient_low(self), coefficient_high(self)] };
+        (coefficient, exponent, self.w[1] & MASK_SIGN != 0)
+    }
+
+    /// `to_int`: the integer part, if the conversion raises no flag.
+    pub fn to_int(&self) -> Option<i64> {
+        let (mut res, mut flags) = (0, 0);
+        __bid128_to_int64_int(&mut res, &self.into(), &mut flags);
+        (flags == 0).then_some(res)
+    }
+
+    /// `to_bid32`: `None` if the conversion raises a flag other than "inexact".
+    pub fn to_bid32(&self) -> Option<u32> {
+        if self.is_null() {
+            return Some(DECIMAL_NULL_32);
+        }
+        let (mut res, mut flags) = (0, 0);
+        __bid128_to_bid32(&mut res, &self.into(), &mut flags);
+        (flags & !BID_INEXACT_EXCEPTION == 0).then_some(res)
+    }
+
+    /// `to_bid64`, as `to_bid32`.
+    pub fn to_bid64(&self) -> Option<u64> {
+        if self.is_null() {
+            return Some(DECIMAL_NULL_64);
+        }
+        let (mut res, mut flags) = (0, 0);
+        __bid128_to_bid64(&mut res, &self.into(), &mut flags);
+        (flags & !BID_INEXACT_EXCEPTION == 0).then_some(res)
+    }
+
+    /// `operator==`: the numbers are equal, or both are NaNs with the same bits. The `==` of
+    /// Rust compares the bits of any value.
+    pub fn cxx_eq(&self, rhs: &Self) -> bool {
+        compares(__bid128_quiet_equal, self, rhs) || (self.is_nan() && self == rhs)
+    }
+
+    /// `compare`: NaNs are first, and ordered by their bits.
+    pub fn cxx_cmp(&self, rhs: &Self) -> Ordering {
+        if compares(__bid128_quiet_less, self, rhs) {
+            return Ordering::Less;
+        }
+        if compares(__bid128_quiet_greater, self, rhs) {
+            return Ordering::Greater;
+        }
+        match (self.is_nan(), rhs.is_nan()) {
+            (false, false) => Ordering::Equal,
+            (true, true) => (self.w[1], self.w[0]).cmp(&(rhs.w[1], rhs.w[0])),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+        }
+    }
+
+    /// The text of `to_string`. If the coefficient needs its high word, the BID library writes
+    /// it. Otherwise the digits get a decimal point and an exponent as needed.
+    ///
+    /// The C++ makes several `std::string`s for it. They are not reproduced, because the text
+    /// is only for query descriptions and logs, never before a file is written.
+    fn to_text(self) -> String {
+        if self.is_null() {
+            return "NULL".into();
+        }
+        let (coefficient, mut exponent, negative) = self.unpack();
+        if coefficient.w[1] != 0 {
+            let mut buffer = [0u8; 64];
+            // SAFETY: the C++ has a buffer of this size too.
+            unsafe { __bid128_to_string(buffer.as_mut_ptr(), &(&self).into(), &mut 0) };
+            return buffer.iter().take_while(|c| **c != 0).map(|c| char::from(*c)).collect();
+        }
+        let sign = if negative { "-" } else { "" };
+        if self.w[1] & INFINITY_BITS == INFINITY_BITS {
+            return format!("{sign}{}", if self.is_nan() { "NaN" } else { "Inf" });
+        }
+        let digits = coefficient.w[0].to_string();
+        let mut digits_before = digits.len();
+        while digits_before > 1 && exponent != 0 {
+            digits_before -= 1;
+            exponent += 1;
+        }
+        let (before, after) = digits.split_at(digits_before);
+        let point = if after.is_empty() { "" } else { "." };
+        let exponent = if exponent == 0 { String::new() } else { format!("E{exponent}") };
+        format!("{sign}{before}{point}{after}{exponent}")
+    }
+}
+
+impl Default for Decimal128 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // --- constructors -------------------------------------------------------------
 
-/// `Decimal128() noexcept : Decimal128(0)`.
-#[export_name = "_ZN5realm10Decimal128C2Ev"]
-pub unsafe extern "C" fn ctor_default(this: *mut Decimal128) {
-    ctor_int(this, 0)
-}
-#[export_name = "_ZN5realm10Decimal128C1Ev"]
-pub unsafe extern "C" fn ctor_default_c1(this: *mut Decimal128) {
-    ctor_default(this)
-}
+/// The complete-object and base-object constructors, which are the same.
+macro_rules! constructor {
+    ($(#[$doc:meta])* $c1:literal, $c2:literal, $name:ident($($arg:ident: $ty:ty),*) $value:expr) => {
+        $(#[$doc])*
+        #[export_name = $c1]
+        pub extern "C" fn $name(this: &mut MaybeUninit<Decimal128>, $($arg: $ty),*) {
+            this.write($value);
+        }
 
-/// `Decimal128(double, RoundTo) noexcept` (ported from MongoDB's Decimal128):
-/// convert, then, unless the value already has few enough digits or is
-/// infinite or NaN, quantize to 7 or 15 significant digits.
-#[export_name = "_ZN5realm10Decimal128C2EdNS0_7RoundToE"]
-pub unsafe extern "C" fn ctor_double(this: *mut Decimal128, val: f64, rounding_precision: i32) {
-    let digits7 = rounding_precision == 0; // RoundTo::Digits7
-    let largest_coeff: u64 = if digits7 { 9999999 } else { 999999999999999 };
-    let mut flags: Flags = 0;
-    let converted_value = binary64_to_bid128(val, &mut flags);
-    *this = converted_value;
-
-    if (coefficient_low(&*this) <= largest_coeff && coefficient_high(&*this) == 0)
-        || val.is_infinite()
-        || val.is_nan()
-    {
-        return;
-    }
-
-    // The base-2 exponent of val (frexp normalizes to [0.5, 1)).
-    let mut base2_exp: i32 = 0;
-    frexp(val, &mut base2_exp);
-    base2_exp -= 1;
-
-    // Lower bound of the base-10 exponent; integer division truncates.
-    let mut base10_exp = (base2_exp * 30103) / (100 * 1000);
-    if base2_exp < 0 {
-        base10_exp -= 1;
-    }
-
-    let mut adjust: i32 = if digits7 { 6 } else { 14 };
-    let q = Decimal128 {
-        w: [1, ((base10_exp - adjust + DECIMAL_EXPONENT_BIAS_128) as i64 as u64) << DECIMAL_COEFF_HIGH_BITS],
+        const _: () = {
+            #[export_name = $c2]
+            extern "C" fn base_object(this: &mut MaybeUninit<Decimal128>, $($arg: $ty),*) {
+                $name(this, $($arg),*)
+            }
+        };
     };
-    let mut quantized = D0;
-    __bid128_quantize(&mut quantized, &converted_value, &q, &mut flags);
-    *this = quantized;
+}
 
-    // If that did not give exactly 15 (or 7) digits, the exponent guess was
-    // one off: quantize once more with base10Exp + 1. The C++ computes this
-    // exponent in uint64_t arithmetic; mirrored.
-    if coefficient_low(&*this) > largest_coeff {
-        adjust -= 1;
-        let e = (base10_exp as i64 as u64)
-            .wrapping_sub(adjust as i64 as u64)
-            .wrapping_add(DECIMAL_EXPONENT_BIAS_128 as u64);
-        let q1 = Decimal128 { w: [1, e << DECIMAL_COEFF_HIGH_BITS] };
-        __bid128_quantize(&mut quantized, &converted_value, &q1, &mut flags);
-        *this = quantized;
+constructor! {
+    /// `Decimal128() noexcept`.
+    "_ZN5realm10Decimal128C1Ev", "_ZN5realm10Decimal128C2Ev",
+    ctor_default() Decimal128::new()
+}
+constructor! {
+    /// `Decimal128(double, RoundTo) noexcept`. `RoundTo::Digits7` is 0.
+    "_ZN5realm10Decimal128C1EdNS0_7RoundToE", "_ZN5realm10Decimal128C2EdNS0_7RoundToE",
+    ctor_double(val: f64, rounding_precision: i32) Decimal128::from_f64(val, rounding_precision == 0)
+}
+constructor! {
+    /// `Decimal128(int) noexcept`.
+    "_ZN5realm10Decimal128C1Ei", "_ZN5realm10Decimal128C2Ei",
+    ctor_int(val: i32) Decimal128::from_int(val)
+}
+constructor! {
+    /// `Decimal128(int64_t) noexcept`.
+    "_ZN5realm10Decimal128C1El", "_ZN5realm10Decimal128C2El",
+    ctor_i64(val: i64) Decimal128::from_i64(val)
+}
+constructor! {
+    /// `Decimal128(uint64_t) noexcept`.
+    "_ZN5realm10Decimal128C1Em", "_ZN5realm10Decimal128C2Em",
+    ctor_u64(val: u64) Decimal128::from_u64(val)
+}
+constructor! {
+    /// `Decimal128(Bid32) noexcept`.
+    "_ZN5realm10Decimal128C1ENS0_5Bid32E", "_ZN5realm10Decimal128C2ENS0_5Bid32E",
+    ctor_bid32(val: u32) Decimal128::from_bid32(val)
+}
+constructor! {
+    /// `Decimal128(Bid64) noexcept`.
+    "_ZN5realm10Decimal128C1ENS0_5Bid64E", "_ZN5realm10Decimal128C2ENS0_5Bid64E",
+    ctor_bid64(val: u64) Decimal128::from_bid64(val)
+}
+constructor! {
+    /// `Decimal128(Bid128 coefficient, int exponent, bool sign) noexcept`. The exponent is
+    /// sign-extended, so a biased exponent below 0 sets the sign too.
+    "_ZN5realm10Decimal128C1ENS0_6Bid128Eib", "_ZN5realm10Decimal128C2ENS0_6Bid128Eib",
+    ctor_parts(coefficient: Bid128, exponent: i32, sign: i32) {
+        let sign = if sign as u8 != 0 { MASK_SIGN } else { 0 };
+        let exponent = i64::from(exponent.wrapping_add(DECIMAL_EXPONENT_BIAS_128)) as u64;
+        Decimal128 { w: [coefficient.w[0], coefficient.w[1] | sign | (exponent << DECIMAL_COEFF_HIGH_BITS)] }
     }
 }
-#[export_name = "_ZN5realm10Decimal128C1EdNS0_7RoundToE"]
-pub unsafe extern "C" fn ctor_double_c1(this: *mut Decimal128, val: f64, rounding_precision: i32) {
-    ctor_double(this, val, rounding_precision)
+constructor! {
+    /// `Decimal128(null) noexcept`. The empty `realm::null` argument takes no register.
+    "_ZN5realm10Decimal128C1ENS_4nullE", "_ZN5realm10Decimal128C2ENS_4nullE",
+    ctor_null() Decimal128::null()
 }
 
-/// `Decimal128(int) noexcept : Decimal128(int64_t(val))`.
-#[export_name = "_ZN5realm10Decimal128C2Ei"]
-pub unsafe extern "C" fn ctor_int(this: *mut Decimal128, val: i32) {
-    ctor_i64(this, val as i64)
-}
-#[export_name = "_ZN5realm10Decimal128C1Ei"]
-pub unsafe extern "C" fn ctor_int_c1(this: *mut Decimal128, val: i32) {
-    ctor_int(this, val)
-}
-
-/// `Decimal128(int64_t) noexcept`: sign and magnitude, exponent 0.
-/// `INT64_MIN` keeps its bit pattern, which is its magnitude.
-#[export_name = "_ZN5realm10Decimal128C2El"]
-pub unsafe extern "C" fn ctor_i64(this: *mut Decimal128, val: i64) {
-    let expon = (DECIMAL_EXPONENT_BIAS_128 as u64) << DECIMAL_COEFF_HIGH_BITS;
-    if val < 0 {
-        (*this).w[1] = expon | MASK_SIGN;
-        (*this).w[0] = if val == i64::MIN { val as u64 } else { (!(val as u64)).wrapping_add(1) };
-    } else {
-        (*this).w[1] = expon;
-        (*this).w[0] = val as u64;
-    }
-}
-#[export_name = "_ZN5realm10Decimal128C1El"]
-pub unsafe extern "C" fn ctor_i64_c1(this: *mut Decimal128, val: i64) {
-    ctor_i64(this, val)
-}
-
-/// `Decimal128(uint64_t) noexcept`: `bid128_from_uint64`.
-#[export_name = "_ZN5realm10Decimal128C2Em"]
-pub unsafe extern "C" fn ctor_u64(this: *mut Decimal128, val: u64) {
-    let mut expanded = D0;
-    __bid128_from_uint64(&mut expanded, &val);
-    *this = expanded;
-}
-#[export_name = "_ZN5realm10Decimal128C1Em"]
-pub unsafe extern "C" fn ctor_u64_c1(this: *mut Decimal128, val: u64) {
-    ctor_u64(this, val)
-}
-
-/// `Decimal128(Bid32) noexcept`: the 32-bit null maps to the 128-bit null.
-#[export_name = "_ZN5realm10Decimal128C2ENS0_5Bid32E"]
-pub unsafe extern "C" fn ctor_bid32(this: *mut Decimal128, val: u32) {
-    if val == DECIMAL_NULL_32 {
-        *this = DECIMAL_NULL_128;
-        return;
-    }
-    let mut flags: Flags = 0;
-    let mut tmp = D0;
-    __bid32_to_bid128(&mut tmp, &val, &mut flags);
-    *this = tmp;
-}
-#[export_name = "_ZN5realm10Decimal128C1ENS0_5Bid32E"]
-pub unsafe extern "C" fn ctor_bid32_c1(this: *mut Decimal128, val: u32) {
-    ctor_bid32(this, val)
-}
-
-/// `Decimal128(Bid64) noexcept`: the 64-bit null maps to the 128-bit null.
-#[export_name = "_ZN5realm10Decimal128C2ENS0_5Bid64E"]
-pub unsafe extern "C" fn ctor_bid64(this: *mut Decimal128, val: u64) {
-    if val == DECIMAL_NULL_64 {
-        *this = DECIMAL_NULL_128;
-        return;
-    }
-    let mut flags: Flags = 0;
-    let mut tmp = D0;
-    __bid64_to_bid128(&mut tmp, &val, &mut flags);
-    *this = tmp;
-}
-#[export_name = "_ZN5realm10Decimal128C1ENS0_5Bid64E"]
-pub unsafe extern "C" fn ctor_bid64_c1(this: *mut Decimal128, val: u64) {
-    ctor_bid64(this, val)
-}
-
-/// `Decimal128(Bid128 coefficient, int exponent, bool sign) noexcept`.
-/// The exponent is widened through `uint64_t`, as in the C++.
-#[export_name = "_ZN5realm10Decimal128C2ENS0_6Bid128Eib"]
-pub unsafe extern "C" fn ctor_parts(this: *mut Decimal128, coefficient: Bid128, exponent: i32, sign: i32) {
-    let sign = sign as u8 != 0; // bool arrives in the low byte
-    let sign_x = if sign { MASK_SIGN } else { 0 };
-    *this = coefficient;
-    let tmp = (exponent.wrapping_add(DECIMAL_EXPONENT_BIAS_128)) as i64 as u64;
-    (*this).w[1] |= sign_x | (tmp << DECIMAL_COEFF_HIGH_BITS);
-}
-#[export_name = "_ZN5realm10Decimal128C1ENS0_6Bid128Eib"]
-pub unsafe extern "C" fn ctor_parts_c1(this: *mut Decimal128, coefficient: Bid128, exponent: i32, sign: i32) {
-    ctor_parts(this, coefficient, exponent, sign)
-}
-
-/// `Decimal128(StringData) noexcept`: `bid128_from_string` on the data
-/// pointer (the string must be NUL-terminated, as for the C++).
-#[export_name = "_ZN5realm10Decimal128C2ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_string(this: *mut Decimal128, init: StringData) {
-    let mut flags: Flags = 0;
-    let mut tmp = D0;
-    __bid128_from_string(&mut tmp, init.data, &mut flags);
-    *this = tmp;
-}
+/// `Decimal128(StringData) noexcept`.
+///
+/// # Safety
+/// `init` must be a C string: its size is not used.
 #[export_name = "_ZN5realm10Decimal128C1ENS_10StringDataE"]
-pub unsafe extern "C" fn ctor_string_c1(this: *mut Decimal128, init: StringData) {
-    ctor_string(this, init)
+pub unsafe extern "C" fn ctor_string(this: &mut MaybeUninit<Decimal128>, init: StringData) {
+    // SAFETY: same contract.
+    this.write(unsafe { Decimal128::from_c_str(init.data) });
 }
 
-/// `Decimal128(null) noexcept`. The empty `realm::null` argument takes no
-/// register.
-#[export_name = "_ZN5realm10Decimal128C2ENS_4nullE"]
-pub unsafe extern "C" fn ctor_null(this: *mut Decimal128) {
-    (*this).w[0] = 0xaa;
-    (*this).w[1] = 0x7c00_0000_0000_0000;
-}
-#[export_name = "_ZN5realm10Decimal128C1ENS_4nullE"]
-pub unsafe extern "C" fn ctor_null_c1(this: *mut Decimal128) {
-    ctor_null(this)
+/// Base-object constructor: identical.
+///
+/// # Safety
+/// As for [`ctor_string`].
+#[export_name = "_ZN5realm10Decimal128C2ENS_10StringDataE"]
+pub unsafe extern "C" fn ctor_string_c2(this: &mut MaybeUninit<Decimal128>, init: StringData) {
+    // SAFETY: same contract.
+    unsafe { ctor_string(this, init) }
 }
 
-/// `static Decimal128 nan(const char* init) noexcept`: a quiet NaN whose
-/// payload is `strtol(init, nullptr, 10)`.
+/// `static Decimal128 nan(const char* init) noexcept`: a quiet NaN whose payload is
+/// `strtol(init, nullptr, 10)`.
+///
+/// # Safety
+/// `init` must be a C string.
 #[export_name = "_ZN5realm10Decimal1283nanEPKc"]
 pub unsafe extern "C" fn nan(init: *const u8) -> Decimal128 {
-    Decimal128 { w: [strtol(init, core::ptr::null_mut(), 10) as u64, 0x7c00_0000_0000_0000] }
+    // SAFETY: same contract.
+    Decimal128 { w: [unsafe { strtol(init, core::ptr::null_mut(), 10) } as u64, NAN_BITS] }
 }
 
 // --- queries ------------------------------------------------------------------
 
 #[export_name = "_ZNK5realm10Decimal1287is_nullEv"]
-pub unsafe extern "C" fn is_null(this: *const Decimal128) -> bool {
-    (*this).w[0] == 0xaa && (*this).w[1] == 0x7c00_0000_0000_0000
+pub extern "C" fn is_null(this: &Decimal128) -> bool {
+    this.is_null()
 }
 
 #[export_name = "_ZNK5realm10Decimal1286is_nanEv"]
-pub unsafe extern "C" fn is_nan(this: *const Decimal128) -> bool {
-    ((*this).w[1] & 0x7c00_0000_0000_0000) == 0x7c00_0000_0000_0000
+pub extern "C" fn is_nan(this: &Decimal128) -> bool {
+    this.is_nan()
 }
 
-/// `bool to_int(int64_t&) const noexcept`: truncating conversion, accepted
-/// only when no flag was raised.
+/// `bool to_int(int64_t&) const noexcept`.
 #[export_name = "_ZNK5realm10Decimal1286to_intERl"]
-pub unsafe extern "C" fn to_int(this: *const Decimal128, i: *mut i64) -> bool {
-    let mut res: i64 = 0;
-    let mut flags: Flags = 0;
-    let x = *this;
-    __bid128_to_int64_int(&mut res, &x, &mut flags);
-    if flags == 0 {
-        *i = res;
-        return true;
-    }
-    false
+pub extern "C" fn to_int(this: &Decimal128, i: &mut MaybeUninit<i64>) -> bool {
+    this.to_int().map(|res| i.write(res)).is_some()
 }
 
-/// `operator==`: nulls are equal, then BID quiet equality, then NaNs compare
-/// by their bits.
 #[export_name = "_ZNK5realm10Decimal128eqERKS0_"]
-pub unsafe extern "C" fn eq(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    if is_null(this) && is_null(rhs) {
-        return true;
-    }
-    let mut flags: Flags = 0;
-    let mut ret: i32 = 0;
-    let l = *this;
-    let r = *rhs;
-    __bid128_quiet_equal(&mut ret, &l, &r, &mut flags);
-    if ret != 0 {
-        return true;
-    }
-    if is_nan(this) && is_nan(rhs) {
-        return (*this).w[1] == (*rhs).w[1] && (*this).w[0] == (*rhs).w[0];
-    }
-    false
+pub extern "C" fn eq(this: &Decimal128, rhs: &Decimal128) -> bool {
+    this.cxx_eq(rhs)
 }
 
 #[export_name = "_ZNK5realm10Decimal128neERKS0_"]
-pub unsafe extern "C" fn ne(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    !eq(this, rhs)
+pub extern "C" fn ne(this: &Decimal128, rhs: &Decimal128) -> bool {
+    !this.cxx_eq(rhs)
 }
 
-/// `int compare(const Decimal128&) const noexcept`: BID order, with NaNs
-/// first and ordered among themselves by their bits.
+/// `int compare(const Decimal128&) const noexcept`.
 #[export_name = "_ZNK5realm10Decimal1287compareERKS0_"]
-pub unsafe extern "C" fn compare(this: *const Decimal128, rhs: *const Decimal128) -> i32 {
-    let mut flags: Flags = 0;
-    let mut ret: i32 = 0;
-    let l = *this;
-    let r = *rhs;
-    __bid128_quiet_less(&mut ret, &l, &r, &mut flags);
-    if ret != 0 {
-        return -1;
-    }
-    __bid128_quiet_greater(&mut ret, &l, &r, &mut flags);
-    if ret != 0 {
-        return 1;
-    }
-    let lhs_is_nan = is_nan(this);
-    let rhs_is_nan = is_nan(rhs);
-    if !lhs_is_nan && !rhs_is_nan {
-        return 0;
-    }
-    if lhs_is_nan && rhs_is_nan {
-        let (a, b) = (&*this, &*rhs);
-        if a.w[1] == b.w[1] {
-            return if a.w[0] == b.w[0] {
-                0
-            } else if a.w[0] < b.w[0] {
-                -1
-            } else {
-                1
-            };
-        }
-        return if a.w[1] < b.w[1] { -1 } else { 1 };
-    }
-    if lhs_is_nan {
-        -1
-    } else {
-        1
-    }
+pub extern "C" fn compare(this: &Decimal128, rhs: &Decimal128) -> i32 {
+    this.cxx_cmp(rhs) as i32
 }
 
 #[export_name = "_ZNK5realm10Decimal128ltERKS0_"]
-pub unsafe extern "C" fn lt(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    compare(this, rhs) < 0
+pub extern "C" fn lt(this: &Decimal128, rhs: &Decimal128) -> bool {
+    this.cxx_cmp(rhs).is_lt()
 }
+
 #[export_name = "_ZNK5realm10Decimal128gtERKS0_"]
-pub unsafe extern "C" fn gt(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    compare(this, rhs) > 0
+pub extern "C" fn gt(this: &Decimal128, rhs: &Decimal128) -> bool {
+    this.cxx_cmp(rhs).is_gt()
 }
+
 #[export_name = "_ZNK5realm10Decimal128leERKS0_"]
-pub unsafe extern "C" fn le(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    compare(this, rhs) <= 0
+pub extern "C" fn le(this: &Decimal128, rhs: &Decimal128) -> bool {
+    this.cxx_cmp(rhs).is_le()
 }
+
 #[export_name = "_ZNK5realm10Decimal128geERKS0_"]
-pub unsafe extern "C" fn ge(this: *const Decimal128, rhs: *const Decimal128) -> bool {
-    compare(this, rhs) >= 0
+pub extern "C" fn ge(this: &Decimal128, rhs: &Decimal128) -> bool {
+    this.cxx_cmp(rhs).is_ge()
 }
 
 // --- arithmetic ---------------------------------------------------------------
 
-unsafe fn do_multiply(x: Decimal128, mul: Decimal128) -> Decimal128 {
-    let mut flags: Flags = 0;
-    let mut res = D0;
-    __bid128_mul(&mut res, &x, &mul, &mut flags);
-    res
-}
-
-unsafe fn do_divide(x: Decimal128, div: Decimal128) -> Decimal128 {
-    let mut flags: Flags = 0;
-    let mut res = D0;
-    __bid128_div(&mut res, &x, &div, &mut flags);
-    res
-}
-
-unsafe fn from_i64(v: i64) -> Decimal128 {
-    let mut d = D0;
-    ctor_i64(&mut d, v);
-    d
-}
-
-unsafe fn from_u64(v: u64) -> Decimal128 {
-    let mut d = D0;
-    ctor_u64(&mut d, v);
-    d
-}
-
 #[export_name = "_ZNK5realm10Decimal128mlEl"]
-pub unsafe extern "C" fn mul_i64(this: *const Decimal128, mul: i64) -> Decimal128 {
-    do_multiply(*this, from_i64(mul))
+pub extern "C" fn mul_i64(this: &Decimal128, mul: i64) -> Decimal128 {
+    mul_dec(this, Decimal128::from_i64(mul))
 }
+
 #[export_name = "_ZNK5realm10Decimal128mlEm"]
-pub unsafe extern "C" fn mul_usize(this: *const Decimal128, mul: usize) -> Decimal128 {
-    do_multiply(*this, from_u64(mul as u64))
+pub extern "C" fn mul_usize(this: &Decimal128, mul: usize) -> Decimal128 {
+    mul_dec(this, Decimal128::from_u64(mul as u64))
 }
+
 #[export_name = "_ZNK5realm10Decimal128mlEi"]
-pub unsafe extern "C" fn mul_int(this: *const Decimal128, mul: i32) -> Decimal128 {
-    do_multiply(*this, from_i64(mul as i64))
+pub extern "C" fn mul_int(this: &Decimal128, mul: i32) -> Decimal128 {
+    mul_dec(this, Decimal128::from_int(mul))
 }
+
 #[export_name = "_ZNK5realm10Decimal128mlES0_"]
-pub unsafe extern "C" fn mul_dec(this: *const Decimal128, mul: Decimal128) -> Decimal128 {
-    do_multiply(*this, mul)
+pub extern "C" fn mul_dec(this: &Decimal128, mul: Decimal128) -> Decimal128 {
+    binary(__bid128_mul, this, &mul)
 }
 
 #[export_name = "_ZNK5realm10Decimal128dvEl"]
-pub unsafe extern "C" fn div_i64(this: *const Decimal128, div: i64) -> Decimal128 {
-    do_divide(*this, from_i64(div))
+pub extern "C" fn div_i64(this: &Decimal128, div: i64) -> Decimal128 {
+    div_dec(this, Decimal128::from_i64(div))
 }
+
 #[export_name = "_ZNK5realm10Decimal128dvEm"]
-pub unsafe extern "C" fn div_usize(this: *const Decimal128, div: usize) -> Decimal128 {
-    do_divide(*this, from_u64(div as u64))
+pub extern "C" fn div_usize(this: &Decimal128, div: usize) -> Decimal128 {
+    div_dec(this, Decimal128::from_u64(div as u64))
 }
+
 #[export_name = "_ZNK5realm10Decimal128dvEi"]
-pub unsafe extern "C" fn div_int(this: *const Decimal128, div: i32) -> Decimal128 {
-    do_divide(*this, from_i64(div as i64))
+pub extern "C" fn div_int(this: &Decimal128, div: i32) -> Decimal128 {
+    div_dec(this, Decimal128::from_int(div))
 }
+
 #[export_name = "_ZNK5realm10Decimal128dvES0_"]
-pub unsafe extern "C" fn div_dec(this: *const Decimal128, div: Decimal128) -> Decimal128 {
-    do_divide(*this, div)
+pub extern "C" fn div_dec(this: &Decimal128, div: Decimal128) -> Decimal128 {
+    binary(__bid128_div, this, &div)
 }
 
 #[export_name = "_ZN5realm10Decimal128pLES0_"]
-pub unsafe extern "C" fn add_assign(this: *mut Decimal128, rhs: Decimal128) -> *mut Decimal128 {
-    let mut flags: Flags = 0;
-    let x = *this;
-    let mut res = D0;
-    __bid128_add(&mut res, &x, &rhs, &mut flags);
-    *this = res;
+pub extern "C" fn add_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
+    *this = binary(__bid128_add, this, &rhs);
     this
 }
 
 #[export_name = "_ZN5realm10Decimal128mIES0_"]
-pub unsafe extern "C" fn sub_assign(this: *mut Decimal128, rhs: Decimal128) -> *mut Decimal128 {
-    let mut flags: Flags = 0;
-    let x = *this;
-    let mut res = D0;
-    __bid128_sub(&mut res, &x, &rhs, &mut flags);
-    *this = res;
+pub extern "C" fn sub_assign(this: &mut Decimal128, rhs: Decimal128) -> &mut Decimal128 {
+    *this = binary(__bid128_sub, this, &rhs);
     this
 }
 
 // --- strings ------------------------------------------------------------------
 
-/// `static bool is_valid_str(StringData) noexcept`: parses to something
-/// other than NaN.
+/// `static bool is_valid_str(StringData) noexcept`: parses to something other than NaN.
+///
+/// # Safety
+/// As for [`ctor_string`].
 #[export_name = "_ZN5realm10Decimal12812is_valid_strENS_10StringDataE"]
 pub unsafe extern "C" fn is_valid_str(str: StringData) -> bool {
-    let mut flags: Flags = 0;
-    let mut tmp = D0;
-    __bid128_from_string(&mut tmp, str.data, &mut flags);
-    (tmp.w[1] & 0x7c00_0000_0000_0000) != 0x7c00_0000_0000_0000
+    // SAFETY: same contract.
+    !unsafe { Decimal128::from_c_str(str.data) }.is_nan()
 }
 
-/// `util::to_string(T)`: `Printable(value).str()`. `kind` is the Printable
-/// type tag (Int or Uint); the value goes in the union at offset 8.
-unsafe fn util_to_string(kind: i32, value: u64) -> Vec<u8> {
-    use crate::abi::layout as L;
-    let mut printable = [0u64; 3];
-    let p = printable.as_mut_ptr().cast::<u8>();
-    (p.add(L::Printable_m_type) as *mut i32).write(kind);
-    (p.add(L::Printable_m_uint) as *mut u64).write(value);
-    let mut s = crate::cxx::StdStringObj::new();
-    let sp = s.ptr();
-    crate::to_string::printable_str(sp, p.cast());
-    s.constructed(|q| unsafe { crate::unicode::std_string_dispose(q) });
-    let data = *(sp as *const *const u8);
-    let len = *(sp.add(8) as *const usize);
-    let v = core::slice::from_raw_parts(data, len).to_vec();
-    s.destroy();
-    v
-}
-
-/// `std::string to_string() const noexcept`. A coefficient that needs the
-/// high word goes through `bid128_to_string`; otherwise the digits are laid
-/// out with an optional decimal point and `E` exponent, as the C++ does.
+/// `std::string to_string() const noexcept`.
 ///
-/// The text is built in Rust and copied into the returned string once, so
-/// the intermediate `std::string`s of the C++ (and their heap traffic) are
-/// not reproduced; this runs only for query descriptions and logging, never
-/// before a file is written.
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
-pub unsafe extern "C" fn to_string(ret: *mut u8, this: *const Decimal128) -> *mut u8 {
-    let text = to_string_bytes(this);
-    crate::unicode::std_string_from_bytes(ret, &text);
-    ret
-}
-
-unsafe fn to_string_bytes(this: *const Decimal128) -> Vec<u8> {
-    use crate::abi::layout as L;
-    if is_null(this) {
-        return b"NULL".to_vec();
-    }
-    let mut coefficient = D0;
-    let mut exponen: i32 = 0;
-    let mut sign = false;
-    unpack(this, &mut coefficient, &mut exponen, &mut sign);
-    if coefficient.w[1] != 0 {
-        let mut buffer = [0u8; 64];
-        let mut flags: Flags = 0;
-        let x = *this;
-        __bid128_to_string(buffer.as_mut_ptr(), &x, &mut flags);
-        let n = strlen(buffer.as_ptr());
-        return buffer[..n].to_vec();
-    }
-
-    let mut ret = Vec::new();
-    if sign {
-        ret.push(b'-');
-    }
-    // NaN or infinity
-    let w1 = (*this).w[1];
-    if (w1 & 0x7800_0000_0000_0000) == 0x7800_0000_0000_0000 {
-        if (w1 & 0x7c00_0000_0000_0000) == 0x7c00_0000_0000_0000 {
-            ret.extend_from_slice(b"NaN");
-        } else {
-            ret.extend_from_slice(b"Inf");
-        }
-        return ret;
-    }
-
-    let digits = util_to_string(L::Printable_Type_Uint, coefficient.w[0]);
-    let mut digits_before = digits.len();
-    while digits_before > 1 && exponen != 0 {
-        digits_before -= 1;
-        exponen += 1;
-    }
-    ret.extend_from_slice(&digits[..digits_before]);
-    if digits_before < digits.len() {
-        ret.push(b'.');
-        ret.extend_from_slice(&digits[digits_before..]);
-    }
-    if exponen != 0 {
-        ret.push(b'E');
-        ret.extend_from_slice(&util_to_string(L::Printable_Type_Int, exponen as i64 as u64));
-    }
+pub unsafe extern "C" fn to_string(ret: *mut u8, this: &Decimal128) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret.cast(), this.to_text().as_bytes()) };
     ret
 }
 
 // --- narrowing and unpacking --------------------------------------------------
 
-/// `std::optional<Bid32> to_bid32() const noexcept`: empty when the
-/// conversion raised anything but inexact. The payload of an empty optional
-/// is indeterminate in the C++ (stack bytes); it is 0 here.
+/// `std::optional<Bid32> to_bid32() const noexcept`. The payload of an empty optional is
+/// indeterminate in the C++; it is 0 here.
 #[export_name = "_ZNK5realm10Decimal1288to_bid32Ev"]
-pub unsafe extern "C" fn to_bid32(this: *const Decimal128) -> OptBid32 {
-    if is_null(this) {
-        return OptBid32 { u: DECIMAL_NULL_32, engaged: true };
-    }
-    let mut flags: Flags = 0;
-    let mut buffer: u32 = 0;
-    let tmp = *this;
-    __bid128_to_bid32(&mut buffer, &tmp, &mut flags);
-    if flags & !BID_INEXACT_EXCEPTION != 0 {
-        return OptBid32 { u: 0, engaged: false };
-    }
-    OptBid32 { u: buffer, engaged: true }
+pub extern "C" fn to_bid32(this: &Decimal128) -> OptBid32 {
+    let res = this.to_bid32();
+    OptBid32 { u: res.unwrap_or(0), engaged: res.is_some() }
 }
 
 /// `std::optional<Bid64> to_bid64() const noexcept`, as `to_bid32`.
 #[export_name = "_ZNK5realm10Decimal1288to_bid64Ev"]
-pub unsafe extern "C" fn to_bid64(this: *const Decimal128) -> OptBid64 {
-    if is_null(this) {
-        return OptBid64 { w: DECIMAL_NULL_64, engaged: true };
-    }
-    let mut flags: Flags = 0;
-    let mut buffer: u64 = 0;
-    let tmp = *this;
-    __bid128_to_bid64(&mut buffer, &tmp, &mut flags);
-    if flags & !BID_INEXACT_EXCEPTION != 0 {
-        return OptBid64 { w: 0, engaged: false };
-    }
-    OptBid64 { w: buffer, engaged: true }
+pub extern "C" fn to_bid64(this: &Decimal128) -> OptBid64 {
+    let res = this.to_bid64();
+    OptBid64 { w: res.unwrap_or(0), engaged: res.is_some() }
 }
 
 /// `void unpack(Bid128& coefficient, int& exponent, bool& sign) const noexcept`.
 #[export_name = "_ZNK5realm10Decimal1286unpackERNS0_6Bid128ERiRb"]
-pub unsafe extern "C" fn unpack(this: *const Decimal128, coefficient: *mut Bid128, exponent: *mut i32, sign: *mut bool) {
-    let d = &*this;
-    *sign = (d.w[1] & MASK_SIGN) != 0;
-    let mut exp = (d.w[1] & MASK_EXP) as i64;
-    exp >>= DECIMAL_COEFF_HIGH_BITS;
-    *exponent = (exp as i32).wrapping_sub(DECIMAL_EXPONENT_BIAS_128);
-    (*coefficient).w[0] = coefficient_low(d);
-    (*coefficient).w[1] = coefficient_high(d);
+pub extern "C" fn unpack(
+    this: &Decimal128,
+    coefficient: &mut MaybeUninit<Bid128>,
+    exponent: &mut MaybeUninit<i32>,
+    sign: &mut MaybeUninit<bool>,
+) {
+    let parts = this.unpack();
+    coefficient.write(parts.0);
+    exponent.write(parts.1);
+    sign.write(parts.2);
 }
 
 /// `bool operator==(Decimal128::Bid32, Decimal128::Bid32) noexcept`: equal

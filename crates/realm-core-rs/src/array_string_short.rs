@@ -19,7 +19,7 @@
 
 use core::{iter, slice};
 
-use crate::abi::array::{ArrayPtr, HEADER_SIZE};
+use crate::abi::array::{Array, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
 use crate::short_string::{block_width, decode, encode, widen};
@@ -40,6 +40,50 @@ impl StringView {
     pub unsafe fn as_bytes<'a>(self) -> &'a [u8] {
         // SAFETY: the pointer is not null; the rest is the caller's guarantee.
         if self.data.is_null() { &[] } else { unsafe { slice::from_raw_parts(self.data, self.len) } }
+    }
+}
+
+/// A C++ `ArrayStringShort`. A reference to one makes the promises of [`Array`], and that the
+/// width is that of the class. The methods panic as those of `Array`.
+#[repr(transparent)]
+pub struct ArrayStringShort(pub(crate) Array);
+
+impl ArrayStringShort {
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// A string points into the array, or to a static "".
+    pub(crate) fn get(&self, ndx: usize) -> Option<&[u8]> {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element, and is not changed while it is
+        // borrowed.
+        unsafe { ShortStrings(self.0.as_ptr()).get(ndx) }
+    }
+
+    /// `find_first(value)`, in the whole array.
+    pub(crate) fn find_first(&self, value: StringData) -> Option<usize> {
+        assert!(self.0.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { ShortStrings(self.0.as_ptr()).find(value, 0, NPOS) }
+    }
+
+    pub(crate) fn insert(&mut self, ndx: usize, value: StringData) {
+        assert!(ndx <= self.len());
+        // SAFETY: the array is attached, and `ndx` is not past its end.
+        unsafe { insert(self.0.as_mut_ptr().0, ndx, value) } // Throws
+    }
+
+    /// `erase`.
+    pub(crate) fn remove(&mut self, ndx: usize) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { erase(self.0.as_mut_ptr().0, ndx) } // Throws
+    }
+
+    /// `compare_string`: whether the strings are the same.
+    pub(crate) fn has_same_strings(&self, other: &Self) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|i| self.get(i) == other.get(i))
     }
 }
 

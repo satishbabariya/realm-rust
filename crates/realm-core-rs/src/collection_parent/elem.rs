@@ -104,7 +104,7 @@ impl M {
     }
     /// `Mixed(Decimal128)`
     pub(crate) fn dec(v: Decimal128) -> M {
-        if unsafe { crate::decimal128::is_null(&v) } {
+        if crate::decimal128::is_null(&v) {
             M::NULL
         } else {
             M::with(MT_DECIMAL, v)
@@ -427,7 +427,7 @@ fn f64_ok(v: f64) -> bool {
     v.to_bits() != NULL_DOUBLE && !v.is_nan()
 }
 fn dec_ok(v: &Decimal128) -> bool {
-    unsafe { !crate::decimal128::is_null(v) && !crate::decimal128::is_nan(v) }
+    !crate::decimal128::is_null(v) && !crate::decimal128::is_nan(v)
 }
 fn link_bool(l: &Link) -> bool {
     l.table != crate::abi::layout::TableKey_null_value && l.key != crate::abi::layout::ObjKey_null_value
@@ -456,7 +456,7 @@ impl Agg {
             (Agg::I(a), Agg::I(b)) => a < b,
             (Agg::F(a), Agg::F(b)) => a < b,
             (Agg::D(a), Agg::D(b)) => a < b,
-            (Agg::Dec(a), Agg::Dec(b)) => unsafe { crate::decimal128::lt(a, b) },
+            (Agg::Dec(a), Agg::Dec(b)) => crate::decimal128::lt(a, b),
             (Agg::T(a), Agg::T(b)) => ts_lt(a, b),
             (Agg::M(a), Agg::M(b)) => mixed_cmp(a, b) < 0,
             _ => false,
@@ -468,7 +468,7 @@ impl Agg {
             (Agg::I(a), Agg::I(b)) => a > b,
             (Agg::F(a), Agg::F(b)) => a > b,
             (Agg::D(a), Agg::D(b)) => a > b,
-            (Agg::Dec(a), Agg::Dec(b)) => unsafe { crate::decimal128::gt(a, b) },
+            (Agg::Dec(a), Agg::Dec(b)) => crate::decimal128::gt(a, b),
             (Agg::T(a), Agg::T(b)) => ts_gt(a, b),
             (Agg::M(a), Agg::M(b)) => mixed_cmp(a, b) > 0,
             _ => false,
@@ -773,25 +773,17 @@ impl Elem for Dec {
         ins_dec as *const u8
     }
     fn is_null(v: &Decimal128) -> bool {
-        unsafe { crate::decimal128::is_null(v) }
+        crate::decimal128::is_null(v)
     }
     fn eq(a: &Decimal128, b: &Decimal128) -> bool {
-        unsafe { crate::decimal128::eq(a, b) }
+        crate::decimal128::eq(a, b)
     }
     fn lt(a: &Decimal128, b: &Decimal128) -> bool {
-        unsafe { crate::decimal128::lt(a, b) }
+        crate::decimal128::lt(a, b)
     }
     fn default_value(nullable: bool) -> Decimal128 {
         // `nullable ? Decimal128(realm::null()) : Decimal128(0)`
-        let mut d = core::mem::MaybeUninit::<Decimal128>::uninit();
-        unsafe {
-            if nullable {
-                crate::decimal128::ctor_null(d.as_mut_ptr());
-            } else {
-                crate::decimal128::ctor_int(d.as_mut_ptr(), 0);
-            }
-            d.assume_init()
-        }
+        if nullable { Decimal128::null() } else { Decimal128::from_int(0) }
     }
     fn to_mixed(v: Decimal128) -> M {
         M::dec(v)
@@ -1306,7 +1298,7 @@ impl Elem for MixE {
         if v.m_type == 0 {
             return None;
         }
-        if v.m_type == MT_DECIMAL && unsafe { crate::decimal128::is_nan(v.w.as_ptr().cast()) } {
+        if v.m_type == MT_DECIMAL && (Decimal128 { w: v.w }).is_nan() {
             return None;
         }
         Some(Agg::M(*v))

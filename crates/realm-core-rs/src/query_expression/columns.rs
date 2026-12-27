@@ -13,7 +13,7 @@ use crate::cluster::cluster_init_leaf;
 use crate::collection::get_collection_size_from_ref;
 use crate::collection_parent::{ostream_path, ostream_path_element};
 use crate::decimal128::{
-    ctor_default_c1 as decimal_c1, is_nan as decimal_is_nan, is_null as decimal_is_null,
+    is_nan as decimal_is_nan, is_null as decimal_is_null,
 };
 use crate::dictionary::{ctor_alloc as dictionary_c1, d1 as dictionary_d1, size as dictionary_size};
 use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
@@ -142,7 +142,7 @@ pub(crate) fn mixed_null() -> Mixed {
 }
 /// `Mixed(Decimal128)`: null when the decimal is the null value.
 pub(crate) unsafe fn mixed_decimal(d: [u64; 2]) -> Mixed {
-    if decimal_is_null((&raw const d).cast()) {
+    if decimal_is_null(&crate::abi::decimal::Decimal128 { w: d }) {
         mixed_null()
     } else {
         Mixed { m_type: MT_DECIMAL, _pad: 0, w: d }
@@ -1122,13 +1122,13 @@ impl Accum {
     pub(crate) unsafe fn new(op: AggOp) -> Accum {
         let mut dec = [0u64; 2];
         if matches!(op, AggOp::Sum | AggOp::Avg) {
-            decimal_c1((&raw mut dec).cast());
+            dec = crate::abi::decimal::Decimal128::new().w;
         }
         Accum { op, best: None, dec, count: 0 }
     }
     /// `valid_for_agg(Mixed)`
     unsafe fn valid(v: &Mixed) -> bool {
-        v.m_type != MT_NULL && (v.m_type != MT_DECIMAL || !decimal_is_nan((&raw const v.w).cast()))
+        v.m_type != MT_NULL && (v.m_type != MT_DECIMAL || !decimal_is_nan(&crate::abi::decimal::Decimal128 { w: v.w }))
     }
     pub(crate) unsafe fn accumulate(&mut self, v: &Mixed) {
         match self.op {
@@ -1169,7 +1169,7 @@ impl Accum {
             AggOp::Min | AggOp::Max => self.best.unwrap_or_else(mixed_null),
             AggOp::Sum => mixed_decimal(self.dec),
             AggOp::Avg => {
-                let d = decimal_div((&raw const self.dec).cast(), self.count);
+                let d = decimal_div(&crate::abi::decimal::Decimal128 { w: self.dec }, self.count);
                 mixed_decimal(d.w)
             }
         }
