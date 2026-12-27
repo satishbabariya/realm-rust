@@ -241,7 +241,7 @@ pub unsafe extern "C-unwind" fn migrate(this: *mut u8) {
         }
         0 // IteratorControl::AdvanceToNext
     }
-    let mut st = St { this, keys: keys_leaf.p, vals: vals_leaf.p };
+    let mut st = St { this, keys: keys_leaf.as_ptr(), vals: vals_leaf.as_ptr() };
     crate::cluster_tree::tree_traverse(ctp, (&mut st as *mut St).cast(), each as *const ());
     crate::abi::array::destroy_deep_ref(dict_ref, a);
     drop(vbuf);

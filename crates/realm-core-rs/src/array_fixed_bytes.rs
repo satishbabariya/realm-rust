@@ -76,6 +76,12 @@ pub struct Opt<const N: usize> {
 const _: () = assert!(size_of::<Opt<12>>() == L::OPTIONAL_OBJECTID_SIZE);
 const _: () = assert!(size_of::<Opt<16>>() == L::OPTIONAL_UUID_SIZE);
 
+impl<const N: usize> From<Option<[u8; N]>> for Opt<N> {
+    fn from(value: Option<[u8; N]>) -> Self {
+        Opt { value: value.unwrap_or([0; N]), engaged: u8::from(value.is_some()) }
+    }
+}
+
 impl<const N: usize> Opt<N> {
     /// # Safety
     /// `this` must point to a C++ `std::optional`.

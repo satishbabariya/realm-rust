@@ -176,6 +176,43 @@ impl NullableInts {
             (value != self.null()).then_some(value)
         }
     }
+
+    /// What to store for `value`. The null value changes if it is equal to that.
+    ///
+    /// # Safety
+    /// As for [`avoid_null_collision`].
+    unsafe fn encode(self, value: Option<i64>) -> i64 {
+        // SAFETY: same contract.
+        unsafe {
+            match value {
+                Some(value) => {
+                    avoid_null_collision(self.0 .0, value); // Throws
+                    value
+                }
+                None => self.null(),
+            }
+        }
+    }
+
+    /// `ArrayIntNull::set(size_t, util::Optional<int64_t>)`
+    ///
+    /// # Safety
+    /// Needs an attached array with more than `ndx` elements, not counting the null value, and a
+    /// valid or null parent.
+    pub(crate) unsafe fn set(self, ndx: usize, value: Option<i64>) {
+        // SAFETY: same contract.
+        unsafe { self.0.set(ndx + 1, self.encode(value)) } // Throws
+    }
+
+    /// `ArrayIntNull::insert(size_t, util::Optional<int64_t>)`
+    ///
+    /// # Safety
+    /// Needs an attached array with at least `ndx` elements, not counting the null value, and a
+    /// valid or null parent.
+    pub(crate) unsafe fn insert(self, ndx: usize, value: Option<i64>) {
+        // SAFETY: same contract.
+        unsafe { self.0.insert(ndx + 1, self.encode(value)) } // Throws
+    }
 }
 
 /// `static MemRef ArrayIntNull::create_array(Type, bool, size_t, Allocator&)`:

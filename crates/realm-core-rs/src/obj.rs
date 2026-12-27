@@ -862,7 +862,7 @@ unsafe fn mixed_key_at(o: *const Obj, idx: u32) -> i64 {
     let leaf = buf.construct(Kind::Mixed, tp(o));
     let r = array_get_from_header((*o).mem_addr, idx as usize + 1) as usize;
     leaf.init_from_ref(r);
-    crate::array_mixed::get_key(leaf.p, (*o).row)
+    crate::array_mixed::get_key(leaf.as_ptr(), (*o).row)
 }
 
 /// `StableIndex Obj::build_index(ColKey) const`
@@ -963,7 +963,7 @@ pub unsafe extern "C-unwind" fn get_opt_int(this: *const Obj, idx: u32) -> OptI6
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::IntNull, tp(this), this, idx);
-    match int_null_get(leaf.base(), (*this).row) {
+    match leaf.nullable_ints().get((*this).row) {
         Some(v) => OptI64 { v, engaged: true },
         None => OptI64 { v: 0, engaged: false },
     }
@@ -975,7 +975,7 @@ pub unsafe extern "C-unwind" fn get_bool(this: *const Obj, idx: u32) -> bool {
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::BoolNull, tp(this), this, idx);
-    leaf.base().get((*this).row) != 0
+    leaf.array().get((*this).row) != 0
 }
 
 /// `_get<util::Optional<bool>>`: `ArrayBoolNull`, null is 3.
@@ -984,7 +984,7 @@ pub unsafe extern "C-unwind" fn get_opt_bool(this: *const Obj, idx: u32) -> OptB
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::BoolNull, tp(this), this, idx);
-    let v = leaf.base().get((*this).row);
+    let v = leaf.array().get((*this).row);
     if v == 3 {
         OptBool { v: 0, engaged: false }
     } else {
@@ -992,15 +992,6 @@ pub unsafe extern "C-unwind" fn get_opt_bool(this: *const Obj, idx: u32) -> OptB
     }
 }
 
-/// `BasicArray<T>` data at `ndx` (the leaf's `m_data`).
-unsafe fn basic_bits(leaf: crate::cluster::leaf::Leaf, ndx: usize, w: usize) -> u64 {
-    let d = leaf.base().data();
-    if w == 4 {
-        *d.cast::<u32>().add(ndx) as u64
-    } else {
-        *d.cast::<u64>().add(ndx)
-    }
-}
 pub(crate) const NULL_FLOAT: u32 = 0x7fc0_00aa;
 pub(crate) const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
 /// `null::is_null_float<float>`: the exact bit pattern.
@@ -1019,12 +1010,8 @@ pub unsafe extern "C-unwind" fn get_opt_float(this: *const Obj, idx: u32) -> Opt
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Float, tp(this), this, idx);
-    let b = basic_bits(leaf, (*this).row, 4) as u32;
-    if is_null_float_bits(b) {
-        OptF32 { v: 0.0, engaged: false }
-    } else {
-        OptF32 { v: f32::from_bits(b), engaged: true }
-    }
+    let v = leaf.floats().get_nullable((*this).row);
+    OptF32 { v: v.unwrap_or(0.0), engaged: v.is_some() }
 }
 /// `_get<util::Optional<double>>`
 #[export_name = "_ZNK5realm3Obj4_getISt8optionalIdEEET_NS_6ColKey3IdxE"]
@@ -1032,25 +1019,21 @@ pub unsafe extern "C-unwind" fn get_opt_double(this: *const Obj, idx: u32) -> Op
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Double, tp(this), this, idx);
-    let b = basic_bits(leaf, (*this).row, 8);
-    if is_null_double_bits(b) {
-        OptF64 { v: 0.0, engaged: false }
-    } else {
-        OptF64 { v: f64::from_bits(b), engaged: true }
-    }
+    let v = leaf.doubles().get_nullable((*this).row);
+    OptF64 { v: v.unwrap_or(0.0), engaged: v.is_some() }
 }
 /// `_get<float>` (a `BasicArray<float>`).
 unsafe fn get_float(this: *const Obj, idx: u32) -> f32 {
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Float, tp(this), this, idx);
-    f32::from_bits(basic_bits(leaf, (*this).row, 4) as u32)
+    leaf.floats().get((*this).row)
 }
 unsafe fn get_double(this: *const Obj, idx: u32) -> f64 {
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Double, tp(this), this, idx);
-    f64::from_bits(basic_bits(leaf, (*this).row, 8))
+    leaf.doubles().get((*this).row)
 }
 
 /// `template <> StringData Obj::_get<StringData>(ColKey::Idx) const`
@@ -1066,10 +1049,10 @@ pub unsafe extern "C-unwind" fn get_string(this: *const Obj, idx: u32) -> String
     if spec_is_string_enum_type(spec, spec_ndx) {
         let mut buf = LeafBuf::new();
         let leaf = buf.construct(Kind::String, get_alloc(this));
-        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = table_spec(tp(this));
-        *fld::<usize>(leaf.p, L::ArrayString_m_col_ndx) = spec_ndx;
-        crate::array_string::init_from_ref(leaf.p, r);
-        crate::array_string::get(leaf.p, (*this).row)
+        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(this));
+        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
+        crate::array_string::init_from_ref(leaf.as_ptr(), r);
+        crate::array_string::get(leaf.as_ptr(), (*this).row)
     } else {
         array_string_get_static(allocator_translate(alloc, r), (*this).row, alloc)
     }
@@ -1145,7 +1128,7 @@ pub unsafe extern "C-unwind" fn get_timestamp(this: *const Obj, idx: u32) -> Tim
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Timestamp, tp(this), this, idx);
-    timestamp_get(leaf.p, (*this).row)
+    timestamp_get(leaf.as_ptr(), (*this).row)
 }
 
 /// `_get<Decimal128>`
@@ -1154,7 +1137,7 @@ pub unsafe extern "C-unwind" fn get_decimal(this: *const Obj, idx: u32) -> Decim
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Decimal, tp(this), this, idx);
-    crate::array_decimal128::get(leaf.p, (*this).row)
+    crate::array_decimal128::get(leaf.as_ptr(), (*this).row)
 }
 
 /// `_get<util::Optional<ObjectId>>`
@@ -1163,7 +1146,7 @@ pub unsafe extern "C-unwind" fn get_opt_object_id(this: *const Obj, idx: u32) ->
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::ObjectIdNull, tp(this), this, idx);
-    let r = crate::array_fixed_bytes::object_id::null_get(leaf.p, (*this).row);
+    let r = crate::array_fixed_bytes::object_id::null_get(leaf.as_ptr(), (*this).row);
     R2 { lo: r.lo, hi: r.hi }
 }
 
@@ -1173,7 +1156,7 @@ pub unsafe extern "C-unwind" fn get_opt_uuid(ret: *mut u8, this: *const Obj, idx
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::UuidNull, tp(this), this, idx);
-    crate::array_fixed_bytes::uuid::null_get(ret.cast(), leaf.p, (*this).row);
+    crate::array_fixed_bytes::uuid::null_get(ret.cast(), leaf.as_ptr(), (*this).row);
     ret
 }
 
@@ -1182,7 +1165,7 @@ pub unsafe extern "C-unwind" fn get_opt_uuid(ret: *mut u8, this: *const Obj, idx
 pub unsafe extern "C-unwind" fn get_unfiltered_mixed(ret: *mut Mixed, this: *const Obj, idx: u32) -> *mut Mixed {
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::Mixed, get_alloc(this), this, idx);
-    crate::array_mixed::get(ret, leaf.p, (*this).row);
+    crate::array_mixed::get(ret, leaf.as_ptr(), (*this).row);
     ret
 }
 pub(crate) unsafe fn unfiltered_mixed(o: *const Obj, idx: u32) -> Mixed {
@@ -1207,7 +1190,7 @@ pub(crate) unsafe fn mixed_at(o: *const Obj, idx: u32) -> Mixed {
 
 /// `ArrayKey::get(ndx)`: stored value − 1.
 unsafe fn key_leaf_get(leaf: crate::cluster::leaf::Leaf, ndx: usize) -> i64 {
-    leaf.base().get(ndx).wrapping_sub(1)
+    leaf.array().get(ndx).wrapping_sub(1)
 }
 
 /// `template <> ObjKey Obj::_get<ObjKey>(ColKey::Idx) const`
@@ -1375,7 +1358,7 @@ unsafe fn get_obj_link(this: *const Obj, idx: u32) -> ObjLink {
     _update_if_needed(this);
     let mut buf = LeafBuf::new();
     let leaf = leaf_at(&mut buf, Kind::TypedLink, tp(this), this, idx);
-    typed_link_get(leaf.base(), (*this).row)
+    typed_link_get(leaf.array().as_ptr(), (*this).row)
 }
 #[export_name = "_ZNK5realm3Obj3getINS_7ObjLinkEEET_NS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_t_obj_link(this: *const Obj, col: i64) -> ObjLink {
@@ -1568,35 +1551,35 @@ unsafe fn do_is_null(this: *const Obj, kind: Kind, idx: u32) -> bool {
     let r = col_ref(this, idx);
     if kind == Kind::String {
         let spec_ndx = leaf_ndx2spec_ndx(tarrow(this), idx);
-        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = table_spec(tp(this));
-        *fld::<usize>(leaf.p, L::ArrayString_m_col_ndx) = spec_ndx;
+        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(this));
+        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
     }
     leaf.init_from_ref(r);
     match kind {
-        Kind::IntNull => int_null_get(leaf.base(), row).is_none(),
-        Kind::BoolNull => leaf.base().get(row) == 3,
-        Kind::Float => is_null_float_bits(basic_bits(leaf, row, 4) as u32),
-        Kind::Double => is_null_double_bits(basic_bits(leaf, row, 8)),
-        Kind::String => crate::array_string::is_null(leaf.p, row),
-        Kind::Binary => crate::array_binary::is_null(leaf.p, row),
+        Kind::IntNull => leaf.nullable_ints().get(row).is_none(),
+        Kind::BoolNull => leaf.array().get(row) == 3,
+        Kind::Float => leaf.floats().get_nullable(row).is_none(),
+        Kind::Double => leaf.doubles().get_nullable(row).is_none(),
+        Kind::String => crate::array_string::is_null(leaf.as_ptr(), row),
+        Kind::Binary => crate::array_binary::is_null(leaf.as_ptr(), row),
         Kind::Mixed => {
             let mut m = mixed_null();
-            crate::array_mixed::get(&mut m, leaf.p, row);
+            crate::array_mixed::get(&mut m, leaf.as_ptr(), row);
             m.m_type == MT_NULL
         }
-        Kind::Timestamp => int_null_get(ArrayPtr(leaf.p.add(L::ArrayTimestamp_m_seconds)), row).is_none(),
+        Kind::Timestamp => int_null_get(ArrayPtr(leaf.as_ptr().add(L::ArrayTimestamp_m_seconds)), row).is_none(),
         Kind::Key => {
             // ArrayKey::is_null: `!key || key.is_unresolved()` (null is -1,
             // unresolved keys are <= -2)
             let k = key_leaf_get(leaf, row);
             k == NULL_KEY || k <= -2
         }
-        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::is_null(leaf.p, row),
+        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::is_null(leaf.as_ptr(), row),
         Kind::Decimal => {
-            let d = crate::array_decimal128::get(leaf.p, row);
+            let d = crate::array_decimal128::get(leaf.as_ptr(), row);
             d.is_null()
         }
-        Kind::UuidNull => crate::array_fixed_bytes::uuid::is_null(leaf.p, row),
+        Kind::UuidNull => crate::array_fixed_bytes::uuid::is_null(leaf.as_ptr(), row),
         _ => false,
     }
 }
