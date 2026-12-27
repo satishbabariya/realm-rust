@@ -153,6 +153,7 @@ extern "C" fn realm_rs_qe_vt_bpt_int_leaf() -> *const u8 {
 extern "C" fn realm_rs_qe_vt_basic_array_null(double: u32) -> *const u8 {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let double: bool = double as u8 != 0;
+    // SAFETY: the two GOT loaders take no argument and return null or the vtable.
     let vt = unsafe {
         if double {
             realm_rs_qe_got_basic_array_null_double()
@@ -199,22 +200,43 @@ extern "C" fn realm_rs_qe_vt_bpt(c: i64, nullable_int: u32) -> *const u8 {
 pub extern "C" fn sp_counted_ptr_integer_column_d2(_this: *mut u8) {}
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
 pub extern "C" fn sp_counted_ptr_integer_column_d1(_this: *mut u8) {}
+/// # Safety
+///
+/// `this` points to a heap-allocated control block, which is freed.
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
 pub unsafe extern "C" fn sp_counted_ptr_integer_column_d0(this: *mut u8) {
-    operator_delete(this, SP_COUNTED_PTR_SIZE);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        operator_delete(this, SP_COUNTED_PTR_SIZE);
+    }
 }
 /// `_M_dispose()`: `delete _M_ptr` (the column's virtual deleting destructor).
+///
+/// # Safety
+///
+/// `this` points to a live control block whose pointer is null or an owned
+/// `IntegerColumn`.
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
 pub unsafe extern "C-unwind" fn sp_counted_ptr_integer_column_dispose(this: *mut u8) {
-    let col: *mut u8 = rd(this, 0x10);
-    if !col.is_null() {
-        v_delete(col);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let col: *mut u8 = rd(this, 0x10);
+        if !col.is_null() {
+            v_delete(col);
+        }
     }
 }
 /// `_M_destroy()`: `delete this`.
+///
+/// # Safety
+///
+/// `this` points to a heap-allocated control block, which is freed.
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
 pub unsafe extern "C" fn sp_counted_ptr_integer_column_destroy(this: *mut u8) {
-    operator_delete(this, SP_COUNTED_PTR_SIZE);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        operator_delete(this, SP_COUNTED_PTR_SIZE);
+    }
 }
 #[export_name = "_ZNSt15_Sp_counted_ptrIPN5realm13IntegerColumnELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
 pub extern "C" fn sp_counted_ptr_integer_column_get_deleter(_this: *mut u8, _ti: *const u8) -> *mut u8 {

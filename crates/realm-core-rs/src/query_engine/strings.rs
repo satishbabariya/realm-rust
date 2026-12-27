@@ -107,7 +107,7 @@ fn sd_null() -> StringData {
 ///
 /// # Safety
 ///
-/// `a` and `b` are each a `StringData` whose non-null data points to `size` readable bytes.
+/// `a` and `b` are each a `StringData` that is null with size 0 or points to `size` readable bytes.
 pub(crate) unsafe fn sd_eq(a: StringData, b: StringData) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -121,7 +121,7 @@ pub(crate) unsafe fn sd_eq(a: StringData, b: StringData) -> bool {
 ///
 /// # Safety
 ///
-/// `s` is a `StringData` whose non-null data points to `size` readable bytes.
+/// `s` is a `StringData` that is null with size 0 or points to `size` readable bytes.
 pub(crate) unsafe fn sd_hash(s: StringData) -> usize {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -256,7 +256,7 @@ impl Needles {
     /// # Safety
     ///
     /// `self` points to a live `unordered_set<StringData>`, `bkt` is one of its buckets, and `k` is
-    /// a `StringData` whose non-null data points to `size` readable bytes.
+    /// a `StringData` that is null with size 0 or points to `size` readable bytes.
     unsafe fn find_node(self, bkt: usize, k: StringData) -> *mut u8 {
         // SAFETY: the caller's contract (see `# Safety`).
         unsafe {
@@ -284,7 +284,7 @@ impl Needles {
     ///
     /// # Safety
     ///
-    /// `self` points to a live `unordered_set<StringData>`; `k` is a `StringData` whose non-null data points to `size` readable bytes.
+    /// `self` points to a live `unordered_set<StringData>`; `k` is a `StringData` that is null with size 0 or points to `size` readable bytes.
     pub(crate) unsafe fn contains(self, k: StringData) -> bool {
         // SAFETY: the caller's contract (see `# Safety`).
         unsafe {
@@ -424,7 +424,7 @@ impl Needles {
     ///
     /// # Safety
     ///
-    /// `self` points to a live `unordered_set<StringData>`; `v` is a `StringData` whose non-null data points to `size` readable bytes that outlives the set.
+    /// `self` points to a live `unordered_set<StringData>`; `v` is a `StringData` that is null with size 0 or points to `size` readable bytes that outlives the set.
     pub(crate) unsafe fn insert(self, v: StringData) {
         // SAFETY: the caller's contract (see `# Safety`).
         unsafe {
@@ -545,7 +545,7 @@ unsafe fn storage_destroy(storage: *mut CxxVec<8>) {
 /// # Safety
 ///
 /// `storage` points to a live `std::vector<std::unique_ptr<char[]>>`; `s` is
-/// a `StringData` whose non-null data points to `size` readable bytes, and `n >= s.size`.
+/// a `StringData` that is null with size 0 or points to `size` readable bytes, and `n >= s.size`.
 unsafe fn store_copy(storage: *mut CxxVec<8>, s: StringData, n: usize) -> StringData {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -603,7 +603,7 @@ pub(crate) unsafe fn sd_of_opt_string(this: *const u8) -> StringData {
 /// # Safety
 ///
 /// `this` is uninitialized storage for a `StringNodeEqualBase`; `v` is
-/// a `StringData` whose non-null data points to `size` readable bytes.
+/// a `StringData` that is null with size 0 or points to `size` readable bytes.
 unsafe fn equal_base_construct(this: *mut u8, v: StringData, column: i64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1011,8 +1011,8 @@ pub(crate) fn mixed_from_string(s: StringData) -> Mixed {
 ///
 /// # Safety
 ///
-/// `this` points to a live `StringNode<Equal>`; `other` to a live
-/// `ParentNode`.
+/// `this` and `other` point to live `StringNode<Equal>`s (the caller checks
+/// the condition type first).
 #[export_name = "_ZN5realm10StringNodeINS_5EqualEE20do_consume_conditionERNS_10ParentNodeE"]
 pub unsafe extern "C-unwind" fn string_node_equal_do_consume_condition(this: *mut u8, other: *mut u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1106,7 +1106,8 @@ impl Printable {
 /// # Safety
 ///
 /// `ret` is uninitialized storage for a `std::string`; `fmt` is a format
-/// string whose `%N` all name entries of `args`.
+/// string whose `%N` all name entries of `args`, and every payload an entry
+/// borrows stays valid for the call.
 pub(crate) unsafe fn util_format(ret: *mut u8, fmt: &core::ffi::CStr, args: &[Printable]) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1323,7 +1324,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_ins_search_index_init(this: *m
 ///
 /// # Safety
 ///
-/// `v1` and `v2` are each a `StringData` whose non-null data points to `size` readable bytes; `upper` and `lower` point to
+/// `v1` and `v2` are each a `StringData` that is null with size 0 or points to `size` readable bytes; `upper` and `lower` point to
 /// `v1.size` readable bytes each.
 pub(crate) unsafe fn equal_ins(v1: StringData, upper: *const u8, lower: *const u8, v2: StringData) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1522,7 +1523,8 @@ pub(crate) unsafe fn link_map_destroy(p: *mut u8) {
 ///
 /// # Safety
 ///
-/// `p` is null or a heap-allocated `LinkMap`, which is destroyed and freed.
+/// `p` points to a heap-allocated `LinkMap` (not null), which is destroyed and
+/// freed.
 pub(crate) unsafe fn link_map_delete(p: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1601,7 +1603,7 @@ unsafe fn fulltext_destroy_partial(this: *mut u8) {
 /// # Safety
 ///
 /// `this` is uninitialized storage for a `StringNodeFulltext`; `v` is
-/// a `StringData` whose non-null data points to `size` readable bytes; `lm` points to an owned `LinkMap` pointer (or null), which
+/// a `StringData` that is null with size 0 or points to `size` readable bytes; `lm` points to an owned `LinkMap` pointer (or null), which
 /// it takes over.
 unsafe fn fulltext_construct(this: *mut u8, v: StringData, column: i64, lm: *mut *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -1954,7 +1956,8 @@ pub unsafe extern "C" fn string_node_fulltext_d0(this: *mut u8) {
 /// # Safety
 ///
 /// `ret` is uninitialized storage for a `std::string`; `values` points to `n`
-/// `Printable`s that every `%N` of `fmt` names.
+/// `Printable`s that every `%N` of `fmt` names, and every payload they borrow
+/// stays valid for the call.
 pub(crate) unsafe fn util_format_printables(ret: *mut u8, fmt: &core::ffi::CStr, values: *const u8, n: usize) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -1984,7 +1987,7 @@ pub(crate) unsafe fn link_map_leaf_destroy(p: *mut u8) {
 ///
 /// # Safety
 ///
-/// `v` is a `StringData` whose non-null data points to `size` readable bytes.
+/// `v` is a `StringData` that is null with size 0 or points to `size` readable bytes.
 pub(crate) unsafe fn new_string_node_equal(v: StringData, column: i64) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -2004,7 +2007,7 @@ pub(crate) unsafe fn new_string_node_equal(v: StringData, column: i64) -> *mut u
 ///
 /// # Safety
 ///
-/// `v` is a `StringData` whose non-null data points to `size` readable bytes.
+/// `v` is a `StringData` that is null with size 0 or points to `size` readable bytes.
 pub(crate) unsafe fn new_string_node_equal_ins(v: StringData, column: i64) -> *mut u8 {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
