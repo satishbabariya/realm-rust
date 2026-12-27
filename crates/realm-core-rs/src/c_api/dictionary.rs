@@ -137,9 +137,7 @@ fn key_string(key: &RealmValue) -> StringData {
 /// `if (key.type != RLM_TYPE_STRING) throw InvalidArgument{...}`, then the key.
 fn string_key(key: &RealmValue) -> StringData {
     if key.ty != RLM_TYPE_STRING {
-        // SAFETY: throws a C++ exception; the caller is inside `wrap_err`
-        // and holds nothing that needs cleaning up yet.
-        unsafe { throw_invalid_argument(STRING_KEYS_ONLY) };
+        throw_invalid_argument(STRING_KEYS_ONLY);
     }
     key_string(key)
 }

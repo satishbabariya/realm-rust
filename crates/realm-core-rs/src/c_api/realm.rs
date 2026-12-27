@@ -1867,8 +1867,7 @@ unsafe fn throw_schema_table() -> ! {
         // SAFETY: called by the C++ runtime on the thrown LogicError.
         unsafe { T::d1(p) }
     }
-    // SAFETY: allocates exception storage; nothing is thrown yet.
-    let pe = unsafe { PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let pe = PendingException::new(crate::abi::layout::Exception_SIZE);
     let msg = b"Attempt to remove a table that is currently part of the schema";
     // SAFETY: `pe` is fresh exception storage of LogicError's size.
     unsafe {

@@ -930,8 +930,7 @@ unsafe fn throw_invalid_column_key(r: *mut u8, key: u32) -> ! {
         // SAFETY: `p` is the thrown exception.
         unsafe { T::d1(p) }
     }
-    // SAFETY: plain exception allocation.
-    let pe = unsafe { PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let pe = PendingException::new(crate::abi::layout::Exception_SIZE);
     // SAFETY: the realm is live.
     let name = unsafe { get_class_name(R::read_group(r), key) };
     // SAFETY: `Printable` is plain data; filled by its constructor.

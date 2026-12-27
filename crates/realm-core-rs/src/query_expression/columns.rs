@@ -141,7 +141,7 @@ pub(crate) fn mixed_null() -> Mixed {
     Mixed { m_type: MT_NULL, _pad: 0, w: [0; 2] }
 }
 /// `Mixed(Decimal128)`: null when the decimal is the null value.
-pub(crate) unsafe fn mixed_decimal(d: [u64; 2]) -> Mixed {
+pub(crate) fn mixed_decimal(d: [u64; 2]) -> Mixed {
     if decimal_is_null(&crate::abi::decimal::Decimal128 { w: d }) {
         mixed_null()
     } else {
