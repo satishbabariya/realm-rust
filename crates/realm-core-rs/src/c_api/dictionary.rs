@@ -654,7 +654,7 @@ pub unsafe extern "C-unwind" fn realm_dictionary_from_thread_safe_reference(real
         };
         if dtsr.is_null() {
             // SAFETY: throws a LogicError; nothing is held yet.
-            unsafe { throw_tsr_mismatch() };
+            throw_tsr_mismatch();
         }
         let mut d = StackColl::new(true);
         // SAFETY: `dtsr` is a realm_dictionary::thread_safe_reference,
