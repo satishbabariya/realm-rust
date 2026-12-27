@@ -4,7 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::columns::terminate;
-use super::leaf::{with_leaf, LeafClass};
+use super::leaf::{with_leaf, Leaf, LeafClass};
 use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::cluster::leaf::Kind;
@@ -77,17 +77,17 @@ pub extern "C-unwind" fn populate_search_index(t: &Table, col_key: i64) {
         COL_TYPE_MIXED => LeafClass::Cluster(Kind::Mixed),
         _ => terminate(c"Assertion failed: false && \"Data type does not support search index\"", 763),
     };
-    let insert_clusters = |leaf: *mut u8| {
+    let insert_clusters = |leaf: &Leaf| {
         t.clusters.traverse(|cluster| {
             let (keys, offset, len) = (cluster.keys(), cluster.offset(), cluster.len());
             // SAFETY: the leaf is of the type of the column. It has the values of the cluster, or
-            // for lists the refs, in an `ArrayInteger`, which starts before the `ArrayPayload`.
+            // for lists the refs, in an `ArrayInteger`.
             unsafe {
-                cluster.init_leaf(col_key, leaf); // Throws
+                cluster.init_leaf(col_key, leaf.payload); // Throws
                 if is_list {
-                    index.insert_bulk_list(keys, offset, len, leaf.sub(L::Array_SIZE)); // Throws
+                    index.insert_bulk_list(keys, offset, len, leaf.object); // Throws
                 } else {
-                    index.insert_bulk(keys, offset, len, leaf); // Throws
+                    index.insert_bulk(keys, offset, len, leaf.payload); // Throws
                 }
             }
             Step::Next

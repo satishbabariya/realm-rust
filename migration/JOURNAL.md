@@ -6819,8 +6819,14 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **Handles for the classes that are not converted yet**: `cluster_tree/handle.rs`, `group/handle.rs`,
   `replication/handle.rs` and `index_string/handle.rs`. Their methods are safe, and call the raw functions.
 - **`throw.rs`** throws the exception classes that add nothing to `Exception`, with or without a format.
-- **`table/raw.rs` is temporary.** It has the raw field offsets for `aggregates.rs`, `queries.rs`,
-  `nullability.rs` and `migrations.rs`, and goes away with their conversion.
+- **All table files use the typed `Table`.** The raw field offsets (`table/raw.rs`) are gone.
+- **`table/leaf.rs` makes the array of a cluster for a column type.** `with_leaf` runs a closure with a `Leaf`, so
+  that the aggregates, searches and index builds share one constructor and destructor per type. `init_leaf`
+  attaches it to each cluster. The array of keys is at offset 8 of its object, not 0, and stores the key plus one.
+- **`table/tree.rs` has `Tree<E>`,** a stack `BPlusTree<T>` for the closures of nullability and enumerated strings.
+- **Search quirks that C++ has and we keep.** `find_all_bool` on a const table compares integers, the other one
+  compares booleans. `find_first` on a float column never finds a NaN, also not when the value is null.
+  A `SortDescriptor` that is passed by value and moved is copied, because the class has no move constructor.
 - **A read past an array that C++ does.** `InterRealmValueConverter` asks for the opposite table of the null
   column key when the target table lacks the column. C++ then reads element 65535 of `m_opposite_table`, and
   `get_table` throws `NoSuchTable` for what it finds. A null result is wrong here, because then the object is

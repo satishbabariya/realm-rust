@@ -304,6 +304,21 @@ impl OptI64 {
     }
 }
 
+/// `std::optional<Mixed>`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct OptMixed {
+    pub v: Mixed,
+    pub engaged: bool,
+}
+const _: () = assert!(size_of::<OptMixed>() == 32);
+
+impl From<Option<Mixed>> for OptMixed {
+    fn from(value: Option<Mixed>) -> Self {
+        OptMixed { v: value.unwrap_or(Mixed::NULL), engaged: value.is_some() }
+    }
+}
+
 /// `std::optional<bool>`. The payload is a `u8`: while disengaged, C++ leaves it
 /// unspecified, and a `bool` other than 0 or 1 is undefined behavior in Rust.
 #[repr(C)]

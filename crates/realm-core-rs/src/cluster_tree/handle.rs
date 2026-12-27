@@ -9,8 +9,8 @@ use core::mem::{offset_of, MaybeUninit};
 use core::ptr::null_mut;
 
 use super::{
-    iterator_arrow, iterator_c1, iterator_inc, tree_c1, tree_clear, tree_erase, tree_get_table_ref, tree_init_from_parent, tree_insert, tree_is_valid,
-    tree_nullify_incoming_links, tree_traverse, tree_try_get, tree_update_from_parent,
+    iterator_arrow, iterator_c1, iterator_inc, tree_c1, tree_clear, tree_enumerate_string_column, tree_erase, tree_get_table_ref, tree_init_from_parent, tree_insert, tree_is_valid,
+    tree_nullify_incoming_links, tree_traverse, tree_try_get, tree_update, tree_update_from_parent,
 };
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
@@ -200,6 +200,12 @@ impl ClusterTree {
         unsafe { self.call_root(NODE_REMOVE_COLUMN, col_key) } // Throws
     }
 
+    /// `enumerate_string_column(ColKey)`: replaces the strings by indexes of the unique ones.
+    pub(crate) fn enumerate_string_column(&self, col_key: i64) {
+        // SAFETY: the tree is valid.
+        unsafe { tree_enumerate_string_column(self.as_ptr(), col_key) } // Throws
+    }
+
     /// `init_from_parent()`: attaches the tree to the ref in its table.
     pub(crate) fn init_from_parent(&self) {
         // SAFETY: the tree is valid.
@@ -241,6 +247,18 @@ impl ClusterTree {
         }
         // SAFETY: the tree is valid, and `call` takes this type.
         unsafe { tree_traverse(self.as_ptr(), (&raw mut visit).cast(), call::<F> as *const ()) }; // Throws
+    }
+
+    /// `update(func)`: calls `visit` for each cluster, which it can change.
+    pub(crate) fn update<F: FnMut(Cluster)>(&self, mut visit: F) {
+        /// # Safety
+        /// `visit` must be the argument below, and `cluster` a live cluster.
+        unsafe extern "C-unwind" fn call<F: FnMut(Cluster)>(visit: *mut u8, cluster: *mut u8) {
+            // SAFETY: same contract. The traversal makes one call at a time.
+            unsafe { (*visit.cast::<F>())(Cluster(cluster, PhantomData)) } // Throws
+        }
+        // SAFETY: the tree is valid, and `call` takes this type.
+        unsafe { tree_update(self.as_ptr(), (&raw mut visit).cast(), call::<F> as *const ()) }; // Throws
     }
 }
 

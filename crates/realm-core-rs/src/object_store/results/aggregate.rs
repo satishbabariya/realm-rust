@@ -79,18 +79,18 @@ impl Agg {
 
 unsafe fn on_table(ret: *mut OptMixed, t: *const u8, col: i64, a: Agg) {
     match a {
-        Agg::Min => crate::table::aggregates::min(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
-        Agg::Max => crate::table::aggregates::max(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
-        Agg::Sum => crate::table::aggregates::sum(ret.cast(), t, col).cast::<u8>(),
-        Agg::Avg => crate::table::aggregates::avg(ret.cast(), t, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Min => ret.cast::<crate::types::OptMixed>().write(crate::table::aggregates::min(Table::from_ptr(t), col, None)),
+        Agg::Max => ret.cast::<crate::types::OptMixed>().write(crate::table::aggregates::max(Table::from_ptr(t), col, None)),
+        Agg::Sum => ret.cast::<crate::types::OptMixed>().write(crate::table::aggregates::sum(Table::from_ptr(t), col)),
+        Agg::Avg => ret.cast::<crate::types::OptMixed>().write(crate::table::aggregates::avg(Table::from_ptr(t), col, None)),
     };
 }
 unsafe fn on_query(ret: *mut OptMixed, q: *const u8, col: i64, a: Agg) {
     match a {
-        Agg::Min => crate::query::q_exec::min(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
-        Agg::Max => crate::query::q_exec::max(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
-        Agg::Sum => crate::query::q_exec::sum(ret.cast(), q, col).cast::<u8>(),
-        Agg::Avg => crate::query::q_exec::avg(ret.cast(), q, col, core::ptr::null_mut()).cast::<u8>(),
+        Agg::Min => ret.cast::<crate::types::OptMixed>().write(crate::query::q_exec::min(q, col, None)),
+        Agg::Max => ret.cast::<crate::types::OptMixed>().write(crate::query::q_exec::max(q, col, None)),
+        Agg::Sum => ret.cast::<crate::types::OptMixed>().write(crate::query::q_exec::sum(q, col)),
+        Agg::Avg => ret.cast::<crate::types::OptMixed>().write(crate::query::q_exec::avg(q, col, None)),
     };
 }
 unsafe fn on_table_view(ret: *mut OptMixed, tv: *const u8, col: i64, a: Agg) {

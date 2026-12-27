@@ -14,6 +14,7 @@ use crate::types::Printable;
 /// An exception class.
 #[derive(Clone, Copy)]
 pub(crate) enum Class {
+    Exception,
     IllegalOperation,
     InvalidArgument,
     InvalidColumnKey,
@@ -49,6 +50,7 @@ macro_rules! parts {
 impl Class {
     fn parts(self) -> Parts {
         match self {
+            Class::Exception => parts!(Exception, exception_c1),
             Class::IllegalOperation => parts!(IllegalOperation, logic_error_c1),
             Class::InvalidArgument => parts!(InvalidArgument, invalid_argument_c1),
             Class::InvalidColumnKey => parts!(InvalidColumnKey, invalid_argument_c1),

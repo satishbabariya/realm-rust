@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 use super::{construct_index_array, fulltext, rtti, ClusterColumn, OwnedArray, StringIndex};
-use crate::abi::array::ArrayPtr;
+use crate::abi::array::{vtable_fn, ArrayPtr};
 use crate::abi::layout as L;
 use crate::cxx::operator_new;
 use crate::types::Mixed;
@@ -152,6 +152,15 @@ impl<'a> Index<'a> {
         // SAFETY: the index is attached.
         let key = unsafe { super::find::si_find_first(self.0.as_ptr(), value) }; // Throws
         (key != super::NULL_KEY).then_some(key)
+    }
+
+    /// `count(value)`
+    pub(crate) fn count(self, value: &Mixed) -> usize {
+        const INDEX_COUNT: usize = 0x38;
+        type Count = unsafe extern "C-unwind" fn(*mut u8, *const Mixed) -> usize;
+        let this = self.0.as_ptr().cast::<u8>();
+        // SAFETY: the index is attached. The slot is that of `size_t count(const Mixed&) const`.
+        unsafe { vtable_fn::<Count>(this, INDEX_COUNT)(this, value) } // Throws
     }
 
     /// `has_duplicate_values()`

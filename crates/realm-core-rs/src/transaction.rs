@@ -1090,14 +1090,14 @@ pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) 
         // Upgrade Set and Dictionary columns.
         for_each_table_key(this, |k| {
             let t = group_get_table(this, k);
-            table_migrate_sets_and_dictionaries(t.arrow());
+            table_migrate_sets_and_dictionaries(Table::from_ptr(t.arrow()));
         });
     }
     if current < 24 {
         for_each_table_key(this, |k| {
             let t = group_get_table(this, k);
             // rewrite sets to use the new string/binary order
-            table_migrate_set_orderings(t.arrow());
+            table_migrate_set_orderings(Table::from_ptr(t.arrow()));
             table_migrate_col_keys(Table::from_ptr(t.arrow()));
         });
     }
