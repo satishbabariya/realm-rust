@@ -558,21 +558,19 @@ unsafe fn find_changed_columns(
 
     if col & COL_LIST != 0 {
         if t == CT_MIXED {
-            crate::link_translator::with_lst_mixed(&raw const obj as *const u8, col, |p| {
+            crate::lst::mixed::LstMixed::with_owner(&obj, col, |list| {
                 let mut i = 0;
-                while i < crate::lst::mixed::size(p) {
-                    let mut v = M::NULL;
-                    crate::lst::mixed::get_any(&mut v, p, i);
-                    check_mixed(v);
+                while i < list.len() {
+                    check_mixed(list.get(i));
                     i += 1;
                 }
             });
         } else {
-            crate::link_translator::with_lnklst(&raw const obj as *const u8, col, |p| {
+            crate::lst::lnk_lst::LnkLst::with_owner(&obj, col, |list| {
                 let target = table_get_link_target(Table::from_ptr(table.cast_mut()), col);
                 let mut i = 0;
-                while i < crate::lst::links::lnk_size(p) {
-                    let k = crate::lst::links::lnk_get(p, i);
+                while i < list.len() {
+                    let k = list.get(i);
                     find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
                     i += 1;
                 }

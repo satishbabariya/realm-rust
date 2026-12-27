@@ -34,7 +34,7 @@ use crate::array::get_from_header as array_get_from_header;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::dictionary::d1 as dictionary_d1;
 pub(crate) use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
-pub(crate) use crate::lst::mixed::remove_backlinks as lst_mixed_remove_backlinks;
+use crate::lst::mixed::LstMixed;
 use crate::obj::ctor_c1 as obj_c1;
 use crate::obj::backlinks::{
     add_backlink as obj_add_backlink, remove_one_backlink as obj_remove_one_backlink,
@@ -273,8 +273,6 @@ extern "C-unwind" {
     fn bptree_objkey_d1(this: *mut u8);
 
     // Weak thunks (see the global_asm! below).
-    fn realm_rs_cl_lst_mixed_c1(this: *mut u8, obj: *const u8, col: i64);
-    fn realm_rs_cl_lst_mixed_d1(this: *mut u8);
     fn realm_rs_cl_bpt_objlink_d1(this: *mut u8);
 }
 extern "C" {
@@ -297,20 +295,6 @@ core::arch::global_asm!(
     ".weak _ZTVN5realm14ArrayTypedLinkE",
     // set.rs calls this inline getter directly; keep the reference weak so it
     // binds to a linked member's copy instead of extracting cluster.o.
-    ".hidden realm_rs_cl_lst_mixed_c1",
-    ".globl realm_rs_cl_lst_mixed_c1",
-    "realm_rs_cl_lst_mixed_c1:",
-    "    movq _ZN5realm3LstINS_5MixedEEC1ERKNS_3ObjENS_6ColKeyE@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_cl_lst_mixed_d1",
-    ".globl realm_rs_cl_lst_mixed_d1",
-    "realm_rs_cl_lst_mixed_d1:",
-    "    movq _ZN5realm3LstINS_5MixedEED1Ev@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
     ".hidden realm_rs_cl_bpt_objlink_d1",
     ".globl realm_rs_cl_bpt_objlink_d1",
     "realm_rs_cl_bpt_objlink_d1:",
@@ -1317,17 +1301,7 @@ unsafe fn dictionary_remove(obj: &mut ObjBuf, col: i64, state: *mut u8) {
 
 /// `Lst<Mixed> list(obj, col); list.remove_backlinks(state);`
 unsafe fn lst_mixed_remove(obj: &mut ObjBuf, col: i64, state: *mut u8) {
-    let mut buf = [0u64; L::LstMixed_SIZE / 8];
-    let p = buf.as_mut_ptr().cast::<u8>();
-    realm_rs_cl_lst_mixed_c1(p, obj.ptr(), col);
-    struct G(*mut u8);
-    impl Drop for G {
-        fn drop(&mut self) {
-            unsafe { realm_rs_cl_lst_mixed_d1(self.0) }
-        }
-    }
-    let _g = G(p);
-    lst_mixed_remove_backlinks(p, state);
+    LstMixed::with_owner(&*obj.ptr().cast(), col, |list| list.remove_backlinks(&mut *state.cast()));
 }
 
 unsafe fn do_erase_mixed(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {

@@ -43,7 +43,6 @@ core::arch::global_asm!(
     REALM_RS_DICT_GOT realm_rs_dict_vt_cbi, _ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE
     REALM_RS_DICT_GOT realm_rs_dict_vt_dummy_parent, _ZTVN5realm11DummyParentE
     REALM_RS_DICT_GOT realm_rs_dict_vt_sp_inplace_dictionary, _ZTVSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_sp_inplace_lst_mixed, _ZTVSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE
 
     .text
     .globl realm_rs_dict_vt_cluster_tree
@@ -83,7 +82,6 @@ extern "C" {
     #[link_name = "_ZTSSt14default_deleteIN5realm20DictionaryLinkValuesEE"]
     static DEFAULT_DELETE_DLV_NAME: [u8; 0];
     fn realm_rs_dict_vt_sp_inplace_dictionary() -> *const u8;
-    fn realm_rs_dict_vt_sp_inplace_lst_mixed() -> *const u8;
 }
 
 pub(super) fn dictionary_vtable() -> *const u8 {
@@ -103,7 +101,4 @@ pub(super) fn default_delete_dlv_name() -> *const u8 {
 }
 pub(super) unsafe fn sp_inplace_dictionary_vtable() -> *const u8 {
     realm_rs_dict_vt_sp_inplace_dictionary()
-}
-pub(super) unsafe fn sp_inplace_lst_mixed_vtable() -> *const u8 {
-    realm_rs_dict_vt_sp_inplace_lst_mixed()
 }

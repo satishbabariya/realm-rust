@@ -4,41 +4,34 @@
 //! (`EmbeddedObjectLinkMigrator`).
 
 use crate::table::Table;
-use super::collections::{vfn, DictionaryBuf, Guard, LstMixedBuf, SetBuf};
+use super::collections::{vfn, DictionaryBuf, Guard, SetBuf};
 use super::rtti::Slot;
 use super::*;
 use crate::cluster::leaf::Leaf;
 use crate::link_translator as lt;
-use crate::collection::virtual2real_vec as virtual2real;
 use crate::dictionary::get_key as dictionary_get_key;
-use crate::lst::links::lnklst_replace_link;
-use crate::lst::mixed::find_first as lst_mixed_find_first;
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
+use crate::lst::{sorted_view::construct_table_view, KeyE, Lst};
 use crate::object_converter::process_pending as eoc_process_pending;
 use crate::query::inline::table_view_d1;
-use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_deref as tref_deref};
+use crate::table_ref::table_ref_deref as tref_deref;
 use crate::table_view::table_view_do_sync;
 use crate::dictionary::{find_any as dictionary_find_any, insert as dictionary_insert};
-use crate::lst::mixed::insert as lst_mixed_insert;
 use crate::dictionary::links::{
     nullify_link as dictionary_nullify, replace_link as dictionary_replace_link,
 };
-use crate::lst::mixed::{nullify as lst_mixed_nullify, replace_link as lst_mixed_replace_link};
 use crate::object_converter::track as eoc_track;
 
 // Replication vtable slots.
 const R_SET_ERASE: usize = 0x88;
 const R_NULLIFY_LINK: usize = 0xd8;
-const R_LINK_LIST_NULLIFY: usize = 0xe0;
 
 /// `Lst<ObjKey>`: 0xc0 bytes; its `BPlusTree<ObjKey>*` at +0xb8.
 const LST_OBJKEY_SIZE: usize = 0xc0;
-const LST_TREE: usize = 0xb8;
 const _: () = assert!(LST_OBJKEY_SIZE + 0x28 == L::LnkLst_SIZE);
 /// `Set<T>::m_tree` (`std::unique_ptr<BPlusTreeBase>`)
 const SET_TREE: usize = 0x08;
-/// `LnkLst::m_list` and its unresolved-index vector.
-const LL_LIST: usize = 0x28;
-const LL_UNRESOLVED: usize = 0x10;
 /// `BPlusTree::erase(size_t)` (vslot 2)
 const BPT_ERASE: usize = 0x10;
 
@@ -84,12 +77,6 @@ pub unsafe extern "C-unwind" fn set_mixed_find(this: *const u8, value: Mixed) ->
 // pointee types.
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE10find_firstERKS1_"]
-    fn lst_objkey_find_first(this: *const u8, key: *const i64) -> usize;
-    #[link_name = "_ZN5realm3LstINS_6ObjKeyEE3setEmS1_"]
-    fn lst_objkey_set(this: *mut u8, ndx: usize, key: i64) -> i64;
-    #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
-    fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
     #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE4findES1_"]
     fn set_objkey_find(this: *const u8, key: i64) -> usize;
     #[link_name = "_ZN5realm3SetINS_6ObjKeyEE5eraseES1_"]
@@ -102,16 +89,8 @@ extern "C-unwind" {
     fn set_mixed_erase(this: *mut u8, v: Mixed) -> Pair;
     #[link_name = "_ZN5realm3SetINS_5MixedEE6insertES1_"]
     fn set_mixed_insert(this: *mut u8, v: Mixed) -> Pair;
-    #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-    fn collection_base_get_property_name(this: *const u8) -> StringData;
-    #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
-    fn allocator_get_content_version(alloc: *mut u8) -> u64;
 }
 extern "C" {
-    #[link_name = "_ZTVN5realm9TableViewE"]
-    static TABLE_VIEW_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm18DescriptorOrderingE"]
-    static DESCRIPTOR_ORDERING_VTABLE: [*const u8; 0];
 }
 
 
@@ -355,58 +334,14 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
 /// the inlined `TableView(src_table, src_col_key, *this)` and `do_sync()`.
 #[export_name = "_ZNK5realm3Obj17get_backlink_viewENS_8TableRefENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj, t_ptr: *mut u8, t_ver: u64, col: i64) -> *mut u8 {
-    core::ptr::write_bytes(ret, 0, L::TableView_SIZE);
-    *fld::<*const u8>(ret, 0) = (&raw const TABLE_VIEW_VTABLE).cast::<u8>().add(0x10);
-    *fld::<TableRef>(ret, L::TableView_m_table) = TableRef { table: t_ptr, version: t_ver };
-    *fld::<i64>(ret, L::TableView_m_source_column_key) = col;
-    *fld::<Obj>(ret, L::TableView_m_linked_obj) = *this;
-    *fld::<*const u8>(ret, L::TableView_m_descriptor_ordering) = (&raw const DESCRIPTOR_ORDERING_VTABLE).cast::<u8>().add(0x10);
-    *fld::<i64>(ret, L::TableView_m_limit) = -1;
-    // m_key_values.create(); the race detector
-    *fld::<u8>(ret, 0x170) = 1;
+    let table = TableRef { table: t_ptr, version: t_ver };
+    let tables = [table, (*this).table];
+    let tables = if tref_bool((&raw const table).cast()) { &tables[..] } else { &[] };
+    construct_table_view(ret, table, col, *this, core::ptr::null_mut(), tables);
     let g = Guard(Some(|| table_view_d1(ret)));
-    let tr = ret.add(L::TableView_m_table).cast::<TableRef>();
-    if tref_bool(tr.cast()) {
-        let cv = allocator_get_content_version(const_tref_arrow(tr.cast()).cast_mut());
-        let tk = table_key(const_tref_arrow(tr.cast()));
-        seen_versions_push(ret.add(L::TableView_m_last_seen_versions), tk, cv);
-        let ot = (*this).table;
-        let cv2 = allocator_get_content_version(tref_arrow((&raw const ot).cast()));
-        let tk2 = table_key(tref_arrow((&raw const ot).cast()));
-        seen_versions_push(ret.add(L::TableView_m_last_seen_versions), tk2, cv2);
-    }
     table_view_do_sync(ret);
     g.disarm();
     ret
-}
-
-/// `m_last_seen_versions.emplace_back(TableKey, uint64_t)` (16-byte elements).
-unsafe fn seen_versions_push(v: *mut u8, tk: u32, cv: u64) {
-    let v = v.cast::<[*mut u8; 3]>();
-    let [begin, end, cap] = *v;
-    if end != cap {
-        *end.cast::<u32>() = tk;
-        *end.add(8).cast::<u64>() = cv;
-        (*v)[1] = end.add(16);
-        return;
-    }
-    let n = (end as usize - begin as usize) / 16;
-    const MAX: usize = isize::MAX as usize / 16;
-    if n == MAX {
-        crate::query_engine::throw_length_error(b"vector::_M_realloc_append\0".as_ptr());
-    }
-    let len = core::cmp::min(n + core::cmp::max(n, 1), MAX);
-    let nb = crate::cxx::operator_new(len * 16);
-    *nb.add(n * 16).cast::<u32>() = tk;
-    *nb.add(n * 16 + 8).cast::<u64>() = cv;
-    for i in 0..n {
-        *nb.add(i * 16).cast::<u32>() = *begin.add(i * 16).cast::<u32>();
-        *nb.add(i * 16 + 8).cast::<u64>() = *begin.add(i * 16 + 8).cast::<u64>();
-    }
-    if !begin.is_null() {
-        crate::cxx::operator_delete(begin, cap as usize - begin as usize);
-    }
-    *v = [nb, nb.add((n + 1) * 16), nb.add(len * 16)];
 }
 
 // ---------------------------------------------------------------------------
@@ -447,20 +382,7 @@ unsafe fn tr<'a, E>(this: *mut u8) -> &'a mut Translator<E> {
 
 /// `nullify_linklist<ObjKey>(obj, col, target)`
 unsafe fn nullify_linklist(obj: *mut Obj, col: i64, target: i64) {
-    let mut l = [0u64; LST_OBJKEY_SIZE / 8];
-    let p: *mut u8 = l.as_mut_ptr().cast();
-    lt::lst_objkey_c1(p, col);
-    let _g = Guard(Some(|| lt::realm_rs_lt_lst_objkey_d1(p)));
-    lt::cbi_lst_set_owner(p, obj.cast(), col);
-    let ndx = lst_objkey_find_first(p, &target);
-    let repl = get_replication(obj);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize) = core::mem::transmute(vfn(repl, R_LINK_LIST_NULLIFY));
-        f(repl, p, ndx);
-    }
-    let tree = *fld::<*mut u8>(p, LST_TREE);
-    let erase: unsafe extern "C-unwind" fn(*mut u8, usize) = core::mem::transmute(vfn(tree, BPT_ERASE));
-    erase(tree, ndx);
+    Lst::<KeyE>::with_owner(&*obj, col, |list| list.nullify_link(target))
 }
 
 /// `nullify_set<T>(obj, col, target)` for `Set<ObjKey>` / `Set<Mixed>`.
@@ -498,7 +420,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_links(this: *mut u8, _ll: *
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<LnState>(this);
-    lst_mixed_nullify(list, t.extra);
+    LstMixed::from_ptr(list).nullify(t.extra);
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_links(this: *mut u8, _s: *mut u8) {
     let t = tr::<LnState>(this);
@@ -570,11 +492,7 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
         let l = m_link(&target);
         dictionary_nullify(d.ptr(), l);
     } else if m_is(&val, MT_LIST) {
-        let mut l = LstMixedBuf::new();
-        super::collections::lst_mixed_c1(l.ptr(), o, col);
-        l.armed = true;
-        let k = m_link(&target);
-        lst_mixed_nullify(l.ptr(), k);
+        LstMixed::with_owner(&*o, col, |list| list.nullify(target.link()));
     }
 }
 
@@ -596,50 +514,17 @@ struct LrState {
 }
 const _: () = assert!(core::mem::size_of::<Translator<LrState>>() == 0x60);
 
-/// `LnkLst` built by `Obj::get_linklist(col)` in a stack buffer.
-struct LnkLstBuf([u64; L::LnkLst_SIZE / 8], bool);
-impl LnkLstBuf {
-    unsafe fn build(&mut self, obj: *const Obj, col: i64) {
-        let p: *mut u8 = self.0.as_mut_ptr().cast();
-        let vt = (&raw const lt::LNKLST_VTABLE).cast::<u8>();
-        *fld::<*const u8>(p, 0) = vt.add(0x10);
-        *fld::<*const u8>(p, 8) = vt.add(0x1d8);
-        let base = Guard(Some(|| lt::realm_rs_lt_ocb_lst_d2(p)));
-        lt::lst_objkey_c1(p.add(LL_LIST), col);
-        base.disarm();
-        self.1 = true;
-        lt::cbi_lst_set_owner(p.add(LL_LIST), obj.cast(), col);
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LnkLstBuf {
-    fn drop(&mut self) {
-        if self.1 {
-            unsafe {
-                let p = self.ptr();
-                let vt = (&raw const lt::LNKLST_VTABLE).cast::<u8>();
-                *fld::<*const u8>(p, 0) = vt.add(0x10);
-                *fld::<*const u8>(p, 8) = vt.add(0x1d8);
-                lt::realm_rs_lt_lst_objkey_d1(p.add(LL_LIST));
-                lt::realm_rs_lt_ocb_lst_d2(p);
-            }
-        }
-    }
-}
-
 pub(crate) unsafe extern "C-unwind" fn lr_on_list_of_links(this: *mut u8, _ll: *mut u8) {
     let t = tr::<LrState>(this);
-    let mut ll = LnkLstBuf([0; L::LnkLst_SIZE / 8], false);
-    ll.build(&t.origin, t.col);
-    lnklst_replace_link(ll.ptr(), (*t.extra.dest_orig).key, (*t.extra.dest_replace).key);
+    LnkLst::with_owner(&t.origin, t.col, |list| {
+        list.replace_link((*t.extra.dest_orig).key, (*t.extra.dest_replace).key)
+    });
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<LrState>(this);
     let n = (*t.extra.dest_replace).link();
     let o = (*t.extra.dest_orig).link();
-    lst_mixed_replace_link(list, o, n);
+    LstMixed::from_ptr(list).replace_link(o, n);
 }
 /// `replace_in_linkset<T>(obj, col, target, replacement)`
 unsafe fn replace_in_linkset(obj: *mut Obj, col: i64, target: Mixed, replacement: Mixed, objkey: bool) {
@@ -707,12 +592,11 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: 
         let ol = (*t.extra.dest_orig).link();
         dictionary_replace_link(d.ptr(), ol, n);
     } else if m_is(&val, MT_LIST) {
-        let mut l = LstMixedBuf::new();
-        super::collections::lst_mixed_c1(l.ptr(), o, t.col);
-        l.armed = true;
-        let n = (*t.extra.dest_replace).link();
-        let ol = (*t.extra.dest_orig).link();
-        lst_mixed_replace_link(l.ptr(), ol, n);
+        LstMixed::with_owner(&*o, t.col, |list| {
+            let n = (*t.extra.dest_replace).link();
+            let ol = (*t.extra.dest_orig).link();
+            list.replace_link(ol, n)
+        });
     } else {
         super::set::set_mixed(o, col, mixed_link((*t.extra.dest_replace).link()), (false) as u32);
     }
@@ -774,24 +658,9 @@ const _: () = assert!(core::mem::size_of::<Translator<EmState>>() == 0x50 + 2 * 
 
 pub(crate) unsafe extern "C-unwind" fn em_on_list_of_links(this: *mut u8, list: *mut u8) {
     let t = tr::<EmState>(this);
-    let n = lnklst_find_first(list, &t.extra.dest_orig.key);
-    // LnkLst::set(n, value), inline
-    let value = t.extra.dest_replace.key;
-    let lst = list.add(LL_LIST);
-    let owner = lst.add(0x30).cast::<Obj>();
-    let col = *fld::<i64>(lst, 0x88);
-    let target = get_target_table(owner, col);
-    if table_is_embedded(tref_arrow((&raw const target).cast())) && value != NULL_KEY {
-        let class_name = table_get_class_name(Table::from_ptr(tref_arrow((&raw const (*owner).table).cast())));
-        let prop = collection_base_get_property_name(list);
-        throw_illegal_operation_fmt(
-            c"Cannot insert an already managed object into list of embedded objects '%1.%2'",
-            &[super::set::string_printable(class_name), super::set::string_printable(prop)],
-        );
-    }
-    // update_if_needed(): nothing changed since find_first
-    let real = virtual2real(list.add(LL_UNRESOLVED), n);
-    lst_objkey_set(lst, real, value);
+    let list = LnkLst::from_ptr(list);
+    let n = list.find_first(t.extra.dest_orig.key);
+    list.set(n, t.extra.dest_replace.key);
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<EmState>(this);
@@ -815,9 +684,9 @@ pub(crate) unsafe extern "C-unwind" fn em_on_set_of_mixed(this: *mut u8, set: *m
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<EmState>(this);
-    let v = mixed_link(t.extra.dest_orig.link());
-    let n = lst_mixed_find_first(list, (&raw const v).cast());
-    lst_mixed_insert(list, n, mixed_link(t.extra.dest_replace.link()));
+    let list = LstMixed::from_ptr(list);
+    let n = list.find_first(mixed_link(t.extra.dest_orig.link()));
+    list.insert(n, mixed_link(t.extra.dest_replace.link()));
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_mixed_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);

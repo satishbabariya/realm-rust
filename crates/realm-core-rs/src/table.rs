@@ -350,6 +350,11 @@ impl Table {
     }
 
     #[inline]
+    /// `get_content_version()`
+    pub(crate) fn content_version(&self) -> u64 {
+        self.alloc.content_version()
+    }
+
     fn bump_content_version(&self) {
         self.alloc.bump_content_version();
     }

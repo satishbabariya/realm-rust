@@ -40,7 +40,9 @@ use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::link_translator as lt;
-use crate::lst::{KeyE, Lst, LstE};
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
+use crate::lst::{Lst, LstE};
 use crate::path_element::PathElement;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
@@ -91,15 +93,6 @@ pub(crate) unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
     unsafe { p.add(off).cast::<T>().write(v) }
 }
 
-/// The virtual function at a byte offset in the vtable of an object.
-///
-/// # Safety
-/// `obj` must be a constructed object of a class with such a slot.
-#[inline]
-pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    // SAFETY: same contract.
-    unsafe { rd(rd(obj, 0), slot) }
-}
 
 extern "C" {
     #[link_name = "_ZTVN5realm18CollectionBaseImplINS_7SetBaseEEE"]
@@ -389,39 +382,14 @@ fn new_lst<E: LstE>(col: i64) -> *mut u8 {
 
 /// `new Lst<Mixed>(col_key, level)`
 fn new_lst_mixed(col: i64, level: u8) -> *mut u8 {
-    const WORDS: usize = 0xe0 / 8;
-    const LEVEL: usize = 0xd0;
-    let construct = |this: *mut [u64; WORDS]| {
-        // SAFETY: the block is for such a list.
-        unsafe {
-            this.write([0; WORDS]);
-            lt::lst_mixed_init_colkey(this.cast(), col); // Throws
-            wr(this.cast(), LEVEL, level);
-        }
-    };
-    // SAFETY: as described above.
-    unsafe { CxxBox::construct(construct) }.into_raw().cast() // Throws
+    // SAFETY: this constructs a list of this class.
+    unsafe { CxxBox::construct(|this| LstMixed::construct(this, col, level)) }.into_raw().cast() // Throws
 }
 
 /// `new LnkLst(col_key)`
 fn new_lnklst(col: i64) -> *mut u8 {
-    const WORDS: usize = L::LnkLst_SIZE / 8;
-    let construct = |this: *mut [u64; WORDS]| {
-        // SAFETY: the block is for a `LnkLst`: an `ObjCollectionBase<LstBase>`, then the
-        // `Lst<ObjKey>`. The first is destroyed if the second throws.
-        unsafe {
-            this.write([0; WORDS]);
-            let this = this.cast::<u8>();
-            let vtable = (&raw const lt::LNKLST_VTABLE).cast::<u8>();
-            wr(this, 0, vtable.add(0x10));
-            wr(this, 8, vtable.add(0x1d8));
-            let base = OnUnwind(|| lt::realm_rs_lt_ocb_lst_d2(this));
-            Lst::<KeyE>::construct(this.add(L::LnkLst_m_list).cast(), col); // Throws
-            core::mem::forget(base);
-        }
-    };
-    // SAFETY: as described above.
-    unsafe { CxxBox::construct(construct) }.into_raw().cast() // Throws
+    // SAFETY: this constructs a list of this class.
+    unsafe { CxxBox::construct(|this| LnkLst::construct(this, col)) }.into_raw().cast() // Throws
 }
 
 /// `new Lst<T>(col_key)` or `new LnkLst(col_key)`. `level` is that of the parent.
@@ -604,7 +572,7 @@ pub extern "C-unwind" fn get_collection_ptr(ret: SharedResult<'_>, col: i64, lev
 ///
 /// # Safety
 /// `parent` must be the `CollectionParent` in the object that `control` is the control block of.
-unsafe fn enable_shared_from_this(parent: *mut u8, control: *mut u8) {
+pub(crate) unsafe fn enable_shared_from_this(parent: *mut u8, control: *mut u8) {
     // SAFETY: same contract. The weak pointer has a reference to its block.
     unsafe {
         let [_, old] = rd::<[*mut u8; 2]>(parent, WEAK_SELF);
@@ -622,14 +590,6 @@ unsafe fn enable_shared_from_this(parent: *mut u8, control: *mut u8) {
 // ---------------------------------------------------------------------------
 // _Sp_counted_deleter<SetBase*|LstBase*|Dictionary*>
 
-/// `_M_get_deleter(const std::type_info&)`
-///
-/// # Safety
-/// `this` must be a [`SpDeleter`]. For the rest, see its `get_deleter`.
-pub(crate) unsafe fn sp_get_deleter(this: *mut u8, ti: *const u8, dd_name: *const u8) -> *mut u8 {
-    // SAFETY: same contract.
-    unsafe { (*this.cast::<SpDeleter>()).get_deleter(ti, dd_name) }
-}
 
 macro_rules! sp_base {
     ($dispose:literal, $destroy:literal, $get:literal, $d1:literal, $d0:literal, $dd:ident, $delete:expr) => {

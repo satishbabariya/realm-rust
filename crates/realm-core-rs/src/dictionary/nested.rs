@@ -13,18 +13,17 @@ use crate::obj::Obj;
 use crate::table::Table;
 use super::*;
 use crate::cxx::{operator_delete, StdStringObj};
-use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, Printable, SharedPtr};
-pub(super) use crate::lst::mixed::remove_backlinks as lst_mixed_remove_backlinks;
-pub(crate) use crate::lst::mixed::lst_mixed_d1;
+use crate::collection::base::CollectionParent;
+use crate::cxx::CxxObj;
+use crate::db::{sp_weak_add_ref, sp_weak_release, Printable, SharedPtr};
+use crate::lst::mixed::LstMixed;
+use crate::shared_ptr::InPlaceBlock;
 use crate::table::objects::{
     create_linked_object as table_create_linked_object, create_object as table_create_object,
 };
 use crate::table_ref::table_ref_deref;
 use crate::obj::get_target_table as obj_get_target_table;
 use crate::group::get_object as group_get_object;
-pub(super) use crate::lst::mixed::{
-    nullify as lst_mixed_nullify, replace_link as lst_mixed_replace_link,
-};
 
 // ---------------------------------------------------------------------------
 // StableIndex
@@ -222,8 +221,6 @@ extern "C" {
     static OCP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm14CollectionBaseE"]
     static COLLECTION_BASE_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3LstINS_5MixedEEE"]
-    static LST_MIXED_VTABLE: [*const u8; 0];
 }
 pub(crate) fn vt_ocp() -> *const u8 {
     (&raw const OCP_VTABLE).cast()
@@ -231,30 +228,10 @@ pub(crate) fn vt_ocp() -> *const u8 {
 pub(crate) fn vt_collection_base() -> *const u8 {
     (&raw const COLLECTION_BASE_VTABLE).cast()
 }
-pub(crate) fn vt_lst_mixed() -> *const u8 {
-    (&raw const LST_MIXED_VTABLE).cast()
-}
 
-/// `Lst<Mixed>` (0xe0), as `link_translator.rs` lays it out.
-pub(crate) const LST_SIZE: usize = 0xe0;
-const LST_OCP: usize = 0x10;
-const LST_OBJ: usize = 0x30;
-const LST_COL_PARENT: usize = 0x70;
-const LST_INDEX: usize = 0x80;
-const LST_COL: usize = 0x88;
-const LST_NULLABLE: usize = 0xa4;
-const LST_PARENT: usize = 0xa8;
-const LST_ALLOC: usize = 0xb0;
-const LST_CP: usize = 0xb8;
-const LST_LEVEL: usize = 0xd0;
-const LST_TREE: usize = 0xd8;
-const _: () = assert!(LST_SIZE == SIZE - 0x18);
-
-/// The `CollectionBaseImpl(CollectionParent& parent, Index index)` part shared
-/// by both inlined constructors: `m_obj_mem(parent.get_object())`, `m_index`,
-/// `m_col_key(parent.get_col_key())`, `m_parent(&parent)`,
-/// `m_alloc(&m_obj_mem.get_alloc())`. The member offsets of `Lst<Mixed>` and
-/// `Dictionary` agree up to `m_alloc`.
+/// The `CollectionBaseImpl(CollectionParent& parent, Index index)` part:
+/// `m_obj_mem(parent.get_object())`, `m_index`, `m_col_key(parent.get_col_key())`, `m_parent(&parent)`,
+/// `m_alloc(&m_obj_mem.get_alloc())`.
 unsafe fn cbi_from_parent(p: *mut u8, parent: *mut u8, index: u64) {
     wr(p, OCP, vt_ocp().add(0x10));
     wr::<u64>(p, OCP + 8, 0);
@@ -272,52 +249,24 @@ unsafe fn cbi_from_parent(p: *mut u8, parent: *mut u8, index: u64) {
     wr(p, PARENT, parent);
     wr(p, ALLOC, obj_get_alloc(p.add(OBJ).cast()));
 }
-const _: () = assert!(LST_OCP == OCP && LST_OBJ == OBJ && LST_COL_PARENT == COL_PARENT && LST_INDEX == INDEX);
-const _: () = assert!(LST_COL == COL_KEY && LST_NULLABLE == NULLABLE && LST_PARENT == PARENT && LST_ALLOC == ALLOC);
-const _: () = assert!(LST_CP == CP && LST_LEVEL == LEVEL);
-
 /// `Dictionary(CollectionParent& parent, Index index)` at `d`. The key type
 /// stays `type_String` (`get_key_type` is not called).
-pub(crate) unsafe fn ctor_parent(d: *mut u8, parent: *mut u8, index: u64) {
+unsafe fn ctor_parent(d: *mut u8, parent: *mut u8, index: u64) {
     set_dict_vptrs(d);
     cbi_from_parent(d, parent, index);
     cp_and_members(d, 0);
 }
 
-/// `Lst<Mixed>(CollectionParent& parent, Index index)` at `l`.
-pub(crate) unsafe fn lst_ctor_parent(l: *mut u8, parent: *mut u8, index: u64) {
-    let vt = vt_lst_mixed();
-    wr(l, 0, vt.add(0x10));
-    wr(l, 8, vt.add(0x1d8));
-    cbi_from_parent(l, parent, index);
-    wr(l, LST_CP, vt.add(0x208));
-    wr::<u64>(l, LST_CP + 8, 0);
-    wr::<u64>(l, LST_CP + 16, 0);
-    wr::<u8>(l, LST_LEVEL, 0);
-    wr::<u64>(l, LST_TREE, 0);
-}
-
-/// `Lst<Mixed>(ColKey col_key, uint8_t level)` at `l`, then
-/// `check_column_type<Mixed>(col_key)`. Returns false where that throws:
-/// the caller destroys the partial object and throws.
-pub(crate) unsafe fn lst_ctor_colkey(l: *mut u8, ck: i64, lvl: u8) -> bool {
-    core::ptr::write_bytes(l, 0, LST_SIZE);
-    let vt = vt_lst_mixed();
-    wr(l, 0, vt.add(0x10));
-    wr(l, 8, vt.add(0x1d8));
-    wr(l, OCP, vt_ocp().add(0x10));
-    obj_default(l.add(OBJ));
-    wr(l, LST_COL, ck);
-    wr::<u8>(l, LST_NULLABLE, ((ck as u64 >> ATTR_NULLABLE_SHIFT) & 1) as u8);
-    wr(l, LST_CP, vt.add(0x208));
-    wr::<u8>(l, LST_LEVEL, lvl);
-    ck == NULL_COL_KEY || col_type(ck) == COL_TYPE_MIXED
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE9set_ownerESt10shared_ptrINS_16CollectionParentEENS_11StableIndexE"]
-    fn cbi_lst_set_owner_parent(l: *mut u8, parent: *mut [*mut u8; 2], index: u64);
+/// Runs `f` with `Dictionary(parent, index)`: the dictionary that is an element of `parent`.
+pub(crate) fn with_dictionary_in<R>(parent: &CollectionParent, index: u64, f: impl FnOnce(*mut u8) -> R) -> R {
+    let mut dictionary = CxxObj::<{ SIZE / 8 }>::new();
+    // SAFETY: the guard has room for the dictionary, and stays in place. The parent outlives it.
+    unsafe { ctor_parent(dictionary.ptr(), parent.as_ptr().cast_mut(), index) }; // Throws
+    dictionary.constructed(|this| {
+        // SAFETY: this is the dictionary.
+        unsafe { d2(this) }
+    });
+    f(dictionary.ptr()) // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -377,34 +326,8 @@ unsafe fn make_shared_copy(this: *const u8) -> [*mut u8; 2] {
 /// The `get_shared` lambda: `weak_from_this().lock()`, or a copy of this
 /// dictionary when it is not owned by a shared_ptr.
 unsafe fn get_shared(this: *mut u8) -> SharedPtr {
-    get_shared_with(this, make_shared_copy)
-}
-
-/// `get_shared` for a collection whose `CollectionParent` base is at `CP`
-/// (`Dictionary` and `Lst<Mixed>` agree), `copy` making the owned copy.
-pub(crate) unsafe fn get_shared_with(this: *mut u8, copy: unsafe fn(*const u8) -> [*mut u8; 2]) -> SharedPtr {
-    let make_shared_copy = copy;
-    let wp: *mut u8 = rd(this, CP + 8);
-    let wcb: *mut u8 = rd(this, CP + 16);
-    if wcb.is_null() {
-        return SharedPtr::from_raw(make_shared_copy(this));
-    }
-    sp_weak_add_ref(wcb);
-    struct WeakTmp(*mut u8);
-    impl Drop for WeakTmp {
-        fn drop(&mut self) {
-            unsafe { sp_weak_release(self.0) }
-        }
-    }
-    let weak = WeakTmp(wcb);
-    if crate::db::sp_counts(wcb, crate::db::SP_USE).load(core::sync::atomic::Ordering::Relaxed) == 0 {
-        let r = SharedPtr::from_raw(make_shared_copy(this));
-        drop(weak);
-        return r;
-    }
-    let r = if sp_add_ref_lock(wcb) { SharedPtr::from_raw([wp, wcb]) } else { SharedPtr::null() };
-    drop(weak);
-    r
+    let shared = CollectionParent::from_ptr(this.add(CP)).shared_from_this();
+    shared.unwrap_or_else(|| SharedPtr::from_raw(make_shared_copy(this)))
 }
 
 /// `do_get_collection<T>(path_elem)` into `ret` (a `shared_ptr<T>`).
@@ -413,125 +336,38 @@ unsafe fn do_get_collection(ret: *mut [*mut u8; 2], this: *mut u8, path_elem: *c
     let shared = get_shared(this);
     let lvl = level(this).wrapping_add(1);
     let ck = col_key(this);
-    make_nested(ret, shared, ck, lvl, dict, || build_index(this, path_key(path_elem)));
+    let index = || build_index(this, path_key(path_elem));
+    let nested = if dict {
+        new_nested_dictionary(shared, ck, lvl, index)
+    } else {
+        LstMixed::new_nested(shared, ck, lvl, index)
+    };
+    ret.cast::<SharedPtr>().write(nested);
 }
 
-/// The rest of `do_get_collection<T>`: `std::make_shared<T>(col_key, lvl)`,
-/// then `ret->set_owner(shared, index())`.
-pub(crate) unsafe fn make_nested(
-    ret: *mut [*mut u8; 2],
-    shared: SharedPtr,
+/// `std::make_shared<Dictionary>(col_key, level)`, then `set_owner(parent, index())`.
+///
+/// # Safety
+/// `parent` must be a `shared_ptr<CollectionParent>` that is not null.
+pub(crate) unsafe fn new_nested_dictionary(
+    mut parent: SharedPtr,
     ck: i64,
     lvl: u8,
-    dict: bool,
     index: impl FnOnce() -> u64,
-) {
-    let (obj, cb, size, vt) = if dict {
-        (INPLACE_OBJ, 0, SIZE, rtti::sp_inplace_dictionary_vtable())
-    } else {
-        (INPLACE_OBJ, 0, LST_SIZE, rtti::sp_inplace_lst_mixed_vtable())
-    };
-    let _ = cb;
-    (*ret)[0] = core::ptr::null_mut();
-    let block = operator_new(INPLACE_OBJ + size);
-    wr(block, 0, vt.add(0x10));
-    wr::<u64>(block, 8, COUNTS_ONE_ONE);
-    let p = block.add(obj);
-    if dict {
-        struct Undo(*mut u8);
-        impl Drop for Undo {
-            fn drop(&mut self) {
-                unsafe { operator_delete(self.0, INPLACE_OBJ + SIZE) }
-            }
-        }
-        let g = Undo(block);
-        ctor_colkey(p, ck, lvl.into());
-        core::mem::forget(g);
-    } else if !lst_ctor_colkey(p, ck, lvl) {
-        // The exception is built inside the constructor, while the block is
-        // still allocated; unwinding then destroys the built members and
-        // frees the block, before the exception propagates.
-        throw_invalid_column_key(|| {
-            lst_partial_destroy(p);
-            operator_delete(block, INPLACE_OBJ + LST_SIZE);
-        });
+) -> SharedPtr {
+    /// Memory for a dictionary, which is not typed yet.
+    type Memory = [u64; SIZE / 8];
+    // SAFETY: same contract. The vtable is that of the block, and the dictionary stays in it.
+    unsafe {
+        let vtable = rtti::sp_inplace_dictionary_vtable();
+        let construct = |this: *mut Memory| ctor_colkey(this.cast(), ck, lvl.into());
+        let dictionary = InPlaceBlock::make_shared(vtable, construct); // Throws
+        let this = dictionary.get();
+        enable_shared_from_this(this.add(CP), dictionary.control());
+        let index = index(); // Throws
+        set_owner_parent(this, (&raw mut parent).cast(), index); // Throws
+        dictionary
     }
-    (*ret)[0] = p;
-    (*ret)[1] = block;
-    // From here `ret` owns the new collection.
-    struct RetGuard(*mut [*mut u8; 2]);
-    impl Drop for RetGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let cb = (*self.0)[1];
-                if !cb.is_null() {
-                    sp_release(cb);
-                }
-            }
-        }
-    }
-    let rg = RetGuard(ret);
-    enable_shared_from_this(p.add(CP), block);
-    let index = index();
-    // ret->set_owner(shared, index): `shared` is copied into the argument.
-    let mut arg = [shared.0[0], shared.0[1]];
-    if !arg[1].is_null() {
-        sp_add_ref(arg[1]);
-    }
-    struct ArgGuard<'a>(&'a mut [*mut u8; 2]);
-    impl Drop for ArgGuard<'_> {
-        fn drop(&mut self) {
-            if !self.0[1].is_null() {
-                unsafe { sp_release(self.0[1]) }
-            }
-        }
-    }
-    let ag = ArgGuard(&mut arg);
-    if dict {
-        set_owner_parent(p, ag.0, index);
-    } else {
-        // Lst<Mixed>::set_owner(shared_ptr, Index) is Base::set_owner.
-        cbi_lst_set_owner_parent(p, ag.0, index);
-    }
-    drop(ag);
-    core::mem::forget(rg);
-    drop(shared);
-}
-
-/// The members a throwing `check_column_type<Mixed>` leaves to destroy.
-pub(crate) unsafe fn lst_partial_destroy(l: *mut u8) {
-    collection_parent_d2(l.add(LST_CP));
-    collection_parent_d2(l.add(LST_OCP));
-    wr(l, 0, vt_collection_base().add(0x10));
-    crate::collection::collection_d2(l);
-}
-
-/// `throw InvalidColumnKey()` from `check_column_type<Mixed>`; `unwind`
-/// runs once the exception object is built, as the enclosing
-/// `make_shared`'s cleanup does.
-#[cold]
-unsafe fn throw_invalid_column_key(unwind: impl FnOnce()) -> ! {
-    use crate::exceptions::InvalidColumnKey;
-    /// Runs the cleanup once, also if building the exception throws.
-    struct Cleanup<F: FnOnce()>(Option<F>);
-    impl<F: FnOnce()> Drop for Cleanup<F> {
-        fn drop(&mut self) {
-            if let Some(f) = self.0.take() {
-                f()
-            }
-        }
-    }
-    let cleanup = Cleanup(Some(unwind));
-    let pe = PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    let msg = b"Invalid column key";
-    crate::exceptions::invalid_argument_c1(e, crate::error_codes::code::InvalidProperty, msg.len(), msg.as_ptr());
-    *(e as *mut *const u8) = (InvalidColumnKey::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    drop(cleanup);
-    unsafe extern "C" fn d1(p: *mut u8) {
-        InvalidColumnKey::d1(p)
-    }
-    pe.throw(InvalidColumnKey::TI.as_ptr().cast(), d1)
 }
 
 /// `DictionaryPtr Dictionary::get_dictionary(const PathElement&) const`

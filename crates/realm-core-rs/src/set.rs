@@ -56,12 +56,6 @@ const _: () = assert!(L::CascadeState_m_to_be_deleted == 8 && L::CascadeState_m_
 const _: () = assert!(L::CascadeState_m_group == 56);
 const _: () = assert!(L::TableRef_SIZE == 16);
 
-impl Mixed {
-    fn link(&self) -> ObjLink {
-        ObjLink::new(self.w[0] as i64, self.w[1] as u32)
-    }
-}
-
 pub use crate::types::ObjLink;
 
 

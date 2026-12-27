@@ -25,7 +25,9 @@ use crate::collection_parent::elem::{
 };
 use crate::collection_parent::M;
 use crate::cxx::operator_delete;
-use crate::lst::{self, links, Lst};
+use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
+use crate::lst::Lst;
 use crate::obj::Obj;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
 use crate::obj::is_valid as obj_is_valid;
@@ -64,8 +66,6 @@ const _: () = assert!(L::Obj_SIZE == 0x40 && L::Table_m_own_ref == 0x520);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm6LnkLst10find_firstERKNS_6ObjKeyE"]
-    fn lnklst_find_first(this: *const u8, key: *const i64) -> usize;
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
 extern "C" {
@@ -224,7 +224,7 @@ pub unsafe extern "C-unwind" fn list_find_query(this: *const u8, q: *mut u8) -> 
         query_find(and)
     };
     if key != NULL_KEY {
-        lnklst_find_first(base(this), &key)
+        links(base(this)).find_first(key)
     } else {
         NPOS
     }
@@ -377,11 +377,29 @@ pub(crate) unsafe extern "C-unwind" fn list_find_any(this: *const u8, value: M) 
     vslot::<unsafe extern "C-unwind" fn(*mut u8, M) -> usize>(c, VS_LST_FIND_ANY)(c, value)
 }
 
+/// `as<Obj>()`: the list of a `List` of links.
+///
+/// # Safety
+/// `list` must be a `LnkLst` that lives during `'a`.
+unsafe fn links<'a>(list: *const u8) -> &'a LnkLst {
+    // SAFETY: same contract.
+    unsafe { LnkLst::from_ptr(list) }
+}
+
+/// `as<Mixed>()`: the list of a `List` of mixed values.
+///
+/// # Safety
+/// `list` must be a `Lst<Mixed>` that lives during `'a`.
+unsafe fn mixed<'a>(list: *const u8) -> &'a LstMixed {
+    // SAFETY: same contract.
+    unsafe { LstMixed::from_ptr(list) }
+}
+
 #[export_name = "_ZN5realm4List9delete_atEm"]
 pub unsafe extern "C-unwind" fn list_delete_at(this: *mut u8, ndx: usize) {
     verify_in_transaction(this);
     if is_object(this) {
-        links::lnklst_remove_target_row(base(this), ndx)
+        links(base(this)).remove_target_row(ndx)
     } else {
         lst_remove(base(this), ndx)
     }
@@ -390,7 +408,7 @@ pub unsafe extern "C-unwind" fn list_delete_at(this: *mut u8, ndx: usize) {
 pub unsafe extern "C-unwind" fn list_delete_all(this: *mut u8) {
     verify_in_transaction(this);
     if is_object(this) {
-        links::lnklst_remove_all_target_rows(base(this))
+        links(base(this)).remove_all_target_rows()
     } else {
         lst_clear(base(this))
     }
@@ -411,19 +429,22 @@ pub unsafe extern "C-unwind" fn list_add_embedded(ret: *mut Obj, this: *mut u8) 
     check_embedded(this);
     let c = base(this);
     let n = super::collection::collection_size(this);
-    links::lnklst_create_and_insert_linked_object(ret, c, n)
+    ret.write(links(c).create_and_insert(n));
+    ret
 }
 #[export_name = "_ZN5realm4List12set_embeddedEm"]
 pub unsafe extern "C-unwind" fn list_set_embedded(ret: *mut Obj, this: *mut u8, ndx: usize) -> *mut Obj {
     verify_in_transaction(this);
     check_embedded(this);
-    links::lnklst_create_and_set_linked_object(ret, base(this), ndx)
+    ret.write(links(base(this)).create_and_set(ndx));
+    ret
 }
 #[export_name = "_ZN5realm4List15insert_embeddedEm"]
 pub unsafe extern "C-unwind" fn list_insert_embedded(ret: *mut Obj, this: *mut u8, ndx: usize) -> *mut Obj {
     verify_in_transaction(this);
     check_embedded(this);
-    links::lnklst_create_and_insert_linked_object(ret, base(this), ndx)
+    ret.write(links(base(this)).create_and_insert(ndx));
+    ret
 }
 
 /// `Obj get_object(size_t)`: `Obj{}` unless the list holds links.
@@ -431,7 +452,7 @@ pub unsafe extern "C-unwind" fn list_insert_embedded(ret: *mut Obj, this: *mut u
 pub unsafe extern "C-unwind" fn list_get_object(ret: *mut Obj, this: *mut u8, ndx: usize) -> *mut Obj {
     verify_attached(this);
     if is_object(this) {
-        ret.write(links::lnk_get_object(base(this), ndx));
+        ret.write(links(base(this)).object(ndx));
     } else {
         ret.write(Obj::null());
     }
@@ -551,28 +572,28 @@ list_prim!(OptUuidE, "St8optionalINS_4UUIDEE");
 #[export_name = "_ZNK5realm4List3getINS_6ObjKeyEEET_m"]
 pub unsafe extern "C-unwind" fn list_get_key(this: *const u8, ndx: usize) -> i64 {
     verify_attached(this);
-    links::lnk_get(base(this), ndx)
+    links(base(this)).get(ndx)
 }
 #[export_name = "_ZNK5realm4List4findINS_6ObjKeyEEEmRKT_"]
 pub unsafe extern "C-unwind" fn list_find_key(this: *const u8, key: *const i64) -> usize {
     verify_attached(this);
-    lnklst_find_first(base(this), key)
+    links(base(this)).find_first(*key)
 }
 #[export_name = "_ZN5realm4List3addINS_6ObjKeyEEEvT_"]
 pub unsafe extern "C-unwind" fn list_add_key(this: *mut u8, key: i64) {
     verify_in_transaction(this);
     let c = base(this);
-    links::lnk_insert(c, links::lnk_size(c), key)
+    links(c).insert(links(c).len(), key)
 }
 #[export_name = "_ZN5realm4List6insertINS_6ObjKeyEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_insert_key(this: *mut u8, ndx: usize, key: i64) {
     verify_in_transaction(this);
-    links::lnk_insert(base(this), ndx, key)
+    links(base(this)).insert(ndx, key)
 }
 #[export_name = "_ZN5realm4List3setINS_6ObjKeyEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_set_key(this: *mut u8, ndx: usize, key: i64) {
     verify_in_transaction(this);
-    links::lnk_set(base(this), ndx, key);
+    links(base(this)).set(ndx, key);
 }
 
 // Obj: the target object of the link, validated against the target table.
@@ -583,7 +604,7 @@ pub unsafe extern "C-unwind" fn list_get_obj(ret: *mut Obj, this: *const u8, ndx
     let c = base(this);
     let tt = cb_get_target_table(c);
     let t = crate::table_ref::table_ref_arrow(&tt);
-    let key = links::lnk_get(c, ndx);
+    let key = links(c).get(ndx);
     ret.write(crate::obj::table_get_object(t, key));
     super::collection::collection_record_audit_read_obj(this, ret.cast());
     ret
@@ -595,26 +616,26 @@ pub unsafe extern "C-unwind" fn list_find_obj(this: *const u8, o: *const Obj) ->
         return NPOS;
     }
     super::collection::collection_validate(this, o.cast());
-    lnklst_find_first(base(this), &(*o).key)
+    links(base(this)).find_first((*o).key)
 }
 #[export_name = "_ZN5realm4List3addINS_3ObjEEEvT_"]
 pub unsafe extern "C-unwind" fn list_add_obj(this: *mut u8, o: Obj) {
     verify_in_transaction(this);
     super::collection::collection_validate(this, (&raw const o).cast());
     let c = base(this);
-    links::lnk_insert(c, links::lnk_size(c), o.key)
+    links(c).insert(links(c).len(), o.key)
 }
 #[export_name = "_ZN5realm4List6insertINS_3ObjEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_insert_obj(this: *mut u8, ndx: usize, o: Obj) {
     verify_in_transaction(this);
     super::collection::collection_validate(this, (&raw const o).cast());
-    links::lnk_insert(base(this), ndx, o.key)
+    links(base(this)).insert(ndx, o.key)
 }
 #[export_name = "_ZN5realm4List3setINS_3ObjEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_set_obj(this: *mut u8, ndx: usize, o: Obj) {
     verify_in_transaction(this);
     super::collection::collection_validate(this, (&raw const o).cast());
-    links::lnk_set(base(this), ndx, o.key);
+    links(base(this)).set(ndx, o.key);
 }
 
 // Mixed: `Lst<Mixed>`; reads are audited.
@@ -622,31 +643,30 @@ pub unsafe extern "C-unwind" fn list_set_obj(this: *mut u8, ndx: usize, o: Obj) 
 #[export_name = "_ZNK5realm4List3getINS_5MixedEEET_m"]
 pub(crate) unsafe extern "C-unwind" fn list_get_mixed(ret: *mut M, this: *const u8, ndx: usize) -> *mut M {
     verify_attached(this);
-    lst::mixed::get_any(ret, base(this), ndx);
+    ret.write(mixed(base(this)).get(ndx));
     super::collection::collection_record_audit_read_mixed(this, ret.cast());
     ret
 }
 #[export_name = "_ZNK5realm4List4findINS_5MixedEEEmRKT_"]
 pub(crate) unsafe extern "C-unwind" fn list_find_mixed(this: *const u8, v: *const M) -> usize {
     verify_attached(this);
-    lst::mixed::find_first(base(this), v)
+    mixed(base(this)).find_first(*v)
 }
 #[export_name = "_ZN5realm4List3addINS_5MixedEEEvT_"]
 pub(crate) unsafe extern "C-unwind" fn list_add_mixed(this: *mut u8, v: M) {
     verify_in_transaction(this);
     let c = base(this);
-    lst::mixed::insert(c, lst::mixed::size(c), v)
+    mixed(c).insert(mixed(c).len(), v)
 }
 #[export_name = "_ZN5realm4List6insertINS_5MixedEEEvmT_"]
 pub(crate) unsafe extern "C-unwind" fn list_insert_mixed(this: *mut u8, ndx: usize, v: M) {
     verify_in_transaction(this);
-    lst::mixed::insert(base(this), ndx, v)
+    mixed(base(this)).insert(ndx, v)
 }
 #[export_name = "_ZN5realm4List3setINS_5MixedEEEvmT_"]
 pub(crate) unsafe extern "C-unwind" fn list_set_mixed(this: *mut u8, ndx: usize, v: M) {
     verify_in_transaction(this);
-    let mut old = M::NULL;
-    lst::mixed::set(&mut old, base(this), ndx, v);
+    mixed(base(this)).set(ndx, v);
 }
 
 // ---------------------------------------------------------------------------
