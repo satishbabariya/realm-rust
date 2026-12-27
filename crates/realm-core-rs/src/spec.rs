@@ -77,6 +77,11 @@ impl Spec {
     fn is_backlink(&self, column_ndx: usize) -> bool {
         i64::from(self.types.get(column_ndx) as i32) == L::col_type_BackLink
     }
+
+    /// `get_dictionary_key_type()`: the high half of the type.
+    pub(crate) fn dictionary_key_type(&self, column_ndx: usize) -> i32 {
+        (self.types.get(column_ndx) >> 16) as i32
+    }
 }
 
 /// `throw InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.

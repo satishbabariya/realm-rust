@@ -94,6 +94,25 @@ pub struct FunctionRef {
     pub call: *const u8,
 }
 
+/// `realm::DataType::Type`.
+pub mod data_type {
+    pub const INT: i32 = 0;
+    pub const BOOL: i32 = 1;
+    pub const STRING: i32 = 2;
+    pub const BINARY: i32 = 4;
+    pub const TIMESTAMP: i32 = 8;
+    pub const FLOAT: i32 = 9;
+    pub const DOUBLE: i32 = 10;
+    pub const DECIMAL: i32 = 11;
+    pub const LINK: i32 = 12;
+    pub const OBJECT_ID: i32 = 15;
+    pub const TYPED_LINK: i32 = 16;
+    pub const UUID: i32 = 17;
+    /// The nested collections, which only a [`Mixed`](super::Mixed) has.
+    pub const LIST: i32 = 19;
+    pub const DICTIONARY: i32 = 21;
+}
+
 /// `realm::Mixed`: the data type plus one (0 is null), then a 16-byte payload.
 ///
 /// `_pad` is real C++ padding. It is a field so that copies keep it, because a
@@ -108,6 +127,27 @@ pub struct Mixed {
 
 impl Mixed {
     pub const NULL: Mixed = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
+
+    pub const fn new(data_type: i32, w: [u64; 2]) -> Mixed {
+        Mixed { m_type: (data_type + 1) as u32, _pad: 0, w }
+    }
+    pub const fn from_int(value: i64) -> Mixed {
+        Mixed::new(data_type::INT, [value as u64, 0])
+    }
+    pub const fn from_bool(value: bool) -> Mixed {
+        Mixed::new(data_type::BOOL, [value as u64, 0])
+    }
+    pub const fn from_double(value: f64) -> Mixed {
+        Mixed::new(data_type::DOUBLE, [value.to_bits(), 0])
+    }
+    /// It points to `value`, but does not borrow it.
+    pub fn from_text(value: &[u8]) -> Mixed {
+        Mixed::new(data_type::STRING, [value.as_ptr() as u64, value.len() as u64])
+    }
+    /// `get_type()`, or -1 for null.
+    pub const fn data_type(&self) -> i32 {
+        self.m_type.wrapping_sub(1) as i32
+    }
 
     /// The three words of the object, with the type and padding in the first.
     #[inline]
@@ -132,6 +172,10 @@ impl Mixed {
     pub const fn int_val(&self) -> i64 {
         self.w[0] as i64
     }
+    /// The payload in memory order.
+    pub fn payload_bytes(&self) -> [u8; 16] {
+        (u128::from(self.w[0]) | u128::from(self.w[1]) << 64).to_le_bytes()
+    }
     /// `get_string()`. A null value gives a null string.
     #[inline]
     pub const fn get_string(&self) -> StringData {
@@ -152,6 +196,13 @@ const _: () = {
     assert!(size_of::<MemRef>() == L::MemRef_SIZE);
     assert!(size_of::<Mixed>() == L::Mixed_SIZE && L::Mixed_m_type == 0);
     assert!(offset_of!(Mixed, w) == L::Mixed_int_val);
+    assert!(data_type::INT == L::DataType_Int && data_type::BOOL == L::DataType_Bool);
+    assert!(data_type::STRING == L::DataType_String && data_type::BINARY == L::DataType_Binary);
+    assert!(data_type::TIMESTAMP == L::DataType_Timestamp && data_type::FLOAT == L::DataType_Float);
+    assert!(data_type::DOUBLE == L::DataType_Double && data_type::DECIMAL == L::DataType_Decimal);
+    assert!(data_type::LINK == L::DataType_Link && data_type::OBJECT_ID == L::DataType_ObjectId);
+    assert!(data_type::TYPED_LINK == L::DataType_TypedLink && data_type::UUID == L::DataType_UUID);
+    assert!(data_type::LIST == L::DataType_List && data_type::DICTIONARY == L::DataType_Dictionary);
     assert!(L::Mixed_string_val == 8 && L::Mixed_link_val == 8);
     assert!(size_of::<ErrorCode>() == 16 && size_of::<FunctionRef>() == 16);
     assert!(size_of::<StringView>() == 16 && L::StringView_len_then_ptr);

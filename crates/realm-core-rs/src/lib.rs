@@ -229,7 +229,13 @@ pub mod simulated_failure;
 #[cfg(not(test))]
 pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
+mod mixed_value;
+#[cfg(not(test))]
+mod path_element;
+#[cfg(not(test))]
 mod rb_tree;
+#[cfg(not(test))]
+mod shared_ptr;
 #[cfg(not(test))]
 pub mod timestamp_formatter;
 #[cfg(not(test))]

@@ -12,11 +12,6 @@
 //!
 //! ## Pointer terms
 //!
-//! A *DOM value* is a `J` in a `basic_json<LinearMap>` tree that
-//! `parse_k::<LinearMap>` built and that is not destroyed: its string, array
-//! and object pointers are live blocks it owns, an object's block is a
-//! [`Map`] whose `[b, e)` pairs are constructed, and an array's is a `VecJ`
-//! whose `[b, e)` values are DOM values. A [`Dom`] is a borrowed DOM value.
 //! *`Bson` storage* is writable, `Bson`-sized memory holding nothing to
 //! destroy, which the converters construct a `Bson` in.
 
@@ -31,21 +26,17 @@ use super::value::{
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_delete, operator_new};
-use crate::libstdcxx::{StdString, StdVec};
+use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdVec};
 use crate::object_id::ObjectIdV;
 use crate::serializer::{s_bytes, s_copy_assign, s_move_assign, s_move_construct, s_ptr};
-use crate::to_json::dom::{
-    destroy_k, take, Block, ObjKind, VecJ, J, STRING_SIZE, T_ARRAY as J_ARRAY, T_BOOLEAN as J_BOOLEAN,
-    T_FLOAT as J_FLOAT, T_INTEGER as J_INTEGER, T_NULL as J_NULL, T_OBJECT as J_OBJECT, T_STRING as J_STRING,
-    T_UNSIGNED as J_UNSIGNED, VEC_SIZE,
-};
-use crate::to_json::parse::{accept as json_accept, parse_k, Mode};
+use crate::to_json::dom::{Json, Member, Object};
+use crate::to_json::parse::{accept, parse};
 use crate::types::{StringData, Timestamp};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::uuid::UuidV;
 use core::ffi::c_char;
-use core::mem::{offset_of, size_of, MaybeUninit};
-use core::ptr::{addr_of_mut, null_mut};
+use core::mem::{offset_of, replace, size_of, MaybeUninit};
+use core::ptr::null_mut;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
@@ -83,406 +74,169 @@ fn terminate(msg: &'static [u8], line: i64) -> ! {
 // LinearMap<std::string, basic_json>
 // ---------------------------------------------------------------------------
 
-/// `std::pair<const std::string, basic_json>`
-#[repr(C)]
-struct Pair {
-    key: StdString,
-    value: J,
-}
-const PAIR: usize = size_of::<Pair>();
-const _: () = assert!(PAIR == 48);
-const _: () = assert!(offset_of!(Pair, value) == 32);
+type Pair = Member<LinearMap>;
 
-/// `LinearMap`: its `std::vector<Pair>`.
-#[repr(C)]
-struct Map {
-    b: *mut Pair,
-    e: *mut Pair,
-    c: *mut Pair,
-}
-const LINEAR_MAP_SIZE: usize = size_of::<Map>();
-const _: () = assert!(LINEAR_MAP_SIZE == 24);
+/// `LinearMap`: a `std::vector` of its pairs, which `operator[]` appends to. It destroys
+/// them, unlike a `StdVec`.
+#[repr(transparent)]
+struct LinearMap(StdVec<Pair>);
+const _: () = assert!(size_of::<LinearMap>() == 24);
 
-impl Map {
-    const EMPTY: Map = Map { b: null_mut(), e: null_mut(), c: null_mut() };
+// SAFETY: a map has a pointer only to the block of its pairs.
+unsafe impl Movable for LinearMap {}
+
+impl LinearMap {
+    /// An empty map with room for `capacity` pairs, which is not 0.
+    fn with_capacity(capacity: usize) -> Self {
+        // SAFETY: the block has room for the pairs, and none is constructed.
+        unsafe {
+            let begin = operator_new(capacity * size_of::<Pair>()).cast::<Pair>(); // Throws
+            LinearMap(StdVec::from_raw_parts(begin, begin, begin.add(capacity)))
+        }
+    }
+
+    fn pairs(&self) -> &[Pair] {
+        self.0.as_slice()
+    }
+
+    /// Appends a pair. Panics if there is no room for it.
+    fn emplace(&mut self, key: &[u8], make: impl FnOnce() -> Json<Self>) {
+        assert!(!self.0.is_full());
+        // SAFETY: there is room at the end. The pair stays there.
+        unsafe {
+            Pair::construct(self.0.end(), key, make); // Throws
+            self.0.grow_by_one();
+        }
+    }
+
+    /// Appends copies of `pairs`.
+    fn append_copies(&mut self, pairs: &[Pair]) {
+        for pair in pairs {
+            self.emplace(pair.key(), || json_copy(&pair.value)); // Throws
+        }
+    }
+}
+
+/// The copy constructor: the block of a container, then copies of its elements.
+fn json_copy(src: &Json<LinearMap>) -> Json<LinearMap> {
+    match src {
+        Json::Object(src) => {
+            let mut copy = LinearMap::create(); // Throws
+            if src.len() != 0 {
+                *copy = LinearMap::with_capacity(src.len()); // Throws
+                copy.append_copies(src.pairs()); // Throws
+            }
+            Json::Object(copy)
+        }
+        Json::Array(src) => {
+            let mut copy = CxxBox::new(LocalVec::new()); // Throws
+            copy.reserve(src.len()); // Throws
+            for element in src.iter() {
+                copy.emplace_back(|| json_copy(element)); // Throws
+            }
+            Json::Array(copy)
+        }
+        Json::String(text) => Json::string(text.as_bytes()), // Throws
+        Json::Null => Json::Null,
+        Json::Boolean(value) => Json::Boolean(*value),
+        Json::Integer(value) => Json::Integer(*value),
+        Json::Unsigned(value) => Json::Unsigned(*value),
+        Json::Float(value) => Json::Float(*value),
+        Json::Discarded => Json::Discarded,
+    }
+}
+
+impl Object for LinearMap {
+    fn create() -> CxxBox<Self> {
+        CxxBox::new(LinearMap(StdVec::EMPTY)) // Throws
+    }
+
     fn len(&self) -> usize {
-        (self.e as usize - self.b as usize) / PAIR
+        self.0.len()
     }
-    fn cap_bytes(&self) -> usize {
-        self.c as usize - self.b as usize
-    }
-    /// The constructed pairs.
-    ///
-    /// # Safety
-    ///
-    /// `self` is the map of a DOM value.
-    unsafe fn pairs(&self) -> &[Pair] {
-        if self.b.is_null() {
-            return &[];
+
+    /// `_elems.emplace_back(k, V()).second`. In a new block, the new pair is made first. Then
+    /// the old pairs are copied, not moved.
+    fn index(&mut self, key: &[u8]) -> &mut Json<Self> {
+        /// The new pair, until the ones before it are there.
+        struct Last(*mut Pair);
+        impl Drop for Last {
+            fn drop(&mut self) {
+                // SAFETY: the pair is constructed, and no map has it.
+                unsafe { self.0.drop_in_place() }
+            }
         }
-        // SAFETY: the caller guarantees `[b, e)` are constructed pairs.
-        unsafe { core::slice::from_raw_parts(self.b, self.len()) }
+        if self.0.is_full() {
+            let len = self.len();
+            let mut grown = LinearMap::with_capacity((2 * len).max(1)); // Throws
+            // SAFETY: the new block has room for one more pair than there are, and the copies
+            // end where that one is.
+            unsafe {
+                let last = grown.0.begin().add(len);
+                Pair::construct(last, key, || Json::Null); // Throws
+                let last = Last(last);
+                grown.append_copies(self.pairs()); // Throws
+                core::mem::forget(last);
+                grown.0.grow_by_one();
+            }
+            *self = grown;
+        } else {
+            self.emplace(key, || Json::Null); // Throws
+        }
+        // The map has at least the new pair.
+        &mut self.0.as_mut_slice().last_mut().unwrap().value
     }
-}
 
-/// `~pair()`: the value, then the key.
-///
-/// # Safety
-///
-/// `p` is a constructed pair, not used again.
-unsafe fn pair_destroy(p: *mut Pair) {
-    // SAFETY: the caller guarantees a constructed pair.
-    unsafe {
-        destroy_k::<LinearMap>(take(addr_of_mut!((*p).value)));
-        std_string_dispose(addr_of_mut!((*p).key).cast());
+    fn take_values(&mut self, stack: &mut LocalVec<Json<Self>>) {
+        for pair in self.0.as_mut_slice() {
+            stack.push(replace(&mut pair.value, Json::Null)); // Throws
+        }
     }
-}
 
-/// Destroys the pairs in `[b, e)` in order.
-///
-/// # Safety
-///
-/// `[b, e)` are constructed pairs, not used again.
-unsafe fn destroy_pairs(b: *mut Pair, e: *mut Pair) {
-    let mut p = b;
-    while p != e {
-        // SAFETY: the caller guarantees `p` is constructed; it is in `[b, e)`.
+    fn clear(&mut self) {
+        // SAFETY: the vector does not have the pairs after this.
         unsafe {
-            pair_destroy(p);
-            p = p.add(1);
+            let pairs: *mut [Pair] = self.0.as_mut_slice();
+            self.0 = StdVec::from_raw_parts(self.0.begin(), self.0.begin(), self.0.cap);
+            pairs.drop_in_place();
         }
     }
 }
 
-/// Copy-constructs pair `s` at `d`: the key, then the whole value. On unwind
-/// the key is destroyed (the pair constructor's member cleanup).
-///
-/// # Safety
-///
-/// `s` is a pair of a DOM value and `d` is free pair storage.
-unsafe fn pair_copy(d: *mut Pair, s: &Pair) {
-    struct Key(*mut u8);
-    impl Drop for Key {
-        fn drop(&mut self) {
-            // SAFETY: the key was constructed before the guard was made.
-            unsafe { std_string_dispose(self.0) }
-        }
-    }
-    // SAFETY: the caller guarantees `d` is free storage and `s` a DOM pair.
-    unsafe {
-        let key = addr_of_mut!((*d).key).cast::<u8>();
-        std_string_from_bytes(key, s.key.as_bytes());
-        let g = Key(key);
-        addr_of_mut!((*d).value).write(json_copy(s.value));
-        core::mem::forget(g);
-    }
-}
-
-/// Unwind cleanup for `json_copy`'s object branch: the vector's completed
-/// pairs in order and its buffer, then the `create` block.
-struct ObjCopyGuard(*mut Map);
-impl Drop for ObjCopyGuard {
+impl Drop for LinearMap {
     fn drop(&mut self) {
-        // SAFETY: the guard owns the map block, whose `[b, e)` pairs are
-        // complete copies and whose buffer (if any) is `cap_bytes` long.
-        unsafe {
-            let m = &*self.0;
-            destroy_pairs(m.b, m.e);
-            if !m.b.is_null() {
-                operator_delete(m.b.cast(), m.cap_bytes());
-            }
-            operator_delete(self.0.cast(), LINEAR_MAP_SIZE);
-        }
-    }
-}
-/// Unwind cleanup for `json_copy`'s array branch: the completed elements in
-/// order, the buffer, then the `create` block.
-struct ArrCopyGuard(*mut VecJ);
-impl Drop for ArrCopyGuard {
-    fn drop(&mut self) {
-        // SAFETY: the guard owns the vector block, whose `[b, e)` values are
-        // complete copies and whose buffer (if any) is `[b, c)`.
-        unsafe {
-            let a = self.0;
-            let mut p = (*a).b;
-            while p != (*a).e {
-                destroy_k::<LinearMap>(take(p));
-                p = p.add(1);
-            }
-            if !(*a).b.is_null() {
-                operator_delete((*a).b.cast(), (*a).c as usize - (*a).b as usize);
-            }
-            operator_delete(a.cast(), VEC_SIZE);
-        }
-    }
-}
-
-/// `basic_json(const basic_json&)`: containers are deep-copied, each through
-/// `create<T>(const T&)` (the block, then the copy constructor).
-///
-/// # Safety
-///
-/// `src` is a DOM value.
-unsafe fn json_copy(src: J) -> J {
-    match src.t {
-        // SAFETY: `src` is a DOM object, so its map's pairs are constructed;
-        // the new block and buffer are fresh, and every pair is complete
-        // before `e` moves past it.
-        J_OBJECT => unsafe {
-            let m = operator_new(LINEAR_MAP_SIZE).cast::<Map>();
-            m.write(Map::EMPTY);
-            let g = ObjCopyGuard(m);
-            let sm = &*src.map().cast::<Map>();
-            let n = sm.len();
-            if n != 0 {
-                let p = operator_new(n * PAIR).cast::<Pair>();
-                (*m).b = p;
-                (*m).e = p;
-                (*m).c = p.add(n);
-                for s in sm.pairs() {
-                    pair_copy((*m).e, s);
-                    (*m).e = (*m).e.add(1);
-                }
-            }
-            core::mem::forget(g);
-            J { t: J_OBJECT, v: m as u64 }
-        },
-        // SAFETY: as for objects, with values in place of pairs.
-        J_ARRAY => unsafe {
-            let a = operator_new(VEC_SIZE).cast::<VecJ>();
-            a.write(VecJ::EMPTY);
-            let g = ArrCopyGuard(a);
-            let sa = src.arr();
-            let n = (*sa).len();
-            if n != 0 {
-                let p = operator_new(n * 16).cast::<J>();
-                (*a).b = p;
-                (*a).e = p;
-                (*a).c = p.add(n);
-                let mut s = (*sa).b;
-                while s != (*sa).e {
-                    *(*a).e = json_copy(*s);
-                    (*a).e = (*a).e.add(1);
-                    s = s.add(1);
-                }
-            }
-            core::mem::forget(g);
-            J { t: J_ARRAY, v: a as u64 }
-        },
-        // SAFETY: a fresh block, freed by the guard if the copy throws; the
-        // source string is the DOM value's own.
-        J_STRING => unsafe {
-            let s = operator_new(STRING_SIZE);
-            let g = Block(s, STRING_SIZE);
-            std_string_from_bytes(s, src.str_bytes());
-            core::mem::forget(g);
-            J { t: J_STRING, v: s as u64 }
-        },
-        _ => src,
-    }
-}
-
-/// Unwind cleanup for a `LinearMap` reallocation (`_M_realloc_insert`):
-/// the completed copies in order (`uninitialized_copy`'s rollback), the new
-/// element, then the new block. The map keeps its old buffer.
-struct ReallocGuard {
-    p: *mut Pair,
-    bytes: usize,
-    slot: *mut Pair,
-    done: *mut Pair,
-}
-impl Drop for ReallocGuard {
-    fn drop(&mut self) {
-        // SAFETY: `[p, done)` are complete copies, `slot` is null or the
-        // constructed new pair, and `p` is the new block of `bytes`.
-        unsafe {
-            destroy_pairs(self.p, self.done);
-            if !self.slot.is_null() {
-                pair_destroy(self.slot);
-            }
-            operator_delete(self.p.cast(), self.bytes);
-        }
-    }
-}
-
-/// bson.cpp's `LinearMap`: a vector of pairs, appended to by `operator[]`.
-pub(crate) struct LinearMap;
-
-impl ObjKind for LinearMap {
-    const SIZE: usize = LINEAR_MAP_SIZE;
-    /// # Safety
-    ///
-    /// `m` is writable map storage.
-    unsafe fn init(m: *mut u8) {
-        // SAFETY: the caller guarantees `m` is writable map storage.
-        unsafe { m.cast::<Map>().write(Map::EMPTY) }
-    }
-    /// # Safety
-    ///
-    /// `m` is a constructed map.
-    unsafe fn len(m: *mut u8) -> usize {
-        // SAFETY: the caller guarantees `m` is a constructed map.
-        unsafe { &*m.cast::<Map>() }.len()
-    }
-    /// `_elems.emplace_back(k, V()).second`. On reallocation the new pair is
-    /// built first, then the old pairs are copied (not moved) in order and
-    /// destroyed in order, then the old block is freed.
-    ///
-    /// # Safety
-    ///
-    /// `m` is the constructed map of a DOM value under construction.
-    unsafe fn index(m: *mut u8, k: &[u8]) -> *mut J {
-        let m = m.cast::<Map>();
-        // SAFETY: the caller guarantees `m`; a spare slot (`e != c`) is free
-        // pair storage; a new block holds `new_cap` pairs, of which `slot`
-        // and `[p, done)` are constructed as the guard records them; the
-        // old pairs are destroyed only after every copy succeeded.
-        unsafe {
-            let (b, e, c) = ((*m).b, (*m).e, (*m).c);
-            if e != c {
-                std_string_from_bytes(addr_of_mut!((*e).key).cast(), k);
-                addr_of_mut!((*e).value).write(J::NULL);
-                (*m).e = e.add(1);
-                return addr_of_mut!((*e).value);
-            }
-            let n = (*m).len();
-            let new_cap = if n == 0 { 1 } else { 2 * n };
-            let p = operator_new(new_cap * PAIR).cast::<Pair>();
-            let slot = p.add(n);
-            let mut g = ReallocGuard { p, bytes: new_cap * PAIR, slot: null_mut(), done: p };
-            std_string_from_bytes(addr_of_mut!((*slot).key).cast(), k);
-            addr_of_mut!((*slot).value).write(J::NULL);
-            g.slot = slot;
-            for s in (*m).pairs() {
-                pair_copy(g.done, s);
-                g.done = g.done.add(1);
-            }
-            core::mem::forget(g);
-            destroy_pairs(b, e);
-            if !b.is_null() {
-                operator_delete(b.cast(), c as usize - b as usize);
-            }
-            (*m).b = p;
-            (*m).e = p.add(n + 1);
-            (*m).c = p.add(new_cap);
-            addr_of_mut!((*slot).value)
-        }
-    }
-    /// # Safety
-    ///
-    /// `m` is the constructed map of a DOM value being destroyed.
-    unsafe fn take_values(m: *mut u8, stack: &mut VecJ) {
-        let m = m.cast::<Map>();
-        // SAFETY: the caller guarantees `[b, e)` are constructed pairs; each
-        // value is moved out (left null) onto the stack.
-        unsafe {
-            let mut p = (*m).b;
-            while p != (*m).e {
-                let v = take(addr_of_mut!((*p).value));
-                stack.emplace_back(|| v);
-                p = p.add(1);
-            }
-        }
-    }
-    /// # Safety
-    ///
-    /// `m` is a constructed map.
-    unsafe fn clear(m: *mut u8) {
-        let m = m.cast::<Map>();
-        // SAFETY: the caller guarantees `[b, e)` are constructed pairs.
-        unsafe {
-            destroy_pairs((*m).b, (*m).e);
-            (*m).e = (*m).b;
-        }
-    }
-    /// # Safety
-    ///
-    /// `m` is a constructed map, not used again.
-    unsafe fn drop_contents(m: *mut u8) {
-        // SAFETY: the caller guarantees `m`; after `clear` only the buffer
-        // (if any) is left.
-        unsafe {
-            Self::clear(m);
-            let m = &*m.cast::<Map>();
-            if !m.b.is_null() {
-                operator_delete(m.b.cast(), m.cap_bytes());
-            }
+        self.clear();
+        if !self.0.begin().is_null() {
+            // SAFETY: the block is that of the map, and has this size.
+            unsafe { operator_delete(self.0.begin().cast(), self.0.capacity_bytes()) }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Reading the DOM
+// Reading the document
 // ---------------------------------------------------------------------------
 
-/// A borrowed DOM value.
-#[derive(Clone, Copy)]
-struct Dom<'a>(&'a J);
-impl<'a> Dom<'a> {
-    /// # Safety
-    ///
-    /// `j` is a DOM value that is not destroyed or changed while the `Dom`
-    /// (or anything read from it) is used.
-    unsafe fn new(j: &'a J) -> Dom<'a> {
-        Dom(j)
-    }
-    fn t(self) -> u8 {
-        self.0.t
-    }
-    fn v(self) -> u64 {
-        self.0.v
-    }
-    fn str_bytes(self) -> &'a [u8] {
-        assert_eq!(self.t(), J_STRING);
-        // SAFETY: a DOM string's pointer is its live `std::string`.
-        unsafe { &*self.0.str_ptr().cast::<StdString>() }.as_bytes()
-    }
-    fn map(self) -> &'a Map {
-        assert_eq!(self.t(), J_OBJECT);
-        // SAFETY: a DOM object's pointer is its live map block.
-        unsafe { &*self.0.map().cast::<Map>() }
-    }
-    /// An object's members, in order.
-    fn pairs(self) -> impl Iterator<Item = (&'a [u8], Dom<'a>)> {
-        // SAFETY: the map of a DOM value; its values are DOM values too.
-        unsafe { self.map().pairs() }.iter().map(|p| (p.key.as_bytes(), Dom(&p.value)))
-    }
-    /// An array's elements, in order.
-    fn elems(self) -> &'a [J] {
-        assert_eq!(self.t(), J_ARRAY);
-        // SAFETY: a DOM array's pointer is its live vector, whose `[b, e)`
-        // values are constructed.
-        unsafe {
-            let a = &*self.0.arr();
-            if a.b.is_null() {
-                &[]
-            } else {
-                core::slice::from_raw_parts(a.b, a.len())
-            }
-        }
-    }
-    /// `basic_json::size()`
-    fn size(self) -> usize {
-        match self.t() {
-            J_NULL => 0,
-            J_OBJECT => self.map().len(),
-            J_ARRAY => self.elems().len(),
-            _ => 1,
-        }
+type Dom<'a> = &'a Json<LinearMap>;
+
+/// The members of an object, in order. Anything else has none.
+fn members(j: Dom<'_>) -> &[Pair] {
+    match j {
+        Json::Object(map) => map.pairs(),
+        _ => &[],
     }
 }
 
 /// `basic_json::type_name()`
-fn type_name(t: u8) -> &'static [u8] {
-    match t {
-        J_NULL => b"null",
-        J_OBJECT => b"object",
-        J_ARRAY => b"array",
-        J_STRING => b"string",
-        J_BOOLEAN => b"boolean",
-        8 => b"binary",
-        9 => b"discarded",
-        _ => b"number",
+fn type_name(j: Dom) -> &'static [u8] {
+    match j {
+        Json::Null => b"null",
+        Json::Object(_) => b"object",
+        Json::Array(_) => b"array",
+        Json::String(_) => b"string",
+        Json::Boolean(_) => b"boolean",
+        Json::Integer(_) | Json::Unsigned(_) | Json::Float(_) => b"number",
+        Json::Discarded => b"discarded",
     }
 }
 
@@ -492,7 +246,7 @@ fn throw_302(what: &[u8], j: Dom) -> ! {
     // SAFETY: `msg` is unbuilt storage that `concat` constructs a string in;
     // it is not moved before it is read.
     unsafe {
-        concat(msg.as_mut().p(), &[what, type_name(j.t())]);
+        concat(msg.as_mut().p(), &[what, type_name(j)]);
         throw_type_error(302, msg.bytes())
     }
 }
@@ -538,11 +292,9 @@ macro_rules! get_string {
 }
 
 fn get_string_into(s: &mut LStr, j: Dom) {
-    if j.t() != J_STRING {
-        throw_302(b"type must be string, but is ", j);
-    }
+    let Json::String(text) = j else { throw_302(b"type must be string, but is ", j) };
     // SAFETY: `s` holds a constructed string (`get_string!`).
-    unsafe { s_copy_assign(s.p(), j.str_bytes()) };
+    unsafe { s_copy_assign(s.p(), text.as_bytes()) };
 }
 
 /// An `std::optional<std::string>`, destroyed (if engaged) when dropped.
@@ -705,10 +457,10 @@ unsafe fn put(out: *mut u8, b: Bson) {
 ///
 /// `out` is `Bson` storage.
 unsafe fn dom_elem_to_bson(out: *mut u8, j: Dom) {
-    match j.t() {
+    match j {
         // SAFETY: the caller guarantees `out`.
-        J_NULL => unsafe { put(out, Bson::null()) },
-        J_STRING => {
+        Json::Null => unsafe { put(out, Bson::null()) },
+        Json::String(_) => {
             // Bson(json.get<std::string>()): the temporary is moved from.
             get_string!(s, j);
             // SAFETY: `out` is `Bson` storage and `s` a constructed string.
@@ -718,32 +470,31 @@ unsafe fn dom_elem_to_bson(out: *mut u8, j: Dom) {
             }
         }
         // SAFETY: see above.
-        J_BOOLEAN => unsafe { put(out, Bson::boolean(j.v() as u8 != 0)) },
+        Json::Boolean(v) => unsafe { put(out, Bson::boolean(*v)) },
         // SAFETY: see above.
-        J_INTEGER => unsafe { put(out, Bson::int64(j.v() as i64)) },
-        J_UNSIGNED => {
-            let v = j.v();
+        Json::Integer(v) => unsafe { put(out, Bson::int64(*v)) },
+        Json::Unsigned(v) => {
+            let v = *v;
             let b = if v <= i64::MAX as u64 { Bson::int64(v as i64) } else { Bson::double(v as f64) };
             // SAFETY: see above.
             unsafe { put(out, b) }
         }
         // SAFETY: see above.
-        J_FLOAT => unsafe { put(out, Bson::double(f64::from_bits(j.v()))) },
+        Json::Float(v) => unsafe { put(out, Bson::double(*v)) },
         // SAFETY: see above.
-        J_OBJECT => unsafe { dom_obj_to_bson(out, j) },
-        J_ARRAY => {
+        Json::Object(_) => unsafe { dom_obj_to_bson(out, j) },
+        Json::Array(elements) => {
             let mut arr = ArrLocal([0; 3]);
             let a = arr.0.as_mut_ptr().cast::<u8>();
             // SAFETY: `a` is free array storage.
             unsafe { arr_init(a) };
-            for e in j.elems() {
+            for e in elements.iter() {
                 let mut tmp = TmpSlot::zeroed();
-                // SAFETY: `e` is an element of a DOM array, and `tmp` is
-                // `Bson` storage. Once constructed the temporary is destroyed
+                // SAFETY: `tmp` is `Bson` storage. Once constructed the temporary is destroyed
                 // at the end of the full expression, or on unwind if the
                 // insertion throws.
                 unsafe {
-                    dom_elem_to_bson(tmp.p(), Dom::new(e));
+                    dom_elem_to_bson(tmp.p(), e);
                     let tmp = TmpGuard(tmp.p());
                     arr_push_back_move(a, tmp.0);
                     drop(tmp);
@@ -756,9 +507,7 @@ unsafe fn dom_elem_to_bson(out: *mut u8, j: Dom) {
                 *(val(out) as *mut *mut u8) = noexcept(|| super::value::arr_new_move(a));
             }
         }
-        // `binary` cannot come out of the parser.
-        9 => terminate(b"should never see discarded\0", 633),
-        _ => terminate(b"unknown json value type\0", 635),
+        Json::Discarded => terminate(b"should never see discarded\0", 633),
     }
 }
 
@@ -792,7 +541,8 @@ fn find_fancy(key: &[u8]) -> Option<FancyParser> {
 unsafe fn dom_obj_to_bson(out: *mut u8, j: Dom) {
     let n = j.size();
     if n == 1 || n == 2 {
-        let (key, value) = j.pairs().next().unwrap();
+        let first = &members(j)[0];
+        let (key, value) = (first.key(), &first.value);
         // `key[0]` of an empty key is the terminating NUL.
         if key.first() == Some(&b'$') {
             if let Some(f) = find_fancy(key) {
@@ -808,7 +558,8 @@ unsafe fn dom_obj_to_bson(out: *mut u8, j: Dom) {
     let d = doc.0.as_mut_ptr().cast::<u8>();
     // SAFETY: `d` is free document storage.
     unsafe { doc_init(d) };
-    for (k, v) in j.pairs() {
+    for pair in members(j) {
+        let (k, v) = (pair.key(), &pair.value);
         // out[k] = dom_elem_to_bson(v): the right side first.
         let mut tmp = TmpSlot::zeroed();
         // SAFETY: `tmp` is `Bson` storage, guarded once constructed; `d` is
@@ -845,22 +596,21 @@ unsafe fn parse_binary(out: *mut u8, j: Dom) {
     }
     // Only an object's items can have these keys (an array's are indices,
     // a scalar's is empty).
-    if j.t() == J_OBJECT {
-        for (k, v) in j.pairs() {
-            if k == b"base64" {
-                get_string!(s, v);
-                // base64.emplace(str.begin(), str.end())
-                base64.free();
-                // SAFETY: `base64` holds no buffer after `free`; `s` holds a
-                // constructed string.
-                unsafe { vchar_from((&raw mut base64.0).cast(), s.bytes()) };
-                has_base64 = true;
-            } else if k == b"subType" {
-                get_string!(s, v);
-                // SAFETY: `s` holds a constructed string; `strtoul` reads it.
-                let r = unsafe { stoa(s, b"stoul\0", |p, e| strtoul(p, e, 16), |_| false) };
-                sub_type = Some(r as u8);
-            }
+    for pair in members(j) {
+        let (k, v) = (pair.key(), &pair.value);
+        if k == b"base64" {
+            get_string!(s, v);
+            // base64.emplace(str.begin(), str.end())
+            base64.free();
+            // SAFETY: `base64` holds no buffer after `free`; `s` holds a
+            // constructed string.
+            unsafe { vchar_from((&raw mut base64.0).cast(), s.bytes()) };
+            has_base64 = true;
+        } else if k == b"subType" {
+            get_string!(s, v);
+            // SAFETY: `s` holds a constructed string; `strtoul` reads it.
+            let r = unsafe { stoa(s, b"stoul\0", |p, e| strtoul(p, e, 16), |_| false) };
+            sub_type = Some(r as u8);
         }
     }
     if !has_base64 || sub_type.is_none() {
@@ -1022,15 +772,14 @@ unsafe fn parse_regular_expression(out: *mut u8, j: Dom) {
     if j.size() != 2 {
         throw_bson_error(b"invalid extended json $binary");
     }
-    if j.t() == J_OBJECT {
-        for (k, v) in j.pairs() {
-            if k == b"pattern" {
-                get_string!(s, v);
-                pattern.assign_move(s);
-            } else if k == b"options" {
-                get_string!(s, v);
-                options.assign_move(s);
-            }
+    for pair in members(j) {
+        let (k, v) = (pair.key(), &pair.value);
+        if k == b"pattern" {
+            get_string!(s, v);
+            pattern.assign_move(s);
+        } else if k == b"options" {
+            get_string!(s, v);
+            options.assign_move(s);
         }
     }
     if !pattern.1 || !options.1 {
@@ -1061,15 +810,15 @@ unsafe fn parse_regular_expression(out: *mut u8, j: Dom) {
 /// `v.get<uint32_t>()`: `from_json` for arithmetic types (booleans
 /// included), with C++'s truncating conversions.
 fn get_u32(j: Dom) -> u32 {
-    match j.t() {
-        J_UNSIGNED | J_INTEGER => j.v() as u32,
-        J_FLOAT => {
+    match j {
+        Json::Unsigned(v) => *v as u32,
+        Json::Integer(v) => *v as u32,
+        Json::Float(d) => {
             // cvttsd2si into a 64-bit register, then the low half.
-            let d = f64::from_bits(j.v());
             // SAFETY: SSE2 is part of the x86_64 baseline.
-            unsafe { core::arch::x86_64::_mm_cvttsd_si64(core::arch::x86_64::_mm_set_sd(d)) as u32 }
+            unsafe { core::arch::x86_64::_mm_cvttsd_si64(core::arch::x86_64::_mm_set_sd(*d)) as u32 }
         }
-        J_BOOLEAN => j.v() as u8 as u32,
+        Json::Boolean(v) => u32::from(*v),
         _ => throw_302(b"type must be number, but is ", j),
     }
 }
@@ -1083,13 +832,12 @@ unsafe fn parse_timestamp(out: *mut u8, j: Dom) {
     if j.size() != 2 {
         throw_bson_error(b"invalid extended json $timestamp");
     }
-    if j.t() == J_OBJECT {
-        for (k, v) in j.pairs() {
-            if k == b"t" {
-                t = Some(get_u32(v));
-            } else if k == b"i" {
-                i = Some(get_u32(v));
-            }
+    for pair in members(j) {
+        let (k, v) = (pair.key(), &pair.value);
+        if k == b"t" {
+            t = Some(get_u32(v));
+        } else if k == b"i" {
+            i = Some(get_u32(v));
         }
     }
     let (Some(t), Some(i)) = (t, i) else {
@@ -1118,16 +866,6 @@ unsafe fn parse_uuid(out: *mut u8, j: Dom) {
 // Exports
 // ---------------------------------------------------------------------------
 
-/// `Json::parse`'s local `result`, destroyed on the way out (or unwind).
-struct Result(J);
-impl Drop for Result {
-    fn drop(&mut self) {
-        // ~basic_json() is noexcept.
-        // SAFETY: `self.0` is null or the DOM the parser built, destroyed once.
-        noexcept(|| unsafe { destroy_k::<LinearMap>(take(&mut self.0)) })
-    }
-}
-
 /// # Safety
 ///
 /// `p` is readable for `n` bytes (or `n == 0`), for `'a`.
@@ -1148,14 +886,11 @@ unsafe fn span<'a>(p: *const u8, n: usize) -> &'a [u8] {
 /// `out` is `Bson` storage and `p` is readable for `n` bytes.
 #[export_name = "_ZN5realm4bson5parseENS_4util4SpanIKcLm18446744073709551615EEE"]
 pub unsafe extern "C-unwind" fn bson_parse(out: *mut u8, p: *const u8, n: usize) -> *mut u8 {
-    let mut result = Result(J::NULL);
-    // SAFETY: the caller guarantees the span and `out`; `result` holds the
-    // DOM the parser built until it is dropped.
+    // SAFETY: the caller guarantees the span and `out`.
     unsafe {
-        parse_k::<LinearMap>(span(p, n), &mut result.0, Mode::DomThrow);
-        dom_elem_to_bson(out, Dom::new(&result.0));
+        let document = parse::<LinearMap>(span(p, n), true);
+        dom_elem_to_bson(out, &document);
     }
-    drop(result);
     out
 }
 
@@ -1167,5 +902,5 @@ pub unsafe extern "C-unwind" fn bson_parse(out: *mut u8, p: *const u8, n: usize)
 #[export_name = "_ZN5realm4bson6acceptENS_4util4SpanIKcLm18446744073709551615EEE"]
 pub unsafe extern "C" fn bson_accept(p: *const u8, n: usize) -> bool {
     // SAFETY: the caller guarantees the span, which `accept` only reads.
-    unsafe { json_accept(span(p, n)) }
+    accept::<LinearMap>(unsafe { span(p, n) })
 }

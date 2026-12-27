@@ -10,20 +10,26 @@
 //! copy-on-write string allocates). The temporaries are made in the order
 //! GCC evaluates the arguments (right to left) and destroyed in reverse.
 
-use super::dom::{assign_k, ObjKind, StdMap, VecBool, VecChar, Vector, J};
-use core::marker::PhantomData;
-use crate::serializer::{s_append, s_bytes, s_ptr, string_push_back, string_reserve};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use core::ffi::c_char;
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
 use core::ptr::null_mut;
 
+use super::dom::{Json, Object};
+use crate::bson::exc::{throw_out_of_range_copy, throw_parse_error_copy, utoa};
+use crate::cxx::with_string;
+use crate::libstdcxx::{LocalVec, StdString};
+
 #[allow(clashing_extern_declarations)]
-extern "C" {
+unsafe extern "C" {
     fn localeconv() -> *const *const c_char;
     fn strtoull(s: *const c_char, end: *mut *mut c_char, base: i32) -> u64;
     fn strtoll(s: *const c_char, end: *mut *mut c_char, base: i32) -> i64;
     fn strtod(s: *const c_char, end: *mut *mut c_char) -> f64;
-    fn __errno_location() -> *mut i32;
+    safe fn __errno_location() -> *mut i32;
     #[link_name = "_ZNSt13runtime_errorD1Ev"]
     fn runtime_error_d1(this: *mut u8);
 }
@@ -75,30 +81,31 @@ fn token_type_name(t: Tok) -> &'static [u8] {
     }
 }
 
-/// A `std::string` local that stays where it was built (a short string
-/// points into itself).
-#[repr(C, align(8))]
-struct Str([u8; 32]);
-
-impl Str {
-    const fn uninit() -> Str {
-        Str([0; 32])
-    }
-    fn p(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr()
-    }
-    unsafe fn bytes<'a>(&mut self) -> &'a [u8] {
-        s_bytes(self.p())
+/// Makes `out`, which must be empty, the result of `concat(parts...)`: one `reserve` for all
+/// the parts, then the appends.
+fn concat(out: &mut StdString, parts: &[&[u8]]) {
+    out.reserve(parts.iter().map(|p| p.len()).sum()); // Throws
+    for p in parts {
+        out.append(p);
     }
 }
 
-/// `concat(args...)` into the uninitialized string at `out`: one
-/// `reserve(total)`, then the appends (which then never reallocate).
-unsafe fn concat(out: *mut u8, parts: &[&[u8]]) {
-    std_string_from_bytes(out, b"");
-    string_reserve(out, parts.iter().map(|p| p.len()).sum());
-    for p in parts {
-        s_append(out, p);
+/// Runs `f` with `concat(parts...)`.
+fn with_concat<R>(parts: &[&[u8]], f: impl FnOnce(&[u8]) -> R) -> R {
+    with_string(b"", |s| {
+        concat(s, parts); // Throws
+        f(s.as_bytes())
+    })
+}
+
+/// `strtoull` or a like function on a string. `None` if it sets `errno`.
+fn convert<T>(s: &StdString, f: unsafe extern "C" fn(*const c_char, *mut *mut c_char, i32) -> T) -> Option<T> {
+    let errno = __errno_location();
+    // SAFETY: `errno` is that of this thread. A string has a NUL after its last byte.
+    unsafe {
+        *errno = 0;
+        let value = f(s.as_bytes().as_ptr().cast(), null_mut(), 10);
+        (*errno == 0).then_some(value)
     }
 }
 
@@ -114,9 +121,9 @@ struct Lexer<'a> {
     chars_read_total: usize,
     chars_read_current_line: usize,
     lines_read: usize,
-    token_string: VecChar,
-    /// The `token_buffer` string (kept outside so it never moves).
-    token_buffer: *mut u8,
+    /// These two are outside of the lexer, because a string must stay in place.
+    token_string: &'a mut LocalVec<u8>,
+    token_buffer: &'a mut StdString,
     error_message: &'static [u8],
     value_integer: i64,
     value_unsigned: u64,
@@ -125,7 +132,7 @@ struct Lexer<'a> {
 }
 
 impl Lexer<'_> {
-    unsafe fn get(&mut self) -> i32 {
+    fn get(&mut self) -> i32 {
         self.chars_read_total += 1;
         self.chars_read_current_line += 1;
         if self.next_unget {
@@ -138,7 +145,7 @@ impl Lexer<'_> {
         }
         if self.current != EOF {
             let c = self.current as u8;
-            self.token_string.emplace_back(|| c);
+            self.token_string.push(c); // Throws
         }
         if self.current == b'\n' as i32 {
             self.lines_read += 1;
@@ -158,41 +165,35 @@ impl Lexer<'_> {
             self.chars_read_current_line -= 1;
         }
         if self.current != EOF {
-            unsafe { self.token_string.pop_back() };
+            self.token_string.pop();
         }
     }
 
-    unsafe fn add(&mut self, c: i32) {
-        string_push_back(self.token_buffer, c as u8);
+    fn add(&mut self, c: i32) {
+        self.token_buffer.push(c as u8); // Throws
     }
 
-    unsafe fn reset(&mut self) {
-        // token_buffer.clear()
-        *self.token_buffer.add(8).cast::<usize>() = 0;
-        *s_ptr(self.token_buffer) = 0;
-        self.token_string.e = self.token_string.b;
+    fn reset(&mut self) {
+        self.token_buffer.clear();
+        self.token_string.clear();
         let c = self.current as u8;
-        self.token_string.emplace_back(|| c);
+        self.token_string.push(c); // Throws
     }
 
-    /// `get_token_string()` into the uninitialized string at `out`.
-    unsafe fn get_token_string(&self, out: *mut u8) {
-        std_string_from_bytes(out, b"");
-        let mut p = self.token_string.b;
-        while p != self.token_string.e {
-            let c = *p;
+    /// Appends the result of `get_token_string()` to `out`, which must be empty.
+    fn get_token_string(&self, out: &mut StdString) {
+        for &c in self.token_string.iter() {
             if c <= 0x1f {
                 const HEX: &[u8; 16] = b"0123456789ABCDEF";
                 let cs = [b'<', b'U', b'+', b'0', b'0', HEX[(c >> 4) as usize], HEX[(c & 15) as usize], b'>'];
-                s_append(out, &cs);
+                out.append(&cs); // Throws
             } else {
-                string_push_back(out, c);
+                out.push(c); // Throws
             }
-            p = p.add(1);
         }
     }
 
-    unsafe fn get_codepoint(&mut self) -> i32 {
+    fn get_codepoint(&mut self) -> i32 {
         let mut codepoint = 0i32;
         for factor in [12u32, 8, 4, 0] {
             let c = self.get();
@@ -207,7 +208,7 @@ impl Lexer<'_> {
         codepoint
     }
 
-    unsafe fn next_byte_in_range(&mut self, ranges: &[i32]) -> bool {
+    fn next_byte_in_range(&mut self, ranges: &[i32]) -> bool {
         self.add(self.current);
         for r in ranges.chunks(2) {
             let c = self.get();
@@ -221,7 +222,7 @@ impl Lexer<'_> {
         true
     }
 
-    unsafe fn scan_string(&mut self) -> Tok {
+    fn scan_string(&mut self) -> Tok {
         self.reset();
         loop {
             let c = self.get();
@@ -259,17 +260,15 @@ impl Lexer<'_> {
                                         codepoint = (((codepoint1 as u32) << 10) + codepoint2 as u32)
                                             .wrapping_sub(0x35FDC00) as i32;
                                     } else {
-                                        self.error_message =
-                                            b"invalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF";
+                                        self.error_message = NO_LOW_SURROGATE;
                                         return PARSE_ERROR;
                                     }
                                 } else {
-                                    self.error_message =
-                                        b"invalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF";
+                                    self.error_message = NO_LOW_SURROGATE;
                                     return PARSE_ERROR;
                                 }
                             } else if (0xDC00..=0xDFFF).contains(&codepoint1) {
-                                self.error_message = b"invalid string: surrogate U+DC00..U+DFFF must follow U+D800..U+DBFF";
+                                self.error_message = NO_HIGH_SURROGATE;
                                 return PARSE_ERROR;
                             }
                             let cp = codepoint as u32;
@@ -343,7 +342,7 @@ impl Lexer<'_> {
         }
     }
 
-    unsafe fn scan_number(&mut self) -> Tok {
+    fn scan_number(&mut self) -> Tok {
         fn digit(c: i32) -> bool {
             (0x30..=0x39).contains(&c)
         }
@@ -473,27 +472,23 @@ impl Lexer<'_> {
             };
         }
         self.unget();
-        let data = s_ptr(self.token_buffer).cast::<c_char>();
-        let mut endptr: *mut c_char = null_mut();
-        *__errno_location() = 0;
         if number_type == VALUE_UNSIGNED {
-            let x = strtoull(data, &mut endptr, 10);
-            if *__errno_location() == 0 {
+            if let Some(x) = convert(self.token_buffer, strtoull) {
                 self.value_unsigned = x;
                 return VALUE_UNSIGNED;
             }
         } else if number_type == VALUE_INTEGER {
-            let x = strtoll(data, &mut endptr, 10);
-            if *__errno_location() == 0 {
+            if let Some(x) = convert(self.token_buffer, strtoll) {
                 self.value_integer = x;
                 return VALUE_INTEGER;
             }
         }
-        self.value_float = strtod(data, &mut endptr);
+        // SAFETY: a string has a NUL after its last byte.
+        self.value_float = unsafe { strtod(self.token_buffer.as_bytes().as_ptr().cast(), null_mut()) };
         VALUE_FLOAT
     }
 
-    unsafe fn scan_literal(&mut self, text: &[u8], ret: Tok) -> Tok {
+    fn scan_literal(&mut self, text: &[u8], ret: Tok) -> Tok {
         for &want in &text[1..] {
             // to_char_type(get()): EOF reads as 0xFF, which no literal has.
             if self.get() as u8 != want {
@@ -504,7 +499,7 @@ impl Lexer<'_> {
         ret
     }
 
-    unsafe fn skip_bom(&mut self) -> bool {
+    fn skip_bom(&mut self) -> bool {
         if self.get() == 0xEF {
             return self.get() == 0xBB && self.get() == 0xBF;
         }
@@ -512,7 +507,7 @@ impl Lexer<'_> {
         true
     }
 
-    unsafe fn scan(&mut self) -> Tok {
+    fn scan(&mut self) -> Tok {
         if self.chars_read_total == 0 && !self.skip_bom() {
             self.error_message = b"invalid BOM; must be 0xEF 0xBB 0xBF if given";
             return PARSE_ERROR;
@@ -544,6 +539,9 @@ impl Lexer<'_> {
         }
     }
 }
+
+const NO_LOW_SURROGATE: &[u8] = b"invalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF";
+const NO_HIGH_SURROGATE: &[u8] = b"invalid string: surrogate U+DC00..U+DFFF must follow U+D800..U+DBFF";
 
 static CONTROL_MESSAGES: [&[u8]; 32] = [
     b"invalid string: control character U+0000 (NUL) must be escaped to \\u0000",
@@ -581,294 +579,309 @@ static CONTROL_MESSAGES: [&[u8]; 32] = [
 ];
 
 // ---------------------------------------------------------------------------
-// json_sax_dom_parser
+// json_sax_dom_parser and json_sax_acceptor
 // ---------------------------------------------------------------------------
 
-/// What the parse builds and how it reports errors.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// `json_sax_dom_parser` with `allow_exceptions = false`.
-    Dom,
-    /// `json_sax_dom_parser` with `allow_exceptions = true`.
-    DomThrow,
-    /// `json_sax_acceptor`: every event is accepted, nothing is built.
-    Accept,
+/// What gets the events of a parse.
+trait Sax {
+    type Object: Object;
+    /// A scalar, which `make` makes.
+    fn value(&mut self, make: impl FnOnce() -> Json<Self::Object>);
+    /// The start of a container, which `make` makes.
+    fn start(&mut self, make: impl FnOnce() -> Json<Self::Object>);
+    fn key(&mut self, key: &[u8]);
+    /// The end of the last container that started.
+    fn end(&mut self);
+    fn error(&mut self, error: Error);
 }
 
-/// `json_sax_dom_parser` (or, in `Mode::Accept`, `json_sax_acceptor`).
-struct DomParser<K> {
-    root: *mut J,
-    ref_stack: Vector<*mut J>,
-    object_element: *mut J,
+/// An exception of the JSON library.
+enum Error<'a> {
+    /// `parse_error`, with the position.
+    Parse(&'a RuntimeError, usize),
+    /// `out_of_range`.
+    OutOfRange(&'a RuntimeError),
+}
+
+/// Makes a document. As in C++, it has pointers to values that it can still add to. No value
+/// is added to a container while a child of it is open, so those values stay in place.
+struct DomParser<'a, M: Object> {
+    root: *mut Json<M>,
+    /// The open containers.
+    ref_stack: LocalVec<*mut Json<M>>,
+    /// Where the value of the last key goes.
+    object_element: *mut Json<M>,
     errored: bool,
-    mode: Mode,
-    _k: PhantomData<K>,
+    allow_exceptions: bool,
+    _root: PhantomData<&'a mut Json<M>>,
 }
 
-impl<K: ObjKind> DomParser<K> {
-    unsafe fn handle_value(&mut self, make: impl FnOnce() -> J) -> *mut J {
-        if self.mode == Mode::Accept {
-            return null_mut();
+impl<'a, M: Object> DomParser<'a, M> {
+    fn new(root: &'a mut Json<M>, allow_exceptions: bool) -> Self {
+        DomParser {
+            root,
+            ref_stack: LocalVec::new(),
+            object_element: null_mut(),
+            errored: false,
+            allow_exceptions,
+            _root: PhantomData,
         }
-        if self.ref_stack.b == self.ref_stack.e {
-            assign_k::<K>(self.root, make());
-            return self.root;
-        }
-        let top = self.ref_stack.back();
-        if (*top).t == super::dom::T_ARRAY {
-            return (*(*top).arr()).emplace_back(make);
-        }
-        assign_k::<K>(self.object_element, make());
-        self.object_element
     }
 
-    unsafe fn start(&mut self, make: impl FnOnce() -> J) {
-        if self.mode == Mode::Accept {
-            return;
-        }
-        let p = self.handle_value(make);
-        self.ref_stack.emplace_back(|| p);
+    /// The container that is open.
+    fn top(&mut self) -> Option<&mut Json<M>> {
+        // SAFETY: the pointers are to values in the document, which this struct borrows. The
+        // result borrows this struct.
+        self.ref_stack.last().map(|&top| unsafe { &mut *top })
     }
 
-    unsafe fn key(&mut self, k: &[u8]) {
-        if self.mode == Mode::Accept {
-            return;
-        }
-        self.object_element = K::index((*self.ref_stack.back()).map(), k);
-    }
-
-    unsafe fn end(&mut self) {
-        if self.mode == Mode::Accept {
-            return;
-        }
-        self.ref_stack.pop_back();
+    fn handle_value(&mut self, make: impl FnOnce() -> Json<M>) -> *mut Json<M> {
+        let place = match self.top() {
+            None => self.root,
+            Some(Json::Array(elements)) => return elements.emplace_back(make), // Throws
+            // The parser gives a key before each value in an object.
+            Some(_) => self.object_element,
+        };
+        // SAFETY: as in `top`.
+        unsafe { *place = make() }; // Throws
+        place
     }
 }
 
-impl<K> Drop for DomParser<K> {
-    fn drop(&mut self) {
-        unsafe { self.ref_stack.free() }
+impl<M: Object> Sax for DomParser<'_, M> {
+    type Object = M;
+
+    fn value(&mut self, make: impl FnOnce() -> Json<M>) {
+        self.handle_value(make); // Throws
     }
+
+    fn start(&mut self, make: impl FnOnce() -> Json<M>) {
+        let container = self.handle_value(make); // Throws
+        self.ref_stack.push(container); // Throws
+    }
+
+    fn key(&mut self, key: &[u8]) {
+        if let Some(Json::Object(members)) = self.top() {
+            self.object_element = members.index(key); // Throws
+        }
+    }
+
+    fn end(&mut self) {
+        self.ref_stack.pop();
+    }
+
+    fn error(&mut self, error: Error) {
+        self.errored = true;
+        if self.allow_exceptions {
+            // SAFETY: the errors are constructed.
+            unsafe {
+                match error {
+                    Error::Parse(what, pos) => throw_parse_error_copy(101, what.as_ptr(), pos),
+                    Error::OutOfRange(what) => throw_out_of_range_copy(406, what.as_ptr()),
+                }
+            }
+        }
+    }
+}
+
+/// Makes nothing.
+struct Acceptor<M>(PhantomData<M>);
+
+impl<M: Object> Sax for Acceptor<M> {
+    type Object = M;
+    fn value(&mut self, _make: impl FnOnce() -> Json<M>) {}
+    fn start(&mut self, _make: impl FnOnce() -> Json<M>) {}
+    fn key(&mut self, _key: &[u8]) {}
+    fn end(&mut self) {}
+    fn error(&mut self, _error: Error) {}
 }
 
 // ---------------------------------------------------------------------------
 // parser
 // ---------------------------------------------------------------------------
 
+/// `std::vector<bool>`. A full one gets a new buffer for double the bits, in whole words.
+struct BoolVec {
+    words: LocalVec<u64>,
+    len: usize,
+}
+
+impl BoolVec {
+    const fn new() -> Self {
+        BoolVec { words: LocalVec::new(), len: 0 }
+    }
+
+    fn push(&mut self, bit: bool) {
+        let (word, mask) = (self.len / 64, 1 << (self.len % 64));
+        if word == self.words.len() {
+            let words = (self.len + self.len.max(1)).div_ceil(64);
+            self.words.reserve(words); // Throws
+            for _ in word..words {
+                self.words.push(0);
+            }
+        }
+        if bit {
+            self.words[word] |= mask;
+        } else {
+            self.words[word] &= !mask;
+        }
+        self.len += 1;
+    }
+
+    fn last(&self) -> bool {
+        let last = self.len - 1;
+        self.words[last / 64] & (1 << (last % 64)) != 0
+    }
+
+    fn pop(&mut self) {
+        self.len -= 1;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 struct Parser<'a> {
     last_token: Tok,
     lexer: Lexer<'a>,
 }
 
-/// A `std::runtime_error` (the payload of a json exception), built by
-/// libstdc++ so its copy-on-write message allocates as the C++'s does.
-#[repr(C, align(8))]
-struct RuntimeError {
-    obj: [u8; 16],
-    live: bool,
-}
+/// A `std::runtime_error`, which each exception of the JSON library has. It is made by
+/// libstdc++, because its message is a string with a reference count.
+struct RuntimeError(MaybeUninit<[u64; 2]>);
 
 impl RuntimeError {
-    const fn new() -> RuntimeError {
-        RuntimeError { obj: [0; 16], live: false }
+    fn new(what: &StdString) -> Self {
+        let mut error = RuntimeError(MaybeUninit::uninit());
+        // SAFETY: there is room for the object, which does not point to itself. A string has a
+        // NUL after its last byte.
+        unsafe { runtime_error_c1(error.0.as_mut_ptr().cast(), what.as_bytes().as_ptr()) }; // Throws
+        error
     }
-    unsafe fn build(&mut self, what: *const u8) {
-        runtime_error_c1(self.obj.as_mut_ptr(), what);
-        self.live = true;
-    }
-    /// Destroy now (the normal path's explicit order); the drop is then a no-op.
-    unsafe fn destroy(&mut self) {
-        if self.live {
-            self.live = false;
-            runtime_error_d1(self.obj.as_mut_ptr());
-        }
+
+    fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr().cast()
     }
 }
 
 impl Drop for RuntimeError {
     fn drop(&mut self) {
-        unsafe { self.destroy() }
+        // SAFETY: the object is constructed.
+        unsafe { runtime_error_d1(self.0.as_mut_ptr().cast()) }
     }
-}
-
-/// Uninitialized storage for a `std::string` temporary that is disposed when
-/// it goes out of scope.
-struct Temp(Str);
-
-impl Temp {
-    fn new() -> Temp {
-        Temp(Str::uninit())
-    }
-    /// Destroy now, in place (`drop(temp)` would move the string first),
-    /// leaving an empty string for the final drop.
-    unsafe fn dispose(&mut self) {
-        std_string_dispose(self.0.p());
-        std_string_from_bytes(self.0.p(), b"");
-    }
-}
-
-impl Drop for Temp {
-    fn drop(&mut self) {
-        unsafe { std_string_dispose(self.0.p()) }
-    }
-}
-
-fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
-    let mut i = buf.len();
-    let mut v = v;
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
-    }
-    &buf[i..]
 }
 
 impl Parser<'_> {
-    unsafe fn get_token(&mut self) -> Tok {
+    fn get_token(&mut self) -> Tok {
         self.last_token = self.lexer.scan();
         self.last_token
     }
 
-    /// `exception_message(expected, context)` into the uninitialized `out`.
-    unsafe fn exception_message(&self, expected: Tok, context: &[u8], out: *mut u8) {
-        std_string_from_bytes(out, b"syntax error ");
+    /// Appends the result of `exception_message(expected, context)` to `out`, which must be
+    /// empty.
+    fn exception_message(&self, expected: Tok, context: &[u8], out: &mut StdString) {
+        out.append(b"syntax error ");
         if !context.is_empty() {
-            let mut t = Temp::new();
-            concat(t.0.p(), &[b"while parsing ", context, b" "]);
-            s_append(out, t.0.bytes());
+            with_concat(&[b"while parsing ", context, b" "], |s| out.append(s)); // Throws
         }
-        s_append(out, b"- ");
+        out.append(b"- "); // Throws
         if self.last_token == PARSE_ERROR {
-            let mut ts = Temp::new();
-            self.lexer.get_token_string(ts.0.p());
-            let mut t = Temp::new();
-            concat(t.0.p(), &[self.lexer.error_message, b"; last read: '", ts.0.bytes(), b"'"]);
-            s_append(out, t.0.bytes());
-            // t, then ts
+            with_string(b"", |token| {
+                self.lexer.get_token_string(token); // Throws
+                let parts = [self.lexer.error_message, b"; last read: '", token.as_bytes(), b"'"];
+                with_concat(&parts, |s| out.append(s)); // Throws
+            });
         } else {
-            let mut t = Temp::new();
-            concat(t.0.p(), &[b"unexpected ", token_type_name(self.last_token)]);
-            s_append(out, t.0.bytes());
+            with_concat(&[b"unexpected ", token_type_name(self.last_token)], |s| out.append(s)); // Throws
         }
         if expected != UNINITIALIZED {
-            let mut t = Temp::new();
-            concat(t.0.p(), &[b"; expected ", token_type_name(expected)]);
-            s_append(out, t.0.bytes());
+            with_concat(&[b"; expected ", token_type_name(expected)], |s| out.append(s)); // Throws
         }
     }
 
-    /// `exception::name(ename, id)` into the uninitialized `out`.
-    unsafe fn exception_name(ename: &[u8], id: u64, out: *mut u8) {
-        let mut buf = [0u8; 20];
-        let ids = utoa(id, &mut buf);
-        concat(out, &[b"[json.exception.", ename, b".", ids, b"] "]);
+    /// Runs `f` with `exception::name(ename, id)`.
+    fn with_exception_name(ename: &[u8], id: u64, f: impl FnOnce(&[u8])) {
+        with_string(ename, |ename| {
+            let mut buf = [0; 20];
+            let parts = [b"[json.exception.", ename.as_bytes(), b".", utoa(id, &mut buf), b"] "];
+            with_concat(&parts, f); // Throws
+        })
     }
 
-    /// `sax->parse_error(pos, get_token_string(), parse_error::create(101,
-    /// pos, exception_message(expected, context), nullptr))`: always false.
-    unsafe fn parse_error<K: ObjKind>(&mut self, sdp: &mut DomParser<K>, expected: Tok, context: &[u8]) -> bool {
-        // The `const std::string& context` temporary.
-        let mut ctx = Temp::new();
-        std_string_from_bytes(ctx.0.p(), context);
-        let mut what = Temp::new();
-        self.exception_message(expected, ctx.0.bytes(), what.0.p());
-        // parse_error::create: concat(name("parse_error", id), "parse error",
-        // position_string(pos), ": ", diagnostics(nullptr), what_arg).
-        let mut ex = RuntimeError::new();
-        {
-            let mut w = Temp::new();
-            {
-                let mut diag = Temp::new();
-                std_string_from_bytes(diag.0.p(), b"");
-                let mut pos = Temp::new();
-                {
-                    let mut b1 = [0u8; 20];
-                    let mut b2 = [0u8; 20];
-                    let col = utoa(self.lexer.chars_read_current_line as u64, &mut b1);
-                    let line = utoa(self.lexer.lines_read as u64 + 1, &mut b2);
-                    concat(pos.0.p(), &[b" at line ", line, b", column ", col]);
-                }
-                let mut ename = Temp::new();
-                std_string_from_bytes(ename.0.p(), b"parse_error");
-                let mut name = Temp::new();
-                Self::exception_name(ename.0.bytes(), 101, name.0.p());
-                concat(
-                    w.0.p(),
-                    &[name.0.bytes(), b"parse error", pos.0.bytes(), b": ", diag.0.bytes(), what.0.bytes()],
-                );
-                // name, ename, pos, diag
-            }
-            ex.build(s_ptr(w.0.p()));
-            // w
-        }
-        let mut ts = Temp::new();
-        self.lexer.get_token_string(ts.0.p());
-        sdp.errored = true;
-        if sdp.mode == Mode::DomThrow {
-            // `JSON_THROW(ex)`: a copy is thrown; unwinding destroys the
-            // token string, `ex`, `what` and `ctx`.
-            crate::bson::exc::throw_parse_error_copy(101, ex.obj.as_ptr(), self.lexer.chars_read_total);
-        }
-        ts.dispose();
-        ex.destroy();
+    /// Runs `f` with `position_string(pos)`.
+    fn with_position(&self, f: impl FnOnce(&[u8])) {
+        let (mut line, mut column) = ([0; 20], [0; 20]);
+        let line = utoa(self.lexer.lines_read as u64 + 1, &mut line);
+        let column = utoa(self.lexer.chars_read_current_line as u64, &mut column);
+        with_concat(&[b" at line ", line, b", column ", column], f) // Throws
+    }
+
+    /// `sax->parse_error(pos, get_token_string(), parse_error::create(101, pos,
+    /// exception_message(expected, context), nullptr))`. Returns false.
+    ///
+    /// GCC makes the arguments from right to left. The string of `diagnostics(nullptr)` is
+    /// left out here, because an empty string allocates nothing.
+    fn parse_error(&self, sax: &mut impl Sax, expected: Tok, context: &[u8]) -> bool {
+        // C++ makes a string of `context` too.
+        with_string(context, |context| {
+            with_string(b"", |message| {
+                self.exception_message(expected, context.as_bytes(), message); // Throws
+                let error = with_string(b"", |what| {
+                    self.with_position(|pos| {
+                        Self::with_exception_name(b"parse_error", 101, |name| {
+                            concat(what, &[name, b"parse error", pos, b": ", message.as_bytes()]); // Throws
+                        })
+                    });
+                    RuntimeError::new(what) // Throws
+                });
+                self.report(sax, Error::Parse(&error, self.lexer.chars_read_total)); // Throws
+            })
+        });
         false
-        // what, ctx
     }
 
-    /// The `!std::isfinite(res)` error: `out_of_range::create(406,
-    /// concat("number overflow parsing '", get_token_string(), '\''), nullptr)`.
-    unsafe fn overflow_error<K: ObjKind>(&mut self, sdp: &mut DomParser<K>) -> bool {
-        let mut t1 = Temp::new();
-        self.lexer.get_token_string(t1.0.p());
-        let mut what = Temp::new();
-        concat(what.0.p(), &[b"number overflow parsing '", t1.0.bytes(), b"'"]);
-        let mut ex = RuntimeError::new();
-        {
-            let mut w = Temp::new();
-            {
-                let mut diag = Temp::new();
-                std_string_from_bytes(diag.0.p(), b"");
-                let mut ename = Temp::new();
-                std_string_from_bytes(ename.0.p(), b"out_of_range");
-                let mut name = Temp::new();
-                Self::exception_name(ename.0.bytes(), 406, name.0.p());
-                concat(w.0.p(), &[name.0.bytes(), diag.0.bytes(), what.0.bytes()]);
-            }
-            ex.build(s_ptr(w.0.p()));
-        }
-        let mut t2 = Temp::new();
-        self.lexer.get_token_string(t2.0.p());
-        sdp.errored = true;
-        if sdp.mode == Mode::DomThrow {
-            crate::bson::exc::throw_out_of_range_copy(406, ex.obj.as_ptr());
-        }
-        t2.dispose();
-        ex.destroy();
+    /// The error for a number that is not finite: `out_of_range::create(406,
+    /// concat("number overflow parsing '", get_token_string(), '\''), nullptr)`. Returns false.
+    fn overflow_error(&self, sax: &mut impl Sax) -> bool {
+        with_string(b"", |token| {
+            self.lexer.get_token_string(token); // Throws
+            with_concat(&[b"number overflow parsing '", token.as_bytes(), b"'"], |message| {
+                let error = with_string(b"", |what| {
+                    Self::with_exception_name(b"out_of_range", 406, |name| concat(what, &[name, message])); // Throws
+                    RuntimeError::new(what) // Throws
+                });
+                self.report(sax, Error::OutOfRange(&error)); // Throws
+            })
+        });
         false
-        // what, t1
     }
 
-    unsafe fn sax_parse_internal<K: ObjKind>(&mut self, sdp: &mut DomParser<K>) -> bool {
-        let mut states = VecBool::EMPTY;
+    /// Passes an error on. C++ makes a string of the last token for that call.
+    fn report(&self, sax: &mut impl Sax, error: Error) {
+        with_string(b"", |token| {
+            self.lexer.get_token_string(token); // Throws
+            sax.error(error); // Throws
+        })
+    }
+
+    fn sax_parse_internal(&mut self, sax: &mut impl Sax) -> bool {
+        let mut states = BoolVec::new();
         let mut skip_to_state_evaluation = false;
         loop {
             if !skip_to_state_evaluation {
                 match self.last_token {
                     BEGIN_OBJECT => {
-                        sdp.start(|| J::object_k::<K>());
+                        sax.start(Json::object);
                         if self.get_token() == END_OBJECT {
-                            sdp.end();
+                            sax.end();
                         } else {
                             if self.last_token != VALUE_STRING {
-                                return self.parse_error(sdp, VALUE_STRING, b"object key");
+                                return self.parse_error(sax, VALUE_STRING, b"object key");
                             }
-                            sdp.key(s_bytes(self.lexer.token_buffer));
+                            sax.key(self.lexer.token_buffer.as_bytes());
                             if self.get_token() != NAME_SEPARATOR {
-                                return self.parse_error(sdp, NAME_SEPARATOR, b"object separator");
+                                return self.parse_error(sax, NAME_SEPARATOR, b"object separator");
                             }
                             states.push(false);
                             self.get_token();
@@ -876,9 +889,9 @@ impl Parser<'_> {
                         }
                     }
                     BEGIN_ARRAY => {
-                        sdp.start(|| J::array());
+                        sax.start(Json::array);
                         if self.get_token() == END_ARRAY {
-                            sdp.end();
+                            sax.end();
                         } else {
                             states.push(true);
                             continue;
@@ -887,33 +900,33 @@ impl Parser<'_> {
                     VALUE_FLOAT => {
                         let res = self.lexer.value_float;
                         if !res.is_finite() {
-                            return self.overflow_error(sdp);
+                            return self.overflow_error(sax);
                         }
-                        sdp.handle_value(|| J::float(res));
+                        sax.value(|| Json::Float(res));
                     }
                     LITERAL_FALSE => {
-                        sdp.handle_value(|| J::boolean(false));
+                        sax.value(|| Json::Boolean(false));
                     }
                     LITERAL_NULL => {
-                        sdp.handle_value(|| J::NULL);
+                        sax.value(|| Json::Null);
                     }
                     LITERAL_TRUE => {
-                        sdp.handle_value(|| J::boolean(true));
+                        sax.value(|| Json::Boolean(true));
                     }
                     VALUE_INTEGER => {
                         let v = self.lexer.value_integer;
-                        sdp.handle_value(|| J::integer(v));
+                        sax.value(|| Json::Integer(v));
                     }
                     VALUE_STRING => {
-                        let s = s_bytes(self.lexer.token_buffer);
-                        sdp.handle_value(|| J::string(s));
+                        let s = self.lexer.token_buffer.as_bytes();
+                        sax.value(|| Json::string(s));
                     }
                     VALUE_UNSIGNED => {
                         let v = self.lexer.value_unsigned;
-                        sdp.handle_value(|| J::unsigned(v));
+                        sax.value(|| Json::Unsigned(v));
                     }
-                    PARSE_ERROR => return self.parse_error(sdp, UNINITIALIZED, b"value"),
-                    _ => return self.parse_error(sdp, LITERAL_OR_VALUE, b"value"),
+                    PARSE_ERROR => return self.parse_error(sax, UNINITIALIZED, b"value"),
+                    _ => return self.parse_error(sax, LITERAL_OR_VALUE, b"value"),
                 }
             } else {
                 skip_to_state_evaluation = false;
@@ -922,123 +935,98 @@ impl Parser<'_> {
             if states.is_empty() {
                 return true;
             }
-            if states.back() {
+            if states.last() {
                 if self.get_token() == VALUE_SEPARATOR {
                     self.get_token();
                     continue;
                 }
                 if self.last_token == END_ARRAY {
-                    sdp.end();
+                    sax.end();
                     states.pop();
                     skip_to_state_evaluation = true;
                     continue;
                 }
-                return self.parse_error(sdp, END_ARRAY, b"array");
+                return self.parse_error(sax, END_ARRAY, b"array");
             }
             if self.get_token() == VALUE_SEPARATOR {
                 if self.get_token() != VALUE_STRING {
-                    return self.parse_error(sdp, VALUE_STRING, b"object key");
+                    return self.parse_error(sax, VALUE_STRING, b"object key");
                 }
-                sdp.key(s_bytes(self.lexer.token_buffer));
+                sax.key(self.lexer.token_buffer.as_bytes());
                 if self.get_token() != NAME_SEPARATOR {
-                    return self.parse_error(sdp, NAME_SEPARATOR, b"object separator");
+                    return self.parse_error(sax, NAME_SEPARATOR, b"object separator");
                 }
                 self.get_token();
                 continue;
             }
             if self.last_token == END_OBJECT {
-                sdp.end();
+                sax.end();
                 states.pop();
                 skip_to_state_evaluation = true;
                 continue;
             }
-            return self.parse_error(sdp, END_OBJECT, b"object");
+            return self.parse_error(sax, END_OBJECT, b"object");
         }
     }
 }
 
-/// The parser temporary's members that own memory (`token_buffer`, then
-/// `token_string`, in reverse declaration order).
-struct LexerBuffers<'p, 'a>(&'p mut Parser<'a>);
-
-impl Drop for LexerBuffers<'_, '_> {
-    fn drop(&mut self) {
-        unsafe {
-            std_string_dispose(self.0.lexer.token_buffer);
-            self.0.lexer.token_string.free();
+/// `parser::parse(true, result)`. After an error, the result is `Discarded`, or this throws if
+/// `allow_exceptions` is set.
+pub(crate) fn parse<M: Object>(input: &[u8], allow_exceptions: bool) -> Json<M> {
+    let mut result = Json::Null;
+    with_parser(input, |parser| {
+        let mut sax = DomParser::new(&mut result, allow_exceptions);
+        parser.sax_parse_internal(&mut sax); // Throws
+        if parser.get_token() != END_OF_INPUT {
+            parser.parse_error(&mut sax, END_OF_INPUT, b"value"); // Throws
         }
-    }
+        if sax.errored {
+            // SAFETY: the parser borrows the root. Its other pointers are not used again.
+            unsafe { *sax.root = Json::Discarded };
+        }
+    });
+    result
 }
 
-/// `Json::parse(std::string_view(input), nullptr, false)` into `result`
-/// (which must be null): a document, or `discarded` on any error.
-pub(super) unsafe fn parse(input: &[u8], result: *mut J) {
-    run::<StdMap>(input, result, Mode::Dom);
+/// `basic_json::accept(input)`: `parser::sax_parse(&acceptor, true)`.
+pub(crate) fn accept<M: Object>(input: &[u8]) -> bool {
+    with_parser(input, |parser| {
+        let mut sax = Acceptor::<M>(PhantomData);
+        parser.sax_parse_internal(&mut sax)
+            && (parser.get_token() == END_OF_INPUT || parser.parse_error(&mut sax, END_OF_INPUT, b"value"))
+    })
 }
 
-/// `basic_json<K>::parse(input)` (`Mode::DomThrow`: errors throw, and the
-/// caller destroys the partial `result`) or the non-throwing parse.
-pub(crate) unsafe fn parse_k<K: ObjKind>(input: &[u8], result: *mut J, mode: Mode) {
-    run::<K>(input, result, mode);
-}
-
-/// `basic_json::accept(input)`
-pub(crate) unsafe fn accept(input: &[u8]) -> bool {
-    run::<StdMap>(input, null_mut(), Mode::Accept)
-}
-
-unsafe fn run<K: ObjKind>(input: &[u8], result: *mut J, mode: Mode) -> bool {
-    let mut token_buffer = Str::uninit();
-    std_string_from_bytes(token_buffer.p(), b"");
-    let dp = localeconv().read();
-    let decimal_point_char = if dp.is_null() { b'.' } else { *dp as u8 };
-    let mut parser = Parser {
-        last_token: UNINITIALIZED,
-        lexer: Lexer {
-            input,
-            pos: 0,
-            current: EOF,
-            next_unget: false,
-            chars_read_total: 0,
-            chars_read_current_line: 0,
-            lines_read: 0,
-            token_string: VecChar::EMPTY,
-            token_buffer: token_buffer.p(),
-            error_message: b"",
-            value_integer: 0,
-            value_unsigned: 0,
-            value_float: 0.0,
-            decimal_point_char,
-        },
+/// Runs `f` with a parser that has the first token.
+fn with_parser<R>(input: &[u8], f: impl FnOnce(&mut Parser) -> R) -> R {
+    // SAFETY: the result of `localeconv` starts with a pointer to the decimal point, a C string.
+    let decimal_point_char = unsafe {
+        let decimal_point = localeconv().read();
+        if decimal_point.is_null() { b'.' } else { *decimal_point as u8 }
     };
-    let guard = LexerBuffers(&mut parser);
-    let p = &mut *guard.0;
-    p.get_token();
-    let mut sdp = DomParser::<K> {
-        root: result,
-        ref_stack: Vector::EMPTY,
-        object_element: null_mut(),
-        errored: false,
-        mode,
-        _k: PhantomData,
-    };
-    let ok;
-    if mode == Mode::Accept {
-        // parser::sax_parse(&acceptor, strict = true)
-        let r = p.sax_parse_internal(&mut sdp);
-        ok = if r && p.get_token() != END_OF_INPUT { p.parse_error(&mut sdp, END_OF_INPUT, b"value") } else { r };
-    } else {
-        // parser::parse(true, result)
-        p.sax_parse_internal(&mut sdp);
-        if p.get_token() != END_OF_INPUT {
-            p.parse_error(&mut sdp, END_OF_INPUT, b"value");
-        }
-        if sdp.errored {
-            assign_k::<K>(result, J { t: super::dom::T_DISCARDED, v: 0 });
-        }
-        ok = !sdp.errored;
-    }
-    drop(sdp);
-    drop(guard);
-    ok
+    // C++ destroys `token_buffer` first.
+    let mut token_string = LocalVec::new();
+    with_string(b"", |token_buffer| {
+        let mut parser = Parser {
+            last_token: UNINITIALIZED,
+            lexer: Lexer {
+                input,
+                pos: 0,
+                current: EOF,
+                next_unget: false,
+                chars_read_total: 0,
+                chars_read_current_line: 0,
+                lines_read: 0,
+                token_string: &mut token_string,
+                token_buffer,
+                error_message: b"",
+                value_integer: 0,
+                value_unsigned: 0,
+                value_float: 0.0,
+                decimal_point_char,
+            },
+        };
+        parser.get_token(); // Throws
+        f(&mut parser)
+    })
 }

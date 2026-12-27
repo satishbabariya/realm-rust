@@ -29,6 +29,17 @@ pub struct ObjectIdV {
 }
 const _: () = assert!(core::mem::size_of::<ObjectIdV>() == L::ObjectId_SIZE);
 
+impl ObjectIdV {
+    /// The digits of `to_string()`.
+    pub(crate) fn format(&self) -> [u8; 24] {
+        let mut digits = [0; 24];
+        for (digits, &byte) in digits.chunks_exact_mut(2).zip(&self.bytes) {
+            digits.copy_from_slice(&hex_digits(byte));
+        }
+        digits
+    }
+}
+
 extern "C" {
     fn strtol(s: *const u8, end: *mut *mut u8, base: i32) -> i64;
     fn time(t: *mut i64) -> i64;
@@ -185,12 +196,8 @@ pub extern "C" fn get_timestamp(this: &ObjectIdV) -> Timestamp {
 /// `out` must be writable for a `std::string`.
 #[export_name = "_ZNK5realm8ObjectId9to_stringB5cxx11Ev"]
 pub unsafe extern "C" fn to_string(out: *mut u8, this: &ObjectIdV) -> *mut u8 {
-    let mut buffer = [0; 24];
-    for (digits, &byte) in buffer.chunks_exact_mut(2).zip(&this.bytes) {
-        digits.copy_from_slice(&hex_digits(byte));
-    }
     // SAFETY: same contract.
-    unsafe { std_string_from_bytes(out, &buffer) };
+    unsafe { std_string_from_bytes(out, &this.format()) };
     out
 }
 

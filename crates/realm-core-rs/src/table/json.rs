@@ -1,112 +1,115 @@
 //! `Table::schema_to_json`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::CStr;
+
+use super::columns::get_opposite_table;
 use super::index::{get_column_name, search_index_type};
-use super::*;
-use crate::types::TableRef;
-use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
-use crate::to_string::insert_char;
-
-/// `out << StringData`: `<null>` for a null string, otherwise one
-/// character insert per byte (the oracle's inline loop).
-unsafe fn put_sd(out: *mut Ostream, s: StringData) {
-    if s.data.is_null() {
-        ostream_insert(out, b"<null>".as_ptr(), 6);
-        return;
-    }
-    for i in 0..s.size {
-        insert_char(out, *s.data.add(i));
-    }
-}
-
-unsafe fn put(out: *mut Ostream, s: &[u8]) {
-    ostream_insert(out, s.as_ptr(), s.len() as isize);
-}
-
-unsafe fn put_cstr(out: *mut Ostream, s: *const u8) {
-    ostream_insert(out, s, core::ffi::CStr::from_ptr(s.cast()).to_bytes().len() as isize);
-}
+use super::objects::{get_name, get_primary_key_column};
+use super::{
+    col_attrs, col_type, colkey2spec_ndx, get_data_type_name, public_column_count, spec_ndx2colkey, table_type_out,
+    COLKEY_NULL, TABLE_TYPE,
+};
+use crate::spec::spec_of;
+use crate::table_ref::{table_ref_arrow, table_ref_unsafe_create};
+use crate::to_string::{OStream, Ostream};
 
 /// `IndexType::General` and `IndexType::Fulltext`.
 const INDEX_GENERAL: i32 = 1;
 const INDEX_FULLTEXT: i32 = 2;
+const COL_TYPE_LINK: i32 = 12;
 const ATTR_NULLABLE: u32 = 16;
 const ATTR_LIST: u32 = 32;
 const ATTR_DICTIONARY: u32 = 64;
 const ATTR_SET: u32 = 128;
 
+/// `out << get_data_type_name(data_type)`
+fn out_type_name(out: &mut OStream, data_type: i32) {
+    // SAFETY: the name is a literal C string.
+    let name = unsafe { CStr::from_ptr(get_data_type_name(data_type).cast()) };
+    out.write(name.to_bytes()); // Throws
+}
+
 /// `void Table::schema_to_json(std::ostream&) const`
+///
+/// # Safety
+/// `t` must be a constructed `Table`, and `out` a constructed `std::ostream`.
 #[export_name = "_ZNK5realm5Table14schema_to_jsonERSo"]
 pub unsafe extern "C-unwind" fn schema_to_json(t: *const u8, out: *mut Ostream) {
-    put(out, b"{");
-    let mut name = super::objects::get_name(t);
-    put(out, b"\"name\":\"");
-    put_sd(out, name);
-    put(out, b"\"");
-    let pk: i64 = rd(t, PRIMARY_KEY_COL);
-    if pk != COLKEY_NULL {
-        put(out, b",");
-        put(out, b"\"primaryKey\":\"");
-        put_sd(out, get_column_name(t, pk));
-        put(out, b"\"");
+    // SAFETY: same contract. The column keys are those of the table.
+    unsafe {
+        let out = OStream::from_raw(out);
+        out.write(b"{"); // Throws
+        let name = get_name(t).as_bytes(); // Throws
+        out.write(b"\"name\":\"").string_data(name).write(b"\""); // Throws
+        let primary_key = get_primary_key_column(t);
+        if primary_key != COLKEY_NULL {
+            out.write(b",").write(b"\"primaryKey\":\""); // Throws
+            out.string_data(get_column_name(t, primary_key).as_bytes()).write(b"\""); // Throws
+        }
+        out.write(b",\"tableType\":\""); // Throws
+        table_type_out(out.as_mut_ptr(), t.add(TABLE_TYPE).read().into()); // Throws
+        out.write(b"\"").write(b",\"properties\":["); // Throws
+        // for (auto col_key : get_column_keys())
+        let table = table_ref_unsafe_create(t.cast_mut());
+        let size = public_column_count(table_ref_arrow(&table));
+        for i in 0..size {
+            let table = table_ref_arrow(&table); // Throws
+            let col_key = if i < public_column_count(table) { spec_ndx2colkey(table, i) } else { COLKEY_NULL };
+            property_to_json(t, col_key, out); // Throws
+            if i + 1 < size {
+                out.write(b","); // Throws
+            }
+        }
+        out.write(b"]}"); // Throws
     }
-    put(out, b",\"tableType\":\"");
-    let o = table_type_out(out, rd::<u8>(t, TABLE_TYPE).into());
-    put(o, b"\"");
-    put(out, b",\"properties\":[");
-    // `get_column_keys()`: a lazy range over a `ConstTableRef`.
-    let cref = TableRef { table: t as *mut u8, version: allocator_get_instance_version(t as *mut u8) };
-    let sz = public_column_count(const_table_ref_arrow(&cref)) as i32;
-    let mut i = 0i32;
-    while i < sz {
-        let tt = const_table_ref_arrow(&cref);
-        let col_key = if (i as usize) < public_column_count(tt) { spec_ndx2colkey(tt, i as usize) } else { COLKEY_NULL };
-        name = get_column_name(t, col_key);
-        let ty = col_type(col_key);
+}
+
+/// The description of a column, for `Table::schema_to_json`.
+///
+/// # Safety
+/// `t` must be a constructed `Table` that has the column.
+unsafe fn property_to_json(t: *const u8, col_key: i64, out: &mut OStream) {
+    // SAFETY: same contract. The target of a link column has an accessor.
+    unsafe {
         let attrs = col_attrs(col_key);
-        put(out, b"{");
-        put(out, b"\"name\":\"");
-        put_sd(out, name);
-        put(out, b"\"");
-        if ty == 12 {
-            put(out, b",\"type\":\"object\"");
-            let r = get_opposite_table(t, col_key);
-            let r = TableRef { table: r.table as *mut u8, version: r.version };
-            name = super::objects::get_name(table_ref_arrow(&r));
-            put(out, b",\"objectType\":\"");
-            put_sd(out, name);
-            put(out, b"\"");
+        let name = get_column_name(t, col_key).as_bytes();
+        out.write(b"{").write(b"\"name\":\"").string_data(name).write(b"\""); // Throws
+        if col_type(col_key) == COL_TYPE_LINK {
+            out.write(b",\"type\":\"object\""); // Throws
+            let target = get_opposite_table(t, col_key); // Throws
+            let target_name = get_name(table_ref_arrow(&target)).as_bytes(); // Throws
+            out.write(b",\"objectType\":\"").string_data(target_name).write(b"\""); // Throws
         } else {
-            put(out, b",\"type\":\"");
-            put_cstr(out, get_data_type_name(ty));
-            put(out, b"\"");
+            out.write(b",\"type\":\""); // Throws
+            out_type_name(out, col_type(col_key)); // Throws
+            out.write(b"\""); // Throws
         }
         if attrs & ATTR_LIST != 0 {
-            put(out, b",\"isArray\":true");
+            out.write(b",\"isArray\":true"); // Throws
         } else if attrs & ATTR_SET != 0 {
-            put(out, b",\"isSet\":true");
+            out.write(b",\"isSet\":true"); // Throws
         } else if attrs & ATTR_DICTIONARY != 0 {
-            put(out, b",\"isMap\":true");
-            let spec_ndx = colkey2spec_ndx(t, col_key);
-            let key_type = (arr(t, SPEC_TYPES).get(spec_ndx) >> 16) as i32;
-            put(out, b",\"keyType\":\"");
-            put_cstr(out, get_data_type_name(key_type));
-            put(out, b"\"");
+            out.write(b",\"isMap\":true"); // Throws
+            let key_type = spec_of(t).dictionary_key_type(colkey2spec_ndx(t, col_key));
+            out.write(b",\"keyType\":\""); // Throws
+            out_type_name(out, key_type); // Throws
+            out.write(b"\""); // Throws
         }
         if attrs & ATTR_NULLABLE != 0 {
-            put(out, b",\"isOptional\":true");
+            out.write(b",\"isOptional\":true"); // Throws
         }
-        let index_type = search_index_type(t, col_key);
-        if index_type == INDEX_GENERAL {
-            put(out, b",\"isIndexed\":true");
+        match search_index_type(t, col_key) {
+            INDEX_GENERAL => {
+                out.write(b",\"isIndexed\":true"); // Throws
+            }
+            INDEX_FULLTEXT => {
+                out.write(b",\"isFulltextIndexed\":true"); // Throws
+            }
+            _ => {}
         }
-        if index_type == INDEX_FULLTEXT {
-            put(out, b",\"isFulltextIndexed\":true");
-        }
-        put(out, b"}");
-        if i < sz - 1 {
-            put(out, b",");
-        }
-        i += 1;
+        out.write(b"}"); // Throws
     }
-    put(out, b"]}");
 }

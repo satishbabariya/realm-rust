@@ -1063,7 +1063,7 @@ pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) 
         // if (auto logger = get_logger()) logger->info(...)
         let d = db(this);
         let logger = *fld::<*mut u8>(d, L::DB_m_logger);
-        let mut sp = SharedPtr([logger, *fld::<*mut u8>(d, L::DB_m_logger + 8)]);
+        let mut sp = SharedPtr::from_raw([logger, *fld::<*mut u8>(d, L::DB_m_logger + 8)]);
         if !sp.0[1].is_null() {
             crate::db::sp_add_ref(sp.0[1]);
         }

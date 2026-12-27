@@ -12,9 +12,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
-use core::ptr::null_mut;
+use core::ptr::{null_mut, NonNull};
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
@@ -368,24 +368,41 @@ impl<T> StdVec<T> {
     }
 }
 
+/// A type whose values can move in memory, as Rust moves them. A [`StdString`] can't,
+/// because it can point to itself.
+///
+/// # Safety
+/// No part of a value may point to another part of it.
+pub(crate) unsafe trait Movable {}
+// SAFETY: a copy of a value is a value.
+unsafe impl<T: Copy> Movable for T {}
+
 /// The members that allocate do it as libstdc++ does, because the sequence of allocations
-/// can reach the file.
-impl<T: Copy> StdVec<T> {
+/// can reach the file. None of them destroys an element.
+impl<T: Movable> StdVec<T> {
     pub(crate) fn capacity(&self) -> usize {
         self.capacity_bytes() / size_of::<T>()
     }
 
-    /// Moves the elements to a new buffer, then frees the old one.
-    fn reallocate(&mut self, capacity: usize) {
+    /// An empty vector with a buffer for `capacity` elements.
+    fn with_capacity(capacity: usize) -> Self {
         const { assert!(align_of::<T>() <= 16) };
-        let elements = self.as_slice();
-        // SAFETY: the callers do not ask for less than the elements need. They are `Copy`,
-        // and `operator new` aligns the buffer for them.
-        let grown = unsafe {
+        // SAFETY: `operator new` aligns the buffer for the elements.
+        unsafe {
             let begin = operator_new(capacity * size_of::<T>()).cast::<T>(); // Throws
-            begin.copy_from_nonoverlapping(elements.as_ptr(), elements.len());
-            StdVec::from_raw_parts(begin, begin.add(elements.len()), begin.add(capacity))
-        };
+            StdVec::from_raw_parts(begin, begin, begin.add(capacity))
+        }
+    }
+
+    /// Moves the elements to the buffer of `grown`, which is empty, then frees the old one.
+    fn move_to(&mut self, mut grown: Self) {
+        let len = self.len();
+        assert!(len <= grown.capacity());
+        if len != 0 {
+            // SAFETY: the new buffer has room for the elements, which can move.
+            unsafe { grown.begin.copy_from_nonoverlapping(self.begin, len) };
+        }
+        grown.end = grown.begin.wrapping_add(len);
         self.free();
         *self = grown;
     }
@@ -401,15 +418,36 @@ impl<T: Copy> StdVec<T> {
 
     /// `push_back`: a full vector gets a new buffer of double the size.
     pub(crate) fn push(&mut self, value: T) {
+        self.emplace_back(|| value); // Throws
+    }
+
+    /// `emplace_back`: a new buffer is allocated before `make` makes the element.
+    pub(crate) fn emplace_back(&mut self, make: impl FnOnce() -> T) -> &mut T {
         if self.is_full() {
             let len = self.len();
-            self.reallocate(len + len.max(1)); // Throws
+            let grown = LocalVec(Self::with_capacity(len + len.max(1))); // Throws
+            // SAFETY: the new buffer has room for one more element than there are.
+            unsafe { grown.0.begin.add(len).write(make()) }; // Throws
+            self.move_to(grown.into_inner());
+        } else {
+            // SAFETY: the vector is not full, so there is room for one more at its end.
+            unsafe { self.end.write(make()) }; // Throws
         }
-        // SAFETY: the vector is not full, so there is room for one more at its end.
+        // SAFETY: the new element is at the end, where the vector has room for it.
         unsafe {
-            self.end.write(value);
             self.grow_by_one();
+            &mut *self.end.sub(1)
         }
+    }
+
+    /// `pop_back`, which here returns the element.
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        if self.is_empty() {
+            return None;
+        }
+        self.end = self.end.wrapping_sub(1);
+        // SAFETY: this was the last element. The vector does not use it again.
+        Some(unsafe { self.end.read() })
     }
 
     /// `reserve`: a new buffer has room for exactly `capacity` elements.
@@ -419,7 +457,7 @@ impl<T: Copy> StdVec<T> {
             unsafe { throw_length_error(c"vector::reserve".as_ptr().cast()) }
         }
         if self.capacity() < capacity {
-            self.reallocate(capacity); // Throws
+            self.move_to(Self::with_capacity(capacity)); // Throws
         }
     }
 
@@ -435,17 +473,23 @@ impl<T: Copy> StdVec<T> {
     }
 
     /// `erase(begin() + ndx)`. Panics if there is no such element.
-    pub(crate) fn erase(&mut self, ndx: usize) {
+    pub(crate) fn erase(&mut self, ndx: usize)
+    where
+        T: Copy,
+    {
         self.as_mut_slice().copy_within(ndx + 1.., ndx);
         self.end = self.end.wrapping_sub(1);
     }
 }
 
 /// A `std::vector<T>` that Rust owns: it frees its buffer when dropped. The elements
-/// need no destructor.
-pub(crate) struct LocalVec<T: Copy>(pub(crate) StdVec<T>);
+/// are not destroyed.
+pub(crate) struct LocalVec<T: Movable>(pub(crate) StdVec<T>);
 
-impl<T: Copy> LocalVec<T> {
+// SAFETY: a vector has pointers only to its buffer.
+unsafe impl<T: Movable> Movable for LocalVec<T> {}
+
+impl<T: Movable> LocalVec<T> {
     pub(crate) const fn new() -> Self {
         LocalVec(StdVec::EMPTY)
     }
@@ -455,10 +499,22 @@ impl<T: Copy> LocalVec<T> {
         self.0.push(value); // Throws
     }
 
+    /// `emplace_back`, as [`StdVec::emplace_back`].
+    pub(crate) fn emplace_back(&mut self, make: impl FnOnce() -> T) -> &mut T {
+        self.0.emplace_back(make) // Throws
+    }
+
+    pub(crate) fn reserve(&mut self, capacity: usize) {
+        self.0.reserve(capacity); // Throws
+    }
+
+    /// `clear()`: keeps the buffer.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
     pub(crate) fn pop(&mut self) -> Option<T> {
-        let last = *self.last()?;
-        self.0.end = self.0.end.wrapping_sub(1);
-        Some(last)
+        self.0.pop()
     }
 
     /// Gives up the ownership of the buffer.
@@ -467,21 +523,105 @@ impl<T: Copy> LocalVec<T> {
     }
 }
 
-impl<T: Copy> Deref for LocalVec<T> {
+impl<T: Movable> Deref for LocalVec<T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
         self.0.as_slice()
     }
 }
 
-impl<T: Copy> DerefMut for LocalVec<T> {
+impl<T: Movable> DerefMut for LocalVec<T> {
     fn deref_mut(&mut self) -> &mut [T] {
         self.0.as_mut_slice()
     }
 }
 
-impl<T: Copy> Drop for LocalVec<T> {
+impl<T: Movable> Drop for LocalVec<T> {
     fn drop(&mut self) {
         self.0.free();
+    }
+}
+
+/// A `std::string` that Rust owns, so it is destroyed when dropped. It must be constructed
+/// where it stays, as part of a [`CxxBox`] for example.
+#[repr(transparent)]
+pub struct OwnedString(StdString);
+
+impl OwnedString {
+    /// `std::string(const char*, size_t)`.
+    ///
+    /// # Safety
+    /// `this` must be writable. The string must stay in place.
+    pub(crate) unsafe fn construct(this: *mut Self, bytes: &[u8]) {
+        // SAFETY: same contract.
+        unsafe { StdString::construct_from(this.cast(), bytes) } // Throws
+    }
+}
+
+impl Deref for OwnedString {
+    type Target = StdString;
+    fn deref(&self) -> &StdString {
+        &self.0
+    }
+}
+
+impl Drop for OwnedString {
+    fn drop(&mut self) {
+        // SAFETY: the string is constructed, and this is its only destruction.
+        unsafe { StdString::destroy(&mut self.0) }
+    }
+}
+
+/// An object from a C++ `new T`: its block has the size of `T`. Like a `Box`, it owns the
+/// object, which never moves.
+pub struct CxxBox<T>(NonNull<T>);
+
+impl<T> CxxBox<T> {
+    /// `new T(..)`, with `init` as the constructor.
+    ///
+    /// # Safety
+    /// `init` must construct a `T` at its argument.
+    pub(crate) unsafe fn construct(init: impl FnOnce(*mut T)) -> Self {
+        const { assert!(align_of::<T>() <= 16 && size_of::<T>() != 0) };
+        // SAFETY: `operator new` does not return null. The block is freed if `init` unwinds,
+        // and has a `T` when it returns.
+        unsafe {
+            let block = operator_new(size_of::<T>()).cast::<MaybeUninit<T>>(); // Throws
+            let block = CxxBox(NonNull::new_unchecked(block));
+            init(block.0.as_ptr().cast()); // Throws
+            CxxBox(ManuallyDrop::new(block).0.cast())
+        }
+    }
+}
+
+impl<T: Movable> CxxBox<T> {
+    pub(crate) fn new(value: T) -> Self {
+        // SAFETY: this constructs the `T`, which can move.
+        unsafe { Self::construct(|this| this.write(value)) } // Throws
+    }
+}
+
+impl<T> Deref for CxxBox<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the box owns a constructed object.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T> DerefMut for CxxBox<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as in `deref`. `&mut self` makes the access unique.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl<T> Drop for CxxBox<T> {
+    fn drop(&mut self) {
+        // SAFETY: the box owns the object and its block, and is not used again.
+        unsafe {
+            self.0.drop_in_place();
+            operator_delete(self.0.as_ptr().cast(), size_of::<T>());
+        }
     }
 }

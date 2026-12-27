@@ -178,14 +178,14 @@ impl<T> RbTree<T> {
         self.nodes().map(|node| unsafe { &mut (*node).value })
     }
 
-    /// Where a new value goes, or `None` if there is one for which `order` returns `Equal`.
+    /// Where a new value goes, or as the error the one for which `order` returns `Equal`.
     ///
     /// An absent key has only one place in the tree, so this finds the same one as
     /// `_M_get_insert_unique_pos` and `_M_get_insert_hint_unique_pos`.
     ///
     /// # Safety
     /// `this` must be constructed.
-    unsafe fn place(this: *mut Self, order: impl Fn(&T) -> Ordering) -> Option<Place> {
+    unsafe fn place(this: *mut Self, order: impl Fn(&T) -> Ordering) -> Result<Place, *mut T> {
         // SAFETY: same contract. All nodes but the header have a value.
         unsafe {
             let mut parent = &raw mut (*this).header;
@@ -193,14 +193,15 @@ impl<T> RbTree<T> {
             let mut node = (*parent).parent;
             while !node.is_null() {
                 parent = node;
-                left = match order(&(*node.cast::<Node<T>>()).value) {
+                let current = node.cast::<Node<T>>();
+                left = match order(&(*current).value) {
                     Ordering::Less => false,
                     Ordering::Greater => true,
-                    Ordering::Equal => return None,
+                    Ordering::Equal => return Err(&raw mut (*current).value),
                 };
                 node = if left { (*node).left } else { (*node).right };
             }
-            Some((parent, left))
+            Ok((parent, left))
         }
     }
 
@@ -219,14 +220,20 @@ impl<T> RbTree<T> {
 
     /// `insert`, and `emplace` of a map after a search: when no value is equal to the key,
     /// a new node gets the value that `init` writes. Otherwise this allocates nothing.
+    /// Returns the new or the equal value.
     ///
     /// # Safety
     /// `this` must be constructed. `init` must construct a value that `order` finds.
-    pub(crate) unsafe fn emplace(this: *mut Self, order: impl Fn(&T) -> Ordering, init: impl FnOnce(*mut T)) {
-        // SAFETY: same contract.
+    pub(crate) unsafe fn emplace(this: *mut Self, order: impl Fn(&T) -> Ordering, init: impl FnOnce(*mut T)) -> *mut T {
+        // SAFETY: same contract. The new node has a value.
         unsafe {
-            if let Some(place) = Self::place(this, order) {
-                Self::link(this, new_node(init), place); // Throws
+            match Self::place(this, order) {
+                Ok(place) => {
+                    let node = new_node(init); // Throws
+                    Self::link(this, node, place);
+                    &raw mut (*node.cast::<Node<T>>()).value
+                }
+                Err(value) => value,
             }
         }
     }
@@ -247,8 +254,8 @@ impl<T> RbTree<T> {
         unsafe {
             let node = new_node(init); // Throws
             match Self::place(this, |value| order(value, &(*node.cast::<Node<T>>()).value)) {
-                Some(place) => Self::link(this, node, place),
-                None => drop_node(node, destroy_value),
+                Ok(place) => Self::link(this, node, place),
+                Err(_) => drop_node(node, destroy_value),
             }
         }
     }
@@ -321,6 +328,20 @@ impl<T> RbTree<T> {
         }
         // SAFETY: same contract.
         unsafe { erase((*this).header.parent, destroy_value) }
+    }
+}
+
+impl<T> RbTree<T> {
+    /// `clear()`. `destroy_value` is the destructor of a value.
+    ///
+    /// # Safety
+    /// `this` must be constructed.
+    pub(crate) unsafe fn clear(this: *mut Self, destroy_value: unsafe fn(*mut T)) {
+        // SAFETY: same contract. The destructor leaves only the nodes to free.
+        unsafe {
+            Self::destroy(this, destroy_value);
+            Self::construct(this);
+        }
     }
 }
 

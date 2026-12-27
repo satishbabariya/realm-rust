@@ -568,11 +568,6 @@ pub(crate) unsafe fn dictionary_finish(d: *mut u8, obj: &Obj, col: i64) {
     dictionary_get_key_type(d);
 }
 
-/// `Dictionary(ColKey, uint8_t)`.
-pub(crate) unsafe fn dictionary_ctor_col(d: *mut u8, col: i64, level: u8) {
-    dictionary_c1(d, col, level)
-}
-
 /// `void generate_properties_for_obj(Replication&, const Obj&, const ColInfo&)`
 unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) {
     for &(col, table) in cols.as_slice() {

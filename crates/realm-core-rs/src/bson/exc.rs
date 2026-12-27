@@ -364,7 +364,8 @@ pub(crate) unsafe fn concat(out: *mut u8, parts: &[&[u8]]) {
     }
 }
 
-fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
+/// The digits of `v`.
+pub(crate) fn utoa(v: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut i = buf.len();
     let mut v = v;
     loop {

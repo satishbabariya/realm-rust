@@ -871,29 +871,7 @@ pub(crate) unsafe fn sp_weak_release(cb: *mut u8) {
     }
 }
 
-/// A `std::shared_ptr<T>` local: `[ptr, control block]`, released with the scope.
-pub(crate) struct SharedPtr(pub(crate) [*mut u8; 2]);
-impl SharedPtr {
-    pub(crate) fn null() -> Self {
-        SharedPtr([null_mut(); 2])
-    }
-    #[inline]
-    pub(crate) fn get(&self) -> *mut u8 {
-        self.0[0]
-    }
-    pub(crate) unsafe fn reset(&mut self) {
-        let cb = self.0[1];
-        self.0 = [null_mut(); 2];
-        if !cb.is_null() {
-            sp_release(cb);
-        }
-    }
-}
-impl Drop for SharedPtr {
-    fn drop(&mut self) {
-        unsafe { self.reset() }
-    }
-}
+pub(crate) use crate::shared_ptr::SharedPtr;
 
 /// `shared_from_this()`: a new owner of the DB (`enable_shared_from_this`'s
 /// weak_ptr at DB+0); throws `bad_weak_ptr` if it has expired.
@@ -902,7 +880,7 @@ pub(crate) unsafe fn db_shared_from_this(db: *mut u8) -> SharedPtr {
     if cb.is_null() || !sp_add_ref_lock(cb) {
         throw_bad_weak_ptr();
     }
-    SharedPtr([*fld::<*mut u8>(db, 0), cb])
+    SharedPtr::from_raw([*fld::<*mut u8>(db, 0), cb])
 }
 
 #[allow(clashing_extern_declarations)]
@@ -986,7 +964,7 @@ pub(crate) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl
         let g = FreeOnThrow(t);
         // The `shared_ptr<DB>` parameter is a temporary moved from `db`; the
         // callee leaves it empty or not, and the caller destroys it.
-        let mut arg = SharedPtr(db.0);
+        let mut arg = SharedPtr::from_raw(db.0);
         db.0 = [null_mut(); 2];
         transaction_c1(t, &mut arg.0, alloc, rl, stage);
         drop(arg);
@@ -1006,7 +984,7 @@ pub(crate) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl
     *(cb as *mut *const u8) = TRANSACTION_DELETER_VTABLE.0.as_ptr().add(2).cast();
     *fld::<u64>(cb, 8) = 0x1_0000_0001;
     *fld::<*mut u8>(cb, 0x10) = t;
-    SharedPtr([t, cb])
+    SharedPtr::from_raw([t, cb])
 }
 
 // ---------------------------------------------------------------------------

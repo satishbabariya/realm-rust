@@ -511,7 +511,7 @@ impl Decimal128 {
     ///
     /// The C++ makes several `std::string`s for it. They are not reproduced, because the text
     /// is only for query descriptions and logs, never before a file is written.
-    fn to_text(self) -> String {
+    pub(crate) fn to_text(self) -> String {
         if self.is_null() {
             return "NULL".into();
         }

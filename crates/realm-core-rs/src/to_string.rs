@@ -62,6 +62,8 @@ extern "C-unwind" {
     pub(crate) fn ostream_insert_ulong(out: *mut Ostream, v: u64) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
     pub(crate) fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
+    #[link_name = "_ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"]
+    fn ostream_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     pub(crate) fn ostream_insert_double(out: *mut Ostream, v: f64) -> *mut Ostream;
 
@@ -133,6 +135,28 @@ impl OStream {
     pub(crate) fn ulong(&mut self, v: u64) -> &mut Self {
         // SAFETY: as in `ios`.
         unsafe { ostream_insert_ulong(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+
+    /// `out << StringData`, where null is `None`.
+    pub(crate) fn string_data(&mut self, string: Option<&[u8]>) -> &mut Self {
+        match string {
+            None => {
+                self.write(b"<null>"); // Throws
+            }
+            Some(bytes) => {
+                for &c in bytes {
+                    self.put(c); // Throws
+                }
+            }
+        }
+        self
+    }
+
+    /// `out << std::endl`.
+    pub(crate) fn endl(&mut self) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { ostream_endl(self.as_mut_ptr()) }; // Throws
         self
     }
 

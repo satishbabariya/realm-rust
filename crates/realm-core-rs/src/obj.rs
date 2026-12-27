@@ -489,12 +489,13 @@ pub(crate) unsafe fn throw_logic_like(code: i32, msg: &[u8], vtable: *const u8, 
 
 /// `throw InvalidArgument(code, msg)`
 #[cold]
-pub(crate) unsafe fn throw_invalid_argument(code: i32, msg: &[u8]) -> ! {
+pub(crate) fn throw_invalid_argument(code: i32, msg: &[u8]) -> ! {
     use crate::exceptions::InvalidArgument as T;
     unsafe extern "C" fn d1(p: *mut u8) {
         T::d1(p)
     }
-    throw_logic_like(code, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, true)
+    // SAFETY: the vtable, the type info and the destructor are those of the class.
+    unsafe { throw_logic_like(code, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, true) }
 }
 /// `throw InvalidArgument(code, util::format(fmt, args...))`
 #[cold]

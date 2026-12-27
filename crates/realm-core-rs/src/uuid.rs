@@ -162,7 +162,7 @@ impl UuidV {
         Some(UuidV { bytes })
     }
 
-    fn format(&self) -> [u8; SIZE_OF_UUID_STRING] {
+    pub(crate) fn format(&self) -> [u8; SIZE_OF_UUID_STRING] {
         let mut out = *b"00000000-0000-0000-0000-000000000000";
         let positions = out.iter_mut().enumerate().filter(|(i, _)| !is_hyphen_pos(*i));
         for ((_, c), digit) in positions.zip(self.bytes.iter().flat_map(|b| hex_digits(*b))) {
