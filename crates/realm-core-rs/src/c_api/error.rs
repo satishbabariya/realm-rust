@@ -29,6 +29,9 @@
 //! frame's cleanup pad, then terminates, as it does from the `noexcept` C++
 //! function.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::wrap_err;
 use crate::cxx::{noexcept, operator_delete, operator_new};
 use crate::error_codes::{code, error_categories};
@@ -247,161 +250,286 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
+/// The address of the field at `off` in `p` (address only).
 #[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
+fn fld<T>(p: *const u8, off: usize) -> *mut T {
+    p.wrapping_add(off) as *mut T
 }
 
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`.
 #[inline]
 unsafe fn engaged(es: *const u8) -> bool {
-    *fld::<u8>(es, ES_ENGAGED) != 0
+    // SAFETY: the caller guarantees `es`.
+    unsafe {
+        *fld::<u8>(es, ES_ENGAGED) != 0
+    }
 }
 
 /// `if (m_err) m_err->message = m_message_buf.c_str();`
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`.
 #[inline]
 unsafe fn fix_message(es: *mut u8) {
-    if engaged(es) {
-        *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+    // SAFETY: the caller guarantees `es`.
+    unsafe {
+        if engaged(es) {
+            *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+        }
     }
 }
 
 /// `std::string()` in place.
+///
+/// # Safety
+///
+/// `s` is writable storage for a `std::string`.
 #[inline]
 unsafe fn string_init_empty(s: *mut u8) {
-    std_string_from_bytes(s, b"");
+    // SAFETY: the caller guarantees `s`.
+    unsafe {
+        std_string_from_bytes(s, b"");
+    }
 }
 
 /// `~ErrorStorage()`: the two strings, last member first.
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`. It is not used again.
 unsafe fn es_destroy(es: *mut u8) {
-    std_string_dispose(es.add(ES_PATH));
-    std_string_dispose(es.add(ES_MSG));
+    // SAFETY: the caller guarantees `es`.
+    unsafe {
+        std_string_dispose(es.add(ES_PATH));
+        std_string_dispose(es.add(ES_MSG));
+    }
 }
 
 /// The copy constructor into uninitialized `dst`.
+///
+/// # Safety
+///
+/// `dst` is writable `ErrorStorage` storage and `src` a live `ErrorStorage`; they do not overlap.
 unsafe fn es_copy_construct(dst: *mut u8, src: *const u8) {
-    core::ptr::copy_nonoverlapping(src, dst, ES_OPT_BYTES);
-    std_string_from_bytes(dst.add(ES_MSG), s_bytes(src.add(ES_MSG)));
-    string_init_empty(dst.add(ES_PATH));
-    *fld::<*mut u8>(dst, ES_UCE) = *fld::<*mut u8>(src, ES_UCE);
-    fix_message(dst);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        core::ptr::copy_nonoverlapping(src, dst, ES_OPT_BYTES);
+        std_string_from_bytes(dst.add(ES_MSG), s_bytes(src.add(ES_MSG)));
+        string_init_empty(dst.add(ES_PATH));
+        *fld::<*mut u8>(dst, ES_UCE) = *fld::<*mut u8>(src, ES_UCE);
+        fix_message(dst);
+    }
 }
 
 // ---- ErrorStorage members ----
 
 /// `ErrorStorage(std::exception_ptr) noexcept`
+///
+/// # Safety
+///
+/// `this` is writable `ErrorStorage` storage; `eptr` points to an `exception_ptr`.
 unsafe extern "C" fn es_ctor_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    string_init_empty(this.add(ES_MSG));
-    string_init_empty(this.add(ES_PATH));
-    *fld::<*mut u8>(this, ES_UCE) = core::ptr::null_mut();
-    *fld::<u8>(this, ES_ENGAGED) = 0;
-    // assign(std::move(ptr)): the by-value argument takes the pointer.
-    let mut tmp = core::mem::replace(&mut *eptr, core::ptr::null_mut());
-    es_assign(this, &mut tmp);
-    if !tmp.is_null() {
-        exception_ptr_release(&mut tmp);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        string_init_empty(this.add(ES_MSG));
+        string_init_empty(this.add(ES_PATH));
+        *fld::<*mut u8>(this, ES_UCE) = core::ptr::null_mut();
+        *fld::<u8>(this, ES_ENGAGED) = 0;
+        // assign(std::move(ptr)): the by-value argument takes the pointer.
+        let mut tmp = core::mem::replace(&mut *eptr, core::ptr::null_mut());
+        es_assign(this, &mut tmp);
+        if !tmp.is_null() {
+            exception_ptr_release(&mut tmp);
+        }
     }
 }
+/// # Safety
+///
+/// As for the C++ constructor: `this` is storage, `eptr` an `exception_ptr`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC1ENSt15__exception_ptr13exception_ptrE"]
 pub unsafe extern "C" fn es_c1_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    es_ctor_eptr(this, eptr)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_ctor_eptr(this, eptr)
+    }
 }
+/// # Safety
+///
+/// As for the C++ constructor: `this` is storage, `eptr` an `exception_ptr`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC2ENSt15__exception_ptr13exception_ptrE"]
 pub unsafe extern "C" fn es_c2_eptr(this: *mut u8, eptr: *mut *mut u8) {
-    es_ctor_eptr(this, eptr)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_ctor_eptr(this, eptr)
+    }
 }
 
+/// # Safety
+///
+/// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC1ERKS1_"]
 pub unsafe extern "C-unwind" fn es_c1_copy(this: *mut u8, other: *const u8) {
-    es_copy_construct(this, other)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_copy_construct(this, other)
+    }
 }
+/// # Safety
+///
+/// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC2ERKS1_"]
 pub unsafe extern "C-unwind" fn es_c2_copy(this: *mut u8, other: *const u8) {
-    es_copy_construct(this, other)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_copy_construct(this, other)
+    }
 }
 
 /// `ErrorStorage(ErrorStorage&&)`
+///
+/// # Safety
+///
+/// `this` is writable storage, `other` a live `ErrorStorage`; they do not overlap.
 unsafe fn es_move_construct(this: *mut u8, other: *mut u8) {
-    core::ptr::copy_nonoverlapping(other, this, ES_OPT_BYTES);
-    s_move_construct(this.add(ES_MSG), other.add(ES_MSG));
-    string_init_empty(this.add(ES_PATH));
-    *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-    fix_message(this);
-    *fld::<u8>(other, ES_ENGAGED) = 0;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        core::ptr::copy_nonoverlapping(other, this, ES_OPT_BYTES);
+        s_move_construct(this.add(ES_MSG), other.add(ES_MSG));
+        string_init_empty(this.add(ES_PATH));
+        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
+        fix_message(this);
+        *fld::<u8>(other, ES_ENGAGED) = 0;
+    }
 }
+/// # Safety
+///
+/// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC1EOS1_"]
 pub unsafe extern "C" fn es_c1_move(this: *mut u8, other: *mut u8) {
-    es_move_construct(this, other)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_move_construct(this, other)
+    }
 }
+/// # Safety
+///
+/// `this` is writable storage, `other` a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorageC2EOS1_"]
 pub unsafe extern "C" fn es_c2_move(this: *mut u8, other: *mut u8) {
-    es_move_construct(this, other)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_move_construct(this, other)
+    }
 }
 
 /// `ErrorStorage& operator=(const ErrorStorage&)`
+///
+/// # Safety
+///
+/// `this` and `other` point to live `ErrorStorage`s (possibly the same).
 #[export_name = "_ZN5realm5c_api12ErrorStorageaSERKS1_"]
 pub unsafe extern "C-unwind" fn es_copy_assign(this: *mut u8, other: *const u8) -> *mut u8 {
-    core::ptr::copy(other, this, ES_OPT_BYTES);
-    if this.add(ES_MSG) as *const u8 != other.add(ES_MSG) {
-        s_copy_assign(this.add(ES_MSG), s_bytes(other.add(ES_MSG)));
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        core::ptr::copy(other, this, ES_OPT_BYTES);
+        if !core::ptr::eq(this.add(ES_MSG), other.add(ES_MSG)) {
+            s_copy_assign(this.add(ES_MSG), s_bytes(other.add(ES_MSG)));
+        }
+        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
+        fix_message(this);
+        this
     }
-    *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-    fix_message(this);
-    this
 }
 
 /// `ErrorStorage& operator=(ErrorStorage&&)`
+///
+/// # Safety
+///
+/// `this` and `other` point to live `ErrorStorage`s (possibly the same).
 #[export_name = "_ZN5realm5c_api12ErrorStorageaSEOS1_"]
 pub unsafe extern "C" fn es_move_assign(this: *mut u8, other: *mut u8) -> *mut u8 {
-    core::ptr::copy(other, this, ES_OPT_BYTES);
-    let (dst, src) = (this.add(ES_MSG), other.add(ES_MSG));
-    if dst == src {
-        // self-move: libstdc++ skips the copy, then clears the source
-        *fld::<usize>(src, crate::abi::layout::StdString_len) = 0;
-        *s_ptr(src) = 0;
-    } else {
-        s_move_assign(dst, src);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        core::ptr::copy(other, this, ES_OPT_BYTES);
+        let (dst, src) = (this.add(ES_MSG), other.add(ES_MSG));
+        if dst == src {
+            // self-move: libstdc++ skips the copy, then clears the source
+            *fld::<usize>(src, crate::abi::layout::StdString_len) = 0;
+            *s_ptr(src) = 0;
+        } else {
+            s_move_assign(dst, src);
+        }
+        *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
+        fix_message(this);
+        *fld::<u8>(other, ES_ENGAGED) = 0;
+        this
     }
-    *fld::<*mut u8>(this, ES_UCE) = *fld::<*mut u8>(other, ES_UCE);
-    fix_message(this);
-    *fld::<u8>(other, ES_ENGAGED) = 0;
-    this
 }
 
 /// `bool operator==(const ErrorStorage&) const noexcept`
+///
+/// # Safety
+///
+/// `a` and `b` point to live `ErrorStorage`s.
 unsafe fn es_equal(a: *const u8, b: *const u8) -> bool {
-    if engaged(a) != engaged(b) {
-        return false;
-    } else if !engaged(a) {
-        return true;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        if engaged(a) != engaged(b) {
+            return false;
+        } else if !engaged(a) {
+            return true;
+        }
+        *fld::<i32>(a, RE_ERROR) == *fld::<i32>(b, RE_ERROR)
+            && s_len(a.add(ES_MSG)) == s_len(b.add(ES_MSG))
+            && s_bytes(a.add(ES_MSG)) == s_bytes(b.add(ES_MSG))
     }
-    *fld::<i32>(a, RE_ERROR) == *fld::<i32>(b, RE_ERROR)
-        && s_len(a.add(ES_MSG)) == s_len(b.add(ES_MSG))
-        && s_bytes(a.add(ES_MSG)) == s_bytes(b.add(ES_MSG))
 }
+/// # Safety
+///
+/// `this` and `other` point to live `ErrorStorage`s.
 #[export_name = "_ZNK5realm5c_api12ErrorStorageeqERKS1_"]
 pub unsafe extern "C" fn es_eq(this: *const u8, other: *const u8) -> bool {
-    es_equal(this, other)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_equal(this, other)
+    }
 }
 
 /// `populate_error(ex, error_code)`: the code, its categories, and the
 /// message copied from `ex.what()`; running out of memory while copying
 /// reports `RLM_ERR_OUT_OF_MEMORY` with a static message and leaves the
 /// buffer as it was.
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`. `ex` points to a live caught `std::exception`.
 unsafe fn populate_error(es: *mut u8, ex: *const u8, error_code: i32) {
-    *fld::<i32>(es, RE_ERROR) = error_code;
-    *fld::<u32>(es, RE_CATEGORIES) = error_categories(error_code);
-    let vt = *(ex as *const *const unsafe extern "C" fn(*const u8) -> *const u8);
-    let what = (*vt.add(VT_WHAT))(ex);
-    let mut d: (*mut u8, *const u8) = (es, what);
-    unsafe extern "C-unwind" fn body(d: *mut u8) {
-        let (es, what) = *(d as *const (*mut u8, *const u8));
-        let msg = core::ffi::CStr::from_ptr(what.cast()).to_bytes();
-        s_assign(es.add(ES_MSG), msg);
-        *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
-    }
-    if realm_rs_capi_error_catch_bad_alloc(body, (&raw mut d).cast()) {
-        *fld::<i32>(es, RE_ERROR) = code::OutOfMemory;
-        *fld::<*const u8>(es, RE_MESSAGE) = OOM_MESSAGE.as_ptr();
+    // SAFETY: the caller guarantees `es` and `ex`; slot VT_WHAT is `what()`.
+    unsafe {
+        *fld::<i32>(es, RE_ERROR) = error_code;
+        *fld::<u32>(es, RE_CATEGORIES) = error_categories(error_code);
+        let vt = *(ex as *const *const unsafe extern "C" fn(*const u8) -> *const u8);
+        let what = (*vt.add(VT_WHAT))(ex);
+        let mut d: (*mut u8, *const u8) = (es, what);
+        /// # Safety
+        ///
+        /// `d` points to a live `(*mut u8, *const u8)` of a live `ErrorStorage` and a NUL-terminated message.
+        unsafe extern "C-unwind" fn body(d: *mut u8) {
+            // SAFETY: the caller guarantees `d`.
+            unsafe {
+                let (es, what) = *(d as *const (*mut u8, *const u8));
+                let msg = core::ffi::CStr::from_ptr(what.cast()).to_bytes();
+                s_assign(es.add(ES_MSG), msg);
+                *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+            }
+        }
+        if realm_rs_capi_error_catch_bad_alloc(body, (&raw mut d).cast()) {
+            *fld::<i32>(es, RE_ERROR) = code::OutOfMemory;
+            *fld::<*const u8>(es, RE_MESSAGE) = OOM_MESSAGE.as_ptr();
+        }
     }
 }
 
@@ -413,108 +541,178 @@ struct AssignState {
     es: *mut u8,
 }
 
+/// # Safety
+///
+/// `d` points to a live `AssignState`.
 unsafe extern "C-unwind" fn rethrow_body(d: *mut u8) {
-    rethrow_exception(&raw mut (*(d as *mut AssignState)).tmp)
+    // SAFETY: the caller guarantees `d`.
+    unsafe {
+        rethrow_exception(&raw mut (*(d as *mut AssignState)).tmp)
+    }
 }
 
 /// The catch clauses of `assign`, run while the catch is active.
+///
+/// # Safety
+///
+/// `d` points to a live `AssignState` whose storage is live; `ex` is the caught object matching `sel`.
 unsafe extern "C-unwind" fn assign_handler(d: *mut u8, sel: u32, ex: *mut u8) {
-    let st = &mut *(d as *mut AssignState);
-    // The rethrow_exception argument is destroyed on entry to the landing pad.
-    if !st.tmp.is_null() {
-        exception_ptr_release(&mut st.tmp);
-    }
-    let es = st.es;
-    match sel {
-        SEL_EXCEPTION => {
-            populate_error(es, ex, exception_code(ex));
-            if exception_code(ex) == code::CallbackFailed {
-                *fld::<*mut u8>(es, RE_USER_CODE_ERROR) = *fld::<*mut u8>(ex, EX_DERIVED);
-            }
-            if error_categories(exception_code(ex)) & CATEGORY_FILE_ACCESS != 0 {
-                let data = *fld::<*const u8>(ex, EX_DERIVED);
-                let len = *fld::<usize>(ex, EX_DERIVED + 8);
-                s_assign(es.add(ES_PATH), core::slice::from_raw_parts(data, len));
-                *fld::<*const u8>(es, RE_PATH) = s_ptr(es.add(ES_PATH));
-            }
+    // SAFETY: the classify frame passes the state and the object matching `sel`.
+    unsafe {
+        let st = &mut *(d as *mut AssignState);
+        // The rethrow_exception argument is destroyed on entry to the landing pad.
+        if !st.tmp.is_null() {
+            exception_ptr_release(&mut st.tmp);
         }
-        SEL_INVALID_ARGUMENT => populate_error(es, ex, code::InvalidArgument),
-        SEL_OUT_OF_RANGE => populate_error(es, ex, code::OutOfBounds),
-        SEL_LOGIC_ERROR => populate_error(es, ex, code::LogicError),
-        SEL_RUNTIME_ERROR => populate_error(es, ex, code::RuntimeError),
-        SEL_BAD_ALLOC => populate_error(es, ex, code::OutOfMemory),
-        SEL_STD_EXCEPTION => populate_error(es, ex, code::UnknownError),
-        _ => {
-            *fld::<i32>(es, RE_ERROR) = code::UnknownError;
-            s_assign(es.add(ES_MSG), b"Unknown error");
-            *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+        let es = st.es;
+        match sel {
+            SEL_EXCEPTION => {
+                populate_error(es, ex, exception_code(ex));
+                if exception_code(ex) == code::CallbackFailed {
+                    *fld::<*mut u8>(es, RE_USER_CODE_ERROR) = *fld::<*mut u8>(ex, EX_DERIVED);
+                }
+                if error_categories(exception_code(ex)) & CATEGORY_FILE_ACCESS != 0 {
+                    let data = *fld::<*const u8>(ex, EX_DERIVED);
+                    let len = *fld::<usize>(ex, EX_DERIVED + 8);
+                    s_assign(es.add(ES_PATH), core::slice::from_raw_parts(data, len));
+                    *fld::<*const u8>(es, RE_PATH) = s_ptr(es.add(ES_PATH));
+                }
+            }
+            SEL_INVALID_ARGUMENT => populate_error(es, ex, code::InvalidArgument),
+            SEL_OUT_OF_RANGE => populate_error(es, ex, code::OutOfBounds),
+            SEL_LOGIC_ERROR => populate_error(es, ex, code::LogicError),
+            SEL_RUNTIME_ERROR => populate_error(es, ex, code::RuntimeError),
+            SEL_BAD_ALLOC => populate_error(es, ex, code::OutOfMemory),
+            SEL_STD_EXCEPTION => populate_error(es, ex, code::UnknownError),
+            _ => {
+                *fld::<i32>(es, RE_ERROR) = code::UnknownError;
+                s_assign(es.add(ES_MSG), b"Unknown error");
+                *fld::<*const u8>(es, RE_MESSAGE) = s_ptr(es.add(ES_MSG));
+            }
         }
     }
 }
 
 /// `void assign(std::exception_ptr) noexcept`
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`. `eptr` points to an `exception_ptr`.
 unsafe fn es_assign(es: *mut u8, eptr: *mut *mut u8) {
-    noexcept(|| {
-        if (*eptr).is_null() {
-            *fld::<u8>(es, ES_ENGAGED) = 0;
-            return;
-        }
-        // m_err.emplace(); user_code_error = path = nullptr
-        *fld::<u8>(es, ES_ENGAGED) = 1;
-        core::ptr::write_bytes(es, 0, RE_SIZE);
+    // SAFETY: the caller guarantees `es` and `eptr`.
+    unsafe {
+        noexcept(|| {
+            if (*eptr).is_null() {
+                *fld::<u8>(es, ES_ENGAGED) = 0;
+                return;
+            }
+            // m_err.emplace(); user_code_error = path = nullptr
+            *fld::<u8>(es, ES_ENGAGED) = 1;
+            core::ptr::write_bytes(es, 0, RE_SIZE);
 
-        // std::rethrow_exception(eptr): a copy of the pointer is the argument;
-        // the handler destroys it before running the clause.
-        let mut tmp = *eptr;
-        exception_ptr_addref(&mut tmp);
-        let mut st = AssignState { tmp, es };
-        realm_rs_capi_error_classify(rethrow_body, (&raw mut st).cast(), assign_handler);
-    })
+            // std::rethrow_exception(eptr): a copy of the pointer is the argument;
+            // the handler destroys it before running the clause.
+            let mut tmp = *eptr;
+            exception_ptr_addref(&mut tmp);
+            let mut st = AssignState { tmp, es };
+            realm_rs_capi_error_classify(rethrow_body, (&raw mut st).cast(), assign_handler);
+        })
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`; `eptr` to an `exception_ptr`.
 #[export_name = "_ZN5realm5c_api12ErrorStorage6assignENSt15__exception_ptr13exception_ptrE"]
 pub unsafe extern "C" fn es_assign_export(this: *mut u8, eptr: *mut *mut u8) {
-    es_assign(this, eptr)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_assign(this, eptr)
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`.
 #[export_name = "_ZNK5realm5c_api12ErrorStorage9has_errorEv"]
 pub unsafe extern "C" fn es_has_error(this: *const u8) -> bool {
-    engaged(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        engaged(this)
+    }
 }
 
 /// `bool get_as_realm_error_t(realm_error_t* out) const noexcept`
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`. `out` is null or writable for a `realm_error_t`.
 unsafe fn es_get(es: *const u8, out: *mut u8) -> bool {
-    if !engaged(es) {
-        return false;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        if !engaged(es) {
+            return false;
+        }
+        if !out.is_null() {
+            core::ptr::copy_nonoverlapping(es, out, RE_SIZE);
+        }
+        true
     }
-    if !out.is_null() {
-        core::ptr::copy_nonoverlapping(es, out, RE_SIZE);
-    }
-    true
 }
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`; `out` is null or writable.
 #[export_name = "_ZNK5realm5c_api12ErrorStorage20get_as_realm_error_tEP11realm_error"]
 pub unsafe extern "C" fn es_get_as_realm_error_t(this: *const u8, out: *mut u8) -> bool {
-    es_get(this, out)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        es_get(this, out)
+    }
 }
 
 /// `bool clear() noexcept`
+///
+/// # Safety
+///
+/// `es` points to a live `ErrorStorage`.
 unsafe fn es_clear(es: *mut u8) -> bool {
-    let ret = engaged(es);
-    *fld::<u8>(es, ES_ENGAGED) = 0;
-    ret
+    // SAFETY: the caller guarantees `es`.
+    unsafe {
+        let ret = engaged(es);
+        *fld::<u8>(es, ES_ENGAGED) = 0;
+        ret
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorage5clearEv"]
 pub unsafe extern "C" fn es_clear_export(this: *mut u8) -> bool {
-    es_clear(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        es_clear(this)
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorage19set_user_code_errorEPv"]
 pub unsafe extern "C" fn es_set_user_code_error(this: *mut u8, user_code_error: *mut u8) {
-    *fld::<*mut u8>(this, ES_UCE) = user_code_error;
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *fld::<*mut u8>(this, ES_UCE) = user_code_error;
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `ErrorStorage`.
 #[export_name = "_ZN5realm5c_api12ErrorStorage29get_and_clear_user_code_errorEv"]
 pub unsafe extern "C" fn es_get_and_clear_user_code_error(this: *mut u8) -> *mut u8 {
-    core::mem::replace(&mut *fld::<*mut u8>(this, ES_UCE), core::ptr::null_mut())
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        core::mem::replace(&mut *fld::<*mut u8>(this, ES_UCE), core::ptr::null_mut())
+    }
 }
 
 // ---- the thread-local ----
@@ -530,6 +728,8 @@ struct ThreadStorage {
 impl Drop for ThreadStorage {
     fn drop(&mut self) {
         if self.constructed.get() {
+            // SAFETY: `constructed` means the storage holds a live
+            // `ErrorStorage`, destroyed once here at thread exit.
             unsafe { es_destroy(self.bytes.get().cast()) }
         }
     }
@@ -542,151 +742,241 @@ thread_local! {
 }
 
 /// `ErrorStorage* ErrorStorage::get_thread_local()`
-unsafe fn thread_local_storage() -> *mut u8 {
+///
+/// The pointer stays valid until the calling thread exits.
+fn thread_local_storage() -> *mut u8 {
     G_ERROR_STORAGE.with(|t| {
         let es: *mut u8 = t.bytes.get().cast();
         if !t.constructed.get() {
             t.constructed.set(true);
-            *fld::<u8>(es, ES_ENGAGED) = 0;
-            string_init_empty(es.add(ES_MSG));
-            string_init_empty(es.add(ES_PATH));
+            // SAFETY: `es` is this thread's zeroed, unconstructed storage;
+            // only the default constructor's members are written.
+            unsafe {
+                *fld::<u8>(es, ES_ENGAGED) = 0;
+                string_init_empty(es.add(ES_MSG));
+                string_init_empty(es.add(ES_PATH));
+            }
         }
         es
     })
 }
 #[export_name = "_ZN5realm5c_api12ErrorStorage16get_thread_localEv"]
-pub unsafe extern "C" fn es_get_thread_local() -> *mut u8 {
+pub extern "C" fn es_get_thread_local() -> *mut u8 {
     thread_local_storage()
 }
 
 /// `void set_last_exception(std::exception_ptr eptr)`: the by-value argument
 /// is moved into `assign`'s.
+///
+/// # Safety
+///
+/// `eptr` points to an `exception_ptr`.
 #[export_name = "_ZN5realm5c_api18set_last_exceptionENSt15__exception_ptr13exception_ptrE"]
 pub unsafe extern "C" fn set_last_exception(eptr: *mut *mut u8) {
-    let es = thread_local_storage();
-    let mut tmp = core::mem::replace(&mut *eptr, core::ptr::null_mut());
-    es_assign(es, &mut tmp);
-    if !tmp.is_null() {
-        exception_ptr_release(&mut tmp);
+    // SAFETY: the caller guarantees `eptr`; the thread's storage is live.
+    unsafe {
+        let es = thread_local_storage();
+        let mut tmp = core::mem::replace(&mut *eptr, core::ptr::null_mut());
+        es_assign(es, &mut tmp);
+        if !tmp.is_null() {
+            exception_ptr_release(&mut tmp);
+        }
     }
 }
 
 // ---- realm_async_error ----
 
 /// `~realm_async_error()`: the vptr is reset, then the storage destroyed.
+///
+/// # Safety
+///
+/// `this` points to a live `realm_async_error`, not used again.
 unsafe fn async_error_destroy(this: *mut u8) {
-    *fld::<*const u8>(this, 0) = vptr_async_error();
-    es_destroy(this.add(AE_STORAGE));
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *fld::<*const u8>(this, 0) = vptr_async_error();
+        es_destroy(this.add(AE_STORAGE));
+    }
 }
 
+/// The address point of `vtable for realm_async_error`.
 #[inline]
-unsafe fn vptr_async_error() -> *const u8 {
-    (&raw const VT_ASYNC_ERROR as *const *const u8).add(2).cast()
+fn vptr_async_error() -> *const u8 {
+    (&raw const VT_ASYNC_ERROR as *const *const u8).wrapping_add(2).cast()
 }
 
+/// # Safety
+///
+/// `this` points to a live `realm_async_error`, not used again.
 #[export_name = "_ZN17realm_async_errorD2Ev"]
 pub unsafe extern "C" fn realm_async_error_d2(this: *mut u8) {
-    async_error_destroy(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        async_error_destroy(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `realm_async_error`, not used again.
 #[export_name = "_ZN17realm_async_errorD1Ev"]
 pub unsafe extern "C" fn realm_async_error_d1(this: *mut u8) {
-    async_error_destroy(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        async_error_destroy(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live heap `realm_async_error`, not used again.
 #[export_name = "_ZN17realm_async_errorD0Ev"]
 pub unsafe extern "C" fn realm_async_error_d0(this: *mut u8) {
-    async_error_destroy(this);
-    operator_delete(this, AE_SIZE);
+    // SAFETY: the caller guarantees `this`; it came from `operator new(AE_SIZE)`.
+    unsafe {
+        async_error_destroy(this);
+        operator_delete(this, AE_SIZE);
+    }
 }
 
 /// `new realm_async_error(storage)` (the explicit `const ErrorStorage&`
 /// constructor; the cookie is the `WrapC` default). The allocation is freed
 /// if the copy throws.
+///
+/// # Safety
+///
+/// `storage` points to a live `ErrorStorage`.
 unsafe fn new_async_error(storage: *const u8, cookie: u64) -> *mut u8 {
-    let p = operator_new(AE_SIZE);
-    struct FreeOnUnwind(*mut u8);
-    impl Drop for FreeOnUnwind {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, AE_SIZE) }
+    // SAFETY: the caller guarantees `storage`; `p` is a fresh AE_SIZE block.
+    unsafe {
+        let p = operator_new(AE_SIZE);
+        struct FreeOnUnwind(*mut u8);
+        impl Drop for FreeOnUnwind {
+            fn drop(&mut self) {
+                // SAFETY: the guard holds the fresh AE_SIZE block, freed once.
+                unsafe { operator_delete(self.0, AE_SIZE) }
+            }
         }
+        let guard = FreeOnUnwind(p);
+        *fld::<u64>(p, AE_COOKIE) = cookie;
+        *fld::<*const u8>(p, 0) = vptr_async_error();
+        es_copy_construct(p.add(AE_STORAGE), storage);
+        core::mem::forget(guard);
+        p
     }
-    let guard = FreeOnUnwind(p);
-    *fld::<u64>(p, AE_COOKIE) = cookie;
-    *fld::<*const u8>(p, 0) = vptr_async_error();
-    es_copy_construct(p.add(AE_STORAGE), storage);
-    core::mem::forget(guard);
-    p
 }
 
 /// `realm_async_error* clone() const`: `new realm_async_error(*this)` (the
 /// implicit copy constructor copies the cookie).
+///
+/// # Safety
+///
+/// `this` points to a live `realm_async_error`.
 #[export_name = "_ZNK17realm_async_error5cloneEv"]
 pub unsafe extern "C-unwind" fn realm_async_error_clone(this: *const u8) -> *mut u8 {
-    new_async_error(this.add(AE_STORAGE), *fld::<u64>(this, AE_COOKIE))
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        new_async_error(this.add(AE_STORAGE), *fld::<u64>(this, AE_COOKIE))
+    }
 }
 
 /// `bool equals(const WrapC&) const noexcept`
+///
+/// # Safety
+///
+/// `this` points to a live `realm_async_error`, `other` to a live `WrapC`.
 #[export_name = "_ZNK17realm_async_error6equalsERKN5realm5c_api5WrapCE"]
 pub unsafe extern "C" fn realm_async_error_equals(this: *const u8, other: *const u8) -> bool {
-    let rhs = __dynamic_cast(other, &raw const TI_WRAPC, &raw const TI_ASYNC_ERROR, 0);
-    if rhs.is_null() {
-        return false;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        let rhs = __dynamic_cast(other, &raw const TI_WRAPC, &raw const TI_ASYNC_ERROR, 0);
+        if rhs.is_null() {
+            return false;
+        }
+        es_equal(this.add(AE_STORAGE), rhs.add(AE_STORAGE))
     }
-    es_equal(this.add(AE_STORAGE), rhs.add(AE_STORAGE))
 }
 
 // ---- entry points ----
 
+/// # Safety
+///
+/// `err` is null or writable for a `realm_error_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_get_last_error(err: *mut u8) -> bool {
-    es_get(thread_local_storage(), err)
+    // SAFETY: the caller guarantees `err`; the thread's storage is live.
+    unsafe {
+        es_get(thread_local_storage(), err)
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn realm_clear_last_error() -> bool {
-    es_clear(thread_local_storage())
+pub extern "C" fn realm_clear_last_error() -> bool {
+    // SAFETY: this thread's storage is constructed and live.
+    unsafe { es_clear(thread_local_storage()) }
 }
 
 /// `realm_async_error_t* realm_get_last_error_as_async_error(void)`
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_get_last_error_as_async_error() -> *mut u8 {
-    if !engaged(thread_local_storage()) {
-        return core::ptr::null_mut();
-    }
-    let p = operator_new(AE_SIZE);
-    struct FreeOnUnwind(*mut u8);
-    impl Drop for FreeOnUnwind {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, AE_SIZE) }
+pub extern "C-unwind" fn realm_get_last_error_as_async_error() -> *mut u8 {
+    // SAFETY: this thread's storage is live; `p` is a fresh AE_SIZE block.
+    unsafe {
+        if !engaged(thread_local_storage()) {
+            return core::ptr::null_mut();
         }
+        let p = operator_new(AE_SIZE);
+        struct FreeOnUnwind(*mut u8);
+        impl Drop for FreeOnUnwind {
+            fn drop(&mut self) {
+                // SAFETY: the guard holds the fresh AE_SIZE block, freed once.
+                unsafe { operator_delete(self.0, AE_SIZE) }
+            }
+        }
+        let guard = FreeOnUnwind(p);
+        let es = thread_local_storage();
+        *fld::<u64>(p, AE_COOKIE) = WRAPC_COOKIE;
+        *fld::<*const u8>(p, 0) = vptr_async_error();
+        es_copy_construct(p.add(AE_STORAGE), es);
+        core::mem::forget(guard);
+        p
     }
-    let guard = FreeOnUnwind(p);
-    let es = thread_local_storage();
-    *fld::<u64>(p, AE_COOKIE) = WRAPC_COOKIE;
-    *fld::<*const u8>(p, 0) = vptr_async_error();
-    es_copy_construct(p.add(AE_STORAGE), es);
-    core::mem::forget(guard);
-    p
 }
 
+/// # Safety
+///
+/// `async_err` is null or points to a live `realm_async_error`; `out_err` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn realm_get_async_error(async_err: *const u8, out_err: *mut u8) -> bool {
-    if async_err.is_null() {
-        return false;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        if async_err.is_null() {
+            return false;
+        }
+        es_get(async_err.add(AE_STORAGE), out_err)
     }
-    es_get(async_err.add(AE_STORAGE), out_err)
 }
 
 /// `RLM_EXPORT bool realm_wrap_exceptions(void (*func)()) noexcept` (C++
 /// linkage).
+///
+/// # Safety
+///
+/// `func` is safe to call.
 #[export_name = "_Z21realm_wrap_exceptionsPFvvE"]
 pub unsafe extern "C" fn realm_wrap_exceptions(func: unsafe extern "C-unwind" fn()) -> bool {
-    wrap_err(|| {
-        func();
-        true
-    })
+    // SAFETY: the caller guarantees `func`.
+    unsafe {
+        wrap_err(|| {
+            func();
+            true
+        })
+    }
 }
 
+/// `void realm_register_user_code_callback_error(void*)`: the pointer is only
+/// stored.
 #[no_mangle]
-pub unsafe extern "C" fn realm_register_user_code_callback_error(user_code_error: *mut u8) {
-    es_set_user_code_error(thread_local_storage(), user_code_error)
+pub extern "C" fn realm_register_user_code_callback_error(user_code_error: *mut u8) {
+    // SAFETY: this thread's storage is live.
+    unsafe {
+        *fld::<*mut u8>(thread_local_storage(), ES_UCE) = user_code_error;
+    }
 }
