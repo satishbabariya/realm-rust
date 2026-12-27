@@ -32,7 +32,7 @@ use crate::object_store::shared_realm::{
 };
 use crate::query::q::query_and_query_move as query_and_query;
 use crate::query::q_exec::find_all as query_find_all;
-use crate::set::lnkset_remove_all_target_rows as lnk_set_remove_all_target_rows;
+use crate::set::lnk_set::LnkSet;
 use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
@@ -253,7 +253,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
                 }
                 let set = __dynamic_cast(coll, ti_base, (&raw const TI_LNK_SET).cast(), 0);
                 if !set.is_null() {
-                    lnk_set_remove_all_target_rows(set);
+                    LnkSet::from_ptr(set).remove_all_target_rows();
                     return;
                 }
             }

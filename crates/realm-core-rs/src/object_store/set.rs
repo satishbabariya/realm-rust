@@ -8,11 +8,7 @@
 //! `CollectionBase` object, so `as<T>()` and `set_base()` are the pointer
 //! itself.
 //!
-//! The typed members mirror the oracle's inlining: `Set<T>::get`/`find` and
-//! the `LnkSet` inlines (`get`, `find`, `insert`, `erase`, `size`,
-//! `update_if_needed`) run here, while `Set<T>::insert`/`erase` and
-//! `Set<ObjKey>::insert`/`erase`/`find` are called out of line. The
-//! templated `get<T>` does not check the accessor; the `Obj` and `Mixed`
+//! The templated `get<T>` does not check the accessor; the `Obj` and `Mixed`
 //! specializations do, and record an audit read.
 //!
 //! The vtable and typeinfo come from the oracle object (`set_rtti.s`).
@@ -26,37 +22,25 @@ use super::collection::{
 use super::object::{sp_copy, sp_destroy};
 use crate::abi::layout as L;
 use crate::abi_narrow::Narrow;
-use crate::bpt::Tree;
 use crate::collection_parent::elem::{
     BinE, Bool, Dec, Elem, MixE, OidE, OptBoolE, OptF32E, OptF64E, OptI64E, OptOidE, OptUuidE, StrE, TsE, UuidE, F32,
     F64, I64,
 };
 use crate::collection_parent::set_t::{Pair, Set as CoreSet};
-use crate::collection_parent::{rd, wr, M};
-use crate::cxx::{operator_delete, PendingException};
-use crate::lst::KeyE;
+use crate::collection_parent::M;
+use crate::cxx::operator_delete;
 use crate::obj::Obj;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
-use crate::collection::{real2virtual, update_unresolved, virtual2real_vec as virtual2real};
 use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::query::q::{
     query_and_query_move as query_and_query, query_c1_list as query_ctor_list,
     query_copy_c1 as query_copy, query_d1 as query_dtor,
 };
 use crate::query::q_exec::find as query_find;
-use crate::set::{
-    assign_difference as setbase_assign_difference,
-    assign_intersection as setbase_assign_intersection,
-    assign_symmetric_difference as setbase_assign_symmetric_difference,
-    assign_union as setbase_assign_union, intersects as setbase_intersects,
-    is_strict_subset_of as setbase_is_strict_subset_of,
-    is_strict_superset_of as setbase_is_strict_superset_of, is_subset_of as setbase_is_subset_of,
-    is_superset_of as setbase_is_superset_of, lnkset_remove_all_target_rows,
-    set_equals as setbase_set_equals,
-};
-use crate::table_ref::table_ref_arrow;
+use crate::collection::base::CollectionBase;
+use crate::set::lnk_set::{self, LnkSet};
+use crate::set::SetBase;
 use crate::transaction::import::import_copy_of_collection as transaction_import_copy_of;
-use crate::obj::get_target_table as obj_get_target_table;
 
 core::arch::global_asm!(include_str!("set_rtti.s"), options(att_syntax));
 
@@ -66,48 +50,23 @@ core::arch::global_asm!(include_str!("set_rtti.s"), options(att_syntax));
 
 /// `PropertyType::Set`, the type of a default-constructed `Set`.
 const PROPERTY_TYPE_SET: u32 = 0x100;
-/// `ObjCollectionBase` (the `ObjList` base of `LnkSet`) inside a `LnkSet`.
-const LNKSET_OBJ_LIST: usize = 0x10;
-/// `LnkSet::m_unresolved` and `LnkSet::m_set`.
-const LS_UNRESOLVED: usize = L::LnkSet_m_unresolved;
-const LS_SET: usize = L::LnkSet_m_set;
 /// `SetBase` vtable slots used through `set_base()`.
 const VS_SET_GET_ANY: usize = 0x18;
 const VS_SET_CLEAR: usize = 0x60;
 const VS_SET_FIND_ANY: usize = 0xa0;
 const VS_SET_INSERT_ANY: usize = 0x120;
 const VS_SET_ERASE_ANY: usize = 0x128;
-/// `LnkSet::get_mutable_tree()`
-const VS_GET_MUTABLE_TREE: usize = 0x158;
 
 const NPOS: usize = usize::MAX;
 const NULL_KEY: i64 = -1;
-/// `CollectionBase::UpdateStatus`
-const DETACHED: i32 = 0;
-const UPDATED: i32 = 1;
 
-const _: () = assert!(
-    LS_UNRESOLVED == 0x18 && LS_SET == 0x30 && L::SetBase_m_tree == 8 && L::Table_m_own_ref == 0x520
-);
 const _: () = assert!(core::mem::size_of::<Pair>() == 16 && core::mem::size_of::<M>() == 24);
 
 #[allow(improper_ctypes, clashing_extern_declarations)]
 extern "C-unwind" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-
-    #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv"]
-    fn set_objkey_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE4findES1_"]
-    fn set_objkey_find(this: *const u8, key: i64) -> usize;
-    #[link_name = "_ZN5realm3SetINS_6ObjKeyEE5eraseES1_"]
-    fn set_objkey_erase(this: *mut u8, key: i64) -> Pair;
-    #[link_name = "_ZN5realm3SetINS_6ObjKeyEE6insertES1_"]
-    fn set_objkey_insert(this: *mut u8, key: i64) -> Pair;
-    #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-    fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
 }
 extern "C" {
-
     #[link_name = "_ZTVN5realm12object_store3SetE"]
     static VT_SET: u8;
     #[link_name = "_ZTIN5realm14CollectionBaseE"]
@@ -126,127 +85,9 @@ unsafe fn base(this: *const u8) -> *mut u8 {
     coll(this)
 }
 
-// ---------------------------------------------------------------------------
-// LnkSet inlines
-// ---------------------------------------------------------------------------
-
-#[inline]
-unsafe fn ls_set(ls: *const u8) -> *mut u8 {
-    ls.add(LS_SET) as *mut u8
-}
-#[inline]
-unsafe fn ls_unres(ls: *const u8) -> *mut u8 {
-    ls.add(LS_UNRESOLVED) as *mut u8
-}
-
-/// `ObjCollectionBase<SetBase>::update_if_needed()`: the set's status, then
-/// the unresolved index list. On `Updated` the tree comes from the virtual
-/// `get_mutable_tree()`, which for a `LnkSet` is `m_set`'s tree.
-unsafe fn ls_update_if_needed(ls: *mut u8) {
-    match set_objkey_update_if_needed(ls_set(ls)) {
-        DETACHED => {
-            // clear_unresolved()
-            let v = ls_unres(ls);
-            let start: *mut u8 = rd(v, 0);
-            if start != rd::<*mut u8>(v, 8) {
-                wr::<*mut u8>(v, 8, start);
-            }
-        }
-        UPDATED => {
-            let g: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = vslot(ls, VS_GET_MUTABLE_TREE);
-            update_unresolved(ls_unres(ls), g(ls));
-        }
-        _ => {}
-    }
-}
-
-/// `LnkSet::size()`: `m_set.size() - num_unresolved()`.
-pub(super) unsafe fn ls_size(ls: *mut u8) -> usize {
-    ls_update_if_needed(ls);
-    let s = ls_set(ls);
-    let sz = if set_objkey_update_if_needed(s) != DETACHED { crate::set::tree_size(crate::set::m_tree(s)) } else { 0 };
-    let start: usize = rd(ls_unres(ls), 0);
-    let finish: usize = rd(ls_unres(ls), 8);
-    sz.wrapping_sub((finish - start) / 8)
-}
-
-/// `throw OutOfBounds(util::format("Invalid index into set: %1",
-/// get_property_name()), ndx, size)`: the exception is allocated first.
-#[cold]
-unsafe fn throw_get_out_of_bounds(ls: *const u8, ndx: usize, size: usize) -> ! {
-    use crate::exceptions::OutOfBounds as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::OutOfBounds_SIZE);
-    let name = collection_base_get_property_name(ls);
-    let mut msg = crate::db::LocalString::format(
-        c"Invalid index into set: %1",
-        &[crate::obj::set::string_printable(name)],
-    );
-    {
-        let m = msg.bytes();
-        crate::exceptions::out_of_bounds_c1(pe.ptr(), m.len(), m.as_ptr(), ndx, size);
-    }
-    msg.destroy();
-    pe.throw(T::TI.as_ptr().cast(), d1)
-}
-
-/// `ObjKey LnkSet::get(size_t ndx) const`
-pub(super) unsafe fn ls_get(ls: *mut u8, ndx: usize) -> i64 {
-    let sz = ls_size(ls);
-    if ndx >= sz {
-        throw_get_out_of_bounds(ls, ndx, sz);
-    }
-    let tree = crate::set::m_tree(ls_set(ls));
-    Tree::<KeyE>::from_ptr(tree).get(virtual2real(ls_unres(ls), ndx))
-}
-
-/// `size_t LnkSet::find(ObjKey value) const`
-unsafe fn ls_find(ls: *mut u8, key: i64) -> usize {
-    // value.is_unresolved()
-    if key < NULL_KEY {
-        return NPOS;
-    }
-    ls_update_if_needed(ls);
-    let ndx = set_objkey_find(ls_set(ls), key);
-    if ndx == NPOS {
-        return NPOS;
-    }
-    real2virtual(ls_unres(ls), ndx)
-}
-
-/// `std::pair<size_t, bool> LnkSet::insert(ObjKey value)`
-unsafe fn ls_insert(ls: *mut u8, key: i64) -> Pair {
-    ls_update_if_needed(ls);
-    let r = set_objkey_insert(ls_set(ls), key);
-    if r.ok {
-        update_unresolved(ls_unres(ls), crate::set::m_tree(ls_set(ls)));
-    }
-    Pair { ndx: real2virtual(ls_unres(ls), r.ndx), ok: r.ok }
-}
-
-/// `std::pair<size_t, bool> LnkSet::erase(ObjKey value)`
-unsafe fn ls_erase(ls: *mut u8, key: i64) -> Pair {
-    ls_update_if_needed(ls);
-    let r = set_objkey_erase(ls_set(ls), key);
-    let mut ndx = r.ndx;
-    if r.ok {
-        update_unresolved(ls_unres(ls), crate::set::m_tree(ls_set(ls)));
-        ndx = real2virtual(ls_unres(ls), ndx);
-    }
-    Pair { ndx, ok: r.ok }
-}
-
-/// `Obj LnkSet::get_object(size_t ndx) const`: the key first, then
-/// `get_target_table()->get_object(key)`.
-unsafe fn ls_get_object(ls: *mut u8, ndx: usize) -> Obj {
-    let key = ls_get(ls, ndx);
-    let s = ls_set(ls);
-    let obj = s.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE);
-    let col: i64 = rd(s, L::SetImpl_m_col_key);
-    let tt = obj_get_target_table(obj.cast(), col);
-    crate::obj::table_get_object(table_ref_arrow(&tt), key)
+/// The `LnkSet` of a set of objects.
+unsafe fn links<'a>(this: *const u8) -> &'a LnkSet {
+    LnkSet::from_ptr(base(this))
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +182,7 @@ unsafe fn get_query(ret: *mut u8, this: *const u8) -> *mut u8 {
     let t = get_table(this);
     let table = const_table_ref_arrow(&t);
     let own: TableRefRepr = *f::<TableRefRepr>(table, L::Table_m_own_ref);
-    query_ctor_list(ret, own, base(this).add(LNKSET_OBJ_LIST));
+    query_ctor_list(ret, own, base(this).add(lnk_set::OBJ_LIST));
     ret
 }
 #[export_name = "_ZNK5realm12object_store3Set9get_queryEv"]
@@ -386,7 +227,7 @@ pub(crate) unsafe extern "C-unwind" fn set_find_query(this: *const u8, q: *mut u
         query_find(and)
     };
     if key != NULL_KEY {
-        ls_find(base(this), key)
+        links(this).find(key)
     } else {
         NPOS
     }
@@ -510,7 +351,7 @@ pub(crate) unsafe extern "C-unwind" fn set_delete_all(this: *mut u8) {
     verify_in_transaction(this);
     let c = base(this);
     if is_object(this) {
-        lnkset_remove_all_target_rows(c)
+        links(this).remove_all_target_rows()
     } else {
         vslot::<unsafe extern "C-unwind" fn(*mut u8)>(c, VS_SET_CLEAR)(c)
     }
@@ -527,49 +368,49 @@ macro_rules! set_algebra {
     ($name:ident, $sym:literal, $f:ident, bool) => {
         #[export_name = $sym]
         pub(crate) unsafe extern "C-unwind" fn $name(this: *const u8, rhs: *const u8) -> bool {
-            $f(base(this), base(rhs))
+            SetBase::from_ptr(base(this)).$f(CollectionBase::from_ptr(base(rhs)))
         }
     };
     ($name:ident, $sym:literal, $f:ident, ()) => {
         #[export_name = $sym]
         pub(crate) unsafe extern "C-unwind" fn $name(this: *mut u8, rhs: *const u8) {
-            $f(base(this), base(rhs))
+            SetBase::from_ptr(base(this)).$f(CollectionBase::from_ptr(base(rhs)))
         }
     };
 }
-set_algebra!(set_is_subset_of, "_ZNK5realm12object_store3Set12is_subset_ofERKNS0_10CollectionE", setbase_is_subset_of, bool);
+set_algebra!(set_is_subset_of, "_ZNK5realm12object_store3Set12is_subset_ofERKNS0_10CollectionE", is_subset_of, bool);
 set_algebra!(
     set_is_strict_subset_of,
     "_ZNK5realm12object_store3Set19is_strict_subset_ofERKNS0_10CollectionE",
-    setbase_is_strict_subset_of,
+    is_strict_subset_of,
     bool
 );
-set_algebra!(set_is_superset_of, "_ZNK5realm12object_store3Set14is_superset_ofERKNS0_10CollectionE", setbase_is_superset_of, bool);
+set_algebra!(set_is_superset_of, "_ZNK5realm12object_store3Set14is_superset_ofERKNS0_10CollectionE", is_superset_of, bool);
 set_algebra!(
     set_is_strict_superset_of,
     "_ZNK5realm12object_store3Set21is_strict_superset_ofERKNS0_10CollectionE",
-    setbase_is_strict_superset_of,
+    is_strict_superset_of,
     bool
 );
-set_algebra!(set_intersects, "_ZNK5realm12object_store3Set10intersectsERKNS0_10CollectionE", setbase_intersects, bool);
-set_algebra!(set_set_equals, "_ZNK5realm12object_store3Set10set_equalsERKNS0_10CollectionE", setbase_set_equals, bool);
+set_algebra!(set_intersects, "_ZNK5realm12object_store3Set10intersectsERKNS0_10CollectionE", intersects, bool);
+set_algebra!(set_set_equals, "_ZNK5realm12object_store3Set10set_equalsERKNS0_10CollectionE", set_equals, bool);
 set_algebra!(
     set_assign_intersection,
     "_ZN5realm12object_store3Set19assign_intersectionERKNS0_10CollectionE",
-    setbase_assign_intersection,
+    assign_intersection,
     ()
 );
-set_algebra!(set_assign_union, "_ZN5realm12object_store3Set12assign_unionERKNS0_10CollectionE", setbase_assign_union, ());
+set_algebra!(set_assign_union, "_ZN5realm12object_store3Set12assign_unionERKNS0_10CollectionE", assign_union, ());
 set_algebra!(
     set_assign_difference,
     "_ZN5realm12object_store3Set17assign_differenceERKNS0_10CollectionE",
-    setbase_assign_difference,
+    assign_difference,
     ()
 );
 set_algebra!(
     set_assign_symmetric_difference,
     "_ZN5realm12object_store3Set27assign_symmetric_differenceERKNS0_10CollectionE",
-    setbase_assign_symmetric_difference,
+    assign_symmetric_difference,
     ()
 );
 
@@ -671,22 +512,22 @@ pub(crate) unsafe extern "C-unwind" fn set_remove_mixed(this: *mut u8, v: *const
 
 #[export_name = "_ZNK5realm12object_store3Set3getINS_6ObjKeyEEET_m"]
 pub(crate) unsafe extern "C-unwind" fn set_get_key(this: *const u8, ndx: usize) -> i64 {
-    ls_get(base(this), ndx)
+    links(this).get(ndx)
 }
 #[export_name = "_ZNK5realm12object_store3Set4findINS_6ObjKeyEEEmRKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_find_key(this: *const u8, key: *const i64) -> usize {
     verify_attached(this);
-    ls_find(base(this), *key)
+    links(this).find(*key)
 }
 #[export_name = "_ZN5realm12object_store3Set6insertINS_6ObjKeyEEESt4pairImbET_"]
 pub(crate) unsafe extern "C-unwind" fn set_insert_key(this: *mut u8, key: i64) -> Pair {
     verify_in_transaction(this);
-    ls_insert(base(this), key)
+    links(this).insert(key)
 }
 #[export_name = "_ZN5realm12object_store3Set6removeINS_6ObjKeyEEESt4pairImbERKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_remove_key(this: *mut u8, key: *const i64) -> Pair {
     verify_in_transaction(this);
-    ls_erase(base(this), *key)
+    links(this).erase(*key)
 }
 
 // Obj: checked against the target table, then handled by key.
@@ -694,7 +535,7 @@ pub(crate) unsafe extern "C-unwind" fn set_remove_key(this: *mut u8, key: *const
 #[export_name = "_ZNK5realm12object_store3Set3getINS_3ObjEEET_m"]
 pub(crate) unsafe extern "C-unwind" fn set_get_obj(ret: *mut Obj, this: *const u8, ndx: usize) -> *mut Obj {
     verify_attached(this);
-    ret.write(ls_get_object(base(this), ndx));
+    ret.write(links(this).object(ndx));
     super::collection::collection_record_audit_read_obj(this, ret.cast());
     ret
 }
@@ -702,19 +543,19 @@ pub(crate) unsafe extern "C-unwind" fn set_get_obj(ret: *mut Obj, this: *const u
 pub(crate) unsafe extern "C-unwind" fn set_find_obj(this: *const u8, o: *const Obj) -> usize {
     verify_attached(this);
     super::collection::collection_validate(this, o.cast());
-    ls_find(base(this), (*o).key)
+    links(this).find((*o).key)
 }
 #[export_name = "_ZN5realm12object_store3Set6insertINS_3ObjEEESt4pairImbET_"]
 pub(crate) unsafe extern "C-unwind" fn set_insert_obj(this: *mut u8, o: Obj) -> Pair {
     verify_in_transaction(this);
     super::collection::collection_validate(this, (&raw const o).cast());
-    ls_insert(base(this), o.key)
+    links(this).insert(o.key)
 }
 #[export_name = "_ZN5realm12object_store3Set6removeINS_3ObjEEESt4pairImbERKT_"]
 pub(crate) unsafe extern "C-unwind" fn set_remove_obj(this: *mut u8, o: *const Obj) -> Pair {
     verify_in_transaction(this);
     super::collection::collection_validate(this, o.cast());
-    ls_erase(base(this), (*o).key)
+    links(this).erase((*o).key)
 }
 
 // ---------------------------------------------------------------------------

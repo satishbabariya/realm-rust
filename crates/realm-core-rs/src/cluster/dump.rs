@@ -116,27 +116,7 @@ unsafe fn insert_binary_data(os: *mut u8, d: BinaryData) {
 
 /// `os << ColumnType` → `util::Printable(col_type).print(os, false)`
 unsafe fn insert_column_type(os: *mut u8, t: u64) {
-    let name: &'static [u8] = match t {
-        0 => b"col_type_Int",
-        1 => b"col_type_Bool",
-        2 => b"col_type_String",
-        4 => b"col_type_Binary",
-        6 => b"col_type_Mixed",
-        8 => b"col_type_Timestamp",
-        9 => b"col_type_Float",
-        10 => b"col_type_Double",
-        11 => b"col_type_Decimal",
-        12 => b"col_type_Link",
-        14 => b"col_type_BackLink",
-        15 => b"col_type_ObjectId",
-        16 => b"col_type_TypedLink",
-        17 => b"col_type_UUID",
-        5 => b"col_type_OldTable",
-        7 => b"col_type_OldDateTime",
-        3 => b"col_type_OldStringEnum",
-        _ => b"",
-    };
-    let p = if name.is_empty() { p_int(t as i64) } else { p_bytes(name) };
+    let p = crate::link_translator::printable_column_type(t as i64);
     printable_print((&raw const p).cast(), os, i32::from(false));
 }
 

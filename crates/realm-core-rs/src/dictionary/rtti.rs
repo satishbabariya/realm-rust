@@ -31,12 +31,6 @@ core::arch::global_asm!(
     ret
     .endm
 
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_string, _ZTVN5realm9BPlusTreeINS_10StringDataEEE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_string_leaf, _ZTVN5realm9BPlusTreeINS_10StringDataEE8LeafNodeE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_int, _ZTVN5realm9BPlusTreeIlEE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_int_leaf, _ZTVN5realm9BPlusTreeIlE8LeafNodeE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_mixed, _ZTVN5realm9BPlusTreeINS_5MixedEEE
-    REALM_RS_DICT_GOT realm_rs_dict_vt_bpt_mixed_leaf, _ZTVN5realm9BPlusTreeINS_5MixedEE8LeafNodeE
     REALM_RS_DICT_GOT realm_rs_dict_vt_bptree_mixed, _ZTVN5realm14BPlusTreeMixedE
     REALM_RS_DICT_GOT realm_rs_dict_vt_cbi, _ZTVN5realm18CollectionBaseImplINS_14DictionaryBaseEEE
     REALM_RS_DICT_GOT realm_rs_dict_vt_dummy_parent, _ZTVN5realm11DummyParentE

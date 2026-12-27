@@ -6852,7 +6852,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   collection's own vptr, which starts at the `ArrayParent` base. A set and a list have it at different offsets. `Set<E>`
   holds it as a field, and `SetElem` has the insert, erase and clear that differ for links and `Mixed`.
 - **`create_collection` constructs a collection before it checks the column.** A wrong column therefore allocates,
-  destroys the bases and frees, in that order. `CxxBox::construct` and `OnUnwind` keep this order.
+  destroys the bases and frees, in that order. `CxxBox::construct` keeps this order.
 - **`generate_key` uses mt19937 with libstdc++'s seeding.** The test checks the 10,000th number, which the C++
   standard gives. The generator is safe Rust behind a `Mutex`.
 - **`Lst<E>` is a typed list,** with `LstE` for the insert, set and erase that differ. `lst/specialized.rs` has those of
@@ -6872,3 +6872,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`distinct` on a dictionary keeps the first of equal values,** as `std::unique` does. On a list it is the smallest index.
 - **The vtable of `make_shared<Dictionary>`'s block is read through a weak GOT entry.** Another linked C++ object also
   has it, and a strong reference would bring dictionary.o back.
+- **`SetBase` and `LnkSet` are typed,** and `Set<E>::with_owner` and `LnkSet::with_owner` replace the stack buffers. A
+  `LnkSet` starts with a `SetBase` of its own that never has a tree; the tree is in the `Set<ObjKey>` after it.
+- **The algebra of sets reads sizes in the order of the C++.** The first size that is read creates that tree. If the
+  other operand is not a set, it is copied into a sorted vector first.
+- **`collection/unresolved.rs` maps between the indices with and without unresolved links,** for `LnkLst` and `LnkSet`.
+- **Most members of `Set<ObjKey>` and `LnkSet` still come from thread_safe_reference.cpp.o.** Rust has its own code for
+  them, but does not export the C++ names.

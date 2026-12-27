@@ -26,7 +26,8 @@ use core::ptr::null_mut;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::dictionary::Dictionary;
 use crate::group::group_size;
-use crate::link_translator::set_mixed_get;
+use crate::collection_parent::set_t::Set;
+use crate::set::lnk_set::LnkSet;
 use crate::lst::key::KeyE;
 use crate::obj::{
     get_alloc as obj_get_alloc, get_any as obj_get_any, get_t_key as obj_get_objkey,
@@ -141,12 +142,6 @@ struct DictIter {
 const _: () = assert!(core::mem::size_of::<DictIter>() == 0x40);
 
 // ---- out-of-line calls ---------------------------------------------------------
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
-    fn set_mixed_update_if_needed(s: *const u8) -> i32;
-}
 
 static DEEP_CHANGE_CHECKER_CPP: &[u8] =
     concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/impl/deep_change_checker.cpp\0").as_bytes();
@@ -554,22 +549,16 @@ unsafe fn find_changed_columns(
         }
     } else if col & COL_SET != 0 {
         if t == CT_MIXED {
-            crate::link_translator::with_set_mixed(&raw const obj as *const u8, col, |p| {
-                if set_mixed_update_if_needed(p) != 0 {
-                    let n = crate::set::tree_size(crate::set::m_tree(p));
-                    for i in 0..n {
-                        let mut v = M::NULL;
-                        set_mixed_get((&raw mut v).cast(), p, i);
-                        check_mixed(v);
-                    }
+            Set::<MixE>::with_owner(&obj, col, |set| {
+                for i in 0..set.len() {
+                    check_mixed(set.get(i));
                 }
             });
         } else {
-            crate::link_translator::with_lnkset(&raw const obj as *const u8, col, |p| {
+            LnkSet::with_owner(&obj, col, |set| {
                 let target = table_get_link_target(Table::from_ptr(table.cast_mut()), col);
-                let n = super::set::ls_size(p);
-                for i in 0..n {
-                    let k = super::set::ls_get(p, i);
+                for i in 0..set.len() {
+                    let k = set.get(i);
                     find_changed_columns(this, changed, kp, depth, const_table_ref_deref((&raw const target).cast()), &k);
                 }
             });

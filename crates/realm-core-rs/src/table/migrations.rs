@@ -5,53 +5,12 @@
 
 use super::*;
 use crate::cluster_tree::handle::Step;
-use crate::cxx::CxxObj;
+use crate::collection_parent::elem::{BinE, MixE, StrE};
+use crate::collection_parent::set_t::Set;
 use crate::dictionary::Dictionary;
 use crate::libstdcxx::LocalVec;
-use crate::link_translator::{cbi_set_d2, cbi_set_set_owner, set_init_at};
 use crate::obj::Obj;
-use crate::set::{binary_migration_resort, mixed_migrate, mixed_migration_resort, string_migration_resort};
-
-/// The largest `Set<T>`.
-const SET_SIZE: usize = 0xc0;
-
-extern "C" {
-    #[link_name = "_ZTVN5realm3SetINS_5MixedEEE"]
-    static SET_MIXED_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3SetINS_10StringDataEEE"]
-    static SET_STRING_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm3SetINS_10BinaryDataEEE"]
-    static SET_BINARY_VTABLE: [*const u8; 0];
-}
-
-/// What a `Set<T>` holds.
-#[derive(Clone, Copy)]
-enum SetOf {
-    Mixed,
-    String,
-    Binary,
-}
-
-/// `auto set = obj.get_set<T>(col_key); migrate(set);`
-///
-/// # Safety
-/// The column must have sets of this type, and `migrate` take one.
-unsafe fn with_set(obj: &Obj, col_key: i64, of: SetOf, migrate: unsafe extern "C-unwind" fn(*mut u8)) {
-    let vtable = match of {
-        SetOf::Mixed => &raw const SET_MIXED_VTABLE,
-        SetOf::String => &raw const SET_STRING_VTABLE,
-        SetOf::Binary => &raw const SET_BINARY_VTABLE,
-    };
-    let mut set = CxxObj::<{ SET_SIZE / 8 }>::new();
-    // SAFETY: same contract. The set stays in place. Its destructor is that of its base class,
-    // which sets the vtable pointers that it needs.
-    unsafe {
-        set_init_at(set.ptr(), vtable, col_key);
-        set.constructed(|set| cbi_set_d2(set));
-        cbi_set_set_owner(set.ptr(), (&raw const *obj).cast(), col_key); // Throws
-        migrate(set.ptr()); // Throws
-    }
-}
+use crate::set::resort_all;
 
 /// Runs `migrate` with each object and each of the columns that `is_old` picks.
 fn migrate_columns(t: &Table, is_old: impl Fn(i64) -> bool, migrate: impl Fn(&Obj, i64)) {
@@ -82,12 +41,12 @@ pub extern "C-unwind" fn migrate_sets_and_dictionaries(t: &Table) {
     let is_old = |col_key| {
         col_attrs(col_key) & ATTR_DICTIONARY != 0 || is_set(col_key) && col_type(col_key) == COL_TYPE_MIXED
     };
-    // SAFETY: the columns have dictionaries, or sets of `Mixed`.
-    migrate_columns(t, is_old, |obj, col_key| unsafe {
+    migrate_columns(t, is_old, |obj, col_key| {
         if is_set(col_key) {
-            with_set(obj, col_key, SetOf::Mixed, mixed_migrate); // Throws
+            Set::<MixE>::with_owner(obj, col_key, Set::<MixE>::migrate); // Throws
         } else {
-            Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate); // Throws
+            // SAFETY: the object is constructed, and the column has dictionaries.
+            unsafe { Dictionary::with_updated_owner(obj, col_key, Dictionary::migrate) }; // Throws
         }
     });
 }
@@ -97,12 +56,12 @@ pub extern "C-unwind" fn migrate_sets_and_dictionaries(t: &Table) {
 pub extern "C-unwind" fn migrate_set_orderings(t: &Table) {
     let is_old =
         |col_key| is_set(col_key) && matches!(col_type(col_key), COL_TYPE_MIXED | COL_TYPE_STRING | COL_TYPE_BINARY);
-    // SAFETY: the sets are of the type of the column.
-    migrate_columns(t, is_old, |obj, col_key| unsafe {
+    migrate_columns(t, is_old, |obj, col_key| {
+        // Throws
         match col_type(col_key) {
-            COL_TYPE_MIXED => with_set(obj, col_key, SetOf::Mixed, mixed_migration_resort), // Throws
-            COL_TYPE_BINARY => with_set(obj, col_key, SetOf::Binary, binary_migration_resort), // Throws
-            _ => with_set(obj, col_key, SetOf::String, string_migration_resort),            // Throws
+            COL_TYPE_MIXED => Set::<MixE>::with_owner(obj, col_key, Set::<MixE>::migration_resort),
+            COL_TYPE_BINARY => Set::<BinE>::with_owner(obj, col_key, resort_all),
+            _ => Set::<StrE>::with_owner(obj, col_key, resort_all),
         }
     });
 }

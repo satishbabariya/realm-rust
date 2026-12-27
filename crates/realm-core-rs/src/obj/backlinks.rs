@@ -4,11 +4,14 @@
 //! (`EmbeddedObjectLinkMigrator`).
 
 use crate::table::Table;
-use super::collections::{vfn, Guard, SetBuf};
+use super::collections::{vfn, Guard};
 use super::rtti::Slot;
 use super::*;
 use crate::cluster::leaf::Leaf;
-use crate::link_translator as lt;
+use crate::bpt::export;
+use crate::collection_parent::elem::MixE;
+use crate::collection_parent::set_t::{Set, SetElem};
+use crate::link_translator::LinkTranslator;
 use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
@@ -19,76 +22,14 @@ use crate::table_ref::table_ref_deref as tref_deref;
 use crate::table_view::table_view_do_sync;
 use crate::object_converter::track as eoc_track;
 
-// Replication vtable slots.
-const R_SET_ERASE: usize = 0x88;
+/// `Replication::nullify_link`
 const R_NULLIFY_LINK: usize = 0xd8;
 
-/// `Lst<ObjKey>`: 0xc0 bytes; its `BPlusTree<ObjKey>*` at +0xb8.
-const LST_OBJKEY_SIZE: usize = 0xc0;
-const _: () = assert!(LST_OBJKEY_SIZE + 0x28 == L::LnkLst_SIZE);
-/// `Set<T>::m_tree` (`std::unique_ptr<BPlusTreeBase>`)
-const SET_TREE: usize = 0x08;
-/// `BPlusTree::erase(size_t)` (vslot 2)
-const BPT_ERASE: usize = 0x10;
-
-/// `std::pair<size_t, bool>` (rax:rdx).
-#[repr(C)]
-pub(crate) struct Pair(usize, bool);
-const _: () = assert!(core::mem::size_of::<Pair>() == 16);
-
-/// `Set<Mixed>::iterator` as `find_impl` returns it.
-#[repr(C)]
-struct SetIter {
-    val: Mixed,
-    list: *const u8,
-    ndx: usize,
-}
-const _: () = assert!(core::mem::size_of::<SetIter>() == 0x28);
-
-/// `size_t Set<Mixed>::find(Mixed value) const` (set.hpp template; obj.o is
-/// its only archive definer): `find_impl`, then `it != end() && *it == value`.
-#[export_name = "_ZNK5realm3SetINS_5MixedEE4findES1_"]
-pub unsafe extern "C-unwind" fn set_mixed_find(this: *const u8, value: Mixed) -> usize {
-    let mut it = core::mem::MaybeUninit::<SetIter>::uninit();
-    set_mixed_find_impl(it.as_mut_ptr(), this, &value);
-    let it = it.assume_init();
-    let end = if crate::set::set_mixed_update_if_needed(this) != L::UpdateStatus_Detached {
-        crate::set::tree_size(crate::set::m_tree(this))
-    } else {
-        0
-    };
-    if it.ndx == end {
-        return usize::MAX;
-    }
-    // same 24-byte repr(C) layout
-    let v: Mixed = core::mem::transmute(crate::set::set_mixed_get(it.list, it.ndx));
-    if crate::mixed::compare(&v, &value) == 0 {
-        it.ndx
-    } else {
-        usize::MAX
-    }
-}
-
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE4findES1_"]
-    fn set_objkey_find(this: *const u8, key: i64) -> usize;
-    #[link_name = "_ZN5realm3SetINS_6ObjKeyEE5eraseES1_"]
-    fn set_objkey_erase(this: *mut u8, key: i64) -> Pair;
-    #[link_name = "_ZN5realm3SetINS_6ObjKeyEE6insertES1_"]
-    fn set_objkey_insert(this: *mut u8, key: i64) -> Pair;
-    #[link_name = "_ZNK5realm3SetINS_5MixedEE9find_implERKS1_"]
-    fn set_mixed_find_impl(ret: *mut SetIter, this: *const u8, v: *const Mixed) -> *mut SetIter;
-    #[link_name = "_ZN5realm3SetINS_5MixedEE5eraseES1_"]
-    fn set_mixed_erase(this: *mut u8, v: Mixed) -> Pair;
-    #[link_name = "_ZN5realm3SetINS_5MixedEE6insertES1_"]
-    fn set_mixed_insert(this: *mut u8, v: Mixed) -> Pair;
-}
-extern "C" {
-}
-
+// obj.cpp is where C++ defines this member.
+export!("_ZNK5realm3SetINS_5MixedEE4findES1_", unsafe fn(this: &Set<MixE>, value: Mixed) -> usize {
+    // SAFETY: C++ passes a valid value.
+    unsafe { this.find(value) } // Throws
+});
 
 /// The column's leaf attached to the object's row through a plain
 /// `Array fields(alloc); fields.init_from_mem(m_mem);` (read-only paths).
@@ -344,30 +285,22 @@ pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj
 // LinkTranslator subclasses
 // ---------------------------------------------------------------------------
 
-/// A `LinkTranslator` subclass: the base (vptr, origin `Obj`, column) and
-/// the subclass members.
+/// A `LinkTranslator` subclass: the base, then the members of the subclass.
 #[repr(C)]
 pub(crate) struct Translator<E> {
-    vptr: *const u8,
-    pub(crate) origin: Obj,
-    pub(crate) col: i64,
+    pub(crate) base: LinkTranslator,
     pub(crate) extra: E,
 }
-const _: () = assert!(core::mem::offset_of!(Translator<()>, origin) == 8);
-const _: () = assert!(core::mem::offset_of!(Translator<()>, col) == 0x48);
-const _: () = assert!(core::mem::size_of::<Translator<()>>() == 0x50);
 
 impl<E> Translator<E> {
-    pub(crate) unsafe fn new(vt: &'static [Slot; 9], origin: Obj, col: i64, extra: E) -> Self {
-        let mut t = core::mem::MaybeUninit::<Translator<E>>::uninit();
-        let p = t.as_mut_ptr();
-        lt::link_translator_c2(p.cast(), lt::ObjVal(core::mem::transmute::<Obj, [u64; 8]>(origin)), col);
-        (*p).vptr = vt.as_ptr().cast::<u8>().add(0x10);
-        core::ptr::write(&raw mut (*p).extra, extra);
-        t.assume_init()
+    /// # Safety
+    /// The members in the vtable must take a `Translator<E>`.
+    pub(crate) unsafe fn new(vtable: &'static [Slot; 9], origin: Obj, col: i64, extra: E) -> Self {
+        Translator { base: LinkTranslator::new(vtable, origin, col), extra }
     }
-    pub(crate) unsafe fn run(&mut self) {
-        lt::run((self as *mut Self).cast());
+    pub(crate) fn run(&mut self) {
+        // SAFETY: `new` was given the vtable for this type.
+        unsafe { LinkTranslator::run(core::ptr::from_mut(self).cast()) } // Throws
     }
 }
 
@@ -381,38 +314,16 @@ unsafe fn nullify_linklist(obj: *mut Obj, col: i64, target: i64) {
     Lst::<KeyE>::with_owner(&*obj, col, |list| list.nullify_link(target))
 }
 
-/// `nullify_set<T>(obj, col, target)` for `Set<ObjKey>` / `Set<Mixed>`.
-unsafe fn nullify_set(obj: *mut Obj, col: i64, target: Mixed, objkey: bool) {
-    let vt = if objkey { &raw const lt::SET_OBJKEY_VTABLE } else { &raw const lt::SET_MIXED_VTABLE };
-    let mut s = SetBuf::new(vt);
-    let p = s.ptr();
-    lt::set_init_at(p, vt, col);
-    s.armed = true;
-    if !col_has(col, ATTR_SET) {
-        lt::throw_property_not_a_set();
-    }
-    if objkey {
-        lt::check_column_type_objkey(col);
-    } else if col != COL_NULL && col_type(col) != CT_MIXED {
-        super::collections::throw_invalid_column_key();
-    }
-    lt::cbi_set_set_owner(p, obj.cast(), col);
-    let ndx = if objkey { set_objkey_find(p, m_key(&target)) } else { set_mixed_find(p, target) };
-    let repl = get_replication(obj);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed) = core::mem::transmute(vfn(repl, R_SET_ERASE));
-        f(repl, p, ndx, target);
-    }
-    let tree = *fld::<*mut u8>(p, SET_TREE);
-    let erase: unsafe extern "C-unwind" fn(*mut u8, usize) = core::mem::transmute(vfn(tree, BPT_ERASE));
-    erase(tree, ndx);
+/// `nullify_set<T>(obj, col, target)`
+unsafe fn nullify_set<E: SetElem>(obj: *mut Obj, col: i64, target: E::V) {
+    Set::<E>::with_owner(&*obj, col, |set| set.nullify(target))
 }
 
 type LnState = ObjLink;
 
 pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_links(this: *mut u8, _ll: *mut u8) {
     let t = tr::<LnState>(this);
-    nullify_linklist(&mut t.origin, t.col, t.extra.key);
+    nullify_linklist(t.base.origin(), t.base.col(), t.extra.key);
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<LnState>(this);
@@ -420,11 +331,11 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_list_of_mixed(this: *mut u8, list: 
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_links(this: *mut u8, _s: *mut u8) {
     let t = tr::<LnState>(this);
-    nullify_set(&mut t.origin, t.col, mixed_key(t.extra.key), true);
+    nullify_set::<KeyE>(t.base.origin(), t.base.col(), t.extra.key);
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_mixed(this: *mut u8, _s: *mut u8) {
     let t = tr::<LnState>(this);
-    nullify_set(&mut t.origin, t.col, mixed_link(t.extra), false);
+    nullify_set::<MixE>(t.base.origin(), t.base.col(), mixed_link(t.extra));
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<LnState>(this);
@@ -433,7 +344,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_dictionary(this: *mut u8, dict: *mu
 /// `nullify_single_link<ObjKey>(col, key)`
 pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<LnState>(this);
-    let o: *mut Obj = &mut t.origin;
+    let o: *mut Obj = t.base.origin();
     let alloc = get_alloc(o);
     let mut f = Fields::new(alloc);
     let fields = f.get(o);
@@ -448,7 +359,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_mixed_property(this: *mut u8, col: i64) {
     let t = tr::<LnState>(this);
-    nullify_single_link_mixed(&mut t.origin, col, mixed_link(t.extra));
+    nullify_single_link_mixed(t.base.origin(), col, mixed_link(t.extra));
 }
 
 /// `repl->nullify_link(m_table.unchecked_ptr(), col, m_key)`
@@ -508,7 +419,7 @@ const _: () = assert!(core::mem::size_of::<Translator<LrState>>() == 0x60);
 
 pub(crate) unsafe extern "C-unwind" fn lr_on_list_of_links(this: *mut u8, _ll: *mut u8) {
     let t = tr::<LrState>(this);
-    LnkLst::with_owner(&t.origin, t.col, |list| {
+    LnkLst::with_owner(&*t.base.origin(), t.base.col(), |list| {
         list.replace_link((*t.extra.dest_orig).key, (*t.extra.dest_replace).key)
     });
 }
@@ -519,42 +430,21 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_list_of_mixed(this: *mut u8, list: 
     LstMixed::from_ptr(list).replace_link(o, n);
 }
 /// `replace_in_linkset<T>(obj, col, target, replacement)`
-unsafe fn replace_in_linkset(obj: *mut Obj, col: i64, target: Mixed, replacement: Mixed, objkey: bool) {
-    let vt = if objkey { &raw const lt::SET_OBJKEY_VTABLE } else { &raw const lt::SET_MIXED_VTABLE };
-    let mut s = SetBuf::new(vt);
-    let p = s.ptr();
-    lt::set_init_at(p, vt, col);
-    s.armed = true;
-    if !col_has(col, ATTR_SET) {
-        lt::throw_property_not_a_set();
-    }
-    if objkey {
-        lt::check_column_type_objkey(col);
-    } else if col != COL_NULL && col_type(col) != CT_MIXED {
-        super::collections::throw_invalid_column_key();
-    }
-    lt::cbi_set_set_owner(p, obj.cast(), col);
-    if objkey {
-        let _ = set_objkey_find(p, m_key(&target));
-        set_objkey_erase(p, m_key(&target));
-        set_objkey_insert(p, m_key(&replacement));
-    } else {
-        let _ = set_mixed_find(p, target);
-        set_mixed_erase(p, target);
-        set_mixed_insert(p, replacement);
-    }
+unsafe fn replace_in_linkset<E: SetElem>(obj: *mut Obj, col: i64, target: E::V, replacement: E::V) {
+    Set::<E>::with_owner(&*obj, col, |set| {
+        set.erase(target);
+        set.insert(replacement);
+    })
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_set_of_links(this: *mut u8, _s: *mut u8) {
     let t = tr::<LrState>(this);
-    let a = mixed_key((*t.extra.dest_orig).key);
-    let b = mixed_key((*t.extra.dest_replace).key);
-    replace_in_linkset(&mut t.origin, t.col, a, b, true);
+    replace_in_linkset::<KeyE>(t.base.origin(), t.base.col(), (*t.extra.dest_orig).key, (*t.extra.dest_replace).key);
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_set_of_mixed(this: *mut u8, _s: *mut u8) {
     let t = tr::<LrState>(this);
     let b = mixed_link((*t.extra.dest_replace).link());
     let a = mixed_link((*t.extra.dest_orig).link());
-    replace_in_linkset(&mut t.origin, t.col, a, b, false);
+    replace_in_linkset::<MixE>(t.base.origin(), t.base.col(), a, b);
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<LrState>(this);
@@ -565,7 +455,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_dictionary(this: *mut u8, dict: *mu
 pub(crate) unsafe extern "C-unwind" fn lr_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<LrState>(this);
     let new_key = (*t.extra.dest_replace).key;
-    let o: *mut Obj = &mut t.origin;
+    let o: *mut Obj = t.base.origin();
     super::set::set_int(o, col_idx(col), new_key.wrapping_add(1));
     let repl = get_replication(o);
     if !repl.is_null() {
@@ -574,16 +464,16 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_link_property(this: *mut u8, col: i
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: i64) {
     let t = tr::<LrState>(this);
-    let o: *mut Obj = &mut t.origin;
+    let o: *mut Obj = t.base.origin();
     let val = any_at(o, col);
     if m_is(&val, MT_DICTIONARY) {
-        Dictionary::with_owner(&*o, t.col, |dictionary| {
+        Dictionary::with_owner(&*o, t.base.col(), |dictionary| {
             let n = (*t.extra.dest_replace).link();
             let ol = (*t.extra.dest_orig).link();
             dictionary.replace_link(ol, n)
         });
     } else if m_is(&val, MT_LIST) {
-        LstMixed::with_owner(&*o, t.col, |list| {
+        LstMixed::with_owner(&*o, t.base.col(), |list| {
             let n = (*t.extra.dest_replace).link();
             let ol = (*t.extra.dest_orig).link();
             list.replace_link(ol, n)
@@ -662,15 +552,16 @@ pub(crate) unsafe extern "C-unwind" fn em_on_dictionary(this: *mut u8, dict: *mu
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);
-    super::set::set_key(&mut t.origin, col, t.extra.dest_replace.key, (false) as u32);
+    super::set::set_key(t.base.origin(), col, t.extra.dest_replace.key, (false) as u32);
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_set_of_links(_this: *mut u8, _s: *mut u8) {
     unreachable_code(1916)
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_set_of_mixed(this: *mut u8, set: *mut u8) {
     let t = tr::<EmState>(this);
-    set_mixed_erase(set, mixed_link(t.extra.dest_orig.link()));
-    set_mixed_insert(set, mixed_link(t.extra.dest_replace.link()));
+    let set = Set::<MixE>::from_ptr(set);
+    set.erase(mixed_link(t.extra.dest_orig.link()));
+    set.insert(mixed_link(t.extra.dest_replace.link()));
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_list_of_mixed(this: *mut u8, list: *mut u8) {
     let t = tr::<EmState>(this);
@@ -681,7 +572,7 @@ pub(crate) unsafe extern "C-unwind" fn em_on_list_of_mixed(this: *mut u8, list: 
 pub(crate) unsafe extern "C-unwind" fn em_on_mixed_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);
     let v = mixed_link(t.extra.dest_replace.link());
-    super::set::set_any(&mut t.origin, col, v, (false) as u32);
+    super::set::set_any(t.base.origin(), col, v, (false) as u32);
 }
 
 /// `void Obj::handle_multiple_backlinks_during_schema_migration()`
