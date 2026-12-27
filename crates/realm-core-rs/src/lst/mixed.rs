@@ -15,7 +15,7 @@ use super::{
     MSG_REMOVE, MSG_SET, MSG_SWAP, NO_CHANGE, NPOS, UPDATED,
 };
 use crate::abi::layout as L;
-use crate::bpt;
+use crate::bpt::Tree;
 use crate::collection_parent::elem::{Elem, MixE};
 use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::{rd, vfn, wr, OptM, M};
@@ -105,7 +105,7 @@ unsafe fn tree_size(t: *const u8) -> usize {
 }
 #[inline]
 unsafe fn tree_get(t: *mut u8, n: usize) -> M {
-    bpt::get::<MixE>(t, n)
+    Tree::<MixE>::from_ptr(t).get(n)
 }
 
 // ---------------------------------------------------------------------------
@@ -369,7 +369,7 @@ pub unsafe extern "C-unwind" fn find_first(this: *mut u8, value: *const M) -> us
     let value = *value;
     let t = tree(this);
     if value.m_type == 0 {
-        let ndx = bpt::find_first::<MixE>(t, value);
+        let ndx = Tree::<MixE>::from_ptr(t).find_first(value).unwrap_or(usize::MAX);
         let n = if ndx == NPOS { tree_size(t) } else { ndx };
         for i in 0..n {
             if is_unresolved_link(&tree_get(t, i)) {
@@ -378,7 +378,7 @@ pub unsafe extern "C-unwind" fn find_first(this: *mut u8, value: *const M) -> us
         }
         return ndx;
     }
-    bpt::find_first::<MixE>(t, value)
+    Tree::<MixE>::from_ptr(t).find_first(value).unwrap_or(usize::MAX)
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE8find_anyES1_"]
 pub unsafe extern "C-unwind" fn find_any(this: *mut u8, value: M) -> usize {
@@ -500,7 +500,7 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
     if sz > 0 {
         let mut state = CascadeState::new(MODE_STRONG);
         let recurse = remove_backlinks(this, state.ptr());
-        bpt::clear::<MixE>(tree(this));
+        Tree::<MixE>::from_ptr(tree(this)).clear();
         if recurse {
             table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
         }
@@ -525,9 +525,9 @@ pub unsafe extern "C-unwind" fn move_(this: *mut u8, mut from: usize, mut to: us
             from += 1;
         }
         let t = tree(this);
-        bpt::insert::<MixE>(t, to, M::NULL);
-        <MixE as bpt::Bpt>::swap(t, from, to);
-        bpt::erase::<MixE>(t, from);
+        Tree::<MixE>::from_ptr(t).insert(to, M::NULL);
+        Tree::<MixE>::from_ptr(t).swap(from, to);
+        Tree::<MixE>::from_ptr(t).erase(from);
         dict::bump_content_version(this);
     }
 }
@@ -543,7 +543,7 @@ pub unsafe extern "C-unwind" fn swap(this: *mut u8, ndx1: usize, ndx2: usize) {
         if !repl.is_null() {
             swap_repl(this, repl, ndx1, ndx2);
         }
-        <MixE as bpt::Bpt>::swap(tree(this), ndx1, ndx2);
+        Tree::<MixE>::from_ptr(tree(this)).swap(ndx1, ndx2);
         dict::bump_content_version(this);
     }
 }
@@ -564,7 +564,7 @@ pub unsafe extern "C-unwind" fn do_set(this: *mut u8, ndx: usize, value: M) {
     let mode = if old_link.key <= -2 { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = CascadeState::new(mode);
     let recurse = dict::replace_backlink(this, old_link, target_link, state.ptr());
-    bpt::set::<MixE>(tree(this), ndx, value);
+    Tree::<MixE>::from_ptr(tree(this)).set(ndx, value);
     if recurse {
         table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
@@ -577,7 +577,7 @@ pub unsafe extern "C-unwind" fn do_insert(this: *mut u8, ndx: usize, value: M) {
         let o = dict::cp_get_object(dict::parent(this));
         obj_set_backlink(o.cast(), col_key(this), link_of(&value));
     }
-    bpt::insert::<MixE>(tree(this), ndx, value);
+    Tree::<MixE>::from_ptr(tree(this)).insert(ndx, value);
 }
 
 /// `void Lst<Mixed>::do_remove(size_t)`
@@ -585,7 +585,7 @@ pub unsafe extern "C-unwind" fn do_insert(this: *mut u8, ndx: usize, value: M) {
 pub unsafe extern "C-unwind" fn do_remove(this: *mut u8, ndx: usize) {
     let mut state = CascadeState::new(MODE_STRONG);
     let recurse = clear_backlink(this, ndx, state.ptr());
-    bpt::erase::<MixE>(tree(this), ndx);
+    Tree::<MixE>::from_ptr(tree(this)).erase(ndx);
     if recurse {
         table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
@@ -696,7 +696,7 @@ pub unsafe extern "C-unwind" fn set_collection_ref(this: *mut u8, index: u64, r:
     if ndx == NPOS {
         dict::throw(dict::Exc::StaleAccessor, 0, b"Collection has been deleted");
     }
-    bpt::set::<MixE>(tree(this), ndx, m_ref(r, ct));
+    Tree::<MixE>::from_ptr(tree(this)).set(ndx, m_ref(r, ct));
 }
 #[export_name = "_ZThn184_N5realm3LstINS_5MixedEE18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE"]
 pub unsafe extern "C-unwind" fn set_collection_ref_n184(this: *mut u8, index: u64, r: usize, ct: u32) {
@@ -889,7 +889,7 @@ pub unsafe extern "C-unwind" fn nullify(this: *mut u8, link: ObjLink) -> bool {
         if !repl.is_null() {
             repl_erase(repl, this, ndx);
         }
-        bpt::erase::<MixE>(tree(this), ndx);
+        Tree::<MixE>::from_ptr(tree(this)).erase(ndx);
         return true;
     }
     in_nested(this, |d| dictionary_nullify(d, link), |l| nullify(l, link))

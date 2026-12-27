@@ -14,7 +14,8 @@ use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::handle::Cluster;
-use crate::collection_parent::elem::{self as el, Elem};
+use crate::bpt::Bpt;
+use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
 use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 
@@ -162,7 +163,7 @@ unsafe fn change_nullability(
 
 /// `aggregate_operations::valid_for_agg(value)` for the types of the lists: an old list that is
 /// nullable has a default value in the new one where this is false.
-trait Valid: Elem {
+trait Valid: Bpt {
     fn valid(value: &Self::V) -> bool {
         !Self::is_null(value)
     }
@@ -198,7 +199,7 @@ impl Valid for el::Dec {
 ///
 /// # Safety
 /// The columns must be in the table and have lists of these types.
-unsafe fn change_nullability_list<From: Valid, To: Elem>(
+unsafe fn change_nullability_list<From: Valid, To: Bpt>(
     t: &Table,
     key_from: i64,
     key_to: i64,

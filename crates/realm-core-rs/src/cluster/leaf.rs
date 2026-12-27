@@ -81,6 +81,27 @@ extern "C-unwind" {
     fn array_timestamp_d1(this: *mut u8);
 }
 
+impl Kind {
+    /// `sizeof` the class.
+    pub(crate) const fn size(self) -> usize {
+        match self {
+            Kind::Int | Kind::IntNull | Kind::BoolNull => size_of::<ArrayFirst>(),
+            Kind::Float | Kind::Double => L::Node_SIZE + size_of::<*const u8>(),
+            Kind::String => L::ArrayString_SIZE,
+            Kind::Binary => L::ArrayBinary_SIZE,
+            Kind::Mixed => L::ArrayMixed_SIZE,
+            Kind::Timestamp => L::ArrayTimestamp_SIZE,
+            Kind::Ref => L::Array_SIZE,
+            Kind::Decimal
+            | Kind::ObjectIdNull
+            | Kind::UuidNull
+            | Kind::Key
+            | Kind::TypedLink
+            | Kind::Backlink => size_of::<PayloadFirst>(),
+        }
+    }
+}
+
 /// Storage for one leaf accessor (`ArrayMixed`, 1080 bytes, is the largest).
 #[repr(C, align(16))]
 pub(crate) struct LeafBuf {
@@ -149,6 +170,43 @@ pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
             Kind::Binary => array_binary::ctor_c1(p, alloc),
             Kind::Mixed => array_mixed::ctor_complete(p, alloc),
             Kind::Timestamp => array_timestamp::ctor_complete(p, alloc),
+        }
+    }
+}
+
+/// Constructs the leaf accessor `kind` at `p` as a base of a derived class. `vtable` is the vtable
+/// of that class for this base, which has the layout of the vtable of the accessor.
+///
+/// # Safety
+/// As for [`construct_at`]. The vtable must be right for the class. `kind` must not be a
+/// [`Kind::Ref`], which no class derives from.
+pub(crate) unsafe fn construct_base_at(p: *mut u8, kind: Kind, vtable: *const u8, alloc: *const u8) {
+    // SAFETY: same contract. The offsets are those of the address points in each vtable.
+    unsafe {
+        match kind {
+            Kind::Int | Kind::IntNull | Kind::BoolNull => array_first(p, vtable, 0x10, 0x68, 0x98, alloc),
+            Kind::Float | Kind::Double => basic(p, vtable, alloc),
+            Kind::Key | Kind::TypedLink | Kind::Backlink => payload_first(p, vtable, 0x58, 0x98, alloc),
+            Kind::Decimal | Kind::ObjectIdNull | Kind::UuidNull => payload_first(p, vtable, 0x60, 0xa0, alloc),
+            Kind::Timestamp | Kind::Mixed => {
+                if kind == Kind::Mixed {
+                    array_mixed::ctor_base(p, alloc);
+                } else {
+                    array_timestamp::ctor_base(p, alloc);
+                }
+                let this = p.cast::<PayloadFirst>();
+                (*this).payload_vptr = vtable.add(0x10);
+                (*this).array.set_vptrs(vtable.add(0x58), vtable.add(0x98));
+            }
+            Kind::String | Kind::Binary => {
+                if kind == Kind::String {
+                    array_string::ctor_c2(p, alloc);
+                } else {
+                    array_binary::ctor_c2(p, alloc);
+                }
+                p.cast::<*const u8>().write(vtable.add(0x10));
+            }
+            Kind::Ref => unreachable!("no class derives from ArrayRef"),
         }
     }
 }
@@ -408,6 +466,26 @@ impl<'a> Leaf<'a> {
         }
     }
 
+    /// `arr.init_from_mem(mem)`
+    ///
+    /// # Safety
+    /// `mem` must be a leaf of this class in the allocator of the accessor.
+    pub(crate) unsafe fn init_from_mem(self, mem: MemRef) {
+        // SAFETY: same contract.
+        unsafe {
+            match self.kind {
+                Kind::IntNull => array_integer::init_from_mem(self.p, mem),
+                Kind::Float => self.floats().init_from_mem(mem),
+                Kind::Double => self.doubles().init_from_mem(mem),
+                Kind::String => array_string::init_from_mem(self.p, mem),
+                Kind::Binary => array_binary::init_from_mem(self.p, mem),
+                Kind::Mixed => array_mixed::init_from_mem(self.p, mem),
+                Kind::Timestamp => array_timestamp::init_from_mem(self.p, mem),
+                _ => self.base().init_from_mem(mem),
+            }
+        }
+    }
+
     /// `arr.init_from_parent()`
     ///
     /// # Safety
@@ -586,6 +664,32 @@ impl<'a> Leaf<'a> {
                 Kind::UuidNull => uuid::erase(self.p, ndx), // Throws
                 Kind::TypedLink => self.base().erase_range(2 * ndx, 2 * ndx + 2), // Throws
                 Kind::Backlink => crate::array_backlink::erase(self.p, ndx), // Throws
+            }
+        }
+    }
+
+    /// `arr.clear()`, which keeps the null value of nullable integers.
+    pub(crate) fn clear(self) {
+        assert!(self.is_attached());
+        // SAFETY: the accessor is attached and of this class.
+        unsafe {
+            match self.kind {
+                Kind::IntNull => {
+                    self.array().truncate(0); // Throws
+                    self.array().push(0); // Throws
+                }
+                Kind::Float => self.floats().truncate(0), // Throws
+                Kind::Double => self.doubles().truncate(0), // Throws
+                Kind::String => array_string::clear(self.p), // Throws
+                Kind::Binary => array_binary::clear(self.p), // Throws
+                Kind::Mixed => array_mixed::clear(self.p), // Throws
+                Kind::Timestamp => {
+                    let (seconds, nanoseconds) = self.timestamps();
+                    seconds.0.truncate(0); // Throws
+                    seconds.0.add(0); // Throws
+                    nanoseconds.truncate(0); // Throws
+                }
+                _ => self.array().truncate(0), // Throws
             }
         }
     }

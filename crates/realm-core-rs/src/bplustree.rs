@@ -180,6 +180,13 @@ impl Node {
 pub struct NodeRef<'a>(NonNull<Node>, PhantomData<&'a Node>);
 
 impl<'a> NodeRef<'a> {
+    /// # Safety
+    /// `node` must point to a valid node, as described above, that is so during `'a`.
+    pub(crate) unsafe fn from_ptr(node: *mut u8) -> Self {
+        // SAFETY: same contract.
+        NodeRef(unsafe { NonNull::new_unchecked(node.cast()) }, PhantomData)
+    }
+
     /// The address of the node, which is an object of a class derived from `BPlusTreeNode`.
     pub(crate) fn as_ptr(self) -> *mut u8 {
         self.0.as_ptr().cast()
@@ -257,6 +264,17 @@ pub struct NodeBox<'a>(NodeRef<'a>);
 const _: () = assert!(size_of::<Option<NodeBox<'_>>>() == size_of::<*mut u8>());
 
 impl<'a> NodeBox<'a> {
+    /// # Safety
+    /// `node` must be a node in a block of its own, that nothing else owns.
+    pub(crate) unsafe fn from_ptr(node: *mut u8) -> Self {
+        // SAFETY: same contract.
+        NodeBox(unsafe { NodeRef::from_ptr(node) })
+    }
+
+    pub(crate) fn as_ref(&self) -> NodeRef<'a> {
+        self.0
+    }
+
     fn into_raw(self) -> NodeRef<'a> {
         ManuallyDrop::new(self).0
     }
@@ -1067,6 +1085,11 @@ impl<'t> TreeRef<'t> {
         TreeRef(unsafe { NonNull::new_unchecked(tree.cast()) }, PhantomData)
     }
 
+    /// The address of the tree, which is an object of a class derived from `BPlusTreeBase`.
+    pub(crate) fn as_ptr(self) -> *mut u8 {
+        self.0.as_ptr().cast()
+    }
+
     fn base(self) -> &'t TreeBase {
         // SAFETY: the tree is alive, and all that changes are cells.
         unsafe { self.0.as_ref() }
@@ -1077,7 +1100,7 @@ impl<'t> TreeRef<'t> {
         unsafe { &*self.base().vptr.get() }
     }
 
-    fn allocator(self) -> *const u8 {
+    pub(crate) fn allocator(self) -> *const u8 {
         self.base().m_alloc
     }
 
@@ -1169,6 +1192,35 @@ impl<'t> TreeRef<'t> {
     pub(crate) fn insert_with(self, ndx: usize, func: NodeFn<'_, usize>) {
         base_bptree_insert(self, ndx, func); // Throws
         self.set_len(self.len() + 1);
+    }
+
+    /// The part of `BPlusTree<T>::erase` that does not depend on `T`: `bptree_erase(ndx, func)`,
+    /// and the size shrinks by one.
+    pub(crate) fn erase_with(self, ndx: usize, func: NodeFn<'_, usize>) {
+        base_bptree_erase(self, ndx, func); // Throws
+        self.set_len(self.len() - 1);
+    }
+
+    /// `BPlusTree<T>::clear()`. If the root is a leaf, `clear_leaf` gets it and clears it.
+    pub(crate) fn clear_with(self, clear_leaf: impl FnOnce(NodeRef<'_>)) {
+        type UpdateChildRef = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
+        let root = self.root();
+        if root.is_leaf() {
+            clear_leaf(root); // Throws
+        } else {
+            // SAFETY: the tree gets a new root.
+            unsafe { base_destroy(self) };
+            base_create(self); // Throws
+            let parent = self.base().m_parent.get();
+            if !parent.is_null() {
+                // SAFETY: the parent is alive and has this virtual function.
+                unsafe {
+                    let update = vtable_fn::<UpdateChildRef>(parent, L::ArrayParent_update_child_ref_VSLOT);
+                    update(parent, self.base().m_ndx_in_parent.get(), self.node_ref()); // Throws
+                }
+            }
+        }
+        self.set_len(0);
     }
 
     /// `set_parent(parent, ndx_in_parent)`

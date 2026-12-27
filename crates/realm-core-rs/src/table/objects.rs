@@ -14,6 +14,8 @@ use super::index::{
 };
 use super::misc::{text, throw_illegal_operation};
 use super::*;
+use crate::bpt::Tree;
+use crate::lst::key::KeyE;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
 use crate::cluster_tree::handle::FieldValue;
 use crate::cxx::PendingException;
@@ -671,12 +673,12 @@ pub extern "C-unwind" fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) 
 #[export_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn batch_erase_rows(t: &Table, keys: *const u8) {
     // SAFETY: same contract.
-    let num_keys = unsafe { *keys.add(L::BPlusTreeBase_m_size).cast::<usize>() };
+    let keys = unsafe { Tree::<KeyE>::from_ptr(keys) };
+    let num_keys = keys.len();
     let mut valid_keys = LocalVec::new();
     valid_keys.reserve(num_keys); // Throws
     for ndx in 0..num_keys {
-        // SAFETY: same contract. The tree has this element.
-        let key = unsafe { crate::lst::key::get(keys.cast_mut(), ndx) }; // Throws
+        let key = keys.get(ndx); // Throws
         if key != NULL_KEY && t.clusters.contains(key) {
             valid_keys.push(key); // Throws
         }

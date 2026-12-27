@@ -13,7 +13,7 @@ use crate::bplustree::TreeRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::bpt::Bpt;
+use crate::bpt::{Bpt, Tree};
 use crate::collection_parent::elem as ce;
 use crate::cxx::operator_delete;
 use crate::query_engine::{rd, wr, LocalString, TableRef};
@@ -369,14 +369,14 @@ unsafe fn accumulate<T: AggT, E: Bpt>(acc: &mut Acc<T>, alloc: *mut u8, r: usize
         assert!(E::TREE_SIZE <= L::BPlusTreeMixed_SIZE);
         let mut t = TreeBuf([0; L::BPlusTreeMixed_SIZE]);
         let tp = t.0.as_mut_ptr();
-        crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
+        crate::bpt::construct_tree::<E>(tp, alloc);
         let _g = TreeGuard(tp);
         bptree_init_from_ref(TreeRef::from_ptr(tp), r);
         let s: usize = rd(tp, L::BPlusTreeBase_m_size);
         // `for (unsigned j = 0; j < s; j++)`
         let mut j: u32 = 0;
         while (j as usize) < s {
-            if let Some(v) = conv(crate::bpt::get::<E>(tp, j as usize)) {
+            if let Some(v) = conv(Tree::<E>::from_ptr(tp).get(j as usize)) {
                 acc.accumulate(v);
             }
             j = j.wrapping_add(1);

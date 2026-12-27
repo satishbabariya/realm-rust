@@ -13,255 +13,1028 @@
 //! `0x40 + sizeof(LeafNode)`, and heap leaves are `sizeof(LeafNode)` bytes.
 //!
 //! Each element type maps to the leaf array the cluster leaves already use
-//! (`cluster::leaf::Kind`) for the structural operations (create, ref,
-//! parent, erase, move); the value operations (`get`, `set`, `insert`,
-//! `find_first`, `size`, `clear`) are the header-inline bodies of each leaf
-//! class, calling the same out-of-line members the oracle calls.
+//! (`cluster::leaf::Kind`) for the operations that do not depend on the type of
+//! the value; [`Bpt`] adds those that do, as the header-inline bodies of each
+//! leaf class have them.
+//!
+//! [`Tree`] is the handle for a tree of known element type. The exported
+//! functions take it and [`LeafNode`] in place of `this`.
 
-use crate::bplustree::{NodeFn, TreeRef};
-use crate::abi::array::{ArrayPtr, MemRef};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::marker::PhantomData;
+use core::mem::offset_of;
+
+use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::array_fixed_bytes::{object_id, uuid};
-use crate::array_integer::NullableInts;
+use crate::array_fixed_bytes::{object_id, uuid, Opt};
 use crate::basic_array::BasicArray;
-use crate::types::BinaryData;
-use crate::cluster::leaf::{Kind, Leaf as CLeaf};
-use crate::collection_parent::elem::*;
-use crate::collection_parent::set_t::construct_leaf;
-use crate::collection_parent::{rd, wr, M};
-use crate::cxx::{operator_delete, operator_new};
-use crate::array::verify as array_verify;
 use crate::bplustree::{
-    base_bptree_erase, base_bptree_insert, base_create, base_d2, base_destroy, base_replace_root,
+    base_d2, base_replace_root, construct_tree_base, IteratorControl, Node, NodeBox, NodeFn, NodeRef, TreeRef,
 };
-use crate::array_timestamp::find_first_equal as timestamp_find_first_equal;
+use crate::cluster::leaf::{construct_base_at, Kind, Leaf};
+use crate::collection_parent::elem::*;
+use crate::collection_parent::M;
+use crate::cxx::{operator_delete, operator_new};
+use crate::db::LocalString;
+use crate::types::{data_type, BinaryData};
+use crate::{array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp, mixed};
 
-pub(crate) mod swap;
+/// `m_leaf_cache`
+const LEAF_CACHE: usize = L::BPlusTreeInt_m_leaf_cache;
+/// The leaf array in a `LeafNode`.
+const LEAF_ARRAY: usize = size_of::<Node>();
+/// In the vtable of a `LeafNode`: that for the leaf array.
+const LEAF_ARRAY_VTABLE: usize = L::BPlusTreeInt_LeafNode_VT_ARRAY - 0x10;
+const _: () = assert!(LEAF_CACHE == 0x40 && LEAF_ARRAY == L::BPlusTreeInt_LeafNode_ARRAY_BASE);
 
+/// The vtables of `BPlusTree<T>` and `BPlusTree<T>::LeafNode`.
+pub(crate) struct Vtables {
+    tree: *const u8,
+    leaf: *const u8,
+}
 
-/// One exported member of `BPlusTree<$e>` (lines generated into
+macro_rules! vtables {
+    ($tree:literal, $leaf:literal) => {
+        fn vtables() -> $crate::bpt::Vtables {
+            extern "C" {
+                #[link_name = $tree]
+                static TREE: [*const u8; 0];
+                #[link_name = $leaf]
+                static LEAF: [*const u8; 0];
+            }
+            $crate::bpt::Vtables::new((&raw const TREE).cast(), (&raw const LEAF).cast())
+        }
+    };
+}
+pub(crate) use vtables;
+
+impl Vtables {
+    pub(crate) fn new(tree: *const u8, leaf: *const u8) -> Self {
+        Vtables { tree, leaf }
+    }
+}
+
+/// How `BPlusTree<T>` stores an element type.
+///
+/// The functions for elements get a leaf of [`KIND`](Self::KIND) that is attached, and panic if it
+/// does not have the index.
+///
+/// # Safety
+/// The leaf array of the tree must be of the class for `KIND`, and the vtables must be those for
+/// the tree.
+pub(crate) unsafe trait Bpt: Elem + Sized {
+    const KIND: Kind;
+    /// `sizeof(BPlusTree<T>)`
+    const TREE_SIZE: usize = LEAF_CACHE + LEAF_ARRAY + Self::KIND.size();
+
+    fn vtables() -> Vtables;
+    fn get(leaf: Leaf<'_>, ndx: usize) -> Self::V;
+    /// # Safety
+    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the
+    /// leaf.
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Self::V);
+    /// # Safety
+    /// As for [`set`](Self::set).
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Self::V);
+    /// The first element that is equal to `value`.
+    ///
+    /// # Safety
+    /// The data of a string or binary, also in a `Mixed`, must be readable.
+    unsafe fn find_first(leaf: Leaf<'_>, value: Self::V) -> Option<usize>;
+    /// `BPlusTree<T>::swap(ndx1, ndx2)`
+    fn swap(tree: Tree<'_, Self>, ndx1: usize, ndx2: usize) {
+        let value1 = tree.get(ndx1);
+        let value2 = tree.get(ndx2);
+        // SAFETY: only types whose values have no data use this.
+        unsafe {
+            tree.set(ndx1, value2); // Throws
+            tree.set(ndx2, value1); // Throws
+        }
+    }
+}
+
+const _: () = {
+    assert!(I64::TREE_SIZE == L::BPlusTreeInt_SIZE);
+    assert!(StrE::TREE_SIZE == L::BPlusTreeString_SIZE);
+    assert!(MixE::TREE_SIZE == L::BPlusTreeMixed_SIZE);
+};
+
+// ---------------------------------------------------------------------------
+// The element types
+
+/// Checks that `leaf` is of the class for `E` and has `ndx`, and returns its address.
+fn at<E: Bpt>(leaf: Leaf<'_>, ndx: usize) -> *mut u8 {
+    assert!(leaf.kind() == E::KIND && ndx < leaf.len());
+    leaf.as_ptr()
+}
+
+/// As [`at`], for an index to insert at.
+fn before<E: Bpt>(leaf: Leaf<'_>, ndx: usize) -> *mut u8 {
+    assert!(leaf.kind() == E::KIND && ndx <= leaf.len());
+    leaf.as_ptr()
+}
+
+/// The result of a function that returns `realm::not_found`.
+fn found(ndx: usize) -> Option<usize> {
+    (ndx != usize::MAX).then_some(ndx)
+}
+
+/// `$decode` and `$encode` convert between the value and the integer that is stored for it.
+macro_rules! int_leaf {
+    ($E:ident, $kind:ident, $decode:expr, $encode:expr, $tree:literal, $leaf:literal) => {
+        // SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+        unsafe impl $crate::bpt::Bpt for $E {
+            const KIND: Kind = Kind::$kind;
+            $crate::bpt::vtables!($tree, $leaf);
+            fn get(leaf: Leaf<'_>, ndx: usize) -> Self::V {
+                $decode(leaf.array().get(ndx))
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.array().set(ndx, $encode(value)) // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.array().insert(ndx, $encode(value)) // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: Self::V) -> Option<usize> {
+                leaf.array().find_first($encode(value), 0)
+            }
+        }
+    };
+}
+pub(crate) use int_leaf;
+
+/// `ArrayBool::null_value`
+const BOOL_NULL: i64 = 3;
+
+int_leaf!(I64, Int, |v| v, |v| v, "_ZTVN5realm9BPlusTreeIlEE", "_ZTVN5realm9BPlusTreeIlE8LeafNodeE");
+int_leaf!(Bool, Int, |v| v != 0, i64::from, "_ZTVN5realm9BPlusTreeIbEE", "_ZTVN5realm9BPlusTreeIbE8LeafNodeE");
+int_leaf!(
+    OptBoolE,
+    BoolNull,
+    |v| OptBoolE::pack((v != BOOL_NULL).then_some(v != 0)),
+    |v| OptBoolE::unpack(v).map_or(BOOL_NULL, i64::from),
+    "_ZTVN5realm9BPlusTreeISt8optionalIbEEE", "_ZTVN5realm9BPlusTreeISt8optionalIbEE8LeafNodeE"
+);
+
+// SAFETY: as for the integers above.
+unsafe impl Bpt for OptI64E {
+    const KIND: Kind = Kind::IntNull;
+    vtables!("_ZTVN5realm9BPlusTreeISt8optionalIlEEE", "_ZTVN5realm9BPlusTreeISt8optionalIlEE8LeafNodeE");
+    fn get(leaf: Leaf<'_>, ndx: usize) -> OptI64 {
+        at::<Self>(leaf, ndx);
+        // SAFETY: the leaf has this element.
+        Self::pack(unsafe { leaf.nullable_ints().get(ndx) })
+    }
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: OptI64) {
+        at::<Self>(leaf, ndx);
+        // SAFETY: the leaf has this element.
+        unsafe { leaf.nullable_ints().set(ndx, Self::unpack(value)) } // Throws
+    }
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: OptI64) {
+        before::<Self>(leaf, ndx);
+        // SAFETY: the leaf has at least `ndx` elements.
+        unsafe { leaf.nullable_ints().insert(ndx, Self::unpack(value)) } // Throws
+    }
+    unsafe fn find_first(leaf: Leaf<'_>, value: OptI64) -> Option<usize> {
+        // SAFETY: this is the class of the leaf, which has a length and so is attached.
+        found(unsafe { array_integer::find_first(before::<Self>(leaf, 0), value, 0, leaf.len()) })
+    }
+}
+
+/// `BasicArray<T>` for `$E`, and `BasicArrayNull<T>` for `$Opt`. `$array` is the method for it.
+macro_rules! basic_leaf {
+    ($E:ident, $Opt:ident, $kind:ident, $array:ident, $vtables:tt, $opt_vtables:tt) => {
+        // SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+        unsafe impl Bpt for $E {
+            const KIND: Kind = Kind::$kind;
+            vtables! $vtables;
+            fn get(leaf: Leaf<'_>, ndx: usize) -> Self::V {
+                leaf.$array().get(ndx)
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.$array().set(ndx, value) // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.$array().insert(ndx, value) // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: Self::V) -> Option<usize> {
+                leaf.$array().find(value, 0, leaf.len())
+            }
+        }
+
+        // SAFETY: as above. The two classes have the same layout.
+        unsafe impl Bpt for $Opt {
+            const KIND: Kind = Kind::$kind;
+            vtables! $opt_vtables;
+            fn get(leaf: Leaf<'_>, ndx: usize) -> Self::V {
+                Self::pack(leaf.$array().get_nullable(ndx))
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.$array().set_nullable(ndx, Self::unpack(value)) // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                leaf.$array().insert_nullable(ndx, Self::unpack(value)) // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: Self::V) -> Option<usize> {
+                leaf.$array().find_nullable(Self::unpack(value), 0, leaf.len())
+            }
+        }
+    };
+}
+basic_leaf!(
+    F32,
+    OptF32E,
+    Float,
+    floats,
+    ("_ZTVN5realm9BPlusTreeIfEE", "_ZTVN5realm9BPlusTreeIfE8LeafNodeE"),
+    ("_ZTVN5realm9BPlusTreeISt8optionalIfEEE", "_ZTVN5realm9BPlusTreeISt8optionalIfEE8LeafNodeE")
+);
+basic_leaf!(
+    F64,
+    OptF64E,
+    Double,
+    doubles,
+    ("_ZTVN5realm9BPlusTreeIdEE", "_ZTVN5realm9BPlusTreeIdE8LeafNodeE"),
+    ("_ZTVN5realm9BPlusTreeISt8optionalIdEEE", "_ZTVN5realm9BPlusTreeISt8optionalIdEE8LeafNodeE")
+);
+
+/// `void BasicArray<float>::insert(size_t ndx, float value)` (out of line in
+/// the optional leaves' lambdas).
+///
+/// # Safety
+/// `this` must be an attached `BasicArray<float>` with a valid or null parent.
+#[export_name = "_ZN5realm10BasicArrayIfE6insertEmf"]
+pub unsafe extern "C-unwind" fn basic_array_float_insert(this: *mut u8, ndx: usize, value: f32) {
+    // SAFETY: same contract.
+    unsafe { BasicArray::from_ptr(this) }.insert(ndx, value) // Throws
+}
+/// `void BasicArray<double>::insert(size_t ndx, double value)`
+///
+/// # Safety
+/// `this` must be an attached `BasicArray<double>` with a valid or null parent.
+#[export_name = "_ZN5realm10BasicArrayIdE6insertEmd"]
+pub unsafe extern "C-unwind" fn basic_array_double_insert(this: *mut u8, ndx: usize, value: f64) {
+    // SAFETY: same contract.
+    unsafe { BasicArray::from_ptr(this) }.insert(ndx, value) // Throws
+}
+
+/// `Timestamp ArrayTimestamp::get(size_t ndx) const` (header-inline; also
+/// emitted out of line).
+///
+/// # Safety
+/// `this` must be an attached `ArrayTimestamp`.
+#[export_name = "_ZNK5realm14ArrayTimestamp3getEm"]
+pub(crate) unsafe extern "C" fn array_timestamp_get(this: *mut u8, ndx: usize) -> Ts {
+    // SAFETY: same contract.
+    TsE::get(unsafe { Leaf::from_ptr(this, Kind::Timestamp) }, ndx)
+}
+
+// SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+unsafe impl Bpt for TsE {
+    const KIND: Kind = Kind::Timestamp;
+    vtables!("_ZTVN5realm9BPlusTreeINS_9TimestampEEE", "_ZTVN5realm9BPlusTreeINS_9TimestampEE8LeafNodeE");
+    fn get(leaf: Leaf<'_>, ndx: usize) -> Ts {
+        at::<Self>(leaf, ndx);
+        let (seconds, nanoseconds) = leaf.timestamps();
+        // SAFETY: both have an element for each of the leaf.
+        unsafe {
+            match seconds.get(ndx) {
+                Some(seconds) => Ts { seconds, nanoseconds: nanoseconds.get(ndx) as i32, is_null: false },
+                None => Ts { seconds: 0, nanoseconds: 0, is_null: true },
+            }
+        }
+    }
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Ts) {
+        // SAFETY: the leaf is of this class and has the element.
+        unsafe { array_timestamp::set(at::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Ts) {
+        // SAFETY: the leaf is of this class and has at least `ndx` elements.
+        unsafe { array_timestamp::insert(before::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn find_first(leaf: Leaf<'_>, value: Ts) -> Option<usize> {
+        // SAFETY: the leaf is of this class.
+        found(unsafe { array_timestamp::find_first_equal(before::<Self>(leaf, 0), value, 0, leaf.len()) })
+    }
+}
+
+/// `ArrayFixedBytes<T>` for `$E`, and `ArrayFixedBytesNull<T>` for `$Opt`. `$T` holds the bytes.
+macro_rules! fixed_leaf {
+    ($E:ident, $Opt:ident, $kind:ident, $T:ident, $class:ident, $vtables:tt, $opt_vtables:tt) => {
+        // SAFETY: the classes have the same layout, and the vtables have the name of the type.
+        unsafe impl Bpt for $E {
+            const KIND: Kind = Kind::$kind;
+            vtables! $vtables;
+            fn get(leaf: Leaf<'_>, ndx: usize) -> $T {
+                // SAFETY: the leaf is of this class and has the element.
+                $T(unsafe { $class::get(at::<Self>(leaf, ndx), ndx) }.bytes())
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: $T) {
+                // SAFETY: the leaf is of this class and has the element.
+                unsafe { $class::set(at::<Self>(leaf, ndx), ndx, &value.0) } // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: $T) {
+                // SAFETY: the leaf is of this class and has at least `ndx` elements.
+                unsafe { $class::insert(before::<Self>(leaf, ndx), ndx, &value.0) } // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: $T) -> Option<usize> {
+                // SAFETY: the leaf is of this class.
+                found(unsafe { $class::find_first(before::<Self>(leaf, 0), &value.0, 0, leaf.len()) })
+            }
+        }
+
+        // SAFETY: as above.
+        unsafe impl Bpt for $Opt {
+            const KIND: Kind = Kind::$kind;
+            vtables! $opt_vtables;
+            fn get(leaf: Leaf<'_>, ndx: usize) -> Self::V {
+                // SAFETY: the leaf is of this class and has the element.
+                let is_null = unsafe { $class::is_null(at::<Self>(leaf, ndx), ndx) };
+                Self::pack((!is_null).then(|| $E::get(leaf, ndx)))
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                let value = Opt::from(Self::unpack(value).map(|value| value.0));
+                // SAFETY: the leaf is of this class and has the element.
+                unsafe { $class::null_set(at::<Self>(leaf, ndx), ndx, &value) } // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Self::V) {
+                let value = Opt::from(Self::unpack(value).map(|value| value.0));
+                // SAFETY: the leaf is of this class and has at least `ndx` elements.
+                unsafe { $class::null_insert(before::<Self>(leaf, ndx), ndx, &value) } // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: Self::V) -> Option<usize> {
+                let value = Opt::from(Self::unpack(value).map(|value| value.0));
+                // SAFETY: the leaf is of this class.
+                found(unsafe { $class::null_find_first(before::<Self>(leaf, 0), &value, 0, leaf.len()) })
+            }
+        }
+    };
+}
+fixed_leaf!(
+    OidE,
+    OptOidE,
+    ObjectIdNull,
+    Oid,
+    object_id,
+    ("_ZTVN5realm9BPlusTreeINS_8ObjectIdEEE", "_ZTVN5realm9BPlusTreeINS_8ObjectIdEE8LeafNodeE"),
+    (
+        "_ZTVN5realm9BPlusTreeISt8optionalINS_8ObjectIdEEEE",
+        "_ZTVN5realm9BPlusTreeISt8optionalINS_8ObjectIdEEE8LeafNodeE"
+    )
+);
+fixed_leaf!(
+    UuidE,
+    OptUuidE,
+    UuidNull,
+    Uuid,
+    uuid,
+    ("_ZTVN5realm9BPlusTreeINS_4UUIDEEE", "_ZTVN5realm9BPlusTreeINS_4UUIDEE8LeafNodeE"),
+    ("_ZTVN5realm9BPlusTreeISt8optionalINS_4UUIDEEEE", "_ZTVN5realm9BPlusTreeISt8optionalINS_4UUIDEEE8LeafNodeE")
+);
+
+// SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+unsafe impl Bpt for Dec {
+    const KIND: Kind = Kind::Decimal;
+    vtables!("_ZTVN5realm9BPlusTreeINS_10Decimal128EEE", "_ZTVN5realm9BPlusTreeINS_10Decimal128EE8LeafNodeE");
+    fn get(leaf: Leaf<'_>, ndx: usize) -> Decimal128 {
+        // SAFETY: the leaf is of this class and has the element.
+        unsafe { array_decimal128::get(at::<Self>(leaf, ndx), ndx) }
+    }
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Decimal128) {
+        // SAFETY: the leaf is of this class and has the element.
+        unsafe { array_decimal128::set(at::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Decimal128) {
+        // SAFETY: the leaf is of this class and has at least `ndx` elements.
+        unsafe { array_decimal128::insert(before::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn find_first(leaf: Leaf<'_>, value: Decimal128) -> Option<usize> {
+        // SAFETY: the leaf is of this class.
+        found(unsafe { array_decimal128::find_first(before::<Self>(leaf, 0), value, 0, leaf.len()) })
+    }
+}
+
+/// `ObjLink ArrayTypedLink::get(size_t ndx) const` (header-inline; also
+/// emitted out of line).
+///
+/// # Safety
+/// `this` must be an attached `ArrayTypedLink`.
+#[export_name = "_ZNK5realm14ArrayTypedLink3getEm"]
+pub(crate) unsafe extern "C" fn array_typed_link_get(this: *const u8, ndx: usize) -> Link {
+    // SAFETY: same contract.
+    LinkE::get(unsafe { Leaf::from_ptr(this.cast_mut(), Kind::TypedLink) }, ndx)
+}
+
+/// The two integers that an `ArrayTypedLink` stores for a link.
+fn link_to_ints(link: Link) -> [i64; 2] {
+    [(i64::from(link.table) + 1) & 0x7fff_ffff, link.key.wrapping_add(1)]
+}
+
+// SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+unsafe impl Bpt for LinkE {
+    const KIND: Kind = Kind::TypedLink;
+    vtables!("_ZTVN5realm9BPlusTreeINS_7ObjLinkEEE", "_ZTVN5realm9BPlusTreeINS_7ObjLinkEE8LeafNodeE");
+    fn get(leaf: Leaf<'_>, ndx: usize) -> Link {
+        let array = leaf.array();
+        let table = array.get(2 * ndx).wrapping_sub(1) as u32 & 0x7fff_ffff;
+        Link::new(array.get(2 * ndx + 1).wrapping_sub(1), table)
+    }
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Link) {
+        let [table, key] = link_to_ints(value);
+        leaf.array().set(2 * ndx, table); // Throws
+        leaf.array().set(2 * ndx + 1, key); // Throws
+    }
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Link) {
+        let [table, key] = link_to_ints(value);
+        leaf.array().insert(2 * ndx, table); // Throws
+        leaf.array().insert(2 * ndx + 1, key); // Throws
+    }
+    unsafe fn find_first(leaf: Leaf<'_>, value: Link) -> Option<usize> {
+        let array = leaf.array();
+        let [table, key] = link_to_ints(value);
+        let mut pos = 0;
+        loop {
+            pos = array.find_first(table, pos)?;
+            if pos % 2 == 0 && array.get(pos + 1) == key {
+                return Some(pos / 2);
+            }
+            pos += 1;
+        }
+    }
+}
+
+/// `ArrayString` and `ArrayBinary`. `$to` and `$from` convert between `StringData` and the type of
+/// the functions in `$class`.
+macro_rules! bytes_leaf {
+    ($E:ident, $kind:ident, $class:ident, $to:expr, $from:expr, $vtables:tt) => {
+        // SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+        unsafe impl Bpt for $E {
+            const KIND: Kind = Kind::$kind;
+            vtables! $vtables;
+            fn get(leaf: Leaf<'_>, ndx: usize) -> Str {
+                // SAFETY: the leaf is of this class and has the element.
+                $to(unsafe { $class::get(at::<Self>(leaf, ndx), ndx) })
+            }
+            unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: Str) {
+                // SAFETY: same contract. The leaf is of this class and has the element.
+                unsafe { $class::set(at::<Self>(leaf, ndx), ndx, $from(value)) } // Throws
+            }
+            unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: Str) {
+                // SAFETY: same contract. The leaf is of this class and has at least `ndx` elements.
+                unsafe { $class::insert(before::<Self>(leaf, ndx), ndx, $from(value)) } // Throws
+            }
+            unsafe fn find_first(leaf: Leaf<'_>, value: Str) -> Option<usize> {
+                // SAFETY: same contract. The leaf is of this class.
+                found(unsafe { $class::find_first(before::<Self>(leaf, 0), $from(value), 0, leaf.len()) })
+            }
+            fn swap(tree: Tree<'_, Self>, ndx1: usize, ndx2: usize) {
+                let mut value1 = SwapBuffer::new(tree.get(ndx1)); // Throws
+                let mut value2 = SwapBuffer::new(tree.get(ndx2)); // Throws
+                // SAFETY: the buffers have the data.
+                unsafe {
+                    tree.set(ndx1, value2.get()); // Throws
+                    tree.set(ndx2, value1.get()); // Throws
+                }
+                drop(value2);
+            }
+        }
+    };
+}
+bytes_leaf!(
+    StrE,
+    String,
+    array_string,
+    |v| v,
+    |v| v,
+    ("_ZTVN5realm9BPlusTreeINS_10StringDataEEE", "_ZTVN5realm9BPlusTreeINS_10StringDataEE8LeafNodeE")
+);
+bytes_leaf!(
+    BinE,
+    Binary,
+    array_binary,
+    |v: BinaryData| Str { data: v.data, size: v.size },
+    |v: Str| BinaryData { data: v.data, size: v.size },
+    ("_ZTVN5realm9BPlusTreeINS_10BinaryDataEEE", "_ZTVN5realm9BPlusTreeINS_10BinaryDataEE8LeafNodeE")
+);
+
+/// A copy of a string or binary value, because the first `set` of a swap may move the bytes of the
+/// other value.
+struct SwapBuffer {
+    data: LocalString,
+    is_null: bool,
+}
+
+impl SwapBuffer {
+    /// `value` must come from a tree that did not change since.
+    fn new(value: Str) -> Self {
+        // SAFETY: the data is that of an element of the tree.
+        let data = unsafe { LocalString::from_bytes(value.as_bytes().unwrap_or_default()) }; // Throws
+        SwapBuffer { data, is_null: value.is_null() }
+    }
+
+    /// The value, whose data is in this buffer.
+    fn get(&mut self) -> Str {
+        if self.is_null {
+            return Str::NULL;
+        }
+        // SAFETY: the string is alive.
+        let bytes = unsafe { self.data.bytes() };
+        Str { data: bytes.as_ptr(), size: bytes.len() }
+    }
+}
+
+// SAFETY: this is the class of the leaf array, and the vtables have the name of the type.
+unsafe impl Bpt for MixE {
+    const KIND: Kind = Kind::Mixed;
+    vtables!("_ZTVN5realm9BPlusTreeINS_5MixedEEE", "_ZTVN5realm9BPlusTreeINS_5MixedEE8LeafNodeE");
+    fn get(leaf: Leaf<'_>, ndx: usize) -> M {
+        let mut value = M::NULL;
+        // SAFETY: the leaf is of this class and has the element.
+        unsafe { array_mixed::get(&mut value, at::<Self>(leaf, ndx), ndx) };
+        value
+    }
+    unsafe fn set(leaf: Leaf<'_>, ndx: usize, value: M) {
+        // SAFETY: same contract. The leaf is of this class and has the element.
+        unsafe { array_mixed::set(at::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn insert(leaf: Leaf<'_>, ndx: usize, value: M) {
+        // SAFETY: same contract. The leaf is of this class and has at least `ndx` elements.
+        unsafe { array_mixed::insert(before::<Self>(leaf, ndx), ndx, value) } // Throws
+    }
+    unsafe fn find_first(leaf: Leaf<'_>, value: M) -> Option<usize> {
+        // SAFETY: same contract. The leaf is of this class.
+        found(unsafe { array_mixed::find_first(before::<Self>(leaf, 0), value, 0, leaf.len()) })
+    }
+    /// String and binary values are moved into local buffers with `Mixed::use_buffer`.
+    fn swap(tree: Tree<'_, Self>, ndx1: usize, ndx2: usize) {
+        let has_bytes = |value: &M| value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
+        // SAFETY: the values are those of the tree, until they use the buffers. Those live longer.
+        unsafe {
+            let mut buffer1 = LocalString::from_bytes(&[]);
+            let mut buffer2 = LocalString::from_bytes(&[]);
+            let mut value1 = tree.get(ndx1);
+            let mut value2 = tree.get(ndx2);
+            if has_bytes(&value1) {
+                mixed::use_buffer(&mut value1, buffer1.ptr()); // Throws
+            }
+            if has_bytes(&value2) {
+                mixed::use_buffer(&mut value2, buffer2.ptr()); // Throws
+            }
+            tree.set(ndx1, value2); // Throws
+            tree.set(ndx2, value1); // Throws
+            drop(buffer2);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Leaves
+
+/// A `BPlusTree<T>::LeafNode*`: a [`NodeRef`] that is a leaf of such a tree.
+#[repr(transparent)]
+pub(crate) struct LeafNode<'a, E>(NodeRef<'a>, PhantomData<E>);
+
+impl<'a, E: Bpt> LeafNode<'a, E> {
+    const SIZE: usize = E::TREE_SIZE - LEAF_CACHE;
+
+    /// # Safety
+    /// The node must be a leaf of a `BPlusTree<E>`.
+    unsafe fn new(node: NodeRef<'a>) -> Self {
+        LeafNode(node, PhantomData)
+    }
+
+    fn array(&self) -> Leaf<'a> {
+        // SAFETY: the node has this array at this offset.
+        unsafe { Leaf::from_ptr(self.0.as_ptr().add(LEAF_ARRAY), E::KIND) }
+    }
+
+    /// The body of the lambda in `insert`: returns the new length of the leaf.
+    ///
+    /// # Safety
+    /// As for [`Bpt::set`].
+    pub(crate) unsafe fn insert(&self, ndx: usize, value: E::V) -> usize {
+        let leaf = self.array();
+        // SAFETY: same contract.
+        unsafe { E::insert(leaf, ndx, value) }; // Throws
+        leaf.len()
+    }
+
+    /// The body of the lambda in `erase`: returns the new length of the leaf.
+    fn erase(&self, ndx: usize) -> usize {
+        let leaf = self.array();
+        leaf.erase(ndx); // Throws
+        leaf.len()
+    }
+}
+
+/// `LeafNode::LeafNode(BPlusTreeBase* tree)`. The leaf array is that of its class but for the
+/// vptrs, which are for the vtable of the node.
+///
+/// # Safety
+/// `node` must point to memory for a leaf node of a `BPlusTree<E>`, which `tree` must be.
+unsafe fn construct_leaf<E: Bpt>(node: *mut u8, tree: TreeRef<'_>) {
+    let vtable = E::vtables().leaf;
+    // SAFETY: same contract. The constructors do not throw.
+    unsafe {
+        node.cast::<Node>().write(Node::new(vtable.add(0x10), tree));
+        construct_base_at(node.add(LEAF_ARRAY), E::KIND, vtable.add(LEAF_ARRAY_VTABLE), tree.allocator());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trees
+
+/// `BPlusTree<T>(alloc)`
+///
+/// # Safety
+/// `this` must point to memory of [`Bpt::TREE_SIZE`] for the tree, where it stays. `alloc` must be a
+/// valid allocator that outlives it.
+pub(crate) unsafe fn construct_tree<E: Bpt>(this: *mut u8, alloc: *const u8) {
+    // SAFETY: same contract. The address point of a vtable is at 0x10.
+    unsafe {
+        construct_tree_base(this, E::vtables().tree.add(0x10), alloc);
+        construct_leaf::<E>(this.add(LEAF_CACHE), TreeRef::from_ptr(this));
+    }
+}
+
+/// `~BPlusTree<T>()`: the destructor of the leaf cache has no effect.
+///
+/// # Safety
+/// `this` must be a constructed tree that is not used again.
+pub(crate) unsafe fn tree_d1(this: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { base_d2(TreeRef::from_ptr(this)) }
+}
+
+/// A `BPlusTree<T>*`: a [`TreeRef`] to a tree of this class. The methods need it to be attached.
+///
+/// A string or binary value from the tree points into it, so its data is readable until the tree
+/// changes.
+#[repr(transparent)]
+pub(crate) struct Tree<'t, E>(TreeRef<'t>, PhantomData<E>);
+
+impl<E> Clone for Tree<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<E> Copy for Tree<'_, E> {}
+
+impl<'t, E: Bpt> Tree<'t, E> {
+    /// # Safety
+    /// As for [`TreeRef::from_ptr`]. The tree must be a `BPlusTree<E>`.
+    pub(crate) unsafe fn from_ptr(tree: *const u8) -> Self {
+        // SAFETY: same contract.
+        Tree(unsafe { TreeRef::from_ptr(tree.cast_mut()) }, PhantomData)
+    }
+
+    fn cached_leaf(self) -> LeafNode<'t, E> {
+        // SAFETY: the cached leaf is in the tree.
+        unsafe { LeafNode::new(NodeRef::from_ptr(self.0.as_ptr().add(LEAF_CACHE))) }
+    }
+
+    /// `size()`
+    pub(crate) fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// `get(ndx)`: from the cached leaf, else [`get_uncached`](Self::get_uncached).
+    pub(crate) fn get(self, ndx: usize) -> E::V {
+        match self.0.index_in_cached_leaf(ndx) {
+            Some(ndx) => E::get(self.cached_leaf().array(), ndx),
+            None => self.get_uncached(ndx), // Throws
+        }
+    }
+
+    /// `get_uncached(ndx)`, which caches the leaf.
+    pub(crate) fn get_uncached(self, ndx: usize) -> E::V {
+        let mut value = None;
+        self.access(ndx, |leaf, ndx| value = Some(E::get(leaf, ndx))); // Throws
+        value.expect("the tree has this element")
+    }
+
+    fn access(self, ndx: usize, mut f: impl FnMut(Leaf<'_>, usize)) {
+        // SAFETY: the function gets a leaf of this tree. Both callers use only that.
+        unsafe { self.0.access(ndx, NodeFn::new(&mut |node, ndx| f(LeafNode::<E>::new(node).array(), ndx))) } // Throws
+    }
+
+    /// `set(ndx, value)`
+    ///
+    /// # Safety
+    /// The data of a string or binary, also in a `Mixed`, must be readable. It must not be in the
+    /// tree.
+    pub(crate) unsafe fn set(self, ndx: usize, value: E::V) {
+        // SAFETY: same contract.
+        self.access(ndx, |leaf, ndx| unsafe { E::set(leaf, ndx, value) }) // Throws
+    }
+
+    /// `insert(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`set`](Self::set).
+    pub(crate) unsafe fn insert(self, ndx: usize, value: E::V) {
+        // SAFETY: same contract. The function gets a leaf of this tree, and uses only that.
+        unsafe { self.0.insert_with(ndx, NodeFn::new(&mut |node, ndx| LeafNode::<E>::new(node).insert(ndx, value))) }
+        // Throws
+    }
+
+    /// `erase(ndx)`
+    pub(crate) fn erase(self, ndx: usize) {
+        // SAFETY: the function gets a leaf of this tree, and uses only that.
+        unsafe { self.0.erase_with(ndx, NodeFn::new(&mut |node, ndx| LeafNode::<E>::new(node).erase(ndx))) } // Throws
+    }
+
+    /// `clear()`
+    pub(crate) fn clear(self) {
+        // SAFETY: the root is a leaf of this tree.
+        self.0.clear_with(|root| unsafe { LeafNode::<E>::new(root) }.array().clear()) // Throws
+    }
+
+    /// `swap(ndx1, ndx2)`
+    pub(crate) fn swap(self, ndx1: usize, ndx2: usize) {
+        E::swap(self, ndx1, ndx2) // Throws
+    }
+
+    /// `find_first(value)`
+    ///
+    /// # Safety
+    /// The data of a string or binary, also in a `Mixed`, must be readable.
+    pub(crate) unsafe fn find_first(self, value: E::V) -> Option<usize> {
+        let mut result = None;
+        // SAFETY: same contract. The function uses only the leaf.
+        unsafe {
+            self.traverse(|leaf, offset| {
+                result = E::find_first(leaf, value).map(|ndx| ndx + offset);
+                result.is_none()
+            }); // Throws
+        }
+        result
+    }
+
+    /// Calls `f` with each leaf and the index of its first element, until that returns `false`.
+    ///
+    /// # Safety
+    /// `f` must use the tree only through its argument.
+    unsafe fn traverse(self, mut f: impl FnMut(Leaf<'_>, usize) -> bool) {
+        let mut visit = |node: NodeRef<'_>, offset| {
+            // SAFETY: the node is a leaf of this tree.
+            if f(unsafe { LeafNode::<E>::new(node) }.array(), offset) {
+                IteratorControl::AdvanceToNext
+            } else {
+                IteratorControl::Stop
+            }
+        };
+        // SAFETY: same contract.
+        unsafe { self.0.traverse(NodeFn::new(&mut visit)) }; // Throws
+    }
+
+    /// Calls `f` with each value and its index, in order.
+    ///
+    /// # Safety
+    /// `f` must not use the tree.
+    pub(crate) unsafe fn for_each(self, mut f: impl FnMut(E::V, usize)) {
+        // SAFETY: same contract.
+        unsafe {
+            self.traverse(|leaf, offset| {
+                (0..leaf.len()).for_each(|ndx| f(E::get(leaf, ndx), ndx + offset));
+                true
+            }) // Throws
+        }
+    }
+
+    /// `for_all(f)`: calls `f` with each value, in order, until that returns `false`.
+    ///
+    /// # Safety
+    /// `f` must not use the tree.
+    pub(crate) unsafe fn for_all(self, mut f: impl FnMut(E::V) -> bool) {
+        // SAFETY: same contract.
+        unsafe { self.traverse(|leaf, _| (0..leaf.len()).all(|ndx| f(E::get(leaf, ndx)))) } // Throws
+    }
+
+    /// `std::make_unique<LeafNode>(this)`, which is not attached.
+    fn new_leaf(self) -> NodeBox<'t> {
+        // SAFETY: the block has the size of the node.
+        unsafe {
+            let node = operator_new(LeafNode::<E>::SIZE); // Throws
+            construct_leaf::<E>(node, self.0);
+            NodeBox::from_ptr(node)
+        }
+    }
+
+    /// `create_leaf_node()`
+    fn create_leaf_node(self) -> NodeBox<'t> {
+        let node = self.new_leaf(); // Throws
+        // SAFETY: the node is a leaf of this tree.
+        unsafe { LeafNode::<E>::new(node.as_ref()) }.array().create(); // Throws
+        node
+    }
+
+    /// `init_leaf_node(ref)`
+    ///
+    /// # Safety
+    /// `ref` must be that of a leaf of this tree.
+    unsafe fn init_leaf_node(self, r#ref: usize) -> NodeBox<'t> {
+        let node = self.new_leaf(); // Throws
+        // SAFETY: same contract.
+        unsafe { LeafNode::<E>::new(node.as_ref()).array().init_from_ref(r#ref) };
+        node
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The exported members
+
+/// A function with the C++ name `$sym`.
+macro_rules! export {
+    ($sym:literal, fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            extern "C-unwind" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    ($sym:literal, noexcept fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            extern "C" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    // One that needs more than its types say. The body relies on what the C++ callers guarantee.
+    ($sym:literal, unsafe fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            unsafe extern "C-unwind" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+    ($sym:literal, unsafe noexcept fn($($arg:ident: $T:ty),*) $(-> $R:ty)? $body:block) => {
+        const _: () = {
+            #[export_name = $sym]
+            unsafe extern "C" fn f($($arg: $T),*) $(-> $R)? $body
+        };
+    };
+}
+
+/// The captures of the lambda in `find_first`.
+#[repr(C)]
+struct FindCaptures<V> {
+    result: *mut usize,
+    value: V,
+}
+const _: () = assert!(offset_of!(FindCaptures<OptUuid>, value) == 8 && offset_of!(FindCaptures<bool>, value) == 8);
+
+/// One exported member of `BPlusTree<$E>` (lines generated into
 /// bpt/exports.rs by migration/tools/gen_bpt_exports.py).
 macro_rules! bpt_fn {
-    ($e:ident, d1, $sym:literal) => {
+    ($E:ident, d1, $sym:literal) => {
+        export!($sym, unsafe fn(this: *mut u8) {
+            // SAFETY: C++ destroys the tree once.
+            unsafe { tree_d1(this) }
+        });
+    };
+    ($E:ident, d0, $sym:literal) => {
+        export!($sym, unsafe fn(this: *mut u8) {
+            // SAFETY: C++ deletes the tree once, and allocated it with this size.
+            unsafe {
+                tree_d1(this);
+                operator_delete(this, <$E as Bpt>::TREE_SIZE)
+            }
+        });
+    };
+    // The destructors of the leaf arrays have no effect, and `verify` checks nothing in this build.
+    ($E:ident, leaf_d1, $sym:literal) => {
+        export!($sym, noexcept fn(_this: *mut u8) {});
+    };
+    ($E:ident, leaf_verify, $sym:literal) => {
+        export!($sym, noexcept fn(_this: *mut u8) {});
+    };
+    ($E:ident, thunk_leaf_d1, $offset:literal, $sym:literal) => {
+        export!($sym, noexcept fn(_this: *mut u8) {});
+    };
+    ($E:ident, leaf_d0, $sym:literal) => {
+        bpt_fn!($E, thunk_leaf_d0, 0, $sym);
+    };
+    // `this` of a thunk is the base at this offset.
+    ($E:ident, thunk_leaf_d0, $offset:literal, $sym:literal) => {
+        export!($sym, unsafe noexcept fn(this: *mut u8) {
+            // SAFETY: C++ deletes the node once, and its block has this size.
+            unsafe { operator_delete(this.sub($offset), LeafNode::<$E>::SIZE) }
+        });
+    };
+    ($E:ident, thunk_leaf_init_from_ref, $offset:literal, $sym:literal) => {
+        export!($sym, unsafe noexcept fn(this: *mut u8, r#ref: usize) {
+            // SAFETY: the node is a leaf of such a tree, and the ref is that of another one.
+            unsafe { LeafNode::<$E>::new(NodeRef::from_ptr(this.sub($offset))).array().init_from_ref(r#ref) }
+        });
+    };
+    ($E:ident, leaf_init_from_ref, $sym:literal) => {
+        export!($sym, unsafe noexcept fn(this: LeafNode<'_, $E>, r#ref: usize) {
+            // SAFETY: the ref is that of a leaf of such a tree.
+            unsafe { this.array().init_from_ref(r#ref) }
+        });
+    };
+    ($E:ident, leaf_get_ref, $sym:literal) => {
+        export!($sym, noexcept fn(this: LeafNode<'_, $E>) -> usize { this.array().get_ref() });
+    };
+    ($E:ident, leaf_set_parent, $sym:literal) => {
+        export!($sym, unsafe noexcept fn(this: LeafNode<'_, $E>, parent: *mut u8, ndx: usize) {
+            // SAFETY: C++ passes a parent that outlives its use.
+            unsafe { this.array().set_parent(parent, ndx) }
+        });
+    };
+    ($E:ident, leaf_update_parent, $sym:literal) => {
+        export!($sym, fn(this: LeafNode<'_, $E>) { this.array().update_parent() });
+    };
+    ($E:ident, leaf_size, $sym:literal) => {
+        export!($sym, noexcept fn(this: LeafNode<'_, $E>) -> usize { this.array().len() });
+    };
+    ($E:ident, leaf_move, $sym:literal) => {
+        export!($sym, fn(this: LeafNode<'_, $E>, to: LeafNode<'_, $E>, ndx: usize, _adj: i64) {
+            this.array().move_to(to.array(), ndx)
+        });
+    };
+    ($E:ident, cache_leaf, $sym:literal) => {
+        export!($sym, unsafe noexcept fn(this: Tree<'_, $E>, mem: MemRef) -> LeafNode<'_, $E> {
+            let leaf = this.cached_leaf();
+            // SAFETY: C++ passes a leaf of the tree.
+            unsafe { leaf.array().init_from_mem(mem) };
+            leaf
+        });
+    };
+    ($E:ident, clear, $sym:literal) => {
+        export!($sym, fn(this: Tree<'_, $E>) { this.clear() });
+    };
+    // C++ returns a `unique_ptr` in memory, and also the address of that.
+    ($E:ident, create_leaf_node, $sym:literal) => {
+        export!($sym, unsafe fn(ret: *mut NodeBox<'_>, this: Tree<'_, $E>) -> *mut u8 {
+            // SAFETY: C++ passes memory for the result, which the tree outlives.
+            unsafe { ret.cast::<NodeBox<'_>>().write(this.create_leaf_node()) };
+            ret.cast()
+        });
+    };
+    ($E:ident, init_leaf_node, $sym:literal) => {
+        export!($sym, unsafe fn(ret: *mut NodeBox<'_>, this: Tree<'_, $E>, r#ref: usize) -> *mut u8 {
+            // SAFETY: as for `create_leaf_node`. The ref is that of a leaf of the tree.
+            unsafe { ret.cast::<NodeBox<'_>>().write(this.init_leaf_node(r#ref)) };
+            ret.cast()
+        });
+    };
+    ($E:ident, replace_root, $sym:literal) => {
         const _: () = {
             #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                tree_d1(this)
+            extern "C-unwind" fn f<'t>(this: Tree<'t, $E>, root: &mut Option<NodeBox<'t>>) {
+                base_replace_root(this.0, root)
             }
         };
     };
-    ($e:ident, d0, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                tree_d0::<$e>(this)
+    ($E:ident, erase, $sym:literal) => {
+        export!($sym, fn(this: Tree<'_, $E>, ndx: usize) { this.erase(ndx) });
+    };
+    ($E:ident, swap, $sym:literal) => {
+        export!($sym, fn(this: Tree<'_, $E>, ndx1: usize, ndx2: usize) { this.swap(ndx1, ndx2) });
+    };
+    ($E:ident, get_uncached, $sym:literal) => {
+        export!($sym, fn(this: Tree<'_, $E>, ndx: usize) -> <$E as Elem>::V { this.get_uncached(ndx) });
+    };
+    ($E:ident, get, $sym:literal) => {
+        export!($sym, fn(this: Tree<'_, $E>, ndx: usize) -> <$E as Elem>::V { this.get(ndx) });
+    };
+    // The lambdas, as their `FunctionRef` trampolines. The first argument has the captures.
+    ($E:ident, insert_fun, $sym:literal) => {
+        export!($sym, unsafe fn(value: &<$E as Elem>::V, node: LeafNode<'_, $E>, ndx: usize) -> usize {
+            // SAFETY: C++ passes a value with readable data.
+            unsafe { node.insert(ndx, *value) }
+        });
+    };
+    ($E:ident, erase_fun, $sym:literal) => {
+        export!($sym, fn(_captures: *mut u8, node: LeafNode<'_, $E>, ndx: usize) -> usize { node.erase(ndx) });
+    };
+    ($E:ident, get_fun, $sym:literal) => {
+        export!($sym, unsafe fn(value: &*mut <$E as Elem>::V, node: LeafNode<'_, $E>, ndx: usize) {
+            // SAFETY: the capture is the address of memory for the value.
+            unsafe { value.write(<$E as Bpt>::get(node.array(), ndx)) }
+        });
+    };
+    ($E:ident, set_fun, $sym:literal) => {
+        export!($sym, unsafe fn(value: &<$E as Elem>::V, node: LeafNode<'_, $E>, ndx: usize) {
+            // SAFETY: C++ passes a value with readable data.
+            unsafe { <$E as Bpt>::set(node.array(), ndx, *value) }
+        });
+    };
+    ($E:ident, find_fun, $sym:literal) => {
+        export!($sym, unsafe fn(
+            captures: &FindCaptures<<$E as Elem>::V>, node: LeafNode<'_, $E>, offset: usize
+        ) -> IteratorControl {
+            // SAFETY: C++ passes a value with readable data, and a place for the result.
+            unsafe {
+                let Some(ndx) = <$E as Bpt>::find_first(node.array(), captures.value) else {
+                    return IteratorControl::AdvanceToNext;
+                };
+                *captures.result = ndx + offset;
+                IteratorControl::Stop
             }
-        };
-    };
-    ($e:ident, leaf_d1, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            extern "C" fn f(_this: *mut u8) {}
-        };
-    };
-    ($e:ident, leaf_d0, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8) {
-                leaf_d0::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, thunk_leaf_d1, $n:literal, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            extern "C" fn f(_this: *mut u8) {}
-        };
-    };
-    ($e:ident, thunk_leaf_d0, $n:literal, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8) {
-                leaf_d0::<$e>(this.sub($n))
-            }
-        };
-    };
-    ($e:ident, thunk_leaf_init_from_ref, $n:literal, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8, r: usize) {
-                leaf_init_from_ref::<$e>(this.sub($n), r)
-            }
-        };
-    };
-    ($e:ident, leaf_init_from_ref, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8, r: usize) {
-                leaf_init_from_ref::<$e>(this, r)
-            }
-        };
-    };
-    ($e:ident, leaf_get_ref, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8) -> usize {
-                leaf_get_ref::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, leaf_set_parent, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8, p: *mut u8, n: usize) {
-                leaf_set_parent::<$e>(this, p, n)
-            }
-        };
-    };
-    ($e:ident, leaf_update_parent, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                leaf_update_parent::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, leaf_size, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8) -> usize {
-                leaf_size::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, leaf_move, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, new_node: *mut u8, ndx: usize, _adj: i64) {
-                leaf_move::<$e>(this, new_node, ndx)
-            }
-        };
-    };
-    ($e:ident, leaf_verify, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                leaf_verify::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, cache_leaf, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C" fn f(this: *mut u8, mem: MemRef) -> *mut u8 {
-                cache_leaf::<$e>(this, mem)
-            }
-        };
-    };
-    ($e:ident, clear, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                clear::<$e>(this)
-            }
-        };
-    };
-    ($e:ident, create_leaf_node, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut *mut u8, this: *mut u8) -> *mut *mut u8 {
-                create_leaf_node::<$e>(ret, this)
-            }
-        };
-    };
-    ($e:ident, init_leaf_node, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut *mut u8, this: *mut u8, r: usize) -> *mut *mut u8 {
-                init_leaf_node::<$e>(ret, this, r)
-            }
-        };
-    };
-    ($e:ident, replace_root, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, new_root: *mut *mut u8) {
-                replace_root(this, new_root)
-            }
-        };
-    };
-    ($e:ident, erase, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, n: usize) {
-                erase::<$e>(this, n)
-            }
-        };
-    };
-    ($e:ident, swap, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, a: usize, b: usize) {
-                <$e as Bpt>::swap(this, a, b)
-            }
-        };
-    };
-    ($e:ident, get_uncached, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, n: usize) -> <$e as Elem>::V {
-                get_uncached::<$e>(this, n)
-            }
-        };
-    };
-    ($e:ident, get, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, n: usize) -> <$e as Elem>::V {
-                get::<$e>(this, n)
-            }
-        };
-    };
-    ($e:ident, insert_fun, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(o: *mut u8, n: *mut u8, i: usize) -> usize {
-                insert_fun::<$e>(o, n, i)
-            }
-        };
-    };
-    ($e:ident, erase_fun, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(o: *mut u8, n: *mut u8, i: usize) -> usize {
-                erase_fun::<$e>(o, n, i)
-            }
-        };
-    };
-    ($e:ident, get_fun, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(o: *mut u8, n: *mut u8, i: usize) {
-                get_fun::<$e>(o, n, i)
-            }
-        };
-    };
-    ($e:ident, set_fun, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(o: *mut u8, n: *mut u8, i: usize) {
-                set_fun::<$e>(o, n, i)
-            }
-        };
-    };
-    ($e:ident, find_fun, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(o: *mut u8, n: *mut u8, i: usize) -> i32 {
-                find_fun::<$e>(o, n, i)
-            }
-        };
+        });
     };
 }
 
@@ -290,873 +1063,4 @@ core::arch::global_asm!(include_str!("bpt/rtti.s"), options(att_syntax));
 mod exports {
     use super::*;
     include!("bpt/exports.rs");
-}
-
-const NPOS: usize = usize::MAX;
-/// `IteratorControl::AdvanceToNext` / `Stop`
-const ADVANCE: i32 = 0;
-const STOP: i32 = 1;
-
-// BPlusTreeBase members.
-const B_ROOT: usize = L::BPlusTreeBase_m_root;
-const B_ALLOC: usize = L::BPlusTreeBase_m_alloc;
-const B_PARENT: usize = L::BPlusTreeBase_m_parent;
-const B_NDX: usize = L::BPlusTreeBase_m_ndx_in_parent;
-const B_SIZE: usize = L::BPlusTreeBase_m_size;
-const B_BEGIN: usize = L::BPlusTreeBase_m_cached_leaf_begin;
-const B_END: usize = L::BPlusTreeBase_m_cached_leaf_end;
-/// `m_leaf_cache`, and the leaf array inside a `LeafNode`.
-pub(crate) const CACHE: usize = 0x40;
-pub(crate) const ARR: usize = 0x10;
-const _: () = assert!(B_END + 8 == CACHE && L::BPlusTreeNode_m_tree == 8);
-
-// BPlusTreeNode virtual slots (byte offsets).
-const V_D0: usize = 0x08;
-const V_IS_LEAF: usize = 0x10;
-const V_GET_REF: usize = 0x20;
-/// `ArrayParent::update_child_ref`
-const V_UPDATE_CHILD_REF: usize = 0x18;
-
-#[inline]
-unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    rd(rd::<*const u8>(obj, 0), slot)
-}
-#[inline]
-unsafe fn n_is_leaf(n: *mut u8) -> bool {
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> bool = core::mem::transmute(vfn(n, V_IS_LEAF));
-    f(n)
-}
-#[inline]
-unsafe fn n_get_ref(n: *mut u8) -> usize {
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> usize = core::mem::transmute(vfn(n, V_GET_REF));
-    f(n)
-}
-#[inline]
-unsafe fn n_delete(n: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(n, V_D0));
-    f(n)
-}
-
-/// One element type's leaf array, as `BPlusTree<T>::LeafNode` derives from
-/// it. `a` is the leaf array (`node + 0x10`).
-pub(crate) trait Bpt: Elem + Sized {
-    /// The cluster leaf whose structural operations this leaf shares.
-    const KIND: Kind;
-    /// `sizeof(BPlusTree<T>::LeafNode)`
-    const NODE_SIZE: usize = Self::TREE_SIZE - CACHE;
-
-    #[inline]
-    unsafe fn leaf<'a>(a: *mut u8) -> CLeaf<'a> {
-        CLeaf::from_ptr(a, Self::KIND)
-    }
-    unsafe fn get(a: *mut u8, i: usize) -> Self::V;
-    unsafe fn set(a: *mut u8, i: usize, v: Self::V);
-    unsafe fn insert(a: *mut u8, i: usize, v: Self::V);
-    unsafe fn find_first(a: *mut u8, v: Self::V, begin: usize, end: usize) -> usize;
-    unsafe fn size(a: *mut u8) -> usize;
-    unsafe fn clear(a: *mut u8);
-    /// `LeafArray::init_from_mem(mem)` (`cache_leaf`).
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef);
-    unsafe fn verify(a: *mut u8) {
-        array_verify(Self::leaf(a).base().0);
-    }
-    unsafe fn erase(a: *mut u8, i: usize) {
-        Self::leaf(a).erase(i)
-    }
-    /// `BPlusTree<T>::swap(ndx1, ndx2)`
-    unsafe fn swap(this: *mut u8, a: usize, b: usize) {
-        swap_plain::<Self>(this, a, b)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Integer-class leaves: ArrayInteger, ArrayBool, ArrayIntNull, ArrayBoolNull
-// ---------------------------------------------------------------------------
-
-/// `Array::clear()` (inline): `truncate(0)`.
-#[inline]
-unsafe fn array_clear(a: ArrayPtr) {
-    a.truncate(0)
-}
-
-impl Bpt for I64 {
-    const KIND: Kind = Kind::Int;
-    unsafe fn get(a: *mut u8, i: usize) -> i64 {
-        ArrayPtr(a).get(i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: i64) {
-        ArrayPtr(a).set(i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: i64) {
-        ArrayPtr(a).insert(i, v)
-    }
-    unsafe fn find_first(a: *mut u8, v: i64, b: usize, e: usize) -> usize {
-        ArrayPtr(a).find_first(v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(ArrayPtr(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        ArrayPtr(a).init_from_mem(mem)
-    }
-}
-
-impl Bpt for Bool {
-    const KIND: Kind = Kind::Int;
-    /// `ArrayBool::get`: `Array::get(ndx) != 0`.
-    unsafe fn get(a: *mut u8, i: usize) -> bool {
-        ArrayPtr(a).get(i) != 0
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: bool) {
-        ArrayPtr(a).set(i, v as i64)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: bool) {
-        ArrayPtr(a).insert(i, v as i64)
-    }
-    unsafe fn find_first(a: *mut u8, v: bool, b: usize, e: usize) -> usize {
-        ArrayPtr(a).find_first(v as i64, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(ArrayPtr(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        ArrayPtr(a).init_from_mem(mem)
-    }
-}
-
-/// `ArrayBool::null_value`
-const BOOL_NULL: i64 = 3;
-
-impl Bpt for OptBoolE {
-    const KIND: Kind = Kind::BoolNull;
-    unsafe fn get(a: *mut u8, i: usize) -> OptBool {
-        let v = ArrayPtr(a).get(i);
-        if v == BOOL_NULL {
-            OptBool { v: 0, engaged: false }
-        } else {
-            OptBool { v: (v != 0) as u8, engaged: true }
-        }
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptBool) {
-        ArrayPtr(a).set(i, if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL })
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptBool) {
-        ArrayPtr(a).insert(i, if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL })
-    }
-    /// `ArrayBool::find_first(util::Optional<bool>, begin, end)`
-    unsafe fn find_first(a: *mut u8, v: OptBool, b: usize, e: usize) -> usize {
-        ArrayPtr(a).find_first(if v.engaged { (v.v != 0) as i64 } else { BOOL_NULL }, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(ArrayPtr(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        ArrayPtr(a).init_from_mem(mem)
-    }
-}
-
-impl Bpt for OptI64E {
-    const KIND: Kind = Kind::IntNull;
-    unsafe fn get(a: *mut u8, i: usize) -> OptI64 {
-        let v = NullableInts::new(a).get(i);
-        OptI64 { v: v.unwrap_or(0), engaged: v.is_some() }
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptI64) {
-        NullableInts::new(a).set(i, v.engaged.then_some(v.v))
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptI64) {
-        NullableInts::new(a).insert(i, v.engaged.then_some(v.v))
-    }
-    unsafe fn find_first(a: *mut u8, v: OptI64, b: usize, e: usize) -> usize {
-        crate::array_integer::find_first(a, v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        NullableInts::new(a).size()
-    }
-    /// `ArrayIntNull::clear()`: `truncate(0); Array::add(0)`.
-    unsafe fn clear(a: *mut u8) {
-        let arr = ArrayPtr(a);
-        arr.truncate(0);
-        arr.add(0);
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        crate::array_integer::init_from_mem(a, mem)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// BasicArray(Null)<float|double>
-// ---------------------------------------------------------------------------
-
-/// `$E` holds `$T`, and `$NE` holds `std::optional<$T>` as `$V`.
-macro_rules! basic_leaf {
-    ($E:ident, $NE:ident, $V:ident, $T:ty, $kind:ident) => {
-        impl Bpt for $E {
-            const KIND: Kind = Kind::$kind;
-            unsafe fn get(a: *mut u8, i: usize) -> $T {
-                BasicArray::<$T>::from_ptr(a).get(i)
-            }
-            unsafe fn set(a: *mut u8, i: usize, v: $T) {
-                BasicArray::from_ptr(a).set(i, v)
-            }
-            unsafe fn insert(a: *mut u8, i: usize, v: $T) {
-                BasicArray::from_ptr(a).insert(i, v)
-            }
-            unsafe fn find_first(a: *mut u8, v: $T, b: usize, e: usize) -> usize {
-                BasicArray::from_ptr(a).find(v, b, e).unwrap_or(NPOS)
-            }
-            unsafe fn size(a: *mut u8) -> usize {
-                BasicArray::<$T>::from_ptr(a).len()
-            }
-            unsafe fn clear(a: *mut u8) {
-                BasicArray::<$T>::from_ptr(a).truncate(0)
-            }
-            unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-                BasicArray::<$T>::from_ptr(a).init_from_mem(mem)
-            }
-            /// `BasicArray<T>` has no `verify()` of its own beyond the release no-op.
-            unsafe fn verify(_a: *mut u8) {}
-        }
-
-        impl Bpt for $NE {
-            const KIND: Kind = Kind::$kind;
-            unsafe fn get(a: *mut u8, i: usize) -> $V {
-                let v = BasicArray::<$T>::from_ptr(a).get_nullable(i);
-                $V { v: v.unwrap_or(0.0), engaged: v.is_some() }
-            }
-            unsafe fn set(a: *mut u8, i: usize, v: $V) {
-                BasicArray::from_ptr(a).set_nullable(i, v.engaged.then_some(v.v))
-            }
-            unsafe fn insert(a: *mut u8, i: usize, v: $V) {
-                BasicArray::from_ptr(a).insert_nullable(i, v.engaged.then_some(v.v))
-            }
-            unsafe fn find_first(a: *mut u8, v: $V, b: usize, e: usize) -> usize {
-                BasicArray::from_ptr(a).find_nullable(v.engaged.then_some(v.v), b, e).unwrap_or(NPOS)
-            }
-            unsafe fn size(a: *mut u8) -> usize {
-                $E::size(a)
-            }
-            unsafe fn clear(a: *mut u8) {
-                $E::clear(a)
-            }
-            unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-                $E::init_from_mem(a, mem)
-            }
-            unsafe fn verify(_a: *mut u8) {}
-        }
-    };
-}
-basic_leaf!(F32, OptF32E, OptF32, f32, Float);
-basic_leaf!(F64, OptF64E, OptF64, f64, Double);
-
-/// `void BasicArray<float>::insert(size_t ndx, float value)` (out of line in
-/// the optional leaves' lambdas).
-///
-/// # Safety
-/// `this` must be an attached `BasicArray<float>` with a valid or null parent.
-#[export_name = "_ZN5realm10BasicArrayIfE6insertEmf"]
-pub unsafe extern "C-unwind" fn basic_array_float_insert(this: *mut u8, ndx: usize, value: f32) {
-    BasicArray::from_ptr(this).insert(ndx, value)
-}
-/// `void BasicArray<double>::insert(size_t ndx, double value)`
-///
-/// # Safety
-/// `this` must be an attached `BasicArray<double>` with a valid or null parent.
-#[export_name = "_ZN5realm10BasicArrayIdE6insertEmd"]
-pub unsafe extern "C-unwind" fn basic_array_double_insert(this: *mut u8, ndx: usize, value: f64) {
-    BasicArray::from_ptr(this).insert(ndx, value)
-}
-
-// ---------------------------------------------------------------------------
-// ArrayTimestamp
-// ---------------------------------------------------------------------------
-
-#[inline]
-unsafe fn ts_secs(a: *mut u8) -> ArrayPtr {
-    ArrayPtr(a.add(L::ArrayTimestamp_m_seconds))
-}
-#[inline]
-unsafe fn ts_nanos(a: *mut u8) -> ArrayPtr {
-    ArrayPtr(a.add(L::ArrayTimestamp_m_nanoseconds))
-}
-
-/// `Timestamp ArrayTimestamp::get(size_t ndx) const` (header-inline; also
-/// emitted out of line).
-#[export_name = "_ZNK5realm14ArrayTimestamp3getEm"]
-pub(crate) unsafe extern "C" fn array_timestamp_get(a: *mut u8, i: usize) -> Ts {
-    let secs = ts_secs(a);
-    let s = secs.get(i + 1);
-    if s == secs.get(0) {
-        Ts { seconds: 0, nanoseconds: 0, is_null: true }
-    } else {
-        Ts { seconds: s, nanoseconds: ts_nanos(a).get(i) as i32, is_null: false }
-    }
-}
-
-impl Bpt for TsE {
-    const KIND: Kind = Kind::Timestamp;
-    unsafe fn get(a: *mut u8, i: usize) -> Ts {
-        array_timestamp_get(a, i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: Ts) {
-        crate::array_timestamp::set(a, i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: Ts) {
-        crate::array_timestamp::insert(a, i, v)
-    }
-    unsafe fn find_first(a: *mut u8, v: Ts, b: usize, e: usize) -> usize {
-        timestamp_find_first_equal(a, v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ts_secs(a).size() - 1
-    }
-    /// `m_seconds.clear(); m_nanoseconds.clear();`
-    unsafe fn clear(a: *mut u8) {
-        let s = ts_secs(a);
-        s.truncate(0);
-        s.add(0);
-        ts_nanos(a).truncate(0);
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        crate::array_timestamp::init_from_mem(a, mem)
-    }
-    unsafe fn verify(a: *mut u8) {
-        crate::array_timestamp::verify(a)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ArrayFixedBytes(Null)<ObjectId|UUID>, ArrayDecimal128, ArrayTypedLink
-// ---------------------------------------------------------------------------
-
-/// The `Array` of a payload-first leaf.
-#[inline]
-unsafe fn arr8(a: *mut u8) -> ArrayPtr {
-    ArrayPtr(a.add(8))
-}
-
-macro_rules! fixed_leaf {
-    ($E:ident, $NE:ident, $m:ident, $V:ident, $OV:ident, $n:literal) => {
-        impl Bpt for $E {
-            const KIND: Kind = Kind::$NE;
-            unsafe fn get(a: *mut u8, i: usize) -> $V {
-                let r = $m::get(a, i);
-                let mut v = core::mem::MaybeUninit::<$V>::uninit();
-                core::ptr::copy_nonoverlapping((&raw const r).cast::<u8>(), v.as_mut_ptr().cast::<u8>(), $n);
-                v.assume_init()
-            }
-            unsafe fn set(a: *mut u8, i: usize, v: $V) {
-                $m::set(a, i, (&raw const v).cast())
-            }
-            unsafe fn insert(a: *mut u8, i: usize, v: $V) {
-                $m::insert(a, i, (&raw const v).cast())
-            }
-            unsafe fn find_first(a: *mut u8, v: $V, b: usize, e: usize) -> usize {
-                $m::find_first(a, (&raw const v).cast(), b, e)
-            }
-            unsafe fn size(a: *mut u8) -> usize {
-                $m::size(a)
-            }
-            unsafe fn clear(a: *mut u8) {
-                array_clear(arr8(a))
-            }
-            unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-                arr8(a).init_from_mem(mem)
-            }
-        }
-    };
-}
-fixed_leaf!(OidE, ObjectIdNull, object_id, Oid, OptOid, 12);
-fixed_leaf!(UuidE, UuidNull, uuid, Uuid, OptUuid, 16);
-
-impl Bpt for OptOidE {
-    const KIND: Kind = Kind::ObjectIdNull;
-    unsafe fn get(a: *mut u8, i: usize) -> OptOid {
-        let r = object_id::null_get(a, i);
-        let mut v = OptOid { v: Oid([0; 12]), engaged: false };
-        core::ptr::copy_nonoverlapping((&raw const r).cast::<u8>(), (&raw mut v).cast::<u8>(), 13);
-        v
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptOid) {
-        object_id::null_set(a, i, (&raw const v).cast())
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptOid) {
-        object_id::null_insert(a, i, (&raw const v).cast())
-    }
-    unsafe fn find_first(a: *mut u8, v: OptOid, b: usize, e: usize) -> usize {
-        object_id::null_find_first(a, (&raw const v).cast(), b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        object_id::size(a)
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(arr8(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        arr8(a).init_from_mem(mem)
-    }
-}
-
-impl Bpt for OptUuidE {
-    const KIND: Kind = Kind::UuidNull;
-    unsafe fn get(a: *mut u8, i: usize) -> OptUuid {
-        let mut v = OptUuid { v: Uuid([0; 16]), engaged: false };
-        uuid::null_get((&raw mut v).cast(), a, i);
-        v
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptUuid) {
-        uuid::null_set(a, i, (&raw const v).cast())
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptUuid) {
-        uuid::null_insert(a, i, (&raw const v).cast())
-    }
-    unsafe fn find_first(a: *mut u8, v: OptUuid, b: usize, e: usize) -> usize {
-        uuid::null_find_first(a, (&raw const v).cast(), b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        uuid::size(a)
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(arr8(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        arr8(a).init_from_mem(mem)
-    }
-}
-
-impl Bpt for Dec {
-    const KIND: Kind = Kind::Decimal;
-    unsafe fn get(a: *mut u8, i: usize) -> Decimal128 {
-        crate::array_decimal128::get(a, i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: Decimal128) {
-        crate::array_decimal128::set(a, i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: Decimal128) {
-        crate::array_decimal128::insert(a, i, v)
-    }
-    unsafe fn find_first(a: *mut u8, v: Decimal128, b: usize, e: usize) -> usize {
-        crate::array_decimal128::find_first(a, v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        arr8(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(arr8(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        arr8(a).init_from_mem(mem)
-    }
-}
-
-/// `ArrayTypedLink`: two slots per element, `(table_key + 1) & 0x7fffffff`
-/// and `obj_key + 1`.
-#[inline]
-fn tl_tk(v: &Link) -> i64 {
-    ((v.table as i64) + 1) & 0x7FFF_FFFF
-}
-
-/// `ObjLink ArrayTypedLink::get(size_t ndx) const` (header-inline; also
-/// emitted out of line). `this` is the `ArrayTypedLink` (payload vptr first).
-#[export_name = "_ZNK5realm14ArrayTypedLink3getEm"]
-pub(crate) unsafe extern "C" fn array_typed_link_get(this: *const u8, ndx: usize) -> Link {
-    let arr = arr8(this.cast_mut());
-    let n = ndx << 1;
-    let tk = ((arr.get(n) - 1) as u32) & 0x7FFF_FFFF;
-    Link::new(arr.get(n + 1) - 1, tk)
-}
-
-impl Bpt for LinkE {
-    const KIND: Kind = Kind::TypedLink;
-    unsafe fn get(a: *mut u8, i: usize) -> Link {
-        array_typed_link_get(a, i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: Link) {
-        let arr = arr8(a);
-        let n = i << 1;
-        arr.set(n, tl_tk(&v));
-        arr.set(n + 1, v.key + 1);
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: Link) {
-        let arr = arr8(a);
-        let n = i << 1;
-        arr.insert(n, tl_tk(&v));
-        arr.insert(n + 1, v.key + 1);
-    }
-    unsafe fn find_first(a: *mut u8, v: Link, b: usize, e: usize) -> usize {
-        let arr = arr8(a);
-        let tk = tl_tk(&v);
-        let mut ndx = b.wrapping_mul(2);
-        let end = e.wrapping_mul(2);
-        loop {
-            ndx = arr.find_first(tk, ndx, end);
-            if ndx == NPOS {
-                return NPOS;
-            }
-            if ndx & 1 == 0 && arr.get(ndx + 1) - 1 == v.key {
-                return ndx / 2;
-            }
-            ndx += 1;
-        }
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        arr8(a).size() >> 1
-    }
-    unsafe fn clear(a: *mut u8) {
-        array_clear(arr8(a))
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        arr8(a).init_from_mem(mem)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ArrayString, ArrayBinary, ArrayMixed
-// ---------------------------------------------------------------------------
-
-impl Bpt for StrE {
-    const KIND: Kind = Kind::String;
-    unsafe fn swap(this: *mut u8, a: usize, b: usize) {
-        swap::swap_bytes::<Self>(this, a, b)
-    }
-    unsafe fn get(a: *mut u8, i: usize) -> Str {
-        core::mem::transmute(crate::array_string::get(a, i))
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: Str) {
-        crate::array_string::set(a, i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: Str) {
-        crate::array_string::insert(a, i, v)
-    }
-    unsafe fn find_first(a: *mut u8, v: Str, b: usize, e: usize) -> usize {
-        crate::array_string::find_first(a, v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        crate::array_string::size(a)
-    }
-    unsafe fn clear(a: *mut u8) {
-        crate::array_string::clear(a)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        crate::array_string::init_from_mem(a, mem)
-    }
-    unsafe fn verify(a: *mut u8) {
-        crate::array_string::verify(a)
-    }
-}
-
-impl Bpt for BinE {
-    const KIND: Kind = Kind::Binary;
-    unsafe fn swap(this: *mut u8, a: usize, b: usize) {
-        swap::swap_bytes::<Self>(this, a, b)
-    }
-    unsafe fn get(a: *mut u8, i: usize) -> Str {
-        core::mem::transmute(crate::array_binary::get(a, i))
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: Str) {
-        crate::array_binary::set(a, i, BinaryData { data: v.data, size: v.size })
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: Str) {
-        crate::array_binary::insert(a, i, BinaryData { data: v.data, size: v.size })
-    }
-    unsafe fn find_first(a: *mut u8, v: Str, b: usize, e: usize) -> usize {
-        crate::array_binary::find_first(a, BinaryData { data: v.data, size: v.size }, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        crate::array_binary::size(a)
-    }
-    unsafe fn clear(a: *mut u8) {
-        crate::array_binary::clear(a)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        crate::array_binary::init_from_mem(a, mem)
-    }
-    unsafe fn verify(a: *mut u8) {
-        crate::array_binary::verify(a)
-    }
-}
-
-impl Bpt for MixE {
-    const KIND: Kind = Kind::Mixed;
-    unsafe fn swap(this: *mut u8, a: usize, b: usize) {
-        swap::swap_mixed(this, a, b)
-    }
-    unsafe fn get(a: *mut u8, i: usize) -> M {
-        let mut m = core::mem::MaybeUninit::<M>::uninit();
-        crate::array_mixed::get(m.as_mut_ptr().cast(), a, i);
-        m.assume_init()
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: M) {
-        crate::array_mixed::set(a, i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: M) {
-        crate::array_mixed::insert(a, i, v)
-    }
-    unsafe fn find_first(a: *mut u8, v: M, b: usize, e: usize) -> usize {
-        crate::array_mixed::find_first(a, v, b, e)
-    }
-    /// `ArrayMixed::size()`: `m_composite.size()`.
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a.add(L::ArrayMixed_m_composite)).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        crate::array_mixed::clear(a)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        crate::array_mixed::init_from_mem(a, mem)
-    }
-    unsafe fn verify(a: *mut u8) {
-        crate::array_mixed::verify(a)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The tree and leaf members
-// ---------------------------------------------------------------------------
-
-/// `BPlusTree<T>::~BPlusTree()`: `m_leaf_cache`'s destructor has no effect
-/// (the leaf arrays' destructors are empty), then `~BPlusTreeBase()`.
-pub(crate) unsafe fn tree_d1(this: *mut u8) {
-    base_d2(TreeRef::from_ptr(this))
-}
-pub(crate) unsafe fn tree_d0<E: Bpt>(this: *mut u8) {
-    base_d2(TreeRef::from_ptr(this));
-    operator_delete(this, E::TREE_SIZE)
-}
-pub(crate) unsafe fn leaf_d0<E: Bpt>(node: *mut u8) {
-    operator_delete(node, E::NODE_SIZE)
-}
-
-/// `LeafNode::init_from_ref(ref)` → `LeafArray::init_from_ref(ref)`
-pub(crate) unsafe fn leaf_init_from_ref<E: Bpt>(node: *mut u8, r: usize) {
-    E::leaf(node.add(ARR)).init_from_ref(r)
-}
-pub(crate) unsafe fn leaf_get_ref<E: Bpt>(node: *mut u8) -> usize {
-    E::leaf(node.add(ARR)).get_ref()
-}
-pub(crate) unsafe fn leaf_set_parent<E: Bpt>(node: *mut u8, p: *mut u8, n: usize) {
-    E::leaf(node.add(ARR)).set_parent(p, n)
-}
-pub(crate) unsafe fn leaf_update_parent<E: Bpt>(node: *mut u8) {
-    E::leaf(node.add(ARR)).update_parent()
-}
-pub(crate) unsafe fn leaf_size<E: Bpt>(node: *mut u8) -> usize {
-    E::size(node.add(ARR))
-}
-/// `LeafNode::move(new_node, ndx, int64_t)` → `LeafArray::move(*dst, ndx)`
-pub(crate) unsafe fn leaf_move<E: Bpt>(node: *mut u8, new_node: *mut u8, ndx: usize) {
-    E::leaf(node.add(ARR)).move_to(E::leaf(new_node.add(ARR)), ndx)
-}
-pub(crate) unsafe fn leaf_verify<E: Bpt>(node: *mut u8) {
-    E::verify(node.add(ARR))
-}
-
-/// `BPlusTreeLeaf* cache_leaf(MemRef mem)`
-pub(crate) unsafe fn cache_leaf<E: Bpt>(this: *mut u8, mem: MemRef) -> *mut u8 {
-    E::init_from_mem(this.add(CACHE + ARR), mem);
-    this.add(CACHE)
-}
-
-/// `std::make_unique<LeafNode>(this)`; the storage is freed if the
-/// allocator check throws (the constructor itself does not).
-unsafe fn new_leaf<E: Bpt>(this: *mut u8) -> *mut u8 {
-    let n = operator_new(E::NODE_SIZE);
-    let alloc: *mut u8 = rd(this, B_ALLOC);
-    construct_leaf::<E>(n, this, alloc);
-    n
-}
-
-/// Deletes a half-built leaf through its virtual destructor on unwind
-/// (`std::unique_ptr<BPlusTreeLeaf>`'s destructor).
-struct LeafGuard(*mut u8);
-impl Drop for LeafGuard {
-    fn drop(&mut self) {
-        unsafe { n_delete(self.0) }
-    }
-}
-
-/// `std::unique_ptr<BPlusTreeLeaf> create_leaf_node()` (sret)
-pub(crate) unsafe fn create_leaf_node<E: Bpt>(ret: *mut *mut u8, this: *mut u8) -> *mut *mut u8 {
-    let n = new_leaf::<E>(this);
-    let g = LeafGuard(n);
-    E::leaf(n.add(ARR)).create();
-    core::mem::forget(g);
-    *ret = n;
-    ret
-}
-
-/// `std::unique_ptr<BPlusTreeLeaf> init_leaf_node(ref_type ref)` (sret)
-pub(crate) unsafe fn init_leaf_node<E: Bpt>(ret: *mut *mut u8, this: *mut u8, r: usize) -> *mut *mut u8 {
-    let n = new_leaf::<E>(this);
-    leaf_init_from_ref::<E>(n, r);
-    *ret = n;
-    ret
-}
-
-/// `void replace_root(std::unique_ptr<BPlusTreeNode> new_root)`
-pub(crate) unsafe fn replace_root(this: *mut u8, new_root: *mut *mut u8) {
-    base_replace_root(TreeRef::from_ptr(this), &mut *new_root.cast())
-}
-
-// The lambdas, as their `FunctionRef` trampolines.
-
-/// `insert`'s `[value](node, ndx) { leaf->LeafArray::insert(ndx, value); return leaf->size(); }`
-pub(crate) unsafe extern "C-unwind" fn insert_fun<E: Bpt>(obj: *mut u8, node: *mut u8, ndx: usize) -> usize {
-    let a = node.add(ARR);
-    E::insert(a, ndx, (obj as *const E::V).read());
-    E::size(a)
-}
-/// `erase`'s `[](node, ndx) { leaf->LeafArray::erase(ndx); return leaf->size(); }`
-pub(crate) unsafe extern "C-unwind" fn erase_fun<E: Bpt>(_obj: *mut u8, node: *mut u8, ndx: usize) -> usize {
-    let a = node.add(ARR);
-    E::erase(a, ndx);
-    E::size(a)
-}
-/// `get_uncached`'s `[&value](node, ndx) { value = leaf->get(ndx); }`
-pub(crate) unsafe extern "C-unwind" fn get_fun<E: Bpt>(obj: *mut u8, node: *mut u8, ndx: usize) {
-    let out: *mut E::V = rd(obj, 0);
-    out.write(E::get(node.add(ARR), ndx));
-}
-/// `set`'s `[value](node, ndx) { leaf->set(ndx, value); }`
-pub(crate) unsafe extern "C-unwind" fn set_fun<E: Bpt>(obj: *mut u8, node: *mut u8, ndx: usize) {
-    E::set(node.add(ARR), ndx, (obj as *const E::V).read());
-}
-/// `find_first`'s `[&result, value](node, offset)`: the value is the second
-/// capture, at 8.
-pub(crate) unsafe extern "C-unwind" fn find_fun<E: Bpt>(obj: *mut u8, node: *mut u8, offset: usize) -> i32 {
-    let a = node.add(ARR);
-    let sz = E::size(a);
-    let i = E::find_first(a, (obj.add(8) as *const E::V).read(), 0, sz);
-    if i < sz {
-        let result: *mut usize = rd(obj, 0);
-        *result = i + offset;
-        return STOP;
-    }
-    ADVANCE
-}
-
-/// Inserts `value` at `n` (`BPlusTree<T>::insert`, inline at its callers).
-pub(crate) unsafe fn insert<E: Bpt>(this: *mut u8, n: usize, value: E::V) {
-    let mut v = value;
-    base_bptree_insert(TreeRef::from_ptr(this), n, NodeFn::from_raw((&raw mut v).cast(), insert_fun::<E> as *const u8));
-    wr(this, B_SIZE, rd::<usize>(this, B_SIZE) + 1);
-}
-/// `void erase(size_t n) override`
-pub(crate) unsafe fn erase<E: Bpt>(this: *mut u8, n: usize) {
-    // The lambda has no captures; `FunctionRef` points at the closure object.
-    let mut closure = 0u8;
-    base_bptree_erase(TreeRef::from_ptr(this), n, NodeFn::from_raw(&raw mut closure, erase_fun::<E> as *const u8));
-    wr(this, B_SIZE, rd::<usize>(this, B_SIZE) - 1);
-}
-/// `T get_uncached(size_t n) const`
-pub(crate) unsafe fn get_uncached<E: Bpt>(this: *mut u8, n: usize) -> E::V {
-    let mut value = core::mem::MaybeUninit::<E::V>::uninit();
-    let mut closure: *mut E::V = value.as_mut_ptr();
-    TreeRef::from_ptr(this).access(n, NodeFn::from_raw((&raw mut closure).cast(), get_fun::<E> as *const u8));
-    value.assume_init()
-}
-/// `T get(size_t n) const` (inline): the cached leaf, else `get_uncached`.
-pub(crate) unsafe fn get<E: Bpt>(this: *mut u8, n: usize) -> E::V {
-    let b: usize = rd(this, B_BEGIN);
-    let e: usize = rd(this, B_END);
-    if b <= n && n < e {
-        E::get(this.add(CACHE + ARR), n - b)
-    } else {
-        get_uncached::<E>(this, n)
-    }
-}
-/// `void set(size_t n, T value)`
-pub(crate) unsafe fn set<E: Bpt>(this: *mut u8, n: usize, value: E::V) {
-    let mut v = value;
-    TreeRef::from_ptr(this).access(n, NodeFn::from_raw((&raw mut v).cast(), set_fun::<E> as *const u8));
-}
-/// `size_t find_first(T value) const noexcept`
-pub(crate) unsafe fn find_first<E: Bpt>(this: *mut u8, value: E::V) -> usize {
-    #[repr(C)]
-    struct Closure<V> {
-        result: *mut usize,
-        value: V,
-    }
-    let mut result = NPOS;
-    let mut c = Closure { result: &raw mut result, value };
-    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), find_fun::<E> as *const u8));
-    result
-}
-
-/// `void clear() override`
-pub(crate) unsafe fn clear<E: Bpt>(this: *mut u8) {
-    let root: *mut u8 = rd(this, B_ROOT);
-    if n_is_leaf(root) {
-        E::clear(root.add(ARR));
-    } else {
-        base_destroy(TreeRef::from_ptr(this));
-        base_create(TreeRef::from_ptr(this));
-        let parent: *mut u8 = rd(this, B_PARENT);
-        if !parent.is_null() {
-            let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) = core::mem::transmute(vfn(parent, V_UPDATE_CHILD_REF));
-            let r = n_get_ref(rd(this, B_ROOT));
-            f(parent, rd(this, B_NDX), r);
-        }
-    }
-    wr::<usize>(this, B_SIZE, 0);
-}
-
-/// `void swap(size_t ndx1, size_t ndx2) override` for the trivially copyable
-/// element types.
-pub(crate) unsafe fn swap_plain<E: Bpt>(this: *mut u8, a: usize, b: usize) {
-    let tmp = get::<E>(this, a);
-    set::<E>(this, a, get::<E>(this, b));
-    set::<E>(this, b, tmp);
-}
-
-const _: () = assert!(core::mem::size_of::<Link>() == 16 && L::ObjLink_m_table_key == 8);
-
-/// `tree.traverse(func)` with a leaf loop: `f(value, index)` for every value,
-/// leaf by leaf (the aggregate helpers' lambdas in bplustree.hpp).
-pub(crate) unsafe fn for_each<E: Bpt>(this: *mut u8, f: &mut dyn FnMut(E::V, usize)) {
-    #[repr(C)]
-    struct Cap<'a, V> {
-        f: &'a mut dyn FnMut(V, usize),
-    }
-    unsafe extern "C-unwind" fn cb<E: Bpt>(obj: *mut u8, node: *mut u8, offset: usize) -> i32 {
-        let c = &mut *(obj as *mut Cap<'_, E::V>);
-        let a = node.add(ARR);
-        let sz = E::size(a);
-        for i in 0..sz {
-            (c.f)(E::get(a, i), i + offset);
-        }
-        ADVANCE
-    }
-    let mut c = Cap::<E::V> { f };
-    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), cb::<E> as *const u8));
-}
-
-/// `BPlusTree<T>::for_all(func)`: `func` returns `false` to stop.
-pub(crate) unsafe fn for_all<E: Bpt>(this: *mut u8, f: &mut dyn FnMut(E::V) -> bool) {
-    #[repr(C)]
-    struct Cap<'a, V> {
-        f: &'a mut dyn FnMut(V) -> bool,
-    }
-    unsafe extern "C-unwind" fn cb<E: Bpt>(obj: *mut u8, node: *mut u8, _offset: usize) -> i32 {
-        let c = &mut *(obj as *mut Cap<'_, E::V>);
-        let a = node.add(ARR);
-        let sz = E::size(a);
-        for i in 0..sz {
-            if !(c.f)(E::get(a, i)) {
-                return STOP;
-            }
-        }
-        ADVANCE
-    }
-    let mut c = Cap::<E::V> { f };
-    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), cb::<E> as *const u8));
 }

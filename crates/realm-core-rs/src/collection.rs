@@ -16,6 +16,8 @@
 pub use crate::types::Mixed;
 pub use crate::types::Mixed as MixedV;
 use crate::bplustree::TreeRef;
+use crate::bpt::Tree;
+use crate::lst::key::KeyE;
 use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{stack_array, ArrayPtr};
@@ -97,8 +99,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZNK5realm9BPlusTreeINS_6ObjKeyEE12get_uncachedEm"]
-    fn bptree_objkey_get_uncached(tree: *const u8, n: usize) -> i64;
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_get_property_name(this: *const u8) -> StringData;
     #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
@@ -392,17 +392,6 @@ pub unsafe extern "C-unwind" fn update_unresolved(vec: *mut u8, tree: *const u8)
     }
 }
 
-/// Inline `BPlusTree<ObjKey>::get(n)`: the cached leaf if it covers `n`.
-unsafe fn objkey_tree_get(tree: *const u8, n: usize) -> i64 {
-    let b = *fld::<usize>(tree, L::BPlusTreeBase_m_cached_leaf_begin);
-    let e = *fld::<usize>(tree, L::BPlusTreeBase_m_cached_leaf_end);
-    if b <= n && n < e {
-        let leaf = ArrayPtr((tree as *mut u8).add(L::BPlusTreeObjKey_m_leaf_cache + L::BPlusTreeObjKey_LeafNode_ARRAY_BASE));
-        return objkey_leaf_get(leaf, n - b);
-    }
-    bptree_objkey_get_uncached(tree, n)
-}
-
 /// `void _impl::check_for_last_unresolved(BPlusTree<ObjKey>*)`
 #[export_name = "_ZN5realm5_impl25check_for_last_unresolvedEPNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
@@ -411,7 +400,7 @@ pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
     }
     let sz = *fld::<usize>(tree, L::BPlusTreeBase_m_size);
     for n in 0..sz {
-        if is_unresolved(objkey_tree_get(tree, n)) {
+        if is_unresolved(Tree::<KeyE>::from_ptr(tree).get(n)) {
             return;
         }
     }

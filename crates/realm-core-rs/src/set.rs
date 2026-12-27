@@ -25,7 +25,7 @@ use crate::cxx::{operator_new, PendingException};
 use crate::to_string::{ostream_insert, Ostream};
 use core::mem::MaybeUninit;
 use crate::collection::check_for_last_unresolved;
-use crate::lst::key::insert_trampoline as insert_fun_objkey;
+use crate::lst::key::KeyE;
 use crate::table::columns::{
     get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
 };
@@ -35,12 +35,12 @@ use crate::table::objects::{
 use crate::table_ref::{table_ref_arrow, table_ref_deref};
 pub(crate) use crate::to_json::mixed_to_json;
 pub use crate::types::TableRef;
-use crate::bplustree::{NodeFn, TreeRef};
+use crate::bplustree::TreeRef;
 use crate::collection::out_of_bounds;
 use crate::table::columns::get_opposite_table_key as table_get_opposite_table_key;
-use crate::array_mixed::get as array_mixed_get;
 use crate::mixed::compare as mixed_compare;
-use crate::bpt::array_typed_link_get;
+use crate::bpt::Tree;
+use crate::collection_parent::elem::{LinkE, MixE};
 use crate::group::validate as group_validate;
 use crate::obj::get_target_table as obj_get_target_table;
 use crate::obj::backlinks::{
@@ -73,8 +73,6 @@ pub struct InsertResult {
 }
 
 
-type InsertFun = unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> usize;
-
 #[allow(clashing_extern_declarations)] // Mixed::to_json is also bound by dictionary/json.rs
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -102,15 +100,6 @@ extern "C-unwind" {
     fn set_objkey_get(this: *const u8, ndx: usize) -> i64;
     #[link_name = "_ZNK5realm6LnkSet7get_keyEm"]
     fn lnkset_get_key(this: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
-    fn bptree_mixed_get_uncached(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
-    #[link_name = "_ZNK5realm9BPlusTreeINS_7ObjLinkEE12get_uncachedEm"]
-    fn bptree_objlink_get_uncached(this: *const u8, ndx: usize) -> ObjLink;
-    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_7ObjLinkEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
-    fn insert_fun_objlink(obj: *mut u8, node: *mut u8, ndx: usize) -> usize;
-    #[link_name = "_ZZN5realm4util11FunctionRefIFmPNS_13BPlusTreeNodeEmEEC4IRZNS_9BPlusTreeINS_5MixedEE6insertEmS8_EUlS3_mE_EEOT_ENUlPvS3_mE_4_FUNESE_S3_m"]
-    fn insert_fun_mixed(obj: *mut u8, node: *mut u8, ndx: usize) -> usize;
-
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(what: *const u8) -> !;
 }
@@ -195,37 +184,6 @@ unsafe fn tree_swap(tree: *mut u8, a: usize, b: usize) {
     f(tree, a, b)
 }
 
-/// The inline `BPlusTree<T>::insert(n, value)`: `bptree_insert` with the
-/// header's lambda (which holds a copy of `value`), then `m_size++`.
-unsafe fn tree_insert<T: Copy>(tree: *mut u8, n: usize, value: T, fun: InsertFun) {
-    let mut lambda = value;
-    TreeRef::from_ptr(tree).insert_with(n, NodeFn::from_raw((&raw mut lambda).cast(), fun as *const u8));
-}
-
-/// `BPlusTree<T>::get(n)`: the cached leaf if `n` is inside it, otherwise
-/// `get_uncached` (which re-caches).
-unsafe fn mixed_tree_get(tree: *const u8, n: usize) -> Mixed {
-    let begin: usize = rd(tree, L::BPlusTreeBase_m_cached_leaf_begin);
-    let mut out = MaybeUninit::<Mixed>::uninit();
-    if n >= begin && n < rd::<usize>(tree, L::BPlusTreeBase_m_cached_leaf_end) {
-        let leaf = tree.add(L::BPlusTreeMixed_m_leaf_cache + L::BPlusTreeMixed_LeafNode_ARRAY_BASE);
-        array_mixed_get(out.as_mut_ptr(), leaf, n - begin);
-    } else {
-        bptree_mixed_get_uncached(out.as_mut_ptr(), tree, n);
-    }
-    out.assume_init()
-}
-
-unsafe fn objlink_tree_get(tree: *const u8, n: usize) -> ObjLink {
-    let begin: usize = rd(tree, L::BPlusTreeBase_m_cached_leaf_begin);
-    if n >= begin && n < rd::<usize>(tree, L::BPlusTreeBase_m_cached_leaf_end) {
-        let leaf = tree.add(L::BPlusTreeObjLink_m_leaf_cache + L::BPlusTreeObjLink_LeafNode_ARRAY_BASE);
-        array_typed_link_get(leaf, n - begin)
-    } else {
-        bptree_objlink_get_uncached(tree, n)
-    }
-}
-
 const GET_MSG: &[u8] = b"get()\0";
 
 /// The inline `Set<T>::get(ndx)`: `size()` (through `update_if_needed`), the
@@ -239,12 +197,12 @@ unsafe fn checked_index(this: *const u8, ndx: usize, update: unsafe extern "C-un
 
 pub(crate) unsafe fn set_mixed_get(this: *const u8, ndx: usize) -> Mixed {
     checked_index(this, ndx, set_mixed_update_if_needed);
-    mixed_tree_get(m_tree(this), ndx)
+    Tree::<MixE>::from_ptr(m_tree(this)).get(ndx)
 }
 
 unsafe fn set_objlink_get(this: *const u8, ndx: usize) -> ObjLink {
     checked_index(this, ndx, set_objlink_update_if_needed);
-    objlink_tree_get(m_tree(this), ndx)
+    Tree::<LinkE>::from_ptr(m_tree(this)).get(ndx)
 }
 
 /// `Set<T>::size()`: `update() ? m_tree->size() : 0`.
@@ -300,7 +258,7 @@ pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, targ
     let target_table_key = table_get_opposite_table_key(Table::from_ptr(origin_table), col as i64);
     obj_set_backlink(parent_obj(this).cast(), col as i64, ObjLink::new(target_key, target_table_key));
     let tree = m_tree(this);
-    tree_insert(tree, ndx, target_key, insert_fun_objkey);
+    Tree::<KeyE>::from_ptr(tree).insert(ndx, target_key);
     if target_key < -1 {
         TreeRef::from_ptr(tree).set_context_flag(true);
     }
@@ -347,7 +305,7 @@ pub unsafe extern "C" fn objkey_migrate(_this: *mut u8) {}
 #[export_name = "_ZN5realm3SetINS_7ObjLinkEE9do_insertEmS1_"]
 pub unsafe extern "C-unwind" fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
     obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
-    tree_insert(m_tree(this), ndx, target_link, insert_fun_objlink);
+    Tree::<LinkE>::from_ptr(m_tree(this)).insert(ndx, target_link);
 }
 
 /// `void Set<ObjLink>::do_erase(size_t)`
@@ -373,7 +331,7 @@ pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value
         group_validate(table_get_parent_group(Table::from_ptr(table_unchecked(this))), target_link);
         obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
     }
-    tree_insert(m_tree(this), ndx, value, insert_fun_mixed);
+    Tree::<MixE>::from_ptr(m_tree(this)).insert(ndx, value);
 }
 
 /// `void Set<Mixed>::do_erase(size_t)`
@@ -411,7 +369,7 @@ pub unsafe extern "C-unwind" fn mixed_migrate(this: *mut u8) {
     let my_tree = m_tree(this);
     let mut n = 0;
     while n < size(this) {
-        if mixed_tree_get(my_tree, n).is_type(L::DataType_Binary) {
+        if Tree::<MixE>::from_ptr(my_tree).get(n).is_type(L::DataType_Binary) {
             first_binary = n;
             break;
         }
@@ -419,8 +377,8 @@ pub unsafe extern "C-unwind" fn mixed_migrate(this: *mut u8) {
     }
     let mut n = first_binary;
     while n < size(this) {
-        if mixed_tree_get(my_tree, n).is_type(L::DataType_String) {
-            tree_insert(my_tree, first_binary, Mixed::NULL, insert_fun_mixed);
+        if Tree::<MixE>::from_ptr(my_tree).get(n).is_type(L::DataType_String) {
+            Tree::<MixE>::from_ptr(my_tree).insert(first_binary, Mixed::NULL);
             tree_swap(my_tree, n + 1, first_binary);
             tree_erase(my_tree, n + 1);
             first_binary += 1;

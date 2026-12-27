@@ -11,7 +11,8 @@ use crate::table::Table;
 use super::*;
 use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
 use crate::dictionary::tree;
-use crate::lst::key::get as bptree_objkey_get;
+use crate::bpt::Tree;
+use crate::lst::key::KeyE;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 
 const LT_TARGET_KEYS: usize = L::LinksToNodeBase_m_target_keys;
@@ -242,7 +243,7 @@ pub unsafe extern "C-unwind" fn links_to_node_not_equal_find_first_local(this: *
                     bptree_init_from_ref(TreeRef::from_ptr(links), r);
                     let sz = rd::<usize>(links, L::BPlusTreeBase_m_size);
                     for j in 0..sz {
-                        if bptree_objkey_get(links, j) != key {
+                        if Tree::<KeyE>::from_ptr(links).get(j) != key {
                             return i;
                         }
                     }

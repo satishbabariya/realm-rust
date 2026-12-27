@@ -26,6 +26,7 @@ use super::collection::{
 use super::object::{sp_copy, sp_destroy};
 use crate::abi::layout as L;
 use crate::abi_narrow::Narrow;
+use crate::bpt::Tree;
 use crate::collection_parent::elem::{
     BinE, Bool, Dec, Elem, MixE, OidE, OptBoolE, OptF32E, OptF64E, OptI64E, OptOidE, OptUuidE, StrE, TsE, UuidE, F32,
     F64, I64,
@@ -198,7 +199,7 @@ pub(super) unsafe fn ls_get(ls: *mut u8, ndx: usize) -> i64 {
         throw_get_out_of_bounds(ls, ndx, sz);
     }
     let tree = crate::set::m_tree(ls_set(ls));
-    crate::bpt::get::<KeyE>(tree, virtual2real(ls_unres(ls), ndx))
+    Tree::<KeyE>::from_ptr(tree).get(virtual2real(ls_unres(ls), ndx))
 }
 
 /// `size_t LnkSet::find(ObjKey value) const`

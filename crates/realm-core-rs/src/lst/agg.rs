@@ -9,9 +9,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cmp::Ordering;
+
 use crate::abi::decimal::Decimal128;
-use crate::bpt::{self, Bpt};
-use crate::collection_parent::elem::{Agg, SumKind, MT_INT};
+use crate::bpt::{Bpt, Tree};
+use crate::collection_parent::elem::{Agg, SumKind};
 use crate::collection_parent::{OptM, M};
 use crate::decimal128;
 use crate::libstdcxx::StdVec;
@@ -41,13 +43,14 @@ unsafe fn bptree_min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usize>,
         set_out(&mut ret_ndx, usize::MAX);
         return None;
     }
+    let order = if max { Ordering::Greater } else { Ordering::Less };
     let mut best: Option<Agg> = None;
-    let mut visit = |value, ndx| {
+    let visit = |value, ndx| {
         let Some(value) = E::agg(&value) else { return };
         let better = match &best {
             None => true,
-            Some(best) if max => value.greater(best),
-            Some(best) => value.less(best),
+            // SAFETY: the data of both is in the tree, which does not change.
+            Some(best) => unsafe { value.compare(best) == Some(order) },
         };
         if better {
             best = Some(value);
@@ -55,7 +58,7 @@ unsafe fn bptree_min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usize>,
         }
     };
     // SAFETY: same contract.
-    unsafe { bpt::for_each::<E>(tree, &mut visit) }; // Throws
+    unsafe { Tree::<E>::from_ptr(tree).for_each(visit) }; // Throws
     best
 }
 
@@ -118,20 +121,20 @@ impl Total {
 
     fn to_mixed(&self) -> M {
         match self {
-            Total::Int(sum) => M::with(MT_INT, *sum),
-            Total::Double(sum) => M::double(*sum),
-            Total::Decimal(sum) => M::dec(*sum),
+            Total::Int(sum) => M::from_int(*sum),
+            Total::Double(sum) => Agg::D(*sum).to_mixed(),
+            Total::Decimal(sum) => Agg::Dec(*sum).to_mixed(),
         }
     }
 
     /// The sum divided by `count`, or zero.
     fn average(&self, count: usize) -> M {
         match self {
-            Total::Int(_) | Total::Double(_) if count == 0 => M::double(0.0),
-            Total::Int(sum) => M::double(*sum as f64 / count as f64),
-            Total::Double(sum) => M::double(*sum / count as f64),
-            Total::Decimal(_) if count == 0 => M::dec(Decimal128::new()),
-            Total::Decimal(sum) => M::dec(decimal128::div_usize(sum, count)),
+            Total::Int(_) | Total::Double(_) if count == 0 => Agg::D(0.0).to_mixed(),
+            Total::Int(sum) => Agg::D(*sum as f64 / count as f64).to_mixed(),
+            Total::Double(sum) => Agg::D(*sum / count as f64).to_mixed(),
+            Total::Decimal(_) if count == 0 => Agg::Dec(Decimal128::new()).to_mixed(),
+            Total::Decimal(sum) => Agg::Dec(decimal128::div_usize(sum, count)).to_mixed(),
         }
     }
 }
@@ -143,7 +146,7 @@ impl Total {
 unsafe fn bptree_sum<E: Bpt>(tree: *mut u8, kind: SumKind) -> (Total, usize) {
     let mut total = Total::zero(kind);
     let mut count = 0;
-    let mut visit = |value, _| {
+    let visit = |value, _| {
         let counts = if kind == SumKind::Mixed {
             total.add_mixed(&E::to_mixed(value))
         } else {
@@ -152,7 +155,7 @@ unsafe fn bptree_sum<E: Bpt>(tree: *mut u8, kind: SumKind) -> (Total, usize) {
         count += usize::from(counts);
     };
     // SAFETY: same contract.
-    unsafe { bpt::for_each::<E>(tree, &mut visit) }; // Throws
+    unsafe { Tree::<E>::from_ptr(tree).for_each(visit) }; // Throws
     (total, count)
 }
 

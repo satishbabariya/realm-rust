@@ -308,6 +308,16 @@ pub unsafe fn create_static(
 }
 
 impl Array {
+    /// Makes this the base of an object of a derived class, as its constructor does.
+    ///
+    /// # Safety
+    /// The pointers must be the address points for `Node` and `ArrayParent` in the vtable of a class
+    /// that is derived from the one of this array, and that this is a base of.
+    pub(crate) unsafe fn set_vptrs(&mut self, node: *const u8, parent: *const u8) {
+        self.vptr = node;
+        self.parent_vptr = parent;
+    }
+
     /// `Array(alloc)`: not attached.
     ///
     /// # Safety

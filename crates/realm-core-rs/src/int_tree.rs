@@ -11,7 +11,7 @@ use core::mem::{offset_of, MaybeUninit};
 use crate::abi::array::{construct_array_at, ArrayCell, LocalArray};
 use crate::abi::layout as L;
 use crate::bplustree::{base_create, base_destroy, base_init_from_ref, Node, TreeBase, TreeRef};
-use crate::bpt;
+use crate::bpt::{self, Tree};
 use crate::collection_parent::elem::I64;
 
 const REALM_MAX_BPNODE_SIZE: usize = 1000;
@@ -195,14 +195,14 @@ impl BTree {
     /// Needs an attached tree with more than `n` elements.
     pub(crate) unsafe fn get(&self, n: usize) -> i64 {
         // SAFETY: same contract.
-        unsafe { bpt::get::<I64>(self.raw(), n) }
+        unsafe { Tree::<I64>::from_ptr(self.raw()).get(n) }
     }
 
     /// # Safety
     /// Needs an attached tree with more than `n` elements.
     pub(crate) unsafe fn set(&self, n: usize, value: i64) {
         // SAFETY: same contract.
-        unsafe { bpt::set::<I64>(self.raw(), n, value) } // Throws
+        unsafe { Tree::<I64>::from_ptr(self.raw()).set(n, value) } // Throws
     }
 
     /// Insert `value` at `n`, where `usize::MAX` means the end.
@@ -211,14 +211,14 @@ impl BTree {
     /// Needs an attached tree. Unless `n` is `usize::MAX`, it must be at most the size.
     pub(crate) unsafe fn insert(&self, n: usize, value: i64) {
         // SAFETY: same contract.
-        unsafe { bpt::insert::<I64>(self.raw(), n, value) } // Throws
+        unsafe { Tree::<I64>::from_ptr(self.raw()).insert(n, value) } // Throws
     }
 
     /// # Safety
     /// Needs an attached tree with more than `n` elements.
     pub(crate) unsafe fn erase(&self, n: usize) {
         // SAFETY: same contract.
-        unsafe { bpt::erase::<I64>(self.raw(), n) } // Throws
+        unsafe { Tree::<I64>::from_ptr(self.raw()).erase(n) } // Throws
     }
 
     /// The index of the first `value`.
@@ -227,8 +227,7 @@ impl BTree {
     /// Needs an attached tree.
     pub(crate) unsafe fn find_first(&self, value: i64) -> Option<usize> {
         // SAFETY: same contract.
-        let ndx = unsafe { bpt::find_first::<I64>(self.raw(), value) };
-        (ndx != usize::MAX).then_some(ndx)
+        unsafe { Tree::<I64>::from_ptr(self.raw()).find_first(value) }
     }
 
     /// Call `f` with each value, in order.
@@ -236,12 +235,12 @@ impl BTree {
     /// # Safety
     /// Needs an attached tree, which `f` must not change.
     pub(crate) unsafe fn for_all(&self, mut f: impl FnMut(i64)) {
-        let mut visit = |value| {
+        let visit = |value| {
             f(value);
             true
         };
         // SAFETY: same contract.
-        unsafe { bpt::for_all::<I64>(self.raw(), &mut visit) }
+        unsafe { Tree::<I64>::from_ptr(self.raw()).for_all(visit) }
     }
 
     /// Inline `BPlusTree::split_if_needed`.

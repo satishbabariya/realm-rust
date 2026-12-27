@@ -8,7 +8,7 @@ use crate::table::Table;
 use super::{col_key, get, rd, size, tree, KeyE, M};
 use crate::collection_parent::elem::{LinkE, StrE};
 use crate::abi::layout as L;
-use crate::bpt;
+use crate::bpt::Tree;
 use crate::collection_parent::elem::{Elem, Str};
 use crate::dictionary::{self as dict, ObjLink};
 use crate::types::TableRef;
@@ -78,7 +78,7 @@ fn str_mixed(v: Str) -> M {
 /// is found.
 unsafe fn count_upto_two(this: *const u8, old: &Str) -> usize {
     let mut nb_old = 0usize;
-    bpt::for_all::<StrE>(tree(this), &mut |v| {
+    Tree::<StrE>::from_ptr(tree(this)).for_all(|v| {
         if StrE::eq(&v, old) {
             nb_old += 1;
         }
@@ -95,14 +95,14 @@ pub(crate) unsafe fn string_do_insert(this: *mut u8, ndx: usize, value: Str) {
         let m = str_mixed(value);
         string_index_insert(index.cast(), owner_key(this), &m);
     }
-    bpt::insert::<StrE>(tree(this), ndx, value);
+    Tree::<StrE>::from_ptr(tree(this)).insert(ndx, value);
 }
 
 /// `void Lst<StringData>::do_set(size_t, StringData)`
 pub(crate) unsafe fn string_do_set(this: *mut u8, ndx: usize, value: Str) {
     let index = table_get_string_index(Table::from_ptr(dict::get_table_unchecked(this)), col_key(this));
     if !index.is_null() {
-        let old_value = bpt::get::<StrE>(tree(this), ndx);
+        let old_value = Tree::<StrE>::from_ptr(tree(this)).get(ndx);
         if count_upto_two(this, &old_value) == 1 {
             // Remove last one
             string_index_erase_string(index, owner_key(this), old_value);
@@ -110,19 +110,19 @@ pub(crate) unsafe fn string_do_set(this: *mut u8, ndx: usize, value: Str) {
         let m = str_mixed(value);
         string_index_insert(index.cast(), owner_key(this), &m);
     }
-    bpt::set::<StrE>(tree(this), ndx, value);
+    Tree::<StrE>::from_ptr(tree(this)).set(ndx, value);
 }
 
 /// `void Lst<StringData>::do_remove(size_t)`
 pub(crate) unsafe fn string_do_remove(this: *mut u8, ndx: usize) {
     let index = table_get_string_index(Table::from_ptr(dict::get_table_unchecked(this)), col_key(this));
     if !index.is_null() {
-        let old_value = bpt::get::<StrE>(tree(this), ndx);
+        let old_value = Tree::<StrE>::from_ptr(tree(this)).get(ndx);
         if count_upto_two(this, &old_value) == 1 {
             string_index_erase_string(index, owner_key(this), old_value);
         }
     }
-    bpt::erase::<StrE>(tree(this), ndx);
+    Tree::<StrE>::from_ptr(tree(this)).erase(ndx);
 }
 
 /// `void Lst<StringData>::do_clear()`
@@ -131,7 +131,7 @@ pub(crate) unsafe fn string_do_clear(this: *mut u8) {
     if !index.is_null() {
         string_index_erase_list(index.cast(), owner_key(this), this);
     }
-    bpt::clear::<StrE>(tree(this));
+    Tree::<StrE>::from_ptr(tree(this)).clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +149,7 @@ pub(crate) unsafe fn objkey_do_set(this: *mut u8, ndx: usize, target_key: i64) {
         ObjLink::new(target_key, target_table_key),
         state.ptr(),
     );
-    bpt::set::<KeyE>(tree(this), ndx, target_key);
+    Tree::<KeyE>::from_ptr(tree(this)).set(ndx, target_key);
     if recurse {
         dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
     }
@@ -170,7 +170,7 @@ pub(crate) unsafe fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64
     // set_backlink(col, link) = get_obj().set_backlink(...)
     let o = dict::cp_get_object(dict::parent(this));
     obj_set_backlink(o.cast(), col_key(this), ObjLink::new(target_key, target_table_key));
-    bpt::insert::<KeyE>(tree(this), ndx, target_key);
+    Tree::<KeyE>::from_ptr(tree(this)).insert(ndx, target_key);
     if unresolved(target_key) {
         set_context_flag(this, true);
     }
@@ -184,7 +184,7 @@ pub(crate) unsafe fn objkey_do_remove(this: *mut u8, ndx: usize) {
     let mode = if unresolved(old_key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = CascadeState::new(mode);
     let recurse = dict::remove_backlink(this, ObjLink::new(old_key, target_table_key), state.ptr());
-    bpt::erase::<KeyE>(tree(this), ndx);
+    Tree::<KeyE>::from_ptr(tree(this)).erase(ndx);
     if recurse {
         dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
     }
@@ -203,7 +203,7 @@ pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
         while ndx > 0 {
             ndx -= 1;
             objkey_do_set(this, ndx, -1);
-            bpt::erase::<KeyE>(tree(this), ndx);
+            Tree::<KeyE>::from_ptr(tree(this)).erase(ndx);
         }
         set_context_flag(this, false);
         return;
@@ -213,7 +213,7 @@ pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
     let backlink_col = table_get_opposite_column(Table::from_ptr(origin_table), col_key(this));
     let mut state = CascadeState::new(MODE_STRONG);
     for ndx in 0..sz {
-        let target_key = bpt::get::<KeyE>(tree(this), ndx);
+        let target_key = Tree::<KeyE>::from_ptr(tree(this)).get(ndx);
         let mut target_obj = crate::obj::table_get_object(table_ref_arrow((&raw const target_table).cast()), target_key);
         obj_remove_one_backlink(&mut target_obj, backlink_col, owner_key(this));
         // state.m_to_be_deleted.emplace_back(target_table_key, target_key)
@@ -223,7 +223,7 @@ pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
         let v = &mut *(state.ptr().add(L::CascadeState_m_to_be_deleted) as *mut crate::cluster::RawVec);
         v.insert_at(16, v.len(16), e.as_ptr());
     }
-    bpt::clear::<KeyE>(tree(this));
+    Tree::<KeyE>::from_ptr(tree(this)).clear();
     set_context_flag(this, false);
     dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
 }
@@ -238,7 +238,7 @@ pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: ObjL
     let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = CascadeState::new(mode);
     let recurse = dict::replace_backlink(this, old_link, target_link, state.ptr());
-    bpt::set::<LinkE>(tree(this), ndx, target_link);
+    Tree::<LinkE>::from_ptr(tree(this)).set(ndx, target_link);
     if recurse {
         dict::table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
@@ -248,7 +248,7 @@ pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: ObjL
 pub(crate) unsafe fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
     let o = dict::cp_get_object(dict::parent(this));
     obj_set_backlink(o.cast(), col_key(this), target_link);
-    bpt::insert::<LinkE>(tree(this), ndx, target_link);
+    Tree::<LinkE>::from_ptr(tree(this)).insert(ndx, target_link);
 }
 
 /// `void Lst<ObjLink>::do_remove(size_t)`
@@ -257,7 +257,7 @@ pub(crate) unsafe fn objlink_do_remove(this: *mut u8, ndx: usize) {
     let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
     let mut state = CascadeState::new(mode);
     let recurse = dict::remove_backlink(this, old_link, state.ptr());
-    bpt::erase::<LinkE>(tree(this), ndx);
+    Tree::<LinkE>::from_ptr(tree(this)).erase(ndx);
     if recurse {
         dict::table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
@@ -309,7 +309,7 @@ pub(crate) unsafe fn lnk_size(this: *mut u8) -> usize {
 pub(crate) unsafe fn lnk_get(this: *mut u8, ndx: usize) -> i64 {
     let sz = lnk_size(this);
     super::validate_index(this, super::MSG_GET, ndx, sz);
-    bpt::get::<KeyE>(tree(list(this)), virtual2real_vec(unres(this), ndx))
+    Tree::<KeyE>::from_ptr(tree(list(this))).get(virtual2real_vec(unres(this), ndx))
 }
 
 /// The check `LnkLst::insert` and `LnkLst::set` (inline) start with:
@@ -389,7 +389,7 @@ pub unsafe extern "C-unwind" fn lnklst_remove_target_row(this: *mut u8, link_ndx
         super::out_of_bounds(this, super::MSG_GET.as_ptr(), link_ndx, sz);
     }
     let real = virtual2real_vec(unres(this), link_ndx);
-    let k = bpt::get::<KeyE>(tree(list(this)), real);
+    let k = Tree::<KeyE>::from_ptr(tree(list(this))).get(real);
     let l = list(this);
     let tt = obj_get_target_table(obj(l).cast(), col_key(l));
     table_remove_object(Table::from_ptr(table_ref_arrow((&raw const tt).cast())), k);
@@ -429,12 +429,12 @@ pub unsafe extern "C-unwind" fn lnklst_replace_link(this: *mut u8, old_val: i64,
     lnk_update_if_needed(this);
     let l = list(this);
     let t = tree(l);
-    let n = bpt::find_first::<KeyE>(t, old_val);
+    let n = Tree::<KeyE>::from_ptr(t).find_first(old_val).unwrap_or(usize::MAX);
     let repl = obj_get_replication(obj(l).cast());
     if !repl.is_null() {
         super::repl_set(repl, l, n, KeyE::to_mixed(new_val));
     }
-    bpt::set::<KeyE>(t, n, new_val);
+    Tree::<KeyE>::from_ptr(t).set(n, new_val);
     dict::bump_content_version(l);
     if unresolved(new_val) {
         if !unresolved(old_val) {
