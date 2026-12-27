@@ -40,7 +40,7 @@ use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::link_translator as lt;
-use crate::lst::{self, LstE};
+use crate::lst::{KeyE, Lst, LstE};
 use crate::path_element::PathElement;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
@@ -286,7 +286,6 @@ pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
 
 /// Memory for a collection of `WORDS` words. It frees the block when dropped, not the collection.
 type Block<const WORDS: usize> = CxxBox<[u64; WORDS]>;
-const LST_WORDS: usize = lst::SIZE / 8;
 
 /// Runs a function when dropped, to undo part of a constructor that throws.
 struct OnUnwind<F: FnMut()>(F);
@@ -384,8 +383,8 @@ fn new_set_for_column(col: i64) -> *mut u8 {
 
 /// `new Lst<T>(col_key)`
 fn new_lst<E: LstE>(col: i64) -> *mut u8 {
-    // SAFETY: this constructs a list of this class. The box does not know that.
-    unsafe { Block::<LST_WORDS>::construct(|this| lst::ctor::<E>(this.cast(), col)) }.into_raw().cast() // Throws
+    // SAFETY: this constructs a list of this class.
+    unsafe { CxxBox::construct(|this| Lst::<E>::construct(this, col)) }.into_raw().cast() // Throws
 }
 
 /// `new Lst<Mixed>(col_key, level)`
@@ -417,7 +416,7 @@ fn new_lnklst(col: i64) -> *mut u8 {
             wr(this, 0, vtable.add(0x10));
             wr(this, 8, vtable.add(0x1d8));
             let base = OnUnwind(|| lt::realm_rs_lt_ocb_lst_d2(this));
-            lst::ctor::<lst::KeyE>(this.add(L::LnkLst_m_list), col); // Throws
+            Lst::<KeyE>::construct(this.add(L::LnkLst_m_list).cast(), col); // Throws
             core::mem::forget(base);
         }
     };
@@ -554,9 +553,9 @@ pub(crate) unsafe fn new_sp_deleter(vtable: *const u8, object: *mut u8) -> *mut 
 }
 
 /// A collection that is deleted if the control block for it cannot be allocated.
-struct Owner {
-    collection: *mut u8,
-    delete: unsafe fn(*mut u8),
+pub(crate) struct Owner {
+    pub(crate) collection: *mut u8,
+    pub(crate) delete: unsafe fn(*mut u8),
 }
 
 impl Drop for Owner {
@@ -568,7 +567,7 @@ impl Drop for Owner {
 
 impl Owner {
     /// `std::shared_ptr<T>(std::unique_ptr<T>&&)`. `vtable` is that of the control block.
-    fn into_shared(self, vtable: *const [*const u8; 0]) -> [*mut u8; 2] {
+    pub(crate) fn into_shared(self, vtable: *const [*const u8; 0]) -> [*mut u8; 2] {
         // SAFETY: each caller passes the vtable for its type of pointer.
         let control = unsafe { new_sp_deleter(vtable.cast(), self.collection) }; // Throws
         [ManuallyDrop::new(self).collection, control]

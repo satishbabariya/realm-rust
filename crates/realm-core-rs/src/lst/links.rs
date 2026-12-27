@@ -2,15 +2,18 @@
 //! index of a `Lst<StringData>`, the backlinks of `Lst<ObjKey>` and
 //! `Lst<ObjLink>` — and the out-of-line members of `LnkLst`.
 
+#![allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::libstdcxx::StdVec;
-use crate::obj::{CascadeState, MODE_STRONG};
 use crate::table::Table;
-use super::{col_key, get, rd, size, tree, KeyE, M};
-use crate::collection_parent::elem::{LinkE, StrE};
+use super::raw::{col_key, tree};
+use super::{KeyE, Lst};
+use crate::collection::base::UpdateStatus;
+use crate::collection_parent::rd;
 use crate::abi::layout as L;
 use crate::bpt::Tree;
-use crate::collection_parent::elem::{Elem, Str};
-use crate::dictionary::{self as dict, ObjLink};
+use crate::collection_parent::elem::Elem;
+use crate::dictionary::{self as dict};
 use crate::types::TableRef;
 use crate::obj::Obj;
 use crate::collection_parent::wr;
@@ -18,14 +21,10 @@ use crate::cxx::{operator_delete, operator_new};
 use crate::collection::{
     check_for_last_unresolved, collection_d2, update_unresolved, virtual2real_vec,
 };
-use crate::index_string::fulltext::erase_list as string_index_erase_list;
 use crate::obj::{get_replication as obj_get_replication, get_target_table as obj_get_target_table};
-use crate::obj::backlinks::remove_one_backlink as obj_remove_one_backlink;
 use crate::obj_list::obj_list_d2;
 use crate::query::inline::table_view_d1;
 use crate::sort_descriptor::sort_d1 as sort_descriptor_d1;
-use crate::table::columns::get_opposite_column as table_get_opposite_column;
-use crate::table::index::get_string_index as table_get_string_index;
 use crate::table::objects::{
     batch_erase_rows as table_batch_erase_rows, create_linked_object as table_create_linked_object,
     create_object as table_create_object, remove_object as table_remove_object,
@@ -33,13 +32,9 @@ use crate::table::objects::{
 use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arrow, table_ref_deref};
 use crate::table_view::table_view_do_sync;
 use crate::bplustree::TreeRef;
-use crate::index_string::fulltext::insert as string_index_insert;
-use crate::obj::backlinks::set_backlink_export as obj_set_backlink;
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
-    fn string_index_erase_string(index: *mut u8, key: i64, value: Str);
     #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
     fn collection_base_get_property_name(this: *const u8) -> crate::array_string_short::StringData;
 }
@@ -53,214 +48,12 @@ fn unresolved(key: i64) -> bool {
 /// `get_obj()` of a `Lst<T>` (final: its own `m_obj`).
 #[inline]
 unsafe fn obj(this: *const u8) -> *const u8 {
-    this.add(super::OBJ)
-}
-/// `get_owner_key()`
-#[inline]
-unsafe fn owner_key(this: *const u8) -> i64 {
-    rd(this, super::OBJ + L::Obj_m_key)
+    this.add(super::raw::OBJ)
 }
 /// `m_tree->set_context_flag(b)`
 #[inline]
 unsafe fn set_context_flag(this: *const u8, b: bool) {
     TreeRef::from_ptr(tree(this)).set_context_flag(b)
-}
-
-/// `Mixed(StringData)`
-fn str_mixed(v: Str) -> M {
-    StrE::to_mixed(v)
-}
-
-// ---------------------------------------------------------------------------
-// Lst<StringData>
-
-/// `m_tree->for_all(...)` counting `old_value`, stopping once a second copy
-/// is found.
-unsafe fn count_upto_two(this: *const u8, old: &Str) -> usize {
-    let mut nb_old = 0usize;
-    Tree::<StrE>::from_ptr(tree(this)).for_all(|v| {
-        if StrE::eq(&v, old) {
-            nb_old += 1;
-        }
-        nb_old <= 1
-    });
-    nb_old
-}
-
-/// `void Lst<StringData>::do_insert(size_t, StringData)`
-pub(crate) unsafe fn string_do_insert(this: *mut u8, ndx: usize, value: Str) {
-    let index = table_get_string_index(Table::from_ptr(dict::cp_get_table(dict::parent(this)).table), col_key(this));
-    if !index.is_null() {
-        // Inserting a value already present is idempotent
-        let m = str_mixed(value);
-        string_index_insert(index.cast(), owner_key(this), &m);
-    }
-    Tree::<StrE>::from_ptr(tree(this)).insert(ndx, value);
-}
-
-/// `void Lst<StringData>::do_set(size_t, StringData)`
-pub(crate) unsafe fn string_do_set(this: *mut u8, ndx: usize, value: Str) {
-    let index = table_get_string_index(Table::from_ptr(dict::get_table_unchecked(this)), col_key(this));
-    if !index.is_null() {
-        let old_value = Tree::<StrE>::from_ptr(tree(this)).get(ndx);
-        if count_upto_two(this, &old_value) == 1 {
-            // Remove last one
-            string_index_erase_string(index, owner_key(this), old_value);
-        }
-        let m = str_mixed(value);
-        string_index_insert(index.cast(), owner_key(this), &m);
-    }
-    Tree::<StrE>::from_ptr(tree(this)).set(ndx, value);
-}
-
-/// `void Lst<StringData>::do_remove(size_t)`
-pub(crate) unsafe fn string_do_remove(this: *mut u8, ndx: usize) {
-    let index = table_get_string_index(Table::from_ptr(dict::get_table_unchecked(this)), col_key(this));
-    if !index.is_null() {
-        let old_value = Tree::<StrE>::from_ptr(tree(this)).get(ndx);
-        if count_upto_two(this, &old_value) == 1 {
-            string_index_erase_string(index, owner_key(this), old_value);
-        }
-    }
-    Tree::<StrE>::from_ptr(tree(this)).erase(ndx);
-}
-
-/// `void Lst<StringData>::do_clear()`
-pub(crate) unsafe fn string_do_clear(this: *mut u8) {
-    let index = table_get_string_index(Table::from_ptr(dict::get_table_unchecked(this)), col_key(this));
-    if !index.is_null() {
-        string_index_erase_list(index.cast(), owner_key(this), this);
-    }
-    Tree::<StrE>::from_ptr(tree(this)).clear();
-}
-
-// ---------------------------------------------------------------------------
-// Lst<ObjKey>
-
-/// `void Lst<ObjKey>::do_set(size_t, ObjKey)`
-pub(crate) unsafe fn objkey_do_set(this: *mut u8, ndx: usize, target_key: i64) {
-    let origin_table = dict::get_table_unchecked(this);
-    let target_table_key = dict::table_get_opposite_table_key(Table::from_ptr(origin_table), col_key(this));
-    let old_key = super::do_get::<KeyE>(this, ndx, super::MSG_GET);
-    let mut state = CascadeState::new(MODE_STRONG);
-    let recurse = dict::replace_backlink(
-        this,
-        ObjLink::new(old_key, target_table_key),
-        ObjLink::new(target_key, target_table_key),
-        state.ptr(),
-    );
-    Tree::<KeyE>::from_ptr(tree(this)).set(ndx, target_key);
-    if recurse {
-        dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
-    }
-    if unresolved(target_key) {
-        if !unresolved(old_key) {
-            set_context_flag(this, true);
-        }
-    } else if unresolved(old_key) {
-        // We might have removed the last unresolved link - check it
-        check_for_last_unresolved(tree(this));
-    }
-}
-
-/// `void Lst<ObjKey>::do_insert(size_t, ObjKey)`
-pub(crate) unsafe fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64) {
-    let origin_table = dict::get_table_unchecked(this);
-    let target_table_key = dict::table_get_opposite_table_key(Table::from_ptr(origin_table), col_key(this));
-    // set_backlink(col, link) = get_obj().set_backlink(...)
-    let o = dict::cp_get_object(dict::parent(this));
-    obj_set_backlink(o.cast(), col_key(this), ObjLink::new(target_key, target_table_key));
-    Tree::<KeyE>::from_ptr(tree(this)).insert(ndx, target_key);
-    if unresolved(target_key) {
-        set_context_flag(this, true);
-    }
-}
-
-/// `void Lst<ObjKey>::do_remove(size_t)`
-pub(crate) unsafe fn objkey_do_remove(this: *mut u8, ndx: usize) {
-    let origin_table = dict::get_table_unchecked(this);
-    let target_table_key = dict::table_get_opposite_table_key(Table::from_ptr(origin_table), col_key(this));
-    let old_key = super::do_get::<KeyE>(this, ndx, super::MSG_GET);
-    let mode = if unresolved(old_key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
-    let mut state = CascadeState::new(mode);
-    let recurse = dict::remove_backlink(this, ObjLink::new(old_key, target_table_key), state.ptr());
-    Tree::<KeyE>::from_ptr(tree(this)).erase(ndx);
-    if recurse {
-        dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
-    }
-    if unresolved(old_key) {
-        check_for_last_unresolved(tree(this));
-    }
-}
-
-/// `void Lst<ObjKey>::do_clear()`
-pub(crate) unsafe fn objkey_do_clear(this: *mut u8) {
-    let origin_table = dict::get_table_unchecked(this);
-    let target_table = obj_get_target_table(obj(this).cast(), col_key(this));
-    let sz = size::<KeyE>(this);
-    if !crate::obj::table_is_embedded(table_ref_arrow((&raw const target_table).cast())) {
-        let mut ndx = sz;
-        while ndx > 0 {
-            ndx -= 1;
-            objkey_do_set(this, ndx, -1);
-            Tree::<KeyE>::from_ptr(tree(this)).erase(ndx);
-        }
-        set_context_flag(this, false);
-        return;
-    }
-
-    let target_table_key: u32 = rd(table_ref_arrow((&raw const target_table).cast()), L::Table_m_key);
-    let backlink_col = table_get_opposite_column(Table::from_ptr(origin_table), col_key(this));
-    let mut state = CascadeState::new(MODE_STRONG);
-    for ndx in 0..sz {
-        let target_key = Tree::<KeyE>::from_ptr(tree(this)).get(ndx);
-        let mut target_obj = crate::obj::table_get_object(table_ref_arrow((&raw const target_table).cast()), target_key);
-        obj_remove_one_backlink(&mut target_obj, backlink_col, owner_key(this));
-        // state.m_to_be_deleted.emplace_back(target_table_key, target_key)
-        let mut e = [0u8; 16];
-        e[..4].copy_from_slice(&target_table_key.to_ne_bytes());
-        e[8..].copy_from_slice(&target_key.to_ne_bytes());
-        let v = &mut *(state.ptr().add(L::CascadeState_m_to_be_deleted) as *mut crate::cluster::RawVec);
-        v.insert_at(16, v.len(16), e.as_ptr());
-    }
-    Tree::<KeyE>::from_ptr(tree(this)).clear();
-    set_context_flag(this, false);
-    dict::table_remove_recursive(Table::from_ptr(origin_table), &mut state);
-}
-
-// ---------------------------------------------------------------------------
-// Lst<ObjLink>
-
-
-/// `void Lst<ObjLink>::do_set(size_t, ObjLink)`
-pub(crate) unsafe fn objlink_do_set(this: *mut u8, ndx: usize, target_link: ObjLink) {
-    let old_link = get::<LinkE>(this, ndx);
-    let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
-    let mut state = CascadeState::new(mode);
-    let recurse = dict::replace_backlink(this, old_link, target_link, state.ptr());
-    Tree::<LinkE>::from_ptr(tree(this)).set(ndx, target_link);
-    if recurse {
-        dict::table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
-    }
-}
-
-/// `void Lst<ObjLink>::do_insert(size_t, ObjLink)`
-pub(crate) unsafe fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
-    let o = dict::cp_get_object(dict::parent(this));
-    obj_set_backlink(o.cast(), col_key(this), target_link);
-    Tree::<LinkE>::from_ptr(tree(this)).insert(ndx, target_link);
-}
-
-/// `void Lst<ObjLink>::do_remove(size_t)`
-pub(crate) unsafe fn objlink_do_remove(this: *mut u8, ndx: usize) {
-    let old_link = get::<LinkE>(this, ndx);
-    let mode = if unresolved(old_link.key) { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
-    let mut state = CascadeState::new(mode);
-    let recurse = dict::remove_backlink(this, old_link, state.ptr());
-    Tree::<LinkE>::from_ptr(tree(this)).erase(ndx);
-    if recurse {
-        dict::table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -275,21 +68,25 @@ unsafe fn list(this: *const u8) -> *mut u8 {
     this.add(M_LIST) as *mut u8
 }
 #[inline]
+unsafe fn key_list<'a>(this: *const u8) -> &'a Lst<KeyE> {
+    Lst::from_ptr(list(this))
+}
+#[inline]
 unsafe fn unres(this: *const u8) -> *mut u8 {
     this.add(M_UNRESOLVED) as *mut u8
 }
 
 /// `ObjCollectionBase<LstBase>::update_if_needed()`: the list's status, then
 /// the unresolved index list.
-unsafe fn lnk_update_if_needed(this: *mut u8) -> i32 {
-    let status = super::update_if_needed::<KeyE>(list(this));
+unsafe fn lnk_update_if_needed(this: *mut u8) -> UpdateStatus {
+    let status = key_list(this).update_if_needed();
     match status {
-        super::DETACHED => {
+        UpdateStatus::Detached => {
             // clear_unresolved()
             let v = unres(this);
             crate::collection_parent::wr::<*mut u8>(v, 8, rd(v, 0));
         }
-        super::UPDATED => update_unresolved(unres(this), tree(list(this))),
+        UpdateStatus::Updated => update_unresolved(unres(this), tree(list(this))),
         _ => {}
     }
     status
@@ -298,7 +95,7 @@ unsafe fn lnk_update_if_needed(this: *mut u8) -> i32 {
 /// `LnkLst::size()` (inline)
 pub(crate) unsafe fn lnk_size(this: *mut u8) -> usize {
     lnk_update_if_needed(this);
-    let sz = size::<KeyE>(list(this));
+    let sz = key_list(this).len();
     let start: usize = rd(unres(this), 0);
     let finish: usize = rd(unres(this), 8);
     sz - (finish - start) / 8
@@ -308,7 +105,7 @@ pub(crate) unsafe fn lnk_size(this: *mut u8) -> usize {
 /// `size()`, then the tree entry at the real index.
 pub(crate) unsafe fn lnk_get(this: *mut u8, ndx: usize) -> i64 {
     let sz = lnk_size(this);
-    super::validate_index(this, super::MSG_GET, ndx, sz);
+    super::raw::validate_index(this, super::raw::MSG_GET, ndx, sz);
     Tree::<KeyE>::from_ptr(tree(list(this))).get(virtual2real_vec(unres(this), ndx))
 }
 
@@ -331,7 +128,7 @@ unsafe fn lnk_check_not_embedded(this: *mut u8, value: i64) {
 pub(crate) unsafe fn lnk_insert(this: *mut u8, ndx: usize, value: i64) {
     lnk_check_not_embedded(this, value);
     lnk_update_if_needed(this);
-    super::insert::<KeyE>(list(this), virtual2real_vec(unres(this), ndx), value);
+    key_list(this).insert(virtual2real_vec(unres(this), ndx), value);
     update_unresolved(unres(this), tree(list(this)));
 }
 
@@ -339,7 +136,7 @@ pub(crate) unsafe fn lnk_insert(this: *mut u8, ndx: usize, value: i64) {
 pub(crate) unsafe fn lnk_set(this: *mut u8, ndx: usize, value: i64) -> i64 {
     lnk_check_not_embedded(this, value);
     lnk_update_if_needed(this);
-    super::set::<KeyE>(list(this), virtual2real_vec(unres(this), ndx), value)
+    key_list(this).set(virtual2real_vec(unres(this), ndx), value)
 }
 
 /// `Obj LnkLst::get_object(size_t ndx) const` (inline): the key first, then
@@ -368,7 +165,7 @@ unsafe fn create_target(ret: *mut Obj, this: *mut u8) {
 #[export_name = "_ZN5realm6LnkLst31create_and_insert_linked_objectEm"]
 pub unsafe extern "C-unwind" fn lnklst_create_and_insert_linked_object(ret: *mut Obj, this: *mut u8, ndx: usize) -> *mut Obj {
     create_target(ret, this);
-    super::insert::<KeyE>(list(this), ndx, (*ret).key);
+    key_list(this).insert(ndx, (*ret).key);
     ret
 }
 
@@ -376,7 +173,7 @@ pub unsafe extern "C-unwind" fn lnklst_create_and_insert_linked_object(ret: *mut
 #[export_name = "_ZN5realm6LnkLst28create_and_set_linked_objectEm"]
 pub unsafe extern "C-unwind" fn lnklst_create_and_set_linked_object(ret: *mut Obj, this: *mut u8, ndx: usize) -> *mut Obj {
     create_target(ret, this);
-    super::set::<KeyE>(list(this), ndx, (*ret).key);
+    key_list(this).set(ndx, (*ret).key);
     ret
 }
 
@@ -386,7 +183,7 @@ pub unsafe extern "C-unwind" fn lnklst_remove_target_row(this: *mut u8, link_ndx
     // ObjKey k = get(link_ndx);
     let sz = lnk_size(this);
     if link_ndx >= sz {
-        super::out_of_bounds(this, super::MSG_GET.as_ptr(), link_ndx, sz);
+        crate::collection::out_of_bounds(this, super::raw::MSG_GET.as_ptr(), link_ndx, sz);
     }
     let real = virtual2real_vec(unres(this), link_ndx);
     let k = Tree::<KeyE>::from_ptr(tree(list(this))).get(real);
@@ -397,7 +194,7 @@ pub unsafe extern "C-unwind" fn lnklst_remove_target_row(this: *mut u8, link_ndx
 
 /// `CollectionBaseImpl::is_attached()` of the inner list.
 unsafe fn list_is_attached(l: *mut u8) -> bool {
-    super::misc::cbi_is_attached(l, super::COLLECTION_TYPE_LIST)
+    super::misc::cbi_is_attached(l, super::raw::COLLECTION_TYPE_LIST)
 }
 
 /// `void LnkLst::remove_all_target_rows()`
@@ -432,7 +229,7 @@ pub unsafe extern "C-unwind" fn lnklst_replace_link(this: *mut u8, old_val: i64,
     let n = Tree::<KeyE>::from_ptr(t).find_first(old_val).unwrap_or(usize::MAX);
     let repl = obj_get_replication(obj(l).cast());
     if !repl.is_null() {
-        super::repl_set(repl, l, n, KeyE::to_mixed(new_val));
+        super::raw::repl_set(repl, l, n, KeyE::to_mixed(new_val));
     }
     Tree::<KeyE>::from_ptr(t).set(n, new_val);
     dict::bump_content_version(l);
@@ -484,8 +281,8 @@ const _: () = assert!(LNKLST_SIZE == 0xe8);
 pub unsafe extern "C-unwind" fn make_unique_lnklst_copy(ret: *mut *mut u8, other: *const u8) -> *mut *mut u8 {
     let p = operator_new(LNKLST_SIZE);
     // ObjCollectionBase<LstBase> vptrs while the members are built
-    wr(p, 0, super::vt_at(&raw const OCB_LST_VTABLE, 0x10));
-    wr(p, OBJ_LIST_BASE, super::vt_at(&raw const OCB_LST_VTABLE, 0x1c0));
+    wr(p, 0, super::raw::vt_at(&raw const OCB_LST_VTABLE, 0x10));
+    wr(p, OBJ_LIST_BASE, super::raw::vt_at(&raw const OCB_LST_VTABLE, 0x1c0));
     wr::<[u64; 3]>(p, M_UNRESOLVED, [0; 3]);
     // If the inner list's copy throws, list.o's landing pad destroys the
     // bases and frees the object (the vector's buffer is not released).
@@ -494,7 +291,7 @@ pub unsafe extern "C-unwind" fn make_unique_lnklst_copy(ret: *mut *mut u8, other
         fn drop(&mut self) {
             unsafe {
                 obj_list_d2(self.0.add(OBJ_LIST_BASE));
-                wr(self.0, 0, super::vt_at(&raw const COLLECTION_BASE_VTABLE, 0x10));
+                wr(self.0, 0, super::raw::vt_at(&raw const COLLECTION_BASE_VTABLE, 0x10));
                 collection_d2(self.0);
                 operator_delete(self.0, LNKLST_SIZE);
             }
@@ -515,8 +312,8 @@ pub unsafe extern "C-unwind" fn make_unique_lnklst_copy(ret: *mut *mut u8, other
     wr(p, M_UNRESOLVED, buf);
     wr(p, M_UNRESOLVED + 8, buf);
     wr(p, M_UNRESOLVED + 16, buf.wrapping_add(n));
-    wr(p, 0, super::vt_at(&raw const LNKLST_VTABLE, 0x10));
-    wr(p, OBJ_LIST_BASE, super::vt_at(&raw const LNKLST_VTABLE, 0x1d8));
+    wr(p, 0, super::raw::vt_at(&raw const LNKLST_VTABLE, 0x10));
+    wr(p, OBJ_LIST_BASE, super::raw::vt_at(&raw const LNKLST_VTABLE, 0x1d8));
     if n > 8 {
         core::ptr::copy(ob, buf, n);
     } else if n == 8 {
@@ -526,9 +323,9 @@ pub unsafe extern "C-unwind" fn make_unique_lnklst_copy(ret: *mut *mut u8, other
     super::cbi_copy_c2(p.add(M_LIST), other.add(M_LIST));
     core::mem::forget(g);
     *ret = p;
-    wr::<u64>(p, M_LIST + super::TREE, 0);
-    wr(p, M_LIST, super::vt_at(&raw const LST_OBJKEY_VTABLE, super::VT_MAIN));
-    wr(p, M_LIST + super::AP, super::vt_at(&raw const LST_OBJKEY_VTABLE, super::VT_AP));
+    wr::<u64>(p, M_LIST + super::raw::TREE, 0);
+    wr(p, M_LIST, super::raw::vt_at(&raw const LST_OBJKEY_VTABLE, super::raw::VT_MAIN));
+    wr(p, M_LIST + super::raw::AP, super::raw::vt_at(&raw const LST_OBJKEY_VTABLE, super::raw::VT_AP));
     ret
 }
 
@@ -542,18 +339,18 @@ extern "C" {
 /// the table's version.
 #[export_name = "_ZN5realm9TableViewC1EOSt10unique_ptrINS_7ObjListESt14default_deleteIS2_EE"]
 pub unsafe extern "C-unwind" fn table_view_from_collection(this: *mut u8, coll: *mut *mut u8) -> *mut u8 {
-    wr(this, 0, super::vt_at(&raw const TABLE_VIEW_VTABLE, 0x10));
+    wr(this, 0, super::raw::vt_at(&raw const TABLE_VIEW_VTABLE, 0x10));
     // collection->get_target_table() (ObjList vslot 3)
     let c = *coll;
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> TableRef = core::mem::transmute(super::vfn(c, 0x18));
+    let f: unsafe extern "C-unwind" fn(*mut u8) -> TableRef = core::mem::transmute(super::raw::vfn(c, 0x18));
     let t = f(c);
     wr(this, L::TableView_m_table, t);
     wr::<i64>(this, L::TableView_m_source_column_key, L::ColKey_null_value);
-    super::obj_default(this.add(L::TableView_m_linked_obj));
+    super::raw::obj_default(this.add(L::TableView_m_linked_obj));
     wr(this, L::TableView_m_collection_source, c);
     *coll = core::ptr::null_mut();
     let o = this.add(L::TableView_m_descriptor_ordering);
-    wr(o, 0, super::vt_at(&raw const DESCRIPTOR_ORDERING_VTABLE, 0x10));
+    wr(o, 0, super::raw::vt_at(&raw const DESCRIPTOR_ORDERING_VTABLE, 0x10));
     core::ptr::write_bytes(o.add(8), 0, 0x38);
     wr::<u8>(this, TV_QUERY_ENGAGED, 0);
     wr::<i64>(this, L::TableView_m_limit, -1);
@@ -629,7 +426,7 @@ unsafe fn sorted_view(ret: *mut u8, this: *mut u8, order: *const u8) -> *mut u8 
             unsafe {
                 let p = *self.0;
                 if !p.is_null() {
-                    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(super::vfn(p, 8));
+                    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(super::raw::vfn(p, 8));
                     f(p)
                 }
             }

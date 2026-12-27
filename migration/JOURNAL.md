@@ -6855,3 +6855,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   destroys the bases and frees, in that order. `CxxBox::construct` and `OnUnwind` keep this order.
 - **`generate_key` uses mt19937 with libstdc++'s seeding.** The test checks the 10,000th number, which the C++
   standard gives. The generator is safe Rust behind a `Mutex`.
+- **`Lst<E>` is a typed list,** with `LstE` for the insert, set and erase that differ. `lst/specialized.rs` has those of
+  strings (the string index) and links (the backlinks). `lst/raw.rs` is temporary, for the files that still use offsets.
+- **A list's `to_json` reads the size before it writes `[`.** The first `size()` can create the tree, and that must
+  come before the stream's buffer grows. The files are the same in either order; only `unwind-check` sees it.

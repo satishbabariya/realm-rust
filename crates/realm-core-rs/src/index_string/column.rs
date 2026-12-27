@@ -11,7 +11,7 @@ use crate::cluster_tree::{get_real_key, tree_traverse};
 use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
 use crate::libstdcxx::StdVec;
-use crate::lst;
+use crate::lst::Lst;
 use crate::obj::{get_any as obj_get_any, Obj};
 use crate::types::Mixed;
 
@@ -107,7 +107,7 @@ pub unsafe extern "C-unwind" fn get_list(ret: *mut u8, this: *const ClusterColum
     // SAFETY: same contract.
     unsafe {
         let obj = (*this).object(key); // Throws
-        lst::ctor_obj::<StrE>(ret, (&raw const obj).cast(), (*this).column_key); // Throws
+        Lst::<StrE>::construct_with_owner(ret.cast(), &obj, (*this).column_key); // Throws
     }
     ret
 }
@@ -117,11 +117,13 @@ pub(super) type LocalList = CxxObj<{ L::LstString_SIZE / 8 }>;
 
 impl ClusterColumn {
     /// `get_list(key)` in `list`, which must stay in place from then on.
-    pub(super) fn list<'a>(&self, key: i64, list: &'a mut LocalList) -> &'a mut LocalList {
-        // SAFETY: the storage has the size of the list.
-        unsafe { get_list(list.ptr(), self, key) }; // Throws
-        list.constructed(lst::d1::<StrE>);
-        list
+    pub(super) fn list<'a>(&self, key: i64, list: &'a mut LocalList) -> &'a Lst<StrE> {
+        // SAFETY: the storage has the size of the list, which is destroyed once.
+        unsafe {
+            get_list(list.ptr(), self, key); // Throws
+            list.constructed(|list| Lst::<StrE>::destroy(list.cast()));
+            Lst::from_ptr(list.ptr())
+        }
     }
 
     /// `get_all_keys()`

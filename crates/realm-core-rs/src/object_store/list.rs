@@ -25,7 +25,7 @@ use crate::collection_parent::elem::{
 };
 use crate::collection_parent::M;
 use crate::cxx::operator_delete;
-use crate::lst::{self, links};
+use crate::lst::{self, links, Lst};
 use crate::obj::Obj;
 use crate::table_ref::{const_table_ref_arrow, TableRefRepr};
 use crate::obj::is_valid as obj_is_valid;
@@ -500,31 +500,30 @@ macro_rules! list_prim {
             #[export_name = concat!("_ZNK5realm4List3getI", $m, "EET_m")]
             unsafe extern "C-unwind" fn get(this: *const u8, ndx: usize) -> <$e as Elem>::V {
                 verify_attached(this);
-                lst::get::<$e>(base(this), ndx)
+                Lst::<$e>::from_ptr(base(this)).get(ndx)
             }
             #[export_name = concat!("_ZNK5realm4List4findI", $m, "EEmRKT_")]
             unsafe extern "C-unwind" fn find(this: *const u8, v: *const <$e as Elem>::V) -> usize {
                 verify_attached(this);
-                lst::find_first::<$e>(base(this), *v)
+                Lst::<$e>::from_ptr(base(this)).find_first(*v)
             }
             #[export_name = concat!("_ZN5realm4List3addI", $m, "EEvT_")]
             unsafe extern "C-unwind" fn add(this: *mut u8, v: <<$e as Elem>::V as Narrow>::Reg) {
                 let v = <<$e as Elem>::V as Narrow>::from_reg(v);
                 verify_in_transaction(this);
-                let c = base(this);
-                lst::insert::<$e>(c, lst::size::<$e>(c), v)
+                Lst::<$e>::from_ptr(base(this)).add(v)
             }
             #[export_name = concat!("_ZN5realm4List6insertI", $m, "EEvmT_")]
             unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as Narrow>::Reg) {
                 let v = <<$e as Elem>::V as Narrow>::from_reg(v);
                 verify_in_transaction(this);
-                lst::insert::<$e>(base(this), ndx, v)
+                Lst::<$e>::from_ptr(base(this)).insert(ndx, v)
             }
             #[export_name = concat!("_ZN5realm4List3setI", $m, "EEvmT_")]
             unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as Narrow>::Reg) {
                 let v = <<$e as Elem>::V as Narrow>::from_reg(v);
                 verify_in_transaction(this);
-                lst::set::<$e>(base(this), ndx, v);
+                Lst::<$e>::from_ptr(base(this)).set(ndx, v);
             }
         };
     };

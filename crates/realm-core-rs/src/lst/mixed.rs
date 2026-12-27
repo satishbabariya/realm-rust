@@ -7,10 +7,13 @@
 //! level at 0xd0) and the tree at 0xd8. The `CollectionParent` virtuals
 //! reached through the second vptr have `ThN184` thunks.
 
+#![allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::obj::{CascadeState, MODE_STRONG};
 use crate::table::Table;
-use super::{
-    agg, cbi_bump_both_versions, cbi_copy_c2, cbi_d2, cbi_get_replication, cbi_should_update, repl_clear, repl_erase,
+use super::{agg, cbi_copy_c2, cbi_d2};
+use super::raw::{
+    cbi_bump_both_versions, cbi_get_replication, cbi_should_update, repl_clear, repl_erase,
     repl_insert, repl_move, repl_set, swap_repl, validate_index, AP, COL_KEY, DETACHED, MSG_GET, MSG_INSERT, MSG_MOVE,
     MSG_REMOVE, MSG_SET, MSG_SWAP, NO_CHANGE, NPOS, UPDATED,
 };
@@ -275,8 +278,8 @@ pub unsafe extern "C-unwind" fn init_from_parent(this: *mut u8, allow_create: u3
         }
     }
     let g = Detach(this);
-    let r = super::get_collection_ref(this);
-    let st = super::do_init_from_parent(super::TreeRef::from_ptr(tree(this)), r, u32::from(allow_create)) as i32;
+    let r = super::raw::get_collection_ref(this);
+    let st = crate::collection::do_init_from_parent(crate::bplustree::TreeRef::from_ptr(tree(this)), r, u32::from(allow_create)) as i32;
     core::mem::forget(g);
     st
 }
@@ -301,7 +304,7 @@ pub unsafe extern "C-unwind" fn update_if_needed(this: *mut u8) -> i32 {
             init_from_parent(this, (false) as u32)
         }
         UPDATED => init_from_parent(this, (false) as u32),
-        _ => super::unreachable_list_hpp(205),
+        _ => super::raw::unreachable_list_hpp(205),
     }
 }
 #[export_name = "_ZThn184_NK5realm3LstINS_5MixedEE16update_if_neededEv"]
@@ -339,7 +342,7 @@ pub unsafe extern "C-unwind" fn size(this: *mut u8) -> usize {
 pub unsafe extern "C-unwind" fn do_get_c(ret: *mut M, this: *mut u8, ndx: usize, msg: *const u8) -> *mut M {
     let sz = size(this);
     if ndx >= sz {
-        super::out_of_bounds(this, msg, ndx, sz);
+        crate::collection::out_of_bounds(this, msg, ndx, sz);
     }
     ret.write(unresolved_to_null(tree_get(tree(this), ndx)));
     ret
@@ -764,7 +767,7 @@ pub unsafe extern "C" fn get_col_key_n184(this: *const u8) -> i64 {
 /// `TableRef get_table() const noexcept` = `get_obj().get_table()`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE9get_tableEv"]
 pub unsafe extern "C" fn get_table(this: *const u8) -> crate::types::TableRef {
-    rd(this, super::OBJ + L::Obj_m_table)
+    rd(this, super::raw::OBJ + L::Obj_m_table)
 }
 #[export_name = "_ZThn184_NK5realm3LstINS_5MixedEE9get_tableEv"]
 pub unsafe extern "C" fn get_table_n184(this: *const u8) -> crate::types::TableRef {
@@ -773,15 +776,15 @@ pub unsafe extern "C" fn get_table_n184(this: *const u8) -> crate::types::TableR
 /// `const Obj& get_object() const noexcept`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE10get_objectEv"]
 pub unsafe extern "C" fn get_object(this: *const u8) -> *const u8 {
-    this.add(super::OBJ)
+    this.add(super::raw::OBJ)
 }
 #[export_name = "_ZThn184_NK5realm3LstINS_5MixedEE10get_objectEv"]
 pub unsafe extern "C" fn get_object_n184(this: *const u8) -> *const u8 {
-    this.sub(CP).add(super::OBJ)
+    this.sub(CP).add(super::raw::OBJ)
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE14parent_versionEv"]
 pub unsafe extern "C" fn parent_version(this: *const u8) -> u32 {
-    rd(this, super::PARENT_VERSION)
+    rd(this, super::raw::PARENT_VERSION)
 }
 #[export_name = "_ZThn184_NK5realm3LstINS_5MixedEE14parent_versionEv"]
 pub unsafe extern "C" fn parent_version_n184(this: *const u8) -> u32 {
@@ -1052,7 +1055,7 @@ pub unsafe extern "C" fn spi_get_deleter(cb: *mut u8, ti: *const u8) -> *mut u8 
 /// Obj and the embedded parent's level, the shared parent, then parent,
 /// allocator, index, column key and nullability. Content versions stay.
 pub(crate) unsafe fn cbi_assign(this: *mut u8, other: *const u8) {
-    use super::{ALLOC, COL_KEY, COL_PARENT, INDEX, NULLABLE, OBJ, OCP, PARENT};
+    use super::raw::{ALLOC, COL_KEY, COL_PARENT, INDEX, NULLABLE, OBJ, OCP, PARENT};
     core::ptr::copy_nonoverlapping(other.add(OBJ), this.add(OBJ), 0x3d);
     wr::<u8>(this, OCP + L::CollectionParent_m_level, rd(other, OCP + L::CollectionParent_m_level));
     wr::<*mut u8>(this, COL_PARENT, rd(other, COL_PARENT));
@@ -1088,7 +1091,7 @@ pub unsafe extern "C-unwind" fn assign_copy(this: *mut u8, other: *const u8) -> 
         if !t.is_null() {
             dtree::delete(t);
         }
-        wr::<u64>(this, super::CONTENT_VERSION, 0);
+        wr::<u64>(this, super::raw::CONTENT_VERSION, 0);
     }
     this
 }
@@ -1109,7 +1112,7 @@ pub unsafe extern "C-unwind" fn assign_move(this: *mut u8, other: *mut u8) -> *m
         }
         let t: *mut u8 = rd(this, TREE);
         if !t.is_null() {
-            super::tree_set_parent(t, this.add(super::AP));
+            super::raw::tree_set_parent(t, this.add(super::raw::AP));
         }
     }
     this

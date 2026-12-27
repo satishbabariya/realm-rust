@@ -6,8 +6,10 @@ use core::ptr::NonNull;
 use super::{construct_index_array, fulltext, rtti, ClusterColumn, OwnedArray, StringIndex};
 use crate::abi::array::{vtable_fn, ArrayPtr};
 use crate::abi::layout as L;
+use crate::collection_parent::elem::StrE;
 use crate::cxx::operator_new;
-use crate::types::Mixed;
+use crate::lst::Lst;
+use crate::types::{Mixed, StringData};
 
 /// Storage for a new index, which is freed when dropped.
 struct Storage(*mut StringIndex);
@@ -133,6 +135,21 @@ impl<'a> Index<'a> {
     pub(crate) fn insert(self, key: i64, value: &Mixed) {
         // SAFETY: the index is attached.
         unsafe { fulltext::insert(self.0.as_ptr(), key, value) } // Throws
+    }
+
+    /// `erase_string(ObjKey, StringData)`
+    ///
+    /// # Safety
+    /// The index must have the entry, and the data of the string must be readable.
+    pub(crate) unsafe fn erase_string(self, key: i64, value: StringData) {
+        // SAFETY: same contract. The index is attached.
+        unsafe { super::modify::erase_string(self.0.as_ptr(), key, value) } // Throws
+    }
+
+    /// `erase_list(ObjKey, const Lst<String>&)`: the entries of a list, which the index must have.
+    pub(crate) fn erase_list(self, key: i64, list: &Lst<StrE>) {
+        // SAFETY: the index is attached.
+        unsafe { fulltext::erase_list(self.0.as_ptr(), key, list) } // Throws
     }
 
     /// `erase(ObjKey)`

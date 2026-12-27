@@ -10,6 +10,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::global_key::GlobalKey;
+use crate::lst::ListBase;
 use crate::table::Table;
 use crate::types::{Printable, StringData};
 
@@ -96,6 +97,48 @@ impl Replication {
     pub(crate) fn typed_link_change(&self, table: &Table, col_key: i64, destination: u32) {
         // SAFETY: as in `insert_column`.
         unsafe { call_virtual!(self, 0xd0, (table.as_ptr() => *const u8, col_key => i64, destination => u32)) } // Throws
+    }
+
+    /// `list_set(const CollectionBase&, size_t ndx, Mixed)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn list_set(&self, list: &ListBase, ndx: usize, value: Mixed) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x58, (list => *const u8, ndx => usize, value => Mixed)) } // Throws
+    }
+
+    /// `list_insert(const CollectionBase&, size_t ndx, Mixed, size_t prior_size)`
+    ///
+    /// # Safety
+    /// As for [`list_set`](Self::list_set).
+    pub(crate) unsafe fn list_insert(&self, list: &ListBase, ndx: usize, value: Mixed, prior_len: usize) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x60, (list => *const u8, ndx => usize, value => Mixed, prior_len => usize)) }
+        // Throws
+    }
+
+    /// `list_move(const CollectionBase&, size_t from, size_t to)`
+    pub(crate) fn list_move(&self, list: &ListBase, from: usize, to: usize) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x68, (list => *const u8, from => usize, to => usize)) } // Throws
+    }
+
+    /// `list_erase(const CollectionBase&, size_t ndx)`
+    pub(crate) fn list_erase(&self, list: &ListBase, ndx: usize) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x70, (list => *const u8, ndx => usize)) } // Throws
+    }
+
+    /// `list_clear(const CollectionBase&)`
+    pub(crate) fn list_clear(&self, list: &ListBase) {
+        let list = core::ptr::from_ref(list).cast();
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x78, (list => *const u8)) } // Throws
     }
 
     /// `get_history_type() == hist_SyncClient`
