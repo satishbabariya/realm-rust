@@ -6837,3 +6837,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `bplustree.rs`. Their promises make the methods safe. The vtables are structs of function pointers, so a virtual
   call needs no transmute. `NodeFn` is the `FunctionRef` that the trees take, and can be made from a closure.
   `construct_tree_base` is the one copy of the constructor code that comes before the leaf array.
+- **The leaf of a column is `cluster::leaf::Leaf`,** with the class as a `Kind`. `LeafBuf` holds one on the stack.
+  Methods that need a `BasicArray<T>` go through `basic_array.rs`, which has no `Array` part, so `Leaf::array`
+  refuses a float or double leaf. A default value is added with `add`, not with `insert` at the end, for strings,
+  binaries and `Mixed`: `ArraySmallBlobs` does different work for the two.

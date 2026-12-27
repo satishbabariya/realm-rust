@@ -81,53 +81,27 @@ impl Val {
     }
 }
 
-/// `BasicArray<T>::set(ndx, value)` (inline): skip an equal value (a float
-/// compare), else copy-on-write and store.
-unsafe fn basic_set(leaf: Leaf, ndx: usize, bits: u64, w: usize) {
-    let a = leaf.base();
-    let d = a.data();
-    let same = if w == 4 {
-        f32::from_bits(*d.cast::<u32>().add(ndx)) == f32::from_bits(bits as u32)
-    } else {
-        f64::from_bits(*d.cast::<u64>().add(ndx)) == f64::from_bits(bits)
-    };
-    if same {
-        return;
-    }
-    a.copy_on_write();
-    let d = a.data();
-    if w == 4 {
-        *d.cast::<u32>().add(ndx) = bits as u32;
-    } else {
-        *d.cast::<u64>().add(ndx) = bits;
-    }
-}
-
 /// `values.set(ndx, value)` for the leaf the column's type selects.
 pub(crate) unsafe fn leaf_set(leaf: Leaf, ndx: usize, v: &Val) {
-    let a = leaf.base();
-    match (leaf.kind, *v) {
-        (Kind::Int, Val::Int(x)) => a.set(ndx, x),
-        (Kind::Ref, Val::Int(x)) => a.set(ndx, x),
-        (Kind::IntNull, Val::Int(x)) => {
-            crate::array_integer::avoid_null_collision(leaf.p, x);
-            a.set(ndx + 1, x);
-        }
-        (Kind::BoolNull, Val::Bool(b)) => a.set(ndx, b as i64),
-        (Kind::Float, Val::Float(b)) => basic_set(leaf, ndx, b as u64, 4),
-        (Kind::Double, Val::Double(b)) => basic_set(leaf, ndx, b, 8),
-        (Kind::String, Val::Str(s)) => crate::array_string::set(leaf.p, ndx, s),
-        (Kind::Binary, Val::Bin(d, n)) => crate::array_binary::set(leaf.p, ndx, BinaryData { data: d, size: n }),
-        (Kind::Timestamp, Val::Ts(t)) => crate::array_timestamp::set(leaf.p, ndx, t),
-        (Kind::Decimal, Val::Dec(d)) => crate::array_decimal128::set(leaf.p, ndx, d),
-        (Kind::ObjectIdNull, Val::Oid(r)) => crate::array_fixed_bytes::object_id::set(leaf.p, ndx, (&raw const r).cast()),
-        (Kind::UuidNull, Val::Uuid(r)) => crate::array_fixed_bytes::uuid::set(leaf.p, ndx, (&raw const r).cast()),
-        (Kind::Key, Val::Key(k)) => a.set(ndx, k.wrapping_add(1)),
+    match (leaf.kind(), *v) {
+        (Kind::Int, Val::Int(x)) => leaf.array().set(ndx, x),
+        (Kind::Ref, Val::Int(x)) => leaf.array().set(ndx, x),
+        (Kind::IntNull, Val::Int(x)) => leaf.nullable_ints().set(ndx, Some(x)),
+        (Kind::BoolNull, Val::Bool(b)) => leaf.array().set(ndx, b as i64),
+        (Kind::Float, Val::Float(b)) => leaf.floats().set(ndx, f32::from_bits(b)),
+        (Kind::Double, Val::Double(b)) => leaf.doubles().set(ndx, f64::from_bits(b)),
+        (Kind::String, Val::Str(s)) => crate::array_string::set(leaf.as_ptr(), ndx, s),
+        (Kind::Binary, Val::Bin(d, n)) => crate::array_binary::set(leaf.as_ptr(), ndx, BinaryData { data: d, size: n }),
+        (Kind::Timestamp, Val::Ts(t)) => crate::array_timestamp::set(leaf.as_ptr(), ndx, t),
+        (Kind::Decimal, Val::Dec(d)) => crate::array_decimal128::set(leaf.as_ptr(), ndx, d),
+        (Kind::ObjectIdNull, Val::Oid(r)) => crate::array_fixed_bytes::object_id::set(leaf.as_ptr(), ndx, (&raw const r).cast()),
+        (Kind::UuidNull, Val::Uuid(r)) => crate::array_fixed_bytes::uuid::set(leaf.as_ptr(), ndx, (&raw const r).cast()),
+        (Kind::Key, Val::Key(k)) => leaf.array().set(ndx, k.wrapping_add(1)),
         (Kind::TypedLink, Val::Link(l)) => {
             let n = ndx << 1;
             let tk = ((l.table as i64) + 1) & 0x7fff_ffff;
-            a.set(n, tk);
-            a.set(n + 1, l.key.wrapping_add(1));
+            leaf.array().set(n, tk);
+            leaf.array().set(n + 1, l.key.wrapping_add(1));
         }
         _ => unreachable_code(0),
     }
@@ -135,28 +109,19 @@ pub(crate) unsafe fn leaf_set(leaf: Leaf, ndx: usize, v: &Val) {
 
 /// `values.set_null(ndx)`
 pub(crate) unsafe fn leaf_set_null(leaf: Leaf, ndx: usize) {
-    let a = leaf.base();
-    match leaf.kind {
-        Kind::IntNull => {
-            let null = a.get(0);
-            a.set(ndx + 1, null);
-        }
-        Kind::BoolNull => a.set(ndx, 3),
-        Kind::Float => basic_set(leaf, ndx, NULL_FLOAT as u64, 4),
-        Kind::Double => basic_set(leaf, ndx, NULL_DOUBLE, 8),
-        Kind::String => crate::array_string::set(leaf.p, ndx, StringData { data: core::ptr::null(), size: 0 }),
-        Kind::Binary => crate::array_binary::set(leaf.p, ndx, BinaryData { data: core::ptr::null(), size: 0 }),
-        Kind::Timestamp => {
-            // m_seconds.set_null(ndx)
-            let secs = ArrayPtr(leaf.p.add(L::ArrayTimestamp_m_seconds));
-            let null = secs.get(0);
-            secs.set(ndx + 1, null);
-        }
+    match leaf.kind() {
+        Kind::IntNull => leaf.nullable_ints().set(ndx, None),
+        Kind::BoolNull => leaf.array().set(ndx, 3),
+        Kind::Float => leaf.floats().set_nullable(ndx, None),
+        Kind::Double => leaf.doubles().set_nullable(ndx, None),
+        Kind::String => crate::array_string::set(leaf.as_ptr(), ndx, StringData::NULL),
+        Kind::Binary => crate::array_binary::set(leaf.as_ptr(), ndx, BinaryData::NULL),
+        Kind::Timestamp => leaf.timestamps().0.set(ndx, None),
         Kind::Decimal => {
-            crate::array_decimal128::set(leaf.p, ndx, Decimal128::null());
+            crate::array_decimal128::set(leaf.as_ptr(), ndx, Decimal128::null());
         }
-        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::null_set_null(leaf.p, ndx),
-        Kind::UuidNull => crate::array_fixed_bytes::uuid::null_set_null(leaf.p, ndx),
+        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::null_set_null(leaf.as_ptr(), ndx),
+        Kind::UuidNull => crate::array_fixed_bytes::uuid::null_set_null(leaf.as_ptr(), ndx),
         _ => unreachable_code(0),
     }
 }
@@ -197,8 +162,8 @@ pub(crate) unsafe fn write_leaf(o: *mut Obj, alloc: *mut u8, col: i64, kind: Kin
     if kind == Kind::String {
         // set_spec<ArrayString>: m_table->colkey2spec_ndx(col_key), get_spec()
         let spec_ndx = leaf_ndx2spec_ndx(tarrow(o), col_idx(col));
-        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = table_spec(tp(o));
-        *fld::<usize>(leaf.p, L::ArrayString_m_col_ndx) = spec_ndx;
+        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(o));
+        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
     }
     leaf.init_from_parent();
     match v {
@@ -384,10 +349,10 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
         let leaf = buf.construct(Kind::Mixed, alloc);
         leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
         leaf.init_from_parent();
-        crate::array_mixed::set(leaf.p, (*o).row, value);
+        crate::array_mixed::set(leaf.as_ptr(), (*o).row, value);
         if m_is(&value, MT_DICTIONARY) || m_is(&value, MT_LIST) {
             let k = collection_parent_generate_key(0x10);
-            crate::array_mixed::set_key(leaf.p, (*o).row, k);
+            crate::array_mixed::set_key(leaf.as_ptr(), (*o).row, k);
         }
         sync(o, fields);
     }
@@ -474,14 +439,14 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
         leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
         leaf.init_from_parent();
         let mut old = mixed_null();
-        crate::array_mixed::get(&mut old, leaf.p, row);
+        crate::array_mixed::get(&mut old, leaf.as_ptr(), row);
         if m_is(&old, MT_INT) {
             let new_val = mixed_int((old.w[0] as i64).wrapping_add(value));
             let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
             if !index.is_null() {
                 index_set(index, (*o).key, &new_val);
             }
-            crate::array_mixed::set(leaf.p, row, new_val);
+            crate::array_mixed::set(leaf.as_ptr(), row, new_val);
         } else {
             throw_illegal_operation(b"Value not an int");
         }
@@ -493,7 +458,7 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
             let leaf = buf.construct(Kind::IntNull, alloc);
             leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
             leaf.init_from_parent();
-            match int_null_get(leaf.base(), row) {
+            match leaf.nullable_ints().get(row) {
                 Some(old) => {
                     let new_val = old.wrapping_add(value);
                     let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
@@ -508,13 +473,13 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
             let leaf = buf.construct(Kind::Int, alloc);
             leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
             leaf.init_from_parent();
-            let old = leaf.base().get(row);
+            let old = leaf.array().get(row);
             let new_val = old.wrapping_add(value);
             let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
             if !index.is_null() {
                 index_set(index, (*o).key, &mixed_int(new_val));
             }
-            leaf.base().set(row, new_val);
+            leaf.array().set(row, new_val);
         }
     }
     sync(o, fields);
@@ -711,7 +676,7 @@ pub unsafe extern "C-unwind" fn set_ref(this: *mut Obj, idx: u32, r: usize, t: i
     let leaf = buf.construct(Kind::Mixed, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
     leaf.init_from_parent();
-    crate::array_mixed::set(leaf.p, (*this).row, mixed_ref(r, t));
+    crate::array_mixed::set(leaf.as_ptr(), (*this).row, mixed_ref(r, t));
     sync(this, fields);
 }
 
@@ -727,8 +692,8 @@ unsafe fn do_set_null(o: *mut Obj, col: i64, kind: Kind) {
     let leaf = buf.construct(kind, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
     if kind == Kind::String {
-        *fld::<*mut u8>(leaf.p, L::ArrayString_m_spec) = table_spec(tp(o));
-        *fld::<usize>(leaf.p, L::ArrayString_m_col_ndx) = spec_ndx;
+        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(o));
+        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
     }
     leaf.init_from_parent();
     leaf_set_null(leaf, (*o).row);

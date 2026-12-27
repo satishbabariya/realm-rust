@@ -326,7 +326,7 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
 
     let mut buf = LeafBuf::new();
     // SAFETY: the leaf stays in place, and starts with its `Array`.
-    let leaf = unsafe { &*buf.construct(Kind::Int, t.allocator()).p.cast::<ArrayCell>() };
+    let leaf = unsafe { &*buf.construct(Kind::Int, t.allocator()).as_ptr().cast::<ArrayCell>() };
     let mut counts = LocalVec::new();
     // The objects that cannot be embedded as they are.
     let mut orphans = LocalVec::new();

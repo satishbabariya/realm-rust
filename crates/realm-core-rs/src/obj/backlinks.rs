@@ -117,7 +117,12 @@ extern "C" {
 
 /// The column's leaf attached to the object's row through a plain
 /// `Array fields(alloc); fields.init_from_mem(m_mem);` (read-only paths).
-unsafe fn backlinks_at(fields: &mut crate::abi::array::StackArray, buf: &mut LeafBuf, o: *const Obj, col: i64) -> Leaf {
+unsafe fn backlinks_at<'a>(
+    fields: &'a mut crate::abi::array::StackArray,
+    buf: &'a mut LeafBuf,
+    o: *const Obj,
+    col: i64,
+) -> Leaf<'a> {
     let alloc = get_alloc(o);
     *fields = crate::abi::array::stack_array(alloc);
     let f = fields.ptr();
@@ -134,7 +139,7 @@ pub unsafe extern "C-unwind" fn get_backlink_cnt(this: *const Obj, col: i64) -> 
     let mut fields = crate::abi::array::stack_array(core::ptr::null());
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
-    crate::array_backlink::get_backlink_count(leaf.p, (*this).row)
+    crate::array_backlink::get_backlink_count(leaf.as_ptr(), (*this).row)
 }
 
 /// `ObjKey Obj::get_backlink(ColKey backlink_col, size_t backlink_ndx) const`
@@ -144,7 +149,7 @@ pub unsafe extern "C-unwind" fn get_backlink(this: *const Obj, col: i64, ndx: us
     let mut fields = crate::abi::array::stack_array(core::ptr::null());
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
-    crate::array_backlink::get_backlink(leaf.p, (*this).row, ndx)
+    crate::array_backlink::get_backlink(leaf.as_ptr(), (*this).row, ndx)
 }
 
 /// The backlink column for `origin_col_key` of `origin`.
@@ -202,7 +207,7 @@ pub unsafe extern "C-unwind" fn get_all_backlinks(ret: *mut [*mut i64; 3], this:
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
     let row = (*this).row;
-    let cnt = crate::array_backlink::get_backlink_count(leaf.p, row);
+    let cnt = crate::array_backlink::get_backlink_count(leaf.as_ptr(), row);
     *ret = [core::ptr::null_mut(); 3];
     // vec.reserve(cnt)
     if cnt > (isize::MAX as usize) / 8 {
@@ -219,7 +224,7 @@ pub unsafe extern "C-unwind" fn get_all_backlinks(ret: *mut [*mut i64; 3], this:
         *ret = [b, b, b.add(cnt)];
     }
     for i in 0..cnt {
-        let k = crate::array_backlink::get_backlink(leaf.p, row, i);
+        let k = crate::array_backlink::get_backlink(leaf.as_ptr(), row, i);
         // push_back: the capacity was reserved
         *(*ret)[1] = k;
         (*ret)[1] = (*ret)[1].add(1);
@@ -251,7 +256,7 @@ pub unsafe extern "C-unwind" fn add_backlink(this: *mut Obj, col: i64, origin_ke
     let leaf = buf.construct(Kind::Backlink, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
-    crate::array_backlink::add(leaf.p, (*this).row, origin_key);
+    crate::array_backlink::add(leaf.as_ptr(), (*this).row, origin_key);
     sync(this, fields);
 }
 
@@ -266,7 +271,7 @@ pub unsafe extern "C-unwind" fn remove_one_backlink(this: *mut Obj, col: i64, or
     let leaf = buf.construct(Kind::Backlink, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
-    let ret = crate::array_backlink::remove(leaf.p, (*this).row, origin_key);
+    let ret = crate::array_backlink::remove(leaf.as_ptr(), (*this).row, origin_key);
     sync(this, fields);
     ret
 }
@@ -519,7 +524,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
     // links.set(m_row_ndx, ObjKey{}): stored as value + 1
-    leaf.base().set((*o).row, 0);
+    leaf.array().set((*o).row, 0);
     sync(o, fields);
     repl_nullify_link(o, col);
 }
@@ -551,11 +556,11 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
     let mut val = mixed_null();
-    crate::array_mixed::get(&mut val, leaf.p, (*o).row);
+    crate::array_mixed::get(&mut val, leaf.as_ptr(), (*o).row);
     if m_is(&val, MT_TYPEDLINK) {
         // REALM_ASSERT(val == target): the comparison is still evaluated
         let _ = crate::mixed::compare(&val, &target);
-        crate::array_mixed::set(leaf.p, (*o).row, mixed_null());
+        crate::array_mixed::set(leaf.as_ptr(), (*o).row, mixed_null());
         sync(o, fields);
         repl_nullify_link(o, col);
     } else if m_is(&val, MT_DICTIONARY) {

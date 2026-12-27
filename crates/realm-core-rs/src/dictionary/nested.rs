@@ -813,7 +813,7 @@ pub(super) unsafe fn swap_content(this: *mut u8, fields1: *mut u8, fields2: *mut
     let a = alloc(this);
     let mut kbuf = LeafBuf::new();
     let keys = kbuf.construct(Kind::String, a);
-    let k = keys.p;
+    let k = keys.as_ptr();
     let fp1 = fields1.add(L::Array_ARRAYPARENT_BASE);
     let fp2 = fields2.add(L::Array_ARRAYPARENT_BASE);
     keys.set_parent(fp1, 1);
@@ -832,7 +832,7 @@ pub(super) unsafe fn swap_content(this: *mut u8, fields1: *mut u8, fields2: *mut
     // Swap values
     let mut vbuf = LeafBuf::new();
     let vals = vbuf.construct(Kind::Mixed, a);
-    let v = vals.p;
+    let v = vals.as_ptr();
     vals.set_parent(fp1, 2);
     vals.init_from_parent();
     let mut val1 = NULL_MIXED;

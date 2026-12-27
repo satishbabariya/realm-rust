@@ -23,7 +23,10 @@ use crate::abi::array::{ArrayPtr, MemRef};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_fixed_bytes::{object_id, uuid};
-use crate::cluster::leaf::{basic_erase, basic_insert, basic_truncate, node_init_from_mem, Kind, Leaf as CLeaf};
+use crate::array_integer::NullableInts;
+use crate::basic_array::BasicArray;
+use crate::types::BinaryData;
+use crate::cluster::leaf::{Kind, Leaf as CLeaf};
 use crate::collection_parent::elem::*;
 use crate::collection_parent::set_t::construct_leaf;
 use crate::collection_parent::{rd, wr, M};
@@ -343,8 +346,8 @@ pub(crate) trait Bpt: Elem + Sized {
     const NODE_SIZE: usize = Self::TREE_SIZE - CACHE;
 
     #[inline]
-    unsafe fn leaf(a: *mut u8) -> CLeaf {
-        CLeaf { p: a, kind: Self::KIND }
+    unsafe fn leaf<'a>(a: *mut u8) -> CLeaf<'a> {
+        CLeaf::from_ptr(a, Self::KIND)
     }
     unsafe fn get(a: *mut u8, i: usize) -> Self::V;
     unsafe fn set(a: *mut u8, i: usize, v: Self::V);
@@ -463,39 +466,21 @@ impl Bpt for OptBoolE {
 
 impl Bpt for OptI64E {
     const KIND: Kind = Kind::IntNull;
-    /// `ArrayIntNull::get`: slot 0 holds the null value.
     unsafe fn get(a: *mut u8, i: usize) -> OptI64 {
-        let arr = ArrayPtr(a);
-        let v = arr.get(i + 1);
-        if v == arr.get(0) {
-            OptI64 { v: 0, engaged: false }
-        } else {
-            OptI64 { v, engaged: true }
-        }
+        let v = NullableInts::new(a).get(i);
+        OptI64 { v: v.unwrap_or(0), engaged: v.is_some() }
     }
     unsafe fn set(a: *mut u8, i: usize, v: OptI64) {
-        let arr = ArrayPtr(a);
-        if v.engaged {
-            crate::array_integer::avoid_null_collision(a, v.v);
-            arr.set(i + 1, v.v);
-        } else {
-            arr.set(i + 1, arr.get(0));
-        }
+        NullableInts::new(a).set(i, v.engaged.then_some(v.v))
     }
     unsafe fn insert(a: *mut u8, i: usize, v: OptI64) {
-        let arr = ArrayPtr(a);
-        if v.engaged {
-            crate::array_integer::avoid_null_collision(a, v.v);
-            arr.insert(i + 1, v.v);
-        } else {
-            arr.insert(i + 1, arr.get(0));
-        }
+        NullableInts::new(a).insert(i, v.engaged.then_some(v.v))
     }
     unsafe fn find_first(a: *mut u8, v: OptI64, b: usize, e: usize) -> usize {
-        crate::array_integer::find_first(a, core::mem::transmute(v), b, e)
+        crate::array_integer::find_first(a, v, b, e)
     }
     unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size() - 1
+        NullableInts::new(a).size()
     }
     /// `ArrayIntNull::clear()`: `truncate(0); Array::add(0)`.
     unsafe fn clear(a: *mut u8) {
@@ -512,232 +497,83 @@ impl Bpt for OptI64E {
 // BasicArray(Null)<float|double>
 // ---------------------------------------------------------------------------
 
-const NULL_FLOAT: u32 = 0x7fc0_00aa;
-const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
-
-/// `BasicArray<T>::set(ndx, value)` (inline): nothing happens when the stored
-/// value compares equal (`==`, so `-0.0` does not overwrite `0.0` and a NaN
-/// always writes).
-#[inline]
-unsafe fn basic_set_f32(a: ArrayPtr, i: usize, v: f32) {
-    let p = a.data().cast::<f32>().add(i);
-    if *p == v {
-        return;
-    }
-    a.copy_on_write();
-    *a.data().cast::<f32>().add(i) = v;
-}
-#[inline]
-unsafe fn basic_set_f64(a: ArrayPtr, i: usize, v: f64) {
-    let p = a.data().cast::<f64>().add(i);
-    if *p == v {
-        return;
-    }
-    a.copy_on_write();
-    *a.data().cast::<f64>().add(i) = v;
-}
-/// The null store of `BasicArrayNull<T>::set` (`set(ndx, null)` compares the
-/// NaN, which never equals, so it always writes).
-#[inline]
-unsafe fn basic_set_bits_f32(a: ArrayPtr, i: usize, bits: u32) {
-    a.copy_on_write();
-    *a.data().cast::<u32>().add(i) = bits;
-}
-#[inline]
-unsafe fn basic_set_bits_f64(a: ArrayPtr, i: usize, bits: u64) {
-    a.copy_on_write();
-    *a.data().cast::<u64>().add(i) = bits;
-}
-/// `BasicArray<T>::find_first(value, begin, end)`: `std::find` with `==`.
-unsafe fn basic_find_f32(a: ArrayPtr, v: f32, b: usize, mut e: usize) -> usize {
-    if e == NPOS {
-        e = a.size();
-    }
-    let d = a.data().cast::<f32>();
-    (b..e).find(|&i| *d.add(i) == v).unwrap_or(NPOS)
-}
-unsafe fn basic_find_f64(a: ArrayPtr, v: f64, b: usize, mut e: usize) -> usize {
-    if e == NPOS {
-        e = a.size();
-    }
-    let d = a.data().cast::<f64>();
-    (b..e).find(|&i| *d.add(i) == v).unwrap_or(NPOS)
-}
-/// `BasicArrayNull<T>::find_first_null`: the exact null bit pattern.
-unsafe fn basic_find_null(a: ArrayPtr, w: usize, b: usize, mut e: usize) -> usize {
-    if e == NPOS {
-        e = a.size();
-    }
-    let d = a.data();
-    (b..e)
-        .find(|&i| {
-            if w == 4 {
-                *d.cast::<u32>().add(i) == NULL_FLOAT
-            } else {
-                *d.cast::<u64>().add(i) == NULL_DOUBLE
+/// `$E` holds `$T`, and `$NE` holds `std::optional<$T>` as `$V`.
+macro_rules! basic_leaf {
+    ($E:ident, $NE:ident, $V:ident, $T:ty, $kind:ident) => {
+        impl Bpt for $E {
+            const KIND: Kind = Kind::$kind;
+            unsafe fn get(a: *mut u8, i: usize) -> $T {
+                BasicArray::<$T>::from_ptr(a).get(i)
             }
-        })
-        .unwrap_or(NPOS)
-}
-/// `BasicArray<T>::init_from_mem` (inline: the `Node` part only).
-#[inline]
-unsafe fn basic_init_from_mem(a: *mut u8, mem: MemRef) {
-    node_init_from_mem(ArrayPtr(a), mem.addr, mem.r#ref)
-}
+            unsafe fn set(a: *mut u8, i: usize, v: $T) {
+                BasicArray::from_ptr(a).set(i, v)
+            }
+            unsafe fn insert(a: *mut u8, i: usize, v: $T) {
+                BasicArray::from_ptr(a).insert(i, v)
+            }
+            unsafe fn find_first(a: *mut u8, v: $T, b: usize, e: usize) -> usize {
+                BasicArray::from_ptr(a).find(v, b, e).unwrap_or(NPOS)
+            }
+            unsafe fn size(a: *mut u8) -> usize {
+                BasicArray::<$T>::from_ptr(a).len()
+            }
+            unsafe fn clear(a: *mut u8) {
+                BasicArray::<$T>::from_ptr(a).truncate(0)
+            }
+            unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
+                BasicArray::<$T>::from_ptr(a).init_from_mem(mem)
+            }
+            /// `BasicArray<T>` has no `verify()` of its own beyond the release no-op.
+            unsafe fn verify(_a: *mut u8) {}
+        }
 
-impl Bpt for F32 {
-    const KIND: Kind = Kind::Float;
-    unsafe fn get(a: *mut u8, i: usize) -> f32 {
-        *ArrayPtr(a).data().cast::<f32>().add(i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: f32) {
-        basic_set_f32(ArrayPtr(a), i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: f32) {
-        basic_insert(ArrayPtr(a), i, v.to_bits() as u64, 4)
-    }
-    unsafe fn find_first(a: *mut u8, v: f32, b: usize, e: usize) -> usize {
-        basic_find_f32(ArrayPtr(a), v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        basic_truncate(ArrayPtr(a), 0)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        basic_init_from_mem(a, mem)
-    }
-    /// `BasicArray<T>` has no `verify()` of its own beyond the release no-op.
-    unsafe fn verify(_a: *mut u8) {}
-    unsafe fn erase(a: *mut u8, i: usize) {
-        basic_erase(ArrayPtr(a), i, 4)
-    }
+        impl Bpt for $NE {
+            const KIND: Kind = Kind::$kind;
+            unsafe fn get(a: *mut u8, i: usize) -> $V {
+                let v = BasicArray::<$T>::from_ptr(a).get_nullable(i);
+                $V { v: v.unwrap_or(0.0), engaged: v.is_some() }
+            }
+            unsafe fn set(a: *mut u8, i: usize, v: $V) {
+                BasicArray::from_ptr(a).set_nullable(i, v.engaged.then_some(v.v))
+            }
+            unsafe fn insert(a: *mut u8, i: usize, v: $V) {
+                BasicArray::from_ptr(a).insert_nullable(i, v.engaged.then_some(v.v))
+            }
+            unsafe fn find_first(a: *mut u8, v: $V, b: usize, e: usize) -> usize {
+                BasicArray::from_ptr(a).find_nullable(v.engaged.then_some(v.v), b, e).unwrap_or(NPOS)
+            }
+            unsafe fn size(a: *mut u8) -> usize {
+                $E::size(a)
+            }
+            unsafe fn clear(a: *mut u8) {
+                $E::clear(a)
+            }
+            unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
+                $E::init_from_mem(a, mem)
+            }
+            unsafe fn verify(_a: *mut u8) {}
+        }
+    };
 }
-
-impl Bpt for F64 {
-    const KIND: Kind = Kind::Double;
-    unsafe fn get(a: *mut u8, i: usize) -> f64 {
-        *ArrayPtr(a).data().cast::<f64>().add(i)
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: f64) {
-        basic_set_f64(ArrayPtr(a), i, v)
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: f64) {
-        basic_insert(ArrayPtr(a), i, v.to_bits(), 8)
-    }
-    unsafe fn find_first(a: *mut u8, v: f64, b: usize, e: usize) -> usize {
-        basic_find_f64(ArrayPtr(a), v, b, e)
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        basic_truncate(ArrayPtr(a), 0)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        basic_init_from_mem(a, mem)
-    }
-    unsafe fn verify(_a: *mut u8) {}
-    unsafe fn erase(a: *mut u8, i: usize) {
-        basic_erase(ArrayPtr(a), i, 8)
-    }
-}
-
-impl Bpt for OptF32E {
-    const KIND: Kind = Kind::Float;
-    unsafe fn get(a: *mut u8, i: usize) -> OptF32 {
-        let bits = *ArrayPtr(a).data().cast::<u32>().add(i);
-        if bits == NULL_FLOAT {
-            OptF32 { v: 0.0, engaged: false }
-        } else {
-            OptF32 { v: f32::from_bits(bits), engaged: true }
-        }
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptF32) {
-        if v.engaged {
-            basic_set_f32(ArrayPtr(a), i, v.v)
-        } else {
-            basic_set_bits_f32(ArrayPtr(a), i, NULL_FLOAT)
-        }
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptF32) {
-        basic_array_float_insert(a, i, if v.engaged { v.v } else { f32::from_bits(NULL_FLOAT) })
-    }
-    unsafe fn find_first(a: *mut u8, v: OptF32, b: usize, e: usize) -> usize {
-        if v.engaged {
-            basic_find_f32(ArrayPtr(a), v.v, b, e)
-        } else {
-            basic_find_null(ArrayPtr(a), 4, b, e)
-        }
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        basic_truncate(ArrayPtr(a), 0)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        basic_init_from_mem(a, mem)
-    }
-    unsafe fn verify(_a: *mut u8) {}
-    unsafe fn erase(a: *mut u8, i: usize) {
-        basic_erase(ArrayPtr(a), i, 4)
-    }
-}
-
-impl Bpt for OptF64E {
-    const KIND: Kind = Kind::Double;
-    unsafe fn get(a: *mut u8, i: usize) -> OptF64 {
-        let bits = *ArrayPtr(a).data().cast::<u64>().add(i);
-        if bits == NULL_DOUBLE {
-            OptF64 { v: 0.0, engaged: false }
-        } else {
-            OptF64 { v: f64::from_bits(bits), engaged: true }
-        }
-    }
-    unsafe fn set(a: *mut u8, i: usize, v: OptF64) {
-        if v.engaged {
-            basic_set_f64(ArrayPtr(a), i, v.v)
-        } else {
-            basic_set_bits_f64(ArrayPtr(a), i, NULL_DOUBLE)
-        }
-    }
-    unsafe fn insert(a: *mut u8, i: usize, v: OptF64) {
-        basic_array_double_insert(a, i, if v.engaged { v.v } else { f64::from_bits(NULL_DOUBLE) })
-    }
-    unsafe fn find_first(a: *mut u8, v: OptF64, b: usize, e: usize) -> usize {
-        if v.engaged {
-            basic_find_f64(ArrayPtr(a), v.v, b, e)
-        } else {
-            basic_find_null(ArrayPtr(a), 8, b, e)
-        }
-    }
-    unsafe fn size(a: *mut u8) -> usize {
-        ArrayPtr(a).size()
-    }
-    unsafe fn clear(a: *mut u8) {
-        basic_truncate(ArrayPtr(a), 0)
-    }
-    unsafe fn init_from_mem(a: *mut u8, mem: MemRef) {
-        basic_init_from_mem(a, mem)
-    }
-    unsafe fn verify(_a: *mut u8) {}
-    unsafe fn erase(a: *mut u8, i: usize) {
-        basic_erase(ArrayPtr(a), i, 8)
-    }
-}
+basic_leaf!(F32, OptF32E, OptF32, f32, Float);
+basic_leaf!(F64, OptF64E, OptF64, f64, Double);
 
 /// `void BasicArray<float>::insert(size_t ndx, float value)` (out of line in
 /// the optional leaves' lambdas).
+///
+/// # Safety
+/// `this` must be an attached `BasicArray<float>` with a valid or null parent.
 #[export_name = "_ZN5realm10BasicArrayIfE6insertEmf"]
 pub unsafe extern "C-unwind" fn basic_array_float_insert(this: *mut u8, ndx: usize, value: f32) {
-    basic_insert(ArrayPtr(this), ndx, value.to_bits() as u64, 4)
+    BasicArray::from_ptr(this).insert(ndx, value)
 }
 /// `void BasicArray<double>::insert(size_t ndx, double value)`
+///
+/// # Safety
+/// `this` must be an attached `BasicArray<double>` with a valid or null parent.
 #[export_name = "_ZN5realm10BasicArrayIdE6insertEmd"]
 pub unsafe extern "C-unwind" fn basic_array_double_insert(this: *mut u8, ndx: usize, value: f64) {
-    basic_insert(ArrayPtr(this), ndx, value.to_bits(), 8)
+    BasicArray::from_ptr(this).insert(ndx, value)
 }
 
 // ---------------------------------------------------------------------------
@@ -772,10 +608,10 @@ impl Bpt for TsE {
         array_timestamp_get(a, i)
     }
     unsafe fn set(a: *mut u8, i: usize, v: Ts) {
-        crate::array_timestamp::set(a, i, core::mem::transmute(v))
+        crate::array_timestamp::set(a, i, v)
     }
     unsafe fn insert(a: *mut u8, i: usize, v: Ts) {
-        crate::array_timestamp::insert(a, i, core::mem::transmute(v))
+        crate::array_timestamp::insert(a, i, v)
     }
     unsafe fn find_first(a: *mut u8, v: Ts, b: usize, e: usize) -> usize {
         timestamp_find_first_equal(a, v, b, e)
@@ -996,13 +832,13 @@ impl Bpt for StrE {
         core::mem::transmute(crate::array_string::get(a, i))
     }
     unsafe fn set(a: *mut u8, i: usize, v: Str) {
-        crate::array_string::set(a, i, core::mem::transmute(v))
+        crate::array_string::set(a, i, v)
     }
     unsafe fn insert(a: *mut u8, i: usize, v: Str) {
-        crate::array_string::insert(a, i, core::mem::transmute(v))
+        crate::array_string::insert(a, i, v)
     }
     unsafe fn find_first(a: *mut u8, v: Str, b: usize, e: usize) -> usize {
-        crate::array_string::find_first(a, core::mem::transmute(v), b, e)
+        crate::array_string::find_first(a, v, b, e)
     }
     unsafe fn size(a: *mut u8) -> usize {
         crate::array_string::size(a)
@@ -1027,13 +863,13 @@ impl Bpt for BinE {
         core::mem::transmute(crate::array_binary::get(a, i))
     }
     unsafe fn set(a: *mut u8, i: usize, v: Str) {
-        crate::array_binary::set(a, i, core::mem::transmute(v))
+        crate::array_binary::set(a, i, BinaryData { data: v.data, size: v.size })
     }
     unsafe fn insert(a: *mut u8, i: usize, v: Str) {
-        crate::array_binary::insert(a, i, core::mem::transmute(v))
+        crate::array_binary::insert(a, i, BinaryData { data: v.data, size: v.size })
     }
     unsafe fn find_first(a: *mut u8, v: Str, b: usize, e: usize) -> usize {
-        crate::array_binary::find_first(a, core::mem::transmute(v), b, e)
+        crate::array_binary::find_first(a, BinaryData { data: v.data, size: v.size }, b, e)
     }
     unsafe fn size(a: *mut u8) -> usize {
         crate::array_binary::size(a)
@@ -1060,13 +896,13 @@ impl Bpt for MixE {
         m.assume_init()
     }
     unsafe fn set(a: *mut u8, i: usize, v: M) {
-        crate::array_mixed::set(a, i, core::mem::transmute(v))
+        crate::array_mixed::set(a, i, v)
     }
     unsafe fn insert(a: *mut u8, i: usize, v: M) {
-        crate::array_mixed::insert(a, i, core::mem::transmute(v))
+        crate::array_mixed::insert(a, i, v)
     }
     unsafe fn find_first(a: *mut u8, v: M, b: usize, e: usize) -> usize {
-        crate::array_mixed::find_first(a, core::mem::transmute(v), b, e)
+        crate::array_mixed::find_first(a, v, b, e)
     }
     /// `ArrayMixed::size()`: `m_composite.size()`.
     unsafe fn size(a: *mut u8) -> usize {

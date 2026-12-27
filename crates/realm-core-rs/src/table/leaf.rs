@@ -72,7 +72,7 @@ pub(super) unsafe fn with_leaf<R>(class: LeafClass, alloc: *const u8, f: impl Fn
     unsafe {
         let (object, payload, array) = match class {
             LeafClass::Cluster(kind) => {
-                let object = buf.construct(kind, alloc).p;
+                let object = buf.construct(kind, alloc).as_ptr();
                 match kind {
                     Kind::Int | Kind::IntNull | Kind::BoolNull => (object, L::Array_SIZE, 0),
                     Kind::Float | Kind::Double => (object, L::Node_SIZE, 0),

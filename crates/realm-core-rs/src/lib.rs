@@ -21,6 +21,8 @@ mod panic_abort;
 #[cfg(not(test))]
 mod cxx;
 #[cfg(not(test))]
+pub(crate) mod basic_array;
+#[cfg(not(test))]
 pub(crate) mod catch;
 #[cfg(not(test))]
 pub(crate) mod unique_function;

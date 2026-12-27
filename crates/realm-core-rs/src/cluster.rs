@@ -781,7 +781,8 @@ pub unsafe extern "C-unwind" fn cluster_create(this: *mut u8) {
 unsafe fn keys_init_from_ref(c: *const u8, r: usize) {
     let k = keys_arr(c);
     let header = translate(k.alloc_ptr(), r);
-    leaf::node_init_from_mem(k, header, r);
+    k.set_mem(MemRef { addr: header, r#ref: r });
+    k.set_size_field(crate::abi::array::get_size_from_header(header));
     au::set_width(k.0, (crate::node::get_width_from_header(header) as u8).into());
 }
 
@@ -916,7 +917,7 @@ pub unsafe extern "C-unwind" fn cluster_insert_column(this: *mut u8, col: i64) {
         let sz = v_node_size(this);
         let mut b = LeafBuf::new();
         let l = b.construct(Kind::Ref, alloc);
-        l.base().create_sized(L::NodeHeader_type_HasRefs, false, sz, 0);
+        l.array().create(L::NodeHeader_type_HasRefs, false, sz, 0);
         if idx == a.size() {
             a.insert(idx, l.get_ref() as i64);
         } else {
@@ -1002,9 +1003,9 @@ pub unsafe extern "C-unwind" fn cluster_upgrade_string_to_enum(this: *mut u8, co
     let values = vb.construct(Kind::String, alloc);
     let r = arr(this).get(idx) as usize;
     values.init_from_ref(r);
-    let sz = crate::array_string::size(values.p);
+    let sz = crate::array_string::size(values.as_ptr());
     for i in 0..sz {
-        let v = crate::array_string::get(values.p, i);
+        let v = crate::array_string::get(values.as_ptr(), i);
         let pos = crate::array_string::lower_bound(enum_keys, v);
         indexes.add(pos as i64);
     }
@@ -1042,7 +1043,7 @@ pub unsafe extern "C-unwind" fn cluster_insert_row(this: *mut u8, ndx: usize, ro
             let l = b.construct(Kind::Ref, alloc);
             l.set_parent(as_parent(this), cndx + S_FIRST_COL_INDEX);
             l.init_from_parent();
-            l.base().insert(ndx, 0);
+            l.array().insert(ndx, 0);
             return;
         }
         let nullable = attr & ATTR_NULLABLE != 0;
@@ -1072,7 +1073,7 @@ unsafe fn do_insert_key(this: *mut u8, ndx: usize, col: i64, init: &Mixed, origi
     let l = b.construct(Kind::Key, alloc_of(this));
     l.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     l.init_from_parent();
-    l.base().insert(ndx, target_key.wrapping_add(1));
+    l.array().insert(ndx, target_key.wrapping_add(1));
     if target_key != NULL_KEY {
         let origin_table = owning_table(this);
         let opp_col = table_get_opposite_column(Table::from_ptr(origin_table), col);
@@ -1088,7 +1089,7 @@ unsafe fn do_insert_mixed(this: *mut u8, ndx: usize, col: i64, init: &Mixed, ori
     let l = b.construct(Kind::Mixed, alloc_of(this));
     l.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     l.init_from_parent();
-    crate::array_mixed::insert(l.p, ndx, *init);
+    crate::array_mixed::insert(l.as_ptr(), ndx, *init);
     if init.m_type == MT_TYPEDLINK {
         let origin_table = owning_table(this);
         if !origin_table.is_null() {
@@ -1117,7 +1118,7 @@ unsafe fn do_insert_link(this: *mut u8, ndx: usize, col: i64, init: &Mixed, orig
     l.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     l.init_from_parent();
     // ArrayTypedLink::insert (inline)
-    let a = l.base();
+    let a = l.array();
     let n = ndx << 1;
     let tk = (ltk.wrapping_add(1) & 0x7fff_ffff) as i64;
     a.insert(n, tk);
@@ -1277,7 +1278,7 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
     l.set_spec(tree_top(this), cndx as u32);
     l.init_from_parent();
     if kind == Kind::TypedLink {
-        let a = l.base();
+        let a = l.array();
         let n = ndx << 1;
         let tk = (a.get(n).wrapping_sub(1) as u32) & 0x7fff_ffff;
         let key = a.get(n + 1).wrapping_sub(1);
@@ -1342,7 +1343,7 @@ unsafe fn do_erase_mixed(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {
     l.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     l.init_from_parent();
     let mut value = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-    crate::array_mixed::get(&mut value, l.p, ndx);
+    crate::array_mixed::get(&mut value, l.as_ptr(), ndx);
     if value.m_type == MT_TYPEDLINK {
         let mut obj = ObjBuf::new();
         make_obj(&mut obj, this, origin_table, get_real_key(this, ndx), ndx);
@@ -1366,7 +1367,7 @@ unsafe fn do_erase_key(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {
     let l = b.construct(Kind::Key, alloc_of(this));
     l.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     l.init_from_parent();
-    let key = l.base().get(ndx).wrapping_sub(1);
+    let key = l.array().get(ndx).wrapping_sub(1);
     if key != NULL_KEY {
         let v = OwnedVec::one(&key.to_ne_bytes());
         cluster_remove_backlinks_keys(owning_table(this), get_real_key(this, ndx), col, v.ptr(), state);
@@ -1382,7 +1383,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
     let values = b.construct(Kind::Ref, alloc);
     values.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
     values.init_from_parent();
-    let r = values.base().get(ndx) as usize;
+    let r = values.array().get(ndx) as usize;
     if r != 0 {
         let origin_table = owning_table(this);
         if col_attrs(col) & ATTR_DICTIONARY != 0 {
@@ -1529,8 +1530,8 @@ pub unsafe extern "C-unwind" fn cluster_nullify_incoming_links(this: *mut u8, ke
         let values = b.construct(Kind::Backlink, alloc);
         values.set_parent(as_parent(this), col_idx(col) + S_FIRST_COL_INDEX);
         values.init_from_parent();
-        values.base().copy_on_write();
-        crate::array_backlink::nullify_fwd_links(values.p, ndx, state.cast());
+        values.array().as_ptr().copy_on_write();
+        crate::array_backlink::nullify_fwd_links(values.as_ptr(), ndx, state.cast());
     });
 }
 

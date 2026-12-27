@@ -181,7 +181,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
         let refs = rb.construct(Kind::Ref, alloc);
         refs.init_from_ref(r);
         lit(os, b", {");
-        let r = refs.base().get(i) as usize;
+        let r = refs.array().get(i) as usize;
         if r != 0 {
             if col_type(col) == CT_INT {
                 let mut ib = crate::abi::array::stack_array(alloc);
@@ -204,13 +204,12 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             if col_attrs(col) & ATTR_NULLABLE != 0 {
                 let a = b.construct(Kind::IntNull, alloc);
                 a.init_from_ref(r);
-                let base = a.base();
-                let v = base.get(i + 1);
-                if v == base.get(0) {
-                    lit(os, b", null");
-                } else {
-                    lit(os, b", ");
-                    insert_long(os, v);
+                match a.nullable_ints().get(i) {
+                    None => lit(os, b", null"),
+                    Some(v) => {
+                        lit(os, b", ");
+                        insert_long(os, v);
+                    }
                 }
             } else {
                 let mut ab = crate::abi::array::stack_array(alloc);
@@ -223,7 +222,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
         CT_BOOL => {
             let a = b.construct(Kind::BoolNull, alloc);
             a.init_from_ref(r);
-            let v = a.base().get(i);
+            let v = a.array().get(i);
             let s: &core::ffi::CStr = if v == 3 {
                 c"null"
             } else if v != 0 {
@@ -237,23 +236,23 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
         CT_FLOAT => {
             let a = b.construct(Kind::Float, alloc);
             a.init_from_ref(r);
-            let bits = *(a.base().data() as *const u32).add(i);
-            if bits == 0x7fc0_00aa {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                insert_double(os, f32::from_bits(bits) as f64);
+            match a.floats().get_nullable(i) {
+                None => lit(os, b", null"),
+                Some(v) => {
+                    lit(os, b", ");
+                    insert_double(os, f64::from(v));
+                }
             }
         }
         CT_DOUBLE => {
             let a = b.construct(Kind::Double, alloc);
             a.init_from_ref(r);
-            let bits = *(a.base().data() as *const u64).add(i);
-            if bits == 0x7ff8_0000_0000_00aa {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                insert_double(os, f64::from_bits(bits));
+            match a.doubles().get_nullable(i) {
+                None => lit(os, b", null"),
+                Some(v) => {
+                    lit(os, b", ");
+                    insert_double(os, v);
+                }
             }
         }
         CT_STRING => {
@@ -261,37 +260,34 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             a.set_spec(tree_top(this), col_idx(col) as u32);
             a.init_from_ref(r);
             lit(os, b", ");
-            insert_string_data(os, crate::array_string::get(a.p, i));
+            insert_string_data(os, crate::array_string::get(a.as_ptr(), i));
         }
         CT_BINARY => {
             let a = b.construct(Kind::Binary, alloc);
             a.init_from_ref(r);
             lit(os, b", ");
-            insert_binary_data(os, crate::array_binary::get(a.p, i));
+            insert_binary_data(os, crate::array_binary::get(a.as_ptr(), i));
         }
         CT_MIXED => {
             let a = b.construct(Kind::Mixed, alloc);
             a.init_from_ref(r);
             lit(os, b", ");
             let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            crate::array_mixed::get(&mut m, a.p, i);
+            crate::array_mixed::get(&mut m, a.as_ptr(), i);
             insert_mixed(os, &m);
         }
         CT_TIMESTAMP => {
             let a = b.construct(Kind::Timestamp, alloc);
             a.init_from_ref(r);
-            // ArrayTimestamp::is_null / get (inline): m_seconds is an
-            // ArrayIntNull, m_nanoseconds an Array.
-            let secs = ArrayPtr(a.p.add(L::ArrayTimestamp_m_seconds));
-            let nanos = ArrayPtr(a.p.add(L::ArrayTimestamp_m_nanoseconds));
-            let s = secs.get(i + 1);
-            if s == secs.get(0) {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                let ts = Timestamp { seconds: s, nanoseconds: nanos.get(i) as i32, is_null: false };
-                let mut buf = [0u8; 32];
-                insert_cstr(os, timestamp_to_string((&raw const ts).cast(), &mut buf));
+            let (seconds, nanoseconds) = a.timestamps();
+            match seconds.get(i) {
+                None => lit(os, b", null"),
+                Some(seconds) => {
+                    lit(os, b", ");
+                    let ts = Timestamp { seconds, nanoseconds: nanoseconds.get(i) as i32, is_null: false };
+                    let mut buf = [0u8; 32];
+                    insert_cstr(os, timestamp_to_string((&raw const ts).cast(), &mut buf));
+                }
             }
         }
         CT_DECIMAL => {
@@ -301,14 +297,14 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             let null = if crate::node::get_width_from_header(base.header()) == 0 {
                 *base.header().add(4) & 0x20 == 0
             } else {
-                let d = array_decimal_get(a.p, i);
+                let d = array_decimal_get(a.as_ptr(), i);
                 decimal_is_null(&d)
             };
             if null {
                 lit(os, b", null");
             } else {
                 lit(os, b", ");
-                let d = array_decimal_get(a.p, i);
+                let d = array_decimal_get(a.as_ptr(), i);
                 let mut s = LocalString::with(|p| {
                     decimal_to_string(p, &d);
                 });
@@ -318,7 +314,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
         CT_OBJECTID => {
             let a = b.construct(Kind::ObjectIdNull, alloc);
             a.init_from_ref(r);
-            let v = crate::array_fixed_bytes::object_id::null_get(a.p, i);
+            let v = crate::array_fixed_bytes::object_id::null_get(a.as_ptr(), i);
             if v.hi & (1u64 << 32) == 0 {
                 lit(os, b", null");
             } else {
@@ -336,7 +332,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             let a = b.construct(Kind::UuidNull, alloc);
             a.init_from_ref(r);
             let mut v = [0u8; 17];
-            crate::array_fixed_bytes::uuid::null_get(v.as_mut_ptr().cast(), a.p, i);
+            crate::array_fixed_bytes::uuid::null_get(v.as_mut_ptr().cast(), a.as_ptr(), i);
             if v[16] == 0 {
                 lit(os, b", null");
             } else {
@@ -351,7 +347,7 @@ unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, 
             a.init_from_ref(r);
             lit(os, b", ");
             lit(os, b"ObjKey(");
-            insert_long(os, a.base().get(i).wrapping_sub(1));
+            insert_long(os, a.array().get(i).wrapping_sub(1));
             lit(os, b")");
         }
         CT_BACKLINK => {}
