@@ -884,7 +884,7 @@ pub unsafe extern "C-unwind" fn between_node_visit(ret: *mut u8, this: *mut u8, 
     let min: *mut u8 = rd(elems.at(0), 0);
     let max: *mut u8 = rd(elems.at(1), 0);
     query_of_base(ret, drv);
-    let rq = RetQuery(ret);
+    let rq = RetQuery::new(ret);
 
     let mut tmp = UPtr(core::ptr::null_mut());
     expr_visit(tmp.slot(), prop, drv, T_INT);

@@ -1,5 +1,8 @@
 //! Parse-tree node destructors and small virtual members.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::*;
 
 // --- layouts -----------------------------------------------------------------
@@ -97,81 +100,160 @@ extern "C" {
     static VT_LOGICAL: [*const u8; 2];
 }
 
+/// # Safety
+///
+/// `this` is writable storage for a node, aligned to 8; `vt` is a vtable.
 #[inline]
 unsafe fn set_vptr(this: *mut u8, vt: *const [*const u8; 2]) {
-    wr(this, 0, (vt as *const u8).add(16));
+    // SAFETY: the caller's contract.
+    unsafe {
+        wr(this, 0, (vt as *const u8).add(16));
+    }
 }
 
 /// `~std::string` at `this + off`.
+///
+/// # Safety
+///
+/// `this + off` is a live `std::string` that is not used afterwards.
 #[inline]
 unsafe fn s_dtor(this: *mut u8, off: usize) {
-    std_string_dispose(this.add(off))
+    // SAFETY: the caller's contract.
+    unsafe {
+        std_string_dispose(this.add(off))
+    }
 }
 /// `~std::vector<T>` of trivially destructible `T` at `this + off`.
+///
+/// # Safety
+///
+/// `this + off` is a live `std::vector` of trivially destructible elements
+/// that is not used afterwards.
 #[inline]
 unsafe fn v_dtor(this: *mut u8, off: usize) {
-    (*(this.add(off) as *mut CxxVec<8>)).free_storage()
+    // SAFETY: the caller's contract.
+    unsafe {
+        (*(this.add(off) as *mut CxxVec<8>)).free_storage()
+    }
 }
 
 /// `~std::vector<std::string>`
+///
+/// # Safety
+///
+/// `v` points to a live `std::vector<std::string>` that is not used
+/// afterwards.
 pub(crate) unsafe fn string_vec_destroy(v: *mut u8) {
-    let v = &mut *(v as *mut CxxVec<32>);
-    let mut p = v.begin;
-    while p != v.end {
-        std_string_dispose(p);
-        p = p.add(32);
+    // SAFETY: the caller's contract; the elements are the 32-byte strings in `[begin, end)`.
+    unsafe {
+        let v = &mut *(v as *mut CxxVec<32>);
+        let mut p = v.begin;
+        while p != v.end {
+            std_string_dispose(p);
+            p = p.add(32);
+        }
+        v.free_storage();
     }
-    v.free_storage();
 }
 
 /// `~std::vector<PathElement>`
+///
+/// # Safety
+///
+/// `v` points to a live `std::vector<PathElement>` that is not used
+/// afterwards.
 pub(crate) unsafe fn path_vec_destroy(v: *mut u8) {
-    let v = &mut *(v as *mut CxxVec<{ L::PathElement_SIZE }>);
-    let mut p = v.begin;
-    while p != v.end {
-        if rd::<i32>(p, L::PathElement_m_type) == L::PathElement_Type_key {
-            std_string_dispose(p);
+    // SAFETY: the caller's contract; a key element holds a string at its start.
+    unsafe {
+        let v = &mut *(v as *mut CxxVec<{ L::PathElement_SIZE }>);
+        let mut p = v.begin;
+        while p != v.end {
+            if rd::<i32>(p, L::PathElement_m_type) == L::PathElement_Type_key {
+                std_string_dispose(p);
+            }
+            p = p.add(L::PathElement_SIZE);
         }
-        p = p.add(L::PathElement_SIZE);
+        v.free_storage();
     }
-    v.free_storage();
 }
 
 /// `~std::vector<ExtendedColumnKey>`
+///
+/// # Safety
+///
+/// `v` points to a live `std::vector<ExtendedColumnKey>` that is not used
+/// afterwards.
 pub(crate) unsafe fn eck_vec_destroy(v: *mut u8) {
-    let v = &mut *(v as *mut CxxVec<{ L::ExtendedColumnKey_SIZE }>);
-    let mut p = v.begin;
-    while p != v.end {
-        let pe = p.add(L::ExtendedColumnKey_m_index);
-        if rd::<i32>(pe, L::PathElement_m_type) == L::PathElement_Type_key {
-            std_string_dispose(pe);
+    // SAFETY: the caller's contract; a key index holds a string at its start.
+    unsafe {
+        let v = &mut *(v as *mut CxxVec<{ L::ExtendedColumnKey_SIZE }>);
+        let mut p = v.begin;
+        while p != v.end {
+            let pe = p.add(L::ExtendedColumnKey_m_index);
+            if rd::<i32>(pe, L::PathElement_m_type) == L::PathElement_Type_key {
+                std_string_dispose(pe);
+            }
+            p = p.add(L::ExtendedColumnKey_SIZE);
         }
-        p = p.add(L::ExtendedColumnKey_SIZE);
+        v.free_storage();
     }
-    v.free_storage();
 }
 
+/// The complete-object destructor (D1) of a node and its deleting
+/// destructor (D0).
 macro_rules! node_dtor {
     ($d1:literal, $d0:literal, $name:ident, $size:expr, |$this:ident| $body:block) => {
+        /// # Safety
+        ///
+        /// The argument points to a live node of this type that is not used
+        /// afterwards.
         #[export_name = $d1]
-        pub unsafe extern "C" fn $name($this: *mut u8) $body
+        pub unsafe extern "C" fn $name($this: *mut u8) {
+            // SAFETY: the caller's contract; the offsets are this node's.
+            unsafe { $body }
+        }
         const _: () = {
+            /// # Safety
+            ///
+            /// As for the complete-object destructor, and the node was
+            /// allocated by `new`.
             #[export_name = $d0]
             pub unsafe extern "C" fn d0(this: *mut u8) {
-                $name(this);
-                operator_delete(this, $size);
+                // SAFETY: the caller's contract.
+                unsafe {
+                    $name(this);
+                    operator_delete(this, $size);
+                }
+            }
+        };
+    };
+}
+/// As [`node_dtor`], for a node with nothing to destroy: its D1 is safe.
+macro_rules! trivial_node_dtor {
+    ($d1:literal, $d0:literal, $name:ident, $size:expr) => {
+        #[export_name = $d1]
+        pub extern "C" fn $name(_this: *mut u8) {}
+        const _: () = {
+            /// # Safety
+            ///
+            /// The argument points to a live node of this type, allocated by
+            /// `new`, that is not used afterwards.
+            #[export_name = $d0]
+            pub unsafe extern "C" fn d0(this: *mut u8) {
+                // SAFETY: the caller's contract.
+                unsafe { operator_delete(this, $size) }
             }
         };
     };
 }
 
-node_dtor!("_ZN5realm12query_parser10ParserNodeD1Ev", "_ZN5realm12query_parser10ParserNodeD0Ev", parser_node_d1, 8, |_t| {});
-node_dtor!("_ZN5realm12query_parser9QueryNodeD1Ev", "_ZN5realm12query_parser9QueryNodeD0Ev", query_node_d1, 8, |_t| {});
-node_dtor!("_ZN5realm12query_parser11BetweenNodeD1Ev", "_ZN5realm12query_parser11BetweenNodeD0Ev", between_node_d1, 0x18, |_t| {});
-node_dtor!("_ZN5realm12query_parser12ListAggrNodeD1Ev", "_ZN5realm12query_parser12ListAggrNodeD0Ev", list_aggr_node_d1, 0x18, |_t| {});
-node_dtor!("_ZN5realm12query_parser13OperationNodeD1Ev", "_ZN5realm12query_parser13OperationNodeD0Ev", operation_node_d1, 0x20, |_t| {});
-node_dtor!("_ZN5realm12query_parser15TrueOrFalseNodeD1Ev", "_ZN5realm12query_parser15TrueOrFalseNodeD0Ev", true_or_false_node_d1, 0x10, |_t| {});
-node_dtor!("_ZN5realm12query_parser7NotNodeD1Ev", "_ZN5realm12query_parser7NotNodeD0Ev", not_node_d1, 0x10, |_t| {});
+trivial_node_dtor!("_ZN5realm12query_parser10ParserNodeD1Ev", "_ZN5realm12query_parser10ParserNodeD0Ev", parser_node_d1, 8);
+trivial_node_dtor!("_ZN5realm12query_parser9QueryNodeD1Ev", "_ZN5realm12query_parser9QueryNodeD0Ev", query_node_d1, 8);
+trivial_node_dtor!("_ZN5realm12query_parser11BetweenNodeD1Ev", "_ZN5realm12query_parser11BetweenNodeD0Ev", between_node_d1, 0x18);
+trivial_node_dtor!("_ZN5realm12query_parser12ListAggrNodeD1Ev", "_ZN5realm12query_parser12ListAggrNodeD0Ev", list_aggr_node_d1, 0x18);
+trivial_node_dtor!("_ZN5realm12query_parser13OperationNodeD1Ev", "_ZN5realm12query_parser13OperationNodeD0Ev", operation_node_d1, 0x20);
+trivial_node_dtor!("_ZN5realm12query_parser15TrueOrFalseNodeD1Ev", "_ZN5realm12query_parser15TrueOrFalseNodeD0Ev", true_or_false_node_d1, 0x10);
+trivial_node_dtor!("_ZN5realm12query_parser7NotNodeD1Ev", "_ZN5realm12query_parser7NotNodeD0Ev", not_node_d1, 0x10);
 
 node_dtor!("_ZN5realm12query_parser12EqualityNodeD1Ev", "_ZN5realm12query_parser12EqualityNodeD0Ev", equality_node_d1, 0x28, |t| {
     set_vptr(t, &raw const VT_EQUALITY);
@@ -281,54 +363,106 @@ pub extern "C" fn list_node_is_list(_this: *mut u8) -> bool {
     true
 }
 
+/// # Safety
+///
+/// `e` points to a live `ExpressionNode`.
 pub(crate) unsafe fn is_constant(e: *mut u8) -> bool {
-    vf::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(e, VS_IS_CONSTANT)(e)
+    // SAFETY: the caller's contract; slot `VS_IS_CONSTANT` is `is_constant`.
+    unsafe {
+        vf::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(e, VS_IS_CONSTANT)(e)
+    }
 }
+/// # Safety
+///
+/// `e` points to a live `ExpressionNode`.
 pub(crate) unsafe fn is_list(e: *mut u8) -> bool {
-    vf::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(e, VS_IS_LIST)(e)
+    // SAFETY: the caller's contract; slot `VS_IS_LIST` is `is_list`.
+    unsafe {
+        vf::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(e, VS_IS_LIST)(e)
+    }
 }
 /// `e->visit(drv, type)` into a `unique_ptr<Subexpr>` slot.
+///
+/// # Safety
+///
+/// `ret` is writable, `e` points to a live `ExpressionNode` and `drv` to a
+/// live `ParserDriver` with its base table set.
 pub(crate) unsafe fn expr_visit(ret: *mut *mut u8, e: *mut u8, drv: *mut u8, t: i32) {
-    vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(e, VS_EXPR_VISIT)(ret, e, drv, t);
+    // SAFETY: the caller's contract; slot `VS_EXPR_VISIT` is `visit`.
+    unsafe {
+        vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(e, VS_EXPR_VISIT)(ret, e, drv, t);
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `OperationNode`.
 #[export_name = "_ZN5realm12query_parser13OperationNode11is_constantEv"]
 pub unsafe extern "C-unwind" fn operation_node_is_constant(this: *mut u8) -> bool {
-    is_constant(rd(this, OP_LEFT)) && is_constant(rd(this, OP_RIGHT))
+    // SAFETY: the caller's contract; both operands are live expression nodes.
+    unsafe {
+        is_constant(rd(this, OP_LEFT)) && is_constant(rd(this, OP_RIGHT))
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `OperationNode`.
 #[export_name = "_ZN5realm12query_parser13OperationNode7is_listEv"]
 pub unsafe extern "C-unwind" fn operation_node_is_list(this: *mut u8) -> bool {
-    is_list(rd(this, OP_LEFT)) || is_list(rd(this, OP_RIGHT))
+    // SAFETY: the caller's contract; both operands are live expression nodes.
+    unsafe {
+        is_list(rd(this, OP_LEFT)) || is_list(rd(this, OP_RIGHT))
+    }
 }
 
 #[export_name = "_ZN5realm12query_parser9QueryNode12canonicalizeEv"]
 pub extern "C" fn query_node_canonicalize(_this: *mut u8) {}
 
+/// # Safety
+///
+/// `ret` is storage for the returned `std::string`.
 #[export_name = "_ZNK5realm12query_parser7AndNode12get_operatorB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn and_node_get_operator(ret: *mut u8, _this: *const u8) -> *mut u8 {
-    std_string_from_bytes(ret, b" && ");
-    ret
+    // SAFETY: the caller's contract.
+    unsafe {
+        std_string_from_bytes(ret, b" && ");
+        ret
+    }
 }
+/// # Safety
+///
+/// `ret` is storage for the returned `std::string`.
 #[export_name = "_ZNK5realm12query_parser6OrNode12get_operatorB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn or_node_get_operator(ret: *mut u8, _this: *const u8) -> *mut u8 {
-    std_string_from_bytes(ret, b" || ");
-    ret
+    // SAFETY: the caller's contract.
+    unsafe {
+        std_string_from_bytes(ret, b" || ");
+        ret
+    }
 }
 
 // The base-object destructors that driver.cpp emits out of line.
 #[export_name = "_ZN5realm12query_parser10ParserNodeD2Ev"]
-pub unsafe extern "C" fn parser_node_d2(t: *mut u8) {
+pub extern "C" fn parser_node_d2(t: *mut u8) {
     parser_node_d1(t)
 }
 #[export_name = "_ZN5realm12query_parser9QueryNodeD2Ev"]
-pub unsafe extern "C" fn query_node_d2(t: *mut u8) {
+pub extern "C" fn query_node_d2(t: *mut u8) {
     query_node_d1(t)
 }
 #[export_name = "_ZN5realm12query_parser14DescriptorNodeD2Ev"]
+/// # Safety
+///
+/// As for [`descriptor_node_d1`].
 pub unsafe extern "C" fn descriptor_node_d2(t: *mut u8) {
-    descriptor_node_d1(t)
+    // SAFETY: the caller's contract.
+    unsafe { descriptor_node_d1(t) }
 }
 #[export_name = "_ZN5realm12query_parser22DescriptorOrderingNodeD2Ev"]
+/// # Safety
+///
+/// As for [`desc_ordering_node_d1`].
 pub unsafe extern "C" fn desc_ordering_node_d2(t: *mut u8) {
-    desc_ordering_node_d1(t)
+    // SAFETY: the caller's contract.
+    unsafe { desc_ordering_node_d1(t) }
 }
