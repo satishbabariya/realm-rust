@@ -18,6 +18,8 @@
 //! the arguments right to left), and the copy's strings reach the heap.
 
 pub use crate::types::{StringData, TableRef};
+use crate::libstdcxx::StdVec;
+use crate::table::Table;
 use crate::types::MemRef;
 use super::object_schema::{property_destroy, type_string};
 use super::schema::*;
@@ -356,15 +358,13 @@ unsafe fn create_metadata_tables(g: *mut u8) {
     let t = table_ref_arrow((&raw const meta).cast());
     if rd::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) == 0 {
         let t = table_ref_arrow((&raw const meta).cast());
-        crate::table::columns::add_column(t, TYPE_INT, sd(VERSION_COLUMN), 0, NO_COLLECTION.to_bits(), TYPE_STRING);
+        crate::table::columns::add_column(Table::from_ptr(t), TYPE_INT, sd(VERSION_COLUMN), 0, NO_COLLECTION.to_bits(), TYPE_STRING);
         let t = table_ref_arrow((&raw const meta).cast());
         // create_object(ObjKey(), FieldValues{}): an empty vector, freed if
         // it ever held storage.
-        let values = [0u64; 3];
-        let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
-        table_create_object(obj.as_mut_ptr().cast(), t, NULL_OBJ_KEY, values.as_ptr().cast());
-        let col = obj_get_column_key(obj.as_ptr().cast(), sd(VERSION_COLUMN));
-        obj_set_int(obj.as_mut_ptr().cast(), col, NOT_VERSIONED as i64, 0);
+        let mut obj = table_create_object(Table::from_ptr(t), NULL_OBJ_KEY, &StdVec::EMPTY);
+        let col = obj_get_column_key((&raw const obj).cast(), sd(VERSION_COLUMN));
+        obj_set_int((&raw mut obj).cast(), col, NOT_VERSIONED as i64, 0);
     }
 }
 
@@ -429,13 +429,13 @@ unsafe fn add_column(g: *mut u8, table: *mut u8, p: *const u8) -> i64 {
         let _g = OnDrop(|| std_string_dispose(n));
         let link_table = group_get_table_by_name(g, sd_of(n));
         let target = table_ref_deref((&raw const link_table).cast());
-        crate::table::columns::add_link_column(table, target, sd_of(p.add(P_NAME)), collection.to_bits(), TYPE_STRING)
+        crate::table::columns::add_link_column(Table::from_ptr(table), Table::from_ptr(target), sd_of(p.add(P_NAME)), collection.to_bits(), TYPE_STRING)
     } else {
-        let key = crate::table::columns::add_column(table, to_core_type(t), sd_of(p.add(P_NAME)), is_nullable(t) as u32, collection.to_bits(), TYPE_STRING);
+        let key = crate::table::columns::add_column(Table::from_ptr(table), to_core_type(t), sd_of(p.add(P_NAME)), is_nullable(t) as u32, collection.to_bits(), TYPE_STRING);
         if requires_index(p) {
-            table_add_search_index(table, key, INDEX_GENERAL as i32);
+            table_add_search_index(Table::from_ptr(table), key, INDEX_GENERAL as i32);
         } else if requires_fulltext_index(p) {
-            table_add_search_index(table, key, INDEX_FULLTEXT as i32);
+            table_add_search_index(Table::from_ptr(table), key, INDEX_FULLTEXT as i32);
         }
         key
     }
@@ -443,7 +443,7 @@ unsafe fn add_column(g: *mut u8, table: *mut u8, p: *const u8) -> i64 {
 
 /// `replace_column(group, table, old_property, new_property)`
 unsafe fn replace_column(g: *mut u8, table: *mut u8, old: *const u8, new: *const u8) {
-    table_remove_column(table, rd::<i64>(old, P_COLUMN_KEY));
+    table_remove_column(Table::from_ptr(table), rd::<i64>(old, P_COLUMN_KEY));
     add_column(g, table, new);
 }
 
@@ -496,7 +496,7 @@ unsafe fn make_property_optional(table: *mut u8, p: *mut u8) {
 /// `make_property_required(group, table, Property property)` on the copy `p`.
 unsafe fn make_property_required(g: *mut u8, table: *mut u8, p: *mut u8) {
     wr::<u16>(p, P_TYPE, prop_type(p) & !PT_NULLABLE);
-    table_remove_column(table, rd::<i64>(p, P_COLUMN_KEY));
+    table_remove_column(Table::from_ptr(table), rd::<i64>(p, P_COLUMN_KEY));
     let col = add_column(g, table, p);
     wr::<i64>(p, P_COLUMN_KEY, col);
 }
@@ -504,13 +504,13 @@ unsafe fn make_property_required(g: *mut u8, table: *mut u8, p: *mut u8) {
 /// `add_search_index(table, Property property, type)` on the copy `p`.
 unsafe fn add_search_index(table: *mut u8, p: *const u8, ty: i32) {
     let col = table_get_column_key(table, sd_of(p.add(P_NAME)));
-    table_add_search_index(table, col, ty);
+    table_add_search_index(Table::from_ptr(table), col, ty);
 }
 
 /// `remove_search_index(table, Property property)` on the copy `p`.
 unsafe fn remove_search_index(table: *mut u8, p: *const u8) {
     let col = table_get_column_key(table, sd_of(p.add(P_NAME)));
-    table_remove_search_index(table, col);
+    table_remove_search_index(Table::from_ptr(table), col);
 }
 
 /// `set_primary_key(table, property)`
@@ -519,7 +519,7 @@ unsafe fn set_primary_key(table: *mut u8, p: *const u8) {
     if !p.is_null() {
         col = table_get_column_key(table, sd_of(p.add(P_NAME)));
     }
-    table_set_primary_key_column(table, col);
+    table_set_primary_key_column(Table::from_ptr(table), col);
 }
 
 /// `TableHelper`: the table of the last object schema asked for.
@@ -861,12 +861,12 @@ unsafe fn apply_non_migration_changes(g: *mut u8, changes: *const u8) {
                 let p = sc_ptr(c, SC_A);
                 let ty = rd::<i32>(c, SC_B);
                 let t = (*tp).get(os);
-                table_add_search_index(t, rd::<i64>(p, P_COLUMN_KEY), ty);
+                table_add_search_index(Table::from_ptr(t), rd::<i64>(p, P_COLUMN_KEY), ty);
             }
             REMOVE_INDEX => {
                 let p = sc_ptr(c, SC_A);
                 let t = (*tp).get(os);
-                table_remove_search_index(t, rd::<i64>(p, P_COLUMN_KEY));
+                table_remove_search_index(Table::from_ptr(t), rd::<i64>(p, P_COLUMN_KEY));
             }
             _ => explain(errors, c),
         }
@@ -893,7 +893,7 @@ unsafe fn apply_changes(g: *mut u8, changes: *const u8, which: Applier) {
             CHANGE_TABLE_TYPE => {
                 if which == Applier::InitialTables {
                     let t = table.get(os);
-                    table_set_table_type(t, *sc_ptr(c, SC_B) as u32, 0);
+                    table_set_table_type(Table::from_ptr(t), *sc_ptr(c, SC_B) as u32, 0);
                 }
             }
             ADD_INITIAL_PROPERTIES => add_initial_columns(g, os),
@@ -904,7 +904,7 @@ unsafe fn apply_changes(g: *mut u8, changes: *const u8, which: Applier) {
             REMOVE_PROPERTY => {
                 if which == Applier::InitialTables {
                     let t = table.get(os);
-                    table_remove_column(t, rd::<i64>(a, P_COLUMN_KEY));
+                    table_remove_column(Table::from_ptr(t), rd::<i64>(a, P_COLUMN_KEY));
                 }
             }
             MAKE_PROPERTY_NULLABLE => {
@@ -924,7 +924,7 @@ unsafe fn apply_changes(g: *mut u8, changes: *const u8, which: Applier) {
                 if which == Applier::InitialTables {
                     set_primary_key(t, a);
                 } else {
-                    table_set_primary_key_column(t, NULL_COL_KEY);
+                    table_set_primary_key_column(Table::from_ptr(t), NULL_COL_KEY);
                 }
             }
             ADD_INDEX => {
@@ -979,7 +979,7 @@ pub unsafe extern "C-unwind" fn apply_additive_changes(g: *mut u8, changes: *con
             REMOVE_INDEX => {
                 if update_indexes {
                     let t = table.get(os);
-                    table_remove_search_index(t, rd::<i64>(a, P_COLUMN_KEY));
+                    table_remove_search_index(Table::from_ptr(t), rd::<i64>(a, P_COLUMN_KEY));
                 }
             }
             _ => {}
@@ -1009,7 +1009,7 @@ unsafe fn apply_post_migration_changes(g: *mut u8, changes: *const u8, initial_s
                     }
                 }
                 let t = table_for_object_type_mut(g, sd_of(os.add(OS_NAME)));
-                table_remove_column(table_ref_arrow((&raw const t).cast()), rd::<i64>(a, P_COLUMN_KEY));
+                table_remove_column(Table::from_ptr(table_ref_arrow((&raw const t).cast())), rd::<i64>(a, P_COLUMN_KEY));
             }
             CHANGE_PRIMARY_KEY => {
                 let t = table.get(os);
@@ -1023,15 +1023,15 @@ unsafe fn apply_post_migration_changes(g: *mut u8, changes: *const u8, initial_s
             }
             ADD_INDEX => {
                 let t = table.get(os);
-                table_add_search_index(t, rd::<i64>(a, P_COLUMN_KEY), INDEX_GENERAL as i32);
+                table_add_search_index(Table::from_ptr(t), rd::<i64>(a, P_COLUMN_KEY), INDEX_GENERAL as i32);
             }
             REMOVE_INDEX => {
                 let t = table.get(os);
-                table_remove_search_index(t, rd::<i64>(a, P_COLUMN_KEY));
+                table_remove_search_index(Table::from_ptr(t), rd::<i64>(a, P_COLUMN_KEY));
             }
             CHANGE_TABLE_TYPE => {
                 let t = table.get(os);
-                table_set_table_type(t, *sc_ptr(c, SC_B) as u32, handle_backlinks as u32);
+                table_set_table_type(Table::from_ptr(t), *sc_ptr(c, SC_B) as u32, handle_backlinks as u32);
             }
             CHANGE_PROPERTY_TYPE => {
                 let new = sc_ptr(c, SC_B);
@@ -1322,7 +1322,7 @@ pub unsafe extern "C-unwind" fn is_empty(g: *const u8) -> bool {
     let mut empty = true;
     for_each_table_key(g, |key| {
         let table = group_get_table_by_key(g, key);
-        let object_type = sd_bytes(object_type_for_table_name(table_get_name(const_table_ref_arrow((&raw const table).cast()))));
+        let object_type = sd_bytes(object_type_for_table_name(table_get_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())))));
         if object_type.is_empty() || object_type.starts_with(b"__") {
             return true;
         }
@@ -1387,7 +1387,7 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
     let new_property = crate::object_store::object_schema::property_for_name(table_os, new_name.data, new_name.size);
     if new_property.is_null() {
         // Renaming to an intermediate property of a multi-version migration.
-        table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
+        table_rename_column(Table::from_ptr(table_ref_arrow((&raw const table).cast())), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
         return;
     }
     let (ot, nt) = (prop_type(old_property), prop_type(new_property));
@@ -1413,8 +1413,8 @@ pub unsafe extern "C-unwind" fn rename_property(g: *mut u8, target_schema: *mut 
             &[sdp(object_type), sdp(old_name), sdp(new_name)],
         );
     }
-    table_remove_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(new_property, P_COLUMN_KEY));
-    table_rename_column(table_ref_arrow((&raw const table).cast()), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
+    table_remove_column(Table::from_ptr(table_ref_arrow((&raw const table).cast())), rd::<i64>(new_property, P_COLUMN_KEY));
+    table_rename_column(Table::from_ptr(table_ref_arrow((&raw const table).cast())), rd::<i64>(old_property, P_COLUMN_KEY), new_name);
     let prop = crate::object_store::object_schema::property_for_name(target, new_name.data, new_name.size);
     if !prop.is_null() {
         wr::<i64>(prop, P_COLUMN_KEY, rd::<i64>(old_property, P_COLUMN_KEY));

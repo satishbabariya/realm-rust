@@ -10,6 +10,7 @@
 //! vectors' heap blocks are mirrored exactly (`reserve(size)` for `get_all`,
 //! `{x}` for one element, doubling growth for `push_back`).
 
+use crate::table::Table;
 use super::*;
 use crate::abi::array::stack_array;
 
@@ -223,7 +224,7 @@ struct Ctx {
 pub unsafe extern "C-unwind" fn tree_remove_all_links(this: *mut u8, state: *mut u8) {
     let mut ctx = Ctx { alloc: ct_alloc(this), origin_table: ct_owner(this), state };
     tree_traverse(this, (&raw mut ctx).cast(), per_cluster as *const ());
-    table_remove_recursive(ct_owner(this), state);
+    table_remove_recursive(Table::from_ptr(ct_owner(this)), &mut *state.cast());
 }
 
 /// The per-cluster lambda: `m_owner->for_each_and_every_column(remove_link_from_column)`.
@@ -243,7 +244,7 @@ unsafe extern "C-unwind" fn per_cluster(obj: *mut u8, cluster: *const u8) -> i32
 }
 
 unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
-    if table_links_to_self(ctx.origin_table, col_key) {
+    if table_links_to_self(Table::from_ptr(ctx.origin_table), col_key) {
         return;
     }
     let col_type = ((col_key as u64) >> 16) & 0x3f;

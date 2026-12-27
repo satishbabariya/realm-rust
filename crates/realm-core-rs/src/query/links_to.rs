@@ -1,6 +1,7 @@
 //! `LinksToNodeBase`'s inline members and `LinksToNode<Equal|NotEqual>`'s
 //! (their `find_first_local` is query_engine.o's, in query_engine/links.rs).
 
+use crate::table::Table;
 use super::cond::*;
 use super::node::{clone_with, desc, describe_col, v_describe_condition, Vt};
 use crate::abi::layout as L;
@@ -125,8 +126,8 @@ pub unsafe extern "C-unwind" fn links_to_node_base_describe(ret: *mut u8, this: 
     let mut links = LocalString::new();
     crate::unicode::std_string_from_bytes(links.ptr(), if n > 1 { b"{" } else { b"" });
     let gl = StringGuard(links.ptr());
-    let g = table_get_parent_group(const_table_ref_arrow(this.add(PN_TABLE).cast()));
-    let opp = table_get_opposite_table(const_table_ref_arrow(this.add(PN_TABLE).cast()), cond_col(this));
+    let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(this.add(PN_TABLE).cast())));
+    let opp = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(this.add(PN_TABLE).cast())), cond_col(this));
     let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
     let target_key = rd::<u32>(target, L::Table_m_key);
     for i in 0..n {

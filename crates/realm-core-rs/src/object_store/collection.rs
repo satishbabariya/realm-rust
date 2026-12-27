@@ -15,6 +15,7 @@
 //! `_Sp_counted_ptr_inplace<ListNotifier>` are copied from the oracle object
 //! in `collection_rtti.s`.
 
+use crate::table::Table;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use super::object::{
@@ -549,7 +550,7 @@ pub unsafe extern "C-unwind" fn collection_get_object_schema(this: *const u8) ->
         return cached;
     }
     let target = cb_get_target_table(coll(this));
-    let name = table_get_class_name(table_ref_arrow(&target));
+    let name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
     let it = schema_find_name(realm(this).add(REALM_SCHEMA), name.data, name.size);
     store_schema(this as *mut u8, it as *mut u8);
     it
@@ -574,9 +575,9 @@ pub unsafe extern "C-unwind" fn collection_validate(this: *const u8, obj: *const
 unsafe fn throw_type_mismatch(this: *const u8, obj_table: &TableRefRepr, target: &TableRefRepr) -> ! {
     use crate::exceptions::InvalidArgument as E;
     let pe = PendingException::new(L::Exception_SIZE);
-    let target_name = table_get_class_name(table_ref_arrow(target));
+    let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(target)));
     let name = type_name(this);
-    let obj_name = table_get_class_name(table_ref_arrow(obj_table));
+    let obj_name = table_get_class_name(Table::from_ptr(table_ref_arrow(obj_table)));
     let mut args: [Printable; 3] = [p_bytes(b""), p_cstr(name), p_bytes(b"")];
     crate::to_string::printable_ctor_c1((&mut args[0] as *mut Printable).cast(), obj_name.data, obj_name.size);
     crate::to_string::printable_ctor_c1((&mut args[2] as *mut Printable).cast(), target_name.data, target_name.size);

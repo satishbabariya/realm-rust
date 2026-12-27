@@ -13,6 +13,7 @@
 //! their order match. Temporaries that the C++ only moves between are built
 //! in place: a move never allocates or frees.
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::libstdcxx::StdString;
@@ -533,7 +534,7 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(ret: *mut u8, obj_key: i64,
         crate::table_ref::table_ref_unsafe_create(t)
     };
     let pk_col = if const_table_ref_bool(&target) {
-        table_get_primary_key_column(table_ref_arrow(&target))
+        table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target)))
     } else {
         NULL_COL_KEY
     };
@@ -556,7 +557,7 @@ pub unsafe extern "C-unwind" fn print_value_obj_link(ret: *mut u8, obj_key: i64,
             os.constructed(destroy_ostringstream);
             let o = os.ptr().add(L::StdOstringstream_ostream);
             insert_cstr(o, c"obj(");
-            let name = table_get_name(table_ref_arrow(&target));
+            let name = table_get_name(Table::from_ptr(table_ref_arrow(&target)));
             let mut ng = string_guard();
             print_value_string(ng.ptr(), name.data, name.size);
             let n = armed(&mut ng);
@@ -719,12 +720,9 @@ const TAIL_FIRST: bool = true;
 pub unsafe extern "C-unwind" fn get_column_name(ret: *mut u8, this: *mut u8, table: TableRef, col_key: i64) -> *mut u8 {
     let col_type = ((col_key as u64 >> 16) & 0x3F) as u32;
     if col_type == L::ColType_BackLink {
-        let mut origin = [0u64; L::BacklinkOrigin_SIZE / 8];
-        let o = origin.as_mut_ptr().cast::<u8>();
-        table_find_backlink_origin(o.cast(), const_table_ref_arrow(&table), col_key);
-        let first = *(o as *const TableRef);
-        let second = *fld::<i64>(o, L::BacklinkOrigin_second);
-        let source_table_name = table_get_class_name(const_table_ref_arrow(&first));
+        let origin = table_find_backlink_origin(Table::from_ptr(const_table_ref_arrow(&table)), col_key);
+        let (first, second) = origin.get().expect("a backlink column has an origin");
+        let source_table_name = table_get_class_name(Table::from_ptr(const_table_ref_arrow(&first)));
         let mut sg = string_guard();
         get_column_name(sg.ptr(), this, first, second);
         let source_col_name = armed(&mut sg);
@@ -842,8 +840,8 @@ pub unsafe extern "C-unwind" fn describe_column(ret: *mut u8, this: *mut u8, tab
 /// `std::string SerialisationState::get_backlink_column_name(ConstTableRef, ColKey)`
 #[export_name = "_ZN5realm4util10serializer18SerialisationState24get_backlink_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_backlink_column_name(ret: *mut u8, this: *mut u8, from: TableRef, col_key: i64) -> *mut u8 {
-    let target_table = table_get_opposite_table(const_table_ref_arrow(&from), col_key);
-    let backlink_col = table_get_opposite_column(const_table_ref_arrow(&from), col_key);
+    let target_table = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(&from)), col_key);
+    let backlink_col = table_get_opposite_column(Table::from_ptr(const_table_ref_arrow(&from)), col_key);
     get_column_name(ret, this, target_table, backlink_col)
 }
 

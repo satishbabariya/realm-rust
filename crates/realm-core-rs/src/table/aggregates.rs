@@ -5,8 +5,10 @@
 //! are laid out on the stack exactly as the inline constructors leave them
 //! and handed to `match` through their vtables.
 
-use super::columns::vslot;
-use super::index::MIXED_NULL;
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use super::raw::*;
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::array_mixed::Mixed;
@@ -105,7 +107,7 @@ pub(crate) fn mixed_int(v: i64) -> Mixed {
 /// `Mixed(double)`
 pub(crate) fn mixed_double(v: f64) -> Mixed {
     if v.to_bits() == NULL_DOUBLE_BITS {
-        MIXED_NULL
+        Mixed::NULL
     } else {
         Mixed { m_type: (TYPE_DOUBLE + 1) as u32, _pad: 0, w: [v.to_bits(), 0] }
     }
@@ -113,7 +115,7 @@ pub(crate) fn mixed_double(v: f64) -> Mixed {
 /// `Mixed(float)`
 pub(crate) fn mixed_float(v: f32) -> Mixed {
     if v.to_bits() == NULL_FLOAT_BITS {
-        MIXED_NULL
+        Mixed::NULL
     } else {
         Mixed { m_type: (TYPE_FLOAT + 1) as u32, _pad: 0, w: [v.to_bits() as u64, 0] }
     }
@@ -121,7 +123,7 @@ pub(crate) fn mixed_float(v: f32) -> Mixed {
 /// `Mixed(Decimal128)`
 pub(crate) unsafe fn mixed_decimal(d: &Decimal128) -> Mixed {
     if crate::decimal128::is_null(d) {
-        MIXED_NULL
+        Mixed::NULL
     } else {
         Mixed { m_type: (TYPE_DECIMAL + 1) as u32, _pad: 0, w: d.w }
     }
@@ -129,7 +131,7 @@ pub(crate) unsafe fn mixed_decimal(d: &Decimal128) -> Mixed {
 /// `Mixed(Timestamp)`: `{seconds, nanoseconds, is_null}`.
 pub(crate) unsafe fn mixed_timestamp(p: *const u8) -> Mixed {
     if rd::<u8>(p, 12) != 0 {
-        MIXED_NULL
+        Mixed::NULL
     } else {
         Mixed { m_type: (TYPE_TIMESTAMP + 1) as u32, _pad: 0, w: [rd(p, 0), rd::<u32>(p, 8) as u64] }
     }
@@ -231,7 +233,7 @@ pub(crate) unsafe fn with_leaf(t: *const u8, kind: AggLeaf, f: impl FnOnce(*mut 
     // ~LeafType: the Array/Node-derived leaves end in ~ArrayPayload; the
     // others are destroyed by `buf`.
     match kind {
-        AggLeaf::Int | AggLeaf::IntNull | AggLeaf::Float | AggLeaf::Double => super::index::array_payload_d2(payload),
+        AggLeaf::Int | AggLeaf::IntNull | AggLeaf::Float | AggLeaf::Double => array_payload_d2(payload),
         _ => {}
     }
 }
@@ -340,7 +342,7 @@ pub(crate) unsafe fn helper_avg(ret: *mut OptMixed, t: *const u8, target: *const
             *value_count = count;
         }
         if count == 0 {
-            return MIXED_NULL;
+            return Mixed::NULL;
         }
         match s {
             SumOut::Int(v, c) => mixed_double(v as f64 / c as f64),
@@ -381,22 +383,22 @@ pub(crate) unsafe fn helper_minmax(ret: *mut OptMixed, t: *const u8, target: *co
     // with the engaged flag right after the value.
     let r = match kind {
         AggLeaf::Int | AggLeaf::IntNull => {
-            if rd::<u8>(s, 8) != 0 { mixed_int(rd(s, 0)) } else { MIXED_NULL }
+            if rd::<u8>(s, 8) != 0 { mixed_int(rd(s, 0)) } else { Mixed::NULL }
         }
         AggLeaf::Float => {
-            if rd::<u8>(s, 4) != 0 { mixed_float(rd(s, 0)) } else { MIXED_NULL }
+            if rd::<u8>(s, 4) != 0 { mixed_float(rd(s, 0)) } else { Mixed::NULL }
         }
         AggLeaf::Double => {
-            if rd::<u8>(s, 8) != 0 { mixed_double(rd(s, 0)) } else { MIXED_NULL }
+            if rd::<u8>(s, 8) != 0 { mixed_double(rd(s, 0)) } else { Mixed::NULL }
         }
         AggLeaf::Decimal => {
-            if rd::<u8>(s, 16) != 0 { mixed_decimal(&*(s as *const Decimal128)) } else { MIXED_NULL }
+            if rd::<u8>(s, 16) != 0 { mixed_decimal(&*(s as *const Decimal128)) } else { Mixed::NULL }
         }
         AggLeaf::Timestamp => {
-            if rd::<u8>(s, 16) != 0 { mixed_timestamp(s) } else { MIXED_NULL }
+            if rd::<u8>(s, 16) != 0 { mixed_timestamp(s) } else { Mixed::NULL }
         }
         AggLeaf::Mixed => {
-            if rd::<u8>(s, 24) != 0 { rd(s, 0) } else { MIXED_NULL }
+            if rd::<u8>(s, 24) != 0 { rd(s, 0) } else { Mixed::NULL }
         }
     };
     set_opt(ret, Some(r))

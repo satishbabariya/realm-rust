@@ -40,7 +40,9 @@
 use super::layout as L;
 use crate::array::ArrayVTable;
 use crate::format::{self, Elements, Header};
-use core::mem::{offset_of, size_of};
+use core::cell::UnsafeCell;
+use core::marker::PhantomData;
+use core::mem::{offset_of, size_of, MaybeUninit};
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -306,6 +308,16 @@ pub unsafe fn create_static(
 }
 
 impl Array {
+    /// `Array(alloc)`: not attached.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `alloc` a valid allocator that outlives the array.
+    pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
+        let vtable = (&raw const ARRAY_VTABLE).cast::<u8>();
+        // SAFETY: same contract. The address points are in the vtable.
+        unsafe { construct_array_at(this.cast(), vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc) }
+    }
+
     /// The handle for the `unsafe` operations. It must not be used to change the array.
     #[inline]
     pub(crate) fn as_ptr(&self) -> ArrayPtr {
@@ -382,6 +394,233 @@ impl Array {
     #[inline]
     pub(crate) fn detach(&mut self) {
         self.m_data = ptr::null_mut();
+    }
+}
+
+/// An [`Array`] in a C++ object that other pointers reach while a shared reference to it exists.
+/// It makes the promises of [`Array`]. No method returns a reference into the array, so it can
+/// change between any two calls.
+#[repr(transparent)]
+pub struct ArrayCell(UnsafeCell<Array>);
+
+impl ArrayCell {
+    /// The handle for the `unsafe` operations.
+    #[inline]
+    pub(crate) fn as_ptr(&self) -> ArrayPtr {
+        ArrayPtr(self.0.get().cast())
+    }
+
+    /// `static_cast<ArrayParent*>(&array)`, to be the parent of another array.
+    pub(crate) fn as_array_parent(&self) -> *mut u8 {
+        // SAFETY: the array is valid.
+        unsafe { self.as_ptr().as_array_parent() }
+    }
+
+    #[inline]
+    fn array(&self) -> &Array {
+        // SAFETY: the array is valid. The callers do nothing that changes it while they use this.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Runs `change`, which must only use this array through its argument. An array is not its own
+    /// ancestor, so telling its parent of a change does not come back to it.
+    #[inline]
+    fn change(&self, change: impl FnOnce(&mut Array)) {
+        // SAFETY: the array is valid, and used in no other way until `change` returns.
+        change(unsafe { &mut *self.0.get() })
+    }
+
+    /// `m_alloc`.
+    pub(crate) fn allocator(&self) -> *const u8 {
+        self.array().allocator()
+    }
+
+    #[inline]
+    pub(crate) fn is_attached(&self) -> bool {
+        self.array().is_attached()
+    }
+
+    /// `get_parent()`, which can be null.
+    pub(crate) fn parent(&self) -> *mut u8 {
+        self.array().m_parent
+    }
+
+    /// `get_ndx_in_parent()`.
+    pub(crate) fn ndx_in_parent(&self) -> usize {
+        self.array().m_ndx_in_parent as usize
+    }
+
+    /// `m_size`. The array must be attached.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.array().len()
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, ndx: usize) -> i64 {
+        self.array().get(ndx)
+    }
+
+    /// The element, if there is one at `ndx`.
+    #[inline]
+    pub(crate) fn try_get(&self, ndx: usize) -> Option<i64> {
+        (ndx < self.len()).then(|| self.get(ndx))
+    }
+
+    /// `get_as_ref`.
+    #[inline]
+    pub(crate) fn get_ref(&self, ndx: usize) -> usize {
+        self.array().get_ref(ndx)
+    }
+
+    /// The integer at `ndx`, or `None` if there is a ref (or 0).
+    #[inline]
+    pub(crate) fn get_tagged(&self, ndx: usize) -> Option<u64> {
+        let value = self.get(ndx) as u64;
+        (value & 1 != 0).then_some(value >> 1)
+    }
+
+    /// [`Array::set`]
+    #[inline]
+    pub(crate) fn set(&self, ndx: usize, value: i64) {
+        self.change(|array| array.set(ndx, value)) // Throws
+    }
+
+    /// Sets a tagged integer.
+    #[inline]
+    pub(crate) fn set_tagged(&self, ndx: usize, value: u64) {
+        self.set(ndx, ((value << 1) | 1) as i64) // Throws
+    }
+
+    /// [`Array::insert`]
+    #[inline]
+    pub(crate) fn insert(&self, ndx: usize, value: i64) {
+        self.change(|array| array.insert(ndx, value)) // Throws
+    }
+
+    /// `add`. The value is as for [`Array::set`].
+    #[inline]
+    pub(crate) fn push(&self, value: i64) {
+        self.insert(self.len(), value) // Throws
+    }
+
+    /// [`Array::remove`]
+    #[inline]
+    pub(crate) fn remove(&self, ndx: usize) {
+        self.change(|array| array.remove(ndx)) // Throws
+    }
+
+    #[inline]
+    pub(crate) fn detach(&self) {
+        self.change(Array::detach)
+    }
+
+    /// `get_ref()`: the ref of the node. The array must be attached.
+    pub(crate) fn node_ref(&self) -> usize {
+        assert!(self.is_attached());
+        self.array().m_ref
+    }
+
+    /// `find_first(value, begin)`
+    pub(crate) fn find_first(&self, value: i64, begin: usize) -> Option<usize> {
+        assert!(begin <= self.len());
+        // SAFETY: the array is attached.
+        let ndx = unsafe { self.as_ptr().find_first(value, begin, usize::MAX) };
+        (ndx != usize::MAX).then_some(ndx)
+    }
+
+    /// `update_parent()`: gives the parent the ref of this array, which must be attached.
+    pub(crate) fn update_parent(&self) {
+        assert!(self.is_attached());
+        // SAFETY: the parent of a valid array is null or alive.
+        unsafe { self.as_ptr().update_parent() } // Throws
+    }
+}
+
+/// An `Array` on the stack, with a parent that stays in place during `'a`. Its destructor does
+/// nothing, also not to its node.
+pub(crate) struct LocalArray<'a>(ArrayCell, PhantomData<&'a ArrayCell>);
+
+impl<'a> LocalArray<'a> {
+    /// `Array array(alloc);`
+    ///
+    /// # Safety
+    /// `alloc` must be a valid allocator that outlives the array.
+    pub(crate) unsafe fn new(alloc: *const u8) -> Self {
+        let mut array = MaybeUninit::uninit();
+        // SAFETY: same contract. The array has no pointers to itself.
+        unsafe {
+            Array::construct(array.as_mut_ptr(), alloc);
+            LocalArray(ArrayCell(UnsafeCell::new(array.assume_init())), PhantomData)
+        }
+    }
+
+    /// An array with the allocator of `parent`, whose ref is to be at `ndx` in that.
+    pub(crate) fn with_parent(parent: &'a ArrayCell, ndx: usize) -> Self {
+        // SAFETY: the allocator of a valid array is valid. The parent outlives this.
+        unsafe {
+            let array = Self::new(parent.allocator());
+            array.as_ptr().set_parent(parent.as_array_parent(), ndx);
+            array
+        }
+    }
+}
+
+impl core::ops::Deref for LocalArray<'_> {
+    type Target = ArrayCell;
+    fn deref(&self) -> &ArrayCell {
+        &self.0
+    }
+}
+
+/// `DeepArrayDestroyGuard`: destroys the node of an array and all below it, unless released.
+pub(crate) struct DestroyDeepGuard<'a>(&'a ArrayCell);
+
+impl<'a> DestroyDeepGuard<'a> {
+    /// # Safety
+    /// If the guard is not released, nothing uses the node after it is dropped.
+    pub(crate) unsafe fn new(array: &'a ArrayCell) -> Self {
+        DestroyDeepGuard(array)
+    }
+
+    pub(crate) fn release(self) {
+        core::mem::forget(self)
+    }
+}
+
+impl Drop for DestroyDeepGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.is_attached() {
+            // SAFETY: the array is attached, and its node is not used again.
+            unsafe { self.0.as_ptr().destroy_deep() }
+        }
+    }
+}
+
+/// A node that no array has yet, as `DeepArrayRefDestroyGuard` holds it.
+pub(crate) struct OwnedNode {
+    r#ref: usize,
+    alloc: *const u8,
+}
+
+impl OwnedNode {
+    /// # Safety
+    /// `ref` must be that of a new node in `alloc`, and all below it.
+    pub(crate) unsafe fn new(r#ref: usize, alloc: *const u8) -> Self {
+        OwnedNode { r#ref, alloc }
+    }
+
+    /// `parent.add(ref)`: the array then owns the node.
+    pub(crate) fn push_to(self, parent: &ArrayCell) {
+        parent.push(self.r#ref as i64); // Throws
+        core::mem::forget(self);
+    }
+}
+
+impl Drop for OwnedNode {
+    fn drop(&mut self) {
+        // SAFETY: the node is owned.
+        unsafe { destroy_deep_ref(self.r#ref, self.alloc) }
     }
 }
 

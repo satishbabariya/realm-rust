@@ -27,6 +27,7 @@
 //! have no code here either.
 
 pub use crate::types::Mixed;
+use crate::table::Table;
 use crate::shared_ptr::SharedPtr;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
@@ -678,8 +679,8 @@ unsafe fn irvc_ctor(this: *mut Irvc, src_table: TableRef, src_col: i64, dst_tabl
     });
     if !primitive {
         let me = &mut *this;
-        me.opposite_of_src = table_get_opposite_table(const_table_ref_arrow((&raw const src_table).cast()), src_col);
-        me.opposite_of_dst = table_get_opposite_table(const_table_ref_arrow((&raw const dst_table).cast()), dst_col);
+        me.opposite_of_src = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const src_table).cast())), src_col);
+        me.opposite_of_dst = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const dst_table).cast())), dst_col);
         if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
             me.is_embedded_link = rd::<u8>(table_ref_arrow((&raw const me.opposite_of_src).cast()), L::Table_m_table_type) == L::Table_Type_Embedded;
         }
@@ -768,7 +769,7 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
             let dst_key = if me.opposite_of_dst == me.opposite_of_src {
                 // The same Realm: the ObjKey carries over.
                 table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_key).key
-            } else if table_get_primary_key_column(table_ref_arrow((&raw const me.opposite_of_src).cast())) != NULL_COL_KEY {
+            } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const me.opposite_of_src).cast()))) != NULL_COL_KEY {
                 let src_link_pk = table_get_primary_key(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
                 table_get_object_with_primary_key(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_pk).key
             } else {
@@ -789,15 +790,15 @@ pub unsafe extern "C-unwind" fn cmp_src_to_dst(
             // An unresolved link is not transferred.
             cmp = mixed_compare(&converted_src, &dst);
         } else {
-            let g = table_get_parent_group(const_table_ref_arrow((&raw const me.src_table).cast()));
+            let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw const me.src_table).cast())));
             check_attached(g);
             let ndx = group_key2ndx_checked(g, src_table_key);
             let src_link_table = make_table_ref(group_do_get_table(g, ndx));
-            let dst_group = table_get_parent_group(const_table_ref_arrow((&raw const me.dst_table).cast()));
-            let name = table_get_name(table_ref_arrow((&raw const src_link_table).cast()));
+            let dst_group = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw const me.dst_table).cast())));
+            let name = table_get_name(Table::from_ptr(table_ref_arrow((&raw const src_link_table).cast())));
             check_attached(dst_group);
             let dst_link_table = make_table_ref(group_do_get_table_by_name(dst_group, name));
-            if table_get_primary_key_column(table_ref_arrow((&raw const src_link_table).cast())) != NULL_COL_KEY {
+            if table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const src_link_table).cast()))) != NULL_COL_KEY {
                 let src_pk = table_get_primary_key(table_ref_arrow((&raw const src_link_table).cast()), src_key);
                 let dst_link = table_get_object_with_primary_key(table_ref_arrow((&raw const dst_link_table).cast()), src_pk);
                 if obj_is_set(&dst_link) {
@@ -1612,7 +1613,7 @@ unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, e
     let n = column_count(const_table_ref_arrow((&raw const table_src).cast()));
     cache.reserve(n);
 
-    let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table_src).cast()));
+    let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table_src).cast())));
     // for (ColKey col_key_src : table_src->get_column_keys())
     let keys = make_table_ref(const_table_ref_arrow((&raw const table_src).cast()).cast_mut());
     let it_table = keys;

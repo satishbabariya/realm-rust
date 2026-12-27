@@ -2,6 +2,7 @@
 //! `get_any`, `get_list`, `get_dictionary`, `get_dictionary_element`,
 //! `index_of` and the `get`/`first`/`last`/`try_get` instantiations.
 
+use crate::table::Table;
 use super::*;
 use crate::collection_parent::elem::{self, Elem};
 use crate::collection_parent::M;
@@ -267,7 +268,7 @@ pub unsafe extern "C-unwind" fn results_get_object_type(r: *const u8) -> StringD
     if !const_table_ref_bool(t) {
         return StringData { data: core::ptr::null(), size: 0 };
     }
-    object_type_for_table_name(table_get_name(const_table_ref_arrow(t)))
+    object_type_for_table_name(table_get_name(Table::from_ptr(const_table_ref_arrow(t))))
 }
 
 /// `const ObjectSchema& Results::get_object_schema() const`
@@ -325,7 +326,7 @@ pub unsafe extern "C-unwind" fn results_has_changed(r: *mut u8) -> bool {
     }
     let mut v = [0usize; 3];
     table_view_get_dependencies(r.add(R_TV), (&raw mut v).cast());
-    let changed = !table_versions_eq(r.add(R_TV + L::TableView_m_last_seen_versions), (&raw const v).cast());
+    let changed = !table_versions_eq(&*r.add(R_TV + L::TableView_m_last_seen_versions).cast(), &*(&raw const v).cast());
     vec_free(&mut v);
     changed
 }
@@ -583,7 +584,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
             return ret;
         }
         let mut it = [0u64; ITERATOR_SIZE / 8];
-        table_begin(it.as_mut_ptr().cast(), table);
+        table_begin(it.as_mut_ptr().cast(), Table::from_ptr(table));
         struct Leaf(*mut u8);
         impl Drop for Leaf {
             fn drop(&mut self) {
@@ -641,7 +642,7 @@ pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8
                 } else if m.m_type == MT_LINK {
                     o.write(crate::obj::table_get_object(const_table_ref_arrow(r.add(R_TABLE).cast()), m.w[0] as i64));
                 } else if m.m_type - 1 == MT_TYPED_LINK - 1 {
-                    let g = table_get_parent_group(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                    let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast())));
                     crate::group::get_object(o.cast(), g, crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32));
                 } else {
                     (*ret).e = false;
@@ -885,8 +886,8 @@ pub unsafe extern "C-unwind" fn results_index_of_obj(r: *mut u8, obj: *const Obj
     let t = r.add(R_TABLE) as *const TableRefRepr;
     if const_table_ref_bool(t) && (*obj).table.table != (*t).table {
         let ot = (*obj).table;
-        let theirs = table_get_class_name(crate::table_ref::table_ref_arrow((&raw const ot).cast()));
-        let ours = table_get_class_name(const_table_ref_arrow(t));
+        let theirs = table_get_class_name(Table::from_ptr(crate::table_ref::table_ref_arrow((&raw const ot).cast())));
+        let ours = table_get_class_name(Table::from_ptr(const_table_ref_arrow(t)));
         throw_object_type_mismatch(theirs, ours);
     }
     let key = M { m_type: MT_LINK, _pad: 0, w: [(*obj).key as u64, 0] };

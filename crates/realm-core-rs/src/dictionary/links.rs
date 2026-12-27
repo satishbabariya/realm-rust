@@ -4,6 +4,7 @@
 //! members it inherits, and the `_Sp_counted_deleter` that owns a cloned
 //! `DictionaryLinkValues`.
 
+use crate::table::Table;
 use super::nested::{
     ctor_parent, get_nested, lst_ctor_parent, lst_mixed_d1, lst_mixed_nullify, lst_mixed_remove_backlinks,
     lst_mixed_replace_link, LST_SIZE,
@@ -458,7 +459,7 @@ pub unsafe extern "C-unwind" fn dlv_get_object(ret: *mut u8, p: *const u8, ndx: 
         // get_table() = get_obj().get_table()
         let tr: TableRef = rd(dlv_get_obj(p), L::Obj_m_table);
         let t = table_ref_arrow((&raw const tr).cast());
-        group_get_object(ret, table_get_parent_group(t), m_get_link(&val));
+        group_get_object(ret, table_get_parent_group(Table::from_ptr(t)), m_get_link(&val));
         return ret;
     }
     obj_default(ret);

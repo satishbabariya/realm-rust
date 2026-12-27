@@ -5,6 +5,7 @@
 //! and null checks, the search index update, `bump_content_version`, the field
 //! accessor and the leaf write, `sync`, then the replication instruction.
 
+use crate::table::Table;
 use super::*;
 use crate::cluster::leaf::Leaf;
 pub(crate) use crate::collection_parent::generate_key as collection_parent_generate_key;
@@ -248,7 +249,7 @@ unsafe fn set_generic(o: *mut Obj, col: i64, v: Val, is_default: bool) -> *mut O
             _ => {}
         }
     }
-    let index = table_get_search_index(tarrow(o), col);
+    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
     if !index.is_null() && !key_unresolved((*o).key) {
         let m = v.to_mixed();
         index_set(index, (*o).key, &m);
@@ -367,10 +368,10 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
                 throw_illegal_operation(b"Links not allowed in asymmetric tables");
             }
             let new_link = m_link(&value);
-            group_validate(table_get_parent_group(tarrow(o)), new_link);
+            group_validate(table_get_parent_group(Table::from_ptr(tarrow(o))), new_link);
             backlinks::set_backlink(o, col, new_link);
         }
-        let index = table_get_search_index(tarrow(o), col);
+        let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
         if !index.is_null() && !key_unresolved((*o).key) {
             let m = if m_is_unresolved_link(&value) { mixed_null() } else { value };
             index_set(index, (*o).key, &m);
@@ -395,7 +396,7 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
         repl_set(repl, tp(o), col, (*o).key, value, is_default);
     }
     if recurse {
-        table_remove_recursive(tp(o), state.ptr());
+        table_remove_recursive(Table::from_ptr(tp(o)), &mut state);
     }
     o
 }
@@ -476,7 +477,7 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
         crate::array_mixed::get(&mut old, leaf.p, row);
         if m_is(&old, MT_INT) {
             let new_val = mixed_int((old.w[0] as i64).wrapping_add(value));
-            let index = table_get_search_index(tarrow(o), col);
+            let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
             if !index.is_null() {
                 index_set(index, (*o).key, &new_val);
             }
@@ -495,7 +496,7 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
             match int_null_get(leaf.base(), row) {
                 Some(old) => {
                     let new_val = old.wrapping_add(value);
-                    let index = table_get_search_index(tarrow(o), col);
+                    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
                     if !index.is_null() {
                         index_set(index, (*o).key, &mixed_int(new_val));
                     }
@@ -509,7 +510,7 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
             leaf.init_from_parent();
             let old = leaf.base().get(row);
             let new_val = old.wrapping_add(value);
-            let index = table_get_search_index(tarrow(o), col);
+            let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
             if !index.is_null() {
                 index_set(index, (*o).key, &mixed_int(new_val));
             }
@@ -584,7 +585,7 @@ pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i6
         repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
     }
     if recurse {
-        table_remove_recursive(tref_arrow((&raw const target_table).cast()), state.ptr());
+        table_remove_recursive(Table::from_ptr(tref_arrow((&raw const target_table).cast())), &mut state);
     }
     o
 }
@@ -614,7 +615,7 @@ pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, target_li
     if col_type(col) != CT_TYPEDLINK {
         throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a typed link");
     }
-    group_validate(table_get_parent_group(tarrow(o)), target_link);
+    group_validate(table_get_parent_group(Table::from_ptr(tarrow(o))), target_link);
     let old_link = get_t_obj_link(o, col);
     let mode = if key_unresolved(old_link.key) { MODE_ALL } else { MODE_STRONG };
     let mut state = CascadeState::new(mode);
@@ -629,7 +630,7 @@ pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, target_li
         repl_set(repl, tp(o), col, (*o).key, mixed_link(target_link), is_default);
     }
     if recurse {
-        table_remove_recursive(tp(o), state.ptr());
+        table_remove_recursive(Table::from_ptr(tp(o)), &mut state);
     }
     o
 }
@@ -648,13 +649,11 @@ pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this
     let target_table = get_target_table(o, col);
     let t = tref_arrow((&raw const target_table).cast());
     let target_table_key = table_key(t);
-    let mut result = Obj::null();
-    if table_is_embedded(t) {
-        table_create_linked_object(&mut result, t);
+    let result = if table_is_embedded(t) {
+        table_create_linked_object(Table::from_ptr(t))
     } else {
-        let fv = [0usize; 3]; // FieldValues{}
-        table_create_object(&mut result, t, NULL_KEY, fv.as_ptr().cast());
-    }
+        table_create_object(Table::from_ptr(t), NULL_KEY, &StdVec::EMPTY)
+    };
     let target_key = result.key;
     let old_key = get_t_key(o, col);
     if old_key != NULL_KEY && table_is_embedded(t) {
@@ -678,7 +677,7 @@ pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this
         repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
     }
     if recurse {
-        table_remove_recursive(tref_arrow((&raw const target_table).cast()), state.ptr());
+        table_remove_recursive(Table::from_ptr(tref_arrow((&raw const target_table).cast())), &mut state);
     }
     *ret = result;
     ret
@@ -768,7 +767,7 @@ pub unsafe extern "C-unwind" fn set_null(this: *mut Obj, col: i64, is_default: u
         throw_not_nullable(o, col);
     }
     checked_update_if_needed(o);
-    let index = table_get_search_index(tarrow(o), col);
+    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
     if !index.is_null() && !key_unresolved((*o).key) {
         index_set(index, (*o).key, &mixed_null());
     }

@@ -6,6 +6,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::logical::*;
 use super::nodes::*;
 use super::*;
@@ -456,7 +457,7 @@ pub(crate) unsafe fn print_pretty_objlink(ret: *mut u8, link: crate::obj::ObjLin
         crate::query::node::print_value_mixed(pv.ptr(), &pk);
         let pg = StringGuard(pv.ptr());
         let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
-        let name = crate::table::objects::get_class_name(t);
+        let name = crate::table::objects::get_class_name(Table::from_ptr(t));
         format_into(ret, c"'%1' with primary key '%2'", &[p_sd(name), p_str(pv.ptr())]);
         done = true;
         drop(pg);
@@ -514,13 +515,13 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
             vb_set_obj_key(obj_keys.0.add(VAL_BASE), i, right_obj_key);
         } else {
             let bt = base_table(drv);
-            let grp = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
+            let grp = crate::table::columns::get_parent_group(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const bt).cast())));
             let pe = PendingException::new(L::Exception_SIZE);
             let mut d = LocalString::new();
             crate::query_expression::link_map::link_map_description(d.ptr(), lm, drv.add(D_STATE));
             let dg = StringGuard(d.ptr());
             let target = crate::query_expression::link_map::lm_target_table(lm);
-            let name = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow((&raw const target).cast()));
+            let name = crate::table::objects::get_class_name(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const target).cast())));
             let mut pp = LocalString::new();
             print_pretty_objlink(
                 pp.ptr(),

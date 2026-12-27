@@ -6,6 +6,7 @@
 //! locals on the stack: no heap traffic beyond what `init_from_ref` does for
 //! inner nodes, which the out-of-line calls here repeat exactly.
 
+use crate::table::Table;
 use super::*;
 use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
 use crate::dictionary::tree;
@@ -72,7 +73,7 @@ const MT_WORDS: usize = L::BPlusTreeMixed_SIZE / 8;
 /// `m_table->get_opposite_table(col)->get_key()`
 unsafe fn opposite_table_key(this: *mut u8) -> u32 {
     let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
-    let opp = table_get_opposite_table(t, cond_col(this));
+    let opp = table_get_opposite_table(Table::from_ptr(t), cond_col(this));
     let target = crate::table_ref::table_ref_arrow((&raw const opp).cast());
     rd::<u32>(target, L::Table_m_key)
 }

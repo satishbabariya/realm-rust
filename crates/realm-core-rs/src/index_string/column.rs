@@ -42,6 +42,16 @@ impl ClusterColumn {
         ClusterColumn { tree: core::ptr::null(), column_key: L::ColKey_null_value, tokenize: false, full_word }
     };
 
+    /// `ClusterColumn(tree, column_key, type)`
+    ///
+    /// # Safety
+    /// `tree` must be that of a table that has the column, for as long as the index is used.
+    pub(crate) unsafe fn new(tree: *const u8, column_key: i64, fulltext: bool) -> Self {
+        const COL_ATTR_COLLECTION: i64 = 0x0e << 26; // List | Dictionary | Set
+        let full_word = fulltext | (column_key & COL_ATTR_COLLECTION != 0);
+        ClusterColumn { tree, column_key, tokenize: fulltext, full_word }
+    }
+
     /// `m_cluster_tree->get(key)`. Throws if there is no such object.
     fn object(&self, key: i64) -> Obj {
         let mut obj = Obj::null();

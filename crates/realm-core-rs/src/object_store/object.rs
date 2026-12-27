@@ -13,6 +13,7 @@
 //! `_Sp_counted_ptr_inplace<ObjectNotifier>` are copied from the oracle object
 //! in `object_rtti.s`.
 
+use crate::table::Table;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::db::{format_into, p_string, sp_add_ref, sp_release};
 use crate::exceptions::{exception_d2, logic_error_c2};
@@ -570,7 +571,7 @@ unsafe fn find_object_schema_for_obj(r: *const u8, o: *const u8) -> *const u8 {
     if !tref_bool((&raw const table).cast()) {
         return core::ptr::null();
     }
-    let name = table_get_name(table_ref_arrow((&raw const table).cast()));
+    let name = table_get_name(Table::from_ptr(table_ref_arrow((&raw const table).cast())));
     let ty = crate::object_store::object_store::object_type_for_table_name(crate::types::StringData { data: name.data, size: name.size });
     schema_find_name(r.add(REALM_SCHEMA), ty.data, ty.size)
 }
@@ -827,7 +828,7 @@ pub unsafe extern "C-unwind" fn object_validate_property_for_setter(this: *const
             __cxa_throw(p, &raw const TI_MODIFY_PK, dtor)
         }
         let table = *f::<TableRef>(this, OBJ);
-        table_set_primary_key_column(table_ref_arrow((&raw const table).cast()), NULL_COL_KEY);
+        table_set_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const table).cast())), NULL_COL_KEY);
     }
 }
 

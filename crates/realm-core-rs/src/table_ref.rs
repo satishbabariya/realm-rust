@@ -13,6 +13,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -111,7 +112,7 @@ pub unsafe extern "C-unwind" fn const_table_ref_check(this: *const TableRef) {
         if get_instance_version(table) != version {
             // A removed table and an expired ref can't be told apart; the C++
             // reports the table's state either way.
-            throw_invalid_table_ref(CStr::from_ptr(table_get_state(table).cast()));
+            throw_invalid_table_ref(CStr::from_ptr(table_get_state(Table::from_ptr(table)).cast()));
         }
     }
 }

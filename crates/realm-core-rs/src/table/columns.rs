@@ -1,648 +1,526 @@
 //! Schema changes: adding, removing and renaming columns, `init`, the column
-//! mapping, cascades.
+//! mapping, cascades, and the other side of links.
 
-use crate::libstdcxx::LocalVec;
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::CStr;
+
+use super::index::refresh_index_accessors;
+use super::objects::do_set_primary_key_column;
 use super::*;
-use crate::cluster_tree::{tree_erase, tree_get_table_ref, tree_init_from_parent, tree_nullify_incoming_links, tree_try_get};
-use crate::group::{do_get_table, group_key2ndx_checked};
-use crate::obj::State;
-use crate::spec;
-use crate::terminate::terminate as util_terminate;
+use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
+use crate::group::handle::group_ptr;
+use crate::libstdcxx::LocalVec;
+use crate::obj::CascadeState;
+use crate::throw::{throw, Class};
+use crate::types::ObjectKeys;
 
-// ClusterNode vtable slots (cluster_tree.rs).
-const VS_NODE_INSERT_COLUMN: usize = 0x80;
-const VS_NODE_REMOVE_COLUMN: usize = 0x88;
-const CT_M_ROOT: usize = L::ClusterTree_m_root;
-
-// Replication vtable slots.
-pub(crate) const VS_REPL_INSERT_COLUMN: usize = 0x30;
-pub(crate) const VS_REPL_ERASE_COLUMN: usize = 0x38;
-pub(crate) const VS_REPL_RENAME_COLUMN: usize = 0x40;
-pub(crate) const VS_REPL_TYPED_LINK_CHANGE: usize = 0xd0;
-
+// `CollectionType`
 pub(crate) const COLL_LIST: u32 = 19;
 pub(crate) const COLL_SET: u32 = 20;
 pub(crate) const COLL_DICTIONARY: u32 = 21;
 
-pub(crate) static TABLE_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp\0").as_bytes();
-
-/// `REALM_ASSERT_RELEASE(cond)` failing: `util::terminate("Assertion failed: " #cond, __FILE__, __LINE__)`.
-#[cold]
-pub(crate) unsafe fn assert_release_failed(msg: &'static [u8], line: i64) -> ! {
-    let mut list = [0usize; 2];
-    util_terminate(msg.as_ptr(), TABLE_CPP.as_ptr(), line, &mut list)
-}
-
-/// A virtual member function pointer at `slot` bytes past the vptr.
-#[inline]
-pub(crate) unsafe fn vslot<F: Copy>(obj: *const u8, slot: usize) -> F {
-    let p = *((*(obj as *const *const u8)).add(slot) as *const *const u8);
-    core::mem::transmute_copy(&p)
-}
-
-/// `RefOrTagged` of an array slot.
-#[inline]
-pub(crate) unsafe fn top_get(t: *const u8, ndx: usize) -> i64 {
-    arr(t, TOP).get(ndx)
-}
-#[inline]
-pub(crate) fn is_tagged(v: i64) -> bool {
-    v & 1 != 0
-}
-#[inline]
-pub(crate) fn tagged_int(v: i64) -> u64 {
-    (v as u64) >> 1
-}
-#[inline]
-pub(crate) fn make_tagged(v: u64) -> i64 {
-    ((v << 1) | 1) as i64
-}
-
-/// `ColKey(Idx, ColumnType, ColumnAttrMask, tag)`
-#[inline]
-pub(crate) fn make_colkey(idx: u32, ty: i32, attrs: u32, tag: u64) -> i64 {
-    ((idx as u64 & 0xffff) | ((ty as u64 & 0x3f) << 16) | ((attrs as u64 & 0xff) << 22) | ((tag & 0xffff_ffff) << 30)) as i64
-}
-
-/// `Group* Table::get_parent_group() const noexcept`
-#[export_name = "_ZNK5realm5Table16get_parent_groupEv"]
-pub unsafe extern "C" fn get_parent_group(t: *const u8) -> *mut u8 {
-    let top = arr(t, TOP);
-    if !top.is_attached() {
-        return core::ptr::null_mut();
-    }
-    top.parent()
-}
-
-/// `Group::get_table_unchecked(TableKey)` (inline): `key2ndx_checked`, `do_get_table`.
-#[inline]
-pub(crate) unsafe fn get_table_unchecked(g: *mut u8, key: u32) -> *mut u8 {
-    let ndx = group_key2ndx_checked(g, key);
-    do_get_table(g, ndx)
-}
-
-/// `Replication::insert_column(const Table*, ColKey, DataType, StringData, Table*)`
-pub(crate) unsafe fn repl_insert_column(repl: *mut u8, t: *const u8, ck: i64, ty: i32, name: StringData, target: *const u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i32, StringData, *const u8) = vslot(repl, VS_REPL_INSERT_COLUMN);
-    f(repl, t, ck, ty, name, target)
-}
-
-/// `ColKey Table::generate_col_key(ColumnType, ColumnAttrMask)`
-#[export_name = "_ZN5realm5Table16generate_col_keyENS_10ColumnTypeENS_14ColumnAttrMaskE"]
-pub unsafe extern "C-unwind" fn generate_col_key(t: *mut u8, tp: i32, attr: u32) -> i64 {
-    let col_seq_number = tagged_int(top_get(t, TOP_COLUMN_KEY)) as i64;
-    let upper = (col_seq_number ^ key(t) as i32 as i64) as u32;
-    let v = &*vec::<i64>(t, LEAF_NDX2COLKEY);
-    let mut lower = v.len() as u32;
-    for idx in 0..lower {
-        if v.as_slice()[idx as usize] == COLKEY_NULL {
-            lower = idx;
-            break;
-        }
-    }
-    make_colkey(lower, tp, attr, upper as u64)
-}
-
-/// `void Table::build_column_mapping()`
-#[export_name = "_ZN5realm5Table20build_column_mappingEv"]
-pub unsafe extern "C-unwind" fn build_column_mapping(t: *mut u8) {
-    let s2l = &mut *vec::<u32>(t, SPEC_NDX2LEAF_NDX);
-    let l2s = &mut *vec::<usize>(t, LEAF_NDX2SPEC_NDX);
-    let l2c = &mut *vec::<i64>(t, LEAF_NDX2COLKEY);
-    s2l.clear();
-    l2s.clear();
-    l2c.clear();
-    let num_spec_cols = spec_column_count(t);
-    s2l.resize(num_spec_cols, 0);
-    for spec_ndx in 0..num_spec_cols {
-        let col_key = spec::get_key(spec::spec_of(t), spec_ndx);
-        let leaf_ndx = col_index(col_key);
-        if leaf_ndx >= l2c.len() {
-            l2c.resize(leaf_ndx + 1, COLKEY_NULL);
-            l2s.resize(leaf_ndx + 1, usize::MAX);
-        }
-        s2l.as_mut_slice()[spec_ndx] = leaf_ndx as u32;
-        l2s.as_mut_slice()[leaf_ndx] = spec_ndx;
-        l2c.as_mut_slice()[leaf_ndx] = col_key;
-    }
-}
-
-/// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
-#[export_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
-pub unsafe extern "C-unwind" fn add_column(t: *mut u8, ty: i32, name: StringData, nullable: u32, coll: u64, key_type: i32) -> i64 {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let nullable: bool = nullable as u8 != 0;
-    if ty == COL_TYPE_TYPEDLINK {
-        throw_illegal_operation(b"TypedLink properties not yet supported");
-    }
-    let mut attr = 0u32;
-    if (coll >> 32) as u8 != 0 {
-        attr |= match coll as u32 {
-            COLL_LIST => ATTR_LIST,
-            COLL_SET => ATTR_SET,
-            COLL_DICTIONARY => ATTR_DICTIONARY,
-            _ => 0,
-        };
-    }
-    if nullable || ty == COL_TYPE_MIXED {
-        attr |= ATTR_NULLABLE;
-    }
-    let col_key = generate_col_key(t, ty, attr);
-    do_insert_column(t, col_key, ty, name, core::ptr::null_mut(), key_type)
-}
-
-/// `ColKey Table::add_column(Table& target, StringData, std::optional<CollectionType>, DataType)`
-#[export_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
-pub unsafe extern "C-unwind" fn add_link_column(t: *mut u8, target: *mut u8, name: StringData, coll: u64, key_type: i32) -> i64 {
-    let origin_group = get_parent_group(t);
-    let target_group = get_parent_group(target);
-    if origin_group.is_null() || target_group.is_null() {
-        assert_release_failed(b"Assertion failed: origin_group && target_group\0", 426);
-    }
-    if origin_group != target_group {
-        assert_release_failed(b"Assertion failed: origin_group == target_group\0", 427);
-    }
-    if rd::<u8>(target, TABLE_TYPE) == TYPE_TOP_LEVEL_ASYMMETRIC {
-        throw_illegal_operation(b"Ephemeral objects not supported");
-    }
-    // m_has_any_embedded_objects.reset()
-    wr::<u8>(t, HAS_ANY_EMBEDDED + 1, 0);
-    let mut attr = 0u32;
-    if (coll >> 32) as u8 != 0 {
-        match coll as u32 {
-            COLL_LIST => attr |= ATTR_LIST,
-            COLL_SET => {
-                if rd::<u8>(target, TABLE_TYPE) == TYPE_EMBEDDED {
-                    throw_illegal_operation(b"Set of embedded objects not supported");
-                }
-                attr |= ATTR_SET;
-            }
-            COLL_DICTIONARY => attr |= ATTR_DICTIONARY | ATTR_NULLABLE,
-            _ => {}
-        }
-    } else {
-        attr |= ATTR_NULLABLE;
-    }
-    let col_key = generate_col_key(t, COL_TYPE_LINK, attr);
-    do_insert_column(t, col_key, COL_TYPE_LINK, name, target, key_type)
-}
-
+// `Table::Type`
 pub(crate) const TYPE_TOP_LEVEL: u8 = 0;
 pub(crate) const TYPE_EMBEDDED: u8 = 1;
 pub(crate) const TYPE_TOP_LEVEL_ASYMMETRIC: u8 = 2;
 
+static TABLE_CPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/table.cpp\0").as_bytes();
+
+/// `util::terminate(message, __FILE__, line)` in table.cpp.
+#[cold]
+pub(super) fn terminate(message: &CStr, line: i64) -> ! {
+    let mut no_values = [0; 2];
+    // SAFETY: both strings end with a zero, and the list of values is empty.
+    unsafe { crate::terminate::terminate(message.as_ptr().cast(), TABLE_CPP.as_ptr(), line, &mut no_values) }
+}
+
+/// `throw IllegalOperation(message)`
+#[cold]
+pub(super) fn throw_illegal(message: &[u8]) -> ! {
+    throw(Class::IllegalOperation, crate::error_codes::code::IllegalOperation, message)
+}
+
+/// `ColKey(Idx, ColumnType, ColumnAttrMask, tag)`
+fn make_colkey(ndx: usize, column_type: i32, attrs: u32, tag: u32) -> i64 {
+    let bits = |value: u64, mask: u64, shift: u32| (value & mask) << shift;
+    (bits(ndx as u64, 0xffff, 0)
+        | bits(column_type as u64, 0x3f, 16)
+        | bits(attrs.into(), 0xff, 22)
+        | bits(tag.into(), 0xffff_ffff, 30)) as i64
+}
+
+/// `Group* Table::get_parent_group() const noexcept`
+#[export_name = "_ZNK5realm5Table16get_parent_groupEv"]
+pub extern "C" fn get_parent_group(t: &Table) -> *mut u8 {
+    group_ptr(t.parent_group())
+}
+
+impl Table {
+    /// `m_index_accessors.resize(len)`
+    pub(super) fn resize_index_accessors(&self, len: usize) {
+        for col_ndx in len..self.index_accessors.len() {
+            // SAFETY: null is always valid. The column no longer exists.
+            unsafe { self.set_index(col_ndx, null_mut()) }
+        }
+        self.index_accessors.resize(len, null_mut()); // Throws
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Adding columns
+// ---------------------------------------------------------------------------
+
+/// `ColKey Table::generate_col_key(ColumnType, ColumnAttrMask)`
+#[export_name = "_ZN5realm5Table16generate_col_keyENS_10ColumnTypeENS_14ColumnAttrMaskE"]
+pub extern "C-unwind" fn generate_col_key(t: &Table, column_type: i32, attr: u32) -> i64 {
+    let sequence_number = t.top.get_tagged(TOP_COLUMN_KEY).unwrap_or_default();
+    let tag = sequence_number as u32 ^ t.key();
+    // The first free index.
+    let ndx = t.leaf_ndx2colkey.iter().position(|col_key| col_key == COLKEY_NULL);
+    make_colkey(ndx.unwrap_or(t.leaf_ndx2colkey.len()), column_type, attr, tag)
+}
+
+/// `void Table::build_column_mapping()`
+#[export_name = "_ZN5realm5Table20build_column_mappingEv"]
+pub extern "C-unwind" fn build_column_mapping(t: &Table) {
+    t.spec_ndx2leaf_ndx.clear();
+    t.leaf_ndx2spec_ndx.clear();
+    t.leaf_ndx2colkey.clear();
+    let num_spec_cols = t.with_spec(|spec| spec.column_count());
+    t.spec_ndx2leaf_ndx.resize(num_spec_cols, 0); // Throws
+    for spec_ndx in 0..num_spec_cols {
+        let col_key = t.with_spec(|spec| crate::spec::get_key(spec, spec_ndx));
+        let leaf_ndx = col_index(col_key);
+        if leaf_ndx >= t.leaf_ndx2colkey.len() {
+            t.leaf_ndx2colkey.resize(leaf_ndx + 1, COLKEY_NULL); // Throws
+            t.leaf_ndx2spec_ndx.resize(leaf_ndx + 1, usize::MAX); // Throws
+        }
+        t.spec_ndx2leaf_ndx.set(spec_ndx, leaf_ndx as u32);
+        t.leaf_ndx2spec_ndx.set(leaf_ndx, spec_ndx);
+        t.leaf_ndx2colkey.set(leaf_ndx, col_key);
+    }
+}
+
+/// The value of a `std::optional<CollectionType>`: the type, then whether there is one.
+fn collection_type(optional: u64) -> Option<u32> {
+    ((optional >> 32) as u8 != 0).then_some(optional as u32)
+}
+
+/// `ColKey Table::add_column(DataType, StringData, bool, std::optional<CollectionType>, DataType)`
+#[export_name = "_ZN5realm5Table10add_columnENS_8DataTypeENS_10StringDataEbSt8optionalINS_14CollectionTypeEES1_"]
+pub extern "C-unwind" fn add_column(
+    t: &Table,
+    data_type: i32,
+    name: StringData,
+    nullable: u32,
+    collection: u64,
+    key_type: i32,
+) -> i64 {
+    // GCC leaves the upper bits of narrow argument registers undefined.
+    let nullable = nullable as u8 != 0;
+    if data_type == COL_TYPE_TYPEDLINK {
+        throw_illegal(b"TypedLink properties not yet supported");
+    }
+    let mut attr = match collection_type(collection) {
+        Some(COLL_LIST) => ATTR_LIST,
+        Some(COLL_SET) => ATTR_SET,
+        Some(COLL_DICTIONARY) => ATTR_DICTIONARY,
+        _ => 0,
+    };
+    if nullable || data_type == COL_TYPE_MIXED {
+        attr |= ATTR_NULLABLE;
+    }
+    let col_key = generate_col_key(t, data_type, attr);
+    do_insert_column(t, col_key, data_type, name, None, key_type) // Throws
+}
+
+/// `ColKey Table::add_column(Table& target, StringData, std::optional<CollectionType>, DataType)`
+#[export_name = "_ZN5realm5Table10add_columnERS0_NS_10StringDataESt8optionalINS_14CollectionTypeEENS_8DataTypeE"]
+pub extern "C-unwind" fn add_link_column(
+    t: &Table,
+    target: &Table,
+    name: StringData,
+    collection: u64,
+    key_type: i32,
+) -> i64 {
+    let origin_group = get_parent_group(t);
+    let target_group = get_parent_group(target);
+    if origin_group.is_null() || target_group.is_null() {
+        terminate(c"Assertion failed: origin_group && target_group", 426);
+    }
+    if origin_group != target_group {
+        terminate(c"Assertion failed: origin_group == target_group", 427);
+    }
+    if target.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC {
+        throw_illegal(b"Ephemeral objects not supported");
+    }
+    t.reset_has_any_embedded_objects();
+    let attr = match collection_type(collection) {
+        None => ATTR_NULLABLE,
+        Some(COLL_LIST) => ATTR_LIST,
+        Some(COLL_SET) if target.table_type() == TYPE_EMBEDDED => {
+            throw_illegal(b"Set of embedded objects not supported")
+        }
+        Some(COLL_SET) => ATTR_SET,
+        Some(COLL_DICTIONARY) => ATTR_DICTIONARY | ATTR_NULLABLE,
+        Some(_) => 0,
+    };
+    let col_key = generate_col_key(t, COL_TYPE_LINK, attr);
+    do_insert_column(t, col_key, COL_TYPE_LINK, name, Some(target), key_type) // Throws
+}
+
 /// `void Table::set_opposite_column(ColKey, TableKey, ColKey)`
 #[export_name = "_ZN5realm5Table19set_opposite_columnENS_6ColKeyENS_8TableKeyES1_"]
-pub unsafe extern "C-unwind" fn set_opposite_column(t: *mut u8, ck: i64, opposite_table: u32, opposite_column: i64) {
-    arr(t, OPPOSITE_TABLE).set(col_index(ck), opposite_table as i32 as i64);
-    arr(t, OPPOSITE_COLUMN).set(col_index(ck), opposite_column);
+pub extern "C-unwind" fn set_opposite_column(t: &Table, col_key: i64, opposite_table: u32, opposite_column: i64) {
+    t.opposite_table.set(col_index(col_key), table_key_to_int(opposite_table)); // Throws
+    t.opposite_column.set(col_index(col_key), opposite_column); // Throws
+}
+
+/// The `int32_t` value of a `TableKey`, as an array has it.
+fn table_key_to_int(key: u32) -> i64 {
+    (key as i32).into()
 }
 
 /// `ColKey Table::do_insert_column(ColKey, DataType, StringData, Table*, DataType)`
 #[export_name = "_ZN5realm5Table16do_insert_columnENS_6ColKeyENS_8DataTypeENS_10StringDataEPS0_S2_"]
-pub unsafe extern "C-unwind" fn do_insert_column(
-    t: *mut u8,
+pub extern "C-unwind" fn do_insert_column(
+    t: &Table,
     col_key: i64,
-    ty: i32,
+    data_type: i32,
     name: StringData,
-    target_table: *mut u8,
+    target_table: Option<&Table>,
     key_type: i32,
 ) -> i64 {
-    let col_key = do_insert_root_column(t, col_key, ty, name, key_type);
-    if !target_table.is_null() {
-        let empty = StringData { data: b"\0".as_ptr(), size: 0 };
-        let backlink_col_key = do_insert_root_column(target_table, COLKEY_NULL, COL_TYPE_BACKLINK, empty, 0);
-        check_column(target_table, backlink_col_key);
-        set_opposite_column(t, col_key, key(target_table), backlink_col_key);
-        set_opposite_column(target_table, backlink_col_key, key(t), col_key);
+    let col_key = do_insert_root_column(t, col_key, data_type, name, key_type); // Throws
+    if let Some(target) = target_table {
+        let backlink_col_key = do_insert_root_column(target, COLKEY_NULL, COL_TYPE_BACKLINK, EMPTY_NAME, 0); // Throws
+        target.check_column(backlink_col_key); // Throws
+        set_opposite_column(t, col_key, target.key(), backlink_col_key); // Throws
+        set_opposite_column(target, backlink_col_key, t.key(), col_key); // Throws
     }
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        repl_insert_column(repl, t, col_key, ty, name, target_table);
+    if let Some(repl) = t.repl() {
+        repl.insert_column(t, col_key, data_type, name, target_table); // Throws
     }
     col_key
 }
 
 /// `ColKey Table::do_insert_root_column(ColKey, ColumnType, StringData, DataType)`
 #[export_name = "_ZN5realm5Table21do_insert_root_columnENS_6ColKeyENS_10ColumnTypeENS_10StringDataENS_8DataTypeE"]
-pub unsafe extern "C-unwind" fn do_insert_root_column(t: *mut u8, mut col_key: i64, ty: i32, name: StringData, key_type: i32) -> i64 {
-    let spec_ndx = if ty == COL_TYPE_BACKLINK { spec_column_count(t) } else { public_column_count(t) };
-    if col_key == COLKEY_NULL {
-        col_key = generate_col_key(t, ty, 0);
-    }
-    spec::insert_column(spec::spec_of_mut(t), spec_ndx, col_key, ty, name, col_attrs(col_key) as i32);
-    if col_attrs(col_key) & ATTR_DICTIONARY != 0 {
-        // Spec::set_dictionary_key_type
-        let types = arr(t, SPEC_TYPES);
-        let tv = types.get(spec_ndx);
-        types.set(spec_ndx, (tv & 0xffff) + ((key_type as i64) << 16));
-    }
+pub extern "C-unwind" fn do_insert_root_column(
+    t: &Table,
+    col_key: i64,
+    column_type: i32,
+    name: StringData,
+    key_type: i32,
+) -> i64 {
+    // The columns for backlinks are after the others.
+    let is_backlink = column_type == COL_TYPE_BACKLINK;
+    let spec_ndx = t.with_spec(|spec| if is_backlink { spec.column_count() } else { spec.public_column_count() });
+    let col_key = if col_key == COLKEY_NULL { generate_col_key(t, column_type, 0) } else { col_key };
+    let attrs = col_attrs(col_key);
+    t.with_spec(|spec| {
+        crate::spec::insert_column(spec, spec_ndx, col_key, column_type, name, attrs as i32); // Throws
+        if attrs & ATTR_DICTIONARY != 0 {
+            spec.set_dictionary_key_type(spec_ndx, key_type); // Throws
+        }
+    });
     let col_ndx = col_index(col_key);
-    build_column_mapping(t);
-    let ir = arr(t, INDEX_REFS);
-    if col_ndx == ir.size() {
-        ir.insert(col_ndx, 0);
-    } else {
-        ir.set(col_ndx, 0);
+    build_column_mapping(t); // Throws
+
+    // The slot of a removed column is used again.
+    let init_slot = |array: &ArrayCell, value| {
+        if col_ndx == array.len() { array.insert(col_ndx, value) } else { array.set(col_ndx, value) } // Throws
+    };
+    init_slot(&t.index_refs, 0);
+    init_slot(&t.opposite_table, TABLEKEY_NULL.into());
+    init_slot(&t.opposite_column, COLKEY_NULL);
+    refresh_index_accessors(t); // Throws
+    t.clusters.insert_column(col_key); // Throws
+    if let Some(tombstones) = t.tombstones() {
+        tombstones.insert_column(col_key); // Throws
     }
-    let ot = arr(t, OPPOSITE_TABLE);
-    let oc = arr(t, OPPOSITE_COLUMN);
-    if col_ndx == ot.size() {
-        ot.insert(col_ndx, TABLEKEY_NULL);
-        oc.insert(col_ndx, COLKEY_NULL);
-    } else {
-        ot.set(col_ndx, TABLEKEY_NULL);
-        oc.set(col_ndx, COLKEY_NULL);
-    }
-    super::index::refresh_index_accessors(t);
-    tree_insert_column(t.add(CLUSTERS), col_key);
-    let tomb: *mut u8 = rd(t, TOMBSTONES);
-    if !tomb.is_null() {
-        tree_insert_column(tomb, col_key);
-    }
-    bump_storage_version(t);
+    t.bump_storage_version();
     col_key
 }
 
-/// `ClusterTree::insert_column(ColKey)` (inline): `m_root->insert_column(col)`.
-pub(crate) unsafe fn tree_insert_column(ct: *mut u8, ck: i64) {
-    let root: *mut u8 = rd(ct, CT_M_ROOT);
-    let f: unsafe extern "C-unwind" fn(*mut u8, i64) = vslot(root, VS_NODE_INSERT_COLUMN);
-    f(root, ck)
-}
-/// `ClusterTree::remove_column(ColKey)` (inline): `m_root->remove_column(col)`.
-pub(crate) unsafe fn tree_remove_column(ct: *mut u8, ck: i64) {
-    let root: *mut u8 = rd(ct, CT_M_ROOT);
-    let f: unsafe extern "C-unwind" fn(*mut u8, i64) = vslot(root, VS_NODE_REMOVE_COLUMN);
-    f(root, ck)
-}
+// ---------------------------------------------------------------------------
+// Removing and renaming columns
+// ---------------------------------------------------------------------------
 
 /// `void Table::do_erase_root_column(ColKey)`
 #[export_name = "_ZN5realm5Table20do_erase_root_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn do_erase_root_column(t: *mut u8, col_key: i64) {
+pub extern "C-unwind" fn do_erase_root_column(t: &Table, col_key: i64) {
     let col_ndx = col_index(col_key);
-    let ir = arr(t, INDEX_REFS);
-    let index_ref = ir.get_as_ref(col_ndx);
-    let acc = &mut *vec::<*mut u8>(t, INDEX_ACCESSORS);
+    let index_ref = t.index_refs.get_ref(col_ndx);
     if index_ref != 0 {
-        crate::abi::array::destroy_deep_ref(index_ref, ir.alloc_ptr());
-        ir.set(col_ndx, 0);
-        let p = acc.as_slice()[col_ndx];
-        acc.as_mut_slice()[col_ndx] = core::ptr::null_mut();
-        if !p.is_null() {
-            virtual_d0(p);
-        }
+        // SAFETY: the array owns the nodes of the index, and does not have it after this.
+        unsafe { destroy_deep_ref(index_ref, t.index_refs.allocator()) }
+        t.index_refs.set(col_ndx, 0); // Throws
+        // SAFETY: null is always valid. The nodes of the old index are gone.
+        unsafe { t.set_index(col_ndx, null_mut()) }
     }
-    arr(t, OPPOSITE_TABLE).set(col_ndx, TABLEKEY_NULL);
-    arr(t, OPPOSITE_COLUMN).set(col_ndx, COLKEY_NULL);
-    let p = acc.as_slice()[col_ndx];
-    acc.as_mut_slice()[col_ndx] = core::ptr::null_mut();
-    if !p.is_null() {
-        virtual_d0(p);
+    t.opposite_table.set(col_ndx, TABLEKEY_NULL.into()); // Throws
+    t.opposite_column.set(col_ndx, COLKEY_NULL); // Throws
+    t.clusters.remove_column(col_key); // Throws
+    if let Some(tombstones) = t.tombstones() {
+        tombstones.remove_column(col_key); // Throws
     }
-    tree_remove_column(t.add(CLUSTERS), col_key);
-    let tomb: *mut u8 = rd(t, TOMBSTONES);
-    if !tomb.is_null() {
-        tree_remove_column(tomb, col_key);
+    let spec_ndx = t.colkey2spec_ndx(col_key);
+    t.with_spec(|spec| crate::spec::erase_column(spec, spec_ndx)); // Throws
+    let sequence_number = t.top.get_tagged(TOP_COLUMN_KEY).unwrap_or_default();
+    t.top.set_tagged(TOP_COLUMN_KEY, sequence_number + 1); // Throws
+    build_column_mapping(t); // Throws
+    if t.index_accessors.len() > t.leaf_ndx2colkey.len() {
+        t.resize_index_accessors(t.leaf_ndx2colkey.len());
     }
-    let spec_ndx = colkey2spec_ndx(t, col_key);
-    spec::erase_column(spec::spec_of_mut(t), spec_ndx);
-    let top = arr(t, TOP);
-    top.set(TOP_COLUMN_KEY, top.get(TOP_COLUMN_KEY) + 2);
-    build_column_mapping(t);
-    let ncols = (*vec::<i64>(t, LEAF_NDX2COLKEY)).len();
-    while acc.len() > ncols {
-        // REALM_ASSERT(back == nullptr) is compiled out; pop_back destroys.
-        let p = acc.pop().unwrap_or(core::ptr::null_mut());
-        if !p.is_null() {
-            virtual_d0(p);
-        }
-    }
-    bump_content_version(t);
-    bump_storage_version(t);
+    t.bump_content_version();
+    t.bump_storage_version();
 }
 
 /// `void Table::erase_root_column(ColKey)`
 #[export_name = "_ZN5realm5Table17erase_root_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn erase_root_column(t: *mut u8, col_key: i64) {
-    let ty = col_type(col_key);
-    if ty == COL_TYPE_LINK {
-        let target_table = get_opposite_table(t, col_key);
+pub extern "C-unwind" fn erase_root_column(t: &Table, col_key: i64) {
+    if col_type(col_key) == COL_TYPE_LINK {
+        let target_table = get_opposite_table(t, col_key); // Throws
         let target_column = get_opposite_column(t, col_key);
-        do_erase_root_column(crate::table_ref::table_ref_arrow((&raw const target_table).cast()), target_column);
+        // SAFETY: the group owns the table.
+        let target_table = unsafe { Table::from_ref(&target_table) }; // Throws
+        do_erase_root_column(target_table, target_column); // Throws
     }
-    do_erase_root_column(t, col_key);
-}
-
-/// `Replication::erase_column(const Table*, ColKey)`
-unsafe fn repl_erase_column(repl: *mut u8, t: *const u8, ck: i64) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64) = vslot(repl, VS_REPL_ERASE_COLUMN);
-    f(repl, t, ck)
-}
-
-/// `remove_column` after `check_column`.
-unsafe fn remove_column_checked(t: *mut u8, col_key: i64) {
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        repl_erase_column(repl, t, col_key);
-    }
-    let pk: i64 = rd(t, PRIMARY_KEY_COL);
-    if col_key == pk {
-        super::objects::do_set_primary_key_column(t, COLKEY_NULL);
-    } else if col_index(pk) == col_index(col_key) {
-        assert_release_failed(b"Assertion failed: m_primary_key_col.get_index().val != col_key.get_index().val\0", 533);
-    }
-    erase_root_column(t, col_key);
-    wr::<u8>(t, HAS_ANY_EMBEDDED + 1, 0);
+    do_erase_root_column(t, col_key); // Throws
 }
 
 /// `void Table::remove_columns()`
 #[export_name = "_ZN5realm5Table14remove_columnsEv"]
-pub unsafe extern "C-unwind" fn remove_columns(t: *mut u8) {
-    let mut i = public_column_count(t);
-    while i > 0 {
-        let col_key = spec_ndx2colkey(t, i - 1);
-        // The inlined remove_column keeps its check_column.
-        check_column(t, col_key);
-        remove_column_checked(t, col_key);
-        i -= 1;
+pub extern "C-unwind" fn remove_columns(t: &Table) {
+    for spec_ndx in (0..t.public_column_count()).rev() {
+        remove_column(t, t.spec_ndx2colkey(spec_ndx)); // Throws
     }
 }
 
 /// `void Table::remove_column(ColKey)`
 #[export_name = "_ZN5realm5Table13remove_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn remove_column(t: *mut u8, col_key: i64) {
-    check_column(t, col_key);
-    remove_column_checked(t, col_key);
+pub extern "C-unwind" fn remove_column(t: &Table, col_key: i64) {
+    t.check_column(col_key); // Throws
+    if let Some(repl) = t.repl() {
+        repl.erase_column(t, col_key); // Throws
+    }
+    let primary_key_col = t.primary_key_col();
+    if col_key == primary_key_col {
+        do_set_primary_key_column(t, COLKEY_NULL); // Throws
+    } else if col_index(primary_key_col) == col_index(col_key) {
+        terminate(c"Assertion failed: m_primary_key_col.get_index().val != col_key.get_index().val", 533);
+    }
+    erase_root_column(t, col_key); // Throws
+    t.reset_has_any_embedded_objects();
 }
 
 /// `void Table::rename_column(ColKey, StringData)`
 #[export_name = "_ZN5realm5Table13rename_columnENS_6ColKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn rename_column(t: *mut u8, col_key: i64, name: StringData) {
-    check_column(t, col_key);
-    let col_ndx = colkey2spec_ndx(t, col_key);
-    array_string_short_set(t.add(SPEC_NAMES), col_ndx, name);
-    bump_content_version(t);
-    bump_storage_version(t);
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, StringData) = vslot(repl, VS_REPL_RENAME_COLUMN);
-        f(repl, t, col_key, name);
+pub extern "C-unwind" fn rename_column(t: &Table, col_key: i64, name: StringData) {
+    t.check_column(col_key); // Throws
+    let spec_ndx = t.colkey2spec_ndx(col_key);
+    t.with_spec(|spec| spec.rename_column(spec_ndx, name)); // Throws
+    t.bump_content_version();
+    t.bump_storage_version();
+    if let Some(repl) = t.repl() {
+        repl.rename_column(t, col_key, name); // Throws
     }
 }
 
 /// `CollectionType Table::get_collection_type(ColKey) const`
 #[export_name = "_ZNK5realm5Table19get_collection_typeENS_6ColKeyE"]
 pub extern "C" fn get_collection_type(_t: *const u8, col_key: i64) -> u32 {
-    let a = col_attrs(col_key);
-    if a & ATTR_LIST != 0 {
+    let attrs = col_attrs(col_key);
+    if attrs & ATTR_LIST != 0 {
         COLL_LIST
-    } else if a & ATTR_SET != 0 {
+    } else if attrs & ATTR_SET != 0 {
         COLL_SET
     } else {
         COLL_DICTIONARY
     }
 }
 
+// ---------------------------------------------------------------------------
+// Attaching the table
+// ---------------------------------------------------------------------------
+
 /// `TableKey Table::get_key_direct(Allocator&, ref_type)`
+///
+/// # Safety
+/// `alloc` must be a valid allocator, and `top_ref` the ref of the top array of a table in it.
 #[export_name = "_ZN5realm5Table14get_key_directERNS_9AllocatorEm"]
 pub unsafe extern "C-unwind" fn get_key_direct(alloc: *mut u8, top_ref: usize) -> u32 {
-    let mut a = crate::abi::array::StackArray::new(
-        (&raw const ARRAY_VTABLE).cast::<u8>().add(0x10),
-        (&raw const ARRAY_VTABLE).cast::<u8>().add(0x50),
-        alloc,
-    );
-    let top = a.ptr();
-    top.init_from_ref(top_ref);
-    if top.size() > 3 {
-        let rot = top.get(TOP_KEY);
-        tagged_int(rot) as u32
-    } else {
-        TABLEKEY_NULL as u32
-    }
-}
-
-/// `std::vector<std::unique_ptr<SearchIndex>>::resize(n)`
-pub(crate) unsafe fn index_accessors_resize(t: *mut u8, n: usize) {
-    let acc = &mut *vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let size = acc.len();
-    if n > size {
-        acc.resize(n, core::ptr::null_mut());
-    } else if n < size {
-        for i in n..size {
-            let p = acc.as_slice()[i];
-            if !p.is_null() {
-                virtual_d0(p);
-            }
-        }
-        acc.truncate(n);
-    }
+    // SAFETY: same contract.
+    let top = unsafe {
+        let top = LocalArray::new(alloc);
+        top.as_ptr().init_from_ref(top_ref);
+        top
+    };
+    // A table in an old file has no key.
+    if top.len() > TOP_KEY { (top.get(TOP_KEY) as u64 >> 1) as u32 } else { TABLEKEY_NULL }
 }
 
 /// `void Table::init(ref_type, ArrayParent*, size_t, bool is_writable, bool is_frozen)`
+///
+/// # Safety
+/// `top_ref` must be the ref of the top array of a table, in the allocator of `t`. `parent` must
+/// be null, or a group that outlives the table and has that ref at `ndx_in_parent`.
 #[export_name = "_ZN5realm5Table4initEmPNS_11ArrayParentEmbb"]
-pub unsafe extern "C-unwind" fn init(t: *mut u8, top_ref: usize, parent: *mut u8, ndx_in_parent: usize, is_writable: u32, is_frzn: u32) {
+pub unsafe extern "C-unwind" fn init(
+    t: &Table,
+    top_ref: usize,
+    parent: *mut u8,
+    ndx_in_parent: usize,
+    is_writable: u32,
+    is_frozen: u32,
+) {
     // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_writable: bool = is_writable as u8 != 0;
-    let is_frzn: bool = is_frzn as u8 != 0;
-    wr::<u8>(t, IS_FROZEN, is_frzn as u8);
-    wr::<u8>(t, L::Allocator_m_is_read_only, !is_writable as u8);
-    let top = arr(t, TOP);
-    top.set_parent(parent, ndx_in_parent);
-    top.init_from_ref(top_ref);
-    // m_spec.init_from_parent()
-    spec::spec_init_ref(spec::spec_of_mut(t), arr(t, SPEC_TOP).get_ref_from_parent());
-    while top.size() <= TOP_PK_COL {
-        top.add(0);
+    let is_writable = is_writable as u8 != 0;
+    t.is_frozen.set(is_frozen as u8 != 0);
+    t.alloc.set_read_only(!is_writable);
+    let top = &t.top;
+    // SAFETY: same contract.
+    unsafe {
+        top.as_ptr().set_parent(parent, ndx_in_parent);
+        top.as_ptr().init_from_ref(top_ref);
     }
-    if top.get_as_ref(TOP_CLUSTER_TREE) == 0 {
-        let mem = crate::cluster::create_empty_cluster(top.alloc_ptr());
-        top.set_as_ref(TOP_CLUSTER_TREE, mem.r#ref);
+    t.init_spec_from_parent();
+    // A table in an old file has a shorter top array, and a zero for what it does not have.
+    while top.len() <= TOP_PK_COL {
+        top.push(0); // Throws
     }
-    tree_init_from_parent(t.add(CLUSTERS));
+    if top.get_ref(TOP_CLUSTER_TREE) == 0 {
+        // SAFETY: the allocator is that of the table.
+        let mem = unsafe { crate::cluster::create_empty_cluster(top.allocator()) }; // Throws
+        top.set(TOP_CLUSTER_TREE, mem.r#ref as i64); // Throws
+    }
+    t.clusters.init_from_parent(); // Throws
 
-    let mut rot = top.get(TOP_KEY);
-    if !is_tagged(rot) {
-        rot = make_tagged(ndx_in_parent as u64);
-        top.set(TOP_KEY, rot);
-    }
-    wr::<u32>(t, KEY, tagged_int(rot) as u32);
+    let key = top.get_tagged(TOP_KEY).unwrap_or_else(|| {
+        let key = ndx_in_parent as u64;
+        top.set_tagged(TOP_KEY, key); // Throws
+        key
+    });
+    t.key.set(key as u32);
 
-    build_column_mapping(t);
-    if top.get_as_ref(TOP_SEARCH_INDEXES) == 0 {
-        let nb_columns = spec_column_count(t);
-        let a = top.alloc_ptr();
-        let mem = crate::abi::array::create_static(L::NodeHeader_type_HasRefs, false, L::NodeHeader_wtype_Bits, nb_columns, 0, a);
-        arr(t, INDEX_REFS).init_from_mem(mem);
-        arr(t, INDEX_REFS).update_parent();
-        let mem = crate::abi::array::create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, nb_columns, TABLEKEY_NULL, a);
-        arr(t, OPPOSITE_TABLE).init_from_mem(mem);
-        arr(t, OPPOSITE_TABLE).update_parent();
-        let mem = crate::abi::array::create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, nb_columns, COLKEY_NULL, a);
-        arr(t, OPPOSITE_COLUMN).init_from_mem(mem);
-        arr(t, OPPOSITE_COLUMN).update_parent();
+    build_column_mapping(t); // Throws
+    if top.get_ref(TOP_SEARCH_INDEXES) == 0 {
+        t.create_column_arrays(); // Throws
     } else {
-        arr(t, OPPOSITE_TABLE).init_from_parent();
-        arr(t, OPPOSITE_COLUMN).init_from_parent();
-        arr(t, INDEX_REFS).init_from_parent();
-        index_accessors_resize(t, arr(t, INDEX_REFS).size());
+        t.init_column_arrays_from_parent();
+        t.resize_index_accessors(t.index_refs.len()); // Throws
     }
-    if !is_tagged(top.get(TOP_COLUMN_KEY)) {
-        top.set(TOP_COLUMN_KEY, make_tagged(0));
+    if top.get_tagged(TOP_COLUMN_KEY).is_none() {
+        top.set_tagged(TOP_COLUMN_KEY, 0); // Throws
     }
-    let rot_version = top.get(TOP_VERSION);
-    if !is_tagged(rot_version) {
-        top.set(TOP_VERSION, make_tagged(0));
-        wr::<u64>(t, IN_FILE_VERSION, 0);
-    } else {
-        wr::<u64>(t, IN_FILE_VERSION, tagged_int(rot_version));
-    }
-    let rot_pk_key = top.get(TOP_PK_COL);
-    wr::<i64>(t, PRIMARY_KEY_COL, if is_tagged(rot_pk_key) { tagged_int(rot_pk_key) as i64 } else { COLKEY_NULL });
-
-    if top.size() <= TOP_FLAGS {
-        wr::<u8>(t, TABLE_TYPE, TYPE_TOP_LEVEL);
-    } else {
-        let flags = tagged_int(top.get(TOP_FLAGS));
-        wr::<u8>(t, TABLE_TYPE, (flags & TABLE_TYPE_MASK) as u8);
-    }
-    wr::<u8>(t, HAS_ANY_EMBEDDED + 1, 0);
-
-    if top.size() > TOP_TOMBSTONES && top.get_as_ref(TOP_TOMBSTONES) != 0 {
-        let mut tomb: *mut u8 = rd(t, TOMBSTONES);
-        if tomb.is_null() {
-            tomb = operator_new(CLUSTER_TREE_SIZE);
-            let g = DeleteGuard::new(tomb, CLUSTER_TREE_SIZE);
-            cluster_tree_c1(tomb, t, t, TOP_TOMBSTONES);
-            g.release();
-            wr(t, TOMBSTONES, tomb);
-        }
-        tree_init_from_parent(tomb);
-    } else {
-        let tomb: *mut u8 = rd(t, TOMBSTONES);
-        wr::<*mut u8>(t, TOMBSTONES, core::ptr::null_mut());
-        if !tomb.is_null() {
-            virtual_d0(tomb);
-        }
-    }
-    wr::<u32>(t, COOKIE, COOKIE_INITIALIZED);
+    let version = top.get_tagged(TOP_VERSION).unwrap_or_else(|| {
+        top.set_tagged(TOP_VERSION, 0); // Throws
+        0
+    });
+    t.in_file_version.set(version);
+    t.read_primary_key_col();
+    t.read_table_type();
+    t.reset_has_any_embedded_objects();
+    t.init_tombstones_from_parent(); // Throws
+    t.cookie.store(COOKIE_INITIALIZED, Ordering::Relaxed);
 }
 
-pub(crate) const CLUSTER_TREE_SIZE: usize = TOMBSTONES - CLUSTERS;
+impl Table {
+    /// Creates the arrays with a slot for each column, for a table that has no index.
+    fn create_column_arrays(&self) {
+        let num_columns = self.with_spec(|spec| spec.column_count());
+        for (array, node_type, value) in [
+            (&self.index_refs, L::NodeHeader_type_HasRefs, 0),
+            (&self.opposite_table, L::NodeHeader_type_Normal, TABLEKEY_NULL.into()),
+            (&self.opposite_column, L::NodeHeader_type_Normal, COLKEY_NULL),
+        ] {
+            let width_type = L::NodeHeader_wtype_Bits;
+            // SAFETY: the allocator is that of the table, and the node is new.
+            unsafe {
+                let mem = create_static(node_type, false, width_type, num_columns, value, self.allocator()); // Throws
+                array.as_ptr().init_from_mem(mem);
+            }
+            array.update_parent(); // Throws
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Cascades
 // ---------------------------------------------------------------------------
 
-pub(crate) use crate::types::CascadeLink as CsLink;
-
-/// `{TableKey, ObjKey}` (16 bytes).
+/// `Group::CascadeNotification::link`
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) struct KeyPair {
-    pub(crate) table: u32,
-    pub(crate) _pad: u32,
-    pub(crate) key: i64,
-}
-const _: () = assert!(core::mem::size_of::<KeyPair>() == 16);
-
-/// `Group::CascadeNotification::link` (32 bytes).
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NotifLink {
+struct NotificationLink {
     origin_table: u32,
-    _pad: u32,
     origin_col_key: i64,
     origin_key: i64,
     old_target_key: i64,
 }
-const _: () = assert!(core::mem::size_of::<NotifLink>() == 32);
 
-#[inline]
-unsafe fn cs_deleted(cs: *mut u8) -> *mut StdVec<KeyPair> {
-    cs.add(L::CascadeState_m_to_be_deleted).cast()
+/// `Group::CascadeNotification`
+#[repr(C)]
+struct CascadeNotification {
+    rows: LocalVec<ObjectKeys>,
+    links: LocalVec<NotificationLink>,
 }
-#[inline]
-unsafe fn cs_nullified(cs: *mut u8) -> *mut StdVec<CsLink> {
-    cs.add(L::CascadeState_m_to_be_nullified).cast()
-}
+const _: () = {
+    assert!(size_of::<NotificationLink>() == 32);
+    assert!(size_of::<CascadeNotification>() == 48);
+};
 
-/// `CascadeState::send_notifications()` (inline)
-unsafe fn send_notifications(cs: *mut u8) {
-    let g: *mut u8 = rd(cs, L::CascadeState_m_group);
-    if g.is_null() {
-        return;
+/// `CascadeState::send_notifications()`
+fn send_notifications(state: &CascadeState) {
+    let Some(group) = state.group().filter(|group| group.has_cascade_handler()) else { return };
+    let mut notification = CascadeNotification { rows: LocalVec::new(), links: LocalVec::new() };
+    for keys in state.to_be_deleted.as_slice() {
+        notification.rows.push(*keys); // Throws
     }
-    let handler: *mut u8 = rd(g, L::Group_m_notify_handler_impl);
-    if handler.is_null() {
-        return;
-    }
-    // CascadeNotification { vector<row> rows; vector<link> links; }
-    #[repr(C)]
-    struct Notif {
-        rows: LocalVec<KeyPair>,
-        links: LocalVec<NotifLink>,
-    }
-    const _: () = assert!(core::mem::size_of::<Notif>() == 48);
-    let mut n = Notif { rows: LocalVec::new(), links: LocalVec::new() };
-    let del = &*cs_deleted(cs);
-    for o in del.as_slice() {
-        n.rows.push(KeyPair { table: o.table, _pad: 0, key: o.key });
-    }
-    let nul = &*cs_nullified(cs);
-    for l in nul.as_slice() {
-        n.links.push(NotifLink {
-            origin_table: l.origin_table,
-            _pad: 0,
-            origin_col_key: l.origin_col_key,
-            origin_key: l.origin_key,
-            old_target_key: l.old_target_link.key,
+    for link in state.to_be_nullified.as_slice() {
+        // Throws
+        notification.links.push(NotificationLink {
+            origin_table: link.origin_table,
+            origin_col_key: link.origin_col_key,
+            origin_key: link.origin_key,
+            old_target_key: link.old_target_link.key,
         });
     }
-    // m_notify_handler(notification): the UniqueFunction's call slot.
-    let handler: *mut u8 = rd(g, L::Group_m_notify_handler_impl);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) = vslot(handler, 0x10);
-    // The notification is laid out as the two vectors back to back.
-    f(handler, (&raw const n).cast());
-    // ~links, ~rows (declaration order reversed).
-    let Notif { rows, links } = n;
+    // SAFETY: the struct has the layout of the C++ one.
+    unsafe { group.call_cascade_handler((&raw const notification).cast()) } // Throws
+    // The members are destroyed in the reverse order.
+    let CascadeNotification { rows, links } = notification;
     drop(links);
     drop(rows);
 }
 
 /// `void Table::remove_recursive(CascadeState&)`
 #[export_name = "_ZN5realm5Table16remove_recursiveERNS_12CascadeStateE"]
-pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
-    let group = get_parent_group(t);
-    wr(cs, L::CascadeState_m_group, group);
+pub extern "C-unwind" fn remove_recursive(t: &Table, state: &mut CascadeState) {
+    state.group = get_parent_group(t);
     loop {
-        send_notifications(cs);
+        send_notifications(state); // Throws
 
-        let nul = &mut *cs_nullified(cs);
-        for i in 0..nul.len() {
-            let l = nul.as_slice()[i];
-            let ot = get_table_unchecked(group, l.origin_table);
-            let mut st = State::new();
-            tree_try_get((&raw mut st).cast(), ot.add(CLUSTERS), l.origin_key);
-            let mut obj = Obj::null();
-            if st.index != usize::MAX {
-                let tr = tree_get_table_ref(ot.add(CLUSTERS));
-                crate::obj::ctor_c1(&mut obj, tr.table as *mut u8, tr.version, st.mem_addr, st.mem_ref, l.origin_key, st.index);
-            }
-            if obj.truthy() {
-                crate::obj::backlinks::nullify_link(&mut obj, l.origin_col_key, l.old_target_link);
+        for link in state.to_be_nullified.as_slice() {
+            let origin_table = t.group().table(link.origin_table); // Throws
+            if let Some(mut obj) = origin_table.clusters.find(link.origin_key) {
+                // SAFETY: the object is valid.
+                unsafe {
+                    crate::obj::backlinks::nullify_link(&mut obj, link.origin_col_key, link.old_target_link) // Throws
+                }
             }
         }
-        nul.clear();
+        state.to_be_nullified.clear();
 
-        let to_delete = LocalVec(core::mem::replace(&mut *cs_deleted(cs), StdVec::EMPTY));
-        for o in to_delete.iter() {
-            let table = if o.table == key(t) { t } else { get_table_unchecked(group, o.table) };
-            tree_erase(table.add(CLUSTERS), o.key, cs);
+        let to_delete = LocalVec(core::mem::replace(&mut state.to_be_deleted, StdVec::EMPTY));
+        for keys in to_delete.iter() {
+            t.this_or_other(keys.table).clusters.erase(keys.object, state); // Throws
         }
-        nullify_links(t, cs);
+        nullify_links(t, state); // Throws
         drop(to_delete);
-        if (*cs_deleted(cs)).is_empty() && (*cs_nullified(cs)).is_empty() {
+        if state.to_be_deleted.is_empty() && state.to_be_nullified.is_empty() {
             break;
         }
     }
@@ -650,15 +528,22 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
 
 /// `void Table::nullify_links(CascadeState&)`
 #[export_name = "_ZN5realm5Table13nullify_linksERNS_12CascadeStateE"]
-pub unsafe extern "C-unwind" fn nullify_links(t: *mut u8, cs: *mut u8) {
-    let group = get_parent_group(t);
-    let mut i = 0;
-    while let Some(&o) = (*cs_deleted(cs)).as_slice().get(i) {
-        let table = if o.table == key(t) { t } else { get_table_unchecked(group, o.table) };
-        if rd::<u8>(table, TABLE_TYPE) != TYPE_TOP_LEVEL_ASYMMETRIC {
-            tree_nullify_incoming_links(table.add(CLUSTERS), o.key, cs);
+pub extern "C-unwind" fn nullify_links(t: &Table, state: &mut CascadeState) {
+    // Each step can add objects.
+    let mut ndx = 0;
+    while let Some(&keys) = state.to_be_deleted.as_slice().get(ndx) {
+        let table = t.this_or_other(keys.table); // Throws
+        if table.table_type() != TYPE_TOP_LEVEL_ASYMMETRIC {
+            table.clusters.nullify_incoming_links(keys.object, state); // Throws
         }
-        i += 1;
+        ndx += 1;
+    }
+}
+
+impl Table {
+    /// The table of the group with this key, which can be this one.
+    fn this_or_other(&self, key: u32) -> &Table {
+        if key == self.key() { self } else { self.group().table(key) } // Throws
     }
 }
 
@@ -668,75 +553,72 @@ pub unsafe extern "C-unwind" fn nullify_links(t: *mut u8, cs: *mut u8) {
 
 /// `TableKey Table::get_opposite_table_key(ColKey) const`
 #[export_name = "_ZNK5realm5Table22get_opposite_table_keyENS_6ColKeyE"]
-pub unsafe extern "C" fn get_opposite_table_key(t: *const u8, col_key: i64) -> u32 {
-    arr(t, OPPOSITE_TABLE).get(col_index(col_key)) as u32
+pub extern "C" fn get_opposite_table_key(t: &Table, col_key: i64) -> u32 {
+    // The object converter asks this for the null key when the target realm lacks a column.
+    // C++ reads past the array then, and throws `NoSuchTable` for what it finds. This gives a key
+    // that no table has.
+    t.opposite_table.try_get(col_index(col_key)).map_or(u32::MAX, |key| key as u32)
 }
 
 /// `bool Table::links_to_self(ColKey) const`
 #[export_name = "_ZNK5realm5Table13links_to_selfENS_6ColKeyE"]
-pub unsafe extern "C" fn links_to_self(t: *const u8, col_key: i64) -> bool {
-    get_opposite_table_key(t, col_key) == key(t)
+pub extern "C" fn links_to_self(t: &Table, col_key: i64) -> bool {
+    get_opposite_table_key(t, col_key) == t.key()
 }
 
 /// `TableRef Table::get_opposite_table(ColKey) const`
 #[export_name = "_ZNK5realm5Table18get_opposite_tableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_opposite_table(t: *const u8, col_key: i64) -> TableRef {
-    let k = get_opposite_table_key(t, col_key);
-    if k != TABLEKEY_NULL as u32 {
-        let r = crate::transaction::group_get_table(get_parent_group(t), k);
-        return TableRef { table: r.table, version: r.version };
+pub extern "C-unwind" fn get_opposite_table(t: &Table, col_key: i64) -> TableRef {
+    match get_opposite_table_key(t, col_key) {
+        TABLEKEY_NULL => TableRef::NULL,
+        key => t.group().table_ref(key), // Throws
     }
-    TableRef::NULL
 }
 
 /// `ColKey Table::get_opposite_column(ColKey) const`
 #[export_name = "_ZNK5realm5Table19get_opposite_columnENS_6ColKeyE"]
-pub unsafe extern "C" fn get_opposite_column(t: *const u8, col_key: i64) -> i64 {
-    arr(t, OPPOSITE_COLUMN).get(col_index(col_key))
+pub extern "C" fn get_opposite_column(t: &Table, col_key: i64) -> i64 {
+    t.opposite_column.try_get(col_index(col_key)).unwrap_or(COLKEY_NULL)
 }
 
 /// `TableRef Table::get_link_target(ColKey) noexcept`
 #[export_name = "_ZN5realm5Table15get_link_targetENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_link_target(t: *mut u8, col_key: i64) -> TableRef {
-    get_opposite_table(t, col_key)
+pub extern "C-unwind" fn get_link_target(t: &Table, col_key: i64) -> TableRef {
+    get_opposite_table(t, col_key) // Throws
 }
 
 /// `ColKey Table::find_backlink_column(ColKey, TableKey) const`
 #[export_name = "_ZNK5realm5Table20find_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-pub unsafe extern "C" fn find_backlink_column(t: *const u8, origin_col_key: i64, origin_table: u32) -> i64 {
-    let oc = arr(t, OPPOSITE_COLUMN);
-    let ot = arr(t, OPPOSITE_TABLE);
-    for i in 0..oc.size() {
-        if oc.get(i) == origin_col_key && ot.get(i) == origin_table as i32 as i64 {
-            return spec::get_key(spec::spec_of(t), leaf_ndx2spec_ndx(t, i));
-        }
-    }
-    COLKEY_NULL
+pub extern "C" fn find_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
+    let is_opposite = |ndx: &usize| {
+        t.opposite_column.get(*ndx) == origin_col_key && t.opposite_table.get(*ndx) == table_key_to_int(origin_table)
+    };
+    (0..t.opposite_column.len()).find(is_opposite).map_or(COLKEY_NULL, |ndx| {
+        let spec_ndx = t.leaf_ndx2spec_ndx(ndx);
+        t.with_spec(|spec| crate::spec::get_key(spec, spec_ndx))
+    })
 }
 
 /// `ColKey Table::find_or_add_backlink_column(ColKey, TableKey)`
 #[export_name = "_ZN5realm5Table27find_or_add_backlink_columnENS_6ColKeyENS_8TableKeyE"]
-pub unsafe extern "C-unwind" fn find_or_add_backlink_column(t: *mut u8, origin_col_key: i64, origin_table: u32) -> i64 {
-    let mut backlink_col_key = find_backlink_column(t, origin_col_key, origin_table);
-    if backlink_col_key == COLKEY_NULL {
-        let empty = StringData { data: b"\0".as_ptr(), size: 0 };
-        backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, empty, 0);
-        set_opposite_column(t, backlink_col_key, origin_table, origin_col_key);
-        let repl = get_repl(t);
-        if !repl.is_null() {
-            let ot = get_table_unchecked(get_parent_group(t), origin_table);
-            let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, u32) = vslot(repl, VS_REPL_TYPED_LINK_CHANGE);
-            f(repl, ot, origin_col_key, key(t));
-        }
+pub extern "C-unwind" fn find_or_add_backlink_column(t: &Table, origin_col_key: i64, origin_table: u32) -> i64 {
+    let found = find_backlink_column(t, origin_col_key, origin_table);
+    if found != COLKEY_NULL {
+        return found;
+    }
+    let backlink_col_key = do_insert_root_column(t, COLKEY_NULL, COL_TYPE_BACKLINK, EMPTY_NAME, 0); // Throws
+    set_opposite_column(t, backlink_col_key, origin_table, origin_col_key); // Throws
+    if let Some(repl) = t.repl() {
+        repl.typed_link_change(t.group().table(origin_table), origin_col_key, t.key()); // Throws
     }
     backlink_col_key
 }
 
 /// `TableRef _impl::TableFriend::get_opposite_link_table(const Table&, ColKey)`
 #[export_name = "_ZN5realm5_impl11TableFriend23get_opposite_link_tableERKNS_5TableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_opposite_link_table(t: *const u8, col_key: i64) -> TableRef {
+pub extern "C-unwind" fn get_opposite_link_table(t: &Table, col_key: i64) -> TableRef {
     if col_key == COLKEY_NULL {
         return TableRef::NULL;
     }
-    get_opposite_table(t, col_key)
+    get_opposite_table(t, col_key) // Throws
 }

@@ -22,6 +22,9 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+pub(crate) mod handle;
+
+use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::layout as L;
 use core::ptr;
@@ -1279,7 +1282,7 @@ pub unsafe extern "C-unwind" fn detach_table_accessors(this: *mut u8) {
     while p != end {
         let t = *p;
         if !t.is_null() {
-            table_detach(t, L::Table_cookie_transaction_ended as u32);
+            table_detach(Table::from_ptr(t), L::Table_cookie_transaction_ended as u32);
             recycle_table_accessor(this, t);
             *p = ptr::null_mut();
         }
@@ -1363,7 +1366,7 @@ pub unsafe extern "C-unwind" fn group_attach(
         let back = v_finish::<*mut u8>(acc).sub(1);
         let t = *back;
         if !t.is_null() {
-            table_detach(t, L::Table_cookie_void as u32);
+            table_detach(Table::from_ptr(t), L::Table_cookie_void as u32);
             recycle_table_accessor(this, t);
         }
         *fld::<*mut *mut u8>(acc, 8) = back;
@@ -1401,7 +1404,7 @@ pub unsafe extern "C-unwind" fn update_refs(this: *mut u8, top_ref: usize) {
     let end = v_finish::<*mut u8>(acc);
     while p != end {
         if !(*p).is_null() {
-            table_update_from_parent(*p);
+            table_update_from_parent(Table::from_ptr(*p));
         }
         p = p.add(1);
     }
@@ -1496,7 +1499,7 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
         }
         if v_len::<*mut u8>(r2) + v_len::<*mut u8>(r1) > G_TABLE_RECYCLING_DELAY {
             table = *v_finish::<*mut u8>(r2).sub(1);
-            table_fully_detach(table);
+            table_fully_detach(Table::from_ptr(table));
             *fld::<*mut *mut u8>(r2, 8) = v_finish::<*mut u8>(r2).sub(1);
         }
         drop(lg);
@@ -1518,7 +1521,7 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
             .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         (*(fld::<u64>(t, L::Allocator_m_storage_versioning_counter) as *const core::sync::atomic::AtomicU64))
             .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-        table_init(t, r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
+        table_init(Table::from_ptr(t), r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
     } else {
         let t = operator_new(L::Table_SIZE);
         struct Free(*mut u8);
@@ -1529,24 +1532,24 @@ pub unsafe extern "C-unwind" fn create_table_accessor(this: *mut u8, table_ndx: 
         }
         let free = Free(t);
         let a = alloc(this);
-        table_c1(t, get_repl(this), a);
+        table_c1(t.cast(), get_repl(this), a);
         core::mem::forget(free);
         // std::unique_ptr<Table>: deleted if init() throws.
         struct Owned(*mut u8);
         impl Drop for Owned {
             fn drop(&mut self) {
                 unsafe {
-                    table_d1(self.0);
+                    table_d1(self.0.cast());
                     operator_delete(self.0, L::Table_SIZE);
                 }
             }
         }
         let owned = Owned(t);
-        table_init(t, r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
+        table_init(Table::from_ptr(t), r#ref, this, table_ndx, u32::from(is_writable(this)), u32::from(group_frozen(this)));
         core::mem::forget(owned);
         table = t;
     }
-    table_refresh_index_accessors(table);
+    table_refresh_index_accessors(Table::from_ptr(table));
     acc_store(this, table_ndx, table);
     table
 }
@@ -1587,7 +1590,7 @@ pub unsafe extern "C-unwind" fn flush_accessors_for_commit(this: *mut u8) {
     let end = v_finish::<*mut u8>(acc);
     while p != end {
         if !(*p).is_null() {
-            table_flush_for_commit(*p);
+            table_flush_for_commit(Table::from_ptr(*p));
         }
         p = p.add(1);
     }
@@ -1620,9 +1623,9 @@ pub unsafe extern "C-unwind" fn refresh_dirty_accessors(this: *mut u8) {
                 }
             }
             if same_table {
-                table_refresh_accessor_tree(t);
+                table_refresh_accessor_tree(Table::from_ptr(t));
             } else {
-                table_detach(t, L::Table_cookie_removed as u32);
+                table_detach(Table::from_ptr(t), L::Table_cookie_removed as u32);
                 recycle_table_accessor(this, t);
                 *v_start::<*mut u8>(acc).add(i) = ptr::null_mut();
             }
@@ -1713,9 +1716,9 @@ pub unsafe extern "C-unwind" fn add_table_with_primary_key(
     check_table_name_uniqueness(this, name);
     let table = do_add_table(this, name, table_type, (false) as u32);
     let attr = (nullable as i32) << 4; // col_attr_Nullable
-    let pk_col = table_generate_col_key(table, pk_type, attr as u32);
-    table_do_insert_root_column(table, pk_col, pk_type, pk_name, 0);
-    table_do_set_primary_key_column(table, pk_col);
+    let pk_col = table_generate_col_key(Table::from_ptr(table), pk_type, attr as u32);
+    table_do_insert_root_column(Table::from_ptr(table), pk_col, pk_type, pk_name, 0);
+    table_do_set_primary_key_column(Table::from_ptr(table), pk_col);
     let repl = *get_repl(this);
     if !repl.is_null() {
         let f: unsafe extern "C-unwind" fn(*mut u8, u32, StringData, i32, StringData, bool, i32) =
@@ -1787,7 +1790,7 @@ pub unsafe extern "C-unwind" fn do_add_table(this: *mut u8, name: StringData, ta
     *fld::<i32>(this, L::Group_m_num_tables) += 1;
 
     let table = create_table_accessor(this, j as usize);
-    table_do_set_table_type(table, table_type as u32);
+    table_do_set_table_type(Table::from_ptr(table), table_type as u32);
     table
 }
 
@@ -1829,7 +1832,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
         throw_read_only_db();
     }
     let table = get_table_by_key(this, key);
-    if table_is_cross_table_link_target(table_ref_arrow(&table)) {
+    if table_is_cross_table_link_target(Table::from_ptr(table_ref_arrow(&table))) {
         use crate::exceptions::CrossTableLinkTarget as C;
         unsafe extern "C" fn d1(p: *mut u8) {
             C::d1(p)
@@ -1839,7 +1842,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
             crate::exceptions::logic_error_c1,
             crate::error_codes::code::CrossTableLinkTarget,
             c"Cannot remove %1 that is target of outside links",
-            || table_get_name(table_ref_arrow(&table)),
+            || table_get_name(Table::from_ptr(table_ref_arrow(&table))),
             C::VTABLE.as_ptr().cast(),
             C::TI.as_ptr().cast(),
             d1,
@@ -1849,7 +1852,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
         let t = table_ref_deref(&table);
         let dr = DisableReplication { table: t, saved: *fld::<*const *mut u8>(t, L::Table_m_repl) };
         *fld::<*const *mut u8>(t, L::Table_m_repl) = &raw const TABLE_G_DUMMY_REPLICATION;
-        table_remove_columns(table_ref_arrow(&table));
+        table_remove_columns(Table::from_ptr(table_ref_arrow(&table)));
         drop(dr);
     }
 
@@ -1857,7 +1860,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
     let prior_num_tables = tb.size();
     let repl = *get_repl(this);
     if !repl.is_null() {
-        let name = table_get_name(table_ref_arrow(&table));
+        let name = table_get_name(Table::from_ptr(table_ref_arrow(&table)));
         let f: unsafe extern "C-unwind" fn(*mut u8, u32, StringData, usize) =
             core::mem::transmute(vfn(repl, L::Replication_erase_class_VSLOT));
         f(repl, key, name, prior_num_tables);
@@ -1870,7 +1873,7 @@ pub unsafe extern "C-unwind" fn remove_table_at(this: *mut u8, table_ndx: usize,
     acc_store(this, table_ndx, ptr::null_mut());
     *fld::<i32>(this, L::Group_m_num_tables) -= 1;
 
-    table_detach(table_ref_arrow(&table), L::Table_cookie_removed as u32);
+    table_detach(Table::from_ptr(table_ref_arrow(&table)), L::Table_cookie_removed as u32);
     crate::abi::array::destroy_deep_ref(r#ref, alloc(this));
     recycle_table_accessor(this, table.table);
 }
@@ -2382,7 +2385,7 @@ pub unsafe extern "C-unwind" fn validate_primary_columns(this: *mut u8) {
     while *fld::<usize>(itp, L::TableKeyIterator_m_pos) != end {
         let tk = table_key_iterator_deref(itp);
         let table = get_table_by_key(this, tk);
-        table_validate_primary_column(table_ref_arrow(&table));
+        table_validate_primary_column(Table::from_ptr(table_ref_arrow(&table)));
         table_key_iterator_inc(itp);
     }
 }
@@ -2419,8 +2422,8 @@ pub unsafe extern "C-unwind" fn group_eq(this: *mut u8, g: *mut u8) -> bool {
         if !const_table_ref_bool(&table_2) {
             return false;
         }
-        let pk1 = table_get_primary_key_column(const_table_ref_arrow(&table_1));
-        let pk2 = table_get_primary_key_column(const_table_ref_arrow(&table_2));
+        let pk1 = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow(&table_1)));
+        let pk2 = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow(&table_2)));
         if (pk1 >> 16) & 0x3f != (pk2 >> 16) & 0x3f {
             return false;
         }
@@ -2430,7 +2433,7 @@ pub unsafe extern "C-unwind" fn group_eq(this: *mut u8, g: *mut u8) -> bool {
             return false;
         }
         if !(*fld::<u8>(const_table_ref_arrow(&table_1), L::Table_m_table_type) == L::Table_Type_Embedded)
-            && !table_eq(const_table_ref_deref(&table_1), const_table_ref_deref(&table_2))
+            && !table_eq(Table::from_ptr(const_table_ref_deref(&table_1)), Table::from_ptr(const_table_ref_deref(&table_2)))
         {
             return false;
         }
@@ -3441,10 +3444,10 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
     let col_prop = table_get_column_key(t, StringData { data: b"pk_property".as_ptr(), size: 11 });
     let table = table_ref_deref(&pk_table);
     let mut it = StackCtIterator::new();
-    table_begin(it.ptr(), table);
+    table_begin(it.ptr(), Table::from_ptr(table));
     it.live = true;
     let mut end = StackCtIterator::new();
-    table_end(end.ptr(), table);
+    table_end(end.ptr(), Table::from_ptr(table));
     end.live = true;
     let end_key = end.key();
     while it.key() != end_key {

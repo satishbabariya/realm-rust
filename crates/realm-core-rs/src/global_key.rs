@@ -48,7 +48,7 @@ extern "C-unwind" {
 
 /// A C++ `GlobalKey`. It is returned in RAX (lo) and RDX (hi).
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct GlobalKey {
     lo: u64,
     hi: u64,
@@ -65,6 +65,48 @@ const _: () = {
 impl GlobalKey {
     /// `GlobalKey()`.
     const DEFAULT: GlobalKey = GlobalKey { lo: u64::MAX, hi: u64::MAX };
+
+    /// `GlobalKey(uint64_t h, uint64_t l)`
+    pub(crate) const fn new(hi: u64, lo: u64) -> GlobalKey {
+        GlobalKey { lo, hi }
+    }
+
+    pub(crate) const fn lo(self) -> u64 {
+        self.lo
+    }
+
+    pub(crate) const fn hi(self) -> u64 {
+        self.hi
+    }
+
+    /// `GlobalKey(Mixed pk)`
+    ///
+    /// # Safety
+    /// A string in `pk` must be readable.
+    pub(crate) unsafe fn from_mixed(pk: &crate::types::Mixed) -> GlobalKey {
+        let pk = MixedArg { m_type: pk.m_type as i32, _pad: 0, a: pk.w[0], b: pk.w[1] };
+        // SAFETY: same contract.
+        unsafe { global_key_from_mixed(&pk) } // Throws
+    }
+
+    /// `get_local_key(sync_file_id)`: the `ObjKey` that this squeezes into. The file's own id
+    /// counts as 0.
+    pub(crate) fn local_key(self, sync_file_id: u64) -> i64 {
+        let hi = if self.hi == sync_file_id { 0 } else { self.hi };
+        let a = self.lo & 0xff;
+        let b = (hi & 0xff) << 8;
+        let c = (self.lo & 0xffff_ff00) << 8;
+        let d = (hi & 0x3fff_ff00) << 32;
+        (a | b | c | d) as i64
+    }
+
+    /// `GlobalKey(ObjKey squeezed, uint64_t sync_file_id)`: the reverse of [`Self::local_key`].
+    pub(crate) fn from_local_key(key: i64, sync_file_id: u64) -> GlobalKey {
+        let key = key as u64;
+        let lo = (key & 0xff) | ((key & 0xff_ffff_0000) >> 8);
+        let hi = ((key & 0xff00) >> 8) | ((key & 0xffff_ff00_0000_0000) >> 32);
+        GlobalKey { lo, hi: if hi == 0 { sync_file_id } else { hi } }
+    }
 }
 
 /// `Mixed`, passed by value in memory (24 bytes, trivially copyable).

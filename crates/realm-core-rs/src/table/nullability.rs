@@ -5,9 +5,13 @@
 //! the old column's leaf and writing the new one with the same leaf setters
 //! the C++ instantiations call (out of line or inlined), in the same order.
 
-use super::columns::{do_insert_root_column, erase_root_column, generate_col_key, remove_column, vslot};
-use super::index::{do_add_search_index, get_column_name, search_index_type, INDEX_NONE};
-use super::objects::{do_set_primary_key_column, get_name, throw_runtime_error_fmt};
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use super::raw::*;
+use super::columns::{do_insert_root_column, erase_root_column, generate_col_key, remove_column};
+use super::index::{do_add_search_index, search_index_type, INDEX_NONE};
+use super::objects::{do_set_primary_key_column, get_name};
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::array_mixed::Mixed;
@@ -30,13 +34,13 @@ fn p_sd(s: StringData) -> Printable {
 unsafe fn throw_has_nulls(t: *const u8, key_from: i64, list: bool) -> ! {
     // GCC evaluates the arguments right to left.
     let col = get_column_name(t, key_from);
-    let name = get_name(t);
+    let name = get_name(Table::from_ptr(t));
     let fmt = if list {
         c"Objects in '%1' has null value(s) in list property '%2'"
     } else {
         c"Objects in '%1' has null value(s) in property '%2'"
     };
-    throw_runtime_error_fmt(crate::error_codes::code::BrokenInvariant, fmt, &[p_sd(name), p_sd(col)])
+    crate::throw::throw_format(crate::throw::Class::RuntimeError, crate::error_codes::code::BrokenInvariant, fmt, &[p_sd(name), p_sd(col)])
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +129,7 @@ impl LeafObj {
     }
 
     unsafe fn get_any(&self, i: usize) -> Mixed {
-        let mut m = super::index::MIXED_NULL;
+        let mut m = Mixed::NULL;
         let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = vslot(self.payload, PAYLOAD_GET_ANY);
         f(&mut m, self.payload, i);
         m
@@ -136,7 +140,7 @@ impl Drop for LeafObj {
     fn drop(&mut self) {
         unsafe {
             match self.kind {
-                LK::Int | LK::IntNull | LK::BoolNull | LK::Float | LK::Double => super::index::array_payload_d2(self.payload),
+                LK::Int | LK::IntNull | LK::BoolNull | LK::Float | LK::Double => array_payload_d2(self.payload),
                 LK::ObjectId => crate::array_fixed_bytes::object_id::dtor_d1(self.obj),
                 LK::Uuid => crate::array_fixed_bytes::uuid::dtor_d1(self.obj),
                 LK::ObjectIdNull => crate::array_fixed_bytes::object_id::dtor_d1(self.obj),
@@ -241,7 +245,7 @@ struct ScalarCtx {
 
 unsafe extern "C-unwind" fn scalar_cb(obj: *mut u8, cluster: *mut u8) {
     let c = &*(obj as *const ScalarCtx);
-    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, super::index::VS_NODE_SIZE);
+    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, VS_NODE_SIZE);
     let sz = node_size(cluster);
     let mut from = new_leaf();
     from.init(c.from_kind, c.t);
@@ -351,7 +355,7 @@ struct ListCtx<EF: Elem, ET: Elem> {
 unsafe extern "C-unwind" fn list_cb<EF: Valid, ET: Elem>(obj: *mut u8, cluster: *mut u8) {
     let c = &*(obj as *const ListCtx<EF, ET>);
     let t = c.t;
-    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, super::index::VS_NODE_SIZE);
+    let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, VS_NODE_SIZE);
     let sz = node_size(cluster);
     let mut from = new_leaf();
     from.init(LK::Int, t);
@@ -502,7 +506,7 @@ pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullab
         return col_key;
     }
     check_column(t, col_key);
-    let index_type = search_index_type(t, col_key);
+    let index_type = search_index_type(Table::from_ptr(t), col_key);
     // std::string column_name(get_column_name(col_key))
     let mut column_name = crate::db::LocalString::from_bytes({ let n = get_column_name(t, col_key); core::slice::from_raw_parts(n.data, n.size) });
     let ty = col_type(col_key);
@@ -513,15 +517,15 @@ pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullab
     } else {
         attr &= !ATTR_NULLABLE;
     }
-    let new_col = generate_col_key(t, ty, attr);
-    do_insert_root_column(t, new_col, ty, StringData { data: b"__temporary\0".as_ptr(), size: 11 }, 0);
+    let new_col = generate_col_key(Table::from_ptr(t), ty, attr);
+    do_insert_root_column(Table::from_ptr(t), new_col, ty, StringData { data: b"__temporary\0".as_ptr(), size: 11 }, 0);
 
     // try { convert_column(...) } catch (...) { remove_column(new_col); throw; }
     struct Undo(*mut u8, i64, bool);
     impl Drop for Undo {
         fn drop(&mut self) {
             if self.2 {
-                unsafe { remove_column(self.0, self.1) }
+                unsafe { remove_column(Table::from_ptr(self.0), self.1) }
             }
         }
     }
@@ -530,14 +534,16 @@ pub unsafe extern "C-unwind" fn set_nullability(t: *mut u8, col_key: i64, nullab
     undo.2 = false;
 
     if is_pk_col {
-        do_set_primary_key_column(t, if nullable { new_col } else { COLKEY_NULL });
+        do_set_primary_key_column(Table::from_ptr(t), if nullable { new_col } else { COLKEY_NULL });
     }
-    erase_root_column(t, col_key);
+    erase_root_column(Table::from_ptr(t), col_key);
     // m_spec.rename_column(colkey2spec_ndx(new_col), column_name)
     let b = column_name.bytes();
-    array_string_short_set(t.add(SPEC_NAMES), colkey2spec_ndx(t, new_col), StringData { data: b.as_ptr(), size: b.len() });
+    let table = Table::from_ptr(t);
+    let spec_ndx = colkey2spec_ndx(t, new_col);
+    table.with_spec(|spec| spec.rename_column(spec_ndx, StringData { data: b.as_ptr(), size: b.len() }));
     if index_type != INDEX_NONE {
-        do_add_search_index(t, new_col, index_type);
+        do_add_search_index(Table::from_ptr(t), new_col, index_type);
     }
     column_name.destroy();
     new_col

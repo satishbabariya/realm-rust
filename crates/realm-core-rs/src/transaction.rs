@@ -22,6 +22,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::db::{
     cat_transaction, db_logger, logger_do_log, p_int, p_uint, repl_initiate_transact,
@@ -1068,9 +1069,9 @@ pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) 
     if current < 22 {
         for_each_table_key(this, |k| {
             let t = group_get_table(this, k);
-            let col = table_get_primary_key_column(t.arrow());
+            let col = table_get_primary_key_column(Table::from_ptr(t.arrow()));
             if col != i64::MAX {
-                table_do_add_search_index(t.arrow(), col, INDEX_TYPE_GENERAL);
+                table_do_add_search_index(Table::from_ptr(t.arrow()), col, INDEX_TYPE_GENERAL);
             }
         });
     }
@@ -1081,7 +1082,7 @@ pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) 
             if *fld::<u8>(t.arrow(), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC
                 && *fld::<usize>(t.arrow(), L::Table_m_clusters + CLUSTER_TREE_M_SIZE) > 0
             {
-                table_clear(t.arrow());
+                table_clear(Table::from_ptr(t.arrow()));
             }
         });
     }
@@ -1097,7 +1098,7 @@ pub unsafe extern "C-unwind" fn upgrade_file_format(this: *mut u8, target: i32) 
             let t = group_get_table(this, k);
             // rewrite sets to use the new string/binary order
             table_migrate_set_orderings(t.arrow());
-            table_migrate_col_keys(t.arrow());
+            table_migrate_col_keys(Table::from_ptr(t.arrow()));
         });
     }
 }

@@ -15,6 +15,7 @@
 
 pub use crate::types::Mixed;
 pub use crate::types::Mixed as MixedV;
+use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{stack_array, ArrayPtr};
 use crate::abi::layout as L;
@@ -814,7 +815,7 @@ pub unsafe extern "C-unwind" fn out_of_bounds(this: *const u8, msg: *const u8, i
     let get_obj: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
         core::mem::transmute(vfn(this, L::CollectionBase_get_obj_VSLOT));
     let table = *fld::<TableRef>(get_obj(this), L::Obj_m_table);
-    let class_name = table_get_class_name(const_table_ref_arrow((&raw const table).cast()));
+    let class_name = table_get_class_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
     let gct: unsafe extern "C-unwind" fn(*const u8) -> i32 = core::mem::transmute(vfn(this, VS_GET_COLLECTION_TYPE));
     let type_name = collection_type_name(gct(this));
     let msg_len = libc_strlen(msg);

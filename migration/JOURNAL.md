@@ -6808,3 +6808,22 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   A Rust struct drops its fields in the order of declaration, C++ in the reverse order, so a struct of
   vectors that stands for C++ locals must declare them the other way round (`EmbedCtx` in `table/misc.rs`).
 - **`UniqueFunction`** owns a C++ callback and deletes it when dropped, `ExceptionPtr` a `std::exception_ptr`.
+
+## Unsafe cleanup: the typed table
+
+- **`Table` is a struct** with the layout of the C++ class. Every field is a cell, because C++ changes a table
+  through several pointers to it. So the exported functions take `&Table` and are safe. Callers in files that
+  are not converted yet use `Table::from_ptr`, which is where the unsafety is now.
+- **Large results are returned by value.** `extern "C-unwind" fn(..) -> Obj` has the ABI of a C++ function that
+  returns an `Obj` in memory, so the `ret: *mut Obj` parameters are gone.
+- **Handles for the classes that are not converted yet**: `cluster_tree/handle.rs`, `group/handle.rs`,
+  `replication/handle.rs` and `index_string/handle.rs`. Their methods are safe, and call the raw functions.
+- **`throw.rs`** throws the exception classes that add nothing to `Exception`, with or without a format.
+- **`table/raw.rs` is temporary.** It has the raw field offsets for `aggregates.rs`, `queries.rs`,
+  `nullability.rs` and `migrations.rs`, and goes away with their conversion.
+- **A read past an array that C++ does.** `InterRealmValueConverter` asks for the opposite table of the null
+  column key when the target table lacks the column. C++ then reads element 65535 of `m_opposite_table`, and
+  `get_table` throws `NoSuchTable` for what it finds. A null result is wrong here, because then the object is
+  updated before the copy throws. `get_opposite_table_key` returns a key that no table has, without the read.
+- **`ensure_graveyard` relies on capacity.** For an old file it extends the top array to 13 elements and then
+  sets number 13, which is one past the end. That write uses the unchecked setter, to give the same bytes.

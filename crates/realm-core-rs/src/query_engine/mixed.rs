@@ -4,6 +4,7 @@
 //! `table_changed`, `cluster_changed`, `has_search_index`,
 //! `index_based_keys`, `describe_condition`).
 
+use crate::table::Table;
 use super::strings::{equal_ins, search_index_find_all, util_format_printables};
 use super::*;
 use crate::cxx::operator_new_array;
@@ -136,7 +137,7 @@ pub(crate) unsafe fn base_init(this: *mut u8, will_query_ranges: bool) {
 
 /// `m_index_evaluator = has_index ? optional(IndexEvaluator{}) : nullopt`
 unsafe fn table_changed_ie(this: *mut u8, ie: *mut u8) {
-    if table_search_index_type(table_ptr(this), cond_col(this)) == INDEX_TYPE_GENERAL {
+    if table_search_index_type(Table::from_ptr(table_ptr(this)), cond_col(this)) == INDEX_TYPE_GENERAL {
         opt_ie_assign_default(ie);
     } else {
         opt_ie_reset(ie);
@@ -168,7 +169,7 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_init(this: *mut u8, will_query_
     let ie = this.add(EQ_IE);
     if opt_ie_engaged(ie) {
         let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
-        let index = table_get_search_index(t, cond_col(this));
+        let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
         index_evaluator_init(ie, index, *value(this));
         wr::<f64>(this, PN_DT, 0.0);
     } else {
@@ -283,7 +284,7 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_init(this: *mut u8, will_qu
     let ie = this.add(EI_IE);
     if opt_ie_engaged(ie) {
         let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
-        let index = table_get_search_index(t, cond_col(this));
+        let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
         if !val_as_string.data.is_null() {
             let m = matches(this);
             (*m).end = (*m).begin;

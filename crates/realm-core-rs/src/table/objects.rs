@@ -2,221 +2,117 @@
 //! the object-id collision map, primary key columns, and the small
 //! accessors that go with them.
 
-use super::columns::{get_table_unchecked, is_tagged, make_tagged, tagged_int, top_get, vslot, CsLink, KeyPair};
-use super::index::{do_add_search_index, remove_search_index, throw_invalid_column_key, FieldValue, MIXED_NULL};
-use crate::libstdcxx::LocalVec;
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+
+use super::columns::{
+    get_opposite_column, get_opposite_table_key, nullify_links, remove_recursive, terminate, throw_illegal,
+};
+use super::index::{
+    do_add_search_index, remove_search_index, search_index_type, throw_fulltext_primary_key, INDEX_GENERAL,
+};
+use super::misc::{text, throw_illegal_operation};
 use super::*;
-use crate::array_mixed::Mixed;
-use crate::cluster_tree::{tree_clear, tree_erase, tree_get_table_ref, tree_insert, tree_is_valid, tree_nullify_incoming_links, tree_try_get};
+use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
+use crate::cluster_tree::handle::FieldValue;
 use crate::cxx::PendingException;
-use crate::db::{p_bytes, p_callback, Printable};
-use crate::obj::{throw_invalid_argument_fmt, CascadeState, State, MODE_STRONG};
-use crate::array::lower_bound_int as array_lower_bound_int;
-use crate::lst::key::get as bptree_objkey_get;
-use crate::mixed::ostream_mixed;
-use crate::query::inline::table_view_d1;
-use crate::query::q::query_d1;
-use crate::query::q_exec::find_all as query_find_all;
-use crate::query::q::query_c1_tv as query_c1;
+use crate::error_codes::code;
+use crate::global_key::GlobalKey;
+use crate::libstdcxx::LocalVec;
+use crate::obj::{key_unresolved, CascadeState, Obj, MODE_ALL, MODE_NONE, MODE_STRONG, NULL_KEY};
+use crate::throw::{throw_format, throw_format_in, Class};
+use crate::to_string::OStream;
+use crate::types::{Mixed, ObjectKeys, Printable};
 
-pub(crate) const MODE_NONE: i32 = 2;
-const _: () = assert!(crate::obj::MODE_ALL == 0 && MODE_STRONG == 1);
+// The slots of the collision map: three arrays with an element for each object in it.
+const COLLISION_MAP_LO: usize = 0;
+const COLLISION_MAP_HI: usize = 1;
+const COLLISION_MAP_LOCAL_ID: usize = 2;
 
-// Replication vtable slots.
-const VS_REPL_CREATE_OBJECT: usize = 0xb8;
-const VS_REPL_CREATE_OBJECT_WITH_PRIMARY_KEY: usize = 0xc0;
-const VS_REPL_GET_HISTORY_TYPE: usize = L::Replication_get_history_type_VSLOT;
-const HIST_SYNC_CLIENT: i32 = 3;
-// SearchIndex vtable slots.
-const VS_SI_FIND_FIRST: usize = 0x20;
-const VS_SI_HAS_DUPLICATE_VALUES: usize = 0x50;
-
-const S_COLLISION_MAP_LO: usize = 0;
-const S_COLLISION_MAP_HI: usize = 1;
-const S_COLLISION_MAP_LOCAL_ID: usize = 2;
-
-/// `GlobalKey` {lo, hi}.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GKey {
-    pub(crate) lo: u64,
-    pub(crate) hi: u64,
-}
-const _: () = assert!(core::mem::size_of::<GKey>() == 16);
-impl GKey {
-    /// `GlobalKey(uint64_t hi, uint64_t lo)`
-    fn new(hi: u64, lo: u64) -> GKey {
-        GKey { lo, hi }
-    }
-    /// `ObjKey GlobalKey::get_local_key(uint64_t sync_file_id)`
-    fn local_key(self, sync_file_id: u64) -> i64 {
-        let mut high = self.hi;
-        if high == sync_file_id {
-            high = 0;
-        }
-        let a = self.lo & 0xff;
-        let b = (high & 0xff) << 8;
-        let c = (self.lo & 0xffff_ff00) << 8;
-        let d = (high & 0x3fff_ff00) << 32;
-        (a | b | c | d) as i64
-    }
-    /// `GlobalKey(ObjKey squeezed, uint64_t sync_file_id)`
-    fn from_squeezed(key: i64, sync_file_id: u64) -> GKey {
-        let u = key as u64;
-        let lo = (u & 0xff) | ((u & 0xff_ffff_0000) >> 8);
-        let mut hi = ((u & 0xff00) >> 8) | ((u & 0xffff_ff00_0000_0000) >> 32);
-        if hi == 0 {
-            hi = sync_file_id;
-        }
-        GKey { lo, hi }
-    }
-}
-
-#[allow(improper_ctypes, clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9GlobalKeyC1ENS_5MixedE"]
-    fn global_key_from_mixed(this: *mut GKey, pk: Mixed);
-    #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
-    fn rb_tree_insert_and_rebalance(insert_left: bool, node: *mut u8, parent: *mut u8, header: *mut u8);
-    #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
-    fn rb_tree_decrement(node: *mut u8) -> *mut u8;
-}
-#[allow(improper_ctypes)]
-extern "C" {
-    #[link_name = "_ZN5realm4util11LogCategory6objectE"]
-    static LOG_CATEGORY_OBJECT: u8;
-}
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
-    fn ostream_insert_long(os: *mut crate::to_string::Ostream, v: i64) -> *mut crate::to_string::Ostream;
-}
-
-const LOG_DEBUG: i32 = 5;
+// `UpdateMode`
+pub(crate) const UPDATE_MODE_NEVER: i32 = 0;
+pub(crate) const UPDATE_MODE_ALL: i32 = 2;
 
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
 
-/// `Obj ClusterTree::get(ObjKey) const`
-pub(crate) unsafe fn tree_get(tree: *const u8, key: i64) -> Obj {
-    let mut o = Obj::null();
-    crate::cluster::cluster_tree_get((&raw mut o).cast(), tree, key);
-    o
-}
-/// `Obj ClusterTree::try_get_obj(ObjKey) const noexcept` (inline)
-pub(crate) unsafe fn tree_try_get_obj(tree: *const u8, key: i64) -> Obj {
-    let mut st = State::new();
-    tree_try_get((&raw mut st).cast(), tree, key);
-    let mut obj = Obj::null();
-    if st.index != usize::MAX {
-        let tr = tree_get_table_ref(tree);
-        crate::obj::ctor_c1(&mut obj, tr.table as *mut u8, tr.version, st.mem_addr, st.mem_ref, key, st.index);
-    }
-    obj
-}
-/// `Mixed Obj::get_any(ColKey) const`
-pub(crate) unsafe fn obj_get_any(o: *const Obj, col: i64) -> Mixed {
-    let mut m = MIXED_NULL;
-    crate::obj::get_any(&mut m, o, col);
-    m
-}
-/// `Mixed::operator==` / `!=` (through `Mixed::compare`)
-#[inline]
-pub(crate) unsafe fn mixed_eq(a: &Mixed, b: &Mixed) -> bool {
-    crate::mixed::compare(a, b) == 0
-}
-/// `Table::is_embedded()` / `is_asymmetric()`
-#[inline]
-pub(crate) unsafe fn table_type(t: *const u8) -> u8 {
-    rd(t, TABLE_TYPE)
-}
-/// `size_t Table::size() const`: `m_clusters.size()`
-#[inline]
-pub(crate) unsafe fn size(t: *const u8) -> usize {
-    rd(t, CLUSTERS + L::ClusterTree_m_size)
-}
-/// `uint64_t Table::get_sync_file_id() const noexcept` (inline)
-pub(crate) unsafe fn get_sync_file_id(t: *const u8) -> u64 {
-    let g = get_parent_group(t);
-    if g.is_null() {
-        0
-    } else {
-        crate::group::get_sync_file_id(g)
-    }
-}
-/// `ObjKey::get_unresolved()`: `-2 - value`
-#[inline]
-pub(crate) fn unresolved(k: i64) -> i64 {
-    -2 - k
-}
-/// `Group::has_cascade_notification_handler()`
-#[inline]
-unsafe fn has_cascade_notification_handler(g: *const u8) -> bool {
-    !rd::<*const u8>(g, L::Group_m_notify_handler_impl).is_null()
-}
-/// `CascadeState(mode, group)` with its group set.
-fn cascade(mode: i32, g: *mut u8) -> CascadeState {
-    let mut s = CascadeState::new(mode);
-    s.group = g;
-    s
-}
-#[inline]
-unsafe fn cs_deleted(cs: &mut CascadeState) -> &mut StdVec<KeyPair> {
-    &mut *(cs.ptr().add(L::CascadeState_m_to_be_deleted) as *mut StdVec<KeyPair>)
+/// `Mixed::operator==`
+fn mixed_eq(a: &Mixed, b: &Mixed) -> bool {
+    // SAFETY: strings in values of live objects, and those of the caller, can be read.
+    unsafe { crate::mixed::compare(a, b) == 0 }
 }
 
-/// The logger callbacks for `Printable(const T&)`.
-unsafe extern "C-unwind" fn print_mixed_cb(os: *mut crate::to_string::Ostream, p: *const u8) {
-    ostream_mixed(os, p.cast());
-}
-/// `os << "ObjKey(" << key.value << ")"`
-unsafe extern "C-unwind" fn print_obj_key_cb(os: *mut crate::to_string::Ostream, p: *const u8) {
-    let os = ostream_insert(os, b"ObjKey(".as_ptr(), 7);
-    let os = ostream_insert_long(os, *(p as *const i64));
-    ostream_insert(os, b")".as_ptr(), 1);
-}
-fn p_sd(s: StringData) -> Printable {
-    unsafe { p_bytes(core::slice::from_raw_parts(s.data, s.size)) }
-}
-fn p_cb(p: *const u8, f: unsafe extern "C-unwind" fn(*mut crate::to_string::Ostream, *const u8)) -> Printable {
-    unsafe { p_callback(p, core::mem::transmute(f)) }
+/// `ObjKey::get_unresolved()`: the key of the tombstone of an object, or the reverse.
+pub(crate) fn unresolved(key: i64) -> i64 {
+    -2 - key
 }
 
-/// `Replication::would_log(level)`: the replication's logger if its
-/// threshold for its own category lets `level` through.
-unsafe fn repl_would_log(repl: *const u8, level: i32) -> *mut u8 {
-    let logger: *mut u8 = rd(repl, L::Replication_m_logger);
-    if logger.is_null() {
-        return logger;
+/// `GlobalKey(primary_key)`
+fn global_key(primary_key: &Mixed) -> GlobalKey {
+    // SAFETY: a string in it is that of a live object, or of the caller.
+    unsafe { GlobalKey::from_mixed(primary_key) } // Throws
+}
+
+/// `Printable(const Mixed&)`
+fn print_mixed(value: &Mixed) -> Printable {
+    /// # Safety
+    /// `out` must be a constructed stream, and `value` a readable `Mixed`.
+    unsafe extern "C-unwind" fn print(out: *mut Ostream, value: *const u8) {
+        // SAFETY: same contract.
+        unsafe { crate::mixed::ostream_mixed(out, value.cast()) }; // Throws
     }
-    if crate::db::would_log(logger, crate::db::logger_category(logger), level) {
-        logger
-    } else {
-        core::ptr::null_mut()
+    Printable::callback((&raw const *value).cast(), print)
+}
+
+/// `Printable(const ObjKey&)`
+fn print_obj_key(key: &i64) -> Printable {
+    /// # Safety
+    /// `out` must be a constructed stream, and `key` readable.
+    unsafe extern "C-unwind" fn print(out: *mut Ostream, key: *const u8) {
+        // SAFETY: same contract.
+        let (out, key) = unsafe { (OStream::from_raw(out), *key.cast::<i64>()) };
+        out.write(b"ObjKey(").long(key).write(b")"); // Throws
     }
+    Printable::callback((&raw const *key).cast(), print)
 }
 
 /// `void Logger::do_log<StringData, Mixed&, ObjKey&>(const LogCategory&, Level, const char*, ...)`
+///
+/// # Safety
+/// `logger` and `category` must be live, `fmt` a string that ends with a zero, and the arguments
+/// readable.
 #[export_name = "_ZN5realm4util6Logger6do_logIJNS_10StringDataERNS_5MixedERNS_6ObjKeyEEEEvRKNS0_11LogCategoryENS8_5LevelEPKcDpOT_"]
 pub unsafe extern "C-unwind" fn logger_do_log_sd_mixed_key(
     logger: *mut u8,
-    cat: *const u8,
+    category: *const u8,
     level: i32,
-    fmt: *const u8,
-    a: *const StringData,
-    b: *const Mixed,
-    c: *const i64,
+    fmt: *const c_char,
+    a: &StringData,
+    b: &Mixed,
+    c: &i64,
 ) {
-    let args = [p_sd(*a), p_cb(b.cast(), print_mixed_cb), p_cb(c.cast(), print_obj_key_cb)];
-    crate::db::logger_do_log(logger, cat, level, core::ffi::CStr::from_ptr(fmt.cast()), &args);
+    let args = [text(*a), print_mixed(b), print_obj_key(c)];
+    // SAFETY: same contract.
+    unsafe { crate::db::logger_do_log(logger, category, level, CStr::from_ptr(fmt), &args) } // Throws
 }
 
-/// `throw IllegalOperation(util::format(fmt, get_name()))`
-#[cold]
-unsafe fn throw_illegal_operation_name(fmt: &core::ffi::CStr, t: *const u8) -> ! {
-    let n = get_name(t);
-    throw_illegal_operation_fmt(fmt, &[p_sd(n)])
+impl Table {
+    /// `get_sync_file_id()`
+    fn sync_file_id(&self) -> u64 {
+        self.parent_group().map_or(0, Group::sync_file_id)
+    }
+
+    /// Whether removing an object can remove others, or has to be told to a handler.
+    fn removal_cascades(&self) -> bool {
+        has_any_embedded_objects(self) || self.parent_group().is_some_and(Group::has_cascade_handler)
+    }
+
+    /// The state of a cascade that starts in this table.
+    fn cascade(&self, mode: i32) -> CascadeState {
+        CascadeState::with_group(mode, self.parent_group())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -225,34 +121,32 @@ unsafe fn throw_illegal_operation_name(fmt: &core::ffi::CStr, t: *const u8) -> !
 
 /// `StringData Table::get_name() const noexcept`
 #[export_name = "_ZNK5realm5Table8get_nameEv"]
-pub unsafe extern "C-unwind" fn get_name(t: *const u8) -> StringData {
-    let g = arr(t, TOP).parent();
-    if g.is_null() {
-        return StringData { data: b"\0".as_ptr(), size: 0 };
-    }
-    let ndx = crate::group::group_key2ndx_checked(g, key(t));
-    crate::array_string_short::get(g.add(L::Group_m_table_names), ndx)
+pub extern "C-unwind" fn get_name(t: &Table) -> StringData {
+    // SAFETY: a parent of the top array is a group, also after the table is detached.
+    let group = unsafe { Group::from_ptr(t.top.parent()) };
+    group.map_or(EMPTY_NAME, |group| group.table_name(t.key()))
 }
 
 /// `StringData Table::get_class_name() const noexcept`
 #[export_name = "_ZNK5realm5Table14get_class_nameEv"]
-pub unsafe extern "C-unwind" fn get_class_name(t: *const u8) -> StringData {
-    crate::obj::table_name_to_class_name(get_name(t))
+pub extern "C-unwind" fn get_class_name(t: &Table) -> StringData {
+    // SAFETY: the name can be read.
+    unsafe { crate::obj::table_name_to_class_name(get_name(t)) }
 }
 
 /// `const char* Table::get_state() const noexcept`
 #[export_name = "_ZNK5realm5Table9get_stateEv"]
-pub unsafe extern "C" fn get_state(t: *const u8) -> *const u8 {
-    let s: &'static [u8] = match rd::<u32>(t, COOKIE) {
-        COOKIE_CREATED => b"created\0",
-        COOKIE_TRANSACTION_ENDED => b"transaction_ended\0",
-        COOKIE_INITIALIZED => b"initialised\0",
-        COOKIE_REMOVED => b"removed\0",
-        COOKIE_VOID => b"void\0",
-        COOKIE_DELETED => b"deleted\0",
-        _ => b"\0",
+pub extern "C" fn get_state(t: &Table) -> *const c_char {
+    let state = match t.cookie.load(Ordering::Relaxed) {
+        COOKIE_CREATED => c"created",
+        COOKIE_TRANSACTION_ENDED => c"transaction_ended",
+        COOKIE_INITIALIZED => c"initialised",
+        COOKIE_REMOVED => c"removed",
+        COOKIE_VOID => c"void",
+        COOKIE_DELETED => c"deleted",
+        _ => c"",
     };
-    s.as_ptr()
+    state.as_ptr()
 }
 
 /// `bool Table::is_nullable(ColKey) const`
@@ -263,43 +157,37 @@ pub extern "C" fn is_nullable(_t: *const u8, col_key: i64) -> bool {
 
 /// `size_t Table::get_index_in_group() const noexcept`
 #[export_name = "_ZNK5realm5Table18get_index_in_groupEv"]
-pub unsafe extern "C" fn get_index_in_group(t: *const u8) -> usize {
-    let top = arr(t, TOP);
-    if !top.is_attached() || top.parent().is_null() {
-        return usize::MAX;
-    }
-    top.ndx_in_parent()
+pub extern "C" fn get_index_in_group(t: &Table) -> usize {
+    if t.parent_group().is_some() { t.top.ndx_in_parent() } else { usize::MAX }
 }
 
 /// `ColKey Table::get_primary_key_column() const`
 #[export_name = "_ZNK5realm5Table22get_primary_key_columnEv"]
-pub unsafe extern "C" fn get_primary_key_column(t: *const u8) -> i64 {
-    rd(t, PRIMARY_KEY_COL)
+pub extern "C" fn get_primary_key_column(t: &Table) -> i64 {
+    t.primary_key_col()
 }
 
 /// `uint64_t Table::allocate_sequence_number()`
 #[export_name = "_ZN5realm5Table24allocate_sequence_numberEv"]
-pub unsafe extern "C-unwind" fn allocate_sequence_number(t: *mut u8) -> u64 {
-    let rot = top_get(t, TOP_SEQUENCE_NUMBER);
-    let sn = if is_tagged(rot) { tagged_int(rot) } else { 0 };
-    arr(t, TOP).set(TOP_SEQUENCE_NUMBER, make_tagged(sn + 1));
-    sn
+pub extern "C-unwind" fn allocate_sequence_number(t: &Table) -> u64 {
+    let sequence_number = t.top.get_tagged(TOP_SEQUENCE_NUMBER).unwrap_or_default();
+    t.top.set_tagged(TOP_SEQUENCE_NUMBER, sequence_number + 1); // Throws
+    sequence_number
 }
 
 /// `GlobalKey Table::allocate_object_id_squeezed()`
 #[export_name = "_ZN5realm5Table27allocate_object_id_squeezedEv"]
-pub unsafe extern "C-unwind" fn allocate_object_id_squeezed(t: *mut u8) -> GKey {
-    let peer_id = get_sync_file_id(t);
-    let sequence = allocate_sequence_number(t);
-    GKey::new(peer_id, sequence)
+pub extern "C-unwind" fn allocate_object_id_squeezed(t: &Table) -> GlobalKey {
+    let peer_id = t.sync_file_id();
+    GlobalKey::new(peer_id, allocate_sequence_number(t)) // Throws
 }
 
 /// `ObjKey Table::get_next_valid_key()`
 #[export_name = "_ZN5realm5Table18get_next_valid_keyEv"]
-pub unsafe extern "C-unwind" fn get_next_valid_key(t: *mut u8) -> i64 {
+pub extern "C-unwind" fn get_next_valid_key(t: &Table) -> i64 {
     loop {
-        let key = allocate_sequence_number(t) as i64;
-        if !tree_is_valid(t.add(CLUSTERS), key) {
+        let key = allocate_sequence_number(t) as i64; // Throws
+        if !t.clusters.contains(key) {
             return key;
         }
     }
@@ -307,570 +195,403 @@ pub unsafe extern "C-unwind" fn get_next_valid_key(t: *mut u8) -> i64 {
 
 /// `bool Table::has_any_embedded_objects()`
 #[export_name = "_ZN5realm5Table24has_any_embedded_objectsEv"]
-pub unsafe extern "C-unwind" fn has_any_embedded_objects(t: *mut u8) -> bool {
-    if rd::<u8>(t, HAS_ANY_EMBEDDED + 1) == 0 {
-        wr::<u8>(t, HAS_ANY_EMBEDDED, 0);
-        wr::<u8>(t, HAS_ANY_EMBEDDED + 1, 1);
-        for &col_key in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
-            if col_key == COLKEY_NULL || col_type(col_key) == COL_TYPE_BACKLINK {
-                continue;
+pub extern "C-unwind" fn has_any_embedded_objects(t: &Table) -> bool {
+    let [value, is_known] = &t.has_any_embedded_objects;
+    if !is_known.get() {
+        let links_to_embedded = |col_key: i64| {
+            if col_key == COLKEY_NULL || col_type(col_key) != COL_TYPE_LINK {
+                return false;
             }
-            let target_table_key = super::columns::get_opposite_table_key(t, col_key);
-            if target_table_key != TABLEKEY_NULL as u32 && col_type(col_key) == COL_TYPE_LINK {
-                let target = get_table_unchecked(get_parent_group(t), target_table_key);
-                if table_type(target) == TYPE_EMBEDDED {
-                    wr::<u8>(t, HAS_ANY_EMBEDDED, 1);
-                    break;
-                }
-            }
-        }
+            let target = get_opposite_table_key(t, col_key);
+            target != TABLEKEY_NULL && t.group().table(target).table_type() == TYPE_EMBEDDED // Throws
+        };
+        value.set(false);
+        is_known.set(true);
+        value.set(t.leaf_ndx2colkey.iter().any(links_to_embedded)); // Throws
     }
-    rd::<u8>(t, HAS_ANY_EMBEDDED) != 0
+    value.get()
 }
 
 // ---------------------------------------------------------------------------
 // Creating objects
 // ---------------------------------------------------------------------------
 
+/// Throws if objects in this table cannot be created without a primary key.
+fn check_can_create_without_primary_key(t: &Table) {
+    if t.table_type() == TYPE_EMBEDDED {
+        let fmt = c"Explicit creation of embedded object not allowed in: %1";
+        throw_illegal_operation(fmt, &[text(get_name(t))]);
+    }
+    if t.primary_key_col() != COLKEY_NULL {
+        throw_illegal_operation(c"Table has primary key: %1", &[text(get_name(t))]);
+    }
+}
+
 /// `Obj Table::create_object(ObjKey, const FieldValues&)`
 #[export_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-pub unsafe extern "C-unwind" fn create_object(ret: *mut Obj, t: *mut u8, mut key: i64, values: *const u8) -> *mut Obj {
-    if table_type(t) == TYPE_EMBEDDED {
-        throw_illegal_operation_name(c"Explicit creation of embedded object not allowed in: %1", t);
+pub extern "C-unwind" fn create_object(t: &Table, key: i64, values: &StdVec<FieldValue>) -> Obj {
+    check_can_create_without_primary_key(t); // Throws
+    if key != NULL_KEY {
+        return t.clusters.insert(key, values); // Throws
     }
-    if rd::<i64>(t, PRIMARY_KEY_COL) != COLKEY_NULL {
-        throw_illegal_operation_name(c"Table has primary key: %1", t);
-    }
-    if key == NULL_KEY {
-        let mut object_id = allocate_object_id_squeezed(t);
-        key = object_id.local_key(get_sync_file_id(t));
-        while tree_is_valid(t.add(CLUSTERS), key) {
-            object_id = allocate_object_id_squeezed(t);
-            key = object_id.local_key(get_sync_file_id(t));
+    let (object_id, key) = loop {
+        let object_id = allocate_object_id_squeezed(t); // Throws
+        let key = object_id.local_key(t.sync_file_id());
+        if !t.clusters.contains(key) {
+            break (object_id, key);
         }
-        let repl = get_repl(t);
-        if !repl.is_null() {
-            let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, GKey) = vslot(repl, VS_REPL_CREATE_OBJECT);
-            f(repl, t, object_id);
-        }
+    };
+    if let Some(repl) = t.repl() {
+        repl.create_object(t, object_id); // Throws
     }
-    tree_insert(ret.cast(), t.add(CLUSTERS), key, values);
-    ret
+    t.clusters.insert(key, values) // Throws
 }
-const NULL_KEY: i64 = -1;
 
 /// `Obj Table::create_linked_object()`
 #[export_name = "_ZN5realm5Table20create_linked_objectEv"]
-pub unsafe extern "C-unwind" fn create_linked_object(ret: *mut Obj, t: *mut u8) -> *mut Obj {
-    let object_id = allocate_object_id_squeezed(t);
-    let key = object_id.local_key(get_sync_file_id(t));
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        crate::replication::create_linked_object(repl, t, key);
+pub extern "C-unwind" fn create_linked_object(t: &Table) -> Obj {
+    let object_id = allocate_object_id_squeezed(t); // Throws
+    let key = object_id.local_key(t.sync_file_id());
+    if let Some(repl) = t.repl() {
+        repl.create_linked_object(t, key); // Throws
     }
-    // m_clusters.insert(key, {}): an empty FieldValues temporary.
-    let empty = LocalVec::<FieldValue>::new();
-    tree_insert(ret.cast(), t.add(CLUSTERS), key, (&raw const empty.0).cast());
-    drop(empty);
-    ret
+    t.clusters.insert(key, &StdVec::EMPTY) // Throws
 }
 
-/// `std::set<TableKey>::insert(key)` on `Group::m_tables_to_clear`.
-unsafe fn tables_to_clear_insert(g: *mut u8, k: u32) {
-    // _Rb_tree: compare at +0, header at +8, node count at +0x28.
-    let header = g.add(L::Group_m_tables_to_clear + 8);
-    let mut y = header;
-    let mut x: *mut u8 = rd(header, 8);
-    let mut comp = true;
-    while !x.is_null() {
-        y = x;
-        comp = k < rd::<u32>(x, 0x20);
-        x = if comp { rd(x, 0x10) } else { rd(x, 0x18) };
-    }
-    let mut j = y;
-    if comp {
-        if j == rd::<*mut u8>(header, 0x10) {
-            // j == begin(): insert
-        } else {
-            j = rb_tree_decrement(j);
-            if !(rd::<u32>(j, 0x20) < k) {
-                return;
-            }
-        }
-    } else if !(rd::<u32>(j, 0x20) < k) {
-        return;
-    }
-    let insert_left = y == header || k < rd::<u32>(y, 0x20);
-    let node = operator_new(0x28);
-    wr::<u32>(node, 0x20, k);
-    rb_tree_insert_and_rebalance(insert_left, node, y, header);
-    let cnt: *mut usize = fld(header, 0x20);
-    *cnt += 1;
-}
-
-/// `throw ObjectAlreadyExists(class_name, pk)`
+/// `throw ObjectAlreadyExists(class_name, primary_key)`, in storage that the caller allocated
+/// before it evaluated the arguments.
 #[cold]
-unsafe fn throw_object_already_exists(class_name: StringData, pk: &Mixed) -> ! {
-    throw_object_already_exists_in(PendingException::new(L::Exception_SIZE), class_name, pk)
-}
-
-/// `throw ObjectAlreadyExists(class_name, pk)` into an exception object
-/// allocated by the caller: the C API allocates it before it evaluates the
-/// constructor's arguments.
-///
-/// # Safety
-/// `pe` holds an unconstructed exception object of `L::Exception_SIZE` bytes,
-/// `class_name` points to readable bytes, and the caller's frames are
-/// unwind-safe (`C-unwind`), because this throws a C++ exception.
-#[cold]
-pub(crate) unsafe fn throw_object_already_exists_in(pe: PendingException, class_name: StringData, pk: &Mixed) -> ! {
-    use crate::exceptions::ObjectAlreadyExists as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let args = [p_sd(class_name), p_cb((pk as *const Mixed).cast(), print_mixed_cb)];
-    let mut msg = crate::db::LocalString::format(
+pub(crate) fn throw_object_already_exists_in(
+    pending: PendingException,
+    class_name: StringData,
+    primary_key: &Mixed,
+) -> ! {
+    throw_format_in(
+        pending,
+        Class::ObjectAlreadyExists,
+        code::ObjectAlreadyExists,
         c"Attempting to create an object of type '%1' with an existing primary key value '%2'",
-        &args,
-    );
-    let e = pe.ptr();
-    {
-        let m = msg.bytes();
-        crate::exceptions::runtime_error_c1(e, crate::error_codes::code::ObjectAlreadyExists, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(T::TI.as_ptr().cast(), d1)
+        &[text(class_name), print_mixed(primary_key)],
+    )
 }
 
-/// `SearchIndex::find_first(const Mixed&)`
-pub(crate) unsafe fn index_find_first(index: *mut u8, v: &Mixed) -> i64 {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) -> i64 = vslot(index, VS_SI_FIND_FIRST);
-    f(index, v)
+/// Throws if this cannot be the primary key of an object in the table.
+fn check_primary_key(t: &Table, primary_key: &Mixed) {
+    let fail = |code, fmt, name| throw_format(Class::InvalidArgument, code, fmt, &[text(name)]);
+    let primary_key_col = t.primary_key_col();
+    if t.table_type() == TYPE_EMBEDDED || primary_key_col == COLKEY_NULL {
+        fail(code::UnexpectedPrimaryKey, c"Table has no primary key: %1", get_name(t));
+    }
+    let nullable = col_attrs(primary_key_col) & ATTR_NULLABLE != 0;
+    if primary_key.is_null() {
+        if !nullable {
+            fail(code::PropertyNotNullable, c"Primary key for class %1 cannot be NULL", get_class_name(t));
+        }
+    } else if !primary_key.is_type(col_type(primary_key_col)) {
+        fail(code::TypeMismatch, c"Wrong primary key type for class %1", get_class_name(t));
+    }
 }
 
 /// `Obj Table::create_object_with_primary_key(const Mixed&, FieldValues&&, UpdateMode, bool*)`
 #[export_name = "_ZN5realm5Table30create_object_with_primary_keyERKNS_5MixedEONS_11FieldValuesENS0_10UpdateModeEPb"]
-pub unsafe extern "C-unwind" fn create_object_with_primary_key(
-    ret: *mut Obj,
-    t: *mut u8,
-    primary_key: *const Mixed,
-    field_values: *mut StdVec<FieldValue>,
+pub extern "C-unwind" fn create_object_with_primary_key(
+    t: &Table,
+    primary_key: &Mixed,
+    field_values: &mut StdVec<FieldValue>,
     mode: i32,
-    did_create: *mut bool,
-) -> *mut Obj {
-    let pk = &*primary_key;
-    let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    if table_type(t) == TYPE_EMBEDDED || primary_key_col == COLKEY_NULL {
-        let n = get_name(t);
-        throw_invalid_argument_fmt(crate::error_codes::code::UnexpectedPrimaryKey, c"Table has no primary key: %1", &[p_sd(n)]);
-    }
-    let ty = col_type(primary_key_col);
-    let nullable = col_attrs(primary_key_col) & ATTR_NULLABLE != 0;
-    if pk.m_type == 0 && !nullable {
-        let n = crate::obj::table_name_to_class_name(get_name(t));
-        throw_invalid_argument_fmt(
-            crate::error_codes::code::PropertyNotNullable,
-            c"Primary key for class %1 cannot be NULL",
-            &[p_sd(n)],
-        );
-    }
-    if !(pk.m_type == 0 && nullable) && pk.m_type as i32 - 1 != ty {
-        let n = crate::obj::table_name_to_class_name(get_name(t));
-        throw_invalid_argument_fmt(crate::error_codes::code::TypeMismatch, c"Wrong primary key type for class %1", &[p_sd(n)]);
-    }
-    if !did_create.is_null() {
-        *did_create = false;
-    }
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
-    let key = index_find_first(index, pk);
-    if key != NULL_KEY {
+    did_create: Option<&mut bool>,
+) -> Obj {
+    check_primary_key(t, primary_key); // Throws
+    let mut unused = false;
+    let did_create = did_create.unwrap_or(&mut unused);
+    *did_create = false;
+
+    let primary_key_col = t.primary_key_col();
+    let index = t.index(col_index(primary_key_col)).expect("a primary key has an index");
+    if let Some(key) = index.find_first(primary_key) {
         if mode == UPDATE_MODE_NEVER {
-            throw_object_already_exists(get_class_name(t), pk);
+            let pending = PendingException::new(L::Exception_SIZE);
+            throw_object_already_exists_in(pending, get_class_name(t), primary_key);
         }
-        *ret = tree_get(t.add(CLUSTERS), key);
-        for val in (*field_values).as_slice() {
-            if mode == UPDATE_MODE_ALL || !mixed_eq(&obj_get_any(ret, val.col_key), &val.value) {
-                crate::obj::set::set_any(ret, val.col_key, val.value, (val.is_default) as u32);
+        let mut obj = t.clusters.get(key); // Throws
+        for field in field_values.as_slice() {
+            if mode == UPDATE_MODE_ALL || !mixed_eq(&obj.value(field.col_key), &field.value) {
+                obj.set_value(field.col_key, field.value, field.is_default); // Throws
             }
         }
-        return ret;
+        return obj;
     }
 
-    let mut unres_key = NULL_KEY;
-    let tomb: *mut u8 = rd(t, TOMBSTONES);
-    if !tomb.is_null() {
-        let mut object_id = GKey { lo: 0, hi: 0 };
-        global_key_from_mixed(&mut object_id, *pk);
-        let object_key = global_to_local_object_id_hashed(t, object_id);
-        let k = unresolved(object_key);
-        let obj = tree_try_get_obj(tomb, k);
-        if obj.truthy() {
-            let existing_pk_value = obj_get_any(&obj, primary_key_col);
-            if mixed_eq(&existing_pk_value, pk) {
-                unres_key = k;
-            }
-        }
-    }
+    let tombstone_key = t.tombstones().and_then(|tombstones| {
+        let object_key = global_to_local_object_id_hashed(t, global_key(primary_key)); // Throws
+        let tombstone = tombstones.find(unresolved(object_key))?;
+        mixed_eq(&tombstone.value(primary_key_col), primary_key).then_some(tombstone.key) // Throws
+    });
 
-    let key = get_next_valid_key(t);
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, Mixed) = vslot(repl, VS_REPL_CREATE_OBJECT_WITH_PRIMARY_KEY);
-        f(repl, t, key, *pk);
+    let key = get_next_valid_key(t); // Throws
+    let repl = t.repl();
+    if let Some(repl) = repl {
+        repl.create_object_with_primary_key(t, key, *primary_key); // Throws
     }
-    if !did_create.is_null() {
-        *did_create = true;
-    }
-    crate::cluster::field_values_insert(field_values.cast(), primary_key_col, *pk, (false) as u32);
-    tree_insert(ret.cast(), t.add(CLUSTERS), key, field_values.cast());
+    *did_create = true;
+    // SAFETY: the vector is a `FieldValues`.
+    unsafe {
+        let field_values = (&raw mut *field_values).cast();
+        crate::cluster::field_values_insert(field_values, primary_key_col, *primary_key, 0) // Throws
+    };
+    let mut obj = t.clusters.insert(key, field_values); // Throws
 
-    if unres_key != NULL_KEY {
-        let repl = get_repl(t);
-        if !repl.is_null() {
-            let logger = repl_would_log(repl, LOG_DEBUG);
-            if !logger.is_null() {
-                let cat = &raw const LOG_CATEGORY_OBJECT;
-                if crate::db::would_log(logger, cat, LOG_DEBUG) {
-                    let class_name = get_class_name(t);
-                    let args = [p_sd(class_name), p_cb((&raw const unres_key).cast(), print_obj_key_cb)];
-                    crate::db::logger_do_log(logger, cat, LOG_DEBUG, c"Cancel tombstone on '%1': %2", &args);
-                }
-            }
+    if let Some(tombstone_key) = tombstone_key {
+        if let Some(repl) = repl {
+            repl.log_object(c"Cancel tombstone on '%1': %2", || {
+                [text(get_class_name(t)), print_obj_key(&tombstone_key)]
+            }); // Throws
         }
-        let tomb: *mut u8 = rd(t, TOMBSTONES);
-        let mut tombstone = tree_get(tomb, unres_key);
-        crate::obj::backlinks::assign_pk_and_backlinks(ret, &mut tombstone);
-        if tree_is_valid(tomb, unres_key) {
-            let mut state = CascadeState::new(MODE_NONE);
-            tree_erase(tomb, unres_key, state.ptr());
-        }
+        replace_tombstone(t, tombstone_key, &mut obj); // Throws
     }
-    if table_type(t) == TYPE_TOP_LEVEL_ASYMMETRIC && !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> i32 = vslot(repl, VS_REPL_GET_HISTORY_TYPE);
-        if f(repl) == HIST_SYNC_CLIENT {
-            tables_to_clear_insert(get_parent_group(t), super::key(t));
-        }
+    if t.table_type() == TYPE_TOP_LEVEL_ASYMMETRIC && repl.is_some_and(Replication::is_sync_client) {
+        t.group().add_table_to_clear(t.key()); // Throws
     }
-    ret
+    obj
 }
-pub(crate) const UPDATE_MODE_NEVER: i32 = 0;
-pub(crate) const UPDATE_MODE_ALL: i32 = 2;
+
+/// Gives `obj` the primary key and the backlinks of a tombstone, which it then removes.
+fn replace_tombstone(t: &Table, tombstone_key: i64, obj: &mut Obj) {
+    let tombstones = t.tombstones().expect("the table has tombstones");
+    let mut tombstone = tombstones.get(tombstone_key); // Throws
+    obj.assign_pk_and_backlinks(&mut tombstone); // Throws
+    // Its last backlink can have removed it.
+    if tombstones.contains(tombstone_key) {
+        tombstones.erase(tombstone_key, &mut CascadeState::new(MODE_NONE)); // Throws
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finding objects
+// ---------------------------------------------------------------------------
 
 /// `ObjKey Table::find_primary_key(Mixed) const`
 #[export_name = "_ZNK5realm5Table16find_primary_keyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn find_primary_key(t: *const u8, pk: Mixed) -> i64 {
-    let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
-    if !index.is_null() {
-        return index_find_first(index, &pk);
+pub extern "C-unwind" fn find_primary_key(t: &Table, primary_key: Mixed) -> i64 {
+    let primary_key_col = t.primary_key_col();
+    if let Some(index) = t.index(col_index(primary_key_col)) {
+        return index.find_first(&primary_key).unwrap_or(NULL_KEY);
     }
-    let mut object_id = GKey { lo: 0, hi: 0 };
-    global_key_from_mixed(&mut object_id, pk);
-    let object_key = global_to_local_object_id_hashed(t, object_id);
-    let obj = tree_try_get_obj(t.add(CLUSTERS), object_key);
-    if obj.truthy() {
-        let existing_pk_value = obj_get_any(&obj, primary_key_col);
-        if mixed_eq(&existing_pk_value, &pk) {
-            return object_key;
-        }
-    }
-    NULL_KEY
+    // While an old file is upgraded, there is no index yet, and the keys are hashes.
+    let object_key = global_to_local_object_id_hashed(t, global_key(&primary_key)); // Throws
+    let is_match = |obj: &Obj| mixed_eq(&obj.value(primary_key_col), &primary_key); // Throws
+    t.clusters.find(object_key).filter(is_match).map_or(NULL_KEY, |_| object_key)
 }
 
 /// `ObjKey Table::get_objkey_from_primary_key(const Mixed&)`
 #[export_name = "_ZN5realm5Table27get_objkey_from_primary_keyERKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn get_objkey_from_primary_key(t: *mut u8, pk: *const Mixed) -> i64 {
-    let key = find_primary_key(t, *pk);
+pub extern "C-unwind" fn get_objkey_from_primary_key(t: &Table, primary_key: &Mixed) -> i64 {
+    let key = find_primary_key(t, *primary_key); // Throws
     if key != NULL_KEY {
         return key;
     }
-    let mut object_id = GKey { lo: 0, hi: 0 };
-    global_key_from_mixed(&mut object_id, *pk);
-    let object_key = global_to_local_object_id_hashed(t, object_id);
-    let mut o = Obj::null();
-    get_or_create_tombstone(&mut o, t, object_key, rd(t, PRIMARY_KEY_COL), *pk);
-    o.key
+    let object_key = global_to_local_object_id_hashed(t, global_key(primary_key)); // Throws
+    get_or_create_tombstone(t, object_key, t.primary_key_col(), *primary_key).key // Throws
 }
 
 /// `GlobalKey Table::get_object_id(ObjKey) const`
 #[export_name = "_ZNK5realm5Table13get_object_idENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn get_object_id(t: *const u8, key: i64) -> GKey {
-    let col: i64 = rd(t, PRIMARY_KEY_COL);
-    if col != COLKEY_NULL {
-        let obj = tree_get(t.add(CLUSTERS), key);
-        let val = obj_get_any(&obj, col);
-        let mut g = GKey { lo: 0, hi: 0 };
-        global_key_from_mixed(&mut g, val);
-        g
-    } else {
-        GKey::from_squeezed(key, get_sync_file_id(t))
+pub extern "C-unwind" fn get_object_id(t: &Table, key: i64) -> GlobalKey {
+    match t.primary_key_col() {
+        COLKEY_NULL => GlobalKey::from_local_key(key, t.sync_file_id()),
+        primary_key_col => global_key(&t.clusters.get(key).value(primary_key_col)), // Throws
     }
 }
 
 /// `Obj Table::get_object_with_primary_key(Mixed) const`
 #[export_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn get_object_with_primary_key(ret: *mut Obj, t: *const u8, pk: Mixed) -> *mut Obj {
-    let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
-    let k = index_find_first(index, &pk);
-    *ret = if k != NULL_KEY { tree_get(t.add(CLUSTERS), k) } else { Obj::null() };
-    ret
+pub extern "C-unwind" fn get_object_with_primary_key(t: &Table, primary_key: Mixed) -> Obj {
+    let index = t.index(col_index(t.primary_key_col())).expect("a primary key has an index");
+    index.find_first(&primary_key).map_or(Obj::null(), |key| t.clusters.get(key)) // Throws
 }
 
 /// `Mixed Table::get_primary_key(ObjKey) const`
 #[export_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn get_primary_key(ret: *mut Mixed, t: *const u8, key: i64) -> *mut Mixed {
-    let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    let tree = if key <= -2 { rd::<*const u8>(t, TOMBSTONES) } else { t.add(CLUSTERS) };
-    let obj = tree_get(tree, key);
-    *ret = obj_get_any(&obj, primary_key_col);
-    ret
+pub extern "C-unwind" fn get_primary_key(t: &Table, key: i64) -> Mixed {
+    let tree = if key_unresolved(key) { t.tombstones().expect("the table has tombstones") } else { &t.clusters };
+    tree.get(key).value(t.primary_key_col()) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // Object id collision map
 // ---------------------------------------------------------------------------
 
-/// An `Array` accessor on the Rust stack.
-struct LocalArray([u64; L::Array_SIZE / 8]);
-impl LocalArray {
-    unsafe fn new(alloc: *const u8) -> LocalArray {
-        let mut a = LocalArray([0; L::Array_SIZE / 8]);
-        let vt = (&raw const ARRAY_VTABLE).cast::<u8>();
-        crate::abi::array::construct_array_at(a.0.as_mut_ptr().cast(), vt.add(0x10), vt.add(0x50), alloc);
-        a
-    }
-    fn p(&mut self) -> ArrayPtr {
-        ArrayPtr(self.0.as_mut_ptr().cast())
-    }
+/// An accessor of the array in a slot of the collision map, or of the map in the top array.
+fn attached_child(parent: &ArrayCell, ndx: usize) -> LocalArray<'_> {
+    let child = LocalArray::with_parent(parent, ndx);
+    // SAFETY: the callers know that the slot has the ref of an array.
+    unsafe { child.as_ptr().init_from_parent() }
+    child
 }
 
 /// `ObjKey Table::global_to_local_object_id_hashed(GlobalKey) const`
 #[export_name = "_ZNK5realm5Table32global_to_local_object_id_hashedENS_9GlobalKeyE"]
-pub unsafe extern "C-unwind" fn global_to_local_object_id_hashed(t: *const u8, object_id: GKey) -> i64 {
-    let optimistic = (object_id.lo & 0x3fff_ffff_ffff_ffff) as i64;
-    let collision_map_ref = top_get(t, TOP_COLLISION_MAP) as usize;
-    if collision_map_ref != 0 {
-        let alloc = arr(t, TOP).alloc_ptr();
-        let mut cm = LocalArray::new(alloc);
-        let collision_map = cm.p();
-        collision_map.init_from_ref(collision_map_ref);
-        let mut h = LocalArray::new(alloc);
-        let hi = h.p();
-        hi.init_from_ref(collision_map.get(S_COLLISION_MAP_HI) as usize);
-        let found = hi.find_first(object_id.hi as i64, 0, usize::MAX);
-        if found != usize::MAX && hi.get(found) as u64 == object_id.hi {
-            let mut l = LocalArray::new(alloc);
-            let lo = l.p();
-            lo.init_from_ref(collision_map.get(S_COLLISION_MAP_LO) as usize);
-            let candidate = lo.find_first(object_id.lo as i64, found, usize::MAX);
-            if candidate != usize::MAX && hi.get(candidate) as u64 == object_id.hi {
-                let mut li = LocalArray::new(alloc);
-                let local_id = li.p();
-                local_id.init_from_ref(collision_map.get(S_COLLISION_MAP_LOCAL_ID) as usize);
-                return local_id.get(candidate);
-            }
-        }
+pub extern "C-unwind" fn global_to_local_object_id_hashed(t: &Table, object_id: GlobalKey) -> i64 {
+    find_collision(t, object_id).unwrap_or((object_id.lo() & 0x3fff_ffff_ffff_ffff) as i64)
+}
+
+/// The key of an object in the collision map.
+fn find_collision(t: &Table, object_id: GlobalKey) -> Option<i64> {
+    if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
+        return None;
     }
-    optimistic
+    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let hi = attached_child(&collision_map, COLLISION_MAP_HI);
+    // The map is sorted by the high half, then by the low half.
+    let first = hi.find_first(object_id.hi() as i64, 0)?;
+    let lo = attached_child(&collision_map, COLLISION_MAP_LO);
+    let candidate = lo.find_first(object_id.lo() as i64, first)?;
+    if hi.get(candidate) as u64 != object_id.hi() {
+        return None;
+    }
+    Some(attached_child(&collision_map, COLLISION_MAP_LOCAL_ID).get(candidate))
 }
 
 /// `ObjKey Table::allocate_local_id_after_hash_collision(GlobalKey, GlobalKey, ObjKey)`
 #[export_name = "_ZN5realm5Table38allocate_local_id_after_hash_collisionENS_9GlobalKeyES1_NS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn allocate_local_id_after_hash_collision(
-    t: *mut u8,
-    incoming_id: GKey,
-    colliding_id: GKey,
+pub extern "C-unwind" fn allocate_local_id_after_hash_collision(
+    t: &Table,
+    incoming_id: GlobalKey,
+    colliding_id: GlobalKey,
     colliding_local_id: i64,
 ) -> i64 {
-    let alloc = arr(t, TOP).alloc_ptr();
-    let mut cm = LocalArray::new(alloc);
-    let mut h = LocalArray::new(alloc);
-    let mut l = LocalArray::new(alloc);
-    let mut li = LocalArray::new(alloc);
-    let (collision_map, hi, lo, local_id) = (cm.p(), h.p(), l.p(), li.p());
-    collision_map.set_parent(arr(t, TOP).as_array_parent(), TOP_COLLISION_MAP);
-    hi.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_HI);
-    lo.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_LO);
-    local_id.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_LOCAL_ID);
-
-    let collision_map_ref = top_get(t, TOP_COLLISION_MAP) as usize;
-    if collision_map_ref != 0 {
-        collision_map.init_from_parent();
-    } else {
-        let mem = crate::abi::array::create_static(L::NodeHeader_type_HasRefs, false, L::NodeHeader_wtype_Bits, 0, 0, alloc);
-        collision_map.init_from_mem(mem);
-        collision_map.update_parent();
-        let mk = || crate::abi::array::create_static(L::NodeHeader_type_Normal, false, L::NodeHeader_wtype_Bits, 0, 0, alloc).r#ref;
-        let lo_ref = mk();
-        let hi_ref = mk();
-        let local_id_ref = mk();
-        collision_map.add(lo_ref as i64);
-        collision_map.add(hi_ref as i64);
-        collision_map.add(local_id_ref as i64);
+    if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
+        create_collision_map(t); // Throws
     }
-    hi.init_from_parent();
-    lo.init_from_parent();
-    local_id.init_from_parent();
-    let mut num_entries = hi.size();
+    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let hi = attached_child(&collision_map, COLLISION_MAP_HI);
+    let lo = attached_child(&collision_map, COLLISION_MAP_LO);
+    let local_id = attached_child(&collision_map, COLLISION_MAP_LOCAL_ID);
 
-    let mut insert_collision = |object_id: GKey, new_local_id: i64| {
-        let mut i = array_lower_bound_int(hi.0, object_id.hi as i64);
-        while i < num_entries && hi.get(i) as u64 == object_id.hi && (lo.get(i) as u64) < object_id.lo {
-            i += 1;
+    let insert_collision = |object_id: GlobalKey, new_local_id: i64| {
+        let id_at = |ndx| GlobalKey::new(hi.get(ndx) as u64, lo.get(ndx) as u64);
+        // SAFETY: the array is attached.
+        let mut ndx = unsafe { crate::array::lower_bound_int(hi.as_ptr().0, object_id.hi() as i64) };
+        while ndx < hi.len() && id_at(ndx).hi() == object_id.hi() && id_at(ndx).lo() < object_id.lo() {
+            ndx += 1;
         }
-        if i != num_entries {
-            let existing = GKey::new(hi.get(i) as u64, lo.get(i) as u64);
-            if existing == object_id {
-                return;
-            }
+        if ndx < hi.len() && id_at(ndx) == object_id {
+            return;
         }
-        hi.insert(i, object_id.hi as i64);
-        lo.insert(i, object_id.lo as i64);
-        local_id.insert(i, new_local_id);
-        num_entries += 1;
+        hi.insert(ndx, object_id.hi() as i64); // Throws
+        lo.insert(ndx, object_id.lo() as i64); // Throws
+        local_id.insert(ndx, new_local_id); // Throws
     };
 
-    let sequence_number_for_local_id = allocate_sequence_number(t);
-    let new_local_id = (0x4000_0000_0000_0000u64 | sequence_number_for_local_id) as i64;
-    insert_collision(incoming_id, new_local_id);
-    insert_collision(colliding_id, colliding_local_id);
+    let new_local_id = (0x4000_0000_0000_0000 | allocate_sequence_number(t)) as i64; // Throws
+    insert_collision(incoming_id, new_local_id); // Throws
+    insert_collision(colliding_id, colliding_local_id); // Throws
     new_local_id
 }
 
-/// `void Table::ensure_graveyard()`
-#[export_name = "_ZN5realm5Table16ensure_graveyardEv"]
-pub unsafe extern "C-unwind" fn ensure_graveyard(t: *mut u8) {
-    if !rd::<*mut u8>(t, TOMBSTONES).is_null() {
+/// Gives the table an empty collision map.
+fn create_collision_map(t: &Table) {
+    let create = |node_type| {
+        // SAFETY: the allocator is that of the table.
+        unsafe { create_static(node_type, false, L::NodeHeader_wtype_Bits, 0, 0, t.allocator()) } // Throws
+    };
+    let collision_map = LocalArray::with_parent(&t.top, TOP_COLLISION_MAP);
+    let mem = create(L::NodeHeader_type_HasRefs);
+    // SAFETY: the node is new.
+    unsafe { collision_map.as_ptr().init_from_mem(mem) }
+    collision_map.update_parent(); // Throws
+    let children = [(); 3].map(|()| create(L::NodeHeader_type_Normal));
+    for child in children {
+        collision_map.push(child.r#ref as i64); // Throws
+    }
+}
+
+/// `void Table::free_local_id_after_hash_collision(ObjKey)`
+#[export_name = "_ZN5realm5Table34free_local_id_after_hash_collisionENS_6ObjKeyE"]
+pub extern "C-unwind" fn free_local_id_after_hash_collision(t: &Table, key: i64) {
+    if t.top.get_ref(TOP_COLLISION_MAP) == 0 {
         return;
     }
-    let top = arr(t, TOP);
-    while top.size() < TOP_TOMBSTONES {
-        top.add(0);
-    }
-    let mem = crate::cluster::create_empty_cluster(t);
-    top.set_as_ref(TOP_TOMBSTONES, mem.r#ref);
-    let tomb = operator_new(super::columns::CLUSTER_TREE_SIZE);
-    let g = DeleteGuard::new(tomb, super::columns::CLUSTER_TREE_SIZE);
-    cluster_tree_c1(tomb, t, t, TOP_TOMBSTONES);
-    g.release();
-    wr(t, TOMBSTONES, tomb);
-    crate::cluster_tree::tree_init_from_parent(tomb);
-    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
-        if col == COLKEY_NULL {
-            continue;
+    let key = if key_unresolved(key) { unresolved(key) } else { key };
+    let collision_map = attached_child(&t.top, TOP_COLLISION_MAP);
+    let local_id = attached_child(&collision_map, COLLISION_MAP_LOCAL_ID);
+    if let Some(ndx) = local_id.find_first(key, 0) {
+        let hi = attached_child(&collision_map, COLLISION_MAP_HI);
+        let lo = attached_child(&collision_map, COLLISION_MAP_LO);
+        hi.remove(ndx); // Throws
+        lo.remove(ndx); // Throws
+        local_id.remove(ndx); // Throws
+        if hi.len() == 0 {
+            free_collision_table(t); // Throws
         }
-        super::columns::tree_insert_column(tomb, col);
+    }
+}
+
+/// `void Table::free_collision_table()`
+#[export_name = "_ZN5realm5Table20free_collision_tableEv"]
+pub extern "C-unwind" fn free_collision_table(t: &Table) {
+    let collision_map_ref = t.top.get_ref(TOP_COLLISION_MAP);
+    if collision_map_ref != 0 {
+        // SAFETY: the top array owns the map, and does not have it after this.
+        unsafe { destroy_deep_ref(collision_map_ref, t.allocator()) }
+        t.top.set(TOP_COLLISION_MAP, 0); // Throws
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tombstones
+// ---------------------------------------------------------------------------
+
+/// `void Table::ensure_graveyard()`
+#[export_name = "_ZN5realm5Table16ensure_graveyardEv"]
+pub extern "C-unwind" fn ensure_graveyard(t: &Table) {
+    if t.tombstones().is_some() {
+        return;
+    }
+    while t.top.len() < TOP_TOMBSTONES {
+        t.top.push(0); // Throws
+    }
+    // SAFETY: the allocator is that of the table. The loop is one short, as in the C++: in a file
+    // from before there were tombstones, this sets the element after the last one. The node has
+    // room for that, and `init_from_parent` reads it again.
+    unsafe {
+        let mem = crate::cluster::create_empty_cluster(t.allocator()); // Throws
+        t.top.as_ptr().set_as_ref(TOP_TOMBSTONES, mem.r#ref); // Throws
+        t.tombstones.set(ClusterTree::new(t.as_ptr().cast(), TOP_TOMBSTONES)); // Throws
+    }
+    let tombstones = t.tombstones().unwrap();
+    tombstones.init_from_parent(); // Throws
+    for col_key in t.leaf_ndx2colkey.iter().filter(|col_key| *col_key != COLKEY_NULL) {
+        tombstones.insert_column(col_key); // Throws
     }
 }
 
 /// `Obj Table::get_or_create_tombstone(ObjKey, ColKey, Mixed)`
 #[export_name = "_ZN5realm5Table23get_or_create_tombstoneENS_6ObjKeyENS_6ColKeyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn get_or_create_tombstone(ret: *mut Obj, t: *mut u8, key: i64, pk_col: i64, pk_val: Mixed) -> *mut Obj {
-    let unres_key = unresolved(key);
-    ensure_graveyard(t);
-    let tomb: *mut u8 = rd(t, TOMBSTONES);
-    let tombstone = tree_try_get_obj(tomb, unres_key);
-    if tombstone.truthy() {
+pub extern "C-unwind" fn get_or_create_tombstone(t: &Table, key: i64, pk_col: i64, pk_val: Mixed) -> Obj {
+    let tombstone_key = unresolved(key);
+    ensure_graveyard(t); // Throws
+    let tombstones = t.tombstones().unwrap();
+    if let Some(tombstone) = tombstones.find(tombstone_key) {
         if pk_col != COLKEY_NULL {
-            let existing_pk_value = obj_get_any(&tombstone, pk_col);
-            if !mixed_eq(&existing_pk_value, &pk_val) {
-                let mut a = GKey { lo: 0, hi: 0 };
-                global_key_from_mixed(&mut a, pk_val);
-                let mut b = GKey { lo: 0, hi: 0 };
-                global_key_from_mixed(&mut b, existing_pk_value);
-                let key = allocate_local_id_after_hash_collision(t, a, b, key);
-                return get_or_create_tombstone(ret, t, key, pk_col, pk_val);
+            let existing = tombstone.value(pk_col); // Throws
+            if !mixed_eq(&existing, &pk_val) {
+                // Two primary keys have the same hash.
+                let (id, existing_id) = (global_key(&pk_val), global_key(&existing)); // Throws
+                let key = allocate_local_id_after_hash_collision(t, id, existing_id, key); // Throws
+                return get_or_create_tombstone(t, key, pk_col, pk_val); // Throws
             }
         }
-        *ret = tombstone;
-        return ret;
+        return tombstone;
     }
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        let logger = repl_would_log(repl, LOG_DEBUG);
-        if !logger.is_null() {
-            let cat = &raw const LOG_CATEGORY_OBJECT;
-            if crate::db::would_log(logger, cat, LOG_DEBUG) {
-                let class_name = get_class_name(t);
-                let mut uk = unres_key;
-                let mut pv = pk_val;
-                logger_do_log_sd_mixed_key(
-                    logger,
-                    cat,
-                    LOG_DEBUG,
-                    c"Create tombstone for object '%1' with primary key %2 : %3".as_ptr().cast(),
-                    &class_name,
-                    &mut pv,
-                    &mut uk,
-                );
-            }
-        }
+    if let Some(repl) = t.repl() {
+        repl.log_object(c"Create tombstone for object '%1' with primary key %2 : %3", || {
+            [text(get_class_name(t)), print_mixed(&pk_val), print_obj_key(&tombstone_key)]
+        }); // Throws
     }
-    // m_tombstones->insert(unres_key, {{pk_col, pk_val}})
-    let mut fv = LocalVec::<FieldValue>::new();
-    fv.reserve(1);
-    fv.push(FieldValue::new(pk_col, pk_val, false));
-    tree_insert(ret.cast(), tomb, unres_key, (&raw const fv.0).cast());
-    drop(fv);
-    ret
-}
-
-/// `void Table::free_local_id_after_hash_collision(ObjKey)`
-#[export_name = "_ZN5realm5Table34free_local_id_after_hash_collisionENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn free_local_id_after_hash_collision(t: *mut u8, mut key: i64) {
-    let collision_map_ref = top_get(t, TOP_COLLISION_MAP) as usize;
-    if collision_map_ref == 0 {
-        return;
-    }
-    if key <= -2 {
-        key = unresolved(key);
-    }
-    let mut cm = LocalArray::new(t);
-    let mut li = LocalArray::new(t);
-    let (collision_map, local_id) = (cm.p(), li.p());
-    collision_map.set_parent(arr(t, TOP).as_array_parent(), TOP_COLLISION_MAP);
-    local_id.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_LOCAL_ID);
-    collision_map.init_from_ref(collision_map_ref);
-    local_id.init_from_parent();
-    let ndx = local_id.find_first(key, 0, usize::MAX);
-    if ndx != usize::MAX {
-        let mut h = LocalArray::new(t);
-        let mut l = LocalArray::new(t);
-        let (hi, lo) = (h.p(), l.p());
-        hi.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_HI);
-        lo.set_parent(collision_map.as_array_parent(), S_COLLISION_MAP_LO);
-        hi.init_from_parent();
-        lo.init_from_parent();
-        array_erase(hi.0, ndx);
-        array_erase(lo.0, ndx);
-        array_erase(local_id.0, ndx);
-        if hi.size() == 0 {
-            free_collision_table(t);
-        }
-    }
-}
-
-#[allow(improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm5Array5eraseEm"]
-    fn array_erase_sym(a: *mut u8, ndx: usize);
-}
-/// `Array::erase(size_t)`
-unsafe fn array_erase(a: *mut u8, ndx: usize) {
-    ArrayPtr(a).erase(ndx);
-    let _ = array_erase_sym as unsafe extern "C-unwind" fn(*mut u8, usize);
-}
-
-/// `void Table::free_collision_table()`
-#[export_name = "_ZN5realm5Table20free_collision_tableEv"]
-pub unsafe extern "C-unwind" fn free_collision_table(t: *mut u8) {
-    let collision_map_ref = top_get(t, TOP_COLLISION_MAP) as usize;
-    if collision_map_ref != 0 {
-        crate::abi::array::destroy_deep_ref(collision_map_ref, t);
-        arr(t, TOP).set(TOP_COLLISION_MAP, 0);
-    }
+    let mut values = LocalVec::new();
+    values.push(FieldValue { col_key: pk_col, value: pk_val, is_default: false }); // Throws
+    tombstones.insert(tombstone_key, &values.0) // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -879,120 +600,146 @@ pub unsafe extern "C-unwind" fn free_collision_table(t: *mut u8) {
 
 /// `void Table::remove_object(ObjKey)`
 #[export_name = "_ZN5realm5Table13remove_objectENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn remove_object(t: *mut u8, key: i64) {
-    let g = get_parent_group(t);
-    if has_any_embedded_objects(t) || (!g.is_null() && has_cascade_notification_handler(g)) {
-        let mut state = cascade(MODE_STRONG, g);
-        cs_deleted(&mut state).push(KeyPair { table: super::key(t), _pad: 0, key });
-        tree_nullify_incoming_links(t.add(CLUSTERS), key, state.ptr());
-        super::columns::remove_recursive(t, state.ptr());
+pub extern "C-unwind" fn remove_object(t: &Table, key: i64) {
+    if t.removal_cascades() {
+        let mut state = t.cascade(MODE_STRONG);
+        state.to_be_deleted.push(ObjectKeys { table: t.key(), object: key }); // Throws
+        t.clusters.nullify_incoming_links(key, &mut state); // Throws
+        remove_recursive(t, &mut state); // Throws
     } else {
-        let mut state = cascade(MODE_NONE, g);
-        if !g.is_null() {
-            tree_nullify_incoming_links(t.add(CLUSTERS), key, state.ptr());
+        let mut state = t.cascade(MODE_NONE);
+        if t.parent_group().is_some() {
+            t.clusters.nullify_incoming_links(key, &mut state); // Throws
         }
-        tree_erase(t.add(CLUSTERS), key, state.ptr());
+        t.clusters.erase(key, &mut state); // Throws
     }
 }
 
 /// `ObjKey Table::invalidate_object(ObjKey)`
 #[export_name = "_ZN5realm5Table17invalidate_objectENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn invalidate_object(t: *mut u8, key: i64) -> i64 {
-    if table_type(t) == TYPE_EMBEDDED {
-        throw_illegal_operation(b"Deletion of embedded object not allowed");
+pub extern "C-unwind" fn invalidate_object(t: &Table, key: i64) -> i64 {
+    if t.table_type() == TYPE_EMBEDDED {
+        throw_illegal(b"Deletion of embedded object not allowed");
     }
+    let mut obj = t.clusters.get(key); // Throws
     let mut tombstone = Obj::null();
-    let mut obj = tree_get(t.add(CLUSTERS), key);
-    if crate::obj::backlinks::has_backlinks(&obj, (false) as u32) {
-        let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-        if primary_key_col != COLKEY_NULL {
-            let pk = obj_get_any(&obj, primary_key_col);
-            let mut object_id = GKey { lo: 0, hi: 0 };
-            global_key_from_mixed(&mut object_id, pk);
-            let unres_key = global_to_local_object_id_hashed(t, object_id);
-            get_or_create_tombstone(&mut tombstone, t, unres_key, primary_key_col, pk);
+    // Without backlinks, nothing needs a tombstone.
+    if obj.has_backlinks() {
+        let primary_key_col = t.primary_key_col();
+        tombstone = if primary_key_col != COLKEY_NULL {
+            let primary_key = obj.value(primary_key_col); // Throws
+            let object_key = global_to_local_object_id_hashed(t, global_key(&primary_key)); // Throws
+            get_or_create_tombstone(t, object_key, primary_key_col, primary_key) // Throws
         } else {
-            get_or_create_tombstone(&mut tombstone, t, key, COLKEY_NULL, MIXED_NULL);
-        }
-        crate::obj::backlinks::assign_pk_and_backlinks(&mut tombstone, &mut obj);
+            get_or_create_tombstone(t, key, COLKEY_NULL, Mixed::NULL) // Throws
+        };
+        tombstone.assign_pk_and_backlinks(&mut obj); // Throws
     }
-    remove_object(t, key);
+    remove_object(t, key); // Throws
     tombstone.key
 }
 
 /// `void Table::batch_erase_objects(std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table19batch_erase_objectsERSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn batch_erase_objects(t: *mut u8, keys: *mut StdVec<i64>) {
-    let g = get_parent_group(t);
-    let maybe_has_incoming_links = !g.is_null() && table_type(t) != TYPE_TOP_LEVEL_ASYMMETRIC;
-    let ks = &mut *keys;
-    if has_any_embedded_objects(t) || (!g.is_null() && has_cascade_notification_handler(g)) {
-        let mut state = cascade(MODE_STRONG, g);
-        for &k in ks.as_slice() {
-            cs_deleted(&mut state).push(KeyPair { table: super::key(t), _pad: 0, key: k });
+pub extern "C-unwind" fn batch_erase_objects(t: &Table, keys: &mut StdVec<i64>) {
+    let may_have_incoming_links = t.parent_group().is_some() && t.table_type() != TYPE_TOP_LEVEL_ASYMMETRIC;
+    if t.removal_cascades() {
+        let mut state = t.cascade(MODE_STRONG);
+        for key in keys.as_slice() {
+            state.to_be_deleted.push(ObjectKeys { table: t.key(), object: *key }); // Throws
         }
-        if maybe_has_incoming_links {
-            super::columns::nullify_links(t, state.ptr());
+        if may_have_incoming_links {
+            nullify_links(t, &mut state); // Throws
         }
-        super::columns::remove_recursive(t, state.ptr());
+        remove_recursive(t, &mut state); // Throws
     } else {
-        let mut state = cascade(MODE_NONE, g);
-        for &k in ks.as_slice() {
-            if maybe_has_incoming_links {
-                tree_nullify_incoming_links(t.add(CLUSTERS), k, state.ptr());
+        let mut state = t.cascade(MODE_NONE);
+        for key in keys.as_slice() {
+            if may_have_incoming_links {
+                t.clusters.nullify_incoming_links(*key, &mut state); // Throws
             }
-            tree_erase(t.add(CLUSTERS), k, state.ptr());
+            t.clusters.erase(*key, &mut state); // Throws
         }
     }
-    ks.clear();
+    keys.clear();
 }
 
 /// `void Table::batch_erase_rows(const KeyColumn&)`
+///
+/// # Safety
+/// `keys` must be an attached `BPlusTree<ObjKey>`.
 #[export_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
-pub unsafe extern "C-unwind" fn batch_erase_rows(t: *mut u8, keys: *const u8) {
-    let num_objs: usize = rd(keys, L::BPlusTreeBase_m_size);
-    let mut v = LocalVec::<i64>::new();
-    v.reserve(num_objs);
-    for i in 0..num_objs {
-        let key = bptree_objkey_get(keys.cast_mut(), i);
-        if key != NULL_KEY && tree_is_valid(t.add(CLUSTERS), key) {
-            v.push(key);
+pub unsafe extern "C-unwind" fn batch_erase_rows(t: &Table, keys: *const u8) {
+    // SAFETY: same contract.
+    let num_keys = unsafe { *keys.add(L::BPlusTreeBase_m_size).cast::<usize>() };
+    let mut valid_keys = LocalVec::new();
+    valid_keys.reserve(num_keys); // Throws
+    for ndx in 0..num_keys {
+        // SAFETY: same contract. The tree has this element.
+        let key = unsafe { crate::lst::key::get(keys.cast_mut(), ndx) }; // Throws
+        if key != NULL_KEY && t.clusters.contains(key) {
+            valid_keys.push(key); // Throws
         }
     }
-    // std::sort, then erase(unique(...), end())
-    let s = v.0.as_mut_slice();
-    s.sort_unstable();
-    let mut w = 0usize;
-    for r in 0..s.len() {
-        if w == 0 || s[w - 1] != s[r] {
-            s[w] = s[r];
-            w += 1;
+    let sorted = valid_keys.0.as_mut_slice();
+    sorted.sort_unstable();
+    // keys.erase(std::unique(keys.begin(), keys.end()), keys.end())
+    let mut num_unique = 0;
+    for ndx in 0..sorted.len() {
+        if ndx == 0 || sorted[ndx] != sorted[num_unique - 1] {
+            sorted[num_unique] = sorted[ndx];
+            num_unique += 1;
         }
     }
-    v.0.truncate(w);
-    batch_erase_objects(t, &mut v.0);
-    drop(v);
+    valid_keys.0.truncate(num_unique);
+    batch_erase_objects(t, &mut valid_keys.0); // Throws
 }
 
 /// `void Table::clear()`
 #[export_name = "_ZN5realm5Table5clearEv"]
-pub unsafe extern "C-unwind" fn clear(t: *mut u8) {
-    let mut state = cascade(MODE_STRONG, get_parent_group(t));
-    tree_clear(t.add(CLUSTERS), state.ptr());
-    free_collision_table(t);
-    drop(state);
+pub extern "C-unwind" fn clear(t: &Table) {
+    let mut state = t.cascade(MODE_STRONG);
+    t.clusters.clear(&mut state); // Throws
+    free_collision_table(t); // Throws
 }
 
+/// `void Table::remove_object_recursive(ObjKey)`
+#[export_name = "_ZN5realm5Table23remove_object_recursiveENS_6ObjKeyE"]
+pub extern "C-unwind" fn remove_object_recursive(t: &Table, key: i64) {
+    if t.parent_group().is_some() {
+        let mut state = t.cascade(MODE_ALL);
+        state.to_be_deleted.push(ObjectKeys { table: t.key(), object: key }); // Throws
+        nullify_links(t, &mut state); // Throws
+        remove_recursive(t, &mut state); // Throws
+    } else {
+        // There are no links to a table that is in no group.
+        t.clusters.erase(key, &mut CascadeState::new(MODE_NONE)); // Throws
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Iterators
+// ---------------------------------------------------------------------------
+
 /// `Table::Iterator Table::begin() const`
+///
+/// # Safety
+/// `ret` must be writable for an iterator, which must stay in place.
 #[export_name = "_ZNK5realm5Table5beginEv"]
-pub unsafe extern "C-unwind" fn begin(ret: *mut u8, t: *const u8) -> *mut u8 {
-    crate::cluster_tree::iterator_c1(ret, t.add(CLUSTERS).cast_mut(), 0);
+pub unsafe extern "C-unwind" fn begin(ret: *mut u8, t: &Table) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { crate::cluster_tree::iterator_c1(ret, t.clusters.as_ptr(), 0) }; // Throws
     ret
 }
+
 /// `Table::Iterator Table::end() const`
+///
+/// # Safety
+/// As for [`begin`].
 #[export_name = "_ZNK5realm5Table3endEv"]
-pub unsafe extern "C-unwind" fn end(ret: *mut u8, t: *const u8) -> *mut u8 {
-    crate::cluster_tree::iterator_c1(ret, t.add(CLUSTERS).cast_mut(), size(t));
+pub unsafe extern "C-unwind" fn end(ret: *mut u8, t: &Table) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { crate::cluster_tree::iterator_c1(ret, t.clusters.as_ptr(), t.clusters.len()) }; // Throws
     ret
 }
 
@@ -1002,158 +749,90 @@ pub unsafe extern "C-unwind" fn end(ret: *mut u8, t: *const u8) -> *mut u8 {
 
 /// `void Table::do_set_primary_key_column(ColKey)`
 #[export_name = "_ZN5realm5Table25do_set_primary_key_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn do_set_primary_key_column(t: *mut u8, col_key: i64) {
-    if col_key != COLKEY_NULL {
-        let spec_ndx = leaf_ndx2spec_ndx(t, col_index(col_key));
-        if spec_column_attr(t, spec_ndx) & ATTR_FULLTEXT_INDEXED != 0 {
-            throw_invalid_column_key(b"primary key cannot have a full text index");
-        }
+pub extern "C-unwind" fn do_set_primary_key_column(t: &Table, col_key: i64) {
+    if col_key != COLKEY_NULL && t.column_attr(col_key) & ATTR_FULLTEXT_INDEXED != 0 {
+        throw_fulltext_primary_key();
     }
-    let pk: i64 = rd(t, PRIMARY_KEY_COL);
-    if pk != COLKEY_NULL {
-        let spec_ndx = leaf_ndx2spec_ndx(t, col_index(pk));
-        if spec_column_attr(t, spec_ndx) & ATTR_INDEXED == 0 {
-            remove_search_index(t, pk);
-        }
+    let old_col_key = t.primary_key_col();
+    // The index of the old column stays if it has one of its own.
+    if old_col_key != COLKEY_NULL && t.column_attr(old_col_key) & ATTR_INDEXED == 0 {
+        remove_search_index(t, old_col_key); // Throws
     }
     if col_key != COLKEY_NULL {
-        arr(t, TOP).set(TOP_PK_COL, make_tagged(col_key as u64));
-        do_add_search_index(t, col_key, super::index::INDEX_GENERAL);
+        t.top.set_tagged(TOP_PK_COL, col_key as u64); // Throws
+        do_add_search_index(t, col_key, INDEX_GENERAL); // Throws
     } else {
-        arr(t, TOP).set(TOP_PK_COL, 0);
+        t.top.set(TOP_PK_COL, 0); // Throws
     }
-    wr(t, PRIMARY_KEY_COL, col_key);
+    t.primary_key_col.set(col_key);
 }
 
 /// `void Table::set_primary_key_column(ColKey)`
 #[export_name = "_ZN5realm5Table22set_primary_key_columnENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn set_primary_key_column(t: *mut u8, col_key: i64) {
-    if col_key == rd::<i64>(t, PRIMARY_KEY_COL) {
+pub extern "C-unwind" fn set_primary_key_column(t: &Table, col_key: i64) {
+    if col_key == t.primary_key_col() {
         return;
     }
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> i32 = vslot(repl, VS_REPL_GET_HISTORY_TYPE);
-        if f(repl) == HIST_SYNC_CLIENT {
-            let n = get_name(t);
-            throw_runtime_error_fmt(
-                crate::error_codes::code::BrokenInvariant,
-                c"Cannot change primary key property in '%1' when realm is synchronized",
-                &[p_sd(n)],
-            );
-        }
+    if t.repl().is_some_and(Replication::is_sync_client) {
+        let fmt = c"Cannot change primary key property in '%1' when realm is synchronized";
+        throw_format(Class::RuntimeError, code::BrokenInvariant, fmt, &[text(get_name(t))]);
     }
     if col_key < 0 {
-        super::columns::assert_release_failed(b"Assertion failed: col_key.value >= 0\0", 2909);
+        terminate(c"Assertion failed: col_key.value >= 0", 2909);
     }
     if col_key != COLKEY_NULL {
-        check_column(t, col_key);
-        validate_column_is_unique(t, col_key);
+        t.check_column(col_key); // Throws
+        validate_column_is_unique(t, col_key); // Throws
     }
-    do_set_primary_key_column(t, col_key);
-}
-
-/// `throw RuntimeError(code, util::format(fmt, args...))`
-#[cold]
-pub(crate) unsafe fn throw_runtime_error_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::RuntimeError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let mut msg = crate::db::LocalString::format(fmt, args);
-    let e = pe.ptr();
-    {
-        let m = msg.bytes();
-        crate::exceptions::runtime_error_c1(e, code, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(T::TI.as_ptr().cast(), d1)
-}
-
-/// `throw LogicError(code, util::format(fmt, args...))`
-#[cold]
-pub(crate) unsafe fn throw_logic_error_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let mut msg = crate::db::LocalString::format(fmt, args);
-    let e = pe.ptr();
-    {
-        let m = msg.bytes();
-        crate::exceptions::logic_error_c1(e, code, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(T::TI.as_ptr().cast(), d1)
+    do_set_primary_key_column(t, col_key); // Throws
 }
 
 /// `bool Table::contains_unique_values(ColKey) const`
 #[export_name = "_ZNK5realm5Table22contains_unique_valuesENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn contains_unique_values(t: *const u8, col: i64) -> bool {
-    if super::index::search_index_type(t, col) == super::index::INDEX_GENERAL {
-        let search_index = super::index::get_search_index(t, col);
-        let f: unsafe extern "C-unwind" fn(*const u8) -> bool = vslot(search_index, VS_SI_HAS_DUPLICATE_VALUES);
-        return !f(search_index);
+pub extern "C-unwind" fn contains_unique_values(t: &Table, col_key: i64) -> bool {
+    use crate::cxx::CxxObj;
+    use crate::query::{inline::table_view_d1, q::query_c1_tv, q::query_d1, q_exec::find_all};
+
+    if search_index_type(t, col_key) == INDEX_GENERAL {
+        t.check_column(col_key); // Throws
+        return !t.index(col_index(col_key)).unwrap().has_duplicate_values();
     }
-    // TableView tv = where().find_all(); tv.distinct(col);
-    let mut q = crate::cxx::CxxObj::<{ L::Query_SIZE / 8 }>::new();
-    query_c1(q.ptr(), rd::<TableRef>(t, OWN_REF), core::ptr::null_mut());
-    q.constructed(query_d1_shim);
-    let mut tv = crate::cxx::CxxObj::<{ L::TableView_SIZE / 8 }>::new();
-    query_find_all(tv.ptr(), q.ptr(), usize::MAX);
-    tv.constructed(table_view_d1_shim);
-    q.destroy();
-    crate::table_view::table_view_distinct_col(tv.ptr(), col);
-    let kv = tv.ptr().add(L::TableView_m_key_values);
-    let n = (crate::table_view::vend(kv) as usize - crate::table_view::vbegin(kv) as usize) / 8;
-    let r = n == size(t);
-    tv.destroy();
-    r
-}
-unsafe fn query_d1_shim(p: *mut u8) {
-    query_d1(p)
-}
-unsafe fn table_view_d1_shim(p: *mut u8) {
-    table_view_d1(p)
+    let mut query = CxxObj::<{ L::Query_SIZE / 8 }>::new();
+    let mut view = CxxObj::<{ L::TableView_SIZE / 8 }>::new();
+    // SAFETY: both objects stay in place, and are used only while they are constructed. The view
+    // has a vector of keys.
+    let num_distinct = unsafe {
+        // TableView tv = where().find_all();
+        query_c1_tv(query.ptr(), t.own_ref(), null_mut()); // Throws
+        query.constructed(|query| query_d1(query));
+        find_all(view.ptr(), query.ptr(), usize::MAX); // Throws
+        view.constructed(|view| table_view_d1(view));
+        query.destroy();
+        crate::table_view::table_view_distinct_col(view.ptr(), col_key); // Throws
+        (*view.ptr().add(L::TableView_m_key_values).cast::<StdVec<i64>>()).len()
+    };
+    num_distinct == t.clusters.len()
 }
 
 /// `void Table::validate_column_is_unique(ColKey) const`
 #[export_name = "_ZNK5realm5Table25validate_column_is_uniqueENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn validate_column_is_unique(t: *const u8, col: i64) {
-    if !contains_unique_values(t, col) {
-        use crate::exceptions::MigrationFailed as T;
-        unsafe extern "C" fn d1(p: *mut u8) {
-            T::d1(p)
-        }
-        let pe = PendingException::new(L::Exception_SIZE);
-        // GCC evaluates the format arguments right to left.
-        let col_name = super::index::get_column_name(t, col);
-        let class_name = get_class_name(t);
-        let mut msg = crate::db::LocalString::format(
+pub extern "C-unwind" fn validate_column_is_unique(t: &Table, col_key: i64) {
+    if !contains_unique_values(t, col_key) {
+        throw_format(
+            Class::MigrationFailed,
+            code::MigrationFailed,
             c"Primary key property '%1.%2' has duplicate values after migration.",
-            &[p_sd(class_name), p_sd(col_name)],
+            &[text(get_class_name(t)), text(t.column_name(col_key))],
         );
-        let e = pe.ptr();
-        {
-            let m = msg.bytes();
-            crate::exceptions::logic_error_c1(e, crate::error_codes::code::MigrationFailed, m.len(), m.as_ptr());
-        }
-        msg.destroy();
-        *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-        pe.throw(T::TI.as_ptr().cast(), d1)
     }
 }
 
 /// `void Table::validate_primary_column()`
 #[export_name = "_ZN5realm5Table23validate_primary_columnEv"]
-pub unsafe extern "C-unwind" fn validate_primary_column(t: *mut u8) {
-    let col: i64 = rd(t, PRIMARY_KEY_COL);
-    if col != COLKEY_NULL {
-        validate_column_is_unique(t, col);
+pub extern "C-unwind" fn validate_primary_column(t: &Table) {
+    let col_key = t.primary_key_col();
+    if col_key != COLKEY_NULL {
+        validate_column_is_unique(t, col_key); // Throws
     }
 }
 
@@ -1161,47 +840,46 @@ pub unsafe extern "C-unwind" fn validate_primary_column(t: *mut u8) {
 // Backlinks
 // ---------------------------------------------------------------------------
 
-/// `std::optional<BacklinkOrigin>` {ConstTableRef, ColKey; engaged} (32 bytes).
+/// `std::optional<BacklinkOrigin>`: a table and its column. They mean nothing unless `engaged`.
 #[repr(C)]
-pub(crate) struct OptBacklinkOrigin {
+pub struct OptBacklinkOrigin {
     table: TableRef,
-    col: i64,
+    col_key: i64,
     engaged: bool,
-    _pad: [u8; 7],
 }
-const _: () = assert!(core::mem::size_of::<OptBacklinkOrigin>() == 32);
+const _: () = assert!(size_of::<OptBacklinkOrigin>() == 32);
+
+impl OptBacklinkOrigin {
+    pub(super) const NONE: Self = OptBacklinkOrigin { table: TableRef::NULL, col_key: 0, engaged: false };
+
+    /// The table and the column, if there is one.
+    pub(crate) fn get(&self) -> Option<(TableRef, i64)> {
+        self.engaged.then_some((self.table, self.col_key))
+    }
+
+    pub(super) const fn some(table: TableRef, col_key: i64) -> Self {
+        OptBacklinkOrigin { table, col_key, engaged: true }
+    }
+}
 
 /// `std::optional<BacklinkOrigin> Table::find_backlink_origin(ColKey) const noexcept`
 #[export_name = "_ZNK5realm5Table20find_backlink_originENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn find_backlink_origin(ret: *mut OptBacklinkOrigin, t: *const u8, backlink_col: i64) -> *mut OptBacklinkOrigin {
-    let linked_table_key = super::columns::get_opposite_table_key(t, backlink_col);
-    let linked_column_key = get_opposite_column(t, backlink_col);
-    if linked_table_key == super::key(t) {
-        *ret = OptBacklinkOrigin { table: rd(t, OWN_REF), col: linked_column_key, engaged: true, _pad: [0; 7] };
-        return ret;
+pub extern "C-unwind" fn find_backlink_origin(t: &Table, backlink_col: i64) -> OptBacklinkOrigin {
+    let origin_table_key = get_opposite_table_key(t, backlink_col);
+    let origin_col_key = get_opposite_column(t, backlink_col);
+    if origin_table_key == t.key() {
+        return OptBacklinkOrigin::some(t.own_ref(), origin_col_key);
     }
-    let g = get_parent_group(t);
-    if !g.is_null() {
-        // try { group->get_table(key) } catch (...) {}
-        let mut r = TableRef { table: core::ptr::null_mut(), version: 0 };
-        let caught = crate::cxx::try_catch_all(|| {
-            let tr = crate::transaction::group_get_table(g, linked_table_key);
-            r = TableRef { table: tr.table, version: tr.version };
-        });
-        if !caught {
-            *ret = OptBacklinkOrigin { table: r, col: linked_column_key, engaged: true, _pad: [0; 7] };
-            return ret;
-        }
+    let Some(group) = t.parent_group() else { return OptBacklinkOrigin::NONE };
+    let mut origin_table = TableRef::NULL;
+    if crate::cxx::try_catch_all(|| origin_table = group.table_ref(origin_table_key)) {
+        return OptBacklinkOrigin::NONE;
     }
-    (*ret).engaged = false;
-    ret
+    OptBacklinkOrigin::some(origin_table, origin_col_key)
 }
 
-// The cascade link vector type is shared with columns.rs.
-const _: () = assert!(core::mem::size_of::<CsLink>() == 40);
-
 // ---------------------------------------------------------------------------
-// Global keys, bulk creation, recursive removal
+// Global keys, bulk creation
 // ---------------------------------------------------------------------------
 
 crate::catch::catchable! {
@@ -1211,143 +889,69 @@ crate::catch::catchable! {
 
 /// `Obj Table::create_object(GlobalKey, const FieldValues&)`
 #[export_name = "_ZN5realm5Table13create_objectENS_9GlobalKeyERKNS_11FieldValuesE"]
-pub unsafe extern "C-unwind" fn create_object_gk(ret: *mut Obj, t: *mut u8, object_id: GKey, values: *const u8) -> *mut Obj {
-    if table_type(t) == TYPE_EMBEDDED {
-        throw_illegal_operation_name(c"Explicit creation of embedded object not allowed in: %1", t);
+pub extern "C-unwind" fn create_object_gk(t: &Table, object_id: GlobalKey, values: &StdVec<FieldValue>) -> Obj {
+    check_can_create_without_primary_key(t); // Throws
+    let key = object_id.local_key(t.sync_file_id());
+    if let Some(repl) = t.repl() {
+        repl.create_object(t, object_id); // Throws
     }
-    if rd::<i64>(t, PRIMARY_KEY_COL) != COLKEY_NULL {
-        throw_illegal_operation_name(c"Table has primary key: %1", t);
-    }
-    let key = object_id.local_key(get_sync_file_id(t));
-    let repl = get_repl(t);
-    if !repl.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, GKey) = vslot(repl, VS_REPL_CREATE_OBJECT);
-        f(repl, t, object_id);
-    }
-    let caught = crate::catch::catch::<KeyAlreadyUsed>(|| {
-        tree_insert(ret.cast(), t.add(CLUSTERS), key, values);
-        let tomb: *mut u8 = rd(t, TOMBSTONES);
-        let unres_key = unresolved(key);
-        if !tomb.is_null() && tree_is_valid(tomb, unres_key) {
-            let mut tombstone = tree_get(tomb, unres_key);
-            crate::obj::backlinks::assign_pk_and_backlinks(ret, &mut tombstone);
-            if tree_is_valid(tomb, unres_key) {
-                let mut state = CascadeState::new(MODE_NONE);
-                tree_erase(tomb, unres_key, state.ptr());
-            }
+    let mut obj = Obj::null();
+    let create = || {
+        obj = t.clusters.insert(key, values); // Throws
+        // The object can have been removed while there were links to it.
+        let tombstone_key = unresolved(key);
+        if t.tombstones().is_some_and(|tombstones| tombstones.contains(tombstone_key)) {
+            replace_tombstone(t, tombstone_key, &mut obj); // Throws
         }
-    }, |_| ());
-    if caught {
-        *ret = tree_get(t.add(CLUSTERS), key);
+    };
+    if crate::catch::catch::<KeyAlreadyUsed>(create, |_| ()) {
+        obj = t.clusters.get(key); // Throws
     }
-    ret
+    obj
 }
 
 /// `ObjKey Table::get_objkey_from_global_key(GlobalKey)`
 #[export_name = "_ZN5realm5Table26get_objkey_from_global_keyENS_9GlobalKeyE"]
-pub unsafe extern "C-unwind" fn get_objkey_from_global_key(t: *mut u8, global_key: GKey) -> i64 {
-    let object_key = global_key.local_key(get_sync_file_id(t));
-    if tree_is_valid(t.add(CLUSTERS), object_key) {
+pub extern "C-unwind" fn get_objkey_from_global_key(t: &Table, global_key: GlobalKey) -> i64 {
+    let object_key = global_key.local_key(t.sync_file_id());
+    if t.clusters.contains(object_key) {
         return object_key;
     }
-    let mut tombstone = Obj::null();
-    get_or_create_tombstone(&mut tombstone, t, object_key, COLKEY_NULL, MIXED_NULL);
-    tombstone.key
+    get_or_create_tombstone(t, object_key, COLKEY_NULL, Mixed::NULL).key // Throws
 }
 
 /// `ObjKey Table::get_objkey(GlobalKey) const`
 #[export_name = "_ZNK5realm5Table10get_objkeyENS_9GlobalKeyE"]
-pub unsafe extern "C-unwind" fn get_objkey(t: *const u8, global_key: GKey) -> i64 {
-    let mut key = NULL_KEY;
-    let max = u32::MAX as u64;
-    if global_key.hi <= max && global_key.lo <= max {
-        key = global_key.local_key(get_sync_file_id(t));
+pub extern "C-unwind" fn get_objkey(t: &Table, global_key: GlobalKey) -> i64 {
+    let max = u64::from(u32::MAX);
+    if global_key.hi() > max || global_key.lo() > max {
+        return NULL_KEY;
     }
-    if key != NULL_KEY && !tree_is_valid(t.add(CLUSTERS), key) {
-        key = NULL_KEY;
-    }
-    key
+    let key = global_key.local_key(t.sync_file_id());
+    if key != NULL_KEY && t.clusters.contains(key) { key } else { NULL_KEY }
 }
 
 /// `void Table::create_objects(size_t, std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table14create_objectsEmRSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn create_objects_n(t: *mut u8, mut number: usize, keys: *mut StdVec<i64>) {
-    while number != 0 {
-        number -= 1;
-        let mut obj = Obj::null();
-        {
-            // create_object(ObjKey{}, FieldValues{}): an empty temporary.
-            let empty = LocalVec::<FieldValue>::new();
-            create_object(&mut obj, t, NULL_KEY, (&raw const empty.0).cast());
-        }
-        (*keys).push(obj.key);
+pub extern "C-unwind" fn create_objects_n(t: &Table, number: usize, keys: &mut StdVec<i64>) {
+    for _ in 0..number {
+        keys.push(create_object(t, NULL_KEY, &StdVec::EMPTY).key); // Throws
     }
 }
 
 /// `void Table::create_objects(const std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table14create_objectsERKSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn create_objects_keys(t: *mut u8, keys: *const StdVec<i64>) {
-    for &k in (*keys).as_slice() {
-        let mut obj = Obj::null();
-        let empty = LocalVec::<FieldValue>::new();
-        create_object(&mut obj, t, k, (&raw const empty.0).cast());
+pub extern "C-unwind" fn create_objects_keys(t: &Table, keys: &StdVec<i64>) {
+    for key in keys.as_slice() {
+        create_object(t, *key, &StdVec::EMPTY); // Throws
     }
-}
-
-/// `void Table::remove_object_recursive(ObjKey)`
-#[export_name = "_ZN5realm5Table23remove_object_recursiveENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn remove_object_recursive(t: *mut u8, key: i64) {
-    let table_ndx = get_index_in_group(t);
-    if table_ndx != usize::MAX {
-        let mut state = cascade(crate::obj::MODE_ALL, get_parent_group(t));
-        cs_deleted(&mut state).push(KeyPair { table: super::key(t), _pad: 0, key });
-        super::columns::nullify_links(t, state.ptr());
-        super::columns::remove_recursive(t, state.ptr());
-    } else {
-        let mut state = CascadeState::new(MODE_NONE);
-        tree_erase(t.add(CLUSTERS), key, state.ptr());
-    }
-}
-
-/// `ClusterNode::dump_objects(int64_t key_offset, std::string lead) const`
-const VS_NODE_DUMP_OBJECTS: usize = 0xd0;
-const TREE_ROOT: usize = 0x20;
-
-/// `ClusterTree::dump_objects()`: `m_root->dump_objects(0, "")`, the
-/// by-value string a caller-owned temporary.
-unsafe fn tree_dump_objects(tree: *mut u8) {
-    let root: *mut u8 = rd(tree, TREE_ROOT);
-    let mut s = [0u64; 4];
-    let sp = s.as_mut_ptr().cast::<u8>();
-    wr(sp, 0, sp.add(16));
-    let f: unsafe extern "C-unwind" fn(*mut u8, i64, *mut u8) = vslot(root, VS_NODE_DUMP_OBJECTS);
-    struct Dispose(*mut u8);
-    impl Drop for Dispose {
-        fn drop(&mut self) {
-            unsafe { crate::unicode::std_string_dispose(self.0) }
-        }
-    }
-    let _d = Dispose(sp);
-    f(root, 0, sp);
 }
 
 /// `void Table::dump_objects()`
 #[export_name = "_ZN5realm5Table12dump_objectsEv"]
-pub unsafe extern "C-unwind" fn dump_objects(t: *mut u8) {
-    tree_dump_objects(t.add(CLUSTERS));
-    let tomb: *mut u8 = rd(t, TOMBSTONES);
-    if !tomb.is_null() && rd::<usize>(tomb, L::ClusterTree_m_size) != 0 {
-        tree_dump_objects(tomb);
-    }
-}
-
-impl OptBacklinkOrigin {
-    /// `BacklinkOrigin ret;` (disengaged)
-    pub(crate) fn clear(&mut self) {
-        self.engaged = false;
-    }
-    /// `ret = BacklinkOrigin{{table, col}};`
-    pub(crate) fn set(&mut self, table: TableRef, col: i64) {
-        *self = OptBacklinkOrigin { table, col, engaged: true, _pad: [0; 7] };
+pub extern "C-unwind" fn dump_objects(t: &Table) {
+    t.clusters.dump_objects(); // Throws
+    if let Some(tombstones) = t.tombstones().filter(|tombstones| tombstones.len() != 0) {
+        tombstones.dump_objects(); // Throws
     }
 }

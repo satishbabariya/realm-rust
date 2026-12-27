@@ -25,6 +25,7 @@
 #![allow(clashing_extern_declarations)]
 
 pub use crate::types::StringData;
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, CxxObj, PendingException};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
@@ -170,7 +171,7 @@ unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
 /// `t` is a valid `Table`; `col` is a link column of it.
 unsafe fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr {
     // SAFETY: caller contract; `get_link_target` only reads the table.
-    unsafe { crate::table::columns::get_link_target(t.cast_mut(), col) }
+    unsafe { crate::table::columns::get_link_target(Table::from_ptr(t.cast_mut()), col) }
 }
 /// # Safety
 /// `tree` is a valid `ClusterTree`.

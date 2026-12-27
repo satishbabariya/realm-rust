@@ -7,6 +7,7 @@
 //! `std::vector<std::pair<TableKey, ColKey>>` (16-byte elements) and a
 //! `KeyPathArray` a `std::vector<KeyPath>`.
 
+use crate::table::Table;
 use super::*;
 use crate::table_ref::table_ref_arrow;
 use crate::object_store::object_store::table_for_object_type as os_table_for_object_type;
@@ -322,7 +323,7 @@ impl KeyPathResolver {
                     let origin_prop = { let n = string_data(prop.add(P_LINK_ORIGIN)); crate::object_store::object_schema::property_for_name_const(target_schema, n.data, n.size) };
                     let origin_table = os_table_for_object_type(self.group, string_data(target_schema.add(OS_NAME)));
                     let t = table_ref_arrow((&raw const origin_table).cast());
-                    col_key = crate::table::columns::get_opposite_column(t, rd(origin_prop, P_COLUMN_KEY)) as u64;
+                    col_key = crate::table::columns::get_opposite_column(Table::from_ptr(t), rd(origin_prop, P_COLUMN_KEY)) as u64;
                 }
             }
         }

@@ -8,6 +8,9 @@
 //! high half of its 8 bytes (`m_is_column`, `m_is_collection`, `m_col_index`
 //! are zero). It is passed and returned in one register.
 
+use crate::libstdcxx::StdVec;
+use crate::obj::Obj;
+use crate::table::Table;
 use super::*;
 use crate::cxx::{operator_delete, StdStringObj};
 use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release, Printable, SharedPtr};
@@ -766,11 +769,9 @@ pub unsafe extern "C-unwind" fn create_and_insert_linked_object(ret: *mut u8, th
     let tr = obj_get_target_table(this.add(OBJ).cast(), col_key(this));
     let t = table_ref_deref((&raw const tr).cast());
     if rd::<u8>(t, L::Table_m_table_type) == L::Table_Type_Embedded as u8 {
-        table_create_linked_object(ret.cast(), t);
+        ret.cast::<Obj>().write(table_create_linked_object(Table::from_ptr(t)));
     } else {
-        // create_object(ObjKey(), {}): an empty FieldValues (a vector).
-        let fv = [0u64; 3];
-        table_create_object(ret.cast(), t, -1, fv.as_ptr().cast());
+        ret.cast::<Obj>().write(table_create_object(Table::from_ptr(t), -1, &StdVec::EMPTY));
     }
     let k: i64 = rd(ret, L::Obj_m_key);
     insert_impl(this, key, if k != -1 { Mixed { m_type: (T_LINK + 1) as u32, _pad: 0, w: [k as u64, 0] } } else { NULL_MIXED });
@@ -784,7 +785,7 @@ pub unsafe extern "C-unwind" fn get_object_by_key(ret: *mut u8, this: *mut u8, k
         if m_is(&val, T_TYPED_LINK) {
             let tr = get_table(this);
             let t = table_ref_arrow((&raw const tr).cast());
-            group_get_object(ret, table_get_parent_group(t), m_get_link(&val));
+            group_get_object(ret, table_get_parent_group(Table::from_ptr(t)), m_get_link(&val));
             return ret;
         }
     }

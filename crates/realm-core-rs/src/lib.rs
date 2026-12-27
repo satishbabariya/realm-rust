@@ -136,6 +136,8 @@ pub mod exceptions;
 #[cfg(not(test))]
 pub mod error_codes;
 #[cfg(not(test))]
+mod throw;
+#[cfg(not(test))]
 pub mod replication;
 #[cfg(not(test))]
 pub mod serializer;

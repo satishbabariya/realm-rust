@@ -2,6 +2,7 @@
 //! query.o instantiates (all but `Equal` / `EqualIns`, which query_engine.o
 //! defines).
 
+use crate::table::Table;
 use super::cond::*;
 use super::node::{clone_with, describe3, describe_col, desc, v_describe_condition, Vt};
 use crate::abi::layout as L;
@@ -130,7 +131,7 @@ pub unsafe extern "C-unwind" fn string_node_base_init(this: *mut u8, will_query_
 }
 #[export_name = "_ZN5realm14StringNodeBase13table_changedEv"]
 pub unsafe extern "C-unwind" fn string_node_base_table_changed(this: *mut u8) {
-    wr::<u8>(this, SB_IS_STRING_ENUM, table_is_enumerated(table_ptr(this), cond_col(this)) as u8);
+    wr::<u8>(this, SB_IS_STRING_ENUM, table_is_enumerated(Table::from_ptr(table_ptr(this)), cond_col(this)) as u8);
 }
 /// `col + " " + describe_condition() + " " + print_value(m_string_value)`
 #[export_name = "_ZNK5realm14StringNodeBase8describeB5cxx11ERNS_4util10serializer18SerialisationStateE"]

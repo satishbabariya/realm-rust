@@ -3,6 +3,7 @@
 //! (`LinkReplacer`), `handle_multiple_backlinks_during_schema_migration`
 //! (`EmbeddedObjectLinkMigrator`).
 
+use crate::table::Table;
 use super::collections::{vfn, DictionaryBuf, Guard, LstMixedBuf, SetBuf};
 use super::rtti::Slot;
 use super::*;
@@ -150,9 +151,9 @@ pub unsafe extern "C-unwind" fn get_backlink(this: *const Obj, col: i64, ndx: us
 unsafe fn backlink_col_of(this: *const Obj, origin: *const u8, origin_col: i64) -> i64 {
     let t = col_type(origin_col);
     if t == CT_TYPEDLINK || t == CT_MIXED || col_has(origin_col, ATTR_DICTIONARY) {
-        table_find_backlink_column(get_table_arrow(this), origin_col, table_key(origin))
+        table_find_backlink_column(Table::from_ptr(get_table_arrow(this)), origin_col, table_key(origin))
     } else {
-        table_get_opposite_column(origin, origin_col)
+        table_get_opposite_column(Table::from_ptr(origin), origin_col)
     }
 }
 
@@ -185,9 +186,9 @@ pub unsafe extern "C-unwind" fn get_backlink_count_origin(this: *const Obj, orig
     }
     let t = col_type(origin_col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(origin_col, ATTR_DICTIONARY) {
-        table_find_backlink_column(get_table_arrow(this), origin_col, tk)
+        table_find_backlink_column(Table::from_ptr(get_table_arrow(this)), origin_col, tk)
     } else {
-        table_get_opposite_column(origin, origin_col)
+        table_get_opposite_column(Table::from_ptr(origin), origin_col)
     };
     get_backlink_cnt(this, bl)
 }
@@ -279,14 +280,14 @@ pub(crate) unsafe fn set_backlink(o: *mut Obj, col: i64, new_link: ObjLink) {
     if !new_link.truthy() {
         return;
     }
-    let target_table = group_get_table(table_get_parent_group(tarrow(o)), new_link.table);
+    let target_table = group_get_table(table_get_parent_group(Table::from_ptr(tarrow(o))), new_link.table);
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
-        let bl = table_find_or_add_backlink_column(tref_arrow((&raw const target_table).cast()), col, table_key(tarrow(o)));
+        let bl = table_find_or_add_backlink_column(Table::from_ptr(tref_arrow((&raw const target_table).cast())), col, table_key(tarrow(o)));
         update_if_needed(o);
         bl
     } else {
-        table_get_opposite_column(tarrow(o), col)
+        table_get_opposite_column(Table::from_ptr(tarrow(o)), col)
     };
     let key = new_link.key;
     let tt = tref_arrow((&raw const target_table).cast());
@@ -323,13 +324,13 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     }
     let old_key = old_link.key;
     let mut target_obj = Obj::null();
-    group_get_object((&raw mut target_obj).cast(), table_get_parent_group(tarrow(o)), old_link);
+    group_get_object((&raw mut target_obj).cast(), table_get_parent_group(Table::from_ptr(tarrow(o))), old_link);
     let target_table = target_obj.table;
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
-        table_find_or_add_backlink_column(tref_arrow((&raw const target_table).cast()), col, table_key(tarrow(o)))
+        table_find_or_add_backlink_column(Table::from_ptr(tref_arrow((&raw const target_table).cast())), col, table_key(tarrow(o)))
     } else {
-        table_get_opposite_column(tarrow(o), col)
+        table_get_opposite_column(Table::from_ptr(tarrow(o)), col)
     };
     let strong_links = table_is_embedded(tref_arrow((&raw const target_table).cast()));
     let is_unres = key_unresolved(old_key);
@@ -715,7 +716,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: 
 /// `void Obj::assign_pk_and_backlinks(Obj& other)`
 #[export_name = "_ZN5realm3Obj23assign_pk_and_backlinksERS0_"]
 pub unsafe extern "C-unwind" fn assign_pk_and_backlinks(this: *mut Obj, other: *mut Obj) {
-    let col_pk = table_get_primary_key_column(tarrow(this));
+    let col_pk = table_get_primary_key_column(Table::from_ptr(tarrow(this)));
     if col_pk != COL_NULL {
         let val = any_at(other, col_pk);
         super::set::set_any(this, col_pk, val, (false) as u32);
@@ -725,8 +726,8 @@ pub unsafe extern "C-unwind" fn assign_pk_and_backlinks(this: *mut Obj, other: *
         if nb_tombstones != tombstones_size(tarrow(this)) {
             return true;
         }
-        let tt = table_get_opposite_table(tarrow(this), col);
-        let c = table_get_opposite_column(tarrow(this), col);
+        let tt = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
+        let c = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
         let mut backlinks = [core::ptr::null_mut::<i64>(); 3];
         get_all_backlinks(&mut backlinks, other, col);
         let _free = Guard(Some(|| {
@@ -776,7 +777,7 @@ pub(crate) unsafe extern "C-unwind" fn em_on_list_of_links(this: *mut u8, list: 
     let col = *fld::<i64>(lst, 0x88);
     let target = get_target_table(owner, col);
     if table_is_embedded(tref_arrow((&raw const target).cast())) && value != NULL_KEY {
-        let class_name = table_get_class_name(tref_arrow((&raw const (*owner).table).cast()));
+        let class_name = table_get_class_name(Table::from_ptr(tref_arrow((&raw const (*owner).table).cast())));
         let prop = collection_base_get_property_name(list);
         throw_illegal_operation_fmt(
             c"Cannot insert an already managed object into list of embedded objects '%1.%2'",
@@ -833,8 +834,8 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
         }
     }));
     for_each_backlink_column(tarrow(this), |col| {
-        let opposite_table = table_get_opposite_table(tarrow(this), col);
-        let opposite_column = table_get_opposite_column(tarrow(this), col);
+        let opposite_table = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
+        let opposite_column = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
         let mut backlinks = [core::ptr::null_mut::<i64>(); 3];
         get_all_backlinks(&mut backlinks, this, col);
         let _f = Guard(Some(|| {
@@ -846,9 +847,7 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
         while p != backlinks[1] {
             let backlink = *p;
             p = p.add(1);
-            let mut obj = Obj::null();
-            let fv = [0usize; 3];
-            table_create_object(&mut obj, tarrow(this), NULL_KEY, fv.as_ptr().cast());
+            let obj = table_create_object(Table::from_ptr(tarrow(this)), NULL_KEY, &StdVec::EMPTY);
             eoc_track(tracker_p.cast(), this, &obj);
             let linking_obj = table_get_object(tref_arrow((&raw const opposite_table).cast()), backlink);
             let mut m = Translator::new(

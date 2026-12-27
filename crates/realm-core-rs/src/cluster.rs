@@ -14,6 +14,7 @@
 //! `Lst<Mixed>`, the `ClusterKeyArray` vtable) are reached through weak GOT
 //! thunks so that taking them never pulls cluster.o back in.
 
+use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
@@ -657,7 +658,7 @@ pub unsafe extern "C-unwind" fn cluster_node_get(this: *const u8, k: i64, state:
         f(this, k as u64, state)
     };
     if !found {
-        let name = table_get_name(owning_table(this));
+        let name = table_get_name(Table::from_ptr(owning_table(this)));
         throw_key_not_found(c"No object with key '%1' in '%2'", &[p_int(k), p_bytes(name.bytes())]);
     }
 }
@@ -1073,8 +1074,8 @@ unsafe fn do_insert_key(this: *mut u8, ndx: usize, col: i64, init: &Mixed, origi
     l.base().insert(ndx, target_key.wrapping_add(1));
     if target_key != NULL_KEY {
         let origin_table = owning_table(this);
-        let opp_col = table_get_opposite_column(origin_table, col);
-        let opp_table = table_get_opposite_table(origin_table, col);
+        let opp_col = table_get_opposite_column(Table::from_ptr(origin_table), col);
+        let opp_table = table_get_opposite_table(Table::from_ptr(origin_table), col);
         let mut target = ObjBuf::new();
         table_get_object(&mut target, table_ref_arrow((&raw const opp_table).cast()), target_key);
         obj_add_backlink(target.ptr().cast(), opp_col, origin_key);
@@ -1094,13 +1095,13 @@ unsafe fn do_insert_mixed(this: *mut u8, ndx: usize, col: i64, init: &Mixed, ori
                 throw_illegal_operation(b"Object value not supported in asymmetric table");
             }
             let (lkey, ltk) = (init.w[0] as i64, init.w[1] as u32);
-            let group = table_get_parent_group(origin_table);
+            let group = table_get_parent_group(Table::from_ptr(origin_table));
             let target_table = group_get_table(group, ltk);
             if *fld::<u8>(table_ref_arrow((&raw const target_table).cast()), L::Table_m_table_type) == TABLE_TYPE_ASYMMETRIC {
                 throw_illegal_operation(b"Ephemeral object value not supported");
             }
             let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-            let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), col, origin_tk);
+            let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), col, origin_tk);
             let mut target = ObjBuf::new();
             table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
             obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
@@ -1122,10 +1123,10 @@ unsafe fn do_insert_link(this: *mut u8, ndx: usize, col: i64, init: &Mixed, orig
     a.insert(n + 1, lkey.wrapping_add(1));
     if ltk != TABLE_KEY_NULL && lkey != NULL_KEY {
         let origin_table = owning_table(this);
-        let group = table_get_parent_group(origin_table);
+        let group = table_get_parent_group(Table::from_ptr(origin_table));
         let target_table = group_get_table(group, ltk);
         let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), col, origin_tk);
+        let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), col, origin_tk);
         let mut target = ObjBuf::new();
         table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
         obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
@@ -1172,7 +1173,7 @@ pub unsafe extern "C-unwind" fn cluster_insert(this: *mut u8, row_key: u64, init
     let sz;
     let ndx;
     let on_error = || {
-        let name = table_get_name(owning_table(this));
+        let name = table_get_name(Table::from_ptr(owning_table(this)));
         throw_key_already_used(c"When inserting key '%1' in '%2'", &[p_uint(row_key), p_bytes(name.bytes())]);
     };
     if keys_attached(this) {
@@ -1283,10 +1284,10 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
             let origin_table = owning_table(this);
             if !origin_table.is_null() {
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), ObjLink::new(key, tk as u32));
+                group_get_object(target.ptr(), table_get_parent_group(Table::from_ptr(origin_table)), ObjLink::new(key, tk as u32));
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-                let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
+                let backlink_col = table_find_backlink_column(Table::from_ptr(table_ref_arrow((&raw const tt).cast())), col, origin_tk);
                 obj_remove_one_backlink(target.ptr().cast(), backlink_col, get_real_key(this, ndx));
             }
         }
@@ -1424,10 +1425,10 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
             while i < lk::bptree_size(links) {
                 let link = bptree_objlink_get(links, i);
                 let mut target = ObjBuf::new();
-                group_get_object(target.ptr(), table_get_parent_group(origin_table), link);
+                group_get_object(target.ptr(), table_get_parent_group(Table::from_ptr(origin_table)), link);
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
-                let backlink_col = table_find_backlink_column(table_ref_arrow((&raw const tt).cast()), col, origin_tk);
+                let backlink_col = table_find_backlink_column(Table::from_ptr(table_ref_arrow((&raw const tt).cast())), col, origin_tk);
                 obj_remove_one_backlink(target.ptr().cast(), backlink_col, real_key);
                 i += 1;
             }
@@ -1460,7 +1461,7 @@ unsafe fn bptree_objlink_get(t: *const u8, n: usize) -> ObjLink {
 pub unsafe extern "C-unwind" fn cluster_erase(this: *mut u8, row_key: u64, state: *mut u8) -> usize {
     let ndx = cluster_get_ndx(this, row_key, 0);
     if ndx == NPOS {
-        let name = table_get_name(owning_table(this));
+        let name = table_get_name(Table::from_ptr(owning_table(this)));
         throw_key_not_found(
             c"When erasing key '%1' (offset '%2') in '%3'",
             &[p_uint(row_key), p_uint(offset_of(this)), p_bytes(name.bytes())],
@@ -1512,7 +1513,7 @@ pub unsafe extern "C-unwind" fn cluster_erase(this: *mut u8, row_key: u64, state
 pub unsafe extern "C-unwind" fn cluster_nullify_incoming_links(this: *mut u8, key: u64, state: *mut u8) {
     let ndx = cluster_get_ndx(this, key, 0);
     if ndx == NPOS {
-        let name = table_get_class_name(owning_table(this));
+        let name = table_get_class_name(Table::from_ptr(owning_table(this)));
         throw_key_not_found(
             c"Key '%1' not found in '%2' when nullifying incoming links",
             &[p_uint(key), p_bytes(name.bytes())],
@@ -1573,8 +1574,8 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_keys(
     keys_vec: *const u8,
     state: *mut u8,
 ) {
-    let target_table = table_get_opposite_table(origin_table, origin_col);
-    let backlink_col = table_get_opposite_column(origin_table, origin_col);
+    let target_table = table_get_opposite_table(Table::from_ptr(origin_table), origin_col);
+    let backlink_col = table_get_opposite_column(Table::from_ptr(origin_table), origin_col);
     let strong = *fld::<u8>(table_ref_arrow((&raw const target_table).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED;
     let v = &*(keys_vec as *const RawVec);
     let mut p = v.begin as *const i64;
@@ -1613,7 +1614,7 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
     links: *const u8,
     state: *mut u8,
 ) {
-    let group = table_get_parent_group(origin_table);
+    let group = table_get_parent_group(Table::from_ptr(origin_table));
     let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
     let v = &*(links as *const RawVec);
     let mut p = v.begin as *const u8;
@@ -1629,7 +1630,7 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
         let mut target = ObjBuf::new();
         group_get_object(target.ptr(), group, ObjLink::new(key, tk as u32));
         let target_table = target.table();
-        let backlink_col = table_find_or_add_backlink_column(table_ref_arrow((&raw const target_table).cast()), origin_col, origin_tk);
+        let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), origin_col, origin_tk);
         let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
         if is_unres {
             if last_removed && !obj_has_backlinks(target.ptr().cast(), u32::from(false)) {

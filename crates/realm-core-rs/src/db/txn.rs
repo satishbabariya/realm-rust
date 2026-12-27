@@ -1,5 +1,6 @@
 //! Read locks, the write mutex, commit, and starting transactions.
 
+use crate::table::Table;
 use super::*;
 
 // --- ReadLockInfo -----------------------------------------------------------------
@@ -302,7 +303,7 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_
         while n != header {
             let key = *fld::<u32>(n, L::RbNode_value);
             let ndx = group_key2ndx_checked(tr, key);
-            table_clear(group_do_get_table(tr, ndx));
+            table_clear(Table::from_ptr(group_do_get_table(tr, ndx)));
             n = rb_increment(n);
         }
         // m_tables_to_clear.clear()

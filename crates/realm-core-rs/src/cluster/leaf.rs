@@ -155,7 +155,7 @@ impl Drop for LeafBuf {
     }
 }
 
-unsafe fn array_first(p: *mut u8, vt: *const u8, node: usize, parent: usize, payload: usize, alloc: *const u8) {
+pub(crate) unsafe fn array_first(p: *mut u8, vt: *const u8, node: usize, parent: usize, payload: usize, alloc: *const u8) {
     core::ptr::write_bytes(p, 0, L::Array_SIZE + 8);
     *fld::<*const u8>(p, 0) = vt.add(node);
     *fld::<*const u8>(p, L::Array_ARRAYPARENT_BASE) = vt.add(parent);

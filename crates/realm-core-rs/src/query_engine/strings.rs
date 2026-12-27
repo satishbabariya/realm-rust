@@ -3,6 +3,7 @@
 //! IN-list node keeps its needles in, the `LinkMap` copy/destruction the
 //! fulltext node needs, and the `std::set<ObjKey>` of fulltext backlinks.
 
+use crate::table::Table;
 use super::*;
 use crate::cxx::operator_new_array;
 use crate::unicode::StringDataV;
@@ -536,7 +537,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_base_find_first_local(this: *m
 /// `bool StringNodeEqualBase::has_search_index() const`
 #[export_name = "_ZNK5realm19StringNodeEqualBase16has_search_indexEv"]
 pub unsafe extern "C-unwind" fn string_node_equal_base_has_search_index(this: *const u8) -> bool {
-    table_search_index_type(table_ptr(this), cond_col(this)) == INDEX_TYPE_GENERAL
+    table_search_index_type(Table::from_ptr(table_ptr(this)), cond_col(this)) == INDEX_TYPE_GENERAL
 }
 
 /// `void StringNodeEqualBase::cluster_changed()`
@@ -672,7 +673,7 @@ pub unsafe extern "C-unwind" fn string_node_equal_search_index_init(this: *mut u
         opt_ie_reset(ie(this));
         return;
     }
-    let index = table_get_search_index(table_ptr(this), cond_col(this));
+    let index = table_get_search_index(Table::from_ptr(table_ptr(this)), cond_col(this));
     index_evaluator_init(ie(this), index, mixed_from_string(string_value(this)));
 }
 
@@ -876,7 +877,7 @@ pub(crate) unsafe fn search_index_find_all(index: *mut u8, result: *mut CxxVec<8
 #[export_name = "_ZN5realm10StringNodeINS_8EqualInsEE18_search_index_initEv"]
 pub unsafe extern "C-unwind" fn string_node_equal_ins_search_index_init(this: *mut u8) {
     let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
-    let index = table_get_search_index(t, cond_col(this));
+    let index = table_get_search_index(Table::from_ptr(t), cond_col(this));
     let matches = this.add(EI_INDEX_MATCHES) as *mut CxxVec<8>;
     (*matches).end = (*matches).begin;
     search_index_find_all(index, matches, mixed_from_string(string_value(this)), true);
@@ -1118,7 +1119,7 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_clone(ret: *mut *mut u8, th
 #[export_name = "_ZN5realm18StringNodeFulltext13table_changedEv"]
 pub unsafe extern "C-unwind" fn string_node_fulltext_table_changed(this: *mut u8) {
     // StringNodeBase::table_changed
-    wr::<u8>(this, SB_IS_STRING_ENUM, table_is_enumerated(table_ptr(this), cond_col(this)) as u8);
+    wr::<u8>(this, SB_IS_STRING_ENUM, table_is_enumerated(Table::from_ptr(table_ptr(this)), cond_col(this)) as u8);
     link_map_set_base_table(link_map(this), table_ref(this));
 }
 
@@ -1149,7 +1150,7 @@ pub unsafe extern "C-unwind" fn string_node_fulltext_find_first_local_impl(_this
 pub unsafe extern "C-unwind" fn string_node_fulltext_search_index_init(this: *mut u8) {
     let lm = link_map(this);
     let target = const_table_ref_arrow(link_map_target_table(lm).cast());
-    let index = table_get_string_index(target, cond_col(this));
+    let index = table_get_string_index(Table::from_ptr(target), cond_col(this));
     let matches = this.add(FT_INDEX_MATCHES) as *mut CxxVec<8>;
     (*matches).end = (*matches).begin;
     crate::index_string::fulltext::find_all_fulltext(index.cast(), matches.cast(), string_value(this));

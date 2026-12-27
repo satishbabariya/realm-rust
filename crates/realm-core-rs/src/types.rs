@@ -262,6 +262,15 @@ impl PartialEq for ObjLink {
 }
 impl Eq for ObjLink {}
 
+/// `std::pair<TableKey, ObjKey>`: an object of any table.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ObjectKeys {
+    pub table: u32,
+    pub object: i64,
+}
+const _: () = assert!(size_of::<ObjectKeys>() == 16);
+
 /// `CascadeState::Link`: a link that must be nullified once the cascade is done.
 #[repr(C)]
 #[derive(Clone, Copy)]

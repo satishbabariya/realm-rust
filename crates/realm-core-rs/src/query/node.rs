@@ -7,6 +7,7 @@
 //! ([`Cond`]) and the instantiation's vtable ([`Vt`]); the exported symbols
 //! are generated (`exports.rs`).
 
+use crate::table::Table;
 use super::cond::{Cmp, Cond, Fixed};
 use super::hset::{HKey, HSet, OptFixed, OptI64};
 use super::leaf::*;
@@ -282,7 +283,7 @@ pub(crate) unsafe fn desc<C: Cond>(ret: *mut u8) -> *mut u8 {
 
 /// `m_value_is_null`-style table lookups.
 pub(crate) unsafe fn has_general_index(this: *const u8) -> bool {
-    table_search_index_type(const_arrow(this), cond_col(this)) == INDEX_TYPE_GENERAL
+    table_search_index_type(Table::from_ptr(const_arrow(this)), cond_col(this)) == INDEX_TYPE_GENERAL
 }
 #[inline]
 pub(crate) unsafe fn const_arrow(this: *const u8) -> *const u8 {
@@ -290,7 +291,7 @@ pub(crate) unsafe fn const_arrow(this: *const u8) -> *const u8 {
 }
 /// `index_evaluator.init(m_table->get_search_index(col), value)`
 pub(crate) unsafe fn ie_init(this: *mut u8, ie: *mut u8, value: Mixed) {
-    let index = table_get_search_index(const_arrow(this), cond_col(this));
+    let index = table_get_search_index(Table::from_ptr(const_arrow(this)), cond_col(this));
     index_evaluator_init(ie, index, value);
 }
 #[inline]
@@ -1452,7 +1453,7 @@ pub(crate) unsafe fn in_eq_init<T: IntLeaf>(this: *mut u8, will_query_ranges: bo
     let nb = in_needles::<T>(this).len();
     wr::<usize>(this, T::NB_NEEDLES, nb);
     if v_has_search_index(this) && nb == 0 {
-        let index = table_get_search_index(const_arrow(this), cond_col(this));
+        let index = table_get_search_index(Table::from_ptr(const_arrow(this)), cond_col(this));
         opt_ie_assign_default(this.add(T::IE));
         index_evaluator_init(this.add(T::IE), index, T::mixed(in_value::<T>(this)));
         wr(this, PN_DT, 0.0f64);
