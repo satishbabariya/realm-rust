@@ -512,7 +512,7 @@ pub unsafe extern "C-unwind" fn list_remove_all(this: *mut u8) {
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZN5realm4List10insert_anyEmNS_5MixedE"]
 pub(crate) unsafe extern "C-unwind" fn list_insert_any(this: *mut u8, ndx: usize, value: M) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -524,7 +524,7 @@ pub(crate) unsafe extern "C-unwind" fn list_insert_any(this: *mut u8, ndx: usize
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZN5realm4List7set_anyEmNS_5MixedE"]
 pub(crate) unsafe extern "C-unwind" fn list_set_any(this: *mut u8, ndx: usize, value: M) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -550,7 +550,7 @@ pub(crate) unsafe extern "C-unwind" fn list_get_any(ret: *mut M, this: *const u8
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZNK5realm4List8find_anyENS_5MixedE"]
 pub(crate) unsafe extern "C-unwind" fn list_find_any(this: *const u8, value: M) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -767,7 +767,7 @@ macro_rules! list_prim {
         const _: () = {
             /// # Safety
             ///
-            /// `this` points to a live `List`.
+            /// `this` points to a live `List` whose collection is the core collection of this instantiation's element type.
             #[export_name = concat!("_ZNK5realm4List3getI", $m, "EET_m")]
             unsafe extern "C-unwind" fn get(this: *const u8, ndx: usize) -> <$e as Elem>::V {
                 // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -778,7 +778,7 @@ macro_rules! list_prim {
             }
             /// # Safety
             ///
-            /// `this` points to a live `List`. `v` points to a live object of its C++ type.
+            /// `this` points to a live `List` whose collection is the core collection of this instantiation's element type. `v` points to a live object of its C++ type.
             #[export_name = concat!("_ZNK5realm4List4findI", $m, "EEmRKT_")]
             unsafe extern "C-unwind" fn find(this: *const u8, v: *const <$e as Elem>::V) -> usize {
                 // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -789,7 +789,7 @@ macro_rules! list_prim {
             }
             /// # Safety
             ///
-            /// `this` points to a live `List`.
+            /// `this` points to a live `List` whose collection is the core collection of this instantiation's element type.
             #[export_name = concat!("_ZN5realm4List3addI", $m, "EEvT_")]
             unsafe extern "C-unwind" fn add(this: *mut u8, v: <<$e as Elem>::V as Narrow>::Reg) {
                 // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -801,7 +801,7 @@ macro_rules! list_prim {
             }
             /// # Safety
             ///
-            /// `this` points to a live `List`.
+            /// `this` points to a live `List` whose collection is the core collection of this instantiation's element type.
             #[export_name = concat!("_ZN5realm4List6insertI", $m, "EEvmT_")]
             unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as Narrow>::Reg) {
                 // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -813,7 +813,7 @@ macro_rules! list_prim {
             }
             /// # Safety
             ///
-            /// `this` points to a live `List`.
+            /// `this` points to a live `List` whose collection is the core collection of this instantiation's element type.
             #[export_name = concat!("_ZN5realm4List3setI", $m, "EEvmT_")]
             unsafe extern "C-unwind" fn set(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as Narrow>::Reg) {
                 // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -848,7 +848,7 @@ list_prim!(OptUuidE, "St8optionalINS_4UUIDEE");
 
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZNK5realm4List3getINS_6ObjKeyEEET_m"]
 pub unsafe extern "C-unwind" fn list_get_key(this: *const u8, ndx: usize) -> i64 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -859,7 +859,7 @@ pub unsafe extern "C-unwind" fn list_get_key(this: *const u8, ndx: usize) -> i64
 }
 /// # Safety
 ///
-/// `this` points to a live `List`. `key` points to a live object of its C++ type.
+/// `this` points to a live `List`. `key` points to a live object of its C++ type. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZNK5realm4List4findINS_6ObjKeyEEEmRKT_"]
 pub unsafe extern "C-unwind" fn list_find_key(this: *const u8, key: *const i64) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -870,7 +870,7 @@ pub unsafe extern "C-unwind" fn list_find_key(this: *const u8, key: *const i64) 
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List3addINS_6ObjKeyEEEvT_"]
 pub unsafe extern "C-unwind" fn list_add_key(this: *mut u8, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -882,7 +882,7 @@ pub unsafe extern "C-unwind" fn list_add_key(this: *mut u8, key: i64) {
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List6insertINS_6ObjKeyEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_insert_key(this: *mut u8, ndx: usize, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -893,7 +893,7 @@ pub unsafe extern "C-unwind" fn list_insert_key(this: *mut u8, ndx: usize, key: 
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List3setINS_6ObjKeyEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_set_key(this: *mut u8, ndx: usize, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -907,7 +907,7 @@ pub unsafe extern "C-unwind" fn list_set_key(this: *mut u8, ndx: usize, key: i64
 
 /// # Safety
 ///
-/// `ret` is writable storage for the result. `this` points to a live `List`.
+/// `ret` is writable storage for the result. `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZNK5realm4List3getINS_3ObjEEET_m"]
 pub unsafe extern "C-unwind" fn list_get_obj(ret: *mut Obj, this: *const u8, ndx: usize) -> *mut Obj {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -924,7 +924,7 @@ pub unsafe extern "C-unwind" fn list_get_obj(ret: *mut Obj, this: *const u8, ndx
 }
 /// # Safety
 ///
-/// `this` points to a live `List`. `o` points to a live object of its C++ type.
+/// `this` points to a live `List`. `o` points to a live object of its C++ type. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZNK5realm4List4findINS_3ObjEEEmRKT_"]
 pub unsafe extern "C-unwind" fn list_find_obj(this: *const u8, o: *const Obj) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -939,7 +939,7 @@ pub unsafe extern "C-unwind" fn list_find_obj(this: *const u8, o: *const Obj) ->
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List3addINS_3ObjEEEvT_"]
 pub unsafe extern "C-unwind" fn list_add_obj(this: *mut u8, o: Obj) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -952,7 +952,7 @@ pub unsafe extern "C-unwind" fn list_add_obj(this: *mut u8, o: Obj) {
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List6insertINS_3ObjEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_insert_obj(this: *mut u8, ndx: usize, o: Obj) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -964,7 +964,7 @@ pub unsafe extern "C-unwind" fn list_insert_obj(this: *mut u8, ndx: usize, o: Ob
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. Its collection holds links (a `LnkLst` or `LnkSet`).
 #[export_name = "_ZN5realm4List3setINS_3ObjEEEvmT_"]
 pub unsafe extern "C-unwind" fn list_set_obj(this: *mut u8, ndx: usize, o: Obj) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -992,7 +992,7 @@ pub(crate) unsafe extern "C-unwind" fn list_get_mixed(ret: *mut M, this: *const 
 }
 /// # Safety
 ///
-/// `this` points to a live `List`. `v` points to a live object of its C++ type.
+/// `this` points to a live `List`. `v` points to a live object of its C++ type. A string or binary value must stay readable for the call.
 #[export_name = "_ZNK5realm4List4findINS_5MixedEEEmRKT_"]
 pub(crate) unsafe extern "C-unwind" fn list_find_mixed(this: *const u8, v: *const M) -> usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1003,7 +1003,7 @@ pub(crate) unsafe extern "C-unwind" fn list_find_mixed(this: *const u8, v: *cons
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZN5realm4List3addINS_5MixedEEEvT_"]
 pub(crate) unsafe extern "C-unwind" fn list_add_mixed(this: *mut u8, v: M) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1015,7 +1015,7 @@ pub(crate) unsafe extern "C-unwind" fn list_add_mixed(this: *mut u8, v: M) {
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZN5realm4List6insertINS_5MixedEEEvmT_"]
 pub(crate) unsafe extern "C-unwind" fn list_insert_mixed(this: *mut u8, ndx: usize, v: M) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1026,7 +1026,7 @@ pub(crate) unsafe extern "C-unwind" fn list_insert_mixed(this: *mut u8, ndx: usi
 }
 /// # Safety
 ///
-/// `this` points to a live `List`.
+/// `this` points to a live `List`. A string or binary value must stay readable for the call.
 #[export_name = "_ZN5realm4List3setINS_5MixedEEEvmT_"]
 pub(crate) unsafe extern "C-unwind" fn list_set_mixed(this: *mut u8, ndx: usize, v: M) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
