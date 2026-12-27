@@ -1,6 +1,10 @@
 //! Geospatial: `GeospatialNode` (constructors, `add_point_to_loop`,
 //! `add_loop_to_polygon`, `visit`) and `GeoWithinNode::visit`.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -224,7 +228,7 @@ unsafe fn geo_within(ret: *mut u8, link_column: *const u8, geo: *const u8) -> *m
 #[export_name = "_ZN5realm12query_parser13GeoWithinNode5visitEPNS0_12ParserDriverE"]
 pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u8, drv: *mut u8) -> *mut u8 {
     let prop: *mut u8 = rd(this, GW_PROP);
-    let mut left = UPtr(core::ptr::null_mut());
+    let mut left = UPtr::null();
     vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(prop, VS_EXPR_VISIT)(
         left.slot(),
         prop,
@@ -243,7 +247,7 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
 
     let geo_node: *mut u8 = rd(this, GW_GEO);
     if !geo_node.is_null() {
-        let mut right = UPtr(core::ptr::null_mut());
+        let mut right = UPtr::null();
         vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(geo_node, VS_EXPR_VISIT)(
             right.slot(),
             geo_node,

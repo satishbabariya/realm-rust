@@ -153,7 +153,7 @@ pub unsafe extern "C-unwind" fn true_or_false_node_visit(ret: *mut u8, this: *mu
         let vt = if rd::<u8>(this, TF_VALUE) != 0 { &raw const VT_TRUE_EXPRESSION } else { &raw const VT_FALSE_EXPRESSION };
         let e = crate::cxx::operator_new(8);
         wr(e, 0, (vt as *const u8).add(16));
-        let mut up = UPtr(e);
+        let mut up = UPtr::new(e);
         let mut t = QueryObj::new();
         q::query_c1_expr(t.p(), up.slot());
         t.arm();
