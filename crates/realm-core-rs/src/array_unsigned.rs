@@ -24,7 +24,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::slice;
+use core::cell::UnsafeCell;
+use core::mem::offset_of;
+use core::{ptr, slice};
 
 use crate::abi::array::{header_at, node_alloc, translate, ArrayPtr, MemRef, HEADER_SIZE};
 use crate::abi::layout as L;
@@ -289,6 +291,166 @@ pub unsafe extern "C-unwind" fn truncate(this: *mut u8, ndx: usize) {
         if ndx == 0 {
             set_width(this, 8);
             a.node.header_mut().set_width(8);
+        }
+    }
+}
+
+// --- The class as a struct ------------------------------------------------------
+
+/// `realm::ArrayUnsigned`, as laid out by the C++ compiler. The functions above and those of
+/// [`ArrayPtr`] use its fields.
+#[repr(C)]
+struct ArrayUnsigned {
+    vptr: *const u8,
+    m_data: *mut u8,
+    m_ref: usize,
+    m_alloc: *const u8,
+    m_size: usize,
+    m_parent: *mut u8,
+    m_ndx_in_parent: u32,
+    m_missing_parent_update: bool,
+    m_width: u8,
+    m_ubound: u64,
+}
+
+const _: () = {
+    assert!(size_of::<ArrayUnsigned>() == L::ArrayUnsigned_SIZE);
+    assert!(offset_of!(ArrayUnsigned, m_data) == L::Array_m_data);
+    assert!(offset_of!(ArrayUnsigned, m_ref) == L::Array_m_ref);
+    assert!(offset_of!(ArrayUnsigned, m_alloc) == L::Array_m_alloc);
+    assert!(offset_of!(ArrayUnsigned, m_size) == L::Array_m_size);
+    assert!(offset_of!(ArrayUnsigned, m_parent) == L::Array_m_parent);
+    assert!(offset_of!(ArrayUnsigned, m_ndx_in_parent) == L::Array_m_ndx_in_parent);
+    assert!(offset_of!(ArrayUnsigned, m_missing_parent_update) == L::Array_m_missing_parent_update);
+    assert!(offset_of!(ArrayUnsigned, m_width) == L::ArrayUnsigned_m_width);
+    assert!(offset_of!(ArrayUnsigned, m_ubound) == L::ArrayUnsigned_m_ubound);
+};
+
+/// An `ArrayUnsigned` in a C++ object. It makes the same promises as an
+/// [`ArrayCell`](crate::abi::array::ArrayCell): it is valid, its parent is null or alive, and its
+/// node is alive if it is attached. The methods panic if it is not attached or an index is out of
+/// range.
+#[repr(transparent)]
+pub(crate) struct UnsignedCell(UnsafeCell<ArrayUnsigned>);
+
+impl UnsignedCell {
+    /// `ArrayUnsigned(alloc)`
+    ///
+    /// # Safety
+    /// `alloc` must be a valid allocator that outlives the array.
+    pub(crate) unsafe fn new(vptr: *const u8, alloc: *const u8) -> Self {
+        UnsignedCell(UnsafeCell::new(ArrayUnsigned {
+            vptr,
+            m_data: ptr::null_mut(),
+            m_ref: 0,
+            m_alloc: alloc,
+            m_size: 0,
+            m_parent: ptr::null_mut(),
+            m_ndx_in_parent: 0,
+            m_missing_parent_update: false,
+            m_width: 0,
+            m_ubound: 0,
+        }))
+    }
+
+    fn raw(&self) -> *mut u8 {
+        self.0.get().cast()
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    ///
+    /// # Safety
+    /// As for [`ArrayPtr::set_parent`].
+    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
+        // SAFETY: same contract.
+        unsafe { ArrayPtr(self.raw()).set_parent(parent, ndx_in_parent) }
+    }
+
+    /// `init_from_ref(ref)`
+    ///
+    /// # Safety
+    /// `ref` must be that of a node of this class in the allocator of the array.
+    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
+        // SAFETY: same contract.
+        unsafe { init_from_ref(self.raw(), r#ref) }
+    }
+
+    /// `create(len, max)`: attaches the array to a new node, for values up to `max`.
+    pub(crate) fn create(&self, len: usize, max: u64) {
+        // SAFETY: the array is valid.
+        unsafe { create(self.raw(), len, max) } // Throws
+    }
+
+    pub(crate) fn detach(&self) {
+        // SAFETY: the array is valid.
+        unsafe { ArrayPtr(self.raw()).detach() }
+    }
+
+    pub(crate) fn is_attached(&self) -> bool {
+        // SAFETY: the array is valid.
+        unsafe { ArrayPtr(self.raw()).is_attached() }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is valid.
+        unsafe { ArrayPtr(self.raw()).size() }
+    }
+
+    /// `get_ref()`
+    pub(crate) fn node_ref(&self) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is valid.
+        unsafe { ArrayPtr(self.raw()).r#ref() }
+    }
+
+    pub(crate) fn get(&self, ndx: usize) -> u64 {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { get(self.raw(), ndx) }
+    }
+
+    pub(crate) fn set(&self, ndx: usize, value: u64) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { set(self.raw(), ndx, value) } // Throws
+    }
+
+    pub(crate) fn insert(&self, ndx: usize, value: u64) {
+        assert!(ndx <= self.len());
+        // SAFETY: the array is attached and has the elements before this one.
+        unsafe { insert(self.raw(), ndx, value) } // Throws
+    }
+
+    /// `add(value)`
+    pub(crate) fn push(&self, value: u64) {
+        self.insert(self.len(), value) // Throws
+    }
+
+    /// `erase(ndx)`
+    pub(crate) fn remove(&self, ndx: usize) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { erase(self.raw(), ndx) } // Throws
+    }
+
+    pub(crate) fn truncate(&self, len: usize) {
+        assert!(len <= self.len());
+        // SAFETY: the array is attached and has this many elements.
+        unsafe { truncate(self.raw(), len) } // Throws
+    }
+
+    /// The index of the first element above `value`. The array must be sorted.
+    pub(crate) fn upper_bound(&self, value: u64) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { upper_bound(self.raw(), value) }
+    }
+
+    /// `adjust(begin, size(), diff)`: adds `diff` to each element from `begin` on.
+    pub(crate) fn adjust_from(&self, begin: usize, diff: i64) {
+        for ndx in begin..self.len() {
+            self.set(ndx, self.get(ndx).wrapping_add_signed(diff)); // Throws
         }
     }
 }

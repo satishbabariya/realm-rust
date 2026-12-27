@@ -4,6 +4,7 @@
 //! `CollectionColumnAggregate<Mixed, Op>`), and
 //! `Columns<StringData>::fulltext`.
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
 use crate::abi::array::ArrayPtr;
@@ -885,7 +886,7 @@ pub(crate) unsafe fn with_mixed_list<R>(alloc: *const u8, r: usize, f: impl FnOn
     let tp = t.0.as_mut_ptr();
     bptree_mixed_c1(tp, alloc);
     let _g = MixedTreeGuard(tp);
-    bptree_init_from_ref(tp, r);
+    bptree_init_from_ref(TreeRef::from_ptr(tp), r);
     f(tp)
 }
 #[inline]

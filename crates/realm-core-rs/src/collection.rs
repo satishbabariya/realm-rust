@@ -15,6 +15,7 @@
 
 pub use crate::types::Mixed;
 pub use crate::types::Mixed as MixedV;
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{stack_array, ArrayPtr};
@@ -24,7 +25,6 @@ use crate::table_view::throw_length_error;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::bplustree::{
     base_create as bptree_base_create, base_init_from_ref as bptree_base_init_from_ref,
-    node_get_context_flag,
 };
 use crate::collection_parent::ostream_path as ostream_insert_path;
 use crate::exceptions::out_of_bounds_c1 as out_of_bounds_ctor;
@@ -37,7 +37,6 @@ pub use crate::types::TableRef;
 use crate::array_string::{find_first as array_string_find_first, get as array_string_get};
 use crate::geospatial::table_get_column_key;
 use crate::obj::get_target_table as obj_get_target_table;
-use crate::bplustree::node_set_context_flag;
 use crate::table::objects::get_class_name as table_get_class_name;
 use crate::obj::get_any as obj_get_any;
 use crate::parser::driver::linkage::string_m_assign as std_string_assign;
@@ -339,8 +338,7 @@ unsafe extern "C-unwind" fn virtual2real_cb(obj: *mut u8, node: *mut u8, offset:
 /// `size_t _impl::virtual2real(const BPlusTree<ObjKey>*, size_t) noexcept`
 #[export_name = "_ZN5realm5_impl12virtual2realEPKNS_9BPlusTreeINS_6ObjKeyEEEm"]
 pub unsafe extern "C-unwind" fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
-    let root = *fld::<*const u8>(tree, L::BPlusTreeBase_m_root);
-    if node_get_context_flag(root.cast_mut()) {
+    if TreeRef::from_ptr(tree.cast_mut()).context_flag() {
         let mut cap = V2R { adjust: 0, ndx };
         traverse(tree, (&mut cap as *mut V2R).cast(), virtual2real_cb);
         return ndx.wrapping_sub(cap.adjust);
@@ -387,8 +385,8 @@ unsafe extern "C-unwind" fn update_unresolved_cb(vec: *mut u8, node: *mut u8, of
 pub unsafe extern "C-unwind" fn update_unresolved(vec: *mut u8, tree: *const u8) {
     *fld::<*mut u8>(vec, L::StdVector_finish) = vbegin(vec);
     if !tree.is_null() {
-        let root = *fld::<*const u8>(tree, L::BPlusTreeBase_m_root);
-        if !root.is_null() && node_get_context_flag(root.cast_mut()) {
+        let attached_tree = TreeRef::from_ptr(tree.cast_mut());
+        if attached_tree.is_attached() && attached_tree.context_flag() {
             traverse(tree, vec, update_unresolved_cb);
         }
     }
@@ -417,7 +415,7 @@ pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
             return;
         }
     }
-    node_set_context_flag(*fld::<*mut u8>(tree, L::BPlusTreeBase_m_root), 0);
+    TreeRef::from_ptr(tree).set_context_flag(false);
 }
 
 /// `size_t _impl::get_collection_size_from_ref(ref_type, Allocator&)`
@@ -476,7 +474,7 @@ impl<const N: usize> LocalTree<N> {
         *fld::<usize>(t, L::BPlusTreeBase_m_ndx_in_parent) = ndx;
         let r = parent.get_as_ref(ndx);
         if r != 0 {
-            bptree_base_init_from_ref(t, r);
+            bptree_base_init_from_ref(TreeRef::from_ptr(t), r);
         }
     }
     unsafe fn size(&mut self) -> usize {
@@ -620,7 +618,7 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usi
             return;
         }
         local_tree!(list, BTM_WORDS, realm_rs_bpt_mixed_c1, realm_rs_bpt_mixed_d1, alloc);
-        bptree_base_init_from_ref(list.ptr(), r);
+        bptree_base_init_from_ref(TreeRef::from_ptr(list.ptr()), r);
         let sz = list.size();
         if sz != 0 {
             let mut start = 0usize;
@@ -678,7 +676,7 @@ pub unsafe extern "C-unwind" fn do_init_from_parent(tree: *mut u8, r: usize, all
     // GCC leaves the upper bits of narrow argument registers undefined.
     let allow_create: bool = allow_create as u8 != 0;
     if r != 0 {
-        bptree_base_init_from_ref(tree, r);
+        bptree_base_init_from_ref(TreeRef::from_ptr(tree), r);
     } else {
         if !allow_create {
             // tree->detach(): m_root = nullptr
@@ -690,7 +688,7 @@ pub unsafe extern "C-unwind" fn do_init_from_parent(tree: *mut u8, r: usize, all
             return L::UpdateStatus_Detached;
         }
         // The ref in the column was NULL, create the tree in place.
-        bptree_base_create(tree);
+        bptree_base_create(TreeRef::from_ptr(tree));
         if (*fld::<*mut u8>(tree, L::BPlusTreeBase_m_root)).is_null() {
             assert_failed(252, b"Assertion failed: tree->is_attached()\0");
         }

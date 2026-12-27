@@ -529,6 +529,60 @@ impl ArrayCell {
         (ndx != usize::MAX).then_some(ndx)
     }
 
+    /// `create(type, context_flag, length, value)`: attaches the array to a new node.
+    pub(crate) fn create(&self, r#type: i32, context_flag: bool, length: usize, value: i64) {
+        // SAFETY: the array is valid.
+        unsafe { self.as_ptr().create_sized(r#type, context_flag, length, value) } // Throws
+    }
+
+    /// `init_from_mem(mem)`
+    ///
+    /// # Safety
+    /// `mem` must be a node in the allocator of the array.
+    pub(crate) unsafe fn init_from_mem(&self, mem: MemRef) {
+        // SAFETY: same contract.
+        unsafe { self.as_ptr().init_from_mem(mem) }
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    ///
+    /// # Safety
+    /// `parent` must be null, or an `ArrayParent` that outlives the use of it by the array, with
+    /// the ref of the array at `ndx_in_parent`.
+    pub(crate) unsafe fn set_parent(&self, parent: *mut u8, ndx_in_parent: usize) {
+        // SAFETY: same contract.
+        unsafe { self.as_ptr().set_parent(parent, ndx_in_parent) }
+    }
+
+    /// `destroy()`: frees the node, but none below it.
+    ///
+    /// # Safety
+    /// Nothing may use the node after this.
+    pub(crate) unsafe fn destroy(&self) {
+        // SAFETY: same contract.
+        unsafe { self.as_ptr().destroy() }
+    }
+
+    /// `truncate(len)`
+    pub(crate) fn truncate(&self, len: usize) {
+        assert!(self.is_attached() && len <= self.len());
+        // SAFETY: the array is attached and has this many elements.
+        unsafe { self.as_ptr().truncate(len) } // Throws
+    }
+
+    /// `get_context_flag()`. The array must be attached.
+    pub(crate) fn context_flag(&self) -> bool {
+        assert!(self.is_attached());
+        self.array().m_context_flag
+    }
+
+    /// `set_context_flag(value)`. The array must be attached.
+    pub(crate) fn set_context_flag(&self, value: bool) {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { self.as_ptr().set_context_flag(value) } // Throws
+    }
+
     /// `update_parent()`: gives the parent the ref of this array, which must be attached.
     pub(crate) fn update_parent(&self) {
         assert!(self.is_attached());
@@ -613,7 +667,12 @@ impl OwnedNode {
     /// `parent.add(ref)`: the array then owns the node.
     pub(crate) fn push_to(self, parent: &ArrayCell) {
         parent.push(self.r#ref as i64); // Throws
-        core::mem::forget(self);
+        self.release();
+    }
+
+    /// Something else owns the node now.
+    pub(crate) fn release(self) {
+        core::mem::forget(self)
     }
 }
 

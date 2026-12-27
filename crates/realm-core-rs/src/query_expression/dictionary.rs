@@ -1,5 +1,6 @@
 //! `Columns<Dictionary>`, `DictionarySize` and `ColumnDictionaryKeys`.
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::columns::*;
 use super::*;
@@ -604,7 +605,7 @@ pub unsafe extern "C-unwind" fn dictionary_keys_evaluate(this: *mut u8, index: *
             let keys = kt.0.as_mut_ptr();
             bptree_string_c1(keys, alloc);
             let _kg = StringTreeGuard(keys);
-            bptree_init_from_ref(keys, ArrayPtr(top).get_as_ref(0));
+            bptree_init_from_ref(TreeRef::from_ptr(keys), ArrayPtr(top).get_as_ref(0));
             set_all_keys(keys, dest);
         }
     } else {

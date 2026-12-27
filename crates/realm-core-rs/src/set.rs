@@ -35,11 +35,10 @@ use crate::table::objects::{
 use crate::table_ref::{table_ref_arrow, table_ref_deref};
 pub(crate) use crate::to_json::mixed_to_json;
 pub use crate::types::TableRef;
-use crate::bplustree::node_set_context_flag as set_context_flag;
+use crate::bplustree::{NodeFn, TreeRef};
 use crate::collection::out_of_bounds;
 use crate::table::columns::get_opposite_table_key as table_get_opposite_table_key;
 use crate::array_mixed::get as array_mixed_get;
-use crate::bplustree::base_bptree_insert as bptree_insert;
 use crate::mixed::compare as mixed_compare;
 use crate::bpt::array_typed_link_get;
 use crate::group::validate as group_validate;
@@ -140,10 +139,6 @@ pub(crate) unsafe fn m_tree(this: *const u8) -> *mut u8 {
 pub(crate) unsafe fn tree_size(tree: *const u8) -> usize {
     rd(tree, L::BPlusTreeBase_m_size)
 }
-unsafe fn tree_add_size(tree: *mut u8, d: isize) {
-    let s: usize = rd(tree, L::BPlusTreeBase_m_size);
-    wr(tree, L::BPlusTreeBase_m_size, s.wrapping_add(d as usize));
-}
 unsafe fn col_key(this: *const u8) -> u64 {
     rd(this, L::SetImpl_m_col_key)
 }
@@ -204,8 +199,7 @@ unsafe fn tree_swap(tree: *mut u8, a: usize, b: usize) {
 /// header's lambda (which holds a copy of `value`), then `m_size++`.
 unsafe fn tree_insert<T: Copy>(tree: *mut u8, n: usize, value: T, fun: InsertFun) {
     let mut lambda = value;
-    bptree_insert(tree, n, FunctionRef { obj: (&raw mut lambda).cast(), call: fun as *const u8 });
-    tree_add_size(tree, 1);
+    TreeRef::from_ptr(tree).insert_with(n, NodeFn::from_raw((&raw mut lambda).cast(), fun as *const u8));
 }
 
 /// `BPlusTree<T>::get(n)`: the cached leaf if `n` is inside it, otherwise
@@ -308,7 +302,7 @@ pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, targ
     let tree = m_tree(this);
     tree_insert(tree, ndx, target_key, insert_fun_objkey);
     if target_key < -1 {
-        set_context_flag(rd(tree, L::BPlusTreeBase_m_root), 1);
+        TreeRef::from_ptr(tree).set_context_flag(true);
     }
 }
 
@@ -339,7 +333,7 @@ pub unsafe extern "C-unwind" fn objkey_do_clear(this: *mut u8) {
         ndx -= 1;
         objkey_do_erase(this, ndx);
     }
-    set_context_flag(rd(m_tree(this), L::BPlusTreeBase_m_root), 0);
+    TreeRef::from_ptr(m_tree(this)).set_context_flag(false);
 }
 
 /// `void Set<ObjKey>::migrate()` (empty)

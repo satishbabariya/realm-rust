@@ -6833,3 +6833,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   updated before the copy throws. `get_opposite_table_key` returns a key that no table has, without the read.
 - **`ensure_graveyard` relies on capacity.** For an old file it extends the top array to 13 elements and then
   sets number 13, which is one past the end. That write uses the unchecked setter, to give the same bytes.
+- **B+ trees have two typed pointers,** `TreeRef` (a `BPlusTreeBase*`) and `NodeRef` (a `BPlusTreeNode*`) in
+  `bplustree.rs`. Their promises make the methods safe. The vtables are structs of function pointers, so a virtual
+  call needs no transmute. `NodeFn` is the `FunctionRef` that the trees take, and can be made from a closure.
+  `construct_tree_base` is the one copy of the constructor code that comes before the leaf array.

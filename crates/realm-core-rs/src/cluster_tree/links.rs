@@ -10,6 +10,7 @@
 //! vectors' heap blocks are mirrored exactly (`reserve(size)` for `get_all`,
 //! `{x}` for one element, doubling growth for `push_back`).
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
 use crate::abi::array::stack_array;
@@ -280,7 +281,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                         alloc,
                     );
                     let _td = Dtor { p: links, d: bptree_objkey_d1 };
-                    bptree_init_from_ref(links, r);
+                    bptree_init_from_ref(TreeRef::from_ptr(links), r);
                     if bptree_size(links) > 0 {
                         let mut all = CxxVec::<8>::new();
                         all.reserve_empty(bptree_size(links));
@@ -298,7 +299,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                         alloc,
                     );
                     let _td = Dtor { p: links, d: bptree_objlink_d1 };
-                    bptree_init_from_ref(links, r);
+                    bptree_init_from_ref(TreeRef::from_ptr(links), r);
                     if bptree_size(links) > 0 {
                         let mut all = CxxVec::<16>::new();
                         all.reserve_empty(bptree_size(links));
@@ -311,7 +312,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                     let mix_arr = tb.as_mut_ptr().cast::<u8>();
                     realm_rs_bpt_mixed_c1(mix_arr, alloc);
                     let _td = Dtor { p: mix_arr, d: realm_rs_bpt_mixed_d1 };
-                    bptree_init_from_ref(mix_arr, r);
+                    bptree_init_from_ref(TreeRef::from_ptr(mix_arr), r);
                     let msz = bptree_size(mix_arr);
                     let mut links = CxxVec::<16>::new();
                     for j in 0..msz {
@@ -342,7 +343,7 @@ unsafe fn remove_link_from_column(ctx: &Ctx, cluster: *const u8, col_key: i64) {
                 // BPlusTreeBase::init_from_parent (inline)
                 let r2 = parent_get_child_ref(top_p.0.add(PARENT_BASE), 1);
                 if r2 != 0 {
-                    bptree_init_from_ref(dvals, r2);
+                    bptree_init_from_ref(TreeRef::from_ptr(dvals), r2);
                 }
                 bptree_traverse(dvals, (&raw mut links).cast(), for_all_mixed_cb as *const ());
                 if links.len() > 0 {
