@@ -1,6 +1,10 @@
 //! `Results` construction, copy, move and destruction, the optional mutex,
 //! and the inline `TableView` / `DescriptorOrdering` members they use.
 
+// Not converted yet: opts out of the parent's unsafe lint denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::*;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};

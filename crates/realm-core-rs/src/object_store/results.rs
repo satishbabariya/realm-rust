@@ -20,6 +20,9 @@
 //! templates), `results/ops.rs` (sort, distinct, filter, snapshot, freeze,
 //! notifications) and `results/aggregate.rs`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub(crate) mod access;
 pub(crate) mod aggregate;
 pub(crate) mod core_impl;
@@ -95,35 +98,83 @@ const ITERATOR_SIZE: usize = 0x150;
 /// `Table::Iterator`'s `Cluster` leaf, destroyed before the iterator is freed.
 const ITERATOR_LEAF: usize = 0x10;
 
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn mode(r: *const u8) -> u32 {
-    rd(r, R_MODE)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_MODE)
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn set_mode(r: *mut u8, m: u32) {
-    *f::<u32>(r, R_MODE) = m;
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        *f::<u32>(r, R_MODE) = m;
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn policy(r: *const u8) -> u32 {
-    rd(r, R_POLICY)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_POLICY)
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn realm(r: *const u8) -> *mut u8 {
-    rd(r, R_REALM)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_REALM)
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn collection(r: *const u8) -> *mut u8 {
-    rd(r, R_COLLECTION)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_COLLECTION)
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn table_ref(r: *const u8) -> TableRefRepr {
-    rd(r, R_TABLE)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_TABLE)
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn has_list_indices(r: *const u8) -> bool {
-    rd::<u8>(r, R_LIST_INDICES_ENGAGED) != 0
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd::<u8>(r, R_LIST_INDICES_ENGAGED) != 0
+    }
 }
+/// # Safety
+///
+/// `r` points to a live `Results`.
 #[inline]
 pub(crate) unsafe fn notifier(r: *const u8) -> *mut u8 {
-    rd(r, R_NOTIFIER)
+    // SAFETY: the caller guarantees `r`.
+    unsafe {
+        rd(r, R_NOTIFIER)
+    }
 }

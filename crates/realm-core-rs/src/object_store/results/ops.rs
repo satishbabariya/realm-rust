@@ -4,6 +4,10 @@
 //! `prepare_async`, `add_notification_callback`, `import_copy_into_realm`
 //! and `freeze`, plus the key path parser behind `sort`/`distinct` by name.
 
+// Not converted yet: opts out of the parent's unsafe lint denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::table::Table;
 use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read, results_validate_write};
 use super::*;

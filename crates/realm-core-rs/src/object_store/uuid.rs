@@ -16,6 +16,9 @@
 //! - The distribution takes libstdc++'s Lemire path for a 32-bit engine: the
 //!   byte is `(x * 256) >> 32`, and the rejection threshold `-256 % 256` is 0.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -159,6 +162,7 @@ fn seed_seq_generate(v: &[u32], out: &mut [u32]) {
 struct RandomDevice(*mut u8);
 impl Drop for RandomDevice {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the `random_device` `_M_init` set up.
         unsafe { random_device_fini(self.0) }
     }
 }
@@ -167,45 +171,56 @@ impl Drop for RandomDevice {
 struct SeedVec(*mut u32);
 impl Drop for SeedVec {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is the one SEED_WORDS * 4 byte reservation.
         unsafe { operator_delete(self.0 as *mut u8, SEED_WORDS * 4) }
     }
 }
 
 /// `create_and_seed_engine<std::mt19937>()`, written straight into `engine`.
+///
+/// # Safety
+///
+/// `engine` is writable storage for an `Mt`.
 unsafe fn create_and_seed_engine(engine: *mut Mt) {
-    // `std::random_device rd;` = `_M_init(std::string("default"))`. The token
-    // fits the SSO buffer, so the temporary never allocates.
-    let mut token = [0u64; 4];
-    let t = token.as_mut_ptr() as *mut u8;
-    crate::unicode::std_string_from_bytes(t, b"default");
-    let mut raw = [0u64; 625];
-    random_device_init(raw.as_mut_ptr() as *mut u8, t);
-    // Built in place and never moved: `_M_init` may keep pointers into it.
-    let rdp = raw.as_mut_ptr() as *mut u8;
-    let rd = RandomDevice(rdp);
+    // SAFETY: the caller guarantees `engine`; the `random_device` is built in place and never moved.
+    unsafe {
+        // `std::random_device rd;` = `_M_init(std::string("default"))`. The token
+        // fits the SSO buffer, so the temporary never allocates.
+        let mut token = [0u64; 4];
+        let t = token.as_mut_ptr() as *mut u8;
+        crate::unicode::std_string_from_bytes(t, b"default");
+        let mut raw = [0u64; 625];
+        random_device_init(raw.as_mut_ptr() as *mut u8, t);
+        // Built in place and never moved: `_M_init` may keep pointers into it.
+        let rdp = raw.as_mut_ptr() as *mut u8;
+        let rd = RandomDevice(rdp);
 
-    let mut state = [0u32; SEED_WORDS];
-    for w in state.iter_mut() {
-        *w = random_device_getval(rdp);
+        let mut state = [0u32; SEED_WORDS];
+        for w in state.iter_mut() {
+            *w = random_device_getval(rdp);
+        }
+
+        // `std::seed_seq seeds(begin(state), end(state));`
+        let seeds = SeedVec(operator_new(SEED_WORDS * 4) as *mut u32);
+        core::ptr::copy_nonoverlapping(state.as_ptr(), seeds.0, SEED_WORDS);
+
+        // `T engine; engine.seed(seeds);` then NRVO into the static.
+        (*engine).seed(core::slice::from_raw_parts(seeds.0, SEED_WORDS));
+        drop(seeds);
+        drop(rd);
     }
-
-    // `std::seed_seq seeds(begin(state), end(state));`
-    let seeds = SeedVec(operator_new(SEED_WORDS * 4) as *mut u32);
-    core::ptr::copy_nonoverlapping(state.as_ptr(), seeds.0, SEED_WORDS);
-
-    // `T engine; engine.seed(seeds);` then NRVO into the static.
-    (*engine).seed(core::slice::from_raw_parts(seeds.0, SEED_WORDS));
-    drop(seeds);
-    drop(rd);
 }
 
 #[repr(C, align(8))]
 struct Engine(UnsafeCell<core::mem::MaybeUninit<Mt>>);
+// SAFETY: written only under the `GUARD` static-init guard; afterwards
+// used as the oracle uses its function-local engine.
 unsafe impl Sync for Engine {}
 static ENGINE: Engine = Engine(UnsafeCell::new(core::mem::MaybeUninit::uninit()));
 
 #[repr(C)]
 struct Guard(UnsafeCell<u64>);
+// SAFETY: accessed only through the `__cxa_guard_*` protocol.
 unsafe impl Sync for Guard {}
 static GUARD: Guard = Guard(UnsafeCell::new(0));
 
@@ -213,44 +228,52 @@ static GUARD: Guard = Guard(UnsafeCell::new(0));
 struct GuardAbort(*mut u64);
 impl Drop for GuardAbort {
     fn drop(&mut self) {
+        // SAFETY: the guard was acquired and not released.
         unsafe { __cxa_guard_abort(self.0) }
     }
 }
 
 /// `std::string realm::util::uuid_string()`.
+///
+/// # Safety
+///
+/// `ret` is writable storage for a `std::string`. As in the oracle, concurrent calls share the engine unsynchronized after seeding.
 #[export_name = "_ZN5realm4util11uuid_stringB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn uuid_string(ret: *mut u8) -> *mut u8 {
-    let engine = ENGINE.0.get() as *mut Mt;
-    let g = GUARD.0.get();
-    if AtomicU8::from_ptr(g as *mut u8).load(Ordering::Acquire) == 0 && __cxa_guard_acquire(g) != 0 {
-        let abort = GuardAbort(g);
-        create_and_seed_engine(engine);
-        core::mem::forget(abort);
-        __cxa_guard_release(g);
-    }
-
-    let mut bytes = [0u8; 16];
-    for b in bytes.iter_mut() {
-        let x = (*engine).next();
-        // `_S_nd<uint64_t>(urng, 256)`: the threshold is 0, so no rejection.
-        *b = ((x.wrapping_mul(256)) >> 32) as u8;
-    }
-    // Version 4 UUID, IETF variant.
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut text = [0u8; 36];
-    let mut o = 0;
-    for (i, b) in bytes.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            text[o] = b'-';
-            o += 1;
+    // SAFETY: the static engine is seeded under its guard before use; the caller guarantees `ret`.
+    unsafe {
+        let engine = ENGINE.0.get() as *mut Mt;
+        let g = GUARD.0.get();
+        if AtomicU8::from_ptr(g as *mut u8).load(Ordering::Acquire) == 0 && __cxa_guard_acquire(g) != 0 {
+            let abort = GuardAbort(g);
+            create_and_seed_engine(engine);
+            core::mem::forget(abort);
+            __cxa_guard_release(g);
         }
-        text[o] = HEX[(b >> 4) as usize];
-        text[o + 1] = HEX[(b & 15) as usize];
-        o += 2;
+
+        let mut bytes = [0u8; 16];
+        for b in bytes.iter_mut() {
+            let x = (*engine).next();
+            // `_S_nd<uint64_t>(urng, 256)`: the threshold is 0, so no rejection.
+            *b = ((x.wrapping_mul(256)) >> 32) as u8;
+        }
+        // Version 4 UUID, IETF variant.
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut text = [0u8; 36];
+        let mut o = 0;
+        for (i, b) in bytes.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                text[o] = b'-';
+                o += 1;
+            }
+            text[o] = HEX[(b >> 4) as usize];
+            text[o + 1] = HEX[(b & 15) as usize];
+            o += 2;
+        }
+        crate::unicode::std_string_from_bytes(ret, &text);
+        ret
     }
-    crate::unicode::std_string_from_bytes(ret, &text);
-    ret
 }

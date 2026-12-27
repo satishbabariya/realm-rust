@@ -16,6 +16,9 @@
 //! a `UniqueFunction` is one owning pointer to a polymorphic callable whose
 //! vtable is `[D1, D0, call]`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::cxx::{operator_delete, operator_new};
 use crate::terminate::terminate;
 
@@ -186,89 +189,142 @@ realm_rs_sched_vt_sp_dummy:
 /// (the `UniqueFunction` is left to the caller), and the trivial
 /// `_M_dispose()` of their control blocks.
 #[no_mangle]
-pub unsafe extern "C" fn realm_rs_sched_nop(_this: *mut u8) {}
+pub extern "C" fn realm_rs_sched_nop(_this: *mut u8) {}
 /// `is_on_thread()` of the dummy and frozen schedulers.
 #[no_mangle]
-pub unsafe extern "C" fn realm_rs_sched_true(_this: *const u8) -> bool {
+pub extern "C" fn realm_rs_sched_true(_this: *const u8) -> bool {
     true
 }
 /// `can_invoke()` of the dummy and frozen schedulers.
 #[no_mangle]
-pub unsafe extern "C" fn realm_rs_sched_false(_this: *const u8) -> bool {
+pub extern "C" fn realm_rs_sched_false(_this: *const u8) -> bool {
     false
 }
+/// # Safety
+///
+/// `this` points to a heap object of that class, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_frozen_d0(this: *mut u8) {
-    operator_delete(this, FROZEN_SIZE);
+    // SAFETY: the caller guarantees `this`; FROZEN_SIZE is its size.
+    unsafe {
+        operator_delete(this, FROZEN_SIZE);
+    }
 }
+/// # Safety
+///
+/// `this` points to a heap object of that class, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_dummy_d0(this: *mut u8) {
-    operator_delete(this, DUMMY_SIZE);
+    // SAFETY: the caller guarantees `this`; DUMMY_SIZE is its size.
+    unsafe {
+        operator_delete(this, DUMMY_SIZE);
+    }
 }
 /// Deleting destructor and `_M_destroy()` of the frozen control block.
+///
+/// # Safety
+///
+/// `this` points to the frozen control block, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_sp_frozen_free(this: *mut u8) {
-    operator_delete(this, FROZEN_BLOCK);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, FROZEN_BLOCK);
+    }
 }
 /// Deleting destructor and `_M_destroy()` of the dummy control block.
+///
+/// # Safety
+///
+/// `this` points to the dummy control block, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_sp_dummy_free(this: *mut u8) {
-    operator_delete(this, DUMMY_BLOCK);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, DUMMY_BLOCK);
+    }
 }
 
 /// `_M_get_deleter(const type_info& ti)` of every control block here: the
 /// object for `_Sp_make_shared_tag` (by `_S_ti()` address, by name address,
 /// or, for a name not starting with '*', by `strcmp`).
+///
+/// # Safety
+///
+/// `this` points to a control block here; `ti` to a live `std::type_info`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_sp_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    let obj = this.add(SP_OBJECT);
-    if ti == &raw const SP_MAKE_SHARED_TAG_TI {
-        return obj;
-    }
-    let name = *(ti.add(8) as *const *const core::ffi::c_char);
-    let tag_name = &raw const SP_MAKE_SHARED_TAG_NAME;
-    if name == tag_name {
-        return obj;
-    }
-    if *name == b'*' as core::ffi::c_char {
-        return core::ptr::null_mut();
-    }
-    if strcmp(name, tag_name) == 0 {
-        obj
-    } else {
-        core::ptr::null_mut()
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        let obj = this.add(SP_OBJECT);
+        if ti == &raw const SP_MAKE_SHARED_TAG_TI {
+            return obj;
+        }
+        let name = *(ti.add(8) as *const *const core::ffi::c_char);
+        let tag_name = &raw const SP_MAKE_SHARED_TAG_NAME;
+        if name == tag_name {
+            return obj;
+        }
+        if *name == b'*' as core::ffi::c_char {
+            return core::ptr::null_mut();
+        }
+        if strcmp(name, tag_name) == 0 {
+            obj
+        } else {
+            core::ptr::null_mut()
+        }
     }
 }
 
 /// `DummyScheduler::is_same_as(other)`: `dynamic_cast<const DummyScheduler*>(other) != nullptr`.
+///
+/// # Safety
+///
+/// `other` is null or points to a live `Scheduler`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_dummy_is_same_as(_this: *const u8, other: *const u8) -> bool {
-    if other.is_null() {
-        return false;
+    // SAFETY: the caller guarantees `other`.
+    unsafe {
+        if other.is_null() {
+            return false;
+        }
+        !__dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_sched_ti_dummy, 0).is_null()
     }
-    !__dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_sched_ti_dummy, 0).is_null()
 }
 
 /// `FrozenScheduler::is_same_as(other)`: same class and `m_version ==`
 /// (`VersionID::operator==` compares `version` only).
+///
+/// # Safety
+///
+/// `this` points to a live `FrozenScheduler`; `other` is null or a live `Scheduler`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_sched_frozen_is_same_as(this: *const u8, other: *const u8) -> bool {
-    if other.is_null() {
-        return false;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        if other.is_null() {
+            return false;
+        }
+        let o = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_sched_ti_frozen, 0);
+        !o.is_null() && *(o.add(SCHED_FIELD) as *const u64) == *(this.add(SCHED_FIELD) as *const u64)
     }
-    let o = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_sched_ti_frozen, 0);
-    !o.is_null() && *(o.add(SCHED_FIELD) as *const u64) == *(this.add(SCHED_FIELD) as *const u64)
 }
 
 // ---- Scheduler ----
 
 #[export_name = "_ZN5realm4util9SchedulerD2Ev"]
-pub unsafe extern "C" fn scheduler_d2(_this: *mut u8) {}
+pub extern "C" fn scheduler_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm4util9SchedulerD1Ev"]
-pub unsafe extern "C" fn scheduler_d1(_this: *mut u8) {}
+pub extern "C" fn scheduler_d1(_this: *mut u8) {}
+/// # Safety
+///
+/// `this` points to a heap object of that class, not used again.
 #[export_name = "_ZN5realm4util9SchedulerD0Ev"]
 pub unsafe extern "C" fn scheduler_d0(this: *mut u8) {
-    operator_delete(this, DUMMY_SIZE);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, DUMMY_SIZE);
+    }
 }
 
 /// The anonymous-namespace `s_factory`, constant-initialized (no static
@@ -276,17 +332,31 @@ pub unsafe extern "C" fn scheduler_d0(this: *mut u8) {
 static mut S_FACTORY: Factory = scheduler_make_platform_default;
 
 /// `Scheduler::set_default_factory(std::shared_ptr<Scheduler> (*)())`
+///
+/// # Safety
+///
+/// No `make_default` call runs at the same time (the C++ static is unsynchronized too).
 #[export_name = "_ZN5realm4util9Scheduler19set_default_factoryEPFSt10shared_ptrIS1_EvE"]
 pub unsafe extern "C" fn scheduler_set_default_factory(f: Factory) {
-    S_FACTORY = f;
+    // SAFETY: the caller guarantees no concurrent access.
+    unsafe {
+        S_FACTORY = f;
+    }
 }
 
 /// `Scheduler::make_default()`: `s_factory()`.
+///
+/// # Safety
+///
+/// `out` is writable for a `shared_ptr<Scheduler>`; no `set_default_factory` call runs at the same time.
 #[export_name = "_ZN5realm4util9Scheduler12make_defaultEv"]
 pub unsafe extern "C-unwind" fn scheduler_make_default(out: *mut SpWords) -> *mut SpWords {
-    let f = S_FACTORY;
-    f(out);
-    out
+    // SAFETY: the caller guarantees both; the factory has the `Factory` contract.
+    unsafe {
+        let f = S_FACTORY;
+        f(out);
+        out
+    }
 }
 
 const SCHEDULER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/util/scheduler.cpp\0");
@@ -294,109 +364,184 @@ const SCHEDULER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object-store/u
 /// `Scheduler::make_platform_default()`: no built-in scheduler on this
 /// platform, so `REALM_TERMINATE`.
 #[export_name = "_ZN5realm4util9Scheduler21make_platform_defaultEv"]
-pub unsafe extern "C-unwind" fn scheduler_make_platform_default(_out: *mut SpWords) -> *mut SpWords {
+pub extern "C-unwind" fn scheduler_make_platform_default(_out: *mut SpWords) -> *mut SpWords {
     let mut empty: [usize; 2] = [0, 0];
-    terminate(
+    // SAFETY: the message and file name are NUL-terminated; `empty` is an
+    // empty argument list.
+    unsafe { terminate(
         b"No built-in scheduler implementation for this platform. Register your own with Scheduler::set_default_factory()\0"
             .as_ptr(),
         SCHEDULER_CPP.as_ptr(),
         142,
         &mut empty,
-    )
+    ) }
 }
 
 /// `std::make_shared` of a scheduler: the block with the counts at 1, the
 /// control-block vptr and the object's vptr; returns the block.
+///
+/// # Safety
+///
+/// `out` is writable; `size` covers the block; both vtables are live.
 unsafe fn make_block(out: *mut SpWords, size: usize, sp_vtable: *const [*const u8; 7], vtable: *const [*const u8; 8]) -> *mut u8 {
-    let cb = operator_new(size);
-    *(cb as *mut *const u8) = (sp_vtable as *const *const u8).add(2) as *const u8;
-    *(cb.add(8) as *mut [u32; 2]) = [1, 1];
-    *(cb.add(SP_OBJECT) as *mut *const u8) = (vtable as *const *const u8).add(2) as *const u8;
-    *out = [cb.add(SP_OBJECT), cb];
-    cb
+    // SAFETY: the caller guarantees the arguments; `cb` is a fresh `size`-byte block.
+    unsafe {
+        let cb = operator_new(size);
+        *(cb as *mut *const u8) = (sp_vtable as *const *const u8).add(2) as *const u8;
+        *(cb.add(8) as *mut [u32; 2]) = [1, 1];
+        *(cb.add(SP_OBJECT) as *mut *const u8) = (vtable as *const *const u8).add(2) as *const u8;
+        *out = [cb.add(SP_OBJECT), cb];
+        cb
+    }
 }
 
 /// `Scheduler::make_generic()`: `make_shared<GenericScheduler>()`; the
 /// thread id is read after the vptrs are stored.
+///
+/// # Safety
+///
+/// `out` is writable for a `shared_ptr<Scheduler>`.
 #[export_name = "_ZN5realm4util9Scheduler12make_genericEv"]
 pub unsafe extern "C-unwind" fn scheduler_make_generic(out: *mut SpWords) -> *mut SpWords {
-    let cb = operator_new(GENERIC_BLOCK);
-    *(cb.add(8) as *mut [u32; 2]) = [1, 1];
-    *(cb as *mut *const u8) = (&raw const VT_SP_GENERIC as *const *const u8).add(2) as *const u8;
-    *(cb.add(SP_OBJECT) as *mut *const u8) = (&raw const VT_GENERIC as *const *const u8).add(2) as *const u8;
-    *(cb.add(SP_OBJECT + SCHED_FIELD) as *mut u64) = pthread_self();
-    *out = [cb.add(SP_OBJECT), cb];
-    out
+    // SAFETY: the caller guarantees `out`; `cb` is a fresh GENERIC_BLOCK block.
+    unsafe {
+        let cb = operator_new(GENERIC_BLOCK);
+        *(cb.add(8) as *mut [u32; 2]) = [1, 1];
+        *(cb as *mut *const u8) = (&raw const VT_SP_GENERIC as *const *const u8).add(2) as *const u8;
+        *(cb.add(SP_OBJECT) as *mut *const u8) = (&raw const VT_GENERIC as *const *const u8).add(2) as *const u8;
+        *(cb.add(SP_OBJECT + SCHED_FIELD) as *mut u64) = pthread_self();
+        *out = [cb.add(SP_OBJECT), cb];
+        out
+    }
 }
 
 /// `Scheduler::make_frozen(VersionID)`: `make_shared<FrozenScheduler>(version)`.
+///
+/// # Safety
+///
+/// `out` is writable for a `shared_ptr<Scheduler>`.
 #[export_name = "_ZN5realm4util9Scheduler11make_frozenENS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn scheduler_make_frozen(out: *mut SpWords, version: u64, index: u64) -> *mut SpWords {
-    let cb = make_block(out, FROZEN_BLOCK, &raw const realm_rs_sched_vt_sp_frozen, &raw const realm_rs_sched_vt_frozen);
-    *(cb.add(SP_OBJECT + SCHED_FIELD) as *mut VersionWords) = VersionWords(version, index);
-    out
+    // SAFETY: the caller guarantees `out`; the block holds a `FrozenScheduler`.
+    unsafe {
+        let cb = make_block(out, FROZEN_BLOCK, &raw const realm_rs_sched_vt_sp_frozen, &raw const realm_rs_sched_vt_frozen);
+        *(cb.add(SP_OBJECT + SCHED_FIELD) as *mut VersionWords) = VersionWords(version, index);
+        out
+    }
 }
 
 /// `Scheduler::make_dummy()`: `make_shared<DummyScheduler>()`.
+///
+/// # Safety
+///
+/// `out` is writable for a `shared_ptr<Scheduler>`.
 #[export_name = "_ZN5realm4util9Scheduler10make_dummyEv"]
 pub unsafe extern "C-unwind" fn scheduler_make_dummy(out: *mut SpWords) -> *mut SpWords {
-    make_block(out, DUMMY_BLOCK, &raw const realm_rs_sched_vt_sp_dummy, &raw const realm_rs_sched_vt_dummy);
-    out
+    // SAFETY: the caller guarantees `out`.
+    unsafe {
+        make_block(out, DUMMY_BLOCK, &raw const realm_rs_sched_vt_sp_dummy, &raw const realm_rs_sched_vt_dummy);
+        out
+    }
 }
 
 // ---- GenericScheduler (header-inline, first instantiated here) ----
 
 #[export_name = "_ZN5realm4util16GenericSchedulerD2Ev"]
-pub unsafe extern "C" fn generic_scheduler_d2(_this: *mut u8) {}
+pub extern "C" fn generic_scheduler_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm4util16GenericSchedulerD1Ev"]
-pub unsafe extern "C" fn generic_scheduler_d1(_this: *mut u8) {}
+pub extern "C" fn generic_scheduler_d1(_this: *mut u8) {}
+/// # Safety
+///
+/// `this` points to a heap object of that class, not used again.
 #[export_name = "_ZN5realm4util16GenericSchedulerD0Ev"]
 pub unsafe extern "C" fn generic_scheduler_d0(this: *mut u8) {
-    operator_delete(this, GENERIC_SIZE);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, GENERIC_SIZE);
+    }
 }
 #[export_name = "_ZN5realm4util16GenericScheduler6invokeEONS0_14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C" fn generic_scheduler_invoke(_this: *mut u8, _f: *mut u8) {}
+pub extern "C" fn generic_scheduler_invoke(_this: *mut u8, _f: *mut u8) {}
 #[export_name = "_ZNK5realm4util16GenericScheduler10can_invokeEv"]
-pub unsafe extern "C" fn generic_scheduler_can_invoke(_this: *const u8) -> bool {
+pub extern "C" fn generic_scheduler_can_invoke(_this: *const u8) -> bool {
     false
 }
 /// `m_id == std::this_thread::get_id()`
+///
+/// # Safety
+///
+/// `this` points to a live `GenericScheduler`.
 #[export_name = "_ZNK5realm4util16GenericScheduler12is_on_threadEv"]
 pub unsafe extern "C" fn generic_scheduler_is_on_thread(this: *const u8) -> bool {
-    pthread_self() == *(this.add(SCHED_FIELD) as *const u64)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        pthread_self() == *(this.add(SCHED_FIELD) as *const u64)
+    }
 }
 /// `auto o = dynamic_cast<const GenericScheduler*>(other); return o && o->m_id == m_id;`
+///
+/// # Safety
+///
+/// `this` points to a live `GenericScheduler`; `other` is null or a live `Scheduler`.
 #[export_name = "_ZNK5realm4util16GenericScheduler10is_same_asEPKNS0_9SchedulerE"]
 pub unsafe extern "C" fn generic_scheduler_is_same_as(this: *const u8, other: *const u8) -> bool {
-    if other.is_null() {
-        return false;
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        if other.is_null() {
+            return false;
+        }
+        let o = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const TI_GENERIC, 0);
+        !o.is_null() && *(o.add(SCHED_FIELD) as *const u64) == *(this.add(SCHED_FIELD) as *const u64)
     }
-    let o = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const TI_GENERIC, 0);
-    !o.is_null() && *(o.add(SCHED_FIELD) as *const u64) == *(this.add(SCHED_FIELD) as *const u64)
 }
 
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EED2Ev"]
-pub unsafe extern "C" fn sp_generic_d2(_this: *mut u8) {}
+pub extern "C" fn sp_generic_d2(_this: *mut u8) {}
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EED1Ev"]
-pub unsafe extern "C" fn sp_generic_d1(_this: *mut u8) {}
+pub extern "C" fn sp_generic_d1(_this: *mut u8) {}
+/// # Safety
+///
+/// `this` points to the heap control block, not used again.
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EED0Ev"]
 pub unsafe extern "C" fn sp_generic_d0(this: *mut u8) {
-    operator_delete(this, GENERIC_BLOCK);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, GENERIC_BLOCK);
+    }
 }
 /// `_M_dispose()`: the object's virtual destructor (slot 0).
+///
+/// # Safety
+///
+/// `this` points to a live control block whose object is live.
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_disposeEv"]
 pub unsafe extern "C-unwind" fn sp_generic_dispose(this: *mut u8) {
-    let obj = this.add(SP_OBJECT);
-    let vt = *(obj as *const *const unsafe extern "C-unwind" fn(*mut u8));
-    (*vt)(obj)
+    // SAFETY: the caller guarantees `this`; slot 0 is the destructor.
+    unsafe {
+        let obj = this.add(SP_OBJECT);
+        let vt = *(obj as *const *const unsafe extern "C-unwind" fn(*mut u8));
+        (*vt)(obj)
+    }
 }
+/// # Safety
+///
+/// `this` points to the heap control block, not used again.
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EE10_M_destroyEv"]
 pub unsafe extern "C" fn sp_generic_destroy(this: *mut u8) {
-    operator_delete(this, GENERIC_BLOCK);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        operator_delete(this, GENERIC_BLOCK);
+    }
 }
+/// # Safety
+///
+/// `this` points to the control block; `ti` to a live `std::type_info`.
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm4util16GenericSchedulerESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
 pub unsafe extern "C" fn sp_generic_get_deleter(this: *mut u8, ti: *const u8) -> *mut u8 {
-    realm_rs_sched_sp_get_deleter(this, ti)
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        realm_rs_sched_sp_get_deleter(this, ti)
+    }
 }
 
 // ---- InvocationQueue ----
@@ -413,16 +558,23 @@ const _: () = assert!(core::mem::size_of::<FnVec>() == 24);
 /// `std::lock_guard<std::mutex>`: unlocks on drop (also on unwind).
 struct MutexGuard(*mut u8);
 impl MutexGuard {
+    /// # Safety
+    ///
+    /// `m` points to a live `std::mutex`.
     unsafe fn lock(m: *mut u8) -> Self {
-        let r = pthread_mutex_lock(m);
-        if r != 0 {
-            throw_system_error(r);
+        // SAFETY: the caller guarantees `m`.
+        unsafe {
+            let r = pthread_mutex_lock(m);
+            if r != 0 {
+                throw_system_error(r);
+            }
+            MutexGuard(m)
         }
-        MutexGuard(m)
     }
 }
 impl Drop for MutexGuard {
     fn drop(&mut self) {
+        // SAFETY: `lock` locked this mutex on this thread.
         unsafe {
             pthread_mutex_unlock(self.0);
         }
@@ -433,48 +585,61 @@ impl Drop for MutexGuard {
 const CALLABLE_D0: usize = 1;
 const CALLABLE_CALL: usize = 2;
 
+/// # Safety
+///
+/// `c` points to a live `UniqueFunction` callable.
 #[inline]
 unsafe fn callable_slot(c: *mut u8, slot: usize) -> unsafe extern "C-unwind" fn(*mut u8) {
-    let vt = *(c as *const *const unsafe extern "C-unwind" fn(*mut u8));
-    *vt.add(slot)
+    // SAFETY: the caller guarantees `c`.
+    unsafe {
+        let vt = *(c as *const *const unsafe extern "C-unwind" fn(*mut u8));
+        *vt.add(slot)
+    }
 }
 
 /// `InvocationQueue::push(UniqueFunction<void()>&&)`: `m_functions.push_back(std::move(fn))`
 /// under the lock.
+///
+/// # Safety
+///
+/// `this` points to a live `InvocationQueue`; `f` to a `UniqueFunction` (moved from).
 #[export_name = "_ZN5realm4util15InvocationQueue4pushEONS0_14UniqueFunctionIFvvEEE"]
 pub unsafe extern "C-unwind" fn invocation_queue_push(this: *mut u8, f: *mut *mut u8) {
-    let _lock = MutexGuard::lock(this);
-    let v = &mut *(this.add(IQ_FUNCTIONS) as *mut FnVec);
-    if v.end != v.cap {
-        *v.end = core::mem::replace(&mut *f, core::ptr::null_mut());
-        v.end = v.end.add(1);
-        return;
+    // SAFETY: the caller guarantees both; the vector is accessed under the lock.
+    unsafe {
+        let _lock = MutexGuard::lock(this);
+        let v = &mut *(this.add(IQ_FUNCTIONS) as *mut FnVec);
+        if v.end != v.cap {
+            *v.end = core::mem::replace(&mut *f, core::ptr::null_mut());
+            v.end = v.end.add(1);
+            return;
+        }
+        // _M_realloc_insert at end()
+        let size = v.end.offset_from(v.begin) as usize;
+        if size == VEC_MAX {
+            throw_length_error(b"vector::_M_realloc_insert\0".as_ptr());
+        }
+        let len = match size.checked_add(size.max(1)) {
+            Some(n) if n <= VEC_MAX => n,
+            _ => VEC_MAX,
+        };
+        let bytes = len * 8;
+        let nb = operator_new(bytes) as *mut *mut u8;
+        *nb.add(size) = core::mem::replace(&mut *f, core::ptr::null_mut());
+        let mut src = v.begin;
+        let mut dst = nb;
+        while src != v.end {
+            *dst = *src;
+            src = src.add(1);
+            dst = dst.add(1);
+        }
+        if !v.begin.is_null() {
+            operator_delete(v.begin.cast(), v.cap as usize - v.begin as usize);
+        }
+        v.begin = nb;
+        v.end = dst.add(1);
+        v.cap = (nb as *mut u8).add(bytes).cast();
     }
-    // _M_realloc_insert at end()
-    let size = v.end.offset_from(v.begin) as usize;
-    if size == VEC_MAX {
-        throw_length_error(b"vector::_M_realloc_insert\0".as_ptr());
-    }
-    let len = match size.checked_add(size.max(1)) {
-        Some(n) if n <= VEC_MAX => n,
-        _ => VEC_MAX,
-    };
-    let bytes = len * 8;
-    let nb = operator_new(bytes) as *mut *mut u8;
-    *nb.add(size) = core::mem::replace(&mut *f, core::ptr::null_mut());
-    let mut src = v.begin;
-    let mut dst = nb;
-    while src != v.end {
-        *dst = *src;
-        src = src.add(1);
-        dst = dst.add(1);
-    }
-    if !v.begin.is_null() {
-        operator_delete(v.begin.cast(), v.cap as usize - v.begin as usize);
-    }
-    v.begin = nb;
-    v.end = dst.add(1);
-    v.cap = (nb as *mut u8).add(bytes).cast();
 }
 
 /// The swapped-out local vector of `invoke_all()`: destroys every callable
@@ -482,6 +647,8 @@ pub unsafe extern "C-unwind" fn invocation_queue_push(this: *mut u8, f: *mut *mu
 struct LocalFns(FnVec);
 impl Drop for LocalFns {
     fn drop(&mut self) {
+        // SAFETY: the vector was swapped out of the queue: it owns its
+        // buffer and each non-null callable.
         unsafe {
             let mut p = self.0.begin;
             while p != self.0.end {
@@ -500,20 +667,27 @@ impl Drop for LocalFns {
 
 /// `InvocationQueue::invoke_all()`: swap the functions out under the lock,
 /// then call each one in order.
+///
+/// # Safety
+///
+/// `this` points to a live `InvocationQueue`.
 #[export_name = "_ZN5realm4util15InvocationQueue10invoke_allEv"]
 pub unsafe extern "C-unwind" fn invocation_queue_invoke_all(this: *mut u8) {
-    let lock = MutexGuard::lock(this);
-    let v = &mut *(this.add(IQ_FUNCTIONS) as *mut FnVec);
-    let local = LocalFns(core::mem::replace(
-        v,
-        FnVec { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut() },
-    ));
-    drop(lock);
-    let mut p = local.0.begin;
-    while p != local.0.end {
-        let c = *p;
-        callable_slot(c, CALLABLE_CALL)(c);
-        p = p.add(1);
+    // SAFETY: the caller guarantees `this`; the vector is swapped out under the lock.
+    unsafe {
+        let lock = MutexGuard::lock(this);
+        let v = &mut *(this.add(IQ_FUNCTIONS) as *mut FnVec);
+        let local = LocalFns(core::mem::replace(
+            v,
+            FnVec { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut() },
+        ));
+        drop(lock);
+        let mut p = local.0.begin;
+        while p != local.0.end {
+            let c = *p;
+            callable_slot(c, CALLABLE_CALL)(c);
+            p = p.add(1);
+        }
+        drop(local);
     }
-    drop(local);
 }
