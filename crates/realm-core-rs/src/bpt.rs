@@ -18,11 +18,11 @@
 //! `find_first`, `size`, `clear`) are the header-inline bodies of each leaf
 //! class, calling the same out-of-line members the oracle calls.
 
+use crate::bplustree::{NodeFn, TreeRef};
 use crate::abi::array::{ArrayPtr, MemRef};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_fixed_bytes::{object_id, uuid};
-use crate::bplustree::FRef;
 use crate::cluster::leaf::{basic_erase, basic_insert, basic_truncate, node_init_from_mem, Kind, Leaf as CLeaf};
 use crate::collection_parent::elem::*;
 use crate::collection_parent::set_t::construct_leaf;
@@ -311,9 +311,6 @@ const _: () = assert!(B_END + 8 == CACHE && L::BPlusTreeNode_m_tree == 8);
 const V_D0: usize = 0x08;
 const V_IS_LEAF: usize = 0x10;
 const V_GET_REF: usize = 0x20;
-const V_BPTREE_ACCESS: usize = L::BPlusTreeNode_bptree_access_VSLOT;
-const V_BPTREE_TRAVERSE: usize = L::BPlusTreeNode_bptree_traverse_VSLOT;
-const _: () = assert!(V_BPTREE_ACCESS == 0x58 && V_BPTREE_TRAVERSE == 0x68);
 /// `ArrayParent::update_child_ref`
 const V_UPDATE_CHILD_REF: usize = 0x18;
 
@@ -330,16 +327,6 @@ unsafe fn n_is_leaf(n: *mut u8) -> bool {
 unsafe fn n_get_ref(n: *mut u8) -> usize {
     let f: unsafe extern "C-unwind" fn(*mut u8) -> usize = core::mem::transmute(vfn(n, V_GET_REF));
     f(n)
-}
-#[inline]
-pub(crate) unsafe fn n_bptree_access(n: *mut u8, ndx: usize, func: FRef) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize, FRef) = core::mem::transmute(vfn(n, V_BPTREE_ACCESS));
-    f(n, ndx, func)
-}
-#[inline]
-pub(crate) unsafe fn n_bptree_traverse(n: *mut u8, func: FRef) -> bool {
-    let f: unsafe extern "C-unwind" fn(*mut u8, FRef) -> bool = core::mem::transmute(vfn(n, V_BPTREE_TRAVERSE));
-    f(n, func)
 }
 #[inline]
 unsafe fn n_delete(n: *mut u8) {
@@ -1103,10 +1090,10 @@ impl Bpt for MixE {
 /// `BPlusTree<T>::~BPlusTree()`: `m_leaf_cache`'s destructor has no effect
 /// (the leaf arrays' destructors are empty), then `~BPlusTreeBase()`.
 pub(crate) unsafe fn tree_d1(this: *mut u8) {
-    base_d2(this)
+    base_d2(TreeRef::from_ptr(this))
 }
 pub(crate) unsafe fn tree_d0<E: Bpt>(this: *mut u8) {
-    base_d2(this);
+    base_d2(TreeRef::from_ptr(this));
     operator_delete(this, E::TREE_SIZE)
 }
 pub(crate) unsafe fn leaf_d0<E: Bpt>(node: *mut u8) {
@@ -1181,7 +1168,7 @@ pub(crate) unsafe fn init_leaf_node<E: Bpt>(ret: *mut *mut u8, this: *mut u8, r:
 
 /// `void replace_root(std::unique_ptr<BPlusTreeNode> new_root)`
 pub(crate) unsafe fn replace_root(this: *mut u8, new_root: *mut *mut u8) {
-    base_replace_root(this, new_root)
+    base_replace_root(TreeRef::from_ptr(this), &mut *new_root.cast())
 }
 
 // The lambdas, as their `FunctionRef` trampolines.
@@ -1224,21 +1211,21 @@ pub(crate) unsafe extern "C-unwind" fn find_fun<E: Bpt>(obj: *mut u8, node: *mut
 /// Inserts `value` at `n` (`BPlusTree<T>::insert`, inline at its callers).
 pub(crate) unsafe fn insert<E: Bpt>(this: *mut u8, n: usize, value: E::V) {
     let mut v = value;
-    base_bptree_insert(this, n, FRef::new((&raw mut v).cast(), insert_fun::<E> as *const u8));
+    base_bptree_insert(TreeRef::from_ptr(this), n, NodeFn::from_raw((&raw mut v).cast(), insert_fun::<E> as *const u8));
     wr(this, B_SIZE, rd::<usize>(this, B_SIZE) + 1);
 }
 /// `void erase(size_t n) override`
 pub(crate) unsafe fn erase<E: Bpt>(this: *mut u8, n: usize) {
     // The lambda has no captures; `FunctionRef` points at the closure object.
     let mut closure = 0u8;
-    base_bptree_erase(this, n, FRef::new(&raw mut closure, erase_fun::<E> as *const u8));
+    base_bptree_erase(TreeRef::from_ptr(this), n, NodeFn::from_raw(&raw mut closure, erase_fun::<E> as *const u8));
     wr(this, B_SIZE, rd::<usize>(this, B_SIZE) - 1);
 }
 /// `T get_uncached(size_t n) const`
 pub(crate) unsafe fn get_uncached<E: Bpt>(this: *mut u8, n: usize) -> E::V {
     let mut value = core::mem::MaybeUninit::<E::V>::uninit();
     let mut closure: *mut E::V = value.as_mut_ptr();
-    n_bptree_access(rd(this, B_ROOT), n, FRef::new((&raw mut closure).cast(), get_fun::<E> as *const u8));
+    TreeRef::from_ptr(this).access(n, NodeFn::from_raw((&raw mut closure).cast(), get_fun::<E> as *const u8));
     value.assume_init()
 }
 /// `T get(size_t n) const` (inline): the cached leaf, else `get_uncached`.
@@ -1254,7 +1241,7 @@ pub(crate) unsafe fn get<E: Bpt>(this: *mut u8, n: usize) -> E::V {
 /// `void set(size_t n, T value)`
 pub(crate) unsafe fn set<E: Bpt>(this: *mut u8, n: usize, value: E::V) {
     let mut v = value;
-    n_bptree_access(rd(this, B_ROOT), n, FRef::new((&raw mut v).cast(), set_fun::<E> as *const u8));
+    TreeRef::from_ptr(this).access(n, NodeFn::from_raw((&raw mut v).cast(), set_fun::<E> as *const u8));
 }
 /// `size_t find_first(T value) const noexcept`
 pub(crate) unsafe fn find_first<E: Bpt>(this: *mut u8, value: E::V) -> usize {
@@ -1265,7 +1252,7 @@ pub(crate) unsafe fn find_first<E: Bpt>(this: *mut u8, value: E::V) -> usize {
     }
     let mut result = NPOS;
     let mut c = Closure { result: &raw mut result, value };
-    n_bptree_traverse(rd(this, B_ROOT), FRef::new((&raw mut c).cast(), find_fun::<E> as *const u8));
+    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), find_fun::<E> as *const u8));
     result
 }
 
@@ -1275,8 +1262,8 @@ pub(crate) unsafe fn clear<E: Bpt>(this: *mut u8) {
     if n_is_leaf(root) {
         E::clear(root.add(ARR));
     } else {
-        base_destroy(this);
-        base_create(this);
+        base_destroy(TreeRef::from_ptr(this));
+        base_create(TreeRef::from_ptr(this));
         let parent: *mut u8 = rd(this, B_PARENT);
         if !parent.is_null() {
             let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) = core::mem::transmute(vfn(parent, V_UPDATE_CHILD_REF));
@@ -1314,7 +1301,7 @@ pub(crate) unsafe fn for_each<E: Bpt>(this: *mut u8, f: &mut dyn FnMut(E::V, usi
         ADVANCE
     }
     let mut c = Cap::<E::V> { f };
-    n_bptree_traverse(rd(this, B_ROOT), FRef::new((&raw mut c).cast(), cb::<E> as *const u8));
+    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), cb::<E> as *const u8));
 }
 
 /// `BPlusTree<T>::for_all(func)`: `func` returns `false` to stop.
@@ -1335,5 +1322,5 @@ pub(crate) unsafe fn for_all<E: Bpt>(this: *mut u8, f: &mut dyn FnMut(E::V) -> b
         ADVANCE
     }
     let mut c = Cap::<E::V> { f };
-    n_bptree_traverse(rd(this, B_ROOT), FRef::new((&raw mut c).cast(), cb::<E> as *const u8));
+    TreeRef::from_ptr(this).traverse(NodeFn::from_raw((&raw mut c).cast(), cb::<E> as *const u8));
 }

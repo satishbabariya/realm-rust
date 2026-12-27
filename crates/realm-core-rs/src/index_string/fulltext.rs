@@ -8,6 +8,7 @@ use super::column::LocalList;
 use super::find::{index_string_find_all_prefix, local_key_set, si_find_all_no_copy, FindRes};
 use super::modify::{erase_string, insert_with_offset};
 use super::*;
+use crate::bplustree::TreeRef;
 use crate::abi::array::vtable_fn;
 use crate::bplustree::base_init_from_ref as bptree_base_init_from_ref;
 use crate::bpt;
@@ -264,7 +265,7 @@ pub unsafe extern "C-unwind" fn insert_bulk_list(
             let mut strings = CxxObj::<{ L::BPlusTreeString_SIZE / 8 }>::new();
             realm_rs_bpt_string_c1(strings.ptr(), refs.alloc_ptr());
             strings.constructed(|tree| realm_rs_bpt_string_d1(tree));
-            bptree_base_init_from_ref(strings.ptr(), r);
+            bptree_base_init_from_ref(TreeRef::from_ptr(strings.ptr()), r);
             bpt::for_all::<StrE>(strings.ptr(), &mut |string| {
                 insert(this, key, &Value::from_string(string.as_bytes()).0); // Throws
                 true

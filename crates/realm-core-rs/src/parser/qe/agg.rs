@@ -9,6 +9,7 @@
 
 use super::coll::vptrs;
 use super::elem::*;
+use crate::bplustree::TreeRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -370,7 +371,7 @@ unsafe fn accumulate<T: AggT, E: Bpt>(acc: &mut Acc<T>, alloc: *mut u8, r: usize
         let tp = t.0.as_mut_ptr();
         crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
         let _g = TreeGuard(tp);
-        bptree_init_from_ref(tp, r);
+        bptree_init_from_ref(TreeRef::from_ptr(tp), r);
         let s: usize = rd(tp, L::BPlusTreeBase_m_size);
         // `for (unsigned j = 0; j < s; j++)`
         let mut j: u32 = 0;

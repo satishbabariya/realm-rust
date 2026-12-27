@@ -32,7 +32,7 @@ use crate::table::objects::{
 };
 use crate::table_ref::{const_table_ref_arrow as const_tref_arrow, table_ref_arrow, table_ref_deref};
 use crate::table_view::table_view_do_sync;
-use crate::bplustree::node_set_context_flag;
+use crate::bplustree::TreeRef;
 use crate::index_string::fulltext::insert as string_index_insert;
 use crate::obj::backlinks::set_backlink_export as obj_set_backlink;
 
@@ -63,7 +63,7 @@ unsafe fn owner_key(this: *const u8) -> i64 {
 /// `m_tree->set_context_flag(b)`
 #[inline]
 unsafe fn set_context_flag(this: *const u8, b: bool) {
-    node_set_context_flag(rd(tree(this), L::BPlusTreeBase_m_root), u32::from(b));
+    TreeRef::from_ptr(tree(this)).set_context_flag(b)
 }
 
 /// `Mixed(StringData)`

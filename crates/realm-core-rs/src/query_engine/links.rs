@@ -6,6 +6,7 @@
 //! locals on the stack: no heap traffic beyond what `init_from_ref` does for
 //! inner nodes, which the out-of-line calls here repeat exactly.
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
 use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
@@ -185,7 +186,7 @@ pub unsafe extern "C-unwind" fn links_to_node_equal_find_first_local(this: *mut 
             for i in start..end {
                 let r = links_to_node_base_get_ref(this, i);
                 if r != 0 {
-                    bptree_init_from_ref(links, r);
+                    bptree_init_from_ref(TreeRef::from_ptr(links), r);
                     for k in 0..nkeys {
                         let key = target_key(this, k);
                         if key != NULL_KEY && objkey_find_first(links, key) != NPOS {
@@ -238,7 +239,7 @@ pub unsafe extern "C-unwind" fn links_to_node_not_equal_find_first_local(this: *
             for i in start..end {
                 let r = links_to_node_base_get_ref(this, i);
                 if r != 0 {
-                    bptree_init_from_ref(links, r);
+                    bptree_init_from_ref(TreeRef::from_ptr(links), r);
                     let sz = rd::<usize>(links, L::BPlusTreeBase_m_size);
                     for j in 0..sz {
                         if bptree_objkey_get(links, j) != key {

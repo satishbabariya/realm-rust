@@ -14,6 +14,7 @@
 //! `Lst<Mixed>`, the `ClusterKeyArray` vtable) are reached through weak GOT
 //! thunks so that taking them never pulls cluster.o back in.
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
@@ -1402,7 +1403,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
                 }
             }
             let _g = G(links);
-            bptree_init_from_ref(links, r);
+            bptree_init_from_ref(TreeRef::from_ptr(links), r);
             if lk::bptree_size(links) > 0 {
                 let all = lk::bptree_get_all_objkey(links);
                 cluster_remove_backlinks_keys(origin_table, real_key, col, all.ptr(), state);
@@ -1420,7 +1421,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
                 }
             }
             let _g = G(links);
-            bptree_init_from_ref(links, r);
+            bptree_init_from_ref(TreeRef::from_ptr(links), r);
             let mut i = 0;
             while i < lk::bptree_size(links) {
                 let link = bptree_objlink_get(links, i);

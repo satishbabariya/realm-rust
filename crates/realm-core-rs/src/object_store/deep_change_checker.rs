@@ -9,6 +9,7 @@
 //! the `not_modified` cache's map and sets, and `find_related_tables`'s
 //! per-table `LinkInfo` vector and work list.
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::collection_notifier::NotModifiedMap;
 use super::hashtable as ht;
@@ -467,7 +468,7 @@ unsafe fn check_collection_objkey(
     let alloc = obj_get_alloc(obj);
     let mut tree = StackTree { buf: [0; 0x500 / 8] };
     tree.construct::<crate::lst::key::KeyE>(alloc);
-    bptree_init_from_ref(tree.p(), r);
+    bptree_init_from_ref(TreeRef::from_ptr(tree.p()), r);
     let size: usize = *(tree.p().add(L::BPlusTreeBase_m_size) as *const usize);
     if size == 0 {
         return false;
@@ -488,7 +489,7 @@ unsafe fn check_collection_mixed(this: *mut Dcc, r: usize, obj: *const Obj, filt
     let alloc = obj_get_alloc(obj);
     let mut tree = StackTree { buf: [0; 0x500 / 8] };
     tree.construct::<MixE>(alloc);
-    bptree_init_from_ref(tree.p(), r);
+    bptree_init_from_ref(TreeRef::from_ptr(tree.p()), r);
     let size: usize = *(tree.p().add(L::BPlusTreeBase_m_size) as *const usize);
     if size == 0 {
         return false;
@@ -610,7 +611,7 @@ unsafe fn find_changed_columns(
     let mut tree = StackTree { buf: [0; 0x500 / 8] };
     tree.construct::<MixE>(alloc);
             let top = *(d.add(L::Dictionary_m_dictionary_top) as *const *mut u8);
-            bptree_init_from_ref(tree.p(), ArrayPtr(top).get_as_ref(1));
+            bptree_init_from_ref(TreeRef::from_ptr(tree.p()), ArrayPtr(top).get_as_ref(1));
             crate::bpt::for_each::<MixE>(tree.p(), &mut |v, _| check_mixed(v));
         }
         guard.run();

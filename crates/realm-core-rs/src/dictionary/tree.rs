@@ -8,11 +8,11 @@
 //! trampoline signature `cb(obj, node, n)`.
 
 use super::{rd, wr, vfn};
+use crate::bplustree::{NodeFn, TreeRef};
 use crate::abi::array::{translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
-use crate::bplustree::FRef;
 use crate::cxx::operator_new;
 
 pub(crate) const LEAF: usize = L::BPlusTreeMixed_m_leaf_cache;
@@ -46,17 +46,7 @@ extern "C" {
 /// `BPlusTreeBase(alloc)` and `BPlusTreeLeaf(tree)`: the fields every tree
 /// constructor writes before its leaf array.
 unsafe fn base_init(p: *mut u8, tree_vt: *const u8, alloc: *const u8) {
-    wr::<*const u8>(p, 0, tree_vt.add(0x10));
-    wr::<usize>(p, L::BPlusTreeBase_m_root, 0);
-    wr::<*const u8>(p, L::BPlusTreeBase_m_alloc, alloc);
-    wr::<usize>(p, L::BPlusTreeBase_m_parent, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_ndx_in_parent, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_size, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
-    wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-    let leaf_base = (&raw const crate::bplustree::rtti::LEAF_VTABLE).cast::<u8>();
-    wr::<*const u8>(p, LEAF, leaf_base.add(0x10));
-    wr::<*mut u8>(p, LEAF + L::BPlusTreeNode_m_tree, p);
+    crate::bplustree::construct_tree_base(p, tree_vt.add(0x10), alloc);
 }
 
 /// `new BPlusTree<StringData>(alloc)`
@@ -126,63 +116,20 @@ pub(crate) unsafe fn delete(tree: *mut u8) {
 pub(crate) unsafe fn size(t: *const u8) -> usize {
     rd(t, L::BPlusTreeBase_m_size)
 }
-#[inline]
-pub(crate) unsafe fn root(t: *const u8) -> *mut u8 {
-    rd(t, L::BPlusTreeBase_m_root)
-}
-
 /// `BPlusTreeBase::set_parent(parent, ndx)`
 pub(crate) unsafe fn set_parent(t: *mut u8, parent: *mut u8, ndx: usize) {
-    wr(t, L::BPlusTreeBase_m_parent, parent);
-    wr(t, L::BPlusTreeBase_m_ndx_in_parent, ndx);
-    let r = root(t);
-    if !r.is_null() {
-        node_bp_set_parent(r, parent, ndx);
-    }
-}
-
-unsafe fn node_bp_set_parent(node: *mut u8, parent: *mut u8, ndx: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) =
-        core::mem::transmute(vfn(node, L::BPlusTreeNode_bp_set_parent_VSLOT));
-    f(node, parent, ndx)
-}
-
-/// `BPlusTreeBase::init_from_ref(ref)`
-pub(crate) unsafe fn init_from_ref(t: *mut u8, r: usize) {
-    let mut new_root: *mut u8 = core::ptr::null_mut();
-    crate::bplustree::base_create_root_from_ref(&mut new_root, t, r);
-    node_bp_set_parent(new_root, rd(t, L::BPlusTreeBase_m_parent), rd(t, L::BPlusTreeBase_m_ndx_in_parent));
-    // m_root = std::move(new_root): the old root (if any survived) is deleted.
-    let old = root(t);
-    wr(t, L::BPlusTreeBase_m_root, new_root);
-    if !old.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(old, 8));
-        f(old);
-    }
-    wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
-    wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-    let f: unsafe extern "C-unwind" fn(*const u8) -> usize =
-        core::mem::transmute(vfn(new_root, L::BPlusTreeNode_get_tree_size_VSLOT));
-    wr(t, L::BPlusTreeBase_m_size, f(new_root));
+    TreeRef::from_ptr(t).set_parent(parent, ndx)
 }
 
 /// `BPlusTreeBase::init_from_parent()`
 pub(crate) unsafe fn init_from_parent(t: *mut u8) -> bool {
-    let parent: *mut u8 = rd(t, L::BPlusTreeBase_m_parent);
-    let f: unsafe extern "C-unwind" fn(*const u8, usize) -> usize =
-        core::mem::transmute(vfn(parent, L::ArrayParent_get_child_ref_VSLOT));
-    let r = f(parent, rd(t, L::BPlusTreeBase_m_ndx_in_parent));
-    if r != 0 {
-        init_from_ref(t, r);
-        return true;
-    }
-    false
+    TreeRef::from_ptr(t).init_from_parent()
 }
 
 /// `BPlusTreeBase::create()`
 #[inline]
 pub(crate) unsafe fn create(t: *mut u8) {
-    crate::bplustree::base_create(t)
+    crate::bplustree::base_create(TreeRef::from_ptr(t))
 }
 
 /// The virtual `BPlusTreeBase::erase(n)`.
@@ -193,31 +140,22 @@ pub(crate) unsafe fn erase(t: *mut u8, n: usize) {
 
 /// `m_root->verify()`
 pub(crate) unsafe fn verify(t: *const u8) {
-    let r = root(t);
-    let f: unsafe extern "C-unwind" fn(*const u8) = core::mem::transmute(vfn(r, L::BPlusTreeNode_verify_VSLOT));
-    f(r)
+    TreeRef::from_ptr(t.cast_mut()).verify()
 }
 
 /// `m_root->bptree_traverse(func)`
 pub(crate) unsafe fn traverse(t: *const u8, obj: *mut u8, cb: *const u8) -> bool {
-    let r = root(t);
-    let f: unsafe extern "C-unwind" fn(*mut u8, FRef) -> bool =
-        core::mem::transmute(vfn(r, L::BPlusTreeNode_bptree_traverse_VSLOT));
-    f(r, FRef::new(obj, cb))
+    TreeRef::from_ptr(t.cast_mut()).traverse(NodeFn::from_raw(obj, cb))
 }
 
 /// `m_root->bptree_access(n, func)`
 unsafe fn access(t: *const u8, n: usize, obj: *mut u8, cb: *const u8) {
-    let r = root(t);
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize, FRef) =
-        core::mem::transmute(vfn(r, L::BPlusTreeNode_bptree_access_VSLOT));
-    f(r, n, FRef::new(obj, cb))
+    TreeRef::from_ptr(t.cast_mut()).access(n, NodeFn::from_raw(obj, cb))
 }
 
 /// `bptree_insert(n, func); m_size++;`
 unsafe fn insert_with(t: *mut u8, n: usize, obj: *mut u8, cb: *const u8) {
-    crate::bplustree::base_bptree_insert(t, n, FRef::new(obj, cb));
-    wr(t, L::BPlusTreeBase_m_size, size(t) + 1);
+    TreeRef::from_ptr(t).insert_with(n, NodeFn::from_raw(obj, cb))
 }
 
 #[inline]

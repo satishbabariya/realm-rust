@@ -5,6 +5,7 @@
 //! The default/copy construction and destruction helpers live in
 //! query_engine/strings.rs (StringNodeFulltext owns a LinkMap too).
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
 use crate::abi::array::ArrayPtr;
@@ -602,7 +603,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: us
                     alloc,
                 );
                 let _g = KeyTreeGuard(links);
-                crate::query_engine::bptree_init_from_ref(links, r);
+                crate::query_engine::bptree_init_from_ref(TreeRef::from_ptr(links), r);
                 let sz: usize = rd(links, L::BPlusTreeBase_m_size);
                 let mut start = 0usize;
                 let mut end = sz;
@@ -929,17 +930,7 @@ extern "C" {
 
 /// `BPlusTreeBase(alloc)` + `BPlusTreeLeaf(this)`.
 unsafe fn tree_base_init(p: *mut u8, tree_vt: *const u8, alloc: *const u8) {
-    wr::<*const u8>(p, 0, tree_vt.add(0x10));
-    wr::<usize>(p, L::BPlusTreeBase_m_root, 0);
-    wr::<*const u8>(p, L::BPlusTreeBase_m_alloc, alloc);
-    wr::<usize>(p, L::BPlusTreeBase_m_parent, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_ndx_in_parent, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_size, 0);
-    wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
-    wr::<usize>(p, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-    let leaf_base = (&raw const crate::bplustree::rtti::LEAF_VTABLE).cast::<u8>();
-    wr::<*const u8>(p, tree::LEAF, leaf_base.add(0x10));
-    wr::<*mut u8>(p, tree::LEAF + L::BPlusTreeNode_m_tree, p);
+    crate::bplustree::construct_tree_base(p, tree_vt.add(0x10), alloc);
 }
 
 /// `BPlusTree<Mixed>::BPlusTree(Allocator&)`

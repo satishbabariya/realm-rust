@@ -20,6 +20,7 @@
 //! the parser): the functions here take `this` as a raw pointer and use the
 //! offsets the layout probe measured.
 
+use crate::bplustree::TreeRef;
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -888,7 +889,7 @@ unsafe fn new_integer_column(alloc: *const u8, r: usize) -> *mut u8 {
         // A throw here leaks nothing in the oracle either: the
         // `IntegerColumn` constructor's own cleanup frees the block.
         let guard = HeapGuard(p, L::BPlusTreeInt_SIZE);
-        bptree_init_from_ref(p, r);
+        bptree_init_from_ref(TreeRef::from_ptr(p), r);
         core::mem::forget(guard);
     }
     p
@@ -1556,7 +1557,7 @@ pub unsafe extern "C-unwind" fn size_of_list_from_ref(r: usize, alloc: *const u8
     wr::<*const u8>(t, L::BPlusTreeBase_m_alloc, alloc);
     wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_begin, usize::MAX);
     wr::<usize>(t, L::BPlusTreeBase_m_cached_leaf_end, usize::MAX);
-    bptree_init_from_ref(t, r);
+    bptree_init_from_ref(TreeRef::from_ptr(t), r);
     rd::<usize>(t, L::BPlusTreeBase_m_size)
 }
 

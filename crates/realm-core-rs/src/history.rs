@@ -38,11 +38,11 @@
 //! devirtualisations (`LeafNode::bp_set_parent`, `LeafNode::get_tree_size`,
 //! `BPlusTree<BinaryData>::erase`) are plain virtual calls.
 
+use crate::bplustree::{NodeFn, TreeRef};
 use crate::cxx::operator_new;
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
 use crate::array_blob::BinaryData;
-use crate::bplustree::FRef;
 use crate::transact_log::{Arg, TransactLogEncoder};
 use crate::bplustree::node_d2 as bptree_node_d2;
 use crate::group::prepare_top_for_history as group_prepare_top_for_history;
@@ -84,10 +84,6 @@ const _: () = assert!(R_SEL_COLL_TABLE == 0x58 && R_SEL_COLL_OBJ == 0x60 && R_SE
 
 // BinaryColumn = BPlusTree<BinaryData>: BPlusTreeBase + LeafNode m_leaf_cache.
 const COL_SIZE: usize = L::BinaryColumn_SIZE;
-const C_ROOT: usize = L::BPlusTreeBase_m_root;
-const C_ALLOC: usize = L::BPlusTreeBase_m_alloc;
-const C_PARENT: usize = L::BPlusTreeBase_m_parent;
-const C_NDX: usize = L::BPlusTreeBase_m_ndx_in_parent;
 const C_SIZE: usize = L::BPlusTreeBase_m_size;
 const C_BEGIN: usize = L::BPlusTreeBase_m_cached_leaf_begin;
 const C_END: usize = L::BPlusTreeBase_m_cached_leaf_end;
@@ -108,8 +104,6 @@ const _: () = assert!(GROUP_TOP_PARENT == 0x58);
 
 // BPlusTreeNode / BPlusTreeBase virtual slots (byte offsets in the vtable).
 const V_D0: usize = 0x08;
-const V_BP_SET_PARENT: usize = L::BPlusTreeNode_bp_set_parent_VSLOT;
-const V_GET_TREE_SIZE: usize = 0x48;
 /// `BPlusTree<BinaryData>::erase(size_t)`: first slot after the destructors.
 const VB_ERASE: usize = 0x10;
 
@@ -242,18 +236,6 @@ unsafe fn vdelete(obj: *mut u8) {
 }
 
 #[inline]
-unsafe fn node_bp_set_parent(node: *mut u8, parent: *mut u8, ndx: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) = core::mem::transmute(vslot(node, V_BP_SET_PARENT));
-    f(node, parent, ndx)
-}
-
-#[inline]
-unsafe fn node_get_tree_size(node: *mut u8) -> usize {
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> usize = core::mem::transmute(vslot(node, V_GET_TREE_SIZE));
-    f(node)
-}
-
-#[inline]
 fn vt_point(vtable: *const [*const u8; 0], off: usize) -> *const u8 {
     vtable.cast::<u8>().wrapping_add(off)
 }
@@ -265,16 +247,7 @@ fn vt_point(vtable: *const [*const u8; 0], off: usize) -> *const u8 {
 /// BinaryColumn, as GCC emitted it). `ArrayBinary(Allocator&)` cannot throw.
 unsafe fn new_binary_column(alloc: *const u8) -> *mut u8 {
     let p = operator_new(COL_SIZE);
-    *fld::<*mut u8>(p, C_ROOT) = core::ptr::null_mut();
-    *fld::<*const u8>(p, C_ALLOC) = alloc;
-    *fld::<*mut u8>(p, C_PARENT) = core::ptr::null_mut();
-    *fld::<usize>(p, C_NDX) = 0;
-    *fld::<usize>(p, C_SIZE) = 0;
-    *fld::<usize>(p, C_BEGIN) = NPOS;
-    *fld::<usize>(p, C_END) = NPOS;
-    *fld::<*const u8>(p, 0) = vt_point(&raw const VTABLE_BPTREE_BINARY, 16);
-    *fld::<*const u8>(p, C_LEAF) = vt_point(&raw const VTABLE_BPTREE_LEAF, 16);
-    *fld::<*mut u8>(p, C_LEAF_TREE) = p;
+    crate::bplustree::construct_tree_base(p, vt_point(&raw const VTABLE_BPTREE_BINARY, 16), alloc);
     crate::array_binary::ctor_c2(p.add(C_LEAF_ARRAY), alloc);
     *fld::<*const u8>(p, C_LEAF) = vt_point(&raw const VTABLE_BPTREE_BINARY_LEAF, 16);
     *fld::<*const u8>(p, C_LEAF_ARRAY) = vt_point(&raw const VTABLE_BPTREE_BINARY_LEAF, LEAF_VT_ARRAY);
@@ -282,46 +255,9 @@ unsafe fn new_binary_column(alloc: *const u8) -> *mut u8 {
     p
 }
 
-/// `BPlusTreeBase::set_parent(ArrayParent*, size_t)` (inline).
-unsafe fn column_set_parent(col: *mut u8, parent: *mut u8, ndx: usize) {
-    *fld::<*mut u8>(col, C_PARENT) = parent;
-    *fld::<usize>(col, C_NDX) = ndx;
-    let root = *fld::<*mut u8>(col, C_ROOT);
-    if !root.is_null() {
-        node_bp_set_parent(root, parent, ndx);
-    }
-}
-
 /// `GroupFriend::set_history_parent(group, column)`: `set_parent(&m_top, 8)`.
 unsafe fn set_history_parent(group: *mut u8, col: *mut u8) {
-    column_set_parent(col, group.add(GROUP_TOP_PARENT), L::Group_s_hist_ref_ndx);
-}
-
-/// `BPlusTreeBase::init_from_ref(ref_type)` (inline).
-unsafe fn column_init_from_ref(col: *mut u8, r: usize) {
-    let mut new_root: *mut u8 = core::ptr::null_mut();
-    crate::bplustree::base_create_root_from_ref(&mut new_root, col, r);
-    // unique_ptr guard: a throwing bp_set_parent deletes the new root.
-    struct Guard(*mut u8);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { vdelete(self.0) }
-            }
-        }
-    }
-    let mut guard = Guard(new_root);
-    node_bp_set_parent(new_root, *fld::<*mut u8>(col, C_PARENT), *fld::<usize>(col, C_NDX));
-    guard.0 = core::ptr::null_mut();
-    // m_root = std::move(new_root)
-    let old = *fld::<*mut u8>(col, C_ROOT);
-    *fld::<*mut u8>(col, C_ROOT) = new_root;
-    if !old.is_null() {
-        vdelete(old);
-    }
-    *fld::<usize>(col, C_BEGIN) = NPOS;
-    *fld::<usize>(col, C_END) = NPOS;
-    *fld::<usize>(col, C_SIZE) = node_get_tree_size(new_root);
+    TreeRef::from_ptr(col).set_parent(group.add(GROUP_TOP_PARENT), L::Group_s_hist_ref_ndx);
 }
 
 /// The lambda of `BPlusTree<BinaryData>::insert(size_t, BinaryData)`:
@@ -342,7 +278,7 @@ pub unsafe extern "C-unwind" fn binary_column_d2(this: *mut u8) {
     crate::array_binary::blob_classes::dtor_d2(this.add(C_LEAF_ARRAY));
     *fld::<*const u8>(this, C_LEAF) = vt_point(&raw const VTABLE_BPTREE_LEAF, 16);
     bptree_node_d2(this.add(C_LEAF));
-    crate::bplustree::base_d2(this);
+    crate::bplustree::base_d2(TreeRef::from_ptr(this));
 }
 #[export_name = "_ZN5realm12BinaryColumnD1Ev"]
 pub unsafe extern "C-unwind" fn binary_column_d1(this: *mut u8) {
@@ -492,7 +428,7 @@ unsafe extern "C-unwind" fn h_update_from_ref_and_version(this: *mut u8, r: usiz
         }
     }
     let col = h_changesets(this);
-    column_init_from_ref(col, r);
+    crate::bplustree::base_init_from_ref(TreeRef::from_ptr(col), r);
     let size = *fld::<usize>(col, C_SIZE);
     *fld::<usize>(this, H_SIZE) = size;
     *fld::<u64>(this, H_BASE_VERSION) = version.wrapping_sub(size as u64);
@@ -574,7 +510,7 @@ unsafe fn h_add_changeset(h: *mut u8, data: *const u8, size: usize) -> u64 {
         // GroupFriend::prepare_history_parent(group, col, hist_InRealm, 1, 0)
         group_prepare_top_for_history(group, L::Replication_hist_InRealm, G_HISTORY_SCHEMA_VERSION, 0);
         set_history_parent(group, col);
-        crate::bplustree::base_create(col);
+        crate::bplustree::base_create(TreeRef::from_ptr(col));
     }
     let col = h_changesets(h);
     // BinaryColumn::add(changeset) = insert(npos, value); a null changeset is
@@ -584,12 +520,8 @@ unsafe fn h_add_changeset(h: *mut u8, data: *const u8, size: usize) -> u64 {
     } else {
         BinaryData { data, size }
     };
-    crate::bplustree::base_bptree_insert(
-        col,
-        NPOS,
-        FRef::new((&raw mut value).cast(), insert_cb as *const u8),
-    );
-    *fld::<usize>(col, C_SIZE) += 1;
+    let insert = NodeFn::from_raw((&raw mut value).cast(), insert_cb as *const u8);
+    TreeRef::from_ptr(col).insert_with(NPOS, insert);
     let sz = fld::<usize>(h, H_SIZE);
     *sz += 1;
     (*fld::<u64>(h, H_BASE_VERSION)).wrapping_add(*sz as u64)

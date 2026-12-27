@@ -14,7 +14,7 @@ use super::elem::{Agg, Elem, Leaf, SumKind};
 use super::{rd, wr, vfn, OptM, M};
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::bplustree::FRef;
+use crate::bplustree::{NodeFn, TreeRef};
 use crate::cxx::{operator_delete, operator_new};
 use core::mem::MaybeUninit;
 use crate::array_binary::ctor_c2 as array_binary_c2;
@@ -379,8 +379,7 @@ unsafe fn do_insert<E: Elem>(this: *mut u8, ndx: usize, value: E::V) {
     // the value, then m_size++.
     let t = tree(this);
     let mut lambda = value;
-    crate::bplustree::base_bptree_insert(t, ndx, FRef::new((&raw mut lambda).cast(), E::insert_fun()));
-    wr(t, L::BPlusTreeBase_m_size, tree_size(t) + 1);
+    TreeRef::from_ptr(t).insert_with(ndx, NodeFn::from_raw((&raw mut lambda).cast(), E::insert_fun()));
 }
 
 /// `Set<T>::do_erase(ndx)`

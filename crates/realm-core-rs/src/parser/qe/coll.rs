@@ -11,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::elem::*;
 use crate::abi::layout as L;
@@ -98,7 +99,7 @@ unsafe fn with_tree<E: Bpt, R>(alloc: *mut u8, r: usize, f: impl FnOnce(*mut u8)
         let tp = t.0.as_mut_ptr();
         crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
         let _g = TreeGuard(tp);
-        bptree_init_from_ref(tp, r);
+        bptree_init_from_ref(TreeRef::from_ptr(tp), r);
         f(tp)
     }
 }

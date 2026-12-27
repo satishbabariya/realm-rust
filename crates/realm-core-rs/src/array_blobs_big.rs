@@ -20,8 +20,7 @@ use crate::abi::array::{
 use crate::abi::layout as L;
 use crate::array_binary::blob_classes::big_rtti;
 use crate::array_blob::{self, blob_add, blob_create, blob_replace, stack_array_blob, BinaryData};
-use crate::bplustree::base_bptree_insert;
-use crate::types::FunctionRef;
+use crate::bplustree::{NodeFn, TreeRef};
 
 const NPOS: usize = usize::MAX;
 
@@ -312,11 +311,10 @@ pub(crate) unsafe fn integer_column_add(result: *mut u8, v: i64) {
 /// `result` must be an attached `IntegerColumn`, and `n` at most its size, or
 /// `usize::MAX`.
 pub(crate) unsafe fn integer_column_insert(result: *mut u8, n: usize, mut v: i64) {
-    let func = FunctionRef { obj: (&raw mut v).cast(), call: insert_int_cb as *const u8 };
-    // SAFETY: the tree calls the function with its own leaves, while `v` lives.
+    // SAFETY: same contract. The tree calls the function with its own leaves, while `v` lives.
     unsafe {
-        base_bptree_insert(result, n, func);
-        *result.add(L::BPlusTreeBase_m_size).cast::<usize>() += 1;
+        let func = NodeFn::from_raw((&raw mut v).cast(), insert_int_cb as *const u8);
+        TreeRef::from_ptr(result).insert_with(n, func); // Throws
     }
 }
 
