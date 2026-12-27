@@ -6736,3 +6736,23 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - `util::format` aborts for a `%N` that has no value. C++ reads outside the list there,
   because its assertion is compiled out.
 - `mmap_anon` and the functions that throw a system error are safe functions.
+
+## Unsafe cleanup: tokenizer and search index
+
+- `index_string.rs` has three small types that carry the contracts, so that most of the
+  lookup code is safe: `Value` (a `Mixed` with a readable string), `Node` (a node that is
+  read in place) and `KeyList` (an attached list of object keys). `Entry` says what a slot
+  of a leaf is: one object, a list or a further index.
+- Index data is `Option<&[u8]>`, where `None` is null. Its order is that of `StringData`.
+- `DefaultTokenizer::next` reads the byte after the text when the text ends with the first
+  byte of a 2-byte character. The result depends on that byte, so the port still reads it.
+  This is why `Tokenizer::reset` asks for a readable byte after the text.
+- The bytes in the key range of a prefix search are signed, as `char` is, but those in a
+  key are not. Both are as in the C++.
+- `rb_tree.rs` now also has `std::set<std::string>`, iteration, the structural copy and a
+  guard. `emplace` looks first and `emplace_unique` makes the node first, as the two
+  libstdc++ functions do. The difference shows in the sequence of allocations.
+- `index_string/vec.rs` is gone. `libstdcxx::StdVec` has `push`, `reserve`, `truncate` and
+  `erase` for every `std::vector` of `Copy` elements.
+- `ClusterColumn::get_list` calls the ported `Lst<String>` constructor, where it had an
+  inlined copy.

@@ -19,7 +19,7 @@ use crate::abi::layout as L;
 use crate::array_string_short::{find_first, StringData};
 use crate::cxx::{noexcept, operator_new, CxxObj, PendingException, StdStringObj};
 use crate::error_codes::code;
-use crate::index_string::vec::{CVec, LocalVec};
+use crate::libstdcxx::{LocalVec, StdVec};
 use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_ptr};
 use crate::status::error_info_create;
 use crate::types::TableRef;
@@ -89,7 +89,7 @@ extern "C-unwind" {
     #[link_name = "_ZN9S2PolygonC1Ev"]
     fn s2polygon_c1(this: *mut u8);
     #[link_name = "_ZN6S2LoopC1ERKSt6vectorI7Vector3IdESaIS2_EE"]
-    fn s2loop_c1(this: *mut u8, vertices: *const CVec<S2Point>);
+    fn s2loop_c1(this: *mut u8, vertices: *const StdVec<S2Point>);
     #[link_name = "_ZNK6S2Loop7IsValidEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn s2loop_is_valid(this: *const u8, err: *mut u8) -> bool;
     #[link_name = "_ZN6S2Loop9NormalizeEv"]
@@ -97,9 +97,9 @@ extern "C-unwind" {
     #[link_name = "_ZNK6S2Loop8ContainsEPKS_"]
     fn s2loop_contains(this: *const u8, other: *const u8) -> bool;
     #[link_name = "_ZN9S2Polygon7IsValidERKSt6vectorIP6S2LoopSaIS2_EEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn s2polygon_is_valid_loops(loops: *const CVec<*mut u8>, err: *mut u8) -> bool;
+    fn s2polygon_is_valid_loops(loops: *const StdVec<*mut u8>, err: *mut u8) -> bool;
     #[link_name = "_ZN9S2Polygon4InitEPSt6vectorIP6S2LoopSaIS2_EE"]
-    fn s2polygon_init(this: *mut u8, loops: *mut CVec<*mut u8>);
+    fn s2polygon_init(this: *mut u8, loops: *mut StdVec<*mut u8>);
     #[link_name = "_ZNK9S2Polygon12IsNormalizedEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
     fn s2polygon_is_normalized(this: *const u8, err: *mut u8) -> bool;
     #[link_name = "_ZNK9S2Polygon17GetLastDescendantEi"]
@@ -572,7 +572,7 @@ unsafe fn coord_to_point(ret: *mut *mut u8, lng: f64, lat: f64, out: *mut S2Poin
 }
 
 /// `std::unique(v.begin(), v.end())` + erase, with `Vector3::operator==`.
-unsafe fn erase_duplicate_adjacent_points(v: &mut CVec<S2Point>) {
+unsafe fn erase_duplicate_adjacent_points(v: &mut StdVec<S2Point>) {
     let n = v.len();
     if n == 0 {
         return;
@@ -599,8 +599,8 @@ unsafe fn erase_duplicate_adjacent_points(v: &mut CVec<S2Point>) {
 unsafe fn parse_polygon_coordinates(ret: *mut *mut u8, polygon: *const PolyVec, out: *mut u8) {
     *ret = core::ptr::null_mut();
     let polygon = *polygon;
-    let mut rings_local = LocalVec(CVec::<*mut u8>::new());
-    let rings: *mut CVec<*mut u8> = &mut rings_local.0;
+    let mut rings_local = LocalVec::<*mut u8>::new();
+    let rings: *mut StdVec<*mut u8> = &mut rings_local.0;
     (*rings).reserve(polygon.len());
     let mut err_obj = StdStringObj::new();
     let err = local_string(&mut err_obj, |p| s_init_empty(p));
@@ -608,13 +608,13 @@ unsafe fn parse_polygon_coordinates(ret: *mut *mut u8, polygon: *const PolyVec, 
     let _guard = Defer::new(|| {
         let r = &*rings;
         for k in 0..r.len() {
-            s2region_delete(r.at(k));
+            s2region_delete(r.as_slice()[k]);
         }
     });
 
     for i in 0..polygon.len() {
         let ring = *polygon.at(i);
-        let mut points_local = LocalVec(CVec::<S2Point>::new());
+        let mut points_local = LocalVec::<S2Point>::new();
         let points = &mut points_local.0;
         points.reserve(ring.len());
         for k in 0..ring.len() {
@@ -669,7 +669,7 @@ unsafe fn parse_polygon_coordinates(ret: *mut *mut u8, polygon: *const PolyVec, 
         }
         s2loop_normalize(lp);
 
-        if (*rings).len() > 1 && !s2loop_contains((*rings).at(0), lp) {
+        if (*rings).len() > 1 && !s2loop_contains((&*rings).as_slice()[0], lp) {
             status_format(
                 ret,
                 c"Secondary ring %1 not contained by first exterior ring - secondary rings must be holes in the first ring",

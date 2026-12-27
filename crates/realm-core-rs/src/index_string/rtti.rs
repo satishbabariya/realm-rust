@@ -4,14 +4,17 @@
 //! the linker would pull that object back in. Slot order read from
 //! `objdump -r` of the oracle object.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::{find, fulltext, StringIndex};
 use crate::abi::layout as L;
+use crate::abi::vtable::address_point;
+use crate::cxx::operator_delete;
 
 pub use crate::abi::vtable::Slot;
 
 extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, size: usize);
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
@@ -48,15 +51,25 @@ const fn word(v: i64) -> Slot {
 pub extern "C" fn index_array_d2(_this: *mut u8) {}
 #[export_name = "_ZN5realm10IndexArrayD1Ev"]
 pub extern "C" fn index_array_d1(_this: *mut u8) {}
+/// The deleting destructor.
+///
+/// # Safety
+/// `this` must be from `operator new`, and is not used again.
 #[export_name = "_ZN5realm10IndexArrayD0Ev"]
 pub unsafe extern "C" fn index_array_d0(this: *mut u8) {
-    operator_delete_sized(this, L::IndexArray_SIZE);
+    // SAFETY: same contract.
+    unsafe { operator_delete(this, L::IndexArray_SIZE) }
 }
 #[export_name = "_ZThn56_N5realm10IndexArrayD1Ev"]
 pub extern "C" fn index_array_thunk56_d1(_this: *mut u8) {}
+/// The deleting destructor, called on the `ArrayParent` base.
+///
+/// # Safety
+/// `this` must be that base of an array as for [`index_array_d0`].
 #[export_name = "_ZThn56_N5realm10IndexArrayD0Ev"]
 pub unsafe extern "C" fn index_array_thunk56_d0(this: *mut u8) {
-    index_array_d0(this.sub(L::Array_ARRAYPARENT_BASE));
+    // SAFETY: same contract.
+    unsafe { index_array_d0(this.sub(L::Array_ARRAYPARENT_BASE)) }
 }
 
 #[export_name = "_ZTSN5realm10IndexArrayE"]
@@ -112,22 +125,37 @@ pub static STRING_INDEX_TI: [Slot; 3] = [
 ];
 
 /// `~StringIndex()`: restore the vptr, delete `m_array` (virtually).
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm11StringIndexD2Ev"]
 pub unsafe extern "C-unwind" fn string_index_d2(this: *mut StringIndex) {
-    (*this).vptr = string_index_vptr();
-    let a = (*this).arr;
-    if !a.is_null() {
-        super::delete_virtual(a);
+    // SAFETY: same contract. The index owns its array.
+    unsafe {
+        (*this).vptr = string_index_vptr();
+        super::delete_index_array((*this).array);
     }
 }
+/// The complete object destructor, which is the same.
+///
+/// # Safety
+/// As for [`string_index_d2`].
 #[export_name = "_ZN5realm11StringIndexD1Ev"]
 pub unsafe extern "C-unwind" fn string_index_d1(this: *mut StringIndex) {
-    string_index_d2(this)
+    // SAFETY: same contract.
+    unsafe { string_index_d2(this) }
 }
+/// The deleting destructor.
+///
+/// # Safety
+/// As for [`string_index_d2`], and `this` must be from `operator new`.
 #[export_name = "_ZN5realm11StringIndexD0Ev"]
 pub unsafe extern "C-unwind" fn string_index_d0(this: *mut StringIndex) {
-    string_index_d2(this);
-    operator_delete_sized(this.cast(), L::StringIndex_SIZE);
+    // SAFETY: same contract.
+    unsafe {
+        string_index_d2(this);
+        operator_delete(this.cast(), L::StringIndex_SIZE);
+    }
 }
 
 #[export_name = "_ZTVN5realm11StringIndexE"]
@@ -153,5 +181,5 @@ pub static STRING_INDEX_VTABLE: [Slot; 17] = [
 
 #[inline]
 pub(super) fn string_index_vptr() -> *const u8 {
-    (STRING_INDEX_VTABLE.as_ptr() as *const u8).wrapping_add(16)
+    address_point(&STRING_INDEX_VTABLE)
 }

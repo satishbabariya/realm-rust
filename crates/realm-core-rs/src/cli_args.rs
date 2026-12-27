@@ -160,6 +160,9 @@ pub struct ParseResult {
 
 const _: () = {
     use core::mem::offset_of;
+    assert!(size_of::<CliFlagMethods>() == 32 && size_of::<CliFlag>() == 40);
+    assert!(size_of::<CliArgument>() == 56 && size_of::<CliArgumentParser>() == L::StdVector_SIZE);
+    assert!(size_of::<ParseResult>() == 40);
     assert!(offset_of!(CliFlag, found) == 8 && offset_of!(CliFlag, name) == 16);
     assert!(offset_of!(CliFlag, short_name) == 32 && offset_of!(CliArgument, value) == 40);
     assert!(offset_of!(ParseResult, unmatched_arguments) == 16);

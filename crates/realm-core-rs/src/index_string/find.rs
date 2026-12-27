@@ -2,415 +2,390 @@
 //! of object keys, the case-insensitive and prefix searches, and
 //! `SortedListComparator`.
 
-use super::vec::{CVec, LocalVec};
+use core::mem::MaybeUninit;
+
 use super::*;
-use core::mem::ManuallyDrop;
+use crate::libstdcxx::{LocalVec, StdString, StdVec};
+use crate::rb_tree::{RbTree, TreeGuard};
+use crate::unicode::case_map;
 
-/// `IndexMethod`
-pub(super) const INDEX_FIND_FIRST: u8 = 0;
-pub(super) const INDEX_FIND_ALL_NOCOPY: u8 = 1;
-pub(super) const INDEX_COUNT: u8 = 3;
-
-/// A non-owning handle on an `IntegerColumn` passed by reference.
-#[inline]
-pub(super) unsafe fn col_ref(p: *const u8) -> ManuallyDrop<BTree> {
-    ManuallyDrop::new(BTree::from_raw(p as *mut u8))
-}
-
-#[inline]
-unsafe fn cbegin(c: &BTree) -> ColIter {
-    ColIter { tree: c.raw(), pos: 0 }
-}
-#[inline]
-unsafe fn cend(c: &BTree) -> ColIter {
-    ColIter { tree: c.raw(), pos: c.size() }
-}
-#[inline]
-unsafe fn deref(it: ColIter) -> i64 {
-    col_at(&col_ref(it.tree), it.pos)
+/// `FindRes`
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum FindRes {
+    NotFound,
+    Single,
+    Column,
 }
 
 // ---------------------------------------------------------------------------
-// SortedListComparator
+// SortedListComparator, which is `{ const ClusterColumn m_column; }`
 // ---------------------------------------------------------------------------
 
-/// `SortedListComparator` is `{ const ClusterColumn m_column; }`.
-type Slc = ClusterColumn;
-
-#[inline]
-unsafe fn value_of(col: &ClusterColumn, key: i64) -> Mixed {
-    let mut m = mixed_null();
-    column::get_value(&mut m, col, key);
-    m
-}
-
-/// `bool SortedListComparator::operator()(int64_t key_value, const Mixed& b)`
-#[export_name = "_ZN5realm20SortedListComparatorclElRKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn slc_less_key_value(this: *mut Slc, key_value: i64, b: *const Mixed) -> bool {
-    let a = value_of(&*this, key_value);
-    let b = &*b;
-    if mixed_is_null(&a) && !mixed_is_null(b) {
-        return true;
-    } else if mixed_is_null(b) && !mixed_is_null(&a) {
-        return false;
-    } else if mixed_is_null(&a) && mixed_is_null(b) {
-        return false;
-    }
-    mixed_compare(&a, b) < 0
-}
-
-/// `bool SortedListComparator::operator()(const Mixed& a, int64_t key_value)`
-#[export_name = "_ZN5realm20SortedListComparatorclERKNS_5MixedEl"]
-pub unsafe extern "C-unwind" fn slc_less_value_key(this: *mut Slc, a: *const Mixed, key_value: i64) -> bool {
-    let b = value_of(&*this, key_value);
-    let a = &*a;
-    if mixed_is_null(a) && !mixed_is_null(&b) {
-        return true;
-    } else if mixed_is_null(&b) && !mixed_is_null(a) {
-        return false;
-    } else if mixed_is_null(a) && mixed_is_null(&b) {
-        return false;
-    }
-    mixed_compare(a, &b) < 0
-}
-
-/// `IntegerColumn::const_iterator SortedListComparator::find_start_of_unsorted(
-/// const Mixed& value, const IntegerColumn& key_values) const`
-#[export_name = "_ZNK5realm20SortedListComparator22find_start_of_unsortedERKNS_5MixedERKNS_13IntegerColumnE"]
-pub unsafe extern "C-unwind" fn find_start_of_unsorted(this: *const Slc, value: *const Mixed, key_values: *const u8) -> ColIter {
-    let col = &*this;
-    let value = &*value;
-    let kv = col_ref(key_values);
-    if kv.size() >= 2 {
-        let first = value_of(col, kv.get(0));
-        let last = value_of(col, kv.get(kv.size() - 1));
-        if mixed_eq(&first, &last) {
-            if mixed_compare(value, &first) <= 0 {
-                return cbegin(&kv);
-            } else {
-                return cend(&kv);
-            }
+/// `find_start_of_unsorted`: the first key in the list whose object has `value`, or else the
+/// first one with a greater value.
+pub(super) fn find_start(column: &ClusterColumn, value: &Value, list: &KeyList) -> usize {
+    let len = list.len();
+    if len >= 2 {
+        let first = column.value(list.get(0));
+        if first == column.value(list.get(len - 1)) {
+            return if value.compare(&first) <= 0 { 0 } else { len };
         }
     }
 
-    let mut it = cbegin(&kv);
-    let end = cend(&kv);
-    let mut first_greater = end;
-    while it.pos != end.pos {
-        let val_it = value_of(col, deref(it));
-        let cmp = mixed_compare(&val_it, value);
-        if cmp == 0 {
-            return it;
+    let mut first_greater = len;
+    for ndx in 0..len {
+        match column.value(list.get(ndx)).compare(value) {
+            0 => return ndx,
+            1.. if first_greater == len => first_greater = ndx,
+            _ => {}
         }
-        if cmp > 0 && first_greater.pos == end.pos {
-            first_greater = it;
-        }
-        it.pos += 1;
     }
     first_greater
 }
 
+/// `find_end_of_unsorted`: the first key from `begin` whose object does not have `value`.
+pub(super) fn find_end(column: &ClusterColumn, value: &Value, list: &KeyList, begin: usize) -> usize {
+    let len = list.len();
+    // optimization: check the last element first
+    if begin < len && column.value(list.get(len - 1)) == *value {
+        return len;
+    }
+    (begin..len).find(|&ndx| *value != column.value(list.get(ndx))).unwrap_or(len)
+}
+
+/// The first key in the list whose object has `value`.
+fn find_match(column: &ClusterColumn, value: &Value, list: &KeyList) -> Option<usize> {
+    let start = find_start(column, value, list);
+    (start != list.len() && column.value(list.get(start)) == *value).then_some(start)
+}
+
+/// `bool SortedListComparator::operator()(int64_t key_value, const Mixed& b)`
+///
+/// # Safety
+/// `this` must be a column of an attached table, and `b` readable.
+#[export_name = "_ZN5realm20SortedListComparatorclElRKNS_5MixedE"]
+pub unsafe extern "C-unwind" fn slc_less_key_value(this: *mut ClusterColumn, key_value: i64, b: *const Mixed) -> bool {
+    // SAFETY: same contract. The comparison puts null first.
+    unsafe { (*this).value(key_value).compare(&Value::new(*b)) < 0 }
+}
+
+/// `bool SortedListComparator::operator()(const Mixed& a, int64_t key_value)`
+///
+/// # Safety
+/// As for [`slc_less_key_value`].
+#[export_name = "_ZN5realm20SortedListComparatorclERKNS_5MixedEl"]
+pub unsafe extern "C-unwind" fn slc_less_value_key(this: *mut ClusterColumn, a: *const Mixed, key_value: i64) -> bool {
+    // SAFETY: same contract. The comparison puts null first.
+    unsafe { Value::new(*a).compare(&(*this).value(key_value)) < 0 }
+}
+
+/// `IntegerColumn::const_iterator SortedListComparator::find_start_of_unsorted(
+/// const Mixed& value, const IntegerColumn& key_values) const`
+///
+/// # Safety
+/// `this` must be a column of an attached table, `value` readable, and `key_values` an
+/// attached tree with keys of its objects.
+#[export_name = "_ZNK5realm20SortedListComparator22find_start_of_unsortedERKNS_5MixedERKNS_13IntegerColumnE"]
+pub unsafe extern "C-unwind" fn find_start_of_unsorted(
+    this: *const ClusterColumn,
+    value: *const Mixed,
+    key_values: *const u8,
+) -> ColIter {
+    // SAFETY: same contract.
+    let (column, value, list) = unsafe { (&*this, Value::new(*value), KeyList::new(key_values)) };
+    list.at(find_start(column, &value, &list)) // Throws
+}
+
 /// `IntegerColumn::const_iterator SortedListComparator::find_end_of_unsorted(
 /// const Mixed& value, const IntegerColumn& key_values, const_iterator begin) const`
+///
+/// # Safety
+/// As for [`find_start_of_unsorted`].
 #[export_name = "_ZNK5realm20SortedListComparator20find_end_of_unsortedERKNS_5MixedERKNS_13IntegerColumnENS_21IntegerColumnIteratorE"]
 pub unsafe extern "C-unwind" fn find_end_of_unsorted(
-    this: *const Slc,
+    this: *const ClusterColumn,
     value: *const Mixed,
     key_values: *const u8,
     begin: ColIter,
 ) -> ColIter {
-    let col = &*this;
-    let value = &*value;
-    let kv = col_ref(key_values);
-    let end = cend(&kv);
-    let mut begin = begin;
-    if begin.pos != end.pos && (end.pos as isize).wrapping_sub(begin.pos as isize) > 0 {
-        // optimization: check the last element first
-        let last = value_of(col, deref(ColIter { tree: end.tree, pos: end.pos.wrapping_sub(1) }));
-        if mixed_eq(&last, value) {
-            return cend(&kv);
-        }
-    }
-    while begin.pos != end.pos {
-        let val_it = value_of(col, deref(begin));
-        if mixed_compare(value, &val_it) != 0 {
-            return begin;
-        }
-        begin.pos += 1;
-    }
-    end
+    // SAFETY: same contract.
+    let (column, value, list) = unsafe { (&*this, Value::new(*value), KeyList::new(key_values)) };
+    list.at(find_end(column, &value, &list, begin.pos)) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // from_list<method>
 // ---------------------------------------------------------------------------
 
-unsafe fn from_list<const M: u8>(value: &Mixed, result_ref: *mut InternalFindResult, key_values: *const u8, column: &ClusterColumn) -> i64 {
-    let slc: Slc = *column;
-    let kv = col_ref(key_values);
-    let it_end = cend(&kv);
-    let lower = find_start_of_unsorted(&slc, value, key_values);
-    match M {
-        INDEX_FIND_FIRST => {
-            if lower.pos == it_end.pos {
-                return NULL_KEY;
-            }
-            let first_key_value = deref(lower);
-            let actual = value_of(column, first_key_value);
-            if !mixed_eq(&actual, value) {
-                return NULL_KEY;
-            }
-            first_key_value
-        }
-        INDEX_COUNT => {
-            if lower.pos == it_end.pos {
-                return 0;
-            }
-            let first_key_value = deref(lower);
-            let actual = value_of(column, first_key_value);
-            if !mixed_eq(&actual, value) {
-                return 0;
-            }
-            let upper = find_end_of_unsorted(&slc, value, key_values, lower);
-            upper.pos.wrapping_sub(lower.pos) as i64
-        }
-        _ => {
-            if lower.pos == it_end.pos {
-                return FIND_RES_NOT_FOUND;
-            }
-            let first_key = deref(lower);
-            let mut actual = value_of(column, first_key);
-            if !mixed_eq(&actual, value) {
-                return FIND_RES_NOT_FOUND;
-            }
-            // Optimization: check the last entry before trying upper bound.
-            let mut upper = it_end;
-            upper.pos = upper.pos.wrapping_sub(1);
-            // Single result if upper matches lower
-            if upper.pos == lower.pos {
-                (*result_ref).payload = deref(lower);
-                return FIND_RES_SINGLE;
-            }
-            // Check string value at upper, if equal return matches in (lower, upper]
-            let last_key = deref(upper);
-            actual = value_of(column, last_key);
-            if mixed_eq(&actual, value) {
-                (*result_ref).payload = kv.get_ref() as i64;
-                (*result_ref).start_ndx = lower.pos;
-                (*result_ref).end_ndx = upper.pos + 1; // one past last match
-                return FIND_RES_COLUMN;
-            }
-            // Last result is not equal, find the upper bound of the range of results.
-            upper = find_end_of_unsorted(&slc, value, key_values, lower);
-            (*result_ref).payload = kv.get_ref() as i64;
-            (*result_ref).start_ndx = lower.pos;
-            (*result_ref).end_ndx = upper.pos;
-            FIND_RES_COLUMN
+/// `IndexMethod`. What the functions below return depends on it: the key, a `FindRes` or
+/// the count.
+#[derive(Clone, Copy)]
+enum Method {
+    FindFirst,
+    FindAllNoCopy,
+    Count,
+}
+
+impl Method {
+    fn not_found(self) -> i64 {
+        match self {
+            Method::FindFirst => NULL_KEY,
+            Method::FindAllNoCopy => FindRes::NotFound as i64,
+            Method::Count => 0,
         }
     }
 }
 
+/// The result is `list[start..end]`.
+fn found_range(result: &mut InternalFindResult, list: &KeyList, start: usize, end: usize) -> i64 {
+    *result = InternalFindResult { payload: list.get_ref() as i64, start_ndx: start, end_ndx: end };
+    FindRes::Column as i64
+}
+
+fn from_list(
+    method: Method,
+    value: &Value,
+    result: &mut InternalFindResult,
+    list: &KeyList,
+    column: &ClusterColumn,
+) -> i64 {
+    let Some(start) = find_match(column, value, list) else { return method.not_found() };
+    match method {
+        Method::FindFirst => list.get(start),
+        Method::Count => (find_end(column, value, list, start) - start) as i64,
+        // Single result if there is no other entry
+        Method::FindAllNoCopy if start == list.len() - 1 => {
+            result.payload = list.get(start);
+            FindRes::Single as i64
+        }
+        Method::FindAllNoCopy => found_range(result, list, start, find_end(column, value, list, start)),
+    }
+}
+
+/// `from_list_full_word<method>(result_ref, key_values)`
+fn from_list_full_word(method: Method, result: &mut InternalFindResult, list: &KeyList) -> i64 {
+    match method {
+        Method::FindFirst => list.get(0),
+        Method::Count => list.len() as i64,
+        Method::FindAllNoCopy => found_range(result, list, 0, list.len()),
+    }
+}
+
 macro_rules! from_list_export {
-    ($name:ident, $sym:literal, $m:expr) => {
+    ($name:ident, $sym:literal, $method:expr) => {
+        /// `int64_t IndexArray::from_list<method>(const Mixed&, InternalFindResult&,
+        /// const IntegerColumn&, const ClusterColumn&) const`
+        ///
+        /// # Safety
+        /// As for [`find_start_of_unsorted`]. `result` must be initialized.
         #[export_name = $sym]
         pub unsafe extern "C-unwind" fn $name(
             _this: *const u8,
             value: *const Mixed,
-            result_ref: *mut InternalFindResult,
+            result: *mut InternalFindResult,
             key_values: *const u8,
             column: *const ClusterColumn,
         ) -> i64 {
-            from_list::<{ $m }>(&*value, result_ref, key_values, &*column)
+            // SAFETY: same contract.
+            unsafe { from_list($method, &Value::new(*value), &mut *result, &KeyList::new(key_values), &*column) }
         }
     };
 }
 from_list_export!(
     from_list_find_first,
     "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE0EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    INDEX_FIND_FIRST
+    Method::FindFirst
 );
 from_list_export!(
     from_list_find_all_nocopy,
     "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE1EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    INDEX_FIND_ALL_NOCOPY
+    Method::FindAllNoCopy
 );
 from_list_export!(
     from_list_count,
     "_ZNK5realm10IndexArray9from_listILNS_11IndexMethodE3EEElRKNS_5MixedERNS_18InternalFindResultERKNS_13IntegerColumnERKNS_13ClusterColumnE",
-    INDEX_COUNT
+    Method::Count
 );
-
-/// `from_list_full_word<method>(result_ref, key_values)`
-unsafe fn from_list_full_word<const M: u8>(result_ref: *mut InternalFindResult, kv: &BTree) -> i64 {
-    match M {
-        INDEX_FIND_FIRST => kv.get(0),
-        INDEX_COUNT => kv.size() as i64,
-        _ => {
-            (*result_ref).payload = kv.get_ref() as i64;
-            (*result_ref).start_ndx = 0;
-            (*result_ref).end_ndx = kv.size();
-            FIND_RES_COLUMN
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // index_string<method>
 // ---------------------------------------------------------------------------
 
-/// `int64_t IndexArray::index_string<method>(const Mixed&, InternalFindResult&,
-/// const ClusterColumn&) const`
-unsafe fn index_string<const M: u8>(this: ArrayPtr, value: &Mixed, result_ref: *mut InternalFindResult, column: &ClusterColumn) -> i64 {
-    let first = M == INDEX_FIND_FIRST;
-    let get_count = M == INDEX_COUNT;
-    let allnocopy = M == INDEX_FIND_ALL_NOCOPY;
-    let local_not_found = if allnocopy {
-        FIND_RES_NOT_FOUND
-    } else if first {
-        NULL_KEY
-    } else {
-        0
-    };
+/// The entry for a value.
+struct Found<'a> {
+    entry: Entry<'a>,
+    /// The key of the last part of the value, and where that is in the value.
+    key: i32,
+    offset: usize,
+}
 
-    let alloc = alloc_of(this);
-    let mut data: *const u8 = this.data();
-    let mut width = this.width() as usize;
-    let mut is_inner_node = array_is_inner(this);
-    let mut stringoffset = 0usize;
-
-    let mut buffer = [0u8; 16];
-    let index_data = index_data(value, &mut buffer);
-
-    // Create 4 byte index key
-    let mut key = create_key_at(index_data, stringoffset);
-
+/// Looks up a key in `node` and its children. Returns the entry in the leaf.
+///
+/// # Safety
+/// `node` must be a node of an index in `alloc`, which must not change during `'a`.
+unsafe fn find_in_level<'a>(alloc: *const u8, mut node: Node<'a>, key: i32) -> Option<Entry<'a>> {
     loop {
-        // Get subnode table
-        let offsets_ref = get_direct(data, width, 0) as usize;
-
-        // Find the position matching the key
-        let offsets_header = translate_ref(alloc, offsets_ref);
-        let offsets_data = data_from_header(offsets_header);
-        let offsets_size = size_from_header(offsets_header);
-        let pos = bound32(offsets_data, offsets_size, key as i64, false);
-
+        // SAFETY: same contract.
+        let keys = unsafe { node.keys(alloc) };
+        let pos = keys.partition_point(|k| k < i64::from(key));
         // If key is outside range, we know there can be no match
-        if pos == offsets_size {
-            return local_not_found;
+        if pos == keys.len() {
+            return None;
         }
-
-        // Get entry under key
-        let pos_refs = pos + 1; // first entry in refs points to offsets
-        let r = get_direct(data, width, pos_refs) as u64;
-
-        if is_inner_node {
-            // Set vars for next iteration
-            let header = translate_ref(alloc, r as usize);
-            data = data_from_header(header);
-            width = width_from_header(header);
-            is_inner_node = is_inner_from_header(header);
-            continue;
+        let slot = node.elements.get(pos + 1); // first entry in refs points to offsets
+        if !node.is_inner() {
+            // SAFETY: same contract. This is a leaf.
+            return (keys.get(pos) == i64::from(key)).then(|| unsafe { Entry::new(alloc, slot) });
         }
-
-        let stored_key = get_direct32(offsets_data, pos) as i32;
-
-        if stored_key != key {
-            return local_not_found;
-        }
-
-        // Literal row index (tagged)
-        if r & 1 != 0 {
-            let key_value = (r >> 1) as i64;
-
-            let a = if column.full_word {
-                mixed_from_sd(reconstruct_string(stringoffset, key, index_data))
-            } else {
-                value_of(column, key_value)
-            };
-            if mixed_eq(&a, value) {
-                (*result_ref).payload = key_value;
-                return if first {
-                    key_value
-                } else if get_count {
-                    1
-                } else {
-                    FIND_RES_SINGLE
-                };
-            }
-            return local_not_found;
-        }
-
-        let sub_header = translate_ref(alloc, r as usize);
-        let sub_isindex = context_flag_from_header(sub_header);
-
-        // List of row indices with common prefix up to this point, in sorted order.
-        if !sub_isindex {
-            int_col!(sub, alloc, r as usize);
-            if column.full_word {
-                return from_list_full_word::<M>(result_ref, &sub);
-            }
-            return from_list::<M>(value, result_ref, sub.raw(), column);
-        }
-
-        // Recurse into sub-index;
-        let header = sub_header;
-        data = data_from_header(header);
-        width = width_from_header(header);
-        is_inner_node = is_inner_from_header(header);
-
-        // Go to next key part of the string. If the offset exceeds the string length, the key will be 0
-        stringoffset += 4;
-
-        // Update 4 byte index key
-        key = create_key_at(index_data, stringoffset);
+        // SAFETY: same contract. The elements of an inner node are refs.
+        node = unsafe { Node::from_ref(alloc, slot as usize) };
     }
 }
 
-#[inline]
-fn unused_result() -> InternalFindResult {
-    InternalFindResult { payload: 0, start_ndx: 0, end_ndx: 0 }
+/// Looks up the parts of a value, from one index to the next. The entry is an object or a list.
+///
+/// # Safety
+/// As for [`find_in_level`].
+unsafe fn find_entry<'a>(alloc: *const u8, mut node: Node<'a>, index_data: Option<&[u8]>) -> Option<Found<'a>> {
+    let mut offset = 0;
+    loop {
+        // If the offset exceeds the string length, the key will be 0
+        let key = create_key(index_data, offset);
+        // SAFETY: same contract.
+        match unsafe { find_in_level(alloc, node, key) }? {
+            Entry::Index(index) => {
+                node = index;
+                offset += S_INDEX_KEY_LENGTH;
+            }
+            entry => return Some(Found { entry, key, offset }),
+        }
+    }
+}
+
+/// `int64_t IndexArray::index_string<method>(const Mixed&, InternalFindResult&,
+/// const ClusterColumn&) const`
+///
+/// # Safety
+/// `array` must have a node of an index over `column`.
+unsafe fn index_string(
+    method: Method,
+    array: ArrayPtr,
+    value: &Value,
+    result: &mut InternalFindResult,
+    column: &ClusterColumn,
+) -> i64 {
+    let mut buffer = [0; 16];
+    let index_data = value.index_data(&mut buffer);
+    // SAFETY: same contract. The list is attached, and stays in place.
+    unsafe {
+        let alloc = array.alloc_ptr();
+        let Some(found) = find_entry(alloc, Node::at(array.header()), index_data) else { return method.not_found() };
+        match found.entry {
+            Entry::Object(key) => {
+                let actual = if column.full_word {
+                    Value::from_string(reconstruct_string(found.offset, found.key, index_data))
+                } else {
+                    column.value(key)
+                };
+                if actual != *value {
+                    return method.not_found();
+                }
+                result.payload = key;
+                match method {
+                    Method::FindFirst => key,
+                    Method::FindAllNoCopy => FindRes::Single as i64,
+                    Method::Count => 1,
+                }
+            }
+            // List of row indices with common prefix up to this point, in sorted order.
+            Entry::List(r) => {
+                int_col!(list, alloc, r);
+                let list = KeyList::new(list.raw());
+                if column.full_word {
+                    from_list_full_word(method, result, &list)
+                } else {
+                    from_list(method, value, result, &list, column)
+                }
+            }
+            Entry::Index(..) => unreachable!(),
+        }
+    }
 }
 
 /// `ObjKey IndexArray::index_string_find_first(const Mixed&, const ClusterColumn&) const`
+///
+/// # Safety
+/// `this` must have a node of an index over `column`, and `value` must be readable.
 #[export_name = "_ZNK5realm10IndexArray23index_string_find_firstERKNS_5MixedERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_find_first(this: *mut u8, value: *const Mixed, column: *const ClusterColumn) -> i64 {
-    let mut unused = unused_result();
-    index_string::<INDEX_FIND_FIRST>(ArrayPtr(this), &*value, &mut unused, &*column)
+pub unsafe extern "C-unwind" fn index_string_find_first(
+    this: *mut u8,
+    value: *const Mixed,
+    column: *const ClusterColumn,
+) -> i64 {
+    let mut unused = InternalFindResult::default();
+    // SAFETY: same contract.
+    unsafe { index_string(Method::FindFirst, ArrayPtr(this), &Value::new(*value), &mut unused, &*column) }
 }
 
 /// `FindRes IndexArray::index_string_find_all_no_copy(const Mixed&, const
 /// ClusterColumn&, InternalFindResult&) const`
+///
+/// # Safety
+/// As for [`index_string_find_first`]. `result` must be initialized.
 #[export_name = "_ZNK5realm10IndexArray29index_string_find_all_no_copyERKNS_5MixedERKNS_13ClusterColumnERNS_18InternalFindResultE"]
 pub unsafe extern "C-unwind" fn index_string_find_all_no_copy(
     this: *mut u8,
     value: *const Mixed,
     column: *const ClusterColumn,
     result: *mut InternalFindResult,
-) -> i32 {
-    index_string::<INDEX_FIND_ALL_NOCOPY>(ArrayPtr(this), &*value, result, &*column) as i32
+) -> FindRes {
+    // SAFETY: same contract.
+    let found =
+        unsafe { index_string(Method::FindAllNoCopy, ArrayPtr(this), &Value::new(*value), &mut *result, &*column) };
+    match found {
+        0 => FindRes::NotFound,
+        1 => FindRes::Single,
+        _ => FindRes::Column,
+    }
 }
 
 /// `size_t IndexArray::index_string_count(const Mixed&, const ClusterColumn&) const`
+///
+/// # Safety
+/// As for [`index_string_find_first`].
 #[export_name = "_ZNK5realm10IndexArray18index_string_countERKNS_5MixedERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_count(this: *mut u8, value: *const Mixed, column: *const ClusterColumn) -> usize {
-    let mut unused = unused_result();
-    index_string::<INDEX_COUNT>(ArrayPtr(this), &*value, &mut unused, &*column) as usize
+pub unsafe extern "C-unwind" fn index_string_count(
+    this: *mut u8,
+    value: *const Mixed,
+    column: *const ClusterColumn,
+) -> usize {
+    let mut unused = InternalFindResult::default();
+    // SAFETY: same contract.
+    unsafe { index_string(Method::Count, ArrayPtr(this), &Value::new(*value), &mut unused, &*column) as usize }
 }
 
 /// `void IndexArray::index_string_find_all(std::vector<ObjKey>&, const Mixed&,
 /// const ClusterColumn&, bool case_insensitive) const`
+///
+/// # Safety
+/// As for [`index_string_find_first`]. `result` must be constructed.
 #[export_name = "_ZNK5realm10IndexArray21index_string_find_allERSt6vectorINS_6ObjKeyESaIS2_EERKNS_5MixedERKNS_13ClusterColumnEb"]
 pub unsafe extern "C-unwind" fn index_string_find_all(
     this: *mut u8,
-    result: *mut CVec<i64>,
+    result: *mut StdVec<i64>,
     value: *const Mixed,
     column: *const ClusterColumn,
     case_insensitive: i32,
 ) {
-    if case_insensitive as u8 != 0 && mixed_is_string(&*value) {
-        index_string_all_ins(this, mixed_get_string(&*value), result, column);
-    } else {
-        index_string_all(this, value, result, column);
+    // SAFETY: same contract.
+    unsafe {
+        let string = Value::new(*value);
+        if case_insensitive as u8 != 0 && string.is_string() {
+            index_string_all_ins(this, string_data(string.string()), result, column); // Throws
+        } else {
+            index_string_all(this, value, result, column); // Throws
+        }
     }
 }
 
@@ -418,135 +393,64 @@ pub unsafe extern "C-unwind" fn index_string_find_all(
 // from_list_all / index_string_all
 // ---------------------------------------------------------------------------
 
+/// `from_list_all`: appends the keys in `list` whose object has `value`.
+fn push_matches(value: &Value, result: &mut StdVec<i64>, list: &KeyList, column: &ClusterColumn) {
+    if column.full_word {
+        result.reserve(list.len()); // Throws
+        list.iter().for_each(|key| result.push(key));
+        return;
+    }
+    if let Some(start) = find_match(column, value, list) {
+        let end = find_end(column, value, list, start);
+        result.reserve(result.len() + (end - start)); // Throws
+        (start..end).for_each(|ndx| result.push(list.get(ndx)));
+    }
+}
+
 /// `void IndexArray::from_list_all(const Mixed&, std::vector<ObjKey>&, const
 /// IntegerColumn& rows, const ClusterColumn&) const`
+///
+/// # Safety
+/// As for [`find_start_of_unsorted`]. `result` must be constructed.
 #[export_name = "_ZNK5realm10IndexArray13from_list_allERKNS_5MixedERSt6vectorINS_6ObjKeyESaIS5_EERKNS_13IntegerColumnERKNS_13ClusterColumnE"]
 pub unsafe extern "C-unwind" fn from_list_all(
     _this: *const u8,
     value: *const Mixed,
-    result: *mut CVec<i64>,
+    result: *mut StdVec<i64>,
     rows: *const u8,
     column: *const ClusterColumn,
 ) {
-    let column = &*column;
-    let result = &mut *result;
-    let r = col_ref(rows);
-    if column.full_word {
-        result.reserve(r.size());
-        let mut it = cbegin(&r);
-        while it.pos != cend(&r).pos {
-            result.push(deref(it));
-            it.pos += 1;
-        }
-        return;
-    }
-
-    let slc: Slc = *column;
-    let it_end = cend(&r);
-    let lower = find_start_of_unsorted(&slc, value, rows);
-    if lower.pos == it_end.pos {
-        return;
-    }
-
-    let key = deref(lower);
-    let a = value_of(column, key);
-    if !mixed_eq(&a, &*value) {
-        return;
-    }
-
-    let upper = find_end_of_unsorted(&slc, value, rows, lower);
-
-    // Copy all matches into result column
-    let sz = result.len() + upper.pos.wrapping_sub(lower.pos);
-    result.reserve(sz);
-    let mut it = lower;
-    while it.pos != upper.pos {
-        result.push(deref(it));
-        it.pos += 1;
-    }
+    // SAFETY: same contract.
+    unsafe { push_matches(&Value::new(*value), &mut *result, &KeyList::new(rows), &*column) } // Throws
 }
 
 /// `void IndexArray::index_string_all(const Mixed&, std::vector<ObjKey>&,
 /// const ClusterColumn&) const`
+///
+/// # Safety
+/// As for [`index_string_find_all`].
 #[export_name = "_ZNK5realm10IndexArray16index_string_allERKNS_5MixedERSt6vectorINS_6ObjKeyESaIS5_EERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_all(this: *mut u8, value: *const Mixed, result: *mut CVec<i64>, column: *const ClusterColumn) {
-    let this_a = ArrayPtr(this);
-    let col = &*column;
-    let alloc = alloc_of(this_a);
-    let mut data: *const u8 = this_a.data();
-    let mut width = this_a.width() as usize;
-    let mut is_inner_node = array_is_inner(this_a);
-    let mut stringoffset = 0usize;
-
-    let mut buffer = [0u8; 16];
-    let index_data = index_data(&*value, &mut buffer);
-    // Create 4 byte index key
-    let mut key = create_key_at(index_data, stringoffset);
-
-    loop {
-        // Get subnode table
-        let offsets_ref = get_direct(data, width, 0) as usize;
-
-        // Find the position matching the key
-        let offsets_header = translate_ref(alloc, offsets_ref);
-        let offsets_data = data_from_header(offsets_header);
-        let offsets_size = size_from_header(offsets_header);
-        let pos = bound32(offsets_data, offsets_size, key as i64, false);
-
-        // If key is outside range, we know there can be no match
-        if pos == offsets_size {
-            return;
-        }
-
-        // Get entry under key
-        let pos_refs = pos + 1; // first entry in refs points to offsets
-        let r = get_direct(data, width, pos_refs) as u64;
-
-        if is_inner_node {
-            // Set vars for next iteration
-            let header = translate_ref(alloc, r as usize);
-            data = data_from_header(header);
-            width = width_from_header(header);
-            is_inner_node = is_inner_from_header(header);
-            continue;
-        }
-
-        let stored_key = get_direct32(offsets_data, pos) as i32;
-
-        if stored_key != key {
-            return;
-        }
-
-        // Literal row index (tagged)
-        if r & 1 != 0 {
-            let k = (r >> 1) as i64;
-            if col.full_word || mixed_eq(&value_of(col, k), &*value) {
-                (*result).push(k);
-                return;
+pub unsafe extern "C-unwind" fn index_string_all(
+    this: *mut u8,
+    value: *const Mixed,
+    result: *mut StdVec<i64>,
+    column: *const ClusterColumn,
+) {
+    let array = ArrayPtr(this);
+    let mut buffer = [0; 16];
+    // SAFETY: same contract. The list is attached, and stays in place.
+    unsafe {
+        let (value, result, column) = (Value::new(*value), &mut *result, &*column);
+        let alloc = array.alloc_ptr();
+        match find_entry(alloc, Node::at(array.header()), value.index_data(&mut buffer)).map(|found| found.entry) {
+            Some(Entry::Object(key)) if column.full_word || column.value(key) == value => result.push(key), // Throws
+            // List of row indices with common prefix up to this point, in sorted order.
+            Some(Entry::List(r)) => {
+                int_col!(list, alloc, r);
+                push_matches(&value, result, &KeyList::new(list.raw()), column); // Throws
             }
-            return;
+            _ => {}
         }
-
-        let sub_header = translate_ref(alloc, r as usize);
-        let sub_isindex = context_flag_from_header(sub_header);
-
-        // List of row indices with common prefix up to this point, in sorted order.
-        if !sub_isindex {
-            int_col!(sub, alloc, r as usize);
-            return from_list_all(this, value, result, sub.raw(), column);
-        }
-
-        // Recurse into sub-index;
-        let header = sub_header;
-        data = data_from_header(header);
-        width = width_from_header(header);
-        is_inner_node = is_inner_from_header(header);
-
-        // Go to next key part of the string. If the offset exceeds the string length, the key will be 0
-        stringoffset += 4;
-
-        // Update 4 byte index key
-        key = create_key_at(index_data, stringoffset);
     }
 }
 
@@ -554,549 +458,341 @@ pub unsafe extern "C-unwind" fn index_string_all(this: *mut u8, value: *const Mi
 // Case-insensitive search
 // ---------------------------------------------------------------------------
 
-/// A `util::Optional<std::string>` built in place in a caller-provided slot
-/// that never moves; destroyed when the slot's guard drops.
-struct OptSlot<'a> {
-    p: *mut u8,
-    _buf: core::marker::PhantomData<&'a mut [u64; L::OptionalStdString_SIZE / 8]>,
+/// The members of a `util::Optional<std::string>`.
+#[repr(C)]
+struct OptionalRepr {
+    string: MaybeUninit<StdString>,
+    engaged: bool,
 }
-impl<'a> OptSlot<'a> {
-    /// `util::Optional<std::string> case_map(StringData, bool)` into `buf`.
-    unsafe fn case_map(buf: &'a mut [u64; L::OptionalStdString_SIZE / 8], value: StringData, upper: bool) -> Self {
-        let p: *mut u8 = buf.as_mut_ptr().cast();
-        crate::unicode::case_map(p, value, upper as i32);
-        OptSlot { p, _buf: core::marker::PhantomData }
-    }
-    /// Copy construction (`std::optional<std::string>(const&)`): a heap
-    /// buffer of exactly the length when it does not fit the short buffer.
-    unsafe fn copy(buf: &'a mut [u64; L::OptionalStdString_SIZE / 8], src: &OptSlot) -> Self {
-        let p: *mut u8 = buf.as_mut_ptr().cast();
-        let engaged = *src.p.add(L::OptionalStdString_engaged) != 0;
-        if engaged {
-            crate::unicode::std_string_from_bytes(p, sd_bytes(sd_from_string(src.p)));
-        }
-        *p.add(L::OptionalStdString_engaged) = engaged as u8;
-        OptSlot { p, _buf: core::marker::PhantomData }
-    }
-    #[inline]
-    unsafe fn engaged(&self) -> bool {
-        *self.p.add(L::OptionalStdString_engaged) != 0
-    }
-    #[inline]
-    unsafe fn sd(&self) -> StringData {
-        sd_from_opt(self.p)
-    }
-    /// `optional<string> == optional<string>`
-    unsafe fn eq(&self, other: &OptSlot) -> bool {
-        if self.engaged() != other.engaged() {
-            return false;
-        }
-        !self.engaged() || sd_bytes(sd_from_string(self.p)) == sd_bytes(sd_from_string(other.p))
-    }
-    /// `optional<string> == StringData` → `lhs && StringData(*lhs) == rhs`
-    unsafe fn eq_sd(&self, rhs: StringData) -> bool {
-        self.engaged() && sd_eq(sd_from_string(self.p), rhs)
-    }
-}
-impl Drop for OptSlot<'_> {
-    fn drop(&mut self) {
+const _: () = assert!(size_of::<OptionalRepr>() == L::OptionalStdString_SIZE);
+const _: () = assert!(offset_of!(OptionalRepr, engaged) == L::OptionalStdString_engaged);
+
+type OptionalStorage = MaybeUninit<OptionalRepr>;
+
+/// A `util::Optional<std::string>`, destroyed when this is dropped. It stays in the storage
+/// that it was built in.
+struct OptionalString<'a>(&'a mut OptionalRepr);
+
+impl<'a> OptionalString<'a> {
+    /// `case_map(string, upper)`: no string if that is not valid UTF-8.
+    fn case_map(storage: &'a mut OptionalStorage, string: Option<&[u8]>, upper: bool) -> Self {
+        // SAFETY: the function builds the optional in the storage, and the string is readable.
         unsafe {
-            if self.engaged() {
-                crate::unicode::std_string_dispose(self.p);
-            }
+            case_map(storage.as_mut_ptr().cast(), string_data(string), i32::from(upper)); // Throws
+            OptionalString(storage.assume_init_mut())
+        }
+    }
+
+    fn copy(storage: &'a mut OptionalStorage, src: &OptionalString) -> Self {
+        let copy = storage.write(OptionalRepr { string: MaybeUninit::uninit(), engaged: false });
+        if let Some(bytes) = src.as_bytes() {
+            // SAFETY: the storage is writable, and borrowed for as long as the string is used.
+            unsafe { StdString::construct_from(copy.string.as_mut_ptr(), bytes) }; // Throws
+            copy.engaged = true;
+        }
+        OptionalString(copy)
+    }
+
+    fn as_bytes(&self) -> Option<&[u8]> {
+        // SAFETY: there is a string if the optional is engaged.
+        self.0.engaged.then(|| unsafe { self.0.string.assume_init_ref() }.as_bytes())
+    }
+}
+
+impl Drop for OptionalString<'_> {
+    fn drop(&mut self) {
+        if self.0.engaged {
+            // SAFETY: the string is constructed, and not used again.
+            unsafe { StdString::destroy(self.0.string.as_mut_ptr()) }
         }
     }
 }
 
-/// `void IndexArray::from_list_all_ins(StringData upper_value,
-/// std::vector<ObjKey>&, const IntegerColumn& rows, const ClusterColumn&) const`
-#[export_name = "_ZNK5realm10IndexArray17from_list_all_insENS_10StringDataERSt6vectorINS_6ObjKeyESaIS3_EERKNS_13IntegerColumnERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn from_list_all_ins(
-    _this: *const u8,
-    upper_value: StringData,
-    result: *mut CVec<i64>,
-    rows: *const u8,
-    column: *const ClusterColumn,
-) {
-    let column = &*column;
-    let result = &mut *result;
-    let r = col_ref(rows);
-    // optimization for the most common case, where all the strings under a given subindex are equal
-    let first = value_of(column, deref(cbegin(&r)));
-    let last = value_of(column, deref(ColIter { tree: r.raw(), pos: cend(&r).pos.wrapping_sub(1) }));
-    if mixed_eq(&first, &last) {
-        if !mixed_is_string(&first) {
-            return;
-        }
-        let mut buf = [0u64; L::OptionalStdString_SIZE / 8];
-        let first_str_upper = OptSlot::case_map(&mut buf, mixed_get_string(&first), true);
-        // optional<string> != StringData → !lhs || StringData(*lhs) != rhs
-        if !first_str_upper.engaged() || !sd_eq(sd_from_string(first_str_upper.p), upper_value) {
-            return;
-        }
+/// `case_map(string, true) == upper_value`
+fn upper_equals(string: Option<&[u8]>, upper_value: Option<&[u8]>) -> bool {
+    let mut storage = MaybeUninit::uninit();
+    let upper = OptionalString::case_map(&mut storage, string, true); // Throws
+    upper.as_bytes().is_some() && upper.as_bytes() == upper_value
+}
 
-        let sz = result.len() + r.size();
-        result.reserve(sz);
-        let mut it = cbegin(&r);
-        while it.pos != cend(&r).pos {
-            result.push(deref(it));
-            it.pos += 1;
+/// `from_list_all_ins`: appends the keys in `list` whose object has a string that is
+/// `upper_value` in upper case.
+fn push_matches_ins(upper_value: Option<&[u8]>, result: &mut StdVec<i64>, list: &KeyList, column: &ClusterColumn) {
+    let has_match = |value: Value| value.is_string() && upper_equals(value.string(), upper_value);
+    // optimization for the most common case, where all the strings under a given subindex are equal
+    let first = column.value(list.get(0));
+    if first == column.value(list.get(list.len() - 1)) {
+        if has_match(first) {
+            result.reserve(result.len() + list.len()); // Throws
+            list.iter().for_each(|key| result.push(key));
         }
         return;
     }
 
     // special case for very long strings, where they might have a common prefix and end up in the
     // same subindex column, but still not be identical
-    let mut it = cbegin(&r);
-    while it.pos != cend(&r).pos {
-        let key = deref(it);
-        let val = value_of(column, key);
-        if mixed_is_string(&val) {
-            let mut buf = [0u64; L::OptionalStdString_SIZE / 8];
-            let upper_str = OptSlot::case_map(&mut buf, mixed_get_string(&val), true);
-            if upper_str.eq_sd(upper_value) {
-                result.push(key);
-            }
+    for key in list.iter() {
+        if has_match(column.value(key)) {
+            result.push(key); // Throws
         }
-        it.pos += 1;
     }
 }
 
-/// `SearchList::Item`
-#[repr(C)]
+/// `void IndexArray::from_list_all_ins(StringData upper_value,
+/// std::vector<ObjKey>&, const IntegerColumn& rows, const ClusterColumn&) const`
+///
+/// # Safety
+/// As for [`from_list_all`]. `upper_value` must be readable, and `rows` not empty.
+#[export_name = "_ZNK5realm10IndexArray17from_list_all_insENS_10StringDataERSt6vectorINS_6ObjKeyESaIS3_EERKNS_13IntegerColumnERKNS_13ClusterColumnE"]
+pub unsafe extern "C-unwind" fn from_list_all_ins(
+    _this: *const u8,
+    upper_value: StringData,
+    result: *mut StdVec<i64>,
+    rows: *const u8,
+    column: *const ClusterColumn,
+) {
+    // SAFETY: same contract.
+    unsafe { push_matches_ins(upper_value.as_bytes(), &mut *result, &KeyList::new(rows), &*column) } // Throws
+}
+
+/// `SearchList::Item`: a node to look in, and for what.
 #[derive(Clone, Copy)]
-struct Item {
-    header: *const u8,
+struct Item<'a> {
+    node: &'a Header,
     string_offset: usize,
     key: i32,
 }
-const _: () = assert!(core::mem::size_of::<Item>() == 24);
-
-/// `replicate_4_lsb_x8(i)`
-#[inline]
-fn replicate_4_lsb_x8(mut i: u32) -> u32 {
-    i = i.wrapping_mul(0x204081);
-    i &= 0x1010101;
-    i = i.wrapping_mul(0xff);
-    i
-}
-
-/// `generate_key(upper, lower, permutation)` → `select_from_mask`
-#[inline]
-fn generate_key(upper: i32, lower: i32, permutation: i32) -> i32 {
-    let mask = replicate_4_lsb_x8(permutation as u32) as i32;
-    upper ^ ((upper ^ lower) & mask)
-}
+const _: () = assert!(size_of::<Item>() == 24);
 
 /// `SearchList::num_permutations`
-const NUM_PERMUTATIONS: i32 = 1 << 4;
+const NUM_PERMUTATIONS: usize = 1 << 4;
+
+/// `generate_key(upper, lower, permutation)`: the bytes of `lower` where the permutation has
+/// a bit, else those of `upper`. The lowest bit is for the lowest byte.
+fn generate_key(upper: i32, lower: i32, permutation: usize) -> i32 {
+    let (upper, lower) = (upper.to_le_bytes(), lower.to_le_bytes());
+    i32::from_le_bytes(core::array::from_fn(|i| if permutation >> i & 1 != 0 { lower[i] } else { upper[i] }))
+}
 
 /// `struct SearchList` (anonymous namespace). The C++ declares `m_items`,
 /// `m_upper_value`, `m_lower_value`, `m_keys_seen` and destroys them in
 /// reverse; Rust drops fields in declaration order, so they are listed
 /// reversed here.
-struct SearchList<'a> {
+struct SearchList<'s, 'a> {
     keys_seen: LocalVec<i32>,
-    lower_value: OptSlot<'a>,
-    upper_value: OptSlot<'a>,
-    items: LocalVec<Item>,
+    lower_value: OptionalString<'s>,
+    upper_value: OptionalString<'s>,
+    items: LocalVec<Item<'a>>,
 }
 
-impl<'a> SearchList<'a> {
-    unsafe fn add_all_for_level(&mut self, header: *const u8, string_offset: usize) {
+impl<'a> SearchList<'_, 'a> {
+    /// Adds the keys for all the ways to write the next part of the value.
+    fn add_all_for_level(&mut self, node: &'a Header, string_offset: usize) {
         self.keys_seen.0.clear();
-        let upper_key = create_key_at(self.upper_value.sd(), string_offset);
-        let lower_key = create_key_at(self.lower_value.sd(), string_offset);
-        for p in 0..NUM_PERMUTATIONS {
-            let key = generate_key(upper_key, lower_key, p);
-            let new_key = !self.keys_seen.0.as_mut_slice().contains(&key);
-            if new_key {
-                self.keys_seen.0.push(key);
-                self.add_next(header, string_offset, key);
+        let upper_key = create_key(self.upper_value.as_bytes(), string_offset);
+        let lower_key = create_key(self.lower_value.as_bytes(), string_offset);
+        for permutation in 0..NUM_PERMUTATIONS {
+            let key = generate_key(upper_key, lower_key, permutation);
+            if !self.keys_seen.contains(&key) {
+                self.keys_seen.push(key); // Throws
+                self.items.push(Item { node, string_offset, key }); // Throws
             }
         }
-    }
-    unsafe fn empty(&self) -> bool {
-        self.items.0.is_empty()
-    }
-    unsafe fn get_next(&mut self) -> Item {
-        let v = &mut self.items.0;
-        let item = v.at(v.len() - 1);
-        v.end = v.end.sub(1);
-        item
-    }
-    unsafe fn add_next(&mut self, header: *const u8, string_offset: usize, key: i32) {
-        self.items.0.push(Item { header, string_offset, key });
     }
 }
 
 /// `void IndexArray::index_string_all_ins(StringData, std::vector<ObjKey>&,
 /// const ClusterColumn&) const`
+///
+/// # Safety
+/// As for [`index_string_find_all`].
 #[export_name = "_ZNK5realm10IndexArray20index_string_all_insENS_10StringDataERSt6vectorINS_6ObjKeyESaIS3_EERKNS_13ClusterColumnE"]
-pub unsafe extern "C-unwind" fn index_string_all_ins(this: *mut u8, value: StringData, result: *mut CVec<i64>, column: *const ClusterColumn) {
-    let this_a = ArrayPtr(this);
-    let col = &*column;
-    let alloc = alloc_of(this_a);
-
-    let mut ub = [0u64; L::OptionalStdString_SIZE / 8];
-    let upper_value = OptSlot::case_map(&mut ub, value, true);
-    let mut lb = [0u64; L::OptionalStdString_SIZE / 8];
-    let lower_value = OptSlot::case_map(&mut lb, value, false);
-
-    // SearchList search_list(upper_value, lower_value);
-    let mut sub_buf = [0u64; L::OptionalStdString_SIZE / 8];
-    let mut slb_buf = [0u64; L::OptionalStdString_SIZE / 8];
-    let mut search_list = {
-        let items = LocalVec(CVec::<Item>::new());
-        let su = OptSlot::copy(&mut sub_buf, &upper_value);
-        // If the next copy throws, `su` and `items` are destroyed by unwinding.
-        let sl = OptSlot::copy(&mut slb_buf, &lower_value);
-        let mut keys_seen = LocalVec(CVec::<i32>::new());
-        // m_keys_seen.reserve(num_permutations) runs in the constructor body:
-        // if it throws, the members built so far are destroyed (here, by the
-        // locals' drops in reverse order).
-        keys_seen.0.reserve(NUM_PERMUTATIONS as usize);
-        SearchList { items, upper_value: su, lower_value: sl, keys_seen }
+pub unsafe extern "C-unwind" fn index_string_all_ins(
+    this: *mut u8,
+    value: StringData,
+    result: *mut StdVec<i64>,
+    column: *const ClusterColumn,
+) {
+    let array = ArrayPtr(this);
+    // SAFETY: same contract. The nodes do not change here.
+    let (value, result, column, alloc, top) = unsafe {
+        (value.as_bytes(), &mut *result, &*column, array.alloc_ptr(), Node::at(array.header()))
     };
 
-    let top_header = header_from_data(this_a.data());
-    search_list.add_all_for_level(top_header, 0);
+    let mut storage: [OptionalStorage; 4] = [const { MaybeUninit::uninit() }; 4];
+    let [upper, lower, upper_copy, lower_copy] = &mut storage;
+    let upper_value = OptionalString::case_map(upper, value, true); // Throws
+    let lower_value = OptionalString::case_map(lower, value, false); // Throws
 
-    while !search_list.empty() {
-        let item = search_list.get_next();
+    // SearchList search_list(upper_value, lower_value);
+    let mut search_list = {
+        let items = LocalVec::new();
+        let upper_value = OptionalString::copy(upper_copy, &upper_value); // Throws
+        let lower_value = OptionalString::copy(lower_copy, &lower_value); // Throws
+        let mut keys_seen = LocalVec::new();
+        keys_seen.0.reserve(NUM_PERMUTATIONS); // Throws
+        SearchList { keys_seen, lower_value, upper_value, items }
+    };
+    search_list.add_all_for_level(top.header, 0); // Throws
 
-        let header = item.header;
-        let string_offset = item.string_offset;
-        let key = item.key;
-        let data = data_from_header(header);
-        let width = width_from_header(header);
-        let is_inner_node = is_inner_from_header(header);
-
-        // Get subnode table
-        let offsets_ref = get_direct(data, width, 0) as usize;
-
-        // Find the position matching the key
-        let offsets_header = translate_ref(alloc, offsets_ref);
-        let offsets_data = data_from_header(offsets_header);
-        let offsets_size = size_from_header(offsets_header);
-        let pos = bound32(offsets_data, offsets_size, key as i64, false);
-
-        // If key is outside range, we know there can be no match
-        if pos == offsets_size {
-            continue;
-        }
-
-        // Get entry under key
-        let pos_refs = pos + 1; // first entry in refs points to offsets
-        let r = get_direct(data, width, pos_refs) as u64;
-
-        if is_inner_node {
-            // Set vars for next iteration
-            let inner_header = translate_ref(alloc, r as usize);
-            search_list.add_next(inner_header, string_offset, key);
-            continue;
-        }
-
-        let stored_key = get_direct32(offsets_data, pos) as i32;
-
-        if stored_key != key {
-            continue;
-        }
-
-        // Literal row index (tagged)
-        if r & 1 != 0 {
-            let k = (r >> 1) as i64;
-
-            // The buffer is needed when for when this is an integer index.
-            let mut buffer = [0u8; 16];
-            let v = value_of(col, k);
-            let s = index_data(&v, &mut buffer);
-            let mut b = [0u64; L::OptionalStdString_SIZE / 8];
-            let upper_str = OptSlot::case_map(&mut b, s, true);
-            if upper_str.eq(&upper_value) {
-                (*result).push(k);
+    while let Some(Item { node, string_offset, key }) = search_list.items.pop() {
+        // SAFETY: the item has a node of the index.
+        match unsafe { find_in_level(alloc, Node::at((&raw const *node).cast()), key) } {
+            Some(Entry::Object(key)) => {
+                // The buffer is needed when for when this is an integer index.
+                let mut buffer = [0; 16];
+                let value = column.value(key);
+                let mut storage = MaybeUninit::uninit();
+                let upper = OptionalString::case_map(&mut storage, value.index_data(&mut buffer), true); // Throws
+                if upper.as_bytes() == upper_value.as_bytes() {
+                    result.push(key); // Throws
+                }
             }
-            continue;
+            // List of row indices with common prefix up to this point, in sorted order.
+            // SAFETY: the list is attached, and stays in place.
+            Some(Entry::List(r)) => unsafe {
+                int_col!(list, alloc, r);
+                push_matches_ins(upper_value.as_bytes(), result, &KeyList::new(list.raw()), column); // Throws
+            },
+            Some(Entry::Index(index)) => {
+                search_list.add_all_for_level(index.header, string_offset + S_INDEX_KEY_LENGTH); // Throws
+            }
+            None => {}
         }
-
-        let sub_header = translate_ref(alloc, r as usize);
-        let sub_isindex = context_flag_from_header(sub_header);
-
-        // List of row indices with common prefix up to this point, in sorted order.
-        if !sub_isindex {
-            int_col!(sub, alloc, r as usize);
-            from_list_all_ins(this, upper_value.sd(), result, sub.raw(), column);
-            continue;
-        }
-
-        // Recurse into sub-index;
-        search_list.add_all_for_level(sub_header, string_offset + 4);
     }
 
     // sort the result and return a std::vector
-    (*result).as_mut_slice().sort_unstable();
-    drop(search_list);
-    drop(lower_value);
-    drop(upper_value);
+    result.as_mut_slice().sort_unstable();
 }
 
 // ---------------------------------------------------------------------------
 // Prefix search
 // ---------------------------------------------------------------------------
 
-/// `std::set<int64_t>`: `_Rb_tree` with the header node at +8 and the node
-/// count at +40; nodes are the 32-byte base followed by the value.
-pub(super) mod int_set {
-    use crate::abi::layout as L;
-    use crate::cxx::operator_new;
+/// `std::set<int64_t>`
+pub(super) type KeySet = RbTree<i64>;
 
-    extern "C" {
-        #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
-        fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
-        #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
-        fn rb_increment(n: *mut u8) -> *mut u8;
-        #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
-        fn rb_decrement(n: *mut u8) -> *mut u8;
-        #[link_name = "_ZdlPvm"]
-        fn operator_delete(p: *mut u8, n: usize);
-    }
-
-    const HEADER: usize = 8;
-    const NODE_PARENT: usize = 8;
-    const NODE_LEFT: usize = 16;
-    const NODE_RIGHT: usize = 24;
-    const NODE_VALUE: usize = 32;
-    const NODE_SIZE: usize = 40;
-    const COUNT: usize = 40;
-    pub(crate) const SET_SIZE: usize = 48;
-    const _: () = assert!(L::RbNode_value == NODE_VALUE && L::RbTree_SIZE == SET_SIZE);
-
-    #[inline]
-    unsafe fn link(n: *mut u8, off: usize) -> *mut *mut u8 {
-        n.add(off) as *mut *mut u8
-    }
-    #[inline]
-    unsafe fn val(n: *mut u8) -> i64 {
-        *(n.add(NODE_VALUE) as *const i64)
-    }
-
-    /// `std::set<int64_t>()` at `t`.
-    pub(crate) unsafe fn init(t: *mut u8) {
-        core::ptr::write_bytes(t, 0, SET_SIZE);
-        let h = t.add(HEADER);
-        *link(h, NODE_LEFT) = h;
-        *link(h, NODE_RIGHT) = h;
-    }
-
-    pub(crate) unsafe fn len(t: *mut u8) -> usize {
-        *(t.add(COUNT) as *const usize)
-    }
-
-    /// `insert(v)` / `emplace(v)`: `_M_get_insert_unique_pos` then a 40-byte
-    /// node and `_Rb_tree_insert_and_rebalance`.
-    pub(crate) unsafe fn insert(t: *mut u8, v: i64) {
-        let h = t.add(HEADER);
-        let mut x = *link(h, NODE_PARENT);
-        let mut y = h;
-        let mut comp = true;
-        while !x.is_null() {
-            y = x;
-            comp = v < val(x);
-            x = if comp { *link(x, NODE_LEFT) } else { *link(x, NODE_RIGHT) };
-        }
-        let mut j = y;
-        if comp {
-            if j == *link(h, NODE_LEFT) {
-                return insert_node(t, y, v);
-            }
-            j = rb_decrement(j);
-        }
-        if val(j) < v {
-            return insert_node(t, y, v);
-        }
-    }
-
-    unsafe fn insert_node(t: *mut u8, p: *mut u8, v: i64) {
-        let h = t.add(HEADER);
-        let insert_left = p == h || v < val(p);
-        let z = operator_new(NODE_SIZE);
-        *(z.add(NODE_VALUE) as *mut i64) = v;
-        rb_insert_and_rebalance(insert_left, z, p, h);
-        *(t.add(COUNT) as *mut usize) += 1;
-    }
-
-    /// In-order values.
-    pub(crate) unsafe fn for_each(t: *mut u8, mut f: impl FnMut(i64)) {
-        let h = t.add(HEADER);
-        let mut n = *link(h, NODE_LEFT);
-        while n != h {
-            f(val(n));
-            n = rb_increment(n);
-        }
-    }
-
-    pub(crate) unsafe fn begin(t: *mut u8) -> *mut u8 {
-        *link(t.add(HEADER), NODE_LEFT)
-    }
-    pub(crate) unsafe fn end(t: *mut u8) -> *mut u8 {
-        t.add(HEADER)
-    }
-    pub(crate) unsafe fn next(n: *mut u8) -> *mut u8 {
-        rb_increment(n)
-    }
-    pub(crate) unsafe fn value(n: *mut u8) -> i64 {
-        val(n)
-    }
-
-    /// `_M_erase(root)`: post-order delete of every node.
-    unsafe fn erase(mut x: *mut u8) {
-        while !x.is_null() {
-            erase(*link(x, NODE_RIGHT));
-            let y = *link(x, NODE_LEFT);
-            operator_delete(x, NODE_SIZE);
-            x = y;
-        }
-    }
-
-    /// `~set()`
-    pub(crate) unsafe fn destroy(t: *mut u8) {
-        erase(*link(t.add(HEADER), NODE_PARENT));
-    }
-
-    /// A `std::set<int64_t>` local.
-    pub(crate) struct LocalSet {
-        buf: [u64; SET_SIZE / 8],
-    }
-    impl LocalSet {
-        /// Not usable until `init` is called at its final address.
-        pub(crate) fn uninit() -> Self {
-            LocalSet { buf: [0; SET_SIZE / 8] }
-        }
-        pub(crate) fn ptr(&mut self) -> *mut u8 {
-            self.buf.as_mut_ptr().cast()
-        }
-    }
-    impl Drop for LocalSet {
-        fn drop(&mut self) {
-            unsafe { destroy(self.buf.as_mut_ptr().cast()) }
-        }
-    }
+/// `insert(key)`
+///
+/// # Safety
+/// `set` must be constructed.
+unsafe fn insert_key(set: *mut KeySet, key: i64) {
+    // SAFETY: same contract. The value has no destructor.
+    unsafe { KeySet::emplace(set, |other| other.cmp(&key), |new| new.write(key)) } // Throws
 }
 
-/// `static void get_all_keys_below(std::set<int64_t>& result, ref_type, Allocator&)`
-unsafe fn get_all_keys_below(result: *mut u8, r: usize, alloc: *const u8) {
-    let sub_header = translate_ref(alloc, r);
-    let sub_isindex = context_flag_from_header(sub_header);
-
-    if sub_isindex {
-        local_array!(tree, alloc);
-        tree.init_from_ref(r);
-        let sz = tree.size();
-        for n in 1..sz {
-            let rot = tree.get(n);
-            // Literal row index (tagged)
-            if rot & 1 != 0 {
-                int_set::insert(result, ((rot as u64) >> 1) as i64);
-            } else {
-                get_all_keys_below(result, rot as usize, alloc);
-            }
-        }
-    } else {
-        int_col!(tree, alloc, r);
-        tree.for_all(|i| int_set::insert(result, i));
-    }
+/// A `std::set<int64_t>` that is destroyed when dropped.
+///
+/// # Safety
+/// As for [`TreeGuard::new`].
+pub(super) unsafe fn local_key_set(storage: &mut MaybeUninit<KeySet>) -> TreeGuard<i64> {
+    // SAFETY: same contract. The values have no destructor.
+    unsafe { TreeGuard::new(storage.as_mut_ptr(), |_| {}) }
 }
 
-/// `void IndexArray::_index_string_find_all_prefix(std::set<int64_t>&,
-/// StringData, const char* header) const`
-#[export_name = "_ZNK5realm10IndexArray29_index_string_find_all_prefixERSt3setIlSt4lessIlESaIlEENS_10StringDataEPKc"]
-pub unsafe extern "C-unwind" fn index_string_find_all_prefix(this: *const u8, result: *mut u8, s: StringData, header: *const u8) {
-    let alloc = alloc_of(ArrayPtr(this as *mut u8));
-    let mut header = header;
-    let mut stringoffset = 0usize;
-
-    loop {
-        let data = data_from_header(header);
-        let width = width_from_header(header);
-
-        // Create 4 byte lower and upper key
-        let mut lower: i32 = 0;
-        let mut i = 0usize;
-        let mut n = s.size.wrapping_sub(stringoffset);
-        let is_at_string_end = n <= 4;
-        if !is_at_string_end {
-            n = 4;
-        }
-        while i < n {
-            lower = lower.wrapping_shl(8);
-            // `str[...]` is a (signed) char
-            lower = lower.wrapping_add(*s.data.add(stringoffset + i) as i8 as i32);
-            i += 1;
-        }
-        let shift = ((4 - i) * 8) as u32;
-        let mut upper = lower.wrapping_add(1);
-        lower = lower.wrapping_shl(shift);
-        upper = upper.wrapping_shl(shift);
-        upper = upper.wrapping_sub(1);
-
-        // Get index array
-        let offsets_ref = get_direct(data, width, 0) as usize;
-
-        // Find the position matching the key
-        let offsets_header = translate_ref(alloc, offsets_ref);
-        let offsets_data = data_from_header(offsets_header);
-        let offsets_size = size_from_header(offsets_header);
-        let mut pos = bound32(offsets_data, offsets_size, lower as i64, false);
-        // If key is outside range, we know there can be no match
-        if pos == offsets_size {
-            return;
-        }
-
-        let mut pos_refs = pos + 1; // first entry in refs points to offsets
-
-        if is_inner_from_header(header) {
-            let mut done = false;
-            while !done {
-                // Recursively call with child node
-                let child = translate_ref(alloc, get_direct(data, width, pos_refs) as usize);
-                pos_refs += 1;
-                index_string_find_all_prefix(this, result, s, child);
-
-                // Check if current node is past end of key range or last node
-                let key = get_direct32(offsets_data, pos);
-                pos += 1;
-                done = key > upper as i64 || pos == offsets_size;
-            }
-            return;
-        }
-
-        let end = bound32(offsets_data, offsets_size, upper as i64, true);
-
-        if pos == end {
-            // No match
-            return;
-        }
-
-        if is_at_string_end {
-            // now get all entries from start to end
-            let mut ndx = pos_refs;
-            while ndx <= end {
-                let r = get_direct(data, width, ndx) as u64;
-                // Literal row index (tagged)
-                if r & 1 != 0 {
-                    int_set::insert(result, (r >> 1) as i64);
-                } else {
-                    get_all_keys_below(result, r as usize, alloc);
+/// Adds all the keys under an entry, as `get_all_keys_below(result, ref, alloc)` does.
+///
+/// # Safety
+/// `result` must be constructed, and `slot` an element of a leaf of an index in `alloc`.
+unsafe fn insert_all_below(alloc: *const u8, result: *mut KeySet, slot: i64) {
+    // SAFETY: same contract. The list is attached, and stays in place.
+    unsafe {
+        match Entry::new(alloc, slot) {
+            Entry::Object(key) => insert_key(result, key), // Throws
+            Entry::Index(index) => {
+                for slot in index.elements.iter().skip(1) {
+                    insert_all_below(alloc, result, slot); // Throws
                 }
-                ndx += 1;
+            }
+            Entry::List(r) => {
+                int_col!(list, alloc, r);
+                list.for_all(|key| insert_key(result, key)); // Throws
+            }
+        }
+    }
+}
+
+/// The lowest and the highest key for a string that has the part of `prefix` from `offset`.
+/// The bytes are signed.
+fn prefix_range(prefix: &[u8], offset: usize) -> (i32, i32) {
+    let part = &prefix[offset..prefix.len().min(offset + S_INDEX_KEY_LENGTH)];
+    let lower = part.iter().fold(0i32, |key, &c| (key << 8).wrapping_add(i32::from(c as i8)));
+    // An empty part has a shift by 32, which does nothing.
+    let shift = (S_INDEX_KEY_LENGTH - part.len()) as u32 * 8;
+    (lower.wrapping_shl(shift), lower.wrapping_add(1).wrapping_shl(shift).wrapping_sub(1))
+}
+
+/// # Safety
+/// `node` must be a node of an index in `alloc`, and `result` constructed.
+unsafe fn find_prefix(alloc: *const u8, result: *mut KeySet, prefix: &[u8], mut node: Node) {
+    let mut offset = 0;
+    loop {
+        // Create 4 byte lower and upper key
+        let (lower, upper) = prefix_range(prefix, offset);
+        let (lower, upper) = (i64::from(lower), i64::from(upper));
+
+        // SAFETY: same contract.
+        let keys = unsafe { node.keys(alloc) };
+        let start = keys.partition_point(|key| key < lower);
+        // If key is outside range, we know there can be no match
+        if start == keys.len() {
+            return;
+        }
+
+        if node.is_inner() {
+            // Go on to the node that is past the end of the key range, or the last node
+            for pos in start..keys.len() {
+                // SAFETY: same contract. The elements of an inner node are refs.
+                unsafe {
+                    let child = Node::from_ref(alloc, node.elements.get(pos + 1) as usize);
+                    find_prefix(alloc, result, prefix, child); // Throws
+                }
+                if keys.get(pos) > upper {
+                    break;
+                }
+            }
+            return;
+        }
+
+        let end = keys.partition_point(|key| key <= upper);
+        if start == end {
+            return;
+        }
+
+        if prefix.len() - offset <= S_INDEX_KEY_LENGTH {
+            // now get all entries from start to end
+            for pos in start..end {
+                // SAFETY: same contract. This is a leaf.
+                unsafe { insert_all_below(alloc, result, node.elements.get(pos + 1)) }; // Throws
             }
             return;
         }
 
         // When we are not at end of string then we are comparing against the whole key
         // and we can have at most one match
-        header = translate_ref(alloc, get_direct(data, width, pos_refs) as usize);
-        stringoffset += 4;
+        // SAFETY: same contract. The strings are longer, so there is an index for the rest.
+        node = unsafe { Node::from_ref(alloc, node.elements.get(start + 1) as usize) };
+        offset += S_INDEX_KEY_LENGTH;
+    }
+}
+
+/// `void IndexArray::_index_string_find_all_prefix(std::set<int64_t>&,
+/// StringData, const char* header) const`
+///
+/// # Safety
+/// `this` must be attached, and `header` that of a node of an index in its allocator.
+/// `result` must be constructed, and `prefix` readable.
+#[export_name = "_ZNK5realm10IndexArray29_index_string_find_all_prefixERSt3setIlSt4lessIlESaIlEENS_10StringDataEPKc"]
+pub unsafe extern "C-unwind" fn index_string_find_all_prefix(
+    this: *const u8,
+    result: *mut RbTree<i64>,
+    prefix: StringData,
+    header: *const u8,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        let alloc = ArrayPtr(this.cast_mut()).alloc_ptr();
+        find_prefix(alloc, result, prefix.as_bytes().unwrap_or_default(), Node::at(header)); // Throws
     }
 }
 
@@ -1105,99 +801,102 @@ pub unsafe extern "C-unwind" fn index_string_find_all_prefix(this: *const u8, re
 // ---------------------------------------------------------------------------
 
 /// `bool has_duplicate_values(const Array& node, const ClusterColumn&) noexcept`
-pub(super) unsafe fn has_duplicate_values(node: ArrayPtr, target_col: &ClusterColumn) -> bool {
-    let alloc = alloc_of(node);
-    local_array!(child, alloc);
-    let n = node.size();
-    if array_is_inner(node) {
-        // Inner node
-        for i in 1..n {
-            let r = node.get_as_ref(i);
-            child.init_from_ref(r);
-            if has_duplicate_values(child, target_col) {
-                return true;
+///
+/// # Safety
+/// `node` must be a node of an index over `column` in `alloc`, which does not change.
+pub(super) unsafe fn has_duplicate_values(node: Node, alloc: *const u8, column: &ClusterColumn) -> bool {
+    node.elements.iter().skip(1).any(|slot| {
+        // SAFETY: same contract. The elements of an inner node are refs. The list is attached,
+        // and stays in place.
+        unsafe {
+            if node.is_inner() {
+                return has_duplicate_values(Node::from_ref(alloc, slot as usize), alloc, column);
             }
-        }
-        return false;
-    }
-
-    // Leaf node
-    for i in 1..n {
-        let value = node.get(i);
-        let is_single_row_index = value & 1 != 0;
-        if is_single_row_index {
-            continue;
-        }
-
-        let r = value as usize;
-        child.init_from_ref(r);
-
-        let is_subindex = child.get_context_flag();
-        if is_subindex {
-            if has_duplicate_values(child, target_col) {
-                return true;
-            }
-            continue;
-        }
-
-        // Child is root of B+-tree of row indexes
-        int_col!(sub, alloc, r);
-        if sub.size() > 1 {
-            let first_key = sub.get(0);
-            let last_key = sub.get(sub.size() - 1);
-            let first = value_of(target_col, first_key);
-            let last = value_of(target_col, last_key);
-            // Since the list is kept in sorted order, the first and
-            // last values will be the same only if the whole list is
-            // storing duplicate values.
-            if mixed_eq(&first, &last) {
-                return true;
-            }
-            // There may also be several short lists combined, so we need to
-            // check each of these individually for duplicates.
-            let mut it = cbegin(&sub);
-            let it_end = cend(&sub);
-            let slc: Slc = *target_col;
-            while it.pos != it_end.pos {
-                let it_data = value_of(target_col, deref(it));
-                let next = find_end_of_unsorted(&slc, &it_data, sub.raw(), it);
-                let count_of_value = next.pos.wrapping_sub(it.pos); // row index subtraction in `sub`
-                if count_of_value > 1 {
-                    return true;
+            match Entry::new(alloc, slot) {
+                Entry::Object(_) => false,
+                Entry::Index(index) => has_duplicate_values(index, alloc, column),
+                Entry::List(r) => {
+                    int_col!(list, alloc, r);
+                    list_has_duplicates(&KeyList::new(list.raw()), column)
                 }
-                it = next;
             }
         }
-    }
-
-    false
+    })
 }
 
+fn list_has_duplicates(list: &KeyList, column: &ClusterColumn) -> bool {
+    let len = list.len();
+    if len <= 1 {
+        return false;
+    }
+    // Since the list is kept in sorted order, the first and
+    // last values will be the same only if the whole list is
+    // storing duplicate values.
+    if column.value(list.get(0)) == column.value(list.get(len - 1)) {
+        return true;
+    }
+    // There may also be several short lists combined, so we need to
+    // check each of these individually for duplicates.
+    let mut pos = 0;
+    while pos < len {
+        let next = find_end(column, &column.value(list.get(pos)), list, pos);
+        if next - pos > 1 {
+            return true;
+        }
+        pos = next;
+    }
+    false
+}
 
 // ---------------------------------------------------------------------------
 // StringIndex lookups (header-inline, emitted out of line for the vtable)
 // ---------------------------------------------------------------------------
 
 /// `ObjKey StringIndex::find_first(const Mixed&) const`
+///
+/// # Safety
+/// `this` must be attached, and `value` readable.
 #[export_name = "_ZNK5realm11StringIndex10find_firstERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn si_find_first(this: *const StringIndex, value: *const Mixed) -> i64 {
-    index_string_find_first((*this).arr, value, &(*this).col)
+    // SAFETY: same contract.
+    unsafe { index_string_find_first((*this).array.0, value, &(*this).column) }
 }
 
 /// `void StringIndex::find_all(std::vector<ObjKey>&, Mixed, bool) const`
+///
+/// # Safety
+/// As for [`si_find_first`]. `result` must be constructed.
 #[export_name = "_ZNK5realm11StringIndex8find_allERSt6vectorINS_6ObjKeyESaIS2_EENS_5MixedEb"]
-pub unsafe extern "C-unwind" fn si_find_all(this: *const StringIndex, result: *mut CVec<i64>, value: Mixed, case_insensitive: i32) {
-    index_string_find_all((*this).arr, result, &value, &(*this).col, case_insensitive as u8 as i32)
+pub unsafe extern "C-unwind" fn si_find_all(
+    this: *const StringIndex,
+    result: *mut StdVec<i64>,
+    value: Mixed,
+    case_insensitive: i32,
+) {
+    // SAFETY: same contract.
+    unsafe { index_string_find_all((*this).array.0, result, &value, &(*this).column, case_insensitive) }
 }
 
 /// `FindRes StringIndex::find_all_no_copy(Mixed, InternalFindResult&) const`
+///
+/// # Safety
+/// As for [`si_find_first`]. `result` must be initialized.
 #[export_name = "_ZNK5realm11StringIndex16find_all_no_copyENS_5MixedERNS_18InternalFindResultE"]
-pub unsafe extern "C-unwind" fn si_find_all_no_copy(this: *const StringIndex, value: Mixed, result: *mut InternalFindResult) -> i32 {
-    index_string_find_all_no_copy((*this).arr, &value, &(*this).col, result)
+pub unsafe extern "C-unwind" fn si_find_all_no_copy(
+    this: *const StringIndex,
+    value: Mixed,
+    result: *mut InternalFindResult,
+) -> FindRes {
+    // SAFETY: same contract.
+    unsafe { index_string_find_all_no_copy((*this).array.0, &value, &(*this).column, result) }
 }
 
 /// `size_t StringIndex::count(const Mixed&) const`
+///
+/// # Safety
+/// As for [`si_find_first`].
 #[export_name = "_ZNK5realm11StringIndex5countERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn si_count(this: *const StringIndex, value: *const Mixed) -> usize {
-    index_string_count((*this).arr, value, &(*this).col)
+    // SAFETY: same contract.
+    unsafe { index_string_count((*this).array.0, value, &(*this).column) }
 }

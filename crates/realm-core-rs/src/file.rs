@@ -41,7 +41,7 @@ use crate::types::Printable;
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_new, operator_new_array, try_catch_all, PendingException, StdStringObj};
 use crate::exceptions::{file_access_error_c1, file_access_error_d2, runtime_error_c1};
-use crate::file_mapper::{reset_mapping, FileAttributes, 
+use crate::file_mapper::{reset_mapping, FileAttributes,
     do_encryption_read_barrier, do_encryption_write_barrier, format, mmap_export, mmap_fixed, msync_export, munmap_export,
     printable_str, reserve_mapping, system_error_construct, throw_std_system_error, throw_system_error,
 };
