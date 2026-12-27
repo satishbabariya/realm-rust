@@ -692,7 +692,7 @@ pub(crate) unsafe fn to_string_callback(ret: *mut u8, obj: *const u8, fun: unsaf
     wr::<i32>(pp, L::Printable_m_type, L::Printable_Type_Callback);
     wr::<*const u8>(pp, L::Printable_m_callback_data, obj);
     wr::<*const u8>(pp, L::Printable_m_callback_fn, fun as *const u8);
-    printable_str(ret, pp);
+    printable_str(ret, pp.cast());
 }
 
 /// `std::string ColumnsCollection<Mixed>::description(SerialisationState&) const`

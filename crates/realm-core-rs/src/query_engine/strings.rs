@@ -1290,7 +1290,7 @@ pub unsafe extern "C" fn string_node_fulltext_d0(this: *mut u8) {
 
 /// `util::format(fmt, {printables...})` from raw `Printable` storage.
 pub(crate) unsafe fn util_format_printables(ret: *mut u8, fmt: &core::ffi::CStr, values: *const u8, n: usize) {
-    crate::to_string::format(ret, fmt.as_ptr().cast(), values, n);
+    crate::to_string::format(ret, fmt.as_ptr().cast(), values.cast(), n);
 }
 
 /// Destroys `LinkMap::m_leaf`'s engaged alternative.

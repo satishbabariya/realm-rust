@@ -26,6 +26,7 @@
 //! `std::runtime_error`). Allocations are not zero-filled
 //! (`REALM_ENABLE_ALLOC_SET_ZERO` is 0).
 
+use crate::types::Printable;
 use crate::abi::array::{stack_array, MemRef};
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_new, operator_new_array, PendingException, StdStringObj};
@@ -242,8 +243,8 @@ fn align_size_to_section_boundary(size: usize) -> usize {
 
 // ---- REALM_ASSERT_RELEASE_EX / REALM_UNREACHABLE ----
 
-fn p_uint(v: u64) -> [u64; 3] {
-    [L::Printable_Type_Uint as u32 as u64, v, 0]
+fn p_uint(v: u64) -> Printable {
+    Printable::uint(v)
 }
 
 /// `REALM_ASSERT_RELEASE_EX(cond, values..., get_file_path_for_assertions())`
@@ -254,7 +255,7 @@ unsafe fn assert_release_ex_failed(this: *const u8, msg: &[u8], line: i64, names
     let mut path = StdStringObj::new();
     file_get_path(path.ptr(), m_file(this));
     path.constructed(std_string_dispose);
-    let mut list = [[0u64; 3]; 6];
+    let mut list = [Printable::EMPTY; 6];
     for (i, v) in values.iter().enumerate() {
         list[i] = p_uint(*v);
     }
@@ -450,7 +451,7 @@ unsafe fn throw_invalid_database_built(path: *const u8, build: impl FnOnce(*mut 
 }
 
 /// `util::format(fmt, values)` into `out` (uninitialized).
-unsafe fn format_to(out: *mut u8, fmt: &core::ffi::CStr, values: &[[u64; 3]]) {
+unsafe fn format_to(out: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
     util_format(out, fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
 }
 

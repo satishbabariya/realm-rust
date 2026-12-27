@@ -1061,7 +1061,7 @@ unsafe fn append_index_description(description: *mut u8, this: *const u8) {
             *fld::<usize>(s, L::StdString_len) as u64,
             *fld::<*const u8>(s, L::StdString_ptr) as u64,
         ];
-        util_format(formatted.ptr(), b"[%1]\0".as_ptr(), printable.as_ptr() as *const u8, 1);
+        util_format(formatted.ptr(), b"[%1]\0".as_ptr(), printable.as_ptr().cast(), 1);
     }
     formatted.constructed(std_string_dispose);
     s_append(description, s_bytes(formatted.ptr()));

@@ -25,7 +25,7 @@
 //! `Status::reason()` (and its guard) are comdat objects that exceptions.o
 //! is the first archive member to emit; they are emitted here the same way.
 
-use crate::types::StringView;
+use crate::types::{Printable, StringView};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, StdStringObj};
 use crate::file_mapper::{printable_int, printable_str};
@@ -501,7 +501,7 @@ pub unsafe extern "C-unwind" fn invalid_argument_msg_c2(this: *mut u8, len: usiz
 }
 
 /// `util::format(fmt, values)` into the uninitialized string at `s`.
-unsafe fn format_into(s: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[[u64; 3]]) {
+unsafe fn format_into(s: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[Printable]) {
     util_format(s.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
     s.constructed(std_string_dispose);
 }
@@ -537,15 +537,15 @@ unsafe extern "C-unwind" fn print_string_view(out: *mut u8, sv: *const u8) {
     ostream_insert(out, *sv.add(1) as *const u8, *sv as isize);
 }
 
-fn printable_uint(v: u64) -> [u64; 3] {
-    [L::Printable_Type_Uint as u32 as u64, v, 0]
+fn printable_uint(v: u64) -> Printable {
+    Printable::uint(v)
 }
 
 /// `OutOfBounds(std::string_view msg, size_t idx, size_t sz)`.
 #[export_name = "_ZN5realm11OutOfBoundsC1ESt17basic_string_viewIcSt11char_traitsIcEEmm"]
 pub unsafe extern "C-unwind" fn out_of_bounds_c1(this: *mut u8, len: usize, data: *const u8, idx: usize, sz: usize) {
     let sv: [usize; 2] = [len, data as usize];
-    let msg_arg = [L::Printable_Type_Callback as u32 as u64, (&raw const sv) as u64, print_string_view as *const () as u64];
+    let msg_arg = Printable::callback((&raw const sv).cast(), print_string_view);
     let mut msg = StdStringObj::new();
     if sz == 0 {
         format_into(&mut msg, c"Requested index %1 calling %2 when empty", &[printable_uint(idx as u64), msg_arg]);
@@ -801,7 +801,7 @@ pub unsafe extern "C-unwind" fn realm_rs_exception_to_status_handler(out: *mut *
             format_into(
                 &mut msg,
                 c"Caught std::exception of type %1: %2",
-                &[[L::Printable_Type_String as u32 as u64, tlen as u64, tdata as u64], printable_str(what_str)],
+                &[Printable::str(tdata, tlen), printable_str(what_str)],
             );
             error_info_create(out, L::ErrorCodes_UnknownError, msg.ptr());
             msg.destroy();

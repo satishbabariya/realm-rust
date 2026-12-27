@@ -34,8 +34,7 @@ fn map_resource_ident(resource: i32) -> i32 {
 #[cold]
 fn throw_errno(what: &[u8]) -> ! {
     let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-    // SAFETY: the callers' frames may be unwound.
-    unsafe { throw_std_system_error(errno, what) }
+    throw_std_system_error(errno, what)
 }
 
 fn read_limits(resource: i32) -> Rlimit {

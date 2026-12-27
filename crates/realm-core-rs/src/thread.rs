@@ -69,8 +69,7 @@ fn init_error(err: c_int, what: &[u8]) -> ! {
     if err == L::ENOMEM {
         throw_util_bad_alloc();
     }
-    // SAFETY: this only throws an exception.
-    unsafe { throw_std_system_error(err, what) }
+    throw_std_system_error(err, what)
 }
 
 // --- RobustMutex::NotRecoverable : std::exception ---------------------------
