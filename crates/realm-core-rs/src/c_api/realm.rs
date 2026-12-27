@@ -1895,7 +1895,7 @@ pub unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, s
         };
         if rtsr.is_null() {
             // SAFETY: throws inside wrap_err.
-            unsafe { throw_tsr_mismatch() }
+            throw_tsr_mismatch()
         }
         let sch = if scheduler.is_null() {
             OwnedSp::null()

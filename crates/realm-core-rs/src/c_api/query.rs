@@ -1799,7 +1799,7 @@ pub unsafe extern "C-unwind" fn realm_results_from_thread_safe_reference(realm: 
         };
         if rtsr.is_null() {
             // SAFETY: a plain throw.
-            unsafe { throw_tsr_mismatch() };
+            throw_tsr_mismatch();
         }
         let mut local = StackResults::new();
         // SAFETY: `rtsr` is a realm_results::thread_safe_reference and

@@ -903,7 +903,7 @@ pub unsafe extern "C-unwind" fn realm_object_from_thread_safe_reference(realm: *
         };
         if otsr.is_null() {
             // SAFETY: plain throw.
-            unsafe { throw_tsr_mismatch() };
+            throw_tsr_mismatch();
         }
         let mut obj = StackObject::new();
         // SAFETY: `otsr` is a realm_object::thread_safe_reference, `realm` a

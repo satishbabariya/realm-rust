@@ -713,7 +713,7 @@ pub unsafe extern "C-unwind" fn realm_list_from_thread_safe_reference(realm: *co
         };
         if ltsr.is_null() {
             // SAFETY: throws a LogicError; nothing is held yet.
-            unsafe { throw_tsr_mismatch() };
+            throw_tsr_mismatch();
         }
         let mut list = StackColl::new(false);
         // SAFETY: `ltsr` is a realm_list::thread_safe_reference, `realm` a
