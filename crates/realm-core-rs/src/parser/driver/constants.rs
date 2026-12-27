@@ -1,6 +1,10 @@
 //! Constants: `ConstantNode` (`decode_b64`, `get_value`, `visit`,
 //! `copy_list_of_args`) and `ListNode::visit`.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -778,13 +782,13 @@ pub unsafe extern "C-unwind" fn list_node_visit(ret: *mut *mut u8, this: *mut u8
         }
         unsafe extern "C-unwind" fn body(d: *mut u8) {
             let d = &*(d as *const D);
-            let mut r = UPtr(new_value(&raw const VT_VALUE_TYPE_OF_VALUE, &mixed_null()));
+            let mut r = UPtr::new(new_value(&raw const VT_VALUE_TYPE_OF_VALUE, &mixed_null()));
             vb_init(r.0.add(VAL_BASE), true, (*d.elems).len());
             wr::<u16>(r.0, VAL_CMP, d.comp);
             let n = (*d.elems).len();
             for ndx in 0..n {
                 let c: *mut u8 = rd((*d.elems).begin, ndx * 8);
-                let mut evaluated = UPtr(core::ptr::null_mut());
+                let mut evaluated = UPtr::null();
                 vf::<unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8, *mut u8, i32) -> *mut *mut u8>(c, VS_EXPR_VISIT)(
                     evaluated.slot(),
                     c,
@@ -814,12 +818,12 @@ pub unsafe extern "C-unwind" fn list_node_visit(ret: *mut *mut u8, this: *mut u8
         return ret;
     }
 
-    let r = UPtr(cml_new(elems.len(), (&raw const VT_CONSTANT_MIXED_LIST).cast::<u8>().add(16)));
+    let r = UPtr::new(cml_new(elems.len(), (&raw const VT_CONSTANT_MIXED_LIST).cast::<u8>().add(16)));
     let mut r = r;
     wr::<u16>(r.0, VAL_CMP, comp);
     for ndx in 0..elems.len() {
         let c: *mut u8 = rd(elems.begin, ndx * 8);
-        let mut evaluated = UPtr(core::ptr::null_mut());
+        let mut evaluated = UPtr::null();
         visit(c, &mut evaluated);
         let value = dyn_cast_hint(evaluated.0, &raw const TI_SUBEXPR, &raw const TI_VALUE_BASE, -2);
         if !value.is_null() {

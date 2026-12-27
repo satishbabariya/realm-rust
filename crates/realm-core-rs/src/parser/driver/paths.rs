@@ -1,6 +1,10 @@
 //! Key paths: `PathNode`, `ParserDriver::column` / `backlink`,
 //! `PropertyNode` and `SubqueryNode`.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::cmp::*;
 use super::cols::*;
 use super::nodes::*;
@@ -422,7 +426,7 @@ pub unsafe extern "C-unwind" fn property_node_visit(ret: *mut *mut u8, this: *mu
         }
         s_assign(identifier, s_bytes(cur));
     }
-    let mut subexpr = UPtr(core::ptr::null_mut());
+    let mut subexpr = UPtr::null();
     parser_driver_column(subexpr.slot(), drv, this.add(PR_LINK_CHAIN), path);
 
     let mut indexes = PathVec(CxxVec::new());
@@ -507,7 +511,7 @@ pub unsafe extern "C-unwind" fn property_node_visit(ret: *mut *mut u8, this: *mu
                     pe_destroy(back);
                     elems.end = back;
                     let prop = elems.end.sub(PE_SIZE);
-                    let mut sub2 = UPtr(core::ptr::null_mut());
+                    let mut sub2 = UPtr::null();
                     {
                         let mut lcb = LcBuf([0; 0x40]);
                         let lc = lcb.0.as_mut_ptr();

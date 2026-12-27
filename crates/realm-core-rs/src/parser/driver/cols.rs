@@ -11,6 +11,10 @@
 //! copy constructor copies these members and starts the per-cluster leaf
 //! state empty, which is also what the constructor leaves.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -678,7 +682,7 @@ pub unsafe extern "C-unwind" fn aggr_node_aggregate(ret: *mut *mut u8, this: *mu
 /// `std::unique_ptr<Subexpr> ListAggrNode::visit(ParserDriver*, DataType)`
 #[export_name = "_ZN5realm12query_parser12ListAggrNode5visitEPNS0_12ParserDriverENS_8DataTypeE"]
 pub unsafe extern "C-unwind" fn list_aggr_node_visit(ret: *mut *mut u8, this: *mut u8, drv: *mut u8, _t: i32) -> *mut *mut u8 {
-    let mut subexpr = UPtr(core::ptr::null_mut());
+    let mut subexpr = UPtr::null();
     expr_visit(subexpr.slot(), rd(this, LA_PROP), drv, T_INT);
     aggr_node_aggregate(ret, this, subexpr.0);
     ret
@@ -727,7 +731,7 @@ unsafe fn sub_columns<C: ScaCol>(slot: *mut *mut u8, vt_sc: *const [*const u8; 0
 #[export_name = "_ZN5realm12query_parser12LinkAggrNode5visitEPNS0_12ParserDriverENS_8DataTypeE"]
 pub unsafe extern "C-unwind" fn link_aggr_node_visit(ret: *mut *mut u8, this: *mut u8, drv: *mut u8, _t: i32) -> *mut *mut u8 {
     let property: *mut u8 = rd(this, LA_PROP);
-    let mut subexpr = UPtr(core::ptr::null_mut());
+    let mut subexpr = UPtr::null();
     expr_visit(subexpr.slot(), property, drv, T_INT);
     let link_prop = dyn_cast_hint(subexpr.0, &raw const TI_SUBEXPR, &raw const TI_COLUMNS_LINK, 0);
     if link_prop.is_null() {

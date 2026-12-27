@@ -109,7 +109,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
     // constructed in it (a zeroed vector or link chain counts as constructed).
     unsafe {
         let target = base_table(drv);
-        let mut ordering = UPtr(core::ptr::null_mut());
+        let mut ordering = UPtr::null();
         let orderings = &*(this.add(DO_ORDERINGS) as *const CxxVec<8>);
         for i in 0..orderings.len() {
             let cur: *mut u8 = rd(orderings.begin, i * 8);

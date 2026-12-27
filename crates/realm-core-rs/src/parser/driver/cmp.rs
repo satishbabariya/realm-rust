@@ -2,6 +2,10 @@
 //! `OperationNode`, `EqualityNode`, `RelationalNode`, `StringOpsNode` and
 //! `BetweenNode`.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::logical::*;
 use super::nodes::*;
 use super::*;
@@ -178,7 +182,7 @@ pub(crate) unsafe fn compare_query(ret: *mut u8, vt: *const [*const u8; 0], left
     let g = NewGuard::new(C_SIZE);
     compare_base_c1(g.p, left.slot(), right.slot());
     wr(g.p, 0, vt16(vt));
-    let mut e = UPtr(g.release());
+    let mut e = UPtr::new(g.release());
     q::query_c1_expr(ret, e.slot());
     drop(e);
     ret
@@ -293,8 +297,8 @@ unsafe fn verify_conditions(left: *mut u8, right: *mut u8, state: *mut u8) {
 /// `ParserDriver::cmp(values)`: the visited operands, the constant one
 /// visited second with the other's type as its hint.
 pub(crate) unsafe fn cmp_pair(drv: *mut u8, values: *const CxxVec<8>) -> (UPtr, UPtr) {
-    let mut left = UPtr(core::ptr::null_mut());
-    let mut right = UPtr(core::ptr::null_mut());
+    let mut left = UPtr::null();
+    let mut right = UPtr::null();
     let v0: *mut u8 = rd((*values).begin, 0);
     let v1: *mut u8 = rd((*values).begin, 8);
     let left_is_constant = is_constant(v0);
@@ -344,8 +348,8 @@ unsafe fn verify_only_string_types(t: i32, op: &[u8]) {
 /// `std::unique_ptr<Subexpr> OperationNode::visit(ParserDriver*, DataType)`
 #[export_name = "_ZN5realm12query_parser13OperationNode5visitEPNS0_12ParserDriverENS_8DataTypeE"]
 pub unsafe extern "C-unwind" fn operation_node_visit(ret: *mut *mut u8, this: *mut u8, drv: *mut u8, t: i32) -> *mut *mut u8 {
-    let mut left = UPtr(core::ptr::null_mut());
-    let mut right = UPtr(core::ptr::null_mut());
+    let mut left = UPtr::null();
+    let mut right = UPtr::null();
     let ml: *mut u8 = rd(this, OP_LEFT);
     let mr: *mut u8 = rd(this, OP_RIGHT);
     let op: u8 = rd(this, OP_OP);
@@ -474,7 +478,7 @@ unsafe fn handle_typed_links(drv: *mut u8, list: &mut UPtr, expr: &mut UPtr, t: 
     let target = crate::query_expression::link_map::lm_target_table(lm);
     let left_dest_table_key: u32 = rd(crate::query_expression::const_table_ref_arrow((&raw const target).cast()), L::Table_m_key);
     let sz = vb_size(value);
-    let mut obj_keys = UPtr(new_value_obj_key());
+    let mut obj_keys = UPtr::new(new_value_obj_key());
     let multi = s_has_multiple_values(expr.0);
     vb_init(obj_keys.0.add(VAL_BASE), multi, sz);
     let ct = s_get_comparison_type(expr.0);
@@ -867,7 +871,7 @@ pub unsafe extern "C-unwind" fn between_node_visit(ret: *mut u8, this: *mut u8, 
     }
 
     {
-        let mut tmp = UPtr(core::ptr::null_mut());
+        let mut tmp = UPtr::null();
         expr_visit(tmp.slot(), prop, drv, T_INT);
         let is_list = !dyn_cast_hint(tmp.0, &raw const TI_SUBEXPR, &raw const TI_COLUMN_LIST_BASE, -2).is_null();
         drop(tmp);
@@ -886,14 +890,14 @@ pub unsafe extern "C-unwind" fn between_node_visit(ret: *mut u8, this: *mut u8, 
     query_of_base(ret, drv);
     let rq = RetQuery::new(ret);
 
-    let mut tmp = UPtr(core::ptr::null_mut());
+    let mut tmp = UPtr::null();
     expr_visit(tmp.slot(), prop, drv, T_INT);
     let obj_prop = obj_prop(tmp.0);
     if !obj_prop.is_null() && !opb_links_exist(obj_prop) {
         if s_get_type(tmp.0) == T_INT {
-            let mut min_val = UPtr(core::ptr::null_mut());
+            let mut min_val = UPtr::null();
             expr_visit(min_val.slot(), min, drv, T_INT);
-            let mut max_val = UPtr(core::ptr::null_mut());
+            let mut max_val = UPtr::null();
             expr_visit(max_val.slot(), max, drv, T_INT);
             let hi: i64 = m_val(&s_get_mixed(max_val.0));
             let lo: i64 = m_val(&s_get_mixed(min_val.0));
@@ -904,9 +908,9 @@ pub unsafe extern "C-unwind" fn between_node_visit(ret: *mut u8, this: *mut u8, 
             return rq.done();
         }
         if s_get_type(tmp.0) == T_TIMESTAMP {
-            let mut min_val = UPtr(core::ptr::null_mut());
+            let mut min_val = UPtr::null();
             expr_visit(min_val.slot(), min, drv, T_TIMESTAMP);
-            let mut max_val = UPtr(core::ptr::null_mut());
+            let mut max_val = UPtr::null();
             expr_visit(max_val.slot(), max, drv, T_TIMESTAMP);
             let hi: Timestamp = m_val(&s_get_mixed(max_val.0));
             let lo: Timestamp = m_val(&s_get_mixed(min_val.0));

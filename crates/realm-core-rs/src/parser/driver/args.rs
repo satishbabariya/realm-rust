@@ -1,6 +1,10 @@
 //! `query_parser::Arguments`, the anonymous `MixedArguments`, and
 //! `ParserDriver::get_arg_for_*`.
 
+// Not converted yet: opt out of the lints `driver/mod.rs` denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::obj::{mixed_int, mixed_key, mixed_link, mixed_null, mixed_string, mixed_timestamp, ObjLink};
