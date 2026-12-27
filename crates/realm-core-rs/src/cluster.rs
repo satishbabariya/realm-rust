@@ -15,6 +15,8 @@
 //! thunks so that taking them never pulls cluster.o back in.
 
 use crate::bplustree::TreeRef;
+use crate::bpt::Tree;
+use crate::collection_parent::elem::LinkE;
 use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
@@ -274,7 +276,6 @@ extern "C-unwind" {
     fn realm_rs_cl_lst_mixed_c1(this: *mut u8, obj: *const u8, col: i64);
     fn realm_rs_cl_lst_mixed_d1(this: *mut u8);
     fn realm_rs_cl_bpt_objlink_d1(this: *mut u8);
-    fn realm_rs_cl_bpt_objlink_get_uncached(this: *const u8, n: usize) -> ObjLink;
 }
 extern "C" {
     fn realm_rs_cl_vt_typed_link() -> *const u8;
@@ -321,13 +322,6 @@ core::arch::global_asm!(
     ".globl realm_rs_cl_typed_link_d1",
     "realm_rs_cl_typed_link_d1:",
     "    movq _ZN5realm14ArrayTypedLinkD1Ev@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_cl_bpt_objlink_get_uncached",
-    ".globl realm_rs_cl_bpt_objlink_get_uncached",
-    "realm_rs_cl_bpt_objlink_get_uncached:",
-    "    movq _ZNK5realm9BPlusTreeINS_7ObjLinkEE12get_uncachedEm@GOTPCREL(%rip), %rax",
     "    testq %rax, %rax",
     "    jz realm_rs_collection_weak_missing",
     "    jmp *%rax",
@@ -1425,7 +1419,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
             bptree_init_from_ref(TreeRef::from_ptr(links), r);
             let mut i = 0;
             while i < lk::bptree_size(links) {
-                let link = bptree_objlink_get(links, i);
+                let link = Tree::<LinkE>::from_ptr(links).get(i);
                 let mut target = ObjBuf::new();
                 group_get_object(target.ptr(), table_get_parent_group(Table::from_ptr(origin_table)), link);
                 let tt = target.table();
@@ -1442,20 +1436,6 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
         crate::abi::array::destroy_deep_ref(r, alloc);
     }
     values.erase(ndx);
-}
-
-/// `BPlusTree<ObjLink>::get(n)` (inline): the cached leaf when `n` is in it.
-unsafe fn bptree_objlink_get(t: *const u8, n: usize) -> ObjLink {
-    let begin = *fld::<usize>(t, L::BPlusTreeBase_m_cached_leaf_begin);
-    let end = *fld::<usize>(t, L::BPlusTreeBase_m_cached_leaf_end);
-    if begin <= n && n < end {
-        let a = ArrayPtr(t.add(crate::cluster_tree::links::LEAF_CACHE + 24).cast_mut());
-        let m = (n - begin) << 1;
-        let tk = (a.get(m).wrapping_sub(1) as u32) & 0x7fff_ffff;
-        ObjLink::new(a.get(m + 1).wrapping_sub(1), tk)
-    } else {
-        realm_rs_cl_bpt_objlink_get_uncached(t, n)
-    }
 }
 
 /// `size_t Cluster::erase(RowKey, CascadeState&)`

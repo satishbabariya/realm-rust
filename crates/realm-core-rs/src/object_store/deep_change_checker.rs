@@ -22,7 +22,7 @@ use crate::collection_parent::elem::MixE;
 use crate::collection_parent::M;
 use crate::cxx::{operator_delete, operator_new};
 use crate::obj::{table_get_object, Obj, TRef};
-use crate::collection_parent::elem::Elem;
+use crate::bpt::{Bpt, Tree};
 use core::ptr::null_mut;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::dictionary::{
@@ -31,7 +31,7 @@ use crate::dictionary::{
 };
 use crate::group::group_size;
 use crate::link_translator::set_mixed_get;
-use crate::lst::key::get as bptree_objkey_get;
+use crate::lst::key::KeyE;
 use crate::obj::{
     get_alloc as obj_get_alloc, get_any as obj_get_any, get_t_key as obj_get_objkey,
     get_t_mixed as obj_get_mixed, internal_get_ref as obj_internal_get_ref,
@@ -189,9 +189,9 @@ struct StackTree {
 }
 impl StackTree {
     /// `BPlusTree<E>(alloc)` in `self`, which must not move afterwards.
-    unsafe fn construct<E: Elem>(&mut self, alloc: *mut u8) {
+    unsafe fn construct<E: Bpt>(&mut self, alloc: *mut u8) {
         const { assert!(E::TREE_SIZE <= 0x500) };
-        crate::collection_parent::set_t::construct_tree::<E>(self.p(), alloc);
+        crate::bpt::construct_tree::<E>(self.p(), alloc);
     }
     fn p(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr().cast()
@@ -476,7 +476,7 @@ unsafe fn check_collection_objkey(
     let owner_table = (*obj).table;
     let target = table_get_link_target(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())), col);
     for i in 0..size {
-        let key = bptree_objkey_get(tree.p(), i);
+        let key = Tree::<KeyE>::from_ptr(tree.p()).get(i);
         if key >= 0 && check_row(this, table_ref_deref((&raw const target).cast()), key, filtered, depth + 1) {
             return true;
         }
@@ -498,7 +498,7 @@ unsafe fn check_collection_mixed(this: *mut Dcc, r: usize, obj: *const Obj, filt
     let owner_table = (*obj).table;
     let group = table_get_parent_group(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())));
     for i in 0..size {
-        let v = crate::bpt::get::<MixE>(tree.p(), i);
+        let v = Tree::<MixE>::from_ptr(tree.p()).get(i);
         if do_check_mixed_for_link(this, group, &mut cached, v, filtered, depth) {
             return true;
         }
@@ -612,7 +612,7 @@ unsafe fn find_changed_columns(
     tree.construct::<MixE>(alloc);
             let top = *(d.add(L::Dictionary_m_dictionary_top) as *const *mut u8);
             bptree_init_from_ref(TreeRef::from_ptr(tree.p()), ArrayPtr(top).get_as_ref(1));
-            crate::bpt::for_each::<MixE>(tree.p(), &mut |v, _| check_mixed(v));
+            Tree::<MixE>::from_ptr(tree.p()).for_each(|v, _| check_mixed(v));
         }
         guard.run();
     } else if t == CT_MIXED {

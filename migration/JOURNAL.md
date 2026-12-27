@@ -6841,3 +6841,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   Methods that need a `BasicArray<T>` go through `basic_array.rs`, which has no `Array` part, so `Leaf::array`
   refuses a float or double leaf. A default value is added with `add`, not with `insert` at the end, for strings,
   binaries and `Mixed`: `ArraySmallBlobs` does different work for the two.
+- **`bpt::Tree<E>` is a typed `BPlusTree<T>*`,** and the `Bpt` trait gives the leaf, vtables and size for an element
+  type. Reads, `erase`, `clear` and `swap` are safe. `set`, `insert` and `find_first` are not, because a string or
+  binary value is a pointer. Most files had their own copy of the inlined `get`, which read the cached leaf and then
+  called `get_uncached`. These copies and the extern declarations for them are gone.
+- **A leaf node's vtable holds the one of its array at 0x90,** with the same offsets as in the array's own vtable.
+  So one constructor makes every kind of leaf, given the vtable to use.
+- **`BPlusTree<StringData>::get` must stay exported.** No linked C++ object has it after dictionary.o is gone.

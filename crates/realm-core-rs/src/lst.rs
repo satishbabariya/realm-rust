@@ -19,7 +19,7 @@
 //!   `ObjKey` / `ObjLink` / `Mixed` lists keep backlinks (list/links.rs).
 
 use crate::abi::layout as L;
-use crate::bpt::{self, Bpt};
+use crate::bpt::{construct_tree, Bpt, Tree};
 use crate::collection_parent::elem::{self as el, Elem};
 use crate::collection_parent::{rd, vfn, wr, OptM, M};
 use crate::cxx::{operator_delete, operator_new};
@@ -645,7 +645,7 @@ pub(crate) unsafe fn unreachable_list_hpp(line: i64) -> ! {
 
 /// `new BPlusTree<T>(get_alloc())`: `get_alloc()` checks the allocator after
 /// the storage is allocated (and the storage is freed if it throws).
-pub(crate) unsafe fn new_tree<E: Elem>(this: *const u8) -> *mut u8 {
+pub(crate) unsafe fn new_tree<E: Bpt>(this: *const u8) -> *mut u8 {
     let p = operator_new(E::TREE_SIZE);
     struct Free(*mut u8, usize);
     impl Drop for Free {
@@ -656,7 +656,7 @@ pub(crate) unsafe fn new_tree<E: Elem>(this: *const u8) -> *mut u8 {
     let g = Free(p, E::TREE_SIZE);
     let a = dict::alloc(this);
     core::mem::forget(g);
-    crate::collection_parent::set_t::construct_tree::<E>(p, a);
+    construct_tree::<E>(p, a);
     p
 }
 
@@ -701,7 +701,7 @@ pub(crate) unsafe fn size<E: LstE>(this: *mut u8) -> usize {
 pub(crate) unsafe fn do_get<E: LstE>(this: *mut u8, ndx: usize, msg: &'static [u8]) -> E::V {
     let sz = size::<E>(this);
     validate_index(this, msg, ndx, sz);
-    bpt::get::<E>(tree(this), ndx)
+    Tree::<E>::from_ptr(tree(this)).get(ndx)
 }
 
 /// `T Lst<T>::do_get(size_t ndx, const char* msg) const` (out of line).
@@ -710,7 +710,7 @@ pub(crate) unsafe fn do_get_c<E: LstE>(this: *mut u8, ndx: usize, msg: *const u8
     if ndx >= sz {
         out_of_bounds(this, msg, ndx, sz);
     }
-    bpt::get::<E>(tree(this), ndx)
+    Tree::<E>::from_ptr(tree(this)).get(ndx)
 }
 
 pub(crate) const MSG_GET: &[u8] = b"get()\0";
@@ -741,7 +741,7 @@ pub(crate) unsafe fn find_first<E: LstE>(this: *mut u8, value: E::V) -> usize {
     if !update::<E>(this) {
         return NPOS;
     }
-    bpt::find_first::<E>(tree(this), value)
+    Tree::<E>::from_ptr(tree(this)).find_first(value).unwrap_or(usize::MAX)
 }
 
 /// `size_t Lst<T>::find_any(Mixed val) const`
@@ -761,7 +761,7 @@ pub(crate) unsafe fn find_any<E: LstE>(this: *mut u8, val: M) -> usize {
 /// `void Lst<T>::do_set(size_t ndx, T value)`
 pub(crate) unsafe fn do_set<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
     match E::SPECIAL {
-        Special::Plain => bpt::set::<E>(tree(this), ndx, value),
+        Special::Plain => Tree::<E>::from_ptr(tree(this)).set(ndx, value),
         Special::String => links::string_do_set(this, ndx, core::mem::transmute_copy(&value)),
         Special::Link => links::objlink_do_set(this, ndx, core::mem::transmute_copy(&value)),
         Special::Key => links::objkey_do_set(this, ndx, core::mem::transmute_copy(&value)),
@@ -770,7 +770,7 @@ pub(crate) unsafe fn do_set<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
 /// `void Lst<T>::do_insert(size_t ndx, T value)`
 pub(crate) unsafe fn do_insert<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
     match E::SPECIAL {
-        Special::Plain => bpt::insert::<E>(tree(this), ndx, value),
+        Special::Plain => Tree::<E>::from_ptr(tree(this)).insert(ndx, value),
         Special::String => links::string_do_insert(this, ndx, core::mem::transmute_copy(&value)),
         Special::Link => links::objlink_do_insert(this, ndx, core::mem::transmute_copy(&value)),
         Special::Key => links::objkey_do_insert(this, ndx, core::mem::transmute_copy(&value)),
@@ -779,7 +779,7 @@ pub(crate) unsafe fn do_insert<E: LstE>(this: *mut u8, ndx: usize, value: E::V) 
 /// `void Lst<T>::do_remove(size_t ndx)`
 pub(crate) unsafe fn do_remove<E: LstE>(this: *mut u8, ndx: usize) {
     match E::SPECIAL {
-        Special::Plain => bpt::erase::<E>(tree(this), ndx),
+        Special::Plain => Tree::<E>::from_ptr(tree(this)).erase(ndx),
         Special::String => links::string_do_remove(this, ndx),
         Special::Link => links::objlink_do_remove(this, ndx),
         Special::Key => links::objkey_do_remove(this, ndx),
@@ -788,7 +788,7 @@ pub(crate) unsafe fn do_remove<E: LstE>(this: *mut u8, ndx: usize) {
 /// `void Lst<T>::do_clear()`
 pub(crate) unsafe fn do_clear<E: LstE>(this: *mut u8) {
     match E::SPECIAL {
-        Special::Plain | Special::Link => bpt::clear::<E>(tree(this)),
+        Special::Plain | Special::Link => Tree::<E>::from_ptr(tree(this)).clear(),
         Special::String => links::string_do_clear(this),
         Special::Key => links::objkey_do_clear(this),
     }
@@ -909,9 +909,9 @@ pub(crate) unsafe fn move_<E: LstE>(this: *mut u8, mut from: usize, mut to: usiz
             from += 1;
         }
         let t = tree(this);
-        bpt::insert::<E>(t, to, E::default_value(nullable(this)));
-        E::swap(t, from, to);
-        bpt::erase::<E>(t, from);
+        Tree::<E>::from_ptr(t).insert(to, E::default_value(nullable(this)));
+        Tree::<E>::from_ptr(t).swap(from, to);
+        Tree::<E>::from_ptr(t).erase(from);
         cbi_bump_content_version(this);
     }
 }
@@ -926,7 +926,7 @@ pub(crate) unsafe fn swap<E: LstE>(this: *mut u8, ndx1: usize, ndx2: usize) {
         if !repl.is_null() {
             swap_repl(this, repl, ndx1, ndx2);
         }
-        E::swap(tree(this), ndx1, ndx2);
+        Tree::<E>::from_ptr(tree(this)).swap(ndx1, ndx2);
         cbi_bump_content_version(this);
     }
 }
@@ -934,7 +934,7 @@ pub(crate) unsafe fn swap<E: LstE>(this: *mut u8, ndx1: usize, ndx2: usize) {
 /// `size_t Lst<T>::translate_index(size_t ndx) const noexcept`
 pub(crate) unsafe fn translate_index<E: LstE>(this: *mut u8, ndx: usize) -> usize {
     if E::SPECIAL == Special::Key {
-        key::virtual2real(tree(this), ndx)
+        crate::collection::virtual2real_tree(tree(this), ndx)
     } else {
         ndx
     }
@@ -971,8 +971,8 @@ pub(crate) unsafe fn sort<E: LstE>(this: *mut u8, indices: *mut u8, ascending: b
     let sz = size::<E>(this);
     agg::do_sort(&mut *indices.cast(), sz, |a, b| {
         // `tree->get(i1) < tree->get(i2)`; the right operand is read first.
-        let vb = bpt::get::<E>(t, b);
-        let va = bpt::get::<E>(t, a);
+        let vb = Tree::<E>::from_ptr(t).get(b);
+        let va = Tree::<E>::from_ptr(t).get(a);
         if ascending {
             E::lt(&va, &vb)
         } else {
@@ -989,8 +989,8 @@ pub(crate) unsafe fn distinct<E: LstE>(this: *mut u8, indices: *mut u8, order: c
     sort::<E>(this, indices, ascending);
     let t = tree(this);
     agg::distinct_tail(&mut *indices.cast(), order.e, |a, b| {
-        let vb = bpt::get::<E>(t, b);
-        let va = bpt::get::<E>(t, a);
+        let vb = Tree::<E>::from_ptr(t).get(b);
+        let va = Tree::<E>::from_ptr(t).get(a);
         E::eq(&va, &vb)
     });
 }

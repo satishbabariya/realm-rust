@@ -23,7 +23,8 @@ use crate::cluster::{cluster_init_leaf, cluster_tree_get};
 use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
 use crate::dictionary::d1 as dictionary_d1;
 use crate::exceptions::invalid_argument_c1;
-use crate::lst::key::get as bptree_objkey_get;
+use crate::bpt::Tree;
+use crate::lst::key::KeyE;
 use crate::obj::{
     build_index as obj_build_index, get_alloc as obj_get_alloc, get_t_key as obj_get_objkey,
 };
@@ -618,7 +619,7 @@ pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: us
                 }
                 let mut t = start;
                 while t < end {
-                    if !link_map_map_links_key(lm, column + 1, bptree_objkey_get(links, t), f) {
+                    if !link_map_map_links_key(lm, column + 1, Tree::<KeyE>::from_ptr(links).get(t), f) {
                         break;
                     }
                     t += 1;
@@ -909,7 +910,7 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
         collection_out_of_bounds(this, c"get()".as_ptr().cast(), ndx, cur);
     }
     let tree_p: *mut u8 = rd(this, TREE);
-    bptree_objkey_get(tree_p, virtual2real(unres.cast(), ndx))
+    Tree::<KeyE>::from_ptr(tree_p).get(virtual2real(unres.cast(), ndx))
 }
 
 // ---------------------------------------------------------------------------

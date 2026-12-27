@@ -27,6 +27,8 @@
 //! have no code here either.
 
 pub use crate::types::Mixed;
+use crate::bpt::Tree;
+use crate::collection_parent::elem::MixE;
 use crate::table::Table;
 use crate::shared_ptr::SharedPtr;
 use crate::abi::layout as L;
@@ -302,10 +304,6 @@ extern "C-unwind" {
     fn lst_mixed_set(this: *mut u8, ndx: usize, value: Mixed) -> Mixed;
     #[link_name = "_ZN5realm3LstINS_5MixedEE6removeEm"]
     fn lst_mixed_remove(this: *mut u8, ndx: usize) -> Mixed;
-    #[link_name = "_ZNK5realm9BPlusTreeINS_5MixedEE12get_uncachedEm"]
-    fn bptree_mixed_get_uncached(tree: *const u8, ndx: usize) -> Mixed;
-    #[link_name = "_ZNK5realm10ArrayMixed3getEm"]
-    fn array_mixed_get(arr: *const u8, ndx: usize) -> Mixed;
 
     #[link_name = "_ZN5realm6LnkLst28create_and_set_linked_objectEm"]
     fn lnklst_create_and_set_linked_object(this: *mut u8, ndx: usize) -> Obj;
@@ -491,13 +489,7 @@ unsafe fn lst_get(l: *const u8, ndx: usize) -> Mixed {
     if ndx >= sz {
         crate::collection::out_of_bounds(l, GET_MSG.as_ptr(), ndx, sz);
     }
-    let tree = lst_tree(l);
-    let begin: usize = rd(tree, L::BPlusTreeBase_m_cached_leaf_begin);
-    let mut v = if ndx >= begin && ndx < rd::<usize>(tree, L::BPlusTreeBase_m_cached_leaf_end) {
-        array_mixed_get(tree.add(L::BPlusTreeMixed_m_leaf_cache + L::BPlusTreeMixed_LeafNode_ARRAY_BASE), ndx - begin)
-    } else {
-        bptree_mixed_get_uncached(tree, ndx)
-    };
+    let mut v = Tree::<MixE>::from_ptr(lst_tree(l)).get(ndx);
     // An unresolved link reads as null.
     if (v.m_type == MT_TYPED_LINK || v.m_type == MT_LINK) && (v.w[0] as i64) < -1 {
         v.m_type = 0;

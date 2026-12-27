@@ -58,6 +58,14 @@ pub struct R2 {
     pub hi: u64,
 }
 
+impl R2 {
+    /// The first `N` bytes, which are the value of a type of that size.
+    pub(crate) fn bytes<const N: usize>(self) -> [u8; N] {
+        let bytes = (u128::from(self.lo) | u128::from(self.hi) << 64).to_le_bytes();
+        *bytes.first_chunk().expect("the value has at most 16 bytes")
+    }
+}
+
 /// `ArrayFixedBytes<...>::Pos` — `{size_t base_byte; size_t offset;}`.
 #[repr(C)]
 #[derive(Clone, Copy)]

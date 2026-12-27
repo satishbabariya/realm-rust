@@ -16,7 +16,7 @@ use crate::table::Table;
 use super::elem::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::bpt::Bpt;
+use crate::bpt::{Bpt, Tree};
 use crate::collection_parent::elem as ce;
 use crate::cxx::operator_delete;
 use crate::query_engine::{rd, wr, CxxVec, LocalString, StringGuard, TableRef};
@@ -97,7 +97,7 @@ unsafe fn with_tree<E: Bpt, R>(alloc: *mut u8, r: usize, f: impl FnOnce(*mut u8)
         assert!(E::TREE_SIZE <= L::BPlusTreeMixed_SIZE);
         let mut t = TreeBuf([0; L::BPlusTreeMixed_SIZE]);
         let tp = t.0.as_mut_ptr();
-        crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
+        crate::bpt::construct_tree::<E>(tp, alloc);
         let _g = TreeGuard(tp);
         bptree_init_from_ref(TreeRef::from_ptr(tp), r);
         f(tp)
@@ -123,7 +123,7 @@ unsafe fn tree_get<E: Bpt>(t: *mut u8, j: usize) -> Mixed {
     // SAFETY: the caller's contract; `to_mixed` returns the shared `Mixed`
     // type.
     unsafe {
-        E::to_mixed(crate::bpt::get::<E>(t, j))
+        E::to_mixed(Tree::<E>::from_ptr(t).get(j))
     }
 }
 /// # Safety

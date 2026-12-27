@@ -10,17 +10,12 @@
 //! first is bypassed: `get_uncached` returns the same value and re-caches the
 //! same leaf.
 
-use super::elem::{Agg, Elem, Leaf, SumKind};
 use super::{rd, wr, vfn, OptM, M};
-use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::bplustree::{NodeFn, TreeRef};
+use crate::bpt::{construct_tree, Bpt, Tree};
+use crate::lst::agg as lst_agg;
 use crate::cxx::{operator_delete, operator_new};
 use core::mem::MaybeUninit;
-use crate::array_binary::ctor_c2 as array_binary_c2;
-use crate::array_mixed::ctor_base as array_mixed_c2;
-use crate::array_string::ctor_c2 as array_string_c2;
-use crate::array_timestamp::ctor_base as array_timestamp_c2;
 use crate::collection::out_of_bounds;
 
 // `Set<T>` layout (all instantiations are 0xc0 bytes).
@@ -92,10 +87,6 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm7SetBase18throw_invalid_nullEv"]
     fn throw_invalid_null(this: *mut u8);
 }
-extern "C" {
-    #[link_name = "_ZTVN5realm13BPlusTreeLeafE"]
-    static BPLUSTREE_LEAF_VTABLE: [*const u8; 0];
-}
 
 core::arch::global_asm!(
     ".weak _ZNK5realm18CollectionBaseImplINS_7SetBaseEE15get_replicationEv",
@@ -138,7 +129,7 @@ unsafe fn unreachable(line: i64) -> ! {
 // Accessor state
 
 /// `UpdateStatus Set<T>::update_if_needed() const`
-pub(crate) unsafe fn update_if_needed<E: Elem>(this: *mut u8) -> i32 {
+pub(crate) unsafe fn update_if_needed<E: Bpt>(this: *mut u8) -> i32 {
     match super::cbi_get_update_status(this) {
         DETACHED => {
             tree_reset(this, core::ptr::null_mut());
@@ -157,7 +148,7 @@ pub(crate) unsafe fn update_if_needed<E: Elem>(this: *mut u8) -> i32 {
 }
 
 /// `Set<T>::ensure_created()`
-unsafe fn ensure_created<E: Elem>(this: *mut u8) {
+unsafe fn ensure_created<E: Bpt>(this: *mut u8) {
     if super::cbi_should_update(this) || {
         let t = tree(this);
         t.is_null() || tree_root(t) == 0
@@ -168,7 +159,7 @@ unsafe fn ensure_created<E: Elem>(this: *mut u8) {
 
 /// `new BPlusTree<T>(alloc)`: the inline constructor's stores (the leaf
 /// array's members not listed are zero, as `Array(alloc)` leaves them).
-unsafe fn new_tree<E: Elem>(alloc: *mut u8) -> *mut u8 {
+unsafe fn new_tree<E: Bpt>(alloc: *mut u8) -> *mut u8 {
     let p = operator_new(E::TREE_SIZE);
     // get_alloc()'s check_alloc() runs after the allocation; the storage is
     // freed if it throws.
@@ -185,74 +176,8 @@ unsafe fn new_tree<E: Elem>(alloc: *mut u8) -> *mut u8 {
     p
 }
 
-/// `BPlusTree<T>(alloc)` at `p` (the inline constructor's stores).
-pub(crate) unsafe fn construct_tree<E: Elem>(p: *mut u8, alloc: *mut u8) {
-    core::ptr::write_bytes(p, 0, 0x40);
-    let tv = E::tree_vt();
-    wr(p, 0, tv.add(0x10));
-    wr::<*mut u8>(p, 0x10, alloc);
-    wr::<u64>(p, 0x30, u64::MAX);
-    wr::<u64>(p, 0x38, u64::MAX);
-    construct_leaf::<E>(p.add(0x40), p, alloc);
-}
-
-/// `BPlusTree<T>::LeafNode::LeafNode(BPlusTreeBase* tree)` (inline) at `n`:
-/// the `BPlusTreeLeaf` part, then `LeafArray(tree->get_alloc())`. The leaf
-/// array sits at `n + 0x10`; its secondary vptrs point into the node's own
-/// vtable.
-pub(crate) unsafe fn construct_leaf<E: Elem>(n: *mut u8, tree: *mut u8, alloc: *mut u8) {
-    core::ptr::write_bytes(n, 0, E::TREE_SIZE - 0x40);
-    let lv = E::leaf_vt();
-    wr::<*mut u8>(n, 0x08, tree);
-    match E::LEAF {
-        Leaf::Int => {
-            wr(n, 0x00, lv.add(0x10));
-            wr(n, 0x10, lv.add(0xa0));
-            wr(n, 0x48, lv.add(0xf8));
-            wr(n, 0x80, lv.add(0x128));
-            wr::<*mut u8>(n, 0x28, alloc);
-        }
-        Leaf::Float => {
-            wr(n, 0x00, lv.add(0x10));
-            wr(n, 0x10, lv.add(0xa0));
-            wr(n, 0x48, lv.add(0xe8));
-            wr::<*mut u8>(n, 0x28, alloc);
-        }
-        Leaf::Fixed(d) => {
-            wr(n, 0x00, lv.add(0x10));
-            wr(n, 0x10, lv.add(0xa0));
-            wr(n, 0x18, lv.add(0xa0 + d));
-            wr(n, 0x50, lv.add(0xa0 + d + 0x40));
-            wr::<*mut u8>(n, 0x30, alloc);
-        }
-        Leaf::Timestamp | Leaf::Mixed => {
-            wr(n, 0x00, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
-            // ArrayTimestamp(alloc) / ArrayMixed(alloc) do not throw either.
-            if matches!(E::LEAF, Leaf::Mixed) {
-                array_mixed_c2(n.add(0x10), alloc);
-            } else {
-                array_timestamp_c2(n.add(0x10), alloc);
-            }
-            wr(n, 0x00, lv.add(0x10));
-            wr(n, 0x10, lv.add(0xa0));
-            wr(n, 0x18, lv.add(0xe8));
-            wr(n, 0x50, lv.add(0x128));
-        }
-        Leaf::Str | Leaf::Bin => {
-            wr(n, 0x00, (&raw const BPLUSTREE_LEAF_VTABLE).cast::<u8>().add(0x10));
-            if matches!(E::LEAF, Leaf::Str) {
-                array_string_c2(n.add(0x10), alloc);
-            } else {
-                array_binary_c2(n.add(0x10), alloc);
-            }
-            wr(n, 0x00, lv.add(0x10));
-            wr(n, 0x10, lv.add(0xa0));
-        }
-    }
-}
-
 /// `UpdateStatus Set<T>::init_from_parent(bool allow_create) const`
-pub(crate) unsafe fn init_from_parent<E: Elem>(this: *mut u8, allow_create: bool) -> i32 {
+pub(crate) unsafe fn init_from_parent<E: Bpt>(this: *mut u8, allow_create: bool) -> i32 {
     // Base::update_content_version()
     wr(this, CONTENT_VERSION, alloc_content_version(rd(this, ALLOC)));
     if tree(this).is_null() {
@@ -278,7 +203,7 @@ pub(crate) unsafe fn init_from_parent<E: Elem>(this: *mut u8, allow_create: bool
 }
 
 /// `size_t Set<T>::size() const`
-pub(crate) unsafe fn size<E: Elem>(this: *mut u8) -> usize {
+pub(crate) unsafe fn size<E: Bpt>(this: *mut u8) -> usize {
     if update_if_needed::<E>(this) != DETACHED {
         tree_size(tree(this))
     } else {
@@ -287,16 +212,16 @@ pub(crate) unsafe fn size<E: Elem>(this: *mut u8) -> usize {
 }
 
 /// The inline `Set<T>::get(ndx)`.
-pub(crate) unsafe fn get<E: Elem>(this: *mut u8, ndx: usize) -> E::V {
+pub(crate) unsafe fn get<E: Bpt>(this: *mut u8, ndx: usize) -> E::V {
     let sz = size::<E>(this);
     if ndx >= sz {
         out_of_bounds(this, GET_MSG.as_ptr(), ndx, sz);
     }
-    E::get_uncached(tree(this), ndx)
+    Tree::<E>::from_ptr(tree(this)).get_uncached(ndx)
 }
 
 /// `bool Set<T>::is_null(size_t ndx) const`
-pub(crate) unsafe fn is_null<E: Elem>(this: *mut u8, ndx: usize) -> bool {
+pub(crate) unsafe fn is_null<E: Bpt>(this: *mut u8, ndx: usize) -> bool {
     if rd::<u8>(this, NULLABLE) == 0 {
         return false;
     }
@@ -305,7 +230,7 @@ pub(crate) unsafe fn is_null<E: Elem>(this: *mut u8, ndx: usize) -> bool {
 }
 
 /// `Mixed Set<T>::get_any(size_t ndx) const`
-pub(crate) unsafe fn get_any<E: Elem>(ret: *mut M, this: *mut u8, ndx: usize) -> *mut M {
+pub(crate) unsafe fn get_any<E: Bpt>(ret: *mut M, this: *mut u8, ndx: usize) -> *mut M {
     ret.write(E::to_mixed(get::<E>(this, ndx)));
     ret
 }
@@ -314,7 +239,7 @@ pub(crate) unsafe fn get_any<E: Elem>(ret: *mut M, this: *mut u8, ndx: usize) ->
 // Lookup
 
 /// `iterator Set<T>::find_impl(const T& value) const`: `std::lower_bound`.
-unsafe fn lower_bound<E: Elem>(this: *mut u8, value: &E::V) -> usize {
+unsafe fn lower_bound<E: Bpt>(this: *mut u8, value: &E::V) -> usize {
     let mut len = size::<E>(this) as isize;
     let mut first = 0usize;
     while len > 0 {
@@ -331,14 +256,14 @@ unsafe fn lower_bound<E: Elem>(this: *mut u8, value: &E::V) -> usize {
     first
 }
 
-pub(crate) unsafe fn find_impl<E: Elem>(ret: *mut Iter<E::V>, this: *mut u8, value: *const E::V) -> *mut Iter<E::V> {
+pub(crate) unsafe fn find_impl<E: Bpt>(ret: *mut Iter<E::V>, this: *mut u8, value: *const E::V) -> *mut Iter<E::V> {
     let ndx = lower_bound::<E>(this, &*value);
     ret.write(Iter { val: MaybeUninit::zeroed(), list: this, ndx });
     ret
 }
 
 /// `size_t Set<T>::find(T value) const`
-pub(crate) unsafe fn find<E: Elem>(this: *mut u8, value: E::V) -> usize {
+pub(crate) unsafe fn find<E: Bpt>(this: *mut u8, value: E::V) -> usize {
     let ndx = lower_bound::<E>(this, &value);
     if ndx != size::<E>(this) && E::eq(&get::<E>(this, ndx), &value) {
         ndx
@@ -348,7 +273,7 @@ pub(crate) unsafe fn find<E: Elem>(this: *mut u8, value: E::V) -> usize {
 }
 
 /// `size_t Set<T>::find_any(Mixed value) const`
-pub(crate) unsafe fn find_any<E: Elem>(this: *mut u8, value: M) -> usize {
+pub(crate) unsafe fn find_any<E: Bpt>(this: *mut u8, value: M) -> usize {
     if E::MIXED {
         return find::<E>(this, E::from_mixed(&value));
     }
@@ -365,7 +290,7 @@ pub(crate) unsafe fn find_any<E: Elem>(this: *mut u8, value: M) -> usize {
 // Modification
 
 /// `Set<T>::do_insert(ndx, value)`
-unsafe fn do_insert<E: Elem>(this: *mut u8, ndx: usize, value: E::V) {
+unsafe fn do_insert<E: Bpt>(this: *mut u8, ndx: usize, value: E::V) {
     if E::MIXED {
         crate::set::mixed_do_insert(this, ndx, core::mem::transmute_copy(&value));
         return;
@@ -375,15 +300,11 @@ unsafe fn do_insert<E: Elem>(this: *mut u8, ndx: usize, value: E::V) {
         crate::set::objlink_do_insert(this, ndx, core::mem::transmute(v));
         return;
     }
-    // BPlusTree<T>::insert: bptree_insert with the lambda holding a copy of
-    // the value, then m_size++.
-    let t = tree(this);
-    let mut lambda = value;
-    TreeRef::from_ptr(t).insert_with(ndx, NodeFn::from_raw((&raw mut lambda).cast(), E::insert_fun()));
+    Tree::<E>::from_ptr(tree(this)).insert(ndx, value);
 }
 
 /// `Set<T>::do_erase(ndx)`
-unsafe fn do_erase<E: Elem>(this: *mut u8, ndx: usize) {
+unsafe fn do_erase<E: Bpt>(this: *mut u8, ndx: usize) {
     if E::MIXED {
         crate::set::mixed_do_erase(this, ndx);
         return;
@@ -398,7 +319,7 @@ unsafe fn do_erase<E: Elem>(this: *mut u8, ndx: usize) {
 }
 
 /// `std::pair<size_t, bool> Set<T>::insert(T value)`
-pub(crate) unsafe fn insert<E: Elem>(this: *mut u8, value: E::V) -> Pair {
+pub(crate) unsafe fn insert<E: Bpt>(this: *mut u8, value: E::V) -> Pair {
     ensure_created::<E>(this);
     if rd::<u8>(this, NULLABLE) == 0 && E::is_null(&value) {
         throw_invalid_null(this);
@@ -417,7 +338,7 @@ pub(crate) unsafe fn insert<E: Elem>(this: *mut u8, value: E::V) -> Pair {
 }
 
 /// `std::pair<size_t, bool> Set<T>::erase(T value)`
-pub(crate) unsafe fn erase<E: Elem>(this: *mut u8, value: E::V) -> Pair {
+pub(crate) unsafe fn erase<E: Bpt>(this: *mut u8, value: E::V) -> Pair {
     let ndx = lower_bound::<E>(this, &value);
     if ndx == size::<E>(this) || !E::eq(&get::<E>(this, ndx), &value) {
         return Pair { ndx: usize::MAX, ok: false };
@@ -431,13 +352,13 @@ pub(crate) unsafe fn erase<E: Elem>(this: *mut u8, value: E::V) -> Pair {
     Pair { ndx, ok: true }
 }
 
-pub(crate) unsafe fn insert_null<E: Elem>(this: *mut u8) -> Pair {
+pub(crate) unsafe fn insert_null<E: Bpt>(this: *mut u8) -> Pair {
     insert::<E>(this, E::default_value(rd::<u8>(this, NULLABLE) != 0))
 }
-pub(crate) unsafe fn erase_null<E: Elem>(this: *mut u8) -> Pair {
+pub(crate) unsafe fn erase_null<E: Bpt>(this: *mut u8) -> Pair {
     erase::<E>(this, E::default_value(rd::<u8>(this, NULLABLE) != 0))
 }
-pub(crate) unsafe fn insert_any<E: Elem>(this: *mut u8, value: M) -> Pair {
+pub(crate) unsafe fn insert_any<E: Bpt>(this: *mut u8, value: M) -> Pair {
     if E::MIXED {
         return insert::<E>(this, E::from_mixed(&value));
     }
@@ -447,7 +368,7 @@ pub(crate) unsafe fn insert_any<E: Elem>(this: *mut u8, value: M) -> Pair {
         insert::<E>(this, E::from_mixed(&value))
     }
 }
-pub(crate) unsafe fn erase_any<E: Elem>(this: *mut u8, value: M) -> Pair {
+pub(crate) unsafe fn erase_any<E: Bpt>(this: *mut u8, value: M) -> Pair {
     if E::MIXED {
         return erase::<E>(this, E::from_mixed(&value));
     }
@@ -459,7 +380,7 @@ pub(crate) unsafe fn erase_any<E: Elem>(this: *mut u8, value: M) -> Pair {
 }
 
 /// `void Set<T>::clear()`
-pub(crate) unsafe fn clear<E: Elem>(this: *mut u8) {
+pub(crate) unsafe fn clear<E: Bpt>(this: *mut u8) {
     if size::<E>(this) > 0 {
         let repl = get_replication(this);
         if !repl.is_null() {
@@ -479,200 +400,48 @@ pub(crate) unsafe fn clear<E: Elem>(this: *mut u8) {
 // ---------------------------------------------------------------------------
 // Aggregates (MinHelper / MaxHelper / SumHelper / AverageHelper)
 
-unsafe fn put(ret: *mut OptM, v: Option<M>) -> *mut OptM {
-    ret.write(match v {
-        Some(m) => OptM { m, e: true, _pad: [0; 7] },
-        None => OptM { m: M::NULL, e: false, _pad: [0; 7] },
-    });
+pub(crate) unsafe fn min<E: Bpt>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
+    agg_min_max::<E>(ret, this, ret_ndx, false)
+}
+pub(crate) unsafe fn max<E: Bpt>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
+    agg_min_max::<E>(ret, this, ret_ndx, true)
+}
+unsafe fn agg_min_max<E: Bpt>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize, is_max: bool) -> *mut OptM {
+    let tree = attached_tree::<E>(this);
+    ret.write(lst_agg::min_max::<E>(tree, ret_ndx.as_mut(), is_max));
     ret
 }
 
-/// `bptree_min_max<Minimum|Maximum>`: the first value that beats the result
-/// so far wins; the index is only written for an improving value (or
-/// `not_found` for an empty tree).
-unsafe fn min_max<E: Elem>(this: *mut u8, ret_ndx: *mut usize, max: bool) -> Option<Agg> {
-    let t = tree(this);
-    let n = tree_size(t);
-    if n == 0 {
-        if !ret_ndx.is_null() {
-            *ret_ndx = usize::MAX;
-        }
-        return None;
-    }
-    let mut best: Option<Agg> = None;
-    for i in 0..n {
-        let v = E::get_uncached(t, i);
-        if let Some(a) = E::agg(&v) {
-            let better = match &best {
-                None => true,
-                Some(b) => {
-                    if max {
-                        a.greater(b)
-                    } else {
-                        a.less(b)
-                    }
-                }
-            };
-            if better {
-                best = Some(a);
-                if !ret_ndx.is_null() {
-                    *ret_ndx = i;
-                }
-            }
-        }
-    }
-    best
-}
-
-pub(crate) unsafe fn min<E: Elem>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    agg_min_max::<E>(ret, this, ret_ndx, false)
-}
-pub(crate) unsafe fn max<E: Elem>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    agg_min_max::<E>(ret, this, ret_ndx, true)
-}
-unsafe fn agg_min_max<E: Elem>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize, is_max: bool) -> *mut OptM {
+/// `m_tree`, or null if the set is detached.
+unsafe fn attached_tree<E: Bpt>(this: *mut u8) -> *mut u8 {
     if update_if_needed::<E>(this) != DETACHED {
-        if !E::MINMAX {
-            return put(ret, None);
-        }
-        let r = min_max::<E>(this, ret_ndx, is_max);
-        return put(ret, Some(r.map(|a| a.to_mixed()).unwrap_or(M::NULL)));
-    }
-    if !E::MINMAX {
-        return put(ret, None);
-    }
-    if !ret_ndx.is_null() {
-        *ret_ndx = usize::MAX;
-    }
-    put(ret, Some(M::NULL))
-}
-
-enum SumAcc {
-    I(i64),
-    D(f64),
-    Dec(Decimal128),
-}
-
-/// `bptree_sum<T>`: the result and the number of values accumulated.
-unsafe fn bptree_sum<E: Elem>(this: *mut u8, kind: SumKind) -> (SumAcc, usize) {
-    let t = tree(this);
-    let n = tree_size(t);
-    let mut acc = match kind {
-        SumKind::Int => SumAcc::I(0),
-        SumKind::Double => SumAcc::D(0.0),
-        SumKind::Decimal | SumKind::Mixed => SumAcc::Dec(dec_zero()),
-    };
-    let mut cnt = 0usize;
-    for i in 0..n {
-        let v = E::get_uncached(t, i);
-        if kind == SumKind::Mixed {
-            // Sum<Mixed>: every value accumulate_numeric_to accepts.
-            let m = E::to_mixed(v);
-            if let SumAcc::Dec(d) = &mut acc {
-                if crate::mixed::accumulate_numeric_to((&raw const m).cast(), (d as *mut Decimal128).cast()) {
-                    cnt += 1;
-                }
-            }
-            continue;
-        }
-        if let Some(a) = E::agg(&v) {
-            match (&mut acc, a) {
-                // m_result = make_unsigned_t<T>(m_result) + value
-                (SumAcc::I(s), Agg::I(x)) => *s = (*s as u64).wrapping_add(x as u64) as i64,
-                (SumAcc::D(s), Agg::F(x)) => *s += x as f64,
-                (SumAcc::D(s), Agg::D(x)) => *s += x,
-                (SumAcc::Dec(s), Agg::Dec(x)) => {
-                    crate::decimal128::add_assign(s, x);
-                }
-                _ => continue,
-            }
-            cnt += 1;
-        }
-    }
-    (acc, cnt)
-}
-
-/// `Decimal128()`
-fn dec_zero() -> Decimal128 {
-    Decimal128::new()
-}
-
-fn acc_mixed(a: SumAcc) -> M {
-    match a {
-        SumAcc::I(v) => M::with(super::elem::MT_INT, v),
-        SumAcc::D(v) => M::double(v),
-        SumAcc::Dec(v) => M::dec(v),
+        tree(this)
+    } else {
+        core::ptr::null_mut()
     }
 }
 
-pub(crate) unsafe fn sum<E: Elem>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    let attached = update_if_needed::<E>(this) != DETACHED;
-    let Some(kind) = E::SUM else {
-        // SumHelper's fallback: eval() zeroes the count, not_found() does not.
-        if attached && !ret_cnt.is_null() {
-            *ret_cnt = 0;
-        }
-        return put(ret, None);
-    };
-    if attached {
-        let (acc, cnt) = bptree_sum::<E>(this, kind);
-        if !ret_cnt.is_null() {
-            *ret_cnt = cnt;
-        }
-        return put(ret, Some(acc_mixed(acc)));
-    }
-    if !ret_cnt.is_null() {
-        *ret_cnt = 0;
-    }
-    let zero = match kind {
-        SumKind::Int => SumAcc::I(0),
-        SumKind::Double => SumAcc::D(0.0),
-        SumKind::Decimal | SumKind::Mixed => SumAcc::Dec(dec_zero()),
-    };
-    put(ret, Some(acc_mixed(zero)))
+pub(crate) unsafe fn sum<E: Bpt>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
+    let tree = attached_tree::<E>(this);
+    ret.write(lst_agg::sum::<E>(tree, ret_cnt.as_mut()));
+    ret
 }
 
-pub(crate) unsafe fn avg<E: Elem>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    let attached = update_if_needed::<E>(this) != DETACHED;
-    let Some(kind) = E::SUM else {
-        if attached && !ret_cnt.is_null() {
-            *ret_cnt = 0;
-        }
-        return put(ret, None);
-    };
-    if !attached {
-        if !ret_cnt.is_null() {
-            *ret_cnt = 0;
-        }
-        return put(ret, Some(M::NULL));
-    }
-    // bptree_average: ColumnAverageType<T>(sum) / cnt when cnt != 0.
-    let (acc, cnt) = bptree_sum::<E>(this, kind);
-    let result = match acc {
-        SumAcc::I(s) => M::double(if cnt != 0 { s as f64 / cnt as f64 } else { 0.0 }),
-        SumAcc::D(s) => M::double(if cnt != 0 { s / cnt as f64 } else { 0.0 }),
-        SumAcc::Dec(s) => {
-            let avg = if cnt != 0 { crate::decimal128::div_usize(&s, cnt) } else { dec_zero() };
-            M::dec(avg)
-        }
-    };
-    if !ret_cnt.is_null() {
-        *ret_cnt = cnt;
-    }
-    // `count == 0 ? util::none : result` has type Mixed: util::none converts
-    // to a null Mixed, so the optional is always engaged.
-    put(ret, Some(if cnt == 0 { M::NULL } else { result }))
+pub(crate) unsafe fn avg<E: Bpt>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
+    let tree = attached_tree::<E>(this);
+    ret.write(lst_agg::avg::<E>(tree, ret_cnt.as_mut()));
+    ret
 }
 
 // ---------------------------------------------------------------------------
 // Sorting, copies, destruction
 
-pub(crate) unsafe fn sort<E: Elem>(this: *mut u8, indices: *mut u8, ascending: bool) {
+pub(crate) unsafe fn sort<E: Bpt>(this: *mut u8, indices: *mut u8, ascending: bool) {
     let sz = size::<E>(this);
     crate::set::set_sorted_indices(sz, indices, (ascending) as u32);
 }
 
-pub(crate) unsafe fn distinct<E: Elem>(this: *mut u8, indices: *mut u8, order: OptBoolArg) {
+pub(crate) unsafe fn distinct<E: Bpt>(this: *mut u8, indices: *mut u8, order: OptBoolArg) {
     let ascending = !order.e || order.v != 0;
     let sz = size::<E>(this);
     crate::set::set_sorted_indices(sz, indices, (ascending) as u32);
