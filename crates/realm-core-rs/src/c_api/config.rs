@@ -22,6 +22,9 @@
 //! by realm.o and schema.o, so their vtables stay weak references read
 //! through a data word.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::error::{es_get_and_clear_user_code_error, es_get_thread_local};
 use super::wrap_err;
 use crate::alloc_slab::{n_val, rb_emplace_hint, rb_erase_subtree, rb_header, rb_lower_bound, rb_root, Key};
@@ -166,26 +169,50 @@ realm_rs_capi_config_ti_compact:
     options(att_syntax)
 );
 
+/// # Safety
+///
+/// `p + off` is readable for a `T`.
 #[inline]
 unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    (p.add(off) as *const T).read_unaligned()
+    // SAFETY: the caller guarantees the read.
+    unsafe {
+        (p.add(off) as *const T).read_unaligned()
+    }
 }
+/// # Safety
+///
+/// `p + off` is writable for a `T`.
 #[inline]
 unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
-    (p.add(off) as *mut T).write_unaligned(v)
+    // SAFETY: the caller guarantees the write.
+    unsafe {
+        (p.add(off) as *mut T).write_unaligned(v)
+    }
 }
-/// `RealmConfig` member `off` of a `realm_config`.
+/// `RealmConfig` member `off` of a `realm_config` (address only).
 #[inline]
-unsafe fn cfg(config: *const u8, off: usize) -> *mut u8 {
-    config.add(W_CONFIG + off) as *mut u8
+fn cfg(config: *const u8, off: usize) -> *mut u8 {
+    config.wrapping_add(W_CONFIG + off) as *mut u8
 }
+/// # Safety
+///
+/// `s` is a NUL-terminated string that outlives `'a`.
 #[inline]
 unsafe fn cstr_bytes<'a>(s: *const u8) -> &'a [u8] {
-    core::slice::from_raw_parts(s, libc_strlen(s))
+    // SAFETY: the caller guarantees `s`.
+    unsafe {
+        core::slice::from_raw_parts(s, libc_strlen(s))
+    }
 }
+/// # Safety
+///
+/// `s` is a NUL-terminated string.
 #[inline]
 unsafe fn libc_strlen(s: *const u8) -> usize {
-    core::ffi::CStr::from_ptr(s.cast()).to_bytes().len()
+    // SAFETY: the caller guarantees `s`.
+    unsafe {
+        core::ffi::CStr::from_ptr(s.cast()).to_bytes().len()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -193,36 +220,62 @@ unsafe fn libc_strlen(s: *const u8) -> usize {
 // ---------------------------------------------------------------------------
 
 /// `~CallbackFailed()`: no members of its own beyond `RuntimeError`'s.
+///
+/// # Safety
+///
+/// `this` points to a live `CallbackFailed`, not used again.
 #[export_name = "_ZN5realm5c_api14CallbackFailedD2Ev"]
 pub unsafe extern "C" fn callback_failed_d2(this: *mut u8) {
-    *(this as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
-    runtime_error_d2(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *(this as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
+        runtime_error_d2(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `CallbackFailed`, not used again.
 #[export_name = "_ZN5realm5c_api14CallbackFailedD1Ev"]
 pub unsafe extern "C" fn callback_failed_d1(this: *mut u8) {
-    callback_failed_d2(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        callback_failed_d2(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live heap `CallbackFailed`, not used again.
 #[export_name = "_ZN5realm5c_api14CallbackFailedD0Ev"]
 pub unsafe extern "C" fn callback_failed_d0(this: *mut u8) {
-    callback_failed_d2(this);
-    operator_delete(this, CF_SIZE);
+    // SAFETY: the caller guarantees `this`; it is CF_SIZE bytes from `operator new`.
+    unsafe {
+        callback_failed_d2(this);
+        operator_delete(this, CF_SIZE);
+    }
 }
 
 /// `throw CallbackFailed{user_code_error}`, with the exception storage
 /// allocated before `user_code_error` is evaluated when `uce` is `None`
 /// (`throw CallbackFailed{ErrorStorage::get_thread_local()->get_and_clear_user_code_error()}`).
+///
+/// # Safety
+///
+/// `uce`, if set, is a user code error pointer or null.
 #[cold]
 unsafe fn throw_callback_failed(uce: Option<*mut u8>) -> ! {
-    let pe = PendingException::new(CF_SIZE);
-    let e = pe.ptr();
-    let uce = match uce {
-        Some(u) => u,
-        None => es_get_and_clear_user_code_error(es_get_thread_local()),
-    };
-    crate::exceptions::runtime_error_c1(e, crate::error_codes::code::CallbackFailed, CF_MESSAGE.len(), CF_MESSAGE.as_ptr());
-    *(e as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
-    wr(e, CF_USER_CODE_ERROR, uce);
-    pe.throw(&raw const TI_CALLBACK_FAILED, callback_failed_d1)
+    // SAFETY: `pe` holds room for a `CallbackFailed`; its typeinfo and destructor match.
+    unsafe {
+        let pe = PendingException::new(CF_SIZE);
+        let e = pe.ptr();
+        let uce = match uce {
+            Some(u) => u,
+            None => es_get_and_clear_user_code_error(es_get_thread_local()),
+        };
+        crate::exceptions::runtime_error_c1(e, crate::error_codes::code::CallbackFailed, CF_MESSAGE.len(), CF_MESSAGE.as_ptr());
+        *(e as *mut *const u8) = VT_CALLBACK_FAILED.as_ptr().add(2).cast();
+        wr(e, CF_USER_CODE_ERROR, uce);
+        pe.throw(&raw const TI_CALLBACK_FAILED, callback_failed_d1)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -230,265 +283,400 @@ unsafe fn throw_callback_failed(uce: Option<*mut u8>) -> ! {
 // ---------------------------------------------------------------------------
 
 impl Key for *mut u8 {
+    /// # Safety
+    ///
+    /// `n` points to a live map node.
     unsafe fn read(n: *const u8) -> Self {
-        rd(n, crate::abi::layout::RbNode_value)
+        // SAFETY: the caller guarantees `n`.
+        unsafe {
+            rd(n, crate::abi::layout::RbNode_value)
+        }
     }
+    /// # Safety
+    ///
+    /// `n` points to a map node being built.
     unsafe fn write(n: *mut u8, k: Self) {
-        wr(n, crate::abi::layout::RbNode_value, k)
+        // SAFETY: the caller guarantees `n`.
+        unsafe {
+            wr(n, crate::abi::layout::RbNode_value, k)
+        }
     }
 }
 
 /// `~realm_config()`: every registered free function is called with its
 /// userdata, in key order; then the map and the `RealmConfig` base are
 /// destroyed.
+///
+/// # Safety
+///
+/// `this` points to a live `realm_config_t`, not used again.
 unsafe fn config_destroy(this: *mut u8) {
-    *(this as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
-    let map = this.add(W_MAP);
-    let header = rb_header(map);
-    noexcept(|| {
-        let mut n: *mut u8 = rd(header, 0x10);
-        while n != header {
-            let f: FreeFn = *n_val::<FreeFn>(n);
-            f(<*mut u8 as Key>::read(n));
-            n = rb_increment(n);
-        }
-    });
-    rb_erase_subtree(rb_root(map));
-    realm_config_base_d2(this.add(W_CONFIG));
+    // SAFETY: the caller guarantees `this`; each registered free function is called with its userdata.
+    unsafe {
+        *(this as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
+        let map = this.add(W_MAP);
+        let header = rb_header(map);
+        noexcept(|| {
+            let mut n: *mut u8 = rd(header, 0x10);
+            while n != header {
+                let f: FreeFn = *n_val::<FreeFn>(n);
+                f(<*mut u8 as Key>::read(n));
+                n = rb_increment(n);
+            }
+        });
+        rb_erase_subtree(rb_root(map));
+        realm_config_base_d2(this.add(W_CONFIG));
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `realm_config_t`, not used again.
 #[export_name = "_ZN12realm_configD2Ev"]
 pub unsafe extern "C" fn realm_config_d2(this: *mut u8) {
-    config_destroy(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        config_destroy(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `realm_config_t`, not used again.
 #[export_name = "_ZN12realm_configD1Ev"]
 pub unsafe extern "C" fn realm_config_d1(this: *mut u8) {
-    config_destroy(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        config_destroy(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live heap `realm_config_t`, not used again.
 #[export_name = "_ZN12realm_configD0Ev"]
 pub unsafe extern "C" fn realm_config_d0(this: *mut u8) {
-    config_destroy(this);
-    operator_delete(this, WRAPPER_SIZE);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        config_destroy(this);
+        operator_delete(this, WRAPPER_SIZE);
+    }
 }
 
 /// `free_functions.emplace(userdata, callback)`: nothing happens if the key
 /// is already present (the first callback stays).
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `callback` is safe to call with `userdata`.
 unsafe fn free_functions_emplace(config: *mut u8, userdata: *mut u8, callback: FreeFn) {
-    let map = config.add(W_MAP);
-    let it = rb_lower_bound(map, userdata);
-    if it == rb_header(map) || userdata < <*mut u8 as Key>::read(it) {
-        rb_emplace_hint(map, it, userdata, callback as usize);
+    // SAFETY: the caller guarantees `config`.
+    unsafe {
+        let map = config.add(W_MAP);
+        let it = rb_lower_bound(map, userdata);
+        if it == rb_header(map) || userdata < <*mut u8 as Key>::read(it) {
+            rb_emplace_hint(map, it, userdata, callback as usize);
+        }
     }
 }
 
 /// `realm_config_t* realm_config_new()`: `new realm_config_t{}`.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_config_new() -> *mut u8 {
-    let p = operator_new(WRAPPER_SIZE);
-    core::ptr::write_bytes(p, 0, WRAPPER_SIZE);
-    wr(cfg(p, C_BACKUP), 0, 1u8);
-    wr(p, W_COOKIE, WRAPC_COOKIE);
-    // path and fifo_files_fallback_path: empty, in their local buffers
-    wr(cfg(p, C_PATH), 0, cfg(p, C_PATH).add(16));
-    wr(cfg(p, C_FIFO), 0, cfg(p, C_FIFO).add(16));
-    *(p as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
-    let header = rb_header(p.add(W_MAP));
-    wr(header, 0x10, header);
-    wr(header, 0x18, header);
-    wr(cfg(p, C_SCHEMA_VERSION), 0, u64::MAX);
-    wr(cfg(p, C_MAX_VERSIONS), 0, u64::MAX);
-    wr(cfg(p, C_AUTO_NOTIFY), 0, 1u8);
-    p
+pub extern "C-unwind" fn realm_config_new() -> *mut u8 {
+    // SAFETY: `p` is a fresh WRAPPER_SIZE block; every write is inside it.
+    unsafe {
+        let p = operator_new(WRAPPER_SIZE);
+        core::ptr::write_bytes(p, 0, WRAPPER_SIZE);
+        wr(cfg(p, C_BACKUP), 0, 1u8);
+        wr(p, W_COOKIE, WRAPC_COOKIE);
+        // path and fifo_files_fallback_path: empty, in their local buffers
+        wr(cfg(p, C_PATH), 0, cfg(p, C_PATH).add(16));
+        wr(cfg(p, C_FIFO), 0, cfg(p, C_FIFO).add(16));
+        *(p as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
+        let header = rb_header(p.add(W_MAP));
+        wr(header, 0x10, header);
+        wr(header, 0x18, header);
+        wr(cfg(p, C_SCHEMA_VERSION), 0, u64::MAX);
+        wr(cfg(p, C_MAX_VERSIONS), 0, u64::MAX);
+        wr(cfg(p, C_AUTO_NOTIFY), 0, 1u8);
+        p
+    }
 }
 
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_path(config: *const u8) -> *const u8 {
-    s_ptr(cfg(config, C_PATH))
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        s_ptr(cfg(config, C_PATH))
+    }
 }
 
 /// `config->path = path`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `path` is NUL-terminated.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_path(config: *mut u8, path: *const u8) {
-    s_assign(cfg(config, C_PATH), cstr_bytes(path))
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        s_assign(cfg(config, C_PATH), cstr_bytes(path))
+    }
 }
 
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `out_key` is null or writable for the key length.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_encryption_key(config: *const u8, out_key: *mut u8) -> usize {
-    let v: [*const u8; 2] = rd(cfg(config, C_ENC_KEY), 0);
-    let n = v[1] as usize - v[0] as usize;
-    if !out_key.is_null() && n != 0 {
-        core::ptr::copy(v[0], out_key, n);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let v: [*const u8; 2] = rd(cfg(config, C_ENC_KEY), 0);
+        let n = v[1] as usize - v[0] as usize;
+        if !out_key.is_null() && n != 0 {
+            core::ptr::copy(v[0], out_key, n);
+        }
+        n
     }
-    n
 }
 
 /// `encryption_key.push_back(b)` when full: `_M_realloc_append`, doubling
 /// (at least one byte), the old bytes moved over after the new one is stored.
+///
+/// # Safety
+///
+/// `v` points to a live full `std::vector<char>`.
 unsafe fn char_vector_realloc_append(v: *mut u8, b: u8) {
-    let begin: *mut u8 = rd(v, 0);
-    let end: *mut u8 = rd(v, 8);
-    let cap: *mut u8 = rd(v, 16);
-    let size = end as usize - begin as usize;
-    if size == isize::MAX as usize {
-        throw_length_error(c"vector::_M_realloc_append".as_ptr().cast());
+    // SAFETY: the caller guarantees `v`.
+    unsafe {
+        let begin: *mut u8 = rd(v, 0);
+        let end: *mut u8 = rd(v, 8);
+        let cap: *mut u8 = rd(v, 16);
+        let size = end as usize - begin as usize;
+        if size == isize::MAX as usize {
+            throw_length_error(c"vector::_M_realloc_append".as_ptr().cast());
+        }
+        let grown = size + size.max(1);
+        let new_cap = if grown < size || grown > isize::MAX as usize { isize::MAX as usize } else { grown };
+        let p = operator_new(new_cap);
+        *p.add(size) = b;
+        if size > 0 {
+            core::ptr::copy(begin, p, size);
+        }
+        if !begin.is_null() {
+            operator_delete(begin, cap as usize - begin as usize);
+        }
+        wr(v, 0, p);
+        wr(v, 8, p.add(size + 1));
+        wr(v, 16, p.add(new_cap));
     }
-    let grown = size + size.max(1);
-    let new_cap = if grown < size || grown > isize::MAX as usize { isize::MAX as usize } else { grown };
-    let p = operator_new(new_cap);
-    *p.add(size) = b;
-    if size > 0 {
-        core::ptr::copy(begin, p, size);
-    }
-    if !begin.is_null() {
-        operator_delete(begin, cap as usize - begin as usize);
-    }
-    wr(v, 0, p);
-    wr(v, 8, p.add(size + 1));
-    wr(v, 16, p.add(new_cap));
 }
 
 /// `bool realm_config_set_encryption_key(realm_config_t*, const uint8_t* key, size_t key_size)`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `key` is readable for `key_size` bytes.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_encryption_key(config: *mut u8, key: *const u8, key_size: usize) -> bool {
-    wrap_err(|| {
-        if key_size != 0 && key_size != 64 {
-            throw_invalid_encryption_key();
-        }
-        let v = cfg(config, C_ENC_KEY);
-        let begin: *mut u8 = rd(v, 0);
-        if rd::<*mut u8>(v, 8) != begin {
-            wr(v, 8, begin);
-        }
-        for i in 0..key_size {
-            let b = *key.add(i);
-            let end: *mut u8 = rd(v, 8);
-            if end != rd::<*mut u8>(v, 16) {
-                *end = b;
-                wr(v, 8, end.add(1));
-            } else {
-                char_vector_realloc_append(v, b);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wrap_err(|| {
+            if key_size != 0 && key_size != 64 {
+                throw_invalid_encryption_key();
             }
-        }
-        true
-    })
+            let v = cfg(config, C_ENC_KEY);
+            let begin: *mut u8 = rd(v, 0);
+            if rd::<*mut u8>(v, 8) != begin {
+                wr(v, 8, begin);
+            }
+            for i in 0..key_size {
+                let b = *key.add(i);
+                let end: *mut u8 = rd(v, 8);
+                if end != rd::<*mut u8>(v, 16) {
+                    *end = b;
+                    wr(v, 8, end.add(1));
+                } else {
+                    char_vector_realloc_append(v, b);
+                }
+            }
+            true
+        })
+    }
 }
 
 /// `realm_schema_t* realm_config_get_schema(const realm_config_t*)`: a new
 /// wrapper owning a copy of the schema, or null when none is set. The
 /// wrapper is allocated before the `Schema`.
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_get_schema(config: *const u8) -> *mut u8 {
-    wrap_err(|| {
-        if rd::<u8>(cfg(config, C_SCHEMA_ENGAGED), 0) == 0 {
-            return null_mut();
-        }
-        struct Alloc(*mut u8, usize);
-        impl Drop for Alloc {
-            fn drop(&mut self) {
-                unsafe { operator_delete(self.0, self.1) }
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wrap_err(|| {
+            if rd::<u8>(cfg(config, C_SCHEMA_ENGAGED), 0) == 0 {
+                return null_mut();
             }
-        }
-        let w = Alloc(operator_new(SCHEMA_W_SIZE), SCHEMA_W_SIZE);
-        let s = Alloc(operator_new(SCHEMA_SIZE), SCHEMA_SIZE);
-        schema_copy(s.0, cfg(config, C_SCHEMA));
-        let (w, s) = (core::mem::ManuallyDrop::new(w).0, core::mem::ManuallyDrop::new(s).0);
-        wr(w, W_COOKIE, WRAPC_COOKIE);
-        *(w as *mut *const u8) = realm_rs_capi_config_refs[1].wrapping_add(16);
-        wr(w, SCHEMA_OWNED, s);
-        wr(w, SCHEMA_PTR, s);
-        w
-    })
-}
-
-/// `void realm_config_set_schema(realm_config_t*, const realm_schema_t*)`
-#[no_mangle]
-pub unsafe extern "C-unwind" fn realm_config_set_schema(config: *mut u8, schema: *const u8) {
-    let engaged = cfg(config, C_SCHEMA_ENGAGED);
-    let dst = cfg(config, C_SCHEMA);
-    if !schema.is_null() {
-        let src: *const u8 = rd(schema, SCHEMA_PTR);
-        if *engaged != 0 {
-            schema_copy_assign(dst, src);
-        } else {
-            schema_copy(dst, src);
-            *engaged = 1;
-        }
-    } else if *engaged != 0 {
-        *engaged = 0;
-        schema_dtor(dst);
+            struct Alloc(*mut u8, usize);
+            impl Drop for Alloc {
+                fn drop(&mut self) {
+                    // SAFETY: the guard holds a fresh block of `self.1` bytes.
+                    unsafe { operator_delete(self.0, self.1) }
+                }
+            }
+            let w = Alloc(operator_new(SCHEMA_W_SIZE), SCHEMA_W_SIZE);
+            let s = Alloc(operator_new(SCHEMA_SIZE), SCHEMA_SIZE);
+            schema_copy(s.0, cfg(config, C_SCHEMA));
+            let (w, s) = (core::mem::ManuallyDrop::new(w).0, core::mem::ManuallyDrop::new(s).0);
+            wr(w, W_COOKIE, WRAPC_COOKIE);
+            *(w as *mut *const u8) = realm_rs_capi_config_refs[1].wrapping_add(16);
+            wr(w, SCHEMA_OWNED, s);
+            wr(w, SCHEMA_PTR, s);
+            w
+        })
     }
 }
 
+/// `void realm_config_set_schema(realm_config_t*, const realm_schema_t*)`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `schema` is null or points to a live `realm_schema_t`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn realm_config_set_schema(config: *mut u8, schema: *const u8) {
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let engaged = cfg(config, C_SCHEMA_ENGAGED);
+        let dst = cfg(config, C_SCHEMA);
+        if !schema.is_null() {
+            let src: *const u8 = rd(schema, SCHEMA_PTR);
+            if *engaged != 0 {
+                schema_copy_assign(dst, src);
+            } else {
+                schema_copy(dst, src);
+                *engaged = 1;
+            }
+        } else if *engaged != 0 {
+            *engaged = 0;
+            schema_dtor(dst);
+        }
+    }
+}
+
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_schema_version(config: *const u8) -> u64 {
-    rd(cfg(config, C_SCHEMA_VERSION), 0)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        rd(cfg(config, C_SCHEMA_VERSION), 0)
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_schema_version(config: *mut u8, version: u64) {
-    wr(cfg(config, C_SCHEMA_VERSION), 0, version)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wr(cfg(config, C_SCHEMA_VERSION), 0, version)
+    }
 }
 
 /// `REALM_TERMINATE(msg)` from `c_api/conversion.hpp`.
 #[cold]
-unsafe fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
+fn conversion_terminate(msg: &core::ffi::CStr, line: i64) -> ! {
     let mut args = [0usize; 2];
-    util_terminate(
+    // SAFETY: both strings are NUL-terminated; `args` is an empty list.
+    unsafe { util_terminate(
         msg.as_ptr().cast(),
         c"src/realm/object-store/c_api/conversion.hpp".as_ptr().cast(),
         line,
         &mut args,
-    )
+    ) }
 }
 
 /// `to_capi(SchemaMode)`: the enumerators share their values.
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_schema_mode(config: *const u8) -> u32 {
-    let m = *cfg(config, C_MODE);
-    if m > 7 {
-        conversion_terminate(c"Invalid schema mode.", 0x11c);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let m = *cfg(config, C_MODE);
+        if m > 7 {
+            conversion_terminate(c"Invalid schema mode.", 0x11c);
+        }
+        m as u32
     }
-    m as u32
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_schema_mode(config: *mut u8, mode: u32) {
-    if mode > 7 {
-        conversion_terminate(c"Invalid schema mode.", 0x105);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        if mode > 7 {
+            conversion_terminate(c"Invalid schema mode.", 0x105);
+        }
+        *cfg(config, C_MODE) = mode as u8;
     }
-    *cfg(config, C_MODE) = mode as u8;
 }
 
 /// `to_capi(const SchemaSubsetMode&)`: `include_types` is bit 0,
 /// `include_properties` bit 1; AllClasses, AllProperties, Complete, Strict
 /// are tested in that order.
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_schema_subset_mode(config: *const u8) -> u32 {
-    let b = *cfg(config, C_SUBSET);
-    if (b ^ 1) & 3 == 0 {
-        1
-    } else if (b ^ 2) & 3 == 0 {
-        2
-    } else if !b & 3 == 0 {
-        3
-    } else if b & 3 == 0 {
-        0
-    } else {
-        conversion_terminate(c"Invalid subset schema mode.", 0x138)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let b = *cfg(config, C_SUBSET);
+        if (b ^ 1) & 3 == 0 {
+            1
+        } else if (b ^ 2) & 3 == 0 {
+            2
+        } else if !b & 3 == 0 {
+            3
+        } else if b & 3 == 0 {
+            0
+        } else {
+            conversion_terminate(c"Invalid subset schema mode.", 0x138)
+        }
     }
 }
 /// `from_capi(realm_schema_subset_mode_e)`: only the two flag bits are
 /// assigned, as in the oracle.
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_schema_subset_mode(config: *mut u8, subset_mode: u32) {
-    let bits = match subset_mode {
-        0 => 0u8,
-        1 => 1,
-        2 => 2,
-        // `SchemaSubsetMode::Complete` is `inline constexpr {true, true}`.
-        3 => 3,
-        _ => conversion_terminate(c"Invalid subset schema mode.", 0x12b),
-    };
-    let p = cfg(config, C_SUBSET);
-    *p = (*p & !3) | bits;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let bits = match subset_mode {
+            0 => 0u8,
+            1 => 1,
+            2 => 2,
+            // `SchemaSubsetMode::Complete` is `inline constexpr {true, true}`.
+            3 => 3,
+            _ => conversion_terminate(c"Invalid subset schema mode.", 0x12b),
+        };
+        let p = cfg(config, C_SUBSET);
+        *p = (*p & !3) | bits;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -499,24 +687,49 @@ pub unsafe extern "C" fn realm_config_set_schema_subset_mode(config: *mut u8, su
 /// `__get_functor_ptr` (1) the address of the in-place functor,
 /// `__clone_functor` (2) copies its 16 bytes, `__destroy_functor` (3) does
 /// nothing.
+///
+/// # Safety
+///
+/// `dest` is writable for 16 bytes and `src` a live in-place functor.
 #[inline(always)]
 unsafe fn lambda_manager(dest: *mut u8, src: *const u8, op: i32, ti: *const u8) -> bool {
-    match op {
-        0 => wr(dest, 0, ti),
-        1 => wr(dest, 0, src),
-        2 => wr(dest, 0, rd::<[u64; 2]>(src, 0)),
-        _ => {}
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        match op {
+            0 => wr(dest, 0, ti),
+            1 => wr(dest, 0, src),
+            2 => wr(dest, 0, rd::<[u64; 2]>(src, 0)),
+            _ => {}
+        }
+        false
     }
-    false
 }
+/// # Safety
+///
+/// As `lambda_manager`.
 unsafe extern "C" fn migration_manager(dest: *mut u8, src: *const u8, op: i32) -> bool {
-    lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_migration)
+    // SAFETY: the caller guarantees the pointers.
+    unsafe {
+        lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_migration)
+    }
 }
+/// # Safety
+///
+/// As `lambda_manager`.
 unsafe extern "C" fn init_manager(dest: *mut u8, src: *const u8, op: i32) -> bool {
-    lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_init)
+    // SAFETY: the caller guarantees the pointers.
+    unsafe {
+        lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_init)
+    }
 }
+/// # Safety
+///
+/// As `lambda_manager`.
 unsafe extern "C" fn compact_manager(dest: *mut u8, src: *const u8, op: i32) -> bool {
-    lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_compact)
+    // SAFETY: the caller guarantees the pointers.
+    unsafe {
+        lambda_manager(dest, src, op, &raw const realm_rs_capi_config_ti_compact)
+    }
 }
 
 /// A `shared_ptr<Realm>` owned by this frame (a by-value parameter).
@@ -524,32 +737,47 @@ struct OwnedSp(Sp);
 impl Drop for OwnedSp {
     fn drop(&mut self) {
         if !self.0[1].is_null() {
+            // SAFETY: the frame owns this reference.
             unsafe { sp_release(self.0[1]) }
         }
     }
 }
 /// The parameter moved out of the invoker's rvalue argument.
+///
+/// # Safety
+///
+/// `p` points to a live `shared_ptr<Realm>`.
 unsafe fn take_sp(p: *mut Sp) -> OwnedSp {
-    let s = *p;
-    *p = [null_mut(); 2];
-    OwnedSp(s)
+    // SAFETY: the caller guarantees `p`.
+    unsafe {
+        let s = *p;
+        *p = [null_mut(); 2];
+        OwnedSp(s)
+    }
 }
 
 /// `realm_t r{realm}`: a stack wrapper holding a copy of the pointer.
 #[repr(C)]
 struct StackRealm([*mut u8; 4]);
 impl StackRealm {
+    /// # Safety
+    ///
+    /// `sp` holds a live (or null) `shared_ptr<Realm>`.
     unsafe fn new(sp: &OwnedSp) -> Self {
-        if !sp.0[1].is_null() {
-            sp_add_ref(sp.0[1]);
+        // SAFETY: the control block is live while `sp` is.
+        unsafe {
+            if !sp.0[1].is_null() {
+                sp_add_ref(sp.0[1]);
+            }
+            StackRealm([realm_rs_capi_config_refs[0].wrapping_add(16) as *mut u8, WRAPC_COOKIE as *mut u8, sp.0[0], sp.0[1]])
         }
-        StackRealm([realm_rs_capi_config_refs[0].wrapping_add(16) as *mut u8, WRAPC_COOKIE as *mut u8, sp.0[0], sp.0[1]])
     }
 }
 impl Drop for StackRealm {
     fn drop(&mut self) {
         let cb = self.0[REALM_SP / 8 + 1];
         if !cb.is_null() {
+            // SAFETY: `new` took a reference for this wrapper.
             unsafe { sp_release(cb) }
         }
     }
@@ -563,6 +791,7 @@ impl Drop for StackSchema {
     fn drop(&mut self) {
         let owned = self.0[SCHEMA_OWNED / 8];
         if !owned.is_null() {
+            // SAFETY: an owned schema is a heap `Schema` of SCHEMA_SIZE bytes.
             unsafe {
                 schema_dtor(owned);
                 operator_delete(owned, SCHEMA_SIZE);
@@ -573,70 +802,98 @@ impl Drop for StackSchema {
 const _: () = assert!(core::mem::size_of::<StackSchema>() == SCHEMA_W_SIZE);
 
 /// `[=](SharedRealm old_realm, SharedRealm new_realm, Schema& schema) { ... }`
+///
+/// # Safety
+///
+/// `functor` is the migration lambda; the other pointers are its live arguments.
 unsafe extern "C-unwind" fn migration_invoke(functor: *const u8, old: *mut Sp, new: *mut Sp, schema: *mut u8) {
-    let new_realm = take_sp(new);
-    let old_realm = take_sp(old);
-    let mut r1 = StackRealm::new(&old_realm);
-    let mut r2 = StackRealm::new(&new_realm);
-    let sch = StackSchema([
-        realm_rs_capi_config_refs[1].wrapping_add(16) as *mut u8,
-        WRAPC_COOKIE as *mut u8,
-        null_mut(),
-        schema,
-    ]);
-    let func: MigrationFn = rd(functor, 0);
-    let userdata: *mut u8 = rd(functor, 8);
-    if !func(userdata, r1.0.as_mut_ptr().cast(), r2.0.as_mut_ptr().cast(), sch.0.as_ptr().cast()) {
-        throw_callback_failed(None);
+    // SAFETY: the `std::function` passes its functor and live arguments.
+    unsafe {
+        let new_realm = take_sp(new);
+        let old_realm = take_sp(old);
+        let mut r1 = StackRealm::new(&old_realm);
+        let mut r2 = StackRealm::new(&new_realm);
+        let sch = StackSchema([
+            realm_rs_capi_config_refs[1].wrapping_add(16) as *mut u8,
+            WRAPC_COOKIE as *mut u8,
+            null_mut(),
+            schema,
+        ]);
+        let func: MigrationFn = rd(functor, 0);
+        let userdata: *mut u8 = rd(functor, 8);
+        if !func(userdata, r1.0.as_mut_ptr().cast(), r2.0.as_mut_ptr().cast(), sch.0.as_ptr().cast()) {
+            throw_callback_failed(None);
+        }
     }
 }
 
 /// `[=](SharedRealm realm) { ... }`
+///
+/// # Safety
+///
+/// `functor` is the init lambda; `realm` is its live argument.
 unsafe extern "C-unwind" fn init_invoke(functor: *const u8, realm: *mut Sp) {
-    let realm = take_sp(realm);
-    let mut r = StackRealm::new(&realm);
-    let func: InitFn = rd(functor, 0);
-    let userdata: *mut u8 = rd(functor, 8);
-    if !func(userdata, r.0.as_mut_ptr().cast()) {
-        throw_callback_failed(None);
+    // SAFETY: the `std::function` passes its functor and live argument.
+    unsafe {
+        let realm = take_sp(realm);
+        let mut r = StackRealm::new(&realm);
+        let func: InitFn = rd(functor, 0);
+        let userdata: *mut u8 = rd(functor, 8);
+        if !func(userdata, r.0.as_mut_ptr().cast()) {
+            throw_callback_failed(None);
+        }
     }
 }
 
 /// `[=](uint64_t total_bytes, uint64_t used_bytes) -> bool { ... }`
+///
+/// # Safety
+///
+/// `functor` is the compact lambda; `total` and `used` are readable.
 unsafe extern "C-unwind" fn compact_invoke(functor: *const u8, total: *const u64, used: *const u64) -> bool {
-    let func: CompactFn = rd(functor, 0);
-    let userdata: *mut u8 = rd(functor, 8);
-    let result = func(userdata, *total, *used);
-    let uce = es_get_and_clear_user_code_error(es_get_thread_local());
-    if !uce.is_null() {
-        throw_callback_failed(Some(uce));
+    // SAFETY: the `std::function` passes its functor and live arguments.
+    unsafe {
+        let func: CompactFn = rd(functor, 0);
+        let userdata: *mut u8 = rd(functor, 8);
+        let result = func(userdata, *total, *used);
+        let uce = es_get_and_clear_user_code_error(es_get_thread_local());
+        if !uce.is_null() {
+            throw_callback_failed(Some(uce));
+        }
+        result
     }
-    result
 }
 
 /// `f = std::move(lambda)` (`function(std::move(lambda)).swap(f)`, then the
 /// temporary holding the old target is destroyed), or `f = nullptr`.
+///
+/// # Safety
+///
+/// `f` points to a live `std::function`; `target`, if set, is a matching manager and invoker.
 unsafe fn function_set(f: *mut u8, target: Option<([*const u8; 2], Manager, *const u8)>) {
-    match target {
-        Some((functor, manager, invoker)) => {
-            let mut tmp = [0u64; 4];
-            let t = tmp.as_mut_ptr().cast::<u8>();
-            wr(t, 0, functor);
-            wr(t, F_MANAGER, manager);
-            wr(t, F_INVOKER, invoker);
-            let mine: [u64; 4] = rd(f, 0);
-            wr(f, 0, tmp);
-            let t = (&raw const mine).cast::<u8>();
-            let old: Option<Manager> = rd(t, F_MANAGER);
-            if let Some(m) = old {
-                m(t as *mut u8, t, 3);
+    // SAFETY: the caller guarantees `f` and `target`.
+    unsafe {
+        match target {
+            Some((functor, manager, invoker)) => {
+                let mut tmp = [0u64; 4];
+                let t = tmp.as_mut_ptr().cast::<u8>();
+                wr(t, 0, functor);
+                wr(t, F_MANAGER, manager);
+                wr(t, F_INVOKER, invoker);
+                let mine: [u64; 4] = rd(f, 0);
+                wr(f, 0, tmp);
+                let t = (&raw const mine).cast::<u8>();
+                let old: Option<Manager> = rd(t, F_MANAGER);
+                if let Some(m) = old {
+                    m(t as *mut u8, t, 3);
+                }
             }
-        }
-        None => {
-            let old: Option<Manager> = rd(f, F_MANAGER);
-            if let Some(m) = old {
-                m(f, f, 3);
-                wr(f, F_MANAGER, [0usize; 2]);
+            None => {
+                let old: Option<Manager> = rd(f, F_MANAGER);
+                if let Some(m) = old {
+                    m(f, f, 3);
+                    wr(f, F_MANAGER, [0usize; 2]);
+                }
             }
         }
     }
@@ -644,6 +901,10 @@ unsafe fn function_set(f: *mut u8, target: Option<([*const u8; 2], Manager, *con
 
 /// `void realm_config_set_migration_function(realm_config_t*, realm_migration_func_t,
 /// realm_userdata_t, realm_free_userdata_func_t)`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `func` and `callback`, if set, are safe to call with `userdata`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_migration_function(
     config: *mut u8,
@@ -651,14 +912,21 @@ pub unsafe extern "C-unwind" fn realm_config_set_migration_function(
     userdata: *mut u8,
     callback: Option<FreeFn>,
 ) {
-    let target = func.map(|f| ([f as *const u8, userdata as *const u8], migration_manager as Manager, migration_invoke as *const u8));
-    function_set(cfg(config, C_MIGRATION), target);
-    if let Some(cb) = callback {
-        free_functions_emplace(config, userdata, cb);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let target = func.map(|f| ([f as *const u8, userdata as *const u8], migration_manager as Manager, migration_invoke as *const u8));
+        function_set(cfg(config, C_MIGRATION), target);
+        if let Some(cb) = callback {
+            free_functions_emplace(config, userdata, cb);
+        }
     }
 }
 
 /// `void realm_config_set_data_initialization_function(...)`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `func` and `callback`, if set, are safe to call with `userdata`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_data_initialization_function(
     config: *mut u8,
@@ -666,14 +934,21 @@ pub unsafe extern "C-unwind" fn realm_config_set_data_initialization_function(
     userdata: *mut u8,
     callback: Option<FreeFn>,
 ) {
-    let target = func.map(|f| ([f as *const u8, userdata as *const u8], init_manager as Manager, init_invoke as *const u8));
-    function_set(cfg(config, C_INIT), target);
-    if let Some(cb) = callback {
-        free_functions_emplace(config, userdata, cb);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let target = func.map(|f| ([f as *const u8, userdata as *const u8], init_manager as Manager, init_invoke as *const u8));
+        function_set(cfg(config, C_INIT), target);
+        if let Some(cb) = callback {
+            free_functions_emplace(config, userdata, cb);
+        }
     }
 }
 
 /// `void realm_config_set_should_compact_on_launch_function(...)`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `func` and `callback`, if set, are safe to call with `userdata`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_should_compact_on_launch_function(
     config: *mut u8,
@@ -681,11 +956,14 @@ pub unsafe extern "C-unwind" fn realm_config_set_should_compact_on_launch_functi
     userdata: *mut u8,
     callback: Option<FreeFn>,
 ) {
-    let target =
-        func.map(|f| ([f as *const u8, userdata as *const u8], compact_manager as Manager, compact_invoke as *const u8));
-    function_set(cfg(config, C_COMPACT), target);
-    if let Some(cb) = callback {
-        free_functions_emplace(config, userdata, cb);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let target =
+            func.map(|f| ([f as *const u8, userdata as *const u8], compact_manager as Manager, compact_invoke as *const u8));
+        function_set(cfg(config, C_COMPACT), target);
+        if let Some(cb) = callback {
+            free_functions_emplace(config, userdata, cb);
+        }
     }
 }
 
@@ -693,90 +971,194 @@ pub unsafe extern "C-unwind" fn realm_config_set_should_compact_on_launch_functi
 // Flags and the rest
 // ---------------------------------------------------------------------------
 
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_disable_format_upgrade(config: *const u8) -> bool {
-    *cfg(config, C_DISABLE_FORMAT_UPGRADE) != 0
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_DISABLE_FORMAT_UPGRADE) != 0
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_needs_file_format_upgrade(config: *const u8) -> bool {
-    config_needs_file_format_upgrade(cfg(config, 0))
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        config_needs_file_format_upgrade(cfg(config, 0))
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_disable_format_upgrade(config: *mut u8, b: bool) {
-    *cfg(config, C_DISABLE_FORMAT_UPGRADE) = b as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_DISABLE_FORMAT_UPGRADE) = b as u8;
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_force_sync_history(config: *const u8) -> bool {
-    *cfg(config, C_FORCE_SYNC) != 0
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_FORCE_SYNC) != 0
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_force_sync_history(config: *mut u8, b: bool) {
-    *cfg(config, C_FORCE_SYNC) = b as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_FORCE_SYNC) = b as u8;
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_automatic_change_notifications(config: *const u8) -> bool {
-    *cfg(config, C_AUTO_NOTIFY) != 0
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_AUTO_NOTIFY) != 0
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_automatic_change_notifications(config: *mut u8, b: bool) {
-    *cfg(config, C_AUTO_NOTIFY) = b as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_AUTO_NOTIFY) = b as u8;
+    }
 }
 
 /// `config->scheduler = *scheduler` (`shared_ptr` copy assignment from the
 /// `realm_scheduler`'s base).
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `scheduler` points to a live `realm_scheduler_t`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_scheduler(config: *mut u8, scheduler: *const u8) {
-    let dst = cfg(config, C_SCHED);
-    let src: Sp = rd(scheduler, 0x10);
-    wr(dst, 0, src[0]);
-    let old: *mut u8 = rd(dst, 8);
-    if src[1] != old {
-        if !src[1].is_null() {
-            sp_add_ref(src[1]);
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        let dst = cfg(config, C_SCHED);
+        let src: Sp = rd(scheduler, 0x10);
+        wr(dst, 0, src[0]);
+        let old: *mut u8 = rd(dst, 8);
+        if src[1] != old {
+            if !src[1].is_null() {
+                sp_add_ref(src[1]);
+            }
+            if !old.is_null() {
+                sp_release(old);
+            }
+            wr(dst, 8, src[1]);
         }
-        if !old.is_null() {
-            sp_release(old);
-        }
-        wr(dst, 8, src[1]);
     }
 }
 
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_max_number_of_active_versions(config: *const u8) -> u64 {
-    rd(cfg(config, C_MAX_VERSIONS), 0)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        rd(cfg(config, C_MAX_VERSIONS), 0)
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_max_number_of_active_versions(config: *mut u8, n: u64) {
-    wr(cfg(config, C_MAX_VERSIONS), 0, n)
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        wr(cfg(config, C_MAX_VERSIONS), 0, n)
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_in_memory(config: *mut u8, value: bool) {
-    *cfg(config, C_IN_MEMORY) = value as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_IN_MEMORY) = value as u8;
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_in_memory(config: *mut u8) -> bool {
-    *cfg(config, C_IN_MEMORY) != 0
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_IN_MEMORY) != 0
+    }
 }
 /// `realm_config->fifo_files_fallback_path = fifo_path`
+///
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`. `fifo_path` is NUL-terminated.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_config_set_fifo_path(config: *mut u8, fifo_path: *const u8) {
-    s_assign(cfg(config, C_FIFO), cstr_bytes(fifo_path))
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        s_assign(cfg(config, C_FIFO), cstr_bytes(fifo_path))
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_fifo_path(config: *mut u8) -> *const u8 {
-    s_ptr(cfg(config, C_FIFO))
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        s_ptr(cfg(config, C_FIFO))
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_cached(config: *mut u8, cached: bool) {
-    *cfg(config, C_CACHE) = cached as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_CACHE) = cached as u8;
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_get_cached(config: *mut u8) -> bool {
-    *cfg(config, C_CACHE) != 0
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_CACHE) != 0
+    }
 }
+/// # Safety
+///
+/// `config` points to a live `realm_config_t`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_config_set_automatic_backlink_handling(config: *mut u8, enable_automatic_handling: bool) {
-    *cfg(config, C_BACKLINKS) = enable_automatic_handling as u8;
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        *cfg(config, C_BACKLINKS) = enable_automatic_handling as u8;
+    }
 }
 
 // ---------------------------------------------------------------------------
