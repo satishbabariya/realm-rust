@@ -14,6 +14,9 @@
 //! PathElement(name)` is the copy assignment: `PathElement` declares no move
 //! assignment) and the `shared_ptr` releases.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::collection_change_builder::builder_assign_empty;
 use super::index_set::{index_set_add, index_set_contains, index_set_set, Set as IndexSet};
 use crate::abi::layout as L;
@@ -109,102 +112,207 @@ extern "C" {
     static TI_COLLECTION_PARENT: u8;
 }
 
+/// The field at `off` in `p` (address only).
 #[inline]
-unsafe fn f<T>(p: *mut u8, off: usize) -> *mut T {
-    p.add(off).cast()
+fn f<T>(p: *mut u8, off: usize) -> *mut T {
+    p.wrapping_add(off).cast()
 }
+/// # Safety
+///
+/// `this` points to `ListNotifier` storage.
 #[inline]
 unsafe fn set_vptr(this: *mut u8) {
-    *f::<*const usize>(this, 0) = (&raw const LIST_NOTIFIER_VTABLE).cast::<usize>().add(2);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *f::<*const usize>(this, 0) = (&raw const LIST_NOTIFIER_VTABLE).cast::<usize>().add(2);
+    }
 }
+/// # Safety
+///
+/// `obj` points to a live polymorphic object whose vtable has a word at byte `off`.
 #[inline]
 pub(super) unsafe fn vslot(obj: *const u8, off: usize) -> usize {
-    *((*(obj as *const *const u8)).add(off) as *const usize)
+    // SAFETY: the caller guarantees the object and the slot.
+    unsafe {
+        *((*(obj as *const *const u8)).add(off) as *const usize)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`.
 #[inline]
 unsafe fn list(this: *mut u8) -> *mut u8 {
-    *f::<*mut u8>(this, LN_LIST)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *f::<*mut u8>(this, LN_LIST)
+    }
 }
 /// `m_type == PropertyType::Object` (`operator==` masks the flags).
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`.
 #[inline]
 unsafe fn is_object_type(this: *mut u8) -> bool {
-    *f::<u16>(this, LN_TYPE) & !PT_FLAGS == PT_OBJECT
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        *f::<u16>(this, LN_TYPE) & !PT_FLAGS == PT_OBJECT
+    }
 }
 
 // ---- CollectionBase virtuals ----
 
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`.
 pub(super) unsafe fn cb_size(c: *const u8) -> usize {
-    let g: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vslot(c, VS_SIZE));
-    g(c)
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vslot(c, VS_SIZE));
+        g(c)
+    }
 }
 /// `get_any(ndx)`: the whole `Mixed` (24 bytes: type at 0, value at 8, an
 /// `ObjLink`'s table key after it) is returned in memory.
+///
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`. `ndx` is in range.
 unsafe fn cb_get_any(c: *const u8, ndx: usize) -> [u64; MIXED_WORDS] {
-    let g: unsafe extern "C-unwind" fn(*mut [u64; MIXED_WORDS], *const u8, usize) -> *mut [u64; MIXED_WORDS] =
-        core::mem::transmute(vslot(c, VS_GET_ANY));
-    let mut m = [0u64; MIXED_WORDS];
-    g(&mut m, c, ndx);
-    m
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*mut [u64; MIXED_WORDS], *const u8, usize) -> *mut [u64; MIXED_WORDS] =
+            core::mem::transmute(vslot(c, VS_GET_ANY));
+        let mut m = [0u64; MIXED_WORDS];
+        g(&mut m, c, ndx);
+        m
+    }
 }
 const MIXED_WORDS: usize = L::Mixed_SIZE / 8;
 const _: () = assert!(L::Mixed_SIZE == 24);
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`.
 pub(super) unsafe fn cb_get_collection_type(c: *const u8) -> u32 {
-    let g: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vslot(c, VS_GET_COLLECTION_TYPE));
-    g(c)
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*const u8) -> u32 = core::mem::transmute(vslot(c, VS_GET_COLLECTION_TYPE));
+        g(c)
+    }
 }
 /// `get_short_path()` / `get_stable_path()` into the uninitialized vector `ret`.
+///
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`. `slot` is `VS_GET_SHORT_PATH` or `VS_GET_STABLE_PATH`; `ret` is writable vector storage.
 pub(super) unsafe fn cb_get_vector(c: *const u8, slot: usize, ret: *mut u8) {
-    let g: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 = core::mem::transmute(vslot(c, slot));
-    g(ret, c);
+    // SAFETY: the caller guarantees the arguments; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 = core::mem::transmute(vslot(c, slot));
+        g(ret, c);
+    }
 }
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`.
 pub(super) unsafe fn cb_get_obj(c: *const u8) -> *const u8 {
-    let g: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = core::mem::transmute(vslot(c, VS_GET_OBJ));
-    g(c)
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*const u8) -> *const u8 = core::mem::transmute(vslot(c, VS_GET_OBJ));
+        g(c)
+    }
 }
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`.
 unsafe fn cb_get_col_key(c: *const u8) -> i64 {
-    let g: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vslot(c, VS_GET_COL_KEY));
-    g(c)
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*const u8) -> i64 = core::mem::transmute(vslot(c, VS_GET_COL_KEY));
+        g(c)
+    }
 }
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`.
 pub(super) unsafe fn cb_is_attached(c: *const u8) -> bool {
-    let g: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(vslot(c, VS_IS_ATTACHED));
-    g(c)
+    // SAFETY: the caller guarantees `c`; the slot has this signature.
+    unsafe {
+        let g: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(vslot(c, VS_IS_ATTACHED));
+        g(c)
+    }
 }
 /// `get_table()` (inline): a copy of `get_obj().get_table()`.
+///
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`. It is attached.
 pub(super) unsafe fn cb_get_table(c: *const u8) -> TableRefRepr {
-    let obj = cb_get_obj(c) as *const TableRefRepr;
-    TableRefRepr { table: (*obj).table, version: (*obj).version }
+    // SAFETY: the caller guarantees `c`; `get_obj` returns a live `Obj`.
+    unsafe {
+        let obj = cb_get_obj(c) as *const TableRefRepr;
+        TableRefRepr { table: (*obj).table, version: (*obj).version }
+    }
 }
 /// `get_table()->get_key()`
+///
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`. It is attached.
 pub(super) unsafe fn cb_table_key(c: *const u8) -> u32 {
-    let t = cb_get_table(c);
-    *(const_table_ref_arrow(&t).add(TABLE_KEY) as *const u32)
+    // SAFETY: the caller guarantees `c`.
+    unsafe {
+        let t = cb_get_table(c);
+        *(const_table_ref_arrow(&t).add(TABLE_KEY) as *const u32)
+    }
 }
 /// `get_owner_key()` (inline): `get_obj().get_key()`.
+///
+/// # Safety
+///
+/// `c` points to a live `CollectionBase`. It is attached.
 pub(super) unsafe fn cb_owner_key(c: *const u8) -> i64 {
-    *(cb_get_obj(c).add(L::Obj_m_key) as *const i64)
+    // SAFETY: the caller guarantees `c`.
+    unsafe {
+        *(cb_get_obj(c).add(L::Obj_m_key) as *const i64)
+    }
 }
 
 // ---- std::vector buffers ----
 
 /// Frees a `std::vector` of trivially destructible elements.
+///
+/// # Safety
+///
+/// `v` points to a live `std::vector` of trivially destructible elements, not used again.
 pub(super) unsafe fn vec_free(v: *mut u8) {
-    let b = *(v as *const *mut u8);
-    if !b.is_null() {
-        operator_delete(b, *(v.add(16) as *const usize) - b as usize);
+    // SAFETY: the caller guarantees `v`.
+    unsafe {
+        let b = *(v as *const *mut u8);
+        if !b.is_null() {
+            operator_delete(b, *(v.add(16) as *const usize) - b as usize);
+        }
     }
 }
 /// `~Path()`: each element's string (key elements), then the buffer.
+///
+/// # Safety
+///
+/// `v` points to a live `Path`, not used again.
 pub(super) unsafe fn path_destroy(v: *mut u8) {
-    let b = *(v as *const *mut u8);
-    let e = *(v.add(8) as *const *mut u8);
-    let mut p = b;
-    while p != e {
-        if *(p.add(L::PathElement_m_type) as *const i32) == L::PathElement_Type_key {
-            std_string_dispose(p);
+    // SAFETY: the caller guarantees `v`.
+    unsafe {
+        let b = *(v as *const *mut u8);
+        let e = *(v.add(8) as *const *mut u8);
+        let mut p = b;
+        while p != e {
+            if *(p.add(L::PathElement_m_type) as *const i32) == L::PathElement_Type_key {
+                std_string_dispose(p);
+            }
+            p = p.add(L::PathElement_SIZE);
         }
-        p = p.add(L::PathElement_SIZE);
+        vec_free(v);
     }
-    vec_free(v);
 }
 
 /// Releases the moved-in `shared_ptr<Realm>` parameter object.
@@ -212,6 +320,7 @@ pub(super) struct RealmParam(pub(super) [usize; 2]);
 impl Drop for RealmParam {
     fn drop(&mut self) {
         if self.0[1] != 0 {
+            // SAFETY: the parameter owns this reference.
             unsafe { sp_release(self.0[1] as *mut u8) }
         }
     }
@@ -220,6 +329,8 @@ impl Drop for RealmParam {
 struct MembersGuard(*mut u8);
 impl Drop for MembersGuard {
     fn drop(&mut self) {
+        // SAFETY: armed only while `self.0` holds a constructed base and
+        // `m_list`.
         unsafe {
             let cb = *f::<*mut u8>(self.0, LN_LIST + 8);
             if !cb.is_null() {
@@ -232,190 +343,271 @@ impl Drop for MembersGuard {
 
 /// `m_list = p` (move assignment): the new value is stored, then the old
 /// control block released.
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. `p` is an owned `shared_ptr<CollectionBase>`.
 unsafe fn set_list(this: *mut u8, p: [usize; 2]) {
-    let old = *f::<*mut u8>(this, LN_LIST + 8);
-    *f::<[usize; 2]>(this, LN_LIST) = p;
-    if !old.is_null() {
-        sp_release(old);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        let old = *f::<*mut u8>(this, LN_LIST + 8);
+        *f::<[usize; 2]>(this, LN_LIST) = p;
+        if !old.is_null() {
+            sp_release(old);
+        }
     }
 }
 
 /// `Printable(CollectionType)`: `os << type`.
+///
+/// # Safety
+///
+/// `os` is a live `std::ostream`; `p` points to a `CollectionType`.
 pub(super) unsafe extern "C-unwind" fn print_collection_type(os: *mut u8, p: *const u8) {
-    let s: &[u8] = match *(p as *const u32) {
-        0x13 => b"list",
-        0x14 => b"set",
-        0x15 => b"dictionary",
-        _ => return,
-    };
-    ostream_insert(os, s.as_ptr(), s.len() as isize);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        let s: &[u8] = match *(p as *const u32) {
+            0x13 => b"list",
+            0x14 => b"set",
+            0x15 => b"dictionary",
+            _ => return,
+        };
+        ostream_insert(os, s.as_ptr(), s.len() as isize);
+    }
 }
 /// `Printable(Path)`: `os << path`.
+///
+/// # Safety
+///
+/// `os` is a live `std::ostream`; `p` points to a live `Path`.
 pub(super) unsafe extern "C-unwind" fn print_path(os: *mut u8, p: *const u8) {
-    ostream_path(os, p);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        ostream_path(os, p);
+    }
 }
 
 /// `ListNotifier(std::shared_ptr<Realm> realm, CollectionBase const& list, PropertyType type)`
+///
+/// # Safety
+///
+/// `this` is `ListNotifier` storage; `realm` points to a `shared_ptr<Realm>` (moved from); `src` to a live, attached `CollectionBase`.
 #[export_name = "_ZN5realm5_impl12ListNotifierC2ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseENS_12PropertyTypeE"]
 pub unsafe extern "C-unwind" fn list_notifier_ctor2(this: *mut u8, realm: *mut [usize; 2], src: *const u8, ty: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let ty = ty as u16;
-    // CollectionNotifier(std::move(realm)): the by-value parameter is a
-    // temporary moved from the caller's pointer, destroyed after the call.
-    {
-        let mut param = RealmParam(*realm);
-        *realm = [0, 0];
-        collection_notifier_ctor(this, &mut param.0);
-    }
-    set_vptr(this);
-    *f::<u16>(this, LN_TYPE) = ty;
-    *f::<[usize; 2]>(this, LN_LIST) = [0, 0];
-    *f::<*mut u8>(this, LN_COLLECTION_PARENT) = core::ptr::null_mut();
-    let members = MembersGuard(this);
-    *f::<usize>(this, LN_PREV_SIZE) = cb_size(src);
-    *f::<*mut u8>(this, LN_INFO) = core::ptr::null_mut();
-
-    list_notifier_attach(this, src);
-
-    let logger = *f::<*mut u8>(this, CN_LOGGER);
-    if !logger.is_null() && would_log(logger, logger_category(logger), LEVEL_DEBUG) {
-        let lst = list(this);
-        let mut path = CxxObj::<3>::new();
-        cb_get_vector(lst, VS_GET_SHORT_PATH, path.ptr());
-        path.constructed(path_destroy);
-
-        // auto prop_name = m_list->get_table()->get_column_name(path[0].get_col_key());
-        let t = cb_get_table(lst);
-        let tp = const_table_ref_arrow(&t);
-        let first = *(path.ptr() as *const *mut u8);
-        let name = crate::replication::table_get_column_name(tp, *(first as *const i64));
-
-        // path[0] = PathElement(prop_name);
-        let mut elem = StdStringObj::new();
-        let bytes: &[u8] = if name.data.is_null() { &[] } else { core::slice::from_raw_parts(name.data, name.size) };
-        std_string_from_bytes(elem.ptr(), bytes);
-        elem.constructed(std_string_dispose);
-        let ty0 = first.add(L::PathElement_m_type) as *mut i32;
-        if *ty0 == L::PathElement_Type_key {
-            s_copy_assign(first, s_bytes(elem.ptr()));
-        } else {
-            std_string_from_bytes(first, s_bytes(elem.ptr()));
+    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+    unsafe {
+        // GCC leaves the upper bits of narrow argument registers undefined.
+        let ty = ty as u16;
+        // CollectionNotifier(std::move(realm)): the by-value parameter is a
+        // temporary moved from the caller's pointer, destroyed after the call.
+        {
+            let mut param = RealmParam(*realm);
+            *realm = [0, 0];
+            collection_notifier_ctor(this, &mut param.0);
         }
-        *ty0 = L::PathElement_Type_key;
-        elem.destroy();
+        set_vptr(this);
+        *f::<u16>(this, LN_TYPE) = ty;
+        *f::<[usize; 2]>(this, LN_LIST) = [0, 0];
+        *f::<*mut u8>(this, LN_COLLECTION_PARENT) = core::ptr::null_mut();
+        let members = MembersGuard(this);
+        *f::<usize>(this, LN_PREV_SIZE) = cb_size(src);
+        *f::<*mut u8>(this, LN_INFO) = core::ptr::null_mut();
 
-        // m_description = util::format("%1 %2%3", list.get_collection_type(),
-        //                              m_list->get_obj().get_id(), path);
-        let mut id = StdStringObj::new();
-        obj_get_id(id.ptr(), cb_get_obj(lst).cast());
-        id.constructed(std_string_dispose);
-        let ct = cb_get_collection_type(src);
-        let mut desc = StdStringObj::new();
-        format_into(
-            desc.ptr(),
-            c"%1 %2%3",
-            &[
-                p_callback((&raw const ct).cast(), print_collection_type),
-                p_string(id.ptr()),
-                p_callback(path.ptr(), print_path),
-            ],
-        );
-        desc.constructed(std_string_dispose);
-        s_move_assign(this.add(CN_DESCRIPTION), desc.ptr());
-        desc.destroy();
-        id.destroy();
+        list_notifier_attach(this, src);
 
-        let cat = (&raw const crate::logger::CAT_NOTIFICATION).cast::<u8>();
-        if would_log(logger, cat, LEVEL_DEBUG) {
-            let d = p_string(this.add(CN_DESCRIPTION));
-            logger_do_log(logger, cat, LEVEL_DEBUG, c"Creating CollectionNotifier for %1", &[d]);
+        let logger = *f::<*mut u8>(this, CN_LOGGER);
+        if !logger.is_null() && would_log(logger, logger_category(logger), LEVEL_DEBUG) {
+            let lst = list(this);
+            let mut path = CxxObj::<3>::new();
+            cb_get_vector(lst, VS_GET_SHORT_PATH, path.ptr());
+            path.constructed(path_destroy);
+
+            // auto prop_name = m_list->get_table()->get_column_name(path[0].get_col_key());
+            let t = cb_get_table(lst);
+            let tp = const_table_ref_arrow(&t);
+            let first = *(path.ptr() as *const *mut u8);
+            let name = crate::replication::table_get_column_name(tp, *(first as *const i64));
+
+            // path[0] = PathElement(prop_name);
+            let mut elem = StdStringObj::new();
+            let bytes: &[u8] = if name.data.is_null() { &[] } else { core::slice::from_raw_parts(name.data, name.size) };
+            std_string_from_bytes(elem.ptr(), bytes);
+            elem.constructed(std_string_dispose);
+            let ty0 = first.add(L::PathElement_m_type) as *mut i32;
+            if *ty0 == L::PathElement_Type_key {
+                s_copy_assign(first, s_bytes(elem.ptr()));
+            } else {
+                std_string_from_bytes(first, s_bytes(elem.ptr()));
+            }
+            *ty0 = L::PathElement_Type_key;
+            elem.destroy();
+
+            // m_description = util::format("%1 %2%3", list.get_collection_type(),
+            //                              m_list->get_obj().get_id(), path);
+            let mut id = StdStringObj::new();
+            obj_get_id(id.ptr(), cb_get_obj(lst).cast());
+            id.constructed(std_string_dispose);
+            let ct = cb_get_collection_type(src);
+            let mut desc = StdStringObj::new();
+            format_into(
+                desc.ptr(),
+                c"%1 %2%3",
+                &[
+                    p_callback((&raw const ct).cast(), print_collection_type),
+                    p_string(id.ptr()),
+                    p_callback(path.ptr(), print_path),
+                ],
+            );
+            desc.constructed(std_string_dispose);
+            s_move_assign(this.add(CN_DESCRIPTION), desc.ptr());
+            desc.destroy();
+            id.destroy();
+
+            let cat = (&raw const crate::logger::CAT_NOTIFICATION).cast::<u8>();
+            if would_log(logger, cat, LEVEL_DEBUG) {
+                let d = p_string(this.add(CN_DESCRIPTION));
+                logger_do_log(logger, cat, LEVEL_DEBUG, c"Creating CollectionNotifier for %1", &[d]);
+            }
+            path.destroy();
         }
-        path.destroy();
+        core::mem::forget(members);
     }
-    core::mem::forget(members);
 }
+/// # Safety
+///
+/// As `list_notifier_ctor2`.
 #[export_name = "_ZN5realm5_impl12ListNotifierC1ESt10shared_ptrINS_5RealmEERKNS_14CollectionBaseENS_12PropertyTypeE"]
 pub unsafe extern "C-unwind" fn list_notifier_ctor1(this: *mut u8, realm: *mut [usize; 2], src: *const u8, ty: u32) {
-    list_notifier_ctor2(this, realm, src, ty)
+    // SAFETY: the caller guarantees the pointers.
+    unsafe {
+        list_notifier_ctor2(this, realm, src, ty)
+    }
 }
 
 /// `~ListNotifier()`: `m_list`, then the base.
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. It is not used again.
 #[export_name = "_ZN5realm5_impl12ListNotifierD2Ev"]
 pub unsafe extern "C-unwind" fn list_notifier_dtor2(this: *mut u8) {
-    set_vptr(this);
-    let cb = *f::<*mut u8>(this, LN_LIST + 8);
-    if !cb.is_null() {
-        sp_release(cb);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        set_vptr(this);
+        let cb = *f::<*mut u8>(this, LN_LIST + 8);
+        if !cb.is_null() {
+            sp_release(cb);
+        }
+        collection_notifier_dtor(this)
     }
-    collection_notifier_dtor(this)
 }
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. It is not used again.
 #[export_name = "_ZN5realm5_impl12ListNotifierD1Ev"]
 pub unsafe extern "C-unwind" fn list_notifier_dtor1(this: *mut u8) {
-    list_notifier_dtor2(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        list_notifier_dtor2(this)
+    }
 }
+/// # Safety
+///
+/// `this` points to a live heap `ListNotifier`, not used again.
 #[export_name = "_ZN5realm5_impl12ListNotifierD0Ev"]
 pub unsafe extern "C-unwind" fn list_notifier_dtor0(this: *mut u8) {
-    list_notifier_dtor2(this);
-    operator_delete(this, LN_SIZE);
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        list_notifier_dtor2(this);
+        operator_delete(this, LN_SIZE);
+    }
 }
 
 /// `release_data() noexcept`: `m_list = {}`, then the base's.
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`.
 #[export_name = "_ZN5realm5_impl12ListNotifier12release_dataEv"]
 pub unsafe extern "C-unwind" fn list_notifier_release_data(this: *mut u8) {
-    set_list(this, [0, 0]);
-    collection_notifier_release_data(this)
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        set_list(this, [0, 0]);
+        collection_notifier_release_data(this)
+    }
 }
 
 /// `reattach()`: `attach(*m_list)`.
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. Its list is set.
 #[export_name = "_ZN5realm5_impl12ListNotifier8reattachEv"]
 pub unsafe extern "C-unwind" fn list_notifier_reattach(this: *mut u8) {
-    list_notifier_attach(this, list(this))
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        list_notifier_attach(this, list(this))
+    }
 }
 
 /// `attach(CollectionBase const& src)`
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. `src` points to a live `CollectionBase`; the notifier has a transaction.
 #[export_name = "_ZN5realm5_impl12ListNotifier6attachERKNS_14CollectionBaseE"]
 pub unsafe extern "C-unwind" fn list_notifier_attach(this: *mut u8, src: *const u8) {
-    let tr = *f::<*mut u8>(this, CN_TRANSACTION);
-    let key = cb_table_key(src);
-    let t = group_get_table(tr, key);
-    let tref = TableRefRepr { table: t.table, version: t.version };
-    let tree = table_ref_arrow(&tref).add(L::Table_m_clusters);
-    let mut obj = [0u64; L::Obj_SIZE / 8];
-    try_get_obj(obj.as_mut_ptr().cast(), tree, cb_owner_key(src));
-    let obj: *const u8 = obj.as_ptr().cast();
-    if (*(obj as *const *const u8)).is_null() {
-        set_list(this, [0, 0]);
-        *f::<*mut u8>(this, LN_COLLECTION_PARENT) = core::ptr::null_mut();
-        return;
+    // SAFETY: the caller guarantees the pointers.
+    unsafe {
+        let tr = *f::<*mut u8>(this, CN_TRANSACTION);
+        let key = cb_table_key(src);
+        let t = group_get_table(tr, key);
+        let tref = TableRefRepr { table: t.table, version: t.version };
+        let tree = table_ref_arrow(&tref).add(L::Table_m_clusters);
+        let mut obj = [0u64; L::Obj_SIZE / 8];
+        try_get_obj(obj.as_mut_ptr().cast(), tree, cb_owner_key(src));
+        let obj: *const u8 = obj.as_ptr().cast();
+        if (*(obj as *const *const u8)).is_null() {
+            set_list(this, [0, 0]);
+            *f::<*mut u8>(this, LN_COLLECTION_PARENT) = core::ptr::null_mut();
+            return;
+        }
+        let mut path = CxxObj::<3>::new();
+        cb_get_vector(src, VS_GET_STABLE_PATH, path.ptr());
+        path.constructed(vec_free);
+        let mut coll = [0usize; 2];
+        crate::obj::collections::get_collection_by_stable_path((&raw mut coll).cast(), obj.cast(), path.ptr().cast());
+        set_list(this, coll);
+        let l = list(this);
+        *f::<*mut u8>(this, LN_COLLECTION_PARENT) = if l.is_null() {
+            core::ptr::null_mut()
+        } else {
+            dynamic_cast(l, &raw const TI_COLLECTION_BASE, &raw const TI_COLLECTION_PARENT, -2)
+        };
+        path.destroy();
     }
-    let mut path = CxxObj::<3>::new();
-    cb_get_vector(src, VS_GET_STABLE_PATH, path.ptr());
-    path.constructed(vec_free);
-    let mut coll = [0usize; 2];
-    crate::obj::collections::get_collection_by_stable_path((&raw mut coll).cast(), obj.cast(), path.ptr().cast());
-    set_list(this, coll);
-    let l = list(this);
-    *f::<*mut u8>(this, LN_COLLECTION_PARENT) = if l.is_null() {
-        core::ptr::null_mut()
-    } else {
-        dynamic_cast(l, &raw const TI_COLLECTION_BASE, &raw const TI_COLLECTION_PARENT, -2)
-    };
-    path.destroy();
 }
 
 /// `CheckedLockGuard` over `m_callback_mutex`.
 pub(super) struct Lock(*mut u8);
 impl Lock {
+    /// # Safety
+    ///
+    /// `m` points to a live `std::mutex`.
     pub(super) unsafe fn new(m: *mut u8) -> Lock {
-        let e = pthread_mutex_lock(m);
-        if e != 0 {
-            throw_system_error(e);
+        // SAFETY: the caller guarantees `m`.
+        unsafe {
+            let e = pthread_mutex_lock(m);
+            if e != 0 {
+                throw_system_error(e);
+            }
+            Lock(m)
         }
-        Lock(m)
     }
 }
 impl Drop for Lock {
     fn drop(&mut self) {
+        // SAFETY: `new` locked this mutex on this thread.
         unsafe {
             pthread_mutex_unlock(self.0);
         }
@@ -433,66 +625,82 @@ pub(super) struct ChangeInfo {
 const _: () = assert!(core::mem::size_of::<ChangeInfo>() == CCI_SIZE);
 impl Drop for ChangeInfo {
     fn drop(&mut self) {
+        // SAFETY: `path` is a vector of trivially destructible elements
+        // this value owns.
         unsafe { vec_free(self.path.as_mut_ptr().cast()) }
     }
 }
 
 /// `collections.push_back(std::move(ci))` (`_M_realloc_insert` when full:
 /// the length grows by `max(size, 1)`, the old elements are relocated).
+///
+/// # Safety
+///
+/// `v` points to a live `std::vector<CollectionChangeInfo>`.
 pub(super) unsafe fn collections_push(v: *mut [*mut u8; 3], ci: ChangeInfo) {
-    let [b, e, c] = *v;
-    if e != c {
-        e.cast::<ChangeInfo>().write(ci);
-        (*v)[1] = e.add(CCI_SIZE);
-        return;
+    // SAFETY: the caller guarantees `v`.
+    unsafe {
+        let [b, e, c] = *v;
+        if e != c {
+            e.cast::<ChangeInfo>().write(ci);
+            (*v)[1] = e.add(CCI_SIZE);
+            return;
+        }
+        let n = (e as usize - b as usize) / CCI_SIZE;
+        if n == CCI_MAX {
+            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
+        }
+        let mut len = n + if n == 0 { 1 } else { n };
+        if len < n || len > CCI_MAX {
+            len = CCI_MAX;
+        }
+        let nb = operator_new(len * CCI_SIZE);
+        nb.add(n * CCI_SIZE).cast::<ChangeInfo>().write(ci);
+        if n != 0 {
+            core::ptr::copy_nonoverlapping(b, nb, n * CCI_SIZE);
+        }
+        if !b.is_null() {
+            operator_delete(b, c as usize - b as usize);
+        }
+        *v = [nb, nb.add((n + 1) * CCI_SIZE), nb.add(len * CCI_SIZE)];
     }
-    let n = (e as usize - b as usize) / CCI_SIZE;
-    if n == CCI_MAX {
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut len = n + if n == 0 { 1 } else { n };
-    if len < n || len > CCI_MAX {
-        len = CCI_MAX;
-    }
-    let nb = operator_new(len * CCI_SIZE);
-    nb.add(n * CCI_SIZE).cast::<ChangeInfo>().write(ci);
-    if n != 0 {
-        core::ptr::copy_nonoverlapping(b, nb, n * CCI_SIZE);
-    }
-    if !b.is_null() {
-        operator_delete(b, c as usize - b as usize);
-    }
-    *v = [nb, nb.add((n + 1) * CCI_SIZE), nb.add(len * CCI_SIZE)];
 }
 
 /// `do_add_required_change_info(TransactionChangeInfo& info)`
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. `info` points to a live `TransactionChangeInfo`.
 #[export_name = "_ZN5realm5_impl12ListNotifier27do_add_required_change_infoERNS0_21TransactionChangeInfoE"]
 pub unsafe extern "C-unwind" fn list_notifier_do_add_required_change_info(this: *mut u8, info: *mut u8) -> bool {
-    let l = list(this);
-    if l.is_null() || !cb_is_attached(l) {
-        return false;
-    }
-    let mut this_path = CxxObj::<3>::new();
-    cb_get_vector(l, VS_GET_STABLE_PATH, this_path.ptr());
-    this_path.constructed(vec_free);
-    let table_key = cb_table_key(l);
-    let obj_key = cb_owner_key(l);
-    // std::move(this_path): the temporary takes the buffer over.
-    let path = *(this_path.ptr() as *const [usize; 3]);
-    *(this_path.ptr() as *mut [usize; 3]) = [0; 3];
-    let ci = ChangeInfo { table_key: table_key as u64, obj_key, path, changes: this.add(CN_CHANGE) };
-    collections_push(info.cast(), ci);
+    // SAFETY: the caller guarantees both.
+    unsafe {
+        let l = list(this);
+        if l.is_null() || !cb_is_attached(l) {
+            return false;
+        }
+        let mut this_path = CxxObj::<3>::new();
+        cb_get_vector(l, VS_GET_STABLE_PATH, this_path.ptr());
+        this_path.constructed(vec_free);
+        let table_key = cb_table_key(l);
+        let obj_key = cb_owner_key(l);
+        // std::move(this_path): the temporary takes the buffer over.
+        let path = *(this_path.ptr() as *const [usize; 3]);
+        *(this_path.ptr() as *mut [usize; 3]) = [0; 3];
+        let ci = ChangeInfo { table_key: table_key as u64, obj_key, path, changes: this.add(CN_CHANGE) };
+        collections_push(info.cast(), ci);
 
-    *f::<*mut u8>(this, LN_INFO) = info;
+        *f::<*mut u8>(this, LN_INFO) = info;
 
-    let lock = Lock::new(this.add(CN_CALLBACK_MUTEX));
-    if *f::<bool>(this, CN_DID_MODIFY_CALLBACKS) && is_object_type(this) {
-        let t = cb_get_table(list(this));
-        update_related_tables(this, crate::table_ref::const_table_ref_deref(&t));
+        let lock = Lock::new(this.add(CN_CALLBACK_MUTEX));
+        if *f::<bool>(this, CN_DID_MODIFY_CALLBACKS) && is_object_type(this) {
+            let t = cb_get_table(list(this));
+            update_related_tables(this, crate::table_ref::const_table_ref_deref(&t));
+        }
+        drop(lock);
+        this_path.destroy();
+        true
     }
-    drop(lock);
-    this_path.destroy();
-    true
 }
 
 /// `NotifierRunLogger` (0x38 bytes) in place on the stack.
@@ -500,6 +708,7 @@ pub unsafe extern "C-unwind" fn list_notifier_do_add_required_change_info(this: 
 pub(super) struct RunLog(pub(super) [u64; 7]);
 impl Drop for RunLog {
     fn drop(&mut self) {
+        // SAFETY: a `RunLog` is only made from a constructed logger.
         unsafe { notifier_run_logger_dtor(self.0.as_mut_ptr().cast()) }
     }
 }
@@ -507,14 +716,22 @@ impl Drop for RunLog {
 /// (slot 1 deleting dtor, slot 2 call).
 pub(super) struct Checker(pub(super) *mut u8);
 impl Checker {
+    /// # Safety
+    ///
+    /// The checker is non-null and live.
     pub(super) unsafe fn call(&self, mut key: i64) -> bool {
-        let g: unsafe extern "C-unwind" fn(*mut u8, *mut i64) -> bool = core::mem::transmute(vslot(self.0, 0x10));
-        g(self.0, &mut key)
+        // SAFETY: the caller guarantees the checker; slot 2 is its call operator.
+        unsafe {
+            let g: unsafe extern "C-unwind" fn(*mut u8, *mut i64) -> bool = core::mem::transmute(vslot(self.0, 0x10));
+            g(self.0, &mut key)
+        }
     }
 }
 impl Drop for Checker {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: a non-null checker is a live callable; slot 1 is its
+            // deleting destructor.
             unsafe {
                 let g: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vslot(self.0, 0x8));
                 g(self.0)
@@ -525,86 +742,93 @@ impl Drop for Checker {
 const _: () = assert!(core::mem::size_of::<RunLog>() == 0x38);
 
 /// `run()`
+///
+/// # Safety
+///
+/// `this` points to a live `ListNotifier`. It is attached to a transaction.
 #[export_name = "_ZN5realm5_impl12ListNotifier3runEv"]
 pub unsafe extern "C-unwind" fn list_notifier_run(this: *mut u8) {
-    // Zeroed: the constructor sets `m_start` only when it will log.
-    let mut log = core::mem::MaybeUninit::<RunLog>::zeroed();
-    let desc = this.add(CN_DESCRIPTION);
-    let name = b"ListNotifier";
-    notifier_run_logger_ctor(
-        log.as_mut_ptr().cast(),
-        *f::<*mut u8>(this, CN_LOGGER),
-        name.len(),
-        name.as_ptr(),
-        *(desc.add(8) as *const usize),
-        *(desc as *const *const u8),
-    );
-    let _log = log.assume_init();
+    // SAFETY: the caller guarantees `this`.
+    unsafe {
+        // Zeroed: the constructor sets `m_start` only when it will log.
+        let mut log = core::mem::MaybeUninit::<RunLog>::zeroed();
+        let desc = this.add(CN_DESCRIPTION);
+        let name = b"ListNotifier";
+        notifier_run_logger_ctor(
+            log.as_mut_ptr().cast(),
+            *f::<*mut u8>(this, CN_LOGGER),
+            name.len(),
+            name.as_ptr(),
+            *(desc.add(8) as *const usize),
+            *(desc as *const *const u8),
+        );
+        let _log = log.assume_init();
 
-    let l = list(this);
-    if l.is_null() || !cb_is_attached(l) {
-        // The list was deleted: report every row removed on the first run after.
-        let prev = *f::<usize>(this, LN_PREV_SIZE);
-        if prev != 0 {
-            index_set_set(f::<IndexSet>(this, CN_CHANGE_DELETIONS), prev);
-            *f::<usize>(this, LN_PREV_SIZE) = 0;
-        } else {
-            builder_assign_empty(this.add(CN_CHANGE));
-        }
-        report_collection_root_is_deleted(this);
-        return;
-    }
-
-    *f::<usize>(this, LN_PREV_SIZE) = cb_size(l);
-
-    let modifications = f::<IndexSet>(this, CN_CHANGE_MODIFICATIONS);
-    let info = *f::<*mut u8>(this, LN_INFO);
-    if !info.is_null() && is_object_type(this) {
         let l = list(this);
-        let obj = cb_get_obj(l);
-        let col = cb_get_col_key(l);
-        let target = obj_get_target_table(obj.cast(), col);
-        let mut checker = Checker(core::ptr::null_mut());
-        get_modification_checker(&mut checker.0, this, info, target);
-        let mut i = 0usize;
-        while i < *f::<usize>(this, LN_PREV_SIZE) {
-            if !index_set_contains(modifications, i) {
-                let m = cb_get_any(list(this), i);
-                if m[0] as u32 != 0 && checker.call(m[1] as i64) {
-                    index_set_add(modifications, i);
-                }
+        if l.is_null() || !cb_is_attached(l) {
+            // The list was deleted: report every row removed on the first run after.
+            let prev = *f::<usize>(this, LN_PREV_SIZE);
+            if prev != 0 {
+                index_set_set(f::<IndexSet>(this, CN_CHANGE_DELETIONS), prev);
+                *f::<usize>(this, LN_PREV_SIZE) = 0;
+            } else {
+                builder_assign_empty(this.add(CN_CHANGE));
             }
-            i += 1;
+            report_collection_root_is_deleted(this);
+            return;
         }
-        let moves = f::<[*const [usize; 2]; 2]>(this, CN_CHANGE_MOVES);
-        let mut p = (*moves)[0];
-        while p != (*f::<[*const [usize; 2]; 2]>(this, CN_CHANGE_MOVES))[1] {
-            let to = (*p)[1];
-            if !index_set_contains(modifications, to) {
-                let m = cb_get_any(list(this), to);
-                if checker.call(m[1] as i64) {
-                    index_set_add(modifications, to);
-                }
-            }
-            p = p.add(1);
-        }
-    }
 
-    // Modifications to nested values in Mixed are recorded as StableIndex;
-    // the actual index is looked up here.
-    let paths = this.add(CN_CHANGE_PATHS);
-    if *(paths.add(RB_COUNT) as *const usize) != 0 {
-        let parent = *f::<*mut u8>(this, LN_COLLECTION_PARENT);
-        let header: *const u8 = paths.add(RB_HEADER);
-        let mut n = *(paths.add(RB_LEFTMOST) as *const *const u8);
-        while n != header {
-            let g: unsafe extern "C-unwind" fn(*const u8, *const u8) -> usize =
-                core::mem::transmute(vslot(parent, VS_FIND_INDEX));
-            let ndx = g(parent, n.add(RB_VALUE));
-            if ndx != NOT_FOUND {
-                index_set_add(modifications, ndx);
+        *f::<usize>(this, LN_PREV_SIZE) = cb_size(l);
+
+        let modifications = f::<IndexSet>(this, CN_CHANGE_MODIFICATIONS);
+        let info = *f::<*mut u8>(this, LN_INFO);
+        if !info.is_null() && is_object_type(this) {
+            let l = list(this);
+            let obj = cb_get_obj(l);
+            let col = cb_get_col_key(l);
+            let target = obj_get_target_table(obj.cast(), col);
+            let mut checker = Checker(core::ptr::null_mut());
+            get_modification_checker(&mut checker.0, this, info, target);
+            let mut i = 0usize;
+            while i < *f::<usize>(this, LN_PREV_SIZE) {
+                if !index_set_contains(modifications, i) {
+                    let m = cb_get_any(list(this), i);
+                    if m[0] as u32 != 0 && checker.call(m[1] as i64) {
+                        index_set_add(modifications, i);
+                    }
+                }
+                i += 1;
             }
-            n = rb_tree_increment(n);
+            let moves = f::<[*const [usize; 2]; 2]>(this, CN_CHANGE_MOVES);
+            let mut p = (*moves)[0];
+            while p != (*f::<[*const [usize; 2]; 2]>(this, CN_CHANGE_MOVES))[1] {
+                let to = (*p)[1];
+                if !index_set_contains(modifications, to) {
+                    let m = cb_get_any(list(this), to);
+                    if checker.call(m[1] as i64) {
+                        index_set_add(modifications, to);
+                    }
+                }
+                p = p.add(1);
+            }
+        }
+
+        // Modifications to nested values in Mixed are recorded as StableIndex;
+        // the actual index is looked up here.
+        let paths = this.add(CN_CHANGE_PATHS);
+        if *(paths.add(RB_COUNT) as *const usize) != 0 {
+            let parent = *f::<*mut u8>(this, LN_COLLECTION_PARENT);
+            let header: *const u8 = paths.add(RB_HEADER);
+            let mut n = *(paths.add(RB_LEFTMOST) as *const *const u8);
+            while n != header {
+                let g: unsafe extern "C-unwind" fn(*const u8, *const u8) -> usize =
+                    core::mem::transmute(vslot(parent, VS_FIND_INDEX));
+                let ndx = g(parent, n.add(RB_VALUE));
+                if ndx != NOT_FOUND {
+                    index_set_add(modifications, ndx);
+                }
+                n = rb_tree_increment(n);
+            }
         }
     }
 }

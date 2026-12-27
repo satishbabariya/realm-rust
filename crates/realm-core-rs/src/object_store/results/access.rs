@@ -2,6 +2,10 @@
 //! `get_any`, `get_list`, `get_dictionary`, `get_dictionary_element`,
 //! `index_of` and the `get`/`first`/`last`/`try_get` instantiations.
 
+// Not converted yet: opts out of the parent's unsafe lint denies.
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::table::Table;
 use super::*;
 use crate::collection_parent::elem::{self, Elem};
