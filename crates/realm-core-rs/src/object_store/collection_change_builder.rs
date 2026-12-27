@@ -33,7 +33,6 @@ use super::index_set::{
     index_set_remove_set, index_set_set, index_set_shift, index_set_shift_for_insert_at,
     index_set_shift_for_insert_at_set, index_set_unshift, RawVec, Set as IndexSet,
 };
-use crate::cluster::introsort;
 use crate::cxx::{operator_delete, operator_new};
 use core::ptr::null_mut;
 
@@ -935,7 +934,7 @@ impl<T> Drop for LocalVec<T> {
 
 /// `std::sort` with the libstdc++ algorithm.
 fn sort_by<T: Copy>(s: &mut [T], less: impl Fn(&T, &T) -> bool + Copy) {
-    introsort::sort(s, less);
+    crate::std_sort::sort(s, less);
 }
 
 /// `build_row_info(rows)`: `reserve(size)`, one `RowInfo` per row, sorted

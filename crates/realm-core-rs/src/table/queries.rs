@@ -255,7 +255,7 @@ unsafe fn find_first<T: FindFirst>(t: *const u8, col: i64, value: T) -> i64 {
         return NULL_KEY;
     }
     if let Some(m) = value.mixed() {
-        let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(col));
+        let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(col)];
         if !index.is_null() {
             return super::objects::index_find_first(index, &m);
         }
@@ -833,13 +833,9 @@ pub unsafe extern "C-unwind" fn get_num_unique_values(t: *const u8, col: i64) ->
 
 /// `std::vector<std::pair<TableKey, ColKey>> Table::get_incoming_link_columns() const noexcept`
 #[export_name = "_ZNK5realm5Table25get_incoming_link_columnsEv"]
-pub unsafe extern "C-unwind" fn get_incoming_link_columns(ret: *mut Vec3<[u64; 2]>, t: *const u8) -> *mut Vec3<[u64; 2]> {
-    ret.write(Vec3::EMPTY);
-    let v = *vec::<i64>(t, LEAF_NDX2COLKEY);
-    let mut p = v.b;
-    while p != v.e {
-        let col = *p;
-        p = p.add(1);
+pub unsafe extern "C-unwind" fn get_incoming_link_columns(ret: *mut StdVec<[u64; 2]>, t: *const u8) -> *mut StdVec<[u64; 2]> {
+    ret.write(StdVec::EMPTY);
+    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
         if col == COLKEY_NULL || col_type(col) != COL_TYPE_BACKLINK {
             continue;
         }
@@ -859,11 +855,7 @@ pub unsafe extern "C-unwind" fn find_backlink_origin_by_name(
     origin_col_name: StringData,
 ) -> *mut super::objects::OptBacklinkOrigin {
     (*ret).clear();
-    let v = *vec::<i64>(t, LEAF_NDX2COLKEY);
-    let mut p = v.b;
-    while p != v.e {
-        let col = *p;
-        p = p.add(1);
+    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
         if col == COLKEY_NULL || col_type(col) != COL_TYPE_BACKLINK {
             continue;
         }

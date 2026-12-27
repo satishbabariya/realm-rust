@@ -31,7 +31,8 @@ use core::ptr::null_mut;
 
 pub(crate) mod advance_read;
 pub(crate) mod observe;
-mod catch;
+use crate::catch::{catch, ExceptionPtr, StdException};
+use crate::unique_function::UniqueFunction;
 pub(crate) mod import;
 pub(crate) mod replicate;
 mod statics;
@@ -192,8 +193,6 @@ extern "C-unwind" {
     fn cv_notify_all(cv: *mut u8);
     #[link_name = "_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE"]
     fn cv_wait(cv: *mut u8, lock: *mut UniqueLockRepr);
-    #[link_name = "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv"]
-    fn exception_ptr_release(p: *mut u8);
     #[link_name = "_ZSt20__throw_system_errori"]
     fn throw_system_error(e: i32) -> !;
     #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
@@ -331,9 +330,7 @@ unsafe fn get_replication(this: *const u8) -> *mut u8 {
 /// `m_commit_exception`, `m_history_read`, `db`, then the `Group` base.
 unsafe fn destroy_members(this: *mut u8) {
     cv_d1(this.add(T_CV));
-    if !(*fld::<*mut u8>(this, T_COMMIT_EXC)).is_null() {
-        exception_ptr_release(this.add(T_COMMIT_EXC));
-    }
+    this.add(T_COMMIT_EXC).cast::<ExceptionPtr>().drop_in_place();
     let h = *fld::<*mut u8>(this, T_HIST_READ);
     if !h.is_null() {
         let d: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(h, D0_VSLOT));
@@ -402,7 +399,7 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
                 LEVEL_TRACE,
                 c"Start %1 %2: %3 ref %4",
                 &[
-                    p_cstr(name),
+                    p_cstr(name.map_or(core::ptr::null(), |name| name.as_ptr().cast())),
                     p_uint(log_id(this)),
                     p_uint(*fld::<u64>(rli, L::RLI_m_version)),
                     p_uint(*fld::<u64>(this, T_RL + L::RLI_m_top_ref)),
@@ -582,7 +579,7 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
     let version = db_do_commit(db(this), this, u32::from(commit_to_disk));
 
     let mut reader_idx = 0u64;
-    catch::catch_std_exception(
+    catch::<StdException>(
         || {
             // Grabbing the new lock before releasing the old one keeps the
             // transaction count from going to zero.
@@ -633,12 +630,12 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
                     cat_transaction(),
                     LEVEL_ERROR,
                     c"Tr %1: Commit failed with exception: \"%2\"",
-                    &[p_uint(log_id(this)), p_cstr(catch::exception_what(e))],
+                    &[p_uint(log_id(this)), p_cstr(e.what().as_ptr().cast())],
                 );
             }
             // further use of the transaction for reading is unsafe
             set_transact_stage(this, STAGE_READY);
-            true
+            e.rethrow();
         },
     );
     VersionID { version, index: reader_idx }
@@ -775,7 +772,7 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
     // sync to disk:
     let mut read_lock = Rli::new();
     let rl = read_lock.ptr();
-    catch::catch_std_exception(
+    catch::<StdException>(
         || {
             let mut tmp = Rli::new();
             db_grab_read_lock(tmp.ptr(), db(this), RLI_LIVE as i32, u64::MAX, 0);
@@ -811,7 +808,7 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
             }
         },
         |e| {
-            catch::current_exception_into(this.add(T_COMMIT_EXC));
+            *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::current();
             let logger = db_logger(db(this));
             if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_ERROR) {
                 logger_do_log(
@@ -819,19 +816,18 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
                     cat_transaction(),
                     LEVEL_ERROR,
                     c"Tr %1: Committing to disk failed with exception: \"%2\"",
-                    &[p_uint(log_id(this)), p_cstr(catch::exception_what(e))],
+                    &[p_uint(log_id(this)), p_cstr(e.what().as_ptr().cast())],
                 );
             }
             *fld::<bool>(this, T_ASYNC_FAILED) = true;
             db_release_read_lock(db(this), rl);
-            false
         },
     );
 }
 
 /// `void Transaction::async_complete_writes(util::UniqueFunction<void()> when_synchronized)`
 #[export_name = "_ZN5realm11Transaction21async_complete_writesENS_4util14UniqueFunctionIFvvEEE"]
-pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchronized: *mut *mut u8) {
+pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchronized: *mut UniqueFunction) {
     let _lck = AsyncLock::new(this);
     let st = fld::<i32>(this, T_ASTAGE);
     if *st == ASYNC_HAS_LOCK {
@@ -840,29 +836,16 @@ pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchr
         db_async_end_write(db(this));
     } else if *st == ASYNC_HAS_COMMITS {
         *st = ASYNC_SYNCING;
-        // m_commit_exception = std::exception_ptr();
-        let old = core::mem::replace(&mut *fld::<*mut u8>(this, T_COMMIT_EXC), null_mut());
-        if !old.is_null() {
-            let mut tmp = old;
-            exception_ptr_release((&raw mut tmp).cast());
-        }
+        *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::NULL;
         // get a callback on the helper thread, in which to sync to disk
-        let cb = core::mem::replace(&mut *when_synchronized, null_mut());
-        let mut f = statics::new_async_complete_lambda(this, cb);
-        struct UfGuard(*mut *mut u8);
-        impl Drop for UfGuard {
-            fn drop(&mut self) {
-                unsafe { statics::uf_delete(*self.0) }
-            }
-        }
-        let _g = UfGuard(&mut f);
-        db_async_sync_to_disk(db(this), &mut f);
+        let mut f = statics::new_async_complete_lambda(this, (*when_synchronized).take());
+        db_async_sync_to_disk(db(this), (&raw mut f).cast());
     }
 }
 
 /// The body of the lambda `async_complete_writes` hands to `async_sync_to_disk`
 /// (`noexcept`).
-unsafe fn async_complete_lambda_body(this: *mut u8, cb: *mut u8) {
+unsafe fn async_complete_lambda_body(this: *mut u8, cb: &UniqueFunction) {
     complete_async_commit(this);
     let _lck = AsyncLock::new(this);
     *fld::<i32>(this, T_ASTAGE) = ASYNC_IDLE;
@@ -870,7 +853,7 @@ unsafe fn async_complete_lambda_body(this: *mut u8, cb: *mut u8) {
         *fld::<bool>(this, T_WAIT_SYNC) = false;
         cv_notify_all(this.add(T_CV));
     } else {
-        statics::uf_call(cb);
+        cb.call();
     }
 }
 

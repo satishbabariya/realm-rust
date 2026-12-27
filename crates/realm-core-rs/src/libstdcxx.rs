@@ -472,6 +472,49 @@ impl<T: Movable> StdVec<T> {
         self.end = self.begin;
     }
 
+    /// `resize`: the new elements are copies of `value`. If they don't fit, the new buffer
+    /// has room for double the elements, or for `len` if that is more.
+    pub(crate) fn resize(&mut self, len: usize, value: T)
+    where
+        T: Copy,
+    {
+        let old_len = self.len();
+        if len <= old_len {
+            self.truncate(len);
+            return;
+        }
+        if len > self.capacity() {
+            self.move_to(Self::with_capacity(len.max(2 * old_len))); // Throws
+        }
+        self.fill_to(len, value);
+    }
+
+    /// `assign`: the elements are `len` copies of `value`. A new buffer has room for exactly
+    /// those.
+    pub(crate) fn assign(&mut self, len: usize, value: T)
+    where
+        T: Copy,
+    {
+        self.clear();
+        if len > self.capacity() {
+            self.move_to(Self::with_capacity(len)); // Throws
+        }
+        self.fill_to(len, value);
+    }
+
+    /// Adds copies of `value` until there are `len` elements. The buffer must have room.
+    fn fill_to(&mut self, len: usize, value: T)
+    where
+        T: Copy,
+    {
+        assert!(len <= self.capacity());
+        for i in self.len()..len {
+            // SAFETY: the buffer has room for `len` elements.
+            unsafe { self.begin.add(i).write(value) };
+        }
+        self.end = self.begin.wrapping_add(len);
+    }
+
     /// `erase(begin() + ndx)`. Panics if there is no such element.
     pub(crate) fn erase(&mut self, ndx: usize)
     where

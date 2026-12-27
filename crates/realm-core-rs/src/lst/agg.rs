@@ -4,267 +4,240 @@
 //!
 //! The aggregates walk the tree leaf by leaf (`BPlusTree::traverse`), as the
 //! header templates do; a null tree pointer stands for a detached accessor
-//! (the `not_found` branch). `Set<T>` uses the same functions.
+//! (the `not_found` branch).
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::abi::decimal::Decimal128;
 use crate::bpt::{self, Bpt};
 use crate::collection_parent::elem::{Agg, SumKind, MT_INT};
-use crate::collection_parent::{rd, wr, OptM, M};
-use crate::cxx::{operator_delete, operator_new};
+use crate::collection_parent::{OptM, M};
+use crate::decimal128;
+use crate::libstdcxx::StdVec;
 
-unsafe fn put(ret: *mut OptM, v: Option<M>) -> *mut OptM {
-    ret.write(match v {
-        Some(m) => OptM { m, e: true, _pad: [0; 7] },
-        None => OptM { m: M::NULL, e: false, _pad: [0; 7] },
-    });
-    ret
+impl From<Option<M>> for OptM {
+    fn from(value: Option<M>) -> Self {
+        OptM { m: value.unwrap_or(M::NULL), e: value.is_some(), _pad: [0; 7] }
+    }
+}
+
+/// Sets the output parameter `out`, which can be missing.
+fn set_out(out: &mut Option<&mut usize>, value: usize) {
+    if let Some(out) = out {
+        **out = value;
+    }
 }
 
 /// `bptree_min_max<Minimum|Maximum>`: the first value that beats the result
 /// so far wins; the index is only written for an improving value (or
 /// `not_found` for an empty tree).
-unsafe fn bptree_min_max<E: Bpt>(t: *mut u8, ret_ndx: *mut usize, max: bool) -> Option<Agg> {
-    if super::tree_size(t) == 0 {
-        if !ret_ndx.is_null() {
-            *ret_ndx = usize::MAX;
-        }
+///
+/// # Safety
+/// `tree` must be a valid `BPlusTree<T>`.
+unsafe fn bptree_min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usize>, max: bool) -> Option<Agg> {
+    // SAFETY: same contract.
+    if unsafe { super::tree_size(tree) } == 0 {
+        set_out(&mut ret_ndx, usize::MAX);
         return None;
     }
     let mut best: Option<Agg> = None;
-    bpt::for_each::<E>(t, &mut |v, i| {
-        if let Some(a) = E::agg(&v) {
-            let better = match &best {
-                None => true,
-                Some(b) => {
-                    if max {
-                        a.greater(b)
-                    } else {
-                        a.less(b)
-                    }
-                }
-            };
-            if better {
-                best = Some(a);
-                if !ret_ndx.is_null() {
-                    *ret_ndx = i;
-                }
-            }
+    let mut visit = |value, ndx| {
+        let Some(value) = E::agg(&value) else { return };
+        let better = match &best {
+            None => true,
+            Some(best) if max => value.greater(best),
+            Some(best) => value.less(best),
+        };
+        if better {
+            best = Some(value);
+            set_out(&mut ret_ndx, ndx);
         }
-    });
+    };
+    // SAFETY: same contract.
+    unsafe { bpt::for_each::<E>(tree, &mut visit) }; // Throws
     best
 }
 
 /// `MinHelper<T>` / `MaxHelper<T>`: `eval` on an attached tree, else
 /// `not_found`.
-pub(crate) unsafe fn min_max<E: Bpt>(ret: *mut OptM, t: *mut u8, ret_ndx: *mut usize, is_max: bool) -> *mut OptM {
+///
+/// # Safety
+/// `tree` must be null or a valid `BPlusTree<T>`.
+pub(crate) unsafe fn min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usize>, max: bool) -> OptM {
     if !E::MINMAX {
-        return put(ret, None);
+        return None.into();
     }
-    if !t.is_null() {
-        let r = bptree_min_max::<E>(t, ret_ndx, is_max);
-        return put(ret, Some(r.map(|a| a.to_mixed()).unwrap_or(M::NULL)));
+    if tree.is_null() {
+        set_out(&mut ret_ndx, usize::MAX);
+        return Some(M::NULL).into();
     }
-    if !ret_ndx.is_null() {
-        *ret_ndx = usize::MAX;
-    }
-    put(ret, Some(M::NULL))
+    // SAFETY: same contract; the tree is not null.
+    let best = unsafe { bptree_min_max::<E>(tree, ret_ndx, max) }; // Throws
+    Some(best.map_or(M::NULL, Agg::to_mixed)).into()
 }
 
-enum SumAcc {
-    I(i64),
-    D(f64),
-    Dec(Decimal128),
+/// A sum: `ResultType` of `Sum<T>`.
+enum Total {
+    Int(i64),
+    Double(f64),
+    Decimal(Decimal128),
 }
 
-/// `Decimal128()`
-fn dec_zero() -> Decimal128 {
-    Decimal128::new()
-}
+impl Total {
+    fn zero(kind: SumKind) -> Self {
+        match kind {
+            SumKind::Int => Total::Int(0),
+            SumKind::Double => Total::Double(0.0),
+            SumKind::Decimal | SumKind::Mixed => Total::Decimal(Decimal128::new()),
+        }
+    }
 
-fn zero(kind: SumKind) -> SumAcc {
-    match kind {
-        SumKind::Int => SumAcc::I(0),
-        SumKind::Double => SumAcc::D(0.0),
-        SumKind::Decimal | SumKind::Mixed => SumAcc::Dec(dec_zero()),
+    /// Adds a value, and returns whether it counts.
+    fn add(&mut self, value: Agg) -> bool {
+        match (self, value) {
+            (Total::Int(sum), Agg::I(x)) => *sum = sum.wrapping_add(x),
+            (Total::Double(sum), Agg::F(x)) => *sum += f64::from(x),
+            (Total::Double(sum), Agg::D(x)) => *sum += x,
+            (Total::Decimal(sum), Agg::Dec(x)) => {
+                decimal128::add_assign(sum, x);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Adds a `Mixed` that is a number, and returns whether it is one.
+    fn add_mixed(&mut self, value: &M) -> bool {
+        match self {
+            // SAFETY: both pointers are to valid objects.
+            Total::Decimal(sum) => unsafe { crate::mixed::accumulate_numeric_to(value, sum) },
+            _ => false,
+        }
+    }
+
+    fn to_mixed(&self) -> M {
+        match self {
+            Total::Int(sum) => M::with(MT_INT, *sum),
+            Total::Double(sum) => M::double(*sum),
+            Total::Decimal(sum) => M::dec(*sum),
+        }
+    }
+
+    /// The sum divided by `count`, or zero.
+    fn average(&self, count: usize) -> M {
+        match self {
+            Total::Int(_) | Total::Double(_) if count == 0 => M::double(0.0),
+            Total::Int(sum) => M::double(*sum as f64 / count as f64),
+            Total::Double(sum) => M::double(*sum / count as f64),
+            Total::Decimal(_) if count == 0 => M::dec(Decimal128::new()),
+            Total::Decimal(sum) => M::dec(decimal128::div_usize(sum, count)),
+        }
     }
 }
 
 /// `bptree_sum<T>`: the result and the number of values accumulated.
-unsafe fn bptree_sum<E: Bpt>(t: *mut u8, kind: SumKind) -> (SumAcc, usize) {
-    let mut acc = zero(kind);
-    let mut cnt = 0usize;
-    bpt::for_each::<E>(t, &mut |v, _| {
-        if kind == SumKind::Mixed {
-            // Sum<Mixed>: every value accumulate_numeric_to accepts.
-            let m = E::to_mixed(v);
-            if let SumAcc::Dec(d) = &mut acc {
-                if crate::mixed::accumulate_numeric_to((&raw const m).cast(), (d as *mut Decimal128).cast()) {
-                    cnt += 1;
-                }
-            }
-            return;
-        }
-        if let Some(a) = E::agg(&v) {
-            match (&mut acc, a) {
-                // m_result = make_unsigned_t<T>(m_result) + value
-                (SumAcc::I(s), Agg::I(x)) => *s = (*s as u64).wrapping_add(x as u64) as i64,
-                (SumAcc::D(s), Agg::F(x)) => *s += x as f64,
-                (SumAcc::D(s), Agg::D(x)) => *s += x,
-                (SumAcc::Dec(s), Agg::Dec(x)) => {
-                    crate::decimal128::add_assign(s, x);
-                }
-                _ => return,
-            }
-            cnt += 1;
-        }
-    });
-    (acc, cnt)
-}
-
-fn acc_mixed(a: SumAcc) -> M {
-    match a {
-        SumAcc::I(v) => M::with(MT_INT, v),
-        SumAcc::D(v) => M::double(v),
-        SumAcc::Dec(v) => M::dec(v),
-    }
+///
+/// # Safety
+/// `tree` must be a valid `BPlusTree<T>`.
+unsafe fn bptree_sum<E: Bpt>(tree: *mut u8, kind: SumKind) -> (Total, usize) {
+    let mut total = Total::zero(kind);
+    let mut count = 0;
+    let mut visit = |value, _| {
+        let counts = if kind == SumKind::Mixed {
+            total.add_mixed(&E::to_mixed(value))
+        } else {
+            E::agg(&value).is_some_and(|value| total.add(value))
+        };
+        count += usize::from(counts);
+    };
+    // SAFETY: same contract.
+    unsafe { bpt::for_each::<E>(tree, &mut visit) }; // Throws
+    (total, count)
 }
 
 /// `SumHelper<T>`
-pub(crate) unsafe fn sum<E: Bpt>(ret: *mut OptM, t: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
+///
+/// # Safety
+/// `tree` must be null or a valid `BPlusTree<T>`.
+pub(crate) unsafe fn sum<E: Bpt>(tree: *mut u8, mut ret_cnt: Option<&mut usize>) -> OptM {
     let Some(kind) = E::SUM else {
         // The fallback helper: eval() zeroes the count, not_found() does not.
-        if !t.is_null() && !ret_cnt.is_null() {
-            *ret_cnt = 0;
+        if !tree.is_null() {
+            set_out(&mut ret_cnt, 0);
         }
-        return put(ret, None);
+        return None.into();
     };
-    if !t.is_null() {
-        let (acc, cnt) = bptree_sum::<E>(t, kind);
-        if !ret_cnt.is_null() {
-            *ret_cnt = cnt;
-        }
-        return put(ret, Some(acc_mixed(acc)));
-    }
-    if !ret_cnt.is_null() {
-        *ret_cnt = 0;
-    }
-    put(ret, Some(acc_mixed(zero(kind))))
+    let (total, count) = if tree.is_null() {
+        (Total::zero(kind), 0)
+    } else {
+        // SAFETY: same contract; the tree is not null.
+        unsafe { bptree_sum::<E>(tree, kind) } // Throws
+    };
+    set_out(&mut ret_cnt, count);
+    Some(total.to_mixed()).into()
 }
 
 /// `AverageHelper<T>`
-pub(crate) unsafe fn avg<E: Bpt>(ret: *mut OptM, t: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
+///
+/// # Safety
+/// `tree` must be null or a valid `BPlusTree<T>`.
+pub(crate) unsafe fn avg<E: Bpt>(tree: *mut u8, mut ret_cnt: Option<&mut usize>) -> OptM {
     let Some(kind) = E::SUM else {
-        if !t.is_null() && !ret_cnt.is_null() {
-            *ret_cnt = 0;
+        if !tree.is_null() {
+            set_out(&mut ret_cnt, 0);
         }
-        return put(ret, None);
+        return None.into();
     };
-    if t.is_null() {
-        if !ret_cnt.is_null() {
-            *ret_cnt = 0;
-        }
-        return put(ret, Some(M::NULL));
+    if tree.is_null() {
+        set_out(&mut ret_cnt, 0);
+        return Some(M::NULL).into();
     }
-    // bptree_average: ColumnAverageType<T>(sum) / cnt when cnt != 0.
-    let (acc, cnt) = bptree_sum::<E>(t, kind);
-    let result = match acc {
-        SumAcc::I(s) => M::double(if cnt != 0 { s as f64 / cnt as f64 } else { 0.0 }),
-        SumAcc::D(s) => M::double(if cnt != 0 { s / cnt as f64 } else { 0.0 }),
-        SumAcc::Dec(s) => {
-            let avg = if cnt != 0 { crate::decimal128::div_usize(&s, cnt) } else { dec_zero() };
-            M::dec(avg)
-        }
-    };
-    if !ret_cnt.is_null() {
-        *ret_cnt = cnt;
-    }
+    // SAFETY: same contract; the tree is not null.
+    let (total, count) = unsafe { bptree_sum::<E>(tree, kind) }; // Throws
+    set_out(&mut ret_cnt, count);
     // `count == 0 ? util::none : result` has type Mixed: util::none converts
     // to a null Mixed, so the optional is always engaged.
-    put(ret, Some(if cnt == 0 { M::NULL } else { result }))
+    Some(if count == 0 { M::NULL } else { total.average(count) }).into()
 }
 
 // ---------------------------------------------------------------------------
 // Sorting
 
-const VEC_MAX: usize = 0x0fff_ffff_ffff_ffff;
-
-/// `std::vector<size_t>::reserve(n)`
-unsafe fn vec_reserve(v: *mut u8, n: usize) {
-    if n > VEC_MAX {
-        crate::query_engine::throw_length_error(c"vector::reserve".as_ptr().cast());
-    }
-    let start: *mut usize = rd(v, 0);
-    let finish: *mut usize = rd(v, 8);
-    let eos: *mut usize = rd(v, 16);
-    if (eos.offset_from(start) as usize) < n {
-        let len = finish.offset_from(start) as usize;
-        let nb = operator_new(n * 8) as *mut usize;
-        if len > 0 {
-            core::ptr::copy_nonoverlapping(start, nb, len);
-        }
-        if !start.is_null() {
-            operator_delete(start.cast(), eos as usize - start as usize);
-        }
-        wr(v, 0, nb);
-        wr(v, 8, nb.add(len));
-        wr(v, 16, nb.add(n));
-    }
-}
-
 /// list.cpp's `do_sort(indices, size, comp)`: the indices `[old_size,
 /// size)` are appended (the vector was reserved, so `push_back` never
-/// reallocates), then `std::sort` with `comp`.
-pub(crate) unsafe fn do_sort(indices: *mut u8, size: usize, comp: &mut dyn FnMut(usize, usize) -> bool) {
-    let start: *mut usize = rd(indices, 0);
-    let finish: *mut usize = rd(indices, 8);
-    let mut old_size = finish.offset_from(start) as usize;
-    vec_reserve(indices, size);
-    if size < old_size {
-        wr::<*mut usize>(indices, 8, rd(indices, 0));
-        old_size = 0;
+/// reallocates), then `std::sort` with `less`.
+pub(crate) fn do_sort(indices: &mut StdVec<usize>, size: usize, less: impl Fn(usize, usize) -> bool) {
+    indices.reserve(size); // Throws
+    if size < indices.len() {
+        indices.clear();
     }
-    let start: *mut usize = rd(indices, 0);
-    for i in old_size..size {
-        let finish: *mut usize = rd(indices, 8);
-        finish.write(i);
-        wr(indices, 8, finish.add(1));
+    for ndx in indices.len()..size {
+        indices.push(ndx);
     }
-    let _ = start;
-    let b: *mut usize = rd(indices, 0);
-    let e: *mut usize = rd(indices, 8);
-    crate::set::cxx_sort(b, e, &mut |x: &usize, y: &usize| comp(*x, *y));
+    crate::std_sort::sort(indices.as_mut_slice(), |&x, &y| less(x, y)); // Throws
 }
 
 /// The rest of `distinct` after the sort: `min_unique`, `erase`, and the
 /// index-order sort when no order was asked for.
-pub(crate) unsafe fn distinct_tail(indices: *mut u8, has_order: bool, eq: &mut dyn FnMut(usize, usize) -> bool) {
-    let first: *mut usize = rd(indices, 0);
-    let last: *mut usize = rd(indices, 8);
-    if first == last {
+pub(crate) fn distinct_tail(indices: &mut StdVec<usize>, has_order: bool, eq: impl Fn(usize, usize) -> bool) {
+    if indices.is_empty() {
         return;
     }
     // min_unique(first, last, pred)
-    let mut result = first;
-    let mut it = first;
-    loop {
-        it = it.add(1);
-        if it == last {
-            break;
-        }
-        let equal = eq(*result, *it);
-        if (equal && *result > *it) || (!equal && {
-            result = result.add(1);
-            result != it
-        }) {
-            *result = *it;
+    let entries = indices.as_mut_slice();
+    let mut result = 0;
+    for it in 1..entries.len() {
+        if !eq(entries[result], entries[it]) {
+            result += 1;
+            entries[result] = entries[it];
+        } else if entries[result] > entries[it] {
+            entries[result] = entries[it];
         }
     }
-    let dups = result.add(1);
     // indices.erase(dups, end())
-    wr(indices, 8, dups);
+    indices.truncate(result + 1);
     if !has_order {
-        let b: *mut usize = rd(indices, 0);
-        let e: *mut usize = rd(indices, 8);
-        crate::set::cxx_sort(b, e, &mut |x: &usize, y: &usize| x < y);
+        crate::std_sort::sort(indices.as_mut_slice(), |x, y| x < y);
     }
 }

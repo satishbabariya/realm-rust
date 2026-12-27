@@ -3,8 +3,8 @@
 //! and the header-inline destructors db.o was the first to emit
 //! (`DBOptions`, `BackupHandler`, `unique_ptr<SharedInfo>`).
 
-use super::catch::{catch_file_access, catch_invalid_database, catch_retry};
 use super::*;
+use crate::catch::{catch, catchable};
 use crate::group::{
     default_table_writer_write_history, default_table_writer_write_names as dtw_write_names,
     default_table_writer_write_tables as dtw_write_tables,
@@ -28,6 +28,19 @@ extern "C" {
     static DEFAULT_TABLE_WRITER_TI: [u8; 0];
     fn pthread_cond_destroy(c: *mut u8) -> i32;
     fn pthread_mutex_destroy(m: *mut u8) -> i32;
+}
+
+catchable! {
+    /// `realm::SlabAlloc::Retry`.
+    struct Retry => realm_rs_db_catch_retry, "_ZTIN5realm9SlabAlloc5RetryE"
+}
+catchable! {
+    /// `realm::InvalidDatabase`.
+    struct InvalidDatabase: Exception => realm_rs_db_catch_invalid_database, "_ZTIN5realm15InvalidDatabaseE"
+}
+catchable! {
+    /// `realm::FileAccessError`.
+    struct FileAccessError: Exception => realm_rs_db_catch_file_access, "_ZTIN5realm15FileAccessErrorE"
 }
 
 // ---------------------------------------------------------------------------
@@ -572,7 +585,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     marker_observer_delete(old);
                 }
                 let mut tr_ref = 0usize;
-                if catch_retry(|| tr_ref = slab_attach_file(alloc, path, c, marker_as_observer(mo))) {
+                if catch::<Retry>(|| tr_ref = slab_attach_file(alloc, path, c, marker_as_observer(mo)), |_| ()) {
                     return Step::Retry;
                 }
                 top_ref = tr_ref;
@@ -599,7 +612,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
 
                 if top_ref != 0 {
                     let tr = top_ref;
-                    catch_invalid_database(
+                    catch::<InvalidDatabase>(
                         || {
                             let mut top = crate::abi::array::stack_array(alloc);
                             let t = top.ptr();
@@ -607,10 +620,11 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                             group_validate_top_array(t.0.cast(), alloc, 0, 0, 0, 0);
                         },
                         |e| {
-                            let p = e.add(L::FileAccessError_m_path);
+                            let p = e.as_ptr().add(L::FileAccessError_m_path);
                             if s_len(p) == 0 {
-                                rethrow_invalid_database_with_path(e, path);
+                                rethrow_invalid_database_with_path(e.what(), path);
                             }
+                            e.rethrow();
                         },
                     );
                 }
@@ -697,7 +711,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
 
                     slab_convert_from_streaming_form(alloc, top_ref);
                     let mut changed = false;
-                    if catch_retry(|| changed = slab_align_filesize_for_mmap(alloc, top_ref, c)) || changed {
+                    if catch::<Retry>(|| changed = slab_align_filesize_for_mmap(alloc, top_ref, c), |_| ()) || changed {
                         return Step::Retry;
                     }
                     if !(*fld::<*const u8>(options, L::DBOptions_encryption_key)).is_null() {
@@ -844,11 +858,9 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
 }
 
 /// `throw InvalidDatabase(e.what(), path);` from inside the handler.
-unsafe fn rethrow_invalid_database_with_path(e: *const u8, path: *const u8) -> ! {
-    let what: unsafe extern "C" fn(*const u8) -> *const core::ffi::c_char = core::mem::transmute(vfn(e, 0x10));
-    let w = what(e);
+unsafe fn rethrow_invalid_database_with_path(what: &core::ffi::CStr, path: *const u8) -> ! {
     let pe = PendingException::new(L::InvalidDatabase_SIZE);
-    let mut msg = LocalString::from_bytes(core::slice::from_raw_parts(w.cast::<u8>(), libc::strlen(w.cast())));
+    let mut msg = LocalString::from_bytes(what.to_bytes());
     crate::exceptions::invalid_database_construct(pe.ptr(), msg.bytes(), path);
     msg.destroy();
     unsafe extern "C" fn d1(p: *mut u8) {
@@ -1532,7 +1544,7 @@ pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: *const u8, ke
         *fld::<*const u8>(c, L::SlabAlloc_Config_encryption_key) = key_ptr;
     }
     let mut result = false;
-    catch_file_access(
+    catch::<FileAccessError>(
         || {
             slab_attach_file(a, file, c, null_mut());
             let current = slab_get_committed_file_format_version(a);
@@ -1540,7 +1552,11 @@ pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: *const u8, ke
                 result = current < L::Group_g_current_file_format_version;
             }
         },
-        |e| crate::exceptions::exception_code(e) != crate::error_codes::code::FileNotFound,
+        |e| {
+            if crate::exceptions::exception_code(e.as_ptr()) != crate::error_codes::code::FileNotFound {
+                e.rethrow();
+            }
+        },
     );
     result
 }

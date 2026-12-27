@@ -110,8 +110,8 @@ pub unsafe extern "C-unwind" fn refresh_index_accessors(t: *mut u8) {
     for col_ndx in 0..col_ndx_end {
         let r = arr(t, INDEX_REFS).get_as_ref(col_ndx);
         if r == 0 {
-            let p = acc.get(col_ndx);
-            acc.set(col_ndx, core::ptr::null_mut());
+            let p = acc.as_slice()[col_ndx];
+            acc.as_mut_slice()[col_ndx] = core::ptr::null_mut();
             if !p.is_null() {
                 virtual_d0(p);
             }
@@ -120,13 +120,13 @@ pub unsafe extern "C-unwind" fn refresh_index_accessors(t: *mut u8) {
             let fulltext = attr & ATTR_FULLTEXT_INDEXED != 0;
             let col_key = leaf_ndx2colkey(t, col_ndx);
             let vcol = ClusterCol::new(t.add(CLUSTERS), col_key, if fulltext { INDEX_FULLTEXT } else { INDEX_GENERAL });
-            let p = acc.get(col_ndx);
+            let p = acc.as_slice()[col_ndx];
             if !p.is_null() {
                 index_refresh_accessor_tree(p, &vcol);
             } else {
                 let n = new_string_index_from_ref(r, arr(t, INDEX_REFS).as_array_parent(), col_ndx, &vcol, t);
-                let old = acc.get(col_ndx);
-                acc.set(col_ndx, n);
+                let old = acc.as_slice()[col_ndx];
+                acc.as_mut_slice()[col_ndx] = n;
                 if !old.is_null() {
                     virtual_d0(old);
                 }
@@ -236,7 +236,7 @@ unsafe fn do_bulk_insert(t: *mut u8, index: *mut u8, col_key: i64, kind: BulkLea
 #[export_name = "_ZN5realm5Table21populate_search_indexENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn populate_search_index(t: *mut u8, col_key: i64) {
     let col_ndx = col_index(col_key);
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_ndx);
+    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_ndx];
     let nullable = col_attrs(col_key) & ATTR_NULLABLE != 0;
     let kind = match col_type(col_key) {
         COL_TYPE_INT => {
@@ -292,14 +292,11 @@ pub unsafe extern "C-unwind" fn erase_from_search_indexes(t: *mut u8, key: i64) 
         return;
     }
     let acc = &*vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let mut p = acc.b;
-    while p != acc.e {
-        let index = *p;
+    for &index in acc.as_slice() {
         if !index.is_null() {
             let f: unsafe extern "C-unwind" fn(*mut u8, i64) = vslot(index, VS_SI_ERASE);
             f(index, key);
         }
-        p = p.add(1);
     }
 }
 
@@ -336,20 +333,18 @@ static EMPTY_STR: [u8; 1] = [0];
 
 /// `void Table::update_indexes(ObjKey, const FieldValues&)`
 #[export_name = "_ZN5realm5Table14update_indexesENS_6ObjKeyERKNS_11FieldValuesE"]
-pub unsafe extern "C-unwind" fn update_indexes(t: *mut u8, key: i64, values: *const Vec3<FieldValue>) {
+pub unsafe extern "C-unwind" fn update_indexes(t: *mut u8, key: i64, values: *const StdVec<FieldValue>) {
     if key <= -2 {
         return;
     }
     let sz = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).len();
-    let vals = &*values;
-    let mut value = vals.b;
+    let mut values = (*values).as_slice().iter().peekable();
     for column_ndx in 0..sz {
         let mut init_value = MIXED_NULL;
-        if value != vals.e && col_index((*value).col_key) == column_ndx {
-            init_value = (*value).value;
-            value = value.add(1);
+        if let Some(field) = values.next_if(|field| col_index(field.col_key) == column_ndx) {
+            init_value = field.value;
         }
-        let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(column_ndx);
+        let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[column_ndx];
         if index.is_null() {
             continue;
         }
@@ -442,14 +437,11 @@ pub unsafe extern "C-unwind" fn update_indexes(t: *mut u8, key: i64, values: *co
 #[export_name = "_ZN5realm5Table13clear_indexesEv"]
 pub unsafe extern "C-unwind" fn clear_indexes(t: *mut u8) {
     let acc = &*vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let mut p = acc.b;
-    while p != acc.e {
-        let index = *p;
+    for &index in acc.as_slice() {
         if !index.is_null() {
             let f: unsafe extern "C-unwind" fn(*mut u8) = vslot(index, VS_SI_CLEAR);
             f(index);
         }
-        p = p.add(1);
     }
 }
 
@@ -468,7 +460,7 @@ fn type_supported(ty: i32) -> bool {
 pub unsafe extern "C-unwind" fn do_add_search_index(t: *mut u8, col_key: i64, ty: i32) {
     let column_ndx = col_index(col_key);
     let acc = vec::<*mut u8>(t, INDEX_ACCESSORS);
-    if !(*acc).get(column_ndx).is_null() {
+    if !(*acc).as_slice()[column_ndx].is_null() {
         return;
     }
     let ct = col_type(col_key);
@@ -481,12 +473,12 @@ pub unsafe extern "C-unwind" fn do_add_search_index(t: *mut u8, col_key: i64, ty
     }
     let vcol = ClusterCol::new(t.add(CLUSTERS), col_key, ty);
     let n = new_string_index(&vcol, t);
-    let old = (*acc).get(column_ndx);
-    (*acc).set(column_ndx, n);
+    let old = (*acc).as_slice()[column_ndx];
+    (*acc).as_mut_slice()[column_ndx] = n;
     if !old.is_null() {
         virtual_d0(old);
     }
-    let index = (*acc).get(column_ndx);
+    let index = (*acc).as_slice()[column_ndx];
     let root: *mut u8 = rd(index, SI_ROOT);
     ArrayPtr(root).set_parent(arr(t, INDEX_REFS).as_array_parent(), column_ndx);
     arr(t, INDEX_REFS).set(column_ndx, ArrayPtr(root).r#ref() as i64);
@@ -556,13 +548,13 @@ pub unsafe extern "C-unwind" fn remove_search_index(t: *mut u8, col_key: i64) {
     check_column(t, col_key);
     let column_ndx = col_index(col_key);
     let acc = &mut *vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let index = acc.get(column_ndx);
+    let index = acc.as_slice()[column_ndx];
     if index.is_null() {
         return;
     }
     // index->destroy(): m_root_array->destroy_deep()
     ArrayPtr(rd::<*mut u8>(index, SI_ROOT)).destroy_deep();
-    acc.set(column_ndx, core::ptr::null_mut());
+    acc.as_mut_slice()[column_ndx] = core::ptr::null_mut();
     virtual_d0(index);
     arr(t, INDEX_REFS).set(column_ndx, 0);
     let spec_ndx = leaf_ndx2spec_ndx(t, column_ndx);
@@ -580,7 +572,7 @@ pub unsafe extern "C" fn is_enumerated(t: *const u8, col_key: i64) -> bool {
 #[export_name = "_ZNK5realm5Table17search_index_typeENS_6ColKeyE"]
 pub unsafe extern "C" fn search_index_type(t: *const u8, col_key: i64) -> i32 {
     let idx = col_index(col_key);
-    if !(*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(idx).is_null() {
+    if !(*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[idx].is_null() {
         let attr = spec_column_attr(t, leaf_ndx2spec_ndx(t, idx));
         return if attr & ATTR_FULLTEXT_INDEXED != 0 { INDEX_FULLTEXT } else { INDEX_GENERAL };
     }
@@ -591,7 +583,7 @@ pub unsafe extern "C" fn search_index_type(t: *const u8, col_key: i64) -> i32 {
 #[export_name = "_ZNK5realm5Table16get_search_indexENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_search_index(t: *const u8, col: i64) -> *mut u8 {
     check_column(t, col);
-    (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(col))
+    (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(col)]
 }
 
 /// `StringIndex* Table::get_string_index(ColKey) const noexcept`: the
@@ -599,5 +591,5 @@ pub unsafe extern "C-unwind" fn get_search_index(t: *const u8, col: i64) -> *mut
 #[export_name = "_ZNK5realm5Table16get_string_indexENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_string_index(t: *const u8, col: i64) -> *mut u8 {
     check_column(t, col);
-    (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(col))
+    (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(col)]
 }

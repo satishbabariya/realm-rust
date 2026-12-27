@@ -6792,3 +6792,19 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - `Mixed::to_xjson_plus` writes no object key for a typed link, because a `Mixed` that is a
   link without a table writes nothing. This is as in the C++.
 - `shared_ptr.rs` and `path_element.rs` each have the one definition of that C++ type.
+
+## Unsafe cleanup: shared vector, catch, sort and callback types
+
+- **One `catch`.** `catch.rs` has `catch::<E>(body, handler)`, a safe function. `catchable!` declares a C++
+  exception type and its frame. The handler runs inside the `catch` clause: `Caught::rethrow` is `throw;`,
+  and `std::current_exception()` is the caught exception. It replaces the hand-written frames of db.cpp and
+  transaction.cpp. Those rethrew from the frame, and now the handler does. The other frames
+  (`alloc_slab.rs`, `query/catch.rs`, object_store) can move to it when those files are converted.
+- **One `std::sort`.** `std_sort.rs` is the introsort of libstdc++ over a slice, in safe code. The copies in
+  `cluster.rs`, `set.rs` and `group_writer.rs` had the same steps. It panics where the C++ would read
+  outside the range because `less` is not an order. `sort_descriptor.rs` still has its own.
+- **`StdVec::resize` and `assign`** follow `_M_default_append` and `_M_fill_assign`: `resize` grows to
+  `max(len, 2 * old)`, `assign` to exactly `len`. The table files used a second vector type, which is gone.
+  A Rust struct drops its fields in the order of declaration, C++ in the reverse order, so a struct of
+  vectors that stands for C++ locals must declare them the other way round (`EmbedCtx` in `table/misc.rs`).
+- **`UniqueFunction`** owns a C++ callback and deletes it when dropped, `ExceptionPtr` a `std::exception_ptr`.
