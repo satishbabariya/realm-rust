@@ -121,8 +121,10 @@ fn lm(this: *const u8) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `this` is writable `Geospatial` storage and `other` a constructed `Geospatial`,
-/// left valid but empty.
+/// `this` is writable `Geospatial` storage and `other` a constructed
+/// `Geospatial`. Afterwards `other` is still valid and destructible: its
+/// region pointer is null, a polygon's vector is emptied, and any other
+/// alternative keeps its (trivially copied) value.
 unsafe fn geospatial_move(this: *mut u8, other: *mut u8) {
     // SAFETY: the caller's contract; the variant index is at `m_index`, each alternative is
     // moved by its size, and the polygon vector (24 bytes) is stolen by zeroing
