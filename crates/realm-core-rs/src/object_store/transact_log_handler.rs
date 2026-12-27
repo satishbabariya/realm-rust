@@ -684,7 +684,7 @@ impl KvoAdapter {
             let end = column_count(const_table_ref_arrow(keys));
             for pos in 0..end {
                 let key = if pos < column_count(const_table_ref_arrow(keys)) {
-                    spec_get_key(const_table_ref_arrow(keys).add(crate::abi::layout::Table_m_spec), pos)
+                    spec_get_key(crate::spec::spec_of(const_table_ref_arrow(keys)), pos)
                 } else {
                     // ColKey()
                     i64::MAX

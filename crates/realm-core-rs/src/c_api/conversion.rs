@@ -147,7 +147,7 @@ pub(crate) unsafe fn from_capi(v: RealmValue) -> M {
         RLM_TYPE_DOUBLE => mixed(M_DOUBLE, u64_at(0), 0),
         RLM_TYPE_DECIMAL128 => {
             let w = [u64_at(0), u64_at(8)];
-            if decimal_is_null((&raw const w).cast()) {
+            if decimal_is_null(&crate::abi::decimal::Decimal128 { w }) {
                 M::NULL
             } else {
                 mixed(M_DECIMAL, w[0], w[1])

@@ -90,8 +90,8 @@ fn decode(bytes: &[u8]) -> Decimal128 {
 /// Write `value` to `bytes`, an element of 4, 8 or 16 bytes. `value` must fit.
 fn encode(value: &Decimal128, bytes: &mut [u8]) {
     match bytes.len() {
-        4 => bytes.copy_from_slice(&value.to_bid32_unchecked().to_le_bytes()),
-        8 => bytes.copy_from_slice(&value.to_bid64_unchecked().to_le_bytes()),
+        4 => bytes.copy_from_slice(&value.to_bid32().unwrap_or(0).to_le_bytes()),
+        8 => bytes.copy_from_slice(&value.to_bid64().unwrap_or(0).to_le_bytes()),
         16 => {
             bytes[..8].copy_from_slice(&value.w[0].to_le_bytes());
             bytes[8..].copy_from_slice(&value.w[1].to_le_bytes());
@@ -280,7 +280,7 @@ pub unsafe extern "C" fn find_first(this: *mut u8, value: Decimal128, start: usi
     }
     let mut elements = payload.chunks_exact(width);
     let found = if width == 4 {
-        let value = value.to_bid32_unchecked();
+        let value = value.to_bid32().unwrap_or(0);
         elements.position(|e| e.try_into().is_ok_and(|e| bid32_eq(u32::from_le_bytes(e), value)))
     } else {
         elements.position(|e| decode(e).cxx_eq(&value))

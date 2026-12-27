@@ -115,7 +115,7 @@ pub unsafe extern "C-unwind" fn build_column_mapping(t: *mut u8) {
     let num_spec_cols = spec_column_count(t);
     s2l.resize(num_spec_cols, 0);
     for spec_ndx in 0..num_spec_cols {
-        let col_key = spec::get_key(t.add(SPEC), spec_ndx);
+        let col_key = spec::get_key(spec::spec_of(t), spec_ndx);
         let leaf_ndx = col_index(col_key);
         if leaf_ndx >= l2c.len() {
             l2c.resize(leaf_ndx + 1, COLKEY_NULL);
@@ -230,7 +230,7 @@ pub unsafe extern "C-unwind" fn do_insert_root_column(t: *mut u8, mut col_key: i
     if col_key == COLKEY_NULL {
         col_key = generate_col_key(t, ty, 0);
     }
-    spec::insert_column(t.add(SPEC), spec_ndx, col_key, ty, name, col_attrs(col_key) as i32);
+    spec::insert_column(spec::spec_of_mut(t), spec_ndx, col_key, ty, name, col_attrs(col_key) as i32);
     if col_attrs(col_key) & ATTR_DICTIONARY != 0 {
         // Spec::set_dictionary_key_type
         let types = arr(t, SPEC_TYPES);
@@ -306,7 +306,7 @@ pub unsafe extern "C-unwind" fn do_erase_root_column(t: *mut u8, col_key: i64) {
         tree_remove_column(tomb, col_key);
     }
     let spec_ndx = colkey2spec_ndx(t, col_key);
-    spec::erase_column(t.add(SPEC), spec_ndx);
+    spec::erase_column(spec::spec_of_mut(t), spec_ndx);
     let top = arr(t, TOP);
     top.set(TOP_COLUMN_KEY, top.get(TOP_COLUMN_KEY) + 2);
     build_column_mapping(t);
@@ -452,7 +452,7 @@ pub unsafe extern "C-unwind" fn init(t: *mut u8, top_ref: usize, parent: *mut u8
     top.set_parent(parent, ndx_in_parent);
     top.init_from_ref(top_ref);
     // m_spec.init_from_parent()
-    spec::spec_init_ref(t.add(SPEC), arr(t, SPEC_TOP).get_ref_from_parent());
+    spec::spec_init_ref(spec::spec_of_mut(t), arr(t, SPEC_TOP).get_ref_from_parent());
     while top.size() <= TOP_PK_COL {
         top.add(0);
     }
@@ -714,7 +714,7 @@ pub unsafe extern "C" fn find_backlink_column(t: *const u8, origin_col_key: i64,
     let ot = arr(t, OPPOSITE_TABLE);
     for i in 0..oc.size() {
         if oc.get(i) == origin_col_key && ot.get(i) == origin_table as i32 as i64 {
-            return spec::get_key(t.add(SPEC), leaf_ndx2spec_ndx(t, i));
+            return spec::get_key(spec::spec_of(t), leaf_ndx2spec_ndx(t, i));
         }
     }
     COLKEY_NULL

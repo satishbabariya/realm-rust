@@ -14,7 +14,6 @@ use crate::table::aggregates::{mixed_decimal, mixed_double, mixed_float};
 use crate::utilities::Tm;
 use crate::serializer::s_len;
 use core::arch::x86_64::{_mm_cvttsd_si64, _mm_cvttss_si64, _mm_set_sd, _mm_set_ss};
-use crate::decimal128::{ctor_double_c1 as decimal_from_double, ctor_i64_c1 as decimal_from_int};
 use crate::query_value::ctor_tags_c1 as type_of_value_from_tags;
 use crate::terminate::terminate_with_info;
 
@@ -277,8 +276,7 @@ unsafe fn string_to(str: &[u8], hint: i32) -> Option<Mixed> {
         }
         _ => {
             // T_DECIMAL
-            let mut d = Decimal128 { w: [0; 2] };
-            crate::decimal128::ctor_string_c1((&raw mut d).cast(), crate::types::StringData { data: s_ptr(sp), size: s_len(sp) });
+            let d = Decimal128::from_c_str(s_ptr(sp));
             let _ = s.c();
             if crate::decimal128::is_nan(&d) {
                 return None;
@@ -471,8 +469,7 @@ unsafe fn convert_if_needed(value: &mut Mixed, hint: i32, this: *const u8) {
     match m_type(value) {
         T_INT => {
             if hint == T_DECIMAL {
-                let mut d = Decimal128 { w: [0; 2] };
-                decimal_from_int(&mut d, m_val::<i64>(value));
+                let d = Decimal128::from_i64(m_val::<i64>(value));
                 *value = mixed_dec(d);
             }
         }
@@ -485,12 +482,12 @@ unsafe fn convert_if_needed(value: &mut Mixed, hint: i32, this: *const u8) {
                 T_FLOAT => *value = mixed_float(double_val as f32),
                 T_DECIMAL => {
                     // If not argument, try decode again to get full precision
-                    let mut d = Decimal128 { w: [0; 2] };
+                    let d;
                     if rd::<i32>(this, CN_TYPE) == ARG {
-                        decimal_from_double(&mut d, double_val, 1);
+                        d = Decimal128::from_f64(double_val, false);
                     } else {
                         let t = s_bytes(this.add(CN_TEXT));
-                        crate::decimal128::ctor_string_c1((&raw mut d).cast(), crate::types::StringData { data: t.as_ptr(), size: t.len() });
+                        d = Decimal128::from_c_str(t.as_ptr());
                     }
                     *value = mixed_dec(d);
                 }

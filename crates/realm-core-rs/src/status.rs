@@ -105,6 +105,12 @@ pub unsafe extern "C-unwind" fn error_info_create(ret: *mut *mut u8, code: i32, 
 pub(crate) struct Status(*mut u8);
 
 impl Status {
+    pub(crate) const OK: Self = Status(null_mut());
+
+    pub(crate) fn is_ok(&self) -> bool {
+        self.0.is_null()
+    }
+
     /// `Status(code, reason)`.
     pub(crate) fn new(code: i32, reason: &[u8]) -> Self {
         let mut status = Status(null_mut());
@@ -120,6 +126,16 @@ impl Status {
     /// The status as C++ sees it. It can be moved from.
     pub(crate) fn as_mut_ptr(&mut self) -> *mut *mut u8 {
         &mut self.0
+    }
+}
+
+impl Clone for Status {
+    fn clone(&self) -> Self {
+        // SAFETY: the status has a reference to the object, unless it is null.
+        if let Some(info) = unsafe { self.0.cast::<ErrorInfo>().as_ref() } {
+            info.refs.fetch_add(1, Ordering::Relaxed);
+        }
+        Status(self.0)
     }
 }
 

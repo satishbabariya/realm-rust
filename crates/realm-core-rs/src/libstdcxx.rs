@@ -148,6 +148,151 @@ impl StdString {
     }
 }
 
+/// The members that change a string grow it as libstdc++ does, because the sequence of
+/// allocations can reach the file. A string must stay in place.
+impl StdString {
+    fn is_local(&self) -> bool {
+        self.ptr.cast_const() == (&raw const self.buf).cast()
+    }
+
+    /// `capacity()`.
+    pub(crate) fn capacity(&self) -> usize {
+        if self.is_local() {
+            L::StdString_local_capacity
+        } else {
+            // SAFETY: the word is set when the buffer is not local.
+            unsafe { (&raw const self.buf).cast::<usize>().read() }
+        }
+    }
+
+    /// Makes the string `len` bytes long.
+    ///
+    /// # Safety
+    /// They must fit in the buffer and be initialized.
+    pub(crate) unsafe fn set_len(&mut self, len: usize) {
+        self.len = len;
+        // SAFETY: a buffer has room for the NUL after its capacity.
+        unsafe { self.ptr.add(len).write(0) };
+    }
+
+    /// `_M_create`: a new buffer for `len` bytes. If the string grows, the new capacity is at
+    /// least double the old one.
+    fn create(&self, len: usize) -> (*mut u8, usize) {
+        let old = self.capacity();
+        let capacity = if len > old { len.max(2 * old) } else { len };
+        // SAFETY: any size can be asked for.
+        (unsafe { operator_new(capacity + 1) }, capacity) // Throws
+    }
+
+    /// Frees the buffer and takes the new one.
+    ///
+    /// # Safety
+    /// `new` must be from [`Self::create`]. The caller then sets the length.
+    unsafe fn replace_buffer(&mut self, new: (*mut u8, usize)) {
+        // SAFETY: the string is constructed. The new buffer is not local, so its capacity is
+        // stored.
+        unsafe {
+            Self::destroy(self);
+            self.ptr = new.0;
+            (&raw mut self.buf).cast::<usize>().write(new.1);
+        }
+    }
+
+    /// `_M_replace(pos, removed, src)`: puts `src` where `removed` bytes were. Panics if there
+    /// are fewer bytes.
+    fn replace(&mut self, pos: usize, removed: usize, src: &[u8]) {
+        let tail = self.as_bytes()[pos..][removed..].len();
+        let len = pos + src.len() + tail;
+        // SAFETY: both parts fit in the buffer that is written, which has room for `len` bytes.
+        // `src` is not part of the string, which is borrowed mutably.
+        unsafe {
+            if len <= self.capacity() {
+                self.ptr.add(pos + src.len()).copy_from(self.ptr.add(pos + removed), tail);
+                self.ptr.add(pos).copy_from(src.as_ptr(), src.len());
+            } else {
+                let new = self.create(len); // Throws
+                new.0.copy_from_nonoverlapping(self.ptr, pos);
+                new.0.add(pos).copy_from_nonoverlapping(src.as_ptr(), src.len());
+                new.0.add(pos + src.len()).copy_from_nonoverlapping(self.ptr.add(pos + removed), tail);
+                self.replace_buffer(new);
+            }
+            self.set_len(len);
+        }
+    }
+
+    /// `append(src)`.
+    pub(crate) fn append(&mut self, src: &[u8]) {
+        self.replace(self.len, 0, src); // Throws
+    }
+
+    /// `push_back(c)`.
+    pub(crate) fn push(&mut self, c: u8) {
+        self.append(&[c]); // Throws
+    }
+
+    /// `insert(0, src)`.
+    pub(crate) fn prepend(&mut self, src: &[u8]) {
+        self.replace(0, 0, src); // Throws
+    }
+
+    /// `assign(src)` or `= string_view`.
+    pub(crate) fn assign(&mut self, src: &[u8]) {
+        self.replace(0, self.len, src); // Throws
+    }
+
+    /// `= src`.
+    pub(crate) fn copy_assign(&mut self, src: &StdString) {
+        self.assign(src.as_bytes()); // Throws
+    }
+
+    /// `clear()`: keeps the buffer.
+    pub(crate) fn clear(&mut self) {
+        // SAFETY: no byte is needed.
+        unsafe { self.set_len(0) }
+    }
+
+    /// `reserve(capacity)`.
+    pub(crate) fn reserve(&mut self, capacity: usize) {
+        if capacity > self.capacity() {
+            let new = self.create(capacity); // Throws
+            // SAFETY: the new buffer has room for the bytes.
+            unsafe {
+                new.0.copy_from_nonoverlapping(self.ptr, self.len);
+                self.replace_buffer(new);
+                self.set_len(self.len);
+            }
+        }
+    }
+
+    /// `resize(len, c)`.
+    pub(crate) fn resize(&mut self, len: usize, c: u8) {
+        let old_len = self.len;
+        self.reserve(len); // Throws
+        // SAFETY: the buffer has room for `len` bytes, and the new ones are written.
+        unsafe {
+            if len > old_len {
+                self.ptr.add(old_len).write_bytes(c, len - old_len);
+            }
+            self.set_len(len);
+        }
+    }
+
+    /// `= std::move(src)`: takes a heap buffer, and gives `src` the old one if that is on the
+    /// heap too. A local buffer is copied. `src` is left empty.
+    pub(crate) fn move_assign(&mut self, src: &mut StdString) {
+        if src.is_local() {
+            self.assign(src.as_bytes());
+        } else if self.is_local() {
+            // SAFETY: the local buffer needs no destructor.
+            unsafe { Self::move_construct(self, src) }
+        } else {
+            // Neither string points to itself.
+            core::mem::swap(self, src);
+        }
+        src.clear();
+    }
+}
+
 /// libstdc++'s `std::vector<T>`: begin, end and end-of-storage pointers.
 /// An empty vector that never allocated holds three nulls.
 #[repr(C)]

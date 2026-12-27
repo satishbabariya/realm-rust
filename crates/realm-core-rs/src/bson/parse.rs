@@ -950,12 +950,9 @@ unsafe fn parse_min_key(out: *mut u8, _j: Dom) {
 /// `out` is `Bson` storage.
 unsafe fn parse_number_decimal(out: *mut u8, j: Dom) {
     get_string!(s, j);
-    let mut d = Decimal128 { w: [0; 2] };
-    // SAFETY: `s` holds a constructed string, read by the constructor,
-    // which writes `d`; the caller guarantees `out`.
+    // SAFETY: `s` holds a constructed string, which has a NUL; the caller guarantees `out`.
     unsafe {
-        let b = s.bytes();
-        crate::decimal128::ctor_string_c1(&mut d, StringData { data: b.as_ptr(), size: b.len() });
+        let d = Decimal128::from_c_str(s.bytes().as_ptr());
         put(out, Bson::decimal(d));
     }
 }

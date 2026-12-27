@@ -569,16 +569,13 @@ fn decimal_is_nan(d: &Decimal128) -> bool {
     unsafe { decimal128_is_nan(d) }
 }
 fn decimal_eq(a: &Decimal128, b: &Decimal128) -> bool {
-    // SAFETY: `operator==` reads both values only.
-    unsafe { decimal128_eq(a, b) }
+    decimal128_eq(a, b)
 }
 /// `Decimal128(StringData(s))`; `s` ends with a NUL that is not counted.
 fn decimal_from(s: &[u8]) -> Decimal128 {
-    let mut d = Decimal128 { w: [0; 2] };
-    let init = crate::types::StringData { data: s.as_ptr(), size: s.len() - 1 };
-    // SAFETY: the constructor writes `d` and reads `init.size` bytes of `s`.
-    unsafe { crate::decimal128::ctor_string_c1(&mut d, init) };
-    d
+    assert!(s.ends_with(b"\0"));
+    // SAFETY: the text has a NUL.
+    unsafe { Decimal128::from_c_str(s.as_ptr()) }
 }
 
 struct PrecisionGuard(Out, i64);

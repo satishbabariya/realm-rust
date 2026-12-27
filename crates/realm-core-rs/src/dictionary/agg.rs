@@ -14,8 +14,8 @@ const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
 const NULL_DOUBLE_BITS: u64 = 0x7ff8_0000_0000_00aa;
 
 /// `valid_for_agg(Mixed)`
-unsafe fn valid_mixed(m: &Mixed) -> bool {
-    !m_is_null(m) && (m_get_type(m) != T_DECIMAL || !crate::decimal128::is_nan(m.w.as_ptr().cast()))
+fn valid_mixed(m: &Mixed) -> bool {
+    !m_is_null(m) && (m_get_type(m) != T_DECIMAL || !Decimal128 { w: m.w }.is_nan())
 }
 fn valid_double(v: f64) -> bool {
     v.to_bits() != NULL_DOUBLE_BITS && !v.is_nan()
@@ -33,7 +33,7 @@ fn m_double(v: f64) -> Mixed {
     }
 }
 /// `Mixed(Decimal128)`: null for the null decimal.
-unsafe fn m_decimal(d: Decimal128) -> Mixed {
+fn m_decimal(d: Decimal128) -> Mixed {
     if crate::decimal128::is_null(&d) {
         NULL_MIXED
     } else {
@@ -41,10 +41,8 @@ unsafe fn m_decimal(d: Decimal128) -> Mixed {
     }
 }
 
-unsafe fn decimal_zero() -> Decimal128 {
-    let mut d = Decimal128 { w: [0; 2] };
-    crate::decimal128::ctor_default(&mut d);
-    d
+fn decimal_zero() -> Decimal128 {
+    Decimal128::new()
 }
 
 /// `do_accumulate(return_ndx, agg)`: `f(value, index)` for every value in

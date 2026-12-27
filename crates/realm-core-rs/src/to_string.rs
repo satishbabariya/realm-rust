@@ -32,7 +32,7 @@ use core::ffi::CStr;
 use crate::abi::layout as L;
 use crate::cxx::{CxxObj, StdStringObj};
 use crate::libstdcxx::StdString;
-use crate::memory_output_stream::ios_of;
+use crate::memory_output_stream::{ios_of, Ios};
 use crate::types::{Printable, PrintableView, StringData};
 
 const _: () = assert!(L::StringView_len_then_ptr);
@@ -56,6 +56,8 @@ extern "C-unwind" {
     fn ostream_write(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo3putEc"]
     pub(crate) fn ostream_put(out: *mut Ostream, c: i32) -> *mut Ostream;
+    #[link_name = "_ZNSolsEi"]
+    pub(crate) fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertImEERSoT_"]
     pub(crate) fn ostream_insert_ulong(out: *mut Ostream, v: u64) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
@@ -75,6 +77,103 @@ extern "C-unwind" {
     fn ostringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
     pub(crate) fn ostringstream_str(ret: *mut u8, this: *const u8);
+}
+
+/// A constructed `std::ostream`, which Rust sees only by reference.
+#[repr(C)]
+pub struct OStream([u8; 0]);
+
+impl OStream {
+    /// # Safety
+    /// `stream` must be a constructed `std::ostream` that nothing else uses during `'a`.
+    pub(crate) unsafe fn from_raw<'a>(stream: *mut Ostream) -> &'a mut OStream {
+        // SAFETY: same contract.
+        unsafe { &mut *stream.cast() }
+    }
+
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut Ostream {
+        (&raw mut *self).cast()
+    }
+
+    /// The format state.
+    pub(crate) fn ios(&mut self) -> &mut Ios {
+        // SAFETY: the stream is constructed (the type's invariant).
+        unsafe { ios_of(self.as_mut_ptr()) }
+    }
+
+    /// `out << bytes`.
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { insert_bytes(self.as_mut_ptr(), bytes) }; // Throws
+        self
+    }
+
+    /// `out << c`.
+    pub(crate) fn put(&mut self, c: u8) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { insert_char(self.as_mut_ptr(), c) }; // Throws
+        self
+    }
+
+    /// `out << int`.
+    pub(crate) fn int(&mut self, v: i32) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { ostream_insert_int(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+
+    /// `out << long`.
+    pub(crate) fn long(&mut self, v: i64) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { ostream_insert_long(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+
+    /// `out << unsigned long`.
+    pub(crate) fn ulong(&mut self, v: u64) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { ostream_insert_ulong(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+
+    /// `out << double`.
+    pub(crate) fn double(&mut self, v: f64) -> &mut Self {
+        // SAFETY: as in `ios`.
+        unsafe { ostream_insert_double(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+}
+
+/// `std::ostringstream out; write(out); return out.str();`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+pub(crate) unsafe fn ostringstream_str_of(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
+    let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    unsafe {
+        ostringstream_ctor(stream.ptr()); // Throws
+        stream.constructed(destroy_ostringstream);
+        write(OStream::from_raw(stream.ptr().add(L::StdOstringstream_ostream))); // Throws
+        ostringstream_str(ret.cast(), stream.ptr()); // Throws
+        release_ostringstream_buf(stream.ptr());
+    }
+}
+
+/// `std::stringstream out; write(out); return out.str();`
+///
+/// # Safety
+/// As for [`ostringstream_str_of`].
+pub(crate) unsafe fn stringstream_str_of(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
+    let mut stream = CxxObj::<STRINGSTREAM_WORDS>::new();
+    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    unsafe {
+        stringstream_ctor(stream.ptr()); // Throws
+        stream.constructed(destroy_stringstream);
+        write(OStream::from_raw(stream.ptr().add(L::StdStringstream_ostream))); // Throws
+        stringstream_str(ret.cast(), stream.ptr()); // Throws
+        release_stringstream_buf(stream.ptr());
+    }
 }
 
 /// `out << bytes`: `__ostream_insert`, which pads to the width that is set.
@@ -234,29 +333,30 @@ pub unsafe extern "C-unwind" fn printable_print(this: *const Printable, out: *mu
     let quote = quote as u8 != 0;
     // SAFETY: same contract. A callback takes the stream and its data.
     unsafe {
+        let out = OStream::from_raw(out);
         match (*this).view() {
             Some(PrintableView::Bool(v)) => {
-                insert_cstr(out, if v { c"true" } else { c"false" }); // Throws
+                out.write(if v { b"true" } else { b"false" }); // Throws
             }
             Some(PrintableView::Uint(v)) => {
-                ostream_insert_ulong(out, v); // Throws
+                out.ulong(v); // Throws
             }
             Some(PrintableView::Int(v)) => {
-                ostream_insert_long(out, v); // Throws
+                out.long(v); // Throws
             }
             Some(PrintableView::Double(v)) => {
-                ostream_insert_double(out, v); // Throws
+                out.double(v); // Throws
             }
             Some(PrintableView::Str(data, size)) => {
                 let bytes = StringData { data, size }.as_bytes().unwrap_or_default();
                 if quote {
-                    insert_quoted(out, bytes); // Throws
+                    insert_quoted(out.as_mut_ptr(), bytes); // Throws
                 } else {
-                    insert_bytes(out, bytes); // Throws
+                    out.write(bytes); // Throws
                 }
             }
             Some(PrintableView::Callback(data, print)) => {
-                core::mem::transmute::<usize, Print>(print)(out, data); // Throws
+                core::mem::transmute::<usize, Print>(print)(out.as_mut_ptr(), data); // Throws
             }
             None => {}
         }
@@ -307,17 +407,13 @@ pub unsafe extern "C-unwind" fn printable_print_all(out: *mut Ostream, values: *
 /// a `Printable` whose value still exists.
 #[export_name = "_ZNK5realm4util9Printable3strB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const Printable) -> *mut u8 {
-    let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
-    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    // SAFETY: same contract.
     unsafe {
-        ostringstream_ctor(stream.ptr()); // Throws
-        stream.constructed(destroy_ostringstream);
-        let out = stream.ptr().add(L::StdOstringstream_ostream);
-        ios_of(out).imbue_classic(); // Throws
-        ios_of(out).set_exceptions(L::IosBase_failbit_badbit); // Throws
-        printable_print(this, out, 1); // Throws
-        ostringstream_str(ret, stream.ptr()); // Throws
-        release_ostringstream_buf(stream.ptr());
+        ostringstream_str_of(ret.cast(), |out| {
+            out.ios().imbue_classic(); // Throws
+            out.ios().set_exceptions(L::IosBase_failbit_badbit); // Throws
+            printable_print(this, out.as_mut_ptr(), 1); // Throws
+        });
     }
     ret
 }
@@ -372,16 +468,12 @@ pub unsafe extern "C-unwind" fn format(
     values: *const Printable,
     len: usize,
 ) -> *mut u8 {
-    let mut stream = CxxObj::<STRINGSTREAM_WORDS>::new();
-    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    // SAFETY: same contract.
     unsafe {
-        stringstream_ctor(stream.ptr()); // Throws
-        stream.constructed(destroy_stringstream);
-        let out = stream.ptr().add(L::StdStringstream_ostream);
-        ios_of(out).imbue_classic(); // Throws
-        format_to(out, fmt, values, len); // Throws
-        stringstream_str(ret, stream.ptr()); // Throws
-        release_stringstream_buf(stream.ptr());
+        stringstream_str_of(ret.cast(), |out| {
+            out.ios().imbue_classic(); // Throws
+            format_to(out.as_mut_ptr(), fmt, values, len); // Throws
+        });
     }
     ret
 }

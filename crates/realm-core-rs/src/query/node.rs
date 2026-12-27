@@ -66,7 +66,7 @@ pub unsafe extern "C-unwind" fn print_value_long(ret: *mut u8, v: i64) -> *mut u
 pub unsafe extern "C-unwind" fn print_value_decimal(ret: *mut u8, v: Decimal128) -> *mut u8 {
     stream_to_string(ret, |os| {
         let mut t = Str::new();
-        crate::decimal128::to_string(t.ptr(), (&raw const v).cast());
+        crate::decimal128::to_string(t.ptr(), &v);
         let g = StringGuard(t.ptr());
         ostream_insert(os, crate::serializer::s_ptr(t.ptr()), crate::serializer::s_len(t.ptr()) as isize);
         drop(g);

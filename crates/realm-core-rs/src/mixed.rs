@@ -211,18 +211,14 @@ unsafe fn set_decimal(out: *mut Mixed, v: Decimal128) {
     }
 }
 
-unsafe fn decimal_from_i64(v: i64) -> Decimal128 {
-    let mut d = Decimal128 { w: [0; 2] };
-    dec::ctor_i64(&mut d, v);
-    d
+fn decimal_from_i64(v: i64) -> Decimal128 {
+    Decimal128::from_i64(v)
 }
-unsafe fn decimal_from_double(v: f64, round: i32) -> Decimal128 {
-    let mut d = Decimal128 { w: [0; 2] };
-    dec::ctor_double(&mut d, v, round);
-    d
+fn decimal_from_double(v: f64, round: i32) -> Decimal128 {
+    Decimal128::from_f64(v, round == DIGITS7)
 }
 /// `Decimal128(float)`: `Decimal128(double(val), RoundTo::Digits7)`.
-unsafe fn decimal_from_float(v: f32) -> Decimal128 {
+fn decimal_from_float(v: f32) -> Decimal128 {
     decimal_from_double(v as f64, DIGITS7)
 }
 
@@ -309,21 +305,21 @@ pub unsafe extern "C" fn accumulate_numeric_to(this: *const Mixed, destination: 
     }
     match get_type(m) {
         T_INT => {
-            dec::add_assign(destination, decimal_from_i64(int_val(m)));
+            dec::add_assign(&mut *destination, decimal_from_i64(int_val(m)));
             true
         }
         T_DOUBLE => {
-            dec::add_assign(destination, decimal_from_double(double_val(m), DIGITS15));
+            dec::add_assign(&mut *destination, decimal_from_double(double_val(m), DIGITS15));
             true
         }
         T_FLOAT => {
-            dec::add_assign(destination, decimal_from_float(float_val(m)));
+            dec::add_assign(&mut *destination, decimal_from_float(float_val(m)));
             true
         }
         T_DECIMAL => {
             let v = decimal_val(m);
             if !dec::is_nan(&v) {
-                dec::add_assign(destination, v);
+                dec::add_assign(&mut *destination, v);
                 true
             } else {
                 false
@@ -592,9 +588,7 @@ pub unsafe extern "C" fn export_to_decimal(this: *const Mixed) -> Decimal128 {
         T_DOUBLE => decimal_from_double(double_val(m), DIGITS15),
         T_DECIMAL => decimal_val(m),
         _ => {
-            let mut d = Decimal128 { w: [0; 2] };
-            dec::ctor_default(&mut d);
-            d
+            Decimal128::new()
         }
     }
 }
@@ -887,8 +881,7 @@ pub unsafe extern "C" fn get_index_data(this: *const Mixed, buffer: *mut [u8; 16
         }
         T_DECIMAL => {
             let v = decimal_val(m);
-            let mut i: i64 = 0;
-            if dec::to_int(&v, &mut i) {
+            if let Some(i) = v.to_int() {
                 return index_int(buffer, i);
             }
             core::ptr::copy_nonoverlapping(val(m), b, 16);

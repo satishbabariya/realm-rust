@@ -204,22 +204,22 @@ macro_rules! cmp_prim {
 cmp_prim!(i64, f32, f64, bool);
 impl Cmp for crate::abi::decimal::Decimal128 {
     fn eq(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::eq(self, o) }
+        crate::decimal128::eq(self, o)
     }
     fn ne(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::ne(self, o) }
+        crate::decimal128::ne(self, o)
     }
     fn lt(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::lt(self, o) }
+        crate::decimal128::lt(self, o)
     }
     fn gt(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::gt(self, o) }
+        crate::decimal128::gt(self, o)
     }
     fn le(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::le(self, o) }
+        crate::decimal128::le(self, o)
     }
     fn ge(&self, o: &Self) -> bool {
-        unsafe { crate::decimal128::ge(self, o) }
+        crate::decimal128::ge(self, o)
     }
 }
 /// `ObjectId` (12 bytes) and `UUID` (16 bytes): `memcmp` order.

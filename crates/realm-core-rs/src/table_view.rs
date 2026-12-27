@@ -35,9 +35,6 @@ use crate::table_ref::{
 };
 use crate::cluster::cluster_node_get;
 use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
-use crate::decimal128::{
-    ctor_default_c1 as decimal_ctor, is_nan as decimal_is_nan, is_null as decimal_is_null,
-};
 use crate::obj::{
     get_t_double as obj_get_double, get_t_float as obj_get_float, get_t_int as obj_get_int,
     is_null as obj_is_null, is_valid as obj_is_valid,
@@ -1282,8 +1279,8 @@ fn mixed_timestamp(v: Timestamp) -> Mixed {
     let w: [u64; 2] = unsafe { core::mem::transmute(v) };
     Mixed::from_words([L::Mixed_TYPE_TIMESTAMP as u64, w[0], w[1]])
 }
-unsafe fn mixed_decimal(v: Dec) -> Mixed {
-    if decimal_is_null((&raw const v).cast()) {
+fn mixed_decimal(v: Dec) -> Mixed {
+    if v.is_null() {
         return mixed_null();
     }
     Mixed::from_words([(L::Mixed_TYPE_DECIMAL + 1) as u64, v.w[0], v.w[1]])
@@ -1299,18 +1296,17 @@ fn float_valid(v: f32) -> bool {
 fn double_valid(v: f64) -> bool {
     v.to_bits() != NULL_DOUBLE_BITS && !v.is_nan()
 }
-unsafe fn decimal_valid(v: &Dec) -> bool {
-    !decimal_is_null(core::ptr::from_ref(v).cast()) && !decimal_is_nan(core::ptr::from_ref(v).cast())
+fn decimal_valid(v: &Dec) -> bool {
+    !v.is_nan()
 }
-unsafe fn mixed_valid(v: &Mixed) -> bool {
+fn mixed_valid(v: &Mixed) -> bool {
     if mixed_type(v) == 0 {
         return false;
     }
     if mixed_type(v) != L::Mixed_TYPE_DECIMAL + 1 {
         return true;
     }
-    let d = Dec { w: v.w };
-    !decimal_is_nan((&raw const d).cast())
+    !Dec { w: v.w }.is_nan()
 }
 fn timestamp_lt(a: &Timestamp, b: &Timestamp) -> bool {
     if b.is_null {
@@ -1517,8 +1513,7 @@ unsafe fn aggregate_sum_avg(this: *const u8, col: i64, ty: i64, nullable_int: bo
             }
         }
         L::ColType_Decimal | L::ColType_Mixed => {
-            let mut acc = Dec { w: [0; 2] };
-            decimal_ctor((&raw mut acc).cast());
+            let mut acc = Dec::new();
             for_each_obj(this, col, true, |o, _| {
                 if ty == L::ColType_Decimal {
                     let v = obj_get_decimal(o.cast(), col);

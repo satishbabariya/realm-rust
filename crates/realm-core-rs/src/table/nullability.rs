@@ -222,9 +222,7 @@ unsafe fn default_value(to: LK) -> Val {
         LK::Float | LK::Double => Val::Raw(0),
         LK::String | LK::Binary => Val::M(Mixed { m_type: 1, _pad: 0, w: [b"\0".as_ptr() as u64, 0] }),
         LK::Decimal => {
-            let mut d = Decimal128 { w: [0, 0] };
-            crate::decimal128::ctor_int(&mut d, 0);
-            Val::M(Mixed { m_type: 1, _pad: 0, w: d.w })
+            Val::M(Mixed { m_type: 1, _pad: 0, w: Decimal128::from_int(0).w })
         }
         // Int, BoolNull (false), Timestamp(0, 0), ObjectId(), UUID()
         _ => Val::M(zero),
@@ -337,7 +335,7 @@ impl Valid for el::F64 {
 }
 impl Valid for el::Dec {
     fn valid(v: &Decimal128) -> bool {
-        unsafe { !crate::decimal128::is_null(v) && !crate::decimal128::is_nan(v) }
+        !v.is_nan()
     }
 }
 

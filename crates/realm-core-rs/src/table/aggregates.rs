@@ -266,7 +266,7 @@ aggregate_export!(aggregate_timestamp, "_ZNK5realm5Table9aggregateINS_9Timestamp
 
 /// `Decimal128()` into the state's `m_result` (Sum<Decimal128>/Sum<Mixed>).
 unsafe fn init_decimal_sum(st: &mut QueryState) {
-    crate::decimal128::ctor_default_c1(st.p().add(QS_STATE).cast());
+    st.p().add(QS_STATE).cast::<crate::abi::decimal::Decimal128>().write(crate::abi::decimal::Decimal128::new());
 }
 
 /// The Sum state's (`result`, `count`) for each element type.

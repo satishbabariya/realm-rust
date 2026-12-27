@@ -221,7 +221,7 @@ impl Elem for EDecimal {
             let dec: [u64; 2] = rd(v, 8);
             print_via_stringstream(ret, |os| {
                 let mut s = LocalString::new();
-                crate::decimal128::to_string(s.ptr(), dec.as_ptr().cast());
+                crate::decimal128::to_string(s.ptr(), &crate::abi::decimal::Decimal128 { w: dec });
                 let g = crate::query_engine::StringGuard(s.ptr());
                 ostream_insert(os, crate::serializer::s_ptr(s.ptr()), crate::serializer::s_len(s.ptr()) as isize);
                 drop(g);

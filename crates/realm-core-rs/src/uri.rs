@@ -24,560 +24,479 @@
 //! The REALM_ASSERT in `get_auth` is compiled out in this build; `parse`'s
 //! `REALM_ASSERT_RELEASE(m_value)` (status_with.hpp:100) is kept.
 
-#![allow(clashing_extern_declarations)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::mem::{offset_of, MaybeUninit};
 
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, CxxObj, PendingException, StdStringObj};
-use crate::global_key::{set_fill, set_flags_field, set_width};
-use crate::serializer::{s_append, s_len, s_move_assign, s_ptr, string_reserve};
-use crate::to_string::{
-    destroy_ostringstream, insert_char, ostream_insert, ostringstream_ctor, ostringstream_str,
-    release_ostringstream_buf, Ostream,
+use crate::cxx::{with_string, CxxObj, PendingException, StdStringObj};
+use crate::exceptions::{exception_from_status_c1, Exception};
+use crate::libstdcxx::StdString;
+use crate::status::Status;
+use crate::terminate::terminate;
+use crate::to_string::{format, ostringstream_str_of};
+use crate::types::{Printable, StringView};
+use crate::util_exception::{
+    throw_constructed_util_runtime_error, throw_util_invalid_argument, util_runtime_error_ctor_string,
 };
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::status::error_info_create;
-use crate::terminate::terminate as util_terminate;
-use crate::to_string::format as util_format;
-use crate::parser::driver::linkage::string_m_assign;
 
-const _: () = assert!(
-    L::Uri_SIZE == 160
-        && L::Uri_m_scheme == 0
-        && L::Uri_m_auth == 32
-        && L::Uri_m_path == 64
-        && L::Uri_m_query == 96
-        && L::Uri_m_frag == 128
-        && L::StdString_SIZE == 32
-        && L::StatusWithUri_SIZE == 176
-        && L::StatusWithUri_m_status == 0
-        && L::OptionalUri_payload == 0
-        && L::StringView_len_then_ptr
-        && L::Printable_SIZE == 24
-        && L::StatusErrorInfo_m_refs == 0
-);
+/// A C++ `Uri`. Each part has its delimiters, so that the whole is the parts in order.
+#[repr(C)]
+pub struct Uri {
+    scheme: StdString,
+    auth: StdString,
+    path: StdString,
+    query: StdString,
+    frag: StdString,
+}
 
-const FIELDS: [usize; 5] = [L::Uri_m_scheme, L::Uri_m_auth, L::Uri_m_path, L::Uri_m_query, L::Uri_m_frag];
-const SW_VALUE: usize = L::StatusWithUri_m_value + L::OptionalUri_payload;
-const SW_ENGAGED: usize = L::StatusWithUri_m_value + L::OptionalUri_engaged;
+/// A C++ `StatusWith<Uri>`: `value` is constructed if `engaged` is true.
+#[repr(C)]
+pub struct StatusWithUri {
+    status: Status,
+    value: MaybeUninit<Uri>,
+    engaged: bool,
+}
+
+const _: () = {
+    assert!(size_of::<Uri>() == L::Uri_SIZE);
+    assert!(offset_of!(Uri, scheme) == L::Uri_m_scheme);
+    assert!(offset_of!(Uri, auth) == L::Uri_m_auth);
+    assert!(offset_of!(Uri, path) == L::Uri_m_path);
+    assert!(offset_of!(Uri, query) == L::Uri_m_query);
+    assert!(offset_of!(Uri, frag) == L::Uri_m_frag);
+    assert!(size_of::<StatusWithUri>() == L::StatusWithUri_SIZE);
+    assert!(offset_of!(StatusWithUri, status) == L::StatusWithUri_m_status);
+    assert!(offset_of!(StatusWithUri, value) == L::StatusWithUri_m_value + L::OptionalUri_payload);
+    assert!(offset_of!(StatusWithUri, engaged) == L::StatusWithUri_m_value + L::OptionalUri_engaged);
+    assert!(L::StringView_len_then_ptr);
+};
 
 const STATUS_WITH_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/status_with.hpp\0");
 
-extern "C" {
-    fn isalnum(c: i32) -> i32;
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
+// SAFETY: `isalnum` has this signature, and any byte is a valid argument.
+unsafe extern "C" {
+    pub(crate) safe fn isalnum(c: i32) -> i32;
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNSolsEi"]
-    fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
+/// `std::find_first_of(b, e, set)`: the index of the first byte in `set`, or the length.
+fn find_first_of(s: &[u8], set: &[u8]) -> usize {
+    s.iter().position(|c| set.contains(c)).unwrap_or(s.len())
 }
 
-#[inline]
-unsafe fn field(uri: *const u8, off: usize) -> *mut u8 {
-    uri.add(off) as *mut u8
-}
-
-#[inline]
-unsafe fn bytes<'a>(s: *const u8) -> &'a [u8] {
-    core::slice::from_raw_parts(s_ptr(s), s_len(s))
-}
-
-/// `std::string()` in place.
-unsafe fn init_empty(s: *mut u8) {
-    let local = s.add(L::StdString_local_buf);
-    *(s.add(L::StdString_ptr) as *mut *mut u8) = local;
-    *(s.add(L::StdString_len) as *mut usize) = 0;
-    *local = 0;
-}
-
-/// `s.assign(first, last)` on an empty string: `_M_replace(0, 0, p, n)`.
-unsafe fn assign_into_empty(s: *mut u8, src: &[u8]) {
-    let n = src.len();
-    let p = if n <= L::StdString_local_capacity {
-        s_ptr(s)
-    } else {
-        let cap = if n < 2 * L::StdString_local_capacity { 2 * L::StdString_local_capacity } else { n };
-        let p = operator_new(cap + 1);
-        *(s.add(L::StdString_ptr) as *mut *mut u8) = p;
-        *(s.add(L::StdString_heap_capacity) as *mut usize) = cap;
-        p
+/// The scheme, authority, path, query and fragment of a URI.
+fn split(uri: &[u8]) -> [&[u8]; 5] {
+    let scheme_end = find_first_of(uri, b":/?#");
+    let has_scheme = uri.get(scheme_end) == Some(&b':');
+    let (scheme, rest) = uri.split_at(if has_scheme { scheme_end + 1 } else { 0 });
+    let auth_len = match rest.strip_prefix(b"//") {
+        Some(auth) => 2 + find_first_of(auth, b"/?#"),
+        None => 0,
     };
-    if n != 0 {
-        core::ptr::copy_nonoverlapping(src.as_ptr(), p, n);
-    }
-    *(s.add(L::StdString_len) as *mut usize) = n;
-    *p.add(n) = 0;
+    let (auth, rest) = rest.split_at(auth_len);
+    let (path, rest) = rest.split_at(find_first_of(rest, b"?#"));
+    let (query, frag) = rest.split_at(find_first_of(rest, b"#"));
+    [scheme, auth, path, query, frag]
 }
 
-/// `~Uri()`: the members in reverse order.
-unsafe fn uri_destroy(uri: *mut u8) {
-    for &off in FIELDS.iter().rev() {
-        std_string_dispose(uri.add(off));
+/// A `Uri` that is under construction, or local. The parts before `len` are destroyed with it.
+struct UriGuard {
+    uri: *mut Uri,
+    len: usize,
+}
+
+impl UriGuard {
+    /// Constructs the next part.
+    ///
+    /// # Safety
+    /// `uri` must be writable, with fewer than 5 parts so far, and must stay in place.
+    unsafe fn construct_part(&mut self, bytes: &[u8]) {
+        // SAFETY: same contract. A `Uri` is 5 strings.
+        unsafe { StdString::construct_from(self.uri.cast::<StdString>().add(self.len), bytes) }; // Throws
+        self.len += 1;
+    }
+
+    /// Leaves the `Uri` to its owner.
+    fn release(mut self) {
+        self.len = 0;
     }
 }
 
-/// Destroys the first `n` members of a `Uri` under construction if a
-/// constructor unwinds.
-struct PartialUri {
-    uri: *mut u8,
-    n: usize,
-}
-impl Drop for PartialUri {
+impl Drop for UriGuard {
     fn drop(&mut self) {
-        for &off in FIELDS[..self.n].iter().rev() {
-            unsafe { std_string_dispose(self.uri.add(off)) }
+        for i in (0..self.len).rev() {
+            // SAFETY: the guard owns these parts.
+            unsafe { StdString::destroy(self.uri.cast::<StdString>().add(i)) }
         }
     }
 }
 
-/// `std::find_first_of(b, e, set)`: the index of the first byte in `set`.
-fn find_first_of(s: &[u8], from: usize, set: &[u8]) -> usize {
-    let mut i = from;
-    while i < s.len() && !set.contains(&s[i]) {
-        i += 1;
+impl Uri {
+    /// `Uri(std::string_view)`.
+    ///
+    /// # Safety
+    /// `this` must be writable. The `Uri` must stay in place.
+    unsafe fn construct(this: *mut Uri, text: &[u8]) -> UriGuard {
+        let mut guard = UriGuard { uri: this, len: 0 };
+        // SAFETY: same contract.
+        unsafe {
+            for _ in 0..5 {
+                guard.construct_part(b"");
+            }
+            // The parts are assigned to, so a buffer has room for at least 30 bytes.
+            let [scheme, auth, path, query, frag] = split(text);
+            (*this).scheme.assign(scheme); // Throws
+            (*this).auth.assign(auth); // Throws
+            (*this).path.assign(path); // Throws
+            (*this).query.assign(query); // Throws
+            (*this).frag.assign(frag); // Throws
+        }
+        guard
     }
-    i
+
+    fn parts(&self) -> [&StdString; 5] {
+        [&self.scheme, &self.auth, &self.path, &self.query, &self.frag]
+    }
+
+    /// `~Uri()`.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    unsafe fn destroy(this: *mut Uri) {
+        drop(UriGuard { uri: this, len: 5 });
+    }
 }
 
-unsafe fn uri_construct(this: *mut u8, len: usize, data: *const u8) {
-    for &off in FIELDS.iter() {
-        init_empty(this.add(off));
-    }
-    let mut guard = PartialUri { uri: this, n: FIELDS.len() };
-    let s: &[u8] = if len == 0 { &[] } else { core::slice::from_raw_parts(data, len) };
-    let e = s.len();
-    let mut b = 0;
-
-    // Scheme
-    let p = find_first_of(s, b, b":/?#");
-    if p != e && s[p] == b':' {
-        assign_into_empty(field(this, L::Uri_m_scheme), &s[b..p + 1]);
-        b = p + 1;
-    }
-    // Authority
-    if e - b >= 2 && s[b] == b'/' && s[b + 1] == b'/' {
-        let p = find_first_of(s, b + 2, b"/?#");
-        assign_into_empty(field(this, L::Uri_m_auth), &s[b..p]);
-        b = p;
-    }
-    // Path
-    let p = find_first_of(s, b, b"?#");
-    assign_into_empty(field(this, L::Uri_m_path), &s[b..p]);
-    b = p;
-    // Query
-    let p = find_first_of(s, b, b"#");
-    assign_into_empty(field(this, L::Uri_m_query), &s[b..p]);
-    b = p;
-    // Fragment
-    assign_into_empty(field(this, L::Uri_m_frag), &s[b..e]);
-
-    guard.n = 0;
-}
-
-/// `Uri::Uri(std::string_view)`
+/// `Uri::Uri(std::string_view)`.
+///
+/// # Safety
+/// `this` must be writable, and `len` bytes readable at `data`.
 #[export_name = "_ZN5realm4util3UriC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn uri_c1(this: *mut u8, len: usize, data: *const u8) {
-    uri_construct(this, len, data)
+pub unsafe extern "C-unwind" fn uri_c1(this: *mut Uri, len: usize, data: *const u8) {
+    // SAFETY: same contract.
+    unsafe { Uri::construct(this, StringView { len, data }.as_bytes()) }.release(); // Throws
 }
 
+/// Base-object constructor: identical.
+///
+/// # Safety
+/// As for [`uri_c1`].
 #[export_name = "_ZN5realm4util3UriC2ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn uri_c2(this: *mut u8, len: usize, data: *const u8) {
-    uri_construct(this, len, data)
+pub unsafe extern "C-unwind" fn uri_c2(this: *mut Uri, len: usize, data: *const u8) {
+    // SAFETY: same contract.
+    unsafe { uri_c1(this, len, data) } // Throws
 }
 
-/// The callback of `Printable(const std::string_view&)`: `out << sv`.
-unsafe extern "C-unwind" fn print_string_view(out: *mut u8, sv: *const u8) {
-    let sv = sv as *const usize;
-    ostream_insert(out, *sv.add(1) as *const u8, *sv as isize);
-}
-
-/// `return {ErrorCodes::BadServerUrl, util::format(fmt, str)}` into `ret`:
-/// the formatted reason, the `Status(code, Reason&&)` copy of it
-/// (`std::string{std::string_view{reason}}`) moved into
-/// `ErrorInfo::create`, the copy's and then the reason's destruction.
-unsafe fn status_with_error(ret: *mut u8, fmt: &'static [u8], len: usize, data: *const u8) {
-    let sv: [usize; 2] = [len, data as usize];
-    let arg: [u64; 3] = [L::Printable_Type_Callback as u32 as u64, (&raw const sv) as u64, print_string_view as *const () as u64];
+/// `Status(ErrorCodes::BadServerUrl, util::format(fmt, uri))`.
+fn bad_url(fmt: &'static core::ffi::CStr, uri: &[u8]) -> Status {
     let mut reason = StdStringObj::new();
-    util_format(reason.ptr(), fmt.as_ptr(), arg.as_ptr().cast(), 1);
-    reason.constructed(std_string_dispose);
-    let mut copy = StdStringObj::new();
-    std_string_from_bytes(copy.ptr(), bytes(reason.ptr()));
-    copy.constructed(std_string_dispose);
-    error_info_create(ret.add(L::StatusWithUri_m_status) as *mut *mut u8, L::ErrorCodes_BadServerUrl, copy.ptr());
-    *ret.add(SW_ENGAGED) = 0;
-    copy.destroy();
+    // SAFETY: the guard has room for the string, which stays in place. The format uses one value.
+    unsafe {
+        reason.construct(|ret| {
+            format(ret, fmt.as_ptr().cast(), &Printable::bytes(uri), 1); // Throws
+        });
+    }
+    let status = Status::new(L::ErrorCodes_BadServerUrl, reason.string().as_bytes()); // Throws
     reason.destroy();
+    status
 }
 
-/// `static StatusWith<Uri> Uri::try_parse(std::string_view)`
+/// `static StatusWith<Uri> Uri::try_parse(std::string_view)`.
+///
+/// # Safety
+/// `ret` must be writable, and `len` bytes readable at `data`.
 #[export_name = "_ZN5realm4util3Uri9try_parseESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn uri_try_parse(ret: *mut u8, len: usize, data: *const u8) -> *mut u8 {
-    let mut uri = CxxObj::<{ L::Uri_SIZE / 8 }>::new();
-    uri_construct(uri.ptr(), len, data);
-    uri.constructed(uri_destroy);
-    if s_len(field(uri.ptr(), L::Uri_m_scheme)) == 0 {
-        status_with_error(ret, b"URL missing scheme: %1\0", len, data);
-    } else if s_len(field(uri.ptr(), L::Uri_m_auth)) == 0 {
-        status_with_error(ret, b"URL missing server: %1\0", len, data);
-    } else {
-        // `return uri;`: moved into the by-value parameter, then into
-        // `m_value`, with `m_status` OK.
-        *(ret.add(L::StatusWithUri_m_status) as *mut *mut u8) = core::ptr::null_mut();
-        for &off in FIELDS.iter() {
-            crate::serializer::s_move_construct(ret.add(SW_VALUE + off), uri.ptr().add(off));
+pub unsafe extern "C-unwind" fn uri_try_parse(
+    ret: *mut StatusWithUri,
+    len: usize,
+    data: *const u8,
+) -> *mut StatusWithUri {
+    let mut local = MaybeUninit::<Uri>::uninit();
+    // SAFETY: same contract. `local` stays in place, and is constructed when it is read.
+    unsafe {
+        let text = StringView { len, data }.as_bytes();
+        let guard = Uri::construct(local.as_mut_ptr(), text); // Throws
+        let uri = local.assume_init_mut();
+        let status = if uri.scheme.as_bytes().is_empty() {
+            bad_url(c"URL missing scheme: %1", text) // Throws
+        } else if uri.auth.as_bytes().is_empty() {
+            bad_url(c"URL missing server: %1", text) // Throws
+        } else {
+            Status::OK
+        };
+        let ok = status.is_ok();
+        (&raw mut (*ret).status).write(status);
+        (&raw mut (*ret).engaged).write(ok);
+        if ok {
+            let value = (&raw mut (*ret).value).cast::<StdString>();
+            for i in 0..5 {
+                StdString::move_construct(value.add(i), (&raw mut *uri).cast::<StdString>().add(i));
+            }
         }
-        *ret.add(SW_ENGAGED) = 1;
+        drop(guard);
     }
-    uri.destroy();
     ret
 }
 
-/// `bind_ptr<ErrorInfo>` release: `unbind_ptr()`, deleting the info with
-/// its reason when the count drops to zero.
-unsafe fn status_release(slot: *mut *mut u8) {
-    let info = *slot;
-    if !info.is_null() && (*(info.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_sub(1, Ordering::AcqRel) == 1 {
-        std_string_dispose(info.add(L::StatusErrorInfo_m_reason));
-        operator_delete(info, L::StatusErrorInfo_SIZE);
-    }
-}
-
-/// `~StatusWith<Uri>()`: the optional value, then the status.
-unsafe fn status_with_destroy(sw: *mut u8) {
-    if *sw.add(SW_ENGAGED) != 0 {
-        uri_destroy(sw.add(SW_VALUE));
-    }
-    status_release(sw.add(L::StatusWithUri_m_status) as *mut *mut u8);
-}
-
-/// `Uri(const Uri&)`: each member copied with exact capacity.
-unsafe fn uri_copy_construct(dst: *mut u8, src: *const u8) {
-    let mut guard = PartialUri { uri: dst, n: 0 };
-    for &off in FIELDS.iter() {
-        std_string_from_bytes(dst.add(off), bytes(src.add(off)));
-        guard.n += 1;
-    }
-    guard.n = 0;
-}
-
-/// `static Uri Uri::parse(std::string_view)`
+/// `static Uri Uri::parse(std::string_view)`.
+///
+/// # Safety
+/// `ret` must be writable, and `len` bytes readable at `data`.
 #[export_name = "_ZN5realm4util3Uri5parseESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn uri_parse(ret: *mut u8, len: usize, data: *const u8) -> *mut u8 {
-    let mut sw = CxxObj::<{ L::StatusWithUri_SIZE / 8 }>::new();
-    uri_try_parse(sw.ptr(), len, data);
-    sw.constructed(status_with_destroy);
-    let info = *(sw.ptr().add(L::StatusWithUri_m_status) as *const *mut u8);
-    if !info.is_null() {
-        // throw Exception(status.get_status()): the by-value Status is a
-        // copy (one more reference), moved into the exception.
-        use crate::exceptions::Exception;
-        let pe = PendingException::new(L::Exception_SIZE);
-        (*(info.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_add(1, Ordering::Relaxed);
-        let mut arg = info;
-        crate::exceptions::exception_from_status_c1(pe.ptr(), &mut arg);
-        pe.throw(Exception::TI.as_ptr().cast(), Exception::d1)
+pub unsafe extern "C-unwind" fn uri_parse(ret: *mut Uri, len: usize, data: *const u8) -> *mut Uri {
+    let mut parsed = CxxObj::<{ size_of::<StatusWithUri>() / 8 }>::new();
+    // SAFETY: same contract. The guard has room for the object, which stays in place.
+    unsafe {
+        uri_try_parse(parsed.ptr().cast(), len, data); // Throws
+        parsed.constructed(|parsed| core::ptr::drop_in_place(parsed.cast::<StatusWithUri>()));
+        let result = &*parsed.ptr().cast::<StatusWithUri>();
+        if !result.status.is_ok() {
+            throw_status(&result.status);
+        }
+        if !result.engaged {
+            terminate(c"Assertion failed: m_value".as_ptr().cast(), STATUS_WITH_HPP.as_ptr(), 100, &mut [0; 2]);
+        }
+        let mut copy = UriGuard { uri: ret, len: 0 };
+        for part in result.value.assume_init_ref().parts() {
+            copy.construct_part(part.as_bytes()); // Throws
+        }
+        copy.release();
+        parsed.destroy();
     }
-    if *sw.ptr().add(SW_ENGAGED) == 0 {
-        let mut values = [0usize; 2];
-        util_terminate(
-            b"Assertion failed: m_value\0".as_ptr(),
-            STATUS_WITH_HPP.as_ptr(),
-            100,
-            &mut values,
-        );
-    }
-    uri_copy_construct(ret, sw.ptr().add(SW_VALUE));
-    sw.destroy();
     ret
 }
 
-/// `void Uri::set_scheme(const std::string&)`
-#[export_name = "_ZN5realm4util3Uri10set_schemeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_set_scheme(this: *mut u8, val: *const u8) {
-    let v = bytes(val);
-    if !v.is_empty() {
-        if v[v.len() - 1] != b':' {
-            crate::util_exception::throw_util_invalid_argument(c"URI scheme part must have a trailing ':'");
+impl Drop for StatusWithUri {
+    /// `~StatusWith<Uri>()`: the value, then the status.
+    fn drop(&mut self) {
+        if self.engaged {
+            // SAFETY: the value is constructed.
+            unsafe { Uri::destroy(self.value.as_mut_ptr()) }
         }
-        // val.substr(0, val.size() - 1).find_first_of(":/?#")
-        let mut sub = StdStringObj::new();
-        std_string_from_bytes(sub.ptr(), &v[..v.len() - 1]);
-        sub.constructed(std_string_dispose);
-        let sb = bytes(sub.ptr());
-        let found = find_first_of(sb, 0, b":/?#") != sb.len();
-        sub.destroy();
-        if found {
-            crate::util_exception::throw_util_invalid_argument(
+    }
+}
+
+/// `throw Exception(status);`
+#[cold]
+fn throw_status(status: &Status) -> ! {
+    // SAFETY: the storage has the size of the exception that is built in it, and the typeinfo
+    // and destructor are those of its class. The constructor moves the copy of the status.
+    unsafe {
+        let e = PendingException::new(L::Exception_SIZE);
+        exception_from_status_c1(e.ptr(), status.clone().as_mut_ptr());
+        e.throw(Exception::TI.as_ptr().cast(), Exception::d1)
+    }
+}
+
+/// `void Uri::set_scheme(const std::string&)`.
+#[export_name = "_ZN5realm4util3Uri10set_schemeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
+pub extern "C-unwind" fn uri_set_scheme(this: &mut Uri, val: &StdString) {
+    if let Some((last, name)) = val.as_bytes().split_last() {
+        if *last != b':' {
+            throw_util_invalid_argument(c"URI scheme part must have a trailing ':'");
+        }
+        // The C++ searches in a `substr`, which can allocate.
+        let bad = with_string(name, |name| find_first_of(name.as_bytes(), b":/?#") != name.as_bytes().len()); // Throws
+        if bad {
+            throw_util_invalid_argument(
                 c"URI scheme part must not contain '/', '?' or '#', nor may it contain more than one ':'",
             );
         }
     }
-    string_m_assign(field(this, L::Uri_m_scheme), val);
+    this.scheme.copy_assign(val); // Throws
 }
 
-/// `void Uri::set_auth(const std::string&)`
+/// `void Uri::set_auth(const std::string&)`.
 #[export_name = "_ZN5realm4util3Uri8set_authERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_set_auth(this: *mut u8, val: *const u8) {
-    let v = bytes(val);
-    if !v.is_empty() {
-        if v.len() < 2 || v[0] != b'/' || v[1] != b'/' {
-            crate::util_exception::throw_util_invalid_argument(c"URI authority part must have '//' as a prefix");
-        }
-        if find_first_of(v, 2, b"/?#") != v.len() {
-            crate::util_exception::throw_util_invalid_argument(
+pub extern "C-unwind" fn uri_set_auth(this: &mut Uri, val: &StdString) {
+    if !val.as_bytes().is_empty() {
+        let Some(auth) = val.as_bytes().strip_prefix(b"//") else {
+            throw_util_invalid_argument(c"URI authority part must have '//' as a prefix");
+        };
+        if find_first_of(auth, b"/?#") != auth.len() {
+            throw_util_invalid_argument(
                 c"URI authority part must not contain '?' or '#', nor may it contain '/' beyond the two in the prefix",
             );
         }
     }
-    string_m_assign(field(this, L::Uri_m_auth), val);
+    this.auth.copy_assign(val); // Throws
 }
 
-/// `void Uri::set_path(const std::string&)`
+/// `void Uri::set_path(const std::string&)`.
 #[export_name = "_ZN5realm4util3Uri8set_pathERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_set_path(this: *mut u8, val: *const u8) {
-    let v = bytes(val);
-    if find_first_of(v, 0, b"?#") != v.len() {
-        crate::util_exception::throw_util_invalid_argument(c"URI path part must not contain '?' or '#'");
+pub extern "C-unwind" fn uri_set_path(this: &mut Uri, val: &StdString) {
+    let path = val.as_bytes();
+    if find_first_of(path, b"?#") != path.len() {
+        throw_util_invalid_argument(c"URI path part must not contain '?' or '#'");
     }
-    string_m_assign(field(this, L::Uri_m_path), val);
+    this.path.copy_assign(val); // Throws
 }
 
-/// `void Uri::set_query(const std::string&)`
+/// `void Uri::set_query(const std::string&)`.
 #[export_name = "_ZN5realm4util3Uri9set_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_set_query(this: *mut u8, val: *const u8) {
-    let v = bytes(val);
-    if !v.is_empty() {
-        if v[0] != b'?' {
-            crate::util_exception::throw_util_invalid_argument(c"URI query string must have a leading '?'");
-        }
-        if find_first_of(v, 1, b"#") != v.len() {
-            crate::util_exception::throw_util_invalid_argument(c"URI query string must not contain '#'");
+pub extern "C-unwind" fn uri_set_query(this: &mut Uri, val: &StdString) {
+    if !val.as_bytes().is_empty() {
+        let Some(query) = val.as_bytes().strip_prefix(b"?") else {
+            throw_util_invalid_argument(c"URI query string must have a leading '?'");
+        };
+        if query.contains(&b'#') {
+            throw_util_invalid_argument(c"URI query string must not contain '#'");
         }
     }
-    string_m_assign(field(this, L::Uri_m_query), val);
+    this.query.copy_assign(val); // Throws
 }
 
-/// `void Uri::set_frag(const std::string&)`
+/// `void Uri::set_frag(const std::string&)`.
 #[export_name = "_ZN5realm4util3Uri8set_fragERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_set_frag(this: *mut u8, val: *const u8) {
-    let v = bytes(val);
-    if !v.is_empty() && v[0] != b'#' {
-        crate::util_exception::throw_util_invalid_argument(c"Fragment identifier must have a leading '#'");
+pub extern "C-unwind" fn uri_set_frag(this: &mut Uri, val: &StdString) {
+    if val.as_bytes().first().is_some_and(|c| *c != b'#') {
+        throw_util_invalid_argument(c"Fragment identifier must have a leading '#'");
     }
-    string_m_assign(field(this, L::Uri_m_frag), val);
+    this.frag.copy_assign(val); // Throws
 }
 
-/// `s.clear()`
-unsafe fn clear(s: *mut u8) {
-    *(s.add(L::StdString_len) as *mut usize) = 0;
-    *s_ptr(s) = 0;
-}
-
-/// `void Uri::canonicalize()`
+/// `void Uri::canonicalize()`: clears the parts that are only delimiters.
 #[export_name = "_ZN5realm4util3Uri12canonicalizeEv"]
-pub unsafe extern "C" fn uri_canonicalize(this: *mut u8) {
-    let len = |off| s_len(field(this, off));
-    if len(L::Uri_m_scheme) == 1 {
-        clear(field(this, L::Uri_m_scheme));
+pub extern "C" fn uri_canonicalize(this: &mut Uri) {
+    let clear_if = |part: &mut StdString, len: usize| {
+        if part.as_bytes().len() == len {
+            part.clear();
+        }
+    };
+    clear_if(&mut this.scheme, 1);
+    clear_if(&mut this.auth, 2);
+    if this.path.as_bytes().is_empty() && !(this.scheme.as_bytes().is_empty() && this.auth.as_bytes().is_empty()) {
+        this.path.push(b'/');
     }
-    if len(L::Uri_m_auth) == 2 {
-        clear(field(this, L::Uri_m_auth));
-    }
-    if len(L::Uri_m_path) == 0 && (len(L::Uri_m_scheme) != 0 || len(L::Uri_m_auth) != 0) {
-        // m_path = '/': assign(1, '/') into an empty string, which always
-        // has room for one byte.
-        let p = field(this, L::Uri_m_path);
-        *s_ptr(p) = b'/';
-        *(p.add(L::StdString_len) as *mut usize) = 1;
-        *s_ptr(p).add(1) = 0;
-    }
-    if len(L::Uri_m_query) == 1 {
-        clear(field(this, L::Uri_m_query));
-    }
-    if len(L::Uri_m_frag) == 1 {
-        clear(field(this, L::Uri_m_frag));
-    }
+    clear_if(&mut this.query, 1);
+    clear_if(&mut this.frag, 1);
 }
 
-/// `bool Uri::get_auth(std::string& userinfo, std::string& host,
-/// std::string& port) const`
+/// `bool Uri::get_auth(std::string& userinfo, std::string& host, std::string& port) const`.
+///
+/// Panics if the authority does not have its `//`, which the C++ asserts.
 #[export_name = "_ZNK5realm4util3Uri8get_authERNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_S8_"]
-pub unsafe extern "C-unwind" fn uri_get_auth(this: *const u8, userinfo: *mut u8, host: *mut u8, port: *mut u8) -> bool {
-    let auth = field(this, L::Uri_m_auth);
-    if s_len(auth) == 0 {
+pub extern "C-unwind" fn uri_get_auth(
+    this: &Uri,
+    userinfo: &mut StdString,
+    host: &mut StdString,
+    port: &mut StdString,
+) -> bool {
+    if this.auth.as_bytes().is_empty() {
         return false;
     }
-    let mut userinfo_2 = StdStringObj::new();
-    init_empty(userinfo_2.ptr());
-    userinfo_2.constructed(std_string_dispose);
-    let mut host_2 = StdStringObj::new();
-    init_empty(host_2.ptr());
-    host_2.constructed(std_string_dispose);
-    let mut port_2 = StdStringObj::new();
-    init_empty(port_2.ptr());
-    port_2.constructed(std_string_dispose);
-
-    // `dst = m_auth.substr(pos, n)`: an exact copy, move-assigned.
-    let assign_substr = |dst: *mut u8, pos: usize, n: usize| {
-        let a = bytes(auth);
-        let end = pos + core::cmp::min(n, a.len() - pos);
-        let mut tmp = StdStringObj::new();
-        std_string_from_bytes(tmp.ptr(), &a[pos..end]);
-        tmp.constructed(std_string_dispose);
-        s_move_assign(dst, tmp.ptr());
-        tmp.destroy();
-    };
-
-    let size = s_len(auth);
-    let mut i = 2usize;
-    let a = bytes(auth);
-    if let Some(j) = a[i..].iter().position(|&c| c == b'@').map(|j| j + i) {
-        assign_substr(userinfo_2.ptr(), i, j - i);
-        i = j + 1;
-    }
-    // m_auth.substr(i).rfind(':')
-    let k = {
-        let mut tmp = StdStringObj::new();
-        std_string_from_bytes(tmp.ptr(), &a[i..]);
-        tmp.constructed(std_string_dispose);
-        let r = bytes(tmp.ptr()).iter().rposition(|&c| c == b':');
-        tmp.destroy();
-        r
-    };
-    let k = match k {
-        None => size,
-        Some(k) => {
-            let k = i + k;
-            assign_substr(port_2.ptr(), k + 1, usize::MAX);
-            k
-        }
-    };
-    assign_substr(host_2.ptr(), i, k - i);
-
-    s_move_assign(userinfo, userinfo_2.ptr());
-    s_move_assign(host, host_2.ptr());
-    s_move_assign(port, port_2.ptr());
-    port_2.destroy();
-    host_2.destroy();
-    userinfo_2.destroy();
+    let auth = &this.auth.as_bytes()[2..];
+    let assign_copy = |dst: &mut StdString, part: &[u8]| with_string(part, |copy| dst.move_assign(copy)); // Throws
+    with_string(b"", |userinfo_2| {
+        with_string(b"", |host_2| {
+            with_string(b"", |port_2| {
+                let mut rest = auth;
+                if let Some(at) = auth.iter().position(|&c| c == b'@') {
+                    assign_copy(userinfo_2, &auth[..at]);
+                    rest = &auth[at + 1..];
+                }
+                // The C++ searches in a `substr`, which can allocate.
+                let colon = with_string(rest, |rest| rest.as_bytes().iter().rposition(|&c| c == b':'));
+                if let Some(colon) = colon {
+                    assign_copy(port_2, &rest[colon + 1..]);
+                    rest = &rest[..colon];
+                }
+                assign_copy(host_2, rest);
+                userinfo.move_assign(userinfo_2);
+                host.move_assign(host_2);
+                port.move_assign(port_2);
+            });
+        });
+    });
     true
 }
 
 /// `is_unreserved` (unnamed namespace)
-unsafe fn is_unreserved(ch: u8) -> bool {
-    isalnum(ch as i32) != 0 || ch == b'-' || ch == b'.' || ch == b'_' || ch == b'~'
+fn is_unreserved(ch: u8) -> bool {
+    isalnum(ch.into()) != 0 || b"-._~".contains(&ch)
 }
 
-fn decode_char(ch: u8) -> i32 {
+fn decode_char(ch: u8) -> Option<u8> {
     match ch {
-        b'0'..=b'9' => (ch - b'0') as i32,
-        b'A'..=b'F' => 10 + (ch - b'A') as i32,
-        b'a'..=b'f' => 10 + (ch - b'a') as i32,
-        _ => -1,
+        b'0'..=b'9' => Some(ch - b'0'),
+        b'A'..=b'F' => Some(10 + (ch - b'A')),
+        b'a'..=b'f' => Some(10 + (ch - b'a')),
+        _ => None,
     }
 }
 
-fn decode_pair_of_char(ch_1: u8, ch_2: u8) -> i32 {
-    let r1 = decode_char(ch_1);
-    if r1 == -1 {
-        return -1;
-    }
-    let r2 = decode_char(ch_2);
-    if r2 == -1 {
-        return -1;
-    }
-    r1 * 16 + r2
-}
-
-type OstringstreamObj = CxxObj<{ L::StdOstringstream_SIZE / 8 }>;
-
-/// `std::ostringstream os;`
-unsafe fn new_ostringstream(os: &mut OstringstreamObj) -> *mut u8 {
-    ostringstream_ctor(os.ptr());
-    os.constructed(destroy_ostringstream);
-    os.ptr()
-}
-
-/// `return os.str();` and the inlined destructor of `os`.
-unsafe fn finish_ostringstream(ret: *mut u8, os: &mut OstringstreamObj) {
-    ostringstream_str(ret, os.ptr());
-    release_ostringstream_buf(os.ptr());
-    os.destroy();
-}
-
-/// `std::string util::uri_percent_encode(const std::string&)`
+/// `std::string util::uri_percent_encode(const std::string&)`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm4util18uri_percent_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_percent_encode(ret: *mut u8, unescaped: *const u8) -> *mut u8 {
-    let mut escaped = OstringstreamObj::new();
-    let os = new_ostringstream(&mut escaped);
-    set_fill(os, b'0');
-    set_flags_field(os, L::IosFmt_basefield, L::IosFmt_hex);
-    let mut i = 0;
-    while i < s_len(unescaped) {
-        let ch = *s_ptr(unescaped).add(i);
-        if is_unreserved(ch) {
-            insert_char(os, ch);
-        } else {
-            set_flags_field(os, 0, L::IosFmt_uppercase);
-            insert_char(os, b'%');
-            set_width(os, 2);
-            ostream_insert_int(os, ch as i32);
-            set_flags_field(os, L::IosFmt_uppercase, 0);
-        }
-        i += 1;
+pub unsafe extern "C-unwind" fn uri_percent_encode(ret: *mut StdString, unescaped: &StdString) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe {
+        ostringstream_str_of(ret, |out| {
+            out.ios().set_fill(b'0'); // Throws
+            out.ios().set_flags(L::IosFmt_basefield, L::IosFmt_hex);
+            for &ch in unescaped.as_bytes() {
+                if is_unreserved(ch) {
+                    out.put(ch); // Throws
+                } else {
+                    out.ios().set_flags(0, L::IosFmt_uppercase);
+                    out.put(b'%'); // Throws
+                    out.ios().set_width(2);
+                    out.int(ch.into()); // Throws
+                    out.ios().set_flags(L::IosFmt_uppercase, 0);
+                }
+            }
+        });
     }
-    finish_ostringstream(ret, &mut escaped);
     ret
 }
 
-/// `throw util::runtime_error("Invalid character in escaped string: " +
-/// escaped)`
+/// `throw util::runtime_error("Invalid character in escaped string: " + escaped)`
 #[cold]
-unsafe fn throw_invalid_escape(escaped: *const u8) -> ! {
+fn throw_invalid_escape(escaped: &[u8]) -> ! {
     const PREFIX: &[u8] = b"Invalid character in escaped string: ";
-    let pe = PendingException::new(L::UtilRuntimeError_SIZE);
-    let mut tmp = StdStringObj::new();
-    init_empty(tmp.ptr());
-    tmp.constructed(std_string_dispose);
-    string_reserve(tmp.ptr(), PREFIX.len() + s_len(escaped));
-    s_append(tmp.ptr(), PREFIX);
-    s_append(tmp.ptr(), bytes(escaped));
-    crate::util_exception::util_runtime_error_ctor_string(pe.ptr(), tmp.ptr());
-    tmp.destroy();
-    crate::util_exception::throw_constructed_util_runtime_error(pe)
+    // SAFETY: the storage has the size of the exception, which is constructed when it is thrown.
+    unsafe {
+        let e = PendingException::new(L::UtilRuntimeError_SIZE);
+        with_string(b"", |what| {
+            what.reserve(PREFIX.len() + escaped.len()); // Throws
+            what.append(PREFIX);
+            what.append(escaped);
+            util_runtime_error_ctor_string(e.ptr(), (&raw const *what).cast()); // Throws
+        });
+        throw_constructed_util_runtime_error(e)
+    }
 }
 
-/// `std::string util::uri_percent_decode(const std::string&)`
+/// `std::string util::uri_percent_decode(const std::string&)`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm4util18uri_percent_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn uri_percent_decode(ret: *mut u8, escaped: *const u8) -> *mut u8 {
-    let mut unescaped = OstringstreamObj::new();
-    let os = new_ostringstream(&mut unescaped);
-    let mut pos = 0usize;
-    while pos < s_len(escaped) {
-        let p = s_ptr(escaped);
-        let ch = *p.add(pos);
-        if ch == b'%' {
-            if pos + 2 >= s_len(escaped) {
-                throw_invalid_escape(escaped);
+pub unsafe extern "C-unwind" fn uri_percent_decode(ret: *mut StdString, escaped: &StdString) -> *mut StdString {
+    let escaped = escaped.as_bytes();
+    // SAFETY: same contract.
+    unsafe {
+        ostringstream_str_of(ret, |out| {
+            let mut rest = escaped;
+            while let Some((&ch, tail)) = rest.split_first() {
+                if ch == b'%' {
+                    let [high, low, tail @ ..] = tail else { throw_invalid_escape(escaped) };
+                    let (Some(high), Some(low)) = (decode_char(*high), decode_char(*low)) else {
+                        throw_invalid_escape(escaped)
+                    };
+                    out.put(high * 16 + low); // Throws
+                    rest = tail;
+                } else if is_unreserved(ch) {
+                    out.put(ch); // Throws
+                    rest = tail;
+                } else {
+                    throw_invalid_escape(escaped);
+                }
             }
-            let result = decode_pair_of_char(*p.add(pos + 1), *p.add(pos + 2));
-            if result == -1 {
-                throw_invalid_escape(escaped);
-            }
-            insert_char(os, result as u8);
-            pos += 3;
-        } else if is_unreserved(ch) {
-            insert_char(os, ch);
-            pos += 1;
-        } else {
-            throw_invalid_escape(escaped);
-        }
+        });
     }
-    finish_ostringstream(ret, &mut unescaped);
     ret
 }
-

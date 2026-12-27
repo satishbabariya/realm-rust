@@ -573,7 +573,7 @@ pub unsafe extern "C-unwind" fn remove_search_index(t: *mut u8, col_key: i64) {
 /// `bool Table::is_enumerated(ColKey) const noexcept`
 #[export_name = "_ZNK5realm5Table13is_enumeratedENS_6ColKeyE"]
 pub unsafe extern "C" fn is_enumerated(t: *const u8, col_key: i64) -> bool {
-    crate::spec::is_string_enum_type(t.add(SPEC), colkey2spec_ndx(t, col_key))
+    crate::spec::is_string_enum_type(crate::spec::spec_of(t), colkey2spec_ndx(t, col_key))
 }
 
 /// `IndexType Table::search_index_type(ColKey) const noexcept`

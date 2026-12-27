@@ -11,7 +11,7 @@ use crate::abi::array::{create_static, destroy_deep_ref, StackArray};
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::{tree_init_from_parent, tree_traverse, tree_update_from_parent};
 use crate::db::{p_bytes, p_callback, Printable};
-use crate::spec::spec_init_ref;
+use crate::spec::{spec_init_ref, spec_of_mut};
 
 
 // Allocator layout and vtable slots.
@@ -104,7 +104,7 @@ pub unsafe extern "C" fn detach(t: *mut u8, cookie: u32) {
 /// `void Table::fully_detach() noexcept`
 #[export_name = "_ZN5realm5Table12fully_detachEv"]
 pub unsafe extern "C" fn fully_detach(t: *mut u8) {
-    crate::spec::spec_detach(t.add(SPEC));
+    crate::spec::spec_detach(spec_of_mut(t));
     arr(t, TOP).detach();
     arr(t, INDEX_REFS).detach();
     arr(t, OPPOSITE_TABLE).detach();
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn fully_detach(t: *mut u8) {
 
 /// `Spec::init_from_parent()`
 unsafe fn spec_init_from_parent(t: *mut u8) {
-    spec_init_ref(t.add(SPEC), arr(t, SPEC_TOP).get_ref_from_parent());
+    spec_init_ref(spec_of_mut(t), arr(t, SPEC_TOP).get_ref_from_parent());
 }
 
 /// `static ref_type Table::create_empty_table(Allocator&, TableKey)`
@@ -310,7 +310,7 @@ pub unsafe extern "C" fn is_cross_table_link_target(t: *const u8) -> bool {
 /// `void Table::migrate_col_keys()`
 #[export_name = "_ZN5realm5Table16migrate_col_keysEv"]
 pub unsafe extern "C-unwind" fn migrate_col_keys(t: *mut u8) {
-    if crate::spec::migrate_column_keys(t.add(SPEC)) {
+    if crate::spec::migrate_column_keys(spec_of_mut(t)) {
         super::columns::build_column_mapping(t);
     }
     const COL_TYPE_LINK_LIST: i32 = 13;

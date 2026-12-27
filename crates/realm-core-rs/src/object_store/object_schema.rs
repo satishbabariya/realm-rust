@@ -411,7 +411,7 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
     let mut pos = 0usize;
     while pos != end {
         let col_key = if pos < table_get_column_count(const_table_ref_arrow(keys)) {
-            spec_get_key(const_table_ref_arrow(keys).add(L::Table_m_spec), pos)
+            spec_get_key(crate::spec::spec_of(const_table_ref_arrow(keys)), pos)
         } else {
             NULL_COL_KEY
         };

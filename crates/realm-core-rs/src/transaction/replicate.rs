@@ -269,7 +269,7 @@ unsafe fn for_each_column_key(table: *mut u8, mut f: impl FnMut(i64)) {
         let t = const_table_ref_arrow((&raw const tr).cast());
         let col = if pos < *fld::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) {
             let t = const_table_ref_arrow((&raw const tr).cast());
-            spec_get_key(t.add(L::Table_m_spec), pos)
+            spec_get_key(crate::spec::spec_of(t), pos)
         } else {
             COL_NULL
         };
