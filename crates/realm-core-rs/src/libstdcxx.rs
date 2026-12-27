@@ -700,6 +700,11 @@ impl<T> CxxBox<T> {
             CxxBox(ManuallyDrop::new(block).0.cast())
         }
     }
+
+    /// The object, for a caller that deletes it.
+    pub(crate) fn into_raw(self) -> *mut T {
+        ManuallyDrop::new(self).0.as_ptr()
+    }
 }
 
 impl<T: Movable> CxxBox<T> {
