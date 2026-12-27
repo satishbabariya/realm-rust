@@ -4,19 +4,14 @@
 
 use super::*;
 use crate::db::SharedPtr;
-use crate::link_translator as lt;
+use crate::bpt::export;
+use crate::collection_parent::collection_parent_d2;
+use crate::collection_parent::elem::MixE;
+use crate::collection_parent::set_t::Set;
 use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use crate::lst::mixed::LstMixed;
-
-pub(crate) const SET_MIXED_SIZE: usize = 0xc0;
-const LNKLST_SIZE: usize = L::LnkLst_SIZE;
-const LNKSET_SIZE: usize = L::LnkSet_SIZE;
-const _: () = assert!(LNKLST_SIZE == 0xe8 && LNKSET_SIZE == 0xf0);
-
-// Set<T>
-const SET_COL: usize = 0x90;
-const _: () = assert!(L::LnkSet_m_set == 0x30);
+use crate::set::lnk_set::{self, LnkSet};
 
 /// CollectionBase vtable slots.
 pub(crate) const VS_D0: usize = 0x08;
@@ -88,62 +83,12 @@ unsafe fn as_lst_mixed(p: *const u8) -> *mut u8 {
     dynamic_cast(p, &raw const TI_COLLECTION_BASE, &raw const TI_LST_MIXED, 0)
 }
 
-// ---------------------------------------------------------------------------
-// Stack-built collections
-// ---------------------------------------------------------------------------
-
-/// A `Set<T>` on the stack (`~Set()`: own vptrs, `~CollectionBaseImpl<SetBase>`).
-pub(crate) struct SetBuf {
-    buf: [u64; SET_MIXED_SIZE / 8],
-    vt: *const [*const u8; 0],
-    pub(crate) armed: bool,
-}
-impl SetBuf {
-    pub(crate) fn new(vt: *const [*const u8; 0]) -> Self {
-        SetBuf { buf: [0; SET_MIXED_SIZE / 8], vt, armed: false }
+export!("_ZN5realm3SetINS_5MixedEEC1ENS_6ColKeyEm",
+    unsafe fn(this: *mut Set<MixE>, col: i64, _level: usize) {
+        // SAFETY: C++ passes the memory for the set, which stays in place.
+        unsafe { Set::construct(this, col) } // Throws
     }
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for SetBuf {
-    fn drop(&mut self) {
-        if self.armed {
-            unsafe {
-                let p = self.ptr();
-                let vt = self.vt.cast::<u8>();
-                *fld::<*const u8>(p, 0) = vt.add(0x10);
-                *fld::<*const u8>(p, 0x10) = vt.add(0x168);
-                lt::cbi_set_d2(p);
-            }
-        }
-    }
-}
-
-/// `Set<Mixed>::Set(ColKey col_key, size_t)`
-#[export_name = "_ZN5realm3SetINS_5MixedEEC1ENS_6ColKeyEm"]
-pub unsafe extern "C-unwind" fn set_mixed_c1(this: *mut u8, col: i64, _level: usize) {
-    core::ptr::write_bytes(this, 0, SET_MIXED_SIZE);
-    lt::set_init_at(this, &raw const lt::SET_MIXED_VTABLE, col);
-    let g = Guard(Some(|| lt::cbi_set_d2(this)));
-    if !col_has(col, ATTR_SET) {
-        lt::throw_property_not_a_set();
-    }
-    // check_column_type<Mixed>(col)
-    if col != COL_NULL && col_type(col) != CT_MIXED {
-        throw_invalid_column_key();
-    }
-    g.disarm();
-}
-
-/// `throw InvalidColumnKey()` ("Invalid column key").
-pub(crate) unsafe fn throw_invalid_column_key() -> ! {
-    let e = PendingException::new(L::InvalidArgument_SIZE);
-    let msg = b"Invalid column key";
-    lt::invalid_argument_c1(e.ptr(), crate::error_codes::code::InvalidProperty, msg.len(), msg.as_ptr());
-    *fld::<*const u8>(e.ptr(), 0) = (&raw const lt::INVALID_COLUMN_KEY_VTABLE).cast::<u8>().add(0x10);
-    e.throw(&raw const lt::TI_INVALID_COLUMN_KEY, lt::invalid_column_key_d1)
-}
+);
 
 /// `DummyParent::DummyParent(TableRef t, ref_type ref)`: the vptr, the empty
 /// `CollectionParent` members, `m_obj = Obj(t, MemRef(), ObjKey(), 0)` (its
@@ -159,7 +104,7 @@ pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t
     (*o).table = TableRef { table: t_ptr, version: t_ver };
     (*o).row = 0;
     (*o).valid = true;
-    let g = Guard(Some(|| lt::collection_parent_d2(this)));
+    let g = Guard(Some(|| collection_parent_d2(this)));
     let t = tref_arrow((&raw const (*o).table).cast());
     (*o).storage_version = storage_version(t);
     *fld::<usize>(this, L::DummyParent_m_ref) = r;
@@ -400,26 +345,11 @@ pub unsafe extern "C-unwind" fn get_linkcollection_ptr(ret: *mut *mut u8, this: 
         *ret = LnkLst::new_unique(&*this, col).cast::<u8>().add(OBJ_LIST);
     } else if col_has(col, ATTR_SET) {
         // std::make_unique<LnkSet>(*this, col_key)
-        let p = crate::cxx::operator_new(LNKSET_SIZE);
-        core::ptr::write_bytes(p, 0, LNKSET_SIZE);
-        let vt = (&raw const lt::LNKSET_VTABLE).cast::<u8>();
-        *fld::<*const u8>(p, 0) = vt.add(0x10);
-        *fld::<*const u8>(p, 0x10) = vt.add(0x1b0);
-        let s = p.add(L::LnkSet_m_set);
-        lt::set_init_at(s, &raw const lt::SET_OBJKEY_VTABLE, col);
-        let g = Guard(Some(|| {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(p, VS_D0));
-            d0(p);
-        }));
-        lt::check_column_type_objkey(col);
-        lt::cbi_set_set_owner(s, this.cast(), col);
-        g.disarm();
-        *ret = p.add(0x10);
+        *ret = LnkSet::new_unique(&*this, col).cast::<u8>().add(lnk_set::OBJ_LIST);
     } else if col_has(col, ATTR_DICTIONARY) {
         *ret = Dictionary::with_updated_owner(this, col, Dictionary::new_obj_list);
     } else {
         *ret = core::ptr::null_mut();
     }
-    let _ = SET_COL;
     ret
 }

@@ -12,6 +12,7 @@ use crate::array_mixed::Mixed;
 use crate::dictionary::base::DictionaryBase;
 use crate::global_key::GlobalKey;
 use crate::lst::ListBase;
+use crate::set::SetBase;
 use crate::table::Table;
 use crate::types::{Printable, StringData};
 
@@ -147,6 +148,33 @@ impl Replication {
         let list = core::ptr::from_ref(list).cast();
         // SAFETY: as in `insert_column`.
         unsafe { call_virtual!(self, 0x78, (list => *const u8)) } // Throws
+    }
+
+    /// `set_insert(const CollectionBase&, size_t ndx, Mixed)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn set_insert(&self, set: &SetBase, ndx: usize, value: Mixed) {
+        let slot = L::Replication_set_insert_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (set => &SetBase, ndx => usize, value => Mixed)) } // Throws
+    }
+
+    /// `set_erase(const CollectionBase&, size_t ndx, Mixed)`
+    ///
+    /// # Safety
+    /// As for [`set_insert`](Self::set_insert).
+    pub(crate) unsafe fn set_erase(&self, set: &SetBase, ndx: usize, value: Mixed) {
+        let slot = L::Replication_set_erase_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (set => &SetBase, ndx => usize, value => Mixed)) } // Throws
+    }
+
+    /// `set_clear(const CollectionBase&)`
+    pub(crate) fn set_clear(&self, set: &SetBase) {
+        let slot = L::Replication_set_clear_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (set => &SetBase)) } // Throws
     }
 
     /// `get_history_type() == hist_SyncClient`

@@ -1,470 +1,201 @@
-//! Port of `realm/set.cpp`: the out-of-line members of `Set<T>` / `SetBase` /
-//! `LnkSet`.
+//! Port of `realm/set.cpp`: what the sets of links and of `Mixed` do beside changing their tree,
+//! the algebra of sets, and the migration of sets in old files. `Set<T>` is in
+//! collection_parent/set_t.rs, and `LnkSet` in set/lnk_set.rs.
 //!
-//! Format-relevant paths (reached by traces and by file upgrades):
-//! - `Set<ObjKey|ObjLink|Mixed>::do_insert/do_erase/do_clear` add or remove
-//!   the backlink first, then insert/erase in the B+-tree through
-//!   `bptree_insert` with the header's own insert lambda (the inline
-//!   `BPlusTree<T>::insert`) or the virtual `BPlusTreeBase::erase`.
-//! - `Set<Mixed>::migrate` and the `migration_resort` family run while a file
-//!   is upgraded. `resort_range` sorts an index vector with libstdc++'s
-//!   introsort and then applies the permutation with B+-tree swaps, so the
-//!   swap sequence (and therefore the file) depends on libstdc++'s exact
-//!   algorithm; `cxx_sort` mirrors it step for step.
-//!
-//! The set algebra (`assign_union` etc.) mirrors the `<algorithm>` calls and
-//! the `std::vector<Mixed>` growth (`size + max(size, 1)`) so the heap history
-//! matches the C++.
+//! What the file format depends on:
+//! - A set of links adds or removes the backlink before it changes the tree.
+//! - `Set<Mixed>::migrate` and the `migration_resort` members run while a file is upgraded. They
+//!   apply a permutation as a sequence of swaps, which depends on how libstdc++ sorts equal
+//!   elements (std_sort.rs).
+//! - The algebra goes through the `<algorithm>` functions and vectors that the C++ uses, so the
+//!   allocations are the same.
 
-pub use crate::types::FunctionRef;
-pub use crate::types::Mixed;
-use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
-use crate::table::Table;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::Cell;
+use core::cmp::Ordering;
+use core::mem::offset_of;
+use core::ptr::null_mut;
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, PendingException};
-use crate::to_string::{ostream_insert, Ostream};
-use core::mem::MaybeUninit;
-use crate::collection::check_for_last_unresolved;
-use crate::lst::key::KeyE;
-use crate::table::columns::{
-    get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
-};
-use crate::table::objects::{
-    batch_erase_rows as table_batch_erase_rows, remove_object as table_remove_object,
-};
-use crate::table_ref::{table_ref_arrow, table_ref_deref};
-pub(crate) use crate::to_json::mixed_to_json;
-pub use crate::types::TableRef;
 use crate::bplustree::TreeRef;
-use crate::collection::out_of_bounds;
-use crate::table::columns::get_opposite_table_key as table_get_opposite_table_key;
-use crate::mixed::compare as mixed_compare;
-use crate::bpt::Tree;
-use crate::collection_parent::elem::{LinkE, MixE};
-use crate::group::validate as group_validate;
-use crate::obj::get_target_table as obj_get_target_table;
-use crate::obj::backlinks::{
-    remove_backlink_export as obj_remove_backlink, set_backlink_export as obj_set_backlink,
+use crate::bpt::{export, Tree};
+use crate::collection::base::CollectionBase;
+use crate::collection::check_for_last_unresolved;
+use crate::collection_parent::check_column_type_mixed;
+use crate::collection_parent::elem::{BinE, Elem, LinkE, MixE, StrE};
+use crate::collection_parent::set_t::{Pair, Set, SetElem};
+use crate::dictionary::json::call_with_mixed;
+use crate::group;
+use crate::libstdcxx::{LocalVec, StdVec};
+use crate::lst::{KeyE, LstE};
+use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
+use crate::replication::handle::Replication;
+use crate::table::columns::{get_opposite_table_key, get_parent_group, remove_recursive};
+use crate::to_json::mixed_to_json;
+use crate::to_string::{OStream, Ostream};
+use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
+
+pub(crate) mod lnk_set;
+
+// ---------------------------------------------------------------------------
+// SetBase
+
+/// A C++ `SetBase`: what all sets start with. A reference to one is a promise that the set is
+/// constructed, and that its owner is alive if it has one.
+#[repr(C)]
+pub(crate) struct SetBase {
+    pub(crate) collection: CollectionBase,
+    /// Null, or a `BPlusTree<T>` that the set owns. A `LnkSet` has another set with the tree.
+    pub(crate) tree: Cell<*mut u8>,
+}
+const _: () = {
+    assert!(offset_of!(SetBase, tree) == L::SetBase_m_tree);
+    assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0 && L::SetObjKey_COLLECTION_BASE == 0);
 };
 
-const _: () = assert!(L::SetObjKey_IMPL_BASE == 0 && L::SetObjKey_SETBASE_BASE == 0);
-const _: () = assert!(L::SetObjKey_COLLECTION_BASE == 0);
-const _: () = assert!(L::Mixed_SIZE == 24 && L::Mixed_m_type == 0 && L::Mixed_link_val == 8);
-const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
-const _: () = assert!(L::CascadeState_SIZE == 64 && L::CascadeState_m_mode == 0);
-const _: () = assert!(L::CascadeState_m_to_be_deleted == 8 && L::CascadeState_m_to_be_nullified == 32);
-const _: () = assert!(L::CascadeState_m_group == 56);
-const _: () = assert!(L::TableRef_SIZE == 16);
-
-pub use crate::types::ObjLink;
-
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct InsertResult {
-    ndx: usize,
-    flag: usize,
-}
-
-
-#[allow(clashing_extern_declarations)] // Mixed::to_json is also bound by dictionary/json.rs
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZTIN5realm14CollectionBaseE"]
-    static TI_COLLECTION_BASE: u8;
-    #[link_name = "_ZTIN5realm7SetBaseE"]
-    static TI_SET_BASE: u8;
-    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE16update_if_neededEv"]
-    fn set_objkey_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_7ObjLinkEE16update_if_neededEv"]
-    fn set_objlink_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_5MixedEE16update_if_neededEv"]
-    pub(crate) fn set_mixed_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_10StringDataEE16update_if_neededEv"]
-    fn set_string_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_10BinaryDataEE16update_if_neededEv"]
-    fn set_binary_update_if_needed(this: *const u8) -> i32;
-    #[link_name = "_ZNK5realm3SetINS_6ObjKeyEE3getEm"]
-    fn set_objkey_get(this: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZNK5realm6LnkSet7get_keyEm"]
-    fn lnkset_get_key(this: *const u8, ndx: usize) -> i64;
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-}
-
-// ---------------------------------------------------------------------------
-// Raw access helpers
-
-#[inline(always)]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    (p.add(off) as *const T).read_unaligned()
-}
-#[inline(always)]
-unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
-    (p.add(off) as *mut T).write_unaligned(v)
-}
-/// The function at byte offset `slot` of `obj`'s vtable.
-#[inline(always)]
-unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    let vt: *const u8 = rd(obj, 0);
-    rd(vt, slot)
-}
-
-pub(crate) unsafe fn m_tree(this: *const u8) -> *mut u8 {
-    rd(this, L::SetBase_m_tree)
-}
-pub(crate) unsafe fn tree_size(tree: *const u8) -> usize {
-    rd(tree, L::BPlusTreeBase_m_size)
-}
-unsafe fn col_key(this: *const u8) -> u64 {
-    rd(this, L::SetImpl_m_col_key)
-}
-
-/// `CollectionBaseImpl::check_parent()` + `m_parent`.
-unsafe fn parent(this: *const u8) -> *mut u8 {
-    let p: *mut u8 = rd(this, L::SetImpl_m_parent);
-    if p.is_null() {
-        throw_stale_accessor(b"Collection has no owner");
+impl SetBase {
+    pub(crate) fn new(vptr: *const u8) -> Self {
+        SetBase { collection: CollectionBase::new(vptr), tree: Cell::new(null_mut()) }
     }
-    p
-}
 
-#[cold]
-unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
-    use crate::exceptions::StaleAccessor;
-    let pe = PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    crate::exceptions::logic_error_c1(e, crate::error_codes::code::StaleAccessor, msg.len(), msg.as_ptr());
-    *(e as *mut *const u8) = (StaleAccessor::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(StaleAccessor::TI.as_ptr().cast(), stale_accessor_d1)
-}
-unsafe extern "C" fn stale_accessor_d1(this: *mut u8) {
-    crate::exceptions::StaleAccessor::d1(this)
-}
-
-/// `get_table_unchecked()`: `m_parent->get_table().unchecked_ptr()`.
-unsafe fn table_unchecked(this: *const u8) -> *mut u8 {
-    let p = parent(this);
-    let f: unsafe extern "C-unwind" fn(*const u8) -> TableRef =
-        core::mem::transmute(vfn(p, L::CollectionParent_get_table_VSLOT));
-    f(p).table
-}
-
-/// `get_obj()`: `m_parent->get_object()`.
-unsafe fn parent_obj(this: *const u8) -> *const u8 {
-    let p = parent(this);
-    let f: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
-        core::mem::transmute(vfn(p, L::CollectionParent_get_object_VSLOT));
-    f(p)
-}
-
-/// `BPlusTreeBase::erase(n)` (virtual; the C++ devirtualises it speculatively
-/// into the same `bptree_erase` + `m_size--`).
-unsafe fn tree_erase(tree: *mut u8, n: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize) = core::mem::transmute(vfn(tree, L::BPlusTreeBase_erase_VSLOT));
-    f(tree, n)
-}
-
-/// `BPlusTreeBase::swap(a, b)` (virtual).
-unsafe fn tree_swap(tree: *mut u8, a: usize, b: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) =
-        core::mem::transmute(vfn(tree, L::BPlusTreeBase_swap_VSLOT));
-    f(tree, a, b)
-}
-
-const GET_MSG: &[u8] = b"get()\0";
-
-/// The inline `Set<T>::get(ndx)`: `size()` (through `update_if_needed`), the
-/// bounds check, then the tree read.
-unsafe fn checked_index(this: *const u8, ndx: usize, update: unsafe extern "C-unwind" fn(*const u8) -> i32) {
-    let sz = if update(this) != L::UpdateStatus_Detached { tree_size(m_tree(this)) } else { 0 };
-    if ndx >= sz {
-        out_of_bounds(this, GET_MSG.as_ptr(), ndx, sz);
+    /// # Safety
+    /// `this` must point to a set as described above, during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
     }
-}
 
-pub(crate) unsafe fn set_mixed_get(this: *const u8, ndx: usize) -> Mixed {
-    checked_index(this, ndx, set_mixed_update_if_needed);
-    Tree::<MixE>::from_ptr(m_tree(this)).get(ndx)
-}
-
-unsafe fn set_objlink_get(this: *const u8, ndx: usize) -> ObjLink {
-    checked_index(this, ndx, set_objlink_update_if_needed);
-    Tree::<LinkE>::from_ptr(m_tree(this)).get(ndx)
-}
-
-/// `Set<T>::size()`: `update() ? m_tree->size() : 0`.
-unsafe fn set_size(this: *const u8, update: unsafe extern "C-unwind" fn(*const u8) -> i32) -> usize {
-    if update(this) != L::UpdateStatus_Detached {
-        tree_size(m_tree(this))
-    } else {
-        0
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        core::ptr::from_ref(self).cast_mut().cast()
     }
-}
 
-/// The state for removing a link to `old_key`: an unresolved one selects
-/// `Mode::All`.
-fn cascade_for(old_key: i64) -> CascadeState {
-    CascadeState::new(if crate::obj::key_unresolved(old_key) { MODE_ALL } else { MODE_STRONG })
-}
-
-// ---------------------------------------------------------------------------
-// SetBase replication hooks
-
-/// `void SetBase::insert_repl(Replication*, size_t, Mixed) const`
-#[export_name = "_ZNK5realm7SetBase11insert_replEPNS_11ReplicationEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn insert_repl(this: *const u8, repl: *mut u8, index: usize, value: Mixed) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed) =
-        core::mem::transmute(vfn(repl, L::Replication_set_insert_VSLOT));
-    f(repl, this, index, value)
-}
-
-/// `void SetBase::erase_repl(Replication*, size_t, Mixed) const`
-#[export_name = "_ZNK5realm7SetBase10erase_replEPNS_11ReplicationEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn erase_repl(this: *const u8, repl: *mut u8, index: usize, value: Mixed) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed) =
-        core::mem::transmute(vfn(repl, L::Replication_set_erase_VSLOT));
-    f(repl, this, index, value)
-}
-
-/// `void SetBase::clear_repl(Replication*) const`
-#[export_name = "_ZNK5realm7SetBase10clear_replEPNS_11ReplicationE"]
-pub unsafe extern "C-unwind" fn clear_repl(this: *const u8, repl: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) =
-        core::mem::transmute(vfn(repl, L::Replication_set_clear_VSLOT));
-    f(repl, this)
-}
-
-// ---------------------------------------------------------------------------
-// Set<ObjKey>
-
-/// `void Set<ObjKey>::do_insert(size_t, ObjKey)`
-#[export_name = "_ZN5realm3SetINS_6ObjKeyEE9do_insertEmS1_"]
-pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64) {
-    let origin_table = table_unchecked(this);
-    let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(Table::from_ptr(origin_table), col as i64);
-    obj_set_backlink(parent_obj(this).cast(), col as i64, ObjLink::new(target_key, target_table_key));
-    let tree = m_tree(this);
-    Tree::<KeyE>::from_ptr(tree).insert(ndx, target_key);
-    if target_key < -1 {
-        TreeRef::from_ptr(tree).set_context_flag(true);
-    }
-}
-
-/// `void Set<ObjKey>::do_erase(size_t)`
-#[export_name = "_ZN5realm3SetINS_6ObjKeyEE8do_eraseEm"]
-pub unsafe extern "C-unwind" fn objkey_do_erase(this: *mut u8, ndx: usize) {
-    let origin_table = table_unchecked(this);
-    let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(Table::from_ptr(origin_table), col as i64);
-    let old_key = set_objkey_get(this, ndx);
-    let mut state = cascade_for(old_key);
-    let link = ObjLink::new(old_key, target_table_key);
-    let recurse = obj_remove_backlink(parent_obj(this).cast(), col as i64, link, state.ptr());
-    tree_erase(m_tree(this), ndx);
-    if recurse {
-        table_remove_recursive(Table::from_ptr(origin_table), &mut state);
-    }
-    if old_key < -1 {
-        check_for_last_unresolved(m_tree(this));
-    }
-}
-
-/// `void Set<ObjKey>::do_clear()`
-#[export_name = "_ZN5realm3SetINS_6ObjKeyEE8do_clearEv"]
-pub unsafe extern "C-unwind" fn objkey_do_clear(this: *mut u8) {
-    let mut ndx = set_size(this, set_objkey_update_if_needed);
-    while ndx > 0 {
-        ndx -= 1;
-        objkey_do_erase(this, ndx);
-    }
-    TreeRef::from_ptr(m_tree(this)).set_context_flag(false);
-}
-
-/// `void Set<ObjKey>::migrate()` (empty)
-#[export_name = "_ZN5realm3SetINS_6ObjKeyEE7migrateEv"]
-pub unsafe extern "C" fn objkey_migrate(_this: *mut u8) {}
-
-// ---------------------------------------------------------------------------
-// Set<ObjLink>
-
-/// `void Set<ObjLink>::do_insert(size_t, ObjLink)`
-#[export_name = "_ZN5realm3SetINS_7ObjLinkEE9do_insertEmS1_"]
-pub unsafe extern "C-unwind" fn objlink_do_insert(this: *mut u8, ndx: usize, target_link: ObjLink) {
-    obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
-    Tree::<LinkE>::from_ptr(m_tree(this)).insert(ndx, target_link);
-}
-
-/// `void Set<ObjLink>::do_erase(size_t)`
-#[export_name = "_ZN5realm3SetINS_7ObjLinkEE8do_eraseEm"]
-pub unsafe extern "C-unwind" fn objlink_do_erase(this: *mut u8, ndx: usize) {
-    let old_link = set_objlink_get(this, ndx);
-    let mut state = cascade_for(old_link.key);
-    let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
-    tree_erase(m_tree(this), ndx);
-    if recurse {
-        table_remove_recursive(Table::from_ptr(table_unchecked(this)), &mut state);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Set<Mixed>
-
-/// `void Set<Mixed>::do_insert(size_t, Mixed)`
-#[export_name = "_ZN5realm3SetINS_5MixedEE9do_insertEmS1_"]
-pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value: Mixed) {
-    if value.is_type(L::DataType_TypedLink) {
-        let target_link = value.link();
-        group_validate(table_get_parent_group(Table::from_ptr(table_unchecked(this))), target_link);
-        obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
-    }
-    Tree::<MixE>::from_ptr(m_tree(this)).insert(ndx, value);
-}
-
-/// `void Set<Mixed>::do_erase(size_t)`
-#[export_name = "_ZN5realm3SetINS_5MixedEE8do_eraseEm"]
-pub unsafe extern "C-unwind" fn mixed_do_erase(this: *mut u8, ndx: usize) {
-    let old_value = set_mixed_get(this, ndx);
-    if old_value.is_type(L::DataType_TypedLink) {
-        let old_link = old_value.link();
-        let mut state = cascade_for(old_link.key);
-        let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
-        tree_erase(m_tree(this), ndx);
-        if recurse {
-            table_remove_recursive(Table::from_ptr(table_unchecked(this)), &mut state);
-        }
-    } else {
-        tree_erase(m_tree(this), ndx);
-    }
-}
-
-/// `void Set<Mixed>::do_clear()`
-#[export_name = "_ZN5realm3SetINS_5MixedEE8do_clearEv"]
-pub unsafe extern "C-unwind" fn mixed_do_clear(this: *mut u8) {
-    let mut ndx = set_size(this, set_mixed_update_if_needed);
-    while ndx > 0 {
-        ndx -= 1;
-        mixed_do_erase(this, ndx);
-    }
-}
-
-/// `void Set<Mixed>::migrate()`: move every string in front of the binaries.
-#[export_name = "_ZN5realm3SetINS_5MixedEE7migrateEv"]
-pub unsafe extern "C-unwind" fn mixed_migrate(this: *mut u8) {
-    let size = |this: *mut u8| set_size(this, set_mixed_update_if_needed);
-    let mut first_binary = size(this);
-    let my_tree = m_tree(this);
-    let mut n = 0;
-    while n < size(this) {
-        if Tree::<MixE>::from_ptr(my_tree).get(n).is_type(L::DataType_Binary) {
-            first_binary = n;
-            break;
-        }
-        n += 1;
-    }
-    let mut n = first_binary;
-    while n < size(this) {
-        if Tree::<MixE>::from_ptr(my_tree).get(n).is_type(L::DataType_String) {
-            Tree::<MixE>::from_ptr(my_tree).insert(first_binary, Mixed::NULL);
-            tree_swap(my_tree, n + 1, first_binary);
-            tree_erase(my_tree, n + 1);
-            first_binary += 1;
-        }
-        n += 1;
-    }
-}
-
-/// `void Set<Mixed>::migration_resort()`: resort the strings and binaries.
-#[export_name = "_ZN5realm3SetINS_5MixedEE16migration_resortEv"]
-pub unsafe extern "C-unwind" fn mixed_migration_resort(this: *mut u8) {
-    // std::lower_bound(begin(), end(), StringData(""))
-    let empty = Mixed { m_type: (L::DataType_String + 1) as u32, _pad: 0, w: [b"\0".as_ptr() as u64, 0] };
-    let mut first = 0usize;
-    let mut len = set_size(this, set_mixed_update_if_needed) as isize;
-    while len > 0 {
-        let half = len >> 1;
-        let mid = first + half as usize;
-        let v = set_mixed_get(this, mid);
-        if mixed_compare(&v, &empty) < 0 {
-            first = mid + 1;
-            len = len - half - 1;
-        } else {
-            len = half;
+    /// `m_tree.reset(tree)`
+    pub(crate) fn reset_tree(&self, tree: *mut u8) {
+        let old = self.tree.replace(tree);
+        if !old.is_null() {
+            // SAFETY: the set owned the tree, and does not have it any more.
+            unsafe { TreeRef::from_ptr(old).delete() }
         }
     }
-    // std::partition_point(first_string, end(), is String or Binary)
-    let first_string = first;
-    let mut len = set_size(this, set_mixed_update_if_needed) as isize - first as isize;
-    while len > 0 {
-        let half = len >> 1;
-        let mid = first + half as usize;
-        let v = set_mixed_get(this, mid);
-        if v.is_type(L::DataType_String) || v.is_type(L::DataType_Binary) {
-            first = mid + 1;
-            len = len - half - 1;
-        } else {
-            len = half;
+
+    /// The virtual `insert_any(value)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable, and not in the set.
+    unsafe fn insert_any(&self, value: Mixed) {
+        type Insert = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
+        // SAFETY: same contract. The slot has this signature.
+        unsafe { vtable_fn::<Insert>(self.as_ptr(), L::SetBase_insert_any_VSLOT)(self.as_ptr(), value) }; // Throws
+    }
+
+    /// The virtual `erase_any(value)`
+    ///
+    /// # Safety
+    /// As for [`insert_any`](Self::insert_any).
+    unsafe fn erase_any(&self, value: Mixed) {
+        type Erase = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
+        // SAFETY: same contract. The slot has this signature.
+        unsafe { vtable_fn::<Erase>(self.as_ptr(), L::SetBase_erase_any_VSLOT)(self.as_ptr(), value) }; // Throws
+    }
+
+    /// `to_json(out, mode, fn)`. `print_link` writes the links.
+    ///
+    /// # Safety
+    /// `print_link` must be a function that takes a `const Mixed&`.
+    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+        if mode == L::JSONOutputMode_xjson_plus {
+            out.write(b"{ \"$set\": "); // Throws
+        }
+        out.write(b"["); // Throws
+        for ndx in 0..self.collection.len() {
+            if ndx > 0 {
+                out.write(b","); // Throws
+            }
+            let value = self.collection.get_any(ndx); // Throws
+            // SAFETY: same contract. The data of the value is in the set.
+            unsafe {
+                if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
+                    call_with_mixed(print_link, &value); // Throws
+                } else {
+                    mixed_to_json(&value, out.as_mut_ptr(), mode); // Throws
+                }
+            }
+        }
+        out.write(b"]"); // Throws
+        if mode == L::JSONOutputMode_xjson_plus {
+            out.write(b"}"); // Throws
         }
     }
-    resort_range(this, first_string, first);
+
+    /// `resort_range(start, end)`: sorts these elements, with as few swaps as possible.
+    fn resort_range(&self, start: usize, end: usize) {
+        let end = end.min(self.collection.len()); // Throws
+        if start >= end {
+            return;
+        }
+        let mut indices = LocalVec::new();
+        fill_indices(&mut indices.0, end - start, true); // Throws
+        let elements = Seq::Collection(&self.collection);
+        crate::std_sort::sort(&mut indices, |&a, &b| {
+            // The right operand is read first.
+            elements.compare(start + b, elements, start + a) == Ordering::Greater // Throws
+        });
+        // SAFETY: the set has elements, so it has a tree.
+        let tree = unsafe { TreeRef::from_ptr(self.tree.get()) };
+        for i in 0..indices.len() {
+            let from = indices[i];
+            if from != i {
+                tree.swap(i + start, start + from); // Throws
+                let moved = (i..indices.len()).find(|&j| indices[j] == i).expect("the indices are a permutation");
+                indices[moved] = from;
+                indices[i] = i;
+            }
+        }
+    }
 }
 
-/// `void Set<StringData>::migration_resort()`
-#[export_name = "_ZN5realm3SetINS_10StringDataEE16migration_resortEv"]
-pub unsafe extern "C-unwind" fn string_migration_resort(this: *mut u8) {
-    let sz = set_size(this, set_string_update_if_needed);
-    resort_range(this, 0, sz);
+export!("_ZN5realm7SetBase12resort_rangeEmm", fn(this: &SetBase, start: usize, end: usize) {
+    this.resort_range(start, end) // Throws
+});
+export!("_ZNK5realm7SetBase11insert_replEPNS_11ReplicationEmNS_5MixedE",
+    unsafe fn(this: &SetBase, replication: &Replication, ndx: usize, value: Mixed) {
+        // SAFETY: C++ passes a valid value.
+        unsafe { replication.set_insert(this, ndx, value) } // Throws
+    }
+);
+export!("_ZNK5realm7SetBase10erase_replEPNS_11ReplicationEmNS_5MixedE",
+    unsafe fn(this: &SetBase, replication: &Replication, ndx: usize, value: Mixed) {
+        // SAFETY: C++ passes a valid value.
+        unsafe { replication.set_erase(this, ndx, value) } // Throws
+    }
+);
+export!("_ZNK5realm7SetBase10clear_replEPNS_11ReplicationE", fn(this: &SetBase, replication: &Replication) {
+    replication.set_clear(this) // Throws
+});
+export!("_ZNK5realm18CollectionBaseImplINS_7SetBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE",
+    unsafe fn(this: &SetBase, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
+        // SAFETY: C++ passes a stream, and a function for links.
+        unsafe { this.to_json(OStream::from_raw(out), mode, print_link) } // Throws
+    }
+);
+
+/// `set_sorted_indices(len, indices, ascending)`: all indices, in one direction.
+pub(crate) fn fill_indices(indices: &mut StdVec<usize>, len: usize, ascending: bool) {
+    indices.resize(len, 0); // Throws
+    for (i, index) in indices.as_mut_slice().iter_mut().enumerate() {
+        *index = if ascending { i } else { len - 1 - i };
+    }
 }
 
-/// `void Set<BinaryData>::migration_resort()`
-#[export_name = "_ZN5realm3SetINS_10BinaryDataEE16migration_resortEv"]
-pub unsafe extern "C-unwind" fn binary_migration_resort(this: *mut u8) {
-    let sz = set_size(this, set_binary_update_if_needed);
-    resort_range(this, 0, sz);
-}
-
-// ---------------------------------------------------------------------------
-// Virtual CollectionBase / SetBase calls
-
-pub(crate) unsafe fn v_size(c: *const u8) -> usize {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(c, L::CollectionBase_size_VSLOT));
-    f(c)
-}
-pub(crate) unsafe fn v_get_any(c: *const u8, ndx: usize) -> Mixed {
-    let f: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed =
-        core::mem::transmute(vfn(c, L::CollectionBase_get_any_VSLOT));
-    let mut out = MaybeUninit::<Mixed>::uninit();
-    f(out.as_mut_ptr(), c, ndx);
-    out.assume_init()
-}
-unsafe fn v_clear(c: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(c, L::CollectionBase_clear_VSLOT));
-    f(c)
-}
-unsafe fn v_insert_any(c: *mut u8, v: Mixed) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, Mixed) -> InsertResult =
-        core::mem::transmute(vfn(c, L::SetBase_insert_any_VSLOT));
-    f(c, v);
-}
-unsafe fn v_erase_any(c: *mut u8, v: Mixed) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, Mixed) -> InsertResult =
-        core::mem::transmute(vfn(c, L::SetBase_erase_any_VSLOT));
-    f(c, v);
-}
-
-fn less(a: &Mixed, b: &Mixed) -> bool {
-    unsafe { mixed_compare(a, b) < 0 }
-}
-
-// ---------------------------------------------------------------------------
-// std::sort
+export!("_ZN5realm18set_sorted_indicesEmRSt6vectorImSaImEEb",
+    fn(len: usize, indices: &mut StdVec<usize>, ascending: u32) {
+        // GCC leaves the upper bits of narrow argument registers undefined.
+        fill_indices(indices, len, ascending as u8 != 0) // Throws
+    }
+);
 
 /// `std::sort(first, last, comp)`.
 ///
@@ -479,541 +210,490 @@ pub(crate) unsafe fn cxx_sort<T: Copy, F: Fn(&T, &T) -> bool>(first: *mut T, las
 }
 
 // ---------------------------------------------------------------------------
-// resort_range / set_sorted_indices
+// The sets with links
 
-/// A heap buffer from `operator new`, freed (sized) when dropped.
-struct HeapBuf {
-    p: *mut u8,
-    bytes: usize,
+/// How to remove the target of a link that goes away. A tombstone goes with its last link.
+fn cascade_for(target_key: i64) -> CascadeState {
+    CascadeState::new(if is_unresolved(target_key) { MODE_ALL } else { MODE_STRONG })
 }
 
-impl Drop for HeapBuf {
-    fn drop(&mut self) {
-        if !self.p.is_null() {
-            unsafe { operator_delete(self.p, self.bytes) }
+/// `ObjKey::is_unresolved()`
+fn is_unresolved(key: i64) -> bool {
+    key <= -2
+}
+
+/// Erases an element that is a link, after its backlink.
+fn erase_link<E: SetElem>(set: &Set<E>, ndx: usize, link: ObjLink) {
+    let mut state = cascade_for(link.key);
+    let recurse = set.base.remove_backlink(link, &mut state); // Throws
+    set.tree().erase(ndx); // Throws
+    if recurse {
+        remove_recursive(set.base.table(), &mut state); // Throws
+    }
+}
+
+/// Erases all elements, from the last one.
+fn erase_each<E: SetElem>(set: &Set<E>) {
+    for ndx in (0..set.len()).rev() {
+        E::do_erase(set, ndx); // Throws
+    }
+}
+
+impl Set<KeyE> {
+    /// The link to an object in the target table.
+    fn link_to(&self, key: i64) -> ObjLink {
+        ObjLink::new(key, get_opposite_table_key(self.base.table(), self.base.col_key())) // Throws
+    }
+
+    /// `m_tree->set_context_flag(has_unresolved)`
+    fn set_has_unresolved(&self, has_unresolved: bool) {
+        // SAFETY: the tree is one of this type.
+        unsafe { TreeRef::from_ptr(self.tree().as_ptr()) }.set_context_flag(has_unresolved);
+    }
+}
+
+impl SetElem for KeyE {
+    fn check_column_type(col: i64) {
+        <Self as LstE>::check_column_type(col) // Throws
+    }
+    unsafe fn do_insert(set: &Set<Self>, ndx: usize, target_key: i64) {
+        set.base.set_backlink(set.link_to(target_key)); // Throws
+        // SAFETY: a key has no data.
+        unsafe { set.tree().insert(ndx, target_key) }; // Throws
+        if is_unresolved(target_key) {
+            set.set_has_unresolved(true);
         }
     }
-}
-
-/// `void SetBase::resort_range(size_t start, size_t end)`
-#[export_name = "_ZN5realm7SetBase12resort_rangeEmm"]
-pub unsafe extern "C-unwind" fn resort_range(this: *mut u8, start: usize, mut end: usize) {
-    if end > v_size(this) {
-        end = v_size(this);
-    }
-    if start >= end {
-        return;
-    }
-    // std::vector<size_t> indices; indices.resize(end - start);
-    let n = end - start;
-    if n > 0x0fff_ffff_ffff_ffff {
-        throw_length_error(c"vector::_M_default_append".as_ptr().cast());
-    }
-    let buf = HeapBuf { p: operator_new(n * 8), bytes: n * 8 };
-    let first = buf.p as *mut usize;
-    // std::iota(indices.begin(), indices.end(), 0) (an int counter)
-    for i in 0..n {
-        *first.add(i) = i as i32 as isize as usize;
-    }
-    let mut comp = |a: &usize, b: &usize| {
-        let vb = v_get_any(this, *b + start);
-        let va = v_get_any(this, *a + start);
-        mixed_compare(&va, &vb) < 0
-    };
-    cxx_sort(first, first.add(n), &mut comp);
-    let tree = m_tree(this);
-    for i in 0..n {
-        let ii = *first.add(i);
-        if ii != i {
-            tree_swap(tree, i + start, start + ii);
-            // std::find(indices.begin() + i, indices.end(), i)
-            let mut j = i;
-            while j < n && *first.add(j) != i {
-                j += 1;
-            }
-            *first.add(j) = ii;
-            *first.add(i) = i;
+    fn do_erase(set: &Set<Self>, ndx: usize) {
+        let old_key = set.get(ndx); // Throws
+        erase_link(set, ndx, set.link_to(old_key)); // Throws
+        if is_unresolved(old_key) {
+            // SAFETY: the tree is one of keys.
+            unsafe { check_for_last_unresolved(set.tree().as_ptr()) } // Throws
         }
     }
-    drop(buf);
+    fn do_clear(set: &Set<Self>) {
+        erase_each(set); // Throws
+        set.set_has_unresolved(false);
+    }
 }
 
-/// `void set_sorted_indices(size_t sz, std::vector<size_t>& indices, bool ascending)`
-#[export_name = "_ZN5realm18set_sorted_indicesEmRSt6vectorImSaImEEb"]
-pub unsafe extern "C-unwind" fn set_sorted_indices(sz: usize, indices: *mut u8, ascending: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let ascending: bool = ascending as u8 != 0;
-    // indices.resize(sz)
-    let start: *mut usize = rd(indices, 0);
-    let finish: *mut usize = rd(indices, 8);
-    let eos: *mut usize = rd(indices, 16);
-    let size = finish.offset_from(start) as usize;
-    if sz > size {
-        let add = sz - size;
-        let avail = eos.offset_from(finish) as usize;
-        if avail >= add {
-            core::ptr::write_bytes(finish, 0, add);
-            wr(indices, 8, finish.add(add));
+impl SetElem for LinkE {
+    fn check_column_type(col: i64) {
+        <Self as LstE>::check_column_type(col) // Throws
+    }
+    unsafe fn do_insert(set: &Set<Self>, ndx: usize, target_link: ObjLink) {
+        set.base.set_backlink(target_link); // Throws
+        // SAFETY: a link has no data.
+        unsafe { set.tree().insert(ndx, target_link) } // Throws
+    }
+    fn do_erase(set: &Set<Self>, ndx: usize) {
+        erase_link(set, ndx, set.get(ndx)) // Throws
+    }
+}
+
+impl SetElem for MixE {
+    fn check_column_type(col: i64) {
+        check_column_type_mixed(col) // Throws
+    }
+    unsafe fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) {
+        if value.is_type(data_type::TYPED_LINK) {
+            let link = value.link();
+            // SAFETY: the table of a set is in a group.
+            unsafe { group::validate(get_parent_group(set.base.table()), link) }; // Throws
+            set.base.set_backlink(link); // Throws
+        }
+        // SAFETY: same contract.
+        unsafe { set.tree().insert(ndx, value) } // Throws
+    }
+    fn do_erase(set: &Set<Self>, ndx: usize) {
+        let old = set.get(ndx); // Throws
+        if old.is_type(data_type::TYPED_LINK) {
+            erase_link(set, ndx, old.link()); // Throws
         } else {
-            const MAX: usize = 0x0fff_ffff_ffff_ffff;
-            if MAX - size < add {
-                throw_length_error(c"vector::_M_default_append".as_ptr().cast());
-            }
-            let mut len = size + core::cmp::max(size, add);
-            if len > MAX {
-                len = MAX;
-            }
-            let nb = operator_new(len * 8) as *mut usize;
-            core::ptr::write_bytes(nb.add(size), 0, add);
-            if size > 0 {
-                core::ptr::copy(start, nb, size);
-            }
-            if !start.is_null() {
-                operator_delete(start.cast(), eos as usize - start as usize);
-            }
-            wr(indices, 0, nb);
-            wr(indices, 8, nb.add(sz));
-            wr(indices, 16, nb.add(len));
+            set.tree().erase(ndx); // Throws
         }
-    } else if sz < size {
-        wr(indices, 8, start.add(sz));
     }
-    let start: *mut usize = rd(indices, 0);
-    let finish: *mut usize = rd(indices, 8);
-    let n = finish.offset_from(start) as usize;
-    if ascending {
-        for i in 0..n {
-            *start.add(i) = i as i32 as isize as usize;
-        }
-    } else {
-        for i in 0..n {
-            *start.add(n - 1 - i) = i;
-        }
+    fn do_clear(set: &Set<Self>) {
+        erase_each(set) // Throws
     }
 }
+
+impl Set<MixE> {
+    /// `migrate()`: moves every string before the binaries. Old versions sorted them as one type.
+    pub(crate) fn migrate(&self) {
+        let has_type = |ndx: &usize, data_type| self.tree().get(*ndx).is_type(data_type); // Throws
+        let len = self.len(); // Throws
+        let Some(start) = (0..len).find(|ndx| has_type(ndx, data_type::BINARY)) else { return };
+        let mut first_binary = start;
+        for ndx in start..len {
+            if has_type(&ndx, data_type::STRING) {
+                let tree: Tree<'_, MixE> = self.tree();
+                // SAFETY: null has no data.
+                unsafe { tree.insert(first_binary, Mixed::NULL) }; // Throws
+                tree.swap(ndx + 1, first_binary); // Throws
+                tree.erase(ndx + 1); // Throws
+                first_binary += 1;
+            }
+        }
+    }
+
+    /// `migration_resort()`: sorts the strings and the binaries again.
+    pub(crate) fn migration_resort(&self) {
+        let first_string = self.partition_point(0, |value| {
+            // SAFETY: the data of the value is in the set, and that of the other is a constant.
+            unsafe { MixE::lt(value, &Mixed::from_text(b"")) }
+        }); // Throws
+        let is_text = |value: &Mixed| value.is_type(data_type::STRING) || value.is_type(data_type::BINARY);
+        let end = self.partition_point(first_string, is_text); // Throws
+        self.set.resort_range(first_string, end); // Throws
+    }
+}
+
+/// `Set<StringData>::migration_resort()` and that of `Set<BinaryData>`
+pub(crate) fn resort_all<E: SetElem>(set: &Set<E>) {
+    set.set.resort_range(0, set.len()) // Throws
+}
+
+export!("_ZN5realm3SetINS_6ObjKeyEE9do_insertEmS1_", fn(this: &Set<KeyE>, ndx: usize, target_key: i64) {
+    // SAFETY: C++ created the set. A key has no data.
+    unsafe { <KeyE as SetElem>::do_insert(this, ndx, target_key) } // Throws
+});
+export!("_ZN5realm3SetINS_6ObjKeyEE8do_eraseEm", fn(this: &Set<KeyE>, ndx: usize) {
+    <KeyE as SetElem>::do_erase(this, ndx) // Throws
+});
+export!("_ZN5realm3SetINS_6ObjKeyEE8do_clearEv", fn(this: &Set<KeyE>) {
+    <KeyE as SetElem>::do_clear(this) // Throws
+});
+export!("_ZN5realm3SetINS_6ObjKeyEE7migrateEv", noexcept fn(_this: &Set<KeyE>) {});
+export!("_ZN5realm3SetINS_7ObjLinkEE9do_insertEmS1_", fn(this: &Set<LinkE>, ndx: usize, target_link: ObjLink) {
+    // SAFETY: C++ created the set. A link has no data.
+    unsafe { <LinkE as SetElem>::do_insert(this, ndx, target_link) } // Throws
+});
+export!("_ZN5realm3SetINS_7ObjLinkEE8do_eraseEm", fn(this: &Set<LinkE>, ndx: usize) {
+    <LinkE as SetElem>::do_erase(this, ndx) // Throws
+});
+export!("_ZN5realm3SetINS_5MixedEE9do_insertEmS1_", unsafe fn(this: &Set<MixE>, ndx: usize, value: Mixed) {
+    // SAFETY: C++ created the set, and passes a valid value.
+    unsafe { <MixE as SetElem>::do_insert(this, ndx, value) } // Throws
+});
+export!("_ZN5realm3SetINS_5MixedEE8do_eraseEm", fn(this: &Set<MixE>, ndx: usize) {
+    <MixE as SetElem>::do_erase(this, ndx) // Throws
+});
+export!("_ZN5realm3SetINS_5MixedEE8do_clearEv", fn(this: &Set<MixE>) {
+    <MixE as SetElem>::do_clear(this) // Throws
+});
+export!("_ZN5realm3SetINS_5MixedEE7migrateEv", fn(this: &Set<MixE>) {
+    this.migrate() // Throws
+});
+export!("_ZN5realm3SetINS_5MixedEE16migration_resortEv", fn(this: &Set<MixE>) {
+    this.migration_resort() // Throws
+});
+export!("_ZN5realm3SetINS_10StringDataEE16migration_resortEv", fn(this: &Set<StrE>) {
+    resort_all(this) // Throws
+});
+export!("_ZN5realm3SetINS_10BinaryDataEE16migration_resortEv", fn(this: &Set<BinE>) {
+    resort_all(this) // Throws
+});
 
 // ---------------------------------------------------------------------------
-// Set algebra
+// The algebra of sets
 
-/// A `std::vector<Mixed>` filled by `push_back` (`_M_realloc_append`).
-struct MixedVec {
-    start: *mut Mixed,
-    len: usize,
-    cap: usize,
-}
-
-impl MixedVec {
-    fn new() -> Self {
-        MixedVec { start: core::ptr::null_mut(), len: 0, cap: 0 }
-    }
-    unsafe fn push(&mut self, v: Mixed) {
-        if self.len == self.cap {
-            const MAX: usize = isize::MAX as usize / 24;
-            if MAX - self.len < 1 {
-                throw_length_error(c"vector::_M_realloc_append".as_ptr().cast());
-            }
-            let mut len = self.len + core::cmp::max(self.len, 1);
-            if len > MAX {
-                len = MAX;
-            }
-            let nb = operator_new(len * 24) as *mut Mixed;
-            nb.add(self.len).write(v);
-            if self.len > 0 {
-                core::ptr::copy_nonoverlapping(self.start, nb, self.len);
-            }
-            if !self.start.is_null() {
-                operator_delete(self.start.cast(), self.cap * 24);
-            }
-            self.start = nb;
-            self.cap = len;
-        } else {
-            self.start.add(self.len).write(v);
-        }
-        self.len += 1;
-    }
-    unsafe fn at(&self, i: usize) -> Mixed {
-        *self.start.add(i)
-    }
-}
-
-impl Drop for MixedVec {
-    fn drop(&mut self) {
-        if !self.start.is_null() {
-            unsafe { operator_delete(self.start.cast(), self.cap * 24) }
-        }
-    }
-}
-
-/// The foreign range: a `SetBase` through `CollectionIterator` (each
-/// dereference is a virtual `get_any`) or the sorted vector from
-/// `convert_to_set`.
+/// Sorted values: a set, whose elements are read one by one, or a copy of another collection.
 #[derive(Clone, Copy)]
 enum Seq<'a> {
-    Coll(*const u8),
-    Vec(&'a MixedVec),
+    Collection(&'a CollectionBase),
+    Values(&'a [Mixed]),
 }
 
 impl Seq<'_> {
-    unsafe fn at(&self, i: usize) -> Mixed {
+    fn len(self) -> usize {
         match self {
-            Seq::Coll(c) => v_get_any(*c, i),
-            Seq::Vec(v) => v.at(i),
+            Seq::Collection(collection) => collection.len(), // Throws
+            Seq::Values(values) => values.len(),
         }
+    }
+
+    fn get(self, ndx: usize) -> Mixed {
+        match self {
+            Seq::Collection(collection) => collection.get_any(ndx), // Throws
+            Seq::Values(values) => values[ndx],
+        }
+    }
+
+    /// Compares an element with one of `other`, which is read second.
+    fn compare(self, ndx: usize, other: Seq<'_>, other_ndx: usize) -> Ordering {
+        let value = self.get(ndx); // Throws
+        let other_value = other.get(other_ndx); // Throws
+        compare(&value, &other_value)
     }
 }
 
-/// `static std::vector<Mixed> convert_to_set(const CollectionBase& rhs)`
-unsafe fn convert_to_set(rhs: *const u8) -> MixedVec {
-    let n = v_size(rhs);
-    if n > 0x0555_5555_5555_5555 {
-        throw_length_error(c"cannot create std::vector larger than max_size()".as_ptr().cast());
+/// `a.compare(b)`, for values of collections that do not change at the moment.
+fn compare(a: &Mixed, b: &Mixed) -> Ordering {
+    // SAFETY: the data of both is in the collections.
+    unsafe { crate::mixed::compare(a, b) }.cmp(&0)
+}
+
+/// `convert_to_set(rhs)`: the values of a collection, sorted and without duplicates.
+fn convert_to_set(rhs: &CollectionBase) -> LocalVec<Mixed> {
+    let len = rhs.len(); // Throws
+    let mut values = LocalVec::new();
+    values.reserve(len); // Throws
+    for ndx in 0..len {
+        values.push(rhs.get_any(ndx)); // Throws
     }
-    let mut v = MixedVec::new();
-    if n != 0 {
-        v.start = operator_new(n * 24) as *mut Mixed;
-        v.cap = n;
+    crate::std_sort::sort(&mut values, |a, b| compare(a, b) == Ordering::Less);
+    // std::unique
+    let mut kept = 0;
+    for ndx in 0..len {
+        let sorted: &mut [Mixed] = &mut values;
+        if kept == 0 || compare(&sorted[kept - 1], &sorted[ndx]) != Ordering::Equal {
+            sorted[kept] = sorted[ndx];
+            kept += 1;
+        }
     }
-    for i in 0..n {
-        let m = v_get_any(rhs, i);
-        v.start.add(i).write(m);
-        v.len = i + 1;
+    values.0.truncate(kept);
+    values
+}
+
+/// Runs `f` with the values of the other operand. A set is used as it is.
+fn with_other<R>(rhs: &CollectionBase, f: impl FnOnce(Seq<'_>) -> R) -> R {
+    match rhs.as_set() {
+        Some(set) => f(Seq::Collection(&set.collection)), // Throws
+        None => f(Seq::Values(&convert_to_set(rhs))), // Throws
     }
-    let first = v.start;
-    let last = first.add(v.len);
-    cxx_sort(first, last, &mut |a: &Mixed, b: &Mixed| less(a, b));
-    // std::unique (operator==, i.e. compare() == 0)
-    let eq = |a: *const Mixed, b: *const Mixed| mixed_compare(a, b) == 0;
-    let mut new_len = v.len;
-    if v.len > 0 {
-        // std::adjacent_find
-        let mut f = 0usize;
-        let mut found = None;
-        let mut next = 1usize;
-        while next < v.len {
-            if eq(first.add(f), first.add(next)) {
-                found = Some(f);
-                break;
+}
+
+/// A sequence with its length, which is read once.
+type Range<'a> = (Seq<'a>, usize);
+
+/// Walks through two sorted ranges at once. `visit` gets each pair that meets, and how they
+/// compare. It ends the walk with false. The result is where the walk ended in both.
+fn walk((a, a_len): Range<'_>, (b, b_len): Range<'_>, mut visit: impl FnMut(Ordering, usize) -> bool) -> [usize; 2] {
+    let (mut i, mut j) = (0, 0);
+    while i != a_len && j != b_len {
+        let order = a.compare(i, b, j); // Throws
+        if !visit(order, i) {
+            break;
+        }
+        i += usize::from(order != Ordering::Greater);
+        j += usize::from(order != Ordering::Less);
+    }
+    [i, j]
+}
+
+/// `std::set_difference`: the values of `a` that are not in `b`.
+fn set_difference(a: Range<'_>, b: Range<'_>) -> LocalVec<Mixed> {
+    let mut difference = LocalVec::new();
+    let [rest, _] = walk(a, b, |order, i| {
+        if order == Ordering::Less {
+            difference.push(a.0.get(i)); // Throws
+        }
+        true
+    }); // Throws
+    for i in rest..a.1 {
+        difference.push(a.0.get(i)); // Throws
+    }
+    difference
+}
+
+/// `std::set_intersection`: the values of `a` that are in `b`.
+fn set_intersection(a: Range<'_>, b: Range<'_>) -> LocalVec<Mixed> {
+    let mut intersection = LocalVec::new();
+    walk(a, b, |order, i| {
+        if order == Ordering::Equal {
+            intersection.push(a.0.get(i)); // Throws
+        }
+        true
+    }); // Throws
+    intersection
+}
+
+/// `std::includes`: whether all values of `b` are in `a`.
+fn includes(a: Range<'_>, b: Range<'_>) -> bool {
+    let [_, end] = walk(a, b, |order, _| order != Ordering::Greater); // Throws
+    end == b.1
+}
+
+/// The set algebra. The order in which the sizes are read is that of the C++, because the first
+/// access to a set allocates its tree.
+impl SetBase {
+    fn elements(&self) -> Seq<'_> {
+        Seq::Collection(&self.collection)
+    }
+
+    /// The elements with their number.
+    fn range(&self) -> Range<'_> {
+        (self.elements(), self.collection.len()) // Throws
+    }
+
+    /// `is_subset_of(rhs)`
+    pub(crate) fn is_subset_of(&self, rhs: &CollectionBase) -> bool {
+        with_other(rhs, |other| includes((other, other.len()), self.range())) // Throws
+    }
+
+    /// `is_strict_subset_of(rhs)`
+    pub(crate) fn is_strict_subset_of(&self, rhs: &CollectionBase) -> bool {
+        // Throws
+        with_other(rhs, |other| {
+            self.collection.len() != other.len() && includes((other, other.len()), self.range())
+        })
+    }
+
+    /// `is_superset_of(rhs)`
+    pub(crate) fn is_superset_of(&self, rhs: &CollectionBase) -> bool {
+        // Throws
+        with_other(rhs, |other| {
+            let other = (other, other.len());
+            includes(self.range(), other)
+        })
+    }
+
+    /// `is_strict_superset_of(rhs)`
+    pub(crate) fn is_strict_superset_of(&self, rhs: &CollectionBase) -> bool {
+        // Throws
+        with_other(rhs, |other| {
+            self.collection.len() != other.len() && {
+                let other = (other, other.len());
+                includes(self.range(), other)
             }
-            f = next;
-            next += 1;
+        })
+    }
+
+    /// `intersects(rhs)`
+    pub(crate) fn intersects(&self, rhs: &CollectionBase) -> bool {
+        // Throws
+        with_other(rhs, |other| {
+            let other = (other, other.len());
+            let mut found = false;
+            walk(self.range(), other, |order, _| {
+                found = order == Ordering::Equal;
+                !found
+            });
+            found
+        })
+    }
+
+    /// `set_equals(rhs)`
+    pub(crate) fn set_equals(&self, rhs: &CollectionBase) -> bool {
+        // Throws
+        with_other(rhs, |other| {
+            self.collection.len() == other.len() && includes((other, other.len()), self.range())
+        })
+    }
+
+    /// `assign_union(rhs)`
+    pub(crate) fn assign_union(&self, rhs: &CollectionBase) {
+        if self.collection.is_same_as(rhs) {
+            return;
         }
-        if let Some(f) = found {
-            let mut dest = f;
-            let mut i = f + 1;
-            loop {
-                i += 1;
-                if i >= v.len {
-                    break;
-                }
-                if !eq(first.add(dest), first.add(i)) {
-                    dest += 1;
-                    *first.add(dest) = *first.add(i);
-                }
-            }
-            new_len = dest + 1;
+        with_other(rhs, |other| {
+            let new = set_difference((other, other.len()), self.range()); // Throws
+            self.insert_all(&new); // Throws
+        })
+    }
+
+    /// `assign_intersection(rhs)`
+    pub(crate) fn assign_intersection(&self, rhs: &CollectionBase) {
+        if self.collection.is_same_as(rhs) {
+            return;
         }
+        with_other(rhs, |other| {
+            let common = set_intersection((other, other.len()), self.range()); // Throws
+            self.collection.clear(); // Throws
+            self.insert_all(&common); // Throws
+        })
     }
-    v.len = new_len;
-    v
-}
 
-/// `std::set_difference(a[f1, l1), b[f2, l2), back_inserter(out))`
-unsafe fn set_difference(a: Seq, mut f1: usize, l1: usize, b: Seq, mut f2: usize, l2: usize, out: &mut MixedVec) {
-    while f1 != l1 && f2 != l2 {
-        if less(&a.at(f1), &b.at(f2)) {
-            out.push(a.at(f1));
-            f1 += 1;
-        } else if less(&b.at(f2), &a.at(f1)) {
-            f2 += 1;
-        } else {
-            f1 += 1;
-            f2 += 1;
+    /// `assign_difference(rhs)`
+    pub(crate) fn assign_difference(&self, rhs: &CollectionBase) {
+        if self.collection.is_same_as(rhs) {
+            self.collection.clear(); // Throws
+            return;
         }
+        with_other(rhs, |other| {
+            let common = set_intersection((other, other.len()), self.range()); // Throws
+            self.erase_all(&common); // Throws
+        })
     }
-    while f1 != l1 {
-        out.push(a.at(f1));
-        f1 += 1;
-    }
-}
 
-/// `std::set_intersection(a[f1, l1), b[f2, l2), back_inserter(out))`
-unsafe fn set_intersection(a: Seq, mut f1: usize, l1: usize, b: Seq, mut f2: usize, l2: usize, out: &mut MixedVec) {
-    while f1 != l1 && f2 != l2 {
-        if less(&a.at(f1), &b.at(f2)) {
-            f1 += 1;
-        } else if less(&b.at(f2), &a.at(f1)) {
-            f2 += 1;
-        } else {
-            out.push(a.at(f1));
-            f1 += 1;
-            f2 += 1;
+    /// `assign_symmetric_difference(rhs)`
+    pub(crate) fn assign_symmetric_difference(&self, rhs: &CollectionBase) {
+        if self.collection.is_same_as(rhs) {
+            self.collection.clear(); // Throws
+            return;
         }
+        with_other(rhs, |other| {
+            let new = set_difference((other, other.len()), self.range()); // Throws
+            let common = set_intersection((other, other.len()), self.range()); // Throws
+            self.erase_all(&common); // Throws
+            self.insert_all(&new); // Throws
+        })
     }
-}
 
-/// `std::includes(a[f1, l1), b[f2, l2))`
-unsafe fn includes(a: Seq, mut f1: usize, l1: usize, b: Seq, mut f2: usize, l2: usize) -> bool {
-    while f1 != l1 && f2 != l2 {
-        if less(&b.at(f2), &a.at(f1)) {
-            return false;
-        }
-        if !less(&a.at(f1), &b.at(f2)) {
-            f2 += 1;
-        }
-        f1 += 1;
-    }
-    f2 == l2
-}
-
-/// The inline `CollectionBase::operator==`: same table, owner key and column.
-unsafe fn collection_eq(this: *const u8, other: *const u8) -> bool {
-    let get_obj = |c: *const u8| {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
-            core::mem::transmute(vfn(c, L::CollectionBase_get_obj_VSLOT));
-        f(c)
-    };
-    let get_col_key = |c: *const u8| {
-        let f: unsafe extern "C-unwind" fn(*const u8) -> u64 =
-            core::mem::transmute(vfn(c, L::CollectionBase_get_col_key_VSLOT));
-        f(c)
-    };
-    let o = get_obj(other);
-    let (o_tab, o_ver): (u64, u64) = (rd(o, L::Obj_m_table), rd(o, L::Obj_m_table + 8));
-    let t = get_obj(this);
-    if rd::<u64>(t, L::Obj_m_table + 8) != o_ver || rd::<u64>(t, L::Obj_m_table) != o_tab {
-        return false;
-    }
-    let o_key: u64 = rd(get_obj(other), L::Obj_m_key);
-    if rd::<u64>(get_obj(this), L::Obj_m_key) != o_key {
-        return false;
-    }
-    let o_col = get_col_key(other);
-    get_col_key(this) == o_col
-}
-
-/// `dynamic_cast<const SetBase*>(&rhs)`
-unsafe fn as_set_base(rhs: *const u8) -> *const u8 {
-    __dynamic_cast(rhs, &raw const TI_COLLECTION_BASE, &raw const TI_SET_BASE, 0)
-}
-
-/// Run `f` on the foreign range: the other set directly, or the sorted,
-/// de-duplicated copy of any other collection.
-unsafe fn with_other<R>(rhs: *const u8, f: impl FnOnce(Seq, usize) -> R) -> R {
-    let other = as_set_base(rhs);
-    if !other.is_null() {
-        let n = v_size(other);
-        f(Seq::Coll(other), n)
-    } else {
-        let v = convert_to_set(rhs);
-        let n = v.len;
-        f(Seq::Vec(&v), n)
-    }
-}
-
-/// `bool SetBase::is_subset_of(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase12is_subset_ofERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn is_subset_of(this: *const u8, rhs: *const u8) -> bool {
-    with_other(rhs, |o, n| includes(o, 0, n, Seq::Coll(this), 0, v_size(this)))
-}
-
-/// `bool SetBase::is_strict_subset_of(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase19is_strict_subset_ofERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn is_strict_subset_of(this: *const u8, rhs: *const u8) -> bool {
-    let other = as_set_base(rhs);
-    if !other.is_null() {
-        return v_size(this) != v_size(rhs) && {
-            let n = v_size(other);
-            includes(Seq::Coll(other), 0, n, Seq::Coll(this), 0, v_size(this))
-        };
-    }
-    let v = convert_to_set(rhs);
-    v_size(this) != v.len && includes(Seq::Vec(&v), 0, v.len, Seq::Coll(this), 0, v_size(this))
-}
-
-/// `bool SetBase::is_superset_of(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase14is_superset_ofERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn is_superset_of(this: *const u8, rhs: *const u8) -> bool {
-    with_other(rhs, |o, n| includes(Seq::Coll(this), 0, v_size(this), o, 0, n))
-}
-
-/// `bool SetBase::is_strict_superset_of(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase21is_strict_superset_ofERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn is_strict_superset_of(this: *const u8, rhs: *const u8) -> bool {
-    let other = as_set_base(rhs);
-    if !other.is_null() {
-        return v_size(this) != v_size(rhs) && {
-            let n = v_size(other);
-            includes(Seq::Coll(this), 0, v_size(this), Seq::Coll(other), 0, n)
-        };
-    }
-    let v = convert_to_set(rhs);
-    v_size(this) != v.len && includes(Seq::Coll(this), 0, v_size(this), Seq::Vec(&v), 0, v.len)
-}
-
-/// `bool SetBase::intersects(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase10intersectsERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn intersects(this: *const u8, rhs: *const u8) -> bool {
-    with_other(rhs, |o, last| {
-        let mut first = 0usize;
-        let mut it = 0usize;
-        while it != v_size(this) && first != last {
-            let a = v_get_any(this, it);
-            let b = o.at(first);
-            if less(&a, &b) {
-                it += 1;
-            } else if less(&o.at(first), &v_get_any(this, it)) {
-                first += 1;
-            } else {
-                return true;
-            }
-        }
-        false
-    })
-}
-
-/// `bool SetBase::set_equals(const CollectionBase&) const`
-#[export_name = "_ZNK5realm7SetBase10set_equalsERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn set_equals(this: *const u8, rhs: *const u8) -> bool {
-    let other = as_set_base(rhs);
-    if !other.is_null() {
-        return v_size(this) == v_size(rhs) && {
-            let n = v_size(other);
-            includes(Seq::Coll(other), 0, n, Seq::Coll(this), 0, v_size(this))
-        };
-    }
-    let v = convert_to_set(rhs);
-    v_size(this) == v.len && includes(Seq::Vec(&v), 0, v.len, Seq::Coll(this), 0, v_size(this))
-}
-
-/// `void SetBase::assign_union(const CollectionBase&)`
-#[export_name = "_ZN5realm7SetBase12assign_unionERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn assign_union(this: *mut u8, rhs: *const u8) {
-    if collection_eq(this, rhs) {
-        return;
-    }
-    with_other(rhs, |o, n| {
-        let mut the_diff = MixedVec::new();
-        set_difference(o, 0, n, Seq::Coll(this), 0, v_size(this), &mut the_diff);
-        for i in 0..the_diff.len {
-            v_insert_any(this, the_diff.at(i));
-        }
-    })
-}
-
-/// `void SetBase::assign_intersection(const CollectionBase&)`
-#[export_name = "_ZN5realm7SetBase19assign_intersectionERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn assign_intersection(this: *mut u8, rhs: *const u8) {
-    if collection_eq(this, rhs) {
-        return;
-    }
-    with_other(rhs, |o, n| {
-        let mut intersection = MixedVec::new();
-        set_intersection(o, 0, n, Seq::Coll(this), 0, v_size(this), &mut intersection);
-        v_clear(this);
-        for i in 0..intersection.len {
-            v_insert_any(this, intersection.at(i));
-        }
-    })
-}
-
-/// `void SetBase::assign_difference(const CollectionBase&)`
-#[export_name = "_ZN5realm7SetBase17assign_differenceERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn assign_difference(this: *mut u8, rhs: *const u8) {
-    if collection_eq(this, rhs) {
-        v_clear(this);
-        return;
-    }
-    with_other(rhs, |o, n| {
-        let mut intersection = MixedVec::new();
-        set_intersection(o, 0, n, Seq::Coll(this), 0, v_size(this), &mut intersection);
-        for i in 0..intersection.len {
-            v_erase_any(this, intersection.at(i));
-        }
-    })
-}
-
-/// `void SetBase::assign_symmetric_difference(const CollectionBase&)`
-#[export_name = "_ZN5realm7SetBase27assign_symmetric_differenceERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn assign_symmetric_difference(this: *mut u8, rhs: *const u8) {
-    if collection_eq(this, rhs) {
-        v_clear(this);
-        return;
-    }
-    with_other(rhs, |o, n| {
-        let mut difference = MixedVec::new();
-        set_difference(o, 0, n, Seq::Coll(this), 0, v_size(this), &mut difference);
-        let mut intersection = MixedVec::new();
-        set_intersection(o, 0, n, Seq::Coll(this), 0, v_size(this), &mut intersection);
-        for i in 0..intersection.len {
-            v_erase_any(this, intersection.at(i));
-        }
-        for i in 0..difference.len {
-            v_insert_any(this, difference.at(i));
-        }
-        // ~intersection, then ~difference (reverse declaration order)
-        drop(intersection);
-        drop(difference);
-    })
-}
-
-// ---------------------------------------------------------------------------
-// to_json
-
-/// `CollectionBaseImpl<SetBase>::to_json(std::ostream&, JSONOutputMode,
-/// util::FunctionRef<void(const Mixed&)>) const`
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7SetBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-pub unsafe extern "C-unwind" fn to_json(this: *const u8, out: *mut Ostream, mode: i32, fn_: FunctionRef) {
-    let put = |s: &[u8]| {
-        ostream_insert(out, s.as_ptr(), s.len() as isize);
-    };
-    if mode == L::JSONOutputMode_xjson_plus {
-        put(b"{ \"$set\": ");
-    }
-    put(b"[");
-    let sz = v_size(this);
-    for i in 0..sz {
-        if i > 0 {
-            put(b",");
-        }
-        let val = v_get_any(this, i);
-        if val.is_type(L::DataType_Link) || val.is_type(L::DataType_TypedLink) {
-            let call: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) = core::mem::transmute(fn_.call);
-            call(fn_.obj, &val);
-        } else {
-            mixed_to_json((&raw const val).cast(), out, mode);
+    /// Inserts values from the other operand.
+    fn insert_all(&self, values: &[Mixed]) {
+        for value in values {
+            // SAFETY: the data of the value is in the other operand.
+            unsafe { self.insert_any(*value) } // Throws
         }
     }
-    put(b"]");
-    if mode == L::JSONOutputMode_xjson_plus {
-        put(b"}");
+
+    /// Erases values from the other operand.
+    fn erase_all(&self, values: &[Mixed]) {
+        for value in values {
+            // SAFETY: the data of the value is in the other operand.
+            unsafe { self.erase_any(*value) } // Throws
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// LnkSet
-
-/// `void LnkSet::remove_target_row(size_t link_ndx)`
-#[export_name = "_ZN5realm6LnkSet17remove_target_rowEm"]
-pub unsafe extern "C-unwind" fn lnkset_remove_target_row(this: *mut u8, link_ndx: usize) {
-    let k = lnkset_get_key(this, link_ndx);
-    let set = this.add(L::LnkSet_m_set);
-    let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
-    table_remove_object(Table::from_ptr(table_ref_arrow((&raw const t).cast())), k);
-}
-
-/// `void LnkSet::remove_all_target_rows()`
-#[export_name = "_ZN5realm6LnkSet22remove_all_target_rowsEv"]
-pub unsafe extern "C-unwind" fn lnkset_remove_all_target_rows(this: *mut u8) {
-    let set = this.add(L::LnkSet_m_set);
-    if set_objkey_update_if_needed(set) != L::UpdateStatus_Detached {
-        let tree = m_tree(set);
-        let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
-        table_batch_erase_rows(Table::from_ptr(table_ref_deref((&raw const t).cast())), tree);
+export!("_ZNK5realm7SetBase12is_subset_ofERKNS_14CollectionBaseE", fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+    this.is_subset_of(rhs) // Throws
+});
+export!("_ZNK5realm7SetBase19is_strict_subset_ofERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+        this.is_strict_subset_of(rhs) // Throws
     }
-}
-
-/// `void LnkSet::to_json(std::ostream&, JSONOutputMode, util::FunctionRef<void(const Mixed&)>) const`
-#[export_name = "_ZNK5realm6LnkSet7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-pub unsafe extern "C-unwind" fn lnkset_to_json(this: *const u8, out: *mut Ostream, mode: i32, fn_: FunctionRef) {
-    to_json(this.add(L::LnkSet_m_set), out, mode, fn_)
-}
+);
+export!("_ZNK5realm7SetBase14is_superset_ofERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+        this.is_superset_of(rhs) // Throws
+    }
+);
+export!("_ZNK5realm7SetBase21is_strict_superset_ofERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+        this.is_strict_superset_of(rhs) // Throws
+    }
+);
+export!("_ZNK5realm7SetBase10intersectsERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+        this.intersects(rhs) // Throws
+    }
+);
+export!("_ZNK5realm7SetBase10set_equalsERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) -> bool {
+        this.set_equals(rhs) // Throws
+    }
+);
+export!("_ZN5realm7SetBase12assign_unionERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) {
+        this.assign_union(rhs) // Throws
+    }
+);
+export!("_ZN5realm7SetBase19assign_intersectionERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) {
+        this.assign_intersection(rhs) // Throws
+    }
+);
+export!("_ZN5realm7SetBase17assign_differenceERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) {
+        this.assign_difference(rhs) // Throws
+    }
+);
+export!("_ZN5realm7SetBase27assign_symmetric_differenceERKNS_14CollectionBaseE",
+    fn(this: &SetBase, rhs: &CollectionBase) {
+        this.assign_symmetric_difference(rhs) // Throws
+    }
+);

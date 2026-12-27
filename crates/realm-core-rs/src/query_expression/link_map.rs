@@ -5,6 +5,7 @@
 //! The default/copy construction and destruction helpers live in
 //! query_engine/strings.rs (StringNodeFulltext owns a LinkMap too).
 
+use crate::lst::lnk_lst::LnkLst;
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
@@ -101,9 +102,6 @@ extern "C-unwind" {
     fn lst_objkey_init_from_parent(this: *const u8, allow_create: bool) -> u32;
     #[link_name = "_ZN5realm9Allocator19get_content_versionEv"]
     fn allocator_get_content_version(alloc: *mut u8) -> u64;
-    // link_translator.rs weak thunks (copy_replication.o first-defines these).
-    fn realm_rs_lt_lst_objkey_d1(this: *mut u8);
-    fn realm_rs_lt_ocb_lst_d2(this: *mut u8);
 }
 
 // ---------------------------------------------------------------------------
@@ -556,11 +554,7 @@ impl Drop for LnkLstGuard {
     fn drop(&mut self) {
         // SAFETY: an `LnkLstGuard` is made only over a built `LnkLst`.
         unsafe {
-            let vt = (&raw const LNKLST_VTABLE).cast::<u8>();
-            wr::<*const u8>(self.0, 0, vt.add(0x10));
-            wr::<*const u8>(self.0, 8, vt.add(0x1d8));
-            realm_rs_lt_lst_objkey_d1(self.0.add(0x28));
-            realm_rs_lt_ocb_lst_d2(self.0);
+            LnkLst::destroy(self.0.cast());
         }
     }
 }
@@ -1022,8 +1016,7 @@ unsafe fn unwind_lnklst(this: *mut u8, f: impl FnOnce()) {
             // SAFETY: `G` is made only over a `LnkLst` whose list and
             // `ObjCollectionBase` parts are built (the caller's contract).
             unsafe {
-                realm_rs_lt_lst_objkey_d1(self.0.add(0x28));
-                realm_rs_lt_ocb_lst_d2(self.0);
+                LnkLst::destroy(self.0.cast());
             }
         }
     }

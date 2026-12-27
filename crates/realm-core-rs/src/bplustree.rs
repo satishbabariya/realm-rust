@@ -1145,6 +1145,13 @@ impl<'t> TreeRef<'t> {
         self.try_root().is_some()
     }
 
+    /// `swap(ndx1, ndx2)`
+    pub(crate) fn swap(self, ndx1: usize, ndx2: usize) {
+        assert!(ndx1 < self.len() && ndx2 < self.len());
+        // SAFETY: the slot has this signature, and the tree has both elements.
+        unsafe { (self.vtable().swap)(self, ndx1, ndx2) } // Throws
+    }
+
     /// `m_size`
     pub(crate) fn len(self) -> usize {
         self.base().m_size.get()

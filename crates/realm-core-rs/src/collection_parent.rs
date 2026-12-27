@@ -39,14 +39,15 @@ use crate::cxx::operator_delete;
 use crate::db::{sp_counts, sp_weak_add_ref, sp_weak_release, SP_USE};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
-use crate::link_translator as lt;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{Lst, LstE};
 use crate::path_element::PathElement;
+use crate::set::lnk_set::LnkSet;
 use crate::throw::{throw, Class};
 use crate::to_string::OStream;
 use crate::transact_log::StableIndex;
+use set_t::{Set, SetElem};
 pub(crate) use crate::types::Mixed as M;
 
 core::arch::global_asm!(include_str!("collection_parent/rtti.s"), options(att_syntax));
@@ -55,11 +56,12 @@ mod exports {
     use core::mem::MaybeUninit;
 
     use super::elem::*;
-    use super::set_t::{set_fn, sp_fn, vt_impl, Iter, OptBoolArg, Pair, Set, Vt};
+    use super::set_t::{set_fn, sp_fn, vt_impl, Iter, OptBoolArg, Pair, Set, SpVt, Vt};
     use super::{OptM, SpDeleter, M};
     use crate::abi_narrow::Narrow;
     use crate::bpt::export;
     use crate::collection::base::UpdateStatus;
+    use crate::libstdcxx::StdVec;
     include!("collection_parent/exports.rs");
 }
 
@@ -277,61 +279,16 @@ pub unsafe extern "C-unwind" fn set_key(tree: *mut u8, index: usize) {
 // ---------------------------------------------------------------------------
 // The collection factories
 
-/// Runs a function when dropped, to undo part of a constructor that throws.
-struct OnUnwind<F: FnMut()>(F);
-impl<F: FnMut()> Drop for OnUnwind<F> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
-/// `new Set<T>(col_key)`, for a column of this type
-fn new_set<E: set_t::Vt>(col: i64, column_type: i64) -> *mut u8 {
-    let construct = |this: *mut set_t::Set<E>| {
-        // SAFETY: the block is for a set of this class. It is destroyed if the checks throw.
-        unsafe {
-            set_t::Set::construct(this, E::vt(), col);
-            let base = OnUnwind(|| set_t::cbi_set_d2(this.cast()));
-            check_is_set(col); // Throws
-            check_column_type(col, column_type); // Throws
-            core::mem::forget(base);
-        }
-    };
-    // SAFETY: this constructs a set.
-    unsafe { CxxBox::construct(construct) }.into_raw().cast() // Throws
-}
-
-fn check_is_set(col: i64) {
-    if col & COL_ATTR_SET == 0 {
-        // SAFETY: this only throws.
-        unsafe { lt::throw_property_not_a_set() }
-    }
+/// `new Set<T>(col_key)`
+fn new_set<E: SetElem>(col: i64) -> *mut u8 {
+    // SAFETY: this constructs a set of this class.
+    unsafe { CxxBox::construct(|this| Set::<E>::construct(this, col)) }.into_raw().cast() // Throws
 }
 
 /// `new LnkSet(col_key)`
 fn new_lnkset(col: i64) -> *mut u8 {
-    const LS_SET: usize = L::LnkSet_m_set;
-    let construct = |this: *mut [u64; L::LnkSet_SIZE / 8]| {
-        // SAFETY: the block is for a `LnkSet`: an `ObjCollectionBase<SetBase>`, then the
-        // `Set<ObjKey>`. What is constructed is destroyed if the checks throw.
-        unsafe {
-            this.write([0; L::LnkSet_SIZE / 8]);
-            let this = this.cast::<u8>();
-            let vtable = (&raw const lt::LNKSET_VTABLE).cast::<u8>();
-            wr(this, 0, vtable.add(0x10));
-            wr(this, 0x10, vtable.add(0x1b0));
-            lt::set_init_at(this.add(LS_SET), &raw const lt::SET_OBJKEY_VTABLE, col);
-            let bases = OnUnwind(|| {
-                set_t::cbi_set_d2(this.add(LS_SET));
-                lt::ocb_set_d2(this);
-            });
-            check_is_set(col); // Throws
-            check_column_type_objkey(col); // Throws
-            core::mem::forget(bases);
-        }
-    };
-    // SAFETY: as described above.
-    unsafe { CxxBox::construct(construct) }.into_raw().cast() // Throws
+    // SAFETY: this constructs a set of this class.
+    unsafe { CxxBox::construct(|this| LnkSet::construct(this, col)) }.into_raw().cast() // Throws
 }
 
 fn unsupported_column_type() -> ! {
@@ -345,30 +302,29 @@ fn unsupported_column_type() -> ! {
 fn new_set_for_column(col: i64) -> *mut u8 {
     use elem::*;
     let nullable = col & COL_NULLABLE != 0;
-    let column_type = col_type(col);
-    let new = match (column_type, nullable) {
-        (CT_INT, false) => new_set::<I64>,
-        (CT_INT, true) => new_set::<OptI64E>,
-        (CT_BOOL, false) => new_set::<Bool>,
-        (CT_BOOL, true) => new_set::<OptBoolE>,
-        (CT_FLOAT, false) => new_set::<F32>,
-        (CT_FLOAT, true) => new_set::<OptF32E>,
-        (CT_DOUBLE, false) => new_set::<F64>,
-        (CT_DOUBLE, true) => new_set::<OptF64E>,
-        (CT_STRING, _) => new_set::<StrE>,
-        (CT_BINARY, _) => new_set::<BinE>,
-        (CT_TIMESTAMP, _) => new_set::<TsE>,
-        (CT_DECIMAL, _) => new_set::<Dec>,
-        (CT_OBJECTID, false) => new_set::<OidE>,
-        (CT_OBJECTID, true) => new_set::<OptOidE>,
-        (CT_UUID, false) => new_set::<UuidE>,
-        (CT_UUID, true) => new_set::<OptUuidE>,
-        (CT_TYPEDLINK, _) => new_set::<LinkE>,
-        (CT_MIXED, _) => new_set::<MixE>,
-        (CT_LINK, _) => return new_lnkset(col), // Throws
+    // Throws
+    match (col_type(col), nullable) {
+        (CT_INT, false) => new_set::<I64>(col),
+        (CT_INT, true) => new_set::<OptI64E>(col),
+        (CT_BOOL, false) => new_set::<Bool>(col),
+        (CT_BOOL, true) => new_set::<OptBoolE>(col),
+        (CT_FLOAT, false) => new_set::<F32>(col),
+        (CT_FLOAT, true) => new_set::<OptF32E>(col),
+        (CT_DOUBLE, false) => new_set::<F64>(col),
+        (CT_DOUBLE, true) => new_set::<OptF64E>(col),
+        (CT_STRING, _) => new_set::<StrE>(col),
+        (CT_BINARY, _) => new_set::<BinE>(col),
+        (CT_TIMESTAMP, _) => new_set::<TsE>(col),
+        (CT_DECIMAL, _) => new_set::<Dec>(col),
+        (CT_OBJECTID, false) => new_set::<OidE>(col),
+        (CT_OBJECTID, true) => new_set::<OptOidE>(col),
+        (CT_UUID, false) => new_set::<UuidE>(col),
+        (CT_UUID, true) => new_set::<OptUuidE>(col),
+        (CT_TYPEDLINK, _) => new_set::<LinkE>(col),
+        (CT_MIXED, _) => new_set::<MixE>(col),
+        (CT_LINK, _) => new_lnkset(col),
         _ => unsupported_column_type(),
-    };
-    new(col, column_type) // Throws
+    }
 }
 
 /// `new Lst<T>(col_key)`

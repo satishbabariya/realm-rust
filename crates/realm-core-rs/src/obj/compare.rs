@@ -2,7 +2,7 @@
 //! `compare_list_in_mixed`, `compare_dict_in_mixed`, `operator==`.
 
 use super::collections::{
-    as_dictionary, vfn, Guard, SetBuf, VS_GET_ANY, VS_GET_DICTIONARY,
+    as_dictionary, vfn, Guard, VS_GET_ANY, VS_GET_DICTIONARY,
     VS_GET_LIST, VS_SIZE,
 };
 use super::*;
@@ -11,32 +11,16 @@ use crate::dictionary::json::DummyParent;
 use crate::dictionary::Dictionary;
 use super::path::path_element_from_string;
 use crate::lst::mixed::LstMixed;
-use crate::link_translator as lt;
+use crate::collection_parent::elem::MixE;
+use crate::collection_parent::set_t::Set;
 use crate::table_ref::const_table_ref_arrow as const_tref_arrow;
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
-const SET_OBJ: usize = 0x38;
-const SET_COL: usize = 0x90;
 const PE_WORDS: usize = L::PathElement_SIZE / 8;
-
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm18CollectionBaseImplINS_7SetBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
-    fn cbi_set_set_owner(this: *mut u8, obj: *const Obj, col: i64);
-}
 
 #[inline]
 unsafe fn mcmp(a: &Mixed, b: &Mixed) -> bool {
     crate::mixed::compare(a, b) == 0
-}
-
-/// `Set<Mixed> s(obj, col)` into `s` (armed).
-unsafe fn set_mixed_at(s: &mut SetBuf, obj: *const Obj, col: i64) {
-    super::collections::set_mixed_c1(s.ptr(), col, 1);
-    s.armed = true;
-    cbi_set_set_owner(s.ptr(), obj, col);
 }
 
 /// `bool Obj::compare_values(Mixed, Mixed, ColKey, Obj other, StringData col_name) const`
@@ -70,17 +54,10 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         });
     }
     if m_is(&val1, MT_SET) {
-        let mut s1 = SetBuf::new(&raw const lt::SET_MIXED_VTABLE);
-        set_mixed_at(&mut s1, this, ck);
-        let oc = get_column_key(&other, col_name);
-        let mut s2 = SetBuf::new(&raw const lt::SET_MIXED_VTABLE);
-        set_mixed_at(&mut s2, &other, oc);
-        // CollectionBase::operator==: table, owner key, column
-        let (a, b) = (s1.ptr(), s2.ptr());
-        return *fld::<*const u8>(a, SET_OBJ) == *fld::<*const u8>(b, SET_OBJ)
-            && *fld::<u64>(a, SET_OBJ + 8) == *fld::<u64>(b, SET_OBJ + 8)
-            && *fld::<i64>(a, SET_OBJ + 16) == *fld::<i64>(b, SET_OBJ + 16)
-            && *fld::<i64>(a, SET_COL) == *fld::<i64>(b, SET_COL);
+        return Set::<MixE>::with_owner(&*this, ck, |s1| {
+            let oc = get_column_key(&other, col_name);
+            Set::<MixE>::with_owner(&other, oc, |s2| s1.set.collection.is_same_as(&s2.set.collection))
+        });
     }
     if m_is(&val1, MT_DICTIONARY) {
         return Dictionary::with_owner(&*this, ck, |d1| {

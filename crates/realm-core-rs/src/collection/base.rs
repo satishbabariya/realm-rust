@@ -10,6 +10,7 @@ use core::mem::{offset_of, ManuallyDrop};
 use core::ptr::{addr_of_mut, null_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::bpt::{construct_tree, Bpt};
@@ -22,6 +23,7 @@ use crate::obj::backlinks::{remove_backlink, replace_backlink, set_backlink};
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
 use crate::path_element::{FullPath, Path};
 use crate::replication::handle::Replication;
+use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
@@ -71,6 +73,103 @@ impl CollectionType {
             Self::List => b"list",
             Self::Set => b"set",
             Self::Dictionary => b"dictionary",
+        }
+    }
+}
+
+/// A C++ `CollectionBase`: any list, set or dictionary, used through its virtual members. A
+/// reference to one is a promise that it is constructed, and that its owner is alive if it has one.
+#[repr(C)]
+pub(crate) struct CollectionBase {
+    vptr: Cell<*const u8>,
+}
+
+/// Calls the virtual function in a slot, which has these parameters after `this`.
+macro_rules! call_virtual {
+    ($this:expr, $slot:ident $(, $arg:expr => $type:ty)* $(; $ret:ty)?) => {{
+        let this = $this.as_ptr();
+        vtable_fn::<unsafe extern "C-unwind" fn(*mut u8 $(, $type)*) $(-> $ret)?>(this, L::$slot)(this $(, $arg)*)
+    }};
+}
+
+impl CollectionBase {
+    pub(crate) fn new(vptr: *const u8) -> Self {
+        CollectionBase { vptr: Cell::new(vptr) }
+    }
+
+    /// # Safety
+    /// `this` must point to a collection as described above, during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        core::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    /// `size()`
+    pub(crate) fn len(&self) -> usize {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_size_VSLOT; usize) } // Throws
+    }
+
+    /// `get_any(ndx)`
+    pub(crate) fn get_any(&self, ndx: usize) -> Mixed {
+        // SAFETY: the slot has this signature. A `Mixed` is returned in memory.
+        unsafe { call_virtual!(self, CollectionBase_get_any_VSLOT, ndx => usize; Mixed) } // Throws
+    }
+
+    /// `clear()`
+    pub(crate) fn clear(&self) {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_clear_VSLOT) } // Throws
+    }
+
+    /// `&get_obj()`: the object of the owner. It has no table if there is no owner.
+    pub(crate) fn obj_ptr(&self) -> *const Obj {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_get_obj_VSLOT; *const Obj) }
+    }
+
+    /// `get_obj()`: a copy of the object.
+    pub(crate) fn obj(&self) -> Obj {
+        // SAFETY: the object is constructed, and a plain value.
+        unsafe { *self.obj_ptr() }
+    }
+
+    /// `get_col_key()`
+    pub(crate) fn col_key(&self) -> i64 {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_get_col_key_VSLOT; i64) }
+    }
+
+    /// `get_short_path()`: where the collection is in its object.
+    pub(crate) fn short_path(&self) -> Path {
+        // SAFETY: the slot has this signature. A vector is returned in memory.
+        unsafe { call_virtual!(self, CollectionBase_get_short_path_VSLOT; Path) } // Throws
+    }
+
+    /// `operator==`: whether both are of the same column of the same object.
+    pub(crate) fn is_same_as(&self, other: &Self) -> bool {
+        let (this_obj, other_obj) = (self.obj(), other.obj());
+        this_obj.table == other_obj.table && this_obj.key == other_obj.key && self.col_key() == other.col_key()
+    }
+
+    /// `dynamic_cast<const SetBase*>(this)`
+    pub(crate) fn as_set(&self) -> Option<&SetBase> {
+        extern "C" {
+            #[link_name = "_ZTIN5realm14CollectionBaseE"]
+            static TI_COLLECTION_BASE: u8;
+            #[link_name = "_ZTIN5realm7SetBaseE"]
+            static TI_SET_BASE: u8;
+            fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
+        }
+        // SAFETY: this is an object of the first type. The result is null or one of the second.
+        unsafe {
+            __dynamic_cast(self.as_ptr(), &raw const TI_COLLECTION_BASE, &raw const TI_SET_BASE, 0)
+                .cast::<SetBase>()
+                .as_ref()
         }
     }
 }

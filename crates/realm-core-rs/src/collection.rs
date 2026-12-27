@@ -14,6 +14,7 @@
 #![allow(clashing_extern_declarations)]
 
 pub(crate) mod base;
+pub(crate) mod unresolved;
 
 use base::UpdateStatus;
 pub use crate::types::Mixed;

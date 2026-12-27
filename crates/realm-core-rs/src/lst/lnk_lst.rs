@@ -1,5 +1,4 @@
-//! `LnkLst`: a `Lst<ObjKey>` that hides its unresolved links. An unresolved link is one to a
-//! tombstone. The indices that callers use do not count them.
+//! `LnkLst`: a `Lst<ObjKey>` that hides its unresolved links (collection/unresolved.rs).
 
 use core::cell::Cell;
 use core::mem::offset_of;
@@ -9,11 +8,12 @@ use super::{KeyE, ListBase, Lst};
 use crate::abi::layout as L;
 use crate::bpt::{export, Tree};
 use crate::collection::base::{CollectionType, UpdateStatus};
-use crate::collection::{check_for_last_unresolved, out_of_bounds, update_unresolved};
+use crate::collection::unresolved::{is_unresolved, Unresolved};
+use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
 use crate::cxx::{with_object, PendingException};
 use crate::error_codes::code;
-use crate::libstdcxx::{CxxBox, StdVec, VecCell};
+use crate::libstdcxx::{CxxBox, StdVec};
 use crate::obj::set::string_printable;
 use crate::obj::Obj;
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name, remove_object};
@@ -36,8 +36,7 @@ extern "C" {
 pub(crate) struct LnkLst {
     vptr: Cell<*const u8>,
     obj_list_vptr: Cell<*const u8>,
-    /// The indices of the unresolved links, in order.
-    unresolved: VecCell<usize>,
+    unresolved: Unresolved,
     list: Lst<KeyE>,
 }
 /// Where the `ObjList` base is.
@@ -47,11 +46,6 @@ const _: () = {
     assert!(offset_of!(LnkLst, unresolved) == L::LnkLst_m_unresolved);
     assert!(offset_of!(LnkLst, list) == L::LnkLst_m_list);
 };
-
-/// `ObjKey::is_unresolved()`
-fn is_unresolved(key: i64) -> bool {
-    key <= -2
-}
 
 /// Construction, destruction and the state of the accessor.
 impl LnkLst {
@@ -76,7 +70,7 @@ impl LnkLst {
             let vtable = (&raw const VTABLE).cast::<u8>();
             addr_of_mut!((*this).vptr).write(Cell::new(vtable.add(VPTR)));
             addr_of_mut!((*this).obj_list_vptr).write(Cell::new(vtable.add(OBJ_LIST_VPTR)));
-            addr_of_mut!((*this).unresolved).write(VecCell::new());
+            addr_of_mut!((*this).unresolved).write(Unresolved::new());
         }
     }
 
@@ -151,7 +145,7 @@ impl LnkLst {
     ///
     /// # Safety
     /// `this` must point to a list that is not used again.
-    unsafe fn destroy(this: *mut Self) {
+    pub(crate) unsafe fn destroy(this: *mut Self) {
         // SAFETY: same contract.
         unsafe {
             Lst::destroy(addr_of_mut!((*this).list));
@@ -187,25 +181,8 @@ impl LnkLst {
     }
 
     fn update_unresolved(&self) {
-        // SAFETY: this is a vector of `size_t`, and the tree is null or of this type.
-        unsafe { update_unresolved((&raw const self.unresolved).cast_mut().cast(), self.list.tree_ptr()) } // Throws
-    }
-
-    /// `virtual2real(ndx)`: the index in the list with the unresolved links.
-    fn virtual2real(&self, ndx: usize) -> usize {
-        let mut real = ndx;
-        for unresolved in self.unresolved.iter() {
-            if unresolved > real {
-                break;
-            }
-            real += 1;
-        }
-        real
-    }
-
-    /// `real2virtual(ndx)`: the reverse of [`virtual2real`](Self::virtual2real).
-    fn real2virtual(&self, ndx: usize) -> usize {
-        ndx - self.unresolved.iter().take_while(|&unresolved| unresolved < ndx).count()
+        // SAFETY: the tree is null or of this type.
+        unsafe { self.unresolved.update(self.list.tree_ptr()) } // Throws
     }
 
     /// Runs `f` with `*get_target_table()`.
@@ -231,7 +208,7 @@ impl LnkLst {
             // SAFETY: this is a collection.
             unsafe { out_of_bounds(self.as_ptr(), c"get()".as_ptr().cast(), ndx, len) }
         }
-        self.list.tree().get(self.virtual2real(ndx)) // Throws
+        self.list.tree().get(self.unresolved.to_real(ndx)) // Throws
     }
 
     /// `find_first(key)`: `npos` if the list does not have it.
@@ -243,7 +220,7 @@ impl LnkLst {
         // SAFETY: a key has no data.
         match unsafe { self.list.find_first(key) } {
             usize::MAX => usize::MAX,
-            ndx => self.real2virtual(ndx),
+            ndx => self.unresolved.to_virtual(ndx),
         }
     }
 
@@ -283,7 +260,7 @@ impl LnkLst {
         self.check_not_embedded(key); // Throws
         self.update_if_needed(); // Throws
         // SAFETY: a key has no data.
-        unsafe { self.list.insert(self.virtual2real(ndx), key) }; // Throws
+        unsafe { self.list.insert(self.unresolved.to_real(ndx), key) }; // Throws
         self.update_unresolved(); // Throws
     }
 
@@ -292,13 +269,13 @@ impl LnkLst {
         self.check_not_embedded(key); // Throws
         self.update_if_needed(); // Throws
         // SAFETY: a key has no data.
-        unsafe { self.list.set(self.virtual2real(ndx), key) } // Throws
+        unsafe { self.list.set(self.unresolved.to_real(ndx), key) } // Throws
     }
 
     /// `remove(ndx)`: gives the old key.
     pub(crate) fn remove(&self, ndx: usize) -> i64 {
         self.update_if_needed(); // Throws
-        let old = self.list.remove(self.virtual2real(ndx)); // Throws
+        let old = self.list.remove(self.unresolved.to_real(ndx)); // Throws
         self.update_unresolved(); // Throws
         old
     }
