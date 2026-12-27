@@ -1,5 +1,6 @@
 //! Read locks, the write mutex, commit, and starting transactions.
 
+use crate::history::handle::HistoryRef;
 use crate::table::Table;
 use super::*;
 
@@ -378,9 +379,8 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: 
         let _l = StdLock::new(db_mutex(this));
         vm_cleanup_versions(db_vm(this), &mut oldest_live_version, trm, &mut any_new_unreachables);
         oldest_version = top_ref_map_first_key(trm);
-        let hist = transaction_get_history(tr);
-        if !hist.is_null() {
-            history_set_oldest_bound_version(hist, oldest_live_version);
+        if let Some(history) = HistoryRef::from_ptr(transaction_get_history(tr)) {
+            history.set_oldest_bound_version(oldest_live_version);
         }
         slab_purge_old_mappings(db_alloc(this), oldest_version, new_version);
     }

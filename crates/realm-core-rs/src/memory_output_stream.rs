@@ -88,6 +88,10 @@ impl Ios {
     /// `std::ios_base::floatfield` and `std::ios_base::scientific`.
     pub(crate) const FLOATFIELD: u32 = 0x104;
     pub(crate) const SCIENTIFIC: u32 = 0x100;
+    /// `std::ios_base::basefield`, `std::ios_base::dec` and `std::ios_base::hex`.
+    pub(crate) const BASEFIELD: u32 = L::IosFmt_basefield;
+    pub(crate) const DEC: u32 = 2;
+    pub(crate) const HEX: u32 = L::IosFmt_hex;
 
     pub(crate) fn width(&self) -> i64 {
         self.width

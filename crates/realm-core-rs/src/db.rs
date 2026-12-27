@@ -65,6 +65,7 @@ use crate::file::{
     open_internal as file_open_internal, prealloc as file_prealloc_raw, resize as file_resize,
     rw_unlock as file_rw_unlock, try_make_dir, try_remove_dir_recursive,
 };
+use crate::history::handle::HistoryRef;
 use crate::group::{
     clear_history as group_clear_history, do_get_table as group_do_get_table,
     get_free_space_size as group_get_free_space_size,
@@ -741,10 +742,6 @@ const REPL_DO_INITIATE_TRANSACT: usize = 0x120;
 const REPL_FINALIZE_CHANGESET: usize = 0x130;
 const _: () = assert!(L::Replication_get_history_type_VSLOT == REPL_GET_HISTORY_TYPE);
 
-const HISTORY_SET_OLDEST_BOUND_VERSION: usize = 0x28;
-const HISTORY_SET_GROUP: usize = 0x40;
-const HISTORY_NO_PENDING_LOCAL_CHANGES: usize = 0x38;
-
 pub(crate) unsafe fn repl_initialize(repl: *mut u8, db: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8) = core::mem::transmute(vfn(repl, REPL_INITIALIZE));
     f(repl, db)
@@ -775,10 +772,8 @@ pub(crate) unsafe fn repl_set_logger(repl: *mut u8, logger: *mut u8) {
 /// `Replication::initiate_transact(group, version, history_updated)` (inline).
 pub(crate) unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, version: u64, history_updated: bool) {
     let f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8 = core::mem::transmute(vfn(repl, REPL_GET_HISTORY_WRITE));
-    let hist = f(repl);
-    if !hist.is_null() {
-        let g: unsafe extern "C-unwind" fn(*mut u8, *mut u8, bool) = core::mem::transmute(vfn(hist, HISTORY_SET_GROUP));
-        g(hist, group, history_updated);
+    if let Some(history) = HistoryRef::from_ptr(f(repl)) {
+        history.set_group(group, history_updated);
     }
     let d: unsafe extern "C-unwind" fn(*mut u8, *mut u8, u64, bool) =
         core::mem::transmute(vfn(repl, REPL_DO_INITIATE_TRANSACT));
@@ -789,21 +784,6 @@ pub(crate) unsafe fn repl_initiate_transact(repl: *mut u8, group: *mut u8, versi
 pub(crate) unsafe fn repl_finalize_commit(repl: *mut u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(repl, REPL_FINALIZE_CHANGESET));
     f(repl)
-}
-pub(crate) unsafe fn history_set_oldest_bound_version(hist: *mut u8, v: u64) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, u64) = core::mem::transmute(vfn(hist, HISTORY_SET_OLDEST_BOUND_VERSION));
-    f(hist, v)
-}
-/// `bool History::no_pending_local_changes(version_type) const` (header
-/// inline virtual; db.o was its first definer in the archive).
-#[export_name = "_ZNK5realm5_impl7History24no_pending_local_changesEm"]
-pub extern "C" fn history_default_no_pending_local_changes(_this: *const u8, _v: u64) -> bool {
-    true
-}
-pub(crate) unsafe fn history_no_pending_local_changes(hist: *mut u8, v: u64) -> bool {
-    let f: unsafe extern "C-unwind" fn(*mut u8, u64) -> bool =
-        core::mem::transmute(vfn(hist, HISTORY_NO_PENDING_LOCAL_CHANGES));
-    f(hist, v)
 }
 
 // ---------------------------------------------------------------------------

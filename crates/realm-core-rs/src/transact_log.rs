@@ -19,15 +19,16 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::{offset_of, MaybeUninit};
-use core::ptr::slice_from_raw_parts_mut;
+use core::ptr::{null_mut, slice_from_raw_parts_mut};
+
+pub(crate) mod parser;
 
 use crate::abi::layout as L;
 use crate::cxx::PendingException;
 use crate::exceptions::exception_c1;
 use crate::libstdcxx::StdVec;
+use crate::log_ints::{encode_i64, encode_u64, Encoded, MAX_BYTES};
 use crate::types::StringData;
-
-const MAX_ENC_BYTES_PER_INT: usize = 10;
 
 extern "C" {
     #[link_name = "_ZTIN5realm9ExceptionE"]
@@ -76,40 +77,24 @@ pub(crate) enum Arg {
     U(u64),
 }
 
-/// The bytes of an encoded integer.
-struct Encoded {
-    bytes: [u8; MAX_ENC_BYTES_PER_INT],
-    len: usize,
-}
-
-impl AsRef<[u8]> for Encoded {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes[..self.len]
-    }
-}
-
 impl Arg {
-    /// `encode_int`. A negative number is stored as `-(v + 1)` (`!v`) with the sign bit
-    /// (0x40) set in the last byte.
     fn encode(self) -> Encoded {
-        let (mut value, sign) = match self {
-            Arg::I(v) if v < 0 => (!v as u64, 0x40),
-            Arg::I(v) => (v as u64, 0),
-            Arg::U(v) => (v, 0),
-        };
-        let mut bytes = [0; MAX_ENC_BYTES_PER_INT];
-        let mut last = 0;
-        while value >> 6 != 0 {
-            bytes[last] = 0x80 | (value & 0x7f) as u8;
-            value >>= 7;
-            last += 1;
+        match self {
+            Arg::I(value) => encode_i64(value),
+            Arg::U(value) => encode_u64(value),
         }
-        bytes[last] = sign | value as u8;
-        Encoded { bytes, len: last + 1 }
     }
 }
 
 impl TransactLogEncoder {
+    /// An encoder without a free region.
+    ///
+    /// # Safety
+    /// `stream` must be constructed before the first use, and outlive the encoder.
+    pub(crate) unsafe fn new(stream: *mut TransactLogStream) -> Self {
+        TransactLogEncoder { stream, free_begin: null_mut(), free_end: null_mut() }
+    }
+
     /// Sets the free region.
     ///
     /// # Safety
@@ -159,12 +144,12 @@ impl TransactLogEncoder {
     pub(crate) fn append_instr(&mut self, instr: i64, args: &[Arg]) {
         let instr = Arg::I(instr);
         let numbers = core::iter::once(&instr).chain(args).map(|arg| arg.encode());
-        self.append(1 + MAX_ENC_BYTES_PER_INT * args.len(), numbers); // Throws
+        self.append(1 + MAX_BYTES * args.len(), numbers); // Throws
     }
 
     /// `append_simple_instr(number)`, where the number continues an instruction.
     fn append_number(&mut self, number: Arg) {
-        self.append(MAX_ENC_BYTES_PER_INT, [number.encode()]); // Throws
+        self.append(MAX_BYTES, [number.encode()]); // Throws
     }
 
 }
@@ -185,6 +170,23 @@ pub struct StableIndex {
     is_collection: bool,
     col_index: i16,
     salt: i32,
+}
+
+impl StableIndex {
+    /// `StableIndex(col_key, salt)`
+    pub(crate) fn column(col_key: i64, salt: i64) -> Self {
+        StableIndex {
+            is_column: true,
+            is_collection: col_key >> 22 & i64::from(L::ColAttr_Collection) != 0,
+            col_index: col_key as i16,
+            salt: salt as i32,
+        }
+    }
+
+    /// `StableIndex(salt)`
+    pub(crate) fn element(salt: i64) -> Self {
+        StableIndex { is_column: false, is_collection: false, col_index: 0, salt: salt as i32 }
+    }
 }
 
 impl PartialEq for StableIndex {
@@ -236,7 +238,7 @@ pub unsafe extern "C-unwind" fn encode_string(this: &mut TransactLogEncoder, str
     // SAFETY: same contract.
     let bytes = unsafe { string.as_bytes() }.unwrap_or_default();
     let size = Arg::U(bytes.len() as u64).encode();
-    this.append(MAX_ENC_BYTES_PER_INT + bytes.len(), [size.as_ref(), bytes]); // Throws
+    this.append(MAX_BYTES + bytes.len(), [size.as_ref(), bytes]); // Throws
 }
 
 /// `[[noreturn]] void TransactLogParser::parser_error() const`:

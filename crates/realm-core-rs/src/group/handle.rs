@@ -6,9 +6,10 @@
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
-use super::{do_get_table, get_sync_file_id, group_key2ndx_checked};
-use crate::abi::array::vtable_fn;
+use super::{do_get_table, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history};
+use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
+use crate::bplustree::TreeRef;
 use crate::rb_tree::RbTree;
 use crate::table::Table;
 use crate::transaction::group_get_table;
@@ -54,6 +55,42 @@ impl Group {
     pub(crate) fn table_name(&self, key: u32) -> StringData {
         // SAFETY: the group is valid, and has a name at this index.
         unsafe { crate::array_string_short::get(self.as_ptr().add(L::Group_m_table_names), self.table_ndx(key)) }
+    }
+
+    fn top(&self) -> &ArrayCell {
+        // SAFETY: the group is valid, and has the array at this offset.
+        unsafe { &*self.as_ptr().add(L::Group_m_top).cast() }
+    }
+
+    /// `get_history_ref(top)`: the ref of the history in the top array of a group, or 0.
+    pub(crate) fn history_ref_in(top: &ArrayCell) -> usize {
+        if top.is_attached() && top.len() > L::Group_s_hist_type_ndx {
+            top.get_ref(L::Group_s_hist_ref_ndx)
+        } else {
+            0
+        }
+    }
+
+    /// The ref of the history of this group, or 0.
+    pub(crate) fn history_ref(&self) -> usize {
+        Self::history_ref_in(self.top())
+    }
+
+    /// `prepare_top_for_history(type, schema_version, file_ident)`. The group must be in a write
+    /// transaction.
+    pub(crate) fn prepare_top_for_history(&self, r#type: i32, schema_version: i32, file_ident: u64) {
+        assert!(self.top().is_attached());
+        // SAFETY: the group is valid.
+        unsafe { prepare_top_for_history(self.as_ptr(), r#type, schema_version, file_ident) } // Throws
+    }
+
+    /// Makes the group the parent of the root of its history.
+    ///
+    /// # Safety
+    /// `root` must not be used after the group is destroyed.
+    pub(crate) unsafe fn set_history_parent(&self, root: TreeRef<'_>) {
+        // SAFETY: same contract.
+        unsafe { root.set_parent(self.top().as_array_parent(), L::Group_s_hist_ref_ndx) }
     }
 
     /// `get_sync_file_id()`

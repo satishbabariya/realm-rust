@@ -3,6 +3,7 @@
 //! and the header-inline destructors db.o was the first to emit
 //! (`DBOptions`, `BackupHandler`, `unique_ptr<SharedInfo>`).
 
+use crate::history::handle::HistoryRef;
 use super::*;
 use crate::catch::{catch, catchable};
 use crate::group::{
@@ -1215,8 +1216,9 @@ unsafe extern "C-unwind" fn nc_write_history(ret: *mut u8, this: *mut u8, out: *
 #[export_name = "_ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKc"]
 pub unsafe extern "C-unwind" fn db_write_copy(this: *mut u8, plen: usize, pptr: *const u8, key: *const u8) {
     let tr = super::txn::start_read_local(this);
-    let hist = transaction_get_history(tr.get());
-    if !hist.is_null() && !history_no_pending_local_changes(hist, *fld::<u64>(tr.get(), L::Transaction_read_lock_version)) {
+    let history = HistoryRef::from_ptr(transaction_get_history(tr.get()));
+    let version = *fld::<u64>(tr.get(), L::Transaction_read_lock_version);
+    if history.is_some_and(|history| !history.no_pending_local_changes(version)) {
         throw_exception(
             crate::error_codes::code::IllegalOperation,
             b"All client changes must be integrated in server before writing copy",

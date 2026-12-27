@@ -66,6 +66,8 @@ extern "C-unwind" {
     fn ostream_endl(out: *mut Ostream) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
     pub(crate) fn ostream_insert_double(out: *mut Ostream, v: f64) -> *mut Ostream;
+    #[link_name = "_ZNSo9_M_insertIPKvEERSoT_"]
+    fn ostream_insert_pointer(out: *mut Ostream, v: *const u8) -> *mut Ostream;
 
     #[link_name = "_ZNSt7__cxx1118basic_stringstreamIcSt11char_traitsIcESaIcEEC1Ev"]
     pub(crate) fn stringstream_ctor(this: *mut u8);
@@ -91,6 +93,17 @@ impl OStream {
     pub(crate) unsafe fn from_raw<'a>(stream: *mut Ostream) -> &'a mut OStream {
         // SAFETY: same contract.
         unsafe { &mut *stream.cast() }
+    }
+
+    /// Runs `f` with `std::cout`.
+    pub(crate) fn with_cout<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+        extern "C" {
+            #[link_name = "_ZSt4cout"]
+            static mut COUT: Ostream;
+        }
+        // SAFETY: libstdc++ constructs the stream before any other code runs, and allows other
+        // users. This type has no bytes, so the reference excludes nothing.
+        f(unsafe { Self::from_raw(&raw mut COUT) })
     }
 
     pub(crate) fn as_mut_ptr(&mut self) -> *mut Ostream {
@@ -135,6 +148,21 @@ impl OStream {
     pub(crate) fn ulong(&mut self, v: u64) -> &mut Self {
         // SAFETY: as in `ios`.
         unsafe { ostream_insert_ulong(self.as_mut_ptr(), v) }; // Throws
+        self
+    }
+
+    /// `out << std::hex << long << std::dec`.
+    pub(crate) fn hex(&mut self, v: i64) -> &mut Self {
+        self.ios().set_flags(Ios::BASEFIELD, Ios::HEX);
+        self.long(v); // Throws
+        self.ios().set_flags(Ios::BASEFIELD, Ios::DEC);
+        self
+    }
+
+    /// `out << pointer`.
+    pub(crate) fn pointer<T>(&mut self, v: *const T) -> &mut Self {
+        // SAFETY: as in `ios`. This only prints the address.
+        unsafe { ostream_insert_pointer(self.as_mut_ptr(), v.cast()) }; // Throws
         self
     }
 

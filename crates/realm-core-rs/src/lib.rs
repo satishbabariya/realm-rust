@@ -32,6 +32,7 @@ pub(crate) mod format;
 pub(crate) mod fixed_blocks;
 pub(crate) mod std_sort;
 pub(crate) mod short_string;
+pub(crate) mod log_ints;
 pub(crate) mod unsigned_ints;
 pub mod types;
 #[cfg(not(test))]

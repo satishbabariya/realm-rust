@@ -171,14 +171,14 @@ impl Span {
 /// `util::InputStream&`
 #[repr(transparent)]
 #[derive(Clone, Copy)]
-pub struct InputStream(*mut u8);
+pub struct InputStream(pub(crate) *mut u8);
 
 impl InputStream {
     /// `next_block()`: virtual slot 0.
     ///
     /// # Safety
     /// The stream must be constructed. The result is readable until the next call.
-    unsafe fn next_block<'a>(self) -> &'a [u8] {
+    pub(crate) unsafe fn next_block<'a>(self) -> &'a [u8] {
         // SAFETY: the slot holds a function of this type.
         unsafe {
             let next_block = vtable_fn::<unsafe extern "C-unwind" fn(*mut u8) -> Span>(self.0, 0);

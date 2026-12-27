@@ -24,6 +24,8 @@
 
 pub(crate) mod handle;
 
+use crate::compression::InputStream;
+use crate::transact_log::parser::{has_schema_change, BlockStream, CxxStream};
 use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::layout as L;
@@ -3011,315 +3013,26 @@ extern "C" {
 // advance_transact: the inline `_impl::TransactLogParser::parse<TransactAdvancer>`
 // ---------------------------------------------------------------------------
 
-/// `Table::max_string_size` (`0xFFFFF8 - Array::header_size - 1`).
-const TABLE_MAX_STRING_SIZE: usize = 0xFFFFF8 - 8 - 1;
-
-/// The stack `_impl::TransactLogParser`. Its heap use mirrors the C++ one:
-/// `util::Buffer<char>{1024}` (`new char[1024]`, freed by `delete[]`) and the
-/// `std::string m_string_buffer`, which only allocates when a skipped
-/// dictionary key spans two input blocks.
-pub(crate) struct TlParser {
-    input_buffer: *mut u8,
-    input: *mut u8,
-    begin: *const u8,
-    end: *const u8,
-    string_buffer: [u64; 4],
-}
-
-impl Drop for TlParser {
-    fn drop(&mut self) {
-        // ~std::string, then ~Buffer (reverse declaration order).
-        unsafe {
-            crate::unicode::std_string_dispose(self.string_buffer.as_mut_ptr().cast());
-            if !self.input_buffer.is_null() {
-                operator_delete_array(self.input_buffer);
-            }
-        }
-    }
-}
-
-impl TlParser {
-    pub(crate) unsafe fn error(&self) -> ! {
-        crate::transact_log::parser_error((self as *const Self).cast())
-    }
-
-    /// `next_input_buffer()`: `m_input->next_block()` (vtable slot 0).
-    pub(crate) unsafe fn next_input_buffer(&mut self) -> bool {
-        let f: unsafe extern "C-unwind" fn(*mut u8) -> Span = core::mem::transmute(vfn(self.input, 0));
-        let s = f(self.input);
-        self.begin = s.data;
-        self.end = s.data.add(s.size);
-        self.begin != self.end
-    }
-
-    pub(crate) unsafe fn has_next(&mut self) -> bool {
-        self.begin != self.end || self.next_input_buffer()
-    }
-
-    pub(crate) unsafe fn read_char(&mut self) -> Option<u8> {
-        if self.begin == self.end && !self.next_input_buffer() {
-            return None;
-        }
-        let c = *self.begin;
-        self.begin = self.begin.add(1);
-        Some(c)
-    }
-
-    /// `read_int<T>()` for a T of `bits` bits. The value comes back in T's
-    /// representation (sign-extended for signed T).
-    unsafe fn read_int(&mut self, bits: u32, signed: bool) -> u64 {
-        let digits = if signed { bits - 1 } else { bits };
-        let max_bytes = (digits + 7) / 7;
-        let mask: u64 = if bits == 64 { !0 } else { (1u64 << bits) - 1 };
-        let tmax: u64 = if signed { mask >> 1 } else { mask };
-        let mut value: u64 = 0;
-        let mut part: u64 = 0;
-        let mut i = 0u32;
-        while i <= max_bytes {
-            let c = match self.read_char() {
-                Some(c) => c,
-                None => self.error(),
-            };
-            part = c as u64;
-            if part & 0x80 == 0 {
-                let p = part & 0x3F;
-                if (tmax >> (i * 7)) < p {
-                    self.error();
-                }
-                value |= p << (i * 7);
-                break;
-            }
-            if i == max_bytes - 1 {
-                self.error();
-            }
-            value |= ((part & 0x7F) << (i * 7)) & mask;
-            i += 1;
-        }
-        if part & 0x40 != 0 {
-            value = value.wrapping_neg() & mask;
-            // int_subtract_with_overflow_detect(value, 1)
-            let min = if signed { 1u64 << (bits - 1) } else { 0 };
-            if value == min {
-                self.error();
-            }
-            value = value.wrapping_sub(1) & mask;
-        }
-        if signed && bits < 64 && value & (1u64 << (bits - 1)) != 0 {
-            value |= !mask;
-        }
-        value
-    }
-
-    pub(crate) unsafe fn read_i64(&mut self) -> u64 {
-        self.read_int(64, true)
-    }
-    pub(crate) unsafe fn read_u64(&mut self) -> u64 {
-        self.read_int(64, false)
-    }
-    pub(crate) unsafe fn read_u32(&mut self) -> u64 {
-        self.read_int(32, false)
-    }
-    pub(crate) unsafe fn read_i32(&mut self) -> u64 {
-        self.read_int(32, true)
-    }
-
-    /// `read_string(m_string_buffer)`: the key is skipped, only the heap use
-    /// of `read_buffer` matters.
-    pub(crate) unsafe fn skip_string(&mut self) {
-        let size = self.read_u64() as usize;
-        if size > TABLE_MAX_STRING_SIZE {
-            self.error();
-        }
-        let avail = self.end.offset_from(self.begin) as usize;
-        if avail >= size {
-            self.begin = self.begin.add(size);
-            return;
-        }
-        // buf.clear(); buf.resize(size);
-        let s: *mut u8 = self.string_buffer.as_mut_ptr().cast();
-        let local = s.add(L::StdString_local_buf);
-        let mut p = *(s.add(L::StdString_ptr) as *const *mut u8);
-        let cap = if p == local {
-            L::StdString_local_capacity
-        } else {
-            *(s.add(L::StdString_heap_capacity) as *const usize)
-        };
-        *(s.add(L::StdString_len) as *mut usize) = 0;
-        *p = 0;
-        if size > cap {
-            let new_cap = if size < 2 * cap { 2 * cap } else { size };
-            let np = operator_new(new_cap + 1);
-            crate::unicode::std_string_dispose(s);
-            *(s.add(L::StdString_ptr) as *mut *mut u8) = np;
-            *(s.add(L::StdString_heap_capacity) as *mut usize) = new_cap;
-            p = np;
-        }
-        core::ptr::write_bytes(p, 0, size + 1);
-        *(s.add(L::StdString_len) as *mut usize) = size;
-        // read_bytes(buf.data(), size)
-        let mut data = p;
-        let mut size = size;
-        loop {
-            let avail = self.end.offset_from(self.begin) as usize;
-            if size <= avail {
-                break;
-            }
-            core::ptr::copy_nonoverlapping(self.begin, data, avail);
-            if !self.next_input_buffer() {
-                self.error();
-            }
-            data = data.add(avail);
-            size -= avail;
-        }
-        core::ptr::copy_nonoverlapping(self.begin, data, size);
-        self.begin = self.begin.add(size);
-    }
-
-    /// `StablePath path; path.push_back(StableIndex(col_key, 0));` then
-    /// `nesting_level` `emplace_back`s: a `std::vector<StableIndex>` (8-byte
-    /// elements) growing by doubling, freed by a sized delete.
-    unsafe fn read_path(&mut self, nesting_level: usize) {
-        struct Path {
-            begin: *mut u64,
-            len: usize,
-            cap: usize,
-        }
-        impl Drop for Path {
-            fn drop(&mut self) {
-                if !self.begin.is_null() {
-                    unsafe { operator_delete(self.begin.cast(), self.cap * 8) }
-                }
-            }
-        }
-        impl Path {
-            unsafe fn push(&mut self, v: u64) {
-                if self.len == self.cap {
-                    let new_cap = if self.len == 0 { 1 } else { 2 * self.len };
-                    let nb = operator_new(new_cap * 8) as *mut u64;
-                    if self.len != 0 {
-                        core::ptr::copy_nonoverlapping(self.begin, nb, self.len);
-                    }
-                    if !self.begin.is_null() {
-                        operator_delete(self.begin.cast(), self.cap * 8);
-                    }
-                    self.begin = nb;
-                    self.cap = new_cap;
-                }
-                *self.begin.add(self.len) = v;
-                self.len += 1;
-            }
-        }
-        let mut path = Path { begin: core::ptr::null_mut(), len: 0, cap: 0 };
-        path.push(0);
-        for _ in 0..nesting_level {
-            let ndx = self.read_i64();
-            path.push(ndx);
-        }
-        // handler.select_collection(...) returns true; ~StablePath
-    }
-
-    /// `parse_one(TransactAdvancer&)`. Returns true for a schema change.
-    unsafe fn parse_one(&mut self) -> bool {
-        let instr = match self.read_char() {
-            Some(c) => c,
-            None => self.error(),
-        };
-        match instr {
-            // instr_Set
-            13 => {
-                self.read_i64();
-                self.read_i64();
-            }
-            // instr_CreateObject, instr_RemoveObject
-            11 | 12 => {
-                self.read_i64();
-            }
-            // instr_SelectTable
-            10 => {
-                self.read_i32(); // levels (asserted 0 in debug builds only)
-                self.read_u32();
-            }
-            // CollectionSet, SetInsert/CollectionInsert, SetErase/CollectionErase,
-            // SetClear/DictionaryClear/CollectionClear
-            32 | 40 | 31 | 41 | 35 | 42 | 44 | 36 => {
-                self.read_u64();
-            }
-            // instr_CollectionMove
-            33 => {
-                self.read_u64();
-                self.read_u64();
-            }
-            // DictionaryInsert/Set/Erase
-            37 | 38 | 39 => {
-                self.read_i32();
-                self.skip_string();
-                self.read_u64();
-            }
-            // SelectCollection / SelectCollectionByPath
-            30 | 45 => {
-                self.read_i64();
-                self.read_i64();
-                let nesting = if instr == 45 { self.read_u32() as usize } else { 0 };
-                self.read_path(nesting);
-            }
-            // InsertColumn, EraseColumn, RenameColumn
-            20 | 21 | 22 => {
-                self.read_i64();
-                return true;
-            }
-            // InsertGroupLevelTable, EraseGroupLevelTable, RenameGroupLevelTable
-            1 | 2 | 3 => {
-                self.read_u32();
-                return true;
-            }
-            // instr_TypedLinkChange
-            43 => {
-                self.read_i64();
-                self.read_u32();
-            }
-            _ => self.error(),
-        }
-        false
-    }
-}
-
-#[repr(C)]
-struct Span {
-    data: *const u8,
-    size: usize,
-}
-
 /// `void Group::advance_transact(ref_type new_top_ref, util::InputStream*, bool writable)`
 #[export_name = "_ZN5realm5Group16advance_transactEmPNS_4util11InputStreamEb"]
-pub unsafe extern "C-unwind" fn advance_transact(this: *mut u8, new_top_ref: usize, input: *mut u8, writable: u32) {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let writable: bool = writable as u8 != 0;
-    let handler = fld::<*mut u8>(this, L::Group_m_schema_change_handler);
-    let mut schema_changed = false;
-    if !input.is_null() && !(*handler).is_null() {
-        let buf = crate::cxx::operator_new_array(1024);
-        core::ptr::write_bytes(buf, 0, 1024);
-        let mut parser = TlParser {
-            input_buffer: buf,
-            input,
-            begin: core::ptr::null(),
-            end: core::ptr::null(),
-            string_buffer: [0u64; 4],
-        };
-        {
-            let s: *mut u8 = parser.string_buffer.as_mut_ptr().cast();
-            let local = s.add(L::StdString_local_buf);
-            *local = 0;
-            *(s.add(L::StdString_ptr) as *mut *mut u8) = local;
-            *(s.add(L::StdString_len) as *mut usize) = 0;
-        }
-        while parser.has_next() {
-            if parser.parse_one() {
-                schema_changed = true;
-            }
-        }
-        parser.destroy();
+pub unsafe extern "C-unwind" fn advance_transact_export(this: *mut u8, new_top_ref: usize, input: InputStream, writable: u32) {
+    let writable = writable as u8 != 0;
+    if input.0.is_null() {
+        advance_transact(this, new_top_ref, None, writable)
+    } else {
+        advance_transact(this, new_top_ref, Some(&mut CxxStream::new(input)), writable)
     }
+}
+
+/// `advance_transact(new_top_ref, in, writable)`
+pub(crate) unsafe fn advance_transact(
+    this: *mut u8,
+    new_top_ref: usize,
+    input: Option<&mut dyn BlockStream<'_>>,
+    writable: bool,
+) {
+    let handler = fld::<*mut u8>(this, L::Group_m_schema_change_handler);
+    let schema_changed = input.is_some_and(|input| !(*handler).is_null() && has_schema_change(input));
     top(this).detach(); // soft detach
     group_attach(this, new_top_ref, (writable) as u32, (false) as u32, usize::MAX, u64::MAX);
     refresh_dirty_accessors(this);
@@ -3604,26 +3317,6 @@ impl LocalString {
         }
     }
 }
-impl TlParser {
-    /// `TransactLogParser()` then `parse(in, ...)`'s setup, in place: the
-    /// 1024-byte input buffer (`new char[1024]`, value-initialized), an empty
-    /// `m_string_buffer`, and `m_input = &in` with no block read yet. The
-    /// parser must not move afterwards (the string's SSO pointer).
-    pub(crate) unsafe fn init(p: *mut TlParser, input: *mut u8) {
-        let buf = crate::cxx::operator_new_array(1024);
-        core::ptr::write_bytes(buf, 0, 1024);
-        p.write(TlParser { input_buffer: buf, input, begin: core::ptr::null(), end: core::ptr::null(), string_buffer: [0u64; 4] });
-        std_string_reset_local((*p).string_buffer.as_mut_ptr().cast());
-    }
-    pub(crate) fn destroy(&mut self) {
-        unsafe {
-            core::ptr::drop_in_place(self);
-            std_string_reset_local(self.string_buffer.as_mut_ptr().cast());
-        }
-        self.input_buffer = core::ptr::null_mut();
-    }
-}
-
 /// `load_atomic(m_table_accessors[ndx], std::memory_order_acquire)`: the
 /// lock-free readers of an accessor slot.
 #[inline]

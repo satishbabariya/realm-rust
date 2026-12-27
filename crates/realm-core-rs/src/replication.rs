@@ -36,7 +36,7 @@
 //! their only definer), with the header-inline virtuals that only this object
 //! emitted (`rename_class`, the history hooks, `prepare_changeset`,
 //! `finalize_changeset`, the destructors). `rename_column` and
-//! `typed_link_change` live in `history.rs`.
+//! `typed_link_change` are in `replication/base.rs`.
 //!
 //! Deviations (unobservable): GCC's speculative devirtualisations of
 //! `CollectionBase` / `Lst<ObjKey>` members (`get_obj`, `get_stable_path`,
@@ -44,7 +44,10 @@
 //! virtual calls; the `Printable` callbacks are Rust functions doing what the
 //! C++ lambdas do.
 
+pub(crate) mod base;
 pub(crate) mod handle;
+
+use base::ReplicationBase;
 
 use crate::table::Table;
 use crate::types::Mixed;
@@ -115,8 +118,6 @@ use crate::types::Printable;
 extern "C" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
     fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8;
     fn strlen(s: *const u8) -> usize;
 
@@ -125,14 +126,6 @@ extern "C" {
 
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm5_impl23TransactLogBufferStreamE"]
-    static VTABLE_TRANSACT_LOG_BUFFER_STREAM: [*const u8; 0];
-
-    // Slots defined in history.rs.
-    #[link_name = "_ZN5realm11Replication13rename_columnEPKNS_5TableENS_6ColKeyENS_10StringDataE"]
-    fn r_rename_column();
-    #[link_name = "_ZN5realm11Replication17typed_link_changeEPKNS_5TableENS_6ColKeyENS_8TableKeyE"]
-    fn r_typed_link_change();
 }
 
 // Declared with this unit's own repr(C) mirrors (array_backlink.rs binds some
@@ -1355,14 +1348,7 @@ pub extern "C" fn finalize_changeset(_this: *mut u8) {}
 /// reverse order (the two vectors, then the stream's buffer).
 #[export_name = "_ZN5realm11ReplicationD2Ev"]
 pub unsafe extern "C" fn replication_d2(this: *mut u8) {
-    for v in [R_RECENT, R_SC_PATH] {
-        trivial_vec_dispose(this.add(v));
-    }
-    *fld::<*const u8>(this, R_STREAM) = (&raw const VTABLE_TRANSACT_LOG_BUFFER_STREAM).cast::<u8>().wrapping_add(16);
-    let data = *fld::<*mut u8>(this, R_STREAM_DATA);
-    if !data.is_null() {
-        operator_delete_array(data);
-    }
+    ReplicationBase::destroy(this.cast())
 }
 #[export_name = "_ZN5realm11ReplicationD1Ev"]
 pub unsafe extern "C" fn replication_d1(this: *mut u8) {
@@ -1375,10 +1361,6 @@ pub unsafe extern "C" fn replication_d0(this: *mut u8) {
 }
 
 pub use crate::abi::vtable::Slot;
-
-const fn fp(f: unsafe extern "C" fn()) -> Slot {
-    Slot(f as *const u8)
-}
 
 #[export_name = "_ZTSN5realm11ReplicationE"]
 pub static REPLICATION_TYPEINFO_NAME: [u8; 22] = *b"N5realm11ReplicationE\0";
@@ -1406,7 +1388,7 @@ pub static REPLICATION_VTABLE: [Slot; 41] = [
     Slot(rename_class as *const u8),
     Slot(insert_column as *const u8),
     Slot(erase_column as *const u8),
-    fp(r_rename_column),
+    Slot(base::rename_column as *const u8),
     Slot(add_int as *const u8),
     Slot(set as *const u8),
     Slot(list_set as *const u8),
@@ -1424,7 +1406,7 @@ pub static REPLICATION_VTABLE: [Slot; 41] = [
     Slot(create_object as *const u8),
     Slot(create_object_with_primary_key as *const u8),
     Slot(remove_object as *const u8),
-    fp(r_typed_link_change),
+    Slot(base::typed_link_change as *const u8),
     Slot(nullify_link as *const u8),
     Slot(link_list_nullify as *const u8),
     Slot(initialize as *const u8),
