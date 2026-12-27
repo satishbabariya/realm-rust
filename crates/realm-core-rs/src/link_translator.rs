@@ -22,11 +22,10 @@ use crate::cxx::{PendingException, StdStringObj};
 use crate::unicode::std_string_dispose;
 use crate::collection::collection_d2;
 pub(crate) use crate::collection_parent::{check_column_type_objkey, collection_parent_d2};
-pub(crate) use crate::dictionary::d1 as dictionary_d1;
+use crate::dictionary::Dictionary;
 pub(crate) use crate::exceptions::invalid_argument_c1;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::obj_list::obj_list_d2;
 use crate::to_string::format as util_format;
 
@@ -76,7 +75,6 @@ const SET_COL: usize = 0x90;
 const SET_NULLABLE: usize = 0xac;
 const _: () = assert!(LS_SET + SET_SIZE == LNKSET_SIZE);
 
-const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
 
 #[allow(clashing_extern_declarations)]
 extern "C" {
@@ -233,13 +231,10 @@ pub unsafe extern "C-unwind" fn run(this: *mut u8) {
             t => throw_unhandled(b"LinkTranslator unhandled set type: %1\0", t),
         }
     } else if col & COL_ATTR_DICTIONARY != 0 {
-        let mut buf = [0u64; DICTIONARY_SIZE / 8];
-        let d = buf.as_mut_ptr().cast::<u8>();
-        obj_get_dictionary(d, obj.cast(), col);
-        let g = Cleanup(Some(|| dictionary_d1(d)));
-        let f: OnCollection = core::mem::transmute(vfn(this, ON_DICTIONARY));
-        f(this, d);
-        g.run();
+        Dictionary::with_updated_owner(obj.cast(), col, |dictionary| {
+            let f: OnCollection = core::mem::transmute(vfn(this, ON_DICTIONARY));
+            f(this, dictionary.as_ptr())
+        })
     } else {
         // REALM_ASSERT_EX(!is_collection()) folds away: no collection bit is set.
         match col_type(col) {

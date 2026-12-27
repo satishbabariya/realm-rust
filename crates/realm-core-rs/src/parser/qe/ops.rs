@@ -23,7 +23,7 @@ use crate::query_expression::{
     vb_assign, vb_at, vb_dealloc, vb_from_list, vb_init, vb_set_int, vb_set_mixed, vb_set_null, vb_size, NewGuard,
     VALUE_SEPARATOR,
 };
-use crate::dictionary::{size as dictionary_size};
+use crate::dictionary::Dictionary;
 use crate::table_ref::const_table_ref_bool;
 
 #[allow(clashing_extern_declarations)]
@@ -569,11 +569,11 @@ unsafe fn nested_size(e: *const u8, r: usize, list: bool) -> usize {
     // collection is constructed before its guard destroys it.
     unsafe {
         let t = s_get_base_table(e);
-        let parent = crate::dictionary::json::DummyParent::new(crate::dictionary::TableRef { table: t.table, version: t.version }, r);
+        let parent = crate::dictionary::json::DummyParent::new(crate::types::TableRef { table: t.table, version: t.version }, r);
         if list {
             crate::lst::mixed::LstMixed::with_parent(parent.as_parent(), 0, |list| list.len())
         } else {
-            crate::dictionary::nested::with_dictionary_in(parent.as_parent(), 0, |dictionary| dictionary_size(dictionary))
+            Dictionary::with_parent(parent.as_parent(), 0, Dictionary::len)
         }
     }
 }

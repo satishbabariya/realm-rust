@@ -81,14 +81,14 @@ pub(crate) unsafe fn min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usi
 }
 
 /// A sum: `ResultType` of `Sum<T>`.
-enum Total {
+pub(crate) enum Total {
     Int(i64),
     Double(f64),
     Decimal(Decimal128),
 }
 
 impl Total {
-    fn zero(kind: SumKind) -> Self {
+    pub(crate) fn zero(kind: SumKind) -> Self {
         match kind {
             SumKind::Int => Total::Int(0),
             SumKind::Double => Total::Double(0.0),
@@ -97,7 +97,7 @@ impl Total {
     }
 
     /// Adds a value, and returns whether it counts.
-    fn add(&mut self, value: Agg) -> bool {
+    pub(crate) fn add(&mut self, value: Agg) -> bool {
         match (self, value) {
             (Total::Int(sum), Agg::I(x)) => *sum = sum.wrapping_add(x),
             (Total::Double(sum), Agg::F(x)) => *sum += f64::from(x),
@@ -111,7 +111,7 @@ impl Total {
     }
 
     /// Adds a `Mixed` that is a number, and returns whether it is one.
-    fn add_mixed(&mut self, value: &M) -> bool {
+    pub(crate) fn add_mixed(&mut self, value: &M) -> bool {
         match self {
             // SAFETY: both pointers are to valid objects.
             Total::Decimal(sum) => unsafe { crate::mixed::accumulate_numeric_to(value, sum) },
@@ -119,7 +119,7 @@ impl Total {
         }
     }
 
-    fn to_mixed(&self) -> M {
+    pub(crate) fn to_mixed(&self) -> M {
         match self {
             Total::Int(sum) => M::from_int(*sum),
             Total::Double(sum) => Agg::D(*sum).to_mixed(),
@@ -128,7 +128,7 @@ impl Total {
     }
 
     /// The sum divided by `count`, or zero.
-    fn average(&self, count: usize) -> M {
+    pub(crate) fn average(&self, count: usize) -> M {
         match self {
             Total::Int(_) | Total::Double(_) if count == 0 => Agg::D(0.0).to_mixed(),
             Total::Int(sum) => Agg::D(*sum as f64 / count as f64).to_mixed(),

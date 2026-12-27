@@ -9,6 +9,7 @@ use core::ffi::CStr;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
+use crate::dictionary::base::DictionaryBase;
 use crate::global_key::GlobalKey;
 use crate::lst::ListBase;
 use crate::table::Table;
@@ -158,6 +159,45 @@ impl Replication {
     pub(crate) fn logger(&self) -> *mut u8 {
         // SAFETY: the object is valid, and has the pointer at this offset.
         unsafe { *self.as_ptr().add(L::Replication_m_logger).cast() }
+    }
+
+    /// `dictionary_insert(const CollectionBase&, size_t ndx, Mixed key, Mixed value)`
+    ///
+    /// # Safety
+    /// The data of a string or binary in `key` and `value` must be readable.
+    pub(crate) unsafe fn dictionary_insert(&self, dictionary: &DictionaryBase, ndx: usize, key: Mixed, value: Mixed) {
+        let slot = L::Replication_dictionary_insert_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (dictionary => &DictionaryBase, ndx => usize, key => Mixed, value => Mixed)) }
+        // Throws
+    }
+
+    /// `dictionary_set(const CollectionBase&, size_t ndx, Mixed key, Mixed value)`
+    ///
+    /// # Safety
+    /// As for [`dictionary_insert`](Self::dictionary_insert).
+    pub(crate) unsafe fn dictionary_set(&self, dictionary: &DictionaryBase, ndx: usize, key: Mixed, value: Mixed) {
+        let slot = L::Replication_dictionary_set_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (dictionary => &DictionaryBase, ndx => usize, key => Mixed, value => Mixed)) }
+        // Throws
+    }
+
+    /// `dictionary_erase(const CollectionBase&, size_t ndx, Mixed key)`
+    ///
+    /// # Safety
+    /// As for [`dictionary_insert`](Self::dictionary_insert).
+    pub(crate) unsafe fn dictionary_erase(&self, dictionary: &DictionaryBase, ndx: usize, key: Mixed) {
+        let slot = L::Replication_dictionary_erase_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (dictionary => &DictionaryBase, ndx => usize, key => Mixed)) } // Throws
+    }
+
+    /// `dictionary_clear(const CollectionBase&)`
+    pub(crate) fn dictionary_clear(&self, dictionary: &DictionaryBase) {
+        let slot = L::Replication_dictionary_clear_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (dictionary => &DictionaryBase)) } // Throws
     }
 
     /// `if (auto logger = would_log(debug)) logger->log(LogCategory::object, debug, fmt, args...)`.

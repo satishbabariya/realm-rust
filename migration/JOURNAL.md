@@ -6865,3 +6865,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`BPlusTreeMixed::get_key` accepts any index.** It gives 0 for one that is past the end, and the caller then throws
   for the element. `get_list` and `get_dictionary` on a list rely on this, so it must not check the index.
 - **`InPlaceBlock<T>` is the block of `std::make_shared<T>`,** for every class whose vtable we have.
+- **`Dictionary` is typed,** with the same `with_owner` and `with_parent`. `with_updated_owner` is `obj.get_dictionary(col)`,
+  which updates the object first and then works on a copy of it. `dictionary/exports.rs` has only the C++ names.
+- **A dictionary's `for_all_values` and `for_all_keys` read through a tree of their own,** which they attach to the
+  ref in the top array. That tree allocates for its inner nodes, so the members `m_keys` and `m_values` cannot be used.
+- **`distinct` on a dictionary keeps the first of equal values,** as `std::unique` does. On a list it is the smallest index.
+- **The vtable of `make_shared<Dictionary>`'s block is read through a weak GOT entry.** Another linked C++ object also
+  has it, and a strong reference would bring dictionary.o back.

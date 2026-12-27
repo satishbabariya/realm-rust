@@ -102,6 +102,11 @@ impl ClusterTree {
         }
     }
 
+    /// The slot of the ref in the parent.
+    pub(crate) fn top_position(&self) -> usize {
+        self.top_position.get()
+    }
+
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }
@@ -206,10 +211,10 @@ impl ClusterTree {
         unsafe { tree_enumerate_string_column(self.as_ptr(), col_key) } // Throws
     }
 
-    /// `init_from_parent()`: attaches the tree to the ref in its table.
-    pub(crate) fn init_from_parent(&self) {
+    /// `init_from_parent()`: attaches the tree to the ref in its table. Returns whether there is one.
+    pub(crate) fn init_from_parent(&self) -> bool {
         // SAFETY: the tree is valid.
-        unsafe { tree_init_from_parent(self.as_ptr()) }; // Throws
+        unsafe { tree_init_from_parent(self.as_ptr()) } // Throws
     }
 
     /// `update_from_parent()`: the same for a tree that is attached.

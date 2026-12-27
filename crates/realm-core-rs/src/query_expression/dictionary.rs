@@ -5,16 +5,12 @@ use crate::table::Table;
 use super::columns::*;
 use super::*;
 use crate::abi::array::ArrayPtr;
-use crate::dictionary::tree;
+use crate::bpt::{with_tree, Tree};
+use crate::collection_parent::elem::{Elem, StrE};
 use crate::query_engine::strings::link_map_destroy;
-use crate::array_string::{get as array_string_get, size as array_string_size};
-use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::collection::get_collection_size_from_ref;
-use crate::dictionary::{
-    d1 as dictionary_d1, size as dictionary_size, update_if_needed as dictionary_update_if_needed,
-};
+use crate::dictionary::Dictionary;
 use crate::obj::get_any as obj_get_any;
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::collection::get_any as collection_get_any;
 
@@ -51,12 +47,6 @@ const _: () = assert!(PE_SIZE == 40 && PE_TYPE == 32);
 
 /// `Mixed` type of a `CollectionType::Dictionary` reference.
 const MT_DICTIONARY: u32 = 22;
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9BPlusTreeINS_10StringDataEED1Ev"]
-    fn bptree_string_d1(this: *mut u8);
-}
 
 // ---------------------------------------------------------------------------
 // std::vector<PathElement> / std::vector<std::vector<Mixed>>
@@ -809,68 +799,6 @@ pub unsafe extern "C-unwind" fn dictionary_keys_d0(this: *mut u8) {
     }
 }
 
-/// A `BPlusTree<StringData>` local destroyed on scope exit.
-#[repr(C, align(16))]
-struct LocalStringTree([u8; L::BPlusTreeString_SIZE]);
-struct StringTreeGuard(*mut u8);
-impl Drop for StringTreeGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `StringTreeGuard` is made only over a built `BPlusTree<StringData>`.
-        unsafe { bptree_string_d1(self.0) }
-    }
-}
-
-/// `keys.for_all(f)` / the `for_all_keys<StringData>` traversal: every key
-/// of every leaf, in order, as `destination.set(n++, Mixed(key))`.
-///
-/// # Safety
-///
-/// `keys` points to a live `BPlusTree<StringData>`; `dest` to a live
-/// `ValueBase` with room for every key.
-unsafe fn set_all_keys(keys: *const u8, dest: *mut u8) {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        #[repr(C)]
-        struct Cap {
-            dest: *mut u8,
-            n: usize,
-        }
-        /// # Safety
-        ///
-        /// `obj` points to the traversal's `Cap` and `node` to a live leaf of the tree.
-        unsafe extern "C-unwind" fn cb(obj: *mut u8, node: *mut u8, _offset: usize) -> u32 {
-            // SAFETY: the caller's contract (see `# Safety`).
-            unsafe {
-                let c = &mut *(obj as *mut Cap);
-                let leaf = node.add(L::BPlusTreeString_LeafNode_ARRAY_BASE);
-                let sz = array_string_size(leaf);
-                for i in 0..sz {
-                    let s = array_string_get(leaf, i);
-                    let m = if s.data.is_null() {
-                        mixed_null()
-                    } else {
-                        Mixed { m_type: MT_STRING, _pad: 0, w: [s.data as u64, s.size as u64] }
-                    };
-                    vb_set_value(c.dest, c.n, &m);
-                    c.n += 1;
-                }
-                tree::ADVANCE
-            }
-        }
-        let mut c = Cap { dest, n: 0 };
-        tree::traverse(keys, (&raw mut c).cast(), cb as *const u8);
-    }
-}
-
-struct DictLocal([u64; L::Dictionary_SIZE / 8]);
-struct DictGuard(*mut u8);
-impl Drop for DictGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `DictGuard` is made only over a built `Dictionary`.
-        unsafe { dictionary_d1(self.0) }
-    }
-}
-
 /// `void ColumnDictionaryKeys::evaluate(Subexpr::Index&, ValueBase&)`
 ///
 /// # Safety
@@ -898,22 +826,14 @@ pub unsafe extern "C-unwind" fn dictionary_keys_evaluate(this: *mut u8, index: *
             let k: i64 = rd(dk_links(this).begin, idx_next(index) * 8);
             let target = lm_target_table(lm);
             let obj = LocalObj::get(arrow(&target), k);
-            let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-            let dp = d.0.as_mut_ptr().cast::<u8>();
-            obj_get_dictionary(dp, obj.ptr().cast(), rd(this, DK_COL));
-            let _g = DictGuard(dp);
-            vb_init(dest, true, dictionary_size(dp));
-            // dict.for_all_keys<StringData>(...)
-            if dictionary_update_if_needed(dp) != 0 {
-                let alloc: *const u8 = rd(dp, L::Dictionary_m_alloc);
-                let top: *mut u8 = rd(dp, L::Dictionary_m_dictionary_top);
-                let mut kt = LocalStringTree([0; L::BPlusTreeString_SIZE]);
-                let keys = kt.0.as_mut_ptr();
-                bptree_string_c1(keys, alloc);
-                let _kg = StringTreeGuard(keys);
-                bptree_init_from_ref(TreeRef::from_ptr(keys), ArrayPtr(top).get_as_ref(0));
-                set_all_keys(keys, dest);
-            }
+            Dictionary::with_updated_owner(obj.ptr().cast(), rd(this, DK_COL), |dict| {
+                vb_init(dest, true, dict.len());
+                let mut n = 0;
+                dict.for_each_string_key(|key| {
+                    vb_set_value(dest, n, &key);
+                    n += 1;
+                });
+            });
         } else {
             let base = lm_base_table(lm);
             let alloc = arrow(&base);
@@ -924,14 +844,14 @@ pub unsafe extern "C-unwind" fn dictionary_keys_evaluate(this: *mut u8, index: *
                 let tp = top.ptr();
                 tp.set_parent(leaf.as_array_parent(), row);
                 tp.init_from_parent();
-                let mut kt = LocalStringTree([0; L::BPlusTreeString_SIZE]);
-                let keys = kt.0.as_mut_ptr();
-                bptree_string_c1(keys, alloc);
-                let _kg = StringTreeGuard(keys);
-                tree::set_parent(keys, tp.as_array_parent(), 0);
-                tree::init_from_parent(keys);
-                vb_init(dest, true, tree::size(keys));
-                set_all_keys(keys, dest);
+                let attach = |keys: TreeRef<'_>| {
+                    keys.set_parent(tp.as_array_parent(), 0);
+                    keys.init_from_parent();
+                };
+                with_tree(alloc, attach, |keys: Tree<'_, StrE>| {
+                    vb_init(dest, true, keys.len());
+                    keys.for_each(|key, n| vb_set_value(dest, n, &StrE::to_mixed(key)));
+                });
             }
         }
     }

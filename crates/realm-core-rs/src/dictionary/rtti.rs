@@ -14,8 +14,6 @@
 //! The vtable getters below follow the same rule: a vtable another linked
 //! member also defines is read through the GOT of a `.weak` reference.
 
-use super::links::{dct_d0, dct_d1, dct_get_root_from_parent};
-
 core::arch::global_asm!(include_str!("rtti.s"), options(att_syntax));
 
 core::arch::global_asm!(
@@ -55,50 +53,12 @@ realm_rs_dict_vt_cluster_tree:
     options(att_syntax)
 );
 
-// The local `DictionaryClusterTree` vtable's entries.
-#[export_name = "realm_rs_dict_dct_d1"]
-unsafe extern "C-unwind" fn dct_d1_export(this: *mut u8) {
-    dct_d1(this)
-}
-#[export_name = "realm_rs_dict_dct_d0"]
-unsafe extern "C-unwind" fn dct_d0_export(this: *mut u8) {
-    dct_d0(this)
-}
-#[export_name = "realm_rs_dict_dct_get_root"]
-unsafe extern "C-unwind" fn dct_get_root_export(ret: *mut *mut u8, this: *mut u8) -> *mut *mut u8 {
-    dct_get_root_from_parent(ret, this)
-}
-
-#[allow(clashing_extern_declarations)]
 extern "C" {
-    #[link_name = "_ZTVN5realm10DictionaryE"]
-    static DICTIONARY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm20DictionaryLinkValuesE"]
-    static DLV_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm17ObjCollectionBaseINS_14CollectionBaseEEE"]
-    static OCB_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt19_Sp_counted_deleterIPN5realm20DictionaryLinkValuesESt14default_deleteIS1_ESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_DELETER_DLV_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTSSt14default_deleteIN5realm20DictionaryLinkValuesEE"]
-    static DEFAULT_DELETE_DLV_NAME: [u8; 0];
     fn realm_rs_dict_vt_sp_inplace_dictionary() -> *const u8;
 }
 
-pub(super) fn dictionary_vtable() -> *const u8 {
-    (&raw const DICTIONARY_VTABLE).cast()
-}
-pub(super) fn dlv_vtable() -> *const u8 {
-    (&raw const DLV_VTABLE).cast()
-}
-pub(super) fn ocb_vtable() -> *const u8 {
-    (&raw const OCB_VTABLE).cast()
-}
-pub(super) fn sp_deleter_dlv_vtable() -> *const u8 {
-    (&raw const SP_DELETER_DLV_VTABLE).cast()
-}
-pub(super) fn default_delete_dlv_name() -> *const u8 {
-    (&raw const DEFAULT_DELETE_DLV_NAME).cast()
-}
-pub(super) unsafe fn sp_inplace_dictionary_vtable() -> *const u8 {
-    realm_rs_dict_vt_sp_inplace_dictionary()
+/// The vtable of the block that `make_shared<Dictionary>` allocates.
+pub(super) fn sp_inplace_dictionary_vtable() -> *const u8 {
+    // SAFETY: the function returns an address.
+    unsafe { realm_rs_dict_vt_sp_inplace_dictionary() }
 }

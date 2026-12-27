@@ -1,33 +1,18 @@
 //! Collection accessors on an `Obj`, and the collection constructors whose
-//! first archive definers are ported members (`Lst<Mixed>(const Obj&, ColKey)`,
-//! `Dictionary(const Obj&, ColKey)`, `Set<Mixed>(ColKey, size_t)`,
+//! first archive definers are ported members (`Set<Mixed>(ColKey, size_t)`,
 //! `DummyParent(TableRef, ref_type)`).
 
 use super::*;
 use crate::db::SharedPtr;
 use crate::link_translator as lt;
-use crate::dictionary::{get_any as dictionary_get_any, get_key as dictionary_get_key};
-use crate::dictionary::links::dlv_c1_dict as dlv_c1;
-use crate::dictionary::nested::find_index as dictionary_find_index;
+use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use crate::lst::mixed::LstMixed;
-use crate::dictionary::get as dictionary_get;
 
 pub(crate) const SET_MIXED_SIZE: usize = 0xc0;
-pub(crate) const DICT_SIZE: usize = L::Dictionary_SIZE;
 const LNKLST_SIZE: usize = L::LnkLst_SIZE;
 const LNKSET_SIZE: usize = L::LnkSet_SIZE;
-const DLV_SIZE: usize = L::DictionaryLinkValues_SIZE;
-const _: () = assert!(LNKLST_SIZE == 0xe8 && LNKSET_SIZE == 0xf0 && DLV_SIZE == 0x120);
-
-// CollectionBaseImpl<T> members shared by Lst<Mixed> and Dictionary.
-const CB_OCP: usize = 0x10;
-const CB_OBJ: usize = 0x30;
-const CB_INDEX: usize = 0x80;
-const CB_PARENT: usize = 0xa8;
-const CB_ALLOC: usize = 0xb0;
-/// `Obj` copy: 0x3d bytes (the trailing padding is not copied).
-const OBJ_COPY: usize = 0x3d;
+const _: () = assert!(LNKLST_SIZE == 0xe8 && LNKSET_SIZE == 0xf0);
 
 // Set<T>
 const SET_COL: usize = 0x90;
@@ -86,8 +71,6 @@ extern "C" {
     static TI_LST_MIXED: u8;
     #[link_name = "_ZTVN5realm11DummyParentE"]
     static DUMMY_PARENT_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVSt23_Sp_counted_ptr_inplaceIN5realm10DictionaryESaIvELN9__gnu_cxx12_Lock_policyE2EE"]
-    static SP_DICTIONARY_VTABLE: [*const u8; 0];
 }
 
 /// `dynamic_cast<Dictionary*>(CollectionBase*)`
@@ -108,27 +91,6 @@ unsafe fn as_lst_mixed(p: *const u8) -> *mut u8 {
 // ---------------------------------------------------------------------------
 // Stack-built collections
 // ---------------------------------------------------------------------------
-
-/// A `Dictionary` on the stack; destroyed with the scope once `armed`.
-pub(crate) struct DictionaryBuf {
-    buf: [u64; DICT_SIZE / 8],
-    pub(crate) armed: bool,
-}
-impl DictionaryBuf {
-    pub(crate) fn new() -> Self {
-        DictionaryBuf { buf: [0; DICT_SIZE / 8], armed: false }
-    }
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for DictionaryBuf {
-    fn drop(&mut self) {
-        if self.armed {
-            unsafe { lt::dictionary_d1(self.ptr()) }
-        }
-    }
-}
 
 /// A `Set<T>` on the stack (`~Set()`: own vptrs, `~CollectionBaseImpl<SetBase>`).
 pub(crate) struct SetBuf {
@@ -156,29 +118,6 @@ impl Drop for SetBuf {
             }
         }
     }
-}
-
-/// `CollectionBaseImpl<T>::set_owner(obj, col)` as inlined for `Lst<Mixed>`
-/// and `Dictionary`: the `Obj` copy, the parent pointer, `build_index`, then
-/// the allocator if the owner is set.
-pub(crate) unsafe fn set_owner_inline(p: *mut u8, obj: *const Obj, col: i64) {
-    core::ptr::copy_nonoverlapping(obj.cast::<u8>(), p.add(CB_OBJ), OBJ_COPY);
-    *fld::<*mut u8>(p, CB_PARENT) = p.add(CB_OCP);
-    *fld::<u64>(p, CB_INDEX) = build_index(obj, col);
-    if (*obj).truthy() {
-        *fld::<*mut u8>(p, CB_ALLOC) = tref_arrow((&raw const (*obj).table).cast());
-    }
-}
-
-/// `Dictionary::Dictionary(const Obj& obj, ColKey col_key)`: `Dictionary(col_key)`,
-/// then `set_owner` (with `get_key_type()`).
-#[export_name = "_ZN5realm10DictionaryC1ERKNS_3ObjENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn dictionary_c1(this: *mut u8, obj: *const Obj, col: i64) {
-    crate::dictionary::ctor_colkey(this, col, 1);
-    let g = Guard(Some(|| lt::dictionary_d1(this)));
-    set_owner_inline(this, obj, col);
-    crate::dictionary::get_key_type(this);
-    g.disarm();
 }
 
 /// `Set<Mixed>::Set(ColKey col_key, size_t)`
@@ -267,60 +206,15 @@ unsafe fn owned_set_owner(ret: *mut *mut u8, this: *const Obj, col: i64) {
 pub unsafe extern "C-unwind" fn get_dictionary(ret: *mut u8, this: *const Obj, col: i64) -> *mut u8 {
     checked_update_if_needed(this);
     let copy = *this;
-    dictionary_c1(ret, &copy, col);
+    Dictionary::construct_with_owner(ret.cast(), &copy, col);
     ret
 }
 
-/// `enable_shared_from_this` hookup of a `make_shared` result: the weak
-/// self-pointer of the `CollectionParent` at `cp`, unless it is still live.
-unsafe fn hook_weak_this(cb: *mut u8, cp: *mut u8) {
-    let weak_ptr = cp.add(8);
-    let weak_cb = cp.add(16).cast::<*mut u8>();
-    let old = *weak_cb;
-    if !old.is_null() && *fld::<i32>(old, 8) != 0 {
-        return;
-    }
-    *weak_ptr.cast::<*mut u8>() = cp;
-    crate::db::sp_weak_add_ref(cb);
-    if !old.is_null() {
-        crate::db::sp_weak_release(old);
-    }
-    *weak_cb = cb;
-}
-
-/// `std::make_shared<Dictionary>(*this, col)`
-unsafe fn make_shared_dictionary(this: *const Obj, col: i64) -> SharedPtr {
-    let size = 0x10 + DICT_SIZE;
-    let cb = crate::cxx::operator_new(size);
-    *fld::<u64>(cb, 8) = 0x0000_0001_0000_0001; // use and weak counts 1
-    *fld::<*const u8>(cb, 0) = (&raw const SP_DICTIONARY_VTABLE).cast::<u8>().add(0x10);
-    let obj = cb.add(0x10);
-    let g = Guard(Some(|| crate::cxx::operator_delete(cb, size)));
-    dictionary_c1(obj, this, col);
-    g.disarm();
-    hook_weak_this(cb, obj.add(0xb8));
-    SharedPtr::from_raw([obj, cb])
-}
-
 /// `DictionaryPtr Obj::get_dictionary_ptr(ColKey) const`:
-/// `std::make_shared<Dictionary>(get_dictionary(col_key))` (the copy
-/// constructor, then `enable_shared_from_this`; the temporary goes last).
+/// `std::make_shared<Dictionary>(get_dictionary(col_key))`.
 #[export_name = "_ZNK5realm3Obj18get_dictionary_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_dictionary_ptr(ret: *mut [*mut u8; 2], this: *const Obj, col: i64) -> *mut [*mut u8; 2] {
-    let mut tmp = DictionaryBuf::new();
-    get_dictionary(tmp.ptr(), this, col);
-    tmp.armed = true;
-    let size = 0x10 + DICT_SIZE;
-    let cb = crate::cxx::operator_new(size);
-    *fld::<u64>(cb, 8) = 0x0000_0001_0000_0001;
-    *fld::<*const u8>(cb, 0) = (&raw const SP_DICTIONARY_VTABLE).cast::<u8>().add(0x10);
-    let obj = cb.add(0x10);
-    let g = Guard(Some(|| crate::cxx::operator_delete(cb, size)));
-    crate::dictionary::copy_construct(obj, tmp.ptr());
-    g.disarm();
-    hook_weak_this(cb, obj.add(0xb8));
-    (*ret)[0] = obj;
-    (*ret)[1] = cb;
+pub unsafe extern "C-unwind" fn get_dictionary_ptr(ret: *mut SharedPtr, this: *const Obj, col: i64) -> *mut SharedPtr {
+    ret.write(Dictionary::with_updated_owner(this, col, Dictionary::copy_shared));
     ret
 }
 
@@ -375,7 +269,7 @@ pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], this:
     let collection = if m_is(&val, MT_LIST) {
         LstMixed::new_shared(&*this, col)
     } else {
-        make_shared_dictionary(this, col)
+        Dictionary::new_shared(&*this, col)
     };
     ret.cast::<SharedPtr>().write(collection);
     ret
@@ -415,7 +309,7 @@ pub unsafe extern "C-unwind" fn get_collection_ptr_path(ret: *mut [*mut u8; 2], 
             ga(&mut r, c, *fld::<usize>(path_elem, 0));
         } else {
             let d = as_dictionary(c);
-            dictionary_get(&mut r, d, path_key_mixed(path_elem));
+            r = Dictionary::from_ptr(d).get(&path_key_mixed(path_elem));
         }
         let mut next = SharedPtr::null();
         if m_is(&r, MT_LIST) {
@@ -466,12 +360,11 @@ pub unsafe extern "C-unwind" fn get_collection_by_stable_path(ret: *mut [*mut u8
                 pe.set_index(ndx);
             }
         } else {
-            let d = as_dictionary(c);
-            let ndx = dictionary_find_index(d, index);
+            let d = Dictionary::from_ptr(as_dictionary(c));
+            let ndx = d.find_index(*index);
             if ndx != usize::MAX {
-                dictionary_get_any(&mut r, d, ndx);
-                let mut k = mixed_null();
-                dictionary_get_key(&mut k, d, ndx);
+                r = d.get_any(ndx);
+                let k = d.get_key(ndx);
                 pe.set_key_via_pair(StringData { data: k.w[0] as *const u8, size: k.w[1] as usize });
             }
         }
@@ -523,14 +416,7 @@ pub unsafe extern "C-unwind" fn get_linkcollection_ptr(ret: *mut *mut u8, this: 
         g.disarm();
         *ret = p.add(0x10);
     } else if col_has(col, ATTR_DICTIONARY) {
-        let mut d = DictionaryBuf::new();
-        get_dictionary(d.ptr(), this, col);
-        d.armed = true;
-        let p = crate::cxx::operator_new(DLV_SIZE);
-        let g = Guard(Some(|| crate::cxx::operator_delete(p, DLV_SIZE)));
-        dlv_c1(p, d.ptr());
-        g.disarm();
-        *ret = p.add(L::DictionaryLinkValues_OBJLIST_BASE);
+        *ret = Dictionary::with_updated_owner(this, col, Dictionary::new_obj_list);
     } else {
         *ret = core::ptr::null_mut();
     }

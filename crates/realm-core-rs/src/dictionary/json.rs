@@ -1,20 +1,16 @@
-//! `Dictionary::to_json` and the empty `CollectionBaseImpl<DictionaryBase>::to_json`.
-//! Nested collections are printed through a local `DummyParent` that hands out the ref.
-
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+//! `Dictionary::to_json`. Nested collections are printed through a local `DummyParent` that hands out the ref.
 
 use core::mem::{offset_of, transmute};
 use core::ptr::null_mut;
 
-use super::nested::{print_mixed_cb, with_dictionary_in};
-use super::{collection_parent_d2, do_get, do_get_key, get_table, size};
+use super::nested::print_mixed;
+use super::{collection_parent_d2, Dictionary};
 use crate::abi::layout as L;
 use crate::collection::base::CollectionParent;
 use crate::lst::mixed::LstMixed;
 use crate::obj::{ctor_c1 as obj_c1, Obj};
 use crate::to_json::mixed_to_json;
-use crate::to_string::{OStream, Ostream};
+use crate::to_string::OStream;
 pub use crate::types::FunctionRef;
 use crate::types::{data_type, Mixed, TableRef};
 
@@ -91,11 +87,11 @@ pub(crate) unsafe fn nested_to_json(
     mode: i32,
     print_link: FunctionRef,
 ) {
-    // SAFETY: same contract. The dictionary is constructed.
+    // SAFETY: same contract.
     unsafe {
         let parent = DummyParent::new(table, value.w[0] as usize); // Throws
         if value.is_type(data_type::DICTIONARY) {
-            with_dictionary_in(parent.as_parent(), index, |dict| to_json(dict, out.as_mut_ptr(), mode, print_link)); // Throws
+            Dictionary::with_parent(parent.as_parent(), index, |dict| dict.to_json(out, mode, print_link)); // Throws
         } else {
             LstMixed::with_parent(parent.as_parent(), index, |list| list.to_json(out, mode, print_link)); // Throws
         }
@@ -126,33 +122,28 @@ pub(crate) unsafe fn element_to_json(
     }
 }
 
-/// `void CollectionBaseImpl<DictionaryBase>::to_json(...) const` (empty).
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_14DictionaryBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-pub extern "C" fn cbi_to_json(_this: *const u8, _out: *mut Ostream, _mode: i32, _f: FunctionRef) {}
-
-/// `void Dictionary::to_json(std::ostream&, JSONOutputMode, util::FunctionRef<void(const Mixed&)>) const`
-///
-/// # Safety
-/// `this` must be a constructed `Dictionary`, and `out` a constructed `std::ostream`. `f` must
-/// be a function that writes a link.
-#[export_name = "_ZNK5realm10Dictionary7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-pub unsafe extern "C-unwind" fn to_json(this: *mut u8, out: *mut Ostream, mode: i32, f: FunctionRef) {
-    // SAFETY: same contract. The positions are less than the size.
-    unsafe {
-        let out = OStream::from_raw(out);
+impl Dictionary {
+    /// `to_json(out, mode, fn)`. `print_link` writes the links.
+    ///
+    /// # Safety
+    /// `print_link` must be a function that takes a `const Mixed&`.
+    pub(crate) unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
         if mode == L::JSONOutputMode_xjson_plus {
             out.write(b"{ \"$dictionary\": "); // Throws
         }
         out.write(b"{"); // Throws
-        for i in 0..size(this) {
-            if i > 0 {
+        for ndx in 0..self.len() {
+            if ndx > 0 {
                 out.write(b","); // Throws
             }
-            let key = do_get_key(this, i);
-            print_mixed_cb(out.as_mut_ptr(), (&raw const key).cast()); // Throws
+            let key = self.key(ndx); // Throws
+            // SAFETY: the key is in the dictionary.
+            unsafe { print_mixed(out.as_mut_ptr(), (&raw const key).cast()) }; // Throws
             out.write(b":"); // Throws
-            let value = do_get(this, i);
-            element_to_json(get_table(this), 0, &value, out, mode, f); // Throws
+            let value = self.value(ndx); // Throws
+            // SAFETY: same contract. The value is from the dictionary, and the table is that of the
+            // owner.
+            unsafe { element_to_json(self.base().obj_table(), 0, &value, out, mode, print_link) }; // Throws
         }
         out.write(b"}"); // Throws
         if mode == L::JSONOutputMode_xjson_plus {

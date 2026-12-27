@@ -23,6 +23,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::mem::offset_of;
 
@@ -37,7 +38,7 @@ use crate::bplustree::{
 use crate::cluster::leaf::{construct_base_at, Kind, Leaf};
 use crate::collection_parent::elem::*;
 use crate::collection_parent::M;
-use crate::cxx::{operator_delete, operator_new};
+use crate::cxx::{operator_delete, operator_new, with_object};
 use crate::db::LocalString;
 use crate::types::{data_type, BinaryData};
 use crate::{array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp, mixed};
@@ -669,6 +670,35 @@ pub(crate) unsafe fn construct_tree<E: Bpt>(this: *mut u8, alloc: *const u8) {
 pub(crate) unsafe fn tree_d1(this: *mut u8) {
     // SAFETY: same contract.
     unsafe { base_d2(TreeRef::from_ptr(this)) }
+}
+
+/// Runs `f` with a local `BPlusTree<T>(alloc)`, which `attach` attaches to its nodes.
+///
+/// # Safety
+/// `alloc` must be a valid allocator, and `attach` must attach the tree to one of this class in it.
+pub(crate) unsafe fn with_tree<E: Bpt, R>(
+    alloc: *const u8,
+    attach: impl FnOnce(TreeRef<'_>),
+    f: impl FnOnce(Tree<'_, E>) -> R,
+) -> R {
+    #[repr(C, align(16))]
+    struct Buffer(UnsafeCell<[u8; L::BPlusTreeMixed_SIZE]>);
+    const { assert!(E::TREE_SIZE <= size_of::<Buffer>()) }
+    let construct = |this: *mut Buffer| {
+        // SAFETY: same contract. The buffer has room for the tree, which stays in place.
+        unsafe { construct_tree::<E>(this.cast(), alloc) }
+    };
+    // SAFETY: this destroys the tree that `construct` constructs.
+    unsafe {
+        with_object(
+            construct,
+            |this| tree_d1(this.cast()),
+            |tree| {
+                attach(TreeRef::from_ptr(tree.0.get().cast())); // Throws
+                f(Tree::from_ptr(tree.0.get().cast())) // Throws
+            },
+        )
+    }
 }
 
 /// A `BPlusTree<T>*`: a [`TreeRef`] to a tree of this class. The methods need it to be attached.

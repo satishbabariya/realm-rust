@@ -27,16 +27,12 @@ use core::ptr::null_mut;
 use crate::cluster::{cluster_d1, cluster_node_get};
 use crate::cluster_tree::iterator_inc as ct_iterator_inc;
 use crate::copy_replication::copy_replication_d1;
-use crate::dictionary::{
-    d1 as dictionary_d1, get_pair as dictionary_get_pair, size as dictionary_size,
-};
-use crate::dictionary::nested::{
-    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
-};
+use crate::dictionary::{string_bytes, Dictionary};
+use crate::path_element::PathElement;
+use crate::shared_ptr::SharedPtr;
 use crate::lst::mixed::LstMixed;
-use crate::obj::{build_index as obj_build_index, get_alloc as obj_get_alloc};
 use crate::obj::collections::{
-    get_dictionary as obj_get_dictionary, get_listbase_ptr as obj_get_listbase_ptr,
+    get_listbase_ptr as obj_get_listbase_ptr,
     get_setbase_ptr as obj_get_setbase_ptr,
 };
 use crate::spec::get_key as spec_get_key;
@@ -71,7 +67,6 @@ const MIXED_LIST: u32 = 0x14;
 const MIXED_DICTIONARY: u32 = 0x16;
 
 use crate::obj::Obj;
-const OBJ_COPY_BYTES: usize = 0x3d;
 
 /// `ColKey` attribute bits.
 const COL_ATTR_LIST: i64 = 0x0800_0000;
@@ -106,16 +101,8 @@ const D0_VSLOT: usize = 8;
 const PATH_ELEMENT_SIZE: usize = L::PathElement_SIZE;
 const PE_TYPE: usize = L::PathElement_m_type;
 const PE_TYPE_KEY: i32 = L::PathElement_Type_key;
-const PE_TYPE_INDEX: i32 = 2;
 const _: () = assert!(PATH_ELEMENT_SIZE == 40 && PE_TYPE == 32 && PE_TYPE_KEY == 1 && L::PathElement_int_val == 0);
 
-pub(crate) const DICTIONARY_SIZE: usize = L::Dictionary_SIZE;
-/// `CollectionBaseImpl` members shared by both inline constructors.
-const CBI_OCP: usize = 0x10;
-const CBI_OBJ: usize = 0x30;
-const CBI_INDEX: usize = 0x80;
-const CBI_PARENT: usize = 0xa8;
-const CBI_ALLOC: usize = 0xb0;
 
 const ITER_SIZE: usize = L::ClusterTreeIterator_SIZE;
 const ITER_LEAF: usize = L::ClusterTreeIterator_m_leaf;
@@ -142,10 +129,6 @@ extern "C-unwind" {
     fn ct_iterator_arrow(it: *const u8) -> *const Obj;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any_raw(ret: *mut crate::array_mixed::Mixed, obj: *const u8, col: i64);
-    #[link_name = "_ZN5realm10DictionaryC1ENS_6ColKeyEh"]
-    fn dictionary_c1(this: *mut u8, col: i64, level: u8);
-    #[link_name = "_ZN5realm10Dictionary12get_key_typeEv"]
-    fn dictionary_get_key_type(this: *mut u8) -> i32;
     #[link_name = "_ZSt20__throw_length_errorPKc"]
     fn throw_length_error(msg: *const u8) -> !;
 }
@@ -161,10 +144,6 @@ unsafe fn obj_get_any(ret: *mut Mixed, obj: *const Obj, col: i64) {
     obj_get_any_raw(ret.cast(), obj.cast(), col)
 }
 
-#[inline]
-fn obj_truthy(o: &Obj) -> bool {
-    o.table != TableRef::NULL
-}
 
 unsafe fn delete_virtual(p: *mut u8) {
     if !p.is_null() {
@@ -373,49 +352,6 @@ unsafe fn table_get_object(ret: *mut Obj, t: *const u8, key: i64) {
 // add_list_to_repl / add_dictionary_to_repl
 // ---------------------------------------------------------------------------
 
-/// A `std::shared_ptr<T>` result, released on scope exit.
-struct SharedRet([*mut u8; 2]);
-impl Drop for SharedRet {
-    fn drop(&mut self) {
-        if !self.0[1].is_null() {
-            unsafe { crate::db::sp_release(self.0[1]) }
-        }
-    }
-}
-
-/// A local `PathElement`, its string destroyed on scope exit.
-struct PathElem([u64; PATH_ELEMENT_SIZE / 8]);
-impl PathElem {
-    fn index(n: usize) -> PathElem {
-        let mut pe = PathElem([0; PATH_ELEMENT_SIZE / 8]);
-        pe.0[0] = n as u64;
-        pe.0[PE_TYPE / 8] = PE_TYPE_INDEX as u64;
-        pe
-    }
-    fn empty() -> PathElem {
-        PathElem([0; PATH_ELEMENT_SIZE / 8])
-    }
-    /// `PathElement{key.get_string()}`, built in place: the SSO string points
-    /// into itself, so the local must not move afterwards (no `drop(pe)`).
-    unsafe fn init_key(&mut self, key: &Mixed) {
-        let pe = self;
-        let (data, size) = if key.ty() == 0 { (core::ptr::null(), 0) } else { (key.w[0] as *const u8, key.w[1] as usize) };
-        let bytes: &[u8] = if size == 0 { &[] } else { core::slice::from_raw_parts(data, size) };
-        crate::unicode::std_string_from_bytes(pe.0.as_mut_ptr().cast(), bytes);
-        pe.0[PE_TYPE / 8] = PE_TYPE_KEY as u64;
-    }
-    fn ptr(&self) -> *const u8 {
-        self.0.as_ptr().cast()
-    }
-}
-impl Drop for PathElem {
-    fn drop(&mut self) {
-        if self.0[PE_TYPE / 8] as i32 == PE_TYPE_KEY {
-            unsafe { crate::unicode::std_string_dispose(self.0.as_mut_ptr().cast()) }
-        }
-    }
-}
-
 type ListInsertFn = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed, usize);
 type DictInsertFn = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed, Mixed);
 type CbGetPathFn = unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) -> *mut [*mut u8; 2];
@@ -432,22 +368,18 @@ unsafe fn add_list_to_repl(list: *mut u8, repl: *mut u8, update_embedded: Unique
         let list_insert: ListInsertFn = core::mem::transmute(vfn(repl, R_LIST_INSERT));
         if val.ty() == MIXED_LIST {
             list_insert(repl, list, n, Mixed::collection(MIXED_LIST), n);
-            let mut sp = SharedRet([null_mut(); 2]);
-            {
-                let pe = PathElem::index(n);
-                let get_list: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_LIST));
-                get_list(&mut sp.0, list, pe.ptr());
-            }
-            add_list_to_repl(sp.0[0], repl, UniqueFn(null_mut()));
+            let get_list: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_LIST));
+            let nested = SharedPtr::returned_by(|ret| {
+                get_list(ret, list, PathElement::index(n).as_ptr());
+            });
+            add_list_to_repl(nested.get(), repl, UniqueFn(null_mut()));
         } else if val.ty() == MIXED_DICTIONARY {
             list_insert(repl, list, n, Mixed::collection(MIXED_DICTIONARY), n);
-            let mut sp = SharedRet([null_mut(); 2]);
-            {
-                let pe = PathElem::index(n);
-                let get_dictionary: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_DICTIONARY));
-                get_dictionary(&mut sp.0, list, pe.ptr());
-            }
-            add_dictionary_to_repl(sp.0[0], repl, UniqueFn(null_mut()));
+            let get_dictionary: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_DICTIONARY));
+            let nested = SharedPtr::returned_by(|ret| {
+                get_dictionary(ret, list, PathElement::index(n).as_ptr());
+            });
+            add_dictionary_to_repl(Dictionary::from_ptr(nested.get()), repl, UniqueFn(null_mut()));
         } else {
             list_insert(repl, list, n, val, n);
             if !update_embedded.0.is_null() {
@@ -458,33 +390,21 @@ unsafe fn add_list_to_repl(list: *mut u8, repl: *mut u8, update_embedded: Unique
 }
 
 /// `void add_dictionary_to_repl(Dictionary& dict, Replication& repl, UniqueFunction<void(Mixed)>)`
-unsafe fn add_dictionary_to_repl(dict: *mut u8, repl: *mut u8, update_embedded: UniqueFn) {
-    let sz = dictionary_size(dict);
+unsafe fn add_dictionary_to_repl(dict: &Dictionary, repl: *mut u8, update_embedded: UniqueFn) {
+    let sz = dict.len();
     for n in 0..sz {
-        let mut pair = [Mixed::NULL; 2];
-        dictionary_get_pair((&raw mut pair).cast(), dict, n);
-        let [key, val] = pair;
+        let (key, val) = dict.get_pair(n);
         let dictionary_insert: DictInsertFn = core::mem::transmute(vfn(repl, R_DICTIONARY_INSERT));
         if val.ty() == MIXED_LIST {
-            dictionary_insert(repl, dict, n, key, Mixed::collection(MIXED_LIST));
-            let mut sp = SharedRet([null_mut(); 2]);
-            {
-                let mut pe = PathElem::empty();
-                pe.init_key(&key);
-                dictionary_get_list(&mut sp.0, dict, pe.ptr());
-            }
-            add_list_to_repl(sp.0[0], repl, UniqueFn(null_mut()));
+            dictionary_insert(repl, dict.as_ptr(), n, key, Mixed::collection(MIXED_LIST));
+            let nested = PathElement::with_key(string_bytes(&key), |key| dict.list_at(key));
+            add_list_to_repl(nested.get(), repl, UniqueFn(null_mut()));
         } else if val.ty() == MIXED_DICTIONARY {
-            dictionary_insert(repl, dict, n, key, Mixed::collection(MIXED_DICTIONARY));
-            let mut sp = SharedRet([null_mut(); 2]);
-            {
-                let mut pe = PathElem::empty();
-                pe.init_key(&key);
-                dictionary_get_dictionary(&mut sp.0, dict, pe.ptr());
-            }
-            add_dictionary_to_repl(sp.0[0], repl, UniqueFn(null_mut()));
+            dictionary_insert(repl, dict.as_ptr(), n, key, Mixed::collection(MIXED_DICTIONARY));
+            let nested = PathElement::with_key(string_bytes(&key), |key| dict.dictionary_at(key));
+            add_dictionary_to_repl(Dictionary::from_ptr(nested.get()), repl, UniqueFn(null_mut()));
         } else {
-            dictionary_insert(repl, dict, n, key, val);
+            dictionary_insert(repl, dict.as_ptr(), n, key, val);
             if !update_embedded.0.is_null() {
                 update_embedded.call(&val);
             }
@@ -518,19 +438,6 @@ impl<const W: usize> Drop for Local<W> {
             unsafe { (self.dtor)(self.buf.as_mut_ptr().cast()) }
         }
     }
-}
-
-/// `Dictionary(obj, col)`: `Dictionary(col, 1)` (by the caller, through
-/// [`dictionary_c1`]) then the inline `set_owner(obj, col)` and the
-/// constructor's `get_key_type()`.
-pub(crate) unsafe fn dictionary_finish(d: *mut u8, obj: &Obj, col: i64) {
-    core::ptr::copy_nonoverlapping(core::ptr::from_ref(obj).cast::<u8>(), d.add(CBI_OBJ), OBJ_COPY_BYTES);
-    *fld::<*mut u8>(d, CBI_PARENT) = d.add(CBI_OCP);
-    *fld::<u64>(d, CBI_INDEX) = obj_build_index(core::ptr::from_ref(obj).cast(), col);
-    if obj_truthy(obj) {
-        *fld::<*mut u8>(d, CBI_ALLOC) = obj_get_alloc(core::ptr::from_ref(obj).cast());
-    }
-    dictionary_get_key_type(d);
 }
 
 /// `void generate_properties_for_obj(Replication&, const Obj&, const ColInfo&)`
@@ -583,13 +490,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
                 set_insert(repl, set.0, n, v);
             }
         } else if col & COL_ATTR_DICTIONARY != 0 {
-            unsafe extern "C-unwind" fn d1(p: *mut u8) {
-                dictionary_d1(p)
-            }
-            let mut dict = Local::<{ DICTIONARY_SIZE / 8 }>::new(d1);
-            obj_get_dictionary(dict.ptr(), core::ptr::from_ref(obj).cast(), col);
-            dict.live = true;
-            add_dictionary_to_repl(dict.ptr(), repl, update_embedded.take());
+            Dictionary::with_updated_owner(obj, col, |dict| add_dictionary_to_repl(dict, repl, update_embedded.take()));
         } else {
             let mut val = Mixed::NULL;
             obj_get_any(&mut val, obj, col);
@@ -604,15 +505,7 @@ unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) 
             } else if val.ty() == MIXED_DICTIONARY {
                 set(repl, table, col, key, Mixed::collection(MIXED_DICTIONARY), INSTR_SET);
                 // Dictionary dict(obj, col);
-                unsafe extern "C-unwind" fn d1(p: *mut u8) {
-                    dictionary_d1(p)
-                }
-                let mut dict = Local::<{ DICTIONARY_SIZE / 8 }>::new(d1);
-                dictionary_c1(dict.ptr(), col, 1);
-                dict.live = true;
-                let d = dict.ptr();
-                dictionary_finish(d, obj, col);
-                add_dictionary_to_repl(d, repl, update_embedded.take());
+                Dictionary::with_owner(obj, col, |dict| add_dictionary_to_repl(dict, repl, update_embedded.take()));
             } else {
                 set(repl, table, col, key, val, INSTR_SET);
                 if !update_embedded.0.is_null() {

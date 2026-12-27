@@ -27,8 +27,7 @@ use crate::query_expression::{
     vb_set_null, vb_size, LocalObj, NewGuard, AggOp, VALUE_SEPARATOR,
 };
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::dictionary::{ctor_alloc as dictionary_c1, d1 as dictionary_d1, size as dictionary_size};
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
+use crate::dictionary::Dictionary;
 use crate::query_expression::value_base_init_for_links;
 use crate::terminate::terminate as util_terminate;
 
@@ -384,15 +383,6 @@ unsafe fn accumulate<T: AggT, E: Bpt>(acc: &mut Acc<T>, alloc: *mut u8, r: usize
     }
 }
 
-struct DictLocal([u64; L::Dictionary_SIZE / 8]);
-struct DictGuard(*mut u8);
-impl Drop for DictGuard {
-    fn drop(&mut self) {
-        // SAFETY: the guard is made right after what it destroys is constructed.
-        unsafe { dictionary_d1(self.0) }
-    }
-}
-
 /// `&m_columns_collection` (address arithmetic only).
 #[inline]
 fn cca_cc(this: *const u8) -> *mut u8 {
@@ -426,24 +416,18 @@ pub(crate) unsafe fn evaluate<T: AggT>(op: AggOp, this: *mut u8, index: *mut u8,
                 for t in 0..sz {
                     let target = lm_target_table(lm);
                     let obj = LocalObj::get(arrow(&target), key_at(&links, t));
-                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                    let dp = d.0.as_mut_ptr().cast::<u8>();
-                    obj_get_dictionary(dp, obj.ptr().cast(), col);
-                    let _g = DictGuard(dp);
-                    if dictionary_size(dp) > 0 {
-                        dictionary_agg_unreachable();
-                    }
+                    Dictionary::with_updated_owner(obj.ptr().cast(), col, |dict| {
+                        if dict.len() > 0 {
+                            dictionary_agg_unreachable();
+                        }
+                    });
                     vb_set_null(dest, t);
                 }
             } else {
                 let r = crate::abi::array::ArrayPtr(cc.add(CC_LEAF)).get(idx_row(index));
                 if r != 0 {
                     let base = lm_base_table(lm);
-                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                    let dp = d.0.as_mut_ptr().cast::<u8>();
-                    dictionary_c1(dp, arrow(&base), col, r as usize);
-                    let _g = DictGuard(dp);
-                    dictionary_agg_unreachable();
+                    Dictionary::with_ref(arrow(&base), col, r as usize, |_| -> () { dictionary_agg_unreachable() });
                 }
                 vb_set_null(dest, 0);
             }

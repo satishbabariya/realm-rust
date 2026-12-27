@@ -37,11 +37,10 @@ use crate::unicode::std_string_dispose;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::cluster::{cluster_tree_get, field_values_c1 as field_values_ctor};
-use crate::dictionary::{d1 as dictionary_d1, get_any as dictionary_get_any};
+use crate::dictionary::Dictionary;
 use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::get_t_key as obj_get_obj_key;
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::index::{
     add_search_index as table_add_search_index, search_index_type as table_search_index_type,
@@ -52,7 +51,6 @@ use crate::table::objects::{
 };
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_deref};
 pub use crate::types::TableRef;
-use crate::dictionary::nested::get_object_by_key as dictionary_get_object;
 use crate::group::{
     add_table_with_primary_key as group_add_table_with_primary_key,
     do_add_table as group_do_add_table,
@@ -67,8 +65,6 @@ use crate::table::columns::{
 };
 use crate::table::objects::get_name as table_get_name;
 use crate::to_string::format as util_format;
-use crate::dictionary::{find_any_key as dictionary_find_any_key, insert as dictionary_insert_kv};
-use crate::dictionary::nested::create_and_insert_linked_object as dictionary_create_and_insert_linked_object;
 use crate::obj::get_any as obj_get_any;
 use crate::table::objects::get_object_with_primary_key as table_get_object_with_primary_key;
 use crate::obj::_get_linked_object as obj_get_linked_object_;
@@ -104,10 +100,8 @@ const NULL_COL_KEY: i64 = i64::MAX;
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const NPOS: usize = usize::MAX;
 
-const DICT_WORDS: usize = L::Dictionary_SIZE / 8;
 const PATH_WORDS: usize = L::StdVector_SIZE / 8;
 const FIELD_VALUES_WORDS: usize = L::FieldValues_SIZE / 8;
-const INSERT_RESULT_WORDS: usize = L::DictionaryInsertResult_SIZE / 8;
 const _: () = assert!(L::FieldValues_SIZE == L::StdVector_SIZE);
 
 const ATTR_SHIFT: u32 = 22;
@@ -328,9 +322,6 @@ unsafe extern "C" fn table_name_in_use_d1(this: *mut u8) {
 
 // --- guards for C++ temporaries ---------------------------------------------------
 
-unsafe fn destroy_dictionary(p: *mut u8) {
-    dictionary_d1(p)
-}
 unsafe fn destroy_path(p: *mut u8) {
     path_dtor(p)
 }
@@ -659,19 +650,12 @@ unsafe extern "C-unwind" fn sync_visit(data: *mut u8, o: *const u8, ck: i64, ind
         tmp = LnkLst::with_owner(&*cur_obj(this).cast(), dest_col_key, |list| list.object(ndx));
         obj_assign(cur_obj(this), &tmp);
     } else if dest_col_key as u64 & ATTR_DICTIONARY != 0 {
-        {
-            let mut d = CxxObj::<DICT_WORDS>::new();
-            obj_get_dictionary(d.ptr(), o.cast(), ck);
-            d.constructed(destroy_dictionary);
-            dictionary_get_object((&raw mut src_obj).cast(), d.ptr(), index.get_string());
-            d.destroy();
-        }
-        let mut d = CxxObj::<DICT_WORDS>::new();
-        obj_get_dictionary(d.ptr(), cur_obj(this).cast(), dest_col_key);
-        d.constructed(destroy_dictionary);
-        dictionary_get_object((&raw mut tmp).cast(), d.ptr(), index.get_string());
-        obj_assign(cur_obj(this), &tmp);
-        d.destroy();
+        let key = Mixed::from(index.get_string());
+        src_obj = Dictionary::with_updated_owner(o.cast(), ck, |dict| dict.get_object(&key));
+        Dictionary::with_updated_owner(cur_obj(this).cast(), dest_col_key, |dict| {
+            tmp = dict.get_object(&key);
+            obj_assign(cur_obj(this), &tmp);
+        });
     } else {
         // Obj::get_linked_object(ck): _get_linked_object(ck, get_any(ck))
         let mut link = Mixed::NULL;
@@ -1057,8 +1041,7 @@ pub unsafe extern "C-unwind" fn dictionary_insert(this: *mut u8, coll: *const u8
             return;
         }
     }
-    let mut result = [0u64; INSERT_RESULT_WORDS];
-    dictionary_insert_kv(result.as_mut_ptr().cast(), dict, key, value);
+    Dictionary::from_ptr(dict).insert(key, value);
     coll_ptr.destroy();
     path.destroy();
 }
@@ -1068,19 +1051,17 @@ pub unsafe extern "C-unwind" fn dictionary_insert(this: *mut u8, coll: *const u8
 unsafe extern "C-unwind" fn dictionary_embedded(data: *mut u8, dest_target_table: TableRef) {
     let cap = &*(data as *const DictCapture);
     let this = cap.this;
-    let dict = *cap.dict;
-    let ndx = dictionary_find_any_key(dict, *cap.key);
+    let dict = Dictionary::from_ptr(*cap.dict);
     let mut obj = Obj::null();
-    if ndx != NPOS {
-        let mut val = Mixed::NULL;
-        dictionary_get_any((&raw mut val).cast(), dict, ndx);
+    if let Some(ndx) = dict.find_key(&*cap.key) {
+        let val = dict.get_any(ndx);
         if val.m_type == L::Mixed_TYPE_LINK {
             cluster_tree_get((&raw mut obj).cast(), table_ref_arrow((&raw const dest_target_table).cast()).add(L::Table_m_clusters), val.int_val());
             obj_assign(cur_obj(this), &obj);
             return;
         }
     }
-    dictionary_create_and_insert_linked_object((&raw mut obj).cast(), dict, *cap.key);
+    obj = dict.create_and_insert(*cap.key);
     obj_assign(cur_obj(this), &obj);
 }
 

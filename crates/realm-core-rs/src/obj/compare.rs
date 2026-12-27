@@ -2,13 +2,14 @@
 //! `compare_list_in_mixed`, `compare_dict_in_mixed`, `operator==`.
 
 use super::collections::{
-    as_dictionary, vfn, DictionaryBuf, Guard, SetBuf, VS_GET_ANY, VS_GET_DICTIONARY,
+    as_dictionary, vfn, Guard, SetBuf, VS_GET_ANY, VS_GET_DICTIONARY,
     VS_GET_LIST, VS_SIZE,
 };
 use super::*;
 use crate::db::SharedPtr;
 use crate::dictionary::json::DummyParent;
-use crate::dictionary::nested::{path_element_from_string, with_dictionary_in};
+use crate::dictionary::Dictionary;
+use super::path::path_element_from_string;
 use crate::lst::mixed::LstMixed;
 use crate::link_translator as lt;
 use crate::table_ref::const_table_ref_arrow as const_tref_arrow;
@@ -82,14 +83,12 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
             && *fld::<i64>(a, SET_COL) == *fld::<i64>(b, SET_COL);
     }
     if m_is(&val1, MT_DICTIONARY) {
-        let mut d1 = DictionaryBuf::new();
-        super::collections::dictionary_c1(d1.ptr(), this, ck);
-        d1.armed = true;
-        let oc = get_column_key(&other, col_name);
-        let mut d2 = DictionaryBuf::new();
-        super::collections::dictionary_c1(d2.ptr(), &other, oc);
-        d2.armed = true;
-        return compare_dict_in_mixed(this, d1.ptr(), d2.ptr(), ck, other, col_name);
+        return Dictionary::with_owner(&*this, ck, |d1| {
+            let oc = get_column_key(&other, col_name);
+            Dictionary::with_owner(&other, oc, |d2| {
+                compare_dict_in_mixed(this, d1.as_ptr(), d2.as_ptr(), ck, other, col_name)
+            })
+        });
     }
     mcmp(&val1, &val2)
 }
@@ -134,8 +133,8 @@ unsafe fn compare_nested(
             with_element(VS_GET_LIST, &|val1| compare_list_in_mixed(this, val1, val2.as_ptr(), ck, other, col_name))
         })
     } else {
-        with_dictionary_in(parent.as_parent(), 0, |val2| {
-            with_element(VS_GET_DICTIONARY, &|val1| compare_dict_in_mixed(this, val1, val2, ck, other, col_name))
+        Dictionary::with_parent(parent.as_parent(), 0, |val2| {
+            with_element(VS_GET_DICTIONARY, &|val1| compare_dict_in_mixed(this, val1, val2.as_ptr(), ck, other, col_name))
         })
     }
 }
@@ -185,17 +184,14 @@ pub unsafe extern "C-unwind" fn compare_list_in_mixed(this: *const Obj, val1: *m
 /// `bool Obj::compare_dict_in_mixed(Dictionary&, Dictionary&, ColKey, Obj, StringData) const`
 #[export_name = "_ZNK5realm3Obj21compare_dict_in_mixedERNS_10DictionaryES2_NS_6ColKeyES0_NS_10StringDataE"]
 pub unsafe extern "C-unwind" fn compare_dict_in_mixed(this: *const Obj, val1: *mut u8, val2: *mut u8, ck: i64, other: Obj, col_name: StringData) -> bool {
-    if crate::dictionary::size(val1) != crate::dictionary::size(val2) {
+    let (dict1, dict2) = (Dictionary::from_ptr(val1), Dictionary::from_ptr(val2));
+    if dict1.len() != dict2.len() {
         return false;
     }
     let mut i = 0;
-    while i < crate::dictionary::size(val1) {
-        let mut p1 = [mixed_null(); 2];
-        crate::dictionary::get_pair(&mut p1, val1, i);
-        let mut p2 = [mixed_null(); 2];
-        crate::dictionary::get_pair(&mut p2, val2, i);
-        let [k1, m1] = p1;
-        let [k2, m2] = p2;
+    while i < dict1.len() {
+        let (k1, m1) = dict1.get_pair(i);
+        let (k2, m2) = dict2.get_pair(i);
         if !mcmp(&k1, &k2) {
             return false;
         }
@@ -262,21 +258,12 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
             }
         }
         if col_has(ck, ATTR_DICTIONARY) {
-            let dict1 = as_dictionary(c1);
-            let dict2 = as_dictionary(c2);
+            let dict1 = Dictionary::from_ptr(as_dictionary(c1));
+            let dict2 = Dictionary::from_ptr(as_dictionary(c2));
             for i in 0..sz {
-                let mut kv = [mixed_null(); 2];
-                crate::dictionary::get_pair(&mut kv, dict1, i);
-                let [key, value] = kv;
-                // try_get writes only `engaged = false` on a miss: start from
-                // zeroed storage so the disengaged value is fully initialized.
-                let mut val2 = core::mem::MaybeUninit::<crate::dictionary::OptMixed>::zeroed();
-                crate::dictionary::try_get(val2.as_mut_ptr(), dict2, key);
-                let val2 = val2.assume_init();
-                if !val2.engaged() {
-                    return false;
-                }
-                if !compare_values(this, value, val2.value(), ck, o, col_name) {
+                let (key, value) = dict1.get_pair(i);
+                let Some(val2) = dict2.try_get(&key) else { return false };
+                if !compare_values(this, value, val2, ck, o, col_name) {
                     return false;
                 }
             }

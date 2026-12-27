@@ -20,11 +20,10 @@ use crate::collection_parent::{ostream_path, ostream_path_element};
 use crate::decimal128::{
     is_nan as decimal_is_nan, is_null as decimal_is_null,
 };
-use crate::dictionary::{ctor_alloc as dictionary_c1, d1 as dictionary_d1, size as dictionary_size};
+use crate::dictionary::Dictionary;
 use crate::mixed::{accumulate_numeric_to as mixed_accumulate_numeric_to, compare as mixed_compare};
 use crate::node::array_payload_d2;
 use crate::obj::get_int as obj_get_int_idx;
-use crate::obj::collections::get_dictionary as obj_get_dictionary;
 use crate::query::q::{query_copy_c1 as query_copy, query_d1};
 use crate::to_string::printable_str;
 use crate::decimal128::div_usize as decimal_div;
@@ -1903,23 +1902,14 @@ fn cca_cc(this: *const u8) -> *mut u8 {
 }
 
 /// `do_dictionary_agg(dict)`: `*dict.do_max()` etc.
-///
-/// # Safety
-///
-/// `dict` points to a live `Dictionary`.
-unsafe fn do_dictionary_agg(op: AggOp, dict: *const u8) -> Mixed {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let mut opt = [0u64; 4];
-        let o = opt.as_mut_ptr().cast::<u8>();
-        match op {
-            AggOp::Max => crate::dictionary::agg::do_max(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
-            AggOp::Min => crate::dictionary::agg::do_min(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
-            AggOp::Avg => crate::dictionary::agg::do_avg(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
-            AggOp::Sum => crate::dictionary::agg::do_sum(o.cast(), dict.cast_mut(), core::ptr::null_mut()).cast::<u8>(),
-        };
-        core::ptr::read(o.cast::<Mixed>())
+fn do_dictionary_agg(op: AggOp, dict: &Dictionary) -> Mixed {
+    match op {
+        AggOp::Max => dict.min_max_attached(None, true),
+        AggOp::Min => dict.min_max_attached(None, false),
+        AggOp::Avg => dict.avg_attached(None),
+        AggOp::Sum => dict.sum_attached(None),
     }
+    .unwrap_or(Mixed::NULL)
 }
 /// `set_value_for_empty_dictionary(destination, ndx)`
 ///
@@ -1934,15 +1924,6 @@ unsafe fn set_value_for_empty_dictionary(op: AggOp, dest: *mut u8, ndx: usize) {
         } else {
             vb_set_null(dest, ndx);
         }
-    }
-}
-
-struct DictLocal([u64; L::Dictionary_SIZE / 8]);
-struct DictGuard(*mut u8);
-impl Drop for DictGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `DictGuard` is made only over a built `Dictionary`.
-        unsafe { dictionary_d1(self.0) }
     }
 }
 
@@ -1969,28 +1950,22 @@ unsafe fn aggregate_evaluate(op: AggOp, this: *mut u8, index: *mut u8, dest: *mu
                 for t in 0..sz {
                     let target = lm_target_table(lm);
                     let obj = LocalObj::get(arrow(&target), key_at(&links, t));
-                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                    let dp = d.0.as_mut_ptr().cast::<u8>();
-                    obj_get_dictionary(dp, obj.ptr().cast(), col);
-                    let _g = DictGuard(dp);
-                    if dictionary_size(dp) > 0 {
-                        let m = do_dictionary_agg(op, dp);
-                        vb_set_value(dest, t, &m);
-                    } else {
-                        set_value_for_empty_dictionary(op, dest, t);
-                    }
+                    Dictionary::with_updated_owner(obj.ptr().cast(), col, |dict| {
+                        if dict.len() > 0 {
+                            vb_set_value(dest, t, &do_dictionary_agg(op, dict));
+                        } else {
+                            set_value_for_empty_dictionary(op, dest, t);
+                        }
+                    });
                 }
             } else {
                 let r = ArrayPtr(cc.add(CC_LEAF)).get(idx_row(index));
                 if r != 0 {
                     let base = lm_base_table(lm);
                     let alloc = arrow(&base);
-                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                    let dp = d.0.as_mut_ptr().cast::<u8>();
-                    dictionary_c1(dp, alloc, col, r as usize);
-                    let _g = DictGuard(dp);
-                    let m = do_dictionary_agg(op, dp);
-                    vb_set_value(dest, 0, &m);
+                    Dictionary::with_ref(alloc, col, r as usize, |dict| {
+                        vb_set_value(dest, 0, &do_dictionary_agg(op, dict));
+                    });
                 } else {
                     set_value_for_empty_dictionary(op, dest, 0);
                 }

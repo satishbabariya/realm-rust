@@ -4,9 +4,10 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::{offset_of, size_of, ManuallyDrop};
+use core::ptr::addr_of_mut;
 
 use crate::abi::layout as L;
-use crate::dictionary::nested::{path_dispose, path_emplace_back_index};
+use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::{StdString, StdVec};
 use crate::to_string::OStream;
 
@@ -40,13 +41,49 @@ impl PathElement {
         PathElement { value: Value { index }, element_type: L::PathElement_Type_index }
     }
 
+    /// `PathElement(StringData)`
+    ///
+    /// # Safety
+    /// `this` must be writable. The element must stay in place.
+    pub(crate) unsafe fn construct_key(this: *mut Self, key: &[u8]) {
+        // SAFETY: same contract. The union has room for the string.
+        unsafe {
+            StdString::construct_from(addr_of_mut!((*this).value).cast(), key); // Throws
+            addr_of_mut!((*this).element_type).write(L::PathElement_Type_key);
+        }
+    }
+
+    /// `PathElement(PathElement&&)`, then the destructor of `src`.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `src` an element that is not used again. The new element must
+    /// stay in place.
+    unsafe fn relocate(this: *mut Self, src: *mut Self) {
+        // SAFETY: same contract. The type says whether there is a string.
+        unsafe {
+            if (*src).element_type == L::PathElement_Type_key {
+                StdString::move_construct(addr_of_mut!((*this).value).cast(), addr_of_mut!((*src).value).cast());
+                addr_of_mut!((*this).element_type).write(L::PathElement_Type_key);
+                src.drop_in_place();
+            } else {
+                this.copy_from_nonoverlapping(src, 1);
+            }
+        }
+    }
+
     /// Runs `f` with a `PathElement(const std::string&)`.
     pub(crate) fn with_key<R>(key: &[u8], f: impl FnOnce(&PathElement) -> R) -> R {
         let mut element = PathElement::index(0);
-        // SAFETY: the union has room for the string, and `element` stays in place.
-        unsafe { StdString::construct_from((&raw mut element.value.key).cast(), key) }; // Throws
-        element.element_type = L::PathElement_Type_key;
+        // SAFETY: an index has nothing to destroy. The element stays in place.
+        unsafe { Self::construct_key(&mut element, key) }; // Throws
         f(&element) // Throws
+    }
+
+    /// `get_key()`, for an element that is a key.
+    pub(crate) fn get_key(&self) -> &[u8] {
+        assert!(self.element_type == L::PathElement_Type_key, "the path element is a key");
+        // SAFETY: an element of this type has a constructed string.
+        unsafe { self.value.key.as_bytes() }
     }
 
     /// `get_ndx()`, for an element that is an index.
@@ -101,21 +138,70 @@ pub(crate) struct Path(StdVec<PathElement>);
 impl Path {
     pub(crate) const EMPTY: Self = Path(StdVec::EMPTY);
 
-    fn as_mut_ptr(&mut self) -> *mut u8 {
-        (&raw mut *self).cast()
+    /// `emplace_back(..)`, with `construct` as the constructor. A new buffer is allocated before that.
+    ///
+    /// # Safety
+    /// `construct` must construct an element at its argument.
+    unsafe fn emplace_back(&mut self, construct: impl FnOnce(*mut PathElement)) {
+        struct Buffer(*mut PathElement, usize);
+        impl Drop for Buffer {
+            fn drop(&mut self) {
+                // SAFETY: the buffer is from `operator new`, with this size.
+                unsafe { operator_delete(self.0.cast(), self.1 * size_of::<PathElement>()) }
+            }
+        }
+        let len = self.0.len();
+        if !self.0.is_full() {
+            // SAFETY: same contract. The vector has room for one more element.
+            unsafe {
+                construct(self.0.end()); // Throws
+                self.0.grow_by_one();
+            }
+            return;
+        }
+        let capacity = len + len.max(1);
+        // SAFETY: same contract. The new buffer has room for one more element than there are. The
+        // old ones are not used again.
+        unsafe {
+            let begin = operator_new(capacity * size_of::<PathElement>()).cast::<PathElement>(); // Throws
+            let buffer = Buffer(begin, capacity);
+            construct(begin.add(len)); // Throws
+            core::mem::forget(buffer);
+            for ndx in 0..len {
+                PathElement::relocate(begin.add(ndx), self.0.begin().add(ndx));
+            }
+            self.free_buffer();
+            self.0 = StdVec::from_raw_parts(begin, begin.add(len + 1), begin.add(capacity));
+        }
+    }
+
+    /// Frees the buffer. The elements are not used again.
+    fn free_buffer(&mut self) {
+        let old = core::mem::replace(&mut self.0, StdVec::EMPTY);
+        if !old.begin().is_null() {
+            // SAFETY: the buffer is from `operator new`, with this size.
+            unsafe { operator_delete(old.begin().cast(), old.capacity_bytes()) }
+        }
     }
 
     /// `emplace_back(ndx)`
     pub(crate) fn push_index(&mut self, ndx: usize) {
-        // SAFETY: this is a `std::vector<PathElement>`.
-        unsafe { path_emplace_back_index(self.as_mut_ptr(), ndx) } // Throws
+        // SAFETY: this constructs an element.
+        unsafe { self.emplace_back(|this| this.write(PathElement::index(ndx))) } // Throws
+    }
+
+    /// `emplace_back(key)`
+    pub(crate) fn push_key(&mut self, key: &[u8]) {
+        // SAFETY: this constructs an element, which moves only by `relocate`.
+        unsafe { self.emplace_back(|this| PathElement::construct_key(this, key)) } // Throws
     }
 }
 
 impl Drop for Path {
     fn drop(&mut self) {
-        // SAFETY: this is a `std::vector<PathElement>`, which is not used again.
-        unsafe { path_dispose(self.as_mut_ptr()) }
+        // SAFETY: the vector has these elements, which are not used again.
+        unsafe { core::ptr::from_mut(self.0.as_mut_slice()).drop_in_place() }
+        self.free_buffer();
     }
 }
 

@@ -4,12 +4,12 @@
 //! (`EmbeddedObjectLinkMigrator`).
 
 use crate::table::Table;
-use super::collections::{vfn, DictionaryBuf, Guard, SetBuf};
+use super::collections::{vfn, Guard, SetBuf};
 use super::rtti::Slot;
 use super::*;
 use crate::cluster::leaf::Leaf;
 use crate::link_translator as lt;
-use crate::dictionary::get_key as dictionary_get_key;
+use crate::dictionary::Dictionary;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::{sorted_view::construct_table_view, KeyE, Lst};
@@ -17,10 +17,6 @@ use crate::object_converter::process_pending as eoc_process_pending;
 use crate::query::inline::table_view_d1;
 use crate::table_ref::table_ref_deref as tref_deref;
 use crate::table_view::table_view_do_sync;
-use crate::dictionary::{find_any as dictionary_find_any, insert as dictionary_insert};
-use crate::dictionary::links::{
-    nullify_link as dictionary_nullify, replace_link as dictionary_replace_link,
-};
 use crate::object_converter::track as eoc_track;
 
 // Replication vtable slots.
@@ -432,7 +428,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_set_of_mixed(this: *mut u8, _s: *mu
 }
 pub(crate) unsafe extern "C-unwind" fn ln_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<LnState>(this);
-    dictionary_nullify(dict, t.extra);
+    Dictionary::from_ptr(dict).nullify(t.extra);
 }
 /// `nullify_single_link<ObjKey>(col, key)`
 pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i64) {
@@ -486,11 +482,7 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
         sync(o, fields);
         repl_nullify_link(o, col);
     } else if m_is(&val, MT_DICTIONARY) {
-        let mut d = DictionaryBuf::new();
-        super::collections::dictionary_c1(d.ptr(), o, col);
-        d.armed = true;
-        let l = m_link(&target);
-        dictionary_nullify(d.ptr(), l);
+        Dictionary::with_owner(&*o, col, |dictionary| dictionary.nullify(target.link()));
     } else if m_is(&val, MT_LIST) {
         LstMixed::with_owner(&*o, col, |list| list.nullify(target.link()));
     }
@@ -568,7 +560,7 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_dictionary(this: *mut u8, dict: *mu
     let t = tr::<LrState>(this);
     let n = (*t.extra.dest_replace).link();
     let o = (*t.extra.dest_orig).link();
-    dictionary_replace_link(dict, o, n);
+    Dictionary::from_ptr(dict).replace_link(o, n);
 }
 pub(crate) unsafe extern "C-unwind" fn lr_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<LrState>(this);
@@ -585,12 +577,11 @@ pub(crate) unsafe extern "C-unwind" fn lr_on_mixed_property(this: *mut u8, col: 
     let o: *mut Obj = &mut t.origin;
     let val = any_at(o, col);
     if m_is(&val, MT_DICTIONARY) {
-        let mut d = DictionaryBuf::new();
-        super::collections::dictionary_c1(d.ptr(), o, t.col);
-        d.armed = true;
-        let n = (*t.extra.dest_replace).link();
-        let ol = (*t.extra.dest_orig).link();
-        dictionary_replace_link(d.ptr(), ol, n);
+        Dictionary::with_owner(&*o, t.col, |dictionary| {
+            let n = (*t.extra.dest_replace).link();
+            let ol = (*t.extra.dest_orig).link();
+            dictionary.replace_link(ol, n)
+        });
     } else if m_is(&val, MT_LIST) {
         LstMixed::with_owner(&*o, t.col, |list| {
             let n = (*t.extra.dest_replace).link();
@@ -664,11 +655,10 @@ pub(crate) unsafe extern "C-unwind" fn em_on_list_of_links(this: *mut u8, list: 
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_dictionary(this: *mut u8, dict: *mut u8) {
     let t = tr::<EmState>(this);
-    let pos = dictionary_find_any(dict, mixed_link(t.extra.dest_orig.link()));
-    let mut key = mixed_null();
-    dictionary_get_key(&mut key, dict, pos);
-    let mut res = [0u64; 10];
-    dictionary_insert(res.as_mut_ptr().cast(), dict, key, mixed_link(t.extra.dest_replace.link()));
+    let dictionary = Dictionary::from_ptr(dict);
+    let pos = dictionary.find_first(mixed_link(t.extra.dest_orig.link()));
+    let key = dictionary.get_key(pos.unwrap_or(usize::MAX));
+    dictionary.insert(key, mixed_link(t.extra.dest_replace.link()));
 }
 pub(crate) unsafe extern "C-unwind" fn em_on_link_property(this: *mut u8, col: i64) {
     let t = tr::<EmState>(this);
