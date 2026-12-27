@@ -20,6 +20,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::array::{ArrayPtr, MemRef};
@@ -60,6 +61,9 @@ use crate::table::objects::{
 };
 pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
 use crate::table_ref::const_table_ref_check as tref_check;
+use crate::group::handle::Group;
+use crate::libstdcxx::StdVec;
+use crate::types::{CascadeLink, ObjectKeys};
 pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
 pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
@@ -124,6 +128,28 @@ impl Obj {
     /// `explicit operator bool()`: `m_table != nullptr`.
     pub(crate) fn truthy(&self) -> bool {
         !self.table.table.is_null()
+    }
+    /// `get_any(ColKey)`. As the next methods, it throws if the object is not valid.
+    pub(crate) fn value(&self, col: i64) -> Mixed {
+        let mut value = Mixed::NULL;
+        // SAFETY: this is an object of its table, which it checks.
+        unsafe { get_any(&mut value, self, col) }; // Throws
+        value
+    }
+    /// `set_any(ColKey, Mixed, bool)`
+    pub(crate) fn set_value(&mut self, col: i64, value: Mixed, is_default: bool) {
+        // SAFETY: as in `value`.
+        unsafe { set::set_any(self, col, value, is_default.into()) }; // Throws
+    }
+    /// `has_backlinks(false)`
+    pub(crate) fn has_backlinks(&self) -> bool {
+        // SAFETY: as in `value`.
+        unsafe { backlinks::has_backlinks(self, 0) } // Throws
+    }
+    /// `assign_pk_and_backlinks(Obj&)`: takes the primary key and the backlinks of `other`.
+    pub(crate) fn assign_pk_and_backlinks(&mut self, other: &mut Obj) {
+        // SAFETY: as in `value`.
+        unsafe { backlinks::assign_pk_and_backlinks(self, other) } // Throws
     }
     /// `ObjLink(m_table->get_key(), m_key)` (`get_link()`).
     pub(crate) unsafe fn link(&self) -> ObjLink {
@@ -382,37 +408,52 @@ impl State {
     }
 }
 
-/// `CascadeState` (64 bytes): mode, two vectors, `Group*`.
+/// `CascadeState`: the objects to remove and the links to nullify in a cascade.
 #[repr(C)]
-pub(crate) struct CascadeState {
+pub struct CascadeState {
     pub(crate) mode: i32,
-    _pad: u32,
-    pub(crate) to_be_deleted: [usize; 3],
-    pub(crate) to_be_nullified: [usize; 3],
+    pub(crate) to_be_deleted: StdVec<ObjectKeys>,
+    pub(crate) to_be_nullified: StdVec<CascadeLink>,
+    /// Null, or a live `Group`.
     pub(crate) group: *mut u8,
 }
-const _: () = assert!(core::mem::size_of::<CascadeState>() == L::CascadeState_SIZE);
-const _: () = assert!(L::CascadeState_m_to_be_deleted == 8 && L::CascadeState_m_to_be_nullified == 32);
+const _: () = {
+    use core::mem::offset_of;
+    assert!(core::mem::size_of::<CascadeState>() == L::CascadeState_SIZE);
+    assert!(offset_of!(CascadeState, mode) == L::CascadeState_m_mode);
+    assert!(offset_of!(CascadeState, to_be_deleted) == L::CascadeState_m_to_be_deleted);
+    assert!(offset_of!(CascadeState, to_be_nullified) == L::CascadeState_m_to_be_nullified);
+    assert!(offset_of!(CascadeState, group) == L::CascadeState_m_group);
+};
 pub(crate) const MODE_ALL: i32 = L::CascadeState_Mode_All;
 pub(crate) const MODE_STRONG: i32 = L::CascadeState_Mode_Strong;
+/// `Mode::None`
+pub(crate) const MODE_NONE: i32 = 2;
 impl CascadeState {
     pub(crate) fn new(mode: i32) -> CascadeState {
-        CascadeState { mode, _pad: 0, to_be_deleted: [0; 3], to_be_nullified: [0; 3], group: core::ptr::null_mut() }
+        Self::with_group(mode, None)
+    }
+    pub(crate) fn with_group(mode: i32, group: Option<&Group>) -> CascadeState {
+        CascadeState {
+            mode,
+            to_be_deleted: StdVec::EMPTY,
+            to_be_nullified: StdVec::EMPTY,
+            group: crate::group::handle::group_ptr(group),
+        }
     }
     pub(crate) fn ptr(&mut self) -> *mut u8 {
         (self as *mut CascadeState).cast()
     }
+    /// `m_group`
+    pub(crate) fn group(&self) -> Option<&Group> {
+        // SAFETY: the group is live if there is one.
+        unsafe { Group::from_ptr(self.group) }
+    }
 }
 impl Drop for CascadeState {
     fn drop(&mut self) {
-        // ~vector<Link>, then ~vector<pair<TableKey, ObjKey>>.
-        unsafe {
-            for v in [&self.to_be_nullified, &self.to_be_deleted] {
-                if v[0] != 0 {
-                    crate::cxx::operator_delete(v[0] as *mut u8, v[2] - v[0]);
-                }
-            }
-        }
+        self.to_be_nullified.free();
+        self.to_be_deleted.free();
     }
 }
 
@@ -571,7 +612,7 @@ pub(crate) unsafe fn throw_not_nullable(o: *const Obj, col: i64) -> ! {
     }
     let pe = PendingException::new(L::Exception_SIZE);
     let prop = table_column_name(tarrow(o), col);
-    let class = table_name_to_class_name(table_get_name(tarrow(o)));
+    let class = table_name_to_class_name(table_get_name(Table::from_ptr(tarrow(o))));
     not_nullable_c1(pe.ptr(), &class, &prop);
     pe.throw(T::TI.as_ptr().cast(), d1)
 }
@@ -736,12 +777,12 @@ unsafe fn tree_top_valid(o: *const Obj) -> *mut u8 {
 /// `void Obj::remove()`
 #[export_name = "_ZN5realm3Obj6removeEv"]
 pub unsafe extern "C-unwind" fn remove(this: *mut Obj) {
-    table_remove_object(tarrow(this), (*this).key);
+    table_remove_object(Table::from_ptr(tarrow(this)), (*this).key);
 }
 /// `void Obj::invalidate()`
 #[export_name = "_ZN5realm3Obj10invalidateEv"]
 pub unsafe extern "C-unwind" fn invalidate(this: *mut Obj) {
-    (*this).key = table_invalidate_object(tarrow(this), (*this).key);
+    (*this).key = table_invalidate_object(Table::from_ptr(tarrow(this)), (*this).key);
 }
 
 /// `ColKey Obj::get_column_key(StringData) const`
@@ -763,7 +804,7 @@ pub unsafe extern "C-unwind" fn get_link(this: *const Obj) -> ObjLink {
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> TableRef {
     if tref_bool((&raw const (*this).table).cast()) {
-        table_friend_get_opposite_link_table(tp(this), col)
+        table_friend_get_opposite_link_table(Table::from_ptr(tp(this)), col)
     } else {
         TableRef::NULL
     }
@@ -772,7 +813,7 @@ pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> 
 #[export_name = "_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE"]
 pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, link: ObjLink) -> TableRef {
     if tref_bool((&raw const (*this).table).cast()) {
-        group_get_table(table_get_parent_group(tp(this)), link.table)
+        group_get_table(table_get_parent_group(Table::from_ptr(tp(this))), link.table)
     } else {
         TableRef::NULL
     }
@@ -780,7 +821,7 @@ pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, link: Ob
 /// `ColKey Obj::get_primary_key_column() const`
 #[export_name = "_ZNK5realm3Obj22get_primary_key_columnEv"]
 pub unsafe extern "C-unwind" fn get_primary_key_column(this: *const Obj) -> i64 {
-    table_get_primary_key_column(tarrow(this))
+    table_get_primary_key_column(Table::from_ptr(tarrow(this)))
 }
 /// `ColKey Obj::spec_ndx2colkey(size_t)`
 #[export_name = "_ZN5realm3Obj15spec_ndx2colkeyEm"]
@@ -1468,7 +1509,7 @@ pub(crate) unsafe fn mixed_decimal(d: Decimal128) -> Mixed {
 /// `Mixed Obj::get_primary_key() const`
 #[export_name = "_ZNK5realm3Obj15get_primary_keyEv"]
 pub unsafe extern "C-unwind" fn get_primary_key(ret: *mut Mixed, this: *const Obj) -> *mut Mixed {
-    let col = table_get_primary_key_column(tarrow(this));
+    let col = table_get_primary_key_column(Table::from_ptr(tarrow(this)));
     if col != COL_NULL {
         get_any(ret, this, col)
     } else {
@@ -1488,7 +1529,7 @@ pub(crate) unsafe fn linked_object(this: *const Obj, col: i64, link: &Mixed) -> 
         return Obj::null();
     }
     let target = if m_is(link, MT_TYPEDLINK) {
-        group_get_table(table_get_parent_group(tarrow(this)), m_link(link).table)
+        group_get_table(table_get_parent_group(Table::from_ptr(tarrow(this))), m_link(link).table)
     } else {
         get_target_table(this, col)
     };
@@ -1506,7 +1547,7 @@ pub unsafe extern "C-unwind" fn get_parent_object(ret: *mut Obj, this: *const Ob
     for_each_backlink_column(tarrow(this), |bl_col| {
         if backlinks::get_backlink_cnt(this, bl_col) == 1 {
             let k = backlinks::get_backlink(this, bl_col, 0);
-            let t = table_get_opposite_table(tarrow(this), bl_col);
+            let t = table_get_opposite_table(Table::from_ptr(tarrow(this)), bl_col);
             obj = table_get_object(tref_arrow((&raw const t).cast()), k);
             return true;
         }

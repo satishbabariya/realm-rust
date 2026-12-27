@@ -5,6 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::cmp::*;
 use super::cols::*;
 use super::nodes::*;
@@ -47,7 +48,7 @@ unsafe fn arrow(t: &TableRef) -> *mut u8 {
     crate::query_expression::const_table_ref_arrow(core::ptr::from_ref(t).cast()).cast_mut()
 }
 unsafe fn class_name(t: &TableRef) -> StringData {
-    crate::table::objects::get_class_name(arrow(t))
+    crate::table::objects::get_class_name(Table::from_ptr(arrow(t)))
 }
 fn p_sd(s: StringData) -> Printable {
     if s.data.is_null() {
@@ -146,7 +147,7 @@ unsafe fn lc_link_name(lc: *mut u8, name: &[u8]) -> bool {
     let cur = lc_current(lc);
     let ck = table_get_column_key(arrow(&cur), sd(s_bytes(copy.ptr())));
     if ck != L::ColKey_null_value {
-        return link_chain_add(lc, ck);
+        return link_chain_add(&mut *lc.cast(), ck);
     }
     false
 }
@@ -186,7 +187,7 @@ unsafe fn lc_pop_back(lc: *mut u8) {
     let n = cols.len();
     for i in 0..n {
         let col: i64 = rd(cols.begin, i * ECK_SIZE);
-        t = table_get_opposite_table(arrow(&t), col);
+        t = table_get_opposite_table(Table::from_ptr(arrow(&t)), col);
         wr(lc, LCH_CURRENT, t);
     }
 }
@@ -343,7 +344,7 @@ pub unsafe extern "C-unwind" fn parser_driver_backlink(
     crate::parser::keypath_mapping::kpm_translate_table_name(table_name.ptr(), mapping, t_len, t_ptr);
     let _tg = StringGuard(table_name.ptr());
     let bt = base_table(this);
-    let grp = crate::table::columns::get_parent_group(arrow(&bt));
+    let grp = crate::table::columns::get_parent_group(Table::from_ptr(arrow(&bt)));
     let origin_table = group_get_table_by_name(grp, s_bytes(table_name.ptr()));
     let mut column_name = LocalString::new();
     std_string_from_bytes(column_name.ptr(), core::slice::from_raw_parts(c_ptr, c_len));
@@ -377,8 +378,8 @@ pub unsafe extern "C-unwind" fn parser_driver_backlink(
         });
     }
     // link_chain.backlink(*origin_table, origin_column)
-    let backlink_col_key = table_get_opposite_column(crate::table_ref::table_ref_deref((&raw const origin_table).cast()), origin_column);
-    link_chain_add(lc, backlink_col_key);
+    let backlink_col_key = table_get_opposite_column(Table::from_ptr(crate::table_ref::table_ref_deref((&raw const origin_table).cast())), origin_column);
+    link_chain_add(&mut *lc.cast(), backlink_col_key);
 }
 
 // --- PropertyNode ----------------------------------------------------------------

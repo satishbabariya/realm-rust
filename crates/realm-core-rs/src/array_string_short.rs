@@ -19,7 +19,7 @@
 
 use core::{iter, slice};
 
-use crate::abi::array::{Array, ArrayPtr, HEADER_SIZE};
+use crate::abi::array::{construct_array_at, Array, ArrayPtr, HEADER_SIZE};
 use crate::abi::layout as L;
 use crate::array_blobs_big::integer_column_add;
 use crate::short_string::{block_width, decode, encode, widen};
@@ -49,6 +49,19 @@ impl StringView {
 pub struct ArrayStringShort(pub(crate) Array);
 
 impl ArrayStringShort {
+    /// `ArrayStringShort(alloc)`: not attached, and not nullable.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `alloc` a valid allocator that outlives the array.
+    pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
+        let vtable = rtti::VTABLE.as_ptr().cast::<u8>();
+        // SAFETY: same contract. The vtable starts as that of `Array`.
+        unsafe {
+            construct_array_at(this.cast(), vtable.add(L::Array_VT_NODE), vtable.add(L::Array_VT_PARENT), alloc);
+            *this.cast::<u8>().add(L::ArrayStringShort_m_nullable) = 0;
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -72,6 +85,12 @@ impl ArrayStringShort {
         assert!(ndx <= self.len());
         // SAFETY: the array is attached, and `ndx` is not past its end.
         unsafe { insert(self.0.as_mut_ptr().0, ndx, value) } // Throws
+    }
+
+    pub(crate) fn set(&mut self, ndx: usize, value: StringData) {
+        assert!(ndx < self.len());
+        // SAFETY: the array is attached and has this element.
+        unsafe { set(self.0.as_mut_ptr().0, ndx, value) } // Throws
     }
 
     /// `erase`.

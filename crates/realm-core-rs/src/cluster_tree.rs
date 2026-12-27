@@ -37,6 +37,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use crate::types::Mixed;
 use crate::abi::array::{translate, ArrayPtr, MemRef};
 use crate::abi::layout as L;
@@ -1551,14 +1552,14 @@ pub unsafe extern "C-unwind" fn tree_insert(ret: *mut u8, this: *mut u8, k: i64,
     let sp = state.as_mut_ptr().cast::<u8>();
     tree_insert_fast(this, k, init_values, sp);
     let owner = ct_owner(this);
-    table_update_indexes(owner, k, init_values.cast());
+    table_update_indexes(Table::from_ptr(owner), k, &*init_values.cast());
 
     bump_content_version(this);
     bump_storage_version(this);
 
     let repl = table_get_repl(owner);
     if !repl.is_null() {
-        let pk_col = table_get_primary_key_column(owner);
+        let pk_col = table_get_primary_key_column(Table::from_ptr(owner));
         let begin = *fld::<*const u8>(init_values, 0);
         let end = *fld::<*const u8>(init_values, 8);
         let mut v = begin;
@@ -1658,8 +1659,8 @@ pub unsafe extern "C-unwind" fn tree_erase(this: *mut u8, k: i64, state: *mut u8
             repl_remove_object(repl, owner, k);
         }
     }
-    table_free_local_id_after_hash_collision(owner, k);
-    table_erase_from_search_indexes(owner, k);
+    table_free_local_id_after_hash_collision(Table::from_ptr(owner), k);
+    table_erase_from_search_indexes(Table::from_ptr(owner), k);
 
     let root = ct_root(this);
     let f: unsafe extern "C-unwind" fn(*mut u8, u64, *mut u8) -> usize = core::mem::transmute(vf(root, VS_ERASE));
@@ -1768,7 +1769,7 @@ pub unsafe extern "C-unwind" fn tree_is_string_enum_type(this: *const u8, col_nd
 #[export_name = "_ZN5realm11ClusterTree5clearERNS_12CascadeStateE"]
 pub unsafe extern "C-unwind" fn tree_clear(this: *mut u8, state: *mut u8) {
     let owner = ct_owner(this);
-    table_clear_indexes(owner);
+    table_clear_indexes(Table::from_ptr(owner));
 
     if !(*fld::<*const u8>(state, L::CascadeState_m_group)).is_null() {
         tree_remove_all_links(this, state);
@@ -2142,3 +2143,4 @@ pub unsafe extern "C-unwind" fn iterator_arrow(it: *const u8) -> *mut u8 {
 // ---------------------------------------------------------------------------
 
 mod dump;
+pub(crate) mod handle;

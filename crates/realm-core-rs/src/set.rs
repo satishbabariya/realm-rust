@@ -18,6 +18,8 @@
 
 pub use crate::types::FunctionRef;
 pub use crate::types::Mixed;
+use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException};
 use crate::to_string::{ostream_insert, Ostream};
@@ -260,38 +262,10 @@ unsafe fn set_size(this: *const u8, update: unsafe extern "C-unwind" fn(*const u
     }
 }
 
-/// A `CascadeState` on the stack; its two vectors are freed in reverse member
-/// order when it goes out of scope (also while an exception unwinds).
-struct Cascade {
-    buf: [u64; 8],
-}
-
-impl Cascade {
-    fn new(old_key: i64) -> Self {
-        let mut c = Cascade { buf: [0; 8] };
-        // is_unresolved() (key <= -2) selects Mode::All, otherwise Mode::Strong.
-        let mode = if old_key < -1 { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
-        c.buf[0] = mode as u32 as u64;
-        c
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-
-impl Drop for Cascade {
-    fn drop(&mut self) {
-        unsafe {
-            for off in [L::CascadeState_m_to_be_nullified, L::CascadeState_m_to_be_deleted] {
-                let p = self.ptr();
-                let start: *mut u8 = rd(p, off);
-                if !start.is_null() {
-                    let eos: usize = rd(p, off + 16);
-                    operator_delete(start, eos - start as usize);
-                }
-            }
-        }
-    }
+/// The state for removing a link to `old_key`: an unresolved one selects
+/// `Mode::All`.
+fn cascade_for(old_key: i64) -> CascadeState {
+    CascadeState::new(if crate::obj::key_unresolved(old_key) { MODE_ALL } else { MODE_STRONG })
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +303,7 @@ pub unsafe extern "C-unwind" fn clear_repl(this: *const u8, repl: *mut u8) {
 pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, target_key: i64) {
     let origin_table = table_unchecked(this);
     let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
+    let target_table_key = table_get_opposite_table_key(Table::from_ptr(origin_table), col as i64);
     obj_set_backlink(parent_obj(this).cast(), col as i64, ObjLink::new(target_key, target_table_key));
     let tree = m_tree(this);
     tree_insert(tree, ndx, target_key, insert_fun_objkey);
@@ -343,14 +317,14 @@ pub unsafe extern "C-unwind" fn objkey_do_insert(this: *mut u8, ndx: usize, targ
 pub unsafe extern "C-unwind" fn objkey_do_erase(this: *mut u8, ndx: usize) {
     let origin_table = table_unchecked(this);
     let col = col_key(this);
-    let target_table_key = table_get_opposite_table_key(origin_table, col as i64);
+    let target_table_key = table_get_opposite_table_key(Table::from_ptr(origin_table), col as i64);
     let old_key = set_objkey_get(this, ndx);
-    let mut state = Cascade::new(old_key);
+    let mut state = cascade_for(old_key);
     let link = ObjLink::new(old_key, target_table_key);
     let recurse = obj_remove_backlink(parent_obj(this).cast(), col as i64, link, state.ptr());
     tree_erase(m_tree(this), ndx);
     if recurse {
-        table_remove_recursive(origin_table, state.ptr());
+        table_remove_recursive(Table::from_ptr(origin_table), &mut state);
     }
     if old_key < -1 {
         check_for_last_unresolved(m_tree(this));
@@ -386,11 +360,11 @@ pub unsafe extern "C-unwind" fn objlink_do_insert(this: *mut u8, ndx: usize, tar
 #[export_name = "_ZN5realm3SetINS_7ObjLinkEE8do_eraseEm"]
 pub unsafe extern "C-unwind" fn objlink_do_erase(this: *mut u8, ndx: usize) {
     let old_link = set_objlink_get(this, ndx);
-    let mut state = Cascade::new(old_link.key);
+    let mut state = cascade_for(old_link.key);
     let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
     tree_erase(m_tree(this), ndx);
     if recurse {
-        table_remove_recursive(table_unchecked(this), state.ptr());
+        table_remove_recursive(Table::from_ptr(table_unchecked(this)), &mut state);
     }
 }
 
@@ -402,7 +376,7 @@ pub unsafe extern "C-unwind" fn objlink_do_erase(this: *mut u8, ndx: usize) {
 pub unsafe extern "C-unwind" fn mixed_do_insert(this: *mut u8, ndx: usize, value: Mixed) {
     if value.is_type(L::DataType_TypedLink) {
         let target_link = value.link();
-        group_validate(table_get_parent_group(table_unchecked(this)), target_link);
+        group_validate(table_get_parent_group(Table::from_ptr(table_unchecked(this))), target_link);
         obj_set_backlink(parent_obj(this).cast(), col_key(this) as i64, target_link);
     }
     tree_insert(m_tree(this), ndx, value, insert_fun_mixed);
@@ -414,11 +388,11 @@ pub unsafe extern "C-unwind" fn mixed_do_erase(this: *mut u8, ndx: usize) {
     let old_value = set_mixed_get(this, ndx);
     if old_value.is_type(L::DataType_TypedLink) {
         let old_link = old_value.link();
-        let mut state = Cascade::new(old_link.key);
+        let mut state = cascade_for(old_link.key);
         let recurse = obj_remove_backlink(parent_obj(this).cast(), col_key(this) as i64, old_link, state.ptr());
         tree_erase(m_tree(this), ndx);
         if recurse {
-            table_remove_recursive(table_unchecked(this), state.ptr());
+            table_remove_recursive(Table::from_ptr(table_unchecked(this)), &mut state);
         }
     } else {
         tree_erase(m_tree(this), ndx);
@@ -1078,7 +1052,7 @@ pub unsafe extern "C-unwind" fn lnkset_remove_target_row(this: *mut u8, link_ndx
     let k = lnkset_get_key(this, link_ndx);
     let set = this.add(L::LnkSet_m_set);
     let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
-    table_remove_object(table_ref_arrow((&raw const t).cast()), k);
+    table_remove_object(Table::from_ptr(table_ref_arrow((&raw const t).cast())), k);
 }
 
 /// `void LnkSet::remove_all_target_rows()`
@@ -1088,7 +1062,7 @@ pub unsafe extern "C-unwind" fn lnkset_remove_all_target_rows(this: *mut u8) {
     if set_objkey_update_if_needed(set) != L::UpdateStatus_Detached {
         let tree = m_tree(set);
         let t = obj_get_target_table(set.add(L::SetImpl_m_obj_mem + L::ObjCollectionParent_OBJ_BASE).cast(), col_key(set) as i64);
-        table_batch_erase_rows(table_ref_deref((&raw const t).cast()), tree);
+        table_batch_erase_rows(Table::from_ptr(table_ref_deref((&raw const t).cast())), tree);
     }
 }
 

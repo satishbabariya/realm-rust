@@ -82,6 +82,90 @@ impl Spec {
     pub(crate) fn dictionary_key_type(&self, column_ndx: usize) -> i32 {
         (self.types.get(column_ndx) >> 16) as i32
     }
+
+    /// `set_dictionary_key_type(column_ndx, key_type)`
+    pub(crate) fn set_dictionary_key_type(&mut self, column_ndx: usize, key_type: i32) {
+        let r#type = self.types.get(column_ndx) & 0xFFFF;
+        self.types.set(column_ndx, r#type + (i64::from(key_type) << 16)); // Throws
+    }
+
+    /// `get_column_count()`
+    pub(crate) fn column_count(&self) -> usize {
+        self.types.len()
+    }
+
+    /// `get_public_column_count()`: the number of columns without those for backlinks.
+    pub(crate) fn public_column_count(&self) -> usize {
+        self.num_public_columns
+    }
+
+    /// `get_column_attr(column_ndx)`
+    pub(crate) fn column_attr(&self, column_ndx: usize) -> u32 {
+        self.attr.get(column_ndx) as u32
+    }
+
+    /// `set_column_attr(column_ndx, attr)`
+    pub(crate) fn set_column_attr(&mut self, column_ndx: usize, attr: u32) {
+        self.attr.set(column_ndx, attr.into()); // Throws
+    }
+
+    /// `get_column_name(column_ndx)`
+    pub(crate) fn column_name(&self, column_ndx: usize) -> StringData {
+        self.names.get(column_ndx).map_or(StringData::NULL, |name| StringData { data: name.as_ptr(), size: name.len() })
+    }
+
+    /// `rename_column(column_ndx, name)`
+    pub(crate) fn rename_column(&mut self, column_ndx: usize, name: StringData) {
+        self.names.set(column_ndx, name); // Throws
+    }
+
+    /// `get_column_index(name)`
+    pub(crate) fn column_ndx(&self, name: StringData) -> Option<usize> {
+        self.names.find_first(name)
+    }
+
+    /// `Spec(alloc)`: detached arrays.
+    ///
+    /// # Safety
+    /// `this` must be writable, and `alloc` a valid allocator that outlives the spec, which must
+    /// stay in place.
+    pub(crate) unsafe fn construct(this: *mut Self, alloc: *const u8) {
+        // SAFETY: same contract. The parent of the arrays is in the same object.
+        unsafe {
+            Array::construct(&raw mut (*this).top, alloc);
+            let parent = (*this).top.as_mut_ptr().as_array_parent();
+            ArrayStringShort::construct(&raw mut (*this).names, alloc);
+            (*this).names.0.as_mut_ptr().set_parent(parent, 1);
+            for (array, ndx) in [
+                (&raw mut (*this).types, 0),
+                (&raw mut (*this).attr, 2),
+                (&raw mut (*this).enumkeys, ENUM_KEYS_NDX),
+                (&raw mut (*this).keys, 5),
+            ] {
+                Array::construct(array, alloc);
+                (*array).as_mut_ptr().set_parent(parent, ndx);
+            }
+            (&raw mut (*this).num_public_columns).write(0);
+        }
+    }
+
+    /// `set_parent(parent, ndx_in_parent)`
+    ///
+    /// # Safety
+    /// `parent` must be the array that has the ref of this spec at `ndx`, and outlive it.
+    pub(crate) unsafe fn set_parent(&mut self, parent: *mut u8, ndx: usize) {
+        // SAFETY: same contract.
+        unsafe { self.top.as_mut_ptr().set_parent(parent, ndx) }
+    }
+
+    /// `init_from_parent()`
+    ///
+    /// # Safety
+    /// The parent must have the ref of a spec.
+    pub(crate) unsafe fn init_from_parent(&mut self) {
+        // SAFETY: same contract.
+        unsafe { spec_init_ref(self, self.top.as_ptr().get_ref_from_parent()) }
+    }
 }
 
 /// `throw InvalidArgument(ErrorCodes::InvalidName, util::format(fmt, name))`.

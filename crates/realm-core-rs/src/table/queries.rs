@@ -2,10 +2,15 @@
 //! public members that the traces never reach (counts, sorted views,
 //! `where(Dictionary)`, enumerated strings, incoming link columns).
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use super::raw::*;
 use crate::types::Timestamp as Ts;
 use crate::abi::decimal::Decimal128 as Dec;
-use super::columns::vslot;
-use super::index::{get_search_index, MIXED_NULL};
+use super::columns::{get_opposite_column, get_opposite_table};
+use super::index::get_search_index;
+use super::objects::OptBacklinkOrigin;
 use super::*;
 use crate::array_mixed::Mixed;
 use crate::cluster::leaf::{Kind, LeafBuf};
@@ -132,9 +137,9 @@ unsafe fn index_count(index: *mut u8, v: &Mixed) -> usize {
 /// `size_t Table::count_int(ColKey, int64_t) const`
 #[export_name = "_ZNK5realm5Table9count_intENS_6ColKeyEl"]
 pub unsafe extern "C-unwind" fn count_int(t: *const u8, col: i64, value: i64) -> usize {
-    let index = get_search_index(t, col);
+    let index = get_search_index(Table::from_ptr(t), col);
     if !index.is_null() {
-        return index_count(index, &super::index::mixed_of(0, value as u64, 0));
+        return index_count(index, &mixed_of(0, value as u64, 0));
     }
     count_where(t, |q| query_equal_int(q, col, value))
 }
@@ -151,7 +156,7 @@ pub unsafe extern "C-unwind" fn count_double(t: *const u8, col: i64, value: f64)
 /// `size_t Table::count_string(ColKey, StringData) const`
 #[export_name = "_ZNK5realm5Table12count_stringENS_6ColKeyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn count_string(t: *const u8, col: i64, value: StringData) -> usize {
-    let index = get_search_index(t, col);
+    let index = get_search_index(Table::from_ptr(t), col);
     if !index.is_null() {
         return index_count(index, &mixed_string(value));
     }
@@ -196,16 +201,16 @@ pub unsafe extern "C-unwind" fn count_decimal(t: *const u8, col: i64, value: Dec
 /// `Mixed(StringData)` / `Mixed(BinaryData)`: null for a null string.
 fn mixed_string(v: StringData) -> Mixed {
     if v.data.is_null() {
-        MIXED_NULL
+        Mixed::NULL
     } else {
-        super::index::mixed_of(2, v.data as u64, v.size as u64)
+        mixed_of(2, v.data as u64, v.size as u64)
     }
 }
 fn mixed_binary(v: StringData) -> Mixed {
     if v.data.is_null() {
-        MIXED_NULL
+        Mixed::NULL
     } else {
-        super::index::mixed_of(4, v.data as u64, v.size as u64)
+        mixed_of(4, v.data as u64, v.size as u64)
     }
 }
 
@@ -255,12 +260,11 @@ unsafe fn find_first<T: FindFirst>(t: *const u8, col: i64, value: T) -> i64 {
         return NULL_KEY;
     }
     if let Some(m) = value.mixed() {
-        let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(col)];
-        if !index.is_null() {
-            return super::objects::index_find_first(index, &m);
+        if let Some(index) = table(t).index(col_index(col)) {
+            return index.find_first(&m).unwrap_or(NULL_KEY);
         }
         if col == rd::<i64>(t, PRIMARY_KEY_COL) {
-            return super::objects::find_primary_key(t, m);
+            return super::objects::find_primary_key(Table::from_ptr(t), m);
         }
     }
     let mut buf = LeafBuf::new();
@@ -270,7 +274,7 @@ unsafe fn find_first<T: FindFirst>(t: *const u8, col: i64, value: T) -> i64 {
     // ~LeafType for the Array/Node-derived leaves ends in ~ArrayPayload.
     match T::KIND {
         Kind::Int | Kind::IntNull | Kind::BoolNull | Kind::Float | Kind::Double => {
-            super::index::array_payload_d2(c.payload)
+            array_payload_d2(c.payload)
         }
         _ => {}
     }
@@ -284,7 +288,7 @@ impl FindFirst for i64 {
         false
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(super::index::mixed_of(0, *self as u64, 0))
+        Some(mixed_of(0, *self as u64, 0))
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         array_find_first(leaf, *self, b, e)
@@ -296,7 +300,7 @@ impl FindFirst for bool {
         false
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(super::index::mixed_of(1, *self as u64, 0))
+        Some(mixed_of(1, *self as u64, 0))
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         array_find_first(leaf, *self as i64, b, e)
@@ -308,7 +312,7 @@ impl FindFirst for OptBool {
         !self.engaged
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.engaged { super::index::mixed_of(1, self.v as u64, 0) } else { MIXED_NULL })
+        Some(if self.engaged { mixed_of(1, self.v as u64, 0) } else { Mixed::NULL })
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         // ArrayBool::find_first(Optional<bool>): `null_value` is 3.
@@ -321,7 +325,7 @@ impl FindFirst for OptI64 {
         !self.engaged
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.engaged { super::index::mixed_of(0, self.v as u64, 0) } else { MIXED_NULL })
+        Some(if self.engaged { mixed_of(0, self.v as u64, 0) } else { Mixed::NULL })
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         array_int_null_find_first(leaf, *self, b, e)
@@ -347,7 +351,7 @@ impl FindFirst for f32 {
         crate::obj::is_null_float_bits(self.to_bits())
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(super::index::mixed_of(9, self.to_bits() as u64, 0))
+        Some(mixed_of(9, self.to_bits() as u64, 0))
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         basic_find(leaf, *self, b, e)
@@ -359,7 +363,7 @@ impl FindFirst for f64 {
         crate::obj::is_null_double_bits(self.to_bits())
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(super::index::mixed_of(10, self.to_bits(), 0))
+        Some(mixed_of(10, self.to_bits(), 0))
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         basic_find(leaf, *self, b, e)
@@ -371,7 +375,7 @@ impl FindFirst for Dec {
         Dec::is_null(self)
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        Some(if self.is_null() { MIXED_NULL } else { super::index::mixed_of(11, self.w[0], self.w[1]) })
+        Some(if self.is_null() { Mixed::NULL } else { mixed_of(11, self.w[0], self.w[1]) })
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
         array_decimal_find_first(leaf, *self, b, e)
@@ -383,7 +387,7 @@ impl FindFirst for Oid {
         false
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        let mut m = super::index::mixed_of(15, 0, 0);
+        let mut m = mixed_of(15, 0, 0);
         core::ptr::copy_nonoverlapping(self.0.as_ptr(), (&raw mut m).cast::<u8>().add(8), 12);
         Some(m)
     }
@@ -400,7 +404,7 @@ impl FindFirst for OptOid {
         if self.engaged {
             self.v.mixed()
         } else {
-            Some(MIXED_NULL)
+            Some(Mixed::NULL)
         }
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
@@ -417,7 +421,7 @@ impl FindFirst for Uuid {
         false
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
-        let mut m = super::index::mixed_of(17, 0, 0);
+        let mut m = mixed_of(17, 0, 0);
         core::ptr::copy_nonoverlapping(self.0.as_ptr(), (&raw mut m).cast::<u8>().add(8), 16);
         Some(m)
     }
@@ -434,7 +438,7 @@ impl FindFirst for OptUuid {
         if self.engaged {
             self.v.mixed()
         } else {
-            Some(MIXED_NULL)
+            Some(Mixed::NULL)
         }
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
@@ -452,9 +456,9 @@ impl FindFirst for Ts {
     }
     unsafe fn mixed(&self) -> Option<Mixed> {
         Some(if self.is_null {
-            MIXED_NULL
+            Mixed::NULL
         } else {
-            super::index::mixed_of(8, self.seconds as u64, self.nanoseconds as u32 as u64)
+            mixed_of(8, self.seconds as u64, self.nanoseconds as u32 as u64)
         })
     }
     unsafe fn leaf_find(&self, leaf: *mut u8, b: usize, e: usize) -> usize {
@@ -839,39 +843,38 @@ pub unsafe extern "C-unwind" fn get_incoming_link_columns(ret: *mut StdVec<[u64;
         if col == COLKEY_NULL || col_type(col) != COL_TYPE_BACKLINK {
             continue;
         }
-        let origin_table_key = super::columns::get_opposite_table_key(t, col);
-        let origin_link_col = get_opposite_column(t, col);
+        let origin_table_key = super::columns::get_opposite_table_key(Table::from_ptr(t), col);
+        let origin_link_col = get_opposite_column(Table::from_ptr(t), col);
         (*ret).push([origin_table_key as u64, origin_link_col as u64]);
     }
     ret
 }
 
 /// `Table::BacklinkOrigin Table::find_backlink_origin(StringData, StringData) const noexcept`
+///
+/// # Safety
+/// The names must be readable.
 #[export_name = "_ZNK5realm5Table20find_backlink_originENS_10StringDataES1_"]
 pub unsafe extern "C-unwind" fn find_backlink_origin_by_name(
-    ret: *mut super::objects::OptBacklinkOrigin,
-    t: *const u8,
+    t: &Table,
     origin_table_name: StringData,
     origin_col_name: StringData,
-) -> *mut super::objects::OptBacklinkOrigin {
-    (*ret).clear();
-    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
-        if col == COLKEY_NULL || col_type(col) != COL_TYPE_BACKLINK {
-            continue;
-        }
-        let origin_table = get_opposite_table(t, col);
-        let origin_link_col = get_opposite_column(t, col);
-        let r = crate::types::TableRef { table: origin_table.table as *mut u8, version: origin_table.version };
-        let ot = crate::table_ref::table_ref_arrow(&r);
-        if crate::query_engine::strings::sd_eq(super::objects::get_name(ot), origin_table_name) {
-            let ot = crate::table_ref::table_ref_arrow(&r);
-            if crate::query_engine::strings::sd_eq(super::index::get_column_name(ot, origin_link_col), origin_col_name) {
-                (*ret).set(origin_table, origin_link_col);
-                break;
+) -> OptBacklinkOrigin {
+    use crate::query_engine::strings::sd_eq;
+    for col in t.backlink_columns_by_leaf() {
+        let origin_table_ref = get_opposite_table(t, col); // Throws
+        let origin_col = get_opposite_column(t, col);
+        // SAFETY: the group owns the table. The names can be read.
+        unsafe {
+            let origin_table = Table::from_ref(&origin_table_ref); // Throws
+            if sd_eq(super::objects::get_name(origin_table), origin_table_name)
+                && sd_eq(origin_table.column_name(origin_col), origin_col_name)
+            {
+                return OptBacklinkOrigin::some(origin_table_ref, origin_col);
             }
         }
     }
-    ret
+    OptBacklinkOrigin::NONE
 }
 
 /// `ColKey Table::find_opposite_column(ColKey) const`
@@ -903,8 +906,8 @@ pub extern "C" fn verify(_t: *const u8) {}
 
 /// `void Table::set_col_key_sequence_number(uint64_t)`
 #[export_name = "_ZN5realm5Table27set_col_key_sequence_numberEm"]
-pub unsafe extern "C-unwind" fn set_col_key_sequence_number(t: *mut u8, seq: u64) {
-    arr(t, TOP).set(TOP_COLUMN_KEY, super::columns::make_tagged(seq));
+pub extern "C-unwind" fn set_col_key_sequence_number(t: &Table, seq: u64) {
+    t.top.set_tagged(TOP_COLUMN_KEY, seq); // Throws
 }
 
 /// `static const uint64_t Table::max_num_columns`

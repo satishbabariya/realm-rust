@@ -4,6 +4,7 @@
 //! `prepare_async`, `add_notification_callback`, `import_copy_into_realm`
 //! and `freeze`, plus the key path parser behind `sort`/`distinct` by name.
 
+use crate::table::Table;
 use super::access::{is_object_type, results_do_get_type, results_ensure_up_to_date, results_validate_read, results_validate_write};
 use super::*;
 use crate::cxx::{operator_delete, operator_new, PendingException};
@@ -223,7 +224,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
     results_validate_write(r);
     results_ensure_up_to_date(r, EVALUATE_NORMAL);
     match mode(r) {
-        MODE_TABLE => table_clear(const_table_ref_deref(r.add(R_TABLE).cast()).cast_mut()),
+        MODE_TABLE => table_clear(Table::from_ptr(const_table_ref_deref(r.add(R_TABLE).cast()).cast_mut())),
         MODE_QUERY | MODE_TABLE_VIEW => match policy(r) {
             POLICY_AUTO => table_view_clear(r.add(R_TV)),
             POLICY_ASYNC_ONLY | POLICY_NEVER => {

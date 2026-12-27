@@ -417,7 +417,7 @@ pub unsafe extern "C-unwind" fn link_chain_column(ret: *mut *mut u8, this: *mut 
         return ret;
     }
     if ct == CT_LINK {
-        link_chain_add(this, ck);
+        link_chain_add(&mut *this.cast(), ck);
         *ret = create_subexpr(this, &raw const VT_LINK, Fam::Link, ck);
         return ret;
     }

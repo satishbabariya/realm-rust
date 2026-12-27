@@ -22,6 +22,8 @@
 //! sites. Header templates that other linked objects (list.o, obj.o,
 //! to_json.o) also emit are reached through weak references (`rtti.rs`).
 
+use crate::obj::{CascadeState, MODE_STRONG};
+use crate::table::Table;
 use crate::abi::array::{ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -461,41 +463,6 @@ unsafe fn repl_clear(repl: *mut u8, this: *const u8) {
     let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) =
         core::mem::transmute(vfn(repl, L::Replication_dictionary_clear_VSLOT));
     f(repl, this)
-}
-
-/// A `CascadeState(Mode::Strong)` local; its two vectors are freed with the
-/// scope (also while unwinding).
-pub(crate) struct Cascade {
-    buf: [u64; 8],
-}
-const _: () = assert!(L::CascadeState_SIZE == 64 && L::CascadeState_m_mode == 0);
-impl Cascade {
-    pub(crate) fn strong() -> Self {
-        Self::with_mode(L::CascadeState_Mode_Strong as u32)
-    }
-    /// `CascadeState(mode)`
-    pub(crate) fn with_mode(mode: u32) -> Self {
-        let mut c = Cascade { buf: [0; 8] };
-        c.buf[0] = mode as u64;
-        c
-    }
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl Drop for Cascade {
-    fn drop(&mut self) {
-        unsafe {
-            for off in [L::CascadeState_m_to_be_nullified, L::CascadeState_m_to_be_deleted] {
-                let p = self.ptr();
-                let start: *mut u8 = rd(p, off);
-                if !start.is_null() {
-                    let eos: usize = rd(p, off + 16);
-                    crate::cxx::operator_delete(start, eos - start as usize);
-                }
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1375,7 +1342,7 @@ pub(crate) unsafe fn insert_impl(this: *mut u8, key: Mixed, mut value: Mixed) ->
                 throw(Exc::InvalidArgument, code::InvalidDictionaryValue, b"Dictionary::insert: Value cannot be null");
             }
         } else if col_type(ck) == COL_TYPE_LINK && m_get_type(&value) == T_TYPED_LINK {
-            if table_get_opposite_table_key(my_table, ck) != m_get_link(&value).table {
+            if table_get_opposite_table_key(Table::from_ptr(my_table), ck) != m_get_link(&value).table {
                 throw(Exc::InvalidArgument, code::InvalidDictionaryValue, b"Dictionary::insert: Wrong object type");
             }
         } else if col_type(ck) != COL_TYPE_MIXED && m_get_type(&value) != col_type(ck) {
@@ -1392,10 +1359,10 @@ pub(crate) unsafe fn insert_impl(this: *mut u8, key: Mixed, mut value: Mixed) ->
     if m_is(&value, T_TYPED_LINK) {
         new_link = m_get_link(&value);
         if !new_link.is_unresolved() {
-            group_validate(table_get_parent_group(my_table), new_link);
+            group_validate(table_get_parent_group(Table::from_ptr(my_table)), new_link);
         }
     } else if m_is(&value, T_LINK) {
-        let target_table = table_get_opposite_table(my_table, ck);
+        let target_table = table_get_opposite_table(Table::from_ptr(my_table), ck);
         let k = m_objkey(&value);
         if !(k <= -2) {
             let tt = table_ref_arrow((&raw const target_table).cast());
@@ -1453,10 +1420,10 @@ pub(crate) unsafe fn insert_impl(this: *mut u8, key: Mixed, mut value: Mixed) ->
     }
 
     if new_link.ne(&old_link) {
-        let mut cascade_state = Cascade::strong();
+        let mut cascade_state = CascadeState::new(MODE_STRONG);
         let recurse = replace_backlink(this, old_link, new_link, cascade_state.ptr());
         if recurse {
-            table_remove_recursive(my_table, cascade_state.ptr());
+            table_remove_recursive(Table::from_ptr(my_table), &mut cascade_state);
         }
     }
 
@@ -1520,10 +1487,10 @@ pub unsafe extern "C-unwind" fn erase_iter(ret: *mut Iter, this: *mut u8, it: It
 #[export_name = "_ZN5realm10Dictionary8do_eraseEmNS_5MixedE"]
 pub unsafe extern "C-unwind" fn do_erase(this: *mut u8, ndx: usize, key: Mixed) {
     {
-        let mut cascade_state = Cascade::strong();
+        let mut cascade_state = CascadeState::new(MODE_STRONG);
         let recurse = links::clear_backlink(this, ndx, cascade_state.ptr());
         if recurse {
-            table_remove_recursive(get_table_unchecked(this), cascade_state.ptr());
+            table_remove_recursive(Table::from_ptr(get_table_unchecked(this)), &mut cascade_state);
         }
     }
     let repl = get_replication(this);
@@ -1544,7 +1511,7 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
         repl_clear(repl, this);
     }
     if sz > 0 {
-        let mut cascade_state = Cascade::strong();
+        let mut cascade_state = CascadeState::new(MODE_STRONG);
         let recurse = links::remove_backlinks(this, cascade_state.ptr());
 
         // Just destroy the whole cluster
@@ -1555,7 +1522,7 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
         base_set_collection_ref(this, 0);
 
         if recurse {
-            table_remove_recursive(get_table_unchecked(this), cascade_state.ptr());
+            table_remove_recursive(Table::from_ptr(get_table_unchecked(this)), &mut cascade_state);
         }
     }
 }

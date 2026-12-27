@@ -41,6 +41,7 @@
 
 mod column;
 mod find;
+pub(crate) mod handle;
 pub(crate) mod fulltext;
 mod modify;
 mod rtti;

@@ -1,5 +1,6 @@
 //! `Columns<Dictionary>`, `DictionarySize` and `ColumnDictionaryKeys`.
 
+use crate::table::Table;
 use super::columns::*;
 use super::*;
 use crate::abi::array::ArrayPtr;
@@ -307,7 +308,7 @@ pub unsafe extern "C-unwind" fn columns_dictionary_set_base_table(this: *mut u8,
     link_map_set_base_table(cc_lm(this), t);
     let target = lm_target_table(cc_lm(this));
     wr::<*mut u8>(this, CD_ALLOC, arrow(&target));
-    wr::<*mut u8>(this, CD_GROUP, table_get_parent_group(arrow(&t)));
+    wr::<*mut u8>(this, CD_GROUP, table_get_parent_group(Table::from_ptr(arrow(&t))));
 }
 /// `get_element_length()`: an empty unique_ptr.
 #[export_name = "_ZN5realm7ColumnsINS_10DictionaryEE18get_element_lengthEv"]

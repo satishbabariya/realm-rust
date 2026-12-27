@@ -26,6 +26,7 @@
 //! typeinfo and name of `object_store::Dictionary` itself are copied from the
 //! oracle object in `dictionary_rtti.s`.
 
+use crate::table::Table;
 use super::collection::{
     cb_get_col_key, cb_get_obj, coll, collection_record_audit_read_mixed, collection_record_audit_read_obj, f,
     set_vptr, verify_attached, verify_in_transaction, COLL,
@@ -1049,7 +1050,7 @@ unsafe fn handler_destroy(h: *mut Handler) {
 unsafe fn dict_transaction(d: *const u8) -> *mut u8 {
     let tref = *(d.add(DICT_OBJ) as *const TableRefRepr);
     let t = crate::table_ref::table_ref_arrow(&tref);
-    crate::table::columns::get_parent_group(t)
+    crate::table::columns::get_parent_group(Table::from_ptr(t))
 }
 
 /// `void NotificationHandler::operator()(const CollectionChangeSet& c)`

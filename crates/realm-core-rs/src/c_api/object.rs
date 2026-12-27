@@ -21,6 +21,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::cluster_tree::handle::FieldValue;
+use crate::libstdcxx::{LocalVec, StdVec};
+use crate::table::Table;
 use super::conversion::{check_value_assignable_in, from_capi, report_type_mismatch, schema_for_table, to_capi, RealmValue};
 use super::dictionary::{ResultsWrapper, StackResults};
 use super::list::{
@@ -309,24 +312,6 @@ impl Drop for StackSet {
     }
 }
 
-/// An empty `FieldValues` (a `std::vector<FieldValue>`), freed with the
-/// scope if a callee left storage in it.
-struct EmptyFieldValues([*mut u8; 3]);
-impl EmptyFieldValues {
-    fn new() -> Self {
-        EmptyFieldValues([core::ptr::null_mut(); 3])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for EmptyFieldValues {
-    fn drop(&mut self) {
-        // SAFETY: the vector is live (null, or storage a callee left).
-        unsafe { crate::cluster::field_values_d1(self.ptr()) }
-    }
-}
-
 /// The `realm_object` constructor from its by-value argument `arg`: `WrapC`
 /// base, the `Object` move-constructed from `arg`, then the vptr. `arg` is
 /// destroyed by its owner afterwards.
@@ -474,7 +459,7 @@ pub unsafe extern "C-unwind" fn realm_get_num_objects(realm: *const u8, key: u32
         let table = unsafe { get_table(realm_sp(realm), key) };
         if !out_count.is_null() {
             // SAFETY: `table` came from the group; `out_count` is writable.
-            unsafe { *out_count = crate::table::objects::size(table_ref_arrow(&table)) };
+            unsafe { *out_count = Table::from_ptr(table_ref_arrow(&table)).clusters.len() };
         }
         true
     })
@@ -548,7 +533,7 @@ pub unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
         // SAFETY: `pk` is a caller-initialized realm_value_t.
         let pk_val = unsafe { from_capi(pk) };
         // SAFETY: `table` came from the group.
-        let pk_col = unsafe { crate::table::objects::get_primary_key_column(table_ref_arrow(&table)) };
+        let pk_col = unsafe { crate::table::objects::get_primary_key_column(Table::from_ptr(table_ref_arrow(&table))) };
         if pk_val.m_type == 0 {
             if pk_col & COL_ATTR_NULLABLE == 0 {
                 set_found(false);
@@ -559,7 +544,7 @@ pub unsafe extern "C-unwind" fn realm_object_find_with_primary_key(
             return Ptr(core::ptr::null_mut());
         }
         // SAFETY: as above.
-        let obj_key = unsafe { crate::table::objects::find_primary_key(table_ref_arrow(&table), m_to_mixed(pk_val)) };
+        let obj_key = unsafe { crate::table::objects::find_primary_key(Table::from_ptr(table_ref_arrow(&table)), m_to_mixed(pk_val)) };
         if obj_key == NULL_OBJ_KEY {
             set_found(false);
             return Ptr(core::ptr::null_mut());
@@ -616,18 +601,12 @@ pub unsafe extern "C-unwind" fn realm_object_create(realm: *mut u8, table_key: u
         // SAFETY: `realm` is a realm_t.
         let table = unsafe { get_table(sp, table_key) };
         // SAFETY: `table` came from the group.
-        if unsafe { crate::table::objects::get_primary_key_column(table_ref_arrow(&table)) } != NULL_COL_KEY {
+        if unsafe { crate::table::objects::get_primary_key_column(Table::from_ptr(table_ref_arrow(&table))) } != NULL_COL_KEY {
             // SAFETY: as above; an ObjectSchema starts with its name.
             unsafe { throw_missing_primary_key(schema_for_table(realm_ptr(sp), table_key)) };
         }
-        let mut obj = Obj::null();
-        {
-            let values = EmptyFieldValues::new();
-            // SAFETY: as above; `values` is an empty vector.
-            unsafe {
-                crate::table::objects::create_object(&mut obj, table_ref_arrow(&table), NULL_OBJ_KEY, values.0.as_ptr().cast())
-            };
-        }
+        // SAFETY: as above.
+        let obj = unsafe { crate::table::objects::create_object(Table::from_ptr(table_ref_arrow(&table)), NULL_OBJ_KEY, &StdVec::EMPTY) };
         let mut object = StackObject::new();
         // SAFETY: `sp` is the realm's shared_ptr and `obj` constructed.
         unsafe { make_object(&mut object, sp, &obj) };
@@ -678,8 +657,7 @@ unsafe fn throw_object_already_exists(realm: *const u8, table_key: u32, pk: Real
         let n = crate::array_string_short::get(g.add(L::Group_m_table_names), ndx);
         crate::obj::table_name_to_class_name(n)
     };
-    // SAFETY: `name` points into the group's table names.
-    unsafe { crate::table::objects::throw_object_already_exists_in(pe, name, &m_to_mixed(pk)) }
+    crate::table::objects::throw_object_already_exists_in(pe, name, &m_to_mixed(pk))
 }
 
 /// `realm_object_t* realm_object_get_or_create_with_primary_key(realm_t*, realm_class_key_t, realm_value_t pk, bool* did_create)`
@@ -703,26 +681,14 @@ pub unsafe extern "C-unwind" fn realm_object_get_or_create_with_primary_key(
             // SAFETY: `did_create` is writable.
             unsafe { *did_create = false };
         }
-        let mut obj = Obj::null();
-        {
+        let obj = {
             // SAFETY: `table` came from the group.
-            let t = unsafe { table_ref_arrow(&table) };
-            let mut values = EmptyFieldValues::new();
-            // SAFETY: `values` is unconstructed vector storage; an empty
-            // initializer list allocates nothing.
-            unsafe { crate::cluster::field_values_c1(values.ptr(), core::ptr::null(), 0) };
-            // SAFETY: `t` came from the group; `values` is a live, empty vector.
-            unsafe {
-                crate::table::objects::create_object_with_primary_key(
-                    &mut obj,
-                    t,
-                    &pkval,
-                    values.ptr().cast(),
-                    UPDATE_MODE_ALL,
-                    did_create,
-                )
-            };
-        }
+            let t = unsafe { Table::from_ptr(table_ref_arrow(&table)) };
+            let mut values = LocalVec::<FieldValue>::new();
+            // SAFETY: `did_create` is null or writable.
+            let did_create = unsafe { did_create.as_mut() };
+            crate::table::objects::create_object_with_primary_key(t, &pkval, &mut values.0, UPDATE_MODE_ALL, did_create)
+        };
         let mut object = StackObject::new();
         // SAFETY: `sp` is the realm's shared_ptr and `obj` constructed.
         unsafe { make_object(&mut object, sp, &obj) };
@@ -1010,7 +976,7 @@ unsafe fn objkey_to_typed_link(val: &Mixed, col: i64, t: *mut u8) -> M {
         return mixed_to_m(val);
     }
     // SAFETY: caller contract.
-    let target = table_ref(unsafe { crate::table::columns::get_link_target(t, col) });
+    let target = table_ref(unsafe { crate::table::columns::get_link_target(Table::from_ptr(t), col) });
     // SAFETY: the column's target table reference.
     let target_key = unsafe { table_key(const_table_ref_arrow(&target)) };
     let obj_key = val.w[0] as i64;

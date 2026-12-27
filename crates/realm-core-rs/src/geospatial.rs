@@ -12,6 +12,7 @@
 //! constructor, the out-of-line `Lst(const Obj&, ColKey)` builds the same
 //! object without allocating.
 
+use crate::table::Table;
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -940,7 +941,7 @@ pub unsafe extern "C-unwind" fn geospatial_is_geospatial(t: *mut u8, version: u6
     if col & COL_TYPE_MASK != COL_TYPE_LINK {
         return false;
     }
-    let target = table_get_link_target(table_ref_arrow(&table), col);
+    let target = table_get_link_target(Table::from_ptr(table_ref_arrow(&table)), col);
     if !const_table_ref_bool(&target) || *table_ref_arrow(&target).add(L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
         return false;
     }
@@ -1072,7 +1073,7 @@ unsafe fn throw_store_non_point(this: *const u8, link: *const u8) -> ! {
     }
     let pe = PendingException::new(L::Exception_SIZE);
     let tr = *(link.add(L::Obj_m_table) as *const TableRef);
-    let class_name = table_get_class_name(table_ref_arrow(&tr));
+    let class_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&tr)));
     let mut t_obj = StdStringObj::new();
     let t = local_string(&mut t_obj, |p| {
         geospatial_get_type_string(p, this);

@@ -22,6 +22,7 @@
 //! oracle's disassembly, because their allocations are what the alloc logs
 //! compare.
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::cxx::PendingException;
 use crate::db::{format_into, p_bytes, Printable};
@@ -492,7 +493,7 @@ pub unsafe extern "C-unwind" fn kpm_get_mapping(ret: *mut u8, this: *const u8, t
 pub unsafe extern "C-unwind" fn kpm_add_table_mapping(this: *mut u8, t_ptr: *mut u8, t_ver: u64, alias: *const u8) -> bool {
     let table = TableRefRepr { table: t_ptr, version: t_ver };
     let t = table_ref_arrow(&table);
-    let name = table_get_name(t);
+    let name = table_get_name(Table::from_ptr(t));
     let mut real = StrGuard::new();
     string_from_raw(real.p(), name.data, name.size);
     real.arm();
@@ -680,7 +681,7 @@ pub unsafe extern "C-unwind" fn kpm_translate(
             let m = mapped.p();
             throw_mapping_error(c"Substitution loop detected while processing '%1' -> '%2' found in type '%3'", || {
                 let t = table_ref_arrow(&table);
-                let cn = table_get_class_name(t);
+                let cn = table_get_class_name(Table::from_ptr(t));
                 [p_str(ret), p_str(m), p_sd(cn.data, cn.size)]
             });
         }

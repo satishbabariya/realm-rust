@@ -9,6 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::cxx::{PendingException, StdStringObj};
 use crate::query_engine::{rd, s_bytes, wr, CxxVec, TableRef};
@@ -339,7 +340,7 @@ pub unsafe extern "C-unwind" fn gwc_set_base_table(this: *mut u8, table: TableRe
         if *arrow(&t).add(L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
             let pe = PendingException::new(L::StdRuntimeError_SIZE);
             let t = lm_target_table(lm(this));
-            let name = table_get_class_name(arrow(&t));
+            let name = table_get_class_name(Table::from_ptr(arrow(&t)));
             let mut arg = Printable::EMPTY;
             printable_from_string_data((&raw mut arg).cast(), name.data, name.size);
             let mut msg = StdStringObj::new();

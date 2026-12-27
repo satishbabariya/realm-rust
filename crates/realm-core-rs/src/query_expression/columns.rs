@@ -4,6 +4,7 @@
 //! `CollectionColumnAggregate<Mixed, Op>`), and
 //! `Columns<StringData>::fulltext`.
 
+use crate::table::Table;
 use super::*;
 use crate::abi::array::ArrayPtr;
 use crate::cluster::leaf::{construct_at, Kind};
@@ -633,7 +634,7 @@ pub unsafe extern "C-unwind" fn columns_collection_get_base_table(this: *const u
 #[export_name = "_ZNK5realm17ColumnsCollectionINS_5MixedEE16get_target_tableEv"]
 pub unsafe extern "C-unwind" fn columns_collection_get_target_table(this: *const u8) -> TableRef {
     let t = lm_target_table(cc_lm(this));
-    table_get_opposite_table(arrow(&t), cc_col(this))
+    table_get_opposite_table(Table::from_ptr(arrow(&t)), cc_col(this))
 }
 #[export_name = "_ZN5realm17ColumnsCollectionINS_5MixedEE14set_base_tableENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn columns_collection_set_base_table(this: *mut u8, t: TableRef) {

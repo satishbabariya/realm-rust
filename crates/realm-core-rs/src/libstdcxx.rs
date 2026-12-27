@@ -12,6 +12,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::UnsafeCell;
 use core::mem::{align_of, offset_of, size_of, ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{null_mut, NonNull};
@@ -522,6 +523,70 @@ impl<T: Movable> StdVec<T> {
     {
         self.as_mut_slice().copy_within(ndx + 1.., ndx);
         self.end = self.end.wrapping_sub(1);
+    }
+}
+
+/// A [`StdVec`] in a C++ object that other pointers reach while a shared reference to it exists.
+/// It makes the promises of [`StdVec`]. No method returns a reference into the vector, so it can
+/// change between any two calls.
+#[repr(transparent)]
+pub struct VecCell<T>(UnsafeCell<StdVec<T>>);
+
+impl<T: Copy> VecCell<T> {
+    pub(crate) const fn new() -> Self {
+        VecCell(UnsafeCell::new(StdVec::EMPTY))
+    }
+
+    fn vec(&self) -> &StdVec<T> {
+        // SAFETY: the vector is constructed. The callers copy from it, which changes nothing.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Runs `change`. Changing a vector of values that are `Copy` runs no other code that could
+    /// reach it.
+    fn change<R>(&self, change: impl FnOnce(&mut StdVec<T>) -> R) -> R {
+        // SAFETY: the vector is constructed, and used in no other way until `change` returns.
+        change(unsafe { &mut *self.0.get() })
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.vec().len()
+    }
+
+    /// The element at `ndx`, which must exist.
+    pub(crate) fn at(&self, ndx: usize) -> T {
+        self.vec().as_slice()[ndx]
+    }
+
+    pub(crate) fn get(&self, ndx: usize) -> Option<T> {
+        self.vec().as_slice().get(ndx).copied()
+    }
+
+    /// Copies of the elements. It ends at the length at the time of each step.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        (0..).map_while(|ndx| self.get(ndx))
+    }
+
+    pub(crate) fn set(&self, ndx: usize, value: T) {
+        self.replace(ndx, value);
+    }
+
+    /// Sets the element at `ndx` and returns the old one.
+    pub(crate) fn replace(&self, ndx: usize, value: T) -> T {
+        self.change(|vec| core::mem::replace(&mut vec.as_mut_slice()[ndx], value))
+    }
+
+    pub(crate) fn clear(&self) {
+        self.change(StdVec::clear)
+    }
+
+    pub(crate) fn resize(&self, len: usize, value: T) {
+        self.change(|vec| vec.resize(len, value)) // Throws
+    }
+
+    /// `~vector()`. The vector is then empty.
+    pub(crate) fn free(&self) {
+        self.change(StdVec::free)
     }
 }
 

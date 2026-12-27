@@ -5,6 +5,10 @@
 //! `Set<T>` (constructed in place, as the oracle inlines `Obj::get_set<T>`)
 //! or on the `Dictionary` that `Obj::get_dictionary` returns.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use super::raw::*;
 use crate::libstdcxx::LocalVec;
 use super::*;
 use crate::cluster::cluster_d1;
@@ -120,9 +124,9 @@ unsafe fn collect(t: *const u8, keep: impl Fn(i64) -> bool) -> LocalVec<i64> {
 /// `for (auto obj : *this) for (auto col : cols) f(obj, col);`
 unsafe fn for_each_obj(t: *const u8, cols: &[i64], f: impl Fn(*const u8, i64)) {
     let mut it = CtIter([0; ITER_SIZE / 8]);
-    super::objects::begin(it.ptr(), t);
+    super::objects::begin(it.ptr(), Table::from_ptr(t));
     let mut end = CtIter([0; ITER_SIZE / 8]);
-    super::objects::end(end.ptr(), t);
+    super::objects::end(end.ptr(), Table::from_ptr(t));
     while it.key() != end.key() {
         let mut obj = [0u64; L::Obj_SIZE / 8];
         core::ptr::copy_nonoverlapping(iterator_arrow(it.ptr()), obj.as_mut_ptr().cast::<u8>(), L::Obj_SIZE);

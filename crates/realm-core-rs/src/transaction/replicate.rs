@@ -17,6 +17,7 @@
 //! call goes through the vtable here; the body is the same function.
 
 pub(super) use crate::types::Mixed;
+use crate::table::Table;
 use super::{fld, for_each_table_key, group_get_table, vfn, TableRef};
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
@@ -284,7 +285,7 @@ unsafe fn get_col_info(table: *mut u8) -> ColInfo {
     if !table.is_null() {
         for_each_column_key(table, |col| {
             let mut embedded_table = null_mut();
-            let target = table_get_opposite_table(table, col);
+            let target = table_get_opposite_table(Table::from_ptr(table), col);
             if const_table_ref_bool((&raw const target).cast()) && *fld::<u8>(table_ref_arrow((&raw const target).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
                 embedded_table = target.table;
             }
@@ -738,9 +739,9 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
     // Create tables
     for &tk in keys {
         let table = group_get_table(this, tk);
-        let table_name = table_get_name(const_table_ref_arrow((&raw const table).cast()));
+        let table_name = table_get_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
         if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
-            let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
+            let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
             if pk_col == COL_NULL {
                 throw_broken_invariant(c"Class '%1' must have a primary key", table_name, None);
             }
@@ -772,7 +773,7 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
     // Create columns
     for &tk in keys {
         let table = group_get_table(this, tk);
-        let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
+        let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
         let t = const_table_ref_arrow((&raw const table).cast());
         for_each_column_key(t.cast_mut(), |col| {
             if col == pk_col {
@@ -780,7 +781,7 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
             }
             let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i32, StringData, *const u8) =
                 core::mem::transmute(vfn(repl, R_INSERT_COLUMN));
-            let target = table_get_opposite_table(const_table_ref_arrow((&raw const table).cast()), col);
+            let target = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())), col);
             let name = table_get_column_name(const_table_ref_arrow((&raw const table).cast()), col);
             f(repl, table.table, col, ((col >> 16) & 0x3f) as i32, name, target.table);
         });
@@ -793,13 +794,13 @@ pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *m
         if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
             continue;
         }
-        let pk_col = table_get_primary_key_column(const_table_ref_arrow((&raw const table).cast()));
+        let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
         let cols = get_col_info(table.table);
         let t = const_table_ref_deref((&raw const table).cast());
         let mut it = CtIter([0; ITER_SIZE / 8]);
-        table_begin(it.ptr(), t);
+        table_begin(it.ptr(), Table::from_ptr(t));
         let mut end = CtIter([0; ITER_SIZE / 8]);
-        table_end(end.ptr(), t);
+        table_end(end.ptr(), Table::from_ptr(t));
         while it.key() != end.key() {
             let o: Obj = *ct_iterator_arrow(it.ptr());
             let obj_key = o.key;

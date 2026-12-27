@@ -1719,6 +1719,15 @@ int main()
         OFF(LinkMap, m_link_column_keys);
         OFF(LinkMap, m_tables);
         OFF(Table, m_spec_ndx2leaf_ndx);
+        OFF(Table, m_top);
+        OFF(Table, m_index_refs);
+        OFF(Table, m_opposite_table);
+        OFF(Table, m_opposite_column);
+        OFF(Table, m_index_accessors);
+        OFF(Table, m_primary_key_col);
+        OFF(Table, m_has_any_embedded_objects);
+        OFF(Table, m_in_file_version_at_transaction_boundary);
+        SZ(WrappedAllocator);
         OFF(Table, m_leaf_ndx2colkey);
         std::printf("pub const ConstTableRef_SIZE: usize = %zu;\n", sizeof(ConstTableRef));
         std::printf("pub const ColType_BackLink: u32 = %d;\n", int(col_type_BackLink));

@@ -17,6 +17,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use core::ffi::CStr;
 use core::mem::offset_of;
 
@@ -35,14 +36,11 @@ use crate::obj::collections::get_collection_ptr;
 use crate::obj::{get_any, get_target_table, table_get_object, Obj};
 use crate::serializer::timestamp_to_string;
 use crate::shared_ptr::SharedPtr;
-use crate::spec::{get_key as spec_get_key, spec_of};
 use crate::table::columns::get_parent_group;
-use crate::table::index::get_column_name;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
     begin as table_begin, end as table_end, get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
-use crate::table::public_column_count;
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_unsafe_create};
 use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
@@ -377,7 +375,7 @@ pub unsafe extern "C-unwind" fn group_schema_to_json(this: *const u8, out: *mut 
         for i in 0..size {
             let key = table_keys_index((&raw mut keys).cast(), i);
             let table = group_get_table(this, key); // Throws
-            table_schema_to_json(table_ref_arrow(&table), out.as_mut_ptr()); // Throws
+            table_schema_to_json(Table::from_ptr(table_ref_arrow(&table)), out.as_mut_ptr()); // Throws
             if i + 1 < size {
                 out.write(b","); // Throws
             }
@@ -412,7 +410,7 @@ pub unsafe extern "C-unwind" fn group_to_json(this: *const u8, out: *mut Ostream
             }
             first = false;
             out.write(b"\""); // Throws
-            out.string_data(get_class_name(table_ref_arrow(&table)).as_bytes()); // Throws
+            out.string_data(get_class_name(Table::from_ptr(table_ref_arrow(&table))).as_bytes()); // Throws
             out.write(b"\"").write(b":"); // Throws
             table_to_json(table_ref_arrow(&table), out.as_mut_ptr(), mode); // Throws
             out.endl(); // Throws
@@ -431,8 +429,8 @@ impl TableIterator {
     /// `table` must be a constructed `Table`. The iterator must stay in place after this.
     unsafe fn init(
         &mut self,
-        table: *const u8,
-        begin_or_end: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8,
+        table: &Table,
+        begin_or_end: unsafe extern "C-unwind" fn(*mut u8, &Table) -> *mut u8,
     ) {
         /// `~Iterator()`: only the leaf needs a destructor.
         ///
@@ -468,9 +466,9 @@ pub unsafe extern "C-unwind" fn table_to_json(this: *const u8, out: *mut Ostream
         out.write(b"["); // Throws
         {
             let mut it = TableIterator::new();
-            it.init(this, table_begin); // Throws
+            it.init(Table::from_ptr(this), table_begin); // Throws
             let mut end = TableIterator::new();
-            end.init(this, table_end); // Throws
+            end.init(Table::from_ptr(this), table_end); // Throws
             let mut first = true;
             while it.key() != end.key() {
                 let obj = iterator_arrow(it.ptr()); // Throws
@@ -515,7 +513,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
         // Without a table for the column, it must be a typed link.
         let is_typed_link = !const_table_ref_bool(target_table);
         let target_table = if is_typed_link {
-            group_get_table(get_parent_group(table_ref_arrow(&obj.table)), table_key) // Throws
+            group_get_table(get_parent_group(Table::from_ptr(table_ref_arrow(&obj.table))), table_key) // Throws
         } else {
             *target_table
         };
@@ -523,7 +521,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
         if is_embedded(table_ref_arrow(&target_table)) {
             if mode == MODE_XJSON_PLUS {
                 out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
-                out.string_data(get_name(table_ref_arrow(&target_table)).as_bytes()); // Throws
+                out.string_data(get_name(Table::from_ptr(table_ref_arrow(&target_table))).as_bytes()); // Throws
                 out.write(b"\", \"value\": "); // Throws
             }
             let target = table_get_object(table_ref_arrow(&target_table), obj_key); // Throws
@@ -532,16 +530,15 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
                 out.write(b"}}"); // Throws
             }
         } else {
-            let pk_col_key = get_primary_key_column(table_ref_arrow(&target_table));
+            let pk_col_key = get_primary_key_column(Table::from_ptr(table_ref_arrow(&target_table)));
             let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
             if has_table {
                 out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
-                out.string_data(get_class_name(table_ref_arrow(&target_table)).as_bytes()); // Throws
+                out.string_data(get_class_name(Table::from_ptr(table_ref_arrow(&target_table))).as_bytes()); // Throws
                 out.write(b"\", \"key\": "); // Throws
             }
             if pk_col_key != NULL_COL_KEY {
-                let mut primary_key = Mixed::NULL;
-                get_primary_key(&mut primary_key, table_ref_arrow(&target_table), obj_key); // Throws
+                let primary_key = get_primary_key(Table::from_ptr(table_ref_arrow(&target_table)), obj_key); // Throws
                 mixed_to_json(&primary_key, out.as_mut_ptr(), mode);
             } else {
                 out.long(obj_key); // Throws
@@ -566,7 +563,7 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
         let mut first = true;
         out.write(b"{"); // Throws
         if mode == MODE_JSON
-            && get_primary_key_column(table_ref_arrow(&obj.table)) == NULL_COL_KEY
+            && get_primary_key_column(Table::from_ptr(table_ref_arrow(&obj.table))) == NULL_COL_KEY
             && !is_embedded(table_ref_arrow(&obj.table))
         {
             first = false;
@@ -574,20 +571,15 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
         }
 
         // for (auto ck : m_table->get_column_keys())
-        let table = table_ref_unsafe_create(table_ref_arrow(&obj.table));
-        let size = public_column_count(table_ref_arrow(&table));
-        for pos in 0..size {
-            let col_key = if pos < public_column_count(table_ref_arrow(&table)) {
-                spec_get_key(spec_of(table_ref_arrow(&table)), pos)
-            } else {
-                NULL_COL_KEY
-            };
+        let table = Table::from_ref(&obj.table); // Throws
+        for pos in 0..table.public_column_count() {
+            let col_key = table.spec_ndx2colkey(pos);
             if !first {
                 out.write(b","); // Throws
             }
             first = false;
             out.write(b"\""); // Throws
-            out.string_data(get_column_name(table_ref_arrow(&obj.table), col_key).as_bytes()); // Throws
+            out.string_data(table.column_name(col_key).as_bytes()); // Throws
             out.write(b"\":"); // Throws
             column_to_json(obj, col_key, out, mode); // Throws
         }

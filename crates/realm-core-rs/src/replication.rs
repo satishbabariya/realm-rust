@@ -44,6 +44,9 @@
 //! virtual calls; the `Printable` callbacks are Rust functions doing what the
 //! C++ lambdas do.
 
+pub(crate) mod handle;
+
+use crate::table::Table;
 use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
@@ -694,8 +697,8 @@ pub unsafe extern "C-unwind" fn insert_column(
         };
         let col_name = StringData { data: name_data, size: name_size };
         if !target.is_null() {
-            let target_name = table_get_class_name(target);
-            let class_name = table_get_class_name(t);
+            let target_name = table_get_class_name(Table::from_ptr(target));
+            let class_name = table_get_class_name(Table::from_ptr(t));
             log(
                 logger,
                 DEBUG,
@@ -703,7 +706,7 @@ pub unsafe extern "C-unwind" fn insert_column(
                 &[p_sd(class_name), p_sd(col_name), p_cstr(collection_type.as_ptr().cast()), p_sd(target_name)],
             );
         } else {
-            let class_name = table_get_class_name(t);
+            let class_name = table_get_class_name(Table::from_ptr(t));
             log(
                 logger,
                 DEBUG,
@@ -722,7 +725,7 @@ pub unsafe extern "C-unwind" fn erase_column(this: *mut u8, t: *const u8, col_ke
     let logger = would_log(this, DEBUG);
     if !logger.is_null() {
         let col_name = table_get_column_name(t, col_key);
-        let class_name = table_get_class_name(t);
+        let class_name = table_get_class_name(Table::from_ptr(t));
         log(logger, DEBUG, c"On class '%1': Remove property '%2'", &[p_sd(class_name), p_sd(col_name)]);
     }
     select_table(this, t);
@@ -736,7 +739,7 @@ pub unsafe extern "C-unwind" fn track_new_object(this: *mut u8, t: *const u8, ke
         *fld::<i64>(this, R_SEL_OBJ) = key;
         *fld::<u8>(this, R_NEWLY) = 1;
     }
-    let table_index = table_get_index_in_group(t);
+    let table_index = table_get_index_in_group(Table::from_ptr(t));
     let v = this.add(R_RECENT);
     let size = (*fld::<usize>(v, VEC_END) - *fld::<usize>(v, VEC_BEGIN)) / 8;
     if table_index >= size {
@@ -823,7 +826,7 @@ fn global_key_local_key(lo: u64, hi: u64) -> i64 {
 pub unsafe extern "C-unwind" fn create_object(this: *mut u8, t: *const u8, lo: u64, hi: u64) {
     let logger = would_log(this, DEBUG);
     if !logger.is_null() {
-        let class_name = table_get_class_name(t);
+        let class_name = table_get_class_name(Table::from_ptr(t));
         log(logger, DEBUG, c"Create object '%1'", &[p_sd(class_name)]);
     }
     select_table(this, t);
@@ -837,7 +840,7 @@ pub unsafe extern "C-unwind" fn create_object(this: *mut u8, t: *const u8, lo: u
 pub unsafe extern "C-unwind" fn create_object_with_primary_key(this: *mut u8, t: *const u8, key: i64, pk: Mixed) {
     let logger = would_log(this, DEBUG);
     if !logger.is_null() {
-        let class_name = table_get_class_name(t);
+        let class_name = table_get_class_name(Table::from_ptr(t));
         log(logger, DEBUG, c"Create object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
     }
     select_table(this, t);
@@ -857,15 +860,14 @@ pub unsafe extern "C-unwind" fn remove_object(this: *mut u8, t: *const u8, key: 
     let logger = would_log(this, DEBUG);
     if !logger.is_null() {
         if table_is_embedded(t) {
-            let class_name = table_get_class_name(t);
+            let class_name = table_get_class_name(Table::from_ptr(t));
             log(logger, DEBUG, c"Remove embedded object '%1'", &[p_sd(class_name)]);
-        } else if table_get_primary_key_column(t) != NULL_COL_KEY {
-            let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key((&raw mut pk).cast(), t, key);
-            let class_name = table_get_class_name(t);
+        } else if table_get_primary_key_column(Table::from_ptr(t)) != NULL_COL_KEY {
+            let pk = table_get_primary_key(Table::from_ptr(t), key);
+            let class_name = table_get_class_name(Table::from_ptr(t));
             log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
         } else {
-            let class_name = table_get_class_name(t);
+            let class_name = table_get_class_name(Table::from_ptr(t));
             log(logger, DEBUG, c"Remove object '%1'[%2]", &[p_sd(class_name), p_obj_key(&key)]);
         }
     }
@@ -886,7 +888,7 @@ pub unsafe extern "C-unwind" fn do_select_table(this: *mut u8, t: *const u8) {
 /// `bool Replication::check_for_newly_created_object(ObjKey, const Table*)`
 #[export_name = "_ZN5realm11Replication30check_for_newly_created_objectENS_6ObjKeyEPKNS_5TableE"]
 pub unsafe extern "C-unwind" fn check_for_newly_created_object(this: *mut u8, key: i64, t: *const u8) -> bool {
-    let table_index = table_get_index_in_group(t);
+    let table_index = table_get_index_in_group(Table::from_ptr(t));
     let begin = *fld::<*const i64>(this, R_RECENT + VEC_BEGIN);
     let end = *fld::<*const i64>(this, R_RECENT + VEC_END);
     if table_index < (end as usize - begin as usize) / 8 {
@@ -921,10 +923,9 @@ pub unsafe extern "C-unwind" fn do_select_obj(this: *mut u8, key: i64, t: *const
     }
     let logger = would_log(this, DEBUG);
     if !logger.is_null() {
-        let class_name = table_get_class_name(t);
-        if table_get_primary_key_column(t) != NULL_COL_KEY {
-            let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key((&raw mut pk).cast(), t, key);
+        let class_name = table_get_class_name(Table::from_ptr(t));
+        if table_get_primary_key_column(Table::from_ptr(t)) != NULL_COL_KEY {
+            let pk = table_get_primary_key(Table::from_ptr(t), key);
             log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
         } else if table_is_embedded(t) {
             let mut obj = CxxObj::<{ L::Obj_SIZE / 8 }>::new();
@@ -986,22 +987,21 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
         return;
     }
     if col_is_link(col_key) && mixed_is_link(&value) {
-        let target = table_get_opposite_table(t, col_key);
+        let target = table_get_opposite_table(Table::from_ptr(t), col_key);
         if table_is_embedded(table_ref_arrow(&target)) {
             let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,
                 c"   Creating embedded object '%1' in '%2'",
                 &[p_sd(target_name), p_sd(col_name)],
             );
-        } else if table_get_primary_key_column(table_ref_arrow(&target)) != NULL_COL_KEY {
+        } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target))) != NULL_COL_KEY {
             let link = value.w[0] as i64;
-            let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key((&raw mut pk).cast(), table_ref_arrow(&target), link);
+            let pk = table_get_primary_key(Table::from_ptr(table_ref_arrow(&target)), link);
             let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,
@@ -1010,7 +1010,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
             );
         } else {
             let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,
@@ -1115,20 +1115,19 @@ pub unsafe extern "C-unwind" fn log_collection_operation(
 
     let op = p_cstr(operation);
     if col_is_link(col_key) && mixed_is_link(&value) {
-        let target = table_get_opposite_table(const_table_ref_arrow(&table), col_key);
+        let target = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(&table)), col_key);
         if table_is_embedded(table_ref_arrow(&target)) {
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,
                 c"   %1 embedded object '%2' in %3%4 ",
                 &[op, p_sd(target_name), p_path(path.ptr()), p_std_string(position.ptr())],
             );
-        } else if table_get_primary_key_column(table_ref_arrow(&target)) != NULL_COL_KEY {
+        } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target))) != NULL_COL_KEY {
             let link = value.w[0] as i64;
-            let mut pk = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            table_get_primary_key((&raw mut pk).cast(), table_ref_arrow(&target), link);
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let pk = table_get_primary_key(Table::from_ptr(table_ref_arrow(&target)), link);
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,
@@ -1137,7 +1136,7 @@ pub unsafe extern "C-unwind" fn log_collection_operation(
             );
         } else {
             let link = value.w[0] as i64;
-            let target_name = table_get_class_name(table_ref_arrow(&target));
+            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
             log(
                 logger,
                 TRACE,

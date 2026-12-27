@@ -29,6 +29,10 @@ const _: () = {
 };
 
 impl PathElement {
+    /// `PathElement()`: all elements.
+    pub(crate) const ALL: Self =
+        PathElement { value: Value { index: usize::MAX }, element_type: L::PathElement_Type_all };
+
     /// `PathElement(size_t)`.
     pub(crate) const fn index(index: usize) -> Self {
         PathElement { value: Value { index }, element_type: L::PathElement_Type_index }

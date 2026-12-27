@@ -5,6 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::cmp::*;
 use super::nodes::*;
 use super::*;
@@ -612,7 +613,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             } else if m_type(&value) == T_TYPED_LINK {
                 let link: ObjLink = m_val(&value);
                 let bt = base_table(drv);
-                let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
+                let g = crate::table::columns::get_parent_group(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const bt).cast())));
                 let mut pretty = LocalString::new();
                 print_pretty_objlink(pretty.ptr(), link, g);
                 let _pg = StringGuard(pretty.ptr());
@@ -637,7 +638,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
         // There is a table name set. This must be an ObjLink
         let target = this.add(CN_TARGET);
         let bt = base_table(drv);
-        let g = crate::table::columns::get_parent_group(crate::query_expression::const_table_ref_arrow((&raw const bt).cast()));
+        let g = crate::table::columns::get_parent_group(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const bt).cast())));
         let mut table = group_get_table(g, s_bytes(target));
         if table.table.is_null() {
             // Perhaps class prefix is missing
@@ -662,7 +663,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
             throw_fmt(QErr::Query, c"Unknown object type '%1'", || [p_str(target)]);
         }
         let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
-        let obj_key = crate::table::objects::find_primary_key(t, value);
+        let obj_key = crate::table::objects::find_primary_key(Table::from_ptr(t), value);
         let table_key: u32 = rd(t, L::Table_m_key);
         value = mixed_link(ObjLink::new(obj_key, table_key));
     }

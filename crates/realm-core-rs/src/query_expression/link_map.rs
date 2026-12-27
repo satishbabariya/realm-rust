@@ -5,6 +5,7 @@
 //! The default/copy construction and destruction helpers live in
 //! query_engine/strings.rs (StringNodeFulltext owns a LinkMap too).
 
+use crate::table::Table;
 use super::*;
 use crate::abi::array::ArrayPtr;
 use crate::cluster::leaf::{construct_at, Kind};
@@ -256,7 +257,7 @@ pub unsafe extern "C-unwind" fn link_map_set_base_table(lm: *mut u8, mut table: 
             wr::<u8>(lm, LM_UNARY, 0);
         }
         lm_types(lm).push(&(ty as i32).to_ne_bytes());
-        table = table_get_opposite_table(table.table, col);
+        table = table_get_opposite_table(Table::from_ptr(table.table), col);
         push_table(lm_tables(lm), table);
     }
 }
@@ -719,8 +720,8 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
     let origin = *lm_table(lm, column);
     let link_type = lm_type(lm, column) as i64;
     if link_type == COL_TYPE_BACKLINK {
-        let link_table = table_get_opposite_table(arrow(&origin), origin_col);
-        let link_col = table_get_opposite_column(arrow(&origin), origin_col);
+        let link_table = table_get_opposite_table(Table::from_ptr(arrow(&origin)), origin_col);
+        let link_col = table_get_opposite_column(Table::from_ptr(arrow(&origin)), origin_col);
         let mut p = keys.0.begin;
         while p != keys.0.end {
             let o = LocalObj::get(link_table.table, rd(p, 0));

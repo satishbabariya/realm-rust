@@ -8,6 +8,7 @@
 //! spells out the combinations that resolve to a node; everything else throws
 //! after `check_column`, as in the oracle.
 
+use crate::table::Table;
 use super::exports::*;
 use super::inline::{rd, wr};
 use super::leaf::{LDouble, LFloat, LInt, LIntNull, LObjectId, LTimestamp, LUuid};
@@ -538,7 +539,7 @@ pub(crate) unsafe fn make_condition_node(t: *const u8, col: i64, c: C, v: V) -> 
                 if m.m_type == MT_LINK {
                     key = m.w[0] as i64;
                 } else if m.m_type == MT_TYPED_LINK {
-                    let target = table_get_link_target(t.cast_mut(), col);
+                    let target = table_get_link_target(Table::from_ptr(t.cast_mut()), col);
                     let tt = crate::table_ref::const_table_ref_arrow(&target);
                     if rd::<u32>(tt, L::Table_m_key) != m.w[1] as u32 {
                         // new ExpressionNode(std::make_unique<FalseExpression>())
@@ -779,7 +780,7 @@ unsafe fn require_fulltext(index: *const u8) {
 #[export_name = "_ZN5realm5Query8fulltextENS_6ColKeyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn fulltext(q: *mut u8, col: i64, v: StringData) -> *mut u8 {
     let t = table_arrow(q);
-    require_fulltext(table_get_string_index(t, col));
+    require_fulltext(table_get_string_index(Table::from_ptr(t), col));
     let p = operator_new(FULLTEXT_SIZE);
     let hg = HeapGuard(p, FULLTEXT_SIZE);
     let mut lm = LinkMapSlot(core::ptr::null_mut());
@@ -810,7 +811,7 @@ pub unsafe extern "C-unwind" fn fulltext_link_map(q: *mut u8, col: i64, v: Strin
     let tables_end: *const u8 = rd(link_map, LM_TABLES + 8);
     let target = tables_end.sub(16) as *const TableRefRepr;
     let t = crate::table_ref::const_table_ref_arrow(target);
-    require_fulltext(table_get_string_index(t, col));
+    require_fulltext(table_get_string_index(Table::from_ptr(t), col));
     // std::make_unique<LinkMap>(link_map)
     let lmp = operator_new(LINK_MAP_SIZE);
     {

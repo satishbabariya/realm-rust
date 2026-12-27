@@ -17,6 +17,7 @@
 //! The two orders put the allocations in a different sequence, so both are
 //! kept.
 
+use crate::table::Table;
 use super::schema::*;
 use crate::db::{format_into, p_bytes, p_string, Printable};
 use crate::serializer::{s_append, s_bytes, s_copy_assign, s_len, string_reserve};
@@ -394,7 +395,7 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
     wr::<u8>(this, OS_TABLE_TYPE, rd(const_table_ref_arrow(table), L::Table_m_table_type));
 
     let count = table_get_column_count(const_table_ref_arrow(table));
-    let pk_col = table_get_primary_key_column(const_table_ref_arrow(table));
+    let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow(table)));
     // persisted_properties.reserve(count)
     if count > usize::MAX / 2 / PROPERTY_SIZE {
         throw_length_error(c"vector::reserve".as_ptr().cast());
@@ -439,15 +440,15 @@ unsafe fn object_schema_from_group(this: *mut u8, group: *const u8, data: *const
         std_string_from_bytes(prop.add(P_NAME), sd_bytes(column_name.data, column_name.size));
         let ty = from_core_type_col(col_key);
         wr::<u16>(prop, P_TYPE, ty);
-        let indexed = table_search_index_type(const_table_ref_arrow(table), col_key) == INDEX_GENERAL as i32;
+        let indexed = table_search_index_type(Table::from_ptr(const_table_ref_arrow(table)), col_key) == INDEX_GENERAL as i32;
         wr::<u8>(prop, P_IS_INDEXED, indexed as u8);
-        let fulltext = table_search_index_type(const_table_ref_arrow(table), col_key) == INDEX_FULLTEXT as i32;
+        let fulltext = table_search_index_type(Table::from_ptr(const_table_ref_arrow(table)), col_key) == INDEX_FULLTEXT as i32;
         wr::<u8>(prop, P_IS_FULLTEXT, fulltext as u8);
         wr::<i64>(prop, P_COLUMN_KEY, col_key);
 
         if pt_eq(ty, PT_OBJECT) {
-            let link_table = table_get_link_target(const_table_ref_arrow(table) as *mut u8, col_key);
-            let name = table_get_name(const_table_ref_arrow(&link_table));
+            let link_table = table_get_link_target(Table::from_ptr(const_table_ref_arrow(table) as *mut u8), col_key);
+            let name = table_get_name(Table::from_ptr(const_table_ref_arrow(&link_table)));
             // StringData(const char*)
             let len = if name.data.is_null() { 0 } else { core::ffi::CStr::from_ptr(name.data.cast()).count_bytes() };
             let ot = crate::object_store::object_store::object_type_for_table_name(crate::types::StringData { data: name.data, size: len });

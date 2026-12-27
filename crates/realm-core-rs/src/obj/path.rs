@@ -2,6 +2,7 @@
 //! `get_id`, `add_index`, `to_string`, and the `PathElement` / `Path`
 //! (`std::vector<PathElement>`) operations they need.
 
+use crate::table::Table;
 use super::backlinks::{get_all_backlinks, Translator};
 use super::collections::{DictionaryBuf, Guard};
 use super::*;
@@ -328,9 +329,9 @@ pub unsafe extern "C-unwind" fn traverse_path(this: *const Obj, v: FnRef, ps: Fn
             if (backlinks[1] as usize - backlinks[0] as usize) / 8 != 1 {
                 return false;
             }
-            let tr = table_get_opposite_table(tarrow(this), col);
+            let tr = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
             let obj = table_get_object(tref_arrow((&raw const tr).cast()), *backlinks[0]);
-            let next_col = table_get_opposite_column(tarrow(this), col);
+            let next_col = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
             let mut traverser =
                 Translator::new(&rtti::BACKLINK_TRAVERSER_VTABLE, obj, next_col, BtState { index: mixed_null(), dest: *this });
             traverser.run();
@@ -374,9 +375,9 @@ unsafe fn get_path_step(ret: *mut u8, this: *const Obj, col: i64) -> bool {
     if (backlinks[1] as usize - backlinks[0] as usize) / 8 != 1 {
         return false;
     }
-    let origin_table = table_get_opposite_table(tarrow(this), col);
+    let origin_table = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
     let obj = table_get_object(tref_arrow((&raw const origin_table).cast()), *backlinks[0]);
-    let next_col = table_get_opposite_column(tarrow(this), col);
+    let next_col = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
     let mut tmp = [0u64; L::FullPath_SIZE / 8];
     let tp_: *mut u8 = tmp.as_mut_ptr().cast();
     if col_has(next_col, ATTR_LIST) {
@@ -453,13 +454,12 @@ pub unsafe extern "C-unwind" fn get_id(ret: *mut u8, this: *const Obj) -> *mut u
     get_path(pp, this);
     let pv = pp.add(FP_PATH);
     let pg = Guard(Some(|| path_dispose(pv)));
-    let top_table = group_get_table(table_get_parent_group(tarrow(this)), *fld::<u32>(pp, FP_TOP_TABLE));
-    insert_string_data(o, table_get_class_name(tref_arrow((&raw const top_table).cast())));
+    let top_table = group_get_table(table_get_parent_group(Table::from_ptr(tarrow(this))), *fld::<u32>(pp, FP_TOP_TABLE));
+    insert_string_data(o, table_get_class_name(Table::from_ptr(tref_arrow((&raw const top_table).cast()))));
     insert_char(o, b'[');
     let top_key = *fld::<i64>(pp, FP_TOP_OBJKEY);
-    if table_get_primary_key_column(tref_arrow((&raw const top_table).cast())) != COL_NULL {
-        let mut pk = mixed_null();
-        table_get_primary_key(&mut pk, tref_arrow((&raw const top_table).cast()), top_key);
+    if table_get_primary_key_column(Table::from_ptr(tref_arrow((&raw const top_table).cast()))) != COL_NULL {
+        let pk = table_get_primary_key(Table::from_ptr(tref_arrow((&raw const top_table).cast())), top_key);
         ostream_mixed(o, &pk);
     } else {
         insert_cstr(o, c"ObjKey(");

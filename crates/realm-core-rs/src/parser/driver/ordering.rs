@@ -3,6 +3,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::cols::{link_chain_add, sd_of, table_get_column_key};
 use super::nodes::*;
 use super::*;
@@ -170,7 +171,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
                                 QErr::Query,
                                 c"No property '%1' found on object type '%2' specified in '%3' clause",
                                 || {
-                                    let cn = crate::table::objects::get_class_name(crate::query_expression::const_table_ref_arrow((&raw const cur_t).cast()));
+                                    let cn = crate::table::objects::get_class_name(Table::from_ptr(crate::query_expression::const_table_ref_arrow((&raw const cur_t).cast())));
                                     [
                                         p_str(pp),
                                         p_sv(if cn.data.is_null() { &[][..] } else { core::slice::from_raw_parts(cn.data, cn.size) }),
@@ -181,7 +182,7 @@ pub unsafe extern "C-unwind" fn descriptor_ordering_node_visit(ret: *mut *mut u8
                         }
                         veck_emplace_back(columns.p(), col_key, None);
                         if ndx_in_path < n - 1 {
-                            link_chain_add(lc, col_key);
+                            link_chain_add(&mut *lc.cast(), col_key);
                         }
                     }
                 }

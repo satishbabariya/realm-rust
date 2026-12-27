@@ -6,6 +6,7 @@
 //! when the query category logs at debug, the `limit = 0` and
 //! "no condition" lines go through `log()` (which checks the level itself).
 
+use crate::table::Table;
 use super::catch::{catch_exception, exception_what};
 use super::inline::{rd, table_view_from_query, vslot, wr, TvRet};
 use super::q::*;
@@ -212,7 +213,7 @@ unsafe fn obj_is_valid(o: &Obj) -> bool {
 
 /// `m_table->get_logger()` (checked `operator->`).
 unsafe fn logger_of(q: *const u8) -> *mut u8 {
-    crate::table::misc::get_logger(table_arrow(q))
+    crate::table::misc::get_logger(Table::from_ptr(table_arrow(q)))
 }
 unsafe fn log_debug(logger: *mut u8, fmt: &core::ffi::CStr, values: &[Printable]) {
     logger_log_cat(logger, cat_query(), LEVEL_DEBUG, fmt, values)
@@ -477,7 +478,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
             ret = NULL_KEY;
         } else {
             let mut it = MaybeUninit::<[u64; L::ClusterTreeIterator_SIZE / 8]>::uninit();
-            table_begin(it.as_mut_ptr().cast(), table_ptr(q));
+            table_begin(it.as_mut_ptr().cast(), Table::from_ptr(table_ptr(q)));
             let mut it = CtIter(it.assume_init());
             let obj = ct_iterator_arrow(it.0.as_mut_ptr().cast()) as *const Obj;
             ret = (*obj).key;
@@ -900,7 +901,7 @@ impl Drop for SerState {
 /// `std::string Query::get_description() const`
 #[export_name = "_ZNK5realm5Query15get_descriptionB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn get_description(ret: *mut u8, q: *const u8) -> *mut u8 {
-    let mut state = SerState::new(table_get_parent_group(table_arrow(q)));
+    let mut state = SerState::new(table_get_parent_group(Table::from_ptr(table_arrow(q))));
     get_description_state(ret, q, state.p())
 }
 
@@ -952,7 +953,7 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
         }
     }
     crate::table_view::versions_emplace(versions, rd(t, L::Table_m_key), allocator_get_content_version(t));
-    let g = table_get_parent_group(t);
+    let g = table_get_parent_group(Table::from_ptr(t));
     if !g.is_null() {
         let n = keys.len();
         for i in 1..n {

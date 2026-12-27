@@ -9,6 +9,7 @@
 //! exporting them would make the crate their first definer and strong
 //! references to them would pull unported objects into a link.
 
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::collection_parent::M;
 use crate::cxx::PendingException;
@@ -346,7 +347,7 @@ pub(crate) unsafe fn check_value_assignable_in(realm: *mut u8, table: *const u8,
     }
     let val_type = val.m_type - 1;
     if val_type == T_TYPED_LINK && col_type == COL_TYPE_LINK {
-        let target = table_get_link_target(table.cast_mut(), col);
+        let target = table_get_link_target(Table::from_ptr(table.cast_mut()), col);
         let t = const_table_ref_arrow(&target);
         if *(t.add(L::Table_m_key) as *const u32) != val.w[1] as u32 {
             report_type_mismatch(realm, table, col);

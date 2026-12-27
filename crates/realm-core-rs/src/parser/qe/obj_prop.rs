@@ -13,6 +13,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::elem::*;
 use crate::abi::array::ArrayPtr;
 use crate::abi::layout as L;
@@ -942,7 +943,7 @@ pub(crate) unsafe fn has_search_index(this: *const u8) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let t = lm_target_table(lm(this));
-        crate::table::index::search_index_type(arrow(&t), col(this)) == INDEX_GENERAL
+        crate::table::index::search_index_type(Table::from_ptr(arrow(&t)), col(this)) == INDEX_GENERAL
     }
 }
 /// # Safety
@@ -975,15 +976,15 @@ pub(crate) unsafe fn find_all<C: Col>(ret: *mut CxxVec<8>, this: *const u8, valu
             return ret;
         }
         let t = lm_target_table(lm(this));
-        if crate::table::objects::get_primary_key_column(arrow(&t)) == c {
+        if crate::table::objects::get_primary_key_column(Table::from_ptr(arrow(&t))) == c {
             let t = lm_target_table(lm(this));
-            let k = crate::table::objects::find_primary_key(arrow(&t), value);
+            let k = crate::table::objects::find_primary_key(Table::from_ptr(arrow(&t)), value);
             if k != crate::query_expression::NULL_KEY {
                 result.0.push(&k.to_ne_bytes());
             }
         } else {
             let t = lm_target_table(lm(this));
-            let index = crate::table::index::get_search_index(arrow(&t), c);
+            let index = crate::table::index::get_search_index(Table::from_ptr(arrow(&t)), c);
             let v = if value.m_type == MT_NULL { mixed_null() } else { C::reinterpret(&value) };
             // virtual void SearchIndex::find_all(std::vector<ObjKey>&, Mixed, bool case_insensitive = false)
             let vt: *const u8 = rd(index, 0);
@@ -1310,7 +1311,7 @@ pub(crate) unsafe fn cm_set_base_table(this: *mut u8, table: TableRef) {
         set_base_table(this, table);
         let target = lm_target_table(lm(this));
         wr::<*mut u8>(this, CM_ALLOC, arrow(&target));
-        wr::<*mut u8>(this, CM_GROUP, table_get_parent_group(arrow(&table)));
+        wr::<*mut u8>(this, CM_GROUP, table_get_parent_group(Table::from_ptr(arrow(&table))));
     }
 }
 /// # Safety

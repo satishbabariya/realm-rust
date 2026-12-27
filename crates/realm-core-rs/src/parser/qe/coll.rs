@@ -11,6 +11,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use super::elem::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
@@ -428,7 +429,7 @@ pub(crate) unsafe fn lst_string_has_search_index(this: *const u8) -> bool {
     // SAFETY: the caller's contract; the target table outlives the call.
     unsafe {
         let t = lm_target_table(cc_lm(this));
-        crate::table::index::search_index_type(arrow(&t), rd(this, CC_COL)) == 1
+        crate::table::index::search_index_type(Table::from_ptr(arrow(&t)), rd(this, CC_COL)) == 1
     }
 }
 /// `std::vector<ObjKey> find_all(Mixed value) const`
@@ -452,7 +453,7 @@ pub(crate) unsafe fn lst_string_find_all(ret: *mut CxxVec<8>, this: *const u8, v
         let gr = G(ret);
         let mut result = KeyVec(CxxVec::new());
         let t = lm_target_table(cc_lm(this));
-        let index = crate::table::index::get_string_index(arrow(&t), rd(this, CC_COL));
+        let index = crate::table::index::get_string_index(Table::from_ptr(arrow(&t)), rd(this, CC_COL));
         // StringIndex::find_all(std::vector<ObjKey>&, Mixed, bool case_insensitive = false)
         let vt: *const u8 = rd(index, 0);
         let f: unsafe extern "C-unwind" fn(*const u8, *mut CxxVec<8>, Mixed, bool) = core::mem::transmute(rd::<*const u8>(vt, 0x28));
@@ -563,7 +564,7 @@ pub(crate) unsafe fn lst_mixed_set_base_table(this: *mut u8, table: TableRef) {
         columns_collection_set_base_table(this, table);
         let target = lm_target_table(cc_lm(this));
         wr::<*mut u8>(this, LM_ALLOC, arrow(&target));
-        wr::<*mut u8>(this, LM_GROUP, table_get_parent_group(arrow(&table)));
+        wr::<*mut u8>(this, LM_GROUP, table_get_parent_group(Table::from_ptr(arrow(&table))));
     }
 }
 /// # Safety

@@ -7,6 +7,8 @@
 //! level at 0xd0) and the tree at 0xd8. The `CollectionParent` virtuals
 //! reached through the second vptr have `ThN184` thunks.
 
+use crate::obj::{CascadeState, MODE_STRONG};
+use crate::table::Table;
 use super::{
     agg, cbi_bump_both_versions, cbi_copy_c2, cbi_d2, cbi_get_replication, cbi_should_update, repl_clear, repl_erase,
     repl_insert, repl_move, repl_set, swap_repl, validate_index, AP, COL_KEY, DETACHED, MSG_GET, MSG_INSERT, MSG_MOVE,
@@ -19,7 +21,7 @@ use crate::collection_parent::set_t::OptBoolArg;
 use crate::collection_parent::{rd, vfn, wr, OptM, M};
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::SharedPtr;
-use crate::dictionary::{self as dict, nested, tree as dtree, Cascade, ObjLink};
+use crate::dictionary::{self as dict, nested, tree as dtree, ObjLink};
 use crate::collection_parent::collection_parent_d2;
 use crate::dictionary::d1 as dictionary_d1;
 use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
@@ -426,7 +428,7 @@ pub unsafe extern "C-unwind" fn insert(this: *mut u8, ndx: usize, value: M) {
     validate_index(this, MSG_INSERT, ndx, sz + 1);
     if is(&value, MT_TYPED_LINK) {
         let t = dict::cp_get_table(dict::parent(this));
-        group_validate(table_get_parent_group(dict::table_ref_arrow((&raw const t).cast())), link_of(&value));
+        group_validate(table_get_parent_group(Table::from_ptr(dict::table_ref_arrow((&raw const t).cast()))), link_of(&value));
     }
     let repl = cbi_get_replication(this);
     if !repl.is_null() {
@@ -496,11 +498,11 @@ pub unsafe extern "C-unwind" fn clear(this: *mut u8) {
         repl_clear(repl, this);
     }
     if sz > 0 {
-        let mut state = Cascade::with_mode(L::CascadeState_Mode_Strong as u32);
+        let mut state = CascadeState::new(MODE_STRONG);
         let recurse = remove_backlinks(this, state.ptr());
         bpt::clear::<MixE>(tree(this));
         if recurse {
-            table_remove_recursive(dict::get_table_unchecked(this), state.ptr());
+            table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
         }
         dict::bump_content_version(this);
     }
@@ -557,14 +559,14 @@ pub unsafe extern "C-unwind" fn do_set(this: *mut u8, ndx: usize, value: M) {
     }
     if is(&value, MT_TYPED_LINK) {
         target_link = link_of(&value);
-        group_validate(table_get_parent_group(dict::get_table_unchecked(this)), target_link);
+        group_validate(table_get_parent_group(Table::from_ptr(dict::get_table_unchecked(this))), target_link);
     }
     let mode = if old_link.key <= -2 { L::CascadeState_Mode_All } else { L::CascadeState_Mode_Strong };
-    let mut state = Cascade::with_mode(mode as u32);
+    let mut state = CascadeState::new(mode);
     let recurse = dict::replace_backlink(this, old_link, target_link, state.ptr());
     bpt::set::<MixE>(tree(this), ndx, value);
     if recurse {
-        table_remove_recursive(dict::get_table_unchecked(this), state.ptr());
+        table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
 }
 
@@ -581,11 +583,11 @@ pub unsafe extern "C-unwind" fn do_insert(this: *mut u8, ndx: usize, value: M) {
 /// `void Lst<Mixed>::do_remove(size_t)`
 #[export_name = "_ZN5realm3LstINS_5MixedEE9do_removeEm"]
 pub unsafe extern "C-unwind" fn do_remove(this: *mut u8, ndx: usize) {
-    let mut state = Cascade::with_mode(L::CascadeState_Mode_Strong as u32);
+    let mut state = CascadeState::new(MODE_STRONG);
     let recurse = clear_backlink(this, ndx, state.ptr());
     bpt::erase::<MixE>(tree(this), ndx);
     if recurse {
-        table_remove_recursive(dict::get_table_unchecked(this), state.ptr());
+        table_remove_recursive(Table::from_ptr(dict::get_table_unchecked(this)), &mut state);
     }
 }
 

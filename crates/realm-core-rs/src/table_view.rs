@@ -24,6 +24,7 @@
 
 #![allow(clashing_extern_declarations)]
 
+use crate::table::Table;
 use crate::types::Timestamp;
 use crate::abi::decimal::Decimal128 as Dec;
 pub use crate::types::Mixed;
@@ -463,7 +464,7 @@ pub unsafe extern "C-unwind" fn table_view_get_dependencies(this: *const u8, ret
     }
     // Finally add dependencies from sort/distinct
     if !table.is_null() {
-        ordering_get_versions(tv_ordering(this), table_get_parent_group(table), ret);
+        ordering_get_versions(tv_ordering(this), table_get_parent_group(Table::from_ptr(table)), ret);
     }
 }
 
@@ -471,7 +472,7 @@ pub unsafe extern "C-unwind" fn table_view_get_dependencies(this: *const u8, ret
 unsafe fn tv_versions_current(this: *const u8) -> bool {
     let mut tmp = LocalVec::new();
     table_view_get_dependencies(this, tmp.ptr());
-    table_versions_eq(tv_versions(this), tmp.ptr())
+    table_versions_eq(&*tv_versions(this).cast(), &*tmp.ptr().cast())
 }
 
 /// `bool TableView::is_in_sync() const`
@@ -535,7 +536,7 @@ pub unsafe extern "C-unwind" fn table_view_do_sync(this: *mut u8) {
             let src_col = tv_src_col(this);
             // return empty result, if column has been removed
             if table_valid_column(t, src_col) {
-                let backlink_col = table_get_opposite_column(const_table_ref_arrow(tv_table(this)), tv_src_col(this));
+                let backlink_col = table_get_opposite_column(Table::from_ptr(const_table_ref_arrow(tv_table(this))), tv_src_col(this));
                 let mut backlinks = LocalVec::new();
                 obj_get_all_backlinks(backlinks.ptr(), tv_linked_obj(this), backlink_col);
                 let mut p = vbegin(backlinks.ptr());
@@ -1044,7 +1045,7 @@ pub unsafe extern "C-unwind" fn table_view_clear(this: *mut u8) {
     let sync_to_keep = {
         let mut tmp = LocalVec::new();
         table_view_get_dependencies(this, tmp.ptr());
-        table_versions_eq(tv_versions(this), tmp.ptr()) && !ordering_will_apply_distinct(tv_ordering(this))
+        table_versions_eq(&*tv_versions(this).cast(), &*tmp.ptr().cast()) && !ordering_will_apply_distinct(tv_ordering(this))
     };
 
     // Remove all invalid keys (std::remove_if)
@@ -1068,7 +1069,7 @@ pub unsafe extern "C-unwind" fn table_view_clear(this: *mut u8) {
     *(kv.add(8) as *mut *mut u8) = b.add(first).cast();
 
     let parent = table_view_get_target_table(this);
-    table_batch_erase_objects(table_ref_deref(&parent), kv.cast()); // Throws
+    table_batch_erase_objects(Table::from_ptr(table_ref_deref(&parent)), &mut *kv.cast()); // Throws
 
     // It is important to not accidentally bring us in sync, if we were
     // not in sync to start with:
@@ -1162,7 +1163,7 @@ pub unsafe extern "C-unwind" fn table_view_ctor_handover(this: *mut u8, src: *mu
         was_in_sync = false;
     }
 
-    let g = table_get_parent_group(const_table_ref_arrow(tv_table(src)));
+    let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(tv_table(src))));
     let src_tr = dynamic_cast(g, &raw const TI_GROUP, &raw const TI_TRANSACTION, 0);
     if *fld::<u64>(src_tr, L::Transaction_read_lock_version) != *fld::<u64>(tr, L::Transaction_read_lock_version) {
         was_in_sync = false;

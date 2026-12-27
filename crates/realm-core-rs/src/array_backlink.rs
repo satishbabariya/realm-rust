@@ -22,13 +22,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::table::Table;
 use core::mem::MaybeUninit;
 
 use crate::abi::array::{destroy_deep_ref, translate, ArrayPtr};
 use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::{cluster_get_col_key, cluster_node_get_owning_table, get_real_key};
-use crate::libstdcxx::StdVec;
 use crate::int_tree::BTree;
 use crate::obj::backlinks::nullify_link;
 use crate::obj::{table_clusters, table_key, tree_try_get_obj, CascadeState};
@@ -236,8 +236,7 @@ unsafe fn enqueue_for_nullification(
         let group = (*state).group;
         // `std::function::operator bool` of the notification handler.
         if !group.is_null() && !(*group.add(L::Group_m_notify_handler_impl).cast::<*const u8>()).is_null() {
-            let links = (&raw mut (*state).to_be_nullified).cast::<StdVec<CascadeLink>>();
-            (*links).push(CascadeLink {
+            (*state).to_be_nullified.push(CascadeLink {
                 origin_table: table_key(src_table),
                 _pad: 0,
                 origin_col_key: src_col_key,
@@ -276,8 +275,8 @@ pub(crate) unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usi
         let target_col_key = cluster_get_col_key(cluster, a.ndx_in_parent());
         let target = ObjLink::new(get_real_key(cluster, ndx), table_key(target_table));
 
-        let source_table = get_opposite_table(target_table, target_col_key); // Throws
-        let src_col_key = get_opposite_column(target_table, target_col_key);
+        let source_table = get_opposite_table(Table::from_ptr(target_table), target_col_key); // Throws
+        let src_col_key = get_opposite_column(Table::from_ptr(target_table), target_col_key);
         let nullify = |origin_key| {
             enqueue_for_nullification(state, table_ref_deref(&source_table), src_col_key, origin_key, target); // Throws
         };

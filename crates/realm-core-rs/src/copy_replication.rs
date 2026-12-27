@@ -29,6 +29,7 @@
 //! `get_dictionary_key_type` and the `Group` checks are inlined as in C++.
 
 pub use crate::types::Mixed;
+use crate::table::Table;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj, PendingException, StdStringObj};
@@ -569,7 +570,7 @@ pub unsafe extern "C-unwind" fn get_table_in_destination_realm(this: *mut u8) ->
     let node = map_index(this.add(M_MAP), src as usize);
     let dest = fld::<*mut u8>(node, N_VAL);
     if (*dest).is_null() {
-        let name = table_get_name(src);
+        let name = table_get_name(Table::from_ptr(src));
         *dest = group_get_table(tr_group(this), name).table;
     }
     *dest
@@ -622,7 +623,7 @@ pub unsafe extern "C-unwind" fn sync(this: *mut u8, t: *const u8, key: i64) {
     }
     let mut obj = Obj::null();
     cluster_tree_get((&raw mut obj).cast(), t.add(L::Table_m_clusters), key);
-    let pk_col = table_get_primary_key_column(t);
+    let pk_col = table_get_primary_key_column(Table::from_ptr(t));
     if pk_col != NULL_COL_KEY {
         // A primary object.
         let mut pk = Mixed::NULL;
@@ -630,8 +631,7 @@ pub unsafe extern "C-unwind" fn sync(this: *mut u8, t: *const u8, key: i64) {
         *fld::<*const u8>(this, M_CUR + ST_TABLE) = t;
         *fld::<i64>(this, M_CUR + ST_KEY) = key;
         let dest = get_table_in_destination_realm(this);
-        let mut found: Obj = Obj::null();
-        table_get_object_with_primary_key((&raw mut found).cast(), dest, pk);
+        let found = table_get_object_with_primary_key(Table::from_ptr(dest), pk);
         obj_assign(cur_obj(this), &found);
     } else {
         // An embedded object: walk down from its primary owner.
@@ -726,24 +726,24 @@ pub unsafe extern "C-unwind" fn handle_link(
     if val.m_type == L::Mixed_TYPE_TYPEDLINK {
         let table_key = val.w[1] as u32;
         // m_current.table->get_parent_group()->get_table(link.get_table_key())
-        let g = table_get_parent_group(cur_table(this));
+        let g = table_get_parent_group(Table::from_ptr(cur_table(this)));
         check_attached(g);
         let ndx = group_key2ndx_checked(g, table_key);
         target_table = table_ref(group_do_get_table(g, ndx));
-        let name = table_get_name(table_ref_arrow((&raw const target_table).cast()));
+        let name = table_get_name(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())));
         dest_target_table = group_get_table(tr_group(this), name);
     } else {
-        target_table = table_get_opposite_table(cur_table(this), col_key);
-        dest_target_table = table_get_opposite_table(dest_table, dest_col_key);
+        target_table = table_get_opposite_table(Table::from_ptr(cur_table(this)), col_key);
+        dest_target_table = table_get_opposite_table(Table::from_ptr(dest_table), dest_col_key);
     }
-    let pk_col = table_get_primary_key_column(table_ref_arrow((&raw const target_table).cast()));
+    let pk_col = table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())));
     if pk_col != NULL_COL_KEY {
         let tt = table_ref_arrow((&raw const target_table).cast());
         let mut target_obj: Obj = Obj::null();
         cluster_tree_get((&raw mut target_obj).cast(), tt.add(L::Table_m_clusters), val.int_val());
         let mut pk = Mixed::NULL;
         obj_get_any(&mut pk, (&raw const target_obj).cast(), pk_col);
-        let obj_key = table_get_objkey_from_primary_key(table_ref_arrow((&raw const dest_target_table).cast()), (&raw const pk).cast());
+        let obj_key = table_get_objkey_from_primary_key(Table::from_ptr(table_ref_arrow((&raw const dest_target_table).cast())), &pk);
         let table_key = *fld::<u32>(table_ref_arrow((&raw const dest_target_table).cast()), L::Table_m_key);
         // Mixed(ObjLink(table_key, obj_key)): null unless both are set.
         let m_type = if table_key == L::TableKey_null_value || obj_key == NULL_OBJ_KEY {
@@ -806,7 +806,7 @@ pub unsafe extern "C-unwind" fn add_class_with_primary_key(
     check_attached(g);
     let existing = table_ref(group_do_get_table_by_name(g, name));
     if const_table_ref_bool((&raw const existing).cast()) {
-        let pk_col = table_get_primary_key_column(table_ref_arrow((&raw const existing).cast()));
+        let pk_col = table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const existing).cast())));
         let pk_type = ((pk_col as u64 >> 16) & 0x3F) as i32;
         if pk_type != ty
             || !string_data_eq(
@@ -837,7 +837,7 @@ pub unsafe extern "C-unwind" fn insert_column(
     let existing = table_get_column_key(table, StringData { data: name.data, size: name.size });
     if existing != NULL_COL_KEY {
         if (existing ^ col_key) as u32 & TYPE_AND_ATTRS != 0 {
-            let table_name = table_get_name(t);
+            let table_name = table_get_name(Table::from_ptr(t));
             throw_type_mismatch(c"Incompatible property: %1::%2", &[table_name, name]);
         }
         return;
@@ -845,7 +845,7 @@ pub unsafe extern "C-unwind" fn insert_column(
     let ck = col_key as u64;
     let coll_bits = |ct: u32| OPT_ENGAGED | ct as u64;
     if !dest.is_null() {
-        let target_name = table_get_name(dest);
+        let target_name = table_get_name(Table::from_ptr(dest));
         let target = group_get_table(tr_group(this), target_name);
         let coll = if ck & ATTR_LIST != 0 {
             coll_bits(L::CollectionType_List)
@@ -856,22 +856,22 @@ pub unsafe extern "C-unwind" fn insert_column(
         } else {
             OPT_NONE
         };
-        table_add_link_column(table, table_ref_deref((&raw const target).cast()), name, coll, L::DataType_String);
+        table_add_link_column(Table::from_ptr(table), Table::from_ptr(table_ref_deref((&raw const target).cast())), name, coll, L::DataType_String);
         return;
     }
     let nullable = ck & ATTR_NULLABLE != 0;
     if ck & ATTR_LIST != 0 {
-        table_add_column(table, ty, name, u32::from(nullable), coll_bits(L::CollectionType_List), L::DataType_String);
+        table_add_column(Table::from_ptr(table), ty, name, u32::from(nullable), coll_bits(L::CollectionType_List), L::DataType_String);
     } else if ck & ATTR_SET != 0 {
-        table_add_column(table, ty, name, u32::from(nullable), coll_bits(L::CollectionType_Set), L::DataType_String);
+        table_add_column(Table::from_ptr(table), ty, name, u32::from(nullable), coll_bits(L::CollectionType_Set), L::DataType_String);
     } else if ck & ATTR_DICTIONARY != 0 {
         let key_type = table_get_dictionary_key_type(t, col_key);
-        table_add_column(table, ty, name, u32::from(nullable), coll_bits(L::CollectionType_Dictionary), key_type);
+        table_add_column(Table::from_ptr(table), ty, name, u32::from(nullable), coll_bits(L::CollectionType_Dictionary), key_type);
     } else {
-        let new_col_key = table_add_column(table, ty, name, u32::from(nullable), OPT_NONE, L::DataType_String);
-        let index_type = table_search_index_type(t, col_key);
+        let new_col_key = table_add_column(Table::from_ptr(table), ty, name, u32::from(nullable), OPT_NONE, L::DataType_String);
+        let index_type = table_search_index_type(Table::from_ptr(t), col_key);
         if index_type != L::IndexType_None {
-            table_add_search_index(table, new_col_key, index_type);
+            table_add_search_index(Table::from_ptr(table), new_col_key, index_type);
         }
     }
 }
@@ -885,8 +885,13 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(this: *mut u8, t:
     let mut values = CxxObj::<FIELD_VALUES_WORDS>::new();
     field_values_ctor(values.ptr(), core::ptr::null(), 0);
     values.constructed(destroy_field_values);
-    let mut obj = Obj::null();
-    table_create_object_with_primary_key(&mut obj, dest, &pk, values.ptr().cast(), L::Table_UpdateMode_all, core::ptr::null_mut());
+    let obj = table_create_object_with_primary_key(
+        Table::from_ptr(dest),
+        &pk,
+        &mut *values.ptr().cast(),
+        L::Table_UpdateMode_all,
+        None,
+    );
     values.destroy();
     obj_assign(cur_obj(this), &obj);
 }
