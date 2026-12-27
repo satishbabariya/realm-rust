@@ -22,6 +22,7 @@ use super::{fld, for_each_table_key, group_get_table, vfn, TableRef};
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, PendingException};
+use crate::replication::base::ReplicationBase;
 use crate::table_view::ClusterState;
 use core::ptr::null_mut;
 use crate::cluster::{cluster_d1, cluster_node_get};
@@ -115,8 +116,6 @@ const OBJECTS_PER_COMMIT: i32 = 1000;
 extern "C" {
     #[link_name = "_ZTVN5realm5_impl15CopyReplicationE"]
     static COPY_REPLICATION_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm5_impl23TransactLogBufferStreamE"]
-    static TRANSACT_LOG_BUFFER_STREAM_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
     static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZdlPvm"]
@@ -688,12 +687,7 @@ pub unsafe extern "C-unwind" fn copy_to(this: *mut u8, dest: *const [*mut u8; 2]
     let r = repl.ptr();
     // Replication(): the transact-log stream, the encoder pointing at it, and
     // the selection caches unset.
-    *fld::<*const u8>(r, 0) = vt(&raw const COPY_REPLICATION_VTABLE, 0x10);
-    *fld::<*const u8>(r, 8) = vt(&raw const TRANSACT_LOG_BUFFER_STREAM_VTABLE, 0x10);
-    *fld::<*mut u8>(r, 0x20) = r.add(8);
-    *fld::<i64>(r, 0x48) = -1;
-    *fld::<u32>(r, 0x58) = 0x7fff_ffff;
-    *fld::<i64>(r, 0x60) = -1;
+    ReplicationBase::construct(r.cast(), vt(&raw const COPY_REPLICATION_VTABLE, 0x10));
     // m_tr(dest)
     let [p, cb] = *dest;
     if !cb.is_null() {

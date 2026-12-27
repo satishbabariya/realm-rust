@@ -55,9 +55,8 @@ use crate::group::{
     add_table_with_primary_key as group_add_table_with_primary_key,
     do_add_table as group_do_add_table,
 };
-use crate::history::{
-    replication_rename_column as r_rename_column,
-    replication_typed_link_change as r_typed_link_change,
+use crate::replication::base::{
+    rename_column as r_rename_column, typed_link_change as r_typed_link_change,
 };
 use crate::table::columns::{
     add_column as table_add_column, add_link_column as table_add_link_column,

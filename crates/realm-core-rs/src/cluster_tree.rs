@@ -1278,7 +1278,7 @@ pub unsafe extern "C-unwind" fn inner_get_last_key_value(this: *const u8) -> i64
 /// `void ClusterNodeInner::dump_objects(int64_t, std::string) const` — the
 /// debug printer: writes the tree layout to `std::cout`.
 #[export_name = "_ZNK5realm16ClusterNodeInner12dump_objectsElNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn inner_dump_objects(this: *const u8, key_offset: i64, lead: *mut u8) {
+pub unsafe extern "C-unwind" fn inner_dump_objects(this: *const u8, key_offset: i64, lead: &crate::libstdcxx::StdString) {
     dump::dump_inner(this, key_offset, lead);
 }
 

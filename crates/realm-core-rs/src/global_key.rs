@@ -118,31 +118,6 @@ pub struct MixedArg {
     b: u64,
 }
 
-// `&std::ctype<char>::do_widen`, for the devirtualisation checks GCC inlines
-// into `widen()`. The symbol is weak (an inline virtual) and the first
-// librealm.a member emitting it used to be chunked_binary.o; a plain Rust
-// reference would extract that member (now ported) from the archive. A
-// weak undefined reference never extracts anything and still binds to the
-// copy the linked C++ objects emit (or libstdc++'s).
-core::arch::global_asm!(
-    ".pushsection .data.rel.ro.realm_rs_do_widen_addr,\"aw\",@progbits",
-    ".p2align 3",
-    ".globl realm_rs_do_widen_addr",
-    ".hidden realm_rs_do_widen_addr",
-    "realm_rs_do_widen_addr:",
-    ".quad _ZNKSt5ctypeIcE8do_widenEc",
-    ".weak _ZNKSt5ctypeIcE8do_widenEc",
-    ".popsection",
-);
-extern "C" {
-    static realm_rs_do_widen_addr: *const ();
-}
-/// The address of `std::ctype<char>::do_widen` (see above).
-pub(crate) fn do_widen_addr() -> *const () {
-    // SAFETY: the word is a constant.
-    unsafe { realm_rs_do_widen_addr }
-}
-
 // --- stream helpers ----------------------------------------------------------
 
 /// The `std::basic_ios` of a stream, for code that reads it by offset.

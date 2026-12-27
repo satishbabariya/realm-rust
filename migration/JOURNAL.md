@@ -6879,3 +6879,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`collection/unresolved.rs` maps between the indices with and without unresolved links,** for `LnkLst` and `LnkSet`.
 - **Most members of `Set<ObjKey>` and `LnkSet` still come from thread_safe_reference.cpp.o.** Rust has its own code for
   them, but does not export the C++ names.
+- **Only Rust code reads the changesets of a history,** so `ChangesetStream` and the parser of the transaction log are
+  Rust types (`transact_log/parser.rs`), without a C++ layout. They still allocate as C++ does: a buffer of 1024
+  bytes that nothing uses, a string for a key that is in two blocks, and one vector for each path.
+- **`History` and `BinaryColumn` keep their C++ layout and vtables** (`history/`). `HistoryRef` calls the virtual
+  functions. The vtable of `InRealmHistoryImpl` is a copy of that of `Replication` with its overrides.
+- **`ReplicationBase` is the one constructor and destructor of `Replication`,** for the history and `CopyReplication`.

@@ -38,9 +38,11 @@ use super::object_changeset as ocs;
 use crate::cxx::{operator_delete, operator_new, PendingException};
 use crate::db::{sp_add_ref_lock, sp_release};
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_unsafe_create, TableRefRepr};
+use crate::transact_log::parser::BlockStream;
+use crate::transact_log::StableIndex;
 use crate::transaction::observe::{
     advance_read_observed, parse_history_observed, parse_transact_log, promote_to_write_observed,
-    rollback_and_continue_as_read, rollback_and_continue_as_read_observed, stable_index_column, transact_stage,
+    rollback_and_continue_as_read, rollback_and_continue_as_read_observed, transact_stage,
     version_of_current_transaction, version_of_latest_snapshot, InstructionHandler,
 };
 use core::ptr::null_mut;
@@ -708,7 +710,7 @@ impl KvoAdapter {
             let o = *f::<*mut u8>(l, LI_OBSERVER);
             // StablePath{{StableIndex(list.col_key, 0)}}
             let path = operator_new(8);
-            *(path as *mut u64) = stable_index_column(*f::<i64>(l, LI_COL_KEY), 0);
+            path.cast::<StableIndex>().write(StableIndex::column(*f::<i64>(l, LI_COL_KEY), 0));
             let mut tmp = [0u64; CCI_SIZE / 8];
             let t: *mut u8 = tmp.as_mut_ptr().cast();
             *f::<u32>(t, CCI_TABLE_KEY) = *f::<u32>(o, OS_TABLE_KEY);
@@ -1092,7 +1094,7 @@ enum Step {
     Begin,
 }
 unsafe fn run_step<H: InstructionHandler>(step: Step, sg: *mut u8, notifiers: *const u8, handler: &mut H) {
-    let mut parse = |input: *mut u8| unsafe { parse_transact_log(input, handler) };
+    let mut parse = |input: &mut dyn BlockStream<'_>| unsafe { parse_transact_log(input, handler) };
     match step {
         Step::Advance => {
             let (v, i) = package_version(notifiers).unwrap_or((u64::MAX, 0));
@@ -1165,7 +1167,7 @@ unsafe fn advance_with_notifications(context: *mut u8, sg_ptr: *const [usize; 2]
 #[export_name = "_ZN5realm5_impl11transaction7advanceERNS_11TransactionEPNS_14BindingContextENS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn advance_validated(tr: *mut u8, _context: *mut u8, version: u64, index: u64) {
     let mut validator = Validator;
-    let mut parse = |input: *mut u8| unsafe { parse_transact_log(input, &mut validator) };
+    let mut parse = |input: &mut dyn BlockStream<'_>| unsafe { parse_transact_log(input, &mut validator) };
     advance_read_observed(tr, &mut parse, version, index);
 }
 
@@ -1195,7 +1197,7 @@ pub unsafe extern "C-unwind" fn cancel(tr: *mut u8, context: *mut u8) {
     let mut scope = KvoScope::new();
     scope.init(&mut observers.0, context, np, tr, true);
     let o = scope.get();
-    let mut parse = |input: *mut u8| unsafe { parse_transact_log(input, &mut *o) };
+    let mut parse = |input: &mut dyn BlockStream<'_>| unsafe { parse_transact_log(input, &mut *o) };
     rollback_and_continue_as_read_observed(tr, &mut parse);
     drop(scope);
 }
@@ -1207,7 +1209,7 @@ pub unsafe extern "C-unwind" fn advance_observed(tr: *mut u8, info: *mut u8, ver
         crate::transaction::observe::advance_read_null_observer(tr, null_mut(), version, index);
     } else {
         let mut o = Observer::new(info);
-        let mut parse = |input: *mut u8| unsafe { parse_transact_log(input, &mut o) };
+        let mut parse = |input: &mut dyn BlockStream<'_>| unsafe { parse_transact_log(input, &mut o) };
         advance_read_observed(tr, &mut parse, version, index);
     }
 }
@@ -1217,7 +1219,7 @@ pub unsafe extern "C-unwind" fn advance_observed(tr: *mut u8, info: *mut u8, ver
 pub unsafe extern "C-unwind" fn parse(tr: *mut u8, info: *mut u8, initial_version: u64, end_version: u64) {
     if ht::len(info.add(TCI_TABLES)) != 0 || (*f::<Vec3>(info, TCI_COLLECTIONS)).len_bytes() != 0 {
         let mut o = Observer::new(info);
-        let mut parse = |input: *mut u8| unsafe { parse_transact_log(input, &mut o) };
+        let mut parse = |input: &mut dyn BlockStream<'_>| unsafe { parse_transact_log(input, &mut o) };
         parse_history_observed(tr, &mut parse, initial_version, end_version);
     }
 }

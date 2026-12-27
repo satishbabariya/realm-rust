@@ -5,6 +5,7 @@
 
 /// One word of a vtable or a typeinfo object: an address, an offset or null.
 #[repr(transparent)]
+#[derive(Clone, Copy)]
 pub struct Slot(pub(crate) *const u8);
 // SAFETY: a slot is a constant that nothing writes to, and reading it does not read
 // what it points to.

@@ -1,336 +1,217 @@
-//! `void Cluster::dump_objects(int64_t key_offset, std::string lead) const`
-//! (debug output to `std::cout`, compiled into release builds).
-//!
-//! The inline stream operators are mirrored on the same out-of-line libstdc++
-//! entry points the oracle calls: `__ostream_insert` for literals and
-//! `std::string`s, `operator<<(ostream&, const char*)` for runtime C strings,
-//! `operator<<(ostream&, char)` for each `StringData` character,
-//! `_M_insert<long / unsigned long / double / const void*>` for numbers, and
-//! `put(widen('\n'))` + `flush()` for `std::endl`. `std::hex` / `std::dec`
-//! rewrite the basefield bits of `ios_base::_M_flags`.
+//! `Cluster::dump_objects(int64_t key_offset, std::string lead) const`, which prints the objects
+//! for a developer.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::MaybeUninit;
 
 use super::*;
-use crate::array_blob::BinaryData;
-use crate::array_string_short::StringData;
-use crate::array_timestamp::Timestamp;
-use crate::global_key::{ios_of, set_flags_field};
-use crate::mixed::ostream_mixed as insert_mixed;
-use crate::object_id::to_string as object_id_to_string;
+use crate::array_fixed_bytes::{object_id, uuid};
+use crate::cxx::with_string;
+use crate::libstdcxx::StdString;
+use crate::link_translator::printable_column_type;
+use crate::mixed::ostream_mixed;
+use crate::object_id::ObjectIdV;
+use crate::query::arrays::decimal_get;
 use crate::serializer::timestamp_to_string;
-use crate::decimal128::{is_null as decimal_is_null, to_string as decimal_to_string};
-use crate::to_string::printable_print;
-use crate::query::arrays::decimal_get as array_decimal_get;
+use crate::to_string::{printable_print, OStream};
+use crate::types::{BinaryData, Timestamp};
 
-extern "C" {
-    #[link_name = "_ZSt4cout"]
-    static mut STD_COUT: u8;
-}
-extern "C-unwind" {
-    #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
-    fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
-    #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc"]
-    fn insert_cstr(out: *mut u8, s: *const u8) -> *mut u8;
-    #[link_name = "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"]
-    fn insert_char(out: *mut u8, c: i32) -> *mut u8;
-    #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
-    fn insert_long(out: *mut u8, v: i64) -> *mut u8;
-    #[link_name = "_ZNSo9_M_insertImEERSoT_"]
-    fn insert_ulong(out: *mut u8, v: u64) -> *mut u8;
-    #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
-    fn insert_double(out: *mut u8, v: f64) -> *mut u8;
-    #[link_name = "_ZNSo9_M_insertIPKvEERSoT_"]
-    fn insert_ptr(out: *mut u8, v: *const u8) -> *mut u8;
-    #[link_name = "_ZNSo3putEc"]
-    fn ostream_put(out: *mut u8, c: i32) -> *mut u8;
-    #[link_name = "_ZNSo5flushEv"]
-    fn ostream_flush(out: *mut u8) -> *mut u8;
-    #[link_name = "_ZNKSt5ctypeIcE13_M_widen_initEv"]
-    fn ctype_widen_init(ct: *const u8);
-    #[link_name = "_ZSt16__throw_bad_castv"]
-    fn throw_bad_cast() -> !;
+/// `out << value`
+///
+/// # Safety
+/// The data of the value must be readable.
+unsafe fn write_mixed(out: &mut OStream, value: &Mixed) {
+    // SAFETY: same contract.
+    unsafe { ostream_mixed(out.as_mut_ptr(), value) }; // Throws
 }
 
-
-/// `std::ios_base::dec`
-const IOS_DEC: u32 = 2;
-
-unsafe fn cout() -> *mut u8 {
-    &raw mut STD_COUT
-}
-unsafe fn lit(os: *mut u8, s: &[u8]) {
-    ostream_insert(os, s.as_ptr(), s.len() as isize);
-}
-unsafe fn std_string(os: *mut u8, s: &mut LocalString) {
-    let b = s.bytes();
-    ostream_insert(os, b.as_ptr(), b.len() as isize);
-}
-
-/// `os.widen(c)` (inline `ctype<char>::widen`).
-unsafe fn widen(os: *mut u8, c: u8) -> i32 {
-    let ios = ios_of(os);
-    let ct = *(ios.add(L::BasicIos_M_ctype) as *const *const u8);
-    if ct.is_null() {
-        throw_bad_cast();
-    }
-    if *ct.add(L::CtypeChar_M_widen_ok) != 0 {
-        return *(ct.add(L::CtypeChar_M_widen_ok + 1 + c as usize) as *const i8) as i32;
-    }
-    ctype_widen_init(ct);
-    let vt = *(ct as *const *const u8);
-    let f = *(vt.add(L::CtypeChar_do_widen_VOFF) as *const unsafe extern "C-unwind" fn(*const u8, i32) -> i8);
-    if f as *const () != crate::global_key::do_widen_addr() {
-        f(ct, c as i32) as i32
-    } else {
-        c as i8 as i32
-    }
-}
-/// `os << std::endl`
-unsafe fn endl(os: *mut u8) {
-    let c = widen(os, b'\n');
-    ostream_put(os, c);
-    ostream_flush(os);
-}
-
-/// `os << StringData`
-unsafe fn insert_string_data(os: *mut u8, d: StringData) {
-    if d.data.is_null() {
-        lit(os, b"<null>");
-    } else {
-        for i in 0..d.size {
-            insert_char(os, *d.data.add(i) as i8 as i32);
+/// Prints a separator, and the value if there is one.
+fn write_or_null<T>(out: &mut OStream, value: Option<T>, write: impl FnOnce(&mut OStream, T)) {
+    match value {
+        None => {
+            out.write(b", null"); // Throws
         }
+        Some(value) => write(out.write(b", "), value), // Throws
     }
 }
-/// `os << BinaryData`
-unsafe fn insert_binary_data(os: *mut u8, d: BinaryData) {
-    if d.data.is_null() {
-        lit(os, b"null");
+
+fn not_null(value: Mixed) -> Option<Mixed> {
+    (value.m_type != 0).then_some(value)
+}
+
+/// `out << string`, with a temporary `std::string` as in C++.
+fn write_string(out: &mut OStream, value: &[u8]) {
+    with_string(value, |value| {
+        out.write(value.as_bytes());
+    }) // Throws
+}
+
+/// `out << BinaryData`
+fn write_binary(out: &mut OStream, value: BinaryData) {
+    if value.is_null() {
+        out.write(b"null");
     } else {
-        lit(os, b"BinaryData(");
-        insert_ptr(os, d.data);
-        lit(os, b", ");
-        insert_ulong(os, d.size as u64);
-        lit(os, b")");
+        out.write(b"BinaryData(").pointer(value.data).write(b", ").ulong(value.size as u64).write(b")");
     }
 }
 
-/// `os << ColumnType` → `util::Printable(col_type).print(os, false)`
-unsafe fn insert_column_type(os: *mut u8, t: u64) {
-    let p = crate::link_translator::printable_column_type(t as i64);
-    printable_print((&raw const p).cast(), os, i32::from(false));
-}
-
+/// # Safety
+/// `this` must be an attached `Cluster` that does not change during the call, and `lead` a string.
 #[export_name = "_ZNK5realm7Cluster12dump_objectsElNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn cluster_dump_objects(this: *const u8, key_offset: i64, lead: *const u8) {
-    let os = cout();
-    let lead_bytes = || crate::serializer::s_bytes(lead);
-    let put_lead = || {
-        let b = lead_bytes();
-        ostream_insert(os, b.as_ptr(), b.len() as isize);
-    };
-    put_lead();
-    lit(os, b"leaf - size: ");
-    insert_ulong(os, cluster_node_size(this) as u64);
-    endl(os);
-    if !keys_attached(this) {
-        put_lead();
-        lit(os, b"compact form");
-        endl(os);
-    }
-    let alloc = alloc_of(this);
-    let mut i: u32 = 0;
-    while (i as usize) < cluster_node_size(this) {
-        let iu = i as usize;
-        let key_value = if keys_attached(this) { au::get(keys(this), iu) as i64 } else { i as i64 };
-        put_lead();
-        lit(os, b"key: ");
-        set_flags_field(os, L::IosFmt_basefield, L::IosFmt_hex);
-        insert_long(os, key_value.wrapping_add(key_offset));
-        set_flags_field(os, L::IosFmt_basefield, IOS_DEC);
-        for_each_column(owning_table(this), |col| dump_column(this, alloc, os, col, iu));
-        endl(os);
-        i += 1;
+pub unsafe extern "C-unwind" fn cluster_dump_objects(this: *const u8, key_offset: i64, lead: &StdString) {
+    let lead = lead.as_bytes();
+    // SAFETY: same contract.
+    let (len, has_keys) = unsafe { (cluster_node_size(this), keys_attached(this)) };
+    OStream::with_cout(|out| {
+        out.write(lead).write(b"leaf - size: ").ulong(len as u64).endl();
+        if !has_keys {
+            out.write(lead).write(b"compact form").endl();
+        }
+        for row in 0..len {
+            // SAFETY: same contract. The cluster has this row and the columns of its table.
+            unsafe {
+                let key = (keys_get(this, row) as i64).wrapping_add(key_offset);
+                out.write(lead).write(b"key: ").hex(key);
+                for_each_column(owning_table(this), |col| dump_column(this, out, col, row));
+            }
+            out.endl();
+        }
+    }) // Throws
+}
+
+/// Prints the value of one column.
+///
+/// # Safety
+/// `this` must be a cluster as described above, which has this row and this column.
+unsafe fn dump_column(this: *const u8, out: &mut OStream, col: i64, row: usize) {
+    // SAFETY: same contract. Each leaf has the class for its column, and lives as long as its buffer.
+    unsafe {
+        let alloc = alloc_of(this);
+        let r#ref = arr(this).get(col_idx(col) + S_FIRST_COL_INDEX) as usize;
+        let is_nullable = col_attrs(col) & ATTR_NULLABLE != 0;
+        let is_list = col_attrs(col) & ATTR_LIST != 0;
+        let kind = match col_type(col) {
+            _ if is_list => Kind::Ref,
+            CT_INT if is_nullable => Kind::IntNull,
+            CT_INT => Kind::Int,
+            CT_BOOL => Kind::BoolNull,
+            CT_FLOAT => Kind::Float,
+            CT_DOUBLE => Kind::Double,
+            CT_STRING => Kind::String,
+            CT_BINARY => Kind::Binary,
+            CT_MIXED => Kind::Mixed,
+            CT_TIMESTAMP => Kind::Timestamp,
+            CT_DECIMAL => Kind::Decimal,
+            CT_OBJECTID => Kind::ObjectIdNull,
+            CT_UUID => Kind::UuidNull,
+            CT_LINK => Kind::Key,
+            CT_BACKLINK => return,
+            _ => {
+                out.write(b", Error");
+                return;
+            }
+        };
+        let mut buffer = LeafBuf::new();
+        let leaf = buffer.construct(kind, alloc);
+        if matches!(kind, Kind::String) {
+            leaf.set_spec(tree_top(this), col_idx(col) as u32);
+        }
+        leaf.init_from_ref(r#ref);
+        // Throws
+        match kind {
+            Kind::Ref => {
+                out.write(b", {");
+                dump_list(alloc, out, col, leaf.array().get(row) as usize);
+                out.write(b"}");
+            }
+            Kind::IntNull => write_or_null(out, leaf.nullable_ints().get(row), |out, value| {
+                out.long(value);
+            }),
+            Kind::Int => {
+                out.write(b", ").long(leaf.array().get(row));
+            }
+            Kind::BoolNull => {
+                out.write(match leaf.array().get(row) {
+                    0 => b", false",
+                    3 => b", null",
+                    _ => b", true",
+                });
+            }
+            Kind::Float => write_or_null(out, leaf.floats().get_nullable(row), |out, value| {
+                out.double(f64::from(value));
+            }),
+            Kind::Double => write_or_null(out, leaf.doubles().get_nullable(row), |out, value| {
+                out.double(value);
+            }),
+            Kind::String => {
+                let value = crate::array_string::get(leaf.as_ptr(), row);
+                out.write(b", ").string_data((!value.is_null()).then(|| value.bytes()));
+            }
+            Kind::Binary => write_binary(out.write(b", "), crate::array_binary::get(leaf.as_ptr(), row)),
+            Kind::Mixed => {
+                let mut value = Mixed::NULL;
+                crate::array_mixed::get(&mut value, leaf.as_ptr(), row);
+                write_mixed(out.write(b", "), &value);
+            }
+            Kind::Timestamp => {
+                let (seconds, nanoseconds) = leaf.timestamps();
+                write_or_null(out, seconds.get(row), |out, seconds| {
+                    let value = Timestamp { seconds, nanoseconds: nanoseconds.get(row) as i32, is_null: false };
+                    let mut text = [0; 32];
+                    let text = timestamp_to_string((&raw const value).cast(), &mut text);
+                    out.write(core::ffi::CStr::from_ptr(text.cast()).to_bytes());
+                });
+            }
+            Kind::Decimal => {
+                let value = decimal_get(leaf.as_ptr(), row);
+                write_or_null(out, (!value.is_null()).then_some(value), |out, value| {
+                    write_string(out, value.to_text().as_bytes());
+                });
+            }
+            Kind::ObjectIdNull => {
+                let mut value = MaybeUninit::uninit();
+                object_id::null_get_any(value.as_mut_ptr(), leaf.as_ptr(), row);
+                write_or_null(out, not_null(value.assume_init()), |out, value| {
+                    let id: &ObjectIdV = &*value.w.as_ptr().cast();
+                    write_string(out, &id.format());
+                });
+            }
+            Kind::UuidNull => {
+                let mut value = MaybeUninit::uninit();
+                uuid::null_get_any(value.as_mut_ptr(), leaf.as_ptr(), row);
+                write_or_null(out, not_null(value.assume_init()), |out, value| write_mixed(out, &value));
+            }
+            // The leaf stores the key plus one.
+            Kind::Key => {
+                out.write(b", ObjKey(").long(leaf.array().get(row).wrapping_sub(1)).write(b")");
+            }
+            _ => unreachable!("no column type has this kind of leaf"),
+        }
     }
 }
 
-unsafe fn dump_column(this: *const u8, alloc: *const u8, os: *mut u8, col: i64, i: usize) {
-    let j = col_idx(col) + 1;
-    let r = arr(this).get(j) as usize;
-    if col_attrs(col) & ATTR_LIST != 0 {
-        let mut rb = LeafBuf::new();
-        let refs = rb.construct(Kind::Ref, alloc);
-        refs.init_from_ref(r);
-        lit(os, b", {");
-        let r = refs.array().get(i) as usize;
-        if r != 0 {
-            if col_type(col) == CT_INT {
-                let mut ib = crate::abi::array::stack_array(alloc);
-                let ints = ib.ptr();
-                ints.init_from_ref(r);
-                for n in 0..ints.size() {
-                    insert_long(os, ints.get(n));
-                    lit(os, b", ");
-                }
-            } else {
-                insert_column_type(os, col_type(col));
-            }
-        }
-        lit(os, b"}");
+/// Prints the elements of a list of integers, or the type of the elements of another list.
+///
+/// # Safety
+/// `ref` must be 0 or that of such a list.
+unsafe fn dump_list(alloc: *const u8, out: &mut OStream, col: i64, r#ref: usize) {
+    if r#ref == 0 {
         return;
     }
-    let mut b = LeafBuf::new();
-    match col_type(col) {
-        CT_INT => {
-            if col_attrs(col) & ATTR_NULLABLE != 0 {
-                let a = b.construct(Kind::IntNull, alloc);
-                a.init_from_ref(r);
-                match a.nullable_ints().get(i) {
-                    None => lit(os, b", null"),
-                    Some(v) => {
-                        lit(os, b", ");
-                        insert_long(os, v);
-                    }
-                }
-            } else {
-                let mut ab = crate::abi::array::stack_array(alloc);
-                let a = ab.ptr();
-                a.init_from_ref(r);
-                lit(os, b", ");
-                insert_long(os, a.get(i));
+    // SAFETY: same contract.
+    unsafe {
+        // Throws
+        if col_type(col) == CT_INT {
+            let mut array = crate::abi::array::stack_array(alloc);
+            let array = array.ptr();
+            array.init_from_ref(r#ref);
+            for ndx in 0..array.size() {
+                out.long(array.get(ndx)).write(b", ");
             }
+        } else {
+            printable_print(&printable_column_type(col_type(col) as i64), out.as_mut_ptr(), 0);
         }
-        CT_BOOL => {
-            let a = b.construct(Kind::BoolNull, alloc);
-            a.init_from_ref(r);
-            let v = a.array().get(i);
-            let s: &core::ffi::CStr = if v == 3 {
-                c"null"
-            } else if v != 0 {
-                c"true"
-            } else {
-                c"false"
-            };
-            lit(os, b", ");
-            insert_cstr(os, s.as_ptr().cast());
-        }
-        CT_FLOAT => {
-            let a = b.construct(Kind::Float, alloc);
-            a.init_from_ref(r);
-            match a.floats().get_nullable(i) {
-                None => lit(os, b", null"),
-                Some(v) => {
-                    lit(os, b", ");
-                    insert_double(os, f64::from(v));
-                }
-            }
-        }
-        CT_DOUBLE => {
-            let a = b.construct(Kind::Double, alloc);
-            a.init_from_ref(r);
-            match a.doubles().get_nullable(i) {
-                None => lit(os, b", null"),
-                Some(v) => {
-                    lit(os, b", ");
-                    insert_double(os, v);
-                }
-            }
-        }
-        CT_STRING => {
-            let a = b.construct(Kind::String, alloc);
-            a.set_spec(tree_top(this), col_idx(col) as u32);
-            a.init_from_ref(r);
-            lit(os, b", ");
-            insert_string_data(os, crate::array_string::get(a.as_ptr(), i));
-        }
-        CT_BINARY => {
-            let a = b.construct(Kind::Binary, alloc);
-            a.init_from_ref(r);
-            lit(os, b", ");
-            insert_binary_data(os, crate::array_binary::get(a.as_ptr(), i));
-        }
-        CT_MIXED => {
-            let a = b.construct(Kind::Mixed, alloc);
-            a.init_from_ref(r);
-            lit(os, b", ");
-            let mut m = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            crate::array_mixed::get(&mut m, a.as_ptr(), i);
-            insert_mixed(os, &m);
-        }
-        CT_TIMESTAMP => {
-            let a = b.construct(Kind::Timestamp, alloc);
-            a.init_from_ref(r);
-            let (seconds, nanoseconds) = a.timestamps();
-            match seconds.get(i) {
-                None => lit(os, b", null"),
-                Some(seconds) => {
-                    lit(os, b", ");
-                    let ts = Timestamp { seconds, nanoseconds: nanoseconds.get(i) as i32, is_null: false };
-                    let mut buf = [0u8; 32];
-                    insert_cstr(os, timestamp_to_string((&raw const ts).cast(), &mut buf));
-                }
-            }
-        }
-        CT_DECIMAL => {
-            let a = b.construct(Kind::Decimal, alloc);
-            a.init_from_ref(r);
-            let base = a.base();
-            let null = if crate::node::get_width_from_header(base.header()) == 0 {
-                *base.header().add(4) & 0x20 == 0
-            } else {
-                let d = array_decimal_get(a.as_ptr(), i);
-                decimal_is_null(&d)
-            };
-            if null {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                let d = array_decimal_get(a.as_ptr(), i);
-                let mut s = LocalString::with(|p| {
-                    decimal_to_string(p, &d);
-                });
-                std_string(os, &mut s);
-            }
-        }
-        CT_OBJECTID => {
-            let a = b.construct(Kind::ObjectIdNull, alloc);
-            a.init_from_ref(r);
-            let v = crate::array_fixed_bytes::object_id::null_get(a.as_ptr(), i);
-            if v.hi & (1u64 << 32) == 0 {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                let mut id = [0u8; 16];
-                id[..8].copy_from_slice(&v.lo.to_ne_bytes());
-                id[8..].copy_from_slice(&v.hi.to_ne_bytes());
-                let mut s = LocalString::with(|p| {
-                    object_id_to_string(p, &*id.as_ptr().cast());
-                });
-                std_string(os, &mut s);
-            }
-        }
-        CT_UUID => {
-            let a = b.construct(Kind::UuidNull, alloc);
-            a.init_from_ref(r);
-            let mut v = [0u8; 17];
-            crate::array_fixed_bytes::uuid::null_get(v.as_mut_ptr().cast(), a.as_ptr(), i);
-            if v[16] == 0 {
-                lit(os, b", null");
-            } else {
-                lit(os, b", ");
-                let mut m = Mixed { m_type: L::Mixed_TYPE_UUID as u32, _pad: 0, w: [0; 2] };
-                core::ptr::copy_nonoverlapping(v.as_ptr(), m.w.as_mut_ptr().cast::<u8>(), 16);
-                insert_mixed(os, &m);
-            }
-        }
-        CT_LINK => {
-            let a = b.construct(Kind::Key, alloc);
-            a.init_from_ref(r);
-            lit(os, b", ");
-            lit(os, b"ObjKey(");
-            insert_long(os, a.array().get(i).wrapping_sub(1));
-            lit(os, b")");
-        }
-        CT_BACKLINK => {}
-        _ => lit(os, b", Error"),
     }
 }
