@@ -46,27 +46,27 @@ extern "C" {
 pub(crate) const SECONDARY_VPTR: usize = 240;
 
 #[inline]
-unsafe fn at(vt: *const [*const u8; 0], off: usize) -> *const u8 {
-    vt.cast::<u8>().add(off)
+fn at(vt: *const [*const u8; 0], off: usize) -> *const u8 {
+    vt.cast::<u8>().wrapping_add(off)
 }
 
 pub(crate) fn value_int_vptr() -> *const u8 {
-    unsafe { at(&raw const VALUE_INT_VTABLE, 16) }
+    at(&raw const VALUE_INT_VTABLE, 16)
 }
 pub(crate) fn size_operator_vptr() -> *const u8 {
-    unsafe { at(&raw const SIZE_OPERATOR_VTABLE, 16) }
+    at(&raw const SIZE_OPERATOR_VTABLE, 16)
 }
 pub(crate) fn link_count_vptr() -> *const u8 {
-    unsafe { at(&raw const LINK_COUNT_VTABLE, 16) }
+    at(&raw const LINK_COUNT_VTABLE, 16)
 }
 pub(crate) fn columns_link_vptr() -> *const u8 {
-    unsafe { at(&raw const COLUMNS_LINK_VTABLE, 16) }
+    at(&raw const COLUMNS_LINK_VTABLE, 16)
 }
 pub(crate) fn element_length_vptr() -> *const u8 {
-    unsafe { at(&raw const ELEMENT_LENGTH_VTABLE, 16) }
+    at(&raw const ELEMENT_LENGTH_VTABLE, 16)
 }
 pub(crate) fn dictionary_keys_vptr() -> *const u8 {
-    unsafe { at(&raw const DICTIONARY_KEYS_VTABLE, 16) }
+    at(&raw const DICTIONARY_KEYS_VTABLE, 16)
 }
 
 /// The aggregate operations of `CollectionColumnAggregate<Mixed, Op>`.
@@ -78,13 +78,11 @@ pub(crate) enum AggOp {
     Avg,
 }
 pub(crate) fn aggregate_vptr(op: AggOp) -> *const u8 {
-    unsafe {
-        match op {
-            AggOp::Sum => at(&raw const AGG_SUM_VTABLE, 16),
-            AggOp::Min => at(&raw const AGG_MIN_VTABLE, 16),
-            AggOp::Max => at(&raw const AGG_MAX_VTABLE, 16),
-            AggOp::Avg => at(&raw const AGG_AVG_VTABLE, 16),
-        }
+    match op {
+        AggOp::Sum => at(&raw const AGG_SUM_VTABLE, 16),
+        AggOp::Min => at(&raw const AGG_MIN_VTABLE, 16),
+        AggOp::Max => at(&raw const AGG_MAX_VTABLE, 16),
+        AggOp::Avg => at(&raw const AGG_AVG_VTABLE, 16),
     }
 }
 
@@ -97,15 +95,13 @@ pub(crate) enum CollKind {
     DictionarySize,
 }
 pub(crate) fn collection_vptrs(kind: CollKind) -> (*const u8, *const u8) {
-    unsafe {
-        let vt = match kind {
-            CollKind::Collection => &raw const COLUMNS_COLLECTION_VTABLE,
-            CollKind::ListSize => &raw const COLUMN_LIST_SIZE_VTABLE,
-            CollKind::Dictionary => &raw const COLUMNS_DICTIONARY_VTABLE,
-            CollKind::DictionarySize => &raw const DICTIONARY_SIZE_VTABLE,
-        };
-        (at(vt, 16), at(vt, SECONDARY_VPTR))
-    }
+    let vt = match kind {
+        CollKind::Collection => &raw const COLUMNS_COLLECTION_VTABLE,
+        CollKind::ListSize => &raw const COLUMN_LIST_SIZE_VTABLE,
+        CollKind::Dictionary => &raw const COLUMNS_DICTIONARY_VTABLE,
+        CollKind::DictionarySize => &raw const DICTIONARY_SIZE_VTABLE,
+    };
+    (at(vt, 16), at(vt, SECONDARY_VPTR))
 }
 
 extern "C" {
@@ -113,5 +109,5 @@ extern "C" {
     static COLUMN_LIST_BASE_VTABLE: [*const u8; 0];
 }
 pub(crate) fn column_list_base_vptr() -> *const u8 {
-    unsafe { at(&raw const COLUMN_LIST_BASE_VTABLE, 16) }
+    at(&raw const COLUMN_LIST_BASE_VTABLE, 16)
 }
