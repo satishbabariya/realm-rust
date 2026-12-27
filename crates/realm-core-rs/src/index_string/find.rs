@@ -678,7 +678,7 @@ pub(super) type KeySet = RbTree<i64>;
 /// `set` must be constructed.
 unsafe fn insert_key(set: *mut KeySet, key: i64) {
     // SAFETY: same contract. The value has no destructor.
-    unsafe { KeySet::emplace(set, |other| other.cmp(&key), |new| new.write(key)) } // Throws
+    unsafe { KeySet::emplace(set, |other| other.cmp(&key), |new| new.write(key)) }; // Throws
 }
 
 /// A `std::set<int64_t>` that is destroyed when dropped.

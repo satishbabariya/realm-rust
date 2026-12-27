@@ -725,7 +725,7 @@ unsafe extern "C-unwind" fn arw_call(p: *mut u8) {
     if ctrl.is_null() || !sp_add_ref_lock(ctrl) {
         return;
     }
-    let mut tr = SharedPtr([*fld::<*mut u8>(p, ARW_TR), ctrl]);
+    let mut tr = SharedPtr::from_raw([*fld::<*mut u8>(p, ARW_TR), ctrl]);
     if tr.get().is_null() {
         return;
     }

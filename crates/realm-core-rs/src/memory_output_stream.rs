@@ -9,7 +9,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::marker::PhantomPinned;
-use core::mem::offset_of;
+use core::mem::{offset_of, replace};
 use core::ptr::null_mut;
 
 use crate::abi::layout as L;
@@ -85,11 +85,19 @@ const _: () = assert!(offset_of!(Ios, fill_init) == L::BasicIos_M_fill_init);
 const _: () = assert!(offset_of!(Ios, ctype) == L::BasicIos_M_ctype);
 
 impl Ios {
+    /// `std::ios_base::floatfield` and `std::ios_base::scientific`.
+    pub(crate) const FLOATFIELD: u32 = 0x104;
+    pub(crate) const SCIENTIFIC: u32 = 0x100;
+
     pub(crate) fn width(&self) -> i64 {
         self.width
     }
     pub(crate) fn set_width(&mut self, width: i64) {
         self.width = width;
+    }
+    /// `precision(precision)`: returns the old one.
+    pub(crate) fn set_precision(&mut self, precision: i64) -> i64 {
+        replace(&mut self.precision, precision)
     }
     /// Replaces the format flags in `mask`.
     pub(crate) fn set_flags(&mut self, mask: u32, value: u32) {

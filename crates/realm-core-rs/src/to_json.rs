@@ -14,67 +14,44 @@
 //! Nothing here touches the file format: set_json writes through the
 //! ordinary `Obj::set`, `Dictionary::insert` and `Lst<Mixed>::insert`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::CStr;
+use core::mem::offset_of;
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::array_mixed::Mixed;
-use crate::array_string_short::StringData;
-use crate::dictionary::json::{DummyParent, FunctionRef};
-use crate::dictionary::TableRef;
-use crate::to_string::{ostream_insert, ostream_insert_long, ostream_insert_ulong, ostream_put, Ostream};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::cluster::{cluster_d1, cluster_node_get};
-use crate::cluster_tree::{iterator_arrow as ct_iterator_arrow, iterator_inc as ct_iterator_inc};
-use crate::dictionary::json::to_json as dictionary_to_json;
-use crate::group::{
-    do_get_table as group_do_get_table, group_key2ndx_checked, group_size, table_keys_index,
-};
-use crate::lst::mixed::to_json as lst_mixed_to_json;
-use crate::obj::get_any as obj_get_any;
-use crate::obj::collections::get_collection_ptr as obj_get_collection_ptr;
+use crate::base64;
+use crate::cluster::cluster_d1;
+use crate::cluster_tree::{iterator_arrow, iterator_inc};
+use crate::cxx::{noexcept, with_string, CxxObj, StdStringObj};
+use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
+use crate::group::{do_get_table, group_key2ndx_checked, group_size, table_keys_index};
+use crate::libstdcxx::StdString;
+use crate::memory_output_stream::Ios;
+use crate::mixed_value::MixedValue;
+use crate::obj::collections::get_collection_ptr;
+use crate::obj::{get_any, get_target_table, table_get_object, Obj};
 use crate::serializer::timestamp_to_string;
-use crate::spec::get_key as spec_get_key;
-use crate::table::columns::get_parent_group as table_get_parent_group;
+use crate::shared_ptr::SharedPtr;
+use crate::spec::{get_key as spec_get_key, spec_of};
+use crate::table::columns::get_parent_group;
+use crate::table::index::get_column_name;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
-    begin as table_begin, end as table_end, get_primary_key as table_get_primary_key,
-    get_primary_key_column as table_get_primary_key_column,
+    begin as table_begin, end as table_end, get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
-use crate::obj::get_target_table as obj_get_target_table;
-use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
-use crate::obj::ctor_c1 as obj_c1;
+use crate::table::public_column_count;
+use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_unsafe_create};
+use crate::to_string::{OStream, Ostream};
+use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
 pub(crate) mod dom;
 pub(crate) mod insert;
 pub(crate) mod parse;
 
-// ---------------------------------------------------------------------------
-// Externals
-// ---------------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"]
-    fn std_endl(out: *mut Ostream) -> *mut Ostream;
-    #[link_name = "_ZNSo9_M_insertIdEERSoT_"]
-    fn ostream_insert_f64(out: *mut Ostream, v: f64) -> *mut Ostream;
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_counted_base_release(ctrl: *mut u8);
-
-    #[link_name = "_ZNK5realm10Decimal1289to_stringB5cxx11Ev"]
-    fn decimal_to_string(ret: *mut u8, d: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm8ObjectId9to_stringB5cxx11Ev"]
-    fn object_id_to_string(ret: *mut u8, id: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4UUID9to_stringB5cxx11Ev"]
-    fn uuid_to_string(ret: *mut u8, id: *const u8) -> *mut u8;
-    #[link_name = "_ZNK5realm4UUID9to_base64B5cxx11Ev"]
-    fn uuid_to_base64(ret: *mut u8, id: *const u8) -> *mut u8;
-}
-
-
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
+/// `JSONOutputMode`.
 const MODE_JSON: i32 = 0;
 const MODE_XJSON: i32 = 1;
 const MODE_XJSON_PLUS: i32 = L::JSONOutputMode_xjson_plus;
@@ -88,362 +65,238 @@ const COL_ATTR_COLLECTION: i64 = (L::ColAttr_Collection as i64) << 22;
 const _: () = assert!(COL_ATTR_COLLECTION == 0x3800_0000);
 const TABLE_TYPE_EMBEDDED: u8 = 1;
 
-/// `Mixed::m_type` values (`DataType + 1`; 0 is null).
-const MT_INT: u32 = L::DataType_Int as u32 + 1;
-const MT_BOOL: u32 = L::DataType_Bool as u32 + 1;
-const MT_STRING: u32 = L::DataType_String as u32 + 1;
-const MT_BINARY: u32 = L::DataType_Binary as u32 + 1;
-const MT_TIMESTAMP: u32 = L::DataType_Timestamp as u32 + 1;
-const MT_FLOAT: u32 = L::DataType_Float as u32 + 1;
-const MT_DOUBLE: u32 = L::DataType_Double as u32 + 1;
-const MT_DECIMAL: u32 = L::DataType_Decimal as u32 + 1;
-const MT_LINK: u32 = L::DataType_Link as u32 + 1;
-const MT_OBJECT_ID: u32 = L::DataType_ObjectId as u32 + 1;
-const MT_TYPED_LINK: u32 = L::DataType_TypedLink as u32 + 1;
-const MT_UUID: u32 = L::DataType_UUID as u32 + 1;
-const MT_LIST: u32 = L::DataType_List as u32 + 1;
-const MT_DICTIONARY: u32 = L::DataType_Dictionary as u32 + 1;
+// ---------------------------------------------------------------------------
+// Values
+// ---------------------------------------------------------------------------
 
-/// `std::ios_base::_M_precision` (libstdc++: precision, width, flags).
-const IOS_PRECISION: usize = 8;
-const _: () = assert!(L::IosBase_M_width == 16 && L::IosBase_M_flags == 24);
-const IOS_FLOATFIELD: u32 = 0x104;
-const IOS_SCIENTIFIC: u32 = 0x100;
+/// `std::numeric_limits<T>::digits10 + 1`
+const FLOAT_PRECISION: i64 = 7;
+const DOUBLE_PRECISION: i64 = 16;
 
-#[inline(always)]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    (p.add(off) as *const T).read_unaligned()
-}
-#[inline(always)]
-unsafe fn wr<T>(p: *mut u8, off: usize, v: T) {
-    (p.add(off) as *mut T).write_unaligned(v)
+/// `out_floats<T>(out, value)`: restores the precision, but as in C++ not `std::scientific`.
+fn out_floats(out: &mut OStream, value: f64, precision: i64) {
+    let old = out.ios().set_precision(precision);
+    out.ios().set_flags(Ios::FLOATFIELD, Ios::SCIENTIFIC);
+    out.double(value); // Throws
+    out.ios().set_precision(old);
 }
 
-/// `out << "literal"` (`__ostream_insert(out, s, strlen(s))`).
-#[inline]
-unsafe fn put(out: *mut Ostream, s: &[u8]) {
-    ostream_insert(out, s.as_ptr(), s.len() as isize);
-}
-
-/// `out << c` for a `char`: libstdc++ inserts through `__ostream_insert` when a
-/// field width is set and `put`s the character otherwise.
-unsafe fn put_char(out: *mut Ostream, c: u8) {
-    let ios = crate::global_key::ios_of(out);
-    if rd::<i64>(ios, L::IosBase_M_width) != 0 {
-        ostream_insert(out, &c, 1);
-    } else {
-        ostream_put(out, c as i8 as i32);
-    }
-}
-
-/// `out << StringData`: `"<null>"`, or the bytes one `char` at a time.
-unsafe fn put_string_data(out: *mut Ostream, d: StringData) {
-    if d.data.is_null() {
-        put(out, b"<null>");
-    } else {
-        for i in 0..d.size {
-            put_char(out, *d.data.add(i));
-        }
-    }
-}
-
-/// `out << s` for a `std::string`.
-unsafe fn put_std_string(out: *mut Ostream, s: *const u8) {
-    ostream_insert(out, crate::serializer::s_ptr(s), crate::serializer::s_len(s) as isize);
-}
-
-/// A local `std::string` returned by value from a C++ function, disposed on
-/// scope exit (also on unwind).
-struct LocalString([u64; 4]);
-impl LocalString {
-    fn uninit() -> Self {
-        LocalString([0; 4])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalString {
-    fn drop(&mut self) {
-        unsafe { std_string_dispose(self.ptr()) }
-    }
-}
-
-/// `out << x.to_string()` for the value types whose `operator<<` builds a
-/// temporary string.
-unsafe fn put_via_string(out: *mut Ostream, f: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8, v: *const u8) {
-    let mut s = LocalString::uninit();
-    f(s.ptr(), v);
-    put_std_string(out, s.ptr());
-}
-
-/// `out << Timestamp`: `std::array<char, 32> buffer = {}; out << ts.to_string(buffer)`.
-unsafe fn put_timestamp(out: *mut Ostream, ts: *const u8) {
-    let mut buf = [0u8; 32];
-    let s = timestamp_to_string(ts, &mut buf);
-    ostream_insert(out, s, core::ffi::CStr::from_ptr(s.cast()).to_bytes().len() as isize);
-}
-
-/// `out_floats<T>(out, value)`: precision `digits10 + 1`, `std::scientific`
-/// (left set afterwards, as in the C++), the old precision restored.
-unsafe fn out_floats(out: *mut Ostream, value: f64, precision: i64) {
-    let ios = crate::global_key::ios_of(out);
-    let old: i64 = rd(ios, IOS_PRECISION);
-    wr::<i64>(ios, IOS_PRECISION, precision);
-    let flags: u32 = rd(ios, L::IosBase_M_flags);
-    wr::<u32>(ios, L::IosBase_M_flags, (flags & !IOS_FLOATFIELD) | IOS_SCIENTIFIC);
-    ostream_insert_f64(out, value);
-    let ios = crate::global_key::ios_of(out);
-    wr::<i64>(ios, IOS_PRECISION, old);
-}
-const FLOAT_PRECISION: i64 = 7; // std::numeric_limits<float>::digits10 + 1
-const DOUBLE_PRECISION: i64 = 16; // std::numeric_limits<double>::digits10 + 1
-
+/// The characters that `out_string` escapes, and what it writes after the backslash.
 const TO_BE_ESCAPED: &[u8; 7] = b"\"\n\r\t\x0c\\\x08";
 const ENCODING: &[u8; 7] = b"\"nrtf\\b";
 
-/// `str.find_first_of(to_be_escaped)`
-fn find_first_escaped(s: &[u8]) -> Option<usize> {
-    s.iter().position(|c| TO_BE_ESCAPED.contains(c))
+/// The first character of `text` to escape: its position and its escape.
+fn find_escape(text: &[u8]) -> Option<(usize, u8)> {
+    text.iter().enumerate().find_map(|(pos, c)| {
+        let ndx = TO_BE_ESCAPED.iter().position(|escaped| escaped == c)?;
+        Some((pos, ENCODING[ndx]))
+    })
 }
 
-/// `out_string(out, std::string str)`. The caller has built the by-value
-/// copy at `str`; each escape cuts `str.substr(0, p)` (printed and dropped)
-/// and moves `str.substr(p + 1)` into `str`.
-unsafe fn out_string(out: *mut Ostream, s: *mut u8) {
-    use crate::serializer::{s_bytes, s_move_assign};
-    let mut p = find_first_escaped(s_bytes(s));
-    while let Some(pos) = p {
-        let c = s_bytes(s)[pos];
-        let idx = TO_BE_ESCAPED.iter().position(|&e| e == c).unwrap_or(0);
-        {
-            let mut head = LocalString::uninit();
-            std_string_from_bytes(head.ptr(), &s_bytes(s)[..pos]);
-            put_std_string(out, head.ptr());
-            put_char(out, b'\\');
-            put_char(out, ENCODING[idx]);
+/// `out_string(out, std::string str)`: at each escape, writes the text before it from a new
+/// string, and assigns the text after it to `str`.
+fn out_string(out: &mut OStream, text: &[u8]) {
+    with_string(text, |rest: &mut StdString| {
+        while let Some((pos, escape)) = find_escape(rest.as_bytes()) {
+            with_string(&rest.as_bytes()[..pos], |head| {
+                out.write(head.as_bytes()).put(b'\\').put(escape); // Throws
+            });
+            let mut tail = StdStringObj::new();
+            // SAFETY: the guard has room for the string, and stays in place.
+            unsafe {
+                tail.construct(|tail| StdString::construct_from(tail.cast(), &rest.as_bytes()[pos + 1..])); // Throws
+            }
+            rest.move_assign(tail.string());
         }
-        {
-            let mut tail = LocalString::uninit();
-            std_string_from_bytes(tail.ptr(), &s_bytes(s)[pos + 1..]);
-            s_move_assign(s, tail.ptr());
-            // `tail` is disposed here, in place (dropping by value would move it).
-        }
-        p = find_first_escaped(s_bytes(s));
-    }
-    put_std_string(out, s);
+        out.write(rest.as_bytes()); // Throws
+    })
 }
 
-/// `out_string(out, std::string(string_val))`
-unsafe fn out_string_data(out: *mut Ostream, d: StringData) {
-    let mut s = LocalString::uninit();
-    let bytes: &[u8] = if d.size == 0 { &[] } else { core::slice::from_raw_parts(d.data, d.size) };
-    std_string_from_bytes(s.ptr(), bytes);
-    out_string(out, s.ptr());
+/// `out_binary(out, bin)`
+fn out_binary(out: &mut OStream, data: &[u8]) {
+    with_string(b"", |encoded| {
+        encoded.resize(4 * data.len().div_ceil(3), 0); // Throws
+        base64::encode(data, encoded.as_bytes_mut());
+        out.write(encoded.as_bytes()); // Throws
+    })
 }
 
-/// `out_binary(out, bin)`: `std::string encode_buffer;
-/// encode_buffer.resize(base64_encoded_size(n)); base64_encode(bin, buffer);
-/// out << encode_buffer;`
-unsafe fn out_binary(out: *mut Ostream, data: *const u8, size: usize) {
-    let mut buf = LocalString::uninit();
-    let n = 4 * ((size + 2) / 3);
-    // resize() from an empty string: _M_replace_aux(0, 0, n, '\0'), which goes
-    // through _M_create(n, 15) (SSO doubling) when n exceeds the local buffer.
-    crate::unicode::std_string_init_resized(buf.ptr(), n);
-    let p = crate::serializer::s_ptr(buf.ptr());
-    crate::base64::base64_encode(data, size, p, n);
-    put_std_string(out, buf.ptr());
+/// `out << text`, where `text` is the result of a `to_string()`.
+fn out_temporary(out: &mut OStream, text: &[u8]) {
+    with_string(text, |text| {
+        out.write(text.as_bytes()); // Throws
+    })
 }
 
-// ---------------------------------------------------------------------------
-// Mixed
-// ---------------------------------------------------------------------------
+/// `out << timestamp`
+fn out_timestamp(out: &mut OStream, timestamp: &Timestamp) {
+    let mut buffer = [0; 32];
+    // SAFETY: the result is a C string: a literal, or in the buffer.
+    let text = unsafe {
+        let text = timestamp_to_string((&raw const *timestamp).cast(), &mut buffer);
+        CStr::from_ptr(text.cast())
+    };
+    out.write(text.to_bytes()); // Throws
+}
 
-#[inline]
-fn payload(m: &Mixed) -> *const u8 {
-    (m as *const Mixed).cast::<u8>().wrapping_add(8)
+/// `out << TableKey`
+fn out_table_key(out: &mut OStream, key: u32) {
+    out.write(b"TableKey(").ulong(key.into()).write(b")"); // Throws
 }
-#[inline]
-fn string_val(m: &Mixed) -> StringData {
-    StringData { data: m.w[0] as *const u8, size: m.w[1] as usize }
+
+/// `out << ObjLink`
+fn out_link(out: &mut OStream, link: ObjLink) {
+    out.put(b'{'); // Throws
+    out_table_key(out, link.table); // Throws
+    out.put(b',').write(b"ObjKey(").long(link.key).write(b")").put(b'}'); // Throws
 }
-#[inline]
-fn typed_link_obj_key(m: &Mixed) -> i64 {
-    m.w[0] as i64
-}
-#[inline]
-fn typed_link_table_key(m: &Mixed) -> u32 {
-    m.w[1] as u32
-}
-/// `Mixed(ObjKey)`: a link, or null for a null key.
-fn mixed_from_obj_key(k: i64) -> Mixed {
-    if k != -1 {
-        Mixed { m_type: MT_LINK, _pad: 0, w: [k as u64, 0] }
+
+fn bool_text(value: bool) -> &'static [u8] {
+    if value {
+        b"true"
     } else {
-        Mixed { m_type: 0, _pad: 0, w: [0, 0] }
+        b"false"
     }
 }
 
-/// `out << TableKey`: `"TableKey(" << value << ")"`.
-unsafe fn put_table_key(out: *mut Ostream, k: u32) {
-    put(out, b"TableKey(");
-    let o = ostream_insert_ulong(out, k as u64);
-    put(o, b")");
+/// `out_mixed_json(out, value)`: null is up to the caller, and other values write nothing.
+fn write_json(out: &mut OStream, value: MixedValue) {
+    match value {
+        MixedValue::Int(value) => {
+            out.long(value); // Throws
+        }
+        MixedValue::Bool(value) => {
+            out.write(bool_text(value)); // Throws
+        }
+        MixedValue::Float(value) => out_floats(out, value.into(), FLOAT_PRECISION), // Throws
+        MixedValue::Double(value) => out_floats(out, value, DOUBLE_PRECISION),      // Throws
+        MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+        quoted => {
+            out.write(b"\""); // Throws
+            match quoted {
+                MixedValue::String(value) => out_string(out, value),       // Throws
+                MixedValue::Binary(value) => out_binary(out, value),       // Throws
+                MixedValue::Timestamp(value) => out_timestamp(out, &value), // Throws
+                MixedValue::Decimal(value) => out_temporary(out, value.to_text().as_bytes()), // Throws
+                MixedValue::ObjectId(value) => out_temporary(out, &value.format()), // Throws
+                MixedValue::Uuid(value) => out_temporary(out, &value.format()), // Throws
+                MixedValue::TypedLink(link) => out_link(out, link),        // Throws
+                _ => {}
+            }
+            out.write(b"\""); // Throws
+        }
+    }
 }
 
-unsafe fn to_xjson_impl(m: &Mixed, out: *mut Ostream) {
-    match m.m_type {
-        MT_INT => {
-            put(out, b"{\"$numberLong\": \"");
-            ostream_insert_long(out, m.w[0] as i64);
-            put(out, b"\"}");
+/// `Mixed::to_xjson(out)`. A typed link writes its object key as a `Mixed`. That is a link
+/// without a table or a null, which write nothing.
+fn write_xjson(out: &mut OStream, value: MixedValue) {
+    match value {
+        MixedValue::Int(value) => {
+            out.write(b"{\"$numberLong\": \"").long(value).write(b"\"}"); // Throws
         }
-        MT_BOOL => put(out, if m.w[0] as u8 != 0 { b"true" } else { b"false" }),
-        MT_FLOAT => {
-            put(out, b"{\"$numberDouble\": \"");
-            out_floats(out, f32::from_bits(m.w[0] as u32) as f64, FLOAT_PRECISION);
-            put(out, b"\"}");
+        MixedValue::Bool(value) => {
+            out.write(bool_text(value)); // Throws
         }
-        MT_DOUBLE => {
-            put(out, b"{\"$numberDouble\": \"");
-            out_floats(out, f64::from_bits(m.w[0]), DOUBLE_PRECISION);
-            put(out, b"\"}");
+        MixedValue::Float(value) => {
+            out.write(b"{\"$numberDouble\": \""); // Throws
+            out_floats(out, value.into(), FLOAT_PRECISION); // Throws
+            out.write(b"\"}"); // Throws
         }
-        MT_STRING => {
-            put(out, b"\"");
-            out_string_data(out, string_val(m));
-            put(out, b"\"");
+        MixedValue::Double(value) => {
+            out.write(b"{\"$numberDouble\": \""); // Throws
+            out_floats(out, value, DOUBLE_PRECISION); // Throws
+            out.write(b"\"}"); // Throws
         }
-        MT_BINARY => {
-            put(out, b"{\"$binary\": {\"base64\": \"");
-            out_binary(out, m.w[0] as *const u8, m.w[1] as usize);
-            put(out, b"\", \"subType\": \"00\"}}");
+        MixedValue::String(value) => {
+            out.write(b"\""); // Throws
+            out_string(out, value); // Throws
+            out.write(b"\""); // Throws
         }
-        MT_TIMESTAMP => {
-            put(out, b"{\"$date\": {\"$numberLong\": \"");
-            let seconds = m.w[0] as i64;
-            let nanoseconds = m.w[1] as u32 as i32;
-            let millis = seconds.wrapping_mul(1000).wrapping_add((nanoseconds / 1_000_000) as i64);
-            ostream_insert_long(out, millis);
-            put(out, b"\"}}");
+        MixedValue::Binary(value) => {
+            out.write(b"{\"$binary\": {\"base64\": \""); // Throws
+            out_binary(out, value); // Throws
+            out.write(b"\", \"subType\": \"00\"}}"); // Throws
         }
-        MT_DECIMAL => {
-            put(out, b"{\"$numberDecimal\": \"");
-            put_via_string(out, decimal_to_string, payload(m));
-            put(out, b"\"}");
+        MixedValue::Timestamp(value) => {
+            let millis = value.seconds.wrapping_mul(1000).wrapping_add((value.nanoseconds / 1_000_000).into());
+            out.write(b"{\"$date\": {\"$numberLong\": \"").long(millis).write(b"\"}}"); // Throws
         }
-        MT_OBJECT_ID => {
-            put(out, b"{\"$oid\": \"");
-            put_via_string(out, object_id_to_string, payload(m));
-            put(out, b"\"}");
+        MixedValue::Decimal(value) => {
+            out.write(b"{\"$numberDecimal\": \""); // Throws
+            out_temporary(out, value.to_text().as_bytes()); // Throws
+            out.write(b"\"}"); // Throws
         }
-        MT_UUID => {
-            put(out, b"{\"$binary\": {\"base64\": \"");
-            put_via_string(out, uuid_to_base64, payload(m));
-            put(out, b"\", \"subType\": \"04\"}}");
+        MixedValue::ObjectId(value) => {
+            out.write(b"{\"$oid\": \""); // Throws
+            out_temporary(out, &value.format()); // Throws
+            out.write(b"\"}"); // Throws
         }
-        MT_TYPED_LINK => {
-            let val = mixed_from_obj_key(typed_link_obj_key(m));
-            to_xjson(&val, out);
+        MixedValue::Uuid(value) => {
+            out.write(b"{\"$binary\": {\"base64\": \""); // Throws
+            out_binary(out, &value.bytes); // Throws
+            out.write(b"\", \"subType\": \"04\"}}"); // Throws
         }
+        MixedValue::TypedLink(_) | MixedValue::Null | MixedValue::Link | MixedValue::Collection => {}
+    }
+}
+
+/// `Mixed::to_xjson_plus(out)`, where a link writes its table too. As in [`write_xjson`], it
+/// has no object key.
+fn write_xjson_plus(out: &mut OStream, value: MixedValue) {
+    if let MixedValue::TypedLink(link) = value {
+        out.write(b"{ \"$link\": { \"table\": \""); // Throws
+        out_table_key(out, link.table); // Throws
+        out.write(b"\", \"key\": ").write(b"}}"); // Throws
+    } else {
+        write_xjson(out, value); // Throws
+    }
+}
+
+fn write_mixed(out: &mut OStream, value: MixedValue, mode: i32) {
+    match (value, mode) {
+        (MixedValue::Null, _) => {
+            out.write(b"null"); // Throws
+        }
+        (_, MODE_JSON) => write_json(out, value),            // Throws
+        (_, MODE_XJSON) => write_xjson(out, value),          // Throws
+        (_, MODE_XJSON_PLUS) => write_xjson_plus(out, value), // Throws
         _ => {}
     }
 }
 
 /// `void Mixed::to_xjson(std::ostream&) const noexcept`
+///
+/// # Safety
+/// `this` must be a `Mixed` whose string or binary is readable, and `out` a constructed
+/// `std::ostream`.
 #[export_name = "_ZNK5realm5Mixed8to_xjsonERSo"]
 pub unsafe extern "C" fn to_xjson(this: *const Mixed, out: *mut Ostream) {
-    crate::cxx::noexcept(|| to_xjson_impl(&*this, out))
-}
-
-unsafe fn to_xjson_plus_impl(m: &Mixed, out: *mut Ostream) {
-    // Special case for outputing a typedLink, otherwise just us out_mixed_xjson
-    if m.m_type == MT_TYPED_LINK {
-        put(out, b"{ \"$link\": { \"table\": \"");
-        put_table_key(out, typed_link_table_key(m));
-        put(out, b"\", \"key\": ");
-        let val = mixed_from_obj_key(typed_link_obj_key(m));
-        to_xjson(&val, out);
-        put(out, b"}}");
-        return;
-    }
-    to_xjson(m, out);
+    // SAFETY: same contract.
+    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
+    noexcept(|| write_xjson(out, value))
 }
 
 /// `void Mixed::to_xjson_plus(std::ostream&) const noexcept`
+///
+/// # Safety
+/// As for [`to_xjson`].
 #[export_name = "_ZNK5realm5Mixed13to_xjson_plusERSo"]
 pub unsafe extern "C" fn to_xjson_plus(this: *const Mixed, out: *mut Ostream) {
-    crate::cxx::noexcept(|| to_xjson_plus_impl(&*this, out))
-}
-
-unsafe fn mixed_to_json_impl(m: &Mixed, out: *mut Ostream, mode: i32) {
-    if m.m_type == 0 {
-        put(out, b"null");
-        return;
-    }
-    match mode {
-        MODE_XJSON => to_xjson(m, out),
-        MODE_XJSON_PLUS => to_xjson_plus(m, out),
-        MODE_JSON => match m.m_type {
-            MT_INT => {
-                ostream_insert_long(out, m.w[0] as i64);
-            }
-            MT_BOOL => put(out, if m.w[0] as u8 != 0 { b"true" } else { b"false" }),
-            MT_FLOAT => out_floats(out, f32::from_bits(m.w[0] as u32) as f64, FLOAT_PRECISION),
-            MT_DOUBLE => out_floats(out, f64::from_bits(m.w[0]), DOUBLE_PRECISION),
-            MT_STRING => {
-                put(out, b"\"");
-                out_string_data(out, string_val(m));
-                put(out, b"\"");
-            }
-            MT_BINARY => {
-                put(out, b"\"");
-                out_binary(out, m.w[0] as *const u8, m.w[1] as usize);
-                put(out, b"\"");
-            }
-            MT_TIMESTAMP => {
-                put(out, b"\"");
-                put_timestamp(out, payload(m));
-                put(out, b"\"");
-            }
-            MT_DECIMAL => {
-                put(out, b"\"");
-                put_via_string(out, decimal_to_string, payload(m));
-                put(out, b"\"");
-            }
-            MT_OBJECT_ID => {
-                put(out, b"\"");
-                put_via_string(out, object_id_to_string, payload(m));
-                put(out, b"\"");
-            }
-            MT_UUID => {
-                put(out, b"\"");
-                put_via_string(out, uuid_to_string, payload(m));
-                put(out, b"\"");
-            }
-            MT_TYPED_LINK => {
-                // out << link_val: '{' << TableKey << ',' << ObjKey << '}'
-                put(out, b"\"");
-                put_char(out, b'{');
-                put_table_key(out, typed_link_table_key(m));
-                put_char(out, b',');
-                put(out, b"ObjKey(");
-                let o = ostream_insert_long(out, typed_link_obj_key(m));
-                put(o, b")");
-                put_char(out, b'}');
-                put(out, b"\"");
-            }
-            _ => {}
-        },
-        _ => {}
-    }
+    // SAFETY: same contract.
+    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
+    noexcept(|| write_xjson_plus(out, value))
 }
 
 /// `void Mixed::to_json(std::ostream&, JSONOutputMode) const noexcept`
+///
+/// # Safety
+/// As for [`to_xjson`].
 #[export_name = "_ZNK5realm5Mixed7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mode: i32) {
-    crate::cxx::noexcept(|| mixed_to_json_impl(&*this, out, mode))
+    // SAFETY: same contract.
+    let (value, out) = unsafe { (MixedValue::of(&*this), OStream::from_raw(out)) };
+    noexcept(|| write_mixed(out, value, mode))
 }
 
 // ---------------------------------------------------------------------------
@@ -451,346 +304,328 @@ pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mo
 // ---------------------------------------------------------------------------
 
 /// `Group::check_attached()`
-unsafe fn check_attached(g: *const u8) {
-    if !rd::<bool>(g, L::Group_m_attached) {
-        crate::serializer::throw_stale_accessor();
-    }
-}
-
-/// `ConstTableRef Group::get_table(TableKey) const` (inline).
-unsafe fn group_get_table(g: *const u8, key: u32) -> TableRef {
-    check_attached(g);
-    let ndx = group_key2ndx_checked(g, key);
-    let t = group_do_get_table(g as *mut u8, ndx);
-    crate::table_ref::const_table_ref_unsafe_create(t)
-}
-
-/// `TableKeys keys = get_table_keys();` (the iterator state `keys[i]` updates).
-struct TableKeys([u64; L::TableKeyIterator_SIZE / 8]);
-impl TableKeys {
-    fn new(g: *const u8) -> Self {
-        let mut k = TableKeys([0; L::TableKeyIterator_SIZE / 8]);
-        let p = k.0.as_mut_ptr().cast::<u8>();
-        unsafe {
-            wr(p, L::TableKeyIterator_m_group, g);
-            wr::<usize>(p, L::TableKeyIterator_m_pos, 0);
-            wr::<usize>(p, L::TableKeyIterator_m_index_in_group, 0);
-            wr::<u32>(p, L::TableKeyIterator_m_table_key, 0x7fff_ffff);
+///
+/// # Safety
+/// `group` must be a constructed `Group`.
+unsafe fn check_attached(group: *const u8) {
+    // SAFETY: same contract.
+    unsafe {
+        if !group.add(L::Group_m_attached).cast::<bool>().read() {
+            crate::serializer::throw_stale_accessor();
         }
-        k
     }
-    unsafe fn get(&mut self, i: usize) -> u32 {
-        table_keys_index(self.0.as_mut_ptr().cast(), i)
+}
+
+/// `Group::get_table(TableKey)` (inline).
+///
+/// # Safety
+/// `group` must be a constructed `Group`.
+unsafe fn group_get_table(group: *const u8, key: u32) -> TableRef {
+    // SAFETY: same contract. The accessor of a table is made on first use, also by the const
+    // overload.
+    unsafe {
+        check_attached(group); // Throws
+        let ndx = group_key2ndx_checked(group, key); // Throws
+        table_ref_unsafe_create(do_get_table(group.cast_mut(), ndx)) // Throws
+    }
+}
+
+/// `Table::is_embedded()`
+///
+/// # Safety
+/// `table` must be a constructed `Table`.
+unsafe fn is_embedded(table: *const u8) -> bool {
+    // SAFETY: same contract.
+    unsafe { table.add(L::Table_m_table_type).read() == TABLE_TYPE_EMBEDDED }
+}
+
+/// `TableKeys`, which has an iterator to find `keys[i]`.
+#[repr(C)]
+struct TableKeys {
+    group: *const u8,
+    pos: usize,
+    index_in_group: usize,
+    table_key: u32,
+}
+const _: () = {
+    assert!(size_of::<TableKeys>() == L::TableKeyIterator_SIZE);
+    assert!(offset_of!(TableKeys, group) == L::TableKeyIterator_m_group);
+    assert!(offset_of!(TableKeys, pos) == L::TableKeyIterator_m_pos);
+    assert!(offset_of!(TableKeys, index_in_group) == L::TableKeyIterator_m_index_in_group);
+    assert!(offset_of!(TableKeys, table_key) == L::TableKeyIterator_m_table_key);
+};
+
+impl TableKeys {
+    fn new(group: *const u8) -> Self {
+        TableKeys { group, pos: 0, index_in_group: 0, table_key: ObjLink::NULL.table }
     }
 }
 
 /// `void Group::schema_to_json(std::ostream& out) const`
+///
+/// # Safety
+/// `this` must be a constructed `Group`, and `out` a constructed `std::ostream`.
 #[export_name = "_ZNK5realm5Group14schema_to_jsonERSo"]
 pub unsafe extern "C-unwind" fn group_schema_to_json(this: *const u8, out: *mut Ostream) {
-    check_attached(this);
-    put(out, b"[");
-    std_endl(out);
-    let mut keys = TableKeys::new(this);
-    let sz = group_size(this) as i32;
-    for i in 0..sz {
-        let key = keys.get(i as usize);
-        let table = group_get_table(this, key);
-        table_schema_to_json(crate::table_ref::const_table_ref_arrow(&table), out);
-        if i < sz - 1 {
-            put(out, b",");
+    // SAFETY: same contract. The group has a table for each of the keys.
+    unsafe {
+        check_attached(this); // Throws
+        let out = OStream::from_raw(out);
+        out.write(b"[").endl(); // Throws
+        let mut keys = TableKeys::new(this);
+        let size = group_size(this);
+        for i in 0..size {
+            let key = table_keys_index((&raw mut keys).cast(), i);
+            let table = group_get_table(this, key); // Throws
+            table_schema_to_json(table_ref_arrow(&table), out.as_mut_ptr()); // Throws
+            if i + 1 < size {
+                out.write(b","); // Throws
+            }
+            out.endl(); // Throws
         }
-        std_endl(out);
+        out.write(b"]").endl(); // Throws
     }
-    put(out, b"]");
-    std_endl(out);
 }
 
 /// `void Group::to_json(std::ostream& out, JSONOutputMode output_mode) const`
+///
+/// # Safety
+/// As for [`group_schema_to_json`].
 #[export_name = "_ZNK5realm5Group7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C-unwind" fn group_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    check_attached(this);
-    put(out, b"{");
-    std_endl(out);
-    let mut keys = TableKeys::new(this);
-    let mut first = true;
-    let mut i = 0usize;
-    while i < group_size(this) {
-        let key = keys.get(i);
-        let table = group_get_table(this, key);
-        let t = crate::table_ref::const_table_ref_arrow(&table);
-        if rd::<u8>(t, L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
-            if !first {
-                put(out, b",");
+    // SAFETY: same contract. The group has a table for each of the keys, and a table has a
+    // name.
+    unsafe {
+        check_attached(this); // Throws
+        let out = OStream::from_raw(out);
+        out.write(b"{").endl(); // Throws
+        let mut keys = TableKeys::new(this);
+        let mut first = true;
+        for i in 0..group_size(this) {
+            let key = table_keys_index((&raw mut keys).cast(), i);
+            let table = group_get_table(this, key); // Throws
+            if is_embedded(table_ref_arrow(&table)) {
+                continue;
             }
-            put(out, b"\"");
-            put_string_data(out, table_get_class_name(crate::table_ref::const_table_ref_arrow(&table)));
-            put(out, b"\"");
-            put(out, b":");
-            table_to_json(crate::table_ref::const_table_ref_arrow(&table), out, mode);
-            std_endl(out);
+            if !first {
+                out.write(b","); // Throws
+            }
             first = false;
+            out.write(b"\""); // Throws
+            out.string_data(get_class_name(table_ref_arrow(&table)).as_bytes()); // Throws
+            out.write(b"\"").write(b":"); // Throws
+            table_to_json(table_ref_arrow(&table), out.as_mut_ptr(), mode); // Throws
+            out.endl(); // Throws
         }
-        i += 1;
-    }
-    put(out, b"}");
-    std_endl(out);
-}
-
-const ITER_SIZE: usize = L::ClusterTreeIterator_SIZE;
-const ITER_LEAF: usize = L::ClusterTreeIterator_m_leaf;
-const ITER_KEY: usize = L::ClusterTreeIterator_m_key;
-
-/// A local `ClusterTree::Iterator`; its leaf (a `Cluster` holding pointers into
-/// the iterator) is destroyed in place on scope exit.
-struct CtIter([u64; ITER_SIZE / 8]);
-impl CtIter {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    fn key(&self) -> u64 {
-        self.0[ITER_KEY / 8]
-    }
-}
-impl Drop for CtIter {
-    fn drop(&mut self) {
-        unsafe { cluster_d1(self.ptr().add(ITER_LEAF)) }
+        out.write(b"}").endl(); // Throws
     }
 }
 
-/// `void Table::to_json(std::ostream& out, JSONOutputMode output_mode) const`
+/// A local `Table::Iterator`.
+type TableIterator = CxxObj<{ L::ClusterTreeIterator_SIZE / 8 }>;
+
+impl TableIterator {
+    /// `begin()` or `end()` of a table.
+    ///
+    /// # Safety
+    /// `table` must be a constructed `Table`. The iterator must stay in place after this.
+    unsafe fn init(
+        &mut self,
+        table: *const u8,
+        begin_or_end: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8,
+    ) {
+        /// `~Iterator()`: only the leaf needs a destructor.
+        ///
+        /// # Safety
+        /// `this` must be a constructed iterator that is not used again.
+        unsafe fn destroy(this: *mut u8) {
+            // SAFETY: same contract.
+            unsafe { cluster_d1(this.add(L::ClusterTreeIterator_m_leaf)) }
+        }
+        // SAFETY: same contract. There is room for the iterator.
+        unsafe { begin_or_end(self.ptr(), table) }; // Throws
+        self.constructed(destroy);
+    }
+
+    /// The key of the object at this position.
+    fn key(&mut self) -> i64 {
+        // SAFETY: the key is part of the storage, which is initialized.
+        unsafe { self.ptr().add(L::ClusterTreeIterator_m_key).cast::<i64>().read() }
+    }
+}
+
+/// `void Table::to_json(std::ostream& out, JSONOutputMode output_mode) const`: a list of the
+/// objects.
+///
+/// # Safety
+/// `this` must be a constructed `Table`, and `out` a constructed `std::ostream`.
 #[export_name = "_ZNK5realm5Table7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C-unwind" fn table_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    // Represent table as list of objects
-    put(out, b"[");
-    let mut first = true;
-    {
-        let mut it = CtIter([0; ITER_SIZE / 8]);
-        table_begin(it.ptr(), this);
-        let mut end = CtIter([0; ITER_SIZE / 8]);
-        table_end(end.ptr(), this);
-        while it.key() != end.key() {
-            let obj = ct_iterator_arrow(it.ptr());
-            if first {
+    // SAFETY: same contract. The iterators stay in place, and one that is not at the end has
+    // an object.
+    unsafe {
+        let out = OStream::from_raw(out);
+        out.write(b"["); // Throws
+        {
+            let mut it = TableIterator::new();
+            it.init(this, table_begin); // Throws
+            let mut end = TableIterator::new();
+            end.init(this, table_end); // Throws
+            let mut first = true;
+            while it.key() != end.key() {
+                let obj = iterator_arrow(it.ptr()); // Throws
+                if !first {
+                    out.write(b","); // Throws
+                }
                 first = false;
-            } else {
-                put(out, b",");
+                obj_to_json(obj, out.as_mut_ptr(), mode); // Throws
+                iterator_inc(it.ptr()); // Throws
             }
-            obj_to_json(obj, out, mode);
-            ct_iterator_inc(it.ptr());
         }
-        // the iterators are destroyed here, in place
+        out.write(b"]"); // Throws
     }
-    put(out, b"]");
 }
 
 // ---------------------------------------------------------------------------
 // Obj
 // ---------------------------------------------------------------------------
 
-/// A local `Obj`.
-#[repr(C, align(8))]
-struct ObjBuf([u8; L::Obj_SIZE]);
-
-/// `Table::get_object(key)` (inline `ClusterTree::get`).
-unsafe fn table_get_object(t: *const u8, key: i64) -> ObjBuf {
-    let mut st = crate::table_view::ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
-    let root: *const u8 = rd(t, L::Table_m_clusters + L::ClusterTree_m_root);
-    cluster_node_get(root, key, (&raw mut st).cast());
-    let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
-    let mut obj = ObjBuf([0; L::Obj_SIZE]);
-    obj_c1(obj.0.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
-    obj
-}
-
-/// `Table::get_column_name(col)`: `m_spec.get_column_name(colkey2spec_ndx(col))`.
-unsafe fn column_name(t: *const u8, col: i64) -> StringData {
-    let leaf = (col as u64 & 0xffff) as usize;
-    let spec_ndx = *(rd::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx)).add(leaf);
-    crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), spec_ndx)
-}
-
-/// State captured by the `print_link` lambda.
-struct PrintLink {
-    this: *const u8,
+/// What the lambda `print_link` of `Obj::to_json` captures.
+struct PrintLink<'a> {
+    obj: &'a Obj,
     out: *mut Ostream,
     mode: i32,
+    /// The table that the links of the column go to, or null.
     target_table: TableRef,
-    pk_col_key: i64,
 }
 
-/// `Obj::to_json(...)::{lambda(const Mixed&)#1}::operator()`
-unsafe extern "C-unwind" fn print_link_cb(obj: *mut u8, val: *const Mixed) {
-    let c = &mut *(obj as *mut PrintLink);
-    let out = c.out;
-    let val = &*val;
-    let mut tt = c.target_table;
-    let mut typed_link = false;
-    if !crate::table_ref::const_table_ref_bool(&tt) {
-        // It must be a typed link
-        let my_table = crate::table_ref::table_ref_arrow(c.this as *const TableRef);
-        let g = table_get_parent_group(my_table);
-        tt = group_get_table_mut(g, typed_link_table_key(val));
-        typed_link = true;
-    }
-    let obj_key = if val.m_type == MT_TYPED_LINK { typed_link_obj_key(val) } else { val.w[0] as i64 };
-    let mut closing: &[u8] = b"";
-
-    let t = crate::table_ref::table_ref_arrow(&tt);
-    if rd::<u8>(t, L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
-        if c.mode == MODE_XJSON_PLUS {
-            put(out, b"{ \"$embedded\": {");
-            put(out, b"\"table\": \"");
-            put_string_data(out, table_get_name(crate::table_ref::table_ref_arrow(&tt)));
-            put(out, b"\", \"value\": ");
-            closing = b"}}";
-        }
-        let o = table_get_object(crate::table_ref::table_ref_arrow(&tt), obj_key);
-        obj_to_json(o.0.as_ptr(), out, c.mode);
-    } else {
-        c.pk_col_key = table_get_primary_key_column(crate::table_ref::table_ref_arrow(&tt));
-        if c.mode == MODE_XJSON_PLUS || typed_link {
-            put(out, b"{ \"$link\": {");
-            put(out, b"\"table\": \"");
-            put_string_data(out, table_get_class_name(crate::table_ref::table_ref_arrow(&tt)));
-            put(out, b"\", \"key\": ");
-            closing = b"}}";
-        }
-        if c.pk_col_key != NULL_COL_KEY {
-            let mut pk = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
-            table_get_primary_key(&mut pk, crate::table_ref::table_ref_arrow(&tt), obj_key);
-            mixed_to_json(&pk, out, c.mode);
+/// `print_link(value)`: writes an embedded object, or the primary key or object key of
+/// another one.
+///
+/// # Safety
+/// `link` must be a [`PrintLink`] for a valid object and a constructed stream. `value` must
+/// be a link, to that table if there is one.
+unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
+    // SAFETY: same contract. The target of a link exists.
+    unsafe {
+        let PrintLink { obj, out, mode, target_table } = &*link.cast::<PrintLink>();
+        let (out, mode) = (OStream::from_raw(*out), *mode);
+        // A link without a table has only the object key.
+        let ObjLink { key: obj_key, table: table_key, .. } = ObjLink::from_payload((*value).w);
+        // Without a table for the column, it must be a typed link.
+        let is_typed_link = !const_table_ref_bool(target_table);
+        let target_table = if is_typed_link {
+            group_get_table(get_parent_group(table_ref_arrow(&obj.table)), table_key) // Throws
         } else {
-            ostream_insert_long(out, obj_key);
+            *target_table
+        };
+
+        if is_embedded(table_ref_arrow(&target_table)) {
+            if mode == MODE_XJSON_PLUS {
+                out.write(b"{ \"$embedded\": {").write(b"\"table\": \""); // Throws
+                out.string_data(get_name(table_ref_arrow(&target_table)).as_bytes()); // Throws
+                out.write(b"\", \"value\": "); // Throws
+            }
+            let target = table_get_object(table_ref_arrow(&target_table), obj_key); // Throws
+            obj_to_json((&raw const target).cast(), out.as_mut_ptr(), mode); // Throws
+            if mode == MODE_XJSON_PLUS {
+                out.write(b"}}"); // Throws
+            }
+        } else {
+            let pk_col_key = get_primary_key_column(table_ref_arrow(&target_table));
+            let has_table = mode == MODE_XJSON_PLUS || is_typed_link;
+            if has_table {
+                out.write(b"{ \"$link\": {").write(b"\"table\": \""); // Throws
+                out.string_data(get_class_name(table_ref_arrow(&target_table)).as_bytes()); // Throws
+                out.write(b"\", \"key\": "); // Throws
+            }
+            if pk_col_key != NULL_COL_KEY {
+                let mut primary_key = Mixed::NULL;
+                get_primary_key(&mut primary_key, table_ref_arrow(&target_table), obj_key); // Throws
+                mixed_to_json(&primary_key, out.as_mut_ptr(), mode);
+            } else {
+                out.long(obj_key); // Throws
+            }
+            if has_table {
+                out.write(b"}}"); // Throws
+            }
         }
     }
-    put(out, closing);
-}
-
-/// `TableRef Group::get_table(TableKey)` (inline, non-const).
-unsafe fn group_get_table_mut(g: *mut u8, key: u32) -> TableRef {
-    check_attached(g);
-    let ndx = group_key2ndx_checked(g, key);
-    let t = group_do_get_table(g, ndx);
-    crate::table_ref::table_ref_unsafe_create(t)
 }
 
 /// `void Obj::to_json(std::ostream& out, JSONOutputMode output_mode) const`
+///
+/// # Safety
+/// `this` must be a constructed `Obj`, and `out` a constructed `std::ostream`.
 #[export_name = "_ZNK5realm3Obj7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    let m_table = this.add(L::Obj_m_table) as *const TableRef;
-    let m_key: i64 = rd(this, L::Obj_m_key);
-    let mut prefix_comma = false;
-    put(out, b"{");
-    if mode == MODE_JSON
-        && table_get_primary_key_column(crate::table_ref::table_ref_arrow(m_table)) == NULL_COL_KEY
-        && rd::<u8>(crate::table_ref::table_ref_arrow(m_table), L::Table_m_table_type) != TABLE_TYPE_EMBEDDED
-    {
-        prefix_comma = true;
-        put(out, b"\"_key\":");
-        ostream_insert_long(out, m_key);
-    }
-
-    // auto col_keys = m_table->get_column_keys(); for (auto ck : col_keys)
-    let ct = crate::table_ref::const_table_ref_unsafe_create(crate::table_ref::table_ref_arrow(m_table));
-    let col_count = |r: &TableRef| -> usize {
-        rd(crate::table_ref::const_table_ref_arrow(r), L::Table_m_spec + L::Spec_m_num_public_columns)
-    };
-    let end = col_count(&ct);
-    let mut pos = 0usize;
-    while pos != end {
-        let ck = if pos < col_count(&ct) {
-            spec_get_key(crate::spec::spec_of(crate::table_ref::const_table_ref_arrow(&ct)), pos)
-        } else {
-            NULL_COL_KEY
-        };
-        pos += 1;
-        let ty = (ck >> COL_TYPE_SHIFT) & COL_TYPE_MASK;
-
-        if prefix_comma {
-            put(out, b",");
+    // SAFETY: same contract. A `TableRef` checks that its table is still there.
+    unsafe {
+        let obj = &*this.cast::<Obj>();
+        let out = OStream::from_raw(out);
+        let mut first = true;
+        out.write(b"{"); // Throws
+        if mode == MODE_JSON
+            && get_primary_key_column(table_ref_arrow(&obj.table)) == NULL_COL_KEY
+            && !is_embedded(table_ref_arrow(&obj.table))
+        {
+            first = false;
+            out.write(b"\"_key\":").long(obj.key); // Throws
         }
-        put(out, b"\"");
-        put_string_data(out, column_name(crate::table_ref::table_ref_arrow(m_table), ck));
-        put(out, b"\":");
-        prefix_comma = true;
 
-        let mut pl = PrintLink {
-            this,
-            out,
-            mode,
-            target_table: TableRef { table: core::ptr::null_mut(), version: 0 },
-            pk_col_key: NULL_COL_KEY,
-        };
-        if ty == COL_TYPE_LINK {
-            pl.target_table = obj_get_target_table(this.cast(), ck);
-            pl.pk_col_key = table_get_primary_key_column(crate::table_ref::table_ref_arrow(&pl.target_table));
-        }
-        let f = FunctionRef { obj: (&mut pl as *mut PrintLink).cast(), call: print_link_cb as *const u8 };
-
-        if ck & COL_ATTR_COLLECTION != 0 {
-            // CollectionBasePtr is a std::shared_ptr<CollectionBase>.
-            struct Shared([*mut u8; 2]);
-            impl Drop for Shared {
-                fn drop(&mut self) {
-                    if !self.0[1].is_null() {
-                        unsafe { sp_counted_base_release(self.0[1]) }
-                    }
-                }
-            }
-            let mut coll = Shared([core::ptr::null_mut(); 2]);
-            obj_get_collection_ptr(&mut coll.0, this.cast(), ck);
-            let c = coll.0[0];
-            let to_json: unsafe extern "C-unwind" fn(*const u8, *mut Ostream, i32, FunctionRef) =
-                core::mem::transmute(vfn(c, L::CollectionBase_to_json_VSLOT));
-            to_json(c, out, mode, f);
-            drop(coll);
-        } else {
-            let mut val = Mixed { m_type: 0, _pad: 0, w: [0, 0] };
-            obj_get_any(&mut val, this.cast(), ck);
-            if val.m_type != 0 {
-                if val.m_type == MT_LINK || val.m_type == MT_TYPED_LINK {
-                    print_link_cb(f.obj, &val);
-                } else if val.m_type == MT_DICTIONARY {
-                    let tr = *(m_table as *const TableRef);
-                    let mut parent = DummyParent::new(tr, val.w[0] as usize);
-                    let mut d = [0u64; crate::dictionary::SIZE / 8];
-                    let dp = d.as_mut_ptr().cast::<u8>();
-                    crate::dictionary::nested::ctor_parent(dp, parent.ptr(), 0);
-                    struct D(*mut u8);
-                    impl Drop for D {
-                        fn drop(&mut self) {
-                            unsafe { crate::dictionary::d2(self.0) }
-                        }
-                    }
-                    let _g = D(dp);
-                    dictionary_to_json(dp, out, mode, f);
-                } else if val.m_type == MT_LIST {
-                    let tr = *(m_table as *const TableRef);
-                    let mut parent = DummyParent::new(tr, val.w[0] as usize);
-                    let mut l = [0u64; crate::dictionary::nested::LST_SIZE / 8];
-                    let lp = l.as_mut_ptr().cast::<u8>();
-                    crate::dictionary::nested::lst_ctor_parent(lp, parent.ptr(), 0);
-                    struct Lg(*mut u8);
-                    impl Drop for Lg {
-                        fn drop(&mut self) {
-                            unsafe { crate::dictionary::nested::lst_mixed_d1(self.0) }
-                        }
-                    }
-                    let _g = Lg(lp);
-                    lst_mixed_to_json(lp, out, mode, f);
-                } else {
-                    mixed_to_json(&val, out, mode);
-                }
+        // for (auto ck : m_table->get_column_keys())
+        let table = table_ref_unsafe_create(table_ref_arrow(&obj.table));
+        let size = public_column_count(table_ref_arrow(&table));
+        for pos in 0..size {
+            let col_key = if pos < public_column_count(table_ref_arrow(&table)) {
+                spec_get_key(spec_of(table_ref_arrow(&table)), pos)
             } else {
-                put(out, b"null");
+                NULL_COL_KEY
+            };
+            if !first {
+                out.write(b","); // Throws
             }
+            first = false;
+            out.write(b"\""); // Throws
+            out.string_data(get_column_name(table_ref_arrow(&obj.table), col_key).as_bytes()); // Throws
+            out.write(b"\":"); // Throws
+            column_to_json(obj, col_key, out, mode); // Throws
         }
+        out.write(b"}"); // Throws
     }
-    put(out, b"}");
 }
 
-#[inline]
-unsafe fn vfn(obj: *const u8, byte_off: usize) -> *const u8 {
-    let vt: *const u8 = rd(obj, 0);
-    rd(vt, byte_off)
+/// The value of a column, for `Obj::to_json`.
+///
+/// # Safety
+/// `obj` must be valid, and have the column.
+unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) {
+    // SAFETY: same contract. The callback gets the state that it needs, which stays alive.
+    unsafe {
+        let mut link = PrintLink { obj, out: out.as_mut_ptr(), mode, target_table: TableRef::NULL };
+        if (col_key >> COL_TYPE_SHIFT) & COL_TYPE_MASK == COL_TYPE_LINK {
+            link.target_table = get_target_table(obj, col_key); // Throws
+            table_ref_arrow(&link.target_table); // Throws
+        }
+        let print_link = FunctionRef { obj: (&raw mut link).cast(), call: print_link as *const u8 };
+
+        if col_key & COL_ATTR_COLLECTION != 0 {
+            type ToJson = unsafe extern "C-unwind" fn(*const u8, *mut Ostream, i32, FunctionRef);
+            let collection = SharedPtr::returned_by(|ret| {
+                get_collection_ptr(ret, obj, col_key); // Throws
+            });
+            let to_json = vtable_fn::<ToJson>(collection.get(), L::CollectionBase_to_json_VSLOT);
+            to_json(collection.get(), out.as_mut_ptr(), mode, print_link); // Throws
+            return;
+        }
+        let mut value = Mixed::NULL;
+        get_any(&mut value, obj, col_key); // Throws
+        match value.data_type() {
+            data_type::LINK | data_type::TYPED_LINK => call_with_mixed(print_link, &value), // Throws
+            data_type::DICTIONARY | data_type::LIST => {
+                nested_to_json(obj.table, 0, &value, out, mode, print_link); // Throws
+            }
+            _ => mixed_to_json(&value, out.as_mut_ptr(), mode),
+        }
+    }
 }

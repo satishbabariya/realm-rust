@@ -22,12 +22,10 @@ use crate::db::SharedPtr;
 use crate::dictionary::{self as dict, nested, tree as dtree, Cascade, ObjLink};
 use crate::collection_parent::collection_parent_d2;
 use crate::dictionary::d1 as dictionary_d1;
-use crate::dictionary::json::to_json as dictionary_to_json;
 use crate::dictionary::links::remove_backlinks as dictionary_remove_backlinks;
 use crate::table::columns::{
     get_parent_group as table_get_parent_group, remove_recursive as table_remove_recursive,
 };
-use crate::to_json::mixed_to_json;
 use crate::dictionary::links::{
     nullify_link as dictionary_nullify, replace_link as dictionary_replace_link,
 };
@@ -649,7 +647,7 @@ pub unsafe extern "C-unwind" fn get_list(ret: *mut [*mut u8; 2], this: *mut u8, 
 unsafe fn nested_at(this: *mut u8, ndx: usize, is_dict: bool) -> SharedPtr {
     let mut ret = [core::ptr::null_mut(); 2];
     get_nested(&mut ret, this, ndx, is_dict);
-    SharedPtr(ret)
+    SharedPtr::from_raw(ret)
 }
 
 // ---------------------------------------------------------------------------
@@ -971,56 +969,16 @@ pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, order:
 /// `void Lst<Mixed>::to_json(std::ostream&, JSONOutputMode, FunctionRef<void(const Mixed&)>) const`
 #[export_name = "_ZNK5realm3LstINS_5MixedEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKS1_EEE"]
 pub unsafe extern "C-unwind" fn to_json(this: *mut u8, out: *mut crate::to_string::Ostream, mode: i32, f: FunctionRef) {
-    use crate::dictionary::json::DummyParent;
-    use crate::to_string::ostream_insert;
-    let put = |s: &[u8]| {
-        ostream_insert(out, s.as_ptr(), s.len() as isize);
-    };
-    put(b"[");
-    let sz = size(this);
-    for i in 0..sz {
+    let out = crate::to_string::OStream::from_raw(out);
+    out.write(b"[");
+    for i in 0..size(this) {
         if i > 0 {
-            put(b",");
+            out.write(b",");
         }
         let val = tree_get(tree(this), i);
-        if is(&val, MT_TYPED_LINK) {
-            let call: unsafe extern "C-unwind" fn(*mut u8, *const M) = core::mem::transmute(f.call);
-            call(f.obj, &val);
-        } else if is(&val, MT_DICTIONARY) {
-            let mut parent = DummyParent::new(table_ref(get_table(this)), val.w[0] as usize);
-            let mut d = [0u64; dict::SIZE / 8];
-            let dp = d.as_mut_ptr().cast::<u8>();
-            nested::ctor_parent(dp, parent.ptr(), nested::stable_index(i as i64));
-            struct D(*mut u8);
-            impl Drop for D {
-                fn drop(&mut self) {
-                    unsafe { dictionary_d1(self.0) }
-                }
-            }
-            let g = D(dp);
-            dictionary_to_json(dp, out, mode, f);
-            drop(g);
-            drop(parent);
-        } else if is(&val, MT_LIST) {
-            let mut parent = DummyParent::new(table_ref(get_table(this)), val.w[0] as usize);
-            let mut l = [0u64; SIZE / 8];
-            let lp = l.as_mut_ptr().cast::<u8>();
-            nested::lst_ctor_parent(lp, parent.ptr(), nested::stable_index(i as i64));
-            struct G(*mut u8);
-            impl Drop for G {
-                fn drop(&mut self) {
-                    unsafe { d1(self.0) }
-                }
-            }
-            let g = G(lp);
-            to_json(lp, out, mode, f);
-            drop(g);
-            drop(parent);
-        } else {
-            mixed_to_json((&raw const val).cast(), out, mode);
-        }
+        crate::dictionary::json::element_to_json(get_table(this), nested::stable_index(i as i64), &val, out, mode, f);
     }
-    put(b"]");
+    out.write(b"]");
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,10 +1036,6 @@ pub unsafe extern "C" fn spi_d0(cb: *mut u8) {
 #[export_name = "_ZNSt23_Sp_counted_ptr_inplaceIN5realm3LstINS0_5MixedEEESaIvELN9__gnu_cxx12_Lock_policyE2EE14_M_get_deleterERKSt9type_info"]
 pub unsafe extern "C" fn spi_get_deleter(cb: *mut u8, ti: *const u8) -> *mut u8 {
     super::misc::inplace_get_deleter(cb, ti)
-}
-
-fn table_ref(t: crate::types::TableRef) -> dict::TableRef {
-    dict::TableRef { table: t.table, version: t.version }
 }
 
 // ---------------------------------------------------------------------------

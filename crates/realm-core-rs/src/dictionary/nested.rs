@@ -384,7 +384,7 @@ pub(crate) unsafe fn get_shared_with(this: *mut u8, copy: unsafe fn(*const u8) -
     let wp: *mut u8 = rd(this, CP + 8);
     let wcb: *mut u8 = rd(this, CP + 16);
     if wcb.is_null() {
-        return SharedPtr(make_shared_copy(this));
+        return SharedPtr::from_raw(make_shared_copy(this));
     }
     sp_weak_add_ref(wcb);
     struct WeakTmp(*mut u8);
@@ -395,11 +395,11 @@ pub(crate) unsafe fn get_shared_with(this: *mut u8, copy: unsafe fn(*const u8) -
     }
     let weak = WeakTmp(wcb);
     if crate::db::sp_counts(wcb, crate::db::SP_USE).load(core::sync::atomic::Ordering::Relaxed) == 0 {
-        let r = SharedPtr(make_shared_copy(this));
+        let r = SharedPtr::from_raw(make_shared_copy(this));
         drop(weak);
         return r;
     }
-    let r = if sp_add_ref_lock(wcb) { SharedPtr([wp, wcb]) } else { SharedPtr::null() };
+    let r = if sp_add_ref_lock(wcb) { SharedPtr::from_raw([wp, wcb]) } else { SharedPtr::null() };
     drop(weak);
     r
 }
@@ -561,7 +561,7 @@ pub(super) unsafe fn get_nested(this: *mut u8, key: &Mixed, dict: bool) -> Share
     let mut ret = [core::ptr::null_mut(); 2];
     do_get_collection(&mut ret, this, pep, dict);
     drop(g);
-    SharedPtr(ret)
+    SharedPtr::from_raw(ret)
 }
 
 // ---------------------------------------------------------------------------

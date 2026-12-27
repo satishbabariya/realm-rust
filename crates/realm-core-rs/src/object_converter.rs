@@ -27,6 +27,7 @@
 //! have no code here either.
 
 pub use crate::types::Mixed;
+use crate::shared_ptr::SharedPtr;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj};
@@ -328,8 +329,6 @@ extern "C-unwind" {
     #[link_name = "_ZN5realm10Dictionary31create_and_insert_linked_objectENS_5MixedE"]
     fn dictionary_create_and_insert_linked_object(this: *mut u8, key: Mixed) -> Obj;
 
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_counted_base_release(ctrl: *mut u8);
 }
 
 // ---------------------------------------------------------------------------
@@ -402,26 +401,6 @@ impl Drop for UniquePtr {
                 let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(self.0, D0_VSLOT));
                 f(self.0)
             }
-        }
-    }
-}
-
-/// A `std::shared_ptr<T>` local (`get_list` / `get_dictionary`).
-struct SharedPtr([*mut u8; 2]);
-
-impl SharedPtr {
-    fn new() -> Self {
-        SharedPtr([null_mut(); 2])
-    }
-    fn get(&self) -> *mut u8 {
-        self.0[0]
-    }
-}
-
-impl Drop for SharedPtr {
-    fn drop(&mut self) {
-        if !self.0[1].is_null() {
-            unsafe { sp_counted_base_release(self.0[1]) }
         }
     }
 }
@@ -1379,15 +1358,15 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
         return false;
     }
     if src_any.m_type == MT_LIST {
-        let mut src_element = SharedPtr::new();
+        let mut src_element = SharedPtr::null();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(&mut src_element.0, src_list.cast_mut(), path.ptr());
+            lst_mixed_get_list(src_element.out_ptr(), src_list.cast_mut(), path.ptr());
         }
-        let mut dst_element = SharedPtr::new();
+        let mut dst_element = SharedPtr::null();
         {
             let path = PathElement::index(ndx_dst);
-            lst_mixed_get_list(&mut dst_element.0, dst_list, path.ptr());
+            lst_mixed_get_list(dst_element.out_ptr(), dst_list, path.ptr());
         }
         let src_element_size = lst_size(src_element.get());
         let dst_element_size = lst_size(dst_element.get());
@@ -1400,15 +1379,15 @@ pub unsafe extern "C-unwind" fn check_if_list_elements_match(
             }
         }
     } else if src_any.m_type == MT_DICTIONARY {
-        let mut src_element = SharedPtr::new();
+        let mut src_element = SharedPtr::null();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(&mut src_element.0, src_list.cast_mut(), path.ptr());
+            lst_mixed_get_dictionary(src_element.out_ptr(), src_list.cast_mut(), path.ptr());
         }
-        let mut dst_element = SharedPtr::new();
+        let mut dst_element = SharedPtr::null();
         {
             let path = PathElement::index(ndx_dst);
-            lst_mixed_get_dictionary(&mut dst_element.0, dst_list, path.ptr());
+            lst_mixed_get_dictionary(dst_element.out_ptr(), dst_list, path.ptr());
         }
         let src_element_size = dictionary_size(src_element.get());
         let dst_element_size = dictionary_size(dst_element.get());
@@ -1442,17 +1421,17 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
         return false;
     }
     if src_any.m_type == MT_LIST {
-        let mut src_element = SharedPtr::new();
+        let mut src_element = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut src_element.0, src_dictionary.cast_mut(), path.ptr());
+            dictionary_get_list(src_element.out_ptr(), src_dictionary.cast_mut(), path.ptr());
         }
-        let mut dst_element = SharedPtr::new();
+        let mut dst_element = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut dst_element.0, dst_dictionary.cast_mut(), path.ptr());
+            dictionary_get_list(dst_element.out_ptr(), dst_dictionary.cast_mut(), path.ptr());
         }
         let src_element_size = lst_size(src_element.get());
         let dst_element_size = lst_size(dst_element.get());
@@ -1465,17 +1444,17 @@ pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
             }
         }
     } else if src_any.m_type == MT_DICTIONARY {
-        let mut src_element = SharedPtr::new();
+        let mut src_element = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut src_element.0, src_dictionary.cast_mut(), path.ptr());
+            dictionary_get_dictionary(src_element.out_ptr(), src_dictionary.cast_mut(), path.ptr());
         }
-        let mut dst_element = SharedPtr::new();
+        let mut dst_element = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut dst_element.0, dst_dictionary.cast_mut(), path.ptr());
+            dictionary_get_dictionary(dst_element.out_ptr(), dst_dictionary.cast_mut(), path.ptr());
         }
         let src_element_size = dictionary_size(src_element.get());
         let dst_element_size = dictionary_size(dst_element.get());
@@ -1506,27 +1485,27 @@ pub unsafe extern "C-unwind" fn copy_list_in_mixed(
     ty: u32,
 ) {
     if ty == L::CollectionType_List {
-        let mut n_src_list = SharedPtr::new();
+        let mut n_src_list = SharedPtr::null();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_list(&mut n_src_list.0, src_list.cast_mut(), path.ptr());
+            lst_mixed_get_list(n_src_list.out_ptr(), src_list.cast_mut(), path.ptr());
         }
-        let mut n_dst_list = SharedPtr::new();
+        let mut n_dst_list = SharedPtr::null();
         {
             let path = PathElement::index(ndx_dst);
-            lst_mixed_get_list(&mut n_dst_list.0, dst_list, path.ptr());
+            lst_mixed_get_list(n_dst_list.out_ptr(), dst_list, path.ptr());
         }
         handle_list_in_mixed(this, n_src_list.get(), n_dst_list.get());
     } else if ty == L::CollectionType_Dictionary {
-        let mut n_src_dict = SharedPtr::new();
+        let mut n_src_dict = SharedPtr::null();
         {
             let path = PathElement::index(ndx_src);
-            lst_mixed_get_dictionary(&mut n_src_dict.0, src_list.cast_mut(), path.ptr());
+            lst_mixed_get_dictionary(n_src_dict.out_ptr(), src_list.cast_mut(), path.ptr());
         }
-        let mut n_dst_dict = SharedPtr::new();
+        let mut n_dst_dict = SharedPtr::null();
         {
             let path = PathElement::index(ndx_dst);
-            lst_mixed_get_dictionary(&mut n_dst_dict.0, dst_list, path.ptr());
+            lst_mixed_get_dictionary(n_dst_dict.out_ptr(), dst_list, path.ptr());
         }
         handle_dictionary_in_mixed(this, n_src_dict.get(), n_dst_dict.get());
     }
@@ -1541,31 +1520,31 @@ pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
     ty: u32,
 ) {
     if ty == L::CollectionType_List {
-        let mut n_src_list = SharedPtr::new();
+        let mut n_src_list = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut n_src_list.0, src_dictionary.cast_mut(), path.ptr());
+            dictionary_get_list(n_src_list.out_ptr(), src_dictionary.cast_mut(), path.ptr());
         }
-        let mut n_dst_list = SharedPtr::new();
+        let mut n_dst_list = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_list(&mut n_dst_list.0, dst_dictionary, path.ptr());
+            dictionary_get_list(n_dst_list.out_ptr(), dst_dictionary, path.ptr());
         }
         handle_list_in_mixed(this, n_src_list.get(), n_dst_list.get());
     } else if ty == L::CollectionType_Dictionary {
-        let mut n_src_dictionary = SharedPtr::new();
+        let mut n_src_dictionary = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut n_src_dictionary.0, src_dictionary.cast_mut(), path.ptr());
+            dictionary_get_dictionary(n_src_dictionary.out_ptr(), src_dictionary.cast_mut(), path.ptr());
         }
-        let mut n_dst_dictionary = SharedPtr::new();
+        let mut n_dst_dictionary = SharedPtr::null();
         {
             let mut path = PathElement::key_slot();
             path.init_key(StringData { data: key.data, size: key.size });
-            dictionary_get_dictionary(&mut n_dst_dictionary.0, dst_dictionary, path.ptr());
+            dictionary_get_dictionary(n_dst_dictionary.out_ptr(), dst_dictionary, path.ptr());
         }
         handle_dictionary_in_mixed(this, n_src_dictionary.get(), n_dst_dictionary.get());
     }

@@ -6771,3 +6771,24 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - `abi::array::Array` has safe methods for a reference to an array. They check the index,
   which the C++ does not. `ArrayStringShort` and `Spec` are built on it.
 - `Decimal128` compares bits with `==`. `cxx_eq` and `cxx_cmp` are the C++ operators.
+
+## Unsafe cleanup: JSON
+
+- `to_json/dom.rs` is an enum, `Json<M>`, where `M` is the map of the instantiation:
+  `StdMap` for `Obj::set_json`, and `LinearMap` for `bson::parse`. Each block has an owner
+  that frees it when dropped (`libstdcxx::CxxBox`, `OwnedString`, `LocalVec`), so the
+  document is destroyed by `drop`. `Json::drop` flattens it first, as
+  `json_value::destroy` does, because that makes the sequence of allocations.
+- `StdVec::emplace_back` takes a function that makes the element, which it calls after it
+  allocated the new buffer. That is the order of libstdc++, and it shows when the element
+  allocates too.
+- `libstdcxx::Movable` marks the types that a vector may move. A `std::string` is not one of
+  them, because a short one points to itself.
+- `DomParser` and `Acceptor` are two implementations of one `Sax` trait, as in C++.
+- C++ destroys `token_buffer` before `token_string`, so `with_parser` makes them in the
+  opposite order.
+- The writers use `MixedValue`, an enum with what a `Mixed` holds. Only `MixedValue::of` is
+  unsafe: the data of a string must be readable.
+- `Mixed::to_xjson_plus` writes no object key for a typed link, because a `Mixed` that is a
+  link without a table writes nothing. This is as in the C++.
+- `shared_ptr.rs` and `path_element.rs` each have the one definition of that C++ type.

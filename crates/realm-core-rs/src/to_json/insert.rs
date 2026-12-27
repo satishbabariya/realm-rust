@@ -1,355 +1,202 @@
 //! `Obj::set_json`, `Dictionary::insert_json<Json>` and
 //! `Lst<Mixed>::add_json<Json>`: walk the parsed DOM into a Mixed column.
 //!
-//! The realm side is all out-of-line calls (`Obj::set<Mixed>`,
-//! `set_collection`, `Dictionary::insert`, `insert_collection`,
-//! `get_dictionary` / `get_list`, `Lst<Mixed>::insert` / `clear`); what the
-//! C++ inlines is mirrored: the `Dictionary(obj, col)` and `Lst<Mixed>(obj,
-//! col)` constructors (shared with transaction/replicate.rs), `Lst::size()`,
-//! the `PathElement` temporaries (a dictionary key is copied into one) and
-//! `j.get<std::string>()`, which is `from_json`'s copy *assignment* into an
-//! empty string (so a 16..29-byte value gets a 31-byte buffer).
+//! Of what the C++ inlines, the copies of strings show in the sequence of allocations: a
+//! dictionary key is copied to a `PathElement`, and `value.get<std::string>()` assigns the
+//! text to an empty string, so that one with 16 to 29 bytes gets room for 30.
 
-use super::dom::{destroy, MapIter, J, T_ARRAY, T_BOOLEAN, T_FLOAT, T_INTEGER, T_NULL, T_OBJECT, T_STRING, T_UNSIGNED};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::MaybeUninit;
+use core::slice;
+
+use super::dom::{Json, StdMap};
 use super::parse::parse;
 use crate::abi::layout as L;
-use crate::array_mixed::Mixed;
-use crate::array_string_short::StringData;
-use crate::obj::Obj;
-use crate::serializer::{s_bytes, s_copy_assign};
-use crate::transaction::replicate::{
-    dictionary_ctor_col, dictionary_finish, lst_mixed_finish, lst_mixed_init, DICTIONARY_SIZE, LST_MIXED_SIZE,
-};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::dictionary::d1 as dictionary_d1;
-use crate::dictionary::nested::{
-    get_dictionary as dictionary_get_dictionary, get_list as dictionary_get_list,
-    insert_collection as dictionary_insert_collection,
-};
-use crate::exceptions::invalid_argument_c1 as invalid_argument_ctor;
-use crate::lst::mixed::{
-    clear as lst_mixed_clear, get_dictionary as lst_mixed_get_dictionary,
-    get_list as lst_mixed_get_list, insert_collection as lst_mixed_insert_collection, lst_mixed_d1,
-    update_if_needed as lst_mixed_update_if_needed,
-};
-use crate::lst::mixed::insert as lst_mixed_insert;
-use crate::obj::set::{set_collection as obj_set_collection, set_mixed as obj_set_mixed};
-
-const COLLECTION_LIST: u32 = 19;
-const COLLECTION_DICTIONARY: u32 = 21;
-
-/// `std::pair<Dictionary::Iterator, bool>` (returned through memory).
-#[repr(C)]
-struct DictInsertResult([u64; L::DictionaryInsertResult_SIZE / 8]);
-
-#[allow(clashing_extern_declarations, improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm10Dictionary6insertENS_5MixedES1_"]
-    fn dictionary_insert(this: *mut u8, key: Mixed, value: Mixed) -> DictInsertResult;
-
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_counted_base_release(ctrl: *mut u8);
-}
-extern "C" {
-    #[link_name = "_ZTIN5realm15InvalidArgumentE"]
-    static TYPEINFO_INVALID_ARGUMENT: u8;
-    #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
-    fn invalid_argument_dtor(this: *mut u8);
-}
+use crate::cxx::{with_string, CxxObj};
+use crate::dictionary::{self, nested as dictionary_nested};
+use crate::lst::mixed as lst_mixed;
+use crate::obj::collections::{dictionary_c1, lst_mixed_c1};
+use crate::obj::set::{set_collection, set_mixed};
+use crate::obj::{throw_invalid_argument, Obj};
+use crate::path_element::PathElement;
+use crate::shared_ptr::SharedPtr;
+use crate::types::{data_type, Mixed, StringData};
 
 const TO_JSON_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/to_json.cpp\0");
 
-// ---------------------------------------------------------------------------
-// Values
-// ---------------------------------------------------------------------------
-
-fn mixed(ty: u32, a: u64, b: u64) -> Mixed {
-    Mixed { m_type: ty, _pad: 0, w: [a, b] }
-}
-fn mixed_string(s: &[u8]) -> Mixed {
-    mixed(3, s.as_ptr() as u64, s.len() as u64)
-}
-
-/// `j.get<std::string>()`: an empty string copy-assigned from the value.
-struct StringCopy([u64; 4]);
-
-impl StringCopy {
-    /// Built in place; the guard must not move afterwards.
-    unsafe fn init(&mut self, j: &J) {
-        let p = self.0.as_mut_ptr().cast::<u8>();
-        std_string_from_bytes(p, b"");
-        s_copy_assign(p, j.str_bytes());
-    }
-    unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        s_bytes(self.0.as_ptr().cast())
-    }
-}
-
-impl Drop for StringCopy {
-    fn drop(&mut self) {
-        unsafe { std_string_dispose(self.0.as_mut_ptr().cast()) }
-    }
-}
-
-/// The scalar `Mixed` of a non-container value, with `int64_t` for both
-/// integer kinds. `f` gets it while any string copy is alive.
-unsafe fn with_scalar(j: &J, f: impl FnOnce(Mixed)) {
-    match j.t {
-        T_NULL => f(mixed(0, 0, 0)),
-        T_STRING => {
-            let mut s = StringCopy([0; 4]);
-            s.init(j);
-            f(mixed_string(s.bytes()));
+/// Runs `f` with a scalar as a `Mixed`, which is an `int64_t` for both types of integer.
+/// Panics if `value` is no scalar.
+fn with_scalar<R>(value: &Json<StdMap>, f: impl FnOnce(Mixed) -> R) -> R {
+    let value = match value {
+        Json::Null => Mixed::NULL,
+        // `value.get<std::string>()` assigns the string to an empty one.
+        Json::String(text) => {
+            return with_string(b"", |copy| {
+                copy.copy_assign(text); // Throws
+                f(Mixed::from_text(copy.as_bytes())) // Throws
+            })
         }
-        T_BOOLEAN => f(mixed(2, (j.v != 0) as u64, 0)),
-        T_INTEGER | T_UNSIGNED => f(mixed(1, j.v, 0)),
-        T_FLOAT => f(mixed(11, j.v, 0)),
-        _ => unreachable!(),
-    }
+        Json::Boolean(value) => Mixed::from_bool(*value),
+        Json::Integer(value) => Mixed::from_int(*value),
+        Json::Unsigned(value) => Mixed::from_int(*value as i64),
+        Json::Float(value) => Mixed::from_double(*value),
+        Json::Object(_) | Json::Array(_) | Json::Discarded => unreachable!(),
+    };
+    f(value)
 }
 
 /// `REALM_TERMINATE("should never see discarded or binary")`
 #[cold]
-unsafe fn terminate_discarded(line: i64) -> ! {
+fn terminate_discarded(line: i64) -> ! {
+    let message = c"should never see discarded or binary";
     let mut empty = [0usize; 2];
-    crate::terminate::terminate(
-        b"should never see discarded or binary\0".as_ptr(),
-        TO_JSON_CPP.as_ptr(),
-        line,
-        &mut empty,
-    )
+    // SAFETY: both are C strings, and there are no values.
+    unsafe { crate::terminate::terminate(message.as_ptr().cast(), TO_JSON_CPP.as_ptr(), line, &mut empty) }
 }
 
-// ---------------------------------------------------------------------------
-// PathElement and shared_ptr temporaries
-// ---------------------------------------------------------------------------
-
-/// A `PathElement`: an index, or a key holding a copied `std::string`.
-#[repr(C, align(8))]
-struct PathElement([u8; L::PathElement_SIZE]);
-
-impl PathElement {
-    fn index(ndx: usize) -> PathElement {
-        let mut p = PathElement([0; L::PathElement_SIZE]);
-        unsafe {
-            p.0.as_mut_ptr().add(L::PathElement_int_val).cast::<i64>().write(ndx as i64);
-            p.set_type(L::PathElement_Type_index);
+/// `void Dictionary::insert_json<Json>(const std::string& key, const Json& value)`
+///
+/// # Safety
+/// `dict` must be a constructed `Dictionary`.
+unsafe fn dictionary_insert_json(dict: *mut u8, key: &[u8], value: &Json<StdMap>) {
+    // SAFETY: same contract. The new collection lives as long as its shared pointer.
+    unsafe {
+        let insert_collection = |collection_type: i32| {
+            PathElement::with_key(key, |key| {
+                dictionary_nested::insert_collection(dict, key.as_ptr(), collection_type as u32) // Throws
+            });
+        };
+        match value {
+            Json::Object(members) => {
+                insert_collection(data_type::DICTIONARY); // Throws
+                let nested = PathElement::with_key(key, |key| {
+                    SharedPtr::returned_by(|ret| {
+                        dictionary_nested::get_dictionary(ret, dict, key.as_ptr()); // Throws
+                    })
+                });
+                for member in members.iter() {
+                    dictionary_insert_json(nested.get(), member.key(), &member.value); // Throws
+                }
+            }
+            Json::Array(elements) => {
+                insert_collection(data_type::LIST); // Throws
+                let nested = PathElement::with_key(key, |key| {
+                    SharedPtr::returned_by(|ret| {
+                        dictionary_nested::get_list(ret, dict, key.as_ptr()); // Throws
+                    })
+                });
+                for element in elements.iter() {
+                    lst_add_json(nested.get(), element); // Throws
+                }
+            }
+            Json::Discarded => terminate_discarded(134),
+            scalar => with_scalar(scalar, |value| {
+                let mut result = MaybeUninit::uninit();
+                dictionary::insert(result.as_mut_ptr(), dict, Mixed::from_text(key), value); // Throws
+            }),
         }
-        p
-    }
-    /// `PathElement(const std::string&)`: built in place, must not move.
-    unsafe fn init_key(&mut self, k: &[u8]) {
-        std_string_from_bytes(self.0.as_mut_ptr().add(L::PathElement_string_val), k);
-        self.set_type(L::PathElement_Type_key);
-    }
-    unsafe fn set_type(&mut self, t: i32) {
-        self.0.as_mut_ptr().add(L::PathElement_m_type).cast::<i32>().write(t);
-    }
-    fn ptr(&self) -> *const u8 {
-        self.0.as_ptr()
-    }
-}
-
-impl Drop for PathElement {
-    fn drop(&mut self) {
-        unsafe {
-            let p = self.0.as_mut_ptr();
-            if *p.add(L::PathElement_m_type).cast::<i32>() == L::PathElement_Type_key {
-                std_string_dispose(p.add(L::PathElement_string_val));
-            }
-        }
-    }
-}
-
-/// A `std::shared_ptr<T>` result: released on drop.
-struct SharedPtr([*mut u8; 2]);
-
-impl Drop for SharedPtr {
-    fn drop(&mut self) {
-        if !self.0[1].is_null() {
-            unsafe { sp_counted_base_release(self.0[1]) }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Dictionary::insert_json / Lst<Mixed>::add_json
-// ---------------------------------------------------------------------------
-
-/// `template <class T> void Dictionary::insert_json(const std::string& key,
-/// const T& value)`
-unsafe fn dictionary_insert_json(dict: *mut u8, key: &[u8], j: &J) {
-    match j.t {
-        T_OBJECT => {
-            {
-                let mut pe = PathElement::index(0);
-                pe.init_key(key);
-                dictionary_insert_collection(dict, pe.ptr(), COLLECTION_DICTIONARY);
-            }
-            let mut sp = SharedPtr([core::ptr::null_mut(); 2]);
-            {
-                let mut pe = PathElement::index(0);
-                pe.init_key(key);
-                dictionary_get_dictionary(&mut sp.0, dict, pe.ptr());
-            }
-            for (k, v) in MapIter::new(j.map()) {
-                dictionary_insert_json(sp.0[0], s_bytes(k), &*v);
-            }
-        }
-        T_ARRAY => {
-            {
-                let mut pe = PathElement::index(0);
-                pe.init_key(key);
-                dictionary_insert_collection(dict, pe.ptr(), COLLECTION_LIST);
-            }
-            let mut sp = SharedPtr([core::ptr::null_mut(); 2]);
-            {
-                let mut pe = PathElement::index(0);
-                pe.init_key(key);
-                dictionary_get_list(&mut sp.0, dict, pe.ptr());
-            }
-            let a = &*j.arr();
-            let mut p = a.b;
-            while p != a.e {
-                lst_add_json(sp.0[0], &*p);
-                p = p.add(1);
-            }
-        }
-        T_NULL | T_STRING | T_BOOLEAN | T_INTEGER | T_UNSIGNED | T_FLOAT => with_scalar(j, |m| {
-            let _ = dictionary_insert(dict, mixed_string(key), m);
-        }),
-        _ => terminate_discarded(134),
     }
 }
 
 /// `Lst<Mixed>::size()`
-unsafe fn lst_size(l: *const u8) -> usize {
-    if lst_mixed_update_if_needed(l.cast_mut()) != L::UpdateStatus_Detached {
-        let tree = *l.add(L::LstMixed_m_tree).cast::<*const u8>();
-        *tree.add(L::BPlusTreeBase_m_size).cast::<usize>()
-    } else {
-        0
+///
+/// # Safety
+/// `list` must be a constructed `Lst<Mixed>`.
+unsafe fn lst_size(list: *mut u8) -> usize {
+    // SAFETY: same contract. An attached list has a tree.
+    unsafe {
+        if lst_mixed::update_if_needed(list) == L::UpdateStatus_Detached {
+            return 0;
+        }
+        let tree = list.add(L::LstMixed_m_tree).cast::<*const u8>().read();
+        tree.add(L::BPlusTreeBase_m_size).cast::<usize>().read()
     }
 }
 
-/// `template <class T> void Lst<Mixed>::add_json(const T& value)`
-unsafe fn lst_add_json(list: *mut u8, j: &J) {
-    let sz = lst_size(list);
-    match j.t {
-        T_OBJECT => {
-            lst_mixed_insert_collection(list, PathElement::index(sz).ptr(), COLLECTION_DICTIONARY);
-            let mut sp = SharedPtr([core::ptr::null_mut(); 2]);
-            lst_mixed_get_dictionary(&mut sp.0, list, PathElement::index(sz).ptr());
-            for (k, v) in MapIter::new(j.map()) {
-                dictionary_insert_json(sp.0[0], s_bytes(k), &*v);
+/// `void Lst<Mixed>::add_json<Json>(const Json& value)`
+///
+/// # Safety
+/// `list` must be a constructed `Lst<Mixed>`.
+unsafe fn lst_add_json(list: *mut u8, value: &Json<StdMap>) {
+    // SAFETY: same contract. The new collection lives as long as its shared pointer.
+    unsafe {
+        let ndx = lst_size(list);
+        let end = PathElement::index(ndx);
+        match value {
+            Json::Object(members) => {
+                lst_mixed::insert_collection(list, end.as_ptr(), data_type::DICTIONARY as u32); // Throws
+                let nested = SharedPtr::returned_by(|ret| {
+                    lst_mixed::get_dictionary(ret, list, end.as_ptr()); // Throws
+                });
+                for member in members.iter() {
+                    dictionary_insert_json(nested.get(), member.key(), &member.value); // Throws
+                }
             }
-        }
-        T_ARRAY => {
-            lst_mixed_insert_collection(list, PathElement::index(sz).ptr(), COLLECTION_LIST);
-            let mut sp = SharedPtr([core::ptr::null_mut(); 2]);
-            lst_mixed_get_list(&mut sp.0, list, PathElement::index(sz).ptr());
-            let a = &*j.arr();
-            let mut p = a.b;
-            while p != a.e {
-                lst_add_json(sp.0[0], &*p);
-                p = p.add(1);
+            Json::Array(elements) => {
+                lst_mixed::insert_collection(list, end.as_ptr(), data_type::LIST as u32); // Throws
+                let nested = SharedPtr::returned_by(|ret| {
+                    lst_mixed::get_list(ret, list, end.as_ptr()); // Throws
+                });
+                for element in elements.iter() {
+                    lst_add_json(nested.get(), element); // Throws
+                }
             }
-        }
-        T_NULL | T_STRING | T_BOOLEAN | T_INTEGER | T_UNSIGNED | T_FLOAT => {
-            with_scalar(j, |m| lst_mixed_insert(list, sz, m))
-        }
-        _ => terminate_discarded(178),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Obj::set_json
-// ---------------------------------------------------------------------------
-
-/// The parsed document, destroyed (`~basic_json`) when `set_json` returns
-/// or unwinds.
-struct Doc(J);
-
-impl Drop for Doc {
-    fn drop(&mut self) {
-        unsafe { destroy(self.0) }
-    }
-}
-
-/// A C++ collection local, destroyed by its `D1` once constructed.
-#[repr(C, align(8))]
-struct Local<const N: usize> {
-    buf: [u8; N],
-    dtor: Option<unsafe extern "C-unwind" fn(*mut u8)>,
-}
-
-impl<const N: usize> Local<N> {
-    fn new() -> Self {
-        Local { buf: [0; N], dtor: None }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr()
-    }
-}
-
-impl<const N: usize> Drop for Local<N> {
-    fn drop(&mut self) {
-        if let Some(d) = self.dtor {
-            unsafe { d(self.buf.as_mut_ptr()) }
+            Json::Discarded => terminate_discarded(178),
+            scalar => with_scalar(scalar, |value| lst_mixed::insert(list, ndx, value)), // Throws
         }
     }
-}
-
-#[cold]
-unsafe fn throw_illegal_json() -> ! {
-    let pe = crate::cxx::PendingException::new(L::InvalidArgument_SIZE);
-    let msg = b"Illegal json";
-    invalid_argument_ctor(pe.ptr(), L::ErrorCodes_MalformedJson, msg.len(), msg.as_ptr());
-    pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
 }
 
 /// `Obj& Obj::set_json(ColKey col_key, StringData json)`
+///
+/// # Safety
+/// `this` must be a constructed `Obj`, and `json` readable.
 #[export_name = "_ZN5realm3Obj8set_jsonENS_6ColKeyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: StringData) -> *mut u8 {
-    let input: &[u8] = if json.size == 0 { &[] } else { core::slice::from_raw_parts(json.data, json.size) };
-    let mut doc = Doc(J::NULL);
-    parse(input, &mut doc.0);
-    let j = doc.0;
-    match j.t {
-        T_NULL | T_STRING | T_BOOLEAN | T_INTEGER | T_UNSIGNED | T_FLOAT => with_scalar(&j, |m| {
-            obj_set_mixed(this.cast(), col, m, u32::from(false));
-        }),
-        T_OBJECT => {
-            obj_set_collection(this.cast(), col, COLLECTION_DICTIONARY as i32);
-            unsafe extern "C-unwind" fn d1(p: *mut u8) {
-                dictionary_d1(p)
+    /// # Safety
+    /// `p` must be a constructed `Dictionary` that is not used again.
+    unsafe fn destroy_dictionary(p: *mut u8) {
+        // SAFETY: same contract.
+        unsafe { dictionary::d1(p) }
+    }
+    /// # Safety
+    /// `p` must be a constructed `Lst<Mixed>` that is not used again.
+    unsafe fn destroy_list(p: *mut u8) {
+        // SAFETY: same contract.
+        unsafe { lst_mixed::lst_mixed_d1(p) }
+    }
+    // SAFETY: same contract. The guards have room for the collections, and stay in place.
+    unsafe {
+        let obj = this.cast::<Obj>();
+        let text = if json.size == 0 { &[] } else { slice::from_raw_parts(json.data, json.size) };
+        let document = parse::<StdMap>(text, false); // Throws
+        match &document {
+            Json::Object(members) => {
+                set_collection(obj, col, data_type::DICTIONARY); // Throws
+                let mut dict = CxxObj::<{ L::Dictionary_SIZE / 8 }>::new();
+                dictionary_c1(dict.ptr(), obj, col); // Throws
+                dict.constructed(destroy_dictionary);
+                for member in members.iter() {
+                    dictionary_insert_json(dict.ptr(), member.key(), &member.value); // Throws
+                }
             }
-            let mut dict = Local::<DICTIONARY_SIZE>::new();
-            dictionary_ctor_col(dict.ptr(), col, 1);
-            dict.dtor = Some(d1);
-            dictionary_finish(dict.ptr(), &*this.cast::<Obj>(), col);
-            for (k, v) in MapIter::new(j.map()) {
-                dictionary_insert_json(dict.ptr(), s_bytes(k), &*v);
+            Json::Array(elements) => {
+                set_collection(obj, col, data_type::LIST); // Throws
+                let mut list = CxxObj::<{ L::LstMixed_SIZE / 8 }>::new();
+                lst_mixed_c1(list.ptr(), obj, col); // Throws
+                list.constructed(destroy_list);
+                lst_mixed::clear(list.ptr()); // Throws
+                for element in elements.iter() {
+                    lst_add_json(list.ptr(), element); // Throws
+                }
             }
+            Json::Discarded => throw_invalid_argument(L::ErrorCodes_MalformedJson, b"Illegal json"),
+            scalar => with_scalar(scalar, |value| {
+                set_mixed(obj, col, value, u32::from(false)); // Throws
+            }),
         }
-        T_ARRAY => {
-            obj_set_collection(this.cast(), col, COLLECTION_LIST as i32);
-            unsafe extern "C-unwind" fn d1(p: *mut u8) {
-                lst_mixed_d1(p)
-            }
-            let mut list = Local::<LST_MIXED_SIZE>::new();
-            lst_mixed_init(list.ptr(), col);
-            list.dtor = Some(d1);
-            lst_mixed_finish(list.ptr(), &*this.cast::<Obj>(), col);
-            lst_mixed_clear(list.ptr());
-            let a = &*j.arr();
-            let mut p = a.b;
-            while p != a.e {
-                lst_add_json(list.ptr(), &*p);
-                p = p.add(1);
-            }
-        }
-        _ => throw_illegal_json(),
     }
     this
 }
