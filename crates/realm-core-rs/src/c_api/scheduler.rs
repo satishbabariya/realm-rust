@@ -18,6 +18,9 @@
 //! callable vector) at 0x38. The anonymous classes' vtables, typeinfo and
 //! names are local, as in the oracle; their names start with `*`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::wrap_err;
 use crate::cxx::{operator_delete, operator_new};
 use crate::db::{sp_add_ref, sp_release};
@@ -134,14 +137,16 @@ realm_rs_capi_sched_vt_sp:
     options(att_syntax)
 );
 
+/// The address of the member at `off` (computing it reads nothing).
 #[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
+fn fld<T>(p: *const u8, off: usize) -> *mut T {
+    p.wrapping_add(off) as *mut T
 }
 
+/// A vtable's address point: two words in (offset-to-top, typeinfo).
 #[inline]
-unsafe fn vptr_of(vt: *const [*const u8; 8]) -> *const u8 {
-    (vt as *const *const u8).add(2) as *const u8
+fn vptr_of(vt: *const [*const u8; 8]) -> *const u8 {
+    (vt as *const *const u8).wrapping_add(2) as *const u8
 }
 
 // ---- CAPIScheduler ----
@@ -149,179 +154,291 @@ unsafe fn vptr_of(vt: *const [*const u8; 8]) -> *const u8 {
 /// `~CAPIScheduler()` body: `m_free(m_userdata)` if set, then the queue's
 /// callables (deleting destructor of each non-null one) and its buffer,
 /// then `Scheduler::~Scheduler()`. The mutex needs no destruction.
+///
+/// # Safety
+///
+/// `this` points to a live `CAPIScheduler` that is not used again.
 unsafe fn capi_destroy(this: *mut u8) {
-    *fld::<*const u8>(this, 0) = vptr_of(&raw const realm_rs_capi_sched_vt);
-    let free_fn = *fld::<Option<FreeFn>>(this, C_FREE);
-    if let Some(f) = free_fn {
-        f(*fld::<*mut u8>(this, C_USERDATA));
-    }
-    let v = fld::<[*mut *mut u8; 3]>(this, C_FUNCTIONS);
-    let [begin, end, cap] = *v;
-    let mut p = begin;
-    while p != end {
-        let c = *p;
-        if !c.is_null() {
-            let vt = *(c as *const *const unsafe extern "C-unwind" fn(*mut u8));
-            (*vt.add(CALLABLE_D0))(c);
+    // SAFETY: the caller guarantees the scheduler; every non-null queued callable is owned
+    // and its vtable slot 1 is the deleting destructor.
+    unsafe {
+        *fld::<*const u8>(this, 0) = vptr_of(&raw const realm_rs_capi_sched_vt);
+        let free_fn = *fld::<Option<FreeFn>>(this, C_FREE);
+        if let Some(f) = free_fn {
+            f(*fld::<*mut u8>(this, C_USERDATA));
         }
-        p = p.add(1);
+        let v = fld::<[*mut *mut u8; 3]>(this, C_FUNCTIONS);
+        let [begin, end, cap] = *v;
+        let mut p = begin;
+        while p != end {
+            let c = *p;
+            if !c.is_null() {
+                let vt = *(c as *const *const unsafe extern "C-unwind" fn(*mut u8));
+                (*vt.add(CALLABLE_D0))(c);
+            }
+            p = p.add(1);
+        }
+        if !begin.is_null() {
+            operator_delete(begin.cast(), cap as usize - begin as usize);
+        }
+        scheduler_d2(this);
     }
-    if !begin.is_null() {
-        operator_delete(begin.cast(), cap as usize - begin as usize);
-    }
-    scheduler_d2(this);
 }
 
 /// `CAPIScheduler::~CAPIScheduler()` (complete and base object).
+///
+/// # Safety
+///
+/// As [`capi_destroy`].
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_d1(this: *mut u8) {
-    capi_destroy(this)
+    // SAFETY: same contract.
+    unsafe {
+        capi_destroy(this)
+    }
 }
 
 /// Deleting destructor.
+///
+/// # Safety
+///
+/// As [`capi_destroy`]; the scheduler's block came from `operator new`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_d0(this: *mut u8) {
-    capi_destroy(this);
-    operator_delete(this, CAPI_SIZE);
+    // SAFETY: the caller guarantees the scheduler and its 0x78-byte block.
+    unsafe {
+        capi_destroy(this);
+        operator_delete(this, CAPI_SIZE);
+    }
 }
 
 /// `invoke(UniqueFunction<void()>&&)`: with a notify callback, queue the
 /// function and notify; otherwise the function is left to the caller.
+///
+/// # Safety
+///
+/// `this` points to a live `CAPIScheduler`; `f` points to a live `UniqueFunction<void()>`.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_rs_capi_sched_invoke(this: *mut u8, f: *mut *mut u8) {
-    let notify = *fld::<Option<NotifyFn>>(this, C_NOTIFY);
-    if notify.is_none() {
-        return;
+    // SAFETY: the caller guarantees both; the stored callbacks follow the C API contract.
+    unsafe {
+        let notify = *fld::<Option<NotifyFn>>(this, C_NOTIFY);
+        if notify.is_none() {
+            return;
+        }
+        let q = this.add(C_QUEUE);
+        invocation_queue_push(q, f);
+        // Re-read after the push, as the oracle does.
+        let notify: NotifyFn = *fld::<NotifyFn>(this, C_NOTIFY);
+        notify(*fld::<*mut u8>(this, C_USERDATA), q)
     }
-    let q = this.add(C_QUEUE);
-    invocation_queue_push(q, f);
-    // Re-read after the push, as the oracle does.
-    let notify: NotifyFn = *fld::<NotifyFn>(this, C_NOTIFY);
-    notify(*fld::<*mut u8>(this, C_USERDATA), q)
 }
 
 /// `is_on_thread() const noexcept`
+///
+/// # Safety
+///
+/// `this` points to a live `CAPIScheduler`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_is_on_thread(this: *const u8) -> bool {
-    match *fld::<Option<PredFn>>(this, C_IS_ON_THREAD) {
-        Some(f) => f(*fld::<*mut u8>(this, C_USERDATA)),
-        None => false,
+    // SAFETY: the caller guarantees the scheduler; the stored callbacks follow the C API contract.
+    unsafe {
+        match *fld::<Option<PredFn>>(this, C_IS_ON_THREAD) {
+            Some(f) => f(*fld::<*mut u8>(this, C_USERDATA)),
+            None => false,
+        }
     }
 }
 
 /// `can_invoke() const noexcept`
+///
+/// # Safety
+///
+/// `this` points to a live `CAPIScheduler`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_can_invoke(this: *const u8) -> bool {
-    match *fld::<Option<PredFn>>(this, C_CAN_INVOKE) {
-        Some(f) => f(*fld::<*mut u8>(this, C_USERDATA)),
-        None => false,
+    // SAFETY: the caller guarantees the scheduler; the stored callbacks follow the C API contract.
+    unsafe {
+        match *fld::<Option<PredFn>>(this, C_CAN_INVOKE) {
+            Some(f) => f(*fld::<*mut u8>(this, C_USERDATA)),
+            None => false,
+        }
     }
 }
 
 /// `is_same_as(const Scheduler* other) const noexcept`: another
 /// `CAPIScheduler` with the same five callbacks, and the same userdata or a
 /// `m_is_same_as` that says so.
+///
+/// # Safety
+///
+/// `this` points to a live `CAPIScheduler`; `other` is null or a live `util::Scheduler`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_is_same_as(this: *const u8, other: *const u8) -> bool {
-    if other.is_null() {
-        return false;
-    }
-    let rhs = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_capi_sched_ti, 0);
-    if rhs.is_null() {
-        return false;
-    }
-    let w = |off: usize| *fld::<usize>(this, off) == *fld::<usize>(rhs, off);
-    let same_callbacks = w(C_FREE) && w(C_NOTIFY) && w(C_IS_SAME_AS) && w(C_IS_ON_THREAD) && w(C_CAN_INVOKE);
-    if !same_callbacks {
-        return false;
-    }
-    let (a, b) = (*fld::<*const u8>(this, C_USERDATA), *fld::<*const u8>(rhs, C_USERDATA));
-    if a == b {
-        return true;
-    }
-    match *fld::<Option<SameFn>>(this, C_IS_SAME_AS) {
-        Some(f) => f(a, b),
-        None => false,
+    // SAFETY: the caller guarantees both; a non-null dynamic_cast result is a CAPIScheduler.
+    unsafe {
+        if other.is_null() {
+            return false;
+        }
+        let rhs = __dynamic_cast(other, &raw const TI_SCHEDULER, &raw const realm_rs_capi_sched_ti, 0);
+        if rhs.is_null() {
+            return false;
+        }
+        let w = |off: usize| *fld::<usize>(this, off) == *fld::<usize>(rhs, off);
+        let same_callbacks = w(C_FREE) && w(C_NOTIFY) && w(C_IS_SAME_AS) && w(C_IS_ON_THREAD) && w(C_CAN_INVOKE);
+        if !same_callbacks {
+            return false;
+        }
+        let (a, b) = (*fld::<*const u8>(this, C_USERDATA), *fld::<*const u8>(rhs, C_USERDATA));
+        if a == b {
+            return true;
+        }
+        match *fld::<Option<SameFn>>(this, C_IS_SAME_AS) {
+            Some(f) => f(a, b),
+            None => false,
+        }
     }
 }
 
 /// Control block `_M_dispose()`: `~CAPIScheduler()` on the object.
+///
+/// # Safety
+///
+/// `this` is a live CAPIScheduler control block whose scheduler is live.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_sp_dispose(this: *mut u8) {
-    capi_destroy(this.add(SP_OBJECT))
+    // SAFETY: the caller guarantees the block; the scheduler is at +0x10.
+    unsafe {
+        capi_destroy(this.add(SP_OBJECT))
+    }
 }
 
 /// Control block deleting destructor and `_M_destroy()`.
+///
+/// # Safety
+///
+/// `this` is a CAPIScheduler control block (0x88 bytes from `operator new`)
+/// whose scheduler is already destroyed.
 #[no_mangle]
 pub unsafe extern "C" fn realm_rs_capi_sched_sp_free(this: *mut u8) {
-    operator_delete(this, CAPI_BLOCK);
+    // SAFETY: the caller guarantees the block.
+    unsafe {
+        operator_delete(this, CAPI_BLOCK);
+    }
 }
 
 // ---- realm_scheduler (c_api/types.hpp) ----
 
 /// `realm_scheduler::~realm_scheduler()` body: the shared pointer's release.
+///
+/// # Safety
+///
+/// `this` points to a live `realm_scheduler` that is not used again.
 unsafe fn wrapper_destroy(this: *mut u8) {
-    *fld::<*const u8>(this, 0) = vptr_of(&raw const VT_WRAPPER);
-    let cb = *fld::<*mut u8>(this, W_SP + 8);
-    if !cb.is_null() {
-        sp_release(cb);
+    // SAFETY: the caller guarantees the wrapper.
+    unsafe {
+        *fld::<*const u8>(this, 0) = vptr_of(&raw const VT_WRAPPER);
+        let cb = *fld::<*mut u8>(this, W_SP + 8);
+        if !cb.is_null() {
+            sp_release(cb);
+        }
     }
 }
 
+/// # Safety
+///
+/// As [`wrapper_destroy`].
 #[export_name = "_ZN15realm_schedulerD2Ev"]
 pub unsafe extern "C" fn realm_scheduler_d2(this: *mut u8) {
-    wrapper_destroy(this)
+    // SAFETY: same contract.
+    unsafe {
+        wrapper_destroy(this)
+    }
 }
+/// # Safety
+///
+/// As [`wrapper_destroy`].
 #[export_name = "_ZN15realm_schedulerD1Ev"]
 pub unsafe extern "C" fn realm_scheduler_d1(this: *mut u8) {
-    wrapper_destroy(this)
+    // SAFETY: same contract.
+    unsafe {
+        wrapper_destroy(this)
+    }
 }
+/// # Safety
+///
+/// As [`wrapper_destroy`]; the wrapper's block came from `operator new`.
 #[export_name = "_ZN15realm_schedulerD0Ev"]
 pub unsafe extern "C" fn realm_scheduler_d0(this: *mut u8) {
-    wrapper_destroy(this);
-    operator_delete(this, WRAPPER_SIZE);
+    // SAFETY: the caller guarantees the wrapper and its 0x20-byte block.
+    unsafe {
+        wrapper_destroy(this);
+        operator_delete(this, WRAPPER_SIZE);
+    }
 }
 
 /// `new realm_scheduler(sp)`: vptr, cookie, and the shared pointer words.
+///
+/// # Safety
+///
+/// `sp` is a `shared_ptr<Scheduler>` whose reference the wrapper takes over.
 unsafe fn new_wrapper(sp: SpWords) -> *mut u8 {
-    let p = operator_new(WRAPPER_SIZE);
-    *fld::<*const u8>(p, 0) = vptr_of(&raw const VT_WRAPPER);
-    *fld::<u64>(p, W_COOKIE) = WRAPC_COOKIE;
-    *fld::<SpWords>(p, W_SP) = sp;
-    p
+    // SAFETY: the block is a fresh 0x20-byte allocation.
+    unsafe {
+        let p = operator_new(WRAPPER_SIZE);
+        *fld::<*const u8>(p, 0) = vptr_of(&raw const VT_WRAPPER);
+        *fld::<u64>(p, W_COOKIE) = WRAPC_COOKIE;
+        *fld::<SpWords>(p, W_SP) = sp;
+        p
+    }
 }
 
 /// `realm_scheduler::clone() const`: `new realm_scheduler{*this}` (copies
 /// the cookie, adds a reference).
+///
+/// # Safety
+///
+/// `this` points to a live `realm_scheduler`.
 #[export_name = "_ZNK15realm_scheduler5cloneEv"]
 pub unsafe extern "C-unwind" fn realm_scheduler_clone(this: *const u8) -> *mut u8 {
-    let p = operator_new(WRAPPER_SIZE);
-    *fld::<u64>(p, W_COOKIE) = *fld::<u64>(this, W_COOKIE);
-    let sp = *fld::<SpWords>(this, W_SP);
-    *fld::<SpWords>(p, W_SP) = sp;
-    if !sp[1].is_null() {
-        sp_add_ref(sp[1]);
+    // SAFETY: the caller guarantees the wrapper; the copy is a fresh 0x20-byte block.
+    unsafe {
+        let p = operator_new(WRAPPER_SIZE);
+        *fld::<u64>(p, W_COOKIE) = *fld::<u64>(this, W_COOKIE);
+        let sp = *fld::<SpWords>(this, W_SP);
+        *fld::<SpWords>(p, W_SP) = sp;
+        if !sp[1].is_null() {
+            sp_add_ref(sp[1]);
+        }
+        *fld::<*const u8>(p, 0) = vptr_of(&raw const VT_WRAPPER);
+        p
     }
-    *fld::<*const u8>(p, 0) = vptr_of(&raw const VT_WRAPPER);
-    p
 }
 
 /// `realm_scheduler::equals(const WrapC&) const noexcept`: another
 /// `realm_scheduler` holding the same scheduler or one that
 /// `is_same_as` says is the same.
+///
+/// # Safety
+///
+/// `this` points to a live `realm_scheduler` holding a scheduler; `other` points to a live `WrapC`.
 #[export_name = "_ZNK15realm_scheduler6equalsERKN5realm5c_api5WrapCE"]
 pub unsafe extern "C" fn realm_scheduler_equals(this: *const u8, other: *const u8) -> bool {
-    let rhs = __dynamic_cast(other, &raw const TI_WRAPC, &raw const TI_WRAPPER, 0);
-    if rhs.is_null() {
-        return false;
+    // SAFETY: the caller guarantees both; a non-null dynamic_cast result is a
+    // realm_scheduler, and the scheduler's vtable slot 4 is is_same_as.
+    unsafe {
+        let rhs = __dynamic_cast(other, &raw const TI_WRAPC, &raw const TI_WRAPPER, 0);
+        if rhs.is_null() {
+            return false;
+        }
+        let a = *fld::<*const u8>(this, W_SP);
+        let b = *fld::<*const u8>(rhs, W_SP);
+        if a == b {
+            return true;
+        }
+        let vt = *(a as *const *const unsafe extern "C" fn(*const u8, *const u8) -> bool);
+        (*vt.add(SCHED_IS_SAME_AS))(a, b)
     }
-    let a = *fld::<*const u8>(this, W_SP);
-    let b = *fld::<*const u8>(rhs, W_SP);
-    if a == b {
-        return true;
-    }
-    let vt = *(a as *const *const unsafe extern "C" fn(*const u8, *const u8) -> bool);
-    (*vt.add(SCHED_IS_SAME_AS))(a, b)
 }
 
 // ---- entry points ----
@@ -331,12 +448,18 @@ pub unsafe extern "C" fn realm_scheduler_equals(this: *const u8, other: *const u
 struct SpGuard(*mut u8);
 impl Drop for SpGuard {
     fn drop(&mut self) {
+        // SAFETY: the guard holds the new block's only reference; it runs only
+        // on unwind (forgotten once the wrapper owns it).
         unsafe { sp_release(self.0) }
     }
 }
 
 /// `realm_scheduler_t* realm_scheduler_new(userdata, free, notify,
 /// is_on_thread, is_same_as, can_deliver_notifications)`
+///
+/// # Safety
+/// Each callback given is callable with `userdata` (and, for `notify`, the
+/// work queue) for as long as the scheduler lives (the C API contract).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_scheduler_new(
     userdata: *mut u8,
@@ -346,6 +469,9 @@ pub unsafe extern "C-unwind" fn realm_scheduler_new(
     is_same_as: Option<SameFn>,
     can_deliver_notifications_func: Option<PredFn>,
 ) -> *mut u8 {
+    // SAFETY: the block is a fresh 0x88-byte allocation; the CAPIScheduler is
+    // built at +0x10 with this file's vtables, and the guard frees it if the
+    // wrapper allocation throws.
     wrap_err(|| unsafe {
         let cb = operator_new(CAPI_BLOCK);
         *fld::<*const u8>(cb, 0) = (&raw const realm_rs_capi_sched_vt_sp as *const *const u8).add(2) as *const u8;
@@ -369,15 +495,24 @@ pub unsafe extern "C-unwind" fn realm_scheduler_new(
 }
 
 /// `void realm_scheduler_perform_work(realm_work_queue_t*)`: `invoke_all()`.
+///
+/// # Safety
+///
+/// `work_queue` points to a live `realm_work_queue` (an `InvocationQueue`).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_scheduler_perform_work(work_queue: *mut u8) {
-    invocation_queue_invoke_all(work_queue)
+    // SAFETY: the caller guarantees the queue.
+    unsafe {
+        invocation_queue_invoke_all(work_queue)
+    }
 }
 
 /// Frees the wrapper allocation if `Scheduler::make_default()` throws.
 struct NewGuard(*mut u8);
 impl Drop for NewGuard {
     fn drop(&mut self) {
+        // SAFETY: the guard holds the fresh wrapper block; it runs only on
+        // unwind (forgotten on success).
         unsafe { operator_delete(self.0, WRAPPER_SIZE) }
     }
 }
@@ -385,7 +520,9 @@ impl Drop for NewGuard {
 /// `realm_scheduler_t* realm_scheduler_make_default()`: the wrapper is
 /// allocated before `Scheduler::make_default()` runs.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_scheduler_make_default() -> *mut u8 {
+pub extern "C-unwind" fn realm_scheduler_make_default() -> *mut u8 {
+    // SAFETY: `p` is a fresh wrapper block, filled only after make_default
+    // returned; the guard frees it if make_default throws.
     wrap_err(|| unsafe {
         let p = operator_new(WRAPPER_SIZE);
         let guard = NewGuard(p);
@@ -403,7 +540,7 @@ pub unsafe extern "C-unwind" fn realm_scheduler_make_default() -> *mut u8 {
 /// `const realm_scheduler_t* realm_scheduler_get_frozen()`: always null
 /// (upstream FIXME).
 #[no_mangle]
-pub unsafe extern "C" fn realm_scheduler_get_frozen() -> *const u8 {
+pub extern "C" fn realm_scheduler_get_frozen() -> *const u8 {
     core::ptr::null()
 }
 
