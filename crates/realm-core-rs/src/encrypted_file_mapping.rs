@@ -40,6 +40,7 @@ use crate::cxx::{noexcept, operator_new, operator_new_array, CxxObj, PendingExce
 use crate::exceptions::file_access_error_c1;
 use crate::file::{get_size_static_fd, read_static, write_static};
 use crate::file_mapper::printable_str;
+use crate::types::Printable;
 use crate::serializer::s_bytes;
 use crate::sha_crypto::hmac_sha224;
 use crate::to_string::{
@@ -671,8 +672,8 @@ pub unsafe extern "C-unwind" fn aes_cryptor_read(this: *mut u8, fd: i32, pos: i6
         let elapsed = steady_clock_now().wrapping_sub(retry_start_time);
         if retry_count > 0 && elapsed > 5_000_000_000 {
             let values = [
-                [L::Printable_Type_Int as u32 as u64, (elapsed / 1_000_000_000) as u64, 0],
-                [L::Printable_Type_Uint as u32 as u64, retry_count as u64, 0],
+                Printable::int(elapsed / 1_000_000_000),
+                Printable::uint(retry_count as u64),
             ];
             let mut s = StdStringObj::new();
             util_format(
@@ -1231,8 +1232,8 @@ pub unsafe extern "C-unwind" fn mapping_throw_decryption_error(
     let fs = get_size_static_fd(ef_fd(m_file(this))) as usize;
     let pe = PendingException::new(L::DecryptionFailed_SIZE);
     let values = [
-        [L::Printable_Type_Uint as u32 as u64, (local_ndx + m_first_page(this)) as u64, 0],
-        [L::Printable_Type_Uint as u32 as u64, fs as u64, 0],
+        Printable::uint((local_ndx + m_first_page(this)) as u64),
+        Printable::uint(fs as u64),
         printable_str(if msg_len == 0 { &[] } else { core::slice::from_raw_parts(msg_ptr, msg_len) }),
     ];
     let mut s = StdStringObj::new();

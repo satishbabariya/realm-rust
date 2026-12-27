@@ -287,8 +287,33 @@ pub struct Printable {
     b: u64,
 }
 
+/// What a `Printable` prints. The pointers are those that it was made with.
+pub(crate) enum PrintableView {
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Double(f64),
+    /// A `std::string_view`.
+    Str(*const u8, usize),
+    /// The data and the address of the function.
+    Callback(*const u8, usize),
+}
+
 impl Printable {
+    pub(crate) fn view(&self) -> Option<PrintableView> {
+        Some(match self.kind {
+            Self::BOOL => PrintableView::Bool(self.a != 0),
+            Self::INT => PrintableView::Int(self.a as i64),
+            Self::UINT => PrintableView::Uint(self.a),
+            Self::DOUBLE => PrintableView::Double(f64::from_bits(self.a)),
+            Self::STRING => PrintableView::Str(self.b as *const u8, self.a as usize),
+            Self::CALLBACK => PrintableView::Callback(self.a as *const u8, self.b as usize),
+            _ => return None,
+        })
+    }
+
     // `Printable::Type`; the layout check compares these with C++ (see db.rs).
+    pub(crate) const BOOL: i32 = 0;
     pub(crate) const INT: i32 = 1;
     pub(crate) const UINT: i32 = 2;
     pub(crate) const DOUBLE: i32 = 3;

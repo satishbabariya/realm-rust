@@ -21,15 +21,32 @@
 //!   copies its argument, so the stream ends up with the same locale. The
 //!   classic locale's reference count is one lower for the process lifetime.
 //! * `REALM_ASSERT`s in `format` are compiled out in this build
-//!   (`REALM_ENABLE_ASSERTIONS=OFF`) and are not checked here either.
+//!   (`REALM_ENABLE_ASSERTIONS=OFF`), so C++ reads outside the list for a `%N`
+//!   without a value. Rust aborts there.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::CStr;
 
 use crate::abi::layout as L;
-use crate::cxx::CxxObj;
-use crate::unicode::std_string_dispose;
+use crate::cxx::{CxxObj, StdStringObj};
+use crate::libstdcxx::StdString;
+use crate::memory_output_stream::ios_of;
+use crate::types::{Printable, PrintableView, StringData};
 
-const _: () = assert!(L::Printable_SIZE == 24);
 const _: () = assert!(L::StringView_len_then_ptr);
+const _: () = {
+    assert!(size_of::<Printable>() == L::Printable_SIZE);
+    assert!(Printable::BOOL == L::Printable_Type_Bool);
+    assert!(Printable::INT == L::Printable_Type_Int);
+    assert!(Printable::UINT == L::Printable_Type_Uint);
+    assert!(Printable::DOUBLE == L::Printable_Type_Double);
+    assert!(Printable::STRING == L::Printable_Type_String);
+    assert!(Printable::CALLBACK == L::Printable_Type_Callback);
+};
 
+/// A constructed `std::ostream`.
 pub(crate) type Ostream = u8;
 
 extern "C-unwind" {
@@ -58,51 +75,60 @@ extern "C-unwind" {
     fn ostringstream_dtor(this: *mut u8);
     #[link_name = "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv"]
     pub(crate) fn ostringstream_str(ret: *mut u8, this: *const u8);
-
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5imbueERKSt6locale"]
-    fn ios_imbue(ret: *mut u8, ios: *mut u8, loc: *const u8) -> *mut u8;
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
-    fn ios_clear(ios: *mut u8, state: i32);
-}
-extern "C" {
-    #[link_name = "_ZNSt6locale7classicEv"]
-    fn locale_classic() -> *const u8;
-    #[link_name = "_ZNSt6localeD1Ev"]
-    fn locale_dtor(this: *mut u8);
-    fn strchr(s: *const u8, c: i32) -> *const u8;
-    fn strlen(s: *const u8) -> usize;
-    fn strtoul(s: *const u8, end: *mut *const u8, base: i32) -> u64;
 }
 
-/// The `basic_ios` virtual base of any `std::ostream`, through the vbase
-/// offset stored at `vptr[-3]`.
-unsafe fn ios_of(out: *mut Ostream) -> *mut u8 {
-    let vptr = *(out as *const *const isize);
-    out.offset(*vptr.sub(3))
+/// `out << bytes`: `__ostream_insert`, which pads to the width that is set.
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
+unsafe fn insert_bytes(out: *mut Ostream, bytes: &[u8]) {
+    // SAFETY: same contract.
+    unsafe { ostream_insert(out, bytes.as_ptr(), bytes.len() as isize) }; // Throws
 }
 
 /// `out << const char*` (non-null): `__ostream_insert(out, s, strlen(s))`.
-pub(crate) unsafe fn insert_cstr(out: *mut Ostream, s: &core::ffi::CStr) -> *mut Ostream {
-    let b = s.to_bytes();
-    ostream_insert(out, b.as_ptr(), b.len() as isize)
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
+pub(crate) unsafe fn insert_cstr(out: *mut Ostream, s: &CStr) -> *mut Ostream {
+    // SAFETY: same contract.
+    unsafe { insert_bytes(out, s.to_bytes()) }; // Throws
+    out
 }
 
 /// libstdc++'s `operator<<(basic_ostream<char>&, char)`: padded insert when a
 /// width is set, otherwise `put`.
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
 pub(crate) unsafe fn insert_char(out: *mut Ostream, c: u8) -> *mut Ostream {
-    let width = *(ios_of(out).add(L::IosBase_M_width) as *const isize);
-    if width != 0 {
-        return ostream_insert(out, &c, 1);
+    // SAFETY: same contract.
+    unsafe {
+        if ios_of(out).width() != 0 {
+            insert_bytes(out, &[c]); // Throws
+        } else {
+            ostream_put(out, i32::from(c as i8)); // Throws
+        }
     }
-    ostream_put(out, c as i8 as i32);
     out
 }
 
+/// `~ostringstream()`.
+///
+/// # Safety
+/// `p` must be a constructed `std::ostringstream` that is not used again.
 pub(crate) unsafe fn destroy_ostringstream(p: *mut u8) {
-    ostringstream_dtor(p)
+    // SAFETY: same contract.
+    unsafe { ostringstream_dtor(p) }
 }
+
+/// `~stringstream()`.
+///
+/// # Safety
+/// `p` must be a constructed `std::stringstream` that is not used again.
 pub(crate) unsafe fn destroy_stringstream(p: *mut u8) {
-    stringstream_dtor(p)
+    // SAFETY: same contract.
+    unsafe { stringstream_dtor(p) }
 }
 
 /// On their normal exit paths the C++ functions inline the string streams'
@@ -111,197 +137,251 @@ pub(crate) unsafe fn destroy_stringstream(p: *mut u8) {
 /// while unwinding) uses the unsized one. Before a normal-path destruction,
 /// free the buffer the inlined way (it is the destructor's only
 /// deallocation) and leave an empty local string for the library destructor.
+///
+/// # Safety
+/// `p` must be a constructed `std::ostringstream` that is only destroyed after this.
 pub(crate) unsafe fn release_ostringstream_buf(p: *mut u8) {
-    release_stringbuf_string(p.add(L::StdOstringstream_rdbuf));
+    // SAFETY: same contract.
+    unsafe { release_stringbuf_string(p.add(L::StdOstringstream_rdbuf)) }
 }
+
+/// As [`release_ostringstream_buf`].
+///
+/// # Safety
+/// `p` must be a constructed `std::stringstream` that is only destroyed after this.
 pub(crate) unsafe fn release_stringstream_buf(p: *mut u8) {
-    release_stringbuf_string(p.add(L::StdStringstream_rdbuf));
+    // SAFETY: same contract.
+    unsafe { release_stringbuf_string(p.add(L::StdStringstream_rdbuf)) }
 }
-unsafe fn release_stringbuf_string(sb: *mut u8) {
-    let s = sb.add(L::StdStringbuf_M_string);
-    std_string_dispose(s);
-    let local = s.add(L::StdString_local_buf);
-    *local = 0;
-    (s.add(L::StdString_ptr) as *mut *mut u8).write(local);
-    (s.add(L::StdString_len) as *mut usize).write(0);
-}
-unsafe fn destroy_locale(p: *mut u8) {
-    locale_dtor(p)
+
+/// # Safety
+/// `buf` must be a constructed `std::stringbuf` that is only destroyed after this.
+unsafe fn release_stringbuf_string(buf: *mut u8) {
+    // SAFETY: same contract.
+    unsafe {
+        let string = buf.add(L::StdStringbuf_M_string).cast::<StdString>();
+        StdString::destroy(string);
+        StdString::construct_from(string, b"");
+    }
 }
 
 pub(crate) const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
 pub(crate) const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
-const STRING_WORDS: usize = L::StdString_SIZE / 8;
-
-/// `basic_ios::imbue(const locale&)` returns the old locale by value; the
-/// C++ discards it at once.
-unsafe fn imbue_classic(ios: *mut u8) {
-    let mut old = CxxObj::<1>::new();
-    ios_imbue(old.ptr(), ios, locale_classic());
-    old.constructed(destroy_locale);
-}
 
 /// `out << std::quoted(sv)` (libstdc++ `__detail::operator<<` for a
 /// `_Quoted_string<string_view>`): build `"..."` with `\` escapes in a local
 /// `ostringstream`, then insert its `str()`.
-unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) -> *mut Ostream {
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`.
+unsafe fn insert_quoted(out: *mut Ostream, s: &[u8]) {
     const DELIM: u8 = b'"';
     const ESCAPE: u8 = b'\\';
-    let mut ostr = CxxObj::<OSTRINGSTREAM_WORDS>::new();
-    ostringstream_ctor(ostr.ptr());
-    ostr.constructed(destroy_ostringstream);
-    let o = ostr.ptr().add(L::StdOstringstream_ostream);
-    insert_char(o, DELIM);
-    for &c in s {
-        if c == DELIM || c == ESCAPE {
-            insert_char(o, ESCAPE);
+    let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    let mut text = StdStringObj::new();
+    // SAFETY: same contract. Both guards have room for their object, which stays in place.
+    unsafe {
+        let stream_ptr = stream.ptr();
+        ostringstream_ctor(stream_ptr); // Throws
+        stream.constructed(destroy_ostringstream);
+        let quoted = stream_ptr.add(L::StdOstringstream_ostream);
+        insert_char(quoted, DELIM); // Throws
+        for &c in s {
+            if c == DELIM || c == ESCAPE {
+                insert_char(quoted, ESCAPE); // Throws
+            }
+            insert_char(quoted, c); // Throws
         }
-        insert_char(o, c);
+        insert_char(quoted, DELIM); // Throws
+        text.construct(|text| {
+            ostringstream_str(text, stream_ptr); // Throws
+        });
+        insert_bytes(out, text.string().as_bytes()); // Throws
+        text.destroy();
+        release_ostringstream_buf(stream_ptr);
     }
-    insert_char(o, DELIM);
-    let mut tmp = CxxObj::<STRING_WORDS>::new();
-    ostringstream_str(tmp.ptr(), ostr.ptr());
-    tmp.constructed(std_string_dispose);
-    let t = tmp.ptr();
-    let p = *(t.add(L::StdString_ptr) as *const *const u8);
-    let n = *(t.add(L::StdString_len) as *const usize);
-    let r = ostream_insert(out, p, n as isize);
-    tmp.destroy();
-    release_ostringstream_buf(ostr.ptr());
-    r
-    // ostr is destroyed here.
 }
 
-/// `Printable::Printable(StringData)` (complete and base object).
+/// `Printable::Printable(StringData)`.
+///
+/// # Safety
+/// `this` must be writable. The `Printable` borrows the string.
 #[export_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-pub unsafe extern "C" fn printable_ctor_c1(this: *mut u8, data: *const u8, size: usize) {
-    printable_ctor(this, data, size)
+pub unsafe extern "C" fn printable_ctor_c1(this: *mut Printable, data: *const u8, size: usize) {
+    let string = if data.is_null() { Printable::bytes(b"<null>") } else { Printable::str(data, size) };
+    // SAFETY: same contract.
+    unsafe { this.write(string) }
 }
 
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// As for [`printable_ctor_c1`].
 #[export_name = "_ZN5realm4util9PrintableC2ENS_10StringDataE"]
-pub unsafe extern "C" fn printable_ctor_c2(this: *mut u8, data: *const u8, size: usize) {
-    printable_ctor(this, data, size)
-}
-
-unsafe fn printable_ctor(this: *mut u8, data: *const u8, size: usize) {
-    (this.add(L::Printable_m_type) as *mut i32).write(L::Printable_Type_String);
-    let (p, n) = if data.is_null() { (b"<null>".as_ptr(), 6) } else { (data, size) };
-    (this.add(L::Printable_m_string_len) as *mut usize).write(n);
-    (this.add(L::Printable_m_string_len + 8) as *mut *const u8).write(p);
+pub unsafe extern "C" fn printable_ctor_c2(this: *mut Printable, data: *const u8, size: usize) {
+    // SAFETY: same contract.
+    unsafe { printable_ctor_c1(this, data, size) }
 }
 
 /// `void Printable::print(std::ostream&, bool quote) const`.
+///
+/// # Safety
+/// `this` must be a `Printable` whose value still exists, and `out` a constructed
+/// `std::ostream`.
 #[export_name = "_ZNK5realm4util9Printable5printERSob"]
-pub unsafe extern "C-unwind" fn printable_print(this: *const u8, out: *mut Ostream, quote: i32) {
+pub unsafe extern "C-unwind" fn printable_print(this: *const Printable, out: *mut Ostream, quote: i32) {
+    type Print = unsafe extern "C-unwind" fn(*mut Ostream, *const u8);
     let quote = quote as u8 != 0;
-    let ty = *(this.add(L::Printable_m_type) as *const i32);
-    let u = this.add(L::Printable_m_uint);
-    match ty {
-        t if t == L::Printable_Type_Bool => {
-            insert_cstr(out, if *(u as *const u64) != 0 { c"true" } else { c"false" });
-        }
-        t if t == L::Printable_Type_Uint => {
-            ostream_insert_ulong(out, *(u as *const u64));
-        }
-        t if t == L::Printable_Type_Int => {
-            ostream_insert_long(out, *(u as *const i64));
-        }
-        t if t == L::Printable_Type_Double => {
-            ostream_insert_double(out, *(u as *const f64));
-        }
-        t if t == L::Printable_Type_String => {
-            let n = *(this.add(L::Printable_m_string_len) as *const usize);
-            let p = *(this.add(L::Printable_m_string_len + 8) as *const *const u8);
-            if quote {
-                let s = if n == 0 { &[][..] } else { core::slice::from_raw_parts(p, n) };
-                insert_quoted(out, s);
+    // SAFETY: same contract. A callback takes the stream and its data.
+    unsafe {
+        match (*this).view() {
+            Some(PrintableView::Bool(v)) => {
+                insert_cstr(out, if v { c"true" } else { c"false" }); // Throws
             }
-            else {
-                ostream_insert(out, p, n as isize);
+            Some(PrintableView::Uint(v)) => {
+                ostream_insert_ulong(out, v); // Throws
             }
+            Some(PrintableView::Int(v)) => {
+                ostream_insert_long(out, v); // Throws
+            }
+            Some(PrintableView::Double(v)) => {
+                ostream_insert_double(out, v); // Throws
+            }
+            Some(PrintableView::Str(data, size)) => {
+                let bytes = StringData { data, size }.as_bytes().unwrap_or_default();
+                if quote {
+                    insert_quoted(out, bytes); // Throws
+                } else {
+                    insert_bytes(out, bytes); // Throws
+                }
+            }
+            Some(PrintableView::Callback(data, print)) => {
+                core::mem::transmute::<usize, Print>(print)(out, data); // Throws
+            }
+            None => {}
         }
-        t if t == L::Printable_Type_Callback => {
-            let data = *(this.add(L::Printable_m_callback_data) as *const *const u8);
-            let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) =
-                core::mem::transmute(*(this.add(L::Printable_m_callback_fn) as *const usize));
-            f(out, data);
-        }
-        _ => {}
     }
+}
+
+/// The values of a `std::initializer_list<Printable>`.
+///
+/// # Safety
+/// `len` values must be readable at `data`, if `len` is not 0.
+unsafe fn printables<'a>(data: *const Printable, len: usize) -> &'a [Printable] {
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: same contract.
+    unsafe { core::slice::from_raw_parts(data, len) }
 }
 
 /// `static void Printable::print_all(std::ostream&, const
 /// std::initializer_list<Printable>&, bool quote)`.
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`, and `values` the address and length of
+/// an array of `Printable`s whose values still exist.
 #[export_name = "_ZN5realm4util9Printable9print_allERSoRKSt16initializer_listIS1_Eb"]
 pub unsafe extern "C-unwind" fn printable_print_all(out: *mut Ostream, values: *const [usize; 2], quote: i32) {
-    let begin = (*values)[0] as *const u8;
-    let len = (*values)[1];
-    if len == 0 {
-        return;
-    }
-    insert_cstr(out, c" [");
-    for i in 0..len {
-        if i != 0 {
-            insert_cstr(out, c", ");
+    // SAFETY: same contract.
+    unsafe {
+        let [data, len] = *values;
+        if len == 0 {
+            return;
         }
-        printable_print(begin.add(i * L::Printable_SIZE), out, quote);
+        insert_cstr(out, c" ["); // Throws
+        for (i, value) in printables(data as *const Printable, len).iter().enumerate() {
+            if i != 0 {
+                insert_cstr(out, c", "); // Throws
+            }
+            printable_print(value, out, quote); // Throws
+        }
+        insert_cstr(out, c"]"); // Throws
     }
-    insert_cstr(out, c"]");
 }
 
 /// `std::string Printable::str() const`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place. `this` must be
+/// a `Printable` whose value still exists.
 #[export_name = "_ZNK5realm4util9Printable3strB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const u8) -> *mut u8 {
-    let mut guard = CxxObj::<OSTRINGSTREAM_WORDS>::new();
-    let ss = guard.ptr();
-    ostringstream_ctor(ss);
-    guard.constructed(destroy_ostringstream);
-    let ios = ss.add(L::StdOstringstream_ios);
-    imbue_classic(ios);
-    // ss.exceptions(failbit | badbit): _M_exception = mask; clear(rdstate())
-    (ios.add(L::IosBase_M_exception) as *mut i32).write(L::IosBase_failbit_badbit);
-    ios_clear(ios, *(ios.add(L::IosBase_M_streambuf_state) as *const i32));
-    printable_print(this, ss.add(L::StdOstringstream_ostream), 1);
-    ostringstream_str(ret, ss);
-    release_ostringstream_buf(ss);
+pub unsafe extern "C-unwind" fn printable_str(ret: *mut u8, this: *const Printable) -> *mut u8 {
+    let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    unsafe {
+        ostringstream_ctor(stream.ptr()); // Throws
+        stream.constructed(destroy_ostringstream);
+        let out = stream.ptr().add(L::StdOstringstream_ostream);
+        ios_of(out).imbue_classic(); // Throws
+        ios_of(out).set_exceptions(L::IosBase_failbit_badbit); // Throws
+        printable_print(this, out, 1); // Throws
+        ostringstream_str(ret, stream.ptr()); // Throws
+        release_ostringstream_buf(stream.ptr());
+    }
     ret
-    // ss is destroyed here (or during unwinding).
 }
 
 /// `void format(std::ostream&, const char* fmt, std::initializer_list<Printable>)`.
+///
+/// `%N` in the format is the value with that number, from 1, and `%%` is a `%`.
+///
+/// # Safety
+/// `os` must be a constructed `std::ostream`, `fmt` a C string, and `values` the address
+/// of `len` `Printable`s whose values still exist.
 #[export_name = "_ZN5realm4util6formatERSoPKcSt16initializer_listINS0_9PrintableEE"]
-pub unsafe extern "C-unwind" fn format_to(os: *mut Ostream, mut fmt: *const u8, values: *const u8, _len: usize) {
-    while *fmt != 0 {
-        let mut next = strchr(fmt, b'%' as i32);
-        if next.is_null() {
-            ostream_insert(os, fmt, strlen(fmt) as isize);
-            break;
+pub unsafe extern "C-unwind" fn format_to(
+    os: *mut Ostream,
+    fmt: *const u8,
+    values: *const Printable,
+    len: usize,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        let values = printables(values, len);
+        let mut fmt = CStr::from_ptr(fmt.cast()).to_bytes();
+        while !fmt.is_empty() {
+            let Some(percent) = fmt.iter().position(|&c| c == b'%') else {
+                insert_bytes(os, fmt); // Throws
+                break;
+            };
+            ostream_write(os, fmt.as_ptr(), percent as isize); // Throws
+            fmt = &fmt[percent + 1..];
+            if let Some(rest) = fmt.strip_prefix(b"%") {
+                insert_char(os, b'%'); // Throws
+                fmt = rest;
+                continue;
+            }
+            let digits = fmt.iter().take_while(|c| c.is_ascii_digit()).count();
+            let number = fmt[..digits].iter().fold(0usize, |n, c| n.wrapping_mul(10).wrapping_add((c - b'0').into()));
+            fmt = &fmt[digits..];
+            printable_print(&values[number.wrapping_sub(1)], os, 0); // Throws
         }
-        ostream_write(os, fmt, next.offset_from(fmt));
-        next = next.add(1);
-        if *next == b'%' {
-            insert_char(os, b'%');
-            fmt = next.add(1);
-            continue;
-        }
-        // REALM_ASSERT(index < values.size()) is compiled out: like the C++,
-        // an out-of-range index is not checked.
-        let index = strtoul(next, &mut fmt, 10).wrapping_sub(1) as usize;
-        printable_print(values.add(index.wrapping_mul(L::Printable_SIZE)), os, 0);
     }
 }
 
 /// `std::string format(const char* fmt, std::initializer_list<Printable>)`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place. The rest is as
+/// for [`format_to`].
 #[export_name = "_ZN5realm4util6formatB5cxx11EPKcSt16initializer_listINS0_9PrintableEE"]
-pub unsafe extern "C-unwind" fn format(ret: *mut u8, fmt: *const u8, values: *const u8, len: usize) -> *mut u8 {
-    let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-    let ss = guard.ptr();
-    stringstream_ctor(ss);
-    guard.constructed(destroy_stringstream);
-    imbue_classic(ss.add(L::StdStringstream_ios));
-    format_to(ss.add(L::StdStringstream_ostream), fmt, values, len);
-    stringstream_str(ret, ss);
-    release_stringstream_buf(ss);
+pub unsafe extern "C-unwind" fn format(
+    ret: *mut u8,
+    fmt: *const u8,
+    values: *const Printable,
+    len: usize,
+) -> *mut u8 {
+    let mut stream = CxxObj::<STRINGSTREAM_WORDS>::new();
+    // SAFETY: same contract. The guard has room for the stream, which stays in place.
+    unsafe {
+        stringstream_ctor(stream.ptr()); // Throws
+        stream.constructed(destroy_stringstream);
+        let out = stream.ptr().add(L::StdStringstream_ostream);
+        ios_of(out).imbue_classic(); // Throws
+        format_to(out, fmt, values, len); // Throws
+        stringstream_str(ret, stream.ptr()); // Throws
+        release_stringstream_buf(stream.ptr());
+    }
     ret
-    // ss is destroyed here (or during unwinding).
 }

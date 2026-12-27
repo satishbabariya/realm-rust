@@ -6724,3 +6724,15 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   Every `repr(C)` struct needs its size and offset asserts, also a small one.
 - The unwind probe is not safe to run twice at the same time: both runs use the same
   temporary files, and then both report differences.
+
+## Unsafe cleanup: enum mapper, global key, string output and file mapper
+
+- `rb_tree.rs` has libstdc++'s red-black tree once, with a safe `find` and one `emplace`.
+  Some 14 files still have their own copy, and can move to it.
+- `memory_output_stream::Ios` now serves every stream: `ios_of` finds it through the
+  vtable. The inlined `fill`, `imbue` and `exceptions` are methods that call libstdc++.
+- All Rust callers of `util::format` in storage pass `types::Printable`. `Printable::view`
+  gives the tagged value, so `print` has no field offsets.
+- `util::format` aborts for a `%N` that has no value. C++ reads outside the list there,
+  because its assertion is compiled out.
+- `mmap_anon` and the functions that throw a system error are safe functions.

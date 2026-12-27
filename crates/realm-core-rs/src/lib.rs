@@ -229,6 +229,8 @@ pub mod simulated_failure;
 #[cfg(not(test))]
 pub(crate) mod memory_output_stream;
 #[cfg(not(test))]
+mod rb_tree;
+#[cfg(not(test))]
 pub mod timestamp_formatter;
 #[cfg(not(test))]
 pub mod uri;

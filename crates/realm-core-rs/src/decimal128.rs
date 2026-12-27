@@ -701,7 +701,7 @@ unsafe fn util_to_string(kind: i32, value: u64) -> Vec<u8> {
     (p.add(L::Printable_m_uint) as *mut u64).write(value);
     let mut s = crate::cxx::StdStringObj::new();
     let sp = s.ptr();
-    crate::to_string::printable_str(sp, p);
+    crate::to_string::printable_str(sp, p.cast());
     s.constructed(|q| unsafe { crate::unicode::std_string_dispose(q) });
     let data = *(sp as *const *const u8);
     let len = *(sp.add(8) as *const usize);

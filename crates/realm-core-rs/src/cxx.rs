@@ -8,6 +8,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::libstdcxx::StdString;
+
 extern "C" {
     fn __cxa_allocate_exception(size: usize) -> *mut u8;
     fn __cxa_free_exception(p: *mut u8);
@@ -97,6 +99,25 @@ impl<const WORDS: usize> Drop for CxxObj<WORDS> {
 
 /// A `std::string` in a guard (libstdc++: 32 bytes).
 pub(crate) type StdStringObj = CxxObj<{ crate::abi::layout::StdString_SIZE / 8 }>;
+
+impl StdStringObj {
+    /// Lets `build` construct the string, and destroys it when the guard is dropped.
+    ///
+    /// # Safety
+    /// `build` must construct a `std::string` at its argument. The guard must stay in
+    /// place after this call.
+    pub(crate) unsafe fn construct(&mut self, build: impl FnOnce(*mut u8)) {
+        build(self.ptr()); // Throws
+        self.constructed(crate::unicode::std_string_dispose);
+    }
+
+    /// The string. Panics if there is none.
+    pub(crate) fn string(&mut self) -> &mut StdString {
+        assert!(self.dtor.is_some());
+        // SAFETY: the guard has a constructed string, which did not move.
+        unsafe { &mut *self.ptr().cast() }
+    }
+}
 
 // `catch (...)` for Rust code.
 //

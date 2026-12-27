@@ -37,10 +37,11 @@
 //! `std::system_error(int, const error_category&, const std::string&)`) are
 //! not referenced from here, or file.o would be linked back in.
 
+use crate::types::Printable;
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_new, operator_new_array, try_catch_all, PendingException, StdStringObj};
 use crate::exceptions::{file_access_error_c1, file_access_error_d2, runtime_error_c1};
-use crate::file_mapper::{
+use crate::file_mapper::{reset_mapping, FileAttributes, 
     do_encryption_read_barrier, do_encryption_write_barrier, format, mmap_export, mmap_fixed, msync_export, munmap_export,
     printable_str, reserve_mapping, system_error_construct, throw_std_system_error, throw_system_error,
 };
@@ -50,7 +51,7 @@ use crate::to_string::format as util_format;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::encrypted_file_mapping::{
     aes_cryptor_d1, data_size_to_encrypted_size, encrypted_file_c1, encrypted_size_to_data_size,
-    mapping_d1 as encrypted_file_mapping_d1, mapping_extend_to as encrypted_file_mapping_extend_to,
+    mapping_extend_to as encrypted_file_mapping_extend_to,
     mapping_sync as encrypted_file_mapping_sync,
 };
 use crate::terminate::terminate as util_terminate;
@@ -171,7 +172,7 @@ unsafe fn assert_attached(this: *const u8, line: i64) {
 /// `format_errno(fmt, err, args...)` into the guard `out`: `format(fmt,
 /// {Printable(make_basic_system_error_code(err).message()), args...})`. The
 /// `message()` string lives until `format` returns, as the C++ temporary does.
-pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[[u64; 3]]) {
+pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[Printable]) {
     let code = make_basic_error_code(err);
     let mut m = StdStringObj::new();
     let vtable = *code.category as *const u8;
@@ -179,7 +180,7 @@ pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::
         core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
     f(m.ptr(), code.category.cast(), code.value);
     m.constructed(std_string_dispose);
-    let mut values = [[0u64; 3]; 4];
+    let mut values = [Printable::EMPTY; 4];
     values[0] = printable_str(s_bytes(m.ptr()));
     values[1..1 + args.len()].copy_from_slice(args);
     util_format(out.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), 1 + args.len());
@@ -199,7 +200,7 @@ macro_rules! errno_msg {
 }
 
 /// `util::format(fmt, values)` into the guard `out`.
-unsafe fn format_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[[u64; 3]]) {
+unsafe fn format_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[Printable]) {
     util_format(out.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
     out.constructed(std_string_dispose);
 }
@@ -489,12 +490,13 @@ static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
 
 /// `size_t page_size()`: `sysconf(_SC_PAGESIZE)`, once.
 #[export_name = "_ZN5realm4util9page_sizeEv"]
-pub unsafe extern "C" fn page_size() -> usize {
+pub extern "C" fn page_size() -> usize {
     let v = PAGE_SIZE.load(Ordering::Acquire);
     if v != 0 {
         return v;
     }
-    let v = sysconf(SC_PAGESIZE) as usize;
+    // SAFETY: `sysconf` takes any name.
+    let v = unsafe { sysconf(SC_PAGESIZE) } as usize;
     PAGE_SIZE.store(v, Ordering::Release);
     v
 }
@@ -1483,16 +1485,6 @@ unsafe fn mapbase_init(this: *mut u8) {
     *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping) = core::ptr::null_mut();
 }
 
-/// `std::unique_ptr<EncryptedFileMapping>::reset(p)`.
-unsafe fn reset_mapping(slot: *mut *mut u8, p: *mut u8) {
-    let old = *slot;
-    *slot = p;
-    if !old.is_null() {
-        encrypted_file_mapping_d1(old);
-        operator_delete(old, L::EncryptedFileMapping_SIZE);
-    }
-}
-
 #[export_name = "_ZN5realm4util4File7MapBaseC1Ev"]
 pub unsafe extern "C" fn mapbase_c1(this: *mut u8) {
     mapbase_init(this)
@@ -1508,7 +1500,7 @@ unsafe fn mapbase_unmap(this: *mut u8) {
     if addr.is_null() {
         return;
     }
-    reset_mapping(fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
+    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
     munmap_export(addr, *fld::<usize>(this, L::MapBase_m_reservation_size));
     *fld::<*mut u8>(this, L::MapBase_m_addr) = core::ptr::null_mut();
     *fld::<usize>(this, L::MapBase_m_size) = 0;
@@ -1517,7 +1509,7 @@ unsafe fn mapbase_unmap(this: *mut u8) {
 
 unsafe fn mapbase_destroy(this: *mut u8) {
     mapbase_unmap(this);
-    reset_mapping(fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
+    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
 }
 
 /// `~MapBase() noexcept`.
@@ -1544,7 +1536,7 @@ unsafe fn mapbase_move_assign(this: *mut u8, other: *mut u8) {
     *fld::<u64>(this, L::MapBase_m_offset) = core::mem::replace(&mut *fld::<u64>(other, L::MapBase_m_offset), 0);
     *fld::<i32>(this, L::MapBase_m_fd) = core::mem::replace(&mut *fld::<i32>(other, L::MapBase_m_fd), -1);
     let m = core::mem::replace(&mut *fld::<*mut u8>(other, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
-    reset_mapping(fld(this, L::MapBase_m_encrypted_mapping), m);
+    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), m);
 }
 
 /// `MapBase(MapBase&&) noexcept`: default members, then `*this = std::move(other)`.
@@ -1566,26 +1558,12 @@ pub unsafe extern "C" fn mapbase_move_assign_export(this: *mut u8, other: *mut u
     this
 }
 
-/// `FileAttributes{fd, access, encryption}`.
-#[repr(C)]
-struct FileAttributes {
-    fd: i32,
-    access: i32,
-    encryption: *mut u8,
-}
-const _: () = assert!(
-    core::mem::size_of::<FileAttributes>() == L::FileAttributes_SIZE
-        && L::FileAttributes_fd == 0
-        && L::FileAttributes_access == 4
-        && L::FileAttributes_encryption == 8
-);
-
 /// `void map(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
 #[export_name = "_ZN5realm4util4File7MapBase3mapERKS1_NS1_10AccessModeEmlPNS0_13WriteObserverE"]
 pub unsafe extern "C-unwind" fn mapbase_map(this: *mut u8, f: *const u8, a: i32, size: usize, offset: i64, observer: *mut u8) {
     let attrs = FileAttributes { fd: fd_of(f), access: a, encryption: encryption_of(f) };
     let mapping_slot = fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-    let addr = mmap_export((&raw const attrs).cast(), size, offset as u64, mapping_slot);
+    let addr = mmap_export(&attrs, size, offset as u64, &mut *mapping_slot);
     *fld::<*mut u8>(this, L::MapBase_m_addr) = addr;
     if !observer.is_null() && !(*mapping_slot).is_null() {
         *fld::<*mut u8>(*mapping_slot, L::EncryptedFileMapping_m_observer) = observer;
@@ -1626,9 +1604,9 @@ pub unsafe extern "C-unwind" fn mapbase_try_reserve(
     if !enc.is_null() {
         let attrs = FileAttributes { fd: *fld::<i32>(this, L::MapBase_m_fd), access: a, encryption: enc };
         let mut fresh: *mut u8 = core::ptr::null_mut();
-        reserve_mapping(&mut fresh, addr, (&raw const attrs).cast(), offset as u64);
+        reserve_mapping(&mut fresh, addr, &attrs, offset as u64);
         let slot = fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-        reset_mapping(slot, fresh);
+        reset_mapping(&mut *slot, fresh);
         if !observer.is_null() {
             *fld::<*mut u8>(*slot, L::EncryptedFileMapping_m_observer) = observer;
         }

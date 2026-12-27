@@ -22,10 +22,11 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::offset_of;
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use crate::abi::layout as L;
-use crate::cxx::operator_new;
+use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::error_codes::error_string;
 use crate::libstdcxx::StdString;
 
@@ -97,6 +98,44 @@ pub unsafe extern "C-unwind" fn error_info_create(ret: *mut *mut u8, code: i32, 
         ret.write(info.cast());
     }
     ret
+}
+
+/// A C++ `Status` that Rust owns: null for OK.
+#[repr(transparent)]
+pub(crate) struct Status(*mut u8);
+
+impl Status {
+    /// `Status(code, reason)`.
+    pub(crate) fn new(code: i32, reason: &[u8]) -> Self {
+        let mut status = Status(null_mut());
+        let mut text = StdStringObj::new();
+        // SAFETY: the string stays in place, and is empty after the call.
+        unsafe {
+            text.construct(|text| StdString::construct_from(text.cast(), reason)); // Throws
+            error_info_create(&mut status.0, code, text.ptr()); // Throws
+        }
+        status
+    }
+
+    /// The status as C++ sees it. It can be moved from.
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut *mut u8 {
+        &mut self.0
+    }
+}
+
+impl Drop for Status {
+    /// `~bind_ptr<ErrorInfo>()`.
+    fn drop(&mut self) {
+        let info = self.0.cast::<ErrorInfo>();
+        // SAFETY: the status has a reference to the object, which is not null. The last
+        // one deletes it.
+        unsafe {
+            if !info.is_null() && (*info).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+                StdString::destroy(&raw mut (*info).reason);
+                operator_delete(info.cast(), size_of::<ErrorInfo>());
+            }
+        }
+    }
 }
 
 /// `static const std::string empty` of `Status::reason()`. The first call

@@ -85,8 +85,40 @@ const _: () = assert!(offset_of!(Ios, fill_init) == L::BasicIos_M_fill_init);
 const _: () = assert!(offset_of!(Ios, ctype) == L::BasicIos_M_ctype);
 
 impl Ios {
+    pub(crate) fn width(&self) -> i64 {
+        self.width
+    }
     pub(crate) fn set_width(&mut self, width: i64) {
         self.width = width;
+    }
+    /// Replaces the format flags in `mask`.
+    pub(crate) fn set_flags(&mut self, mask: u32, value: u32) {
+        self.flags = (self.flags as u32 & !mask | value) as i32;
+    }
+    /// `fill(c)`.
+    pub(crate) fn set_fill(&mut self, c: u8) {
+        // SAFETY: the stream is constructed.
+        unsafe { basic_ios_set_fill((&raw mut *self).cast(), i32::from(c)) }; // Throws
+    }
+    /// `exceptions(mask)`: throws if the stream already has such a state.
+    pub(crate) fn set_exceptions(&mut self, mask: i32) {
+        self.exception = mask;
+        self.set_state(0);
+    }
+    /// `setstate(state)`.
+    pub(crate) fn set_state(&mut self, state: i32) {
+        // SAFETY: the stream is constructed.
+        unsafe { ios_clear((&raw mut *self).cast(), self.state | state) }; // Throws
+    }
+    /// `imbue(std::locale::classic())`.
+    pub(crate) fn imbue_classic(&mut self) {
+        let mut old = Locale(null_mut());
+        // SAFETY: the stream is constructed. `old` gets the locale that it had, which is
+        // then destroyed.
+        unsafe {
+            basic_ios_imbue((&raw mut old).cast(), (&raw mut *self).cast(), locale_classic()); // Throws
+            locale_d1((&raw mut old).cast());
+        }
     }
     /// `!stream`: whether an operation failed.
     pub(crate) fn fail(&self) -> bool {
@@ -94,6 +126,19 @@ impl Ios {
     }
     pub(crate) fn streambuf(&self) -> *mut Streambuf {
         self.streambuf
+    }
+}
+
+/// The `std::basic_ios` of any stream. It is a virtual base, so the vtable has its offset.
+///
+/// # Safety
+/// `stream` must be a constructed `std::ostream` or `std::istream`. Nothing may use its
+/// `ios` while the result is in use.
+pub(crate) unsafe fn ios_of<'a>(stream: *mut u8) -> &'a mut Ios {
+    // SAFETY: same contract. The offset is the third word before the address point.
+    unsafe {
+        let vptr = *stream.cast::<*const isize>();
+        &mut *stream.offset(*vptr.sub(3)).cast()
     }
 }
 
@@ -180,15 +225,8 @@ impl MemoryOutputStream {
 
     /// `imbue(std::locale::classic()); fill(fill);`
     pub(crate) fn imbue_classic(&mut self, fill: u8) {
-        let ios = (&raw mut self.ios).cast();
-        let mut old = Locale(null_mut());
-        // SAFETY: the stream is constructed. `old` gets the locale that it had, which is
-        // then destroyed.
-        unsafe {
-            basic_ios_imbue((&raw mut old).cast(), ios, locale_classic()); // Throws
-            locale_d1((&raw mut old).cast());
-            basic_ios_set_fill(ios, i32::from(fill)); // Throws
-        }
+        self.ios.imbue_classic(); // Throws
+        self.ios.set_fill(fill); // Throws
     }
 
     /// `set_buffer(begin, end)`: writes start at `begin`, and errors are cleared.

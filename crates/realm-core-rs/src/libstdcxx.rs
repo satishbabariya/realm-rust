@@ -43,6 +43,12 @@ impl StdString {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
+    /// The string's bytes, without the terminating NUL.
+    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `as_bytes`; `&mut self` makes the access unique.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
     /// The local buffer, which has room for 15 characters and the NUL.
     ///
     /// # Safety
