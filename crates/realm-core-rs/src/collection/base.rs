@@ -6,19 +6,23 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{Cell, UnsafeCell};
-use core::mem::offset_of;
+use core::mem::{offset_of, ManuallyDrop};
 use core::ptr::{addr_of_mut, null_mut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::layout as L;
+use crate::bplustree::TreeRef;
+use crate::bpt::{construct_tree, Bpt};
 use crate::collection_parent::collection_parent_d2;
+use crate::cxx::{operator_delete, operator_new};
 use crate::error_codes::code;
-use crate::obj::Obj;
+use crate::obj::backlinks::{remove_backlink, replace_backlink, set_backlink};
+use crate::obj::{get_target_table, CascadeState, Obj};
 use crate::replication::handle::Replication;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, Class};
-use crate::types::TableRef;
+use crate::types::{ObjLink, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -36,6 +40,7 @@ pub enum UpdateStatus {
 #[repr(u32)]
 #[derive(Clone, Copy)]
 pub(crate) enum CollectionType {
+    List = L::CollectionType_List,
     Set = L::CollectionType_Set,
 }
 
@@ -47,7 +52,7 @@ struct ParentVTable {
     update_content_version: unsafe extern "C-unwind" fn(*const u8),
     _slots: [*const u8; 2],
     update_if_needed: unsafe extern "C-unwind" fn(*const u8) -> UpdateStatus,
-    _get_object: *const u8,
+    get_object: unsafe extern "C-unwind" fn(*const u8) -> *const Obj,
     get_collection_ref: unsafe extern "C-unwind" fn(*const u8, u64, CollectionType) -> usize,
     _ref_slots: [*const u8; 2],
     parent_version: unsafe extern "C-unwind" fn(*const u8) -> u32,
@@ -56,6 +61,7 @@ const _: () = {
     assert!(offset_of!(ParentVTable, get_table) == L::CollectionParent_get_table_VSLOT);
     assert!(offset_of!(ParentVTable, update_content_version) == L::CollectionParent_update_content_version_VSLOT);
     assert!(offset_of!(ParentVTable, update_if_needed) == L::CollectionParent_update_if_needed_VSLOT);
+    assert!(offset_of!(ParentVTable, get_object) == L::CollectionParent_get_object_VSLOT);
     assert!(offset_of!(ParentVTable, get_collection_ref) == L::CollectionParent_get_collection_ref_VSLOT);
     assert!(offset_of!(ParentVTable, parent_version) == L::CollectionParent_parent_version_VSLOT);
 };
@@ -104,6 +110,12 @@ impl CollectionParent {
     fn table(&self) -> TableRef {
         // SAFETY: the slot has this signature.
         unsafe { (self.vtable().get_table)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_object()`
+    fn object(&self) -> *const Obj {
+        // SAFETY: the slot has this signature.
+        unsafe { (self.vtable().get_object)(self.as_ptr()) } // Throws
     }
 
     /// `get_collection_ref(index, type)`
@@ -253,6 +265,16 @@ impl CollectionBaseImpl {
         self.nullable
     }
 
+    pub(crate) fn col_key(&self) -> i64 {
+        self.col_key
+    }
+
+    /// `get_owner_key()`
+    pub(crate) fn owner_key(&self) -> i64 {
+        // SAFETY: the object is a plain value, and nothing changes it now.
+        unsafe { (*self.obj_mem.obj.get()).key }
+    }
+
     fn try_parent(&self) -> Option<&CollectionParent> {
         // SAFETY: the parent is null or alive.
         unsafe { self.parent.as_ref() }
@@ -318,6 +340,51 @@ impl CollectionBaseImpl {
         self.parent().update_content_version();
     }
 
+    /// `bump_both_versions()`: of the content and of the storage.
+    pub(crate) fn bump_both_versions(&self) {
+        self.content_counter().fetch_add(1, Ordering::AcqRel);
+        // SAFETY: the allocator is alive, as for the other counter.
+        let storage_counter: &AtomicU64 =
+            unsafe { &*self.allocator().add(L::Allocator_m_storage_versioning_counter).cast() };
+        storage_counter.fetch_add(1, Ordering::AcqRel);
+        self.parent().update_content_version();
+    }
+
+    /// `get_table_unchecked()`: the table of the owner.
+    pub(crate) fn table(&self) -> &Table {
+        let table = self.parent().table(); // Throws
+        // SAFETY: the table of the parent is alive as long as the collection is used.
+        unsafe { Table::from_ptr(table.table) }
+    }
+
+    /// `get_obj().get_target_table(col_key)`: the table that a column of links points to.
+    pub(crate) fn target_table(&self) -> TableRef {
+        // SAFETY: the object is valid.
+        unsafe { get_target_table(self.obj_mem.obj.get(), self.col_key) } // Throws
+    }
+
+    /// `set_backlink(col_key, link)`: from the target of the link to the owner.
+    pub(crate) fn set_backlink(&self, link: ObjLink) {
+        // SAFETY: the object of the parent is valid.
+        unsafe { set_backlink(self.parent().object().cast_mut(), self.col_key, link) } // Throws
+    }
+
+    /// `replace_backlink(col_key, old_link, new_link, state)`. If this is true, the objects in
+    /// `state` must be removed.
+    pub(crate) fn replace_backlink(&self, old_link: ObjLink, new_link: ObjLink, state: &mut CascadeState) -> bool {
+        let object = self.parent().object().cast_mut(); // Throws
+        // SAFETY: the object of the parent is valid.
+        unsafe { replace_backlink(object, self.col_key, old_link, new_link, state.ptr()) } // Throws
+    }
+
+    /// `remove_backlink(col_key, link, state)`. The result is that of
+    /// [`replace_backlink`](Self::replace_backlink).
+    pub(crate) fn remove_backlink(&self, link: ObjLink, state: &mut CascadeState) -> bool {
+        let object = self.parent().object().cast_mut(); // Throws
+        // SAFETY: the object of the parent is valid.
+        unsafe { remove_backlink(object, self.col_key, link, state.ptr()) } // Throws
+    }
+
     /// `get_replication()`
     pub(crate) fn replication(&self) -> Option<&Replication> {
         let table = self.parent().table(); // Throws
@@ -328,5 +395,26 @@ impl CollectionBaseImpl {
     /// `get_collection_ref()`
     pub(crate) fn collection_ref(&self, collection_type: CollectionType) -> usize {
         self.parent().collection_ref(self.index, collection_type) // Throws
+    }
+
+    /// `new BPlusTree<T>(get_alloc())` with this collection as its parent, for the collection to
+    /// own. The allocator is checked after the allocation.
+    pub(crate) fn new_tree<E: Bpt>(&self) -> *mut u8 {
+        struct Block(*mut u8, usize);
+        impl Drop for Block {
+            fn drop(&mut self) {
+                // SAFETY: the block is from `operator new`, and has this size.
+                unsafe { operator_delete(self.0, self.1) }
+            }
+        }
+        // SAFETY: the block has the size of the tree, which stays there.
+        unsafe {
+            let block = Block(operator_new(E::TREE_SIZE), E::TREE_SIZE); // Throws
+            let alloc = self.allocator(); // Throws
+            construct_tree::<E>(block.0, alloc);
+            let tree = ManuallyDrop::new(block).0;
+            TreeRef::from_ptr(tree).set_parent(self.array_parent(), 0);
+            tree
+        }
     }
 }

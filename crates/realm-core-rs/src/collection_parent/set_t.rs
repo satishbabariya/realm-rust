@@ -16,11 +16,11 @@ use super::elem::{BinE, Bool, Dec, LinkE, MixE, OptBoolE, OptF32E, OptF64E, OptI
 use super::elem::{OidE, StrE, TsE, UuidE, F32, F64, I64};
 use super::{new_sp_deleter, OptM, M};
 use crate::abi::layout as L;
-use crate::bpt::{construct_tree, Bpt, Tree};
+use crate::bpt::{Bpt, Tree};
 use crate::bplustree::TreeRef;
 use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
 use crate::collection::{do_init_from_parent, out_of_bounds};
-use crate::cxx::{operator_delete, operator_new};
+use crate::cxx::operator_delete;
 use crate::libstdcxx::CxxBox;
 use crate::lst::agg as lst_agg;
 use crate::set;
@@ -262,11 +262,7 @@ impl<E: SetElem> Set<E> {
     pub(crate) fn init_from_parent(&self, allow_create: bool) -> UpdateStatus {
         self.base.update_content_version();
         if self.tree.get().is_null() {
-            // SAFETY: the tree gets the allocator and the `ArrayParent` of this set, which owns it.
-            unsafe {
-                self.tree.set(new_tree::<E>(&self.base)); // Throws
-                TreeRef::from_ptr(self.tree.get()).set_parent(self.base.array_parent(), 0);
-            }
+            self.tree.set(self.base.new_tree::<E>()); // Throws
         }
         let r#ref = self.base.collection_ref(CollectionType::Set); // Throws
         // SAFETY: the ref is 0 or that of a tree of this type.
@@ -277,27 +273,6 @@ impl<E: SetElem> Set<E> {
     fn updated_tree(&self) -> Option<Tree<'_, E>> {
         // Throws
         (self.update_if_needed() != UpdateStatus::Detached).then(|| self.tree())
-    }
-}
-
-/// `new BPlusTree<T>(get_alloc())`. The allocator is checked after the allocation.
-///
-/// # Safety
-/// The collection must outlive the tree.
-unsafe fn new_tree<E: Bpt>(base: &CollectionBaseImpl) -> *mut u8 {
-    struct Block(*mut u8, usize);
-    impl Drop for Block {
-        fn drop(&mut self) {
-            // SAFETY: the block is from `operator new`, and has this size.
-            unsafe { operator_delete(self.0, self.1) }
-        }
-    }
-    // SAFETY: the block has the size of the tree, which stays there.
-    unsafe {
-        let block = Block(operator_new(E::TREE_SIZE), E::TREE_SIZE); // Throws
-        let alloc = base.allocator(); // Throws
-        construct_tree::<E>(block.0, alloc);
-        core::mem::ManuallyDrop::new(block).0
     }
 }
 

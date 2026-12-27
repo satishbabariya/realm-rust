@@ -39,7 +39,7 @@ fn set_out(out: &mut Option<&mut usize>, value: usize) {
 /// `tree` must be a valid `BPlusTree<T>`.
 unsafe fn bptree_min_max<E: Bpt>(tree: *mut u8, mut ret_ndx: Option<&mut usize>, max: bool) -> Option<Agg> {
     // SAFETY: same contract.
-    if unsafe { super::tree_size(tree) } == 0 {
+    if unsafe { Tree::<E>::from_ptr(tree) }.len() == 0 {
         set_out(&mut ret_ndx, usize::MAX);
         return None;
     }

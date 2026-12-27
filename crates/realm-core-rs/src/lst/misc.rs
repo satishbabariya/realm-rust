@@ -5,6 +5,8 @@
 //! Each mirrors list.o's copy instruction for instruction (see the oracle
 //! disassembly notes in JOURNAL unit 101).
 
+#![allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 use crate::collection_parent::{rd, vfn, wr};
 use crate::cxx::operator_delete;
@@ -14,8 +16,8 @@ const CT_DICTIONARY: u32 = L::CollectionType_Dictionary;
 const _: () = assert!(CT_DICTIONARY == 21);
 
 // The `CollectionBaseImpl<DictionaryBase>` layout is the `Lst<T>` one.
-use super::{ALLOC, CONTENT_VERSION, COL_KEY, COL_PARENT, INDEX, LAST_CONTENT_VERSION, OBJ, PARENT};
-const _: () = assert!(L::Dictionary_m_obj_mem == super::OCP && L::Dictionary_m_parent == PARENT);
+use super::raw::{ALLOC, CONTENT_VERSION, COL_KEY, COL_PARENT, INDEX, LAST_CONTENT_VERSION, OBJ, PARENT};
+const _: () = assert!(L::Dictionary_m_obj_mem == super::raw::OCP && L::Dictionary_m_parent == PARENT);
 const _: () = assert!(L::Dictionary_m_col_parent == COL_PARENT && L::Dictionary_m_index == INDEX);
 const _: () = assert!(L::Dictionary_m_alloc == ALLOC && L::Dictionary_m_last_content_version == LAST_CONTENT_VERSION);
 
@@ -77,8 +79,8 @@ pub(crate) unsafe fn cbi_is_attached(this: *mut u8, ct: u32) -> bool {
         let f: unsafe extern "C-unwind" fn(*mut u8) -> i32 =
             core::mem::transmute(vfn(p, L::CollectionParent_update_if_needed_VSLOT));
         let s = f(p);
-        if s == super::UPDATED || s == super::NO_CHANGE {
-            if s == super::UPDATED {
+        if s == super::raw::UPDATED || s == super::raw::NO_CHANGE {
+            if s == super::raw::UPDATED {
                 // Make sure to update next time around
                 wr::<u64>(this, CONTENT_VERSION, 0);
             }
@@ -181,7 +183,7 @@ unsafe fn copy_obj(this: *mut u8, obj: *const u8) {
 #[export_name = "_ZN5realm18CollectionBaseImplINS_14DictionaryBaseEE9set_ownerERKNS_3ObjENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn dict_set_owner_obj(this: *mut u8, obj: *const u8, ck: i64) {
     copy_obj(this, obj);
-    wr(this, PARENT, this.add(super::OCP));
+    wr(this, PARENT, this.add(super::raw::OCP));
     wr(this, INDEX, dict::obj_build_index(obj.cast(), ck));
     if rd::<u64>(obj, 0) != 0 || rd::<u64>(obj, 8) != 0 {
         wr(this, ALLOC, dict::obj_get_alloc(obj.cast()));
@@ -269,7 +271,7 @@ pub extern "C" fn dp_parent_version(_this: *const u8) -> u32 {
 }
 #[export_name = "_ZNK5realm11DummyParent16update_if_neededEv"]
 pub extern "C" fn dp_update_if_needed(_this: *const u8) -> i32 {
-    super::UPDATED
+    super::raw::UPDATED
 }
 #[export_name = "_ZNK5realm11DummyParent18get_collection_refENS_11StableIndexENS_14CollectionTypeE"]
 pub unsafe extern "C" fn dp_get_collection_ref(this: *const u8, _i: u64, _ct: u32) -> usize {

@@ -16,7 +16,7 @@ use crate::collection_parent::elem::StrE;
 use crate::cxx::{CxxObj, PendingException};
 use crate::exceptions::{self, IllegalOperation};
 use crate::libstdcxx::{LocalVec, StdString, StdVec};
-use crate::lst;
+use crate::lst::Lst;
 use crate::rb_tree::{StringSet, TreeGuard};
 use crate::tokenizer::{tokenizer_get_all_tokens, tokenizer_get_search_tokens, SearchTokens, Tokenizer, TokenizerPtr};
 
@@ -157,7 +157,7 @@ pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
         } else if column.full_word {
             // This is a list (of strings)
             let mut list = LocalList::new();
-            erase_list(this, key, column.list(key, &mut list).ptr()); // Throws
+            erase_list(this, key, column.list(key, &mut list)); // Throws
         } else {
             let value = column.value(key); // Throws
             erase_string(this, key, string_data(value.index_data(&mut buffer))); // Throws
@@ -168,17 +168,16 @@ pub unsafe extern "C-unwind" fn erase(this: *mut StringIndex, key: i64) {
 /// `void StringIndex::erase_list(ObjKey, const Lst<String>&)`
 ///
 /// # Safety
-/// As for [`erase`]. `list` must be a constructed list, whose strings do not change here.
+/// As for [`erase`]. The index must have the strings of the list.
 #[export_name = "_ZN5realm11StringIndex10erase_listENS_6ObjKeyERKNS_3LstINS_10StringDataEEE"]
-pub unsafe extern "C-unwind" fn erase_list(this: *mut StringIndex, key: i64, list: *const u8) {
-    let list = list.cast_mut();
+pub unsafe extern "C-unwind" fn erase_list(this: *mut StringIndex, key: i64, list: &Lst<StrE>) {
     let mut strings = LocalVec::<Option<&[u8]>>::new();
     // SAFETY: same contract.
     unsafe {
-        strings.0.reserve(lst::size::<StrE>(list)); // Throws
+        strings.0.reserve(list.len()); // Throws
         let mut ndx = 0;
-        while ndx < lst::size::<StrE>(list) {
-            strings.push(lst::get::<StrE>(list, ndx).as_bytes()); // Throws
+        while ndx < list.len() {
+            strings.push(list.get(ndx).as_bytes()); // Throws
             ndx += 1;
         }
 

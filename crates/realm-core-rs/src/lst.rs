@@ -1,386 +1,206 @@
-//! Port of `realm/list.cpp` and the `Lst<T>` header templates (list.hpp):
-//! `Lst<T>` for the nineteen element types, `Lst<Mixed>`, the `LnkLst`
-//! members list.cpp defines, and the `CollectionBaseImpl<LstBase>` members
-//! the hybrid link needs from list.o.
+//! Port of `realm/list.cpp` and of the `Lst<T>` templates in list.hpp, for every element type
+//! except `Mixed` (lst/mixed.rs). `LnkLst` is in lst/links.rs.
 //!
-//! Every member follows the header template's calls one for one: `size()`
-//! and `do_get()` go through `update_if_needed()` (devirtualised, as in the
-//! oracle: `Lst<T>` is `final`), the tree is changed through the B+-tree
-//! members of `bpt.rs`, and replication sees the same calls in the same
-//! order. Format-relevant paths:
-//! - `init_from_parent` allocates the accessor (`new BPlusTree<T>`) before it
-//!   asks the parent for the ref, and `ensure_created` passes
-//!   `allow_create = true`, so the first insert into an empty list allocates
-//!   the leaf (`CollectionBase::do_init_from_parent`).
-//! - `move(from, to)` inserts a default value at the shifted `to`, swaps,
-//!   then erases `from`: the leaf grows by one element before it shrinks.
+//! Every member follows the header template's calls one for one: `size()` and `do_get()` go
+//! through `update_if_needed()`, the tree is changed through the members of `bpt.rs`, and
+//! replication sees the same calls in the same order. What the file format depends on:
+//! - `init_from_parent` allocates the tree (`new BPlusTree<T>`) before it asks the parent for the
+//!   ref. `ensure_created` allows it to create the tree, so the first insert into an empty list
+//!   allocates the leaf.
+//! - `move(from, to)` inserts a default value at the shifted `to`, swaps, then erases `from`: the
+//!   leaf grows by one element before it shrinks.
 //! - `resize` inserts defaults one at a time, then removes from the back.
-//! - `Lst<StringData>` keeps the column's string index in step; the
-//!   `ObjKey` / `ObjLink` / `Mixed` lists keep backlinks (list/links.rs).
+//! - A list of strings keeps the string index of the column in step, and lists of links keep
+//!   backlinks (lst/specialized.rs).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::Cell;
+use core::ffi::{c_char, CStr};
+use core::marker::PhantomData;
+use core::mem::{offset_of, MaybeUninit};
+use core::ptr::{addr_of_mut, null_mut};
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
-use crate::bpt::{construct_tree, Bpt, Tree};
+use crate::bpt::{export, Bpt, Tree};
+use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
+use crate::collection::{collection_d2, do_init_from_parent, out_of_bounds};
 use crate::collection_parent::elem::{self as el, Elem};
-use crate::collection_parent::{rd, vfn, wr, OptM, M};
-use crate::cxx::{operator_delete, operator_new};
-use crate::dictionary as dict;
-use core::mem::MaybeUninit;
+use crate::collection_parent::set_t::OptBoolArg;
+use crate::collection_parent::{OptM, Owner, SpDeleter, M};
+use crate::cxx::{operator_delete, PendingException};
+use crate::dictionary::json::call_with_mixed;
+use crate::error_codes::code;
+use crate::libstdcxx::{CxxBox, StdVec};
+use crate::obj::Obj;
+use crate::replication::handle::Replication;
+use crate::throw::{throw, throw_format_in, Class};
+use crate::to_json::mixed_to_json;
+use crate::to_string::{OStream, Ostream};
+use crate::types::{data_type, FunctionRef, StringData};
 
 pub(crate) mod agg;
 pub(crate) mod key;
 pub(crate) mod links;
-pub(crate) mod mixed;
 pub(crate) mod misc;
+pub(crate) mod mixed;
+mod raw;
 mod rtti;
+mod specialized;
 
 pub(crate) use key::KeyE;
-use crate::collection::collection_d2;
-use crate::collection::base::CollectionBaseImpl;
-use crate::collection::{do_init_from_parent, out_of_bounds};
 
-// ---------------------------------------------------------------------------
-// Layout. `CollectionBaseImpl<LstBase>` is laid out like the Dictionary's
-// base (dictionary.rs), then `Lst<T>` adds `m_tree`; `Lst<Mixed>` puts its
-// `CollectionParent` base first.
+/// Where the vtable of a list has the address points of the class and its `ArrayParent`.
+const VPTR: usize = 0x10;
+const ARRAY_PARENT_VPTR: usize = 0x190;
 
-pub(crate) const SIZE: usize = L::LstString_SIZE;
-pub(crate) const AP: usize = 0x08;
-pub(crate) const OCP: usize = 0x10;
-pub(crate) const OBJ: usize = 0x30;
-pub(crate) const COL_PARENT: usize = 0x70;
-pub(crate) const INDEX: usize = 0x80;
-pub(crate) const COL_KEY: usize = 0x88;
-pub(crate) const CONTENT_VERSION: usize = 0x90;
-pub(crate) const LAST_CONTENT_VERSION: usize = 0x98;
-pub(crate) const PARENT_VERSION: usize = 0xa0;
-pub(crate) const NULLABLE: usize = 0xa4;
-pub(crate) const PARENT: usize = 0xa8;
-pub(crate) const ALLOC: usize = 0xb0;
-pub(crate) const TREE: usize = L::LstObjKey_m_tree;
-const _: () = assert!(SIZE == 0xc0 && TREE == 0xb8 && L::LstDouble_SIZE == SIZE);
-const _: () = assert!(L::LnkLst_m_list == 0x28 && L::LnkLst_SIZE == 0x28 + SIZE);
-const _: () = assert!(L::ObjCollectionParent_OBJ_BASE == OBJ - OCP);
-/// The vtable offsets of the `LstBase` and `ArrayParent` address points.
-pub(crate) const VT_MAIN: usize = 0x10;
-pub(crate) const VT_AP: usize = 0x190;
+const COL_ATTR_NULLABLE: i64 = 1 << 26;
+const COL_ATTR_LIST: i64 = 1 << 27;
+const COL_NULL: i64 = L::ColKey_null_value;
 
-pub(crate) const DETACHED: i32 = L::UpdateStatus_Detached;
-pub(crate) const UPDATED: i32 = L::UpdateStatus_Updated;
-pub(crate) const NO_CHANGE: i32 = 2;
-const _: () = assert!(DETACHED == 0 && UPDATED == 1);
-
-pub(crate) const NPOS: usize = usize::MAX;
-pub(crate) const COLLECTION_TYPE_LIST: u32 = L::CollectionType_List;
-
-const TREE_D0_VSLOT: usize = 8;
-const NODE_SET_PARENT_VSLOT: usize = 0x30;
-
-// `Replication` vtable slots (replication.rs builds the table).
-pub(crate) const REPL_LIST_SET: usize = 0x58;
-pub(crate) const REPL_LIST_INSERT: usize = 0x60;
-pub(crate) const REPL_LIST_MOVE: usize = 0x68;
-pub(crate) const REPL_LIST_ERASE: usize = 0x70;
-pub(crate) const REPL_LIST_CLEAR: usize = 0x78;
-
-// Column key bits.
-pub(crate) const ATTR_NULLABLE: i64 = 1 << 26;
-pub(crate) const ATTR_LIST: i64 = 1 << 27;
-pub(crate) const ATTR_SET: i64 = 1 << 29;
-pub(crate) const COL_NULL: i64 = L::ColKey_null_value;
-#[inline]
-pub(crate) fn col_type(col: i64) -> i64 {
-    (col >> 16) & 0x3f
+fn col_type(col: i64) -> i32 {
+    ((col >> 16) & 0x3f) as i32
 }
-pub(crate) const CT_MIXED: i64 = 6;
-pub(crate) const CT_LINK: i64 = 12;
 
 extern "C" {
     #[link_name = "_ZTVN5realm18CollectionBaseImplINS_7LstBaseEEE"]
     static CBI_LST_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm19ObjCollectionParentE"]
-    pub(crate) static OCP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm14CollectionBaseE"]
     static COLLECTION_BASE_VTABLE: [*const u8; 0];
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-    fn get_property_name(this: *const u8) -> el::Str;
-    #[link_name = "_ZN5realm4util6formatIJNS_10StringDataEEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcDpOT_"]
-    fn util_format_sd(out: *mut u8, fmt: *const u8, arg: *mut el::Str) -> *mut u8;
-}
-
-#[inline]
-pub(crate) unsafe fn vt_at(table: *const [*const u8; 0], off: usize) -> *const u8 {
-    table.cast::<u8>().add(off)
-}
-
 // ---------------------------------------------------------------------------
-// The element types
+// LstBase
 
-/// How `do_set` / `do_insert` / `do_remove` / `do_clear` are specialised.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Special {
-    Plain,
-    /// `Lst<StringData>`: the string index is kept in step.
-    String,
-    /// `Lst<ObjLink>`: backlinks.
-    Link,
-    /// `Lst<ObjKey>`: backlinks, unresolved links, embedded targets.
-    Key,
+/// A C++ `CollectionBaseImpl<LstBase>`: what all lists start with. A reference to one is a
+/// promise that the list is constructed, and that its owner is alive if it has one.
+#[repr(C)]
+pub(crate) struct ListBase {
+    vptr: Cell<*const u8>,
+    base: CollectionBaseImpl,
 }
 
-/// `Lst<T>` for one element type (everything but `Mixed`).
-pub(crate) trait LstE: Bpt {
-    /// `ColumnTypeTraits<T>::id`
-    const DATA_TYPE: i32;
-    /// `check_column_type<T>`: the column type, and for the `Int` lists
-    /// whether the column must be nullable.
-    const COL_TYPE: i64;
-    const INT_NULLABLE: Option<bool> = None;
-    const SPECIAL: Special = Special::Plain;
-    /// `vtable for Lst<T>`
-    fn vt() -> *const u8;
-    /// `vtable for _Sp_counted_deleter<Lst<T>*, default_delete<Lst<T>>, ...>`
-    fn sp_vt() -> *const u8;
-}
+impl ListBase {
+    /// # Safety
+    /// `this` must point to a list as described above, during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
 
-/// Binds the two vtables of one `Lst<T>` (defined in rtti.s).
-macro_rules! lst_vt {
-    ($e:ty, $vt:literal, $sp:literal) => {
-        impl $crate::lst::LstVt for $e {
-            fn vt() -> *const u8 {
-                extern "C" {
-                    #[link_name = $vt]
-                    static VT: [*const u8; 0];
+    fn as_ptr(&self) -> *mut u8 {
+        core::ptr::from_ref(self).cast_mut().cast()
+    }
+
+    /// Makes the list one of the class with this vtable.
+    ///
+    /// # Safety
+    /// `vtable` must be that of a list class.
+    unsafe fn set_vtable(&self, vtable: *const u8) {
+        // SAFETY: the vtable has these address points.
+        unsafe {
+            self.vptr.set(vtable.add(VPTR));
+            self.base.set_vptr(vtable.add(ARRAY_PARENT_VPTR));
+        }
+    }
+
+    /// The virtual `size()`
+    fn virtual_len(&self) -> usize {
+        type Size = unsafe extern "C-unwind" fn(*const u8) -> usize;
+        // SAFETY: the slot has this signature.
+        unsafe { vtable_fn::<Size>(self.as_ptr(), L::CollectionBase_size_VSLOT)(self.as_ptr()) } // Throws
+    }
+
+    /// The virtual `get_any(ndx)`
+    fn virtual_get_any(&self, ndx: usize) -> M {
+        type GetAny = unsafe extern "C-unwind" fn(*const u8, usize) -> M;
+        // SAFETY: the slot has this signature. A `Mixed` is returned in memory.
+        unsafe { vtable_fn::<GetAny>(self.as_ptr(), L::CollectionBase_get_any_VSLOT)(self.as_ptr(), ndx) } // Throws
+    }
+
+    /// `validate_index(msg, ndx, size)`
+    fn validate_index(&self, msg: &CStr, ndx: usize, size: usize) {
+        if ndx >= size {
+            // SAFETY: this is a collection.
+            unsafe { out_of_bounds(self.as_ptr(), msg.as_ptr().cast(), ndx, size) }
+        }
+    }
+
+    /// `throw InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
+    #[cold]
+    fn throw_not_nullable(&self) -> ! {
+        extern "C-unwind" {
+            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
+            fn get_property_name(this: *const u8) -> StringData;
+        }
+        // The exception is allocated before the message is built.
+        let pending = PendingException::new(L::Exception_SIZE);
+        // SAFETY: this is a collection. The name is that of a column, which stays there.
+        let name = unsafe { crate::obj::set::string_printable(get_property_name(self.as_ptr())) }; // Throws
+        throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
+    }
+
+    /// `swap_repl(repl, ndx1, ndx2)`: a swap as one or two moves.
+    pub(crate) fn swap_repl(&self, replication: &Replication, ndx1: usize, ndx2: usize) {
+        let (low, high) = (ndx1.min(ndx2), ndx1.max(ndx2));
+        replication.list_move(self, high, low); // Throws
+        if low + 1 != high {
+            replication.list_move(self, low + 1, high); // Throws
+        }
+    }
+
+    /// `to_json(out, mode, fn)`. `print_link` writes the links.
+    ///
+    /// # Safety
+    /// `print_link` must be a function that takes a `const Mixed&`.
+    unsafe fn to_json(&self, out: &mut OStream, mode: i32, print_link: FunctionRef) {
+        // The size comes first: the tree can be allocated before the stream grows.
+        let len = self.virtual_len(); // Throws
+        out.write(b"["); // Throws
+        for ndx in 0..len {
+            if ndx > 0 {
+                out.write(b","); // Throws
+            }
+            let value = self.virtual_get_any(ndx); // Throws
+            // SAFETY: same contract. The data of the value is in the list.
+            unsafe {
+                if value.is_type(data_type::LINK) || value.is_type(data_type::TYPED_LINK) {
+                    call_with_mixed(print_link, &value); // Throws
+                } else {
+                    mixed_to_json(&value, out.as_mut_ptr(), mode);
                 }
-                (&raw const VT).cast()
-            }
-            fn sp_vt() -> *const u8 {
-                extern "C" {
-                    #[link_name = $sp]
-                    static SPVT: [*const u8; 0];
-                }
-                (&raw const SPVT).cast()
             }
         }
-    };
-}
-
-/// The vtables, bound by the generated table.
-pub(crate) trait LstVt {
-    fn vt() -> *const u8;
-    fn sp_vt() -> *const u8;
-}
-
-macro_rules! lst_e {
-    ($e:ty, $dt:expr, $ct:expr, $int:expr, $sp:expr) => {
-        impl LstE for $e {
-            const DATA_TYPE: i32 = $dt;
-            const COL_TYPE: i64 = $ct;
-            const INT_NULLABLE: Option<bool> = $int;
-            const SPECIAL: Special = $sp;
-            fn vt() -> *const u8 {
-                <$e as LstVt>::vt()
-            }
-            fn sp_vt() -> *const u8 {
-                <$e as LstVt>::sp_vt()
-            }
-        }
-    };
-}
-lst_e!(el::I64, L::DataType_Int, 0, Some(false), Special::Plain);
-lst_e!(el::OptI64E, L::DataType_Int, 0, Some(true), Special::Plain);
-lst_e!(el::Bool, L::DataType_Bool, 1, None, Special::Plain);
-lst_e!(el::OptBoolE, L::DataType_Bool, 1, None, Special::Plain);
-lst_e!(el::StrE, L::DataType_String, 2, None, Special::String);
-lst_e!(el::BinE, L::DataType_Binary, 4, None, Special::Plain);
-lst_e!(el::TsE, L::DataType_Timestamp, 8, None, Special::Plain);
-lst_e!(el::F32, L::DataType_Float, 9, None, Special::Plain);
-lst_e!(el::OptF32E, L::DataType_Float, 9, None, Special::Plain);
-lst_e!(el::F64, L::DataType_Double, 10, None, Special::Plain);
-lst_e!(el::OptF64E, L::DataType_Double, 10, None, Special::Plain);
-lst_e!(el::Dec, L::DataType_Decimal, 11, None, Special::Plain);
-lst_e!(el::OidE, L::DataType_ObjectId, 15, None, Special::Plain);
-lst_e!(el::OptOidE, L::DataType_ObjectId, 15, None, Special::Plain);
-lst_e!(el::UuidE, L::DataType_UUID, 17, None, Special::Plain);
-lst_e!(el::OptUuidE, L::DataType_UUID, 17, None, Special::Plain);
-lst_e!(el::LinkE, L::DataType_TypedLink, 16, None, Special::Link);
-lst_e!(KeyE, L::DataType_Link, CT_LINK, None, Special::Key);
-
-// ---------------------------------------------------------------------------
-// Small helpers
-
-#[inline]
-pub(crate) unsafe fn tree(this: *const u8) -> *mut u8 {
-    rd(this, TREE)
-}
-#[inline]
-pub(crate) unsafe fn tree_size(t: *const u8) -> usize {
-    rd(t, L::BPlusTreeBase_m_size)
-}
-#[inline]
-unsafe fn tree_root(t: *const u8) -> usize {
-    rd(t, L::BPlusTreeBase_m_root)
-}
-/// `delete tree` (virtual deleting destructor).
-pub(crate) unsafe fn tree_delete(t: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(t, TREE_D0_VSLOT));
-    f(t)
-}
-/// `m_tree.reset(p)` for the tree pointer at `off`.
-pub(crate) unsafe fn tree_reset_at(this: *mut u8, off: usize, p: *mut u8) {
-    let old: *mut u8 = rd(this, off);
-    wr(this, off, p);
-    if !old.is_null() {
-        tree_delete(old);
-    }
-}
-#[inline]
-pub(crate) unsafe fn nullable(this: *const u8) -> bool {
-    rd::<u8>(this, NULLABLE) != 0
-}
-#[inline]
-pub(crate) unsafe fn col_key(this: *const u8) -> i64 {
-    rd(this, COL_KEY)
-}
-
-/// `CollectionBase::validate_index(msg, ndx, size)` (inline).
-#[inline]
-pub(crate) unsafe fn validate_index(this: *const u8, msg: &'static [u8], ndx: usize, size: usize) {
-    if ndx >= size {
-        out_of_bounds(this, msg.as_ptr(), ndx, size);
+        out.write(b"]"); // Throws
     }
 }
 
-/// `m_tree->set_parent(this, 0)` on a fresh tree.
-pub(crate) unsafe fn tree_set_parent(t: *mut u8, parent: *mut u8) {
-    wr::<*mut u8>(t, L::BPlusTreeBase_m_parent, parent);
-    wr::<usize>(t, L::BPlusTreeBase_m_ndx_in_parent, 0);
-    let root: *mut u8 = rd(t, L::BPlusTreeBase_m_root);
-    if !root.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) = core::mem::transmute(vfn(root, NODE_SET_PARENT_VSLOT));
-        f(root, parent, 0);
+export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE17get_update_statusEv", fn(this: &ListBase) -> UpdateStatus {
+    this.base.update_status() // Throws
+});
+export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE13should_updateEv", fn(this: &ListBase) -> bool {
+    this.base.should_update() // Throws
+});
+export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE15get_replicationEv", fn(this: &ListBase) -> Option<&Replication> {
+    this.base.replication() // Throws
+});
+export!("_ZNK5realm18CollectionBaseImplINS_7LstBaseEE19get_table_uncheckedEv", fn(this: &ListBase) -> *mut u8 {
+    this.base.table().as_ptr() // Throws
+});
+export!("_ZN5realm18CollectionBaseImplINS_7LstBaseEE20bump_content_versionEv", fn(this: &ListBase) {
+    this.base.bump_content_version(); // Throws
+});
+export!("_ZN5realm18CollectionBaseImplINS_7LstBaseEE18bump_both_versionsEv", fn(this: &ListBase) {
+    this.base.bump_both_versions(); // Throws
+});
+export!("_ZNK5realm7LstBase9swap_replEPNS_11ReplicationEmm",
+    fn(this: &ListBase, replication: &Replication, ndx1: usize, ndx2: usize) {
+        this.swap_repl(replication, ndx1, ndx2); // Throws
     }
-}
-
-/// `Base::get_collection_ref()`
-pub(crate) unsafe fn get_collection_ref(this: *const u8) -> usize {
-    let p: *mut u8 = rd(this, PARENT);
-    let f: unsafe extern "C-unwind" fn(*const u8, u64, u32) -> usize =
-        core::mem::transmute(vfn(p, L::CollectionParent_get_collection_ref_VSLOT));
-    f(p, rd(this, INDEX), COLLECTION_TYPE_LIST)
-}
-
-/// `Replication` virtuals for lists.
-pub(crate) unsafe fn repl_set(repl: *mut u8, this: *const u8, ndx: usize, v: M) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, M) = core::mem::transmute(vfn(repl, REPL_LIST_SET));
-    f(repl, this, ndx, v)
-}
-pub(crate) unsafe fn repl_insert(repl: *mut u8, this: *const u8, ndx: usize, v: M, prior: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, M, usize) =
-        core::mem::transmute(vfn(repl, REPL_LIST_INSERT));
-    f(repl, this, ndx, v, prior)
-}
-pub(crate) unsafe fn repl_move(repl: *mut u8, this: *const u8, from: usize, to: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, usize) = core::mem::transmute(vfn(repl, REPL_LIST_MOVE));
-    f(repl, this, from, to)
-}
-pub(crate) unsafe fn repl_erase(repl: *mut u8, this: *const u8, ndx: usize) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize) = core::mem::transmute(vfn(repl, REPL_LIST_ERASE));
-    f(repl, this, ndx)
-}
-pub(crate) unsafe fn repl_clear(repl: *mut u8, this: *const u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) = core::mem::transmute(vfn(repl, REPL_LIST_CLEAR));
-    f(repl, this)
-}
-
-/// `throw InvalidArgument(ErrorCodes::PropertyNotNullable,
-/// util::format("List: %1", CollectionBase::get_property_name()))`: the
-/// exception is allocated before the message is built.
-#[cold]
-pub(crate) unsafe fn throw_not_nullable(this: *const u8) -> ! {
-    use crate::exceptions as E;
-    let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-    let mut name = get_property_name(this);
-    let mut s = [0u64; 4];
-    util_format_sd(s.as_mut_ptr().cast(), b"List: %1\0".as_ptr(), &mut name);
-    struct Dispose(*mut u8);
-    impl Drop for Dispose {
-        fn drop(&mut self) {
-            unsafe { crate::unicode::std_string_dispose(self.0) }
-        }
-    }
-    let msg = Dispose(s.as_mut_ptr().cast());
-    let data: *const u8 = rd(msg.0, 0);
-    let len: usize = rd(msg.0, 8);
-    E::invalid_argument_c1(pe.ptr(), crate::error_codes::code::PropertyNotNullable, len, data);
-    *(pe.ptr() as *mut *const u8) = (E::InvalidArgument::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    drop(msg);
-    unsafe extern "C" fn d1(p: *mut u8) {
-        E::InvalidArgument::d1(p)
-    }
-    pe.throw(E::InvalidArgument::TI.as_ptr().cast(), d1)
-}
-
-// ---------------------------------------------------------------------------
-// CollectionBaseImpl<LstBase>
-
-/// `UpdateStatus CollectionBaseImpl<LstBase>::get_update_status() const`
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE17get_update_statusEv"]
-pub unsafe extern "C-unwind" fn cbi_get_update_status(this: *mut u8) -> i32 {
-    dict::get_update_status(this)
-}
-
-/// `bool CollectionBaseImpl<LstBase>::should_update() const`
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE13should_updateEv"]
-pub unsafe extern "C-unwind" fn cbi_should_update(this: *mut u8) -> bool {
-    dict::parent(this);
-    let st = dict::get_update_status(this);
-    if st == DETACHED {
-        dict::throw_stale(b"Parent no longer exists");
-    }
-    st == UPDATED
-}
-
-/// `Replication* CollectionBaseImpl<LstBase>::get_replication() const`
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE15get_replicationEv"]
-pub unsafe extern "C-unwind" fn cbi_get_replication(this: *const u8) -> *mut u8 {
-    dict::get_replication(this)
-}
-
-/// `Table* CollectionBaseImpl<LstBase>::get_table_unchecked() const`
-#[export_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE19get_table_uncheckedEv"]
-pub unsafe extern "C-unwind" fn cbi_get_table_unchecked(this: *const u8) -> *mut u8 {
-    dict::get_table_unchecked(this)
-}
-
-/// `void CollectionBaseImpl<LstBase>::bump_content_version()`
-#[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE20bump_content_versionEv"]
-pub unsafe extern "C-unwind" fn cbi_bump_content_version(this: *mut u8) {
-    dict::bump_content_version(this)
-}
-
-/// `void CollectionBaseImpl<LstBase>::bump_both_versions()`
-#[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEE18bump_both_versionsEv"]
-pub unsafe extern "C-unwind" fn cbi_bump_both_versions(this: *mut u8) {
-    use core::sync::atomic::{AtomicU64, Ordering};
-    let a: *mut u8 = rd(this, ALLOC);
-    (*(a.add(L::Allocator_m_content_versioning_counter) as *const AtomicU64)).fetch_add(1, Ordering::AcqRel);
-    let a: *mut u8 = rd(this, ALLOC);
-    (*(a.add(L::Allocator_m_storage_versioning_counter) as *const AtomicU64)).fetch_add(1, Ordering::AcqRel);
-    dict::cp_update_content_version(rd(this, PARENT));
-}
-
-/// The [`CollectionBaseImpl`] of a list, which comes after the vptr.
-///
-/// # Safety
-/// `this` must be a constructed list, and stay alive during `'a`.
-unsafe fn base<'a>(this: *const u8) -> &'a CollectionBaseImpl {
-    // SAFETY: same contract.
-    unsafe { &*this.add(AP).cast() }
-}
+);
 
 /// `CollectionBaseImpl<LstBase>::CollectionBaseImpl(const CollectionBaseImpl&)`
 ///
@@ -388,11 +208,13 @@ unsafe fn base<'a>(this: *const u8) -> &'a CollectionBaseImpl {
 /// `this` must be writable, and `other` a constructed list.
 #[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEEC2ERKS2_"]
 pub unsafe extern "C-unwind" fn cbi_copy_c2(this: *mut u8, other: *const u8) {
+    let this = this.cast::<ListBase>();
     // SAFETY: same contract. The vtable has these address points.
     unsafe {
-        wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
-        let vptr = vt_at(&raw const CBI_LST_VTABLE, VT_AP);
-        CollectionBaseImpl::copy_construct(this.add(AP).cast(), base(other), vptr);
+        let vtable = (&raw const CBI_LST_VTABLE).cast::<u8>();
+        addr_of_mut!((*this).vptr).write(Cell::new(vtable.add(VPTR)));
+        let base = addr_of_mut!((*this).base);
+        CollectionBaseImpl::copy_construct(base, &ListBase::from_ptr(other).base, vtable.add(ARRAY_PARENT_VPTR));
     }
 }
 
@@ -402,597 +224,597 @@ pub unsafe extern "C-unwind" fn cbi_copy_c2(this: *mut u8, other: *const u8) {
 /// `this` must be a constructed list that is not used again.
 #[export_name = "_ZN5realm18CollectionBaseImplINS_7LstBaseEED2Ev"]
 pub unsafe extern "C-unwind" fn cbi_d2(this: *mut u8) {
+    let list = this.cast::<ListBase>();
     // SAFETY: same contract. Each vptr is that of the class whose destructor runs.
     unsafe {
-        wr(this, 0, vt_at(&raw const CBI_LST_VTABLE, VT_MAIN));
-        base(this).set_vptr(vt_at(&raw const CBI_LST_VTABLE, VT_AP));
-        CollectionBaseImpl::destroy(this.add(AP).cast());
-        wr(this, 0, vt_at(&raw const COLLECTION_BASE_VTABLE, 0x10));
+        (*list).set_vtable((&raw const CBI_LST_VTABLE).cast());
+        CollectionBaseImpl::destroy(addr_of_mut!((*list).base));
+        (*list).vptr.set((&raw const COLLECTION_BASE_VTABLE).cast::<u8>().add(VPTR));
         collection_d2(this);
     }
 }
 
 /// `void CollectionBaseImpl<LstBase>::to_json(std::ostream&, JSONOutputMode,
 /// util::FunctionRef<void(const Mixed&)>) const`
+///
+/// # Safety
+/// `this` must be a constructed list, `out` a stream that nothing else uses, and `print_link` such
+/// a function.
 #[export_name = "_ZNK5realm18CollectionBaseImplINS_7LstBaseEE7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-pub unsafe extern "C-unwind" fn cbi_to_json(
-    this: *const u8,
-    out: *mut crate::to_string::Ostream,
-    mode: i32,
-    fn_: crate::set::FunctionRef,
-) {
-    use crate::to_string::ostream_insert;
-    let put = |s: &[u8]| {
-        ostream_insert(out, s.as_ptr(), s.len() as isize);
+pub unsafe extern "C-unwind" fn cbi_to_json(this: *const u8, out: *mut Ostream, mode: i32, print_link: FunctionRef) {
+    // SAFETY: same contract.
+    unsafe { ListBase::from_ptr(this).to_json(OStream::from_raw(out), mode, print_link) } // Throws
+}
+
+// ---------------------------------------------------------------------------
+// The element types
+
+/// The vtable of a `Lst<T>`, and that of the control block of its `shared_ptr` (in rtti.s).
+pub(crate) trait LstVt {
+    fn vt() -> *const u8;
+    fn sp_vt() -> *const u8;
+}
+
+/// Binds the two vtables of one `Lst<T>`.
+macro_rules! lst_vt {
+    ($E:ident, $vt:literal, $sp:literal) => {
+        impl LstVt for $E {
+            fn vt() -> *const u8 {
+                extern "C" {
+                    #[link_name = $vt]
+                    static VTABLE: [*const u8; 0];
+                }
+                (&raw const VTABLE).cast()
+            }
+            fn sp_vt() -> *const u8 {
+                extern "C" {
+                    #[link_name = $sp]
+                    static VTABLE: [*const u8; 0];
+                }
+                (&raw const VTABLE).cast()
+            }
+        }
     };
-    let sz = crate::set::v_size(this);
-    put(b"[");
-    for i in 0..sz {
-        if i > 0 {
-            put(b",");
-        }
-        let val = crate::set::v_get_any(this, i);
-        if val.is_type(L::DataType_Link) || val.is_type(L::DataType_TypedLink) {
-            let call: unsafe extern "C-unwind" fn(*mut u8, *const crate::set::Mixed) = core::mem::transmute(fn_.call);
-            call(fn_.obj, &val);
-        } else {
-            crate::set::mixed_to_json((&raw const val).cast(), out, mode);
-        }
-    }
-    put(b"]");
 }
 
-/// `void LstBase::swap_repl(Replication* repl, size_t ndx1, size_t ndx2) const`
-#[export_name = "_ZNK5realm7LstBase9swap_replEPNS_11ReplicationEmm"]
-pub unsafe extern "C-unwind" fn swap_repl(this: *const u8, repl: *mut u8, mut ndx1: usize, mut ndx2: usize) {
-    if ndx2 < ndx1 {
-        core::mem::swap(&mut ndx1, &mut ndx2);
-    }
-    repl_move(repl, this, ndx2, ndx1);
-    if ndx1 + 1 != ndx2 {
-        repl_move(repl, this, ndx1 + 1, ndx2);
-    }
-}
+/// An element type of lists, except `Mixed`. The defaults are for a type that needs only the tree.
+pub(crate) trait LstE: Bpt + LstVt {
+    /// `ColumnTypeTraits<T>::id`, which is also the type of the column.
+    const DATA_TYPE: i32;
+    /// Whether the column must be nullable, or `None` if both are allowed.
+    const NULLABLE: Option<bool> = None;
 
-// ---------------------------------------------------------------------------
-// Lst<T>: construction and destruction
-
-/// The default-constructed `Obj` at `o`.
-pub(crate) unsafe fn obj_default(o: *mut u8) {
-    core::ptr::write_bytes(o, 0, 0x10);
-    wr::<i64>(o, 0x10, -1);
-    wr::<u64>(o, 0x18, 0);
-    wr::<u64>(o, 0x20, 0);
-    wr::<i64>(o, 0x28, -1);
-    wr::<i64>(o, 0x30, -1);
-    wr::<u32>(o, 0x38, 0);
-    wr::<u8>(o, 0x3c, 0);
-}
-
-/// `CollectionBaseImpl<LstBase>(col_key)`'s stores, with `vt` as the class.
-pub(crate) unsafe fn base_ctor_colkey(this: *mut u8, vt: *const u8, col: i64) {
-    wr(this, 0, vt.add(VT_MAIN));
-    wr(this, AP, vt.add(VT_AP));
-    wr(this, OCP, vt_at(&raw const OCP_VTABLE, 0x10));
-    wr::<u64>(this, OCP + 8, 0);
-    wr::<u64>(this, OCP + 16, 0);
-    wr::<u8>(this, OCP + L::CollectionParent_m_level, 0);
-    obj_default(this.add(OBJ));
-    wr::<u64>(this, COL_PARENT, 0);
-    wr::<u64>(this, COL_PARENT + 8, 0);
-    wr::<u64>(this, INDEX, 0);
-    wr(this, COL_KEY, col);
-    wr::<u64>(this, CONTENT_VERSION, 0);
-    wr::<u64>(this, LAST_CONTENT_VERSION, 0);
-    wr::<u32>(this, PARENT_VERSION, 0);
-    wr::<u8>(this, NULLABLE, (col & ATTR_NULLABLE != 0) as u8);
-    wr::<u64>(this, PARENT, 0);
-    wr::<u64>(this, ALLOC, 0);
-}
-
-/// `Lst<T>::Lst(ColKey col_key)`
-pub(crate) unsafe fn ctor<E: LstE>(this: *mut u8, col: i64) {
-    base_ctor_colkey(this, E::vt(), col);
-    wr::<u64>(this, TREE, 0);
-    // The members are all empty when these throw: unwinding destroys
-    // nothing that holds memory.
-    if !(col & ATTR_LIST != 0 || col_type(col) == CT_MIXED) {
-        dict::throw(dict::Exc::InvalidArgument, crate::error_codes::code::TypeMismatch, b"Property not a list");
-    }
-    check_column_type::<E>(col);
-}
-
-/// `Lst<T>::Lst(const Obj& owner, ColKey col_key)`: delegates to
-/// `Lst(col_key)`, then `CollectionBaseImpl<LstBase>::set_owner(owner, col_key)`.
-pub(crate) unsafe fn ctor_obj<E: LstE>(this: *mut u8, obj: *const u8, col: i64) {
-    ctor::<E>(this, col);
-    struct Guard(*mut u8, unsafe fn(*mut u8));
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            unsafe { (self.1)(self.0) }
+    /// `check_column_type<T>(col)`. The null key is allowed.
+    fn check_column_type(col: i64) {
+        let nullable = col & COL_ATTR_NULLABLE != 0;
+        let matches = col_type(col) == Self::DATA_TYPE && Self::NULLABLE.is_none_or(|expected| nullable == expected);
+        if col != COL_NULL && !matches {
+            crate::collection_parent::throw_invalid_column_key();
         }
     }
-    let g = Guard(this, d1::<E>);
-    crate::link_translator::cbi_lst_set_owner(this, obj, col);
-    core::mem::forget(g);
-}
 
-/// `check_column_type<T>(col)`
-unsafe fn check_column_type<E: LstE>(col: i64) {
-    if col == COL_NULL {
-        return;
+    /// `do_set(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`Tree::set`]. The list must have been created.
+    unsafe fn do_set(list: &Lst<Self>, ndx: usize, value: Self::V) {
+        // SAFETY: same contract.
+        unsafe { list.tree().set(ndx, value) } // Throws
     }
-    if E::SPECIAL == Special::Key {
-        if !((col & (ATTR_LIST | ATTR_SET)) != 0 && col_type(col) == CT_LINK) {
-            dict::throw(dict::Exc::InvalidArgument, crate::error_codes::code::TypeMismatch, b"Property not a list or set");
-        }
-        return;
-    }
-    let bad = col_type(col) != E::COL_TYPE
-        || match E::INT_NULLABLE {
-            Some(n) => (col & ATTR_NULLABLE != 0) != n,
-            None => false,
-        };
-    if bad {
-        crate::collection_parent::throw_invalid_column_key();
-    }
-}
 
-/// `Lst<T>::~Lst()` at `this`.
-pub(crate) unsafe fn d1<E: LstE>(this: *mut u8) {
-    let vt = E::vt();
-    wr(this, 0, vt.add(VT_MAIN));
-    wr(this, AP, vt.add(VT_AP));
-    let t = tree(this);
-    if !t.is_null() {
-        tree_delete(t);
+    /// `do_insert(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`Tree::insert`]. The list must have been created.
+    unsafe fn do_insert(list: &Lst<Self>, ndx: usize, value: Self::V) {
+        // SAFETY: same contract.
+        unsafe { list.tree().insert(ndx, value) } // Throws
     }
-    cbi_d2(this);
-}
 
-/// `Lst(const Lst& other)` into fresh storage.
-pub(crate) unsafe fn copy_construct<E: LstE>(p: *mut u8, other: *const u8) {
-    cbi_copy_c2(p, other);
-    wr::<u64>(p, TREE, 0);
-    let vt = E::vt();
-    wr(p, 0, vt.add(VT_MAIN));
-    wr(p, AP, vt.add(VT_AP));
-}
-
-/// `LstBasePtr Lst<T>::clone() const`: `std::make_unique<Lst<T>>(*this)`.
-pub(crate) unsafe fn clone<E: LstE>(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    let p = operator_new(SIZE);
-    struct Free(*mut u8);
-    impl Drop for Free {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, SIZE) }
-        }
+    /// `do_remove(ndx)`
+    fn do_remove(list: &Lst<Self>, ndx: usize) {
+        list.tree().erase(ndx); // Throws
     }
-    let g = Free(p);
-    copy_construct::<E>(p, this);
-    core::mem::forget(g);
-    *ret = p;
-    ret
-}
 
-/// `CollectionBasePtr Lst<T>::clone_collection() const`: the `unique_ptr`
-/// turned into a `shared_ptr` with a `_Sp_counted_deleter`.
-pub(crate) unsafe fn clone_collection<E: LstE>(ret: *mut [*mut u8; 2], this: *const u8) -> *mut [*mut u8; 2] {
-    let p = operator_new(SIZE);
-    {
-        struct Free(*mut u8);
-        impl Drop for Free {
-            fn drop(&mut self) {
-                unsafe { operator_delete(self.0, SIZE) }
-            }
-        }
-        let g = Free(p);
-        copy_construct::<E>(p, this);
-        core::mem::forget(g);
+    /// `do_clear()`
+    fn do_clear(list: &Lst<Self>) {
+        list.tree().clear(); // Throws
     }
-    (*ret)[0] = p;
-    (*ret)[1] = core::ptr::null_mut();
-    // If the control block cannot be allocated, the list is destroyed.
-    struct G<E: LstE>(*mut u8, core::marker::PhantomData<E>);
-    impl<E: LstE> Drop for G<E> {
-        fn drop(&mut self) {
-            unsafe {
-                d1::<E>(self.0);
-                operator_delete(self.0, SIZE);
-            }
-        }
-    }
-    let g = G::<E>(p, core::marker::PhantomData);
-    let cb = crate::collection_parent::new_sp_deleter(E::sp_vt(), p);
-    core::mem::forget(g);
-    (*ret)[1] = cb;
-    ret
-}
 
-// ---------------------------------------------------------------------------
-// Accessor state
-
-/// `UpdateStatus Lst<T>::update_if_needed() const`
-pub(crate) unsafe fn update_if_needed<E: LstE>(this: *mut u8) -> i32 {
-    match dict::get_update_status(this) {
-        DETACHED => {
-            tree_reset_at(this, TREE, core::ptr::null_mut());
-            DETACHED
-        }
-        NO_CHANGE => {
-            let t = tree(this);
-            if !t.is_null() && tree_root(t) != 0 {
-                return NO_CHANGE;
-            }
-            init_from_parent::<E>(this, false)
-        }
-        UPDATED => init_from_parent::<E>(this, false),
-        _ => unreachable_list_hpp(205),
-    }
-}
-
-#[cold]
-pub(crate) unsafe fn unreachable_list_hpp(line: i64) -> ! {
-    const LIST_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/list.hpp\0");
-    let mut empty = [0usize; 2];
-    crate::terminate::terminate(b"Unreachable code\0".as_ptr(), LIST_HPP.as_ptr(), line, &mut empty)
-}
-
-/// `new BPlusTree<T>(get_alloc())`: `get_alloc()` checks the allocator after
-/// the storage is allocated (and the storage is freed if it throws).
-pub(crate) unsafe fn new_tree<E: Bpt>(this: *const u8) -> *mut u8 {
-    let p = operator_new(E::TREE_SIZE);
-    struct Free(*mut u8, usize);
-    impl Drop for Free {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, self.1) }
-        }
-    }
-    let g = Free(p, E::TREE_SIZE);
-    let a = dict::alloc(this);
-    core::mem::forget(g);
-    construct_tree::<E>(p, a);
-    p
-}
-
-/// `UpdateStatus Lst<T>::init_from_parent(bool allow_create) const`
-pub(crate) unsafe fn init_from_parent<E: LstE>(this: *mut u8, allow_create: bool) -> i32 {
-    if tree(this).is_null() {
-        let t = new_tree::<E>(this);
-        tree_reset_at(this, TREE, t);
-        tree_set_parent(tree(this), this.add(AP));
-    }
-    dict::base_update_content_version(this);
-    let r = get_collection_ref(this);
-    do_init_from_parent(TreeRef::from_ptr(tree(this)), r, u32::from(allow_create)) as i32
-}
-
-/// `Lst<T>::ensure_created()`
-pub(crate) unsafe fn ensure_created<E: LstE>(this: *mut u8) {
-    if cbi_should_update(this) || {
-        let t = tree(this);
-        t.is_null() || tree_root(t) == 0
-    } {
-        init_from_parent::<E>(this, true);
-    }
-}
-
-/// `bool update() const`
-#[inline]
-pub(crate) unsafe fn update<E: LstE>(this: *mut u8) -> bool {
-    update_if_needed::<E>(this) != DETACHED
-}
-
-/// `size_t Lst<T>::size() const`
-pub(crate) unsafe fn size<E: LstE>(this: *mut u8) -> usize {
-    if update::<E>(this) {
-        tree_size(tree(this))
-    } else {
-        0
-    }
-}
-
-/// `T Lst<T>::do_get(size_t ndx, const char* msg) const`
-pub(crate) unsafe fn do_get<E: LstE>(this: *mut u8, ndx: usize, msg: &'static [u8]) -> E::V {
-    let sz = size::<E>(this);
-    validate_index(this, msg, ndx, sz);
-    Tree::<E>::from_ptr(tree(this)).get(ndx)
-}
-
-/// `T Lst<T>::do_get(size_t ndx, const char* msg) const` (out of line).
-pub(crate) unsafe fn do_get_c<E: LstE>(this: *mut u8, ndx: usize, msg: *const u8) -> E::V {
-    let sz = size::<E>(this);
-    if ndx >= sz {
-        out_of_bounds(this, msg, ndx, sz);
-    }
-    Tree::<E>::from_ptr(tree(this)).get(ndx)
-}
-
-pub(crate) const MSG_GET: &[u8] = b"get()\0";
-pub(crate) const MSG_SET: &[u8] = b"set()\0";
-pub(crate) const MSG_INSERT: &[u8] = b"insert()\0";
-pub(crate) const MSG_REMOVE: &[u8] = b"remove()\0";
-pub(crate) const MSG_MOVE: &[u8] = b"move()\0";
-pub(crate) const MSG_SWAP: &[u8] = b"swap()\0";
-
-/// `T Lst<T>::get(size_t ndx) const`
-pub(crate) unsafe fn get<E: LstE>(this: *mut u8, ndx: usize) -> E::V {
-    do_get::<E>(this, ndx, MSG_GET)
-}
-
-/// `bool Lst<T>::is_null(size_t ndx) const`
-pub(crate) unsafe fn is_null<E: LstE>(this: *mut u8, ndx: usize) -> bool {
-    nullable(this) && E::is_null(&get::<E>(this, ndx))
-}
-
-/// `Mixed Lst<T>::get_any(size_t ndx) const`
-pub(crate) unsafe fn get_any<E: LstE>(ret: *mut M, this: *mut u8, ndx: usize) -> *mut M {
-    ret.write(E::to_mixed(get::<E>(this, ndx)));
-    ret
-}
-
-/// `size_t Lst<T>::find_first(const T& value) const`
-pub(crate) unsafe fn find_first<E: LstE>(this: *mut u8, value: E::V) -> usize {
-    if !update::<E>(this) {
-        return NPOS;
-    }
-    Tree::<E>::from_ptr(tree(this)).find_first(value).unwrap_or(usize::MAX)
-}
-
-/// `size_t Lst<T>::find_any(Mixed val) const`
-pub(crate) unsafe fn find_any<E: LstE>(this: *mut u8, val: M) -> usize {
-    if val.m_type == 0 {
-        return find_first::<E>(this, E::default_value(nullable(this)));
-    }
-    if val.m_type as i32 - 1 == E::DATA_TYPE {
-        return find_first::<E>(this, E::from_mixed(&val));
-    }
-    NPOS
-}
-
-// ---------------------------------------------------------------------------
-// Modification
-
-/// `void Lst<T>::do_set(size_t ndx, T value)`
-pub(crate) unsafe fn do_set<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
-    match E::SPECIAL {
-        Special::Plain => Tree::<E>::from_ptr(tree(this)).set(ndx, value),
-        Special::String => links::string_do_set(this, ndx, core::mem::transmute_copy(&value)),
-        Special::Link => links::objlink_do_set(this, ndx, core::mem::transmute_copy(&value)),
-        Special::Key => links::objkey_do_set(this, ndx, core::mem::transmute_copy(&value)),
-    }
-}
-/// `void Lst<T>::do_insert(size_t ndx, T value)`
-pub(crate) unsafe fn do_insert<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
-    match E::SPECIAL {
-        Special::Plain => Tree::<E>::from_ptr(tree(this)).insert(ndx, value),
-        Special::String => links::string_do_insert(this, ndx, core::mem::transmute_copy(&value)),
-        Special::Link => links::objlink_do_insert(this, ndx, core::mem::transmute_copy(&value)),
-        Special::Key => links::objkey_do_insert(this, ndx, core::mem::transmute_copy(&value)),
-    }
-}
-/// `void Lst<T>::do_remove(size_t ndx)`
-pub(crate) unsafe fn do_remove<E: LstE>(this: *mut u8, ndx: usize) {
-    match E::SPECIAL {
-        Special::Plain => Tree::<E>::from_ptr(tree(this)).erase(ndx),
-        Special::String => links::string_do_remove(this, ndx),
-        Special::Link => links::objlink_do_remove(this, ndx),
-        Special::Key => links::objkey_do_remove(this, ndx),
-    }
-}
-/// `void Lst<T>::do_clear()`
-pub(crate) unsafe fn do_clear<E: LstE>(this: *mut u8) {
-    match E::SPECIAL {
-        Special::Plain | Special::Link => Tree::<E>::from_ptr(tree(this)).clear(),
-        Special::String => links::string_do_clear(this),
-        Special::Key => links::objkey_do_clear(this),
-    }
-}
-
-/// `T Lst<T>::set(size_t ndx, T value)`
-pub(crate) unsafe fn set<E: LstE>(this: *mut u8, ndx: usize, value: E::V) -> E::V {
-    if E::is_null(&value) && !nullable(this) {
-        throw_not_nullable(this);
-    }
-    let old = do_get::<E>(this, ndx, MSG_SET);
-    let repl = cbi_get_replication(this);
-    if !repl.is_null() {
-        repl_set(repl, this, ndx, E::to_mixed(value));
-    }
-    if !E::eq(&old, &value) {
-        do_set::<E>(this, ndx, value);
-        cbi_bump_content_version(this);
-    }
-    old
-}
-
-/// `void Lst<T>::insert(size_t ndx, T value)`
-pub(crate) unsafe fn insert<E: LstE>(this: *mut u8, ndx: usize, value: E::V) {
-    if E::is_null(&value) && !nullable(this) {
-        throw_not_nullable(this);
-    }
-    let sz = size::<E>(this);
-    validate_index(this, MSG_INSERT, ndx, sz + 1);
-    ensure_created::<E>(this);
-    let repl = cbi_get_replication(this);
-    if !repl.is_null() {
-        repl_insert(repl, this, ndx, E::to_mixed(value), sz);
-    }
-    do_insert::<E>(this, ndx, value);
-    cbi_bump_content_version(this);
-}
-
-/// `T Lst<T>::remove(size_t ndx)`
-pub(crate) unsafe fn remove<E: LstE>(this: *mut u8, ndx: usize) -> E::V {
-    let old = do_get::<E>(this, ndx, MSG_REMOVE);
-    let repl = cbi_get_replication(this);
-    if !repl.is_null() {
-        repl_erase(repl, this, ndx);
-    }
-    do_remove::<E>(this, ndx);
-    cbi_bump_content_version(this);
-    old
-}
-
-/// `void Lst<T>::remove(size_t from, size_t to)`
-pub(crate) unsafe fn remove_range<E: LstE>(this: *mut u8, from: usize, mut to: usize) {
-    while from < to {
-        to -= 1;
-        remove::<E>(this, to);
-    }
-}
-
-/// `void Lst<T>::clear()`
-pub(crate) unsafe fn clear<E: LstE>(this: *mut u8) {
-    if size::<E>(this) > 0 {
-        let repl = cbi_get_replication(this);
-        if !repl.is_null() {
-            repl_clear(repl, this);
-        }
-        do_clear::<E>(this);
-        cbi_bump_content_version(this);
-    }
-}
-
-pub(crate) unsafe fn set_null<E: LstE>(this: *mut u8, ndx: usize) {
-    set::<E>(this, ndx, E::default_value(nullable(this)));
-}
-pub(crate) unsafe fn set_any<E: LstE>(this: *mut u8, ndx: usize, val: M) {
-    if val.m_type == 0 {
-        set_null::<E>(this, ndx);
-    } else {
-        set::<E>(this, ndx, E::from_mixed(&val));
-    }
-}
-pub(crate) unsafe fn insert_null<E: LstE>(this: *mut u8, ndx: usize) {
-    insert::<E>(this, ndx, E::default_value(nullable(this)));
-}
-pub(crate) unsafe fn insert_any<E: LstE>(this: *mut u8, ndx: usize, val: M) {
-    if val.m_type == 0 {
-        insert_null::<E>(this, ndx);
-    } else {
-        insert::<E>(this, ndx, E::from_mixed(&val));
-    }
-}
-
-/// `void Lst<T>::resize(size_t new_size)`
-pub(crate) unsafe fn resize<E: LstE>(this: *mut u8, new_size: usize) {
-    let mut current = size::<E>(this);
-    if new_size != current {
-        while new_size > current {
-            insert_null::<E>(this, current);
-            current += 1;
-        }
-        remove_range::<E>(this, new_size, current);
-        cbi_bump_both_versions(this);
-    }
-}
-
-/// `void Lst<T>::move(size_t from, size_t to)`
-pub(crate) unsafe fn move_<E: LstE>(this: *mut u8, mut from: usize, mut to: usize) {
-    let sz = size::<E>(this);
-    validate_index(this, MSG_MOVE, from, sz);
-    validate_index(this, MSG_MOVE, to, sz);
-    if from != to {
-        let repl = cbi_get_replication(this);
-        if !repl.is_null() {
-            repl_move(repl, this, from, to);
-        }
-        if to > from {
-            to += 1;
-        } else {
-            from += 1;
-        }
-        let t = tree(this);
-        Tree::<E>::from_ptr(t).insert(to, E::default_value(nullable(this)));
-        Tree::<E>::from_ptr(t).swap(from, to);
-        Tree::<E>::from_ptr(t).erase(from);
-        cbi_bump_content_version(this);
-    }
-}
-
-/// `void Lst<T>::swap(size_t ndx1, size_t ndx2)`
-pub(crate) unsafe fn swap<E: LstE>(this: *mut u8, ndx1: usize, ndx2: usize) {
-    let sz = size::<E>(this);
-    validate_index(this, MSG_SWAP, ndx1, sz);
-    validate_index(this, MSG_SWAP, ndx2, sz);
-    if ndx1 != ndx2 {
-        let repl = cbi_get_replication(this);
-        if !repl.is_null() {
-            swap_repl(this, repl, ndx1, ndx2);
-        }
-        Tree::<E>::from_ptr(tree(this)).swap(ndx1, ndx2);
-        cbi_bump_content_version(this);
-    }
-}
-
-/// `size_t Lst<T>::translate_index(size_t ndx) const noexcept`
-pub(crate) unsafe fn translate_index<E: LstE>(this: *mut u8, ndx: usize) -> usize {
-    if E::SPECIAL == Special::Key {
-        crate::collection::virtual2real_tree(tree(this), ndx)
-    } else {
+    /// `translate_index(ndx)`: the index as the user of the list sees it.
+    fn translate_index(_list: &Lst<Self>, ndx: usize) -> usize {
         ndx
     }
 }
 
-// ---------------------------------------------------------------------------
-// Aggregates, sorting
-
-pub(crate) unsafe fn min<E: LstE>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    let attached = update::<E>(this);
-    ret.write(agg::min_max::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx.as_mut(), false));
-    ret
-}
-pub(crate) unsafe fn max<E: LstE>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    let attached = update::<E>(this);
-    ret.write(agg::min_max::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx.as_mut(), true));
-    ret
-}
-pub(crate) unsafe fn sum<E: LstE>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    let attached = update::<E>(this);
-    ret.write(agg::sum::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt.as_mut()));
-    ret
-}
-pub(crate) unsafe fn avg<E: LstE>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    let attached = update::<E>(this);
-    ret.write(agg::avg::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt.as_mut()));
-    ret
-}
-
-/// `void Lst<T>::sort(std::vector<size_t>& indices, bool ascending) const`
-pub(crate) unsafe fn sort<E: LstE>(this: *mut u8, indices: *mut u8, ascending: bool) {
-    update::<E>(this);
-    let t = tree(this);
-    let sz = size::<E>(this);
-    agg::do_sort(&mut *indices.cast(), sz, |a, b| {
-        // `tree->get(i1) < tree->get(i2)`; the right operand is read first.
-        let vb = Tree::<E>::from_ptr(t).get(b);
-        let va = Tree::<E>::from_ptr(t).get(a);
-        if ascending {
-            E::lt(&va, &vb)
-        } else {
-            E::lt(&vb, &va)
+macro_rules! plain {
+    ($($E:ident: $data_type:ident $(, nullable: $nullable:literal)?;)*) => {$(
+        impl LstE for el::$E {
+            const DATA_TYPE: i32 = L::$data_type;
+            $(const NULLABLE: Option<bool> = Some($nullable);)?
         }
-    });
+    )*};
+}
+plain! {
+    I64: DataType_Int, nullable: false;
+    OptI64E: DataType_Int, nullable: true;
+    Bool: DataType_Bool;
+    OptBoolE: DataType_Bool;
+    BinE: DataType_Binary;
+    TsE: DataType_Timestamp;
+    F32: DataType_Float;
+    OptF32E: DataType_Float;
+    F64: DataType_Double;
+    OptF64E: DataType_Double;
+    Dec: DataType_Decimal;
+    OidE: DataType_ObjectId;
+    OptOidE: DataType_ObjectId;
+    UuidE: DataType_UUID;
+    OptUuidE: DataType_UUID;
 }
 
-/// `void Lst<T>::distinct(std::vector<size_t>& indices, util::Optional<bool>) const`
-pub(crate) unsafe fn distinct<E: LstE>(this: *mut u8, indices: *mut u8, order: crate::collection_parent::set_t::OptBoolArg) {
-    // indices.clear()
-    wr::<*mut usize>(indices, 8, rd(indices, 0));
-    let ascending = !order.e || order.v != 0;
-    sort::<E>(this, indices, ascending);
-    let t = tree(this);
-    agg::distinct_tail(&mut *indices.cast(), order.e, |a, b| {
-        let vb = Tree::<E>::from_ptr(t).get(b);
-        let va = Tree::<E>::from_ptr(t).get(a);
-        E::eq(&va, &vb)
-    });
+// ---------------------------------------------------------------------------
+// Lst<T>
+
+/// A C++ `Lst<T>`. A reference to one makes the promises of [`ListBase`].
+///
+/// A string or binary value from the list points into the file, so its data is readable until the
+/// list changes.
+#[repr(C)]
+pub(crate) struct Lst<E> {
+    list: ListBase,
+    /// Null, or a `BPlusTree<T>` that the list owns.
+    tree: Cell<*mut u8>,
+    element: PhantomData<E>,
+}
+/// Where the `ArrayParent` base is.
+const ARRAY_PARENT: usize = offset_of!(ListBase, base);
+const _: () = {
+    assert!(size_of::<Lst<el::I64>>() == L::LstString_SIZE);
+    assert!(size_of::<Lst<el::F64>>() == L::LstDouble_SIZE);
+    assert!(offset_of!(Lst<KeyE>, tree) == L::LstObjKey_m_tree);
+    assert!(ARRAY_PARENT == L::Dictionary_ARRAYPARENT_BASE);
+    assert!(L::LnkLst_SIZE == L::LnkLst_m_list + size_of::<Lst<KeyE>>());
+};
+
+/// Construction, destruction and the state of the accessor.
+impl<E: LstE> Lst<E> {
+    /// # Safety
+    /// `this` must point to a `Lst<E>` as described above, during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.list.as_ptr()
+    }
+
+    fn base(&self) -> &CollectionBaseImpl {
+        &self.list.base
+    }
+
+    /// `Lst(col_key)`. If this throws, there is nothing to destroy.
+    ///
+    /// # Safety
+    /// `this` must be writable. The list must stay in place.
+    pub(crate) unsafe fn construct(this: *mut Self, col: i64) {
+        // SAFETY: same contract. The vtable has these address points.
+        unsafe {
+            this.write(Lst {
+                list: ListBase {
+                    vptr: Cell::new(E::vt().add(VPTR)),
+                    base: CollectionBaseImpl::new(E::vt().add(ARRAY_PARENT_VPTR), col),
+                },
+                tree: Cell::new(null_mut()),
+                element: PhantomData,
+            });
+        }
+        if col & COL_ATTR_LIST == 0 && col_type(col) != L::DataType_Mixed {
+            throw(Class::InvalidArgument, code::TypeMismatch, b"Property not a list");
+        }
+        E::check_column_type(col); // Throws
+    }
+
+    /// `Lst(obj, col_key)`
+    ///
+    /// # Safety
+    /// As for [`construct`](Self::construct).
+    pub(crate) unsafe fn construct_with_owner(this: *mut Self, owner: &Obj, col: i64) {
+        struct OnUnwind<E: LstE>(*mut Lst<E>);
+        impl<E: LstE> Drop for OnUnwind<E> {
+            fn drop(&mut self) {
+                // SAFETY: the list is constructed.
+                unsafe { Lst::destroy(self.0) }
+            }
+        }
+        // SAFETY: same contract.
+        unsafe {
+            Self::construct(this, col); // Throws
+            let constructed = OnUnwind(this);
+            crate::link_translator::cbi_lst_set_owner(this.cast(), core::ptr::from_ref(owner).cast(), col); // Throws
+            core::mem::forget(constructed);
+        }
+    }
+
+    /// `Lst(const Lst& other)`
+    ///
+    /// # Safety
+    /// As for [`construct`](Self::construct).
+    unsafe fn copy_construct(this: *mut Self, other: &Self) {
+        // SAFETY: same contract. The vtable is that of the class.
+        unsafe {
+            cbi_copy_c2(this.cast(), other.as_ptr());
+            addr_of_mut!((*this).tree).write(Cell::new(null_mut()));
+            (*this).list.set_vtable(E::vt());
+        }
+    }
+
+    /// `clone()`: a new list, which the caller owns.
+    fn clone_unique(&self) -> *mut Self {
+        // SAFETY: this constructs a list. The box has nothing to drop but the block, and that is
+        // for the caller.
+        unsafe { CxxBox::construct(|this| Self::copy_construct(this, self)).into_raw() } // Throws
+    }
+
+    /// `clone_collection()`: a `shared_ptr` made from the `unique_ptr` of `clone()`.
+    fn clone_shared(&self) -> [*mut u8; 2] {
+        let owner = Owner { collection: self.clone_unique().cast(), delete: Self::delete }; // Throws
+        owner.into_shared(E::sp_vt().cast()) // Throws
+    }
+
+    /// `~Lst()`
+    ///
+    /// # Safety
+    /// `this` must point to a list that is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe {
+            (*this).list.set_vtable(E::vt());
+            (*this).reset_tree(null_mut());
+            cbi_d2(this.cast());
+        }
+    }
+
+    /// `delete this`
+    ///
+    /// # Safety
+    /// As for [`destroy`](Self::destroy). The list must be from `operator new`.
+    unsafe fn delete(this: *mut u8) {
+        // SAFETY: same contract.
+        unsafe {
+            Self::destroy(this.cast());
+            operator_delete(this, size_of::<Self>());
+        }
+    }
+
+    fn try_tree(&self) -> Option<Tree<'_, E>> {
+        let tree = self.tree.get();
+        // SAFETY: if the tree is not null, it is one of this type.
+        (!tree.is_null()).then(|| unsafe { Tree::from_ptr(tree) })
+    }
+
+    /// `*m_tree`
+    fn tree(&self) -> Tree<'_, E> {
+        self.try_tree().expect("the list has a tree")
+    }
+
+    /// `m_tree.get()`
+    fn tree_ptr(&self) -> *mut u8 {
+        self.tree.get()
+    }
+
+    fn has_attached_tree(&self) -> bool {
+        self.try_tree().is_some_and(|tree| tree.is_attached())
+    }
+
+    /// `m_tree.reset(tree)`
+    fn reset_tree(&self, tree: *mut u8) {
+        let old = self.tree.replace(tree);
+        if !old.is_null() {
+            // SAFETY: the list owned the tree, and does not have it any more.
+            unsafe { TreeRef::from_ptr(old).delete() }
+        }
+    }
+
+    /// `update_if_needed()`
+    pub(crate) fn update_if_needed(&self) -> UpdateStatus {
+        // Throws
+        match self.base().update_status() {
+            UpdateStatus::Detached => {
+                self.reset_tree(null_mut());
+                UpdateStatus::Detached
+            }
+            UpdateStatus::NoChange if self.has_attached_tree() => UpdateStatus::NoChange,
+            _ => self.init_from_parent(false), // Throws
+        }
+    }
+
+    /// `ensure_created()`
+    fn ensure_created(&self) {
+        if self.base().should_update() || !self.has_attached_tree() {
+            self.init_from_parent(true); // Throws
+        }
+    }
+
+    /// `init_from_parent(allow_create)`
+    fn init_from_parent(&self, allow_create: bool) -> UpdateStatus {
+        if self.tree.get().is_null() {
+            self.tree.set(self.base().new_tree::<E>()); // Throws
+        }
+        self.base().update_content_version(); // Throws
+        let r#ref = self.base().collection_ref(CollectionType::List); // Throws
+        // SAFETY: the ref is 0 or that of a tree of this type.
+        unsafe { do_init_from_parent(TreeRef::from_ptr(self.tree.get()), r#ref, allow_create.into()) } // Throws
+    }
+
+    /// The tree, or `None` if the list is detached.
+    fn updated_tree(&self) -> Option<Tree<'_, E>> {
+        // Throws
+        (self.update_if_needed() != UpdateStatus::Detached).then(|| self.tree())
+    }
 }
 
-/// `DataType Lst<T>::get_data_type() const noexcept`
-pub(crate) fn get_data_type<E: LstE>() -> i32 {
-    E::DATA_TYPE
+/// Reading.
+impl<E: LstE> Lst<E> {
+    /// `size()`
+    pub(crate) fn len(&self) -> usize {
+        self.updated_tree().map_or(0, Tree::len) // Throws
+    }
+
+    /// `do_get(ndx, msg)`
+    fn do_get(&self, ndx: usize, msg: &CStr) -> E::V {
+        self.list.validate_index(msg, ndx, self.len()); // Throws
+        self.tree().get(ndx) // Throws
+    }
+
+    /// `get(ndx)`
+    pub(crate) fn get(&self, ndx: usize) -> E::V {
+        self.do_get(ndx, c"get()") // Throws
+    }
+
+    /// `is_null(ndx)`
+    fn is_null(&self, ndx: usize) -> bool {
+        self.base().is_nullable() && E::is_null(&self.get(ndx)) // Throws
+    }
+
+    /// `get_any(ndx)`
+    fn get_any(&self, ndx: usize) -> M {
+        E::to_mixed(self.get(ndx)) // Throws
+    }
+
+    /// `find_first(value)`: `npos` if the list does not have it.
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn find_first(&self, value: E::V) -> usize {
+        // SAFETY: same contract.
+        self.updated_tree().and_then(|tree| unsafe { tree.find_first(value) }).unwrap_or(usize::MAX) // Throws
+    }
+
+    /// `find_any(value)`
+    ///
+    /// # Safety
+    /// As for [`find_first`](Self::find_first).
+    unsafe fn find_any(&self, value: M) -> usize {
+        if value.m_type != 0 && !value.is_type(E::DATA_TYPE) {
+            return usize::MAX;
+        }
+        // SAFETY: same contract.
+        unsafe { self.find_first(self.value_of(&value)) } // Throws
+    }
+
+    fn null_value(&self) -> E::V {
+        E::default_value(self.base().is_nullable())
+    }
+
+    /// The value for the members that take a `Mixed`.
+    fn value_of(&self, value: &M) -> E::V {
+        if value.m_type == 0 {
+            self.null_value()
+        } else {
+            E::from_mixed(value)
+        }
+    }
+
+    /// The tree for an aggregate, or null if the list is detached.
+    fn aggregate_tree(&self) -> *mut u8 {
+        self.updated_tree().map_or(null_mut(), Tree::as_ptr) // Throws
+    }
+
+    fn min(&self, ndx: Option<&mut usize>) -> OptM {
+        // SAFETY: the tree is null or of this type.
+        unsafe { agg::min_max::<E>(self.aggregate_tree(), ndx, false) } // Throws
+    }
+
+    fn max(&self, ndx: Option<&mut usize>) -> OptM {
+        // SAFETY: the tree is null or of this type.
+        unsafe { agg::min_max::<E>(self.aggregate_tree(), ndx, true) } // Throws
+    }
+
+    fn sum(&self, count: Option<&mut usize>) -> OptM {
+        // SAFETY: the tree is null or of this type.
+        unsafe { agg::sum::<E>(self.aggregate_tree(), count) } // Throws
+    }
+
+    fn avg(&self, count: Option<&mut usize>) -> OptM {
+        // SAFETY: the tree is null or of this type.
+        unsafe { agg::avg::<E>(self.aggregate_tree(), count) } // Throws
+    }
+
+    /// Compares two elements. The second is read first, as in C++.
+    fn compare(&self, compare: unsafe fn(&E::V, &E::V) -> bool, left: usize, right: usize) -> bool {
+        let right = self.tree().get(right); // Throws
+        let left = self.tree().get(left); // Throws
+        // SAFETY: the data of both is in the list, which does not change here.
+        unsafe { compare(&left, &right) }
+    }
+
+    /// `sort(indices, ascending)`: the indices in the order of their elements.
+    fn sort(&self, indices: &mut StdVec<usize>, ascending: bool) {
+        self.update_if_needed(); // Throws
+        // Throws
+        agg::do_sort(indices, self.len(), |a, b| {
+            // The right operand is read first.
+            let b_value = self.tree().get(b); // Throws
+            let a_value = self.tree().get(a); // Throws
+            // SAFETY: the data of both is in the list, which does not change here.
+            unsafe { if ascending { E::lt(&a_value, &b_value) } else { E::lt(&b_value, &a_value) } }
+        });
+    }
+
+    /// `distinct(indices, sort_order)`: one index for each value.
+    fn distinct(&self, indices: &mut StdVec<usize>, order: OptBoolArg) {
+        indices.clear();
+        self.sort(indices, !order.e || order.v != 0); // Throws
+        agg::distinct_tail(indices, order.e, |a, b| self.compare(E::eq, a, b)); // Throws
+    }
+}
+
+/// Changes. The data of a string or binary value must not be in the list, because it can move.
+impl<E: LstE> Lst<E> {
+    fn check_nullable(&self, value: &E::V) {
+        if E::is_null(value) && !self.base().is_nullable() {
+            self.list.throw_not_nullable();
+        }
+    }
+
+    /// `set(ndx, value)`: gives the old value.
+    ///
+    /// # Safety
+    /// The data of a string or binary in `value` must be readable.
+    pub(crate) unsafe fn set(&self, ndx: usize, value: E::V) -> E::V {
+        self.check_nullable(&value); // Throws
+        let old = self.do_get(ndx, c"set()"); // Throws
+        // SAFETY: same contract. The list has a tree, because it has an element.
+        unsafe {
+            if let Some(replication) = self.base().replication() {
+                replication.list_set(&self.list, ndx, E::to_mixed(value)); // Throws
+            }
+            if !E::eq(&old, &value) {
+                E::do_set(self, ndx, value); // Throws
+                self.base().bump_content_version(); // Throws
+            }
+        }
+        old
+    }
+
+    /// `insert(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`set`](Self::set).
+    pub(crate) unsafe fn insert(&self, ndx: usize, value: E::V) {
+        self.check_nullable(&value); // Throws
+        let len = self.len(); // Throws
+        self.list.validate_index(c"insert()", ndx, len + 1); // Throws
+        self.ensure_created(); // Throws
+        // SAFETY: same contract.
+        unsafe {
+            if let Some(replication) = self.base().replication() {
+                replication.list_insert(&self.list, ndx, E::to_mixed(value), len); // Throws
+            }
+            E::do_insert(self, ndx, value); // Throws
+        }
+        self.base().bump_content_version(); // Throws
+    }
+
+    /// `add(value)`
+    ///
+    /// # Safety
+    /// As for [`set`](Self::set).
+    pub(crate) unsafe fn add(&self, value: E::V) {
+        // SAFETY: same contract.
+        unsafe { self.insert(self.len(), value) } // Throws
+    }
+
+    /// `remove(ndx)`: gives the old value.
+    fn remove(&self, ndx: usize) -> E::V {
+        let old = self.do_get(ndx, c"remove()"); // Throws
+        if let Some(replication) = self.base().replication() {
+            replication.list_erase(&self.list, ndx); // Throws
+        }
+        E::do_remove(self, ndx); // Throws
+        self.base().bump_content_version(); // Throws
+        old
+    }
+
+    /// `remove(from, to)`: from the back.
+    fn remove_range(&self, from: usize, to: usize) {
+        for ndx in (from..to).rev() {
+            self.remove(ndx); // Throws
+        }
+    }
+
+    /// `clear()`
+    fn clear(&self) {
+        // Throws
+        if self.len() == 0 {
+            return;
+        }
+        if let Some(replication) = self.base().replication() {
+            replication.list_clear(&self.list); // Throws
+        }
+        E::do_clear(self); // Throws
+        self.base().bump_content_version(); // Throws
+    }
+
+    fn set_null(&self, ndx: usize) {
+        // SAFETY: a null or default value has no data.
+        unsafe { self.set(ndx, self.null_value()) }; // Throws
+    }
+
+    fn insert_null(&self, ndx: usize) {
+        // SAFETY: a null or default value has no data.
+        unsafe { self.insert(ndx, self.null_value()) } // Throws
+    }
+
+    /// `resize(new_size)`
+    fn resize(&self, new_len: usize) {
+        let len = self.len(); // Throws
+        if new_len == len {
+            return;
+        }
+        for ndx in len..new_len {
+            self.insert_null(ndx); // Throws
+        }
+        self.remove_range(new_len, len); // Throws
+        self.base().bump_both_versions(); // Throws
+    }
+
+    /// `move(from, to)`
+    fn move_element(&self, from: usize, to: usize) {
+        let len = self.len(); // Throws
+        self.list.validate_index(c"move()", from, len); // Throws
+        self.list.validate_index(c"move()", to, len); // Throws
+        if from == to {
+            return;
+        }
+        if let Some(replication) = self.base().replication() {
+            replication.list_move(&self.list, from, to); // Throws
+        }
+        let (from, to) = if to > from { (from, to + 1) } else { (from + 1, to) };
+        let tree = self.tree();
+        // SAFETY: a null or default value has no data.
+        unsafe { tree.insert(to, self.null_value()) }; // Throws
+        tree.swap(from, to); // Throws
+        tree.erase(from); // Throws
+        self.base().bump_content_version(); // Throws
+    }
+
+    /// `swap(ndx1, ndx2)`
+    fn swap(&self, ndx1: usize, ndx2: usize) {
+        let len = self.len(); // Throws
+        self.list.validate_index(c"swap()", ndx1, len); // Throws
+        self.list.validate_index(c"swap()", ndx2, len); // Throws
+        if ndx1 == ndx2 {
+            return;
+        }
+        if let Some(replication) = self.base().replication() {
+            self.list.swap_repl(replication, ndx1, ndx2); // Throws
+        }
+        self.tree().swap(ndx1, ndx2); // Throws
+        self.base().bump_content_version(); // Throws
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,393 +822,211 @@ pub(crate) fn get_data_type<E: LstE>() -> i32 {
 
 /// Exports one `Lst<T>` member under its C++ name.
 macro_rules! lst_fn {
-    ($e:ty, ctor, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, col: i64) {
-                lst::ctor::<$e>(this, col)
-            }
-        };
+    ($E:ident, ctor, $sym:literal) => {
+        export!($sym, unsafe fn(this: *mut Lst<$E>, col: i64) {
+            // SAFETY: C++ passes memory for a list.
+            unsafe { Lst::construct(this, col) } // Throws
+        });
     };
-    ($e:ty, d1, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                lst::d1::<$e>(this)
-            }
-        };
+    ($E:ident, ctor_obj, $sym:literal) => {
+        export!($sym, unsafe fn(this: *mut Lst<$E>, owner: &Obj, col: i64) {
+            // SAFETY: C++ passes memory for a list.
+            unsafe { Lst::construct_with_owner(this, owner, col) } // Throws
+        });
     };
-    ($e:ty, add, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
-                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
-                lst::insert::<$e>(this, lst::size::<$e>(this), v)
-            }
-        };
+    ($E:ident, d1, $sym:literal) => {
+        lst_fn!(@destroy $E, 0, false, $sym);
     };
-    ($e:ty, ctor_obj, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, obj: *const u8, col: i64) {
-                lst::ctor_obj::<$e>(this, obj, col)
-            }
-        };
+    ($E:ident, d0, $sym:literal) => {
+        lst_fn!(@destroy $E, 0, true, $sym);
     };
-    ($e:ty, do_get, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, msg: *const u8) -> <$e as Elem>::V {
-                lst::do_get_c::<$e>(this, ndx, msg)
-            }
-        };
+    ($E:ident, thunk_d1, $sym:literal) => {
+        lst_fn!(@destroy $E, ARRAY_PARENT, false, $sym);
     };
-    ($e:ty, do_set, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
-                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
-                lst::do_set::<$e>(this, ndx, v)
-            }
-        };
+    ($E:ident, thunk_d0, $sym:literal) => {
+        lst_fn!(@destroy $E, ARRAY_PARENT, true, $sym);
     };
-    ($e:ty, do_insert, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
-                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
-                lst::do_insert::<$e>(this, ndx, v)
+    // `this` of a thunk is the base at this offset.
+    (@destroy $E:ident, $offset:expr, $free:literal, $sym:literal) => {
+        export!($sym, unsafe fn(this: *mut u8) {
+            // SAFETY: C++ destroys the list once, and allocated it if it deletes it.
+            unsafe {
+                let this = this.sub($offset);
+                if $free {
+                    Lst::<$E>::delete(this)
+                } else {
+                    Lst::<$E>::destroy(this.cast())
+                }
             }
-        };
+        });
     };
-    ($e:ty, do_remove, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) {
-                lst::do_remove::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, update_if_needed, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>) -> UpdateStatus { this.update_if_needed() });
     };
-    ($e:ty, do_clear, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                lst::do_clear::<$e>(this)
-            }
-        };
+    ($E:ident, init_from_parent, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, allow_create: u32) -> UpdateStatus {
+            // GCC leaves the upper bits of narrow argument registers undefined.
+            this.init_from_parent(allow_create as u8 != 0)
+        });
     };
-    ($e:ty, d0, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                lst::d1::<$e>(this);
-                operator_delete(this, lst::SIZE)
-            }
-        };
+    ($E:ident, size, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>) -> usize { this.len() });
     };
-    ($e:ty, thunk_d1, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                lst::d1::<$e>(this.sub(lst::AP))
-            }
-        };
+    ($E:ident, do_get, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, msg: *const c_char) -> <$E as Elem>::V {
+            // SAFETY: C++ passes a string.
+            this.do_get(ndx, unsafe { CStr::from_ptr(msg) })
+        });
     };
-    ($e:ty, thunk_d0, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                let p = this.sub(lst::AP);
-                lst::d1::<$e>(p);
-                operator_delete(p, lst::SIZE)
-            }
-        };
+    ($E:ident, get, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) -> <$E as Elem>::V { this.get(ndx) });
     };
-    ($e:ty, update_if_needed, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) -> i32 {
-                lst::update_if_needed::<$e>(this)
-            }
-        };
+    ($E:ident, is_null, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) -> bool { this.is_null(ndx) });
     };
-    ($e:ty, init_from_parent, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, allow_create: u32) -> i32 {
-                // GCC leaves the upper bits of narrow argument registers undefined.
-                let allow_create: bool = allow_create as u8 != 0;
-                lst::init_from_parent::<$e>(this, allow_create)
-            }
-        };
+    ($E:ident, get_any, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) -> M { this.get_any(ndx) });
     };
-    ($e:ty, size, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) -> usize {
-                lst::size::<$e>(this)
-            }
-        };
+    ($E:ident, find_first, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, value: &<$E as Elem>::V) -> usize {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.find_first(*value) }
+        });
     };
-    ($e:ty, get, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) -> <$e as Elem>::V {
-                lst::get::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, find_any, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, value: M) -> usize {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.find_any(value) }
+        });
     };
-    ($e:ty, is_null, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) -> bool {
-                lst::is_null::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, set, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: <<$E as Elem>::V as Narrow>::Reg) -> <$E as Elem>::V {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.set(ndx, Narrow::from_reg(value)) }
+        });
     };
-    ($e:ty, get_any, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut M, this: *mut u8, ndx: usize) -> *mut M {
-                lst::get_any::<$e>(ret, this, ndx)
-            }
-        };
+    ($E:ident, insert, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: <<$E as Elem>::V as Narrow>::Reg) {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.insert(ndx, Narrow::from_reg(value)) }
+        });
     };
-    ($e:ty, find_first, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: *const <$e as Elem>::V) -> usize {
-                lst::find_first::<$e>(this, *v)
-            }
-        };
+    ($E:ident, add, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, value: <<$E as Elem>::V as Narrow>::Reg) {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.add(Narrow::from_reg(value)) }
+        });
     };
-    ($e:ty, find_any, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, v: M) -> usize {
-                lst::find_any::<$e>(this, v)
-            }
-        };
+    ($E:ident, do_set, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: <<$E as Elem>::V as Narrow>::Reg) {
+            // SAFETY: C++ passes a valid value, after it created the list.
+            unsafe { LstE::do_set(this, ndx, Narrow::from_reg(value)) }
+        });
     };
-    ($e:ty, set, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) -> <$e as Elem>::V {
-                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
-                lst::set::<$e>(this, ndx, v)
-            }
-        };
+    ($E:ident, do_insert, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: <<$E as Elem>::V as Narrow>::Reg) {
+            // SAFETY: C++ passes a valid value, after it created the list.
+            unsafe { LstE::do_insert(this, ndx, Narrow::from_reg(value)) }
+        });
     };
-    ($e:ty, insert, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: <<$e as Elem>::V as crate::abi_narrow::Narrow>::Reg) {
-                let v = <<$e as Elem>::V as crate::abi_narrow::Narrow>::from_reg(v);
-                lst::insert::<$e>(this, ndx, v)
-            }
-        };
+    ($E:ident, do_remove, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) { LstE::do_remove(this, ndx) });
     };
-    ($e:ty, remove, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) -> <$e as Elem>::V {
-                lst::remove::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, do_clear, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>) { LstE::do_clear(this) });
     };
-    ($e:ty, remove_range, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, from: usize, to: usize) {
-                lst::remove_range::<$e>(this, from, to)
-            }
-        };
+    ($E:ident, remove, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) -> <$E as Elem>::V { this.remove(ndx) });
     };
-    ($e:ty, clear, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                lst::clear::<$e>(this)
-            }
-        };
+    ($E:ident, remove_range, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, from: usize, to: usize) { this.remove_range(from, to) });
     };
-    ($e:ty, set_null, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) {
-                lst::set_null::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, clear, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>) { this.clear() });
     };
-    ($e:ty, insert_null, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) {
-                lst::insert_null::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, set_null, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) { this.set_null(ndx) });
     };
-    ($e:ty, set_any, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: M) {
-                lst::set_any::<$e>(this, ndx, v)
-            }
-        };
+    ($E:ident, insert_null, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) { this.insert_null(ndx) });
     };
-    ($e:ty, insert_any, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize, v: M) {
-                lst::insert_any::<$e>(this, ndx, v)
-            }
-        };
+    ($E:ident, set_any, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: M) {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.set(ndx, this.value_of(&value)) };
+        });
     };
-    ($e:ty, resize, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, n: usize) {
-                lst::resize::<$e>(this, n)
-            }
-        };
+    ($E:ident, insert_any, $sym:literal) => {
+        export!($sym, unsafe fn(this: &Lst<$E>, ndx: usize, value: M) {
+            // SAFETY: C++ passes a valid value.
+            unsafe { this.insert(ndx, this.value_of(&value)) }
+        });
     };
-    ($e:ty, move_, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, from: usize, to: usize) {
-                lst::move_::<$e>(this, from, to)
-            }
-        };
+    ($E:ident, resize, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, new_len: usize) { this.resize(new_len) });
     };
-    ($e:ty, swap, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, a: usize, b: usize) {
-                lst::swap::<$e>(this, a, b)
-            }
-        };
+    ($E:ident, move_, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, from: usize, to: usize) { this.move_element(from, to) });
     };
-    ($e:ty, translate_index, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ndx: usize) -> usize {
-                lst::translate_index::<$e>(this, ndx)
-            }
-        };
+    ($E:ident, swap, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx1: usize, ndx2: usize) { this.swap(ndx1, ndx2) });
     };
-    ($e:ty, get_data_type, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(_this: *const u8) -> i32 {
-                lst::get_data_type::<$e>()
-            }
-        };
+    ($E:ident, translate_index, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, ndx: usize) -> usize { LstE::translate_index(this, ndx) });
     };
-    ($e:ty, clone, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-                lst::clone::<$e>(ret, this)
-            }
-        };
+    ($E:ident, get_data_type, $sym:literal) => {
+        export!($sym, fn(_this: &Lst<$E>) -> i32 { <$E as LstE>::DATA_TYPE });
     };
-    ($e:ty, clone_collection, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut [*mut u8; 2], this: *const u8) -> *mut [*mut u8; 2] {
-                lst::clone_collection::<$e>(ret, this)
-            }
-        };
+    // The results are `unique_ptr` and `shared_ptr`, which are returned in memory.
+    ($E:ident, clone, $sym:literal) => {
+        export!($sym, fn(result: &mut MaybeUninit<*mut Lst<$E>>, this: &Lst<$E>) -> *mut u8 {
+            core::ptr::from_mut(result.write(this.clone_unique())).cast()
+        });
     };
-    ($e:ty, sort, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, ascending: u32) {
-                // GCC leaves the upper bits of narrow argument registers undefined.
-                let ascending: bool = ascending as u8 != 0;
-                lst::sort::<$e>(this, indices, ascending)
-            }
-        };
+    ($E:ident, clone_collection, $sym:literal) => {
+        export!($sym, fn(result: &mut MaybeUninit<[*mut u8; 2]>, this: &Lst<$E>) -> *mut u8 {
+            core::ptr::from_mut(result.write(this.clone_shared())).cast()
+        });
     };
-    ($e:ty, distinct, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, indices: *mut u8, order: crate::collection_parent::set_t::OptBoolArg) {
-                lst::distinct::<$e>(this, indices, order)
-            }
-        };
+    ($E:ident, sort, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, indices: &mut StdVec<usize>, ascending: u32) {
+            // GCC leaves the upper bits of narrow argument registers undefined.
+            this.sort(indices, ascending as u8 != 0)
+        });
     };
-    ($e:ty, min, $sym:literal) => { lst_fn!(@agg $e, min, $sym); };
-    ($e:ty, max, $sym:literal) => { lst_fn!(@agg $e, max, $sym); };
-    ($e:ty, sum, $sym:literal) => { lst_fn!(@agg $e, sum, $sym); };
-    ($e:ty, avg, $sym:literal) => { lst_fn!(@agg $e, avg, $sym); };
-    (@agg $e:ty, $f:ident, $sym:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(ret: *mut OptM, this: *mut u8, p: *mut usize) -> *mut OptM {
-                lst::$f::<$e>(ret, this, p)
-            }
-        };
+    ($E:ident, distinct, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, indices: &mut StdVec<usize>, order: OptBoolArg) {
+            this.distinct(indices, order)
+        });
+    };
+    // min, max, sum and avg
+    ($E:ident, $aggregate:ident, $sym:literal) => {
+        export!($sym, fn(this: &Lst<$E>, out: Option<&mut usize>) -> OptM { this.$aggregate(out) });
     };
 }
 
 /// Exports one member of `_Sp_counted_deleter<Lst<T>*, default_delete<Lst<T>>, ...>`.
 macro_rules! lst_sp_fn {
-    ($e:ty, dispose, $sym:literal, $dd:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                let p: *mut u8 = rd(this, 0x10);
-                if !p.is_null() {
-                    lst::d1::<$e>(p);
-                    operator_delete(p, lst::SIZE)
+    ($E:ident, dispose, $sym:literal, $dd:literal) => {
+        export!($sym, unsafe fn(this: &SpDeleter) {
+            // SAFETY: the block owns the list, and C++ calls this once.
+            unsafe {
+                if !this.object.is_null() {
+                    Lst::<$E>::delete(this.object)
                 }
             }
-        };
+        });
     };
-    ($e:ty, destroy, $sym:literal, $dd:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                operator_delete(this, size_of::<crate::collection_parent::SpDeleter>())
-            }
-        };
-    };
-    ($e:ty, d1, $sym:literal, $dd:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(_this: *mut u8) {}
-        };
-    };
-    ($e:ty, d0, $sym:literal, $dd:literal) => {
-        const _: () = {
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8) {
-                operator_delete(this, size_of::<crate::collection_parent::SpDeleter>())
-            }
-        };
-    };
-    ($e:ty, get_deleter, $sym:literal, $dd:literal) => {
-        const _: () = {
-            extern "C" {
-                #[link_name = $dd]
-                static DD_NAME: [u8; 0];
-            }
-            #[export_name = $sym]
-            unsafe extern "C-unwind" fn f(this: *mut u8, ti: *const u8) -> *mut u8 {
-                crate::collection_parent::sp_get_deleter(this, ti, (&raw const DD_NAME).cast())
-            }
-        };
+    // The others do not depend on the class.
+    ($E:ident, $member:ident, $sym:literal, $dd:literal) => {
+        sp_fn!($E, $member, $sym, $dd);
     };
 }
 
 mod exports {
-    #![allow(unused_imports)]
     use super::*;
-    use crate as realm_rs;
+    use crate::abi_narrow::Narrow;
     use crate::collection_parent::elem::*;
-    use crate::lst;
+    use crate::collection_parent::set_t::sp_fn;
     include!("lst/exports.rs");
 }
-
-const _: () = assert!(core::mem::size_of::<MaybeUninit<M>>() == 24);
