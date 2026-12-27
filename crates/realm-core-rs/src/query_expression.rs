@@ -25,6 +25,9 @@
 //! pointer and use the offsets the layout probe measured. `this` is the
 //! address of the `Subexpr` subobject, which is at offset 0 of each class.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cxx::{operator_delete, operator_new};
@@ -112,44 +115,96 @@ pub(crate) const VALUE_SEPARATOR: &[u8] = b".";
 // Virtual calls on Subexpr objects
 // ---------------------------------------------------------------------------
 
+/// # Safety
+///
+/// `obj` points to a live polymorphic object whose vtable has an entry at
+/// byte offset `slot`.
 #[inline(always)]
 pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    let vt: *const u8 = rd(obj, 0);
-    rd(vt, slot)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let vt: *const u8 = rd(obj, 0);
+        rd(vt, slot)
+    }
 }
 /// `expr->clone()`: the `unique_ptr<Subexpr>` comes back in memory.
+///
+/// # Safety
+///
+/// `expr` points to a live `Subexpr`.
 pub(crate) unsafe fn v_clone(expr: *const u8) -> *mut u8 {
-    let f: unsafe extern "C-unwind" fn(*mut *mut u8, *const u8) -> *mut *mut u8 =
-        core::mem::transmute(vfn(expr, VS_CLONE));
-    let mut out: *mut u8 = core::ptr::null_mut();
-    f(&mut out, expr);
-    out
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut *mut u8, *const u8) -> *mut *mut u8 =
+            core::mem::transmute(vfn(expr, VS_CLONE));
+        let mut out: *mut u8 = core::ptr::null_mut();
+        f(&mut out, expr);
+        out
+    }
 }
 /// `delete expr` (virtual deleting destructor).
+///
+/// # Safety
+///
+/// `expr` points to a live `Subexpr`. It is freed here.
 pub(crate) unsafe fn v_delete(expr: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(expr, VS_D0));
-    f(expr)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(expr, VS_D0));
+        f(expr)
+    }
 }
+/// # Safety
+///
+/// `expr` points to a live `Subexpr`; `t` refers to a live table.
 pub(crate) unsafe fn v_set_base_table(expr: *mut u8, t: TableRef) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, TableRef) = core::mem::transmute(vfn(expr, VS_SET_BASE_TABLE));
-    f(expr, t)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut u8, TableRef) = core::mem::transmute(vfn(expr, VS_SET_BASE_TABLE));
+        f(expr, t)
+    }
 }
+/// # Safety
+///
+/// `expr` points to a live `Subexpr`; `cluster` points to a live `Cluster` of its base table.
 pub(crate) unsafe fn v_set_cluster(expr: *mut u8, cluster: *const u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) = core::mem::transmute(vfn(expr, VS_SET_CLUSTER));
-    f(expr, cluster)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) = core::mem::transmute(vfn(expr, VS_SET_CLUSTER));
+        f(expr, cluster)
+    }
 }
+/// # Safety
+///
+/// `expr` points to a live `Subexpr`.
 pub(crate) unsafe fn v_get_base_table(expr: *const u8) -> TableRef {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> TableRef = core::mem::transmute(vfn(expr, VS_GET_BASE_TABLE));
-    f(expr)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*const u8) -> TableRef = core::mem::transmute(vfn(expr, VS_GET_BASE_TABLE));
+        f(expr)
+    }
 }
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::string`; `expr` points to a live `Subexpr`;
+/// `state` points to a live `SerialisationState`.
 pub(crate) unsafe fn v_description(ret: *mut u8, expr: *const u8, state: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, *mut u8) -> *mut u8 =
-        core::mem::transmute(vfn(expr, VS_DESCRIPTION));
-    f(ret, expr, state);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, *mut u8) -> *mut u8 =
+            core::mem::transmute(vfn(expr, VS_DESCRIPTION));
+        f(ret, expr, state);
+    }
 }
+/// # Safety
+///
+/// `expr` points to a live `Subexpr` whose cluster is set, `index` to a live `Subexpr::Index` and `dest` to a live `ValueBase`.
 pub(crate) unsafe fn v_evaluate(expr: *mut u8, index: *mut u8, dest: *mut u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, *mut u8) = core::mem::transmute(vfn(expr, VS_EVALUATE));
-    f(expr, index, dest)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let f: unsafe extern "C-unwind" fn(*mut u8, *mut u8, *mut u8) = core::mem::transmute(vfn(expr, VS_EVALUATE));
+        f(expr, index, dest)
+    }
 }
 
 /// Frees a raw `operator new` block unless disarmed (`new T(...)` whose
@@ -160,12 +215,14 @@ pub(crate) struct NewGuard {
 }
 impl Drop for NewGuard {
     fn drop(&mut self) {
+        // SAFETY: `NewGuard::new` made the allocation of that size; `release` forgets the guard.
         unsafe { operator_delete(self.p, self.size) }
     }
 }
 impl NewGuard {
-    pub(crate) unsafe fn new(size: usize) -> Self {
-        NewGuard { p: operator_new(size), size }
+    pub(crate) fn new(size: usize) -> Self {
+        // SAFETY: `operator new` takes any size (it throws on failure).
+        NewGuard { p: unsafe { operator_new(size) }, size }
     }
     pub(crate) fn release(self) -> *mut u8 {
         let p = self.p;
@@ -182,15 +239,23 @@ impl NewGuard {
 /// string&&)`): appends to `lhs` unless only `rhs` has the room, in which
 /// case `lhs` is inserted at the front of `rhs`. The result is moved into
 /// `ret`; both operands are left for their owners to destroy.
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::string`; `lhs` and `rhs` point to
+/// distinct live strings, left in a valid state for their owners.
 pub(crate) unsafe fn s_plus_rr(ret: *mut u8, lhs: *mut u8, rhs: *mut u8) {
-    use crate::serializer::{s_cap, s_len};
-    let size = s_len(lhs) + s_len(rhs);
-    if size > s_cap(lhs) && size <= s_cap(rhs) {
-        s_prepend(rhs, s_bytes(lhs));
-        s_move_construct(ret, rhs);
-    } else {
-        s_append(lhs, s_bytes(rhs));
-        s_move_construct(ret, lhs);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        use crate::serializer::{s_cap, s_len};
+        let size = s_len(lhs) + s_len(rhs);
+        if size > s_cap(lhs) && size <= s_cap(rhs) {
+            s_prepend(rhs, s_bytes(lhs));
+            s_move_construct(ret, rhs);
+        } else {
+            s_append(lhs, s_bytes(rhs));
+            s_move_construct(ret, lhs);
+        }
     }
 }
 
@@ -205,21 +270,30 @@ pub(crate) struct LocalValueInt(pub(crate) [u8; VAL_SIZE]);
 const _: () = assert!(core::mem::size_of::<LocalValueInt>() == L::ValueInt_SIZE);
 impl LocalValueInt {
     /// `Value<int64_t>()` in place: `this` must not move afterwards.
+    ///
+    /// # Safety
+    ///
+    /// The local is zeroed (not yet built) and is not moved once this returns.
     pub(crate) unsafe fn init(&mut self) {
-        let p = self.ptr();
-        wr::<*const u8>(p, 0, value_int_vptr());
-        vb_default(p.add(VAL_BASE));
-        wr::<u16>(p, VAL_CMP, 0);
+        // SAFETY: the caller's contract (see `# Safety`).
+        unsafe {
+            let p = self.ptr();
+            wr::<*const u8>(p, 0, value_int_vptr());
+            vb_default(p.add(VAL_BASE));
+            wr::<u16>(p, VAL_CMP, 0);
+        }
     }
     pub(crate) fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr()
     }
     pub(crate) fn vb(&mut self) -> *mut u8 {
+        // SAFETY: `VAL_BASE` lies inside the local's buffer.
         unsafe { self.ptr().add(VAL_BASE) }
     }
 }
 impl Drop for LocalValueInt {
     fn drop(&mut self) {
+        // SAFETY: the local is zeroed (a `ValueBase` that owns no buffer) or built.
         unsafe { vb_dealloc(self.vb()) }
     }
 }
@@ -233,73 +307,87 @@ pub(crate) fn local_value_int() -> LocalValueInt {
 // ---------------------------------------------------------------------------
 
 #[export_name = "_ZN5realm7Subexpr14set_base_tableENS_13ConstTableRefE"]
-pub unsafe extern "C-unwind" fn subexpr_set_base_table(_this: *mut u8, _t: TableRef) {}
+pub extern "C-unwind" fn subexpr_set_base_table(_this: *mut u8, _t: TableRef) {}
 #[export_name = "_ZN5realm7Subexpr11set_clusterEPKNS_7ClusterE"]
-pub unsafe extern "C-unwind" fn subexpr_set_cluster(_this: *mut u8, _c: *const u8) {}
+pub extern "C-unwind" fn subexpr_set_cluster(_this: *mut u8, _c: *const u8) {}
 #[export_name = "_ZNK5realm7Subexpr14get_base_tableEv"]
-pub unsafe extern "C-unwind" fn subexpr_get_base_table(_this: *const u8) -> TableRef {
+pub extern "C-unwind" fn subexpr_get_base_table(_this: *const u8) -> TableRef {
     TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 #[export_name = "_ZNK5realm7Subexpr16get_target_tableEv"]
-pub unsafe extern "C-unwind" fn subexpr_get_target_table(_this: *const u8) -> TableRef {
+pub extern "C-unwind" fn subexpr_get_target_table(_this: *const u8) -> TableRef {
     TableRef { table: core::ptr::null_mut(), version: 0 }
 }
 #[export_name = "_ZNK5realm7Subexpr20collect_dependenciesERSt6vectorINS_8TableKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn subexpr_collect_dependencies(_this: *const u8, _tables: *mut u8) {}
+pub extern "C-unwind" fn subexpr_collect_dependencies(_this: *const u8, _tables: *mut u8) {}
 #[export_name = "_ZNK5realm7Subexpr23has_constant_evaluationEv"]
-pub unsafe extern "C-unwind" fn subexpr_has_constant_evaluation(_this: *const u8) -> bool {
+pub extern "C-unwind" fn subexpr_has_constant_evaluation(_this: *const u8) -> bool {
     false
 }
 #[export_name = "_ZNK5realm7Subexpr16has_single_valueEv"]
-pub unsafe extern "C-unwind" fn subexpr_has_single_value(_this: *const u8) -> bool {
+pub extern "C-unwind" fn subexpr_has_single_value(_this: *const u8) -> bool {
     false
 }
 #[export_name = "_ZNK5realm7Subexpr19has_multiple_valuesEv"]
-pub unsafe extern "C-unwind" fn subexpr_has_multiple_values(_this: *const u8) -> bool {
+pub extern "C-unwind" fn subexpr_has_multiple_values(_this: *const u8) -> bool {
     false
 }
 #[export_name = "_ZNK5realm7Subexpr16has_search_indexEv"]
-pub unsafe extern "C-unwind" fn subexpr_has_search_index(_this: *const u8) -> bool {
+pub extern "C-unwind" fn subexpr_has_search_index(_this: *const u8) -> bool {
     false
 }
 #[export_name = "_ZNK5realm7Subexpr23has_indexes_in_link_mapEv"]
-pub unsafe extern "C-unwind" fn subexpr_has_indexes_in_link_map(_this: *const u8) -> bool {
+pub extern "C-unwind" fn subexpr_has_indexes_in_link_map(_this: *const u8) -> bool {
     false
 }
 /// `std::vector<ObjKey> Subexpr::find_all(Mixed) const`: empty. The 24-byte
 /// `Mixed` argument travels in memory.
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::vector<ObjKey>`.
 #[export_name = "_ZNK5realm7Subexpr8find_allENS_5MixedE"]
 pub unsafe extern "C-unwind" fn subexpr_find_all(ret: *mut CxxVec<8>, _this: *const u8) -> *mut CxxVec<8> {
-    ret.write(CxxVec::new());
-    ret
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        ret.write(CxxVec::new());
+        ret
+    }
 }
 /// `Mixed Subexpr::get_mixed() const`: null (the type only).
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `Mixed`.
 #[export_name = "_ZNK5realm7Subexpr9get_mixedEv"]
 pub unsafe extern "C-unwind" fn subexpr_get_mixed(ret: *mut u8, _this: *const u8) -> *mut u8 {
-    wr::<u32>(ret, 0, MT_NULL);
-    ret
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        wr::<u32>(ret, 0, MT_NULL);
+        ret
+    }
 }
 /// `util::Optional<ExpressionComparisonType> get_comparison_type() const`:
 /// none (value byte and engaged byte both zero).
 #[export_name = "_ZNK5realm7Subexpr19get_comparison_typeEv"]
-pub unsafe extern "C-unwind" fn subexpr_get_comparison_type(_this: *const u8) -> u16 {
+pub extern "C-unwind" fn subexpr_get_comparison_type(_this: *const u8) -> u16 {
     0
 }
 
 #[export_name = "_ZNK5realm8Subexpr2IlE8get_typeEv"]
-pub unsafe extern "C-unwind" fn subexpr2_int_get_type(_this: *const u8) -> i32 {
+pub extern "C-unwind" fn subexpr2_int_get_type(_this: *const u8) -> i32 {
     TYPE_INT
 }
 #[export_name = "_ZNK5realm8Subexpr2INS_5MixedEE8get_typeEv"]
-pub unsafe extern "C-unwind" fn subexpr2_mixed_get_type(_this: *const u8) -> i32 {
+pub extern "C-unwind" fn subexpr2_mixed_get_type(_this: *const u8) -> i32 {
     TYPE_MIXED
 }
 #[export_name = "_ZNK5realm8Subexpr2INS_10StringDataEE8get_typeEv"]
-pub unsafe extern "C-unwind" fn subexpr2_string_get_type(_this: *const u8) -> i32 {
+pub extern "C-unwind" fn subexpr2_string_get_type(_this: *const u8) -> i32 {
     TYPE_STRING
 }
 #[export_name = "_ZNK5realm7ColumnsINS_4LinkEE8get_typeEv"]
-pub unsafe extern "C-unwind" fn columns_link_get_type(_this: *const u8) -> i32 {
+pub extern "C-unwind" fn columns_link_get_type(_this: *const u8) -> i32 {
     TYPE_LINK
 }
 
@@ -307,122 +395,206 @@ pub unsafe extern "C-unwind" fn columns_link_get_type(_this: *const u8) -> i32 {
 // Value<int64_t>
 // ---------------------------------------------------------------------------
 
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`.
 #[inline]
 unsafe fn val_vb(this: *const u8) -> *mut u8 {
-    this.add(VAL_BASE) as *mut u8
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        this.add(VAL_BASE) as *mut u8
+    }
 }
 
 /// `Value<int64_t>::~Value()`
+///
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`, which is dead afterwards.
 #[export_name = "_ZN5realm5ValueIlED1Ev"]
 pub unsafe extern "C-unwind" fn value_int_d1(this: *mut u8) {
-    vb_dealloc(val_vb(this));
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        vb_dealloc(val_vb(this));
+    }
 }
+/// # Safety
+///
+/// `this` points to a heap-allocated `Value<int64_t>`, which is destroyed and
+/// freed.
 #[export_name = "_ZN5realm5ValueIlED0Ev"]
 pub unsafe extern "C-unwind" fn value_int_d0(this: *mut u8) {
-    vb_dealloc(val_vb(this));
-    operator_delete(this, VAL_SIZE);
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        vb_dealloc(val_vb(this));
+        operator_delete(this, VAL_SIZE);
+    }
 }
 
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`.
 #[export_name = "_ZNK5realm5ValueIlE19has_multiple_valuesEv"]
 pub unsafe extern "C-unwind" fn value_int_has_multiple_values(this: *const u8) -> bool {
-    vb_from_list(val_vb(this))
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        vb_from_list(val_vb(this))
+    }
 }
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`.
 #[export_name = "_ZNK5realm5ValueIlE16has_single_valueEv"]
 pub unsafe extern "C-unwind" fn value_int_has_single_value(this: *const u8) -> bool {
-    vb_size(val_vb(this)) == 1
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        vb_size(val_vb(this)) == 1
+    }
 }
 #[export_name = "_ZNK5realm5ValueIlE23has_constant_evaluationEv"]
-pub unsafe extern "C-unwind" fn value_int_has_constant_evaluation(_this: *const u8) -> bool {
+pub extern "C-unwind" fn value_int_has_constant_evaluation(_this: *const u8) -> bool {
     true
 }
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`.
 #[export_name = "_ZNK5realm5ValueIlE19get_comparison_typeEv"]
 pub unsafe extern "C-unwind" fn value_int_get_comparison_type(this: *const u8) -> u16 {
-    rd(this, VAL_CMP)
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        rd(this, VAL_CMP)
+    }
 }
 /// `Mixed Value<int64_t>::get_mixed() const`: the first value.
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `Mixed`; `this` points to a live
+/// `Value<int64_t>` with at least one value.
 #[export_name = "_ZNK5realm5ValueIlE9get_mixedEv"]
 pub unsafe extern "C-unwind" fn value_int_get_mixed(ret: *mut u8, this: *const u8) -> *mut u8 {
-    core::ptr::copy_nonoverlapping(vb_first(val_vb(this)), ret, QV_SIZE);
-    ret
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        core::ptr::copy_nonoverlapping(vb_first(val_vb(this)), ret, QV_SIZE);
+        ret
+    }
 }
 /// `void Value<int64_t>::evaluate(Subexpr::Index&, ValueBase& destination)`:
 /// `destination = *this`.
+///
+/// # Safety
+///
+/// `this` points to a live `Value<int64_t>`; `dest` to a live `ValueBase`.
 #[export_name = "_ZN5realm5ValueIlE8evaluateERNS_7Subexpr5IndexERNS_9ValueBaseE"]
 pub unsafe extern "C-unwind" fn value_int_evaluate(this: *mut u8, _index: *mut u8, dest: *mut u8) {
-    vb_assign(dest, val_vb(this));
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        vb_assign(dest, val_vb(this));
+    }
 }
 /// `std::unique_ptr<Subexpr> Value<int64_t>::clone() const`:
 /// `new Value<int64_t>(*this)`.
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::unique_ptr<Subexpr>`; `this` points to a live
+/// `Value<int64_t>`.
 #[export_name = "_ZNK5realm5ValueIlE5cloneEv"]
 pub unsafe extern "C-unwind" fn value_int_clone(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    let g = NewGuard::new(VAL_SIZE);
-    let p = g.p;
-    // ValueBase(const ValueBase&): default members, then operator=.
-    vb_default(p.add(VAL_BASE));
-    vb_assign(p.add(VAL_BASE), val_vb(this));
-    wr::<*const u8>(p, 0, value_int_vptr());
-    wr::<u16>(p, VAL_CMP, rd(this, VAL_CMP));
-    *ret = g.release();
-    ret
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let g = NewGuard::new(VAL_SIZE);
+        let p = g.p;
+        // ValueBase(const ValueBase&): default members, then operator=.
+        vb_default(p.add(VAL_BASE));
+        vb_assign(p.add(VAL_BASE), val_vb(this));
+        wr::<*const u8>(p, 0, value_int_vptr());
+        wr::<u16>(p, VAL_CMP, rd(this, VAL_CMP));
+        *ret = g.release();
+        ret
+    }
 }
 
 /// `Value<int64_t>::value_to_string(ndx, state)`: "NULL", else the integer
 /// through `print_value` (a stringstream).
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::string`; `vb` points to a live `ValueBase`
+/// with more than `i` values.
 unsafe fn value_int_value_to_string(ret: *mut u8, vb: *const u8, i: usize) {
-    let v = vb_at(vb, i);
-    if rd::<u32>(v, 0) == MT_NULL {
-        std_string_from_bytes(ret, b"NULL");
-    } else {
-        print_value_int(ret, rd(v, 8));
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let v = vb_at(vb, i);
+        if rd::<u32>(v, 0) == MT_NULL {
+            std_string_from_bytes(ret, b"NULL");
+        } else {
+            print_value_int(ret, rd(v, 8));
+        }
     }
 }
 
 /// `util::serializer::print_value<int64_t>(v)`: `std::stringstream ss;
 /// ss << v; return ss.str();`
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::string`.
 pub(crate) unsafe fn print_value_int(ret: *mut u8, v: i64) {
-    use crate::cxx::CxxObj;
-    use crate::to_string::{
-        destroy_stringstream, ostream_insert_long, release_stringstream_buf, stringstream_ctor, stringstream_str,
-        STRINGSTREAM_WORDS,
-    };
-    let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
-    let ss = guard.ptr();
-    stringstream_ctor(ss);
-    guard.constructed(destroy_stringstream);
-    ostream_insert_long(ss.add(L::StdStringstream_ostream).cast(), v);
-    stringstream_str(ret, ss);
-    release_stringstream_buf(ss);
-    // ss is destroyed here (or during unwinding).
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        use crate::cxx::CxxObj;
+        use crate::to_string::{
+            destroy_stringstream, ostream_insert_long, release_stringstream_buf, stringstream_ctor, stringstream_str,
+            STRINGSTREAM_WORDS,
+        };
+        let mut guard = CxxObj::<STRINGSTREAM_WORDS>::new();
+        let ss = guard.ptr();
+        stringstream_ctor(ss);
+        guard.constructed(destroy_stringstream);
+        ostream_insert_long(ss.add(L::StdStringstream_ostream).cast(), v);
+        stringstream_str(ret, ss);
+        release_stringstream_buf(ss);
+        // ss is destroyed here (or during unwinding).
+    }
 }
 
 /// `std::string Value<int64_t>::description(SerialisationState&) const`
+///
+/// # Safety
+///
+/// `ret` is uninitialized storage for a `std::string`; `this` points to a live
+/// `Value<int64_t>`; `state` to a live `SerialisationState`.
 #[export_name = "_ZNK5realm5ValueIlE11descriptionB5cxx11ERNS_4util10serializer18SerialisationStateE"]
 pub unsafe extern "C-unwind" fn value_int_description(ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    let vb = val_vb(this);
-    let sz = vb_size(vb);
-    if vb_from_list(vb) {
-        // describe_expression_type(m_comparison_type) + "{"
-        let mut desc = LocalString::new();
-        describe_expression_type(desc.ptr(), state, rd::<u16>(this, VAL_CMP) as u32);
-        let dg = StringGuard(desc.ptr());
-        s_append(desc.ptr(), b"{");
-        for i in 0..sz {
-            if i != 0 {
-                s_append(desc.ptr(), b", ");
+    // SAFETY: the caller's contract (see `# Safety`).
+    unsafe {
+        let vb = val_vb(this);
+        let sz = vb_size(vb);
+        if vb_from_list(vb) {
+            // describe_expression_type(m_comparison_type) + "{"
+            let mut desc = LocalString::new();
+            describe_expression_type(desc.ptr(), state, rd::<u16>(this, VAL_CMP) as u32);
+            let dg = StringGuard(desc.ptr());
+            s_append(desc.ptr(), b"{");
+            for i in 0..sz {
+                if i != 0 {
+                    s_append(desc.ptr(), b", ");
+                }
+                let mut v = LocalString::new();
+                value_int_value_to_string(v.ptr(), vb, i);
+                let vg = StringGuard(v.ptr());
+                s_append(desc.ptr(), s_bytes(v.ptr()));
+                drop(vg);
             }
-            let mut v = LocalString::new();
-            value_int_value_to_string(v.ptr(), vb, i);
-            let vg = StringGuard(v.ptr());
-            s_append(desc.ptr(), s_bytes(v.ptr()));
-            drop(vg);
+            s_append(desc.ptr(), b"}");
+            s_move_construct(ret, desc.ptr());
+            drop(dg);
+        } else if sz == 1 {
+            value_int_value_to_string(ret, vb, 0);
+        } else {
+            std_string_from_bytes(ret, b"");
         }
-        s_append(desc.ptr(), b"}");
-        s_move_construct(ret, desc.ptr());
-        drop(dg);
-    } else if sz == 1 {
-        value_int_value_to_string(ret, vb, 0);
-    } else {
-        std_string_from_bytes(ret, b"");
+        ret
     }
-    ret
 }
