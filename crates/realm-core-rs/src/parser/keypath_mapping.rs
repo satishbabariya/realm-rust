@@ -256,7 +256,8 @@ pub(super) unsafe fn string_from_raw(dst: *mut u8, data: *const u8, size: usize)
 ///
 /// # Safety
 ///
-/// `dst` is storage for a `std::string` and `src` points to a live one.
+/// `dst` is storage for a `std::string` and `src` points to a live one; the
+/// two do not overlap.
 pub(super) unsafe fn string_move(dst: *mut u8, src: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
@@ -468,7 +469,7 @@ unsafe fn table_map_find(h: *const u8, alias: *const u8) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `util::Optional<std::string>`, this` points to a live `KeyPathMapping` and
+/// `ret` is storage for a `util::Optional<std::string>`, `this` points to a live `KeyPathMapping` and
 /// `name` to a live `std::string`.
 unsafe fn get_mapping_into(ret: *mut u8, this: *const u8, tk: u32, name: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -494,7 +495,7 @@ unsafe fn get_mapping_into(ret: *mut u8, this: *const u8, tk: u32, name: *const 
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `util::Optional<std::string>`, this` points to a live `KeyPathMapping` and
+/// `ret` is storage for a `util::Optional<std::string>`, `this` points to a live `KeyPathMapping` and
 /// `alias` to a live `std::string`.
 unsafe fn get_table_mapping_into(ret: *mut u8, this: *const u8, alias: *const u8) {
     // SAFETY: the caller's contract (see `# Safety`).
@@ -665,7 +666,7 @@ pub unsafe extern "C-unwind" fn kpm_has_mapping(this: *const u8, t_ptr: *mut u8,
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `util::Optional<std::string>`, this` points to a live `KeyPathMapping` and
+/// `ret` is storage for a `util::Optional<std::string>`, `this` points to a live `KeyPathMapping` and
 /// `name` to a live `std::string`.
 #[export_name = "_ZNK5realm12query_parser14KeyPathMapping11get_mappingENS_8TableKeyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn kpm_get_mapping(ret: *mut u8, this: *const u8, tk: u32, name: *const u8) -> *mut u8 {
@@ -789,7 +790,7 @@ pub unsafe extern "C-unwind" fn kpm_has_table_mapping(this: *const u8, alias: *c
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `util::Optional<std::string>`; this` points to a live `KeyPathMapping` and
+/// `ret` is storage for a `util::Optional<std::string>`; `this` points to a live `KeyPathMapping` and
 /// `alias` to a live `std::string`.
 #[export_name = "_ZNK5realm12query_parser14KeyPathMapping17get_table_mappingERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn kpm_get_table_mapping(ret: *mut u8, this: *const u8, alias: *const u8) -> *mut u8 {
@@ -838,7 +839,7 @@ impl OptStr {
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `std::string`, this` points to a live `KeyPathMapping` and
+/// `ret` is storage for a `std::string`, `this` points to a live `KeyPathMapping` and
 /// `id_ptr` to `id_len` readable bytes (or is null with `id_len` 0).
 #[export_name = "_ZN5realm12query_parser14KeyPathMapping20translate_table_nameB5cxx11ESt17basic_string_viewIcSt11char_traitsIcEE"]
 pub unsafe extern "C-unwind" fn kpm_translate_table_name(ret: *mut u8, this: *mut u8, id_len: usize, id_ptr: *const u8) -> *mut u8 {
@@ -888,7 +889,7 @@ pub unsafe extern "C-unwind" fn kpm_translate_table_name(ret: *mut u8, this: *mu
 ///
 /// # Safety
 ///
-/// `ret` is storage for a `std::string`, this` points to a live `KeyPathMapping`,
+/// `ret` is storage for a `std::string`, `this` points to a live `KeyPathMapping`,
 /// `t_ptr`/`t_ver` form a live `ConstTableRef`, and `id_ptr` points to `id_len`
 /// readable bytes (or is null with `id_len` 0).
 #[export_name = "_ZN5realm12query_parser14KeyPathMapping9translateB5cxx11ENS_13ConstTableRefESt17basic_string_viewIcSt11char_traitsIcEE"]
