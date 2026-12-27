@@ -17,6 +17,9 @@
 //! * `REALM_ASSERT_RELEASE` failures abort with no message
 //!   (`util::terminate` prints one first).
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::abi::layout as L;
 use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
 use crate::exceptions::invalid_argument_c2 as invalid_argument_ctor_c2;
@@ -160,45 +163,71 @@ extern "C" {
 
 /// `throw query_parser::InvalidQueryArgError(msg)`.
 #[cold]
-unsafe fn throw_invalid_query_arg(msg: &[u8]) -> ! {
+fn throw_invalid_query_arg(msg: &[u8]) -> ! {
     let pe = crate::cxx::PendingException::new(L::InvalidQueryArgError_SIZE);
     let e = pe.ptr();
-    invalid_argument_ctor_c2(e, L::ErrorCodes_InvalidQueryArg, msg.len(), msg.as_ptr());
-    *(e as *mut *const u8) = (&raw const VTABLE_INVALID_QUERY_ARG_ERROR).cast::<u8>().wrapping_add(16);
-    pe.throw(&raw const TYPEINFO_INVALID_QUERY_ARG_ERROR, invalid_query_arg_error_d1)
+    // SAFETY: `e` is a fresh exception buffer of InvalidQueryArgError's size;
+    // `msg` is a live slice. The ctor builds the std::invalid_argument base in
+    // place, then the vptr is pointed at the derived vtable's address point
+    // (offset-to-top and typeinfo come first). The typeinfo and destructor
+    // belong to that same class.
+    unsafe {
+        invalid_argument_ctor_c2(e, L::ErrorCodes_InvalidQueryArg, msg.len(), msg.as_ptr());
+        *(e as *mut *const u8) = (&raw const VTABLE_INVALID_QUERY_ARG_ERROR).cast::<u8>().wrapping_add(16);
+        pe.throw(&raw const TYPEINFO_INVALID_QUERY_ARG_ERROR, invalid_query_arg_error_d1)
+    }
 }
 
-/// `throw InvalidQueryArgError(util::format(fmt, args...))` with StringData arguments.
+/// `throw InvalidQueryArgError(util::format(fmt, args...))` with StringData
+/// arguments. Takes at most two arguments.
 #[cold]
-unsafe fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
+fn throw_invalid_query_arg_fmt(fmt: &core::ffi::CStr, args: &[&[u8]]) -> ! {
+    assert!(args.len() <= 2);
     let mut printables = [[0u64; 4]; 2];
     for (i, a) in args.iter().enumerate() {
-        crate::to_string::printable_ctor_c1(printables[i].as_mut_ptr().cast(), a.as_ptr(), a.len());
+        // SAFETY: each slot is 32 bytes, 8-aligned (a util::Printable); `a`
+        // stays alive until the message is copied below.
+        unsafe { crate::to_string::printable_ctor_c1(printables[i].as_mut_ptr().cast(), a.as_ptr(), a.len()) };
     }
     let mut s = [0u64; L::StdString_SIZE / 8];
     let sp = s.as_mut_ptr().cast::<u8>();
-    util_format(sp, fmt.as_ptr().cast(), printables.as_ptr().cast(), args.len());
-    let ptr = *(sp.add(L::StdString_ptr) as *const *const u8);
-    let len = *(sp.add(L::StdString_len) as *const usize);
-    let msg = core::slice::from_raw_parts(ptr, len).to_vec();
-    std_string_dispose(sp);
+    // SAFETY: `sp` is uninitialised std::string storage that util::format
+    // constructs (sret); `fmt` is NUL-terminated and names only %1..%len of
+    // the `args.len()` constructed Printables. The result's data pointer and
+    // length are read from the constructed string before it is disposed.
+    let msg = unsafe {
+        util_format(sp, fmt.as_ptr().cast(), printables.as_ptr().cast(), args.len());
+        let ptr = *(sp.add(L::StdString_ptr) as *const *const u8);
+        let len = *(sp.add(L::StdString_len) as *const usize);
+        let msg = core::slice::from_raw_parts(ptr, len).to_vec();
+        std_string_dispose(sp);
+        msg
+    };
     throw_invalid_query_arg(&msg)
 }
 
 /// `get_single_from(std::string_view)`: case-insensitive (ASCII) lookup.
-unsafe fn get_single_from(str_: &[u8]) -> i64 {
+fn get_single_from(str_: &[u8]) -> i64 {
     // std::string lower_str; lower_str.resize(str.size()); std::transform(toLowerAscii)
     // u64 storage: std::string's words need 8-byte alignment.
     let mut lower = [0u64; L::StdString_SIZE / 8];
     let lower = lower.as_mut_ptr() as *mut u8;
-    let p = std_string_init_resized(lower, str_.len());
+    // SAFETY: `lower` is std::string storage; init_resized constructs a
+    // string of `str_.len()` chars and returns its writable buffer.
+    let p = unsafe { std_string_init_resized(lower, str_.len()) };
     for (i, &c) in str_.iter().enumerate() {
         // toLowerAscii: isascii(c) && isupper(c) ? _tolower(c) : c ("C" locale)
-        *p.add(i) = if c < 0x80 && c.is_ascii_uppercase() { c + 0x20 } else { c };
+        // SAFETY: `i < str_.len()`, the buffer's length.
+        unsafe { *p.add(i) = if c < 0x80 && c.is_ascii_uppercase() { c + 0x20 } else { c } };
     }
-    let lower_str = core::slice::from_raw_parts(p, str_.len());
-    let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == lower_str).map(|&(_, a)| a);
-    std_string_dispose(lower);
+    // SAFETY: the buffer holds `str_.len()` initialised bytes until the
+    // dispose below; the slice is not used after it.
+    let found = unsafe {
+        let lower_str = core::slice::from_raw_parts(p, str_.len());
+        let found = ATTRIBUTE_MAP.iter().find(|(name, _)| *name == lower_str).map(|&(_, a)| a);
+        std_string_dispose(lower);
+        found
+    };
     match found {
         Some(a) => a,
         None => {
@@ -216,7 +245,7 @@ unsafe fn get_single_from(str_: &[u8]) -> i64 {
 }
 
 /// `attribute_from(DataType)`
-unsafe fn attribute_from(t: i32) -> i64 {
+fn attribute_from(t: i32) -> i64 {
     match t {
         DT_INT => return INT,
         DT_BOOL => return BOOL,
@@ -245,12 +274,18 @@ unsafe fn attribute_from(t: i32) -> i64 {
 
 /// `TypeOfValue::TypeOfValue(int64_t attributes)`
 #[export_name = "_ZN5realm11TypeOfValueC1El"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`.
 pub unsafe extern "C-unwind" fn ctor_attributes_c1(this: *mut TypeOfValue, attributes: i64) {
-    ctor_attributes_c2(this, attributes)
+    // SAFETY: same contract.
+    unsafe { ctor_attributes_c2(this, attributes) }
 }
 #[export_name = "_ZN5realm11TypeOfValueC2El"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`.
 pub unsafe extern "C-unwind" fn ctor_attributes_c2(this: *mut TypeOfValue, attributes: i64) {
-    (*this).m_attributes = attributes;
+    // SAFETY: the caller guarantees `this` is writable.
+    unsafe { (*this).m_attributes = attributes };
     if attributes == 0 {
         throw_invalid_query_arg(b"Invalid value 0 found when converting to TypeOfValue; a type must be specified");
     }
@@ -259,19 +294,32 @@ pub unsafe extern "C-unwind" fn ctor_attributes_c2(this: *mut TypeOfValue, attri
 /// `TypeOfValue::TypeOfValue(std::string_view attribute_tags)`. A string_view
 /// is `{size_t len, const char* ptr}`, passed in two registers.
 #[export_name = "_ZN5realm11TypeOfValueC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
+/// # Safety
+/// As [`ctor_tags_c2`].
 pub unsafe extern "C-unwind" fn ctor_tags_c1(this: *mut TypeOfValue, len: usize, ptr: *const u8) {
-    ctor_tags_c2(this, len, ptr)
+    // SAFETY: same contract.
+    unsafe { ctor_tags_c2(this, len, ptr) }
 }
 #[export_name = "_ZN5realm11TypeOfValueC2ESt17basic_string_viewIcSt11char_traitsIcEE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `ptr` points to
+/// `len` readable bytes (it may be anything when `len` is 0).
 pub unsafe extern "C-unwind" fn ctor_tags_c2(this: *mut TypeOfValue, len: usize, ptr: *const u8) {
-    let s = if len == 0 { &[][..] } else { core::slice::from_raw_parts(ptr, len) };
-    (*this).m_attributes = get_single_from(s);
+    // SAFETY: the caller guarantees `len` readable bytes at `ptr`.
+    let s = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(ptr, len) } };
+    let a = get_single_from(s);
+    // SAFETY: the caller guarantees `this` is writable.
+    unsafe { (*this).m_attributes = a };
 }
 
 /// `TypeOfValue(const Mixed&)`: null, or `attribute_from(value.get_type())`
 /// where `get_type()` is `DataType(m_type - 1)`.
+///
+/// # Safety
+/// `value` points to a live `Mixed`.
 unsafe fn from_mixed(value: *const u8) -> i64 {
-    let m_type = *(value.add(L::Mixed_m_type) as *const i32);
+    // SAFETY: the caller guarantees a live Mixed; m_type is its i32 tag.
+    let m_type = unsafe { *(value.add(L::Mixed_m_type) as *const i32) };
     if m_type == 0 {
         return NULL;
     }
@@ -279,18 +327,26 @@ unsafe fn from_mixed(value: *const u8) -> i64 {
 }
 
 #[export_name = "_ZN5realm11TypeOfValueC1ERKNS_5MixedE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `value` points to
+/// a live `Mixed`.
 pub unsafe extern "C-unwind" fn ctor_mixed_c1(this: *mut TypeOfValue, value: *const u8) {
-    (*this).m_attributes = from_mixed(value);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_mixed(value) };
 }
 #[export_name = "_ZN5realm11TypeOfValueC2ERKNS_5MixedE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `value` points to
+/// a live `Mixed`.
 pub unsafe extern "C-unwind" fn ctor_mixed_c2(this: *mut TypeOfValue, value: *const u8) {
-    (*this).m_attributes = from_mixed(value);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_mixed(value) };
 }
 
 /// `TypeOfValue(const ColKey&)`: `DataType(col_key.get_type())`, where the
 /// column type is `(unsigned(value) >> 16) & 0x3F`.
-unsafe fn from_col_key(col_key: *const i64) -> i64 {
-    let col_type = ((*col_key as u64 as u32) >> 16) as i32 & 0x3F;
+fn from_col_key(col_key: i64) -> i64 {
+    let col_type = ((col_key as u64 as u32) >> 16) as i32 & 0x3F;
     if col_type == DT_MIXED || !data_type_is_valid(col_type) {
         // REALM_ASSERT_RELEASE(col_type != col_type_Mixed / data_type.is_valid())
         std::process::abort();
@@ -299,34 +355,54 @@ unsafe fn from_col_key(col_key: *const i64) -> i64 {
 }
 
 #[export_name = "_ZN5realm11TypeOfValueC1ERKNS_6ColKeyE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `col_key` points
+/// to a readable `ColKey`.
 pub unsafe extern "C-unwind" fn ctor_col_key_c1(this: *mut TypeOfValue, col_key: *const i64) {
-    (*this).m_attributes = from_col_key(col_key);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_col_key(*col_key) };
 }
 #[export_name = "_ZN5realm11TypeOfValueC2ERKNS_6ColKeyE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `col_key` points
+/// to a readable `ColKey`.
 pub unsafe extern "C-unwind" fn ctor_col_key_c2(this: *mut TypeOfValue, col_key: *const i64) {
-    (*this).m_attributes = from_col_key(col_key);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_col_key(*col_key) };
 }
 
-unsafe fn from_data_type(t: *const i32) -> i64 {
-    if !data_type_is_valid(*t) {
+fn from_data_type(t: i32) -> i64 {
+    if !data_type_is_valid(t) {
         std::process::abort(); // REALM_ASSERT_RELEASE(data_type.is_valid())
     }
-    attribute_from(*t)
+    attribute_from(t)
 }
 
 #[export_name = "_ZN5realm11TypeOfValueC1ERKNS_8DataTypeE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `t` points to a
+/// readable `DataType`.
 pub unsafe extern "C-unwind" fn ctor_data_type_c1(this: *mut TypeOfValue, t: *const i32) {
-    (*this).m_attributes = from_data_type(t);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_data_type(*t) };
 }
 #[export_name = "_ZN5realm11TypeOfValueC2ERKNS_8DataTypeE"]
+/// # Safety
+/// `this` points to writable storage for a `TypeOfValue`; `t` points to a
+/// readable `DataType`.
 pub unsafe extern "C-unwind" fn ctor_data_type_c2(this: *mut TypeOfValue, t: *const i32) {
-    (*this).m_attributes = from_data_type(t);
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { (*this).m_attributes = from_data_type(*t) };
 }
 
 /// `bool TypeOfValue::matches(const Mixed& value) const`
 #[export_name = "_ZNK5realm11TypeOfValue7matchesERKNS_5MixedE"]
+///
+/// # Safety
+/// `this` points to a live `TypeOfValue`; `value` points to a live `Mixed`.
 pub unsafe extern "C-unwind" fn matches(this: *const TypeOfValue, value: *const u8) -> bool {
-    ((*this).m_attributes & from_mixed(value)) != 0
+    // SAFETY: the caller guarantees both pointers.
+    unsafe { ((*this).m_attributes & from_mixed(value)) != 0 }
 }
 
 fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
@@ -335,11 +411,17 @@ fn attribute_name_of(att: i64) -> Option<&'static [u8]> {
 
 /// `std::string TypeOfValue::to_string() const` (sret). See the module doc
 /// for the heap deviation.
+///
+/// # Safety
+/// `out` is uninitialised storage for a `std::string`; `this` points to a
+/// live `TypeOfValue`.
 #[export_name = "_ZNK5realm11TypeOfValue9to_stringB5cxx11Ev"]
 pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *mut u8 {
-    let att = (*this).m_attributes;
+    // SAFETY: the caller guarantees `this` is live.
+    let att = unsafe { (*this).m_attributes };
     if let Some(v) = attribute_name_of(att) {
-        std_string_from_bytes(out, v);
+        // SAFETY: the caller guarantees `out` is string storage.
+        unsafe { std_string_from_bytes(out, v) };
         return out;
     }
     let mut values: Vec<&[u8]> = Vec::new();
@@ -357,7 +439,8 @@ pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *m
         std::process::abort(); // REALM_ASSERT_RELEASE(values.size() > 0)
     }
     if values.len() == 1 {
-        std_string_from_bytes(out, values[0]);
+        // SAFETY: the caller guarantees `out` is string storage.
+        unsafe { std_string_from_bytes(out, values[0]) };
     } else {
         let mut s: Vec<u8> = b"{".to_vec();
         s.extend_from_slice(values[0]);
@@ -366,7 +449,8 @@ pub unsafe extern "C" fn to_string(out: *mut u8, this: *const TypeOfValue) -> *m
             s.extend_from_slice(v);
         }
         s.push(b'}');
-        std_string_from_bytes(out, &s);
+        // SAFETY: the caller guarantees `out` is string storage.
+        unsafe { std_string_from_bytes(out, &s) };
     }
     out
 }
