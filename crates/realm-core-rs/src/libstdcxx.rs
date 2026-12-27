@@ -19,6 +19,11 @@ use core::ptr::null_mut;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 
+extern "C-unwind" {
+    #[link_name = "_ZSt20__throw_length_errorPKc"]
+    fn throw_length_error(what: *const u8) -> !;
+}
+
 /// libstdc++'s `std::__cxx11::basic_string<char>`: the data pointer, the
 /// length, then 16 bytes that hold either the local (SSO) buffer or the heap
 /// capacity. The data is NUL-terminated.
@@ -146,10 +151,10 @@ impl StdString {
 /// libstdc++'s `std::vector<T>`: begin, end and end-of-storage pointers.
 /// An empty vector that never allocated holds three nulls.
 #[repr(C)]
-pub(crate) struct StdVec<T> {
-    begin: *mut T,
-    end: *mut T,
-    cap: *mut T,
+pub struct StdVec<T> {
+    pub(crate) begin: *mut T,
+    pub(crate) end: *mut T,
+    pub(crate) cap: *mut T,
 }
 const _: () = assert!(size_of::<StdVec<u8>>() == L::StdVector_SIZE);
 const _: () = assert!(offset_of!(StdVec<u8>, begin) == L::StdVector_start);
@@ -218,36 +223,91 @@ impl<T> StdVec<T> {
     }
 }
 
+/// The members that allocate do it as libstdc++ does, because the sequence of allocations
+/// can reach the file.
+impl<T: Copy> StdVec<T> {
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity_bytes() / size_of::<T>()
+    }
+
+    /// Moves the elements to a new buffer, then frees the old one.
+    fn reallocate(&mut self, capacity: usize) {
+        const { assert!(align_of::<T>() <= 16) };
+        let elements = self.as_slice();
+        // SAFETY: the callers do not ask for less than the elements need. They are `Copy`,
+        // and `operator new` aligns the buffer for them.
+        let grown = unsafe {
+            let begin = operator_new(capacity * size_of::<T>()).cast::<T>(); // Throws
+            begin.copy_from_nonoverlapping(elements.as_ptr(), elements.len());
+            StdVec::from_raw_parts(begin, begin.add(elements.len()), begin.add(capacity))
+        };
+        self.free();
+        *self = grown;
+    }
+
+    /// Frees the buffer. The vector is then empty.
+    pub(crate) fn free(&mut self) {
+        let old = core::mem::replace(self, Self::EMPTY);
+        if !old.begin.is_null() {
+            // SAFETY: the buffer is from `operator new`, with this size.
+            unsafe { operator_delete(old.begin.cast(), old.capacity_bytes()) }
+        }
+    }
+
+    /// `push_back`: a full vector gets a new buffer of double the size.
+    pub(crate) fn push(&mut self, value: T) {
+        if self.is_full() {
+            let len = self.len();
+            self.reallocate(len + len.max(1)); // Throws
+        }
+        // SAFETY: the vector is not full, so there is room for one more at its end.
+        unsafe {
+            self.end.write(value);
+            self.grow_by_one();
+        }
+    }
+
+    /// `reserve`: a new buffer has room for exactly `capacity` elements.
+    pub(crate) fn reserve(&mut self, capacity: usize) {
+        if capacity > isize::MAX as usize / size_of::<T>() {
+            // SAFETY: the message is a C string.
+            unsafe { throw_length_error(c"vector::reserve".as_ptr().cast()) }
+        }
+        if self.capacity() < capacity {
+            self.reallocate(capacity); // Throws
+        }
+    }
+
+    /// `erase(begin() + len, end())`. Panics if there are fewer elements.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(len <= self.len());
+        self.end = self.begin.wrapping_add(len);
+    }
+
+    /// `clear()`: keeps the buffer.
+    pub(crate) fn clear(&mut self) {
+        self.end = self.begin;
+    }
+
+    /// `erase(begin() + ndx)`. Panics if there is no such element.
+    pub(crate) fn erase(&mut self, ndx: usize) {
+        self.as_mut_slice().copy_within(ndx + 1.., ndx);
+        self.end = self.end.wrapping_sub(1);
+    }
+}
+
 /// A `std::vector<T>` that Rust owns: it frees its buffer when dropped. The elements
-/// need no destructor. It allocates as libstdc++ does, because the sequence of
-/// allocations can reach the file.
-pub(crate) struct LocalVec<T: Copy>(StdVec<T>);
+/// need no destructor.
+pub(crate) struct LocalVec<T: Copy>(pub(crate) StdVec<T>);
 
 impl<T: Copy> LocalVec<T> {
     pub(crate) const fn new() -> Self {
         LocalVec(StdVec::EMPTY)
     }
 
-    /// `push_back`: a full vector gets a new buffer of double the size.
+    /// `push_back`.
     pub(crate) fn push(&mut self, value: T) {
-        if self.0.is_full() {
-            let len = self.len();
-            let capacity = len + len.max(1);
-            // SAFETY: the new buffer has room for the old elements, which are `Copy`, and
-            // `operator new` aligns it for them.
-            let grown = unsafe {
-                const { assert!(align_of::<T>() <= 16) };
-                let begin = operator_new(capacity * size_of::<T>()).cast::<T>(); // Throws
-                begin.copy_from_nonoverlapping(self.as_ptr(), len);
-                StdVec::from_raw_parts(begin, begin.add(len), begin.add(capacity))
-            };
-            *self = LocalVec(grown); // frees the old buffer
-        }
-        // SAFETY: the vector is not full, so there is room for one more at its end.
-        unsafe {
-            self.0.end.write(value);
-            self.0.grow_by_one();
-        }
+        self.0.push(value); // Throws
     }
 
     pub(crate) fn pop(&mut self) -> Option<T> {
@@ -277,9 +337,6 @@ impl<T: Copy> DerefMut for LocalVec<T> {
 
 impl<T: Copy> Drop for LocalVec<T> {
     fn drop(&mut self) {
-        if !self.0.begin.is_null() {
-            // SAFETY: the buffer is from `operator new`, with this size.
-            unsafe { operator_delete(self.0.begin.cast(), self.0.capacity_bytes()) }
-        }
+        self.0.free();
     }
 }

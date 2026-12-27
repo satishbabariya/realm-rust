@@ -1,33 +1,87 @@
 //! Inserting into and deleting from the index tree: `do_insert`,
 //! `leaf_insert`, the node split helpers, `do_delete` and `erase_string`.
+//!
+//! In the functions that change an index, `this` must be attached, and no one else may use
+//! its nodes. The keys in an index must be those of objects in the table, with the values
+//! that the index has for them. Strings and values must be readable, and not in a node that
+//! the function changes.
 
-use super::find::{col_ref, find_end_of_unsorted, find_start_of_unsorted};
+use super::find::{find_end, find_start};
 use super::*;
+use crate::cxx::PendingException;
 use crate::db::{p_uint, LocalString};
+use crate::exceptions::{logic_error_c1, LogicError};
 
 /// `Array::lower_bound_int(value)`: the first index whose element is
 /// `>= value` (the array is sorted).
-pub(super) unsafe fn lower_bound_int(a: ArrayPtr, value: i64) -> usize {
-    let data = a.data();
-    let width = a.width() as usize;
-    let mut first = 0usize;
-    let mut len = a.size();
-    while len > 0 {
-        let half = len >> 1;
-        let mid = first + half;
-        if get_direct(data, width, mid) < value {
-            first = mid + 1;
-            len = len - half - 1;
-        } else {
-            len = half;
-        }
-    }
-    first
+///
+/// # Safety
+/// `array` must be attached.
+unsafe fn lower_bound_int(array: ArrayPtr, value: i64) -> usize {
+    // SAFETY: same contract. The elements are not used after this.
+    unsafe { array.elements() }.partition_point(|element| element < value)
 }
 
-#[inline]
-unsafe fn full_word(this: *const StringIndex) -> bool {
-    (*this).col.full_word
+impl KeyList {
+    /// # Safety
+    /// No one else may use the nodes of the list. `ndx` must not be more than its length.
+    unsafe fn insert(&self, ndx: usize, key: i64) {
+        // SAFETY: same contract.
+        unsafe { self.0.insert(ndx, key) } // Throws
+    }
+
+    /// Inserts a key for `value` in the group of keys from `lower`, which have that value.
+    ///
+    /// # Safety
+    /// As for [`insert`](Self::insert).
+    unsafe fn insert_duplicate(&self, column: &ClusterColumn, key: i64, value: &Value, lower: usize) {
+        // At this point there exists duplicates of this value, we need to
+        // insert value beside it's duplicates so that rows are also sorted
+        // in ascending order.
+        let upper = if column.full_word { self.len() } else { find_end(column, value, self, lower) };
+        // find insert position (the list has to be kept in sorted order)
+        // In most cases the refs will be added to the end. So we test for that
+        // first to see if we can avoid the binary search for insert position
+        let ndx = if key >= self.get(upper - 1) {
+            upper
+        } else {
+            let (mut ndx, mut len) = (lower, upper - lower);
+            while len > 0 {
+                let half = len / 2;
+                if self.get(ndx + half) < key {
+                    ndx += half + 1;
+                    len -= half + 1;
+                } else {
+                    len = half;
+                }
+            }
+            if self.get(ndx) == key {
+                return;
+            }
+            ndx
+        };
+        // SAFETY: same contract. The position is in the group or at its end.
+        unsafe { self.insert(ndx, key) } // Throws
+    }
+
+    /// Inserts a key for `value`, in order of the values and then of the keys.
+    ///
+    /// # Safety
+    /// As for [`insert`](Self::insert).
+    unsafe fn insert_sorted(&self, column: &ClusterColumn, key: i64, value: &Value) {
+        let lower = find_start(column, value, self);
+        // SAFETY: same contract. The position is in the list or at its end. For the end the C++
+        // gives `npos`.
+        unsafe {
+            if lower == self.len() {
+                self.insert(usize::MAX, key); // Throws
+            } else if column.value(self.get(lower)) != *value {
+                self.insert(lower, key); // Throws
+            } else {
+                self.insert_duplicate(column, key, value, lower); // Throws
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -36,103 +90,80 @@ unsafe fn full_word(this: *const StringIndex) -> bool {
 
 /// `void StringIndex::insert_with_offset(ObjKey, StringData index_data, const
 /// Mixed&, size_t offset)`
+///
+/// # Safety
+/// See the module.
 #[export_name = "_ZN5realm11StringIndex18insert_with_offsetENS_6ObjKeyENS_10StringDataERKNS_5MixedEm"]
-pub unsafe extern "C-unwind" fn insert_with_offset(this: *mut StringIndex, obj_key: i64, index_data: StringData, value: *const Mixed, offset: usize) {
-    // Create 4 byte index key
-    let key = create_key_at(index_data, offset);
-    tree_insert(this, obj_key, key, offset, index_data, value); // Throws
+pub unsafe extern "C-unwind" fn insert_with_offset(
+    this: *mut StringIndex,
+    obj_key: i64,
+    index_data: StringData,
+    value: *const Mixed,
+    offset: usize,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        let key = create_key(index_data.as_bytes(), offset);
+        tree_insert(this, obj_key, key, offset, index_data, value); // Throws
+    }
 }
 
 /// `void StringIndex::insert_to_existing_list_at_lower(ObjKey, Mixed,
 /// IntegerColumn&, const IntegerColumnIterator& lower)`
+///
+/// # Safety
+/// See the module. `list` must be an attached list of the index, with `value` at `lower`.
 #[export_name = "_ZN5realm11StringIndex32insert_to_existing_list_at_lowerENS_6ObjKeyENS_5MixedERNS_13IntegerColumnERKNS_21IntegerColumnIteratorE"]
-pub unsafe extern "C-unwind" fn insert_to_existing_list_at_lower(this: *mut StringIndex, key: i64, value: Mixed, list: *mut u8, lower: *const ColIter) {
-    let lower = *lower;
-    let l = col_ref(list);
-    // At this point there exists duplicates of this value, we need to
-    // insert value beside it's duplicates so that rows are also sorted
-    // in ascending order.
-    let upper = if full_word(this) {
-        ColIter { tree: list, pos: l.size() }
-    } else {
-        let slc: ClusterColumn = (*this).col;
-        find_end_of_unsorted(&slc, &value, list, lower)
-    };
-    // find insert position (the list has to be kept in sorted order)
-    // In most cases the refs will be added to the end. So we test for that
-    // first to see if we can avoid the binary search for insert position
-    let last_key_value = col_at(&l, upper.pos.wrapping_sub(1));
-    if key >= last_key_value {
-        l.insert(upper.pos, key);
-    } else {
-        // insert into the group of duplicates, keeping object keys sorted
-        // (std::lower_bound(lower, upper, key.value))
-        let mut first = lower.pos;
-        let mut len = upper.pos.wrapping_sub(lower.pos) as isize;
-        while len > 0 {
-            let half = len >> 1;
-            let mid = first + half as usize;
-            if col_at(&l, mid) < key {
-                first = mid + 1;
-                len = len - half - 1;
-            } else {
-                len = half;
-            }
-        }
-        if col_at(&l, first) != key {
-            l.insert(first, key);
-        }
-    }
+pub unsafe extern "C-unwind" fn insert_to_existing_list_at_lower(
+    this: *mut StringIndex,
+    key: i64,
+    value: Mixed,
+    list: *mut u8,
+    lower: *const ColIter,
+) {
+    // SAFETY: same contract.
+    unsafe { KeyList::new(list).insert_duplicate(&(*this).column, key, &Value::new(value), (*lower).pos) } // Throws
 }
 
 /// `void StringIndex::insert_to_existing_list(ObjKey, Mixed, IntegerColumn&)`
+///
+/// # Safety
+/// See the module. `list` must be an attached list of the index.
 #[export_name = "_ZN5realm11StringIndex23insert_to_existing_listENS_6ObjKeyENS_5MixedERNS_13IntegerColumnE"]
 pub unsafe extern "C-unwind" fn insert_to_existing_list(this: *mut StringIndex, key: i64, value: Mixed, list: *mut u8) {
-    let slc: ClusterColumn = (*this).col;
-    let l = col_ref(list);
-    let it_end = l.size();
-    let lower = find_start_of_unsorted(&slc, &value, list);
-
-    if lower.pos == it_end {
-        // Not found and everything is less, just append it to the end.
-        l.insert(usize::MAX, key);
-    } else {
-        let lower_key = col_at(&l, lower.pos);
-        let lower_value = get_value_of(this, lower_key);
-
-        if !mixed_eq(&lower_value, &value) {
-            l.insert(lower.pos, key);
-        } else {
-            // At this point there exists duplicates of this value, we need to
-            // insert value beside it's duplicates so that rows are also sorted
-            // in ascending order.
-            insert_to_existing_list_at_lower(this, key, value, list, &lower);
-        }
-    }
+    // SAFETY: same contract.
+    unsafe { KeyList::new(list).insert_sorted(&(*this).column, key, &Value::new(value)) } // Throws
 }
 
 /// `void StringIndex::insert_row_list(size_t ref, size_t offset, StringData)`
+///
+/// # Safety
+/// See the module. `ref` must be that of a list, which the index takes over.
 #[export_name = "_ZN5realm11StringIndex15insert_row_listEmmNS_10StringDataE"]
-pub unsafe extern "C-unwind" fn insert_row_list(this: *mut StringIndex, r: usize, offset: usize, index_data: StringData) {
-    // Create 4 byte index key
-    let key = create_key_at(index_data, offset);
+pub unsafe extern "C-unwind" fn insert_row_list(
+    this: *mut StringIndex,
+    r#ref: usize,
+    offset: usize,
+    index_data: StringData,
+) {
+    // SAFETY: same contract. There is a slot for each key, after that of the keys.
+    unsafe {
+        let key = i64::from(create_key(index_data.as_bytes(), offset));
+        let array = (*this).array;
+        local_array!(keys, (*this).alloc());
+        get_child(array, 0, keys);
 
-    // Get subnode table
-    let a = si_array(this);
-    local_array!(values, alloc_of(a));
-    get_child(a, 0, values);
-
-    let ins_pos = lower_bound_int(values, key as i64);
-    if ins_pos == values.size() {
-        // When key is outside current range, we can just add it
-        values.add(key as i64);
-        a.add(r as i64);
-        return;
+        let ndx = lower_bound_int(keys, key);
+        if ndx == keys.size() {
+            // When key is outside current range, we can just add it
+            keys.add(key); // Throws
+            array.add(r#ref as i64); // Throws
+        } else {
+            // If key is not present we add it at the correct location
+            keys.insert(ndx, key); // Throws
+            array.insert(ndx + 1, r#ref as i64); // Throws
+        }
     }
-
-    // If key is not present we add it at the correct location
-    values.insert(ins_pos, key as i64);
-    a.insert(ins_pos + 1, r as i64);
 }
 
 // ---------------------------------------------------------------------------
@@ -140,43 +171,57 @@ pub unsafe extern "C-unwind" fn insert_row_list(this: *mut StringIndex, r: usize
 // ---------------------------------------------------------------------------
 
 /// `void StringIndex::new_node(const NodeChange&)`
+///
+/// # Safety
+/// See the module. The refs in `change` must be those of nodes, which the index takes over.
 #[export_name = "_ZN5realm11StringIndex8new_nodeERKNS0_10NodeChangeE"]
-pub unsafe extern "C-unwind" fn new_node(this: *mut StringIndex, nc: *const NodeChange) {
-    let nc = *nc;
-    let mut new_node = LocalIndex::new_inner(si_alloc(this));
-    let nn = new_node.ptr();
-    match nc.ty {
-        CHANGE_INSERT_BEFORE => {
-            node_add_key(nn, nc.ref1);
-            node_add_key(nn, si_get_ref(this));
+pub unsafe extern "C-unwind" fn new_node(this: *mut StringIndex, change: *const NodeChange) {
+    // SAFETY: same contract. The array is attached to the new root before it is used again.
+    unsafe {
+        let NodeChange { ref1, ref2, ty } = *change;
+        let new_root = LocalIndex::new_inner((*this).alloc()); // Throws
+        let children = match ty {
+            ChangeType::None => None,
+            ChangeType::InsertBefore => Some([ref1, (*this).get_ref()]),
+            ChangeType::InsertAfter => Some([(*this).get_ref(), ref1]),
+            ChangeType::Split => Some([ref1, ref2]),
+        };
+        for child in children.into_iter().flatten() {
+            new_root.add_child(child); // Throws
         }
-        CHANGE_INSERT_AFTER => {
-            node_add_key(nn, si_get_ref(this));
-            node_add_key(nn, nc.ref1);
-        }
-        CHANGE_SPLIT => {
-            node_add_key(nn, nc.ref1);
-            node_add_key(nn, nc.ref2);
-        }
-        _ => {}
+        (*this).array.init_from_ref(new_root.get_ref());
+        (*this).array.update_parent(); // Throws
     }
-    let a = si_array(this);
-    a.init_from_ref(si_get_ref(nn));
-    a.update_parent();
 }
 
 /// `void StringIndex::TreeInsert(ObjKey, key_type, size_t offset, StringData,
 /// const Mixed&)`
+///
+/// # Safety
+/// See the module.
 #[export_name = "_ZN5realm11StringIndex10TreeInsertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedE"]
-pub unsafe extern "C-unwind" fn tree_insert(this: *mut StringIndex, obj_key: i64, key: i32, offset: usize, index_data: StringData, value: *const Mixed) {
-    let nc = do_insert(this, obj_key, key, offset, index_data, value);
-    if nc.ty != CHANGE_NONE {
-        new_node(this, &nc);
+pub unsafe extern "C-unwind" fn tree_insert(
+    this: *mut StringIndex,
+    obj_key: i64,
+    key: i32,
+    offset: usize,
+    index_data: StringData,
+    value: *const Mixed,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        let change = do_insert(this, obj_key, key, offset, index_data, value); // Throws
+        if change.ty != ChangeType::None {
+            new_node(this, &change); // Throws
+        }
     }
 }
 
 /// `NodeChange StringIndex::do_insert(ObjKey, key_type, size_t offset,
 /// StringData, const Mixed&)`
+///
+/// # Safety
+/// See the module.
 #[export_name = "_ZN5realm11StringIndex9do_insertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedE"]
 pub unsafe extern "C-unwind" fn do_insert(
     this: *mut StringIndex,
@@ -186,195 +231,241 @@ pub unsafe extern "C-unwind" fn do_insert(
     index_data: StringData,
     value: *const Mixed,
 ) -> NodeChange {
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    if array_is_inner(a) {
-        // Get subnode table
-        local_array!(keys, alloc);
-        get_child(a, 0, keys);
+    // SAFETY: same contract.
+    unsafe {
+        let new = NewEntry {
+            obj_key,
+            key,
+            offset,
+            index_data: index_data.as_bytes(),
+            value: Value::new(*value),
+        };
+        (*this).do_insert(&new) // Throws
+    }
+}
 
-        // Find the subnode containing the item
-        let mut node_ndx = lower_bound_int(keys, key as i64);
-        if node_ndx == keys.size() {
-            // node can never be empty, so try to fit in last item
-            node_ndx = keys.size() - 1;
-        }
+/// What `do_insert` and `leaf_insert` put in the index.
+struct NewEntry<'a> {
+    obj_key: i64,
+    /// The part of the index data at `offset`.
+    key: i32,
+    offset: usize,
+    index_data: Option<&'a [u8]>,
+    value: Value<'a>,
+}
 
-        // Get sublist
-        let mut refs_ndx = node_ndx + 1; // first entry in refs points to offsets
-        let r = a.get_as_ref(refs_ndx);
-        let mut target = LocalIndex::attach(r, as_parent(a), refs_ndx, &(*this).col, alloc);
-
-        // Insert item
-        let nc = do_insert(target.ptr(), obj_key, key, offset, index_data, value);
-        if nc.ty == CHANGE_NONE {
-            // update keys
-            let last_key = get_last_key(target.ptr());
-            keys.set(node_ndx, last_key as i64);
-            return NodeChange::none(); // no new nodes
-        }
-
-        if nc.ty == CHANGE_INSERT_AFTER {
-            node_ndx += 1;
-            refs_ndx += 1;
-        }
-
-        // If there is room, just update node directly
-        if keys.size() < REALM_MAX_BPNODE_SIZE {
-            if nc.ty == CHANGE_SPLIT {
-                node_insert_split(this, node_ndx, nc.ref2);
+impl StringIndex {
+    /// # Safety
+    /// See the module.
+    unsafe fn do_insert(&self, new: &NewEntry) -> NodeChange {
+        // SAFETY: same contract.
+        unsafe {
+            if self.is_inner() {
+                self.inner_insert(new) // Throws
             } else {
-                node_insert(this, node_ndx, nc.ref1); // ::INSERT_BEFORE/AFTER
+                self.leaf_insert_or_split(new) // Throws
             }
-            return NodeChange::none();
         }
+    }
 
-        // Else create new node
-        let mut new_node = LocalIndex::new_inner(alloc);
-        let nn = new_node.ptr();
-        if nc.ty == CHANGE_SPLIT {
-            // update offset for left node
-            let last_key = get_last_key(target.ptr());
-            keys.set(node_ndx, last_key as i64);
+    /// # Safety
+    /// See the module. This must be an inner node.
+    unsafe fn inner_insert(&self, new: &NewEntry) -> NodeChange {
+        let array = self.array;
+        // SAFETY: same contract. An inner node is not empty, and has a ref for each key, after that
+        // of the keys. The new nodes are attached.
+        unsafe {
+            local_array!(keys, self.alloc());
+            get_child(array, 0, keys);
 
-            node_add_key(nn, nc.ref2);
-            node_ndx += 1;
-            refs_ndx += 1;
-        } else {
-            node_add_key(nn, nc.ref1);
-        }
-
-        match node_ndx {
-            0 => {
-                // insert before
-                NodeChange::new(CHANGE_INSERT_BEFORE, si_get_ref(nn), 0)
+            // Find the subnode containing the item. It can also go in the last one.
+            let mut ndx = lower_bound_int(keys, i64::from(new.key)).min(keys.size() - 1);
+            let target = LocalIndex::child(self, ndx + 1); // Throws
+            let change = target.do_insert(new); // Throws
+            if change.ty == ChangeType::None {
+                // update keys
+                keys.set(ndx, i64::from(target.last_key())); // Throws
+                return NodeChange::NONE; // no new nodes
             }
-            REALM_MAX_BPNODE_SIZE => {
-                // insert after
-                if nc.ty == CHANGE_SPLIT {
-                    return NodeChange::new(CHANGE_SPLIT, si_get_ref(this), si_get_ref(nn));
+            if change.ty == ChangeType::InsertAfter {
+                ndx += 1;
+            }
+
+            // If there is room, just update node directly
+            if keys.size() < REALM_MAX_BPNODE_SIZE {
+                if change.ty == ChangeType::Split {
+                    self.insert_split(ndx, change.ref2); // Throws
+                } else {
+                    self.insert_child(ndx, change.ref1); // Throws
                 }
-                NodeChange::new(CHANGE_INSERT_AFTER, si_get_ref(nn), 0)
+                return NodeChange::NONE;
             }
-            _ => {
-                // split
-                // Move items after split to new node
-                let len = a.size();
-                for i in refs_ndx..len {
-                    let ref_i = a.get_as_ref(i);
-                    node_add_key(nn, ref_i);
+
+            // Else create new node
+            let new_node = LocalIndex::new_inner(self.alloc()); // Throws
+            if change.ty == ChangeType::Split {
+                // update offset for left node
+                keys.set(ndx, i64::from(target.last_key())); // Throws
+                new_node.add_child(change.ref2); // Throws
+                ndx += 1;
+            } else {
+                new_node.add_child(change.ref1); // Throws
+            }
+
+            match ndx {
+                0 => NodeChange::new(ChangeType::InsertBefore, new_node.get_ref(), 0),
+                REALM_MAX_BPNODE_SIZE if change.ty != ChangeType::Split => {
+                    NodeChange::new(ChangeType::InsertAfter, new_node.get_ref(), 0)
                 }
-                keys.truncate(node_ndx);
-                a.truncate(refs_ndx);
-                NodeChange::new(CHANGE_SPLIT, si_get_ref(this), si_get_ref(nn))
+                _ => {
+                    if ndx != REALM_MAX_BPNODE_SIZE {
+                        // Move items after split to new node
+                        for i in ndx + 1..array.size() {
+                            new_node.add_child(array.get_as_ref(i)); // Throws
+                        }
+                        keys.truncate(ndx); // Throws
+                        array.truncate(ndx + 1); // Throws
+                    }
+                    NodeChange::new(ChangeType::Split, self.get_ref(), new_node.get_ref())
+                }
             }
         }
-    } else {
-        // Is there room in the list?
-        local_array!(old_keys, alloc);
-        get_child(a, 0, old_keys);
-        let old_offsets_size = old_keys.size();
+    }
 
-        let noextend = old_offsets_size >= REALM_MAX_BPNODE_SIZE;
+    /// # Safety
+    /// See the module. This must be a leaf.
+    unsafe fn leaf_insert_or_split(&self, new: &NewEntry) -> NodeChange {
+        let array = self.array;
+        // SAFETY: same contract. A leaf has a slot for each key, after that of the keys. The new
+        // nodes are attached.
+        unsafe {
+            // Is there room in the list?
+            local_array!(old_keys, self.alloc());
+            get_child(array, 0, old_keys);
+            let old_size = old_keys.size();
+            let noextend = old_size >= REALM_MAX_BPNODE_SIZE;
 
-        // See if we can fit entry into current leaf
-        // Works if there is room or it can join existing entries
-        if leaf_insert(this, obj_key, key, offset, index_data, value, noextend as i32) {
-            return NodeChange::none();
+            // See if we can fit entry into current leaf
+            // Works if there is room or it can join existing entries
+            if self.leaf_insert(new, noextend) {
+                return NodeChange::NONE;
+            }
+
+            // Create new list for item (a leaf)
+            let new_leaf = LocalIndex::new_leaf(&self.column, self.alloc()); // Throws
+            new_leaf.leaf_insert(new, false); // Throws
+
+            let ndx = lower_bound_int(old_keys, i64::from(new.key));
+            if ndx == 0 {
+                return NodeChange::new(ChangeType::InsertBefore, new_leaf.get_ref(), 0);
+            }
+            if ndx == old_size {
+                return NodeChange::new(ChangeType::InsertAfter, new_leaf.get_ref(), 0);
+            }
+
+            // split
+            local_array!(new_keys, self.alloc());
+            get_child(new_leaf.array, 0, new_keys);
+            // Move items after split to new list
+            for i in ndx..old_size {
+                let (key, slot) = (old_keys.get(i), array.get(i + 1));
+                new_keys.add(key); // Throws
+                new_leaf.array.add(slot); // Throws
+            }
+            old_keys.truncate(ndx); // Throws
+            array.truncate(ndx + 1); // Throws
+
+            NodeChange::new(ChangeType::Split, self.get_ref(), new_leaf.get_ref())
         }
+    }
 
-        // Create new list for item (a leaf)
-        let mut new_list = LocalIndex::new_leaf(&(*this).col, alloc);
-        let nl = new_list.ptr();
+    /// `node_insert_split(ndx, new_ref)`: child `ndx` was split. The new one goes after it.
+    ///
+    /// # Safety
+    /// See the module. This must be an inner node with a child at `ndx`. `new_ref` must be that of
+    /// a node, which the index takes over.
+    unsafe fn insert_split(&self, ndx: usize, new_ref: usize) {
+        // SAFETY: same contract. There is a ref for each key, after that of the keys.
+        unsafe {
+            local_array!(keys, self.alloc());
+            get_child(self.array, 0, keys);
 
-        leaf_insert(nl, obj_key, key, offset, index_data, value, 0);
+            // Get sublists
+            let old_child = LocalIndex::child(self, ndx + 1); // Throws
+            let new_child = LocalIndex::attach(new_ref, None, 0, &self.column, self.alloc()); // Throws
 
-        let ndx = lower_bound_int(old_keys, key as i64);
+            // Update original key
+            keys.set(ndx, i64::from(old_child.last_key())); // Throws
 
-        // insert before
-        if ndx == 0 {
-            return NodeChange::new(CHANGE_INSERT_BEFORE, si_get_ref(nl), 0);
+            // Insert new ref
+            keys.insert(ndx + 1, i64::from(new_child.last_key())); // Throws
+            self.array.insert(ndx + 2, new_ref as i64); // Throws
         }
+    }
 
-        // insert after
-        if ndx == old_offsets_size {
-            return NodeChange::new(CHANGE_INSERT_AFTER, si_get_ref(nl), 0);
+    /// `node_insert(ndx, ref)`: a new child goes at `ndx`.
+    ///
+    /// # Safety
+    /// As for [`insert_split`](Self::insert_split), but `ndx` can also be the number of children.
+    unsafe fn insert_child(&self, ndx: usize, new_ref: usize) {
+        // SAFETY: same contract. There is a ref for each key, after that of the keys.
+        unsafe {
+            local_array!(keys, self.alloc());
+            get_child(self.array, 0, keys);
+            let new_child = LocalIndex::attach(new_ref, None, 0, &self.column, self.alloc()); // Throws
+            keys.insert(ndx, i64::from(new_child.last_key())); // Throws
+            self.array.insert(ndx + 1, new_ref as i64); // Throws
         }
+    }
 
-        // split
-        let nla = si_array(nl);
-        local_array!(new_keys, alloc);
-        get_child(nla, 0, new_keys);
-        // Move items after split to new list
-        for i in ndx..old_offsets_size {
-            let v2 = old_keys.get(i);
-            let v3 = a.get(i + 1);
-
-            new_keys.add(v2);
-            nla.add(v3);
+    /// `node_add_key(ref)`: a new child goes at the end.
+    ///
+    /// # Safety
+    /// As for [`insert_split`](Self::insert_split).
+    unsafe fn add_child(&self, new_ref: usize) {
+        // SAFETY: same contract. A node has at least one key.
+        unsafe {
+            let alloc = self.alloc();
+            local_array!(keys, alloc);
+            get_child(self.array, 0, keys);
+            let last_key = {
+                let new_keys = Node::from_ref(alloc, new_ref).keys(alloc);
+                new_keys.get(new_keys.len() - 1)
+            };
+            keys.add(last_key); // Throws
+            self.array.add(new_ref as i64); // Throws
         }
-        old_keys.truncate(ndx);
-        a.truncate(ndx + 1);
-
-        NodeChange::new(CHANGE_SPLIT, si_get_ref(this), si_get_ref(nl))
     }
 }
 
 /// `void StringIndex::node_insert_split(size_t ndx, size_t new_ref)`
+///
+/// # Safety
+/// As for `StringIndex::insert_split`.
 #[export_name = "_ZN5realm11StringIndex17node_insert_splitEmm"]
 pub unsafe extern "C-unwind" fn node_insert_split(this: *mut StringIndex, ndx: usize, new_ref: usize) {
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    local_array!(offsets, alloc);
-    get_child(a, 0, offsets);
-
-    // Get sublists
-    let refs_ndx = ndx + 1; // first entry in refs points to offsets
-    let orig_ref = a.get_as_ref(refs_ndx);
-    let mut orig_col = LocalIndex::attach(orig_ref, as_parent(a), refs_ndx, &(*this).col, alloc);
-    let mut new_col = LocalIndex::attach(new_ref, null_mut(), 0, &(*this).col, alloc);
-
-    // Update original key
-    let last_key = get_last_key(orig_col.ptr());
-    offsets.set(ndx, last_key as i64);
-
-    // Insert new ref
-    let new_key = get_last_key(new_col.ptr());
-    offsets.insert(ndx + 1, new_key as i64);
-    a.insert(ndx + 2, new_ref as i64);
+    // SAFETY: same contract.
+    unsafe { (*this).insert_split(ndx, new_ref) } // Throws
 }
 
 /// `void StringIndex::node_insert(size_t ndx, size_t ref)`
+///
+/// # Safety
+/// As for `StringIndex::insert_child`.
 #[export_name = "_ZN5realm11StringIndex11node_insertEmm"]
-pub unsafe extern "C-unwind" fn node_insert(this: *mut StringIndex, ndx: usize, r: usize) {
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    local_array!(offsets, alloc);
-    get_child(a, 0, offsets);
-
-    let mut col = LocalIndex::attach(r, null_mut(), 0, &(*this).col, alloc);
-    let last_key = get_last_key(col.ptr());
-
-    offsets.insert(ndx, last_key as i64);
-    a.insert(ndx + 1, r as i64);
+pub unsafe extern "C-unwind" fn node_insert(this: *mut StringIndex, ndx: usize, r#ref: usize) {
+    // SAFETY: same contract.
+    unsafe { (*this).insert_child(ndx, r#ref) } // Throws
 }
 
 /// `void StringIndex::node_add_key(ref_type)`
+///
+/// # Safety
+/// As for `StringIndex::add_child`.
 #[export_name = "_ZN5realm11StringIndex12node_add_keyEm"]
-pub unsafe extern "C-unwind" fn node_add_key(this: *mut StringIndex, r: usize) {
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    local_array!(offsets, alloc);
-    get_child(a, 0, offsets);
-
-    local_array!(new_top, alloc);
-    local_array!(new_offsets, alloc);
-    new_top.init_from_ref(r);
-    new_offsets.init_from_ref(new_top.get_as_ref(0));
-
-    let key = array_back(new_offsets);
-    offsets.add(key);
-    a.add(r as i64);
+pub unsafe extern "C-unwind" fn node_add_key(this: *mut StringIndex, r#ref: usize) {
+    // SAFETY: same contract.
+    unsafe { (*this).add_child(r#ref) } // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -384,34 +475,44 @@ pub unsafe extern "C-unwind" fn node_add_key(this: *mut StringIndex, r: usize) {
 /// `throw LogicError(ErrorCodes::LimitExceeded, util::format("String of
 /// length %1 exceeds maximum string length of %2.", len, max))`
 #[cold]
-unsafe fn throw_limit_exceeded(len: usize) -> ! {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
+fn throw_limit_exceeded(len: usize) -> ! {
+    let exception = PendingException::new(L::Exception_SIZE);
+    // SAFETY: the format has two arguments. The exception is constructed in storage of its size.
+    unsafe {
+        let mut message = LocalString::format(
+            c"String of length %1 exceeds maximum string length of %2.",
+            &[p_uint(len as u64), p_uint(S_MAX_OFFSET as u64)],
+        ); // Throws
+        let bytes = message.bytes();
+        let code = crate::error_codes::code::LimitExceeded;
+        logic_error_c1(exception.ptr(), code, bytes.len(), bytes.as_ptr()); // Throws
+        message.destroy();
+        exception.throw(LogicError::TI.as_ptr().cast(), LogicError::d1)
     }
-    let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-    let mut msg = LocalString::format(
-        c"String of length %1 exceeds maximum string length of %2.",
-        &[p_uint(len as u64), p_uint(S_MAX_OFFSET as u64)],
-    );
-    let m = msg.bytes();
-    crate::exceptions::logic_error_c1(pe.ptr(), crate::error_codes::code::LimitExceeded, m.len(), m.as_ptr());
-    msg.destroy();
-    pe.throw(T::TI.as_ptr().cast(), d1)
 }
 
 /// A two-element sorted list of object keys (`Array row_list(alloc);
 /// row_list.create(type_Normal); add; add`), returning its ref.
-unsafe fn make_row_list(alloc: *const u8, first: i64, second: i64) -> usize {
-    local_array!(row_list, alloc);
-    row_list.create(TYPE_NORMAL, false); // Throws
-    row_list.add(first);
-    row_list.add(second);
-    row_list.r#ref()
+///
+/// # Safety
+/// `alloc` must be an allocator.
+unsafe fn make_row_list(alloc: *const u8, keys: [i64; 2]) -> i64 {
+    // SAFETY: same contract. The array is attached when it is created.
+    unsafe {
+        local_array!(row_list, alloc);
+        row_list.create(TYPE_NORMAL, false); // Throws
+        for key in keys {
+            row_list.add(key); // Throws
+        }
+        row_list.r#ref() as i64
+    }
 }
 
 /// `bool StringIndex::leaf_insert(ObjKey, key_type, size_t offset,
 /// StringData, const Mixed&, bool noextend)`
+///
+/// # Safety
+/// See the module. This must be a leaf.
 #[export_name = "_ZN5realm11StringIndex11leaf_insertENS_6ObjKeyEimNS_10StringDataERKNS_5MixedEb"]
 pub unsafe extern "C-unwind" fn leaf_insert(
     this: *mut StringIndex,
@@ -422,181 +523,193 @@ pub unsafe extern "C-unwind" fn leaf_insert(
     value: *const Mixed,
     noextend: i32,
 ) -> bool {
-    let noextend = noextend as u8 != 0;
-    let value = &*value;
-    if offset >= S_MAX_OFFSET && full_word(this) {
-        let len = if mixed_is_null(value) { 0 } else { value.w[1] as usize };
-        throw_limit_exceeded(len);
-    }
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    let ins_pos_refs; // first entry in refs points to offsets
-
-    {
-        // Get subnode table
-        local_array!(keys, alloc);
-        get_child(a, 0, keys);
-
-        // If we are keeping the complete string in the index
-        // we want to know if this is the last part
-        let is_at_string_end = offset + 4 >= index_data.size;
-
-        let ins_pos = lower_bound_int(keys, key as i64);
-        ins_pos_refs = ins_pos + 1; // first entry in refs points to offsets
-
-        if ins_pos == keys.size() {
-            if noextend {
-                return false;
-            }
-
-            // When key is outside current range, we can just add it
-            keys.add(key as i64);
-            if !full_word(this) || is_at_string_end {
-                let shifted = ((obj_key as u64) << 1).wrapping_add(1) as i64; // shift to indicate literal
-                a.add(shifted);
-            } else {
-                // create subindex for rest of string
-                let mut subindex = LocalIndex::new_leaf(&(*this).col, alloc);
-                insert_with_offset(subindex.ptr(), obj_key, index_data, value, offset + 4);
-                a.add(si_get_ref(subindex.ptr()) as i64);
-            }
-            return true;
-        }
-
-        let k = keys.get(ins_pos) as i32;
-
-        // If key is not present we add it at the correct location
-        if k != key {
-            if noextend {
-                return false;
-            }
-
-            keys.insert(ins_pos, key as i64);
-            if !full_word(this) || is_at_string_end {
-                let shifted = ((obj_key as u64) << 1).wrapping_add(1) as i64; // shift to indicate literal
-                a.insert(ins_pos_refs, shifted);
-            } else {
-                // create subindex for rest of string
-                let mut subindex = LocalIndex::new_leaf(&(*this).col, alloc);
-                insert_with_offset(subindex.ptr(), obj_key, index_data, value, offset + 4);
-                a.insert(ins_pos_refs, si_get_ref(subindex.ptr()) as i64);
-            }
-            return true;
-        }
-    }
-
-    // This leaf already has a slot for for the key
-
-    let slot_value = a.get(ins_pos_refs) as u64;
-    let suboffset = offset + S_INDEX_KEY_LENGTH;
-
-    // Single match (lowest bit set indicates literal row_ndx)
-    if slot_value & 1 != 0 {
-        let obj_key2 = (slot_value >> 1) as i64;
-        let v2 = if full_word(this) {
-            mixed_from_sd(reconstruct_string(offset, key, index_data))
-        } else {
-            get_value_of(this, obj_key2)
+    // SAFETY: same contract.
+    unsafe {
+        let new = NewEntry {
+            obj_key,
+            key,
+            offset,
+            index_data: index_data.as_bytes(),
+            value: Value::new(*value),
         };
-        if mixed_eq(&v2, value) {
-            if obj_key != obj_key2 {
-                // Strings are equal but this is not a list.
-                // Create a list and add both rows.
+        (*this).leaf_insert(&new, noextend as u8 != 0) // Throws
+    }
+}
 
-                // convert to list (in sorted order)
-                let (lo, hi) = if obj_key < obj_key2 { (obj_key, obj_key2) } else { (obj_key2, obj_key) };
-                let r = make_row_list(alloc, lo, hi);
-                a.set(ins_pos_refs, r as i64);
-            }
-        } else {
-            let mut buffer = [0u8; 16];
-            let index_data_2 = super::index_data(&v2, &mut buffer);
-            if sd_eq(index_data, index_data_2) || suboffset > S_MAX_OFFSET {
-                // These strings have the same prefix up to this point but we
-                // don't want to recurse further, create a list in sorted order.
-                let row_ndx_first = mixed_compare(value, &v2) < 0;
-                let (lo, hi) = if row_ndx_first { (obj_key, obj_key2) } else { (obj_key2, obj_key) };
-                let r = make_row_list(alloc, lo, hi);
-                a.set(ins_pos_refs, r as i64);
-            } else {
-                // These strings have the same prefix up to this point but they
-                // are actually not equal. Extend the tree recursivly until the
-                // prefix of these strings is different.
-                let mut subindex = LocalIndex::new_leaf(&(*this).col, alloc);
-                insert_with_offset(subindex.ptr(), obj_key2, index_data_2, &v2, suboffset);
-                insert_with_offset(subindex.ptr(), obj_key, index_data, value, suboffset);
-                // Join the string of SubIndices to the current position of m_array
-                a.set(ins_pos_refs, si_get_ref(subindex.ptr()) as i64);
-            }
+impl StringIndex {
+    /// `insert_with_offset`
+    ///
+    /// # Safety
+    /// See the module.
+    unsafe fn insert_at(&self, obj_key: i64, index_data: Option<&[u8]>, value: &Value, offset: usize) {
+        // SAFETY: same contract. The function changes the nodes, but not the object itself.
+        unsafe {
+            let this = (&raw const *self).cast_mut();
+            insert_with_offset(this, obj_key, string_data(index_data), &value.0, offset); // Throws
         }
-        return true;
     }
 
-    // If there already is a list of matches, we see if we fit there
-    // or it has to be split into a subindex
-    let r = slot_value as usize;
-    let header = translate_ref(alloc, r);
-    if !context_flag_from_header(header) {
-        int_col!(sub, alloc, r); // Throws
-        sub.set_parent(as_parent(a), ins_pos_refs);
+    /// Inserts an entry. Returns false if there is no slot for its key and `noextend` is true.
+    ///
+    /// # Safety
+    /// See the module. This must be a leaf.
+    unsafe fn leaf_insert(&self, new: &NewEntry, noextend: bool) -> bool {
+        let full_word = self.column.full_word;
+        if new.offset >= S_MAX_OFFSET && full_word {
+            throw_limit_exceeded(new.value.string().map_or(0, <[u8]>::len));
+        }
+        let array = self.array;
+        let key = i64::from(new.key);
+        // SAFETY: same contract. There is a slot for each key, after that of the keys.
+        unsafe {
+            let slot_ndx = {
+                local_array!(keys, self.alloc());
+                get_child(array, 0, keys);
+                let ndx = lower_bound_int(keys, key);
+                let at_end = ndx == keys.size();
+                if at_end || keys.get(ndx) != key {
+                    if noextend {
+                        return false;
+                    }
+                    if at_end {
+                        // When key is outside current range, we can just add it
+                        keys.add(key); // Throws
+                    } else {
+                        // If key is not present we add it at the correct location
+                        keys.insert(ndx, key); // Throws
+                    }
 
-        let mut lower = ColIter { tree: sub.raw(), pos: sub.size() };
+                    // If we are keeping the complete string in the index
+                    // we want to know if this is the last part
+                    let is_at_string_end = new.offset + S_INDEX_KEY_LENGTH >= new.index_data.map_or(0, <[u8]>::len);
+                    let slot = if !full_word || is_at_string_end {
+                        object_slot(new.obj_key)
+                    } else {
+                        // create subindex for rest of string
+                        let subindex = LocalIndex::new_leaf(&self.column, self.alloc()); // Throws
+                        subindex.insert_at(new.obj_key, new.index_data, &new.value, new.offset + S_INDEX_KEY_LENGTH);
+                        subindex.get_ref() as i64
+                    };
+                    if at_end {
+                        array.add(slot); // Throws
+                    } else {
+                        array.insert(ndx + 1, slot); // Throws
+                    }
+                    return true;
+                }
+                ndx + 1
+            };
 
-        let mut value_exists_in_list = false;
-        if full_word(this) {
-            lower.pos = 0;
-            value_exists_in_list = sd_eq(reconstruct_string(offset, key, index_data), mixed_get_string(value));
-        } else {
-            let slc: ClusterColumn = (*this).col;
-            let it_end = lower;
-            lower = find_start_of_unsorted(&slc, value, sub.raw());
-
-            if lower.pos != it_end.pos {
-                let lower_value = get_value_of(this, col_at(&sub, lower.pos));
-                if mixed_eq(&lower_value, value) {
-                    value_exists_in_list = true;
+            // This leaf already has a slot for for the key
+            match Entry::new(self.alloc(), array.get(slot_ndx)) {
+                Entry::Object(old_key) => self.insert_beside_object(new, slot_ndx, old_key), // Throws
+                // If there already is a list of matches, we see if we fit there
+                // or it has to be split into a subindex
+                Entry::List(r) => self.insert_beside_list(new, slot_ndx, r), // Throws
+                // The key matches, but there is a subindex here so go down a level in the tree.
+                Entry::Index(..) => {
+                    let subindex = LocalIndex::child(self, slot_ndx); // Throws
+                    subindex.insert_at(new.obj_key, new.index_data, &new.value, new.offset + S_INDEX_KEY_LENGTH);
                 }
             }
         }
+        true
+    }
 
-        // If we found the value in this list, add the duplicate to the list.
-        if value_exists_in_list {
-            insert_to_existing_list_at_lower(this, obj_key, *value, sub.raw(), &lower);
+    /// Inserts an entry in a slot that has the key of one object.
+    ///
+    /// # Safety
+    /// See the module. The slot at `slot_ndx` must be that of `old_key`.
+    unsafe fn insert_beside_object(&self, new: &NewEntry, slot_ndx: usize, old_key: i64) {
+        let suboffset = new.offset + S_INDEX_KEY_LENGTH;
+        let old_value = if self.column.full_word {
+            Value::from_string(reconstruct_string(new.offset, new.key, new.index_data))
         } else {
+            self.column.value(old_key) // Throws
+        };
+        let mut buffer = [0; 16];
+        // SAFETY: same contract.
+        unsafe {
+            let slot = if old_value == new.value {
+                if new.obj_key == old_key {
+                    return;
+                }
+                // Strings are equal but this is not a list.
+                // Create a list and add both rows, in sorted order.
+                make_row_list(self.alloc(), [new.obj_key.min(old_key), new.obj_key.max(old_key)]) // Throws
+            } else {
+                let old_index_data = old_value.index_data(&mut buffer);
+                if new.index_data == old_index_data || suboffset > S_MAX_OFFSET {
+                    // These strings have the same prefix up to this point but we
+                    // don't want to recurse further, create a list in sorted order.
+                    let new_first = new.value.compare(&old_value) < 0;
+                    let keys = if new_first { [new.obj_key, old_key] } else { [old_key, new.obj_key] };
+                    make_row_list(self.alloc(), keys) // Throws
+                } else {
+                    // These strings have the same prefix up to this point but they
+                    // are actually not equal. Extend the tree recursivly until the
+                    // prefix of these strings is different.
+                    let subindex = LocalIndex::new_leaf(&self.column, self.alloc()); // Throws
+                    subindex.insert_at(old_key, old_index_data, &old_value, suboffset); // Throws
+                    subindex.insert_at(new.obj_key, new.index_data, &new.value, suboffset); // Throws
+                    // Join the string of SubIndices to the current position of m_array
+                    subindex.get_ref() as i64
+                }
+            };
+            self.array.set(slot_ndx, slot); // Throws
+        }
+    }
+
+    /// Inserts an entry in a slot that has a list of object keys.
+    ///
+    /// # Safety
+    /// See the module. The slot at `slot_ndx` must be `ref`, that of a list.
+    unsafe fn insert_beside_list(&self, new: &NewEntry, slot_ndx: usize, r#ref: usize) {
+        let NewEntry { obj_key, key, offset, index_data, value } = *new;
+        let column = &self.column;
+        let suboffset = offset + S_INDEX_KEY_LENGTH;
+        // SAFETY: same contract. The list is attached, and stays in place.
+        unsafe {
+            int_col!(tree, self.alloc(), r#ref); // Throws
+            tree.set_parent(self.array.as_array_parent(), slot_ndx);
+            let list = KeyList::new(tree.raw());
+
+            // If we found the value in this list, add the duplicate to the list.
+            if column.full_word {
+                if reconstruct_string(offset, key, index_data) == value.string() {
+                    return list.insert_duplicate(column, obj_key, &value, 0); // Throws
+                }
+            } else {
+                let lower = find_start(column, &value, &list);
+                if lower != list.len() && column.value(list.get(lower)) == value {
+                    return list.insert_duplicate(column, obj_key, &value, lower); // Throws
+                }
+            }
+
             // If the list only stores duplicates we are free to branch and
             // and create a sub index with this existing list as one of the
             // leafs, but if the list doesn't only contain duplicates we
             // must respect that we store a common key prefix up to this
             // point and insert into the existing list.
-            let key_of_any_dup = sub.get(0);
-            let mut buffer = [0u8; 16];
-            // `get(key_of_any_dup)` is a temporary that lives to the end of
-            // the full expression; its index data points into `buffer` or
-            // into the database, not into the Mixed itself.
-            let index_data_2 = if full_word(this) {
+            let key_of_any_dup = list.get(0);
+            let old_value;
+            let mut buffer = [0; 16]; // needed for when this is an integer index
+            let old_index_data = if column.full_word {
                 reconstruct_string(offset, key, index_data)
             } else {
-                let tmp = get_value_of(this, key_of_any_dup);
-                super::index_data(&tmp, &mut buffer)
+                old_value = column.value(key_of_any_dup); // Throws
+                old_value.index_data(&mut buffer)
             };
-            if sd_eq(index_data, index_data_2) || suboffset > S_MAX_OFFSET {
-                insert_to_existing_list(this, obj_key, *value, sub.raw());
+            if index_data == old_index_data || suboffset > S_MAX_OFFSET {
+                list.insert_sorted(column, obj_key, &value); // Throws
             } else {
-                // The buffer is needed for when this is an integer index.
-                let mut subindex = LocalIndex::new_leaf(&(*this).col, alloc);
-                insert_row_list(subindex.ptr(), sub.get_ref(), suboffset, index_data_2);
-                insert_with_offset(subindex.ptr(), obj_key, index_data, value, suboffset);
-                a.set(ins_pos_refs, si_get_ref(subindex.ptr()) as i64);
+                let mut subindex = LocalIndex::new_leaf(column, self.alloc()); // Throws
+                insert_row_list(&mut subindex.0, list.get_ref(), suboffset, string_data(old_index_data)); // Throws
+                subindex.insert_at(obj_key, index_data, &value, suboffset); // Throws
+                self.array.set(slot_ndx, subindex.get_ref() as i64); // Throws
             }
         }
-        return true;
     }
-
-    // The key matches, but there is a subindex here so go down a level in the tree.
-    let mut subindex = LocalIndex::attach(r, as_parent(a), ins_pos_refs, &(*this).col, alloc);
-    insert_with_offset(subindex.ptr(), obj_key, index_data, value, suboffset);
-
-    true
 }
 
 // ---------------------------------------------------------------------------
@@ -604,63 +717,74 @@ pub unsafe extern "C-unwind" fn leaf_insert(
 // ---------------------------------------------------------------------------
 
 /// `void StringIndex::do_delete(ObjKey, StringData index_data, size_t offset)`
+///
+/// # Safety
+/// See the module. The index must have the entry.
 #[export_name = "_ZN5realm11StringIndex9do_deleteENS_6ObjKeyENS_10StringDataEm"]
-pub unsafe extern "C-unwind" fn do_delete(this: *mut StringIndex, obj_key: i64, index_data: StringData, offset: usize) {
-    let a = si_array(this);
-    let alloc = alloc_of(a);
-    local_array!(values, alloc);
-    get_child(a, 0, values);
+pub unsafe extern "C-unwind" fn do_delete(
+    this: *mut StringIndex,
+    obj_key: i64,
+    index_data: StringData,
+    offset: usize,
+) {
+    // SAFETY: same contract.
+    unsafe { (*this).delete(obj_key, index_data.as_bytes(), offset) } // Throws
+}
 
-    // Create 4 byte index key
-    let key = create_key_at(index_data, offset);
+impl StringIndex {
+    /// # Safety
+    /// See the module. The index must have the entry.
+    unsafe fn delete(&self, obj_key: i64, index_data: Option<&[u8]>, offset: usize) {
+        let array = self.array;
+        // SAFETY: same contract. There is a slot for each key, after that of the keys. A list is
+        // attached, and stays in place. It has the object key.
+        unsafe {
+            local_array!(keys, self.alloc());
+            get_child(array, 0, keys);
+            let ndx = lower_bound_int(keys, i64::from(create_key(index_data, offset)));
+            let slot_ndx = ndx + 1;
+            let erase_slot = || {
+                keys.erase(ndx); // Throws
+                array.erase(slot_ndx); // Throws
+            };
 
-    let pos = lower_bound_int(values, key as i64);
-    let pos_refs = pos + 1; // first entry in refs points to offsets
+            if self.is_inner() {
+                let node = LocalIndex::child(self, slot_ndx); // Throws
+                node.delete(obj_key, index_data, offset); // Throws
 
-    if array_is_inner(a) {
-        let r = a.get_as_ref(pos_refs);
-        let mut node = LocalIndex::attach(r, as_parent(a), pos_refs, &(*this).col, alloc);
-        do_delete(node.ptr(), obj_key, index_data, offset);
-
-        // Update the ref
-        if is_empty(node.ptr()) {
-            values.erase(pos);
-            a.erase(pos_refs);
-            si_destroy(node.ptr());
-        } else {
-            let max_val = get_last_key(node.ptr());
-            if max_val != values.get(pos) as i32 {
-                values.set(pos, max_val as i64);
-            }
-        }
-    } else {
-        let r = a.get(pos_refs) as u64;
-        if r & 1 != 0 {
-            values.erase(pos);
-            a.erase(pos_refs);
-        } else {
-            // A real ref either points to a list or a subindex
-            let header = translate_ref(alloc, r as usize);
-            if context_flag_from_header(header) {
-                let mut subindex = LocalIndex::attach(r as usize, as_parent(a), pos_refs, &(*this).col, alloc);
-                do_delete(subindex.ptr(), obj_key, index_data, offset + S_INDEX_KEY_LENGTH);
-
-                if is_empty(subindex.ptr()) {
-                    values.erase(pos);
-                    a.erase(pos_refs);
-                    si_destroy(subindex.ptr());
+                // Update the ref
+                if node.is_empty() {
+                    erase_slot(); // Throws
+                    node.root_array.destroy_deep();
+                } else {
+                    let last_key = i64::from(node.last_key());
+                    if last_key != keys.get(ndx) {
+                        keys.set(ndx, last_key); // Throws
+                    }
                 }
-            } else {
-                int_col!(sub, alloc, r as usize); // Throws
-                sub.set_parent(as_parent(a), pos_refs);
-                let rr = sub.find_first(obj_key).unwrap_or(usize::MAX);
-                let sub_size = sub.size(); // Slow
-                sub.erase(rr);
-
-                if sub_size == 1 {
-                    values.erase(pos);
-                    a.erase(pos_refs);
-                    sub.destroy();
+                return;
+            }
+            match Entry::new(self.alloc(), array.get(slot_ndx)) {
+                Entry::Object(_) => erase_slot(), // Throws
+                // A real ref either points to a list or a subindex
+                Entry::Index(..) => {
+                    let subindex = LocalIndex::child(self, slot_ndx); // Throws
+                    subindex.delete(obj_key, index_data, offset + S_INDEX_KEY_LENGTH); // Throws
+                    if subindex.is_empty() {
+                        erase_slot(); // Throws
+                        subindex.root_array.destroy_deep();
+                    }
+                }
+                Entry::List(r) => {
+                    int_col!(list, self.alloc(), r); // Throws
+                    list.set_parent(array.as_array_parent(), slot_ndx);
+                    let ndx_in_list = list.find_first(obj_key).unwrap_or(usize::MAX);
+                    let size = list.size(); // Slow
+                    list.erase(ndx_in_list); // Throws
+                    if size == 1 {
+                        erase_slot(); // Throws
+                        list.destroy();
+                    }
                 }
             }
         }
@@ -668,25 +792,23 @@ pub unsafe extern "C-unwind" fn do_delete(this: *mut StringIndex, obj_key: i64, 
 }
 
 /// `void StringIndex::erase_string(ObjKey, StringData)`
+///
+/// # Safety
+/// See the module. The index must have the entry.
 #[export_name = "_ZN5realm11StringIndex12erase_stringENS_6ObjKeyENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn erase_string(this: *mut StringIndex, key: i64, value: StringData) {
-    do_delete(this, key, value, 0);
+    // SAFETY: same contract. Element 1 of an inner node is the ref of its first child.
+    unsafe {
+        do_delete(this, key, value, 0); // Throws
 
-    // Collapse top nodes with single item
-    let a = si_array(this);
-    while array_is_inner(a) {
-        if a.size() > 2 {
-            break;
+        // Collapse top nodes with single item
+        let array = (*this).array;
+        while (*this).is_inner() && array.size() <= 2 {
+            let r#ref = array.get_as_ref(1);
+            array.set(1, 1); // avoid destruction of the extracted ref
+            array.destroy_deep();
+            array.init_from_ref(r#ref);
+            array.update_parent(); // Throws
         }
-
-        let r = a.get_as_ref(1);
-        a.set(1, 1); // avoid destruction of the extracted ref
-        a.destroy_deep();
-        a.init_from_ref(r);
-        a.update_parent();
     }
 }
-
-/// `col_ref` re-export for the fulltext paths.
-#[allow(unused_imports)]
-pub(super) use super::find::col_ref as list_ref;

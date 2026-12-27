@@ -30,7 +30,7 @@ pub use crate::types::Mixed;
 use crate::abi::layout as L;
 use crate::array_string_short::StringData;
 use crate::cxx::{operator_new, CxxObj};
-use crate::index_string::vec::{CVec, LocalVec};
+use crate::libstdcxx::{LocalVec, StdVec};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::{offset_of, size_of};
 use core::ptr::{null, null_mut};
@@ -184,7 +184,7 @@ const _: () = assert!(offset_of!(EmbeddedToCheck, embedded_in_dst) == L::Embedde
 /// `EmbeddedObjectConverter`: `std::vector<EmbeddedToCheck> embedded_pending`.
 #[repr(C)]
 pub struct Eoc {
-    embedded_pending: CVec<EmbeddedToCheck>,
+    embedded_pending: StdVec<EmbeddedToCheck>,
 }
 const _: () = assert!(size_of::<Eoc>() == L::EmbeddedObjectConverter_SIZE);
 
@@ -550,7 +550,7 @@ unsafe fn lnklst_remove(lnk: *mut u8, ndx: usize) {
 
 #[export_name = "_ZNSt6vectorImSaImEE9push_backERKm"]
 pub unsafe extern "C-unwind" fn vector_size_t_push_back(v: *mut u8, value: *const usize) {
-    (*(v as *mut CVec<usize>)).push(*value)
+    (*(v as *mut StdVec<usize>)).push(*value)
 }
 
 // ---------------------------------------------------------------------------
@@ -567,7 +567,7 @@ pub unsafe extern "C-unwind" fn track(this: *mut Eoc, e_src: *const Obj, e_dst: 
 
 /// The `FlatMap<TableKey, InterRealmObjectConverter>` local: its converters'
 /// column caches, then its own storage, are freed when it goes out of scope.
-struct ConverterMap(CVec<ConverterPair>);
+struct ConverterMap(StdVec<ConverterPair>);
 
 impl ConverterMap {
     /// `lower_bound` on the key.
@@ -649,7 +649,7 @@ unsafe fn free_columns_cache(c: &mut CVecRaw<Irvc>) {
 
 #[export_name = "_ZN5realm10converters23EmbeddedObjectConverter15process_pendingEv"]
 pub unsafe extern "C-unwind" fn process_pending(this: *mut Eoc) {
-    let mut converters = ConverterMap(CVec::new());
+    let mut converters = ConverterMap(StdVec::EMPTY);
     let pending_vec = &mut (*this).embedded_pending;
     while !pending_vec.is_empty() {
         let pending: EmbeddedToCheck = *pending_vec.end.sub(1);
@@ -890,7 +890,7 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
     let dst_as_link_list = dynamic_cast(dst, &TI_LSTBASE, &TI_LNKLST, 0);
     let is_link_to_deleted_object = |v: &Mixed| !dst_as_link_list.is_null() && v.m_type == 0;
 
-    let mut dst_to_erase = LocalVec(CVec::<usize>::new());
+    let mut dst_to_erase = LocalVec::<usize>::new();
     for _ in 0..len_min {
         let mut converted_src = ConversionResult::new();
         let src_value = vcall_get_any(src, L::LstBase_get_any_VSLOT, ndx);
@@ -952,14 +952,14 @@ pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter8copy_setERKNS_7SetBaseERS2_Pb"]
 pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst: *mut u8, update_out: *mut bool) {
-    let mut sorted_src = LocalVec(CVec::<usize>::new());
-    let mut sorted_dst = LocalVec(CVec::<usize>::new());
-    let mut to_insert = LocalVec(CVec::<usize>::new());
-    let mut to_delete = LocalVec(CVec::<usize>::new());
-    let sort: unsafe extern "C-unwind" fn(*const u8, *mut CVec<usize>, bool) =
+    let mut sorted_src = LocalVec::<usize>::new();
+    let mut sorted_dst = LocalVec::<usize>::new();
+    let mut to_insert = LocalVec::<usize>::new();
+    let mut to_delete = LocalVec::<usize>::new();
+    let sort: unsafe extern "C-unwind" fn(*const u8, *mut StdVec<usize>, bool) =
         core::mem::transmute(vfn(src, L::SetBase_sort_VSLOT));
     sort(src, &mut sorted_src.0, true);
-    let sort: unsafe extern "C-unwind" fn(*const u8, *mut CVec<usize>, bool) =
+    let sort: unsafe extern "C-unwind" fn(*const u8, *mut StdVec<usize>, bool) =
         core::mem::transmute(vfn(dst, L::SetBase_sort_VSLOT));
     sort(dst, &mut sorted_dst.0, true);
 
@@ -969,15 +969,15 @@ pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst:
         if dst_ndx == sorted_dst.0.len() {
             // Past the end of dst: every remaining src item is added.
             while src_ndx < sorted_src.0.len() {
-                to_insert.0.push(sorted_src.0.at(src_ndx));
+                to_insert.0.push(sorted_src[src_ndx]);
                 src_ndx += 1;
             }
             break;
         }
-        let ndx_in_src = sorted_src.0.at(src_ndx);
+        let ndx_in_src = sorted_src[src_ndx];
         let src_val = vcall_get_any(src, L::SetBase_get_any_VSLOT, ndx_in_src);
         while dst_ndx < sorted_dst.0.len() {
-            let ndx_in_dst = sorted_dst.0.at(dst_ndx);
+            let ndx_in_dst = sorted_dst[dst_ndx];
             let d = vcall_get_any(dst, L::SetBase_get_any_VSLOT, ndx_in_dst);
             let cmp = cmp_src_to_dst(this, src_val, d, null_mut(), update_out);
             if cmp == 0 {
@@ -995,7 +995,7 @@ pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst:
         }
     }
     while dst_ndx < sorted_dst.0.len() {
-        to_delete.0.push(sorted_dst.0.at(dst_ndx));
+        to_delete.0.push(sorted_dst[dst_ndx]);
         dst_ndx += 1;
     }
 
@@ -1003,7 +1003,7 @@ pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst:
     to_delete.0.as_mut_slice().sort_unstable();
     let n = to_delete.0.len();
     for i in (0..n).rev() {
-        let ndx = to_delete.0.at(i);
+        let ndx = to_delete[i];
         let erase: unsafe extern "C-unwind" fn(*mut u8, Mixed) -> SizeBool =
             core::mem::transmute(vfn(dst, L::SetBase_erase_any_VSLOT));
         let v = vcall_get_any(dst, L::SetBase_get_any_VSLOT, ndx);
@@ -1011,7 +1011,7 @@ pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst:
     }
     let n = to_insert.0.len();
     for i in 0..n {
-        let ndx = to_insert.0.at(i);
+        let ndx = to_insert[i];
         let mut converted_src = ConversionResult::new();
         let v = vcall_get_any(src, L::SetBase_get_any_VSLOT, ndx);
         cmp_src_to_dst(this, v, Mixed::NULL, &mut converted_src, update_out);
@@ -1034,8 +1034,8 @@ unsafe fn dictionary_erase_at(dst: *mut u8, ndx: usize) {
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter15copy_dictionaryERKNS_10DictionaryERS2_Pb"]
 pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: *const u8, dst: *mut u8, update_out: *mut bool) {
-    let mut to_insert = LocalVec(CVec::<usize>::new());
-    let mut to_delete = LocalVec(CVec::<usize>::new());
+    let mut to_insert = LocalVec::<usize>::new();
+    let mut to_delete = LocalVec::<usize>::new();
 
     let mut dst_ndx = 0usize;
     let mut src_ndx = 0usize;
@@ -1079,11 +1079,11 @@ pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: *const u
 
     let n = to_delete.0.len();
     for i in (0..n).rev() {
-        dictionary_erase_at(dst, to_delete.0.at(i));
+        dictionary_erase_at(dst, to_delete[i]);
     }
     let n = to_insert.0.len();
     for i in 0..n {
-        let pair = dictionary_get_pair(src, to_insert.0.at(i));
+        let pair = dictionary_get_pair(src, to_insert[i]);
         let mut converted_val = ConversionResult::new();
         cmp_src_to_dst(this, pair.second, Mixed::NULL, &mut converted_val, update_out);
         if converted_val.requires_new_embedded_object {
@@ -1217,7 +1217,7 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
     // Replace the differing elements in [left, right].
     let mut left_src = left;
     let mut left_dst = left;
-    let mut dst_to_erase = LocalVec(CVec::<usize>::new());
+    let mut dst_to_erase = LocalVec::<usize>::new();
     while left_src <= right_src && left_dst <= right_dst {
         let src_any = lst_get(src_list, left_src as i64 as usize);
         let dst_any = lst_get(dst_list, left_dst as i64 as usize);
@@ -1290,8 +1290,8 @@ pub unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list
 
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter26handle_dictionary_in_mixedERNS_10DictionaryES3_"]
 pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, src_dictionary: *mut u8, dst_dictionary: *mut u8) {
-    let mut to_insert = LocalVec(CVec::<usize>::new());
-    let mut to_delete = LocalVec(CVec::<usize>::new());
+    let mut to_insert = LocalVec::<usize>::new();
+    let mut to_delete = LocalVec::<usize>::new();
     let mut src_ndx = 0usize;
     let mut dst_ndx = 0usize;
     while src_ndx < dictionary_size(src_dictionary) && dst_ndx < dictionary_size(dst_dictionary) {
@@ -1341,7 +1341,7 @@ pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, sr
     // Insert into dst.
     let n = to_insert.0.len();
     for i in 0..n {
-        let pair = dictionary_get_pair(src_dictionary, to_insert.0.at(i));
+        let pair = dictionary_get_pair(src_dictionary, to_insert[i]);
         let (key, any) = (pair.first, pair.second);
         if any.m_type & !2 == MT_LIST {
             let coll_type = any.m_type - 1;
@@ -1627,7 +1627,7 @@ unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, e
     let me = &mut *this;
     let tracker = me.embedded_tracker;
     let guard = CacheGuard(&mut me.columns_cache, true);
-    let cache = &mut *(guard.0 as *mut CVecRaw<Irvc> as *mut CVec<Irvc>);
+    let cache = &mut *(guard.0 as *mut CVecRaw<Irvc> as *mut StdVec<Irvc>);
 
     // m_columns_cache.reserve(table_src->get_column_count())
     let n = column_count(const_table_ref_arrow((&raw const table_src).cast()));
@@ -1659,7 +1659,7 @@ unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, e
 
 /// `std::vector<InterRealmValueConverter>::emplace_back`: constructed in place
 /// at the end, or in new storage before the old elements are relocated.
-unsafe fn emplace_converter(v: &mut CVec<Irvc>, ctor: impl FnOnce(*mut Irvc)) {
+unsafe fn emplace_converter(v: &mut StdVec<Irvc>, ctor: impl FnOnce(*mut Irvc)) {
     if v.end != v.cap {
         ctor(v.end);
         v.end = v.end.add(1);
@@ -1716,4 +1716,4 @@ pub unsafe extern "C-unwind" fn iroc_copy(this: *mut Iroc, src: *const Obj, dst:
     }
 }
 
-const _: () = assert!(size_of::<CVecRaw<Irvc>>() == size_of::<CVec<Irvc>>());
+const _: () = assert!(size_of::<CVecRaw<Irvc>>() == size_of::<StdVec<Irvc>>());

@@ -21,23 +21,25 @@
 //! the C++ would destroy while unwinding: the partly built result, the local
 //! containers and temporaries, in reverse construction order.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::mem::{offset_of, MaybeUninit};
+use core::ops::{Deref, DerefMut};
+use core::ptr::null_mut;
+
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, PendingException};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::exceptions::invalid_argument_msg_c1 as invalid_argument_ctor;
-
+use crate::abi::vtable::address_point;
 pub use crate::abi::vtable::Slot;
+use crate::cxx::{operator_delete, operator_new, PendingException, StdStringObj};
+use crate::exceptions::invalid_argument_msg_c1 as invalid_argument_ctor;
+use crate::libstdcxx::{LocalVec, StdString, StdVec};
+use crate::rb_tree::{RbTree, StringSet, TreeGuard};
+use crate::serializer::string_push_back;
+use crate::types::StringView;
 
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    fn isspace(c: i32) -> i32;
-    #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
-    fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
-    #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
-    fn rb_increment(n: *mut u8) -> *mut u8;
-    #[link_name = "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"]
-    fn rb_decrement(n: *mut u8) -> *mut u8;
+unsafe extern "C" {
+    safe fn isspace(c: i32) -> i32;
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
     static TYPEINFO_INVALID_ARGUMENT: u8;
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
@@ -49,19 +51,88 @@ extern "C" {
     fn __cxa_pure_virtual();
 }
 
-const _: () = assert!(
-    L::Tokenizer_SIZE == 128
-        && L::StringView_len_then_ptr
-        && L::StdVector_start == 0
-        && L::StdVector_finish == 8
-        && L::StdVector_end_of_storage == 16
-        && L::RbNode_value == 32
-        && L::RbNodeString_SIZE == L::RbNode_value + L::StdString_SIZE
-        && L::RbNodeTokenInfo_SIZE == L::RbNode_value + L::PairStringTokenInfo_second + L::TokenInfo_SIZE
-        && L::StdPairSets_second == L::StdSet_SIZE
-        && L::StdSet_SIZE == L::StdMap_SIZE
-        && L::RbNode_red == 0
-);
+/// The virtual functions of a `Tokenizer`.
+#[repr(C)]
+struct TokenizerMethods {
+    complete_destructor: unsafe extern "C" fn(*mut Tokenizer),
+    deleting_destructor: unsafe extern "C" fn(*mut Tokenizer),
+    reset: unsafe extern "C-unwind" fn(*mut Tokenizer, StringView) -> *mut Tokenizer,
+    next: unsafe extern "C-unwind" fn(*mut Tokenizer) -> bool,
+}
+
+/// A C++ `Tokenizer`.
+///
+/// It points into the text of the last `reset`, which must stay readable while the
+/// tokenizer is used. So must the byte after it, which `next` reads when the text ends
+/// inside a character.
+#[repr(C)]
+pub struct Tokenizer {
+    methods: *const TokenizerMethods,
+    text: StringView,
+    start_pos: *const u8,
+    cur_pos: *const u8,
+    end_pos: *const u8,
+    /// The length of the token in `buffer`.
+    size: usize,
+    range: TokenRange,
+    buffer: [u8; L::Tokenizer_s_buffer_size],
+}
+
+/// `TokenRange`: where the token starts and ends in the text.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TokenRange {
+    start: u32,
+    end: u32,
+}
+
+/// `TokenInfo`.
+#[repr(C)]
+pub struct TokenInfo {
+    weight: f64,
+    frequency: f64,
+    positions: StdVec<u32>,
+    ranges: StdVec<TokenRange>,
+}
+
+/// An element of a `TokenInfoMap`.
+#[repr(C)]
+pub struct TokenEntry {
+    token: StdString,
+    info: TokenInfo,
+}
+
+/// `std::map<std::string, TokenInfo>`.
+pub type TokenInfoMap = RbTree<TokenEntry>;
+
+/// The result of `get_search_tokens`: a pair of `std::set<std::string>`.
+#[repr(C)]
+pub struct SearchTokens {
+    pub(crate) includes: StringSet,
+    pub(crate) excludes: StringSet,
+}
+
+const _: () = {
+    assert!(size_of::<Tokenizer>() == L::Tokenizer_SIZE);
+    assert!(offset_of!(Tokenizer, text) == L::Tokenizer_m_text);
+    assert!(offset_of!(Tokenizer, start_pos) == L::Tokenizer_m_start_pos);
+    assert!(offset_of!(Tokenizer, cur_pos) == L::Tokenizer_m_cur_pos);
+    assert!(offset_of!(Tokenizer, end_pos) == L::Tokenizer_m_end_pos);
+    assert!(offset_of!(Tokenizer, size) == L::Tokenizer_m_size);
+    assert!(offset_of!(Tokenizer, range) + offset_of!(TokenRange, start) == L::Tokenizer_m_start);
+    assert!(offset_of!(Tokenizer, range) + offset_of!(TokenRange, end) == L::Tokenizer_m_end);
+    assert!(offset_of!(Tokenizer, buffer) == L::Tokenizer_m_buffer);
+    assert!(size_of::<TokenInfo>() == L::TokenInfo_SIZE);
+    assert!(offset_of!(TokenInfo, weight) == L::TokenInfo_weight);
+    assert!(offset_of!(TokenInfo, frequency) == L::TokenInfo_frequency);
+    assert!(offset_of!(TokenInfo, positions) == L::TokenInfo_positions);
+    assert!(offset_of!(TokenInfo, ranges) == L::TokenInfo_ranges);
+    assert!(offset_of!(TokenEntry, info) == L::PairStringTokenInfo_second);
+    assert!(size_of::<TokenEntry>() == L::RbNodeTokenInfo_SIZE - L::RbNode_value);
+    assert!(size_of::<StdString>() == L::RbNodeString_SIZE - L::RbNode_value);
+    assert!(offset_of!(SearchTokens, excludes) == L::StdPairSets_second);
+    assert!(size_of::<StringSet>() == L::StdSet_SIZE && size_of::<TokenInfoMap>() == L::StdMap_SIZE);
+};
 
 // --- RTTI and vtables (tokenizer.o is the only object that emits them) ---
 
@@ -105,80 +176,154 @@ pub static DEFAULT_TOKENIZER_VTABLE: [Slot; 6] = [
     Slot(default_tokenizer_next as *const u8),
 ];
 
-const VT_RESET: usize = 2 * 8;
-const VT_NEXT: usize = 3 * 8;
-
+/// The destructors do nothing: a tokenizer owns no memory.
+///
+/// # Safety
+/// None.
 #[export_name = "_ZN5realm9TokenizerD2Ev"]
-pub unsafe extern "C" fn tokenizer_d2(_this: *mut u8) {}
+pub unsafe extern "C" fn tokenizer_d2(_this: *mut Tokenizer) {}
 
+/// As [`tokenizer_d2`].
+///
+/// # Safety
+/// None.
 #[export_name = "_ZN5realm9TokenizerD1Ev"]
-pub unsafe extern "C" fn tokenizer_d1(_this: *mut u8) {}
+pub unsafe extern "C" fn tokenizer_d1(_this: *mut Tokenizer) {}
 
+/// The deleting destructor.
+///
+/// # Safety
+/// `this` must be from `operator new`, and is not used again.
 #[export_name = "_ZN5realm9TokenizerD0Ev"]
-pub unsafe extern "C" fn tokenizer_d0(this: *mut u8) {
-    operator_delete(this, L::Tokenizer_SIZE);
+pub unsafe extern "C" fn tokenizer_d0(this: *mut Tokenizer) {
+    // SAFETY: same contract.
+    unsafe { operator_delete(this.cast(), size_of::<Tokenizer>()) }
 }
 
+/// As [`tokenizer_d2`].
+///
+/// # Safety
+/// None.
 #[export_name = "_ZN5realm16DefaultTokenizerD2Ev"]
-pub unsafe extern "C" fn default_tokenizer_d2(_this: *mut u8) {}
+pub unsafe extern "C" fn default_tokenizer_d2(_this: *mut Tokenizer) {}
 
+/// As [`tokenizer_d2`].
+///
+/// # Safety
+/// None.
 #[export_name = "_ZN5realm16DefaultTokenizerD1Ev"]
-pub unsafe extern "C" fn default_tokenizer_d1(_this: *mut u8) {}
+pub unsafe extern "C" fn default_tokenizer_d1(_this: *mut Tokenizer) {}
 
+/// The deleting destructor.
+///
+/// # Safety
+/// As for [`tokenizer_d0`].
 #[export_name = "_ZN5realm16DefaultTokenizerD0Ev"]
-pub unsafe extern "C" fn default_tokenizer_d0(this: *mut u8) {
-    operator_delete(this, L::Tokenizer_SIZE);
+pub unsafe extern "C" fn default_tokenizer_d0(this: *mut Tokenizer) {
+    // SAFETY: same contract. A `DefaultTokenizer` has the size of its base.
+    unsafe { tokenizer_d0(this) }
 }
 
 /// `std::unique_ptr<Tokenizer> Tokenizer::get_instance()`:
 /// `make_unique<DefaultTokenizer>()` value-initialises, so the object is
 /// zeroed before its vptr is set.
+///
+/// # Safety
+/// `out` must be writable.
 #[export_name = "_ZN5realm9Tokenizer12get_instanceEv"]
-pub unsafe extern "C-unwind" fn tokenizer_get_instance(out: *mut *mut u8) -> *mut *mut u8 {
-    let p = operator_new(L::Tokenizer_SIZE);
-    core::ptr::write_bytes(p, 0, L::Tokenizer_SIZE);
-    *(p as *mut *const u8) = (DEFAULT_TOKENIZER_VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    *out = p;
+pub unsafe extern "C-unwind" fn tokenizer_get_instance(out: *mut *mut Tokenizer) -> *mut *mut Tokenizer {
+    // SAFETY: the storage has the size of a tokenizer, for which zero is a valid value.
+    unsafe {
+        let this = operator_new(size_of::<Tokenizer>()).cast::<Tokenizer>(); // Throws
+        this.write_bytes(0, 1);
+        (*this).methods = address_point(&DEFAULT_TOKENIZER_VTABLE).cast();
+        out.write(this);
+    }
     out
 }
 
-// --- Tokenizer fields ---
+/// A `std::unique_ptr<Tokenizer>`, which is not null.
+pub(crate) struct TokenizerPtr(*mut Tokenizer);
 
-#[inline(always)]
-unsafe fn field<T>(t: *mut u8, off: usize) -> *mut T {
-    t.add(off) as *mut T
+impl TokenizerPtr {
+    /// `Tokenizer::get_instance()`.
+    pub(crate) fn get_instance() -> Self {
+        let mut this = null_mut();
+        // SAFETY: `this` is writable.
+        unsafe { tokenizer_get_instance(&mut this) }; // Throws
+        TokenizerPtr(this)
+    }
 }
 
-/// `get_token()`: the buffer and `m_size`.
-#[inline(always)]
-unsafe fn token<'a>(t: *mut u8) -> &'a [u8] {
-    core::slice::from_raw_parts(t.add(L::Tokenizer_m_buffer), *field::<usize>(t, L::Tokenizer_m_size))
+impl Deref for TokenizerPtr {
+    type Target = Tokenizer;
+    fn deref(&self) -> &Tokenizer {
+        // SAFETY: the pointer owns a tokenizer.
+        unsafe { &*self.0 }
+    }
 }
 
-#[inline(always)]
-unsafe fn virt_reset(t: *mut u8, len: usize, data: *const u8) {
-    let vt = *(t as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8, usize, *const u8) -> *mut u8 =
-        core::mem::transmute(*(vt.add(VT_RESET) as *const *const u8));
-    f(t, len, data);
+impl DerefMut for TokenizerPtr {
+    fn deref_mut(&mut self) -> &mut Tokenizer {
+        // SAFETY: the pointer owns a tokenizer.
+        unsafe { &mut *self.0 }
+    }
 }
 
-#[inline(always)]
-unsafe fn virt_next(t: *mut u8) -> bool {
-    let vt = *(t as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> bool =
-        core::mem::transmute(*(vt.add(VT_NEXT) as *const *const u8));
-    f(t)
+impl Drop for TokenizerPtr {
+    fn drop(&mut self) {
+        // SAFETY: the pointer owns a tokenizer, which is not used again.
+        unsafe { ((*self.methods).deleting_destructor)(self.0) }
+    }
+}
+
+impl Tokenizer {
+    /// `get_token()`.
+    fn token(&self) -> &[u8] {
+        &self.buffer[..self.size]
+    }
+
+    /// `reset(text)`, which is virtual.
+    ///
+    /// # Safety
+    /// `text`, and the byte after it, must stay readable while the tokenizer is used, or
+    /// until the next `reset`.
+    pub(crate) unsafe fn reset(&mut self, text: &[u8]) {
+        // SAFETY: the methods are those of the class. The rest is the same contract.
+        unsafe { ((*self.methods).reset)(self, StringView { len: text.len(), data: text.as_ptr() }) }; // Throws
+    }
+
+    /// `next()`, which is virtual: finds the next token. Returns false at the end.
+    fn next(&mut self) -> bool {
+        // SAFETY: the methods are those of the class, and the text is readable.
+        unsafe { ((*self.methods).next)(self) } // Throws
+    }
+
+    /// The text that is left. After this, there is none.
+    fn take_rest<'a>(&mut self) -> &'a [u8] {
+        let start = core::mem::replace(&mut self.cur_pos, self.end_pos);
+        let len = self.end_pos as usize - start as usize;
+        if len == 0 {
+            return &[];
+        }
+        // SAFETY: the text is readable, also after the next `reset`: the caller of the
+        // function that uses this keeps it.
+        unsafe { core::slice::from_raw_parts(start, len) }
+    }
 }
 
 /// `Tokenizer& Tokenizer::reset(std::string_view text)`.
+///
+/// # Safety
+/// `this` must be a tokenizer. The text is as for [`Tokenizer`].
 #[export_name = "_ZN5realm9Tokenizer5resetESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C" fn tokenizer_reset(this: *mut u8, len: usize, data: *const u8) -> *mut u8 {
-    *field::<usize>(this, L::Tokenizer_m_text) = len;
-    *field::<*const u8>(this, L::Tokenizer_m_text + 8) = data;
-    *field::<*const u8>(this, L::Tokenizer_m_start_pos) = data;
-    *field::<*const u8>(this, L::Tokenizer_m_cur_pos) = data;
-    *field::<*const u8>(this, L::Tokenizer_m_end_pos) = data.wrapping_add(len);
+pub unsafe extern "C" fn tokenizer_reset(this: *mut Tokenizer, text: StringView) -> *mut Tokenizer {
+    // SAFETY: same contract.
+    let tokenizer = unsafe { &mut *this };
+    tokenizer.text = text;
+    tokenizer.start_pos = text.data;
+    tokenizer.cur_pos = text.data;
+    tokenizer.end_pos = text.data.wrapping_add(text.len);
     this
 }
 
@@ -191,530 +336,141 @@ static UTF8_MAP: [u8; 64] = [
     0xf0, 0x6e, 0x6f, 0x6f, 0x6f, 0x6f, 0x6f, 0x0, 0xf8, 0x75, 0x75, 0x75, 0x75, 0x79, 0xfe, 0xff,
 ];
 
-/// `bool DefaultTokenizer::next()`. The cursor is compared with `<` and can
-/// step past the end on a truncated multi-byte sequence, exactly as in the
-/// C++, which also reads the byte after a trailing 2-byte lead byte.
-#[export_name = "_ZN5realm16DefaultTokenizer4nextEv"]
-pub unsafe extern "C" fn default_tokenizer_next(this: *mut u8) -> bool {
-    const SEARCHING: u8 = 0;
-    const BUILDING: u8 = 1;
-    const FINISHED: u8 = 2;
-    let buf = this.add(L::Tokenizer_m_buffer);
-    let size = L::Tokenizer_s_buffer_size;
-    let mut b = 0usize;
-    let mut state = SEARCHING;
-    let start_pos = *field::<*const u8>(this, L::Tokenizer_m_start_pos) as usize;
-    let end_pos = *field::<*const u8>(this, L::Tokenizer_m_end_pos) as usize;
-    let mut cur = *field::<*const u8>(this, L::Tokenizer_m_cur_pos) as usize;
-    while cur < end_pos && state != FINISHED {
-        let c = *(cur as *const u8);
-        let mut is_alnum = false;
-        if c.is_ascii_digit() || c.is_ascii_lowercase() {
-            is_alnum = true;
-            if b < size {
-                *buf.add(b) = c;
-                b += 1;
-            }
-        } else if c.is_ascii_uppercase() {
-            is_alnum = true;
-            if b < size {
-                *buf.add(b) = c + 0x20;
-                b += 1;
-            }
-        } else if c > 0x7f {
-            let i = c as u32;
-            if (i & 0xE0) == 0xC0 {
-                cur = cur.wrapping_add(1);
-                let u = ((i << 6) + (*(cur as *const u8) as u32 & 0x3F)) & 0x7FF;
-                if (0xC0..0xFF).contains(&u) {
-                    is_alnum = true;
-                    let o = UTF8_MAP[(u & 0x3F) as usize];
-                    if o != 0 {
-                        if o < 0x80 {
-                            if b < size {
-                                *buf.add(b) = o;
-                                b += 1;
-                            }
-                        } else if b < size - 1 {
-                            *buf.add(b) = (o >> 6) | 0xC0;
-                            *buf.add(b + 1) = (o & 0x3F) | 0x80;
-                            b += 2;
-                        }
-                    }
-                }
-            } else if (i & 0xF0) == 0xE0 {
-                cur = cur.wrapping_add(2);
-            } else if (i & 0xF8) == 0xF0 {
-                cur = cur.wrapping_add(3);
-            }
-        }
-        if is_alnum {
-            if state == SEARCHING {
-                *field::<u32>(this, L::Tokenizer_m_start) = cur.wrapping_sub(start_pos) as u32;
-            }
-            state = BUILDING;
-        } else if state == BUILDING {
-            *field::<u32>(this, L::Tokenizer_m_end) = cur.wrapping_sub(start_pos) as u32;
-            state = FINISHED;
-        }
-        cur = cur.wrapping_add(1);
-    }
-    *field::<usize>(this, L::Tokenizer_m_cur_pos) = cur;
-    *field::<usize>(this, L::Tokenizer_m_size) = b;
-    state != SEARCHING
-}
-
-// --- std::string / std::vector helpers (libstdc++ representation) ---
-
-#[inline(always)]
-unsafe fn str_bytes<'a>(s: *const u8) -> &'a [u8] {
-    core::slice::from_raw_parts(*(s.add(L::StdString_ptr) as *const *const u8), *(s.add(L::StdString_len) as *const usize))
-}
-
-/// `std::string(std::string&& src)` into the uninitialized 32 bytes at `dst`.
-unsafe fn std_string_move(dst: *mut u8, src: *mut u8) {
-    let sp = *(src.add(L::StdString_ptr) as *const *mut u8);
-    let len = *(src.add(L::StdString_len) as *const usize);
-    let src_local = src.add(L::StdString_local_buf);
-    if sp == src_local {
-        let dl = dst.add(L::StdString_local_buf);
-        core::ptr::copy_nonoverlapping(src_local, dl, len + 1);
-        *(dst.add(L::StdString_ptr) as *mut *mut u8) = dl;
-    } else {
-        *(dst.add(L::StdString_ptr) as *mut *mut u8) = sp;
-        *(dst.add(L::StdString_heap_capacity) as *mut usize) = *(src.add(L::StdString_heap_capacity) as *const usize);
-    }
-    *(dst.add(L::StdString_len) as *mut usize) = len;
-    *(src.add(L::StdString_ptr) as *mut *mut u8) = src_local;
-    *(src.add(L::StdString_len) as *mut usize) = 0;
-    *src_local = 0;
-}
-
-/// A `std::string` local of the C++ function (or a temporary), destroyed at
-/// scope end or while an exception unwinds. Never moved once initialised.
-struct LocalString {
-    buf: [u64; 4],
-    live: bool,
-}
-
-impl LocalString {
-    fn new() -> Self {
-        LocalString { buf: [0; 4], live: false }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-    unsafe fn init_from(&mut self, bytes: &[u8]) {
-        std_string_from_bytes(self.ptr(), bytes);
-        self.live = true;
-    }
-    unsafe fn bytes<'a>(&mut self) -> &'a [u8] {
-        str_bytes(self.ptr())
-    }
-    fn destroy(&mut self) {
-        if core::mem::replace(&mut self.live, false) {
-            unsafe { std_string_dispose(self.ptr()) }
-        }
-    }
-}
-
-impl Drop for LocalString {
-    fn drop(&mut self) {
-        self.destroy();
-    }
-}
-
-/// `std::vector<T>::emplace_back(v)` for a trivially copyable `T`
-/// (`_M_realloc_insert` when full: capacity `size + max(size, 1)`, new
-/// buffer first, then the element, the old elements, the old buffer freed).
-unsafe fn vec_push<T: Copy>(v: *mut u8, val: T) {
-    let es = core::mem::size_of::<T>();
-    let start = *(v as *const *mut u8);
-    let finish = *(v.add(8) as *const *mut u8);
-    let eos = *(v.add(16) as *const *mut u8);
-    if finish != eos {
-        (finish as *mut T).write_unaligned(val);
-        *(v.add(8) as *mut *mut u8) = finish.add(es);
-        return;
-    }
-    let max = isize::MAX as usize / es;
-    let n = (finish as usize - start as usize) / es;
-    if max - n < 1 {
-        length_error();
-    }
-    let mut len = n + core::cmp::max(n, 1);
-    if len < n || len > max {
-        len = max;
-    }
-    let nb = operator_new(len * es);
-    (nb.add(n * es) as *mut T).write_unaligned(val);
-    if n > 0 {
-        core::ptr::copy(start, nb, n * es);
-    }
-    if !start.is_null() {
-        operator_delete(start, eos as usize - start as usize);
-    }
-    *(v as *mut *mut u8) = nb;
-    *(v.add(8) as *mut *mut u8) = nb.add((n + 1) * es);
-    *(v.add(16) as *mut *mut u8) = nb.add(len * es);
-}
-
-#[cold]
-unsafe fn length_error() -> ! {
-    extern "C-unwind" {
-        #[link_name = "_ZSt20__throw_length_errorPKc"]
-        fn throw_length_error(what: *const u8) -> !;
-    }
-    throw_length_error(b"vector::_M_realloc_insert\0".as_ptr())
-}
-
-/// `std::vector<T>::~vector()` for a trivially destructible `T`.
-unsafe fn vec_free(v: *mut u8) {
-    let start = *(v as *const *mut u8);
-    if !start.is_null() {
-        operator_delete(start, *(v.add(16) as *const usize) - start as usize);
-    }
-}
-
-/// A local `std::vector` of trivially copyable elements.
-struct LocalVec {
-    buf: [u64; 3],
-}
-
-impl LocalVec {
-    fn new() -> Self {
-        LocalVec { buf: [0; 3] }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-    fn len_of<T>(&self) -> usize {
-        (self.buf[1] as usize - self.buf[0] as usize) / core::mem::size_of::<T>()
-    }
-}
-
-impl Drop for LocalVec {
-    fn drop(&mut self) {
-        unsafe { vec_free(self.ptr()) }
-    }
-}
-
-// --- _Rb_tree (GCC 13 stl_tree.h) ---
-
-#[inline(always)]
-unsafe fn link(n: *mut u8, off: usize) -> *mut *mut u8 {
-    n.add(off) as *mut *mut u8
-}
-#[inline(always)]
-unsafe fn left(n: *mut u8) -> *mut u8 {
-    *link(n, L::RbNode_left)
-}
-#[inline(always)]
-unsafe fn right(n: *mut u8) -> *mut u8 {
-    *link(n, L::RbNode_right)
-}
-#[inline(always)]
-unsafe fn header(t: *mut u8) -> *mut u8 {
-    t.add(L::RbTree_header)
-}
-#[inline(always)]
-unsafe fn root(t: *mut u8) -> *mut u8 {
-    *link(header(t), L::RbNode_parent)
-}
-#[inline(always)]
-unsafe fn count(t: *mut u8) -> *mut usize {
-    t.add(L::RbTree_node_count) as *mut usize
-}
-/// The key of a node: the set's `std::string`, or the map pair's `first`.
-#[inline(always)]
-unsafe fn key<'a>(n: *mut u8) -> &'a [u8] {
-    str_bytes(n.add(L::RbNode_value))
-}
-
-/// `_Rb_tree_header::_M_reset()` / the default constructor.
-unsafe fn tree_init(t: *mut u8) {
-    let h = header(t);
-    *(h.add(L::RbNode_color) as *mut i32) = L::RbNode_red;
-    *link(h, L::RbNode_parent) = core::ptr::null_mut();
-    *link(h, L::RbNode_left) = h;
-    *link(h, L::RbNode_right) = h;
-    *count(t) = 0;
-}
-
-/// `_M_get_insert_unique_pos(k)`: `(x, y)`; `y` null means `x` holds `k`.
-unsafe fn get_insert_unique_pos(t: *mut u8, k: &[u8]) -> (*mut u8, *mut u8) {
-    let mut x = root(t);
-    let mut y = header(t);
-    let mut comp = true;
-    while !x.is_null() {
-        y = x;
-        comp = k < key(x);
-        x = if comp { left(x) } else { right(x) };
-    }
-    let mut j = y;
-    if comp {
-        if j == *link(header(t), L::RbNode_left) {
-            return (x, y);
-        }
-        j = rb_decrement(j);
-    }
-    if key(j) < k {
-        return (x, y);
-    }
-    (j, core::ptr::null_mut())
-}
-
-/// `_M_get_insert_hint_unique_pos(pos, k)`.
-unsafe fn get_insert_hint_unique_pos(t: *mut u8, pos: *mut u8, k: &[u8]) -> (*mut u8, *mut u8) {
-    let h = header(t);
-    let leftmost = *link(h, L::RbNode_left);
-    let rightmost = *link(h, L::RbNode_right);
-    if pos == h {
-        if *count(t) > 0 && key(rightmost) < k {
-            return (core::ptr::null_mut(), rightmost);
-        }
-        return get_insert_unique_pos(t, k);
-    }
-    if k < key(pos) {
-        if pos == leftmost {
-            return (leftmost, leftmost);
-        }
-        let before = rb_decrement(pos);
-        if key(before) < k {
-            if right(before).is_null() {
-                return (core::ptr::null_mut(), before);
-            }
-            return (pos, pos);
-        }
-        return get_insert_unique_pos(t, k);
-    }
-    if key(pos) < k {
-        if pos == rightmost {
-            return (core::ptr::null_mut(), rightmost);
-        }
-        let after = rb_increment(pos);
-        if k < key(after) {
-            if right(pos).is_null() {
-                return (core::ptr::null_mut(), pos);
-            }
-            return (after, after);
-        }
-        return get_insert_unique_pos(t, k);
-    }
-    (pos, core::ptr::null_mut())
-}
-
-/// `_M_insert_node(x, p, z)`.
-unsafe fn insert_node(t: *mut u8, x: *mut u8, p: *mut u8, z: *mut u8) {
-    let insert_left = !x.is_null() || p == header(t) || key(z) < key(p);
-    rb_insert_and_rebalance(insert_left, z, p, header(t));
-    *count(t) += 1;
-}
-
-/// `_M_lower_bound(_M_begin(), _M_end(), k)`.
-unsafe fn lower_bound(t: *mut u8, k: &[u8]) -> *mut u8 {
-    let mut x = root(t);
-    let mut y = header(t);
-    while !x.is_null() {
-        if key(x) >= k {
-            y = x;
-            x = left(x);
-        } else {
-            x = right(x);
-        }
-    }
-    y
-}
-
-/// `find(k) != end()`.
-unsafe fn contains(t: *mut u8, k: &[u8]) -> bool {
-    let j = lower_bound(t, k);
-    !(j == header(t) || k < key(j))
-}
-
-/// Frees a set node whose string is not constructed (the `_M_create_node`
-/// catch path) when the string constructor throws.
-struct NodeAlloc {
-    node: *mut u8,
+/// The token that `next` builds. Characters that do not fit are left out.
+struct TokenBuffer<'a> {
+    buffer: &'a mut [u8; L::Tokenizer_s_buffer_size],
     size: usize,
 }
 
-impl Drop for NodeAlloc {
-    fn drop(&mut self) {
-        if !self.node.is_null() {
-            unsafe { operator_delete(self.node, self.size) }
+impl TokenBuffer<'_> {
+    fn push(&mut self, character: &[u8]) {
+        if let Some(space) = self.buffer.get_mut(self.size..self.size + character.len()) {
+            space.copy_from_slice(character);
+            self.size += character.len();
         }
     }
-}
 
-/// `_M_create_node(bytes)` for `set<string>`: node, then the string in it.
-unsafe fn set_create_node(bytes: &[u8]) -> *mut u8 {
-    let mut g = NodeAlloc { node: operator_new(L::RbNodeString_SIZE), size: L::RbNodeString_SIZE };
-    std_string_from_bytes(g.node.add(L::RbNode_value), bytes);
-    core::mem::replace(&mut g.node, core::ptr::null_mut())
-}
-
-/// `_M_drop_node` for `set<string>`.
-unsafe fn set_drop_node(n: *mut u8) {
-    std_string_dispose(n.add(L::RbNode_value));
-    operator_delete(n, L::RbNodeString_SIZE);
-}
-
-/// `_M_emplace_unique(args)` for `set<string>` built from `bytes`
-/// (`emplace(string_view)` and `emplace(string&)`): the node is built first
-/// and dropped again if the key is already present.
-unsafe fn set_emplace(t: *mut u8, bytes: &[u8]) {
-    let z = set_create_node(bytes);
-    // `_Auto_node`: drops the node if finding its position throws (it cannot).
-    let (x, y) = get_insert_unique_pos(t, key(z));
-    if !y.is_null() {
-        insert_node(t, x, y, z);
-    } else {
-        set_drop_node(z);
-    }
-}
-
-/// `_M_insert_unique(const string&)`: the position first, then a node only
-/// when the key is new (`_M_insert_`, which decides the side before
-/// allocating).
-unsafe fn set_insert_copy(t: *mut u8, bytes: &[u8]) {
-    let (x, p) = get_insert_unique_pos(t, bytes);
-    if p.is_null() {
-        return;
-    }
-    let insert_left = !x.is_null() || p == header(t) || bytes < key(p);
-    let z = set_create_node(bytes);
-    rb_insert_and_rebalance(insert_left, z, p, header(t));
-    *count(t) += 1;
-}
-
-/// `_M_erase(x)` for `set<string>`: right subtree, node, then left.
-unsafe fn set_erase(mut x: *mut u8) {
-    while !x.is_null() {
-        set_erase(right(x));
-        let y = left(x);
-        set_drop_node(x);
-        x = y;
-    }
-}
-
-/// `_M_clone_node`: a copy of `x`'s value and colour, no children.
-unsafe fn set_clone_node(x: *mut u8) -> *mut u8 {
-    let z = set_create_node(key(x));
-    *(z.add(L::RbNode_color) as *mut i32) = *(x.add(L::RbNode_color) as *const i32);
-    *link(z, L::RbNode_left) = core::ptr::null_mut();
-    *link(z, L::RbNode_right) = core::ptr::null_mut();
-    z
-}
-
-/// Erases a partly copied subtree if the copy throws (`_M_copy`'s catch).
-struct SubtreeGuard(*mut u8);
-
-impl Drop for SubtreeGuard {
-    fn drop(&mut self) {
-        unsafe { set_erase(self.0) }
-    }
-}
-
-/// `_M_copy<false>(x, p)`: structural copy, recursing right, iterating left.
-unsafe fn set_copy_subtree(mut x: *mut u8, mut p: *mut u8) -> *mut u8 {
-    let top = set_clone_node(x);
-    *link(top, L::RbNode_parent) = p;
-    let guard = SubtreeGuard(top);
-    if !right(x).is_null() {
-        *link(top, L::RbNode_right) = set_copy_subtree(right(x), top);
-    }
-    p = top;
-    x = left(x);
-    while !x.is_null() {
-        let y = set_clone_node(x);
-        *link(p, L::RbNode_left) = y;
-        *link(y, L::RbNode_parent) = p;
-        if !right(x).is_null() {
-            *link(y, L::RbNode_right) = set_copy_subtree(right(x), y);
+    /// Adds a character of two bytes, given as a code point, if it is a Latin-1 letter.
+    fn push_latin1(&mut self, c: u32) -> bool {
+        let is_letter = (0xC0..0xFF).contains(&c);
+        if is_letter {
+            match UTF8_MAP[(c & 0x3F) as usize] {
+                0 => {}
+                ascii @ ..0x80 => self.push(&[ascii]),
+                c => self.push(&[(c >> 6) | 0xC0, (c & 0x3F) | 0x80]),
+            }
         }
-        p = y;
-        x = left(x);
-    }
-    core::mem::forget(guard);
-    top
-}
-
-/// `set<string>(const set<string>&)` into the uninitialized 48 bytes at `dst`.
-unsafe fn set_copy_construct(dst: *mut u8, src: *mut u8) {
-    tree_init(dst);
-    let r = root(src);
-    if r.is_null() {
-        return;
-    }
-    let nr = set_copy_subtree(r, header(dst));
-    *link(header(dst), L::RbNode_parent) = nr;
-    let mut m = nr;
-    while !left(m).is_null() {
-        m = left(m);
-    }
-    *link(header(dst), L::RbNode_left) = m;
-    let mut m = nr;
-    while !right(m).is_null() {
-        m = right(m);
-    }
-    *link(header(dst), L::RbNode_right) = m;
-    *count(dst) = *count(src);
-}
-
-/// A `std::set<std::string>`: a local of the C++ function, or the caller's
-/// result object while it is being built (`release` once it is returned).
-/// Self-referencing: never moved after `init`.
-struct SetGuard {
-    t: *mut u8,
-}
-
-impl SetGuard {
-    unsafe fn init(t: *mut u8) -> Self {
-        tree_init(t);
-        SetGuard { t }
-    }
-    fn release(self) {
-        core::mem::forget(self);
+        is_letter
     }
 }
 
-impl Drop for SetGuard {
-    fn drop(&mut self) {
-        unsafe { set_erase(root(self.t)) }
+/// `bool DefaultTokenizer::next()`. The position is compared with `<` and can
+/// step past the end on a truncated multi-byte sequence, exactly as in the
+/// C++, which also reads the byte after a trailing 2-byte lead byte.
+///
+/// # Safety
+/// `this` must be a tokenizer with a readable text.
+#[export_name = "_ZN5realm16DefaultTokenizer4nextEv"]
+pub unsafe extern "C" fn default_tokenizer_next(this: *mut Tokenizer) -> bool {
+    #[derive(PartialEq)]
+    enum State {
+        Searching,
+        Building,
+        Finished,
     }
+    // SAFETY: same contract.
+    let tokenizer = unsafe { &mut *this };
+    let text = tokenizer.start_pos;
+    let len = tokenizer.end_pos as usize - text as usize;
+    // SAFETY: called only for positions in the text and the one after it.
+    let byte = |pos: usize| unsafe { *text.add(pos) };
+    let mut pos = tokenizer.cur_pos as usize - text as usize;
+    let mut token = TokenBuffer { buffer: &mut tokenizer.buffer, size: 0 };
+    let mut state = State::Searching;
+    while pos < len && state != State::Finished {
+        let is_alnum = match byte(pos) {
+            c if c.is_ascii_alphanumeric() => {
+                token.push(&[c.to_ascii_lowercase()]);
+                true
+            }
+            c if c & 0xE0 == 0xC0 => {
+                pos += 1;
+                token.push_latin1(u32::from(c & 0x1F) << 6 | u32::from(byte(pos) & 0x3F))
+            }
+            c if c & 0xF0 == 0xE0 => {
+                pos += 2;
+                false
+            }
+            c if c & 0xF8 == 0xF0 => {
+                pos += 3;
+                false
+            }
+            _ => false,
+        };
+        match (is_alnum, &state) {
+            (true, State::Searching) => {
+                tokenizer.range.start = pos as u32;
+                state = State::Building;
+            }
+            (false, State::Building) => {
+                tokenizer.range.end = pos as u32;
+                state = State::Finished;
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    tokenizer.size = token.size;
+    tokenizer.cur_pos = text.wrapping_add(pos);
+    state != State::Searching
 }
 
 /// `std::set<std::string> Tokenizer::get_all_tokens()`.
+///
+/// # Safety
+/// `out` must be writable, and `this` a tokenizer with a readable text.
 #[export_name = "_ZN5realm9Tokenizer14get_all_tokensB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_all_tokens(out: *mut u8, this: *mut u8) -> *mut u8 {
-    let tokens = SetGuard::init(out);
-    while virt_next(this) {
-        set_emplace(out, token(this));
+pub unsafe extern "C-unwind" fn tokenizer_get_all_tokens(out: *mut StringSet, this: *mut Tokenizer) -> *mut StringSet {
+    // SAFETY: same contract. The set is constructed.
+    unsafe {
+        let tokenizer = &mut *this;
+        let tokens = TreeGuard::new(out, StdString::destroy);
+        while tokenizer.next() {
+            StringSet::emplace_string(out, tokenizer.token()); // Throws
+        }
+        tokens.release();
     }
-    tokens.release();
     out
 }
 
-#[cold]
 /// `throw InvalidArgument(msg)` with the message built after the exception
-/// object is allocated (`build` writes a `std::string` into its argument).
+/// object is allocated.
+///
+/// # Safety
+/// `build` must construct a `std::string` at its argument.
+#[cold]
 pub(crate) unsafe fn throw_invalid_argument_built(build: impl FnOnce(*mut u8)) -> ! {
-    let pe = PendingException::new(L::InvalidArgument_SIZE);
-    let mut msg = [0u64; 4];
-    let m = msg.as_mut_ptr().cast::<u8>();
-    build(m);
-    let g = crate::query_engine::StringGuard(m);
-    invalid_argument_ctor(pe.ptr(), crate::serializer::s_len(m), crate::serializer::s_ptr(m));
-    drop(g);
-    pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+    let exception = PendingException::new(L::InvalidArgument_SIZE);
+    let mut message = StdStringObj::new();
+    // SAFETY: same contract. The exception is constructed in storage of its size.
+    unsafe {
+        message.construct(build); // Throws
+        let bytes = message.string().as_bytes();
+        invalid_argument_ctor(exception.ptr(), bytes.len(), bytes.as_ptr()); // Throws
+        message.destroy();
+        exception.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+    }
 }
 
+/// `throw InvalidArgument(message)`.
 #[cold]
-pub(crate) unsafe fn throw_invalid_argument(msg: &[u8]) -> ! {
-    let pe = PendingException::new(L::InvalidArgument_SIZE);
-    invalid_argument_ctor(pe.ptr(), msg.len(), msg.as_ptr());
-    pe.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+pub(crate) fn throw_invalid_argument(message: &[u8]) -> ! {
+    let exception = PendingException::new(L::InvalidArgument_SIZE);
+    // SAFETY: the exception is constructed in storage of its size.
+    unsafe {
+        invalid_argument_ctor(exception.ptr(), message.len(), message.as_ptr()); // Throws
+        exception.throw(&raw const TYPEINFO_INVALID_ARGUMENT, invalid_argument_dtor)
+    }
 }
 
 const NON_ALNUM: &[u8] = b"Non alphanumeric characters not allowed inside search word";
@@ -723,248 +479,152 @@ const NON_ALNUM: &[u8] = b"Non alphanumeric characters not allowed inside search
 /// Tokenizer::get_search_tokens()`: splits the text at white space; a word
 /// starting with `-` is an exclusion. Each word must be a single token; a
 /// trailing `*` on an inclusion is kept.
+///
+/// # Safety
+/// `out` must be writable, and `this` a tokenizer with a readable text.
 #[export_name = "_ZN5realm9Tokenizer17get_search_tokensB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_search_tokens(out: *mut u8, this: *mut u8) -> *mut u8 {
-    // string_view elements: (len, ptr).
-    let mut incl = LocalVec::new();
-    let mut excl = LocalVec::new();
+pub unsafe extern "C-unwind" fn tokenizer_get_search_tokens(
+    out: *mut SearchTokens,
+    this: *mut Tokenizer,
+) -> *mut SearchTokens {
+    // SAFETY: same contract. No other reference to the tokenizer is used below.
+    let tokenizer = unsafe { &mut *this };
+    let mut incl = LocalVec::<&[u8]>::new();
+    let mut excl = LocalVec::<&[u8]>::new();
+    let words = tokenizer.take_rest().split(|&c| isspace(i32::from(c)) != 0);
+    for word in words.filter(|word| !word.is_empty()) {
+        match word.strip_prefix(b"-") {
+            Some(word) => excl.push(word), // Throws
+            None => incl.push(word),       // Throws
+        }
+    }
 
-    let mut begin: *const u8 = core::ptr::null();
-    let mut end: *const u8 = core::ptr::null();
-    let mut add_token = |begin: &mut *const u8, end: *const u8| {
-        if !begin.is_null() {
-            if **begin == b'-' {
-                *begin = begin.add(1);
-                vec_push(excl.ptr(), [end as usize - *begin as usize, *begin as usize]);
+    let mut includes = MaybeUninit::uninit();
+    let mut excludes = MaybeUninit::uninit();
+    // SAFETY: the sets stay in place, and are constructed. The words are parts of the text,
+    // so they are readable, and there is a readable byte after each of them. The strings
+    // stay in place too.
+    unsafe {
+        let includes = TreeGuard::new(includes.as_mut_ptr(), StdString::destroy);
+        let excludes = TreeGuard::new(excludes.as_mut_ptr(), StdString::destroy);
+
+        for word in incl.iter() {
+            tokenizer.reset(word); // Throws
+            tokenizer.next(); // Throws
+            if word.ends_with(b"*") {
+                let mut prefix = StdStringObj::new();
+                prefix.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
+                string_push_back(prefix.ptr(), b'*'); // Throws
+                StringSet::insert(includes.as_mut_ptr(), prefix.string().as_bytes()); // Throws
             } else {
-                vec_push(incl.ptr(), [end as usize - *begin as usize, *begin as usize]);
+                StringSet::emplace_string(includes.as_mut_ptr(), tokenizer.token()); // Throws
             }
-            *begin = core::ptr::null();
+            if tokenizer.next() {
+                throw_invalid_argument(NON_ALNUM);
+            }
         }
-    };
-    let end_pos = *field::<*const u8>(this, L::Tokenizer_m_end_pos);
-    loop {
-        let cur = *field::<*const u8>(this, L::Tokenizer_m_cur_pos);
-        if cur == end_pos {
-            break;
+        for word in excl.iter() {
+            tokenizer.reset(word); // Throws
+            tokenizer.next(); // Throws
+            let mut token = StdStringObj::new();
+            token.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
+            let token = token.string().as_bytes();
+            if includes.tree().contains(token) {
+                throw_invalid_argument(b"You can't include and exclude the same token");
+            }
+            StringSet::emplace_string(excludes.as_mut_ptr(), token); // Throws
+            if tokenizer.next() {
+                throw_invalid_argument(NON_ALNUM);
+            }
         }
-        if isspace(*cur as i32) != 0 {
-            add_token(&mut begin, end);
-        } else if !begin.is_null() {
-            end = end.add(1);
-        } else {
-            begin = cur;
-            end = cur.add(1);
-        }
-        *field::<*const u8>(this, L::Tokenizer_m_cur_pos) = cur.add(1);
-    }
-    add_token(&mut begin, end);
-    drop(add_token);
 
-    let mut includes_buf = [0u64; L::StdSet_SIZE / 8];
-    let includes = SetGuard::init(includes_buf.as_mut_ptr().cast());
-    let mut excludes_buf = [0u64; L::StdSet_SIZE / 8];
-    let excludes = SetGuard::init(excludes_buf.as_mut_ptr().cast());
-
-    let incl_start = incl.buf[0] as *const [usize; 2];
-    for i in 0..incl.len_of::<[usize; 2]>() {
-        let [len, ptr] = *incl_start.add(i);
-        virt_reset(this, len, ptr as *const u8);
-        virt_next(this);
-        if *((ptr + len - 1) as *const u8) == b'*' {
-            let mut s = LocalString::new();
-            s.init_from(token(this));
-            crate::serializer::string_push_back(s.ptr(), b'*');
-            set_insert_copy(includes.t, s.bytes());
-            s.destroy();
-        } else {
-            set_emplace(includes.t, token(this));
-        }
-        if virt_next(this) {
-            throw_invalid_argument(NON_ALNUM);
-        }
+        // `return {includes, excludes};` copies both sets into the result.
+        let first = TreeGuard::new(&raw mut (*out).includes, StdString::destroy);
+        StringSet::copy_strings(first.as_mut_ptr(), includes.tree()); // Throws
+        let second = TreeGuard::new(&raw mut (*out).excludes, StdString::destroy);
+        StringSet::copy_strings(second.as_mut_ptr(), excludes.tree()); // Throws
+        second.release();
+        first.release();
     }
-    let excl_start = excl.buf[0] as *const [usize; 2];
-    for i in 0..excl.len_of::<[usize; 2]>() {
-        let [len, ptr] = *excl_start.add(i);
-        virt_reset(this, len, ptr as *const u8);
-        virt_next(this);
-        let mut t = LocalString::new();
-        t.init_from(token(this));
-        if contains(includes.t, t.bytes()) {
-            throw_invalid_argument(b"You can't include and exclude the same token");
-        }
-        set_emplace(excludes.t, t.bytes());
-        if virt_next(this) {
-            throw_invalid_argument(NON_ALNUM);
-        }
-        t.destroy();
-    }
-
-    // `return {includes, excludes};` copies both sets into the result.
-    set_copy_construct(out, includes.t);
-    let first = SetGuard { t: out };
-    set_copy_construct(out.add(L::StdPairSets_second), excludes.t);
-    first.release();
-    drop(excludes);
-    drop(includes);
-    drop(excl);
-    drop(incl);
     out
 }
 
-// --- std::map<std::string, TokenInfo> ---
-
-const TI: usize = L::RbNode_value + L::PairStringTokenInfo_second;
-
-/// `_M_drop_node` for the map: `~TokenInfo` (ranges, positions), `~string`.
-unsafe fn map_drop_node(n: *mut u8) {
-    vec_free(n.add(TI + L::TokenInfo_ranges));
-    vec_free(n.add(TI + L::TokenInfo_positions));
-    std_string_dispose(n.add(L::RbNode_value));
-    operator_delete(n, L::RbNodeTokenInfo_SIZE);
-}
-
-unsafe fn map_erase(mut x: *mut u8) {
-    while !x.is_null() {
-        map_erase(right(x));
-        let y = left(x);
-        map_drop_node(x);
-        x = y;
-    }
-}
-
-/// The result map while it is built: erased if an exception escapes.
-struct MapGuard(*mut u8);
-
-impl Drop for MapGuard {
-    fn drop(&mut self) {
-        unsafe { map_erase(root(self.0)) }
-    }
-}
-
-/// A `TokenInfo` temporary: two vectors, destroyed ranges first.
-struct LocalTokenInfo {
-    weight: f64,
-    frequency: f64,
-    positions: LocalVec,
-    ranges: LocalVec,
-}
-
-impl Drop for LocalTokenInfo {
-    fn drop(&mut self) {
-        // Fields drop in declaration order; ~TokenInfo destroys `ranges`
-        // before `positions`.
-        unsafe { vec_free(self.ranges.ptr()) };
-        self.ranges.buf = [0; 3];
+impl TokenEntry {
+    /// The destructor of the pair: the ranges, the positions, then the string.
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe {
+            (*this).info.ranges.free();
+            (*this).info.positions.free();
+            StdString::destroy(&raw mut (*this).token);
+        }
     }
 }
 
 /// `TokenInfoMap Tokenizer::get_token_info()`: per token, its positions and
 /// character ranges; a repeated token halves its frequency increment, and
 /// the final weight scales the frequency by the token's share of the text.
+///
+/// # Safety
+/// `out` must be writable, and `this` a tokenizer with a readable text.
 #[export_name = "_ZN5realm9Tokenizer14get_token_infoB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn tokenizer_get_token_info(out: *mut u8, this: *mut u8) -> *mut u8 {
-    tree_init(out);
-    let info = MapGuard(out);
-    let mut num_tokens: u32 = 0;
-    while virt_next(this) {
-        // `info.find(std::string(get_token()))`
-        let it = {
-            let mut tmp = LocalString::new();
-            tmp.init_from(token(this));
-            let k = tmp.bytes();
-            let j = lower_bound(out, k);
-            let it = if j == header(out) || k < key(j) { header(out) } else { j };
-            tmp.destroy();
-            it
-        };
-        let range: [u32; 2] = *field::<[u32; 2]>(this, L::Tokenizer_m_start);
-        if it == header(out) {
-            // `info.emplace(std::string(get_token()), TokenInfo(num_tokens, get_range()))`:
-            // the TokenInfo argument is built first, then the string.
-            let mut ti =
-                LocalTokenInfo { weight: 1.0, frequency: 1.0, positions: LocalVec::new(), ranges: LocalVec::new() };
-            vec_push(ti.positions.ptr(), num_tokens);
-            vec_push(ti.ranges.ptr(), range);
-            let mut k = LocalString::new();
-            k.init_from(token(this));
-            let kb = k.bytes();
-            let i = lower_bound(out, kb);
-            if i == header(out) || kb < key(i) {
-                // `emplace_hint(i, ...)`: the node is built by moving both
-                // arguments in, then positioned with the hint.
-                let mut g = NodeAlloc { node: operator_new(L::RbNodeTokenInfo_SIZE), size: L::RbNodeTokenInfo_SIZE };
-                let z = g.node;
-                std_string_move(z.add(L::RbNode_value), k.ptr());
-                let zt = z.add(TI);
-                *(zt.add(L::TokenInfo_weight) as *mut f64) = ti.weight;
-                *(zt.add(L::TokenInfo_frequency) as *mut f64) = ti.frequency;
-                core::ptr::copy_nonoverlapping(ti.positions.buf.as_ptr(), zt.add(L::TokenInfo_positions) as *mut u64, 3);
-                core::ptr::copy_nonoverlapping(ti.ranges.buf.as_ptr(), zt.add(L::TokenInfo_ranges) as *mut u64, 3);
-                ti.positions.buf = [0; 3];
-                ti.ranges.buf = [0; 3];
-                g.node = core::ptr::null_mut();
-                let (x, y) = get_insert_hint_unique_pos(out, i, key(z));
-                if !y.is_null() {
-                    insert_node(out, x, y, z);
-                } else {
-                    map_drop_node(z);
-                }
+pub unsafe extern "C-unwind" fn tokenizer_get_token_info(
+    out: *mut TokenInfoMap,
+    this: *mut Tokenizer,
+) -> *mut TokenInfoMap {
+    // SAFETY: same contract. The map is constructed, and stays in place, as the strings do.
+    unsafe {
+        let tokenizer = &mut *this;
+        let info = TreeGuard::new(out, TokenEntry::destroy);
+        let mut num_tokens: u32 = 0;
+        while tokenizer.next() {
+            // `info.find(std::string(get_token()))`
+            let found = {
+                let mut token = StdStringObj::new();
+                token.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
+                let token = token.string().as_bytes();
+                (*out).find_mut(|entry| entry.token.as_bytes().cmp(token))
+            };
+            let range = tokenizer.range;
+            if let Some(TokenEntry { info, .. }) = found {
+                info.positions.push(num_tokens); // Throws
+                info.ranges.push(range); // Throws
+                info.weight *= 2.0;
+                info.frequency += 1.0 / info.weight;
+            } else {
+                // `info.emplace(std::string(get_token()), TokenInfo(num_tokens, get_range()))`:
+                // the TokenInfo argument is built first, then the string.
+                let mut positions = LocalVec::new();
+                positions.push(num_tokens); // Throws
+                let mut ranges = LocalVec::new();
+                ranges.push(range); // Throws
+                let mut token = StdStringObj::new();
+                token.construct(|s| StdString::construct_from(s.cast(), tokenizer.token())); // Throws
+                let token = token.ptr().cast::<StdString>();
+                RbTree::emplace(
+                    out,
+                    |entry| entry.token.as_bytes().cmp((*token).as_bytes()),
+                    |entry| {
+                        StdString::move_construct(&raw mut (*entry).token, token);
+                        (&raw mut (*entry).info).write(TokenInfo {
+                            weight: 1.0,
+                            frequency: 1.0,
+                            positions: positions.into_inner(),
+                            ranges: ranges.into_inner(),
+                        });
+                    },
+                ); // Throws
             }
-            k.destroy();
-            drop(ti);
-        } else {
-            let n = it.add(TI);
-            vec_push(n.add(L::TokenInfo_positions), num_tokens);
-            vec_push(n.add(L::TokenInfo_ranges), range);
-            let w = n.add(L::TokenInfo_weight) as *mut f64;
-            let f = n.add(L::TokenInfo_frequency) as *mut f64;
-            *w *= 2.0;
-            *f += 1.0 / *w;
+            num_tokens = num_tokens.wrapping_add(1);
         }
-        num_tokens = num_tokens.wrapping_add(1);
+        for TokenEntry { info, .. } in (*out).iter_mut() {
+            let coeff = (0.5 * info.positions.len() as f64) / f64::from(num_tokens) + 0.5;
+            info.weight = info.frequency * coeff;
+        }
+        info.release();
     }
-    let mut it = *link(header(out), L::RbNode_left);
-    while it != header(out) {
-        let n = it.add(TI);
-        let pv = n.add(L::TokenInfo_positions);
-        let npos = (*(pv.add(8) as *const usize) - *(pv as *const usize)) / 4;
-        let coeff = (0.5 * npos as f64) / num_tokens as f64 + 0.5;
-        let f = *(n.add(L::TokenInfo_frequency) as *const f64);
-        *(n.add(L::TokenInfo_weight) as *mut f64) = f * coeff;
-        it = rb_increment(it);
-    }
-    core::mem::forget(info);
     out
-}
-
-/// `std::set<std::string>` access for other ported units (index_string).
-pub(crate) mod string_set {
-    use super::*;
-
-    /// `std::set<std::string>()` at `t` (48 bytes).
-    pub(crate) unsafe fn init(t: *mut u8) {
-        tree_init(t)
-    }
-    /// `~set()`
-    pub(crate) unsafe fn destroy(t: *mut u8) {
-        set_erase(root(t))
-    }
-    pub(crate) unsafe fn is_empty(t: *mut u8) -> bool {
-        *count(t) == 0
-    }
-    /// `begin()` / `end()` / `++it` / `*it` for hand-written merges.
-    pub(crate) unsafe fn begin(t: *mut u8) -> *mut u8 {
-        left(header(t))
-    }
-    pub(crate) unsafe fn end(t: *mut u8) -> *mut u8 {
-        header(t)
-    }
-    pub(crate) unsafe fn next(n: *mut u8) -> *mut u8 {
-        rb_increment(n)
-    }
-    pub(crate) unsafe fn value<'a>(n: *mut u8) -> &'a [u8] {
-        key(n)
-    }
 }

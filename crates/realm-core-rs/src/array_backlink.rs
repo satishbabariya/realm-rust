@@ -28,7 +28,7 @@ use crate::abi::array::{destroy_deep_ref, translate, ArrayPtr};
 use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::{cluster_get_col_key, cluster_node_get_owning_table, get_real_key};
-use crate::index_string::vec::CVec;
+use crate::libstdcxx::StdVec;
 use crate::int_tree::BTree;
 use crate::obj::backlinks::nullify_link;
 use crate::obj::{table_clusters, table_key, tree_try_get_obj, CascadeState};
@@ -236,7 +236,7 @@ unsafe fn enqueue_for_nullification(
         let group = (*state).group;
         // `std::function::operator bool` of the notification handler.
         if !group.is_null() && !(*group.add(L::Group_m_notify_handler_impl).cast::<*const u8>()).is_null() {
-            let links = (&raw mut (*state).to_be_nullified).cast::<CVec<CascadeLink>>();
+            let links = (&raw mut (*state).to_be_nullified).cast::<StdVec<CascadeLink>>();
             (*links).push(CascadeLink {
                 origin_table: table_key(src_table),
                 _pad: 0,
