@@ -70,10 +70,7 @@ impl<T: AggT> ScaAcc for Num<T> {
 }
 impl ScaAcc for Accum {
     unsafe fn new(op: AggOp) -> Self {
-        // SAFETY: the trait's contract, forwarded.
-        unsafe {
-            Accum::new(op)
-        }
+        Accum::new(op)
     }
     unsafe fn add(&mut self, v: &Mixed) {
         // SAFETY: the trait's contract, forwarded.
@@ -85,10 +82,7 @@ impl ScaAcc for Accum {
         self.is_null()
     }
     unsafe fn get(&self) -> Mixed {
-        // SAFETY: the trait's contract, forwarded.
-        unsafe {
-            self.result()
-        }
+        self.result()
     }
 }
 /// `Minimum<Timestamp>` / `Maximum<Timestamp>`; values reaching it are not
