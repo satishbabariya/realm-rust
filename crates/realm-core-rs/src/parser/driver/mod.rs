@@ -269,8 +269,9 @@ unsafe extern "C" fn invalid_query_arg_error_d1(p: *mut u8) {
     unsafe { crate::exceptions::InvalidQueryArgError::d1(p) }
 }
 
-/// Builds the exception in `pe` from the message, and throws it.
-fn throw_built(pe: PendingException, kind: QErr, msg: &[u8]) -> ! {
+/// Allocates the exception, builds it from the message, and throws it.
+fn throw_built(kind: QErr, msg: &[u8]) -> ! {
+    let pe = PendingException::new(L::Exception_SIZE);
     use crate::exceptions::{InvalidQueryArgError as A, InvalidQueryError as Q, SyntaxError as S};
     let (code, vt, ti, d1): (i32, *const u8, *const u8, unsafe extern "C" fn(*mut u8)) = match kind {
         QErr::Syntax => (CODE_SYNTAX, S::VTABLE.as_ptr().cast(), S::TI.as_ptr().cast(), syntax_error_d1),
@@ -289,8 +290,7 @@ fn throw_built(pe: PendingException, kind: QErr, msg: &[u8]) -> ! {
 
 /// `throw E("literal")`
 pub(crate) fn throw_lit(kind: QErr, msg: &[u8]) -> ! {
-    let pe = PendingException::new(L::Exception_SIZE);
-    throw_built(pe, kind, msg)
+    throw_built(kind, msg)
 }
 
 /// `throw E(util::format(fmt, values()...))`: the exception is allocated
