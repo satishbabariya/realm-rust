@@ -565,8 +565,7 @@ fn insert(out: Out, b: &Bson) {
 }
 
 fn decimal_is_nan(d: &Decimal128) -> bool {
-    // SAFETY: `is_nan` reads the value only.
-    unsafe { decimal128_is_nan(d) }
+    decimal128_is_nan(d)
 }
 fn decimal_eq(a: &Decimal128, b: &Decimal128) -> bool {
     decimal128_eq(a, b)

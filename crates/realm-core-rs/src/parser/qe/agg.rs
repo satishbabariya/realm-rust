@@ -4,6 +4,9 @@
 //! the layout (vptr, `ColumnsCollection<T>` at 8, the optional dictionary key
 //! type after it) does not depend on `T`.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::coll::vptrs;
 use super::elem::*;
 use crate::abi::decimal::Decimal128;
@@ -32,9 +35,17 @@ static QE_HPP: &[u8] = concat!(env!("REALM_UPSTREAM_SRC"), "/query_expression.hp
 
 /// `REALM_UNREACHABLE()` in `do_dictionary_agg` (query_expression.hpp:3809):
 /// only the `Mixed` operations aggregate dictionaries.
+///
+/// # Safety
+///
+/// None beyond `util::terminate`'s: it never returns.
 unsafe fn dictionary_agg_unreachable() -> ! {
-    let mut list = [0usize, 0usize];
-    util_terminate(c"Unreachable code".as_ptr().cast(), QE_HPP.as_ptr(), 3809, &mut list)
+    // SAFETY: `terminate` takes a message, a file name and a line, all valid C strings
+    // or integers, and an empty argument list.
+    unsafe {
+        let mut list = [0usize, 0usize];
+        util_terminate(c"Unreachable code".as_ptr().cast(), QE_HPP.as_ptr(), 3809, &mut list)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -54,26 +65,26 @@ pub(crate) trait AggT {
     /// `Average<T>::ResultType`
     type A: Copy;
     /// `value_is_null(v) ? None : v` for a `BPlusTree<StorageType>` element.
-    unsafe fn plain(v: <Self::Plain as ce::Elem>::V) -> Option<Self::N>;
-    unsafe fn opt(v: <Self::Opt as ce::Elem>::V) -> Option<Self::N>;
+    fn plain(v: <Self::Plain as ce::Elem>::V) -> Option<Self::N>;
+    fn opt(v: <Self::Opt as ce::Elem>::V) -> Option<Self::N>;
     /// `valid_for_agg(v)`
-    unsafe fn valid(v: Self::N) -> bool;
+    fn valid(v: Self::N) -> bool;
     /// `std::less<>()(a, b)`
-    unsafe fn lt(a: Self::N, b: Self::N) -> bool;
+    fn lt(a: Self::N, b: Self::N) -> bool;
     /// `std::greater<>()(a, b)`
-    unsafe fn gt(a: Self::N, b: Self::N) -> bool;
-    unsafe fn mixed(v: Self::N) -> Mixed;
-    unsafe fn sum_zero() -> Self::S;
+    fn gt(a: Self::N, b: Self::N) -> bool;
+    fn mixed(v: Self::N) -> Mixed;
+    fn sum_zero() -> Self::S;
     /// `Sum<T>::accumulate(v)`
-    unsafe fn sum_add(s: &mut Self::S, v: Self::N) -> bool;
-    unsafe fn sum_mixed(s: Self::S) -> Mixed;
-    unsafe fn avg_zero() -> Self::A;
+    fn sum_add(s: &mut Self::S, v: Self::N) -> bool;
+    fn sum_mixed(s: Self::S) -> Mixed;
+    fn avg_zero() -> Self::A;
     /// `m_result += value` once valid.
-    unsafe fn avg_add(a: &mut Self::A, v: Self::N);
+    fn avg_add(a: &mut Self::A, v: Self::N);
     /// `Mixed(m_result / m_count)`
-    unsafe fn avg_mixed(a: Self::A, count: usize) -> Mixed;
+    fn avg_mixed(a: Self::A, count: usize) -> Mixed;
     /// `value.get<T>()` of a non-null `Mixed` holding a `T`.
-    unsafe fn from_mixed(m: &Mixed) -> Self::N;
+    fn from_mixed(m: &Mixed) -> Self::N;
 }
 
 #[inline]
@@ -104,49 +115,49 @@ impl AggT for EInt {
     type N = i64;
     type S = i64;
     type A = f64;
-    unsafe fn plain(v: i64) -> Option<i64> {
+    fn plain(v: i64) -> Option<i64> {
         Some(v)
     }
-    unsafe fn opt(v: ce::OptI64) -> Option<i64> {
+    fn opt(v: ce::OptI64) -> Option<i64> {
         if v.engaged {
             Some(v.v)
         } else {
             None
         }
     }
-    unsafe fn valid(_v: i64) -> bool {
+    fn valid(_v: i64) -> bool {
         true
     }
-    unsafe fn lt(a: i64, b: i64) -> bool {
+    fn lt(a: i64, b: i64) -> bool {
         a < b
     }
-    unsafe fn gt(a: i64, b: i64) -> bool {
+    fn gt(a: i64, b: i64) -> bool {
         a > b
     }
-    unsafe fn mixed(v: i64) -> Mixed {
+    fn mixed(v: i64) -> Mixed {
         mixed_of(1, v as u64)
     }
-    unsafe fn sum_zero() -> i64 {
+    fn sum_zero() -> i64 {
         0
     }
     /// `m_result = std::make_unsigned_t<T>(m_result) + value`: wraps.
-    unsafe fn sum_add(s: &mut i64, v: i64) -> bool {
+    fn sum_add(s: &mut i64, v: i64) -> bool {
         *s = (*s as u64).wrapping_add(v as u64) as i64;
         true
     }
-    unsafe fn sum_mixed(s: i64) -> Mixed {
+    fn sum_mixed(s: i64) -> Mixed {
         mixed_of(1, s as u64)
     }
-    unsafe fn avg_zero() -> f64 {
+    fn avg_zero() -> f64 {
         0.0
     }
-    unsafe fn avg_add(a: &mut f64, v: i64) {
+    fn avg_add(a: &mut f64, v: i64) {
         *a += v as f64;
     }
-    unsafe fn avg_mixed(a: f64, count: usize) -> Mixed {
+    fn avg_mixed(a: f64, count: usize) -> Mixed {
         mixed_double(a / count as f64)
     }
-    unsafe fn from_mixed(m: &Mixed) -> i64 {
+    fn from_mixed(m: &Mixed) -> i64 {
         m.w[0] as i64
     }
 }
@@ -161,33 +172,33 @@ macro_rules! agg_float {
             type S = f64;
             type A = f64;
             /// `value_is_null(float)`: the null bit pattern only.
-            unsafe fn plain(v: $t) -> Option<$t> {
+            fn plain(v: $t) -> Option<$t> {
                 if $null(v.to_bits()) {
                     None
                 } else {
                     Some(v)
                 }
             }
-            unsafe fn opt(v: $t) -> Option<$t> {
+            fn opt(v: $t) -> Option<$t> {
                 Self::plain(v)
             }
             /// `!null::is_null_float(val) && !std::isnan(val)`
-            unsafe fn valid(v: $t) -> bool {
+            fn valid(v: $t) -> bool {
                 !$null(v.to_bits()) && !v.is_nan()
             }
-            unsafe fn lt(a: $t, b: $t) -> bool {
+            fn lt(a: $t, b: $t) -> bool {
                 a < b
             }
-            unsafe fn gt(a: $t, b: $t) -> bool {
+            fn gt(a: $t, b: $t) -> bool {
                 a > b
             }
-            unsafe fn mixed(v: $t) -> Mixed {
+            fn mixed(v: $t) -> Mixed {
                 $mixed(v)
             }
-            unsafe fn sum_zero() -> f64 {
+            fn sum_zero() -> f64 {
                 0.0
             }
-            unsafe fn sum_add(s: &mut f64, v: $t) -> bool {
+            fn sum_add(s: &mut f64, v: $t) -> bool {
                 if Self::valid(v) {
                     *s += v as f64;
                     true
@@ -195,19 +206,19 @@ macro_rules! agg_float {
                     false
                 }
             }
-            unsafe fn sum_mixed(s: f64) -> Mixed {
+            fn sum_mixed(s: f64) -> Mixed {
                 mixed_double(s)
             }
-            unsafe fn avg_zero() -> f64 {
+            fn avg_zero() -> f64 {
                 0.0
             }
-            unsafe fn avg_add(a: &mut f64, v: $t) {
+            fn avg_add(a: &mut f64, v: $t) {
                 *a += v as f64;
             }
-            unsafe fn avg_mixed(a: f64, count: usize) -> Mixed {
+            fn avg_mixed(a: f64, count: usize) -> Mixed {
                 mixed_double(a / count as f64)
             }
-            unsafe fn from_mixed($m: &Mixed) -> $t {
+            fn from_mixed($m: &Mixed) -> $t {
                 $from
             }
         }
@@ -223,32 +234,32 @@ impl AggT for EDecimal {
     type N = Decimal128;
     type S = Decimal128;
     type A = Decimal128;
-    unsafe fn plain(v: Decimal128) -> Option<Decimal128> {
+    fn plain(v: Decimal128) -> Option<Decimal128> {
         if crate::decimal128::is_null(&v) {
             None
         } else {
             Some(v)
         }
     }
-    unsafe fn opt(v: Decimal128) -> Option<Decimal128> {
+    fn opt(v: Decimal128) -> Option<Decimal128> {
         Self::plain(v)
     }
-    unsafe fn valid(v: Decimal128) -> bool {
+    fn valid(v: Decimal128) -> bool {
         !crate::decimal128::is_null(&v) && !crate::decimal128::is_nan(&v)
     }
-    unsafe fn lt(a: Decimal128, b: Decimal128) -> bool {
+    fn lt(a: Decimal128, b: Decimal128) -> bool {
         crate::decimal128::lt(&a, &b)
     }
-    unsafe fn gt(a: Decimal128, b: Decimal128) -> bool {
+    fn gt(a: Decimal128, b: Decimal128) -> bool {
         crate::decimal128::gt(&a, &b)
     }
-    unsafe fn mixed(v: Decimal128) -> Mixed {
+    fn mixed(v: Decimal128) -> Mixed {
         mixed_decimal(v.w)
     }
-    unsafe fn sum_zero() -> Decimal128 {
+    fn sum_zero() -> Decimal128 {
         Decimal128::new()
     }
-    unsafe fn sum_add(s: &mut Decimal128, v: Decimal128) -> bool {
+    fn sum_add(s: &mut Decimal128, v: Decimal128) -> bool {
         if Self::valid(v) {
             crate::decimal128::add_assign(s, v);
             true
@@ -256,19 +267,19 @@ impl AggT for EDecimal {
             false
         }
     }
-    unsafe fn sum_mixed(s: Decimal128) -> Mixed {
+    fn sum_mixed(s: Decimal128) -> Mixed {
         mixed_decimal(s.w)
     }
-    unsafe fn avg_zero() -> Decimal128 {
+    fn avg_zero() -> Decimal128 {
         Self::sum_zero()
     }
-    unsafe fn avg_add(a: &mut Decimal128, v: Decimal128) {
+    fn avg_add(a: &mut Decimal128, v: Decimal128) {
         crate::decimal128::add_assign(a, v);
     }
-    unsafe fn avg_mixed(a: Decimal128, count: usize) -> Mixed {
+    fn avg_mixed(a: Decimal128, count: usize) -> Mixed {
         mixed_decimal(crate::decimal128::div_usize(&a, count).w)
     }
-    unsafe fn from_mixed(m: &Mixed) -> Decimal128 {
+    fn from_mixed(m: &Mixed) -> Decimal128 {
         Decimal128 { w: m.w }
     }
 }
@@ -282,10 +293,10 @@ pub(crate) struct Acc<T: AggT> {
     count: usize,
 }
 impl<T: AggT> Acc<T> {
-    pub(crate) unsafe fn new(op: AggOp) -> Self {
+    pub(crate) fn new(op: AggOp) -> Self {
         Acc { op, best: None, sum: T::sum_zero(), avg: T::avg_zero(), count: 0 }
     }
-    pub(crate) unsafe fn accumulate(&mut self, v: T::N) {
+    pub(crate) fn accumulate(&mut self, v: T::N) {
         match self.op {
             AggOp::Min | AggOp::Max => {
                 if T::valid(v) {
@@ -324,7 +335,7 @@ impl<T: AggT> Acc<T> {
             AggOp::Avg => self.count == 0,
         }
     }
-    pub(crate) unsafe fn result(&self) -> Mixed {
+    pub(crate) fn result(&self) -> Mixed {
         match self.op {
             AggOp::Min | AggOp::Max => T::mixed(self.best.unwrap()),
             AggOp::Sum => T::sum_mixed(self.sum),
@@ -339,25 +350,36 @@ struct TreeBuf([u8; L::BPlusTreeMixed_SIZE]);
 struct TreeGuard(*mut u8);
 impl Drop for TreeGuard {
     fn drop(&mut self) {
+        // SAFETY: the guard is made right after what it destroys is constructed.
         unsafe { crate::bpt::tree_d1(self.0) }
     }
 }
 /// `accumulate<StorageType>(op, alloc, list_ref)`
-unsafe fn accumulate<T: AggT, E: Bpt>(acc: &mut Acc<T>, alloc: *mut u8, r: usize, conv: unsafe fn(E::V) -> Option<T::N>) {
-    assert!(E::TREE_SIZE <= L::BPlusTreeMixed_SIZE);
-    let mut t = TreeBuf([0; L::BPlusTreeMixed_SIZE]);
-    let tp = t.0.as_mut_ptr();
-    crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
-    let _g = TreeGuard(tp);
-    bptree_init_from_ref(tp, r);
-    let s: usize = rd(tp, L::BPlusTreeBase_m_size);
-    // `for (unsigned j = 0; j < s; j++)`
-    let mut j: u32 = 0;
-    while (j as usize) < s {
-        if let Some(v) = conv(crate::bpt::get::<E>(tp, j as usize)) {
-            acc.accumulate(v);
+///
+/// # Safety
+///
+/// `alloc` is the column's allocator and `r` a valid ref to a `BPlusTree<E>`
+/// root in it.
+unsafe fn accumulate<T: AggT, E: Bpt>(acc: &mut Acc<T>, alloc: *mut u8, r: usize, conv: fn(E::V) -> Option<T::N>) {
+    // SAFETY: the tree is built in storage large enough for any `BPlusTree<E>`
+    // (asserted), initialized from the caller's ref and destroyed by the guard;
+    // every index read is below its size.
+    unsafe {
+        assert!(E::TREE_SIZE <= L::BPlusTreeMixed_SIZE);
+        let mut t = TreeBuf([0; L::BPlusTreeMixed_SIZE]);
+        let tp = t.0.as_mut_ptr();
+        crate::collection_parent::set_t::construct_tree::<E>(tp, alloc);
+        let _g = TreeGuard(tp);
+        bptree_init_from_ref(tp, r);
+        let s: usize = rd(tp, L::BPlusTreeBase_m_size);
+        // `for (unsigned j = 0; j < s; j++)`
+        let mut j: u32 = 0;
+        while (j as usize) < s {
+            if let Some(v) = conv(crate::bpt::get::<E>(tp, j as usize)) {
+                acc.accumulate(v);
+            }
+            j = j.wrapping_add(1);
         }
-        j = j.wrapping_add(1);
     }
 }
 
@@ -365,127 +387,202 @@ struct DictLocal([u64; L::Dictionary_SIZE / 8]);
 struct DictGuard(*mut u8);
 impl Drop for DictGuard {
     fn drop(&mut self) {
+        // SAFETY: the guard is made right after what it destroys is constructed.
         unsafe { dictionary_d1(self.0) }
     }
 }
 
+/// `&m_columns_collection` (address arithmetic only).
 #[inline]
-unsafe fn cca_cc(this: *const u8) -> *mut u8 {
-    this.add(CCA_CC) as *mut u8
+fn cca_cc(this: *const u8) -> *mut u8 {
+    this.wrapping_add(CCA_CC).cast_mut()
 }
 
 /// `void CollectionColumnAggregate<T, Op>::evaluate(Subexpr::Index&, ValueBase&)`
+///
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>` with its cluster set,
+/// `index` a live `Subexpr::Index` and `dest` a constructed `ValueBase`.
 pub(crate) unsafe fn evaluate<T: AggT>(op: AggOp, this: *mut u8, index: *mut u8, dest: *mut u8) {
-    let cc = cca_cc(this);
-    let lm = cc_lm(cc);
-    let col = cc_col(cc);
-    if rd::<u8>(this, CCA_KEY_TYPE_ENGAGED) != 0 {
-        // set_value_for_empty_dictionary() is set_null() for every non-Mixed
-        // operation; do_dictionary_agg() is unreachable.
-        if lm_nb_hops(lm) > 0 {
-            let links = get_links(lm, idx_row(index));
-            let sz = links.0.len();
-            value_base_init_for_links(dest, lm_only_unary(lm) as u32, sz);
-            if sz == 0 && lm_only_unary(lm) {
-                vb_set_null(dest, 0);
-            }
-            for t in 0..sz {
-                let target = lm_target_table(lm);
-                let obj = LocalObj::get(arrow(&target), key_at(&links, t));
-                let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                let dp = d.0.as_mut_ptr().cast::<u8>();
-                obj_get_dictionary(dp, obj.ptr().cast(), col);
-                let _g = DictGuard(dp);
-                if dictionary_size(dp) > 0 {
+    // SAFETY: the caller's contract; links, objects and dictionaries are locals that
+    // outlive their use, list refs come from the column's own leaf, and every
+    // index written to `dest` is below the size it was given.
+    unsafe {
+        let cc = cca_cc(this);
+        let lm = cc_lm(cc);
+        let col = cc_col(cc);
+        if rd::<u8>(this, CCA_KEY_TYPE_ENGAGED) != 0 {
+            // set_value_for_empty_dictionary() is set_null() for every non-Mixed
+            // operation; do_dictionary_agg() is unreachable.
+            if lm_nb_hops(lm) > 0 {
+                let links = get_links(lm, idx_row(index));
+                let sz = links.0.len();
+                value_base_init_for_links(dest, lm_only_unary(lm) as u32, sz);
+                if sz == 0 && lm_only_unary(lm) {
+                    vb_set_null(dest, 0);
+                }
+                for t in 0..sz {
+                    let target = lm_target_table(lm);
+                    let obj = LocalObj::get(arrow(&target), key_at(&links, t));
+                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
+                    let dp = d.0.as_mut_ptr().cast::<u8>();
+                    obj_get_dictionary(dp, obj.ptr().cast(), col);
+                    let _g = DictGuard(dp);
+                    if dictionary_size(dp) > 0 {
+                        dictionary_agg_unreachable();
+                    }
+                    vb_set_null(dest, t);
+                }
+            } else {
+                let r = crate::abi::array::ArrayPtr(cc.add(CC_LEAF)).get(idx_row(index));
+                if r != 0 {
+                    let base = lm_base_table(lm);
+                    let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
+                    let dp = d.0.as_mut_ptr().cast::<u8>();
+                    dictionary_c1(dp, arrow(&base), col, r as usize);
+                    let _g = DictGuard(dp);
                     dictionary_agg_unreachable();
                 }
-                vb_set_null(dest, t);
+                vb_set_null(dest, 0);
             }
-        } else {
-            let r = crate::abi::array::ArrayPtr(cc.add(CC_LEAF)).get(idx_row(index));
+            return;
+        }
+        let alloc = cc_alloc(cc);
+        let mut refs = local_value_int();
+        refs.init();
+        column_list_base_get_lists(cc_clb(cc), idx_row(index), refs.ptr());
+        let rv = refs.vb();
+        let sz = vb_size(rv);
+        value_base_init_for_links(dest, (!vb_from_list(rv)) as u32, sz);
+        let nullable = rd::<u8>(cc, crate::query_expression::columns::CC_NULLABLE) != 0;
+        for i in 0..vb_size(rv) {
+            let r = vb_get_int(rv, i) as usize;
+            let mut acc = Acc::<T>::new(op);
             if r != 0 {
-                let base = lm_base_table(lm);
-                let mut d = DictLocal([0; L::Dictionary_SIZE / 8]);
-                let dp = d.0.as_mut_ptr().cast::<u8>();
-                dictionary_c1(dp, arrow(&base), col, r as usize);
-                let _g = DictGuard(dp);
-                dictionary_agg_unreachable();
+                if T::HAS_OPT && nullable {
+                    accumulate::<T, T::Opt>(&mut acc, alloc, r, T::opt);
+                } else {
+                    accumulate::<T, T::Plain>(&mut acc, alloc, r, T::plain);
+                }
             }
-            vb_set_null(dest, 0);
-        }
-        return;
-    }
-    let alloc = cc_alloc(cc);
-    let mut refs = local_value_int();
-    refs.init();
-    column_list_base_get_lists(cc_clb(cc), idx_row(index), refs.ptr());
-    let rv = refs.vb();
-    let sz = vb_size(rv);
-    value_base_init_for_links(dest, (!vb_from_list(rv)) as u32, sz);
-    let nullable = rd::<u8>(cc, crate::query_expression::columns::CC_NULLABLE) != 0;
-    for i in 0..vb_size(rv) {
-        let r = vb_get_int(rv, i) as usize;
-        let mut acc = Acc::<T>::new(op);
-        if r != 0 {
-            if T::HAS_OPT && nullable {
-                accumulate::<T, T::Opt>(&mut acc, alloc, r, T::opt);
+            if acc.is_null() {
+                vb_set_null(dest, i);
             } else {
-                accumulate::<T, T::Plain>(&mut acc, alloc, r, T::plain);
+                let m = acc.result();
+                vb_set_value(dest, i, &m);
             }
-        }
-        if acc.is_null() {
-            vb_set_null(dest, i);
-        } else {
-            let m = acc.result();
-            vb_set_value(dest, i, &m);
         }
     }
 }
 
 /// `make_subexpr<CollectionColumnAggregate>(*this)`; `vp` is the class's
 /// vptr and `cc` that of `ColumnsCollection<T>`.
+///
+/// # Safety
+///
+/// `ret` is writable, `this` a live `CollectionColumnAggregate<T, Op>`, and
+/// `vp`/`cc` the vptrs of that class and of `ColumnsCollection<T>`.
 pub(crate) unsafe fn clone(ret: *mut *mut u8, this: *const u8, vp: *const u8, cc: *const u8) -> *mut *mut u8 {
-    let g = NewGuard::new(CCA_SIZE);
-    let p = g.p;
-    wr::<*const u8>(p, 0, vp);
-    cc_copy_construct(p.add(CCA_CC), cca_cc(this), vptrs(cc));
-    wr::<u64>(p, CCA_KEY_TYPE, rd(this, CCA_KEY_TYPE));
-    *ret = g.release();
-    ret
+    // SAFETY: the copy is built in a fresh `CCA_SIZE` block that the guard frees if it
+    // throws; `ret` is written once it is complete.
+    unsafe {
+        let g = NewGuard::new(CCA_SIZE);
+        let p = g.p;
+        wr::<*const u8>(p, 0, vp);
+        cc_copy_construct(p.add(CCA_CC), cca_cc(this), vptrs(cc));
+        wr::<u64>(p, CCA_KEY_TYPE, rd(this, CCA_KEY_TYPE));
+        *ret = g.release();
+        ret
+    }
 }
 /// `m_columns_collection.description(state) + "." + Operation::description()`
+///
+/// # Safety
+///
+/// `ret` is writable string storage, `this` a live
+/// `CollectionColumnAggregate<T, Op>` and `state` a live `SerialisationState`.
 pub(crate) unsafe fn description(op: AggOp, ret: *mut u8, this: *const u8, state: *mut u8) -> *mut u8 {
-    let mut s = LocalString::new();
-    columns_collection_description(s.ptr(), cca_cc(this), state);
-    let name: &[u8] = match op {
-        AggOp::Min => b"@min",
-        AggOp::Max => b"@max",
-        AggOp::Sum => b"@sum",
-        AggOp::Avg => b"@avg",
-    };
-    append_and_move(ret, &mut s, &[VALUE_SEPARATOR, name]);
-    ret
+    // SAFETY: the caller's contract; the local string is moved into `ret`.
+    unsafe {
+        let mut s = LocalString::new();
+        columns_collection_description(s.ptr(), cca_cc(this), state);
+        let name: &[u8] = match op {
+            AggOp::Min => b"@min",
+            AggOp::Max => b"@max",
+            AggOp::Sum => b"@sum",
+            AggOp::Avg => b"@avg",
+        };
+        append_and_move(ret, &mut s, &[VALUE_SEPARATOR, name]);
+        ret
+    }
 }
 /// `DataType(m_columns_collection.m_column_key.get_type())`
+///
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>`.
 pub(crate) unsafe fn get_type(this: *const u8) -> i32 {
-    ((cc_col(cca_cc(this)) >> 16) & 0x3f) as i32
+    // SAFETY: the caller's contract.
+    unsafe {
+        ((cc_col(cca_cc(this)) >> 16) & 0x3f) as i32
+    }
 }
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>`.
 pub(crate) unsafe fn get_base_table(this: *const u8) -> TableRef {
-    lm_base_table(cc_lm(cca_cc(this)))
+    // SAFETY: the caller's contract.
+    unsafe {
+        lm_base_table(cc_lm(cca_cc(this)))
+    }
 }
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>` and `t` a valid table.
 pub(crate) unsafe fn set_base_table(this: *mut u8, t: TableRef) {
-    crate::query_expression::columns::columns_collection_set_base_table(cca_cc(this), t)
+    // SAFETY: the caller's contract.
+    unsafe {
+        crate::query_expression::columns::columns_collection_set_base_table(cca_cc(this), t)
+    }
 }
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>` and `cluster` a cluster
+/// of its table.
 pub(crate) unsafe fn set_cluster(this: *mut u8, cluster: *const u8) {
-    crate::query_expression::columns::column_list_base_set_cluster(cc_clb(cca_cc(this)), cluster)
+    // SAFETY: the caller's contract.
+    unsafe {
+        crate::query_expression::columns::column_list_base_set_cluster(cc_clb(cca_cc(this)), cluster)
+    }
 }
+/// # Safety
+///
+/// `this` is a live `CollectionColumnAggregate<T, Op>` and `tables` a live
+/// vector.
 pub(crate) unsafe fn collect_dependencies(this: *const u8, tables: *mut crate::query_engine::CxxVec<4>) {
-    crate::query_expression::link_map_collect_dependencies(cc_lm(cca_cc(this)), tables)
+    // SAFETY: the caller's contract.
+    unsafe {
+        crate::query_expression::link_map_collect_dependencies(cc_lm(cca_cc(this)), tables)
+    }
 }
+/// # Safety
+///
+/// `this` is a constructed `CollectionColumnAggregate<T, Op>`, not used again.
 pub(crate) unsafe fn d1(this: *mut u8) {
-    cc_destroy_members(cca_cc(this));
+    // SAFETY: the caller's contract.
+    unsafe {
+        cc_destroy_members(cca_cc(this));
+    }
 }
+/// # Safety
+///
+/// `this` is a heap `CollectionColumnAggregate<T, Op>` from
+/// `operator new(CCA_SIZE)`, not used again.
 pub(crate) unsafe fn d0(this: *mut u8) {
-    cc_destroy_members(cca_cc(this));
-    operator_delete(this, CCA_SIZE);
+    // SAFETY: the caller's contract: the members are destroyed, then the block freed.
+    unsafe {
+        cc_destroy_members(cca_cc(this));
+        operator_delete(this, CCA_SIZE);
+    }
 }

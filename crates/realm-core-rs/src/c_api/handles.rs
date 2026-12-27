@@ -286,8 +286,7 @@ extern "C-unwind" fn realm_rs_h_wrapc_clone(_this: *const u8) -> *mut u8 {
         // SAFETY: called by the C++ runtime on the thrown NotClonable.
         unsafe { T::d1(p) }
     }
-    // SAFETY: allocates exception storage; nothing is thrown yet.
-    let pe = unsafe { crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let pe = crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE);
     let msg = b"Not clonable";
     // SAFETY: `pe` is fresh exception storage of the class's size; the
     // RuntimeError base is built first, then the derived vptr is set.
@@ -318,8 +317,7 @@ extern "C-unwind" fn realm_rs_h_wrapc_get_tsr(_this: *const u8) -> *mut u8 {
         // SAFETY: called by the C++ runtime on the thrown LogicError.
         unsafe { T::d1(p) }
     }
-    // SAFETY: allocates exception storage; nothing is thrown yet.
-    let pe = unsafe { crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE) };
+    let pe = crate::cxx::PendingException::new(crate::abi::layout::Exception_SIZE);
     let msg = b"Thread safe references cannot be created for this object type";
     // SAFETY: `pe` is fresh exception storage of LogicError's size.
     unsafe {

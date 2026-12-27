@@ -427,8 +427,7 @@ unsafe fn throw_simple(
     id: u64,
     what_arg: &[u8],
 ) -> ! {
-    // SAFETY: `__cxa_allocate_exception` has no precondition.
-    let ex = unsafe { PendingException::new(EX_SIZE) };
+    let ex = PendingException::new(EX_SIZE);
     let mut w = pin!(Slot::new());
     create_what(w.as_mut(), ename, id, what_arg);
     let p = ex.ptr().cast::<JsonException>();
@@ -453,8 +452,7 @@ unsafe fn throw_simple(
 ///
 /// `m` points to a constructed `std::runtime_error`.
 pub(crate) unsafe fn throw_parse_error_copy(id: i32, m: *const u8, byte: usize) -> ! {
-    // SAFETY: `__cxa_allocate_exception` has no precondition.
-    let ex = unsafe { PendingException::new(PARSE_ERROR_SIZE) };
+    let ex = PendingException::new(PARSE_ERROR_SIZE);
     let p = ex.ptr().cast::<ParseError>();
     // SAFETY: `p` is fresh exception storage for a parse_error; the caller
     // guarantees `m`. The object is complete before it is thrown with
@@ -471,8 +469,7 @@ pub(crate) unsafe fn throw_parse_error_copy(id: i32, m: *const u8, byte: usize) 
 ///
 /// `m` points to a constructed `std::runtime_error`.
 pub(crate) unsafe fn throw_out_of_range_copy(id: i32, m: *const u8) -> ! {
-    // SAFETY: `__cxa_allocate_exception` has no precondition.
-    let ex = unsafe { PendingException::new(EX_SIZE) };
+    let ex = PendingException::new(EX_SIZE);
     let p = ex.ptr().cast::<JsonException>();
     // SAFETY: as in `throw_parse_error_copy`, for out_of_range.
     unsafe {
@@ -507,8 +504,7 @@ unsafe extern "C" fn bson_error_d0(this: *mut u8) {
 /// literal, `std::runtime_error(const std::string&)` copies it, and the
 /// parameter is destroyed before the throw.
 pub(crate) fn throw_bson_error(msg: &[u8]) -> ! {
-    // SAFETY: `__cxa_allocate_exception` has no precondition.
-    let ex = unsafe { PendingException::new(BSON_ERROR_SIZE) };
+    let ex = PendingException::new(BSON_ERROR_SIZE);
     let mut s = pin!(Slot::new());
     s.as_mut().build(msg);
     let p = ex.ptr();

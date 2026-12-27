@@ -668,8 +668,7 @@ pub unsafe extern "C-unwind" fn realm_object_create_with_primary_key(realm: *mut
 /// # Safety
 /// `realm` is a `realm_t`; `pk` is initialized.
 unsafe fn throw_object_already_exists(realm: *const u8, table_key: u32, pk: RealmValue) -> Ptr {
-    // SAFETY: plain `__cxa_allocate_exception`; freed again on unwind.
-    let pe = unsafe { PendingException::new(L::Exception_SIZE) };
+    let pe = PendingException::new(L::Exception_SIZE);
     // SAFETY: caller contract.
     let pk = unsafe { from_capi(pk) };
     // SAFETY: `realm` is a realm_t; `get_class_name` checks the key.
