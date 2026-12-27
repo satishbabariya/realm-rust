@@ -350,7 +350,7 @@ pub unsafe extern "C-unwind" fn end_current_write(this: *mut u8, check_pending: 
         }
     }
     let mut uf = Uf(new_impl(ECW_IMPL_SIZE, &raw const realm_rs_sr_ecw_vtable, self_sp, this));
-    transaction_async_complete_writes(t, &mut uf.0);
+    transaction_async_complete_writes(t, (&raw mut uf.0).cast());
     drop(uf);
     if check_pending && commit_q_empty(this) {
         check_pending_write_requests(this);

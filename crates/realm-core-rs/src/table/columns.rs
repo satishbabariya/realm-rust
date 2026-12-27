@@ -1,7 +1,7 @@
 //! Schema changes: adding, removing and renaming columns, `init`, the column
 //! mapping, cascades.
 
-use super::vec::OwnedVec;
+use crate::libstdcxx::LocalVec;
 use super::*;
 use crate::cluster_tree::{tree_erase, tree_get_table_ref, tree_init_from_parent, tree_nullify_incoming_links, tree_try_get};
 use crate::group::{do_get_table, group_key2ndx_checked};
@@ -95,7 +95,7 @@ pub unsafe extern "C-unwind" fn generate_col_key(t: *mut u8, tp: i32, attr: u32)
     let v = &*vec::<i64>(t, LEAF_NDX2COLKEY);
     let mut lower = v.len() as u32;
     for idx in 0..lower {
-        if v.get(idx as usize) == COLKEY_NULL {
+        if v.as_slice()[idx as usize] == COLKEY_NULL {
             lower = idx;
             break;
         }
@@ -121,9 +121,9 @@ pub unsafe extern "C-unwind" fn build_column_mapping(t: *mut u8) {
             l2c.resize(leaf_ndx + 1, COLKEY_NULL);
             l2s.resize(leaf_ndx + 1, usize::MAX);
         }
-        s2l.set(spec_ndx, leaf_ndx as u32);
-        l2s.set(leaf_ndx, spec_ndx);
-        l2c.set(leaf_ndx, col_key);
+        s2l.as_mut_slice()[spec_ndx] = leaf_ndx as u32;
+        l2s.as_mut_slice()[leaf_ndx] = spec_ndx;
+        l2c.as_mut_slice()[leaf_ndx] = col_key;
     }
 }
 
@@ -287,16 +287,16 @@ pub unsafe extern "C-unwind" fn do_erase_root_column(t: *mut u8, col_key: i64) {
     if index_ref != 0 {
         crate::abi::array::destroy_deep_ref(index_ref, ir.alloc_ptr());
         ir.set(col_ndx, 0);
-        let p = acc.get(col_ndx);
-        acc.set(col_ndx, core::ptr::null_mut());
+        let p = acc.as_slice()[col_ndx];
+        acc.as_mut_slice()[col_ndx] = core::ptr::null_mut();
         if !p.is_null() {
             virtual_d0(p);
         }
     }
     arr(t, OPPOSITE_TABLE).set(col_ndx, TABLEKEY_NULL);
     arr(t, OPPOSITE_COLUMN).set(col_ndx, COLKEY_NULL);
-    let p = acc.get(col_ndx);
-    acc.set(col_ndx, core::ptr::null_mut());
+    let p = acc.as_slice()[col_ndx];
+    acc.as_mut_slice()[col_ndx] = core::ptr::null_mut();
     if !p.is_null() {
         virtual_d0(p);
     }
@@ -313,8 +313,7 @@ pub unsafe extern "C-unwind" fn do_erase_root_column(t: *mut u8, col_key: i64) {
     let ncols = (*vec::<i64>(t, LEAF_NDX2COLKEY)).len();
     while acc.len() > ncols {
         // REALM_ASSERT(back == nullptr) is compiled out; pop_back destroys.
-        let p = acc.back();
-        acc.pop_back();
+        let p = acc.pop().unwrap_or(core::ptr::null_mut());
         if !p.is_null() {
             virtual_d0(p);
         }
@@ -431,12 +430,12 @@ pub(crate) unsafe fn index_accessors_resize(t: *mut u8, n: usize) {
         acc.resize(n, core::ptr::null_mut());
     } else if n < size {
         for i in n..size {
-            let p = acc.get(i);
+            let p = acc.as_slice()[i];
             if !p.is_null() {
                 virtual_d0(p);
             }
         }
-        acc.e = acc.b.add(n);
+        acc.truncate(n);
     }
 }
 
@@ -560,11 +559,11 @@ struct NotifLink {
 const _: () = assert!(core::mem::size_of::<NotifLink>() == 32);
 
 #[inline]
-unsafe fn cs_deleted(cs: *mut u8) -> *mut Vec3<KeyPair> {
+unsafe fn cs_deleted(cs: *mut u8) -> *mut StdVec<KeyPair> {
     cs.add(L::CascadeState_m_to_be_deleted).cast()
 }
 #[inline]
-unsafe fn cs_nullified(cs: *mut u8) -> *mut Vec3<CsLink> {
+unsafe fn cs_nullified(cs: *mut u8) -> *mut StdVec<CsLink> {
     cs.add(L::CascadeState_m_to_be_nullified).cast()
 }
 
@@ -581,20 +580,18 @@ unsafe fn send_notifications(cs: *mut u8) {
     // CascadeNotification { vector<row> rows; vector<link> links; }
     #[repr(C)]
     struct Notif {
-        rows: OwnedVec<KeyPair>,
-        links: OwnedVec<NotifLink>,
+        rows: LocalVec<KeyPair>,
+        links: LocalVec<NotifLink>,
     }
     const _: () = assert!(core::mem::size_of::<Notif>() == 48);
-    let mut n = Notif { rows: OwnedVec::new(), links: OwnedVec::new() };
+    let mut n = Notif { rows: LocalVec::new(), links: LocalVec::new() };
     let del = &*cs_deleted(cs);
-    for i in 0..del.len() {
-        let o = del.get(i);
-        n.rows.0.push(KeyPair { table: o.table, _pad: 0, key: o.key });
+    for o in del.as_slice() {
+        n.rows.push(KeyPair { table: o.table, _pad: 0, key: o.key });
     }
     let nul = &*cs_nullified(cs);
-    for i in 0..nul.len() {
-        let l = nul.get(i);
-        n.links.0.push(NotifLink {
+    for l in nul.as_slice() {
+        n.links.push(NotifLink {
             origin_table: l.origin_table,
             _pad: 0,
             origin_col_key: l.origin_col_key,
@@ -623,7 +620,7 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
 
         let nul = &mut *cs_nullified(cs);
         for i in 0..nul.len() {
-            let l = nul.get(i);
+            let l = nul.as_slice()[i];
             let ot = get_table_unchecked(group, l.origin_table);
             let mut st = State::new();
             tree_try_get((&raw mut st).cast(), ot.add(CLUSTERS), l.origin_key);
@@ -638,9 +635,8 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
         }
         nul.clear();
 
-        let to_delete = OwnedVec(core::mem::replace(&mut *cs_deleted(cs), Vec3::EMPTY));
-        for i in 0..to_delete.0.len() {
-            let o = to_delete.0.get(i);
+        let to_delete = LocalVec(core::mem::replace(&mut *cs_deleted(cs), StdVec::EMPTY));
+        for o in to_delete.iter() {
             let table = if o.table == key(t) { t } else { get_table_unchecked(group, o.table) };
             tree_erase(table.add(CLUSTERS), o.key, cs);
         }
@@ -656,15 +652,13 @@ pub unsafe extern "C-unwind" fn remove_recursive(t: *mut u8, cs: *mut u8) {
 #[export_name = "_ZN5realm5Table13nullify_linksERNS_12CascadeStateE"]
 pub unsafe extern "C-unwind" fn nullify_links(t: *mut u8, cs: *mut u8) {
     let group = get_parent_group(t);
-    let del = &*cs_deleted(cs);
-    let mut p = del.b;
-    while p != (*cs_deleted(cs)).e {
-        let o = *p;
+    let mut i = 0;
+    while let Some(&o) = (*cs_deleted(cs)).as_slice().get(i) {
         let table = if o.table == key(t) { t } else { get_table_unchecked(group, o.table) };
         if rd::<u8>(table, TABLE_TYPE) != TYPE_TOP_LEVEL_ASYMMETRIC {
             tree_nullify_incoming_links(table.add(CLUSTERS), o.key, cs);
         }
-        p = p.add(1);
+        i += 1;
     }
 }
 

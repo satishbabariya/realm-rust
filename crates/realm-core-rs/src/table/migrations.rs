@@ -5,7 +5,7 @@
 //! `Set<T>` (constructed in place, as the oracle inlines `Obj::get_set<T>`)
 //! or on the `Dictionary` that `Obj::get_dictionary` returns.
 
-use super::vec::OwnedVec;
+use crate::libstdcxx::LocalVec;
 use super::*;
 use crate::cluster::cluster_d1;
 use crate::cluster_tree::{iterator_arrow, iterator_inc};
@@ -103,22 +103,22 @@ impl Drop for StackDict {
 }
 
 /// The column keys of `t` (`get_column_keys()`) that `keep` accepts.
-unsafe fn collect(t: *const u8, keep: impl Fn(i64) -> bool) -> OwnedVec<i64> {
-    let mut v = OwnedVec::<i64>::new();
+unsafe fn collect(t: *const u8, keep: impl Fn(i64) -> bool) -> LocalVec<i64> {
+    let mut v = LocalVec::<i64>::new();
     let cref = crate::types::TableRef { table: t as *mut u8, version: allocator_get_instance_version(t as *mut u8) };
     let n = public_column_count(crate::table_ref::const_table_ref_arrow(&cref));
     for i in 0..n {
         let tt = crate::table_ref::const_table_ref_arrow(&cref);
         let col = spec_ndx2colkey(tt, i);
         if keep(col) {
-            v.0.push(col);
+            v.push(col);
         }
     }
     v
 }
 
 /// `for (auto obj : *this) for (auto col : cols) f(obj, col);`
-unsafe fn for_each_obj(t: *const u8, cols: &OwnedVec<i64>, f: impl Fn(*const u8, i64)) {
+unsafe fn for_each_obj(t: *const u8, cols: &[i64], f: impl Fn(*const u8, i64)) {
     let mut it = CtIter([0; ITER_SIZE / 8]);
     super::objects::begin(it.ptr(), t);
     let mut end = CtIter([0; ITER_SIZE / 8]);
@@ -126,8 +126,8 @@ unsafe fn for_each_obj(t: *const u8, cols: &OwnedVec<i64>, f: impl Fn(*const u8,
     while it.key() != end.key() {
         let mut obj = [0u64; L::Obj_SIZE / 8];
         core::ptr::copy_nonoverlapping(iterator_arrow(it.ptr()), obj.as_mut_ptr().cast::<u8>(), L::Obj_SIZE);
-        for i in 0..cols.0.len() {
-            f(obj.as_ptr().cast(), cols.0.get(i));
+        for &col in cols.iter() {
+            f(obj.as_ptr().cast(), col);
         }
         iterator_inc(it.ptr());
     }
@@ -137,7 +137,7 @@ unsafe fn for_each_obj(t: *const u8, cols: &OwnedVec<i64>, f: impl Fn(*const u8,
 #[export_name = "_ZN5realm5Table29migrate_sets_and_dictionariesEv"]
 pub unsafe extern "C-unwind" fn migrate_sets_and_dictionaries(t: *mut u8) {
     let cols = collect(t, |c| col_attrs(c) & ATTR_DICTIONARY != 0 || (col_attrs(c) & ATTR_SET != 0 && col_type(c) == COL_TYPE_MIXED));
-    if cols.0.len() != 0 {
+    if !cols.is_empty() {
         for_each_obj(t, &cols, |obj, col| {
             if col_attrs(col) & ATTR_SET != 0 {
                 with_set(obj, col, &raw const SET_MIXED_VTABLE, set_mixed_migrate);
@@ -158,7 +158,7 @@ pub unsafe extern "C-unwind" fn migrate_set_orderings(t: *mut u8) {
     let cols = collect(t, |c| {
         col_attrs(c) & ATTR_SET != 0 && matches!(col_type(c), COL_TYPE_MIXED | COL_TYPE_STRING | COL_TYPE_BINARY)
     });
-    if cols.0.len() != 0 {
+    if !cols.is_empty() {
         for_each_obj(t, &cols, |obj, col| match col_type(col) {
             COL_TYPE_MIXED => with_set(obj, col, &raw const SET_MIXED_VTABLE, set_mixed_resort),
             COL_TYPE_BINARY => with_set(obj, col, &raw const SET_BINARY_VTABLE, set_binary_resort),

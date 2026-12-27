@@ -4,7 +4,7 @@
 
 use super::columns::{get_table_unchecked, is_tagged, make_tagged, tagged_int, top_get, vslot, CsLink, KeyPair};
 use super::index::{do_add_search_index, remove_search_index, throw_invalid_column_key, FieldValue, MIXED_NULL};
-use super::vec::OwnedVec;
+use crate::libstdcxx::LocalVec;
 use super::*;
 use crate::array_mixed::Mixed;
 use crate::cluster_tree::{tree_clear, tree_erase, tree_get_table_ref, tree_insert, tree_is_valid, tree_nullify_incoming_links, tree_try_get};
@@ -162,8 +162,8 @@ fn cascade(mode: i32, g: *mut u8) -> CascadeState {
     s
 }
 #[inline]
-unsafe fn cs_deleted(cs: &mut CascadeState) -> &mut Vec3<KeyPair> {
-    &mut *(cs.ptr().add(L::CascadeState_m_to_be_deleted) as *mut Vec3<KeyPair>)
+unsafe fn cs_deleted(cs: &mut CascadeState) -> &mut StdVec<KeyPair> {
+    &mut *(cs.ptr().add(L::CascadeState_m_to_be_deleted) as *mut StdVec<KeyPair>)
 }
 
 /// The logger callbacks for `Printable(const T&)`.
@@ -311,11 +311,7 @@ pub unsafe extern "C-unwind" fn has_any_embedded_objects(t: *mut u8) -> bool {
     if rd::<u8>(t, HAS_ANY_EMBEDDED + 1) == 0 {
         wr::<u8>(t, HAS_ANY_EMBEDDED, 0);
         wr::<u8>(t, HAS_ANY_EMBEDDED + 1, 1);
-        let v = *vec::<i64>(t, LEAF_NDX2COLKEY);
-        let mut p = v.b;
-        while p != v.e {
-            let col_key = *p;
-            p = p.add(1);
+        for &col_key in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
             if col_key == COLKEY_NULL || col_type(col_key) == COL_TYPE_BACKLINK {
                 continue;
             }
@@ -373,7 +369,7 @@ pub unsafe extern "C-unwind" fn create_linked_object(ret: *mut Obj, t: *mut u8) 
         crate::replication::create_linked_object(repl, t, key);
     }
     // m_clusters.insert(key, {}): an empty FieldValues temporary.
-    let empty = OwnedVec::<FieldValue>::new();
+    let empty = LocalVec::<FieldValue>::new();
     tree_insert(ret.cast(), t.add(CLUSTERS), key, (&raw const empty.0).cast());
     drop(empty);
     ret
@@ -459,7 +455,7 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(
     ret: *mut Obj,
     t: *mut u8,
     primary_key: *const Mixed,
-    field_values: *mut Vec3<FieldValue>,
+    field_values: *mut StdVec<FieldValue>,
     mode: i32,
     did_create: *mut bool,
 ) -> *mut Obj {
@@ -486,21 +482,17 @@ pub unsafe extern "C-unwind" fn create_object_with_primary_key(
     if !did_create.is_null() {
         *did_create = false;
     }
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(primary_key_col));
+    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
     let key = index_find_first(index, pk);
     if key != NULL_KEY {
         if mode == UPDATE_MODE_NEVER {
             throw_object_already_exists(get_class_name(t), pk);
         }
         *ret = tree_get(t.add(CLUSTERS), key);
-        let fv = &*field_values;
-        let mut p = fv.b;
-        while p != fv.e {
-            let val = &*p;
+        for val in (*field_values).as_slice() {
             if mode == UPDATE_MODE_ALL || !mixed_eq(&obj_get_any(ret, val.col_key), &val.value) {
                 crate::obj::set::set_any(ret, val.col_key, val.value, (val.is_default) as u32);
             }
-            p = p.add(1);
         }
         return ret;
     }
@@ -569,7 +561,7 @@ pub(crate) const UPDATE_MODE_ALL: i32 = 2;
 #[export_name = "_ZNK5realm5Table16find_primary_keyENS_5MixedE"]
 pub unsafe extern "C-unwind" fn find_primary_key(t: *const u8, pk: Mixed) -> i64 {
     let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(primary_key_col));
+    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
     if !index.is_null() {
         return index_find_first(index, &pk);
     }
@@ -620,7 +612,7 @@ pub unsafe extern "C-unwind" fn get_object_id(t: *const u8, key: i64) -> GKey {
 #[export_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
 pub unsafe extern "C-unwind" fn get_object_with_primary_key(ret: *mut Obj, t: *const u8, pk: Mixed) -> *mut Obj {
     let primary_key_col: i64 = rd(t, PRIMARY_KEY_COL);
-    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).get(col_index(primary_key_col));
+    let index = (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice()[col_index(primary_key_col)];
     let k = index_find_first(index, &pk);
     *ret = if k != NULL_KEY { tree_get(t.add(CLUSTERS), k) } else { Obj::null() };
     ret
@@ -765,11 +757,7 @@ pub unsafe extern "C-unwind" fn ensure_graveyard(t: *mut u8) {
     g.release();
     wr(t, TOMBSTONES, tomb);
     crate::cluster_tree::tree_init_from_parent(tomb);
-    let v = *vec::<i64>(t, LEAF_NDX2COLKEY);
-    let mut p = v.b;
-    while p != v.e {
-        let col = *p;
-        p = p.add(1);
+    for &col in (*vec::<i64>(t, LEAF_NDX2COLKEY)).as_slice() {
         if col == COLKEY_NULL {
             continue;
         }
@@ -821,9 +809,9 @@ pub unsafe extern "C-unwind" fn get_or_create_tombstone(ret: *mut Obj, t: *mut u
         }
     }
     // m_tombstones->insert(unres_key, {{pk_col, pk_val}})
-    let mut fv = OwnedVec::<FieldValue>::new();
-    fv.0.reserve(1);
-    fv.0.push(FieldValue::new(pk_col, pk_val, false));
+    let mut fv = LocalVec::<FieldValue>::new();
+    fv.reserve(1);
+    fv.push(FieldValue::new(pk_col, pk_val, false));
     tree_insert(ret.cast(), tomb, unres_key, (&raw const fv.0).cast());
     drop(fv);
     ret
@@ -934,14 +922,13 @@ pub unsafe extern "C-unwind" fn invalidate_object(t: *mut u8, key: i64) -> i64 {
 
 /// `void Table::batch_erase_objects(std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table19batch_erase_objectsERSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn batch_erase_objects(t: *mut u8, keys: *mut Vec3<i64>) {
+pub unsafe extern "C-unwind" fn batch_erase_objects(t: *mut u8, keys: *mut StdVec<i64>) {
     let g = get_parent_group(t);
     let maybe_has_incoming_links = !g.is_null() && table_type(t) != TYPE_TOP_LEVEL_ASYMMETRIC;
     let ks = &mut *keys;
     if has_any_embedded_objects(t) || (!g.is_null() && has_cascade_notification_handler(g)) {
         let mut state = cascade(MODE_STRONG, g);
-        for i in 0..ks.len() {
-            let k = ks.get(i);
+        for &k in ks.as_slice() {
             cs_deleted(&mut state).push(KeyPair { table: super::key(t), _pad: 0, key: k });
         }
         if maybe_has_incoming_links {
@@ -950,8 +937,7 @@ pub unsafe extern "C-unwind" fn batch_erase_objects(t: *mut u8, keys: *mut Vec3<
         super::columns::remove_recursive(t, state.ptr());
     } else {
         let mut state = cascade(MODE_NONE, g);
-        for i in 0..ks.len() {
-            let k = ks.get(i);
+        for &k in ks.as_slice() {
             if maybe_has_incoming_links {
                 tree_nullify_incoming_links(t.add(CLUSTERS), k, state.ptr());
             }
@@ -965,16 +951,16 @@ pub unsafe extern "C-unwind" fn batch_erase_objects(t: *mut u8, keys: *mut Vec3<
 #[export_name = "_ZN5realm5Table16batch_erase_rowsERKNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn batch_erase_rows(t: *mut u8, keys: *const u8) {
     let num_objs: usize = rd(keys, L::BPlusTreeBase_m_size);
-    let mut v = OwnedVec::<i64>::new();
-    v.0.reserve(num_objs);
+    let mut v = LocalVec::<i64>::new();
+    v.reserve(num_objs);
     for i in 0..num_objs {
         let key = bptree_objkey_get(keys.cast_mut(), i);
         if key != NULL_KEY && tree_is_valid(t.add(CLUSTERS), key) {
-            v.0.push(key);
+            v.push(key);
         }
     }
     // std::sort, then erase(unique(...), end())
-    let s: &mut [i64] = if v.0.len() == 0 { &mut [] } else { core::slice::from_raw_parts_mut(v.0.b, v.0.len()) };
+    let s = v.0.as_mut_slice();
     s.sort_unstable();
     let mut w = 0usize;
     for r in 0..s.len() {
@@ -983,7 +969,7 @@ pub unsafe extern "C-unwind" fn batch_erase_rows(t: *mut u8, keys: *const u8) {
             w += 1;
         }
     }
-    v.0.e = v.0.b.add(w);
+    v.0.truncate(w);
     batch_erase_objects(t, &mut v.0);
     drop(v);
 }
@@ -1218,18 +1204,9 @@ const _: () = assert!(core::mem::size_of::<CsLink>() == 40);
 // Global keys, bulk creation, recursive removal
 // ---------------------------------------------------------------------------
 
-crate::cxx::try_catch_type!(realm_rs_table_catch_key_already_used, "_ZTIN5realm14KeyAlreadyUsedE");
-extern "C-unwind" {
-    fn realm_rs_table_catch_key_already_used(f: unsafe extern "C-unwind" fn(*mut u8), data: *mut u8) -> bool;
-}
-/// `try { f(); } catch (const KeyAlreadyUsed&) { return true; }`
-fn try_catch_key_already_used<F: FnOnce()>(f: F) -> bool {
-    unsafe extern "C-unwind" fn trampoline<F: FnOnce()>(data: *mut u8) {
-        let f = (*(data as *mut Option<F>)).take().unwrap();
-        f()
-    }
-    let mut slot = Some(f);
-    unsafe { realm_rs_table_catch_key_already_used(trampoline::<F>, (&raw mut slot).cast()) }
+crate::catch::catchable! {
+    /// `realm::KeyAlreadyUsed`.
+    struct KeyAlreadyUsed: Exception => realm_rs_table_catch_key_already_used, "_ZTIN5realm14KeyAlreadyUsedE"
 }
 
 /// `Obj Table::create_object(GlobalKey, const FieldValues&)`
@@ -1247,7 +1224,7 @@ pub unsafe extern "C-unwind" fn create_object_gk(ret: *mut Obj, t: *mut u8, obje
         let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, GKey) = vslot(repl, VS_REPL_CREATE_OBJECT);
         f(repl, t, object_id);
     }
-    let caught = try_catch_key_already_used(|| {
+    let caught = crate::catch::catch::<KeyAlreadyUsed>(|| {
         tree_insert(ret.cast(), t.add(CLUSTERS), key, values);
         let tomb: *mut u8 = rd(t, TOMBSTONES);
         let unres_key = unresolved(key);
@@ -1259,7 +1236,7 @@ pub unsafe extern "C-unwind" fn create_object_gk(ret: *mut Obj, t: *mut u8, obje
                 tree_erase(tomb, unres_key, state.ptr());
             }
         }
-    });
+    }, |_| ());
     if caught {
         *ret = tree_get(t.add(CLUSTERS), key);
     }
@@ -1294,13 +1271,13 @@ pub unsafe extern "C-unwind" fn get_objkey(t: *const u8, global_key: GKey) -> i6
 
 /// `void Table::create_objects(size_t, std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table14create_objectsEmRSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn create_objects_n(t: *mut u8, mut number: usize, keys: *mut Vec3<i64>) {
+pub unsafe extern "C-unwind" fn create_objects_n(t: *mut u8, mut number: usize, keys: *mut StdVec<i64>) {
     while number != 0 {
         number -= 1;
         let mut obj = Obj::null();
         {
             // create_object(ObjKey{}, FieldValues{}): an empty temporary.
-            let empty = OwnedVec::<FieldValue>::new();
+            let empty = LocalVec::<FieldValue>::new();
             create_object(&mut obj, t, NULL_KEY, (&raw const empty.0).cast());
         }
         (*keys).push(obj.key);
@@ -1309,14 +1286,10 @@ pub unsafe extern "C-unwind" fn create_objects_n(t: *mut u8, mut number: usize, 
 
 /// `void Table::create_objects(const std::vector<ObjKey>&)`
 #[export_name = "_ZN5realm5Table14create_objectsERKSt6vectorINS_6ObjKeyESaIS2_EE"]
-pub unsafe extern "C-unwind" fn create_objects_keys(t: *mut u8, keys: *const Vec3<i64>) {
-    let v = *keys;
-    let mut p = v.b;
-    while p != v.e {
-        let k = *p;
-        p = p.add(1);
+pub unsafe extern "C-unwind" fn create_objects_keys(t: *mut u8, keys: *const StdVec<i64>) {
+    for &k in (*keys).as_slice() {
         let mut obj = Obj::null();
-        let empty = OwnedVec::<FieldValue>::new();
+        let empty = LocalVec::<FieldValue>::new();
         create_object(&mut obj, t, k, (&raw const empty.0).cast());
     }
 }

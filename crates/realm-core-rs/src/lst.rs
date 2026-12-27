@@ -945,19 +945,23 @@ pub(crate) unsafe fn translate_index<E: LstE>(this: *mut u8, ndx: usize) -> usiz
 
 pub(crate) unsafe fn min<E: LstE>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
     let attached = update::<E>(this);
-    agg::min_max::<E>(ret, if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx, false)
+    ret.write(agg::min_max::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx.as_mut(), false));
+    ret
 }
 pub(crate) unsafe fn max<E: LstE>(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
     let attached = update::<E>(this);
-    agg::min_max::<E>(ret, if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx, true)
+    ret.write(agg::min_max::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_ndx.as_mut(), true));
+    ret
 }
 pub(crate) unsafe fn sum<E: LstE>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
     let attached = update::<E>(this);
-    agg::sum::<E>(ret, if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt)
+    ret.write(agg::sum::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt.as_mut()));
+    ret
 }
 pub(crate) unsafe fn avg<E: LstE>(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
     let attached = update::<E>(this);
-    agg::avg::<E>(ret, if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt)
+    ret.write(agg::avg::<E>(if attached { tree(this) } else { core::ptr::null_mut() }, ret_cnt.as_mut()));
+    ret
 }
 
 /// `void Lst<T>::sort(std::vector<size_t>& indices, bool ascending) const`
@@ -965,7 +969,7 @@ pub(crate) unsafe fn sort<E: LstE>(this: *mut u8, indices: *mut u8, ascending: b
     update::<E>(this);
     let t = tree(this);
     let sz = size::<E>(this);
-    agg::do_sort(indices, sz, &mut |a: usize, b: usize| {
+    agg::do_sort(&mut *indices.cast(), sz, |a, b| {
         // `tree->get(i1) < tree->get(i2)`; the right operand is read first.
         let vb = bpt::get::<E>(t, b);
         let va = bpt::get::<E>(t, a);
@@ -984,7 +988,7 @@ pub(crate) unsafe fn distinct<E: LstE>(this: *mut u8, indices: *mut u8, order: c
     let ascending = !order.e || order.v != 0;
     sort::<E>(this, indices, ascending);
     let t = tree(this);
-    agg::distinct_tail(indices, order.e, &mut |a: usize, b: usize| {
+    agg::distinct_tail(&mut *indices.cast(), order.e, |a, b| {
         let vb = bpt::get::<E>(t, b);
         let va = bpt::get::<E>(t, a);
         E::eq(&va, &vb)

@@ -49,6 +49,7 @@ use crate::to_string::{ostream_insert, Ostream};
 pub(crate) use crate::array_string_short::set as array_string_short_set;
 pub(crate) use crate::cluster_tree::{tree_c1 as cluster_tree_c1, tree_d1 as cluster_tree_d1};
 pub(crate) use crate::query::inline::table_check_column as check_column;
+use crate::libstdcxx::StdVec;
 use crate::spec::spec_d1;
 pub(crate) use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
@@ -61,7 +62,6 @@ pub(crate) mod misc;
 pub(crate) mod nullability;
 pub(crate) mod objects;
 pub(crate) mod queries;
-pub(crate) mod vec;
 
 core::arch::global_asm!(include_str!("table/rtti.s"), options(att_syntax));
 
@@ -216,39 +216,21 @@ pub(crate) unsafe fn bump_storage_version(t: *const u8) {
     (*fld::<AtomicU64>(t, L::Allocator_m_storage_versioning_counter)).fetch_add(1, Ordering::AcqRel);
 }
 
-/// A `std::vector<T>` header.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Vec3<T> {
-    pub b: *mut T,
-    pub e: *mut T,
-    pub c: *mut T,
-}
-const _: () = assert!(core::mem::size_of::<Vec3<u8>>() == 24);
-impl<T> Vec3<T> {
-    pub(crate) fn len(&self) -> usize {
-        (self.e as usize - self.b as usize) / core::mem::size_of::<T>()
-    }
-}
 #[inline]
-pub(crate) unsafe fn vec<T>(t: *const u8, off: usize) -> *mut Vec3<T> {
-    fld::<Vec3<T>>(t, off)
+pub(crate) unsafe fn vec<T>(t: *const u8, off: usize) -> *mut StdVec<T> {
+    fld::<StdVec<T>>(t, off)
 }
 
 /// `ColKey Table::leaf_ndx2colkey(ColKey::Idx) const`
 #[inline]
 pub(crate) unsafe fn leaf_ndx2colkey(t: *const u8, idx: usize) -> i64 {
     let v = &*vec::<i64>(t, LEAF_NDX2COLKEY);
-    if idx < v.len() {
-        *v.b.add(idx)
-    } else {
-        COLKEY_NULL
-    }
+    v.as_slice().get(idx).copied().unwrap_or(COLKEY_NULL)
 }
 /// `size_t Table::leaf_ndx2spec_ndx(ColKey::Idx) const`
 #[inline]
 pub(crate) unsafe fn leaf_ndx2spec_ndx(t: *const u8, idx: usize) -> usize {
-    *(*vec::<usize>(t, LEAF_NDX2SPEC_NDX)).b.add(idx)
+    (*vec::<usize>(t, LEAF_NDX2SPEC_NDX)).as_slice()[idx]
 }
 /// `size_t Table::colkey2spec_ndx(ColKey) const`
 #[inline]
@@ -258,7 +240,7 @@ pub(crate) unsafe fn colkey2spec_ndx(t: *const u8, ck: i64) -> usize {
 /// `ColKey Table::spec_ndx2colkey(size_t) const`
 #[inline]
 pub(crate) unsafe fn spec_ndx2colkey(t: *const u8, spec_ndx: usize) -> i64 {
-    let leaf = *(*vec::<u32>(t, SPEC_NDX2LEAF_NDX)).b.add(spec_ndx);
+    let leaf = (*vec::<u32>(t, SPEC_NDX2LEAF_NDX)).as_slice()[spec_ndx];
     leaf_ndx2colkey(t, leaf as usize)
 }
 /// `Spec::get_public_column_count()`
@@ -302,16 +284,8 @@ pub static mut G_DUMMY_REPLICATION: *mut u8 = core::ptr::null_mut();
 /// `{TableKey, uint64_t}`; only the versions are compared.
 #[export_name = "_ZNK5realm13TableVersionseqERKS0_"]
 pub unsafe extern "C" fn table_versions_eq(this: *const u8, other: *const u8) -> bool {
-    let (a, b) = (&*this.cast::<Vec3<[u64; 2]>>(), &*other.cast::<Vec3<[u64; 2]>>());
-    if a.len() != b.len() {
-        return false;
-    }
-    for i in 0..a.len() {
-        if (*a.b.add(i))[1] != (*b.b.add(i))[1] {
-            return false;
-        }
-    }
-    true
+    let (a, b) = (&*this.cast::<StdVec<[u64; 2]>>(), &*other.cast::<StdVec<[u64; 2]>>());
+    a.len() == b.len() && a.as_slice().iter().zip(b.as_slice()).all(|(x, y)| x[1] == y[1])
 }
 
 /// `const char* get_data_type_name(DataType) noexcept`
@@ -452,15 +426,6 @@ pub(crate) unsafe fn virtual_d0(p: *mut u8) {
     f(p)
 }
 
-/// `operator delete(v.begin, capacity bytes)` for a vector's storage.
-#[inline]
-pub(crate) unsafe fn vec_free<T>(v: *mut Vec3<T>) {
-    let b = (*v).b;
-    if !b.is_null() {
-        operator_delete(b.cast(), (*v).c as usize - b as usize);
-    }
-}
-
 /// `Table::~Table()`
 #[export_name = "_ZN5realm5TableD1Ev"]
 pub unsafe extern "C-unwind" fn table_d1(t: *mut u8) {
@@ -478,18 +443,16 @@ pub unsafe extern "C-unwind" fn table_d1(t: *mut u8) {
 /// The member destructors of `~Table()` (also run when the body of
 /// `Table(Allocator&)` unwinds).
 unsafe fn destroy_members(t: *mut u8) {
-    vec_free(vec::<usize>(t, LEAF_NDX2SPEC_NDX));
-    vec_free(vec::<u32>(t, SPEC_NDX2LEAF_NDX));
-    vec_free(vec::<i64>(t, LEAF_NDX2COLKEY));
+    (*vec::<usize>(t, LEAF_NDX2SPEC_NDX)).free();
+    (*vec::<u32>(t, SPEC_NDX2LEAF_NDX)).free();
+    (*vec::<i64>(t, LEAF_NDX2COLKEY)).free();
     let v = vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let mut p = (*v).b;
-    while p != (*v).e {
-        if !(*p).is_null() {
-            virtual_d0(*p);
+    for &index in (*v).as_slice() {
+        if !index.is_null() {
+            virtual_d0(index);
         }
-        p = p.add(1);
     }
-    vec_free(v);
+    (*v).free();
     let tomb: *mut u8 = rd(t, TOMBSTONES);
     if !tomb.is_null() {
         virtual_d0(tomb);

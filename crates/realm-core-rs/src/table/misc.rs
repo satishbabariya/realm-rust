@@ -7,6 +7,7 @@ use super::columns::{is_tagged, make_tagged, tagged_int, top_get, vslot, CLUSTER
 use super::index::{get_column_name, refresh_index_accessors, search_index_type};
 use super::objects::{get_object_with_primary_key, obj_get_any, remove_object, size, tree_get};
 use super::*;
+use crate::libstdcxx::LocalVec;
 use crate::abi::array::{create_static, destroy_deep_ref, StackArray};
 use crate::cluster::leaf::{Kind, LeafBuf};
 use crate::cluster_tree::{tree_init_from_parent, tree_traverse, tree_update_from_parent};
@@ -111,14 +112,12 @@ pub unsafe extern "C" fn fully_detach(t: *mut u8) {
     arr(t, OPPOSITE_COLUMN).detach();
     // m_index_accessors.clear()
     let v = &mut *vec::<*mut u8>(t, INDEX_ACCESSORS);
-    let mut p = v.b;
-    while p != v.e {
-        if !(*p).is_null() {
-            virtual_d0(*p);
+    for &index in v.as_slice() {
+        if !index.is_null() {
+            virtual_d0(index);
         }
-        p = p.add(1);
     }
-    v.e = v.b;
+    v.clear();
 }
 
 /// `Spec::init_from_parent()`
@@ -206,15 +205,11 @@ pub unsafe extern "C" fn update_from_parent(t: *mut u8) {
         spec_init_from_parent(t);
         tree_update_from_parent(t.add(CLUSTERS));
         arr(t, INDEX_REFS).init_from_parent();
-        let v = *vec::<*mut u8>(t, INDEX_ACCESSORS);
-        let mut p = v.b;
-        while p != v.e {
-            let index = *p;
+        for &index in (*vec::<*mut u8>(t, INDEX_ACCESSORS)).as_slice() {
             if !index.is_null() {
                 // SearchIndex::update_from_parent: m_root_array->init_from_parent()
                 ArrayPtr(rd::<*mut u8>(index, L::SearchIndex_m_root_array)).init_from_parent();
             }
-            p = p.add(1);
         }
         arr(t, OPPOSITE_TABLE).init_from_parent();
         arr(t, OPPOSITE_COLUMN).init_from_parent();
@@ -378,9 +373,10 @@ struct EmbedCtx {
     t: *mut u8,
     leaf: *mut u8,
     handle_backlinks: bool,
-    counts: Vec3<u8>,
-    orphans: Vec3<i64>,
-    multiple: Vec3<i64>,
+    // Destroyed from the last declared in the C++ to the first.
+    multiple: LocalVec<i64>,
+    orphans: LocalVec<i64>,
+    counts: LocalVec<u8>,
 }
 const LC_NONE: u8 = 0;
 const LC_ONE: u8 = 1;
@@ -392,7 +388,7 @@ unsafe extern "C-unwind" fn embed_cb(obj: *mut u8, cluster: *const u8) -> i32 {
     let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vslot(cluster, super::index::VS_NODE_SIZE);
     let size = node_size(cluster);
     // incoming_link_count.assign(size, None)
-    c.counts.assign(size, LC_NONE);
+    c.counts.0.assign(size, LC_NONE);
     let first = public_column_count(t);
     let last = spec_column_count(t);
     for spec_ndx in first..last {
@@ -409,11 +405,11 @@ unsafe extern "C-unwind" fn embed_cb(obj: *mut u8, cluster: *const u8) -> i32 {
                 continue;
             }
             if !is_tagged(value) {
-                c.counts.set(i, LC_MULTIPLE);
-            } else if c.counts.get(i) == LC_NONE {
-                c.counts.set(i, LC_ONE);
-            } else if c.counts.get(i) == LC_ONE {
-                c.counts.set(i, LC_MULTIPLE);
+                c.counts[i] = LC_MULTIPLE;
+            } else if c.counts[i] == LC_NONE {
+                c.counts[i] = LC_ONE;
+            } else if c.counts[i] == LC_ONE {
+                c.counts[i] = LC_MULTIPLE;
             }
             let source_col = get_opposite_column(t, col);
             if col_type(source_col) == COL_TYPE_MIXED {
@@ -431,7 +427,7 @@ unsafe extern "C-unwind" fn embed_cb(obj: *mut u8, cluster: *const u8) -> i32 {
         }
     }
     for i in 0..size {
-        let cnt = c.counts.get(i);
+        let cnt = c.counts[i];
         if cnt == LC_NONE {
             if !c.handle_backlinks {
                 let n = super::objects::get_class_name(t);
@@ -475,32 +471,20 @@ pub unsafe extern "C-unwind" fn set_embedded(t: *mut u8, embedded: u32, handle_b
     }
     let mut buf = LeafBuf::new();
     let leaf = buf.construct(Kind::Int, t).p;
-    // Destroyed in reverse order of declaration when the function exits.
-    struct Vecs(*mut EmbedCtx);
-    impl Drop for Vecs {
-        fn drop(&mut self) {
-            unsafe {
-                (*self.0).multiple.free();
-                (*self.0).orphans.free();
-                (*self.0).counts.free();
-            }
-        }
-    }
     let mut ctx = EmbedCtx {
         t,
         leaf,
         handle_backlinks,
-        counts: Vec3::EMPTY,
-        orphans: Vec3::EMPTY,
-        multiple: Vec3::EMPTY,
+        multiple: LocalVec::new(),
+        orphans: LocalVec::new(),
+        counts: LocalVec::new(),
     };
-    let _vecs = Vecs(&mut ctx);
     tree_traverse(t.add(CLUSTERS), (&raw mut ctx).cast(), embed_cb as *const ());
     for i in 0..ctx.orphans.len() {
-        remove_object(t, ctx.orphans.get(i));
+        remove_object(t, ctx.orphans[i]);
     }
     for i in 0..ctx.multiple.len() {
-        let mut obj = tree_get(t.add(CLUSTERS), ctx.multiple.get(i));
+        let mut obj = tree_get(t.add(CLUSTERS), ctx.multiple[i]);
         crate::obj::backlinks::handle_multiple_backlinks_during_schema_migration(&mut obj);
         crate::obj::remove(&mut obj);
     }
@@ -602,12 +586,12 @@ pub unsafe extern "C-unwind" fn link_chain_add(this: *mut u8, ck: i64) -> bool {
     wr::<i64>(e, 0, ck);
     wr::<i64>(e, L::ExtendedColumnKey_m_index + L::PathElement_int_val, -1);
     wr::<i32>(e, L::ExtendedColumnKey_m_index + L::PathElement_m_type, L::PathElement_Type_all);
-    let v = fld::<Vec3<[u64; L::ExtendedColumnKey_SIZE / 8]>>(this, LINK_CHAIN_LINK_COLS);
-    if (*v).e != (*v).c {
-        core::ptr::copy_nonoverlapping(e, (*v).e.cast::<u8>(), L::ExtendedColumnKey_SIZE);
-        (*v).e = (*v).e.add(1);
+    let v = fld::<StdVec<[u64; L::ExtendedColumnKey_SIZE / 8]>>(this, LINK_CHAIN_LINK_COLS);
+    if !(*v).is_full() {
+        core::ptr::copy_nonoverlapping(e, (*v).end.cast::<u8>(), L::ExtendedColumnKey_SIZE);
+        (*v).grow_by_one();
     } else {
-        crate::sort_descriptor::veck_realloc_insert(v.cast(), (*v).e.cast(), e);
+        crate::sort_descriptor::veck_realloc_insert(v.cast(), (*v).end.cast(), e);
     }
     true
 }

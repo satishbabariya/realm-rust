@@ -918,19 +918,23 @@ unsafe fn tree_or_null(this: *mut u8) -> *mut u8 {
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE3minEPm"]
 pub unsafe extern "C-unwind" fn min(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    agg::min_max::<MixE>(ret, tree_or_null(this), ret_ndx, false)
+    ret.write(agg::min_max::<MixE>(tree_or_null(this), ret_ndx.as_mut(), false));
+    ret
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE3maxEPm"]
 pub unsafe extern "C-unwind" fn max(ret: *mut OptM, this: *mut u8, ret_ndx: *mut usize) -> *mut OptM {
-    agg::min_max::<MixE>(ret, tree_or_null(this), ret_ndx, true)
+    ret.write(agg::min_max::<MixE>(tree_or_null(this), ret_ndx.as_mut(), true));
+    ret
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE3sumEPm"]
 pub unsafe extern "C-unwind" fn sum(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    agg::sum::<MixE>(ret, tree_or_null(this), ret_cnt)
+    ret.write(agg::sum::<MixE>(tree_or_null(this), ret_cnt.as_mut()));
+    ret
 }
 #[export_name = "_ZNK5realm3LstINS_5MixedEE3avgEPm"]
 pub unsafe extern "C-unwind" fn avg(ret: *mut OptM, this: *mut u8, ret_cnt: *mut usize) -> *mut OptM {
-    agg::avg::<MixE>(ret, tree_or_null(this), ret_cnt)
+    ret.write(agg::avg::<MixE>(tree_or_null(this), ret_cnt.as_mut()));
+    ret
 }
 
 /// `void Lst<Mixed>::sort(std::vector<size_t>&, bool) const`
@@ -942,11 +946,11 @@ pub unsafe extern "C-unwind" fn sort(this: *mut u8, indices: *mut u8, ascending:
     let t = tree(this);
     let sz = size(this);
     if ascending {
-        agg::do_sort(indices, sz, &mut |i1, i2| {
+        agg::do_sort(&mut *indices.cast(), sz, |i1, i2| {
             MixE::lt(&unresolved_to_null(tree_get(t, i1)), &unresolved_to_null(tree_get(t, i2)))
         });
     } else {
-        agg::do_sort(indices, sz, &mut |i1, i2| {
+        agg::do_sort(&mut *indices.cast(), sz, |i1, i2| {
             MixE::lt(&unresolved_to_null(tree_get(t, i2)), &unresolved_to_null(tree_get(t, i1)))
         });
     }
@@ -958,7 +962,7 @@ pub unsafe extern "C-unwind" fn distinct(this: *mut u8, indices: *mut u8, order:
     wr::<*mut u8>(indices, 8, rd(indices, 0));
     sort(this, indices, (!order.e || order.v != 0) as u32);
     let t = tree(this);
-    agg::distinct_tail(indices, order.e, &mut |i1, i2| {
+    agg::distinct_tail(&mut *indices.cast(), order.e, |i1, i2| {
         MixE::eq(&unresolved_to_null(tree_get(t, i1)), &unresolved_to_null(tree_get(t, i2)))
     });
 }
