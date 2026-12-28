@@ -14,7 +14,6 @@ use crate::abi::array::ArrayPtr;
 use crate::cluster::leaf::{construct_at, Kind};
 use crate::query_engine::strings::{link_map_destroy, LM_SIZE};
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::cluster::cluster_init_leaf;
 use crate::collection::get_collection_size_from_ref;
 use crate::collection_parent::{ostream_path, ostream_path_element};
 use crate::decimal128::{
@@ -270,7 +269,7 @@ pub(crate) unsafe fn emplace_leaf_and_init(leaf: *mut u8, lm: *const u8, cluster
         leaf_reset(leaf);
         construct_at(leaf, Kind::Int, alloc);
         wr::<u8>(leaf, L::ArrayInteger_SIZE, 1);
-        cluster_init_leaf(cluster, col, leaf.add(L::Array_SIZE));
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, leaf.add(L::Array_SIZE));
     }
 }
 

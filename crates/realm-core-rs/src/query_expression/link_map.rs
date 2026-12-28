@@ -21,7 +21,6 @@ use crate::array_backlink::{
     get_backlink as array_backlink_get_backlink,
     get_backlink_count as array_backlink_get_backlink_count,
 };
-use crate::cluster::{cluster_init_leaf, cluster_tree_get};
 use crate::collection::{update_unresolved, virtual2real_vec as virtual2real};
 use crate::dictionary::Dictionary;
 use crate::exceptions::invalid_argument_c1;
@@ -80,18 +79,12 @@ extern "C" {
     static OCP_VTABLE: [*const u8; 0];
     #[link_name = "_ZTIN5realm15InvalidArgumentE"]
     static TI_INVALID_ARGUMENT: u8;
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE"]
-    static BPT_OBJKEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"]
-    static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
 }
 
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
     #[link_name = "_ZNK5realm6LnkLst4sizeEv"]
     fn lnklst_size(this: *const u8) -> usize;
-    #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
-    fn bptree_objkey_d1(this: *mut u8);
     #[link_name = "_ZN5realm15InvalidArgumentD1Ev"]
     fn invalid_argument_d1(this: *mut u8);
     #[link_name = "_ZNK5realm3LstINS_6ObjKeyEE4sizeEv"]
@@ -265,7 +258,7 @@ impl LocalObj {
         // SAFETY: the caller's contract (see `# Safety`).
         unsafe {
             let mut o = LocalObj([0; L::Obj_SIZE]);
-            cluster_tree_get(o.0.as_mut_ptr(), table.add(L::Table_m_clusters), key);
+            o.0.as_mut_ptr().cast::<Obj>().write(Table::from_ptr(table).clusters.get(key));
             o
         }
     }
@@ -516,7 +509,7 @@ pub unsafe extern "C-unwind" fn link_map_set_cluster(lm: *mut u8, cluster: *cons
                 util_terminate(c"Unreachable code".as_ptr().cast(), QUERY_EXPRESSION_HPP.as_ptr(), 0x63e, &mut list)
             }
         };
-        cluster_init_leaf(cluster, lm_col(lm, 0), payload);
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(lm_col(lm, 0), payload);
     }
 }
 
@@ -628,16 +621,6 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
     }
 }
 
-/// `BPlusTree<ObjKey> links(alloc)` on the stack.
-struct KeyTree([u64; crate::cluster_tree::links::BPT_SIZE / 8]);
-struct KeyTreeGuard(*mut u8);
-impl Drop for KeyTreeGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `KeyTreeGuard` is made only over a built `BPlusTree<ObjKey>`.
-        unsafe { bptree_objkey_d1(self.0) }
-    }
-}
-
 /// `void LinkMap::map_links(size_t column, size_t row, LinkMapFunction) const`
 ///
 /// # Safety
@@ -690,35 +673,28 @@ pub unsafe extern "C-unwind" fn link_map_map_links_row(lm: *const u8, column: us
                 if r != 0 {
                     let base = lm_base_table(lm);
                     let alloc = arrow(&base);
-                    let mut kt = KeyTree([0; crate::cluster_tree::links::BPT_SIZE / 8]);
-                    let links = kt.0.as_mut_ptr().cast::<u8>();
-                    crate::cluster_tree::links::construct_bptree(
-                        links,
-                        (&raw const BPT_OBJKEY_VTABLE).cast(),
-                        (&raw const BPT_OBJKEY_LEAF_VTABLE).cast(),
-                        alloc,
-                    );
-                    let _g = KeyTreeGuard(links);
-                    crate::query_engine::bptree_init_from_ref(TreeRef::from_ptr(links), r);
-                    let sz: usize = rd(links, L::BPlusTreeBase_m_size);
-                    let mut start = 0usize;
-                    let mut end = sz;
-                    let pe = lm_key(lm, column);
-                    if pe_type(pe) == PE_NDX {
-                        start = rd(pe, ECK_INDEX);
-                        if start == NPOS {
-                            start = sz.wrapping_sub(1);
-                        } else if start < sz {
-                            end = start + 1;
+                    let attach = |tree: TreeRef<'_>| crate::bplustree::base_init_from_ref(tree, r);
+                    with_tree(alloc, attach, |links: Tree<'_, KeyE>| {
+                        let sz = links.len();
+                        let mut start = 0usize;
+                        let mut end = sz;
+                        let pe = lm_key(lm, column);
+                        if pe_type(pe) == PE_NDX {
+                            start = rd(pe, ECK_INDEX);
+                            if start == NPOS {
+                                start = sz.wrapping_sub(1);
+                            } else if start < sz {
+                                end = start + 1;
+                            }
                         }
-                    }
-                    let mut t = start;
-                    while t < end {
-                        if !link_map_map_links_key(lm, column + 1, Tree::<KeyE>::from_ptr(links).get(t), f) {
-                            break;
+                        let mut t = start;
+                        while t < end {
+                            if !link_map_map_links_key(lm, column + 1, links.get(t), f) {
+                                break;
+                            }
+                            t += 1;
                         }
-                        t += 1;
-                    }
+                    });
                 }
             }
         } else if ty == COL_TYPE_LINK {

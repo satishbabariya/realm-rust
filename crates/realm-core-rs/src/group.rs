@@ -63,7 +63,6 @@ use crate::table_ref::{
     table_ref_deref,
 };
 use crate::alloc_slab::slab_alloc_detach as slab_detach;
-use crate::cluster::cluster_tree_get;
 use crate::cluster_tree::{
     tree_get_table_ref as cluster_tree_get_table_ref, tree_try_get as cluster_tree_try_get,
 };
@@ -1947,7 +1946,7 @@ unsafe fn tree_for(t: *mut u8, key: i64) -> *mut u8 {
 pub unsafe extern "C-unwind" fn get_object(ret: *mut u8, this: *mut u8, link: ObjLink) -> *mut u8 {
     let target = get_table_by_key(this, link.table);
     let ct = tree_for(table_ref_arrow(&target), link.key);
-    cluster_tree_get(ret, ct, link.key);
+    ret.cast::<crate::obj::Obj>().write(crate::cluster_tree::handle::ClusterTree::from_ptr(ct).get(link.key));
     ret
 }
 

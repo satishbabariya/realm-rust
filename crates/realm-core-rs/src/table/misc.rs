@@ -11,9 +11,9 @@ use super::index::{refresh_index_accessors, search_index_type};
 use super::objects::{get_class_name, get_object_with_primary_key, remove_object};
 use super::*;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
-use crate::cluster::create_empty_cluster;
+use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster::leaf::{Kind, LeafBuf};
-use crate::cluster_tree::handle::{Cluster, Step};
+use crate::cluster_tree::handle::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
 use crate::path_element::PathElement;
@@ -272,7 +272,7 @@ enum LinkCount {
 }
 
 /// Counts the links to the objects of a cluster in `counts`. `leaf` is an unattached `ArrayInteger`.
-fn count_incoming_links(t: &Table, cluster: Cluster, leaf: &ArrayCell, counts: &mut [LinkCount]) {
+fn count_incoming_links(t: &Table, cluster: &Cluster, leaf: &ArrayCell, counts: &mut [LinkCount]) {
     for col_key in t.backlink_columns() {
         // SAFETY: the `ArrayPayload` of the leaf follows its `Array`. An array of backlinks has
         // refs and tagged integers.

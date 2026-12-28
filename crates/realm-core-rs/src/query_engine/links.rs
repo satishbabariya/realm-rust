@@ -9,7 +9,6 @@
 use crate::bplustree::TreeRef;
 use crate::table::Table;
 use super::*;
-use crate::cluster_tree::links::{construct_bptree, BPT_SIZE, LEAF_CACHE};
 use crate::bpt::{with_tree, Tree};
 use crate::collection_parent::elem::MixE;
 use crate::lst::key::KeyE;
@@ -24,17 +23,6 @@ const LT_LIST_ENGAGED: usize = 0x100;
 const _: () = assert!(LT_TARGET_KEYS == 112 && LT_LIST == 136 && LT_LINKLIST == 264 && L::LinksToNodeBase_SIZE == 400);
 const _: () = assert!(LT_LIST + PAYLOAD_ARRAY + L::Array_SIZE == LT_LIST_ENGAGED);
 const _: () = assert!(L::Table_m_key == 0x398 && L::BPlusTreeMixed_SIZE % 8 == 0);
-
-extern "C-unwind" {
-    #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
-    fn bptree_objkey_d1(this: *mut u8);
-}
-extern "C" {
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE"]
-    static BPT_OBJKEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"]
-    static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
-}
 
 /// # Safety
 ///
@@ -130,30 +118,29 @@ unsafe fn with_values<R>(alloc: *const u8, top: ArrayPtr, f: impl FnOnce(Tree<'_
     }
 }
 
-/// `BPlusTree<ObjKey> links(alloc)` on the stack.
-struct KeyTree([u64; BPT_SIZE / 8]);
-impl KeyTree {
-    /// # Safety
-    ///
-    /// `alloc` points to a live `Allocator`; the buffer must not move while the
-    /// tree is live.
-    unsafe fn construct(&mut self, alloc: *const u8) -> *mut u8 {
-        // SAFETY: the caller's contract (see `# Safety`).
-        unsafe {
-            let p = self.0.as_mut_ptr().cast::<u8>();
-            construct_bptree(p, (&raw const BPT_OBJKEY_VTABLE).cast(), (&raw const BPT_OBJKEY_LEAF_VTABLE).cast(), alloc);
-            p
-        }
+/// The first row from `start` to `end` with a list or set of links that `matches`, or [`NPOS`].
+///
+/// # Safety
+///
+/// `this` points to a live `LinksToNode` for a column of lists or sets, whose cluster is set and
+/// has these rows.
+unsafe fn find_list(this: *mut u8, start: usize, end: usize, matches: impl Fn(Tree<'_, KeyE>) -> bool) -> usize {
+    // SAFETY: the caller's contract. The tree is used only after it is attached to a list.
+    unsafe {
+        with_tree(table_alloc(table_ptr(this)), |_| (), |links| {
+            for i in start..end {
+                let r = links_to_node_base_get_ref(this, i);
+                if r != 0 {
+                    bptree_init_from_ref(TreeRef::from_ptr(links.as_ptr()), r);
+                    if matches(links) {
+                        return i;
+                    }
+                }
+            }
+            NPOS
+        })
     }
 }
-struct KeyTreeGuard(*mut u8);
-impl Drop for KeyTreeGuard {
-    fn drop(&mut self) {
-        // SAFETY: a `KeyTreeGuard` is made only over a built `BPlusTree<ObjKey>`.
-        unsafe { bptree_objkey_d1(self.0) }
-    }
-}
-const _: () = assert!(BPT_SIZE % 8 == 0 && LEAF_CACHE == 64);
 
 /// `size_t LinksToNode<Equal>::find_first_local(size_t start, size_t end)`
 ///
@@ -196,21 +183,9 @@ pub unsafe extern "C-unwind" fn links_to_node_equal_find_first_local(this: *mut 
                 if target_key(this, 0) == NULL_KEY && nkeys == 1 && start != end {
                     return NPOS;
                 }
-                let mut kt = KeyTree([0; BPT_SIZE / 8]);
-                let links = kt.construct(alloc);
-                let _g = KeyTreeGuard(links);
-                for i in start..end {
-                    let r = links_to_node_base_get_ref(this, i);
-                    if r != 0 {
-                        bptree_init_from_ref(TreeRef::from_ptr(links), r);
-                        for k in 0..nkeys {
-                            let key = target_key(this, k);
-                            if key != NULL_KEY && Tree::<KeyE>::from_ptr(links).find_first(key).is_some() {
-                                return i;
-                            }
-                        }
-                    }
-                }
+                return find_list(this, start, end, |links| {
+                    (0..nkeys).map(|k| target_key(this, k)).any(|key| key != NULL_KEY && links.find_first(key).is_some())
+                });
             }
         } else if list_engaged(this) {
             for k in 0..nkeys {
@@ -256,21 +231,7 @@ pub unsafe extern "C-unwind" fn links_to_node_not_equal_find_first_local(this: *
                     }
                 }
             } else {
-                let mut kt = KeyTree([0; BPT_SIZE / 8]);
-                let links = kt.construct(alloc);
-                let _g = KeyTreeGuard(links);
-                for i in start..end {
-                    let r = links_to_node_base_get_ref(this, i);
-                    if r != 0 {
-                        bptree_init_from_ref(TreeRef::from_ptr(links), r);
-                        let sz = rd::<usize>(links, L::BPlusTreeBase_m_size);
-                        for j in 0..sz {
-                            if Tree::<KeyE>::from_ptr(links).get(j) != key {
-                                return i;
-                            }
-                        }
-                    }
-                }
+                return find_list(this, start, end, |links| (0..links.len()).any(|j| links.get(j) != key));
             }
         } else if list_engaged(this) {
             for i in start..end {

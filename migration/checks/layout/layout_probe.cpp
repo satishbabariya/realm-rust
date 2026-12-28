@@ -620,6 +620,9 @@ int main()
         std::printf("pub const Cluster_ARRAYPARENT_BASE: usize = %zu;\n",
                     size_t(reinterpret_cast<const char*>(cp) - cbuf));
     }
+    SZ(ClusterNode);
+    SZ(Cluster);
+    OFF(ClusterNode, m_tree_top);
     OFF(ClusterNode, m_keys);
     OFF(ClusterNode, m_offset);
     SZ(ClusterNodeState);

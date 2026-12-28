@@ -516,6 +516,9 @@ impl State {
     pub(crate) fn mem(&self) -> MemRef {
         MemRef { addr: self.mem_addr, r#ref: self.mem_ref }
     }
+    pub(crate) fn set_mem(&mut self, mem: MemRef) {
+        (self.mem_addr, self.mem_ref) = (mem.addr, mem.r#ref);
+    }
 }
 
 /// `CascadeState`: the objects to remove and the links to nullify in a cascade.

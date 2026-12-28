@@ -5,8 +5,11 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::mem::MaybeUninit;
+use core::slice;
 
-use super::*;
+use super::leaf::{Kind, LeafBuf};
+use super::{leaf_kind, Cluster, FIRST_COLUMN};
+use crate::abi::array::LocalArray;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cxx::with_string;
 use crate::libstdcxx::StdString;
@@ -16,7 +19,8 @@ use crate::object_id::ObjectIdV;
 use crate::query::arrays::decimal_get;
 use crate::serializer::timestamp_text;
 use crate::to_string::{printable_print, OStream};
-use crate::types::{BinaryData, Timestamp};
+use crate::table::{col_attrs, col_index, col_type, ATTR_LIST, COL_TYPE_INT};
+use crate::types::{BinaryData, Mixed, Timestamp};
 
 /// `out << value`
 ///
@@ -57,24 +61,21 @@ fn write_binary(out: &mut OStream, value: BinaryData) {
     }
 }
 
-/// # Safety
-/// `this` must be an attached `Cluster` that does not change during the call, and `lead` a string.
 #[export_name = "_ZNK5realm7Cluster12dump_objectsElNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn cluster_dump_objects(this: *const u8, key_offset: i64, lead: &StdString) {
+pub extern "C-unwind" fn cluster_dump_objects(this: &Cluster, key_offset: i64, lead: &StdString) {
     let lead = lead.as_bytes();
-    // SAFETY: same contract.
-    let (len, has_keys) = unsafe { (cluster_node_size(this), keys_attached(this)) };
+    let len = this.len();
     OStream::with_cout(|out| {
         out.write(lead).write(b"leaf - size: ").ulong(len as u64).endl();
-        if !has_keys {
+        if this.keys().is_none() {
             out.write(lead).write(b"compact form").endl();
         }
         for row in 0..len {
-            // SAFETY: same contract. The cluster has this row and the columns of its table.
-            unsafe {
-                let key = (keys_get(this, row) as i64).wrapping_add(key_offset);
-                out.write(lead).write(b"key: ").hex(key);
-                for_each_column(owning_table(this), |col| dump_column(this, out, col, row));
+            let key = (this.key_value(row) as i64).wrapping_add(key_offset);
+            out.write(lead).write(b"key: ").hex(key);
+            for col in this.table().all_columns() {
+                // SAFETY: the cluster has this row and the columns of its table.
+                unsafe { dump_column(this, out, col, row) };
             }
             out.endl();
         }
@@ -85,39 +86,23 @@ pub unsafe extern "C-unwind" fn cluster_dump_objects(this: *const u8, key_offset
 ///
 /// # Safety
 /// `this` must be a cluster as described above, which has this row and this column.
-unsafe fn dump_column(this: *const u8, out: &mut OStream, col: i64, row: usize) {
+unsafe fn dump_column(this: &Cluster, out: &mut OStream, col: i64, row: usize) {
     // SAFETY: same contract. Each leaf has the class for its column, and lives as long as its buffer.
     unsafe {
-        let alloc = alloc_of(this);
-        let r#ref = arr(this).get(col_idx(col) + S_FIRST_COL_INDEX) as usize;
-        let is_nullable = col_attrs(col) & ATTR_NULLABLE != 0;
-        let is_list = col_attrs(col) & ATTR_LIST != 0;
-        let kind = match col_type(col) {
-            _ if is_list => Kind::Ref,
-            CT_INT if is_nullable => Kind::IntNull,
-            CT_INT => Kind::Int,
-            CT_BOOL => Kind::BoolNull,
-            CT_FLOAT => Kind::Float,
-            CT_DOUBLE => Kind::Double,
-            CT_STRING => Kind::String,
-            CT_BINARY => Kind::Binary,
-            CT_MIXED => Kind::Mixed,
-            CT_TIMESTAMP => Kind::Timestamp,
-            CT_DECIMAL => Kind::Decimal,
-            CT_OBJECTID => Kind::ObjectIdNull,
-            CT_UUID => Kind::UuidNull,
-            CT_LINK => Kind::Key,
-            CT_BACKLINK => return,
-            _ => {
+        let alloc = this.array.allocator();
+        let r#ref = this.array.get_ref(col_index(col) + FIRST_COLUMN);
+        let kind = if col_attrs(col) & ATTR_LIST != 0 { Some(Kind::Ref) } else { leaf_kind(col) };
+        let kind = match kind {
+            Some(Kind::Backlink) => return,
+            Some(Kind::TypedLink) | None => {
                 out.write(b", Error");
                 return;
             }
+            Some(kind) => kind,
         };
         let mut buffer = LeafBuf::new();
         let leaf = buffer.construct(kind, alloc);
-        if matches!(kind, Kind::String) {
-            leaf.set_spec(tree_top(this), col_idx(col) as u32);
-        }
+        leaf.set_spec(this.tree().as_ptr(), col_index(col) as u32);
         leaf.init_from_ref(r#ref);
         // Throws
         match kind {
@@ -147,7 +132,7 @@ unsafe fn dump_column(this: *const u8, out: &mut OStream, col: i64, row: usize) 
             }),
             Kind::String => {
                 let value = crate::array_string::get(leaf.as_ptr(), row);
-                out.write(b", ").string_data((!value.is_null()).then(|| value.bytes()));
+                out.write(b", ").string_data((!value.is_null()).then(|| slice::from_raw_parts(value.data, value.size)));
             }
             Kind::Binary => write_binary(out.write(b", "), crate::array_binary::get(leaf.as_ptr(), row)),
             Kind::Mixed => {
@@ -202,11 +187,10 @@ unsafe fn dump_list(alloc: *const u8, out: &mut OStream, col: i64, r#ref: usize)
     // SAFETY: same contract.
     unsafe {
         // Throws
-        if col_type(col) == CT_INT {
-            let mut array = crate::abi::array::stack_array(alloc);
-            let array = array.ptr();
-            array.init_from_ref(r#ref);
-            for ndx in 0..array.size() {
+        if col_type(col) == COL_TYPE_INT {
+            let array = LocalArray::new(alloc);
+            array.as_ptr().init_from_ref(r#ref);
+            for ndx in 0..array.len() {
                 out.long(array.get(ndx)).write(b", ");
             }
         } else {

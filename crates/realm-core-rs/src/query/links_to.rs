@@ -110,7 +110,7 @@ pub unsafe extern "C-unwind" fn links_to_node_base_cluster_changed(this: *mut u8
         this.add(LT_LIST)
     };
     wr(this, LT_LEAF, leaf);
-    cluster_init_leaf(cluster_of(this), cond_col(this), leaf);
+    crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf);
 }
 
 /// ```text

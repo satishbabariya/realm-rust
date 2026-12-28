@@ -154,7 +154,7 @@ pub(crate) unsafe fn base_cluster_changed(this: *mut u8) {
         }
         crate::array_mixed::ctor_complete(leaf(this), table_alloc(table_ptr(this)));
         wr::<u8>(this, MB_LEAF_ENGAGED, 1);
-        cluster_init_leaf(cluster_of(this), cond_col(this), leaf(this));
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf(this));
     }
 }
 

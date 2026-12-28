@@ -79,7 +79,7 @@ pub extern "C-unwind" fn populate_search_index(t: &Table, col_key: i64) {
     };
     let insert_clusters = |leaf: &Leaf| {
         t.clusters.traverse(|cluster| {
-            let (keys, offset, len) = (cluster.keys(), cluster.offset(), cluster.len());
+            let (keys, offset, len) = (cluster.key_array(), cluster.offset(), cluster.len());
             // SAFETY: the leaf is of the type of the column. It has the values of the cluster, or
             // for lists the refs, in an `ArrayInteger`.
             unsafe {

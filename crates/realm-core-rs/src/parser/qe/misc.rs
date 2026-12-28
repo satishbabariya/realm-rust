@@ -223,7 +223,7 @@ pub(crate) unsafe fn blc_evaluate(this: *mut u8, index: *mut u8, dest: *mut u8) 
             let base = lm_base_table(lm);
             let t = arrow(&base);
             let cluster: *const u8 = rd(this, BLC_CLUSTER);
-            let key = crate::cluster::get_real_key(cluster, idx_row(index));
+            let key = crate::cluster::Cluster::from_ptr(cluster).key(idx_row(index));
             let o = LocalObj::get(t, key);
             (*o.ptr().cast::<Obj>()).backlink_count()
         };

@@ -35,7 +35,6 @@ use crate::query_expression::{
 };
 use crate::query_engine::strings::{ECK_INDEX, ECK_SIZE};
 use super::sub::LocalVb;
-use crate::cluster::cluster_init_leaf;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 
 // ---------------------------------------------------------------------------
@@ -1058,7 +1057,7 @@ pub(crate) unsafe fn sqs_set_cluster<C: SqsCol>(this: *mut u8, cluster: *const u
             opt_reset::<C::Leaf>(this);
             C::Leaf::construct(this.add(OP_LEAF), alloc);
             wr::<u8>(this, OP_LEAF + C::Leaf::SIZE, 1);
-            cluster_init_leaf(cluster, col(this), this.add(OP_LEAF + C::Leaf::PAYLOAD));
+            crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), this.add(OP_LEAF + C::Leaf::PAYLOAD));
         }
     }
 }
@@ -1196,7 +1195,7 @@ pub(crate) unsafe fn col_set_cluster<C: VarCol>(this: *mut u8, cluster: *const u
             wr::<u32>(this, OP_LEAF + C::A::SIZE, 1);
             C::A::PAYLOAD
         };
-        cluster_init_leaf(cluster, col(this), this.add(OP_LEAF + payload));
+        crate::cluster::Cluster::from_ptr(cluster).init_leaf(col(this), this.add(OP_LEAF + payload));
     }
 }
 

@@ -34,19 +34,18 @@ use crate::cxx::{operator_new, CxxObj, PendingException};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, TableRefRepr};
 use crate::table_view::{
-    grow_len, throw_length_error, try_get_obj, vbegin, vcap, vend, versions_emplace, vfree, vset, ClusterState,
+    grow_len, throw_length_error, try_get_obj, vbegin, vcap, vend, versions_emplace, vfree, vset,
 };
 use crate::to_string::{
     destroy_stringstream, ostream_insert_ulong, stringstream_ctor, stringstream_str, STRINGSTREAM_WORDS,
 };
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::cluster::cluster_node_get;
 use crate::collection_parent::ostream_path_element as ostream_insert_path_element;
 use crate::dictionary::Dictionary;
 use crate::exceptions::{
     invalid_argument_c1 as invalid_argument_ctor, logic_error_c2, out_of_bounds_c1 as out_of_bounds_ctor,
 };
-use crate::obj::{ctor_c1 as obj_ctor_raw, get_any as obj_get_any_raw, get_t_key, is_valid, Obj};
+use crate::obj::{get_any as obj_get_any_raw, get_t_key, is_valid, Obj};
 use crate::serializer::get_column_name as state_get_column_name_raw;
 use crate::terminate::{terminate as util_terminate, terminate_with_info};
 use crate::to_string::format as util_format;
@@ -142,13 +141,6 @@ unsafe fn obj_get_any(ret: *mut MixedV, obj: *const u8, col: i64) {
     unsafe { obj_get_any_raw(ret.cast(), obj.cast::<Obj>(), col) };
 }
 /// # Safety
-/// `this` is uninitialised storage for an `Obj`; the rest is a live cluster
-/// row of table `t` at version `ver`.
-unsafe fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, key: i64, row: usize) {
-    // SAFETY: caller contract.
-    unsafe { obj_ctor_raw(this.cast::<Obj>(), t, ver, addr, r as usize, key, row) }
-}
-/// # Safety
 /// Both point to valid `Mixed` values.
 unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
     // SAFETY: caller contract; `MixedV` is a `Mixed` (asserted above).
@@ -159,12 +151,6 @@ unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
 unsafe fn table_get_link_target(t: *const u8, col: i64) -> TableRefRepr {
     // SAFETY: caller contract; `get_link_target` only reads the table.
     unsafe { crate::table::columns::get_link_target(Table::from_ptr(t.cast_mut()), col) }
-}
-/// # Safety
-/// `tree` is a valid `ClusterTree`.
-unsafe fn cluster_tree_get_table_ref(tree: *const u8) -> TableRefRepr {
-    // SAFETY: caller contract.
-    unsafe { crate::cluster_tree::tree_get_table_ref(tree) }
 }
 /// # Safety
 /// `g` is a valid `Group`; `key` names one of its tables.
@@ -335,12 +321,7 @@ fn colkey_is_dictionary(c: i64) -> bool {
 unsafe fn table_get_object(ret: *mut u8, t: *const u8, key: i64) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
-        let tree = t.add(L::Table_m_clusters);
-        let root = *(tree.add(L::ClusterTree_m_root) as *const *const u8);
-        let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-        cluster_node_get(root, key, (&raw mut st).cast());
-        let tr = cluster_tree_get_table_ref(tree);
-        obj_ctor(ret, tr.table, tr.version, st.mem_addr, st.mem_ref, key, st.index);
+        ret.cast::<Obj>().write(Table::from_ptr(t).clusters.get(key));
     }
 }
 

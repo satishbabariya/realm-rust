@@ -4,22 +4,21 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::Cell;
-use core::marker::PhantomData;
 use core::mem::{offset_of, MaybeUninit};
-use core::ptr::null_mut;
 
 use super::{
-    iterator_arrow, iterator_c1, iterator_inc, tree_c1, tree_clear, tree_enumerate_string_column, tree_erase, tree_get_table_ref, tree_init_from_parent, tree_insert, tree_is_valid,
+    iterator_arrow, iterator_c1, iterator_inc, tree_c1, tree_clear, tree_enumerate_string_column, tree_erase, tree_init_from_parent, tree_insert, tree_is_valid,
     tree_nullify_incoming_links, tree_traverse, tree_try_get, tree_update, tree_update_from_parent,
 };
 use crate::abi::array::{vtable_fn, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::cluster::{cluster_init_leaf, cluster_node_size, cluster_tree_get, get_real_key};
+use crate::cluster::{cluster_tree_get, Cluster, ClusterNode};
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::StdVec;
 use crate::obj::{CascadeState, Obj, State};
 use crate::table::Table;
+use crate::types::TableRef;
 
 /// A C++ `ClusterTree`: the objects of a table, or its tombstones.
 ///
@@ -111,6 +110,24 @@ impl ClusterTree {
         (&raw const *self).cast_mut().cast()
     }
 
+    /// # Safety
+    /// `this` must be a tree that keeps the promises of [`ClusterTree`] during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
+
+    /// `get_owning_table()`
+    pub(crate) fn owner(&self) -> Option<&Table> {
+        // SAFETY: the table is null or alive.
+        unsafe { self.owner.get().as_ref() }
+    }
+
+    /// `get_table_ref()`
+    pub(crate) fn table_ref(&self) -> TableRef {
+        self.owner().expect("the tree is that of a table").own_ref()
+    }
+
     /// The number of objects.
     pub(crate) fn len(&self) -> usize {
         self.size.get()
@@ -124,10 +141,7 @@ impl ClusterTree {
 
     /// `get(ObjKey)`. Throws if there is no such object.
     pub(crate) fn get(&self, key: i64) -> Obj {
-        let mut obj = Obj::null();
-        // SAFETY: the tree is valid.
-        unsafe { cluster_tree_get((&raw mut obj).cast(), self.as_ptr(), key) }; // Throws
-        obj
+        cluster_tree_get(self, key) // Throws
     }
 
     /// `try_get(ObjKey)`: where the object is.
@@ -142,7 +156,7 @@ impl ClusterTree {
     pub(crate) fn find(&self, key: i64) -> Option<Obj> {
         let state = self.state(key)?;
         // SAFETY: the tree is valid, and this is the place of the object.
-        Some(unsafe { Obj::new(tree_get_table_ref(self.as_ptr()), state.mem(), key, state.index) })
+        Some(unsafe { Obj::new(self.table_ref(), state.mem(), key, state.index) })
     }
 
     /// The root, which is a live `ClusterNode`.
@@ -150,6 +164,11 @@ impl ClusterTree {
         let root = self.root.get();
         assert!(!root.is_null());
         root
+    }
+
+    pub(crate) fn root_node(&self) -> &ClusterNode {
+        // SAFETY: the root is a live node of this tree.
+        unsafe { ClusterNode::from_ptr(self.root()) }
     }
 
     /// `get_fields_accessor(fallback, mem)`: the array of the cluster at `mem`. That is the root if it
@@ -285,24 +304,24 @@ impl ClusterTree {
     }
 
     /// `traverse(func)`: calls `visit` for each cluster, until it says to stop.
-    pub(crate) fn traverse<F: FnMut(Cluster) -> Step>(&self, mut visit: F) {
+    pub(crate) fn traverse<F: FnMut(&Cluster) -> Step>(&self, mut visit: F) {
         /// # Safety
         /// `visit` must be the argument below, and `cluster` a live cluster.
-        unsafe extern "C-unwind" fn call<F: FnMut(Cluster) -> Step>(visit: *mut u8, cluster: *const u8) -> i32 {
+        unsafe extern "C-unwind" fn call<F: FnMut(&Cluster) -> Step>(visit: *mut u8, cluster: *const u8) -> i32 {
             // SAFETY: same contract. The traversal makes one call at a time.
-            unsafe { (*visit.cast::<F>())(Cluster(cluster.cast_mut(), PhantomData)) as i32 } // Throws
+            unsafe { (*visit.cast::<F>())(Cluster::from_ptr(cluster)) as i32 } // Throws
         }
         // SAFETY: the tree is valid, and `call` takes this type.
         unsafe { tree_traverse(self.as_ptr(), (&raw mut visit).cast(), call::<F> as *const ()) }; // Throws
     }
 
     /// `update(func)`: calls `visit` for each cluster, which it can change.
-    pub(crate) fn update<F: FnMut(Cluster)>(&self, mut visit: F) {
+    pub(crate) fn update<F: FnMut(&Cluster)>(&self, mut visit: F) {
         /// # Safety
         /// `visit` must be the argument below, and `cluster` a live cluster.
-        unsafe extern "C-unwind" fn call<F: FnMut(Cluster)>(visit: *mut u8, cluster: *mut u8) {
+        unsafe extern "C-unwind" fn call<F: FnMut(&Cluster)>(visit: *mut u8, cluster: *mut u8) {
             // SAFETY: same contract. The traversal makes one call at a time.
-            unsafe { (*visit.cast::<F>())(Cluster(cluster, PhantomData)) } // Throws
+            unsafe { (*visit.cast::<F>())(Cluster::from_ptr(cluster)) } // Throws
         }
         // SAFETY: the tree is valid, and `call` takes this type.
         unsafe { tree_update(self.as_ptr(), (&raw mut visit).cast(), call::<F> as *const ()) }; // Throws
@@ -356,53 +375,5 @@ impl ClusterTree {
                 iterator_inc(it); // Throws
             }
         }
-    }
-}
-
-/// A `Cluster` that a traversal is at.
-#[derive(Clone, Copy)]
-pub(crate) struct Cluster<'a>(*mut u8, PhantomData<&'a ClusterTree>);
-
-impl Cluster<'_> {
-    /// `node_size()`: the number of objects.
-    pub(crate) fn len(self) -> usize {
-        // SAFETY: the cluster is live.
-        unsafe { cluster_node_size(self.0) }
-    }
-
-    /// `get_real_key(ndx)`
-    pub(crate) fn key(self, ndx: usize) -> i64 {
-        assert!(ndx < self.len());
-        // SAFETY: the cluster is live and has this object.
-        unsafe { get_real_key(self.0, ndx) }
-    }
-
-    /// `m_keys.is_attached() ? &m_keys : nullptr`, an `ArrayUnsigned`.
-    pub(crate) fn keys(self) -> *const u8 {
-        // SAFETY: the cluster is live, and has the array at this offset.
-        unsafe {
-            let keys = self.0.add(L::ClusterNode_m_keys);
-            if (*keys.cast::<crate::abi::array::Array>()).is_attached() {
-                keys
-            } else {
-                null_mut()
-            }
-        }
-    }
-
-    /// `get_offset()`: what is added to the elements of [`Self::keys`].
-    pub(crate) fn offset(self) -> u64 {
-        // SAFETY: the cluster is live.
-        unsafe { crate::cluster::cluster_offset(self.0) }
-    }
-
-    /// `init_leaf(ColKey, ArrayPayload*)`: attaches `leaf` to the array of a column.
-    ///
-    /// # Safety
-    /// `leaf` must be a constructed `ArrayPayload` of the type of the column. It is not used after
-    /// the cluster changes in another way.
-    pub(crate) unsafe fn init_leaf(self, col_key: i64, leaf: *mut u8) {
-        // SAFETY: same contract. The cluster is live.
-        unsafe { cluster_init_leaf(self.0, col_key, leaf) } // Throws
     }
 }

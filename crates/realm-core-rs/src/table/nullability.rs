@@ -13,7 +13,7 @@ use super::*;
 use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
-use crate::cluster_tree::handle::Cluster;
+use crate::cluster::Cluster;
 use crate::bpt::Bpt;
 use crate::collection_parent::elem::{self as el};
 use crate::throw::{throw_format, Class};
@@ -134,7 +134,7 @@ unsafe fn change_nullability(
     throw_on_null: bool,
 ) {
     let from_nullable = col_attrs(key_from) & ATTR_NULLABLE != 0;
-    let copy = |cluster: Cluster, from: &Leaf, to: &Leaf| {
+    let copy = |cluster: &Cluster, from: &Leaf, to: &Leaf| {
         // SAFETY: same contract. Both arrays have an element for each object.
         unsafe {
             cluster.init_leaf(key_from, from.payload); // Throws
@@ -217,7 +217,7 @@ unsafe fn change_nullability_list<From: Valid, To: Bpt>(
         To::default_value(false)
     };
     // The arrays have the refs of the lists.
-    let copy = |cluster: Cluster, from: &Leaf, to: &Leaf| {
+    let copy = |cluster: &Cluster, from: &Leaf, to: &Leaf| {
         // SAFETY: same contract.
         unsafe {
             cluster.init_leaf(key_from, from.payload); // Throws

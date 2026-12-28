@@ -346,11 +346,7 @@ pub extern "C-unwind" fn create_object_with_primary_key(
         repl.create_object_with_primary_key(t, key, *primary_key); // Throws
     }
     *did_create = true;
-    // SAFETY: the vector is a `FieldValues`.
-    unsafe {
-        let field_values = (&raw mut *field_values).cast();
-        crate::cluster::field_values_insert(field_values, primary_key_col, *primary_key, 0) // Throws
-    };
+    crate::cluster::field_values_insert(field_values, primary_key_col, *primary_key, 0); // Throws
     let mut obj = t.clusters.insert(key, field_values); // Throws
 
     if let Some(tombstone_key) = tombstone_key {

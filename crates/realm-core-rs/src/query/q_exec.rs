@@ -12,7 +12,6 @@ use super::inline::{rd, table_view_from_query, vslot, wr, TvRet};
 use super::q::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::cluster::{cluster_init_leaf, cluster_node_size, get_real_key};
 use crate::cluster_tree::tree_traverse;
 use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, would_log, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
@@ -365,9 +364,9 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
             let t = table_ptr(q);
             agg::with_leaf(Table::from_ptr(t), kind, |payload| {
                 traverse_clusters(t, |cluster| {
-                    let e = cluster_node_size(cluster);
+                    let e = crate::cluster::Cluster::from_ptr(cluster).len();
                     set_cluster(pn, cluster);
-                    cluster_init_leaf(cluster, col, payload);
+                    crate::cluster::Cluster::from_ptr(cluster).init_leaf(col, payload);
                     st_set_cluster(st, cluster);
                     aggregate_internal(q, pn, st, 0, e, payload);
                     false
@@ -499,11 +498,11 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
             let node = root_node(q);
             let mut key = NULL_KEY;
             traverse_clusters(table_arrow(q), |cluster| {
-                let end = cluster_node_size(cluster);
+                let end = crate::cluster::Cluster::from_ptr(cluster).len();
                 set_cluster(node, cluster);
                 let res = crate::query_engine::parent_node_find_first(node, 0, end);
                 if res != NPOS {
-                    key = get_real_key(cluster, res);
+                    key = crate::cluster::Cluster::from_ptr(cluster).key(res);
                     return true;
                 }
                 false
@@ -559,7 +558,7 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
         }
     } else if !has_cond {
         traverse_clusters(table_arrow(q), |cluster| {
-            let sz = cluster_node_size(cluster);
+            let sz = crate::cluster::Cluster::from_ptr(cluster).len();
             st_set_cluster(st, cluster);
             for i in 0..sz {
                 if !st_match_mixed(st, i, MIXED_NULL) {
@@ -592,7 +591,7 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
             }
         } else {
             traverse_clusters(table_arrow(q), |cluster| {
-                let e = cluster_node_size(cluster);
+                let e = crate::cluster::Cluster::from_ptr(cluster).len();
                 set_cluster(pn, cluster);
                 st_set_cluster(st, cluster);
                 aggregate_internal(q, pn, st, 0, e, core::ptr::null_mut());
@@ -722,7 +721,7 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
             wr::<i64>(stp, 8, -1);
             wr::<usize>(stp, QS_LIMIT, limit);
             traverse_clusters(table_arrow(q), |cluster| {
-                let e = cluster_node_size(cluster);
+                let e = crate::cluster::Cluster::from_ptr(cluster).len();
                 set_cluster(pn, cluster);
                 st_set_cluster(stp, cluster);
                 aggregate_internal(q, pn, stp, 0, e, core::ptr::null_mut());

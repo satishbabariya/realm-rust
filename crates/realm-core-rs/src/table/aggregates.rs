@@ -10,7 +10,8 @@ use super::*;
 use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::leaf::Kind;
-use crate::cluster_tree::handle::{Cluster, Step};
+use crate::cluster::Cluster;
+use crate::cluster_tree::handle::Step;
 use crate::decimal128::div_usize;
 use crate::types::{data_type, Mixed, OptMixed, Timestamp};
 
@@ -213,13 +214,13 @@ pub(crate) fn with_leaf(t: &Table, kind: AggLeaf, f: impl FnOnce(*mut u8)) {
 pub(crate) unsafe fn aggregate(t: &Table, state: *mut u8, col_key: i64, kind: AggLeaf) {
     type Match = unsafe extern "C-unwind" fn(*mut u8, usize) -> bool;
     let state = state.cast::<QueryState<()>>();
-    let match_all = |leaf: &leaf::Leaf, cluster: Cluster| {
+    let match_all = |leaf: &leaf::Leaf, cluster: &Cluster| {
         // SAFETY: same contract. The slot is that of `bool match(size_t)`, which takes the index
         // of an element of the source column.
         unsafe {
             cluster.init_leaf(col_key, leaf.payload); // Throws
             (*state).key_offset = cluster.offset();
-            (*state).key_values = cluster.keys();
+            (*state).key_values = cluster.key_array();
             (*state).source_column = leaf.payload;
             let r#match = vtable_fn::<Match>(state.cast(), L::QueryStateBase_match_VSLOT);
             for ndx in 0..kind.len(leaf) {
