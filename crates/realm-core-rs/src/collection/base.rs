@@ -138,7 +138,7 @@ impl CollectionBase {
     /// `get_obj()`: a copy of the object.
     pub(crate) fn obj(&self) -> Obj {
         // SAFETY: the object is constructed, and a plain value.
-        unsafe { *self.obj_ptr() }
+        unsafe { (*self.obj_ptr()).clone() }
     }
 
     /// `get_col_key()`
@@ -521,14 +521,15 @@ impl CollectionBaseImpl {
     /// `parent` must outlive the collection. Its object must have a table.
     pub(crate) unsafe fn in_parent(vptr: *const u8, parent: &CollectionParent, index: u64) -> Self {
         // SAFETY: same contract. The object is a plain value.
-        let obj = unsafe { *parent.object() };
+        let obj = unsafe { (*parent.object()).clone() };
+        // SAFETY: same contract.
+        let alloc = unsafe { obj_get_alloc(&obj) }; // Throws
         CollectionBaseImpl {
             obj_mem: ObjCollectionParent::new(obj, 0),
             index,
             nullable: false,
             parent,
-            // SAFETY: same contract.
-            alloc: unsafe { obj_get_alloc(&obj) }, // Throws
+            alloc,
             ..Self::new(vptr, parent.col_key())
         }
     }
@@ -539,7 +540,7 @@ impl CollectionBaseImpl {
     /// `this` must be writable. The copy must stay in place, because it points to itself.
     pub(crate) unsafe fn copy_construct(this: *mut Self, other: &Self, vptr: *const u8) {
         // SAFETY: the object is a plain value, and nothing changes it now.
-        let obj = unsafe { *other.obj_mem.obj.get() };
+        let obj = unsafe { (*other.obj_mem.obj.get()).clone() };
         let copy = CollectionBaseImpl {
             obj_mem: ObjCollectionParent::new(obj, other.obj_mem.parent.level),
             col_parent: other.col_parent.clone(),
@@ -567,7 +568,7 @@ impl CollectionBaseImpl {
     pub(crate) unsafe fn set_owner(this: *mut Self, owner: &Obj, col_key: i64) {
         // SAFETY: same contract. The object is a plain value that is valid if it has a table.
         unsafe {
-            *(*this).obj_mem.obj.get() = *owner;
+            *(*this).obj_mem.obj.get() = owner.clone();
             (*this).parent = addr_of_mut!((*this).obj_mem.parent);
             (*this).index = build_index(owner, col_key); // Throws
             if owner.truthy() {
@@ -595,8 +596,8 @@ impl CollectionBaseImpl {
         // table.
         unsafe {
             let col_parent = parent.get().cast::<CollectionParent>();
-            let owner = *(*col_parent).object(); // Throws
-            *(*this).obj_mem.obj.get() = owner;
+            let owner = (*(*col_parent).object()).clone(); // Throws
+            *(*this).obj_mem.obj.get() = owner.clone();
             (*this).col_parent = parent;
             (*this).parent = col_parent;
             (*this).index = index;
@@ -615,7 +616,7 @@ impl CollectionBaseImpl {
     pub(crate) unsafe fn assign(this: *mut Self, other: &Self) {
         // SAFETY: same contract.
         unsafe {
-            *(*this).obj_mem.obj.get() = *other.obj_mem.obj.get();
+            *(*this).obj_mem.obj.get() = (*other.obj_mem.obj.get()).clone();
             (*this).obj_mem.parent.level = other.obj_mem.parent.level;
             let col_parent = other.col_parent.clone();
             (*this).parent = if col_parent.get().is_null() {
@@ -668,7 +669,7 @@ impl CollectionBaseImpl {
     /// `get_obj().get_table()`
     pub(crate) fn obj_table(&self) -> TableRef {
         // SAFETY: the object is a plain value, and nothing changes it now.
-        unsafe { (*self.obj()).table }
+        unsafe { (*self.obj()).table_ref() }
     }
 
     /// `get_path()`: where the collection is, from its table.

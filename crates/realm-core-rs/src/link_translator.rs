@@ -78,7 +78,7 @@ impl LinkTranslator {
     pub(crate) unsafe fn run(this: *const Self) {
         // SAFETY: same contract. The members can change the object in place, so this uses a copy.
         unsafe {
-            let (vtable, origin, col) = (&*(*this).vptr, *(*this).origin(), (*this).col);
+            let (vtable, origin, col) = (&*(*this).vptr, (*(*this).origin()).clone(), (*this).col);
             let col_type = (col >> 16) & 0x3f;
             // Throws
             if col & COL_ATTR_LIST != 0 {

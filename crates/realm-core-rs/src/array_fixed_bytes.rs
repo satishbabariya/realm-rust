@@ -53,6 +53,7 @@ const NPOS: usize = usize::MAX;
 
 /// Two integer registers (rax, rdx).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct R2 {
     pub lo: u64,
     pub hi: u64,
@@ -93,7 +94,7 @@ impl<const N: usize> From<Option<[u8; N]>> for Opt<N> {
 impl<const N: usize> Opt<N> {
     /// # Safety
     /// `this` must point to a C++ `std::optional`.
-    unsafe fn read(this: *const Self) -> Option<[u8; N]> {
+    pub(crate) unsafe fn read(this: *const Self) -> Option<[u8; N]> {
         // SAFETY: the flag is always set, and the value is if the flag says so.
         unsafe { ((*this).engaged != 0).then(|| (*this).value) }
     }

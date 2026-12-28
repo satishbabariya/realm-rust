@@ -5,6 +5,9 @@
 //! and null checks, the search index update, `bump_content_version`, the field
 //! accessor and the leaf write, `sync`, then the replication instruction.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::dictionary::Dictionary;
 use crate::lst::mixed::LstMixed;
 use crate::table::Table;
@@ -169,8 +172,8 @@ pub(crate) unsafe fn write_leaf(o: *mut Obj, alloc: *mut u8, col: i64, kind: Kin
     }
     leaf.init_from_parent();
     match v {
-        Some(v) => leaf_set(leaf, (*o).row, v),
-        None => leaf_set_null(leaf, (*o).row),
+        Some(v) => leaf_set(leaf, (*o).row.get(), v),
+        None => leaf_set_null(leaf, (*o).row.get()),
     }
     sync(o, fields);
 }
@@ -334,7 +337,7 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
         }
         let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
         if !index.is_null() && !key_unresolved((*o).key) {
-            let m = if m_is_unresolved_link(&value) { mixed_null() } else { value };
+            let m = if value.is_unresolved_link() { mixed_null() } else { value };
             index_set(index, (*o).key, &m);
         }
         let alloc = get_alloc(o);
@@ -345,10 +348,10 @@ pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed
         let leaf = buf.construct(Kind::Mixed, alloc);
         leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
         leaf.init_from_parent();
-        crate::array_mixed::set(leaf.as_ptr(), (*o).row, value);
+        crate::array_mixed::set(leaf.as_ptr(), (*o).row.get(), value);
         if m_is(&value, MT_DICTIONARY) || m_is(&value, MT_LIST) {
             let k = collection_parent_generate_key(0x10);
-            crate::array_mixed::set_key(leaf.as_ptr(), (*o).row, k);
+            crate::array_mixed::set_key(leaf.as_ptr(), (*o).row.get(), k);
         }
         sync(o, fields);
     }
@@ -428,7 +431,7 @@ pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) ->
     bump_content_version(alloc);
     let mut f = Fields::new(alloc);
     let fields = f.get(o);
-    let row = (*o).row;
+    let row = (*o).row.get();
     let mut buf = LeafBuf::new();
     if col_type(col) == CT_MIXED {
         let leaf = buf.construct(Kind::Mixed, alloc);
@@ -656,7 +659,7 @@ pub unsafe extern "C-unwind" fn set_int(this: *mut Obj, idx: u32, value: i64) {
     let a = values.ptr();
     a.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
     a.init_from_parent();
-    a.set((*this).row, value);
+    a.set((*this).row.get(), value);
     sync(this, fields);
 }
 
@@ -672,7 +675,7 @@ pub unsafe extern "C-unwind" fn set_ref(this: *mut Obj, idx: u32, r: usize, t: i
     let leaf = buf.construct(Kind::Mixed, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
     leaf.init_from_parent();
-    crate::array_mixed::set(leaf.as_ptr(), (*this).row, mixed_ref(r, t));
+    crate::array_mixed::set(leaf.as_ptr(), (*this).row.get(), mixed_ref(r, t));
     sync(this, fields);
 }
 
@@ -692,7 +695,7 @@ unsafe fn do_set_null(o: *mut Obj, col: i64, kind: Kind) {
         *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
     }
     leaf.init_from_parent();
-    leaf_set_null(leaf, (*o).row);
+    leaf_set_null(leaf, (*o).row.get());
     sync(o, fields);
 }
 

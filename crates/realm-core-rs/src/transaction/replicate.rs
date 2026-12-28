@@ -174,7 +174,7 @@ fn add_properties(repl: &Replication, object: &Obj, columns: &[Column<'_>]) {
 fn add_value(repl: &Replication, object: &Obj, col_key: i64, update_embedded: OptUpdateEmbedded<'_>) {
     let value = object.value(col_key); // Throws
     // SAFETY: the table of an object is alive. The data of the value is in the object.
-    let set = |value| unsafe { repl.set(Table::from_ptr(object.table.table), col_key, object.key, value) }; // Throws
+    let set = |value| unsafe { repl.set(Table::from_ptr(object.table_ref().table), col_key, object.key, value) }; // Throws
     if value.is_type(data_type::LIST) {
         set(LIST);
         LstMixed::with_owner(object, col_key, |list| {
@@ -249,7 +249,6 @@ pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: *mut u8, 
     for table in tables().filter(|table| !table.is_embedded()) {
         let columns = column_info(Some(table)); // Throws
         table.clusters.for_each_object(|object| {
-            let object = *object;
             let primary_key = object.value(table.primary_key_col()); // Throws
             repl.create_object_with_primary_key(table, object.key, primary_key); // Throws
             add_properties(repl, &object, &columns); // Throws

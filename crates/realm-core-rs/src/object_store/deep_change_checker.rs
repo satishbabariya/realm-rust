@@ -506,7 +506,7 @@ unsafe fn do_check_for_collection_modifications(
         if col & COL_DICTIONARY != 0 {
             return Dictionary::with_updated_owner(obj, col, |dict| {
                 let mut cached = TRef::NULL;
-                let owner_table = (*obj).table;
+                let owner_table = (*obj).table_ref();
                 let group = table_get_parent_group(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())));
                 let len = dict.len();
                 dict.update();
@@ -540,7 +540,7 @@ unsafe fn check_collection_objkey(
         if size == 0 {
             return false;
         }
-        let owner_table = (*obj).table;
+        let owner_table = (*obj).table_ref();
         let target = table_get_link_target(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())), col);
         for i in 0..size {
             let key = Tree::<KeyE>::from_ptr(tree.p()).get(i);
@@ -569,7 +569,7 @@ unsafe fn check_collection_mixed(this: *mut Dcc, r: usize, obj: *const Obj, filt
             return false;
         }
         let mut cached = TRef::NULL;
-        let owner_table = (*obj).table;
+        let owner_table = (*obj).table_ref();
         let group = table_get_parent_group(Table::from_ptr(table_ref_arrow((&raw const owner_table).cast())));
         for i in 0..size {
             let v = Tree::<MixE>::from_ptr(tree.p()).get(i);

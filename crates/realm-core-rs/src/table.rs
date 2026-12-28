@@ -326,7 +326,7 @@ impl Table {
     }
 
     /// [`Self::backlink_columns`], in the order of the indexes in their keys.
-    fn backlink_columns_by_leaf(&self) -> impl Iterator<Item = i64> + '_ {
+    pub(crate) fn backlink_columns_by_leaf(&self) -> impl Iterator<Item = i64> + '_ {
         let is_backlink = |col_key: &i64| *col_key != COLKEY_NULL && col_type(*col_key) == COL_TYPE_BACKLINK;
         self.leaf_ndx2colkey.iter().filter(is_backlink)
     }
@@ -374,8 +374,29 @@ impl Table {
         unsafe { crate::query::inline::table_check_column(self.as_ptr(), col_key) } // Throws
     }
 
+    /// `get_storage_version()`: it changes when a node of the table can be at another place.
     #[inline]
+    pub(crate) fn storage_version(&self) -> u64 {
+        self.alloc.storage_version()
+    }
+
+    /// `m_alloc.is_read_only(ref)`: whether the node is in the file.
+    pub(crate) fn is_read_only_ref(&self, r#ref: usize) -> bool {
+        self.alloc.is_read_only_ref(r#ref)
+    }
+
+    /// `is_string_enum_type`: whether the strings of the column are indexes of the unique ones.
+    pub(crate) fn is_string_enum(&self, spec_ndx: usize) -> bool {
+        self.with_spec(|spec| crate::spec::is_string_enum_type(spec, spec_ndx))
+    }
+
+    /// `&m_spec`
+    pub(crate) fn spec_ptr(&self) -> *mut u8 {
+        self.spec.get().cast()
+    }
+
     /// `get_content_version()`
+    #[inline]
     pub(crate) fn content_version(&self) -> u64 {
         self.alloc.content_version()
     }

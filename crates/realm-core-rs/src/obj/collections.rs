@@ -2,6 +2,9 @@
 //! first archive definers are ported members (`Set<Mixed>(ColKey, size_t)`,
 //! `DummyParent(TableRef, ref_type)`).
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::*;
 use crate::db::SharedPtr;
 use crate::bpt::export;
@@ -105,12 +108,12 @@ pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t
     *fld::<u8>(this, 24) = 0;
     let o = this.add(L::DummyParent_m_obj).cast::<Obj>();
     core::ptr::write(o, Obj::null());
-    (*o).table = TableRef { table: t_ptr, version: t_ver };
-    (*o).row = 0;
-    (*o).valid = true;
+    (*o).table.set(TableRef { table: t_ptr, version: t_ver });
+    (*o).row.set(0);
+    (*o).valid.set(true);
     let g = Guard(Some(|| collection_parent_d2(this)));
     let t = tref_arrow((&raw const (*o).table).cast());
-    (*o).storage_version = storage_version(t);
+    (*o).storage_version.set(storage_version(t));
     *fld::<usize>(this, L::DummyParent_m_ref) = r;
     g.disarm();
 }
@@ -188,7 +191,7 @@ unsafe fn owned_set_owner(ret: *mut *mut u8, this: *const Obj, col: i64) {
 #[export_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_dictionary(ret: *mut u8, this: *const Obj, col: i64) -> *mut u8 {
     checked_update_if_needed(this);
-    let copy = *this;
+    let copy = (*this).clone();
     Dictionary::construct_with_owner(ret.cast(), &copy, col);
     ret
 }

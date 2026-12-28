@@ -1,48 +1,39 @@
 //! `Obj` (obj.cpp): object accessors.
 //!
-//! An `Obj` is 64 trivially copyable bytes: `TableRef m_table` {ptr, instance
-//! version}, `ObjKey m_key`, `MemRef m_mem` {addr, ref}, `size_t m_row_ndx`,
-//! `uint64_t m_storage_version`, `uint32_t m_version_counter`, `bool m_valid`.
-//! Every member but the key is `mutable`: `const` member functions refresh the
-//! accessor, so the Rust side always works through `*mut Obj`.
+//! `const` member functions refresh the accessor, so all fields but the key are cells.
 //!
-//! Leaf accessors are built on the Rust stack exactly as the oracle builds
-//! them (cluster/leaf.rs); the oracle's out-of-line calls (`TableRef::operator->`,
-//! `Table::check_column`, `Table::get_search_index`, the leaf members, the
-//! replication and search index virtuals) are made in the oracle's order, and
-//! everything it inlines is mirrored here.
+//! Leaf accessors are built on the Rust stack exactly as the oracle builds them (cluster/leaf.rs),
+//! and the calls that the oracle makes out of line are made in its order.
 //!
-//! The submodules hold the setters (set.rs), the backlink and link-nullifying
-//! machinery (backlinks.rs), the collection accessors (collections.rs), the
-//! path functions (path.rs) and the value comparisons (compare.rs). The local
-//! classes' vtables (`LinkNullifier`, `LinkReplacer`, `BacklinkTraverser`,
-//! `EmbeddedObjectLinkMigrator`) are in rtti.rs.
+//! The submodules have the getters (get.rs), the C++ names (exports.rs), the setters (set.rs), the
+//! backlinks (backlinks.rs), the collections (collections.rs), the paths (path.rs) and the
+//! comparison of values (compare.rs). The vtables of the local classes are in rtti.rs.
 
-#![allow(clippy::missing_safety_doc)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::table::Table;
+use core::cell::Cell;
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::abi::array::{ArrayPtr, MemRef};
+use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
-use crate::array_blob::BinaryData;
-use crate::array_mixed::Mixed;
-use crate::array_string_short::StringData;
-use crate::array_timestamp::Timestamp;
 use crate::cluster::leaf::{Kind, LeafBuf};
+use crate::cluster_tree::handle::ClusterTree;
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
-pub(crate) use crate::alloc::translate as allocator_translate;
-pub(crate) use crate::array::get_from_header as array_get_from_header;
-use crate::cluster::{cluster_is_leaf, cluster_node_get};
-use crate::cluster_tree::tree_try_get as cluster_tree_try_get;
+use crate::error_codes::code;
+use crate::group::handle::Group;
+use crate::libstdcxx::StdVec;
+use crate::table::Table;
+use crate::throw::{throw, throw_format, Class};
+use crate::types::{data_type, BinaryData, CascadeLink, Mixed, ObjectKeys, StringData, Timestamp};
 pub(crate) use crate::cluster_tree::{
     tree_erase as cluster_tree_erase, tree_is_valid as cluster_tree_is_valid,
 };
 pub(crate) use crate::geospatial::table_get_column_key;
 pub(crate) use crate::query::inline::table_check_column;
-use crate::spec::is_string_enum_type as spec_is_string_enum_type;
 pub(crate) use crate::spec::get_key as spec_get_key;
 pub(crate) use crate::table::columns::{
     find_backlink_column as table_find_backlink_column,
@@ -60,10 +51,6 @@ use crate::table::objects::{
     invalidate_object as table_invalidate_object, remove_object as table_remove_object,
 };
 pub(crate) use crate::table_ref::{const_table_ref_bool as tref_bool, table_ref_arrow as tref_arrow};
-use crate::table_ref::const_table_ref_check as tref_check;
-use crate::group::handle::Group;
-use crate::libstdcxx::StdVec;
-use crate::types::{CascadeLink, ObjectKeys};
 pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
 pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
@@ -75,106 +62,369 @@ pub(crate) use crate::table::columns::{
 };
 use crate::table::columns::get_opposite_link_table as table_friend_get_opposite_link_table;
 pub(crate) use crate::table::objects::{
-    get_class_name as table_get_class_name, get_name as table_get_name,
+    get_class_name as table_get_class_name,
 };
 
 pub(crate) mod backlinks;
 pub(crate) mod collections;
 pub(crate) mod compare;
+mod exports;
+mod get;
 pub(crate) mod path;
+mod raw;
 pub(crate) mod rtti;
 pub(crate) mod set;
 
-// ---------------------------------------------------------------------------
-// Layout
-// ---------------------------------------------------------------------------
+pub(crate) use exports::*;
+pub(crate) use raw::*;
 
-/// `class Obj`.
+/// `class Obj`: an object of a table.
+///
+/// Whoever makes one promises that its table ref is null, or of a table accessor that the group
+/// still holds, even if the accessor is detached. The memory and the row are those of the object as
+/// long as the storage version is that of the table. The methods throw if the ref is stale.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Obj {
-    pub(crate) table: TableRef,
+    pub(crate) table: Cell<TableRef>,
     pub(crate) key: i64,
-    pub(crate) mem_addr: *mut u8,
-    pub(crate) mem_ref: usize,
-    pub(crate) row: usize,
-    pub(crate) storage_version: u64,
-    pub(crate) version_counter: u32,
-    pub(crate) valid: bool,
-    _pad: [u8; 3],
+    /// The cluster that has the object, and the row in it.
+    mem: Cell<MemRef>,
+    row: Cell<usize>,
+    storage_version: Cell<u64>,
+    /// It changes when the object is at another place.
+    pub(crate) version_counter: Cell<u32>,
+    valid: Cell<bool>,
 }
-const _: () = assert!(core::mem::size_of::<Obj>() == L::Obj_SIZE);
-const _: () = assert!(L::Obj_m_table == 0 && L::Obj_m_key == 16);
+const _: () = {
+    assert!(size_of::<Obj>() == L::Obj_SIZE);
+    assert!(offset_of!(Obj, table) == L::Obj_m_table && offset_of!(Obj, key) == L::Obj_m_key);
+    assert!(offset_of!(Obj, mem) == L::Obj_m_mem && offset_of!(Obj, row) == L::Obj_m_row_ndx);
+    assert!(offset_of!(Obj, storage_version) == L::Obj_m_storage_version);
+    assert!(offset_of!(Obj, version_counter) == L::Obj_m_version_counter);
+    assert!(offset_of!(Obj, valid) == L::Obj_m_valid);
+};
+
+/// `UpdateStatus`
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateStatus {
+    /// The object does not exist any more.
+    Detached = 0,
+    /// It was at another place.
+    Updated = 1,
+    NoChange = 2,
+}
 
 impl Obj {
-    /// `Obj()`: null table, `m_key` null, `m_row_ndx` and `m_storage_version`
-    /// all ones, `m_valid` false.
+    /// `Obj()`: an object of no table.
     pub(crate) const fn null() -> Obj {
         Obj {
-            table: TableRef::NULL,
+            table: Cell::new(TableRef::NULL),
             key: NULL_KEY,
-            mem_addr: core::ptr::null_mut(),
-            mem_ref: 0,
-            row: usize::MAX,
-            storage_version: u64::MAX,
-            version_counter: 0,
-            valid: false,
-            _pad: [0; 3],
+            mem: Cell::new(MemRef { addr: core::ptr::null_mut(), r#ref: 0 }),
+            row: Cell::new(usize::MAX),
+            storage_version: Cell::new(u64::MAX),
+            version_counter: Cell::new(0),
+            valid: Cell::new(false),
         }
     }
-    pub(crate) fn mem(&self) -> MemRef {
-        MemRef { addr: self.mem_addr, r#ref: self.mem_ref }
+
+    /// `Obj(table, mem, key, row)`. Throws if the ref is stale.
+    ///
+    /// # Safety
+    /// `table` must be as this type says. `mem` must be the cluster of the table that has the object
+    /// in `row`, or the object must not be read.
+    pub(crate) unsafe fn new(table: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
+        let obj = Obj {
+            table: Cell::new(table),
+            key,
+            mem: Cell::new(mem),
+            row: Cell::new(row),
+            storage_version: Cell::new(u64::MAX),
+            version_counter: Cell::new(0),
+            valid: Cell::new(true),
+        };
+        obj.storage_version.set(obj.table().storage_version()); // Throws
+        obj
     }
-    /// `explicit operator bool()`: `m_table != nullptr`.
+
+    /// `explicit operator bool()`: whether there is a table.
     pub(crate) fn truthy(&self) -> bool {
-        !self.table.table.is_null()
+        !self.table.get().table.is_null()
     }
-    /// `get_any(ColKey)`. As the next methods, it throws if the object is not valid.
-    pub(crate) fn value(&self, col: i64) -> Mixed {
-        let mut value = Mixed::NULL;
-        // SAFETY: this is an object of its table, which it checks.
-        unsafe { get_any(&mut value, self, col) }; // Throws
-        value
+
+    /// `m_table`
+    pub(crate) fn table_ref(&self) -> TableRef {
+        self.table.get()
     }
+
+    /// Whether the table ref is not stale.
+    fn has_table(&self) -> bool {
+        // SAFETY: the ref is as this type says.
+        unsafe { tref_bool(&self.table.get()) }
+    }
+
+    /// `*m_table`. Throws if the ref is null or stale.
+    pub(crate) fn table(&self) -> &Table {
+        // SAFETY: the group keeps the accessor for as long as this can be used.
+        unsafe { Table::from_ref(&self.table.get()) } // Throws
+    }
+
+    /// `m_table.unchecked_ptr()`: the table, even if it is detached.
+    fn unchecked_table(&self) -> &Table {
+        assert!(self.truthy());
+        // SAFETY: as in `table`.
+        unsafe { Table::from_ptr(self.table.get().table) }
+    }
+
+    /// `get_tree_top()`: the tree that has the object.
+    fn tree(&self) -> &ClusterTree {
+        self.tree_if_any().expect("a table with a tombstone has a tree for them")
+    }
+
+    /// As `tree`, but `None` for a tombstone of a table that has no tree for them.
+    fn tree_if_any(&self) -> Option<&ClusterTree> {
+        let table = self.unchecked_table();
+        if key_unresolved(self.key) { table.tombstones() } else { Some(&table.clusters) }
+    }
+
+    /// `update()`: finds the object again. Returns whether it was at another place, and throws if
+    /// it does not exist any more.
+    fn update(&self) -> bool {
+        let found = self.tree().get(self.key); // Throws
+        let moved = self.move_to(found.mem.get(), found.row.get());
+        self.storage_version.set(found.storage_version.get());
+        self.table.set(found.table.get());
+        moved
+    }
+
+    /// Changes the place of the object. Returns whether it is another one.
+    fn move_to(&self, mem: MemRef, row: usize) -> bool {
+        let moved = self.mem.get().addr != mem.addr || self.row.get() != row;
+        if moved {
+            self.mem.set(mem);
+            self.row.set(row);
+            self.version_counter.set(self.version_counter.get().wrapping_add(1));
+        }
+        moved
+    }
+
+    /// `_update_if_needed()`
+    fn refresh(&self) -> bool {
+        self.unchecked_table().storage_version() != self.storage_version.get() && self.update() // Throws
+    }
+
+    /// `update_if_needed()`: as `update`, but it does not throw.
+    pub(crate) fn try_refresh(&self) -> UpdateStatus {
+        if !self.has_table() {
+            return UpdateStatus::Detached;
+        }
+        let current = self.unchecked_table().storage_version();
+        if current != self.storage_version.get() {
+            let Some(state) = self.tree().state(self.key) else { return UpdateStatus::Detached };
+            self.storage_version.set(current);
+            if self.move_to(state.mem(), state.index) {
+                return UpdateStatus::Updated;
+            }
+        }
+        UpdateStatus::NoChange
+    }
+
+    /// `checked_update_if_needed()`. Throws if the object does not exist any more.
+    fn checked_refresh(&self) {
+        if self.try_refresh() == UpdateStatus::Detached {
+            self.table(); // Throws
+            self.tree().get(self.key); // Throws
+        }
+    }
+
+    /// `is_valid()`
+    pub(crate) fn is_valid(&self) -> bool {
+        if self.valid.get() {
+            self.valid.set(
+                self.has_table()
+                    && (self.unchecked_table().storage_version() == self.storage_version.get()
+                        || self.tree_if_any().is_some_and(|tree| tree.contains(self.key))),
+            );
+        }
+        self.valid.get()
+    }
+
+    /// `ensure_writeable()`: copies the cluster of the object if it is in the file. Returns whether
+    /// it was.
+    fn ensure_writeable(&self) -> bool {
+        let table = self.table(); // Throws
+        if !table.is_read_only_ref(self.mem.get().r#ref) {
+            return false;
+        }
+        self.mem.set(self.tree().ensure_writeable(self.key)); // Throws
+        self.storage_version.set(table.storage_version());
+        true
+    }
+
+    /// `remove()`
+    pub(crate) fn remove(&mut self) {
+        table_remove_object(self.table(), self.key); // Throws
+    }
+
+    /// `invalidate()`: makes the object a tombstone if there are links to it, and else removes it.
+    fn invalidate(&mut self) {
+        self.key = table_invalidate_object(self.table(), self.key); // Throws
+    }
+
     /// `set_any(ColKey, Mixed, bool)`
     pub(crate) fn set_value(&mut self, col: i64, value: Mixed, is_default: bool) {
-        // SAFETY: as in `value`.
+        // SAFETY: this is an object of its table, which it checks.
         unsafe { set::set_any(self, col, value, is_default.into()) }; // Throws
     }
-    /// `get<ObjKey>(ColKey)`: the key that a link has, or [`NULL_KEY`].
-    pub(crate) fn link_key(&self, col: i64) -> i64 {
-        // SAFETY: as in `value`.
-        unsafe { get_t_key(self, col) } // Throws
-    }
-    /// `get_linked_object(ColKey)`: an object without a table if there is no link.
-    pub(crate) fn linked(&self, col: i64) -> Obj {
-        let link = self.value(col); // Throws
-        // SAFETY: as in `value`.
-        unsafe { linked_object(self, col, &link) } // Throws
-    }
+
     /// `create_and_set_linked_object(ColKey)`
     pub(crate) fn create_and_set_linked(&mut self, col: i64) -> Obj {
         let mut created = Obj::null();
-        // SAFETY: as in `value`.
+        // SAFETY: as in `set_value`.
         unsafe { set::create_and_set_linked_object(&mut created, self, col, 0) }; // Throws
         created
     }
+
     /// `has_backlinks(false)`
     pub(crate) fn has_backlinks(&self) -> bool {
-        // SAFETY: as in `value`.
+        // SAFETY: as in `set_value`.
         unsafe { backlinks::has_backlinks(self, 0) } // Throws
     }
+
     /// `assign_pk_and_backlinks(Obj&)`: takes the primary key and the backlinks of `other`.
     pub(crate) fn assign_pk_and_backlinks(&mut self, other: &mut Obj) {
-        // SAFETY: as in `value`.
+        // SAFETY: as in `set_value`.
         unsafe { backlinks::assign_pk_and_backlinks(self, other) } // Throws
     }
-    /// `ObjLink(m_table->get_key(), m_key)` (`get_link()`).
-    pub(crate) unsafe fn link(&self) -> ObjLink {
-        ObjLink::new(self.key, table_key(tref_arrow((&raw const self.table).cast())))
+
+    /// `get_link()`
+    pub(crate) fn link(&self) -> ObjLink {
+        ObjLink::new(self.key, self.table().key()) // Throws
+    }
+
+    /// `get_primary_key()`: the key of the object if the table has no column for it.
+    pub(crate) fn primary_key(&self) -> Mixed {
+        match self.table().primary_key_col() {
+            COL_NULL => mixed_key(self.key),
+            col => self.value(col), // Throws
+        }
+    }
+
+    /// `get_target_table(ColKey)`: the table that the links in a column go to.
+    pub(crate) fn target_table(&self, col: i64) -> TableRef {
+        if self.has_table() {
+            table_friend_get_opposite_link_table(self.unchecked_table(), col) // Throws
+        } else {
+            TableRef::NULL
+        }
+    }
+
+    /// `get_target_table(ObjLink)`
+    fn target_table_of(&self, link: ObjLink) -> TableRef {
+        if self.has_table() {
+            self.group_table(link.table) // Throws
+        } else {
+            TableRef::NULL
+        }
+    }
+
+    /// A table of the same group.
+    fn group_table(&self, key: u32) -> TableRef {
+        self.table().parent_group().expect("the table is in a group").table_ref(key) // Throws
+    }
+
+    /// `_get_linked_object(ColKey, Mixed)`: an object without a table for a null link. Throws if
+    /// there is no such object.
+    pub(crate) fn linked_by(&self, col: i64, link: &Mixed) -> Obj {
+        if link.is_null() {
+            return Obj::null();
+        }
+        // For a value that is not a link, this throws because its column has no target.
+        let target = if link.is_type(data_type::TYPED_LINK) {
+            self.group_table(link.link().table) // Throws
+        } else {
+            self.target_table(col) // Throws
+        };
+        // SAFETY: the table is one of the group.
+        unsafe { Table::from_ref(&target) }.clusters.get(link.int_val()) // Throws
+    }
+
+    /// `get_linked_object(ColKey)`: an object without a table if there is no link.
+    pub(crate) fn linked(&self, col: i64) -> Obj {
+        self.linked_by(col, &self.value(col)) // Throws
+    }
+
+    /// `get_parent_object()`: the object that an embedded object is in, or one without a table.
+    pub(crate) fn parent_object(&self) -> Obj {
+        self.checked_refresh(); // Throws
+        let table = self.table(); // Throws
+        if !table.is_embedded() {
+            throw(Class::LogicError, code::TopLevelObject, b"Object is not embedded");
+        }
+        for col in table.backlink_columns_by_leaf() {
+            // SAFETY: this is an object of the table, which has the column. The origin table is one
+            // of the group.
+            unsafe {
+                if backlinks::get_backlink_cnt(self, col) == 1 {
+                    let key = backlinks::get_backlink(self, col, 0); // Throws
+                    let origin = table_get_opposite_table(table, col); // Throws
+                    return Table::from_ref(&origin).clusters.get(key); // Throws
+                }
+            }
+        }
+        Obj::null()
+    }
+
+    /// The key that a value in a column of `Mixed` has. It is 0 if the value has none.
+    ///
+    /// # Safety
+    /// The table must have a column with this index that has values of any type.
+    unsafe fn collection_key(&self, idx: u32) -> i64 {
+        self.refresh(); // Throws
+        // SAFETY: same contract. The accessor is up to date now.
+        unsafe {
+            self.with_leaf(Kind::Mixed, idx, |leaf, row| crate::array_mixed::get_key(leaf.as_ptr(), row)) // Throws
+        }
+    }
+
+    /// `build_index(ColKey)`: a [`stable_index`] for the collection in a column.
+    ///
+    /// # Safety
+    /// The column must be one of the table, with collections or with values of any type.
+    unsafe fn build_index(&self, col: i64) -> u64 {
+        if col_has(col, ATTR_COLLECTION) {
+            return stable_index(col, 0);
+        }
+        // SAFETY: same contract.
+        stable_index(col, unsafe { self.collection_key(col_idx(col)) }) // Throws
+    }
+
+    /// `check_index(StableIndex)`: whether the collection of the index still exists.
+    ///
+    /// # Safety
+    /// The index must be from [`build_index`](Self::build_index), for an object of this table.
+    unsafe fn check_index(&self, index: u64) -> bool {
+        // SAFETY: same contract.
+        si_is_collection(index) || unsafe { self.collection_key(si_index(index)) } == si_salt(index) // Throws
+    }
+
+    /// `throw NotNullable(class_name, column_name)`
+    #[cold]
+    pub(crate) fn throw_not_nullable(&self, col: i64) -> ! {
+        use crate::exceptions::NotNullable;
+        // SAFETY: the storage has the size of the exception. The names can be read. The type info and
+        // the destructor are those of the class.
+        unsafe {
+            let exception = PendingException::new(L::Exception_SIZE); // Throws
+            let table = self.table(); // Throws
+            let property = table.column_name(col);
+            not_nullable_c1(exception.ptr(), &table_get_class_name(table), &property); // Throws
+            exception.throw(NotNullable::TI.as_ptr().cast(), NotNullable::d1)
+        }
     }
 }
-
 
 pub(crate) const NULL_KEY: i64 = -1;
 pub(crate) const TABLE_KEY_NULL: u32 = 0x7fff_ffff;
@@ -226,12 +476,9 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
 pub(crate) const MT_NULL: u32 = 0;
 pub(crate) const MT_INT: u32 = 1;
 pub(crate) const MT_BOOL: u32 = 2;
-pub(crate) const MT_STRING: u32 = 3;
 pub(crate) const MT_BINARY: u32 = 5;
-pub(crate) const MT_TIMESTAMP: u32 = 9;
 pub(crate) const MT_FLOAT: u32 = 10;
 pub(crate) const MT_DOUBLE: u32 = 11;
-pub(crate) const MT_DECIMAL: u32 = 12;
 pub(crate) const MT_LINK: u32 = 13;
 pub(crate) const MT_OBJECTID: u32 = 16;
 pub(crate) const MT_TYPEDLINK: u32 = 17;
@@ -247,164 +494,79 @@ pub(crate) const COLL_LIST: i32 = 19;
 pub(crate) const COLL_SET: i32 = 20;
 pub(crate) const COLL_DICTIONARY: i32 = 21;
 
+/// `Mixed()`
 pub(crate) const fn mixed_null() -> Mixed {
-    Mixed { m_type: MT_NULL, _pad: 0, w: [0; 2] }
+    Mixed::NULL
 }
 pub(crate) fn mixed_int(v: i64) -> Mixed {
-    Mixed { m_type: MT_INT, _pad: 0, w: [v as u64, 0] }
+    Mixed::from_int(v)
 }
+/// `Mixed(ObjKey)`: null for a null key.
 pub(crate) fn mixed_key(k: i64) -> Mixed {
-    // Mixed(ObjKey): null for a null key.
-    if k == NULL_KEY {
-        mixed_null()
-    } else {
-        Mixed { m_type: MT_LINK, _pad: 0, w: [k as u64, 0] }
-    }
+    if k == NULL_KEY { Mixed::NULL } else { Mixed::new(data_type::LINK, [k as u64, 0]) }
 }
+/// `Mixed(ObjLink)`: null for a null link.
 pub(crate) fn mixed_link(l: ObjLink) -> Mixed {
-    // Mixed(ObjLink): null when the link is null.
-    if !l.truthy() {
-        mixed_null()
-    } else {
-        Mixed { m_type: MT_TYPEDLINK, _pad: 0, w: l.payload() }
-    }
+    Mixed::from_link(l)
 }
 /// `Mixed(ref, CollectionType)`
 pub(crate) fn mixed_ref(r: usize, t: i32) -> Mixed {
-    Mixed { m_type: t as u32 + 1, _pad: 0, w: [r as u64, 0] }
+    Mixed::new(t, [r as u64, 0])
+}
+/// `Mixed(StringData)`: null for a null string.
+pub(crate) fn mixed_string(s: StringData) -> Mixed {
+    s.into()
+}
+/// `Mixed(Timestamp)`: null for a null timestamp.
+pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
+    if t.is_null {
+        return Mixed::NULL;
+    }
+    Mixed::new(data_type::TIMESTAMP, [t.seconds as u64, (t.nanoseconds as u32).into()])
+}
+/// `Mixed(Decimal128)`: null for the null decimal.
+pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed {
+    if d.is_null() { Mixed::NULL } else { Mixed::new(data_type::DECIMAL, d.w) }
 }
 #[inline]
 pub(crate) fn m_is(m: &Mixed, mt: u32) -> bool {
     m.m_type == mt
 }
 pub(crate) fn m_link(m: &Mixed) -> ObjLink {
-    ObjLink::from_payload(m.w)
-}
-/// `Mixed::is_unresolved_link()`
-pub(crate) fn m_is_unresolved_link(m: &Mixed) -> bool {
-    match m.m_type {
-        MT_TYPEDLINK | MT_LINK => key_unresolved(m.w[0] as i64),
-        _ => false,
-    }
-}
-/// `Mixed::get_link()` of a `Link` value is not defined; `get<ObjKey>()`.
-pub(crate) fn m_key(m: &Mixed) -> i64 {
-    m.w[0] as i64
+    m.link()
 }
 
-// ---------------------------------------------------------------------------
-// Table and allocator helpers
-// ---------------------------------------------------------------------------
-
+/// The bits of a null in a column of floats.
+pub(crate) const NULL_FLOAT: u32 = 0x7fc0_00aa;
+pub(crate) const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
+/// `null::is_null_float<float>`: the exact bit pattern.
 #[inline]
-pub(crate) unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
-    base.add(off) as *mut T
+pub(crate) fn is_null_float_bits(b: u32) -> bool {
+    b == NULL_FLOAT
 }
-
-/// `Allocator::get_storage_version()`
 #[inline]
-pub(crate) unsafe fn storage_version(alloc: *const u8) -> u64 {
-    (*fld::<AtomicU64>(alloc, L::Allocator_m_storage_versioning_counter)).load(Ordering::Acquire)
-}
-/// `Allocator::bump_content_version()`
-#[inline]
-pub(crate) unsafe fn bump_content_version(alloc: *const u8) {
-    (*fld::<AtomicU64>(alloc, L::Allocator_m_content_versioning_counter)).fetch_add(1, Ordering::AcqRel);
-}
-/// `Allocator::is_read_only(ref)`: `ref < m_baseline`.
-#[inline]
-pub(crate) unsafe fn is_read_only(alloc: *const u8, r: usize) -> bool {
-    r < (*fld::<AtomicU64>(alloc, L::Allocator_m_baseline)).load(Ordering::Relaxed) as usize
+pub(crate) fn is_null_double_bits(b: u64) -> bool {
+    b == NULL_DOUBLE
 }
 
+/// `StableIndex` (8 bytes): is_column, is_collection, i16 col_index, i32 salt.
 #[inline]
-pub(crate) unsafe fn table_key(t: *const u8) -> u32 {
-    *fld::<u32>(t, L::Table_m_key)
-}
-#[inline]
-pub(crate) unsafe fn table_is_embedded(t: *const u8) -> bool {
-    *fld::<u8>(t, L::Table_m_table_type) == L::Table_Type_Embedded
+pub(crate) fn stable_index(col: i64, salt: i64) -> u64 {
+    let is_coll = col_has(col, ATTR_COLLECTION) as u64;
+    1 | (is_coll << 8) | (((col_idx(col) as u16) as u64) << 16) | ((salt as u32 as u64) << 32)
 }
 #[inline]
-pub(crate) unsafe fn table_is_asymmetric(t: *const u8) -> bool {
-    *fld::<u8>(t, L::Table_m_table_type) == 2
+pub(crate) fn si_is_collection(si: u64) -> bool {
+    (si >> 8) as u8 != 0
 }
-/// `Table::get_repl()`: `*m_repl`
+/// `StableIndex::get_index()`: `unsigned(m_col_index)` of an `int16_t`.
 #[inline]
-pub(crate) unsafe fn table_repl(t: *const u8) -> *mut u8 {
-    **fld::<*const *mut u8>(t, L::Table_m_repl)
-}
-/// `table->m_tombstones.get()`
-#[inline]
-pub(crate) unsafe fn table_tombstones(t: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(t, L::Table_m_tombstones)
+pub(crate) fn si_index(si: u64) -> u32 {
+    ((si >> 16) as u16 as i16) as i32 as u32
 }
 #[inline]
-pub(crate) unsafe fn table_clusters(t: *const u8) -> *mut u8 {
-    t.add(L::Table_m_clusters) as *mut u8
-}
-#[inline]
-pub(crate) unsafe fn table_spec(t: *const u8) -> *mut u8 {
-    t.add(L::Table_m_spec) as *mut u8
-}
-/// `m_leaf_ndx2spec_ndx[idx]`
-#[inline]
-pub(crate) unsafe fn leaf_ndx2spec_ndx(t: *const u8, idx: u32) -> usize {
-    let v = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx);
-    *v.add(idx as usize)
-}
-/// `Table::get_column_name(ColKey)` (inline).
-pub(crate) unsafe fn table_column_name(t: *const u8, col: i64) -> StringData {
-    let spec_ndx = leaf_ndx2spec_ndx(t, col_idx(col));
-    crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), spec_ndx)
-}
-/// `Group::table_name_to_class_name(name)`: strip a leading `"class_"`.
-pub(crate) unsafe fn table_name_to_class_name(name: StringData) -> StringData {
-    const PREFIX: &[u8] = b"class_";
-    if name.size >= PREFIX.len() && core::slice::from_raw_parts(name.data, PREFIX.len()) == PREFIX {
-        return StringData { data: name.data.add(PREFIX.len()), size: name.size - PREFIX.len() };
-    }
-    name
-}
-/// `Table::for_each_backlink_column(f)` (inline): over `m_leaf_ndx2colkey`,
-/// skipping null keys and non-backlink columns, until `f` says stop (true).
-/// Returns true if stopped.
-pub(crate) unsafe fn for_each_backlink_column(t: *const u8, mut f: impl FnMut(i64) -> bool) -> bool {
-    let v = fld::<[*const i64; 3]>(t, L::Table_m_leaf_ndx2colkey);
-    let (mut p, end) = ((*v)[0], (*v)[1]);
-    while p != end {
-        let ck = *p;
-        p = p.add(1);
-        if ck == COL_NULL || col_type(ck) != CT_BACKLINK {
-            continue;
-        }
-        if f(ck) {
-            return true;
-        }
-    }
-    false
-}
-
-/// `Table::get_object(key)`: `m_clusters.get(key)`.
-pub(crate) unsafe fn table_get_object(t: *const u8, key: i64) -> Obj {
-    tree_get(table_clusters(t), key)
-}
-/// `ClusterTree::get(ObjKey)` (inline): throws `KeyNotFound`.
-pub(crate) unsafe fn tree_get(tree: *const u8, key: i64) -> Obj {
-    let mut st = State::new();
-    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
-    let t = cluster_tree_get_table_ref(tree);
-    obj_new(t, st.mem(), key, st.index)
-}
-/// `ClusterTree::try_get_obj(ObjKey)` (inline).
-pub(crate) unsafe fn tree_try_get_obj(tree: *const u8, key: i64) -> Obj {
-    let mut st = State::new();
-    cluster_tree_try_get((&raw mut st).cast(), tree, key);
-    if st.index != usize::MAX {
-        let t = cluster_tree_get_table_ref(tree);
-        return obj_new(t, st.mem(), key, st.index);
-    }
-    Obj::null()
+pub(crate) fn si_salt(si: u64) -> i64 {
+    (si >> 32) as u32 as i32 as i64
 }
 
 /// `ClusterNode::State` (32 bytes).
@@ -415,7 +577,7 @@ pub(crate) struct State {
     pub(crate) mem_ref: usize,
     pub(crate) index: usize,
 }
-const _: () = assert!(core::mem::size_of::<State>() == L::ClusterNodeState_SIZE);
+const _: () = assert!(size_of::<State>() == L::ClusterNodeState_SIZE);
 const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index == 24);
 impl State {
     pub(crate) fn new() -> State {
@@ -436,8 +598,7 @@ pub struct CascadeState {
     pub(crate) group: *mut u8,
 }
 const _: () = {
-    use core::mem::offset_of;
-    assert!(core::mem::size_of::<CascadeState>() == L::CascadeState_SIZE);
+    assert!(size_of::<CascadeState>() == L::CascadeState_SIZE);
     assert!(offset_of!(CascadeState, mode) == L::CascadeState_m_mode);
     assert!(offset_of!(CascadeState, to_be_deleted) == L::CascadeState_m_to_be_deleted);
     assert!(offset_of!(CascadeState, to_be_nullified) == L::CascadeState_m_to_be_nullified);
@@ -475,1258 +636,75 @@ impl Drop for CascadeState {
     }
 }
 
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_c1_string_data(this: *mut Printable, s: StringData);
-}
-
-/// `m_table.unchecked_ptr()`
-#[inline]
-pub(crate) unsafe fn tp(o: *const Obj) -> *mut u8 {
-    (*o).table.table
-}
-/// `m_table->` (the checked `TableRef::operator->`).
-#[inline]
-pub(crate) unsafe fn tarrow(o: *const Obj) -> *mut u8 {
-    tref_arrow((&raw const (*o).table).cast())
-}
-/// `get_table()->` on a copy of `m_table`.
-#[inline]
-pub(crate) unsafe fn get_table_arrow(o: *const Obj) -> *mut u8 {
-    let t = (*o).table;
-    tref_arrow((&raw const t).cast())
-}
-
-/// `Obj::get_tree_top()`
-#[inline]
-pub(crate) unsafe fn tree_top(o: *const Obj) -> *mut u8 {
-    if key_unresolved((*o).key) {
-        table_tombstones(tp(o))
-    } else {
-        table_clusters(tp(o))
-    }
-}
-
-/// `Obj(TableRef, MemRef, ObjKey, size_t)`; `m_storage_version` from
-/// `get_alloc()` (the checked `TableRef::operator->`).
-pub(crate) unsafe fn obj_new(t: TableRef, mem: MemRef, key: i64, row: usize) -> Obj {
-    let mut o = Obj {
-        table: t,
-        key,
-        mem_addr: mem.addr,
-        mem_ref: mem.r#ref,
-        row,
-        storage_version: u64::MAX,
-        version_counter: 0,
-        valid: true,
-        _pad: [0; 3],
-    };
-    o.storage_version = storage_version(tref_arrow((&raw const o.table).cast()));
-    o
-}
-
 // ---------------------------------------------------------------------------
 // Exceptions
 // ---------------------------------------------------------------------------
 
-pub(crate) unsafe fn throw_logic_like(code: i32, msg: &[u8], vtable: *const u8, ti: *const u8, d1: unsafe extern "C" fn(*mut u8), ia: bool) -> ! {
-    let pe = PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    if ia {
-        crate::exceptions::invalid_argument_c1(e, code, msg.len(), msg.as_ptr());
-    } else {
-        crate::exceptions::logic_error_c1(e, code, msg.len(), msg.as_ptr());
+/// `throw E(code, msg)` for a class with this vtable, type info and destructor, whose base is
+/// `InvalidArgument` or `LogicError`.
+///
+/// # Safety
+/// The parts must be those of one class that adds no fields.
+pub(crate) unsafe fn throw_logic_like(
+    code: i32,
+    msg: &[u8],
+    vtable: *const u8,
+    ti: *const u8,
+    d1: unsafe extern "C" fn(*mut u8),
+    is_invalid_argument: bool,
+) -> ! {
+    // SAFETY: same contract. The storage has the size of the class.
+    unsafe {
+        let pe = PendingException::new(L::Exception_SIZE); // Throws
+        let base = if is_invalid_argument {
+            crate::exceptions::invalid_argument_c1
+        } else {
+            crate::exceptions::logic_error_c1
+        };
+        base(pe.ptr(), code, msg.len(), msg.as_ptr()); // Throws
+        pe.ptr().cast::<*const u8>().write(vtable.wrapping_add(16));
+        pe.throw(ti, d1)
     }
-    *(e as *mut *const u8) = vtable.wrapping_add(16);
-    pe.throw(ti, d1)
 }
 
 /// `throw InvalidArgument(code, msg)`
 #[cold]
 pub(crate) fn throw_invalid_argument(code: i32, msg: &[u8]) -> ! {
-    use crate::exceptions::InvalidArgument as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    // SAFETY: the vtable, the type info and the destructor are those of the class.
-    unsafe { throw_logic_like(code, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, true) }
+    throw(Class::InvalidArgument, code, msg)
 }
 /// `throw InvalidArgument(code, util::format(fmt, args...))`
 #[cold]
-pub(crate) unsafe fn throw_invalid_argument_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::InvalidArgument as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let mut msg = LocalString::format(fmt, args);
-    let e = pe.ptr();
-    {
-        let m = msg.bytes();
-        crate::exceptions::invalid_argument_c1(e, code, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(T::TI.as_ptr().cast(), d1)
+pub(crate) fn throw_invalid_argument_fmt(code: i32, fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
+    throw_format(Class::InvalidArgument, code, fmt, args)
 }
 /// `throw IllegalOperation(msg)`
 #[cold]
-pub(crate) unsafe fn throw_illegal_operation(msg: &[u8]) -> ! {
-    use crate::exceptions::IllegalOperation as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    throw_logic_like(crate::error_codes::code::IllegalOperation, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, false)
+pub(crate) fn throw_illegal_operation(msg: &[u8]) -> ! {
+    throw(Class::IllegalOperation, code::IllegalOperation, msg)
 }
 /// `throw IllegalOperation(util::format(fmt, args...))`
 #[cold]
-pub(crate) unsafe fn throw_illegal_operation_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
-    use crate::exceptions::IllegalOperation as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let mut msg = LocalString::format(fmt, args);
-    let e = pe.ptr();
-    {
-        let m = msg.bytes();
-        crate::exceptions::logic_error_c1(e, crate::error_codes::code::IllegalOperation, m.len(), m.as_ptr());
-    }
-    msg.destroy();
-    *(e as *mut *const u8) = (T::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(T::TI.as_ptr().cast(), d1)
+pub(crate) fn throw_illegal_operation_fmt(fmt: &core::ffi::CStr, args: &[Printable]) -> ! {
+    throw_format(Class::IllegalOperation, code::IllegalOperation, fmt, args)
 }
 /// `throw LogicError(code, msg)`
 #[cold]
-pub(crate) unsafe fn throw_logic_error(code: i32, msg: &[u8]) -> ! {
-    use crate::exceptions::LogicError as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    throw_logic_like(code, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, false)
+pub(crate) fn throw_logic_error(code: i32, msg: &[u8]) -> ! {
+    throw(Class::LogicError, code, msg)
 }
 /// `throw StaleAccessor(msg)`
 #[cold]
-pub(crate) unsafe fn throw_stale_accessor(msg: &[u8]) -> ! {
-    use crate::exceptions::StaleAccessor as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    throw_logic_like(crate::error_codes::code::StaleAccessor, msg, T::VTABLE.as_ptr().cast(), T::TI.as_ptr().cast(), d1, false)
-}
-/// `throw NotNullable(Group::table_name_to_class_name(m_table->get_name()),
-/// m_table->get_column_name(col_key))`. GCC evaluates the arguments right to
-/// left.
-#[cold]
-pub(crate) unsafe fn throw_not_nullable(o: *const Obj, col: i64) -> ! {
-    use crate::exceptions::NotNullable as T;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        T::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let prop = table_column_name(tarrow(o), col);
-    let class = table_name_to_class_name(table_get_name(Table::from_ptr(tarrow(o))));
-    not_nullable_c1(pe.ptr(), &class, &prop);
-    pe.throw(T::TI.as_ptr().cast(), d1)
-}
-
-/// `template <> NotNullable::NotNullable(const StringData&, const StringData&)`
-/// (first emitted by obj.o).
-#[export_name = "_ZN5realm11NotNullableC1INS_10StringDataES2_EERKT_RKT0_"]
-pub unsafe extern "C-unwind" fn not_nullable_c1(this: *mut u8, object_type: *const StringData, property: *const StringData) {
-    let mut args = [core::mem::zeroed::<Printable>(); 2];
-    printable_c1_string_data(&mut args[0], *object_type);
-    printable_c1_string_data(&mut args[1], *property);
-    let mut msg = LocalString::format(c"Invalid null value for non-nullable property '%1.%2'.", &args);
-    {
-        let m = msg.bytes();
-        crate::exceptions::invalid_argument_c2(this, crate::error_codes::code::PropertyNotNullable, m.len(), m.as_ptr());
-    }
-    *(this as *mut *const u8) = (crate::exceptions::NotNullable::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    msg.destroy();
+pub(crate) fn throw_stale_accessor(msg: &[u8]) -> ! {
+    throw(Class::StaleAccessor, code::StaleAccessor, msg)
 }
 
 /// `REALM_UNREACHABLE()` in obj.cpp.
 #[cold]
-pub(crate) unsafe fn unreachable_code(line: i64) -> ! {
+pub(crate) fn unreachable_code(line: i64) -> ! {
+    const OBJ_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/obj.cpp\0");
     let mut empty = [0usize; 2];
-    crate::terminate::terminate(b"Unreachable code\0".as_ptr(), OBJ_CPP.as_ptr(), line, &mut empty)
-}
-const OBJ_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/obj.cpp\0");
-
-// ---------------------------------------------------------------------------
-// Construction, allocator, refresh
-// ---------------------------------------------------------------------------
-
-/// `Obj::Obj(TableRef table, MemRef mem, ObjKey key, size_t row_ndx)`
-#[export_name = "_ZN5realm3ObjC2ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-pub unsafe extern "C-unwind" fn ctor_c2(this: *mut Obj, t_ptr: *mut u8, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, row: usize) {
-    ctor_c1(this, t_ptr, t_ver, mem_addr, mem_ref, key, row)
-}
-#[export_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-pub unsafe extern "C-unwind" fn ctor_c1(this: *mut Obj, t_ptr: *mut u8, t_ver: u64, mem_addr: *mut u8, mem_ref: usize, key: i64, row: usize) {
-    let o = &mut *this;
-    o.table = TableRef { table: t_ptr, version: t_ver };
-    o.key = key;
-    o.mem_addr = mem_addr;
-    o.mem_ref = mem_ref;
-    o.row = row;
-    o.storage_version = u64::MAX;
-    o.version_counter = 0;
-    o.valid = true;
-    o.storage_version = storage_version(tref_arrow((&raw const o.table).cast()));
-}
-
-/// `Allocator& Obj::get_alloc() const`: the checked `m_table->m_alloc`.
-#[export_name = "_ZNK5realm3Obj9get_allocEv"]
-pub unsafe extern "C-unwind" fn get_alloc(this: *const Obj) -> *mut u8 {
-    tarrow(this)
-}
-/// `Allocator& Obj::_get_alloc() const noexcept`
-#[export_name = "_ZNK5realm3Obj10_get_allocEv"]
-pub unsafe extern "C" fn _get_alloc(this: *const Obj) -> *mut u8 {
-    tp(this)
-}
-/// `const Spec& Obj::get_spec() const`
-#[export_name = "_ZNK5realm3Obj8get_specEv"]
-pub unsafe extern "C" fn get_spec(this: *const Obj) -> *mut u8 {
-    table_spec(tp(this))
-}
-/// `const ClusterTree* Obj::get_tree_top() const`
-#[export_name = "_ZNK5realm3Obj12get_tree_topEv"]
-pub unsafe extern "C" fn get_tree_top(this: *const Obj) -> *mut u8 {
-    tree_top(this)
-}
-/// `Replication* Obj::get_replication() const`
-#[export_name = "_ZNK5realm3Obj15get_replicationEv"]
-pub unsafe extern "C-unwind" fn get_replication(this: *const Obj) -> *mut u8 {
-    table_repl(tarrow(this))
-}
-
-/// `bool Obj::update() const`
-#[export_name = "_ZNK5realm3Obj6updateEv"]
-pub unsafe extern "C-unwind" fn update(this: *const Obj) -> bool {
-    let o = this as *mut Obj;
-    let new_obj = tree_get(tree_top(o), (*o).key);
-    let changes = (*o).mem_addr != new_obj.mem_addr || (*o).row != new_obj.row;
-    if changes {
-        (*o).mem_addr = new_obj.mem_addr;
-        (*o).mem_ref = new_obj.mem_ref;
-        (*o).row = new_obj.row;
-        (*o).version_counter = (*o).version_counter.wrapping_add(1);
-    }
-    (*o).storage_version = new_obj.storage_version;
-    (*o).table = new_obj.table;
-    changes
-}
-
-/// `Obj::_update_if_needed()` (inline)
-#[inline]
-pub(crate) unsafe fn _update_if_needed(o: *const Obj) -> bool {
-    if storage_version(tp(o)) != (*o).storage_version {
-        return update(o);
-    }
-    false
-}
-
-const UPDATE_STATUS_DETACHED: i32 = 0;
-const UPDATE_STATUS_UPDATED: i32 = 1;
-const UPDATE_STATUS_NO_CHANGE: i32 = 2;
-
-/// `UpdateStatus Obj::update_if_needed() const`
-#[export_name = "_ZNK5realm3Obj16update_if_neededEv"]
-pub unsafe extern "C-unwind" fn update_if_needed(this: *const Obj) -> i32 {
-    let o = this as *mut Obj;
-    if !tref_bool((&raw const (*o).table).cast()) {
-        return UPDATE_STATUS_DETACHED;
-    }
-    let current = storage_version(tp(o));
-    if current != (*o).storage_version {
-        let mut st = State::new();
-        cluster_tree_try_get((&raw mut st).cast(), tree_top(o), (*o).key);
-        if st.index == usize::MAX {
-            return UPDATE_STATUS_DETACHED;
-        }
-        (*o).storage_version = current;
-        if (*o).mem_addr != st.mem_addr || (*o).row != st.index {
-            (*o).mem_addr = st.mem_addr;
-            (*o).mem_ref = st.mem_ref;
-            (*o).row = st.index;
-            (*o).version_counter = (*o).version_counter.wrapping_add(1);
-            return UPDATE_STATUS_UPDATED;
-        }
-    }
-    UPDATE_STATUS_NO_CHANGE
-}
-
-/// `void Obj::checked_update_if_needed() const`
-#[export_name = "_ZNK5realm3Obj24checked_update_if_neededEv"]
-pub unsafe extern "C-unwind" fn checked_update_if_needed(this: *const Obj) {
-    if update_if_needed(this) == UPDATE_STATUS_DETACHED {
-        tref_check((&raw const (*this).table).cast());
-        // get_tree_top()->get(m_key): should always throw. The inlined
-        // ClusterTree::get still builds the Obj, whose constructor reads the
-        // storage version through the checked TableRef::operator->.
-        let _ = tree_get(tree_top(this), (*this).key);
-    }
-}
-
-/// `bool Obj::is_valid() const noexcept`
-#[export_name = "_ZNK5realm3Obj8is_validEv"]
-pub unsafe extern "C" fn is_valid(this: *const Obj) -> bool {
-    let o = this as *mut Obj;
-    if (*o).valid {
-        (*o).valid = tref_bool((&raw const (*o).table).cast())
-            && (storage_version(tp(o)) == (*o).storage_version || cluster_tree_is_valid(tree_top_valid(o), (*o).key));
-    }
-    (*o).valid
-}
-/// `Table::is_valid(ObjKey)` picks the tree by the key, as `get_tree_top`.
-#[inline]
-unsafe fn tree_top_valid(o: *const Obj) -> *mut u8 {
-    tree_top(o)
-}
-
-/// `void Obj::remove()`
-#[export_name = "_ZN5realm3Obj6removeEv"]
-pub unsafe extern "C-unwind" fn remove(this: *mut Obj) {
-    table_remove_object(Table::from_ptr(tarrow(this)), (*this).key);
-}
-/// `void Obj::invalidate()`
-#[export_name = "_ZN5realm3Obj10invalidateEv"]
-pub unsafe extern "C-unwind" fn invalidate(this: *mut Obj) {
-    (*this).key = table_invalidate_object(Table::from_ptr(tarrow(this)), (*this).key);
-}
-
-/// `ColKey Obj::get_column_key(StringData) const`
-#[export_name = "_ZNK5realm3Obj14get_column_keyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn get_column_key(this: *const Obj, name: StringData) -> i64 {
-    table_get_column_key(get_table_arrow(this), name)
-}
-/// `TableKey Obj::get_table_key() const`
-#[export_name = "_ZNK5realm3Obj13get_table_keyEv"]
-pub unsafe extern "C-unwind" fn get_table_key(this: *const Obj) -> u32 {
-    table_key(get_table_arrow(this))
-}
-/// `ObjLink Obj::get_link() const`
-#[export_name = "_ZNK5realm3Obj8get_linkEv"]
-pub unsafe extern "C-unwind" fn get_link(this: *const Obj) -> ObjLink {
-    (*this).link()
-}
-/// `TableRef Obj::get_target_table(ColKey) const`
-#[export_name = "_ZNK5realm3Obj16get_target_tableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_target_table(this: *const Obj, col: i64) -> TableRef {
-    if tref_bool((&raw const (*this).table).cast()) {
-        table_friend_get_opposite_link_table(Table::from_ptr(tp(this)), col)
-    } else {
-        TableRef::NULL
-    }
-}
-/// `TableRef Obj::get_target_table(ObjLink) const`
-#[export_name = "_ZNK5realm3Obj16get_target_tableENS_7ObjLinkE"]
-pub unsafe extern "C-unwind" fn get_target_table_link(this: *const Obj, link: ObjLink) -> TableRef {
-    if tref_bool((&raw const (*this).table).cast()) {
-        group_get_table(table_get_parent_group(Table::from_ptr(tp(this))), link.table)
-    } else {
-        TableRef::NULL
-    }
-}
-/// `ColKey Obj::get_primary_key_column() const`
-#[export_name = "_ZNK5realm3Obj22get_primary_key_columnEv"]
-pub unsafe extern "C-unwind" fn get_primary_key_column(this: *const Obj) -> i64 {
-    table_get_primary_key_column(Table::from_ptr(tarrow(this)))
-}
-/// `ColKey Obj::spec_ndx2colkey(size_t)`
-#[export_name = "_ZN5realm3Obj15spec_ndx2colkeyEm"]
-pub unsafe extern "C-unwind" fn spec_ndx2colkey(this: *mut Obj, ndx: usize) -> i64 {
-    // Table::spec_ndx2colkey (inline): m_spec.get_key(ndx)
-    spec_get_key(crate::spec::spec_of(get_table_arrow(this)), ndx)
-}
-/// `size_t Obj::colkey2spec_ndx(ColKey)`
-#[export_name = "_ZN5realm3Obj15colkey2spec_ndxENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn colkey2spec_ndx(this: *mut Obj, col: i64) -> usize {
-    leaf_ndx2spec_ndx(get_table_arrow(this), col_idx(col))
-}
-
-/// `StableIndex` (8 bytes): is_column, is_collection, i16 col_index, i32 salt.
-#[inline]
-pub(crate) fn stable_index(col: i64, salt: i64) -> u64 {
-    let is_coll = col_has(col, ATTR_COLLECTION) as u64;
-    1 | (is_coll << 8) | (((col_idx(col) as u16) as u64) << 16) | ((salt as u32 as u64) << 32)
-}
-#[inline]
-pub(crate) fn si_is_collection(si: u64) -> bool {
-    (si >> 8) as u8 != 0
-}
-/// `StableIndex::get_index()`: `unsigned(m_col_index)` of an `int16_t`.
-#[inline]
-pub(crate) fn si_index(si: u64) -> u32 {
-    ((si >> 16) as u16 as i16) as i32 as u32
-}
-#[inline]
-pub(crate) fn si_salt(si: u64) -> i64 {
-    (si >> 32) as u32 as i32 as i64
-}
-
-/// `ArrayMixed values(_get_alloc()); values.init_from_ref(col ref);
-/// values.get_key(m_row_ndx)`
-unsafe fn mixed_key_at(o: *const Obj, idx: u32) -> i64 {
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(Kind::Mixed, tp(o));
-    let r = array_get_from_header((*o).mem_addr, idx as usize + 1) as usize;
-    leaf.init_from_ref(r);
-    crate::array_mixed::get_key(leaf.as_ptr(), (*o).row)
-}
-
-/// `StableIndex Obj::build_index(ColKey) const`
-#[export_name = "_ZNK5realm3Obj11build_indexENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn build_index(this: *const Obj, col: i64) -> u64 {
-    if col_has(col, ATTR_COLLECTION) {
-        return stable_index(col, 0);
-    }
-    _update_if_needed(this);
-    let key = mixed_key_at(this, col_idx(col));
-    stable_index(col, key)
-}
-
-/// `bool Obj::check_index(StableIndex) const`
-#[export_name = "_ZNK5realm3Obj11check_indexENS_11StableIndexE"]
-pub unsafe extern "C-unwind" fn check_index(this: *const Obj, si: u64) -> bool {
-    if si_is_collection(si) {
-        return true;
-    }
-    _update_if_needed(this);
-    let key = mixed_key_at(this, si_index(si));
-    key == si_salt(si)
-}
-
-/// `ref_type Obj::Internal::get_ref(const Obj&, ColKey)`
-#[export_name = "_ZN5realm3Obj8Internal7get_refERKS0_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn internal_get_ref(obj: *const Obj, col: i64) -> usize {
-    get_int(obj, col_idx(col)) as usize
-}
-
-// ---------------------------------------------------------------------------
-// Getters
-// ---------------------------------------------------------------------------
-
-/// The column's leaf ref (`to_ref(Array::get(m_mem.get_addr(), idx + 1))`).
-#[inline]
-pub(crate) unsafe fn col_ref(o: *const Obj, idx: u32) -> usize {
-    array_get_from_header((*o).mem_addr, idx as usize + 1) as usize
-}
-
-/// A leaf built on the stack and attached to the column's ref (`T values(alloc);
-/// values.init_from_ref(ref);`).
-pub(crate) unsafe fn leaf_at(buf: &mut LeafBuf, kind: Kind, alloc: *const u8, o: *const Obj, idx: u32) -> crate::cluster::leaf::Leaf {
-    let leaf = buf.construct(kind, alloc);
-    let r = col_ref(o, idx);
-    leaf.init_from_ref(r);
-    leaf
-}
-
-/// `ArrayIntNull::get(ndx)` (inline)
-pub(crate) unsafe fn int_null_get(a: ArrayPtr, ndx: usize) -> Option<i64> {
-    let v = a.get(ndx + 1);
-    let null = a.get(0);
-    if v == null {
-        None
-    } else {
-        Some(v)
-    }
-}
-
-/// `ArrayTimestamp::get(ndx)` (inline)
-pub(crate) unsafe fn timestamp_get(p: *mut u8, ndx: usize) -> Timestamp {
-    let secs = ArrayPtr(p.add(L::ArrayTimestamp_m_seconds));
-    match int_null_get(secs, ndx) {
-        None => Timestamp { seconds: 0, nanoseconds: 0, is_null: true },
-        Some(s) => {
-            let ns = ArrayPtr(p.add(L::ArrayTimestamp_m_nanoseconds)).get(ndx) as i32;
-            Timestamp { seconds: s, nanoseconds: ns, is_null: false }
-        }
-    }
-}
-
-/// `std::optional<ObjectId>` (13 bytes, returned in rax:rdx).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct R2 {
-    pub lo: u64,
-    pub hi: u64,
-}
-const _: () = assert!(core::mem::size_of::<R2>() == 16);
-
-/// `template <> int64_t Obj::_get<int64_t>(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj4_getIlEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_int(this: *const Obj, idx: u32) -> i64 {
-    let alloc = tp(this);
-    if storage_version(alloc) != (*this).storage_version {
-        update(this);
-    }
-    let r = col_ref(this, idx);
-    let header = allocator_translate(alloc, r);
-    let width = crate::node::get_width_from_header(header);
-    crate::array::get_direct_w(header.add(8), width, (*this).row)
-}
-
-/// `_get<util::Optional<int64_t>>`
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalIlEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_int(this: *const Obj, idx: u32) -> OptI64 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::IntNull, tp(this), this, idx);
-    match leaf.nullable_ints().get((*this).row) {
-        Some(v) => OptI64 { v, engaged: true },
-        None => OptI64 { v: 0, engaged: false },
-    }
-}
-
-/// `_get<bool>`: `ArrayBool` (an `Array`): `get(ndx) != 0`.
-#[export_name = "_ZNK5realm3Obj4_getIbEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_bool(this: *const Obj, idx: u32) -> bool {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::BoolNull, tp(this), this, idx);
-    leaf.array().get((*this).row) != 0
-}
-
-/// `_get<util::Optional<bool>>`: `ArrayBoolNull`, null is 3.
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalIbEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_bool(this: *const Obj, idx: u32) -> OptBool {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::BoolNull, tp(this), this, idx);
-    let v = leaf.array().get((*this).row);
-    if v == 3 {
-        OptBool { v: 0, engaged: false }
-    } else {
-        OptBool { v: (v != 0) as u8, engaged: true }
-    }
-}
-
-pub(crate) const NULL_FLOAT: u32 = 0x7fc0_00aa;
-pub(crate) const NULL_DOUBLE: u64 = 0x7ff8_0000_0000_00aa;
-/// `null::is_null_float<float>`: the exact bit pattern.
-#[inline]
-pub(crate) fn is_null_float_bits(b: u32) -> bool {
-    b == NULL_FLOAT
-}
-#[inline]
-pub(crate) fn is_null_double_bits(b: u64) -> bool {
-    b == NULL_DOUBLE
-}
-
-/// `_get<util::Optional<float>>`
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalIfEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_float(this: *const Obj, idx: u32) -> OptF32 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Float, tp(this), this, idx);
-    let v = leaf.floats().get_nullable((*this).row);
-    OptF32 { v: v.unwrap_or(0.0), engaged: v.is_some() }
-}
-/// `_get<util::Optional<double>>`
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalIdEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_double(this: *const Obj, idx: u32) -> OptF64 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Double, tp(this), this, idx);
-    let v = leaf.doubles().get_nullable((*this).row);
-    OptF64 { v: v.unwrap_or(0.0), engaged: v.is_some() }
-}
-/// `_get<float>` (a `BasicArray<float>`).
-unsafe fn get_float(this: *const Obj, idx: u32) -> f32 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Float, tp(this), this, idx);
-    leaf.floats().get((*this).row)
-}
-unsafe fn get_double(this: *const Obj, idx: u32) -> f64 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Double, tp(this), this, idx);
-    leaf.doubles().get((*this).row)
-}
-
-/// `template <> StringData Obj::_get<StringData>(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj4_getINS_10StringDataEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_string(this: *const Obj, idx: u32) -> StringData {
-    let alloc = tp(this);
-    if storage_version(alloc) != (*this).storage_version {
-        update(this);
-    }
-    let r = col_ref(this, idx);
-    let spec_ndx = leaf_ndx2spec_ndx(tarrow(this), idx);
-    let spec = crate::spec::spec_of(tp(this));
-    if spec_is_string_enum_type(spec, spec_ndx) {
-        let mut buf = LeafBuf::new();
-        let leaf = buf.construct(Kind::String, get_alloc(this));
-        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(this));
-        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
-        crate::array_string::init_from_ref(leaf.as_ptr(), r);
-        crate::array_string::get(leaf.as_ptr(), (*this).row)
-    } else {
-        array_string_get_static(allocator_translate(alloc, r), (*this).row, alloc)
-    }
-}
-
-/// `static StringData ArrayString::get(const char* header, size_t ndx,
-/// Allocator&)` (inline).
-unsafe fn array_string_get_static(header: *mut u8, ndx: usize, alloc: *mut u8) -> StringData {
-    let flags = *header.add(4);
-    if flags & 0x40 == 0 {
-        return string_short_get_static(header, ndx);
-    }
-    let bin = if flags & 0x20 == 0 {
-        crate::array_blobs_small::get_static(header, ndx, alloc)
-    } else {
-        big_blobs_get_static(header, ndx, alloc)
-    };
-    if bin.data.is_null() {
-        StringData { data: core::ptr::null(), size: 0 }
-    } else {
-        StringData { data: bin.data, size: bin.size.wrapping_sub(1) }
-    }
-}
-/// `ArrayStringShort::get(header, ndx, true)` (inline). `data[width - 1]` is a
-/// (signed) `char`.
-unsafe fn string_short_get_static(header: *mut u8, ndx: usize) -> StringData {
-    let width = (1usize << (*header.add(4) & 7)) >> 1;
-    let data = header.add(8 + ndx * width);
-    if width == 0 {
-        return StringData { data: core::ptr::null(), size: 0 };
-    }
-    let size = (width - 1).wrapping_sub(*data.add(width - 1) as i8 as isize as usize);
-    if size == usize::MAX {
-        return StringData { data: core::ptr::null(), size: 0 };
-    }
-    StringData { data, size }
-}
-/// `ArrayBigBlobs::get(header, ndx, alloc)` (inline).
-unsafe fn big_blobs_get_static(header: *mut u8, ndx: usize, alloc: *mut u8) -> BinaryData {
-    let blob_ref = array_get_from_header(header, ndx) as usize;
-    if blob_ref == 0 {
-        return BinaryData { data: core::ptr::null(), size: 0 };
-    }
-    let bh = allocator_translate(alloc, blob_ref);
-    if *bh.add(4) & 0x20 == 0 {
-        return BinaryData { data: bh.add(8), size: crate::abi::array::get_size_from_header(bh) };
-    }
-    BinaryData { data: core::ptr::null(), size: 0 }
-}
-/// `ArrayBinary::get(header, ndx, alloc)` (inline).
-unsafe fn array_binary_get_static(header: *mut u8, ndx: usize, alloc: *mut u8) -> BinaryData {
-    if *header.add(4) & 0x20 == 0 {
-        crate::array_blobs_small::get_static(header, ndx, alloc)
-    } else {
-        big_blobs_get_static(header, ndx, alloc)
-    }
-}
-
-/// `template <> BinaryData Obj::_get<BinaryData>(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj4_getINS_10BinaryDataEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_binary(this: *const Obj, idx: u32) -> BinaryData {
-    let alloc = tp(this);
-    if storage_version(alloc) != (*this).storage_version {
-        update(this);
-    }
-    let r = col_ref(this, idx);
-    array_binary_get_static(allocator_translate(alloc, r), (*this).row, alloc)
-}
-
-/// `_get<Timestamp>`
-#[export_name = "_ZNK5realm3Obj4_getINS_9TimestampEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_timestamp(this: *const Obj, idx: u32) -> Timestamp {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Timestamp, tp(this), this, idx);
-    timestamp_get(leaf.as_ptr(), (*this).row)
-}
-
-/// `_get<Decimal128>`
-#[export_name = "_ZNK5realm3Obj4_getINS_10Decimal128EEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_decimal(this: *const Obj, idx: u32) -> Decimal128 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Decimal, tp(this), this, idx);
-    crate::array_decimal128::get(leaf.as_ptr(), (*this).row)
-}
-
-/// `_get<util::Optional<ObjectId>>`
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalINS_8ObjectIdEEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_object_id(this: *const Obj, idx: u32) -> R2 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::ObjectIdNull, tp(this), this, idx);
-    let r = crate::array_fixed_bytes::object_id::null_get(leaf.as_ptr(), (*this).row);
-    R2 { lo: r.lo, hi: r.hi }
-}
-
-/// `_get<util::Optional<UUID>>` (17 bytes through sret).
-#[export_name = "_ZNK5realm3Obj4_getISt8optionalINS_4UUIDEEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_opt_uuid(ret: *mut u8, this: *const Obj, idx: u32) -> *mut u8 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::UuidNull, tp(this), this, idx);
-    crate::array_fixed_bytes::uuid::null_get(ret.cast(), leaf.as_ptr(), (*this).row);
-    ret
-}
-
-/// `Mixed Obj::get_unfiltered_mixed(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj20get_unfiltered_mixedENS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_unfiltered_mixed(ret: *mut Mixed, this: *const Obj, idx: u32) -> *mut Mixed {
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Mixed, get_alloc(this), this, idx);
-    crate::array_mixed::get(ret, leaf.as_ptr(), (*this).row);
-    ret
-}
-pub(crate) unsafe fn unfiltered_mixed(o: *const Obj, idx: u32) -> Mixed {
-    let mut m = mixed_null();
-    get_unfiltered_mixed(&mut m, o, idx);
-    m
-}
-
-/// `template <> Mixed Obj::_get<Mixed>(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj4_getINS_5MixedEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_mixed(ret: *mut Mixed, this: *const Obj, idx: u32) -> *mut Mixed {
-    _update_if_needed(this);
-    let m = unfiltered_mixed(this, idx);
-    *ret = if m_is_unresolved_link(&m) { mixed_null() } else { m };
-    ret
-}
-pub(crate) unsafe fn mixed_at(o: *const Obj, idx: u32) -> Mixed {
-    let mut m = mixed_null();
-    get_mixed(&mut m, o, idx);
-    m
-}
-
-/// `ArrayKey::get(ndx)`: stored value − 1.
-unsafe fn key_leaf_get(leaf: crate::cluster::leaf::Leaf, ndx: usize) -> i64 {
-    leaf.array().get(ndx).wrapping_sub(1)
-}
-
-/// `template <> ObjKey Obj::_get<ObjKey>(ColKey::Idx) const`
-#[export_name = "_ZNK5realm3Obj4_getINS_6ObjKeyEEET_NS_6ColKey3IdxE"]
-pub unsafe extern "C-unwind" fn get_key(this: *const Obj, idx: u32) -> i64 {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Key, tp(this), this, idx);
-    let k = key_leaf_get(leaf, (*this).row);
-    if key_unresolved(k) {
-        NULL_KEY
-    } else {
-        k
-    }
-}
-
-/// `ObjKey Obj::get_unfiltered_link(ColKey) const`
-#[export_name = "_ZNK5realm3Obj19get_unfiltered_linkENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_unfiltered_link(this: *const Obj, col: i64) -> i64 {
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::Key, get_alloc(this), this, col_idx(col));
-    key_leaf_get(leaf, (*this).row)
-}
-
-/// `bool Obj::is_unresolved(ColKey) const`
-#[export_name = "_ZNK5realm3Obj13is_unresolvedENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn is_unresolved(this: *const Obj, col: i64) -> bool {
-    table_check_column(tarrow(this), col);
-    _update_if_needed(this);
-    key_unresolved(get_unfiltered_link(this, col))
-}
-
-/// `ArrayTypedLink::get(ndx)` (inline): two slots per row.
-pub(crate) unsafe fn typed_link_get(a: ArrayPtr, ndx: usize) -> ObjLink {
-    let n = ndx << 1;
-    let tk = a.get(n);
-    if tk == 0 {
-        return ObjLink::NULL;
-    }
-    let k = a.get(n + 1);
-    ObjLink::new(k.wrapping_sub(1), tk.wrapping_sub(1) as u32 & 0x7fff_ffff)
-}
-
-/// `get<T>` common prologue: `m_table->check_column(col_key)`.
-#[inline]
-unsafe fn check(this: *const Obj, col: i64) {
-    table_check_column(tarrow(this), col);
-}
-
-/// `template <> int64_t Obj::get<int64_t>(ColKey) const`
-#[export_name = "_ZNK5realm3Obj3getIlEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_int(this: *const Obj, col: i64) -> i64 {
-    check(this, col);
-    if col_has(col, ATTR_NULLABLE) {
-        let v = get_opt_int(this, col_idx(col));
-        if !v.engaged {
-            throw_illegal_operation(b"Obj::get<int64_t> cannot return null");
-        }
-        v.v
-    } else {
-        get_int(this, col_idx(col))
-    }
-}
-/// `template <> bool Obj::get<bool>(ColKey) const`
-#[export_name = "_ZNK5realm3Obj3getIbEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_bool(this: *const Obj, col: i64) -> bool {
-    check(this, col);
-    if col_has(col, ATTR_NULLABLE) {
-        let v = get_opt_bool(this, col_idx(col));
-        if !v.engaged {
-            throw_illegal_operation(b"Obj::get<int64_t> cannot return null");
-        }
-        v.v != 0
-    } else {
-        get_bool(this, col_idx(col))
-    }
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalIlEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_int(this: *const Obj, col: i64) -> OptI64 {
-    check(this, col);
-    get_opt_int(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalIbEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_bool(this: *const Obj, col: i64) -> OptBool {
-    check(this, col);
-    get_opt_bool(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getIfEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_float(this: *const Obj, col: i64) -> f32 {
-    check(this, col);
-    get_float(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalIfEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_float(this: *const Obj, col: i64) -> OptF32 {
-    check(this, col);
-    get_opt_float(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getIdEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_double(this: *const Obj, col: i64) -> f64 {
-    check(this, col);
-    get_double(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalIdEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_double(this: *const Obj, col: i64) -> OptF64 {
-    check(this, col);
-    get_opt_double(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getINS_10StringDataEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_string(this: *const Obj, col: i64) -> StringData {
-    check(this, col);
-    get_string(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getINS_10BinaryDataEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_binary(this: *const Obj, col: i64) -> BinaryData {
-    check(this, col);
-    get_binary(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getINS_9TimestampEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_timestamp(this: *const Obj, col: i64) -> Timestamp {
-    check(this, col);
-    get_timestamp(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getINS_10Decimal128EEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_decimal(this: *const Obj, col: i64) -> Decimal128 {
-    check(this, col);
-    get_decimal(this, col_idx(col))
-}
-/// `get<ObjectId>`: `ArrayObjectId` (non-null leaf): the 12 bytes.
-#[export_name = "_ZNK5realm3Obj3getINS_8ObjectIdEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_object_id(this: *const Obj, col: i64) -> R2 {
-    check(this, col);
-    let r = get_opt_object_id(this, col_idx(col));
-    R2 { lo: r.lo, hi: r.hi & 0xffff_ffff }
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalINS_8ObjectIdEEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_object_id(this: *const Obj, col: i64) -> R2 {
-    check(this, col);
-    get_opt_object_id(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getISt8optionalINS_4UUIDEEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_opt_uuid(ret: *mut u8, this: *const Obj, col: i64) -> *mut u8 {
-    check(this, col);
-    get_opt_uuid(ret, this, col_idx(col))
-}
-/// `get<UUID>` (16 bytes in rax:rdx).
-#[export_name = "_ZNK5realm3Obj3getINS_4UUIDEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_uuid(this: *const Obj, col: i64) -> R2 {
-    check(this, col);
-    let mut o = [0u8; 17];
-    get_opt_uuid(o.as_mut_ptr(), this, col_idx(col));
-    core::ptr::read_unaligned(o.as_ptr().cast::<R2>())
-}
-#[export_name = "_ZNK5realm3Obj3getINS_6ObjKeyEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_key(this: *const Obj, col: i64) -> i64 {
-    check(this, col);
-    get_key(this, col_idx(col))
-}
-#[export_name = "_ZNK5realm3Obj3getINS_5MixedEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_mixed(ret: *mut Mixed, this: *const Obj, col: i64) -> *mut Mixed {
-    check(this, col);
-    get_mixed(ret, this, col_idx(col))
-}
-/// `_get<ObjLink>` (generic): `ArrayTypedLink` leaf.
-unsafe fn get_obj_link(this: *const Obj, idx: u32) -> ObjLink {
-    _update_if_needed(this);
-    let mut buf = LeafBuf::new();
-    let leaf = leaf_at(&mut buf, Kind::TypedLink, tp(this), this, idx);
-    typed_link_get(leaf.array().as_ptr(), (*this).row)
-}
-#[export_name = "_ZNK5realm3Obj3getINS_7ObjLinkEEET_NS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_t_obj_link(this: *const Obj, col: i64) -> ObjLink {
-    check(this, col);
-    get_obj_link(this, col_idx(col))
-}
-
-/// `Mixed Obj::get_any(ColKey) const`
-#[export_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_any(ret: *mut Mixed, this: *const Obj, col: i64) -> *mut Mixed {
-    check(this, col);
-    let idx = col_idx(col);
-    if col_has(col, ATTR_COLLECTION) {
-        let r = get_int(this, idx) as usize;
-        let t = table_get_collection_type(get_table_arrow(this), col);
-        *ret = mixed_ref(r, t as i32);
-        return ret;
-    }
-    *ret = match col_type(col) {
-        CT_INT => {
-            if col_has(col, ATTR_NULLABLE) {
-                let v = get_opt_int(this, idx);
-                if v.engaged {
-                    mixed_int(v.v)
-                } else {
-                    mixed_null()
-                }
-            } else {
-                mixed_int(get_int(this, idx))
-            }
-        }
-        CT_BOOL => {
-            let v = get_opt_bool(this, idx);
-            if v.engaged {
-                Mixed { m_type: MT_BOOL, _pad: 0, w: [v.v as u64, 0] }
-            } else {
-                mixed_null()
-            }
-        }
-        CT_FLOAT => {
-            let v = get_opt_float(this, idx);
-            mixed_float_opt(v)
-        }
-        CT_DOUBLE => {
-            let v = get_opt_double(this, idx);
-            mixed_double_opt(v)
-        }
-        CT_STRING => mixed_string(get_string(this, idx)),
-        CT_BINARY => {
-            let b = get_binary(this, idx);
-            if b.data.is_null() {
-                mixed_null()
-            } else {
-                Mixed { m_type: MT_BINARY, _pad: 0, w: [b.data as u64, b.size as u64] }
-            }
-        }
-        CT_MIXED => mixed_at(this, idx),
-        CT_TIMESTAMP => mixed_timestamp(get_timestamp(this, idx)),
-        CT_DECIMAL => mixed_decimal(get_decimal(this, idx)),
-        CT_OBJECTID => {
-            let r = get_opt_object_id(this, idx);
-            if (r.hi >> 32) & 0xff != 0 {
-                Mixed { m_type: MT_OBJECTID, _pad: 0, w: [r.lo, r.hi & 0xffff_ffff] }
-            } else {
-                mixed_null()
-            }
-        }
-        CT_UUID => {
-            let mut o = [0u8; 17];
-            get_opt_uuid(o.as_mut_ptr(), this, idx);
-            if o[16] != 0 {
-                let r = core::ptr::read_unaligned(o.as_ptr().cast::<R2>());
-                Mixed { m_type: MT_UUID, _pad: 0, w: [r.lo, r.hi] }
-            } else {
-                mixed_null()
-            }
-        }
-        CT_LINK => mixed_key(get_key(this, idx)),
-        _ => unreachable_code(651),
-    };
-    ret
-}
-pub(crate) unsafe fn any_at(o: *const Obj, col: i64) -> Mixed {
-    let mut m = mixed_null();
-    get_any(&mut m, o, col);
-    m
-}
-
-/// `Mixed(util::Optional<float>)`: null if disengaged or the null pattern.
-pub(crate) fn mixed_float_opt(v: OptF32) -> Mixed {
-    if v.engaged && !is_null_float_bits(v.v.to_bits()) {
-        Mixed { m_type: MT_FLOAT, _pad: 0, w: [v.v.to_bits() as u64, 0] }
-    } else {
-        mixed_null()
-    }
-}
-pub(crate) fn mixed_double_opt(v: OptF64) -> Mixed {
-    if v.engaged && !is_null_double_bits(v.v.to_bits()) {
-        Mixed { m_type: MT_DOUBLE, _pad: 0, w: [v.v.to_bits(), 0] }
-    } else {
-        mixed_null()
-    }
-}
-/// `Mixed(StringData)`: null for a null string.
-pub(crate) fn mixed_string(s: StringData) -> Mixed {
-    if s.data.is_null() {
-        mixed_null()
-    } else {
-        Mixed { m_type: MT_STRING, _pad: 0, w: [s.data as u64, s.size as u64] }
-    }
-}
-pub(crate) fn mixed_timestamp(t: Timestamp) -> Mixed {
-    if t.is_null {
-        mixed_null()
-    } else {
-        let mut m = Mixed { m_type: MT_TIMESTAMP, _pad: 0, w: [0; 2] };
-        unsafe { core::ptr::write(m.w.as_mut_ptr().cast::<Timestamp>(), t) };
-        m
-    }
-}
-/// `Mixed(Decimal128)`: null for the null decimal.
-pub(crate) unsafe fn mixed_decimal(d: Decimal128) -> Mixed {
-    let dd: Decimal128 = core::mem::transmute(d);
-    if dd.is_null() {
-        mixed_null()
-    } else {
-        Mixed { m_type: MT_DECIMAL, _pad: 0, w: d.w }
-    }
-}
-
-/// `Mixed Obj::get_primary_key() const`
-#[export_name = "_ZNK5realm3Obj15get_primary_keyEv"]
-pub unsafe extern "C-unwind" fn get_primary_key(ret: *mut Mixed, this: *const Obj) -> *mut Mixed {
-    let col = table_get_primary_key_column(Table::from_ptr(tarrow(this)));
-    if col != COL_NULL {
-        get_any(ret, this, col)
-    } else {
-        *ret = mixed_key((*this).key);
-        ret
-    }
-}
-
-/// `Obj Obj::_get_linked_object(ColKey, Mixed) const`
-#[export_name = "_ZNK5realm3Obj18_get_linked_objectENS_6ColKeyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn _get_linked_object(ret: *mut Obj, this: *const Obj, col: i64, link: Mixed) -> *mut Obj {
-    *ret = linked_object(this, col, &link);
-    ret
-}
-pub(crate) unsafe fn linked_object(this: *const Obj, col: i64, link: &Mixed) -> Obj {
-    if link.m_type == MT_NULL {
-        return Obj::null();
-    }
-    let target = if m_is(link, MT_TYPEDLINK) {
-        group_get_table(table_get_parent_group(Table::from_ptr(tarrow(this))), m_link(link).table)
-    } else {
-        get_target_table(this, col)
-    };
-    table_get_object(tref_arrow((&raw const target).cast()), m_key(link))
-}
-
-/// `Obj Obj::get_parent_object() const`
-#[export_name = "_ZNK5realm3Obj17get_parent_objectEv"]
-pub unsafe extern "C-unwind" fn get_parent_object(ret: *mut Obj, this: *const Obj) -> *mut Obj {
-    let mut obj = Obj::null();
-    checked_update_if_needed(this);
-    if !table_is_embedded(tarrow(this)) {
-        throw_logic_error(crate::error_codes::code::TopLevelObject, b"Object is not embedded");
-    }
-    for_each_backlink_column(tarrow(this), |bl_col| {
-        if backlinks::get_backlink_cnt(this, bl_col) == 1 {
-            let k = backlinks::get_backlink(this, bl_col, 0);
-            let t = table_get_opposite_table(Table::from_ptr(tarrow(this)), bl_col);
-            obj = table_get_object(tref_arrow((&raw const t).cast()), k);
-            return true;
-        }
-        false
-    });
-    *ret = obj;
-    ret
-}
-
-// ---------------------------------------------------------------------------
-// is_null
-// ---------------------------------------------------------------------------
-
-unsafe fn do_is_null(this: *const Obj, kind: Kind, idx: u32) -> bool {
-    let row = (*this).row;
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(kind, get_alloc(this));
-    let r = col_ref(this, idx);
-    if kind == Kind::String {
-        let spec_ndx = leaf_ndx2spec_ndx(tarrow(this), idx);
-        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(this));
-        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
-    }
-    leaf.init_from_ref(r);
-    match kind {
-        Kind::IntNull => leaf.nullable_ints().get(row).is_none(),
-        Kind::BoolNull => leaf.array().get(row) == 3,
-        Kind::Float => leaf.floats().get_nullable(row).is_none(),
-        Kind::Double => leaf.doubles().get_nullable(row).is_none(),
-        Kind::String => crate::array_string::is_null(leaf.as_ptr(), row),
-        Kind::Binary => crate::array_binary::is_null(leaf.as_ptr(), row),
-        Kind::Mixed => {
-            let mut m = mixed_null();
-            crate::array_mixed::get(&mut m, leaf.as_ptr(), row);
-            m.m_type == MT_NULL
-        }
-        Kind::Timestamp => int_null_get(ArrayPtr(leaf.as_ptr().add(L::ArrayTimestamp_m_seconds)), row).is_none(),
-        Kind::Key => {
-            // ArrayKey::is_null: `!key || key.is_unresolved()` (null is -1,
-            // unresolved keys are <= -2)
-            let k = key_leaf_get(leaf, row);
-            k == NULL_KEY || k <= -2
-        }
-        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::is_null(leaf.as_ptr(), row),
-        Kind::Decimal => {
-            let d = crate::array_decimal128::get(leaf.as_ptr(), row);
-            d.is_null()
-        }
-        Kind::UuidNull => crate::array_fixed_bytes::uuid::is_null(leaf.as_ptr(), row),
-        _ => false,
-    }
-}
-
-macro_rules! do_is_null_export {
-    ($name:ident, $sym:literal, $kind:expr) => {
-        #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(this: *const Obj, idx: u32) -> bool {
-            do_is_null(this, $kind, idx)
-        }
-    };
-}
-do_is_null_export!(do_is_null_mixed, "_ZNK5realm3Obj10do_is_nullINS_10ArrayMixedEEEbNS_6ColKey3IdxE", Kind::Mixed);
-do_is_null_export!(do_is_null_binary, "_ZNK5realm3Obj10do_is_nullINS_11ArrayBinaryEEEbNS_6ColKey3IdxE", Kind::Binary);
-do_is_null_export!(do_is_null_string, "_ZNK5realm3Obj10do_is_nullINS_11ArrayStringEEEbNS_6ColKey3IdxE", Kind::String);
-do_is_null_export!(do_is_null_timestamp, "_ZNK5realm3Obj10do_is_nullINS_14ArrayTimestampEEEbNS_6ColKey3IdxE", Kind::Timestamp);
-
-/// `bool Obj::is_null(ColKey) const`
-#[export_name = "_ZNK5realm3Obj7is_nullENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn is_null(this: *const Obj, col: i64) -> bool {
-    checked_update_if_needed(this);
-    let idx = col_idx(col);
-    if col_has(col, ATTR_NULLABLE) && !col_has(col, ATTR_COLLECTION) {
-        let kind = match col_type(col) {
-            CT_INT => Kind::IntNull,
-            CT_BOOL => Kind::BoolNull,
-            CT_FLOAT => Kind::Float,
-            CT_DOUBLE => Kind::Double,
-            CT_STRING => Kind::String,
-            CT_BINARY => Kind::Binary,
-            CT_MIXED => Kind::Mixed,
-            CT_TIMESTAMP => Kind::Timestamp,
-            CT_LINK => Kind::Key,
-            CT_OBJECTID => Kind::ObjectIdNull,
-            CT_DECIMAL => Kind::Decimal,
-            CT_UUID => Kind::UuidNull,
-            _ => unreachable_code(785),
-        };
-        return do_is_null(this, kind, idx);
-    }
-    false
-}
-
-// ---------------------------------------------------------------------------
-// Writes: field accessor and sync
-// ---------------------------------------------------------------------------
-
-/// `Array& ClusterTree::get_fields_accessor(Array& fallback, MemRef mem) const`
-/// (first emitted by obj.o).
-#[export_name = "_ZNK5realm11ClusterTree19get_fields_accessorERNS_5ArrayENS_6MemRefE"]
-pub unsafe extern "C-unwind" fn get_fields_accessor(this: *const u8, fallback: *mut u8, mem_addr: *mut u8, mem_ref: usize) -> *mut u8 {
-    let root = *fld::<*mut u8>(this, L::ClusterTree_m_root);
-    let vt = *(root as *const *const usize);
-    let is_leaf = *vt.add(0x38 / 8);
-    if is_leaf == cluster_is_leaf as *const () as usize {
-        return root;
-    }
-    let f: unsafe extern "C-unwind" fn(*const u8) -> bool = core::mem::transmute(is_leaf);
-    if f(root) {
-        return *fld::<*mut u8>(this, L::ClusterTree_m_root);
-    }
-    ArrayPtr(fallback).init_from_mem(MemRef { addr: mem_addr, r#ref: mem_ref });
-    fallback
-}
-/// The `Array fallback(alloc); Array& fields = get_tree_top()->get_fields_accessor(
-/// fallback, m_mem);` pair every setter opens with.
-pub(crate) struct Fields {
-    fallback: crate::abi::array::StackArray,
-    pub(crate) fields: *mut u8,
-}
-impl Fields {
-    /// Build `fallback` in place (`self` must not move afterwards).
-    pub(crate) unsafe fn new(alloc: *const u8) -> Fields {
-        Fields { fallback: crate::abi::array::stack_array(alloc), fields: core::ptr::null_mut() }
-    }
-    pub(crate) unsafe fn get(&mut self, o: *const Obj) -> *mut u8 {
-        let fb = self.fallback.ptr().0;
-        self.fields = get_fields_accessor(tree_top(o), fb, (*o).mem_addr, (*o).mem_ref);
-        self.fields
-    }
-}
-
-/// `Obj::sync(Node& arr)` (force-inlined)
-pub(crate) unsafe fn sync(o: *mut Obj, arr: *mut u8) {
-    let a = ArrayPtr(arr);
-    let r = a.r#ref();
-    if *fld::<bool>(arr, L::Array_m_missing_parent_update) {
-        // ClusterTree::update_ref_in_parent(key, ref): m_root->update_ref_in_parent
-        let root = *fld::<*mut u8>(tree_top(o), L::ClusterTree_m_root);
-        let f: unsafe extern "C-unwind" fn(*mut u8, i64, usize) = core::mem::transmute(*(*(root as *const *const usize)).add(0x78 / 8));
-        f(root, (*o).key, r);
-    }
-    if (*o).mem_ref != r {
-        let m = a.get_mem();
-        (*o).mem_addr = m.addr;
-        (*o).mem_ref = m.r#ref;
-        (*o).storage_version = storage_version(a.alloc_ptr());
-    }
-}
-
-/// `bool Obj::ensure_writeable()`
-#[export_name = "_ZN5realm3Obj16ensure_writeableEv"]
-pub unsafe extern "C-unwind" fn ensure_writeable(this: *mut Obj) -> bool {
-    let alloc = get_alloc(this);
-    if is_read_only(alloc, (*this).mem_ref) {
-        // ClusterTree::ensure_writeable(k): m_root->ensure_writeable(k) (vslot 0x70)
-        let root = *fld::<*mut u8>(tree_top(this), L::ClusterTree_m_root);
-        let f: unsafe extern "C-unwind" fn(*mut u8, i64) -> MemRef = core::mem::transmute(*(*(root as *const *const usize)).add(0x70 / 8));
-        let m = f(root, (*this).key);
-        (*this).mem_addr = m.addr;
-        (*this).mem_ref = m.r#ref;
-        (*this).storage_version = storage_version(alloc);
-        return true;
-    }
-    false
-}
-
-/// `SearchIndex::set(ObjKey, const Mixed&)` (vslot 0x18)
-pub(crate) unsafe fn index_set(index: *mut u8, key: i64, value: &Mixed) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, i64, *const Mixed) = core::mem::transmute(*(*(index as *const *const usize)).add(0x18 / 8));
-    f(index, key, value)
-}
-
-/// `Replication::set(const Table*, ColKey, ObjKey, Mixed, _impl::Instruction)`
-/// (vslot 0x50); `instr_Set` 13, `instr_SetDefault` 14.
-pub(crate) unsafe fn repl_set(repl: *mut u8, t: *const u8, col: i64, key: i64, value: Mixed, is_default: bool) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, Mixed, i32) =
-        core::mem::transmute(*(*(repl as *const *const usize)).add(0x50 / 8));
-    f(repl, t, col, key, value, 13 + is_default as i32)
+    // SAFETY: both strings end with a zero.
+    unsafe { crate::terminate::terminate(c"Unreachable code".as_ptr().cast(), OBJ_CPP.as_ptr(), line, &mut empty) }
 }
 
 /// `p_bytes` re-export for the submodules.

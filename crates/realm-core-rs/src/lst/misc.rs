@@ -70,7 +70,7 @@ export!("_ZNK5realm11DummyParent9add_indexERSt6vectorINS_11PathElementESaIS2_EER
     noexcept fn(_this: &DummyParent, _path: *mut Path, _index: *const u64) {}
 );
 export!("_ZNK5realm11DummyParent9get_tableEv", noexcept fn(this: &DummyParent) -> TableRef {
-    this.obj.table
+    this.obj.table_ref()
 });
 export!("_ZNK5realm16CollectionParent20check_collection_refENS_11StableIndexENS_14CollectionTypeE",
     noexcept fn(_this: *const u8, _index: u64, _type: u32) -> bool {

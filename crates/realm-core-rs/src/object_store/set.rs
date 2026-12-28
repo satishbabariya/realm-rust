@@ -865,7 +865,7 @@ pub(crate) unsafe extern "C-unwind" fn set_eq(this: *const u8, rgt: *const u8) -
     unsafe {
         let r = cb_get_obj(base(rgt)) as *const Obj;
         let l = cb_get_obj(base(this)) as *const Obj;
-        if (*l).table.version != (*r).table.version || (*l).table.table != (*r).table.table {
+        if (*l).table_ref() != (*r).table_ref() {
             return false;
         }
         let r = cb_get_obj(base(rgt)) as *const Obj;

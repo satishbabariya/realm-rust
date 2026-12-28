@@ -3,6 +3,9 @@
 //! (`LinkReplacer`), `handle_multiple_backlinks_during_schema_migration`
 //! (`EmbeddedObjectLinkMigrator`).
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::table::Table;
 use super::collections::{vfn, Guard};
 use super::rtti::Slot;
@@ -42,7 +45,7 @@ unsafe fn backlinks_at<'a>(
     let alloc = get_alloc(o);
     *fields = crate::abi::array::stack_array(alloc);
     let f = fields.ptr();
-    f.init_from_mem((*o).mem());
+    f.init_from_mem((*o).mem.get());
     let leaf = buf.construct(Kind::Backlink, alloc);
     leaf.set_parent(f.0.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
@@ -55,7 +58,7 @@ pub unsafe extern "C-unwind" fn get_backlink_cnt(this: *const Obj, col: i64) -> 
     let mut fields = crate::abi::array::stack_array(core::ptr::null());
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
-    crate::array_backlink::get_backlink_count(leaf.as_ptr(), (*this).row)
+    crate::array_backlink::get_backlink_count(leaf.as_ptr(), (*this).row.get())
 }
 
 /// `ObjKey Obj::get_backlink(ColKey backlink_col, size_t backlink_ndx) const`
@@ -65,7 +68,7 @@ pub unsafe extern "C-unwind" fn get_backlink(this: *const Obj, col: i64, ndx: us
     let mut fields = crate::abi::array::stack_array(core::ptr::null());
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
-    crate::array_backlink::get_backlink(leaf.as_ptr(), (*this).row, ndx)
+    crate::array_backlink::get_backlink(leaf.as_ptr(), (*this).row.get(), ndx)
 }
 
 /// The backlink column for `origin_col_key` of `origin`.
@@ -122,7 +125,7 @@ pub unsafe extern "C-unwind" fn get_all_backlinks(ret: *mut [*mut i64; 3], this:
     let mut fields = crate::abi::array::stack_array(core::ptr::null());
     let mut buf = LeafBuf::new();
     let leaf = backlinks_at(&mut fields, &mut buf, this, col);
-    let row = (*this).row;
+    let row = (*this).row.get();
     let cnt = crate::array_backlink::get_backlink_count(leaf.as_ptr(), row);
     *ret = [core::ptr::null_mut(); 3];
     // vec.reserve(cnt)
@@ -172,7 +175,7 @@ pub unsafe extern "C-unwind" fn add_backlink(this: *mut Obj, col: i64, origin_ke
     let leaf = buf.construct(Kind::Backlink, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
-    crate::array_backlink::add(leaf.as_ptr(), (*this).row, origin_key);
+    crate::array_backlink::add(leaf.as_ptr(), (*this).row.get(), origin_key);
     sync(this, fields);
 }
 
@@ -187,7 +190,7 @@ pub unsafe extern "C-unwind" fn remove_one_backlink(this: *mut Obj, col: i64, or
     let leaf = buf.construct(Kind::Backlink, alloc);
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
-    let ret = crate::array_backlink::remove(leaf.as_ptr(), (*this).row, origin_key);
+    let ret = crate::array_backlink::remove(leaf.as_ptr(), (*this).row.get(), origin_key);
     sync(this, fields);
     ret
 }
@@ -246,7 +249,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
     let old_key = old_link.key;
     let mut target_obj = Obj::null();
     group_get_object((&raw mut target_obj).cast(), table_get_parent_group(Table::from_ptr(tarrow(o))), old_link);
-    let target_table = target_obj.table;
+    let target_table = target_obj.table_ref();
     let t = col_type(col);
     let bl = if t == CT_TYPEDLINK || t == CT_MIXED || col_has(col, ATTR_DICTIONARY) {
         table_find_or_add_backlink_column(Table::from_ptr(tref_arrow((&raw const target_table).cast())), col, table_key(tarrow(o)))
@@ -261,7 +264,7 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
             cluster_tree_erase(table_tombstones(tref_arrow((&raw const target_table).cast())), old_key, state);
         }
     } else {
-        let mut b: crate::cluster::ObjBuf = core::mem::transmute(target_obj);
+        let mut b: crate::cluster::ObjBuf = core::mem::transmute::<Obj, _>(target_obj);
         return crate::cluster::enqueue_for_cascade(state, &mut b, strong_links, last_removed);
     }
     false
@@ -272,9 +275,9 @@ pub(crate) unsafe fn remove_backlink(o: *mut Obj, col: i64, old_link: ObjLink, s
 #[export_name = "_ZNK5realm3Obj17get_backlink_viewENS_8TableRefENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_backlink_view(ret: *mut u8, this: *const Obj, t_ptr: *mut u8, t_ver: u64, col: i64) -> *mut u8 {
     let table = TableRef { table: t_ptr, version: t_ver };
-    let tables = [table, (*this).table];
+    let tables = [table, (*this).table_ref()];
     let tables = if tref_bool((&raw const table).cast()) { &tables[..] } else { &[] };
-    construct_table_view(ret, table, col, *this, core::ptr::null_mut(), tables);
+    construct_table_view(ret, table, col, (*this).clone(), core::ptr::null_mut(), tables);
     let g = Guard(Some(|| table_view_d1(ret)));
     table_view_do_sync(ret);
     g.disarm();
@@ -353,7 +356,7 @@ pub(crate) unsafe extern "C-unwind" fn ln_on_link_property(this: *mut u8, col: i
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
     // links.set(m_row_ndx, ObjKey{}): stored as value + 1
-    leaf.array().set((*o).row, 0);
+    leaf.array().set((*o).row.get(), 0);
     sync(o, fields);
     repl_nullify_link(o, col);
 }
@@ -385,11 +388,11 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
     leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
     leaf.init_from_parent();
     let mut val = mixed_null();
-    crate::array_mixed::get(&mut val, leaf.as_ptr(), (*o).row);
+    crate::array_mixed::get(&mut val, leaf.as_ptr(), (*o).row.get());
     if m_is(&val, MT_TYPEDLINK) {
         // REALM_ASSERT(val == target): the comparison is still evaluated
         let _ = crate::mixed::compare(&val, &target);
-        crate::array_mixed::set(leaf.as_ptr(), (*o).row, mixed_null());
+        crate::array_mixed::set(leaf.as_ptr(), (*o).row.get(), mixed_null());
         sync(o, fields);
         repl_nullify_link(o, col);
     } else if m_is(&val, MT_DICTIONARY) {
@@ -402,7 +405,7 @@ unsafe fn nullify_single_link_mixed(o: *mut Obj, col: i64, target: Mixed) {
 /// `void Obj::nullify_link(ColKey, ObjLink) &&`
 #[export_name = "_ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkE"]
 pub unsafe extern "C-unwind" fn nullify_link(this: *mut Obj, col: i64, link: ObjLink) {
-    let mut n = Translator::new(&rtti::LINK_NULLIFIER_VTABLE, *this, col, link);
+    let mut n = Translator::new(&rtti::LINK_NULLIFIER_VTABLE, (*this).clone(), col, link);
     n.run();
     bump_content_version(get_alloc(this));
 }
@@ -609,7 +612,7 @@ pub unsafe extern "C-unwind" fn handle_multiple_backlinks_during_schema_migratio
                 &rtti::EMBEDDED_MIGRATOR_VTABLE,
                 linking_obj,
                 opposite_column,
-                EmState { dest_orig: *this, dest_replace: obj },
+                EmState { dest_orig: (*this).clone(), dest_replace: obj },
             );
             m.run();
         }

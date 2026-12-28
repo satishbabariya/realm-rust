@@ -6890,3 +6890,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   are not exported any more: only copy_replication.o and transaction.o used them, and both are ported.
 - **The function for embedded objects in `replicate` is still in a block of 32 bytes,** made after the columns of the
   embedded table are read. It is a plain Rust struct, because only Rust calls it.
+- **`Obj` keeps its state in cells,** because `const` members refresh it. It is not `Copy` any more: a copy that is made by
+  accident would go stale on its own, so a copy is a visible `clone()`. The getters are in `obj/get.rs`, and
+  `obj/exports.rs` has only the C++ names.
+- **`Obj::_get_linked_object` accepts a value that is not a link.** It then throws because the column has no target table,
+  so it must not assert the type first.
+- **`Obj::is_valid` is false for a tombstone of a table that has no tree for them.** C++ would read through a null pointer.

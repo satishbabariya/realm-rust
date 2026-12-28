@@ -2,6 +2,9 @@
 //! `get_id`, `add_index`, `to_string`, and the `PathElement` / `Path`
 //! (`std::vector<PathElement>`) operations they need.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::table::Table;
 use super::backlinks::{get_all_backlinks, Translator};
 use super::collections::Guard;
@@ -324,7 +327,7 @@ pub unsafe extern "C-unwind" fn traverse_path(this: *const Obj, v: FnRef, ps: Fn
             let obj = table_get_object(tref_arrow((&raw const tr).cast()), *backlinks[0]);
             let next_col = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
             let mut traverser =
-                Translator::new(&rtti::BACKLINK_TRAVERSER_VTABLE, obj, next_col, BtState { index: mixed_null(), dest: *this });
+                Translator::new(&rtti::BACKLINK_TRAVERSER_VTABLE, obj.clone(), next_col, BtState { index: mixed_null(), dest: (*this).clone() });
             traverser.run();
             let index = traverser.extra.index;
             traverse_path(&obj, v, ps, path_length + 1);
