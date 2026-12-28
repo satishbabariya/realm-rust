@@ -4,12 +4,9 @@ use core::mem::ManuallyDrop;
 
 use super::options::durability;
 use super::*;
-use crate::abi::array::ArrayCell;
 use crate::cxx::with_string;
-use crate::group_writer::{
-    group_committer_c1, group_committer_commit, group_committer_d1, group_writer_c1, group_writer_d1,
-    group_writer_prepare_evacuation, group_writer_sync_according_to_durability, group_writer_write_group,
-};
+use crate::group_writer::committer::GroupCommitter;
+use crate::group_writer::GroupWriter;
 use crate::interprocess_condvar::Timespec;
 use crate::rb_tree::{RbTree, TreeGuard};
 use crate::table::objects::clear as table_clear;
@@ -321,8 +318,8 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
 
     // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
     unsafe {
-        Writer::with(transaction.as_ptr(), durability, this.write_marker(), |out| {
-            out.set_versions(new_version, oldest_version, top_refs.as_mut_ptr(), cleaned.any_new_unreachables);
+        with_writer(transaction, durability, this.write_marker(), |out| {
+            out.set_versions(new_version, top_refs.as_mut_ptr(), cleaned.any_new_unreachables);
             out.prepare_evacuation(); // Throws
 
             let start = Instant::now();
@@ -333,8 +330,8 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
             if limit != 0 {
                 // Move some of the data behind the limit, so that the file can become smaller.
                 let work_limit = commit_size / 2 + out.free_list_size() + 0x1000;
-                let progress = out.0.get().cast::<u8>().add(L::GroupWriter_m_evacuation_progress).cast();
-                cow_outliers(transaction, &mut *progress, limit, work_limit); // Throws
+                // Throws
+                out.with_evacuation_progress(|progress| cow_outliers(transaction, progress, limit, work_limit));
             }
 
             let new_top_ref;
@@ -351,9 +348,8 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
                 this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
                 out.sync_according_to_durability(); // Throws
                 if matches!(durability, durability::FULL | durability::UNSAFE) && commit_to_disk {
-                    with_committer(transaction.as_ptr(), durability, this.write_marker(), |out| {
-                        out.commit(new_top_ref) // Throws
-                    });
+                    let mut out = GroupCommitter::new(transaction, durability, this.write_marker()); // Throws
+                    out.commit(new_top_ref); // Throws
                 }
                 let new_file_size = out.logical_size();
                 this.alloc.reset_free_space_tracking(); // Throws
@@ -386,163 +382,21 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
     }
 }
 
-/// A `GroupWriter`, which is not converted yet.
-#[repr(transparent)]
-struct Writer(UnsafeCell<MaybeUninit<[u64; L::GroupWriter_SIZE / 8]>>);
-
-impl Writer {
-    /// Calls `f` with `GroupWriter(transaction, durability, write_marker)`.
-    ///
-    /// # Safety
-    /// `transaction` must be in a write transaction, and `write_marker` null or a `WriteMarker`.
-    unsafe fn with(transaction: *mut u8, durability: u16, write_marker: *mut u8, f: impl FnOnce(&Writer)) {
-        /// # Safety
-        /// `this` must be constructed, and is not used again.
-        unsafe fn destroy(this: *mut Writer) {
-            // SAFETY: same contract.
-            unsafe { group_writer_d1(this.cast()) }
-        }
-        // SAFETY: same contract. This constructs the writer.
-        unsafe {
-            crate::cxx::with_object(
-                |this: *mut Writer| {
-                    group_writer_c1(this.cast(), transaction, durability.into(), write_marker) // Throws
-                },
-                destroy,
-                f,
-            ) // Throws
-        }
-    }
-
-    fn as_ptr(&self) -> *mut u8 {
-        self.0.get().cast()
-    }
-
-    /// The member at an offset.
-    ///
-    /// # Safety
-    /// There must be an initialized `T`.
-    unsafe fn field<T: Copy>(&self, offset: usize) -> T {
-        // SAFETY: same contract.
-        unsafe { self.as_ptr().add(offset).cast::<T>().read() }
-    }
-
-    /// `set_versions(new_version, top_refs, any_new_unreachables)`: moves from `top_refs`.
-    ///
-    /// # Safety
-    /// `top_refs` must be constructed.
-    unsafe fn set_versions(
-        &self,
-        new_version: u64,
-        oldest_version: u64,
-        top_refs: *mut TopRefMap,
-        any_new_unreachables: bool,
-    ) {
-        let this = self.as_ptr();
-        // SAFETY: same contract. The members are at these offsets.
-        unsafe {
-            this.add(L::GroupWriter_m_oldest_reachable_version).cast::<u64>().write(oldest_version);
-            this.add(L::GroupWriter_m_current_version).cast::<u64>().write(new_version);
-            this.add(L::GroupWriter_m_any_new_unreachables).cast::<bool>().write(any_new_unreachables);
-            let own_top_refs = this.add(L::GroupWriter_m_top_ref_map).cast();
-            TopRefMap::move_assign(own_top_refs, top_refs, TopRefMap::destroy_version);
-        }
-    }
-
-    fn prepare_evacuation(&self) {
-        // SAFETY: the writer is constructed.
-        unsafe { group_writer_prepare_evacuation(self.as_ptr()) } // Throws
-    }
-
-    /// `write_group()`: the ref of the new top array.
-    fn write_group(&self) -> usize {
-        // SAFETY: the writer is constructed.
-        unsafe { group_writer_write_group(self.as_ptr()) } // Throws
-    }
-
-    fn sync_according_to_durability(&self) {
-        // SAFETY: the writer is constructed.
-        unsafe { group_writer_sync_according_to_durability(self.as_ptr()) } // Throws
-    }
-
-    fn logical_size(&self) -> usize {
-        // SAFETY: the member is at this offset.
-        unsafe { self.field(L::GroupWriter_m_logical_size) }
-    }
-
-    fn free_space_size(&self) -> usize {
-        // SAFETY: the member is at this offset.
-        unsafe { self.field(L::GroupWriter_m_free_space_size) }
-    }
-
-    fn locked_space_size(&self) -> usize {
-        // SAFETY: the member is at this offset.
-        unsafe { self.field(L::GroupWriter_m_locked_space_size) }
-    }
-
-    /// How many commits will not evacuate anything, and the limit behind which there should be no data.
-    fn evacuation(&self) -> (i64, usize) {
-        // SAFETY: the members are at these offsets.
-        unsafe { (self.field(L::GroupWriter_m_backoff), self.field(L::GroupWriter_m_evacuation_limit)) }
-    }
-
-    /// `get_evacuation_limit()`
-    fn evacuation_limit(&self) -> usize {
-        match self.evacuation() {
-            (0, limit) => limit,
-            _ => 0,
-        }
-    }
-
-    /// `get_evacuation_stage()`
-    fn evacuation_stage(&self) -> i32 {
-        match self.evacuation() {
-            (0, 0) => 0,
-            (0, _) => 1,
-            (_, 0) => 3,
-            _ => 2,
-        }
-    }
-
-    /// `get_free_list_size()`
-    fn free_list_size(&self) -> usize {
-        // SAFETY: the array is at this offset.
-        let free_positions = unsafe { &*self.as_ptr().add(L::GroupWriter_m_free_positions).cast::<ArrayCell>() };
-        let size_per_position = if self.logical_size() < 0x800_0000 { 8 } else { 16 };
-        free_positions.len() * (size_per_position + 8)
-    }
-}
-
-/// A `GroupCommitter`, which is not converted yet.
-#[repr(transparent)]
-pub(crate) struct Committer([u64; L::GroupCommitter_SIZE / 8]);
-
-impl Committer {
-    /// `commit(new_top_ref)`: makes this the version in the header of the file.
-    ///
-    /// # Safety
-    /// The ref must be that of a top array in the file.
-    pub(crate) unsafe fn commit(&mut self, new_top_ref: usize) {
-        // SAFETY: same contract. The committer is constructed.
-        unsafe { group_committer_commit(self.0.as_mut_ptr().cast(), new_top_ref) } // Throws
-    }
-}
-
-/// Calls `f` with `GroupCommitter(transaction, durability, write_marker)`.
+/// Calls `f` with `GroupWriter(transaction, durability, write_marker)`.
 ///
 /// # Safety
-/// `transaction` must have the write lock, and `write_marker` be null or a `WriteMarker`.
-pub(crate) unsafe fn with_committer(
-    transaction: *mut u8,
+/// `transaction` must be in a write transaction, and `write_marker` null or a `WriteMarker`.
+unsafe fn with_writer<'a>(
+    transaction: &'a Transaction,
     durability: u16,
     write_marker: *mut u8,
-    f: impl FnOnce(&mut Committer),
+    f: impl FnOnce(&GroupWriter<'a>),
 ) {
-    // SAFETY: same contract. This constructs the committer.
+    // SAFETY: same contract. This constructs the writer.
     unsafe {
-        crate::cxx::with_object_mut(
-            |this: *mut Committer| group_committer_c1(this.cast(), transaction, durability.into(), write_marker),
-            |this| group_committer_d1(this.cast()),
+        crate::cxx::with_object(
+            |this| GroupWriter::construct(this, transaction, durability, write_marker), // Throws
+            GroupWriter::destroy,
             f,
         ) // Throws
     }

@@ -10,6 +10,15 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::abi::array::{ArrayCell, LocalArray};
 use crate::libstdcxx::StdString;
+use crate::rb_tree::RbTree;
+
+/// A part of the file: `std::pair<const ref_type, size_t>`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FilePart {
+    pub(crate) r#ref: usize,
+    pub(crate) size: usize,
+}
 
 /// `SlabAlloc::Config`: how to open a file.
 #[repr(C)]
@@ -165,6 +174,88 @@ impl SlabAlloc {
     pub(crate) fn file(&self) -> &File {
         // SAFETY: the allocator is constructed, and has the file.
         unsafe { &*get_file(self.as_ptr()).cast() }
+    }
+
+    /// Calls `f` with `get_file_path_for_assertions()`.
+    pub(crate) fn with_file_path<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        // SAFETY: the function constructs the string.
+        unsafe {
+            crate::to_string::with_built_string(
+                |path| {
+                    crate::file::get_path(path, self.file()); // Throws
+                },
+                f,
+            ) // Throws
+        }
+    }
+
+    /// `get_file_size()`: also if the file is in memory.
+    pub(crate) fn file_size(&self) -> usize {
+        if self.attach_mode() == ATTACH_SHARED_FILE {
+            return file_get_size(self.file()) as usize; // Throws
+        }
+        // SAFETY: the allocator is constructed, and has the size at this offset.
+        unsafe { *m_virtual_file_size(self.as_ptr()) }
+    }
+
+    fn attach_mode(&self) -> i32 {
+        // SAFETY: the allocator is constructed, and has the mode at this offset.
+        unsafe { *m_attach_mode(self.as_ptr()) }
+    }
+
+    /// `is_in_memory()`
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.attach_mode() == ATTACH_HEAP
+    }
+
+    /// `get_total_size()`: that of the file and all slabs.
+    pub(crate) fn total_size(&self) -> usize {
+        // SAFETY: the allocator is constructed.
+        unsafe { get_total_size(self.as_ptr()) }
+    }
+
+    /// `find_section_in_range(start, free_size, size)`: the first place in `[start, start + free_size)`
+    /// for `size` bytes that are all in one section.
+    pub(crate) fn find_section_in_range(start: usize, free_size: usize, size: usize) -> Option<usize> {
+        let end = start.wrapping_add(free_size);
+        let mut position = start;
+        while position.wrapping_add(size) <= end {
+            let section_end = get_upper_section_boundary(position);
+            if position.wrapping_add(size) <= section_end {
+                return Some(position);
+            }
+            position = section_end;
+        }
+        None
+    }
+
+    /// `resize_file(size)`
+    pub(crate) fn resize_file(&self, size: usize) {
+        // SAFETY: the allocator is constructed.
+        unsafe { resize_file(self.as_ptr(), size) } // Throws
+    }
+
+    /// `translate_memory_pos(ref)`: where a part of a file in memory is.
+    pub(crate) fn translate_memory_pos(&self, r#ref: usize) -> *mut u8 {
+        assert!(self.is_in_memory());
+        // SAFETY: the allocator is constructed, and has the file in memory.
+        unsafe { translate_memory_pos(self.as_ptr(), r#ref) }
+    }
+
+    /// `consolidate_free_read_only()`: how many parts of the file this transaction made free. Throws
+    /// if memory ran out before.
+    pub(crate) fn consolidate_free_read_only(&self) -> usize {
+        // SAFETY: the allocator is constructed.
+        unsafe { consolidate_free_read_only(self.as_ptr()) } // Throws
+    }
+
+    /// `get_free_read_only()`: the parts of the file that this transaction made free, by ref. Throws
+    /// if memory ran out before.
+    pub(crate) fn free_read_only(&self) -> impl Iterator<Item = FilePart> + '_ {
+        // SAFETY: the allocator is constructed, and has the `std::map`. The iterator copies from it.
+        // A node that is freed can change it, but the writer frees none while it uses this.
+        let parts = unsafe { &*get_free_read_only(self.as_ptr()).cast::<RbTree<FilePart>>() }; // Throws
+        parts.iter().copied()
     }
 
     /// `get_committed_file_format_version()`. Something must be attached.

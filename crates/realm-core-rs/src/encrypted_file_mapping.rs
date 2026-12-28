@@ -951,6 +951,14 @@ impl EncryptedFileMapping {
         self.observer.set(observer);
     }
 
+    /// `set_marker(marker)`
+    ///
+    /// # Safety
+    /// `marker` must be null, or a `WriteMarker` that exists longer than this.
+    pub(crate) unsafe fn set_marker(&self, marker: *mut u8) {
+        self.marker.set(marker);
+    }
+
     fn has_state(&self, page: usize, bits: u8) -> bool {
         self.page_state.at(page) & bits != 0
     }

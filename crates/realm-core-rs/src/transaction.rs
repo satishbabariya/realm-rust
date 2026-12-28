@@ -27,12 +27,13 @@ use crate::cxx::{noexcept, operator_delete, OnUnwind};
 use crate::db::async_helper::{db_async_end_write, db_async_sync_to_disk};
 use crate::db::txn::{
     db_do_begin_possibly_async_write, db_do_commit, db_do_release_read_lock, db_end_write_on_correct_thread,
-    db_leak_read_lock, db_release_read_lock, with_committer,
+    db_leak_read_lock, db_release_read_lock,
 };
 use crate::db::{
-    db_get_version_of_latest_snapshot, throw_wrong_transaction_state, Db, Instant, LockType, Printable, ReadLockInfo,
-    SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
+    db_get_version_of_latest_snapshot, durability, throw_wrong_transaction_state, Db, Instant, LockType, Printable,
+    ReadLockInfo, SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
 };
+use crate::group_writer::committer::GroupCommitter;
 use crate::group::handle::{fake_target_file_format, Group};
 use crate::group::{group_c2_slab, group_d2, group_get_child_ref, group_update_child_ref};
 use crate::history::handle::{HistoryRef, OwnedHistory};
@@ -810,15 +811,13 @@ pub extern "C-unwind" fn complete_async_commit(this: &Transaction) {
             read_lock.set(this.grab_latest()); // Throws
             let top_ref = read_lock.get().top_ref;
             this.trace(c"Tr %1: Committing ref %2 to disk", &[this.log_id(), Printable::uint(top_ref)]); // Throws
+            // SAFETY: there is no marker.
+            let mut committer = unsafe { GroupCommitter::new(this, durability::FULL, null_mut()) }; // Throws
             // SAFETY: the transaction has the write lock, and the ref is that of the last commit.
-            unsafe {
-                with_committer(this.as_ptr(), 0, null_mut(), |committer| {
-                    committer.commit(top_ref as usize); // Throws
-                    // Release before the callback, which may request the write mutex again.
-                    db_release_read_lock(this.db(), &read_lock.get());
-                    this.release_oldest();
-                }) // Throws
-            }
+            unsafe { committer.commit(top_ref as usize) }; // Throws
+            // Release before the callback, which may request the write mutex again.
+            db_release_read_lock(this.db(), &read_lock.get());
+            this.release_oldest();
         },
         |e| {
             this.commit_exception.set(ExceptionPtr::current());

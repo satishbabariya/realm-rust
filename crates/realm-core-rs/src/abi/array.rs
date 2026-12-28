@@ -554,6 +554,55 @@ impl ArrayCell {
         unsafe { self.as_ptr().init_from_mem(mem) }
     }
 
+    /// `init_from_ref(ref)`
+    ///
+    /// # Safety
+    /// `ref` must be that of a node in the allocator of the array.
+    pub(crate) unsafe fn init_from_ref(&self, r#ref: usize) {
+        // SAFETY: same contract.
+        unsafe { self.as_ptr().init_from_ref(r#ref) }
+    }
+
+    /// `get_byte_size()`: the size of the node with its header. The array must be attached.
+    pub(crate) fn byte_size(&self) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { crate::array::get_byte_size(self.as_ptr().0) }
+    }
+
+    /// `ensure_minimum_width(value)`: makes the elements wide enough for `value`.
+    pub(crate) fn ensure_minimum_width(&self, value: i64) {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { crate::array::ensure_minimum_width(self.as_ptr().0, value) } // Throws
+    }
+
+    /// `upper_bound_int(value)`: the index of the first element that is greater, in a sorted array.
+    pub(crate) fn upper_bound(&self, value: i64) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { crate::array::upper_bound_int(self.as_ptr().0, value) }
+    }
+
+    /// `write(out, deep, only_if_modified = true)`: writes the node, and with `deep` also those below
+    /// it, if they are not in the file already. Returns the ref that it has then.
+    ///
+    /// # Safety
+    /// `out` must be an `ArrayWriterBase`. The array must be attached to a valid tree of nodes.
+    pub(crate) unsafe fn write_modified(&self, out: *mut u8, deep: bool) -> usize {
+        // SAFETY: same contract.
+        unsafe {
+            let array = self.as_ptr();
+            if array.is_read_only() {
+                array.r#ref()
+            } else if deep && array.has_refs() {
+                crate::array::do_write_deep(array.0, out, 1) // Throws
+            } else {
+                crate::array::do_write_shallow(array.0, out) // Throws
+            }
+        }
+    }
+
     /// `set_parent(parent, ndx_in_parent)`
     ///
     /// # Safety

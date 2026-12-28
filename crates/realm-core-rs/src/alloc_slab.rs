@@ -410,21 +410,14 @@ unsafe fn throw_bad_alloc() -> ! {
 
 /// `throw MaximumFileSizeExceeded("AllocSlab slab ref_end size overflow: " +
 /// to_string(ref) + " + " + to_string(new_size))`. Not reachable with a
-/// 64-bit `size_t`; the message is built in a stack buffer.
+/// 64-bit `size_t`.
 #[cold]
-unsafe fn throw_slab_size_overflow(r#ref: usize, new_size: usize) -> ! {
-    let mut buf = [0u8; 96];
-    let prefix = b"AllocSlab slab ref_end size overflow: ";
-    buf[..prefix.len()].copy_from_slice(prefix);
-    let mut pos = crate::group_writer::put_u64(&mut buf, prefix.len(), r#ref as u64);
-    buf[pos..pos + 3].copy_from_slice(b" + ");
-    pos = crate::group_writer::put_u64(&mut buf, pos + 3, new_size as u64);
-    let ex = PendingException::new(L::Exception_SIZE);
-    crate::exceptions::runtime_error_c1(ex.ptr(), crate::error_codes::code::MaximumFileSizeExceeded, pos, buf.as_ptr());
-    *(ex.ptr() as *mut *const u8) = crate::exceptions::MaximumFileSizeExceeded::VTABLE.as_ptr().add(2).cast();
-    ex.throw(
-        crate::exceptions::MaximumFileSizeExceeded::TI.as_ptr().cast(),
-        crate::exceptions::MaximumFileSizeExceeded::d1,
+fn throw_slab_size_overflow(r#ref: usize, new_size: usize) -> ! {
+    crate::throw::throw_format(
+        crate::throw::Class::MaximumFileSizeExceeded,
+        crate::error_codes::code::MaximumFileSizeExceeded,
+        c"AllocSlab slab ref_end size overflow: %1 + %2",
+        &[p_uint(r#ref as u64), p_uint(new_size as u64)],
     )
 }
 
@@ -3043,16 +3036,7 @@ pub unsafe extern "C" fn find_section_in_range(
     free_chunk_size: usize,
     request_size: usize,
 ) -> usize {
-    let end_of_block = start_pos.wrapping_add(free_chunk_size);
-    let mut alloc_pos = start_pos;
-    while alloc_pos.wrapping_add(request_size) <= end_of_block {
-        let next_section_boundary = get_upper_section_boundary(alloc_pos);
-        if alloc_pos.wrapping_add(request_size) <= next_section_boundary {
-            return alloc_pos;
-        }
-        alloc_pos = next_section_boundary;
-    }
-    0
+    handle::SlabAlloc::find_section_in_range(start_pos, free_chunk_size, request_size).unwrap_or(0)
 }
 
 /// `void resize_file(size_t new_file_size)`
