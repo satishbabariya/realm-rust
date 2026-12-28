@@ -1794,7 +1794,7 @@ pub(crate) unsafe fn in_list_item(list: *mut u8, is_first: bool, print: impl FnO
         print(pv.ptr());
         let pg = StringGuard(pv.ptr());
         let sep: &[u8] = if is_first { b"" } else { b", " };
-        let args = [Printable::str(sep.as_ptr(), sep.len()), Printable::std_string(pv.ptr())];
+        let args = [Printable::bytes(sep), Printable::std_string(pv.ptr())];
         let mut f = Str::new();
         util_format(f.ptr(), c"%1%2", &args);
         let fg = StringGuard(f.ptr());

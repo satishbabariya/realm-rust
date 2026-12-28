@@ -37,7 +37,7 @@ use core::sync::atomic::Ordering;
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::cxx::{operator_delete, try_catch_all, OnUnwind};
+use crate::cxx::{operator_delete, try_catch_all, OnUnwind, StdStringObj};
 use crate::file::{
     file_copy, file_exists, file_move, file_remove, file_try_remove, get_free_space, get_size_static_path,
     last_write_time, File,
@@ -266,9 +266,11 @@ impl BackupHandler {
 
     /// Calls `f` with `backup_name(prefix, version)`.
     fn with_backup_name<R>(&mut self, version: i32, f: impl FnOnce(&mut Self, &StdString) -> R) -> R {
+        let mut name = StdStringObj::new();
         let args = [Printable::bytes(self.prefix.as_bytes()), Printable::int(version.into())];
-        // SAFETY: this constructs the string.
-        unsafe { with_built(|name| format_into(name, c"%1v%2.backup.realm", &args), |name| f(self, name)) } // Throws
+        // SAFETY: this constructs the string, which stays in place.
+        unsafe { name.construct(|name| format_into(name.cast(), c"%1v%2.backup.realm", &args)) }; // Throws
+        f(self, name.string()) // Throws
     }
 
     /// `backup_exists(prefix, version)`

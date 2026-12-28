@@ -416,7 +416,7 @@ unsafe fn vcall0(obj: *mut u8, slot: usize) {
 ///
 /// `s` points to a live `std::string`.
 #[inline]
-unsafe fn p_string(s: *const u8) -> Printable {
+unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         crate::db::p_bytes(string_bytes(s))

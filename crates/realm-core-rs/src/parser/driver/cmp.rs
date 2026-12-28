@@ -296,12 +296,12 @@ impl<const N: usize> Drop for Descs<N> {
 ///
 /// Each of `exprs` points to a live `Subexpr` and `state` to a live
 /// `SerialisationState`.
-pub(crate) unsafe fn throw_descs<const N: usize, const M: usize>(
+pub(crate) unsafe fn throw_descs<'a, const N: usize, const M: usize>(
     kind: QErr,
     fmt: &core::ffi::CStr,
     exprs: [*const u8; N],
     state: *mut u8,
-    values: impl FnOnce([*const u8; N]) -> [Printable; M],
+    values: impl FnOnce([*const u8; N]) -> [Printable<'a>; M],
 ) -> ! {
     // SAFETY: the caller's contract; the descriptions are guarded until the throw.
     unsafe {
@@ -328,7 +328,7 @@ pub(crate) unsafe fn throw_descs<const N: usize, const M: usize>(
 ///
 /// `s` is null or refers to `size` bytes that are live until the
 /// `Printable` is used.
-unsafe fn p_sd(s: StringData) -> Printable {
+unsafe fn p_sd<'a>(s: StringData) -> Printable<'a> {
     if s.data.is_null() {
         p_sv(b"")
     } else {

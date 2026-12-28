@@ -92,7 +92,7 @@ impl Instant {
     }
 
     /// The microseconds from this time to `end`, for a message.
-    pub(crate) fn microseconds_until(self, end: Instant) -> Printable {
+    pub(crate) fn microseconds_until(self, end: Instant) -> Printable<'static> {
         Printable::int((end.0 - self.0) / 1000)
     }
 }
@@ -380,22 +380,29 @@ const _: () = {
     assert!(L::Printable_Type_Callback == Printable::CALLBACK);
 };
 
-pub(crate) fn p_uint(v: u64) -> Printable {
+pub(crate) fn p_uint(v: u64) -> Printable<'static> {
     Printable::uint(v)
 }
-pub(crate) fn p_int(v: i64) -> Printable {
+pub(crate) fn p_int(v: i64) -> Printable<'static> {
     Printable::int(v)
 }
 /// `Printable` of kind `Callback`: `f(os, data)` prints the value.
-pub(crate) fn p_callback(data: *const u8, f: unsafe extern "C-unwind" fn(*mut u8, *const u8)) -> Printable {
-    Printable::callback(data, f)
+///
+/// # Safety
+/// During `'a`, a call of `f` with a constructed `std::ostream` and `data` must be sound.
+pub(crate) unsafe fn p_callback<'a>(
+    data: *const u8,
+    f: unsafe extern "C-unwind" fn(*mut u8, *const u8),
+) -> Printable<'a> {
+    // SAFETY: same contract.
+    unsafe { Printable::callback(data, f) }
 }
-pub(crate) fn p_bytes(s: &[u8]) -> Printable {
+pub(crate) fn p_bytes(s: &[u8]) -> Printable<'_> {
     Printable::bytes(s)
 }
 /// # Safety
 /// `s` must be a `std::string` that does not change before it is printed.
-pub(crate) unsafe fn p_string(s: *const u8) -> Printable {
+pub(crate) unsafe fn p_string<'a>(s: *const u8) -> Printable<'a> {
     // SAFETY: same contract.
     p_bytes(unsafe { s_bytes(s) })
 }

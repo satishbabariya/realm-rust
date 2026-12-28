@@ -6,6 +6,8 @@
 //! pointer may be read. This module needs no C++, so unit tests build it.
 #![forbid(unsafe_code)]
 
+pub use crate::printable::Printable;
+
 /// `realm::StringData`. A null `data` is `realm::null()`, which differs from `""`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -395,74 +397,3 @@ const _: () = {
     assert!(size_of::<OptI64>() == 16 && size_of::<OptBool>() == 2);
     assert!(size_of::<OptF32>() == 8 && size_of::<OptF64>() == 16);
 };
-
-/// `util::Printable`: one argument of `util::format`. It borrows what it prints.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Printable {
-    kind: i32,
-    _pad: u32,
-    a: u64,
-    b: u64,
-}
-
-/// What a `Printable` prints. The pointers are those that it was made with.
-pub(crate) enum PrintableView {
-    Bool(bool),
-    Int(i64),
-    Uint(u64),
-    Double(f64),
-    /// A `std::string_view`.
-    Str(*const u8, usize),
-    /// The data and the address of the function.
-    Callback(*const u8, usize),
-}
-
-impl Printable {
-    pub(crate) fn view(&self) -> Option<PrintableView> {
-        Some(match self.kind {
-            Self::BOOL => PrintableView::Bool(self.a != 0),
-            Self::INT => PrintableView::Int(self.a as i64),
-            Self::UINT => PrintableView::Uint(self.a),
-            Self::DOUBLE => PrintableView::Double(f64::from_bits(self.a)),
-            Self::STRING => PrintableView::Str(self.b as *const u8, self.a as usize),
-            Self::CALLBACK => PrintableView::Callback(self.a as *const u8, self.b as usize),
-            _ => return None,
-        })
-    }
-
-    // `Printable::Type`; the layout check compares these with C++ (see db.rs).
-    pub(crate) const BOOL: i32 = 0;
-    pub(crate) const INT: i32 = 1;
-    pub(crate) const UINT: i32 = 2;
-    pub(crate) const DOUBLE: i32 = 3;
-    pub(crate) const STRING: i32 = 4;
-    pub(crate) const CALLBACK: i32 = 5;
-
-    /// Storage for a C++ constructor to fill in.
-    pub const EMPTY: Printable = Printable::new(0, 0, 0);
-
-    const fn new(kind: i32, a: u64, b: u64) -> Printable {
-        Printable { kind, _pad: 0, a, b }
-    }
-    pub const fn uint(v: u64) -> Printable {
-        Self::new(Self::UINT, v, 0)
-    }
-    pub const fn int(v: i64) -> Printable {
-        Self::new(Self::INT, v as u64, 0)
-    }
-    pub const fn double(v: f64) -> Printable {
-        Self::new(Self::DOUBLE, v.to_bits(), 0)
-    }
-    /// A `std::string_view`: the length, then the pointer.
-    pub fn str(data: *const u8, len: usize) -> Printable {
-        Self::new(Self::STRING, len as u64, data as u64)
-    }
-    pub fn bytes(s: &[u8]) -> Printable {
-        Self::str(s.as_ptr(), s.len())
-    }
-    /// `f(os, data)` prints the value; `S` is how the callback names the stream.
-    pub fn callback<S>(data: *const u8, f: unsafe extern "C-unwind" fn(*mut S, *const u8)) -> Printable {
-        Self::new(Self::CALLBACK, data as u64, f as usize as u64)
-    }
-}

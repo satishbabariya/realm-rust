@@ -25,7 +25,6 @@ use crate::global_key::GlobalKey;
 use crate::libstdcxx::LocalVec;
 use crate::obj::{key_unresolved, CascadeState, Obj, MODE_ALL, MODE_NONE, MODE_STRONG, NULL_KEY};
 use crate::throw::{throw_format, throw_format_in, Class};
-use crate::to_string::OStream;
 use crate::types::{Mixed, ObjectKeys, Printable};
 
 // The slots of the collision map: three arrays with an element for each object in it.
@@ -59,26 +58,18 @@ fn global_key(primary_key: &Mixed) -> GlobalKey {
 }
 
 /// `Printable(const Mixed&)`
-pub(crate) fn print_mixed(value: &Mixed) -> Printable {
-    /// # Safety
-    /// `out` must be a constructed stream, and `value` a readable `Mixed`.
-    unsafe extern "C-unwind" fn print(out: *mut Ostream, value: *const u8) {
-        // SAFETY: same contract.
-        unsafe { crate::mixed::ostream_mixed(out, value.cast()) }; // Throws
-    }
-    Printable::callback((&raw const *value).cast(), print)
+pub(crate) fn print_mixed(value: &Mixed) -> Printable<'_> {
+    // SAFETY: the stream is constructed. A string in the value is that of a live object, or of the caller.
+    Printable::with(value, |out, value| unsafe {
+        crate::mixed::ostream_mixed(out.as_mut_ptr(), value); // Throws
+    })
 }
 
 /// `Printable(const ObjKey&)`
-pub(crate) fn print_obj_key(key: &i64) -> Printable {
-    /// # Safety
-    /// `out` must be a constructed stream, and `key` readable.
-    unsafe extern "C-unwind" fn print(out: *mut Ostream, key: *const u8) {
-        // SAFETY: same contract.
-        let (out, key) = unsafe { (OStream::from_raw(out), *key.cast::<i64>()) };
-        out.write(b"ObjKey(").long(key).write(b")"); // Throws
-    }
-    Printable::callback((&raw const *key).cast(), print)
+pub(crate) fn print_obj_key(key: &i64) -> Printable<'_> {
+    Printable::with(key, |out, key| {
+        out.write(b"ObjKey(").long(*key).write(b")"); // Throws
+    })
 }
 
 /// `void Logger::do_log<StringData, Mixed&, ObjKey&>(const LogCategory&, Level, const char*, ...)`
