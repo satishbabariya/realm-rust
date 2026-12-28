@@ -2744,7 +2744,7 @@ extern "C" {
 /// version_number, TableWriter&) const`
 #[export_name = "_ZNK5realm5Group5writeERNS_4util4FileEPKcmRNS0_11TableWriterE"]
 pub unsafe extern "C-unwind" fn write_file(this: *const u8, file: *mut u8, encryption_key: *const u8, version_number: u64, writer: *mut u8) {
-    crate::file::set_encryption_key(File::from_ptr(file), encryption_key);
+    crate::file::set_encryption_key(File::from_ptr(file), encryption_key.cast::<[u8; 64]>().as_ref());
     const UPPER_BOUND: usize = 64 * 1024 * 1024;
     let min_space = core::cmp::min(get_used_space(this) >> 8, UPPER_BOUND);
     let mut buffer_size = crate::file::page_size();

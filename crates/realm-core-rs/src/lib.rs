@@ -262,6 +262,8 @@ pub mod compression;
 pub mod file;
 #[cfg(not(test))]
 mod file_stream;
+#[cfg(not(test))]
+mod mutex;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {

@@ -51,19 +51,17 @@ use crate::basic_system_errors::make_error_code as make_basic_error_code;
 use crate::char_buffer::{span, Buffer};
 use crate::cxx::{noexcept, operator_delete, try_catch_all, with_object_mut, with_string, OnUnwind, StdStringObj};
 use crate::encrypted_file_mapping::{
-    aes_cryptor_d1, data_size_to_encrypted_size, encrypted_file_c1, encrypted_size_to_data_size, mapping_extend_to,
-    mapping_flush, mapping_sync,
+    data_size_to_encrypted_size, encrypted_size_to_data_size, EncryptedFile, EncryptedFileMapping,
 };
 use crate::exceptions::{
     construct_file_error, exception_what, file_access_error_d2, throw_file_access_error, throw_new,
     throw_out_of_disk_space, Base, FileAccessError, FileError, SystemError,
 };
 use crate::file_mapper::{
-    construct_message, do_encryption_read_barrier, do_encryption_write_barrier, mmap_export, mmap_fixed, msync_export,
-    munmap_export, reserve_mapping, reset_mapping, system_error_construct, throw_std_system_error, throw_system_error,
+    construct_message, mmap_export, mmap_fixed, msync_export, munmap_export, system_error_construct, throw_std_system_error, throw_system_error,
     FileAttributes,
 };
-use crate::libstdcxx::{CxxBox, StdString, StdVec};
+use crate::libstdcxx::{CxxBox, StdString};
 use crate::terminate::terminate;
 use crate::to_string::{format_into, with_built, with_format};
 use crate::types::Printable;
@@ -459,7 +457,7 @@ pub struct File {
     fd: Cell<i32>,
     have_lock: Cell<bool>,
     /// The `EncryptedFile` that this owns, or null.
-    encryption: Cell<*mut u8>,
+    encryption: Cell<*mut EncryptedFile>,
     path: StdString,
 }
 
@@ -468,22 +466,6 @@ const _: () = {
     assert!(offset_of!(File, fd) == L::File_m_fd && offset_of!(File, have_lock) == L::File_m_have_lock);
     assert!(offset_of!(File, encryption) == L::File_m_encryption && offset_of!(File, path) == L::File_m_path);
 };
-
-/// `delete encrypted_file`: the vector of mappings, then the cryptor, then the object.
-///
-/// # Safety
-/// `file` must be null, or an `EncryptedFile` from `new` that is not used again.
-unsafe fn free_encryption(file: *mut u8) {
-    if file.is_null() {
-        return;
-    }
-    // SAFETY: same contract.
-    unsafe {
-        (*file.add(L::EncryptedFile_mappings).cast::<StdVec<*mut u8>>()).free();
-        aes_cryptor_d1(file.add(L::EncryptedFile_cryptor));
-        operator_delete(file, L::EncryptedFile_SIZE);
-    }
-}
 
 /// `static void _unlock(int fd)`.
 fn unlock_fd(fd: i32) {
@@ -582,13 +564,21 @@ impl File {
     fn take(&self, other: &File) {
         self.fd.set(other.fd.replace(-1));
         self.have_lock.set(other.have_lock.replace(false));
-        self.set_encryption(other.encryption.replace(null_mut()));
+        // SAFETY: the other file owned it.
+        self.set_encryption(unsafe { CxxBox::from_raw(other.encryption.replace(null_mut())) });
+    }
+
+    /// The `EncryptedFile` that this owns, if there is one.
+    pub(crate) fn encryption(&self) -> Option<&EncryptedFile> {
+        // SAFETY: it exists until this is closed or gets another key, after which nothing uses it.
+        unsafe { self.encryption.get().as_ref() }
     }
 
     /// Owns `file` from now on, and frees the old one.
-    fn set_encryption(&self, file: *mut u8) {
-        // SAFETY: this owns the old one, which nothing uses after this.
-        unsafe { free_encryption(self.encryption.replace(file)) }
+    fn set_encryption(&self, file: Option<CxxBox<EncryptedFile>>) {
+        let old = self.encryption.replace(file.map_or(null_mut(), CxxBox::into_raw));
+        // SAFETY: this owned the old one, which nothing uses after this.
+        drop(unsafe { CxxBox::from_raw(old) });
     }
 
     /// `open(path, mode)`
@@ -659,7 +649,7 @@ impl File {
     }
 
     fn close(&self) {
-        self.set_encryption(null_mut());
+        self.set_encryption(None);
         let fd = self.fd.get();
         if fd == -1 {
             return;
@@ -1397,28 +1387,19 @@ pub extern "C-unwind" fn for_each(dir_path: &StdString, handler: ForEachHandler)
     with_string(b"", |dir| File::for_each(dir_path, dir, &handler)) // Throws
 }
 
-/// `void set_encryption_key(const char* key)`.
-///
-/// # Safety
-/// `key` must be null or readable for the 64 bytes of a key.
+/// `void set_encryption_key(const char* key)`. `key` is null or has 64 bytes.
 #[export_name = "_ZN5realm4util4File18set_encryption_keyEPKc"]
-pub unsafe extern "C-unwind" fn set_encryption_key(this: &File, key: *const u8) {
-    if key.is_null() {
-        this.set_encryption(null_mut());
-        return;
-    }
-    // SAFETY: same contract. This constructs an `EncryptedFile` in a block of its size.
-    let file = unsafe {
-        CxxBox::<[u64; L::EncryptedFile_SIZE / 8]>::construct(|file| {
-            encrypted_file_c1(file.cast(), key, this.fd.get()); // Throws
-        })
-    };
-    this.set_encryption(file.into_raw().cast());
+pub extern "C-unwind" fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) {
+    let file = key.map(|key| {
+        // SAFETY: this constructs the file.
+        unsafe { CxxBox::construct(|file: *mut EncryptedFile| file.write(EncryptedFile::new(key, this.fd.get()))) }
+    }); // Throws
+    this.set_encryption(file);
 }
 
 /// `EncryptedFile* get_encryption() const noexcept`.
 #[export_name = "_ZNK5realm4util4File14get_encryptionEv"]
-pub extern "C" fn get_encryption(this: &File) -> *mut u8 {
+pub extern "C" fn get_encryption(this: &File) -> *mut EncryptedFile {
     this.encryption.get()
 }
 
@@ -1454,8 +1435,7 @@ pub struct MapBase {
     offset: u64,
     fd: i32,
     access_mode: i32,
-    /// The `EncryptedFileMapping` that this owns, or null.
-    encrypted_mapping: *mut u8,
+    encrypted_mapping: Option<CxxBox<EncryptedFileMapping>>,
 }
 
 const _: () = {
@@ -1476,7 +1456,7 @@ impl MapBase {
             offset: 0,
             fd: -1,
             access_mode: L::File_access_ReadOnly,
-            encrypted_mapping: null_mut(),
+            encrypted_mapping: None,
         }
     }
 
@@ -1489,17 +1469,11 @@ impl MapBase {
         unsafe { &mut *this.cast() }
     }
 
-    /// Owns `mapping` from now on, and frees the old one.
-    fn set_encrypted_mapping(&mut self, mapping: *mut u8) {
-        // SAFETY: this owns the old one, which nothing uses after this.
-        unsafe { reset_mapping(&mut self.encrypted_mapping, mapping) }
-    }
-
     fn unmap(&mut self) {
         if self.addr.is_null() {
             return;
         }
-        self.set_encrypted_mapping(null_mut());
+        self.encrypted_mapping = None;
         // SAFETY: this owns the memory, which is not used again.
         unsafe { munmap_export(self.addr, self.reservation_size) }; // Throws
         self.addr = null_mut();
@@ -1510,16 +1484,16 @@ impl MapBase {
     /// `= std::move(other)`: `other` keeps only its access mode.
     fn move_assign(&mut self, other: &mut MapBase) {
         self.unmap();
-        let empty = MapBase { access_mode: other.access_mode, ..MapBase::new() };
+        let mut empty = MapBase::new();
+        empty.access_mode = other.access_mode;
         // The old encrypted mapping, if there is still one, is freed with this.
         drop(core::mem::replace(self, core::mem::replace(other, empty)));
     }
 
     /// `map(file, access, size, offset)`
     pub(crate) fn map(&mut self, file: &File, access: i32, size: usize, offset: i64) {
-        let attrs = FileAttributes { fd: file.fd.get(), access, encryption: file.encryption.get() };
-        // SAFETY: the file owns its encryption, and this its mapping.
-        self.addr = unsafe { mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping) }; // Throws
+        let attrs = FileAttributes { fd: file.fd.get(), access, encryption: file.encryption() };
+        self.addr = mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping); // Throws
         self.size = size;
         self.reservation_size = size;
         self.fd = attrs.fd;
@@ -1539,12 +1513,9 @@ impl MapBase {
         self.reservation_size = size;
         self.fd = file.fd.get();
         self.offset = offset as u64;
-        if file.is_encrypted() {
-            let attrs = FileAttributes { fd: self.fd, access, encryption: file.encryption.get() };
-            let mut mapping = null_mut();
-            // SAFETY: the file owns its encryption.
-            unsafe { reserve_mapping(&mut mapping, addr, &attrs, self.offset) }; // Throws
-            self.set_encrypted_mapping(mapping);
+        if let Some(encryption) = file.encryption() {
+            // SAFETY: the mapping has no pages yet. This frees it before the memory.
+            self.encrypted_mapping = Some(unsafe { encryption.add_mapping(offset, addr, 0, access) }); // Throws
         }
         true
     }
@@ -1554,9 +1525,9 @@ impl MapBase {
     /// # Safety
     /// `observer` must be null, or a `WriteObserver` that outlives the mapping.
     unsafe fn set_observer(&mut self, observer: *mut u8) {
-        if !observer.is_null() && !self.encrypted_mapping.is_null() {
-            // SAFETY: this owns the mapping. The rest is the contract.
-            unsafe { self.encrypted_mapping.add(L::EncryptedFileMapping_m_observer).cast::<*mut u8>().write(observer) }
+        if let (false, Some(mapping)) = (observer.is_null(), &self.encrypted_mapping) {
+            // SAFETY: same contract.
+            unsafe { mapping.set_observer(observer) }
         }
     }
 
@@ -1567,17 +1538,16 @@ impl MapBase {
         }
         let start = self.addr.wrapping_add(self.size);
         let extension = size.wrapping_sub(self.size);
-        if !self.encrypted_mapping.is_null() {
+        if let Some(mapping) = &self.encrypted_mapping {
             let flags = L::MAP_ANON | L::MAP_PRIVATE | L::MAP_FIXED;
-            // SAFETY: the pages are reserved for this, and nothing uses them yet. This owns the
-            // encrypted mapping.
+            // SAFETY: the pages are reserved for this, and nothing uses them yet.
             unsafe {
                 let addr = mmap(start, extension, L::PROT_READ | L::PROT_WRITE, flags, -1, 0);
                 if addr == MAP_FAILED {
                     return false;
                 }
                 self.size = size;
-                mapping_extend_to(self.encrypted_mapping, self.offset as i64, size); // Throws
+                mapping.extend_to(self.offset as i64, size); // Throws
             }
             return true;
         }
@@ -1597,31 +1567,24 @@ impl MapBase {
 
     /// `sync()`
     pub(crate) fn sync(&self) {
-        // SAFETY: this owns the encrypted mapping, or else the shared mapping at `addr`.
-        unsafe {
-            if self.encrypted_mapping.is_null() {
-                msync_export(self.fd, self.addr, self.size); // Throws
-            } else {
-                mapping_sync(self.encrypted_mapping); // Throws
-            }
+        match &self.encrypted_mapping {
+            Some(mapping) => mapping.sync(),
+            // SAFETY: this owns the shared mapping at `addr`.
+            None => unsafe { msync_export(self.fd, self.addr, self.size) }, // Throws
         }
     }
 
     /// Decrypts the pages, so that they can be read, and also written if the map allows that.
     fn read_barrier(&self) {
-        if !self.encrypted_mapping.is_null() {
-            let writable = self.access_mode == L::File_access_ReadWrite;
-            let mapping = self.encrypted_mapping;
-            // SAFETY: this owns the encrypted mapping, which has these bytes.
-            unsafe { do_encryption_read_barrier(self.addr, self.size, mapping, writable.into()) } // Throws
+        if let Some(mapping) = &self.encrypted_mapping {
+            mapping.read_barrier(self.addr, self.size, self.access_mode == L::File_access_ReadWrite); // Throws
         }
     }
 
     /// Marks the pages as changed.
     fn write_barrier(&self) {
-        if !self.encrypted_mapping.is_null() {
-            // SAFETY: this owns the encrypted mapping, which has these bytes.
-            unsafe { do_encryption_write_barrier(self.addr, self.size, self.encrypted_mapping) } // Throws
+        if let Some(mapping) = &self.encrypted_mapping {
+            mapping.write_barrier(self.addr, self.size);
         }
     }
 }
@@ -1631,7 +1594,7 @@ impl Drop for MapBase {
     fn drop(&mut self) {
         noexcept(|| {
             self.unmap();
-            self.set_encrypted_mapping(null_mut());
+            self.encrypted_mapping = None;
         })
     }
 }
@@ -1758,10 +1721,9 @@ pub extern "C-unwind" fn mapbase_sync(this: &MapBase) {
 
 /// `void flush(bool skip_validate)`.
 #[export_name = "_ZN5realm4util4File7MapBase5flushEb"]
-pub extern "C-unwind" fn mapbase_flush(this: &MapBase, skip_validate: u32) {
-    if !this.encrypted_mapping.is_null() {
-        // SAFETY: this owns the encrypted mapping.
-        unsafe { mapping_flush(this.encrypted_mapping, i32::from(skip_validate as u8 != 0)) } // Throws
+pub extern "C-unwind" fn mapbase_flush(this: &MapBase, _skip_validate: u32) {
+    if let Some(mapping) = &this.encrypted_mapping {
+        mapping.flush();
     }
 }
 

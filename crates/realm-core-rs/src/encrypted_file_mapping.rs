@@ -17,70 +17,38 @@
 //! `iv1` (skipping 0, which means "never written"). The IVs are counters, so
 //! two identical write sequences produce identical files.
 //!
-//! Heap fidelity: the object layouts are libstdc++'s (`std::vector<IVTable>`,
-//! `std::vector<bool>`, `std::vector<PageState>`, `std::vector<Mapping*>`);
-//! every growth path mirrors libstdc++'s (`reserve` allocates exactly,
-//! `_M_default_append` / `_M_fill_insert` / `_M_realloc_insert` grow to
-//! `size + max(size, n)`, then move and free the old block with a sized
-//! delete). `std::vector<bool>::assign(size(), false)` clears the whole
-//! storage, as `_M_initialize_value` does.
-//!
 //! Locks: `CheckedLockGuard` is a `std::unique_lock<std::mutex>`;
-//! `pthread_mutex_lock` failing throws `std::system_error` through
-//! `std::__throw_system_error`. In the C++ `noexcept` functions (and the
-//! destructor) that, like any exception, calls `std::terminate`, mirrored
-//! with `cxx::noexcept`.
+//! `pthread_mutex_lock` failing throws `std::system_error`. In the C++
+//! `noexcept` functions (and the destructor) that, like any exception, calls
+//! `std::terminate`, mirrored with `cxx::noexcept`.
 //!
 //! `REALM_ASSERT` is compiled out in this build and `validate_page` /
 //! `validate` are empty without `REALM_DEBUG`.
+//!
+//! Deviations: the two page buffers of the cryptor are zeroed at first, and a
+//! page that is not part of a mapping, or an IV block for which the bit vector
+//! has no room, is a panic and not undefined behaviour.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::{Cell, UnsafeCell};
+use core::mem::{offset_of, size_of, ManuallyDrop};
+use core::ptr::null_mut;
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::backtrace;
-use crate::cxx::{noexcept, operator_new, operator_new_array, CxxObj, PendingException, StdStringObj};
-use crate::exceptions::file_access_error_c1;
+use crate::char_buffer::{span, CharArray};
+use crate::cxx::{noexcept, OnUnwind, PendingException};
+use crate::exceptions::{construct_file_error, throw_new, DecryptionFailed, FileError};
 use crate::file::{get_size_static_fd, read_static, write_static};
-use crate::file_mapper::printable_str;
-use crate::types::Printable;
-use crate::serializer::s_bytes;
+use crate::libstdcxx::{BitVec, CxxBox, StdString, StdVec, VecCell};
+use crate::memory_output_stream::Ios;
+use crate::mutex::{Locked, Mutex};
 use crate::sha_crypto::hmac_sha224;
-use crate::to_string::{
-    destroy_stringstream, ostream_insert, ostream_insert_long, release_stringstream_buf, stringstream_ctor,
-    stringstream_str, Ostream, STRINGSTREAM_WORDS,
-};
-use crate::to_string::format as util_format;
-use crate::unicode::std_string_dispose;
-
-const _: () = assert!(
-    L::EncryptedFile_SIZE == 248
-        && L::EncryptedFile_mutex == 0
-        && L::EncryptedFile_fd == 40
-        && L::EncryptedFile_cryptor == 48
-        && L::EncryptedFile_mappings == 224
-        && L::AESCryptor_SIZE == 176
-        && L::AESCryptor_m_ctx == 0
-        && L::AESCryptor_m_key == 8
-        && L::AESCryptor_m_iv_buffer == 72
-        && L::AESCryptor_m_iv_buffer_cache == 96
-        && L::AESCryptor_m_iv_blocks_read == 120
-        && L::AESCryptor_m_rw_buffer == 160
-        && L::AESCryptor_m_dst_buffer == 168
-        && L::StdVectorBool_SIZE == 40
-        && L::StdVector_SIZE == 24
-        && L::StdVector_start == 0
-        && L::StdVector_finish == 8
-        && L::StdVector_end_of_storage == 16
-        && L::EncryptedFileMapping_SIZE == 72
-        && L::EncryptedFileMapping_m_file == 0
-        && L::EncryptedFileMapping_m_addr == 8
-        && L::EncryptedFileMapping_m_first_page == 16
-        && L::EncryptedFileMapping_m_page_state == 24
-        && L::EncryptedFileMapping_m_access == 48
-        && L::EncryptedFileMapping_m_observer == 56
-        && L::EncryptedFileMapping_m_marker == 64
-        && L::DecryptionFailed_SIZE == L::FileAccessError_SIZE
-        && L::Backtrace_SIZE == 24
-        && L::StdRuntimeError_SIZE == 16
-);
+use crate::to_string::{format_into, with_built_string, with_format, with_stringstream_str, OStream};
+use crate::types::{Printable, StringView};
 
 const PAGE: usize = 4096; // encryption_page_size
 const PAGES_PER_BLOCK: usize = 64; // encryption_page_size / sizeof(IVTable)
@@ -89,20 +57,28 @@ const IVT: usize = 64; // sizeof(IVTable)
 // enum EncryptionMode (OpenSSL: EVP_CipherInit_ex's `enc`)
 const MODE_ENCRYPT: i32 = 1;
 const MODE_DECRYPT: i32 = 0;
-// enum class IVLookupMode
+/// `IVLookupMode::UseCache`. The other mode is `Refetch`.
 const USE_CACHE: i32 = 0;
-const REFETCH: i32 = 1;
-// enum class ReadResult
-const RR_EOF: i32 = 0;
-const RR_UNINITIALIZED: i32 = 1;
-const RR_INTERRUPTED_FIRST_WRITE: i32 = 2;
-const RR_STALE_HMAC: i32 = 3;
-const RR_FAILED: i32 = 4;
-const RR_SUCCESS: i32 = 5;
-// enum PageState
+
+/// `AESCryptor::ReadResult`
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReadResult {
+    Eof = 0,
+    Uninitialized = 1,
+    InterruptedFirstWrite = 2,
+    StaleHmac = 3,
+    Failed = 4,
+    Success = 5,
+}
+
+// enum PageState: bits
 const UP_TO_DATE: u8 = 1;
+/// The IV in the file can have changed.
 const STALE_IV: u8 = 2;
+/// Open for writing.
 const WRITABLE: u8 = 4;
+/// Changed, and not written to the file yet.
 const DIRTY: u8 = 8;
 
 extern "C" {
@@ -116,43 +92,20 @@ extern "C" {
     fn EVP_CipherUpdate(ctx: *mut u8, out: *mut u8, outl: *mut i32, input: *const u8, inl: i32) -> i32;
     fn EVP_CipherFinal_ex(ctx: *mut u8, out: *mut u8, outl: *mut i32) -> i32;
 
-    fn pthread_mutex_lock(m: *mut u8) -> i32;
-    fn pthread_mutex_unlock(m: *mut u8) -> i32;
-    fn sched_yield() -> i32;
     fn fsync(fd: i32) -> i32;
-    fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
-    fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8;
-    fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8;
 
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
 
-    #[link_name = "_ZSt4cerr"]
-    static mut STD_CERR: u8;
     #[link_name = "_ZTISt13runtime_error"]
     static STD_RUNTIME_ERROR_TI: u8;
+    #[link_name = "_ZNSt13runtime_errorD1Ev"]
+    fn std_runtime_error_d1(this: *mut u8);
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZSt20__throw_system_errori"]
-    fn throw_system_error_int(err: i32) -> !;
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
     fn std_runtime_error_c1(this: *mut u8, what: *const u8);
-    #[link_name = "_ZNSt13runtime_errorD1Ev"]
-    fn std_runtime_error_d1(this: *mut u8);
-    #[link_name = "_ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"]
-    fn std_endl(out: *mut Ostream) -> *mut Ostream;
-}
-
-#[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
 }
 
 // --- position arithmetic (all in `SizeType` / `size_t`, as the C++) ---------
@@ -171,7 +124,7 @@ fn block_index(data_pos: i64) -> usize {
 }
 #[inline]
 fn block_count(data_size: i64) -> usize {
-    (page_count(data_size) + PAGES_PER_BLOCK - 1) / PAGES_PER_BLOCK
+    page_count(data_size).div_ceil(PAGES_PER_BLOCK)
 }
 /// `data_pos + (block_index + 1) * 4096` (a `long + size_t`, so unsigned).
 #[inline]
@@ -199,852 +152,1043 @@ fn iv_table_size(data_size: i64) -> usize {
     block_count(data_size) * PAGES_PER_BLOCK
 }
 
-// --- libstdc++ std::vector<T> for trivially copyable T, by element size ---
-
-#[repr(C)]
-pub(crate) struct RawVec {
-    pub(crate) start: *mut u8,
-    pub(crate) finish: *mut u8,
-    pub(crate) eos: *mut u8,
-}
-
-impl RawVec {
-    pub(crate) unsafe fn at<'a>(p: *mut u8) -> &'a mut RawVec {
-        &mut *(p as *mut RawVec)
-    }
-    pub(crate) fn len(&self, esz: usize) -> usize {
-        (self.finish as usize - self.start as usize) / esz
-    }
-    pub(crate) fn cap(&self, esz: usize) -> usize {
-        (self.eos as usize - self.start as usize) / esz
-    }
-    /// `_M_deallocate(start, eos - start)`: sized delete, skipped when null.
-    pub(crate) unsafe fn free_storage(&mut self) {
-        if !self.start.is_null() {
-            operator_delete(self.start, self.eos as usize - self.start as usize);
-        }
-    }
-    /// Replace the storage with `len` fresh elements holding the old ones.
-    pub(crate) unsafe fn relocate(&mut self, new_start: *mut u8, new_cap_bytes: usize, used_bytes: usize) {
-        let old = self.len_bytes();
-        if old > 0 {
-            memmove(new_start, self.start, old);
-        }
-        self.free_storage();
-        self.start = new_start;
-        self.finish = new_start.add(used_bytes);
-        self.eos = new_start.add(new_cap_bytes);
-    }
-    pub(crate) fn len_bytes(&self) -> usize {
-        self.finish as usize - self.start as usize
-    }
-}
-
-fn max_size(esz: usize) -> usize {
-    isize::MAX as usize / esz
-}
-
-/// `_M_check_len(n, what)`: `size + max(size, n)`, clamped to `max_size()`.
-unsafe fn check_len(size: usize, n: usize, esz: usize, what: &core::ffi::CStr) -> usize {
-    let max = max_size(esz);
-    if max - size < n {
-        throw_length_error(what.as_ptr().cast());
-    }
-    let len = size.wrapping_add(size.max(n));
-    if len < size || len > max {
-        max
-    } else {
-        len
-    }
-}
-
-/// `reserve(n)`.
-unsafe fn vec_reserve(v: *mut u8, n: usize, esz: usize) {
-    let v = RawVec::at(v);
-    if n > max_size(esz) {
-        throw_length_error(c"vector::reserve".as_ptr().cast());
-    }
-    if v.cap(esz) < n {
-        let used = v.len_bytes();
-        let p = operator_new(n * esz);
-        v.relocate(p, n * esz, used);
-    }
-}
-
-/// `resize(n)` / `resize(n, Clean)` of a vector of zero-initialised
-/// trivially copyable elements: `_M_default_append` / `_M_fill_insert` at the
-/// end when growing (both grow by `_M_check_len`), `_M_erase_at_end` when
-/// shrinking.
-pub(crate) unsafe fn vec_resize_zero(v: *mut u8, n: usize, esz: usize, what: &core::ffi::CStr) {
-    let v = RawVec::at(v);
-    let size = v.len(esz);
-    if n <= size {
-        v.finish = v.start.add(n * esz);
-        return;
-    }
-    let add = n - size;
-    if v.cap(esz) - size >= add {
-        memset(v.finish, 0, add * esz);
-        v.finish = v.finish.add(add * esz);
-        return;
-    }
-    let len = check_len(size, add, esz, what);
-    let p = operator_new(len * esz);
-    memset(p.add(size * esz), 0, add * esz);
-    v.relocate(p, len * esz, n * esz);
-}
-
-/// `push_back(p)` on a `std::vector<T*>`, through `_M_realloc_insert`.
-unsafe fn vec_push_ptr(v: *mut u8, item: *mut u8) {
-    let v = RawVec::at(v);
-    if v.finish != v.eos {
-        *(v.finish as *mut *mut u8) = item;
-        v.finish = v.finish.add(8);
-        return;
-    }
-    let size = v.len(8);
-    let len = check_len(size, 1, 8, c"vector::_M_realloc_insert");
-    let p = if len != 0 { operator_new(len * 8) } else { core::ptr::null_mut() };
-    *(p.add(size * 8) as *mut *mut u8) = item;
-    v.relocate(p, len * 8, (size + 1) * 8);
-}
-
-// --- libstdc++ std::vector<bool> -------------------------------------------
-
-#[repr(C)]
-pub(crate) struct BitVec {
-    pub(crate) start_p: *mut u64,
-    pub(crate) start_off: u32,
-    _pad0: u32,
-    pub(crate) finish_p: *mut u64,
-    pub(crate) finish_off: u32,
-    _pad1: u32,
-    pub(crate) eos: *mut u64,
-}
-
-impl BitVec {
-    pub(crate) unsafe fn at<'a>(p: *mut u8) -> &'a mut BitVec {
-        &mut *(p as *mut BitVec)
-    }
-    pub(crate) fn size(&self) -> usize {
-        (self.finish_p as usize - self.start_p as usize) * 8 + self.finish_off as usize
-    }
-    pub(crate) fn capacity(&self) -> usize {
-        (self.eos as usize - self.start_p as usize) * 8
-    }
-    pub(crate) unsafe fn get(&self, i: usize) -> bool {
-        (*self.start_p.add(i / 64) >> (i % 64)) & 1 != 0
-    }
-    pub(crate) unsafe fn set(&mut self, i: usize, v: bool) {
-        let w = self.start_p.add(i / 64);
-        if v {
-            *w |= 1u64 << (i % 64);
-        } else {
-            *w &= !(1u64 << (i % 64));
-        }
-    }
-    pub(crate) fn set_finish(&mut self, n: usize) {
-        self.finish_p = self.start_p.wrapping_add(n / 64);
-        self.finish_off = (n % 64) as u32;
-    }
-    /// `resize(n)`: `_M_erase_at_end` or `_M_fill_insert(end(), n - size(),
-    /// false)`.
-    pub(crate) unsafe fn resize(&mut self, n: usize) {
-        let size = self.size();
-        if n < size {
-            self.set_finish(n);
-            return;
-        }
-        let add = n - size;
-        if add == 0 {
-            return;
-        }
-        if self.capacity() - size >= add {
-            for i in size..n {
-                self.set(i, false);
-            }
-            self.set_finish(n);
-            return;
-        }
-        // `_M_check_len(add, "vector<bool>::_M_fill_insert")`.
-        let max = (isize::MAX as usize) - 63;
-        if max - size < add {
-            throw_length_error(c"vector<bool>::_M_fill_insert".as_ptr().cast());
-        }
-        let mut len = size + size.max(add);
-        if len < size || len > max {
-            len = max;
-        }
-        let words = (len + 63) / 64;
-        let q = operator_new(words * 8) as *mut u64;
-        // Zeroed so `set` never reads uninitialised words (libstdc++ leaves
-        // the bits past n unspecified; nothing reads them).
-        core::ptr::write_bytes(q, 0, words);
-        // `_M_copy_aligned(begin(), position)`: the whole words, then the bits.
-        let full = size / 64;
-        if full > 0 {
-            memmove(q.cast(), self.start_p.cast(), full * 8);
-        }
-        let old_start = self.start_p;
-        let old_eos = self.eos;
-        self.start_p = q;
-        for i in full * 64..size {
-            let b = (*old_start.add(i / 64) >> (i % 64)) & 1 != 0;
-            self.set(i, b);
-        }
-        for i in size..n {
-            self.set(i, false);
-        }
-        if !old_start.is_null() {
-            operator_delete(old_start.cast(), old_eos as usize - old_start as usize);
-        }
-        self.eos = q.add(words);
-        self.set_finish(n);
-    }
-}
-
-// --- the mutex -------------------------------------------------------------
-
-/// `CheckedLockGuard lock(mutex)`; unlocks when dropped (also on unwind).
-struct LockGuard(*mut u8);
-
-impl LockGuard {
-    unsafe fn new(m: *mut u8) -> Self {
-        let r = pthread_mutex_lock(m);
-        if r != 0 {
-            throw_system_error_int(r);
-        }
-        LockGuard(m)
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        unsafe {
-            pthread_mutex_unlock(self.0);
-        }
-    }
-}
-
 // --- AESCryptor ------------------------------------------------------------
 
+type Hmac = [u8; 28];
+type Page = [u8; PAGE];
+/// The bytes of a cipher key and a HMAC key.
+type Key = [u8; 64];
+
+/// The counter of a page and the HMAC of what was encrypted with it. No page was written with
+/// counter 0.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct IvTable {
-    iv1: u32,
-    hmac1: [u8; 28],
-    iv2: u32,
-    hmac2: [u8; 28],
-}
-const _: () = assert!(core::mem::size_of::<IvTable>() == IVT);
-
-type Hmac = [u8; 28];
-
-#[inline]
-unsafe fn ctx_of(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::AESCryptor_m_ctx)
-}
-#[inline]
-unsafe fn key_of(this: *const u8) -> *const u8 {
-    this.add(L::AESCryptor_m_key)
-}
-#[inline]
-unsafe fn rw_of(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::AESCryptor_m_rw_buffer)
-}
-#[inline]
-unsafe fn dst_buf_of(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::AESCryptor_m_dst_buffer)
-}
-#[inline]
-unsafe fn iv_buffer<'a>(this: *mut u8) -> &'a mut RawVec {
-    RawVec::at(this.add(L::AESCryptor_m_iv_buffer))
-}
-#[inline]
-unsafe fn iv_cache<'a>(this: *mut u8) -> &'a mut RawVec {
-    RawVec::at(this.add(L::AESCryptor_m_iv_buffer_cache))
-}
-#[inline]
-unsafe fn blocks_read<'a>(this: *mut u8) -> &'a mut BitVec {
-    BitVec::at(this.add(L::AESCryptor_m_iv_blocks_read))
-}
-#[inline]
-unsafe fn iv_at(v: &RawVec, i: usize) -> *mut IvTable {
-    (v.start as *mut IvTable).add(i)
+struct Iv {
+    counter: u32,
+    hmac: Hmac,
 }
 
-/// `delete[]` of a `unique_ptr<char[]>` member if set (on unwind).
-struct ArrayGuard(*mut u8);
-impl Drop for ArrayGuard {
+/// `IVTable`: those of a page, and those of the write before.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct IvTable {
+    current: Iv,
+    previous: Iv,
+}
+const _: () = assert!(size_of::<IvTable>() == IVT);
+
+const NO_IV: IvTable =
+    IvTable { current: Iv { counter: 0, hmac: [0; 28] }, previous: Iv { counter: 0, hmac: [0; 28] } };
+
+/// A `std::unique_ptr<char[]>` to the bytes of a page.
+#[repr(transparent)]
+struct PageBuffer(CharArray);
+
+impl PageBuffer {
+    fn new() -> Self {
+        PageBuffer(CharArray::zeroed(PAGE)) // Throws
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.0.as_ptr()
+    }
+
+    fn bytes(&self) -> &Page {
+        // SAFETY: the array has the size of a page and is initialized.
+        unsafe { &*self.as_ptr().cast() }
+    }
+}
+
+/// `AESCryptor`: encrypts and decrypts the pages of a file.
+#[repr(C)]
+pub struct AESCryptor {
+    /// An `EVP_CIPHER_CTX` that this owns.
+    ctx: *mut u8,
+    key: Key,
+    iv_buffer: StdVec<IvTable>,
+    /// The IVs of the pages as they were last read or written.
+    iv_buffer_cache: StdVec<IvTable>,
+    /// For each block of IVs whether `iv_buffer` has it.
+    iv_blocks_read: BitVec,
+    /// The encrypted page.
+    rw_buffer: PageBuffer,
+    dst_buffer: PageBuffer,
+}
+
+const _: () = {
+    assert!(size_of::<AESCryptor>() == L::AESCryptor_SIZE);
+    assert!(offset_of!(AESCryptor, ctx) == L::AESCryptor_m_ctx && offset_of!(AESCryptor, key) == L::AESCryptor_m_key);
+    assert!(offset_of!(AESCryptor, iv_buffer) == L::AESCryptor_m_iv_buffer);
+    assert!(offset_of!(AESCryptor, iv_buffer_cache) == L::AESCryptor_m_iv_buffer_cache);
+    assert!(offset_of!(AESCryptor, iv_blocks_read) == L::AESCryptor_m_iv_blocks_read);
+    assert!(offset_of!(AESCryptor, rw_buffer) == L::AESCryptor_m_rw_buffer);
+    assert!(offset_of!(AESCryptor, dst_buffer) == L::AESCryptor_m_dst_buffer);
+};
+
+/// The members are freed in the order of C++, which is the reverse of their declaration.
+impl Drop for AESCryptor {
     fn drop(&mut self) {
-        unsafe { operator_delete_array(self.0) }
+        // SAFETY: this owns the context, which is not used again.
+        unsafe {
+            EVP_CIPHER_CTX_reset(self.ctx);
+            EVP_CIPHER_CTX_free(self.ctx);
+        }
+        self.dst_buffer.0 = CharArray::NULL;
+        self.rw_buffer.0 = CharArray::NULL;
+        self.iv_blocks_read.free();
+        self.iv_buffer_cache.free();
+        self.iv_buffer.free();
     }
 }
 
-/// `AESCryptor(const char* key)`: `m_key` (64 bytes), the empty vectors, then
-/// `m_rw_buffer(new char[4096])`, `m_dst_buffer(new char[4096])`, then
-/// `m_ctx = EVP_CIPHER_CTX_new()`, throwing through `handle_error()` if null.
-#[export_name = "_ZN5realm4util10AESCryptorC1EPKc"]
-pub unsafe extern "C-unwind" fn aes_cryptor_c1(this: *mut u8, key: *const u8) {
-    memcpy(this.add(L::AESCryptor_m_key), key, 64);
-    memset(this.add(L::AESCryptor_m_iv_buffer), 0, L::StdVector_SIZE);
-    memset(this.add(L::AESCryptor_m_iv_buffer_cache), 0, L::StdVector_SIZE);
-    memset(this.add(L::AESCryptor_m_iv_blocks_read), 0, L::StdVectorBool_SIZE);
-    let rw = operator_new_array(PAGE);
-    *fld::<*mut u8>(this, L::AESCryptor_m_rw_buffer) = rw;
-    let rw_guard = ArrayGuard(rw);
-    let dst = operator_new_array(PAGE);
-    *fld::<*mut u8>(this, L::AESCryptor_m_dst_buffer) = dst;
-    let dst_guard = ArrayGuard(dst);
-    let ctx = EVP_CIPHER_CTX_new();
-    *fld::<*mut u8>(this, L::AESCryptor_m_ctx) = ctx;
-    if ctx.is_null() {
-        aes_cryptor_handle_error(this);
-    }
-    core::mem::forget(dst_guard);
-    core::mem::forget(rw_guard);
-}
-
-#[export_name = "_ZN5realm4util10AESCryptorC2EPKc"]
-pub unsafe extern "C-unwind" fn aes_cryptor_c2(this: *mut u8, key: *const u8) {
-    aes_cryptor_c1(this, key)
-}
-
-/// `~AESCryptor()`: `EVP_CIPHER_CTX_cleanup` (`_reset`), `_free`, then the
-/// members in reverse order.
-#[export_name = "_ZN5realm4util10AESCryptorD1Ev"]
-pub unsafe extern "C" fn aes_cryptor_d1(this: *mut u8) {
-    let ctx = ctx_of(this);
-    EVP_CIPHER_CTX_reset(ctx);
-    EVP_CIPHER_CTX_free(ctx);
-    let dst = dst_buf_of(this);
-    if !dst.is_null() {
-        operator_delete_array(dst);
-    }
-    let rw = rw_of(this);
-    if !rw.is_null() {
-        operator_delete_array(rw);
-    }
-    let b = blocks_read(this);
-    if !b.start_p.is_null() {
-        operator_delete(b.start_p.cast(), b.eos as usize - b.start_p as usize);
-    }
-    iv_cache(this).free_storage();
-    iv_buffer(this).free_storage();
-}
-
-#[export_name = "_ZN5realm4util10AESCryptorD2Ev"]
-pub unsafe extern "C" fn aes_cryptor_d2(this: *mut u8) {
-    aes_cryptor_d1(this)
-}
-
-unsafe extern "C" fn d_std_runtime_error(p: *mut u8) {
-    std_runtime_error_d1(p)
-}
-
-/// `void handle_error()`: `throw std::runtime_error("Error occurred in
-/// encryption layer")`.
-#[export_name = "_ZN5realm4util10AESCryptor12handle_errorEv"]
+/// `throw std::runtime_error("Error occurred in encryption layer")`
 #[cold]
-pub unsafe extern "C-unwind" fn aes_cryptor_handle_error(_this: *mut u8) -> ! {
-    let pe = PendingException::new(L::StdRuntimeError_SIZE);
-    std_runtime_error_c1(pe.ptr(), c"Error occurred in encryption layer".as_ptr().cast());
-    pe.throw(&raw const STD_RUNTIME_ERROR_TI, d_std_runtime_error)
-}
-
-/// `void set_data_size(SizeType)`: reserve the IV tables for the new size,
-/// the cache to the same capacity, and one "block read" bit per 64 tables.
-#[export_name = "_ZN5realm4util10AESCryptor13set_data_sizeEl"]
-pub unsafe extern "C-unwind" fn aes_cryptor_set_data_size(this: *mut u8, new_data_size: i64) {
-    vec_reserve(this.add(L::AESCryptor_m_iv_buffer), iv_table_size(new_data_size), IVT);
-    let cap = iv_buffer(this).cap(IVT);
-    vec_reserve(this.add(L::AESCryptor_m_iv_buffer_cache), cap, IVT);
-    blocks_read(this).resize(cap / 64);
-}
-
-/// `IVTable& get_iv_table(FileDesc, SizeType data_pos, IVLookupMode) noexcept`.
-#[export_name = "_ZN5realm4util10AESCryptor12get_iv_tableEilNS1_12IVLookupModeE"]
-pub unsafe extern "C" fn aes_cryptor_get_iv_table(this: *mut u8, fd: i32, data_pos: i64, mode: i32) -> *mut u8 {
-    noexcept(|| get_iv_table(this, fd, data_pos, mode)).cast()
-}
-
-unsafe fn get_iv_table(this: *mut u8, fd: i32, data_pos: i64, mode: i32) -> *mut IvTable {
-    let idx = page_index(data_pos);
-    if mode != USE_CACHE || idx >= iv_buffer(this).len(IVT) || !blocks_read(this).get(block_index(data_pos)) {
-        aes_cryptor_read_iv_block(this, fd, data_pos);
+fn throw_encryption_error() -> ! {
+    let error = PendingException::new(L::StdRuntimeError_SIZE);
+    // SAFETY: the storage has the size of the exception that is built in it, and the typeinfo and
+    // destructor are those of its class.
+    unsafe {
+        std_runtime_error_c1(error.ptr(), c"Error occurred in encryption layer".as_ptr().cast()); // Throws
+        error.throw(&raw const STD_RUNTIME_ERROR_TI, std_runtime_error_d1)
     }
-    *iv_at(iv_cache(this), idx) = *iv_at(iv_buffer(this), idx);
-    iv_at(iv_buffer(this), idx)
 }
 
-/// `void read_iv_block(FileDesc, SizeType data_pos)`: the whole block of 64
-/// IV tables, growing both vectors to cover it first.
-#[export_name = "_ZN5realm4util10AESCryptor13read_iv_blockEil"]
-pub unsafe extern "C-unwind" fn aes_cryptor_read_iv_block(this: *mut u8, fd: i32, data_pos: i64) {
-    let idx = block_index(data_pos) * PAGES_PER_BLOCK;
-    if idx + PAGES_PER_BLOCK > iv_buffer(this).len(IVT) {
-        vec_resize_zero(this.add(L::AESCryptor_m_iv_buffer), idx + PAGES_PER_BLOCK, IVT, c"vector::_M_default_append");
-        let n = iv_buffer(this).len(IVT);
-        vec_resize_zero(this.add(L::AESCryptor_m_iv_buffer_cache), n, IVT, c"vector::_M_default_append");
-    }
-    let iv_pos = iv_table_block_pos(data_pos);
-    read_static(fd, iv_pos, iv_at(iv_buffer(this), idx).cast(), PAGE);
-    blocks_read(this).set(block_index(data_pos), true);
-}
-
-/// `void calculate_hmac(Hmac&) const`: HMAC-SHA224 of `m_rw_buffer`, keyed by
-/// the second half of the key.
-#[export_name = "_ZNK5realm4util10AESCryptor14calculate_hmacERSt5arrayIhLm28EE"]
-pub unsafe extern "C" fn aes_cryptor_calculate_hmac(this: *const u8, hmac: *mut u8) {
-    hmac_sha224(rw_of(this), PAGE, hmac, key_of(this).add(32));
-}
-
-/// `bool constant_time_equals(const Hmac&, const Hmac&) const`.
-#[export_name = "_ZNK5realm4util10AESCryptor20constant_time_equalsERKSt5arrayIhLm28EES5_"]
-pub unsafe extern "C" fn aes_cryptor_constant_time_equals(_this: *const u8, a: *const u8, b: *const u8) -> bool {
-    constant_time_equals(&*(a as *const Hmac), &*(b as *const Hmac))
-}
-
+/// Compares in a time that does not depend on the bytes.
 fn constant_time_equals(a: &Hmac, b: &Hmac) -> bool {
-    let mut result = 0u8;
-    for i in 0..28 {
-        result |= a[i] ^ b[i];
-    }
-    result == 0
+    a.iter().zip(b).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-/// `bool refresh_iv(FileDesc, size_t page_ndx)`: re-read the IV block if
-/// needed; true (and the cache updated) if the page's IV table changed.
-#[export_name = "_ZN5realm4util10AESCryptor10refresh_ivEim"]
-pub unsafe extern "C-unwind" fn aes_cryptor_refresh_iv(this: *mut u8, fd: i32, page_ndx: usize) -> bool {
-    if page_ndx >= iv_buffer(this).len(IVT) || !blocks_read(this).get(page_ndx / PAGES_PER_BLOCK) {
-        aes_cryptor_read_iv_block(this, fd, (page_ndx as i64).wrapping_mul(PAGE as i64));
-    }
-    let cur = iv_at(iv_buffer(this), page_ndx);
-    let cached = iv_at(iv_cache(this), page_ndx);
-    if *cur != *cached {
-        *cached = *cur;
-        return true;
-    }
-    false
+/// Writes `what` and the position to `std::cerr`, which then stays in hexadecimal mode.
+fn report(what: &[u8], pos: i64) {
+    OStream::with_cerr(|out| {
+        out.write(what); // Throws
+        out.ios().set_flags(Ios::BASEFIELD, Ios::HEX);
+        out.long(pos).endl(); // Throws
+    })
 }
 
-/// `void invalidate_ivs() noexcept`: `m_iv_blocks_read.assign(size(),
-/// false)`, which clears the whole storage (`_M_initialize_value`).
-#[export_name = "_ZN5realm4util10AESCryptor14invalidate_ivsEv"]
-pub unsafe extern "C" fn aes_cryptor_invalidate_ivs(this: *mut u8) {
-    let b = blocks_read(this);
-    if !b.start_p.is_null() {
-        memset(b.start_p.cast(), 0, b.eos as usize - b.start_p as usize);
-    }
-}
-
-#[inline]
-unsafe fn observer_seen(observer: *mut u8) -> bool {
-    let vt = *(observer as *const *const usize);
-    let f: unsafe extern "C-unwind" fn(*mut u8) -> bool = core::mem::transmute(*vt);
-    f(observer)
-}
-
-/// `ReadResult read(FileDesc, SizeType pos, char* dst, WriteObserver*)`: one
-/// attempt when no other writer is seen, otherwise retries (re-fetching the
-/// IVs) until the result is consistent, the data stops changing, or 5 s pass.
-#[export_name = "_ZN5realm4util10AESCryptor4readEilPcPNS0_13WriteObserverE"]
-pub unsafe extern "C-unwind" fn aes_cryptor_read(this: *mut u8, fd: i32, pos: i64, dst: *mut u8, observer: *mut u8) -> i32 {
-    let mut iv: u32 = 0;
-    let mut hmac: Hmac = [0; 28];
-    if observer.is_null() || observer_seen(observer) {
-        return attempt_read(this, fd, pos, dst, USE_CACHE, &mut iv, &mut hmac);
+impl AESCryptor {
+    fn new(key: &Key) -> Self {
+        let rw_buffer = PageBuffer::new(); // Throws
+        let dst_buffer = PageBuffer::new(); // Throws
+        // SAFETY: this has no preconditions.
+        let ctx = unsafe { EVP_CIPHER_CTX_new() };
+        if ctx.is_null() {
+            throw_encryption_error();
+        }
+        AESCryptor {
+            ctx,
+            key: *key,
+            iv_buffer: StdVec::EMPTY,
+            iv_buffer_cache: StdVec::EMPTY,
+            iv_blocks_read: BitVec::EMPTY,
+            rw_buffer,
+            dst_buffer,
+        }
     }
 
-    let mut retry_count: usize = 0;
-    let mut last: (u32, Hmac) = (0, [0; 28]);
-    let retry_start_time = steady_clock_now();
-    let mut num_identical_reads: usize = 1;
-    let mut result = RR_SUCCESS;
-    while retry_count <= 5 || (retry_count.wrapping_sub(num_identical_reads) > 1 && retry_count < 20) {
-        result = attempt_read(this, fd, pos, dst, if retry_count == 0 { USE_CACHE } else { REFETCH }, &mut iv, &mut hmac);
-        match result {
-            RR_SUCCESS | RR_EOF | RR_UNINITIALIZED => return result,
-            _ => {}
+    /// Makes room for the IVs of `data_size` bytes of data.
+    fn set_data_size(&mut self, data_size: i64) {
+        self.iv_buffer.reserve(iv_table_size(data_size)); // Throws
+        self.iv_buffer_cache.reserve(self.iv_buffer.capacity()); // Throws
+        self.iv_blocks_read.resize(self.iv_buffer.capacity() / PAGES_PER_BLOCK); // Throws
+    }
+
+    fn has_iv(&mut self, page_ndx: usize) -> bool {
+        page_ndx < self.iv_buffer.len() && self.iv_blocks_read.get(page_ndx / PAGES_PER_BLOCK)
+    }
+
+    /// The IVs of a page, which are also put in the cache. They are read from the file again if
+    /// `refetch` is true.
+    fn get_iv_table(&mut self, fd: i32, data_pos: i64, refetch: bool) -> &mut IvTable {
+        let ndx = page_index(data_pos);
+        if refetch || !self.has_iv(ndx) {
+            noexcept(|| self.read_iv_block(fd, data_pos));
+        }
+        let table = &mut self.iv_buffer.as_mut_slice()[ndx];
+        self.iv_buffer_cache.as_mut_slice()[ndx] = *table;
+        table
+    }
+
+    /// Reads the block with the IVs of a page.
+    fn read_iv_block(&mut self, fd: i32, data_pos: i64) {
+        let block = block_index(data_pos);
+        let (begin, end) = (block * PAGES_PER_BLOCK, (block + 1) * PAGES_PER_BLOCK);
+        if end > self.iv_buffer.len() {
+            self.iv_buffer.resize(end, NO_IV); // Throws
+            self.iv_buffer_cache.resize(end, NO_IV); // Throws
+        }
+        let tables = &mut self.iv_buffer.as_mut_slice()[begin..end];
+        // SAFETY: the tables have the size of a page, and any bytes are valid ones.
+        unsafe { read_static(fd, iv_table_block_pos(data_pos), tables.as_mut_ptr().cast(), PAGE) }; // Throws
+        self.iv_blocks_read.set(block, true);
+    }
+
+    /// The HMAC of the encrypted page.
+    fn calculate_hmac(&self) -> Hmac {
+        let mut hmac = [0; 28];
+        let page = self.rw_buffer.bytes();
+        // SAFETY: the second half of the key has the 32 bytes that this needs.
+        unsafe { hmac_sha224(page.as_ptr(), PAGE, hmac.as_mut_ptr(), self.key[32..].as_ptr()) };
+        hmac
+    }
+
+    /// Whether the IVs of a page in the file differ from those in the cache, which is then updated.
+    fn refresh_iv(&mut self, fd: i32, page_ndx: usize) -> bool {
+        if !self.has_iv(page_ndx) {
+            self.read_iv_block(fd, (page_ndx as i64).wrapping_mul(PAGE as i64)); // Throws
+        }
+        let table = self.iv_buffer.as_slice()[page_ndx];
+        core::mem::replace(&mut self.iv_buffer_cache.as_mut_slice()[page_ndx], table) != table
+    }
+
+    /// Reads and decrypts a page. If there is another writer, this tries again until the result is
+    /// good or the data in the file stops changing, for at most 5 seconds.
+    ///
+    /// # Safety
+    /// `dst` must be writable for a page, and `observer` null or a `WriteObserver`.
+    unsafe fn read(&mut self, fd: i32, pos: i64, dst: *mut u8, observer: *mut u8) -> ReadResult {
+        let no_concurrent_writer_seen = || {
+            // SAFETY: same contract. This is the first virtual function.
+            unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8) -> bool>(observer, 0)(observer) } // Throws
+        };
+        if observer.is_null() || no_concurrent_writer_seen() {
+            // SAFETY: same contract.
+            return unsafe { self.attempt_read(fd, pos, dst, false).0 }; // Throws
         }
 
-        let elapsed = steady_clock_now().wrapping_sub(retry_start_time);
-        if retry_count > 0 && elapsed > 5_000_000_000 {
-            let values = [
-                Printable::int(elapsed / 1_000_000_000),
-                Printable::uint(retry_count as u64),
-            ];
-            let mut s = StdStringObj::new();
-            util_format(
-                s.ptr(),
-                c"unable to decrypt after %1 seconds (retry_count=%2)".as_ptr().cast(),
-                values.as_ptr().cast(),
-                values.len(),
-            );
-            s.constructed(std_string_dispose);
-            let pe = PendingException::new(L::DecryptionFailed_SIZE);
-            decryption_failed_c1(pe.ptr(), s.ptr());
-            pe.throw(crate::exceptions::DecryptionFailed::TI.as_ptr().cast(), d_decryption_failed)
-        }
-
-        let cur = (iv, hmac);
-        if retry_count != 0 {
-            if last == cur {
-                num_identical_reads += 1;
+        // SAFETY: this has no preconditions.
+        let now = || unsafe { steady_clock_now() };
+        let start = now();
+        let mut retry_count = 0usize;
+        let mut last = NO_IV.current;
+        let mut num_identical_reads = 1usize;
+        let mut result = ReadResult::Success;
+        while retry_count <= 5 || (retry_count.wrapping_sub(num_identical_reads) > 1 && retry_count < 20) {
+            let current;
+            // SAFETY: same contract.
+            (result, current) = unsafe { self.attempt_read(fd, pos, dst, retry_count != 0) }; // Throws
+            if let ReadResult::Success | ReadResult::Eof | ReadResult::Uninitialized = result {
+                return result;
             }
-            sched_yield();
-        }
-        last = cur;
-        retry_count += 1;
 
-        if observer_seen(observer) {
-            break;
+            let elapsed = now().wrapping_sub(start);
+            if retry_count > 0 && elapsed > 5_000_000_000 {
+                let values = [Printable::int(elapsed / 1_000_000_000), Printable::uint(retry_count as u64)];
+                let fmt = c"unable to decrypt after %1 seconds (retry_count=%2)";
+                with_format(fmt, &values, |message| throw_decryption_failed(|then| then(message))) // Throws
+            }
+
+            if retry_count != 0 {
+                if last == current {
+                    num_identical_reads += 1;
+                }
+                std::thread::yield_now();
+            }
+            last = current;
+            retry_count += 1;
+
+            if no_concurrent_writer_seen() {
+                break;
+            }
         }
+        result
     }
-    result
+
+    /// Reads and decrypts a page. Also returns the counter and the HMAC of what was read.
+    ///
+    /// # Safety
+    /// `dst` must be writable for a page.
+    unsafe fn attempt_read(&mut self, fd: i32, pos: i64, dst: *mut u8, refetch: bool) -> (ReadResult, Iv) {
+        let table = *self.get_iv_table(fd, pos, refetch);
+        let mut read = Iv { counter: table.current.counter, hmac: [0; 28] };
+        if read.counter == 0 {
+            return (ReadResult::Uninitialized, read);
+        }
+        if self.read_page(fd, pos) < PAGE {
+            return (ReadResult::Eof, read);
+        }
+
+        read.hmac = self.calculate_hmac();
+        let mut counter = table.current.counter;
+        if !constant_time_equals(&read.hmac, &table.current.hmac) {
+            if table.previous.counter == 0 {
+                return (ReadResult::InterruptedFirstWrite, read);
+            }
+            if !constant_time_equals(&read.hmac, &table.previous.hmac) {
+                let is_zero = self.rw_buffer.bytes().iter().all(|&byte| byte == 0);
+                return (if is_zero { ReadResult::StaleHmac } else { ReadResult::Failed }, read);
+            }
+            // The write with the current IV never happened.
+            self.iv_buffer.as_mut_slice()[page_index(pos)].current = table.previous;
+            counter = table.previous.counter;
+        }
+
+        // `dst` only changes if this succeeds.
+        // SAFETY: the buffers and `dst` have the size of a page.
+        unsafe {
+            self.crypt(MODE_DECRYPT, pos, self.dst_buffer.as_ptr(), self.rw_buffer.as_ptr(), counter);
+            dst.copy_from_nonoverlapping(self.dst_buffer.as_ptr(), PAGE);
+        }
+        (ReadResult::Success, read)
+    }
+
+    /// Reads an encrypted page into `rw_buffer`. Returns the number of bytes.
+    fn read_page(&mut self, fd: i32, pos: i64) -> usize {
+        // SAFETY: the buffer has the size of a page.
+        unsafe { read_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE) } // Throws
+    }
+
+    /// Decrypts a page as far as possible, and reports what is wrong with it on `std::cerr`.
+    ///
+    /// # Safety
+    /// `dst` must be writable for a page.
+    unsafe fn try_read_block(&mut self, fd: i32, pos: i64, dst: *mut u8) {
+        if self.read_page(fd, pos) == 0 {
+            report(b"Read failed: 0x", pos); // Throws
+            // SAFETY: same contract.
+            unsafe { dst.write_bytes(0x55, PAGE) };
+            return;
+        }
+
+        let table = *self.get_iv_table(fd, pos, true);
+        if table.current.counter == 0 {
+            report(b"Block never written: 0x", pos); // Throws
+            // SAFETY: same contract.
+            unsafe { dst.write_bytes(0xAA, PAGE) };
+            return;
+        }
+
+        let mut counter = table.current.counter;
+        let hmac = self.calculate_hmac();
+        if !constant_time_equals(&hmac, &table.current.hmac) {
+            if table.previous.counter == 0 {
+                report(b"First write interrupted: 0x", pos); // Throws
+            }
+            if constant_time_equals(&hmac, &table.previous.hmac) {
+                report(b"Restore old IV: 0x", pos); // Throws
+                self.iv_buffer.as_mut_slice()[page_index(pos)].current = table.previous;
+                counter = table.previous.counter;
+            } else {
+                report(b"Checksum failed: 0x", pos); // Throws
+            }
+        }
+        // SAFETY: the buffer and `dst` have the size of a page.
+        unsafe { self.crypt(MODE_DECRYPT, pos, dst, self.rw_buffer.as_ptr(), counter) }
+    }
+
+    /// Encrypts a page with the next IV, and writes the IVs and then the page.
+    ///
+    /// # Safety
+    /// `src` must be readable for a page, and `marker` null or a `WriteMarker`.
+    unsafe fn write(&mut self, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
+        let mut table = *self.get_iv_table(fd, pos, false);
+        table.previous = table.current;
+        loop {
+            // 0 is for pages that were never written.
+            table.current.counter = table.current.counter.wrapping_add(1).max(1);
+            // SAFETY: the buffer and `src` have the size of a page.
+            unsafe { self.crypt(MODE_ENCRYPT, pos, self.rw_buffer.as_ptr(), src, table.current.counter) };
+            table.current.hmac = self.calculate_hmac();
+            if table.current.hmac != table.previous.hmac {
+                break;
+            }
+        }
+        let ndx = page_index(pos);
+        self.iv_buffer.as_mut_slice()[ndx] = table;
+
+        // SAFETY: same contract. The marker has the virtual functions `mark` and `unmark`. The table
+        // and the buffer have these sizes.
+        unsafe {
+            if !marker.is_null() {
+                vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, u64)>(marker, 0)(marker, pos as u64); // Throws
+            }
+            write_static(fd, iv_table_pos(pos), (&raw const table).cast(), IVT); // Throws
+            write_static(fd, data_pos_to_file_pos(pos), self.rw_buffer.as_ptr(), PAGE); // Throws
+            if !marker.is_null() {
+                vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(marker, 8)(marker); // Throws
+            }
+        }
+        self.iv_buffer_cache.as_mut_slice()[ndx] = table;
+    }
+
+    /// Encrypts or decrypts a page.
+    ///
+    /// # Safety
+    /// `src` must be readable and `dst` writable for a page.
+    unsafe fn crypt(&self, mode: i32, pos: i64, dst: *mut u8, src: *const u8, counter: u32) {
+        let mut iv = [0u8; 16];
+        iv[..4].copy_from_slice(&counter.to_ne_bytes());
+        iv[4..12].copy_from_slice(&pos.to_le_bytes());
+
+        let ctx = self.ctx;
+        let mut len = 0;
+        // SAFETY: same contract. The key and the IV have the sizes that the cipher needs. Without
+        // padding, a page is encrypted to a page.
+        noexcept(|| unsafe {
+            if EVP_CipherInit_ex(ctx, EVP_aes_256_cbc(), null_mut(), self.key.as_ptr(), iv.as_ptr(), mode) == 0 {
+                throw_encryption_error();
+            }
+            EVP_CIPHER_CTX_set_padding(ctx, 0);
+            if EVP_CipherUpdate(ctx, dst, &mut len, src, PAGE as i32) == 0
+                || EVP_CipherFinal_ex(ctx, dst.offset(len as isize), &mut len) == 0
+            {
+                throw_encryption_error();
+            }
+        })
+    }
 }
 
-#[export_name = "_ZN5realm4util10AESCryptor12attempt_readEilPcNS1_12IVLookupModeERjRSt5arrayIhLm28EE"]
-pub unsafe extern "C-unwind" fn aes_cryptor_attempt_read(
-    this: *mut u8,
+/// `AESCryptor(const char* key)`
+///
+/// # Safety
+/// `this` must be writable for the class.
+#[export_name = "_ZN5realm4util10AESCryptorC1EPKc"]
+pub unsafe extern "C-unwind" fn aes_cryptor_c1(this: *mut AESCryptor, key: &Key) {
+    // SAFETY: same contract.
+    unsafe { this.write(AESCryptor::new(key)) } // Throws
+}
+
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// `this` must be writable for the class.
+#[export_name = "_ZN5realm4util10AESCryptorC2EPKc"]
+pub unsafe extern "C-unwind" fn aes_cryptor_c2(this: *mut AESCryptor, key: &Key) {
+    // SAFETY: same contract.
+    unsafe { this.write(AESCryptor::new(key)) } // Throws
+}
+
+/// `~AESCryptor()`
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+#[export_name = "_ZN5realm4util10AESCryptorD1Ev"]
+pub unsafe extern "C" fn aes_cryptor_d1(this: *mut AESCryptor) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+/// The base object destructor, which is the same.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+#[export_name = "_ZN5realm4util10AESCryptorD2Ev"]
+pub unsafe extern "C" fn aes_cryptor_d2(this: *mut AESCryptor) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+/// `void handle_error()`
+#[export_name = "_ZN5realm4util10AESCryptor12handle_errorEv"]
+pub extern "C-unwind" fn aes_cryptor_handle_error(_this: &AESCryptor) -> ! {
+    throw_encryption_error()
+}
+
+/// `void set_data_size(SizeType)`
+#[export_name = "_ZN5realm4util10AESCryptor13set_data_sizeEl"]
+pub extern "C-unwind" fn aes_cryptor_set_data_size(this: &mut AESCryptor, new_data_size: i64) {
+    this.set_data_size(new_data_size) // Throws
+}
+
+/// `IVTable& get_iv_table(FileDesc, SizeType data_pos, IVLookupMode) noexcept`
+#[export_name = "_ZN5realm4util10AESCryptor12get_iv_tableEilNS1_12IVLookupModeE"]
+pub extern "C" fn aes_cryptor_get_iv_table(this: &mut AESCryptor, fd: i32, data_pos: i64, mode: i32) -> &mut IvTable {
+    this.get_iv_table(fd, data_pos, mode != USE_CACHE)
+}
+
+/// `void read_iv_block(FileDesc, SizeType data_pos)`
+#[export_name = "_ZN5realm4util10AESCryptor13read_iv_blockEil"]
+pub extern "C-unwind" fn aes_cryptor_read_iv_block(this: &mut AESCryptor, fd: i32, data_pos: i64) {
+    this.read_iv_block(fd, data_pos) // Throws
+}
+
+/// `void calculate_hmac(Hmac&) const`
+#[export_name = "_ZNK5realm4util10AESCryptor14calculate_hmacERSt5arrayIhLm28EE"]
+pub extern "C" fn aes_cryptor_calculate_hmac(this: &AESCryptor, hmac: &mut Hmac) {
+    *hmac = this.calculate_hmac();
+}
+
+/// `bool constant_time_equals(const Hmac&, const Hmac&) const`
+#[export_name = "_ZNK5realm4util10AESCryptor20constant_time_equalsERKSt5arrayIhLm28EES5_"]
+pub extern "C" fn aes_cryptor_constant_time_equals(_this: &AESCryptor, a: &Hmac, b: &Hmac) -> bool {
+    constant_time_equals(a, b)
+}
+
+/// `bool refresh_iv(FileDesc, size_t page_ndx)`
+#[export_name = "_ZN5realm4util10AESCryptor10refresh_ivEim"]
+pub extern "C-unwind" fn aes_cryptor_refresh_iv(this: &mut AESCryptor, fd: i32, page_ndx: usize) -> bool {
+    this.refresh_iv(fd, page_ndx) // Throws
+}
+
+/// `void invalidate_ivs() noexcept`
+#[export_name = "_ZN5realm4util10AESCryptor14invalidate_ivsEv"]
+pub extern "C" fn aes_cryptor_invalidate_ivs(this: &mut AESCryptor) {
+    this.iv_blocks_read.fill_false();
+}
+
+/// `ReadResult read(FileDesc, SizeType pos, char* dst, WriteObserver*)`
+///
+/// # Safety
+/// `dst` must be writable for a page, and `observer` null or a `WriteObserver`.
+#[export_name = "_ZN5realm4util10AESCryptor4readEilPcPNS0_13WriteObserverE"]
+pub unsafe extern "C-unwind" fn aes_cryptor_read(
+    this: &mut AESCryptor,
     fd: i32,
     pos: i64,
     dst: *mut u8,
-    iv_mode: i32,
-    iv_out: *mut u32,
-    hmac: *mut u8,
-) -> i32 {
-    attempt_read(this, fd, pos, dst, iv_mode, &mut *iv_out, &mut *(hmac as *mut Hmac))
+    observer: *mut u8,
+) -> ReadResult {
+    // SAFETY: same contract.
+    unsafe { this.read(fd, pos, dst, observer) } // Throws
 }
 
-unsafe fn attempt_read(
-    this: *mut u8,
+/// `ReadResult attempt_read(FileDesc, SizeType pos, char* dst, IVLookupMode, uint32_t& iv, Hmac&)`
+///
+/// # Safety
+/// `dst` must be writable for a page.
+#[export_name = "_ZN5realm4util10AESCryptor12attempt_readEilPcNS1_12IVLookupModeERjRSt5arrayIhLm28EE"]
+pub unsafe extern "C-unwind" fn aes_cryptor_attempt_read(
+    this: &mut AESCryptor,
     fd: i32,
     pos: i64,
     dst: *mut u8,
     iv_mode: i32,
     iv_out: &mut u32,
     hmac: &mut Hmac,
-) -> i32 {
-    let iv = aes_cryptor_get_iv_table(this, fd, pos, iv_mode) as *mut IvTable;
-    *iv_out = (*iv).iv1;
-    if (*iv).iv1 == 0 {
-        *hmac = [0; 28];
-        return RR_UNINITIALIZED;
+) -> ReadResult {
+    // SAFETY: same contract.
+    let (result, read) = unsafe { this.attempt_read(fd, pos, dst, iv_mode != USE_CACHE) }; // Throws
+    *iv_out = read.counter;
+    if result != ReadResult::Eof {
+        *hmac = read.hmac;
     }
-
-    let rw = rw_of(this);
-    let actual = read_static(fd, data_pos_to_file_pos(pos), rw, PAGE);
-    if actual < PAGE {
-        return RR_EOF;
-    }
-
-    aes_cryptor_calculate_hmac(this, hmac.as_mut_ptr());
-    if !constant_time_equals(hmac, &(*iv).hmac1) {
-        if (*iv).iv2 == 0 {
-            return RR_INTERRUPTED_FIRST_WRITE;
-        }
-        if constant_time_equals(hmac, &(*iv).hmac2) {
-            // Un-bump the IV: the write with the bumped IV never happened.
-            memcpy(iv.cast(), (iv as *const u8).add(32), 32);
-        } else {
-            let all_zero = core::slice::from_raw_parts(rw, actual).iter().all(|&c| c == 0);
-            if all_zero {
-                return RR_STALE_HMAC;
-            }
-            return RR_FAILED;
-        }
-    }
-
-    // Decrypt to the scratch buffer first, then copy.
-    let d = dst_buf_of(this);
-    aes_cryptor_crypt(this, MODE_DECRYPT, pos, d, rw, iv as *const u8);
-    memcpy(dst, d, PAGE);
-    RR_SUCCESS
+    result
 }
 
-/// `std::cerr << what << std::hex << pos << std::endl`.
-unsafe fn cerr_report(what: &[u8], pos: i64) {
-    let cerr = &raw mut STD_CERR;
-    let out = ostream_insert(cerr, what.as_ptr(), what.len() as isize);
-    crate::global_key::set_flags_field(out, L::IosFmt_basefield, L::IosFmt_hex);
-    let out = ostream_insert_long(out, pos);
-    std_endl(out);
-}
-
-/// `void try_read_block(FileDesc, SizeType pos, char* dst) noexcept`: a
-/// best-effort decrypt for diagnostics, reporting on `std::cerr`.
+/// `void try_read_block(FileDesc, SizeType pos, char* dst) noexcept`
+///
+/// # Safety
+/// `dst` must be writable for a page.
 #[export_name = "_ZN5realm4util10AESCryptor14try_read_blockEilPc"]
-pub unsafe extern "C" fn aes_cryptor_try_read_block(this: *mut u8, fd: i32, pos: i64, dst: *mut u8) {
-    noexcept(|| try_read_block(this, fd, pos, dst))
+pub unsafe extern "C" fn aes_cryptor_try_read_block(this: &mut AESCryptor, fd: i32, pos: i64, dst: *mut u8) {
+    // SAFETY: same contract.
+    noexcept(|| unsafe { this.try_read_block(fd, pos, dst) })
 }
 
-unsafe fn try_read_block(this: *mut u8, fd: i32, pos: i64, dst: *mut u8) {
-    let rw = rw_of(this);
-    let bytes_read = read_static(fd, data_pos_to_file_pos(pos), rw, PAGE);
-
-    if bytes_read == 0 {
-        cerr_report(b"Read failed: 0x", pos);
-        memset(dst, 0x55, PAGE);
-        return;
-    }
-
-    let iv = get_iv_table(this, fd, pos, REFETCH);
-    if (*iv).iv1 == 0 {
-        cerr_report(b"Block never written: 0x", pos);
-        memset(dst, 0xAA, PAGE);
-        return;
-    }
-
-    let mut hmac: Hmac = [0; 28];
-    aes_cryptor_calculate_hmac(this, hmac.as_mut_ptr());
-    if !constant_time_equals(&hmac, &(*iv).hmac1) {
-        if (*iv).iv2 == 0 {
-            cerr_report(b"First write interrupted: 0x", pos);
-        }
-        if constant_time_equals(&hmac, &(*iv).hmac2) {
-            cerr_report(b"Restore old IV: 0x", pos);
-            memcpy(iv.cast(), (iv as *const u8).add(32), 32);
-        } else {
-            cerr_report(b"Checksum failed: 0x", pos);
-        }
-    }
-    crypt(this, MODE_DECRYPT, pos, dst, rw, iv as *const u8);
-}
-
-#[inline]
-unsafe fn marker_call(marker: *mut u8, slot: usize, pos: Option<i64>) {
-    let vt = *(marker as *const *const usize);
-    match pos {
-        Some(p) => {
-            let f: unsafe extern "C-unwind" fn(*mut u8, u64) = core::mem::transmute(*vt.add(slot));
-            f(marker, p as u64)
-        }
-        None => {
-            let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(*vt.add(slot));
-            f(marker)
-        }
-    }
-}
-
-/// `void write(FileDesc, SizeType pos, const char* src, WriteMarker*)
-/// noexcept`: bump the IV, encrypt, HMAC, then write the IV table and the page.
+/// `void write(FileDesc, SizeType pos, const char* src, WriteMarker*) noexcept`
+///
+/// # Safety
+/// `src` must be readable for a page, and `marker` null or a `WriteMarker`.
 #[export_name = "_ZN5realm4util10AESCryptor5writeEilPKcPNS0_11WriteMarkerE"]
-pub unsafe extern "C" fn aes_cryptor_write(this: *mut u8, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
-    noexcept(|| write(this, fd, pos, src, marker))
+pub unsafe extern "C" fn aes_cryptor_write(this: &mut AESCryptor, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
+    // SAFETY: same contract.
+    noexcept(|| unsafe { this.write(fd, pos, src, marker) })
 }
 
-unsafe fn write(this: *mut u8, fd: i32, pos: i64, src: *const u8, marker: *mut u8) {
-    let iv = get_iv_table(this, fd, pos, USE_CACHE);
-    let rw = rw_of(this);
-
-    // this also copies the hmac
-    memcpy((iv as *mut u8).add(32), iv as *const u8, 32);
-    loop {
-        (*iv).iv1 = (*iv).iv1.wrapping_add(1);
-        // 0 is reserved for never-been-used
-        if (*iv).iv1 == 0 {
-            (*iv).iv1 = 1;
-        }
-        crypt(this, MODE_ENCRYPT, pos, rw, src, iv as *const u8);
-        hmac_sha224(rw, PAGE, (*iv).hmac1.as_mut_ptr(), key_of(this).add(32));
-        if (*iv).hmac1 != (*iv).hmac2 {
-            break;
-        }
-    }
-
-    if !marker.is_null() {
-        marker_call(marker, 0, Some(pos));
-    }
-    write_static(fd, iv_table_pos(pos), iv as *const u8, IVT);
-    write_static(fd, data_pos_to_file_pos(pos), rw, PAGE);
-    if !marker.is_null() {
-        marker_call(marker, 1, None);
-    }
-    *iv_at(iv_cache(this), page_index(pos)) = *iv;
-}
-
-/// `void crypt(EncryptionMode, SizeType pos, char* dst, const char* src,
-/// const char* stored_iv) noexcept`.
+/// `void crypt(EncryptionMode, SizeType pos, char* dst, const char* src, const char* stored_iv) noexcept`
+///
+/// # Safety
+/// `src` must be readable and `dst` writable for a page.
 #[export_name = "_ZN5realm4util10AESCryptor5cryptENS1_14EncryptionModeElPcPKcS5_"]
 pub unsafe extern "C" fn aes_cryptor_crypt(
-    this: *mut u8,
+    this: &mut AESCryptor,
     mode: i32,
     pos: i64,
     dst: *mut u8,
     src: *const u8,
-    stored_iv: *const u8,
+    stored_iv: &[u8; 4],
 ) {
-    noexcept(|| crypt(this, mode, pos, dst, src, stored_iv))
-}
-
-unsafe fn crypt(this: *mut u8, mode: i32, pos: i64, dst: *mut u8, src: *const u8, stored_iv: *const u8) {
-    let mut iv = [0u8; 16];
-    memcpy(iv.as_mut_ptr(), stored_iv, 4);
-    iv[4..12].copy_from_slice(&pos.to_le_bytes());
-
-    let ctx = ctx_of(this);
-    if EVP_CipherInit_ex(ctx, EVP_aes_256_cbc(), core::ptr::null_mut(), key_of(this), iv.as_ptr(), mode) == 0 {
-        aes_cryptor_handle_error(this);
-    }
-    let mut len: i32 = 0;
-    // zero padding: always a whole page
-    EVP_CIPHER_CTX_set_padding(ctx, 0);
-    if EVP_CipherUpdate(ctx, dst, &mut len, src, PAGE as i32) == 0 {
-        aes_cryptor_handle_error(this);
-    }
-    if EVP_CipherFinal_ex(ctx, dst.offset(len as isize), &mut len) == 0 {
-        aes_cryptor_handle_error(this);
-    }
+    // SAFETY: same contract.
+    unsafe { this.crypt(mode, pos, dst, src, u32::from_ne_bytes(*stored_iv)) }
 }
 
 // --- EncryptedFile -----------------------------------------------------------
 
-#[inline]
-unsafe fn ef_mutex(ef: *mut u8) -> *mut u8 {
-    ef.add(L::EncryptedFile_mutex)
+/// `EncryptedFile`: what the mappings of an encrypted file share.
+#[repr(C)]
+pub struct EncryptedFile {
+    mutex: Mutex,
+    fd: i32,
+    /// Only used with the mutex locked, through [`Access`].
+    cryptor: UnsafeCell<AESCryptor>,
+    /// The mappings of the file that exist. Only used with the mutex locked.
+    mappings: VecCell<*const EncryptedFileMapping>,
 }
-#[inline]
-unsafe fn ef_fd(ef: *const u8) -> i32 {
-    *fld::<i32>(ef, L::EncryptedFile_fd)
-}
-#[inline]
-unsafe fn ef_cryptor(ef: *mut u8) -> *mut u8 {
-    ef.add(L::EncryptedFile_cryptor)
-}
-#[inline]
-unsafe fn ef_mappings<'a>(ef: *mut u8) -> &'a [*mut u8] {
-    let v = RawVec::at(ef.add(L::EncryptedFile_mappings));
-    let n = v.len(8);
-    if n == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(v.start as *const *mut u8, n)
+
+const _: () = {
+    assert!(size_of::<EncryptedFile>() == L::EncryptedFile_SIZE);
+    assert!(offset_of!(EncryptedFile, mutex) == L::EncryptedFile_mutex);
+    assert!(offset_of!(EncryptedFile, fd) == L::EncryptedFile_fd);
+    assert!(offset_of!(EncryptedFile, cryptor) == L::EncryptedFile_cryptor);
+    assert!(offset_of!(EncryptedFile, mappings) == L::EncryptedFile_mappings);
+};
+
+/// The vector of mappings is freed before the cryptor.
+impl Drop for EncryptedFile {
+    fn drop(&mut self) {
+        self.mappings.free();
     }
 }
 
-/// `EncryptedFile(const char* key, FileDesc fd)`.
-#[export_name = "_ZN5realm4util13EncryptedFileC1EPKci"]
-pub unsafe extern "C-unwind" fn encrypted_file_c1(this: *mut u8, key: *const u8, fd: i32) {
-    memset(ef_mutex(this), 0, L::StdMutex_SIZE);
-    *fld::<i32>(this, L::EncryptedFile_fd) = fd;
-    aes_cryptor_c1(ef_cryptor(this), key);
-    memset(this.add(L::EncryptedFile_mappings), 0, L::StdVector_SIZE);
+/// An [`EncryptedFile`] while its mutex is locked, which is what the `REQUIRES(mutex)` functions need.
+struct Access<'a> {
+    file: &'a EncryptedFile,
+    cryptor: &'a mut AESCryptor,
+    /// `None` if the caller of an exported function has the lock.
+    _lock: Option<Locked<'a>>,
 }
 
-#[export_name = "_ZN5realm4util13EncryptedFileC2EPKci"]
-pub unsafe extern "C-unwind" fn encrypted_file_c2(this: *mut u8, key: *const u8, fd: i32) {
-    encrypted_file_c1(this, key, fd)
-}
+impl EncryptedFile {
+    pub(crate) fn new(key: &Key, fd: i32) -> Self {
+        let cryptor = UnsafeCell::new(AESCryptor::new(key)); // Throws
+        EncryptedFile { mutex: Mutex::new(), fd, cryptor, mappings: VecCell::new() }
+    }
 
-/// Destroys and frees a fresh `EncryptedFileMapping` on unwind
-/// (`~unique_ptr`).
-struct MappingGuard(*mut u8);
-impl Drop for MappingGuard {
-    fn drop(&mut self) {
-        unsafe {
-            mapping_d1(self.0);
-            operator_delete(self.0, L::EncryptedFileMapping_SIZE);
+    /// `get_key()`
+    pub(crate) fn key(&self) -> [u8; 64] {
+        noexcept(|| self.lock().cryptor.key)
+    }
+
+    fn lock(&self) -> Access<'_> {
+        let lock = self.mutex.lock(); // Throws
+        // SAFETY: this has the lock until the access ends.
+        Access { _lock: Some(lock), ..unsafe { self.assume_locked() } }
+    }
+
+    /// # Safety
+    /// The caller must have the lock, and no other access.
+    unsafe fn assume_locked(&self) -> Access<'_> {
+        // SAFETY: same contract. The lock excludes other uses of the cryptor.
+        Access { file: self, cryptor: unsafe { &mut *self.cryptor.get() }, _lock: None }
+    }
+
+    /// Adds a mapping of a part of the file.
+    ///
+    /// # Safety
+    /// The memory at `addr` must be there for `size` bytes as long as the mapping has it. The mapping
+    /// must be destroyed before the file.
+    pub(crate) unsafe fn add_mapping(
+        &self,
+        file_offset: i64,
+        addr: *mut u8,
+        size: usize,
+        access: i32,
+    ) -> CxxBox<EncryptedFileMapping> {
+        // SAFETY: same contract. This constructs the mapping.
+        let mapping = unsafe {
+            CxxBox::construct(|this: *mut EncryptedFileMapping| {
+                let null = null_mut();
+                this.write(EncryptedFileMapping::new(self, file_offset, addr, size, access, null, null)) // Throws
+            })
+        };
+        let access = self.lock(); // Throws
+        access.file.mappings.push(&raw const *mapping); // Throws
+        drop(access);
+        mapping
+    }
+
+    /// Every page has to be compared with the file before it is used again.
+    pub(crate) fn mark_data_as_possibly_stale(&self) {
+        let access = self.lock(); // Throws
+        access.cryptor.iv_blocks_read.fill_false();
+        for mapping in access.mappings() {
+            mapping.mark_pages_for_iv_check();
         }
     }
 }
 
-/// Frees the storage of a mapping whose constructor threw.
-struct StorageGuard(*mut u8);
-impl Drop for StorageGuard {
-    fn drop(&mut self) {
-        unsafe { operator_delete(self.0, L::EncryptedFileMapping_SIZE) }
+impl<'a> Access<'a> {
+    fn mappings(&self) -> impl Iterator<Item = &'a EncryptedFileMapping> {
+        // SAFETY: a mapping removes itself when it is destroyed, for which it needs the lock.
+        self.file.mappings.iter().map(|mapping| unsafe { &*mapping })
     }
 }
 
-/// `std::unique_ptr<EncryptedFileMapping> add_mapping(SizeType file_offset,
-/// void* addr, size_t size, File::AccessMode)` (sret): `make_unique`, then
-/// registered in `mappings` under the lock.
+/// `EncryptedFile(const char* key, FileDesc fd)`
+///
+/// # Safety
+/// `this` must be writable for the class.
+#[export_name = "_ZN5realm4util13EncryptedFileC1EPKci"]
+pub unsafe extern "C-unwind" fn encrypted_file_c1(this: *mut EncryptedFile, key: &Key, fd: i32) {
+    // SAFETY: same contract.
+    unsafe { this.write(EncryptedFile::new(key, fd)) } // Throws
+}
+
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// `this` must be writable for the class.
+#[export_name = "_ZN5realm4util13EncryptedFileC2EPKci"]
+pub unsafe extern "C-unwind" fn encrypted_file_c2(this: *mut EncryptedFile, key: &Key, fd: i32) {
+    // SAFETY: same contract.
+    unsafe { this.write(EncryptedFile::new(key, fd)) } // Throws
+}
+
+/// `std::unique_ptr<EncryptedFileMapping> add_mapping(SizeType file_offset, void* addr, size_t size,
+/// File::AccessMode)`
+///
+/// # Safety
+/// `ret` must be writable. The rest is as for [`EncryptedFile::add_mapping`].
 #[export_name = "_ZN5realm4util13EncryptedFile11add_mappingElPvmNS0_4File10AccessModeE"]
 pub unsafe extern "C-unwind" fn encrypted_file_add_mapping(
-    ret: *mut *mut u8,
-    this: *mut u8,
+    ret: *mut CxxBox<EncryptedFileMapping>,
+    this: &EncryptedFile,
     file_offset: i64,
     addr: *mut u8,
     size: usize,
     access: i32,
-) -> *mut *mut u8 {
-    let m = operator_new(L::EncryptedFileMapping_SIZE);
-    let storage = StorageGuard(m);
-    mapping_c1(m, this, file_offset, addr, size, access, core::ptr::null_mut(), core::ptr::null_mut());
-    core::mem::forget(storage);
-    let owned = MappingGuard(m);
-    {
-        let _lock = LockGuard::new(ef_mutex(this));
-        vec_push_ptr(this.add(L::EncryptedFile_mappings), m);
-    }
-    core::mem::forget(owned);
-    *ret = m;
+) -> *mut CxxBox<EncryptedFileMapping> {
+    // SAFETY: same contract.
+    unsafe { ret.write(this.add_mapping(file_offset, addr, size, access)) }; // Throws
     ret
 }
 
-/// `void mark_data_as_possibly_stale()`.
+/// `void mark_data_as_possibly_stale()`
 #[export_name = "_ZN5realm4util13EncryptedFile27mark_data_as_possibly_staleEv"]
-pub unsafe extern "C-unwind" fn encrypted_file_mark_data_as_possibly_stale(this: *mut u8) {
-    let _lock = LockGuard::new(ef_mutex(this));
-    aes_cryptor_invalidate_ivs(ef_cryptor(this));
-    for &m in ef_mappings(this) {
-        mapping_mark_pages_for_iv_check(m);
-    }
+pub extern "C-unwind" fn encrypted_file_mark_data_as_possibly_stale(this: &EncryptedFile) {
+    this.mark_data_as_possibly_stale() // Throws
 }
 
 // --- EncryptedFileMapping ------------------------------------------------------
 
-#[inline]
-unsafe fn m_file(m: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(m, L::EncryptedFileMapping_m_file)
-}
-#[inline]
-unsafe fn m_addr(m: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(m, L::EncryptedFileMapping_m_addr)
-}
-#[inline]
-unsafe fn m_first_page(m: *const u8) -> usize {
-    *fld::<usize>(m, L::EncryptedFileMapping_m_first_page)
-}
-#[inline]
-unsafe fn page_state_vec(m: *mut u8) -> *mut u8 {
-    m.add(L::EncryptedFileMapping_m_page_state)
-}
-#[inline]
-unsafe fn page_states<'a>(m: *mut u8) -> &'a mut [u8] {
-    let v = RawVec::at(page_state_vec(m));
-    let n = v.len(1);
-    if n == 0 {
-        &mut []
-    } else {
-        core::slice::from_raw_parts_mut(v.start, n)
-    }
-}
-#[inline]
-unsafe fn ps_len(m: *mut u8) -> usize {
-    RawVec::at(page_state_vec(m)).len(1)
-}
-#[inline]
-unsafe fn ps_at<'a>(m: *mut u8, i: usize) -> &'a mut u8 {
-    &mut *RawVec::at(page_state_vec(m)).start.add(i)
-}
-#[inline]
-fn is(s: u8, p: u8) -> bool {
-    s & p != 0
-}
-#[inline]
-fn is_not(s: u8, p: u8) -> bool {
-    s & p == 0
+/// `EncryptedFileMapping`: decrypted pages of a file in memory. The fields are cells because the
+/// other mappings of the file change the states of common pages.
+#[repr(C)]
+pub struct EncryptedFileMapping {
+    /// The file, which exists longer than this.
+    file: *const EncryptedFile,
+    addr: Cell<*mut u8>,
+    first_page: Cell<usize>,
+    /// For each page the bits of its state.
+    page_state: VecCell<u8>,
+    access: i32,
+    /// A `WriteObserver` or null.
+    observer: Cell<*mut u8>,
+    /// A `WriteMarker` or null.
+    marker: Cell<*mut u8>,
 }
 
-/// `EncryptedFileMapping(EncryptedFile&, SizeType file_offset, void* addr,
-/// size_t size, File::AccessMode, WriteObserver*, WriteMarker*)`.
+const _: () = {
+    assert!(size_of::<EncryptedFileMapping>() == L::EncryptedFileMapping_SIZE);
+    assert!(offset_of!(EncryptedFileMapping, file) == L::EncryptedFileMapping_m_file);
+    assert!(offset_of!(EncryptedFileMapping, addr) == L::EncryptedFileMapping_m_addr);
+    assert!(offset_of!(EncryptedFileMapping, first_page) == L::EncryptedFileMapping_m_first_page);
+    assert!(offset_of!(EncryptedFileMapping, page_state) == L::EncryptedFileMapping_m_page_state);
+    assert!(offset_of!(EncryptedFileMapping, access) == L::EncryptedFileMapping_m_access);
+    assert!(offset_of!(EncryptedFileMapping, observer) == L::EncryptedFileMapping_m_observer);
+    assert!(offset_of!(EncryptedFileMapping, marker) == L::EncryptedFileMapping_m_marker);
+};
+
+/// `~EncryptedFileMapping()`: writes the changed pages.
+impl Drop for EncryptedFileMapping {
+    fn drop(&mut self) {
+        noexcept(|| {
+            let mut access = self.file().lock(); // Throws
+            if self.access == L::File_access_ReadWrite {
+                self.do_flush(&mut access);
+            }
+            let mappings = &access.file.mappings;
+            let this = &raw const *self;
+            if let Some(ndx) = mappings.iter().position(|mapping| core::ptr::eq(mapping, this)) {
+                mappings.erase(ndx);
+            }
+        });
+        self.page_state.free();
+    }
+}
+
+impl EncryptedFileMapping {
+    /// # Safety
+    /// `observer` and `marker` must be null or objects of their classes, which exist longer than
+    /// this. The rest is as for [`EncryptedFile::add_mapping`].
+    unsafe fn new(
+        file: &EncryptedFile,
+        file_offset: i64,
+        addr: *mut u8,
+        size: usize,
+        access: i32,
+        observer: *mut u8,
+        marker: *mut u8,
+    ) -> Self {
+        // If this fails, the pages have no states to flush, and only the vector is freed.
+        let this = ManuallyDrop::new(EncryptedFileMapping {
+            file,
+            addr: Cell::new(null_mut()),
+            first_page: Cell::new(0),
+            page_state: VecCell::new(),
+            access,
+            observer: Cell::new(observer),
+            marker: Cell::new(marker),
+        });
+        // SAFETY: the vector stays in place until this is disarmed. The rest is the contract.
+        unsafe {
+            let states = (&raw const this.page_state).cast_mut();
+            let on_unwind = OnUnwind::new(states, |states: *mut VecCell<u8>| (*states).free());
+            this.set(addr, size, file_offset); // Throws
+            on_unwind.disarm();
+        }
+        ManuallyDrop::into_inner(this)
+    }
+
+    /// The mapping at an address, for files that are not converted yet.
+    ///
+    /// # Safety
+    /// `this` must be a constructed mapping that exists during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a EncryptedFileMapping {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
+    }
+
+    fn file(&self) -> &EncryptedFile {
+        // SAFETY: the file exists longer than this.
+        unsafe { &*self.file }
+    }
+
+    /// # Safety
+    /// `observer` must be null, or a `WriteObserver` that exists longer than this.
+    pub(crate) unsafe fn set_observer(&self, observer: *mut u8) {
+        self.observer.set(observer);
+    }
+
+    fn has_state(&self, page: usize, bits: u8) -> bool {
+        self.page_state.at(page) & bits != 0
+    }
+
+    fn change_state(&self, page: usize, clear: u8, set: u8) {
+        self.page_state.set(page, self.page_state.at(page) & !clear | set);
+    }
+
+    /// The index in this mapping of the page at `addr + offset`.
+    fn local_index(&self, addr: *const u8, offset: usize) -> usize {
+        addr.addr().wrapping_sub(self.addr.get().addr()).wrapping_add(offset) / PAGE
+    }
+
+    /// The index in this mapping of a page in the file, if it has that.
+    fn index_of(&self, page_in_file: usize) -> Option<usize> {
+        let page = page_in_file.wrapping_sub(self.first_page.get());
+        (page < self.page_state.len()).then_some(page)
+    }
+
+    /// The other mappings that have a page of this one, with its index in them.
+    fn others_with<'a>(
+        &'a self,
+        access: &Access<'a>,
+        page: usize,
+    ) -> impl Iterator<Item = (&'a EncryptedFileMapping, usize)> {
+        let page_in_file = page + self.first_page.get();
+        let others = access.mappings().filter(|other| !core::ptr::eq(*other, self));
+        others.filter_map(move |other| Some((other, other.index_of(page_in_file)?)))
+    }
+
+    fn page_addr(&self, page: usize) -> *mut u8 {
+        self.addr.get().wrapping_add(page * PAGE)
+    }
+
+    /// The position of a page in the data of the file.
+    fn page_pos(&self, page: usize) -> i64 {
+        (page.wrapping_add(self.first_page.get()) as i64).wrapping_mul(PAGE as i64)
+    }
+
+    /// Copies `size` bytes of a page to the same place in another mapping. Panics if a mapping
+    /// doesn't have its page.
+    fn copy_page_to(&self, page: usize, other: &EncryptedFileMapping, other_page: usize, offset: usize, size: usize) {
+        assert!(page < self.page_state.len() && other_page < other.page_state.len());
+        assert!(offset + size <= PAGE);
+        // SAFETY: the mappings have the pages, and no two mappings have the same memory.
+        unsafe {
+            let to = other.page_addr(other_page).add(offset);
+            to.copy_from_nonoverlapping(self.page_addr(page).add(offset), size);
+        }
+    }
+
+    /// Copies a page from another mapping that has it, if there is one. Returns whether it did.
+    fn copy_up_to_date_page(&self, access: &Access, page: usize) -> bool {
+        for (other, other_page) in self.others_with(access, page) {
+            if other.has_state(other_page, WRITABLE) || !other.has_state(other_page, UP_TO_DATE) {
+                continue;
+            }
+            other.copy_page_to(other_page, self, page, 0, PAGE);
+            self.change_state(page, STALE_IV, UP_TO_DATE);
+            return true;
+        }
+        false
+    }
+
+    /// Compares the IVs of a page that can be stale with the file, for all mappings. Returns
+    /// whether the page is up to date.
+    fn check_possibly_stale_page(&self, access: &mut Access, page: usize) -> bool {
+        if !self.has_state(page, STALE_IV) {
+            return false;
+        }
+        let page_in_file = page + self.first_page.get();
+        let did_change = access.cryptor.refresh_iv(access.file.fd, page_in_file); // Throws
+        for mapping in access.mappings() {
+            if let Some(page) = mapping.index_of(page_in_file) {
+                if mapping.has_state(page, STALE_IV) {
+                    mapping.change_state(page, STALE_IV, if did_change { 0 } else { UP_TO_DATE });
+                }
+            }
+        }
+        !did_change
+    }
+
+    /// `throw DecryptionFailed(..)`
+    #[cold]
+    fn throw_decryption_error(&self, page: usize, message: &[u8]) -> ! {
+        let values = [
+            Printable::uint((page + self.first_page.get()) as u64),
+            Printable::uint(get_size_static_fd(self.file().fd) as u64), // Throws
+            Printable::bytes(message),
+        ];
+        throw_decryption_failed(|then| with_format(c"page %1 in file of size %2 %3", &values, then))
+    }
+
+    /// Makes a page up to date. It needs no data in the file if it will be modified.
+    fn refresh_page(&self, access: &mut Access, page: usize, to_modify: bool) {
+        if self.copy_up_to_date_page(access, page)
+            || noexcept(|| self.check_possibly_stale_page(access, page))
+        {
+            return;
+        }
+
+        let fd = access.file.fd;
+        assert!(page < self.page_state.len());
+        // SAFETY: this has the page.
+        let result = unsafe {
+            access.cryptor.read(fd, self.page_pos(page), self.page_addr(page), self.observer.get()) // Throws
+        };
+        let problem: &[u8] = match result {
+            ReadResult::Failed => self.throw_decryption_error(
+                page,
+                b"failed the HMAC check. Either the encryption key is incorrect or data is corrupted",
+            ),
+            ReadResult::Eof => b"is out of bounds",
+            ReadResult::Uninitialized => b"has never been written to",
+            ReadResult::InterruptedFirstWrite => {
+                b"has never been successfully written to, but a write was begun"
+            }
+            ReadResult::StaleHmac | ReadResult::Success => b"",
+        };
+        if !problem.is_empty() && !to_modify {
+            self.throw_decryption_error(page, problem);
+        }
+        self.change_state(page, 0, UP_TO_DATE);
+    }
+
+    /// Up-to-date pages have to be compared with the file, unless they are being written.
+    fn mark_pages_for_iv_check(&self) {
+        for page in 0..self.page_state.len() {
+            if self.has_state(page, UP_TO_DATE) && !self.has_state(page, DIRTY | WRITABLE) {
+                self.change_state(page, UP_TO_DATE, STALE_IV);
+            }
+        }
+    }
+
+    /// Copies changed bytes of a page to the other mappings.
+    fn write_and_update_all(&self, access: &Access, page: usize, offset: usize, size: usize) {
+        for (other, other_page) in self.others_with(access, page) {
+            if other.has_state(other_page, UP_TO_DATE) {
+                self.copy_page_to(page, other, other_page, offset, size);
+            } else if other.has_state(other_page, STALE_IV) {
+                self.copy_page_to(page, other, other_page, 0, PAGE);
+                other.change_state(other_page, STALE_IV, UP_TO_DATE);
+            }
+        }
+        self.change_state(page, WRITABLE, DIRTY);
+    }
+
+    /// Writes the changed pages.
+    fn do_flush(&self, access: &mut Access) {
+        for page in 0..self.page_state.len() {
+            if self.has_state(page, DIRTY) {
+                let (src, marker) = (self.page_addr(page), self.marker.get());
+                // SAFETY: this has the page.
+                noexcept(|| unsafe { access.cryptor.write(access.file.fd, self.page_pos(page), src, marker) });
+                self.change_state(page, DIRTY, 0);
+            }
+        }
+    }
+
+    fn do_sync(&self, access: &mut Access) {
+        self.do_flush(access);
+        // SAFETY: this only needs a descriptor.
+        unsafe { fsync(access.file.fd) };
+    }
+
+    pub(crate) fn flush(&self) {
+        noexcept(|| self.do_flush(&mut self.file().lock()))
+    }
+
+    pub(crate) fn sync(&self) {
+        noexcept(|| self.do_sync(&mut self.file().lock()))
+    }
+
+    /// Marks bytes as changed.
+    pub(crate) fn write_barrier(&self, addr: *const u8, size: usize) {
+        noexcept(|| {
+            let access = self.file().lock(); // Throws
+            let mut page = self.local_index(addr, 0);
+            let mut offset = addr.addr().wrapping_sub(self.page_addr(page).addr()) as u16 as usize;
+            let mut size = size.wrapping_add(offset);
+            while size > 0 {
+                let bytes_in_page = PAGE.min(size).wrapping_sub(offset) as u16 as usize;
+                self.write_and_update_all(&access, page, offset, bytes_in_page);
+                size = size.wrapping_sub(offset + bytes_in_page);
+                offset = 0;
+                page += 1;
+            }
+        })
+    }
+
+    /// Makes bytes up to date, and also opens their pages for writing if `to_modify` is true.
+    pub(crate) fn read_barrier(&self, addr: *const u8, size: usize, to_modify: bool) {
+        let mut access = self.file().lock(); // Throws
+        for page in self.local_index(addr, 0)..=self.local_index(addr, size.wrapping_sub(1)) {
+            if !self.has_state(page, UP_TO_DATE) {
+                self.refresh_page(&mut access, page, to_modify); // Throws
+            }
+            if to_modify {
+                self.change_state(page, 0, WRITABLE);
+            }
+        }
+    }
+
+    /// Makes the mapping larger or smaller.
+    ///
+    /// # Safety
+    /// The memory of this must have `new_size` bytes.
+    pub(crate) unsafe fn extend_to(&self, offset: i64, new_size: usize) {
+        let access = self.file().lock(); // Throws
+        self.page_state.resize(page_count(new_size as i64), 0); // Throws
+        access.cryptor.set_data_size(offset.wrapping_add(new_size as i64)); // Throws
+    }
+
+    /// Writes the changed pages, and then maps another part of the file at `new_addr`.
+    ///
+    /// # Safety
+    /// As for [`EncryptedFile::add_mapping`].
+    unsafe fn set(&self, new_addr: *mut u8, new_size: usize, new_file_offset: i64) {
+        let mut access = self.file().lock(); // Throws
+        access.cryptor.set_data_size(new_file_offset.wrapping_add(new_size as i64)); // Throws
+
+        self.do_flush(&mut access);
+        self.addr.set(new_addr);
+        self.first_page.set(page_index(new_file_offset));
+        self.page_state.clear();
+        self.page_state.resize(new_size / PAGE, 0); // Throws
+    }
+}
+
+/// `EncryptedFileMapping(EncryptedFile&, SizeType file_offset, void* addr, size_t size,
+/// File::AccessMode, WriteObserver*, WriteMarker*)`
+///
+/// # Safety
+/// `this` must be writable for the class. The rest is as for `EncryptedFileMapping::new`.
 #[export_name = "_ZN5realm4util20EncryptedFileMappingC1ERNS0_13EncryptedFileElPvmNS0_4File10AccessModeEPNS0_13WriteObserverEPNS0_11WriteMarkerE"]
 pub unsafe extern "C-unwind" fn mapping_c1(
-    this: *mut u8,
-    file: *mut u8,
+    this: *mut EncryptedFileMapping,
+    file: &EncryptedFile,
     file_offset: i64,
     addr: *mut u8,
     size: usize,
@@ -1052,27 +1196,20 @@ pub unsafe extern "C-unwind" fn mapping_c1(
     observer: *mut u8,
     marker: *mut u8,
 ) {
-    *fld::<*mut u8>(this, L::EncryptedFileMapping_m_file) = file;
-    *fld::<*mut u8>(this, L::EncryptedFileMapping_m_addr) = core::ptr::null_mut();
-    memset(page_state_vec(this), 0, L::StdVector_SIZE);
-    *fld::<i32>(this, L::EncryptedFileMapping_m_access) = access;
-    *fld::<*mut u8>(this, L::EncryptedFileMapping_m_observer) = observer;
-    *fld::<*mut u8>(this, L::EncryptedFileMapping_m_marker) = marker;
-    struct PsGuard(*mut u8);
-    impl Drop for PsGuard {
-        fn drop(&mut self) {
-            unsafe { RawVec::at(self.0).free_storage() }
-        }
+    // SAFETY: same contract.
+    unsafe {
+        this.write(EncryptedFileMapping::new(file, file_offset, addr, size, access, observer, marker)); // Throws
     }
-    let g = PsGuard(page_state_vec(this));
-    mapping_set(this, addr, size, file_offset);
-    core::mem::forget(g);
 }
 
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// As for [`mapping_c1`].
 #[export_name = "_ZN5realm4util20EncryptedFileMappingC2ERNS0_13EncryptedFileElPvmNS0_4File10AccessModeEPNS0_13WriteObserverEPNS0_11WriteMarkerE"]
 pub unsafe extern "C-unwind" fn mapping_c2(
-    this: *mut u8,
-    file: *mut u8,
+    this: *mut EncryptedFileMapping,
+    file: &EncryptedFile,
     file_offset: i64,
     addr: *mut u8,
     size: usize,
@@ -1080,372 +1217,216 @@ pub unsafe extern "C-unwind" fn mapping_c2(
     observer: *mut u8,
     marker: *mut u8,
 ) {
-    mapping_c1(this, file, file_offset, addr, size, access, observer, marker)
+    // SAFETY: same contract.
+    unsafe { mapping_c1(this, file, file_offset, addr, size, access, observer, marker) } // Throws
 }
 
-/// `~EncryptedFileMapping()`: flush (read-write mappings), unregister, then
-/// free the page states.
+/// `~EncryptedFileMapping()`
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util20EncryptedFileMappingD1Ev"]
-pub unsafe extern "C" fn mapping_d1(this: *mut u8) {
-    noexcept(|| {
-        let file = m_file(this);
-        let _lock = LockGuard::new(ef_mutex(file));
-        if *fld::<i32>(this, L::EncryptedFileMapping_m_access) == L::File_access_ReadWrite {
-            do_flush(this);
-        }
-        let v = RawVec::at(file.add(L::EncryptedFile_mappings));
-        if let Some(i) = ef_mappings(file).iter().position(|&m| m == this) {
-            // `erase(it)`: move the tail down, drop the last slot.
-            let p = v.start.add(i * 8);
-            let tail = v.finish as usize - p as usize - 8;
-            if tail > 0 {
-                memmove(p, p.add(8), tail);
-            }
-            v.finish = v.finish.sub(8);
-        }
-    });
-    RawVec::at(page_state_vec(this)).free_storage();
+pub unsafe extern "C" fn mapping_d1(this: *mut EncryptedFileMapping) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
+/// The base object destructor, which is the same.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util20EncryptedFileMappingD2Ev"]
-pub unsafe extern "C" fn mapping_d2(this: *mut u8) {
-    mapping_d1(this)
+pub unsafe extern "C" fn mapping_d2(this: *mut EncryptedFileMapping) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
-/// `uint16_t get_offset_of_address(const void*) const noexcept`.
+/// `uint16_t get_offset_of_address(const void*) const noexcept`
 #[export_name = "_ZNK5realm4util20EncryptedFileMapping21get_offset_of_addressEPKv"]
-pub unsafe extern "C" fn mapping_get_offset_of_address(_this: *const u8, addr: *const u8) -> u16 {
-    (addr as usize & (PAGE - 1)) as u16
+pub extern "C" fn mapping_get_offset_of_address(_this: &EncryptedFileMapping, addr: *const u8) -> u16 {
+    (addr.addr() & (PAGE - 1)) as u16
 }
 
-/// `size_t get_local_index_of_address(const void*, size_t offset) const noexcept`.
+/// `size_t get_local_index_of_address(const void*, size_t offset) const noexcept`
 #[export_name = "_ZNK5realm4util20EncryptedFileMapping26get_local_index_of_addressEPKvm"]
-pub unsafe extern "C" fn mapping_get_local_index_of_address(this: *const u8, addr: *const u8, offset: usize) -> usize {
-    local_index(this, addr, offset)
+pub extern "C" fn mapping_get_local_index_of_address(
+    this: &EncryptedFileMapping,
+    addr: *const u8,
+    offset: usize,
+) -> usize {
+    this.local_index(addr, offset)
 }
 
-#[inline]
-unsafe fn local_index(this: *const u8, addr: *const u8, offset: usize) -> usize {
-    (addr as usize).wrapping_sub(m_addr(this) as usize).wrapping_add(offset) / PAGE
-}
-
-/// `bool contains_page(size_t block_in_file) const noexcept`.
+/// `bool contains_page(size_t block_in_file) const noexcept`
 #[export_name = "_ZNK5realm4util20EncryptedFileMapping13contains_pageEm"]
-pub unsafe extern "C" fn mapping_contains_page(this: *const u8, block_in_file: usize) -> bool {
-    contains_page(this as *mut u8, block_in_file)
+pub extern "C" fn mapping_contains_page(this: &EncryptedFileMapping, block_in_file: usize) -> bool {
+    this.index_of(block_in_file).is_some()
 }
 
-#[inline]
-unsafe fn contains_page(this: *mut u8, block_in_file: usize) -> bool {
-    block_in_file.wrapping_sub(m_first_page(this)) < ps_len(this)
-}
-
-/// `char* page_addr(size_t local_ndx) const noexcept`.
+/// `char* page_addr(size_t local_ndx) const noexcept`
 #[export_name = "_ZNK5realm4util20EncryptedFileMapping9page_addrEm"]
-pub unsafe extern "C" fn mapping_page_addr(this: *const u8, local_ndx: usize) -> *mut u8 {
-    page_addr(this, local_ndx)
+pub extern "C" fn mapping_page_addr(this: &EncryptedFileMapping, local_ndx: usize) -> *mut u8 {
+    this.page_addr(local_ndx)
 }
 
-#[inline]
-unsafe fn page_addr(this: *const u8, local_ndx: usize) -> *mut u8 {
-    m_addr(this).wrapping_add(local_ndx * PAGE)
-}
-
-/// `SizeType page_pos(size_t local_ndx) const noexcept`.
+/// `SizeType page_pos(size_t local_ndx) const noexcept`
 #[export_name = "_ZNK5realm4util20EncryptedFileMapping8page_posEm"]
-pub unsafe extern "C" fn mapping_page_pos(this: *const u8, local_ndx: usize) -> i64 {
-    page_pos(this, local_ndx)
+pub extern "C" fn mapping_page_pos(this: &EncryptedFileMapping, local_ndx: usize) -> i64 {
+    this.page_pos(local_ndx)
 }
 
-#[inline]
-unsafe fn page_pos(this: *const u8, local_ndx: usize) -> i64 {
-    (local_ndx.wrapping_add(m_first_page(this)) as i64).wrapping_mul(PAGE as i64)
-}
-
-/// `bool copy_up_to_date_page(size_t local_ndx) noexcept`: copy the page from
-/// another mapping that has it up to date (and not being written).
+/// `bool copy_up_to_date_page(size_t local_ndx) noexcept`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping20copy_up_to_date_pageEm"]
-pub unsafe extern "C" fn mapping_copy_up_to_date_page(this: *mut u8, local_ndx: usize) -> bool {
-    let ndx_in_file = local_ndx + m_first_page(this);
-    for &m in ef_mappings(m_file(this)) {
-        if m == this || !contains_page(m, ndx_in_file) {
-            continue;
-        }
-        let other_ndx = ndx_in_file - m_first_page(m);
-        let other_state = *ps_at(m, other_ndx);
-        if is(other_state, WRITABLE) || is_not(other_state, UP_TO_DATE) {
-            continue;
-        }
-        memcpy(page_addr(this, local_ndx), page_addr(m, other_ndx), PAGE);
-        let s = ps_at(this, local_ndx);
-        *s |= UP_TO_DATE;
-        *s &= !STALE_IV;
-        return true;
-    }
-    false
+pub unsafe extern "C" fn mapping_copy_up_to_date_page(this: &EncryptedFileMapping, local_ndx: usize) -> bool {
+    // SAFETY: same contract.
+    let access = unsafe { this.file().assume_locked() };
+    this.copy_up_to_date_page(&access, local_ndx)
 }
 
-/// `bool check_possibly_stale_page(size_t local_ndx) noexcept`: for a
-/// possibly-stale page, re-check its IV and update every mapping's state.
+/// `bool check_possibly_stale_page(size_t local_ndx) noexcept`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping25check_possibly_stale_pageEm"]
-pub unsafe extern "C" fn mapping_check_possibly_stale_page(this: *mut u8, local_ndx: usize) -> bool {
-    noexcept(|| check_possibly_stale_page(this, local_ndx))
+pub unsafe extern "C" fn mapping_check_possibly_stale_page(this: &EncryptedFileMapping, local_ndx: usize) -> bool {
+    // SAFETY: same contract.
+    let mut access = unsafe { this.file().assume_locked() };
+    noexcept(|| this.check_possibly_stale_page(&mut access, local_ndx))
 }
 
-unsafe fn check_possibly_stale_page(this: *mut u8, local_ndx: usize) -> bool {
-    if is_not(*ps_at(this, local_ndx), STALE_IV) {
-        return false;
-    }
-    let ndx_in_file = local_ndx + m_first_page(this);
-    let file = m_file(this);
-    let did_change = aes_cryptor_refresh_iv(ef_cryptor(file), ef_fd(file), ndx_in_file);
-    for &m in ef_mappings(file) {
-        if !contains_page(m, ndx_in_file) {
-            continue;
-        }
-        let state = ps_at(m, ndx_in_file - m_first_page(m));
-        if is(*state, STALE_IV) {
-            *state &= !STALE_IV;
-            if !did_change {
-                *state |= UP_TO_DATE;
-            }
-        }
-    }
-    !did_change
-}
-
-unsafe extern "C" fn d_decryption_failed(p: *mut u8) {
-    crate::exceptions::DecryptionFailed::d1(p)
-}
-
-/// `[[noreturn]] void throw_decryption_error(size_t local_ndx, std::string_view
-/// msg)`: `throw DecryptionFailed(format("page %1 in file of size %2 %3",
-/// ...))`.
+/// `[[noreturn]] void throw_decryption_error(size_t local_ndx, std::string_view msg)`
+///
+/// # Safety
+/// `message` must be readable.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping22throw_decryption_errorEmSt17basic_string_viewIcSt11char_traitsIcEE"]
-#[cold]
 pub unsafe extern "C-unwind" fn mapping_throw_decryption_error(
-    this: *mut u8,
+    this: &EncryptedFileMapping,
     local_ndx: usize,
-    msg_len: usize,
-    msg_ptr: *const u8,
+    message: StringView,
 ) -> ! {
-    let fs = get_size_static_fd(ef_fd(m_file(this))) as usize;
-    let pe = PendingException::new(L::DecryptionFailed_SIZE);
-    let values = [
-        Printable::uint((local_ndx + m_first_page(this)) as u64),
-        Printable::uint(fs as u64),
-        printable_str(if msg_len == 0 { &[] } else { core::slice::from_raw_parts(msg_ptr, msg_len) }),
-    ];
-    let mut s = StdStringObj::new();
-    util_format(s.ptr(), c"page %1 in file of size %2 %3".as_ptr().cast(), values.as_ptr().cast(), values.len());
-    s.constructed(std_string_dispose);
-    decryption_failed_c1(pe.ptr(), s.ptr());
-    s.destroy();
-    pe.throw(crate::exceptions::DecryptionFailed::TI.as_ptr().cast(), d_decryption_failed)
+    // SAFETY: same contract.
+    this.throw_decryption_error(local_ndx, unsafe { span(message.data, message.len) })
 }
 
-unsafe fn throw_decryption_error(this: *mut u8, local_ndx: usize, msg: &[u8]) -> ! {
-    mapping_throw_decryption_error(this, local_ndx, msg.len(), msg.as_ptr())
-}
-
-/// `void refresh_page(size_t local_ndx, bool to_modify)`.
+/// `void refresh_page(size_t local_ndx, bool to_modify)`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping12refresh_pageEmb"]
-pub unsafe extern "C-unwind" fn mapping_refresh_page(this: *mut u8, local_ndx: usize, to_modify: i32) {
-    refresh_page(this, local_ndx, to_modify as u8 != 0)
+pub unsafe extern "C-unwind" fn mapping_refresh_page(this: &EncryptedFileMapping, local_ndx: usize, to_modify: u32) {
+    // SAFETY: same contract.
+    let mut access = unsafe { this.file().assume_locked() };
+    this.refresh_page(&mut access, local_ndx, to_modify as u8 != 0) // Throws
 }
 
-unsafe fn refresh_page(this: *mut u8, local_ndx: usize, to_modify: bool) {
-    if mapping_copy_up_to_date_page(this, local_ndx) || mapping_check_possibly_stale_page(this, local_ndx) {
-        return;
-    }
-
-    let addr = page_addr(this, local_ndx);
-    let file = m_file(this);
-    let observer = *fld::<*mut u8>(this, L::EncryptedFileMapping_m_observer);
-    match aes_cryptor_read(ef_cryptor(file), ef_fd(file), page_pos(this, local_ndx), addr, observer) {
-        RR_EOF => {
-            if !to_modify {
-                throw_decryption_error(this, local_ndx, b"is out of bounds");
-            }
-        }
-        RR_UNINITIALIZED => {
-            if !to_modify {
-                throw_decryption_error(this, local_ndx, b"has never been written to");
-            }
-        }
-        RR_INTERRUPTED_FIRST_WRITE => {
-            if !to_modify {
-                throw_decryption_error(
-                    this,
-                    local_ndx,
-                    b"has never been successfully written to, but a write was begun",
-                );
-            }
-        }
-        RR_STALE_HMAC => {}
-        RR_FAILED => throw_decryption_error(
-            this,
-            local_ndx,
-            b"failed the HMAC check. Either the encryption key is incorrect or data is corrupted",
-        ),
-        _ => {}
-    }
-    *ps_at(this, local_ndx) |= UP_TO_DATE;
-}
-
-/// `void mark_pages_for_iv_check()`: up-to-date clean pages become
-/// possibly-stale.
+/// `void mark_pages_for_iv_check()`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping23mark_pages_for_iv_checkEv"]
-pub unsafe extern "C-unwind" fn mapping_mark_pages_for_iv_check(this: *mut u8) {
-    for state in page_states(this).iter_mut() {
-        if is(*state, UP_TO_DATE) && is_not(*state, DIRTY | WRITABLE) {
-            *state &= !UP_TO_DATE;
-            *state |= STALE_IV;
-        }
-    }
+pub unsafe extern "C-unwind" fn mapping_mark_pages_for_iv_check(this: &EncryptedFileMapping) {
+    this.mark_pages_for_iv_check()
 }
 
-/// `void write_and_update_all(size_t local_ndx, uint16_t offset, uint16_t
-/// size) noexcept`: propagate the written bytes to the other mappings.
+/// `void write_and_update_all(size_t local_ndx, uint16_t offset, uint16_t size) noexcept`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping20write_and_update_allEmtt"]
-pub unsafe extern "C" fn mapping_write_and_update_all(this: *mut u8, local_ndx: usize, offset: i32, size: i32) {
-    write_and_update_all(this, local_ndx, offset as u16 as usize, size as u16 as usize)
-}
-
-unsafe fn write_and_update_all(this: *mut u8, local_ndx: usize, offset: usize, size: usize) {
-    let ndx_in_file = local_ndx + m_first_page(this);
-    for &m in ef_mappings(m_file(this)) {
-        if m == this || !contains_page(m, ndx_in_file) {
-            continue;
-        }
-        let other_local_ndx = ndx_in_file - m_first_page(m);
-        let state = ps_at(m, other_local_ndx);
-        if is(*state, UP_TO_DATE) {
-            memcpy(page_addr(m, other_local_ndx).add(offset), page_addr(this, local_ndx).add(offset), size);
-        } else if is(*state, STALE_IV) {
-            // a possibly stale page gets the whole page
-            memcpy(page_addr(m, other_local_ndx), page_addr(this, local_ndx), PAGE);
-            *state |= UP_TO_DATE;
-            *state &= !STALE_IV;
-        }
-    }
-    let s = ps_at(this, local_ndx);
-    *s |= DIRTY;
-    *s &= !WRITABLE;
+pub unsafe extern "C" fn mapping_write_and_update_all(
+    this: &EncryptedFileMapping,
+    local_ndx: usize,
+    offset: u32,
+    size: u32,
+) {
+    // SAFETY: same contract.
+    let access = unsafe { this.file().assume_locked() };
+    this.write_and_update_all(&access, local_ndx, offset as u16 as usize, size as u16 as usize)
 }
 
 /// `void validate_page(size_t) noexcept`: debug builds only.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping13validate_pageEm"]
-pub unsafe extern "C" fn mapping_validate_page(_this: *mut u8, _local_ndx: usize) {}
+pub extern "C" fn mapping_validate_page(_this: &EncryptedFileMapping, _local_ndx: usize) {}
 
 /// `void validate() noexcept`: debug builds only.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping8validateEv"]
-pub unsafe extern "C" fn mapping_validate(_this: *mut u8) {}
+pub extern "C" fn mapping_validate(_this: &EncryptedFileMapping) {}
 
-/// `void do_flush(bool skip_validate) noexcept`: encrypt and write every dirty
-/// page.
+/// `void do_flush(bool skip_validate) noexcept`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping8do_flushEb"]
-pub unsafe extern "C" fn mapping_do_flush(this: *mut u8, _skip_validate: i32) {
-    do_flush(this)
+pub unsafe extern "C" fn mapping_do_flush(this: &EncryptedFileMapping, _skip_validate: u32) {
+    // SAFETY: same contract.
+    this.do_flush(&mut unsafe { this.file().assume_locked() })
 }
 
-unsafe fn do_flush(this: *mut u8) {
-    let file = m_file(this);
-    let marker = *fld::<*mut u8>(this, L::EncryptedFileMapping_m_marker);
-    let mut i = 0;
-    while i < ps_len(this) {
-        if is(*ps_at(this, i), DIRTY) {
-            aes_cryptor_write(ef_cryptor(file), ef_fd(file), page_pos(this, i), page_addr(this, i), marker);
-            *ps_at(this, i) &= !DIRTY;
-        }
-        i += 1;
-    }
-}
-
-/// `void flush(bool skip_validate) noexcept`.
+/// `void flush(bool skip_validate) noexcept`
 #[export_name = "_ZN5realm4util20EncryptedFileMapping5flushEb"]
-pub unsafe extern "C" fn mapping_flush(this: *mut u8, _skip_validate: i32) {
-    noexcept(|| {
-        let _lock = LockGuard::new(ef_mutex(m_file(this)));
-        do_flush(this);
-    })
+pub extern "C" fn mapping_flush(this: &EncryptedFileMapping, _skip_validate: u32) {
+    this.flush()
 }
 
-/// `void sync() noexcept`.
+/// `void sync() noexcept`
 #[export_name = "_ZN5realm4util20EncryptedFileMapping4syncEv"]
-pub unsafe extern "C" fn mapping_sync(this: *mut u8) {
-    noexcept(|| {
-        let _lock = LockGuard::new(ef_mutex(m_file(this)));
-        mapping_do_sync(this);
-    })
+pub extern "C" fn mapping_sync(this: &EncryptedFileMapping) {
+    this.sync()
 }
 
-/// `void do_sync() noexcept`: flush, then `fsync`.
+/// `void do_sync() noexcept`
+///
+/// # Safety
+/// The caller must have the lock of the file.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping7do_syncEv"]
-pub unsafe extern "C" fn mapping_do_sync(this: *mut u8) {
-    do_flush(this);
-    fsync(ef_fd(m_file(this)));
+pub unsafe extern "C" fn mapping_do_sync(this: &EncryptedFileMapping) {
+    // SAFETY: same contract.
+    this.do_sync(&mut unsafe { this.file().assume_locked() })
 }
 
-/// `void write_barrier(const void* addr, size_t size) noexcept`.
+/// `void write_barrier(const void* addr, size_t size) noexcept`
 #[export_name = "_ZN5realm4util20EncryptedFileMapping13write_barrierEPKvm"]
-pub unsafe extern "C" fn mapping_write_barrier(this: *mut u8, addr: *const u8, size: usize) {
-    noexcept(|| {
-        let _lock = LockGuard::new(ef_mutex(m_file(this)));
-        let mut local_ndx = local_index(this, addr, 0);
-        let mut offset_in_page = (addr as usize).wrapping_sub(page_addr(this, local_ndx) as usize) as u16 as usize;
-        let mut size = size.wrapping_add(offset_in_page);
-        while size > 0 {
-            let bytes_in_page = (PAGE.min(size).wrapping_sub(offset_in_page)) as u16 as usize;
-            write_and_update_all(this, local_ndx, offset_in_page, bytes_in_page);
-            size = size.wrapping_sub(offset_in_page + bytes_in_page);
-            offset_in_page = 0;
-            local_ndx += 1;
-        }
-    })
+pub extern "C" fn mapping_write_barrier(this: &EncryptedFileMapping, addr: *const u8, size: usize) {
+    this.write_barrier(addr, size)
 }
 
-/// `void read_barrier(const void* addr, size_t size, bool to_modify)`.
+/// `void read_barrier(const void* addr, size_t size, bool to_modify)`
 #[export_name = "_ZN5realm4util20EncryptedFileMapping12read_barrierEPKvmb"]
-pub unsafe extern "C-unwind" fn mapping_read_barrier(this: *mut u8, addr: *const u8, size: usize, to_modify: i32) {
-    let to_modify = to_modify as u8 != 0;
-    let _lock = LockGuard::new(ef_mutex(m_file(this)));
-    let begin = local_index(this, addr, 0);
-    let end = local_index(this, addr, size.wrapping_sub(1));
-    let mut local_ndx = begin;
-    while local_ndx <= end {
-        if is_not(*ps_at(this, local_ndx), UP_TO_DATE) {
-            refresh_page(this, local_ndx, to_modify);
-        }
-        if to_modify {
-            *ps_at(this, local_ndx) |= WRITABLE;
-        }
-        local_ndx += 1;
-    }
+pub extern "C-unwind" fn mapping_read_barrier(
+    this: &EncryptedFileMapping,
+    addr: *const u8,
+    size: usize,
+    to_modify: u32,
+) {
+    this.read_barrier(addr, size, to_modify as u8 != 0) // Throws
 }
 
-/// `void extend_to(SizeType offset, size_t new_size)`.
+/// `void extend_to(SizeType offset, size_t new_size)`
+///
+/// # Safety
+/// The memory of the mapping must have `new_size` bytes.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping9extend_toElm"]
-pub unsafe extern "C-unwind" fn mapping_extend_to(this: *mut u8, offset: i64, new_size: usize) {
-    let file = m_file(this);
-    let _lock = LockGuard::new(ef_mutex(file));
-    vec_resize_zero(page_state_vec(this), page_count(new_size as i64), 1, c"vector::_M_fill_insert");
-    aes_cryptor_set_data_size(ef_cryptor(file), offset.wrapping_add(new_size as i64));
+pub unsafe extern "C-unwind" fn mapping_extend_to(this: &EncryptedFileMapping, offset: i64, new_size: usize) {
+    // SAFETY: same contract.
+    unsafe { this.extend_to(offset, new_size) } // Throws
 }
 
-/// `void set(void* new_addr, size_t new_size, SizeType new_file_offset)`.
+/// `void set(void* new_addr, size_t new_size, SizeType new_file_offset)`
+///
+/// # Safety
+/// The memory at `new_addr` must be there for `new_size` bytes as long as the mapping has it.
 #[export_name = "_ZN5realm4util20EncryptedFileMapping3setEPvml"]
-pub unsafe extern "C-unwind" fn mapping_set(this: *mut u8, new_addr: *mut u8, new_size: usize, new_file_offset: i64) {
-    let file = m_file(this);
-    let _lock = LockGuard::new(ef_mutex(file));
-    aes_cryptor_set_data_size(ef_cryptor(file), new_file_offset.wrapping_add(new_size as i64));
-
-    do_flush(this);
-    *fld::<*mut u8>(this, L::EncryptedFileMapping_m_addr) = new_addr;
-    *fld::<usize>(this, L::EncryptedFileMapping_m_first_page) = (new_file_offset / PAGE as i64) as usize;
-    let v = RawVec::at(page_state_vec(this));
-    v.finish = v.start; // clear()
-    vec_resize_zero(page_state_vec(this), new_size / PAGE, 1, c"vector::_M_fill_insert");
+pub unsafe extern "C-unwind" fn mapping_set(
+    this: &EncryptedFileMapping,
+    new_addr: *mut u8,
+    new_size: usize,
+    new_file_offset: i64,
+) {
+    // SAFETY: same contract.
+    unsafe { this.set(new_addr, new_size, new_file_offset) } // Throws
 }
 
 // --- size conversions ----------------------------------------------------------
@@ -1471,55 +1452,83 @@ pub extern "C" fn data_size_to_encrypted_size(mut size: i64) -> i64 {
 
 // --- DecryptionFailed --------------------------------------------------------
 
-/// `DecryptionFailed(const std::string& msg)`: `FileAccessError(
-/// ErrorCodes::DecryptionFailed, get_message_with_bt(msg), std::string())`;
-/// the empty path string is made first, the message second, both destroyed
-/// after the base is built.
+/// `throw DecryptionFailed(message)`. `with_message` calls its argument with the message, which it
+/// makes after the memory for the exception is allocated.
+#[cold]
+fn throw_decryption_failed(with_message: impl FnOnce(&mut dyn FnMut(&[u8]))) -> ! {
+    use DecryptionFailed::{d1, TI};
+    // SAFETY: this constructs the class.
+    unsafe {
+        throw_new::<FileError>(&TI, d1, |this| {
+            with_message(&mut |message| construct_decryption_failed(this, message)) // Throws
+        })
+    }
+}
+
+/// `DecryptionFailed(const std::string& message)`
+///
+/// # Safety
+/// `this` must be writable for the class, and stay in place.
+unsafe fn construct_decryption_failed(this: *mut u8, message: &[u8]) {
+    // SAFETY: same contract. This constructs the string.
+    unsafe {
+        with_built_string(
+            |string| format_with_backtrace(string, message), // Throws
+            |text| {
+                let vtable = &DecryptionFailed::VTABLE;
+                construct_file_error(this, vtable, L::ErrorCodes_DecryptionFailed, text, b"", 0) // Throws
+            },
+        )
+    }
+}
+
+/// Makes a message with the stack of the caller.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+unsafe fn format_with_backtrace(ret: *mut StdString, message: &[u8]) {
+    let backtrace = backtrace::capture();
+    let print = |out: &mut OStream| {
+        // SAFETY: the stream is constructed.
+        unsafe { backtrace.print(out.as_mut_ptr()) } // Throws
+    };
+    with_stringstream_str(print, |stack| {
+        let values = [Printable::bytes(message), Printable::bytes(stack)];
+        // SAFETY: same contract.
+        unsafe { format_into(ret, c"Decryption failed: %1\n%2\n", &values) } // Throws
+    })
+}
+
+/// `DecryptionFailed(const std::string& msg)`
+///
+/// # Safety
+/// `this` must be writable for the class, and stay in place.
 #[export_name = "_ZN5realm4util16DecryptionFailedC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn decryption_failed_c1(this: *mut u8, msg: *const u8) {
-    let text = s_bytes(msg);
-    let mut m = StdStringObj::new();
-    decryption_failed_get_message_with_bt(m.ptr(), text.len(), text.as_ptr());
-    m.constructed(std_string_dispose);
-    let mb = s_bytes(m.ptr());
-    file_access_error_c1(this, L::ErrorCodes_DecryptionFailed, mb.len(), mb.as_ptr(), 0, b"".as_ptr(), 0);
-    m.destroy();
-    *(this as *mut *const u8) =
-        (crate::exceptions::DecryptionFailed::VTABLE.as_ptr() as *const u8).wrapping_add(16);
+pub unsafe extern "C-unwind" fn decryption_failed_c1(this: *mut u8, message: &StdString) {
+    // SAFETY: same contract.
+    unsafe { construct_decryption_failed(this, message.as_bytes()) } // Throws
 }
 
+/// The base object constructor, which is the same.
+///
+/// # Safety
+/// As for [`decryption_failed_c1`].
 #[export_name = "_ZN5realm4util16DecryptionFailedC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn decryption_failed_c2(this: *mut u8, msg: *const u8) {
-    decryption_failed_c1(this, msg)
+pub unsafe extern "C-unwind" fn decryption_failed_c2(this: *mut u8, message: &StdString) {
+    // SAFETY: same contract.
+    unsafe { construct_decryption_failed(this, message.as_bytes()) } // Throws
 }
 
-/// `static std::string get_message_with_bt(std::string_view msg)` (sret):
-/// `format("Decryption failed: %1\n%2\n", msg, ss.str())` where `ss` holds
-/// the printed `Backtrace::capture()`. The `str()` temporary dies first,
-/// then the stream (its buffer through the inlined destructor's sized
-/// delete), then the backtrace.
+/// `static std::string get_message_with_bt(std::string_view msg)`
+///
+/// # Safety
+/// `ret` must be writable, and `message` readable.
 #[export_name = "_ZN5realm4util16DecryptionFailed19get_message_with_btB5cxx11ESt17basic_string_viewIcSt11char_traitsIcEE"]
 pub unsafe extern "C-unwind" fn decryption_failed_get_message_with_bt(
-    ret: *mut u8,
-    len: usize,
-    data: *const u8,
-) -> *mut u8 {
-    let bt = backtrace::capture();
-    let mut ss: CxxObj<STRINGSTREAM_WORDS> = CxxObj::new();
-    stringstream_ctor(ss.ptr());
-    ss.constructed(destroy_stringstream);
-    bt.print(ss.ptr().add(L::StdStringstream_ostream));
-    let mut s = StdStringObj::new();
-    stringstream_str(s.ptr(), ss.ptr());
-    s.constructed(std_string_dispose);
-    let values = [
-        printable_str(if len == 0 { &[] } else { core::slice::from_raw_parts(data, len) }),
-        printable_str(s_bytes(s.ptr())),
-    ];
-    util_format(ret, c"Decryption failed: %1\n%2\n".as_ptr().cast(), values.as_ptr().cast(), values.len());
-    s.destroy();
-    release_stringstream_buf(ss.ptr());
-    ss.destroy();
-    drop(bt);
+    ret: *mut StdString,
+    message: StringView,
+) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { format_with_backtrace(ret, span(message.data, message.len)) }; // Throws
     ret
 }

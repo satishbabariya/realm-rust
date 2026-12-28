@@ -94,7 +94,7 @@ extern "C-unwind" {
 }
 
 use crate::file::{
-    file_close_export as file_close, file_sync, file_write, get_encryption as file_get_encryption,
+    file_close_export as file_close, file_sync, file_write,
     get_path as file_get_path, get_size as file_get_size, mapbase_c1, mapbase_d1, mapbase_map,
     mapbase_move_assign_export as mapbase_move_assign, mapbase_move_c1, mapbase_sync, mapbase_try_extend_to_export,
     mapbase_try_reserve, open_internal as file_open_internal, prealloc as file_prealloc, resize as file_resize,
@@ -2363,7 +2363,7 @@ pub unsafe extern "C-unwind" fn read_and_validate_header(
                 map_read_barrier(map_footer.ptr(), footer_offset, FOOTER);
                 footer = map_addr(map_footer.ptr()).add(footer_offset);
             }
-            let encrypted = !file_get_encryption(File::from_ptr(file)).is_null();
+            let encrypted = File::from_ptr(file).encryption().is_some();
             *result_ptr = validate_header(h, footer, size, path, encrypted);
             // The session-initiator checks of a streaming header are
             // REALM_ASSERT_EX (compiled out).
@@ -2508,7 +2508,7 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
     );
     let mut fcg = CloseGuard(file);
     let mut physical_file_size = file_get_size(File::from_ptr(file));
-    file_set_encryption_key(File::from_ptr(file), cfg_key(cfg));
+    file_set_encryption_key(File::from_ptr(file), cfg_key(cfg).cast::<[u8; 64]>().as_ref());
 
     let raw_size = file_get_size(File::from_ptr(file));
     if raw_size < 0 {
@@ -2827,9 +2827,8 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
 /// `void schedule_refresh_of_outdated_encrypted_pages()`
 #[export_name = "_ZN5realm9SlabAlloc44schedule_refresh_of_outdated_encrypted_pagesEv"]
 pub unsafe extern "C-unwind" fn schedule_refresh_of_outdated_encrypted_pages(this: *mut u8) {
-    let enc = file_get_encryption(File::from_ptr(m_file(this)));
-    if !enc.is_null() {
-        crate::encrypted_file_mapping::encrypted_file_mark_data_as_possibly_stale(enc);
+    if let Some(encryption) = File::from_ptr(m_file(this)).encryption() {
+        encryption.mark_data_as_possibly_stale();
     }
 }
 

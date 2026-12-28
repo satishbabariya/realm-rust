@@ -6948,3 +6948,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`file_stream.rs` has the stream buffer of `File::Streambuf`** for its three users: the group writer, the file loggers and
   the backup log. It keeps the order in which C++ constructs and frees the buffer and the stream.
 - **The backup prefix of an empty path is `.`.** C++ reads the byte before the path there, which is undefined behaviour.
+- **`encrypted_file_mapping.rs` is typed.** The state of a mapping is behind the mutex of its `EncryptedFile`: `Access` is what a
+  function has while it holds the lock, and only `Access` reaches the cryptor and the other mappings. The two page buffers of the
+  cryptor are zeroed at first, and a page outside a mapping is a panic and not undefined behaviour.
+- **`mutex.rs` has the one type for `std::mutex` and `util::Mutex`.** They have the same memory, but `lock` throws
+  `std::system_error` as `std::mutex` does, and `lock_or_terminate` ends the process as `util::Mutex` does.
+- **`libstdcxx::BitVec` is `std::vector<bool>`.** The or-node of the query engine uses it too.

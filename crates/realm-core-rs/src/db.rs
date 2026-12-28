@@ -61,7 +61,7 @@ use crate::backup_restore::{
 use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::file::{
     file_c1, file_close_export as file_close, file_d1, file_move, file_remove, file_sync,
-    file_try_remove, get_encryption as file_get_encryption, get_size as file_get_size_raw,
+    file_try_remove, get_size as file_get_size_raw,
     mapbase_c2, mapbase_d2, mapbase_map, mapbase_unmap_export as mapbase_unmap,
     open_internal as file_open_internal, prealloc as file_prealloc_raw, resize as file_resize,
     rw_unlock as file_rw_unlock, try_make_dir, try_remove_dir_recursive,
