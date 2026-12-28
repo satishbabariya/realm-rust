@@ -1,5 +1,8 @@
 //! `realm/parser/`: the query parser.
 
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 mod bison_tables;
 mod flex_tables;
 pub mod keypath_mapping;
