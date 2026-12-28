@@ -168,7 +168,7 @@ const _: () = assert!(offset_of!(ObjectHandle, table) == 0x20 && offset_of!(Obje
 #[repr(C)]
 struct TsrHandle {
     base: WrapC,
-    tsr: usize,
+    tsr: ThreadSafeReference,
 }
 const _: () = assert!(size_of::<TsrHandle>() == 0x18 && offset_of!(TsrHandle, tsr) == 0x10);
 
@@ -224,20 +224,10 @@ extern "C" {
     fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_4ListEEERKT_"]
-    fn tsr_c2_list(this: *mut u8, list: *const u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_12object_store10DictionaryEEERKT_"]
-    fn tsr_c2_dictionary(this: *mut u8, dict: *const u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_6ObjectEEERKT_"]
-    fn tsr_c2_object(this: *mut u8, object: *const u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_12object_store3SetEEERKT_"]
-    fn tsr_c2_set(this: *mut u8, set: *const u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2ISt10shared_ptrINS_5RealmEEEERKT_"]
-    fn tsr_c2_realm(this: *mut u8, realm: *const u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceD2Ev"]
-    fn tsr_d2(this: *mut u8);
-}
+use crate::object_store::thread_safe_reference::{
+    tsr_c2_dictionary, tsr_c2_list, tsr_c2_object, tsr_c2_realm, tsr_c2_results, tsr_c2_set, tsr_d2,
+    ThreadSafeReference,
+};
 
 /// The primary address point of vtable `vt`.
 fn vptr(vt: &u8) -> *const u8 {
@@ -349,7 +339,7 @@ unsafe extern "C" fn realm_rs_h_tsr_d0(this: *mut u8) {
 ///
 /// # Safety
 /// `ctor` constructs a `ThreadSafeReference` from `src`.
-unsafe fn new_tsr(src: *const u8, ctor: unsafe extern "C-unwind" fn(*mut u8, *const u8), vt: &u8) -> *mut u8 {
+unsafe fn new_tsr(src: *const u8, ctor: unsafe extern "C-unwind" fn(*mut ThreadSafeReference, *const u8), vt: &u8) -> *mut u8 {
     let g = NewGuard::alloc(size_of::<TsrHandle>());
     let h = g.p.cast::<TsrHandle>();
     // SAFETY: `h` is a fresh 0x18-byte block; the TSR base is built in it
@@ -357,7 +347,7 @@ unsafe fn new_tsr(src: *const u8, ctor: unsafe extern "C-unwind" fn(*mut u8, *co
     unsafe {
         (&raw mut (*h).base.cookie).write(WRAPC_COOKIE);
         (&raw mut (*h).base.vptr).write(vptr(&VT_TSR));
-        ctor((&raw mut (*h).tsr).cast(), src);
+        ctor(&raw mut (*h).tsr, src);
         (&raw mut (*h).base.vptr).write(vptr(vt));
     }
     g.release()
@@ -373,7 +363,7 @@ unsafe fn tsr_destroy(this: *mut u8, vt: &u8) {
     // SAFETY: `this` is live; its TSR base is destroyed exactly once.
     unsafe {
         (&raw mut (*h).base.vptr).write(vptr(vt));
-        tsr_d2((&raw mut (*h).tsr).cast());
+        tsr_d2(&mut (*h).tsr);
     }
 }
 
@@ -1025,10 +1015,6 @@ extern "C" {
     static VT_RESULTS_TSR: u8;
     #[link_name = "_ZTVN5realm5c_api5WrapCE"]
     static VT_WRAPC: u8;
-}
-extern "C-unwind" {
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC2INS_7ResultsEEERKT_"]
-    fn tsr_c2_results(this: *mut u8, results: *const u8);
 }
 
 /// `~WrapC()`: the cookie store is dead and dropped, as in the oracle.

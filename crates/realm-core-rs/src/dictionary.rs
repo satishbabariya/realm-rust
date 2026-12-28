@@ -448,6 +448,14 @@ impl Dictionary {
         }
     }
 
+    /// `new Dictionary()`: a dictionary without a column, which the caller owns.
+    pub(crate) fn new_empty_unique() -> *mut Self {
+        // SAFETY: this constructs a dictionary. `Dictionary()` does not throw.
+        let construct = |this: *mut Self| unsafe { this.write(Self::new(CollectionBaseImpl::empty(vptr(ARRAY_PARENT_VPTR)), 0)) };
+        // SAFETY: the closure constructs a dictionary.
+        unsafe { CxxBox::construct(construct).into_raw() } // Throws
+    }
+
     /// `new Dictionary(col_key, level)`, which the caller owns.
     pub(crate) fn new_unique(col: i64, level: u8) -> *mut Self {
         // SAFETY: this constructs a dictionary.

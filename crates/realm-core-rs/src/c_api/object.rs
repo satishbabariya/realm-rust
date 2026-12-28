@@ -134,11 +134,6 @@ extern "C" {
     fn malloc(size: usize) -> *mut core::ffi::c_void;
 }
 
-extern "C-unwind" {
-    // `ThreadSafeReference` is not ported (thread_safe_reference.cpp).
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_6ObjectEEET_RKSt10shared_ptrINS_5RealmEE"]
-    fn tsr_resolve_object(ret: *mut u8, this: *mut u8, realm: *const [usize; 2]) -> *mut u8;
-}
 
 // `vtable for realm_results` is still emitted only by unported c_api
 // objects, so it stays a weak reference read through a data word.
@@ -908,7 +903,7 @@ pub unsafe extern "C-unwind" fn realm_object_from_thread_safe_reference(realm: *
         let mut obj = StackObject::new();
         // SAFETY: `otsr` is a realm_object::thread_safe_reference, `realm` a
         // realm_t; `obj` receives the returned Object.
-        unsafe { tsr_resolve_object(obj.ptr(), otsr.add(TSR_BASE), realm_sp(realm)) };
+        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_object(obj.ptr(), &mut *otsr.add(TSR_BASE).cast(), &*realm_sp(realm).cast()) };
         obj.live = true;
         Ptr(new_object_named(&mut obj))
     })

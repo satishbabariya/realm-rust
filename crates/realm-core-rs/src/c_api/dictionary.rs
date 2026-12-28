@@ -101,8 +101,6 @@ struct Refs {
 extern "C-unwind" {
     static realm_rs_capi_dict_refs: Refs;
 
-    #[link_name = "_ZN5realm19ThreadSafeReference7resolveINS_12object_store10DictionaryEEET_RKSt10shared_ptrINS_5RealmEE"]
-    fn tsr_resolve_dictionary(ret: *mut u8, this: *mut u8, realm: *const u8) -> *mut u8;
     #[link_name = "_ZSt19__throw_logic_errorPKc"]
     fn throw_logic_error(what: *const u8) -> !;
 }
@@ -659,7 +657,7 @@ pub unsafe extern "C-unwind" fn realm_dictionary_from_thread_safe_reference(real
         let mut d = StackColl::new(true);
         // SAFETY: `dtsr` is a realm_dictionary::thread_safe_reference,
         // `realm` a realm_t, `d` unconstructed.
-        unsafe { tsr_resolve_dictionary(d.ptr(), dtsr.wrapping_add(TSR_BASE), realm.wrapping_add(REALM_SP)) };
+        unsafe { crate::object_store::thread_safe_reference::tsr_resolve_dictionary(d.ptr(), &mut *dtsr.wrapping_add(TSR_BASE).cast(), &*realm.wrapping_add(REALM_SP).cast()) };
         d.live = true;
         // SAFETY: `d` is live.
         Ptr(unsafe { new_dictionary_wrapper(&mut d) })

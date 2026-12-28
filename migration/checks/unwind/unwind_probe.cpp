@@ -25469,6 +25469,268 @@ static void c_api_notifications_checks()
     }
     std::filesystem::remove_all(dir);
 }
+// --- object-store/thread_safe_reference.cpp ---
+// Every kind of reference, made in and out of a write transaction, resolved in
+// a realm that is outside a read transaction, behind the source, or past a
+// commit that deleted the object (the KeyNotFound fallbacks).
+static void thread_safe_reference_checks()
+{
+    using namespace realm;
+    std::printf("thread_safe_reference:\n");
+    char tmpl[] = "/tmp/rtsXXXXXX";
+    std::string dir = mkdtemp(tmpl);
+    auto report = [](const char* what, auto&& f) {
+        std::printf("    %s:\n", what);
+        alloc_begin();
+        try {
+            f();
+            alloc_end(what);
+            std::printf("      -> ok\n");
+        }
+        catch (const std::exception& e) {
+            alloc_end(what);
+            std::printf("      -> %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+    };
+    auto kinds = [](const char* what, const ThreadSafeReference& t) {
+        std::printf("      %s: valid %d realm %d results %d list %d set %d dict %d object %d\n", what, int(bool(t)),
+                    int(t.is<std::shared_ptr<Realm>>()), int(t.is<Results>()), int(t.is<List>()),
+                    int(t.is<object_store::Set>()), int(t.is<object_store::Dictionary>()), int(t.is<Object>()));
+    };
+    auto dump = [](const char* what, Results& r) {
+        std::string o;
+        bool valid = r.is_valid();
+        if (valid)
+            for (size_t i = 0; i < r.size(); ++i)
+                o += r.get_any(i).to_string(100) + " ";
+        std::printf("      %s: valid %d type %d size %zu [%s]\n", what, int(valid), valid ? int(r.get_type()) : -1,
+                    valid ? r.size() : size_t(0), o.c_str());
+    };
+    Schema schema{
+        {"P",
+         {{"id", PropertyType::Int, Property::IsPrimary{true}},
+          {"n", PropertyType::Int},
+          {"ints", PropertyType::Int | PropertyType::Array},
+          {"oints", PropertyType::Int | PropertyType::Array | PropertyType::Nullable},
+          {"strs", PropertyType::String | PropertyType::Array},
+          {"iset", PropertyType::Int | PropertyType::Set},
+          {"oset", PropertyType::Double | PropertyType::Set | PropertyType::Nullable},
+          {"qs", PropertyType::Object | PropertyType::Array, "Q"},
+          {"qset", PropertyType::Object | PropertyType::Set, "Q"},
+          {"dict", PropertyType::Int | PropertyType::Dictionary},
+          {"ml", PropertyType::Mixed | PropertyType::Array | PropertyType::Nullable},
+          {"ms", PropertyType::Mixed | PropertyType::Set | PropertyType::Nullable}}},
+        {"Q", {{"x", PropertyType::Int}}},
+    };
+    RealmConfig cfg;
+    cfg.path = dir + "/ts.realm";
+    cfg.schema_version = 1;
+    cfg.schema = schema;
+    cfg.automatic_change_notifications = false;
+    cfg.scheduler = util::Scheduler::make_dummy();
+    SharedRealm src = Realm::get_shared_realm(cfg);
+    RealmConfig cfg2 = cfg;
+    cfg2.scheduler = util::Scheduler::make_dummy();
+    SharedRealm dst = Realm::get_shared_realm(cfg2);
+    auto tp = src->read_group().get_table("class_P");
+    auto tq = src->read_group().get_table("class_Q");
+    auto col = [&](const char* n) {
+        return tp->get_column_key(n);
+    };
+    ObjKey k1, k2, k3;
+    report("write", [&] {
+        src->begin_transaction();
+        std::vector<ObjKey> qk;
+        for (int i = 0; i < 4; ++i)
+            qk.push_back(tq->create_object().set("x", 10 - i).get_key());
+        for (int i = 1; i <= 3; ++i) {
+            Obj o = tp->create_object_with_primary_key(int64_t(i)).set("n", i * 3);
+            for (int k = 0; k < i + 1; ++k) {
+                o.get_list<Int>(col("ints")).add(int64_t(k * i));
+                o.get_list<util::Optional<Int>>(col("oints")).add(k % 2 ? util::Optional<Int>() : util::Optional<Int>(k));
+                o.get_list<String>(col("strs")).add(std::string(k + 1, char('a' + i)));
+                o.get_set<Int>(col("iset")).insert(int64_t(k + i));
+                o.get_set<util::Optional<double>>(col("oset")).insert(k ? util::Optional<double>(k * 0.5) : util::none);
+                o.get_linklist(col("qs")).add(qk[size_t(k)]);
+                o.get_linkset(col("qset")).insert(qk[size_t(3 - k)]);
+                o.get_dictionary(col("dict")).insert("k" + std::to_string(k), int64_t(k * 100 + i));
+                o.get_list<Mixed>(col("ml")).add(k % 2 ? Mixed(int64_t(k)) : Mixed("s"));
+                o.get_set<Mixed>(col("ms")).insert(Mixed(int64_t(k * 2)));
+            }
+            (i == 1 ? k1 : i == 2 ? k2 : k3) = o.get_key();
+        }
+        src->commit_transaction();
+    });
+    auto& os_p = *src->schema().find("P");
+
+    report("default", [&] {
+        ThreadSafeReference t;
+        kinds("default", t);
+        ThreadSafeReference m(std::move(t));
+        kinds("moved", m);
+    });
+    report("move assign", [&] {
+        ThreadSafeReference a(Object(src, os_p, tp->get_object(k1)));
+        ThreadSafeReference b(List(src, tp->get_object(k2), col("ints")));
+        kinds("a", a);
+        kinds("b", b);
+        a = std::move(b);
+        kinds("a after", a);
+        kinds("b after", b);
+        ThreadSafeReference c;
+        a = std::move(c);
+        kinds("a reset", a);
+    });
+
+    // dst is outside a read transaction, so it begins one at the source version.
+    report("object, not in read", [&] {
+        ThreadSafeReference t(Object(src, os_p, tp->get_object(k2)));
+        kinds("made", t);
+        dst->invalidate();
+        Object o = t.resolve<Object>(dst);
+        std::printf("      valid %d n %lld in read %d\n", int(o.is_valid()), (long long)o.get_obj().get<Int>("n"),
+                    int(dst->is_in_read_transaction()));
+    });
+    report("lists", [&] {
+        for (const char* n : {"ints", "oints", "strs", "qs", "ml"}) {
+            ThreadSafeReference t(List(src, tp->get_object(k3), col(n)));
+            List l = t.resolve<List>(dst);
+            std::printf("      %s: valid %d size %zu\n", n, int(l.is_valid()), l.size());
+        }
+    });
+    report("sets", [&] {
+        for (const char* n : {"iset", "oset", "qset", "ms"}) {
+            ThreadSafeReference t(object_store::Set(src, tp->get_object(k3), col(n)));
+            auto s = t.resolve<object_store::Set>(dst);
+            std::printf("      %s: valid %d size %zu\n", n, int(s.is_valid()), s.size());
+        }
+    });
+    report("dictionary", [&] {
+        ThreadSafeReference t(object_store::Dictionary(src, tp->get_object(k2), col("dict")));
+        auto d = t.resolve<object_store::Dictionary>(dst);
+        std::printf("      valid %d size %zu\n", int(d.is_valid()), d.size());
+    });
+    report("results, table query", [&] {
+        Results r = Results(src, tp->where().greater(col("n"), 3)).sort({{"n", false}});
+        ThreadSafeReference t(r);
+        kinds("made", t);
+        dst->invalidate();
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
+    });
+    report("results, int list", [&] {
+        Results r = List(src, tp->get_object(k3), col("ints")).as_results().sort({{"self", false}});
+        ThreadSafeReference t(r);
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
+    });
+    report("results, link list", [&] {
+        Results r = List(src, tp->get_object(k3), col("qs")).as_results();
+        ThreadSafeReference t(r);
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
+    });
+    report("results, dictionary", [&] {
+        Results r = object_store::Dictionary(src, tp->get_object(k3), col("dict")).as_results();
+        ThreadSafeReference t(r);
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
+    });
+    report("realm", [&] {
+        ThreadSafeReference t(src);
+        kinds("made", t);
+        auto back = t.resolve<std::shared_ptr<Realm>>(dst);
+        std::printf("      same %d left %d\n", int(back == src), int(t.is<std::shared_ptr<Realm>>()));
+    });
+
+    // Made in a write transaction: resolved at the latest version once committed.
+    report("made in write", [&] {
+        dst->read_group();
+        src->begin_transaction();
+        Obj o = tp->create_object_with_primary_key(int64_t(9)).set("n", 27);
+        o.get_list<Int>(col("ints")).add(int64_t(5));
+        ThreadSafeReference to(Object(src, os_p, o));
+        ThreadSafeReference tl(List(src, o, col("ints")));
+        ThreadSafeReference tr(Results(src, tp->where()));
+        src->commit_transaction();
+        Object ob = to.resolve<Object>(dst);
+        std::printf("      object valid %d\n", int(ob.is_valid()));
+        List l = tl.resolve<List>(dst);
+        std::printf("      list valid %d size %zu\n", int(l.is_valid()), l.size());
+        Results r = tr.resolve<Results>(dst);
+        dump("results", r);
+    });
+    report("collection made in write", [&] {
+        src->begin_transaction();
+        Obj o = tp->create_object_with_primary_key(int64_t(10));
+        Results r = List(src, o, col("qs")).as_results();
+        try {
+            ThreadSafeReference t(r);
+            kinds("made", t);
+        }
+        catch (const std::exception& e) {
+            std::printf("      threw %s [%s]\n", util::demangle(typeid(e).name()).c_str(), e.what());
+        }
+        src->cancel_transaction();
+    });
+    // dst is behind src: it refreshes.
+    report("behind", [&] {
+        dst->read_group();
+        src->begin_transaction();
+        tp->get_object(k1).set("n", 1000);
+        src->commit_transaction();
+        ThreadSafeReference t(Object(src, os_p, tp->get_object(k1)));
+        Object o = t.resolve<Object>(dst);
+        std::printf("      n %lld\n", (long long)o.get_obj().get<Int>("n"));
+    });
+
+    // The object is deleted before the reference is resolved.
+    report("deleted", [&] {
+        ThreadSafeReference to(Object(src, os_p, tp->get_object(k2)));
+        ThreadSafeReference tl(List(src, tp->get_object(k2), col("strs")));
+        ThreadSafeReference ts(object_store::Set(src, tp->get_object(k2), col("iset")));
+        ThreadSafeReference td(object_store::Dictionary(src, tp->get_object(k2), col("dict")));
+        std::vector<ThreadSafeReference> rs;
+        for (const char* n : {"ints", "oints", "strs", "qs", "ml", "iset", "oset", "qset", "ms", "dict"}) {
+            auto c = col(n);
+            if (c.is_list())
+                rs.emplace_back(List(src, tp->get_object(k2), c).as_results());
+            else if (c.is_set())
+                rs.emplace_back(object_store::Set(src, tp->get_object(k2), c).as_results());
+            else
+                rs.emplace_back(object_store::Dictionary(src, tp->get_object(k2), c).as_results());
+        }
+        src->begin_transaction();
+        tp->get_object(k2).remove();
+        src->commit_transaction();
+        dst->refresh();
+        Object o = to.resolve<Object>(dst);
+        std::printf("      object valid %d\n", int(o.is_valid()));
+        List l = tl.resolve<List>(dst);
+        std::printf("      list valid %d\n", int(l.is_valid()));
+        auto s = ts.resolve<object_store::Set>(dst);
+        std::printf("      set valid %d\n", int(s.is_valid()));
+        auto d = td.resolve<object_store::Dictionary>(dst);
+        std::printf("      dictionary valid %d\n", int(d.is_valid()));
+        for (auto& t : rs) {
+            Results r = t.resolve<Results>(dst);
+            dump("results", r);
+        }
+    });
+    report("deleted query owner", [&] {
+        Results r = List(src, tp->get_object(k3), col("qs")).as_results();
+        ThreadSafeReference t(r);
+        src->begin_transaction();
+        tp->get_object(k3).remove();
+        src->commit_transaction();
+        dst->refresh();
+        Results back = t.resolve<Results>(dst);
+        dump("back", back);
+    });
+    src->close();
+    dst->close();
+}
+
 int main()
 {
     if (std::getenv("RQY_CHILD")) {
@@ -25700,6 +25962,7 @@ int main()
     c_api_realm_checks();
     c_api_query_checks();
     c_api_schema_checks();
+    thread_safe_reference_checks();
 
     if (failures) {
         std::printf("unwind-check: %d failure(s)\n", failures);

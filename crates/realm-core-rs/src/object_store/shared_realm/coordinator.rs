@@ -177,8 +177,6 @@ extern "C-unwind" {
     fn hash_bytes(p: *const u8, len: usize, seed: usize) -> usize;
     #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEaSEOS4_"]
     fn string_move_assign(this: *mut u8, other: *mut u8) -> *mut u8;
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC1ISt10shared_ptrINS_5RealmEEEERKT_"]
-    fn tsr_from_realm(this: *mut u8, realm: *const Sp);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +321,7 @@ unsafe fn weak_lock(w: *const u8) -> Sp {
 /// # Safety
 ///
 /// `c` points to a live `RealmCoordinator`. It is owned by a `shared_ptr`.
-unsafe fn shared_from_this(c: *mut u8) -> SharedPtr {
+pub(crate) unsafe fn shared_from_this(c: *mut u8) -> SharedPtr {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         db_shared_from_this(c.add(CO_WEAK))
@@ -1794,7 +1792,7 @@ pub unsafe extern "C-unwind" fn get_unbound_realm(ret: *mut u8, this: *mut u8) -
             let cp = config.copy_from(this.add(CO_CONFIG));
             do_get_realm(this, cp, &mut realm.0, OptVersionId { version: 0, index: 0, engaged: 0 }, &mut lock, 0);
         }
-        tsr_from_realm(ret, &realm.0);
+        crate::object_store::thread_safe_reference::tsr_c1_realm(ret.cast(), (&raw const realm.0).cast());
         drop(lock);
         drop(realm);
         ret

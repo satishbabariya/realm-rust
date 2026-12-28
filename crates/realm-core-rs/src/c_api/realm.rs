@@ -210,10 +210,6 @@ extern "C" {
 }
 
 extern "C-unwind" {
-    #[link_name = "_ZN5realm19ThreadSafeReferenceC1EOS0_"]
-    fn tsr_c1_move(this: *mut u8, other: *mut u8);
-    #[link_name = "_ZN5realm19ThreadSafeReferenceD1Ev"]
-    fn tsr_d1(this: *mut u8);
     #[link_name = "_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE"]
     fn rethrow_exception(e: *mut *mut u8) -> !;
     #[link_name = "_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv"]
@@ -1912,12 +1908,12 @@ pub unsafe extern "C-unwind" fn realm_from_thread_safe_reference(tsr: *mut u8, s
             impl Drop for Tsr {
                 fn drop(&mut self) {
                     // SAFETY: constructed in place below and destroyed once.
-                    unsafe { tsr_d1((&raw mut self.0).cast()) }
+                    unsafe { crate::object_store::thread_safe_reference::tsr_d1(&mut *(&raw mut self.0).cast()) }
                 }
             }
             let mut t = core::mem::MaybeUninit::<usize>::uninit();
             // SAFETY: the TSR base of the handle is at +0x10; moved from.
-            unsafe { tsr_c1_move(t.as_mut_ptr().cast(), rtsr.add(0x10)) };
+            unsafe { crate::object_store::thread_safe_reference::tsr_c1_move(&mut *(&raw mut t).cast(), &mut *rtsr.add(0x10).cast()) };
             // SAFETY: initialised just above (one owning pointer: relocatable).
             let mut t = Tsr(unsafe { t.assume_init() });
             // SAFETY: both temporaries are live; the callee leaves them to us.

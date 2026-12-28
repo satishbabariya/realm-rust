@@ -6992,3 +6992,29 @@ that the unit itself can be dropped in its own commit.
   byte 0x140 from the vptr, of a list at 0x168.
 - **`LnkSet::erase_any` does not update the set first,** unlike the other members; the port keeps that.
   `LnkSet::find_any` of null is `npos`, while `LnkLst::find_any` of null looks for the null key.
+
+## Unit 152: object-store/thread_safe_reference.cpp (milestone 2)
+
+- **The payloads are Rust structs** (`object_store/thread_safe_reference.rs`). No C++ code reads a
+  `ThreadSafeReference::Payload`, so its first word points to a Rust `Kind` where C++ has the vptr.
+  Each struct has the size of its C++ class (40, 64, 80, 168 and 56 bytes, asserted), so the
+  allocations are those of the oracle. `is<T>()` compares the kind instead of a `dynamic_cast`.
+- **The order of the C++ is kept:** the realm is copied and its thread verified before
+  `operator new` of the payload; `m_payload.reset(p)` stores the new payload before it deletes the
+  old one; the payload of `Results` releases its query, ordering, transaction and coordinator in
+  that order; argument temporaries of the `Results` constructors are released as GCC does.
+- **`Results::import_into` reads the table outside the `try`,** as upstream does: only
+  `get_object` and `get_collection_ptr` fall back on `KeyNotFound`. The fallback collection is
+  `collection_parent::new_empty_collection`: `Dictionary()`, or `Lst<T>()`/`Set<T>()` for
+  `NonObjTypeT`, where a link column is `int64_t` and only the scalars that `switch_on_type` makes
+  `Optional` are nullable. The control block is the `_Sp_counted_deleter` of the derived class,
+  and `Lst<Mixed>` and `Dictionary` get `enable_shared_from_this`.
+- **`refresh_target_realm` catches only `DB::BadVersion`,** around `begin_read`; `read_group`
+  runs after the `try`, as in C++.
+- **`resolve<std::shared_ptr<Realm>>` moves the realm out of the payload,** so a second resolve
+  gets null, as in C++. It does not verify the thread.
+- **The destructor leaves the reference without a payload,** so the exported constructors, the
+  move assignment and the destructor are safe Rust functions. C++ cannot see the difference.
+- The C API and the coordinator now call these functions directly instead of their C++ symbols.
+  The unwind probe has a section for every kind: made in and out of a write transaction, resolved
+  outside a read transaction, behind the source, and after the object was deleted.
