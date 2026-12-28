@@ -1145,10 +1145,8 @@ pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transact
     // GCC leaves the upper bits of narrow argument registers undefined.
     let allow_open_read_transactions: bool = allow_open_read_transactions as u8 != 0;
     // m_commit_helper.reset()
-    let h = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_commit_helper), null_mut());
-    if !h.is_null() {
-        async_helper::helper_delete(h);
-    }
+    let helper = (*db_commit_helper(this)).take();
+    drop(helper);
     let fake = db_fake_read_lock(this);
     if !fake.is_null() {
         if !db_is_attached(this) {
@@ -1298,10 +1296,7 @@ unsafe fn db_destroy_from_logger(this: *mut u8) {
     if !cb.is_null() {
         sp_release(cb);
     }
-    let h = *fld::<*mut u8>(this, L::DB_m_commit_helper);
-    if !h.is_null() {
-        async_helper::helper_delete(h);
-    }
+    db_commit_helper(this).drop_in_place();
     let f = this.add(L::DB_m_upgrade_callback);
     if !(*fld::<*const u8>(f, 16)).is_null() {
         let mgr: unsafe extern "C" fn(*mut u8, *const u8, i32) -> bool = core::mem::transmute(*fld::<*const u8>(f, 16));

@@ -231,11 +231,9 @@ pub unsafe extern "C-unwind" fn db_do_end_write(this: *mut u8) {
 /// `void DB::do_begin_possibly_async_write()`
 #[export_name = "_ZN5realm2DB29do_begin_possibly_async_writeEv"]
 pub unsafe extern "C-unwind" fn db_do_begin_possibly_async_write(this: *mut u8) {
-    let h = db_commit_helper(this);
-    if !h.is_null() {
-        async_helper::blocking_begin_write(h);
-    } else {
-        db_do_begin_write(this);
+    match &*db_commit_helper(this) {
+        Some(helper) => helper.blocking_begin_write(),
+        None => db_do_begin_write(this),
     }
 }
 
@@ -243,8 +241,8 @@ pub unsafe extern "C-unwind" fn db_do_begin_possibly_async_write(this: *mut u8) 
 #[export_name = "_ZN5realm2DB27end_write_on_correct_threadEv"]
 pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: *mut u8) {
     crate::cxx::noexcept(|| {
-        let h = db_commit_helper(this);
-        if h.is_null() || !async_helper::blocking_end_write(h) {
+        let ended = (*db_commit_helper(this)).as_ref().is_some_and(|helper| helper.blocking_end_write());
+        if !ended {
             db_do_end_write(this);
         }
     })

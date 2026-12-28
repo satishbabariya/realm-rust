@@ -34,6 +34,9 @@ impl Impl {
 #[repr(transparent)]
 pub(crate) struct UniqueFunction(*mut Impl);
 
+// SAFETY: a pointer to an object on the heap can move.
+unsafe impl crate::libstdcxx::Movable for UniqueFunction {}
+
 impl UniqueFunction {
     /// # Safety
     /// `object` must be null or a new object from `operator new`, which this owns now.
@@ -44,6 +47,10 @@ impl UniqueFunction {
     /// Moves the function out. This is then empty.
     pub(crate) fn take(&mut self) -> Self {
         UniqueFunction(core::mem::replace(&mut self.0, null_mut()))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_null()
     }
 
     /// Calls the function, which must not be empty.

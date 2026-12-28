@@ -5,7 +5,10 @@
 
 use core::mem::{offset_of, replace, MaybeUninit};
 use core::ptr::{addr_of_mut, null_mut};
+use core::sync::atomic::AtomicI32;
+use core::sync::atomic::Ordering::{AcqRel, Relaxed};
 
+use crate::abi::array::vtable_fn;
 use crate::cxx::operator_delete;
 use crate::libstdcxx::CxxBox;
 
@@ -20,6 +23,96 @@ extern "C" {
     #[link_name = "_ZTSSt19_Sp_make_shared_tag"]
     static MAKE_SHARED_TAG_NAME: [u8; 0];
     fn strcmp(a: *const u8, b: *const u8) -> i32;
+    #[link_name = "__libc_single_threaded"]
+    static SINGLE_THREADED: u8;
+}
+
+// --- the control block ----------------------------------------------------------
+
+/// The offset of the use count in a `_Sp_counted_base`.
+pub(crate) const SP_USE: usize = 8;
+/// The offset of the weak count. All of the shared pointers together count as one weak pointer.
+const SP_WEAK: usize = 12;
+
+/// The count at `offset` in a control block.
+///
+/// # Safety
+/// `control` must be a control block that exists for `'a`, and `offset` that of a count.
+pub(crate) unsafe fn sp_counts<'a>(control: *mut u8, offset: usize) -> &'a AtomicI32 {
+    // SAFETY: same contract.
+    unsafe { &*control.add(offset).cast() }
+}
+
+/// Adds `change` to a count and returns the old value. As in libstdc++ this is atomic only in a
+/// process with more than one thread.
+fn exchange_and_add(count: &AtomicI32, change: i32) -> i32 {
+    // SAFETY: the C library only changes the byte when it starts or joins a thread.
+    if unsafe { SINGLE_THREADED } != 0 {
+        let old = count.load(Relaxed);
+        count.store(old.wrapping_add(change), Relaxed);
+        old
+    } else {
+        count.fetch_add(change, AcqRel)
+    }
+}
+
+/// `_Sp_counted_base::_M_add_ref_copy()`
+///
+/// # Safety
+/// `control` must be a control block that is not expired.
+pub(crate) unsafe fn sp_add_ref(control: *mut u8) {
+    // SAFETY: same contract.
+    exchange_and_add(unsafe { sp_counts(control, SP_USE) }, 1);
+}
+
+/// `_Sp_counted_base::_M_add_ref_lock()`: false if there are no shared pointers left.
+///
+/// # Safety
+/// `control` must be a control block.
+pub(crate) unsafe fn sp_add_ref_lock(control: *mut u8) -> bool {
+    // SAFETY: same contract.
+    let count = unsafe { sp_counts(control, SP_USE) };
+    let mut old = count.load(Relaxed);
+    while old != 0 {
+        match count.compare_exchange_weak(old, old + 1, AcqRel, Relaxed) {
+            Ok(_) => return true,
+            Err(current) => old = current,
+        }
+    }
+    false
+}
+
+/// `_Sp_counted_base::_M_release()`
+///
+/// # Safety
+/// `control` must be a control block, and the caller gives up a shared reference to it.
+pub(crate) unsafe fn sp_release(control: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { sp_counted_base_release(control) }
+}
+
+/// `_Sp_counted_base::_M_weak_add_ref()`
+///
+/// # Safety
+/// `control` must be a control block.
+pub(crate) unsafe fn sp_weak_add_ref(control: *mut u8) {
+    // SAFETY: same contract.
+    exchange_and_add(unsafe { sp_counts(control, SP_WEAK) }, 1);
+}
+
+/// `_Sp_counted_base::_M_weak_release()`
+///
+/// # Safety
+/// `control` must be a control block, and the caller gives up a weak reference to it.
+pub(crate) unsafe fn sp_weak_release(control: *mut u8) {
+    type Destroy = unsafe extern "C" fn(*mut u8);
+    // SAFETY: same contract. `_M_destroy` is in this slot. Without references nothing else uses
+    // the block.
+    unsafe {
+        if exchange_and_add(sp_counts(control, SP_WEAK), -1) == 1 {
+            vtable_fn::<Destroy>(control, 0x18)(control);
+        }
+    }
 }
 
 /// A `_Sp_counted_ptr_inplace<T, std::allocator<void>>`: the block that `std::make_shared` makes,
@@ -126,7 +219,7 @@ impl SharedPtr {
         let [_, control] = replace(&mut self.0, [null_mut(); 2]);
         if !control.is_null() {
             // SAFETY: the reference to the block is that of `self`, which is null now.
-            unsafe { sp_counted_base_release(control) }
+            unsafe { sp_release(control) }
         }
     }
 }
@@ -136,7 +229,7 @@ impl Clone for SharedPtr {
         let [object, control] = self.0;
         if !control.is_null() {
             // SAFETY: `self` has a reference to the block, so it is alive.
-            unsafe { crate::db::sp_add_ref(control) }
+            unsafe { sp_add_ref(control) }
         }
         SharedPtr([object, control])
     }
@@ -145,5 +238,38 @@ impl Clone for SharedPtr {
 impl Drop for SharedPtr {
     fn drop(&mut self) {
         self.reset();
+    }
+}
+
+/// A `std::weak_ptr<T>`: the object, then the control block. It is released when dropped.
+#[repr(transparent)]
+pub(crate) struct WeakPtr([*mut u8; 2]);
+
+impl WeakPtr {
+    pub(crate) fn new(shared: &SharedPtr) -> Self {
+        let [_, control] = shared.0;
+        if !control.is_null() {
+            // SAFETY: `shared` has a reference to the block, so it is alive.
+            unsafe { sp_weak_add_ref(control) }
+        }
+        WeakPtr(shared.0)
+    }
+
+    /// `lock()`, or `None` if the object does not exist any more.
+    pub(crate) fn lock(&self) -> Option<SharedPtr> {
+        let [object, control] = self.0;
+        // SAFETY: this has a weak reference to the block, so it is alive. If the lock is
+        // successful, there is a new shared reference to it.
+        (!control.is_null() && unsafe { sp_add_ref_lock(control) }).then(|| SharedPtr([object, control]))
+    }
+}
+
+impl Drop for WeakPtr {
+    fn drop(&mut self) {
+        let [_, control] = self.0;
+        if !control.is_null() {
+            // SAFETY: the reference is that of this pointer, which is not used again.
+            unsafe { sp_weak_release(control) }
+        }
     }
 }

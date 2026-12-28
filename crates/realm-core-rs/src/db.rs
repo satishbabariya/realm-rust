@@ -39,9 +39,12 @@ use core::sync::atomic::{AtomicI32, Ordering};
 pub(crate) mod async_helper;
 pub(crate) mod open;
 pub(crate) use open::LocalOptions;
+mod commit_helper;
+mod logger;
 mod shared;
 pub(crate) mod txn;
 
+use commit_helper::AsyncCommitHelper;
 use shared::*;
 use crate::alloc_slab::{
     align_filesize_for_mmap as slab_align_filesize_for_mmap, attach_buffer as slab_attach_buffer,
@@ -125,7 +128,6 @@ mod libc {
     extern "C" {
         pub fn pthread_mutex_lock(m: *mut u8) -> i32;
         pub fn pthread_mutex_unlock(m: *mut u8) -> i32;
-        pub fn pthread_self() -> u64;
         pub fn getpid() -> i32;
         pub fn gettimeofday(tv: *mut [i64; 2], tz: *mut u8) -> i32;
         pub fn getenv(name: *const u8) -> *const u8;
@@ -137,12 +139,8 @@ mod libc {
 extern "C" {
     #[link_name = "_ZdlPvm"]
     fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "__libc_single_threaded"]
-    static LIBC_SINGLE_THREADED: u8;
     #[link_name = "_ZN5realm4util11LogCategory11transactionE"]
     static LOG_CATEGORY_TRANSACTION: [u8; 0];
-    #[link_name = "_ZN5realm4util11LogCategory7storageE"]
-    static LOG_CATEGORY_STORAGE: [u8; 0];
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
     fn steady_clock_now() -> i64;
 }
@@ -276,10 +274,6 @@ pub(crate) unsafe fn db_logger(db: *const u8) -> *mut u8 {
 #[inline]
 pub(crate) fn cat_transaction() -> *const u8 {
     (&raw const LOG_CATEGORY_TRANSACTION).cast()
-}
-#[inline]
-pub(crate) fn cat_storage() -> *const u8 {
-    (&raw const LOG_CATEGORY_STORAGE).cast()
 }
 
 pub(crate) const LEVEL_TRACE: i32 = 1;
@@ -523,8 +517,8 @@ pub(crate) unsafe fn db_is_attached(db: *const u8) -> bool {
     !db_fake_read_lock(db).is_null() || !(*fld::<*const SharedInfo>(db, L::DB_m_info)).is_null()
 }
 #[inline]
-pub(crate) unsafe fn db_commit_helper(db: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(db, L::DB_m_commit_helper)
+unsafe fn db_commit_helper(db: *const u8) -> *mut Option<CxxBox<AsyncCommitHelper>> {
+    fld(db, L::DB_m_commit_helper)
 }
 
 /// `Allocator::set_read_only(ro)`
@@ -605,67 +599,9 @@ pub(crate) unsafe fn repl_finalize_commit(repl: *mut u8) {
 // shared_ptr plumbing
 // ---------------------------------------------------------------------------
 
-/// `_Sp_counted_base`: vptr, use_count, weak_count.
-pub(crate) const SP_USE: usize = 8;
-const SP_WEAK: usize = 12;
-
-#[inline]
-pub(crate) unsafe fn sp_counts(cb: *mut u8, off: usize) -> &'static AtomicI32 {
-    &*(cb.add(off) as *const AtomicI32)
-}
-
-/// `_Sp_counted_base::_M_add_ref_copy()`
-pub(crate) unsafe fn sp_add_ref(cb: *mut u8) {
-    if LIBC_SINGLE_THREADED != 0 {
-        *fld::<i32>(cb, SP_USE) += 1;
-    } else {
-        sp_counts(cb, SP_USE).fetch_add(1, Ordering::AcqRel);
-    }
-}
-/// `_Sp_counted_base::_M_add_ref_lock()` (`weak_ptr::lock` / `shared_ptr(weak)`):
-/// false if expired.
-pub(crate) unsafe fn sp_add_ref_lock(cb: *mut u8) -> bool {
-    let a = sp_counts(cb, SP_USE);
-    let mut cur = a.load(Ordering::Relaxed);
-    loop {
-        if cur == 0 {
-            return false;
-        }
-        match a.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
-            Ok(_) => return true,
-            Err(c) => cur = c,
-        }
-    }
-}
-/// `_Sp_counted_base::_M_release()`
-pub(crate) unsafe fn sp_release(cb: *mut u8) {
-    sp_release_raw(cb)
-}
-/// `_Sp_counted_base::_M_weak_add_ref()`
-pub(crate) unsafe fn sp_weak_add_ref(cb: *mut u8) {
-    if LIBC_SINGLE_THREADED != 0 {
-        *fld::<i32>(cb, SP_WEAK) += 1;
-    } else {
-        sp_counts(cb, SP_WEAK).fetch_add(1, Ordering::AcqRel);
-    }
-}
-/// `_Sp_counted_base::_M_weak_release()`
-pub(crate) unsafe fn sp_weak_release(cb: *mut u8) {
-    let last = if LIBC_SINGLE_THREADED != 0 {
-        let w = fld::<i32>(cb, SP_WEAK);
-        *w -= 1;
-        *w == 0
-    } else {
-        sp_counts(cb, SP_WEAK).fetch_sub(1, Ordering::AcqRel) == 1
-    };
-    if last {
-        // _M_destroy (vtable slot 3)
-        let f: unsafe extern "C" fn(*mut u8) = core::mem::transmute(vfn(cb, 0x18));
-        f(cb);
-    }
-}
-
-pub(crate) use crate::shared_ptr::SharedPtr;
+pub(crate) use crate::shared_ptr::{
+    sp_add_ref, sp_add_ref_lock, sp_counts, sp_release, sp_weak_add_ref, sp_weak_release, SharedPtr, WeakPtr, SP_USE,
+};
 
 /// `shared_from_this()`: a new owner of the DB (`enable_shared_from_this`'s
 /// weak_ptr at DB+0); throws `bad_weak_ptr` if it has expired.
@@ -685,11 +621,6 @@ extern "C" {
     static BAD_WEAK_PTR_VTABLE: [*const u8; 0];
     #[link_name = "_ZNSt12bad_weak_ptrD1Ev"]
     fn bad_weak_ptr_d1(p: *mut u8);
-}
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE10_M_releaseEv"]
-    fn sp_release_raw(ctrl: *mut u8);
 }
 #[cold]
 unsafe fn throw_bad_weak_ptr() -> ! {
