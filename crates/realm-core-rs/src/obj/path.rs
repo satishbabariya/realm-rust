@@ -6,12 +6,16 @@
 #![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use super::backlinks::{get_all_backlinks, Translator};
 use super::collections::Guard;
 use super::*;
 use crate::cxx::CxxObj;
 use crate::dictionary::Dictionary;
+use crate::collection_parent::elem::MixE;
+use crate::collection_parent::set_t::Set;
+use crate::link_translator::{translate, LinkVisitor};
 use crate::lst::lnk_lst::LnkLst;
+use crate::lst::mixed::LstMixed;
+use crate::set::lnk_set::LnkSet;
 use crate::lst::{KeyE, Lst};
 use crate::serializer::{s_bytes, s_move_construct};
 use crate::to_string::{
@@ -264,51 +268,34 @@ pub(crate) struct FnRef {
 }
 const _: () = assert!(core::mem::size_of::<FnRef>() == 16);
 
-/// `Mixed m_index; Obj m_dest_obj;`
-#[repr(C)]
-struct BtState {
+/// `BacklinkTraverser`: finds the index of the link to `target`, for a collection with an index.
+struct BacklinkTraverser<'a> {
+    target: &'a Obj,
     index: Mixed,
-    dest: Obj,
 }
-const _: () = assert!(core::mem::offset_of!(BtState, dest) == 24);
 
-pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_links(this: *mut u8, ll: *mut u8) {
-    let t = &mut *this.cast::<Translator<BtState>>();
-    let i = LnkLst::from_ptr(ll).find_first(t.extra.dest.key);
-    t.extra.index = mixed_int(i as i64);
-}
-pub(crate) unsafe extern "C-unwind" fn bt_on_dictionary(this: *mut u8, dict: *mut u8) {
-    let t = &mut *this.cast::<Translator<BtState>>();
-    let dictionary = Dictionary::from_ptr(dict);
-    for ndx in 0..dictionary.len() {
-        let (first, second) = dictionary.get_pair(ndx);
-        if m_is(&second, MT_TYPEDLINK) {
-            let l = m_link(&second);
-            let d = t.extra.dest.link();
-            if l == d {
-                t.extra.index = first;
-                break;
-            }
+impl LinkVisitor for BacklinkTraverser<'_> {
+    fn list_of_links(&mut self, _origin: &Obj, _col: i64, list: &LnkLst) {
+        self.index = Mixed::from_int(list.find_first(self.target.key) as i64); // Throws
+    }
+    fn list_of_mixed(&mut self, _origin: &Obj, _col: i64, _list: &LstMixed) {
+        unreachable_code(965)
+    }
+    fn set_of_links(&mut self, _origin: &Obj, _col: i64, _set: &LnkSet) {
+        unreachable_code(969)
+    }
+    fn set_of_mixed(&mut self, _origin: &Obj, _col: i64, _set: &Set<MixE>) {
+        unreachable_code(973)
+    }
+    fn dictionary(&mut self, _origin: &Obj, _col: i64, dictionary: &Dictionary) {
+        let target = self.target.link(); // Throws
+        let mut pairs = (0..dictionary.len()).map(|ndx| dictionary.get_pair(ndx)); // Throws
+        if let Some((key, _)) = pairs.find(|(_, value)| value.is_type(data_type::TYPED_LINK) && value.link() == target) {
+            self.index = key;
         }
     }
-}
-pub(crate) unsafe extern "C-unwind" fn bt_on_list_of_mixed(_this: *mut u8, _l: *mut u8) {
-    unreachable_code(965)
-}
-pub(crate) unsafe extern "C-unwind" fn bt_on_set_of_links(_this: *mut u8, _s: *mut u8) {
-    unreachable_code(969)
-}
-pub(crate) unsafe extern "C-unwind" fn bt_on_set_of_mixed(_this: *mut u8, _s: *mut u8) {
-    unreachable_code(973)
-}
-pub(crate) unsafe extern "C-unwind" fn bt_on_link_property(_this: *mut u8, _col: i64) {}
-pub(crate) unsafe extern "C-unwind" fn bt_on_mixed_property(_this: *mut u8, _col: i64) {}
-
-/// Free a `std::vector<ObjKey>` returned by `get_all_backlinks`.
-unsafe fn free_keys(v: &[*mut i64; 3]) {
-    if !v[0].is_null() {
-        crate::cxx::operator_delete(v[0].cast(), v[2] as usize - v[0] as usize);
-    }
+    fn link_property(&mut self, _origin: &Obj, _col: i64) {}
+    fn mixed_property(&mut self, _origin: &Obj, _col: i64) {}
 }
 
 /// `void Obj::traverse_path(Visitor v, PathSizer ps, size_t path_length) const`
@@ -316,20 +303,14 @@ unsafe fn free_keys(v: &[*mut i64; 3]) {
 pub unsafe extern "C-unwind" fn traverse_path(this: *const Obj, v: FnRef, ps: FnRef, path_length: usize) {
     if table_is_embedded(tarrow(this)) {
         for_each_backlink_column(tarrow(this), |col| {
-            let mut backlinks = [core::ptr::null_mut::<i64>(); 3];
-            get_all_backlinks(&mut backlinks, this, col);
-            let bl = &raw const backlinks;
-            let _free = Guard(Some(|| free_keys(&*bl)));
-            if (backlinks[1] as usize - backlinks[0] as usize) / 8 != 1 {
-                return false;
-            }
+            let backlinks = (*this).all_backlinks(col);
+            let [key] = backlinks[..] else { return false };
             let tr = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
-            let obj = table_get_object(tref_arrow((&raw const tr).cast()), *backlinks[0]);
+            let obj = table_get_object(tref_arrow((&raw const tr).cast()), key);
             let next_col = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
-            let mut traverser =
-                Translator::new(&rtti::BACKLINK_TRAVERSER_VTABLE, obj.clone(), next_col, BtState { index: mixed_null(), dest: (*this).clone() });
-            traverser.run();
-            let index = traverser.extra.index;
+            let mut traverser = BacklinkTraverser { target: &*this, index: Mixed::NULL };
+            translate(&obj, next_col, &mut traverser);
+            let index = traverser.index;
             traverse_path(&obj, v, ps, path_length + 1);
             let f: unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64, Mixed) = core::mem::transmute(v.cb);
             f(v.obj, &obj, next_col, index);
@@ -385,15 +366,10 @@ pub unsafe extern "C-unwind" fn get_path(ret: *mut u8, this: *const Obj) -> *mut
 
 /// The `get_path` lambda for one backlink column; true = stop.
 unsafe fn get_path_step(ret: *mut u8, this: *const Obj, col: i64) -> bool {
-    let mut backlinks = [core::ptr::null_mut::<i64>(); 3];
-    get_all_backlinks(&mut backlinks, this, col);
-    let bl = &raw const backlinks;
-    let _free = Guard(Some(|| free_keys(&*bl)));
-    if (backlinks[1] as usize - backlinks[0] as usize) / 8 != 1 {
-        return false;
-    }
+    let backlinks = (*this).all_backlinks(col);
+    let [key] = backlinks[..] else { return false };
     let origin_table = table_get_opposite_table(Table::from_ptr(tarrow(this)), col);
-    let obj = table_get_object(tref_arrow((&raw const origin_table).cast()), *backlinks[0]);
+    let obj = table_get_object(tref_arrow((&raw const origin_table).cast()), key);
     let next_col = table_get_opposite_column(Table::from_ptr(tarrow(this)), col);
     let mut tmp = [0u64; L::FullPath_SIZE / 8];
     let tp_: *mut u8 = tmp.as_mut_ptr().cast();

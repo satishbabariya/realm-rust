@@ -22,7 +22,6 @@ use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
 use crate::lst::ListBase;
-use crate::obj::backlinks::{remove_backlink, replace_backlink, set_backlink};
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::handle::Replication;
@@ -411,9 +410,9 @@ impl CollectionParent {
     }
 
     /// `get_object()`
-    fn object(&self) -> *const Obj {
-        // SAFETY: the slot has this signature.
-        unsafe { (self.vtable().get_object)(self.as_ptr()) } // Throws
+    fn object(&self) -> &Obj {
+        // SAFETY: the slot has this signature. The object of a parent is valid as long as the parent.
+        unsafe { &*(self.vtable().get_object)(self.as_ptr()) } // Throws
     }
 
     /// `get_collection_ref(index, type)`
@@ -520,8 +519,7 @@ impl CollectionBaseImpl {
     /// # Safety
     /// `parent` must outlive the collection. Its object must have a table.
     pub(crate) unsafe fn in_parent(vptr: *const u8, parent: &CollectionParent, index: u64) -> Self {
-        // SAFETY: same contract. The object is a plain value.
-        let obj = unsafe { (*parent.object()).clone() };
+        let obj = parent.object().clone();
         // SAFETY: same contract.
         let alloc = unsafe { obj_get_alloc(&obj) }; // Throws
         CollectionBaseImpl {
@@ -827,24 +825,19 @@ impl CollectionBaseImpl {
 
     /// `set_backlink(col_key, link)`: from the target of the link to the owner.
     pub(crate) fn set_backlink(&self, link: ObjLink) {
-        // SAFETY: the object of the parent is valid.
-        unsafe { set_backlink(self.parent().object().cast_mut(), self.col_key, link) } // Throws
+        self.parent().object().set_backlink(self.col_key, link) // Throws
     }
 
     /// `replace_backlink(col_key, old_link, new_link, state)`. If this is true, the objects in
     /// `state` must be removed.
     pub(crate) fn replace_backlink(&self, old_link: ObjLink, new_link: ObjLink, state: &mut CascadeState) -> bool {
-        let object = self.parent().object().cast_mut(); // Throws
-        // SAFETY: the object of the parent is valid.
-        unsafe { replace_backlink(object, self.col_key, old_link, new_link, state.ptr()) } // Throws
+        self.parent().object().replace_backlink(self.col_key, old_link, new_link, state) // Throws
     }
 
     /// `remove_backlink(col_key, link, state)`. The result is that of
     /// [`replace_backlink`](Self::replace_backlink).
     pub(crate) fn remove_backlink(&self, link: ObjLink, state: &mut CascadeState) -> bool {
-        let object = self.parent().object().cast_mut(); // Throws
-        // SAFETY: the object of the parent is valid.
-        unsafe { remove_backlink(object, self.col_key, link, state.ptr()) } // Throws
+        self.parent().object().remove_backlink(self.col_key, link, state) // Throws
     }
 
     /// `*get_table()`: the table of the owner. Throws if its accessor is for another table now.

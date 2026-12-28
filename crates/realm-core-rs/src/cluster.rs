@@ -34,10 +34,8 @@ use crate::array::get_from_header as array_get_from_header;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::dictionary::Dictionary;
 use crate::lst::mixed::LstMixed;
-use crate::obj::ctor_c1 as obj_c1;
-use crate::obj::backlinks::{
-    add_backlink as obj_add_backlink, remove_one_backlink as obj_remove_one_backlink,
-};
+use crate::obj::{ctor_c1 as obj_c1, Obj};
+use crate::obj::backlinks::tree_for;
 use crate::query::inline::table_check_column;
 use crate::table::columns::{
     find_backlink_column as table_find_backlink_column,
@@ -48,10 +46,8 @@ use crate::table_ref::table_ref_arrow;
 use crate::types::{StringData, TableRef};
 use crate::transaction::group_get_table_const_export as group_get_table;
 use crate::group::get_object as group_get_object;
-use crate::obj::backlinks::remove_backlink_export as obj_remove_backlink;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
-use crate::obj::backlinks::has_backlinks as obj_has_backlinks;
 
 #[inline(always)]
 pub(crate) unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
@@ -108,8 +104,6 @@ const MT_DICTIONARY: u32 = 22;
 
 const TABLE_TYPE_EMBEDDED: u8 = 1;
 const TABLE_TYPE_ASYMMETRIC: u8 = 2;
-const CASCADE_MODE_ALL: i32 = L::CascadeState_Mode_All;
-const CASCADE_MODE_STRONG: i32 = L::CascadeState_Mode_Strong;
 const CASCADE_MODE_NONE: i32 = 2;
 
 #[inline]
@@ -250,12 +244,13 @@ impl ObjBuf {
     fn ptr(&mut self) -> *mut u8 {
         self.0.as_mut_ptr().cast()
     }
+    /// The object, which must be constructed.
+    unsafe fn obj(&self) -> &Obj {
+        &*self.0.as_ptr().cast()
+    }
     /// `Obj::get_table()` → the `TableRef` at offset 0.
     unsafe fn table(&mut self) -> TableRef {
         *fld::<TableRef>(self.ptr(), L::Obj_m_table)
-    }
-    unsafe fn key(&mut self) -> i64 {
-        *fld::<i64>(self.ptr(), L::Obj_m_key)
     }
 }
 
@@ -1056,7 +1051,7 @@ unsafe fn do_insert_key(this: *mut u8, ndx: usize, col: i64, init: &Mixed, origi
         let opp_table = table_get_opposite_table(Table::from_ptr(origin_table), col);
         let mut target = ObjBuf::new();
         table_get_object(&mut target, table_ref_arrow((&raw const opp_table).cast()), target_key);
-        obj_add_backlink(target.ptr().cast(), opp_col, origin_key);
+        target.obj().add_backlink(opp_col, origin_key);
     }
 }
 
@@ -1082,7 +1077,7 @@ unsafe fn do_insert_mixed(this: *mut u8, ndx: usize, col: i64, init: &Mixed, ori
             let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), col, origin_tk);
             let mut target = ObjBuf::new();
             table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
-            obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
+            target.obj().add_backlink(backlink_col, origin_key);
         }
     }
 }
@@ -1107,7 +1102,7 @@ unsafe fn do_insert_link(this: *mut u8, ndx: usize, col: i64, init: &Mixed, orig
         let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), col, origin_tk);
         let mut target = ObjBuf::new();
         table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), lkey);
-        obj_add_backlink(target.ptr().cast(), backlink_col, origin_key);
+        target.obj().add_backlink(backlink_col, origin_key);
     }
 }
 
@@ -1266,7 +1261,7 @@ unsafe fn do_erase(this: *mut u8, kind: Kind, ndx: usize, col: i64) {
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(Table::from_ptr(table_ref_arrow((&raw const tt).cast())), col, origin_tk);
-                obj_remove_one_backlink(target.ptr().cast(), backlink_col, get_real_key(this, ndx));
+                target.obj().remove_one_backlink(backlink_col, get_real_key(this, ndx));
             }
         }
     }
@@ -1301,7 +1296,7 @@ unsafe fn do_erase_mixed(this: *mut u8, ndx: usize, col: i64, state: *mut u8) {
     if value.m_type == MT_TYPEDLINK {
         let mut obj = ObjBuf::new();
         make_obj(&mut obj, this, origin_table, get_real_key(this, ndx), ndx);
-        obj_remove_backlink(obj.ptr().cast(), col, ObjLink::new(value.w[0] as i64, value.w[1] as u32), state);
+        obj.obj().remove_backlink(col, value.link(), &mut *state.cast());
     }
     if value.m_type == MT_LIST {
         let mut obj = ObjBuf::new();
@@ -1385,7 +1380,7 @@ unsafe fn erase_collection(this: *mut u8, ndx: usize, col: i64, real_key: i64, s
                 let tt = target.table();
                 let origin_tk = *fld::<u32>(origin_table, L::Table_m_key);
                 let backlink_col = table_find_backlink_column(Table::from_ptr(table_ref_arrow((&raw const tt).cast())), col, origin_tk);
-                obj_remove_one_backlink(target.ptr().cast(), backlink_col, real_key);
+                target.obj().remove_one_backlink(backlink_col, real_key);
                 i += 1;
             }
         } else if ct == CT_MIXED {
@@ -1479,33 +1474,6 @@ pub unsafe extern "C-unwind" fn cluster_nullify_incoming_links(this: *mut u8, ke
 // remove_backlinks
 // ---------------------------------------------------------------------------
 
-/// `CascadeState::enqueue_for_cascade(target_obj, link_is_strong, last_removed)`
-pub(crate) unsafe fn enqueue_for_cascade(state: *mut u8, target: &mut ObjBuf, strong: bool, last_removed: bool) -> bool {
-    let mode = *fld::<i32>(state, L::CascadeState_m_mode);
-    if mode == CASCADE_MODE_NONE || !last_removed {
-        return false;
-    }
-    if mode == CASCADE_MODE_ALL || strong {
-        if !obj_has_backlinks(target.ptr().cast(), u32::from(mode == CASCADE_MODE_STRONG)) {
-            let tt = target.table();
-            let tk = *fld::<u32>(table_ref_arrow((&raw const tt).cast()), L::Table_m_key);
-            let mut e = [0u8; 16];
-            e[..4].copy_from_slice(&tk.to_ne_bytes());
-            e[8..].copy_from_slice(&target.key().to_ne_bytes());
-            let v = &mut *(state.add(L::CascadeState_m_to_be_deleted) as *mut RawVec);
-            v.insert_at(16, v.len(16), e.as_ptr());
-            return true;
-        }
-    }
-    false
-}
-
-/// `table->m_tombstones` (`std::unique_ptr<TableClusterTree>`)
-#[inline]
-unsafe fn tombstones(t: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(t, L::Table_m_tombstones)
-}
-
 /// `static void Cluster::remove_backlinks(const Table*, ObjKey, ColKey,
 /// const std::vector<ObjKey>&, CascadeState&)`
 #[export_name = "_ZN5realm7Cluster16remove_backlinksEPKNS_5TableENS_6ObjKeyENS_6ColKeyERKSt6vectorIS4_SaIS4_EERNS_12CascadeStateE"]
@@ -1528,21 +1496,9 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_keys(
         if key == NULL_KEY {
             continue;
         }
-        let is_unres = key <= -2;
-        let mut target = ObjBuf::new();
-        if is_unres {
-            cluster_tree_get(target.ptr(), tombstones(table_ref_arrow((&raw const target_table).cast())), key);
-        } else {
-            table_get_object(&mut target, table_ref_arrow((&raw const target_table).cast()), key);
-        }
-        let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
-        if is_unres {
-            if last_removed && !obj_has_backlinks(target.ptr().cast(), u32::from(false)) {
-                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
-            }
-        } else {
-            enqueue_for_cascade(state, &mut target, strong, last_removed);
-        }
+        let tree = tree_for(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), key);
+        let target = tree.expect("a table with an unresolved object has tombstones").get(key); // Throws
+        target.drop_backlink(backlink_col, origin_key, strong, &mut *state.cast()); // Throws
     }
 }
 
@@ -1568,19 +1524,11 @@ pub unsafe extern "C-unwind" fn cluster_remove_backlinks_links(
         if tk == TABLE_KEY_NULL || key == NULL_KEY {
             continue;
         }
-        let is_unres = key <= -2;
         let mut target = ObjBuf::new();
         group_get_object(target.ptr(), group, ObjLink::new(key, tk as u32));
         let target_table = target.table();
         let backlink_col = table_find_or_add_backlink_column(Table::from_ptr(table_ref_arrow((&raw const target_table).cast())), origin_col, origin_tk);
-        let last_removed = obj_remove_one_backlink(target.ptr().cast(), backlink_col, origin_key);
-        if is_unres {
-            if last_removed && !obj_has_backlinks(target.ptr().cast(), u32::from(false)) {
-                crate::cluster_tree::tree_erase(tombstones(table_ref_arrow((&raw const target_table).cast())), key, state);
-            }
-        } else {
-            enqueue_for_cascade(state, &mut target, false, last_removed);
-        }
+        target.obj().drop_backlink(backlink_col, origin_key, false, &mut *state.cast()); // Throws
     }
 }
 

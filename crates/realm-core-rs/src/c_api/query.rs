@@ -608,7 +608,6 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
         RLM_TYPE_UUID => 17,
         RLM_TYPE_LIST => 19,
         RLM_TYPE_DICTIONARY => 21,
-        // SAFETY: a plain throw.
         _ => crate::obj::throw_logic_error(crate::error_codes::code::TypeMismatch, b"Unsupported type"),
     }
 }
@@ -1251,7 +1250,7 @@ pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_tabl
     .0
 }
 
-use crate::obj::backlinks::get_backlink_view;
+use crate::obj::get_backlink_view;
 
 // ---------------------------------------------------------------------------
 // realm_results_*

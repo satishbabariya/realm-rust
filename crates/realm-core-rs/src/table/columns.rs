@@ -505,11 +505,8 @@ pub extern "C-unwind" fn remove_recursive(t: &Table, state: &mut CascadeState) {
 
         for link in state.to_be_nullified.as_slice() {
             let origin_table = t.group().table(link.origin_table); // Throws
-            if let Some(mut obj) = origin_table.clusters.find(link.origin_key) {
-                // SAFETY: the object is valid.
-                unsafe {
-                    crate::obj::backlinks::nullify_link(&mut obj, link.origin_col_key, link.old_target_link) // Throws
-                }
+            if let Some(obj) = origin_table.clusters.find(link.origin_key) {
+                obj.nullify_link(link.origin_col_key, link.old_target_link); // Throws
             }
         }
         state.to_be_nullified.clear();

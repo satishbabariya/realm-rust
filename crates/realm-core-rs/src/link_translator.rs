@@ -4,7 +4,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::UnsafeCell;
 use core::ffi::CStr;
 use core::mem::{offset_of, MaybeUninit};
 
@@ -45,7 +44,7 @@ struct VTable {
 #[repr(C)]
 pub struct LinkTranslator {
     vptr: *const VTable,
-    origin: UnsafeCell<Obj>,
+    origin: Obj,
     col: i64,
 }
 const _: () = {
@@ -54,61 +53,78 @@ const _: () = {
     assert!(size_of::<LinkTranslator>() == 0x50);
 };
 
-impl LinkTranslator {
-    /// `LinkTranslator(origin, origin_col_key)`, with the vtable of a subclass.
-    pub(crate) fn new(vtable: &'static [Slot], origin: Obj, col: i64) -> Self {
-        LinkTranslator { vptr: address_point(vtable).cast(), origin: UnsafeCell::new(origin), col }
-    }
+/// What to do with a property that can have links, for each kind of property. `origin` is the object
+/// with the property, and `col` its column.
+pub(crate) trait LinkVisitor {
+    fn list_of_links(&mut self, origin: &Obj, col: i64, list: &LnkLst);
+    fn list_of_mixed(&mut self, origin: &Obj, col: i64, list: &LstMixed);
+    fn set_of_links(&mut self, origin: &Obj, col: i64, set: &LnkSet);
+    fn set_of_mixed(&mut self, origin: &Obj, col: i64, set: &Set<MixE>);
+    fn dictionary(&mut self, origin: &Obj, col: i64, dictionary: &Dictionary);
+    fn link_property(&mut self, origin: &Obj, col: i64);
+    fn mixed_property(&mut self, origin: &Obj, col: i64);
+}
 
-    /// `m_origin_obj`: the object with the links.
-    pub(crate) fn origin(&self) -> *mut Obj {
-        self.origin.get()
-    }
-
-    /// `m_origin_col_key`
-    pub(crate) fn col(&self) -> i64 {
-        self.col
-    }
-
-    /// `run()`: calls the member for the kind of property.
-    ///
-    /// # Safety
-    /// This must be the base of a constructed object of a subclass, whose vtable has functions of
-    /// these types. `this` must be good for that whole object.
-    pub(crate) unsafe fn run(this: *const Self) {
-        // SAFETY: same contract. The members can change the object in place, so this uses a copy.
-        unsafe {
-            let (vtable, origin, col) = (&*(*this).vptr, (*(*this).origin()).clone(), (*this).col);
-            let col_type = (col >> 16) & 0x3f;
-            // Throws
-            if col & COL_ATTR_LIST != 0 {
-                match col_type {
-                    COL_TYPE_LINK => {
-                        LnkLst::with_owner(&origin, col, |list| (vtable.on_list_of_links)(this, list))
-                    }
-                    COL_TYPE_MIXED => {
-                        LstMixed::with_owner(&origin, col, |list| (vtable.on_list_of_mixed)(this, list))
-                    }
-                    _ => throw_unhandled(c"LinkTranslator unhandled list type: %1", col_type),
-                }
-            } else if col & COL_ATTR_SET != 0 {
-                match col_type {
-                    COL_TYPE_LINK => LnkSet::with_owner(&origin, col, |set| (vtable.on_set_of_links)(this, set)),
-                    COL_TYPE_MIXED => Set::with_owner(&origin, col, |set| (vtable.on_set_of_mixed)(this, set)),
-                    _ => throw_unhandled(c"LinkTranslator unhandled set type: %1", col_type),
-                }
-            } else if col & COL_ATTR_DICTIONARY != 0 {
-                Dictionary::with_updated_owner((*this).origin(), col, |dictionary| {
-                    (vtable.on_dictionary)(this, dictionary)
-                })
-            } else {
-                match col_type {
-                    COL_TYPE_LINK => (vtable.on_link_property)(this, col),
-                    COL_TYPE_MIXED => (vtable.on_mixed_property)(this, col),
-                    _ => throw_unhandled(c"LinkTranslator unhandled property type: %1", col_type),
-                }
-            }
+/// Calls the member of `visitor` for the kind of a property. Throws if it cannot have links.
+pub(crate) fn translate(origin: &Obj, col: i64, visitor: &mut impl LinkVisitor) {
+    let col_type = (col >> 16) & 0x3f;
+    // Throws
+    if col & COL_ATTR_LIST != 0 {
+        match col_type {
+            COL_TYPE_LINK => LnkLst::with_owner(origin, col, |list| visitor.list_of_links(origin, col, list)),
+            COL_TYPE_MIXED => LstMixed::with_owner(origin, col, |list| visitor.list_of_mixed(origin, col, list)),
+            _ => throw_unhandled(c"LinkTranslator unhandled list type: %1", col_type),
         }
+    } else if col & COL_ATTR_SET != 0 {
+        match col_type {
+            COL_TYPE_LINK => LnkSet::with_owner(origin, col, |set| visitor.set_of_links(origin, col, set)),
+            COL_TYPE_MIXED => Set::with_owner(origin, col, |set| visitor.set_of_mixed(origin, col, set)),
+            _ => throw_unhandled(c"LinkTranslator unhandled set type: %1", col_type),
+        }
+    } else if col & COL_ATTR_DICTIONARY != 0 {
+        let visit = |dictionary: &Dictionary| visitor.dictionary(origin, col, dictionary);
+        // SAFETY: the object is valid. Its cells can change.
+        unsafe { Dictionary::with_updated_owner(origin, col, visit) }
+    } else {
+        match col_type {
+            COL_TYPE_LINK => visitor.link_property(origin, col),
+            COL_TYPE_MIXED => visitor.mixed_property(origin, col),
+            _ => throw_unhandled(c"LinkTranslator unhandled property type: %1", col_type),
+        }
+    }
+}
+
+/// A C++ subclass as a visitor.
+struct Subclass<'a> {
+    this: *const LinkTranslator,
+    vtable: &'a VTable,
+}
+
+/// Members of [`Subclass`] that call a function of the vtable.
+macro_rules! forward {
+    ($($name:ident => $function:ident($T:ty);)*) => {$(
+        fn $name(&mut self, _origin: &Obj, _col: i64, collection: &$T) {
+            // SAFETY: the vtable is that of the object.
+            unsafe { (self.vtable.$function)(self.this, collection) } // Throws
+        }
+    )*};
+}
+
+impl LinkVisitor for Subclass<'_> {
+    forward! {
+        list_of_links => on_list_of_links(LnkLst);
+        list_of_mixed => on_list_of_mixed(LstMixed);
+        set_of_links => on_set_of_links(LnkSet);
+        set_of_mixed => on_set_of_mixed(Set<MixE>);
+        dictionary => on_dictionary(Dictionary);
+    }
+    fn link_property(&mut self, _origin: &Obj, col: i64) {
+        // SAFETY: the vtable is that of the object.
+        unsafe { (self.vtable.on_link_property)(self.this, col) } // Throws
+    }
+    fn mixed_property(&mut self, _origin: &Obj, col: i64) {
+        // SAFETY: the vtable is that of the object.
+        unsafe { (self.vtable.on_mixed_property)(self.this, col) } // Throws
     }
 }
 
@@ -163,17 +179,21 @@ fn throw_unhandled(fmt: &CStr, col_type: i64) -> ! {
 
 export!("_ZN5realm14LinkTranslatorC2ENS_3ObjENS_6ColKeyE",
     noexcept fn(this: &mut MaybeUninit<LinkTranslator>, origin: Obj, col: i64) {
-        this.write(LinkTranslator::new(&VTABLE, origin, col));
+        this.write(LinkTranslator { vptr: address_point(&VTABLE).cast(), origin, col });
     }
 );
 export!("_ZN5realm14LinkTranslatorC1ENS_3ObjENS_6ColKeyE",
     noexcept fn(this: &mut MaybeUninit<LinkTranslator>, origin: Obj, col: i64) {
-        this.write(LinkTranslator::new(&VTABLE, origin, col));
+        this.write(LinkTranslator { vptr: address_point(&VTABLE).cast(), origin, col });
     }
 );
 export!("_ZN5realm14LinkTranslator3runEv", unsafe fn(this: *const LinkTranslator) {
-    // SAFETY: C++ passes an object of a subclass.
-    unsafe { LinkTranslator::run(this) } // Throws
+    // SAFETY: C++ passes an object of a subclass. The functions can change it in place, so this reads what
+    // it needs before.
+    unsafe {
+        let (vtable, col) = (&*(*this).vptr, (*this).col);
+        translate(&(*this).origin, col, &mut Subclass { this, vtable }) // Throws
+    }
 });
 // `link_translator.cpp` is where C++ defines this member.
 export!("_ZNK5realm3SetINS_5MixedEE3getEm", fn(this: &Set<MixE>, ndx: usize) -> Mixed {

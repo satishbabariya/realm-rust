@@ -134,12 +134,38 @@ impl Replication {
     /// # Safety
     /// The data of a string or binary in `value` must be readable.
     pub(crate) unsafe fn set(&self, table: &Table, col_key: i64, key: i64, value: Mixed) {
-        let (table, instr) = (table.as_ptr(), L::Instruction_Set as i32);
+        // SAFETY: same contract.
+        unsafe { self.set_or_default(table, col_key, key, value, false) } // Throws
+    }
+
+    /// `set(const Table*, ColKey, ObjKey, Mixed, is_default ? instr_SetDefault : instr_Set)`
+    ///
+    /// # Safety
+    /// As for [`set`](Self::set).
+    pub(crate) unsafe fn set_or_default(&self, table: &Table, col_key: i64, key: i64, value: Mixed, is_default: bool) {
+        let instr = if is_default { L::Instruction_SetDefault } else { L::Instruction_Set } as i32;
         // SAFETY: as in `insert_column`.
         unsafe {
-            call_virtual!(self, 0x50, (table => *const u8, col_key => i64, key => i64, value => Mixed, instr => i32))
+            call_virtual!(
+                self,
+                0x50,
+                (table.as_ptr() => *const u8, col_key => i64, key => i64, value => Mixed, instr => i32)
+            )
             // Throws
         }
+    }
+
+    /// `add_int(const Table*, ColKey, ObjKey, int64_t)`
+    pub(crate) fn add_int(&self, table: &Table, col_key: i64, key: i64, value: i64) {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x48, (table.as_ptr() => *const u8, col_key => i64, key => i64, value => i64)) }
+        // Throws
+    }
+
+    /// `nullify_link(const Table*, ColKey, ObjKey)`
+    pub(crate) fn nullify_link(&self, table: &Table, col_key: i64, key: i64) {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0xd8, (table.as_ptr() => *const u8, col_key => i64, key => i64)) } // Throws
     }
 
     /// `list_set(const CollectionBase&, size_t ndx, Mixed)`

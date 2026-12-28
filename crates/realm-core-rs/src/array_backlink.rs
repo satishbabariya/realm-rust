@@ -30,8 +30,7 @@ use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::{cluster_get_col_key, cluster_node_get_owning_table, get_real_key};
 use crate::int_tree::BTree;
-use crate::obj::backlinks::nullify_link;
-use crate::obj::{table_clusters, table_key, tree_try_get_obj, CascadeState};
+use crate::obj::{table_key, CascadeState};
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table_ref::table_ref_deref;
 use crate::types::{CascadeLink, ObjLink};
@@ -246,9 +245,8 @@ unsafe fn enqueue_for_nullification(
             return;
         }
         // `if (Obj obj = src_table.try_get_object(origin_key)) std::move(obj).nullify_link(...)`
-        let mut obj = tree_try_get_obj(table_clusters(src_table), origin_key);
-        if !obj.table_ref().table.is_null() {
-            nullify_link(&mut obj, src_col_key, target); // Throws
+        if let Some(obj) = Table::from_ptr(src_table).clusters.find(origin_key) {
+            obj.nullify_link(src_col_key, target); // Throws
         }
     }
 }

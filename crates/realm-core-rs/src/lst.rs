@@ -158,7 +158,7 @@ impl ListBase {
         // The exception is allocated before the message is built.
         let pending = PendingException::new(L::Exception_SIZE);
         // SAFETY: this is a collection. The name is that of a column, which stays there.
-        let name = unsafe { crate::obj::set::string_printable(get_property_name(self.as_ptr())) }; // Throws
+        let name = unsafe { crate::to_string::string_printable(get_property_name(self.as_ptr())) }; // Throws
         throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
     }
 

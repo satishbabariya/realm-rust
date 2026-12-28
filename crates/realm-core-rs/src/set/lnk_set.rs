@@ -15,7 +15,7 @@ use crate::db::LocalString;
 use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
 use crate::libstdcxx::CxxBox;
 use crate::lst::KeyE;
-use crate::obj::set::string_printable;
+use crate::to_string::string_printable;
 use crate::obj::Obj;
 use crate::table::objects::{batch_erase_rows, remove_object};
 use crate::table::Table;

@@ -27,11 +27,10 @@ use crate::types::TableRef;
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::{ostream_insert, printable_ctor_c1, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::obj::{get_t_string as obj_get_string, remove as obj_remove};
+use crate::obj::{Obj, get_t_string as obj_get_string, remove as obj_remove};
 use crate::terminate::terminate as util_terminate;
 use crate::table::columns::get_link_target as table_get_link_target;
 use crate::table::objects::get_class_name as table_get_class_name;
-use crate::obj::set::set_string as obj_set_string;
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
 const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
@@ -1120,7 +1119,7 @@ pub unsafe extern "C-unwind" fn geospatial_assign_to(this: *const u8, link: *mut
         let t = local_string(&mut t_obj, |p| {
             geospatial_get_type_string(p, this);
         });
-        obj_set_string(link.cast(), type_col, sd(s_bytes(t)), u32::from(false));
+        (*link.cast::<Obj>()).set_value(type_col, sd(s_bytes(t)).into(), false);
         t_obj.destroy();
     }
     let mut lst = LstObj::new();

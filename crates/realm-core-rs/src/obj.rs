@@ -29,21 +29,13 @@ use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
 use crate::types::{data_type, BinaryData, CascadeLink, Mixed, ObjectKeys, StringData, Timestamp};
-pub(crate) use crate::cluster_tree::{
-    tree_erase as cluster_tree_erase, tree_is_valid as cluster_tree_is_valid,
-};
 pub(crate) use crate::geospatial::table_get_column_key;
 pub(crate) use crate::query::inline::table_check_column;
 pub(crate) use crate::spec::get_key as spec_get_key;
 pub(crate) use crate::table::columns::{
-    find_backlink_column as table_find_backlink_column,
-    find_or_add_backlink_column as table_find_or_add_backlink_column,
     get_opposite_column as table_get_opposite_column, get_parent_group as table_get_parent_group,
-    remove_recursive as table_remove_recursive,
 };
-pub(crate) use crate::table::index::get_search_index as table_get_search_index;
 pub(crate) use crate::table::objects::{
-    create_linked_object as table_create_linked_object, create_object as table_create_object,
     get_primary_key as table_get_primary_key,
     get_primary_key_column as table_get_primary_key_column,
 };
@@ -55,7 +47,6 @@ pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
 pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 pub(crate) use crate::transaction::group_get_table_const_export as group_get_table;
-pub(crate) use crate::group::{get_object as group_get_object, validate as group_validate};
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -185,8 +176,7 @@ impl Obj {
 
     /// As `tree`, but `None` for a tombstone of a table that has no tree for them.
     fn tree_if_any(&self) -> Option<&ClusterTree> {
-        let table = self.unchecked_table();
-        if key_unresolved(self.key) { table.tombstones() } else { Some(&table.clusters) }
+        backlinks::tree_for(self.unchecked_table(), self.key)
     }
 
     /// `update()`: finds the object again. Returns whether it was at another place, and throws if
@@ -273,32 +263,6 @@ impl Obj {
         self.key = table_invalidate_object(self.table(), self.key); // Throws
     }
 
-    /// `set_any(ColKey, Mixed, bool)`
-    pub(crate) fn set_value(&mut self, col: i64, value: Mixed, is_default: bool) {
-        // SAFETY: this is an object of its table, which it checks.
-        unsafe { set::set_any(self, col, value, is_default.into()) }; // Throws
-    }
-
-    /// `create_and_set_linked_object(ColKey)`
-    pub(crate) fn create_and_set_linked(&mut self, col: i64) -> Obj {
-        let mut created = Obj::null();
-        // SAFETY: as in `set_value`.
-        unsafe { set::create_and_set_linked_object(&mut created, self, col, 0) }; // Throws
-        created
-    }
-
-    /// `has_backlinks(false)`
-    pub(crate) fn has_backlinks(&self) -> bool {
-        // SAFETY: as in `set_value`.
-        unsafe { backlinks::has_backlinks(self, 0) } // Throws
-    }
-
-    /// `assign_pk_and_backlinks(Obj&)`: takes the primary key and the backlinks of `other`.
-    pub(crate) fn assign_pk_and_backlinks(&mut self, other: &mut Obj) {
-        // SAFETY: as in `set_value`.
-        unsafe { backlinks::assign_pk_and_backlinks(self, other) } // Throws
-    }
-
     /// `get_link()`
     pub(crate) fn link(&self) -> ObjLink {
         ObjLink::new(self.key, self.table().key()) // Throws
@@ -364,14 +328,11 @@ impl Obj {
             throw(Class::LogicError, code::TopLevelObject, b"Object is not embedded");
         }
         for col in table.backlink_columns_by_leaf() {
-            // SAFETY: this is an object of the table, which has the column. The origin table is one
-            // of the group.
-            unsafe {
-                if backlinks::get_backlink_cnt(self, col) == 1 {
-                    let key = backlinks::get_backlink(self, col, 0); // Throws
-                    let origin = table_get_opposite_table(table, col); // Throws
-                    return Table::from_ref(&origin).clusters.get(key); // Throws
-                }
+            if self.backlink_count_in(col) == 1 {
+                let key = self.backlink(col, 0); // Throws
+                let origin = table_get_opposite_table(table, col); // Throws
+                // SAFETY: the table is one of the group.
+                return unsafe { Table::from_ref(&origin) }.clusters.get(key); // Throws
             }
         }
         Obj::null()
@@ -474,9 +435,6 @@ pub(crate) fn col_has(c: i64, attr: u64) -> bool {
 
 // Mixed::m_type is DataType + 1 (0 is null).
 pub(crate) const MT_NULL: u32 = 0;
-pub(crate) const MT_INT: u32 = 1;
-pub(crate) const MT_BOOL: u32 = 2;
-pub(crate) const MT_BINARY: u32 = 5;
 pub(crate) const MT_FLOAT: u32 = 10;
 pub(crate) const MT_DOUBLE: u32 = 11;
 pub(crate) const MT_LINK: u32 = 13;
@@ -489,10 +447,8 @@ pub(crate) const MT_DICTIONARY: u32 = 22;
 const _: () = assert!(MT_TYPEDLINK == L::Mixed_TYPE_TYPEDLINK && MT_LINK == L::Mixed_TYPE_LINK);
 const _: () = assert!(MT_OBJECTID == L::Mixed_TYPE_OBJECTID && MT_UUID == L::Mixed_TYPE_UUID);
 
-/// `CollectionType`: List 19, Set 20, Dictionary 21 (the DataType values).
+/// `CollectionType::List`
 pub(crate) const COLL_LIST: i32 = 19;
-pub(crate) const COLL_SET: i32 = 20;
-pub(crate) const COLL_DICTIONARY: i32 = 21;
 
 /// `Mixed()`
 pub(crate) const fn mixed_null() -> Mixed {
@@ -531,9 +487,6 @@ pub(crate) fn mixed_decimal(d: Decimal128) -> Mixed {
 #[inline]
 pub(crate) fn m_is(m: &Mixed, mt: u32) -> bool {
     m.m_type == mt
-}
-pub(crate) fn m_link(m: &Mixed) -> ObjLink {
-    m.link()
 }
 
 /// The bits of a null in a column of floats.

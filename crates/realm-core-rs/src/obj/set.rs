@@ -1,819 +1,493 @@
-//! `Obj::set<T>`, `set_any`, `add_int`, the link setters, `set_null` and the
-//! raw `set_int` / `set_ref` / collection-ref writers.
+//! The setters of `Obj`.
 //!
-//! Every setter follows the oracle's sequence: refresh, `check_column`, type
-//! and null checks, the search index update, `bump_content_version`, the field
-//! accessor and the leaf write, `sync`, then the replication instruction.
+//! Each does what C++ does in the same order: update the accessor, check the column and the value,
+//! change the search index, write the leaf, then tell the replication.
 
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
-use crate::dictionary::Dictionary;
-use crate::lst::mixed::LstMixed;
-use crate::table::Table;
+use super::backlinks::tree_for;
+use super::get::{column_kind, LinkKey};
 use super::*;
+use crate::abi::array::{stack_array, ArrayPtr};
 use crate::cluster::leaf::Leaf;
-pub(crate) use crate::collection_parent::generate_key as collection_parent_generate_key;
+use crate::collection::base::CollectionType;
+use crate::collection_parent::generate_key;
+use crate::dictionary::Dictionary;
+use crate::index_string::handle::Index;
+use crate::lst::mixed::LstMixed;
+use crate::table::columns::remove_recursive;
+use crate::table::objects::{create_linked_object, create_object};
+use crate::throw::make_and_drop;
+use crate::to_string::string_printable;
 
-/// A value for one of the leaf kinds.
-#[derive(Clone, Copy)]
-pub(crate) enum Val {
-    Int(i64),
-    Bool(bool),
-    Float(u32),
-    Double(u64),
-    Str(StringData),
-    Bin(*const u8, usize),
-    Ts(Timestamp),
-    Dec(Decimal128),
-    Oid(R2),
-    Uuid(R2),
-    Key(i64),
-    Link(ObjLink),
+/// The largest string and binary that can be stored.
+const MAX_STRING_LEN: usize = 0xFF_FFEF;
+const MAX_BINARY_LEN: usize = 0xFF_FFF0;
+
+/// The name that messages have for a type of column.
+fn column_type_name(column_type: u64) -> &'static [u8] {
+    match column_type {
+        CT_INT => b"col_type_Int",
+        CT_BOOL => b"col_type_Bool",
+        CT_FLOAT => b"col_type_Float",
+        CT_DOUBLE => b"col_type_Double",
+        CT_STRING => b"col_type_String",
+        CT_BINARY => b"col_type_Binary",
+        CT_TIMESTAMP => b"col_type_Timestamp",
+        CT_DECIMAL => b"col_type_Decimal",
+        CT_OBJECTID => b"col_type_ObjectId",
+        CT_UUID => b"col_type_UUID",
+        _ => unreachable!("not a type of `set_field`"),
+    }
 }
 
-impl Val {
-    /// `Mixed(value)` as `repl->set` / `index->set` receive it.
-    pub(crate) unsafe fn to_mixed(&self) -> Mixed {
-        match *self {
-            Val::Int(v) => mixed_int(v),
-            Val::Bool(b) => Mixed { m_type: MT_BOOL, _pad: 0, w: [b as u64, 0] },
-            Val::Float(b) => {
-                if is_null_float_bits(b) {
-                    mixed_null()
-                } else {
-                    Mixed { m_type: MT_FLOAT, _pad: 0, w: [b as u64, 0] }
+impl Obj {
+    /// Runs `change` with the leaf of a column and the row of the object in it. Then the accessor and
+    /// the parents get the ref of the cluster, which is another one if it was in the file.
+    ///
+    /// # Safety
+    /// The table must have a column with this index, and `kind` must be a class that can read and
+    /// write the leaves of the column. `change` must leave the size of the leaf as it is.
+    pub(super) unsafe fn change_leaf<R>(
+        &self,
+        kind: Kind,
+        idx: u32,
+        change: impl FnOnce(Leaf, usize) -> R,
+    ) -> R {
+        self.refresh(); // Throws
+        let table = self.table(); // Throws
+        // SAFETY: the allocator of the table lives as long as the table.
+        let mut fallback = unsafe { stack_array(table.allocator()) };
+        let mut buf = LeafBuf::new();
+        // SAFETY: same contract. The arrays stay in place. The memory is that of the cluster of the
+        // object, which has a slot for the column.
+        unsafe {
+            let fields = ArrayPtr(self.tree().fields_accessor(fallback.ptr(), self.mem.get()));
+            let leaf = buf.construct(kind, table.allocator());
+            leaf.set_parent(fields.0.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
+            leaf.set_spec(table.clusters.as_ptr(), idx);
+            leaf.init_from_parent();
+            let result = change(leaf, self.row.get()); // Throws
+            self.sync(fields); // Throws
+            result
+        }
+    }
+
+    /// `sync(arr)`: stores the ref that the cluster has now.
+    ///
+    /// # Safety
+    /// `fields` must be the array of the cluster of this object.
+    unsafe fn sync(&self, fields: ArrayPtr) {
+        // SAFETY: same contract.
+        unsafe {
+            let r#ref = fields.r#ref();
+            if fields.0.add(L::Array_m_missing_parent_update).cast::<bool>().read() {
+                self.tree().update_ref_in_parent(self.key, r#ref); // Throws
+            }
+            if self.mem.get().r#ref != r#ref {
+                self.mem.set(fields.get_mem());
+                self.storage_version.set(self.unchecked_table().storage_version());
+            }
+        }
+    }
+
+    /// `m_table->get_search_index(col_key)`. Throws if the table does not have the column.
+    fn search_index(&self, col: i64) -> Option<Index<'_>> {
+        let table = self.table(); // Throws
+        table.check_column(col); // Throws
+        table.index(col_idx(col) as usize)
+    }
+
+    /// `index->set(m_key, value)`, unless the object is a tombstone.
+    fn set_in_index(&self, col: i64, value: &Mixed) {
+        if let Some(index) = self.search_index(col).filter(|_| !key_unresolved(self.key)) {
+            index.set(self.key, value); // Throws
+        }
+    }
+
+    /// `repl->set(table, col_key, m_key, value, instr)`
+    pub(super) fn replicate_set(&self, col: i64, value: Mixed, is_default: bool) {
+        let table = self.table(); // Throws
+        if let Some(repl) = table.repl() {
+            // SAFETY: the data of a value is readable.
+            unsafe { repl.set_or_default(table, col, self.key, value, is_default) } // Throws
+        }
+    }
+
+    /// Updates the accessor, and throws if the table does not have the column.
+    fn check_can_set(&self, col: i64) {
+        self.checked_refresh(); // Throws
+        self.table().check_column(col); // Throws
+    }
+
+    /// Stores a value in a column that is not a collection. The value must be null or of the type of
+    /// the column, which must not be one of links or of values of any type.
+    fn write_field(&self, col: i64, kind: Kind, value: Mixed, is_default: bool) {
+        assert!(!col_has(col, ATTR_COLLECTION));
+        self.set_in_index(col, &value); // Throws
+        self.table().bump_content_version();
+        // SAFETY: the table has the column, whose key says the class. The value is of its type.
+        unsafe { self.change_leaf(kind, col_idx(col), |leaf, row| leaf.set_value(row, &value)) }; // Throws
+        self.replicate_set(col, value, is_default); // Throws
+    }
+
+    /// `set<T>(ColKey, T, bool)` for a type of column without links. The value must be null or of the
+    /// type. Throws if the column is not of the type, or cannot be null.
+    pub(super) fn set_field(&self, col: i64, column_type: u64, value: Mixed, is_default: bool) {
+        assert!(value.is_null() || value.data_type() == column_type as i32);
+        self.check_can_set(col); // Throws
+        if col_type(col) != column_type {
+            let name = pb(column_type_name(column_type));
+            throw_invalid_argument_fmt(code::TypeMismatch, c"Property not a %1", &[name]);
+        }
+        if value.is_null() && !col_has(col, ATTR_NULLABLE) {
+            self.throw_not_nullable(col);
+        }
+        let len = value.w[1] as usize;
+        if value.is_type(data_type::STRING) && len > MAX_STRING_LEN {
+            throw_logic_error(code::LimitExceeded, b"String too big");
+        }
+        if value.is_type(data_type::BINARY) && len > MAX_BINARY_LEN {
+            throw_logic_error(code::LimitExceeded, b"Binary too big");
+        }
+        let kind = column_kind(col).expect("this type has a class");
+        self.write_field(col, kind, value, is_default); // Throws
+    }
+
+    /// `set<Mixed>(ColKey, Mixed, bool)`
+    pub(crate) fn set_mixed(&self, col: i64, value: Mixed, is_default: bool) {
+        self.check_can_set(col); // Throws
+        if col_type(col) != CT_MIXED {
+            throw_invalid_argument(code::TypeMismatch, b"Property not a Mixed");
+        }
+        if value.is_null() && !col_has(col, ATTR_NULLABLE) {
+            self.throw_not_nullable(col);
+        }
+        if value.is_type(data_type::LINK) {
+            throw_invalid_argument(code::TypeMismatch, b"Link must be fully qualified");
+        }
+        assert!(!col_has(col, ATTR_COLLECTION));
+        let table = self.table(); // Throws
+        let mut state = CascadeState::new(MODE_STRONG);
+        let mut recurse = false;
+        // SAFETY: the accessor is up to date, and the table has the column.
+        let old: Mixed = unsafe { self.current_field(col_idx(col)) }; // Throws
+        // SAFETY: the data of both values is readable.
+        let is_same = || unsafe { crate::mixed::compare(&value, &old) == 0 };
+        if value.m_type != old.m_type || !is_same() {
+            recurse = match old.data_type() {
+                data_type::TYPED_LINK => self.remove_backlink(col, old.link(), &mut state), // Throws
+                data_type::DICTIONARY => {
+                    Dictionary::with_owner(self, col, |dictionary| dictionary.remove_backlinks(&mut state)) // Throws
                 }
-            }
-            Val::Double(b) => {
-                if is_null_double_bits(b) {
-                    mixed_null()
-                } else {
-                    Mixed { m_type: MT_DOUBLE, _pad: 0, w: [b, 0] }
+                data_type::LIST => LstMixed::with_owner(self, col, |list| list.remove_backlinks(&mut state)), // Throws
+                _ => false,
+            };
+            if value.is_type(data_type::TYPED_LINK) {
+                if table.is_asymmetric() {
+                    throw_illegal_operation(b"Links not allowed in asymmetric tables");
                 }
+                table.parent_group().expect("the table is in a group").validate(value.link()); // Throws
+                self.set_backlink(col, value.link()); // Throws
             }
-            Val::Str(s) => mixed_string(s),
-            Val::Bin(d, n) => {
-                if d.is_null() {
-                    mixed_null()
-                } else {
-                    Mixed { m_type: MT_BINARY, _pad: 0, w: [d as u64, n as u64] }
-                }
+            let indexed = if value.is_unresolved_link() { Mixed::NULL } else { value };
+            self.set_in_index(col, &indexed); // Throws
+            table.bump_content_version();
+            // SAFETY: the table has the column.
+            unsafe {
+                self.change_leaf(Kind::Mixed, col_idx(col), |leaf, row| {
+                    leaf.set_mixed(row, value); // Throws
+                    if value.is_type(data_type::DICTIONARY) || value.is_type(data_type::LIST) {
+                        // The nested collection has a key, so that others can see if it is replaced.
+                        leaf.set_key(row, generate_key(0x10)); // Throws
+                    }
+                }) // Throws
+            };
+        }
+        self.replicate_set(col, value, is_default); // Throws
+        if recurse {
+            remove_recursive(table, &mut state); // Throws
+        }
+    }
+
+    /// `set_any(ColKey, Mixed, bool)`. The value must be null or of the type of the column.
+    pub(crate) fn set_value(&self, col: i64, value: Mixed, is_default: bool) {
+        if value.is_null() {
+            return self.set_null(col, is_default); // Throws
+        }
+        match col_type(col) {
+            CT_MIXED => self.set_mixed(col, value, is_default), // Throws
+            CT_LINK => self.set_link_key(col, value.int_val(), is_default), // Throws
+            CT_TYPEDLINK => self.set_typed_link(col, value.link(), is_default), // Throws
+            column_type if column_kind(col).is_some() => {
+                // As in C++, a value of another type is read as one of this type. But then it has no
+                // data that it points to.
+                let has_data = |data_type| matches!(data_type, data_type::STRING | data_type::BINARY);
+                assert!(has_data(value.data_type()) || !has_data(column_type as i32));
+                let value = Mixed::new(column_type as i32, value.w);
+                self.set_field(col, column_type, value, is_default) // Throws
             }
-            Val::Ts(t) => mixed_timestamp(t),
-            Val::Dec(d) => mixed_decimal(d),
-            Val::Oid(r) => Mixed { m_type: MT_OBJECTID, _pad: 0, w: [r.lo, r.hi & 0xffff_ffff] },
-            Val::Uuid(r) => Mixed { m_type: MT_UUID, _pad: 0, w: [r.lo, r.hi] },
-            Val::Key(k) => mixed_key(k),
-            Val::Link(l) => mixed_link(l),
-        }
-    }
-    /// `value_is_null(value)`
-    unsafe fn is_null(&self) -> bool {
-        match *self {
-            Val::Float(b) => is_null_float_bits(b),
-            Val::Double(b) => is_null_double_bits(b),
-            Val::Str(s) => s.data.is_null(),
-            Val::Bin(d, _) => d.is_null(),
-            Val::Ts(t) => t.is_null,
-            Val::Dec(d) => {
-                let dd: Decimal128 = core::mem::transmute(d);
-                dd.is_null()
-            }
-            Val::Key(k) => k == NULL_KEY,
-            _ => false,
-        }
-    }
-}
-
-/// `values.set(ndx, value)` for the leaf the column's type selects.
-pub(crate) unsafe fn leaf_set(leaf: Leaf, ndx: usize, v: &Val) {
-    match (leaf.kind(), *v) {
-        (Kind::Int, Val::Int(x)) => leaf.array().set(ndx, x),
-        (Kind::Ref, Val::Int(x)) => leaf.array().set(ndx, x),
-        (Kind::IntNull, Val::Int(x)) => leaf.nullable_ints().set(ndx, Some(x)),
-        (Kind::BoolNull, Val::Bool(b)) => leaf.array().set(ndx, b as i64),
-        (Kind::Float, Val::Float(b)) => leaf.floats().set(ndx, f32::from_bits(b)),
-        (Kind::Double, Val::Double(b)) => leaf.doubles().set(ndx, f64::from_bits(b)),
-        (Kind::String, Val::Str(s)) => crate::array_string::set(leaf.as_ptr(), ndx, s),
-        (Kind::Binary, Val::Bin(d, n)) => crate::array_binary::set(leaf.as_ptr(), ndx, BinaryData { data: d, size: n }),
-        (Kind::Timestamp, Val::Ts(t)) => crate::array_timestamp::set(leaf.as_ptr(), ndx, t),
-        (Kind::Decimal, Val::Dec(d)) => crate::array_decimal128::set(leaf.as_ptr(), ndx, d),
-        (Kind::ObjectIdNull, Val::Oid(r)) => crate::array_fixed_bytes::object_id::set(leaf.as_ptr(), ndx, (&raw const r).cast()),
-        (Kind::UuidNull, Val::Uuid(r)) => crate::array_fixed_bytes::uuid::set(leaf.as_ptr(), ndx, (&raw const r).cast()),
-        (Kind::Key, Val::Key(k)) => leaf.array().set(ndx, k.wrapping_add(1)),
-        (Kind::TypedLink, Val::Link(l)) => {
-            let n = ndx << 1;
-            let tk = ((l.table as i64) + 1) & 0x7fff_ffff;
-            leaf.array().set(n, tk);
-            leaf.array().set(n + 1, l.key.wrapping_add(1));
-        }
-        _ => unreachable_code(0),
-    }
-}
-
-/// `values.set_null(ndx)`
-pub(crate) unsafe fn leaf_set_null(leaf: Leaf, ndx: usize) {
-    match leaf.kind() {
-        Kind::IntNull => leaf.nullable_ints().set(ndx, None),
-        Kind::BoolNull => leaf.array().set(ndx, 3),
-        Kind::Float => leaf.floats().set_nullable(ndx, None),
-        Kind::Double => leaf.doubles().set_nullable(ndx, None),
-        Kind::String => crate::array_string::set(leaf.as_ptr(), ndx, StringData::NULL),
-        Kind::Binary => crate::array_binary::set(leaf.as_ptr(), ndx, BinaryData::NULL),
-        Kind::Timestamp => leaf.timestamps().0.set(ndx, None),
-        Kind::Decimal => {
-            crate::array_decimal128::set(leaf.as_ptr(), ndx, Decimal128::null());
-        }
-        Kind::ObjectIdNull => crate::array_fixed_bytes::object_id::null_set_null(leaf.as_ptr(), ndx),
-        Kind::UuidNull => crate::array_fixed_bytes::uuid::null_set_null(leaf.as_ptr(), ndx),
-        _ => unreachable_code(0),
-    }
-}
-
-/// The leaf kind `ColumnTypeTraits<T>::cluster_leaf_type` names for a value.
-fn val_kind(v: &Val, nullable: bool) -> Kind {
-    match v {
-        Val::Int(_) => {
-            if nullable {
-                Kind::IntNull
-            } else {
-                Kind::Int
-            }
-        }
-        Val::Bool(_) => Kind::BoolNull,
-        Val::Float(_) => Kind::Float,
-        Val::Double(_) => Kind::Double,
-        Val::Str(_) => Kind::String,
-        Val::Bin(..) => Kind::Binary,
-        Val::Ts(_) => Kind::Timestamp,
-        Val::Dec(_) => Kind::Decimal,
-        Val::Oid(_) => Kind::ObjectIdNull,
-        Val::Uuid(_) => Kind::UuidNull,
-        Val::Key(_) => Kind::Key,
-        Val::Link(_) => Kind::TypedLink,
-    }
-}
-
-/// Open the field accessor, write `v` into column `col`'s leaf at the
-/// object's row (string leaves get the spec, via the checked `m_table->`),
-/// and `sync`. `alloc` is the caller's `get_alloc()`, already bumped.
-pub(crate) unsafe fn write_leaf(o: *mut Obj, alloc: *mut u8, col: i64, kind: Kind, v: Option<&Val>) {
-    let mut f = Fields::new(alloc);
-    let fields = f.get(o);
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(kind, alloc);
-    leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), col_idx(col) as usize + 1);
-    if kind == Kind::String {
-        // set_spec<ArrayString>: m_table->colkey2spec_ndx(col_key), get_spec()
-        let spec_ndx = leaf_ndx2spec_ndx(tarrow(o), col_idx(col));
-        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(o));
-        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
-    }
-    leaf.init_from_parent();
-    match v {
-        Some(v) => leaf_set(leaf, (*o).row.get(), v),
-        None => leaf_set_null(leaf, (*o).row.get()),
-    }
-    sync(o, fields);
-}
-
-/// `ColumnTypeTraits<T>::column_id` and its printed name.
-fn val_column(v: &Val) -> (u64, &'static [u8]) {
-    match v {
-        Val::Int(_) => (CT_INT, b"col_type_Int"),
-        Val::Bool(_) => (CT_BOOL, b"col_type_Bool"),
-        Val::Float(_) => (CT_FLOAT, b"col_type_Float"),
-        Val::Double(_) => (CT_DOUBLE, b"col_type_Double"),
-        Val::Str(_) => (CT_STRING, b"col_type_String"),
-        Val::Bin(..) => (CT_BINARY, b"col_type_Binary"),
-        Val::Ts(_) => (CT_TIMESTAMP, b"col_type_Timestamp"),
-        Val::Dec(_) => (CT_DECIMAL, b"col_type_Decimal"),
-        Val::Oid(_) => (CT_OBJECTID, b"col_type_ObjectId"),
-        Val::Uuid(_) => (CT_UUID, b"col_type_UUID"),
-        Val::Key(_) => (CT_LINK, b"col_type_Link"),
-        Val::Link(_) => (CT_TYPEDLINK, b"col_type_TypedLink"),
-    }
-}
-
-/// `template <class T> Obj& Obj::set(ColKey, T value, bool is_default)`
-/// (the generic template and the `int64_t` specialization).
-unsafe fn set_generic(o: *mut Obj, col: i64, v: Val, is_default: bool) -> *mut Obj {
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    let (ct, name) = val_column(&v);
-    if col_type(col) != ct {
-        throw_invalid_argument_fmt(crate::error_codes::code::TypeMismatch, c"Property not a %1", &[pb(name)]);
-    }
-    let is_int = matches!(v, Val::Int(_));
-    if !is_int {
-        if v.is_null() && !col_has(col, ATTR_NULLABLE) {
-            throw_not_nullable(o, col);
-        }
-        // check_range
-        match v {
-            Val::Str(s) if s.size > 0xFF_FFEF => {
-                throw_logic_error(crate::error_codes::code::LimitExceeded, b"String too big")
-            }
-            Val::Bin(_, n) if n > 0xFF_FFF0 => throw_logic_error(crate::error_codes::code::LimitExceeded, b"Binary too big"),
             _ => {}
         }
     }
-    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-    if !index.is_null() && !key_unresolved((*o).key) {
-        let m = v.to_mixed();
-        index_set(index, (*o).key, &m);
-    }
-    let alloc = get_alloc(o);
-    bump_content_version(alloc);
-    let kind = val_kind(&v, col_has(col, ATTR_NULLABLE));
-    write_leaf(o, alloc, col, kind, Some(&v));
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, v.to_mixed(), is_default);
-    }
-    o
-}
 
-#[export_name = "_ZN5realm3Obj3setIlEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_int64(this: *mut Obj, col: i64, v: i64, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Int(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setIbEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_bool(this: *mut Obj, col: i64, v: u32, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let v: bool = v as u8 != 0;
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Bool(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setIfEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_float(this: *mut Obj, col: i64, v: f32, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Float(v.to_bits()), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setIdEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_double(this: *mut Obj, col: i64, v: f64, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Double(v.to_bits()), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_10StringDataEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_string(this: *mut Obj, col: i64, v: StringData, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Str(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_10BinaryDataEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_binary(this: *mut Obj, col: i64, data: *const u8, size: usize, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Bin(data, size), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_9TimestampEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_timestamp(this: *mut Obj, col: i64, v: Timestamp, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Ts(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_10Decimal128EEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_decimal(this: *mut Obj, col: i64, v: Decimal128, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Dec(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_8ObjectIdEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_object_id(this: *mut Obj, col: i64, v: R2, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Oid(v), is_default)
-}
-#[export_name = "_ZN5realm3Obj3setINS_4UUIDEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_uuid(this: *mut Obj, col: i64, v: R2, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    set_generic(this, col, Val::Uuid(v), is_default)
-}
-
-/// `template <> Obj& Obj::set<Mixed>(ColKey, Mixed, bool)`
-#[export_name = "_ZN5realm3Obj3setINS_5MixedEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_mixed(this: *mut Obj, col: i64, value: Mixed, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    let o = this;
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    let idx = col_idx(col);
-    let mut recurse = false;
-    let mut state = CascadeState::new(MODE_STRONG);
-    if col_type(col) != CT_MIXED {
-        throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a Mixed");
-    }
-    // value_is_null(Mixed): is_null()
-    if value.m_type == MT_NULL && !col_has(col, ATTR_NULLABLE) {
-        throw_not_nullable(o, col);
-    }
-    if m_is(&value, MT_LINK) {
-        throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Link must be fully qualified");
-    }
-    let old = unfiltered_mixed(o, idx);
-    if value.m_type != old.m_type || crate::mixed::compare(&value, &old) != 0 {
-        if m_is(&old, MT_TYPEDLINK) {
-            recurse = backlinks::remove_backlink(o, col, m_link(&old), state.ptr());
-        } else if m_is(&old, MT_DICTIONARY) {
-            recurse = Dictionary::with_owner(&*o, col, |dictionary| dictionary.remove_backlinks(&mut state));
-        } else if m_is(&old, MT_LIST) {
-            recurse = LstMixed::with_owner(&*o, col, |list| list.remove_backlinks(&mut state));
-        }
-        if m_is(&value, MT_TYPEDLINK) {
-            if table_is_asymmetric(tarrow(o)) {
-                throw_illegal_operation(b"Links not allowed in asymmetric tables");
+    /// `add_int(ColKey, int64_t)`. Throws if there is no integer.
+    pub(crate) fn add_int(&self, col: i64, value: i64) {
+        self.check_can_set(col); // Throws
+        let table = self.table(); // Throws
+        table.bump_content_version();
+        let index = self.search_index(col); // Throws
+        // The value after the addition.
+        let add = |old: i64| {
+            let new = old.wrapping_add(value);
+            if let Some(index) = index {
+                index.set(self.key, &Mixed::from_int(new)); // Throws
             }
-            let new_link = m_link(&value);
-            group_validate(table_get_parent_group(Table::from_ptr(tarrow(o))), new_link);
-            backlinks::set_backlink(o, col, new_link);
-        }
-        let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-        if !index.is_null() && !key_unresolved((*o).key) {
-            let m = if value.is_unresolved_link() { mixed_null() } else { value };
-            index_set(index, (*o).key, &m);
-        }
-        let alloc = get_alloc(o);
-        bump_content_version(alloc);
-        let mut f = Fields::new(alloc);
-        let fields = f.get(o);
-        let mut buf = LeafBuf::new();
-        let leaf = buf.construct(Kind::Mixed, alloc);
-        leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-        leaf.init_from_parent();
-        crate::array_mixed::set(leaf.as_ptr(), (*o).row.get(), value);
-        if m_is(&value, MT_DICTIONARY) || m_is(&value, MT_LIST) {
-            let k = collection_parent_generate_key(0x10);
-            crate::array_mixed::set_key(leaf.as_ptr(), (*o).row.get(), k);
-        }
-        sync(o, fields);
-    }
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, value, is_default);
-    }
-    if recurse {
-        table_remove_recursive(Table::from_ptr(tp(o)), &mut state);
-    }
-    o
-}
-
-/// `Obj& Obj::set_any(ColKey, Mixed, bool)`
-#[export_name = "_ZN5realm3Obj7set_anyENS_6ColKeyENS_5MixedEb"]
-pub unsafe extern "C-unwind" fn set_any(this: *mut Obj, col: i64, value: Mixed, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    if value.m_type == MT_NULL {
-        set_null(this, col, (is_default) as u32);
-        return this;
-    }
-    let w = value.w;
-    match col_type(col) {
-        CT_INT => {
-            set_int64(this, col, w[0] as i64, (is_default) as u32);
-        }
-        CT_BOOL => {
-            set_bool(this, col, (w[0] as u8 != 0) as u32, (is_default) as u32);
-        }
-        CT_FLOAT => {
-            set_float(this, col, f32::from_bits(w[0] as u32), (is_default) as u32);
-        }
-        CT_DOUBLE => {
-            set_double(this, col, f64::from_bits(w[0]), (is_default) as u32);
-        }
-        CT_STRING => {
-            set_string(this, col, StringData { data: w[0] as *const u8, size: w[1] as usize }, (is_default) as u32);
-        }
-        CT_BINARY => {
-            set_binary(this, col, w[0] as *const u8, w[1] as usize, (is_default) as u32);
-        }
-        CT_MIXED => {
-            set_mixed(this, col, value, (is_default) as u32);
-        }
-        CT_TIMESTAMP => {
-            set_timestamp(this, col, core::ptr::read(w.as_ptr().cast::<Timestamp>()), (is_default) as u32);
-        }
-        CT_OBJECTID => {
-            set_object_id(this, col, R2 { lo: w[0], hi: w[1] & 0xffff_ffff }, (is_default) as u32);
-        }
-        CT_DECIMAL => {
-            set_decimal(this, col, Decimal128 { w: [w[0], w[1]] }, (is_default) as u32);
-        }
-        CT_UUID => {
-            set_uuid(this, col, R2 { lo: w[0], hi: w[1] }, (is_default) as u32);
-        }
-        CT_LINK => {
-            set_key(this, col, w[0] as i64, (is_default) as u32);
-        }
-        CT_TYPEDLINK => {
-            set_obj_link(this, col, ObjLink::from_payload(w), (is_default) as u32);
-        }
-        _ => {}
-    }
-    this
-}
-
-/// `Obj& Obj::add_int(ColKey, int64_t)`
-#[export_name = "_ZN5realm3Obj7add_intENS_6ColKeyEl"]
-pub unsafe extern "C-unwind" fn add_int(this: *mut Obj, col: i64, value: i64) -> *mut Obj {
-    let o = this;
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    let idx = col_idx(col);
-    let alloc = get_alloc(o);
-    bump_content_version(alloc);
-    let mut f = Fields::new(alloc);
-    let fields = f.get(o);
-    let row = (*o).row.get();
-    let mut buf = LeafBuf::new();
-    if col_type(col) == CT_MIXED {
-        let leaf = buf.construct(Kind::Mixed, alloc);
-        leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-        leaf.init_from_parent();
-        let mut old = mixed_null();
-        crate::array_mixed::get(&mut old, leaf.as_ptr(), row);
-        if m_is(&old, MT_INT) {
-            let new_val = mixed_int((old.w[0] as i64).wrapping_add(value));
-            let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-            if !index.is_null() {
-                index_set(index, (*o).key, &new_val);
-            }
-            crate::array_mixed::set(leaf.as_ptr(), row, new_val);
-        } else {
-            throw_illegal_operation(b"Value not an int");
-        }
-    } else {
-        if col_type(col) != CT_INT {
-            throw_illegal_operation(b"Property not an int");
-        }
-        if col_has(col, ATTR_NULLABLE) {
-            let leaf = buf.construct(Kind::IntNull, alloc);
-            leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-            leaf.init_from_parent();
-            match leaf.nullable_ints().get(row) {
-                Some(old) => {
-                    let new_val = old.wrapping_add(value);
-                    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-                    if !index.is_null() {
-                        index_set(index, (*o).key, &mixed_int(new_val));
+            new
+        };
+        let is_nullable = col_has(col, ATTR_NULLABLE);
+        assert!(!col_has(col, ATTR_COLLECTION));
+        // SAFETY: the table has the column, whose key says the class.
+        unsafe {
+            match col_type(col) {
+                CT_MIXED => self.change_leaf(Kind::Mixed, col_idx(col), |leaf, row| {
+                    let old = leaf.get_mixed(row);
+                    if !old.is_type(data_type::INT) {
+                        throw_illegal_operation(b"Value not an int");
                     }
-                    leaf_set(leaf, row, &Val::Int(new_val));
-                }
-                None => throw_illegal_operation(b"No prior value"),
+                    leaf.set_mixed(row, Mixed::from_int(add(old.int_val()))); // Throws
+                }),
+                CT_INT if is_nullable => self.change_leaf(Kind::IntNull, col_idx(col), |leaf, row| {
+                    let old = leaf.nullable_ints().get(row);
+                    let old = old.unwrap_or_else(|| throw_illegal_operation(b"No prior value"));
+                    leaf.nullable_ints().set(row, Some(add(old))); // Throws
+                }),
+                CT_INT => self.change_leaf(Kind::Int, col_idx(col), |leaf, row| {
+                    let old = leaf.array().get(row);
+                    leaf.array().set(row, add(old)); // Throws
+                }),
+                _ => throw_illegal_operation(b"Property not an int"),
+            } // Throws
+        }
+        if let Some(repl) = table.repl() {
+            repl.add_int(table, col, self.key, value); // Throws
+        }
+    }
+
+    /// Stores the key of a link, or [`NULL_KEY`]. The backlinks do not change.
+    pub(super) fn write_link_key(&self, col: i64, key: i64) {
+        assert!(col_type(col) == CT_LINK && !col_has(col, ATTR_COLLECTION));
+        self.refresh(); // Throws
+        self.table().bump_content_version();
+        // SAFETY: the table has the column. The leaf has the key plus one, so that 0 is null.
+        unsafe {
+            self.change_leaf(Kind::Key, col_idx(col), |leaf, row| leaf.array().set(row, key.wrapping_add(1))) // Throws
+        }
+    }
+
+    /// `set<ObjKey>(ColKey, ObjKey, bool)`: a link, or none for [`NULL_KEY`].
+    pub(crate) fn set_link_key(&self, col: i64, target_key: i64, is_default: bool) {
+        self.check_can_set(col); // Throws
+        if col_type(col) != CT_LINK {
+            throw_invalid_argument(code::TypeMismatch, b"Property not a link");
+        }
+        let target = self.target_table(col); // Throws
+        // SAFETY: the table is one of the group.
+        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let target_table_key = target.key();
+        if target_key != NULL_KEY {
+            if !tree_for(target, target_key).is_some_and(|tree| tree.contains(target_key)) {
+                // C++ makes this exception, but does not throw it.
+                make_and_drop(Class::InvalidArgument, code::KeyNotFound, b"Invalid object key"); // Throws
             }
+            if target.is_embedded() {
+                let name = string_printable(self.table().column_name(col));
+                throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[name]);
+            }
+        }
+        // SAFETY: the accessor is up to date, and the table has the column.
+        let LinkKey(old_key) = unsafe { self.current_field(col_idx(col)) }; // Throws
+        let mut state = CascadeState::new(MODE_STRONG);
+        let mut recurse = false;
+        if target_key != old_key {
+            let [old, new] = [old_key, target_key].map(|key| ObjLink::new(key, target_table_key));
+            recurse = self.replace_backlink(col, old, new, &mut state); // Throws
+            self.write_link_key(col, target_key); // Throws
+        }
+        self.replicate_set(col, mixed_key(target_key), is_default); // Throws
+        if recurse {
+            remove_recursive(target, &mut state); // Throws
+        }
+    }
+
+    /// `set<ObjLink>(ColKey, ObjLink, bool)`
+    pub(super) fn set_typed_link(&self, col: i64, target: ObjLink, is_default: bool) {
+        self.check_can_set(col); // Throws
+        if col_type(col) != CT_TYPEDLINK {
+            throw_invalid_argument(code::TypeMismatch, b"Property not a typed link");
+        }
+        assert!(!col_has(col, ATTR_COLLECTION));
+        let table = self.table(); // Throws
+        table.parent_group().expect("the table is in a group").validate(target); // Throws
+        // SAFETY: the table has the column.
+        let old: ObjLink = unsafe { self.field(col_idx(col)) }; // Throws
+        let mut state = CascadeState::new(if key_unresolved(old.key) { MODE_ALL } else { MODE_STRONG });
+        let mut recurse = false;
+        if target != old {
+            recurse = self.replace_backlink(col, old, target, &mut state); // Throws
+            self.refresh(); // Throws
+            table.bump_content_version();
+            // SAFETY: the table has the column.
+            unsafe {
+                self.change_leaf(Kind::TypedLink, col_idx(col), |leaf, row| {
+                    leaf.array().set(2 * row, (i64::from(target.table) + 1) & 0x7fff_ffff); // Throws
+                    leaf.array().set(2 * row + 1, target.key.wrapping_add(1)); // Throws
+                }) // Throws
+            }
+        }
+        self.replicate_set(col, target.into(), is_default); // Throws
+        if recurse {
+            remove_recursive(table, &mut state); // Throws
+        }
+    }
+
+    /// `create_and_set_linked_object(ColKey, bool)`
+    pub(crate) fn create_and_set_linked(&self, col: i64, is_default: bool) -> Obj {
+        self.check_can_set(col); // Throws
+        if col_type(col) != CT_LINK {
+            throw_invalid_argument(code::TypeMismatch, b"Property not a link type");
+        }
+        let target = self.target_table(col); // Throws
+        // SAFETY: the table is one of the group.
+        let target = unsafe { Table::from_ref(&target) }; // Throws
+        let created = if target.is_embedded() {
+            create_linked_object(target) // Throws
         } else {
-            let leaf = buf.construct(Kind::Int, alloc);
-            leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-            leaf.init_from_parent();
-            let old = leaf.array().get(row);
-            let new_val = old.wrapping_add(value);
-            let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-            if !index.is_null() {
-                index_set(index, (*o).key, &mixed_int(new_val));
+            create_object(target, NULL_KEY, &StdVec::EMPTY) // Throws
+        };
+        let old_key = self.link_key(col); // Throws
+        if old_key != NULL_KEY && target.is_embedded() {
+            self.replicate_set(col, Mixed::NULL, is_default); // Throws
+        }
+        let mut state = CascadeState::new(MODE_STRONG);
+        let [old, new] = [old_key, created.key].map(|key| ObjLink::new(key, target.key()));
+        let recurse = self.replace_backlink(col, old, new, &mut state); // Throws
+        self.write_link_key(col, created.key); // Throws
+        self.replicate_set(col, mixed_key(created.key), is_default); // Throws
+        if recurse {
+            remove_recursive(target, &mut state); // Throws
+        }
+        created
+    }
+
+    /// `set_int(ColKey::Idx, int64_t)`: what the leaf has, without anything else that a setter does.
+    ///
+    /// # Safety
+    /// The table must have a column with this index that has integers, links, backlinks or
+    /// collections, and is not a nullable one of integers. The value must be good for it.
+    pub(super) unsafe fn set_int(&self, idx: u32, value: i64) {
+        self.checked_refresh(); // Throws
+        self.table().bump_content_version();
+        // SAFETY: same contract. All these leaves are arrays of integers.
+        unsafe { self.change_leaf(Kind::Int, idx, |leaf, row| leaf.array().set(row, value)) } // Throws
+    }
+
+    /// `set_ref(ColKey::Idx, ref_type, CollectionType)`: as [`set_int`](Self::set_int), for a collection as the
+    /// value.
+    ///
+    /// # Safety
+    /// The table must have a column with this index that has values of any type. `ref` must be 0 or that of
+    /// such a collection.
+    pub(super) unsafe fn set_ref(&self, idx: u32, r#ref: usize, collection_type: CollectionType) {
+        self.checked_refresh(); // Throws
+        self.table().bump_content_version();
+        // SAFETY: same contract.
+        unsafe {
+            self.change_leaf(Kind::Mixed, idx, |leaf, row| leaf.set_mixed(row, collection_type.mixed(r#ref))) // Throws
+        }
+    }
+
+    /// `do_set_null<T>(ColKey)`
+    pub(super) fn write_null(&self, col: i64, kind: Kind) {
+        assert!(col_has(col, ATTR_NULLABLE) && column_kind(col) == Some(kind));
+        self.table().check_column(col); // Throws
+        self.table().bump_content_version();
+        // SAFETY: the table has the column, and this is its class.
+        unsafe { self.change_leaf(kind, col_idx(col), |leaf, row| leaf.set_value(row, &Mixed::NULL)) } // Throws
+    }
+
+    /// `set_null(ColKey, bool)`
+    pub(super) fn set_null(&self, col: i64, is_default: bool) {
+        match col_type(col) {
+            CT_LINK => return self.set_link_key(col, NULL_KEY, is_default), // Throws
+            CT_MIXED => return self.set_mixed(col, Mixed::NULL, is_default), // Throws
+            _ => {}
+        }
+        if !col_has(col, ATTR_NULLABLE) {
+            self.throw_not_nullable(col);
+        }
+        self.checked_refresh(); // Throws
+        match column_kind(col) {
+            Some(kind) if kind != Kind::TypedLink => self.write_field(col, kind, Mixed::NULL, is_default), // Throws
+            _ => unreachable_code(2366),
+        }
+    }
+
+    /// `set_collection(ColKey, CollectionType)`: an empty list or dictionary as the value, if the
+    /// column is not one of such collections.
+    pub(crate) fn set_collection(&self, col: i64, collection_type: CollectionType) {
+        match collection_type {
+            CollectionType::Dictionary if col_has(col, ATTR_DICTIONARY) => {}
+            CollectionType::List if col_has(col, ATTR_LIST) => {}
+            CollectionType::Set => throw_illegal_operation(b"Set nested in Mixed is not supported"),
+            _ => self.set_mixed(col, collection_type.mixed(0), false), // Throws
+        }
+    }
+
+    /// `get_collection_ref(StableIndex, CollectionType)`. Throws if the index has no such collection.
+    ///
+    /// # Safety
+    /// The index must be from [`build_index`](Self::build_index), for an object of this table.
+    pub(super) unsafe fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+        // SAFETY: same contract.
+        unsafe {
+            if si_is_collection(index) {
+                return self.int_field(si_index(index)) as usize; // Throws
             }
-            leaf.array().set(row, new_val);
+            if !self.check_index(index) {
+                throw_stale_accessor(b"This collection is no more");
+            }
+            let value = self.mixed_field(si_index(index)); // Throws
+            if !value.is_type(collection_type.data_type()) {
+                collection_type.throw_not_this();
+            }
+            value.w[0] as usize
         }
     }
-    sync(o, fields);
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        // Replication::add_int(const Table*, ColKey, ObjKey, int64_t) (vslot 0x48)
-        let fnp: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, i64) =
-            core::mem::transmute(*(*(repl as *const *const usize)).add(0x48 / 8));
-        fnp(repl, tp(o), col, (*o).key, value);
-    }
-    o
-}
 
-/// The link write shared by `set<ObjKey>`, `set<ObjLink>` and
-/// `create_and_set_linked_object`.
-unsafe fn write_link(o: *mut Obj, col: i64, kind: Kind, v: Val) {
-    let alloc = get_alloc(o);
-    bump_content_version(alloc);
-    write_leaf(o, alloc, col, kind, Some(&v));
-}
-
-/// `template <> Obj& Obj::set<ObjKey>(ColKey, ObjKey, bool)`
-#[export_name = "_ZN5realm3Obj3setINS_6ObjKeyEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_key(this: *mut Obj, col: i64, target_key: i64, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    let o = this;
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    if col_type(col) != CT_LINK {
-        throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a link");
-    }
-    let target_table = get_target_table(o, col);
-    let tt = tref_arrow((&raw const target_table).cast());
-    let target_table_key = table_key(tt);
-    if target_key != NULL_KEY {
-        let ct = if key_unresolved(target_key) { table_tombstones(tref_arrow((&raw const target_table).cast())) } else { table_clusters(tref_arrow((&raw const target_table).cast())) };
-        // `if (!ct->is_valid(target_key)) InvalidArgument(...)`: a temporary,
-        // constructed and destroyed, never thrown.
-        if !cluster_tree_is_valid(ct, target_key) {
-            let mut tmp = [0u64; L::Exception_SIZE / 8];
-            let msg = b"Invalid object key";
-            let e = tmp.as_mut_ptr().cast::<u8>();
-            crate::exceptions::invalid_argument_c1(e, crate::error_codes::code::KeyNotFound, msg.len(), msg.as_ptr());
-            crate::exceptions::InvalidArgument::d1(e);
-        }
-        if table_is_embedded(tref_arrow((&raw const target_table).cast())) {
-            let name = table_column_name(tarrow(o), col);
-            throw_illegal_operation_fmt(c"Setting not allowed on embedded object: %1", &[string_printable(name)]);
+    /// `check_collection_ref(StableIndex, CollectionType)`: whether the index has such a collection.
+    ///
+    /// # Safety
+    /// As for [`collection_ref`](Self::collection_ref).
+    pub(super) unsafe fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
+        // SAFETY: same contract.
+        unsafe {
+            si_is_collection(index)
+                || self.check_index(index)
+                    && self.mixed_field(si_index(index)).is_type(collection_type.data_type())
         }
     }
-    let old_key = get_unfiltered_link(o, col);
-    let mut state = CascadeState::new(MODE_STRONG);
-    let mut recurse = false;
-    if target_key != old_key {
-        recurse = backlinks::replace_backlink(
-            o,
-            col,
-            ObjLink::new(old_key, target_table_key),
-            ObjLink::new(target_key, target_table_key),
-            state.ptr(),
-        );
-        _update_if_needed(o);
-        write_link(o, col, Kind::Key, Val::Key(target_key));
-    }
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
-    }
-    if recurse {
-        table_remove_recursive(Table::from_ptr(tref_arrow((&raw const target_table).cast())), &mut state);
-    }
-    o
-}
 
-/// A `Printable(StringData)`.
-pub(crate) unsafe fn string_printable(s: StringData) -> Printable {
-    let mut p = core::mem::zeroed::<Printable>();
-    printable_c1_string_data(&mut p, s);
-    p
-}
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util9PrintableC1ENS_10StringDataE"]
-    fn printable_c1_string_data(this: *mut Printable, s: StringData);
-}
-
-/// `template <> Obj& Obj::set<ObjLink>(ColKey, ObjLink, bool)`
-#[export_name = "_ZN5realm3Obj3setINS_7ObjLinkEEERS0_NS_6ColKeyET_b"]
-pub unsafe extern "C-unwind" fn set_obj_link(this: *mut Obj, col: i64, target_link: ObjLink, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    let o = this;
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    if col_type(col) != CT_TYPEDLINK {
-        throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a typed link");
-    }
-    group_validate(table_get_parent_group(Table::from_ptr(tarrow(o))), target_link);
-    let old_link = get_t_obj_link(o, col);
-    let mode = if key_unresolved(old_link.key) { MODE_ALL } else { MODE_STRONG };
-    let mut state = CascadeState::new(mode);
-    let mut recurse = false;
-    if target_link != old_link {
-        recurse = backlinks::replace_backlink(o, col, old_link, target_link, state.ptr());
-        _update_if_needed(o);
-        write_link(o, col, Kind::TypedLink, Val::Link(target_link));
-    }
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, mixed_link(target_link), is_default);
-    }
-    if recurse {
-        table_remove_recursive(Table::from_ptr(tp(o)), &mut state);
-    }
-    o
-}
-
-/// `Obj Obj::create_and_set_linked_object(ColKey, bool)`
-#[export_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn create_and_set_linked_object(ret: *mut Obj, this: *mut Obj, col: i64, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    let o = this;
-    checked_update_if_needed(o);
-    table_check_column(get_table_arrow(o), col);
-    if col_type(col) != CT_LINK {
-        throw_invalid_argument(crate::error_codes::code::TypeMismatch, b"Property not a link type");
-    }
-    let target_table = get_target_table(o, col);
-    let t = tref_arrow((&raw const target_table).cast());
-    let target_table_key = table_key(t);
-    let result = if table_is_embedded(t) {
-        table_create_linked_object(Table::from_ptr(t))
-    } else {
-        table_create_object(Table::from_ptr(t), NULL_KEY, &StdVec::EMPTY)
-    };
-    let target_key = result.key;
-    let old_key = get_t_key(o, col);
-    if old_key != NULL_KEY && table_is_embedded(t) {
-        let repl = get_replication(o);
-        if !repl.is_null() {
-            repl_set(repl, tp(o), col, (*o).key, mixed_null(), is_default);
+    /// `set_collection_ref(StableIndex, ref_type, CollectionType)`
+    ///
+    /// # Safety
+    /// As for [`collection_ref`](Self::collection_ref). `ref` must be 0 or that of such a collection.
+    pub(super) unsafe fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+        let idx = si_index(index);
+        // SAFETY: same contract.
+        unsafe {
+            if si_is_collection(index) {
+                return self.set_int(idx, r#ref as i64); // Throws
+            }
+            self.set_ref(idx, r#ref, collection_type) // Throws
         }
     }
-    let mut state = CascadeState::new(MODE_STRONG);
-    let recurse = backlinks::replace_backlink(
-        o,
-        col,
-        ObjLink::new(old_key, target_table_key),
-        ObjLink::new(target_key, target_table_key),
-        state.ptr(),
-    );
-    _update_if_needed(o);
-    write_link(o, col, Kind::Key, Val::Key(target_key));
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, mixed_key(target_key), is_default);
-    }
-    if recurse {
-        table_remove_recursive(Table::from_ptr(tref_arrow((&raw const target_table).cast())), &mut state);
-    }
-    *ret = result;
-    ret
-}
-
-/// `void Obj::set_int(ColKey::Idx, int64_t)`
-#[export_name = "_ZN5realm3Obj7set_intENS_6ColKey3IdxEl"]
-pub unsafe extern "C-unwind" fn set_int(this: *mut Obj, idx: u32, value: i64) {
-    checked_update_if_needed(this);
-    let alloc = get_alloc(this);
-    bump_content_version(alloc);
-    let mut f = Fields::new(alloc);
-    let fields = f.get(this);
-    let mut values = crate::abi::array::stack_array(alloc);
-    let a = values.ptr();
-    a.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-    a.init_from_parent();
-    a.set((*this).row.get(), value);
-    sync(this, fields);
-}
-
-/// `void Obj::set_ref(ColKey::Idx, ref_type, CollectionType)`
-#[export_name = "_ZN5realm3Obj7set_refENS_6ColKey3IdxEmNS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn set_ref(this: *mut Obj, idx: u32, r: usize, t: i32) {
-    checked_update_if_needed(this);
-    let alloc = get_alloc(this);
-    bump_content_version(alloc);
-    let mut f = Fields::new(alloc);
-    let fields = f.get(this);
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(Kind::Mixed, alloc);
-    leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-    leaf.init_from_parent();
-    crate::array_mixed::set(leaf.as_ptr(), (*this).row.get(), mixed_ref(r, t));
-    sync(this, fields);
-}
-
-/// `do_set_null<T>(ColKey)`
-unsafe fn do_set_null(o: *mut Obj, col: i64, kind: Kind) {
-    let idx = col_idx(col);
-    let spec_ndx = if kind == Kind::String { leaf_ndx2spec_ndx(tarrow(o), idx) } else { 0 };
-    let alloc = get_alloc(o);
-    bump_content_version(alloc);
-    let mut f = Fields::new(alloc);
-    let fields = f.get(o);
-    let mut buf = LeafBuf::new();
-    let leaf = buf.construct(kind, alloc);
-    leaf.set_parent(fields.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-    if kind == Kind::String {
-        *fld::<*mut u8>(leaf.as_ptr(), L::ArrayString_m_spec) = table_spec(tp(o));
-        *fld::<usize>(leaf.as_ptr(), L::ArrayString_m_col_ndx) = spec_ndx;
-    }
-    leaf.init_from_parent();
-    leaf_set_null(leaf, (*o).row.get());
-    sync(o, fields);
-}
-
-macro_rules! do_set_null_export {
-    ($name:ident, $sym:literal, $kind:expr) => {
-        #[export_name = $sym]
-        pub unsafe extern "C-unwind" fn $name(this: *mut Obj, col: i64) {
-            do_set_null(this, col, $kind)
-        }
-    };
-}
-do_set_null_export!(do_set_null_int, "_ZN5realm3Obj11do_set_nullINS_12ArrayIntNullEEEvNS_6ColKeyE", Kind::IntNull);
-do_set_null_export!(do_set_null_bool, "_ZN5realm3Obj11do_set_nullINS_13ArrayBoolNullEEEvNS_6ColKeyE", Kind::BoolNull);
-do_set_null_export!(do_set_null_timestamp, "_ZN5realm3Obj11do_set_nullINS_14ArrayTimestampEEEvNS_6ColKeyE", Kind::Timestamp);
-do_set_null_export!(do_set_null_double, "_ZN5realm3Obj11do_set_nullINS_14BasicArrayNullIdEEEEvNS_6ColKeyE", Kind::Double);
-do_set_null_export!(do_set_null_float, "_ZN5realm3Obj11do_set_nullINS_14BasicArrayNullIfEEEEvNS_6ColKeyE", Kind::Float);
-do_set_null_export!(do_set_null_decimal, "_ZN5realm3Obj11do_set_nullINS_15ArrayDecimal128EEEvNS_6ColKeyE", Kind::Decimal);
-
-/// `Obj& Obj::set_null(ColKey, bool)`
-#[export_name = "_ZN5realm3Obj8set_nullENS_6ColKeyEb"]
-pub unsafe extern "C-unwind" fn set_null(this: *mut Obj, col: i64, is_default: u32) -> *mut Obj {
-    // GCC leaves the upper bits of narrow argument registers undefined.
-    let is_default: bool = is_default as u8 != 0;
-    let o = this;
-    let t = col_type(col);
-    if t == CT_LINK {
-        return set_key(o, col, NULL_KEY, (is_default) as u32);
-    }
-    if t == CT_MIXED {
-        return set_mixed(o, col, mixed_null(), (is_default) as u32);
-    }
-    if !col_has(col, ATTR_NULLABLE) {
-        throw_not_nullable(o, col);
-    }
-    checked_update_if_needed(o);
-    let index = table_get_search_index(Table::from_ptr(tarrow(o)), col);
-    if !index.is_null() && !key_unresolved((*o).key) {
-        index_set(index, (*o).key, &mixed_null());
-    }
-    match t {
-        CT_INT => do_set_null_int(o, col),
-        CT_BOOL => do_set_null_bool(o, col),
-        CT_FLOAT => do_set_null_float(o, col),
-        CT_DOUBLE => do_set_null_double(o, col),
-        CT_OBJECTID => do_set_null(o, col, Kind::ObjectIdNull),
-        CT_STRING => do_set_null(o, col, Kind::String),
-        CT_BINARY => do_set_null(o, col, Kind::Binary),
-        CT_TIMESTAMP => do_set_null_timestamp(o, col),
-        CT_DECIMAL => do_set_null_decimal(o, col),
-        CT_UUID => do_set_null(o, col, Kind::UuidNull),
-        CT_MIXED | CT_LINK | CT_BACKLINK | CT_TYPEDLINK => unreachable_code(2366),
-        _ => {}
-    }
-    let repl = get_replication(o);
-    if !repl.is_null() {
-        repl_set(repl, tp(o), col, (*o).key, mixed_null(), is_default);
-    }
-    o
-}
-
-/// `Obj& Obj::set_collection(ColKey, CollectionType)`
-#[export_name = "_ZN5realm3Obj14set_collectionENS_6ColKeyENS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn set_collection(this: *mut Obj, col: i64, t: i32) -> *mut Obj {
-    if (col_has(col, ATTR_DICTIONARY) && t == COLL_DICTIONARY) || (col_has(col, ATTR_LIST) && t == COLL_LIST) {
-        return this;
-    }
-    if t == COLL_SET {
-        throw_illegal_operation(b"Set nested in Mixed is not supported");
-    }
-    set_mixed(this, col, mixed_ref(0, t), (false) as u32);
-    this
-}
-
-/// `ref_type Obj::get_collection_ref(StableIndex, CollectionType) const`
-#[export_name = "_ZNK5realm3Obj18get_collection_refENS_11StableIndexENS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn get_collection_ref(this: *const Obj, si: u64, t: i32) -> usize {
-    if si_is_collection(si) {
-        return get_int(this, si_index(si)) as usize;
-    }
-    if check_index(this, si) {
-        let val = mixed_at(this, si_index(si));
-        if val.m_type == t as u32 + 1 {
-            return val.w[0] as usize;
-        }
-        throw_illegal_operation_fmt(c"Not a %1", &[collection_type_printable(t)]);
-    }
-    throw_stale_accessor(b"This collection is no more")
-}
-
-/// `Printable(CollectionType)`: streamed through `operator<<`, which prints
-/// the type's name.
-unsafe fn collection_type_printable(t: i32) -> Printable {
-    match t {
-        COLL_LIST => pb(b"list"),
-        COLL_SET => pb(b"set"),
-        COLL_DICTIONARY => pb(b"dictionary"),
-        _ => pb(b""),
-    }
-}
-
-/// `bool Obj::check_collection_ref(StableIndex, CollectionType) const noexcept`
-#[export_name = "_ZNK5realm3Obj20check_collection_refENS_11StableIndexENS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn check_collection_ref(this: *const Obj, si: u64, t: i32) -> bool {
-    if si_is_collection(si) {
-        return true;
-    }
-    if check_index(this, si) {
-        return mixed_at(this, si_index(si)).m_type == t as u32 + 1;
-    }
-    false
-}
-
-/// `void Obj::set_collection_ref(StableIndex, ref_type, CollectionType)`
-#[export_name = "_ZN5realm3Obj18set_collection_refENS_11StableIndexEmNS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn set_collection_ref(this: *mut Obj, si: u64, r: usize, t: i32) {
-    if si_is_collection(si) {
-        set_int(this, si_index(si), r as i64);
-        return;
-    }
-    set_ref(this, si_index(si), r, t);
 }

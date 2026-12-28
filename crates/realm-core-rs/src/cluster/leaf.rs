@@ -35,7 +35,7 @@ use crate::array_fixed_bytes::{object_id, uuid, Opt};
 use crate::array_integer::NullableInts;
 use crate::basic_array::BasicArray;
 use crate::types::{BinaryData, Mixed, StringData, Timestamp};
-use crate::{array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
+use crate::{array_backlink, array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
@@ -591,6 +591,115 @@ impl<'a> Leaf<'a> {
         }
     }
 
+    /// `arr.set(ndx, value.get<U>())`, or `arr.set_null(ndx)` for null.
+    ///
+    /// # Safety
+    /// As for [`insert_value`](Self::insert_value). This must not be a leaf of backlinks or refs. Null
+    /// must be a value that the class has.
+    pub(crate) unsafe fn set_value(self, ndx: usize, value: &Mixed) {
+        assert!(ndx < self.len());
+        let is_null = value.is_null();
+        let [a, b] = value.w;
+        // SAFETY: same contract. The accessor is attached and has the element.
+        unsafe {
+            match self.kind {
+                Kind::Int if !is_null => self.array().set(ndx, a as i64), // Throws
+                Kind::IntNull => self.nullable_ints().set(ndx, (!is_null).then_some(a as i64)), // Throws
+                Kind::BoolNull => {
+                    self.array().set(ndx, if is_null { BOOL_NULL } else { i64::from(a as u8 != 0) }); // Throws
+                }
+                Kind::Float => {
+                    self.floats().set_nullable(ndx, (!is_null).then_some(f32::from_bits(a as u32))); // Throws
+                }
+                Kind::Double => self.doubles().set_nullable(ndx, (!is_null).then_some(f64::from_bits(a))), // Throws
+                Kind::String => {
+                    let text = StringData { data: a as *const u8, size: b as usize };
+                    array_string::set(self.p, ndx, if is_null { StringData::NULL } else { text }) // Throws
+                }
+                Kind::Binary => {
+                    let data = BinaryData { data: a as *const u8, size: b as usize };
+                    array_binary::set(self.p, ndx, if is_null { BinaryData::NULL } else { data }) // Throws
+                }
+                Kind::Timestamp if is_null => self.timestamps().0.set(ndx, None), // Throws
+                Kind::Timestamp => {
+                    let value = Timestamp { seconds: a as i64, nanoseconds: b as i32, is_null: false };
+                    array_timestamp::set(self.p, ndx, value) // Throws
+                }
+                Kind::Decimal => {
+                    let value = if is_null { Decimal128::null() } else { Decimal128 { w: [a, b] } };
+                    array_decimal128::set(self.p, ndx, value) // Throws
+                }
+                Kind::ObjectIdNull if is_null => object_id::null_set_null(self.p, ndx), // Throws
+                Kind::ObjectIdNull => {
+                    let bytes = value.payload_bytes();
+                    object_id::set(self.p, ndx, bytes.first_chunk::<12>().expect("there are 16 bytes")) // Throws
+                }
+                Kind::UuidNull if is_null => uuid::null_set_null(self.p, ndx), // Throws
+                Kind::UuidNull => uuid::set(self.p, ndx, &value.payload_bytes()), // Throws
+                Kind::Int | Kind::Mixed | Kind::Key | Kind::TypedLink | Kind::Backlink | Kind::Ref => unreachable!(),
+            }
+        }
+    }
+
+    /// `ArrayMixed::get(ndx)`. The data of a string or a binary is in the leaf.
+    pub(crate) fn get_mixed(self, ndx: usize) -> Mixed {
+        self.check_element(Kind::Mixed, ndx);
+        let mut value = Mixed::NULL;
+        // SAFETY: the accessor is attached, of this class and has the element.
+        unsafe { array_mixed::get(&mut value, self.p, ndx) };
+        value
+    }
+
+    /// `ArrayMixed::set(ndx, value)`
+    ///
+    /// # Safety
+    /// The data of a string or a binary must be readable. A collection must have the ref of one, or 0.
+    pub(crate) unsafe fn set_mixed(self, ndx: usize, value: Mixed) {
+        self.check_element(Kind::Mixed, ndx);
+        // SAFETY: same contract. The rest is as in `get_mixed`.
+        unsafe { array_mixed::set(self.p, ndx, value) } // Throws
+    }
+
+    /// `ArrayMixed::set_key(ndx, key)`: the key of a nested collection.
+    pub(crate) fn set_key(self, ndx: usize, key: i64) {
+        self.check_element(Kind::Mixed, ndx);
+        // SAFETY: as in `get_mixed`.
+        unsafe { array_mixed::set_key(self.p, ndx, key) } // Throws
+    }
+
+    /// `ArrayBacklink::get_backlink_count(ndx)`
+    pub(crate) fn backlink_count(self, ndx: usize) -> usize {
+        self.check_element(Kind::Backlink, ndx);
+        // SAFETY: as in `get_mixed`.
+        unsafe { array_backlink::get_backlink_count(self.p, ndx) }
+    }
+
+    /// `ArrayBacklink::get_backlink(ndx, index)`
+    pub(crate) fn backlink(self, ndx: usize, index: usize) -> i64 {
+        assert!(index < self.backlink_count(ndx));
+        // SAFETY: as in `get_mixed`. There is a backlink at the index.
+        unsafe { array_backlink::get_backlink(self.p, ndx, index) } // Throws
+    }
+
+    /// `ArrayBacklink::add(ndx, key)`
+    pub(crate) fn add_backlink(self, ndx: usize, key: i64) {
+        self.check_element(Kind::Backlink, ndx);
+        // SAFETY: as in `get_mixed`.
+        unsafe { array_backlink::add(self.p, ndx, key) } // Throws
+    }
+
+    /// `ArrayBacklink::remove(ndx, key)`: whether this was the last backlink.
+    pub(crate) fn remove_backlink(self, ndx: usize, key: i64) -> bool {
+        self.check_element(Kind::Backlink, ndx);
+        // SAFETY: as in `get_mixed`.
+        unsafe { array_backlink::remove(self.p, ndx, key) } // Throws
+    }
+
+    /// Panics if the class is another one, or there is no such element.
+    fn check_element(self, kind: Kind, ndx: usize) {
+        assert!(self.kind == kind && ndx < self.len());
+    }
+
     /// `arr.insert(ndx, T::default_value(nullable))`: null, or zero, false or empty.
     fn insert_default(self, ndx: usize, nullable: bool) {
         assert!(ndx <= self.len());
@@ -663,7 +772,7 @@ impl<'a> Leaf<'a> {
                 Kind::ObjectIdNull => object_id::erase(self.p, ndx), // Throws
                 Kind::UuidNull => uuid::erase(self.p, ndx), // Throws
                 Kind::TypedLink => self.base().erase_range(2 * ndx, 2 * ndx + 2), // Throws
-                Kind::Backlink => crate::array_backlink::erase(self.p, ndx), // Throws
+                Kind::Backlink => array_backlink::erase(self.p, ndx), // Throws
             }
         }
     }

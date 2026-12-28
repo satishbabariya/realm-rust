@@ -20,7 +20,7 @@
 pub use crate::types::{StringData, TableRef};
 use crate::libstdcxx::StdVec;
 use crate::table::Table;
-use crate::types::MemRef;
+use crate::types::{MemRef, Mixed};
 use super::object_schema::{property_destroy, type_string};
 use super::schema::*;
 use crate::cxx::PendingException;
@@ -35,8 +35,7 @@ use crate::group::{
     remove_table_by_key as group_remove_table, table_key_iterator_deref, table_key_iterator_inc,
     validate_primary_columns as group_validate_primary_columns,
 };
-use crate::obj::get_t_int as obj_get_int;
-use crate::obj::set::set_int64 as obj_set_int;
+use crate::obj::{get_t_int as obj_get_int, Obj};
 use crate::object_store::object_schema::{object_schema_d1, object_type_print};
 use crate::object_store::schema::{schema_d1, schema_vector_c1 as schema_from_vec};
 use crate::table::columns::remove_column as table_remove_column;
@@ -362,9 +361,9 @@ unsafe fn create_metadata_tables(g: *mut u8) {
         let t = table_ref_arrow((&raw const meta).cast());
         // create_object(ObjKey(), FieldValues{}): an empty vector, freed if
         // it ever held storage.
-        let mut obj = table_create_object(Table::from_ptr(t), NULL_OBJ_KEY, &StdVec::EMPTY);
+        let obj = table_create_object(Table::from_ptr(t), NULL_OBJ_KEY, &StdVec::EMPTY);
         let col = obj_get_column_key((&raw const obj).cast(), sd(VERSION_COLUMN));
-        obj_set_int((&raw mut obj).cast(), col, NOT_VERSIONED as i64, 0);
+        obj.set_value(col, Mixed::from_int(NOT_VERSIONED as i64), false);
     }
 }
 
@@ -375,7 +374,7 @@ unsafe fn set_version(g: *mut u8, version: u64) {
     let mut obj = core::mem::MaybeUninit::<ObjBuf>::uninit();
     table_get_object_at(obj.as_mut_ptr(), tp, 0);
     let col = obj_get_column_key(obj.as_ptr().cast(), sd(VERSION_COLUMN));
-    obj_set_int(obj.as_mut_ptr().cast(), col, version as i64, 0);
+    (*obj.as_ptr().cast::<Obj>()).set_value(col, Mixed::from_int(version as i64), false);
 }
 
 /// `to_core_type(PropertyType)`

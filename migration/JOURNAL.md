@@ -6896,3 +6896,11 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`Obj::_get_linked_object` accepts a value that is not a link.** It then throws because the column has no target table,
   so it must not assert the type first.
 - **`Obj::is_valid` is false for a tombstone of a table that has no tree for them.** C++ would read through a null pointer.
+- **The setters and backlinks of `Obj` are methods** (`obj/set.rs`, `obj/backlinks.rs`). `change_leaf` is the one place that
+  opens the leaf of a column, changes it and stores the new ref of the cluster.
+- **Reading or changing backlinks refreshes the accessor first.** C++ does not. It has no effect on an accessor that is
+  current, and a stale one would read freed memory in C++. Counting the backlinks of a null column gives 0.
+- **`link_translator::translate` takes a `LinkVisitor`.** The local subclasses of `LinkTranslator` in obj.cpp are Rust
+  structs without vtables. Only the exported C++ function still calls a C++ subclass.
+- **`Obj::drop_backlink` is the shared end of both `Cluster::remove_backlinks` functions:** it removes one backlink, then
+  erases a tombstone that has no backlinks left, or queues the object for the cascade.

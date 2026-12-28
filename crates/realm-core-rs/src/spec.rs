@@ -172,8 +172,7 @@ impl Spec {
 #[cold]
 fn throw_invalid_name(fmt: &CStr, name: StringData) -> ! {
     let name = if name.is_null() { Printable::bytes(b"<null>") } else { Printable::str(name.data, name.size) };
-    // SAFETY: the format uses one value.
-    unsafe { throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[name]) }
+    throw_invalid_argument_fmt(L::ErrorCodes_InvalidName, fmt, &[name])
 }
 
 /// `Spec::~Spec() noexcept {}`: the destructors of the arrays do nothing.

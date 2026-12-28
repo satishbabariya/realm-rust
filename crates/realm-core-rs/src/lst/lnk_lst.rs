@@ -14,7 +14,7 @@ use crate::collection_parent::elem::Elem;
 use crate::cxx::{with_object, PendingException};
 use crate::error_codes::code;
 use crate::libstdcxx::{CxxBox, StdVec};
-use crate::obj::set::string_printable;
+use crate::to_string::string_printable;
 use crate::obj::Obj;
 use crate::table::objects::{batch_erase_rows, create_linked_object, create_object, get_class_name, remove_object};
 use crate::table::Table;

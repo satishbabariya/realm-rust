@@ -315,7 +315,7 @@ pub extern "C-unwind" fn create_object_with_primary_key(
             let pending = PendingException::new(L::Exception_SIZE);
             throw_object_already_exists_in(pending, get_class_name(t), primary_key);
         }
-        let mut obj = t.clusters.get(key); // Throws
+        let obj = t.clusters.get(key); // Throws
         for field in field_values.as_slice() {
             if mode == UPDATE_MODE_ALL || !mixed_eq(&obj.value(field.col_key), &field.value) {
                 obj.set_value(field.col_key, field.value, field.is_default); // Throws
@@ -360,8 +360,8 @@ pub extern "C-unwind" fn create_object_with_primary_key(
 /// Gives `obj` the primary key and the backlinks of a tombstone, which it then removes.
 fn replace_tombstone(t: &Table, tombstone_key: i64, obj: &mut Obj) {
     let tombstones = t.tombstones().expect("the table has tombstones");
-    let mut tombstone = tombstones.get(tombstone_key); // Throws
-    obj.assign_pk_and_backlinks(&mut tombstone); // Throws
+    let tombstone = tombstones.get(tombstone_key); // Throws
+    obj.assign_pk_and_backlinks(&tombstone); // Throws
     // Its last backlink can have removed it.
     if tombstones.contains(tombstone_key) {
         tombstones.erase(tombstone_key, &mut CascadeState::new(MODE_NONE)); // Throws
@@ -623,10 +623,10 @@ pub extern "C-unwind" fn invalidate_object(t: &Table, key: i64) -> i64 {
     if t.table_type() == TYPE_EMBEDDED {
         throw_illegal(b"Deletion of embedded object not allowed");
     }
-    let mut obj = t.clusters.get(key); // Throws
+    let obj = t.clusters.get(key); // Throws
     let mut tombstone = Obj::null();
     // Without backlinks, nothing needs a tombstone.
-    if obj.has_backlinks() {
+    if obj.has_backlinks(false) {
         let primary_key_col = t.primary_key_col();
         tombstone = if primary_key_col != COLKEY_NULL {
             let primary_key = obj.value(primary_key_col); // Throws
@@ -635,7 +635,7 @@ pub extern "C-unwind" fn invalidate_object(t: &Table, key: i64) -> i64 {
         } else {
             get_or_create_tombstone(t, key, COLKEY_NULL, Mixed::NULL) // Throws
         };
-        tombstone.assign_pk_and_backlinks(&mut obj); // Throws
+        tombstone.assign_pk_and_backlinks(&obj); // Throws
     }
     remove_object(t, key); // Throws
     tombstone.key

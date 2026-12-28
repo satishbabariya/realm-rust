@@ -137,6 +137,15 @@ impl<'a> Index<'a> {
         unsafe { fulltext::insert(self.0.as_ptr(), key, value) } // Throws
     }
 
+    /// `set(ObjKey, const Mixed&)`: replaces the entry of an object.
+    pub(crate) fn set(self, key: i64, value: &Mixed) {
+        let this = self.0.as_ptr().cast::<u8>();
+        // SAFETY: the index is attached. This is the slot of the function, with its parameters.
+        unsafe {
+            vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, i64, &Mixed)>(this, 0x18)(this, key, value) // Throws
+        }
+    }
+
     /// `erase_string(ObjKey, StringData)`
     ///
     /// # Safety

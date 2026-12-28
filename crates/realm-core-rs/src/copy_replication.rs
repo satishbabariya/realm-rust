@@ -423,7 +423,7 @@ extern "C-unwind" fn set<'a>(
             // The object can have an embedded object already.
             let object = &mut this.current.destination;
             *object = match object.link_key(destination_col) {
-                NULL_KEY => object.create_and_set_linked(destination_col),
+                NULL_KEY => object.create_and_set_linked(destination_col, false),
                 // SAFETY: the table is one of the destination.
                 key => unsafe { Table::from_ref(&target) }.clusters.get(key),
             }; // Throws

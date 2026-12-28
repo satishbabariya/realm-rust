@@ -53,7 +53,6 @@ use crate::obj::collections::{
     get_listbase_ptr as obj_get_listbase_ptr,
     get_setbase_ptr as obj_get_setbase_ptr,
 };
-use crate::obj::set::{set_any as obj_set_any, set_collection as obj_set_collection};
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
@@ -161,6 +160,32 @@ pub struct Eoc {
 }
 const _: () = assert!(size_of::<Eoc>() == L::EmbeddedObjectConverter_SIZE);
 
+/// An `EmbeddedObjectConverter` that Rust code owns.
+pub(crate) struct EmbeddedObjectConverter(Eoc);
+
+impl EmbeddedObjectConverter {
+    pub(crate) const fn new() -> Self {
+        EmbeddedObjectConverter(Eoc { embedded_pending: StdVec::EMPTY })
+    }
+
+    /// `track(src, dst)`: `dst` must become a copy of `src`.
+    pub(crate) fn track(&mut self, src: &Obj, dst: &Obj) {
+        self.0.embedded_pending.push(EmbeddedToCheck { embedded_in_src: src.clone(), embedded_in_dst: dst.clone() });
+        // Throws
+    }
+
+    /// `process_pending()`: copies the objects of the calls of [`track`](Self::track).
+    pub(crate) fn process_pending(&mut self) {
+        // SAFETY: the converter is valid, and so are the objects.
+        unsafe { process_pending(&mut self.0) } // Throws
+    }
+}
+impl Drop for EmbeddedObjectConverter {
+    fn drop(&mut self) {
+        self.0.embedded_pending.free();
+    }
+}
+
 /// `InterRealmObjectConverter`
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -253,8 +278,6 @@ extern "C-unwind" {
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
     fn obj_get_any(obj: *const Obj, col: i64) -> Mixed;
-    #[link_name = "_ZN5realm3Obj28create_and_set_linked_objectENS_6ColKeyEb"]
-    fn obj_create_and_set_linked_object(obj: *mut Obj, col: i64, is_default: bool) -> Obj;
 }
 
 // ---------------------------------------------------------------------------
@@ -917,14 +940,14 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
         // Nested collections.
         let src_mixed = obj_get_any(src_obj, src_col);
         if src_mixed.m_type == MT_LIST {
-            obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_List) as i32);
+            (*dst_obj).set_collection(me.dst_col, CollectionType::List);
             LstMixed::with_owner(&*src_obj, src_col, |src_list| {
                 LstMixed::with_owner(&*dst_obj, me.dst_col, |dst_list| {
                     handle_list_in_mixed(this, src_list, dst_list)
                 })
             });
         } else if src_mixed.m_type == MT_DICTIONARY {
-            obj_set_collection(dst_obj, me.dst_col, (L::CollectionType_Dictionary) as i32);
+            (*dst_obj).set_collection(me.dst_col, CollectionType::Dictionary);
             Dictionary::with_owner(&*src_obj, src_col, |src_dict| {
                 Dictionary::with_owner(&*dst_obj, me.dst_col, |dst_dict| {
                     handle_dictionary_in_mixed(this, src_dict, dst_dict)
@@ -935,10 +958,10 @@ pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj,
             let dst_mixed = obj_get_any(dst_obj, me.dst_col);
             if cmp_src_to_dst(this, src_mixed, dst_mixed, &mut converted_src, update_out) != 0 {
                 if converted_src.requires_new_embedded_object {
-                    let new_embedded = obj_create_and_set_linked_object(dst_obj, me.dst_col, false);
+                    let new_embedded = (*dst_obj).create_and_set_linked(me.dst_col, false);
                     track_new_embedded(this, &converted_src.src_embedded_to_check, &new_embedded);
                 } else {
-                    obj_set_any(dst_obj, me.dst_col, converted_src.converted_value, u32::from(false));
+                    (*dst_obj).set_value(me.dst_col, converted_src.converted_value, false);
                 }
             }
         }

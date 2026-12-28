@@ -4,9 +4,6 @@
 //!   definers are cluster.o and obj.o, both ported, so the vtables, type info,
 //!   destructors and the `get_any` override (with their `this`-adjusting
 //!   thunks) are defined here. Their `BasicArray<T>` members come from query.o.
-//! * The local `LinkTranslator` subclasses (`LinkNullifier`, `LinkReplacer`,
-//!   `BacklinkTraverser`, `EmbeddedObjectLinkMigrator`): no virtual
-//!   destructor, seven `on_*` slots after the RTTI header.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 #![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -29,8 +26,6 @@ extern "C" {
     static BASIC_ARRAY_F_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm10BasicArrayIdEE"]
     static BASIC_ARRAY_D_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm14LinkTranslatorE"]
-    static LINK_TRANSLATOR_TI: [*const u8; 0];
 
     #[link_name = "_ZNK5realm10BasicArrayIfE13calc_byte_lenEmm"]
     fn ba_f_calc_byte_len();
@@ -223,94 +218,6 @@ pub unsafe extern "C" fn ban_d_get_any(ret: *mut Mixed, this: *const u8, ndx: us
 pub unsafe extern "C" fn ban_d_thn_get_any(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed {
     ban_d_get_any(ret, this.sub(PAYLOAD), ndx)
 }
-
-// ---------------------------------------------------------------------------
-// Local LinkTranslator subclasses
-// ---------------------------------------------------------------------------
-
-macro_rules! translator_rtti {
-    ($ts:ident, $ti:ident, $vt:ident, $name:literal, $n:literal, [$($f:path),* $(,)?]) => {
-        static $ts: [u8; $n] = *$name;
-        static $ti: [Slot; 3] = [
-            Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-            Slot($ts.as_ptr()),
-            Slot((&raw const LINK_TRANSLATOR_TI).cast()),
-        ];
-        pub(crate) static $vt: [Slot; 9] = [
-            Slot(core::ptr::null()),
-            Slot($ti.as_ptr().cast()),
-            $(Slot($f as *const u8)),*
-        ];
-    };
-}
-
-translator_rtti!(
-    LINK_NULLIFIER_TS,
-    LINK_NULLIFIER_TI,
-    LINK_NULLIFIER_VTABLE,
-    b"*ZNO5realm3Obj12nullify_linkENS_6ColKeyENS_7ObjLinkEE13LinkNullifier\0",
-    69,
-    [
-        backlinks::ln_on_list_of_links,
-        backlinks::ln_on_list_of_mixed,
-        backlinks::ln_on_set_of_links,
-        backlinks::ln_on_set_of_mixed,
-        backlinks::ln_on_dictionary,
-        backlinks::ln_on_link_property,
-        backlinks::ln_on_mixed_property,
-    ]
-);
-
-translator_rtti!(
-    LINK_REPLACER_TS,
-    LINK_REPLACER_TI,
-    LINK_REPLACER_VTABLE,
-    b"*ZN5realm3Obj23assign_pk_and_backlinksERS0_E12LinkReplacer\0",
-    59,
-    [
-        backlinks::lr_on_list_of_links,
-        backlinks::lr_on_list_of_mixed,
-        backlinks::lr_on_set_of_links,
-        backlinks::lr_on_set_of_mixed,
-        backlinks::lr_on_dictionary,
-        backlinks::lr_on_link_property,
-        backlinks::lr_on_mixed_property,
-    ]
-);
-
-translator_rtti!(
-    EMBEDDED_MIGRATOR_TS,
-    EMBEDDED_MIGRATOR_TI,
-    EMBEDDED_MIGRATOR_VTABLE,
-    b"N5realm26EmbeddedObjectLinkMigratorE\0",
-    37,
-    [
-        backlinks::em_on_list_of_links,
-        backlinks::em_on_list_of_mixed,
-        backlinks::em_on_set_of_links,
-        backlinks::em_on_set_of_mixed,
-        backlinks::em_on_dictionary,
-        backlinks::em_on_link_property,
-        backlinks::em_on_mixed_property,
-    ]
-);
-
-translator_rtti!(
-    BACKLINK_TRAVERSER_TS,
-    BACKLINK_TRAVERSER_TI,
-    BACKLINK_TRAVERSER_VTABLE,
-    b"*ZNK5realm3Obj13traverse_pathENS_4util11FunctionRefIFvRKS0_NS_6ColKeyENS_5MixedEEEENS2_IFvmEEEmE17BacklinkTraverser\0",
-    116,
-    [
-        path::bt_on_list_of_links,
-        path::bt_on_list_of_mixed,
-        path::bt_on_set_of_links,
-        path::bt_on_set_of_mixed,
-        path::bt_on_dictionary,
-        path::bt_on_link_property,
-        path::bt_on_mixed_property,
-    ]
-);
 
 // `ObjCollectionBase<LstBase>::~ObjCollectionBase()` (D2/D1). obj.cpp.o was
 // the last C++ definer the unwind probe extracted; every other definer is a

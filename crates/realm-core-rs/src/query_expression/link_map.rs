@@ -27,10 +27,8 @@ use crate::dictionary::Dictionary;
 use crate::exceptions::invalid_argument_c1;
 use crate::lst::key::KeyE;
 use crate::obj::{
+    Obj,
     build_index as obj_build_index, get_alloc as obj_get_alloc, get_t_key as obj_get_objkey,
-};
-use crate::obj::backlinks::{
-    get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
 };
 use crate::obj::collections::{
     get_linkcollection_ptr as obj_get_linkcollection_ptr,
@@ -622,16 +620,8 @@ pub unsafe extern "C-unwind" fn link_map_map_links_key(lm: *const u8, column: us
         } else if ty == COL_TYPE_LINK {
             link_map_map_links_key(lm, column + 1, obj_get_objkey(obj.ptr().cast(), col), f)
         } else if ty == COL_TYPE_BACKLINK {
-            let mut v = KeyVec(CxxVec::new());
-            crate::obj::backlinks::get_all_backlinks((&raw mut v.0).cast(), obj.ptr().cast(), col);
-            let mut p = v.0.begin;
-            while p != v.0.end {
-                if !link_map_map_links_key(lm, column + 1, rd(p, 0), f) {
-                    return false;
-                }
-                p = p.add(8);
-            }
-            true
+            let keys = (*obj.ptr().cast::<Obj>()).all_backlinks(col);
+            keys.iter().all(|key| link_map_map_links_key(lm, column + 1, *key, f))
         } else {
             terminate_map_links()
         }
@@ -890,9 +880,11 @@ pub unsafe extern "C-unwind" fn link_map_get_origin_objkeys(
             let mut p = keys.0.begin;
             while p != keys.0.end {
                 let o = LocalObj::get(arrow(&target), rd(p, 0));
-                let cnt = obj_get_backlink_count(o.ptr().cast(), const_table_ref_deref((&raw const origin).cast()), origin_col);
+                let o = &*o.ptr().cast::<Obj>();
+                let origin = Table::from_ptr(const_table_ref_deref((&raw const origin).cast()));
+                let cnt = o.backlink_count_from(origin, origin_col);
                 for i in 0..cnt {
-                    let k = obj_get_backlink(o.ptr().cast(), const_table_ref_deref((&raw const origin).cast()), origin_col, i);
+                    let k = o.backlink(o.backlink_column_of(origin, origin_col), i);
                     push_key(r, k);
                 }
                 p = p.add(8);
