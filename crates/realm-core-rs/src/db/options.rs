@@ -5,8 +5,8 @@ use core::mem::{offset_of, MaybeUninit};
 use super::{SharedPtr, DBOPTIONS_SYS_TMP_DIR};
 use crate::abi::layout as L;
 use crate::backup_restore::{VersionTime, ACCEPTED_VERSIONS, DELETE_VERSIONS};
-use crate::cxx::noexcept;
-use crate::libstdcxx::{StdString, StdVec};
+use crate::cxx::{noexcept, OnUnwind};
+use crate::libstdcxx::{LocalVec, StdString, StdVec};
 
 /// `_Manager_operation`
 const CLONE_FUNCTOR: i32 = 2;
@@ -109,9 +109,11 @@ impl DbOptions {
         // SAFETY: same contract. The strings and lists come first, because they allocate.
         unsafe {
             StdString::construct_from(&raw mut (*this).temp_dir, DBOPTIONS_SYS_TMP_DIR.get().as_bytes()); // Throws
-            let accepted_versions = StdVec::copy_of(ACCEPTED_VERSIONS.get().as_slice()); // Throws
-            (&raw mut (*this).accepted_versions).write(accepted_versions);
+            let temp_dir = OnUnwind::new(&raw mut (*this).temp_dir, |dir| StdString::destroy(dir));
+            let accepted_versions = LocalVec(StdVec::copy_of(ACCEPTED_VERSIONS.get().as_slice())); // Throws
             let to_be_deleted = StdVec::copy_of(DELETE_VERSIONS.get().as_slice()); // Throws
+            temp_dir.disarm();
+            (&raw mut (*this).accepted_versions).write(accepted_versions.into_inner());
             (&raw mut (*this).to_be_deleted).write(to_be_deleted);
             (&raw mut (*this).durability).write(durability::FULL);
             (&raw mut (*this).encryption_key).write(core::ptr::null());
@@ -142,7 +144,7 @@ impl DbOptions {
     }
 
     /// Calls `f` with `DBOptions()`.
-    pub(super) fn with_new<R>(f: impl FnOnce(&mut DbOptions) -> R) -> R {
+    pub(crate) fn with_new<R>(f: impl FnOnce(&mut DbOptions) -> R) -> R {
         // SAFETY: this constructs the options.
         unsafe { crate::cxx::with_object_mut(|this| Self::construct(this), Self::destroy, f) } // Throws
     }
@@ -164,50 +166,4 @@ pub unsafe extern "C" fn dboptions_d2(this: *mut DbOptions) {
 pub unsafe extern "C" fn dboptions_d1(this: *mut DbOptions) {
     // SAFETY: same contract.
     unsafe { dboptions_d2(this) }
-}
-
-/// `DBOptions options;` for files that are not converted yet. Create it with `new`, then call `init` in
-/// place: the `temp_dir` string can point into itself.
-pub(crate) struct LocalOptions {
-    options: MaybeUninit<DbOptions>,
-    is_constructed: bool,
-}
-
-impl LocalOptions {
-    pub(crate) fn new() -> Self {
-        LocalOptions { options: MaybeUninit::uninit(), is_constructed: false }
-    }
-
-    /// `DBOptions()`
-    pub(crate) fn init(&mut self) {
-        self.destroy();
-        // SAFETY: there is room for the options, which stay in place.
-        unsafe { DbOptions::construct(self.options.as_mut_ptr()) } // Throws
-        self.is_constructed = true;
-    }
-
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        self.options.as_mut_ptr().cast()
-    }
-
-    /// The options, after `init`.
-    pub(crate) fn get(&self) -> &DbOptions {
-        assert!(self.is_constructed);
-        // SAFETY: `init` constructed them.
-        unsafe { self.options.assume_init_ref() }
-    }
-
-    /// `~DBOptions()` now, in place.
-    pub(crate) fn destroy(&mut self) {
-        if core::mem::replace(&mut self.is_constructed, false) {
-            // SAFETY: the options were constructed, and this happens once.
-            unsafe { DbOptions::destroy(self.options.as_mut_ptr()) }
-        }
-    }
-}
-
-impl Drop for LocalOptions {
-    fn drop(&mut self) {
-        self.destroy()
-    }
 }

@@ -65,7 +65,7 @@ pub(crate) use crate::shared_ptr::{
     sp_add_ref, sp_add_ref_lock, sp_counts, sp_release, sp_weak_add_ref, sp_weak_release, SharedPtr, WeakPtr, SP_USE,
 };
 use commit_helper::AsyncCommitHelper;
-pub(crate) use options::LocalOptions;
+pub(crate) use options::DbOptions;
 use options::UpgradeCallback;
 use shared::{EncryptionMarkerObserver, SharedInfo, VersionManagerBox, SHARED_INFO_VERSION};
 pub(crate) use shared::{LockType, ReadLockInfo};

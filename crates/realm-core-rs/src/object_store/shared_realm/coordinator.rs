@@ -2022,44 +2022,43 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                     make_in_realm_history(&mut history.0);
                 }
 
-                let mut options = crate::db::LocalOptions::new();
-                options.init();
-                let o = options.ptr();
-                wr(o, crate::abi::layout::DBOptions_enable_async_writes, 1u8);
-                wr(o, crate::abi::layout::DBOptions_durability, rd::<u8>(m, C_IN_MEMORY) as u16);
-                wr(o, crate::abi::layout::DBOptions_is_immutable, immutable as u8);
-                sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), (*get_default_logger()).0);
-                if rd::<usize>(m, C_FIFO + 8) != 0 {
-                    let mut dir = LocalString::with(|p| {
-                        normalize_dir(p, m.add(C_FIFO));
-                    });
-                    string_move_assign(o.add(crate::abi::layout::DBOptions_temp_dir), dir.ptr());
-                    dir.destroy();
-                }
-                wr(o, crate::abi::layout::DBOptions_encryption_key, rd::<*const u8>(m, C_ENC_KEY));
-                wr(
-                    o,
-                    crate::abi::layout::DBOptions_allow_file_format_upgrade,
-                    (rd::<u8>(m, C_DISABLE_FORMAT_UPGRADE) == 0 && !schema_mode_reset_file) as u8,
-                );
-                wr(o, crate::abi::layout::DBOptions_clear_on_invalid_file, rd::<u8>(m, C_CLEAR_ON_INVALID));
-                let mut r: Sp = [null_mut(); 2];
-                if !history.0.is_null() {
-                    wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, rd::<u8>(m, C_BACKUP));
-                    let mut h = History(core::mem::replace(&mut history.0, null_mut()));
-                    if rd::<usize>(m, C_PATH + 8) != 0 {
-                        db_create_history_path((&raw mut r).cast(), &mut h.0, &*m.add(C_PATH).cast(), options.get());
-                    } else {
-                        db_create_history((&raw mut r).cast(), &mut h.0, options.get());
+                crate::db::DbOptions::with_new(|options| {
+                    let o: *mut u8 = (&raw mut *options).cast();
+                    wr(o, crate::abi::layout::DBOptions_enable_async_writes, 1u8);
+                    wr(o, crate::abi::layout::DBOptions_durability, rd::<u8>(m, C_IN_MEMORY) as u16);
+                    wr(o, crate::abi::layout::DBOptions_is_immutable, immutable as u8);
+                    sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), (*get_default_logger()).0);
+                    if rd::<usize>(m, C_FIFO + 8) != 0 {
+                        let mut dir = LocalString::with(|p| {
+                            normalize_dir(p, m.add(C_FIFO));
+                        });
+                        string_move_assign(o.add(crate::abi::layout::DBOptions_temp_dir), dir.ptr());
+                        dir.destroy();
                     }
-                    drop(h);
-                } else {
-                    wr(o, crate::abi::layout::DBOptions_no_create, 1u8);
-                    db_create((&raw mut r).cast(), &*m.add(C_PATH).cast(), options.get());
-                }
-                sp_assign(this.add(CO_DB), r);
-                drop(history);
-                options.destroy();
+                    wr(o, crate::abi::layout::DBOptions_encryption_key, rd::<*const u8>(m, C_ENC_KEY));
+                    wr(
+                        o,
+                        crate::abi::layout::DBOptions_allow_file_format_upgrade,
+                        (rd::<u8>(m, C_DISABLE_FORMAT_UPGRADE) == 0 && !schema_mode_reset_file) as u8,
+                    );
+                    wr(o, crate::abi::layout::DBOptions_clear_on_invalid_file, rd::<u8>(m, C_CLEAR_ON_INVALID));
+                    let mut r: Sp = [null_mut(); 2];
+                    if !history.0.is_null() {
+                        wr(o, crate::abi::layout::DBOptions_backup_at_file_format_change, rd::<u8>(m, C_BACKUP));
+                        let mut h = History(core::mem::replace(&mut history.0, null_mut()));
+                        if rd::<usize>(m, C_PATH + 8) != 0 {
+                            db_create_history_path((&raw mut r).cast(), &mut h.0, &*m.add(C_PATH).cast(), options);
+                        } else {
+                            db_create_history((&raw mut r).cast(), &mut h.0, options);
+                        }
+                        drop(h);
+                    } else {
+                        wr(o, crate::abi::layout::DBOptions_no_create, 1u8);
+                        db_create((&raw mut r).cast(), &*m.add(C_PATH).cast(), options);
+                    }
+                    sp_assign(this.add(CO_DB), r);
+                    drop(history);
+                });
             },
             |_e| {
                 if !schema_mode_reset_file {

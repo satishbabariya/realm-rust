@@ -266,11 +266,11 @@ impl Db {
     /// # Safety
     /// As for [`db_open`].
     unsafe fn open_immutable(&self, path: &StdString, options: &DbOptions) {
-        let config =
+        let mut config =
             Config { read_only: true, no_create: true, encryption_key: options.encryption_key, ..Config::DEFAULT };
         // SAFETY: same contract.
         unsafe {
-            let top_ref = self.alloc.attach_file(path, &config, null_mut()); // Throws
+            let top_ref = self.alloc.attach_file(path, &mut config, null_mut()); // Throws
             let detach = OnDrop::new(|| self.alloc.detach());
             read_only_version_check(self.alloc.as_ptr(), top_ref, (&raw const *path).cast()); // Throws
             self.set_fake_read_lock(top_ref, self.alloc.baseline()); // Throws
@@ -480,7 +480,7 @@ impl Opening<'_> {
         let (db, options) = (self.db, self.options);
         let versions = version_manager.as_ref().expect("the caller made it");
         let is_first = info.num_participants.get() == 0;
-        let config = Config {
+        let mut config = Config {
             encryption_key: options.encryption_key,
             is_shared: true,
             read_only: false,
@@ -495,7 +495,7 @@ impl Opening<'_> {
         unsafe {
             let observer = EncryptionMarkerObserver::new(versions); // Throws
             drop(db.marker_observer.replace(Some(observer)));
-            let attach = || self.top_ref = db.alloc.attach_file(self.path, &config, db.write_observer()); // Throws
+            let attach = || self.top_ref = db.alloc.attach_file(self.path, &mut config, db.write_observer()); // Throws
             if catch::<Retry>(attach, |_| ()) {
                 return Attempt::Retry;
             }
@@ -1083,14 +1083,14 @@ impl Db {
             transaction.close_read_with_lock(); // Throws
             alloc.detach();
             file_move(tmp_path, self.db_path.get()); // Throws
-            let config = Config {
+            let mut config = Config {
                 session_initiator: true,
                 is_shared: true,
                 no_create: true,
                 encryption_key: write_key,
                 ..Config::DEFAULT
             };
-            let top_ref = alloc.attach_file(self.db_path.get(), &config, self.write_observer()); // Throws
+            let top_ref = alloc.attach_file(self.db_path.get(), &mut config, self.write_observer()); // Throws
             alloc.convert_from_streaming_form(top_ref); // Throws
             top_ref
         };
@@ -1386,12 +1386,12 @@ pub extern "C-unwind" fn db_upgrade_file_format(
 #[export_name = "_ZN5realm2DB25needs_file_format_upgradeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_4util4SpanIKcLm18446744073709551615EEE"]
 pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: &StdString, key: *const u8, key_len: usize) -> bool {
     let encryption_key = if key_len == 0 { null() } else { key };
-    let config = Config { read_only: true, no_create: true, encryption_key, ..Config::DEFAULT };
+    let mut config = Config { read_only: true, no_create: true, encryption_key, ..Config::DEFAULT };
     let needs_upgrade = |alloc: &mut SlabAlloc| {
         let mut result = false;
         let attach = || {
             // SAFETY: same contract.
-            unsafe { alloc.attach_file(file, &config, null_mut()) }; // Throws
+            unsafe { alloc.attach_file(file, &mut config, null_mut()) }; // Throws
             let version = alloc.committed_file_format_version();
             result = version != 0 && version < L::Group_g_current_file_format_version;
         };

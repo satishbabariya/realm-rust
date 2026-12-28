@@ -91,9 +91,11 @@ impl SlabAlloc {
     /// # Safety
     /// The key must be null or have 64 bytes. `write_observer` must be null, or a `WriteObserver`
     /// that exists until this is detached. No node of an attached file is in use.
-    pub(crate) unsafe fn attach_file(&self, path: &StdString, config: &Config, write_observer: *mut u8) -> usize {
+    pub(crate) unsafe fn attach_file(&self, path: &StdString, config: &mut Config, write_observer: *mut u8) -> usize {
+        // `clear_file_on_error` makes this set `clear_file`.
+        let config = (&raw mut *config).cast();
         // SAFETY: same contract.
-        unsafe { attach_file(self.as_ptr(), (&raw const *path).cast(), config.as_ptr(), write_observer) } // Throws
+        unsafe { attach_file(self.as_ptr(), (&raw const *path).cast(), config, write_observer) } // Throws
     }
 
     /// `attach_buffer(data, size)`. Returns the ref of the top array, or 0.
