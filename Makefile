@@ -77,7 +77,7 @@ else
   N :=
 endif
 
-.PHONY: layout-check help doctor oracle hybrid harness traces determinism-check diff-test \
+.PHONY: layout-check compare-check help doctor oracle hybrid harness traces determinism-check diff-test \
         format-compat verify corpus shim-report clean clean-out rust fault-check unwind-check
 
 help:
@@ -257,6 +257,22 @@ diff-test: oracle hybrid
 	exit $$fail
 
 # ---------------------------------------------------------------------------
+# compare-check — does the file comparison find a change in every byte that counts?
+#
+# `compare_realm.py --skip-padding` accepts differences in unused bytes. This changes
+# each byte of a few files, one at a time, and checks that the comparison accepts the
+# change only if the byte is padding or in a free block.
+# ---------------------------------------------------------------------------
+COMPARE_CHECK_TRACES := smoke rich_types rich_nocompact
+
+compare-check: oracle
+	@mkdir -p $(OUT)
+	@for n in $(COMPARE_CHECK_TRACES); do \
+	  $(ORACLE_DIR)/trace_runner $(HARNESS)/traces/$$n.trace $(OUT)/$$n.check.realm >/dev/null || exit 1; \
+	done
+	@python3 $(HARNESS)/realm_tree.py $(foreach n,$(COMPARE_CHECK_TRACES),$(OUT)/$(n).check.realm)
+
+# ---------------------------------------------------------------------------
 # format-compat — can both stacks still read files written by older realm-core?
 # A port that only round-trips its own output has not preserved the format.
 # ---------------------------------------------------------------------------
@@ -420,7 +436,7 @@ unwind-check: oracle hybrid
 	  echo "$(R)unwind-check: the hybrid's output differs from the oracle's$(N)"; exit 1; \
 	fi
 
-verify: doctor oracle layout-check hybrid unwind-check determinism-check diff-test format-compat fault-check
+verify: doctor oracle layout-check hybrid unwind-check determinism-check compare-check diff-test format-compat fault-check
 	@echo
 	@echo "$(G)VERIFY PASSED$(N) — oracle deterministic, hybrid byte-identical, corpus agrees."
 

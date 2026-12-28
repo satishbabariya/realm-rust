@@ -7024,3 +7024,13 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   signature and are never called from Rust. They go away together with the C++ memory layouts.
 - **`Printable` borrows what it prints, with a lifetime.** The compiler checks the byte slices and the values that are printed by
   a function (`Printable::with`). A `StringData` has no lifetime, so nothing checks those yet.
+
+## Comparing files without their padding
+
+- **Every byte of a file has an owner:** the header, a node that can be reached from the top array, a block in the free list, or
+  the footer of a file that was written in one go. This holds for the files of all traces and for the old files in the corpus.
+- **Only two kinds of bytes depend on the memory of the process before:** the 0 to 7 bytes after the last element of a node, and
+  what is left in free blocks. `compare_realm.py --skip-padding` accepts differences there and nowhere else, and
+  `make compare-check` tests that by changing each byte.
+- **`diff-test` does not use the option yet.** It becomes necessary when objects in memory have ordinary Rust types, because their
+  sizes decide which freed memory a node gets. When files differ, the comparison prints the path of the node from the top array.

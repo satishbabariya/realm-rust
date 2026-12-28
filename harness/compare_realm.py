@@ -7,6 +7,11 @@ almost always a width decision, and a divergence in the payload with matching
 headers is almost always an encoding or endianness decision. Reporting the page
 and the surrounding bytes turns "the port is wrong" into "this array is wrong".
 
+With --skip-padding, the unused bytes at the end of a node and the free blocks may
+differ. They depend on what was in the memory of the process before, not on what was
+stored. Every other byte must be the same, so must the size of the file, and each byte
+must belong to something (see realm_tree.py).
+
 Exit codes: 0 identical, 1 divergent, 2 unusable input.
 """
 
@@ -15,6 +20,8 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+
+from realm_tree import BadFile, Tree
 
 HEADER_SIZE = 24
 MNEMONIC_OFFSET = 16
@@ -89,7 +96,17 @@ def region(offset: int) -> str:
     return f"body ({pages})"
 
 
-def compare(a_path: Path, b_path: Path, a_label: str, b_label: str) -> int:
+def owner(data: bytes, offset: int) -> str:
+    """The node that has the byte at `offset`, by its path from the top array."""
+    try:
+        extent = Tree(data).owner(offset)
+    except BadFile as exc:
+        return f"unknown, because the structure is wrong: {exc}"
+    kind = " (padding)" if offset >= extent.used else ""
+    return f"{extent.name} +{offset - extent.start:#x}{kind}, which is at {extent.start}"
+
+
+def compare(a_path: Path, b_path: Path, a_label: str, b_label: str, skip_padding: bool = False) -> int:
     a, b = read(a_path), read(b_path)
 
     for data, path in ((a, a_path), (b, b_path)):
@@ -108,6 +125,17 @@ def compare(a_path: Path, b_path: Path, a_label: str, b_label: str) -> int:
         print(f"IDENTICAL  {len(a)} bytes  ({describe_header(a)})")
         return 0
 
+    if skip_padding:
+        differing = sum(x != y for x, y in zip(a, b))
+        try:
+            a, b = Tree(a).without_padding(a), Tree(b).without_padding(b)
+        except BadFile as exc:
+            print(f"DIVERGENT  the structure of one of the files is wrong: {exc}")
+            return 1
+        if a == b:
+            print(f"IDENTICAL  {len(a)} bytes, but for {differing} of padding  ({describe_header(a)})")
+            return 0
+
     print(f"DIVERGENT")
     print(f"  {a_label}: {a_path}  {len(a)} bytes  ({describe_header(a)})")
     print(f"  {b_label}: {b_path}  {len(b)} bytes  ({describe_header(b)})")
@@ -124,6 +152,8 @@ def compare(a_path: Path, b_path: Path, a_label: str, b_label: str) -> int:
 
     print(f"\n  First divergence at offset {first} ({first:#x}) — {region(first)}")
     print(f"    {a_label} = 0x{a[first]:02x}   {b_label} = 0x{b[first]:02x}")
+    print(f"    {a_label}: in {owner(a, first)}")
+    print(f"    {b_label}: in {owner(b, first)}")
     print(hexdump(a, first, a_label))
     print(hexdump(b, first, b_label))
 
@@ -141,8 +171,9 @@ def main() -> int:
     p.add_argument("b", type=Path)
     p.add_argument("--label-a", default="A")
     p.add_argument("--label-b", default="B")
+    p.add_argument("--skip-padding", action="store_true", help="accept differences in unused bytes")
     args = p.parse_args()
-    return compare(args.a, args.b, args.label_a, args.label_b)
+    return compare(args.a, args.b, args.label_a, args.label_b, args.skip_padding)
 
 
 if __name__ == "__main__":
