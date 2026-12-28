@@ -37,7 +37,7 @@ use crate::set::lnk_set::LnkSet;
 use crate::sort_descriptor::ordering_will_apply_limit;
 use crate::table::objects::clear as table_clear;
 use crate::table_ref::const_table_ref_deref;
-use crate::table_view::table_view_clear;
+use crate::table_view::TableView;
 use crate::object_store::shared_realm::coordinator::notify::register_notifier as realm_coordinator_register_notifier;
 use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
@@ -47,7 +47,6 @@ use crate::query::q::{
     query_c1_list_ptr as query_ctor_obj_list, query_c1_owned_tv as query_ctor_table_view,
     query_c1_tv as query_ctor_table,
 };
-use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -187,7 +186,7 @@ pub unsafe extern "C-unwind" fn results_do_get_query(ret: *mut u8, r: *const u8)
                 } else {
                     // Query(m_table, std::make_unique<TableView>(m_table_view))
                     if policy(r) == POLICY_AUTO {
-                        table_view_sync_if_needed(r.add(R_TV));
+                        TableView::from_ptr(r.add(R_TV)).sync_if_needed();
                     }
                     let p = operator_new(L::TableView_SIZE);
                     {
@@ -270,7 +269,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
         match mode(r) {
             MODE_TABLE => table_clear(Table::from_ptr(const_table_ref_deref(r.add(R_TABLE).cast()).cast_mut())),
             MODE_QUERY | MODE_TABLE_VIEW => match policy(r) {
-                POLICY_AUTO => table_view_clear(r.add(R_TV)),
+                POLICY_AUTO => TableView::from_ptr(r.add(R_TV)).clear(),
                 POLICY_ASYNC_ONLY | POLICY_NEVER => {
                     // A frozen Results' size() must not change: clear a copy.
                     let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
@@ -284,7 +283,7 @@ pub unsafe extern "C-unwind" fn results_clear(r: *mut u8) {
                         }
                     }
                     let copy = Tv(tp);
-                    table_view_clear(copy.0);
+                    TableView::from_ptr(copy.0).clear();
                 }
                 _ => {}
             },
@@ -1308,7 +1307,9 @@ pub unsafe extern "C-unwind" fn results_import_copy_into_realm(ret: *mut u8, r: 
                 let mut buf = OrderingBuf::uninit();
                 let ordering = copy_ordering(&mut buf, r);
                 let mut imported = UPtr(null_mut());
-                tr_import_tv(&mut imported.0, realm_transaction(target_realm), r.add(R_TV), PAYLOAD_COPY);
+                let transaction = crate::transaction::Transaction::from_ptr(realm_transaction(target_realm));
+                let view = TableView::from_ptr(r.add(R_TV));
+                tr_import_tv((&raw mut imported.0).cast(), transaction, view, PAYLOAD_COPY);
                 let mut tv = MaybeUninit::<[u64; L::TableView_SIZE / 8]>::uninit();
                 let tp = tv.as_mut_ptr().cast::<u8>();
                 table_view_copy(tp, imported.0);

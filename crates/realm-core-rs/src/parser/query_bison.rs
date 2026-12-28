@@ -681,7 +681,7 @@ unsafe fn st_push(p: *mut u8, t: *mut u8) {
             let n = (end as usize - begin as usize) / SS;
             let max = isize::MAX as usize / SS;
             if n == max {
-                crate::table_view::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * SS);
@@ -1699,7 +1699,7 @@ unsafe fn store_push(drv: *mut u8, node: *mut u8) {
             let n = end.offset_from(begin) as usize;
             let max = isize::MAX as usize / 8;
             if n == max {
-                crate::table_view::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * 8) as *mut *mut u8;
@@ -1760,7 +1760,7 @@ unsafe fn ptrvec_push(v: *mut u8, x: *mut u8) {
         let n = end.offset_from(begin) as usize;
         let max = isize::MAX as usize / 8;
         if n == max {
-            crate::table_view::throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
         }
         let len = (n + n.max(1)).min(max);
         let nb = operator_new(len * 8) as *mut *mut u8;
@@ -2169,7 +2169,7 @@ unsafe fn descriptor_add(d: *mut u8, path: *mut u8) {
             let n = (end as usize - begin as usize) / V;
             let max = isize::MAX as usize / V;
             if n == max {
-                crate::table_view::throw_length_error(b"vector::_M_realloc_insert\0");
+                crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
             }
             let len = (n + n.max(1)).min(max);
             let nb = operator_new(len * V);
@@ -2643,7 +2643,7 @@ pub(crate) unsafe fn path_push(v: *mut u8, make: impl FnOnce(*mut u8)) {
         let n = (end as usize - begin as usize) / PE_SIZE;
         let max = isize::MAX as usize / PE_SIZE;
         if n == max {
-            crate::table_view::throw_length_error(b"vector::_M_realloc_insert\0");
+            crate::sort_descriptor::throw_length_error(b"vector::_M_realloc_insert\0");
         }
         let len = (n + n.max(1)).min(max);
         let g = NewGuard::new(len * PE_SIZE);

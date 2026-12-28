@@ -6986,3 +6986,11 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **The object converter keeps its converters in a sorted vector,** which is what the `FlatMap` of C++ is. Its list of embedded
   objects to check is taken out of a cell while it changes, because copying one object can add another.
 - **`copy_list` uses ranges of `usize`** where C++ has `int`. A table without a group is a panic.
+- **`TableView` is typed with cells and must stay in its place,** because its collection parents and iterators point to it. A null
+  `IndexPair` writes only the key, the index and the type of its cached value.
+- **A handover of a view imports the table once** where C++ does it twice. `distinct` and `limit` pass the descriptor on without
+  the temporary object of C++. The aggregates work on `Mixed` values.
+- **The versions of a view are taken out of their cell while they are collected.** A view of a query without a table throws the
+  same exception as one with a null table.
+- **The unwind probe kept a `ChunkStream` on a temporary string,** in the case of a truncated stream. The result depended on
+  freed memory (`corrupt` or `unsupported compression`). The string has a name now.

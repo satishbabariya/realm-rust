@@ -12,9 +12,122 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::ops::Deref;
+use core::ptr::NonNull;
+
+use crate::abi::array::vtable_fn;
+use crate::abi::layout as L;
 use crate::abi::vtable::Slot;
 use crate::cxx::operator_delete;
 use crate::obj::Obj;
+use crate::types::TableRef;
+
+/// The `ObjList` base of an object. A reference to one is a promise that the object is constructed.
+#[repr(C)]
+pub(crate) struct ObjList {
+    vtable: *const u8,
+}
+
+impl ObjList {
+    /// # Safety
+    /// `this` must be null, or a constructed `ObjList` that exists during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> Option<&'a ObjList> {
+        // SAFETY: same contract.
+        unsafe { this.cast::<ObjList>().as_ref() }
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        (&raw const *self).cast_mut().cast()
+    }
+
+    /// The virtual function at this offset.
+    ///
+    /// # Safety
+    /// The slot must have a function of the type `F`.
+    unsafe fn method<F: Copy>(&self, slot: usize) -> F {
+        // SAFETY: same contract. The object has a vtable.
+        unsafe { vtable_fn::<F>(self.as_ptr(), slot) }
+    }
+
+    /// `size()`
+    pub(crate) fn len(&self) -> usize {
+        type Size = unsafe extern "C-unwind" fn(*const u8) -> usize;
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<Size>(L::ObjList_size_VSLOT)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_key(ndx)`. Throws if there is no such object.
+    pub(crate) fn key(&self, ndx: usize) -> i64 {
+        type GetKey = unsafe extern "C-unwind" fn(*const u8, usize) -> i64;
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<GetKey>(L::ObjList_get_key_VSLOT)(self.as_ptr(), ndx) } // Throws
+    }
+
+    /// `get_target_table()`
+    pub(crate) fn target_table(&self) -> TableRef {
+        type GetTargetTable = unsafe extern "C-unwind" fn(*const u8) -> TableRef;
+        const SLOT: usize = 0x18;
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<GetTargetTable>(SLOT)(self.as_ptr()) } // Throws
+    }
+
+    /// `sync_if_needed()`
+    pub(crate) fn sync_if_needed(&self) {
+        type SyncIfNeeded = unsafe extern "C-unwind" fn(*const u8);
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<SyncIfNeeded>(L::ObjList_sync_if_needed_VSLOT)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_owning_obj()`
+    pub(crate) fn owning_obj(&self) -> Obj {
+        type GetOwningObj = unsafe extern "C-unwind" fn(*const u8) -> Obj;
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<GetOwningObj>(L::ObjList_get_owning_obj_VSLOT)(self.as_ptr()) } // Throws
+    }
+
+    /// `get_owning_col_key()`
+    pub(crate) fn owning_col_key(&self) -> i64 {
+        type GetOwningColKey = unsafe extern "C-unwind" fn(*const u8) -> i64;
+        // SAFETY: the slot has this signature.
+        unsafe { self.method::<GetOwningColKey>(L::ObjList_get_owning_col_key_VSLOT)(self.as_ptr()) } // Throws
+    }
+}
+
+/// A `std::unique_ptr<ObjList>` that is not null. `Option` of it has the null.
+#[repr(transparent)]
+pub(crate) struct ObjListBox(NonNull<ObjList>);
+const _: () = assert!(size_of::<Option<ObjListBox>>() == size_of::<*mut u8>());
+
+impl ObjListBox {
+    /// # Safety
+    /// `list` must be null, or the `ObjList` base of an object from `operator new` that this owns now.
+    pub(crate) unsafe fn from_raw(list: *mut u8) -> Option<Self> {
+        NonNull::new(list.cast()).map(ObjListBox)
+    }
+
+    pub(crate) fn into_raw(self) -> *mut u8 {
+        core::mem::ManuallyDrop::new(self).0.as_ptr().cast()
+    }
+}
+
+impl Deref for ObjListBox {
+    type Target = ObjList;
+
+    fn deref(&self) -> &ObjList {
+        // SAFETY: this owns the object.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for ObjListBox {
+    fn drop(&mut self) {
+        /// The deleting destructor.
+        const DELETE_VSLOT: usize = 8;
+        type Delete = unsafe extern "C-unwind" fn(*mut u8);
+        // SAFETY: this owns the object. The slot has this signature.
+        unsafe { self.method::<Delete>(DELETE_VSLOT)(self.as_ptr()) }
+    }
+}
 
 extern "C" {
     #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]

@@ -3,7 +3,7 @@
 
 use core::mem::MaybeUninit;
 
-use super::collections::Guard;
+use crate::cxx::OnUnwind;
 use super::get::{LinkKey, OptObjectId};
 use super::*;
 use crate::array_fixed_bytes::Opt;
@@ -11,9 +11,7 @@ use crate::bpt::export;
 use crate::collection::base::CollectionType;
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
-use crate::lst::sorted_view::construct_table_view;
-use crate::query::inline::table_view_d1;
-use crate::table_view::table_view_do_sync;
+use crate::table_view::TableView;
 use crate::to_string::string_printable;
 use crate::uuid::UuidV;
 
@@ -542,21 +540,21 @@ export!("_ZNK5realm3Obj15remove_backlinkENS_6ColKeyENS_7ObjLinkERNS_12CascadeSta
 /// must have the column.
 #[export_name = "_ZNK5realm3Obj17get_backlink_viewENS_8TableRefENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_backlink_view(
-    ret: *mut u8,
+    ret: *mut TableView,
     this: *const Obj,
     table: *mut u8,
     version: u64,
     col: i64,
-) -> *mut u8 {
+) -> *mut TableView {
     let table = TableRef { table, version };
     // SAFETY: same contract. The view is destroyed if the function does not return it.
     unsafe {
         let tables = [table, (*this).table_ref()];
         let tables = if tref_bool(&table) { &tables[..] } else { &[] };
-        construct_table_view(ret, table, col, (*this).clone(), core::ptr::null_mut(), tables); // Throws
-        let destroy_view = Guard(Some(|| table_view_d1(ret)));
-        table_view_do_sync(ret); // Throws
-        destroy_view.disarm();
+        TableView::construct(ret, table, col, (*this).clone(), None, tables); // Throws
+        let constructed = OnUnwind::new(ret, TableView::destroy);
+        (*ret).do_sync(); // Throws
+        constructed.disarm();
     }
     ret
 }

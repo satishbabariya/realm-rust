@@ -808,8 +808,7 @@ pub extern "C-unwind" fn contains_unique_values(t: &Table, col_key: i64) -> bool
     }
     let mut query = CxxObj::<{ L::Query_SIZE / 8 }>::new();
     let mut view = CxxObj::<{ L::TableView_SIZE / 8 }>::new();
-    // SAFETY: both objects stay in place, and are used only while they are constructed. The view
-    // has a vector of keys.
+    // SAFETY: both objects stay in place, and are used only while they are constructed.
     let num_distinct = unsafe {
         // TableView tv = where().find_all();
         query_c1_tv(query.ptr(), t.own_ref(), null_mut()); // Throws
@@ -817,8 +816,9 @@ pub extern "C-unwind" fn contains_unique_values(t: &Table, col_key: i64) -> bool
         find_all(view.ptr(), query.ptr(), usize::MAX); // Throws
         view.constructed(|view| table_view_d1(view));
         query.destroy();
-        crate::table_view::table_view_distinct_col(view.ptr(), col_key); // Throws
-        (*view.ptr().add(L::TableView_m_key_values).cast::<StdVec<i64>>()).len()
+        let view = crate::table_view::TableView::from_ptr(view.ptr());
+        view.distinct_by(col_key); // Throws
+        view.len()
     };
     num_distinct == t.clusters.len()
 }

@@ -19,21 +19,6 @@ use crate::path_element::{Path, PathElement};
 use crate::set::lnk_set::{self, LnkSet};
 use crate::set::SetBase;
 
-/// Runs `f` on drop unless disarmed (cleanup while unwinding).
-pub(crate) struct Guard<F: FnMut()>(pub(crate) Option<F>);
-impl<F: FnMut()> Guard<F> {
-    pub(crate) fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-impl<F: FnMut()> Drop for Guard<F> {
-    fn drop(&mut self) {
-        if let Some(mut f) = self.0.take() {
-            f()
-        }
-    }
-}
-
 /// The collection that a pointer has, which must not be null.
 fn collection_of(collection: &SharedPtr) -> &CollectionBase {
     assert!(!collection.get().is_null());

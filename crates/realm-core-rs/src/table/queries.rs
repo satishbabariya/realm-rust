@@ -14,14 +14,12 @@ use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
 use crate::cluster_tree::Step;
 use crate::collection_parent::elem::StrE;
-use crate::cxx::CxxObj;
+use crate::cxx::{CxxObj, OnUnwind};
 use crate::dictionary::Dictionary;
 use crate::libstdcxx::LocalVec;
-use crate::query::inline::table_view_d1;
 use crate::query::q::{query_c1_list_ptr, query_c1_tv, query_d1};
 use crate::query::{q_build, q_exec};
-use crate::sort_descriptor::{sort_d1, sort_descriptor_copy_c1};
-use crate::table_view::{table_view_sort, table_view_sort_col};
+use crate::table_view::{with_sort_descriptor_copy, TableView};
 use crate::throw::{throw, Class};
 use crate::types::{data_type, BinaryData, Mixed, Timestamp};
 pub use crate::types::{OptBool, OptF32, OptF64, OptI64};
@@ -676,20 +674,14 @@ pub unsafe extern "C-unwind" fn find_all_fulltext(
 ///
 /// # Safety
 /// `ret` must be writable, and gets the `TableView`.
-unsafe fn sorted_view(ret: *mut u8, t: &Table, sort: impl FnOnce(*mut u8)) -> *mut u8 {
-    /// Destroys the view if the sort throws.
-    struct DestroyView(*mut u8);
-    impl Drop for DestroyView {
-        fn drop(&mut self) {
-            // SAFETY: the view is constructed, and nothing uses it again.
-            unsafe { table_view_d1(self.0) }
-        }
+unsafe fn sorted_view(ret: *mut u8, t: &Table, sort: impl FnOnce(&TableView)) -> *mut u8 {
+    // SAFETY: same contract. The condition returns the query. Then there is a view.
+    unsafe {
+        find_all_where(ret, t, |query| query); // Throws
+        let constructed = OnUnwind::new(ret.cast::<TableView>(), TableView::destroy);
+        sort(TableView::from_ptr(ret)); // Throws
+        constructed.disarm();
     }
-    // SAFETY: same contract. The condition returns the query.
-    unsafe { find_all_where(ret, t, |query| query) }; // Throws
-    let destroy_view = DestroyView(ret);
-    sort(ret); // Throws
-    core::mem::forget(destroy_view);
     ret
 }
 
@@ -705,7 +697,7 @@ pub unsafe extern "C-unwind" fn get_sorted_view_col_c(
     ascending: u32,
 ) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { sorted_view(ret, t, |view| table_view_sort_col(view, col_key, is_true(ascending).into())) } // Throws
+    unsafe { sorted_view(ret, t, |view| view.sort_by(col_key, is_true(ascending))) } // Throws
 }
 
 /// `TableView Table::get_sorted_view(ColKey, bool)`
@@ -718,23 +710,6 @@ pub unsafe extern "C-unwind" fn get_sorted_view_col(ret: *mut u8, t: &Table, col
     unsafe { get_sorted_view_col_c(ret, t, col_key, ascending) } // Throws
 }
 
-/// Runs `f` with a copy of a `SortDescriptor`, which is what `std::move` makes of one that is
-/// passed by value: the class has no move constructor.
-///
-/// # Safety
-/// `order` must be a constructed `SortDescriptor`.
-unsafe fn with_order_copy<R>(order: *const u8, f: impl FnOnce(*mut u8) -> R) -> R {
-    let mut copy = CxxObj::<{ L::SortDescriptor_SIZE / 8 }>::new();
-    // SAFETY: same contract. The copy stays in place.
-    unsafe {
-        sort_descriptor_copy_c1(copy.ptr(), order); // Throws
-        copy.constructed(|copy| sort_d1(copy));
-    }
-    let result = f(copy.ptr()); // Throws
-    copy.destroy();
-    result
-}
-
 /// `TableView Table::get_sorted_view(SortDescriptor)`
 ///
 /// # Safety
@@ -743,7 +718,7 @@ unsafe fn with_order_copy<R>(order: *const u8, f: impl FnOnce(*mut u8) -> R) -> 
 #[export_name = "_ZN5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
 pub unsafe extern "C-unwind" fn get_sorted_view(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { sorted_view(ret, t, |view| with_order_copy(order, |order| table_view_sort(view, order))) } // Throws
+    unsafe { sorted_view(ret, t, |view| with_sort_descriptor_copy(order, |order| view.sort(order))) } // Throws
 }
 
 /// `TableView Table::get_sorted_view(SortDescriptor) const`, which calls the other one.
@@ -753,7 +728,7 @@ pub unsafe extern "C-unwind" fn get_sorted_view(ret: *mut u8, t: &Table, order: 
 #[export_name = "_ZNK5realm5Table15get_sorted_viewENS_14SortDescriptorE"]
 pub unsafe extern "C-unwind" fn get_sorted_view_c(ret: *mut u8, t: &Table, order: *mut u8) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { with_order_copy(order, |order| get_sorted_view(ret, t, order)) } // Throws
+    unsafe { with_sort_descriptor_copy(order, |order| get_sorted_view(ret, t, order)) } // Throws
 }
 
 /// `Query Table::where(const Dictionary&) const`

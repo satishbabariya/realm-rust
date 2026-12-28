@@ -14,10 +14,7 @@ use crate::object_store::schema::string_for_property_type;
 use crate::string_data::StringData;
 use core::mem::MaybeUninit;
 use crate::table_ref::const_table_ref_deref;
-use crate::table_view::{
-    table_view_avg as tv_avg, table_view_max as tv_max, table_view_min as tv_min,
-    table_view_sum as tv_sum,
-};
+use crate::table_view::{avg as tv_avg, max as tv_max, min as tv_min, sum as tv_sum, TableView};
 use crate::table::columns::get_collection_type as table_get_collection_type;
 use crate::table::objects::get_class_name as table_get_class_name;
 
@@ -114,12 +111,13 @@ unsafe fn on_query(ret: *mut OptMixed, q: *const u8, col: i64, a: Agg) {
 unsafe fn on_table_view(ret: *mut OptMixed, tv: *const u8, col: i64, a: Agg) {
     // SAFETY: the caller guarantees both.
     unsafe {
-        match a {
-            Agg::Min => tv_min(ret.cast(), tv, col, core::ptr::null_mut()),
-            Agg::Max => tv_max(ret.cast(), tv, col, core::ptr::null_mut()),
-            Agg::Sum => tv_sum(ret.cast(), tv, col),
-            Agg::Avg => tv_avg(ret.cast(), tv, col, core::ptr::null_mut()),
-        };
+        let view = TableView::from_ptr(tv);
+        ret.cast::<crate::types::OptMixed>().write(match a {
+            Agg::Min => tv_min(view, col, None),
+            Agg::Max => tv_max(view, col, None),
+            Agg::Sum => tv_sum(view, col),
+            Agg::Avg => tv_avg(view, col, None),
+        });
     }
 }
 
