@@ -122,22 +122,19 @@ extern "C" {
     static TI_MODIFY_PK: u8;
 }
 
-/// # Safety
-///
-/// `p` points to the live object it names.
+/// The address of the field at byte offset `off` of `p`. Computing it is
+/// safe; dereferencing it needs `p` to point to a live object with that field.
 #[inline]
-unsafe fn f<T>(p: *const u8, off: usize) -> *mut T {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        p.add(off) as *mut T
-    }
+fn f<T>(p: *const u8, off: usize) -> *mut T {
+    p.wrapping_add(off) as *mut T
 }
 
 /// The vptr value for a vtable: past offset-to-top and typeinfo.
 ///
 /// # Safety
 ///
-/// `this` points to a live `Object`. `vt` is the class's vtable.
+/// `this` points to writable, aligned storage for an exception object of
+/// the class whose vtable is `vt`.
 unsafe fn set_vptr(this: *mut u8, vt: *const [*const u8; 5]) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -634,7 +631,7 @@ impl Drop for Partial {
 ///
 /// # Safety
 ///
-/// `this` points to a live `Object`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` points to a live `Object`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 unsafe fn finish_construct(this: *mut u8, s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -658,7 +655,7 @@ unsafe fn finish_construct(this: *mut u8, s: *const u8, o: *const u8, parent: *c
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 unsafe fn construct_moving(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -673,7 +670,7 @@ unsafe fn construct_moving(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 unsafe fn construct_copying(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -687,7 +684,7 @@ unsafe fn construct_copying(this: *mut u8, r: *const [usize; 2], s: *const u8, o
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`.
 unsafe fn construct_via_temp(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -741,7 +738,7 @@ pub unsafe extern "C" fn object_c1_default(this: *mut u8) {
 
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 #[export_name = "_ZN5realm6ObjectC2ESt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaERKNS_3ObjES9_NS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn object_c2_base(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -751,7 +748,7 @@ pub unsafe extern "C-unwind" fn object_c2_base(this: *mut u8, r: *mut [usize; 2]
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 #[export_name = "_ZN5realm6ObjectC1ESt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaERKNS_3ObjES9_NS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn object_c1_base(this: *mut u8, r: *mut [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -762,7 +759,7 @@ pub unsafe extern "C-unwind" fn object_c1_base(this: *mut u8, r: *mut [usize; 2]
 
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 #[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEERKNS_12ObjectSchemaERKNS_3ObjESB_NS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn object_c2_schema_ref(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -772,7 +769,7 @@ pub unsafe extern "C-unwind" fn object_c2_schema_ref(this: *mut u8, r: *const [u
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`). `o` points to a live `Obj`. `parent` points to a live `Obj`.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`. `o` points to a live `Obj`. `parent` points to a live `Obj`.
 #[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEERKNS_12ObjectSchemaERKNS_3ObjESB_NS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn object_c1_schema_ref(this: *mut u8, r: *const [usize; 2], s: *const u8, o: *const u8, parent: *const u8, col: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -787,7 +784,7 @@ pub unsafe extern "C-unwind" fn object_c1_schema_ref(this: *mut u8, r: *const [u
 ///
 /// # Safety
 ///
-/// `r` points to a `shared_ptr<Realm>`. `o` points to a live `Obj`.
+/// `r` points to a live `Realm`. `o` points to a live `Obj`.
 unsafe fn find_object_schema_for_obj(r: *const u8, o: *const u8) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -879,7 +876,7 @@ pub unsafe extern "C-unwind" fn object_c1_link(this: *mut u8, r: *const [usize; 
 ///
 /// # Safety
 ///
-/// `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 unsafe fn schema_table(r: *const [usize; 2], s: *const u8) -> *mut u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -893,7 +890,7 @@ unsafe fn schema_table(r: *const [usize; 2], s: *const u8) -> *mut u8 {
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 unsafe fn construct_from_key(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -908,7 +905,7 @@ unsafe fn construct_from_key(this: *mut u8, r: *const [usize; 2], s: *const u8, 
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 unsafe fn construct_from_index(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
@@ -924,7 +921,7 @@ unsafe fn construct_from_index(this: *mut u8, r: *const [usize; 2], s: *const u8
 
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 #[export_name = "_ZN5realm6ObjectC2INS_6ObjKeyEEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
 pub unsafe extern "C-unwind" fn object_c2_key_t(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -934,7 +931,7 @@ pub unsafe extern "C-unwind" fn object_c2_key_t(this: *mut u8, r: *const [usize;
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 #[export_name = "_ZN5realm6ObjectC1INS_6ObjKeyEEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
 pub unsafe extern "C-unwind" fn object_c1_key_t(this: *mut u8, r: *const [usize; 2], s: *const u8, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -944,7 +941,7 @@ pub unsafe extern "C-unwind" fn object_c1_key_t(this: *mut u8, r: *const [usize;
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 #[export_name = "_ZN5realm6ObjectC2ImEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
 pub unsafe extern "C-unwind" fn object_c2_index_t(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -954,7 +951,7 @@ pub unsafe extern "C-unwind" fn object_c2_index_t(this: *mut u8, r: *const [usiz
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to the live object it names (an `ObjectSchema` or `std::string`).
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `s` points to a live `ObjectSchema`.
 #[export_name = "_ZN5realm6ObjectC1ImEERKSt10shared_ptrINS_5RealmEEPKNS_12ObjectSchemaET_"]
 pub unsafe extern "C-unwind" fn object_c1_index_t(this: *mut u8, r: *const [usize; 2], s: *const u8, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -968,7 +965,7 @@ pub unsafe extern "C-unwind" fn object_c1_index_t(this: *mut u8, r: *const [usiz
 ///
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` points to a live `StringData` view or argument it names.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` and `size` are a class or property name: `size` bytes readable for the call.
 #[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEENS_10StringDataENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn object_c2_type_key(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -979,7 +976,7 @@ pub unsafe extern "C-unwind" fn object_c2_type_key(this: *mut u8, r: *const [usi
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` points to a live `StringData` view or argument it names.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` and `size` are a class or property name: `size` bytes readable for the call.
 #[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEENS_10StringDataENS_6ObjKeyE"]
 pub unsafe extern "C-unwind" fn object_c1_type_key(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, key: i64) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -989,7 +986,7 @@ pub unsafe extern "C-unwind" fn object_c1_type_key(this: *mut u8, r: *const [usi
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` points to a live `StringData` view or argument it names.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` and `size` are a class or property name: `size` bytes readable for the call.
 #[export_name = "_ZN5realm6ObjectC2ERKSt10shared_ptrINS_5RealmEENS_10StringDataEm"]
 pub unsafe extern "C-unwind" fn object_c2_type_index(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1000,7 +997,7 @@ pub unsafe extern "C-unwind" fn object_c2_type_index(this: *mut u8, r: *const [u
 }
 /// # Safety
 ///
-/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` points to a live `StringData` view or argument it names.
+/// `this` is `Object` storage. `r` points to a `shared_ptr<Realm>`. `data` and `size` are a class or property name: `size` bytes readable for the call.
 #[export_name = "_ZN5realm6ObjectC1ERKSt10shared_ptrINS_5RealmEENS_10StringDataEm"]
 pub unsafe extern "C-unwind" fn object_c1_type_index(this: *mut u8, r: *const [usize; 2], data: *const u8, size: usize, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1215,7 +1212,7 @@ pub unsafe extern "C-unwind" fn object_verify_attached(this: *const u8) {
 ///
 /// # Safety
 ///
-/// `this` points to a live `Object`. `data` points to a live `StringData` view or argument it names.
+/// `this` points to a live `Object`. `data` and `size` are a class or property name: `size` bytes readable for the call.
 #[export_name = "_ZNK5realm6Object17property_for_nameENS_10StringDataE"]
 pub unsafe extern "C-unwind" fn object_property_for_name(this: *const u8, data: *const u8, size: usize) -> *const u8 {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
@@ -1249,7 +1246,8 @@ pub unsafe extern "C-unwind" fn object_property_for_name(this: *const u8, data: 
 ///
 /// # Safety
 ///
-/// `s` points to the live object it names (an `ObjectSchema` or `std::string`). `data` points to a live `StringData` view or argument it names.
+/// `s` points to writable, aligned storage for a `std::string`. `data` is
+/// null, or points to `size` bytes readable for the call.
 unsafe fn std_string_from_view(s: *mut u8, data: *const u8, size: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {

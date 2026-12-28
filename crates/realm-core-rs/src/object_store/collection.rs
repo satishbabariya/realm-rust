@@ -229,15 +229,8 @@ unsafe fn type_name(this: *const u8) -> *const u8 {
 }
 
 /// `ObjectSchema::from_core_type(col) & ~PropertyType::Collection`.
-///
-/// # Safety
-///
-/// `col` is a valid column key.
-unsafe fn element_type(col: i64) -> u16 {
-    // SAFETY: the caller guarantees `col`.
-    unsafe {
-        (object_schema_from_core_type(col) as u16) & PROPERTY_TYPE_NOT_COLLECTION
-    }
+fn element_type(col: i64) -> u16 {
+    object_schema_from_core_type(col) & PROPERTY_TYPE_NOT_COLLECTION
 }
 
 /// `CollectionBase::get_target_table()` (inline): `get_obj().get_target_table(get_col_key())`.
