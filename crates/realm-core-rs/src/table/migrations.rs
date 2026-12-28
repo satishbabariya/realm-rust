@@ -4,7 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::*;
-use crate::cluster_tree::handle::Step;
+use crate::cluster_tree::Step;
 use crate::collection_parent::elem::{BinE, MixE, StrE};
 use crate::collection_parent::set_t::Set;
 use crate::dictionary::Dictionary;

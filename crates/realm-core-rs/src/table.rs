@@ -23,7 +23,7 @@ use crate::abi::array::{Array, ArrayCell};
 use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
 use crate::array_string_short::StringData;
-use crate::cluster_tree::handle::ClusterTree;
+use crate::cluster_tree::ClusterTree;
 use crate::group::handle::Group;
 use crate::index_string::handle::Index;
 use crate::index_string::StringIndex;
@@ -406,6 +406,11 @@ impl Table {
         self.spec.get().cast()
     }
 
+    /// `get_instance_version()`: it changes when a ref to the table becomes stale.
+    pub(crate) fn instance_version(&self) -> u64 {
+        self.alloc.instance_version()
+    }
+
     /// `get_content_version()`
     #[inline]
     pub(crate) fn content_version(&self) -> u64 {
@@ -418,7 +423,7 @@ impl Table {
     }
 
     #[inline]
-    fn bump_storage_version(&self) {
+    pub(crate) fn bump_storage_version(&self) {
         self.alloc.bump_storage_version();
     }
 
@@ -520,7 +525,7 @@ pub unsafe extern "C-unwind" fn table_c1(t: *mut Table, repl: *const *mut u8, al
         let own_alloc = (&raw const (*t).alloc).cast::<u8>();
         Array::construct((&raw mut (*t).top).cast(), own_alloc);
         Spec::construct((&raw mut (*t).spec).cast(), own_alloc);
-        ClusterTree::construct(&raw mut (*t).clusters, t, TOP_CLUSTER_TREE);
+        ClusterTree::construct(&raw mut (*t).clusters, t, t.cast(), TOP_CLUSTER_TREE);
         (&raw mut (*t).tombstones).write(Cell::new(null_mut()));
         (&raw mut (*t).key).write(Cell::new(TABLEKEY_NULL));
 
@@ -611,7 +616,7 @@ unsafe fn destroy_members(table: &Table) {
         if !tombstones.is_null() {
             ClusterTree::delete(tombstones);
         }
-        crate::cluster_tree::tree_d1(table.clusters.as_ptr());
+        ClusterTree::destroy((&raw const table.clusters).cast_mut());
     }
 }
 

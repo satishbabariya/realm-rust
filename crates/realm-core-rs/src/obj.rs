@@ -19,7 +19,7 @@ use crate::abi::array::MemRef;
 use crate::abi::decimal::Decimal128;
 use crate::abi::layout as L;
 use crate::cluster::leaf::{Kind, LeafBuf};
-use crate::cluster_tree::handle::ClusterTree;
+use crate::cluster_tree::ClusterTree;
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
 use crate::error_codes::code;
@@ -38,7 +38,6 @@ use crate::table::objects::{
 pub(crate) use crate::table_ref::const_table_ref_bool as tref_bool;
 pub use crate::types::{ObjLink, OptBool, OptF32, OptF64, OptI64, TableRef};
 pub use crate::types::TableRef as TRef;
-pub(crate) use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 pub(crate) use crate::table::columns::{
     get_collection_type as table_get_collection_type,
     get_opposite_table as table_get_opposite_table,
@@ -552,9 +551,6 @@ impl CascadeState {
             to_be_nullified: StdVec::EMPTY,
             group: crate::group::handle::group_ptr(group),
         }
-    }
-    pub(crate) fn ptr(&mut self) -> *mut u8 {
-        (self as *mut CascadeState).cast()
     }
     /// `m_group`
     pub(crate) fn group(&self) -> Option<&Group> {

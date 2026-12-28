@@ -123,3 +123,14 @@ pub(crate) fn throw_format_in(
         throw_pending(pending, class, code, &*bytes, || message.destroy())
     }
 }
+
+/// `throw OutOfBounds(message, ndx, len)`
+#[cold]
+pub(crate) fn throw_out_of_bounds(message: &[u8], ndx: usize, len: usize) -> ! {
+    let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
+    // SAFETY: the storage has the size of the class, and these are its type info and destructor.
+    unsafe {
+        e::out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), ndx, len); // Throws
+        pending.throw(e::OutOfBounds::TI.as_ptr().cast(), e::OutOfBounds::d1)
+    }
+}

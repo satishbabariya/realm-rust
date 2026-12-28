@@ -19,6 +19,8 @@ use core::cell::Cell;
 use core::mem::offset_of;
 use core::ops::Deref;
 
+pub(crate) use dump::cluster_dump_objects;
+pub(crate) use erase::{cluster_erase, cluster_nullify_incoming_links};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
 pub(crate) use field_values::{field_values_d1, field_values_insert};
 use leaf::{Kind, Leaf, LeafBuf};
@@ -26,14 +28,14 @@ use rtti::typed_link_vtable;
 pub(crate) use rtti::{cluster_d1, key_array_vptr};
 
 use crate::abi::array::{
-    destroy_deep_ref, get_size_from_header, translate, vtable_fn, ArrayCell, LocalArray, MemRef,
+    construct_array_at, destroy_deep_ref, get_size_from_header, translate, vtable_fn, ArrayCell, LocalArray, MemRef,
 };
 use crate::abi::layout as L;
 use crate::array::get_from_header;
 use crate::array_unsigned::UnsignedCell;
 use crate::bpt::Bpt;
-use crate::cluster_tree::handle::{ClusterTree, FieldValue};
-use crate::cluster_tree::{tree_set_spec, StackNode};
+use crate::cluster_tree::{ClusterTree, FieldValue};
+use crate::cluster_tree::node::{Node, NodeBuf};
 use crate::collection_parent::elem::LinkE;
 use crate::error_codes::code;
 use crate::libstdcxx::StdVec;
@@ -62,10 +64,10 @@ const MAX_OBJECTS: usize = 256;
 /// stay in place, because the array of the keys has a pointer to its parent.
 #[repr(C)]
 pub struct ClusterNode {
-    array: ArrayCell,
+    pub(crate) array: ArrayCell,
     tree_top: Cell<*const ClusterTree>,
     /// `m_keys`. It is not attached in the compact form.
-    keys: UnsignedCell,
+    pub(crate) keys: UnsignedCell,
     offset: Cell<u64>,
 }
 const _: () = {
@@ -76,19 +78,36 @@ const _: () = {
 };
 
 impl ClusterNode {
-    /// # Safety
-    /// `this` must be a node that keeps the promises of [`ClusterNode`] during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
-        // SAFETY: same contract.
-        unsafe { &*this.cast() }
-    }
-
     pub(crate) fn as_ptr(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast()
     }
 
+    /// `ClusterNode(offset, tree.get_alloc(), tree)`, which is not attached.
+    ///
+    /// # Safety
+    /// `this` must be writable, and stay in place from now on. `vtable` must be that of the class of
+    /// the node. The tree must outlive it.
+    pub(crate) unsafe fn construct(this: *mut Self, vtable: *const u8, offset: u64, tree: &ClusterTree) {
+        const NODE: usize = 0x10;
+        const PARENT: usize = 0xf8;
+        // SAFETY: same contract. The vtable has these address points.
+        unsafe {
+            construct_array_at(this.cast(), vtable.add(NODE), vtable.add(PARENT), tree.allocator());
+            (&raw mut (*this).tree_top).write(Cell::new(tree));
+            (&raw mut (*this).keys).write(UnsignedCell::new(key_array_vptr(), tree.allocator()));
+            (&raw mut (*this).offset).write(Cell::new(offset));
+            (*this).keys.set_parent((*this).array.as_array_parent(), 0);
+        }
+    }
+
+    /// Whether this is a [`Cluster`].
+    pub(crate) fn is_leaf(&self) -> bool {
+        // SAFETY: a node starts with its vptr.
+        unsafe { *self.as_ptr().cast::<*const u8>() == rtti::cluster_vtable().wrapping_add(0x10) }
+    }
+
     /// `m_tree_top`
-    fn tree(&self) -> &ClusterTree {
+    pub(crate) fn tree(&self) -> &ClusterTree {
         // SAFETY: the tree is alive.
         unsafe { &*self.tree_top.get() }
     }
@@ -100,7 +119,7 @@ impl ClusterNode {
 
     /// The array of the keys, which are relative to the offset of this node. `None` in the compact
     /// form.
-    fn keys(&self) -> Option<&UnsignedCell> {
+    pub(crate) fn keys(&self) -> Option<&UnsignedCell> {
         self.keys.is_attached().then_some(&self.keys)
     }
 
@@ -189,11 +208,7 @@ pub extern "C" fn cluster_node_get_owning_table(this: &ClusterNode) -> *mut u8 {
 /// `void ClusterNode::get(ObjKey, State&) const`: finds an object. Throws if there is none.
 #[export_name = "_ZNK5realm11ClusterNode3getENS_6ObjKeyERNS0_5StateE"]
 pub extern "C-unwind" fn cluster_node_get(this: &ClusterNode, key: i64, state: &mut State) {
-    const TRY_GET: usize = 0xa0;
-    type TryGet = unsafe extern "C" fn(*const u8, u64, *mut State) -> bool;
-    // SAFETY: the slot has this signature.
-    let find = |state| unsafe { vtable_fn::<TryGet>(this.as_ptr(), TRY_GET)(this.as_ptr(), key as u64, state) };
-    if key == NULL_KEY || !find(state) {
+    if key == NULL_KEY || !Node::of(this).try_get(key as u64, state) {
         let args = [Printable::int(key), text(get_name(this.table()))];
         throw_format(Class::KeyNotFound, code::KeyNotFound, c"No object with key '%1' in '%2'", &args);
     }
@@ -210,32 +225,66 @@ pub extern "C-unwind" fn cluster_tree_get(tree: &ClusterTree, key: i64) -> Obj {
 
 /// `ClusterNode::IteratorState`: a position in the cluster that an iterator is at.
 #[repr(C)]
-pub struct IteratorState<'a> {
-    /// Its cluster may be detached.
-    leaf: &'a Cluster,
-    key_offset: i64,
-    index: usize,
+pub struct IteratorState {
+    /// The accessor in the same iterator. It may be detached.
+    leaf: *const Cluster,
+    pub(crate) key_offset: Cell<i64>,
+    pub(crate) index: Cell<usize>,
+}
+const _: () = {
+    assert!(size_of::<IteratorState>() == L::ClusterNodeIteratorState_SIZE);
+    assert!(offset_of!(IteratorState, key_offset) == L::ClusterNodeIteratorState_m_key_offset);
+    assert!(offset_of!(IteratorState, index) == L::ClusterNodeIteratorState_m_current_index);
+};
+
+impl IteratorState {
+    /// # Safety
+    /// `leaf` must be a constructed cluster that outlives this.
+    pub(crate) unsafe fn new(leaf: *const Cluster) -> Self {
+        IteratorState { leaf, key_offset: Cell::new(0), index: Cell::new(0) }
+    }
+
+    /// `m_current_leaf`
+    pub(crate) fn leaf(&self) -> &Cluster {
+        // SAFETY: the cluster outlives this.
+        unsafe { &*self.leaf }
+    }
+
+    /// `clear()`
+    pub(crate) fn clear(&self) {
+        self.leaf().array.detach();
+        self.key_offset.set(0);
+        self.index.set(usize::MAX);
+    }
+
+    /// `init(state, key)`
+    ///
+    /// # Safety
+    /// `state` must be the place of the object with this key, in the tree of the cluster.
+    pub(crate) unsafe fn init(&self, state: &State, key: i64) {
+        let leaf = self.leaf();
+        // SAFETY: same contract.
+        unsafe { leaf.init(state.mem()) };
+        self.index.set(state.index);
+        self.key_offset.set(key.wrapping_sub(leaf.key_value(state.index) as i64));
+        leaf.set_offset(self.key_offset.get() as u64);
+    }
 }
 
 /// `void ClusterNode::IteratorState::clear()`
 #[export_name = "_ZN5realm11ClusterNode13IteratorState5clearEv"]
-pub extern "C" fn iterator_state_clear(this: &mut IteratorState) {
-    this.leaf.array.detach();
-    this.key_offset = 0;
-    this.index = usize::MAX;
+pub extern "C" fn iterator_state_clear(this: &IteratorState) {
+    this.clear()
 }
 
 /// `void ClusterNode::IteratorState::init(State&, ObjKey)`
 ///
 /// # Safety
-/// `state` must be the place of the object with this key, in the tree of the cluster of the iterator.
+/// As for [`IteratorState::init`].
 #[export_name = "_ZN5realm11ClusterNode13IteratorState4initERNS0_5StateENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn iterator_state_init(this: &mut IteratorState, state: &State, key: i64) {
+pub unsafe extern "C-unwind" fn iterator_state_init(this: &IteratorState, state: &State, key: i64) {
     // SAFETY: same contract.
-    unsafe { this.leaf.init(state.mem()) };
-    this.index = state.index;
-    this.key_offset = key.wrapping_sub(this.leaf.key_value(state.index) as i64);
-    this.leaf.set_offset(this.key_offset as u64);
+    unsafe { this.init(state, key) }
 }
 
 /// `static MemRef Cluster::create_empty_cluster(Allocator&)`: a cluster without columns.
@@ -261,6 +310,15 @@ impl Cluster {
     pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
         // SAFETY: same contract.
         unsafe { &*this.cast() }
+    }
+
+    /// `Cluster(offset, tree.get_alloc(), tree)`, which is not attached.
+    ///
+    /// # Safety
+    /// As for [`ClusterNode::construct`].
+    pub(crate) unsafe fn construct(this: *mut Self, offset: u64, tree: &ClusterTree) {
+        // SAFETY: same contract.
+        unsafe { ClusterNode::construct(this.cast(), rtti::cluster_vtable(), offset, tree) }
     }
 
     /// `init(mem)`: attaches the cluster to a node.
@@ -345,7 +403,7 @@ impl Cluster {
         let leaf = unsafe {
             let leaf = buffer.construct(kind, self.array.allocator());
             leaf.set_parent(self.array.as_array_parent(), col_ndx + FIRST_COLUMN);
-            leaf.set_spec(self.tree().as_ptr(), col_ndx as u32);
+            leaf.set_spec(self.tree(), col_ndx);
             leaf.init_from_parent();
             leaf
         };
@@ -379,7 +437,7 @@ impl Cluster {
         // SAFETY: same contract. The slots have these signatures.
         unsafe {
             if vtable_fn::<unsafe extern "C" fn(*const u8) -> bool>(leaf, NEED_SPEC)(leaf) {
-                tree_set_spec(self.tree().as_ptr(), leaf, col_ndx as u32);
+                self.tree().set_spec(leaf, col_ndx);
             }
             vtable_fn::<unsafe extern "C" fn(*mut u8, usize)>(leaf, INIT_FROM_REF)(leaf, r#ref);
             let set_parent = vtable_fn::<unsafe extern "C" fn(*mut u8, *mut u8, usize)>(leaf, SET_PARENT);
@@ -771,9 +829,8 @@ pub extern "C-unwind" fn cluster_insert(
         state.index = ndx;
         return 0;
     }
-    let mut node = StackNode::new();
-    // SAFETY: the allocator and the tree outlive the new accessor, which stays in place.
-    let new_leaf = unsafe { Cluster::from_ptr(node.cluster(0, this.array.allocator(), this.tree().as_ptr())) };
+    let mut buffer = NodeBuf::new();
+    let new_leaf = buffer.cluster(this.tree(), 0);
     cluster_create(new_leaf); // Throws
     match next_key_value {
         None => {

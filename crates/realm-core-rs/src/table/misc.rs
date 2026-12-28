@@ -13,7 +13,7 @@ use super::*;
 use crate::abi::array::{create_static, DestroyDeepGuard, LocalArray, MemRef, OwnedNode};
 use crate::cluster::{create_empty_cluster, Cluster};
 use crate::cluster::leaf::{Kind, LeafBuf};
-use crate::cluster_tree::handle::Step;
+use crate::cluster_tree::Step;
 use crate::error_codes::code::{IllegalOperation, MigrationFailed};
 use crate::libstdcxx::LocalVec;
 use crate::path_element::PathElement;

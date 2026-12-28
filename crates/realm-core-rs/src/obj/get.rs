@@ -192,7 +192,7 @@ impl Obj {
         // SAFETY: same contract. The buffer stays in place.
         let leaf = unsafe {
             let leaf = buf.construct(kind, table.allocator());
-            leaf.set_spec(table.clusters.as_ptr(), idx);
+            leaf.set_spec(&table.clusters, idx as usize);
             leaf.init_from_ref(self.column_ref(idx)); // Throws
             leaf
         };

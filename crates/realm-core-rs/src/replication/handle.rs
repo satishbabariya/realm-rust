@@ -117,6 +117,12 @@ impl Replication {
         unsafe { call_virtual!(self, 0xc0, (table.as_ptr() => *const u8, key => i64, primary_key => Mixed)) } // Throws
     }
 
+    /// `remove_object(const Table*, ObjKey)`
+    pub(crate) fn remove_object(&self, table: &Table, key: i64) {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0xc8, (table.as_ptr() => *const u8, key => i64)) } // Throws
+    }
+
     /// `create_linked_object(const Table*, ObjKey)`, which is not virtual.
     pub(crate) fn create_linked_object(&self, table: &Table, key: i64) {
         // SAFETY: both objects are valid.

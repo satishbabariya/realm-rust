@@ -4,11 +4,8 @@
 use core::mem::{offset_of, MaybeUninit};
 
 use super::Value;
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cluster::Cluster;
-use crate::cluster_tree::handle::ClusterTree;
-use crate::cluster_tree::tree_traverse;
+use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
 use crate::libstdcxx::StdVec;
@@ -136,25 +133,6 @@ impl ClusterColumn {
     }
 }
 
-/// The traverse lambda of `get_all_keys`: push every real key of the cluster.
-///
-/// # Safety
-/// `keys` must be constructed, and `cluster` attached.
-unsafe extern "C-unwind" fn all_keys_cb(keys: *mut u8, cluster: *const u8) -> i32 {
-    /// `Cluster::node_size()`, called through the vtable (the oracle devirtualises
-    /// it only speculatively).
-    const NODE_SIZE_VSLOT: usize = 0x48;
-    // SAFETY: same contract.
-    unsafe {
-        let keys = &mut *keys.cast::<StdVec<i64>>();
-        let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vtable_fn(cluster, NODE_SIZE_VSLOT);
-        for ndx in 0..node_size(cluster) {
-            keys.push(Cluster::from_ptr(cluster).key(ndx)); // Throws
-        }
-    }
-    0 // IteratorControl::AdvanceToNext
-}
-
 /// `std::vector<ObjKey> ClusterColumn::get_all_keys() const`
 ///
 /// # Safety
@@ -162,11 +140,16 @@ unsafe extern "C-unwind" fn all_keys_cb(keys: *mut u8, cluster: *const u8) -> i3
 #[export_name = "_ZNK5realm13ClusterColumn12get_all_keysEv"]
 pub unsafe extern "C-unwind" fn get_all_keys(ret: *mut StdVec<i64>, this: *const ClusterColumn) -> *mut StdVec<i64> {
     let mut keys = crate::libstdcxx::LocalVec::<i64>::new();
-    // SAFETY: same contract. The callback gets a vector.
+    // SAFETY: same contract.
     unsafe {
-        let tree = (*this).tree;
-        keys.0.reserve(tree.add(L::ClusterTree_m_size).cast::<usize>().read()); // Throws
-        tree_traverse(tree, (&raw mut keys.0).cast(), all_keys_cb as *const ()); // Throws
+        let tree = ClusterTree::from_ptr((*this).tree);
+        keys.0.reserve(tree.len()); // Throws
+        tree.traverse(|cluster| {
+            for ndx in 0..cluster.len() {
+                keys.0.push(cluster.key(ndx)); // Throws
+            }
+            Step::Next
+        }); // Throws
         ret.write(keys.into_inner());
     }
     ret
