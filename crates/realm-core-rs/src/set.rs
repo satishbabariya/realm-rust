@@ -38,6 +38,7 @@ use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
 
+mod header_inline;
 pub(crate) mod lnk_set;
 
 // ---------------------------------------------------------------------------

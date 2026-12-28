@@ -446,7 +446,7 @@ impl Obj {
     ///
     /// # Safety
     /// The index must be from [`build_index`](Self::build_index), for an object of this table.
-    pub(super) unsafe fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
+    pub(crate) unsafe fn collection_ref(&self, index: u64, collection_type: CollectionType) -> usize {
         // SAFETY: same contract.
         unsafe {
             if si_is_collection(index) {
@@ -467,7 +467,7 @@ impl Obj {
     ///
     /// # Safety
     /// As for [`collection_ref`](Self::collection_ref).
-    pub(super) unsafe fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
+    pub(crate) unsafe fn has_collection(&self, index: u64, collection_type: CollectionType) -> bool {
         // SAFETY: same contract.
         unsafe {
             si_is_collection(index)
@@ -480,7 +480,7 @@ impl Obj {
     ///
     /// # Safety
     /// As for [`collection_ref`](Self::collection_ref). `ref` must be 0 or that of such a collection.
-    pub(super) unsafe fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
+    pub(crate) unsafe fn set_collection_ref(&self, index: u64, r#ref: usize, collection_type: CollectionType) {
         let idx = si_index(index);
         // SAFETY: same contract.
         unsafe {

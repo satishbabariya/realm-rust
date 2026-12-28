@@ -1094,20 +1094,9 @@ macro_rules! bpt_fn {
 // them only in already ported members, as weak copies): referenced weakly
 // so that a vtable slot never extracts a ported member (JOURNAL, unit 94).
 core::arch::global_asm!(
-    ".weak _ZN5realm11ArrayBinary10set_parentEPNS_11ArrayParentEm",
-    ".weak _ZN5realm11ArrayString10set_parentEPNS_11ArrayParentEm",
-    ".weak _ZN5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
     ".weak _ZN5realm14ArrayTypedLink10set_parentEPNS_11ArrayParentEm",
-    ".weak _ZN5realm15ArrayDecimal12810set_parentEPNS_11ArrayParentEm",
-    ".weak _ZNK5realm11ArrayString8set_specEPNS_4SpecEm",
-    ".weak _ZNK5realm11ArrayString9need_specEv",
-    ".weak _ZNK5realm13BPlusTreeLeaf10is_compactEv",
-    ".weak _ZNK5realm13BPlusTreeLeaf7is_leafEv",
     ".weak _ZNK5realm14ArrayTypedLink7get_anyEm",
-    ".weak _ZNK5realm15ArrayDecimal12813calc_byte_lenEmm",
     ".weak _ZTIN5realm14ArrayTypedLinkE",
-    ".weak _ZThn112_N5realm12ArrayInteger10set_parentEPNS_11ArrayParentEm",
-    ".weak _ZThn8_NK5realm15ArrayDecimal12813calc_byte_lenEmm",
 );
 
 core::arch::global_asm!(include_str!("bpt/rtti.s"), options(att_syntax));
@@ -1116,3 +1105,4 @@ mod exports {
     use super::*;
     include!("bpt/exports.rs");
 }
+mod header_inline;

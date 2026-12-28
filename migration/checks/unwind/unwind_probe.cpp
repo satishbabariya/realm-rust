@@ -11386,6 +11386,28 @@ static void cp_child()
             std::printf("    depth %d threw code %d \"%s\"\n", depth, int(e.code()), e.what());
         }
     });
+    // has_changed() through the vtable of a collection that the library made: true once after
+    // each change, for lists, sets and dictionaries of values and of links.
+    gr_try("has_changed", [&] {
+        const ObjKey k0 = b->begin()->get_key();
+        const std::pair<const char*, std::function<void()>> cases[] = {
+            {"lint?", [&] { o.get_list<util::Optional<int64_t>>(c["lint?"]).add(int64_t(3)); }},
+            {"sint?", [&] { o.get_set<util::Optional<int64_t>>(c["sint?"]).insert(int64_t(12345)); }},
+            {"dint?", [&] { o.get_dictionary(c["dint?"]).insert("hc", int64_t(3)); }},
+            {"llink", [&] { o.get_linklist(c["llink"]).add(k0); }},
+            {"slink", [&] { o.get_linkset(c["slink"]).insert(k0); }},
+            {"dlink", [&] { o.get_dictionary(c["dlink"]).insert("hc", k0); }},
+        };
+        for (auto& [name, change] : cases) {
+            CollectionBasePtr p = o.get_collection_ptr(c[name]);
+            bool first = p->has_changed();
+            bool again = p->has_changed();
+            change();
+            bool after = p->has_changed();
+            bool after_again = p->has_changed();
+            std::printf("    %s: %d %d after change %d %d\n", name, first, again, after, after_again);
+        }
+    });
     tr->commit();
     tr.reset();
     db.reset();
