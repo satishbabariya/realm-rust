@@ -15,6 +15,9 @@
 //!   - add the unit's path to `ported_units.txt`; `make hybrid` checks the link map
 
 #![deny(improper_ctypes_definitions)]
+// The rules for unsafe code (.claude/rules/unsafe-rust.md) hold for every module.
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 #[cfg(not(test))]
 mod panic_abort;

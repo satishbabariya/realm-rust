@@ -7018,3 +7018,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   runs before `main` and the recycler use `OnceLock`, which allocates nothing.
 - **The search for `_GLOBAL__sub_I_s2cellid.cc` maps the executable and reads it as a slice,** with checked offsets.
 - **`Group::table_name` has no check that the group is attached.** The key is not found then, as in C++.
+- **The rules for unsafe code are denied in `lib.rs` for the whole crate.** `bson_regex.rs` was the last file without them. The
+  `deny` lines in the other files are redundant now, and harmless.
+- **Of the 51 extern declarations of ported functions that are left, 45 are addresses for vtables and type information.** They have no
+  signature and are never called from Rust. They go away together with the C++ memory layouts.

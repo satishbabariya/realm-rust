@@ -484,13 +484,13 @@ fn insert(out: Out, b: &Bson) {
             // SAFETY: `re` is a constructed `RegularExpression`; `pattern()`
             // constructs its result in the unbuilt slot, which is then armed.
             unsafe {
-                regex_pattern(pat.as_mut().p(), re.p());
+                regex_pattern(pat.as_mut().p().cast(), &*re.p().cast());
                 pat.as_mut().arm();
             }
             out.lit(pat.bytes());
             out.lit(b"\",\"options\":\"");
             // SAFETY: `re` is a constructed `RegularExpression`.
-            out.regex_options(unsafe { regex_options(re.p()) });
+            out.regex_options(unsafe { regex_options(&*re.p().cast()) });
             out.lit(b"\"}}");
             pat.as_mut().dispose();
             re.destroy();
