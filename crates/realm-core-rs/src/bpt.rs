@@ -581,10 +581,10 @@ unsafe impl Bpt for MixE {
             let mut value1 = tree.get(ndx1);
             let mut value2 = tree.get(ndx2);
             if has_bytes(&value1) {
-                mixed::use_buffer(&mut value1, buffer1.ptr()); // Throws
+                mixed::use_buffer(&mut value1, &mut *buffer1.ptr().cast()); // Throws
             }
             if has_bytes(&value2) {
-                mixed::use_buffer(&mut value2, buffer2.ptr()); // Throws
+                mixed::use_buffer(&mut value2, &mut *buffer2.ptr().cast()); // Throws
             }
             tree.set(ndx1, value2); // Throws
             tree.set(ndx2, value1); // Throws

@@ -169,7 +169,7 @@ impl Kind for MixedMap {
     unsafe fn uncached_hash(n: *const u8) -> u64 {
         // SAFETY: the caller guarantees the pointers (see `# Safety`).
         unsafe {
-            crate::mixed::hash(n.add(N_KEY).cast()) as u64
+            crate::mixed::hash(&*n.add(N_KEY).cast()) as u64
         }
     }
 }
@@ -657,8 +657,8 @@ unsafe fn map_find(h: *const u8, key: *const Mixed) -> *mut u8 {
     unsafe {
         ht::find_by::<MixedMap>(
             h,
-            || crate::mixed::hash(key) as u64,
-            |n| crate::mixed::compare(key, n.add(N_KEY).cast()) == 0,
+            || crate::mixed::hash(&*key) as u64,
+            |n| crate::mixed::compare(&*key, &*n.add(N_KEY).cast()) == 0,
         )
     }
 }
@@ -672,9 +672,9 @@ unsafe fn map_find(h: *const u8, key: *const Mixed) -> *mut u8 {
 unsafe fn map_index(h: *mut u8, key: *const Mixed) -> *mut usize {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let code = crate::mixed::hash(key) as u64;
+        let code = crate::mixed::hash(&*key) as u64;
         let bkt = code as usize % ht::bucket_count(h);
-        let prev = ht::find_before_by::<MixedMap>(h, bkt, |n| crate::mixed::compare(key, n.add(N_KEY).cast()) == 0);
+        let prev = ht::find_before_by::<MixedMap>(h, bkt, |n| crate::mixed::compare(&*key, &*n.add(N_KEY).cast()) == 0);
         if !prev.is_null() {
             let n = ht::next(prev);
             if !n.is_null() {

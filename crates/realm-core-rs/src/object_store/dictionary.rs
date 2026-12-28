@@ -1388,7 +1388,7 @@ pub unsafe extern "C-unwind" fn change_set_add(this: *mut ChangeSet, arr: *mut R
         (*arr).push(*key);
         if (*key).m_type == MIXED_STRING {
             let s = strings_emplace_empty(&raw mut (*this).strings);
-            crate::mixed::use_buffer((*arr).e.sub(1), s.cast());
+            crate::mixed::use_buffer(&mut *(*arr).e.sub(1), &mut *s.cast());
         }
     }
 }

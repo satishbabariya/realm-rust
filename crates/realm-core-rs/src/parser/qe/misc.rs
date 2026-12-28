@@ -655,7 +655,7 @@ pub(crate) unsafe fn cml_set(p: *mut u8, i: usize, m: *const u8) {
         crate::query_expression::vb_set_mixed(p.add(8), i, m);
         let first: *mut u8 = rd(p.add(8), VB_FIRST);
         let v = &*(p.add(CML_BUF) as *const CxxVec<32>);
-        crate::mixed::use_buffer(first.add(i * 24).cast(), v.begin.add(i * 32));
+        crate::mixed::use_buffer(&mut *first.add(i * 24).cast(), &mut *v.begin.add(i * 32).cast());
     }
 }
 pub(crate) const CSV_SIZE_PUB: usize = CSV_SIZE;
@@ -732,7 +732,7 @@ pub(crate) unsafe fn cml_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
         core::mem::forget(pg);
         let first: *mut u8 = rd(p.add(8), VB_FIRST);
         for i in 0..n {
-            crate::mixed::use_buffer(first.add(i * 24).cast(), v.begin.add(i * 32));
+            crate::mixed::use_buffer(&mut *first.add(i * 24).cast(), &mut *v.begin.add(i * 32).cast());
         }
         *ret = p;
         ret

@@ -219,6 +219,23 @@ pub(crate) unsafe fn ostringstream_str_of<T>(ret: *mut StdString, write: impl Fn
 /// # Safety
 /// As for [`ostringstream_str_of`].
 pub(crate) unsafe fn stringstream_str_of(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
+    // SAFETY: same contract.
+    unsafe { with_stringstream(ret, write, true) } // Throws
+}
+
+/// [`stringstream_str_of`] for C++ code that calls the destructor of the stream, instead of having
+/// it inline. That frees the buffer without its size.
+///
+/// # Safety
+/// As for [`ostringstream_str_of`].
+pub(crate) unsafe fn stringstream_str_of_outlined(ret: *mut StdString, write: impl FnOnce(&mut OStream)) {
+    // SAFETY: same contract.
+    unsafe { with_stringstream(ret, write, false) } // Throws
+}
+
+/// # Safety
+/// As for [`ostringstream_str_of`].
+unsafe fn with_stringstream(ret: *mut StdString, write: impl FnOnce(&mut OStream), is_inline: bool) {
     let mut stream = CxxObj::<STRINGSTREAM_WORDS>::new();
     // SAFETY: same contract. The guard has room for the stream, which stays in place.
     unsafe {
@@ -226,7 +243,9 @@ pub(crate) unsafe fn stringstream_str_of(ret: *mut StdString, write: impl FnOnce
         stream.constructed(destroy_stringstream);
         write(OStream::from_raw(stream.ptr().add(L::StdStringstream_ostream))); // Throws
         stringstream_str(ret.cast(), stream.ptr()); // Throws
-        release_stringstream_buf(stream.ptr());
+        if is_inline {
+            release_stringstream_buf(stream.ptr());
+        }
     }
 }
 

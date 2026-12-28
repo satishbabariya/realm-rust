@@ -1141,7 +1141,7 @@ pub unsafe extern "C-unwind" fn results_index_of_mixed(r: *mut u8, value: *const
                     while i < (rd::<usize>(r, R_LIST_INDICES + 8) - rd::<usize>(r, R_LIST_INDICES)) / 8 {
                         let idx = *rd::<*const usize>(r, R_LIST_INDICES).add(i);
                         let m = cb_get_any(collection(r), idx);
-                        if mixed_compare(value, &m) == 0 {
+                        if mixed_compare(&*value, &m) == 0 {
                             return i;
                         }
                         i += 1;

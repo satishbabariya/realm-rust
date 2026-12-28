@@ -193,7 +193,7 @@ impl AggT for ATimestamp {
 pub(crate) struct AMixed;
 impl AggT for AMixed {
     unsafe fn sum(st: *mut u8, v: &Mixed) -> bool {
-        if crate::mixed::accumulate_numeric_to(v, st.cast()) {
+        if crate::mixed::accumulate_numeric_to(v, &mut *st.cast()) {
             count_up(st, 16);
             return true;
         }
@@ -206,7 +206,7 @@ impl AggT for AMixed {
         }
         let has = rd::<u8>(st, 24) != 0;
         let cur = st.cast::<Mixed>();
-        let c = if has { crate::mixed::compare(v, cur) } else { 0 };
+        let c = if has { crate::mixed::compare(v, &*cur) } else { 0 };
         if !has || (if max { c > 0 } else { c < 0 }) {
             *cur = *v;
             wr::<u8>(st, 24, 1);

@@ -1870,7 +1870,7 @@ impl Accum {
                     }
                 }
                 AggOp::Sum | AggOp::Avg => {
-                    if mixed_accumulate_numeric_to(v, (&raw mut self.dec).cast()) {
+                    if mixed_accumulate_numeric_to(v, &mut *(&raw mut self.dec).cast()) {
                         self.count += 1;
                     }
                 }

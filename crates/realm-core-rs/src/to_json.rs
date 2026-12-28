@@ -18,7 +18,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use core::ffi::CStr;
 use core::mem::offset_of;
 
 use crate::abi::array::vtable_fn;
@@ -33,7 +32,7 @@ use crate::libstdcxx::StdString;
 use crate::memory_output_stream::Ios;
 use crate::mixed_value::MixedValue;
 use crate::obj::{get_any, get_target_table, Obj};
-use crate::serializer::timestamp_to_string;
+use crate::serializer::timestamp_text;
 use crate::table::columns::get_parent_group;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
@@ -127,12 +126,7 @@ fn out_temporary(out: &mut OStream, text: &[u8]) {
 /// `out << timestamp`
 fn out_timestamp(out: &mut OStream, timestamp: &Timestamp) {
     let mut buffer = [0; 32];
-    // SAFETY: the result is a C string: a literal, or in the buffer.
-    let text = unsafe {
-        let text = timestamp_to_string((&raw const *timestamp).cast(), &mut buffer);
-        CStr::from_ptr(text.cast())
-    };
-    out.write(text.to_bytes()); // Throws
+    out.write(timestamp_text(timestamp, &mut buffer).to_bytes()); // Throws
 }
 
 /// `out << TableKey`

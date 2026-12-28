@@ -14,7 +14,7 @@ use crate::link_translator::printable_column_type;
 use crate::mixed::ostream_mixed;
 use crate::object_id::ObjectIdV;
 use crate::query::arrays::decimal_get;
-use crate::serializer::timestamp_to_string;
+use crate::serializer::timestamp_text;
 use crate::to_string::{printable_print, OStream};
 use crate::types::{BinaryData, Timestamp};
 
@@ -160,8 +160,7 @@ unsafe fn dump_column(this: *const u8, out: &mut OStream, col: i64, row: usize) 
                 write_or_null(out, seconds.get(row), |out, seconds| {
                     let value = Timestamp { seconds, nanoseconds: nanoseconds.get(row) as i32, is_null: false };
                     let mut text = [0; 32];
-                    let text = timestamp_to_string((&raw const value).cast(), &mut text);
-                    out.write(core::ffi::CStr::from_ptr(text.cast()).to_bytes());
+                    out.write(timestamp_text(&value, &mut text).to_bytes());
                 });
             }
             Kind::Decimal => {
