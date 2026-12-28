@@ -7,6 +7,7 @@ use core::ptr::addr_of_mut;
 use super::SetBase;
 use crate::abi::layout as L;
 use crate::bpt::export;
+use crate::collection::base::CollectionBase;
 use crate::collection::base::UpdateStatus;
 use crate::collection::unresolved::{is_unresolved, Unresolved};
 use crate::collection_parent::set_t::{Pair, Set};
@@ -20,7 +21,7 @@ use crate::obj::Obj;
 use crate::table::objects::{batch_erase_rows, remove_object};
 use crate::table::Table;
 use crate::to_string::{OStream, Ostream};
-use crate::types::{FunctionRef, StringData};
+use crate::types::FunctionRef;
 
 const VPTR: usize = 0x10;
 const OBJ_LIST_VPTR: usize = 0x1b0;
@@ -194,10 +195,6 @@ impl LnkSet {
     /// `throw OutOfBounds(util::format("Invalid index into set: %1", get_property_name()), ndx, len)`
     #[cold]
     fn throw_out_of_bounds(&self, ndx: usize, len: usize) -> ! {
-        extern "C-unwind" {
-            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-            fn get_property_name(this: *const u8) -> StringData;
-        }
         /// # Safety
         /// `this` must be such an exception, which is not used again.
         unsafe extern "C" fn destroy(this: *mut u8) {
@@ -209,7 +206,7 @@ impl LnkSet {
         // SAFETY: this is a collection. The name is that of a column, which stays there. The message
         // is not used after it is destroyed, and the storage has the size of the exception.
         unsafe {
-            let name = string_printable(get_property_name(self.as_ptr())); // Throws
+            let name = string_printable(CollectionBase::from_ptr(self.as_ptr()).property_name()); // Throws
             let mut message = LocalString::format(c"Invalid index into set: %1", &[name]); // Throws
             let bytes = message.bytes();
             out_of_bounds_c1(pending.ptr(), bytes.len(), bytes.as_ptr(), ndx, len); // Throws

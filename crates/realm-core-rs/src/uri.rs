@@ -284,7 +284,7 @@ fn throw_status(status: &Status) -> ! {
     // and destructor are those of its class. The constructor moves the copy of the status.
     unsafe {
         let e = PendingException::new(L::Exception_SIZE);
-        exception_from_status_c1(e.ptr(), status.clone().as_mut_ptr());
+        exception_from_status_c1(e.ptr(), &mut status.clone());
         e.throw(Exception::TI.as_ptr().cast(), Exception::d1)
     }
 }

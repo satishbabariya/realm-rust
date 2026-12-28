@@ -41,7 +41,7 @@ use crate::replication::handle::Replication;
 use crate::throw::{throw, throw_format_in, Class};
 use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
-use crate::types::{data_type, FunctionRef, StringData};
+use crate::types::{data_type, FunctionRef};
 
 pub(crate) mod agg;
 pub(crate) mod key;
@@ -144,21 +144,17 @@ impl ListBase {
     fn validate_index(&self, msg: &CStr, ndx: usize, size: usize) {
         if ndx >= size {
             // SAFETY: this is a collection.
-            unsafe { out_of_bounds(self.as_ptr(), msg.as_ptr().cast(), ndx, size) }
+            unsafe { out_of_bounds(CollectionBase::from_ptr(self.as_ptr()), msg.as_ptr(), ndx, size) }
         }
     }
 
     /// `throw InvalidArgument(ErrorCodes::PropertyNotNullable, util::format("List: %1", get_property_name()))`
     #[cold]
     fn throw_not_nullable(&self) -> ! {
-        extern "C-unwind" {
-            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-            fn get_property_name(this: *const u8) -> StringData;
-        }
         // The exception is allocated before the message is built.
         let pending = PendingException::new(L::Exception_SIZE);
         // SAFETY: this is a collection. The name is that of a column, which stays there.
-        let name = unsafe { crate::to_string::string_printable(get_property_name(self.as_ptr())) }; // Throws
+        let name = unsafe { crate::to_string::string_printable(CollectionBase::from_ptr(self.as_ptr()).property_name()) }; // Throws
         throw_format_in(pending, Class::InvalidArgument, code::PropertyNotNullable, c"List: %1", &[name])
     }
 
@@ -504,6 +500,12 @@ impl<E: LstE> Lst<E> {
         owner.into_shared(E::sp_vt().cast()) // Throws
     }
 
+    /// Runs `f` with `Lst(owner, col_key)`.
+    pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
+        // SAFETY: this constructs a list, which stays in place and is destroyed as one.
+        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
+    }
+
     /// `~Lst()`
     ///
     /// # Safety
@@ -780,7 +782,7 @@ impl<E: LstE> Lst<E> {
     }
 
     /// `remove(from, to)`: from the back.
-    fn remove_range(&self, from: usize, to: usize) {
+    pub(crate) fn remove_range(&self, from: usize, to: usize) {
         for ndx in (from..to).rev() {
             self.remove(ndx); // Throws
         }
@@ -859,12 +861,6 @@ impl<E: LstE> Lst<E> {
 }
 
 impl Lst<KeyE> {
-    /// Runs `f` with `Lst(owner, col_key)`.
-    pub(crate) fn with_owner<R>(owner: &Obj, col: i64, f: impl FnOnce(&Self) -> R) -> R {
-        // SAFETY: this constructs a list, which stays in place and is destroyed as one.
-        unsafe { with_object(|this| Self::construct_with_owner(this, owner, col), Self::destroy, f) } // Throws
-    }
-
     /// `get_path()`
     pub(crate) fn path(&self) -> FullPath {
         self.base().path() // Throws

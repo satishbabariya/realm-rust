@@ -213,7 +213,7 @@ pub(crate) unsafe fn system_error_construct(e: *mut u8, err_no: i32, msg: &[u8])
         let mut status = Status::new(L::ErrorCodes_SystemError, text.string().as_bytes()); // Throws
         text.destroy();
         message.destroy();
-        runtime_error_from_status_c1(e, status.as_mut_ptr());
+        runtime_error_from_status_c1(e, &mut status);
         e.cast::<*const u8>().write(vptr(&raw const VTABLE_SYSTEM_ERROR));
     }
 }

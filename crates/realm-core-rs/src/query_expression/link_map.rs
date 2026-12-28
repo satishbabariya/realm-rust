@@ -1040,7 +1040,7 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
                 if reinit {
                     match lst_objkey_init_from_parent(list, false) {
                         0 => detached = true,
-                        1 => update_unresolved(unres.cast(), rd(this, TREE)),
+                        1 => update_unresolved(&*unres.cast(), rd(this, TREE)),
                         _ => {}
                     }
                 }
@@ -1057,10 +1057,10 @@ pub unsafe extern "C-unwind" fn lnklst_get(this: *mut u8, ndx: usize) -> i64 {
         }
         let cur = lst_objkey_size(list) - (*unres).len();
         if ndx >= cur {
-            collection_out_of_bounds(this, c"get()".as_ptr().cast(), ndx, cur);
+            collection_out_of_bounds(&*this.cast(), c"get()".as_ptr(), ndx, cur);
         }
         let tree_p: *mut u8 = rd(this, TREE);
-        Tree::<KeyE>::from_ptr(tree_p).get(virtual2real(unres.cast(), ndx))
+        Tree::<KeyE>::from_ptr(tree_p).get(virtual2real(&*unres.cast(), ndx))
     }
 }
 

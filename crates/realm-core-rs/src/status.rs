@@ -21,6 +21,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::ffi::CStr;
 use core::mem::offset_of;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -29,6 +30,7 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::error_codes::error_string;
 use crate::libstdcxx::StdString;
+use crate::types::Printable;
 
 extern "C" {
     fn __cxa_guard_acquire(g: *mut u64) -> i32;
@@ -113,26 +115,53 @@ impl Status {
 
     /// `Status(code, reason)`.
     pub(crate) fn new(code: i32, reason: &[u8]) -> Self {
+        // SAFETY: this constructs the string.
+        unsafe { Self::with_reason(code, |text| StdString::construct_from(text.cast(), reason)) } // Throws
+    }
+
+    /// `Status(code, util::format(fmt, args...))`. The format may use no more than `args`.
+    pub(crate) fn format(code: i32, fmt: &CStr, args: &[Printable]) -> Self {
+        // SAFETY: this constructs the string. A `Printable` borrows what it prints.
+        unsafe {
+            Self::with_reason(code, |text| {
+                crate::to_string::format(text, fmt.as_ptr().cast(), args.as_ptr(), args.len()); // Throws
+            })
+        }
+    }
+
+    /// # Safety
+    /// `construct` must construct a `std::string` at its argument.
+    unsafe fn with_reason(code: i32, construct: impl FnOnce(*mut u8)) -> Self {
         let mut status = Status(null_mut());
         let mut text = StdStringObj::new();
-        // SAFETY: the string stays in place, and is empty after the call.
+        // SAFETY: same contract. The string stays in place, and is empty after the call.
         unsafe {
-            text.construct(|text| StdString::construct_from(text.cast(), reason)); // Throws
+            text.construct(construct); // Throws
             error_info_create(&mut status.0, code, text.ptr()); // Throws
         }
         status
     }
 
-    /// The status as C++ sees it. It can be moved from.
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut *mut u8 {
-        &mut self.0
+    fn info(&self) -> Option<&ErrorInfo> {
+        // SAFETY: the status has a reference to the object, unless it is null.
+        unsafe { self.0.cast::<ErrorInfo>().as_ref() }
+    }
+
+    /// `code()`, which is 0 for OK.
+    pub(crate) fn code(&self) -> i32 {
+        self.info().map_or(0, |info| info.code)
+    }
+
+    /// `reason()`
+    pub(crate) fn reason(&self) -> &StdString {
+        let empty = empty_reason();
+        self.info().map_or(empty, |info| &info.reason)
     }
 }
 
 impl Clone for Status {
     fn clone(&self) -> Self {
-        // SAFETY: the status has a reference to the object, unless it is null.
-        if let Some(info) = unsafe { self.0.cast::<ErrorInfo>().as_ref() } {
+        if let Some(info) = self.info() {
             info.refs.fetch_add(1, Ordering::Relaxed);
         }
         Status(self.0)
@@ -142,14 +171,24 @@ impl Clone for Status {
 impl Drop for Status {
     /// `~bind_ptr<ErrorInfo>()`.
     fn drop(&mut self) {
-        let info = self.0.cast::<ErrorInfo>();
-        // SAFETY: the status has a reference to the object, which is not null. The last
-        // one deletes it.
-        unsafe {
-            if !info.is_null() && (*info).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-                StdString::destroy(&raw mut (*info).reason);
-                operator_delete(info.cast(), size_of::<ErrorInfo>());
-            }
+        if !self.0.is_null() {
+            // SAFETY: the status has a reference to the object, and gives it up.
+            unsafe { error_info_unbind_ptr(self.0.cast()) }
+        }
+    }
+}
+
+/// `Status::ErrorInfo::unbind_ptr() const`: gives up a reference. The last one deletes the object.
+///
+/// # Safety
+/// The caller must own a reference to `this`, which it does not use again.
+#[export_name = "_ZNK5realm6Status9ErrorInfo10unbind_ptrEv"]
+pub unsafe extern "C" fn error_info_unbind_ptr(this: *mut ErrorInfo) {
+    // SAFETY: same contract.
+    unsafe {
+        if (*this).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            StdString::destroy(&raw mut (*this).reason);
+            operator_delete(this.cast(), size_of::<ErrorInfo>());
         }
     }
 }

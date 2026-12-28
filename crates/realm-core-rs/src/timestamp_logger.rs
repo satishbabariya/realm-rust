@@ -17,25 +17,16 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::ffi::CStr;
-use core::mem::offset_of;
 use std::sync::{Mutex, PoisonError};
 
-use crate::abi::layout as L;
-use crate::abi::vtable::{address_point, Slot};
+use crate::abi::vtable::{address_point, si_class_type_info, Slot};
 use crate::cxx::operator_delete;
 use crate::libstdcxx::StdString;
-use crate::logger::{
-    cat_name, log_category_set_level_threshold, logger_base_ctor, logger_base_dtor, logger_get_level_prefix,
-};
+use crate::logger::{level_prefix, LogCategory, Logger};
 use crate::timestamp_formatter::{format, Config, TimestampFormatter};
-use crate::to_string::{insert_char, ostream_insert};
+use crate::to_string::OStream;
 
 extern "C" {
-    #[link_name = "_ZSt4cerr"]
-    static mut STD_CERR: u8;
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
     #[link_name = "_ZTIN5realm4util6LoggerE"]
     static TYPEINFO_LOGGER: u8;
 }
@@ -44,16 +35,6 @@ extern "C-unwind" {
     #[link_name = "_ZNSt6chrono3_V212system_clock3nowEv"]
     fn system_clock_now() -> i64;
 }
-
-/// A C++ `util::Logger`.
-#[repr(C)]
-struct Logger {
-    vptr: *const u8,
-    thresholds: [*mut u8; 2],
-    category: *const u8,
-}
-const _: () = assert!(size_of::<Logger>() == L::Logger_SIZE);
-const _: () = assert!(offset_of!(Logger, category) == L::Logger_m_category);
 
 /// A C++ `util::TimestampStderrLogger`.
 #[repr(C)]
@@ -69,11 +50,8 @@ const _: () = assert!(size_of::<TimestampStderrLogger>() == 480);
 pub static TS_TIMESTAMP_STDERR_LOGGER: [u8; 37] = *b"N5realm4util21TimestampStderrLoggerE\0";
 
 #[export_name = "_ZTIN5realm4util21TimestampStderrLoggerE"]
-pub static TI_TIMESTAMP_STDERR_LOGGER: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_TIMESTAMP_STDERR_LOGGER.as_ptr()),
-    Slot(&raw const TYPEINFO_LOGGER),
-];
+pub static TI_TIMESTAMP_STDERR_LOGGER: [Slot; 3] =
+    si_class_type_info(&TS_TIMESTAMP_STDERR_LOGGER, &raw const TYPEINFO_LOGGER);
 
 #[export_name = "_ZTVN5realm4util21TimestampStderrLoggerE"]
 pub static VT_TIMESTAMP_STDERR_LOGGER: [Slot; 5] = [
@@ -91,7 +69,7 @@ struct BaseGuard(*mut Logger);
 impl Drop for BaseGuard {
     fn drop(&mut self) {
         // SAFETY: the base is constructed, and nothing else destroys it.
-        unsafe { logger_base_dtor(self.0.cast()) }
+        unsafe { Logger::destroy(self.0) }
     }
 }
 
@@ -102,13 +80,13 @@ unsafe fn construct(this: *mut TimestampStderrLogger, config: Config, level: i32
     // SAFETY: same contract.
     unsafe {
         let base = &raw mut (*this).base;
-        logger_base_ctor(base.cast()); // Throws
+        Logger::construct(base);
         let guard = BaseGuard(base);
         (*base).vptr = address_point(&VT_TIMESTAMP_STDERR_LOGGER);
         TimestampFormatter::construct(&raw mut (*this).formatter, config); // Throws
         core::mem::forget(guard);
         // set_level_threshold(level): m_category.set_level_threshold(this, level)
-        log_category_set_level_threshold((*base).category, base.cast(), level);
+        (*(*base).category).set_level_threshold(&*base, level);
     }
 }
 
@@ -144,7 +122,7 @@ pub unsafe extern "C" fn d2(this: *mut TimestampStderrLogger) {
     // SAFETY: same contract.
     unsafe {
         TimestampFormatter::destroy(&raw mut (*this).formatter);
-        logger_base_dtor((&raw mut (*this).base).cast());
+        Logger::destroy(&raw mut (*this).base);
     }
 }
 
@@ -182,7 +160,7 @@ pub unsafe extern "C" fn d0(this: *mut TimestampStderrLogger) {
 #[export_name = "_ZN5realm4util21TimestampStderrLogger6do_logERKNS0_11LogCategoryENS2_5LevelERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn do_log(
     this: *mut TimestampStderrLogger,
-    category: *const u8,
+    category: &LogCategory,
     level: i32,
     message: &StdString,
 ) {
@@ -193,17 +171,10 @@ pub unsafe extern "C-unwind" fn do_log(
     // TimestampFormatter::format(time_point): whole seconds rounded down.
     let (secs, nanos) = (now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000));
     // SAFETY: same contract. The lock makes this the only use of the formatter.
-    let (time, name) = unsafe {
-        let time = format(&mut (*this).formatter, secs, nanos); // Throws
-        (time.as_bytes(), cat_name(category))
-    };
-    // SAFETY: the prefix is a constant C string.
-    let prefix = unsafe { CStr::from_ptr(logger_get_level_prefix(level).cast()) }.to_bytes();
-    let cerr = &raw mut STD_CERR;
-    for s in [time, b": ", name, b": ", prefix, message.as_bytes()] {
-        // SAFETY: `cerr` is constructed when the process starts.
-        unsafe { ostream_insert(cerr, s.as_ptr(), s.len() as isize) }; // Throws
-    }
-    // SAFETY: as above.
-    unsafe { insert_char(cerr, b'\n') }; // Throws
+    let time = unsafe { format(&mut (*this).formatter, secs, nanos).as_bytes() }; // Throws
+    // Throws
+    OStream::with_cerr(|out| {
+        out.write(time).write(b": ").write(category.name()).write(b": ");
+        out.write(level_prefix(level).to_bytes()).write(message.as_bytes()).put(b'\n');
+    });
 }

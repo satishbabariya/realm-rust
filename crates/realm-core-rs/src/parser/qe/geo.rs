@@ -10,26 +10,12 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
 use crate::libstdcxx::StdVec;
 use crate::query_engine::{rd, wr};
-use core::mem::size_of;
 use core::ptr::null_mut;
 
 const _: () = assert!(L::Geospatial_SIZE == 64 && L::Geospatial_m_index == 48 && L::Geospatial_m_region == 56);
 const _: () = assert!(L::GeoPoint_SIZE == 24 && L::GeoBox_SIZE == 48 && L::GeoCircle_SIZE == 32);
 
-/// `GeoPoint`: longitude, latitude and altitude, trivially copyable.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct GeoPoint(pub(crate) [f64; 3]);
-const _: () = assert!(size_of::<GeoPoint>() == L::GeoPoint_SIZE);
-
-/// `std::vector<GeoPoint>`, one ring of a polygon.
-pub(crate) type Ring = StdVec<GeoPoint>;
-/// `std::vector<std::vector<GeoPoint>>`
-pub(crate) type Rings = StdVec<Ring>;
-// SAFETY: a ring's three pointers point into its own heap buffer, never into
-// the `StdVec` itself, so a ring can move as Rust moves it.
-unsafe impl crate::libstdcxx::Movable for Ring {}
-const _: () = assert!(size_of::<Ring>() == 24 && size_of::<Rings>() == 24);
+pub(crate) use crate::geospatial::{GeoPoint, Ring, Rings};
 
 const VALUELESS: u32 = u32::MAX;
 const IX_POINT: u32 = 1;

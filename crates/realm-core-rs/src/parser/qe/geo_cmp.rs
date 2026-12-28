@@ -21,12 +21,12 @@ use crate::query_expression::{
 };
 use crate::query_engine::strings::link_map_destroy;
 use crate::to_string::{
-    destroy_stringstream, release_stringstream_buf, stringstream_ctor, stringstream_str, Ostream, STRINGSTREAM_WORDS,
+    destroy_stringstream, release_stringstream_buf, stringstream_ctor, stringstream_str, OStream, Ostream, STRINGSTREAM_WORDS,
 };
 use crate::unicode::std_string_dispose;
 use crate::exceptions::invalid_argument_c1;
 use crate::geospatial::{
-    error_info_unbind_ptr, geo_region_c1, geo_region_contains, geo_region_d1,
+    geo_region_c1, geo_region_contains, geo_region_d1,
     geo_region_get_conversion_status, geospatial_ostream_insert, geospatial_point_from_obj,
 };
 use crate::query::q::query_c1_expr as query_from_expression;
@@ -168,7 +168,7 @@ fn p_string(s: &[u8]) -> Printable {
 pub unsafe extern "C-unwind" fn printable_geospatial_fun(os: *mut Ostream, p: *const u8) {
     // SAFETY: the caller's contract.
     unsafe {
-        geospatial_ostream_insert(os, p);
+        geospatial_ostream_insert(OStream::from_raw(os), &*p.cast());
     }
 }
 
@@ -185,11 +185,11 @@ unsafe fn check_conversion(this: *const u8) {
     // throw.
     unsafe {
         let mut status: *mut u8 = core::ptr::null_mut();
-        geo_region_get_conversion_status(&mut status, this.add(GWC_REGION));
+        geo_region_get_conversion_status((&raw mut status).cast(), &*this.add(GWC_REGION).cast());
         if status.is_null() {
             return;
         }
-        let _sg = Guard::new(|| error_info_unbind_ptr(status));
+        let _sg = Guard::new(|| crate::status::error_info_unbind_ptr(status.cast()));
         let pe = PendingException::new(L::InvalidArgument_SIZE);
         let reason = s_bytes(status.add(L::StatusErrorInfo_m_reason));
         let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) = printable_geospatial_fun;
@@ -229,12 +229,12 @@ pub unsafe extern "C-unwind" fn columns_link_geo_within(ret: *mut u8, this: *con
         let mut lg = Guard::new(|| link_map_destroy(lm(p)));
         geospatial_move(p.add(GWC_GEO), bounds);
         let mut geo_g = Guard::new(|| crate::geospatial::geospatial_destroy(p.add(GWC_GEO)));
-        geo_region_c1(p.add(GWC_REGION), p.add(GWC_GEO));
+        geo_region_c1(p.add(GWC_REGION).cast(), &*p.add(GWC_GEO).cast());
         wr::<u16>(p, GWC_CMP, cmp);
         wr::<i64>(p, GWC_TYPE_COL, NO_COL);
         wr::<i64>(p, GWC_COORDS_COL, NO_COL);
         {
-            let _rg = Guard::new(|| geo_region_d1(p.add(GWC_REGION)));
+            let _rg = Guard::new(|| geo_region_d1(p.add(GWC_REGION).cast()));
             check_conversion(p);
             core::mem::forget(_rg);
         }
@@ -272,7 +272,7 @@ pub unsafe extern "C-unwind" fn gwc_clone(ret: *mut *mut u8, this: *const u8) ->
         let mut lg = Guard::new(|| link_map_destroy(lm(p)));
         super::geo::geospatial_copy(p.add(GWC_GEO), this.add(GWC_GEO));
         let mut geo_g = Guard::new(|| crate::geospatial::geospatial_destroy(p.add(GWC_GEO)));
-        geo_region_c1(p.add(GWC_REGION), p.add(GWC_GEO));
+        geo_region_c1(p.add(GWC_REGION).cast(), &*p.add(GWC_GEO).cast());
         geo_g.disarm();
         lg.disarm();
         wr::<u16>(p, GWC_CMP, rd::<u16>(this, GWC_CMP));
@@ -417,11 +417,11 @@ unsafe fn lambda_body(cap: *mut u8, key: i64) -> bool {
         let mut point = [0u64; 4];
         geospatial_point_from_obj(
             point.as_mut_ptr().cast(),
-            o.ptr(),
+            &*o.ptr().cast(),
             rd(c.this, GWC_TYPE_COL),
             rd(c.this, GWC_COORDS_COL),
         );
-        let found = geo_region_contains(c.this.add(GWC_REGION), point.as_ptr().cast());
+        let found = geo_region_contains(&*c.this.add(GWC_REGION).cast(), &*point.as_ptr().cast());
         *c.found = found;
         found
     }
@@ -510,7 +510,7 @@ unsafe fn print_value_geospatial_copy(ret: *mut u8, geo: *const u8) {
         let mut ss = crate::cxx::CxxObj::<STRINGSTREAM_WORDS>::new();
         stringstream_ctor(ss.ptr());
         ss.constructed(destroy_stringstream);
-        geospatial_ostream_insert(ss.ptr().add(L::StdStringstream_ostream).cast(), cp);
+        geospatial_ostream_insert(OStream::from_raw(ss.ptr().add(L::StdStringstream_ostream)), &*cp.cast());
         stringstream_str(ret, ss.ptr());
         release_stringstream_buf(ss.ptr());
     }

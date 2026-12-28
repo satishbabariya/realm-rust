@@ -631,7 +631,8 @@ pub unsafe extern "C-unwind" fn print_value_type_of_value(ret: *mut u8, attribut
 #[export_name = "_ZN5realm4util10serializer11print_valueIRKNS_10GeospatialEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_geospatial(ret: *mut u8, geo: *const u8) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { geospatial_to_string(ret, geo) } // Throws
+    unsafe { geospatial_to_string(ret.cast(), &*geo.cast()) }; // Throws
+    ret
 }
 
 // --- SerialisationState ---------------------------------------------------------

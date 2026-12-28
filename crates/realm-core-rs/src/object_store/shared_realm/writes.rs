@@ -1406,7 +1406,7 @@ pub(super) unsafe fn delete_files(path: *const u8, did_delete_realm: *mut bool) 
         let caught = catch_file_access_error(
             || lock_successful = crate::db::db_call_with_lock(path, &mut fref),
             |e| {
-                if crate::exceptions::exception_code(e) != crate::error_codes::code::FileNotFound {
+                if crate::exceptions::exception_code(&*e.cast()) != crate::error_codes::code::FileNotFound {
                     cxa_rethrow();
                 }
                 // Thrown only if the parent directory of the lock file does not exist,

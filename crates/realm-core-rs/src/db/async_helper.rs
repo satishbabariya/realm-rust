@@ -2,7 +2,7 @@
 //! `DB::create*` factories.
 
 use super::*;
-use crate::logger::Slot;
+use crate::abi::vtable::Slot;
 use crate::interprocess_condvar::{
     interprocess_condvar_ctor_c1 as ipc_condvar_c1, interprocess_condvar_dtor_d1 as ipc_condvar_d1,
 };
@@ -863,7 +863,7 @@ pub unsafe extern "C" fn dblogger_d2(this: *mut u8) {
     if !cb.is_null() {
         sp_release(cb);
     }
-    crate::logger::logger_base_dtor(this);
+    crate::logger::Logger::destroy(this.cast());
 }
 #[export_name = "_ZN5realm8DBLoggerD1Ev"]
 pub unsafe extern "C" fn dblogger_d1(this: *mut u8) {

@@ -18,6 +18,7 @@ use crate::abi::layout as L;
 use crate::bpt::{Bpt, Tree};
 use crate::bplustree::TreeRef;
 use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
+use crate::collection::base::CollectionBase;
 use crate::collection::{do_init_from_parent, out_of_bounds};
 use crate::cxx::{operator_delete, with_object};
 use crate::error_codes::code;
@@ -293,7 +294,7 @@ impl<E: SetElem> Set<E> {
         let len = self.len(); // Throws
         if ndx >= len {
             // SAFETY: this is a collection.
-            unsafe { out_of_bounds(self.as_ptr(), c"get()".as_ptr().cast(), ndx, len) }
+            unsafe { out_of_bounds(CollectionBase::from_ptr(self.as_ptr()), c"get()".as_ptr(), ndx, len) }
         }
         self.tree().get(ndx) // Throws
     }

@@ -242,7 +242,7 @@ impl Elem for EGeospatial {
             super::geo::geospatial_copy(g, src);
             copy.constructed(crate::geospatial::geospatial_destroy);
             print_via_stringstream(ret, |os| {
-                ostream_insert_geospatial(os, g);
+                ostream_insert_geospatial(crate::to_string::OStream::from_raw(os), &*g.cast());
             });
         }
     }

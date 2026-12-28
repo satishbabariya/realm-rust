@@ -31,13 +31,20 @@ core::arch::global_asm!(
     "realm_rs_cl_vt_typed_link:",
     "    movq _ZTVN5realm14ArrayTypedLinkE@GOTPCREL(%rip), %rax",
     "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
+    "    jz realm_rs_cl_vt_missing",
     "    ret",
     ".popsection",
     options(att_syntax)
 );
 extern "C" {
     fn realm_rs_cl_vt_typed_link() -> *const u8;
+}
+
+/// Ends the program, because it has no vtable of `ArrayTypedLink`.
+#[no_mangle]
+pub extern "C" fn realm_rs_cl_vt_missing() -> ! {
+    eprintln!("realm-core-rs: the vtable of ArrayTypedLink is not linked");
+    std::process::abort()
 }
 
 /// The vtable of `ArrayTypedLink`. Only C++ files that are not ported yet define it, so the

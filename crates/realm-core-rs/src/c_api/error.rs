@@ -567,11 +567,12 @@ unsafe extern "C-unwind" fn assign_handler(d: *mut u8, sel: u32, ex: *mut u8) {
         let es = st.es;
         match sel {
             SEL_EXCEPTION => {
-                populate_error(es, ex, exception_code(ex));
-                if exception_code(ex) == code::CallbackFailed {
+                let code = exception_code(&*ex.cast());
+                populate_error(es, ex, code);
+                if code == code::CallbackFailed {
                     *fld::<*mut u8>(es, RE_USER_CODE_ERROR) = *fld::<*mut u8>(ex, EX_DERIVED);
                 }
-                if error_categories(exception_code(ex)) & CATEGORY_FILE_ACCESS != 0 {
+                if error_categories(code) & CATEGORY_FILE_ACCESS != 0 {
                     let data = *fld::<*const u8>(ex, EX_DERIVED);
                     let len = *fld::<usize>(ex, EX_DERIVED + 8);
                     s_assign(es.add(ES_PATH), core::slice::from_raw_parts(data, len));

@@ -22,11 +22,8 @@
 
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_delete, operator_new};
-use crate::db::sp_release;
-use crate::logger::{
-    log_category_get_category, log_category_get_category_names, log_category_set_default_level_threshold,
-    logger_base_ctor, logger_base_dtor, logger_get_default_logger, logger_set_default_logger, CAT_REALM,
-};
+use crate::logger::{default_logger, set_default_logger, LogCategory, Logger, CAT_REALM};
+use crate::shared_ptr::SharedPtr;
 
 const CLOGGER_SIZE: usize = 0x38;
 const CLOGGER_BLOCK: usize = 0x48;
@@ -141,7 +138,7 @@ unsafe fn clogger_destroy(this: *mut u8) {
                 f(ud);
             }
         }
-        logger_base_dtor(this);
+        Logger::destroy(this.cast());
     }
 }
 
@@ -217,17 +214,14 @@ pub unsafe extern "C" fn realm_set_log_callback(callback: Option<LogFn>, userdat
             *fld::<[u32; 2]>(block, 8) = [1, 1];
             *fld::<*const u8>(block, 0) = vptr_of(&raw const realm_rs_clogger_vt_sp);
             let obj = block.add(SP_OBJECT);
-            logger_base_ctor(obj);
+            Logger::construct(obj.cast());
             *fld::<*const u8>(obj, 0) = vptr_of(&raw const realm_rs_clogger_vt);
             *fld::<Option<FreeFn>>(obj, CL_FREE) = userdata_free;
             *fld::<*mut u8>(obj, CL_USERDATA) = userdata;
             *fld::<LogFn>(obj, CL_CALLBACK) = cb;
             sp = [obj, block];
         }
-        logger_set_default_logger(&sp);
-        if !sp[1].is_null() {
-            sp_release(sp[1]);
-        }
+        set_default_logger(&SharedPtr::from_raw(sp));
     })
 }
 
@@ -238,36 +232,22 @@ pub unsafe extern "C" fn realm_set_log_callback(callback: Option<LogFn>, userdat
 /// `level` is a `realm_log_level_e`.
 #[no_mangle]
 pub unsafe extern "C" fn realm_set_log_level(level: i32) {
-    // SAFETY: `CAT_REALM` is the live static root category.
-    noexcept(|| unsafe { log_category_set_default_level_threshold((&raw mut CAT_REALM).cast(), level) })
+    noexcept(|| CAT_REALM.get().set_default_level_threshold(level))
 }
 
-/// The default logger's threshold for `cat` (`get_level_threshold`, inline):
-/// `m_level_thresholds[cat.get_index()]`, a relaxed atomic load.
-///
-/// # Safety
-///
-/// `cat` points to a live `LogCategory`.
-unsafe fn default_threshold(cat: *const u8) -> i32 {
-    // SAFETY: the caller guarantees the category; the default logger is live and its
-    // thresholds buffer has an entry per category index.
-    unsafe {
-        let logger = (*logger_get_default_logger())[0];
-        let thresholds = *fld::<*const core::sync::atomic::AtomicI32>(logger, L::Logger_m_level_thresholds);
-        let idx = *fld::<usize>(cat, L::LogCategory_m_index);
-        (*thresholds.add(idx)).load(core::sync::atomic::Ordering::Relaxed)
-    }
+/// The default logger's threshold for `category`.
+fn default_threshold(category: &LogCategory) -> i32 {
+    // SAFETY: the default logger is alive, and it is not null.
+    let logger = unsafe { &*(*default_logger()).get().cast::<Logger>() };
+    logger.threshold(category).load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// # Safety
 ///
 /// `name` is a NUL-terminated string.
-unsafe fn category_named(name: *const u8) -> *mut u8 {
+unsafe fn category_named(name: *const u8) -> &'static LogCategory {
     // SAFETY: the caller guarantees the terminator.
-    unsafe {
-        let len = core::ffi::CStr::from_ptr(name.cast()).to_bytes().len();
-        log_category_get_category(len, name)
-    }
+    LogCategory::by_name(unsafe { core::ffi::CStr::from_ptr(name.cast()) }.to_bytes()) // Throws
 }
 
 /// `realm_log_level_e realm_set_log_level_category(name, level) noexcept`:
@@ -281,7 +261,7 @@ pub unsafe extern "C" fn realm_set_log_level_category(category_name: *const u8, 
     noexcept(|| unsafe {
         let cat = category_named(category_name);
         let prev = default_threshold(cat);
-        log_category_set_default_level_threshold(cat, level);
+        cat.set_default_level_threshold(level);
         prev
     })
 }
@@ -305,25 +285,13 @@ pub unsafe extern "C" fn realm_get_log_level_category(category_name: *const u8) 
 /// `num_values` is 0).
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_get_category_names(num_values: usize, out_values: *mut *const u8) -> usize {
-    // SAFETY: the caller guarantees the output array; the names vector is local and
-    // holds `size` 16-byte string_view entries.
-    unsafe {
-        let mut vec = [0usize; 3];
-        log_category_get_category_names(vec.as_mut_ptr().cast());
-        let begin = vec[0] as *const [usize; 2];
-        let size = (vec[1] - vec[0]) / 16;
-        let mut n = size;
-        if num_values > 0 {
-            if n > num_values {
-                n = num_values;
-            }
-            for i in 0..n {
-                *out_values.add(i) = (*begin.add(i))[1] as *const u8;
-            }
-        }
-        if !begin.is_null() {
-            operator_delete(begin as *mut u8, vec[2] - vec[0]);
-        }
-        n
+    let names = LogCategory::names(); // Throws
+    if num_values == 0 {
+        return names.len();
     }
+    for (i, name) in names.iter().take(num_values).enumerate() {
+        // SAFETY: the caller guarantees the output array.
+        unsafe { out_values.add(i).write(name.data) };
+    }
+    names.len().min(num_values)
 }

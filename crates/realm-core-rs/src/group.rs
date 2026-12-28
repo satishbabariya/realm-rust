@@ -2014,7 +2014,7 @@ unsafe fn throw_invalid_database_err(values: &[[u64; 3]], fmt: &core::ffi::CStr)
     let mut path = [0u64; 4];
     let pp = path.as_mut_ptr().cast::<u8>();
     *(pp as *mut *mut u8) = pp.add(16);
-    crate::exceptions::invalid_database_construct(pe.ptr(), crate::serializer::s_bytes(err.ptr()), pp);
+    crate::exceptions::invalid_database_construct(pe.ptr(), crate::serializer::s_bytes(err.ptr()), &*pp.cast());
     unsafe extern "C" fn d1(p: *mut u8) {
         crate::exceptions::InvalidDatabase::d1(p)
     }

@@ -445,7 +445,7 @@ unsafe fn throw_invalid_database_built(path: *const u8, build: impl FnOnce(*mut 
     let mut msg = StdStringObj::new();
     build(msg.ptr());
     msg.constructed(std_string_dispose);
-    crate::exceptions::invalid_database_construct(ex.ptr(), crate::serializer::s_bytes(msg.ptr()), path);
+    crate::exceptions::invalid_database_construct(ex.ptr(), crate::serializer::s_bytes(msg.ptr()), &*path.cast());
     msg.destroy();
     ex.throw(crate::exceptions::InvalidDatabase::TI.as_ptr().cast(), d_invalid_database)
 }
@@ -2231,7 +2231,7 @@ pub unsafe extern "C-unwind" fn throw_header_exception(msg: *mut u8, h: *const u
     let n = strlen(buf.as_ptr());
     crate::serializer::s_append(msg, &buf[..n]);
     let ex = PendingException::new(L::InvalidDatabase_SIZE);
-    crate::exceptions::invalid_database_construct(ex.ptr(), crate::serializer::s_bytes(msg), path);
+    crate::exceptions::invalid_database_construct(ex.ptr(), crate::serializer::s_bytes(msg), &*path.cast());
     ex.throw(crate::exceptions::InvalidDatabase::TI.as_ptr().cast(), d_invalid_database)
 }
 
@@ -2481,7 +2481,7 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
                 errno,
                 &[printable_str(path_bytes)],
             );
-            if crate::exceptions::exception_code(ex) == crate::error_codes::code::PermissionDenied {
+            if crate::exceptions::exception_code(&*ex.cast()) == crate::error_codes::code::PermissionDenied {
                 let mut tmp = StdStringObj::new();
                 let mode: &[u8] = if read_only { b"read" } else { b"read-write" };
                 format_to(tmp.ptr(), c". Please use a path where your app has %1 permissions.", &[printable_str(mode)]);
@@ -2490,7 +2490,7 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
                 tmp.destroy();
             }
             let pe = PendingException::new(L::FileAccessError_SIZE);
-            let code = crate::exceptions::exception_code(ex);
+            let code = crate::exceptions::exception_code(&*ex.cast());
             let m = crate::serializer::s_bytes(msg.ptr());
             crate::exceptions::file_access_error_c1(
                 pe.ptr(),

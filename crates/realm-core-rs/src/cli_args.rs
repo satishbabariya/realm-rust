@@ -18,7 +18,6 @@ use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, Slot};
-use crate::collection::vec_append;
 use crate::cxx::{operator_delete, PendingException};
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::types::StringView;
@@ -174,8 +173,7 @@ const _: () = {
 /// `flag` must be constructed while the parser is used.
 #[export_name = "_ZN5realm4util17CliArgumentParser12add_argumentEPNS0_7CliFlagE"]
 pub unsafe extern "C-unwind" fn add_argument(this: &mut CliArgumentParser, flag: *mut CliFlag) {
-    // SAFETY: the vector's elements are pointers, and `vec_append` copies one.
-    unsafe { vec_append((&raw mut this.flags).cast(), size_of::<*mut CliFlag>(), (&raw const flag).cast()) };
+    this.flags.push(flag); // Throws
 }
 
 /// Whether `arg` is `--name`, `--name=value` or `-n`. As upstream, the name only has to

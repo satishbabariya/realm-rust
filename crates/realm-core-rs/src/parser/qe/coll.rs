@@ -591,8 +591,8 @@ pub(crate) unsafe fn lst_mixed_evaluate(this: *mut u8, index: *mut u8, dest: *mu
                 let dv = d.init();
                 columns_collection_evaluate_mixed(this, sub, dv);
                 for i in 0..vb_size(dv) {
-                    let m = *(crate::query_expression::vb_at(dv, i) as *const crate::collection::MixedV);
-                    crate::collection::get_any(this.add(LM_CTRL), m, 1);
+                    let m = *(crate::query_expression::vb_at(dv, i) as *const crate::types::Mixed);
+                    crate::collection::get_any(&mut *this.add(LM_CTRL).cast(), m, 1);
                 }
                 drop(d);
                 // m_sub_index.more()

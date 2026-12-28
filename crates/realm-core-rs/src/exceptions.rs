@@ -25,115 +25,77 @@
 //! `Status::reason()` (and its guard) are comdat objects that exceptions.o
 //! is the first archive member to emit; they are emitted here the same way.
 
-use crate::types::{Printable, StringView};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::{c_char, CStr};
+use core::mem::{offset_of, size_of};
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, StdStringObj};
-use crate::file_mapper::{printable_int, printable_str};
-use crate::status::error_info_create;
-use crate::unicode::std_string_dispose;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use crate::cxx::{operator_delete, with_string, PendingException, StdStringObj};
 use crate::demangle::util_demangle;
-use crate::to_string::format as util_format;
-use crate::error_codes::error_string;
+use crate::error_codes::{code, error_categories, error_string};
+use crate::libstdcxx::StdString;
+use crate::status::Status;
+use crate::to_string::with_format;
+use crate::types::{Printable, StringView};
+
+use crate::abi::vtable::{address_point, name_bytes, si_class_type_info};
 
 pub use crate::abi::vtable::Slot;
 
 extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZNSt9exceptionD2Ev"]
-    fn std_exception_d2(this: *mut u8);
     #[link_name = "_ZTISt9exception"]
     static STD_EXCEPTION_TI: u8;
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-
-    fn __cxa_guard_acquire(g: *mut u64) -> i32;
-    fn __cxa_guard_release(g: *mut u64);
-    fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
-    static __dso_handle: u8;
-    #[link_name = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev"]
-    fn std_string_d1(s: *mut u8);
-    #[link_name = "_ZZNK5realm6Status6reasonB5cxx11EvE5empty"]
-    static mut REASON_EMPTY: [u64; 4];
-    #[link_name = "_ZGVZNK5realm6Status6reasonB5cxx11EvE5empty"]
-    static mut REASON_EMPTY_GUARD: u64;
-    #[link_name = "_ZN5realm10ErrorCodes16error_categoriesENS0_5ErrorE"]
-    fn error_categories(code: i32) -> u32;
-    fn strlen(s: *const u8) -> usize;
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(what: *const u8) -> !;
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZSt17__throw_bad_allocv"]
-    fn throw_bad_alloc() -> !;
-    #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
-    fn ostream_insert(out: *mut u8, s: *const u8, n: isize) -> *mut u8;
-}
-
-
-const ERRORINFO_M_CODE: usize = 4;
-const UNREACHABLE_LINE: i64 = 82;
+/// `__FILE__` of exceptions.cpp as the oracle was compiled.
 const EXCEPTIONS_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/exceptions.cpp\0");
 
-const _: () = assert!(
-    L::Exception_SIZE == 16
-        && L::Exception_m_status == 8
-        && L::LogicError_SIZE == L::Exception_SIZE
-        && L::InvalidArgument_SIZE == L::Exception_SIZE
-        && L::InvalidTableRef_SIZE == L::Exception_SIZE
-        && L::InvalidQueryArgError_SIZE == L::Exception_SIZE
-        && L::SystemError_SIZE == L::Exception_SIZE
-        && L::AddressSpaceExhausted_SIZE == L::Exception_SIZE
-        && L::UnsupportedFileFormatVersion_SIZE == 24
-        && L::UnsupportedFileFormatVersion_source_version == 16
-        && L::OutOfBounds_SIZE == 32
-        && L::OutOfBounds_index == 16
-        && L::OutOfBounds_size == 24
-        && L::FileAccessError_SIZE == 56
-        && L::FileAccessError_m_path == 16
-        && L::FileAccessError_m_errno == 48
-        && L::StatusErrorInfo_SIZE == 40
-        && L::StatusErrorInfo_m_refs == 0
-        && L::StatusErrorInfo_m_reason == 8
-        && L::StdString_SIZE == 32
-        && L::StdString_ptr == 0
-        && L::StdString_len == 8
-        && L::StdString_local_buf == 16
-        && L::StdString_heap_capacity == 16
-        && L::StdString_local_capacity == 15
-        && L::ErrorCategory_SIZE == 4
-        && L::Printable_SIZE == 24
-        && L::Printable_m_type == 0
-        && L::Printable_m_uint == 8
-        && L::Printable_m_callback_data == 8
-        && L::Printable_m_callback_fn == 16
-        && L::StringView_len_then_ptr
-);
-
-const fn name_bytes<const N: usize>(s: &str) -> [u8; N] {
-    let b = s.as_bytes();
-    let mut out = [0u8; N];
-    let mut i = 0;
-    while i < N {
-        out[i] = b[i];
-        i += 1;
-    }
-    out
+/// `realm::Exception`, and the start of every class here.
+#[repr(C)]
+pub struct Base {
+    vptr: *const u8,
+    status: Status,
 }
 
-/// `vptr` value for a vtable: its address point, past offset-to-top and
-/// typeinfo.
-fn vptr(vtable: &[Slot; 5]) -> *const u8 {
-    (vtable.as_ptr() as *const u8).wrapping_add(16)
+/// `UnsupportedFileFormatVersion`
+#[repr(C)]
+struct UnsupportedVersion {
+    base: Base,
+    source_version: i32,
 }
 
-unsafe fn set_vptr(this: *mut u8, vtable: &[Slot; 5]) {
-    *(this as *mut *const u8) = vptr(vtable);
+/// `OutOfBounds`
+#[repr(C)]
+struct Bounds {
+    base: Base,
+    index: usize,
+    size: usize,
 }
+
+/// `FileAccessError`, and the classes that are derived from it.
+#[repr(C)]
+struct FileError {
+    base: Base,
+    path: StdString,
+    errno: i32,
+}
+
+const _: () = {
+    assert!(size_of::<Base>() == L::Exception_SIZE && offset_of!(Base, status) == L::Exception_m_status);
+    assert!(size_of::<UnsupportedVersion>() == L::UnsupportedFileFormatVersion_SIZE);
+    assert!(offset_of!(UnsupportedVersion, source_version) == L::UnsupportedFileFormatVersion_source_version);
+    assert!(size_of::<Bounds>() == L::OutOfBounds_SIZE);
+    assert!(offset_of!(Bounds, index) == L::OutOfBounds_index && offset_of!(Bounds, size) == L::OutOfBounds_size);
+    assert!(size_of::<FileError>() == L::FileAccessError_SIZE && L::InvalidDatabase_SIZE == L::FileAccessError_SIZE);
+    assert!(offset_of!(FileError, path) == L::FileAccessError_m_path);
+    assert!(offset_of!(FileError, errno) == L::FileAccessError_m_errno);
+    assert!(L::LogicError_SIZE == L::Exception_SIZE && L::InvalidArgument_SIZE == L::Exception_SIZE);
+    assert!(L::InvalidTableRef_SIZE == L::Exception_SIZE && L::InvalidQueryArgError_SIZE == L::Exception_SIZE);
+    assert!(L::SystemError_SIZE == L::Exception_SIZE && L::AddressSpaceExhausted_SIZE == L::Exception_SIZE);
+};
 
 /// Emits a class's name, typeinfo and vtable and its D2/D1/D0, in a module
 /// named after the class. `$nested` is the mangled nested name without the
@@ -149,11 +111,7 @@ macro_rules! exception_class {
             pub static TS: [u8; NAME.len()] = name_bytes(NAME);
 
             #[export_name = concat!("_ZTI", $nested, "E")]
-            pub static TI: [Slot; 3] = [
-                Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-                Slot(TS.as_ptr()),
-                Slot($base_ti),
-            ];
+            pub static TI: [Slot; 3] = si_class_type_info(&TS, $base_ti);
 
             #[export_name = concat!("_ZTV", $nested, "E")]
             pub static VTABLE: [Slot; 5] = [
@@ -164,20 +122,33 @@ macro_rules! exception_class {
                 Slot(exception_what as *const u8),
             ];
 
+            /// The destructor of the class.
+            ///
+            /// # Safety
+            /// `this` must be an object of this class that is not used again.
             #[export_name = concat!("_Z", $nested, "D2Ev")]
             pub unsafe extern "C" fn d2(this: *mut u8) {
-                $d2(this)
+                // SAFETY: same contract.
+                unsafe { $d2(this) }
             }
 
+            /// # Safety
+            /// As for [`d2`].
             #[export_name = concat!("_Z", $nested, "D1Ev")]
             pub unsafe extern "C" fn d1(this: *mut u8) {
-                $d2(this)
+                // SAFETY: same contract.
+                unsafe { $d2(this) }
             }
 
+            /// # Safety
+            /// As for [`d2`], and `this` must be from `new`.
             #[export_name = concat!("_Z", $nested, "D0Ev")]
             pub unsafe extern "C" fn d0(this: *mut u8) {
-                $d2(this);
-                operator_delete(this, $size);
+                // SAFETY: same contract.
+                unsafe {
+                    $d2(this);
+                    operator_delete(this, $size);
+                }
             }
         }
     };
@@ -189,32 +160,104 @@ macro_rules! ti {
     };
 }
 
-exception_class!(Exception, "N5realm9Exception", (&raw const STD_EXCEPTION_TI).cast::<u8>(), L::Exception_SIZE, exception_d2);
+exception_class!(
+    Exception,
+    "N5realm9Exception",
+    (&raw const STD_EXCEPTION_TI).cast::<u8>(),
+    L::Exception_SIZE,
+    exception_d2
+);
 
-exception_class!(UnsupportedFileFormatVersion, "N5realm28UnsupportedFileFormatVersion", ti!(Exception), L::UnsupportedFileFormatVersion_SIZE, exception_d2);
+exception_class!(
+    UnsupportedFileFormatVersion,
+    "N5realm28UnsupportedFileFormatVersion",
+    ti!(Exception),
+    L::UnsupportedFileFormatVersion_SIZE,
+    exception_d2
+);
 exception_class!(KeyAlreadyUsed, "N5realm14KeyAlreadyUsed", ti!(Exception), L::Exception_SIZE, exception_d2);
 exception_class!(LogicError, "N5realm10LogicError", ti!(Exception), L::Exception_SIZE, exception_d2);
 exception_class!(RuntimeError, "N5realm12RuntimeError", ti!(Exception), L::Exception_SIZE, exception_d2);
 // `c_api::NotClonable` (c_api/types.hpp), thrown by `WrapC::clone()`.
 exception_class!(NotClonable, "N5realm5c_api11NotClonable", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
-exception_class!(MaximumFileSizeExceeded, "N5realm23MaximumFileSizeExceeded", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
+exception_class!(
+    MaximumFileSizeExceeded,
+    "N5realm23MaximumFileSizeExceeded",
+    ti!(RuntimeError),
+    L::Exception_SIZE,
+    exception_d2
+);
 exception_class!(OutOfDiskSpace, "N5realm14OutOfDiskSpace", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 exception_class!(MultipleSyncAgents, "N5realm18MultipleSyncAgents", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
-exception_class!(AddressSpaceExhausted, "N5realm21AddressSpaceExhausted", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
-exception_class!(NoSubscriptionForWrite, "N5realm22NoSubscriptionForWrite", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
-exception_class!(ObjectAlreadyExists, "N5realm19ObjectAlreadyExists", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
-exception_class!(FileAccessError, "N5realm15FileAccessError", ti!(RuntimeError), L::FileAccessError_SIZE, file_access_error_d2);
+exception_class!(
+    AddressSpaceExhausted,
+    "N5realm21AddressSpaceExhausted",
+    ti!(RuntimeError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    NoSubscriptionForWrite,
+    "N5realm22NoSubscriptionForWrite",
+    ti!(RuntimeError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    ObjectAlreadyExists,
+    "N5realm19ObjectAlreadyExists",
+    ti!(RuntimeError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    FileAccessError,
+    "N5realm15FileAccessError",
+    ti!(RuntimeError),
+    L::FileAccessError_SIZE,
+    file_access_error_d2
+);
 // Emitted (weak) only by encrypted_file_mapping.o; alloc_slab.o has the typeinfo.
-exception_class!(DecryptionFailed, "N5realm4util16DecryptionFailed", ti!(FileAccessError), L::FileAccessError_SIZE, file_access_error_d2);
+exception_class!(
+    DecryptionFailed,
+    "N5realm4util16DecryptionFailed",
+    ti!(FileAccessError),
+    L::FileAccessError_SIZE,
+    file_access_error_d2
+);
 // Header-only; alloc_slab.o was the first object to emit it (also db.o,
 // group.o).
-exception_class!(InvalidDatabase, "N5realm15InvalidDatabase", ti!(FileAccessError), L::InvalidDatabase_SIZE, invalid_database_d2);
+exception_class!(
+    InvalidDatabase,
+    "N5realm15InvalidDatabase",
+    ti!(FileAccessError),
+    L::InvalidDatabase_SIZE,
+    file_access_error_d2
+);
 // Header-only (db.hpp); db.o was the first object to emit them.
-exception_class!(IncompatibleLockFile, "N5realm20IncompatibleLockFile", ti!(FileAccessError), L::FileAccessError_SIZE, incompatible_lock_file_d2);
-exception_class!(IncompatibleHistories, "N5realm21IncompatibleHistories", ti!(FileAccessError), L::FileAccessError_SIZE, incompatible_histories_d2);
-exception_class!(FileFormatUpgradeRequired, "N5realm25FileFormatUpgradeRequired", ti!(FileAccessError), L::FileAccessError_SIZE, file_format_upgrade_required_d2);
-exception_class!(DbBadVersion, "N5realm2DB10BadVersion", ti!(Exception), L::Exception_SIZE, db_bad_version_d2);
+exception_class!(
+    IncompatibleLockFile,
+    "N5realm20IncompatibleLockFile",
+    ti!(FileAccessError),
+    L::FileAccessError_SIZE,
+    file_access_error_d2
+);
+exception_class!(
+    IncompatibleHistories,
+    "N5realm21IncompatibleHistories",
+    ti!(FileAccessError),
+    L::FileAccessError_SIZE,
+    file_access_error_d2
+);
+exception_class!(
+    FileFormatUpgradeRequired,
+    "N5realm25FileFormatUpgradeRequired",
+    ti!(FileAccessError),
+    L::FileAccessError_SIZE,
+    file_access_error_d2
+);
+exception_class!(DbBadVersion, "N5realm2DB10BadVersion", ti!(Exception), L::Exception_SIZE, exception_d2);
 exception_class!(SystemError, "N5realm11SystemError", ti!(RuntimeError), L::Exception_SIZE, exception_d2);
 
 exception_class!(InvalidArgument, "N5realm15InvalidArgument", ti!(LogicError), L::Exception_SIZE, exception_d2);
@@ -223,34 +266,124 @@ exception_class!(NoSuchTable, "N5realm11NoSuchTable", ti!(InvalidArgument), L::E
 exception_class!(TableNameInUse, "N5realm14TableNameInUse", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
 exception_class!(KeyNotFound, "N5realm11KeyNotFound", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
 exception_class!(NotNullable, "N5realm11NotNullable", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
-exception_class!(PropertyTypeMismatch, "N5realm20PropertyTypeMismatch", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
+exception_class!(
+    PropertyTypeMismatch,
+    "N5realm20PropertyTypeMismatch",
+    ti!(InvalidArgument),
+    L::Exception_SIZE,
+    exception_d2
+);
 exception_class!(OutOfBounds, "N5realm11OutOfBounds", ti!(InvalidArgument), L::OutOfBounds_SIZE, exception_d2);
-exception_class!(InvalidEncryptionKey, "N5realm20InvalidEncryptionKey", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
-exception_class!(SyntaxError, "N5realm12query_parser11SyntaxError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
-exception_class!(InvalidQueryError, "N5realm12query_parser17InvalidQueryError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
-exception_class!(InvalidQueryArgError, "N5realm12query_parser20InvalidQueryArgError", ti!(InvalidArgument), L::Exception_SIZE, exception_d2);
+exception_class!(
+    InvalidEncryptionKey,
+    "N5realm20InvalidEncryptionKey",
+    ti!(InvalidArgument),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    SyntaxError,
+    "N5realm12query_parser11SyntaxError",
+    ti!(InvalidArgument),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    InvalidQueryError,
+    "N5realm12query_parser17InvalidQueryError",
+    ti!(InvalidArgument),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    InvalidQueryArgError,
+    "N5realm12query_parser20InvalidQueryArgError",
+    ti!(InvalidArgument),
+    L::Exception_SIZE,
+    exception_d2
+);
 // Header-only (query_parser.hpp); driver.o was the only object to emit it.
-exception_class!(NoArgsError, "N5realm12query_parser11NoArgsError", ti!(InvalidQueryArgError), L::Exception_SIZE, exception_d2);
+exception_class!(
+    NoArgsError,
+    "N5realm12query_parser11NoArgsError",
+    ti!(InvalidQueryArgError),
+    L::Exception_SIZE,
+    exception_d2
+);
 
 exception_class!(StaleAccessor, "N5realm13StaleAccessor", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(IllegalOperation, "N5realm16IllegalOperation", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(WrongTransactionState, "N5realm21WrongTransactionState", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(
+    WrongTransactionState,
+    "N5realm21WrongTransactionState",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
 exception_class!(InvalidTableRef, "N5realm15InvalidTableRef", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(SerializationError, "N5realm18SerializationError", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(NotImplemented, "N5realm14NotImplemented", ti!(LogicError), L::Exception_SIZE, exception_d2);
 exception_class!(MigrationFailed, "N5realm15MigrationFailed", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(SyncSchemaMigrationFailed, "N5realm25SyncSchemaMigrationFailed", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(CrossTableLinkTarget, "N5realm20CrossTableLinkTarget", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(
+    SyncSchemaMigrationFailed,
+    "N5realm25SyncSchemaMigrationFailed",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    CrossTableLinkTarget,
+    "N5realm20CrossTableLinkTarget",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
 
 // object-store/object_store.cpp's schema exceptions (constructors in
 // object_store/object_store.rs).
-exception_class!(SchemaValidationException, "N5realm25SchemaValidationException", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(SchemaMismatchException, "N5realm23SchemaMismatchException", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(InvalidReadOnlySchemaChangeException, "N5realm36InvalidReadOnlySchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(InvalidAdditiveSchemaChangeException, "N5realm36InvalidAdditiveSchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
-exception_class!(InvalidExternalSchemaChangeException, "N5realm36InvalidExternalSchemaChangeException", ti!(LogicError), L::Exception_SIZE, exception_d2);
+exception_class!(
+    SchemaValidationException,
+    "N5realm25SchemaValidationException",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    SchemaMismatchException,
+    "N5realm23SchemaMismatchException",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    InvalidReadOnlySchemaChangeException,
+    "N5realm36InvalidReadOnlySchemaChangeException",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    InvalidAdditiveSchemaChangeException,
+    "N5realm36InvalidAdditiveSchemaChangeException",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
+exception_class!(
+    InvalidExternalSchemaChangeException,
+    "N5realm36InvalidExternalSchemaChangeException",
+    ti!(LogicError),
+    L::Exception_SIZE,
+    exception_d2
+);
 // LogicError plus m_old_version and m_new_version.
-exception_class!(InvalidSchemaVersionException, "N5realm29InvalidSchemaVersionException", ti!(LogicError), L::Exception_SIZE + 16, exception_d2);
+exception_class!(
+    InvalidSchemaVersionException,
+    "N5realm29InvalidSchemaVersionException",
+    ti!(LogicError),
+    L::Exception_SIZE + 16,
+    exception_d2
+);
 
 // --- Status::reason()'s `static const std::string empty` and its guard ---
 //
@@ -279,386 +412,320 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-/// `m_status.reason()` as a `std::string*`: the `ErrorInfo`'s reason, or
-/// the (lazily registered) static empty string for an OK status.
-unsafe fn reason_string(this: *const u8) -> *const u8 {
-    let guard = &raw mut REASON_EMPTY_GUARD;
-    if AtomicU8::from_ptr(guard as *mut u8).load(Ordering::Acquire) == 0 && __cxa_guard_acquire(guard) != 0 {
-        __cxa_atexit(std_string_d1, (&raw mut REASON_EMPTY).cast(), (&raw const __dso_handle).cast_mut());
-        __cxa_guard_release(guard);
-    }
-    let info = status_info(this);
-    if info.is_null() {
-        (&raw const REASON_EMPTY).cast()
-    } else {
-        info.add(L::StatusErrorInfo_m_reason)
-    }
-}
-
-unsafe fn status_info(this: *const u8) -> *mut u8 {
-    *(this.add(L::Exception_m_status) as *const *mut u8)
-}
-
-unsafe fn status_code(this: *const u8) -> i32 {
-    let info = status_info(this);
-    if info.is_null() {
-        0
-    } else {
-        *(info.add(ERRORINFO_M_CODE) as *const i32)
-    }
-}
-
 // --- Exception's members ---
 
 /// `const char* Exception::what() const noexcept`: `reason().data()`.
 #[export_name = "_ZNK5realm9Exception4whatEv"]
-pub unsafe extern "C" fn exception_what(this: *const u8) -> *const u8 {
-    *(reason_string(this) as *const *const u8)
+pub extern "C" fn exception_what(this: &Base) -> *const u8 {
+    // A `std::string` ends with a NUL.
+    this.status.reason().as_bytes().as_ptr()
 }
 
 /// `const Status& Exception::to_status() const`.
 #[export_name = "_ZNK5realm9Exception9to_statusEv"]
-pub unsafe extern "C" fn exception_to_status_member(this: *const u8) -> *const u8 {
-    this.add(L::Exception_m_status)
+pub extern "C" fn exception_to_status_member(this: &Base) -> *const u8 {
+    (&raw const this.status).cast()
 }
 
 /// `std::string_view Exception::reason() const noexcept`.
 #[export_name = "_ZNK5realm9Exception6reasonEv"]
-pub unsafe extern "C" fn exception_reason(this: *const u8) -> StringView {
-    let s = reason_string(this);
-    StringView { len: *(s.add(L::StdString_len) as *const usize), data: *(s as *const *const u8) }
+pub extern "C" fn exception_reason(this: &Base) -> StringView {
+    let reason = this.status.reason().as_bytes();
+    StringView { len: reason.len(), data: reason.as_ptr() }
 }
 
 /// `ErrorCodes::Error Exception::code() const noexcept` (OK for a null status).
 #[export_name = "_ZNK5realm9Exception4codeEv"]
-pub unsafe extern "C" fn exception_code(this: *const u8) -> i32 {
-    status_code(this)
+pub extern "C" fn exception_code(this: &Base) -> i32 {
+    this.status.code()
 }
 
 /// `ErrorCategory Exception::category() const noexcept`.
 #[export_name = "_ZNK5realm9Exception8categoryEv"]
-pub unsafe extern "C" fn exception_category(this: *const u8) -> u32 {
-    error_categories(status_code(this))
+pub extern "C" fn exception_category(this: &Base) -> u32 {
+    error_categories(this.status.code())
 }
 
 /// `std::string_view Exception::code_string() const noexcept`.
 #[export_name = "_ZNK5realm9Exception11code_stringEv"]
-pub unsafe extern "C" fn exception_code_string(this: *const u8) -> StringView {
-    error_string(status_code(this))
+pub extern "C" fn exception_code_string(this: &Base) -> StringView {
+    error_string(this.status.code())
 }
 
 // --- destructors ---
 
-/// `~Exception()`: unbind the status, then `~exception()`.
+/// `~Exception()`, which is also that of the classes without members to destroy.
+///
+/// # Safety
+/// `this` must be an exception that is not used again.
 pub unsafe extern "C" fn exception_d2(this: *mut u8) {
-    set_vptr(this, &Exception::VTABLE);
-    let info = status_info(this);
-    if !info.is_null() && (*(info.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_sub(1, Ordering::AcqRel) == 1 {
-        std_string_dispose(info.add(L::StatusErrorInfo_m_reason));
-        operator_delete(info, L::StatusErrorInfo_SIZE);
-    }
-    std_exception_d2(this);
+    // SAFETY: same contract. `~exception()` does nothing.
+    unsafe { this.cast::<Base>().drop_in_place() }
 }
 
-/// `~FileAccessError()`: `m_path`, then the `Exception` part.
+/// `~FileAccessError()`, which is also that of the classes derived from it.
+///
+/// # Safety
+/// `this` must be such an exception that is not used again.
 pub unsafe extern "C" fn file_access_error_d2(this: *mut u8) {
-    set_vptr(this, &FileAccessError::VTABLE);
-    std_string_dispose(this.add(L::FileAccessError_m_path));
-    exception_d2(this);
+    // SAFETY: same contract.
+    unsafe {
+        StdString::destroy(&raw mut (*this.cast::<FileError>()).path);
+        exception_d2(this);
+    }
 }
 
 // --- constructors ---
 
-/// Runs `f` if dropped while armed: the cleanup of a partly built object
-/// while a C++ exception unwinds out of its constructor.
-struct OnUnwind<F: FnMut()>(F);
-impl<F: FnMut()> Drop for OnUnwind<F> {
-    fn drop(&mut self) {
-        (self.0)()
+/// The bytes of a `std::string_view`. Throws what `std::string(view)` throws for a null pointer.
+///
+/// # Safety
+/// `data` must be null or readable for `len` bytes during `'a`.
+unsafe fn view_bytes<'a>(len: usize, data: *const u8) -> &'a [u8] {
+    extern "C-unwind" {
+        #[link_name = "_ZSt19__throw_logic_errorPKc"]
+        fn throw_logic_error(what: *const c_char) -> !;
+    }
+    // SAFETY: same contract.
+    unsafe {
+        match (data.is_null(), len) {
+            (_, 0) => &[],
+            (true, _) => throw_logic_error(c"basic_string: construction from null is not valid".as_ptr()),
+            (false, _) => core::slice::from_raw_parts(data, len),
+        }
     }
 }
 
-/// libstdc++'s `std::string(const char* p, size_t n)` (from a
-/// `string_view`) on the uninitialized 32 bytes at `s`, with its checks.
-unsafe fn std_string_from_view(s: *mut u8, len: usize, data: *const u8) {
-    if data.is_null() && len != 0 {
-        throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
+/// `Class(ErrorCodes::Error, std::string_view)` for a class that adds nothing to `Exception`.
+///
+/// # Safety
+/// `this` must be writable.
+unsafe fn construct(this: *mut u8, vtable: &'static [Slot; 5], code: i32, message: &[u8]) {
+    let base = Base { vptr: address_point(vtable), status: Status::new(code, message) }; // Throws
+    // SAFETY: same contract.
+    unsafe { this.cast::<Base>().write(base) }
+}
+
+/// `FileAccessError(code, message, path, errno)`, with the vtable of a derived class.
+///
+/// # Safety
+/// `this` must be writable, and the exception must stay in place.
+unsafe fn construct_file_error(
+    this: *mut u8,
+    vtable: &'static [Slot; 5],
+    code: i32,
+    message: &[u8],
+    path: &[u8],
+    errno: i32,
+) {
+    let status = Status::new(code, message); // Throws
+    let this = this.cast::<FileError>();
+    // SAFETY: same contract. The status is dropped if copying the path throws.
+    unsafe {
+        StdString::construct_from(&raw mut (*this).path, path); // Throws
+        (&raw mut (*this).base).write(Base { vptr: address_point(vtable), status });
+        (&raw mut (*this).errno).write(errno);
     }
-    let p: *mut u8 = if len <= L::StdString_local_capacity {
-        s.add(L::StdString_local_buf)
-    } else {
-        if (len as isize) < 0 {
-            throw_length_error(c"basic_string::_M_create".as_ptr().cast());
+}
+
+/// Exports a constructor under its two names.
+macro_rules! constructors {
+    ($($(#[$doc:meta])* $class:literal, $params:literal, $abi:literal:
+       $c1:ident, $c2:ident($this:ident $(, $arg:ident: $type:ty)*) $body:block)*) => {$(
+        $(#[$doc])*
+        ///
+        /// # Safety
+        /// `this` must be writable for the class, and the exception must stay in place. A `std::string_view`
+        /// must be readable.
+        #[export_name = concat!("_ZN5realm", $class, "C1E", $params)]
+        pub unsafe extern $abi fn $c1($this: *mut u8 $(, $arg: $type)*) $body
+
+        /// # Safety
+        #[doc = concat!("As for [`", stringify!($c1), "`].")]
+        #[export_name = concat!("_ZN5realm", $class, "C2E", $params)]
+        pub unsafe extern $abi fn $c2($this: *mut u8 $(, $arg: $type)*) {
+            // SAFETY: same contract.
+            unsafe { $c1($this $(, $arg)*) } // Throws
         }
-        if (len.wrapping_add(1) as isize) < 0 {
-            throw_bad_alloc();
+    )*};
+}
+
+/// Gives `status` to a new exception, and leaves it null.
+///
+/// # Safety
+/// `this` must be writable.
+unsafe fn construct_from_status(this: *mut u8, vtable: &'static [Slot; 5], status: &mut Status) {
+    let base = Base { vptr: address_point(vtable), status: core::mem::replace(status, Status::OK) };
+    // SAFETY: same contract.
+    unsafe { this.cast::<Base>().write(base) }
+}
+
+constructors! {
+    /// `Exception(ErrorCodes::Error, std::string_view)`
+    "9Exception", "NS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE", "C-unwind":
+    exception_c1, exception_c2(this, code: i32, len: usize, data: *const u8) {
+        // SAFETY: same contract.
+        unsafe { construct(this, &Exception::VTABLE, code, view_bytes(len, data)) } // Throws
+    }
+    /// `LogicError(ErrorCodes::Error, std::string_view)`
+    "10LogicError", "NS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE", "C-unwind":
+    logic_error_c1, logic_error_c2(this, code: i32, len: usize, data: *const u8) {
+        // SAFETY: same contract.
+        unsafe { construct(this, &LogicError::VTABLE, code, view_bytes(len, data)) } // Throws
+    }
+    /// `RuntimeError(ErrorCodes::Error, std::string_view)`
+    "12RuntimeError", "NS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE", "C-unwind":
+    runtime_error_c1, runtime_error_c2(this, code: i32, len: usize, data: *const u8) {
+        // SAFETY: same contract.
+        unsafe { construct(this, &RuntimeError::VTABLE, code, view_bytes(len, data)) } // Throws
+    }
+    /// `InvalidArgument(ErrorCodes::Error, std::string_view)`
+    "15InvalidArgument", "NS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE", "C-unwind":
+    invalid_argument_c1, invalid_argument_c2(this, code: i32, len: usize, data: *const u8) {
+        // SAFETY: same contract.
+        unsafe { construct(this, &InvalidArgument::VTABLE, code, view_bytes(len, data)) } // Throws
+    }
+    /// `InvalidArgument(std::string_view)`: code `InvalidArgument`.
+    "15InvalidArgument", "St17basic_string_viewIcSt11char_traitsIcEE", "C-unwind":
+    invalid_argument_msg_c1, invalid_argument_msg_c2(this, len: usize, data: *const u8) {
+        // SAFETY: same contract.
+        unsafe { invalid_argument_c1(this, code::InvalidArgument, len, data) } // Throws
+    }
+
+    /// `Exception(Status)`. The caller destroys the argument, which is OK then.
+    "9Exception", "NS_6StatusE", "C":
+    exception_from_status_c1, exception_from_status_c2(this, status: &mut Status) {
+        // SAFETY: same contract.
+        unsafe { construct_from_status(this, &Exception::VTABLE, status) }
+    }
+    /// `RuntimeError(Status&&)`
+    "12RuntimeError", "ONS_6StatusE", "C":
+    runtime_error_from_status_c1, runtime_error_from_status_c2(this, status: &mut Status) {
+        // SAFETY: same contract.
+        unsafe { construct_from_status(this, &RuntimeError::VTABLE, status) }
+    }
+
+    /// `UnsupportedFileFormatVersion(int version)`
+    "28UnsupportedFileFormatVersion", "i", "C-unwind":
+    unsupported_file_format_version_c1, unsupported_file_format_version_c2(this, version: i32) {
+        let fmt = c"Database has an unsupported version (%1) and cannot be upgraded";
+        with_format(fmt, &[Printable::int(version.into())], |message| {
+            // SAFETY: same contract.
+            unsafe {
+                let vtable = &UnsupportedFileFormatVersion::VTABLE;
+                construct(this, vtable, code::UnsupportedFileFormatVersion, message); // Throws
+                (&raw mut (*this.cast::<UnsupportedVersion>()).source_version).write(version);
+            }
+        }) // Throws
+    }
+    /// `OutOfBounds(std::string_view msg, size_t idx, size_t sz)`
+    "11OutOfBounds", "St17basic_string_viewIcSt11char_traitsIcEEmm", "C-unwind":
+    out_of_bounds_c1, out_of_bounds_c2(this, len: usize, data: *const u8, index: usize, size: usize) {
+        // SAFETY: same contract.
+        let called = Printable::bytes(unsafe { view_bytes(len, data) });
+        let args = [Printable::uint(index as u64), called, Printable::uint((size as u64).wrapping_sub(1))];
+        let (fmt, args) = match size {
+            0 => (c"Requested index %1 calling %2 when empty", &args[..2]),
+            _ => (c"Requested index %1 calling %2 when max is %3", &args[..]),
+        };
+        with_format(fmt, args, |message| {
+            // SAFETY: same contract.
+            unsafe {
+                construct(this, &OutOfBounds::VTABLE, code::OutOfBounds, message); // Throws
+                let this = this.cast::<Bounds>();
+                (&raw mut (*this).index).write(index);
+                (&raw mut (*this).size).write(size);
+            }
+        }) // Throws
+    }
+
+    /// `FileAccessError(ErrorCodes::Error, std::string_view msg, std::string_view path, int err)`
+    "15FileAccessError", "NS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEES6_i", "C-unwind":
+    file_access_error_c1, file_access_error_c2(
+        this, code: i32, len: usize, data: *const u8, path_len: usize, path: *const u8, errno: i32
+    ) {
+        // SAFETY: same contract.
+        unsafe {
+            let (message, path) = (view_bytes(len, data), view_bytes(path_len, path)); // Throws
+            construct_file_error(this, &FileAccessError::VTABLE, code, message, path, errno) // Throws
         }
-        let p = operator_new(len + 1);
-        (s.add(L::StdString_heap_capacity) as *mut usize).write(len);
-        p
+    }
+    /// `InvalidDatabase(const std::string& msg, const std::string& path)`
+    "15InvalidDatabase", "RKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_", "C-unwind":
+    invalid_database_c1, invalid_database_c2(this, message: &StdString, path: &StdString) {
+        // SAFETY: same contract.
+        unsafe { invalid_database_construct(this, message.as_bytes(), path) } // Throws
+    }
+    /// `IncompatibleLockFile(const std::string& path, const std::string& msg)`
+    "20IncompatibleLockFile", "RKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_", "C-unwind":
+    incompatible_lock_file_c1, incompatible_lock_file_c2(this, path: &StdString, message: &StdString) {
+        let fmt = c"Realm file '%1' is currently open in another process which cannot share access with this \
+                    process. This could either be due to the existing process being a different architecture or due \
+                    to the existing process using an incompatible version of Realm. If the other process is Realm \
+                    Studio, you may need to update it (or update Realm if your Studio version is too new), and if \
+                    using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2";
+        let path = path.as_bytes();
+        with_format(fmt, &[path, message.as_bytes()].map(Printable::bytes), |message| {
+            // SAFETY: same contract.
+            unsafe {
+                let vtable = &IncompatibleLockFile::VTABLE;
+                construct_file_error(this, vtable, code::IncompatibleLockFile, message, path, 0) // Throws
+            }
+        }) // Throws
+    }
+    /// `IncompatibleHistories(const std::string& msg, const std::string& path)`
+    "21IncompatibleHistories", "RKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_", "C-unwind":
+    incompatible_histories_c1, incompatible_histories_c2(this, message: &StdString, path: &StdString) {
+        let suffix = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
+        with_concat(message.as_bytes(), suffix, |message| {
+            // SAFETY: same contract.
+            unsafe {
+                let vtable = &IncompatibleHistories::VTABLE;
+                let code = code::IncompatibleHistories;
+                construct_file_error(this, vtable, code, message, path.as_bytes(), 0) // Throws
+            }
+        }) // Throws
+    }
+    /// `FileFormatUpgradeRequired(const std::string& path)`
+    "25FileFormatUpgradeRequired", "RKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", "C-unwind":
+    file_format_upgrade_required_c1, file_format_upgrade_required_c2(this, path: &StdString) {
+        let message = b"Database upgrade required but prohibited.";
+        // SAFETY: same contract.
+        unsafe {
+            let vtable = &FileFormatUpgradeRequired::VTABLE;
+            let code = code::FileFormatUpgradeRequired;
+            construct_file_error(this, vtable, code, message, path.as_bytes(), 0) // Throws
+        }
+    }
+}
+
+/// Calls `f` with `lhs + rhs`, which is allocated once.
+fn with_concat(lhs: &[u8], rhs: &[u8], f: impl FnOnce(&[u8])) {
+    with_string(b"", |text| {
+        text.reserve(lhs.len() + rhs.len()); // Throws
+        text.append(lhs);
+        text.append(rhs);
+        f(text.as_bytes()) // Throws
+    })
+}
+
+/// The body of [`invalid_database_c1`].
+///
+/// # Safety
+/// As for that.
+pub(crate) unsafe fn invalid_database_construct(this: *mut u8, message: &[u8], path: &StdString) {
+    let path = path.as_bytes();
+    let construct = |message: &[u8]| {
+        let vtable = &InvalidDatabase::VTABLE;
+        // SAFETY: same contract.
+        unsafe { construct_file_error(this, vtable, code::InvalidDatabase, message, path, 0) } // Throws
     };
-    if len != 0 {
-        core::ptr::copy_nonoverlapping(data, p, len);
-    }
-    *p.add(len) = 0;
-    (s.add(L::StdString_ptr) as *mut *mut u8).write(p);
-    (s.add(L::StdString_len) as *mut usize).write(len);
-}
-
-/// `Exception(ErrorCodes::Error, std::string_view)`: `m_status(code, str)`,
-/// i.e. `ErrorInfo::create(code, std::string{str})`. If that throws, the
-/// temporary and then the `std::exception` base are destroyed.
-unsafe fn exception_construct(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    set_vptr(this, &Exception::VTABLE);
-    let base = OnUnwind(|| std_exception_d2(this));
-    let mut tmp = StdStringObj::new();
-    std_string_from_view(tmp.ptr(), len, data);
-    tmp.constructed(std_string_dispose);
-    error_info_create(this.add(L::Exception_m_status) as *mut *mut u8, code, tmp.ptr());
-    tmp.destroy();
-    core::mem::forget(base);
-}
-
-#[export_name = "_ZN5realm9ExceptionC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn exception_c1(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    exception_construct(this, code, len, data)
-}
-
-#[export_name = "_ZN5realm9ExceptionC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn exception_c2(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    exception_construct(this, code, len, data)
-}
-
-/// `Exception(Status)`: the by-value `Status` (passed by address) is moved
-/// in, leaving it null.
-#[export_name = "_ZN5realm9ExceptionC1ENS_6StatusE"]
-pub unsafe extern "C" fn exception_from_status_c1(this: *mut u8, status: *mut *mut u8) {
-    set_vptr(this, &Exception::VTABLE);
-    *(this.add(L::Exception_m_status) as *mut *mut u8) = *status;
-    *status = core::ptr::null_mut();
-}
-
-#[export_name = "_ZN5realm9ExceptionC2ENS_6StatusE"]
-pub unsafe extern "C" fn exception_from_status_c2(this: *mut u8, status: *mut *mut u8) {
-    exception_from_status_c1(this, status)
-}
-
-#[export_name = "_ZN5realm10LogicErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn logic_error_c1(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    exception_construct(this, code, len, data);
-    set_vptr(this, &LogicError::VTABLE);
-}
-
-#[export_name = "_ZN5realm10LogicErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn logic_error_c2(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    logic_error_c1(this, code, len, data)
-}
-
-#[export_name = "_ZN5realm12RuntimeErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn runtime_error_c1(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    exception_construct(this, code, len, data);
-    set_vptr(this, &RuntimeError::VTABLE);
-}
-
-#[export_name = "_ZN5realm12RuntimeErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn runtime_error_c2(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    runtime_error_c1(this, code, len, data)
-}
-
-/// `RuntimeError(Status&&)`.
-#[export_name = "_ZN5realm12RuntimeErrorC1EONS_6StatusE"]
-pub unsafe extern "C" fn runtime_error_from_status_c1(this: *mut u8, status: *mut *mut u8) {
-    *(this.add(L::Exception_m_status) as *mut *mut u8) = *status;
-    *status = core::ptr::null_mut();
-    set_vptr(this, &RuntimeError::VTABLE);
-}
-
-#[export_name = "_ZN5realm12RuntimeErrorC2EONS_6StatusE"]
-pub unsafe extern "C" fn runtime_error_from_status_c2(this: *mut u8, status: *mut *mut u8) {
-    runtime_error_from_status_c1(this, status)
-}
-
-#[export_name = "_ZN5realm15InvalidArgumentC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn invalid_argument_c1(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    exception_construct(this, code, len, data);
-    set_vptr(this, &InvalidArgument::VTABLE);
-}
-
-#[export_name = "_ZN5realm15InvalidArgumentC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn invalid_argument_c2(this: *mut u8, code: i32, len: usize, data: *const u8) {
-    invalid_argument_c1(this, code, len, data)
-}
-
-/// `InvalidArgument(std::string_view)`: code `InvalidArgument`.
-#[export_name = "_ZN5realm15InvalidArgumentC1ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn invalid_argument_msg_c1(this: *mut u8, len: usize, data: *const u8) {
-    invalid_argument_c1(this, L::ErrorCodes_InvalidArgument, len, data)
-}
-
-#[export_name = "_ZN5realm15InvalidArgumentC2ESt17basic_string_viewIcSt11char_traitsIcEE"]
-pub unsafe extern "C-unwind" fn invalid_argument_msg_c2(this: *mut u8, len: usize, data: *const u8) {
-    invalid_argument_c1(this, L::ErrorCodes_InvalidArgument, len, data)
-}
-
-/// `util::format(fmt, values)` into the uninitialized string at `s`.
-unsafe fn format_into(s: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[Printable]) {
-    util_format(s.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
-    s.constructed(std_string_dispose);
-}
-
-unsafe fn string_parts(s: *mut u8) -> (usize, *const u8) {
-    (*(s.add(L::StdString_len) as *const usize), *(s as *const *const u8))
-}
-
-/// `UnsupportedFileFormatVersion(int version)`.
-#[export_name = "_ZN5realm28UnsupportedFileFormatVersionC1Ei"]
-pub unsafe extern "C-unwind" fn unsupported_file_format_version_c1(this: *mut u8, version: i32) {
-    let mut msg = StdStringObj::new();
-    format_into(
-        &mut msg,
-        c"Database has an unsupported version (%1) and cannot be upgraded",
-        &[printable_int(version as i64)],
-    );
-    let (len, data) = string_parts(msg.ptr());
-    exception_construct(this, L::ErrorCodes_UnsupportedFileFormatVersion, len, data);
-    msg.destroy();
-    *(this.add(L::UnsupportedFileFormatVersion_source_version) as *mut i32) = version;
-    set_vptr(this, &UnsupportedFileFormatVersion::VTABLE);
-}
-
-#[export_name = "_ZN5realm28UnsupportedFileFormatVersionC2Ei"]
-pub unsafe extern "C-unwind" fn unsupported_file_format_version_c2(this: *mut u8, version: i32) {
-    unsupported_file_format_version_c1(this, version)
-}
-
-/// `Printable(std::string_view)`'s callback: writes the view to the stream.
-unsafe extern "C-unwind" fn print_string_view(out: *mut u8, sv: *const u8) {
-    let sv = sv as *const usize;
-    ostream_insert(out, *sv.add(1) as *const u8, *sv as isize);
-}
-
-fn printable_uint(v: u64) -> Printable {
-    Printable::uint(v)
-}
-
-/// `OutOfBounds(std::string_view msg, size_t idx, size_t sz)`.
-#[export_name = "_ZN5realm11OutOfBoundsC1ESt17basic_string_viewIcSt11char_traitsIcEEmm"]
-pub unsafe extern "C-unwind" fn out_of_bounds_c1(this: *mut u8, len: usize, data: *const u8, idx: usize, sz: usize) {
-    let sv: [usize; 2] = [len, data as usize];
-    let msg_arg = Printable::callback((&raw const sv).cast(), print_string_view);
-    let mut msg = StdStringObj::new();
-    if sz == 0 {
-        format_into(&mut msg, c"Requested index %1 calling %2 when empty", &[printable_uint(idx as u64), msg_arg]);
+    if path.is_empty() {
+        with_concat(b"Failed to memory buffer:", message, construct) // Throws
     } else {
-        format_into(
-            &mut msg,
-            c"Requested index %1 calling %2 when max is %3",
-            &[printable_uint(idx as u64), msg_arg, printable_uint(sz as u64 - 1)],
-        );
+        let args = [path, message].map(Printable::bytes);
+        with_format(c"Failed to open Realm file at path '%1': %2", &args, construct) // Throws
     }
-    let (mlen, mdata) = string_parts(msg.ptr());
-    exception_construct(this, L::ErrorCodes_OutOfBounds, mlen, mdata);
-    set_vptr(this, &InvalidArgument::VTABLE);
-    msg.destroy();
-    *(this.add(L::OutOfBounds_index) as *mut usize) = idx;
-    *(this.add(L::OutOfBounds_size) as *mut usize) = sz;
-    set_vptr(this, &OutOfBounds::VTABLE);
-}
-
-#[export_name = "_ZN5realm11OutOfBoundsC2ESt17basic_string_viewIcSt11char_traitsIcEEmm"]
-pub unsafe extern "C-unwind" fn out_of_bounds_c2(this: *mut u8, len: usize, data: *const u8, idx: usize, sz: usize) {
-    out_of_bounds_c1(this, len, data, idx, sz)
-}
-
-/// `FileAccessError(code, msg, path, err)`. If copying `path` throws, the
-/// `RuntimeError` part is destroyed.
-#[export_name = "_ZN5realm15FileAccessErrorC1ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEES6_i"]
-pub unsafe extern "C-unwind" fn file_access_error_c1(
-    this: *mut u8,
-    code: i32,
-    mlen: usize,
-    mdata: *const u8,
-    plen: usize,
-    pdata: *const u8,
-    err: i32,
-) {
-    exception_construct(this, code, mlen, mdata);
-    set_vptr(this, &FileAccessError::VTABLE);
-    let base = OnUnwind(|| {
-        set_vptr(this, &RuntimeError::VTABLE);
-        exception_d2(this)
-    });
-    std_string_from_view(this.add(L::FileAccessError_m_path), plen, pdata);
-    core::mem::forget(base);
-    *(this.add(L::FileAccessError_m_errno) as *mut i32) = err;
-}
-
-#[export_name = "_ZN5realm15FileAccessErrorC2ENS_10ErrorCodes5ErrorESt17basic_string_viewIcSt11char_traitsIcEES6_i"]
-pub unsafe extern "C-unwind" fn file_access_error_c2(
-    this: *mut u8,
-    code: i32,
-    mlen: usize,
-    mdata: *const u8,
-    plen: usize,
-    pdata: *const u8,
-    err: i32,
-) {
-    file_access_error_c1(this, code, mlen, mdata, plen, pdata, err)
-}
-
-/// `~InvalidDatabase()`: the `FileAccessError` part.
-pub unsafe extern "C" fn invalid_database_d2(this: *mut u8) {
-    set_vptr(this, &InvalidDatabase::VTABLE);
-    file_access_error_d2(this)
-}
-
-/// `InvalidDatabase(const std::string& msg, const std::string& path)`:
-/// `FileAccessError(ErrorCodes::InvalidDatabase, path.empty() ? "Failed to
-/// memory buffer:" + msg : util::format("Failed to open Realm file at path
-/// '%1': %2", path, msg), path)`. The message temporary is destroyed after
-/// the base is constructed (and if constructing it throws).
-pub(crate) unsafe fn invalid_database_construct(this: *mut u8, msg: &[u8], path: *const u8) {
-    let path_bytes = crate::serializer::s_bytes(path);
-    let mut tmp = StdStringObj::new();
-    if path_bytes.is_empty() {
-        let prefix: &[u8] = b"Failed to memory buffer:";
-        crate::serializer::s_init_empty(tmp.ptr());
-        tmp.constructed(std_string_dispose);
-        crate::serializer::string_reserve(tmp.ptr(), prefix.len() + msg.len());
-        crate::serializer::s_append(tmp.ptr(), prefix);
-        crate::serializer::s_append(tmp.ptr(), msg);
-    } else {
-        let values = [printable_str(path_bytes), printable_str(msg)];
-        util_format(
-            tmp.ptr(),
-            c"Failed to open Realm file at path '%1': %2".as_ptr().cast(),
-            values.as_ptr().cast(),
-            values.len(),
-        );
-        tmp.constructed(std_string_dispose);
-    }
-    let m = crate::serializer::s_bytes(tmp.ptr());
-    file_access_error_c1(
-        this,
-        crate::error_codes::code::InvalidDatabase,
-        m.len(),
-        m.as_ptr(),
-        path_bytes.len(),
-        path_bytes.as_ptr(),
-        0,
-    );
-    tmp.destroy();
-    set_vptr(this, &InvalidDatabase::VTABLE);
-}
-
-#[export_name = "_ZN5realm15InvalidDatabaseC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn invalid_database_c1(this: *mut u8, msg: *const u8, path: *const u8) {
-    invalid_database_construct(this, crate::serializer::s_bytes(msg), path)
-}
-
-#[export_name = "_ZN5realm15InvalidDatabaseC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn invalid_database_c2(this: *mut u8, msg: *const u8, path: *const u8) {
-    invalid_database_construct(this, crate::serializer::s_bytes(msg), path)
 }
 
 // --- exception_to_status() ---
@@ -765,191 +832,111 @@ core::arch::global_asm!(
 
 /// The handlers of `exception_to_status`, given the sret `Status`, the
 /// catch selector and the caught object.
+///
+/// # Safety
+/// `out` must be writable. `exception` must be of the class for the selector.
 #[no_mangle]
-pub unsafe extern "C-unwind" fn realm_rs_exception_to_status_handler(out: *mut *mut u8, selector: i32, obj: *mut u8) {
-    match selector {
-        // catch (const Exception& e): return e.to_status() (a copy).
-        1 => {
-            let info = status_info(obj);
-            if !info.is_null() {
-                (*(info.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_add(1, Ordering::SeqCst);
+pub unsafe extern "C-unwind" fn realm_rs_exception_to_status_handler(
+    out: *mut Status,
+    selector: i32,
+    exception: *const u8,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        out.write(match selector {
+            // catch (const Exception& e): return e.to_status();
+            1 => (*exception.cast::<Base>()).status.clone(),
+            // catch (const std::exception& e)
+            2 => describe_std_exception(exception),
+            // catch (...): REALM_UNREACHABLE();
+            _ => {
+                let mut values = [0; 2];
+                let message = c"Unreachable code".as_ptr().cast();
+                crate::terminate::terminate(message, EXCEPTIONS_CPP.as_ptr(), 82, &mut values)
             }
-            *out = info;
-        }
-        // catch (const std::exception& e): Status(UnknownError,
-        // format("Caught std::exception of type %1: %2",
-        //        get_type_name(e), e.what())).
-        2 => {
-            let vtable = *(obj as *const *const usize);
-            let what_fn: unsafe extern "C-unwind" fn(*mut u8) -> *const u8 = core::mem::transmute(*vtable.add(2));
-            let what = what_fn(obj);
-            let ti = *vtable.sub(1) as *const u8;
-            let mut name = *(ti.add(8) as *const *const u8);
-            if *name == b'*' {
-                name = name.add(1);
-            }
-            let mut mangled = StdStringObj::new();
-            std_string_from_view(mangled.ptr(), strlen(name), name);
-            mangled.constructed(std_string_dispose);
-            let mut type_name = StdStringObj::new();
-            util_demangle(type_name.ptr(), mangled.ptr());
-            type_name.constructed(std_string_dispose);
-            mangled.destroy();
-            let (tlen, tdata) = string_parts(type_name.ptr());
-            let what_str = core::slice::from_raw_parts(what, strlen(what));
-            let mut msg = StdStringObj::new();
-            format_into(
-                &mut msg,
-                c"Caught std::exception of type %1: %2",
-                &[Printable::str(tdata, tlen), printable_str(what_str)],
-            );
-            error_info_create(out, L::ErrorCodes_UnknownError, msg.ptr());
-            msg.destroy();
-            type_name.destroy();
-        }
-        // catch (...): REALM_UNREACHABLE().
-        _ => {
-            let mut values: [usize; 2] = [0, 0];
-            crate::terminate::terminate(
-                c"Unreachable code".as_ptr().cast(),
-                EXCEPTIONS_CPP.as_ptr(),
-                UNREACHABLE_LINE,
-                &mut values,
-            )
-        }
+        })
     }
 }
 
-
-// --- db.hpp exception classes ---
-
-pub unsafe extern "C" fn incompatible_lock_file_d2(this: *mut u8) {
-    set_vptr(this, &IncompatibleLockFile::VTABLE);
-    file_access_error_d2(this)
-}
-pub unsafe extern "C" fn incompatible_histories_d2(this: *mut u8) {
-    set_vptr(this, &IncompatibleHistories::VTABLE);
-    file_access_error_d2(this)
-}
-pub unsafe extern "C" fn file_format_upgrade_required_d2(this: *mut u8) {
-    set_vptr(this, &FileFormatUpgradeRequired::VTABLE);
-    file_access_error_d2(this)
-}
-pub unsafe extern "C" fn db_bad_version_d2(this: *mut u8) {
-    set_vptr(this, &DbBadVersion::VTABLE);
-    exception_d2(this)
-}
-
-/// `IncompatibleLockFile(const std::string& path, const std::string& msg)`
-unsafe fn incompatible_lock_file_construct(this: *mut u8, path: *const u8, msg: *const u8) {
-    let path_bytes = crate::serializer::s_bytes(path);
-    let mut tmp = StdStringObj::new();
-    let values = [printable_str(path_bytes), printable_str(crate::serializer::s_bytes(msg))];
-    util_format(
-        tmp.ptr(),
-        c"Realm file '%1' is currently open in another process which cannot share access with this process. This could either be due to the existing process being a different architecture or due to the existing process using an incompatible version of Realm. If the other process is Realm Studio, you may need to update it (or update Realm if your Studio version is too new), and if using an iOS simulator, make sure that you are using a 64-bit simulator. Underlying problem: %2".as_ptr().cast(),
-        values.as_ptr().cast(),
-        values.len(),
-    );
-    tmp.constructed(std_string_dispose);
-    let m = crate::serializer::s_bytes(tmp.ptr());
-    file_access_error_c1(this, crate::error_codes::code::IncompatibleLockFile, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
-    tmp.destroy();
-    set_vptr(this, &IncompatibleLockFile::VTABLE);
-}
-#[export_name = "_ZN5realm20IncompatibleLockFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn incompatible_lock_file_c1(this: *mut u8, path: *const u8, msg: *const u8) {
-    incompatible_lock_file_construct(this, path, msg)
-}
-#[export_name = "_ZN5realm20IncompatibleLockFileC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn incompatible_lock_file_c2(this: *mut u8, path: *const u8, msg: *const u8) {
-    incompatible_lock_file_construct(this, path, msg)
+/// `Status(UnknownError, format("Caught std::exception of type %1: %2", get_type_name(e), e.what()))`
+///
+/// # Safety
+/// `exception` must be a `std::exception`.
+unsafe fn describe_std_exception(exception: *const u8) -> Status {
+    type What = unsafe extern "C-unwind" fn(*const u8) -> *const c_char;
+    const WHAT: usize = 0x10;
+    const TYPE_INFO_NAME: usize = 1;
+    // SAFETY: same contract. The type info is in front of the address point, and has a pointer to its name.
+    unsafe {
+        let what = vtable_fn::<What>(exception, WHAT)(exception); // Throws
+        let type_info = *exception.cast::<*const *const *const c_char>().read().sub(1);
+        let name = CStr::from_ptr(*type_info.add(TYPE_INFO_NAME)).to_bytes();
+        // The name of a local class starts with an asterisk.
+        let name = name.strip_prefix(b"*").unwrap_or(name);
+        let mut type_name = StdStringObj::new();
+        with_string(name, |mangled| {
+            type_name.construct(|type_name| {
+                util_demangle(type_name, (&raw const *mangled).cast()); // Throws
+            })
+        });
+        let args = [type_name.string().as_bytes(), CStr::from_ptr(what).to_bytes()].map(Printable::bytes);
+        Status::format(code::UnknownError, c"Caught std::exception of type %1: %2", &args) // Throws
+    }
 }
 
-/// `IncompatibleHistories(const std::string& msg, const std::string& path)`
-unsafe fn incompatible_histories_construct(this: *mut u8, msg: *const u8, path: *const u8) {
-    let path_bytes = crate::serializer::s_bytes(path);
-    let msg_bytes = crate::serializer::s_bytes(msg);
-    let suffix: &[u8] = b" Synchronized Realms cannot be opened in non-sync mode, and vice versa.";
-    let mut tmp = StdStringObj::new();
-    crate::serializer::s_init_empty(tmp.ptr());
-    tmp.constructed(std_string_dispose);
-    crate::serializer::string_reserve(tmp.ptr(), msg_bytes.len() + suffix.len());
-    crate::serializer::s_append(tmp.ptr(), msg_bytes);
-    crate::serializer::s_append(tmp.ptr(), suffix);
-    let m = crate::serializer::s_bytes(tmp.ptr());
-    file_access_error_c1(this, crate::error_codes::code::IncompatibleHistories, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
-    tmp.destroy();
-    set_vptr(this, &IncompatibleHistories::VTABLE);
-}
-#[export_name = "_ZN5realm21IncompatibleHistoriesC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn incompatible_histories_c1(this: *mut u8, msg: *const u8, path: *const u8) {
-    incompatible_histories_construct(this, msg, path)
-}
-#[export_name = "_ZN5realm21IncompatibleHistoriesC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_"]
-pub unsafe extern "C-unwind" fn incompatible_histories_c2(this: *mut u8, msg: *const u8, path: *const u8) {
-    incompatible_histories_construct(this, msg, path)
+// --- throwing the classes with a constructor of their own ---
+
+/// `throw Class(..)`
+///
+/// # Safety
+/// `build` must construct an object of the class at its argument, which has room for `T`. The type info and
+/// destructor must be those of the class.
+unsafe fn throw_new<T>(type_info: &[Slot; 3], d1: unsafe extern "C" fn(*mut u8), build: impl FnOnce(*mut u8)) -> ! {
+    let pending = PendingException::new(size_of::<T>()); // Throws
+    build(pending.ptr()); // Throws
+    // SAFETY: same contract.
+    unsafe { pending.throw(type_info.as_ptr().cast(), d1) }
 }
 
-/// `FileFormatUpgradeRequired(const std::string& path)`
-unsafe fn file_format_upgrade_required_construct(this: *mut u8, path: *const u8) {
-    let path_bytes = crate::serializer::s_bytes(path);
-    let m: &[u8] = b"Database upgrade required but prohibited.";
-    file_access_error_c1(this, crate::error_codes::code::FileFormatUpgradeRequired, m.len(), m.as_ptr(), path_bytes.len(), path_bytes.as_ptr(), 0);
-    set_vptr(this, &FileFormatUpgradeRequired::VTABLE);
+/// `throw IncompatibleLockFile(path, message)`
+#[cold]
+pub(crate) fn throw_incompatible_lock_file(path: &StdString, message: &StdString) -> ! {
+    use IncompatibleLockFile::{d1, TI};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<FileError>(&TI, d1, |this| incompatible_lock_file_c1(this, path, message)) }
 }
-#[export_name = "_ZN5realm25FileFormatUpgradeRequiredC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_format_upgrade_required_c1(this: *mut u8, path: *const u8) {
-    file_format_upgrade_required_construct(this, path)
-}
-#[export_name = "_ZN5realm25FileFormatUpgradeRequiredC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_format_upgrade_required_c2(this: *mut u8, path: *const u8) {
-    file_format_upgrade_required_construct(this, path)
-}
-
-macro_rules! throw_with {
-    ($size:expr, $class:ident, $build:expr) => {{
-        unsafe extern "C" fn d1(p: *mut u8) {
-            $class::d1(p)
-        }
-        let pe = crate::cxx::PendingException::new($size);
-        let e = pe.ptr();
-        $build(e);
-        pe.throw($class::TI.as_ptr().cast(), d1)
-    }};
-}
-
-/// `throw IncompatibleLockFile(path, msg)`
-pub(crate) unsafe fn throw_incompatible_lock_file(path: *const u8, msg: *const u8) -> ! {
-    throw_with!(L::FileAccessError_SIZE, IncompatibleLockFile, |e| incompatible_lock_file_construct(e, path, msg))
-}
-/// `throw IncompatibleHistories(msg, path)`
-pub(crate) unsafe fn throw_incompatible_histories(msg: *const u8, path: *const u8) -> ! {
-    throw_with!(L::FileAccessError_SIZE, IncompatibleHistories, |e| incompatible_histories_construct(e, msg, path))
+/// `throw IncompatibleHistories(message, path)`
+#[cold]
+pub(crate) fn throw_incompatible_histories(message: &StdString, path: &StdString) -> ! {
+    use IncompatibleHistories::{d1, TI};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<FileError>(&TI, d1, |this| incompatible_histories_c1(this, message, path)) }
 }
 /// `throw UnsupportedFileFormatVersion(version)`
-pub(crate) unsafe fn throw_unsupported_file_format_version(version: i32) -> ! {
-    throw_with!(L::UnsupportedFileFormatVersion_SIZE, UnsupportedFileFormatVersion, |e| unsupported_file_format_version_c1(e, version))
+#[cold]
+pub(crate) fn throw_unsupported_file_format_version(version: i32) -> ! {
+    use UnsupportedFileFormatVersion::{d1, TI};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<UnsupportedVersion>(&TI, d1, |this| unsupported_file_format_version_c1(this, version)) }
 }
 /// `throw FileFormatUpgradeRequired(path)`
-pub(crate) unsafe fn throw_file_format_upgrade_required(path: *const u8) -> ! {
-    throw_with!(L::FileAccessError_SIZE, FileFormatUpgradeRequired, |e| file_format_upgrade_required_construct(e, path))
+#[cold]
+pub(crate) fn throw_file_format_upgrade_required(path: &StdString) -> ! {
+    use FileFormatUpgradeRequired::{d1, TI};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<FileError>(&TI, d1, |this| file_format_upgrade_required_c1(this, path)) }
 }
-/// `throw DB::BadVersion(version)`: `Exception(BadVersion, util::format(...))`.
-pub(crate) unsafe fn throw_db_bad_version(version: u64) -> ! {
-    throw_with!(L::Exception_SIZE, DbBadVersion, |e: *mut u8| {
-        let mut tmp = StdStringObj::new();
-        let values = [printable_uint(version)];
-        util_format(
-            tmp.ptr(),
-            c"Unable to lock version %1 as it does not exist or has been cleaned up.".as_ptr().cast(),
-            values.as_ptr().cast(),
-            values.len(),
-        );
-        tmp.constructed(std_string_dispose);
-        let m = crate::serializer::s_bytes(tmp.ptr());
-        exception_construct(e, crate::error_codes::code::BadVersion, m.len(), m.as_ptr());
-        tmp.destroy();
-        set_vptr(e, &DbBadVersion::VTABLE);
-    })
+/// `throw DB::BadVersion(version)`
+#[cold]
+pub(crate) fn throw_db_bad_version(version: u64) -> ! {
+    use DbBadVersion::{d1, TI, VTABLE};
+    let build = |this| {
+        let fmt = c"Unable to lock version %1 as it does not exist or has been cleaned up.";
+        with_format(fmt, &[Printable::uint(version)], |message| {
+            // SAFETY: the storage is that of the exception.
+            unsafe { construct(this, &VTABLE, code::BadVersion, message) } // Throws
+        })
+    };
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<Base>(&TI, d1, build) }
 }

@@ -1667,6 +1667,8 @@ int main()
                     slot(&CollectionBase::get_stable_path));
         std::printf("pub const CollectionBase_get_short_path_VSLOT: usize = %zu;\n",
                     slot(&CollectionBase::get_short_path));
+        std::printf("pub const CollectionBase_get_collection_type_VSLOT: usize = %zu;\n",
+                    slot(&CollectionBase::get_collection_type));
         std::printf("pub const CollectionBase_translate_index_VSLOT: usize = %zu;\n",
                     slot(&CollectionBase::translate_index));
         std::printf("pub const CollectionBase_size_VSLOT: usize = %zu;\n", slot(&CollectionBase::size));

@@ -40,7 +40,7 @@ use crate::db::{
 };
 use crate::file::file_remove;
 use crate::history::make_in_realm_history;
-use crate::logger::logger_get_default_logger as get_default_logger;
+use crate::logger::default_logger as get_default_logger;
 use crate::object_store::external_commit_helper::{
     ech_ctor as ech_c1, ech_dtor as ech_d1, ech_notify_others, normalize_dir,
 };
@@ -2018,7 +2018,7 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                 wr(o, crate::abi::layout::DBOptions_enable_async_writes, 1u8);
                 wr(o, crate::abi::layout::DBOptions_durability, rd::<u8>(m, C_IN_MEMORY) as u16);
                 wr(o, crate::abi::layout::DBOptions_is_immutable, immutable as u8);
-                sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), *get_default_logger());
+                sp_copy_assign(o.add(crate::abi::layout::DBOptions_logger), (*get_default_logger()).0);
                 if rd::<usize>(m, C_FIFO + 8) != 0 {
                     let mut dir = LocalString::with(|p| {
                         normalize_dir(p, m.add(C_FIFO));

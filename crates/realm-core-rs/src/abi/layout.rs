@@ -766,6 +766,7 @@ pub const CollectionBase_get_obj_VSLOT: usize = 168;
 pub const CollectionBase_get_col_key_VSLOT: usize = 176;
 pub const CollectionBase_get_stable_path_VSLOT: usize = 80;
 pub const CollectionBase_get_short_path_VSLOT: usize = 72;
+pub const CollectionBase_get_collection_type_VSLOT: usize = 40;
 pub const CollectionBase_translate_index_VSLOT: usize = 224;
 pub const CollectionBase_size_VSLOT: usize = 16;
 pub const LstObjKey_COLLECTION_BASE: usize = 0;

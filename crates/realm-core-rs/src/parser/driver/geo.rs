@@ -310,7 +310,7 @@ pub unsafe extern "C-unwind" fn geospatial_node_visit(ret: *mut *mut u8, this: *
     unsafe {
         let vp = (&raw const VT_CONSTANT_GEOSPATIAL_VALUE).cast::<u8>().add(16);
         let geo = this.add(GN_GEO);
-        if crate::geospatial::geospatial_get_type(geo) != 0 {
+        if crate::geospatial::geospatial_get_type(&*geo.cast()) != 0 {
             *ret = cgv_new(geo, vp);
         } else {
             let mut tmp = GeoBuf::new();
@@ -415,7 +415,7 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
         }
 
         let gp = geo_from_argument.p();
-        if crate::geospatial::geospatial_get_type(gp) == 0 {
+        if crate::geospatial::geospatial_get_type(&*gp.cast()) == 0 {
             throw_fmt(
                 QErr::Query,
                 c"The right hand side of 'geoWithin' must be a valid Geospatial value, got '%1'",
@@ -423,13 +423,13 @@ pub unsafe extern "C-unwind" fn geo_within_node_visit(ret: *mut u8, this: *mut u
             );
         }
         let mut status: *mut u8 = core::ptr::null_mut();
-        crate::geospatial::geospatial_is_valid(&mut status, gp);
+        crate::geospatial::geospatial_is_valid((&raw mut status).cast(), &*gp.cast());
         struct St(*mut u8);
         impl Drop for St {
             fn drop(&mut self) {
                 if !self.0.is_null() {
                     // SAFETY: a non-null pointer is the error info `is_valid` returned, owned here.
-                    unsafe { crate::geospatial::error_info_unbind_ptr(self.0) }
+                    unsafe { crate::status::error_info_unbind_ptr(self.0.cast()) }
                 }
             }
         }
@@ -555,7 +555,7 @@ unsafe fn geo_from_string_argument(geo_from_argument: &mut GeoBuf, args: *mut u8
             let g = geo.add(GN_GEO);
             // geo_from_argument (still the default) = ...
             geo_from_argument.destroy();
-            if crate::geospatial::geospatial_get_type(g) != 0 {
+            if crate::geospatial::geospatial_get_type(&*g.cast()) != 0 {
                 geo_from_argument.set_copy(g);
             } else {
                 geo_from_argument.set_polygon(geo.add(GN_POINTS));
