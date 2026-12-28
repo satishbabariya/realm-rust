@@ -1515,6 +1515,27 @@ impl MapBase {
         self.addr
     }
 
+    /// `get_size()`: 0 if nothing is mapped.
+    pub(crate) fn len(&self) -> usize {
+        if self.addr.is_null() {
+            0
+        } else {
+            self.size
+        }
+    }
+
+    /// `get_encrypted_mapping()`: none if the file is not encrypted.
+    pub(crate) fn encryption(&self) -> Option<&EncryptedFileMapping> {
+        self.encrypted_mapping.as_deref()
+    }
+
+    /// `flush()`
+    pub(crate) fn flush(&self) {
+        if let Some(mapping) = self.encryption() {
+            mapping.flush();
+        }
+    }
+
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
     pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
         // SAFETY: a new private mapping affects no other memory.
@@ -1736,9 +1757,7 @@ pub extern "C-unwind" fn mapbase_sync(this: &MapBase) {
 /// `void flush(bool skip_validate)`.
 #[export_name = "_ZN5realm4util4File7MapBase5flushEb"]
 pub extern "C-unwind" fn mapbase_flush(this: &MapBase, _skip_validate: u32) {
-    if let Some(mapping) = &this.encrypted_mapping {
-        mapping.flush();
-    }
+    this.flush();
 }
 
 // --- DirScanner --------------------------------------------------------------------

@@ -13,13 +13,15 @@ use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new};
-use crate::libstdcxx::StdString;
+use crate::libstdcxx::{Movable, StdString};
 
 extern "C" {
     #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
     fn rb_insert_and_rebalance(left: bool, node: *mut NodeBase, parent: *mut NodeBase, header: *mut NodeBase);
     #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
     fn rb_increment(node: *mut NodeBase) -> *mut NodeBase;
+    #[link_name = "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_"]
+    fn rb_rebalance_for_erase(node: *mut NodeBase, header: *mut NodeBase) -> *mut NodeBase;
 }
 
 #[repr(C)]
@@ -364,6 +366,109 @@ impl<T> RbTree<T> {
             (*root).parent = header;
             (*this).count = (*src).count;
             Self::construct(src);
+        }
+    }
+}
+
+/// A place in a tree: a value, or the end. It borrows the tree, so all changes go through it.
+///
+/// The values may be equal to each other, as in a `std::multimap`.
+pub(crate) struct Cursor<'a, T> {
+    tree: &'a mut RbTree<T>,
+    /// A node of the tree, or its header at the end.
+    node: *mut NodeBase,
+}
+
+impl<'a, T: Movable> Cursor<'a, T> {
+    /// `end()`. The tree must be constructed.
+    pub(crate) fn end(tree: &'a mut RbTree<T>) -> Self {
+        let node = &raw mut tree.header;
+        Cursor { tree, node }
+    }
+
+    /// The place of a C++ iterator.
+    ///
+    /// # Safety
+    /// `node` must be from [`as_iterator`](Self::as_iterator) or an iterator of C++ into this tree,
+    /// and its value must not have been removed.
+    pub(crate) unsafe fn from_iterator(tree: &'a mut RbTree<T>, node: *mut u8) -> Self {
+        Cursor { tree, node: node.cast() }
+    }
+
+    /// The C++ iterator for this place.
+    pub(crate) fn as_iterator(&self) -> *mut u8 {
+        self.node.cast()
+    }
+
+    /// The tree.
+    pub(crate) fn tree(&self) -> &RbTree<T> {
+        self.tree
+    }
+
+    /// The value here, or `None` at the end.
+    pub(crate) fn value(&self) -> Option<&T> {
+        let is_end = self.node.cast_const() == &raw const self.tree.header;
+        // SAFETY: the node is in the tree, and all nodes but the header have a value.
+        (!is_end).then(|| unsafe { &(*self.node.cast::<Node<T>>()).value })
+    }
+
+    /// `end()`
+    pub(crate) fn move_to_end(&mut self) {
+        self.node = &raw mut self.tree.header;
+    }
+
+    /// `++it`. Stays at the end.
+    pub(crate) fn advance(&mut self) {
+        if self.value().is_some() {
+            // SAFETY: the node is in the tree, and not its header.
+            self.node = unsafe { rb_increment(self.node) };
+        }
+    }
+
+    /// `lower_bound`: goes to the first value for which `is_less` is false. The values for which it is
+    /// true must be before all others.
+    pub(crate) fn seek(&mut self, is_less: impl Fn(&T) -> bool) {
+        self.move_to_end();
+        let mut node = self.tree.header.parent;
+        while !node.is_null() {
+            // SAFETY: all nodes but the header have a value.
+            unsafe {
+                if is_less(&(*node.cast::<Node<T>>()).value) {
+                    node = (*node).right;
+                } else {
+                    self.node = node;
+                    node = (*node).left;
+                }
+            }
+        }
+    }
+
+    /// `_M_emplace_equal`: adds a value before the first one for which `is_greater` is true, and goes
+    /// there. The values for which it is true must be after all others.
+    pub(crate) fn insert_equal(&mut self, value: T, is_greater: impl Fn(&T) -> bool) {
+        // SAFETY: `write` constructs the value. The place is from the search, and the new node has
+        // no children.
+        unsafe {
+            let new = new_node(|place: *mut T| place.write(value)); // Throws
+            let order = |value: &T| if is_greater(value) { Ordering::Greater } else { Ordering::Less };
+            let place = RbTree::place(self.tree, order).unwrap_or_else(|_| unreachable!());
+            RbTree::link(self.tree, new, place);
+            self.node = new;
+        }
+    }
+
+    /// `erase(it)`: removes the value here and goes to the end. `None` if this was the end already.
+    pub(crate) fn remove(&mut self) -> Option<T> {
+        self.value()?;
+        let node = self.node;
+        self.move_to_end();
+        // SAFETY: the node is in the tree, and not its header. Its value moves out before it is freed.
+        unsafe {
+            rb_rebalance_for_erase(node, &raw mut self.tree.header);
+            self.tree.count -= 1;
+            let value = (&raw const (*node.cast::<Node<T>>()).value).read();
+            operator_delete(node.cast(), size_of::<Node<T>>());
+            Some(value)
         }
     }
 }

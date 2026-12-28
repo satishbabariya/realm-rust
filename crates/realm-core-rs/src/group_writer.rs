@@ -1,24 +1,17 @@
 //! Port of `realm/group_writer.cpp`: the commit-time writer that places every
 //! modified array node in free file space and then writes the free-lists and
 //! the top array (`GroupWriter`), the memory-mapped write windows it writes
-//! through (`WriteWindowMgr`, `WriteWindowMgr::MapWindow`), and the header
-//! flip that makes a snapshot current (`GroupCommitter`).
+//! through (`windows`), and the header flip that makes a snapshot current
+//! (`committer`).
 //!
 //! The free-space search decides where every node of every commit lands in
 //! the file, so the `.realm` bytes depend on it directly. It keeps its
 //! candidates in a `std::multimap<size_t, size_t>` (size -> position), and the
 //! order of equal keys in that multimap decides which chunk is picked. The
-//! multimap is therefore built here in libstdc++'s exact representation:
-//! 48-byte nodes from `operator new`, the insert position of GCC 13's
-//! `_M_emplace_equal`, and libstdc++'s own `_Rb_tree_insert_and_rebalance` /
-//! `_Rb_tree_rebalance_for_erase`. The vectors grow by libstdc++'s rule
-//! (`size + max(size, 1)`, `reserve` exact) and `std::sort` is libstdc++'s
-//! introsort, because the heap allocation sequence during a commit can reach
-//! the file through recycled heap bytes (see JOURNAL, "oracle heap leak").
-//!
-//! `GroupWriter` objects are built by db.cpp on its own stack and read through
-//! the header-inline accessors (`set_versions`, `get_evacuation_limit`, ...),
-//! so every member sits at the offset the layout probe measured.
+//! map, the vectors and the sort are therefore those of libstdc++ (`rb_tree`,
+//! `libstdcxx`, `std_sort`), also because the heap allocation sequence during
+//! a commit can reach the file through recycled heap bytes (see JOURNAL,
+//! "oracle heap leak").
 //!
 //! Release build: `REALM_ASSERT` / `REALM_ASSERT_3` are compiled out, and
 //! `REALM_ASSERT_RELEASE[_EX]` call `util::terminate[_with_info]` with the
@@ -26,2140 +19,1383 @@
 //! `dump` do not exist and `backdate`'s `is_referenced` is always false.
 //! `SimulatedFailure::trigger` compiles to nothing.
 
-use crate::file::{File, MapBase};
-use crate::abi::array::{construct_array_at, destroy_ref, stack_array, ArrayPtr};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::{Cell, UnsafeCell};
+use core::ffi::CStr;
+use core::mem::offset_of;
+use core::ptr::null;
+
+use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
-use crate::cxx::{noexcept, operator_new, PendingException, StdStringObj};
-use core::ptr;
-use crate::alloc_slab::{
-    consolidate_free_read_only as slab_consolidate_free_read_only,
-    find_section_in_range as slab_find_section_in_range, get_file as slab_get_file,
-    get_file_path_for_assertions as slab_get_file_path_for_assertions,
-    get_free_read_only as slab_get_free_read_only, get_total_size as slab_get_total_size,
-    resize_file as slab_resize_file, translate_memory_pos as slab_translate_memory_pos,
-};
-use crate::group::get_file_format_version as group_get_file_format_version;
+use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
+use crate::alloc_slab::handle::SlabAlloc;
+use crate::array::write_ref;
+use crate::cxx::{noexcept, operator_delete, OnUnwind};
+use crate::db::durability;
+use crate::error_codes::code;
+use crate::file_mapper::round_up_to_page_size;
+use crate::libstdcxx::{CxxBox, LocalVec, Movable, OwnedVec, StdVec, VecCell};
+use crate::rb_tree::{Cursor, RbTree};
+use crate::throw::Class;
+use crate::top_ref_map::TopRefMap;
+use crate::transaction::Transaction;
+use crate::types::Printable;
 
-pub use crate::abi::vtable::Slot;
+pub(crate) mod committer;
+pub(crate) mod windows;
 
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
-    fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
-    #[link_name = "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_"]
-    fn rb_rebalance_for_erase(z: *mut u8, header: *mut u8) -> *mut u8;
-    #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
-    fn rb_increment(n: *mut u8) -> *mut u8;
-
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm5_impl15ArrayWriterBaseE"]
-    static TI_ARRAY_WRITER_BASE: u8;
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-}
-
-use crate::array::{
-    alloc_is_read_only, do_write_deep, do_write_shallow, ensure_minimum_width, get_byte_size, upper_bound_int,
-    write_ref,
-};
-use crate::file::{
-    barrier as file_barrier, get_size as file_get_size, mapbase_c1, mapbase_d1, mapbase_flush, mapbase_map,
-    mapbase_sync, mapbase_unmap_export,
-};
-use crate::file_mapper::{do_encryption_read_barrier, do_encryption_write_barrier, round_up_to_page_size};
-
-const _: () = assert!(
-    L::StdVector_start == 0
-        && L::StdVector_finish == 8
-        && L::StdVector_end_of_storage == 16
-        && L::RbTree_header == 8
-        && L::RbTree_node_count == 40
-        && L::RbNode_parent == 8
-        && L::RbNode_left == 16
-        && L::RbNode_right == 24
-        && L::RbNode_value == 32
-        && L::RbNodePairSizeT_SIZE == 48
-        && L::VersionInfo_top_ref == 0
-        && L::VersionInfo_logical_file_size == 8
-        && L::VersionInfo_reachable_blocks == 16
-        && L::GroupWriter_FreeSpaceEntry_SIZE == 24
-        && L::GroupWriter_FreeSpaceEntry_ref == 0
-        && L::GroupWriter_FreeSpaceEntry_size == 8
-        && L::GroupWriter_FreeSpaceEntry_released_at_version == 16
-        && L::FileMapChar_SIZE == L::MapBase_SIZE
-        && L::Transaction_GROUP_BASE == 0
-        && L::Array_header_size == 8
-        && L::SlabAlloc_Header_m_top_ref == 0
-);
+use windows::WriteWindowMgr;
 
 const GROUP_WRITER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/group_writer.cpp\0");
 
-// ---- layout of the classes only group_writer.cpp defines ----
+const FILE_SIZE_NDX: usize = L::Group_s_file_size_ndx;
+const FREE_POS_NDX: usize = L::Group_s_free_pos_ndx;
+const FREE_SIZE_NDX: usize = L::Group_s_free_size_ndx;
+const FREE_VERSION_NDX: usize = L::Group_s_free_version_ndx;
+const VERSION_NDX: usize = L::Group_s_version_ndx;
+const HISTORY_NDX: usize = L::Group_s_hist_ref_ndx;
+const EVACUATION_NDX: usize = L::Group_s_evacuation_point_ndx;
 
-/// `class WriteWindowMgr::MapWindow { File::Map<char> m_map; ref_type
-/// m_base_ref; size_t m_alignment; }` (64 bytes: `make_unique` asks for 0x40).
-const MW_MAP: usize = 0;
-const MW_BASE_REF: usize = L::FileMapChar_SIZE;
-const MW_ALIGNMENT: usize = L::FileMapChar_SIZE + 8;
-const MW_SIZE: usize = L::FileMapChar_SIZE + 16;
-const _: () = assert!(MW_SIZE == 0x40);
+// --- Assertions ------------------------------------------------------------------------
 
-/// `class InMemoryWriter : public _impl::ArrayWriterBase { GroupWriter&
-/// m_owner; SlabAlloc& m_alloc; }` (24 bytes: `make_unique` asks for 0x18).
-const IMW_OWNER: usize = 8;
-const IMW_ALLOC: usize = 16;
-const IMW_SIZE: usize = 24;
+/// `REALM_ASSERT_RELEASE(condition)`
+fn check(condition: bool, message: &CStr, line: i64) {
+    if !condition {
+        let mut none = [0usize; 2];
+        // SAFETY: the strings end with a NUL.
+        unsafe { crate::terminate::terminate(message.as_ptr().cast(), GROUP_WRITER_CPP.as_ptr(), line, &mut none) }
+    }
+}
 
-/// backdate()'s local `struct FreeList { Array positions, lengths, versions;
-/// ref_type top_ref; ref_type logical_file_size; uint64_t version; bool
-/// initialized; }` (368 bytes: `make_unique` asks for 0x170).
-const FL_POSITIONS: usize = 0;
-const FL_LENGTHS: usize = L::Array_SIZE;
-const FL_VERSIONS: usize = 2 * L::Array_SIZE;
-const FL_TOP_REF: usize = 3 * L::Array_SIZE;
-const FL_LOGICAL_FILE_SIZE: usize = FL_TOP_REF + 8;
-const FL_VERSION: usize = FL_TOP_REF + 16;
-const FL_INITIALIZED: usize = FL_TOP_REF + 24;
-const FL_SIZE: usize = FL_TOP_REF + 32;
-const _: () = assert!(FL_SIZE == 0x170);
+/// `REALM_ASSERT_RELEASE_EX(condition, values...)`. `names` has the text of the values.
+fn check_values(condition: bool, message: &CStr, line: i64, names: &CStr, values: &[usize]) {
+    if !condition {
+        let mut args = LocalVec::new();
+        values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
+        fail(message, line, names, &args)
+    }
+}
 
+/// `REALM_ASSERT_RELEASE_EX(!(value & 7), value)`
+fn check_aligned(value: usize, message: &CStr, line: i64, name: &CStr) {
+    check_values(value & 7 == 0, message, line, name, &[value]);
+}
+
+#[cold]
+fn fail(message: &CStr, line: i64, names: &CStr, values: &[Printable]) -> ! {
+    let (message, names) = (message.as_ptr().cast(), names.as_ptr().cast());
+    let mut list = [values.as_ptr() as usize, values.len()];
+    // SAFETY: the strings end with a NUL, and this is the `initializer_list` of the values.
+    unsafe { crate::terminate::terminate_with_info(message, GROUP_WRITER_CPP.as_ptr(), line, names, &mut list) }
+}
+
+// --- Free space ------------------------------------------------------------------------
+
+/// `GroupWriter::FreeSpaceEntry`: a part of the file that is free from a version on.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct FreeSpaceEntry {
+pub struct FreeSpaceEntry {
     r#ref: usize,
     size: usize,
     released_at_version: u64,
 }
-const FSE: usize = core::mem::size_of::<FreeSpaceEntry>();
-const _: () = assert!(FSE == L::GroupWriter_FreeSpaceEntry_SIZE);
+const _: () = {
+    assert!(size_of::<FreeSpaceEntry>() == L::GroupWriter_FreeSpaceEntry_SIZE);
+    assert!(offset_of!(FreeSpaceEntry, r#ref) == L::GroupWriter_FreeSpaceEntry_ref);
+    assert!(offset_of!(FreeSpaceEntry, size) == L::GroupWriter_FreeSpaceEntry_size);
+    assert!(offset_of!(FreeSpaceEntry, released_at_version) == L::GroupWriter_FreeSpaceEntry_released_at_version);
+};
 
-#[inline]
-unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
-    base.add(off) as *mut T
+/// A part of the file that can be used now: `std::pair<const size_t, size_t>`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Chunk {
+    size: usize,
+    position: usize,
 }
 
-// ---- RTTI and vtables (only group_writer.o emits them) ----
+/// `std::multimap<size_t, size_t>`: the chunks by size.
+type SizeMap = RbTree<Chunk>;
 
-static TS_GROUP_WRITER: [u8; 22] = *b"N5realm11GroupWriterE\0";
-static TS_IN_MEMORY_WRITER: [u8; 25] = *b"N5realm14InMemoryWriterE\0";
+/// A place in the map of chunks, for a search that also changes it.
+type ChunkCursor<'a> = Cursor<'a, Chunk>;
 
-static TI_GROUP_WRITER: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_GROUP_WRITER.as_ptr()),
-    Slot(&raw const TI_ARRAY_WRITER_BASE),
-];
-static TI_IN_MEMORY_WRITER: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_IN_MEMORY_WRITER.as_ptr()),
-    Slot(&raw const TI_ARRAY_WRITER_BASE),
-];
-
-/// offset-to-top, typeinfo, D1, D0, `write_array`.
-static GROUP_WRITER_VTABLE: [Slot; 5] = [
-    Slot(ptr::null()),
-    Slot(TI_GROUP_WRITER.as_ptr().cast()),
-    Slot(group_writer_d1 as *const u8),
-    Slot(group_writer_d0 as *const u8),
-    Slot(group_writer_write_array as *const u8),
-];
-static IN_MEMORY_WRITER_VTABLE: [Slot; 5] = [
-    Slot(ptr::null()),
-    Slot(TI_IN_MEMORY_WRITER.as_ptr().cast()),
-    Slot(in_memory_writer_d1 as *const u8),
-    Slot(in_memory_writer_d0 as *const u8),
-    Slot(in_memory_writer_write_array as *const u8),
-];
-const _: () = assert!(L::ArrayWriterBase_write_array_VSLOT == 16);
-
-// ---- REALM_ASSERT_RELEASE[_EX] ----
-
-use crate::types::Printable;
-
-fn p_uint(v: u64) -> Printable {
-    Printable::uint(v)
-}
-unsafe fn p_std_string(s: *const u8) -> Printable {
-    Printable::str(*fld::<*const u8>(s, L::StdString_ptr), *fld::<usize>(s, L::StdString_len))
-}
-
-/// `REALM_ASSERT_RELEASE(c)` failure.
-#[cold]
-unsafe fn assert_release_failed(msg: &[u8], line: i64) -> ! {
-    let mut empty = [0usize; 2];
-    crate::terminate::terminate(msg.as_ptr(), GROUP_WRITER_CPP.as_ptr(), line, &mut empty)
-}
-
-/// `REALM_ASSERT_RELEASE_EX(c, ...)` failure.
-#[cold]
-unsafe fn assert_release_ex_failed(msg: &[u8], line: i64, names: &[u8], values: &[Printable]) -> ! {
-    let mut list = [values.as_ptr() as usize, values.len()];
-    crate::terminate::terminate_with_info(
-        msg.as_ptr(),
-        GROUP_WRITER_CPP.as_ptr(),
-        line,
-        names.as_ptr(),
-        &mut list,
-    )
-}
-
-#[cold]
-unsafe fn assert_aligned_ex_failed(what: &[u8], names: &[u8], line: i64, v: usize) -> ! {
-    assert_release_ex_failed(what, line, names, &[p_uint(v as u64)])
-}
-
-// ---- logging: `if (auto logger = m_group.get_logger()) logger->log(detail, ...)` ----
-//
-// `get_logger()` copies `db->m_logger` (a `shared_ptr`): the reference count
-// goes up and down again, which nothing observes, so only the pointer is read.
-
-unsafe fn transaction_logger(group: *const u8) -> *mut u8 {
-    let db = *fld::<*const u8>(group, L::Transaction_db);
-    *fld::<*mut u8>(db, L::DB_m_logger)
-}
-
-/// `Logger::log(Level, const char*, Params...)`: `log(m_category, ...)`, i.e.
-/// `would_log(cat, level)` and then `do_log` (`format`, the virtual `do_log`,
-/// the message's destructor).
-unsafe fn logger_log(logger: *mut u8, level: i32, fmt: &core::ffi::CStr, args: &[Printable]) {
-    let cat = *fld::<*const u8>(logger, L::Logger_m_category);
-    let index = *fld::<usize>(cat, L::LogCategory_m_index);
-    let levels = *fld::<*const i32>(logger, L::Logger_m_level_thresholds);
-    let threshold =
-        (*(levels.add(index) as *const core::sync::atomic::AtomicI32)).load(core::sync::atomic::Ordering::Relaxed);
-    if level < threshold {
-        return;
+impl ChunkCursor<'_> {
+    /// `emplace(size, position)`: goes to the new chunk, which is after all others of this size.
+    fn add_chunk(&mut self, size: usize, position: usize) {
+        self.insert_equal(Chunk { size, position }, |other| size < other.size); // Throws
     }
-    let mut msg = StdStringObj::new();
-    crate::to_string::format(msg.ptr(), fmt.as_ptr().cast(), args.as_ptr().cast(), args.len());
-    msg.constructed(crate::unicode::std_string_dispose);
-    let vt = *(logger as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32, *const u8) =
-        core::mem::transmute(*(vt.add(L::Logger_do_log_VSLOT) as *const *const u8));
-    f(logger, cat, level, msg.ptr());
-    msg.destroy();
-}
 
-unsafe fn log_detail(group: *const u8, fmt: &core::ffi::CStr, args: &[Printable]) {
-    let logger = transaction_logger(group);
-    if !logger.is_null() {
-        logger_log(logger, L::Logger_Level_detail, fmt, args);
+    /// `lower_bound(size)`
+    fn seek_size(&mut self, size: usize) {
+        self.seek(|chunk| chunk.size < size);
+    }
+
+    /// The chunk here. This must not be the end.
+    fn chunk(&self) -> Chunk {
+        *self.value().expect("the search found a chunk")
     }
 }
 
-// ---- libstdc++ std::vector<T> over a raw 3-word object ----
+/// `std::multimap<size_t, size_t>::iterator`, which is the address of a node.
+type FreeListElement = *mut u8;
 
-#[inline]
-unsafe fn v_start<T>(v: *const u8) -> *mut T {
-    *fld::<*mut T>(v, L::StdVector_start)
-}
-#[inline]
-unsafe fn v_finish<T>(v: *const u8) -> *mut T {
-    *fld::<*mut T>(v, L::StdVector_finish)
-}
-#[inline]
-unsafe fn v_eos<T>(v: *const u8) -> *mut T {
-    *fld::<*mut T>(v, L::StdVector_end_of_storage)
-}
-#[inline]
-unsafe fn v_len<T>(v: *const u8) -> usize {
-    v_finish::<T>(v).offset_from(v_start::<T>(v)) as usize
-}
-#[inline]
-unsafe fn v_set<T>(v: *mut u8, start: *mut T, finish: *mut T, eos: *mut T) {
-    *fld::<*mut T>(v, L::StdVector_start) = start;
-    *fld::<*mut T>(v, L::StdVector_finish) = finish;
-    *fld::<*mut T>(v, L::StdVector_end_of_storage) = eos;
-}
-
-/// `_M_deallocate(start, eos - start)`.
-#[inline]
-unsafe fn v_deallocate<T>(v: *const u8) {
-    let s = v_start::<u8>(v);
-    if !s.is_null() {
-        operator_delete(s, v_eos::<u8>(v).offset_from(s) as usize);
-    }
-}
-
-/// `push_back` / `emplace_back` of a trivially copyable `T`: in place while
-/// there is room, else `_M_realloc_insert` at the end (new capacity
-/// `size + max(size, 1)` capped at `max_size()`; allocate, construct the new
-/// element, relocate, free the old block).
-unsafe fn v_push<T: Copy>(v: *mut u8, x: T) {
-    let fin = v_finish::<T>(v);
-    if fin != v_eos::<T>(v) {
-        ptr::write(fin, x);
-        *fld::<*mut T>(v, L::StdVector_finish) = fin.add(1);
-        return;
-    }
-    let max = isize::MAX as usize / core::mem::size_of::<T>();
-    let n = v_len::<T>(v);
-    if max - n < 1 {
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut len = n + if n > 1 { n } else { 1 };
-    if len < n || len > max {
-        len = max;
-    }
-    let new_start = if len != 0 { operator_new(len * core::mem::size_of::<T>()) as *mut T } else { ptr::null_mut() };
-    ptr::write(new_start.add(n), x);
-    let old = v_start::<T>(v);
-    if n > 0 {
-        ptr::copy_nonoverlapping(old, new_start, n);
-    }
-    v_deallocate::<T>(v);
-    v_set(v, new_start, new_start.add(n + 1), new_start.add(len));
-}
-
-/// `reserve(n)`.
-unsafe fn v_reserve<T>(v: *mut u8, n: usize) {
-    let max = isize::MAX as usize / core::mem::size_of::<T>();
-    if n > max {
-        throw_length_error(c"vector::reserve".as_ptr().cast());
-    }
-    let cap = v_eos::<T>(v).offset_from(v_start::<T>(v)) as usize;
-    if cap < n {
-        let len = v_len::<T>(v);
-        let new_start = operator_new(n * core::mem::size_of::<T>()) as *mut T;
-        if len > 0 {
-            ptr::copy_nonoverlapping(v_start::<T>(v), new_start, len);
-        }
-        v_deallocate::<T>(v);
-        v_set(v, new_start, new_start.add(len), new_start.add(n));
-    }
-}
-
-/// A function-local `std::vector<T>` of trivially destructible elements:
-/// freed when the scope ends, also while a C++ exception unwinds.
-struct LocalVec([usize; 3]);
-impl LocalVec {
-    fn new() -> Self {
-        LocalVec([0; 3])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalVec {
-    fn drop(&mut self) {
-        unsafe { v_deallocate::<u8>(self.0.as_ptr().cast()) }
-    }
-}
-
-// ---- libstdc++ std::multimap<size_t, size_t> / std::map over a raw object ----
-
-#[inline]
-unsafe fn rb_header(m: *mut u8) -> *mut u8 {
-    m.add(L::RbTree_header)
-}
-#[inline]
-unsafe fn rb_root(m: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(m, L::RbTree_header + L::RbNode_parent)
-}
-#[inline]
-unsafe fn rb_begin(m: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(m, L::RbTree_header + L::RbNode_left)
-}
-#[inline]
-unsafe fn rb_count(m: *const u8) -> usize {
-    *fld::<usize>(m, L::RbTree_node_count)
-}
-#[inline]
-unsafe fn n_left(n: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(n, L::RbNode_left)
-}
-#[inline]
-unsafe fn n_right(n: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(n, L::RbNode_right)
-}
-/// `it->first`
-#[inline]
-unsafe fn n_key(n: *const u8) -> usize {
-    *fld::<usize>(n, L::RbNode_value)
-}
-/// `it->second`
-#[inline]
-unsafe fn n_val(n: *const u8) -> usize {
-    *fld::<usize>(n, L::RbNode_value + 8)
-}
-
-/// The empty tree a default-constructed `std::map` holds.
-unsafe fn rb_init(m: *mut u8) {
-    let h = rb_header(m);
-    *fld::<u32>(h, L::RbNode_color) = L::RbNode_red as u32;
-    *fld::<*mut u8>(h, L::RbNode_parent) = ptr::null_mut();
-    *fld::<*mut u8>(h, L::RbNode_left) = h;
-    *fld::<*mut u8>(h, L::RbNode_right) = h;
-    *fld::<usize>(m, L::RbTree_node_count) = 0;
-}
-
-/// `multimap::emplace(key, value)` (`_M_emplace_equal`).
-unsafe fn mm_emplace(m: *mut u8, key: usize, value: usize) -> *mut u8 {
-    let z = operator_new(L::RbNodePairSizeT_SIZE);
-    *fld::<usize>(z, L::RbNode_value) = key;
-    *fld::<usize>(z, L::RbNode_value + 8) = value;
-    let header = rb_header(m);
-    let mut x = rb_root(m);
-    let mut y = header;
-    while !x.is_null() {
-        y = x;
-        x = if key < n_key(x) { n_left(x) } else { n_right(x) };
-    }
-    let insert_left = y == header || key < n_key(y);
-    rb_insert_and_rebalance(insert_left, z, y, header);
-    *fld::<usize>(m, L::RbTree_node_count) += 1;
-    z
-}
-
-/// `multimap::erase(iterator)`.
-unsafe fn mm_erase(m: *mut u8, it: *mut u8) {
-    let y = rb_rebalance_for_erase(it, rb_header(m));
-    operator_delete(y, L::RbNodePairSizeT_SIZE);
-    *fld::<usize>(m, L::RbTree_node_count) -= 1;
-}
-
-/// `multimap::lower_bound(key)`.
-unsafe fn mm_lower_bound(m: *mut u8, key: usize) -> *mut u8 {
-    let mut x = rb_root(m);
-    let mut y = rb_header(m);
-    while !x.is_null() {
-        if !(n_key(x) < key) {
-            y = x;
-            x = n_left(x);
+/// Makes one entry of those that are next to each other. The others get the size 0.
+fn merge_adjacent_entries(list: &mut [FreeSpaceEntry]) {
+    let mut last = 0;
+    for ndx in 1..list.len() {
+        let FreeSpaceEntry { r#ref, size, .. } = list[ndx];
+        if list[last].r#ref.wrapping_add(list[last].size) == r#ref {
+            list[last].size = list[last].size.wrapping_add(size);
+            list[ndx].size = 0;
         } else {
-            x = n_right(x);
+            last = ndx;
         }
     }
-    y
 }
 
-/// `_Rb_tree<size_t, pair<const size_t, size_t>>::_M_erase(root)`.
-unsafe fn mm_erase_subtree(mut x: *mut u8) {
-    while !x.is_null() {
-        mm_erase_subtree(n_right(x));
-        let y = n_left(x);
-        operator_delete(x, L::RbNodePairSizeT_SIZE);
-        x = y;
+/// Adds the entries that are not empty to the chunks.
+fn add_to_size_map(list: &[FreeSpaceEntry], chunks: &mut ChunkCursor<'_>) {
+    for entry in list.iter().filter(|entry| entry.size != 0) {
+        check_aligned(entry.size, c"Assertion failed: !(elem.size & 7)", 1137, c"(elem.size)");
+        check_aligned(entry.r#ref, c"Assertion failed: !(elem.ref & 7)", 1138, c"(elem.ref)");
+        chunks.add_chunk(entry.size, entry.r#ref); // Throws
     }
 }
 
-/// `_Rb_tree<uint64_t, pair<const uint64_t, VersionInfo>>::_M_erase(root)`:
-/// each node's `VersionInfo::reachable_blocks` storage, then the node.
-unsafe fn version_map_erase_subtree(mut x: *mut u8) {
-    while !x.is_null() {
-        version_map_erase_subtree(n_right(x));
-        let y = n_left(x);
-        v_deallocate::<u8>(x.add(L::RbNode_value + 8 + L::VersionInfo_reachable_blocks));
-        operator_delete(x, L::RbNodeVersionInfo_SIZE);
-        x = y;
+// --- InMemoryWriter --------------------------------------------------------------------
+
+/// Writes a node of `size` bytes, with a checksum in place of its first 4 bytes.
+///
+/// # Safety
+/// `data` must be readable and `dest` writable for `size` bytes, which must be at least 4.
+unsafe fn write_node(dest: *mut u8, data: *const u8, size: usize, checksum: u32) {
+    // SAFETY: same contract. The new node is in free space, so it does not overlap the old one.
+    unsafe {
+        dest.cast::<[u8; 4]>().write(checksum.to_ne_bytes());
+        dest.add(4).copy_from_nonoverlapping(data.add(4), size - 4);
     }
 }
 
-// ---- SlabAlloc / Group / Array inline helpers ----
+/// `InMemoryWriter`: writes nodes to a file that is only in memory.
+#[repr(C)]
+struct InMemoryWriter {
+    vptr: *const u8,
+    owner: *const GroupWriter<'static>,
+    _alloc: *const SlabAlloc,
+}
+const _: () = assert!(size_of::<InMemoryWriter>() == 24);
+// SAFETY: it has no pointer to itself.
+unsafe impl Movable for InMemoryWriter {}
 
-/// `SlabAlloc::is_in_memory()`: `m_attach_mode == attach_Heap`.
-#[inline]
-unsafe fn slab_is_in_memory(alloc: *const u8) -> bool {
-    *fld::<i32>(alloc, L::SlabAlloc_m_attach_mode) == L::SlabAlloc_attach_Heap
-}
+unsafe extern "C" fn in_memory_writer_d1(_this: *mut InMemoryWriter) {}
 
-/// `SlabAlloc::align_size_to_section_boundary(size)`.
-#[inline]
-fn align_size_to_section_boundary(size: usize) -> usize {
-    let shift = L::Allocator_section_shift as u32;
-    let lower = (size >> shift) << shift;
-    if size == lower {
-        size
-    } else {
-        (1 + (size >> shift)) << shift
-    }
-}
-
-/// `RefOrTagged::make_tagged(v)`.
-#[inline]
-fn make_tagged(v: u64) -> i64 {
-    ((v << 1) | 1) as i64
-}
-
-/// `Array::write(out, deep, only_if_modified)` (inline).
-unsafe fn array_write(a: ArrayPtr, out: *mut u8, deep: bool, only_if_modified: bool) -> usize {
-    if only_if_modified && alloc_is_read_only(a.alloc_ptr(), a.r#ref()) {
-        return a.r#ref();
-    }
-    if !deep || !a.has_refs() {
-        return do_write_shallow(a.0, out);
-    }
-    do_write_deep(a.0, out, (only_if_modified) as u32)
-}
-
-#[inline]
-unsafe fn gw_group(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::GroupWriter_m_group)
-}
-#[inline]
-unsafe fn gw_alloc(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::GroupWriter_m_alloc)
-}
-#[inline]
-unsafe fn group_top(group: *mut u8) -> ArrayPtr {
-    ArrayPtr(group.add(L::Group_m_top))
-}
-#[inline]
-unsafe fn group_alloc(group: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(group, L::Group_m_alloc)
-}
-#[inline]
-unsafe fn free_positions(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(L::GroupWriter_m_free_positions))
-}
-#[inline]
-unsafe fn free_lengths(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(L::GroupWriter_m_free_lengths))
-}
-#[inline]
-unsafe fn free_versions(this: *mut u8) -> ArrayPtr {
-    ArrayPtr(this.add(L::GroupWriter_m_free_versions))
-}
-#[inline]
-unsafe fn size_map(this: *mut u8) -> *mut u8 {
-    this.add(L::GroupWriter_m_size_map)
-}
-#[inline]
-unsafe fn not_free_in_file(this: *mut u8) -> *mut u8 {
-    this.add(L::GroupWriter_m_not_free_in_file)
-}
-#[inline]
-unsafe fn under_evacuation(this: *mut u8) -> *mut u8 {
-    this.add(L::GroupWriter_m_under_evacuation)
-}
-#[inline]
-unsafe fn evacuation_progress(this: *mut u8) -> *mut u8 {
-    this.add(L::GroupWriter_m_evacuation_progress)
-}
-macro_rules! gw_field {
-    ($name:ident, $t:ty, $off:expr) => {
-        #[inline]
-        unsafe fn $name(this: *mut u8) -> *mut $t {
-            fld::<$t>(this, $off)
-        }
-    };
-}
-gw_field!(m_current_version, u64, L::GroupWriter_m_current_version);
-gw_field!(m_oldest_reachable_version, u64, L::GroupWriter_m_oldest_reachable_version);
-gw_field!(m_any_new_unreachables, bool, L::GroupWriter_m_any_new_unreachables);
-gw_field!(m_free_space_size, usize, L::GroupWriter_m_free_space_size);
-gw_field!(m_locked_space_size, usize, L::GroupWriter_m_locked_space_size);
-gw_field!(m_evacuation_limit, usize, L::GroupWriter_m_evacuation_limit);
-gw_field!(m_backoff, i64, L::GroupWriter_m_backoff);
-gw_field!(m_logical_size, usize, L::GroupWriter_m_logical_size);
-
-/// `size_per_free_list_entry()` (header-inline).
-#[inline]
-unsafe fn size_per_free_list_entry(this: *mut u8) -> usize {
-    (if *m_logical_size(this) < 0x8000000 { 8 } else { 16 }) + 8
-}
-
-// ======================================================================
-// WriteWindowMgr::MapWindow
-// ======================================================================
-
-#[inline]
-unsafe fn mw_map(this: *mut u8) -> *mut u8 {
-    this.add(MW_MAP)
-}
-#[inline]
-unsafe fn mw_base_ref(this: *const u8) -> usize {
-    *fld::<usize>(this, MW_BASE_REF)
-}
-#[inline]
-unsafe fn mw_encrypted_mapping(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, MW_MAP + L::MapBase_m_encrypted_mapping)
-}
-
-/// `bool MapWindow::matches(ref_type start_ref, size_t size)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow7matchesEmm"]
-pub unsafe extern "C" fn map_window_matches(this: *mut u8, start_ref: usize, size: usize) -> bool {
-    let base = mw_base_ref(this);
-    if start_ref < base {
-        return false;
-    }
-    // m_map.get_size(): `m_addr ? m_size : 0`
-    let map_size = if (*fld::<*mut u8>(this, MW_MAP + L::MapBase_m_addr)).is_null() {
-        0
-    } else {
-        *fld::<usize>(this, MW_MAP + L::MapBase_m_size)
-    };
-    if start_ref.wrapping_add(size) > base.wrapping_add(map_size) {
-        return false;
-    }
-    true
-}
-
-/// `ref_type MapWindow::aligned_to_mmap_block(ref_type start_ref)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow21aligned_to_mmap_blockEm"]
-pub unsafe extern "C" fn map_window_aligned_to_mmap_block(this: *mut u8, start_ref: usize) -> usize {
-    let page_mask = (*fld::<usize>(this, MW_ALIGNMENT)).wrapping_sub(1);
-    start_ref & !page_mask
-}
-
-/// `size_t MapWindow::get_window_size(util::File&, ref_type, size_t)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow15get_window_sizeERNS_4util4FileEmm"]
-pub unsafe extern "C-unwind" fn map_window_get_window_size(
-    this: *mut u8,
-    f: *mut u8,
-    start_ref: usize,
-    size: usize,
-) -> usize {
-    let base = mw_base_ref(this);
-    let alignment = *fld::<usize>(this, MW_ALIGNMENT);
-    let mut window_size = start_ref.wrapping_add(size).wrapping_sub(base);
-    if window_size < alignment {
-        window_size = alignment;
-    }
-    let file_size = file_get_size(File::from_ptr(f)) as usize;
-    if window_size > file_size.wrapping_sub(base) {
-        window_size = file_size.wrapping_sub(base);
-    }
-    window_size
-}
-
-/// `bool MapWindow::extends_to_match(util::File&, ref_type, size_t)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow16extends_to_matchERNS_4util4FileEmm"]
-pub unsafe extern "C-unwind" fn map_window_extends_to_match(
-    this: *mut u8,
-    f: *mut u8,
-    start_ref: usize,
-    size: usize,
-) -> bool {
-    let aligned_ref = map_window_aligned_to_mmap_block(this, start_ref);
-    if aligned_ref != mw_base_ref(this) {
-        return false;
-    }
-    let window_size = map_window_get_window_size(this, f, start_ref, size);
-    mapbase_sync(MapBase::from_ptr(mw_map(this)));
-    mapbase_unmap_export(MapBase::from_ptr(mw_map(this)));
-    mapbase_map(MapBase::from_ptr(mw_map(this)), File::from_ptr(f), L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
-    true
-}
-
-/// `MapWindow::MapWindow(size_t alignment, util::File&, ref_type start_ref,
-/// size_t size, util::WriteMarker*)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindowC2EmRNS_4util4FileEmmPNS2_11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn map_window_c2(
-    this: *mut u8,
-    alignment: usize,
-    f: *mut u8,
-    start_ref: usize,
-    size: usize,
-    write_marker: *mut u8,
-) {
-    mapbase_c1(mw_map(this).cast());
-    // `m_map` is destroyed if the body throws.
-    struct MapGuard(*mut u8);
-    impl Drop for MapGuard {
-        fn drop(&mut self) {
-            unsafe { mapbase_d1(self.0.cast()) }
-        }
-    }
-    let guard = MapGuard(mw_map(this));
-    *fld::<usize>(this, MW_ALIGNMENT) = alignment;
-    *fld::<usize>(this, MW_BASE_REF) = map_window_aligned_to_mmap_block(this, start_ref);
-    let window_size = map_window_get_window_size(this, f, start_ref, size);
-    mapbase_map(MapBase::from_ptr(mw_map(this)), File::from_ptr(f), L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
-    let p = mw_encrypted_mapping(this);
-    if !p.is_null() {
-        // EncryptedFileMapping::set_marker (inline)
-        *fld::<*mut u8>(p, L::EncryptedFileMapping_m_marker) = write_marker;
-    }
-    core::mem::forget(guard);
-}
-
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindowC1EmRNS_4util4FileEmmPNS2_11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn map_window_c1(
-    this: *mut u8,
-    alignment: usize,
-    f: *mut u8,
-    start_ref: usize,
-    size: usize,
-    write_marker: *mut u8,
-) {
-    map_window_c2(this, alignment, f, start_ref, size, write_marker)
-}
-
-/// `MapWindow::~MapWindow()` (noexcept): `m_map.sync(); m_map.unmap();`
-/// then `~Map`.
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindowD2Ev"]
-pub unsafe extern "C" fn map_window_d2(this: *mut u8) {
-    noexcept(|| {
-        mapbase_sync(MapBase::from_ptr(mw_map(this)));
-        mapbase_unmap_export(MapBase::from_ptr(mw_map(this)));
-    });
-    mapbase_d1(mw_map(this).cast());
-}
-
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindowD1Ev"]
-pub unsafe extern "C" fn map_window_d1(this: *mut u8) {
-    map_window_d2(this)
-}
-
-/// `delete window` (unique_ptr<MapWindow>).
-unsafe fn map_window_delete(w: *mut u8) {
-    map_window_d2(w);
-    operator_delete(w, MW_SIZE);
-}
-
-/// `void MapWindow::flush()`: `m_map.flush()`.
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow5flushEv"]
-pub unsafe extern "C-unwind" fn map_window_flush(this: *mut u8) {
-    mapbase_flush(MapBase::from_ptr(mw_map(this)), 0);
-}
-
-/// `void MapWindow::sync()`: `flush(); m_map.sync();`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow4syncEv"]
-pub unsafe extern "C-unwind" fn map_window_sync(this: *mut u8) {
-    map_window_flush(this);
-    mapbase_sync(MapBase::from_ptr(mw_map(this)));
-}
-
-/// `char* MapWindow::translate(ref_type)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow9translateEm"]
-pub unsafe extern "C" fn map_window_translate(this: *mut u8, r#ref: usize) -> *mut u8 {
-    let addr = *fld::<*mut u8>(this, MW_MAP + L::MapBase_m_addr);
-    addr.wrapping_add(r#ref.wrapping_sub(mw_base_ref(this)))
-}
-
-/// `void MapWindow::encryption_read_barrier(void*, size_t)`:
-/// `encryption_read_barrier_for_write(start, size, m_map.get_encrypted_mapping())`.
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow23encryption_read_barrierEPvm"]
-pub unsafe extern "C-unwind" fn map_window_encryption_read_barrier(this: *mut u8, start: *mut u8, size: usize) {
-    let m = mw_encrypted_mapping(this);
-    if !m.is_null() {
-        do_encryption_read_barrier(start, size, m, 1);
-    }
-}
-
-/// `void MapWindow::encryption_write_barrier(void*, size_t)`
-#[export_name = "_ZN5realm14WriteWindowMgr9MapWindow24encryption_write_barrierEPvm"]
-pub unsafe extern "C-unwind" fn map_window_encryption_write_barrier(this: *mut u8, start: *mut u8, size: usize) {
-    let m = mw_encrypted_mapping(this);
-    if !m.is_null() {
-        do_encryption_write_barrier(start, size, m);
-    }
-}
-
-// ======================================================================
-// WriteWindowMgr
-// ======================================================================
-
-#[inline]
-unsafe fn wm_windows(this: *mut u8) -> *mut u8 {
-    this.add(L::WriteWindowMgr_m_map_windows)
-}
-
-/// `WriteWindowMgr::WriteWindowMgr(SlabAlloc&, Durability, WriteMarker*)`
-#[export_name = "_ZN5realm14WriteWindowMgrC2ERNS_9SlabAllocENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn write_window_mgr_c2(this: *mut u8, alloc: *mut u8, dura: i32, write_marker: *mut u8) {
-    *fld::<*mut u8>(this, L::WriteWindowMgr_m_alloc) = alloc;
-    *fld::<u16>(this, L::WriteWindowMgr_m_durability) = dura as u16;
-    v_set::<u8>(wm_windows(this), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-    *fld::<*mut u8>(this, L::WriteWindowMgr_m_write_marker) = write_marker;
-    v_reserve::<*mut u8>(wm_windows(this), L::WriteWindowMgr_num_map_windows);
-    // 64-bit address space: one window covering the whole file.
-    let mut total_size = slab_get_total_size(alloc);
-    let mut wanted_size: usize = 1;
-    while total_size != 0 {
-        total_size >>= 1;
-        wanted_size <<= 1;
-    }
-    if wanted_size < 1024 * 1024 {
-        wanted_size = 1024 * 1024;
-    }
-    *fld::<usize>(this, L::WriteWindowMgr_m_window_alignment) = wanted_size;
-}
-
-#[export_name = "_ZN5realm14WriteWindowMgrC1ERNS_9SlabAllocENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn write_window_mgr_c1(this: *mut u8, alloc: *mut u8, dura: i32, write_marker: *mut u8) {
-    write_window_mgr_c2(this, alloc, dura, write_marker)
-}
-
-/// `~WriteWindowMgr()` (implicit): `~vector<unique_ptr<MapWindow>>`.
-unsafe fn write_window_mgr_destroy(this: *mut u8) {
-    let v = wm_windows(this);
-    let mut p = v_start::<*mut u8>(v);
-    let end = v_finish::<*mut u8>(v);
-    while p != end {
-        if !(*p).is_null() {
-            map_window_delete(*p);
-        }
-        p = p.add(1);
-    }
-    v_deallocate::<u8>(v);
-}
-
-/// `void WriteWindowMgr::flush_all_mappings()`
-#[export_name = "_ZN5realm14WriteWindowMgr18flush_all_mappingsEv"]
-pub unsafe extern "C-unwind" fn write_window_mgr_flush_all_mappings(this: *mut u8) {
-    let v = wm_windows(this);
-    let mut p = v_start::<*mut u8>(v);
-    let end = v_finish::<*mut u8>(v);
-    while p != end {
-        map_window_flush(*p);
-        p = p.add(1);
-    }
-}
-
-/// `void WriteWindowMgr::sync_all_mappings()`
-#[export_name = "_ZN5realm14WriteWindowMgr17sync_all_mappingsEv"]
-pub unsafe extern "C-unwind" fn write_window_mgr_sync_all_mappings(this: *mut u8) {
-    if *fld::<u16>(this, L::WriteWindowMgr_m_durability) as i32 == L::Durability_Unsafe {
-        return;
-    }
-    let v = wm_windows(this);
-    let mut p = v_start::<*mut u8>(v);
-    let end = v_finish::<*mut u8>(v);
-    while p != end {
-        map_window_sync(*p);
-        p = p.add(1);
-    }
-}
-
-/// `MapWindow* WriteWindowMgr::get_window(ref_type start_ref, size_t size)`
-#[export_name = "_ZN5realm14WriteWindowMgr10get_windowEmm"]
-pub unsafe extern "C-unwind" fn write_window_mgr_get_window(this: *mut u8, start_ref: usize, size: usize) -> *mut u8 {
-    let alloc = *fld::<*mut u8>(this, L::WriteWindowMgr_m_alloc);
-    let v = wm_windows(this);
-    let begin = v_start::<*mut u8>(v);
-    let n = v_len::<*mut u8>(v);
-    // std::find_if: `matches(...) || extends_to_match(m_alloc.get_file(), ...)`
-    for i in 0..n {
-        let w = *begin.add(i);
-        if map_window_matches(w, start_ref, size) || map_window_extends_to_match(w, slab_get_file(alloc), start_ref, size)
-        {
-            // std::rotate(begin, match, match + 1): move it to the front.
-            ptr::copy(begin, begin.add(1), i);
-            *begin = w;
-            return *begin;
-        }
-    }
-    // no window found, make room for a new one at the top
-    if n == L::WriteWindowMgr_num_map_windows {
-        let last = *begin.add(n - 1);
-        map_window_flush(last);
-        // pop_back(): ~unique_ptr
-        *fld::<*mut *mut u8>(v, L::StdVector_finish) = begin.add(n - 1);
-        map_window_delete(last);
-    }
-    let alignment = *fld::<usize>(this, L::WriteWindowMgr_m_window_alignment);
-    let marker = *fld::<*mut u8>(this, L::WriteWindowMgr_m_write_marker);
-    let f = slab_get_file(alloc);
-    // std::make_unique<MapWindow>(...): the storage is freed if the
-    // constructor throws.
-    let w = operator_new(MW_SIZE);
-    struct NewGuard(*mut u8);
-    impl Drop for NewGuard {
-        fn drop(&mut self) {
-            unsafe { operator_delete(self.0, MW_SIZE) }
-        }
-    }
-    let g = NewGuard(w);
-    map_window_c2(w, alignment, f, start_ref, size, marker);
-    core::mem::forget(g);
-    vector_insert_front(v, w);
-    *v_start::<*mut u8>(v)
-}
-
-/// `m_map_windows.insert(m_map_windows.begin(), std::move(new_window))`.
-/// The constructor reserved `num_map_windows` slots and `get_window` pops one
-/// before inserting into a full cache, so this never reallocates in practice;
-/// the reallocating path is `_M_realloc_insert` at the front.
-unsafe fn vector_insert_front(v: *mut u8, w: *mut u8) {
-    let start = v_start::<*mut u8>(v);
-    let fin = v_finish::<*mut u8>(v);
-    if fin != v_eos::<*mut u8>(v) {
-        let n = fin.offset_from(start) as usize;
-        ptr::copy(start, start.add(1), n);
-        *start = w;
-        *fld::<*mut *mut u8>(v, L::StdVector_finish) = fin.add(1);
-        return;
-    }
-    let n = v_len::<*mut u8>(v);
-    let max = isize::MAX as usize / 8;
-    if max - n < 1 {
-        // The new window is owned by the moved-from unique_ptr argument,
-        // which the C++ destroys while unwinding.
-        struct Own(*mut u8);
-        impl Drop for Own {
-            fn drop(&mut self) {
-                unsafe { map_window_delete(self.0) }
-            }
-        }
-        let _own = Own(w);
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut len = n + if n > 1 { n } else { 1 };
-    if len < n || len > max {
-        len = max;
-    }
-    let new_start = operator_new(len * 8) as *mut *mut u8;
-    *new_start = w;
-    ptr::copy_nonoverlapping(start, new_start.add(1), n);
-    v_deallocate::<u8>(v);
-    v_set(v, new_start, new_start.add(n + 1), new_start.add(len));
-}
-
-// ======================================================================
-// GroupCommitter
-// ======================================================================
-
-/// `GroupCommitter::GroupCommitter(Transaction&, Durability, WriteMarker*)`
-#[export_name = "_ZN5realm14GroupCommitterC2ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_committer_c2(this: *mut u8, group: *mut u8, dura: i32, write_marker: *mut u8) {
-    let alloc = group_alloc(group);
-    *fld::<*mut u8>(this, L::GroupCommitter_m_group) = group;
-    *fld::<*mut u8>(this, L::GroupCommitter_m_alloc) = alloc;
-    *fld::<u16>(this, L::GroupCommitter_m_durability) = dura as u16;
-    write_window_mgr_c2(this.add(L::GroupCommitter_m_window_mgr), alloc, dura, write_marker);
-}
-
-#[export_name = "_ZN5realm14GroupCommitterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_committer_c1(this: *mut u8, group: *mut u8, dura: i32, write_marker: *mut u8) {
-    group_committer_c2(this, group, dura, write_marker)
-}
-
-/// `GroupCommitter::~GroupCommitter() = default`
-#[export_name = "_ZN5realm14GroupCommitterD2Ev"]
-pub unsafe extern "C" fn group_committer_d2(this: *mut u8) {
-    write_window_mgr_destroy(this.add(L::GroupCommitter_m_window_mgr));
-}
-
-#[export_name = "_ZN5realm14GroupCommitterD1Ev"]
-pub unsafe extern "C" fn group_committer_d1(this: *mut u8) {
-    group_committer_d2(this)
-}
-
-/// `void GroupCommitter::commit(ref_type new_top_ref)`
-#[export_name = "_ZN5realm14GroupCommitter6commitEm"]
-pub unsafe extern "C-unwind" fn group_committer_commit(this: *mut u8, new_top_ref: usize) {
-    let mgr = this.add(L::GroupCommitter_m_window_mgr);
-    let window = write_window_mgr_get_window(mgr, 0, L::SlabAlloc_Header_SIZE);
-    let file_header = map_window_translate(window, 0);
-    map_window_encryption_read_barrier(window, file_header, L::SlabAlloc_Header_SIZE);
-
-    let old_flags = *file_header.add(L::SlabAlloc_Header_m_flags);
-    let new_flags = old_flags ^ L::SlabAlloc_flags_SelectBit;
-    let slot_selector = if new_flags & L::SlabAlloc_flags_SelectBit != 0 { 1usize } else { 0 };
-
-    let file_format_version = group_get_file_format_version(*fld::<*const u8>(this, L::GroupCommitter_m_group));
-    let ff = file_header.add(L::SlabAlloc_Header_m_file_format + slot_selector);
-    if file_format_version as u8 != *ff {
-        *ff = file_format_version as u8;
-    }
-
-    let disable_sync = crate::disable_sync_to_disk::get_disable_sync_to_disk()
-        || *fld::<u16>(this, L::GroupCommitter_m_durability) as i32 == L::Durability_Unsafe;
-    *(file_header.add(L::SlabAlloc_Header_m_top_ref) as *mut u64).add(slot_selector) = new_top_ref as u64;
-
-    map_window_encryption_write_barrier(window, file_header, L::SlabAlloc_Header_SIZE);
-    write_window_mgr_flush_all_mappings(mgr);
-    let alloc = *fld::<*mut u8>(this, L::GroupCommitter_m_alloc);
-    if !disable_sync {
-        write_window_mgr_sync_all_mappings(mgr);
-        file_barrier(File::from_ptr(slab_get_file(alloc)));
-    }
-
-    map_window_encryption_read_barrier(window, file_header, L::SlabAlloc_Header_SIZE);
-    *file_header.add(L::SlabAlloc_Header_m_flags) = new_flags;
-
-    map_window_encryption_write_barrier(window, file_header.add(L::SlabAlloc_Header_m_flags), 1);
-    map_window_flush(window);
-    if !disable_sync {
-        map_window_sync(window);
-        file_barrier(File::from_ptr(slab_get_file(alloc)));
-    }
-}
-
-// ======================================================================
-// InMemoryWriter
-// ======================================================================
-
-unsafe extern "C" fn in_memory_writer_d1(_this: *mut u8) {}
-
-unsafe extern "C" fn in_memory_writer_d0(this: *mut u8) {
-    operator_delete(this, IMW_SIZE);
+/// # Safety
+/// `this` must be from `new`, and is not used again.
+unsafe extern "C" fn in_memory_writer_d0(this: *mut InMemoryWriter) {
+    // SAFETY: same contract.
+    unsafe { operator_delete(this.cast(), size_of::<InMemoryWriter>()) }
 }
 
 /// `ref_type InMemoryWriter::write_array(const char*, size_t, uint32_t)`
-unsafe extern "C-unwind" fn in_memory_writer_write_array(this: *mut u8, data: *const u8, size: usize, checksum: u32) -> usize {
-    let owner = *fld::<*mut u8>(this, IMW_OWNER);
-    let pos = group_writer_get_free_space(owner, size);
-    let dest_addr = slab_translate_memory_pos(*fld::<*const u8>(this, IMW_ALLOC), pos);
-    if !(!dest_addr.is_null() && (dest_addr as usize & 7) == 0) {
-        assert_release_failed(
-            b"Assertion failed: dest_addr && (reinterpret_cast<size_t>(dest_addr) & 7) == 0\0",
-            50,
-        );
-    }
-    ptr::copy_nonoverlapping(&checksum as *const u32 as *const u8, dest_addr, 4);
-    ptr::copy_nonoverlapping(data.add(4), dest_addr.add(4), size - 4);
-    pos
+///
+/// # Safety
+/// `data` must be a node of `size` bytes.
+unsafe extern "C-unwind" fn in_memory_writer_write_array(
+    this: &InMemoryWriter,
+    data: *const u8,
+    size: usize,
+    checksum: u32,
+) -> usize {
+    // SAFETY: the owner has this while it writes.
+    let owner = unsafe { &*this.owner };
+    let position = owner.get_free_space(size); // Throws
+    let dest = owner.alloc.translate_memory_pos(position);
+    check(
+        !dest.is_null() && dest.addr() & 7 == 0,
+        c"Assertion failed: dest_addr && (reinterpret_cast<size_t>(dest_addr) & 7) == 0",
+        50,
+    );
+    // SAFETY: same contract. The file has free space there.
+    unsafe { write_node(dest, data, size, checksum) };
+    position
 }
 
-// ======================================================================
-// GroupWriter
-// ======================================================================
+// --- RTTI and vtables (only group_writer.o emits them) -------------------------------------
 
-/// `GroupWriter::GroupWriter(Transaction&, Durability, WriteMarker*)`
-#[export_name = "_ZN5realm11GroupWriterC2ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_writer_c2(this: *mut u8, group: *mut u8, dura: i32, write_marker: *mut u8) {
-    *(this as *mut *const u8) = GROUP_WRITER_VTABLE.as_ptr().add(2).cast();
-    let alloc = group_alloc(group);
-    *fld::<*mut u8>(this, L::GroupWriter_m_group) = group;
-    *fld::<*mut u8>(this, L::GroupWriter_m_alloc) = alloc;
-    *fld::<u16>(this, L::GroupWriter_m_durability) = dura as u16;
-    write_window_mgr_c2(this.add(L::GroupWriter_m_window_mgr), alloc, dura, write_marker);
+extern "C" {
+    #[link_name = "_ZTIN5realm5_impl15ArrayWriterBaseE"]
+    static TI_ARRAY_WRITER_BASE: u8;
+}
 
-    let vt = (&raw const crate::abi::array::ARRAY_VTABLE).cast::<u8>();
-    for off in [L::GroupWriter_m_free_positions, L::GroupWriter_m_free_lengths, L::GroupWriter_m_free_versions] {
-        construct_array_at(this.add(off), vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc);
-    }
-    *m_current_version(this) = 0;
-    *m_oldest_reachable_version(this) = 0;
-    rb_init(this.add(L::GroupWriter_m_top_ref_map));
-    *m_any_new_unreachables(this) = false;
-    *m_free_space_size(this) = 0;
-    *m_locked_space_size(this) = 0;
-    *m_evacuation_limit(this) = 0;
-    *m_backoff(this) = 0;
-    *m_logical_size(this) = 0;
-    v_set::<u8>(not_free_in_file(this), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-    v_set::<u8>(under_evacuation(this), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
-    rb_init(size_map(this));
-    v_set::<u8>(evacuation_progress(this), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+static TS_GROUP_WRITER: [u8; 22] = name_bytes("N5realm11GroupWriterE\0");
+static TS_IN_MEMORY_WRITER: [u8; 25] = name_bytes("N5realm14InMemoryWriterE\0");
+static TI_GROUP_WRITER: [Slot; 3] = si_class_type_info(&TS_GROUP_WRITER, &raw const TI_ARRAY_WRITER_BASE);
+static TI_IN_MEMORY_WRITER: [Slot; 3] = si_class_type_info(&TS_IN_MEMORY_WRITER, &raw const TI_ARRAY_WRITER_BASE);
 
-    // If the body throws, the members are destroyed (all but the window
-    // manager are still empty).
-    struct CtorGuard(*mut u8);
-    impl Drop for CtorGuard {
-        fn drop(&mut self) {
-            unsafe { group_writer_destroy_members(self.0) }
+/// offset-to-top, typeinfo, D1, D0, `write_array`.
+static GROUP_WRITER_VTABLE: [Slot; 5] = [
+    Slot::new(null()),
+    Slot::new(TI_GROUP_WRITER.as_ptr().cast()),
+    Slot::new(group_writer_d1 as *const u8),
+    Slot::new(group_writer_d0 as *const u8),
+    Slot::new(group_writer_write_array as *const u8),
+];
+static IN_MEMORY_WRITER_VTABLE: [Slot; 5] = [
+    Slot::new(null()),
+    Slot::new(TI_IN_MEMORY_WRITER.as_ptr().cast()),
+    Slot::new(in_memory_writer_d1 as *const u8),
+    Slot::new(in_memory_writer_d0 as *const u8),
+    Slot::new(in_memory_writer_write_array as *const u8),
+];
+const _: () = assert!(L::ArrayWriterBase_write_array_VSLOT == 16);
+
+// --- GroupWriter -----------------------------------------------------------------------
+
+/// `GroupWriter`. The nodes that it writes come back to it through its vtable, so it is changed only
+/// through cells.
+#[repr(C)]
+pub struct GroupWriter<'a> {
+    vptr: *const u8,
+    group: &'a Transaction,
+    alloc: &'a SlabAlloc,
+    durability: u16,
+    window_mgr: UnsafeCell<WriteWindowMgr<'a>>,
+    /// The three lists of free space that the group has: for each part its position, its size and the
+    /// version that made it free.
+    free_positions: ArrayCell,
+    free_lengths: ArrayCell,
+    free_versions: ArrayCell,
+    current_version: Cell<u64>,
+    oldest_reachable_version: Cell<u64>,
+    top_ref_map: UnsafeCell<TopRefMap>,
+    any_new_unreachables: Cell<bool>,
+    free_space_size: Cell<usize>,
+    locked_space_size: Cell<usize>,
+    /// Data after this position is to be moved, so that the file can become smaller. 0 if there is none.
+    evacuation_limit: Cell<usize>,
+    /// The number of commits that will not move data.
+    backoff: Cell<i64>,
+    logical_size: Cell<usize>,
+    /// Free space that a version which is in use still needs.
+    not_free_in_file: VecCell<FreeSpaceEntry>,
+    /// Free space after the evacuation limit.
+    under_evacuation: VecCell<FreeSpaceEntry>,
+    size_map: UnsafeCell<SizeMap>,
+    evacuation_progress: VecCell<usize>,
+}
+const _: () = {
+    assert!(size_of::<GroupWriter>() == L::GroupWriter_SIZE);
+    assert!(offset_of!(GroupWriter, group) == L::GroupWriter_m_group);
+    assert!(offset_of!(GroupWriter, alloc) == L::GroupWriter_m_alloc);
+    assert!(offset_of!(GroupWriter, durability) == L::GroupWriter_m_durability);
+    assert!(offset_of!(GroupWriter, window_mgr) == L::GroupWriter_m_window_mgr);
+    assert!(offset_of!(GroupWriter, free_positions) == L::GroupWriter_m_free_positions);
+    assert!(offset_of!(GroupWriter, free_lengths) == L::GroupWriter_m_free_lengths);
+    assert!(offset_of!(GroupWriter, free_versions) == L::GroupWriter_m_free_versions);
+    assert!(offset_of!(GroupWriter, current_version) == L::GroupWriter_m_current_version);
+    assert!(offset_of!(GroupWriter, oldest_reachable_version) == L::GroupWriter_m_oldest_reachable_version);
+    assert!(offset_of!(GroupWriter, top_ref_map) == L::GroupWriter_m_top_ref_map);
+    assert!(offset_of!(GroupWriter, any_new_unreachables) == L::GroupWriter_m_any_new_unreachables);
+    assert!(offset_of!(GroupWriter, free_space_size) == L::GroupWriter_m_free_space_size);
+    assert!(offset_of!(GroupWriter, locked_space_size) == L::GroupWriter_m_locked_space_size);
+    assert!(offset_of!(GroupWriter, evacuation_limit) == L::GroupWriter_m_evacuation_limit);
+    assert!(offset_of!(GroupWriter, backoff) == L::GroupWriter_m_backoff);
+    assert!(offset_of!(GroupWriter, logical_size) == L::GroupWriter_m_logical_size);
+    assert!(offset_of!(GroupWriter, not_free_in_file) == L::GroupWriter_m_not_free_in_file);
+    assert!(offset_of!(GroupWriter, under_evacuation) == L::GroupWriter_m_under_evacuation);
+    assert!(offset_of!(GroupWriter, size_map) == L::GroupWriter_m_size_map);
+    assert!(offset_of!(GroupWriter, evacuation_progress) == L::GroupWriter_m_evacuation_progress);
+};
+
+impl<'a> GroupWriter<'a> {
+    /// `GroupWriter(transaction, durability, write_marker)`
+    ///
+    /// # Safety
+    /// `this` must be writable, and the writer must stay in place. The transaction must be in a write
+    /// transaction. `write_marker` must be null, or a `WriteMarker` that exists longer than this.
+    pub(crate) unsafe fn construct(this: *mut Self, group: &'a Transaction, durability: u16, write_marker: *mut u8) {
+        let alloc = group.group().slab_alloc();
+        // SAFETY: same contract. This constructs all fields, and then the guard destroys the writer if
+        // something throws.
+        unsafe {
+            let window_mgr = WriteWindowMgr::new(alloc, durability, write_marker); // Throws
+            (&raw mut (*this).vptr).write(address_point(&GROUP_WRITER_VTABLE));
+            (&raw mut (*this).group).write(group);
+            (&raw mut (*this).alloc).write(alloc);
+            (&raw mut (*this).durability).write(durability);
+            (&raw mut (*this).window_mgr).write(UnsafeCell::new(window_mgr));
+            for list in [
+                &raw mut (*this).free_positions,
+                &raw mut (*this).free_lengths,
+                &raw mut (*this).free_versions,
+            ] {
+                Array::construct(list.cast(), alloc.as_ptr());
+            }
+            (&raw mut (*this).current_version).write(Cell::new(0));
+            (&raw mut (*this).oldest_reachable_version).write(Cell::new(0));
+            TopRefMap::construct((&raw mut (*this).top_ref_map).cast());
+            (&raw mut (*this).any_new_unreachables).write(Cell::new(false));
+            (&raw mut (*this).free_space_size).write(Cell::new(0));
+            (&raw mut (*this).locked_space_size).write(Cell::new(0));
+            (&raw mut (*this).evacuation_limit).write(Cell::new(0));
+            (&raw mut (*this).backoff).write(Cell::new(0));
+            (&raw mut (*this).logical_size).write(Cell::new(0));
+            (&raw mut (*this).not_free_in_file).write(VecCell::new());
+            (&raw mut (*this).under_evacuation).write(VecCell::new());
+            SizeMap::construct((&raw mut (*this).size_map).cast());
+            (&raw mut (*this).evacuation_progress).write(VecCell::new());
+
+            let guard = OnUnwind::new(this, Self::destroy);
+            (*this).attach_free_lists(); // Throws
+            guard.disarm();
         }
     }
-    let guard = CtorGuard(this);
 
-    let top = group_top(group);
-    *m_logical_size(this) = ((top.get(L::Group_s_file_size_ndx) as u64) >> 1) as usize;
-
-    // When we make a commit, we will at least need room for the version
-    while top.size() <= L::Group_s_version_ndx {
-        top.add(0);
+    /// `~GroupWriter()`
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe { this.drop_in_place() }
     }
 
-    let fp = free_positions(this);
-    let fl = free_lengths(this);
-    let fv = free_versions(this);
-    let top_parent = top.as_array_parent();
-    fp.set_parent(top_parent, L::Group_s_free_pos_ndx);
-    fl.set_parent(top_parent, L::Group_s_free_size_ndx);
-    fv.set_parent(top_parent, L::Group_s_free_version_ndx);
+    /// `m_group.m_top`
+    fn top(&self) -> &'a ArrayCell {
+        self.group.group().top()
+    }
 
-    /// `_impl::DestroyGuard<Array>`: destroy the new array if
-    /// `update_parent` throws.
-    struct DestroyGuard(ArrayPtr);
-    impl Drop for DestroyGuard {
-        fn drop(&mut self) {
-            unsafe { self.0.destroy() }
+    /// `Array(m_alloc)`
+    fn new_array(&self) -> LocalArray<'a> {
+        // SAFETY: the allocator outlives the array.
+        unsafe { LocalArray::new(self.alloc.as_ptr()) }
+    }
+
+    /// Calls `f` with the windows. `f` must not use this writer.
+    fn with_windows<R>(&self, f: impl FnOnce(&mut WriteWindowMgr<'a>) -> R) -> R {
+        // SAFETY: only this function uses the windows, and `f` does not call it.
+        f(unsafe { &mut *self.window_mgr.get() }) // Throws
+    }
+
+    /// Calls `f` with the end of the map of chunks. `f` must use the map only through its argument.
+    fn with_chunks<R>(&self, f: impl FnOnce(&mut ChunkCursor<'_>) -> R) -> R {
+        // SAFETY: only this function uses the map, and `f` does not call it.
+        f(&mut Cursor::end(unsafe { &mut *self.size_map.get() })) // Throws
+    }
+
+    /// Attaches the list to the node that the group has for it. If there is none, creates one with `len`
+    /// zeros.
+    fn attach_free_list(&self, list: &ArrayCell, ndx: usize, len: impl FnOnce() -> usize) -> bool {
+        let top = self.top();
+        // SAFETY: the group outlives this.
+        unsafe { list.set_parent(top.as_array_parent(), ndx) };
+        let list_ref = top.get_ref(ndx);
+        if list_ref != 0 {
+            // SAFETY: the group has the ref of a node there.
+            unsafe { list.init_from_ref(list_ref) };
+            return true;
         }
+        list.create(L::NodeHeader_type_Normal, false, len(), 0); // Throws
+        // SAFETY: if the parent does not get the ref, nothing uses the node.
+        let guard = unsafe { DestroyDeepGuard::new(list) };
+        list.update_parent(); // Throws
+        guard.release();
+        false
     }
 
-    let free_positions_ref = fp.get_ref_from_parent();
-    if free_positions_ref != 0 {
-        fp.init_from_ref(free_positions_ref);
-    } else {
-        fp.create(L::NodeHeader_type_Normal, false);
-        let dg = DestroyGuard(fp);
-        fp.update_parent();
-        core::mem::forget(dg);
-    }
-
-    let r = fl.get_ref_from_parent();
-    if r != 0 {
-        fl.init_from_ref(r);
-        if fp.size() != fl.size() {
-            assert_release_ex_failed(
-                b"Assertion failed: m_free_positions.size() == m_free_lengths.size()\0",
+    /// The body of the constructor: gets the lists of free space from the group.
+    fn attach_free_lists(&self) {
+        let top = self.top();
+        self.logical_size.set((top.get(FILE_SIZE_NDX) as u64 >> 1) as usize);
+        // A commit needs at least room for the version.
+        while top.len() <= VERSION_NDX {
+            top.push(0); // Throws
+        }
+        let (positions, lengths, versions) = (&self.free_positions, &self.free_lengths, &self.free_versions);
+        self.attach_free_list(positions, FREE_POS_NDX, || 0); // Throws
+        if self.attach_free_list(lengths, FREE_SIZE_NDX, || 0) {
+            check_values(
+                positions.len() == lengths.len(),
+                c"Assertion failed: m_free_positions.size() == m_free_lengths.size()",
                 275,
-                b"(top.get_ref(), m_free_positions.size(), m_free_lengths.size())\0",
-                &[p_uint(top.r#ref() as u64), p_uint(fp.size() as u64), p_uint(fl.size() as u64)],
+                c"(top.get_ref(), m_free_positions.size(), m_free_lengths.size())",
+                &[top.node_ref(), positions.len(), lengths.len()],
             );
         }
-    } else {
-        fl.create(L::NodeHeader_type_Normal, false);
-        let dg = DestroyGuard(fl);
-        fl.update_parent();
-        core::mem::forget(dg);
-    }
-
-    let initial_version: u64 = 0;
-    let r = fv.get_ref_from_parent();
-    if r != 0 {
-        fv.init_from_ref(r);
-        if fv.size() != fl.size() {
-            assert_release_ex_failed(
-                b"Assertion failed: m_free_versions.size() == m_free_lengths.size()\0",
+        let len_of_new_versions = || {
+            top.set_tagged(VERSION_NDX, 0); // Throws
+            positions.len()
+        };
+        if self.attach_free_list(versions, FREE_VERSION_NDX, len_of_new_versions) {
+            check_values(
+                versions.len() == lengths.len(),
+                c"Assertion failed: m_free_versions.size() == m_free_lengths.size()",
                 291,
-                b"(top.get_ref(), m_free_versions.size(), m_free_lengths.size())\0",
-                &[p_uint(top.r#ref() as u64), p_uint(fv.size() as u64), p_uint(fl.size() as u64)],
+                c"(top.get_ref(), m_free_versions.size(), m_free_lengths.size())",
+                &[top.node_ref(), versions.len(), lengths.len()],
             );
         }
-    } else {
-        let value = initial_version as i64;
-        top.set(6, (1 + 2 * initial_version) as i64);
-        let n = fp.size();
-        fv.create_sized(L::NodeHeader_type_Normal, false, n, value);
-        let dg = DestroyGuard(fv);
-        fv.update_parent();
-        core::mem::forget(dg);
     }
-    *m_evacuation_limit(this) = 0;
-    *m_backoff(this) = 0;
-    core::mem::forget(guard);
+
+    /// `set_versions(new_version, top_refs, any_new_unreachables)`: leaves an empty map in `top_refs`,
+    /// which must not be empty.
+    ///
+    /// # Safety
+    /// `top_refs` must be constructed. Its refs must be those of top arrays in the file.
+    pub(crate) unsafe fn set_versions(&self, new_version: u64, top_refs: *mut TopRefMap, any_new_unreachables: bool) {
+        // SAFETY: same contract.
+        unsafe {
+            self.oldest_reachable_version.set((*top_refs).oldest_version());
+            TopRefMap::move_assign(self.top_ref_map.get(), top_refs, TopRefMap::destroy_version);
+        }
+        self.current_version.set(new_version);
+        self.any_new_unreachables.set(any_new_unreachables);
+    }
+
+    pub(crate) fn logical_size(&self) -> usize {
+        self.logical_size.get()
+    }
+
+    pub(crate) fn free_space_size(&self) -> usize {
+        self.free_space_size.get()
+    }
+
+    pub(crate) fn locked_space_size(&self) -> usize {
+        self.locked_space_size.get()
+    }
+
+    /// `get_evacuation_limit()`: 0 if this commit is not to move data.
+    pub(crate) fn evacuation_limit(&self) -> usize {
+        if self.backoff.get() == 0 {
+            self.evacuation_limit.get()
+        } else {
+            0
+        }
+    }
+
+    /// `get_evacuation_stage()`: idle, evacuating, waiting or blocked.
+    pub(crate) fn evacuation_stage(&self) -> i32 {
+        match (self.backoff.get(), self.evacuation_limit.get()) {
+            (0, 0) => 0,
+            (0, _) => 1,
+            (_, 0) => 3,
+            _ => 2,
+        }
+    }
+
+    /// `size_per_free_list_entry()`: a file that is not large needs only 32 bits for a position and a
+    /// size.
+    fn size_per_free_list_entry(&self) -> usize {
+        if self.logical_size.get() < 0x800_0000 {
+            8 + 8
+        } else {
+            16 + 8
+        }
+    }
+
+    /// `get_free_list_size()`
+    pub(crate) fn free_list_size(&self) -> usize {
+        self.free_positions.len() * self.size_per_free_list_entry()
+    }
+
+    /// Calls `f` with `get_evacuation_progress()`.
+    pub(crate) fn with_evacuation_progress(&self, f: impl FnOnce(&mut StdVec<usize>)) {
+        let mut progress = self.evacuation_progress.take();
+        f(&mut progress.0); // Throws
+        self.evacuation_progress.move_from(progress);
+    }
+
+    /// `sync_according_to_durability()`
+    pub(crate) fn sync_according_to_durability(&self) {
+        match self.durability {
+            durability::FULL | durability::UNSAFE => self.with_windows(|windows| windows.sync_all_mappings()), // Throws
+            durability::MEM_ONLY => self.with_windows(|windows| windows.flush_all_mappings()), // Throws
+            _ => {}
+        }
+    }
+
+    fn log_detail(&self, fmt: &CStr, args: &[Printable]) {
+        self.group.db().log(L::Logger_Level_detail, fmt, args); // Throws
+    }
+
+    /// Stops moving data, and does not start again for a while.
+    fn give_up_evacuation(&self) {
+        self.evacuation_limit.set(0);
+        self.backoff.set(10);
+        self.log_detail(c"Give up compaction", &[]); // Throws
+    }
+
+    /// `prepare_evacuation()`: reads from the group if data is to be moved.
+    pub(crate) fn prepare_evacuation(&self) {
+        let top = self.top();
+        let Some(state) = top.try_get(EVACUATION_NDX).filter(|state| *state != 0) else {
+            return;
+        };
+        let array = self.new_array();
+        if state & 1 != 0 {
+            // The last commit decided to start.
+            let limit = (state >> 1) as usize;
+            self.evacuation_limit.set(limit);
+            array.create(L::NodeHeader_type_Normal, false, 0, 0); // Throws
+            array.push(limit as i64); // Throws
+            array.push(0); // Throws
+            top.set(EVACUATION_NDX, array.node_ref() as i64); // Throws
+            return;
+        }
+        // SAFETY: the group has the ref of an array there.
+        unsafe { array.init_from_ref(state as usize) };
+        self.evacuation_limit.set(array.get(0) as usize);
+        let backoff = array.get(1);
+        self.backoff.set(backoff);
+        if backoff > 0 {
+            self.backoff.set(backoff - 1);
+        } else {
+            (2..array.len()).for_each(|ndx| self.evacuation_progress.push(array.get(ndx) as usize)); // Throws
+        }
+        // The new lists of free space did not fit before the limit.
+        let limit = self.evacuation_limit.get();
+        if limit > 0 && self.free_positions.node_ref() > limit {
+            self.give_up_evacuation(); // Throws
+        }
+    }
 }
 
+impl Drop for GroupWriter<'_> {
+    fn drop(&mut self) {
+        self.evacuation_progress.free();
+        // SAFETY: the maps are constructed, and not used again.
+        unsafe { SizeMap::destroy(self.size_map.get(), |_| ()) };
+        self.under_evacuation.free();
+        self.not_free_in_file.free();
+        // SAFETY: as before.
+        unsafe { TopRefMap::destroy(self.top_ref_map.get(), TopRefMap::destroy_version) };
+    }
+}
+
+// --- backdate --------------------------------------------------------------------------
+
+/// The lists of free space of an older version.
+struct FreeList<'a> {
+    positions: LocalArray<'a>,
+    lengths: LocalArray<'a>,
+    versions: LocalArray<'a>,
+    top_ref: usize,
+    logical_file_size: usize,
+    version: u64,
+    is_initialized: Cell<bool>,
+}
+const _: () = assert!(size_of::<FreeList>() == 0x170);
+// SAFETY: an array has no pointer to itself.
+unsafe impl Movable for FreeList<'_> {}
+
+impl GroupWriter<'_> {
+    /// `find_cover_for(entry, free_list)`: if all of the entry was free in an older version, the
+    /// version that freed the last part of it.
+    fn find_cover_for(&self, entry: &FreeSpaceEntry, list: &FreeList<'_>) -> Option<u64> {
+        let entry_end = entry.r#ref.wrapping_add(entry.size).min(list.logical_file_size);
+        if entry.r#ref >= entry_end {
+            return Some(0); // The file was smaller.
+        }
+        let FreeList { positions, lengths, versions, .. } = list;
+        if !list.is_initialized.replace(true) && list.top_ref != 0 {
+            let top = self.new_array();
+            // SAFETY: the version can still be read, so these are the refs of its arrays.
+            unsafe {
+                top.init_from_ref(list.top_ref);
+                if top.len() > FREE_VERSION_NDX {
+                    positions.init_from_ref(top.get_ref(FREE_POS_NDX));
+                    lengths.init_from_ref(top.get_ref(FREE_SIZE_NDX));
+                    versions.init_from_ref(top.get_ref(FREE_VERSION_NDX));
+                }
+            }
+        }
+        if !positions.is_attached() {
+            return None;
+        }
+        // The last free part that does not start after the entry.
+        let ndx = positions.upper_bound(entry.r#ref as i64).checked_sub(1)?;
+        let mut end = (positions.get(ndx) as usize).wrapping_add(lengths.get(ndx) as usize);
+        if end <= entry.r#ref {
+            return None;
+        }
+        let mut version = versions.get(ndx) as u64;
+        for next in ndx + 1..positions.len() {
+            if positions.get(next) != end as i64 || end >= entry_end {
+                break;
+            }
+            end = end.wrapping_add(lengths.get(next) as usize);
+            version = version.max(versions.get(next) as u64);
+        }
+        (end >= entry_end).then_some(version)
+    }
+
+    /// `backdate()`: finds out which free space is older than the lists say, because the versions that
+    /// needed it are gone.
+    fn backdate(&self) {
+        // SAFETY: nothing changes the map during this.
+        let top_refs = unsafe { &*self.top_ref_map.get() };
+        let oldest = self.oldest_reachable_version.get();
+        let mut old_lists = OwnedVec::new();
+        old_lists.reserve(top_refs.len()); // Throws
+        for version in top_refs.iter().filter(|version| version.number >= oldest) {
+            // Throws
+            old_lists.push(CxxBox::new(FreeList {
+                positions: self.new_array(),
+                lengths: self.new_array(),
+                versions: self.new_array(),
+                top_ref: version.info.top_ref as usize,
+                logical_file_size: version.info.logical_file_size as usize,
+                version: version.number,
+                is_initialized: Cell::new(false),
+            }));
+        }
+        let old_lists = old_lists.as_slice();
+
+        let current = self.current_version.get();
+        for ndx in 0..self.not_free_in_file.len() {
+            let mut entry = self.not_free_in_file.at(ndx);
+            if entry.released_at_version == current {
+                continue;
+            }
+            // A part that was free in the version before is as old as it was there.
+            while entry.released_at_version > oldest {
+                let earlier = old_lists.partition_point(|list| list.version < entry.released_at_version) - 1;
+                match self.find_cover_for(&entry, &old_lists[earlier]) {
+                    Some(version) => entry.released_at_version = version,
+                    None => break,
+                }
+            }
+            self.not_free_in_file.set(ndx, entry);
+        }
+    }
+}
+
+// --- The lists of free space -------------------------------------------------------------
+
+impl GroupWriter<'_> {
+    /// `read_in_freelist()`: moves the free space from the lists of the group to the vectors and the map
+    /// of this.
+    fn read_in_freelist(&self) {
+        let (positions, lengths, versions) = (&self.free_positions, &self.free_lengths, &self.free_versions);
+        let evacuation_limit = match self.evacuation_limit.get() {
+            0 => usize::MAX,
+            limit => limit,
+        };
+        let mut free_in_file = LocalVec::new();
+        let limit = lengths.len();
+        check_values(
+            positions.len() == limit,
+            c"Assertion failed: m_free_positions.size() == limit",
+            957,
+            c"(limit, m_free_positions.size())",
+            &[limit, positions.len()],
+        );
+        check_values(
+            versions.len() == limit,
+            c"Assertion failed: m_free_versions.size() == limit",
+            958,
+            c"(limit, m_free_versions.size())",
+            &[limit, versions.len()],
+        );
+        if limit != 0 {
+            let limit_version = self.oldest_reachable_version.get();
+            for ndx in 0..limit {
+                let r#ref = positions.get(ndx) as usize;
+                let size = lengths.get(ndx) as usize;
+                let version = versions.get(ndx) as u64;
+                let entry = FreeSpaceEntry { r#ref, size, released_at_version: 0 };
+                if version > limit_version {
+                    self.not_free_in_file.push(FreeSpaceEntry { released_at_version: version, ..entry }); // Throws
+                } else if r#ref.wrapping_add(size) <= evacuation_limit {
+                    free_in_file.push(entry); // Throws
+                } else if r#ref < evacuation_limit {
+                    let free_size = evacuation_limit - r#ref;
+                    let after_limit = FreeSpaceEntry { r#ref: evacuation_limit, size: size - free_size, ..entry };
+                    self.under_evacuation.push(after_limit); // Throws
+                    free_in_file.push(FreeSpaceEntry { size: free_size, ..entry }); // Throws
+                } else {
+                    self.under_evacuation.push(entry); // Throws
+                }
+            }
+            // This also copies the nodes, if they are in the file.
+            [positions, lengths, versions].into_iter().for_each(|list| list.truncate(0)); // Throws
+        } else {
+            // The lists will be written to, which must not happen in the file.
+            [positions, lengths, versions].into_iter().for_each(|list| list.copy_on_write(0)); // Throws
+        }
+
+        let mut under_evacuation = self.under_evacuation.take();
+        merge_adjacent_entries(&mut under_evacuation);
+        under_evacuation.0.retain(|entry| entry.size != 0);
+        self.under_evacuation.move_from(under_evacuation);
+        merge_adjacent_entries(&mut free_in_file);
+        self.with_chunks(|chunks| add_to_size_map(&free_in_file, chunks)); // Throws
+    }
+
+    /// `recreate_freelist(reserve_pos)`: fills the lists of the group again. Returns the index of the
+    /// chunk at `reserve_pos`, which must exist.
+    fn recreate_freelist(&self, reserve_pos: usize) -> usize {
+        let new_free_space = || self.alloc.free_read_only(); // Throws
+        let current = self.current_version.get();
+        let mut free_in_file = LocalVec::new();
+        self.with_chunks(|chunks| {
+            let chunks = chunks.tree();
+            let len = chunks.len() + self.not_free_in_file.len() + self.under_evacuation.len();
+            free_in_file.reserve(len + new_free_space().count()); // Throws
+            for chunk in chunks.iter() {
+                free_in_file.push(FreeSpaceEntry { r#ref: chunk.position, size: chunk.size, released_at_version: 0 });
+            }
+        });
+        let mut locked_space_size = 0usize;
+        let new_entries = new_free_space()
+            .map(|part| FreeSpaceEntry { r#ref: part.r#ref, size: part.size, released_at_version: current });
+        for locked in self.not_free_in_file.iter().chain(new_entries) {
+            free_in_file.push(locked);
+            locked_space_size = locked_space_size.wrapping_add(locked.size);
+        }
+        self.locked_space_size.set(locked_space_size);
+        for entry in self.under_evacuation.iter() {
+            free_in_file.push(FreeSpaceEntry { released_at_version: 0, ..entry });
+        }
+        crate::std_sort::sort(&mut free_in_file, |a, b| a.r#ref < b.r#ref);
+
+        let mut reserve_ndx = None;
+        let mut last_end = 0usize;
+        let mut last_size = 0usize;
+        let mut free_space_size = 0usize;
+        for (ndx, entry) in free_in_file.iter().enumerate() {
+            if last_end > entry.r#ref {
+                let last_ref = last_end.wrapping_sub(last_size);
+                self.fail_for_overlap(last_ref, last_size, entry.r#ref, ndx, free_in_file.len());
+            }
+            if entry.r#ref == reserve_pos {
+                reserve_ndx = Some(ndx);
+            } else {
+                free_space_size = free_space_size.wrapping_add(entry.size);
+            }
+            self.free_positions.push(entry.r#ref as i64); // Throws
+            self.free_lengths.push(entry.size as i64); // Throws
+            self.free_versions.push(entry.released_at_version as i64); // Throws
+            last_end = entry.r#ref.wrapping_add(entry.size);
+            last_size = entry.size;
+        }
+        check(reserve_ndx.is_some(), c"Assertion failed: reserve_ndx != realm::npos", 1101);
+        self.free_space_size.set(free_space_size);
+        reserve_ndx.unwrap_or_default()
+    }
+
+    /// The consistency checks that `recreate_freelist` runs when two entries overlap. The last one
+    /// always fails.
+    #[cold]
+    fn fail_for_overlap(&self, prev_ref: usize, prev_size: usize, r#ref: usize, ndx: usize, limit: usize) -> ! {
+        let fail_with_path = |message, line, names, values: &[usize]| -> ! {
+            // Throws
+            self.alloc.with_file_path(|path| {
+                let mut args = LocalVec::new();
+                values.iter().for_each(|value| args.push(Printable::uint(*value as u64)));
+                args.push(Printable::bytes(path));
+                fail(message, line, names, &args)
+            })
+        };
+        let current = self.current_version.get() as usize;
+        for free in self.alloc.free_read_only() {
+            for locked in self.not_free_in_file.iter() {
+                let version = locked.released_at_version as usize;
+                if free.r#ref >= locked.r#ref && free.r#ref < locked.r#ref.wrapping_add(locked.size) {
+                    fail_with_path(
+                        c"Assertion failed: free_ref < locked.ref || free_ref >= (locked.ref + locked.size)",
+                        1078,
+                        c"(locked.ref, locked.size, locked.released_at_version, free_ref, m_current_version, \
+                          m_alloc.get_file_path_for_assertions())",
+                        &[locked.r#ref, locked.size, version, free.r#ref, current],
+                    );
+                }
+                if locked.r#ref >= free.r#ref && locked.r#ref < free.r#ref.wrapping_add(free.size) {
+                    fail_with_path(
+                        c"Assertion failed: locked.ref < free_ref || locked.ref >= (free_ref + free_sz)",
+                        1081,
+                        c"(locked.ref, locked.released_at_version, free_ref, free_sz, m_current_version, \
+                          m_alloc.get_file_path_for_assertions())",
+                        &[locked.r#ref, version, free.r#ref, free.size, current],
+                    );
+                }
+            }
+        }
+        fail_with_path(
+            c"Assertion failed: prev_ref + prev_size <= ref",
+            1087,
+            c"(prev_ref, prev_size, ref, i, limit, m_alloc.get_file_path_for_assertions())",
+            &[prev_ref, prev_size, r#ref, ndx, limit],
+        )
+    }
+
+    // --- The search for free space -------------------------------------------------------
+
+    /// `get_free_space(size)`: takes free space, and makes the file larger if there is not enough.
+    fn get_free_space(&self, size: usize) -> usize {
+        self.with_chunks(|chunks| {
+            self.reserve_free_space(chunks, size); // Throws
+            let Chunk { size: chunk_size, position } = chunks.chunk();
+            check_aligned(position, c"Assertion failed: !(chunk_pos & 7)", 1157, c"(chunk_pos)");
+            check_aligned(chunk_size, c"Assertion failed: !(chunk_size & 7)", 1158, c"(chunk_size)");
+            chunks.remove();
+            let rest = chunk_size.wrapping_sub(size);
+            if rest > 0 {
+                chunks.add_chunk(rest, position.wrapping_add(size)); // Throws
+            }
+            position
+        })
+    }
+
+    /// `search_free_space_in_free_list_element(it, size)`: whether a part of the chunk can be used. The
+    /// part must not cross the end of a section. If it does not start where the chunk does, this splits
+    /// the chunk and goes to the second one.
+    fn search_in_chunk(&self, chunks: &mut ChunkCursor<'_>, size: usize) -> bool {
+        let Chunk { size: chunk_size, position } = chunks.chunk();
+        let Some(new_position) = SlabAlloc::find_section_in_range(position, chunk_size, size) else {
+            return false;
+        };
+        if new_position != position {
+            chunks.remove();
+            check_values(
+                new_position > position,
+                c"Assertion failed: alloc_pos > start_pos",
+                1177,
+                c"(alloc_pos, start_pos)",
+                &[new_position, position],
+            );
+            check_aligned(new_position, c"Assertion failed: !(alloc_pos & 7)", 1179, c"(alloc_pos)");
+            let size_before = new_position - position;
+            chunks.add_chunk(size_before, position); // Throws
+            chunks.add_chunk(chunk_size.wrapping_sub(size_before), new_position); // Throws
+        }
+        true
+    }
+
+    /// `search_free_space_in_part_of_freelist(size)`: goes to a chunk of this size, or of at least double
+    /// the size, so that the rest is not too small to be useful. False if there is none.
+    fn search_in_chunks(&self, chunks: &mut ChunkCursor<'_>, size: usize) -> bool {
+        let double_size = size.wrapping_mul(2);
+        chunks.seek_size(size);
+        while let Some(&Chunk { size: chunk_size, .. }) = chunks.value() {
+            if chunk_size != size && chunk_size < double_size {
+                chunks.seek_size(double_size);
+            } else if self.search_in_chunk(chunks, size) {
+                return true; // Throws
+            } else {
+                chunks.advance();
+            }
+        }
+        false
+    }
+
+    /// `reserve_free_space(size)`: goes to a chunk of at least this size.
+    fn reserve_free_space(&self, chunks: &mut ChunkCursor<'_>, size: usize) {
+        // Throws
+        let mut found = self.search_in_chunks(chunks, size);
+        while !found {
+            if self.under_evacuation.len() != 0 {
+                // There is not enough space before the limit.
+                self.under_evacuation.iter().for_each(|entry| chunks.add_chunk(entry.size, entry.r#ref)); // Throws
+                self.under_evacuation.clear();
+                self.give_up_evacuation(); // Throws
+                found = self.search_in_chunks(chunks, size); // Throws
+            } else {
+                self.extend_free_space(chunks, size); // Throws
+                found = self.search_in_chunk(chunks, size); // Throws
+            }
+        }
+    }
+
+    /// `extend_free_space(requested_size)`: makes the file larger, and goes to the new chunk.
+    fn extend_free_space(&self, chunks: &mut ChunkCursor<'_>, requested_size: usize) {
+        const GROWTH_BOUNDARY: usize = 1024 * 1024;
+        let top = self.top();
+        let old_size = (top.get(FILE_SIZE_NDX) / 2) as usize;
+        let growth = if old_size < GROWTH_BOUNDARY { old_size } else { GROWTH_BOUNDARY };
+        let wanted_size = old_size.wrapping_add(growth).max(old_size.wrapping_add(requested_size));
+        if wanted_size > usize::MAX / 4 * 3 {
+            crate::throw::throw_format(
+                Class::MaximumFileSizeExceeded,
+                code::MaximumFileSizeExceeded,
+                c"GroupWriter cannot extend free space: %1 + %2",
+                &[Printable::uint(old_size as u64), Printable::uint(requested_size as u64)],
+            )
+        }
+        // The size must be that of whole pages, but must not cross the end of a section.
+        let section_size = 1usize << L::Allocator_section_shift;
+        let section_end = wanted_size.next_multiple_of(section_size);
+        let new_size = round_up_to_page_size(wanted_size).min(section_end);
+        check_aligned(new_size, c"Assertion failed: !(new_file_size & 7)", 1311, c"(new_file_size)");
+        self.alloc.resize_file(new_size); // Throws
+
+        let chunk_size = new_size.wrapping_sub(old_size);
+        check_aligned(chunk_size, c"Assertion failed: !(chunk_size & 7)", 1326, c"(chunk_size)");
+        check(chunk_size != 0, c"Assertion failed: chunk_size != 0", 1327);
+        chunks.add_chunk(chunk_size, old_size); // Throws
+        self.logical_size.set(new_size);
+        top.set_tagged(FILE_SIZE_NDX, new_size as u64); // Throws
+    }
+}
+
+// --- Writing ---------------------------------------------------------------------------
+
+/// Where the last nodes of a version go: one after the other in reserved space.
+struct Layout {
+    positions: usize,
+    lengths: usize,
+    versions: usize,
+    top: usize,
+    end: usize,
+}
+
+impl GroupWriter<'_> {
+    /// `write_group()`: writes all changes to free space. Returns the ref of the new top array.
+    pub(crate) fn write_group(&self) -> usize {
+        self.read_in_freelist(); // Throws
+
+        let alloc = self.alloc;
+        let group = self.group.group();
+        let top = group.top();
+        let in_memory_writer = alloc.is_in_memory().then(|| {
+            let vptr = address_point(&IN_MEMORY_WRITER_VTABLE);
+            CxxBox::new(InMemoryWriter { vptr, owner: (&raw const *self).cast(), _alloc: alloc }) // Throws
+        });
+        let writer: *mut u8 = match &in_memory_writer {
+            Some(writer) => (&raw const **writer).cast_mut().cast(),
+            None => (&raw const *self).cast_mut().cast(),
+        };
+
+        // SAFETY: both are writers. The group has valid nodes.
+        unsafe {
+            let names_ref = group.table_names().write_modified(writer, true); // Throws
+            let tables_ref = group.tables().write_modified(writer, true); // Throws
+            top.set(L::Group_s_table_name_ndx, names_ref as i64); // Throws
+            top.set(L::Group_s_table_refs_ndx, tables_ref as i64); // Throws
+            if let Some(history_ref) = top.try_get(HISTORY_NDX).filter(|r#ref| *r#ref != 0) {
+                let history_ref = write_ref(history_ref as usize, top.allocator(), writer, true); // Throws
+                top.set(HISTORY_NDX, history_ref as i64); // Throws
+            }
+            if top.len() > EVACUATION_NDX {
+                self.write_evacuation_state(writer); // Throws
+            }
+        }
+
+        if self.any_new_unreachables.get() {
+            self.backdate(); // Throws
+        }
+
+        // The space for the lists and the top array must be known before the lists are, because it is
+        // free space itself. A search can split one chunk.
+        let mut max_free_list_size = self.with_chunks(|chunks| chunks.tree().len());
+        max_free_list_size += alloc.consolidate_free_read_only(); // Throws
+        max_free_list_size += self.not_free_in_file.len() + self.under_evacuation.len();
+        max_free_list_size += 10;
+        let max_top_size = L::Array_header_size + top.len() * 8;
+        let max_space_needed = max_top_size + self.size_per_free_list_entry().wrapping_mul(max_free_list_size);
+        let reserved = self.with_chunks(|chunks| {
+            self.reserve_free_space(chunks, max_space_needed + 8); // Throws
+            chunks.chunk()
+        });
+        self.finish_evacuation_if_possible(); // Throws
+
+        // From here on, the top array must not change its size.
+        let reserve_ndx = self.recreate_freelist(reserved.position); // Throws
+        let (positions, lengths, versions) = (&self.free_positions, &self.free_lengths, &self.free_versions);
+        // The position after the last node will be in the list, and must not make it larger.
+        positions.ensure_minimum_width(reserved.position.wrapping_add(max_space_needed) as i64); // Throws
+        let lengths_ref = reserved.position + positions.byte_size();
+        let versions_ref = lengths_ref + lengths.byte_size();
+        let top_ref = versions_ref + versions.byte_size();
+        top.set(FREE_POS_NDX, reserved.position as i64); // Throws
+        top.set(FREE_SIZE_NDX, lengths_ref as i64); // Throws
+        top.set(FREE_VERSION_NDX, versions_ref as i64); // Throws
+        top.set_tagged(VERSION_NDX, self.current_version.get()); // Throws
+        self.start_evacuation_if_useful(reserved.size.wrapping_sub(max_space_needed)); // Throws
+
+        let end = top_ref + top.byte_size();
+        let rest = reserved.position.wrapping_add(reserved.size).wrapping_sub(end);
+        positions.set(reserve_ndx, end as i64);
+        lengths.set(reserve_ndx, rest as i64);
+        self.free_space_size.set(self.free_space_size.get().wrapping_add(rest));
+
+        self.write_last_nodes(&Layout {
+            positions: reserved.position,
+            lengths: lengths_ref,
+            versions: versions_ref,
+            top: top_ref,
+            end,
+        }); // Throws
+        drop(in_memory_writer);
+        top_ref
+    }
+
+    /// Writes how far the move of data is, or removes that if there is none.
+    ///
+    /// # Safety
+    /// `writer` must be an `ArrayWriterBase`.
+    unsafe fn write_evacuation_state(&self, writer: *mut u8) {
+        let top = self.top();
+        let state_ref = top.get_ref(EVACUATION_NDX);
+        if self.evacuation_limit.get() == 0 && self.backoff.get() == 0 {
+            self.clear_evacuation_state(); // Throws
+            return;
+        }
+        let state = self.new_array();
+        // SAFETY: the group has the ref of an array there.
+        unsafe { state.init_from_ref(state_ref) };
+        state.truncate(2); // Throws
+        state.set(0, self.evacuation_limit.get() as i64); // Throws
+        if self.backoff.get() == 0 && self.evacuation_progress.len() == 0 {
+            // All data was looked at.
+            self.backoff.set(1000);
+        }
+        state.set(1, self.backoff.get()); // Throws
+        self.evacuation_progress.iter().for_each(|ndx| state.push(ndx as i64)); // Throws
+        // SAFETY: same contract.
+        let state_ref = unsafe { state.write_modified(writer, false) }; // Throws
+        top.set(EVACUATION_NDX, state_ref as i64); // Throws
+    }
+
+    /// Frees the array with the state of the evacuation, if there is one.
+    fn clear_evacuation_state(&self) {
+        let top = self.top();
+        let state_ref = top.get_ref(EVACUATION_NDX);
+        if state_ref != 0 {
+            // SAFETY: only the group has this node, and that forgets it.
+            unsafe { destroy_ref(state_ref, self.alloc.as_ptr()) };
+            top.set(EVACUATION_NDX, 0); // Throws
+        }
+    }
+
+    /// If all space after the limit is free, the file can become smaller.
+    fn finish_evacuation_if_possible(&self) {
+        if self.under_evacuation.len() != 1 {
+            return;
+        }
+        let mut entry = self.under_evacuation.at(0);
+        if entry.r#ref.wrapping_add(entry.size) != self.logical_size.get() {
+            return;
+        }
+        let new_size = round_up_to_page_size(entry.r#ref);
+        self.logical_size.set(new_size);
+        entry.size = new_size - entry.r#ref;
+        if entry.size == 0 {
+            self.under_evacuation.clear();
+        } else {
+            self.under_evacuation.set(0, entry);
+        }
+        self.top().set_tagged(FILE_SIZE_NDX, new_size as u64); // Throws
+        self.clear_evacuation_state(); // Throws
+        self.evacuation_limit.set(0);
+        self.log_detail(c"New logical size %1", &[Printable::uint(new_size as u64)]); // Throws
+    }
+
+    /// If more than two thirds of the file are free, lets the next commits move the data to its start.
+    fn start_evacuation_if_useful(&self, unused_reserve: usize) {
+        const MINIMAL_COMPACTION_SIZE: usize = 0x10_0000;
+        const MINIMAL_EVACUATION_LIMIT: usize = 0x1_0000;
+        let size = self.logical_size.get();
+        if size < MINIMAL_COMPACTION_SIZE || self.evacuation_limit.get() != 0 || self.backoff.get() != 0 {
+            return;
+        }
+        let free_space =
+            self.free_space_size.get().wrapping_add(unused_reserve).wrapping_sub(self.locked_space_size.get());
+        let used_space = size.wrapping_sub(free_space);
+        if free_space <= used_space.wrapping_mul(2) {
+            return;
+        }
+        let limit = round_up_to_page_size(used_space.wrapping_add(used_space / 2)).max(MINIMAL_EVACUATION_LIMIT);
+        self.evacuation_limit.set(limit);
+        let top = self.top();
+        while top.len() <= EVACUATION_NDX {
+            top.push(0); // Throws
+        }
+        top.set_tagged(EVACUATION_NDX, limit as u64); // Throws
+        self.log_detail(c"Start compaction with limit %1", &[Printable::uint(limit as u64)]); // Throws
+    }
+
+    /// `write_array_at(translator, ref, data, size)`: writes the node of `array` to `dest`.
+    ///
+    /// # Safety
+    /// `dest` must be writable for the size of the node.
+    unsafe fn write_node_of(array: &ArrayCell, dest: *mut u8) {
+        const DUMMY_CHECKSUM: u32 = 0x4141_4141;
+        check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1373);
+        // SAFETY: same contract. The array is attached.
+        unsafe { write_node(dest, array.as_ptr().header(), array.byte_size(), DUMMY_CHECKSUM) }
+    }
+
+    /// Writes the lists of free space and the top array.
+    fn write_last_nodes(&self, layout: &Layout) {
+        let (positions, lengths, versions) = (&self.free_positions, &self.free_lengths, &self.free_versions);
+        let top = self.top();
+        if self.alloc.is_in_memory() {
+            let nodes =
+                [
+                    (positions, layout.positions),
+                    (lengths, layout.lengths),
+                    (versions, layout.versions),
+                    (top, layout.top),
+                ];
+            for (array, r#ref) in nodes {
+                // SAFETY: the space is reserved for this.
+                unsafe { Self::write_node_of(array, self.alloc.translate_memory_pos(r#ref)) }
+            }
+            return;
+        }
+        let start = layout.positions;
+        let used = layout.end - start;
+        self.with_windows(|windows| {
+            let window = windows.window(start, used); // Throws
+            window.read_barrier(window.translate(start), used); // Throws
+            // SAFETY: the window has all of the space, which is reserved for this.
+            unsafe {
+                Self::write_node_of(positions, window.translate(layout.positions));
+                Self::write_node_of(lengths, window.translate(layout.lengths));
+                Self::write_node_of(versions, window.translate(layout.versions));
+            }
+            let check_range = |array: &ArrayCell, r#ref: usize, message, line, names| {
+                let node_end = r#ref + array.byte_size();
+                let is_in_range = r#ref >= start && node_end <= start + used;
+                check_values(is_in_range, message, line, names, &[start, start + used, r#ref, node_end, layout.top]);
+            };
+            check_range(
+                positions,
+                layout.positions,
+                c"Assertion failed: free_positions_ref >= reserve_ref && free_positions_ref + \
+                  free_positions_size <= reserve_ref + used",
+                914,
+                c"(reserve_ref, reserve_ref + used, free_positions_ref, free_positions_ref + \
+                  free_positions_size, top_ref)",
+            );
+            check_range(
+                lengths,
+                layout.lengths,
+                c"Assertion failed: free_sizes_ref >= reserve_ref && free_sizes_ref + free_sizes_size <= \
+                  reserve_ref + used",
+                917,
+                c"(reserve_ref, reserve_ref + used, free_sizes_ref, free_sizes_ref + free_sizes_size, top_ref)",
+            );
+            check_range(
+                versions,
+                layout.versions,
+                c"Assertion failed: free_versions_ref >= reserve_ref && free_versions_ref + \
+                  free_versions_size <= reserve_ref + used",
+                919,
+                c"(reserve_ref, reserve_ref + used, free_versions_ref, free_versions_ref + \
+                  free_versions_size, top_ref)",
+            );
+            // SAFETY: as before.
+            unsafe { Self::write_node_of(top, window.translate(layout.top)) };
+            window.write_barrier(window.translate(start), used);
+        })
+    }
+}
+
+// --- C++ names -------------------------------------------------------------------------
+
+/// `GroupWriter(Transaction&, Durability, WriteMarker*)`
+///
+/// # Safety
+/// As for [`GroupWriter::construct`].
+#[export_name = "_ZN5realm11GroupWriterC2ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
+pub unsafe extern "C-unwind" fn group_writer_c2<'a>(
+    this: *mut GroupWriter<'a>,
+    group: &'a Transaction,
+    durability: u32,
+    write_marker: *mut u8,
+) {
+    // SAFETY: same contract.
+    unsafe { GroupWriter::construct(this, group, durability as u16, write_marker) } // Throws
+}
+
+/// `GroupWriter(Transaction&, Durability, WriteMarker*)`
+///
+/// # Safety
+/// As for [`GroupWriter::construct`].
 #[export_name = "_ZN5realm11GroupWriterC1ERNS_11TransactionENS_9DBOptions10DurabilityEPNS_4util11WriteMarkerE"]
-pub unsafe extern "C-unwind" fn group_writer_c1(this: *mut u8, group: *mut u8, dura: i32, write_marker: *mut u8) {
-    group_writer_c2(this, group, dura, write_marker)
+pub unsafe extern "C-unwind" fn group_writer_c1<'a>(
+    this: *mut GroupWriter<'a>,
+    group: &'a Transaction,
+    durability: u32,
+    write_marker: *mut u8,
+) {
+    // SAFETY: same contract.
+    unsafe { GroupWriter::construct(this, group, durability as u16, write_marker) } // Throws
 }
 
-/// The members' destructors, in reverse declaration order (the `Array`
-/// destructors are empty).
-unsafe fn group_writer_destroy_members(this: *mut u8) {
-    v_deallocate::<u8>(evacuation_progress(this));
-    mm_erase_subtree(rb_root(size_map(this)));
-    v_deallocate::<u8>(under_evacuation(this));
-    v_deallocate::<u8>(not_free_in_file(this));
-    version_map_erase_subtree(rb_root(this.add(L::GroupWriter_m_top_ref_map)));
-    write_window_mgr_destroy(this.add(L::GroupWriter_m_window_mgr));
-}
-
-/// `GroupWriter::~GroupWriter() = default`
+/// `~GroupWriter()`
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm11GroupWriterD2Ev"]
-pub unsafe extern "C" fn group_writer_d2(this: *mut u8) {
-    *(this as *mut *const u8) = GROUP_WRITER_VTABLE.as_ptr().add(2).cast();
-    group_writer_destroy_members(this);
+pub unsafe extern "C" fn group_writer_d2(this: *mut GroupWriter<'_>) {
+    // SAFETY: same contract.
+    unsafe { GroupWriter::destroy(this) }
 }
 
+/// `~GroupWriter()`
+///
+/// # Safety
+/// As for [`group_writer_d2`].
 #[export_name = "_ZN5realm11GroupWriterD1Ev"]
-pub unsafe extern "C" fn group_writer_d1(this: *mut u8) {
-    group_writer_d2(this)
+pub unsafe extern "C" fn group_writer_d1(this: *mut GroupWriter<'_>) {
+    // SAFETY: same contract.
+    unsafe { GroupWriter::destroy(this) }
 }
 
+/// `~GroupWriter()`, then `operator delete`.
+///
+/// # Safety
+/// As for [`group_writer_d2`]. The writer must be from `new`.
 #[export_name = "_ZN5realm11GroupWriterD0Ev"]
-pub unsafe extern "C" fn group_writer_d0(this: *mut u8) {
-    group_writer_d2(this);
-    operator_delete(this, L::GroupWriter_SIZE);
+pub unsafe extern "C" fn group_writer_d0(this: *mut GroupWriter<'_>) {
+    // SAFETY: same contract.
+    unsafe {
+        GroupWriter::destroy(this);
+        operator_delete(this.cast(), size_of::<GroupWriter>());
+    }
 }
 
 /// `void GroupWriter::sync_according_to_durability()`
 #[export_name = "_ZN5realm11GroupWriter28sync_according_to_durabilityEv"]
-pub unsafe extern "C-unwind" fn group_writer_sync_according_to_durability(this: *mut u8) {
-    let mgr = this.add(L::GroupWriter_m_window_mgr);
-    let d = *fld::<u16>(this, L::GroupWriter_m_durability) as i32;
-    if d == L::Durability_Full || d == L::Durability_Unsafe {
-        write_window_mgr_sync_all_mappings(mgr);
-    } else if d == L::Durability_MemOnly {
-        write_window_mgr_flush_all_mappings(mgr);
-    }
+pub extern "C-unwind" fn group_writer_sync_according_to_durability(this: &GroupWriter<'_>) {
+    this.sync_according_to_durability() // Throws
 }
 
-/// `size_t GroupWriter::get_file_size() const noexcept`:
-/// `m_alloc.get_file_size()` (inline).
+/// `size_t GroupWriter::get_file_size() const noexcept`
 #[export_name = "_ZNK5realm11GroupWriter13get_file_sizeEv"]
-pub unsafe extern "C" fn group_writer_get_file_size(this: *const u8) -> usize {
-    let alloc = gw_alloc(this);
-    if *fld::<i32>(alloc, L::SlabAlloc_m_attach_mode) == L::SlabAlloc_attach_SharedFile {
-        noexcept(|| file_get_size(File::from_ptr(alloc.add(L::SlabAlloc_m_file))) as usize)
-    } else {
-        *fld::<usize>(alloc, L::SlabAlloc_m_virtual_file_size)
-    }
-}
-
-// ---- backdate ----
-
-unsafe fn fl_positions(f: *mut u8) -> ArrayPtr {
-    ArrayPtr(f.add(FL_POSITIONS))
-}
-unsafe fn fl_lengths(f: *mut u8) -> ArrayPtr {
-    ArrayPtr(f.add(FL_LENGTHS))
-}
-unsafe fn fl_versions(f: *mut u8) -> ArrayPtr {
-    ArrayPtr(f.add(FL_VERSIONS))
-}
-
-/// backdate()'s `std::vector<std::unique_ptr<FreeList>> old_freelists`,
-/// destroyed front to back at scope end.
-struct FreeListVec([usize; 3]);
-impl Drop for FreeListVec {
-    fn drop(&mut self) {
-        unsafe {
-            let v = self.0.as_mut_ptr() as *mut u8;
-            let mut p = v_start::<*mut u8>(v);
-            let end = v_finish::<*mut u8>(v);
-            while p != end {
-                if !(*p).is_null() {
-                    // ~FreeList: three empty ~Array
-                    operator_delete(*p, FL_SIZE);
-                }
-                p = p.add(1);
-            }
-            v_deallocate::<u8>(v);
-        }
-    }
-}
-
-/// `find_cover_for(entry, free_list)`: `None` for an empty optional.
-unsafe fn find_cover_for(alloc: *mut u8, entry: &FreeSpaceEntry, f: *mut u8) -> Option<u64> {
-    let lfs = *fld::<usize>(f, FL_LOGICAL_FILE_SIZE);
-    let entry_end = core::cmp::min(entry.r#ref.wrapping_add(entry.size), lfs);
-    if entry.r#ref >= entry_end {
-        return Some(0); // block completely beyond end of file
-    }
-
-    if !*fld::<bool>(f, FL_INITIALIZED) {
-        *fld::<bool>(f, FL_INITIALIZED) = true;
-        let top_ref = *fld::<usize>(f, FL_TOP_REF);
-        if top_ref != 0 {
-            let mut top_array = stack_array(alloc);
-            let t = top_array.ptr();
-            t.init_from_ref(top_ref);
-            if t.size() > L::Group_s_free_version_ndx {
-                fl_positions(f).init_from_ref(t.get_as_ref(L::Group_s_free_pos_ndx));
-                fl_lengths(f).init_from_ref(t.get_as_ref(L::Group_s_free_size_ndx));
-                fl_versions(f).init_from_ref(t.get_as_ref(L::Group_s_free_version_ndx));
-            }
-        }
-    }
-
-    let positions = fl_positions(f);
-    if !positions.is_attached() {
-        return None;
-    }
-    let limit = positions.size();
-    if limit == 0 {
-        return None;
-    }
-    let index = upper_bound_int(positions.0, entry.r#ref as i64).wrapping_sub(1);
-    if index == usize::MAX {
-        return None;
-    }
-    let start_pos = positions.get(index) as usize;
-    let mut end_pos = start_pos.wrapping_add(fl_lengths(f).get(index) as usize);
-    if end_pos <= entry.r#ref {
-        return None;
-    }
-    let mut found_version = fl_versions(f).get(index) as u64;
-
-    let mut next = index + 1;
-    while next < limit && positions.get(next) == end_pos as i64 && end_pos < entry_end {
-        end_pos = end_pos.wrapping_add(fl_lengths(f).get(next) as usize);
-        found_version = core::cmp::max(found_version, fl_versions(f).get(next) as u64);
-        next += 1;
-    }
-    if end_pos < entry_end {
-        return None;
-    }
-    Some(found_version)
+pub extern "C" fn group_writer_get_file_size(this: &GroupWriter<'_>) -> usize {
+    noexcept(|| this.alloc.file_size())
 }
 
 /// `void GroupWriter::backdate()`
 #[export_name = "_ZN5realm11GroupWriter8backdateEv"]
-pub unsafe extern "C-unwind" fn group_writer_backdate(this: *mut u8) {
-    let alloc = gw_alloc(this);
-    let map = this.add(L::GroupWriter_m_top_ref_map);
-    let mut old = FreeListVec([0; 3]);
-    let ov = old.0.as_mut_ptr() as *mut u8;
-    v_reserve::<*mut u8>(ov, rb_count(map));
-    let oldest = *m_oldest_reachable_version(this);
-    let vt = (&raw const crate::abi::array::ARRAY_VTABLE).cast::<u8>();
-    let header = rb_header(map);
-    let mut it = rb_begin(map);
-    while it != header {
-        let version = n_key(it) as u64;
-        if version >= oldest {
-            let info = it.add(L::RbNode_value + 8);
-            // std::make_unique<FreeList>(m_alloc, top_ref, logical_file_size, version)
-            let e = operator_new(FL_SIZE);
-            construct_array_at(e.add(FL_POSITIONS), vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc);
-            construct_array_at(e.add(FL_LENGTHS), vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc);
-            construct_array_at(e.add(FL_VERSIONS), vt.add(L::Array_VT_NODE), vt.add(L::Array_VT_PARENT), alloc);
-            *fld::<usize>(e, FL_TOP_REF) = *fld::<usize>(info, L::VersionInfo_top_ref);
-            *fld::<usize>(e, FL_LOGICAL_FILE_SIZE) = *fld::<usize>(info, L::VersionInfo_logical_file_size);
-            *fld::<u64>(e, FL_VERSION) = version;
-            *fld::<u64>(e, FL_INITIALIZED) = 0; // bool + padding
-            // push_back(std::move(e)): within the reserved capacity.
-            struct Own(*mut u8);
-            impl Drop for Own {
-                fn drop(&mut self) {
-                    unsafe { operator_delete(self.0, FL_SIZE) }
-                }
-            }
-            let own = Own(e);
-            v_push::<*mut u8>(ov, e);
-            core::mem::forget(own);
-        }
-        it = rb_increment(it);
-    }
-
-    let current = *m_current_version(this);
-    let lists = v_start::<*mut u8>(ov);
-    let nlists = v_len::<*mut u8>(ov);
-    let nf = not_free_in_file(this);
-    let entries = v_start::<FreeSpaceEntry>(nf);
-    let n = v_len::<FreeSpaceEntry>(nf);
-    for k in 0..n {
-        let entry = &mut *entries.add(k);
-        if entry.released_at_version == current {
-            continue;
-        }
-        while entry.released_at_version != 0 {
-            if entry.released_at_version <= *m_oldest_reachable_version(this) {
-                break;
-            }
-            // get_earlier(version): the youngest freelist older than it
-            let version = entry.released_at_version;
-            let mut lo = 0usize;
-            let mut len = nlists;
-            while len > 0 {
-                let half = len >> 1;
-                if *fld::<u64>(*lists.add(lo + half), FL_VERSION) < version {
-                    lo = lo + half + 1;
-                    len = len - half - 1;
-                } else {
-                    len = half;
-                }
-            }
-            let earlier = *lists.add(lo.wrapping_sub(1));
-            match find_cover_for(alloc, entry, earlier) {
-                Some(covering_version) => entry.released_at_version = covering_version,
-                None => break,
-            }
-        }
-    }
+pub extern "C-unwind" fn group_writer_backdate(this: &GroupWriter<'_>) {
+    this.backdate() // Throws
 }
-
-// ---- prepare_evacuation ----
 
 /// `void GroupWriter::prepare_evacuation()`
 #[export_name = "_ZN5realm11GroupWriter18prepare_evacuationEv"]
-pub unsafe extern "C-unwind" fn group_writer_prepare_evacuation(this: *mut u8) {
-    let group = gw_group(this);
-    let top = group_top(group);
-    if top.size() > L::Group_s_evacuation_point_ndx {
-        let val = top.get(L::Group_s_evacuation_point_ndx);
-        if val != 0 {
-            let mut arr = stack_array(gw_alloc(this));
-            let a = arr.ptr();
-            if val & 1 != 0 {
-                *m_evacuation_limit(this) = (val >> 1) as usize;
-                a.create(L::NodeHeader_type_Normal, false);
-                a.add(*m_evacuation_limit(this) as i64);
-                a.add(0); // Backoff = false
-                top.set_as_ref(L::Group_s_evacuation_point_ndx, a.r#ref());
-            } else {
-                a.init_from_ref(val as usize);
-                let sz = a.size();
-                *m_evacuation_limit(this) = a.get(0) as usize;
-                *m_backoff(this) = a.get(1);
-                if *m_backoff(this) > 0 {
-                    *m_backoff(this) -= 1;
-                } else {
-                    for i in 2..sz {
-                        v_push::<usize>(evacuation_progress(this), a.get(i) as usize);
-                    }
-                }
-                // We give up if the freelists were allocated above the evacuation limit
-                if *m_evacuation_limit(this) > 0 && free_positions(this).r#ref() > *m_evacuation_limit(this) {
-                    *m_backoff(this) = 10;
-                    *m_evacuation_limit(this) = 0;
-                    log_detail(group, c"Give up compaction", &[]);
-                }
-            }
-        }
-    }
+pub extern "C-unwind" fn group_writer_prepare_evacuation(this: &GroupWriter<'_>) {
+    this.prepare_evacuation() // Throws
 }
-
-// ---- free list ----
 
 /// `static void GroupWriter::merge_adjacent_entries_in_freelist(std::vector<FreeSpaceEntry>&)`
 #[export_name = "_ZN5realm11GroupWriter34merge_adjacent_entries_in_freelistERSt6vectorINS0_14FreeSpaceEntryESaIS2_EE"]
-pub unsafe extern "C" fn group_writer_merge_adjacent_entries_in_freelist(list: *mut u8) {
-    let n = v_len::<FreeSpaceEntry>(list);
-    if n > 1 {
-        let s = v_start::<FreeSpaceEntry>(list);
-        let mut prev = s;
-        for i in 1..n {
-            let it = s.add(i);
-            if (*prev).r#ref.wrapping_add((*prev).size) == (*it).r#ref {
-                (*prev).size = (*prev).size.wrapping_add((*it).size);
-                (*it).size = 0;
-            } else {
-                prev = it;
-            }
-        }
-    }
+pub extern "C" fn group_writer_merge_adjacent_entries_in_freelist(list: &mut StdVec<FreeSpaceEntry>) {
+    merge_adjacent_entries(list.as_mut_slice())
 }
 
 /// `static void GroupWriter::move_free_in_file_to_size_map(const std::vector<FreeSpaceEntry>&,
 /// std::multimap<size_t, size_t>&)`
 #[export_name = "_ZN5realm11GroupWriter29move_free_in_file_to_size_mapERKSt6vectorINS0_14FreeSpaceEntryESaIS2_EERSt8multimapImmSt4lessImESaISt4pairIKmmEEE"]
-pub unsafe extern "C-unwind" fn group_writer_move_free_in_file_to_size_map(list: *const u8, map: *mut u8) {
-    let s = v_start::<FreeSpaceEntry>(list);
-    let n = v_len::<FreeSpaceEntry>(list);
-    for i in 0..n {
-        let elem = *s.add(i);
-        if elem.size != 0 {
-            if elem.size & 7 != 0 {
-                assert_aligned_ex_failed(b"Assertion failed: !(elem.size & 7)\0", b"(elem.size)\0", 1137, elem.size);
-            }
-            if elem.r#ref & 7 != 0 {
-                assert_aligned_ex_failed(b"Assertion failed: !(elem.ref & 7)\0", b"(elem.ref)\0", 1138, elem.r#ref);
-            }
-            mm_emplace(map, elem.size, elem.r#ref);
-        }
-    }
+pub extern "C-unwind" fn group_writer_move_free_in_file_to_size_map(
+    list: &StdVec<FreeSpaceEntry>,
+    size_map: &mut RbTree<Chunk>,
+) {
+    add_to_size_map(list.as_slice(), &mut Cursor::end(size_map)) // Throws
 }
 
 /// `void GroupWriter::read_in_freelist()`
 #[export_name = "_ZN5realm11GroupWriter16read_in_freelistEv"]
-pub unsafe extern "C-unwind" fn group_writer_read_in_freelist(this: *mut u8) {
-    let mut free_in_file = LocalVec::new();
-    let fif = free_in_file.ptr();
-    let evacuation_limit = if *m_evacuation_limit(this) != 0 { *m_evacuation_limit(this) } else { usize::MAX };
-    let fp = free_positions(this);
-    let fl = free_lengths(this);
-    let fv = free_versions(this);
-    let limit = fl.size();
-    if fp.size() != limit {
-        assert_release_ex_failed(
-            b"Assertion failed: m_free_positions.size() == limit\0",
-            957,
-            b"(limit, m_free_positions.size())\0",
-            &[p_uint(limit as u64), p_uint(fp.size() as u64)],
-        );
-    }
-    if fv.size() != limit {
-        assert_release_ex_failed(
-            b"Assertion failed: m_free_versions.size() == limit\0",
-            958,
-            b"(limit, m_free_versions.size())\0",
-            &[p_uint(limit as u64), p_uint(fv.size() as u64)],
-        );
-    }
-
-    if limit != 0 {
-        let limit_version = *m_oldest_reachable_version(this);
-        for idx in 0..limit {
-            let r = fp.get(idx) as usize;
-            let mut size = fl.get(idx) as usize;
-            let version = fv.get(idx) as u64;
-            if version > limit_version {
-                v_push(not_free_in_file(this), FreeSpaceEntry { r#ref: r, size, released_at_version: version });
-                continue;
-            }
-            if r.wrapping_add(size) > evacuation_limit {
-                if r < evacuation_limit {
-                    let still_free_size = evacuation_limit - r;
-                    v_push(
-                        under_evacuation(this),
-                        FreeSpaceEntry { r#ref: evacuation_limit, size: size - still_free_size, released_at_version: 0 },
-                    );
-                    size = still_free_size;
-                } else {
-                    v_push(under_evacuation(this), FreeSpaceEntry { r#ref: r, size, released_at_version: 0 });
-                    continue;
-                }
-            }
-            v_push(fif, FreeSpaceEntry { r#ref: r, size, released_at_version: 0 });
-        }
-        // This will imply a copy-on-write
-        fp.truncate(0);
-        fl.truncate(0);
-        fv.truncate(0);
-    } else {
-        fp.copy_on_write();
-        fl.copy_on_write();
-        fv.copy_on_write();
-    }
-
-    let ue = under_evacuation(this);
-    group_writer_merge_adjacent_entries_in_freelist(ue);
-    // erase(remove_if(..., size == 0), end())
-    {
-        let s = v_start::<FreeSpaceEntry>(ue);
-        let n = v_len::<FreeSpaceEntry>(ue);
-        let mut w = 0usize;
-        for i in 0..n {
-            if (*s.add(i)).size != 0 {
-                if w != i {
-                    *s.add(w) = *s.add(i);
-                }
-                w += 1;
-            }
-        }
-        *fld::<*mut FreeSpaceEntry>(ue, L::StdVector_finish) = s.add(w);
-    }
-    group_writer_merge_adjacent_entries_in_freelist(fif);
-    group_writer_move_free_in_file_to_size_map(fif, size_map(this));
+pub extern "C-unwind" fn group_writer_read_in_freelist(this: &GroupWriter<'_>) {
+    this.read_in_freelist() // Throws
 }
 
 /// `size_t GroupWriter::recreate_freelist(size_t reserve_pos)`
 #[export_name = "_ZN5realm11GroupWriter17recreate_freelistEm"]
-pub unsafe extern "C-unwind" fn group_writer_recreate_freelist(this: *mut u8, reserve_pos: usize) -> usize {
-    let mut free_in_file = LocalVec::new();
-    let fif = free_in_file.ptr();
-    let group = gw_group(this);
-    let new_free_space = slab_get_free_read_only(group_alloc(group));
-    let nf = not_free_in_file(this);
-    let ue = under_evacuation(this);
-    let sm = size_map(this);
-    let nb_elements = rb_count(sm) + v_len::<FreeSpaceEntry>(nf) + v_len::<FreeSpaceEntry>(ue) + rb_count(new_free_space);
-    v_reserve::<FreeSpaceEntry>(fif, nb_elements);
-
-    let mut reserve_ndx = usize::MAX;
-
-    let mut it = rb_begin(sm);
-    while it != rb_header(sm) {
-        v_push(fif, FreeSpaceEntry { r#ref: n_val(it), size: n_key(it), released_at_version: 0 });
-        it = rb_increment(it);
-    }
-
-    {
-        let mut locked_space_size = 0usize;
-        let s = v_start::<FreeSpaceEntry>(nf);
-        for i in 0..v_len::<FreeSpaceEntry>(nf) {
-            let locked = *s.add(i);
-            v_push(fif, locked);
-            locked_space_size = locked_space_size.wrapping_add(locked.size);
-        }
-        let current = *m_current_version(this);
-        let mut it = rb_begin(new_free_space);
-        while it != rb_header(new_free_space.cast_mut()) {
-            v_push(fif, FreeSpaceEntry { r#ref: n_key(it), size: n_val(it), released_at_version: current });
-            locked_space_size = locked_space_size.wrapping_add(n_val(it));
-            it = rb_increment(it);
-        }
-        *m_locked_space_size(this) = locked_space_size;
-    }
-
-    {
-        let s = v_start::<FreeSpaceEntry>(ue);
-        for i in 0..v_len::<FreeSpaceEntry>(ue) {
-            let elem = *s.add(i);
-            v_push(fif, FreeSpaceEntry { r#ref: elem.r#ref, size: elem.size, released_at_version: 0 });
-        }
-    }
-
-    crate::std_sort::sort((*fif.cast::<crate::libstdcxx::StdVec<FreeSpaceEntry>>()).as_mut_slice(), |a, b| a.r#ref < b.r#ref);
-
-    {
-        let fp = free_positions(this);
-        let fl = free_lengths(this);
-        let fv = free_versions(this);
-        let mut prev_ref = 0usize;
-        let mut prev_size = 0usize;
-        let mut free_space_size = 0usize;
-        let s = v_start::<FreeSpaceEntry>(fif);
-        let limit = v_len::<FreeSpaceEntry>(fif);
-        for i in 0..limit {
-            let free_space = *s.add(i);
-            let r = free_space.r#ref;
-            if prev_ref.wrapping_add(prev_size) > r {
-                recreate_freelist_overlap(this, new_free_space.cast_mut(), prev_ref, prev_size, r, i, limit);
-            }
-            if reserve_pos == r {
-                reserve_ndx = i;
-            } else {
-                free_space_size = free_space_size.wrapping_add(free_space.size);
-            }
-            fp.add(free_space.r#ref as i64);
-            fl.add(free_space.size as i64);
-            fv.add(free_space.released_at_version as i64);
-            prev_ref = free_space.r#ref;
-            prev_size = free_space.size;
-        }
-        if reserve_ndx == usize::MAX {
-            assert_release_failed(b"Assertion failed: reserve_ndx != realm::npos\0", 1101);
-        }
-        *m_free_space_size(this) = free_space_size;
-    }
-    reserve_ndx
-}
-
-/// The consistency checks `recreate_freelist` runs when two entries overlap;
-/// the last one always fails.
-#[cold]
-unsafe fn recreate_freelist_overlap(
-    this: *mut u8,
-    new_free_space: *mut u8,
-    prev_ref: usize,
-    prev_size: usize,
-    r: usize,
-    i: usize,
-    limit: usize,
-) -> ! {
-    let alloc = gw_alloc(this);
-    let current = *m_current_version(this);
-    let nf = not_free_in_file(this);
-    let mut it = rb_begin(new_free_space);
-    while it != rb_header(new_free_space) {
-        let free_ref = n_key(it);
-        let free_sz = n_val(it);
-        let s = v_start::<FreeSpaceEntry>(nf);
-        for k in 0..v_len::<FreeSpaceEntry>(nf) {
-            let locked = *s.add(k);
-            if !(free_ref < locked.r#ref || free_ref >= locked.r#ref.wrapping_add(locked.size)) {
-                let mut path = StdStringObj::new();
-                slab_get_file_path_for_assertions(path.ptr(), alloc);
-                assert_release_ex_failed(
-                    b"Assertion failed: free_ref < locked.ref || free_ref >= (locked.ref + locked.size)\0",
-                    1078,
-                    b"(locked.ref, locked.size, locked.released_at_version, free_ref, m_current_version, m_alloc.get_file_path_for_assertions())\0",
-                    &[
-                        p_uint(locked.r#ref as u64),
-                        p_uint(locked.size as u64),
-                        p_uint(locked.released_at_version),
-                        p_uint(free_ref as u64),
-                        p_uint(current),
-                        p_std_string(path.ptr()),
-                    ],
-                );
-            }
-            if !(locked.r#ref < free_ref || locked.r#ref >= free_ref.wrapping_add(free_sz)) {
-                let mut path = StdStringObj::new();
-                slab_get_file_path_for_assertions(path.ptr(), alloc);
-                assert_release_ex_failed(
-                    b"Assertion failed: locked.ref < free_ref || locked.ref >= (free_ref + free_sz)\0",
-                    1081,
-                    b"(locked.ref, locked.released_at_version, free_ref, free_sz, m_current_version, m_alloc.get_file_path_for_assertions())\0",
-                    &[
-                        p_uint(locked.r#ref as u64),
-                        p_uint(locked.released_at_version),
-                        p_uint(free_ref as u64),
-                        p_uint(free_sz as u64),
-                        p_uint(current),
-                        p_std_string(path.ptr()),
-                    ],
-                );
-            }
-        }
-        it = rb_increment(it);
-    }
-    let mut path = StdStringObj::new();
-    slab_get_file_path_for_assertions(path.ptr(), alloc);
-    assert_release_ex_failed(
-        b"Assertion failed: prev_ref + prev_size <= ref\0",
-        1087,
-        b"(prev_ref, prev_size, ref, i, limit, m_alloc.get_file_path_for_assertions())\0",
-        &[
-            p_uint(prev_ref as u64),
-            p_uint(prev_size as u64),
-            p_uint(r as u64),
-            p_uint(i as u64),
-            p_uint(limit as u64),
-            p_std_string(path.ptr()),
-        ],
-    )
+pub extern "C-unwind" fn group_writer_recreate_freelist(this: &GroupWriter<'_>, reserve_pos: usize) -> usize {
+    this.recreate_freelist(reserve_pos) // Throws
 }
 
 /// `size_t GroupWriter::get_free_space(size_t size)`
 #[export_name = "_ZN5realm11GroupWriter14get_free_spaceEm"]
-pub unsafe extern "C-unwind" fn group_writer_get_free_space(this: *mut u8, size: usize) -> usize {
-    let p = group_writer_reserve_free_space(this, size);
-    let chunk_pos = n_val(p);
-    let chunk_size = n_key(p);
-    if chunk_pos & 7 != 0 {
-        assert_aligned_ex_failed(b"Assertion failed: !(chunk_pos & 7)\0", b"(chunk_pos)\0", 1157, chunk_pos);
-    }
-    if chunk_size & 7 != 0 {
-        assert_aligned_ex_failed(b"Assertion failed: !(chunk_size & 7)\0", b"(chunk_size)\0", 1158, chunk_size);
-    }
-    let rest = chunk_size.wrapping_sub(size);
-    mm_erase(size_map(this), p);
-    if rest > 0 {
-        mm_emplace(size_map(this), rest, chunk_pos.wrapping_add(size));
-    }
-    chunk_pos
-}
-
-/// `FreeListElement GroupWriter::split_freelist_chunk(FreeListElement, size_t alloc_pos)` (inline)
-unsafe fn split_freelist_chunk(this: *mut u8, it: *mut u8, alloc_pos: usize) -> *mut u8 {
-    let start_pos = n_val(it);
-    let chunk_size = n_key(it);
-    mm_erase(size_map(this), it);
-    if !(alloc_pos > start_pos) {
-        assert_release_ex_failed(
-            b"Assertion failed: alloc_pos > start_pos\0",
-            1177,
-            b"(alloc_pos, start_pos)\0",
-            &[p_uint(alloc_pos as u64), p_uint(start_pos as u64)],
-        );
-    }
-    if alloc_pos & 7 != 0 {
-        assert_aligned_ex_failed(b"Assertion failed: !(alloc_pos & 7)\0", b"(alloc_pos)\0", 1179, alloc_pos);
-    }
-    let size_first = alloc_pos - start_pos;
-    let size_second = chunk_size.wrapping_sub(size_first);
-    mm_emplace(size_map(this), size_first, start_pos);
-    mm_emplace(size_map(this), size_second, alloc_pos)
+pub extern "C-unwind" fn group_writer_get_free_space(this: &GroupWriter<'_>, size: usize) -> usize {
+    this.get_free_space(size) // Throws
 }
 
 /// `FreeListElement GroupWriter::search_free_space_in_free_list_element(FreeListElement, size_t)`
+///
+/// # Safety
+/// `element` must be that of a chunk in the map of this writer.
 #[export_name = "_ZN5realm11GroupWriter38search_free_space_in_free_list_elementESt17_Rb_tree_iteratorISt4pairIKmmEEm"]
 pub unsafe extern "C-unwind" fn group_writer_search_free_space_in_free_list_element(
-    this: *mut u8,
-    mut it: *mut u8,
+    this: &GroupWriter<'_>,
+    element: FreeListElement,
     size: usize,
-) -> *mut u8 {
-    let alloc = group_alloc(gw_group(this));
-    let chunk_size = n_key(it);
-    let start_pos = n_val(it);
-    let alloc_pos = slab_find_section_in_range(alloc, start_pos, chunk_size, size);
-    if alloc_pos == 0 {
-        return rb_header(size_map(this));
+) -> FreeListElement {
+    // SAFETY: same contract. Nothing else uses the map during this.
+    let mut chunks = unsafe { Cursor::from_iterator(&mut *this.size_map.get(), element) };
+    if !this.search_in_chunk(&mut chunks, size) {
+        chunks.move_to_end();
     }
-    if alloc_pos != start_pos {
-        it = split_freelist_chunk(this, it, alloc_pos);
-    }
-    it
+    chunks.as_iterator()
 }
 
 /// `FreeListElement GroupWriter::search_free_space_in_part_of_freelist(size_t)`
 #[export_name = "_ZN5realm11GroupWriter37search_free_space_in_part_of_freelistEm"]
-pub unsafe extern "C-unwind" fn group_writer_search_free_space_in_part_of_freelist(this: *mut u8, size: usize) -> *mut u8 {
-    let sm = size_map(this);
-    let end = rb_header(sm);
-    let mut it = mm_lower_bound(sm, size);
-    while it != end {
-        if n_key(it) == size || n_key(it) >= size.wrapping_mul(2) {
-            let ret = group_writer_search_free_space_in_free_list_element(this, it, size);
-            if ret != end {
-                return ret;
-            }
-            it = rb_increment(it);
-        } else {
-            it = mm_lower_bound(sm, size.wrapping_mul(2));
-        }
-    }
-    end
+pub extern "C-unwind" fn group_writer_search_free_space_in_part_of_freelist(
+    this: &GroupWriter<'_>,
+    size: usize,
+) -> FreeListElement {
+    this.with_chunks(|chunks| {
+        this.search_in_chunks(chunks, size); // Throws
+        chunks.as_iterator()
+    })
 }
 
 /// `FreeListElement GroupWriter::reserve_free_space(size_t)`
 #[export_name = "_ZN5realm11GroupWriter18reserve_free_spaceEm"]
-pub unsafe extern "C-unwind" fn group_writer_reserve_free_space(this: *mut u8, size: usize) -> *mut u8 {
-    let sm = size_map(this);
-    let mut chunk = group_writer_search_free_space_in_part_of_freelist(this, size);
-    while chunk == rb_header(sm) {
-        let ue = under_evacuation(this);
-        if v_len::<FreeSpaceEntry>(ue) != 0 {
-            let s = v_start::<FreeSpaceEntry>(ue);
-            for i in 0..v_len::<FreeSpaceEntry>(ue) {
-                let elem = *s.add(i);
-                mm_emplace(sm, elem.size, elem.r#ref);
-            }
-            *fld::<*mut FreeSpaceEntry>(ue, L::StdVector_finish) = s;
-            *m_evacuation_limit(this) = 0;
-            *m_backoff(this) = 10;
-            log_detail(gw_group(this), c"Give up compaction", &[]);
-            chunk = group_writer_search_free_space_in_part_of_freelist(this, size);
-        } else {
-            let new_chunk = group_writer_extend_free_space(this, size);
-            chunk = group_writer_search_free_space_in_free_list_element(this, new_chunk, size);
-        }
-    }
-    chunk
-}
-
-/// Decimal digits of `v` into `buf`, returning the length (`util::to_string`).
-pub(crate) fn put_u64(buf: &mut [u8], mut pos: usize, v: u64) -> usize {
-    let mut tmp = [0u8; 20];
-    let mut n = 0;
-    let mut x = v;
-    loop {
-        tmp[n] = b'0' + (x % 10) as u8;
-        n += 1;
-        x /= 10;
-        if x == 0 {
-            break;
-        }
-    }
-    while n > 0 {
-        n -= 1;
-        buf[pos] = tmp[n];
-        pos += 1;
-    }
-    pos
-}
-
-/// `throw MaximumFileSizeExceeded("GroupWriter cannot extend free space: " +
-/// util::to_string(logical_file_size) + " + " + util::to_string(requested_size))`.
-/// Only reachable when a size above 3/4 of `SIZE_MAX` is requested; the
-/// message is built in a stack buffer rather than through the C++'s string
-/// temporaries.
-#[cold]
-unsafe fn throw_maximum_file_size_exceeded(logical_file_size: usize, requested_size: usize) -> ! {
-    let mut buf = [0u8; 96];
-    let prefix = b"GroupWriter cannot extend free space: ";
-    buf[..prefix.len()].copy_from_slice(prefix);
-    let mut pos = put_u64(&mut buf, prefix.len(), logical_file_size as u64);
-    buf[pos..pos + 3].copy_from_slice(b" + ");
-    pos = put_u64(&mut buf, pos + 3, requested_size as u64);
-    let ex = PendingException::new(L::Exception_SIZE);
-    crate::exceptions::runtime_error_c1(ex.ptr(), crate::error_codes::code::MaximumFileSizeExceeded, pos, buf.as_ptr());
-    *(ex.ptr() as *mut *const u8) = crate::exceptions::MaximumFileSizeExceeded::VTABLE.as_ptr().add(2).cast();
-    ex.throw(
-        crate::exceptions::MaximumFileSizeExceeded::TI.as_ptr().cast(),
-        crate::exceptions::MaximumFileSizeExceeded::d1,
-    )
+pub extern "C-unwind" fn group_writer_reserve_free_space(this: &GroupWriter<'_>, size: usize) -> FreeListElement {
+    this.with_chunks(|chunks| {
+        this.reserve_free_space(chunks, size); // Throws
+        chunks.as_iterator()
+    })
 }
 
 /// `FreeListElement GroupWriter::extend_free_space(size_t requested_size)`
 #[export_name = "_ZN5realm11GroupWriter17extend_free_spaceEm"]
-pub unsafe extern "C-unwind" fn group_writer_extend_free_space(this: *mut u8, requested_size: usize) -> *mut u8 {
-    let group = gw_group(this);
-    let top = group_top(group);
-    let logical_file_size = (top.get(2) / 2) as usize;
-    let mut minimal_new_size = logical_file_size as u64;
-    const GROWTH_BOUNDARY: u64 = 1024 * 1024;
-    if minimal_new_size < GROWTH_BOUNDARY {
-        minimal_new_size = minimal_new_size.wrapping_mul(2);
-    } else {
-        minimal_new_size = minimal_new_size.wrapping_add(GROWTH_BOUNDARY);
-    }
-    let required_new_size = (logical_file_size as u64).wrapping_add(requested_size as u64);
-    if required_new_size > minimal_new_size {
-        minimal_new_size = required_new_size;
-    }
-    if minimal_new_size > (usize::MAX / 4 * 3) as u64 {
-        throw_maximum_file_size_exceeded(logical_file_size, requested_size);
-    }
-    let mut new_file_size = minimal_new_size as usize;
-
-    let next_boundary = align_size_to_section_boundary(new_file_size);
-    new_file_size = round_up_to_page_size(new_file_size);
-    if new_file_size > next_boundary {
-        new_file_size = next_boundary;
-    }
-    if new_file_size & 7 != 0 {
-        assert_aligned_ex_failed(
-            b"Assertion failed: !(new_file_size & 7)\0",
-            b"(new_file_size)\0",
-            1311,
-            new_file_size,
-        );
-    }
-
-    slab_resize_file(gw_alloc(this), new_file_size);
-
-    let chunk_size = new_file_size.wrapping_sub(logical_file_size);
-    if chunk_size & 7 != 0 {
-        assert_aligned_ex_failed(b"Assertion failed: !(chunk_size & 7)\0", b"(chunk_size)\0", 1326, chunk_size);
-    }
-    if chunk_size == 0 {
-        assert_release_failed(b"Assertion failed: chunk_size != 0\0", 1327);
-    }
-    let it = mm_emplace(size_map(this), chunk_size, logical_file_size);
-
-    *m_logical_size(this) = new_file_size;
-    top.set(L::Group_s_file_size_ndx, make_tagged(new_file_size as u64));
-    it
+pub extern "C-unwind" fn group_writer_extend_free_space(
+    this: &GroupWriter<'_>,
+    requested_size: usize,
+) -> FreeListElement {
+    this.with_chunks(|chunks| {
+        this.extend_free_space(chunks, requested_size); // Throws
+        chunks.as_iterator()
+    })
 }
 
 /// `ref_type GroupWriter::write_array(const char*, size_t, uint32_t)`
+///
+/// # Safety
+/// `data` must be a node of `size` bytes.
 #[export_name = "_ZN5realm11GroupWriter11write_arrayEPKcmj"]
-pub unsafe extern "C-unwind" fn group_writer_write_array(this: *mut u8, data: *const u8, size: usize, checksum: u32) -> usize {
-    let pos = group_writer_get_free_space(this, size);
-    let window = write_window_mgr_get_window(this.add(L::GroupWriter_m_window_mgr), pos, size);
-    let dest_addr = map_window_translate(window, pos);
-    if dest_addr as usize & 7 != 0 {
-        assert_release_failed(b"Assertion failed: is_aligned(dest_addr)\0", 1355);
-    }
-    map_window_encryption_read_barrier(window, dest_addr, size);
-    ptr::copy_nonoverlapping(&checksum as *const u32 as *const u8, dest_addr, 4);
-    ptr::copy_nonoverlapping(data.add(4), dest_addr.add(4), size - 4);
-    map_window_encryption_write_barrier(window, dest_addr, size);
-    pos
-}
-
-/// `template <class T> void GroupWriter::write_array_at(T* translator, ref_type,
-/// const char* data, size_t size)` with the translator's `translate` result.
-unsafe fn write_array_at(dest_addr: *mut u8, data: *const u8, size: usize) {
-    if dest_addr as usize & 7 != 0 {
-        assert_release_failed(b"Assertion failed: is_aligned(dest_addr)\0", 1373);
-    }
-    let dummy_checksum: u32 = 0x41414141;
-    ptr::copy_nonoverlapping(&dummy_checksum as *const u32 as *const u8, dest_addr, 4);
-    ptr::copy_nonoverlapping(data.add(4), dest_addr.add(4), size - 4);
+pub unsafe extern "C-unwind" fn group_writer_write_array(
+    this: &GroupWriter<'_>,
+    data: *const u8,
+    size: usize,
+    checksum: u32,
+) -> usize {
+    let position = this.get_free_space(size); // Throws
+    this.with_windows(|windows| {
+        let window = windows.window(position, size); // Throws
+        let dest = window.translate(position);
+        check(dest.addr() & 7 == 0, c"Assertion failed: is_aligned(dest_addr)", 1355);
+        window.read_barrier(dest, size); // Throws
+        // SAFETY: same contract. The window has the space, which is free.
+        unsafe { write_node(dest, data, size, checksum) };
+        window.write_barrier(dest, size);
+    });
+    position
 }
 
 /// `ref_type GroupWriter::write_group()`
 #[export_name = "_ZN5realm11GroupWriter11write_groupEv"]
-pub unsafe extern "C-unwind" fn group_writer_write_group(this: *mut u8) -> usize {
-    group_writer_read_in_freelist(this);
-
-    let group = gw_group(this);
-    let alloc = gw_alloc(this);
-    let top = group_top(group);
-
-    let deep = true;
-    let only_if_modified = true;
-    // std::unique_ptr<InMemoryWriter> in_memory_writer
-    struct InMemoryWriterPtr(*mut u8);
-    impl Drop for InMemoryWriterPtr {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    // virtual ~InMemoryWriter (deleting)
-                    let vt = *(self.0 as *const *const u8);
-                    let d0: unsafe extern "C" fn(*mut u8) = core::mem::transmute(*(vt.add(8) as *const *const u8));
-                    d0(self.0)
-                }
-            }
-        }
-    }
-    let mut in_memory_writer = InMemoryWriterPtr(ptr::null_mut());
-    let mut writer = this;
-    if slab_is_in_memory(alloc) {
-        let w = operator_new(IMW_SIZE);
-        *(w as *mut *const u8) = IN_MEMORY_WRITER_VTABLE.as_ptr().add(2).cast();
-        *fld::<*mut u8>(w, IMW_OWNER) = this;
-        *fld::<*mut u8>(w, IMW_ALLOC) = alloc;
-        in_memory_writer.0 = w;
-        writer = w;
-    }
-    let names_ref = array_write(ArrayPtr(group.add(L::Group_m_table_names)), writer, deep, only_if_modified);
-    let tables_ref = array_write(ArrayPtr(group.add(L::Group_m_tables)), writer, deep, only_if_modified);
-
-    top.set(0, names_ref as i64);
-    top.set(1, tables_ref as i64);
-
-    if top.size() > L::Group_s_hist_ref_ndx {
-        let history_ref = top.get_as_ref(L::Group_s_hist_ref_ndx);
-        if history_ref != 0 {
-            let new_history_ref = write_ref(history_ref, top.alloc_ptr(), writer, only_if_modified);
-            top.set(L::Group_s_hist_ref_ndx, new_history_ref as i64);
-        }
-    }
-    if top.size() > L::Group_s_evacuation_point_ndx {
-        let mut r = top.get_as_ref(L::Group_s_evacuation_point_ndx);
-        if *m_evacuation_limit(this) != 0 || *m_backoff(this) != 0 {
-            let mut arr = stack_array(alloc);
-            let a = arr.ptr();
-            a.init_from_ref(r);
-            a.truncate(2);
-            a.set(0, *m_evacuation_limit(this) as i64);
-            let ep = evacuation_progress(this);
-            if *m_backoff(this) == 0 && v_len::<usize>(ep) == 0 {
-                *m_backoff(this) = 1000;
-            }
-            a.set(1, *m_backoff(this));
-            let s = v_start::<usize>(ep);
-            for i in 0..v_len::<usize>(ep) {
-                a.add(*s.add(i) as i64);
-            }
-            r = array_write(a, writer, false, only_if_modified);
-            top.set_as_ref(L::Group_s_evacuation_point_ndx, r);
-        } else if r != 0 {
-            destroy_ref(r, alloc);
-            top.set(L::Group_s_evacuation_point_ndx, 0);
-        }
-    }
-
-    if *m_any_new_unreachables(this) {
-        group_writer_backdate(this);
-    }
-
-    let mut max_free_list_size = rb_count(size_map(this));
-    let free_read_only_size = slab_consolidate_free_read_only(group_alloc(group));
-    max_free_list_size = max_free_list_size.wrapping_add(free_read_only_size);
-    max_free_list_size = max_free_list_size.wrapping_add(v_len::<FreeSpaceEntry>(not_free_in_file(this)));
-    max_free_list_size = max_free_list_size.wrapping_add(v_len::<FreeSpaceEntry>(under_evacuation(this)));
-    max_free_list_size = max_free_list_size.wrapping_add(10);
-
-    // Array::get_max_byte_size(top.size())
-    let max_free_space_needed = (L::Array_header_size + top.size() * 8)
-        .wrapping_add(size_per_free_list_entry(this).wrapping_mul(max_free_list_size));
-
-    let reserve = group_writer_reserve_free_space(this, max_free_space_needed + 8);
-    let reserve_pos = n_val(reserve);
-    let reserve_size = n_key(reserve);
-
-    let ue = under_evacuation(this);
-    if v_len::<FreeSpaceEntry>(ue) == 1 {
-        let elem = &mut *v_start::<FreeSpaceEntry>(ue);
-        if elem.r#ref.wrapping_add(elem.size) == *m_logical_size(this) {
-            let pos = elem.r#ref;
-            *m_logical_size(this) = round_up_to_page_size(pos);
-            elem.size = *m_logical_size(this) - pos;
-            if elem.size == 0 {
-                *fld::<*mut FreeSpaceEntry>(ue, L::StdVector_finish) = v_start::<FreeSpaceEntry>(ue);
-            }
-            top.set(L::Group_s_file_size_ndx, make_tagged(*m_logical_size(this) as u64));
-            let r = top.get_as_ref(L::Group_s_evacuation_point_ndx);
-            destroy_ref(r, alloc);
-            top.set(L::Group_s_evacuation_point_ndx, 0);
-            *m_evacuation_limit(this) = 0;
-
-            let logger = transaction_logger(group);
-            if !logger.is_null() {
-                logger_log(logger, L::Logger_Level_detail, c"New logical size %1", &[p_uint(*m_logical_size(this) as u64)]);
-            }
-        }
-    }
-
-    let reserve_ndx = group_writer_recreate_freelist(this, reserve_pos);
-
-    let value_4 = reserve_pos.wrapping_add(max_free_space_needed) as i64;
-
-    let fp = free_positions(this);
-    let fl = free_lengths(this);
-    let fv = free_versions(this);
-    ensure_minimum_width(fp.0, value_4);
-
-    let free_positions_size = get_byte_size(fp.0);
-    let free_sizes_size = get_byte_size(fl.0);
-    let free_versions_size = get_byte_size(fv.0);
-
-    let reserve_ref = reserve_pos;
-    let free_positions_ref = reserve_ref;
-    let free_sizes_ref = free_positions_ref + free_positions_size;
-    let free_versions_ref = free_sizes_ref + free_sizes_size;
-    let top_ref = free_versions_ref + free_versions_size;
-
-    top.set(L::Group_s_free_pos_ndx, free_positions_ref as i64);
-    top.set(L::Group_s_free_size_ndx, free_sizes_ref as i64);
-    top.set(L::Group_s_free_version_ndx, free_versions_ref as i64);
-    top.set(L::Group_s_version_ndx, make_tagged(*m_current_version(this)));
-
-    const MINIMAL_COMPACTION_SIZE: usize = 0x100000;
-    if *m_logical_size(this) >= MINIMAL_COMPACTION_SIZE && *m_evacuation_limit(this) == 0 && *m_backoff(this) == 0 {
-        let free_space = (*m_free_space_size(this))
-            .wrapping_add(reserve_size)
-            .wrapping_sub(max_free_space_needed)
-            .wrapping_sub(*m_locked_space_size(this));
-        let used_space = (*m_logical_size(this)).wrapping_sub(free_space);
-        if free_space > used_space.wrapping_mul(2) {
-            let limit = round_up_to_page_size(used_space.wrapping_add(used_space / 2));
-            const MINIMAL_EVAC_LIMIT: usize = 0x10000;
-            *m_evacuation_limit(this) = core::cmp::max(MINIMAL_EVAC_LIMIT, limit);
-            while top.size() <= L::Group_s_evacuation_point_ndx {
-                top.add(0);
-            }
-            top.set(L::Group_s_evacuation_point_ndx, make_tagged(*m_evacuation_limit(this) as u64));
-            let logger = transaction_logger(group);
-            if !logger.is_null() {
-                logger_log(
-                    logger,
-                    L::Logger_Level_detail,
-                    c"Start compaction with limit %1",
-                    &[p_uint(*m_evacuation_limit(this) as u64)],
-                );
-            }
-        }
-    }
-
-    let top_byte_size = get_byte_size(top.0);
-    let end_ref = top_ref + top_byte_size;
-
-    let rest = reserve_pos.wrapping_add(reserve_size).wrapping_sub(end_ref);
-    let used = end_ref - reserve_pos;
-    let value_8 = end_ref as i64;
-    let value_9 = rest as i64;
-
-    fp.set(reserve_ndx, value_8);
-    fl.set(reserve_ndx, value_9);
-    *m_free_space_size(this) = (*m_free_space_size(this)).wrapping_add(rest);
-
-    if slab_is_in_memory(alloc) {
-        let tr = |r: usize| slab_translate_memory_pos(alloc, r);
-        write_array_at(tr(free_positions_ref), fp.header(), free_positions_size);
-        write_array_at(tr(free_sizes_ref), fl.header(), free_sizes_size);
-        write_array_at(tr(free_versions_ref), fv.header(), free_versions_size);
-        write_array_at(tr(top_ref), top.header(), top_byte_size);
-    } else {
-        let window = write_window_mgr_get_window(this.add(L::GroupWriter_m_window_mgr), reserve_ref, end_ref - reserve_ref);
-        let start_addr = map_window_translate(window, reserve_ref);
-        map_window_encryption_read_barrier(window, start_addr, used);
-        write_array_at(map_window_translate(window, free_positions_ref), fp.header(), free_positions_size);
-        write_array_at(map_window_translate(window, free_sizes_ref), fl.header(), free_sizes_size);
-        write_array_at(map_window_translate(window, free_versions_ref), fv.header(), free_versions_size);
-        if !(free_positions_ref >= reserve_ref && free_positions_ref + free_positions_size <= reserve_ref + used) {
-            write_group_range_failed(
-                b"Assertion failed: free_positions_ref >= reserve_ref && free_positions_ref + free_positions_size <= reserve_ref + used\0",
-                914,
-                b"(reserve_ref, reserve_ref + used, free_positions_ref, free_positions_ref + free_positions_size, top_ref)\0",
-                reserve_ref,
-                used,
-                free_positions_ref,
-                free_positions_size,
-                top_ref,
-            );
-        }
-        if !(free_sizes_ref >= reserve_ref && free_sizes_ref + free_sizes_size <= reserve_ref + used) {
-            write_group_range_failed(
-                b"Assertion failed: free_sizes_ref >= reserve_ref && free_sizes_ref + free_sizes_size <= reserve_ref + used\0",
-                917,
-                b"(reserve_ref, reserve_ref + used, free_sizes_ref, free_sizes_ref + free_sizes_size, top_ref)\0",
-                reserve_ref,
-                used,
-                free_sizes_ref,
-                free_sizes_size,
-                top_ref,
-            );
-        }
-        if !(free_versions_ref >= reserve_ref && free_versions_ref + free_versions_size <= reserve_ref + used) {
-            write_group_range_failed(
-                b"Assertion failed: free_versions_ref >= reserve_ref && free_versions_ref + free_versions_size <= reserve_ref + used\0",
-                919,
-                b"(reserve_ref, reserve_ref + used, free_versions_ref, free_versions_ref + free_versions_size, top_ref)\0",
-                reserve_ref,
-                used,
-                free_versions_ref,
-                free_versions_size,
-                top_ref,
-            );
-        }
-        write_array_at(map_window_translate(window, top_ref), top.header(), top_byte_size);
-        map_window_encryption_write_barrier(window, start_addr, used);
-    }
-    drop(in_memory_writer);
-    top_ref
-}
-
-#[cold]
-#[allow(clippy::too_many_arguments)]
-unsafe fn write_group_range_failed(
-    msg: &[u8],
-    line: i64,
-    names: &[u8],
-    reserve_ref: usize,
-    used: usize,
-    r: usize,
-    size: usize,
-    top_ref: usize,
-) -> ! {
-    assert_release_ex_failed(
-        msg,
-        line,
-        names,
-        &[
-            p_uint(reserve_ref as u64),
-            p_uint((reserve_ref + used) as u64),
-            p_uint(r as u64),
-            p_uint((r + size) as u64),
-            p_uint(top_ref as u64),
-        ],
-    )
+pub extern "C-unwind" fn group_writer_write_group(this: &GroupWriter<'_>) -> usize {
+    this.write_group() // Throws
 }

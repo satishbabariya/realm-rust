@@ -59,10 +59,10 @@ impl Drop for UpgradeCallback {
 }
 
 /// `DBOptions::Durability`, a `uint16_t` enum.
-pub(super) mod durability {
-    pub(in crate::db) const FULL: u16 = 0;
-    pub(in crate::db) const MEM_ONLY: u16 = 1;
-    pub(in crate::db) const UNSAFE: u16 = 2;
+pub(crate) mod durability {
+    pub(crate) const FULL: u16 = 0;
+    pub(crate) const MEM_ONLY: u16 = 1;
+    pub(crate) const UNSAFE: u16 = 2;
 }
 
 /// `DBOptions`

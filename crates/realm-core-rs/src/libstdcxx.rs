@@ -566,6 +566,22 @@ impl<T: Movable> StdVec<T> {
         self.end = self.begin.wrapping_add(len);
     }
 
+    /// `erase(remove_if(begin(), end(), !keep), end())`
+    pub(crate) fn retain(&mut self, keep: impl Fn(&T) -> bool)
+    where
+        T: Copy,
+    {
+        let values = self.as_mut_slice();
+        let mut kept = 0;
+        for ndx in 0..values.len() {
+            if keep(&values[ndx]) {
+                values[kept] = values[ndx];
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
+    }
+
     /// `erase(begin() + ndx)`. Panics if there is no such element.
     pub(crate) fn erase(&mut self, ndx: usize)
     where
@@ -827,6 +843,38 @@ impl<T: Movable> Drop for LocalVec<T> {
     }
 }
 
+/// A `std::vector<T>` that destroys its elements, from the first to the last, and then frees its
+/// buffer.
+#[repr(transparent)]
+pub(crate) struct OwnedVec<T: Movable>(StdVec<T>);
+
+impl<T: Movable> OwnedVec<T> {
+    pub(crate) const fn new() -> Self {
+        OwnedVec(StdVec::EMPTY)
+    }
+}
+
+impl<T: Movable> Deref for OwnedVec<T> {
+    type Target = StdVec<T>;
+    fn deref(&self) -> &StdVec<T> {
+        &self.0
+    }
+}
+
+impl<T: Movable> DerefMut for OwnedVec<T> {
+    fn deref_mut(&mut self) -> &mut StdVec<T> {
+        &mut self.0
+    }
+}
+
+impl<T: Movable> Drop for OwnedVec<T> {
+    fn drop(&mut self) {
+        // SAFETY: the elements are constructed, and not used again.
+        unsafe { core::ptr::drop_in_place(self.0.as_mut_slice()) };
+        self.0.free();
+    }
+}
+
 /// A `std::string` that Rust owns, so it is destroyed when dropped. It must be constructed
 /// where it stays, as part of a [`CxxBox`] for example.
 #[repr(transparent)]
@@ -860,6 +908,9 @@ impl Drop for OwnedString {
 /// An object from a C++ `new T`: its block has the size of `T`. Like a `Box`, it owns the
 /// object, which never moves.
 pub struct CxxBox<T>(NonNull<T>);
+
+// SAFETY: a box is only the address of its object, which stays in place.
+unsafe impl<T> Movable for CxxBox<T> {}
 
 impl<T> CxxBox<T> {
     /// `new T(..)`, with `init` as the constructor.

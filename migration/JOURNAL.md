@@ -6994,3 +6994,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   same exception as one with a null table.
 - **The unwind probe kept a `ChunkStream` on a temporary string,** in the case of a truncated stream. The result depended on
   freed memory (`corrupt` or `unsupported compression`). The string has a name now.
+- **`GroupWriter` is typed, with `group_writer/windows.rs` for the write windows and `committer.rs` for `GroupCommitter`.** The
+  free chunks by size are a cursor over the `std::multimap` (`rb_tree::Cursor`), so a chunk is found, removed and inserted at the
+  same places as in C++. Which chunk is found decides where a node is in the file.
+- **The evacuation progress of the group is taken out of its cell while the writer moves data.** Without a limit or a backoff the
+  state in the file is cleared, as in C++.
+- **`WriteWindowMgr` moves the window that was used last to the front with a rotation.** The maps are used in closures, so that no
+  window is used after another one replaced it.
