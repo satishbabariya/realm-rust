@@ -147,8 +147,7 @@ unsafe fn unsupported_operation(col: i64, table: *const u8, operation: &[u8]) ->
         let column_type = string_for_property_type((ty & !PT_COLLECTION) as u16);
         let nullable: &[u8] = if col & 0x400_0000 != 0 { b"?" } else { b"" };
         let class_name = table_get_class_name(Table::from_ptr(table));
-        let column_name = crate::replication::table_get_column_name(table, col);
-        let column_name = StringData { data: column_name.data, size: column_name.size };
+        let column_name = Table::from_ptr(table).column_name(col);
         let sd = |s: StringData| if s.size == 0 { &[][..] } else { core::slice::from_raw_parts(s.data, s.size) };
         crate::obj::throw_illegal_operation_fmt(
             c"Operation '%1' not supported for %2%3 %4 '%5.%6'",

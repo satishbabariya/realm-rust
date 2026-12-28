@@ -4,143 +4,53 @@
 //! through `EmbeddedObjectConverter::track` / `process_pending`; the client
 //! reset code (sync, not built here) calls the rest.
 //!
-//! Every function mirrors the oracle's object code: the same out-of-line calls
-//! in the same order, the same virtual slots, and the same heap traffic
-//! (`std::vector<size_t>` growth, `PathElement` key strings, the converter
-//! cache in `process_pending`). The oracle inlines a good deal of header code,
-//! rebuilt here from its object code:
+//! The order of the calls is that of the C++ object code, also where C++
+//! leaves it open: of two arguments, the second is evaluated first. The
+//! vectors allocate as in C++.
 //!
-//! * `Lst<Mixed>` is `final`, so `size()` and `get_any()` / `get()` are inlined:
-//!   `update_if_needed()` (out of line), the tree's cached size, the bounds
-//!   check (`out_of_bounds(.., "get()", ..)`), then the cached leaf or
-//!   `get_uncached`, and unresolved links read as null.
-//! * `LnkLst::remove(ndx)`: `Lst<ObjKey>::update_if_needed()` and the
-//!   unresolved-list refresh, `virtual2real`, `Lst<ObjKey>::remove`,
-//!   `update_unresolved`.
-//! * `Table::get_column_name` / `get_column_key` / `get_column_keys()` in the
-//!   `InterRealmObjectConverter` constructor, read off the spec arrays.
-//! * `Group::get_table(TableKey)` / `get_table(StringData)`.
-//! * `util::FlatMap<TableKey, InterRealmObjectConverter>` in
-//!   `process_pending` (a sorted `std::vector` of pairs, moved bitwise).
-//!
-//! Release builds compile `REALM_ASSERT` out, so the asserts in the source
-//! have no code here either.
+//! Collections in a `Mixed` are in `object_converter/nested.rs`.
 
-pub use crate::types::Mixed;
-use crate::table::Table;
-use crate::abi::layout as L;
-use crate::array_string_short::StringData;
-use crate::cxx::{operator_new};
-use crate::libstdcxx::{LocalVec, StdVec};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+mod nested;
+
+use core::cell::Cell;
 use core::mem::{offset_of, size_of};
-use core::ptr::{null, null_mut};
-use crate::array_string_short::find_first as array_string_short_find_first;
-use crate::dictionary::{string_bytes, Dictionary};
-use crate::path_element::PathElement;
-use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
+
+use nested::{handle_dictionary_in_mixed, handle_list_in_mixed};
+
+use crate::abi::layout as L;
 use crate::collection::base::CollectionType;
-use crate::lst::lnk_lst::LnkLst;
+use crate::dictionary::Dictionary;
+use crate::libstdcxx::{LocalVec, Movable, StdVec};
 use crate::lst::mixed::LstMixed;
-use crate::mixed::compare as mixed_compare;
-use crate::spec::get_key as spec_get_key;
-use crate::table::columns::get_parent_group as table_get_parent_group;
-use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
-use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow};
-pub use crate::types::TableRef;
-use crate::table::columns::get_opposite_table as table_get_opposite_table;
-use crate::table::objects::get_name as table_get_name;
-use crate::obj::collections::{
-    get_listbase_ptr as obj_get_listbase_ptr,
-    get_setbase_ptr as obj_get_setbase_ptr,
+use crate::lst::ListBase;
+use crate::obj::{mixed_key, Obj, NULL_KEY};
+use crate::set::SetBase;
+use crate::table::columns::get_opposite_table;
+use crate::table::objects::{create_object, get_name, get_object_with_primary_key, get_primary_key};
+use crate::table::{
+    col_attrs, col_type, Table, ATTR_DICTIONARY, ATTR_LIST, ATTR_SET, COLKEY_NULL, COL_TYPE_MIXED,
 };
-use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
+use crate::table_ref::const_table_ref_bool;
+use crate::types::{data_type, Mixed, ObjLink, TableRef};
 
 const OBJECT_CONVERTER_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/object_converter.cpp\0");
 
+/// Compares two values of live objects.
+fn compare(a: &Mixed, b: &Mixed) -> i32 {
+    // SAFETY: the strings and binaries of the values here are in live objects.
+    unsafe { crate::mixed::compare(a, b) }
+}
+
+/// Makes a new object in a table without a primary key.
+fn new_object(table: &Table) -> Obj {
+    create_object(table, NULL_KEY, &StdVec::EMPTY) // Throws
+}
+
 // ---------------------------------------------------------------------------
-// Value types, as the C++ lays them out
-// ---------------------------------------------------------------------------
-
-const MT_LINK: u32 = 13;
-const MT_TYPED_LINK: u32 = 17;
-const MT_LIST: u32 = 20;
-const MT_DICTIONARY: u32 = 22;
-
-impl Mixed {
-    /// `Mixed(ObjKey)`: null for the null key.
-    fn from_obj_key(key: i64) -> Mixed {
-        if key != -1 {
-            Mixed { m_type: MT_LINK, _pad: 0, w: [key as u64, 0] }
-        } else {
-            Mixed::NULL
-        }
-    }
-
-    /// `Mixed(ObjLink{table, key})`: null unless both halves are set.
-    fn from_obj_link(table: u32, key: i64) -> Mixed {
-        if key == -1 || table == NULL_TABLE_KEY {
-            Mixed::NULL
-        } else {
-            Mixed { m_type: MT_TYPED_LINK, _pad: 0, w: [key as u64, table as u64] }
-        }
-    }
-}
-
-const NULL_TABLE_REF: TableRef = TableRef { table: null_mut(), version: 0 };
-
-use crate::obj::Obj;
-/// The bytes of `Obj` its copy constructor copies (not the trailing padding).
-const OBJ_COPY_BYTES: usize = 0x3d;
-
-unsafe fn copy_obj(dst: *mut Obj, src: *const Obj) {
-    core::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, OBJ_COPY_BYTES);
-}
-
-/// `InterRealmValueConverter::ConversionResult`
-#[repr(C)]
-pub struct ConversionResult {
-    converted_value: Mixed,
-    requires_new_embedded_object: bool,
-    src_embedded_to_check: Obj,
-}
-const _: () = assert!(size_of::<ConversionResult>() == L::ConversionResult_SIZE);
-const _: () = assert!(offset_of!(ConversionResult, converted_value) == L::ConversionResult_converted_value);
-const _: () =
-    assert!(offset_of!(ConversionResult, requires_new_embedded_object) == L::ConversionResult_requires_new_embedded_object);
-const _: () = assert!(offset_of!(ConversionResult, src_embedded_to_check) == L::ConversionResult_src_embedded_to_check);
-
-impl ConversionResult {
-    fn new() -> Self {
-        ConversionResult { converted_value: Mixed::NULL, requires_new_embedded_object: false, src_embedded_to_check: Obj::null() }
-    }
-}
-
-/// `InterRealmValueConverter`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Irvc {
-    dst_link_table: TableRef,
-    src_table: TableRef,
-    dst_table: TableRef,
-    src_col: i64,
-    dst_col: i64,
-    opposite_of_src: TableRef,
-    opposite_of_dst: TableRef,
-    embedded_converter: *mut Eoc,
-    is_embedded_link: bool,
-    primitive_types_only: bool,
-}
-const _: () = assert!(size_of::<Irvc>() == L::IRVC_SIZE);
-const _: () = assert!(offset_of!(Irvc, dst_link_table) == L::IRVC_m_dst_link_table);
-const _: () = assert!(offset_of!(Irvc, src_table) == L::IRVC_m_src_table);
-const _: () = assert!(offset_of!(Irvc, dst_table) == L::IRVC_m_dst_table);
-const _: () = assert!(offset_of!(Irvc, src_col) == L::IRVC_m_src_col);
-const _: () = assert!(offset_of!(Irvc, dst_col) == L::IRVC_m_dst_col);
-const _: () = assert!(offset_of!(Irvc, opposite_of_src) == L::IRVC_m_opposite_of_src);
-const _: () = assert!(offset_of!(Irvc, opposite_of_dst) == L::IRVC_m_opposite_of_dst);
-const _: () = assert!(offset_of!(Irvc, embedded_converter) == L::IRVC_m_embedded_converter);
-const _: () = assert!(offset_of!(Irvc, is_embedded_link) == L::IRVC_m_is_embedded_link);
-const _: () = assert!(offset_of!(Irvc, primitive_types_only) == L::IRVC_m_primitive_types_only);
+// EmbeddedObjectConverter
 
 /// `EmbeddedObjectConverter::EmbeddedToCheck`
 #[repr(C)]
@@ -149,1283 +59,826 @@ struct EmbeddedToCheck {
     embedded_in_dst: Obj,
 }
 // SAFETY: an object does not point into itself.
-unsafe impl crate::libstdcxx::Movable for EmbeddedToCheck {}
+unsafe impl Movable for EmbeddedToCheck {}
 const _: () = assert!(size_of::<EmbeddedToCheck>() == L::EmbeddedToCheck_SIZE);
 const _: () = assert!(offset_of!(EmbeddedToCheck, embedded_in_dst) == L::EmbeddedToCheck_embedded_in_dst);
 
-/// `EmbeddedObjectConverter`: `std::vector<EmbeddedToCheck> embedded_pending`.
+/// `EmbeddedObjectConverter`: the embedded objects that still need a copy. A copy can add more.
 #[repr(C)]
-pub struct Eoc {
-    embedded_pending: StdVec<EmbeddedToCheck>,
+pub struct EmbeddedObjectConverter {
+    pending: Cell<LocalVec<EmbeddedToCheck>>,
 }
-const _: () = assert!(size_of::<Eoc>() == L::EmbeddedObjectConverter_SIZE);
-
-/// An `EmbeddedObjectConverter` that Rust code owns.
-pub(crate) struct EmbeddedObjectConverter(Eoc);
+const _: () = assert!(size_of::<EmbeddedObjectConverter>() == L::EmbeddedObjectConverter_SIZE);
 
 impl EmbeddedObjectConverter {
     pub(crate) const fn new() -> Self {
-        EmbeddedObjectConverter(Eoc { embedded_pending: StdVec::EMPTY })
+        EmbeddedObjectConverter { pending: Cell::new(LocalVec::new()) }
+    }
+
+    /// Runs `f` with the vector. `f` must not use this converter.
+    fn with_pending<R>(&self, f: impl FnOnce(&mut LocalVec<EmbeddedToCheck>) -> R) -> R {
+        let mut pending = self.pending.replace(LocalVec::new());
+        let result = f(&mut pending); // Throws
+        self.pending.set(pending);
+        result
     }
 
     /// `track(src, dst)`: `dst` must become a copy of `src`.
-    pub(crate) fn track(&mut self, src: &Obj, dst: &Obj) {
-        self.0.embedded_pending.push(EmbeddedToCheck { embedded_in_src: src.clone(), embedded_in_dst: dst.clone() });
-        // Throws
+    pub(crate) fn track(&self, src: &Obj, dst: &Obj) {
+        let entry = EmbeddedToCheck { embedded_in_src: src.clone(), embedded_in_dst: dst.clone() };
+        self.with_pending(|pending| pending.push(entry)); // Throws
     }
 
     /// `process_pending()`: copies the objects of the calls of [`track`](Self::track).
-    pub(crate) fn process_pending(&mut self) {
-        // SAFETY: the converter is valid, and so are the objects.
-        unsafe { process_pending(&mut self.0) } // Throws
+    pub(crate) fn process_pending(&self) {
+        let mut converters = ConverterMap(LocalVec::new());
+        while let Some(EmbeddedToCheck { embedded_in_src, embedded_in_dst }) = self.with_pending(LocalVec::pop) {
+            let (src_table, dst_table) = (embedded_in_src.table_ref(), embedded_in_dst.table_ref());
+            let key = embedded_in_dst.table().key(); // Throws
+            // Throws
+            let converter = converters.get_or_insert(key, || {
+                // SAFETY: the tables are those of live objects.
+                unsafe { ObjectConverter::new(src_table, dst_table, Some(self)) }
+            });
+            converter.copy(&embedded_in_src, &embedded_in_dst, None); // Throws
+        }
     }
-}
-impl Drop for EmbeddedObjectConverter {
-    fn drop(&mut self) {
-        self.0.embedded_pending.free();
-    }
-}
-
-/// `InterRealmObjectConverter`
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Iroc {
-    embedded_tracker: *mut Eoc,
-    columns_cache: CVecRaw<Irvc>,
-}
-const _: () = assert!(size_of::<Iroc>() == L::IROC_SIZE);
-const _: () = assert!(offset_of!(Iroc, columns_cache) == L::IROC_m_columns_cache);
-
-/// A `std::vector<T>`'s three pointers as a plain value, for structs that are
-/// moved bitwise (the converter cache entries).
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct CVecRaw<T> {
-    begin: *mut T,
-    end: *mut T,
-    cap: *mut T,
-}
-
-impl<T> CVecRaw<T> {
-    const EMPTY: Self = CVecRaw { begin: null_mut(), end: null_mut(), cap: null_mut() };
 }
 
 /// `std::pair<TableKey, InterRealmObjectConverter>`
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct ConverterPair {
+struct ConverterPair<'a> {
     key: u32,
-    conv: Iroc,
+    converter: ObjectConverter<'a>,
 }
-const _: () = assert!(size_of::<ConverterPair>() == L::ConverterPair_SIZE);
-const _: () = assert!(offset_of!(ConverterPair, conv) == L::ConverterPair_second);
+// SAFETY: a converter has pointers only to its buffer.
+unsafe impl Movable for ConverterPair<'_> {}
+const _: () = assert!(size_of::<ConverterPair<'_>>() == L::ConverterPair_SIZE);
+const _: () = assert!(offset_of!(ConverterPair<'_>, converter) == L::ConverterPair_second);
 
-/// `std::pair<size_t, bool>` from `SetBase::insert_any` / `erase_any`.
-#[repr(C)]
-struct SizeBool {
-    ndx: usize,
-    found: usize,
-}
+/// `util::FlatMap<TableKey, InterRealmObjectConverter>`: a vector in the order of the keys.
+struct ConverterMap<'a>(LocalVec<ConverterPair<'a>>);
 
-const NULL_COL_KEY: i64 = i64::MAX;
-const NULL_TABLE_KEY: u32 = 0x7fff_ffff;
-const NPOS: usize = usize::MAX;
-
-/// `ColKey` attribute bits (attributes start at bit 22).
-const COL_ATTR_LIST: i64 = 1 << (22 + 5);
-const COL_ATTR_DICTIONARY: i64 = 1 << (22 + 6);
-const COL_ATTR_SET: i64 = 1 << (22 + 7);
-/// `col_type_Mixed`, `col_type_Link`, `col_type_TypedLink`: the column types
-/// that need link conversion.
-const LINKISH_COL_TYPES: u64 = (1 << 6) | (1 << 12) | (1 << 16);
-const DATA_TYPE_MIXED: i32 = 6;
-
-/// The deleting destructor's slot.
-const D0_VSLOT: usize = 8;
-
-
-// ---------------------------------------------------------------------------
-// Out-of-line callees
-// ---------------------------------------------------------------------------
-
-#[allow(clashing_extern_declarations, improper_ctypes)]
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, n: usize);
-    #[link_name = "_ZTIN5realm7LstBaseE"]
-    static TI_LSTBASE: u8;
-    #[link_name = "_ZTIN5realm6LnkLstE"]
-    static TI_LNKLST: u8;
-    #[link_name = "_ZTIN5realm3LstINS_5MixedEEE"]
-    static TI_LST_MIXED: u8;
-    #[link_name = "__dynamic_cast"]
-    fn dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-}
-
-#[allow(clashing_extern_declarations, improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(msg: *const u8) -> !;
-    #[link_name = "_ZNK5realm5Table15get_primary_keyENS_6ObjKeyE"]
-    fn table_get_primary_key(t: *const u8, key: i64) -> Mixed;
-    #[link_name = "_ZNK5realm5Table27get_object_with_primary_keyENS_5MixedE"]
-    fn table_get_object_with_primary_key(t: *const u8, pk: Mixed) -> Obj;
-    #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
-    fn table_create_object(t: *mut u8, key: i64, values: *const [u64; 3]) -> Obj;
-    #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
-    fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any(obj: *const Obj, col: i64) -> Mixed;
-}
-
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
-#[inline]
-unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {
-    (p.add(off) as *const T).read()
-}
-
-#[inline]
-unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    let vtable = *(obj as *const *const u8);
-    *(vtable.add(slot) as *const *const u8)
-}
-
-unsafe fn vcall_size(c: *const u8) -> usize {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(c, L::LstBase_size_VSLOT));
-    f(c)
-}
-
-unsafe fn vcall_get_any(c: *const u8, slot: usize, ndx: usize) -> Mixed {
-    let f: unsafe extern "C-unwind" fn(*const u8, usize) -> Mixed = core::mem::transmute(vfn(c, slot));
-    f(c, ndx)
-}
-
-/// `Group::check_attached()`: a detached group throws `StaleAccessor`.
-unsafe fn check_attached(g: *const u8) {
-    if rd::<u8>(g, L::Group_m_attached) == 0 {
-        crate::serializer::throw_stale_accessor();
-    }
-}
-
-/// `TableRef(t)`: the table and its allocator's instance version.
-unsafe fn make_table_ref(t: *mut u8) -> TableRef {
-    TableRef { table: t, version: if t.is_null() { 0 } else { allocator_get_instance_version(t) } }
-}
-
-/// `Obj::operator bool` (the `TableRef` test).
-fn obj_is_set(o: &Obj) -> bool {
-    o.table_ref() != TableRef::NULL
-}
-
-/// `Table::create_object()` with the default `FieldValues{}`, destroyed after.
-unsafe fn create_object(t: *mut u8) -> Obj {
-    let mut values = [0u64; 3];
-    let obj = table_create_object(t, -1, &values);
-    crate::cluster::field_values_d1(&mut *(&raw mut values).cast());
-    obj
-}
-
-/// `Table::get_object(key)`: `m_clusters.get(key)`.
-unsafe fn table_get_object(t: *const u8, key: i64) -> Obj {
-    Table::from_ptr(t).clusters.get(key)
-}
-
-/// A `std::unique_ptr<CollectionBase>` local: virtual deleting destructor.
-struct UniquePtr(*mut u8);
-
-impl Drop for UniquePtr {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(self.0, D0_VSLOT));
-                f(self.0)
+impl<'a> ConverterMap<'a> {
+    fn get_or_insert(&mut self, key: u32, make: impl FnOnce() -> ObjectConverter<'a>) -> &ObjectConverter<'a> {
+        let ndx = match self.0.binary_search_by_key(&key, |pair| pair.key) {
+            Ok(ndx) => ndx,
+            Err(ndx) => {
+                self.0 .0.insert(ndx, ConverterPair { key, converter: make() }); // Throws
+                ndx
             }
-        }
+        };
+        &self.0[ndx].converter
     }
 }
 
-// ---------------------------------------------------------------------------
-// std::vector<size_t>::push_back (first defined by object_converter.cpp.o)
-// ---------------------------------------------------------------------------
-
-#[export_name = "_ZNSt6vectorImSaImEE9push_backERKm"]
-pub unsafe extern "C-unwind" fn vector_size_t_push_back(v: *mut u8, value: *const usize) {
-    (*(v as *mut StdVec<usize>)).push(*value)
+impl Drop for ConverterMap<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the vector owns its elements, and only frees its buffer after this.
+        unsafe { core::ptr::from_mut(&mut self.0[..]).drop_in_place() }
+    }
 }
 
-// ---------------------------------------------------------------------------
-// EmbeddedObjectConverter
-// ---------------------------------------------------------------------------
-
+/// `void EmbeddedObjectConverter::track(const Obj&, const Obj&)`
 #[export_name = "_ZN5realm10converters23EmbeddedObjectConverter5trackERKNS_3ObjES4_"]
-pub unsafe extern "C-unwind" fn track(this: *mut Eoc, e_src: *const Obj, e_dst: *const Obj) {
-    let mut entry = EmbeddedToCheck { embedded_in_src: Obj::null(), embedded_in_dst: Obj::null() };
-    copy_obj(&mut entry.embedded_in_src, e_src);
-    copy_obj(&mut entry.embedded_in_dst, e_dst);
-    (*this).embedded_pending.push(entry);
+pub extern "C-unwind" fn track(this: &EmbeddedObjectConverter, src: &Obj, dst: &Obj) {
+    this.track(src, dst) // Throws
 }
 
-/// The `FlatMap<TableKey, InterRealmObjectConverter>` local: its converters'
-/// column caches, then its own storage, are freed when it goes out of scope.
-struct ConverterMap(StdVec<ConverterPair>);
-
-impl ConverterMap {
-    /// `lower_bound` on the key.
-    unsafe fn lower_bound(&self, key: u32) -> usize {
-        let base = self.0.begin;
-        let mut first = 0usize;
-        let mut len = self.0.len();
-        while len > 0 {
-            let half = len >> 1;
-            if (*base.add(first + half)).key < key {
-                first += half + 1;
-                len -= half + 1;
-            } else {
-                len = half;
-            }
-        }
-        first
-    }
-
-    /// `std::vector::insert(pos, std::move(value))`: shift up in place when
-    /// there is room, otherwise reallocate as `_M_realloc_insert` does.
-    unsafe fn insert_at(&mut self, pos: usize, value: ConverterPair) {
-        let v = &mut self.0;
-        let len = v.len();
-        if v.end != v.cap {
-            if pos != len {
-                core::ptr::copy(v.begin.add(pos), v.begin.add(pos + 1), len - pos);
-            }
-            v.begin.add(pos).write(value);
-            v.end = v.end.add(1);
-            return;
-        }
-        let max = isize::MAX as usize / size_of::<ConverterPair>();
-        if len == max {
-            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-        }
-        let mut new_len = len + len.max(1);
-        if new_len < len || new_len > max {
-            new_len = max;
-        }
-        let p = operator_new(new_len * size_of::<ConverterPair>()) as *mut ConverterPair;
-        p.add(pos).write(value);
-        if pos != 0 {
-            core::ptr::copy_nonoverlapping(v.begin, p, pos);
-        }
-        if len != pos {
-            core::ptr::copy_nonoverlapping(v.begin.add(pos), p.add(pos + 1), len - pos);
-        }
-        if !v.begin.is_null() {
-            operator_delete_sized(v.begin.cast(), v.capacity() * size_of::<ConverterPair>());
-        }
-        v.begin = p;
-        v.end = p.add(len + 1);
-        v.cap = p.add(new_len);
-    }
-}
-
-impl Drop for ConverterMap {
-    fn drop(&mut self) {
-        unsafe {
-            let v = &mut self.0;
-            let mut e = v.begin;
-            while e != v.end {
-                free_columns_cache(&mut (*e).conv.columns_cache);
-                e = e.add(1);
-            }
-            if !v.begin.is_null() {
-                operator_delete_sized(v.begin.cast(), v.capacity() * size_of::<ConverterPair>());
-            }
-        }
-    }
-}
-
-unsafe fn free_columns_cache(c: &mut CVecRaw<Irvc>) {
-    if !c.begin.is_null() {
-        operator_delete_sized(c.begin.cast(), c.cap.offset_from(c.begin) as usize * size_of::<Irvc>());
-    }
-}
-
+/// `void EmbeddedObjectConverter::process_pending()`
 #[export_name = "_ZN5realm10converters23EmbeddedObjectConverter15process_pendingEv"]
-pub unsafe extern "C-unwind" fn process_pending(this: *mut Eoc) {
-    let mut converters = ConverterMap(StdVec::EMPTY);
-    let pending_vec = &mut (*this).embedded_pending;
-    while !pending_vec.is_empty() {
-        let pending: EmbeddedToCheck = pending_vec.end.sub(1).read();
-        pending_vec.end = pending_vec.end.sub(1);
+pub extern "C-unwind" fn process_pending(this: &EmbeddedObjectConverter) {
+    this.process_pending() // Throws
+}
 
-        let dst_table = pending.embedded_in_dst.table_ref();
-        let dst_table_key: u32 = rd(table_ref_arrow((&raw const dst_table).cast()), L::Table_m_key);
-        let mut pos = converters.lower_bound(dst_table_key);
-        if pos == converters.0.len() || (*converters.0.begin.add(pos)).key != dst_table_key {
-            let src_table = pending.embedded_in_src.table_ref();
-            let mut conv = core::mem::MaybeUninit::<Iroc>::uninit();
-            iroc_ctor(conv.as_mut_ptr(), src_table, dst_table, this);
-            let conv = conv.assume_init();
-            // FlatMap::insert: a second lower_bound, then the vector insert.
-            pos = converters.lower_bound(dst_table_key);
-            if pos != converters.0.len() && (*converters.0.begin.add(pos)).key == dst_table_key {
-                let mut c = conv;
-                free_columns_cache(&mut c.columns_cache);
-            } else {
-                converters.insert_at(pos, ConverterPair { key: dst_table_key, conv });
-            }
-        }
-        let converter = &mut (*converters.0.begin.add(pos)).conv;
-        iroc_copy(converter, &pending.embedded_in_src, &pending.embedded_in_dst as *const Obj as *mut Obj, null_mut());
-    }
+/// `std::vector<size_t>::push_back`, which object_converter.cpp.o is the first to define.
+#[export_name = "_ZNSt6vectorImSaImEE9push_backERKm"]
+pub extern "C-unwind" fn vector_size_t_push_back(vector: &mut StdVec<usize>, value: &usize) {
+    vector.push(*value) // Throws
 }
 
 // ---------------------------------------------------------------------------
 // InterRealmValueConverter
-// ---------------------------------------------------------------------------
 
-unsafe fn irvc_ctor(this: *mut Irvc, src_table: TableRef, src_col: i64, dst_table: TableRef, dst_col: i64, ec: *mut Eoc) {
-    let col_type = ((src_col as u64 as u32) >> 16) & 0x3f;
-    let primitive = (LINKISH_COL_TYPES >> col_type) & 1 == 0;
-    this.write(Irvc {
-        dst_link_table: NULL_TABLE_REF,
-        src_table,
-        dst_table,
-        src_col,
-        dst_col,
-        opposite_of_src: NULL_TABLE_REF,
-        opposite_of_dst: NULL_TABLE_REF,
-        embedded_converter: ec,
-        is_embedded_link: false,
-        primitive_types_only: primitive,
-    });
-    if !primitive {
-        let me = &mut *this;
-        me.opposite_of_src = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const src_table).cast())), src_col);
-        me.opposite_of_dst = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const dst_table).cast())), dst_col);
-        if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
-            me.is_embedded_link = rd::<u8>(table_ref_arrow((&raw const me.opposite_of_src).cast()), L::Table_m_table_type) == L::Table_Type_Embedded;
+/// `InterRealmValueConverter::ConversionResult`
+#[repr(C)]
+pub struct ConversionResult {
+    converted_value: Mixed,
+    /// The value is a link to `src_embedded_to_check`, which needs a new object in the destination.
+    requires_new_embedded_object: bool,
+    src_embedded_to_check: Obj,
+}
+const _: () = {
+    type T = ConversionResult;
+    assert!(size_of::<T>() == L::ConversionResult_SIZE);
+    assert!(offset_of!(T, converted_value) == L::ConversionResult_converted_value);
+    assert!(offset_of!(T, requires_new_embedded_object) == L::ConversionResult_requires_new_embedded_object);
+    assert!(offset_of!(T, src_embedded_to_check) == L::ConversionResult_src_embedded_to_check);
+};
+
+/// `InterRealmValueConverter`: copies the values of one column to a column of another table. The
+/// tables are alive, or their groups still have the accessors.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ValueConverter<'a> {
+    dst_link_table: TableRef,
+    src_table: TableRef,
+    dst_table: TableRef,
+    src_col: i64,
+    dst_col: i64,
+    /// The tables that the links in the columns are to. Null if there are none.
+    opposite_of_src: TableRef,
+    opposite_of_dst: TableRef,
+    embedded_converter: Option<&'a EmbeddedObjectConverter>,
+    is_embedded_link: bool,
+    primitive_types_only: bool,
+}
+const _: () = {
+    type T = ValueConverter<'static>;
+    assert!(size_of::<T>() == L::IRVC_SIZE);
+    assert!(offset_of!(T, dst_link_table) == L::IRVC_m_dst_link_table);
+    assert!(offset_of!(T, src_table) == L::IRVC_m_src_table);
+    assert!(offset_of!(T, dst_table) == L::IRVC_m_dst_table);
+    assert!(offset_of!(T, src_col) == L::IRVC_m_src_col);
+    assert!(offset_of!(T, dst_col) == L::IRVC_m_dst_col);
+    assert!(offset_of!(T, opposite_of_src) == L::IRVC_m_opposite_of_src);
+    assert!(offset_of!(T, opposite_of_dst) == L::IRVC_m_opposite_of_dst);
+    assert!(offset_of!(T, embedded_converter) == L::IRVC_m_embedded_converter);
+    assert!(offset_of!(T, is_embedded_link) == L::IRVC_m_is_embedded_link);
+    assert!(offset_of!(T, primitive_types_only) == L::IRVC_m_primitive_types_only);
+};
+
+impl<'a> ValueConverter<'a> {
+    /// # Safety
+    /// The tables must be null, or accessors that their groups have for as long as this is used.
+    unsafe fn new(
+        src_table: TableRef,
+        src_col: i64,
+        dst_table: TableRef,
+        dst_col: i64,
+        embedded_converter: Option<&'a EmbeddedObjectConverter>,
+    ) -> Self {
+        let has_links = matches!(col_type(src_col), COL_TYPE_MIXED | data_type::LINK | data_type::TYPED_LINK);
+        let mut converter = ValueConverter {
+            dst_link_table: TableRef::NULL,
+            src_table,
+            dst_table,
+            src_col,
+            dst_col,
+            opposite_of_src: TableRef::NULL,
+            opposite_of_dst: TableRef::NULL,
+            embedded_converter,
+            is_embedded_link: false,
+            primitive_types_only: !has_links,
+        };
+        if has_links {
+            converter.opposite_of_src = get_opposite_table(converter.src_table(), src_col); // Throws
+            converter.opposite_of_dst = get_opposite_table(converter.dst_table(), dst_col); // Throws
+            converter.is_embedded_link = converter.src_link_table().is_some_and(Table::is_embedded);
         }
+        converter
     }
-}
 
-#[export_name = "_ZN5realm10converters24InterRealmValueConverterC2ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn irvc_c2(
-    this: *mut Irvc,
-    src_table: TableRef,
-    src_col: i64,
-    dst_table: TableRef,
-    dst_col: i64,
-    ec: *mut Eoc,
-) {
-    irvc_ctor(this, src_table, src_col, dst_table, dst_col, ec)
-}
-
-#[export_name = "_ZN5realm10converters24InterRealmValueConverterC1ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn irvc_c1(
-    this: *mut Irvc,
-    src_table: TableRef,
-    src_col: i64,
-    dst_table: TableRef,
-    dst_col: i64,
-    ec: *mut Eoc,
-) {
-    irvc_ctor(this, src_table, src_col, dst_table, dst_col, ec)
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18track_new_embeddedERKNS_3ObjES4_"]
-pub unsafe extern "C-unwind" fn track_new_embedded(this: *const Irvc, src: *const Obj, dst: *const Obj) {
-    track((*this).embedded_converter, src, dst)
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter13is_collectionENS_5MixedE"]
-pub unsafe extern "C-unwind" fn is_collection(_this: *const Irvc, mixed: Mixed) -> bool {
-    mixed.m_type & !2 == MT_LIST
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18to_collection_typeENS_5MixedE"]
-pub unsafe extern "C-unwind" fn to_collection_type(_this: *const Irvc, mixed: Mixed) -> u32 {
-    if mixed.m_type == MT_LIST || mixed.m_type == MT_DICTIONARY {
-        // CollectionType::List / Dictionary are the data types.
-        return mixed.m_type - 1;
+    /// Throws if the table is detached.
+    fn src_table(&self) -> &Table {
+        // SAFETY: the type's invariant.
+        unsafe { Table::from_ref(&self.src_table) } // Throws
     }
-    // REALM_UNREACHABLE()
-    let mut empty = [0usize; 2];
-    crate::terminate::terminate(b"Unreachable code\0".as_ptr(), OBJECT_CONVERTER_CPP.as_ptr(), 645, &mut empty)
-}
 
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter14cmp_src_to_dstENS_5MixedES2_PNS1_16ConversionResultEPb"]
-pub unsafe extern "C-unwind" fn cmp_src_to_dst(
-    this: *const Irvc,
-    src: Mixed,
-    dst: Mixed,
-    converted_src_out: *mut ConversionResult,
-    did_update_out: *mut bool,
-) -> i32 {
-    let me = &*this;
-    let cmp: i32;
-    let mut converted_src = Mixed::NULL;
-    if me.primitive_types_only || !src.is_link() {
-        converted_src = src;
-        cmp = mixed_compare(&src, &dst);
-    } else if const_table_ref_bool((&raw const me.opposite_of_src).cast()) {
-        let src_link_key = src.w[0] as i64;
-        if me.is_embedded_link {
-            let src_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
-            if dst.is_link() {
-                // No need to set the link: there is an embedded object here.
-                let dst_embedded = table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), dst.w[0] as i64);
-                converted_src = Mixed::from_obj_key(dst_embedded.key);
-                track(me.embedded_converter, &src_embedded, &dst_embedded);
-                if !converted_src_out.is_null() {
-                    (*converted_src_out).converted_value = converted_src;
+    /// Throws if the table is detached.
+    fn dst_table(&self) -> &Table {
+        // SAFETY: the type's invariant.
+        unsafe { Table::from_ref(&self.dst_table) } // Throws
+    }
+
+    /// `m_opposite_of_src`, if it is a table that is not detached.
+    fn src_link_table(&self) -> Option<&Table> {
+        // SAFETY: the type's invariant.
+        unsafe { const_table_ref_bool(&self.opposite_of_src).then(|| Table::from_ref(&self.opposite_of_src)) }
+    }
+
+    /// `*m_opposite_of_dst`. Throws if there is no table.
+    fn dst_link_table(&self) -> &Table {
+        // SAFETY: the type's invariant.
+        unsafe { Table::from_ref(&self.opposite_of_dst) } // Throws
+    }
+
+    fn track(&self, src: &Obj, dst: &Obj) {
+        self.embedded_converter.expect("there are links to embedded objects").track(src, dst) // Throws
+    }
+
+    /// Compares `src`, as the destination would have it, with `dst`. An embedded object is equal to
+    /// any other, because it gets a copy of its own.
+    fn cmp(&self, src: Mixed, dst: Mixed, update: Option<&mut bool>) -> i32 {
+        self.convert_and_cmp(src, dst, None, update) // Throws
+    }
+
+    /// Converts `src`, for a place without a value.
+    fn convert(&self, src: Mixed, update: Option<&mut bool>) -> ConversionResult {
+        self.convert_for(src, Mixed::NULL, update).1 // Throws
+    }
+
+    /// Converts `src`, for the place of `dst`. The first result is that of [`cmp`](Self::cmp).
+    fn convert_for(&self, src: Mixed, dst: Mixed, update: Option<&mut bool>) -> (i32, ConversionResult) {
+        let mut result = ConversionResult {
+            converted_value: Mixed::NULL,
+            requires_new_embedded_object: false,
+            src_embedded_to_check: Obj::null(),
+        };
+        let cmp = self.convert_and_cmp(src, dst, Some(&mut result), update); // Throws
+        (cmp, result)
+    }
+
+    /// `cmp_src_to_dst(src, dst, converted_src_out, did_update_out)`
+    fn convert_and_cmp(
+        &self,
+        src: Mixed,
+        dst: Mixed,
+        mut converted: Option<&mut ConversionResult>,
+        did_update: Option<&mut bool>,
+    ) -> i32 {
+        let mut converted_src = Mixed::NULL;
+        let cmp;
+        if self.primitive_types_only || !src.is_link() {
+            converted_src = src;
+            cmp = compare(&src, &dst);
+        } else if let Some(src_link_table) = self.src_link_table() {
+            if self.is_embedded_link {
+                let src_embedded = src_link_table.clusters.get(src.int_val()); // Throws
+                if dst.is_link() {
+                    // No need to set the link: there is an embedded object here.
+                    let dst_embedded = self.dst_link_table().clusters.get(dst.int_val()); // Throws
+                    self.track(&src_embedded, &dst_embedded); // Throws
+                    if let Some(converted) = converted {
+                        converted.converted_value = mixed_key(dst_embedded.key);
+                    }
+                    return 0;
                 }
-                return 0;
-            }
-            cmp = mixed_compare(&src, &dst);
-            if !converted_src_out.is_null() {
-                (*converted_src_out).requires_new_embedded_object = true;
-                copy_obj(&mut (*converted_src_out).src_embedded_to_check, &src_embedded);
+                cmp = compare(&src, &dst);
+                if let Some(converted) = converted.as_deref_mut() {
+                    converted.requires_new_embedded_object = true;
+                    converted.src_embedded_to_check = src_embedded;
+                }
+            } else {
+                converted_src = mixed_key(self.convert_link(src_link_table, src.int_val())); // Throws
+                let dst = if dst.is_type(data_type::TYPED_LINK) { mixed_key(dst.int_val()) } else { dst };
+                cmp = compare(&converted_src, &dst);
             }
         } else {
-            let dst_key = if me.opposite_of_dst == me.opposite_of_src {
-                // The same Realm: the ObjKey carries over.
-                table_get_object(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_key).key
-            } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const me.opposite_of_src).cast()))) != NULL_COL_KEY {
-                let src_link_pk = table_get_primary_key(table_ref_arrow((&raw const me.opposite_of_src).cast()), src_link_key);
-                table_get_object_with_primary_key(table_ref_arrow((&raw const me.opposite_of_dst).cast()), src_link_pk).key
-            } else {
-                create_object(table_ref_arrow((&raw const me.opposite_of_dst).cast())).key
-            };
-            converted_src = Mixed::from_obj_key(dst_key);
-            if dst.m_type == MT_TYPED_LINK {
-                let dst_key = Mixed::from_obj_key(dst.w[0] as i64);
-                cmp = mixed_compare(&converted_src, &dst_key);
-            } else {
-                cmp = mixed_compare(&converted_src, &dst);
-            }
-        }
-    } else {
-        let src_key = src.w[0] as i64;
-        let src_table_key = src.w[1] as u32;
-        if src_key < -1 {
             // An unresolved link is not transferred.
-            cmp = mixed_compare(&converted_src, &dst);
-        } else {
-            let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw const me.src_table).cast())));
-            check_attached(g);
-            let ndx = group_key2ndx_checked(g, src_table_key);
-            let src_link_table = make_table_ref(group_do_get_table(g, ndx));
-            let dst_group = table_get_parent_group(Table::from_ptr(const_table_ref_arrow((&raw const me.dst_table).cast())));
-            let name = table_get_name(Table::from_ptr(table_ref_arrow((&raw const src_link_table).cast())));
-            check_attached(dst_group);
-            let dst_link_table = make_table_ref(group_do_get_table_by_name(dst_group, name));
-            if table_get_primary_key_column(Table::from_ptr(table_ref_arrow((&raw const src_link_table).cast()))) != NULL_COL_KEY {
-                let src_pk = table_get_primary_key(table_ref_arrow((&raw const src_link_table).cast()), src_key);
-                let dst_link = table_get_object_with_primary_key(table_ref_arrow((&raw const dst_link_table).cast()), src_pk);
-                if obj_is_set(&dst_link) {
-                    let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                    converted_src = Mixed::from_obj_link(tk, dst_link.key);
-                }
-            } else if src_link_table == dst_link_table {
-                let dst_link = table_get_object(table_ref_arrow((&raw const dst_link_table).cast()), src_key);
-                let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                converted_src = Mixed::from_obj_link(tk, dst_link.key);
-            } else {
-                let dst_link = create_object(table_ref_arrow((&raw const dst_link_table).cast()));
-                let tk: u32 = rd(table_ref_arrow((&raw const dst_link_table).cast()), L::Table_m_key);
-                converted_src = Mixed::from_obj_link(tk, dst_link.key);
+            if src.int_val() >= NULL_KEY {
+                converted_src = self.convert_typed_link(src.link()).into(); // Throws
             }
-            cmp = mixed_compare(&converted_src, &dst);
+            cmp = compare(&converted_src, &dst);
+        }
+        if let Some(converted) = converted {
+            converted.converted_value = converted_src;
+        }
+        if let Some(did_update) = did_update.filter(|_| cmp != 0) {
+            *did_update = true;
+        }
+        cmp
+    }
+
+    /// The object of the destination for the object `key` of the source.
+    fn convert_link(&self, src_link_table: &Table, key: i64) -> i64 {
+        let dst_link_table = self.dst_link_table(); // Throws
+        // Throws
+        if self.opposite_of_dst == self.opposite_of_src {
+            // The same Realm: the key is the same, if there is such an object.
+            dst_link_table.clusters.get(key).key
+        } else if src_link_table.primary_key_col() != COLKEY_NULL {
+            get_object_with_primary_key(dst_link_table, get_primary_key(src_link_table, key)).key
+        } else {
+            new_object(dst_link_table).key
         }
     }
-    if !converted_src_out.is_null() {
-        (*converted_src_out).converted_value = converted_src;
-    }
-    if !did_update_out.is_null() && cmp != 0 {
-        *did_update_out = true;
-    }
-    cmp
-}
 
-/// `copy_list(src, dst, update_out)`: make `dst` equal `src`, rewriting only
-/// the middle section between the common prefix and suffix.
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter9copy_listERKNS_7LstBaseERS2_Pb"]
-pub unsafe extern "C-unwind" fn copy_list(this: *const Irvc, src: *const u8, dst: *mut u8, update_out: *mut bool) {
-    let mut updated = false;
-    let len_src = vcall_size(src);
-    let len_dst_orig = vcall_size(dst);
-    let mut len_min = len_src.min(len_dst_orig);
-
-    let mut ndx = 0usize;
-    let mut suffix_len = 0usize;
-
-    while ndx < len_min && {
-        // Arguments are evaluated right to left.
-        let d = vcall_get_any(dst, L::LstBase_get_any_VSLOT, ndx);
-        let s = vcall_get_any(src, L::LstBase_get_any_VSLOT, ndx);
-        cmp_src_to_dst(this, s, d, null_mut(), update_out) == 0
-    } {
-        ndx += 1;
+    /// As [`convert_link`](Self::convert_link), for a link of a `Mixed`.
+    fn convert_typed_link(&self, link: ObjLink) -> ObjLink {
+        // Throws
+        let src_group = self.src_table().parent_group().expect("the table has a group");
+        let src_link_ref = src_group.table_ref(link.table);
+        let dst_group = self.dst_table().parent_group().expect("the table has a group");
+        // SAFETY: the groups have the tables.
+        let src_link_table = unsafe { Table::from_ref(&src_link_ref) };
+        let dst_link_ref = dst_group.table_ref_by_name(get_name(src_link_table));
+        // SAFETY: as above. The group may have no such table: that throws.
+        let dst_link_table = || unsafe { Table::from_ref(&dst_link_ref) };
+        let dst_link = if src_link_table.primary_key_col() != COLKEY_NULL {
+            let primary_key = get_primary_key(src_link_table, link.key);
+            let dst_link = get_object_with_primary_key(dst_link_table(), primary_key);
+            if !dst_link.truthy() {
+                return ObjLink::NULL;
+            }
+            dst_link
+        } else if src_link_ref == dst_link_ref {
+            dst_link_table().clusters.get(link.key)
+        } else {
+            new_object(dst_link_table())
+        };
+        ObjLink::new(dst_link.key, dst_link_table().key())
     }
 
-    if ndx == len_src && len_src == len_dst_orig {
-        // All equal: early out.
-        if !update_out.is_null() {
-            *update_out = false;
+    /// `copy_list(src, dst, update_out)`: makes `dst` equal `src`, rewriting only
+    /// the middle section between the common prefix and suffix.
+    fn copy_list(&self, src: &ListBase, dst: &ListBase, mut update_out: Option<&mut bool>) {
+        let (src_values, dst_values) = (src.collection(), dst.collection());
+        let len_src = src_values.len(); // Throws
+        let len_dst_orig = dst_values.len(); // Throws
+        let len_min = len_src.min(len_dst_orig);
+        let mut is_equal = |src_ndx: usize, dst_ndx: usize| {
+            let dst_value = dst_values.get_any(dst_ndx); // Throws
+            let src_value = src_values.get_any(src_ndx); // Throws
+            self.cmp(src_value, dst_value, update_out.as_deref_mut()) == 0 // Throws
+        };
+
+        let mut ndx = 0;
+        while ndx < len_min && is_equal(ndx, ndx) {
+            ndx += 1;
         }
-        return;
-    }
+        if ndx == len_src && len_src == len_dst_orig {
+            // All equal: early out.
+            if let Some(update_out) = update_out {
+                *update_out = false;
+            }
+            return;
+        }
+        let mut suffix_len = 0;
+        while suffix_len < len_min - ndx && is_equal(len_src - 1 - suffix_len, len_dst_orig - 1 - suffix_len) {
+            suffix_len += 1;
+        }
 
-    let suffix_len_max = len_min - ndx;
+        let mut updated = false;
+        let dst_as_link_list = dst_values.as_link_list();
+        let link_list = || dst_as_link_list.expect("only a list of links has embedded objects");
+        let is_link_to_deleted_object = |value: &Mixed| dst_as_link_list.is_some() && value.is_null();
 
-    while suffix_len < suffix_len_max && {
-        let d = vcall_get_any(dst, L::LstBase_get_any_VSLOT, len_dst_orig - 1 - suffix_len);
-        let s = vcall_get_any(src, L::LstBase_get_any_VSLOT, len_src - 1 - suffix_len);
-        cmp_src_to_dst(this, s, d, null_mut(), update_out) == 0
-    } {
-        suffix_len += 1;
-    }
-
-    len_min -= ndx + suffix_len;
-
-    let dst_as_link_list = dynamic_cast(dst, &TI_LSTBASE, &TI_LNKLST, 0);
-    let is_link_to_deleted_object = |v: &Mixed| !dst_as_link_list.is_null() && v.m_type == 0;
-
-    let mut dst_to_erase = LocalVec::<usize>::new();
-    for _ in 0..len_min {
-        let mut converted_src = ConversionResult::new();
-        let src_value = vcall_get_any(src, L::LstBase_get_any_VSLOT, ndx);
-        let dst_value = vcall_get_any(dst, L::LstBase_get_any_VSLOT, ndx);
-        if cmp_src_to_dst(this, src_value, dst_value, &mut converted_src, update_out) != 0 {
-            if converted_src.requires_new_embedded_object {
-                let embedded = LnkLst::from_ptr(dst_as_link_list).create_and_set(ndx);
-                track_new_embedded(this, &converted_src.src_embedded_to_check, &embedded);
-            } else if is_link_to_deleted_object(&converted_src.converted_value) {
+        let mut dst_to_erase = LocalVec::<usize>::new();
+        for ndx in ndx..len_min - suffix_len {
+            let src_value = src_values.get_any(ndx); // Throws
+            let dst_value = dst_values.get_any(ndx); // Throws
+            let (cmp, converted) = self.convert_for(src_value, dst_value, update_out.as_deref_mut()); // Throws
+            if cmp == 0 {
+                continue;
+            }
+            // Throws
+            if converted.requires_new_embedded_object {
+                self.track(&converted.src_embedded_to_check, &link_list().create_and_set(ndx));
+            } else if is_link_to_deleted_object(&converted.converted_value) {
                 // Lists cannot hold a null link: erase it afterwards.
-                dst_to_erase.0.push(ndx);
+                dst_to_erase.push(ndx);
             } else {
-                let f: unsafe extern "C-unwind" fn(*mut u8, usize, Mixed) =
-                    core::mem::transmute(vfn(dst, L::LstBase_set_any_VSLOT));
-                f(dst, ndx, converted_src.converted_value);
+                // SAFETY: the data of the value is in the source.
+                unsafe { dst.set_any(ndx, converted.converted_value) };
             }
             updated = true;
         }
-        ndx += 1;
-    }
 
-    // New elements are inserted in dst.
-    while ndx < len_src - suffix_len {
-        let mut converted_src = ConversionResult::new();
-        let src_value = vcall_get_any(src, L::LstBase_get_any_VSLOT, ndx);
-        cmp_src_to_dst(this, src_value, Mixed::NULL, &mut converted_src, update_out);
-        let dst_ndx_to_insert = vcall_size(dst) - suffix_len;
-        if converted_src.requires_new_embedded_object {
-            let embedded = LnkLst::from_ptr(dst_as_link_list).create_and_insert(dst_ndx_to_insert);
-            track_new_embedded(this, &converted_src.src_embedded_to_check, &embedded);
-        } else if is_link_to_deleted_object(&converted_src.converted_value) {
-            // A link to an object that no longer exists is not inserted.
-        } else {
-            let f: unsafe extern "C-unwind" fn(*mut u8, usize, Mixed) =
-                core::mem::transmute(vfn(dst, L::LstBase_insert_any_VSLOT));
-            f(dst, dst_ndx_to_insert, converted_src.converted_value);
-        }
-        ndx += 1;
-        updated = true;
-    }
-    // Excess elements are removed from dst.
-    if vcall_size(dst) > len_src {
-        let f: unsafe extern "C-unwind" fn(*mut u8, usize, usize) =
-            core::mem::transmute(vfn(dst, L::LstBase_remove_range_VSLOT));
-        let to = vcall_size(dst) - suffix_len;
-        f(dst, len_src - suffix_len, to);
-        updated = true;
-    }
-
-    while !dst_to_erase.0.is_empty() {
-        let ndx_to_remove = *dst_to_erase.0.end.sub(1);
-        LnkLst::from_ptr(dst_as_link_list).remove(ndx_to_remove);
-        dst_to_erase.0.end = dst_to_erase.0.end.sub(1);
-    }
-    if updated && !update_out.is_null() {
-        *update_out = updated;
-    }
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter8copy_setERKNS_7SetBaseERS2_Pb"]
-pub unsafe extern "C-unwind" fn copy_set(this: *const Irvc, src: *const u8, dst: *mut u8, update_out: *mut bool) {
-    let mut sorted_src = LocalVec::<usize>::new();
-    let mut sorted_dst = LocalVec::<usize>::new();
-    let mut to_insert = LocalVec::<usize>::new();
-    let mut to_delete = LocalVec::<usize>::new();
-    let sort: unsafe extern "C-unwind" fn(*const u8, *mut StdVec<usize>, bool) =
-        core::mem::transmute(vfn(src, L::SetBase_sort_VSLOT));
-    sort(src, &mut sorted_src.0, true);
-    let sort: unsafe extern "C-unwind" fn(*const u8, *mut StdVec<usize>, bool) =
-        core::mem::transmute(vfn(dst, L::SetBase_sort_VSLOT));
-    sort(dst, &mut sorted_dst.0, true);
-
-    let mut dst_ndx = 0usize;
-    let mut src_ndx = 0usize;
-    while src_ndx < sorted_src.0.len() {
-        if dst_ndx == sorted_dst.0.len() {
-            // Past the end of dst: every remaining src item is added.
-            while src_ndx < sorted_src.0.len() {
-                to_insert.0.push(sorted_src[src_ndx]);
-                src_ndx += 1;
+        // New elements are inserted in dst.
+        for ndx in len_min - suffix_len..len_src - suffix_len {
+            let converted = self.convert(src_values.get_any(ndx), update_out.as_deref_mut()); // Throws
+            let dst_ndx = dst_values.len() - suffix_len; // Throws
+            // Throws
+            if converted.requires_new_embedded_object {
+                self.track(&converted.src_embedded_to_check, &link_list().create_and_insert(dst_ndx));
+            } else if !is_link_to_deleted_object(&converted.converted_value) {
+                // SAFETY: the data of the value is in the source.
+                unsafe { dst.insert_any(dst_ndx, converted.converted_value) };
             }
-            break;
+            updated = true;
         }
-        let ndx_in_src = sorted_src[src_ndx];
-        let src_val = vcall_get_any(src, L::SetBase_get_any_VSLOT, ndx_in_src);
-        while dst_ndx < sorted_dst.0.len() {
-            let ndx_in_dst = sorted_dst[dst_ndx];
-            let d = vcall_get_any(dst, L::SetBase_get_any_VSLOT, ndx_in_dst);
-            let cmp = cmp_src_to_dst(this, src_val, d, null_mut(), update_out);
-            if cmp == 0 {
-                dst_ndx += 1;
+        // Excess elements are removed from dst.
+        if dst_values.len() > len_src {
+            dst.remove_range(len_src - suffix_len, dst_values.len() - suffix_len); // Throws
+            updated = true;
+        }
+        while let Some(ndx) = dst_to_erase.pop() {
+            link_list().remove(ndx); // Throws
+        }
+        if let Some(update_out) = update_out.filter(|_| updated) {
+            *update_out = true;
+        }
+    }
+
+    /// `copy_set(src, dst, update_out)`
+    fn copy_set(&self, src: &SetBase, dst: &SetBase, mut update_out: Option<&mut bool>) {
+        let (src_values, dst_values) = (&src.collection, &dst.collection);
+        let mut sorted_src = LocalVec::<usize>::new();
+        let mut sorted_dst = LocalVec::<usize>::new();
+        let mut changes = Changes::new();
+        src_values.sort(&mut sorted_src, true); // Throws
+        dst_values.sort(&mut sorted_dst, true); // Throws
+
+        let mut dst_ndx = 0;
+        let mut src_ndx = 0;
+        while src_ndx < sorted_src.len() {
+            if dst_ndx == sorted_dst.len() {
+                // Past the end of dst: every remaining src item is added.
+                sorted_src[src_ndx..].iter().for_each(|&ndx| changes.to_insert.push(ndx)); // Throws
+                break;
+            }
+            let ndx_in_src = sorted_src[src_ndx];
+            let src_value = src_values.get_any(ndx_in_src); // Throws
+            while dst_ndx < sorted_dst.len() {
+                let ndx_in_dst = sorted_dst[dst_ndx];
+                let dst_value = dst_values.get_any(ndx_in_dst); // Throws
+                let cmp = self.cmp(src_value, dst_value, update_out.as_deref_mut()); // Throws
+                if cmp > 0 {
+                    changes.to_delete.push(ndx_in_dst); // Throws
+                    dst_ndx += 1;
+                    continue;
+                }
+                if cmp == 0 {
+                    dst_ndx += 1;
+                } else {
+                    changes.to_insert.push(ndx_in_src); // Throws
+                }
                 src_ndx += 1;
                 break;
-            } else if cmp < 0 {
-                to_insert.0.push(ndx_in_src);
+            }
+        }
+        sorted_dst[dst_ndx..].iter().for_each(|&ndx| changes.to_delete.push(ndx)); // Throws
+
+        // std::sort: the result is the same for any sort of distinct indices.
+        changes.to_delete.sort_unstable();
+        for &ndx in changes.to_delete.iter().rev() {
+            // SAFETY: C++ erases by a value that is in the set, too.
+            unsafe { dst.erase_any(dst_values.get_any(ndx)) }; // Throws
+        }
+        for &ndx in changes.to_insert.iter() {
+            let converted = self.convert(src_values.get_any(ndx), update_out.as_deref_mut()); // Throws
+            // SAFETY: the data of the value is in the source.
+            unsafe { dst.insert_any(converted.converted_value) }; // Throws
+        }
+        changes.report(update_out);
+    }
+
+    /// `copy_dictionary(src, dst, update_out)`
+    fn copy_dictionary(&self, src: &Dictionary, dst: &Dictionary, mut update_out: Option<&mut bool>) {
+        let mut changes = Changes::new();
+        let mut dst_ndx = 0;
+        let mut src_ndx = 0;
+        while src_ndx < src.len() {
+            if dst_ndx == dst.len() {
+                // Past the end of dst: every remaining src item is added.
+                while src_ndx < src.len() {
+                    changes.to_insert.push(src_ndx); // Throws
+                    src_ndx += 1;
+                }
+                break;
+            }
+            let (src_key, src_value) = src.get_pair(src_ndx); // Throws
+            while dst_ndx < dst.len() {
+                let (dst_key, dst_value) = dst.get_pair(dst_ndx); // Throws
+                let cmp = compare(&src_key, &dst_key);
+                if cmp > 0 {
+                    changes.to_delete.push(dst_ndx); // Throws
+                    dst_ndx += 1;
+                    continue;
+                }
+                // For the same key: do the values differ?
+                if cmp < 0 || self.cmp(src_value, dst_value, update_out.as_deref_mut()) != 0 {
+                    changes.to_insert.push(src_ndx); // Throws
+                }
+                if cmp == 0 {
+                    dst_ndx += 1;
+                }
                 src_ndx += 1;
                 break;
-            } else {
-                to_delete.0.push(ndx_in_dst);
-                dst_ndx += 1;
             }
         }
-    }
-    while dst_ndx < sorted_dst.0.len() {
-        to_delete.0.push(sorted_dst[dst_ndx]);
-        dst_ndx += 1;
-    }
-
-    // std::sort: the result is the same for any sort of distinct indices.
-    to_delete.0.as_mut_slice().sort_unstable();
-    let n = to_delete.0.len();
-    for i in (0..n).rev() {
-        let ndx = to_delete[i];
-        let erase: unsafe extern "C-unwind" fn(*mut u8, Mixed) -> SizeBool =
-            core::mem::transmute(vfn(dst, L::SetBase_erase_any_VSLOT));
-        let v = vcall_get_any(dst, L::SetBase_get_any_VSLOT, ndx);
-        erase(dst, v);
-    }
-    let n = to_insert.0.len();
-    for i in 0..n {
-        let ndx = to_insert[i];
-        let mut converted_src = ConversionResult::new();
-        let v = vcall_get_any(src, L::SetBase_get_any_VSLOT, ndx);
-        cmp_src_to_dst(this, v, Mixed::NULL, &mut converted_src, update_out);
-        let insert: unsafe extern "C-unwind" fn(*mut u8, Mixed) -> SizeBool =
-            core::mem::transmute(vfn(dst, L::SetBase_insert_any_VSLOT));
-        insert(dst, converted_src.converted_value);
-    }
-
-    if !update_out.is_null() && (!to_delete.0.is_empty() || !to_insert.0.is_empty()) {
-        *update_out = true;
-    }
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter15copy_dictionaryERKNS_10DictionaryERS2_Pb"]
-pub unsafe extern "C-unwind" fn copy_dictionary(this: *const Irvc, src: &Dictionary, dst: &Dictionary, update_out: *mut bool) {
-    let mut to_insert = LocalVec::<usize>::new();
-    let mut to_delete = LocalVec::<usize>::new();
-
-    let mut dst_ndx = 0usize;
-    let mut src_ndx = 0usize;
-    while src_ndx < src.len() {
-        if dst_ndx == dst.len() {
-            // Past the end of dst: every remaining src item is added.
-            while src_ndx < src.len() {
-                to_insert.0.push(src_ndx);
-                src_ndx += 1;
-            }
-            break;
-        }
-
-        let src_val = src.get_pair(src_ndx);
+        // The dst items left over are not in src.
         while dst_ndx < dst.len() {
-            let dst_val = dst.get_pair(dst_ndx);
-            let cmp = mixed_compare(&src_val.0, &dst_val.0);
-            if cmp == 0 {
-                // Same key: do the values differ?
-                if cmp_src_to_dst(this, src_val.1, dst_val.1, null_mut(), update_out) != 0 {
-                    to_insert.0.push(src_ndx);
+            changes.to_delete.push(dst_ndx); // Throws
+            dst_ndx += 1;
+        }
+
+        for &ndx in changes.to_delete.iter().rev() {
+            dst.erase_at(ndx); // Throws
+        }
+        for &ndx in changes.to_insert.iter() {
+            let (key, value) = src.get_pair(ndx); // Throws
+            let converted = self.convert(value, update_out.as_deref_mut()); // Throws
+            // SAFETY: the data of the key and the value is in the source.
+            unsafe {
+                if converted.requires_new_embedded_object {
+                    self.track(&converted.src_embedded_to_check, &dst.create_and_insert(key)); // Throws
+                } else {
+                    dst.insert(key, converted.converted_value); // Throws
                 }
-                dst_ndx += 1;
-                src_ndx += 1;
-                break;
-            } else if cmp < 0 {
-                to_insert.0.push(src_ndx);
-                src_ndx += 1;
-                break;
+            }
+        }
+        changes.report(update_out);
+    }
+
+    /// `copy_value(src_obj, dst_obj, update_out)`: copies the value of the column.
+    fn copy_value(&self, src_obj: &Obj, dst_obj: &Obj, update_out: Option<&mut bool>) {
+        let (src_col, dst_col) = (self.src_col, self.dst_col);
+        let copy_mixed_list = || {
+            LstMixed::with_owner(src_obj, src_col, |src| {
+                LstMixed::with_owner(dst_obj, dst_col, |dst| handle_list_in_mixed(self, src, dst))
+            }) // Throws
+        };
+        let attrs = col_attrs(src_col);
+        if attrs & ATTR_LIST != 0 {
+            let src = src_obj.list(src_col); // Throws
+            let dst = dst_obj.list(dst_col); // Throws
+            // Throws
+            if src.data_type() == COL_TYPE_MIXED {
+                copy_mixed_list();
             } else {
-                to_delete.0.push(dst_ndx);
-                dst_ndx += 1;
+                self.copy_list(&src, &dst, update_out);
+            }
+        } else if attrs & ATTR_DICTIONARY != 0 {
+            let copy = |src: &Dictionary, dst: &Dictionary| {
+                if src.value_type() == COL_TYPE_MIXED {
+                    handle_dictionary_in_mixed(self, src, dst);
+                } else {
+                    self.copy_dictionary(src, dst, update_out);
+                }
+            };
+            // SAFETY: the objects are constructed, and have these columns.
+            unsafe {
+                Dictionary::with_updated_owner(src_obj, src_col, |src| {
+                    Dictionary::with_updated_owner(dst_obj, dst_col, |dst| copy(src, dst))
+                }) // Throws
+            }
+        } else if attrs & ATTR_SET != 0 {
+            let src = src_obj.set(src_col); // Throws
+            let dst = dst_obj.set(dst_col); // Throws
+            self.copy_set(&src, &dst, update_out); // Throws
+        } else {
+            let src_value = src_obj.value(src_col); // Throws
+            // Throws
+            match nested_type(&src_value) {
+                Some(CollectionType::List) => {
+                    dst_obj.set_collection(dst_col, CollectionType::List);
+                    copy_mixed_list();
+                }
+                Some(collection_type) => {
+                    dst_obj.set_collection(dst_col, collection_type);
+                    Dictionary::with_owner(src_obj, src_col, |src| {
+                        Dictionary::with_owner(dst_obj, dst_col, |dst| handle_dictionary_in_mixed(self, src, dst))
+                    });
+                }
+                None => {
+                    let (cmp, converted) = self.convert_for(src_value, dst_obj.value(dst_col), update_out);
+                    if cmp == 0 {
+                        return;
+                    }
+                    if converted.requires_new_embedded_object {
+                        let new_embedded = dst_obj.create_and_set_linked(dst_col, false);
+                        self.track(&converted.src_embedded_to_check, &new_embedded);
+                    } else {
+                        dst_obj.set_value(dst_col, converted.converted_value, false);
+                    }
+                }
             }
         }
     }
-    // The dst items left over are not in src.
-    while dst_ndx < dst.len() {
-        to_delete.0.push(dst_ndx);
-        dst_ndx += 1;
-    }
+}
 
-    let n = to_delete.0.len();
-    for i in (0..n).rev() {
-        dst.erase_at(to_delete[i]);
-    }
-    let n = to_insert.0.len();
-    for i in 0..n {
-        let pair = src.get_pair(to_insert[i]);
-        let mut converted_val = ConversionResult::new();
-        cmp_src_to_dst(this, pair.1, Mixed::NULL, &mut converted_val, update_out);
-        if converted_val.requires_new_embedded_object {
-            let new_embedded = dst.create_and_insert(pair.0);
-            track_new_embedded(this, &converted_val.src_embedded_to_check, &new_embedded);
-        } else {
-            dst.insert(pair.0, converted_val.converted_value);
-        }
-    }
-    if !update_out.is_null() && (!to_delete.0.is_empty() || !to_insert.0.is_empty()) {
-        *update_out = true;
+/// The type of a value that is a nested collection.
+fn nested_type(value: &Mixed) -> Option<CollectionType> {
+    match value.data_type() {
+        data_type::LIST => Some(CollectionType::List),
+        data_type::DICTIONARY => Some(CollectionType::Dictionary),
+        _ => None,
     }
 }
 
+/// The elements to add to a collection, as indices in the source, and those to delete, as indices in
+/// the destination.
+struct Changes {
+    to_delete: LocalVec<usize>,
+    to_insert: LocalVec<usize>,
+}
+
+impl Changes {
+    fn new() -> Self {
+        Changes { to_delete: LocalVec::new(), to_insert: LocalVec::new() }
+    }
+
+    fn report(&self, update_out: Option<&mut bool>) {
+        if let Some(update_out) = update_out.filter(|_| !self.to_delete.is_empty() || !self.to_insert.is_empty()) {
+            *update_out = true;
+        }
+    }
+}
+
+/// `InterRealmValueConverter(ConstTableRef, ColKey, ConstTableRef, ColKey, EmbeddedObjectConverter*)`,
+/// as a base.
+///
+/// # Safety
+/// `this` must be writable. The tables must be null, or accessors that their groups have for as long
+/// as the converter is used.
+#[export_name = "_ZN5realm10converters24InterRealmValueConverterC2ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
+pub unsafe extern "C-unwind" fn value_converter_c2<'a>(
+    this: *mut ValueConverter<'a>,
+    src_table: TableRef,
+    src_col: i64,
+    dst_table: TableRef,
+    dst_col: i64,
+    embedded_converter: Option<&'a EmbeddedObjectConverter>,
+) {
+    // SAFETY: same contract.
+    unsafe { this.write(ValueConverter::new(src_table, src_col, dst_table, dst_col, embedded_converter)) } // Throws
+}
+
+/// The complete object constructor, which is the same.
+///
+/// # Safety
+/// As for [`value_converter_c2`].
+#[export_name = "_ZN5realm10converters24InterRealmValueConverterC1ENS_13ConstTableRefENS_6ColKeyES2_S3_PNS0_23EmbeddedObjectConverterE"]
+pub unsafe extern "C-unwind" fn value_converter_c1<'a>(
+    this: *mut ValueConverter<'a>,
+    src_table: TableRef,
+    src_col: i64,
+    dst_table: TableRef,
+    dst_col: i64,
+    embedded_converter: Option<&'a EmbeddedObjectConverter>,
+) {
+    // SAFETY: same contract.
+    unsafe { value_converter_c2(this, src_table, src_col, dst_table, dst_col, embedded_converter) } // Throws
+}
+
+/// `void track_new_embedded(const Obj&, const Obj&) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18track_new_embeddedERKNS_3ObjES4_"]
+pub extern "C-unwind" fn track_new_embedded(this: &ValueConverter<'_>, src: &Obj, dst: &Obj) {
+    this.track(src, dst) // Throws
+}
+
+/// `bool is_collection(Mixed) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter13is_collectionENS_5MixedE"]
+pub extern "C-unwind" fn is_collection(_this: &ValueConverter<'_>, value: Mixed) -> bool {
+    nested_type(&value).is_some()
+}
+
+/// `CollectionType to_collection_type(Mixed) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18to_collection_typeENS_5MixedE"]
+pub extern "C-unwind" fn to_collection_type(_this: &ValueConverter<'_>, value: Mixed) -> CollectionType {
+    nested_type(&value).unwrap_or_else(|| {
+        // REALM_UNREACHABLE()
+        let (message, mut no_values) = (c"Unreachable code", [0; 2]);
+        // SAFETY: both strings end with a zero, and the list of values is empty.
+        unsafe {
+            crate::terminate::terminate(message.as_ptr().cast(), OBJECT_CONVERTER_CPP.as_ptr(), 645, &mut no_values)
+        }
+    })
+}
+
+/// `int cmp_src_to_dst(Mixed src, Mixed dst, ConversionResult*, bool* did_update_out) const`
+///
+/// # Safety
+/// The data of strings and binaries in the values must be readable.
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter14cmp_src_to_dstENS_5MixedES2_PNS1_16ConversionResultEPb"]
+pub unsafe extern "C-unwind" fn cmp_src_to_dst(
+    this: &ValueConverter<'_>,
+    src: Mixed,
+    dst: Mixed,
+    converted_src_out: Option<&mut ConversionResult>,
+    did_update_out: Option<&mut bool>,
+) -> i32 {
+    this.convert_and_cmp(src, dst, converted_src_out, did_update_out) // Throws
+}
+
+/// `void copy_list(const LstBase&, LstBase&, bool* update_out) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter9copy_listERKNS_7LstBaseERS2_Pb"]
+pub(crate) extern "C-unwind" fn copy_list(
+    this: &ValueConverter<'_>,
+    src: &ListBase,
+    dst: &ListBase,
+    update_out: Option<&mut bool>,
+) {
+    this.copy_list(src, dst, update_out) // Throws
+}
+
+/// `void copy_set(const SetBase&, SetBase&, bool* update_out) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter8copy_setERKNS_7SetBaseERS2_Pb"]
+pub(crate) extern "C-unwind" fn copy_set(
+    this: &ValueConverter<'_>,
+    src: &SetBase,
+    dst: &SetBase,
+    update_out: Option<&mut bool>,
+) {
+    this.copy_set(src, dst, update_out) // Throws
+}
+
+/// `void copy_dictionary(const Dictionary&, Dictionary&, bool* update_out) const`
+#[export_name = "_ZNK5realm10converters24InterRealmValueConverter15copy_dictionaryERKNS_10DictionaryERS2_Pb"]
+pub extern "C-unwind" fn copy_dictionary(
+    this: &ValueConverter<'_>,
+    src: &Dictionary,
+    dst: &Dictionary,
+    update_out: Option<&mut bool>,
+) {
+    this.copy_dictionary(src, dst, update_out) // Throws
+}
+
+/// `void copy_value(const Obj&, Obj&, bool* update_out)`
 #[export_name = "_ZN5realm10converters24InterRealmValueConverter10copy_valueERKNS_3ObjERS2_Pb"]
-pub unsafe extern "C-unwind" fn copy_value(this: *mut Irvc, src_obj: *const Obj, dst_obj: *mut Obj, update_out: *mut bool) {
-    let me = &*this;
-    let src_col = me.src_col;
-    if src_col & COL_ATTR_LIST != 0 {
-        let mut src = UniquePtr(null_mut());
-        obj_get_listbase_ptr(&mut src.0, src_obj, src_col);
-        let mut dst = UniquePtr(null_mut());
-        obj_get_listbase_ptr(&mut dst.0, dst_obj, me.dst_col);
-        let get_data_type: unsafe extern "C-unwind" fn(*const u8) -> i32 =
-            core::mem::transmute(vfn(src.0, L::LstBase_get_data_type_VSLOT));
-        if get_data_type(src.0) == DATA_TYPE_MIXED {
-            LstMixed::with_owner(&*src_obj, src_col, |src_list| {
-                LstMixed::with_owner(&*dst_obj, me.dst_col, |dst_list| {
-                    handle_list_in_mixed(this, src_list, dst_list)
-                })
-            });
-            return;
-        }
-        copy_list(this, src.0, dst.0, update_out);
-    } else if src_col & COL_ATTR_DICTIONARY != 0 {
-        Dictionary::with_updated_owner(src_obj, src_col, |src| {
-            Dictionary::with_updated_owner(dst_obj, me.dst_col, |dst| {
-                if src.value_type() == DATA_TYPE_MIXED {
-                    handle_dictionary_in_mixed(this, src, dst);
-                } else {
-                    copy_dictionary(this, src, dst, update_out);
-                }
-            })
-        });
-    } else if src_col & COL_ATTR_SET != 0 {
-        let mut src = UniquePtr(null_mut());
-        obj_get_setbase_ptr(&mut src.0, src_obj, src_col);
-        let mut dst = UniquePtr(null_mut());
-        obj_get_setbase_ptr(&mut dst.0, dst_obj, me.dst_col);
-        copy_set(this, src.0, dst.0, update_out);
-    } else {
-        // Nested collections.
-        let src_mixed = obj_get_any(src_obj, src_col);
-        if src_mixed.m_type == MT_LIST {
-            (*dst_obj).set_collection(me.dst_col, CollectionType::List);
-            LstMixed::with_owner(&*src_obj, src_col, |src_list| {
-                LstMixed::with_owner(&*dst_obj, me.dst_col, |dst_list| {
-                    handle_list_in_mixed(this, src_list, dst_list)
-                })
-            });
-        } else if src_mixed.m_type == MT_DICTIONARY {
-            (*dst_obj).set_collection(me.dst_col, CollectionType::Dictionary);
-            Dictionary::with_owner(&*src_obj, src_col, |src_dict| {
-                Dictionary::with_owner(&*dst_obj, me.dst_col, |dst_dict| {
-                    handle_dictionary_in_mixed(this, src_dict, dst_dict)
-                })
-            });
-        } else {
-            let mut converted_src = ConversionResult::new();
-            let dst_mixed = obj_get_any(dst_obj, me.dst_col);
-            if cmp_src_to_dst(this, src_mixed, dst_mixed, &mut converted_src, update_out) != 0 {
-                if converted_src.requires_new_embedded_object {
-                    let new_embedded = (*dst_obj).create_and_set_linked(me.dst_col, false);
-                    track_new_embedded(this, &converted_src.src_embedded_to_check, &new_embedded);
-                } else {
-                    (*dst_obj).set_value(me.dst_col, converted_src.converted_value, false);
-                }
-            }
-        }
-    }
+pub extern "C-unwind" fn copy_value(
+    this: &ValueConverter<'_>,
+    src_obj: &Obj,
+    dst_obj: &Obj,
+    update_out: Option<&mut bool>,
+) {
+    this.copy_value(src_obj, dst_obj, update_out) // Throws
 }
 
+/// `void copy_list(const LstBase&, LstBase&) const`
 #[export_name = "_ZNK5realm10converters24InterRealmValueConverter9copy_listERKNS_7LstBaseERS2_"]
-pub unsafe extern "C-unwind" fn copy_list_any(this: *const Irvc, src_list: *const u8, dst_list: *mut u8) {
-    let src_as_lst_mixed = dynamic_cast(src_list, &TI_LSTBASE, &TI_LST_MIXED, 0);
-    let dst_as_lst_mixed = dynamic_cast(dst_list, &TI_LSTBASE, &TI_LST_MIXED, 0);
-    if !src_as_lst_mixed.is_null() {
-        return handle_list_in_mixed(this, LstMixed::from_ptr(src_as_lst_mixed), LstMixed::from_ptr(dst_as_lst_mixed));
-    }
-    copy_list(this, src_list, dst_list, null_mut())
-}
-
-// ---------------------------------------------------------------------------
-// Collections in Mixed
-// ---------------------------------------------------------------------------
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter20handle_list_in_mixedERKNS_3LstINS_5MixedEEERS4_"]
-pub(crate) unsafe extern "C-unwind" fn handle_list_in_mixed(this: *const Irvc, src_list: &LstMixed, dst_list: &LstMixed) {
-    // std::min's arguments are evaluated right to left.
-    let dst_size = dst_list.len();
-    let src_size = src_list.len();
-    let sz = src_size.min(dst_size) as i32;
-    let mut left: i32 = 0;
-
-    // The first mismatch from the start.
-    while left < sz && check_if_list_elements_match(this, src_list, dst_list, left as usize, left as usize) {
-        left += 1;
-    }
-
-    // The first mismatch from the end.
-    let mut right_src = src_list.len() as i32 - 1;
-    let mut right_dst = dst_list.len() as i32 - 1;
-    while right_src >= left
-        && right_dst >= left
-        && check_if_list_elements_match(this, src_list, dst_list, right_src as usize, right_dst as usize)
-    {
-        right_src -= 1;
-        right_dst -= 1;
-    }
-
-    let is_link_to_deleted_object = |src_value: &Mixed, converted: &Mixed| converted.m_type == 0 && src_value.m_type == MT_TYPED_LINK;
-
-    // Replace the differing elements in [left, right].
-    let mut left_src = left;
-    let mut left_dst = left;
-    let mut dst_to_erase = LocalVec::<usize>::new();
-    while left_src <= right_src && left_dst <= right_dst {
-        let src_any = src_list.get(left_src as i64 as usize);
-        let dst_any = dst_list.get(left_dst as i64 as usize);
-
-        if src_any.m_type & !2 == MT_LIST {
-            let coll_type = if src_any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
-            if dst_any.m_type != src_any.m_type {
-                // Primitive vs collection, or different collection types.
-                dst_list.set_collection(left_dst as i64 as usize, coll_type);
-                copy_list_in_mixed(this, src_list, dst_list, left_src as i64 as usize, left_dst as i64 as usize, coll_type);
-            } else if !check_if_list_elements_match(this, src_list, dst_list, left_src as i64 as usize, left_dst as i64 as usize) {
-                // Same collection type, different contents.
-                copy_list_in_mixed(this, src_list, dst_list, left_src as i64 as usize, left_dst as i64 as usize, coll_type);
-            }
-        } else if mixed_compare(&dst_any, &src_any) != 0 {
-            // Mixed vs Mixed.
-            let mut converted_src = ConversionResult::new();
-            let mut update_out = false;
-            cmp_src_to_dst(this, src_any, dst_any, &mut converted_src, &mut update_out);
-            if is_link_to_deleted_object(&src_any, &converted_src.converted_value) {
-                dst_to_erase.0.push(left_dst as i64 as usize);
-            } else {
-                dst_list.set(left_dst as i64 as usize, converted_src.converted_value);
-            }
-        }
-        left_src += 1;
-        left_dst += 1;
-    }
-
-    // Remove the dst elements not in src.
-    while right_dst > right_src {
-        dst_list.remove(right_dst as i64 as usize);
-        right_dst -= 1;
-    }
-
-    // Append the remaining src elements to dst.
-    let mut i = left_src;
-    while i <= right_src {
-        let ndx = i as i64 as usize;
-        let src_any = src_list.get(ndx);
-        if src_any.m_type & !2 == MT_LIST {
-            let coll_type = if src_any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
-            dst_list.insert_collection(ndx, coll_type);
-            copy_list_in_mixed(this, src_list, dst_list, ndx, ndx, coll_type);
-        } else {
-            let mut converted_src = ConversionResult::new();
-            let mut update_out = false;
-            cmp_src_to_dst(this, src_any, Mixed::NULL, &mut converted_src, &mut update_out);
-            if is_link_to_deleted_object(&src_any, &converted_src.converted_value) {
-                // A link to an object that no longer exists is not inserted.
-            } else {
-                dst_list.insert(ndx, converted_src.converted_value);
-            }
-        }
-        i += 1;
-    }
-
-    while !dst_to_erase.0.is_empty() {
-        let ndx_to_remove = *dst_to_erase.0.end.sub(1);
-        dst_list.remove(ndx_to_remove);
-        dst_to_erase.0.end = dst_to_erase.0.end.sub(1);
-    }
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter26handle_dictionary_in_mixedERNS_10DictionaryES3_"]
-pub unsafe extern "C-unwind" fn handle_dictionary_in_mixed(this: *const Irvc, src_dictionary: &Dictionary, dst_dictionary: &Dictionary) {
-    let mut to_insert = LocalVec::<usize>::new();
-    let mut to_delete = LocalVec::<usize>::new();
-    let mut src_ndx = 0usize;
-    let mut dst_ndx = 0usize;
-    while src_ndx < src_dictionary.len() && dst_ndx < dst_dictionary.len() {
-        let src_pair = src_dictionary.get_pair(src_ndx);
-        let dst_pair = dst_dictionary.get_pair(dst_ndx);
-        let (key_src, src_any) = (src_pair.0, src_pair.1);
-        let (key_dst, dst_any) = (dst_pair.0, dst_pair.1);
-
-        let cmp = mixed_compare(&key_src, &key_dst);
-        if cmp == 0 {
-            if mixed_compare(&src_any, &dst_any) != 0 {
-                to_insert.0.push(src_ndx);
-            } else if src_any.m_type & !2 == MT_LIST
-                && !check_if_dictionary_elements_match(this, src_dictionary, dst_dictionary, key_src.get_string())
-            {
-                to_insert.0.push(src_ndx);
-            }
-            src_ndx += 1;
-            dst_ndx += 1;
-        } else if cmp < 0 {
-            to_insert.0.push(src_ndx);
-            src_ndx += 1;
-        } else {
-            to_delete.0.push(dst_ndx);
-            dst_ndx += 1;
-        }
-    }
-
-    // Append the rest of src.
-    while src_ndx < src_dictionary.len() {
-        to_insert.0.push(src_ndx);
-        src_ndx += 1;
-    }
-
-    // Delete what is left past src's end.
-    while dst_ndx < dst_dictionary.len() {
-        to_delete.0.push(dst_ndx);
-        dst_ndx += 1;
-    }
-
-    // Delete the keys that did not match.
-    while !to_delete.0.is_empty() {
-        dst_dictionary.erase_at(*to_delete.0.end.sub(1));
-        to_delete.0.end = to_delete.0.end.sub(1);
-    }
-
-    // Insert into dst.
-    let n = to_insert.0.len();
-    for i in 0..n {
-        let pair = src_dictionary.get_pair(to_insert[i]);
-        let (key, any) = (pair.0, pair.1);
-        if any.m_type & !2 == MT_LIST {
-            let coll_type = if any.m_type == MT_LIST { CollectionType::List } else { CollectionType::Dictionary };
-            let key_str = key.get_string();
-            PathElement::with_key(string_bytes(&key), |path| dst_dictionary.insert_collection(path, coll_type));
-            copy_dictionary_in_mixed(this, src_dictionary, dst_dictionary, key_str, coll_type);
-        } else {
-            let mut converted_src = ConversionResult::new();
-            let mut update_out = false;
-            cmp_src_to_dst(this, any, Mixed::NULL, &mut converted_src, &mut update_out);
-            if update_out {
-                dst_dictionary.insert(key, converted_src.converted_value);
-            } else {
-                dst_dictionary.insert(key, any);
-            }
-        }
-    }
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter28check_if_list_elements_matchERKNS_3LstINS_5MixedEEERS4_mm"]
-pub(crate) unsafe extern "C-unwind" fn check_if_list_elements_match(
-    this: *const Irvc,
-    src_list: &LstMixed,
-    dst_list: &LstMixed,
-    ndx_src: usize,
-    ndx_dst: usize,
-) -> bool {
-    let src_any = src_list.get(ndx_src);
-    let dst_any = dst_list.get(ndx_dst);
-    if mixed_compare(&src_any, &dst_any) != 0 {
-        return false;
-    }
-    if src_any.m_type == MT_LIST {
-        let src_element = src_list.list_at(ndx_src);
-        let dst_element = dst_list.list_at(ndx_dst);
-        let src_element_size = LstMixed::from_ptr(src_element.get()).len();
-        let dst_element_size = LstMixed::from_ptr(dst_element.get()).len();
-        if src_element_size != dst_element_size {
-            return false;
-        }
-        for i in 0..src_element_size {
-            if !check_if_list_elements_match(this, LstMixed::from_ptr(src_element.get()), LstMixed::from_ptr(dst_element.get()), i, i) {
-                return false;
-            }
-        }
-    } else if src_any.m_type == MT_DICTIONARY {
-        let src_element = src_list.dictionary_at(ndx_src);
-        let dst_element = dst_list.dictionary_at(ndx_dst);
-        let src_element = Dictionary::from_ptr(src_element.get());
-        let dst_element = Dictionary::from_ptr(dst_element.get());
-        let src_element_size = src_element.len();
-        let dst_element_size = dst_element.len();
-        if src_element_size != dst_element_size {
-            return false;
-        }
-        for i in 0..src_element_size {
-            let src_key = src_element.get_key(i);
-            let dst_key = dst_element.get_key(i);
-            if mixed_compare(&src_key, &dst_key) != 0 {
-                return false;
-            }
-            if !check_if_dictionary_elements_match(this, src_element, dst_element, src_key.get_string()) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter34check_if_dictionary_elements_matchERKNS_10DictionaryES4_NS_10StringDataE"]
-pub unsafe extern "C-unwind" fn check_if_dictionary_elements_match(
-    this: *const Irvc,
-    src_dictionary: &Dictionary,
-    dst_dictionary: &Dictionary,
-    key: StringData,
-) -> bool {
-    let key = Mixed::from(key);
-    let key_bytes = string_bytes(&key);
-    let src_any = src_dictionary.get(&key);
-    let dst_any = dst_dictionary.get(&key);
-    if mixed_compare(&src_any, &dst_any) != 0 {
-        return false;
-    }
-    if src_any.m_type == MT_LIST {
-        let src_element = PathElement::with_key(key_bytes, |path| src_dictionary.list_at(path));
-        let dst_element = PathElement::with_key(key_bytes, |path| dst_dictionary.list_at(path));
-        let src_element_size = LstMixed::from_ptr(src_element.get()).len();
-        let dst_element_size = LstMixed::from_ptr(dst_element.get()).len();
-        if src_element_size != dst_element_size {
-            return false;
-        }
-        for i in 0..src_element_size {
-            if !check_if_list_elements_match(this, LstMixed::from_ptr(src_element.get()), LstMixed::from_ptr(dst_element.get()), i, i) {
-                return false;
-            }
-        }
-    } else if src_any.m_type == MT_DICTIONARY {
-        let src_element = PathElement::with_key(key_bytes, |path| src_dictionary.dictionary_at(path));
-        let dst_element = PathElement::with_key(key_bytes, |path| dst_dictionary.dictionary_at(path));
-        let src_element = Dictionary::from_ptr(src_element.get());
-        let dst_element = Dictionary::from_ptr(dst_element.get());
-        let src_element_size = src_element.len();
-        let dst_element_size = dst_element.len();
-        if src_element_size != dst_element_size {
-            return false;
-        }
-        for i in 0..src_element_size {
-            let left_key = src_element.get_key(i);
-            let right_key = dst_element.get_key(i);
-            if mixed_compare(&left_key, &right_key) != 0 {
-                return false;
-            }
-            if !check_if_dictionary_elements_match(this, src_element, dst_element, left_key.get_string()) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter18copy_list_in_mixedERKNS_3LstINS_5MixedEEERS4_mmNS_14CollectionTypeE"]
-pub(crate) unsafe extern "C-unwind" fn copy_list_in_mixed(
-    this: *const Irvc,
-    src_list: &LstMixed,
-    dst_list: &LstMixed,
-    ndx_src: usize,
-    ndx_dst: usize,
-    ty: CollectionType,
-) {
-    if matches!(ty, CollectionType::List) {
-        let n_src_list = src_list.list_at(ndx_src);
-        let n_dst_list = dst_list.list_at(ndx_dst);
-        handle_list_in_mixed(this, LstMixed::from_ptr(n_src_list.get()), LstMixed::from_ptr(n_dst_list.get()));
-    } else if matches!(ty, CollectionType::Dictionary) {
-        let n_src_dict = src_list.dictionary_at(ndx_src);
-        let n_dst_dict = dst_list.dictionary_at(ndx_dst);
-        handle_dictionary_in_mixed(this, Dictionary::from_ptr(n_src_dict.get()), Dictionary::from_ptr(n_dst_dict.get()));
-    }
-}
-
-#[export_name = "_ZNK5realm10converters24InterRealmValueConverter24copy_dictionary_in_mixedERKNS_10DictionaryERS2_NS_10StringDataENS_14CollectionTypeE"]
-pub unsafe extern "C-unwind" fn copy_dictionary_in_mixed(
-    this: *const Irvc,
-    src_dictionary: &Dictionary,
-    dst_dictionary: &Dictionary,
-    key: StringData,
-    ty: CollectionType,
-) {
-    let key_bytes = key.as_bytes().unwrap_or(&[]);
-    if matches!(ty, CollectionType::List) {
-        let n_src_list = PathElement::with_key(key_bytes, |path| src_dictionary.list_at(path));
-        let n_dst_list = PathElement::with_key(key_bytes, |path| dst_dictionary.list_at(path));
-        handle_list_in_mixed(this, LstMixed::from_ptr(n_src_list.get()), LstMixed::from_ptr(n_dst_list.get()));
-    } else if matches!(ty, CollectionType::Dictionary) {
-        let n_src_dictionary = PathElement::with_key(key_bytes, |path| src_dictionary.dictionary_at(path));
-        let n_dst_dictionary = PathElement::with_key(key_bytes, |path| dst_dictionary.dictionary_at(path));
-        handle_dictionary_in_mixed(this, Dictionary::from_ptr(n_src_dictionary.get()), Dictionary::from_ptr(n_dst_dictionary.get()));
+pub(crate) extern "C-unwind" fn copy_list_any(this: &ValueConverter<'_>, src: &ListBase, dst: &ListBase) {
+    // Throws
+    if let Some(src) = src.collection().as_list_of_mixed() {
+        let dst = dst.collection().as_list_of_mixed().expect("both lists have the same type");
+        handle_list_in_mixed(this, src, dst);
+    } else {
+        this.copy_list(src, dst, None);
     }
 }
 
 // ---------------------------------------------------------------------------
 // InterRealmObjectConverter
-// ---------------------------------------------------------------------------
 
-/// The column cache of an `InterRealmObjectConverter` under construction:
-/// freed if the constructor throws.
-struct CacheGuard<'a>(&'a mut CVecRaw<Irvc>, bool);
+/// `InterRealmObjectConverter`: a converter for each column of a table.
+#[repr(C)]
+pub struct ObjectConverter<'a> {
+    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
+    columns_cache: LocalVec<ValueConverter<'a>>,
+}
+const _: () = assert!(size_of::<ObjectConverter<'_>>() == L::IROC_SIZE);
+const _: () = assert!(offset_of!(ObjectConverter<'_>, columns_cache) == L::IROC_m_columns_cache);
 
-impl Drop for CacheGuard<'_> {
-    fn drop(&mut self) {
-        if self.1 {
-            unsafe { free_columns_cache(self.0) }
+impl<'a> ObjectConverter<'a> {
+    /// # Safety
+    /// As for [`ValueConverter::new`].
+    unsafe fn new(
+        src_ref: TableRef,
+        dst_ref: TableRef,
+        embedded_tracker: Option<&'a EmbeddedObjectConverter>,
+    ) -> Self {
+        // SAFETY: same contract.
+        let src_table = unsafe { Table::from_ref(&src_ref) }; // Throws
+        let mut columns_cache = LocalVec::new();
+        columns_cache.reserve(src_table.public_column_count()); // Throws
+        // The primary key is the same already.
+        for src_col in src_table.public_columns().filter(|&col| col != src_table.primary_key_col()) {
+            // SAFETY: same contract.
+            let dst_table = unsafe { Table::from_ref(&dst_ref) }; // Throws
+            let dst_col = dst_table.column_key(src_table.column_name(src_col));
+            // SAFETY: same contract.
+            let make = || unsafe { ValueConverter::new(src_ref, src_col, dst_ref, dst_col, embedded_tracker) };
+            columns_cache.emplace_back(make); // Throws
+        }
+        ObjectConverter { embedded_tracker, columns_cache }
+    }
+
+    fn copy(&self, src: &Obj, dst: &Obj, mut update_out: Option<&mut bool>) {
+        for column in self.columns_cache.iter() {
+            column.copy_value(src, dst, update_out.as_deref_mut()); // Throws
         }
     }
 }
 
-/// `Table::get_column_count()`
-unsafe fn column_count(t: *const u8) -> usize {
-    rd(t, L::Table_m_spec + L::Spec_m_num_public_columns)
-}
-
-/// `Table::get_column_name(col)`: the spec's name array entry
-/// (`ArrayStringShort::get`, inlined).
-unsafe fn column_name(t: *const u8, col: i64) -> StringData {
-    let leaf = (col as u64 & 0xffff) as usize;
-    let spec_ndx = *(rd::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx)).add(leaf);
-    let names = t.add(L::Table_m_spec + L::Spec_m_names);
-    let width = rd::<u8>(names, L::Array_m_width) as usize;
-    let nullable = rd::<u8>(names, L::ArrayStringShort_m_nullable) != 0;
-    let empty = || if nullable { StringData { data: null(), size: 0 } } else { StringData { data: c"".as_ptr().cast(), size: 0 } };
-    if width == 0 {
-        return empty();
-    }
-    let p = rd::<*const u8>(names, L::Array_m_data).add(spec_ndx * width);
-    let size = (width as i32 - 1) - (*p.add(width - 1) as i8 as i32);
-    if size == -1 {
-        return empty();
-    }
-    StringData { data: p, size: size as i64 as usize }
-}
-
-/// `Table::get_column_key(name)`
-unsafe fn column_key(t: *const u8, name: StringData) -> i64 {
-    let spec_ndx = array_string_short_find_first(t.add(L::Table_m_spec + L::Spec_m_names), name, 0, NPOS);
-    if spec_ndx == NPOS {
-        return NULL_COL_KEY;
-    }
-    let leaf = *(rd::<*const u32>(t, L::Table_m_spec_ndx2leaf_ndx)).add(spec_ndx) as usize;
-    *(rd::<*const i64>(t, L::Table_m_leaf_ndx2colkey)).add(leaf)
-}
-
-unsafe fn iroc_ctor(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, embedded_tracker: *mut Eoc) {
-    this.write(Iroc { embedded_tracker, columns_cache: CVecRaw::EMPTY });
-    let me = &mut *this;
-    let tracker = me.embedded_tracker;
-    let guard = CacheGuard(&mut me.columns_cache, true);
-    let cache = &mut *(guard.0 as *mut CVecRaw<Irvc> as *mut StdVec<Irvc>);
-
-    // m_columns_cache.reserve(table_src->get_column_count())
-    let n = column_count(const_table_ref_arrow((&raw const table_src).cast()));
-    cache.reserve(n);
-
-    let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table_src).cast())));
-    // for (ColKey col_key_src : table_src->get_column_keys())
-    let keys = make_table_ref(const_table_ref_arrow((&raw const table_src).cast()).cast_mut());
-    let it_table = keys;
-    let end = column_count(const_table_ref_arrow((&raw const keys).cast()));
-    let mut pos = 0usize;
-    while pos != end {
-        let col_key_src = if pos < column_count(const_table_ref_arrow((&raw const it_table).cast())) {
-            spec_get_key(crate::spec::spec_of(const_table_ref_arrow((&raw const it_table).cast())), pos)
-        } else {
-            NULL_COL_KEY
-        };
-        if col_key_src != pk_col {
-            let col_name = column_name(const_table_ref_arrow((&raw const table_src).cast()), col_key_src);
-            let col_key_dst = column_key(table_ref_arrow((&raw const table_dst).cast()), col_name);
-            // m_columns_cache.emplace_back(table_src, col_key_src, table_dst, col_key_dst, m_embedded_tracker)
-            emplace_converter(cache, |p| irvc_ctor(p, table_src, col_key_src, table_dst, col_key_dst, tracker));
-        }
-        pos += 1;
-    }
-    let mut guard = guard;
-    guard.1 = false;
-}
-
-/// `std::vector<InterRealmValueConverter>::emplace_back`: constructed in place
-/// at the end, or in new storage before the old elements are relocated.
-unsafe fn emplace_converter(v: &mut StdVec<Irvc>, ctor: impl FnOnce(*mut Irvc)) {
-    if v.end != v.cap {
-        ctor(v.end);
-        v.end = v.end.add(1);
-        return;
-    }
-    let len = v.len();
-    let max = isize::MAX as usize / size_of::<Irvc>();
-    if len == max {
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut new_len = len + len.max(1);
-    if new_len < len || new_len > max {
-        new_len = max;
-    }
-    let p = operator_new(new_len * size_of::<Irvc>()) as *mut Irvc;
-    struct Free(*mut Irvc, usize, bool);
-    impl Drop for Free {
-        fn drop(&mut self) {
-            if self.2 {
-                unsafe { operator_delete_sized(self.0.cast(), self.1 * size_of::<Irvc>()) }
-            }
-        }
-    }
-    let mut free = Free(p, new_len, true);
-    ctor(p.add(len));
-    free.2 = false;
-    if len != 0 {
-        core::ptr::copy_nonoverlapping(v.begin, p, len);
-    }
-    if !v.begin.is_null() {
-        operator_delete_sized(v.begin.cast(), v.capacity() * size_of::<Irvc>());
-    }
-    v.begin = p;
-    v.end = p.add(len + 1);
-    v.cap = p.add(new_len);
-}
-
+/// `InterRealmObjectConverter(ConstTableRef, TableRef, EmbeddedObjectConverter*)`, as a base.
+///
+/// # Safety
+/// As for [`value_converter_c2`].
 #[export_name = "_ZN5realm10converters25InterRealmObjectConverterC2ENS_13ConstTableRefENS_8TableRefEPNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn iroc_c2(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, tracker: *mut Eoc) {
-    iroc_ctor(this, table_src, table_dst, tracker)
+pub unsafe extern "C-unwind" fn object_converter_c2<'a>(
+    this: *mut ObjectConverter<'a>,
+    src_table: TableRef,
+    dst_table: TableRef,
+    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
+) {
+    // SAFETY: same contract.
+    unsafe { this.write(ObjectConverter::new(src_table, dst_table, embedded_tracker)) } // Throws
 }
 
+/// The complete object constructor, which is the same.
+///
+/// # Safety
+/// As for [`value_converter_c2`].
 #[export_name = "_ZN5realm10converters25InterRealmObjectConverterC1ENS_13ConstTableRefENS_8TableRefEPNS0_23EmbeddedObjectConverterE"]
-pub unsafe extern "C-unwind" fn iroc_c1(this: *mut Iroc, table_src: TableRef, table_dst: TableRef, tracker: *mut Eoc) {
-    iroc_ctor(this, table_src, table_dst, tracker)
+pub unsafe extern "C-unwind" fn object_converter_c1<'a>(
+    this: *mut ObjectConverter<'a>,
+    src_table: TableRef,
+    dst_table: TableRef,
+    embedded_tracker: Option<&'a EmbeddedObjectConverter>,
+) {
+    // SAFETY: same contract.
+    unsafe { object_converter_c2(this, src_table, dst_table, embedded_tracker) } // Throws
 }
 
+/// `void copy(const Obj& src, Obj& dst, bool* update_out)`
 #[export_name = "_ZN5realm10converters25InterRealmObjectConverter4copyERKNS_3ObjERS2_Pb"]
-pub unsafe extern "C-unwind" fn iroc_copy(this: *mut Iroc, src: *const Obj, dst: *mut Obj, update_out: *mut bool) {
-    let mut column = (*this).columns_cache.begin;
-    while column != (*this).columns_cache.end {
-        copy_value(column, src, dst, update_out);
-        column = column.add(1);
-    }
+pub extern "C-unwind" fn object_converter_copy(
+    this: &ObjectConverter<'_>,
+    src: &Obj,
+    dst: &Obj,
+    update_out: Option<&mut bool>,
+) {
+    this.copy(src, dst, update_out) // Throws
 }
-
-const _: () = assert!(size_of::<CVecRaw<Irvc>>() == size_of::<StdVec<Irvc>>());

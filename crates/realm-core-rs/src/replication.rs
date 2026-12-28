@@ -21,402 +21,97 @@
 //! heap history before compaction can reach the file (JOURNAL: oracle heap
 //! leak).
 //!
-//! The header-inline members the unit compiles (`select_table`,
-//! `select_obj`, `select_collection`, `unselect_all`, the `CollectionId`
-//! constructor/comparison, `Table::get_column_name`, `Table::get_object`,
-//! `CollectionBase::get_owner_key` / `get_table`, the encoder's
-//! `append_simple_instr`) are inlined here. Every log message is built the
-//! way `Logger::log` -> `Logger::do_log<Params...>` builds it: the
-//! arguments are evaluated first (in GCC's right-to-left order where one of
-//! them allocates), then the object category's threshold is checked, then
-//! `util::format` with one `Printable` per argument, then the virtual
-//! `do_log(const LogCategory&, Level, const std::string&)`.
+//! Every log message is built the way `Logger::log` does it: first the
+//! arguments, then the check of the object category's threshold, then the
+//! string, then the virtual `do_log`.
 //!
 //! `vtable for Replication` and its RTTI are defined here (this object was
 //! their only definer), with the header-inline virtuals that only this object
 //! emitted (`rename_class`, the history hooks, `prepare_changeset`,
 //! `finalize_changeset`, the destructors). `rename_column` and
 //! `typed_link_change` are in `replication/base.rs`.
-//!
-//! Deviations (unobservable): GCC's speculative devirtualisations of
-//! `CollectionBase` / `Lst<ObjKey>` members (`get_obj`, `get_stable_path`,
-//! `translate_index`, `size`, ...) and of `prepare_changeset` are plain
-//! virtual calls; the `Printable` callbacks are Rust functions doing what the
-//! C++ lambdas do.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod base;
 pub(crate) mod handle;
 
-use base::ReplicationBase;
+use core::ffi::{c_char, CStr};
 
-use crate::table::Table;
-use crate::types::Mixed;
+use base::{CollectionId, ReplicationBase};
+
+use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::array_string_short::StringData;
-use crate::cxx::{operator_new, CxxObj, StdStringObj};
-use crate::to_string::Ostream;
-use crate::transact_log::{Arg, TransactLogEncoder};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use core::ffi::CStr;
+use crate::abi::vtable::{class_type_info, name_bytes, Slot};
+use crate::collection::base::CollectionBase;
 use crate::collection_parent::ostream_path;
-use crate::mixed::{ostream_mixed, to_string as mixed_to_string};
-use crate::obj::path::get_id as obj_get_id;
+use crate::cxx::operator_delete;
+use crate::global_key::GlobalKey;
+use crate::logger::{Logger, CAT_OBJECT};
+use crate::obj::path::get_id;
+use crate::obj::Obj;
+use crate::path_element::Path;
+use crate::table::columns::get_opposite_table;
 use crate::table::objects::{
-    get_index_in_group as table_get_index_in_group, get_primary_key as table_get_primary_key,
-    get_primary_key_column as table_get_primary_key_column,
+    class_name_of, get_class_name, get_index_in_group, get_primary_key, print_mixed, print_obj_key,
 };
+use crate::table::{
+    col_attrs, col_type, table_type_out, Table, ATTR_COLLECTION, ATTR_DICTIONARY, ATTR_LIST, COLKEY_NULL,
+};
+use crate::to_string::{string_printable, with_built_string, with_format, Ostream};
 use crate::transact_log::{
-    select_collection as encoder_select_collection, select_table as encoder_select_table,
+    select_collection as encode_select_collection, select_table as encode_select_table, Arg,
 };
-use crate::types::{TableRef};
-use crate::table::table_type_out as ostream_table_type;
-use crate::table::columns::get_opposite_table as table_get_opposite_table;
-use crate::table::objects::get_class_name as table_get_class_name;
-use crate::parser::driver::linkage::string_m_assign as std_string_assign;
-
-// --- layout ---------------------------------------------------------------------
-
-const R_STREAM: usize = L::Replication_m_stream;
-const R_STREAM_DATA: usize = R_STREAM + L::TransactLogBufferStream_m_buffer + L::CharBuffer_m_data;
-const R_STREAM_SIZE: usize = R_STREAM + L::TransactLogBufferStream_m_buffer + L::CharBuffer_m_size;
-const R_ENCODER: usize = L::Replication_m_encoder;
-const R_LOGGER: usize = L::Replication_m_logger;
-const R_SEL_TABLE: usize = L::Replication_m_selected_table;
-const R_SEL_OBJ: usize = L::Replication_m_selected_obj;
-const R_NEWLY: usize = L::Replication_m_selected_obj_is_newly_created;
-const R_SC_TABLE: usize = L::Replication_m_selected_collection + L::CollectionId_table_key;
-const R_SC_OBJ: usize = L::Replication_m_selected_collection + L::CollectionId_object_key;
-const R_SC_PATH: usize = L::Replication_m_selected_collection + L::CollectionId_path;
-const R_RECENT: usize = L::Replication_m_most_recently_created_object;
-const _: () = assert!(R_STREAM_DATA == 0x10 && R_STREAM_SIZE == 0x18 && R_ENCODER == 0x20 && R_LOGGER == 0x38);
-const _: () = assert!(R_SEL_TABLE == 0x40 && R_SEL_OBJ == 0x48 && R_NEWLY == 0x50 && R_SC_TABLE == 0x58);
-const _: () = assert!(R_SC_OBJ == 0x60 && R_SC_PATH == 0x68 && R_RECENT == 0x80 && L::Replication_SIZE == 0x98);
-const _: () = assert!(L::LstObjKey_COLLECTION_BASE == 0);
-
-const VEC_BEGIN: usize = L::StdVector_start;
-const VEC_END: usize = L::StdVector_finish;
-const VEC_CAP: usize = L::StdVector_end_of_storage;
-
-/// `std::vector<ObjKey>::max_size()`
-const OBJKEY_VEC_MAX: usize = usize::MAX / 2 / L::ObjKey_SIZE;
+use crate::types::{data_type, Mixed, Printable, StringData, TableRef};
 
 const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
-const NULL_COL_KEY: i64 = i64::MAX;
 const TRACE: i32 = L::Logger_Level_trace;
 const DEBUG: i32 = L::Logger_Level_debug;
 
-// --- externs --------------------------------------------------------------------
-
-const _: () = assert!(L::ConstTableRef_m_table == 0 && L::ConstTableRef_m_instance_version == 8);
-
-
-use crate::types::Printable;
-
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8;
-    fn strlen(s: *const u8) -> usize;
-
-    #[link_name = "_ZN5realm4util11LogCategory6objectE"]
-    static LOG_CATEGORY_OBJECT: u8;
-
-    #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-    static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-}
-
-// Declared with this unit's own repr(C) mirrors (array_backlink.rs binds some
-// of the same symbols with its own, ABI-identical, types).
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
-    fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
-    #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
-    fn ostream_insert_long(out: *mut Ostream, v: i64) -> *mut Ostream;
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-    #[link_name = "_ZSt19__throw_logic_errorPKc"]
-    fn throw_logic_error(what: *const u8) -> !;
-}
-
-unsafe fn const_table_ref_arrow(r: *const TableRef) -> *const u8 {
-    crate::table_ref::const_table_ref_arrow(r.cast())
-}
-unsafe fn table_ref_arrow(r: *const TableRef) -> *mut u8 {
-    crate::table_ref::table_ref_arrow(r.cast())
-}
-unsafe fn util_format(ret: *mut u8, fmt: *const u8, values: *const Printable, len: usize) {
-    crate::to_string::format(ret, fmt, values.cast(), len);
-}
-unsafe fn printable_from_string_data(this: *mut Printable, data: *const u8, size: usize) {
-    crate::to_string::printable_ctor_c1(this.cast(), data, size)
-}
-
-// --- small helpers --------------------------------------------------------------
-
-#[inline]
-unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
-    base.add(off) as *mut T
-}
-
-#[inline]
-unsafe fn vslot(obj: *const u8, off: usize) -> *const u8 {
-    let vt = *(obj as *const *const u8);
-    *(vt.add(off) as *const *const u8)
-}
-
-#[inline]
-unsafe fn encoder(this: *mut u8) -> &'static mut TransactLogEncoder {
-    &mut *(this.add(R_ENCODER) as *mut TransactLogEncoder)
-}
-
-/// `m_encoder.append_simple_instr(instr, args...)`.
-unsafe fn append_simple_instr(this: *mut u8, instr: i64, args: &[Arg]) {
-    encoder(this).append_instr(instr, args);
-}
-
-/// `TableKey(table->m_key)` (inline `Table::get_key`).
-#[inline]
-unsafe fn table_key(t: *const u8) -> u32 {
-    *fld::<u32>(t, L::Table_m_key)
-}
-
-/// `Table::is_embedded()`
-#[inline]
-unsafe fn table_is_embedded(t: *const u8) -> bool {
-    *fld::<u8>(t, L::Table_m_table_type) == L::Table_Type_Embedded
-}
-
-/// `Table::get_column_name(ColKey)` (inline):
-/// `m_spec.m_names.get(m_leaf_ndx2spec_ndx[col_key.get_index().val])`.
-pub(crate) unsafe fn table_get_column_name(t: *const u8, col_key: i64) -> StringData {
-    let leaf_ndx = (col_key as u64 & 0xFFFF) as usize;
-    let map = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx + VEC_BEGIN);
-    let spec_ndx = *map.add(leaf_ndx);
-    crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), spec_ndx)
-}
-
-/// `Group::table_name_to_class_name(name)`: strip a leading `"class_"`.
-fn table_name_to_class_name(name: StringData) -> StringData {
-    const PREFIX: &[u8] = b"class_";
-    if !name.data.is_null() && name.size >= PREFIX.len() {
-        let head = unsafe { core::slice::from_raw_parts(name.data, PREFIX.len()) };
-        if head == PREFIX {
-            return StringData { data: unsafe { name.data.add(PREFIX.len()) }, size: name.size - PREFIX.len() };
-        }
-    }
-    name
-}
-
-/// `ColKey::get_type()` is `col_type_Link`.
-#[inline]
-fn col_is_link(col_key: i64) -> bool {
-    ((col_key as u64 >> 16) & 0x3F) as u32 == L::ColType_Link
-}
-
-#[inline]
-fn col_attrs(col_key: i64) -> u32 {
-    ((col_key as u64 >> 22) & 0xFF) as u32
-}
-
-#[inline]
-fn mixed_is_link(m: &Mixed) -> bool {
-    m.m_type == L::Mixed_TYPE_LINK
-}
-
-/// `Mixed(int64_t)`
-fn mixed_int(v: i64) -> Mixed {
-    Mixed { m_type: L::Mixed_TYPE_INT as u32, _pad: 0, w: [v as u64, 0] }
-}
-
-// --- CollectionBase (virtual calls and the inline members built on them) ---------
-
-unsafe fn coll_get_obj(c: *const u8) -> *const u8 {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
-        core::mem::transmute(vslot(c, L::CollectionBase_get_obj_VSLOT));
-    f(c)
-}
-/// `CollectionBase::get_owner_key()` (final, inline): `get_obj().get_key()`.
-unsafe fn coll_owner_key(c: *const u8) -> i64 {
-    *fld::<i64>(coll_get_obj(c), L::Obj_m_key)
-}
-/// `ConstTableRef CollectionBase::get_table()` (inline): `get_obj().get_table()`.
-unsafe fn coll_table(c: *const u8) -> TableRef {
-    *fld::<TableRef>(coll_get_obj(c), L::Obj_m_table)
-}
-unsafe fn coll_col_key(c: *const u8) -> i64 {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> i64 =
-        core::mem::transmute(vslot(c, L::CollectionBase_get_col_key_VSLOT));
-    f(c)
-}
-unsafe fn coll_translate_index(c: *const u8, ndx: usize) -> usize {
-    let f: unsafe extern "C-unwind" fn(*const u8, usize) -> usize =
-        core::mem::transmute(vslot(c, L::CollectionBase_translate_index_VSLOT));
-    f(c, ndx)
-}
-unsafe fn coll_size(c: *const u8) -> usize {
-    let f: unsafe extern "C-unwind" fn(*const u8) -> usize =
-        core::mem::transmute(vslot(c, L::CollectionBase_size_VSLOT));
-    f(c)
-}
-
-/// A `std::vector` (StablePath or Path) returned by value into a guard.
-type VecObj = CxxObj<3>;
-
-/// `StablePath CollectionBase::get_stable_path()` (sret) into `out`.
-unsafe fn coll_stable_path(out: &mut VecObj, c: *const u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 =
-        core::mem::transmute(vslot(c, L::CollectionBase_get_stable_path_VSLOT));
-    f(out.ptr(), c);
-    out.constructed(trivial_vec_dispose);
-}
-
-/// `Path CollectionBase::get_short_path()` (sret) into `out`.
-unsafe fn coll_short_path(out: &mut VecObj, c: *const u8) {
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 =
-        core::mem::transmute(vslot(c, L::CollectionBase_get_short_path_VSLOT));
-    f(out.ptr(), c);
-    out.constructed(path_dispose);
-}
-
-/// `~vector()` of trivially destructible elements (StablePath).
-unsafe fn trivial_vec_dispose(v: *mut u8) {
-    let p = *fld::<*mut u8>(v, VEC_BEGIN);
-    if !p.is_null() {
-        operator_delete(p, *fld::<*mut u8>(v, VEC_CAP) as usize - p as usize);
-    }
-}
-
-/// `std::vector<PathElement>::~vector()`: a `key` element owns a string.
-unsafe fn path_dispose(v: *mut u8) {
-    let begin = *fld::<*mut u8>(v, VEC_BEGIN);
-    let end = *fld::<*mut u8>(v, VEC_END);
-    let mut e = begin;
-    while e != end {
-        if *fld::<i32>(e, L::PathElement_m_type) == L::PathElement_Type_key {
-            std_string_dispose(e);
-        }
-        e = e.add(L::PathElement_SIZE);
-    }
-    if !begin.is_null() {
-        operator_delete(begin, *fld::<*mut u8>(v, VEC_CAP) as usize - begin as usize);
-    }
-}
-
-/// `std::string(StringData)` on the uninitialized 32 bytes at `s`.
-unsafe fn std_string_from_string_data(s: *mut u8, sd: StringData) {
-    if sd.data.is_null() && sd.size != 0 {
-        throw_logic_error(c"basic_string: construction from null is not valid".as_ptr().cast());
-    }
-    let bytes = if sd.size == 0 { &[][..] } else { core::slice::from_raw_parts(sd.data, sd.size) };
-    std_string_from_bytes(s, bytes);
-}
-
-/// `path[0] = PathElement(prop_name)`: the temporary element's string, the
-/// copy assignment (a column element gets a copy-constructed string, a key
-/// element `_M_assign`s), then the temporary's destructor.
-unsafe fn path_set_first_to_name(path: *mut u8, name: StringData) {
-    let mut tmp = StdStringObj::new();
-    std_string_from_string_data(tmp.ptr(), name);
-    tmp.constructed(std_string_dispose);
-    let e = *fld::<*mut u8>(path, VEC_BEGIN);
-    if *fld::<i32>(e, L::PathElement_m_type) == L::PathElement_Type_key {
-        std_string_assign(e, tmp.ptr());
-    } else {
-        let src = tmp.ptr();
-        let n = *fld::<usize>(src, L::StdString_len);
-        let p = *fld::<*const u8>(src, L::StdString_ptr);
-        std_string_from_bytes(e, core::slice::from_raw_parts(p, n));
-    }
-    *fld::<i32>(e, L::PathElement_m_type) = L::PathElement_Type_key;
-    tmp.destroy();
-}
-
 // --- logging --------------------------------------------------------------------
 
-/// `Replication::would_log(level)`: the logger, if its threshold for its own
-/// category lets `level` through.
-unsafe fn would_log(this: *const u8, level: i32) -> *mut u8 {
-    let logger = *fld::<*mut u8>(this, R_LOGGER);
-    if logger.is_null() {
-        return logger;
-    }
-    let cat = *fld::<*const u8>(logger, L::Logger_m_category);
-    let index = *fld::<usize>(cat, L::LogCategory_m_index);
-    if level >= threshold(logger, index) {
-        logger
-    } else {
-        core::ptr::null_mut()
-    }
+/// `logger->log(LogCategory::object, level, fmt, args...)`
+fn log(logger: &Logger, level: i32, fmt: &CStr, args: &[Printable]) {
+    logger.log_format(CAT_OBJECT.get(), level, fmt, args); // Throws
 }
 
-/// `m_level_thresholds[index]` (a relaxed atomic load).
-unsafe fn threshold(logger: *const u8, index: usize) -> i32 {
-    let levels = *fld::<*const i32>(logger, L::Logger_m_level_thresholds);
-    (*(levels.add(index) as *const core::sync::atomic::AtomicI32)).load(core::sync::atomic::Ordering::Relaxed)
-}
-
-/// `logger->log(LogCategory::object, level, fmt, args...)` once the arguments
-/// are evaluated: `would_log(object, level)`, then `do_log<Params...>`
-/// (format, the virtual `do_log`, the message's destructor).
-unsafe fn log(logger: *mut u8, level: i32, fmt: &CStr, args: &[Printable]) {
-    let cat = &raw const LOG_CATEGORY_OBJECT;
-    let index = *fld::<usize>(cat, L::LogCategory_m_index);
-    if level < threshold(logger, index) {
-        return;
+/// `Printable(const Path&)`
+fn print_path(path: &Path) -> Printable {
+    /// # Safety
+    /// `out` must be a constructed stream, and `path` a constructed `Path`.
+    unsafe extern "C-unwind" fn print(out: *mut Ostream, path: *const u8) {
+        // SAFETY: same contract.
+        unsafe { ostream_path(out.cast(), path) }; // Throws
     }
-    let mut msg = StdStringObj::new();
-    util_format(msg.ptr(), fmt.as_ptr().cast(), args.as_ptr(), args.len());
-    msg.constructed(std_string_dispose);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32, *const u8) =
-        core::mem::transmute(vslot(logger, L::Logger_do_log_VSLOT));
-    f(logger, cat, level, msg.ptr());
-    msg.destroy();
+    Printable::callback(core::ptr::from_ref(path).cast(), print)
 }
 
-fn p_cstr(s: *const u8) -> Printable {
-    Printable::str(s, unsafe { strlen(s) })
-}
-fn p_std_string(s: *const u8) -> Printable {
-    unsafe {
-        Printable::str(*fld::<*const u8>(s, L::StdString_ptr), *fld::<usize>(s, L::StdString_len))
+/// `Printable(const Table::Type&)`
+fn print_table_type(table_type: &u8) -> Printable {
+    /// # Safety
+    /// `out` must be a constructed stream, and `table_type` readable.
+    unsafe extern "C-unwind" fn print(out: *mut Ostream, table_type: *const u8) {
+        // SAFETY: same contract.
+        unsafe { table_type_out(out, u32::from(*table_type)) }; // Throws
     }
-}
-fn p_sd(s: StringData) -> Printable {
-    let mut p = Printable::EMPTY;
-    unsafe { printable_from_string_data(&mut p, s.data, s.size) };
-    p
-}
-fn p_int(v: i64) -> Printable {
-    Printable::int(v)
-}
-fn p_uint(v: u64) -> Printable {
-    Printable::uint(v)
-}
-fn p_callback(data: *const u8, f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8)) -> Printable {
-    Printable::callback(data, f)
-}
-fn p_mixed(m: *const Mixed) -> Printable {
-    p_callback(m.cast(), print_mixed_cb)
-}
-fn p_obj_key(k: *const i64) -> Printable {
-    p_callback(k.cast(), print_obj_key_cb)
-}
-fn p_path(path: *const u8) -> Printable {
-    p_callback(path, print_path_cb)
-}
-fn p_table_type(t: *const u8) -> Printable {
-    p_callback(t, print_table_type_cb)
+    Printable::callback(table_type, print)
 }
 
-/// `DataType::operator util::Printable()`: the type's name.
-fn p_data_type(t: i32) -> Printable {
-    let s: &CStr = match t {
+fn print_cstr(text: &CStr) -> Printable {
+    Printable::bytes(text.to_bytes())
+}
+
+/// `DataType::operator util::Printable()`: the name of the type.
+fn print_data_type(data_type: i32) -> Printable {
+    print_cstr(match data_type {
         0 => c"type_Int",
         1 => c"type_Bool",
         2 => c"type_String",
         4 => c"type_Binary",
+        5 => c"type_OldTable",
         6 => c"type_Mixed",
+        7 => c"type_OldDateTime",
         8 => c"type_Timestamp",
         9 => c"type_Float",
         10 => c"type_Double",
@@ -425,138 +120,130 @@ fn p_data_type(t: i32) -> Printable {
         15 => c"type_ObjectId",
         16 => c"type_TypedLink",
         17 => c"type_UUID",
-        5 => c"type_OldTable",
-        7 => c"type_OldDateTime",
         18 => c"type_TypeOfValue",
         19 => c"type_List",
         20 => c"type_Set",
         21 => c"type_Dictionary",
         22 => c"type_Geospatial",
         _ => c"type_UNKNOWN",
-    };
-    p_cstr(s.as_ptr().cast())
+    })
 }
 
-unsafe extern "C-unwind" fn print_mixed_cb(os: *mut Ostream, p: *const u8) {
-    ostream_mixed(os, p.cast());
+fn print_class(table: &Table) -> Printable {
+    string_printable(get_class_name(table))
 }
-/// `ostr << "ObjKey(" << key.value << ")"`
-pub(crate) unsafe extern "C-unwind" fn print_obj_key_cb(os: *mut Ostream, p: *const u8) {
-    ostream_insert(os, c"ObjKey(".as_ptr().cast(), 7);
-    ostream_insert_long(os, *(p as *const i64));
-    ostream_insert(os, c")".as_ptr().cast(), 1);
+
+fn print_column(table: &Table, col_key: i64) -> Printable {
+    string_printable(table.column_name(col_key))
 }
-unsafe extern "C-unwind" fn print_path_cb(os: *mut Ostream, p: *const u8) {
-    ostream_path(os, p);
+
+/// Calls `f` with `value.to_string(max_width_of_value)`.
+///
+/// # Safety
+/// The data of a string or binary in `value` must be readable.
+unsafe fn with_value_text(value: &Mixed, f: impl FnOnce(&[u8])) {
+    // SAFETY: same contract. The function constructs the string.
+    unsafe {
+        with_built_string(
+            |text| {
+                crate::mixed::to_string(text.cast(), value, L::Logger_max_width_of_value);
+            },
+            f,
+        ) // Throws
+    }
 }
-unsafe extern "C-unwind" fn print_table_type_cb(os: *mut Ostream, p: *const u8) {
-    ostream_table_type(os, (*p as i32) as u32);
+
+/// `coll.get_short_path()` with the name of the column in place of its key.
+fn named_path(collection: &CollectionBase) -> Path {
+    let mut path = collection.short_path(); // Throws
+    name_first_element(&mut path, collection.table()); // Throws
+    path
+}
+
+/// `path[0] = PathElement(table->get_column_name(path[0].get_col_key()))`
+fn name_first_element(path: &mut Path, table: &Table) {
+    let name = table.column_name(first_column(path));
+    // SAFETY: the name is in the table, which does not change.
+    path.set_first_key(unsafe { name.as_bytes() }.unwrap_or_default()); // Throws
+}
+
+/// `path[0].get_col_key()`
+fn first_column(path: &Path) -> i64 {
+    path.as_slice()[0].as_column().expect("a path starts with a column")
 }
 
 // --- selection state ------------------------------------------------------------
 
-/// `m_selected_collection = CollectionId()`: null keys, the old path freed.
-unsafe fn reset_selected_collection(this: *mut u8) {
-    let old = *fld::<*mut u8>(this, R_SC_PATH + VEC_BEGIN);
-    let old_cap = *fld::<*mut u8>(this, R_SC_PATH + VEC_CAP);
-    *fld::<u32>(this, R_SC_TABLE) = L::TableKey_null_value;
-    *fld::<i64>(this, R_SC_OBJ) = NULL_OBJ_KEY;
-    *fld::<[usize; 3]>(this, R_SC_PATH) = [0; 3];
-    if !old.is_null() {
-        operator_delete(old, old_cap as usize - old as usize);
+impl ReplicationBase {
+    /// `unselect_all()`
+    fn unselect_all(&self) {
+        self.selected_table.set(core::ptr::null());
+        self.selected_collection.set(CollectionId::NULL);
+        self.selected_obj_is_newly_created.set(false);
     }
-}
 
-/// `void Replication::unselect_all() noexcept` (inline)
-pub(crate) unsafe fn unselect_all(this: *mut u8) {
-    *fld::<*const u8>(this, R_SEL_TABLE) = core::ptr::null();
-    reset_selected_collection(this);
-    *fld::<u8>(this, R_NEWLY) = 0;
-}
-
-/// `void Replication::select_table(const Table*)` (inline)
-unsafe fn select_table(this: *mut u8, t: *const u8) {
-    if t != *fld::<*const u8>(this, R_SEL_TABLE) {
-        do_select_table(this, t);
+    fn is_selected(&self, table: &Table) -> bool {
+        core::ptr::eq(table, self.selected_table.get())
     }
-}
 
-/// `bool Replication::select_obj(ObjKey, const Table*)` (inline)
-unsafe fn select_obj(this: *mut u8, key: i64, t: *const u8) -> bool {
-    if key != *fld::<i64>(this, R_SEL_OBJ) || t != *fld::<*const u8>(this, R_SEL_TABLE) {
-        return !do_select_obj(this, key, t);
-    }
-    *fld::<u8>(this, R_NEWLY) == 0
-}
-
-/// The `CollectionId(coll)` members, in declaration order: the table key
-/// (through `ConstTableRef::operator->`), the owner key, the stable path.
-unsafe fn collection_id(c: *const u8, path: &mut VecObj) -> (u32, i64) {
-    let tr = coll_table(c);
-    let tk = table_key(const_table_ref_arrow(&tr));
-    let ok = coll_owner_key(c);
-    coll_stable_path(path, c);
-    (tk, ok)
-}
-
-/// `StableIndex::operator==`: the column index for a column element, else
-/// the salt (the left operand decides).
-unsafe fn stable_index_eq(a: *const u8, b: *const u8) -> bool {
-    if *fld::<u8>(a, L::StableIndex_m_is_column) != 0 {
-        *fld::<i16>(a, L::StableIndex_m_col_index) == *fld::<i16>(b, L::StableIndex_m_col_index)
-    } else {
-        *fld::<i32>(a, L::StableIndex_m_salt) == *fld::<i32>(b, L::StableIndex_m_salt)
-    }
-}
-
-/// `CollectionId::operator!=`, `self` being the temporary.
-unsafe fn collection_id_ne(this: *const u8, tk: u32, ok: i64, path: *const u8) -> bool {
-    if ok != *fld::<i64>(this, R_SC_OBJ) || tk != *fld::<u32>(this, R_SC_TABLE) {
-        return true;
-    }
-    let (b1, e1) = (*fld::<*const u8>(path, VEC_BEGIN), *fld::<*const u8>(path, VEC_END));
-    let (b2, e2) = (*fld::<*const u8>(this, R_SC_PATH + VEC_BEGIN), *fld::<*const u8>(this, R_SC_PATH + VEC_END));
-    if e1 as usize - b1 as usize != e2 as usize - b2 as usize {
-        return true;
-    }
-    let n = (e1 as usize - b1 as usize) / L::StableIndex_SIZE;
-    for i in 0..n {
-        if !stable_index_eq(b1.add(i * L::StableIndex_SIZE), b2.add(i * L::StableIndex_SIZE)) {
-            return true;
+    /// `select_table(table)`
+    fn select_table(&self, table: &Table) {
+        if !self.is_selected(table) {
+            do_select_table(self, table); // Throws
         }
     }
-    false
-}
 
-/// `bool Replication::select_collection(const CollectionBase&)` (inline):
-/// true unless the owner was created in this transaction.
-unsafe fn select_collection(this: *mut u8, c: *const u8) -> bool {
-    let tr = coll_table(c);
-    let newly = check_for_newly_created_object(this, coll_owner_key(c), tr.table);
-    let mut path = VecObj::new();
-    let (tk, ok) = collection_id(c, &mut path);
-    let ne = collection_id_ne(this, tk, ok, path.ptr());
-    path.destroy();
-    if ne {
-        do_select_collection(this, c);
+    /// `select_obj(key, table)`: whether changes of the object need an instruction. They don't if this
+    /// transaction has created it.
+    fn select_obj(&self, key: i64, table: &Table) -> bool {
+        if key != self.selected_obj.get() || !self.is_selected(table) {
+            return !do_select_obj(self, key, table); // Throws
+        }
+        !self.selected_obj_is_newly_created.get()
     }
-    !newly
+
+    /// `select_collection(coll)`: as [`select_obj`](Self::select_obj).
+    fn select_collection(&self, collection: &CollectionBase) -> bool {
+        let newly_created =
+            check_for_newly_created_object(self, collection.owner_key(), collection.unchecked_table());
+        if !self.is_selected_collection(&CollectionId::of(collection)) {
+            do_select_collection(self, collection); // Throws
+        }
+        !newly_created
+    }
+
+    fn is_selected_collection(&self, id: &CollectionId) -> bool {
+        let selected = self.selected_collection.replace(CollectionId::NULL);
+        let is_same = *id == selected;
+        self.selected_collection.set(selected);
+        is_same
+    }
+
+    /// `select_collection(coll)`, then an instruction with a position in the collection.
+    fn append_at(&self, collection: &CollectionBase, instr: i64, ndx: impl FnOnce() -> usize) {
+        if self.select_collection(collection) {
+            self.append(instr, &[Arg::U(ndx() as u64)]); // Throws
+        }
+    }
 }
 
 // --- exported members -------------------------------------------------------------
 
 /// `static const char* Replication::history_type_name(int)`
 #[export_name = "_ZN5realm11Replication17history_type_nameEi"]
-pub extern "C" fn history_type_name(t: i32) -> *const u8 {
-    let s: &CStr = match t {
+pub extern "C" fn history_type_name(history_type: i32) -> *const c_char {
+    history_name(history_type).as_ptr()
+}
+
+pub(crate) fn history_name(history_type: i32) -> &'static CStr {
+    match history_type {
         L::Replication_hist_None => c"None",
         L::Replication_hist_OutOfRealm => c"Local out of Realm",
         L::Replication_hist_InRealm => c"Local in-Realm",
         L::Replication_hist_SyncClient => c"SyncClient",
         L::Replication_hist_SyncServer => c"SyncServer",
         _ => c"Unknown",
-    };
-    s.as_ptr().cast()
+    }
 }
 
 /// `void Replication::initialize(DB&)`: nothing.
@@ -565,357 +252,276 @@ pub extern "C" fn initialize(_this: *mut u8, _db: *mut u8) {}
 
 /// `void Replication::do_initiate_transact(Group&, version_type, bool)`
 #[export_name = "_ZN5realm11Replication20do_initiate_transactERNS_5GroupEmb"]
-pub unsafe extern "C" fn do_initiate_transact(this: *mut u8, _group: *mut u8, _version: u64, _updated: i32) {
-    let data = *fld::<*mut u8>(this, R_STREAM_DATA);
-    let size = *fld::<usize>(this, R_STREAM_SIZE);
-    encoder(this).set_buffer(data, data.wrapping_add(size));
-    // m_most_recently_created_object.clear()
-    *fld::<*mut u8>(this, R_RECENT + VEC_END) = *fld::<*mut u8>(this, R_RECENT + VEC_BEGIN);
-}
-
-/// `BinaryData get_uncommitted_changes() const noexcept` (inline): the
-/// stream's data up to the encoder's write position.
-pub(crate) unsafe fn uncommitted_changes(this: *mut u8) -> (*const u8, usize) {
-    let data = *fld::<*const u8>(this, R_STREAM_DATA);
-    let size = encoder(this).write_position() as usize - data as usize;
-    (data, size)
+pub extern "C" fn do_initiate_transact(this: &ReplicationBase, _group: *mut u8, _version: u64, _updated: i32) {
+    this.reset_encoder();
+    this.most_recently_created_object.clear();
 }
 
 /// `version_type Replication::prepare_commit(version_type)`: the virtual
 /// `prepare_changeset(data, size, orig_version)`.
 #[export_name = "_ZN5realm11Replication14prepare_commitEm"]
-pub unsafe extern "C-unwind" fn prepare_commit(this: *mut u8, orig_version: u64) -> u64 {
-    let data = *fld::<*const u8>(this, R_STREAM_DATA);
-    let size = encoder(this).write_position() as usize - data as usize;
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u64) -> u64 =
-        core::mem::transmute(vslot(this, V_PREPARE_CHANGESET));
-    f(this, data, size, orig_version)
+pub extern "C-unwind" fn prepare_commit(this: &ReplicationBase, orig_version: u64) -> u64 {
+    type PrepareChangeset = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, u64) -> u64;
+    let changes = this.uncommitted_changes();
+    // SAFETY: the slot has this signature.
+    unsafe {
+        let prepare = vtable_fn::<PrepareChangeset>(this.as_ptr(), V_PREPARE_CHANGESET);
+        prepare(this.as_ptr(), changes.data, changes.size, orig_version) // Throws
+    }
 }
 
 /// `void Replication::add_class(TableKey, StringData, Table::Type)`
+///
+/// # Safety
+/// The name must be readable.
 #[export_name = "_ZN5realm11Replication9add_classENS_8TableKeyENS_10StringDataENS_5Table4TypeE"]
-pub unsafe extern "C-unwind" fn add_class(this: *mut u8, tk: u32, name_data: *const u8, name_size: usize, ty: i32) {
-    let name = StringData { data: name_data, size: name_size };
-    let ty = ty as u8;
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        if ty == L::Table_Type_Embedded {
-            log(logger, DEBUG, c"Add %1 class '%2'", &[p_table_type(&ty), p_sd(name)]);
+pub unsafe extern "C-unwind" fn add_class(this: &ReplicationBase, key: u32, name: StringData, table_type: i32) {
+    let table_type = table_type as u8;
+    if let Some(logger) = this.would_log(DEBUG) {
+        let name = string_printable(name);
+        // Throws
+        if table_type == L::Table_Type_Embedded {
+            log(logger, DEBUG, c"Add %1 class '%2'", &[print_table_type(&table_type), name]);
         } else {
-            log(logger, DEBUG, c"Add class '%1'", &[p_sd(name)]);
+            log(logger, DEBUG, c"Add class '%1'", &[name]);
         }
     }
-    unselect_all(this);
-    append_simple_instr(this, L::Instruction_InsertGroupLevelTable, &[Arg::I(tk as i64)]);
+    this.unselect_all();
+    this.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
 }
 
-/// `void Replication::add_class_with_primary_key(TableKey, StringData, DataType,
-/// StringData, bool, Table::Type)`
+/// `void Replication::add_class_with_primary_key(TableKey, StringData, DataType, StringData, bool,
+/// Table::Type)`. The second name has two words with one integer register left, so it is in memory,
+/// as a C++ `StringData` is. `nullable` still gets that register.
+///
+/// # Safety
+/// The names must be readable.
 #[export_name = "_ZN5realm11Replication26add_class_with_primary_keyENS_8TableKeyENS_10StringDataENS_8DataTypeES2_bNS_5Table4TypeE"]
 pub unsafe extern "C-unwind" fn add_class_with_primary_key(
-    this: *mut u8,
-    tk: u32,
-    name_data: *const u8,
-    name_size: usize,
+    this: &ReplicationBase,
+    key: u32,
+    name: StringData,
     pk_type: i32,
-    // 16 bytes with one integer register left: passed in memory, as the C++
-    // `StringData` is; `nullable` then still takes R9.
     pk_name: StringData,
     _nullable: i32,
     table_type: i32,
 ) {
     let table_type = table_type as u8;
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let class_name = table_name_to_class_name(StringData { data: name_data, size: name_size });
-        log(
-            logger,
-            DEBUG,
-            c"Add %1 class '%2' with primary key property '%3' of %4",
-            &[p_table_type(&table_type), p_sd(class_name), p_sd(pk_name), p_data_type(pk_type)],
-        );
+    if let Some(logger) = this.would_log(DEBUG) {
+        // SAFETY: same contract.
+        let class_name = unsafe { class_name_of(name) };
+        log(logger, DEBUG, c"Add %1 class '%2' with primary key property '%3' of %4", &[
+            print_table_type(&table_type),
+            string_printable(class_name),
+            string_printable(pk_name),
+            print_data_type(pk_type),
+        ]); // Throws
     }
-    unselect_all(this);
-    append_simple_instr(this, L::Instruction_InsertGroupLevelTable, &[Arg::I(tk as i64)]);
+    this.unselect_all();
+    this.append(L::Instruction_InsertGroupLevelTable, &[Arg::I(key.into())]); // Throws
 }
 
 /// `void Replication::erase_class(TableKey, StringData, size_t)`
+///
+/// # Safety
+/// The name must be readable.
 #[export_name = "_ZN5realm11Replication11erase_classENS_8TableKeyENS_10StringDataEm"]
-pub unsafe extern "C-unwind" fn erase_class(this: *mut u8, tk: u32, name_data: *const u8, name_size: usize, _n: usize) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let class_name = table_name_to_class_name(StringData { data: name_data, size: name_size });
-        log(logger, DEBUG, c"Remove class '%1'", &[p_sd(class_name)]);
+pub unsafe extern "C-unwind" fn erase_class(this: &ReplicationBase, key: u32, name: StringData, _num_tables: usize) {
+    if let Some(logger) = this.would_log(DEBUG) {
+        // SAFETY: same contract.
+        let class_name = unsafe { class_name_of(name) };
+        log(logger, DEBUG, c"Remove class '%1'", &[string_printable(class_name)]); // Throws
     }
-    unselect_all(this);
-    append_simple_instr(this, L::Instruction_EraseGroupLevelTable, &[Arg::I(tk as i64)]);
+    this.unselect_all();
+    this.append(L::Instruction_EraseGroupLevelTable, &[Arg::I(key.into())]); // Throws
 }
 
 /// `void Replication::rename_class(TableKey, StringData)` (header-inline)
 #[export_name = "_ZN5realm11Replication12rename_classENS_8TableKeyENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn rename_class(this: *mut u8, tk: u32, _data: *const u8, _size: usize) {
-    unselect_all(this);
-    append_simple_instr(this, L::Instruction_RenameGroupLevelTable, &[Arg::I(tk as i64)]);
+pub extern "C-unwind" fn rename_class(this: &ReplicationBase, key: u32, _name: StringData) {
+    this.unselect_all();
+    this.append(L::Instruction_RenameGroupLevelTable, &[Arg::I(key.into())]); // Throws
 }
 
-/// `void Replication::insert_column(const Table*, ColKey, DataType, StringData, Table*)`
+/// `void Replication::insert_column(const Table*, ColKey, DataType, StringData, Table*)`. A column that
+/// is not a link has no target.
+///
+/// # Safety
+/// The name must be readable.
 #[export_name = "_ZN5realm11Replication13insert_columnEPKNS_5TableENS_6ColKeyENS_8DataTypeENS_10StringDataEPS1_"]
 pub unsafe extern "C-unwind" fn insert_column(
-    this: *mut u8,
-    t: *const u8,
+    this: &ReplicationBase,
+    table: &Table,
     col_key: i64,
-    ty: i32,
-    name_data: *const u8,
-    name_size: usize,
-    target: *const u8,
+    data_type: i32,
+    name: StringData,
+    target: Option<&Table>,
 ) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let attrs = col_attrs(col_key);
-        let collection_type: &CStr = if attrs & L::ColAttr_Collection != 0 {
-            if attrs & L::ColAttr_List != 0 {
-                c"list "
-            } else if attrs & L::ColAttr_Dictionary != 0 {
-                c"dictionary "
-            } else {
-                c"set "
-            }
+    if let Some(logger) = this.would_log(DEBUG) {
+        let collection_type = print_cstr(match col_attrs(col_key) {
+            attrs if attrs & ATTR_COLLECTION == 0 => c"",
+            attrs if attrs & ATTR_LIST != 0 => c"list ",
+            attrs if attrs & ATTR_DICTIONARY != 0 => c"dictionary ",
+            _ => c"set ",
+        });
+        let (class_name, name) = (print_class(table), string_printable(name));
+        // Throws
+        if let Some(target) = target {
+            log(logger, DEBUG, c"On class '%1': Add property '%2' %3linking '%4'", &[
+                class_name,
+                name,
+                collection_type,
+                print_class(target),
+            ]);
         } else {
-            c""
-        };
-        let col_name = StringData { data: name_data, size: name_size };
-        if !target.is_null() {
-            let target_name = table_get_class_name(Table::from_ptr(target));
-            let class_name = table_get_class_name(Table::from_ptr(t));
-            log(
-                logger,
-                DEBUG,
-                c"On class '%1': Add property '%2' %3linking '%4'",
-                &[p_sd(class_name), p_sd(col_name), p_cstr(collection_type.as_ptr().cast()), p_sd(target_name)],
-            );
-        } else {
-            let class_name = table_get_class_name(Table::from_ptr(t));
-            log(
-                logger,
-                DEBUG,
-                c"On class '%1': Add property '%2' %3of %4",
-                &[p_sd(class_name), p_sd(col_name), p_cstr(collection_type.as_ptr().cast()), p_data_type(ty)],
-            );
+            log(logger, DEBUG, c"On class '%1': Add property '%2' %3of %4", &[
+                class_name,
+                name,
+                collection_type,
+                print_data_type(data_type),
+            ]);
         }
     }
-    select_table(this, t);
-    append_simple_instr(this, L::Instruction_InsertColumn, &[Arg::I(col_key)]);
+    this.select_table(table); // Throws
+    this.append(L::Instruction_InsertColumn, &[Arg::I(col_key)]); // Throws
 }
 
 /// `void Replication::erase_column(const Table*, ColKey)`
 #[export_name = "_ZN5realm11Replication12erase_columnEPKNS_5TableENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn erase_column(this: *mut u8, t: *const u8, col_key: i64) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let col_name = table_get_column_name(t, col_key);
-        let class_name = table_get_class_name(Table::from_ptr(t));
-        log(logger, DEBUG, c"On class '%1': Remove property '%2'", &[p_sd(class_name), p_sd(col_name)]);
+pub extern "C-unwind" fn erase_column(this: &ReplicationBase, table: &Table, col_key: i64) {
+    if let Some(logger) = this.would_log(DEBUG) {
+        let args = [print_class(table), print_column(table, col_key)];
+        log(logger, DEBUG, c"On class '%1': Remove property '%2'", &args); // Throws
     }
-    select_table(this, t);
-    append_simple_instr(this, L::Instruction_EraseColumn, &[Arg::I(col_key)]);
+    this.select_table(table); // Throws
+    this.append(L::Instruction_EraseColumn, &[Arg::I(col_key)]); // Throws
 }
 
 /// `void Replication::track_new_object(const Table*, ObjKey)`
 #[export_name = "_ZN5realm11Replication16track_new_objectEPKNS_5TableENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn track_new_object(this: *mut u8, t: *const u8, key: i64) {
-    if t == *fld::<*const u8>(this, R_SEL_TABLE) {
-        *fld::<i64>(this, R_SEL_OBJ) = key;
-        *fld::<u8>(this, R_NEWLY) = 1;
+pub extern "C-unwind" fn track_new_object(this: &ReplicationBase, table: &Table, key: i64) {
+    if this.is_selected(table) {
+        this.selected_obj.set(key);
+        this.selected_obj_is_newly_created.set(true);
     }
-    let table_index = table_get_index_in_group(Table::from_ptr(t));
-    let v = this.add(R_RECENT);
-    let size = (*fld::<usize>(v, VEC_END) - *fld::<usize>(v, VEC_BEGIN)) / 8;
-    if table_index >= size {
-        let capacity = (*fld::<usize>(v, VEC_CAP) - *fld::<usize>(v, VEC_BEGIN)) / 8;
-        if table_index >= capacity {
-            objkey_vec_reserve(v, table_index.wrapping_mul(2));
+    let table_index = get_index_in_group(table);
+    let objects = &this.most_recently_created_object;
+    if table_index >= objects.len() {
+        if table_index >= objects.capacity() {
+            objects.reserve(table_index.wrapping_mul(2)); // Throws
         }
-        objkey_vec_resize(v, table_index + 1);
+        objects.resize(table_index + 1, NULL_OBJ_KEY); // Throws
     }
-    *(*fld::<*mut i64>(v, VEC_BEGIN)).add(table_index) = key;
-}
-
-/// `std::vector<ObjKey>::reserve(n)`
-unsafe fn objkey_vec_reserve(v: *mut u8, n: usize) {
-    if n > OBJKEY_VEC_MAX {
-        throw_length_error(c"vector::reserve".as_ptr().cast());
-    }
-    let begin = *fld::<*mut u8>(v, VEC_BEGIN);
-    let end = *fld::<*mut u8>(v, VEC_END);
-    let cap_end = *fld::<*mut u8>(v, VEC_CAP);
-    if (cap_end as usize - begin as usize) / 8 >= n {
-        return;
-    }
-    let bytes = end as usize - begin as usize;
-    let p = operator_new(n * 8);
-    if bytes != 0 {
-        core::ptr::copy_nonoverlapping(begin, p, bytes);
-    }
-    if !begin.is_null() {
-        operator_delete(begin, cap_end as usize - begin as usize);
-    }
-    *fld::<*mut u8>(v, VEC_BEGIN) = p;
-    *fld::<*mut u8>(v, VEC_END) = p.add(bytes);
-    *fld::<*mut u8>(v, VEC_CAP) = p.add(n * 8);
-}
-
-/// `std::vector<ObjKey>::resize(n)` (growing): `_M_default_append` of null
-/// keys (`memset` 0xff), reallocating to `size + max(size, extra)`.
-unsafe fn objkey_vec_resize(v: *mut u8, n: usize) {
-    let begin = *fld::<*mut u8>(v, VEC_BEGIN);
-    let end = *fld::<*mut u8>(v, VEC_END);
-    let cap_end = *fld::<*mut u8>(v, VEC_CAP);
-    let size = (end as usize - begin as usize) / 8;
-    if n <= size {
-        if n < size {
-            *fld::<*mut u8>(v, VEC_END) = begin.add(n * 8);
-        }
-        return;
-    }
-    let extra = n - size;
-    if (cap_end as usize - end as usize) / 8 >= extra {
-        memset(end, 0xff, extra * 8);
-        *fld::<*mut u8>(v, VEC_END) = end.add(extra * 8);
-        return;
-    }
-    if OBJKEY_VEC_MAX - size < extra {
-        throw_length_error(c"vector::_M_default_append".as_ptr().cast());
-    }
-    let len = (size + size.max(extra)).min(OBJKEY_VEC_MAX);
-    let p = operator_new(len * 8);
-    memset(p.add(size * 8), 0xff, extra * 8);
-    if size != 0 {
-        core::ptr::copy_nonoverlapping(begin, p, size * 8);
-    }
-    if !begin.is_null() {
-        operator_delete(begin, cap_end as usize - begin as usize);
-    }
-    *fld::<*mut u8>(v, VEC_BEGIN) = p;
-    *fld::<*mut u8>(v, VEC_END) = p.add(n * 8);
-    *fld::<*mut u8>(v, VEC_CAP) = p.add(len * 8);
-}
-
-/// `ObjKey GlobalKey::get_local_key(0)` (inline)
-fn global_key_local_key(lo: u64, hi: u64) -> i64 {
-    let a = lo & 0xff;
-    let b = (hi & 0xff) << 8;
-    let c = (lo & 0xffff_ff00) << 8;
-    let d = (hi & 0x3fff_ff00) << 32;
-    (a | b | c | d) as i64
+    objects.set(table_index, key);
 }
 
 /// `void Replication::create_object(const Table*, GlobalKey)`
 #[export_name = "_ZN5realm11Replication13create_objectEPKNS_5TableENS_9GlobalKeyE"]
-pub unsafe extern "C-unwind" fn create_object(this: *mut u8, t: *const u8, lo: u64, hi: u64) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let class_name = table_get_class_name(Table::from_ptr(t));
-        log(logger, DEBUG, c"Create object '%1'", &[p_sd(class_name)]);
+pub extern "C-unwind" fn create_object(this: &ReplicationBase, table: &Table, id: GlobalKey) {
+    if let Some(logger) = this.would_log(DEBUG) {
+        log(logger, DEBUG, c"Create object '%1'", &[print_class(table)]); // Throws
     }
-    select_table(this, t);
-    let key = global_key_local_key(lo, hi);
-    append_simple_instr(this, L::Instruction_CreateObject, &[Arg::I(key)]);
-    track_new_object(this, t, key);
+    append_create_object(this, table, id.local_key(0)); // Throws
+}
+
+fn append_create_object(this: &ReplicationBase, table: &Table, key: i64) {
+    this.select_table(table); // Throws
+    this.append(L::Instruction_CreateObject, &[Arg::I(key)]); // Throws
+    track_new_object(this, table, key); // Throws
 }
 
 /// `void Replication::create_object_with_primary_key(const Table*, ObjKey, Mixed)`
+///
+/// # Safety
+/// The data of a string in the primary key must be readable.
 #[export_name = "_ZN5realm11Replication30create_object_with_primary_keyEPKNS_5TableENS_6ObjKeyENS_5MixedE"]
-pub unsafe extern "C-unwind" fn create_object_with_primary_key(this: *mut u8, t: *const u8, key: i64, pk: Mixed) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let class_name = table_get_class_name(Table::from_ptr(t));
-        log(logger, DEBUG, c"Create object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
+pub unsafe extern "C-unwind" fn create_object_with_primary_key(
+    this: &ReplicationBase,
+    table: &Table,
+    key: i64,
+    primary_key: Mixed,
+) {
+    if let Some(logger) = this.would_log(DEBUG) {
+        let args = [print_class(table), print_mixed(&primary_key)];
+        log(logger, DEBUG, c"Create object '%1' with primary key %2", &args); // Throws
     }
-    select_table(this, t);
-    append_simple_instr(this, L::Instruction_CreateObject, &[Arg::I(key)]);
-    track_new_object(this, t, key);
+    append_create_object(this, table, key); // Throws
 }
 
 /// `void Replication::create_linked_object(const Table*, ObjKey)`
 #[export_name = "_ZN5realm11Replication20create_linked_objectEPKNS_5TableENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn create_linked_object(this: *mut u8, t: *const u8, key: i64) {
-    track_new_object(this, t, key);
+pub extern "C-unwind" fn create_linked_object(this: &ReplicationBase, table: &Table, key: i64) {
+    track_new_object(this, table, key); // Throws
 }
 
 /// `void Replication::remove_object(const Table*, ObjKey)`
 #[export_name = "_ZN5realm11Replication13remove_objectEPKNS_5TableENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn remove_object(this: *mut u8, t: *const u8, key: i64) {
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        if table_is_embedded(t) {
-            let class_name = table_get_class_name(Table::from_ptr(t));
-            log(logger, DEBUG, c"Remove embedded object '%1'", &[p_sd(class_name)]);
-        } else if table_get_primary_key_column(Table::from_ptr(t)) != NULL_COL_KEY {
-            let pk = table_get_primary_key(Table::from_ptr(t), key);
-            let class_name = table_get_class_name(Table::from_ptr(t));
-            log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
+pub extern "C-unwind" fn remove_object(this: &ReplicationBase, table: &Table, key: i64) {
+    if let Some(logger) = this.would_log(DEBUG) {
+        let class_name = print_class(table);
+        // Throws
+        if table.is_embedded() {
+            log(logger, DEBUG, c"Remove embedded object '%1'", &[class_name]);
+        } else if table.primary_key_col() != COLKEY_NULL {
+            let primary_key = get_primary_key(table, key);
+            log(logger, DEBUG, c"Remove object '%1' with primary key %2", &[class_name, print_mixed(&primary_key)]);
         } else {
-            let class_name = table_get_class_name(Table::from_ptr(t));
-            log(logger, DEBUG, c"Remove object '%1'[%2]", &[p_sd(class_name), p_obj_key(&key)]);
+            log(logger, DEBUG, c"Remove object '%1'[%2]", &[class_name, print_obj_key(&key)]);
         }
     }
-    select_table(this, t);
-    append_simple_instr(this, L::Instruction_RemoveObject, &[Arg::I(key)]);
+    this.select_table(table); // Throws
+    this.append(L::Instruction_RemoveObject, &[Arg::I(key)]); // Throws
 }
 
 /// `void Replication::do_select_table(const Table*)`
 #[export_name = "_ZN5realm11Replication15do_select_tableEPKNS_5TableE"]
-pub unsafe extern "C-unwind" fn do_select_table(this: *mut u8, t: *const u8) {
-    encoder_select_table(encoder(this), table_key(t));
-    *fld::<*const u8>(this, R_SEL_TABLE) = t;
-    reset_selected_collection(this);
-    *fld::<i64>(this, R_SEL_OBJ) = NULL_OBJ_KEY;
-    *fld::<u8>(this, R_NEWLY) = 0;
+pub extern "C-unwind" fn do_select_table(this: &ReplicationBase, table: &Table) {
+    this.encode(|encoder| encode_select_table(encoder, table.key())); // Throws
+    this.selected_table.set(table);
+    this.selected_collection.set(CollectionId::NULL);
+    this.selected_obj.set(NULL_OBJ_KEY);
+    this.selected_obj_is_newly_created.set(false);
 }
 
 /// `bool Replication::check_for_newly_created_object(ObjKey, const Table*)`
 #[export_name = "_ZN5realm11Replication30check_for_newly_created_objectENS_6ObjKeyEPKNS_5TableE"]
-pub unsafe extern "C-unwind" fn check_for_newly_created_object(this: *mut u8, key: i64, t: *const u8) -> bool {
-    let table_index = table_get_index_in_group(Table::from_ptr(t));
-    let begin = *fld::<*const i64>(this, R_RECENT + VEC_BEGIN);
-    let end = *fld::<*const i64>(this, R_RECENT + VEC_END);
-    if table_index < (end as usize - begin as usize) / 8 {
-        return *begin.add(table_index) == key;
-    }
-    false
-}
-
-/// `Obj Table::get_object(ObjKey)` (inline): `m_clusters.get(key)`.
-pub(crate) unsafe fn table_get_object(obj: *mut u8, t: *const u8, key: i64) {
-    obj.cast::<crate::obj::Obj>().write(Table::from_ptr(t).clusters.get(key));
+pub extern "C-unwind" fn check_for_newly_created_object(this: &ReplicationBase, key: i64, table: &Table) -> bool {
+    this.most_recently_created_object.get(get_index_in_group(table)) == Some(key)
 }
 
 /// `bool Replication::do_select_obj(ObjKey, const Table*)`
 #[export_name = "_ZN5realm11Replication13do_select_objENS_6ObjKeyEPKNS_5TableE"]
-pub unsafe extern "C-unwind" fn do_select_obj(this: *mut u8, key: i64, t: *const u8) -> bool {
-    let newly_created = check_for_newly_created_object(this, key, t);
+pub extern "C-unwind" fn do_select_obj(this: &ReplicationBase, key: i64, table: &Table) -> bool {
+    let newly_created = check_for_newly_created_object(this, key, table);
     if !newly_created {
-        select_table(this, t);
-        *fld::<i64>(this, R_SEL_OBJ) = key;
-        *fld::<u8>(this, R_NEWLY) = 0;
-        reset_selected_collection(this);
+        this.select_table(table); // Throws
+        this.selected_obj.set(key);
+        this.selected_obj_is_newly_created.set(false);
+        this.selected_collection.set(CollectionId::NULL);
     }
-    let logger = would_log(this, DEBUG);
-    if !logger.is_null() {
-        let class_name = table_get_class_name(Table::from_ptr(t));
-        if table_get_primary_key_column(Table::from_ptr(t)) != NULL_COL_KEY {
-            let pk = table_get_primary_key(Table::from_ptr(t), key);
-            log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &[p_sd(class_name), p_mixed(&pk)]);
-        } else if table_is_embedded(t) {
-            let mut obj = CxxObj::<{ L::Obj_SIZE / 8 }>::new();
-            table_get_object(obj.ptr(), t, key);
-            let mut id = StdStringObj::new();
-            obj_get_id(id.ptr(), obj.ptr().cast());
-            id.constructed(std_string_dispose);
-            log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[p_sd(class_name), p_std_string(id.ptr())]);
-            id.destroy();
+    if let Some(logger) = this.would_log(DEBUG) {
+        let class_name = print_class(table);
+        // Throws
+        if table.primary_key_col() != COLKEY_NULL {
+            let primary_key = get_primary_key(table, key);
+            let args = [class_name, print_mixed(&primary_key)];
+            log(logger, DEBUG, c"Mutating object '%1' with primary key %2", &args);
+        } else if table.is_embedded() {
+            let object: Obj = table.clusters.get(key);
+            let log_id = |id: &[u8]| {
+                log(logger, DEBUG, c"Mutating object '%1' with path '%2'", &[class_name, Printable::bytes(id)]);
+            };
+            // SAFETY: the object is alive. The first function constructs the string.
+            unsafe {
+                with_built_string(
+                    |id| {
+                        get_id(id.cast(), &object);
+                    },
+                    log_id,
+                );
+            }
         } else {
-            log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[p_sd(class_name), p_obj_key(&key)]);
+            log(logger, DEBUG, c"Mutating anonymous object '%1'[%2]", &[class_name, print_obj_key(&key)]);
         }
     }
     newly_created
@@ -923,377 +529,334 @@ pub unsafe extern "C-unwind" fn do_select_obj(this: *mut u8, key: i64, t: *const
 
 /// `void Replication::do_select_collection(const CollectionBase&)`
 #[export_name = "_ZN5realm11Replication20do_select_collectionERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn do_select_collection(this: *mut u8, c: *const u8) {
-    let owner = coll_owner_key(c);
-    let table = coll_table(c).table;
-    if select_obj(this, owner, table) {
-        let mut sp = VecObj::new();
-        coll_stable_path(&mut sp, c);
-        let ok = coll_owner_key(c);
-        let ck = coll_col_key(c);
-        encoder_select_collection(encoder(this), ck, ok, &*sp.ptr().cast());
-        sp.destroy();
-        // m_selected_collection = CollectionId(coll)
-        let mut path = VecObj::new();
-        let (tk, ok) = collection_id(c, &mut path);
-        *fld::<u32>(this, R_SC_TABLE) = tk;
-        *fld::<i64>(this, R_SC_OBJ) = ok;
-        let old = *fld::<*mut u8>(this, R_SC_PATH + VEC_BEGIN);
-        let old_cap = *fld::<*mut u8>(this, R_SC_PATH + VEC_CAP);
-        *fld::<[usize; 3]>(this, R_SC_PATH) = *fld::<[usize; 3]>(path.ptr(), 0);
-        *fld::<[usize; 3]>(path.ptr(), 0) = [0; 3];
-        if !old.is_null() {
-            operator_delete(old, old_cap as usize - old as usize);
+pub extern "C-unwind" fn do_select_collection(this: &ReplicationBase, collection: &CollectionBase) {
+    if this.select_obj(collection.owner_key(), collection.unchecked_table()) {
+        {
+            let path = collection.stable_path(); // Throws
+            let (col_key, key) = (collection.col_key(), collection.owner_key());
+            this.encode(|encoder| encode_select_collection(encoder, col_key, key, &path.0)); // Throws
         }
-        path.destroy();
+        this.selected_collection.set(CollectionId::of(collection)); // Throws
     }
 }
 
 /// `void Replication::do_set(const Table*, ColKey, ObjKey, _impl::Instruction)`
 #[export_name = "_ZN5realm11Replication6do_setEPKNS_5TableENS_6ColKeyENS_6ObjKeyENS_5_impl11InstructionE"]
-pub unsafe extern "C-unwind" fn do_set(this: *mut u8, t: *const u8, col_key: i64, key: i64, variant: i32) {
-    if variant as i64 != L::Instruction_SetDefault && select_obj(this, key, t) {
-        append_simple_instr(this, L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]);
+pub extern "C-unwind" fn do_set(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, variant: i32) {
+    if i64::from(variant) != L::Instruction_SetDefault && this.select_obj(key, table) {
+        this.append(L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]); // Throws
     }
 }
 
+/// The key of the object that `value` links to, if the column has links that are not typed.
+fn link_target(col_key: i64, value: &Mixed) -> Option<i64> {
+    let is_link = col_type(col_key) == data_type::LINK && value.is_type(data_type::LINK);
+    is_link.then(|| value.int_val())
+}
+
+/// Calls `f` with the table that the links of the column are to.
+fn with_target_table(table: &Table, col_key: i64, f: impl FnOnce(&Table)) {
+    let target = get_opposite_table(table, col_key); // Throws
+    // SAFETY: the group keeps the accessor of the table.
+    f(unsafe { Table::from_ref(&target) }) // Throws
+}
+
 /// `void Replication::set(const Table*, ColKey, ObjKey, Mixed, _impl::Instruction)`
+///
+/// # Safety
+/// The data of a string or binary in `value` must be readable.
 #[export_name = "_ZN5realm11Replication3setEPKNS_5TableENS_6ColKeyENS_6ObjKeyENS_5MixedENS_5_impl11InstructionE"]
-pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, key: i64, value: Mixed, variant: i32) {
-    do_set(this, t, col_key, key, variant);
-    let logger = would_log(this, TRACE);
-    if logger.is_null() {
-        return;
-    }
-    if col_is_link(col_key) && mixed_is_link(&value) {
-        let target = table_get_opposite_table(Table::from_ptr(t), col_key);
-        if table_is_embedded(table_ref_arrow(&target)) {
-            let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   Creating embedded object '%1' in '%2'",
-                &[p_sd(target_name), p_sd(col_name)],
-            );
-        } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target))) != NULL_COL_KEY {
-            let link = value.w[0] as i64;
-            let pk = table_get_primary_key(Table::from_ptr(table_ref_arrow(&target)), link);
-            let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   Linking object '%1' with primary key %2 from '%3'",
-                &[p_sd(target_name), p_mixed(&pk), p_sd(col_name)],
-            );
-        } else {
-            let col_name = table_get_column_name(t, col_key);
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   Linking object '%1'[%2] from '%3'",
-                &[p_sd(target_name), p_obj_key(&key), p_sd(col_name)],
-            );
+pub unsafe extern "C-unwind" fn set(
+    this: &ReplicationBase,
+    table: &Table,
+    col_key: i64,
+    key: i64,
+    value: Mixed,
+    variant: i32,
+) {
+    do_set(this, table, col_key, key, variant); // Throws
+    let Some(logger) = this.would_log(TRACE) else { return };
+    let Some(link) = link_target(col_key, &value) else {
+        // SAFETY: same contract.
+        unsafe {
+            with_value_text(&value, |text| {
+                log(logger, TRACE, c"   Set '%1' to %2", &[print_column(table, col_key), Printable::bytes(text)]);
+            }); // Throws
         }
-    } else {
-        let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
-        text.constructed(std_string_dispose);
-        let col_name = table_get_column_name(t, col_key);
-        log(logger, TRACE, c"   Set '%1' to %2", &[p_sd(col_name), p_std_string(text.ptr())]);
-        text.destroy();
-    }
+        return;
+    };
+    // Throws
+    with_target_table(table, col_key, |target| {
+        let (class_name, column) = (print_class(target), print_column(table, col_key));
+        if target.is_embedded() {
+            log(logger, TRACE, c"   Creating embedded object '%1' in '%2'", &[class_name, column]);
+        } else if target.primary_key_col() != COLKEY_NULL {
+            let primary_key = get_primary_key(target, link);
+            let args = [class_name, print_mixed(&primary_key), column];
+            log(logger, TRACE, c"   Linking object '%1' with primary key %2 from '%3'", &args);
+        } else {
+            // As in C++, this is the key of the object with the link.
+            log(logger, TRACE, c"   Linking object '%1'[%2] from '%3'", &[class_name, print_obj_key(&key), column]);
+        }
+    });
 }
 
 /// `void Replication::nullify_link(const Table*, ColKey, ObjKey)`
 #[export_name = "_ZN5realm11Replication12nullify_linkEPKNS_5TableENS_6ColKeyENS_6ObjKeyE"]
-pub unsafe extern "C-unwind" fn nullify_link(this: *mut u8, t: *const u8, col_key: i64, key: i64) {
-    if select_obj(this, key, t) {
-        append_simple_instr(this, L::Instruction_Set, &[Arg::I(col_key), Arg::I(key)]);
-    }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let col_name = table_get_column_name(t, col_key);
-        log(logger, TRACE, c"   Nullify '%1'", &[p_sd(col_name)]);
+pub extern "C-unwind" fn nullify_link(this: &ReplicationBase, table: &Table, col_key: i64, key: i64) {
+    do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
+    if let Some(logger) = this.would_log(TRACE) {
+        log(logger, TRACE, c"   Nullify '%1'", &[print_column(table, col_key)]); // Throws
     }
 }
 
 /// `void Replication::add_int(const Table*, ColKey, ObjKey, int_fast64_t)`:
 /// logs through `get_logger()`, so only the category threshold is checked.
 #[export_name = "_ZN5realm11Replication7add_intEPKNS_5TableENS_6ColKeyENS_6ObjKeyEl"]
-pub unsafe extern "C-unwind" fn add_int(this: *mut u8, t: *const u8, col_key: i64, key: i64, value: i64) {
-    do_set(this, t, col_key, key, L::Instruction_Set as i32);
-    let logger = *fld::<*mut u8>(this, R_LOGGER);
-    if !logger.is_null() {
-        let col_name = table_get_column_name(t, col_key);
-        log(logger, TRACE, c"   Adding %1 to '%2'", &[p_int(value), p_sd(col_name)]);
+pub extern "C-unwind" fn add_int(this: &ReplicationBase, table: &Table, col_key: i64, key: i64, value: i64) {
+    do_set(this, table, col_key, key, L::Instruction_Set as i32); // Throws
+    if let Some(logger) = this.logger() {
+        let args = [Printable::int(value), print_column(table, col_key)];
+        log(logger, TRACE, c"   Adding %1 to '%2'", &args); // Throws
     }
 }
 
-/// `Path Replication::get_prop_name(ConstTableRef, Path&&) const` (sret):
+/// `Path Replication::get_prop_name(ConstTableRef, Path&&) const`:
 /// `path[0]` (a column) becomes the column's name; the path is moved out.
+///
+/// # Safety
+/// `table` must be null, or from an accessor that its group still has.
 #[export_name = "_ZNK5realm11Replication13get_prop_nameENS_13ConstTableRefEOSt6vectorINS_11PathElementESaIS3_EE"]
-pub unsafe extern "C-unwind" fn get_prop_name(
-    ret: *mut u8,
-    _this: *const u8,
-    table: *mut u8,
-    version: u64,
-    path: *mut u8,
-) -> *mut u8 {
-    let tr = TableRef { table, version };
-    let first = *fld::<*const u8>(path, VEC_BEGIN);
-    let col_key = *fld::<i64>(first, L::PathElement_int_val);
-    let t = const_table_ref_arrow(&tr);
-    let prop_name = table_get_column_name(t, col_key);
-    path_set_first_to_name(path, prop_name);
-    *fld::<[usize; 3]>(ret, 0) = *fld::<[usize; 3]>(path, 0);
-    *fld::<[usize; 3]>(path, 0) = [0; 3];
-    ret
-}
-
-/// `get_prop_name(coll.get_table(), coll.get_short_path())` into `out`
-/// (the moved-from short path is destroyed afterwards by the caller's guard).
-unsafe fn prop_name_path(this: *const u8, c: *const u8, short: &mut VecObj, out: &mut VecObj) {
-    coll_short_path(short, c);
-    let tr = coll_table(c);
-    get_prop_name(out.ptr(), this, tr.table, tr.version, short.ptr());
-    out.constructed(path_dispose);
+pub unsafe extern "C-unwind" fn get_prop_name(_this: &ReplicationBase, table: TableRef, path: &mut Path) -> Path {
+    // SAFETY: same contract.
+    name_first_element(path, unsafe { Table::from_ref(&table) }); // Throws
+    core::mem::replace(path, Path::EMPTY)
 }
 
 /// `void Replication::log_collection_operation(const char*, const CollectionBase&,
 /// Mixed value, Mixed index) const`
+///
+/// # Safety
+/// `operation` must be a C string. The data of strings and binaries in the values must be readable.
 #[export_name = "_ZNK5realm11Replication24log_collection_operationEPKcRKNS_14CollectionBaseENS_5MixedES6_"]
 pub unsafe extern "C-unwind" fn log_collection_operation(
-    this: *const u8,
-    operation: *const u8,
-    c: *const u8,
+    this: &ReplicationBase,
+    operation: *const c_char,
+    collection: &CollectionBase,
     value: Mixed,
     index: Mixed,
 ) {
-    let logger = would_log(this, TRACE);
-    if logger.is_null() {
-        return;
-    }
-    let mut path = VecObj::new();
-    coll_short_path(&mut path, c);
-    let first = *fld::<*const u8>(path.ptr(), VEC_BEGIN);
-    let col_key = *fld::<i64>(first, L::PathElement_int_val);
-    let table = coll_table(c);
-    let prop_name = table_get_column_name(const_table_ref_arrow(&table), col_key);
-    path_set_first_to_name(path.ptr(), prop_name);
-    // std::string position; if (!index.is_null()) position = format(" at position %1", index);
-    let mut position = StdStringObj::new();
-    if index.m_type != 0 {
-        util_format(position.ptr(), c" at position %1".as_ptr().cast(), [p_mixed(&index)].as_ptr(), 1);
-    } else {
-        std_string_from_bytes(position.ptr(), &[]);
-    }
-    position.constructed(std_string_dispose);
+    // SAFETY: same contract.
+    unsafe { log_operation(this, CStr::from_ptr(operation), collection, &value, &index) } // Throws
+}
 
-    let op = p_cstr(operation);
-    if col_is_link(col_key) && mixed_is_link(&value) {
-        let target = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(&table)), col_key);
-        if table_is_embedded(table_ref_arrow(&target)) {
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   %1 embedded object '%2' in %3%4 ",
-                &[op, p_sd(target_name), p_path(path.ptr()), p_std_string(position.ptr())],
-            );
-        } else if table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target))) != NULL_COL_KEY {
-            let link = value.w[0] as i64;
-            let pk = table_get_primary_key(Table::from_ptr(table_ref_arrow(&target)), link);
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   %1 object '%2' with primary key %3 in %4%5",
-                &[op, p_sd(target_name), p_mixed(&pk), p_path(path.ptr()), p_std_string(position.ptr())],
-            );
-        } else {
-            let link = value.w[0] as i64;
-            let target_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&target)));
-            log(
-                logger,
-                TRACE,
-                c"   %1 object '%2'[%3] in %4%5",
-                &[op, p_sd(target_name), p_obj_key(&link), p_path(path.ptr()), p_std_string(position.ptr())],
-            );
-        }
+/// # Safety
+/// As for [`log_collection_operation`].
+unsafe fn log_operation(
+    this: &ReplicationBase,
+    operation: &CStr,
+    collection: &CollectionBase,
+    value: &Mixed,
+    index: &Mixed,
+) {
+    let Some(logger) = this.would_log(TRACE) else { return };
+    let mut path = collection.short_path(); // Throws
+    let col_key = first_column(&path);
+    let table = collection.table(); // Throws
+    name_first_element(&mut path, table); // Throws
+    let (operation, path) = (print_cstr(operation), print_path(&path));
+
+    let log_at = |position: &[u8]| {
+        let position = Printable::bytes(position);
+        let Some(link) = link_target(col_key, value) else {
+            // SAFETY: same contract.
+            return unsafe {
+                with_value_text(value, |text| {
+                    log(logger, TRACE, c"   %1 %2 in %3%4", &[operation, Printable::bytes(text), path, position]);
+                }) // Throws
+            };
+        };
+        with_target_table(table, col_key, |target| {
+            let class_name = print_class(target);
+            if target.is_embedded() {
+                let args = [operation, class_name, path, position];
+                log(logger, TRACE, c"   %1 embedded object '%2' in %3%4 ", &args);
+            } else if target.primary_key_col() != COLKEY_NULL {
+                let primary_key = get_primary_key(target, link);
+                let args = [operation, class_name, print_mixed(&primary_key), path, position];
+                log(logger, TRACE, c"   %1 object '%2' with primary key %3 in %4%5", &args);
+            } else {
+                let args = [operation, class_name, print_obj_key(&link), path, position];
+                log(logger, TRACE, c"   %1 object '%2'[%3] in %4%5", &args);
+            }
+        }); // Throws
+    };
+    // Throws
+    if index.is_null() {
+        log_at(b"");
     } else {
-        let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
-        text.constructed(std_string_dispose);
-        log(
-            logger,
-            TRACE,
-            c"   %1 %2 in %3%4",
-            &[op, p_std_string(text.ptr()), p_path(path.ptr()), p_std_string(position.ptr())],
-        );
-        text.destroy();
+        with_format(c" at position %1", &[print_mixed(index)], log_at);
     }
-    position.destroy();
-    path.destroy();
 }
 
 /// `void Replication::list_insert(const CollectionBase&, size_t, Mixed, size_t)`
+///
+/// # Safety
+/// The data of a string or binary in `value` must be readable.
 #[export_name = "_ZN5realm11Replication11list_insertERKNS_14CollectionBaseEmNS_5MixedEm"]
-pub unsafe extern "C-unwind" fn list_insert(this: *mut u8, list: *const u8, ndx: usize, value: Mixed, _prior: usize) {
-    if select_collection(this, list) {
-        let i = coll_translate_index(list, ndx);
-        append_simple_instr(this, L::Instruction_CollectionInsert, &[Arg::U(i as u64)]);
-    }
-    log_collection_operation(this, c"Insert".as_ptr().cast(), list, value, mixed_int(ndx as i64));
+pub unsafe extern "C-unwind" fn list_insert(
+    this: &ReplicationBase,
+    list: &CollectionBase,
+    ndx: usize,
+    value: Mixed,
+    _prior_size: usize,
+) {
+    this.append_at(list, L::Instruction_CollectionInsert, || list.translate_index(ndx)); // Throws
+    // SAFETY: same contract.
+    unsafe { log_operation(this, c"Insert", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
 }
 
 /// `void Replication::list_set(const CollectionBase&, size_t, Mixed)`
+///
+/// # Safety
+/// As for [`list_insert`].
 #[export_name = "_ZN5realm11Replication8list_setERKNS_14CollectionBaseEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn list_set(this: *mut u8, list: *const u8, ndx: usize, value: Mixed) {
-    if select_collection(this, list) {
-        let i = coll_translate_index(list, ndx);
-        append_simple_instr(this, L::Instruction_CollectionSet, &[Arg::U(i as u64)]);
-    }
-    log_collection_operation(this, c"Set".as_ptr().cast(), list, value, mixed_int(ndx as i64));
+pub unsafe extern "C-unwind" fn list_set(this: &ReplicationBase, list: &CollectionBase, ndx: usize, value: Mixed) {
+    this.append_at(list, L::Instruction_CollectionSet, || list.translate_index(ndx)); // Throws
+    // SAFETY: same contract.
+    unsafe { log_operation(this, c"Set", list, &value, &Mixed::from_int(ndx as i64)) } // Throws
 }
 
 /// `void Replication::list_erase(const CollectionBase&, size_t)`
 #[export_name = "_ZN5realm11Replication10list_eraseERKNS_14CollectionBaseEm"]
-pub unsafe extern "C-unwind" fn list_erase(this: *mut u8, list: *const u8, ndx: usize) {
-    if select_collection(this, list) {
-        let i = coll_translate_index(list, ndx);
-        append_simple_instr(this, L::Instruction_CollectionErase, &[Arg::U(i as u64)]);
-    }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let mut short = VecObj::new();
-        let mut path = VecObj::new();
-        prop_name_path(this, list, &mut short, &mut path);
-        log(logger, TRACE, c"   Erase '%1' at position %2", &[p_path(path.ptr()), p_uint(ndx as u64)]);
-        path.destroy();
-        short.destroy();
+pub extern "C-unwind" fn list_erase(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
+    this.append_at(list, L::Instruction_CollectionErase, || list.translate_index(ndx)); // Throws
+    if let Some(logger) = this.would_log(TRACE) {
+        let path = named_path(list); // Throws
+        let args = [print_path(&path), Printable::uint(ndx as u64)];
+        log(logger, TRACE, c"   Erase '%1' at position %2", &args); // Throws
     }
 }
 
-/// `void Replication::list_move(const CollectionBase&, size_t, size_t)`
+/// `void Replication::list_move(const CollectionBase&, size_t, size_t)`: no instruction if both
+/// positions are the same.
 #[export_name = "_ZN5realm11Replication9list_moveERKNS_14CollectionBaseEmm"]
-pub unsafe extern "C-unwind" fn list_move(this: *mut u8, list: *const u8, from: usize, to: usize) {
-    if select_collection(this, list) {
-        let to_i = coll_translate_index(list, to);
-        let from_i = coll_translate_index(list, from);
-        // TransactLogEncoder::collection_move: nothing when the indexes agree.
-        if from_i != to_i {
-            append_simple_instr(this, L::Instruction_CollectionMove, &[Arg::U(from_i as u64), Arg::U(to_i as u64)]);
+pub extern "C-unwind" fn list_move(this: &ReplicationBase, list: &CollectionBase, from: usize, to: usize) {
+    if this.select_collection(list) {
+        let stored_to = list.translate_index(to); // Throws
+        let stored_from = list.translate_index(from); // Throws
+        if stored_from != stored_to {
+            let args = [Arg::U(stored_from as u64), Arg::U(stored_to as u64)];
+            this.append(L::Instruction_CollectionMove, &args); // Throws
         }
     }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let mut short = VecObj::new();
-        let mut path = VecObj::new();
-        prop_name_path(this, list, &mut short, &mut path);
-        log(
-            logger,
-            TRACE,
-            c"   Move %1 to %2 in '%3'",
-            &[p_uint(from as u64), p_uint(to as u64), p_path(path.ptr())],
-        );
-        path.destroy();
-        short.destroy();
+    if let Some(logger) = this.would_log(TRACE) {
+        let path = named_path(list); // Throws
+        let args = [Printable::uint(from as u64), Printable::uint(to as u64), print_path(&path)];
+        log(logger, TRACE, c"   Move %1 to %2 in '%3'", &args); // Throws
     }
 }
 
 /// `void Replication::set_insert(const CollectionBase&, size_t, Mixed)`
+///
+/// # Safety
+/// As for [`list_insert`].
 #[export_name = "_ZN5realm11Replication10set_insertERKNS_14CollectionBaseEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn set_insert(this: *mut u8, set: *const u8, ndx: usize, value: Mixed) {
-    list_insert(this, set, ndx, value, 0);
+pub unsafe extern "C-unwind" fn set_insert(this: &ReplicationBase, set: &CollectionBase, ndx: usize, value: Mixed) {
+    // SAFETY: same contract.
+    unsafe { list_insert(this, set, ndx, value, 0) } // Throws
 }
 
 /// `void Replication::set_erase(const CollectionBase&, size_t, Mixed)`
 #[export_name = "_ZN5realm11Replication9set_eraseERKNS_14CollectionBaseEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn set_erase(this: *mut u8, set: *const u8, ndx: usize, _value: Mixed) {
-    list_erase(this, set, ndx);
+pub extern "C-unwind" fn set_erase(this: &ReplicationBase, set: &CollectionBase, ndx: usize, _value: Mixed) {
+    list_erase(this, set, ndx); // Throws
 }
 
 /// `void Replication::set_clear(const CollectionBase&)`
 #[export_name = "_ZN5realm11Replication9set_clearERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn set_clear(this: *mut u8, set: *const u8) {
-    list_clear(this, set);
+pub extern "C-unwind" fn set_clear(this: &ReplicationBase, set: &CollectionBase) {
+    list_clear(this, set); // Throws
 }
 
 /// `void Replication::list_clear(const CollectionBase&)`
 #[export_name = "_ZN5realm11Replication10list_clearERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn list_clear(this: *mut u8, list: *const u8) {
-    if select_collection(this, list) {
-        let n = coll_size(list);
-        append_simple_instr(this, L::Instruction_CollectionClear, &[Arg::U(n as u64)]);
-    }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let mut short = VecObj::new();
-        let mut path = VecObj::new();
-        prop_name_path(this, list, &mut short, &mut path);
-        log(logger, TRACE, c"   Clear '%1'", &[p_path(path.ptr())]);
-        path.destroy();
-        short.destroy();
+pub extern "C-unwind" fn list_clear(this: &ReplicationBase, list: &CollectionBase) {
+    this.append_at(list, L::Instruction_CollectionClear, || list.len()); // Throws
+    if let Some(logger) = this.would_log(TRACE) {
+        log(logger, TRACE, c"   Clear '%1'", &[print_path(&named_path(list))]); // Throws
     }
 }
 
 /// `void Replication::dictionary_clear(const CollectionBase&)`: the same
 /// code as `list_clear` (the oracle folds the two).
 #[export_name = "_ZN5realm11Replication16dictionary_clearERKNS_14CollectionBaseE"]
-pub unsafe extern "C-unwind" fn dictionary_clear(this: *mut u8, dict: *const u8) {
-    list_clear(this, dict);
+pub extern "C-unwind" fn dictionary_clear(this: &ReplicationBase, dictionary: &CollectionBase) {
+    list_clear(this, dictionary); // Throws
 }
 
-/// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`
+/// `void Replication::link_list_nullify(const Lst<ObjKey>&, size_t)`. The base of a list is at its
+/// start.
 #[export_name = "_ZN5realm11Replication17link_list_nullifyERKNS_3LstINS_6ObjKeyEEEm"]
-pub unsafe extern "C-unwind" fn link_list_nullify(this: *mut u8, list: *const u8, ndx: usize) {
-    if select_collection(this, list) {
-        append_simple_instr(this, L::Instruction_CollectionErase, &[Arg::U(ndx as u64)]);
-    }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let col_key = coll_col_key(list);
-        let table = coll_table(list);
-        let col_name = table_get_column_name(const_table_ref_arrow(&table), col_key);
-        log(logger, TRACE, c"   Nullify '%1' position %2", &[p_sd(col_name), p_uint(ndx as u64)]);
+pub extern "C-unwind" fn link_list_nullify(this: &ReplicationBase, list: &CollectionBase, ndx: usize) {
+    this.append_at(list, L::Instruction_CollectionErase, || ndx); // Throws
+    if let Some(logger) = this.would_log(TRACE) {
+        let args = [print_column(list.table(), list.col_key()), Printable::uint(ndx as u64)];
+        log(logger, TRACE, c"   Nullify '%1' position %2", &args); // Throws
     }
 }
+const _: () = assert!(L::LstObjKey_COLLECTION_BASE == 0);
 
 /// `void Replication::dictionary_insert(const CollectionBase&, size_t, Mixed, Mixed)`
+///
+/// # Safety
+/// The data of strings and binaries in `key` and `value` must be readable.
 #[export_name = "_ZN5realm11Replication17dictionary_insertERKNS_14CollectionBaseEmNS_5MixedES4_"]
-pub unsafe extern "C-unwind" fn dictionary_insert(this: *mut u8, dict: *const u8, ndx: usize, key: Mixed, value: Mixed) {
-    if select_collection(this, dict) {
-        append_simple_instr(this, L::Instruction_CollectionInsert, &[Arg::U(ndx as u64)]);
-    }
-    log_collection_operation(this, c"Insert".as_ptr().cast(), dict, value, key);
+pub unsafe extern "C-unwind" fn dictionary_insert(
+    this: &ReplicationBase,
+    dictionary: &CollectionBase,
+    ndx: usize,
+    key: Mixed,
+    value: Mixed,
+) {
+    this.append_at(dictionary, L::Instruction_CollectionInsert, || ndx); // Throws
+    // SAFETY: same contract.
+    unsafe { log_operation(this, c"Insert", dictionary, &value, &key) } // Throws
 }
 
 /// `void Replication::dictionary_set(const CollectionBase&, size_t, Mixed, Mixed)`
+///
+/// # Safety
+/// As for [`dictionary_insert`].
 #[export_name = "_ZN5realm11Replication14dictionary_setERKNS_14CollectionBaseEmNS_5MixedES4_"]
-pub unsafe extern "C-unwind" fn dictionary_set(this: *mut u8, dict: *const u8, ndx: usize, key: Mixed, value: Mixed) {
-    if select_collection(this, dict) {
-        append_simple_instr(this, L::Instruction_CollectionSet, &[Arg::U(ndx as u64)]);
-    }
-    log_collection_operation(this, c"Set".as_ptr().cast(), dict, value, key);
+pub unsafe extern "C-unwind" fn dictionary_set(
+    this: &ReplicationBase,
+    dictionary: &CollectionBase,
+    ndx: usize,
+    key: Mixed,
+    value: Mixed,
+) {
+    this.append_at(dictionary, L::Instruction_CollectionSet, || ndx); // Throws
+    // SAFETY: same contract.
+    unsafe { log_operation(this, c"Set", dictionary, &value, &key) } // Throws
 }
 
 /// `void Replication::dictionary_erase(const CollectionBase&, size_t, Mixed)`
+///
+/// # Safety
+/// The data of a string in `key` must be readable.
 #[export_name = "_ZN5realm11Replication16dictionary_eraseERKNS_14CollectionBaseEmNS_5MixedE"]
-pub unsafe extern "C-unwind" fn dictionary_erase(this: *mut u8, dict: *const u8, ndx: usize, key: Mixed) {
-    if select_collection(this, dict) {
-        append_simple_instr(this, L::Instruction_CollectionErase, &[Arg::U(ndx as u64)]);
-    }
-    let logger = would_log(this, TRACE);
-    if !logger.is_null() {
-        let mut short = VecObj::new();
-        let mut path = VecObj::new();
-        prop_name_path(this, dict, &mut short, &mut path);
-        log(logger, TRACE, c"   Erase %1 from '%2'", &[p_mixed(&key), p_path(path.ptr())]);
-        path.destroy();
-        short.destroy();
+pub unsafe extern "C-unwind" fn dictionary_erase(
+    this: &ReplicationBase,
+    dictionary: &CollectionBase,
+    ndx: usize,
+    key: Mixed,
+) {
+    this.append_at(dictionary, L::Instruction_CollectionErase, || ndx); // Throws
+    if let Some(logger) = this.would_log(TRACE) {
+        let path = named_path(dictionary); // Throws
+        let args = [print_mixed(&key), print_path(&path)];
+        log(logger, TRACE, c"   Erase %1 from '%2'", &args); // Throws
     }
 }
 
@@ -1317,10 +880,15 @@ pub extern "C" fn upgrade_history_schema(_this: *mut u8, _stored: i32) {}
 pub extern "C" fn get_history_write(_this: *mut u8) -> *mut u8 {
     core::ptr::null_mut()
 }
-/// `std::unique_ptr<_impl::History> _create_history_read()` (sret): null.
+
+/// `std::unique_ptr<_impl::History> _create_history_read()`: null.
+///
+/// # Safety
+/// `ret` must be writable for a pointer.
 #[export_name = "_ZN5realm11Replication20_create_history_readEv"]
 pub unsafe extern "C" fn create_history_read(ret: *mut *mut u8, _this: *mut u8) -> *mut *mut u8 {
-    *ret = core::ptr::null_mut();
+    // SAFETY: same contract.
+    unsafe { ret.write(core::ptr::null_mut()) };
     ret
 }
 #[export_name = "_ZN5realm11Replication17prepare_changesetEPKcmm"]
@@ -1330,32 +898,44 @@ pub extern "C" fn prepare_changeset(_this: *mut u8, _data: *const u8, _size: usi
 #[export_name = "_ZN5realm11Replication18finalize_changesetEv"]
 pub extern "C" fn finalize_changeset(_this: *mut u8) {}
 
-/// `Replication::~Replication()` (D1/D2, header-inline): the members in
-/// reverse order (the two vectors, then the stream's buffer).
+/// `Replication::~Replication()`, as the base of another object.
+///
+/// # Safety
+/// `this` must be a constructed `Replication` that is not used again.
 #[export_name = "_ZN5realm11ReplicationD2Ev"]
-pub unsafe extern "C" fn replication_d2(this: *mut u8) {
-    ReplicationBase::destroy(this.cast())
-}
-#[export_name = "_ZN5realm11ReplicationD1Ev"]
-pub unsafe extern "C" fn replication_d1(this: *mut u8) {
-    replication_d2(this)
-}
-#[export_name = "_ZN5realm11ReplicationD0Ev"]
-pub unsafe extern "C" fn replication_d0(this: *mut u8) {
-    replication_d2(this);
-    operator_delete(this, L::Replication_SIZE);
+pub unsafe extern "C" fn replication_d2(this: *mut ReplicationBase) {
+    // SAFETY: same contract.
+    unsafe { ReplicationBase::destroy(this) }
 }
 
-pub use crate::abi::vtable::Slot;
+/// `Replication::~Replication()`
+///
+/// # Safety
+/// As for [`replication_d2`].
+#[export_name = "_ZN5realm11ReplicationD1Ev"]
+pub unsafe extern "C" fn replication_d1(this: *mut ReplicationBase) {
+    // SAFETY: same contract.
+    unsafe { replication_d2(this) }
+}
+
+/// The destructor of `delete`.
+///
+/// # Safety
+/// As for [`replication_d2`]. It must be from `operator new`.
+#[export_name = "_ZN5realm11ReplicationD0Ev"]
+pub unsafe extern "C" fn replication_d0(this: *mut ReplicationBase) {
+    // SAFETY: same contract.
+    unsafe {
+        replication_d2(this);
+        operator_delete(this.cast(), size_of::<ReplicationBase>());
+    }
+}
 
 #[export_name = "_ZTSN5realm11ReplicationE"]
-pub static REPLICATION_TYPEINFO_NAME: [u8; 22] = *b"N5realm11ReplicationE\0";
+pub static REPLICATION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11ReplicationE\0");
 
 #[export_name = "_ZTIN5realm11ReplicationE"]
-pub static REPLICATION_TYPEINFO: [Slot; 2] = [
-    Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(REPLICATION_TYPEINFO_NAME.as_ptr()),
-];
+pub static REPLICATION_TYPEINFO: [Slot; 2] = class_type_info(&REPLICATION_TYPEINFO_NAME);
 
 /// Byte offset (from the address point) of `prepare_changeset`.
 const V_PREPARE_CHANGESET: usize = 0x128;
@@ -1364,45 +944,45 @@ const _: () = assert!(V_PREPARE_CHANGESET == (39 - 2) * 8);
 /// `vtable for Replication` (order from `objdump -r` of the oracle object).
 #[export_name = "_ZTVN5realm11ReplicationE"]
 pub static REPLICATION_VTABLE: [Slot; 41] = [
-    Slot(core::ptr::null()),
-    Slot(REPLICATION_TYPEINFO.as_ptr().cast()),
-    Slot(replication_d1 as *const u8),
-    Slot(replication_d0 as *const u8),
-    Slot(add_class as *const u8),
-    Slot(add_class_with_primary_key as *const u8),
-    Slot(erase_class as *const u8),
-    Slot(rename_class as *const u8),
-    Slot(insert_column as *const u8),
-    Slot(erase_column as *const u8),
-    Slot(base::rename_column as *const u8),
-    Slot(add_int as *const u8),
-    Slot(set as *const u8),
-    Slot(list_set as *const u8),
-    Slot(list_insert as *const u8),
-    Slot(list_move as *const u8),
-    Slot(list_erase as *const u8),
-    Slot(list_clear as *const u8),
-    Slot(set_insert as *const u8),
-    Slot(set_erase as *const u8),
-    Slot(set_clear as *const u8),
-    Slot(dictionary_insert as *const u8),
-    Slot(dictionary_set as *const u8),
-    Slot(dictionary_erase as *const u8),
-    Slot(dictionary_clear as *const u8),
-    Slot(create_object as *const u8),
-    Slot(create_object_with_primary_key as *const u8),
-    Slot(remove_object as *const u8),
-    Slot(base::typed_link_change as *const u8),
-    Slot(nullify_link as *const u8),
-    Slot(link_list_nullify as *const u8),
-    Slot(initialize as *const u8),
-    Slot(get_history_type as *const u8),
-    Slot(get_history_schema_version as *const u8),
-    Slot(is_upgradable_history_schema as *const u8),
-    Slot(upgrade_history_schema as *const u8),
-    Slot(get_history_write as *const u8),
-    Slot(create_history_read as *const u8),
-    Slot(do_initiate_transact as *const u8),
-    Slot(prepare_changeset as *const u8),
-    Slot(finalize_changeset as *const u8),
+    Slot::new(core::ptr::null()),
+    Slot::new(REPLICATION_TYPEINFO.as_ptr().cast()),
+    Slot::new(replication_d1 as *const u8),
+    Slot::new(replication_d0 as *const u8),
+    Slot::new(add_class as *const u8),
+    Slot::new(add_class_with_primary_key as *const u8),
+    Slot::new(erase_class as *const u8),
+    Slot::new(rename_class as *const u8),
+    Slot::new(insert_column as *const u8),
+    Slot::new(erase_column as *const u8),
+    Slot::new(base::rename_column as *const u8),
+    Slot::new(add_int as *const u8),
+    Slot::new(set as *const u8),
+    Slot::new(list_set as *const u8),
+    Slot::new(list_insert as *const u8),
+    Slot::new(list_move as *const u8),
+    Slot::new(list_erase as *const u8),
+    Slot::new(list_clear as *const u8),
+    Slot::new(set_insert as *const u8),
+    Slot::new(set_erase as *const u8),
+    Slot::new(set_clear as *const u8),
+    Slot::new(dictionary_insert as *const u8),
+    Slot::new(dictionary_set as *const u8),
+    Slot::new(dictionary_erase as *const u8),
+    Slot::new(dictionary_clear as *const u8),
+    Slot::new(create_object as *const u8),
+    Slot::new(create_object_with_primary_key as *const u8),
+    Slot::new(remove_object as *const u8),
+    Slot::new(base::typed_link_change as *const u8),
+    Slot::new(nullify_link as *const u8),
+    Slot::new(link_list_nullify as *const u8),
+    Slot::new(initialize as *const u8),
+    Slot::new(get_history_type as *const u8),
+    Slot::new(get_history_schema_version as *const u8),
+    Slot::new(is_upgradable_history_schema as *const u8),
+    Slot::new(upgrade_history_schema as *const u8),
+    Slot::new(get_history_write as *const u8),
+    Slot::new(create_history_read as *const u8),
+    Slot::new(do_initiate_transact as *const u8),
+    Slot::new(prepare_changeset as *const u8),
+    Slot::new(finalize_changeset as *const u8),
 ];

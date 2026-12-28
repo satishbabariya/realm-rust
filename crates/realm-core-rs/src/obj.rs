@@ -152,7 +152,7 @@ impl Obj {
     }
 
     /// `m_table.unchecked_ptr()`: the table, even if it is detached.
-    fn unchecked_table(&self) -> &Table {
+    pub(crate) fn unchecked_table(&self) -> &Table {
         assert!(self.truthy());
         // SAFETY: as in `table`.
         unsafe { Table::from_ptr(self.table.get().table) }
