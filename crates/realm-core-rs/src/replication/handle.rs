@@ -76,6 +76,20 @@ impl Replication {
         }
     }
 
+    /// `erase_class(TableKey, StringData name, size_t num_tables)`
+    pub(crate) fn erase_class(&self, key: u32, name: StringData, table_count: usize) {
+        let slot = L::Replication_erase_class_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (key => u32, name => StringData, table_count => usize)) } // Throws
+    }
+
+    /// `rename_class(TableKey, StringData new_name)`
+    pub(crate) fn rename_class(&self, key: u32, name: StringData) {
+        let slot = L::Replication_rename_class_VSLOT;
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, slot, (key => u32, name => StringData)) } // Throws
+    }
+
     /// `insert_column(const Table*, ColKey, DataType, StringData, Table* target)`
     pub(crate) fn insert_column(
         &self,

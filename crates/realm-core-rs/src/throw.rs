@@ -14,6 +14,7 @@ use crate::types::Printable;
 /// An exception class.
 #[derive(Clone, Copy)]
 pub(crate) enum Class {
+    CrossTableLinkTarget,
     Exception,
     IllegalOperation,
     InvalidArgument,
@@ -24,9 +25,11 @@ pub(crate) enum Class {
     MaximumFileSizeExceeded,
     MigrationFailed,
     MultipleSyncAgents,
+    NoSuchTable,
     ObjectAlreadyExists,
     RuntimeError,
     StaleAccessor,
+    TableNameInUse,
     WrongTransactionState,
 }
 
@@ -56,6 +59,7 @@ macro_rules! parts {
 impl Class {
     fn parts(self) -> Parts {
         match self {
+            Class::CrossTableLinkTarget => parts!(CrossTableLinkTarget, logic_error_c1),
             Class::Exception => parts!(Exception, exception_c1),
             Class::IllegalOperation => parts!(IllegalOperation, logic_error_c1),
             Class::InvalidArgument => parts!(InvalidArgument, invalid_argument_c1),
@@ -66,9 +70,11 @@ impl Class {
             Class::MaximumFileSizeExceeded => parts!(MaximumFileSizeExceeded, runtime_error_c1),
             Class::MigrationFailed => parts!(MigrationFailed, logic_error_c1),
             Class::MultipleSyncAgents => parts!(MultipleSyncAgents, runtime_error_c1),
+            Class::NoSuchTable => parts!(NoSuchTable, invalid_argument_c1),
             Class::ObjectAlreadyExists => parts!(ObjectAlreadyExists, runtime_error_c1),
             Class::RuntimeError => parts!(RuntimeError, runtime_error_c1),
             Class::StaleAccessor => parts!(StaleAccessor, logic_error_c1),
+            Class::TableNameInUse => parts!(TableNameInUse, invalid_argument_c1),
             Class::WrongTransactionState => parts!(WrongTransactionState, logic_error_c1),
         }
     }

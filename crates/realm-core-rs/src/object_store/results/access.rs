@@ -29,7 +29,6 @@ use crate::query::q_exec::{
 pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
 use crate::sort_descriptor::{ordering_at, ordering_will_apply_distinct};
 use crate::table::table_versions_eq;
-use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::TableView;
 use crate::terminate::terminate as util_terminate;
@@ -856,8 +855,8 @@ pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8
                         let table = Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast()));
                         o.write(table.clusters.get(m.w[0] as i64));
                     } else if m.m_type - 1 == MT_TYPED_LINK - 1 {
-                        let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast())));
-                        crate::group::get_object(o.cast(), g, crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32));
+                        let table = Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                        o.write(table.group().object(crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32)));
                     } else {
                         (*ret).e = false;
                         return ret;

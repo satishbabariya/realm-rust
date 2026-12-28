@@ -29,14 +29,10 @@ use super::schema::*;
 use crate::cxx::PendingException;
 use crate::db::{format_into, logger_log, p_bytes, p_int, p_string, p_uint, Printable, LEVEL_DEBUG};
 use crate::exceptions::{exception_d2, logic_error_c2};
-use crate::serializer::{s_append, s_bytes, throw_stale_accessor};
+use crate::serializer::{s_append, s_bytes};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null;
-use crate::group::{
-    do_get_table as group_do_get_table, group_key2ndx_checked, group_size,
-    remove_table_by_key as group_remove_table, table_key_iterator_deref, table_key_iterator_inc,
-    validate_primary_columns as group_validate_primary_columns,
-};
+use crate::group::Group;
 use crate::obj::{get_t_int as obj_get_int, Obj};
 use crate::object_store::object_schema::{object_schema_d1, object_type_print};
 use crate::object_store::schema::{schema_d1, schema_vector_c1 as schema_from_vec};
@@ -50,13 +46,7 @@ use crate::table::objects::{
     create_object as table_create_object, set_primary_key_column as table_set_primary_key_column,
 };
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
-use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
-use crate::array_string_short::find_first as ass_find_first;
 use crate::geospatial::table_get_column_key;
-use crate::group::{
-    add_table_with_primary_key as group_add_table_with_primary_key,
-    do_add_table as group_do_add_table,
-};
 use crate::obj::get_column_key as obj_get_column_key;
 use crate::object_store::schema::schema_compare;
 use crate::table::columns::rename_column as table_rename_column;
@@ -210,32 +200,6 @@ impl<F: FnMut()> Drop for OnDrop<F> {
 // Group / Table inline helpers
 // ---------------------------------------------------------------------------
 
-/// `Group::check_attached()` (throws `StaleAccessor`).
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-#[inline]
-unsafe fn check_attached(g: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !rd::<bool>(g, L::Group_m_attached) {
-            throw_stale_accessor();
-        }
-    }
-}
-
-/// # Safety
-///
-/// `t` points to a live `Table`.
-#[inline]
-unsafe fn table_ref_of(t: *mut u8) -> TableRef {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        TableRef { table: t, version: if t.is_null() { 0 } else { allocator_get_instance_version(t) } }
-    }
-}
-
 /// `TableRef Group::get_table(StringData)` (inline).
 ///
 /// # Safety
@@ -243,104 +207,17 @@ unsafe fn table_ref_of(t: *mut u8) -> TableRef {
 /// `g` points to a live `Group`.
 unsafe fn group_get_table_by_name(g: *mut u8, name: StringData) -> TableRef {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        check_attached(g);
-        table_ref_of(crate::group::do_get_table_by_name(g, name.data, name.size))
-    }
+    unsafe { Group::at(g) }.table_ref_by_name(name)
 }
 
-/// `TableRef Group::get_or_add_table(StringData, Table::Type)` (inline).
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-unsafe fn group_get_or_add_table(g: *mut u8, name: StringData, table_type: i32) -> TableRef {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        check_attached(g);
-        let mut t = crate::group::do_get_table_by_name(g, name.data, name.size);
-        if t.is_null() {
-            t = group_do_add_table(g, name, table_type, 1);
-        }
-        TableRef { table: t, version: allocator_get_instance_version(t) }
-    }
-}
-
-/// `TableRef Group::add_table(StringData, Table::Type)` (inline): the name
-/// must not be in use.
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-unsafe fn group_add_table(g: *mut u8, name: StringData, table_type: i32) -> TableRef {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        check_attached(g);
-        if ass_find_first(g.add(L::Group_m_table_names), name, 0, usize::MAX) != usize::MAX {
-            crate::group::throw_table_name_in_use();
-        }
-        let t = group_do_add_table(g, name, table_type, 1);
-        TableRef { table: t, version: allocator_get_instance_version(t) }
-    }
-}
-
-/// `ConstTableRef Group::get_table(TableKey) const` (inline).
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-unsafe fn group_get_table_by_key(g: *const u8, key: u32) -> TableRef {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        check_attached(g);
-        let ndx = group_key2ndx_checked(g, key);
-        table_ref_of(group_do_get_table(g as *mut u8, ndx))
-    }
-}
-
-/// `StringData Group::get_table_name(TableKey) const` (inline).
-///
-/// # Safety
-///
-/// `g` points to a live `Group`.
-unsafe fn group_get_table_name(g: *const u8, key: u32) -> StringData {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let ndx = group_key2ndx_checked(g, key);
-        let s = crate::array_string_short::get(g.add(L::Group_m_table_names), ndx);
-        StringData { data: s.data, size: s.size }
-    }
-}
-
-/// `TableKeyIterator` (the range-for of `group.get_table_keys()`).
-#[repr(C)]
-struct TableKeyIter {
-    group: *const u8,
-    pos: usize,
-    index_in_group: usize,
-    key: u32,
-}
-const _: () = assert!(core::mem::size_of::<TableKeyIter>() == L::TableKeyIterator_SIZE);
-
-/// `for (auto key : group.get_table_keys())`: the end is `size()` taken once.
-/// `f` returns false to stop.
+/// `for (auto key : group.get_table_keys())`. `f` returns false to stop.
 ///
 /// # Safety
 ///
 /// `g` points to a live `Group`. It is not changed during the walk.
-unsafe fn for_each_table_key(g: *const u8, mut f: impl FnMut(u32) -> bool) {
+unsafe fn for_each_table_key(g: *const u8, f: impl FnMut(u32) -> bool) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        let mut it = TableKeyIter { group: g, pos: 0, index_in_group: 0, key: L::TableKey_null_value };
-        let end = group_size(g);
-        while it.pos != end {
-            let k = table_key_iterator_deref((&raw mut it).cast());
-            if !f(k) {
-                return;
-            }
-            table_key_iterator_inc((&raw mut it).cast());
-        }
-    }
+    unsafe { Group::at(g) }.iter_table_keys().all(f);
 }
 
 /// # Safety
@@ -462,7 +339,7 @@ impl Drop for PropertyGuard {
 unsafe fn create_metadata_tables(g: *mut u8) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let meta = group_get_or_add_table(g, sd(METADATA_TABLE), TABLE_TOP_LEVEL);
+        let meta = Group::at(g).get_or_add_table(sd(METADATA_TABLE), TABLE_TOP_LEVEL as u8).new_ref();
         let t = table_ref_arrow((&raw const meta).cast());
         if rd::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) == 0 {
             let t = table_ref_arrow((&raw const meta).cast());
@@ -606,12 +483,13 @@ unsafe fn create_table(g: *mut u8, os: *const u8) {
         if !pk.is_null() {
             let pt = prop_type(pk);
             let table_type = if ty == TABLE_TOP_LEVEL_ASYMMETRIC { TABLE_TOP_LEVEL_ASYMMETRIC } else { TABLE_TOP_LEVEL };
-            group_add_table_with_primary_key(g, sd_of(n), to_core_type(pt), sd_of(pk.add(P_NAME)), is_nullable(pt) as u32, table_type);
+            let (pk_type, pk_name) = (to_core_type(pt), sd_of(pk.add(P_NAME)));
+            Group::at(g).add_table_with_primary_key(sd_of(n), pk_type, pk_name, is_nullable(pt), table_type as u8);
         } else if ty == TABLE_EMBEDDED {
-            group_add_table(g, sd_of(n), TABLE_EMBEDDED);
+            Group::at(g).add_table(sd_of(n), TABLE_EMBEDDED as u8);
         } else {
             let table_type = if ty == TABLE_TOP_LEVEL_ASYMMETRIC { TABLE_TOP_LEVEL_ASYMMETRIC } else { TABLE_TOP_LEVEL };
-            group_get_or_add_table(g, sd_of(n), table_type);
+            Group::at(g).get_or_add_table(sd_of(n), table_type as u8);
         }
     }
 }
@@ -1581,7 +1459,7 @@ pub unsafe extern "C-unwind" fn apply_schema_changes(
                 let _gc = OnDrop(|| vdeallocate(ch));
                 verify_no_changes_required(ch);
             }
-            group_validate_primary_columns(tr);
+            Group::at(tr).validate_primary_columns();
             set_schema_keys(tr, target_schema);
             set_schema_version(tr, target_schema_version);
             return;
@@ -1613,7 +1491,7 @@ pub unsafe extern "C-unwind" fn apply_schema_changes(
                 let _gc = OnDrop(|| vdeallocate(ch));
                 apply_post_migration_changes(tr, ch, old_schema, true, handle_backlinks);
             }
-            group_validate_primary_columns(tr);
+            Group::at(tr).validate_primary_columns();
         } else {
             // `{}`: an empty Schema, built and destroyed around the call.
             let mut eb = [0u64; VECTOR_SIZE / 8];
@@ -1645,9 +1523,9 @@ pub unsafe extern "C-unwind" fn schema_from_group(ret: *mut u8, g: *const u8) ->
         vinit(v);
         {
             let guard = OnUnwind(|| vector_destroy::<ObjectSchemaElem>(v));
-            schema_reserve(v, group_size(g));
+            schema_reserve(v, Group::at(g).table_count());
             for_each_table_key(g, |key| {
-                let object_type = object_type_for_table_name(group_get_table_name(g, key));
+                let object_type = object_type_for_table_name(Group::at(g).table_name(key));
                 if object_type.size != 0 {
                     // reserve(group.size()) leaves room for every table.
                     let e = vend(v);
@@ -1727,7 +1605,7 @@ pub unsafe extern "C-unwind" fn delete_data_for_object(g: *mut u8, object_type: 
     unsafe {
         let table = table_for_object_type_mut(g, object_type);
         if crate::table_ref::const_table_ref_bool((&raw const table).cast()) {
-            group_remove_table(g, table_key(table_ref_arrow((&raw const table).cast())));
+            Group::at(g).remove_table(table_key(table_ref_arrow((&raw const table).cast())));
         }
     }
 }
@@ -1743,7 +1621,7 @@ pub unsafe extern "C-unwind" fn is_empty(g: *const u8) -> bool {
     unsafe {
         let mut empty = true;
         for_each_table_key(g, |key| {
-            let table = group_get_table_by_key(g, key);
+            let table = Group::at(g).table_ref(key);
             let object_type = sd_bytes(object_type_for_table_name(table_get_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())))));
             if object_type.is_empty() || object_type.starts_with(b"__") {
                 return true;

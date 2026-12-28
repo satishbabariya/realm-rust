@@ -2,8 +2,7 @@
 //! that writes to a buffer of the caller.
 //!
 //! Its members are inline in C++. The vtables, VTT and construction vtable are weak
-//! and first emitted by group.o (always linked), so they are referenced, not
-//! defined, here.
+//! and first emitted by group.o, so `group/memory_streams.rs` defines them.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
@@ -24,6 +23,8 @@ extern "C" {
     static VT_MOSB: [u8; 0];
     #[link_name = "_ZTVSt15basic_streambufIcSt11char_traitsIcEE"]
     static VT_BASIC_STREAMBUF: [u8; 0];
+    #[link_name = "_ZTCN5realm4util17MemoryInputStreamE0_Si"]
+    static CV_ISTREAM_IN_MIS: [u8; 0];
     #[link_name = "_ZTVSo"]
     static VT_OSTREAM: [u8; 0];
     #[link_name = "_ZTVSt9basic_iosIcSt11char_traitsIcEE"]
@@ -356,5 +357,39 @@ impl MemoryOutputStream {
     /// The `std::ostream` that this starts with.
     pub(crate) fn as_ostream(&mut self) -> *mut u8 {
         (&raw mut *self).cast()
+    }
+}
+
+/// A C++ `util::MemoryInputStream`: a `std::istream`, its `MemoryInputStreambuf`, and the virtual base.
+#[repr(C)]
+pub(crate) struct MemoryInputStream {
+    vptr: *const u8,
+    /// `_M_gcount`
+    count: i64,
+    streambuf: Streambuf,
+    /// The other members of the `MemoryInputStreambuf`, which memory_stream.rs uses.
+    span: [*const u8; 3],
+    ios: Ios,
+    _pinned: PhantomPinned,
+}
+const _: () = {
+    assert!(offset_of!(MemoryInputStream, streambuf) == 0x10 && offset_of!(MemoryInputStream, ios) == 0x68);
+    assert!(size_of::<MemoryInputStream>() == 0x170);
+};
+
+impl MemoryInputStream {
+    /// `~MemoryInputStream()`
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract. The vptrs are as in `MemoryOutputStream::destroy`.
+        unsafe {
+            Streambuf::destroy(&raw mut (*this).streambuf);
+            (&raw mut (*this).count).write(0);
+            (&raw mut (*this).vptr).write(vtable(&raw const CV_ISTREAM_IN_MIS, 24));
+            (&raw mut (*this).ios.vptr).write(vtable(&raw const VT_BASIC_IOS, 16));
+            ios_base_d2((&raw mut (*this).ios).cast());
+        }
     }
 }

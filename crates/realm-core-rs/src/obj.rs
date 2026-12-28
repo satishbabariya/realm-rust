@@ -23,7 +23,7 @@ use crate::cluster_tree::ClusterTree;
 use crate::cxx::PendingException;
 use crate::db::{p_bytes, LocalString, Printable};
 use crate::error_codes::code;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::StdVec;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
@@ -549,7 +549,7 @@ impl CascadeState {
             mode,
             to_be_deleted: StdVec::EMPTY,
             to_be_nullified: StdVec::EMPTY,
-            group: crate::group::handle::group_ptr(group),
+            group: crate::group::group_ptr(group),
         }
     }
     /// `m_group`

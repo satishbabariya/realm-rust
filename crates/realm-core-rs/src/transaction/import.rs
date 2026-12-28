@@ -8,7 +8,7 @@ use core::ptr::null_mut;
 
 use crate::abi::layout as L;
 use crate::collection::base::CollectionBase;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::{self, LnkLst};
 use crate::obj_list::{ObjList, ObjListBox};

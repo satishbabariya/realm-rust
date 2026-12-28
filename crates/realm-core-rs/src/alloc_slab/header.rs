@@ -54,7 +54,12 @@ impl Header {
     pub(super) const EMPTY: Self =
         Header { top_refs: [0; 2], mnemonic: MNEMONIC, file_formats: [0; 2], reserved: 0, flags: 0 };
 
-    pub(super) fn as_bytes(&self) -> &[u8; HEADER_SIZE] {
+    /// The header of a file that is written in one pass, with a footer.
+    pub(crate) const fn streaming(file_format_version: i32) -> Self {
+        Header { top_refs: [STREAMING, 0], file_formats: [file_format_version as u8, 0], ..Self::EMPTY }
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; HEADER_SIZE] {
         // SAFETY: the struct has only integers, and no padding.
         unsafe { &*(&raw const *self).cast() }
     }
@@ -294,9 +299,8 @@ impl SlabAlloc {
 /// `header` must be writable.
 #[export_name = "_ZN5realm9SlabAlloc21init_streaming_headerEPNS0_6HeaderEi"]
 pub unsafe extern "C" fn init_streaming_header(header: *mut Header, file_format_version: i32) {
-    let top_refs = [STREAMING, 0];
     // SAFETY: same contract.
-    unsafe { header.write(Header { top_refs, file_formats: [file_format_version as u8, 0], ..Header::EMPTY }) }
+    unsafe { header.write(Header::streaming(file_format_version)) }
 }
 
 /// `int get_committed_file_format_version() noexcept`

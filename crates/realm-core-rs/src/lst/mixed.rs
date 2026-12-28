@@ -27,12 +27,11 @@ use crate::dictionary::json::element_to_json;
 use crate::dictionary::nested::{salt_of, stable_index};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::group;
 use crate::libstdcxx::{CxxBox, LocalVec, StdVec};
 use crate::obj::{CascadeState, Obj, MODE_ALL, MODE_STRONG};
 use crate::path_element::{FullPath, Path, PathElement};
 use crate::shared_ptr::{InPlaceBlock, SharedPtr};
-use crate::table::columns::{get_parent_group, remove_recursive};
+use crate::table::columns::remove_recursive;
 use crate::table::Table;
 use crate::throw::{throw, Class};
 use crate::to_string::{OStream, Ostream};
@@ -662,8 +661,7 @@ impl LstMixed {
 
 /// `group->validate(link)`: throws if the group of the table does not have the object.
 pub(crate) fn validate_link(table: &Table, link: ObjLink) {
-    // SAFETY: a table of a list has a group, which is alive.
-    unsafe { group::validate(get_parent_group(table), link) } // Throws
+    table.group().validate(link) // Throws
 }
 
 /// Links.

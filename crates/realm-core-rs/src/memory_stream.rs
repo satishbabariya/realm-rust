@@ -4,8 +4,8 @@
 //!
 //! Everything else in memory_stream.o (the stream classes' vtables, VTTs,
 //! construction vtables, typeinfo and inline destructors) is weak and first
-//! emitted by group.o, which stays C++, so nothing more is defined here. The
-//! vtables there point at these functions by symbol.
+//! emitted by group.o, so `group/memory_streams.rs` defines it. The vtables there
+//! point at these functions by symbol.
 //!
 //! `pos_type` is `std::fpos<mbstate_t>` (16 bytes, trivially copyable): it is
 //! returned in RAX/RDX and passed by value in two registers. Every result

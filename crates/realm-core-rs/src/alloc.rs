@@ -549,6 +549,25 @@ impl WrappedAllocator {
         self.alloc.load(Ordering::Relaxed)
     }
 
+    /// `switch_underlying_allocator(alloc)`
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new).
+    pub(crate) unsafe fn wrap(&self, alloc: *mut u8) {
+        self.alloc.store(alloc.cast(), Ordering::Relaxed);
+    }
+
+    /// `update_from_underlying_allocator(writable)`
+    pub(crate) fn update_from_wrapped(&self, writable: bool) {
+        // SAFETY: the wrapped allocator is valid.
+        let alloc = unsafe { &*self.wrapped() };
+        self.base.baseline.store(alloc.baseline.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.base.debug_watch.store(0, Ordering::Relaxed);
+        let translations = alloc.ref_translation_ptr.load(Ordering::Relaxed);
+        self.base.ref_translation_ptr.store(translations, Ordering::SeqCst);
+        self.set_read_only(!writable);
+    }
+
     pub(crate) fn set_read_only(&self, read_only: bool) {
         self.base.is_read_only.store(read_only, Ordering::Relaxed);
     }

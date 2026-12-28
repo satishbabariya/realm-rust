@@ -24,7 +24,8 @@ use crate::abi::layout as L;
 use crate::alloc::WrappedAllocator;
 use crate::array_string_short::StringData;
 use crate::cluster_tree::ClusterTree;
-use crate::group::handle::Group;
+use crate::cxx::OnDrop;
+use crate::group::Group;
 use crate::index_string::handle::Index;
 use crate::index_string::StringIndex;
 use crate::libstdcxx::{StdVec, VecCell};
@@ -230,13 +231,44 @@ impl Table {
     }
 
     /// The group that this must be in.
-    fn group(&self) -> &Group {
+    pub(crate) fn group(&self) -> &Group {
         self.parent_group().expect("the table is in a group")
     }
 
     /// `m_own_ref`
     pub(crate) fn own_ref(&self) -> TableRef {
         self.own_ref.get()
+    }
+
+    /// `TableRef(this, m_alloc.get_instance_version())`: a ref to the table as it is now.
+    pub(crate) fn new_ref(&self) -> TableRef {
+        TableRef { table: self.as_ptr(), version: self.instance_version() }
+    }
+
+    /// `update_allocator_wrapper(writable)`: takes over the state of the allocator of the group.
+    pub(crate) fn update_allocator_wrapper(&self, writable: bool) {
+        self.alloc.update_from_wrapped(writable);
+    }
+
+    /// `revive(repl, alloc, writable)`: makes this ready for `init`, after `fully_detach`.
+    ///
+    /// # Safety
+    /// As for [`table_c1`].
+    pub(crate) unsafe fn revive(&self, repl: *const *mut u8, alloc: *mut u8, writable: bool) {
+        // SAFETY: same contract.
+        unsafe { self.alloc.wrap(alloc) };
+        self.alloc.update_from_wrapped(writable);
+        self.repl.set(repl);
+        self.own_ref.set(self.new_ref());
+        self.bump_content_version();
+        self.bump_storage_version();
+    }
+
+    /// Runs `f` while the table has no replication, as with a `DisableReplication`.
+    pub(crate) fn without_replication<R>(&self, f: impl FnOnce() -> R) -> R {
+        let repl = self.repl.replace((&raw const G_DUMMY_REPLICATION).cast());
+        let _restore = OnDrop::new(|| self.repl.set(repl));
+        f() // Throws
     }
 
     /// `get_key()`

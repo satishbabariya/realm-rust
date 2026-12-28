@@ -32,22 +32,25 @@ extern "C-unwind" {
     fn overflow_error_ctor(this: *mut u8, what: *const u8);
 }
 extern "C" {
+    #[link_name = "_ZTVN5realm5_impl12OutputStreamE"]
+    static VTABLE: [*const u8; 0];
     #[link_name = "_ZTISt14overflow_error"]
     static TYPEINFO_OVERFLOW_ERROR: u8;
     #[link_name = "_ZNSt14overflow_errorD1Ev"]
     fn overflow_error_dtor(this: *mut u8);
 }
 
-/// A C++ `OutputStream`.
+/// A C++ `OutputStream`, which writes to a `std::ostream`. A reference to one is a promise that this
+/// is still there.
 #[repr(C)]
-struct Repr {
+pub struct OutputStream {
     vptr: *const u8,
     next_ref: usize,
     out: *mut u8,
 }
-const _: () = assert!(size_of::<Repr>() == L::OutputStream_SIZE);
-const _: () = assert!(offset_of!(Repr, next_ref) == L::OutputStream_m_next_ref);
-const _: () = assert!(offset_of!(Repr, out) == L::OutputStream_m_out);
+const _: () = assert!(size_of::<OutputStream>() == L::OutputStream_SIZE);
+const _: () = assert!(offset_of!(OutputStream, next_ref) == L::OutputStream_m_next_ref);
+const _: () = assert!(offset_of!(OutputStream, out) == L::OutputStream_m_out);
 
 /// `throw util::overflow_error("Stream size overflow")` (see module doc).
 #[cold]
@@ -61,7 +64,28 @@ fn throw_stream_size_overflow() -> ! {
     }
 }
 
-impl Repr {
+impl OutputStream {
+    /// `OutputStream(out)`
+    ///
+    /// # Safety
+    /// `out` must be a constructed `std::ostream`, which outlives this.
+    pub(crate) unsafe fn new(out: *mut u8) -> Self {
+        // The functions are after the offset to top and the type info.
+        let vptr = (&raw const VTABLE).cast::<u8>().wrapping_add(16);
+        OutputStream { vptr, next_ref: 0, out }
+    }
+
+    /// `write(data, size)`
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
+        // SAFETY: the stream is constructed.
+        unsafe { write((&raw mut *self).cast(), bytes.as_ptr(), bytes.len()) } // Throws
+    }
+
+    /// `get_ref_of_next_array()`
+    pub(crate) fn next_ref(&self) -> usize {
+        self.next_ref
+    }
+
     /// `m_next_ref += size` with `int_add_with_overflow_detect`. Returns the old value.
     fn advance(&mut self, size: usize) -> usize {
         match self.next_ref.checked_add(size) {
@@ -82,7 +106,7 @@ pub unsafe extern "C-unwind" fn do_write(this: *mut u8, mut data: *const u8, mut
     const MAX_PUT: usize = isize::MAX as usize;
     // SAFETY: same contract; the writes go through `data` once.
     unsafe {
-        let out = (*this.cast::<Repr>()).out;
+        let out = (*this.cast::<OutputStream>()).out;
         while size > MAX_PUT {
             ostream_write(out, data, MAX_PUT as isize); // Throws
             data = data.add(MAX_PUT);
@@ -102,7 +126,7 @@ pub unsafe extern "C-unwind" fn write(this: *mut u8, data: *const u8, size: usiz
     // SAFETY: same contract.
     unsafe {
         do_write(this, data, size); // Throws
-        (*this.cast::<Repr>()).advance(size); // Throws
+        (*this.cast::<OutputStream>()).advance(size); // Throws
     }
 }
 
@@ -118,8 +142,8 @@ pub unsafe extern "C-unwind" fn write(this: *mut u8, data: *const u8, size: usiz
 pub unsafe extern "C-unwind" fn write_array(this: *mut u8, data: *const u8, size: usize, checksum: u32) -> usize {
     // SAFETY: same contract.
     unsafe {
-        ostream_write((*this.cast::<Repr>()).out, checksum.to_ne_bytes().as_ptr(), 4); // Throws
+        ostream_write((*this.cast::<OutputStream>()).out, checksum.to_ne_bytes().as_ptr(), 4); // Throws
         do_write(this, data.add(4), size - 4); // Throws
-        (*this.cast::<Repr>()).advance(size) // Throws
+        (*this.cast::<OutputStream>()).advance(size) // Throws
     }
 }

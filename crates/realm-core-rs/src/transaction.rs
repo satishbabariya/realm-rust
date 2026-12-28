@@ -34,8 +34,7 @@ use crate::db::{
     ReadLockInfo, SharedPtr, TransactionRef, VersionId, LEVEL_ERROR, LEVEL_INFO, LEVEL_TRACE,
 };
 use crate::group_writer::committer::GroupCommitter;
-use crate::group::handle::{fake_target_file_format, Group};
-use crate::group::{group_c2_slab, group_d2, group_get_child_ref, group_update_child_ref};
+use crate::group::{fake_target_file_format, group_get_child_ref, group_update_child_ref, Group, TI_GROUP};
 use crate::history::handle::{HistoryRef, OwnedHistory};
 use crate::libstdcxx::StdVec;
 use crate::mutex::{Condition, Locked, Mutex};
@@ -168,17 +167,12 @@ const _: () = {
 
 // --- vtable / RTTI ---------------------------------------------------------------
 
-extern "C" {
-    #[link_name = "_ZTIN5realm5GroupE"]
-    static GROUP_TYPEINFO: [u8; 0];
-}
-
 #[export_name = "_ZTSN5realm11TransactionE"]
 pub static TRANSACTION_TYPEINFO_NAME: [u8; 22] = name_bytes("N5realm11TransactionE\0");
 
 #[export_name = "_ZTIN5realm11TransactionE"]
 pub static TRANSACTION_TYPEINFO: [Slot; 3] =
-    si_class_type_info(&TRANSACTION_TYPEINFO_NAME, (&raw const GROUP_TYPEINFO).cast());
+    si_class_type_info(&TRANSACTION_TYPEINFO_NAME, TI_GROUP.as_ptr().cast());
 
 #[export_name = "_ZTVN5realm11TransactionE"]
 pub static TRANSACTION_VTABLE: [Slot; 8] = [
@@ -222,7 +216,7 @@ impl Transaction {
     ) {
         // SAFETY: same contract. This writes all fields before it makes a reference.
         let (this, on_unwind) = unsafe {
-            group_c2_slab(this.cast(), alloc);
+            Group::construct(this.cast(), alloc.cast());
             this.cast::<*const u8>().write(address_point(&TRANSACTION_VTABLE));
             (&raw mut (*this).db).write(Cell::new(db.clone()));
             (&raw mut (*this).history_read).write(Cell::new(None));
@@ -270,7 +264,7 @@ impl Transaction {
             (&raw mut (*this).commit_exception).drop_in_place();
             (&raw mut (*this).history_read).drop_in_place();
             (&raw mut (*this).db).drop_in_place();
-            group_d2(this.cast());
+            Group::destroy(this.cast());
         }
     }
 

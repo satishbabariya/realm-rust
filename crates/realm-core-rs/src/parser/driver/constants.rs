@@ -829,13 +829,7 @@ pub unsafe extern "C-unwind" fn constant_node_visit(ret: *mut *mut u8, this: *mu
 /// `g` points to a live `Group`.
 unsafe fn group_get_table(g: *mut u8, name: &[u8]) -> TableRef {
     // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        if !rd::<bool>(g, L::Group_m_attached) {
-            crate::serializer::throw_stale_accessor();
-        }
-        let t = crate::group::do_get_table_by_name(g, name.as_ptr(), name.len());
-        TableRef { table: t, version: if t.is_null() { 0 } else { crate::table::allocator_get_instance_version(t) } }
-    }
+    unsafe { crate::group::Group::at(g) }.table_ref_by_name(crate::types::StringData::of(name))
 }
 
 /// `std::unique_ptr<ConstantMixedList> ConstantNode::copy_list_of_args(std::vector<Mixed>&)`

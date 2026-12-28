@@ -482,16 +482,6 @@ fn unlock_fd(fd: i32) {
 }
 
 impl File {
-    /// The `File` at an address, for files that are not converted yet.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `File` that stays valid during `'a`, and that nothing else
-    /// moves or opens meanwhile.
-    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a mut File {
-        // SAFETY: same contract.
-        unsafe { &mut *this.cast_mut().cast() }
-    }
-
     /// `File()`
     ///
     /// # Safety

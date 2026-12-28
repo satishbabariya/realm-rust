@@ -24,7 +24,7 @@ use crate::collection::base::{CollectionBase, CollectionType};
 use crate::cxx::operator_delete;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::TypeMismatch;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::{LocalVec, Movable, StdVec};
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
@@ -314,7 +314,9 @@ extern "C-unwind" fn add_class(this: &mut CopyReplication<'_>, _key: u32, name: 
     // GCC leaves the upper bits of narrow argument registers undefined.
     let table_type = table_type as u8;
     match this.find_table(name) {
-        None => this.destination().add_table(name, table_type), // Throws
+        None => {
+            this.destination().add_table(name, table_type); // Throws
+        }
         Some(existing) if existing.table_type() != table_type => {
             throw_type_mismatch(c"Incompatible class: %1", &[name])
         }

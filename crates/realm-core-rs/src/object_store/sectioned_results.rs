@@ -859,10 +859,9 @@ pub unsafe extern "C-unwind" fn realm_rs_sr_first_letter_link_call(
     unsafe {
         let key = (*value).w[0] as i64;
         let table = (*value).w[1] as u32;
-        let group = realm_read_group((*realm)[0] as *mut u8);
-        let mut obj = [0u64; L::Obj_SIZE / 8];
-        crate::group::get_object(obj.as_mut_ptr().cast(), group, crate::types::ObjLink::new(key, table as u32));
-        let v = obj_get_string(obj.as_ptr().cast(), *at::<i64>(this, 8));
+        let group = crate::group::Group::at(realm_read_group((*realm)[0] as *mut u8));
+        let obj = group.object(crate::types::ObjLink::new(key, table));
+        let v = obj_get_string((&raw const obj).cast(), *at::<i64>(this, 8));
         first_letter(ret, v.data, v.size)
     }
 }
