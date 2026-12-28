@@ -35,7 +35,7 @@ use crate::race_detector::RaceDetector;
 use crate::sort_descriptor::ordering_get_description;
 use crate::table::columns::get_opposite_column;
 use crate::table::objects::batch_erase_objects;
-use crate::table::{table_versions_eq, Table, TableVersion, TableVersions};
+use crate::table::{Table, TableVersion, TableVersions};
 use crate::table_ref::const_table_ref_bool;
 use crate::to_json::obj_to_json;
 use crate::to_string::{OStream, Ostream};
@@ -390,10 +390,9 @@ impl TableView {
     /// `m_last_seen_versions == get_dependency_versions()`
     fn has_seen_versions(&self) -> bool {
         let current = self.dependencies(); // Throws
-        let seen = self.seen_versions.take();
-        let is_same = table_versions_eq(&seen.0, &current.0);
-        self.seen_versions.move_from(seen);
-        is_same
+        // This only reads the view, because more than one thread can ask if it is in sync.
+        let seen = self.seen_versions.iter().map(|table| table.content_version);
+        seen.eq(current.0.as_slice().iter().map(|table| table.content_version))
     }
 
     /// `get_dependencies(m_last_seen_versions)`, which is empty. Its buffer is used again.

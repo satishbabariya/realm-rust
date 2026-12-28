@@ -10,6 +10,7 @@ use core::ptr::{null_mut, NonNull};
 use core::slice;
 use core::sync::atomic::Ordering;
 
+use super::blocks::Slab;
 use super::{align_to_section, section_index, SlabAlloc};
 use crate::abi::layout as L;
 use crate::alloc::{throw_bad_alloc, RefTranslation, SECTION_SIZE};
@@ -193,16 +194,13 @@ impl SlabAlloc {
     /// `extend_fast_mapping_with_slab(address)`: adds an entry for the slab that was added last.
     pub(super) fn extend_translations_with_slab(&self, addr: *mut u8) {
         let size = self.translation_table_size.get() + 1;
-        // The slab is there already, so the size counts it even if the rest of this throws. The old table
-        // can then be shorter than the size says, the next time.
-        self.translation_table_size.set(size);
         let new = Translations::new(size); // Throws
         self.with_translations(|old| {
             new[..size - 1].iter().zip(old).for_each(|(new, old)| new.assign(old));
         });
         new[size - 1].mapping_addr.set(addr);
         new[size - 1].lowest_possible_xover_offset.store(SECTION_SIZE, Ordering::Relaxed);
-        let count = size - self.slabs.take().len();
+        let count = size - self.slabs.len();
         let replaced_at_version = self.youngest_live_version.get();
         // The new table is in use only when there is a place for the old one.
         self.old_translations.take().emplace_back(|| OldRefTranslation {
@@ -210,33 +208,32 @@ impl SlabAlloc {
             count,
             translations: self.replace_translations(Some(new)),
         }); // Throws
+        self.translation_table_size.set(size);
     }
 
     /// `rebuild_translations(requires_new_translation, old_num_sections)`: sets the entries of all slabs
     /// and of the sections from `old_num_sections` on. An entry that is in use can only be changed in a new
     /// table, so the caller must ask for one then.
     fn rebuild_translations(&self, requires_new_translation: bool, old_num_sections: usize) {
-        let slabs = self.slabs.take();
-        let mappings = self.mappings.take();
-        let memory = self.memory.take();
-        let num_sections = if self.is_in_memory() { memory.len() } else { mappings.len() };
+        let num_sections = if self.is_in_memory() { self.memory.len() } else { self.mappings.len() };
+        let num_slabs = self.slabs.len();
         let fill = |table: &[RefTranslation], first: usize| {
-            for (ndx, entry) in table.iter().enumerate().take(num_sections).skip(first) {
-                if self.is_in_memory() {
-                    entry.mapping_addr.set(memory.as_slice()[ndx].addr.as_ptr());
-                } else {
-                    let mapping = &mappings.as_slice()[ndx].primary;
-                    entry.mapping_addr.set(mapping.addr());
-                    entry.encrypted_mapping.set(encrypted_mapping_of(mapping));
+            let (sections, slabs) = table.split_at(num_sections);
+            if self.is_in_memory() {
+                let addrs = self.memory.values(|buffer| buffer.addr.as_ptr());
+                sections.iter().zip(addrs).skip(first).for_each(|(entry, addr)| entry.mapping_addr.set(addr));
+            } else {
+                let mappings = self.mappings.values(|entry| (entry.primary.addr(), encrypted_mapping_of(&entry.primary)));
+                for (entry, (addr, encrypted)) in sections.iter().zip(mappings).skip(first) {
+                    entry.mapping_addr.set(addr);
+                    entry.encrypted_mapping.set(encrypted);
                 }
             }
-            for (entry, slab) in table[num_sections..].iter().zip(slabs.as_slice()) {
-                entry.mapping_addr.set(slab.addr());
-            }
+            slabs.iter().zip(self.slabs.values(Slab::addr)).for_each(|(entry, addr)| entry.mapping_addr.set(addr));
         };
 
         let old_size = self.translation_table_size.get();
-        let size = num_sections + slabs.len();
+        let size = num_sections + num_slabs;
         if !requires_new_translation && old_size >= size {
             self.with_translations(|table| fill(table, old_num_sections));
             // Threads that load the pointer after this see the new entries.
@@ -256,7 +253,7 @@ impl SlabAlloc {
             let replaced_at_version = self.youngest_live_version.get();
             old_translations.push(OldRefTranslation {
                 replaced_at_version,
-                count: old_size - slabs.len(),
+                count: old_size - num_slabs,
                 translations,
             });
         }
@@ -346,9 +343,7 @@ impl SlabAlloc {
             let (num_kept, replaced) = self.extend_mappings(old_size, file_size); // Throws
             self.set_baseline(file_size);
             let displacement = align_to_section(file_size) - align_to_section(old_size);
-            for slab in self.slabs.take().as_mut_slice() {
-                slab.ref_end += displacement;
-            }
+            self.slabs.change_each(displacement, |slab, displacement| slab.ref_end += displacement);
             self.rebuild_free_blocks(); // Throws
             self.rebuild_translations(replaced, num_kept); // Throws
         }
@@ -370,16 +365,16 @@ impl SlabAlloc {
             return; // Another thread was faster.
         }
         let base = offset & !(page_size() - 1);
-        let mut mappings = self.mappings.take();
-        let xover = &mut mappings.as_mut_slice()[ndx].xover;
-        if xover.addr().is_null() {
+        let xover = || self.mappings.get(ndx, |entry| (entry.xover.addr(), encrypted_mapping_of(&entry.xover)));
+        if xover().is_some_and(|(addr, _)| addr.is_null()) {
             let mut mapping = MapBase::new();
             self.map(&mut mapping, offset + size - base, ndx * SECTION_SIZE + base); // Throws
-            *xover = mapping;
+            self.mappings.set(ndx, mapping, |entry, mapping| entry.xover = mapping);
         }
+        let (addr, encrypted) = xover().expect("the section is mapped");
         translation.xover_mapping_base.set(base);
-        translation.xover_encrypted_mapping.set(encrypted_mapping_of(xover));
-        translation.xover_mapping_addr.store(xover.addr(), Ordering::Release);
+        translation.xover_encrypted_mapping.set(encrypted);
+        translation.xover_mapping_addr.store(addr, Ordering::Release);
     }
 
     /// `purge_old_mappings(oldest_live_version, youngest_live_version)`: frees the mappings that no
@@ -409,26 +404,25 @@ impl SlabAlloc {
 
     /// The size of the memory for a file in memory.
     pub(super) fn memory_size(&self) -> usize {
-        self.memory.take().as_slice().iter().map(|buffer| buffer.size).sum()
+        self.memory.values(|buffer| buffer.size).sum()
     }
 
     /// `translate_memory_pos(ref)`: where a part of a file in memory is. Panics if there is no such part.
     pub(crate) fn translate_memory_pos(&self, r#ref: usize) -> *mut u8 {
-        let memory = self.memory.take();
-        let buffer = &memory.as_slice()[section_index(r#ref)];
-        buffer.addr.as_ptr().wrapping_add(r#ref - buffer.start_ref)
+        let buffer = self.memory.get(section_index(r#ref), |buffer| (buffer.addr.as_ptr(), buffer.start_ref));
+        let (addr, start_ref) = buffer.expect("the file has this part");
+        addr.wrapping_add(r#ref - start_ref)
     }
 
     /// The address of the start of the file, which must be mapped.
     pub(super) fn first_mapping(&self) -> *mut u8 {
-        self.mappings.take().as_slice()[0].primary.addr()
+        self.mappings.get(0, |first| first.primary.addr()).expect("the start of the file is mapped")
     }
 
     /// Lets the start of the file be read after another process may have changed it.
     pub(super) fn refresh_start_of_file(&self) {
-        if let Some(first) = self.mappings.take().as_slice().first() {
-            first.primary.read_barrier_at(0, L::SlabAlloc_Header_SIZE); // Throws
-        }
+        // Throws
+        self.mappings.get(0, |first| first.primary.read_barrier_at(0, L::SlabAlloc_Header_SIZE));
     }
 }
 

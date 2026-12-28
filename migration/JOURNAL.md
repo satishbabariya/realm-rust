@@ -7004,8 +7004,11 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`SlabAlloc` is typed. Its vectors are taken out of the allocator while they are used,** so that no reference into one of them
   is alive when a callback changes the allocator. The rings of free blocks are walked with a `Block` handle.
 - **A new translation table is only swapped in when there is a place for the old one.** The place is reserved first, which keeps
-  the order of allocations of C++. The size of the table counts a new slab before the new table is allocated, as in C++, so that
-  it is right when the allocation fails.
+  the order of allocations of C++. If the new table can't be allocated, the new slab is removed again. C++ keeps it without a
+  translation, and reads after the end of the table when that was the first slab.
+- **A C++ method that only reads must not write in the port either,** not even for a moment. Threads can call `get_allocated_size`
+  and `is_in_sync` at the same time. Taking a vector out of its cell to read it is a write, and two threads then free it. `Member`
+  and `VecCell` have methods that only read.
 - **The `catch (...)` for "unknown error" when a file is opened is not there.** Nothing in that call throws anything but a
   `std::exception`.
 - **`do_free` can unwind,** because the race detector throws. A ref out of range or an inconsistent slab is a panic.
