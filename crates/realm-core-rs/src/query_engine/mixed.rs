@@ -474,10 +474,9 @@ unsafe fn types_comparable_with_value(this: *mut u8, key: i64) -> bool {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let t = const_table_ref_arrow(this.add(PN_TABLE).cast());
-        let mut obj = [0u64; L::Obj_SIZE / 8];
-        crate::replication::table_get_object(obj.as_mut_ptr().cast(), t, key);
+        let obj = Table::from_ptr(t).clusters.get(key);
         let mut to_check = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-        crate::serializer::obj_get_any(&mut to_check, obj.as_ptr().cast(), cond_col(this));
+        crate::serializer::obj_get_any(&mut to_check, (&raw const obj).cast(), cond_col(this));
         crate::mixed::types_are_comparable(&to_check, &*value(this))
     }
 }

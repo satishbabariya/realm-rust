@@ -20,7 +20,8 @@ use crate::cxx::{operator_delete, operator_new, try_catch_all};
 use crate::db::{p_bytes, sp_add_ref_lock};
 use crate::dictionary::Dictionary;
 use crate::error_codes::code;
-use crate::libstdcxx::LocalVec;
+use crate::libstdcxx::{LocalVec, StdVec};
+use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
 use crate::lst::ListBase;
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
@@ -30,6 +31,7 @@ use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
+use crate::transact_log::StableIndex;
 use crate::types::{Mixed, ObjLink, StringData, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
@@ -123,6 +125,14 @@ impl CollectionBase {
         unsafe { call_virtual!(self, CollectionBase_get_any_VSLOT, ndx => usize; Mixed) } // Throws
     }
 
+    /// `sort(indices, ascending)`: replaces `indices` by the indices of the elements in sorted order.
+    pub(crate) fn sort(&self, indices: &mut LocalVec<usize>, ascending: bool) {
+        // SAFETY: the slot has this signature.
+        unsafe {
+            call_virtual!(self, SetBase_sort_VSLOT, &mut indices.0 => &mut StdVec<usize>, ascending => bool) // Throws
+        }
+    }
+
     /// `clear()`
     pub(crate) fn clear(&self) {
         // SAFETY: the slot has this signature.
@@ -139,6 +149,36 @@ impl CollectionBase {
     pub(crate) fn obj(&self) -> Obj {
         // SAFETY: the object is constructed, and a plain value.
         unsafe { (*self.obj_ptr()).clone() }
+    }
+
+    /// `get_owner_key()`: the key of the object.
+    pub(crate) fn owner_key(&self) -> i64 {
+        // SAFETY: the object is constructed.
+        unsafe { (*self.obj_ptr()).key }
+    }
+
+    /// `get_table()`: the table of the object. Throws if the ref to it is null or stale.
+    pub(crate) fn table(&self) -> &Table {
+        // SAFETY: the collection has the object, or its owner has it.
+        unsafe { (*self.obj_ptr()).table() } // Throws
+    }
+
+    /// The table of the object, even if it is detached.
+    pub(crate) fn unchecked_table(&self) -> &Table {
+        // SAFETY: as in `table`.
+        unsafe { (*self.obj_ptr()).unchecked_table() }
+    }
+
+    /// `get_stable_path()`: as [`short_path`](Self::short_path), with indices that do not change.
+    pub(crate) fn stable_path(&self) -> LocalVec<StableIndex> {
+        // SAFETY: the slot has this signature. A vector is returned in memory.
+        unsafe { call_virtual!(self, CollectionBase_get_stable_path_VSLOT; LocalVec<StableIndex>) } // Throws
+    }
+
+    /// `translate_index(ndx)`: the index that is stored for this one.
+    pub(crate) fn translate_index(&self, ndx: usize) -> usize {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_translate_index_VSLOT, ndx => usize; usize) } // Throws
     }
 
     /// `get_col_key()`
@@ -220,6 +260,12 @@ impl CollectionBase {
         unsafe { self.dynamic_cast(&raw const TI_LST_BASE) }
     }
 
+    /// `dynamic_cast<const LnkLst*>(this)`
+    pub(crate) fn as_link_list(&self) -> Option<&LnkLst> {
+        // SAFETY: the type info is that of the class.
+        unsafe { self.dynamic_cast(&raw const TI_LNK_LST) }
+    }
+
     /// `dynamic_cast<const SetBase*>(this)`
     pub(crate) fn as_set(&self) -> Option<&SetBase> {
         // SAFETY: the type info is that of the class.
@@ -248,6 +294,8 @@ extern "C" {
     static TI_LST_MIXED: u8;
     #[link_name = "_ZTIN5realm7LstBaseE"]
     static TI_LST_BASE: u8;
+    #[link_name = "_ZTIN5realm6LnkLstE"]
+    static TI_LNK_LST: u8;
     #[link_name = "_ZTIN5realm7SetBaseE"]
     static TI_SET_BASE: u8;
     #[link_name = "_ZTIN5realm10DictionaryE"]

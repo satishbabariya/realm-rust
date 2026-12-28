@@ -1547,7 +1547,7 @@ pub unsafe extern "C-unwind" fn list_results_notifier_ctor2(this: *mut u8, targe
             let t = cb_get_table(lst);
             let tp = const_table_ref_arrow(&t);
             let first = *(path.ptr() as *const *mut u8);
-            let name = crate::replication::table_get_column_name(tp, *(first as *const i64));
+            let name = Table::from_ptr(tp).column_name(*(first as *const i64));
 
             // path[0] = PathElement(prop_name); (the copy assignment)
             let mut elem = StdStringObj::new();

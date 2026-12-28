@@ -3,7 +3,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 use core::ffi::CStr;
 
@@ -12,26 +11,22 @@ use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::db::Db;
 use crate::dictionary::base::DictionaryBase;
+use super::base::ReplicationBase;
 use crate::global_key::GlobalKey;
 use crate::history::handle::{HistoryRef, OwnedHistory};
-use crate::logger::Logger;
+use crate::logger::{Logger, CAT_OBJECT};
 use crate::lst::ListBase;
 use crate::set::SetBase;
 use crate::table::Table;
 use crate::types::{Printable, StringData};
 
-extern "C" {
-    #[link_name = "_ZN5realm4util11LogCategory6objectE"]
-    static LOG_CATEGORY_OBJECT: u8;
-}
-
 /// `Logger::Level::debug`
 const LOG_DEBUG: i32 = 5;
 
-/// A C++ `Replication`. A reference to one is a promise that it is constructed and that it
-/// outlives the reference. Other pointers reach it at the same time, so all of it is a cell.
-#[repr(C, align(8))]
-pub struct Replication(UnsafeCell<[u8; L::Replication_SIZE]>);
+/// A C++ `Replication` of any class. A reference to one is a promise that it is constructed and that
+/// it outlives the reference.
+#[repr(transparent)]
+pub struct Replication(ReplicationBase);
 
 /// Calls the virtual function in a slot, which has these parameters after `this`.
 macro_rules! call_virtual {
@@ -50,7 +45,7 @@ impl Replication {
     }
 
     pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.0.get().cast()
+        self.0.as_ptr()
     }
 
     /// `add_class(TableKey, StringData name, Table::Type)`
@@ -129,8 +124,7 @@ impl Replication {
 
     /// `create_linked_object(const Table*, ObjKey)`, which is not virtual.
     pub(crate) fn create_linked_object(&self, table: &Table, key: i64) {
-        // SAFETY: both objects are valid.
-        unsafe { super::create_linked_object(self.as_ptr(), table.as_ptr(), key) } // Throws
+        super::create_linked_object(&self.0, table, key) // Throws
     }
 
     /// `typed_link_change(const Table* source, ColKey, TableKey destination)`
@@ -308,15 +302,9 @@ impl Replication {
 
     /// `get_uncommitted_changes()`: the log of this write transaction.
     pub(crate) fn uncommitted_changes(&self) -> &[u8] {
-        // SAFETY: the object is valid. The encoder has written these bytes, which stay until the next change.
-        unsafe {
-            let (data, size) = super::uncommitted_changes(self.as_ptr());
-            if size == 0 {
-                &[]
-            } else {
-                core::slice::from_raw_parts(data, size)
-            }
-        }
+        let changes = self.0.uncommitted_changes();
+        // SAFETY: the encoder has written these bytes, which stay until the next change.
+        unsafe { crate::char_buffer::span(changes.data, changes.size) }
     }
 
     /// `initiate_transact(group, current_version, history_updated)`
@@ -331,14 +319,13 @@ impl Replication {
             }
             let updated = u32::from(history_updated);
             call_virtual!(self, 0x120, (group => *mut u8, current_version => u64, updated => u32)); // Throws
-            super::unselect_all(self.as_ptr());
         }
+        self.0.unselect_all();
     }
 
     /// `prepare_commit(orig_version)`: adds the changes to the history. Returns the new version.
     pub(crate) fn prepare_commit(&self, orig_version: u64) -> u64 {
-        // SAFETY: the object is valid.
-        unsafe { super::prepare_commit(self.as_ptr(), orig_version) } // Throws
+        super::prepare_commit(&self.0, orig_version) // Throws
     }
 
     /// `finalize_commit()`
@@ -352,14 +339,13 @@ impl Replication {
     /// # Safety
     /// `logger` must be null, or a `Logger` for as long as this is used.
     pub(crate) unsafe fn set_logger(&self, logger: *const Logger) {
-        // SAFETY: the object is valid, and has the pointer at this offset.
-        unsafe { self.as_ptr().add(L::Replication_m_logger).cast::<*const Logger>().write(logger) }
+        // SAFETY: same contract.
+        unsafe { self.0.set_logger(logger) }
     }
 
     /// `get_logger()`, which can be null.
     pub(crate) fn logger(&self) -> *mut u8 {
-        // SAFETY: the object is valid, and has the pointer at this offset.
-        unsafe { *self.as_ptr().add(L::Replication_m_logger).cast() }
+        self.0.logger().map_or(null_mut(), |logger| core::ptr::from_ref(logger).cast_mut().cast())
     }
 
     /// `dictionary_insert(const CollectionBase&, size_t ndx, Mixed key, Mixed value)`
@@ -404,18 +390,9 @@ impl Replication {
     /// `if (auto logger = would_log(debug)) logger->log(LogCategory::object, debug, fmt, args...)`.
     /// The format may use no more than the `args`.
     pub(crate) fn log_object<const N: usize>(&self, fmt: &CStr, args: impl FnOnce() -> [Printable; N]) {
-        use crate::db::{logger_category, logger_do_log, would_log};
-        let logger = self.logger();
-        if logger.is_null() {
-            return;
-        }
-        let category = &raw const LOG_CATEGORY_OBJECT;
-        // SAFETY: the logger is live, and a `Printable` borrows what it prints.
-        unsafe {
-            // `would_log` asks about the category of the logger, and `log` about that of the message.
-            if would_log(logger, logger_category(logger), LOG_DEBUG) && would_log(logger, category, LOG_DEBUG) {
-                logger_do_log(logger, category, LOG_DEBUG, fmt, &args()); // Throws
-            }
+        // `would_log` asks about the category of the logger, and `log` about that of the message.
+        if let Some(logger) = self.0.would_log(LOG_DEBUG).filter(|logger| logger.would_log(CAT_OBJECT.get(), LOG_DEBUG)) {
+            logger.log_format(CAT_OBJECT.get(), LOG_DEBUG, fmt, &args()); // Throws
         }
     }
 }

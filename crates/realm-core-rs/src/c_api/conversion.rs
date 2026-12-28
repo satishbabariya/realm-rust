@@ -319,7 +319,7 @@ unsafe fn throw_property_error(
     unsafe {
         let schema = schema_for_table(realm, *(table.add(L::Table_m_key) as *const u32));
         let pe = PendingException::new(L::Exception_SIZE);
-        let column = crate::replication::table_get_column_name(table, col);
+        let column = Table::from_ptr(table).column_name(col);
         let mut args = [p_bytes(crate::serializer::s_bytes(schema)), core::mem::zeroed::<Printable>()];
         crate::to_string::printable_ctor_c1((&raw mut args[1]).cast(), column.data, column.size);
         {

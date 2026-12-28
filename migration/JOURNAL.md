@@ -6979,3 +6979,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`advance_read` with and without an observer is one function** with an `Option`. The C++ templates differ only in calls to the
   observer, and to an empty one those calls do nothing.
 - **Copies of the logger's `shared_ptr` during a call are not made.** The database keeps the logger alive.
+- **`ReplicationBase` is the typed `Replication`,** with cells, because the encoder of the log reaches the stream by its own
+  pointer. The data of an empty log stays a null pointer: null and empty binary data are different values in the file.
+- **A path in the log starts with a column.** Another first element is a panic; C++ reads the wrong member of a union.
+- **The "Linking object ... from" message of the log prints the key of the object with the link,** as C++ does.
+- **The object converter keeps its converters in a sorted vector,** which is what the `FlatMap` of C++ is. Its list of embedded
+  objects to check is taken out of a cell while it changes, because copying one object can add another.
+- **`copy_list` uses ranges of `usize`** where C++ has `int`. A table without a group is a panic.

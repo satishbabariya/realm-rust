@@ -256,7 +256,7 @@ impl Obj {
     /// `handle_multiple_backlinks_during_schema_migration()`: for each link to this object, makes a copy
     /// that the link then goes to.
     pub(crate) fn handle_multiple_backlinks_during_schema_migration(&self) {
-        let mut converter = EmbeddedObjectConverter::new();
+        let converter = EmbeddedObjectConverter::new();
         let table = self.table(); // Throws
         for col in table.backlink_columns_by_leaf() {
             let origin_table = get_opposite_table(table, col); // Throws

@@ -59,7 +59,7 @@ fn global_key(primary_key: &Mixed) -> GlobalKey {
 }
 
 /// `Printable(const Mixed&)`
-fn print_mixed(value: &Mixed) -> Printable {
+pub(crate) fn print_mixed(value: &Mixed) -> Printable {
     /// # Safety
     /// `out` must be a constructed stream, and `value` a readable `Mixed`.
     unsafe extern "C-unwind" fn print(out: *mut Ostream, value: *const u8) {
@@ -70,7 +70,7 @@ fn print_mixed(value: &Mixed) -> Printable {
 }
 
 /// `Printable(const ObjKey&)`
-fn print_obj_key(key: &i64) -> Printable {
+pub(crate) fn print_obj_key(key: &i64) -> Printable {
     /// # Safety
     /// `out` must be a constructed stream, and `key` readable.
     unsafe extern "C-unwind" fn print(out: *mut Ostream, key: *const u8) {

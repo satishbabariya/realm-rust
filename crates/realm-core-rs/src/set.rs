@@ -95,7 +95,7 @@ impl SetBase {
     ///
     /// # Safety
     /// As for [`insert_any`](Self::insert_any).
-    unsafe fn erase_any(&self, value: Mixed) {
+    pub(crate) unsafe fn erase_any(&self, value: Mixed) {
         type Erase = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
         // SAFETY: same contract. The slot has this signature.
         unsafe { vtable_fn::<Erase>(self.as_ptr(), L::SetBase_erase_any_VSLOT)(self.as_ptr(), value) }; // Throws

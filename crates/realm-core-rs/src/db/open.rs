@@ -29,7 +29,7 @@ use crate::group::{
 };
 use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
-use crate::replication::history_type_name;
+use crate::replication::history_name;
 use crate::transaction::replicate::replicate;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
@@ -645,8 +645,7 @@ impl Opening<'_> {
             _ => None,
         };
         if let Some(fmt) = mismatch {
-            // SAFETY: the name is a static string.
-            let name = unsafe { CStr::from_ptr(history_type_name(stored_type).cast()) };
+            let name = history_name(stored_type);
             throw_histories(self.path, fmt, &[
                 Printable::bytes(self.path.as_bytes()),
                 Printable::bytes(name.to_bytes()),

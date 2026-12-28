@@ -23,6 +23,7 @@ use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, CxxObj, StdStringObj};
 use crate::db::{format_into, logger_category, logger_do_log, p_callback, p_string, sp_release, would_log};
 use crate::serializer::{s_bytes, s_copy_assign, s_move_assign};
+use crate::table::Table;
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
 use crate::table_view::try_get_obj;
 use crate::transaction::group_get_table;
@@ -426,7 +427,7 @@ pub unsafe extern "C-unwind" fn list_notifier_ctor2(this: *mut u8, realm: *mut [
             let t = cb_get_table(lst);
             let tp = const_table_ref_arrow(&t);
             let first = *(path.ptr() as *const *mut u8);
-            let name = crate::replication::table_get_column_name(tp, *(first as *const i64));
+            let name = Table::from_ptr(tp).column_name(*(first as *const i64));
 
             // path[0] = PathElement(prop_name);
             let mut elem = StdStringObj::new();

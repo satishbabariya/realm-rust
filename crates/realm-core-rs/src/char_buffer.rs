@@ -63,6 +63,11 @@ impl Buffer {
         Buffer { data: CharArray::NULL, capacity: 0 }
     }
 
+    /// `data()`: null if there is no array.
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        self.data.as_ptr()
+    }
+
     pub(crate) fn as_slice(&self) -> &[u8] {
         if self.data.0.is_null() {
             return &[];

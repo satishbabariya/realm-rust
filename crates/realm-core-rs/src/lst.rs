@@ -112,6 +112,30 @@ impl ListBase {
         // Throws
     }
 
+    /// The virtual `set_any(ndx, value)`
+    ///
+    /// # Safety
+    /// As for [`insert_any`](Self::insert_any).
+    pub(crate) unsafe fn set_any(&self, ndx: usize, value: M) {
+        type Set = unsafe extern "C-unwind" fn(*mut u8, usize, M);
+        // SAFETY: same contract. The slot has this signature.
+        unsafe { vtable_fn::<Set>(self.as_ptr(), L::LstBase_set_any_VSLOT)(self.as_ptr(), ndx, value) } // Throws
+    }
+
+    /// The virtual `remove(from, to)`: removes the elements from `from` to before `to`.
+    pub(crate) fn remove_range(&self, from: usize, to: usize) {
+        type Remove = unsafe extern "C-unwind" fn(*mut u8, usize, usize);
+        // SAFETY: the slot has this signature.
+        unsafe { vtable_fn::<Remove>(self.as_ptr(), L::LstBase_remove_range_VSLOT)(self.as_ptr(), from, to) } // Throws
+    }
+
+    /// The virtual `get_data_type()`
+    pub(crate) fn data_type(&self) -> i32 {
+        type DataType = unsafe extern "C-unwind" fn(*const u8) -> i32;
+        // SAFETY: the slot has this signature.
+        unsafe { vtable_fn::<DataType>(self.as_ptr(), L::LstBase_get_data_type_VSLOT)(self.as_ptr()) }
+    }
+
     /// Makes the list one of the class with this vtable.
     ///
     /// # Safety

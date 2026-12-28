@@ -22,7 +22,7 @@ use core::ops::Deref;
 pub(crate) use dump::cluster_dump_objects;
 pub(crate) use erase::{cluster_erase, cluster_nullify_incoming_links};
 pub(crate) use erase::{cluster_remove_backlinks_keys, cluster_remove_backlinks_links};
-pub(crate) use field_values::{field_values_d1, field_values_insert};
+pub(crate) use field_values::field_values_insert;
 use leaf::{Kind, Leaf, LeafBuf};
 use rtti::typed_link_vtable;
 pub(crate) use rtti::{cluster_d1, key_array_vptr};
