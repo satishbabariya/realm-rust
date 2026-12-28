@@ -6964,3 +6964,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`async_request_write_mutex` makes one weak pointer** where C++ makes a temporary one and moves it.
 - **`DBLogger` keeps its string stream alive while it calls the base logger,** as C++ does. The unwind probe sees when the buffer
   is freed, so an earlier free is a difference (`to_string::with_ostringstream_str`).
+- **`Db` is the typed `DB`,** with cells for what changes and `MemberCell` for the members that only `open` and `close` replace,
+  while nothing else uses the database. Using a closed database is a panic; C++ dereferences a null pointer.
+- **`db/open.rs` has the state of an `open` call in `Opening`:** each step of the C++ retry loop is one method.
+- **`alloc_slab/handle.rs` is only a shell around the allocator** for the code that is converted already. It goes away when
+  `alloc_slab.rs` is typed.
+- **The callback for a write lock releases the transaction while it has the mutex of that transaction,** as C++ does.
+- **`DB::create` for a database in memory does not make the temporary `unique_ptr` of the history.** It has no side effects.

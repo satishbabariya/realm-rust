@@ -813,6 +813,11 @@ impl EncryptionMarkerObserver {
         }) // Throws
     }
 
+    /// The object as a C++ `WriteMarker*`.
+    pub(super) fn as_write_marker(&self) -> *mut u8 {
+        (&raw const *self).cast_mut().cast()
+    }
+
     /// The object as a C++ `WriteObserver*`.
     pub(super) fn as_write_observer(&self) -> *mut u8 {
         (&raw const *self).cast_mut().cast::<u8>().wrapping_add(OBSERVER_OFFSET)

@@ -246,6 +246,17 @@ impl Drop for SharedPtr {
 pub(crate) struct WeakPtr([*mut u8; 2]);
 
 impl WeakPtr {
+    pub(crate) const fn null() -> Self {
+        WeakPtr([null_mut(); 2])
+    }
+
+    /// `expired()`: true if the object does not exist any more, or there was none.
+    pub(crate) fn is_expired(&self) -> bool {
+        let [_, control] = self.0;
+        // SAFETY: this has a weak reference to the block, so it is alive.
+        control.is_null() || unsafe { sp_counts(control, SP_USE) }.load(Relaxed) == 0
+    }
+
     pub(crate) fn new(shared: &SharedPtr) -> Self {
         let [_, control] = shared.0;
         if !control.is_null() {

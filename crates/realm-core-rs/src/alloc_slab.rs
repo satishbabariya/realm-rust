@@ -104,6 +104,8 @@ use crate::file_mapper::{do_encryption_read_barrier, do_encryption_write_barrier
 
 const ALLOC_SLAB_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/alloc_slab.cpp\0");
 
+pub(crate) mod handle;
+
 #[inline]
 unsafe fn fld<T>(base: *const u8, off: usize) -> *mut T {
     base.add(off) as *mut T

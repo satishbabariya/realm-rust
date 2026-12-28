@@ -699,7 +699,7 @@ unsafe fn assign_note_file(path: *mut u8, base: *const u8) {
     unsafe {
         let mut t = StdStringObj::new();
         local_string(&mut t, |p| {
-            db_get_core_file(p, base, CORE_NOTE);
+            db_get_core_file(p.cast(), &*base.cast(), CORE_NOTE as u32);
         });
         s_move_assign(path, t.ptr());
         t.destroy();

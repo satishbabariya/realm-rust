@@ -1269,8 +1269,7 @@ pub unsafe extern "C-unwind" fn realm_object_to_string(object: *mut u8) -> *mut 
         unsafe { verify_attached(object) };
         // SAFETY: as above; the string is built in place.
         let mut s = unsafe { crate::db::LocalString::with(|p| _ = crate::obj::path::to_string(p, obj_of(object))) };
-        // SAFETY: `s` is live.
-        let bytes = unsafe { s.bytes() };
+        let bytes = s.bytes();
         // SAFETY: plain malloc; the copy and the NUL fit its `len + 1` bytes.
         let ret = unsafe { malloc(bytes.len() + 1) }.cast::<u8>();
         // SAFETY: as above.

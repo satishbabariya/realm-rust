@@ -9,8 +9,11 @@ use core::ffi::CStr;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
+use crate::db::Db;
 use crate::dictionary::base::DictionaryBase;
 use crate::global_key::GlobalKey;
+use crate::history::handle::HistoryRef;
+use crate::logger::Logger;
 use crate::lst::ListBase;
 use crate::set::SetBase;
 use crate::table::Table;
@@ -250,10 +253,82 @@ impl Replication {
         unsafe { call_virtual!(self, slot, (set => &SetBase)) } // Throws
     }
 
+    /// `get_history_type()`
+    pub(crate) fn history_type(&self) -> i32 {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, L::Replication_get_history_type_VSLOT, () -> i32) } // Throws
+    }
+
     /// `get_history_type() == hist_SyncClient`
     pub(crate) fn is_sync_client(&self) -> bool {
+        self.history_type() == L::Replication_hist_SyncClient
+    }
+
+    /// `initialize(db)`
+    pub(crate) fn initialize(&self, db: &Db) {
         // SAFETY: as in `insert_column`.
-        unsafe { call_virtual!(self, L::Replication_get_history_type_VSLOT, () -> i32) == L::Replication_hist_SyncClient }
+        unsafe { call_virtual!(self, 0xe8, (db => &Db)) } // Throws
+    }
+
+    /// `get_history_schema_version()`
+    pub(crate) fn history_schema_version(&self) -> i32 {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0xf8, () -> i32) }
+    }
+
+    /// `is_upgradable_history_schema(stored_version)`
+    pub(crate) fn is_upgradable_history_schema(&self, stored_version: i32) -> bool {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x100, (stored_version => i32) -> bool) }
+    }
+
+    /// `upgrade_history_schema(stored_version)`, in a write transaction.
+    pub(crate) fn upgrade_history_schema(&self, stored_version: i32) {
+        // SAFETY: as in `insert_column`.
+        unsafe { call_virtual!(self, 0x108, (stored_version => i32)) } // Throws
+    }
+
+    /// `_get_history_write()`: the history for write transactions.
+    pub(crate) fn history_write(&self) -> Option<HistoryRef<'_>> {
+        // SAFETY: as in `insert_column`. The replication owns the history.
+        unsafe { HistoryRef::from_ptr(call_virtual!(self, 0x110, () -> *mut u8)) } // Throws
+    }
+
+    /// `initiate_transact(group, current_version, history_updated)`
+    ///
+    /// # Safety
+    /// `group` must be a `Group` in a write transaction, that exists until the end of that.
+    pub(crate) unsafe fn initiate_transact(&self, group: *mut u8, current_version: u64, history_updated: bool) {
+        // SAFETY: same contract. The slot is that of `do_initiate_transact`.
+        unsafe {
+            if let Some(history) = self.history_write() {
+                history.set_group(group, history_updated); // Throws
+            }
+            let updated = u32::from(history_updated);
+            call_virtual!(self, 0x120, (group => *mut u8, current_version => u64, updated => u32)); // Throws
+            super::unselect_all(self.as_ptr());
+        }
+    }
+
+    /// `prepare_commit(orig_version)`: adds the changes to the history. Returns the new version.
+    pub(crate) fn prepare_commit(&self, orig_version: u64) -> u64 {
+        // SAFETY: the object is valid.
+        unsafe { super::prepare_commit(self.as_ptr(), orig_version) } // Throws
+    }
+
+    /// `finalize_commit()`
+    pub(crate) fn finalize_commit(&self) {
+        // SAFETY: as in `insert_column`. The slot is that of `finalize_changeset`.
+        unsafe { call_virtual!(self, 0x130, ()) }
+    }
+
+    /// `set_logger(logger)`
+    ///
+    /// # Safety
+    /// `logger` must be null, or a `Logger` for as long as this is used.
+    pub(crate) unsafe fn set_logger(&self, logger: *const Logger) {
+        // SAFETY: the object is valid, and has the pointer at this offset.
+        unsafe { self.as_ptr().add(L::Replication_m_logger).cast::<*const Logger>().write(logger) }
     }
 
     /// `get_logger()`, which can be null.

@@ -523,10 +523,8 @@ unsafe extern "C-unwind" fn qa_geospatial(_ret: *mut u8, this: *mut Adapter, i: 
     // SAFETY: caller contract.
     unsafe { arguments_verify_ndx(this.cast(), i) };
     let pe = PendingException::new(L::Exception_SIZE);
-    // SAFETY: the format string is NUL-terminated, one value for `%1`.
-    let mut msg = unsafe {
-        LocalString::format(c"geospatial in the C-API is not yet implemented (for argument %1)", &[p_uint(i as u64)])
-    };
+    let mut msg =
+        LocalString::format(c"geospatial in the C-API is not yet implemented (for argument %1)", &[p_uint(i as u64)]);
     // SAFETY: `pe` is unconstructed exception storage; the message is a
     // live string that the constructor copies.
     unsafe {

@@ -369,12 +369,11 @@ pub unsafe extern "C-unwind" fn run_async_notifiers(this: *mut u8) {
 
         if rd::<*mut u8>(this, CO_NOTIFIER_TR).is_null() {
             let mut r: Sp = [null_mut(); 2];
-            db_start_read(&mut r, db(this), u64::MAX, 0);
+            db_start_read((&raw mut r).cast(), database(this), VersionId::LATEST);
             sp_assign(this.add(CO_NOTIFIER_TR), r);
         }
 
-        let mut newest = SharedPtr::null();
-        db_start_read(&mut newest.0, db(this), u64::MAX, 0);
+        let newest = database(this).start_read(VersionId::LATEST).into_shared_ptr();
         let version = tr_version_id(newest.get());
 
         let skip_version = owned(sp_take(this.add(CO_SKIP_VERSION)));
@@ -489,7 +488,7 @@ pub unsafe extern "C-unwind" fn run_async_notifiers(this: *mut u8) {
         clean_up_dead_notifiers(this);
         if vlen(this.add(CO_NOTIFIERS), 16) != 0 {
             let mut r: Sp = [null_mut(); 2];
-            db_start_read(&mut r, db(this), version.version, version.index);
+            db_start_read((&raw mut r).cast(), database(this), VersionId { version: version.version, index: version.index });
             sp_assign(this.add(CO_HANDOVER_TR), r);
         }
         // Locals are destroyed in reverse: the lock, change_info, the change
@@ -665,7 +664,7 @@ pub unsafe extern "C-unwind" fn advance_to_latest(this: *mut u8, realm: *mut u8)
             drop(SpVec(old));
         }
         let mut pin = SharedPtr::null();
-        package_notifiers(&mut pin.0, this, notifiers.ptr(), db_get_version_of_latest_snapshot(db(this)));
+        package_notifiers(&mut pin.0, this, notifiers.ptr(), db_get_version_of_latest_snapshot(database(this)));
 
         let prev_version = tr_version(tr.get());
         {

@@ -544,8 +544,7 @@ impl SwapBuffer {
         if self.is_null {
             return Str::NULL;
         }
-        // SAFETY: the string is alive.
-        let bytes = unsafe { self.data.bytes() };
+        let bytes = self.data.bytes();
         Str { data: bytes.as_ptr(), size: bytes.len() }
     }
 }

@@ -648,7 +648,8 @@ impl File {
         }
     }
 
-    fn close(&self) {
+    /// `close()`
+    pub(crate) fn close(&self) {
         self.set_encryption(None);
         let fd = self.fd.get();
         if fd == -1 {
@@ -1469,7 +1470,8 @@ impl MapBase {
         unsafe { &mut *this.cast() }
     }
 
-    fn unmap(&mut self) {
+    /// `unmap()`
+    pub(crate) fn unmap(&mut self) {
         if self.addr.is_null() {
             return;
         }

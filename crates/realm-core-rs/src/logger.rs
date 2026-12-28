@@ -36,6 +36,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, CStr};
 use core::mem::{offset_of, replace, size_of, MaybeUninit};
+use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -47,8 +48,8 @@ use crate::libstdcxx::{CxxBox, LocalVec, StdString, StdVec};
 use crate::mutex::{Locked, Mutex};
 use crate::rb_tree::RbTree;
 use crate::shared_ptr::{InPlaceBlock, SharedPtr};
-use crate::to_string::{OStream, Ostream};
-use crate::types::StringView;
+use crate::to_string::{format_into, with_built, OStream, Ostream};
+use crate::types::{Printable, StringView};
 
 extern "C" {
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
@@ -438,6 +439,29 @@ impl Logger {
     pub(crate) fn threshold(&self, category: &LogCategory) -> &AtomicI32 {
         // SAFETY: the thresholds live as long as the logger.
         unsafe { &(&(*self.thresholds))[category.index] }
+    }
+
+    /// `m_category`: the category of the messages that have none.
+    pub(crate) fn category(&self) -> &'static LogCategory {
+        // SAFETY: all of the categories are static.
+        unsafe { &*self.category }
+    }
+
+    /// `would_log(category, level)`
+    pub(crate) fn would_log(&self, category: &LogCategory, level: i32) -> bool {
+        level >= self.threshold(category).load(Relaxed)
+    }
+
+    /// `log(category, level, fmt, args...)`: does nothing if the threshold is higher.
+    pub(crate) fn log_format(&self, category: &LogCategory, level: i32, fmt: &CStr, args: &[Printable]) {
+        if !self.would_log(category, level) {
+            return;
+        }
+        // SAFETY: the first function constructs the string. This is a logger.
+        unsafe {
+            let this = (&raw const *self).cast_mut();
+            with_built(|text| format_into(text, fmt, args), |text| Self::log(this, category, level, text)); // Throws
+        }
     }
 
     /// `do_log(category, level, message)`, which is virtual.

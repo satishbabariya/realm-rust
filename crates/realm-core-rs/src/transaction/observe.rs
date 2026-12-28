@@ -12,10 +12,10 @@
 
 use super::advance_read::{internal_advance_read, Observer};
 pub(crate) use super::advance_read::advance_read_null_observer;
-use super::{db, fld, log_id, read_lock, stage, vfn, STAGE_READING, STAGE_WRITING, T_HIST};
+use super::{cat_transaction, database, db, db_logger, fld, log_id, read_lock, repl_initiate_transact, stage, vfn, STAGE_READING, STAGE_WRITING, T_HIST};
 use crate::abi::layout as L;
 use crate::db::{
-    cat_transaction, db_logger, logger_do_log, p_int, p_uint, repl_initiate_transact, throw_wrong_transaction_state,
+    logger_do_log, p_int, p_uint, throw_wrong_transaction_state,
     would_log, ReadLockInfo, LEVEL_TRACE,
 };
 use crate::history::handle::HistoryRef;
@@ -55,7 +55,7 @@ pub(crate) unsafe fn version_of_current_transaction(this: *const u8) -> (u64, u6
 
 /// `DB::version_type get_version_of_latest_snapshot()`
 pub(crate) unsafe fn version_of_latest_snapshot(this: *const u8) -> u64 {
-    db_get_version_of_latest_snapshot(db(this))
+    db_get_version_of_latest_snapshot(database(this))
 }
 
 /// `DB::TransactStage get_transact_stage() const noexcept`
@@ -118,7 +118,7 @@ unsafe fn promote_to_write_impl(this: *mut u8, observer: Option<Observer<'_>>) -
             fn drop(&mut self) {
                 unsafe {
                     if !super::holds_write_mutex(self.0) {
-                        db_end_write_on_correct_thread(db(self.0));
+                        db_end_write_on_correct_thread(database(self.0));
                     }
                     *fld::<*mut u8>(self.0, T_HIST) = null_mut();
                 }
@@ -175,7 +175,7 @@ pub(crate) unsafe fn rollback_and_continue_as_read(this: *mut u8) {
     crate::group::update_allocator_wrappers(this, false as u32);
     crate::group::advance_transact(this, top_ref as usize, None, false);
     if !super::holds_write_mutex(this) {
-        db_end_write_on_correct_thread(db(this));
+        db_end_write_on_correct_thread(database(this));
     }
     trace(this, c"Tr %1, Rollback", &[p_uint(log_id(this))]);
     *fld::<*mut u8>(this, T_HIST) = null_mut();

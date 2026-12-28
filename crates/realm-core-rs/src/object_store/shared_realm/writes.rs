@@ -1398,14 +1398,14 @@ pub(super) unsafe fn delete_files(path: *const u8, did_delete_realm: *mut bool) 
         unsafe extern "C-unwind" fn thunk(obj: *mut u8, path: *const u8) {
             // SAFETY: the caller guarantees the pointers (see `# Safety`).
             unsafe {
-                crate::db::db_delete_files(path, *(obj as *const *mut bool), 0);
+                crate::db::db_delete_files(&*path.cast(), (*(obj as *const *mut bool)).as_mut(), 0);
             }
         }
         let mut lambda: *mut bool = did_delete_realm;
-        let mut fref: [*mut u8; 2] = [(&raw mut lambda).cast(), thunk as *mut u8];
+        let fref: [*mut u8; 2] = [(&raw mut lambda).cast(), thunk as *mut u8];
         let mut lock_successful = false;
         let caught = catch_file_access_error(
-            || lock_successful = crate::db::db_call_with_lock(path, &mut fref),
+            || lock_successful = crate::db::db_call_with_lock(&*path.cast(), &*(&raw const fref).cast()),
             |e| {
                 if crate::exceptions::exception_code(&*e.cast()) != crate::error_codes::code::FileNotFound {
                     cxa_rethrow();
