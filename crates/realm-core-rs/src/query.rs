@@ -11,16 +11,12 @@ mod links_to;
 pub(crate) mod mixed_node;
 pub(crate) mod or_node;
 pub(crate) mod strings;
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 mod exports;
 mod state;
 pub(crate) mod arrays;
 pub(crate) mod inline;
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub(crate) mod q;
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub(crate) mod q_build;
 mod catch;
 core::arch::global_asm!(include_str!("query/rtti.s"), options(att_syntax));
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub(crate) mod q_exec;
