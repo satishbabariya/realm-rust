@@ -17,6 +17,9 @@ extern "C" {
     fn pthread_mutex_lock(mutex: *mut Mutex) -> i32;
     fn pthread_mutex_unlock(mutex: *mut Mutex) -> i32;
     fn pthread_mutex_destroy(mutex: *mut Mutex) -> i32;
+    fn pthread_cond_signal(condition: *mut Condition) -> i32;
+    fn pthread_cond_broadcast(condition: *mut Condition) -> i32;
+    fn pthread_cond_wait(condition: *mut Condition, mutex: *mut Mutex) -> i32;
 }
 
 /// A `pthread_mutex_t`. `std::mutex` and `util::Mutex` have no other member.
@@ -79,6 +82,42 @@ impl Drop for Locked<'_> {
     fn drop(&mut self) {
         // SAFETY: this thread has the lock.
         unsafe { pthread_mutex_unlock(self.0.as_ptr()) };
+    }
+}
+
+/// A `std::condition_variable`: a `pthread_cond_t`, for the threads of one process.
+#[repr(C)]
+pub(crate) struct Condition(UnsafeCell<[u64; 6]>);
+// SAFETY: a condition variable is made for use from more than one thread.
+unsafe impl Sync for Condition {}
+
+impl Condition {
+    /// `PTHREAD_COND_INITIALIZER`
+    pub(crate) const fn new() -> Self {
+        Condition(UnsafeCell::new([0; 6]))
+    }
+
+    fn as_ptr(&self) -> *mut Condition {
+        (&raw const *self).cast_mut()
+    }
+
+    pub(crate) fn notify_one(&self) {
+        // SAFETY: the condition variable is initialized.
+        unsafe { pthread_cond_signal(self.as_ptr()) };
+    }
+
+    pub(crate) fn notify_all(&self) {
+        // SAFETY: the condition variable is initialized.
+        unsafe { pthread_cond_broadcast(self.as_ptr()) };
+    }
+
+    /// `wait(lock)`: unlocks the mutex while this thread waits. It can return without a
+    /// notification.
+    pub(crate) fn wait<'a>(&self, lock: Locked<'a>) -> Locked<'a> {
+        // SAFETY: both are initialized, and this thread has the lock.
+        let error = unsafe { pthread_cond_wait(self.as_ptr(), lock.0.as_ptr()) };
+        assert!(error == 0, "waiting for a condition variable failed");
+        lock
     }
 }
 

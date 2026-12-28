@@ -6958,3 +6958,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   entries are in memory and checks each index. The version managers have no vtable: a `Kind` in the place of the vptr tells
   the class. A memory-only database with more than 32 live versions is a panic; C++ writes behind the object there.
 - **`top_ref_map.rs` is the `std::map` of the reachable versions** that the database makes and the group writer takes over.
+- **`db/commit_helper.rs` and `db/logger.rs` are the background thread and the logger of the database,** with `deque.rs` as the
+  queue and `WeakPtr` as `std::weak_ptr`. If callbacks still wait when the helper is destroyed, the queue destroys them in
+  order; C++ starts with the full nodes in the middle, which only differs with more than 64 of them.
+- **`async_request_write_mutex` makes one weak pointer** where C++ makes a temporary one and moves it.
+- **`DBLogger` keeps its string stream alive while it calls the base logger,** as C++ does. The unwind probe sees when the buffer
+  is freed, so an earlier free is a difference (`to_string::with_ostringstream_str`).

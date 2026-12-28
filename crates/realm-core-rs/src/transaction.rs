@@ -826,7 +826,7 @@ pub unsafe extern "C-unwind" fn async_complete_writes(this: *mut u8, when_synchr
         *this.add(T_COMMIT_EXC).cast::<ExceptionPtr>() = ExceptionPtr::NULL;
         // get a callback on the helper thread, in which to sync to disk
         let mut f = statics::new_async_complete_lambda(this, (*when_synchronized).take());
-        db_async_sync_to_disk(db(this), (&raw mut f).cast());
+        db_async_sync_to_disk(db(this), &mut f);
     }
 }
 

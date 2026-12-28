@@ -415,6 +415,12 @@ impl Logger {
         }
     }
 
+    /// `Logger(category, base_logger)`: has the thresholds of another logger, which must exist for
+    /// longer. The vptr is that of the class with this base.
+    pub(crate) fn with_thresholds_of(base: &Logger, vptr: *const u8, category: &'static LogCategory) -> Self {
+        Logger { vptr, owned_thresholds: core::ptr::null_mut(), thresholds: base.thresholds, category }
+    }
+
     /// `~Logger()`
     ///
     /// # Safety
@@ -536,7 +542,7 @@ pub unsafe extern "C" fn shared_ptr_logger_d1(this: *mut u8) {
 // --- the classes of loggers ------------------------------------------------------------
 
 /// What the classes do in their own way.
-trait DoLog {
+pub(crate) trait DoLog {
     /// The body of `do_log`. Throws.
     fn do_log(&self, category: &LogCategory, level: i32, message: &StdString);
 
@@ -547,11 +553,19 @@ trait DoLog {
     unsafe fn destroy_members(&mut self) {}
 }
 
+pub(crate) const fn typeinfo_logger() -> *const u8 {
+    &raw const TYPEINFO_LOGGER
+}
+
 /// Emits a class's name, typeinfo and vtable, its destructors and `do_log`, in a module. `$class`
-/// starts with a [`Logger`] named `base`. `$nested` is its mangled name without the closing `E`.
+/// starts with a [`Logger`] named `base`. `$nested` is its mangled name without the closing `E`, and
+/// `$category` the start of that of `LogCategory` in `do_log`.
 macro_rules! logger_class {
     ($module:ident, $class:ident, $nested:literal, $size:expr) => {
-        const _: () = assert!(size_of::<$class>() == $size && offset_of!($class, base) == 0);
+        crate::logger::logger_class!($module, $class, $nested, "NS0_11Log", $size);
+    };
+    ($module:ident, $class:ident, $nested:literal, $category:literal, $size:expr) => {
+        const _: () = assert!(size_of::<$class>() == $size && core::mem::offset_of!($class, base) == 0);
 
         pub mod $module {
             use super::*;
@@ -560,7 +574,7 @@ macro_rules! logger_class {
             #[export_name = concat!("_ZTS", $nested, "E")]
             pub static TS: [u8; NAME.len()] = name_bytes(NAME);
             #[export_name = concat!("_ZTI", $nested, "E")]
-            pub static TI: [Slot; 3] = si_class_type_info(&TS, &raw const TYPEINFO_LOGGER);
+            pub static TI: [Slot; 3] = si_class_type_info(&TS, crate::logger::typeinfo_logger());
             #[export_name = concat!("_ZTV", $nested, "E")]
             pub static VTABLE: [Slot; 5] = [
                 Slot(core::ptr::null()),
@@ -599,21 +613,23 @@ macro_rules! logger_class {
                 // SAFETY: same contract.
                 unsafe {
                     d2(this);
-                    operator_delete(this.cast(), $size);
+                    crate::cxx::operator_delete(this.cast(), $size);
                 }
             }
 
             /// `void do_log(const LogCategory&, Level, const std::string&) final`
             #[export_name = concat!(
                 "_Z", $nested,
-                "6do_logERKNS0_11LogCategoryENS2_5LevelERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"
+                "6do_logERK", $category, "CategoryENS2_5LevelERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"
             )]
-            pub extern "C-unwind" fn do_log(this: &$class, category: &LogCategory, level: i32, message: &StdString) {
+            pub extern "C-unwind" fn do_log(this: &$class, category: &LogCategory, level: i32, message: &crate::libstdcxx::StdString) {
                 this.do_log(category, level, message) // Throws
             }
         }
     };
 }
+
+pub(crate) use logger_class;
 
 /// `StderrLogger`: writes to `std::cerr`.
 #[repr(C)]

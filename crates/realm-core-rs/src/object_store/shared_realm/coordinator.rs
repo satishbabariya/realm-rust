@@ -56,6 +56,7 @@ use crate::object_store::weak_realm_notifier::{
 };
 use crate::terminate::terminate;
 use crate::transaction::commit as transaction_commit;
+use crate::unique_function::UniqueFunction;
 use crate::db::async_helper::{
     db_async_request_write_mutex, db_create, db_create_buffer,
     db_create_in_memory_repl as db_create_history, db_create_unique_repl as db_create_history_path,
@@ -2496,16 +2497,9 @@ pub unsafe extern "C-unwind" fn async_request_write_mutex(this: *mut u8, realm: 
         wr(impl_, 0, (&raw const realm_rs_rc_arw_vtable).cast::<*const u8>().add(2));
         wr(impl_, 8, lambda.0);
         core::mem::forget(lambda);
-        struct Uf(*mut u8);
-        impl Drop for Uf {
-            fn drop(&mut self) {
-                // SAFETY: the guard is armed only while it owns what it releases.
-                unsafe { uf_delete(self.0) }
-            }
-        }
-        let mut uf = Uf(impl_);
-        db_async_request_write_mutex(db(this), &mut tr.0, &mut uf.0);
-        drop(uf);
+        let mut when_acquired = UniqueFunction::from_raw(impl_.cast());
+        db_async_request_write_mutex(db(this), &tr, &mut when_acquired);
+        drop(when_acquired);
         drop(tr);
     }
 }

@@ -259,6 +259,20 @@ unsafe fn with_stringstream(ret: *mut StdString, write: impl FnOnce(&mut OStream
     }
 }
 
+/// Calls `f` with what `write` writes to a `std::ostringstream`, which is destroyed after `f`.
+pub(crate) fn with_ostringstream_str<R>(write: impl FnOnce(&mut OStream), f: impl FnOnce(&StdString) -> R) -> R {
+    let mut stream = CxxObj::<OSTRINGSTREAM_WORDS>::new();
+    // SAFETY: the guard has room for the stream, which stays in place.
+    unsafe {
+        ostringstream_ctor(stream.ptr()); // Throws
+        stream.constructed(destroy_ostringstream);
+        write(OStream::from_raw(stream.ptr().add(L::StdOstringstream_ostream))); // Throws
+        let result = with_built(|string| ostringstream_str(string.cast(), stream.ptr()), |string| f(string)); // Throws
+        release_ostringstream_buf(stream.ptr());
+        result
+    }
+}
+
 /// Calls `f` with what `write` writes to a `std::stringstream`, which is destroyed after `f`.
 pub(crate) fn with_stringstream_str<R>(write: impl FnOnce(&mut OStream), f: impl FnOnce(&[u8]) -> R) -> R {
     let mut stream = CxxObj::<STRINGSTREAM_WORDS>::new();

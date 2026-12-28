@@ -266,6 +266,8 @@ mod file_stream;
 mod mutex;
 #[cfg(not(test))]
 mod top_ref_map;
+#[cfg(not(test))]
+mod deque;
 
 /// Entries in `ported_units.txt`, counted at compile time so the probe cannot drift.
 const PORTED_UNITS: u32 = {
