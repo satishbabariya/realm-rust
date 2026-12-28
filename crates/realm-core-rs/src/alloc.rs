@@ -512,6 +512,14 @@ impl WrappedAllocator {
         self.base.content_versioning_counter.fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn storage_version(&self) -> u64 {
+        self.base.storage_versioning_counter.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_read_only_ref(&self, r#ref: usize) -> bool {
+        r#ref < self.base.baseline.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn bump_storage_version(&self) {
         self.base.storage_versioning_counter.fetch_add(1, Ordering::AcqRel);
     }

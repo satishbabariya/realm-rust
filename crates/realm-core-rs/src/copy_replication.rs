@@ -25,7 +25,7 @@ use crate::cxx::operator_delete;
 use crate::dictionary::Dictionary;
 use crate::error_codes::code::TypeMismatch;
 use crate::group::handle::Group;
-use crate::libstdcxx::{LocalVec, StdVec};
+use crate::libstdcxx::{LocalVec, Movable, StdVec};
 use crate::lst::lnk_lst::LnkLst;
 use crate::obj::Obj;
 use crate::rb_tree::RbTree;
@@ -49,7 +49,7 @@ const NULL_KEY: i64 = L::ObjKey_null_value;
 
 /// `CopyReplication::State`
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State<'a> {
     /// The object in the source.
     table: Option<&'a Table>,
@@ -57,6 +57,9 @@ struct State<'a> {
     /// The same object in the destination.
     destination: Obj,
 }
+
+// SAFETY: an object does not point into itself.
+unsafe impl Movable for State<'_> {}
 
 /// An entry of `m_table_map`: a table of the source, and that of the destination once it is known.
 type TableEntry<'a> = (*const Table, Option<&'a Table>);
@@ -198,7 +201,7 @@ impl<'a> CopyReplication<'a> {
     fn sync_collection(&mut self, collection: &CollectionBase) {
         let owner = collection.obj();
         // SAFETY: the owner is an object of the source.
-        let table = unsafe { Table::from_ptr(owner.table.table) };
+        let table = unsafe { Table::from_ptr(owner.table_ref().table) };
         self.sync(table, owner.key); // Throws
     }
 
@@ -228,7 +231,7 @@ impl<'a> CopyReplication<'a> {
         object.traverse_parents(|parent, col_key, index| {
             if is_top {
                 // SAFETY: the parent is an object of the source.
-                self.sync(unsafe { Table::from_ptr(parent.table.table) }, parent.key); // Throws
+                self.sync(unsafe { Table::from_ptr(parent.table_ref().table) }, parent.key); // Throws
                 is_top = false;
             }
             self.enter(parent, col_key, index); // Throws
@@ -239,7 +242,7 @@ impl<'a> CopyReplication<'a> {
     /// where it is in `parent`, which is in the source.
     fn enter(&mut self, parent: &Obj, col_key: i64, index: Mixed) {
         let destination_col = self.destination_column(col_key); // Throws
-        let destination = self.current.destination;
+        let destination = self.current.destination.clone();
         // The object in the source first. Throws
         let (source, destination) = match collection_type(destination_col) {
             Some(CollectionType::List) => {
@@ -258,7 +261,7 @@ impl<'a> CopyReplication<'a> {
             _ => (parent.linked(col_key), destination.linked(destination_col)),
         };
         // SAFETY: the table is null or one of the source.
-        let table = unsafe { source.table.table.cast::<Table>().as_ref() };
+        let table = unsafe { source.table_ref().table.cast::<Table>().as_ref() };
         self.current = State { table, key: source.key, destination };
     }
 
@@ -295,7 +298,7 @@ impl<'a> CopyReplication<'a> {
             return Mixed::from_link(ObjLink::new(key, destination_target.key()));
         }
         // The properties of the embedded object come next.
-        self.states.push(self.current); // Throws
+        self.states.push(self.current.clone()); // Throws
         (self.current.key, self.current.table) = (value.int_val(), Some(target));
         create_embedded(self, destination_target); // Throws
         Mixed::NULL

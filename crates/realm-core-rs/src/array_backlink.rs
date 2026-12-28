@@ -247,7 +247,7 @@ unsafe fn enqueue_for_nullification(
         }
         // `if (Obj obj = src_table.try_get_object(origin_key)) std::move(obj).nullify_link(...)`
         let mut obj = tree_try_get_obj(table_clusters(src_table), origin_key);
-        if !obj.table.table.is_null() {
+        if !obj.table_ref().table.is_null() {
             nullify_link(&mut obj, src_col_key, target); // Throws
         }
     }

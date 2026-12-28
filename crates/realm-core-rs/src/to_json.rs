@@ -513,7 +513,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
         // Without a table for the column, it must be a typed link.
         let is_typed_link = !const_table_ref_bool(target_table);
         let target_table = if is_typed_link {
-            group_get_table(get_parent_group(Table::from_ptr(table_ref_arrow(&obj.table))), table_key) // Throws
+            group_get_table(get_parent_group(Table::from_ptr(table_ref_arrow(&obj.table_ref()))), table_key) // Throws
         } else {
             *target_table
         };
@@ -563,15 +563,15 @@ pub unsafe extern "C-unwind" fn obj_to_json(this: *const u8, out: *mut Ostream, 
         let mut first = true;
         out.write(b"{"); // Throws
         if mode == MODE_JSON
-            && get_primary_key_column(Table::from_ptr(table_ref_arrow(&obj.table))) == NULL_COL_KEY
-            && !is_embedded(table_ref_arrow(&obj.table))
+            && get_primary_key_column(Table::from_ptr(table_ref_arrow(&obj.table_ref()))) == NULL_COL_KEY
+            && !is_embedded(table_ref_arrow(&obj.table_ref()))
         {
             first = false;
             out.write(b"\"_key\":").long(obj.key); // Throws
         }
 
         // for (auto ck : m_table->get_column_keys())
-        let table = Table::from_ref(&obj.table); // Throws
+        let table = Table::from_ref(&obj.table_ref()); // Throws
         for pos in 0..table.public_column_count() {
             let col_key = table.spec_ndx2colkey(pos);
             if !first {
@@ -615,7 +615,7 @@ unsafe fn column_to_json(obj: &Obj, col_key: i64, out: &mut OStream, mode: i32) 
         match value.data_type() {
             data_type::LINK | data_type::TYPED_LINK => call_with_mixed(print_link, &value), // Throws
             data_type::DICTIONARY | data_type::LIST => {
-                nested_to_json(obj.table, 0, &value, out, mode, print_link); // Throws
+                nested_to_json(obj.table_ref(), 0, &value, out, mode, print_link); // Throws
             }
             _ => mixed_to_json(&value, out.as_mut_ptr(), mode),
         }

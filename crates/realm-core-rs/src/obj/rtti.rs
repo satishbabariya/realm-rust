@@ -8,6 +8,9 @@
 //!   `BacklinkTraverser`, `EmbeddedObjectLinkMigrator`): no virtual
 //!   destructor, seven `on_*` slots after the RTTI header.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::*;
 use crate::query::arrays::{
     need_spec as array_payload_need_spec, set_spec as array_payload_set_spec,

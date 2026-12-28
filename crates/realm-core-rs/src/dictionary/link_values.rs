@@ -164,7 +164,7 @@ impl DictionaryLinkValues {
         // SAFETY: the object is constructed.
         if unsafe { is_valid(self.source.base().obj()) } {
             // SAFETY: a valid object has a table that is alive.
-            let table = unsafe { Table::from_ref(&self.owner().table) }; // Throws
+            let table = unsafe { Table::from_ref(&self.owner().table_ref()) }; // Throws
             versions.push([table.key().into(), table.content_version()]); // Throws
         }
     }

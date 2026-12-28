@@ -1,6 +1,9 @@
 //! Value comparison between objects: `compare_values`,
 //! `compare_list_in_mixed`, `compare_dict_in_mixed`, `operator==`.
 
+#![allow(unsafe_op_in_unsafe_fn)]
+#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::collections::{
     as_dictionary, vfn, Guard, VS_GET_ANY, VS_GET_DICTIONARY,
     VS_GET_LIST, VS_SIZE,
@@ -33,9 +36,9 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         return false;
     }
     if m_is(&val1, MT_LINK) || m_is(&val1, MT_TYPEDLINK) {
-        let o1 = linked_object(this, ck, &val1);
+        let o1 = (*this).linked_by(ck, &val1);
         let oc = get_column_key(&other, col_name);
-        let o2 = linked_object(&other, oc, &val2);
+        let o2 = other.linked_by(oc, &val2);
         if table_is_embedded(tref_arrow((&raw const o1.table).cast())) {
             return obj_eq(&o1, &o2);
         }
@@ -49,7 +52,7 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         return LstMixed::with_owner(&*this, ck, |l1| {
             let oc = get_column_key(&other, col_name);
             LstMixed::with_owner(&other, oc, |l2| {
-                compare_list_in_mixed(this, l1.as_ptr(), l2.as_ptr(), ck, other, col_name)
+                compare_list_in_mixed(this, l1.as_ptr(), l2.as_ptr(), ck, other.clone(), col_name)
             })
         });
     }
@@ -63,7 +66,7 @@ pub unsafe extern "C-unwind" fn compare_values(this: *const Obj, val1: Mixed, va
         return Dictionary::with_owner(&*this, ck, |d1| {
             let oc = get_column_key(&other, col_name);
             Dictionary::with_owner(&other, oc, |d2| {
-                compare_dict_in_mixed(this, d1.as_ptr(), d2.as_ptr(), ck, other, col_name)
+                compare_dict_in_mixed(this, d1.as_ptr(), d2.as_ptr(), ck, other.clone(), col_name)
             })
         });
     }
@@ -92,7 +95,7 @@ unsafe fn compare_nested(
     other: Obj,
     col_name: StringData,
 ) -> bool {
-    let parent = DummyParent::new(other.table, m2_ref);
+    let parent = DummyParent::new(other.table_ref(), m2_ref);
     let with_element = |slot: usize, compare: &dyn Fn(*mut u8) -> bool| {
         let mut pe = [0u64; PE_WORDS];
         let pp: *mut u8 = pe.as_mut_ptr().cast();
@@ -107,11 +110,11 @@ unsafe fn compare_nested(
     };
     if list {
         LstMixed::with_parent(parent.as_parent(), 0, |val2| {
-            with_element(VS_GET_LIST, &|val1| compare_list_in_mixed(this, val1, val2.as_ptr(), ck, other, col_name))
+            with_element(VS_GET_LIST, &|val1| compare_list_in_mixed(this, val1, val2.as_ptr(), ck, other.clone(), col_name))
         })
     } else {
         Dictionary::with_parent(parent.as_parent(), 0, |val2| {
-            with_element(VS_GET_DICTIONARY, &|val1| compare_dict_in_mixed(this, val1, val2.as_ptr(), ck, other, col_name))
+            with_element(VS_GET_DICTIONARY, &|val1| compare_dict_in_mixed(this, val1, val2.as_ptr(), ck, other.clone(), col_name))
         })
     }
 }
@@ -150,7 +153,7 @@ pub unsafe extern "C-unwind" fn compare_list_in_mixed(this: *const Obj, val1: *m
                 *fld::<i32>(p, L::PathElement_m_type) = 2;
             };
             return compare_nested(this, val1, false, m2.w[0] as usize, set, false, ck, other, col_name);
-        } else if !compare_values(this, m1, m2, ck, other, col_name) {
+        } else if !compare_values(this, m1, m2, ck, other.clone(), col_name) {
             return false;
         }
         i += 1;
@@ -179,7 +182,7 @@ pub unsafe extern "C-unwind" fn compare_dict_in_mixed(this: *const Obj, val1: *m
         } else if m_is(&m1, MT_DICTIONARY) && m_is(&m2, MT_DICTIONARY) {
             let set = |p: *mut u8| path_element_from_string(p, key);
             return compare_nested(this, val1, false, m2.w[0] as usize, set, true, ck, other, col_name);
-        } else if !compare_values(this, m1, m2, ck, other, col_name) {
+        } else if !compare_values(this, m1, m2, ck, other.clone(), col_name) {
             return false;
         }
         i += 1;
@@ -201,7 +204,7 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
             COL_NULL
         };
         let col_name = table_column_name(tarrow(this), ck);
-        let o = *other;
+        let o = &*other;
         if !col_has(ck, ATTR_COLLECTION) {
             // compare(get_any(ck), other.get_any(col_name)): arguments right to left
             let oc = get_column_key(other, col_name);
@@ -209,7 +212,7 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
             get_any(&mut v2, other, oc);
             let mut v1 = mixed_null();
             get_any(&mut v1, this, ck);
-            if !compare_values(this, v1, v2, ck, o, col_name) {
+            if !compare_values(this, v1, v2, ck, o.clone(), col_name) {
                 return false;
             }
             continue;
@@ -229,7 +232,7 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
             for i in 0..sz {
                 let m2 = coll_get_any(c2, i);
                 let m1 = coll_get_any(c1, i);
-                if !compare_values(this, m1, m2, ck, o, col_name) {
+                if !compare_values(this, m1, m2, ck, o.clone(), col_name) {
                     return false;
                 }
             }
@@ -240,7 +243,7 @@ pub unsafe extern "C-unwind" fn obj_eq(this: *const Obj, other: *const Obj) -> b
             for i in 0..sz {
                 let (key, value) = dict1.get_pair(i);
                 let Some(val2) = dict2.try_get(&key) else { return false };
-                if !compare_values(this, value, val2, ck, o, col_name) {
+                if !compare_values(this, value, val2, ck, o.clone(), col_name) {
                     return false;
                 }
             }

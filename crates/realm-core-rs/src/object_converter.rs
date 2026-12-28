@@ -145,11 +145,12 @@ const _: () = assert!(offset_of!(Irvc, primitive_types_only) == L::IRVC_m_primit
 
 /// `EmbeddedObjectConverter::EmbeddedToCheck`
 #[repr(C)]
-#[derive(Clone, Copy)]
 struct EmbeddedToCheck {
     embedded_in_src: Obj,
     embedded_in_dst: Obj,
 }
+// SAFETY: an object does not point into itself.
+unsafe impl crate::libstdcxx::Movable for EmbeddedToCheck {}
 const _: () = assert!(size_of::<EmbeddedToCheck>() == L::EmbeddedToCheck_SIZE);
 const _: () = assert!(offset_of!(EmbeddedToCheck, embedded_in_dst) == L::EmbeddedToCheck_embedded_in_dst);
 
@@ -300,7 +301,7 @@ unsafe fn make_table_ref(t: *mut u8) -> TableRef {
 
 /// `Obj::operator bool` (the `TableRef` test).
 fn obj_is_set(o: &Obj) -> bool {
-    o.table != TableRef::NULL
+    o.table_ref() != TableRef::NULL
 }
 
 /// `Table::create_object()` with the default `FieldValues{}`, destroyed after.
@@ -438,15 +439,14 @@ pub unsafe extern "C-unwind" fn process_pending(this: *mut Eoc) {
     let mut converters = ConverterMap(StdVec::EMPTY);
     let pending_vec = &mut (*this).embedded_pending;
     while !pending_vec.is_empty() {
-        let pending: EmbeddedToCheck = *pending_vec.end.sub(1);
+        let pending: EmbeddedToCheck = pending_vec.end.sub(1).read();
         pending_vec.end = pending_vec.end.sub(1);
 
-        let dst_table = pending.embedded_in_dst.table;
+        let dst_table = pending.embedded_in_dst.table_ref();
         let dst_table_key: u32 = rd(table_ref_arrow((&raw const dst_table).cast()), L::Table_m_key);
         let mut pos = converters.lower_bound(dst_table_key);
         if pos == converters.0.len() || (*converters.0.begin.add(pos)).key != dst_table_key {
-            let src_table =
-                pending.embedded_in_src.table;
+            let src_table = pending.embedded_in_src.table_ref();
             let mut conv = core::mem::MaybeUninit::<Iroc>::uninit();
             iroc_ctor(conv.as_mut_ptr(), src_table, dst_table, this);
             let conv = conv.assume_init();

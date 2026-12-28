@@ -39,11 +39,11 @@ unsafe fn import_obj(transaction: &Group, original: *const Obj) -> Option<Obj> {
     // SAFETY: same contract. The table that this finds lives as long as the transaction.
     unsafe {
         // Throws
-        if (*original).table == TableRef::NULL || !is_valid(original) {
+        if !(*original).truthy() || !is_valid(original) {
             return None;
         }
-        let Obj { table, key, .. } = *original;
-        let table = transaction.table_ref(key_of(&table));
+        let key = (*original).key;
+        let table = transaction.table_ref(key_of(&(*original).table_ref()));
         let clusters = &Table::from_ref(&table).clusters;
         (key != L::ObjKey_null_value && clusters.contains(key)).then(|| clusters.get(key))
     }

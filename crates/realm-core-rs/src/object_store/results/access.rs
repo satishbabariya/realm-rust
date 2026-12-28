@@ -854,7 +854,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
         }
         let it: *mut u8 = rd(this, 0);
         cluster_iterator_go(it, ndx);
-        ret.write(*crate::cluster_tree::iterator_arrow(rd(this, 0)).cast::<Obj>());
+        ret.write((*crate::cluster_tree::iterator_arrow(rd(this, 0)).cast::<Obj>()).clone());
         ret
     }
 }
@@ -1184,8 +1184,8 @@ pub unsafe extern "C-unwind" fn results_index_of_obj(r: *mut u8, obj: *const Obj
             crate::obj::throw_stale_accessor(b"Attempting to access an invalid object");
         }
         let t = r.add(R_TABLE) as *const TableRefRepr;
-        if const_table_ref_bool(t) && (*obj).table.table != (*t).table {
-            let ot = (*obj).table;
+        if const_table_ref_bool(t) && (*obj).table_ref().table != (*t).table {
+            let ot = (*obj).table_ref();
             let theirs = table_get_class_name(Table::from_ptr(crate::table_ref::table_ref_arrow((&raw const ot).cast())));
             let ours = table_get_class_name(Table::from_ptr(const_table_ref_arrow(t)));
             throw_object_type_mismatch(theirs, ours);

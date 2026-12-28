@@ -496,7 +496,7 @@ pub unsafe extern "C-unwind" fn realm_object_get_parent(object: *const u8, paren
         // SAFETY: `object` is a realm_object; `obj` receives the result.
         unsafe { crate::obj::get_parent_object(&mut obj, obj_of(object)) };
         if !class_key.is_null() {
-            let table = table_ref(obj.table);
+            let table = table_ref(obj.table_ref());
             // SAFETY: `table` is the parent's table; `class_key` is writable.
             unsafe { *class_key = table_key(table_ref_arrow(&table)) };
         }
@@ -862,7 +862,7 @@ pub unsafe extern "C-unwind" fn realm_object_get_key(obj: *const u8) -> i64 {
 #[no_mangle]
 pub unsafe extern "C-unwind" fn realm_object_get_table(obj: *const u8) -> u32 {
     // SAFETY: `obj` is a realm_object.
-    let table = table_ref(unsafe { (*obj_of(obj)).table });
+    let table = table_ref(unsafe { (*obj_of(obj)).table_ref() });
     // SAFETY: the object's table reference.
     unsafe { table_key(table_ref_arrow(&table)) }
 }
@@ -882,7 +882,7 @@ pub struct RealmLink {
 pub unsafe extern "C-unwind" fn realm_object_as_link(object: *const u8) -> RealmLink {
     // SAFETY: `object` is a realm_object.
     let obj = unsafe { &*obj_of(object) };
-    let table = table_ref(obj.table);
+    let table = table_ref(obj.table_ref());
     // SAFETY: the object's table reference.
     let target_table = unsafe { table_key(table_ref_arrow(&table)) };
     RealmLink { target_table, target: obj.key }
@@ -943,19 +943,19 @@ pub unsafe extern "C-unwind" fn realm_get_values(
         // SAFETY: `obj` is a realm_object.
         unsafe { verify_attached(obj) };
         // SAFETY: as above.
-        let o: Obj = unsafe { *obj_of(obj) };
+        let o: Obj = unsafe { (*obj_of(obj)).clone() };
         for i in 0..num_values {
             // SAFETY: `properties` holds `num_values` keys.
             let col = unsafe { *properties.add(i) };
             if col & COL_ATTR_COLLECTION != 0 {
                 // SAFETY: `obj` is a realm_object and `o` its Obj.
-                unsafe { throw_collection_mismatch(obj, &table_ref(o.table), col) };
+                unsafe { throw_collection_mismatch(obj, &table_ref(o.table_ref()), col) };
             }
             let mut val = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
             // SAFETY: `o` is attached; `val` receives the value.
             unsafe { crate::obj::get_any(&mut val, &o, col) };
             if !out_values.is_null() {
-                let table = table_ref(o.table);
+                let table = table_ref(o.table_ref());
                 // SAFETY: the object's table reference.
                 let t = unsafe { table_ref_deref(&table) };
                 // SAFETY: `t` is live; `out_values` has room for `num_values`.
@@ -1007,11 +1007,11 @@ pub(super) unsafe fn value_by_property_index(obj: *const u8, prop_index: usize) 
             .read()
     };
     // SAFETY: as above.
-    let o: Obj = unsafe { *obj_of(obj) };
+    let o: Obj = unsafe { (*obj_of(obj)).clone() };
     let mut val = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
     // SAFETY: `o` is attached; `val` receives the value.
     unsafe { crate::obj::get_any(&mut val, &o, col) };
-    let table = table_ref(o.table);
+    let table = table_ref(o.table_ref());
     // SAFETY: the object's table reference.
     let t = unsafe { table_ref_deref(&table) };
     // SAFETY: `t` is live.
@@ -1046,8 +1046,8 @@ pub unsafe extern "C-unwind" fn realm_set_values(
         // SAFETY: `obj` is a realm_object.
         unsafe { verify_attached(obj) };
         // SAFETY: as above.
-        let mut o: Obj = unsafe { *obj_of(obj) };
-        let table = table_ref(o.table);
+        let mut o: Obj = unsafe { (*obj_of(obj)).clone() };
+        let table = table_ref(o.table_ref());
         // SAFETY: as above.
         let realm = unsafe { realm_ptr(object_realm(obj)) };
         for i in 0..num_values {
@@ -1087,10 +1087,10 @@ pub unsafe extern "C-unwind" fn realm_set_json(obj: *mut u8, col: i64, json_stri
         // SAFETY: `obj` is a realm_object.
         unsafe { verify_attached(obj) };
         // SAFETY: as above.
-        let mut o: Obj = unsafe { *obj_of(obj) };
+        let mut o: Obj = unsafe { (*obj_of(obj)).clone() };
         if col_type(col) != COL_TYPE_MIXED {
             // SAFETY: `obj` is a realm_object and `o` its Obj.
-            unsafe { throw_collection_mismatch(obj, &table_ref(o.table), col) };
+            unsafe { throw_collection_mismatch(obj, &table_ref(o.table_ref()), col) };
         }
         let size = if json_string.is_null() {
             0
@@ -1182,7 +1182,7 @@ pub unsafe extern "C-unwind" fn realm_get_linked_object(obj: *mut u8, col: i64) 
             crate::obj::_get_linked_object(&mut linked, o, col, link);
         }
         // `explicit operator bool`: `m_table != nullptr` (pointer or version).
-        if linked.table.table.is_null() && linked.table.version == 0 {
+        if linked.table_ref().table.is_null() && linked.table_ref().version == 0 {
             return Ptr(core::ptr::null_mut());
         }
         // SAFETY: `obj` is a realm_object and `linked` constructed.
@@ -1201,7 +1201,7 @@ unsafe fn check_collection_column(object: *const u8, col: i64, attr: i64) {
     // SAFETY: `object` is a realm_object.
     unsafe { verify_attached(object) };
     // SAFETY: as above.
-    let table = table_ref(unsafe { (*obj_of(object)).table });
+    let table = table_ref(unsafe { (*obj_of(object)).table_ref() });
     // SAFETY: the object's table reference.
     unsafe { crate::query::inline::table_check_column(table_ref_arrow(&table), col) };
     if col & attr == 0 && col_type(col) != COL_TYPE_MIXED {

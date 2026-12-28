@@ -12,7 +12,7 @@ use super::{
     iterator_arrow, iterator_c1, iterator_inc, tree_c1, tree_clear, tree_enumerate_string_column, tree_erase, tree_get_table_ref, tree_init_from_parent, tree_insert, tree_is_valid,
     tree_nullify_incoming_links, tree_traverse, tree_try_get, tree_update, tree_update_from_parent,
 };
-use crate::abi::array::vtable_fn;
+use crate::abi::array::{vtable_fn, ArrayPtr, MemRef};
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
 use crate::cluster::{cluster_init_leaf, cluster_node_size, cluster_tree_get, get_real_key};
@@ -130,28 +130,70 @@ impl ClusterTree {
         obj
     }
 
+    /// `try_get(ObjKey)`: where the object is.
+    pub(crate) fn state(&self, key: i64) -> Option<State> {
+        let mut state = State::new();
+        // SAFETY: the tree is valid. The function writes the state.
+        unsafe { tree_try_get((&raw mut state).cast(), self.as_ptr(), key) };
+        (state.index != usize::MAX).then_some(state)
+    }
+
     /// `try_get_obj(ObjKey)`
     pub(crate) fn find(&self, key: i64) -> Option<Obj> {
-        let mut state = State::new();
-        // SAFETY: the tree is valid. The state is then that of the object, if it is found.
+        let state = self.state(key)?;
+        // SAFETY: the tree is valid, and this is the place of the object.
+        Some(unsafe { Obj::new(tree_get_table_ref(self.as_ptr()), state.mem(), key, state.index) })
+    }
+
+    /// The root, which is a live `ClusterNode`.
+    fn root(&self) -> *mut u8 {
+        let root = self.root.get();
+        assert!(!root.is_null());
+        root
+    }
+
+    /// `get_fields_accessor(fallback, mem)`: the array of the cluster at `mem`. That is the root if it
+    /// is the only cluster, and else `fallback`, attached to `mem`.
+    ///
+    /// # Safety
+    /// `fallback` must be an array with the allocator of the table. `mem` must be a cluster of this tree.
+    pub(crate) unsafe fn fields_accessor(&self, fallback: ArrayPtr, mem: MemRef) -> *mut u8 {
+        const NODE_IS_LEAF: usize = 0x38;
+        let root = self.root();
+        // SAFETY: same contract. The slot has this signature.
         unsafe {
-            tree_try_get((&raw mut state).cast(), self.as_ptr(), key);
-            if state.index == usize::MAX {
-                return None;
+            if vtable_fn::<unsafe extern "C-unwind" fn(*const u8) -> bool>(root, NODE_IS_LEAF)(root) {
+                return root;
             }
-            let table = tree_get_table_ref(self.as_ptr());
-            let mut obj = Obj::null();
-            crate::obj::ctor_c1(
-                &mut obj,
-                table.table,
-                table.version,
-                state.mem_addr,
-                state.mem_ref,
-                key,
-                state.index,
-            );
-            Some(obj)
+            fallback.init_from_mem(mem);
         }
+        fallback.0
+    }
+
+    /// `ensure_writeable(ObjKey)`: copies the cluster of the object if it is in the file. Returns
+    /// where it is now.
+    pub(crate) fn ensure_writeable(&self, key: i64) -> MemRef {
+        const NODE_ENSURE_WRITEABLE: usize = 0x70;
+        let root = self.root();
+        // SAFETY: the slot has this signature.
+        unsafe {
+            vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, i64) -> MemRef>(root, NODE_ENSURE_WRITEABLE)(root, key)
+        } // Throws
+    }
+
+    /// `update_ref_in_parent(ObjKey, ref)`: after the cluster of the object got another ref.
+    ///
+    /// # Safety
+    /// `ref` must be that of the cluster.
+    pub(crate) unsafe fn update_ref_in_parent(&self, key: i64, r#ref: usize) {
+        const NODE_UPDATE_REF_IN_PARENT: usize = 0x78;
+        let root = self.root();
+        // SAFETY: same contract. The slot has this signature.
+        unsafe {
+            vtable_fn::<unsafe extern "C-unwind" fn(*mut u8, i64, usize)>(root, NODE_UPDATE_REF_IN_PARENT)(
+                root, key, r#ref,
+            )
+        } // Throws
     }
 
     /// `insert(ObjKey, const FieldValues&)`. The values are sorted by the index of their column.

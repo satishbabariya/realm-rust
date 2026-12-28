@@ -362,7 +362,7 @@ sqs_col!(EUuid, LUuid,
     |m| mixed(MT_UUID, m.w[0], m.w[1]),
     |o, c| {
         let mut r = [0u8; 17];
-        obj::get_t_opt_uuid(r.as_mut_ptr(), o, c);
+        obj::get_t_opt_uuid(r.as_mut_ptr().cast(), o, c);
         if r[16] == 0 {
             mixed_null()
         } else {

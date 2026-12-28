@@ -430,7 +430,7 @@ impl Dictionary {
         // SAFETY: same contract. The update can change the object, so this uses a copy.
         let owner = unsafe {
             checked_update_if_needed(owner); // Throws
-            *owner
+            (*owner).clone()
         };
         Self::with_owner(&owner, col, f) // Throws
     }

@@ -638,6 +638,11 @@ int main()
     OFF(CascadeLink, old_target_link);
     SZ(Obj);
     OFF(Obj, m_table);
+    OFF(Obj, m_mem);
+    OFF(Obj, m_row_ndx);
+    OFF(Obj, m_storage_version);
+    OFF(Obj, m_version_counter);
+    OFF(Obj, m_valid);
     // Spec (spec.cpp)
     SZ(Spec);
     OFF(Spec, m_top);
