@@ -1096,7 +1096,7 @@ unsafe fn db_construct(this: *mut u8, options: *const u8) {
                         operator_delete(p, L::RLI_SIZE);
                     }
                     std_string_dispose(db.add(L::DB_m_db_path));
-                    open::shared_info_unique_ptr_d1(db.add(L::DB_m_in_memory_info));
+                    db_in_memory_info(db).drop_in_place();
                     mapbase_d2(db.add(L::DB_m_file_map).cast());
                 }
                 if self.stage >= 2 {
@@ -1108,11 +1108,8 @@ unsafe fn db_construct(this: *mut u8, options: *const u8) {
                     if !s.is_null() {
                         operator_delete(s, *fld::<usize>(v, 16) - s as usize);
                     }
-                    marker_observer_delete(*fld::<*mut u8>(db, L::DB_m_marker_observer));
-                    let vm = *fld::<*mut u8>(db, L::DB_m_version_manager);
-                    if !vm.is_null() {
-                        vm_delete(vm);
-                    }
+                    db_marker_observer(db).drop_in_place();
+                    db_version_manager(db).drop_in_place();
                     let h = *fld::<*mut u8>(db, L::DB_m_history);
                     if !h.is_null() {
                         let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(h, 8));

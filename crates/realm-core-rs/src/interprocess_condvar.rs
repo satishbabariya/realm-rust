@@ -9,12 +9,46 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use core::cell::UnsafeCell;
+
 use crate::abi::layout as L;
+use crate::thread::{condvar_destroy_failed, condvar_init_failed};
 
 extern "C" {
     fn pthread_cond_wait(c: *mut u8, m: *mut u8) -> i32;
     fn pthread_cond_timedwait(c: *mut u8, m: *mut u8, tp: *const u8) -> i32;
     fn pthread_cond_broadcast(c: *mut u8) -> i32;
+    fn pthread_cond_init(c: *mut u8, attr: *const u32) -> i32;
+    fn pthread_cond_destroy(c: *mut u8) -> i32;
+}
+
+/// `util::CondVar` in memory that processes share: a `pthread_cond_t`.
+#[repr(transparent)]
+pub(crate) struct SharedCondVar(UnsafeCell<[u64; 6]>);
+const _: () = assert!(size_of::<SharedCondVar>() == L::IpcCondVarShared_SIZE);
+
+impl SharedCondVar {
+    /// `CondVar()`
+    ///
+    /// # Safety
+    /// `this` must be writable, with no condition variable in use there. It must stay in place.
+    pub(crate) unsafe fn construct(this: *mut Self) {
+        // SAFETY: same contract.
+        let error = unsafe { pthread_cond_init(this.cast(), core::ptr::null()) };
+        if error != 0 {
+            condvar_init_failed(error); // Throws
+        }
+    }
+
+    /// `~CondVar()`: ends the process if the condition variable is in use.
+    pub(crate) fn destroy(&mut self) {
+        // SAFETY: this is initialized. A `pthread_cond_t` of glibc has no resources, so a use after
+        // this is an error, but not undefined.
+        let error = unsafe { pthread_cond_destroy(self.0.get().cast()) };
+        if error != 0 {
+            condvar_destroy_failed(error);
+        }
+    }
 }
 
 /// `InterprocessCondVar`. The shared part is a C++ `CondVar`, which is one

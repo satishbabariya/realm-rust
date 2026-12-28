@@ -6954,3 +6954,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`mutex.rs` has the one type for `std::mutex` and `util::Mutex`.** They have the same memory, but `lock` throws
   `std::system_error` as `std::mutex` does, and `lock_or_terminate` ends the process as `util::Mutex` does.
 - **`libstdcxx::BitVec` is `std::vector<bool>`.** The or-node of the query engine uses it too.
+- **`db/shared.rs` is typed: `SharedInfo`, the version list and the version managers.** A version list knows how many of its
+  entries are in memory and checks each index. The version managers have no vtable: a `Kind` in the place of the vptr tells
+  the class. A memory-only database with more than 32 live versions is a panic; C++ writes behind the object there.
+- **`top_ref_map.rs` is the `std::map` of the reachable versions** that the database makes and the group writer takes over.
