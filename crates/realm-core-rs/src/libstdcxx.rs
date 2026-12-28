@@ -651,6 +651,11 @@ impl<T: Copy> VecCell<T> {
         self.change(|vec| vec.push(value)); // Throws
     }
 
+    /// `pop_back`, which here returns the element.
+    pub(crate) fn pop(&self) -> Option<T> {
+        self.change(StdVec::pop)
+    }
+
     pub(crate) fn capacity(&self) -> usize {
         self.vec().capacity()
     }

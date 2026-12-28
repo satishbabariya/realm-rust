@@ -89,7 +89,7 @@ use crate::object_store::shared_realm::coordinator::notify::{
     promote_to_write as coord_promote_to_write,
 };
 use crate::db::open::db_needs_file_format_upgrade;
-use crate::group::write_to_mem as group_write_to_mem;
+use crate::group::{write_to_mem as group_write_to_mem, Group};
 use crate::object_store::object_store::rename_property as os_rename_property;
 use crate::object_store::shared_realm::coordinator::{
     get_coordinator as coord_get_coordinator, get_realm as coord_get_realm,
@@ -1806,7 +1806,7 @@ pub unsafe extern "C-unwind" fn write_copy(ret: *mut StringData, this: *mut u8) 
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         verify_thread(this);
-        *ret = group_write_to_mem(transaction(this));
+        *ret = group_write_to_mem(Group::at(transaction(this)));
         ret
     }
 }

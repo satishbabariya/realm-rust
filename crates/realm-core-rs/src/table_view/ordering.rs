@@ -7,7 +7,7 @@ use super::TableView;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::cxx::{with_object_mut, CxxObj};
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::{BitVec, LocalVec, Movable, StdVec, VecCell};
 use crate::path_element::PathElement;
 use crate::sort_descriptor::{

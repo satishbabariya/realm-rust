@@ -47,6 +47,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::format::HEADER_SIZE;
+use crate::output_stream::OutputStream;
 pub(crate) use crate::node::node_alloc;
 pub use crate::types::MemRef;
 
@@ -601,6 +602,31 @@ impl ArrayCell {
                 crate::array::do_write_shallow(array.0, out) // Throws
             }
         }
+    }
+
+    /// `write(out, deep, only_if_modified = false)`: writes the node, and with `deep` also those below it.
+    /// Returns the ref that it has in the stream.
+    ///
+    /// # Safety
+    /// The array must be attached to a node, and with `deep` to a valid tree of nodes.
+    pub(crate) unsafe fn write_all(&self, out: &mut OutputStream, deep: bool) -> usize {
+        let out = (&raw mut *out).cast();
+        // SAFETY: same contract. The stream is an `ArrayWriterBase`.
+        unsafe {
+            let array = self.as_ptr();
+            if deep && array.has_refs() {
+                crate::array::do_write_deep(array.0, out, 0) // Throws
+            } else {
+                crate::array::do_write_shallow(array.0, out) // Throws
+            }
+        }
+    }
+
+    /// `sum()`. The array must be attached.
+    pub(crate) fn sum(&self) -> i64 {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { crate::array::sum(self.as_ptr().0, 0, usize::MAX) }
     }
 
     /// `set_parent(parent, ndx_in_parent)`

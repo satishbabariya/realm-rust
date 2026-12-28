@@ -44,6 +44,15 @@ impl UniqueFunction {
         UniqueFunction(object)
     }
 
+    pub(crate) const fn empty() -> Self {
+        UniqueFunction(null_mut())
+    }
+
+    /// The object of the function, or null.
+    pub(crate) fn as_ptr(&self) -> *mut Impl {
+        self.0
+    }
+
     /// Moves the function out. This is then empty.
     pub(crate) fn take(&mut self) -> Self {
         UniqueFunction(core::mem::replace(&mut self.0, null_mut()))

@@ -28,12 +28,11 @@ use crate::collection_parent::check_column_type_mixed;
 use crate::collection_parent::elem::{BinE, Elem, LinkE, MixE, StrE};
 use crate::collection_parent::set_t::{Pair, Set, SetElem};
 use crate::dictionary::json::call_with_mixed;
-use crate::group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::{KeyE, LstE};
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::replication::handle::Replication;
-use crate::table::columns::{get_opposite_table_key, get_parent_group, remove_recursive};
+use crate::table::columns::{get_opposite_table_key, remove_recursive};
 use crate::to_json::mixed_to_json;
 use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, FunctionRef, Mixed, ObjLink};
@@ -299,8 +298,7 @@ impl SetElem for MixE {
     unsafe fn do_insert(set: &Set<Self>, ndx: usize, value: Mixed) {
         if value.is_type(data_type::TYPED_LINK) {
             let link = value.link();
-            // SAFETY: the table of a set is in a group.
-            unsafe { group::validate(get_parent_group(set.base.table()), link) }; // Throws
+            set.base.table().group().validate(link); // Throws
             set.base.set_backlink(link); // Throws
         }
         // SAFETY: same contract.

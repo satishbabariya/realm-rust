@@ -9,7 +9,7 @@ use super::index::refresh_index_accessors;
 use super::objects::do_set_primary_key_column;
 use super::*;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
-use crate::group::handle::group_ptr;
+use crate::group::group_ptr;
 use crate::libstdcxx::LocalVec;
 use crate::obj::CascadeState;
 use crate::throw::{throw, Class};

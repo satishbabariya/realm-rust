@@ -25,6 +25,11 @@ pub struct BinaryData {
 impl StringData {
     pub const NULL: StringData = StringData { data: core::ptr::null(), size: 0 };
 
+    /// The address and the length of `bytes`.
+    pub const fn of(bytes: &[u8]) -> StringData {
+        StringData { data: bytes.as_ptr(), size: bytes.len() }
+    }
+
     #[inline]
     pub fn is_null(self) -> bool {
         self.data.is_null()

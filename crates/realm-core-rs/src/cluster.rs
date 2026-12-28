@@ -446,7 +446,7 @@ impl Cluster {
     }
 
     /// The group of the table.
-    fn group(&self) -> &crate::group::handle::Group {
+    fn group(&self) -> &crate::group::Group {
         self.table().parent_group().expect("the table is in a group")
     }
 }

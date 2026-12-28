@@ -10,7 +10,6 @@
 use crate::libstdcxx::StdString;
 use super::*;
 use crate::object_store::schema::Dq;
-use crate::group::write_path as group_write;
 use crate::object_store::transact_log_handler::cancel as transaction_cancel;
 use crate::transaction::{
     async_complete_writes as transaction_async_complete_writes,
@@ -1320,7 +1319,7 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
             let destination = owned(sp_copy(d.add(R_TR)));
             {
                 let arg = owned(sp_copy((&raw const destination.0).cast()));
-                let source = crate::group::handle::Group::from_ptr(tr(this)).expect("the transaction is not null");
+                let source = Group::at(tr(this));
                 transaction_copy_to(source, &arg);
             }
             commit_transaction(d);
@@ -1352,7 +1351,8 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
             let path = config.add(C_PATH);
             coord_write_copy(coord(this), rd(path, 8), rd(path, 0), key_begin);
         } else {
-            group_write(t, config.add(C_PATH), key_begin, 0, 1);
+            let path = &*config.add(C_PATH).cast::<StdString>();
+            Group::at(t).write_path(path.as_bytes(), key_begin.cast::<[u8; 64]>().as_ref(), 0, true);
         }
     }
 }

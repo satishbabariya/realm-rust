@@ -957,7 +957,7 @@ unsafe fn throw_invalid_column_key(r: *mut u8, key: u32) -> ! {
 /// `g` is a live `Group`.
 unsafe fn get_class_name(g: *const u8, key: u32) -> crate::array_string_short::StringData {
     // SAFETY: caller contract.
-    let mut n = unsafe { crate::group::get_table_name(g, key) };
+    let mut n = unsafe { crate::group::Group::at(g).table_name(key) };
     const PREFIX: &[u8] = b"class_";
     // SAFETY: the name's bytes are live while the group is.
     if n.size >= PREFIX.len() && unsafe { core::slice::from_raw_parts(n.data, PREFIX.len()) } == PREFIX {

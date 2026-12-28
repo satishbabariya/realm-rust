@@ -30,13 +30,12 @@ use crate::collection_parent::elem::{Elem, MixE, StrE, I64};
 use crate::collection_parent::{collection_parent_d2, enable_shared_from_this, Owner};
 use crate::cxx::{noexcept, operator_delete, with_object};
 use crate::error_codes::code;
-use crate::group;
 use crate::libstdcxx::{CxxBox, StdVec};
 use crate::lst::key::KeyE;
 use crate::lst::mixed::{is_collection, typed_link, unresolved_to_null, validate_link};
 use crate::obj::{checked_update_if_needed, CascadeState, Obj, MODE_STRONG};
 use crate::shared_ptr::{InPlaceBlock, SharedPtr};
-use crate::table::columns::{get_opposite_table, get_opposite_table_key, get_parent_group, remove_recursive};
+use crate::table::columns::{get_opposite_table, get_opposite_table_key, remove_recursive};
 use crate::table::objects::{create_linked_object, create_object};
 use crate::table::{Table, COL_TYPE_LINK, COL_TYPE_MIXED};
 use crate::throw::{throw, Class};
@@ -862,16 +861,12 @@ impl Dictionary {
 
     /// The object that `value` links to, or an object without a table if that is not a typed link.
     pub(super) fn linked_object(&self, value: &Mixed) -> Obj {
-        let mut object = Obj::null();
-        if value.is_type(data_type::TYPED_LINK) {
-            // SAFETY: the table of the owner is alive as long as the dictionary is used. It has a
-            // group.
-            unsafe {
-                let table = Table::from_ref(&self.base().obj_table()); // Throws
-                group::get_object((&raw mut object).cast(), get_parent_group(table), value.link()); // Throws
-            }
+        if !value.is_type(data_type::TYPED_LINK) {
+            return Obj::null();
         }
-        object
+        // SAFETY: the table of the owner is alive as long as the dictionary is used.
+        let table = unsafe { Table::from_ref(&self.base().obj_table()) }; // Throws
+        table.group().object(value.link()) // Throws
     }
 
     /// `get_object(key)`

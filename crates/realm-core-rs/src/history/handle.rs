@@ -13,7 +13,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::abi::vtable::Slot;
 use crate::column_binary::BinaryIterator;
-use crate::group::handle::Group;
+use crate::group::Group;
 
 /// The members of `_impl::History`.
 #[repr(C)]

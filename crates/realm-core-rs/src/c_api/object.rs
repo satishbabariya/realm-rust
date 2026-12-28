@@ -653,9 +653,7 @@ unsafe fn throw_object_already_exists(realm: *const u8, table_key: u32, pk: Real
     // SAFETY: `realm` is a realm_t; `get_class_name` checks the key.
     let name: StringData = unsafe {
         let g = crate::object_store::shared_realm::read_group(realm_ptr(realm_sp(realm)));
-        let ndx = crate::group::group_key2ndx_checked(g, table_key);
-        let n = crate::array_string_short::get(g.add(L::Group_m_table_names), ndx);
-        crate::table::objects::class_name_of(n)
+        crate::table::objects::class_name_of(crate::group::Group::at(g).table_name(table_key))
     };
     crate::table::objects::throw_object_already_exists_in(pe, name, &m_to_mixed(pk))
 }
