@@ -609,7 +609,7 @@ unsafe extern "C-unwind" fn qa_type(this: *mut Adapter, i: usize) -> i32 {
         RLM_TYPE_LIST => 19,
         RLM_TYPE_DICTIONARY => 21,
         // SAFETY: a plain throw.
-        _ => unsafe { crate::obj::throw_logic_error(crate::error_codes::code::TypeMismatch, b"Unsupported type") },
+        _ => crate::obj::throw_logic_error(crate::error_codes::code::TypeMismatch, b"Unsupported type"),
     }
 }
 
