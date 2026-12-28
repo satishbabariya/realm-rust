@@ -64,6 +64,16 @@ catchable! {
     pub(crate) struct StdException: Exception => realm_rs_catch_std_exception_with, "_ZTISt9exception"
 }
 
+catchable! {
+    /// `realm::InvalidDatabase`.
+    pub(crate) struct InvalidDatabase: Exception => realm_rs_catch_invalid_database, "_ZTIN5realm15InvalidDatabaseE"
+}
+
+catchable! {
+    /// `realm::FileAccessError`.
+    pub(crate) struct FileAccessError: Exception => realm_rs_catch_file_access, "_ZTIN5realm15FileAccessErrorE"
+}
+
 /// The exception that a handler of [`catch`] handles.
 pub(crate) struct Caught<E> {
     object: *const u8,
@@ -88,6 +98,12 @@ impl<E: Catch> Caught<E> {
 }
 
 impl<E: Exception> Caught<E> {
+    /// The typeinfo of the class that was thrown.
+    pub(crate) fn type_info(&self) -> *const u8 {
+        // SAFETY: a `std::exception` starts with the pointer to its vtable. The typeinfo is before that.
+        unsafe { *(*self.object.cast::<*const *const u8>()).sub(1) }
+    }
+
     /// `e.what()`.
     pub(crate) fn what(&self) -> &CStr {
         // SAFETY: a `std::exception` starts with the pointer to its vtable, where `what()` is
@@ -97,6 +113,15 @@ impl<E: Exception> Caught<E> {
             let what = *vtable.add(2);
             CStr::from_ptr(what(self.object))
         }
+    }
+}
+
+impl Caught<FileAccessError> {
+    /// `e.code()` and `e.get_errno()`.
+    pub(crate) fn file_error(&self) -> (i32, i32) {
+        // SAFETY: the object is a `FileAccessError`.
+        let error = unsafe { &*self.object.cast::<crate::exceptions::FileError>() };
+        (error.code(), error.errno())
     }
 }
 

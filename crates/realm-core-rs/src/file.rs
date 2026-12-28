@@ -58,10 +58,10 @@ use crate::exceptions::{
     throw_out_of_disk_space, Base, FileAccessError, FileError, SystemError,
 };
 use crate::file_mapper::{
-    construct_message, mmap_export, mmap_fixed, msync_export, munmap_export, system_error_construct, throw_std_system_error, throw_system_error,
-    FileAttributes,
+    construct_message, mmap_export, mmap_fixed, msync_export, munmap_export, system_error_construct,
+    throw_std_system_error, throw_system_error, FileAttributes,
 };
-use crate::libstdcxx::{CxxBox, StdString};
+use crate::libstdcxx::{CxxBox, Movable, StdString};
 use crate::terminate::terminate;
 use crate::to_string::{format_into, with_built, with_format};
 use crate::types::Printable;
@@ -1448,6 +1448,9 @@ const _: () = {
     assert!(offset_of!(MapBase, encrypted_mapping) == L::MapBase_m_encrypted_mapping);
 };
 
+// SAFETY: a map is an address and an object in its own block, and neither points to the map.
+unsafe impl Movable for MapBase {}
+
 impl MapBase {
     pub(crate) const fn new() -> Self {
         MapBase {
@@ -1459,15 +1462,6 @@ impl MapBase {
             access_mode: L::File_access_ReadOnly,
             encrypted_mapping: None,
         }
-    }
-
-    /// The `MapBase` at an address, for files that are not converted yet.
-    ///
-    /// # Safety
-    /// `this` must be a constructed `MapBase` that nothing else uses during `'a`.
-    pub(crate) unsafe fn from_ptr<'a>(this: *mut u8) -> &'a mut MapBase {
-        // SAFETY: same contract.
-        unsafe { &mut *this.cast() }
     }
 
     /// `unmap()`
@@ -1610,14 +1604,22 @@ impl MapBase {
     }
 
     /// Decrypts the pages, so that they can be read, and also written if the map allows that.
-    fn read_barrier(&self) {
+    pub(crate) fn read_barrier(&self) {
         if let Some(mapping) = &self.encrypted_mapping {
             mapping.read_barrier(self.addr, self.size, self.access_mode == L::File_access_ReadWrite); // Throws
         }
     }
 
+    /// As [`Self::read_barrier`], for `size` bytes at `offset`.
+    pub(crate) fn read_barrier_at(&self, offset: usize, size: usize) {
+        if let Some(mapping) = &self.encrypted_mapping {
+            let to_modify = self.access_mode == L::File_access_ReadWrite;
+            mapping.read_barrier(self.addr.wrapping_add(offset), size, to_modify); // Throws
+        }
+    }
+
     /// Marks the pages as changed.
-    fn write_barrier(&self) {
+    pub(crate) fn write_barrier(&self) {
         if let Some(mapping) = &self.encrypted_mapping {
             mapping.write_barrier(self.addr, self.size);
         }

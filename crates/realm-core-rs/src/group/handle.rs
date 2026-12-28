@@ -16,7 +16,7 @@ use super::{
 };
 use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
-use crate::alloc_slab::handle::SlabAlloc;
+use crate::alloc_slab::SlabAlloc;
 use crate::bplustree::TreeRef;
 use crate::db::ReadLockInfo;
 use crate::libstdcxx::LocalVec;

@@ -83,6 +83,16 @@ pub(crate) struct FileError {
     errno: i32,
 }
 
+impl FileError {
+    pub(crate) fn code(&self) -> i32 {
+        self.base.status.code()
+    }
+
+    pub(crate) fn errno(&self) -> i32 {
+        self.errno
+    }
+}
+
 const _: () = {
     assert!(size_of::<Base>() == L::Exception_SIZE && offset_of!(Base, status) == L::Exception_m_status);
     assert!(size_of::<UnsupportedVersion>() == L::UnsupportedFileFormatVersion_SIZE);

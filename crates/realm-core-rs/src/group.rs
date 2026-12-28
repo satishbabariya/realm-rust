@@ -34,10 +34,7 @@ use crate::table::Table;
 use crate::types::ObjLink;
 use crate::abi::layout as L;
 use core::ptr;
-use crate::alloc_slab::{
-    get_committed_file_format_version as slab_get_committed_file_format_version, slab_alloc_d1,
-    update_reader_view as slab_update_reader_view,
-};
+use crate::alloc_slab::{slab_alloc_d1, SlabAlloc};
 use crate::cluster_tree::{ClusterTree, Step};
 use crate::file_mapper::round_up_to_page_size;
 use crate::obj::{get_t_string as obj_get_string, Obj};
@@ -62,7 +59,6 @@ use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
     table_ref_deref,
 };
-use crate::alloc_slab::slab_alloc_detach as slab_detach;
 use crate::table::columns::{
     do_insert_root_column as table_do_insert_root_column,
     generate_col_key as table_generate_col_key,
@@ -1051,6 +1047,11 @@ pub unsafe extern "C" fn group_c2_slab(this: *mut u8, alloc: *mut u8) {
 
 /// `m_local_alloc(new SlabAlloc)`: allocated and constructed before any
 /// other member.
+/// The allocator at an address.
+unsafe fn slab<'a>(this: *mut u8) -> &'a SlabAlloc {
+    &*this.cast()
+}
+
 unsafe fn new_slab_alloc() -> *mut u8 {
     let p = operator_new(L::SlabAlloc_SIZE);
     struct Free(*mut u8);
@@ -1060,7 +1061,7 @@ unsafe fn new_slab_alloc() -> *mut u8 {
         }
     }
     let free = Free(p);
-    crate::alloc_slab::slab_alloc_c1(p);
+    SlabAlloc::construct(p.cast());
     core::mem::forget(free);
     p
 }
@@ -1071,7 +1072,7 @@ pub unsafe extern "C-unwind" fn group_c1(this: *mut u8) {
     let la = new_slab_alloc();
     construct_members(this, la, la);
     let guard = CtorGuard(this);
-    crate::alloc_slab::attach_empty(la);
+    slab(la).attach_empty();
     *fld::<i32>(this, L::Group_m_file_format_version) = get_target_file_format_version_for_session(0, 0);
     group_attach(this, 0, (true) as u32, (true) as u32, usize::MAX, u64::MAX);
     core::mem::forget(guard);
@@ -1089,7 +1090,7 @@ pub unsafe extern "C" fn group_d1(this: *mut u8) {
         group_detach(this);
         let la = *fld::<*mut u8>(this, L::Group_m_local_alloc);
         if !la.is_null() {
-            slab_detach(la, 0);
+            slab(la).detach();
         }
     }
     destroy_members(this);
@@ -1239,7 +1240,7 @@ pub unsafe extern "C" fn set_file_format_version(this: *mut u8, v: i32) {
 /// `int Group::get_committed_file_format_version() const noexcept`
 #[export_name = "_ZNK5realm5Group33get_committed_file_format_versionEv"]
 pub unsafe extern "C" fn get_committed_file_format_version(this: *const u8) -> i32 {
-    slab_get_committed_file_format_version(alloc(this))
+    slab(alloc(this)).committed_file_format_version()
 }
 /// `void _impl::GroupFriend::fake_target_file_format(std::optional<int>) noexcept`
 /// (the optional arrives packed in one register: value low, engaged byte 32).
@@ -1386,7 +1387,7 @@ pub unsafe extern "C-unwind" fn attach_shared(
 ) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let writable: bool = writable as u8 != 0;
-    slab_update_reader_view(alloc(this), new_file_size);
+    slab(alloc(this)).update_reader_view(new_file_size);
     update_allocator_wrappers(this, (writable) as u32);
     group_attach(this, new_top_ref, (writable) as u32, (writable) as u32, new_file_size, version);
 }
@@ -1413,7 +1414,7 @@ pub unsafe extern "C-unwind" fn update_refs(this: *mut u8, top_ref: usize) {
 pub unsafe extern "C-unwind" fn remap_and_update_refs(this: *mut u8, new_top_ref: usize, new_file_size: usize, writable: u32) {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let writable: bool = writable as u8 != 0;
-    slab_update_reader_view(alloc(this), new_file_size);
+    slab(alloc(this)).update_reader_view(new_file_size);
     update_allocator_wrappers(this, (writable) as u32);
     let mv = *fld::<u64>(alloc(this), L::SlabAlloc_m_mapping_version);
     if mv != *fld::<u64>(this, L::Group_m_last_seen_mapping_version) {
@@ -2093,7 +2094,7 @@ pub unsafe extern "C-unwind" fn validate_top_array(
 /// const std::string& path)`
 #[export_name = "_ZN5realm5Group23read_only_version_checkERNS_9SlabAllocEmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn read_only_version_check(alloc: *mut u8, top_ref: usize, path: *const u8) -> i32 {
-    let file_format_version = slab_get_committed_file_format_version(alloc);
+    let file_format_version = slab(alloc).committed_file_format_version();
     let ok = match file_format_version {
         0 => top_ref == 0,
         v if v == L::Group_g_current_file_format_version => true,
@@ -2139,7 +2140,7 @@ pub unsafe extern "C-unwind" fn read_only_version_check(alloc: *mut u8, top_ref:
 struct SlabDetachGuard(*mut u8);
 impl Drop for SlabDetachGuard {
     fn drop(&mut self) {
-        unsafe { slab_detach(self.0, 0) }
+        unsafe { slab(self.0).detach() }
     }
 }
 
@@ -2154,7 +2155,7 @@ pub unsafe extern "C-unwind" fn group_open(this: *mut u8, top_ref: usize, file_p
     if v == 0 {
         *fld::<i32>(this, L::Group_m_file_format_version) = target;
     }
-    crate::alloc_slab::reset_free_space_tracking(a);
+    slab(a).reset_free_space_tracking();
     group_attach(this, top_ref, (true) as u32, (true) as u32, usize::MAX, u64::MAX);
     core::mem::forget(dg);
 }
@@ -2168,7 +2169,7 @@ pub unsafe extern "C-unwind" fn group_c1_path(this: *mut u8, file_path: *const u
     // SlabAlloc::Config cfg; cfg.read_only = true; cfg.no_create = true;
     // cfg.encryption_key = encryption_key;
     let mut cfg: [u64; 2] = [encryption_key as u64, 0x10100];
-    let top_ref = crate::alloc_slab::attach_file(la, file_path, cfg.as_mut_ptr().cast(), ptr::null_mut());
+    let top_ref = slab(la).attach_file(&*file_path.cast(), &mut *cfg.as_mut_ptr().cast(), ptr::null_mut());
     *fld::<u8>(la, L::Allocator_m_is_read_only) = 0; // m_alloc.set_read_only(false)
     group_open(this, top_ref, file_path);
     core::mem::forget(guard);
@@ -2186,7 +2187,7 @@ pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut u8, data: *const u8, 
     let la = new_slab_alloc();
     construct_members(this, la, la);
     let guard = CtorGuard(this);
-    let top_ref = crate::alloc_slab::attach_buffer(la, data, size);
+    let top_ref = slab(la).attach_buffer(data, size);
     {
         // open(top_ref, {}): an empty std::string temporary.
         let mut path = [0u64; 4];
@@ -2195,7 +2196,7 @@ pub unsafe extern "C-unwind" fn group_c1_buffer(this: *mut u8, data: *const u8, 
         group_open(this, top_ref, pp);
     }
     if take_ownership {
-        *fld::<i32>(la, L::SlabAlloc_m_attach_mode) = L::SlabAlloc_attach_OwnedBuffer; // own_buffer()
+        slab(la).own_buffer();
     }
     core::mem::forget(guard);
 }
@@ -2579,7 +2580,7 @@ pub unsafe extern "C-unwind" fn write_stream(
     } else if file_format_version == 0 {
         file_format_version = get_target_file_format_version_for_session(0, 0);
     }
-    crate::alloc_slab::init_streaming_header(streaming_header.as_mut_ptr(), file_format_version);
+    crate::alloc_slab::init_streaming_header(streaming_header.as_mut_ptr().cast(), file_format_version);
     crate::output_stream::write(o2, streaming_header.as_ptr(), streaming_header.len());
 
     let mut top_ref: usize = 0;
@@ -2589,9 +2590,9 @@ pub unsafe extern "C-unwind" fn write_stream(
         let tables_ref = vcall_writer(table_writer, L::TableWriter_write_tables_VSLOT, o2);
         let mut new_alloc = StackSlabAlloc { buf: [0; L::SlabAlloc_SIZE], live: false };
         let na = new_alloc.buf.as_mut_ptr();
-        crate::alloc_slab::slab_alloc_c1(na);
+        SlabAlloc::construct(na.cast());
         new_alloc.live = true;
-        crate::alloc_slab::attach_empty(na);
+        slab(na).attach_empty();
         let mut top_arr = stack_array(na);
         let top_a = top_arr.ptr();
         top_a.create(TYPE_HAS_REFS, false);
@@ -2787,7 +2788,7 @@ pub unsafe extern "C-unwind" fn write_path(this: *const u8, path: *const u8, enc
 /// `BinaryData Group::write_to_mem() const`
 #[export_name = "_ZNK5realm5Group12write_to_memEv"]
 pub unsafe extern "C-unwind" fn write_to_mem(this: *const u8) -> StringData {
-    let max_size = crate::alloc_slab::get_total_size(alloc(this));
+    let max_size = slab(alloc(this)).total_size();
     let buffer = operator_new_array_nothrow(max_size, &raw const STD_NOTHROW);
     if buffer.is_null() {
         use crate::exceptions::Exception as C;

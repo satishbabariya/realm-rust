@@ -27,7 +27,7 @@
 
 use super::error::{es_get_and_clear_user_code_error, es_get_thread_local};
 use super::wrap_err;
-use crate::alloc_slab::{n_val, rb_emplace_hint, rb_erase_subtree, rb_header, rb_lower_bound, rb_root, Key};
+use crate::rb_tree::RbTree;
 use crate::cxx::{noexcept, operator_delete, operator_new, PendingException};
 use crate::db::{sp_add_ref, sp_release};
 use crate::object_store::shared_realm::writes::throw_invalid_encryption_key;
@@ -102,8 +102,6 @@ extern "C-unwind" {
 }
 
 extern "C" {
-    #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
-    fn rb_increment(n: *mut u8) -> *mut u8;
     #[link_name = "_ZTV12realm_config"]
     static VT_CONFIG: [*const u8; 8];
     #[link_name = "_ZTVN5realm5c_api14CallbackFailedE"]
@@ -282,25 +280,12 @@ unsafe fn throw_callback_failed(uce: Option<*mut u8>) -> ! {
 // realm_config
 // ---------------------------------------------------------------------------
 
-impl Key for *mut u8 {
-    /// # Safety
-    ///
-    /// `n` points to a live map node.
-    unsafe fn read(n: *const u8) -> Self {
-        // SAFETY: the caller guarantees `n`.
-        unsafe {
-            rd(n, crate::abi::layout::RbNode_value)
-        }
-    }
-    /// # Safety
-    ///
-    /// `n` points to a map node being built.
-    unsafe fn write(n: *mut u8, k: Self) {
-        // SAFETY: the caller guarantees `n`.
-        unsafe {
-            wr(n, crate::abi::layout::RbNode_value, k)
-        }
-    }
+/// An element of `free_functions`: a function, and the `userdata` to call it with.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FreeEntry {
+    userdata: *mut u8,
+    free: FreeFn,
 }
 
 /// `~realm_config()`: every registered free function is called with its
@@ -314,17 +299,9 @@ unsafe fn config_destroy(this: *mut u8) {
     // SAFETY: the caller guarantees `this`; each registered free function is called with its userdata.
     unsafe {
         *(this as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
-        let map = this.add(W_MAP);
-        let header = rb_header(map);
-        noexcept(|| {
-            let mut n: *mut u8 = rd(header, 0x10);
-            while n != header {
-                let f: FreeFn = *n_val::<FreeFn>(n);
-                f(<*mut u8 as Key>::read(n));
-                n = rb_increment(n);
-            }
-        });
-        rb_erase_subtree(rb_root(map));
+        let map = this.add(W_MAP).cast::<RbTree<FreeEntry>>();
+        noexcept(|| (*map).iter().for_each(|entry| (entry.free)(entry.userdata)));
+        RbTree::destroy(map, |_| ());
         realm_config_base_d2(this.add(W_CONFIG));
     }
 }
@@ -370,11 +347,9 @@ pub unsafe extern "C" fn realm_config_d0(this: *mut u8) {
 unsafe fn free_functions_emplace(config: *mut u8, userdata: *mut u8, callback: FreeFn) {
     // SAFETY: the caller guarantees `config`.
     unsafe {
-        let map = config.add(W_MAP);
-        let it = rb_lower_bound(map, userdata);
-        if it == rb_header(map) || userdata < <*mut u8 as Key>::read(it) {
-            rb_emplace_hint(map, it, userdata, callback as usize);
-        }
+        let map = config.add(W_MAP).cast::<RbTree<FreeEntry>>();
+        let entry = FreeEntry { userdata, free: callback };
+        RbTree::emplace(map, |entry| entry.userdata.cmp(&userdata), |new| new.write(entry));
     }
 }
 
@@ -391,9 +366,7 @@ pub extern "C-unwind" fn realm_config_new() -> *mut u8 {
         wr(cfg(p, C_PATH), 0, cfg(p, C_PATH).add(16));
         wr(cfg(p, C_FIFO), 0, cfg(p, C_FIFO).add(16));
         *(p as *mut *const u8) = VT_CONFIG.as_ptr().add(2).cast();
-        let header = rb_header(p.add(W_MAP));
-        wr(header, 0x10, header);
-        wr(header, 0x18, header);
+        RbTree::<FreeEntry>::construct(p.add(W_MAP).cast());
         wr(cfg(p, C_SCHEMA_VERSION), 0, u64::MAX);
         wr(cfg(p, C_MAX_VERSIONS), 0, u64::MAX);
         wr(cfg(p, C_AUTO_NOTIFY), 0, 1u8);

@@ -4,29 +4,11 @@ use core::mem::offset_of;
 
 use super::windows::WriteWindowMgr;
 use crate::abi::layout as L;
-use crate::alloc_slab::handle::SlabAlloc;
+use crate::alloc_slab::{Header, SlabAlloc};
 use crate::db::durability;
 use crate::disable_sync_to_disk::get_disable_sync_to_disk;
 use crate::file::barrier;
 use crate::transaction::Transaction;
-
-/// `SlabAlloc::Header`: the start of a file.
-#[repr(C)]
-struct Header {
-    /// The refs of two top arrays, of which the flags select one.
-    top_refs: [u64; 2],
-    _mnemonic: [u8; 4],
-    /// The file format for each of the top arrays.
-    file_formats: [u8; 2],
-    _reserved: u8,
-    flags: u8,
-}
-const _: () = {
-    assert!(size_of::<Header>() == L::SlabAlloc_Header_SIZE);
-    assert!(offset_of!(Header, top_refs) == L::SlabAlloc_Header_m_top_ref);
-    assert!(offset_of!(Header, file_formats) == L::SlabAlloc_Header_m_file_format);
-    assert!(offset_of!(Header, flags) == L::SlabAlloc_Header_m_flags);
-};
 
 /// `GroupCommitter`
 #[repr(C)]
@@ -68,7 +50,7 @@ impl<'a> GroupCommitter<'a> {
         let header;
         let new_flags;
         {
-            let window = self.window_mgr.window(0, L::SlabAlloc_Header_SIZE); // Throws
+            let window = self.window_mgr.window(0, size_of::<Header>()); // Throws
             header = window.translate(0).cast::<Header>();
             window.read_barrier(header.cast(), size_of::<Header>()); // Throws
             // SAFETY: same contract. The window has the header, and only this thread writes to it. A
@@ -91,7 +73,7 @@ impl<'a> GroupCommitter<'a> {
         }
 
         // The window is still there, because nothing else was mapped.
-        let window = self.window_mgr.window(0, L::SlabAlloc_Header_SIZE);
+        let window = self.window_mgr.window(0, size_of::<Header>());
         window.read_barrier(header.cast(), size_of::<Header>()); // Throws
         // SAFETY: as before. This selects the new version.
         let flags = unsafe {

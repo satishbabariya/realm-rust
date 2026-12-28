@@ -30,7 +30,7 @@ use core::ptr::null;
 use crate::abi::array::{destroy_ref, Array, ArrayCell, DestroyDeepGuard, LocalArray};
 use crate::abi::layout as L;
 use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
-use crate::alloc_slab::handle::SlabAlloc;
+use crate::alloc_slab::SlabAlloc;
 use crate::array::write_ref;
 use crate::cxx::{noexcept, operator_delete, OnUnwind};
 use crate::db::durability;

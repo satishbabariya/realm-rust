@@ -143,10 +143,6 @@ fn to_string_uint(v: usize) -> Vec<u8> {
     }
 }
 
-pub(crate) fn printable_str(s: &[u8]) -> Printable {
-    Printable::bytes(s)
-}
-
 /// `util::format(fmt, {values...})`, as bytes.
 ///
 /// # Safety

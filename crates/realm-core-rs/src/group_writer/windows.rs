@@ -3,7 +3,7 @@
 use core::mem::offset_of;
 
 use crate::abi::layout as L;
-use crate::alloc_slab::handle::SlabAlloc;
+use crate::alloc_slab::SlabAlloc;
 use crate::cxx::noexcept;
 use crate::db::durability;
 use crate::file::{get_size, File, MapBase};
