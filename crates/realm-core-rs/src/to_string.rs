@@ -583,10 +583,19 @@ pub(crate) unsafe fn format_into(ret: *mut StdString, fmt: &CStr, args: &[Printa
 /// # Safety
 /// `construct` must construct a `std::string` at its argument.
 pub(crate) unsafe fn with_built_string<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&[u8]) -> R) -> R {
+    // SAFETY: same contract.
+    unsafe { with_built(construct, |string| f(string.as_bytes())) } // Throws
+}
+
+/// As [`with_built_string`], for an `f` that needs the string object.
+///
+/// # Safety
+/// As for [`with_built_string`].
+pub(crate) unsafe fn with_built<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&mut StdString) -> R) -> R {
     let mut string = StdStringObj::new();
     // SAFETY: same contract. The string stays in place.
     unsafe { string.construct(|string| construct(string.cast())) }; // Throws
-    f(string.string().as_bytes()) // Throws
+    f(string.string()) // Throws
 }
 
 /// Calls `f` with `util::format(fmt, args...)`.

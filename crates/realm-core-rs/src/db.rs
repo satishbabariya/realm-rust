@@ -25,6 +25,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::file::{File};
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, PendingException, StdStringObj};
 use crate::serializer::{s_append, s_bytes, s_copy_assign, s_init_empty, s_len, s_ptr, string_reserve};
@@ -244,16 +245,16 @@ pub(crate) unsafe fn ipc_condvar_init_shared_part(shared: *mut u8) {
     crate::interprocess_condvar::interprocess_condvar_init_shared_part(shared)
 }
 pub(crate) unsafe fn mapbase_c1(this: *mut u8) {
-    mapbase_c2(this)
+    mapbase_c2(this.cast())
 }
 pub(crate) unsafe fn mapbase_d1(this: *mut u8) {
-    mapbase_d2(this)
+    mapbase_d2(this.cast())
 }
 pub(crate) unsafe fn file_get_size(file: *const u8) -> i64 {
-    file_get_size_raw(file)
+    file_get_size_raw(File::from_ptr(file))
 }
 pub(crate) unsafe fn file_prealloc(file: *mut u8, size: usize) {
-    file_prealloc_raw(file, size as i64)
+    file_prealloc_raw(File::from_ptr(file), size as i64)
 }
 /// `SimulatedFailure::trigger(...)`: compiled out (no
 /// `REALM_ENABLE_SIMULATED_FAILURE`).
@@ -541,6 +542,11 @@ impl LocalString {
             self.addr = p as usize;
         }
         p
+    }
+    pub(crate) fn string(&mut self) -> &mut crate::libstdcxx::StdString {
+        assert!(self.live);
+        // SAFETY: the string is constructed, and `ptr` repairs it after a move.
+        unsafe { &mut *self.ptr().cast() }
     }
     #[inline]
     pub(crate) unsafe fn bytes(&mut self) -> &[u8] {
@@ -1273,29 +1279,29 @@ pub unsafe extern "C-unwind" fn db_delete_files(base_path: *const u8, did_delete
     let delete_lockfile: bool = delete_lockfile as u8 != 0;
     {
         let mut s = core_file(base_path, CORE_STORAGE);
-        if file_try_remove(s.ptr()) && !did_delete.is_null() {
+        if file_try_remove(s.string()) && !did_delete.is_null() {
             *did_delete = true;
         }
         s.destroy();
     }
     {
         let mut s = core_file(base_path, CORE_NOTE);
-        file_try_remove(s.ptr());
+        file_try_remove(s.string());
         s.destroy();
     }
     {
         let mut s = core_file(base_path, CORE_LOG);
-        file_try_remove(s.ptr());
+        file_try_remove(s.string());
         s.destroy();
     }
     {
         let mut s = core_file(base_path, CORE_MANAGEMENT);
-        try_remove_dir_recursive(s.ptr());
+        try_remove_dir_recursive(s.string());
         s.destroy();
     }
     if delete_lockfile {
         let mut s = core_file(base_path, CORE_LOCK);
-        file_try_remove(s.ptr());
+        file_try_remove(s.string());
         s.destroy();
     }
 }
@@ -1312,7 +1318,7 @@ impl LocalFile {
     pub(crate) fn ptr(&mut self) -> *mut u8 {
         let p: *mut u8 = self.0.as_mut_ptr().cast();
         if !self.1 {
-            unsafe { file_c1(p) };
+            unsafe { file_c1(p.cast()) };
             self.1 = true;
         }
         p
@@ -1333,11 +1339,11 @@ impl Drop for LocalFile {
 
 /// `File::open(path, access, create, flags)` (inline): `open_internal`.
 pub(crate) unsafe fn file_open(file: *mut u8, path: &[u8], access: i32, create: i32, flags: i32) {
-    file_open_internal(file, path.len(), path.as_ptr(), access, create, flags, null_mut());
+    file_open_internal(File::from_ptr(file), path.len(), path.as_ptr(), access, create, flags, null_mut());
 }
 /// `File::try_rw_lock_exclusive()` (inline): `rw_lock(true, true)`.
 pub(crate) unsafe fn file_try_rw_lock_exclusive(file: *mut u8) -> bool {
-    file_rw_lock(file, i32::from(true), i32::from(true))
+    file_rw_lock(File::from_ptr(file), 1, 1)
 }
 
 /// `bool DB::call_with_lock(const std::string& realm_path, CallbackWithLock&& callback)`
@@ -1352,7 +1358,7 @@ pub unsafe extern "C-unwind" fn db_call_with_lock(realm_path: *const u8, callbac
     struct CloseGuard(*mut u8);
     impl Drop for CloseGuard {
         fn drop(&mut self) {
-            unsafe { file_close(self.0) }
+            unsafe { file_close(File::from_ptr(self.0)) }
         }
     }
     let _fcg = CloseGuard(lockfile.ptr());

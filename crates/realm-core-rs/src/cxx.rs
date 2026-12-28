@@ -97,6 +97,34 @@ impl<const WORDS: usize> Drop for CxxObj<WORDS> {
     }
 }
 
+/// Destroys a `T` at an address when it is dropped: a member that is constructed already when the
+/// constructor of a later one throws.
+pub(crate) struct OnUnwind<T> {
+    this: *mut T,
+    destroy: unsafe fn(*mut T),
+}
+
+impl<T> OnUnwind<T> {
+    /// # Safety
+    /// `this` must be constructed and stay in place while this exists, and `destroy` be the
+    /// destructor for it.
+    pub(crate) unsafe fn new(this: *mut T, destroy: unsafe fn(*mut T)) -> Self {
+        OnUnwind { this, destroy }
+    }
+
+    /// Nothing is to be destroyed.
+    pub(crate) fn disarm(self) {
+        core::mem::forget(self);
+    }
+}
+
+impl<T> Drop for OnUnwind<T> {
+    fn drop(&mut self) {
+        // SAFETY: the contract of `new`, and this happens once.
+        unsafe { (self.destroy)(self.this) }
+    }
+}
+
 /// Runs `f` with a local `T` that never moves, and then destroys that.
 ///
 /// # Safety
@@ -106,18 +134,26 @@ pub(crate) unsafe fn with_object<T, R>(
     destroy: unsafe fn(*mut T),
     f: impl FnOnce(&T) -> R,
 ) -> R {
-    struct Guard<T>(*mut T, unsafe fn(*mut T));
-    impl<T> Drop for Guard<T> {
-        fn drop(&mut self) {
-            // SAFETY: the object is constructed, and this happens once.
-            unsafe { (self.1)(self.0) }
-        }
-    }
+    // SAFETY: same contract.
+    unsafe { with_object_mut(construct, destroy, |object| f(object)) } // Throws
+}
+
+/// As [`with_object`], for an `f` that changes the object.
+///
+/// # Safety
+/// As for [`with_object`].
+pub(crate) unsafe fn with_object_mut<T, R>(
+    construct: impl FnOnce(*mut T),
+    destroy: unsafe fn(*mut T),
+    f: impl FnOnce(&mut T) -> R,
+) -> R {
     let mut object = core::mem::MaybeUninit::<T>::uninit();
     construct(object.as_mut_ptr()); // Throws
-    let object = Guard(object.as_mut_ptr(), destroy);
     // SAFETY: same contract. The guard destroys the object after this.
-    f(unsafe { &*object.0 }) // Throws
+    unsafe {
+        let object = OnUnwind::new(object.as_mut_ptr(), destroy);
+        f(&mut *object.this) // Throws
+    }
 }
 
 /// A `std::string` in a guard (libstdc++: 32 bytes).

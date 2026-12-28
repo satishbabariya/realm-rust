@@ -9,6 +9,7 @@
 //! except `EncryptionMarkerObserver`, which SlabAlloc/File see as a
 //! `WriteMarker` / `WriteObserver`.
 
+use crate::file::{File, MapBase};
 use super::*;
 
 // --- SharedInfo ---------------------------------------------------------------
@@ -385,8 +386,8 @@ pub(super) unsafe fn new_file_version_manager(file: *mut u8, mutex: *mut u8) -> 
         let new_size = file_get_size(file) as usize;
         size = new_size;
         // m_reader_map.remap(m_file, ReadWrite, size)
-        mapbase_unmap(vm.add(FVM_READER_MAP));
-        mapbase_map(vm.add(FVM_READER_MAP), file, L::File_access_ReadWrite, size, 0, null_mut());
+        mapbase_unmap(MapBase::from_ptr(vm.add(FVM_READER_MAP)));
+        mapbase_map(MapBase::from_ptr(vm.add(FVM_READER_MAP)), File::from_ptr(file), L::File_access_ReadWrite, size, 0, null_mut());
         let info = *fld::<*mut u8>(vm, FVM_READER_MAP + L::MapBase_m_addr);
         *fld::<*mut u8>(vm, VM_INFO) = info;
         let m = *fld::<*mut u8>(vm, VM_MUTEX);
@@ -437,8 +438,8 @@ unsafe extern "C-unwind" fn file_vm_ensure_reader_mapping(vm: *mut u8, required:
     if new_max_entry > *fld::<u32>(vm, VM_LOCAL_MAX_ENTRY) {
         let info_size = SI_SIZE.wrapping_add(vl_required_space(new_max_entry));
         let map = vm.add(FVM_READER_MAP);
-        mapbase_unmap(map);
-        mapbase_map(map, *fld::<*mut u8>(vm, FVM_FILE), L::File_access_ReadWrite, info_size, 0, null_mut());
+        mapbase_unmap(MapBase::from_ptr(map));
+        mapbase_map(MapBase::from_ptr(map), File::from_ptr(*fld::<*mut u8>(vm, FVM_FILE)), L::File_access_ReadWrite, info_size, 0, null_mut());
         *fld::<u32>(vm, VM_LOCAL_MAX_ENTRY) = new_max_entry;
         *fld::<*mut u8>(vm, VM_INFO) = *fld::<*mut u8>(map, L::MapBase_m_addr);
     }
@@ -450,8 +451,8 @@ unsafe extern "C-unwind" fn file_vm_expand_version_list(vm: *mut u8, new_entries
     let file = *fld::<*mut u8>(vm, FVM_FILE);
     file_prealloc(file, new_info_size);
     let map = vm.add(FVM_READER_MAP);
-    mapbase_unmap(map);
-    mapbase_map(map, file, L::File_access_ReadWrite, new_info_size, 0, null_mut());
+    mapbase_unmap(MapBase::from_ptr(map));
+    mapbase_map(MapBase::from_ptr(map), File::from_ptr(file), L::File_access_ReadWrite, new_info_size, 0, null_mut());
     *fld::<*mut u8>(vm, VM_INFO) = *fld::<*mut u8>(map, L::MapBase_m_addr);
 }
 

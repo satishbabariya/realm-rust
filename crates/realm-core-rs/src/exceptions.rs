@@ -77,7 +77,7 @@ struct Bounds {
 
 /// `FileAccessError`, and the classes that are derived from it.
 #[repr(C)]
-struct FileError {
+pub(crate) struct FileError {
     base: Base,
     path: StdString,
     errno: i32,
@@ -510,7 +510,7 @@ unsafe fn construct(this: *mut u8, vtable: &'static [Slot; 5], code: i32, messag
 ///
 /// # Safety
 /// `this` must be writable, and the exception must stay in place.
-unsafe fn construct_file_error(
+pub(crate) unsafe fn construct_file_error(
     this: *mut u8,
     vtable: &'static [Slot; 5],
     code: i32,
@@ -891,13 +891,27 @@ unsafe fn describe_std_exception(exception: *const u8) -> Status {
 /// # Safety
 /// `build` must construct an object of the class at its argument, which has room for `T`. The type info and
 /// destructor must be those of the class.
-unsafe fn throw_new<T>(type_info: &[Slot; 3], d1: unsafe extern "C" fn(*mut u8), build: impl FnOnce(*mut u8)) -> ! {
+pub(crate) unsafe fn throw_new<T>(type_info: &[Slot; 3], d1: unsafe extern "C" fn(*mut u8), build: impl FnOnce(*mut u8)) -> ! {
     let pending = PendingException::new(size_of::<T>()); // Throws
     build(pending.ptr()); // Throws
     // SAFETY: same contract.
     unsafe { pending.throw(type_info.as_ptr().cast(), d1) }
 }
 
+/// `throw FileAccessError(code, message, path, errno)`
+#[cold]
+pub(crate) fn throw_file_access_error(code: i32, message: &[u8], path: &[u8], errno: i32) -> ! {
+    use FileAccessError::{d1, TI, VTABLE};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<FileError>(&TI, d1, |this| construct_file_error(this, &VTABLE, code, message, path, errno)) }
+}
+/// `throw OutOfDiskSpace(message)`
+#[cold]
+pub(crate) fn throw_out_of_disk_space(message: &[u8]) -> ! {
+    use OutOfDiskSpace::{d1, TI, VTABLE};
+    // SAFETY: this constructs the class.
+    unsafe { throw_new::<Base>(&TI, d1, |this| construct(this, &VTABLE, code::OutOfDiskSpace, message)) }
+}
 /// `throw IncompatibleLockFile(path, message)`
 #[cold]
 pub(crate) fn throw_incompatible_lock_file(path: &StdString, message: &StdString) -> ! {

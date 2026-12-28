@@ -6943,3 +6943,8 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   `bpt::with_tree`, so the weak thunks for the C++ B+ tree classes are gone.
 - **`CollectionBase::out_of_bounds` still copies the path elements when it removes the first one,** because `PathElement` has no
   move assignment in C++ and the unwind probe sees the allocations of long keys.
+- **`File` and `File::MapBase` are typed structs** (`file.rs`). The fields of `File` are cells, because maps, streams and the
+  allocator hold pointers to a file while it changes. `DirScanner` is the iterator of the directory functions.
+- **`file_stream.rs` has the stream buffer of `File::Streambuf`** for its three users: the group writer, the file loggers and
+  the backup log. It keeps the order in which C++ constructs and frees the buffer and the stream.
+- **The backup prefix of an empty path is `.`.** C++ reads the byte before the path there, which is undefined behaviour.

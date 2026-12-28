@@ -29,6 +29,7 @@
 
 pub(crate) mod notify;
 
+use crate::libstdcxx::StdString;
 use super::config::{config_copy, config_copy_assign, config_destroy, config_move, function_destroy, function_move, string_move};
 use super::*;
 use crate::db::{sp_add_ref_lock, sp_weak_add_ref, sp_weak_release};
@@ -2055,7 +2056,7 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
                 if !schema_mode_reset_file {
                     cxa_rethrow();
                 }
-                file_remove(m.add(C_PATH));
+                file_remove(&*m.add(C_PATH).cast::<StdString>());
                 reopened.set(open_db(this));
                 outcome.set(2);
             },
@@ -2192,7 +2193,7 @@ pub unsafe extern "C-unwind" fn delete_and_reopen(this: *mut u8) {
     unsafe {
         let _lock = Guard::new(this.add(CO_REALM_MUTEX));
         rc_close(this);
-        file_remove(this.add(M_PATH));
+        file_remove(&*this.add(M_PATH).cast::<StdString>());
         open_db(this);
     }
 }
