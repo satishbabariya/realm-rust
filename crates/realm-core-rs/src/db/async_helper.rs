@@ -1097,10 +1097,10 @@ unsafe fn db_construct(this: *mut u8, options: *const u8) {
                     }
                     std_string_dispose(db.add(L::DB_m_db_path));
                     open::shared_info_unique_ptr_d1(db.add(L::DB_m_in_memory_info));
-                    mapbase_d2(db.add(L::DB_m_file_map));
+                    mapbase_d2(db.add(L::DB_m_file_map).cast());
                 }
                 if self.stage >= 2 {
-                    file_d1(db.add(L::DB_m_file));
+                    file_d1(db.add(L::DB_m_file).cast());
                 }
                 if self.stage >= 1 {
                     let v = db.add(L::DB_m_local_locks_held);
@@ -1132,9 +1132,9 @@ unsafe fn db_construct(this: *mut u8, options: *const u8) {
     *fld::<u64>(this, 0x250) = 0;
     core::ptr::write_bytes(this.add(L::DB_m_local_locks_held), 0, 24);
     *fld::<u32>(this, L::DB_m_evac_stage) = 0;
-    file_c1(this.add(L::DB_m_file));
+    file_c1(this.add(L::DB_m_file).cast());
     undo.stage = 2;
-    mapbase_c2(this.add(L::DB_m_file_map));
+    mapbase_c2(this.add(L::DB_m_file_map).cast());
     *fld::<u16>(this, L::DB_m_wait_for_change_enabled) = 1;
     let path = this.add(L::DB_m_db_path);
     *fld::<*mut u8>(path, 0) = path.add(16);

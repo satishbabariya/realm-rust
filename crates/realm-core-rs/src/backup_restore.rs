@@ -23,735 +23,561 @@
 //!   before the C++ static initializers instead of at this object's place
 //!   among them. They are the same two allocations (28 and 48 bytes) with the
 //!   same `__cxa_atexit` destruction.
-//! - `std::ostream`'s and `File::Streambuf`'s inline constructors are
-//!   mirrored store by store. The destructor calls the out-of-line
-//!   `File::Streambuf::~Streambuf()` (a weak copy from an s2 object) instead
-//!   of an inline copy of it.
+//! - The prefix of an empty path is `.`. C++ reads the byte before the path to
+//!   decide that.
 
-use crate::cxx::{operator_new, operator_new_array};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::UnsafeCell;
+use core::ffi::{c_char, CStr};
+use core::mem::offset_of;
+use core::ptr::null_mut;
+use core::sync::atomic::Ordering;
+
 use crate::abi::layout as L;
-use crate::cxx::{try_catch_all, StdStringObj};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use crate::abi::vtable::{address_point, name_bytes, si_class_type_info, Slot};
+use crate::cxx::{operator_delete, try_catch_all, OnUnwind};
 use crate::file::{
-    file_d1 as file_dtor, file_exists, file_move, file_remove, file_sv_c1 as file_ctor,
-    file_try_remove, get_free_space as file_get_free_space,
-    get_size_static_path as file_get_size_static, last_write_time as file_last_write_time,
+    file_copy, file_exists, file_move, file_remove, file_try_remove, get_free_space, get_size_static_path,
+    last_write_time, File,
 };
+use crate::file_stream::FileStreambuf;
+use crate::libstdcxx::{CxxBox, StdString, StdVec};
+use crate::logger::{stream_logger, Logger, StreamLogger, CAT_STORAGE};
+use crate::memory_output_stream::Ostream;
 use crate::time::util_gmtime;
-use crate::file::file_copy;
-use crate::to_string::format as util_format;
-
-// --- layout ---------------------------------------------------------------------
-
-const BH_PATH: usize = L::BackupHandler_m_path;
-const BH_PREFIX: usize = L::BackupHandler_m_prefix;
-const BH_TIME_BUF: usize = L::BackupHandler_m_time_buf;
-const BH_ACCEPTED: usize = L::BackupHandler_m_accepted_versions;
-const BH_DELETE: usize = L::BackupHandler_m_delete_versions;
-const BH_LOGGER: usize = L::BackupHandler_m_logger;
-const _: () = assert!(
-    BH_PATH == 0 && BH_PREFIX == 0x20 && BH_TIME_BUF == 0x40 && BH_ACCEPTED == 0xa8 && BH_DELETE == 0xc0 && BH_LOGGER == 0xd8
-);
-const _: () = assert!(L::BackupHandler_m_time_buf_SIZE == 100 && L::BackupHandler_SIZE == 0xe0);
-
-// AppendToFileLogger
-const AL_SIZE: usize = L::AppendToFileLogger_SIZE;
-const AL_THRESHOLD_BASE: usize = L::Logger_m_threshold_base;
-const AL_LEVEL_THRESHOLDS: usize = L::Logger_m_level_thresholds;
-const AL_CATEGORY: usize = L::Logger_m_category;
-const AL_STREAM_OUT: usize = L::StreamLogger_m_out;
-const AL_FILE: usize = L::AppendToFileLogger_m_file;
-const AL_SB: usize = L::AppendToFileLogger_m_streambuf;
-const AL_OUT: usize = L::AppendToFileLogger_m_out;
-const THRESHOLDS_SIZE: usize = L::Logger_ThresholdLevels_SIZE;
-const _: () = assert!(AL_SIZE == 0x1b8 && AL_FILE == 0x28 && AL_SB == 0x58 && AL_OUT == 0xa8 && THRESHOLDS_SIZE == 0x3c);
-const _: () = assert!(AL_OUT + L::StdOstream_SIZE == AL_SIZE);
-
-// std::basic_streambuf<char> (libstdc++): vptr, 6 pointers, locale.
-const SB_EBACK: usize = 0x08;
-const SB_PBASE: usize = 0x20;
-const SB_PPTR: usize = 0x28;
-const SB_EPPTR: usize = 0x30;
-const SB_LOCALE: usize = 0x38;
-const SB_FILE: usize = L::FileStreambuf_m_file;
-const SB_BUFFER: usize = L::FileStreambuf_m_buffer;
-const _: () = assert!(SB_FILE == 0x40 && SB_BUFFER == 0x48 && L::FileStreambuf_SIZE == 0x50);
-/// `File::Streambuf(File*, size_t = 4096)`
-const SB_BUFFER_SIZE: usize = 4096;
-
-// std::ostream (libstdc++): vptr, then the virtual base basic_ios<char>
-// (ios_base first). Offsets of the basic_ios members the inline constructor
-// stores, relative to the ostream.
-const OS_IOS: usize = 0x08;
-const IOS_TIE: usize = 0xe0; // _M_tie (relative to the ostream)
-const IOS_FILL: usize = 0xe8; // _M_fill, _M_fill_init
-const IOS_STREAMBUF: usize = 0xf0; // _M_streambuf, _M_ctype, _M_num_put, _M_num_get
-/// Address points in `vtable for std::basic_ostream<char>` (`_ZTVSo`).
-const OSTREAM_VT_PRIMARY: usize = 0x18;
-const OSTREAM_VT_IOS: usize = 0x40;
-
-const TM_SIZE: usize = L::StdTm_SIZE;
-
-// --- externs --------------------------------------------------------------------
+use crate::to_string::{format_into, with_built};
+use crate::types::Printable;
+use crate::utilities::Tm;
 
 extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
     fn __cxa_atexit(f: unsafe extern "C" fn(*mut u8), obj: *mut u8, dso: *mut u8) -> i32;
     static __dso_handle: u8;
     fn time(t: *mut i64) -> i64;
-    fn difftime(a: i64, b: i64) -> f64;
-    fn strftime(s: *mut u8, max: usize, fmt: *const u8, tm: *const u8) -> usize;
-    fn strlen(s: *const u8) -> usize;
-
-    #[link_name = "_ZN5realm4util11LogCategory5realmE"]
-    static LOG_CATEGORY_REALM: u8;
-    #[link_name = "_ZN5realm4util11LogCategory7storageE"]
-    static LOG_CATEGORY_STORAGE: u8;
-
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm4util12StreamLoggerE"]
-    static TYPEINFO_STREAM_LOGGER: u8;
-    #[link_name = "_ZTVN5realm4util6LoggerE"]
-    static VTABLE_LOGGER: [*const u8; 0];
-    #[link_name = "_ZTVN5realm4util4File9StreambufE"]
-    static VTABLE_FILE_STREAMBUF: [*const u8; 0];
-    #[link_name = "_ZTVSt15basic_streambufIcSt11char_traitsIcEE"]
-    static VTABLE_BASIC_STREAMBUF: [*const u8; 0];
-    #[link_name = "_ZTVSo"]
-    static VTABLE_OSTREAM: [*const u8; 0];
-    #[link_name = "_ZTVSt9basic_iosIcSt11char_traitsIcEE"]
-    static VTABLE_BASIC_IOS: [*const u8; 0];
+    fn strftime(s: *mut u8, max: usize, fmt: *const c_char, tm: *const Tm) -> usize;
 }
 
-extern "C" {
-    #[link_name = "_ZNSt6localeD1Ev"]
-    fn locale_dtor(this: *mut u8);
+/// The current time.
+fn now() -> i64 {
+    // SAFETY: the result needs no place.
+    unsafe { time(null_mut()) }
 }
 
-extern "C-unwind" {
-    #[link_name = "_ZN5realm4util4File9StreambufD2Ev"]
-    fn file_streambuf_d2(this: *mut u8);
-    #[link_name = "_ZNSt6localeC1Ev"]
-    fn locale_ctor(this: *mut u8);
-    #[link_name = "_ZNSt8ios_baseC2Ev"]
-    fn ios_base_ctor(this: *mut u8);
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNSt8ios_baseD2Ev"]
-    fn ios_base_dtor(this: *mut u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E"]
-    fn basic_ios_init(this: *mut u8, sb: *mut u8);
+// --- AppendToFileLogger ----------------------------------------------------------
+
+/// `util::AppendToFileLogger`: a `StreamLogger` with its own stream. It must stay in place.
+#[repr(C)]
+pub struct AppendToFileLogger {
+    base: StreamLogger,
+    file: File,
+    streambuf: FileStreambuf,
+    out: Ostream,
 }
 
-// --- helpers --------------------------------------------------------------------
+const _: () = {
+    assert!(size_of::<AppendToFileLogger>() == L::AppendToFileLogger_SIZE);
+    assert!(offset_of!(AppendToFileLogger, base) == 0);
+    assert!(offset_of!(AppendToFileLogger, file) == L::AppendToFileLogger_m_file);
+    assert!(offset_of!(AppendToFileLogger, streambuf) == L::AppendToFileLogger_m_streambuf);
+    assert!(offset_of!(AppendToFileLogger, out) == L::AppendToFileLogger_m_out);
+};
 
-#[inline]
-unsafe fn fld<T>(base: *mut u8, off: usize) -> *mut T {
-    base.add(off) as *mut T
-}
+const APPEND_TO_FILE_LOGGER_NAME: &str = "N5realm4util18AppendToFileLoggerE\0";
+#[export_name = "_ZTSN5realm4util18AppendToFileLoggerE"]
+pub static APPEND_TO_FILE_LOGGER_TS: [u8; APPEND_TO_FILE_LOGGER_NAME.len()] = name_bytes(APPEND_TO_FILE_LOGGER_NAME);
+#[export_name = "_ZTIN5realm4util18AppendToFileLoggerE"]
+pub static APPEND_TO_FILE_LOGGER_TI: [Slot; 3] =
+    si_class_type_info(&APPEND_TO_FILE_LOGGER_TS, stream_logger::TI.as_ptr().cast());
+#[export_name = "_ZTVN5realm4util18AppendToFileLoggerE"]
+pub static APPEND_TO_FILE_LOGGER_VTABLE: [Slot; 5] = [
+    Slot(core::ptr::null()),
+    Slot(APPEND_TO_FILE_LOGGER_TI.as_ptr().cast()),
+    Slot(append_to_file_logger_d1 as *const u8),
+    Slot(append_to_file_logger_d0 as *const u8),
+    Slot(stream_logger::do_log as *const u8),
+];
 
-#[inline]
-fn vt_point(vtable: *const [*const u8; 0], off: usize) -> *const u8 {
-    vtable.cast::<u8>().wrapping_add(off)
-}
+impl AppendToFileLogger {
+    /// The size of the buffer of a `File::Streambuf`, unless its owner chooses another.
+    const BUFFER_SIZE: usize = 4096;
 
-#[inline]
-unsafe fn s_data(s: *const u8) -> *const u8 {
-    *(s.add(L::StdString_ptr) as *const *const u8)
-}
-#[inline]
-unsafe fn s_len(s: *const u8) -> usize {
-    *(s.add(L::StdString_len) as *const usize)
-}
-#[inline]
-unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
-    core::slice::from_raw_parts(s_data(s), s_len(s))
-}
+    /// `AppendToFileLogger(path)`
+    ///
+    /// # Safety
+    /// `this` must be writable, and the logger must stay in place.
+    unsafe fn construct(this: *mut Self, path: &[u8]) {
+        // SAFETY: same contract. The members are constructed in their order, and each one is
+        // destroyed if a later one throws.
+        unsafe {
+            let logger = &raw mut (*this).base.base;
+            Logger::construct(logger); // Throws
+            let logger_guard = OnUnwind::new(logger, Logger::destroy);
+            (*logger).vptr = address_point(&APPEND_TO_FILE_LOGGER_VTABLE);
+            let out = &raw mut (*this).out;
+            (&raw mut (*this).base.out).write(out.cast());
 
-/// An empty `std::string` (SSO) at `s`.
-unsafe fn s_init_empty(s: *mut u8) {
-    let local = s.add(L::StdString_local_buf);
-    *local = 0;
-    *fld::<*mut u8>(s, L::StdString_ptr) = local;
-    *fld::<usize>(s, L::StdString_len) = 0;
-}
+            let file = &raw mut (*this).file;
+            File::construct_open(file, path, L::File_mode_Append); // Throws
+            let file_guard = OnUnwind::new(file, File::destroy);
 
-/// libstdc++ `_M_create(n, old_capacity)` from an SSO string: a capacity below
-/// twice the old one is rounded up to twice the old one.
-#[inline]
-fn grown_capacity(n: usize) -> usize {
-    let old = L::StdString_local_capacity;
-    if n < 2 * old {
-        2 * old
-    } else {
-        n
-    }
-}
+            let streambuf = &raw mut (*this).streambuf;
+            FileStreambuf::construct(streambuf, file, Self::BUFFER_SIZE); // Throws
+            let streambuf_guard = OnUnwind::new(streambuf, FileStreambuf::destroy);
 
-/// `dst = src` for a `dst` that is still an empty SSO string (`_M_assign`).
-unsafe fn s_assign_into_empty(dst: *mut u8, src: &[u8]) {
-    let n = src.len();
-    let p = if n > L::StdString_local_capacity {
-        let cap = grown_capacity(n);
-        let p = operator_new(cap + 1);
-        *fld::<*mut u8>(dst, L::StdString_ptr) = p;
-        *fld::<usize>(dst, L::StdString_heap_capacity) = cap;
-        p
-    } else {
-        s_data(dst) as *mut u8
-    };
-    core::ptr::copy_nonoverlapping(src.as_ptr(), p, n);
-    *fld::<usize>(dst, L::StdString_len) = n;
-    *p.add(n) = 0;
-}
-
-/// `std::operator+(const std::string& lhs, const char* rhs)` into `ret`:
-/// `reserve(lhs.size() + strlen(rhs))`, then two appends.
-unsafe fn s_concat(ret: *mut u8, lhs: &[u8], rhs: &[u8]) {
-    s_init_empty(ret);
-    let n = lhs.len() + rhs.len();
-    let p = if n > L::StdString_local_capacity {
-        let cap = grown_capacity(n);
-        let p = operator_new(cap + 1);
-        *fld::<*mut u8>(ret, L::StdString_ptr) = p;
-        *fld::<usize>(ret, L::StdString_heap_capacity) = cap;
-        p
-    } else {
-        s_data(ret) as *mut u8
-    };
-    core::ptr::copy_nonoverlapping(lhs.as_ptr(), p, lhs.len());
-    core::ptr::copy_nonoverlapping(rhs.as_ptr(), p.add(lhs.len()), rhs.len());
-    *fld::<usize>(ret, L::StdString_len) = n;
-    *p.add(n) = 0;
-}
-
-/// `dst = std::move(src)` for a `dst` that is still an empty SSO string.
-unsafe fn s_move_into_empty(dst: *mut u8, src: *mut u8) {
-    let src_local = src.add(L::StdString_local_buf);
-    let n = s_len(src);
-    if s_data(src) as *mut u8 == src_local {
-        let d = s_data(dst) as *mut u8;
-        core::ptr::copy_nonoverlapping(src_local, d, n + 1);
-        *fld::<usize>(dst, L::StdString_len) = n;
-    } else {
-        *fld::<*const u8>(dst, L::StdString_ptr) = s_data(src);
-        *fld::<usize>(dst, L::StdString_len) = n;
-        *fld::<usize>(dst, L::StdString_heap_capacity) = *fld::<usize>(src, L::StdString_heap_capacity);
-        *fld::<*mut u8>(src, L::StdString_ptr) = src_local;
-    }
-    *fld::<usize>(src, L::StdString_len) = 0;
-    *src_local = 0;
-}
-
-use crate::types::Printable;
-
-fn p_string(data: *const u8, len: usize) -> Printable {
-    Printable::str(data, len)
-}
-fn p_int(v: i64) -> Printable {
-    Printable::int(v)
-}
-fn p_double(v: f64) -> Printable {
-    Printable::double(v)
-}
-
-/// `util::format(fmt, {args...})` into a guarded string.
-unsafe fn format_into(out: &mut StdStringObj, fmt: &[u8], args: &[Printable]) {
-    util_format(out.ptr(), fmt.as_ptr(), args.as_ptr().cast(), args.len());
-    out.constructed(std_string_dispose);
-}
-
-/// `static std::string backup_name(const std::string& prefix, int version)`
-unsafe fn backup_name(out: &mut StdStringObj, prefix: *const u8, version: i32) {
-    let args = [p_string(s_data(prefix), s_len(prefix)), p_int(version as i64)];
-    format_into(out, b"%1v%2.backup.realm\0", &args);
-}
-
-/// `static bool backup_exists(const std::string& prefix, int version)`
-unsafe fn backup_exists(prefix: *const u8, version: i32) -> bool {
-    let mut name = StdStringObj::new();
-    backup_name(&mut name, prefix, version);
-    let e = file_exists(name.ptr());
-    name.destroy();
-    e
-}
-
-/// `std::vector<T>` as three pointers.
-#[inline]
-unsafe fn vec_bounds(v: *mut u8) -> (*mut u8, *mut u8) {
-    (*fld::<*mut u8>(v, 0), *fld::<*mut u8>(v, 8))
-}
-
-/// `dst = src` for an empty `std::vector` of trivially copyable elements:
-/// one allocation of exactly the source's size (nothing for an empty source).
-unsafe fn vec_assign_into_empty(dst: *mut u8, src: *const u8) {
-    let begin = *(src as *const *const u8);
-    let end = *(src.add(8) as *const *const u8);
-    let bytes = end as usize - begin as usize;
-    if bytes > 0 {
-        let p = operator_new(bytes);
-        core::ptr::copy(begin, p, bytes);
-        *fld::<*mut u8>(dst, 0) = p;
-        *fld::<*mut u8>(dst, 8) = p.add(bytes);
-        *fld::<*mut u8>(dst, 16) = p.add(bytes);
-    }
-}
-
-/// `~vector()` of trivially destructible elements.
-unsafe fn vec_dispose(v: *mut u8) {
-    let p = *fld::<*mut u8>(v, 0);
-    if !p.is_null() {
-        operator_delete(p, *fld::<*mut u8>(v, 16) as usize - p as usize);
-    }
-}
-
-// --- logging --------------------------------------------------------------------
-
-/// `m_logger->would_log(LogCategory::storage, level)`: the category's
-/// threshold (a relaxed atomic load) is at or below `level`.
-unsafe fn would_log(this: *mut u8, level: i32) -> bool {
-    let logger = *fld::<*mut u8>(this, BH_LOGGER);
-    let thresholds = *fld::<*const i32>(logger, AL_LEVEL_THRESHOLDS);
-    let index = *((&raw const LOG_CATEGORY_STORAGE).cast::<usize>().add(L::LogCategory_m_index / 8));
-    *thresholds.add(index) <= level
-}
-
-/// `Logger::do_log(LogCategory::storage, level, fmt, m_time_buf, name[, age])`:
-/// format, then the virtual `do_log(const LogCategory&, Level, const std::string&)`.
-unsafe fn log(this: *mut u8, level: i32, fmt: &[u8], name: *const u8, age: Option<f64>) {
-    let logger = *fld::<*mut u8>(this, BH_LOGGER);
-    let tb = this.add(BH_TIME_BUF);
-    let mut msg = StdStringObj::new();
-    match age {
-        Some(a) => {
-            let args = [p_string(tb, strlen(tb)), p_string(s_data(name), s_len(name)), p_double(a)];
-            format_into(&mut msg, fmt, &args);
-        }
-        None => {
-            let args = [p_string(tb, strlen(tb)), p_string(s_data(name), s_len(name))];
-            format_into(&mut msg, fmt, &args);
+            Ostream::construct(out, streambuf.cast()); // Throws
+            streambuf_guard.disarm();
+            file_guard.disarm();
+            logger_guard.disarm();
         }
     }
-    let vt = *(logger as *const *const usize);
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i32, *const u8) = core::mem::transmute(*vt.add(2));
-    f(logger, &raw const LOG_CATEGORY_STORAGE, level, msg.ptr());
-    msg.destroy();
 }
 
-/// `void BackupHandler::ensure_logger()`:
-/// `m_logger = std::make_unique<util::AppendToFileLogger>(m_path + ".backup-log")`,
-/// with the inline constructor chain Logger -> StreamLogger ->
-/// AppendToFileLogger(std::string) (File, File::Streambuf, std::ostream).
-#[export_name = "_ZN5realm13BackupHandler13ensure_loggerEv"]
-pub unsafe extern "C-unwind" fn ensure_logger(this: *mut u8) {
-    let mut path = StdStringObj::new();
-    s_concat(path.ptr(), s_bytes(this.add(BH_PATH)), b".backup-log");
-    path.constructed(std_string_dispose);
-
-    let obj = operator_new(AL_SIZE);
-    // The constructor's by-value parameter, moved from `path`.
-    let mut param = StdStringObj::new();
-    s_init_empty(param.ptr());
-    s_move_into_empty(param.ptr(), path.ptr());
-    param.constructed(std_string_dispose);
-
-    // Undo a partially built logger if a constructor throws, in the order of
-    // the oracle's landing pads.
-    struct Partial {
-        obj: *mut u8,
-        stage: u8, // 1: Logger; 2: + File; 3: + streambuf/locale; 4: + Streambuf; 5: + ios_base
+/// `AppendToFileLogger::~AppendToFileLogger()`: the stream, its buffer (which writes what is left to
+/// the file), the file, then `~Logger`.
+///
+/// # Safety
+/// `this` must be such a logger that is not used again.
+#[export_name = "_ZN5realm4util18AppendToFileLoggerD2Ev"]
+pub unsafe extern "C-unwind" fn append_to_file_logger_d2(this: *mut AppendToFileLogger) {
+    // SAFETY: same contract.
+    unsafe {
+        (*this).base.base.vptr = address_point(&APPEND_TO_FILE_LOGGER_VTABLE);
+        Ostream::destroy(&raw mut (*this).out);
+        FileStreambuf::destroy(&raw mut (*this).streambuf);
+        File::destroy(&raw mut (*this).file);
+        Logger::destroy(&raw mut (*this).base.base);
     }
-    impl Drop for Partial {
-        fn drop(&mut self) {
-            unsafe {
-                let o = self.obj;
-                if self.stage >= 5 {
-                    *fld::<*const u8>(o, AL_OUT + OS_IOS) = vt_point(&raw const VTABLE_BASIC_IOS, 16);
-                    ios_base_dtor(o.add(AL_OUT + OS_IOS));
-                }
-                if self.stage >= 4 {
-                    file_streambuf_d2(o.add(AL_SB));
-                } else if self.stage >= 3 {
-                    *fld::<*const u8>(o, AL_SB) = vt_point(&raw const VTABLE_BASIC_STREAMBUF, 16);
-                    locale_dtor(o.add(AL_SB + SB_LOCALE));
-                }
-                if self.stage >= 3 {
-                    file_dtor(o.add(AL_FILE));
-                }
-                if self.stage >= 1 {
-                    logger_base_dtor(o);
-                }
-                operator_delete(o, AL_SIZE);
+}
+
+/// # Safety
+/// As for [`append_to_file_logger_d2`].
+#[export_name = "_ZN5realm4util18AppendToFileLoggerD1Ev"]
+pub unsafe extern "C-unwind" fn append_to_file_logger_d1(this: *mut AppendToFileLogger) {
+    // SAFETY: same contract.
+    unsafe { append_to_file_logger_d2(this) }
+}
+
+/// # Safety
+/// As for [`append_to_file_logger_d2`], and `this` must be from `new`.
+#[export_name = "_ZN5realm4util18AppendToFileLoggerD0Ev"]
+pub unsafe extern "C-unwind" fn append_to_file_logger_d0(this: *mut AppendToFileLogger) {
+    // SAFETY: same contract.
+    unsafe {
+        append_to_file_logger_d2(this);
+        operator_delete(this.cast(), size_of::<AppendToFileLogger>());
+    }
+}
+
+// --- BackupHandler ---------------------------------------------------------------
+
+/// A version, and the age in seconds from which its backup is deleted.
+type VersionTime = [i32; 2];
+
+/// `BackupHandler`. It has strings, so it must stay in place.
+#[repr(C)]
+pub struct BackupHandler {
+    path: StdString,
+    prefix: StdString,
+    time_buf: [u8; L::BackupHandler_m_time_buf_SIZE],
+    accepted_versions: StdVec<i32>,
+    delete_versions: StdVec<VersionTime>,
+    /// The logger that this owns, or null.
+    logger: *mut AppendToFileLogger,
+}
+
+const _: () = {
+    assert!(size_of::<BackupHandler>() == L::BackupHandler_SIZE);
+    assert!(offset_of!(BackupHandler, path) == L::BackupHandler_m_path);
+    assert!(offset_of!(BackupHandler, prefix) == L::BackupHandler_m_prefix);
+    assert!(offset_of!(BackupHandler, time_buf) == L::BackupHandler_m_time_buf);
+    assert!(offset_of!(BackupHandler, accepted_versions) == L::BackupHandler_m_accepted_versions);
+    assert!(offset_of!(BackupHandler, delete_versions) == L::BackupHandler_m_delete_versions);
+    assert!(offset_of!(BackupHandler, logger) == L::BackupHandler_m_logger);
+};
+
+/// `to = from` for an empty vector: one allocation of the exact size.
+fn copy_into_empty<T: Copy>(to: &mut StdVec<T>, from: &StdVec<T>) {
+    to.reserve(from.len()); // Throws
+    for &value in from.as_slice() {
+        to.push(value);
+    }
+}
+
+impl BackupHandler {
+    /// `BackupHandler(path, accepted, to_be_deleted)`
+    ///
+    /// # Safety
+    /// `this` must be writable, and the handler must stay in place.
+    unsafe fn construct(
+        this: *mut Self,
+        path: &StdString,
+        accepted: &StdVec<i32>,
+        to_be_deleted: &StdVec<VersionTime>,
+    ) {
+        // SAFETY: same contract. The strings and vectors are empty at first, which needs no memory.
+        let (this, on_unwind) = unsafe {
+            StdString::construct_from(&raw mut (*this).path, b"");
+            StdString::construct_from(&raw mut (*this).prefix, b"");
+            (&raw mut (*this).time_buf).write([0; _]);
+            (&raw mut (*this).accepted_versions).write(StdVec::EMPTY);
+            (&raw mut (*this).delete_versions).write(StdVec::EMPTY);
+            (&raw mut (*this).logger).write(null_mut());
+            (&mut *this, OnUnwind::new(this, Self::destroy))
+        };
+        this.path.copy_assign(path); // Throws
+        // SAFETY: this constructs the string.
+        unsafe {
+            with_built(
+                |prefix| {
+                    get_prefix_from_path(prefix, path); // Throws
+                },
+                |prefix| this.prefix.move_assign(prefix),
+            )
+        };
+        copy_into_empty(&mut this.accepted_versions, accepted); // Throws
+        copy_into_empty(&mut this.delete_versions, to_be_deleted); // Throws
+        on_unwind.disarm();
+    }
+
+    /// `~BackupHandler()`
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut Self) {
+        // SAFETY: same contract.
+        unsafe {
+            (*this).set_logger(null_mut());
+            (*this).delete_versions.free();
+            (*this).accepted_versions.free();
+            StdString::destroy(&raw mut (*this).prefix);
+            StdString::destroy(&raw mut (*this).path);
+        }
+    }
+
+    /// Owns `logger` from now on, and deletes the old one.
+    fn set_logger(&mut self, logger: *mut AppendToFileLogger) {
+        let old = core::mem::replace(&mut self.logger, logger);
+        if !old.is_null() {
+            // SAFETY: this owns the old logger, which is of this very class.
+            unsafe { append_to_file_logger_d0(old) }
+        }
+    }
+
+    /// Calls `f` with `backup_name(prefix, version)`.
+    fn with_backup_name<R>(&mut self, version: i32, f: impl FnOnce(&mut Self, &StdString) -> R) -> R {
+        let args = [Printable::bytes(self.prefix.as_bytes()), Printable::int(version.into())];
+        // SAFETY: this constructs the string.
+        unsafe { with_built(|name| format_into(name, c"%1v%2.backup.realm", &args), |name| f(self, name)) } // Throws
+    }
+
+    /// `backup_exists(prefix, version)`
+    fn backup_exists(&mut self, version: i32) -> bool {
+        self.with_backup_name(version, |_, name| file_exists(name)) // Throws
+    }
+
+    /// The first accepted version that has a backup.
+    fn accepted_backup(&mut self) -> Option<i32> {
+        for i in 0..self.accepted_versions.len() {
+            let version = self.accepted_versions.as_slice()[i];
+            // Throws
+            if self.backup_exists(version) {
+                return Some(version);
             }
         }
+        None
     }
-    let mut partial = Partial { obj, stage: 0 };
 
-    // Logger() noexcept
-    *fld::<*const u8>(obj, 0) = vt_point(&raw const VTABLE_LOGGER, 16);
-    let thresholds = operator_new(THRESHOLDS_SIZE);
-    core::ptr::write_bytes(thresholds, 0, THRESHOLDS_SIZE);
-    *fld::<*mut u8>(obj, AL_THRESHOLD_BASE) = thresholds;
-    *fld::<*mut u8>(obj, AL_LEVEL_THRESHOLDS) = thresholds;
-    *fld::<*const u8>(obj, AL_CATEGORY) = &raw const LOG_CATEGORY_REALM;
-    crate::logger::CAT_REALM.get().reset_level_threshold(&*obj.cast());
-    partial.stage = 1;
-    // StreamLogger(m_out)
-    *fld::<*mut u8>(obj, AL_STREAM_OUT) = obj.add(AL_OUT);
-    *fld::<*const u8>(obj, 0) = APPEND_TO_FILE_LOGGER_VTABLE.as_ptr().cast::<u8>().wrapping_add(16);
-    // m_file(path, util::File::mode_Append)
-    file_ctor(obj.add(AL_FILE), s_len(param.ptr()), s_data(param.ptr()), L::File_mode_Append);
-    partial.stage = 2;
-    // m_streambuf(&m_file): std::basic_streambuf<char>(), then Streambuf.
-    let sb = obj.add(AL_SB);
-    *fld::<*const u8>(sb, 0) = vt_point(&raw const VTABLE_BASIC_STREAMBUF, 16);
-    core::ptr::write_bytes(sb.add(SB_EBACK), 0, SB_LOCALE - SB_EBACK);
-    locale_ctor(sb.add(SB_LOCALE));
-    partial.stage = 3;
-    *fld::<*const u8>(sb, 0) = vt_point(&raw const VTABLE_FILE_STREAMBUF, 16);
-    *fld::<*mut u8>(sb, SB_FILE) = obj.add(AL_FILE);
-    let buf = operator_new_array(SB_BUFFER_SIZE);
-    *fld::<*mut u8>(sb, SB_BUFFER) = buf;
-    *fld::<*mut u8>(sb, SB_PBASE) = buf;
-    *fld::<*mut u8>(sb, SB_PPTR) = buf;
-    *fld::<*mut u8>(sb, SB_EPPTR) = buf.add(SB_BUFFER_SIZE);
-    partial.stage = 4;
-    // m_out(&m_streambuf): std::ostream(std::streambuf*), virtual base first.
-    let os = obj.add(AL_OUT);
-    ios_base_ctor(os.add(OS_IOS));
-    partial.stage = 5;
-    *fld::<usize>(os, IOS_TIE) = 0;
-    *fld::<u16>(os, IOS_FILL) = 0;
-    core::ptr::write_bytes(os.add(IOS_STREAMBUF), 0, 32);
-    *fld::<*const u8>(os, 0) = vt_point(&raw const VTABLE_OSTREAM, OSTREAM_VT_PRIMARY);
-    *fld::<*const u8>(os, OS_IOS) = vt_point(&raw const VTABLE_OSTREAM, OSTREAM_VT_IOS);
-    basic_ios_init(os.add(OS_IOS), sb);
-    core::mem::forget(partial);
-    param.destroy();
-
-    // m_logger = std::move(new_logger)
-    let old = *fld::<*mut u8>(this, BH_LOGGER);
-    *fld::<*mut u8>(this, BH_LOGGER) = obj;
-    if !old.is_null() {
-        let vt = *(old as *const *const usize);
-        let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(*vt.add(1));
-        d0(old);
+    /// `m_logger->log(LogCategory::storage, level, fmt, m_time_buf, name[, age])`, if the logger logs
+    /// that level.
+    fn log(&self, level: i32, fmt: &CStr, name: &StdString, age: Option<f64>) {
+        let (logger, category) = (self.logger.cast::<Logger>(), CAT_STORAGE.get());
+        // SAFETY: this owns the logger.
+        if unsafe { (*logger).threshold(category) }.load(Ordering::Relaxed) > level {
+            return;
+        }
+        let time = CStr::from_bytes_until_nul(&self.time_buf).map_or(&[][..], CStr::to_bytes);
+        let age_arg = age.map_or(Printable::EMPTY, Printable::double);
+        let args = [Printable::bytes(time), Printable::bytes(name.as_bytes()), age_arg];
+        let args = if age.is_some() { &args[..] } else { &args[..2] };
+        // SAFETY: this constructs the string, and owns the logger.
+        unsafe {
+            with_built(
+                |message| format_into(message, fmt, args),
+                |message| Logger::log(logger, category, level, message),
+            )
+        } // Throws
     }
-    path.destroy();
+
+    /// `ensure_logger()`: a new logger that appends to `<path>.backup-log`.
+    fn ensure_logger(&mut self) {
+        let path = self.path.as_bytes();
+        // SAFETY: this constructs the string, and then the logger.
+        let logger = unsafe {
+            with_built(
+                |log_path| StdString::construct_concat(log_path, path, b".backup-log"),
+                |log_path| CxxBox::construct(|new| AppendToFileLogger::construct(new, log_path.as_bytes())),
+            )
+        }; // Throws
+        self.set_logger(logger.into_raw());
+    }
+
+    /// `prep_logging()`
+    fn prep_logging(&mut self) {
+        self.ensure_logger(); // Throws
+        let mut tm = core::mem::MaybeUninit::uninit();
+        // SAFETY: `util_gmtime` writes the time, and the buffer has room for its size.
+        unsafe {
+            util_gmtime(tm.as_mut_ptr(), now()); // Throws
+            strftime(self.time_buf.as_mut_ptr(), self.time_buf.len(), c"%c".as_ptr(), tm.as_ptr());
+        }
+    }
 }
 
-/// `~Logger()`: store its vptr, free `m_threshold_base`.
-unsafe fn logger_base_dtor(o: *mut u8) {
-    let t = *fld::<*mut u8>(o, AL_THRESHOLD_BASE);
-    *fld::<*const u8>(o, 0) = vt_point(&raw const VTABLE_LOGGER, 16);
-    if !t.is_null() {
-        operator_delete(t, THRESHOLDS_SIZE);
-    }
+/// `void BackupHandler::ensure_logger()`
+#[export_name = "_ZN5realm13BackupHandler13ensure_loggerEv"]
+pub extern "C-unwind" fn ensure_logger(this: &mut BackupHandler) {
+    this.ensure_logger() // Throws
 }
 
 /// `void BackupHandler::prep_logging()`
 #[export_name = "_ZN5realm13BackupHandler12prep_loggingEv"]
-pub unsafe extern "C-unwind" fn prep_logging(this: *mut u8) {
-    ensure_logger(this);
-    let t = time(core::ptr::null_mut());
-    let mut tm = [0u64; TM_SIZE / 8];
-    util_gmtime(tm.as_mut_ptr().cast(), t);
-    strftime(this.add(BH_TIME_BUF), L::BackupHandler_m_time_buf_SIZE, b"%c\0".as_ptr(), tm.as_ptr().cast());
+pub extern "C-unwind" fn prep_logging(this: &mut BackupHandler) {
+    this.prep_logging() // Throws
 }
 
-// --- AppendToFileLogger destructors, vtable, RTTI --------------------------------
-
-/// `AppendToFileLogger::~AppendToFileLogger()` (D1 = D2): `m_out`,
-/// `m_streambuf` (flushes into the file), `m_file`, then `~Logger`.
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD2Ev"]
-pub unsafe extern "C-unwind" fn append_to_file_logger_d2(this: *mut u8) {
-    *fld::<*const u8>(this, 0) = APPEND_TO_FILE_LOGGER_VTABLE.as_ptr().cast::<u8>().wrapping_add(16);
-    let os = this.add(AL_OUT);
-    *fld::<*const u8>(os, 0) = vt_point(&raw const VTABLE_OSTREAM, OSTREAM_VT_PRIMARY);
-    *fld::<*const u8>(os, OS_IOS) = vt_point(&raw const VTABLE_BASIC_IOS, 16);
-    ios_base_dtor(os.add(OS_IOS));
-    file_streambuf_d2(this.add(AL_SB));
-    file_dtor(this.add(AL_FILE));
-    logger_base_dtor(this);
-}
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD1Ev"]
-pub unsafe extern "C-unwind" fn append_to_file_logger_d1(this: *mut u8) {
-    append_to_file_logger_d2(this)
-}
-#[export_name = "_ZN5realm4util18AppendToFileLoggerD0Ev"]
-pub unsafe extern "C-unwind" fn append_to_file_logger_d0(this: *mut u8) {
-    append_to_file_logger_d2(this);
-    operator_delete(this, AL_SIZE);
-}
-
-pub use crate::abi::vtable::Slot;
-
-#[export_name = "_ZTSN5realm4util18AppendToFileLoggerE"]
-pub static APPEND_TO_FILE_LOGGER_TYPEINFO_NAME: [u8; 34] = *b"N5realm4util18AppendToFileLoggerE\0";
-
-#[export_name = "_ZTIN5realm4util18AppendToFileLoggerE"]
-pub static APPEND_TO_FILE_LOGGER_TYPEINFO: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(APPEND_TO_FILE_LOGGER_TYPEINFO_NAME.as_ptr()),
-    Slot(&raw const TYPEINFO_STREAM_LOGGER),
-];
-
-#[export_name = "_ZTVN5realm4util18AppendToFileLoggerE"]
-pub static APPEND_TO_FILE_LOGGER_VTABLE: [Slot; 5] = [
-    Slot(core::ptr::null()),
-    Slot(APPEND_TO_FILE_LOGGER_TYPEINFO.as_ptr().cast()),
-    Slot(append_to_file_logger_d1 as *const u8),
-    Slot(append_to_file_logger_d0 as *const u8),
-    Slot(crate::logger::stream_logger::do_log as *const u8),
-];
-
-// --- BackupHandler --------------------------------------------------------------
-
-/// `static std::string BackupHandler::get_prefix_from_path(const std::string&)` (sret)
+/// `static std::string BackupHandler::get_prefix_from_path(const std::string&)`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm13BackupHandler20get_prefix_from_pathERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_prefix_from_path(ret: *mut u8, path: *const u8) -> *mut u8 {
-    let size = s_len(path);
-    let data = s_data(path);
-    let bytes = core::slice::from_raw_parts(data, size);
-    if size > 6 && &bytes[size - 6..] == b".realm" {
-        // path.substr(0, size - 5): include '.'
-        std_string_from_bytes(ret, &bytes[..size - 5]);
-        return ret;
-    }
-    // path[size - 1] (for an empty path this reads the byte before the data,
-    // as the C++ does)
-    if *data.wrapping_sub(1).wrapping_add(size) == b'.' {
-        std_string_from_bytes(ret, bytes);
-        return ret;
-    }
-    s_concat(ret, bytes, b".");
-    ret
-}
-
-/// Releases the members built so far if a constructor step throws.
-struct CtorGuard(*mut u8);
-impl Drop for CtorGuard {
-    fn drop(&mut self) {
-        unsafe {
-            let this = self.0;
-            vec_dispose(this.add(BH_DELETE));
-            vec_dispose(this.add(BH_ACCEPTED));
-            std_string_dispose(this.add(BH_PREFIX));
-            std_string_dispose(this.add(BH_PATH));
+pub unsafe extern "C-unwind" fn get_prefix_from_path(ret: *mut StdString, path: &StdString) -> *mut StdString {
+    let path = path.as_bytes();
+    // SAFETY: same contract.
+    unsafe {
+        if path.len() > 6 && path.ends_with(b".realm") {
+            StdString::construct_from(ret, &path[..path.len() - 5]); // Throws; with the '.'
+        } else if path.ends_with(b".") {
+            StdString::construct_from(ret, path); // Throws
+        } else {
+            StdString::construct_concat(ret, path, b"."); // Throws
         }
     }
-}
-
-/// `BackupHandler(const std::string& path, const VersionList&, const VersionTimeList&)` (C2)
-#[export_name = "_ZN5realm13BackupHandlerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
-pub unsafe extern "C-unwind" fn ctor_c2(this: *mut u8, path: *const u8, accepted: *const u8, to_be_deleted: *const u8) {
-    s_init_empty(this.add(BH_PATH));
-    s_init_empty(this.add(BH_PREFIX));
-    core::ptr::write_bytes(this.add(BH_ACCEPTED), 0, L::BackupHandler_SIZE - BH_ACCEPTED);
-    let guard = CtorGuard(this);
-    // m_path = path
-    if this as *const u8 != path {
-        s_assign_into_empty(this.add(BH_PATH), s_bytes(path));
-    }
-    // m_prefix = get_prefix_from_path(path)
-    let mut tmp = StdStringObj::new();
-    get_prefix_from_path(tmp.ptr(), path);
-    tmp.constructed(std_string_dispose);
-    s_move_into_empty(this.add(BH_PREFIX), tmp.ptr());
-    tmp.destroy();
-    // m_accepted_versions = accepted; m_delete_versions = to_be_deleted
-    if this.add(BH_ACCEPTED) as *const u8 != accepted {
-        vec_assign_into_empty(this.add(BH_ACCEPTED), accepted);
-    }
-    if this.add(BH_DELETE) as *const u8 != to_be_deleted {
-        vec_assign_into_empty(this.add(BH_DELETE), to_be_deleted);
-    }
-    core::mem::forget(guard);
-}
-#[export_name = "_ZN5realm13BackupHandlerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
-pub unsafe extern "C-unwind" fn ctor_c1(this: *mut u8, path: *const u8, accepted: *const u8, to_be_deleted: *const u8) {
-    ctor_c2(this, path, accepted, to_be_deleted)
-}
-
-/// `std::string BackupHandler::get_prefix() const` (sret)
-#[export_name = "_ZNK5realm13BackupHandler10get_prefixB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn get_prefix(ret: *mut u8, this: *const u8) -> *mut u8 {
-    std_string_from_bytes(ret, s_bytes(this.add(BH_PREFIX)));
     ret
 }
 
-unsafe fn accepted_versions<'a>(this: *mut u8) -> &'a [i32] {
-    let (b, e) = vec_bounds(this.add(BH_ACCEPTED));
-    if b.is_null() {
-        return &[];
-    }
-    core::slice::from_raw_parts(b as *const i32, (e as usize - b as usize) / 4)
+/// `BackupHandler(const std::string& path, const VersionList&, const VersionTimeList&)`
+///
+/// # Safety
+/// `this` must be writable, and the handler must stay in place.
+#[export_name = "_ZN5realm13BackupHandlerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
+pub unsafe extern "C-unwind" fn ctor_c2(
+    this: *mut BackupHandler,
+    path: &StdString,
+    accepted: &StdVec<i32>,
+    to_be_deleted: &StdVec<VersionTime>,
+) {
+    // SAFETY: same contract.
+    unsafe { BackupHandler::construct(this, path, accepted, to_be_deleted) } // Throws
+}
+
+/// # Safety
+/// As for [`ctor_c2`].
+#[export_name = "_ZN5realm13BackupHandlerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt6vectorIiSaIiEERKS9_ISt4pairIiiESaISF_EE"]
+pub unsafe extern "C-unwind" fn ctor_c1(
+    this: *mut BackupHandler,
+    path: &StdString,
+    accepted: &StdVec<i32>,
+    to_be_deleted: &StdVec<VersionTime>,
+) {
+    // SAFETY: same contract.
+    unsafe { BackupHandler::construct(this, path, accepted, to_be_deleted) } // Throws
+}
+
+/// The implicit `~BackupHandler()`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+#[export_name = "_ZN5realm13BackupHandlerD2Ev"]
+pub unsafe extern "C" fn backup_handler_d2(this: *mut BackupHandler) {
+    // SAFETY: same contract.
+    unsafe { BackupHandler::destroy(this) }
+}
+
+/// # Safety
+/// As for [`backup_handler_d2`].
+#[export_name = "_ZN5realm13BackupHandlerD1Ev"]
+pub unsafe extern "C" fn backup_handler_d1(this: *mut BackupHandler) {
+    // SAFETY: same contract.
+    unsafe { BackupHandler::destroy(this) }
+}
+
+/// `std::string BackupHandler::get_prefix() const`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+#[export_name = "_ZNK5realm13BackupHandler10get_prefixB5cxx11Ev"]
+pub unsafe extern "C-unwind" fn get_prefix(ret: *mut StdString, this: &BackupHandler) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret, this.prefix.as_bytes()) }; // Throws
+    ret
 }
 
 /// `bool BackupHandler::is_accepted_file_format(int) const noexcept`
 #[export_name = "_ZNK5realm13BackupHandler23is_accepted_file_formatEi"]
-pub unsafe extern "C" fn is_accepted_file_format(this: *mut u8, version: i32) -> bool {
-    accepted_versions(this).contains(&version)
+pub extern "C" fn is_accepted_file_format(this: &BackupHandler, version: i32) -> bool {
+    this.accepted_versions.as_slice().contains(&version)
 }
 
 /// `bool BackupHandler::must_restore_from_backup(int) const`
 #[export_name = "_ZNK5realm13BackupHandler24must_restore_from_backupEi"]
-pub unsafe extern "C-unwind" fn must_restore_from_backup(this: *mut u8, current_file_format_version: i32) -> bool {
-    if current_file_format_version == 0 {
+pub extern "C-unwind" fn must_restore_from_backup(this: &mut BackupHandler, current_version: i32) -> bool {
+    if current_version == 0 || is_accepted_file_format(this, current_version) {
         return false;
     }
-    if is_accepted_file_format(this, current_file_format_version) {
-        return false;
-    }
-    for &v in accepted_versions(this) {
-        if backup_exists(this.add(BH_PREFIX), v) {
-            return true;
-        }
-    }
-    false
+    this.accepted_backup().is_some() // Throws
 }
 
 /// `void BackupHandler::restore_from_backup()`
 #[export_name = "_ZN5realm13BackupHandler19restore_from_backupEv"]
-pub unsafe extern "C-unwind" fn restore_from_backup(this: *mut u8) {
-    for &v in accepted_versions(this) {
-        if backup_exists(this.add(BH_PREFIX), v) {
-            prep_logging(this);
-            let mut name = StdStringObj::new();
-            backup_name(&mut name, this.add(BH_PREFIX), v);
-            if would_log(this, L::LogLevel_info) {
-                log(this, L::LogLevel_info, b"%1 : Restoring from backup: %2\0", name.ptr(), None);
-            }
-            file_move(name.ptr(), this.add(BH_PATH));
-            name.destroy();
-            return;
-        }
+pub extern "C-unwind" fn restore_from_backup(this: &mut BackupHandler) {
+    // Throws
+    if let Some(version) = this.accepted_backup() {
+        this.prep_logging(); // Throws
+        this.with_backup_name(version, |this, name| {
+            this.log(L::LogLevel_info, c"%1 : Restoring from backup: %2", name, None); // Throws
+            file_move(name, &this.path); // Throws
+        });
     }
 }
 
 /// `void BackupHandler::cleanup_backups()`: every failure is swallowed.
 #[export_name = "_ZN5realm13BackupHandler15cleanup_backupsEv"]
-pub unsafe extern "C-unwind" fn cleanup_backups(this: *mut u8) {
-    let now = time(core::ptr::null_mut());
-    let (b, e) = vec_bounds(this.add(BH_DELETE));
-    let mut p = b as *const [i32; 2];
-    while p as *mut u8 != e {
-        let [version, max_age] = *p;
+pub extern "C-unwind" fn cleanup_backups(this: &mut BackupHandler) {
+    let now = now();
+    for i in 0..this.delete_versions.len() {
+        let [version, max_age] = this.delete_versions.as_slice()[i];
         try_catch_all(|| {
-            if backup_exists(this.add(BH_PREFIX), version) {
-                let mut name = StdStringObj::new();
-                backup_name(&mut name, this.add(BH_PREFIX), version);
-                let last_modified = file_last_write_time(name.ptr());
-                let diff = difftime(now, last_modified);
-                if diff > max_age as f64 {
-                    prep_logging(this);
-                    if would_log(this, L::LogLevel_info) {
-                        log(this, L::LogLevel_info, b"%1 : Removing old backup: %2   (age %3)\0", name.ptr(), Some(diff));
-                    }
-                    file_remove(name.ptr());
-                }
-                name.destroy();
+            if !this.backup_exists(version) {
+                return;
             }
+            this.with_backup_name(version, |this, name| {
+                let age = now.wrapping_sub(last_write_time(name)) as f64; // Throws
+                if age > max_age.into() {
+                    this.prep_logging(); // Throws
+                    let fmt = c"%1 : Removing old backup: %2   (age %3)";
+                    this.log(L::LogLevel_info, fmt, name, Some(age)); // Throws
+                    file_remove(name); // Throws
+                }
+            });
         });
-        p = p.add(1);
     }
 }
 
 /// `void BackupHandler::backup_realm_if_needed(int current, int target)`
 #[export_name = "_ZN5realm13BackupHandler22backup_realm_if_neededEii"]
-pub unsafe extern "C-unwind" fn backup_realm_if_needed(this: *mut u8, current: i32, target: i32) {
+pub extern "C-unwind" fn backup_realm_if_needed(this: &mut BackupHandler, current: i32, target: i32) {
     if current == 0 || current >= target {
         return;
     }
-    let path = this.add(BH_PATH);
-    let mut name = StdStringObj::new();
-    backup_name(&mut name, this.add(BH_PREFIX), current);
-    if file_exists(name.ptr()) {
-        return;
-    }
-    let mut insufficient = false;
-    try_catch_all(|| {
-        let free = file_get_free_space(path);
-        if free < file_get_size_static(path).wrapping_mul(2) {
-            prep_logging(this);
-            if would_log(this, L::LogLevel_error) {
-                log(this, L::LogLevel_error, b"%1 : Insufficient free space for backup: %2\0", name.ptr(), None);
-            }
-            insufficient = true;
+    this.with_backup_name(current, |this, name| {
+        // Throws
+        if file_exists(name) {
+            return;
         }
-    });
-    if insufficient {
-        return;
-    }
-    prep_logging(this);
-    if would_log(this, L::LogLevel_info) {
-        log(this, L::LogLevel_info, b"%1 : Creating backup: %2\0", name.ptr(), None);
-    }
-    let mut part = StdStringObj::new();
-    s_concat(part.ptr(), s_bytes(name.ptr()), b".part");
-    part.constructed(std_string_dispose);
-    let failed = try_catch_all(|| {
-        file_copy(path, part.ptr(), 1);
-        file_move(part.ptr(), name.ptr());
-        prep_logging(this);
-        if would_log(this, L::LogLevel_info) {
-            log(this, L::LogLevel_info, b"%1 : Completed backup: %2\0", name.ptr(), None);
-        }
-    });
-    if failed {
+        let mut insufficient = false;
         try_catch_all(|| {
-            file_try_remove(part.ptr());
-            file_try_remove(name.ptr());
+            let free = get_free_space(&this.path); // Throws
+            if free < get_size_static_path(&this.path).wrapping_mul(2) {
+                this.prep_logging(); // Throws
+                this.log(L::LogLevel_error, c"%1 : Insufficient free space for backup: %2", name, None); // Throws
+                insufficient = true;
+            }
         });
-    }
-    part.destroy();
-    name.destroy();
+        if insufficient {
+            return;
+        }
+        this.prep_logging(); // Throws
+        this.log(L::LogLevel_info, c"%1 : Creating backup: %2", name, None); // Throws
+        let copy = |part: &mut StdString| {
+            let failed = try_catch_all(|| {
+                file_copy(&this.path, part, 1); // Throws
+                file_move(part, name); // Throws
+                this.prep_logging(); // Throws
+                this.log(L::LogLevel_info, c"%1 : Completed backup: %2", name, None); // Throws
+            });
+            if failed {
+                try_catch_all(|| {
+                    file_try_remove(part); // Throws
+                    file_try_remove(name); // Throws
+                });
+            }
+        };
+        // SAFETY: this constructs the string.
+        unsafe { with_built(|part| StdString::construct_concat(part, name.as_bytes(), b".part"), copy) } // Throws
+    })
 }
 
-// --- static members -------------------------------------------------------------
+// --- static members ---------------------------------------------------------------
 
-/// `std::vector` storage for the two static lists (filled by `init_statics`).
-#[repr(C)]
-pub struct StaticVec(core::cell::UnsafeCell<[usize; 3]>);
-unsafe impl Sync for StaticVec {}
-impl StaticVec {
-    /// The `std::vector` object itself.
-    pub(crate) fn as_ptr(&self) -> *const u8 {
-        self.0.get().cast()
+/// The `std::vector` of a static list, which `init_statics` fills.
+#[repr(transparent)]
+pub struct StaticVec<T>(UnsafeCell<StdVec<T>>);
+// SAFETY: `init_statics` runs before there is another thread. After that, the vector is only read,
+// until the process exits.
+unsafe impl<T: Sync> Sync for StaticVec<T> {}
+
+impl<T: Copy> StaticVec<T> {
+    pub(crate) fn get(&'static self) -> &'static StdVec<T> {
+        // SAFETY: nothing changes the vector any more.
+        unsafe { &*self.0.get() }
+    }
+
+    /// Fills the vector with one allocation of the exact size and registers its destructor, as
+    /// `_GLOBAL__sub_I_backup_restore.cpp` does.
+    ///
+    /// # Safety
+    /// Nothing may use the vector meanwhile.
+    unsafe fn init(&'static self, values: &[T]) {
+        /// # Safety
+        /// `vector` must be a `std::vector<T>` that is not used again.
+        unsafe extern "C" fn free<T: Copy>(vector: *mut u8) {
+            // SAFETY: same contract.
+            unsafe { (*vector.cast::<StdVec<T>>()).free() }
+        }
+        // SAFETY: same contract. The destructor is that of the vector.
+        unsafe {
+            let vector = &mut *self.0.get();
+            vector.reserve(values.len()); // Throws
+            for &value in values {
+                vector.push(value);
+            }
+            __cxa_atexit(free::<T>, self.0.get().cast(), (&raw const __dso_handle).cast_mut());
+        }
     }
 }
 
 #[export_name = "_ZN5realm13BackupHandler18accepted_versions_E"]
-pub static ACCEPTED_VERSIONS: StaticVec = StaticVec(core::cell::UnsafeCell::new([0; 3]));
+pub static ACCEPTED_VERSIONS: StaticVec<i32> = StaticVec(UnsafeCell::new(StdVec::EMPTY));
 #[export_name = "_ZN5realm13BackupHandler16delete_versions_E"]
-pub static DELETE_VERSIONS: StaticVec = StaticVec(core::cell::UnsafeCell::new([0; 3]));
+pub static DELETE_VERSIONS: StaticVec<VersionTime> = StaticVec(UnsafeCell::new(StdVec::EMPTY));
 
 const ACCEPTED: [i32; 7] = [24, 23, 22, 21, 20, 11, 10];
 const THREE_MONTHS: i32 = 3 * 31 * 24 * 60 * 60;
-const DELETE: [[i32; 2]; 6] =
-    [[23, THREE_MONTHS], [22, THREE_MONTHS], [21, THREE_MONTHS], [20, THREE_MONTHS], [11, THREE_MONTHS], [10, THREE_MONTHS]];
-
-unsafe extern "C" fn vec_atexit(v: *mut u8) {
-    vec_dispose(v);
-}
-
-/// Fill a static vector with one exact allocation and register its
-/// destructor, as `_GLOBAL__sub_I_backup_restore.cpp` does.
-unsafe fn init_static(v: &StaticVec, bytes: *const u8, n: usize) {
-    let p = operator_new(n);
-    core::ptr::copy_nonoverlapping(bytes, p, n);
-    let s = v.0.get();
-    (*s)[0] = p as usize;
-    (*s)[1] = p as usize + n;
-    (*s)[2] = p as usize + n;
-    __cxa_atexit(vec_atexit, s.cast(), (&raw const __dso_handle).cast_mut());
-}
+const DELETE: [VersionTime; 6] = [
+    [23, THREE_MONTHS],
+    [22, THREE_MONTHS],
+    [21, THREE_MONTHS],
+    [20, THREE_MONTHS],
+    [11, THREE_MONTHS],
+    [10, THREE_MONTHS],
+];
 
 extern "C" fn init_statics() {
+    // SAFETY: this runs before `main`.
     unsafe {
-        init_static(&ACCEPTED_VERSIONS, ACCEPTED.as_ptr().cast(), core::mem::size_of_val(&ACCEPTED));
-        init_static(&DELETE_VERSIONS, DELETE.as_ptr().cast(), core::mem::size_of_val(&DELETE));
+        ACCEPTED_VERSIONS.init(&ACCEPTED);
+        DELETE_VERSIONS.init(&DELETE);
     }
 }
 

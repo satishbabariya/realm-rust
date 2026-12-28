@@ -478,7 +478,7 @@ impl Logger {
     ///
     /// # Safety
     /// `this` must be a logger.
-    unsafe fn log(this: *mut Self, category: &LogCategory, level: i32, message: &StdString) {
+    pub(crate) unsafe fn log(this: *mut Self, category: &LogCategory, level: i32, message: &StdString) {
         type DoLog = unsafe extern "C-unwind" fn(*mut Logger, &LogCategory, i32, &StdString);
         // SAFETY: same contract. This is the slot of the function.
         unsafe { vtable_fn::<DoLog>(this.cast(), L::Logger_do_log_VSLOT)(this, category, level, message) } // Throws
@@ -676,8 +676,8 @@ impl DoLog for StderrLogger {
 /// `StreamLogger`: writes to a stream of the caller.
 #[repr(C)]
 pub struct StreamLogger {
-    base: Logger,
-    out: *mut Ostream,
+    pub(crate) base: Logger,
+    pub(crate) out: *mut Ostream,
 }
 const _: () = assert!(offset_of!(StreamLogger, out) == L::StreamLogger_m_out);
 logger_class!(stream_logger, StreamLogger, "N5realm4util12StreamLogger", L::StreamLogger_SIZE);

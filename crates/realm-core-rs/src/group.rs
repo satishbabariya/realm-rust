@@ -24,6 +24,10 @@
 
 pub(crate) mod handle;
 
+use crate::cxx::with_object_mut;
+use crate::file_stream::FileStreambuf;
+use crate::memory_output_stream::{MemoryOutputStream, Ostream};
+use crate::file::{File};
 use crate::compression::InputStream;
 use crate::transact_log::parser::{has_schema_change, BlockStream, CxxStream};
 use crate::table::Table;
@@ -2725,181 +2729,40 @@ pub unsafe extern "C-unwind" fn write_ostream(this: *const u8, out: *mut u8, pad
     write_ostream_writer(this, out, (pad) as u32, 0, (&raw mut w).cast());
 }
 
-// --- std::ostream / File::Streambuf / MemoryOutputStream on the Rust stack ----
+// --- writing to a file or to memory --------------------------------------------
 
 extern "C-unwind" {
-    #[link_name = "_ZNSt8ios_baseC2Ev"]
-    fn ios_base_c2(this: *mut u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE4initEPSt15basic_streambufIcS1_E"]
-    fn basic_ios_init(this: *mut u8, sb: *mut u8);
-    #[link_name = "_ZNSt9basic_iosIcSt11char_traitsIcEE5clearESt12_Ios_Iostate"]
-    fn ios_clear(ios: *mut u8, state: i32);
-    #[link_name = "_ZNSt6localeC1Ev"]
-    fn locale_c1(l: *mut u8);
     #[link_name = "_ZnamRKSt9nothrow_t"]
     fn operator_new_array_nothrow(n: usize, nt: *const u8) -> *mut u8;
 }
 extern "C" {
-    #[link_name = "_ZTVSo"]
-    static OSTREAM_VTABLE: [u8; 0];
-    #[link_name = "_ZTVN5realm4util4File9StreambufE"]
-    static FILE_STREAMBUF_VTABLE: [u8; 0];
     #[link_name = "_ZSt7nothrow"]
     static STD_NOTHROW: u8;
-}
-
-const SB_PBASE: usize = 32;
-const SB_PPTR: usize = 40;
-const SB_EPPTR: usize = 48;
-const SB_LOCALE: usize = 56;
-const IOS_TIE: usize = L::StdIosBase_SIZE;
-const IOS_STREAMBUF: usize = L::StdIosBase_SIZE + 16;
-const OSTREAM_IOS: usize = 8;
-
-/// `basic_streambuf()` (inline): null area pointers, default locale.
-unsafe fn streambuf_base_construct(sb: *mut u8) {
-    *(sb as *mut *const u8) = (&raw const BASIC_STREAMBUF_VTABLE).cast::<u8>().add(16);
-    memset(sb.add(8), 0, 48);
-    locale_c1(sb.add(SB_LOCALE));
-}
-
-/// `std::ostream out(sb)` (inline constructor of the complete object).
-unsafe fn ostream_construct(os: *mut u8, sb: *mut u8) {
-    let ios = os.add(OSTREAM_IOS);
-    ios_base_c2(ios);
-    let vt = (&raw const OSTREAM_VTABLE).cast::<u8>();
-    *(os as *mut *const u8) = vt.add(24);
-    *(ios as *mut *const u8) = vt.add(64);
-    *fld::<usize>(ios, IOS_TIE) = 0;
-    *fld::<u16>(ios, L::BasicIos_M_fill) = 0;
-    memset(ios.add(IOS_STREAMBUF), 0, 32);
-    basic_ios_init(ios, sb);
-}
-
-/// `~ostream()` of the complete object.
-unsafe fn ostream_destroy(os: *mut u8) {
-    let ios = os.add(OSTREAM_IOS);
-    *(os as *mut *const u8) = (&raw const OSTREAM_VTABLE).cast::<u8>().add(24);
-    *(ios as *mut *const u8) = (&raw const BASIC_IOS_VTABLE).cast::<u8>().add(16);
-    ios_base_d2(ios);
-}
-
-/// `File::Streambuf::flush()` (inline)
-unsafe fn file_streambuf_flush(sb: *mut u8) {
-    let pbase = *fld::<*mut u8>(sb, SB_PBASE);
-    let n = (*fld::<*mut u8>(sb, SB_PPTR)).offset_from(pbase) as usize;
-    if n > 0 {
-        let file = *fld::<*mut u8>(sb, L::FileStreambuf_m_file);
-        let pos = crate::file::get_file_pos(file);
-        crate::file::file_write(file, pos, pbase, n);
-        let buf = *fld::<*mut u8>(sb, L::FileStreambuf_m_buffer);
-        *fld::<*mut u8>(sb, SB_PBASE) = buf;
-        *fld::<*mut u8>(sb, SB_PPTR) = buf;
-        crate::file::seek(file, pos + n as i64);
-    }
-}
-
-/// `File::Streambuf` on the Rust stack; `~Streambuf()` on scope exit.
-#[repr(C, align(16))]
-struct StackFileStreambuf {
-    buf: [u8; L::FileStreambuf_SIZE],
-    live: bool,
-}
-impl StackFileStreambuf {
-    /// `File::Streambuf(File*, size_t)` (inline)
-    unsafe fn construct(&mut self, file: *mut u8, buffer_size: usize) {
-        let sb = self.buf.as_mut_ptr();
-        streambuf_base_construct(sb);
-        *(sb as *mut *const u8) = (&raw const FILE_STREAMBUF_VTABLE).cast::<u8>().add(16);
-        *fld::<*mut u8>(sb, L::FileStreambuf_m_file) = file;
-        struct Undo(*mut u8);
-        impl Drop for Undo {
-            fn drop(&mut self) {
-                unsafe {
-                    *(self.0 as *mut *const u8) = (&raw const BASIC_STREAMBUF_VTABLE).cast::<u8>().add(16);
-                    locale_d1(self.0.add(SB_LOCALE));
-                }
-            }
-        }
-        let undo = Undo(sb);
-        let b = crate::cxx::operator_new_array(buffer_size);
-        core::mem::forget(undo);
-        *fld::<*mut u8>(sb, L::FileStreambuf_m_buffer) = b;
-        *fld::<*mut u8>(sb, SB_PBASE) = b;
-        *fld::<*mut u8>(sb, SB_PPTR) = b;
-        *fld::<*mut u8>(sb, SB_EPPTR) = b.add(buffer_size);
-        self.live = true;
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr()
-    }
-}
-impl Drop for StackFileStreambuf {
-    fn drop(&mut self) {
-        if !self.live {
-            return;
-        }
-        unsafe {
-            let sb = self.buf.as_mut_ptr();
-            *(sb as *mut *const u8) = (&raw const FILE_STREAMBUF_VTABLE).cast::<u8>().add(16);
-            // try { if (m_file.is_attached()) flush(); } catch (...) {}
-            let file = *fld::<*mut u8>(sb, L::FileStreambuf_m_file);
-            if *fld::<i32>(file, L::File_m_fd) != -1 {
-                crate::cxx::try_catch_all(|| file_streambuf_flush(sb));
-            }
-            let b = *fld::<*mut u8>(sb, L::FileStreambuf_m_buffer);
-            if !b.is_null() {
-                operator_delete_array(b);
-            }
-            *(sb as *mut *const u8) = (&raw const BASIC_STREAMBUF_VTABLE).cast::<u8>().add(16);
-            locale_d1(sb.add(SB_LOCALE));
-        }
-    }
-}
-
-/// `std::ostream` on the Rust stack, destroyed on scope exit.
-#[repr(C, align(16))]
-struct StackOstream {
-    buf: [u8; 8 + L::StdBasicIos_SIZE],
-    live: bool,
-}
-impl Drop for StackOstream {
-    fn drop(&mut self) {
-        if self.live {
-            unsafe { ostream_destroy(self.buf.as_mut_ptr()) }
-        }
-    }
 }
 
 /// `void Group::write(util::File&, const char* encryption_key, uint_fast64_t
 /// version_number, TableWriter&) const`
 #[export_name = "_ZNK5realm5Group5writeERNS_4util4FileEPKcmRNS0_11TableWriterE"]
 pub unsafe extern "C-unwind" fn write_file(this: *const u8, file: *mut u8, encryption_key: *const u8, version_number: u64, writer: *mut u8) {
-    crate::file::set_encryption_key(file, encryption_key);
+    crate::file::set_encryption_key(File::from_ptr(file), encryption_key);
     const UPPER_BOUND: usize = 64 * 1024 * 1024;
     let min_space = core::cmp::min(get_used_space(this) >> 8, UPPER_BOUND);
     let mut buffer_size = crate::file::page_size();
     while buffer_size < min_space {
         buffer_size <<= 1;
     }
-    let mut streambuf = StackFileStreambuf { buf: [0; L::FileStreambuf_SIZE], live: false };
-    streambuf.construct(file, buffer_size);
-    let sb = streambuf.ptr();
-
-    let mut out = StackOstream { buf: [0; 8 + L::StdBasicIos_SIZE], live: false };
-    let os = out.buf.as_mut_ptr();
-    ostream_construct(os, sb);
-    out.live = true;
-    // out.exceptions(failbit | badbit)
-    let ios = os.add(OSTREAM_IOS);
-    *fld::<i32>(ios, L::IosBase_M_exception) = 5;
-    ios_clear(ios, *fld::<i32>(ios, L::IosBase_M_streambuf_state));
-
-    write_ostream_writer(this, os, (!encryption_key.is_null()) as u32, version_number, writer);
-    // streambuf.pubsync(): File::Streambuf::sync() → flush()
-    file_streambuf_flush(sb);
-    out.destroy();
-    streambuf.destroy();
+    let construct = |streambuf| FileStreambuf::construct(streambuf, File::from_ptr(file), buffer_size);
+    with_object_mut(construct, FileStreambuf::destroy, |streambuf| {
+        let streambuf = &raw mut *streambuf;
+        let construct = |out| Ostream::construct(out, streambuf.cast());
+        with_object_mut(construct, Ostream::destroy, |out| {
+            // out.exceptions(failbit | badbit)
+            out.ios().set_exceptions(L::IosBase_failbit_badbit);
+            write_ostream_writer(this, out.as_ptr(), u32::from(!encryption_key.is_null()), version_number, writer);
+            // streambuf.pubsync()
+            (*streambuf).flush();
+        });
+    });
 }
 
 /// `void Group::write(const std::string& path, const char* encryption_key,
@@ -2909,13 +2772,13 @@ pub unsafe extern "C-unwind" fn write_path(this: *const u8, path: *const u8, enc
     // GCC leaves the upper bits of narrow argument registers undefined.
     let write_history: bool = write_history as u8 != 0;
     let mut file = crate::cxx::CxxObj::<{ L::UtilFile_SIZE / 8 }>::new();
-    crate::file::file_c1(file.ptr());
+    crate::file::file_c1(file.ptr().cast());
     unsafe fn file_dtor(p: *mut u8) {
-        crate::file::file_d1(p)
+        crate::file::file_d1(p.cast())
     }
     file.constructed(file_dtor);
     let p = crate::serializer::s_bytes(path);
-    crate::file::open_internal(file.ptr(), p.len(), p.as_ptr(), 1, 2, 0, ptr::null_mut());
+    crate::file::open_internal(File::from_ptr(file.ptr()), p.len(), p.as_ptr(), 1, 2, 0, ptr::null_mut());
     let mut w = StackDefaultTableWriter::new(write_history);
     write_file(this, file.ptr(), encryption_key, version_number, (&raw mut w).cast());
     file.destroy();
@@ -2945,47 +2808,13 @@ pub unsafe extern "C-unwind" fn write_to_mem(this: *const u8) -> StringData {
     }
     let owned = Owned(buffer);
 
-    // MemoryOutputStream out; (in place: ostream vptr, streambuf, basic_ios)
-    let mut mos = [0u64; L::MemoryOutputStream_SIZE / 8];
-    let os = mos.as_mut_ptr().cast::<u8>();
-    let sb = os.add(8);
-    let ios = os.add(8 + L::MemoryOutputStreambuf_SIZE);
-    ios_base_c2(ios);
-    *fld::<u16>(ios, L::BasicIos_M_fill) = 0;
-    *fld::<usize>(ios, IOS_TIE) = 0;
-    let cv = (&raw const MOS_CTV).cast::<u8>();
-    *(os as *mut *const u8) = cv.add(24);
-    *(ios as *mut *const u8) = cv.add(64);
-    memset(ios.add(IOS_STREAMBUF), 0, 32);
-    basic_ios_init(ios, sb);
-    struct MosGuard(*mut u8);
-    impl Drop for MosGuard {
-        fn drop(&mut self) {
-            unsafe { mos_destroy(self.0) }
-        }
-    }
-    let vt = (&raw const MOS_VTABLE).cast::<u8>();
-    *(os as *mut *const u8) = vt.add(24);
-    *(ios as *mut *const u8) = vt.add(64);
-    streambuf_base_construct(sb);
-    *(sb as *mut *const u8) = (&raw const MOSB_VTABLE).cast::<u8>().add(16);
-    let guard = MosGuard(os);
-    // out.set_buffer(buffer, buffer + max_size)
-    *fld::<*mut u8>(sb, SB_PBASE) = buffer;
-    *fld::<*mut u8>(sb, SB_PPTR) = buffer;
-    *fld::<*mut u8>(sb, SB_EPPTR) = buffer.add(max_size);
-    ios_clear(ios, 0);
-
-    write_ostream(this, os, (false) as u32);
-    let buffer_size = (*fld::<*mut u8>(sb, SB_PPTR)).offset_from(*fld::<*mut u8>(sb, SB_PBASE)) as usize;
-    drop(guard);
+    let buffer_size = with_object_mut(|out| MemoryOutputStream::construct(out), MemoryOutputStream::destroy, |out| {
+        out.set_buffer(buffer, max_size);
+        write_ostream(this, out.as_ostream(), 0);
+        out.size()
+    });
     core::mem::forget(owned);
     StringData { data: buffer, size: buffer_size }
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm4util21MemoryOutputStreambufE"]
-    static MOSB_VTABLE: [u8; 0];
 }
 
 // ---------------------------------------------------------------------------
@@ -3220,18 +3049,6 @@ unsafe fn throw_logic_error_null_string() -> ! {
 // `ios_base::_M_word`, File paths...), so these run the destructor where the
 // object lives and mark it dead for the scope-exit `Drop`.
 impl StackSlabAlloc {
-    fn destroy(&mut self) {
-        unsafe { core::ptr::drop_in_place(self) };
-        self.live = false;
-    }
-}
-impl StackFileStreambuf {
-    fn destroy(&mut self) {
-        unsafe { core::ptr::drop_in_place(self) };
-        self.live = false;
-    }
-}
-impl StackOstream {
     fn destroy(&mut self) {
         unsafe { core::ptr::drop_in_place(self) };
         self.live = false;

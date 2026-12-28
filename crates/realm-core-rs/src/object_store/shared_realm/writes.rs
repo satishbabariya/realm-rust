@@ -7,6 +7,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::libstdcxx::StdString;
 use super::*;
 use crate::object_store::schema::Dq;
 use crate::group::write_path as group_write;
@@ -1297,7 +1298,7 @@ pub(super) unsafe fn convert(this: *mut u8, config: *const u8, merge_into_existi
         verify_thread(this);
         verify_open(this);
 
-        if merge_into_existing && file_exists(config.add(C_PATH)) {
+        if merge_into_existing && file_exists(&*config.add(C_PATH).cast::<StdString>()) {
             let mut dest: Sp = [null_mut(); 2];
             {
                 let mut cb = ConfigBuf([0; CONFIG_SIZE / 8]);

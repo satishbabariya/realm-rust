@@ -35,41 +35,38 @@
 //! Comdats that file.o is the first archive member to emit
 //! (`format_errno<...>`, `~unique_ptr<EncryptedFile>`,
 //! `std::system_error(int, const error_category&, const std::string&)`) are
-//! not referenced from here, or file.o would be linked back in.
 
-use crate::types::Printable;
-use crate::abi::layout as L;
-use crate::cxx::{noexcept, operator_new, operator_new_array, try_catch_all, PendingException, StdStringObj};
-use crate::exceptions::{file_access_error_c1, file_access_error_d2, runtime_error_c1};
-use crate::file_mapper::{reset_mapping, FileAttributes,
-    do_encryption_read_barrier, do_encryption_write_barrier, format, mmap_export, mmap_fixed, msync_export, munmap_export,
-    printable_str, reserve_mapping, system_error_construct, throw_std_system_error, throw_system_error,
-};
-use crate::serializer::{s_append, s_assign, s_bytes, s_copy_assign, s_len, s_ptr, string_push_back};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::to_string::format as util_format;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::Cell;
+use core::ffi::{c_char, CStr};
+use core::mem::offset_of;
+use core::ptr::null_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use crate::encrypted_file_mapping::{
-    aes_cryptor_d1, data_size_to_encrypted_size, encrypted_file_c1, encrypted_size_to_data_size,
-    mapping_extend_to as encrypted_file_mapping_extend_to,
-    mapping_sync as encrypted_file_mapping_sync,
-};
-use crate::terminate::terminate as util_terminate;
-use crate::basic_system_errors::make_error_code as make_basic_error_code;
-use crate::encrypted_file_mapping::mapping_flush as encrypted_file_mapping_flush;
 
-const _: () = assert!(
-    L::File_m_fd == 0
-        && L::File_m_have_lock == 4
-        && L::File_m_encryption == 8
-        && L::File_m_path == 16
-        && L::MapBase_SIZE == 48
-        && L::EncryptedFile_SIZE == 248
-        && L::StructStat_SIZE == 144
-        && L::StructStatvfs_SIZE == 112
-        && L::UniqueID_SIZE == 16
-        && L::OptionalUniqueID_SIZE == 24
-);
+use crate::abi::layout as L;
+use crate::abi::vtable::{si_class_type_info, Slot};
+use crate::basic_system_errors::make_error_code as make_basic_error_code;
+use crate::char_buffer::{span, Buffer};
+use crate::cxx::{noexcept, operator_delete, try_catch_all, with_object_mut, with_string, OnUnwind, StdStringObj};
+use crate::encrypted_file_mapping::{
+    aes_cryptor_d1, data_size_to_encrypted_size, encrypted_file_c1, encrypted_size_to_data_size, mapping_extend_to,
+    mapping_flush, mapping_sync,
+};
+use crate::exceptions::{
+    construct_file_error, exception_what, file_access_error_d2, throw_file_access_error, throw_new,
+    throw_out_of_disk_space, Base, FileAccessError, FileError, SystemError,
+};
+use crate::file_mapper::{
+    construct_message, do_encryption_read_barrier, do_encryption_write_barrier, mmap_export, mmap_fixed, msync_export,
+    munmap_export, reserve_mapping, reset_mapping, system_error_construct, throw_std_system_error, throw_system_error,
+    FileAttributes,
+};
+use crate::libstdcxx::{CxxBox, StdString, StdVec};
+use crate::terminate::terminate;
+use crate::to_string::{format_into, with_built, with_format};
+use crate::types::Printable;
 
 const MAP_FAILED: *mut u8 = !0usize as *mut u8;
 const SSIZE_MAX: usize = isize::MAX as usize;
@@ -77,413 +74,365 @@ const SEEK_SET: i32 = 0;
 const SEEK_CUR: i32 = 1;
 const SC_PAGESIZE: i32 = 30;
 const PROT_NONE: i32 = 0;
-const MODE_READ: i32 = 0;
-const MODE_APPEND: i32 = 3;
 
 extern "C" {
-    fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
+    fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
     fn pread(fd: i32, buf: *mut u8, n: usize, off: i64) -> isize;
     fn pwrite(fd: i32, buf: *const u8, n: usize, off: i64) -> isize;
     fn lseek(fd: i32, off: i64, whence: i32) -> i64;
-    fn fstat(fd: i32, buf: *mut u8) -> i32;
-    fn stat(path: *const u8, buf: *mut u8) -> i32;
-    fn statvfs(path: *const u8, buf: *mut u8) -> i32;
+    fn fstat(fd: i32, buf: *mut Stat) -> i32;
+    fn stat(path: *const c_char, buf: *mut Stat) -> i32;
+    fn statvfs(path: *const c_char, buf: *mut Statvfs) -> i32;
     fn ftruncate(fd: i32, len: i64) -> i32;
     fn posix_fallocate(fd: i32, off: i64, len: i64) -> i32;
     fn fsync(fd: i32) -> i32;
     fn flock(fd: i32, op: i32) -> i32;
-    fn access(path: *const u8, mode: i32) -> i32;
-    fn unlink(path: *const u8) -> i32;
-    fn rename(old: *const u8, new: *const u8) -> i32;
-    fn mkdir(path: *const u8, mode: u32) -> i32;
-    fn rmdir(path: *const u8) -> i32;
+    fn access(path: *const c_char, mode: i32) -> i32;
+    fn unlink(path: *const c_char) -> i32;
+    fn rename(old: *const c_char, new: *const c_char) -> i32;
+    fn mkdir(path: *const c_char, mode: u32) -> i32;
+    fn rmdir(path: *const c_char) -> i32;
     fn mkdtemp(template: *mut u8) -> *mut u8;
     fn mkstemp(template: *mut u8) -> i32;
-    fn getenv(name: *const u8) -> *const u8;
+    fn getenv(name: *const c_char) -> *const c_char;
     fn dup(fd: i32) -> i32;
     fn sysconf(name: i32) -> i64;
-    fn opendir(path: *const u8) -> *mut u8;
+    fn opendir(path: *const c_char) -> *mut u8;
     fn closedir(dirp: *mut u8) -> i32;
     fn readdir64(dirp: *mut u8) -> *const u8;
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
-    fn strlen(s: *const u8) -> usize;
-    fn memset(p: *mut u8, c: i32, n: usize) -> *mut u8;
     fn __errno_location() -> *mut i32;
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZdaPv"]
-    fn operator_delete_array(p: *mut u8);
-
-    #[link_name = "_ZTVN10__cxxabiv120__si_class_type_infoE"]
-    static SI_CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
 }
 
-// --- small helpers ---------------------------------------------------------
+// --- the C library's structs ---------------------------------------------------
 
-#[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
+/// `struct stat`
+#[repr(C)]
+struct Stat {
+    dev: u64,
+    ino: u64,
+    _nlink: u64,
+    mode: u32,
+    _owner: [u32; 3],
+    _rdev: u64,
+    size: i64,
+    _blocks: [i64; 2],
+    _atime: [i64; 2],
+    mtime: i64,
+    _rest: [i64; 6],
 }
 
-#[inline]
-unsafe fn errno() -> i32 {
-    *__errno_location()
+/// `struct statvfs`
+#[repr(C)]
+struct Statvfs {
+    bsize: u64,
+    _counts: [u64; 3],
+    bavail: u64,
+    _rest: [u64; 9],
 }
 
-#[inline]
-unsafe fn fd_of(this: *const u8) -> i32 {
-    *fld::<i32>(this, L::File_m_fd)
+const _: () = {
+    assert!(size_of::<Stat>() == L::StructStat_SIZE);
+    assert!(offset_of!(Stat, dev) == L::StructStat_st_dev && offset_of!(Stat, ino) == L::StructStat_st_ino);
+    assert!(offset_of!(Stat, mode) == L::StructStat_st_mode && offset_of!(Stat, size) == L::StructStat_st_size);
+    assert!(offset_of!(Stat, mtime) == L::StructStat_st_mtime);
+    assert!(size_of::<Statvfs>() == L::StructStatvfs_SIZE);
+    assert!(offset_of!(Statvfs, bsize) == L::StructStatvfs_f_bsize);
+    assert!(offset_of!(Statvfs, bavail) == L::StructStatvfs_f_bavail);
+};
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
-#[inline]
-unsafe fn encryption_of(this: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(this, L::File_m_encryption)
+/// What `call` stores, or `errno` if it does not return 0.
+///
+/// # Safety
+/// `call` must write a `T` at its argument when it returns 0.
+unsafe fn stored<T>(call: impl FnOnce(*mut T) -> i32) -> Result<T, i32> {
+    let mut value = core::mem::MaybeUninit::uninit();
+    if call(value.as_mut_ptr()) != 0 {
+        return Err(errno());
+    }
+    // SAFETY: same contract.
+    Ok(unsafe { value.assume_init() })
 }
 
-#[inline]
-unsafe fn path_of<'a>(this: *const u8) -> &'a [u8] {
-    s_bytes(this.add(L::File_m_path))
+fn stat_path(path: &StdString) -> Result<Stat, i32> {
+    // SAFETY: `stat` writes the struct when it succeeds.
+    unsafe { stored(|st| stat(path.c_str().as_ptr(), st)) }
 }
 
-/// `std::string::c_str()` of the string at `s`.
-#[inline]
-unsafe fn c_str(s: *const u8) -> *const u8 {
-    s_ptr(s)
+fn stat_fd(fd: i32) -> Result<Stat, i32> {
+    // SAFETY: `fstat` writes the struct when it succeeds.
+    unsafe { stored(|st| fstat(fd, st)) }
 }
+
+// --- errors --------------------------------------------------------------------
 
 const FILE_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/util/file.cpp\0");
 
 /// `REALM_ASSERT_RELEASE` failure: `util::terminate("Assertion failed: ...",
 /// __FILE__, __LINE__, {})`.
 #[cold]
-unsafe fn assert_failed(msg: &[u8], line: i64) -> ! {
-    let mut empty = [0usize; 2];
-    util_terminate(msg.as_ptr(), FILE_CPP.as_ptr(), line, &mut empty)
+fn assert_failed(msg: &CStr, line: i64) -> ! {
+    // SAFETY: both are C strings, and the list is empty.
+    unsafe { terminate(msg.as_ptr().cast(), FILE_CPP.as_ptr(), line, &mut [0; 2]) }
 }
 
-#[inline]
-unsafe fn assert_attached(this: *const u8, line: i64) {
-    if fd_of(this) == -1 {
-        assert_failed(b"Assertion failed: is_attached()\0", line);
+/// `format_errno(fmt, err, args...)` into the guard `out`: `%1` is the message of `err`,
+/// and `%2` the first of `args`.
+pub(crate) fn format_errno_into(out: &mut StdStringObj, fmt: &CStr, err: i32, args: &[Printable]) {
+    let code = make_basic_error_code(err);
+    let mut message = StdStringObj::new();
+    // SAFETY: each call constructs the string of a guard that stays in place.
+    unsafe {
+        message.construct(|s| construct_message(s, &code)); // Throws
+        let mut values = [Printable::EMPTY; 4];
+        values[0] = Printable::bytes(message.string().as_bytes());
+        values[1..=args.len()].copy_from_slice(args);
+        out.construct(|s| format_into(s.cast(), fmt, &values[..=args.len()])); // Throws
     }
 }
 
-/// `format_errno(fmt, err, args...)` into the guard `out`: `format(fmt,
-/// {Printable(make_basic_system_error_code(err).message()), args...})`. The
-/// `message()` string lives until `format` returns, as the C++ temporary does.
-pub(crate) unsafe fn format_errno_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, err: i32, args: &[Printable]) {
-    let code = make_basic_error_code(err);
-    let mut m = StdStringObj::new();
-    let vtable = *code.category as *const u8;
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const *const usize, i32) =
-        core::mem::transmute(*(vtable.add(L::ErrorCategory_vt_message) as *const usize));
-    f(m.ptr(), code.category.cast(), code.value);
-    m.constructed(std_string_dispose);
-    let mut values = [Printable::EMPTY; 4];
-    values[0] = printable_str(s_bytes(m.ptr()));
-    values[1..1 + args.len()].copy_from_slice(args);
-    util_format(out.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), 1 + args.len());
-    out.constructed(std_string_dispose);
-    m.destroy();
-}
-
-/// `std::string name = format_errno(...)`: `name` is a `&[u8]` view of a
-/// `std::string` that lives (and is destroyed on unwind) to the end of the
-/// enclosing scope.
-macro_rules! errno_msg {
-    ($name:ident, $fmt:expr, $err:expr, $args:expr $(,)?) => {
-        let mut guard = StdStringObj::new();
-        format_errno_into(&mut guard, $fmt, $err, $args);
-        let $name: &[u8] = s_bytes(guard.ptr());
-    };
-}
-
-/// `util::format(fmt, values)` into the guard `out`.
-unsafe fn format_into(out: &mut StdStringObj, fmt: &core::ffi::CStr, values: &[Printable]) {
-    util_format(out.ptr(), fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
-    out.constructed(std_string_dispose);
-}
-
-unsafe extern "C" fn d_system_error(p: *mut u8) {
-    crate::exceptions::SystemError::d1(p)
-}
-
-/// `throw SystemError(err, <string temporary>)`: the exception is allocated,
-/// the message built, the object constructed, the message destroyed.
+/// `throw FileAccessError(code, format_errno(fmt, err, path), path, err)`
 #[cold]
-unsafe fn throw_system_error_built(err: i32, build: impl FnOnce(&mut StdStringObj)) -> ! {
-    let pe = PendingException::new(L::SystemError_SIZE);
+fn throw_path_error(code: i32, fmt: &CStr, err: i32, path: &StdString) -> ! {
     let mut msg = StdStringObj::new();
-    build(&mut msg);
-    system_error_construct(pe.ptr(), err, s_bytes(msg.ptr()));
-    msg.destroy();
-    pe.throw(crate::exceptions::SystemError::TI.as_ptr().cast(), d_system_error)
+    let path = path.as_bytes();
+    format_errno_into(&mut msg, fmt, err, &[Printable::bytes(path)]); // Throws
+    throw_file_access_error(code, msg.string().as_bytes(), path, err)
 }
 
-unsafe extern "C" fn d_file_access_error(p: *mut u8) {
-    crate::exceptions::FileAccessError::d1(p)
-}
-
-/// `throw FileAccessError(code, msg, path, err)`.
+/// Throws `OutOfDiskSpace` if that is the error, and else a `SystemError`.
 #[cold]
-unsafe fn throw_file_access_error(code: i32, msg: &[u8], path: &[u8], err: i32) -> ! {
-    let pe = PendingException::new(L::FileAccessError_SIZE);
-    file_access_error_c1(pe.ptr(), code, msg.len(), msg.as_ptr(), path.len(), path.as_ptr(), err);
-    pe.throw(crate::exceptions::FileAccessError::TI.as_ptr().cast(), d_file_access_error)
+fn throw_write_error(fmt: &CStr, err: i32) -> ! {
+    let mut msg = StdStringObj::new();
+    format_errno_into(&mut msg, fmt, err, &[]); // Throws
+    let msg = msg.string().as_bytes();
+    if err == L::ENOSPC || err == L::EDQUOT {
+        throw_out_of_disk_space(msg);
+    }
+    throw_system_error(err, msg)
 }
 
-unsafe extern "C" fn d_out_of_disk_space(p: *mut u8) {
-    crate::exceptions::OutOfDiskSpace::d1(p)
-}
-
-/// `throw OutOfDiskSpace(msg)`: `RuntimeError(ErrorCodes::OutOfDiskSpace, msg)`.
+/// `throw SystemError(err, <string temporary>)`: the exception is allocated, `build` makes the
+/// message and passes it on, and then the message is destroyed.
 #[cold]
-unsafe fn throw_out_of_disk_space(msg: &[u8]) -> ! {
-    let pe = PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    runtime_error_c1(e, L::ErrorCodes_OutOfDiskSpace, msg.len(), msg.as_ptr());
-    *(e as *mut *const u8) = crate::exceptions::OutOfDiskSpace::VTABLE.as_ptr().cast::<u8>().wrapping_add(16);
-    pe.throw(crate::exceptions::OutOfDiskSpace::TI.as_ptr().cast(), d_out_of_disk_space)
+fn throw_system_error_built(err: i32, build: impl FnOnce(&mut dyn FnMut(&[u8]))) -> ! {
+    // SAFETY: the closure constructs the class, for which the storage has room.
+    unsafe {
+        throw_new::<Base>(&SystemError::TI, SystemError::d1, |this| {
+            build(&mut |msg| system_error_construct(this, err, msg)); // Throws
+        })
+    }
 }
 
-// --- the anonymous `Exists` class --------------------------------------------
+/// The error code for a failure to change or remove something. `denied` are the errors that
+/// mean that permission is denied.
+fn failure_code(err: i32, denied: &[i32]) -> i32 {
+    if denied.contains(&err) {
+        L::ErrorCodes_PermissionDenied
+    } else {
+        L::ErrorCodes_FileOperationFailed
+    }
+}
 
-use crate::abi::vtable::Slot;
+// --- the anonymous `Exists` class ------------------------------------------------
 
-/// `typeid(Exists).name()` storage: a local type, so the name starts with `*`
-/// (typeinfos compare by address).
-static EXISTS_TS: [u8; 37] = *b"*N5realm4util12_GLOBAL__N_16ExistsE\0\0";
-
-static EXISTS_TI: [Slot; 3] = [
-    Slot((&raw const SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(EXISTS_TS.as_ptr()),
-    Slot(crate::exceptions::FileAccessError::TI.as_ptr().cast()),
-];
+/// `typeid(Exists).name()`: a local type, so the name starts with `*` (typeinfos compare by
+/// address).
+static EXISTS_TI: [Slot; 3] = si_class_type_info(
+    c"*N5realm4util12_GLOBAL__N_16ExistsE".to_bytes_with_nul(),
+    FileAccessError::TI.as_ptr().cast(),
+);
 
 static EXISTS_VTABLE: [Slot; 5] = [
     Slot(core::ptr::null()),
     Slot(EXISTS_TI.as_ptr().cast()),
-    Slot(exists_d1 as *const u8),
+    Slot(file_access_error_d2 as *const u8),
     Slot(exists_d0 as *const u8),
-    Slot(crate::exceptions::exception_what as *const u8),
+    Slot(exception_what as *const u8),
 ];
 
-unsafe extern "C" fn exists_d1(this: *mut u8) {
-    file_access_error_d2(this)
-}
-
+/// # Safety
+/// `this` must be an `Exists` from `new` that is not used again.
 unsafe extern "C" fn exists_d0(this: *mut u8) {
-    file_access_error_d2(this);
-    operator_delete(this, L::FileAccessError_SIZE);
+    // SAFETY: same contract.
+    unsafe {
+        file_access_error_d2(this);
+        operator_delete(this, L::FileAccessError_SIZE);
+    }
 }
 
-/// `throw Exists(msg, path)`.
+/// `throw Exists(msg, path)`
 #[cold]
-unsafe fn throw_exists(msg: &[u8], path: &[u8]) -> ! {
-    let pe = PendingException::new(L::FileAccessError_SIZE);
-    let e = pe.ptr();
-    file_access_error_c1(e, L::ErrorCodes_FileAlreadyExists, msg.len(), msg.as_ptr(), path.len(), path.as_ptr(), 0);
-    *(e as *mut *const u8) = (EXISTS_VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(EXISTS_TI.as_ptr().cast(), exists_d1)
+fn throw_exists(msg: &[u8], path: &[u8]) -> ! {
+    let code = L::ErrorCodes_FileAlreadyExists;
+    // SAFETY: this constructs the class, which adds nothing to its base class.
+    unsafe {
+        throw_new::<FileError>(&EXISTS_TI, file_access_error_d2, |this| {
+            construct_file_error(this, &EXISTS_VTABLE, code, msg, path, 0); // Throws
+        })
+    }
 }
 
-// --- free functions ----------------------------------------------------------
+// --- free functions --------------------------------------------------------------
 
 /// `bool try_make_dir(const std::string& path)`.
 #[export_name = "_ZN5realm4util12try_make_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn try_make_dir(path: *const u8) -> bool {
-    if mkdir(c_str(path), 0o755) == 0 {
+pub extern "C-unwind" fn try_make_dir(path: &StdString) -> bool {
+    // SAFETY: the path is a C string.
+    if unsafe { mkdir(path.c_str().as_ptr(), 0o755) } == 0 {
         return true;
     }
     let err = errno();
     if err == L::EEXIST {
         return false;
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to create directory at '%2': %1", err, &[printable_str(p)]);
-    let code = if err == L::EACCES || err == L::EROFS {
-        L::ErrorCodes_PermissionDenied
-    } else {
-        L::ErrorCodes_FileOperationFailed
-    };
-    throw_file_access_error(code, &msg, p, err)
+    let code = failure_code(err, &[L::EACCES, L::EROFS]);
+    throw_path_error(code, c"Failed to create directory at '%2': %1", err, path)
 }
 
 /// `void make_dir(const std::string& path)`.
 #[export_name = "_ZN5realm4util8make_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn make_dir(path: *const u8) {
+pub extern "C-unwind" fn make_dir(path: &StdString) {
     if try_make_dir(path) {
         return;
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to create directory at '%2': %1", L::EEXIST, &[printable_str(p)]);
-    throw_exists(&msg, p)
+    let mut msg = StdStringObj::new();
+    let path = path.as_bytes();
+    format_errno_into(&mut msg, c"Failed to create directory at '%2': %1", L::EEXIST, &[Printable::bytes(path)]);
+    throw_exists(msg.string().as_bytes(), path)
 }
 
-/// `std::string::find_first_of("/\\", pos)`.
-fn find_sep(s: &[u8], pos: usize) -> Option<usize> {
-    if pos >= s.len() {
-        return None;
-    }
-    s[pos..].iter().position(|&c| c == b'/' || c == b'\\').map(|i| i + pos)
+fn is_separator(c: &u8) -> bool {
+    matches!(c, b'/' | b'\\')
 }
 
 /// `void make_dir_recursive(std::string path)`: the by-value string is the
 /// caller's temporary, modified in place and destroyed by the caller.
 #[export_name = "_ZN5realm4util18make_dir_recursiveENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn make_dir_recursive(path: *mut u8) {
-    let mut pos = match find_sep(s_bytes(path), 0) {
-        None => return,
-        Some(p) => p + 1,
-    };
-    while pos < s_len(path) {
-        let sep = find_sep(s_bytes(path), pos);
-        let mut c = 0u8;
-        if let Some(sep) = sep {
-            c = *s_ptr(path).add(sep);
-            *s_ptr(path).add(sep) = 0;
-        }
-        try_make_dir(path);
-        if c != 0 {
-            let sep = sep.unwrap();
-            *s_ptr(path).add(sep) = c;
-            pos = sep + 1;
-        } else {
-            break;
-        }
+pub extern "C-unwind" fn make_dir_recursive(path: &mut StdString) {
+    let Some(first) = path.as_bytes().iter().position(is_separator) else { return };
+    let mut pos = first + 1;
+    while pos < path.as_bytes().len() {
+        let sep = path.as_bytes()[pos..].iter().position(is_separator).map(|i| i + pos);
+        // The path ends at the separator for a moment.
+        let c = sep.map(|sep| core::mem::replace(&mut path.as_bytes_mut()[sep], 0));
+        try_make_dir(path); // Throws
+        let (Some(sep), Some(c)) = (sep, c) else { break };
+        path.as_bytes_mut()[sep] = c;
+        pos = sep + 1;
     }
 }
 
 /// `void remove_dir(const std::string& path)`.
 #[export_name = "_ZN5realm4util10remove_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn remove_dir(path: *const u8) {
-    if try_remove_dir(path) {
-        return;
+pub extern "C-unwind" fn remove_dir(path: &StdString) {
+    if !try_remove_dir(path) {
+        throw_path_error(L::ErrorCodes_FileNotFound, c"Failed to remove directory '%2': %1", L::ENOENT, path);
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to remove directory '%2': %1", L::ENOENT, &[printable_str(p)]);
-    throw_file_access_error(L::ErrorCodes_FileNotFound, &msg, p, L::ENOENT)
 }
 
 /// `bool try_remove_dir(const std::string& path)`.
 #[export_name = "_ZN5realm4util14try_remove_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn try_remove_dir(path: *const u8) -> bool {
-    if rmdir(c_str(path)) == 0 {
+pub extern "C-unwind" fn try_remove_dir(path: &StdString) -> bool {
+    // SAFETY: the path is a C string.
+    if unsafe { rmdir(path.c_str().as_ptr()) } == 0 {
         return true;
     }
     let err = errno();
     if err == L::ENOENT {
         return false;
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to remove directory '%2': %1", err, &[printable_str(p)]);
-    let code = if [L::EACCES, L::EROFS, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY].contains(&err) {
-        L::ErrorCodes_PermissionDenied
-    } else {
-        L::ErrorCodes_FileOperationFailed
-    };
-    throw_file_access_error(code, &msg, p, err)
+    let code = failure_code(err, &[L::EACCES, L::EROFS, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY]);
+    throw_path_error(code, c"Failed to remove directory '%2': %1", err, path)
 }
 
 /// `bool try_remove_dir_recursive(const std::string& path)`.
 #[export_name = "_ZN5realm4util24try_remove_dir_recursiveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn try_remove_dir_recursive(path: *const u8) -> bool {
+pub extern "C-unwind" fn try_remove_dir_recursive(path: &StdString) -> bool {
     {
-        let mut ds = DirScannerObj::new();
-        dir_scanner_c1(ds.ptr(), path, 1);
-        ds.constructed(dir_scanner_destroy);
-        let mut name = StdStringObj::new();
-        std_string_from_bytes(name.ptr(), b"");
-        name.constructed(std_string_dispose);
-        while dir_scanner_next(ds.ptr(), name.ptr()) {
-            let mut subpath = StdStringObj::new();
-            resolve(subpath.ptr(), name.ptr(), path);
-            subpath.constructed(std_string_dispose);
-            if file_is_dir(subpath.ptr()) {
-                try_remove_dir_recursive(subpath.ptr());
-            } else {
-                file_remove(subpath.ptr());
+        let entries = DirScanner::open(path, true); // Throws
+        with_string(b"", |name| {
+            while entries.next(name) {
+                with_resolved(name, path, |subpath| {
+                    if file_is_dir(subpath) {
+                        try_remove_dir_recursive(subpath); // Throws
+                    } else {
+                        file_remove(subpath); // Throws
+                    }
+                });
             }
-            subpath.destroy();
-        }
-        name.destroy();
-        ds.destroy();
+        });
     }
     try_remove_dir(path)
 }
 
-/// `$TMPDIR`, else `P_tmpdir`, into the uninitialized string at `s`
-/// (`std::string s = env ? env : std::string(P_tmpdir)`).
-unsafe fn tmp_dir_into(s: *mut u8) {
-    let env = getenv(b"TMPDIR\0".as_ptr());
-    if !env.is_null() {
-        std_string_from_bytes(s, core::slice::from_raw_parts(env, strlen(env)));
-    } else {
-        std_string_from_bytes(s, L::P_TMPDIR.as_bytes());
-    }
+/// Calls `f` with `$TMPDIR`, or else `P_tmpdir`.
+fn with_tmp_dir<R>(f: impl FnOnce(&mut StdString) -> R) -> R {
+    // SAFETY: the name is a C string, and the value is one that nothing changes meanwhile.
+    let env = unsafe {
+        let env = getenv(c"TMPDIR".as_ptr());
+        if env.is_null() { None } else { Some(CStr::from_ptr(env)) }
+    };
+    with_string(env.map_or(L::P_TMPDIR.as_bytes(), CStr::to_bytes), f) // Throws
 }
 
 /// `std::string make_temp_dir()`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm4util13make_temp_dirB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn make_temp_dir(ret: *mut u8) -> *mut u8 {
-    let mut buffer = StdStringObj::new();
-    let b = buffer.ptr();
-    tmp_dir_into(b);
-    buffer.constructed(std_string_dispose);
-    let n = s_len(b);
-    if n != 0 && *s_ptr(b).add(n - 1) != b'/' {
-        s_append(b, b"/");
-    }
-    s_append(b, b"realm_XXXXXX");
-    if mkdtemp(s_ptr(b)).is_null() {
-        let err = errno();
-        throw_system_error_built(err, |m| {
-            format_into(m, c"Failed to create temporary directory: %1", &[crate::file_mapper::printable_int(err as i64)])
-        });
-    }
-    // NRVO: `buffer` is the returned object.
-    core::ptr::copy_nonoverlapping(b, ret, L::StdString_SIZE);
-    if s_ptr(b) == b.add(L::StdString_local_buf) {
-        *fld::<*mut u8>(ret, L::StdString_ptr) = ret.add(L::StdString_local_buf);
-    }
-    core::mem::forget(buffer);
+pub unsafe extern "C-unwind" fn make_temp_dir(ret: *mut StdString) -> *mut StdString {
+    with_tmp_dir(|dir| {
+        if !dir.as_bytes().is_empty() && !dir.as_bytes().ends_with(b"/") {
+            dir.append(b"/"); // Throws
+        }
+        dir.append(b"realm_XXXXXX"); // Throws
+        // SAFETY: the template is a C string that can be changed.
+        if unsafe { mkdtemp(dir.as_mut_ptr()) }.is_null() {
+            let err = errno();
+            throw_system_error_built(err, |construct| {
+                with_format(c"Failed to create temporary directory: %1", &[Printable::int(err.into())], construct)
+            });
+        }
+        // SAFETY: same contract.
+        unsafe { StdString::move_construct(ret, dir) };
+    });
     ret
 }
 
 /// `std::string make_temp_file(const char* prefix)`.
+///
+/// # Safety
+/// `prefix` must be a C string. `ret` must be writable for a `std::string`, which must stay
+/// in place.
 #[export_name = "_ZN5realm4util14make_temp_fileB5cxx11EPKc"]
-pub unsafe extern "C-unwind" fn make_temp_file(ret: *mut u8, prefix: *const u8) -> *mut u8 {
-    let mut base_dir = StdStringObj::new();
-    let b = base_dir.ptr();
-    tmp_dir_into(b);
-    base_dir.constructed(std_string_dispose);
-    let n = s_len(b);
-    if n != 0 && *s_ptr(b).add(n - 1) != b'/' {
-        string_push_back(b, b'/');
-    }
-    let values = [printable_str(s_bytes(b)), printable_str(core::slice::from_raw_parts(prefix, strlen(prefix)))];
-    util_format(ret, c"%1%2_XXXXXX".as_ptr().cast(), values.as_ptr().cast(), values.len());
-    let mut filename = ReturnedString(ret);
-    let fd = mkstemp(s_ptr(ret));
-    if fd == -1 {
-        throw_std_system_error(errno(), b"mkstemp() failed");
-    }
-    close(fd);
-    filename.0 = core::ptr::null_mut();
-    base_dir.destroy();
-    ret
-}
-
-/// The returned string while the function can still throw: destroyed on
-/// unwind, released on return.
-struct ReturnedString(*mut u8);
-impl Drop for ReturnedString {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { std_string_dispose(self.0) }
+pub unsafe extern "C-unwind" fn make_temp_file(ret: *mut StdString, prefix: *const c_char) -> *mut StdString {
+    // SAFETY: same contract.
+    let prefix = unsafe { CStr::from_ptr(prefix) }.to_bytes();
+    with_tmp_dir(|dir| {
+        if !dir.as_bytes().is_empty() && !dir.as_bytes().ends_with(b"/") {
+            dir.push(b'/'); // Throws
         }
-    }
+        let args = [dir.as_bytes(), prefix].map(Printable::bytes);
+        let mut name = StdStringObj::new();
+        // SAFETY: the guard stays in place, and gets a string. The template is a C string that
+        // can be changed. The rest is the contract.
+        unsafe {
+            name.construct(|name| format_into(name.cast(), c"%1%2_XXXXXX", &args)); // Throws
+            let fd = mkstemp(name.string().as_mut_ptr());
+            if fd == -1 {
+                throw_std_system_error(errno(), b"mkstemp() failed");
+            }
+            close(fd);
+            StdString::move_construct(ret, name.string());
+        }
+    });
+    ret
 }
 
 static PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -501,268 +450,426 @@ pub extern "C" fn page_size() -> usize {
     v
 }
 
-// --- File --------------------------------------------------------------------
+// --- File --------------------------------------------------------------------------
 
-unsafe fn file_init(this: *mut u8) {
-    *fld::<i32>(this, L::File_m_fd) = -1;
-    *fld::<u8>(this, L::File_m_have_lock) = 0;
-    *fld::<*mut u8>(this, L::File_m_encryption) = core::ptr::null_mut();
-    std_string_from_bytes(this.add(L::File_m_path), b"");
+/// `realm::util::File`. The path is a `std::string`, so a `File` must stay in place.
+#[repr(C)]
+pub struct File {
+    /// -1 when the file is not open.
+    fd: Cell<i32>,
+    have_lock: Cell<bool>,
+    /// The `EncryptedFile` that this owns, or null.
+    encryption: Cell<*mut u8>,
+    path: StdString,
 }
 
-/// `File()`.
-#[export_name = "_ZN5realm4util4FileC1Ev"]
-pub unsafe extern "C" fn file_c1(this: *mut u8) {
-    file_init(this)
-}
+const _: () = {
+    assert!(size_of::<File>() == L::UtilFile_SIZE);
+    assert!(offset_of!(File, fd) == L::File_m_fd && offset_of!(File, have_lock) == L::File_m_have_lock);
+    assert!(offset_of!(File, encryption) == L::File_m_encryption && offset_of!(File, path) == L::File_m_path);
+};
 
-#[export_name = "_ZN5realm4util4FileC2Ev"]
-pub unsafe extern "C" fn file_c2(this: *mut u8) {
-    file_init(this)
-}
-
-/// The members of a `File` under construction: destroyed if the
-/// constructor throws (`m_encryption` is still null then).
-struct FileMembersGuard(*mut u8);
-impl Drop for FileMembersGuard {
-    fn drop(&mut self) {
-        unsafe {
-            std_string_dispose(self.0.add(L::File_m_path));
-            free_encryption(*fld::<*mut u8>(self.0, L::File_m_encryption));
-        }
-    }
-}
-
-/// `File::open(path, Mode)` (inline): mode to access/create/flags.
-unsafe fn open_mode(this: *mut u8, len: usize, data: *const u8, m: i32) {
-    let mut a = L::File_access_ReadWrite;
-    let mut c = L::File_create_Auto;
-    let mut flags = 0;
-    if m == MODE_READ {
-        a = L::File_access_ReadOnly;
-        c = L::File_create_Never;
-    } else if m == L::File_mode_Update {
-        c = L::File_create_Never;
-    } else if m == L::File_mode_Write {
-        flags = L::File_flag_Trunc;
-    } else if m == MODE_APPEND {
-        flags = L::File_flag_Append;
-    }
-    open_internal(this, len, data, a, c, flags, core::ptr::null_mut());
-}
-
-/// `File(std::string_view path, Mode m)`.
-#[export_name = "_ZN5realm4util4FileC1ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
-pub unsafe extern "C-unwind" fn file_sv_c1(this: *mut u8, len: usize, data: *const u8, m: i32) {
-    file_init(this);
-    let g = FileMembersGuard(this);
-    open_mode(this, len, data, m);
-    core::mem::forget(g);
-}
-
-#[export_name = "_ZN5realm4util4FileC2ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
-pub unsafe extern "C-unwind" fn file_sv_c2(this: *mut u8, len: usize, data: *const u8, m: i32) {
-    file_sv_c1(this, len, data, m)
-}
-
-unsafe fn file_destroy(this: *mut u8) {
-    file_close(this);
-    std_string_dispose(this.add(L::File_m_path));
-    free_encryption(*fld::<*mut u8>(this, L::File_m_encryption));
-}
-
-/// `~File()`.
-#[export_name = "_ZN5realm4util4FileD1Ev"]
-pub unsafe extern "C" fn file_d1(this: *mut u8) {
-    noexcept(|| file_destroy(this))
-}
-
-#[export_name = "_ZN5realm4util4FileD2Ev"]
-pub unsafe extern "C" fn file_d2(this: *mut u8) {
-    noexcept(|| file_destroy(this))
-}
-
-unsafe fn file_move_fields(this: *mut u8, f: *mut u8) {
-    *fld::<i32>(this, L::File_m_fd) = core::mem::replace(&mut *fld::<i32>(f, L::File_m_fd), -1);
-    *fld::<u8>(this, L::File_m_have_lock) = core::mem::replace(&mut *fld::<u8>(f, L::File_m_have_lock), 0);
-    let enc = core::mem::replace(&mut *fld::<*mut u8>(f, L::File_m_encryption), core::ptr::null_mut());
-    let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::File_m_encryption), enc);
-    free_encryption(old);
-}
-
-/// `File(File&&)`: `m_path` is not moved.
-#[export_name = "_ZN5realm4util4FileC1EOS1_"]
-pub unsafe extern "C" fn file_move_c1(this: *mut u8, f: *mut u8) {
-    *fld::<*mut u8>(this, L::File_m_encryption) = core::ptr::null_mut();
-    std_string_from_bytes(this.add(L::File_m_path), b"");
-    file_move_fields(this, f);
-}
-
-#[export_name = "_ZN5realm4util4FileC2EOS1_"]
-pub unsafe extern "C" fn file_move_c2(this: *mut u8, f: *mut u8) {
-    file_move_c1(this, f)
-}
-
-/// `File& operator=(File&&)`: `close()` first; `m_path` is not moved.
-#[export_name = "_ZN5realm4util4FileaSEOS1_"]
-pub unsafe extern "C" fn file_move_assign(this: *mut u8, f: *mut u8) -> *mut u8 {
-    noexcept(|| {
-        file_close(this);
-        file_move_fields(this, f);
-    });
-    this
-}
-
-/// `delete enc` (inline `~EncryptedFile`): the mappings vector, then the
-/// cryptor, then the object.
-unsafe fn free_encryption(enc: *mut u8) {
-    if enc.is_null() {
+/// `delete encrypted_file`: the vector of mappings, then the cryptor, then the object.
+///
+/// # Safety
+/// `file` must be null, or an `EncryptedFile` from `new` that is not used again.
+unsafe fn free_encryption(file: *mut u8) {
+    if file.is_null() {
         return;
     }
-    let begin = *fld::<*mut u8>(enc, L::EncryptedFile_mappings + L::StdVector_start);
-    if !begin.is_null() {
-        let eos = *fld::<*mut u8>(enc, L::EncryptedFile_mappings + L::StdVector_end_of_storage);
-        operator_delete(begin, eos as usize - begin as usize);
-    }
-    aes_cryptor_d1(enc.add(L::EncryptedFile_cryptor));
-    operator_delete(enc, L::EncryptedFile_SIZE);
-}
-
-/// `void open_internal(std::string_view path, AccessMode, CreateMode, int
-/// flags, bool* success)`.
-#[export_name = "_ZN5realm4util4File13open_internalESt17basic_string_viewIcSt11char_traitsIcEENS1_10AccessModeENS1_10CreateModeEiPb"]
-pub unsafe extern "C-unwind" fn open_internal(
-    this: *mut u8,
-    len: usize,
-    data: *const u8,
-    a: i32,
-    c: i32,
-    flags: i32,
-    success: *mut u8,
-) {
-    if fd_of(this) != -1 {
-        assert_failed(b"Assertion failed: !is_attached()\0", 473);
-    }
-    let path: &[u8] = if len == 0 { &[] } else { core::slice::from_raw_parts(data, len) };
-    let m_path = this.add(L::File_m_path);
-    s_assign(m_path, path);
-
-    let mut flags2 = if a == L::File_access_ReadWrite { L::O_RDWR } else { L::O_RDONLY };
-    if c == L::File_create_Auto {
-        flags2 |= L::O_CREAT;
-    } else if c == L::File_create_Must {
-        flags2 |= L::O_CREAT | L::O_EXCL;
-    }
-    if flags & L::File_flag_Trunc != 0 {
-        flags2 |= L::O_TRUNC;
-    }
-    if flags & L::File_flag_Append != 0 {
-        flags2 |= L::O_APPEND;
-    }
-    let fd = open(c_str(m_path).cast(), flags2, 0o644 as core::ffi::c_uint);
-    if fd >= 0 {
-        *fld::<i32>(this, L::File_m_fd) = fd;
-        *fld::<u8>(this, L::File_m_have_lock) = 0;
-        if !success.is_null() {
-            *success = 1;
-        }
-        return;
-    }
-    let err = errno();
-    if !success.is_null() && err == L::EEXIST && c == L::File_create_Must {
-        *success = 0;
-        return;
-    }
-    if !success.is_null() && err == L::ENOENT && c == L::File_create_Never {
-        *success = 0;
-        return;
-    }
-    let mut msg_s = StdStringObj::new();
-    format_errno_into(&mut msg_s, c"Failed to open file at path '%2': %1", err, &[printable_str(path)]);
-    let msg = msg_s.ptr();
-    if err == L::EACCES || err == L::EPERM || err == L::EROFS || err == L::ETXTBSY {
-        throw_file_access_error(L::ErrorCodes_PermissionDenied, s_bytes(msg), path, err);
-    }
-    if err == L::ENOENT {
-        if c != L::File_create_Never {
-            let mut t = StdStringObj::new();
-            format_into(&mut t, c"Failed to open file at path '%1': parent directory does not exist", &[printable_str(path)]);
-            crate::serializer::s_move_assign(msg, t.ptr());
-            t.destroy();
-        }
-        throw_file_access_error(L::ErrorCodes_FileNotFound, s_bytes(msg), path, err);
-    }
-    if err == L::EEXIST {
-        throw_exists(s_bytes(msg), path_of(this));
-    }
-    if err == L::ENOTDIR {
-        let mut t = StdStringObj::new();
-        format_into(&mut t, c"Failed to open file at path '%1': parent path is not a directory", &[printable_str(path)]);
-        crate::serializer::s_move_assign(msg, t.ptr());
-        t.destroy();
-    }
-    throw_file_access_error(L::ErrorCodes_FileOperationFailed, s_bytes(msg), path, err)
-}
-
-/// `File::open(path, bool& was_created)` (inline).
-unsafe fn open_was_created(this: *mut u8, path: &[u8]) -> bool {
-    loop {
-        let mut success = 0u8;
-        open_internal(this, path.len(), path.as_ptr(), L::File_access_ReadWrite, L::File_create_Must, 0, &mut success);
-        if success != 0 {
-            return true;
-        }
-        open_internal(this, path.len(), path.as_ptr(), L::File_access_ReadWrite, L::File_create_Never, 0, &mut success);
-        if success != 0 {
-            return false;
-        }
+    // SAFETY: same contract.
+    unsafe {
+        (*file.add(L::EncryptedFile_mappings).cast::<StdVec<*mut u8>>()).free();
+        aes_cryptor_d1(file.add(L::EncryptedFile_cryptor));
+        operator_delete(file, L::EncryptedFile_SIZE);
     }
 }
 
 /// `static void _unlock(int fd)`.
-unsafe fn unlock_fd(fd: i32) {
-    let mut r;
+fn unlock_fd(fd: i32) {
     loop {
-        r = flock(fd, L::LOCK_UN);
-        if !(r != 0 && errno() == L::EINTR) {
-            break;
+        // SAFETY: this only needs a descriptor, which may be bad.
+        if unsafe { flock(fd, L::LOCK_UN) } == 0 {
+            return;
         }
-    }
-    if r != 0 {
-        throw_system_error(errno(), b"File::unlock() has failed");
+        let err = errno();
+        if err != L::EINTR {
+            throw_system_error(err, b"File::unlock() has failed");
+        }
     }
 }
 
-unsafe fn file_close(this: *mut u8) {
-    let enc = core::mem::replace(&mut *fld::<*mut u8>(this, L::File_m_encryption), core::ptr::null_mut());
-    free_encryption(enc);
-    let fd = fd_of(this);
-    if fd == -1 {
-        return;
+impl File {
+    /// The `File` at an address, for files that are not converted yet.
+    ///
+    /// # Safety
+    /// `this` must be a constructed `File` that stays valid during `'a`, and that nothing else
+    /// moves or opens meanwhile.
+    pub(crate) unsafe fn from_ptr<'a>(this: *const u8) -> &'a mut File {
+        // SAFETY: same contract.
+        unsafe { &mut *this.cast_mut().cast() }
     }
-    if *fld::<u8>(this, L::File_m_have_lock) != 0 {
-        unlock_fd(fd);
-        *fld::<u8>(this, L::File_m_have_lock) = 0;
+
+    /// `File()`
+    ///
+    /// # Safety
+    /// `this` must be writable, and the file must stay in place.
+    pub(crate) unsafe fn construct(this: *mut File) {
+        // SAFETY: same contract. An empty string needs no memory.
+        unsafe {
+            (&raw mut (*this).fd).write(Cell::new(-1));
+            (&raw mut (*this).have_lock).write(Cell::new(false));
+            (&raw mut (*this).encryption).write(Cell::new(null_mut()));
+            StdString::construct_from(&raw mut (*this).path, b"");
+        }
     }
-    if close(fd_of(this)) != 0 {
-        assert_failed(b"Assertion failed: r == 0\0", 618);
+
+    /// `~File()`
+    ///
+    /// # Safety
+    /// `this` must be constructed, and is not used again.
+    pub(crate) unsafe fn destroy(this: *mut File) {
+        noexcept(|| {
+            // SAFETY: same contract. `close` frees the encryption.
+            unsafe {
+                (*this).close();
+                StdString::destroy(&raw mut (*this).path);
+            }
+        })
     }
-    *fld::<i32>(this, L::File_m_fd) = -1;
+
+    /// `File(path, mode)`
+    ///
+    /// # Safety
+    /// As for [`Self::construct`].
+    pub(crate) unsafe fn construct_open(this: *mut File, path: &[u8], mode: i32) {
+        // SAFETY: same contract.
+        unsafe {
+            Self::construct(this);
+            let on_unwind = OnUnwind::new(this, Self::destroy);
+            (*this).open_mode(path, mode); // Throws
+            on_unwind.disarm();
+        }
+    }
+
+    /// Calls `f` with a file that is not open yet.
+    pub(crate) fn with_new<R>(f: impl FnOnce(&mut File) -> R) -> R {
+        // SAFETY: this constructs the file.
+        unsafe { with_object_mut(|this| Self::construct(this), Self::destroy, f) } // Throws
+    }
+
+    /// Calls `f` with the file `File(path, mode)`.
+    pub(crate) fn with_open<R>(path: &[u8], mode: i32, f: impl FnOnce(&mut File) -> R) -> R {
+        // SAFETY: this constructs the file.
+        unsafe { with_object_mut(|this| Self::construct_open(this, path, mode), Self::destroy, f) } // Throws
+    }
+
+    pub(crate) fn is_attached(&self) -> bool {
+        self.fd.get() != -1
+    }
+
+    fn assert_attached(&self, line: i64) {
+        if !self.is_attached() {
+            assert_failed(c"Assertion failed: is_attached()", line);
+        }
+    }
+
+    fn is_encrypted(&self) -> bool {
+        !self.encryption.get().is_null()
+    }
+
+    /// Takes everything but the path.
+    fn take(&self, other: &File) {
+        self.fd.set(other.fd.replace(-1));
+        self.have_lock.set(other.have_lock.replace(false));
+        self.set_encryption(other.encryption.replace(null_mut()));
+    }
+
+    /// Owns `file` from now on, and frees the old one.
+    fn set_encryption(&self, file: *mut u8) {
+        // SAFETY: this owns the old one, which nothing uses after this.
+        unsafe { free_encryption(self.encryption.replace(file)) }
+    }
+
+    /// `open(path, mode)`
+    fn open_mode(&mut self, path: &[u8], mode: i32) {
+        let (read_write, auto) = (L::File_access_ReadWrite, L::File_create_Auto);
+        let (access, create, flags) = match mode {
+            L::File_mode_Read => (L::File_access_ReadOnly, L::File_create_Never, 0),
+            L::File_mode_Update => (read_write, L::File_create_Never, 0),
+            L::File_mode_Write => (read_write, auto, L::File_flag_Trunc),
+            L::File_mode_Append => (read_write, auto, L::File_flag_Append),
+            _ => (read_write, auto, 0),
+        };
+        self.open(path, access, create, flags); // Throws
+    }
+
+    /// `open(path, access, create, flags)`
+    pub(crate) fn open(&mut self, path: &[u8], access: i32, create: i32, flags: i32) {
+        self.try_open(path, access, create, flags, false); // Throws
+    }
+
+    /// `open_internal`. Returns false only if `may_fail` is true, and the file exists but must
+    /// not, or does not exist but must.
+    fn try_open(&mut self, path: &[u8], access: i32, create: i32, flags: i32, may_fail: bool) -> bool {
+        if self.is_attached() {
+            assert_failed(c"Assertion failed: !is_attached()", 473);
+        }
+        self.path.assign(path); // Throws
+
+        let mut open_flags = if access == L::File_access_ReadWrite { L::O_RDWR } else { L::O_RDONLY };
+        if create == L::File_create_Auto {
+            open_flags |= L::O_CREAT;
+        } else if create == L::File_create_Must {
+            open_flags |= L::O_CREAT | L::O_EXCL;
+        }
+        if flags & L::File_flag_Trunc != 0 {
+            open_flags |= L::O_TRUNC;
+        }
+        if flags & L::File_flag_Append != 0 {
+            open_flags |= L::O_APPEND;
+        }
+        // SAFETY: the path is a C string.
+        let fd = unsafe { open(self.path.c_str().as_ptr(), open_flags, 0o644 as core::ffi::c_uint) };
+        if fd >= 0 {
+            self.fd.set(fd);
+            self.have_lock.set(false);
+            return true;
+        }
+        let err = errno();
+        if may_fail
+            && ((err == L::EEXIST && create == L::File_create_Must)
+                || (err == L::ENOENT && create == L::File_create_Never))
+        {
+            return false;
+        }
+        throw_open_error(path, err, create)
+    }
+
+    /// `open(path, bool& was_created)`: returns `was_created`.
+    fn open_was_created(&mut self, path: &[u8]) -> bool {
+        loop {
+            if self.try_open(path, L::File_access_ReadWrite, L::File_create_Must, 0, true) {
+                return true;
+            }
+            if self.try_open(path, L::File_access_ReadWrite, L::File_create_Never, 0, true) {
+                return false;
+            }
+        }
+    }
+
+    fn close(&self) {
+        self.set_encryption(null_mut());
+        let fd = self.fd.get();
+        if fd == -1 {
+            return;
+        }
+        self.release_lock(); // Throws
+        // SAFETY: this owns the descriptor, which is not used again.
+        if unsafe { close(fd) } != 0 {
+            assert_failed(c"Assertion failed: r == 0", 618);
+        }
+        self.fd.set(-1);
+    }
+
+    fn release_lock(&self) {
+        if self.have_lock.get() {
+            unlock_fd(self.fd.get()); // Throws
+            self.have_lock.set(false);
+        }
+    }
+
+    /// `read(pos, data)`: returns the number of bytes that are read, which is less than the
+    /// size of `data` only at the end of the file.
+    pub(crate) fn read(&self, pos: i64, data: &mut [u8]) -> usize {
+        // SAFETY: the slice is writable.
+        unsafe { file_read(self, pos, data.as_mut_ptr(), data.len()) } // Throws
+    }
+
+    /// `write(pos, data)`
+    pub(crate) fn write(&self, pos: i64, data: &[u8]) {
+        // SAFETY: the slice is readable.
+        unsafe { file_write(self, pos, data.as_ptr(), data.len()) } // Throws
+    }
+
+    /// `for_each_helper(path, dir, handler)`: false if the handler stopped this.
+    fn for_each(path: &StdString, dir: &StdString, handler: &ForEachHandler) -> bool {
+        let entries = DirScanner::open(path, false); // Throws
+        with_string(b"", |name| {
+            while entries.next(name) {
+                let go_on = with_resolved(name, path, |subpath| {
+                    if file_is_dir(subpath) {
+                        with_resolved(name, dir, |subdir| Self::for_each(subpath, subdir, handler)) // Throws
+                    } else {
+                        // SAFETY: the handler has its function, which gets its own object.
+                        unsafe { (handler.call)(handler.obj, name, dir) } // Throws
+                    }
+                });
+                if !go_on {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+}
+
+/// The exceptions of `open_internal`.
+#[cold]
+fn throw_open_error(path: &[u8], err: i32, create: i32) -> ! {
+    fn replace(msg: &mut StdStringObj, fmt: &CStr, path: &[u8]) {
+        let mut new = StdStringObj::new();
+        // SAFETY: the guard stays in place, and gets a string.
+        unsafe { new.construct(|new| format_into(new.cast(), fmt, &[Printable::bytes(path)])) }; // Throws
+        msg.string().move_assign(new.string());
+    }
+    let mut msg = StdStringObj::new();
+    format_errno_into(&mut msg, c"Failed to open file at path '%2': %1", err, &[Printable::bytes(path)]); // Throws
+    let code = match err {
+        L::EACCES | L::EPERM | L::EROFS | L::ETXTBSY => L::ErrorCodes_PermissionDenied,
+        L::ENOENT => {
+            if create != L::File_create_Never {
+                let fmt = c"Failed to open file at path '%1': parent directory does not exist";
+                replace(&mut msg, fmt, path); // Throws
+            }
+            L::ErrorCodes_FileNotFound
+        }
+        L::EEXIST => throw_exists(msg.string().as_bytes(), path),
+        L::ENOTDIR => {
+            replace(&mut msg, c"Failed to open file at path '%1': parent path is not a directory", path); // Throws
+            L::ErrorCodes_FileOperationFailed
+        }
+        _ => L::ErrorCodes_FileOperationFailed,
+    };
+    throw_file_access_error(code, msg.string().as_bytes(), path, err)
+}
+
+/// `File()`.
+///
+/// # Safety
+/// `this` must be writable, and the file must stay in place.
+#[export_name = "_ZN5realm4util4FileC1Ev"]
+pub unsafe extern "C" fn file_c1(this: *mut File) {
+    // SAFETY: same contract.
+    unsafe { File::construct(this) }
+}
+
+/// # Safety
+/// As for [`file_c1`].
+#[export_name = "_ZN5realm4util4FileC2Ev"]
+pub unsafe extern "C" fn file_c2(this: *mut File) {
+    // SAFETY: same contract.
+    unsafe { File::construct(this) }
+}
+
+/// `File(std::string_view path, Mode m)`.
+///
+/// # Safety
+/// `this` must be writable, and the file must stay in place. The view must be valid.
+#[export_name = "_ZN5realm4util4FileC1ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
+pub unsafe extern "C-unwind" fn file_sv_c1(this: *mut File, len: usize, data: *const u8, mode: i32) {
+    // SAFETY: same contract.
+    unsafe { File::construct_open(this, span(data, len), mode) } // Throws
+}
+
+/// # Safety
+/// As for [`file_sv_c1`].
+#[export_name = "_ZN5realm4util4FileC2ESt17basic_string_viewIcSt11char_traitsIcEENS1_4ModeE"]
+pub unsafe extern "C-unwind" fn file_sv_c2(this: *mut File, len: usize, data: *const u8, mode: i32) {
+    // SAFETY: same contract.
+    unsafe { File::construct_open(this, span(data, len), mode) } // Throws
+}
+
+/// `~File()`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
+#[export_name = "_ZN5realm4util4FileD1Ev"]
+pub unsafe extern "C" fn file_d1(this: *mut File) {
+    // SAFETY: same contract.
+    unsafe { File::destroy(this) }
+}
+
+/// # Safety
+/// As for [`file_d1`].
+#[export_name = "_ZN5realm4util4FileD2Ev"]
+pub unsafe extern "C" fn file_d2(this: *mut File) {
+    // SAFETY: same contract.
+    unsafe { File::destroy(this) }
+}
+
+/// `File(File&&)`: `m_path` is not moved.
+///
+/// # Safety
+/// `this` must be writable, and the file must stay in place.
+#[export_name = "_ZN5realm4util4FileC1EOS1_"]
+pub unsafe extern "C" fn file_move_c1(this: *mut File, other: &File) {
+    // SAFETY: same contract.
+    unsafe {
+        File::construct(this);
+        (*this).take(other);
+    }
+}
+
+/// # Safety
+/// As for [`file_move_c1`].
+#[export_name = "_ZN5realm4util4FileC2EOS1_"]
+pub unsafe extern "C" fn file_move_c2(this: *mut File, other: &File) {
+    // SAFETY: same contract.
+    unsafe { file_move_c1(this, other) }
+}
+
+/// `File& operator=(File&&)`: `close()` first; `m_path` is not moved.
+#[export_name = "_ZN5realm4util4FileaSEOS1_"]
+pub extern "C" fn file_move_assign<'a>(this: &'a File, other: &File) -> &'a File {
+    noexcept(|| {
+        this.close();
+        this.take(other);
+    });
+    this
+}
+
+/// `void open_internal(std::string_view path, AccessMode, CreateMode, int
+/// flags, bool* success)`.
+///
+/// # Safety
+/// The view must be valid. `success` must be null or writable.
+#[export_name = "_ZN5realm4util4File13open_internalESt17basic_string_viewIcSt11char_traitsIcEENS1_10AccessModeENS1_10CreateModeEiPb"]
+pub unsafe extern "C-unwind" fn open_internal(
+    this: &mut File,
+    len: usize,
+    data: *const u8,
+    access: i32,
+    create: i32,
+    flags: i32,
+    success: *mut bool,
+) {
+    // SAFETY: same contract.
+    unsafe {
+        let opened = this.try_open(span(data, len), access, create, flags, !success.is_null()); // Throws
+        if !success.is_null() {
+            success.write(opened);
+        }
+    }
 }
 
 /// `void close() noexcept`.
 #[export_name = "_ZN5realm4util4File5closeEv"]
-pub unsafe extern "C" fn file_close_export(this: *mut u8) {
-    noexcept(|| file_close(this))
+pub extern "C" fn file_close_export(this: &File) {
+    noexcept(|| this.close())
 }
 
 /// `static size_t read_static(FileDesc, SizeType pos, char*, size_t)`.
+///
+/// # Safety
+/// `data` must be writable for `size` bytes.
 #[export_name = "_ZN5realm4util4File11read_staticEilPcm"]
-pub unsafe extern "C-unwind" fn read_static(fd: i32, mut pos: i64, mut data: *mut u8, mut size: usize) -> usize {
-    let data_0 = data;
-    while size > 0 {
-        let n = size.min(SSIZE_MAX);
-        let r = pread(fd, data, n, pos);
+pub unsafe extern "C-unwind" fn read_static(fd: i32, pos: i64, data: *mut u8, size: usize) -> usize {
+    let mut done = 0;
+    while done < size {
+        let n = (size - done).min(SSIZE_MAX);
+        // SAFETY: same contract.
+        let r = unsafe { pread(fd, data.add(done), n, pos.wrapping_add(done as i64)) };
         if r == 0 {
             break;
         }
@@ -770,106 +877,80 @@ pub unsafe extern "C-unwind" fn read_static(fd: i32, mut pos: i64, mut data: *mu
             throw_system_error(errno(), b"read() failed");
         }
         if r as usize > n {
-            assert_failed(b"Assertion failed: size_t(r) <= n\0", 660);
+            assert_failed(c"Assertion failed: size_t(r) <= n", 660);
         }
-        size -= r as usize;
-        data = data.add(r as usize);
-        pos = pos.wrapping_add(r as i64);
+        done += r as usize;
     }
-    data as usize - data_0 as usize
-}
-
-/// A `File::Map<char>` of `size` bytes at `pos`, unmapped when dropped.
-struct MapGuard([u64; L::MapBase_SIZE / 8]);
-impl MapGuard {
-    unsafe fn new(f: *const u8, pos: i64, a: i32, size: usize) -> Self {
-        let mut m = MapGuard([0; L::MapBase_SIZE / 8]);
-        let p = m.ptr();
-        mapbase_init(p);
-        mapbase_map(p, f, a, size, pos, core::ptr::null_mut());
-        m
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for MapGuard {
-    fn drop(&mut self) {
-        unsafe { mapbase_d1(self.ptr()) }
-    }
+    done
 }
 
 /// `size_t read(SizeType pos, char* data, size_t size)`.
+///
+/// # Safety
+/// `data` must be writable for `size` bytes.
 #[export_name = "_ZN5realm4util4File4readElPcm"]
-pub unsafe extern "C-unwind" fn file_read(this: *mut u8, pos: i64, data: *mut u8, size: usize) -> usize {
-    assert_attached(this, 677);
-    if !encryption_of(this).is_null() {
-        let mut m = MapGuard::new(this, pos, L::File_access_ReadOnly, size);
-        let mp = m.ptr();
-        let addr = *fld::<*mut u8>(mp, L::MapBase_m_addr);
-        let mapping = *fld::<*mut u8>(mp, L::MapBase_m_encrypted_mapping);
-        if !mapping.is_null() {
-            let writeable = *fld::<i32>(mp, L::MapBase_m_access_mode) == L::File_access_ReadWrite;
-            do_encryption_read_barrier(addr, size, mapping, writeable as i32);
-        }
-        core::ptr::copy_nonoverlapping(*fld::<*const u8>(mp, L::MapBase_m_addr), data, size);
-        return size;
+pub unsafe extern "C-unwind" fn file_read(this: &File, pos: i64, data: *mut u8, size: usize) -> usize {
+    this.assert_attached(677);
+    if !this.is_encrypted() {
+        // SAFETY: same contract.
+        return unsafe { read_static(this.fd.get(), pos, data, size) }; // Throws
     }
-    read_static(fd_of(this), pos, data, size)
+    let mut map = MapBase::new();
+    map.map(this, L::File_access_ReadOnly, size, pos); // Throws
+    map.read_barrier(); // Throws
+    // SAFETY: same contract. The map has `size` bytes.
+    unsafe { data.copy_from_nonoverlapping(map.addr, size) };
+    size
 }
 
 /// `static void write_static(FileDesc, SizeType pos, const char*, size_t)`.
+///
+/// # Safety
+/// `data` must be readable for `size` bytes.
 #[export_name = "_ZN5realm4util4File12write_staticEilPKcm"]
-pub unsafe extern "C-unwind" fn write_static(fd: i32, mut pos: i64, mut data: *const u8, mut size: usize) {
-    while size > 0 {
-        let n = size.min(SSIZE_MAX);
-        let r = pwrite(fd, data, n, pos);
+pub unsafe extern "C-unwind" fn write_static(fd: i32, pos: i64, data: *const u8, size: usize) {
+    let mut done = 0;
+    while done < size {
+        let n = (size - done).min(SSIZE_MAX);
+        // SAFETY: same contract.
+        let r = unsafe { pwrite(fd, data.add(done), n, pos.wrapping_add(done as i64)) };
         if r < 0 {
-            let err = errno();
-            errno_msg!(msg, c"write() failed: %1", err, &[]);
-            if err == L::ENOSPC || err == L::EDQUOT {
-                throw_out_of_disk_space(&msg);
-            }
-            throw_system_error(err, &msg);
+            throw_write_error(c"write() failed: %1", errno());
         }
         if r == 0 {
-            assert_failed(b"Assertion failed: r != 0\0", 723);
+            assert_failed(c"Assertion failed: r != 0", 723);
         }
         if r as usize > n {
-            assert_failed(b"Assertion failed: size_t(r) <= n\0", 724);
+            assert_failed(c"Assertion failed: size_t(r) <= n", 724);
         }
-        size -= r as usize;
-        data = data.add(r as usize);
-        pos = pos.wrapping_add(r as i64);
+        done += r as usize;
     }
 }
 
 /// `void write(SizeType pos, const char* data, size_t size)`.
+///
+/// # Safety
+/// `data` must be readable for `size` bytes.
 #[export_name = "_ZN5realm4util4File5writeElPKcm"]
-pub unsafe extern "C-unwind" fn file_write(this: *mut u8, pos: i64, data: *const u8, size: usize) {
-    assert_attached(this, 746);
-    if !encryption_of(this).is_null() {
-        let mut m = MapGuard::new(this, pos, L::File_access_ReadWrite, size);
-        let mp = m.ptr();
-        let mapping = *fld::<*mut u8>(mp, L::MapBase_m_encrypted_mapping);
-        if !mapping.is_null() {
-            let writeable = *fld::<i32>(mp, L::MapBase_m_access_mode) == L::File_access_ReadWrite;
-            do_encryption_read_barrier(*fld::<*const u8>(mp, L::MapBase_m_addr), size, mapping, writeable as i32);
-        }
-        core::ptr::copy_nonoverlapping(data, *fld::<*mut u8>(mp, L::MapBase_m_addr), size);
-        let mapping = *fld::<*mut u8>(mp, L::MapBase_m_encrypted_mapping);
-        if !mapping.is_null() {
-            do_encryption_write_barrier(*fld::<*const u8>(mp, L::MapBase_m_addr), size, mapping);
-        }
-        return;
+pub unsafe extern "C-unwind" fn file_write(this: &File, pos: i64, data: *const u8, size: usize) {
+    this.assert_attached(746);
+    if !this.is_encrypted() {
+        // SAFETY: same contract.
+        return unsafe { write_static(this.fd.get(), pos, data, size) }; // Throws
     }
-    write_static(fd_of(this), pos, data, size)
+    let mut map = MapBase::new();
+    map.map(this, L::File_access_ReadWrite, size, pos); // Throws
+    map.read_barrier(); // Throws
+    // SAFETY: same contract. The map has `size` bytes.
+    unsafe { map.addr.copy_from_nonoverlapping(data, size) };
+    map.write_barrier(); // Throws
 }
 
 /// `SizeType get_file_pos()`.
 #[export_name = "_ZN5realm4util4File12get_file_posEv"]
-pub unsafe extern "C-unwind" fn get_file_pos(this: *mut u8) -> i64 {
-    let pos = lseek(fd_of(this), 0, SEEK_CUR);
+pub extern "C-unwind" fn get_file_pos(this: &File) -> i64 {
+    // SAFETY: this only needs a descriptor.
+    let pos = unsafe { lseek(this.fd.get(), 0, SEEK_CUR) };
     if pos < 0 {
         throw_system_error(errno(), b"lseek() failed");
     }
@@ -879,114 +960,79 @@ pub unsafe extern "C-unwind" fn get_file_pos(this: *mut u8) -> i64 {
 /// `static SizeType get_size_static(const std::string& path)`: opens it
 /// read-only (`File f(path)`).
 #[export_name = "_ZN5realm4util4File15get_size_staticERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_size_static_path(path: *const u8) -> i64 {
-    let mut f = FileObj::new();
-    file_sv_c1(f.ptr(), s_len(path), s_ptr(path), MODE_READ);
-    f.constructed(file_destroy_obj);
-    let r = get_size(f.ptr());
-    f.destroy();
-    r
+pub extern "C-unwind" fn get_size_static_path(path: &StdString) -> i64 {
+    File::with_open(path.as_bytes(), L::File_mode_Read, |file| get_size(file)) // Throws
 }
 
 /// `static SizeType get_size_static(FileDesc)`.
 #[export_name = "_ZN5realm4util4File15get_size_staticEi"]
-pub unsafe extern "C-unwind" fn get_size_static_fd(fd: i32) -> i64 {
-    let mut st = [0u64; L::StructStat_SIZE / 8];
-    if fstat(fd, st.as_mut_ptr().cast()) == 0 {
-        return *fld::<i64>(st.as_ptr().cast(), L::StructStat_st_size);
+pub extern "C-unwind" fn get_size_static_fd(fd: i32) -> i64 {
+    match stat_fd(fd) {
+        Ok(st) => st.size,
+        Err(err) => throw_system_error(err, b"fstat() failed"),
     }
-    throw_system_error(errno(), b"fstat() failed")
 }
 
 /// `SizeType get_size() const`.
 #[export_name = "_ZNK5realm4util4File8get_sizeEv"]
-pub unsafe extern "C-unwind" fn get_size(this: *const u8) -> i64 {
-    assert_attached(this, 816);
-    let size = get_size_static_fd(fd_of(this));
-    if !encryption_of(this).is_null() {
-        return encrypted_size_to_data_size(size);
-    }
-    size
+pub extern "C-unwind" fn get_size(this: &File) -> i64 {
+    this.assert_attached(816);
+    let size = get_size_static_fd(this.fd.get()); // Throws
+    if this.is_encrypted() { encrypted_size_to_data_size(size) } else { size }
 }
 
 /// `void resize(SizeType size)`.
 #[export_name = "_ZN5realm4util4File6resizeEl"]
-pub unsafe extern "C-unwind" fn resize(this: *mut u8, mut size: i64) {
-    assert_attached(this, 828);
-    if !encryption_of(this).is_null() {
-        size = data_size_to_encrypted_size(size);
-    }
-    if ftruncate(fd_of(this), size) != 0 {
-        let err = errno();
-        errno_msg!(msg, c"ftruncate() failed: %1", err, &[]);
-        if err == L::ENOSPC || err == L::EDQUOT {
-            throw_out_of_disk_space(&msg);
-        }
-        throw_system_error(err, &msg);
+pub extern "C-unwind" fn resize(this: &File, size: i64) {
+    this.assert_attached(828);
+    let size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
+    // SAFETY: this only needs a descriptor.
+    if unsafe { ftruncate(this.fd.get(), size) } != 0 {
+        throw_write_error(c"ftruncate() failed: %1", errno());
     }
 }
 
 /// `void prealloc(SizeType size)`.
 #[export_name = "_ZN5realm4util4File8preallocEl"]
-pub unsafe extern "C-unwind" fn prealloc(this: *mut u8, size: i64) {
-    assert_attached(this, 866);
+pub extern "C-unwind" fn prealloc(this: &File, size: i64) {
+    this.assert_attached(866);
     if size <= get_size(this) {
         return;
     }
-    let mut new_size = size;
-    if !encryption_of(this).is_null() {
-        new_size = data_size_to_encrypted_size(size);
+    let new_size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
+    if prealloc_if_supported(this, 0, new_size) {
+        return;
     }
-    if !prealloc_if_supported(this, 0, new_size) {
-        // manually_consume_space()
-        const CHUNK_SIZE: i64 = 4096;
-        let fd = fd_of(this);
-        let mut write_pos = get_size_static_fd(fd);
-        let mut num_bytes = new_size.wrapping_sub(write_pos);
-        let mut zeros = StdStringObj::new();
-        let z = zeros.ptr();
-        let p = operator_new(CHUNK_SIZE as usize + 1);
-        memset(p, 0, CHUNK_SIZE as usize);
-        *p.add(CHUNK_SIZE as usize) = 0;
-        *fld::<*mut u8>(z, L::StdString_ptr) = p;
-        *fld::<usize>(z, L::StdString_heap_capacity) = CHUNK_SIZE as usize;
-        *fld::<usize>(z, L::StdString_len) = CHUNK_SIZE as usize;
-        zeros.constructed(std_string_dispose);
-        while num_bytes > 0 {
-            let t = num_bytes.min(CHUNK_SIZE) as u16;
-            write_static(fd, write_pos, p, t as usize);
-            num_bytes -= t as i64;
-            write_pos += t as i64;
+    // manually_consume_space()
+    const CHUNK_SIZE: usize = 4096;
+    let fd = this.fd.get();
+    let mut write_pos = get_size_static_fd(fd); // Throws
+    with_string(&[0; CHUNK_SIZE], |zeros| {
+        while write_pos < new_size {
+            let n = (new_size - write_pos).min(CHUNK_SIZE as i64);
+            // SAFETY: there are `CHUNK_SIZE` zeros.
+            unsafe { write_static(fd, write_pos, zeros.as_bytes().as_ptr(), n as usize) }; // Throws
+            write_pos += n;
         }
-        zeros.destroy();
-    }
+    })
 }
 
 /// `bool prealloc_if_supported(SizeType offset, SizeType size)`.
 #[export_name = "_ZN5realm4util4File21prealloc_if_supportedEll"]
-pub unsafe extern "C-unwind" fn prealloc_if_supported(this: *mut u8, offset: i64, size: i64) -> bool {
-    assert_attached(this, 965);
+pub extern "C-unwind" fn prealloc_if_supported(this: &File, offset: i64, size: i64) -> bool {
+    this.assert_attached(965);
     if size == 0 {
         return true;
     }
-    let mut status;
     loop {
-        status = posix_fallocate(fd_of(this), offset, size);
-        if status != L::EINTR {
-            break;
+        // SAFETY: this only needs a descriptor.
+        match unsafe { posix_fallocate(this.fd.get(), offset, size) } {
+            0 => return true,
+            L::EINTR => {}
+            L::EINVAL | L::EPERM | L::EOPNOTSUPP => return false,
+            err => throw_write_error(c"posix_fallocate() failed: %1", err),
         }
     }
-    if status == 0 {
-        return true;
-    }
-    if status == L::EINVAL || status == L::EPERM || status == L::EOPNOTSUPP {
-        return false;
-    }
-    errno_msg!(msg, c"posix_fallocate() failed: %1", status, &[]);
-    if status == L::ENOSPC || status == L::EDQUOT {
-        throw_out_of_disk_space(&msg);
-    }
-    throw_system_error(status, &msg)
 }
 
 /// `static bool is_prealloc_supported()`.
@@ -997,778 +1043,846 @@ pub extern "C" fn is_prealloc_supported() -> bool {
 
 /// `void seek(SizeType position)`.
 #[export_name = "_ZN5realm4util4File4seekEl"]
-pub unsafe extern "C-unwind" fn seek(this: *mut u8, position: i64) {
-    assert_attached(this, 1029);
-    seek_static(fd_of(this), position)
+pub extern "C-unwind" fn seek(this: &File, position: i64) {
+    this.assert_attached(1029);
+    seek_static(this.fd.get(), position) // Throws
 }
 
 /// `static void seek_static(FileDesc, SizeType position)`.
 #[export_name = "_ZN5realm4util4File11seek_staticEil"]
-pub unsafe extern "C-unwind" fn seek_static(fd: i32, position: i64) {
-    if lseek(fd, position, SEEK_SET) >= 0 {
-        return;
+pub extern "C-unwind" fn seek_static(fd: i32, position: i64) {
+    // SAFETY: this only needs a descriptor.
+    if unsafe { lseek(fd, position, SEEK_SET) } < 0 {
+        throw_system_error(errno(), b"lseek() failed");
     }
-    throw_system_error(errno(), b"lseek() failed")
 }
 
 /// `void sync()`.
 #[export_name = "_ZN5realm4util4File4syncEv"]
-pub unsafe extern "C-unwind" fn file_sync(this: *mut u8) {
-    assert_attached(this, 1063);
-    if fsync(fd_of(this)) == 0 {
-        return;
+pub extern "C-unwind" fn file_sync(this: &File) {
+    this.assert_attached(1063);
+    // SAFETY: this only needs a descriptor.
+    if unsafe { fsync(this.fd.get()) } != 0 {
+        throw_system_error(errno(), b"fsync() failed");
     }
-    throw_system_error(errno(), b"fsync() failed")
 }
 
 /// `void barrier()`: `sync()` off Apple platforms.
 #[export_name = "_ZN5realm4util4File7barrierEv"]
-pub unsafe extern "C-unwind" fn barrier(this: *mut u8) {
-    file_sync(this)
+pub extern "C-unwind" fn barrier(this: &File) {
+    file_sync(this) // Throws
 }
 
 /// `bool rw_lock(bool exclusive, bool non_blocking)`.
 #[export_name = "_ZN5realm4util4File7rw_lockEbb"]
-pub unsafe extern "C-unwind" fn rw_lock(this: *mut u8, exclusive: i32, non_blocking: i32) -> bool {
-    lock(this, exclusive, non_blocking)
+pub extern "C-unwind" fn rw_lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
+    lock(this, exclusive, non_blocking) // Throws
 }
 
 /// `bool lock(bool exclusive, bool non_blocking)`.
 #[export_name = "_ZN5realm4util4File4lockEbb"]
-pub unsafe extern "C-unwind" fn lock(this: *mut u8, exclusive: i32, non_blocking: i32) -> bool {
-    assert_attached(this, 1216);
-    if *fld::<u8>(this, L::File_m_have_lock) != 0 {
-        assert_failed(b"Assertion failed: !m_have_lock\0", 1217);
+pub extern "C-unwind" fn lock(this: &File, exclusive: u32, non_blocking: u32) -> bool {
+    this.assert_attached(1216);
+    if this.have_lock.get() {
+        assert_failed(c"Assertion failed: !m_have_lock", 1217);
     }
     let mut operation = if exclusive as u8 != 0 { L::LOCK_EX } else { L::LOCK_SH };
     if non_blocking as u8 != 0 {
         operation |= L::LOCK_NB;
     }
     loop {
-        if flock(fd_of(this), operation) == 0 {
-            *fld::<u8>(this, L::File_m_have_lock) = 1;
+        // SAFETY: this only needs a descriptor.
+        if unsafe { flock(this.fd.get(), operation) } == 0 {
+            this.have_lock.set(true);
             return true;
         }
-        if errno() != L::EINTR {
-            break;
+        match errno() {
+            L::EINTR => {}
+            L::EWOULDBLOCK => return false,
+            err => throw_system_error(err, b"flock() failed"),
         }
     }
-    let err = errno();
-    if err == L::EWOULDBLOCK {
-        return false;
-    }
-    throw_system_error(err, b"flock() failed")
-}
-
-unsafe fn file_unlock(this: *mut u8) {
-    if *fld::<u8>(this, L::File_m_have_lock) == 0 {
-        return;
-    }
-    unlock_fd(fd_of(this));
-    *fld::<u8>(this, L::File_m_have_lock) = 0;
 }
 
 /// `void unlock() noexcept`.
 #[export_name = "_ZN5realm4util4File6unlockEv"]
-pub unsafe extern "C" fn unlock(this: *mut u8) {
-    noexcept(|| file_unlock(this))
+pub extern "C" fn unlock(this: &File) {
+    noexcept(|| this.release_lock())
 }
 
 /// `void rw_unlock() noexcept`: `unlock()`.
 #[export_name = "_ZN5realm4util4File9rw_unlockEv"]
-pub unsafe extern "C" fn rw_unlock(this: *mut u8) {
-    noexcept(|| file_unlock(this))
+pub extern "C" fn rw_unlock(this: &File) {
+    unlock(this)
 }
 
 /// `static bool exists(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File6existsERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_exists(path: *const u8) -> bool {
-    if access(c_str(path), L::F_OK) == 0 {
+pub extern "C-unwind" fn file_exists(path: &StdString) -> bool {
+    // SAFETY: the path is a C string.
+    if unsafe { access(path.c_str().as_ptr(), L::F_OK) } == 0 {
         return true;
     }
-    let err = errno();
-    if err == L::EACCES || err == L::ENOENT || err == L::ENOTDIR {
-        return false;
+    match errno() {
+        L::EACCES | L::ENOENT | L::ENOTDIR => false,
+        err => throw_system_error(err, b"access() failed"),
     }
-    throw_system_error(err, b"access() failed")
 }
 
 /// `static bool is_dir(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File6is_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_is_dir(path: *const u8) -> bool {
-    let mut st = [0u64; L::StructStat_SIZE / 8];
-    if stat(c_str(path), st.as_mut_ptr().cast()) == 0 {
-        let mode = *fld::<u32>(st.as_ptr().cast(), L::StructStat_st_mode);
-        return mode & L::S_IFMT == L::S_IFDIR;
+pub extern "C-unwind" fn file_is_dir(path: &StdString) -> bool {
+    match stat_path(path) {
+        Ok(st) => st.mode & L::S_IFMT == L::S_IFDIR,
+        Err(L::EACCES | L::ENOENT | L::ENOTDIR) => false,
+        Err(err) => throw_system_error(err, b"stat() failed"),
     }
-    let err = errno();
-    if err == L::EACCES || err == L::ENOENT || err == L::ENOTDIR {
-        return false;
-    }
-    throw_system_error(err, b"stat() failed")
 }
 
 /// `static void remove(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File6removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_remove(path: *const u8) {
-    if file_try_remove(path) {
-        return;
+pub extern "C-unwind" fn file_remove(path: &StdString) {
+    if !file_try_remove(path) {
+        throw_path_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", L::ENOENT, path);
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to delete file at '%2': %1", L::ENOENT, &[printable_str(p)]);
-    throw_file_access_error(L::ErrorCodes_FileNotFound, &msg, p, L::ENOENT)
 }
 
 /// `static bool try_remove(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File10try_removeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn file_try_remove(path: *const u8) -> bool {
-    if unlink(c_str(path)) == 0 {
+pub extern "C-unwind" fn file_try_remove(path: &StdString) -> bool {
+    // SAFETY: the path is a C string.
+    if unsafe { unlink(path.c_str().as_ptr()) } == 0 {
         return true;
     }
     let err = errno();
     if err == L::ENOENT {
         return false;
     }
-    let p = s_bytes(path);
-    errno_msg!(msg, c"Failed to delete file at '%2': %1", err, &[printable_str(p)]);
-    let code = if [L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM].contains(&err) {
-        L::ErrorCodes_PermissionDenied
-    } else {
-        L::ErrorCodes_FileOperationFailed
-    };
-    throw_file_access_error(code, &msg, p, err)
+    let code = failure_code(err, &[L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM]);
+    throw_path_error(code, c"Failed to delete file at '%2': %1", err, path)
 }
 
 /// `static void move(const std::string& old_path, const std::string& new_path)`.
 #[export_name = "_ZN5realm4util4File4moveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_"]
-pub unsafe extern "C-unwind" fn file_move(old_path: *const u8, new_path: *const u8) {
-    if rename(c_str(old_path), c_str(new_path)) == 0 {
+pub extern "C-unwind" fn file_move(old_path: &StdString, new_path: &StdString) {
+    // SAFETY: the paths are C strings.
+    if unsafe { rename(old_path.c_str().as_ptr(), new_path.c_str().as_ptr()) } == 0 {
         return;
     }
     let err = errno();
-    let op = s_bytes(old_path);
-    errno_msg!(msg, 
-        c"Failed to rename file from '%2' to '%3': %1",
-        err,
-        &[printable_str(op), printable_str(s_bytes(new_path))],
-    );
-    let code = if [L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY].contains(&err) {
-        L::ErrorCodes_PermissionDenied
-    } else if err == L::ENOENT {
+    let old_path = old_path.as_bytes();
+    let mut msg = StdStringObj::new();
+    let args = [old_path, new_path.as_bytes()].map(Printable::bytes);
+    format_errno_into(&mut msg, c"Failed to rename file from '%2' to '%3': %1", err, &args); // Throws
+    let code = if err == L::ENOENT {
         L::ErrorCodes_FileNotFound
     } else {
-        L::ErrorCodes_FileOperationFailed
+        failure_code(err, &[L::EACCES, L::EROFS, L::ETXTBSY, L::EBUSY, L::EPERM, L::EEXIST, L::ENOTEMPTY])
     };
-    throw_file_access_error(code, &msg, op, err)
-}
-
-/// A `File` held by Rust code.
-type FileObj = crate::cxx::CxxObj<{ (L::File_m_path + L::StdString_SIZE) / 8 }>;
-
-unsafe fn file_destroy_obj(p: *mut u8) {
-    file_d1(p)
-}
-
-/// `std::unique_ptr<char[]>`: `delete[]` when dropped.
-struct ArrayGuard(*mut u8);
-impl Drop for ArrayGuard {
-    fn drop(&mut self) {
-        unsafe { operator_delete_array(self.0) }
-    }
+    throw_file_access_error(code, msg.string().as_bytes(), old_path, err)
 }
 
 /// `static bool copy(const std::string& origin, const std::string& target,
 /// bool overwrite_existing)`.
 #[export_name = "_ZN5realm4util4File4copyERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_b"]
-pub unsafe extern "C-unwind" fn file_copy(origin_path: *const u8, target_path: *const u8, overwrite_existing: i32) -> bool {
-    let mut origin = FileObj::new();
-    file_sv_c1(origin.ptr(), s_len(origin_path), s_ptr(origin_path), MODE_READ);
-    origin.constructed(file_destroy_obj);
-    let mut target = FileObj::new();
-    file_init(target.ptr());
-    target.constructed(file_destroy_obj);
-    let did_create = open_was_created(target.ptr(), s_bytes(target_path));
-    if !did_create && overwrite_existing as u8 == 0 {
-        target.destroy();
-        origin.destroy();
-        return false;
-    }
+pub extern "C-unwind" fn file_copy(origin: &StdString, target: &StdString, overwrite_existing: u32) -> bool {
     const BUFFER_SIZE: usize = 4096;
-    let mut pos: i64 = 0;
-    let buffer = operator_new_array(BUFFER_SIZE);
-    memset(buffer, 0, BUFFER_SIZE);
-    let buffer_guard = ArrayGuard(buffer);
-    loop {
-        let n = file_read(origin.ptr(), pos, buffer, BUFFER_SIZE);
-        file_write(target.ptr(), pos, buffer, n);
-        pos = pos.wrapping_add(n as i64);
-        if n < BUFFER_SIZE {
-            break;
-        }
-    }
-    drop(buffer_guard);
-    target.destroy();
-    origin.destroy();
-    true
+    File::with_open(origin.as_bytes(), L::File_mode_Read, |origin| {
+        File::with_new(|copy| {
+            let did_create = copy.open_was_created(target.as_bytes()); // Throws
+            if !did_create && overwrite_existing as u8 == 0 {
+                return false;
+            }
+            let mut buffer = Buffer::new();
+            buffer.reserve(0, BUFFER_SIZE); // Throws
+            let mut pos: i64 = 0;
+            loop {
+                let n = origin.read(pos, buffer.as_mut_slice()); // Throws
+                copy.write(pos, &buffer.as_slice()[..n]); // Throws
+                pos += n as i64;
+                if n < BUFFER_SIZE {
+                    return true;
+                }
+            }
+        })
+    })
 }
 
+/// `File::UniqueID`
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct UniqueID {
     device: u64,
     inode: u64,
 }
 
+/// `std::optional<File::UniqueID>`
+#[repr(C)]
+pub struct OptionalUniqueID {
+    id: UniqueID,
+    engaged: bool,
+}
+
+const _: () = {
+    assert!(size_of::<UniqueID>() == L::UniqueID_SIZE);
+    assert!(size_of::<OptionalUniqueID>() == L::OptionalUniqueID_SIZE);
+    assert!(offset_of!(OptionalUniqueID, engaged) == L::OptionalUniqueID_engaged);
+};
+
 /// `static bool is_same_file_static(FileDesc f1, FileDesc f2, const
 /// std::string& path1, const std::string& path2)`: the second id first.
 #[export_name = "_ZN5realm4util4File19is_same_file_staticEiiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_"]
-pub unsafe extern "C-unwind" fn is_same_file_static(f1: i32, f2: i32, path1: *const u8, path2: *const u8) -> bool {
-    let b = get_unique_id_fd(f2, path2);
-    let a = get_unique_id_fd(f1, path1);
-    a.device == b.device && a.inode == b.inode
+pub extern "C-unwind" fn is_same_file_static(f1: i32, f2: i32, path1: &StdString, path2: &StdString) -> bool {
+    let second = get_unique_id_fd(f2, path2); // Throws
+    get_unique_id_fd(f1, path1) == second // Throws
 }
 
 /// `bool is_same_file(const File& f) const`.
 #[export_name = "_ZNK5realm4util4File12is_same_fileERKS1_"]
-pub unsafe extern "C-unwind" fn is_same_file(this: *const u8, f: *const u8) -> bool {
-    assert_attached(this, 1489);
-    if fd_of(f) == -1 {
-        assert_failed(b"Assertion failed: f.is_attached()\0", 1490);
+pub extern "C-unwind" fn is_same_file(this: &File, other: &File) -> bool {
+    this.assert_attached(1489);
+    if !other.is_attached() {
+        assert_failed(c"Assertion failed: f.is_attached()", 1490);
     }
-    is_same_file_static(fd_of(this), fd_of(f), this.add(L::File_m_path), f.add(L::File_m_path))
+    is_same_file_static(this.fd.get(), other.fd.get(), &this.path, &other.path) // Throws
 }
 
 /// `static FileDesc dup_file_desc(FileDesc fd)`.
 #[export_name = "_ZN5realm4util4File13dup_file_descEi"]
-pub unsafe extern "C-unwind" fn dup_file_desc(fd: i32) -> i32 {
-    let d = dup(fd);
-    if d == -1 {
+pub extern "C-unwind" fn dup_file_desc(fd: i32) -> i32 {
+    // SAFETY: this only needs a descriptor.
+    let copy = unsafe { dup(fd) };
+    if copy == -1 {
         throw_std_system_error(errno(), b"dup() failed");
     }
-    d
+    copy
 }
 
 /// `FileDesc get_descriptor() const`.
 #[export_name = "_ZNK5realm4util4File14get_descriptorEv"]
-pub unsafe extern "C" fn get_descriptor(this: *const u8) -> i32 {
-    fd_of(this)
+pub extern "C" fn get_descriptor(this: &File) -> i32 {
+    this.fd.get()
 }
 
-/// `static std::optional<UniqueID> get_unique_id(const std::string& path)`.
+/// `static std::optional<UniqueID> get_unique_id(const std::string& path)`: nothing if there is
+/// no file, or if it is empty.
 #[export_name = "_ZN5realm4util4File13get_unique_idERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_unique_id_path(ret: *mut u8, path: *const u8) -> *mut u8 {
-    let mut st = [0u64; L::StructStat_SIZE / 8];
-    let sp: *const u8 = st.as_ptr().cast();
-    if stat(c_str(path), st.as_mut_ptr().cast()) == 0 {
-        if *fld::<i64>(sp, L::StructStat_st_size) == 0 {
-            *ret.add(L::OptionalUniqueID_engaged) = 0;
-            return ret;
-        }
-        *fld::<u64>(ret, 0) = *fld::<u64>(sp, L::StructStat_st_dev);
-        *fld::<u64>(ret, 8) = *fld::<u64>(sp, L::StructStat_st_ino);
-        *ret.add(L::OptionalUniqueID_engaged) = 1;
-        return ret;
+pub extern "C-unwind" fn get_unique_id_path(path: &StdString) -> OptionalUniqueID {
+    match stat_path(path) {
+        Ok(st) if st.size != 0 => OptionalUniqueID { id: UniqueID { device: st.dev, inode: st.ino }, engaged: true },
+        Ok(_) | Err(L::ENOENT) => OptionalUniqueID { id: UniqueID { device: 0, inode: 0 }, engaged: false },
+        Err(err) => throw_system_error_built(err, |construct| {
+            let mut msg = StdStringObj::new();
+            let args = [Printable::bytes(path.as_bytes())];
+            format_errno_into(&mut msg, c"fstat() failed: %1 for '%2'", err, &args); // Throws
+            construct(msg.string().as_bytes()); // Throws
+        }),
     }
-    let err = errno();
-    if err == L::ENOENT {
-        *ret.add(L::OptionalUniqueID_engaged) = 0;
-        return ret;
-    }
-    let p = s_bytes(path);
-    throw_system_error_built(err, |m| format_errno_into(m, c"fstat() failed: %1 for '%2'", err, &[printable_str(p)]))
 }
 
 /// `static UniqueID get_unique_id(FileDesc, const std::string& debug_path)`.
 #[export_name = "_ZN5realm4util4File13get_unique_idEiRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_unique_id_fd(file: i32, debug_path: *const u8) -> UniqueID {
-    let mut st = [0u64; L::StructStat_SIZE / 8];
-    let sp: *const u8 = st.as_ptr().cast();
-    if fstat(file, st.as_mut_ptr().cast()) == 0 {
-        if *fld::<i64>(sp, L::StructStat_st_size) == 0 {
-            let p = s_bytes(debug_path);
-            let pe = PendingException::new(L::FileAccessError_SIZE);
-            let msg = format(
-                c"Attempt to get unique id on an empty file. This could be due to an external process modifying Realm files. '%1'",
-                &[printable_str(p)],
-            );
-            file_access_error_c1(pe.ptr(), L::ErrorCodes_FileOperationFailed, msg.len(), msg.as_ptr(), p.len(), p.as_ptr(), 0);
-            drop(msg);
-            pe.throw(crate::exceptions::FileAccessError::TI.as_ptr().cast(), d_file_access_error);
+pub extern "C-unwind" fn get_unique_id_fd(file: i32, debug_path: &StdString) -> UniqueID {
+    let path = debug_path.as_bytes();
+    let args = [Printable::bytes(path)];
+    let st = match stat_fd(file) {
+        Ok(st) => st,
+        Err(err) => {
+            let mut what = StdStringObj::new();
+            // SAFETY: the guard stays in place, and gets a string.
+            unsafe { what.construct(|what| format_into(what.cast(), c"fstat() failed for '%1'", &args)) }; // Throws
+            throw_std_system_error(err, what.string().as_bytes())
         }
-        return UniqueID {
-            device: *fld::<u64>(sp, L::StructStat_st_dev),
-            inode: *fld::<u64>(sp, L::StructStat_st_ino),
-        };
+    };
+    if st.size == 0 {
+        use FileAccessError::{d1, TI, VTABLE};
+        let fmt = c"Attempt to get unique id on an empty file. \
+                    This could be due to an external process modifying Realm files. '%1'";
+        // SAFETY: this constructs the class.
+        unsafe {
+            throw_new::<FileError>(&TI, d1, |this| {
+                with_format(fmt, &args, |msg| {
+                    construct_file_error(this, &VTABLE, L::ErrorCodes_FileOperationFailed, msg, path, 0); // Throws
+                })
+            })
+        }
     }
-    let err = errno();
-    let what = format(c"fstat() failed for '%1'", &[printable_str(s_bytes(debug_path))]);
-    throw_std_system_error(err, &what)
+    UniqueID { device: st.dev, inode: st.ino }
 }
 
 /// `std::string get_path() const`: a copy.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZNK5realm4util4File8get_pathB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn get_path(ret: *mut u8, this: *const u8) -> *mut u8 {
-    std_string_from_bytes(ret, path_of(this));
+pub unsafe extern "C-unwind" fn get_path(ret: *mut StdString, this: &File) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret, this.path.as_bytes()) }; // Throws
     ret
+}
+
+/// Calls `f` with `resolve(path, base_dir)`.
+fn with_resolved<R>(path: &StdString, base_dir: &StdString, f: impl FnOnce(&mut StdString) -> R) -> R {
+    // SAFETY: this constructs the string.
+    unsafe {
+        with_built(
+            |ret| {
+                resolve(ret, path, base_dir); // Throws
+            },
+            f,
+        )
+    }
 }
 
 /// `static std::string resolve(const std::string& path, const std::string&
 /// base_dir)`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm4util4File7resolveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES9_"]
-pub unsafe extern "C-unwind" fn resolve(ret: *mut u8, path: *const u8, base_dir: *const u8) -> *mut u8 {
-    let mut path_2 = StdStringObj::new();
-    let p2 = path_2.ptr();
-    std_string_from_bytes(p2, s_bytes(path));
-    path_2.constructed(std_string_dispose);
-    let mut base_dir_2 = StdStringObj::new();
-    let b2 = base_dir_2.ptr();
-    std_string_from_bytes(b2, s_bytes(base_dir));
-    base_dir_2.constructed(std_string_dispose);
-    let is_absolute = s_len(p2) != 0 && *s_ptr(p2) == b'/';
-    if is_absolute {
-        // `return path_2;`: moved into the result.
-        crate::serializer::s_move_construct(ret, p2);
-        base_dir_2.destroy();
-        path_2.destroy();
-        return ret;
-    }
-    if s_len(p2) == 0 {
-        s_assign(p2, b".");
-    }
-    let bl = s_len(b2);
-    if bl != 0 && *s_ptr(b2).add(bl - 1) != b'/' {
-        string_push_back(b2, b'/');
-    }
-    // `base_dir_2 + path_2` (GCC 13 `__str_concat`): reserve the sum, then
-    // append both.
-    std_string_from_bytes(ret, b"");
-    let mut result = ReturnedString(ret);
-    crate::serializer::string_reserve(ret, s_len(b2) + s_len(p2));
-    s_append(ret, s_bytes(b2));
-    s_append(ret, s_bytes(p2));
-    result.0 = core::ptr::null_mut();
-    base_dir_2.destroy();
-    path_2.destroy();
+pub unsafe extern "C-unwind" fn resolve(
+    ret: *mut StdString,
+    path: &StdString,
+    base_dir: &StdString,
+) -> *mut StdString {
+    with_string(path.as_bytes(), |path| {
+        with_string(base_dir.as_bytes(), |base_dir| {
+            if path.as_bytes().starts_with(b"/") {
+                // SAFETY: same contract.
+                return unsafe { StdString::move_construct(ret, path) };
+            }
+            if path.as_bytes().is_empty() {
+                path.assign(b"."); // Throws
+            }
+            if !base_dir.as_bytes().is_empty() && !base_dir.as_bytes().ends_with(b"/") {
+                base_dir.push(b'/'); // Throws
+            }
+            // SAFETY: same contract.
+            unsafe { StdString::construct_concat(ret, base_dir.as_bytes(), path.as_bytes()) } // Throws
+        })
+    });
     ret
 }
 
 /// `static std::string parent_dir(const std::string& path)`.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
 #[export_name = "_ZN5realm4util4File10parent_dirERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn parent_dir(ret: *mut u8, path: *const u8) -> *mut u8 {
-    let s = s_bytes(path);
-    let is_sep = |c: u8| c == b'/' || c == b'\\';
-    // Reverse iteration: `it` counts the characters consumed from the end.
-    let mut it = 0usize;
-    while it < s.len() && !is_sep(s[s.len() - 1 - it]) {
-        it += 1;
-    }
-    while it < s.len() && is_sep(s[s.len() - 1 - it]) {
-        it += 1;
-    }
-    std_string_from_bytes(ret, &s[..s.len() - it]);
+pub unsafe extern "C-unwind" fn parent_dir(ret: *mut StdString, path: &StdString) -> *mut StdString {
+    let path = path.as_bytes();
+    // Without the last name, and without the separators before that.
+    let name = path.iter().rposition(is_separator).map_or(0, |sep| sep + 1);
+    let end = path[..name].iter().rposition(|c| !is_separator(c)).map_or(0, |last| last + 1);
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret, &path[..end]) }; // Throws
     ret
 }
 
-/// `bool for_each_helper(const std::string& path, const std::string& dir,
-/// ForEachHandler& handler)`.
-unsafe fn for_each_helper(path: *const u8, dir: *const u8, handler: *mut u8) -> bool {
-    let mut ds = DirScannerObj::new();
-    dir_scanner_c1(ds.ptr(), path, 0);
-    ds.constructed(dir_scanner_destroy);
-    let mut name = StdStringObj::new();
-    std_string_from_bytes(name.ptr(), b"");
-    name.constructed(std_string_dispose);
-    while dir_scanner_next(ds.ptr(), name.ptr()) {
-        let mut subpath = StdStringObj::new();
-        resolve(subpath.ptr(), name.ptr(), path);
-        subpath.constructed(std_string_dispose);
-        let go_on = if file_is_dir(subpath.ptr()) {
-            let mut subdir = StdStringObj::new();
-            resolve(subdir.ptr(), name.ptr(), dir);
-            subdir.constructed(std_string_dispose);
-            let r = for_each_helper(subpath.ptr(), subdir.ptr(), handler);
-            subdir.destroy();
-            r
-        } else {
-            let obj = *fld::<*mut u8>(handler, L::FunctionRef_m_obj);
-            let cb: unsafe extern "C-unwind" fn(*mut u8, *const u8, *const u8) -> bool =
-                core::mem::transmute(*fld::<*const u8>(handler, L::FunctionRef_m_callback));
-            cb(obj, name.ptr(), dir)
-        };
-        if !go_on {
-            subpath.destroy();
-            name.destroy();
-            ds.destroy();
-            return false;
-        }
-        subpath.destroy();
-    }
-    name.destroy();
-    ds.destroy();
-    true
+/// `File::ForEachHandler`: a `FunctionRef<bool(const std::string& file, const std::string& dir)>`.
+#[repr(C)]
+pub struct ForEachHandler {
+    obj: *mut u8,
+    call: unsafe extern "C-unwind" fn(*mut u8, *const StdString, *const StdString) -> bool,
 }
 
-/// `static bool for_each(const std::string& dir_path, ForEachHandler)`: the
-/// `FunctionRef` (object pointer, callback) arrives in two registers.
+const _: () = {
+    assert!(offset_of!(ForEachHandler, obj) == L::FunctionRef_m_obj);
+    assert!(offset_of!(ForEachHandler, call) == L::FunctionRef_m_callback);
+};
+
+/// `static bool for_each(const std::string& dir_path, ForEachHandler)`.
 #[export_name = "_ZN5realm4util4File8for_eachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS0_11FunctionRefIFbS9_S9_EEE"]
-pub unsafe extern "C-unwind" fn for_each(dir_path: *const u8, obj: *mut u8, callback: *const u8) -> bool {
-    let mut handler = [obj as usize, callback as usize];
-    const _: () = assert!(L::FunctionRef_m_obj == 0 && L::FunctionRef_m_callback == 8);
-    let mut dir = StdStringObj::new();
-    std_string_from_bytes(dir.ptr(), b"");
-    dir.constructed(std_string_dispose);
-    let r = for_each_helper(dir_path, dir.ptr(), handler.as_mut_ptr().cast());
-    dir.destroy();
-    r
-}
-
-/// Frees the fresh `EncryptedFile` storage if its constructor throws.
-struct NewGuard(*mut u8);
-impl Drop for NewGuard {
-    fn drop(&mut self) {
-        unsafe { operator_delete(self.0, L::EncryptedFile_SIZE) }
-    }
+pub extern "C-unwind" fn for_each(dir_path: &StdString, handler: ForEachHandler) -> bool {
+    with_string(b"", |dir| File::for_each(dir_path, dir, &handler)) // Throws
 }
 
 /// `void set_encryption_key(const char* key)`.
+///
+/// # Safety
+/// `key` must be null or readable for the 64 bytes of a key.
 #[export_name = "_ZN5realm4util4File18set_encryption_keyEPKc"]
-pub unsafe extern "C-unwind" fn set_encryption_key(this: *mut u8, key: *const u8) {
-    if !key.is_null() {
-        let p = operator_new(L::EncryptedFile_SIZE);
-        let g = NewGuard(p);
-        encrypted_file_c1(p, key, fd_of(this));
-        core::mem::forget(g);
-        let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::File_m_encryption), p);
-        free_encryption(old);
-    } else {
-        let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::File_m_encryption), core::ptr::null_mut());
-        free_encryption(old);
+pub unsafe extern "C-unwind" fn set_encryption_key(this: &File, key: *const u8) {
+    if key.is_null() {
+        this.set_encryption(null_mut());
+        return;
     }
+    // SAFETY: same contract. This constructs an `EncryptedFile` in a block of its size.
+    let file = unsafe {
+        CxxBox::<[u64; L::EncryptedFile_SIZE / 8]>::construct(|file| {
+            encrypted_file_c1(file.cast(), key, this.fd.get()); // Throws
+        })
+    };
+    this.set_encryption(file.into_raw().cast());
 }
 
 /// `EncryptedFile* get_encryption() const noexcept`.
 #[export_name = "_ZNK5realm4util4File14get_encryptionEv"]
-pub unsafe extern "C" fn get_encryption(this: *const u8) -> *mut u8 {
-    encryption_of(this)
+pub extern "C" fn get_encryption(this: &File) -> *mut u8 {
+    this.encryption.get()
 }
 
 /// `static std::time_t last_write_time(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File15last_write_timeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn last_write_time(path: *const u8) -> i64 {
-    let mut st = [0u64; L::StructStat_SIZE / 8];
-    if stat(c_str(path), st.as_mut_ptr().cast()) != 0 {
-        throw_system_error(errno(), b"stat() failed");
+pub extern "C-unwind" fn last_write_time(path: &StdString) -> i64 {
+    match stat_path(path) {
+        Ok(st) => st.mtime,
+        Err(err) => throw_system_error(err, b"stat() failed"),
     }
-    *fld::<i64>(st.as_ptr().cast(), L::StructStat_st_mtime)
 }
 
 /// `static SizeType get_free_space(const std::string& path)`.
 #[export_name = "_ZN5realm4util4File14get_free_spaceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn get_free_space(path: *const u8) -> i64 {
-    let mut st = [0u64; L::StructStatvfs_SIZE / 8];
-    if statvfs(c_str(path), st.as_mut_ptr().cast()) != 0 {
-        throw_system_error(errno(), b"statvfs() failed");
+pub extern "C-unwind" fn get_free_space(path: &StdString) -> i64 {
+    // SAFETY: `statvfs` writes the struct when it succeeds.
+    match unsafe { stored(|st: *mut Statvfs| statvfs(path.c_str().as_ptr(), st)) } {
+        Ok(st) => st.bavail.wrapping_mul(st.bsize) as i64,
+        Err(err) => throw_system_error(err, b"statvfs() failed"),
     }
-    let sp: *const u8 = st.as_ptr().cast();
-    (*fld::<u64>(sp, L::StructStatvfs_f_bavail)).wrapping_mul(*fld::<u64>(sp, L::StructStatvfs_f_bsize)) as i64
 }
 
-// --- File::MapBase -------------------------------------------------------------
+// --- File::MapBase -----------------------------------------------------------------
 
-unsafe fn mapbase_init(this: *mut u8) {
-    *fld::<*mut u8>(this, L::MapBase_m_addr) = core::ptr::null_mut();
-    *fld::<usize>(this, L::MapBase_m_size) = 0;
-    *fld::<usize>(this, L::MapBase_m_reservation_size) = 0;
-    *fld::<u64>(this, L::MapBase_m_offset) = 0;
-    *fld::<i32>(this, L::MapBase_m_fd) = -1;
-    *fld::<i32>(this, L::MapBase_m_access_mode) = L::File_access_ReadOnly;
-    *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping) = core::ptr::null_mut();
+/// `File::MapBase`: a part of a file in memory.
+#[repr(C)]
+pub struct MapBase {
+    /// Null if nothing is mapped.
+    addr: *mut u8,
+    size: usize,
+    /// The size of the memory at `addr`, which `size` can grow to.
+    reservation_size: usize,
+    offset: u64,
+    fd: i32,
+    access_mode: i32,
+    /// The `EncryptedFileMapping` that this owns, or null.
+    encrypted_mapping: *mut u8,
 }
 
+const _: () = {
+    assert!(size_of::<MapBase>() == L::MapBase_SIZE);
+    assert!(offset_of!(MapBase, addr) == L::MapBase_m_addr && offset_of!(MapBase, size) == L::MapBase_m_size);
+    assert!(offset_of!(MapBase, reservation_size) == L::MapBase_m_reservation_size);
+    assert!(offset_of!(MapBase, offset) == L::MapBase_m_offset && offset_of!(MapBase, fd) == L::MapBase_m_fd);
+    assert!(offset_of!(MapBase, access_mode) == L::MapBase_m_access_mode);
+    assert!(offset_of!(MapBase, encrypted_mapping) == L::MapBase_m_encrypted_mapping);
+};
+
+impl MapBase {
+    pub(crate) const fn new() -> Self {
+        MapBase {
+            addr: null_mut(),
+            size: 0,
+            reservation_size: 0,
+            offset: 0,
+            fd: -1,
+            access_mode: L::File_access_ReadOnly,
+            encrypted_mapping: null_mut(),
+        }
+    }
+
+    /// The `MapBase` at an address, for files that are not converted yet.
+    ///
+    /// # Safety
+    /// `this` must be a constructed `MapBase` that nothing else uses during `'a`.
+    pub(crate) unsafe fn from_ptr<'a>(this: *mut u8) -> &'a mut MapBase {
+        // SAFETY: same contract.
+        unsafe { &mut *this.cast() }
+    }
+
+    /// Owns `mapping` from now on, and frees the old one.
+    fn set_encrypted_mapping(&mut self, mapping: *mut u8) {
+        // SAFETY: this owns the old one, which nothing uses after this.
+        unsafe { reset_mapping(&mut self.encrypted_mapping, mapping) }
+    }
+
+    fn unmap(&mut self) {
+        if self.addr.is_null() {
+            return;
+        }
+        self.set_encrypted_mapping(null_mut());
+        // SAFETY: this owns the memory, which is not used again.
+        unsafe { munmap_export(self.addr, self.reservation_size) }; // Throws
+        self.addr = null_mut();
+        self.size = 0;
+        self.reservation_size = 0;
+    }
+
+    /// `= std::move(other)`: `other` keeps only its access mode.
+    fn move_assign(&mut self, other: &mut MapBase) {
+        self.unmap();
+        let empty = MapBase { access_mode: other.access_mode, ..MapBase::new() };
+        // The old encrypted mapping, if there is still one, is freed with this.
+        drop(core::mem::replace(self, core::mem::replace(other, empty)));
+    }
+
+    /// `map(file, access, size, offset)`
+    pub(crate) fn map(&mut self, file: &File, access: i32, size: usize, offset: i64) {
+        let attrs = FileAttributes { fd: file.fd.get(), access, encryption: file.encryption.get() };
+        // SAFETY: the file owns its encryption, and this its mapping.
+        self.addr = unsafe { mmap_export(&attrs, size, offset as u64, &mut self.encrypted_mapping) }; // Throws
+        self.size = size;
+        self.reservation_size = size;
+        self.fd = attrs.fd;
+        self.offset = offset as u64;
+        self.access_mode = access;
+    }
+
+    /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
+    pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
+        // SAFETY: a new private mapping affects no other memory.
+        let addr = unsafe { mmap(null_mut(), size, PROT_NONE, L::MAP_PRIVATE | L::MAP_ANON, -1, 0) };
+        if addr == MAP_FAILED {
+            return false;
+        }
+        self.addr = addr;
+        self.access_mode = access;
+        self.reservation_size = size;
+        self.fd = file.fd.get();
+        self.offset = offset as u64;
+        if file.is_encrypted() {
+            let attrs = FileAttributes { fd: self.fd, access, encryption: file.encryption.get() };
+            let mut mapping = null_mut();
+            // SAFETY: the file owns its encryption.
+            unsafe { reserve_mapping(&mut mapping, addr, &attrs, self.offset) }; // Throws
+            self.set_encrypted_mapping(mapping);
+        }
+        true
+    }
+
+    /// Lets an encrypted mapping tell `observer` about writes.
+    ///
+    /// # Safety
+    /// `observer` must be null, or a `WriteObserver` that outlives the mapping.
+    unsafe fn set_observer(&mut self, observer: *mut u8) {
+        if !observer.is_null() && !self.encrypted_mapping.is_null() {
+            // SAFETY: this owns the mapping. The rest is the contract.
+            unsafe { self.encrypted_mapping.add(L::EncryptedFileMapping_m_observer).cast::<*mut u8>().write(observer) }
+        }
+    }
+
+    /// `try_extend_to(size)`: maps more of the memory that is reserved.
+    pub(crate) fn try_extend_to(&mut self, size: usize) -> bool {
+        if size > self.reservation_size {
+            return false;
+        }
+        let start = self.addr.wrapping_add(self.size);
+        let extension = size.wrapping_sub(self.size);
+        if !self.encrypted_mapping.is_null() {
+            let flags = L::MAP_ANON | L::MAP_PRIVATE | L::MAP_FIXED;
+            // SAFETY: the pages are reserved for this, and nothing uses them yet. This owns the
+            // encrypted mapping.
+            unsafe {
+                let addr = mmap(start, extension, L::PROT_READ | L::PROT_WRITE, flags, -1, 0);
+                if addr == MAP_FAILED {
+                    return false;
+                }
+                self.size = size;
+                mapping_extend_to(self.encrypted_mapping, self.offset as i64, size); // Throws
+            }
+            return true;
+        }
+        let offset = self.offset.wrapping_add(self.size as u64);
+        let mut mapped = false;
+        let caught = try_catch_all(|| {
+            // SAFETY: the pages are reserved for this, and nothing uses them yet.
+            let addr = unsafe { mmap_fixed(self.fd, start, extension, self.access_mode, offset) }; // Throws
+            mapped = addr == start;
+        });
+        if caught || !mapped {
+            return false;
+        }
+        self.size = size;
+        true
+    }
+
+    /// `sync()`
+    pub(crate) fn sync(&self) {
+        // SAFETY: this owns the encrypted mapping, or else the shared mapping at `addr`.
+        unsafe {
+            if self.encrypted_mapping.is_null() {
+                msync_export(self.fd, self.addr, self.size); // Throws
+            } else {
+                mapping_sync(self.encrypted_mapping); // Throws
+            }
+        }
+    }
+
+    /// Decrypts the pages, so that they can be read, and also written if the map allows that.
+    fn read_barrier(&self) {
+        if !self.encrypted_mapping.is_null() {
+            let writable = self.access_mode == L::File_access_ReadWrite;
+            let mapping = self.encrypted_mapping;
+            // SAFETY: this owns the encrypted mapping, which has these bytes.
+            unsafe { do_encryption_read_barrier(self.addr, self.size, mapping, writable.into()) } // Throws
+        }
+    }
+
+    /// Marks the pages as changed.
+    fn write_barrier(&self) {
+        if !self.encrypted_mapping.is_null() {
+            // SAFETY: this owns the encrypted mapping, which has these bytes.
+            unsafe { do_encryption_write_barrier(self.addr, self.size, self.encrypted_mapping) } // Throws
+        }
+    }
+}
+
+/// `~MapBase() noexcept`
+impl Drop for MapBase {
+    fn drop(&mut self) {
+        noexcept(|| {
+            self.unmap();
+            self.set_encrypted_mapping(null_mut());
+        })
+    }
+}
+
+/// `MapBase()`.
+///
+/// # Safety
+/// `this` must be writable.
 #[export_name = "_ZN5realm4util4File7MapBaseC1Ev"]
-pub unsafe extern "C" fn mapbase_c1(this: *mut u8) {
-    mapbase_init(this)
+pub unsafe extern "C" fn mapbase_c1(this: *mut MapBase) {
+    // SAFETY: same contract.
+    unsafe { this.write(MapBase::new()) }
 }
 
+/// # Safety
+/// As for [`mapbase_c1`].
 #[export_name = "_ZN5realm4util4File7MapBaseC2Ev"]
-pub unsafe extern "C" fn mapbase_c2(this: *mut u8) {
-    mapbase_init(this)
-}
-
-unsafe fn mapbase_unmap(this: *mut u8) {
-    let addr = *fld::<*mut u8>(this, L::MapBase_m_addr);
-    if addr.is_null() {
-        return;
-    }
-    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
-    munmap_export(addr, *fld::<usize>(this, L::MapBase_m_reservation_size));
-    *fld::<*mut u8>(this, L::MapBase_m_addr) = core::ptr::null_mut();
-    *fld::<usize>(this, L::MapBase_m_size) = 0;
-    *fld::<usize>(this, L::MapBase_m_reservation_size) = 0;
-}
-
-unsafe fn mapbase_destroy(this: *mut u8) {
-    mapbase_unmap(this);
-    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
+pub unsafe extern "C" fn mapbase_c2(this: *mut MapBase) {
+    // SAFETY: same contract.
+    unsafe { this.write(MapBase::new()) }
 }
 
 /// `~MapBase() noexcept`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util4File7MapBaseD1Ev"]
-pub unsafe extern "C" fn mapbase_d1(this: *mut u8) {
-    noexcept(|| mapbase_destroy(this))
+pub unsafe extern "C" fn mapbase_d1(this: *mut MapBase) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
+/// # Safety
+/// As for [`mapbase_d1`].
 #[export_name = "_ZN5realm4util4File7MapBaseD2Ev"]
-pub unsafe extern "C" fn mapbase_d2(this: *mut u8) {
-    noexcept(|| mapbase_destroy(this))
-}
-
-unsafe fn mapbase_move_assign(this: *mut u8, other: *mut u8) {
-    if !(*fld::<*mut u8>(this, L::MapBase_m_addr)).is_null() {
-        mapbase_unmap(this);
-    }
-    *fld::<*mut u8>(this, L::MapBase_m_addr) =
-        core::mem::replace(&mut *fld::<*mut u8>(other, L::MapBase_m_addr), core::ptr::null_mut());
-    *fld::<usize>(this, L::MapBase_m_size) = core::mem::replace(&mut *fld::<usize>(other, L::MapBase_m_size), 0);
-    *fld::<i32>(this, L::MapBase_m_access_mode) = *fld::<i32>(other, L::MapBase_m_access_mode);
-    *fld::<usize>(this, L::MapBase_m_reservation_size) =
-        core::mem::replace(&mut *fld::<usize>(other, L::MapBase_m_reservation_size), 0);
-    *fld::<u64>(this, L::MapBase_m_offset) = core::mem::replace(&mut *fld::<u64>(other, L::MapBase_m_offset), 0);
-    *fld::<i32>(this, L::MapBase_m_fd) = core::mem::replace(&mut *fld::<i32>(other, L::MapBase_m_fd), -1);
-    let m = core::mem::replace(&mut *fld::<*mut u8>(other, L::MapBase_m_encrypted_mapping), core::ptr::null_mut());
-    reset_mapping(&mut *fld(this, L::MapBase_m_encrypted_mapping), m);
+pub unsafe extern "C" fn mapbase_d2(this: *mut MapBase) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
 /// `MapBase(MapBase&&) noexcept`: default members, then `*this = std::move(other)`.
+///
+/// # Safety
+/// `this` must be writable.
 #[export_name = "_ZN5realm4util4File7MapBaseC1EOS2_"]
-pub unsafe extern "C" fn mapbase_move_c1(this: *mut u8, other: *mut u8) {
-    mapbase_init(this);
-    noexcept(|| mapbase_move_assign(this, other))
+pub unsafe extern "C" fn mapbase_move_c1(this: *mut MapBase, other: &mut MapBase) {
+    let mut new = MapBase::new();
+    new.move_assign(other);
+    // SAFETY: same contract.
+    unsafe { this.write(new) }
 }
 
+/// # Safety
+/// As for [`mapbase_move_c1`].
 #[export_name = "_ZN5realm4util4File7MapBaseC2EOS2_"]
-pub unsafe extern "C" fn mapbase_move_c2(this: *mut u8, other: *mut u8) {
-    mapbase_move_c1(this, other)
+pub unsafe extern "C" fn mapbase_move_c2(this: *mut MapBase, other: &mut MapBase) {
+    // SAFETY: same contract.
+    unsafe { mapbase_move_c1(this, other) }
 }
 
 /// `MapBase& operator=(MapBase&&) noexcept`.
 #[export_name = "_ZN5realm4util4File7MapBaseaSEOS2_"]
-pub unsafe extern "C" fn mapbase_move_assign_export(this: *mut u8, other: *mut u8) -> *mut u8 {
-    noexcept(|| mapbase_move_assign(this, other));
+pub extern "C" fn mapbase_move_assign_export<'a>(this: &'a mut MapBase, other: &mut MapBase) -> &'a mut MapBase {
+    noexcept(|| this.move_assign(other));
     this
 }
 
 /// `void map(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
+///
+/// # Safety
+/// `observer` must be null, or a `WriteObserver` that outlives the mapping.
 #[export_name = "_ZN5realm4util4File7MapBase3mapERKS1_NS1_10AccessModeEmlPNS0_13WriteObserverE"]
-pub unsafe extern "C-unwind" fn mapbase_map(this: *mut u8, f: *const u8, a: i32, size: usize, offset: i64, observer: *mut u8) {
-    let attrs = FileAttributes { fd: fd_of(f), access: a, encryption: encryption_of(f) };
-    let mapping_slot = fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-    let addr = mmap_export(&attrs, size, offset as u64, &mut *mapping_slot);
-    *fld::<*mut u8>(this, L::MapBase_m_addr) = addr;
-    if !observer.is_null() && !(*mapping_slot).is_null() {
-        *fld::<*mut u8>(*mapping_slot, L::EncryptedFileMapping_m_observer) = observer;
-    }
-    *fld::<usize>(this, L::MapBase_m_size) = size;
-    *fld::<usize>(this, L::MapBase_m_reservation_size) = size;
-    *fld::<i32>(this, L::MapBase_m_fd) = fd_of(f);
-    *fld::<i64>(this, L::MapBase_m_offset) = offset;
-    *fld::<i32>(this, L::MapBase_m_access_mode) = a;
+pub unsafe extern "C-unwind" fn mapbase_map(
+    this: &mut MapBase,
+    file: &File,
+    access: i32,
+    size: usize,
+    offset: i64,
+    observer: *mut u8,
+) {
+    this.map(file, access, size, offset); // Throws
+    // SAFETY: same contract.
+    unsafe { this.set_observer(observer) }
 }
 
 /// `void unmap() noexcept`.
 #[export_name = "_ZN5realm4util4File7MapBase5unmapEv"]
-pub unsafe extern "C" fn mapbase_unmap_export(this: *mut u8) {
-    noexcept(|| mapbase_unmap(this))
+pub extern "C" fn mapbase_unmap_export(this: &mut MapBase) {
+    noexcept(|| this.unmap())
 }
 
 /// `bool try_reserve(const File&, AccessMode, size_t size, SizeType offset, WriteObserver*)`.
+///
+/// # Safety
+/// `observer` must be null, or a `WriteObserver` that outlives the mapping.
 #[export_name = "_ZN5realm4util4File7MapBase11try_reserveERKS1_NS1_10AccessModeEmlPNS0_13WriteObserverE"]
 pub unsafe extern "C-unwind" fn mapbase_try_reserve(
-    this: *mut u8,
-    file: *const u8,
-    a: i32,
+    this: &mut MapBase,
+    file: &File,
+    access: i32,
     size: usize,
     offset: i64,
     observer: *mut u8,
 ) -> bool {
-    let addr = mmap(core::ptr::null_mut(), size, PROT_NONE, L::MAP_PRIVATE | L::MAP_ANON, -1, 0);
-    if addr == MAP_FAILED {
-        return false;
+    let reserved = this.try_reserve(file, access, size, offset); // Throws
+    if reserved {
+        // SAFETY: same contract.
+        unsafe { this.set_observer(observer) }
     }
-    *fld::<*mut u8>(this, L::MapBase_m_addr) = addr;
-    *fld::<i32>(this, L::MapBase_m_access_mode) = a;
-    *fld::<usize>(this, L::MapBase_m_reservation_size) = size;
-    *fld::<i32>(this, L::MapBase_m_fd) = fd_of(file);
-    *fld::<i64>(this, L::MapBase_m_offset) = offset;
-    let enc = encryption_of(file);
-    if !enc.is_null() {
-        let attrs = FileAttributes { fd: *fld::<i32>(this, L::MapBase_m_fd), access: a, encryption: enc };
-        let mut fresh: *mut u8 = core::ptr::null_mut();
-        reserve_mapping(&mut fresh, addr, &attrs, offset as u64);
-        let slot = fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-        reset_mapping(&mut *slot, fresh);
-        if !observer.is_null() {
-            *fld::<*mut u8>(*slot, L::EncryptedFileMapping_m_observer) = observer;
-        }
-    }
-    true
-}
-
-unsafe fn mapbase_try_extend_to(this: *mut u8, size: usize) -> bool {
-    if size > *fld::<usize>(this, L::MapBase_m_reservation_size) {
-        return false;
-    }
-    let m_size = *fld::<usize>(this, L::MapBase_m_size);
-    let m_offset = *fld::<u64>(this, L::MapBase_m_offset);
-    let start = (*fld::<*mut u8>(this, L::MapBase_m_addr)).wrapping_add(m_size);
-    let extension_size = size.wrapping_sub(m_size);
-    let start_offset = (m_offset as usize).wrapping_add(m_size);
-    let mapping = *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-    if !mapping.is_null() {
-        let got = mmap(
-            start,
-            extension_size,
-            L::PROT_READ | L::PROT_WRITE,
-            L::MAP_ANON | L::MAP_PRIVATE | L::MAP_FIXED,
-            -1,
-            0,
-        );
-        if got == MAP_FAILED {
-            return false;
-        }
-        *fld::<usize>(this, L::MapBase_m_size) = size;
-        encrypted_file_mapping_extend_to(mapping, m_offset as i64, size);
-        return true;
-    }
-    let mut ok = false;
-    let fd = *fld::<i32>(this, L::MapBase_m_fd);
-    let access = *fld::<i32>(this, L::MapBase_m_access_mode);
-    let caught = try_catch_all(|| {
-        let got = mmap_fixed(fd, start, extension_size, access, start_offset as u64);
-        if got == start {
-            *fld::<usize>(this, L::MapBase_m_size) = size;
-            ok = true;
-        }
-    });
-    if caught {
-        return false;
-    }
-    ok
+    reserved
 }
 
 /// `bool try_extend_to(size_t size) noexcept`.
 #[export_name = "_ZN5realm4util4File7MapBase13try_extend_toEm"]
-pub unsafe extern "C" fn mapbase_try_extend_to_export(this: *mut u8, size: usize) -> bool {
-    noexcept(|| mapbase_try_extend_to(this, size))
+pub extern "C" fn mapbase_try_extend_to_export(this: &mut MapBase, size: usize) -> bool {
+    noexcept(|| this.try_extend_to(size))
 }
 
 /// `void sync()`.
 #[export_name = "_ZN5realm4util4File7MapBase4syncEv"]
-pub unsafe extern "C-unwind" fn mapbase_sync(this: *mut u8) {
-    let mapping = *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-    if !mapping.is_null() {
-        encrypted_file_mapping_sync(mapping);
-        return;
-    }
-    msync_export(
-        *fld::<i32>(this, L::MapBase_m_fd),
-        *fld::<*mut u8>(this, L::MapBase_m_addr),
-        *fld::<usize>(this, L::MapBase_m_size),
-    )
+pub extern "C-unwind" fn mapbase_sync(this: &MapBase) {
+    this.sync() // Throws
 }
 
 /// `void flush(bool skip_validate)`.
 #[export_name = "_ZN5realm4util4File7MapBase5flushEb"]
-pub unsafe extern "C-unwind" fn mapbase_flush(this: *mut u8, skip_validate: i32) {
-    let mapping = *fld::<*mut u8>(this, L::MapBase_m_encrypted_mapping);
-    if !mapping.is_null() {
-        encrypted_file_mapping_flush(mapping, i32::from(skip_validate as u8 != 0));
+pub extern "C-unwind" fn mapbase_flush(this: &MapBase, skip_validate: u32) {
+    if !this.encrypted_mapping.is_null() {
+        // SAFETY: this owns the encrypted mapping.
+        unsafe { mapping_flush(this.encrypted_mapping, i32::from(skip_validate as u8 != 0)) } // Throws
     }
 }
 
-// --- DirScanner ----------------------------------------------------------------
+// --- DirScanner --------------------------------------------------------------------
 
-type DirScannerObj = crate::cxx::CxxObj<{ L::DirScanner_SIZE / 8 }>;
+/// `util::DirScanner`: the names in a directory. It has no `DIR` if there is no directory.
+#[repr(C)]
+pub struct DirScanner {
+    dirp: *mut u8,
+}
 
-unsafe fn dir_scanner_destroy(p: *mut u8) {
-    dir_scanner_d1(p)
+const _: () = {
+    assert!(size_of::<DirScanner>() == L::DirScanner_SIZE);
+    assert!(offset_of!(DirScanner, dirp) == L::DirScanner_m_dirp);
+};
+
+impl DirScanner {
+    fn open(path: &StdString, allow_missing: bool) -> Self {
+        // SAFETY: the path is a C string.
+        let dirp = unsafe { opendir(path.c_str().as_ptr()) };
+        if dirp.is_null() {
+            let err = errno();
+            if !(allow_missing && err == L::ENOENT) {
+                let code = match err {
+                    L::ENOENT => L::ErrorCodes_FileNotFound,
+                    _ => failure_code(err, &[L::EACCES]),
+                };
+                throw_path_error(code, c"opendir() failed: %1", err, path);
+            }
+        }
+        DirScanner { dirp }
+    }
+
+    /// Puts the next name in `name`, without `.` and `..`. Returns false after the last one.
+    fn next(&self, name: &mut StdString) -> bool {
+        if self.dirp.is_null() {
+            return false;
+        }
+        loop {
+            let entry = loop {
+                // SAFETY: `errno` is a variable of this thread, and the directory is open.
+                let entry = unsafe {
+                    *__errno_location() = 0;
+                    readdir64(self.dirp)
+                };
+                if !entry.is_null() || errno() != L::EAGAIN {
+                    break entry;
+                }
+            };
+            if entry.is_null() {
+                let err = errno();
+                if err != 0 {
+                    throw_system_error(err, b"readdir() failed");
+                }
+                return false;
+            }
+            // SAFETY: the entry has a C string, which stays there until the next call.
+            let entry = unsafe { CStr::from_ptr(entry.add(L::Dirent64_d_name).cast()) };
+            let found = with_string(entry.to_bytes(), |entry| {
+                let found = !matches!(entry.as_bytes(), b"." | b"..");
+                if found {
+                    name.copy_assign(entry); // Throws
+                }
+                found
+            });
+            if found {
+                return true;
+            }
+        }
+    }
+}
+
+/// `~DirScanner() noexcept`
+impl Drop for DirScanner {
+    fn drop(&mut self) {
+        // SAFETY: this owns the directory, which is not used again.
+        if !self.dirp.is_null() && unsafe { closedir(self.dirp) } != 0 {
+            assert_failed(c"Assertion failed: r == 0", 1918);
+        }
+    }
 }
 
 /// `DirScanner(const std::string& path, bool allow_missing)`.
+///
+/// # Safety
+/// `this` must be writable.
 #[export_name = "_ZN5realm4util10DirScannerC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb"]
-pub unsafe extern "C-unwind" fn dir_scanner_c1(this: *mut u8, path: *const u8, allow_missing: i32) {
-    let dirp = opendir(c_str(path));
-    *fld::<*mut u8>(this, L::DirScanner_m_dirp) = dirp;
-    if dirp.is_null() {
-        let err = errno();
-        if allow_missing as u8 != 0 && err == L::ENOENT {
-            return;
-        }
-        errno_msg!(msg, c"opendir() failed: %1", err, &[]);
-        let code = if err == L::EACCES {
-            L::ErrorCodes_PermissionDenied
-        } else if err == L::ENOENT {
-            L::ErrorCodes_FileNotFound
-        } else {
-            L::ErrorCodes_FileOperationFailed
-        };
-        throw_file_access_error(code, &msg, s_bytes(path), err);
-    }
+pub unsafe extern "C-unwind" fn dir_scanner_c1(this: *mut DirScanner, path: &StdString, allow_missing: u32) {
+    // SAFETY: same contract.
+    unsafe { this.write(DirScanner::open(path, allow_missing as u8 != 0)) } // Throws
 }
 
+/// # Safety
+/// As for [`dir_scanner_c1`].
 #[export_name = "_ZN5realm4util10DirScannerC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb"]
-pub unsafe extern "C-unwind" fn dir_scanner_c2(this: *mut u8, path: *const u8, allow_missing: i32) {
-    dir_scanner_c1(this, path, allow_missing)
+pub unsafe extern "C-unwind" fn dir_scanner_c2(this: *mut DirScanner, path: &StdString, allow_missing: u32) {
+    // SAFETY: same contract.
+    unsafe { dir_scanner_c1(this, path, allow_missing) } // Throws
 }
 
 /// `~DirScanner() noexcept`.
+///
+/// # Safety
+/// `this` must be constructed, and is not used again.
 #[export_name = "_ZN5realm4util10DirScannerD1Ev"]
-pub unsafe extern "C" fn dir_scanner_d1(this: *mut u8) {
-    let dirp = *fld::<*mut u8>(this, L::DirScanner_m_dirp);
-    if !dirp.is_null() && closedir(dirp) != 0 {
-        assert_failed(b"Assertion failed: r == 0\0", 1918);
-    }
+pub unsafe extern "C" fn dir_scanner_d1(this: *mut DirScanner) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
+/// # Safety
+/// As for [`dir_scanner_d1`].
 #[export_name = "_ZN5realm4util10DirScannerD2Ev"]
-pub unsafe extern "C" fn dir_scanner_d2(this: *mut u8) {
-    dir_scanner_d1(this)
+pub unsafe extern "C" fn dir_scanner_d2(this: *mut DirScanner) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
 }
 
 /// `bool next(std::string& name)`: skips `.` and `..`; `name = name_2` is a
 /// copy assignment from the entry's `std::string`.
 #[export_name = "_ZN5realm4util10DirScanner4nextERNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-pub unsafe extern "C-unwind" fn dir_scanner_next(this: *mut u8, name: *mut u8) -> bool {
-    let dirp = *fld::<*mut u8>(this, L::DirScanner_m_dirp);
-    if dirp.is_null() {
-        return false;
-    }
-    loop {
-        let mut dirent;
-        loop {
-            *__errno_location() = 0;
-            dirent = readdir64(dirp);
-            if !(dirent.is_null() && errno() == L::EAGAIN) {
-                break;
-            }
-        }
-        if dirent.is_null() {
-            if errno() != 0 {
-                throw_system_error(errno(), b"readdir() failed");
-            }
-            return false;
-        }
-        let name_1 = dirent.add(L::Dirent64_d_name);
-        let mut name_2 = StdStringObj::new();
-        let n2 = name_2.ptr();
-        std_string_from_bytes(n2, core::slice::from_raw_parts(name_1, strlen(name_1)));
-        name_2.constructed(std_string_dispose);
-        let b = s_bytes(n2);
-        if b != b"." && b != b".." {
-            s_copy_assign(name, b);
-            name_2.destroy();
-            return true;
-        }
-        name_2.destroy();
-    }
+pub extern "C-unwind" fn dir_scanner_next(this: &DirScanner, name: &mut StdString) -> bool {
+    this.next(name) // Throws
 }

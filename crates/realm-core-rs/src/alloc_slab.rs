@@ -26,6 +26,7 @@
 //! `std::runtime_error`). Allocations are not zero-filled
 //! (`REALM_ENABLE_ALLOC_SET_ZERO` is 0).
 
+use crate::file::{File, MapBase};
 use crate::types::Printable;
 use crate::abi::array::{stack_array, MemRef};
 use crate::abi::layout as L;
@@ -253,7 +254,7 @@ fn p_uint(v: u64) -> Printable {
 #[cold]
 unsafe fn assert_release_ex_failed(this: *const u8, msg: &[u8], line: i64, names: &[u8], values: &[u64]) -> ! {
     let mut path = StdStringObj::new();
-    file_get_path(path.ptr(), m_file(this));
+    file_get_path(path.ptr().cast(), File::from_ptr(m_file(this)));
     path.constructed(std_string_dispose);
     let mut list = [Printable::EMPTY; 6];
     for (i, v) in values.iter().enumerate() {
@@ -1294,14 +1295,14 @@ unsafe fn me_xover(e: *const u8) -> *mut u8 {
 }
 /// `MapEntry()`: two empty mappings.
 unsafe fn mapentry_construct(e: *mut u8) {
-    mapbase_c1(me_primary(e));
+    mapbase_c1(me_primary(e).cast());
     *fld::<usize>(e, L::SlabAlloc_MapEntry_lowest_possible_xover_offset) = 0;
-    mapbase_c1(me_xover(e));
+    mapbase_c1(me_xover(e).cast());
 }
 /// `~MapEntry()`: `xover_mapping`, then `primary_mapping`.
 unsafe fn mapentry_destroy(e: *mut u8) {
-    mapbase_d1(me_xover(e));
-    mapbase_d1(me_primary(e));
+    mapbase_d1(me_xover(e).cast());
+    mapbase_d1(me_primary(e).cast());
 }
 
 // File::Map<char> members (private base MapBase).
@@ -1336,7 +1337,7 @@ struct LocalMap([u64; MAPPING / 8]);
 impl LocalMap {
     unsafe fn new() -> Self {
         let mut m = LocalMap([0; MAPPING / 8]);
-        mapbase_c1(m.ptr());
+        mapbase_c1(m.ptr().cast());
         m
     }
     fn ptr(&mut self) -> *mut u8 {
@@ -1511,7 +1512,7 @@ unsafe fn construct(this: *mut u8) {
     *fld::<u64>(this, L::SlabAlloc_m_mapping_version) = 1;
     *m_youngest_live_version(this) = 1;
     ptr::write_bytes(m_mapping_mutex(this), 0, L::StdMutex_SIZE);
-    crate::file::file_c1(m_file(this));
+    crate::file::file_c1(m_file(this).cast());
     v_init(m_old_mappings(this));
     v_init(m_old_translations(this));
     *m_data(this) = ptr::null_mut();
@@ -1562,10 +1563,10 @@ unsafe fn destroy(this: *mut u8) {
     v_deallocate(v);
     let v = m_old_mappings(this);
     for i in 0..v_len(v, OLDMAP) {
-        mapbase_d1(v_at(v, OLDMAP, i).add(L::SlabAlloc_OldMapping_mapping));
+        mapbase_d1(v_at(v, OLDMAP, i).add(L::SlabAlloc_OldMapping_mapping).cast());
     }
     v_deallocate(v);
-    crate::file::file_d1(m_file(this));
+    crate::file::file_d1(m_file(this).cast());
     let v = m_mappings(this);
     for i in 0..v_len(v, MAPENTRY) {
         mapentry_destroy(v_at(v, MAPENTRY, i));
@@ -1647,7 +1648,7 @@ unsafe fn detach(this: *mut u8, keep_file_open: bool) {
             v_set_finish(v, start);
             *m_youngest_live_version(this) = 0;
             if !keep_file_open {
-                file_close(m_file(this));
+                file_close(File::from_ptr(m_file(this)));
             }
         }
         ATTACH_HEAP => *m_data(this) = ptr::null_mut(),
@@ -2205,7 +2206,8 @@ pub unsafe extern "C" fn get_top_ref(buffer: *const u8, len: usize) -> usize {
 /// `std::string get_file_path_for_assertions() const`
 #[export_name = "_ZNK5realm9SlabAlloc28get_file_path_for_assertionsB5cxx11Ev"]
 pub unsafe extern "C-unwind" fn get_file_path_for_assertions(ret: *mut u8, this: *const u8) -> *mut u8 {
-    file_get_path(ret, m_file(this))
+    file_get_path(ret.cast(), File::from_ptr(m_file(this)));
+    ret
 }
 
 /// `static void throw_header_exception(std::string msg, const Header&, const
@@ -2337,7 +2339,7 @@ pub unsafe extern "C-unwind" fn read_and_validate_header(
         realm_rs_slab_catch_validate,
         || {
             let mut map_header = LocalMap::new();
-            mapbase_map(map_header.ptr(), file, L::File_access_ReadOnly, HEADER, 0, write_observer);
+            mapbase_map(MapBase::from_ptr(map_header.ptr()), File::from_ptr(file), L::File_access_ReadOnly, HEADER, 0, write_observer);
             map_read_barrier(map_header.ptr(), 0, HEADER);
             let h = map_addr(map_header.ptr());
             let mut map_footer = LocalMap::new();
@@ -2349,19 +2351,19 @@ pub unsafe extern "C-unwind" fn read_and_validate_header(
                 {
                     let mut tmp = LocalMap::new();
                     mapbase_map(
-                        tmp.ptr(),
-                        file,
+                        MapBase::from_ptr(tmp.ptr()),
+                        File::from_ptr(file),
                         L::File_access_ReadOnly,
                         FOOTER + footer_offset,
                         footer_page_base as i64,
                         write_observer,
                     );
-                    mapbase_move_assign(map_footer.ptr(), tmp.ptr());
+                    mapbase_move_assign(MapBase::from_ptr(map_footer.ptr()), MapBase::from_ptr(tmp.ptr()));
                 }
                 map_read_barrier(map_footer.ptr(), footer_offset, FOOTER);
                 footer = map_addr(map_footer.ptr()).add(footer_offset);
             }
-            let encrypted = !file_get_encryption(file).is_null();
+            let encrypted = !file_get_encryption(File::from_ptr(file)).is_null();
             *result_ptr = validate_header(h, footer, size, path, encrypted);
             // The session-initiator checks of a streaming header are
             // REALM_ASSERT_EX (compiled out).
@@ -2400,7 +2402,7 @@ struct CloseGuard(*mut u8);
 impl Drop for CloseGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { file_close(self.0) }
+            unsafe { file_close(File::from_ptr(self.0)) }
         }
     }
 }
@@ -2412,7 +2414,7 @@ pub unsafe extern "C-unwind" fn align_filesize_for_mmap(this: *mut u8, top_ref: 
         return false;
     }
     let mut expected_size = usize::MAX;
-    let mut size = file_get_size(m_file(this)) as usize;
+    let mut size = file_get_size(File::from_ptr(m_file(this))) as usize;
     if top_ref != 0 {
         let mut top = stack_array(this);
         let a = top.ptr();
@@ -2430,16 +2432,16 @@ pub unsafe extern "C-unwind" fn align_filesize_for_mmap(this: *mut u8, top_ref: 
         && !cfg_flag(cfg, L::SlabAlloc_Config_read_only)
     {
         slab_alloc_detach(this, 1);
-        file_resize(m_file(this), expected_size as i64);
-        file_close(m_file(this));
+        file_resize(File::from_ptr(m_file(this)), expected_size as i64);
+        file_close(File::from_ptr(m_file(this)));
         return true;
     }
     if size != round_up_to_page_size(size) {
         if cfg_flag(cfg, L::SlabAlloc_Config_session_initiator) || !cfg_flag(cfg, L::SlabAlloc_Config_is_shared) {
             size = round_up_to_page_size(size);
             slab_alloc_detach(this, 1);
-            file_prealloc(m_file(this), size as i64);
-            file_close(m_file(this));
+            file_prealloc(File::from_ptr(m_file(this)), size as i64);
+            file_close(File::from_ptr(m_file(this)));
             return true;
         }
         throw_retry();
@@ -2469,7 +2471,7 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
         realm_rs_slab_catch_file_access,
         || {
             let c = crate::serializer::s_ptr(path);
-            file_open_internal(file, strlen(c), c, access, create, 0, ptr::null_mut());
+            file_open_internal(File::from_ptr(file), strlen(c), c, access, create, 0, ptr::null_mut());
         },
         |_, ex| {
             let errno = *fld::<i32>(ex, L::FileAccessError_m_errno);
@@ -2505,10 +2507,10 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
         },
     );
     let mut fcg = CloseGuard(file);
-    let mut physical_file_size = file_get_size(file);
-    file_set_encryption_key(file, cfg_key(cfg));
+    let mut physical_file_size = file_get_size(File::from_ptr(file));
+    file_set_encryption_key(File::from_ptr(file), cfg_key(cfg));
 
-    let raw_size = file_get_size(file);
+    let raw_size = file_get_size(File::from_ptr(file));
     if raw_size < 0 {
         throw_invalid_database(b"Realm file too large", path);
     }
@@ -2527,7 +2529,7 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
         }
     }
     if cfg_flag(cfg, L::SlabAlloc_Config_clear_file) {
-        file_resize(file, 0);
+        file_resize(File::from_ptr(file), 0);
         size = 0;
         physical_file_size = 0;
     } else if !cfg_key(cfg).is_null() && size == 0 && physical_file_size != 0 {
@@ -2537,14 +2539,14 @@ pub unsafe extern "C-unwind" fn attach_file(this: *mut u8, path: *const u8, cfg:
         if read_only {
             throw_invalid_database(b"Read-only access to empty Realm file", path);
         }
-        file_prealloc(file, crate::file::page_size() as i64);
-        file_write(file, 0, EMPTY_FILE_HEADER.as_ptr(), HEADER);
+        file_prealloc(File::from_ptr(file), crate::file::page_size() as i64);
+        file_write(File::from_ptr(file), 0, EMPTY_FILE_HEADER.as_ptr(), HEADER);
         let disable_sync =
             crate::disable_sync_to_disk::get_disable_sync_to_disk() || cfg_flag(cfg, L::SlabAlloc_Config_disable_sync);
         if !disable_sync {
-            file_sync(file);
+            file_sync(File::from_ptr(file));
         }
-        size = file_get_size(file) as usize;
+        size = file_get_size(File::from_ptr(file)) as usize;
     }
     let _ = physical_file_size;
 
@@ -2581,17 +2583,17 @@ pub unsafe extern "C-unwind" fn convert_from_streaming_form(this: *mut u8, top_r
         return;
     }
     let mut w = LocalMap::new();
-    mapbase_map(w.ptr(), m_file(this), L::File_access_ReadWrite, HEADER, 0, ptr::null_mut());
+    mapbase_map(MapBase::from_ptr(w.ptr()), File::from_ptr(m_file(this)), L::File_access_ReadWrite, HEADER, 0, ptr::null_mut());
     let h = map_addr(w.ptr());
     map_read_barrier(w.ptr(), 0, HEADER);
     *fld::<u64>(h, L::SlabAlloc_Header_m_top_ref + 8) = top_ref as u64;
     *h.add(L::SlabAlloc_Header_m_file_format + 1) = *h.add(L::SlabAlloc_Header_m_file_format);
     map_write_barrier(w.ptr(), 0, HEADER);
-    mapbase_sync(w.ptr());
+    mapbase_sync(MapBase::from_ptr(w.ptr()));
     map_read_barrier(w.ptr(), 0, HEADER);
     *h.add(L::SlabAlloc_Header_m_flags) |= L::SlabAlloc_flags_SelectBit;
     map_write_barrier(w.ptr(), 0, HEADER);
-    mapbase_sync(w.ptr());
+    mapbase_sync(MapBase::from_ptr(w.ptr()));
     map_read_barrier(me_primary(v_start(m_mappings(this))), 0, HEADER);
 }
 
@@ -2731,7 +2733,7 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
             let cur = v_back(mappings, MAPENTRY);
             let section_start_offset = get_section_base(old_num_mappings - 1);
             let section_size = SECTION_SIZE.min(file_size - section_start_offset);
-            if !mapbase_try_extend_to_export(me_primary(cur), section_size) {
+            if !mapbase_try_extend_to_export(MapBase::from_ptr(me_primary(cur)), section_size) {
                 replace_last_mapping = true;
                 old_num_mappings -= 1;
             }
@@ -2745,37 +2747,37 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
             if section_size == SECTION_SIZE {
                 let mut tmp = LocalMap::new();
                 mapbase_map(
-                    tmp.ptr(),
-                    file,
+                    MapBase::from_ptr(tmp.ptr()),
+                    File::from_ptr(file),
                     L::File_access_ReadOnly,
                     section_size,
                     section_start_offset as i64,
                     observer,
                 );
                 v_emplace_back(nm, MAPENTRY, |e| {
-                    mapbase_move_c1(me_primary(e), tmp.ptr());
+                    mapbase_move_c1(me_primary(e).cast(), MapBase::from_ptr(tmp.ptr()));
                     *fld::<usize>(e, L::SlabAlloc_MapEntry_lowest_possible_xover_offset) = 0;
-                    mapbase_c1(me_xover(e));
+                    mapbase_c1(me_xover(e).cast());
                 });
             } else {
                 let e = v_emplace_back(nm, MAPENTRY, |e| mapentry_construct(e));
                 let mapping = me_primary(e);
                 let reserved = mapbase_try_reserve(
-                    mapping,
-                    file,
+                    MapBase::from_ptr(mapping),
+                    File::from_ptr(file),
                     L::File_access_ReadOnly,
                     SECTION_SIZE,
                     section_start_offset as i64,
                     observer,
                 );
                 if reserved {
-                    if !mapbase_try_extend_to_export(mapping, section_size) {
+                    if !mapbase_try_extend_to_export(MapBase::from_ptr(mapping), section_size) {
                         throw_bad_alloc();
                     }
                 } else {
                     mapbase_map(
-                        mapping,
-                        file,
+                        MapBase::from_ptr(mapping),
+                        File::from_ptr(file),
                         L::File_access_ReadOnly,
                         section_size,
                         section_start_offset as i64,
@@ -2789,7 +2791,7 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
             let youngest = *m_youngest_live_version(this);
             v_emplace_back(m_old_mappings(this), OLDMAP, |e| {
                 *fld::<u64>(e, 0) = youngest;
-                mapbase_move_c1(e.add(L::SlabAlloc_OldMapping_mapping), me_primary(cur));
+                mapbase_move_c1(e.add(L::SlabAlloc_OldMapping_mapping).cast(), MapBase::from_ptr(me_primary(cur)));
             });
             let last = v_back(mappings, MAPENTRY);
             v_set_finish(mappings, last);
@@ -2799,10 +2801,10 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
         for i in 0..v_len(nm, MAPENTRY) {
             let src = v_at(nm, MAPENTRY, i);
             v_emplace_back(mappings, MAPENTRY, |e| {
-                mapbase_move_c1(me_primary(e), me_primary(src));
+                mapbase_move_c1(me_primary(e).cast(), MapBase::from_ptr(me_primary(src)));
                 *fld::<usize>(e, L::SlabAlloc_MapEntry_lowest_possible_xover_offset) =
                     *fld::<usize>(src, L::SlabAlloc_MapEntry_lowest_possible_xover_offset);
-                mapbase_move_c1(me_xover(e), me_xover(src));
+                mapbase_move_c1(me_xover(e).cast(), MapBase::from_ptr(me_xover(src)));
             });
         }
     }
@@ -2825,7 +2827,7 @@ pub unsafe extern "C-unwind" fn update_reader_view(this: *mut u8, file_size: usi
 /// `void schedule_refresh_of_outdated_encrypted_pages()`
 #[export_name = "_ZN5realm9SlabAlloc44schedule_refresh_of_outdated_encrypted_pagesEv"]
 pub unsafe extern "C-unwind" fn schedule_refresh_of_outdated_encrypted_pages(this: *mut u8) {
-    let enc = file_get_encryption(m_file(this));
+    let enc = file_get_encryption(File::from_ptr(m_file(this)));
     if !enc.is_null() {
         crate::encrypted_file_mapping::encrypted_file_mark_data_as_possibly_stale(enc);
     }
@@ -2928,14 +2930,14 @@ pub unsafe extern "C-unwind" fn get_or_add_xover_mapping(
         let minimal_mapping_size = end_offset - mapping_file_offset;
         let mut mapping = LocalMap::new();
         mapbase_map(
-            mapping.ptr(),
-            m_file(this),
+            MapBase::from_ptr(mapping.ptr()),
+            File::from_ptr(m_file(this)),
             L::File_access_ReadOnly,
             minimal_mapping_size,
             mapping_file_offset as i64,
             *m_write_observer(this),
         );
-        mapbase_move_assign(xover, mapping.ptr());
+        mapbase_move_assign(MapBase::from_ptr(xover), MapBase::from_ptr(mapping.ptr()));
     }
     *fld::<usize>(txl, L::RefTranslation_xover_mapping_base) = offset & !(page_size - 1);
     *fld::<*mut u8>(txl, L::RefTranslation_xover_encrypted_mapping) = map_encrypted_mapping(xover);
@@ -2983,10 +2985,10 @@ unsafe fn erase_if(
 
 unsafe fn old_mapping_move_assign(to: *mut u8, from: *mut u8) {
     *fld::<u64>(to, 0) = *fld::<u64>(from, 0);
-    mapbase_move_assign(to.add(L::SlabAlloc_OldMapping_mapping), from.add(L::SlabAlloc_OldMapping_mapping));
+    mapbase_move_assign(MapBase::from_ptr(to.add(L::SlabAlloc_OldMapping_mapping)), MapBase::from_ptr(from.add(L::SlabAlloc_OldMapping_mapping)));
 }
 unsafe fn old_mapping_destroy(e: *mut u8) {
-    mapbase_d1(e.add(L::SlabAlloc_OldMapping_mapping));
+    mapbase_d1(e.add(L::SlabAlloc_OldMapping_mapping).cast());
 }
 unsafe fn old_rt_move_assign(to: *mut u8, from: *mut u8) {
     *fld::<u64>(to, 0) = *fld::<u64>(from, 0);
@@ -3056,11 +3058,11 @@ pub unsafe extern "C" fn find_section_in_range(
 #[export_name = "_ZN5realm9SlabAlloc11resize_fileEm"]
 pub unsafe extern "C-unwind" fn resize_file(this: *mut u8, new_file_size: usize) {
     if *m_attach_mode(this) == ATTACH_SHARED_FILE {
-        file_prealloc(m_file(this), new_file_size as i64);
+        file_prealloc(File::from_ptr(m_file(this)), new_file_size as i64);
         let disable_sync = crate::disable_sync_to_disk::get_disable_sync_to_disk()
             || cfg_flag(m_cfg(this), L::SlabAlloc_Config_disable_sync);
         if !disable_sync {
-            file_sync(m_file(this));
+            file_sync(File::from_ptr(m_file(this)));
         }
     } else {
         let v = m_virtual_file_buffer(this);

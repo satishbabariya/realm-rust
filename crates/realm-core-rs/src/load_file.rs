@@ -19,12 +19,10 @@
 
 use crate::abi::layout as L;
 use crate::char_buffer::Buffer;
-use crate::cxx::{CxxObj, PendingException};
-use crate::file::{file_d1 as file_dtor, file_read, file_sv_c1 as file_ctor};
+use crate::cxx::PendingException;
+use crate::file::File;
 use crate::serializer::s_bytes;
 use crate::unicode::std_string_from_bytes;
-
-const _: () = assert!(L::UtilFile_SIZE == 48 && L::File_mode_Read == 0);
 
 extern "C" {
     #[link_name = "_ZTVN5realm4util18BufferSizeOverflowE"]
@@ -52,30 +50,24 @@ fn throw_buffer_size_overflow() -> ! {
 /// `path` must be a `std::string`, and `ret` writable for one.
 #[export_name = "_ZN5realm4util9load_fileERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
 pub unsafe extern "C-unwind" fn load_file(ret: *mut u8, path: *const u8) -> *mut u8 {
-    let mut file = CxxObj::<{ L::UtilFile_SIZE / 8 }>::new();
-    // SAFETY: `file` has room for the `File`, and stays in place until it is destroyed
-    // when this returns or unwinds.
-    unsafe {
-        let path = s_bytes(path);
-        file_ctor(file.ptr(), path.len(), path.as_ptr(), L::File_mode_Read); // Throws
-        file.constructed(|p| file_dtor(p));
-    }
-
-    let mut buffer = Buffer::new();
-    let mut used: usize = 0;
-    loop {
-        // buffer.reserve_extra(used, 256)
-        let Some(min_capacity) = used.checked_add(256) else { throw_buffer_size_overflow() };
-        buffer.reserve(used, min_capacity); // Throws
-        let free = &mut buffer.as_mut_slice()[used..];
-        // SAFETY: the file is open, and `free` is writable.
-        let n = unsafe { file_read(file.ptr(), used as i64, free.as_mut_ptr(), free.len()) }; // Throws
-        if n == 0 {
-            break;
+    // SAFETY: same contract.
+    let path = unsafe { s_bytes(path) };
+    File::with_open(path, L::File_mode_Read, |file| {
+        let mut buffer = Buffer::new();
+        let mut used: usize = 0;
+        loop {
+            // buffer.reserve_extra(used, 256)
+            let Some(min_capacity) = used.checked_add(256) else { throw_buffer_size_overflow() };
+            buffer.reserve(used, min_capacity); // Throws
+            let free = &mut buffer.as_mut_slice()[used..];
+            let n = file.read(used as i64, free); // Throws
+            if n == 0 {
+                break;
+            }
+            used += n;
         }
-        used += n;
-    }
-    // SAFETY: the caller provides `ret`.
-    unsafe { std_string_from_bytes(ret, &buffer.as_slice()[..used]) }; // Throws
+        // SAFETY: the caller provides `ret`.
+        unsafe { std_string_from_bytes(ret, &buffer.as_slice()[..used]) }; // Throws
+    });
     ret
 }

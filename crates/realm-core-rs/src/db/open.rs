@@ -3,6 +3,10 @@
 //! and the header-inline destructors db.o was the first to emit
 //! (`DBOptions`, `BackupHandler`, `unique_ptr<SharedInfo>`).
 
+use crate::libstdcxx::StdString;
+use crate::backup_restore::BackupHandler;
+use crate::cxx::CxxObj;
+use crate::file::{File, MapBase};
 use crate::history::handle::HistoryRef;
 use super::*;
 use crate::catch::{catch, catchable};
@@ -52,7 +56,7 @@ struct CloseGuard(*mut u8);
 impl Drop for CloseGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { file_close(self.0) }
+            unsafe { file_close(File::from_ptr(self.0)) }
         }
     }
 }
@@ -60,7 +64,7 @@ struct UnlockGuard(*mut u8);
 impl Drop for UnlockGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { file_rw_unlock(self.0) }
+            unsafe { file_rw_unlock(File::from_ptr(self.0)) }
         }
     }
 }
@@ -68,7 +72,7 @@ struct UnmapGuard(*mut u8);
 impl Drop for UnmapGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { mapbase_unmap(self.0) }
+            unsafe { mapbase_unmap(MapBase::from_ptr(self.0)) }
         }
     }
 }
@@ -206,7 +210,7 @@ pub(super) unsafe fn options_init_members(p: *mut u8) {
         }
     }
     let g = UndoTd(td);
-    vec_copy(p.add(L::DBOptions_accepted_versions), crate::backup_restore::ACCEPTED_VERSIONS.as_ptr());
+    vec_copy(p.add(L::DBOptions_accepted_versions), (&raw const *crate::backup_restore::ACCEPTED_VERSIONS.get()).cast());
     struct UndoAv(*mut u8);
     impl Drop for UndoAv {
         fn drop(&mut self) {
@@ -214,7 +218,7 @@ pub(super) unsafe fn options_init_members(p: *mut u8) {
         }
     }
     let g2 = UndoAv(p.add(L::DBOptions_accepted_versions));
-    vec_copy(p.add(L::DBOptions_to_be_deleted), crate::backup_restore::DELETE_VERSIONS.as_ptr());
+    vec_copy(p.add(L::DBOptions_to_be_deleted), (&raw const *crate::backup_restore::DELETE_VERSIONS.get()).cast());
     core::mem::forget(g2);
     core::mem::forget(g);
 }
@@ -238,46 +242,6 @@ pub unsafe extern "C" fn dboptions_d2(p: *mut u8) {
 #[export_name = "_ZN5realm9DBOptionsD1Ev"]
 pub unsafe extern "C" fn dboptions_d1(p: *mut u8) {
     dboptions_d2(p)
-}
-
-// ---------------------------------------------------------------------------
-// BackupHandler (implicit destructor)
-// ---------------------------------------------------------------------------
-
-#[export_name = "_ZN5realm13BackupHandlerD2Ev"]
-pub unsafe extern "C" fn backup_handler_d2(b: *mut u8) {
-    let lg = *fld::<*mut u8>(b, L::BackupHandler_m_logger);
-    if !lg.is_null() {
-        let f: unsafe extern "C" fn(*mut u8) = core::mem::transmute(vfn(lg, 8));
-        f(lg);
-    }
-    vec_free(b.add(L::BackupHandler_m_delete_versions));
-    vec_free(b.add(L::BackupHandler_m_accepted_versions));
-    std_string_dispose(b.add(L::BackupHandler_m_prefix));
-    std_string_dispose(b.add(L::BackupHandler_m_path));
-}
-#[export_name = "_ZN5realm13BackupHandlerD1Ev"]
-pub unsafe extern "C" fn backup_handler_d1(b: *mut u8) {
-    backup_handler_d2(b)
-}
-
-/// A constructed `BackupHandler` local.
-struct LocalBackup([u64; L::BackupHandler_SIZE / 8], bool);
-impl LocalBackup {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    fn destroy(&mut self) {
-        if self.1 {
-            self.1 = false;
-            unsafe { backup_handler_d1(self.0.as_mut_ptr().cast()) }
-        }
-    }
-}
-impl Drop for LocalBackup {
-    fn drop(&mut self) {
-        self.destroy()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -465,9 +429,9 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
             let mut fcg = CloseGuard(file);
             if file_try_rw_lock_exclusive(file) {
                 let _ulg = UnlockGuard(file);
-                file_resize(file, 0);
-                file_prealloc_raw(file, SI_SIZE as i64);
-                mapbase_map(file_map, file, L::File_access_ReadWrite, SI_SIZE, 0, null_mut());
+                file_resize(File::from_ptr(file), 0);
+                file_prealloc_raw(File::from_ptr(file), SI_SIZE as i64);
+                mapbase_map(MapBase::from_ptr(file_map), File::from_ptr(file), L::File_access_ReadWrite, SI_SIZE, 0, null_mut());
                 let _fug = UnmapGuard(file_map);
                 let info = *fld::<*mut u8>(file_map, 0);
                 shared_info_construct(
@@ -478,13 +442,13 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 );
                 (*(info as *const core::sync::atomic::AtomicU8)).swap(1, Ordering::SeqCst);
             }
-            file_rw_lock(file, i32::from(false), i32::from(false));
+            file_rw_lock(File::from_ptr(file), 0, 0);
             let mut ulg = UnlockGuard(file);
-            try_make_dir(coordination_dir.ptr());
+            try_make_dir(coordination_dir.string());
 
             let mut info_size = SI_SIZE;
             {
-                let file_size = file_get_size_raw(file);
+                let file_size = file_get_size_raw(File::from_ptr(file));
                 if file_size < SI_SIZE as i64 {
                     if file_size == 0 {
                         return Step::Retry;
@@ -492,7 +456,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     info_size = file_size as usize;
                 }
             }
-            mapbase_map(file_map, file, L::File_access_ReadWrite, info_size, 0, null_mut());
+            mapbase_map(MapBase::from_ptr(file_map), File::from_ptr(file), L::File_access_ReadWrite, info_size, 0, null_mut());
             let mut fug_1 = UnmapGuard(file_map);
             let info = *fld::<*mut u8>(file_map, 0);
             if *info.add(SI_INIT_COMPLETE) == 0 {
@@ -594,20 +558,21 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 current_file_format_version = slab_get_committed_file_format_version(alloc);
                 target_file_format_version =
                     group_get_target_file_format_version_for_session(current_file_format_version, openers_hist_type);
-                let mut backup = LocalBackup([0; L::BackupHandler_SIZE / 8], false);
+                let mut backup_obj = CxxObj::<{ L::BackupHandler_SIZE / 8 }>::new();
                 backup_handler_c1(
-                    backup.ptr(),
-                    path,
-                    options.add(L::DBOptions_accepted_versions),
-                    options.add(L::DBOptions_to_be_deleted),
+                    backup_obj.ptr().cast(),
+                    &*path.cast(),
+                    &*options.add(L::DBOptions_accepted_versions).cast(),
+                    &*options.add(L::DBOptions_to_be_deleted).cast(),
                 );
-                backup.1 = true;
-                if backup_must_restore_from_backup(backup.ptr(), current_file_format_version) {
+                backup_obj.constructed(|backup| BackupHandler::destroy(backup.cast()));
+                let backup = &mut *backup_obj.ptr().cast::<BackupHandler>();
+                if backup_must_restore_from_backup(backup, current_file_format_version) {
                     slab_detach(alloc, 0);
-                    backup_restore_from_backup(backup.ptr());
+                    backup_restore_from_backup(backup);
                     return Step::Retry;
                 }
-                backup_cleanup_backups(backup.ptr());
+                backup_cleanup_backups(backup);
 
                 let mut alloc_detach_guard = DetachGuard(alloc);
 
@@ -630,12 +595,12 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     );
                 }
                 if *fld::<bool>(options, L::DBOptions_backup_at_file_format_change) {
-                    backup_realm_if_needed(backup.ptr(), current_file_format_version, target_file_format_version);
+                    backup_realm_if_needed(backup, current_file_format_version, target_file_format_version);
                 }
                 let file_format_ok = if current_file_format_version == 0 {
                     top_ref == 0
                 } else {
-                    backup_is_accepted_file_format(backup.ptr(), current_file_format_version)
+                    backup_is_accepted_file_format(backup, current_file_format_version)
                 };
                 if !file_format_ok {
                     crate::exceptions::throw_unsupported_file_format_version(current_file_format_version);
@@ -777,7 +742,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 alloc_detach_guard.release();
                 fug_1.0 = null_mut();
                 fcg.0 = null_mut();
-                backup.destroy();
+                backup_obj.destroy();
             }
             ulg.0 = null_mut();
             Step::Done
@@ -1047,7 +1012,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             write_key = key;
         }
     } else {
-        let enc = file_get_encryption(slab_get_file(db_alloc(this)));
+        let enc = file_get_encryption(File::from_ptr(slab_get_file(db_alloc(this))));
         if !enc.is_null() {
             key_buffer = crate::cxx::operator_new_array(64);
             core::ptr::write_bytes(key_buffer, 0, 64);
@@ -1071,13 +1036,13 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
         if *fld::<i32>(this, L::DB_m_transaction_count) != 1 {
             return false;
         }
-        file_try_remove(tmp_path.ptr());
+        file_try_remove(tmp_path.string());
         {
             struct RemoveOnThrow(*mut u8);
             impl Drop for RemoveOnThrow {
                 fn drop(&mut self) {
                     unsafe {
-                        file_try_remove(self.0);
+                        file_try_remove(&*self.0.cast::<StdString>());
                     }
                 }
             }
@@ -1094,7 +1059,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             group_write_to_file(tr.get(), file.ptr(), write_key, *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) + incr, w);
             let disable_sync = get_disable_sync_to_disk();
             if !disable_sync && dura != 2 {
-                file_sync(file.ptr());
+                file_sync(File::from_ptr(file.ptr()));
             }
             file.destroy();
             core::mem::forget(g);
@@ -1104,7 +1069,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
         }
         transaction_close_read_with_lock(tr.get());
         slab_detach(db_alloc(this), 0);
-        file_move(tmp_path.ptr(), this.add(L::DB_m_db_path));
+        file_move(tmp_path.string(), &*this.add(L::DB_m_db_path).cast::<StdString>());
         let mut cfg = [0u64; 2];
         let c: *mut u8 = cfg.as_mut_ptr().cast();
         *fld::<bool>(c, L::SlabAlloc_Config_session_initiator) = true;
@@ -1230,7 +1195,7 @@ pub unsafe extern "C-unwind" fn db_write_copy(this: *mut u8, plen: usize, pptr: 
     let w = default_table_writer(&mut wbuf, NC_VTABLE.0.as_ptr().add(2).cast(), true);
     let mut file = LocalFile::new();
     file_open(file.ptr(), core::slice::from_raw_parts(pptr, plen), L::File_access_ReadWrite, L::File_create_Must, 0);
-    file_resize(file.ptr(), 0);
+    file_resize(File::from_ptr(file.ptr()), 0);
     let t1 = steady_clock_now();
     group_write_to_file(tr.get(), file.ptr(), key, *fld::<u64>(db_info(this), SI_LATEST_VERSION_NUMBER), w);
     let logger = db_logger(this);
@@ -1346,7 +1311,7 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
             let p = this.add(L::DB_m_db_path);
             crate::cxx::try_catch_all(|| {
                 let mut s = LocalString::from_bytes(s_bytes(p));
-                file_remove(s.ptr());
+                file_remove(s.string());
                 s.destroy();
             });
         }
@@ -1366,13 +1331,13 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
         if !(*fld::<*mut u8>(this, L::DB_m_in_memory_info)).is_null() {
             in_memory_info_reset(this);
         } else {
-            mapbase_unmap(this.add(L::DB_m_file_map));
+            mapbase_unmap(MapBase::from_ptr(this.add(L::DB_m_file_map)));
             let vm = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_version_manager), null_mut());
             if !vm.is_null() {
                 vm_delete(vm);
             }
-            file_rw_unlock(this.add(L::DB_m_file));
-            file_close(this.add(L::DB_m_file));
+            file_rw_unlock(File::from_ptr(this.add(L::DB_m_file)));
+            file_close(File::from_ptr(this.add(L::DB_m_file)));
         }
         *fld::<*mut u8>(this, L::DB_m_info) = null_mut();
         let logger = db_logger(this);
@@ -1432,8 +1397,8 @@ unsafe fn db_destroy_from_logger(this: *mut u8) {
     }
     std_string_dispose(this.add(L::DB_m_db_path));
     shared_info_unique_ptr_d2(this.add(L::DB_m_in_memory_info));
-    mapbase_d2(this.add(L::DB_m_file_map));
-    file_d1(this.add(L::DB_m_file));
+    mapbase_d2(this.add(L::DB_m_file_map).cast());
+    file_d1(this.add(L::DB_m_file).cast());
     vec_free(this.add(L::DB_m_local_locks_held));
     let mo = *fld::<*mut u8>(this, L::DB_m_marker_observer);
     if !mo.is_null() {

@@ -26,6 +26,7 @@
 //! `dump` do not exist and `backdate`'s `is_referenced` is always false.
 //! `SimulatedFailure::trigger` compiles to nothing.
 
+use crate::file::{File, MapBase};
 use crate::abi::array::{construct_array_at, destroy_ref, stack_array, ArrayPtr};
 use crate::abi::layout as L;
 use crate::cxx::{noexcept, operator_new, PendingException, StdStringObj};
@@ -619,7 +620,7 @@ pub unsafe extern "C-unwind" fn map_window_get_window_size(
     if window_size < alignment {
         window_size = alignment;
     }
-    let file_size = file_get_size(f) as usize;
+    let file_size = file_get_size(File::from_ptr(f)) as usize;
     if window_size > file_size.wrapping_sub(base) {
         window_size = file_size.wrapping_sub(base);
     }
@@ -639,9 +640,9 @@ pub unsafe extern "C-unwind" fn map_window_extends_to_match(
         return false;
     }
     let window_size = map_window_get_window_size(this, f, start_ref, size);
-    mapbase_sync(mw_map(this));
-    mapbase_unmap_export(mw_map(this));
-    mapbase_map(mw_map(this), f, L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
+    mapbase_sync(MapBase::from_ptr(mw_map(this)));
+    mapbase_unmap_export(MapBase::from_ptr(mw_map(this)));
+    mapbase_map(MapBase::from_ptr(mw_map(this)), File::from_ptr(f), L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
     true
 }
 
@@ -656,19 +657,19 @@ pub unsafe extern "C-unwind" fn map_window_c2(
     size: usize,
     write_marker: *mut u8,
 ) {
-    mapbase_c1(mw_map(this));
+    mapbase_c1(mw_map(this).cast());
     // `m_map` is destroyed if the body throws.
     struct MapGuard(*mut u8);
     impl Drop for MapGuard {
         fn drop(&mut self) {
-            unsafe { mapbase_d1(self.0) }
+            unsafe { mapbase_d1(self.0.cast()) }
         }
     }
     let guard = MapGuard(mw_map(this));
     *fld::<usize>(this, MW_ALIGNMENT) = alignment;
     *fld::<usize>(this, MW_BASE_REF) = map_window_aligned_to_mmap_block(this, start_ref);
     let window_size = map_window_get_window_size(this, f, start_ref, size);
-    mapbase_map(mw_map(this), f, L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
+    mapbase_map(MapBase::from_ptr(mw_map(this)), File::from_ptr(f), L::File_access_ReadWrite, window_size, mw_base_ref(this) as i64, ptr::null_mut());
     let p = mw_encrypted_mapping(this);
     if !p.is_null() {
         // EncryptedFileMapping::set_marker (inline)
@@ -694,10 +695,10 @@ pub unsafe extern "C-unwind" fn map_window_c1(
 #[export_name = "_ZN5realm14WriteWindowMgr9MapWindowD2Ev"]
 pub unsafe extern "C" fn map_window_d2(this: *mut u8) {
     noexcept(|| {
-        mapbase_sync(mw_map(this));
-        mapbase_unmap_export(mw_map(this));
+        mapbase_sync(MapBase::from_ptr(mw_map(this)));
+        mapbase_unmap_export(MapBase::from_ptr(mw_map(this)));
     });
-    mapbase_d1(mw_map(this));
+    mapbase_d1(mw_map(this).cast());
 }
 
 #[export_name = "_ZN5realm14WriteWindowMgr9MapWindowD1Ev"]
@@ -714,14 +715,14 @@ unsafe fn map_window_delete(w: *mut u8) {
 /// `void MapWindow::flush()`: `m_map.flush()`.
 #[export_name = "_ZN5realm14WriteWindowMgr9MapWindow5flushEv"]
 pub unsafe extern "C-unwind" fn map_window_flush(this: *mut u8) {
-    mapbase_flush(mw_map(this), 0);
+    mapbase_flush(MapBase::from_ptr(mw_map(this)), 0);
 }
 
 /// `void MapWindow::sync()`: `flush(); m_map.sync();`
 #[export_name = "_ZN5realm14WriteWindowMgr9MapWindow4syncEv"]
 pub unsafe extern "C-unwind" fn map_window_sync(this: *mut u8) {
     map_window_flush(this);
-    mapbase_sync(mw_map(this));
+    mapbase_sync(MapBase::from_ptr(mw_map(this)));
 }
 
 /// `char* MapWindow::translate(ref_type)`
@@ -967,7 +968,7 @@ pub unsafe extern "C-unwind" fn group_committer_commit(this: *mut u8, new_top_re
     let alloc = *fld::<*mut u8>(this, L::GroupCommitter_m_alloc);
     if !disable_sync {
         write_window_mgr_sync_all_mappings(mgr);
-        file_barrier(slab_get_file(alloc));
+        file_barrier(File::from_ptr(slab_get_file(alloc)));
     }
 
     map_window_encryption_read_barrier(window, file_header, L::SlabAlloc_Header_SIZE);
@@ -977,7 +978,7 @@ pub unsafe extern "C-unwind" fn group_committer_commit(this: *mut u8, new_top_re
     map_window_flush(window);
     if !disable_sync {
         map_window_sync(window);
-        file_barrier(slab_get_file(alloc));
+        file_barrier(File::from_ptr(slab_get_file(alloc)));
     }
 }
 
@@ -1180,7 +1181,7 @@ pub unsafe extern "C-unwind" fn group_writer_sync_according_to_durability(this: 
 pub unsafe extern "C" fn group_writer_get_file_size(this: *const u8) -> usize {
     let alloc = gw_alloc(this);
     if *fld::<i32>(alloc, L::SlabAlloc_m_attach_mode) == L::SlabAlloc_attach_SharedFile {
-        noexcept(|| file_get_size(alloc.add(L::SlabAlloc_m_file)) as usize)
+        noexcept(|| file_get_size(File::from_ptr(alloc.add(L::SlabAlloc_m_file))) as usize)
     } else {
         *fld::<usize>(alloc, L::SlabAlloc_m_virtual_file_size)
     }

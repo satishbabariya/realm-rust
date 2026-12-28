@@ -111,7 +111,7 @@ fn vptr(vtable: *const [*const u8; 0]) -> *const u8 {
 ///
 /// # Safety
 /// `ret` must be writable for a `std::string`, which must stay in place.
-unsafe fn construct_message(ret: *mut u8, code: &ErrorCode) {
+pub(crate) unsafe fn construct_message(ret: *mut u8, code: &ErrorCode) {
     let category = code.category.cast::<u8>();
     // SAFETY: same contract. The slot of a category's vtable is `message`.
     unsafe { vtable_fn::<Message>(category, L::ErrorCategory_vt_message)(ret, category, code.value) }; // Throws
@@ -144,9 +144,6 @@ fn to_string_uint(v: usize) -> Vec<u8> {
     }
 }
 
-pub(crate) fn printable_int(v: i64) -> Printable {
-    Printable::int(v)
-}
 pub(crate) fn printable_str(s: &[u8]) -> Printable {
     Printable::bytes(s)
 }
