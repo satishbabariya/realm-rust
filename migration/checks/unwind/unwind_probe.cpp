@@ -5216,7 +5216,8 @@ void compression_checks()
         comp_ec("decompress small out", c::decompress(z, small));
         ChunkStream tail(trailing, 7);
         comp_ec("decompress stream trailing", c::decompress(tail, out));
-        ChunkStream trunc(z.substr(0, z.size() - 2), 5);
+        std::string cut = z.substr(0, z.size() - 2); // the stream points into it
+        ChunkStream trunc(cut, 5);
         comp_ec("decompress stream truncated", c::decompress(trunc, out));
         std::string big(5000, '\0');
         ChunkStream shortout(z, 5);

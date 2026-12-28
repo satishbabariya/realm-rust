@@ -31,14 +31,13 @@ use crate::sort_descriptor::{ordering_at, ordering_will_apply_distinct};
 use crate::table::table_versions_eq;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table_ref::const_table_ref_deref;
-use crate::table_view::{table_view_get_dependencies, table_view_is_in_table_order};
+use crate::table_view::TableView;
 use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
 use crate::object_store::object_store::object_type_for_table_name;
 use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
-use crate::table_view::table_view_sync_if_needed;
 
 // Some of these symbols are declared elsewhere in the crate with other
 // (ABI-identical) Rust mirrors of the same C++ types.
@@ -417,7 +416,7 @@ pub unsafe extern "C-unwind" fn results_is_in_table_order(r: *const u8) -> bool 
     unsafe {
         match mode(r) {
             MODE_QUERY => rd::<usize>(r, R_QUERY + L::Query_m_view) == 0 && !ordering_will_apply_sort(r.add(R_ORDERING)),
-            MODE_TABLE_VIEW => table_view_is_in_table_order(r.add(R_TV)),
+            MODE_TABLE_VIEW => TableView::from_ptr(r.add(R_TV)).is_in_table_order(),
             m => m != MODE_COLLECTION,
         }
     }
@@ -466,7 +465,7 @@ pub unsafe extern "C-unwind" fn results_has_changed(r: *mut u8) -> bool {
             return last != collection_content_version(c);
         }
         let mut v = [0usize; 3];
-        table_view_get_dependencies(r.add(R_TV), (&raw mut v).cast());
+        TableView::from_ptr(r.add(R_TV)).add_dependencies(&mut *(&raw mut v).cast());
         let changed = !table_versions_eq(&*r.add(R_TV + L::TableView_m_last_seen_versions).cast(), &*(&raw const v).cast());
         vec_free(&mut v);
         changed
@@ -579,7 +578,7 @@ pub unsafe extern "C-unwind" fn results_ensure_up_to_date(r: *mut u8, eval: u32)
                     notifier_get_tableview(r, n);
                 }
                 if policy(r) == POLICY_AUTO {
-                    table_view_sync_if_needed(r.add(R_TV));
+                    TableView::from_ptr(r.add(R_TV)).sync_if_needed();
                 }
                 record_query(r);
             }

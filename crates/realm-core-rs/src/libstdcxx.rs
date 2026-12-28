@@ -666,6 +666,21 @@ impl<T: Copy> VecCell<T> {
     pub(crate) fn free(&self) {
         self.change(StdVec::free)
     }
+
+    /// Moves the vector out. This is then empty.
+    pub(crate) fn take(&self) -> LocalVec<T> {
+        self.change(|vec| LocalVec(core::mem::replace(vec, StdVec::EMPTY)))
+    }
+
+    /// The move assignment: frees the buffer of this and takes that of `other`.
+    pub(crate) fn move_from(&self, other: LocalVec<T>) {
+        let old = self.change(|vec| LocalVec(core::mem::replace(vec, other.into_inner())));
+        drop(old);
+    }
+
+    pub(crate) fn as_ptr(&self) -> *mut StdVec<T> {
+        self.0.get()
+    }
 }
 
 /// libstdc++'s `std::vector<bool>`, which stores bits in words. All words of the buffer are

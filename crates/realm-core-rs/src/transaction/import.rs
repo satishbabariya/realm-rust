@@ -6,19 +6,20 @@
 
 use core::ptr::null_mut;
 
-use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::collection::base::CollectionBase;
 use crate::group::handle::Group;
 use crate::libstdcxx::CxxBox;
 use crate::lst::lnk_lst::{self, LnkLst};
+use crate::obj_list::{ObjList, ObjListBox};
 use crate::obj::collections::{get_listbase_ptr, get_setbase_ptr};
 use crate::obj::{is_valid, Obj};
 use crate::query::q::query_import_c1;
 use crate::set::lnk_set::LnkSet;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
-use crate::table_view::table_view_ctor_handover_c1;
+use crate::table_view::{table_view_import_c1, TableView};
+use crate::transaction::Transaction;
 use crate::types::TableRef;
 
 /// `table->m_key` of a table of another transaction. Throws if there is no such table any more.
@@ -34,7 +35,7 @@ unsafe fn key_of(table: &TableRef) -> u32 {
 ///
 /// # Safety
 /// `original` must be a constructed `Obj`, whose table is alive if its ref is valid. This updates it.
-unsafe fn import_obj(transaction: &Group, original: *const Obj) -> Option<Obj> {
+pub(crate) unsafe fn import_obj(transaction: &Group, original: *const Obj) -> Option<Obj> {
     // SAFETY: same contract. The table that this finds lives as long as the transaction.
     unsafe {
         // Throws
@@ -45,6 +46,28 @@ unsafe fn import_obj(transaction: &Group, original: *const Obj) -> Option<Obj> {
         let table = transaction.table_ref(key_of(&(*original).table_ref()));
         let clusters = &Table::from_ref(&table).clusters;
         (key != L::ObjKey_null_value && clusters.contains(key)).then(|| clusters.get(key))
+    }
+}
+
+/// `import_copy_of(table)`: the table with the same key.
+pub(crate) fn import_table(transaction: &Group, table: &Table) -> TableRef {
+    transaction.table_ref(table.key()) // Throws
+}
+
+/// `import_copy_of(collection)`: the collection of the same object, or an empty one if that does not exist.
+///
+/// # Safety
+/// The object of the collection must be as described for [`import_obj`].
+pub(crate) unsafe fn import_obj_list(transaction: &Group, original: Option<&ObjList>) -> Option<ObjListBox> {
+    let original = original?;
+    // SAFETY: same contract. The collections are new.
+    unsafe {
+        // Throws
+        let collection = match import_obj(transaction, &original.owning_obj()) {
+            Some(obj) => obj.link_collection(original.owning_col_key()),
+            None => LnkLst::new_unique_empty().cast::<u8>().add(lnk_lst::OBJ_LIST),
+        };
+        ObjListBox::from_raw(collection)
     }
 }
 
@@ -239,26 +262,10 @@ pub unsafe extern "C-unwind" fn import_copy_of_obj_list_ptr(
     this: *mut u8,
     original: *const *mut u8,
 ) -> *mut *mut u8 {
-    type GetOwningObj = unsafe extern "C-unwind" fn(*const u8) -> Obj;
-    type GetOwningColKey = unsafe extern "C-unwind" fn(*const u8) -> i64;
-    const GET_OWNING_COL_KEY: usize = L::ObjList_get_owning_obj_VSLOT + 8;
-    // SAFETY: same contract. The slots have these signatures.
+    // SAFETY: same contract.
     unsafe {
-        let original = *original;
-        if original.is_null() {
-            ret.write(null_mut());
-            return ret;
-        }
-        let owner = vtable_fn::<GetOwningObj>(original, L::ObjList_get_owning_obj_VSLOT)(original); // Throws
-        // Throws
-        match import_obj(transaction(this), &owner) {
-            Some(obj) => {
-                let col_key = vtable_fn::<GetOwningColKey>(original, GET_OWNING_COL_KEY)(original);
-                ret.write(obj.link_collection(col_key));
-            }
-            // Some collection that is empty.
-            None => ret.write(LnkLst::new_unique_empty().cast::<u8>().add(lnk_lst::OBJ_LIST)),
-        }
+        let copy = import_obj_list(transaction(this), ObjList::from_ptr(*original)); // Throws
+        ret.write(copy.map_or(null_mut(), ObjListBox::into_raw));
     }
     ret
 }
@@ -287,20 +294,18 @@ pub unsafe extern "C-unwind" fn import_copy_of_query(
 /// `std::unique_ptr<TableView> Transaction::import_copy_of(TableView& tv, PayloadPolicy policy)`
 ///
 /// # Safety
-/// `this` must be a transaction, and `view` a view. `ret` must be writable.
+/// `ret` must be writable.
 #[export_name = "_ZN5realm11Transaction14import_copy_ofERNS_9TableViewENS_13PayloadPolicyE"]
 pub unsafe extern "C-unwind" fn import_copy_of_table_view(
-    ret: *mut *mut u8,
-    this: *mut u8,
-    view: *mut u8,
+    ret: *mut *mut TableView,
+    this: &Transaction,
+    view: &TableView,
     policy: i32,
-) -> *mut *mut u8 {
+) -> *mut *mut TableView {
     // SAFETY: same contract. This constructs a view.
     unsafe {
-        let copy = CxxBox::construct(|copy: *mut [u64; L::TableView_SIZE / 8]| {
-            table_view_ctor_handover_c1(copy.cast(), view, this, policy); // Throws
-        });
-        ret.write(copy.into_raw().cast());
+        let copy = CxxBox::construct(|copy| table_view_import_c1(copy, view, this, policy)); // Throws
+        ret.write(copy.into_raw());
     }
     ret
 }

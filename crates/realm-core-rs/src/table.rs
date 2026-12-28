@@ -379,6 +379,11 @@ impl Table {
         self.with_spec(|spec| spec.dictionary_key_type(spec_ndx))
     }
 
+    /// `valid_column(ColKey)`
+    pub(crate) fn has_column(&self, col_key: i64) -> bool {
+        col_key != COLKEY_NULL && self.leaf_ndx2colkey(col_index(col_key)) == col_key
+    }
+
     /// `check_column(ColKey)`: throws if the table does not have the column.
     pub(crate) fn check_column(&self, col_key: i64) {
         // SAFETY: the table is valid.
@@ -454,11 +459,25 @@ impl Table {
 #[export_name = "_ZN5realm5Table19g_dummy_replicationE"]
 pub static mut G_DUMMY_REPLICATION: *mut u8 = core::ptr::null_mut();
 
+/// The version of a table at some time: `std::pair<TableKey, uint64_t>`. The rest of the first word is not
+/// written, as in C++.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TableVersion {
+    pub table: u32,
+    pub content_version: u64,
+}
+const _: () = assert!(size_of::<TableVersion>() == 16 && offset_of!(TableVersion, content_version) == 8);
+
+/// `TableVersions`: the versions of the tables that something depends on.
+pub type TableVersions = StdVec<TableVersion>;
+
 /// `bool TableVersions::operator==(const TableVersions&) const`: a vector of
 /// `{TableKey, uint64_t}`; only the versions are compared.
 #[export_name = "_ZNK5realm13TableVersionseqERKS0_"]
-pub extern "C" fn table_versions_eq(this: &StdVec<[u64; 2]>, other: &StdVec<[u64; 2]>) -> bool {
-    this.len() == other.len() && this.as_slice().iter().zip(other.as_slice()).all(|(x, y)| x[1] == y[1])
+pub extern "C" fn table_versions_eq(this: &TableVersions, other: &TableVersions) -> bool {
+    let (this, other) = (this.as_slice(), other.as_slice());
+    this.iter().map(|table| table.content_version).eq(other.iter().map(|table| table.content_version))
 }
 
 /// `const char* get_data_type_name(DataType) noexcept`

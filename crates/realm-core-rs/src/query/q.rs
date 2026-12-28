@@ -981,7 +981,8 @@ unsafe fn query_import(q: *mut u8, src: *const u8, tr: *mut u8, policy: i32) {
         let stv: *mut u8 = rd(src, Q_SRC_TV);
         if !stv.is_null() {
             let mut tmp: *mut u8 = core::ptr::null_mut();
-            tr_import_tv(&mut tmp, tr, stv, policy);
+            let (transaction, view) = (crate::transaction::Transaction::from_ptr(tr), crate::table_view::TableView::from_ptr(stv));
+            tr_import_tv((&raw mut tmp).cast(), transaction, view, policy);
             let old: *mut u8 = rd(q, Q_OWNED_TV);
             wr(q, Q_OWNED_TV, tmp);
             if !old.is_null() {

@@ -87,7 +87,7 @@ impl Mixed {
     fn double_val(&self) -> f64 {
         f64::from_bits(self.w[0])
     }
-    fn decimal_val(&self) -> Decimal128 {
+    pub(crate) fn decimal_val(&self) -> Decimal128 {
         Decimal128 { w: self.w }
     }
     /// The seconds and nanoseconds of a timestamp.
@@ -117,7 +117,7 @@ impl Mixed {
         }
     }
     /// `export_to_type<double>()`
-    fn to_f64(self) -> f64 {
+    pub(crate) fn to_f64(self) -> f64 {
         match self.data_type() {
             data_type::INT => self.int_val() as f64,
             data_type::FLOAT => f64::from(self.float_val()),

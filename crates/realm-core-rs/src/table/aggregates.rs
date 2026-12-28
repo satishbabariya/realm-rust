@@ -278,7 +278,7 @@ fn is_nullable(col_key: i64) -> bool {
 }
 
 /// Whether the column has a value for each object. Throws if the table does not have the column.
-fn is_scalar(t: &Table, col_key: i64) -> bool {
+pub(crate) fn is_scalar(t: &Table, col_key: i64) -> bool {
     t.check_column(col_key); // Throws
     col_attrs(col_key) & ATTR_COLLECTION == 0
 }

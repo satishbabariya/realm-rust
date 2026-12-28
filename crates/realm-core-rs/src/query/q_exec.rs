@@ -25,10 +25,8 @@ use core::mem::MaybeUninit;
 use crate::cluster_tree::iterator::TreeIterator;
 use crate::sort_descriptor::ordering_at;
 use crate::table::columns::get_parent_group as table_get_parent_group;
-use crate::table_view::{
-    table_view_apply_descriptor_ordering as tv_apply_descriptor_ordering,
-    table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
-};
+use crate::table::{TableVersion, TableVersions};
+use crate::table_view::{DescriptorOrdering, TableView};
 use crate::transaction::group_get_table;
 
 extern "C" {
@@ -634,8 +632,9 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
             let tvp: *mut u8 = tv.as_mut_ptr().cast();
             find_all(tvp, q, usize::MAX);
             let g = TvRet(tvp);
-            if crate::table_view::table_view_size(tvp) > 0 {
-                ret = crate::table_view::table_view_get_key(tvp, 0);
+            let view = TableView::from_ptr(tvp);
+            if view.len() > 0 {
+                ret = view.key(0);
             }
             drop(g);
         } else if !has_conditions(q) {
@@ -791,9 +790,9 @@ pub unsafe extern "C-unwind" fn find_all(ret: *mut u8, q: *const u8, limit: usiz
         let g = TvRet(ret);
         let o = ordering(q);
         if !o.is_null() {
-            tv_apply_descriptor_ordering(ret, o);
+            TableView::from_ptr(ret).set_ordering(&*o.cast::<DescriptorOrdering>());
         } else {
-            tv_do_sync(ret);
+            TableView::from_ptr(ret).do_sync();
         }
         g.release();
         ret
@@ -827,7 +826,7 @@ pub unsafe extern "C-unwind" fn find_all_ordering(ret: *mut u8, q: *const u8, de
         }
         table_view_from_query(ret, q, usize::MAX);
         let g = TvRet(ret);
-        tv_apply_descriptor_ordering(ret, descriptor);
+        TableView::from_ptr(ret).set_ordering(&*descriptor.cast::<DescriptorOrdering>());
         g.release();
         ret
     }
@@ -972,8 +971,8 @@ pub unsafe extern "C-unwind" fn count_ordering(q: *const u8, descriptor: *const 
         let tvp: *mut u8 = tv.as_mut_ptr().cast();
         table_view_from_query(tvp, q, limit);
         let g = TvRet(tvp);
-        tv_apply_descriptor_ordering(tvp, descriptor);
-        let n = crate::table_view::table_view_size(tvp);
+        TableView::from_ptr(tvp).set_ordering(&*descriptor.cast::<DescriptorOrdering>());
+        let n = TableView::from_ptr(tvp).len();
         drop(g);
         n
     }
@@ -991,8 +990,8 @@ pub unsafe extern "C-unwind" fn remove(q: *const u8) -> usize {
         let tvp: *mut u8 = tv.as_mut_ptr().cast();
         find_all(tvp, q, usize::MAX);
         let g = TvRet(tvp);
-        let rows = crate::table_view::table_view_size(tvp);
-        tv_clear(tvp);
+        let rows = TableView::from_ptr(tvp).len();
+        TableView::from_ptr(tvp).clear();
         drop(g);
         rows
     }
@@ -1203,7 +1202,8 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
                 get_link_dependencies(root, (keys as *mut CxxVec<4>).cast());
             }
         }
-        crate::table_view::versions_emplace(versions, rd(t, L::Table_m_key), allocator_get_content_version(t));
+        let content_version = allocator_get_content_version(t);
+        (*versions.cast::<TableVersions>()).push(TableVersion { table: rd(t, L::Table_m_key), content_version });
         let g = table_get_parent_group(Table::from_ptr(t));
         if !g.is_null() {
             let n = keys.len();
@@ -1211,7 +1211,7 @@ pub unsafe extern "C-unwind" fn get_outside_versions(q: *const u8, versions: *mu
                 let key = *((*(q.add(Q_TABLE_KEYS) as *const CxxVec<4>)).begin as *const u32).add(i);
                 let tr = group_get_table(g, key);
                 let version = allocator_get_content_version(table_ref_arrow(&tr));
-                crate::table_view::versions_emplace(versions, key, version);
+                (*versions.cast::<TableVersions>()).push(TableVersion { table: key, content_version: version });
             }
         }
         let v = view(q);

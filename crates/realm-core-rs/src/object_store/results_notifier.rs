@@ -58,6 +58,8 @@ use crate::object_store::collection_notifier::{
     notifier_run_logger_ctor_c1 as notifier_run_logger_ctor, update_related_tables,
 };
 use crate::query::inline::{ordering_d1, table_view_d1};
+use crate::table_view::{table_view_import_c1, DescriptorOrdering, TableView};
+use crate::transaction::Transaction;
 use crate::query::q::{
     query_copy_c1 as query_copy, query_d1, query_move_assign, query_move_c1 as query_move,
 };
@@ -68,7 +70,6 @@ use crate::query::q_exec::{
 use crate::transaction::duplicate as transaction_duplicate;
 use crate::object_store::results::access::results_is_in_table_order;
 use crate::object_store::results::ops::results_get_query;
-use crate::transaction::Transaction;
 use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
@@ -1142,7 +1143,8 @@ pub unsafe extern "C-unwind" fn results_notifier_get_tableview(this: *mut u8, ou
             }
         }
         let mut tmp = TvBox(core::ptr::null_mut());
-        tr_import_tv(&mut tmp.0, tr, rd(this, RN_DELIVERED_TV), PAYLOAD_MOVE);
+        let delivered = TableView::from_ptr(rd(this, RN_DELIVERED_TV));
+        tr_import_tv((&raw mut tmp.0).cast(), Transaction::from_ptr(tr), delivered, PAYLOAD_MOVE);
         table_view_move_assign(out, tmp.0);
         drop(tmp);
         uptr_reset(this.add(RN_DELIVERED_TV));
@@ -1346,7 +1348,7 @@ pub unsafe extern "C-unwind" fn results_notifier_run(this: *mut u8) {
             let tmp = TvAt(buf.ptr());
             table_view_move_assign(this.add(RN_RUN_TV), tmp.0);
         }
-        crate::table_view::table_view_apply_descriptor_ordering(this.add(RN_RUN_TV), ordering);
+        TableView::from_ptr(this.add(RN_RUN_TV)).set_ordering(&*ordering.cast::<DescriptorOrdering>());
         // m_last_seen_version = std::move(new_versions);
         v_move_assign(this.add(RN_LAST_SEEN), nvp);
 
@@ -1386,7 +1388,9 @@ pub unsafe extern "C-unwind" fn results_notifier_do_prepare_handover(this: *mut 
             }
             let p = operator_new(TV_SIZE);
             let g = NewGuard(p);
-            crate::table_view::table_view_ctor_handover_c1(p, this.add(RN_RUN_TV), rd(this, RN_HANDOVER_TR), PAYLOAD_MOVE);
+            let handover_transaction = Transaction::from_ptr(rd(this, RN_HANDOVER_TR));
+            let source = TableView::from_ptr(this.add(RN_RUN_TV));
+            table_view_import_c1(p.cast(), source, handover_transaction, PAYLOAD_MOVE);
             core::mem::forget(g);
             uptr_assign(this.add(RN_HANDOVER_TV), p);
             table_view_assign_empty(this.add(RN_RUN_TV));
@@ -1434,7 +1438,9 @@ pub unsafe extern "C-unwind" fn results_notifier_prepare_to_deliver(this: *mut u
             sp_move_assign(this.add(RN_DELIVERED_TR), tmp);
         }
         let mut tv: *mut u8 = core::ptr::null_mut();
-        tr_import_tv(&mut tv, rd(this, RN_DELIVERED_TR), rd(this, RN_HANDOVER_TV), PAYLOAD_MOVE);
+        let transaction = Transaction::from_ptr(rd(this, RN_DELIVERED_TR));
+        let handover = TableView::from_ptr(rd(this, RN_HANDOVER_TV));
+        tr_import_tv((&raw mut tv).cast(), transaction, handover, PAYLOAD_MOVE);
         uptr_assign(this.add(RN_DELIVERED_TV), tv);
         uptr_reset(this.add(RN_HANDOVER_TV));
         true

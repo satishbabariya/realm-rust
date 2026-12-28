@@ -1226,7 +1226,7 @@ pub unsafe extern "C-unwind" fn realm_get_backlinks(object: *mut u8, source_tabl
         let mut tv = Local::<TABLE_VIEW_WORDS>::new();
         // SAFETY: `Object::m_obj` is a live Obj; `tv` is unconstructed.
         unsafe {
-            get_backlink_view(tv.p(), o.add(OBJECT_OBJ).cast(), t.table, t.version, property_key);
+            get_backlink_view(tv.p().cast(), o.add(OBJECT_OBJ).cast(), t.table, t.version, property_key);
         }
         tv.built(d_table_view);
         // SAFETY: `r` is a live shared pointer.

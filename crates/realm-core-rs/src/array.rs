@@ -42,8 +42,9 @@ use crate::abi::array::{
     vtable_fn, write_element, ArrayPtr, MemRef, RawPmf, HEADER_SIZE,
 };
 use crate::abi::layout as L;
-use crate::cxx::{operator_delete, operator_new};
+use crate::cxx::operator_delete;
 use crate::format::{self, bounds_for_width, with_width};
+use crate::libstdcxx::StdVec;
 use crate::node::{allocator_alloc, init_header, set_capacity_in_header};
 use core::mem::{offset_of, size_of};
 
@@ -1116,9 +1117,35 @@ const _: () = {
     assert!(size_of::<QueryStateFindFirstRepr>() == L::QueryStateFindFirst_SIZE);
     assert!(offset_of!(QueryStateFindFirstRepr, m_state) == L::QueryStateFindFirst_m_state);
     assert!(size_of::<QueryStateFindAllRepr<u8>>() == L::QueryStateFindAllVec_SIZE);
-    assert!(offset_of!(QueryStateFindAllRepr<StdVecI64>, m_keys) == L::QueryStateFindAllVec_m_keys);
+    assert!(offset_of!(QueryStateFindAllRepr<StdVec<i64>>, m_keys) == L::QueryStateFindAllVec_m_keys);
     assert!(offset_of!(QueryStateFindAllRepr<u8>, m_keys) == L::QueryStateFindAllCol_m_keys);
 };
+
+/// Runs `f` with a `QueryStateFindAll<std::vector<ObjKey>>` that adds up to `limit` keys to `keys`.
+///
+/// # Safety
+/// `vtable` must be the address point of the vtable of that class. `f` may use the state only as one, and
+/// nothing else uses the vector meanwhile.
+pub(crate) unsafe fn with_find_all_state<R>(
+    vtable: *const u8,
+    limit: usize,
+    keys: *mut StdVec<i64>,
+    f: impl FnOnce(*mut u8) -> R,
+) -> R {
+    let mut state = QueryStateFindAllRepr::<StdVec<i64>> {
+        base: QueryStateBaseRepr {
+            vptr: vtable,
+            m_minmax_key: -1,
+            m_key_offset: 0,
+            m_key_values: core::ptr::null(),
+            m_match_count: 0,
+            m_limit: limit,
+            m_source_column: core::ptr::null_mut(),
+        },
+        m_keys: keys,
+    };
+    f((&raw mut state).cast()) // Throws
+}
 
 impl QueryStateBaseRepr {
     /// Count a match. Returns whether the state wants more.
@@ -1194,46 +1221,6 @@ pub unsafe extern "C" fn query_state_find_first_match_mixed(this: *mut u8, index
     unsafe { query_state_find_first_match(this, index) }
 }
 
-/// `std::vector<ObjKey>` (libstdc++). `ObjKey` is one `int64_t`.
-#[repr(C)]
-struct StdVecI64 {
-    begin: *mut i64,
-    end: *mut i64,
-    cap: *mut i64,
-}
-
-impl StdVecI64 {
-    /// `push_back`: grow to `size + max(size, 1)`.
-    ///
-    /// # Safety
-    /// Needs a constructed vector whose storage came from `operator new`.
-    unsafe fn push_back(&mut self, key: i64) {
-        // SAFETY: `begin..end` is initialised and `end..cap` is spare room in one
-        // allocation, or all three are null. The new block has room for `len`
-        // elements, more than `size`, and does not overlap the old one.
-        unsafe {
-            if self.end != self.cap {
-                self.end.write(key);
-                self.end = self.end.add(1);
-                return;
-            }
-            let size = self.end.offset_from(self.begin) as usize;
-            let len = size + size.max(1);
-            let new_begin = operator_new(len * 8).cast::<i64>();
-            new_begin.add(size).write(key);
-            if size > 0 {
-                core::ptr::copy_nonoverlapping(self.begin, new_begin, size);
-            }
-            if !self.begin.is_null() {
-                operator_delete(self.begin.cast(), self.cap.offset_from(self.begin) as usize * 8);
-            }
-            self.begin = new_begin;
-            self.end = new_begin.add(size + 1);
-            self.cap = new_begin.add(len);
-        }
-    }
-}
-
 /// `bool QueryStateFindAll<std::vector<ObjKey>>::match(size_t) noexcept`
 ///
 /// # Safety
@@ -1243,9 +1230,9 @@ impl StdVecI64 {
 pub unsafe extern "C" fn query_state_find_all_vec_match(this: *mut u8, index: usize) -> bool {
     // SAFETY: same contract; `m_keys` is a C++ reference to a live vector.
     unsafe {
-        let state = &mut *this.cast::<QueryStateFindAllRepr<StdVecI64>>();
+        let state = &mut *this.cast::<QueryStateFindAllRepr<StdVec<i64>>>();
         let go_on = state.base.bump();
-        (*state.m_keys).push_back(state.base.key(index));
+        (*state.m_keys).push(state.base.key(index));
         go_on
     }
 }

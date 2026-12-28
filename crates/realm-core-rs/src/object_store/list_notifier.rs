@@ -25,7 +25,6 @@ use crate::db::{format_into, logger_category, logger_do_log, p_callback, p_strin
 use crate::serializer::{s_bytes, s_copy_assign, s_move_assign};
 use crate::table::Table;
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, TableRefRepr};
-use crate::table_view::try_get_obj;
 use crate::transaction::group_get_table;
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use crate::collection_parent::ostream_path;
@@ -564,10 +563,9 @@ pub unsafe extern "C-unwind" fn list_notifier_attach(this: *mut u8, src: *const 
         let key = cb_table_key(src);
         let t = group_get_table(tr, key);
         let tref = TableRefRepr { table: t.table, version: t.version };
-        let tree = table_ref_arrow(&tref).add(L::Table_m_clusters);
-        let mut obj = [0u64; L::Obj_SIZE / 8];
-        try_get_obj(obj.as_mut_ptr().cast(), tree, cb_owner_key(src));
-        let obj: *const u8 = obj.as_ptr().cast();
+        let table = Table::from_ptr(table_ref_arrow(&tref));
+        let obj = table.clusters.find(cb_owner_key(src)).unwrap_or(crate::obj::Obj::null());
+        let obj: *const u8 = (&raw const obj).cast();
         if (*(obj as *const *const u8)).is_null() {
             set_list(this, [0, 0]);
             *f::<*mut u8>(this, LN_COLLECTION_PARENT) = core::ptr::null_mut();

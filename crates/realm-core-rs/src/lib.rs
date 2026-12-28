@@ -265,6 +265,8 @@ mod file_stream;
 #[cfg(not(test))]
 mod mutex;
 #[cfg(not(test))]
+mod race_detector;
+#[cfg(not(test))]
 mod top_ref_map;
 #[cfg(not(test))]
 mod deque;

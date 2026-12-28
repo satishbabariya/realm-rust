@@ -28,14 +28,12 @@
 #![allow(clashing_extern_declarations)]
 
 pub use crate::types::StringData;
-use crate::table::Table;
+use crate::table::{Table, TableVersion, TableVersions};
+use crate::libstdcxx::StdVec;
 use crate::abi::layout as L;
 use crate::cxx::{operator_new, CxxObj, PendingException};
 use crate::serializer::{s_append, s_bytes, s_move_construct, s_prepend};
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, TableRefRepr};
-use crate::table_view::{
-    grow_len, throw_length_error, try_get_obj, vbegin, vcap, vend, versions_emplace, vfree, vset,
-};
 use crate::to_string::{
     destroy_stringstream, ostream_insert_ulong, stringstream_ctor, stringstream_str, STRINGSTREAM_WORDS,
 };
@@ -117,6 +115,71 @@ impl MixedV {
         let [t, a, b] = self.0;
         crate::array_mixed::Mixed { m_type: t as u32, _pad: (t >> 32) as u32, w: [a, b] }
     }
+}
+
+// ---- std::vector helpers (libstdc++: start, finish, end_of_storage) ----
+
+/// # Safety
+/// `v` points to a live `std::vector`.
+#[inline]
+unsafe fn vbegin(v: *const u8) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    unsafe { *(v as *const *mut u8) }
+}
+/// # Safety
+/// As for [`vbegin`].
+#[inline]
+unsafe fn vend(v: *const u8) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    unsafe { *(v.add(8) as *const *mut u8) }
+}
+/// # Safety
+/// As for [`vbegin`].
+#[inline]
+unsafe fn vcap(v: *const u8) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    unsafe { *(v.add(16) as *const *mut u8) }
+}
+/// # Safety
+/// `v` is writable for a `std::vector`; the pointers are those of its new buffer.
+#[inline]
+unsafe fn vset(v: *mut u8, b: *mut u8, e: *mut u8, c: *mut u8) {
+    // SAFETY: the caller's contract.
+    unsafe { v.cast::<[*mut u8; 3]>().write([b, e, c]) }
+}
+/// `~vector()` of trivially destructible elements.
+///
+/// # Safety
+/// As for [`vbegin`]. The vector is not used again.
+#[inline]
+unsafe fn vfree(v: *mut u8) {
+    // SAFETY: the caller's contract. The buffer has this size.
+    unsafe {
+        let b = vbegin(v);
+        if !b.is_null() {
+            operator_delete(b, vcap(v) as usize - b as usize);
+        }
+    }
+}
+
+/// `std::__throw_length_error(what)`. The text ends with a NUL.
+#[cold]
+pub(crate) fn throw_length_error(what: &'static [u8]) -> ! {
+    extern "C-unwind" {
+        #[link_name = "_ZSt20__throw_length_errorPKc"]
+        fn throw_length_error_c(what: *const u8) -> !;
+    }
+    assert!(what.ends_with(b"\0"));
+    // SAFETY: the text ends with a NUL.
+    unsafe { throw_length_error_c(what.as_ptr()) }
+}
+
+/// `_M_check_len(1, ...)` for `_M_realloc_insert`: `size + max(size, 1)`, at most `max`.
+fn grow_len(n: usize, max: usize) -> usize {
+    if n >= max {
+        throw_length_error(b"vector::_M_realloc_insert\0");
+    }
+    (n + n.max(1)).min(max)
 }
 
 // Thin adapters from this module's raw pointers to the ported Rust
@@ -984,26 +1047,13 @@ unsafe fn bv_fill(w: *mut u64, first: usize, last: usize, x: bool) {
         }
     }
 }
-/// `_M_check_len(n, s)`
-///
-/// # Safety
-///
-/// `what` ends in a NUL byte (it is the `length_error` message).
-unsafe fn bv_check_len(size: usize, n: usize, what: &'static [u8]) -> usize {
-    // SAFETY: the caller's contract (see `# Safety`).
-    unsafe {
-        let max = (isize::MAX as usize - 63) & !63;
-        let max = max.min(isize::MAX as usize);
-        if max - size < n {
-            throw_length_error(what);
-        }
-        let len = size + size.max(n);
-        if len < size || len > max {
-            max
-        } else {
-            len
-        }
+/// `_M_check_len(n, s)`. `what` is the message of the `length_error`, and ends with a NUL.
+fn bv_check_len(size: usize, n: usize, what: &'static [u8]) -> usize {
+    let max = (isize::MAX as usize - 63) & !63;
+    if max - size < n {
+        throw_length_error(what);
     }
+    (size + size.max(n)).min(max)
 }
 /// `_M_allocate(len)`: `_S_nword(len)` words. libstdc++ leaves them
 /// uninitialized; they are zeroed here because the partial-word writers
@@ -2470,7 +2520,7 @@ pub unsafe extern "C-unwind" fn filter_execute(this: *const u8, table: *const u8
             let key = *(vbegin(kv) as *const i64).add(i);
             let mut obj = [0u64; OBJ_WORDS];
             let o = obj.as_mut_ptr() as *mut u8;
-            try_get_obj(o, table.add(L::Table_m_clusters), key);
+            o.cast::<Obj>().write(Table::from_ptr(table).clusters.find(key).unwrap_or(Obj::null()));
             if obj_is_valid(o) {
                 let fp = predicate(this);
                 let mgr = *fld::<Option<FnManager>>(fp, 16);
@@ -2479,7 +2529,7 @@ pub unsafe extern "C-unwind" fn filter_execute(this: *const u8, table: *const u8
                 }
                 let inv = *fld::<FnInvoker>(fp, 24);
                 if inv(fp, o) {
-                    crate::table_view::keys_push(f, key);
+                    (*f.cast::<StdVec<i64>>()).push(key); // Throws
                 }
             }
         }
@@ -2521,7 +2571,7 @@ unsafe fn sorter_cache(s: *const u8) -> *mut u8 {
 /// # Safety
 ///
 /// `s` points to a live `Sorter`, which is dead afterwards.
-unsafe fn sorter_destroy(s: *mut u8) {
+pub(crate) unsafe fn sorter_destroy(s: *mut u8) {
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let cache = sorter_cache(s);
@@ -2678,7 +2728,7 @@ unsafe fn sorter_ctor(this: *mut u8, column_lists: *const u8, asc: *const u8, ro
             let tables = vbegin(tv) as *mut *const u8;
             for j in 0..sz - 1 {
                 let col = eck_colkey(vbegin(columns).add(j * ECK));
-                if !crate::table_view::table_valid_column(*tables.add(j), col) {
+                if !Table::from_ptr(*tables.add(j)).has_column(col) {
                     throw_invalid_sort(b"Invalid property");
                 }
                 if !(colkey_type(col) == COL_TYPE_LINK && !colkey_is_list(col)) {
@@ -3904,7 +3954,7 @@ pub unsafe extern "C-unwind" fn ordering_get_versions(this: *const u8, group: *c
             let key = *(p as *const u32);
             let t = group_get_table(group, key);
             let version = allocator_get_content_version(const_table_ref_arrow(&t));
-            versions_emplace(versions, key, version);
+            (*versions.cast::<TableVersions>()).push(TableVersion { table: key, content_version: version }); // Throws
             p = p.add(4);
         }
     }
