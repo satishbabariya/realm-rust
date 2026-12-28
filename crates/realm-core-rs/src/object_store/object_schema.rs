@@ -29,7 +29,7 @@ use crate::table_ref::{const_table_ref_arrow, const_table_ref_unsafe_create, Tab
 use crate::to_string::{ostream_insert, ostream_put, Ostream};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null;
-use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
+use crate::group::Group;
 use crate::spec::get_key as spec_get_key;
 use crate::table::index::search_index_type as table_search_index_type;
 use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
@@ -489,14 +489,7 @@ pub extern "C-unwind" fn from_core_type_col(col: i64) -> u16 {
 /// `g` points to a live `Group`.
 unsafe fn group_get_table(g: *const u8, key: u32) -> TableRefRepr {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
-    unsafe {
-        if !rd::<bool>(g, crate::abi::layout::Group_m_attached) {
-            crate::serializer::throw_stale_accessor();
-        }
-        let ndx = group_key2ndx_checked(g, key);
-        let t = group_do_get_table(g as *mut u8, ndx);
-        const_table_ref_unsafe_create(t)
-    }
+    unsafe { const_table_ref_unsafe_create(Group::at(g).attached_table(key).as_ptr()) }
 }
 
 /// `Table::get_column_name(ColKey)` (inline):

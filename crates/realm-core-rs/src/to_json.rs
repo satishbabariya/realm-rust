@@ -18,7 +18,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::table::Table;
-use core::mem::offset_of;
 
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
@@ -26,18 +25,17 @@ use crate::base64;
 use crate::cluster_tree::Step;
 use crate::cxx::{noexcept, with_string, StdStringObj};
 use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
-use crate::group::{do_get_table, group_key2ndx_checked, group_size, table_keys_index};
+use crate::group::Group;
 use crate::libstdcxx::StdString;
 use crate::memory_output_stream::Ios;
 use crate::mixed_value::MixedValue;
 use crate::obj::{get_any, get_target_table, Obj};
 use crate::serializer::timestamp_text;
-use crate::table::columns::get_parent_group;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
     get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_unsafe_create};
+use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
 use crate::to_string::{OStream, Ostream};
 use crate::types::{data_type, Mixed, ObjLink, TableRef, Timestamp};
 
@@ -292,33 +290,6 @@ pub unsafe extern "C" fn mixed_to_json(this: *const Mixed, out: *mut Ostream, mo
 // Group, Table
 // ---------------------------------------------------------------------------
 
-/// `Group::check_attached()`
-///
-/// # Safety
-/// `group` must be a constructed `Group`.
-unsafe fn check_attached(group: *const u8) {
-    // SAFETY: same contract.
-    unsafe {
-        if !group.add(L::Group_m_attached).cast::<bool>().read() {
-            crate::serializer::throw_stale_accessor();
-        }
-    }
-}
-
-/// `Group::get_table(TableKey)` (inline).
-///
-/// # Safety
-/// `group` must be a constructed `Group`.
-unsafe fn group_get_table(group: *const u8, key: u32) -> TableRef {
-    // SAFETY: same contract. The accessor of a table is made on first use, also by the const
-    // overload.
-    unsafe {
-        check_attached(group); // Throws
-        let ndx = group_key2ndx_checked(group, key); // Throws
-        table_ref_unsafe_create(do_get_table(group.cast_mut(), ndx)) // Throws
-    }
-}
-
 /// `Table::is_embedded()`
 ///
 /// # Safety
@@ -328,52 +299,26 @@ unsafe fn is_embedded(table: *const u8) -> bool {
     unsafe { table.add(L::Table_m_table_type).read() == TABLE_TYPE_EMBEDDED }
 }
 
-/// `TableKeys`, which has an iterator to find `keys[i]`.
-#[repr(C)]
-struct TableKeys {
-    group: *const u8,
-    pos: usize,
-    index_in_group: usize,
-    table_key: u32,
-}
-const _: () = {
-    assert!(size_of::<TableKeys>() == L::TableKeyIterator_SIZE);
-    assert!(offset_of!(TableKeys, group) == L::TableKeyIterator_m_group);
-    assert!(offset_of!(TableKeys, pos) == L::TableKeyIterator_m_pos);
-    assert!(offset_of!(TableKeys, index_in_group) == L::TableKeyIterator_m_index_in_group);
-    assert!(offset_of!(TableKeys, table_key) == L::TableKeyIterator_m_table_key);
-};
-
-impl TableKeys {
-    fn new(group: *const u8) -> Self {
-        TableKeys { group, pos: 0, index_in_group: 0, table_key: ObjLink::NULL.table }
-    }
-}
-
 /// `void Group::schema_to_json(std::ostream& out) const`
 ///
 /// # Safety
-/// `this` must be a constructed `Group`, and `out` a constructed `std::ostream`.
+/// `out` must be a constructed `std::ostream`.
 #[export_name = "_ZNK5realm5Group14schema_to_jsonERSo"]
-pub unsafe extern "C-unwind" fn group_schema_to_json(this: *const u8, out: *mut Ostream) {
-    // SAFETY: same contract. The group has a table for each of the keys.
-    unsafe {
-        check_attached(this); // Throws
-        let out = OStream::from_raw(out);
-        out.write(b"[").endl(); // Throws
-        let mut keys = TableKeys::new(this);
-        let size = group_size(this);
-        for i in 0..size {
-            let key = table_keys_index((&raw mut keys).cast(), i);
-            let table = group_get_table(this, key); // Throws
-            table_schema_to_json(Table::from_ptr(table_ref_arrow(&table)), out.as_mut_ptr()); // Throws
-            if i + 1 < size {
-                out.write(b","); // Throws
-            }
-            out.endl(); // Throws
+pub unsafe extern "C-unwind" fn group_schema_to_json(this: &Group, out: *mut Ostream) {
+    this.check_attached(); // Throws
+    // SAFETY: same contract.
+    let out = unsafe { OStream::from_raw(out) };
+    out.write(b"[").endl(); // Throws
+    let len = this.table_count();
+    for (ndx, key) in this.iter_table_keys().enumerate() {
+        // SAFETY: the stream is constructed.
+        unsafe { table_schema_to_json(this.attached_table(key), out.as_mut_ptr()) }; // Throws
+        if ndx + 1 < len {
+            out.write(b","); // Throws
         }
-        out.write(b"]").endl(); // Throws
+        out.endl(); // Throws
     }
+    out.write(b"]").endl(); // Throws
 }
 
 /// `void Group::to_json(std::ostream& out, JSONOutputMode output_mode) const`
@@ -381,33 +326,29 @@ pub unsafe extern "C-unwind" fn group_schema_to_json(this: *const u8, out: *mut 
 /// # Safety
 /// As for [`group_schema_to_json`].
 #[export_name = "_ZNK5realm5Group7to_jsonERSoNS_14JSONOutputModeE"]
-pub unsafe extern "C-unwind" fn group_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    // SAFETY: same contract. The group has a table for each of the keys, and a table has a
-    // name.
-    unsafe {
-        check_attached(this); // Throws
-        let out = OStream::from_raw(out);
-        out.write(b"{").endl(); // Throws
-        let mut keys = TableKeys::new(this);
-        let mut first = true;
-        for i in 0..group_size(this) {
-            let key = table_keys_index((&raw mut keys).cast(), i);
-            let table = group_get_table(this, key); // Throws
-            if is_embedded(table_ref_arrow(&table)) {
-                continue;
-            }
-            if !first {
-                out.write(b","); // Throws
-            }
-            first = false;
-            out.write(b"\""); // Throws
-            out.string_data(get_class_name(Table::from_ptr(table_ref_arrow(&table))).as_bytes()); // Throws
-            out.write(b"\"").write(b":"); // Throws
-            table_to_json(table_ref_arrow(&table), out.as_mut_ptr(), mode); // Throws
-            out.endl(); // Throws
+pub unsafe extern "C-unwind" fn group_to_json(this: &Group, out: *mut Ostream, mode: i32) {
+    this.check_attached(); // Throws
+    // SAFETY: same contract.
+    let out = unsafe { OStream::from_raw(out) };
+    out.write(b"{").endl(); // Throws
+    let mut first = true;
+    for key in this.iter_table_keys() {
+        let table = this.attached_table(key); // Throws
+        if table.is_embedded() {
+            continue;
         }
-        out.write(b"}").endl(); // Throws
+        if !first {
+            out.write(b","); // Throws
+        }
+        first = false;
+        // SAFETY: a table has a name, which can be read until the group changes.
+        out.write(b"\"").string_data(unsafe { get_class_name(table).as_bytes() }); // Throws
+        out.write(b"\"").write(b":"); // Throws
+        // SAFETY: the table and the stream are constructed.
+        unsafe { table_to_json(table.as_ptr(), out.as_mut_ptr(), mode) }; // Throws
+        out.endl(); // Throws
     }
+    out.write(b"}").endl(); // Throws
 }
 
 /// `void Table::to_json(std::ostream& out, JSONOutputMode output_mode) const`: a list of the
@@ -463,7 +404,7 @@ unsafe extern "C-unwind" fn print_link(link: *mut u8, value: *const Mixed) {
         // Without a table for the column, it must be a typed link.
         let is_typed_link = !const_table_ref_bool(target_table);
         let target_table = if is_typed_link {
-            group_get_table(get_parent_group(Table::from_ptr(table_ref_arrow(&obj.table_ref()))), table_key) // Throws
+            Table::from_ptr(table_ref_arrow(&obj.table_ref())).group().table_ref(table_key) // Throws
         } else {
             *target_table
         };

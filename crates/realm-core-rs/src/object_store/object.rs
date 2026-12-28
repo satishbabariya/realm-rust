@@ -843,8 +843,7 @@ unsafe fn construct_from_link(this: *mut u8, r: *const [usize; 2], key: i64, tab
     unsafe {
         let rp = (*r)[0] as *mut u8;
         let parent = Obj::null();
-        let mut o = Obj::null();
-        crate::group::get_object((&raw mut o).cast(), realm_read_group(rp), crate::types::ObjLink::new(key, table_key as u32));
+        let o = crate::group::Group::at(realm_read_group(rp)).object(crate::types::ObjLink::new(key, table_key as u32));
         let s = schema_find_key(rp.add(REALM_SCHEMA), table_key as u32);
         construct_copying(this, r, s, &o as *const Obj as *const u8, &parent as *const Obj as *const u8, NULL_COL_KEY);
     }

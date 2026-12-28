@@ -24,7 +24,7 @@ use std::io::Write;
 use crate::abi::layout as L;
 use crate::cxx::{operator_delete, operator_new, with_object, with_string, StdStringObj};
 use crate::geospatial::geospatial_to_string;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::{StdString, StdVec};
 use crate::mixed::ostream_mixed;
 use crate::object_id::ObjectIdV;

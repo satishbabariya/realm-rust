@@ -13,7 +13,7 @@ use super::{Stage, Transaction};
 use crate::abi::array::LocalArray;
 use crate::db::txn::{db_release_read_lock, ReadLockGuard};
 use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::history::handle::HistoryRef;
 use crate::obj::throw_illegal_operation;
 use crate::transact_log::parser::{BlockStream, ChangesetStream};

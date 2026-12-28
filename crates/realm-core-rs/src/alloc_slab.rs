@@ -43,7 +43,7 @@ mod header;
 mod mapping;
 
 pub(crate) use attach::Config;
-pub(crate) use header::{init_streaming_header, Header};
+pub(crate) use header::{Header, StreamingFooter};
 
 use blocks::{block_size, Block, SizeClass, Slab};
 use mapping::{MapEntry, MemBuffer, OldMapping, OldRefTranslation};
@@ -293,6 +293,11 @@ impl SlabAlloc {
 
     fn set_baseline(&self, baseline: usize) {
         self.base.baseline().store(baseline, Ordering::SeqCst);
+    }
+
+    /// `m_mapping_version`: changes when a part of the file gets another address.
+    pub(crate) fn mapping_version(&self) -> u64 {
+        self.mapping_version.load(Ordering::Relaxed)
     }
 
     /// `get_commit_size()`

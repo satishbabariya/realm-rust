@@ -16,7 +16,7 @@ use crate::copy_replication::CopyReplication;
 use crate::cxx::with_object;
 use crate::dictionary::{string_bytes, Dictionary};
 use crate::error_codes::code::BrokenInvariant;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::{CxxBox, LocalVec, Movable};
 use crate::lst::mixed::LstMixed;
 use crate::lst::ListBase;

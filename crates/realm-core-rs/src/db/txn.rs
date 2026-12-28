@@ -8,7 +8,7 @@ use crate::cxx::with_string;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
 use crate::interprocess_condvar::Timespec;
-use crate::rb_tree::{RbTree, TreeGuard};
+use crate::rb_tree::TreeGuard;
 use crate::table::objects::clear as table_clear;
 use crate::to_string::with_format;
 use crate::top_ref_map::TopRefMap;
@@ -249,15 +249,8 @@ pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: &Db) {
 pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
     let (current_version, _) = this.version_manager().latest_snapshot(); // Throws
 
-    // SAFETY: same contract. The transaction is a group, which has the set of tables.
-    unsafe {
-        let group = transaction.group();
-        let tables_to_clear = group.as_ptr().add(L::Group_m_tables_to_clear).cast::<RbTree<u32>>();
-        for key in (*tables_to_clear).iter() {
-            table_clear(group.table(*key)); // Throws
-        }
-        RbTree::clear(tables_to_clear, |_| ());
-    }
+    let group = transaction.group();
+    group.drain_tables_to_clear(|key| table_clear(group.table(key))); // Throws
 
     let new_version;
     if let Some(replication) = this.replication() {

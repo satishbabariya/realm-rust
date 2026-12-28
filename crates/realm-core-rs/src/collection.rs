@@ -22,7 +22,7 @@ use crate::collection_parent::elem::{MixE, StrE};
 use crate::collection_parent::ostream_path;
 use crate::cxx::{operator_delete, PendingException};
 use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::lst::key::KeyE;
 use crate::obj::mixed_string;

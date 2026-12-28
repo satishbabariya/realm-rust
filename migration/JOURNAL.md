@@ -7012,3 +7012,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`free_block` sets only the ref of a freed block, not its links.** A block that is merged keeps what was in its memory, and a
   later node can have those bytes as padding in the file. Clearing the links changed 5 bytes of the `mixed` trace, and nothing in
   the unwind probe.
+- **`Group` is typed, with its parts in `group/`:** table accessors and their recycler, tables, top array, writing, and what runs
+  before `main`. Its class objects are Rust statics, except those of the memory streams.
+- **A slot of the table accessors is an atomic pointer.** Threads that share a frozen group read it without a lock. The code that
+  runs before `main` and the recycler use `OnceLock`, which allocates nothing.
+- **The search for `_GLOBAL__sub_I_s2cellid.cc` maps the executable and reads it as a slice,** with checked offsets.
+- **`Group::table_name` has no check that the group is attached.** The key is not found then, as in C++.

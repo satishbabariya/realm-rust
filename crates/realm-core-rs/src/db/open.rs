@@ -4,7 +4,7 @@
 use core::ptr::null;
 
 use super::options::{durability, DbOptions};
-use super::txn::{db_release_all_read_locks, TransactionRef};
+use super::txn::db_release_all_read_locks;
 use super::*;
 use crate::abi::array::ArrayCell;
 use crate::abi::vtable::{name_bytes, si_class_type_info};
@@ -21,14 +21,14 @@ use crate::exceptions::{
     throw_incompatible_lock_file, throw_unsupported_file_format_version,
 };
 use crate::file::{file_move, file_remove, file_sync, get_size, prealloc, resize, rw_unlock, try_make_dir};
-use crate::group::handle::Group;
 use crate::group::{
-    default_table_writer_write_history, default_table_writer_write_names, default_table_writer_write_tables,
-    get_free_space_size, get_history_size, get_target_file_format_version_for_session, get_version_and_history_info,
-    read_only_version_check, validate_top_array, write_file,
+    default_table_writer_write_names, default_table_writer_write_tables, read_only_version_check,
+    target_file_format_version, validate_top_array, DefaultTableWriter, Group, HistoryInfo, HistoryVersion,
+    TI_DEFAULT_TABLE_WRITER,
 };
 use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
+use crate::output_stream::OutputStream;
 use crate::replication::history_name;
 use crate::transaction::replicate::replicate;
 use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
@@ -37,12 +37,6 @@ use crate::utilities::millisleep;
 catchable! {
     /// `realm::SlabAlloc::Retry`.
     struct Retry => realm_rs_db_catch_retry, "_ZTIN5realm9SlabAlloc5RetryE"
-}
-
-/// The version of the file format that a session with this history needs.
-fn target_file_format_version(current: i32, history_type: i32) -> i32 {
-    // SAFETY: the function only looks at the numbers.
-    unsafe { get_target_file_format_version_for_session(current, history_type) }
 }
 
 /// The size of the header of a file, which is all that an empty database has.
@@ -265,7 +259,7 @@ impl Db {
         unsafe {
             let top_ref = self.alloc.attach_file(path, &mut config, null_mut()); // Throws
             let detach = OnDrop::new(|| self.alloc.detach());
-            read_only_version_check(self.alloc.as_ptr(), top_ref, (&raw const *path).cast()); // Throws
+            read_only_version_check(&self.alloc, top_ref, path); // Throws
             self.set_fake_read_lock(top_ref, self.alloc.baseline()); // Throws
             detach.cancel();
         }
@@ -558,9 +552,7 @@ impl Opening<'_> {
         let alloc = &self.db.alloc;
         // SAFETY: the file is attached, and this is its top ref.
         let validate = || unsafe {
-            alloc.with_top_array(self.top_ref, |top| {
-                validate_top_array(top.as_ptr().0.cast(), alloc.as_ptr(), 0, 0, 0, 0) // Throws
-            }) // Throws
+            alloc.with_top_array(self.top_ref, |top| validate_top_array(top, alloc, None, None)) // Throws
         };
         catch::<InvalidDatabase>(validate, |e: &Caught<InvalidDatabase>| {
             // SAFETY: the exception has its path at this offset.
@@ -580,20 +572,11 @@ impl Opening<'_> {
     /// mapped lock file.
     unsafe fn begin_session(&mut self, info: &SharedInfo, versions: &VersionManagerBox, config: &Config) -> Attempt {
         let (alloc, top_ref) = (&self.db.alloc, self.top_ref);
-        let mut version = 0;
-        let mut stored_history_type = 0;
         // SAFETY: this is the top ref of the attached file.
-        unsafe {
-            alloc.with_top_array(top_ref, |top| {
-                get_version_and_history_info(
-                    top.as_ptr().0.cast(),
-                    &mut version,
-                    &mut stored_history_type,
-                    &mut self.stored_history_schema_version,
-                )
-            })
-        };
-        self.check_history(stored_history_type); // Throws
+        let HistoryVersion { version, history_type, history_schema_version } =
+            unsafe { alloc.with_top_array(top_ref, HistoryVersion::of) };
+        self.stored_history_schema_version = history_schema_version;
+        self.check_history(history_type); // Throws
 
         // SAFETY: same contract.
         unsafe {
@@ -708,11 +691,7 @@ impl Opening<'_> {
         }
         let log_sizes = |top: &ArrayCell| {
             let file_size = Group::logical_file_size_in(top);
-            // SAFETY: the array is the top array of a group.
-            let (history_size, free_space_size) = unsafe {
-                let top = top.as_ptr().0.cast();
-                (get_history_size(top), get_free_space_size(top))
-            };
+            let (history_size, free_space_size) = (Group::history_size_in(top), Group::free_space_size_in(top));
             log(c"   File size: %1", size(file_size));
             log(c"   User data size: %1", size(file_size.wrapping_sub(free_space_size + history_size)));
             log(c"   Free space size: %1", size(free_space_size));
@@ -874,71 +853,22 @@ pub unsafe extern "C-unwind" fn db_create_new_history_unique(this: &Db, replicat
 // compact / write_copy
 // ---------------------------------------------------------------------------
 
-/// `Group::DefaultTableWriter`, or a class with the same members that derives from it.
-#[repr(C)]
-struct TableWriter {
-    vptr: *const u8,
-    group: *const u8,
-    should_write_history: bool,
-}
-const _: () = assert!(size_of::<TableWriter>() == 24 && offset_of!(TableWriter, group) == 8);
-const _: () = assert!(offset_of!(TableWriter, should_write_history) == 16);
-
-impl TableWriter {
-    /// `Group::DefaultTableWriter(true)`
-    fn default() -> Self {
-        // SAFETY: only the address of the vtable is used, which has two entries before the functions.
-        Self::with_vtable(unsafe { (&raw const DEFAULT_TABLE_WRITER_VTABLE).cast::<u8>().add(16) })
-    }
-
-    /// `NoClientFileIdWriter()`
-    fn without_file_id() -> Self {
-        Self::with_vtable(address_point(&NO_FILE_ID_WRITER_VTABLE))
-    }
-
-    fn with_vtable(vptr: *const u8) -> Self {
-        TableWriter { vptr, group: null(), should_write_history: true }
-    }
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm5Group18DefaultTableWriterE"]
-    static DEFAULT_TABLE_WRITER_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm5Group18DefaultTableWriterE"]
-    static DEFAULT_TABLE_WRITER_TI: [u8; 0];
-}
-
 /// `NoClientFileIdWriter`, a class in `write_copy`: a `DefaultTableWriter` that writes no `sync_file_id`.
 static NO_FILE_ID_WRITER_VTABLE: [Slot; 7] = {
-    /// `DefaultTableWriter::HistoryInfo`
-    #[repr(C)]
-    struct HistoryInfo {
-        history_ref: usize,
-        history_type: i32,
-        history_schema_version: i32,
-        sync_file_id: u64,
-    }
     const NAME: &str =
         "*ZN5realm2DB10write_copyESt17basic_string_viewIcSt11char_traitsIcEEPKcE20NoClientFileIdWriter\0";
     static TS: [u8; NAME.len()] = name_bytes(NAME);
-    static TI: [Slot; 3] = si_class_type_info(&TS, (&raw const DEFAULT_TABLE_WRITER_TI).cast());
+    static TI: [Slot; 3] = si_class_type_info(&TS, TI_DEFAULT_TABLE_WRITER.as_ptr().cast());
 
-    /// # Safety
-    /// As for `default_table_writer_write_history`.
-    unsafe extern "C-unwind" fn write_history(ret: *mut HistoryInfo, this: *mut u8, out: *mut u8) -> *mut HistoryInfo {
-        // SAFETY: same contract. The function writes the result.
-        unsafe {
-            default_table_writer_write_history(ret.cast(), this, out); // Throws
-            (*ret).sync_file_id = 0;
-        }
-        ret
+    extern "C-unwind" fn write_history(this: &DefaultTableWriter, out: &mut OutputStream) -> HistoryInfo {
+        this.write_history(out).without_file_id() // Throws
     }
-    extern "C" fn d1(_this: *mut TableWriter) {}
+    extern "C" fn d1(_this: *mut DefaultTableWriter) {}
     /// # Safety
     /// `this` must be from `new`, and is not used again.
-    unsafe extern "C" fn d0(this: *mut TableWriter) {
+    unsafe extern "C" fn d0(this: *mut DefaultTableWriter) {
         // SAFETY: same contract.
-        unsafe { crate::cxx::operator_delete(this.cast(), size_of::<TableWriter>()) }
+        unsafe { crate::cxx::operator_delete(this.cast(), size_of::<DefaultTableWriter>()) }
     }
     [
         Slot::new(null()),
@@ -950,18 +880,6 @@ static NO_FILE_ID_WRITER_VTABLE: [Slot; 7] = {
         Slot::new(d0 as *const u8),
     ]
 };
-
-impl TransactionRef {
-    /// `write(file, encryption_key, version_number, writer)`
-    ///
-    /// # Safety
-    /// The key must be null or have 64 bytes.
-    unsafe fn write_file(&self, file: &File, encryption_key: *const u8, version: u64, mut writer: TableWriter) {
-        let file = (&raw const *file).cast_mut().cast();
-        // SAFETY: same contract.
-        unsafe { write_file(self.as_ptr(), file, encryption_key, version, (&raw mut writer).cast()) } // Throws
-    }
-}
 
 /// `std::unique_ptr<char[]>` with an encryption key.
 struct KeyBuffer(*mut [u8; 64]);
@@ -1058,7 +976,8 @@ impl Db {
                 file.open(tmp_path.as_bytes(), L::File_access_ReadWrite, L::File_create_Must, 0); // Throws
                 let version = info.latest_version_number.get() + u64::from(bump_version_number);
                 // SAFETY: same contract.
-                unsafe { transaction.write_file(file, write_key, version, TableWriter::default()) }; // Throws
+                let write_key = unsafe { write_key.cast::<[u8; 64]>().as_ref() };
+                transaction.group().write_file(file, write_key, version, &DefaultTableWriter::new(true)); // Throws
                 if !get_disable_sync_to_disk() && info.durability != durability::UNSAFE {
                     file_sync(file); // Throws
                 }
@@ -1127,8 +1046,12 @@ pub unsafe extern "C-unwind" fn db_write_copy(
         resize(file, 0); // Throws
         let start = Instant::now();
         let version = this.info().latest_version_number.get();
-        // SAFETY: same contract.
-        unsafe { transaction.write_file(file, output_encryption_key, version, TableWriter::without_file_id()) }; // Throws
+        // SAFETY: same contract. The vtable has the functions of the class.
+        let (key, writer) = unsafe {
+            let writer = DefaultTableWriter::with_vtable(&NO_FILE_ID_WRITER_VTABLE, true);
+            (output_encryption_key.cast::<[u8; 64]>().as_ref(), writer)
+        };
+        transaction.group().write_file(file, key, version, &writer); // Throws
         if this.logger().is_some() {
             let args = [Printable::bytes(path), start.microseconds_until(Instant::now())];
             this.log(LEVEL_INFO, c"DB written to '%1' in %2 us", &args); // Throws

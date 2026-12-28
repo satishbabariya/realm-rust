@@ -106,8 +106,7 @@ const MIXED_TYPE_TYPED_LINK: i32 = 0x11;
 const MIXED_LINK_KEY: usize = 8;
 const MIXED_LINK_TABLE: usize = 16;
 
-/// `sizeof(Obj)`, `sizeof(Results)`, `sizeof(Query)`.
-pub(super) const OBJ_SIZE: usize = 0x40;
+/// `sizeof(Results)`, `sizeof(Query)`.
 const RESULTS_SIZE: usize = 0x2d0;
 pub(super) const QUERY_SIZE: usize = 0x88;
 
@@ -1022,15 +1021,10 @@ pub unsafe extern "C-unwind" fn collection_record_audit_read_mixed(this: *const 
         let record = vslot::<RecordRead>(audit, VS_AUDIT_RECORD_READ);
         let col = cb_get_col_key(coll(this));
         let parent = cb_get_obj(coll(this));
-        let group = realm_read_group(realm(this));
-        let mut obj = [0u64; OBJ_SIZE / 8];
-        crate::group::get_object(
-            obj.as_mut_ptr().cast(),
-            group,
-            crate::types::ObjLink::new(*f::<i64>(value, MIXED_LINK_KEY), *f::<u32>(value, MIXED_LINK_TABLE)),
-        );
+        let link = crate::types::ObjLink::new(*f::<i64>(value, MIXED_LINK_KEY), *f::<u32>(value, MIXED_LINK_TABLE));
+        let obj = crate::group::Group::at(realm_read_group(realm(this))).object(link);
         let version = realm_read_transaction_version(realm(this));
-        record(audit, version, obj.as_ptr().cast(), parent, col)
+        record(audit, version, (&raw const obj).cast(), parent, col)
     }
 }
 

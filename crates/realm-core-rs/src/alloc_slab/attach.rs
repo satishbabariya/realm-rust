@@ -17,7 +17,7 @@ use crate::file::{
     file_sync, format_errno_into, get_size, page_size, prealloc, resize, set_encryption_key, File,
 };
 use crate::file_mapper::round_up_to_page_size;
-use crate::group::handle::Group;
+use crate::group::Group;
 use crate::libstdcxx::StdString;
 use crate::to_string::with_format;
 use crate::types::Printable;

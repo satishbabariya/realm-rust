@@ -28,7 +28,7 @@ use crate::bpt::{Bpt, Tree};
 use core::ptr::null_mut;
 use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::dictionary::Dictionary;
-use crate::group::group_size;
+use crate::group::Group;
 use crate::collection_parent::set_t::Set;
 use crate::set::lnk_set::LnkSet;
 use crate::lst::key::KeyE;
@@ -873,7 +873,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
             }
             (*mp).dealloc();
         }));
-        super::sectioned_results::default_append(mp, group_size(group));
+        super::sectioned_results::default_append(mp, Group::at(group).table_count());
         let get_mapping = move |key: u32| -> *mut LinkInfo {
             let ndx = (key & 0xffff) as usize;
             let n = (*mp).len();
@@ -883,7 +883,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
             (*mp).b.add(ndx)
         };
 
-        crate::group::handle::Group::from_ptr(group).expect("there is a group").for_each_table_key(|tk| {
+        Group::at(group).for_each_table_key(|tk| {
             let cur = crate::transaction::group_get_table(group, tk).table as *const u8;
             let backlinks = if has_key_paths { get_mapping(tk) } else { null_mut() };
             Table::from_ptr(cur).backlink_columns_by_leaf().any(|backlink_col| {

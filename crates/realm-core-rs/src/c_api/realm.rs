@@ -1849,7 +1849,7 @@ pub unsafe extern "C-unwind" fn realm_remove_table(realm: *mut u8, table_name: *
                 let g = R::read_group(r);
                 let t = crate::table_ref::table_ref_arrow(&tref);
                 let key = *(t.add(crate::abi::layout::Table_m_key) as *const u32);
-                crate::group::remove_table_by_key(g, key);
+                crate::group::Group::at(g).remove_table(key);
                 table_deleted.write(true);
             }
         }
