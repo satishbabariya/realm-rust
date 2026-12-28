@@ -895,7 +895,8 @@ pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8
                     if m.m_type == 0 {
                         o.write(Obj::null());
                     } else if m.m_type == MT_LINK {
-                        o.write(crate::obj::table_get_object(const_table_ref_arrow(r.add(R_TABLE).cast()), m.w[0] as i64));
+                        let table = Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast()));
+                        o.write(table.clusters.get(m.w[0] as i64));
                     } else if m.m_type - 1 == MT_TYPED_LINK - 1 {
                         let g = table_get_parent_group(Table::from_ptr(const_table_ref_arrow(r.add(R_TABLE).cast())));
                         crate::group::get_object(o.cast(), g, crate::types::ObjLink::new(m.w[0] as i64, m.w[1] as u32));
@@ -913,7 +914,7 @@ pub unsafe extern "C-unwind" fn results_try_get_obj(ret: *mut OptObj, r: *mut u8
                 if row < tv_size(tv) {
                     let key = tv_key(tv, row);
                     let t = const_table_ref_arrow(tv.add(L::TableView_m_table).cast());
-                    o.write(crate::obj::tree_try_get_obj(t.add(L::Table_m_clusters), key));
+                    o.write(Table::from_ptr(t).clusters.find(key).unwrap_or(Obj::null()));
                     (*ret).e = true;
                     return ret;
                 }
@@ -1254,7 +1255,7 @@ pub unsafe extern "C-unwind" fn results_index_of_query(r: *mut u8, q: *mut u8) -
         let row = query_find(query.0);
         let res = if row != NULL_KEY {
             let t = const_table_ref_arrow(r.add(R_TABLE).cast());
-            let o = crate::obj::table_get_object(t, row);
+            let o = Table::from_ptr(t).clusters.get(row);
             results_index_of_obj(r, &o)
         } else {
             NPOS

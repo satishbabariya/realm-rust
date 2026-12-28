@@ -917,7 +917,7 @@ pub unsafe extern "C-unwind" fn list_get_obj(ret: *mut Obj, this: *const u8, ndx
         let tt = cb_get_target_table(c);
         let t = crate::table_ref::table_ref_arrow(&tt);
         let key = links(c).get(ndx);
-        ret.write(crate::obj::table_get_object(t, key));
+        ret.write(crate::table::Table::from_ptr(t).clusters.get(key));
         super::collection::collection_record_audit_read_obj(this, ret.cast());
         ret
     }

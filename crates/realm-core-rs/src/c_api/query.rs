@@ -1098,7 +1098,7 @@ pub unsafe extern "C-unwind" fn realm_query_find_first(
             // SAFETY: the Query is live; `get_table()->get_key()`.
             let table_key = unsafe {
                 let table: TableRefRepr = rd(q, L::Query_m_table);
-                crate::obj::table_key(const_table_ref_arrow(&table))
+                crate::table::Table::from_ptr(const_table_ref_arrow(&table)).key()
             };
             // SAFETY: `out_value` is writable.
             unsafe {

@@ -395,8 +395,7 @@ pub extern "C-unwind" fn table_eq(t: &Table, other: &Table) -> bool {
         } else {
             other.clusters.get(obj.key) // Throws
         };
-        // SAFETY: both objects are valid.
-        equal = other_obj.truthy() && unsafe { crate::obj::compare::obj_eq(obj, &other_obj) }; // Throws
+        equal = other_obj.truthy() && obj.is_equal(&other_obj); // Throws
         if equal { Step::Next } else { Step::Stop }
     }); // Throws
     equal

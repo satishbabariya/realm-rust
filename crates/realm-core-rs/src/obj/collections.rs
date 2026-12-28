@@ -1,38 +1,23 @@
-//! Collection accessors on an `Obj`, and the collection constructors whose
-//! first archive definers are ported members (`Set<Mixed>(ColKey, size_t)`,
-//! `DummyParent(TableRef, ref_type)`).
+//! The collections of an object.
 
-#![allow(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+use core::mem::MaybeUninit;
 
 use super::*;
-use crate::db::SharedPtr;
 use crate::bpt::export;
-use crate::collection_parent::collection_parent_d2;
+use crate::collection::base::{CollectionBase, UniqueCollection};
 use crate::collection_parent::elem::MixE;
 use crate::collection_parent::set_t::Set;
-use crate::collection::base::UniqueCollection;
-use crate::dictionary::Dictionary;
-use crate::lst::ListBase;
-use crate::path_element::Path;
-use crate::set::SetBase;
+use crate::collection_parent::{new_collection, new_list, new_set_base};
+use crate::db::SharedPtr;
+use crate::dictionary::json::DummyParent;
+use crate::dictionary::{string_bytes, Dictionary};
+use crate::libstdcxx::StdVec;
 use crate::lst::lnk_lst::{LnkLst, OBJ_LIST};
 use crate::lst::mixed::LstMixed;
+use crate::lst::ListBase;
+use crate::path_element::{Path, PathElement};
 use crate::set::lnk_set::{self, LnkSet};
-
-/// CollectionBase vtable slots.
-pub(crate) const VS_D0: usize = 0x08;
-pub(crate) const VS_SIZE: usize = 0x10;
-pub(crate) const VS_GET_ANY: usize = 0x18;
-pub(crate) const VS_GET_COLLECTION_TYPE: usize = 0x28;
-pub(crate) const VS_GET_DICTIONARY: usize = 0xe8;
-pub(crate) const VS_GET_LIST: usize = 0xf0;
-pub(crate) const VS_SET_OWNER: usize = 0xf8;
-
-#[inline]
-pub(crate) unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    *(*(obj as *const *const u8)).add(slot).cast::<*const u8>()
-}
+use crate::set::SetBase;
 
 /// Runs `f` on drop unless disarmed (cleanup while unwinding).
 pub(crate) struct Guard<F: FnMut()>(pub(crate) Option<F>);
@@ -49,45 +34,155 @@ impl<F: FnMut()> Drop for Guard<F> {
     }
 }
 
-// ABI-identical redeclarations of symbols other modules declare with other
-// pointee types.
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZN5realm16CollectionParent16get_listbase_ptrENS_6ColKeyEh"]
-    fn cp_get_listbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8;
-    #[link_name = "_ZN5realm16CollectionParent15get_setbase_ptrENS_6ColKeyEh"]
-    fn cp_get_setbase_ptr(ret: *mut *mut u8, col: i64, level: u8) -> *mut *mut u8;
-    #[link_name = "_ZN5realm16CollectionParent18get_collection_ptrENS_6ColKeyEh"]
-    fn cp_get_collection_ptr(ret: *mut [*mut u8; 2], col: i64, level: u8) -> *mut [*mut u8; 2];
-}
-extern "C" {
-    #[link_name = "__dynamic_cast"]
-    fn dynamic_cast(p: *const u8, src: *const u8, dst: *const u8, hint: isize) -> *mut u8;
-    #[link_name = "_ZTIN5realm14CollectionBaseE"]
-    static TI_COLLECTION_BASE: u8;
-    #[link_name = "_ZTIN5realm10DictionaryE"]
-    pub(crate) static TI_DICTIONARY: u8;
-    #[link_name = "_ZTIN5realm10CollectionE"]
-    static TI_COLLECTION: u8;
-    #[link_name = "_ZTIN5realm3LstINS_5MixedEEE"]
-    static TI_LST_MIXED: u8;
-    #[link_name = "_ZTVN5realm11DummyParentE"]
-    static DUMMY_PARENT_VTABLE: [*const u8; 0];
+/// The collection that a pointer has, which must not be null.
+fn collection_of(collection: &SharedPtr) -> &CollectionBase {
+    assert!(!collection.get().is_null());
+    // SAFETY: the functions here use this only for pointers to a `CollectionBase`.
+    unsafe { CollectionBase::from_ptr(collection.get()) }
 }
 
-/// `dynamic_cast<Dictionary*>(CollectionBase*)`
-pub(crate) unsafe fn as_dictionary(p: *const u8) -> *mut u8 {
-    if p.is_null() {
-        return core::ptr::null_mut();
+/// The value that an element of a path has in a collection. Throws if there is no such element.
+fn value_at(collection: &CollectionBase, element: &PathElement) -> Mixed {
+    match collection.as_dictionary() {
+        // SAFETY: the key is in the path, which does not change.
+        Some(dictionary) => unsafe { dictionary.get(&bytes_mixed(element.get_key())) }, // Throws
+        None => collection.get_any(element.get_index()),                                // Throws
     }
-    dynamic_cast(p, &raw const TI_COLLECTION_BASE, &raw const TI_DICTIONARY, 0)
 }
-/// `dynamic_cast<Lst<Mixed>*>(CollectionBase*)`
-unsafe fn as_lst_mixed(p: *const u8) -> *mut u8 {
-    if p.is_null() {
-        return core::ptr::null_mut();
+
+/// `Mixed(StringData)`, for a string that is not null.
+fn bytes_mixed(string: &[u8]) -> Mixed {
+    StringData { data: string.as_ptr(), size: string.len() }.into()
+}
+
+/// Replaces a collection by the nested one that `value`, its element, is. Returns false if it is
+/// not a collection.
+fn enter(collection: &mut SharedPtr, element: &PathElement, value: &Mixed) -> bool {
+    let nested = if value.is_type(data_type::LIST) {
+        collection_of(collection).list_at(element) // Throws
+    } else if value.is_type(data_type::DICTIONARY) {
+        collection_of(collection).dictionary_at(element) // Throws
+    } else {
+        return false;
+    };
+    *collection = nested;
+    true
+}
+
+/// The collections of a property. All of these throw if the object is not valid, or if the column
+/// does not have such a collection.
+impl Obj {
+    /// `get_listbase_ptr(ColKey)`
+    pub(crate) fn list(&self, col: i64) -> UniqueCollection<ListBase> {
+        let list = new_list(col); // Throws
+        list.collection().set_owner(self, col); // Throws
+        list
     }
-    dynamic_cast(p, &raw const TI_COLLECTION_BASE, &raw const TI_LST_MIXED, 0)
+
+    /// `get_setbase_ptr(ColKey)`
+    pub(crate) fn set(&self, col: i64) -> UniqueCollection<SetBase> {
+        let set = new_set_base(col); // Throws
+        set.collection.set_owner(self, col); // Throws
+        set
+    }
+
+    /// `get_collection_ptr(ColKey)`: a [`CollectionBase`].
+    pub(crate) fn collection(&self, col: i64) -> SharedPtr {
+        if col_has(col, ATTR_COLLECTION) {
+            let collection = new_collection(col, 0); // Throws
+            collection_of(&collection).set_owner(self, col); // Throws
+            return collection;
+        }
+        // Throws
+        if self.value(col).is_type(data_type::LIST) {
+            LstMixed::new_shared(self, col)
+        } else {
+            Dictionary::new_shared(self, col)
+        }
+    }
+
+    /// `get_collection_ptr(const Path&)`: a [`CollectionBase`], which can be nested. The path starts
+    /// with a column or the name of a property.
+    pub(crate) fn collection_at(&self, path: &Path) -> SharedPtr {
+        let [first, nested @ ..] = path.as_slice() else { panic!("the path is not empty") };
+        let col = first.as_column().unwrap_or_else(|| {
+            let name = first.get_key();
+            self.table().column_key(StringData { data: name.as_ptr(), size: name.len() }) // Throws
+        });
+        let mut collection = self.collection(col); // Throws
+        for element in nested {
+            let value = value_at(collection_of(&collection), element); // Throws
+            if !enter(&mut collection, element, &value) {
+                throw_invalid_argument(code::InvalidArgument, b"Wrong path");
+            }
+        }
+        collection
+    }
+
+    /// `get_collection_by_stable_path(path)`: as [`collection_at`](Self::collection_at), or null if
+    /// there is no such collection any more. The indices are those of [`stable_index`].
+    pub(crate) fn collection_by_stable_path(&self, path: &[u64]) -> SharedPtr {
+        let [first, nested @ ..] = path else { panic!("the path is not empty") };
+        let mut collection = self.collection(self.table().leaf_ndx2colkey(si_index(*first) as usize)); // Throws
+        for index in nested {
+            if !enter_by_index(&mut collection, *index) {
+                return SharedPtr::null();
+            }
+        }
+        collection
+    }
+
+    /// `get_dictionary_ptr(const Path&)`: null if there is another collection.
+    fn dictionary_at(&self, path: &Path) -> SharedPtr {
+        let collection = self.collection_at(path); // Throws
+        match collection_of(&collection).as_dictionary().map(Dictionary::as_ptr) {
+            Some(dictionary) => collection.with_object(dictionary),
+            None => SharedPtr::null(),
+        }
+    }
+
+    /// `get_linkcollection_ptr(ColKey)`: a new `ObjList` that the caller owns, or null if the column
+    /// is not a collection.
+    pub(crate) fn link_collection(&self, col: i64) -> *mut u8 {
+        // Throws
+        if col_has(col, ATTR_LIST) {
+            LnkLst::new_unique(self, col).cast::<u8>().wrapping_add(OBJ_LIST)
+        } else if col_has(col, ATTR_SET) {
+            LnkSet::new_unique(self, col).cast::<u8>().wrapping_add(lnk_set::OBJ_LIST)
+        } else if col_has(col, ATTR_DICTIONARY) {
+            self.with_dictionary(col, Dictionary::new_obj_list)
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+
+    /// Runs `f` with `get_dictionary(col)`, which updates the object first.
+    fn with_dictionary<R>(&self, col: i64, f: impl FnOnce(&Dictionary) -> R) -> R {
+        // SAFETY: this is an object. The dictionary throws if the column is another one.
+        unsafe { Dictionary::with_updated_owner(self, col, f) } // Throws
+    }
+}
+
+/// As [`enter`], for the element with this index in a stable path. Returns false if there is none.
+fn enter_by_index(collection: &mut SharedPtr, index: u64) -> bool {
+    if let Some(dictionary) = collection_of(collection).as_dictionary() {
+        let ndx = dictionary.find_index(index); // Throws
+        if ndx == usize::MAX {
+            return false;
+        }
+        let value = dictionary.get_any(ndx); // Throws
+        let key = dictionary.get_key(ndx); // Throws
+        // SAFETY: the key is a string in the dictionary. The element has a copy of it.
+        let key = unsafe { string_bytes(&key) };
+        return PathElement::with_copied_key(key, |element| enter(collection, element, &value)); // Throws
+    }
+    let Some(list) = collection_of(collection).as_list_of_mixed() else { return false };
+    let ndx = list.find_index(index); // Throws
+    if ndx == usize::MAX {
+        return false;
+    }
+    let value = list.get(ndx); // Throws
+    enter(collection, &PathElement::index(ndx), &value) // Throws
 }
 
 export!("_ZN5realm3SetINS_5MixedEEC1ENS_6ColKeyEm",
@@ -96,301 +191,102 @@ export!("_ZN5realm3SetINS_5MixedEEC1ENS_6ColKeyEm",
         unsafe { Set::construct(this, col) } // Throws
     }
 );
-
-/// `DummyParent::DummyParent(TableRef t, ref_type ref)`: the vptr, the empty
-/// `CollectionParent` members, `m_obj = Obj(t, MemRef(), ObjKey(), 0)` (its
-/// storage version read through `t->`), `m_ref`.
-#[export_name = "_ZN5realm11DummyParentC1ENS_8TableRefEm"]
-pub unsafe extern "C-unwind" fn dummy_parent_c1(this: *mut u8, t_ptr: *mut u8, t_ver: u64, r: usize) {
-    *fld::<*const u8>(this, 0) = (&raw const DUMMY_PARENT_VTABLE).cast::<u8>().add(0x10);
-    *fld::<u64>(this, 8) = 0;
-    *fld::<u64>(this, 16) = 0;
-    *fld::<u8>(this, 24) = 0;
-    let o = this.add(L::DummyParent_m_obj).cast::<Obj>();
-    core::ptr::write(o, Obj::null());
-    (*o).table.set(TableRef { table: t_ptr, version: t_ver });
-    (*o).row.set(0);
-    (*o).valid.set(true);
-    let g = Guard(Some(|| collection_parent_d2(this)));
-    let t = tref_arrow((&raw const (*o).table).cast());
-    (*o).storage_version.set(storage_version(t));
-    *fld::<usize>(this, L::DummyParent_m_ref) = r;
-    g.disarm();
-}
-
-// ---------------------------------------------------------------------------
-// Obj members
-// ---------------------------------------------------------------------------
-
-/// The collections of a property. All of these throw if the object is not valid, or if the column
-/// does not have such a collection.
-impl Obj {
-    /// `get_listbase_ptr(ColKey)`
-    pub(crate) fn list(&self, col: i64) -> UniqueCollection<ListBase> {
-        let mut list = core::ptr::null_mut();
-        // SAFETY: this is an object of its table, which it checks. The result is a new list.
-        unsafe {
-            get_listbase_ptr(&mut list, self, col); // Throws
-            UniqueCollection::from_raw(list)
-        }
+export!("_ZN5realm11DummyParentC1ENS_8TableRefEm",
+    unsafe fn(this: *mut DummyParent, table: *mut u8, version: u64, r#ref: usize) {
+        // SAFETY: C++ passes the memory for the parent, and a table that is null or of a group.
+        unsafe { this.write(DummyParent::new(TableRef { table, version }, r#ref)) } // Throws
     }
+);
 
-    /// `get_setbase_ptr(ColKey)`
-    pub(crate) fn set(&self, col: i64) -> UniqueCollection<SetBase> {
-        let mut set = core::ptr::null_mut();
-        // SAFETY: as in `list`. The result is a new set.
-        unsafe {
-            get_setbase_ptr(&mut set, self, col); // Throws
-            UniqueCollection::from_raw(set)
-        }
+export!("_ZNK5realm3Obj14get_dictionaryENS_10StringDataE",
+    unsafe fn(ret: *mut Dictionary, this: &Obj, name: StringData) -> *mut Dictionary {
+        // SAFETY: C++ passes the memory for the dictionary.
+        unsafe { get_dictionary(ret, this, this.table().column_key(name)) } // Throws
     }
+);
+export!("_ZNK5realm3Obj18get_dictionary_ptrENS_6ColKeyE",
+    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, col: i64) -> *mut SharedPtr {
+        ret.write(this.with_dictionary(col, Dictionary::copy_shared)) // Throws
+    }
+);
+export!("_ZNK5realm3Obj18get_dictionary_ptrERKSt6vectorINS_11PathElementESaIS2_EE",
+    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, path: &Path) -> *mut SharedPtr {
+        ret.write(this.dictionary_at(path)) // Throws
+    }
+);
+export!("_ZNK5realm3Obj18get_collection_ptrERKSt6vectorINS_11PathElementESaIS2_EE",
+    fn(ret: &mut MaybeUninit<SharedPtr>, this: &Obj, path: &Path) -> *mut SharedPtr {
+        ret.write(this.collection_at(path)) // Throws
+    }
+);
 
-    /// `get_collection_ptr(const Path&)`: a [`CollectionBase`](crate::collection::base::CollectionBase).
-    pub(crate) fn collection_at(&self, path: &Path) -> SharedPtr {
-        // SAFETY: as in `list`. A `Path` is a vector.
-        unsafe {
-            SharedPtr::returned_by(|ret| {
-                get_collection_ptr_path(ret, self, core::ptr::from_ref(path).cast()); // Throws
-            })
-        }
-    }
+/// `Dictionary Obj::get_dictionary(ColKey) const`
+///
+/// # Safety
+/// `ret` must be writable for a dictionary, which stays in place.
+#[export_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
+unsafe extern "C-unwind" fn get_dictionary(ret: *mut Dictionary, this: &Obj, col: i64) -> *mut Dictionary {
+    this.checked_refresh(); // Throws
+    // SAFETY: same contract.
+    unsafe { Dictionary::construct_with_owner(ret, this, col) }; // Throws
+    ret
 }
 
 /// `LstBasePtr Obj::get_listbase_ptr(ColKey) const`
+///
+/// # Safety
+/// The object must be as [`Obj`] says, and `ret` writable. These also hold for the functions below.
 #[export_name = "_ZNK5realm3Obj16get_listbase_ptrENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_listbase_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    cp_get_listbase_ptr(ret, col, 0);
-    owned_set_owner(ret, this, col);
+    // SAFETY: same contract.
+    unsafe { ret.write((*this).list(col).into_raw()) }; // Throws
     ret
 }
 
 /// `SetBasePtr Obj::get_setbase_ptr(ColKey) const`
+///
+/// # Safety
+/// As for [`get_listbase_ptr`].
 #[export_name = "_ZNK5realm3Obj15get_setbase_ptrENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_setbase_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    cp_get_setbase_ptr(ret, col, 0);
-    owned_set_owner(ret, this, col);
+    // SAFETY: same contract.
+    unsafe { ret.write((*this).set(col).into_raw()) }; // Throws
     ret
-}
-
-/// `(*ret)->set_owner(*this, col)`; the unique_ptr is destroyed if it throws.
-unsafe fn owned_set_owner(ret: *mut *mut u8, this: *const Obj, col: i64) {
-    let g = Guard(Some(|| {
-        let p = *ret;
-        if !p.is_null() {
-            let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(p, VS_D0));
-            d0(p);
-        }
-    }));
-    let p = *ret;
-    let f: unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64) = core::mem::transmute(vfn(p, VS_SET_OWNER));
-    f(p, this, col);
-    g.disarm();
-}
-
-/// `Dictionary Obj::get_dictionary(ColKey) const`
-#[export_name = "_ZNK5realm3Obj14get_dictionaryENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_dictionary(ret: *mut u8, this: *const Obj, col: i64) -> *mut u8 {
-    checked_update_if_needed(this);
-    let copy = (*this).clone();
-    Dictionary::construct_with_owner(ret.cast(), &copy, col);
-    ret
-}
-
-/// `DictionaryPtr Obj::get_dictionary_ptr(ColKey) const`:
-/// `std::make_shared<Dictionary>(get_dictionary(col_key))`.
-#[export_name = "_ZNK5realm3Obj18get_dictionary_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_dictionary_ptr(ret: *mut SharedPtr, this: *const Obj, col: i64) -> *mut SharedPtr {
-    ret.write(Dictionary::with_updated_owner(this, col, Dictionary::copy_shared));
-    ret
-}
-
-/// `DictionaryPtr Obj::get_dictionary_ptr(const Path&) const`:
-/// `std::dynamic_pointer_cast<Dictionary>(get_collection_ptr(path))`.
-#[export_name = "_ZNK5realm3Obj18get_dictionary_ptrERKSt6vectorINS_11PathElementESaIS2_EE"]
-pub unsafe extern "C-unwind" fn get_dictionary_ptr_path(ret: *mut [*mut u8; 2], this: *const Obj, path: *const [*mut u8; 3]) -> *mut [*mut u8; 2] {
-    let mut sp = SharedPtr::null();
-    get_collection_ptr_path(&mut sp.0, this, path);
-    let p = sp.get();
-    let d = if p.is_null() { core::ptr::null_mut() } else { dynamic_cast(p, &raw const TI_COLLECTION, &raw const TI_DICTIONARY, 0) };
-    if d.is_null() {
-        *ret = [core::ptr::null_mut(); 2];
-    } else {
-        let cb = sp.0[1];
-        if !cb.is_null() {
-            crate::db::sp_add_ref(cb);
-        }
-        *ret = [d, cb];
-    }
-    drop(sp);
-    ret
-}
-
-/// `Dictionary Obj::get_dictionary(StringData col_name) const`
-#[export_name = "_ZNK5realm3Obj14get_dictionaryENS_10StringDataE"]
-pub unsafe extern "C-unwind" fn get_dictionary_by_name(ret: *mut u8, this: *const Obj, name: StringData) -> *mut u8 {
-    let col = get_column_key(this, name);
-    get_dictionary(ret, this, col)
 }
 
 /// `CollectionBasePtr Obj::get_collection_ptr(ColKey) const`
+///
+/// # Safety
+/// As for [`get_listbase_ptr`].
 #[export_name = "_ZNK5realm3Obj18get_collection_ptrENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut [*mut u8; 2], this: *const Obj, col: i64) -> *mut [*mut u8; 2] {
-    if col_has(col, ATTR_COLLECTION) {
-        cp_get_collection_ptr(ret, col, 0);
-        let p = (*ret)[0];
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const Obj, i64) = core::mem::transmute(vfn(p, VS_SET_OWNER));
-        let g = Guard(Some(|| {
-            let cb = (*ret)[1];
-            if !cb.is_null() {
-                crate::db::sp_release(cb);
-            }
-        }));
-        f(p, this, col);
-        g.disarm();
-        return ret;
-    }
-    // get<Mixed>(col_key)
-    table_check_column(get_table_arrow(this), col);
-    let val = mixed_at(this, col_idx(col));
-    let collection = if m_is(&val, MT_LIST) {
-        LstMixed::new_shared(&*this, col)
-    } else {
-        Dictionary::new_shared(&*this, col)
-    };
-    ret.cast::<SharedPtr>().write(collection);
-    ret
-}
-
-/// `PathElement::get_key()` as a string `Mixed`.
-unsafe fn path_key_mixed(pe: *const u8) -> Mixed {
-    let data = *fld::<*const u8>(pe, 0);
-    let size = *fld::<usize>(pe, 8);
-    mixed_string(StringData { data, size })
-}
-
-/// `CollectionPtr Obj::get_collection_ptr(const Path&) const`
-#[export_name = "_ZNK5realm3Obj18get_collection_ptrERKSt6vectorINS_11PathElementESaIS2_EE"]
-pub unsafe extern "C-unwind" fn get_collection_ptr_path(ret: *mut [*mut u8; 2], this: *const Obj, path: *const [*mut u8; 3]) -> *mut [*mut u8; 2] {
-    let begin = (*path)[0];
-    let col = if *fld::<i32>(begin, L::PathElement_m_type) == L::PathElement_Type_column {
-        *fld::<i64>(begin, 0)
-    } else {
-        let s = path_key_mixed(begin);
-        table_get_column_key(tarrow(this), StringData { data: s.w[0] as *const u8, size: s.w[1] as usize })
-    };
-    let mut collection = SharedPtr::null();
-    get_collection_ptr(&mut collection.0, this, col);
-    let mut level = 1usize;
-    loop {
-        let n = ((*path)[1] as usize - (*path)[0] as usize) / L::PathElement_SIZE;
-        if level >= n {
-            break;
-        }
-        let path_elem = (*path)[0].add(level * L::PathElement_SIZE);
-        let c = collection.get();
-        let ct: unsafe extern "C-unwind" fn(*const u8) -> i32 = core::mem::transmute(vfn(c, VS_GET_COLLECTION_TYPE));
-        let mut r = mixed_null();
-        if ct(c) == COLL_LIST {
-            let ga: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed = core::mem::transmute(vfn(c, VS_GET_ANY));
-            ga(&mut r, c, *fld::<usize>(path_elem, 0));
-        } else {
-            let d = as_dictionary(c);
-            r = Dictionary::from_ptr(d).get(&path_key_mixed(path_elem));
-        }
-        let mut next = SharedPtr::null();
-        if m_is(&r, MT_LIST) {
-            let f: unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) = core::mem::transmute(vfn(c, VS_GET_LIST));
-            f(&mut next.0, c, path_elem);
-        } else if m_is(&r, MT_DICTIONARY) {
-            let f: unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) = core::mem::transmute(vfn(c, VS_GET_DICTIONARY));
-            f(&mut next.0, c, path_elem);
-        } else {
-            throw_invalid_argument(crate::error_codes::code::InvalidArgument, b"Wrong path");
-        }
-        // collection = std::move(next)
-        core::mem::swap(&mut collection, &mut next);
-        drop(next);
-        level += 1;
-    }
-    *ret = collection.0;
-    core::mem::forget(collection);
+pub unsafe extern "C-unwind" fn get_collection_ptr(ret: *mut SharedPtr, this: *const Obj, col: i64) -> *mut SharedPtr {
+    // SAFETY: same contract.
+    unsafe { ret.write((*this).collection(col)) }; // Throws
     ret
 }
 
 /// `CollectionPtr Obj::get_collection_by_stable_path(const StablePath&) const`
+///
+/// # Safety
+/// As for [`get_listbase_ptr`]. `path` must be a vector that is not empty.
 #[export_name = "_ZNK5realm3Obj29get_collection_by_stable_pathERKNS_10StablePathE"]
-pub unsafe extern "C-unwind" fn get_collection_by_stable_path(ret: *mut [*mut u8; 2], this: *const Obj, path: *const [*mut u64; 3]) -> *mut [*mut u8; 2] {
-    // m_table->get_column_key(path[0]): the StableIndex's column index
-    let first = *(*path)[0];
-    let t = tarrow(this);
-    let col = *(*fld::<*const i64>(t, L::Table_m_leaf_ndx2colkey)).add(si_index(first) as usize);
-    let mut collection = SharedPtr::null();
-    get_collection_ptr(&mut collection.0, this, col);
-    let mut level = 1usize;
-    loop {
-        let n = ((*path)[1] as usize - (*path)[0] as usize) / 8;
-        if level >= n {
-            break;
-        }
-        let index = (*path)[0].add(level);
-        let c = collection.get();
-        let ct: unsafe extern "C-unwind" fn(*const u8) -> i32 = core::mem::transmute(vfn(c, VS_GET_COLLECTION_TYPE));
-        let mut r = mixed_null();
-        let mut pe = super::path::PathElementBuf::new();
-        if ct(c) == COLL_LIST {
-            let l = as_lst_mixed(c);
-            let l = LstMixed::from_ptr(l);
-            let ndx = l.find_index(*index);
-            if ndx != usize::MAX {
-                r = l.get(ndx);
-                pe.set_index(ndx);
-            }
-        } else {
-            let d = Dictionary::from_ptr(as_dictionary(c));
-            let ndx = d.find_index(*index);
-            if ndx != usize::MAX {
-                r = d.get_any(ndx);
-                let k = d.get_key(ndx);
-                pe.set_key_via_pair(StringData { data: k.w[0] as *const u8, size: k.w[1] as usize });
-            }
-        }
-        let mut next = SharedPtr::null();
-        if m_is(&r, MT_LIST) {
-            let f: unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) = core::mem::transmute(vfn(c, VS_GET_LIST));
-            f(&mut next.0, c, pe.ptr());
-        } else if m_is(&r, MT_DICTIONARY) {
-            let f: unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) = core::mem::transmute(vfn(c, VS_GET_DICTIONARY));
-            f(&mut next.0, c, pe.ptr());
-        } else {
-            pe.clear();
-            *ret = [core::ptr::null_mut(); 2];
-            return ret;
-        }
-        // `collection = ...` releases the old collection, then the
-        // structured binding's `path_elem` dies at the end of the iteration.
-        core::mem::swap(&mut collection, &mut next);
-        drop(next);
-        pe.clear();
-        level += 1;
-    }
-    *ret = collection.0;
-    core::mem::forget(collection);
+pub unsafe extern "C-unwind" fn get_collection_by_stable_path(
+    ret: *mut SharedPtr,
+    this: *const Obj,
+    path: *const StdVec<u64>,
+) -> *mut SharedPtr {
+    // SAFETY: same contract.
+    unsafe { ret.write((*this).collection_by_stable_path((*path).as_slice())) }; // Throws
     ret
 }
 
 /// `LinkCollectionPtr Obj::get_linkcollection_ptr(ColKey) const`
+///
+/// # Safety
+/// As for [`get_listbase_ptr`].
 #[export_name = "_ZNK5realm3Obj22get_linkcollection_ptrENS_6ColKeyE"]
 pub unsafe extern "C-unwind" fn get_linkcollection_ptr(ret: *mut *mut u8, this: *const Obj, col: i64) -> *mut *mut u8 {
-    if col_has(col, ATTR_LIST) {
-        // std::make_unique<LnkLst>(*this, col_key)
-        *ret = LnkLst::new_unique(&*this, col).cast::<u8>().add(OBJ_LIST);
-    } else if col_has(col, ATTR_SET) {
-        // std::make_unique<LnkSet>(*this, col_key)
-        *ret = LnkSet::new_unique(&*this, col).cast::<u8>().add(lnk_set::OBJ_LIST);
-    } else if col_has(col, ATTR_DICTIONARY) {
-        *ret = Dictionary::with_updated_owner(this, col, Dictionary::new_obj_list);
-    } else {
-        *ret = core::ptr::null_mut();
-    }
+    // SAFETY: same contract.
+    unsafe { ret.write((*this).link_collection(col)) }; // Throws
     ret
 }

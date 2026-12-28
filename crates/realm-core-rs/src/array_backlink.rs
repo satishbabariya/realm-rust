@@ -30,7 +30,7 @@ use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
 use crate::cluster::{cluster_get_col_key, cluster_node_get_owning_table, get_real_key};
 use crate::int_tree::BTree;
-use crate::obj::{table_key, CascadeState};
+use crate::obj::{CascadeState};
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table_ref::table_ref_deref;
 use crate::types::{CascadeLink, ObjLink};
@@ -236,7 +236,7 @@ unsafe fn enqueue_for_nullification(
         // `std::function::operator bool` of the notification handler.
         if !group.is_null() && !(*group.add(L::Group_m_notify_handler_impl).cast::<*const u8>()).is_null() {
             (*state).to_be_nullified.push(CascadeLink {
-                origin_table: table_key(src_table),
+                origin_table: Table::from_ptr(src_table).key(),
                 _pad: 0,
                 origin_col_key: src_col_key,
                 origin_key,
@@ -271,7 +271,7 @@ pub(crate) unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usi
         let cluster = a.parent().sub(L::Cluster_ARRAYPARENT_BASE);
         let target_table = cluster_node_get_owning_table(cluster);
         let target_col_key = cluster_get_col_key(cluster, a.ndx_in_parent());
-        let target = ObjLink::new(get_real_key(cluster, ndx), table_key(target_table));
+        let target = ObjLink::new(get_real_key(cluster, ndx), Table::from_ptr(target_table).key());
 
         let source_table = get_opposite_table(Table::from_ptr(target_table), target_col_key); // Throws
         let src_col_key = get_opposite_column(Table::from_ptr(target_table), target_col_key);

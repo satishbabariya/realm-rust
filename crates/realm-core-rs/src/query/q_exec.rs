@@ -355,7 +355,7 @@ pub(crate) unsafe fn aggregate(q: *const u8, st: *mut u8, col: i64, kind: AggLea
             remove_child(pn, best);
             let num_keys = ie_size(keys);
             for i in 0..num_keys {
-                let o = obj::table_get_object(table_arrow(q), ie_get(keys, i));
+                let o = Table::from_ptr(table_arrow(q)).clusters.get(ie_get(keys, i));
                 if (*children(pn)).len() == 0 || eval_object(q, &o) {
                     wr::<i64>(st, QS_KEY_OFFSET, o.key);
                     st_match_mixed(st, 0, obj_get_as_mixed(&o, col, kind));
@@ -584,7 +584,7 @@ pub unsafe extern "C-unwind" fn do_find_all(q: *const u8, st: *mut u8) {
                         break;
                     }
                 } else {
-                    let o = obj::table_get_object(table_arrow(q), key);
+                    let o = Table::from_ptr(table_arrow(q)).clusters.get(key);
                     if eval_object(q, &o) && !st_match_mixed(st, 0, MIXED_NULL) {
                         break;
                     }
@@ -703,7 +703,7 @@ pub unsafe extern "C-unwind" fn do_count(q: *const u8, limit: usize) -> usize {
                 remove_child(pn, best);
                 let num_keys = ie_size(keys);
                 for i in 0..num_keys {
-                    let o = obj::table_get_object(table_arrow(q), ie_get(keys, i));
+                    let o = Table::from_ptr(table_arrow(q)).clusters.get(ie_get(keys, i));
                     if eval_object(q, &o) {
                         cnt += 1;
                         if cnt == limit {

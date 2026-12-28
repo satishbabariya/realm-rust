@@ -20,7 +20,7 @@ use crate::table::Table;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::db::{format_into, p_string, sp_add_ref, sp_release};
 use crate::exceptions::{exception_d2, logic_error_c2};
-use crate::obj::{cluster_tree_get_table_ref, table_get_object, Obj, State};
+use crate::obj::{cluster_tree_get_table_ref, Obj, State};
 use crate::serializer::{s_append, s_bytes, s_init_empty, string_reserve};
 use crate::transaction::{group_get_table, TableRef};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
@@ -895,7 +895,7 @@ unsafe fn construct_from_key(this: *mut u8, r: *const [usize; 2], s: *const u8, 
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let t = schema_table(r, s);
-        let o = table_get_object(t, key);
+        let o = Table::from_ptr(t).clusters.get(key);
         construct_via_temp(this, r, s, &o as *const Obj as *const u8);
     }
 }

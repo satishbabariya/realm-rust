@@ -6904,3 +6904,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   structs without vtables. Only the exported C++ function still calls a C++ subclass.
 - **`Obj::drop_backlink` is the shared end of both `Cluster::remove_backlinks` functions:** it removes one backlink, then
   erases a tombstone that has no backlinks left, or queues the object for the cascade.
+- **`Obj::with_owner_link` finds the owner of an embedded object** for `traverse_path` and `get_path`. The local
+  `ostringstream` in `get_id` outlives the path, so `ostringstream_str_of` drops the result of its closure before it.
+- **`PathElement::with_copied_key` makes two extra copies of a key.** `get_collection_by_stable_path` in C++ makes a
+  temporary, assigns it, and returns it in a pair, and the unwind probe sees the allocations of long keys.
+- **Comparing two `Mixed` lists or dictionaries returns the result of the first nested collection,** as C++ does, so later
+  elements are not compared.
+- **`get_collection_by_stable_path` returns null if a list on the path has no `Mixed` values.** C++ would use a null pointer.
