@@ -359,6 +359,11 @@ impl Table {
         self.table_type() == L::Table_Type_Embedded
     }
 
+    /// `is_asymmetric()`
+    pub(crate) fn is_asymmetric(&self) -> bool {
+        self.table_type() == columns::TYPE_TOP_LEVEL_ASYMMETRIC
+    }
+
     /// `get_dictionary_key_type(ColKey)`: a string if the column has no dictionaries.
     pub(crate) fn dictionary_key_type(&self, col_key: i64) -> i32 {
         if col_attrs(col_key) & ATTR_DICTIONARY == 0 {
@@ -401,7 +406,8 @@ impl Table {
         self.alloc.content_version()
     }
 
-    fn bump_content_version(&self) {
+    /// `bump_content_version()`
+    pub(crate) fn bump_content_version(&self) {
         self.alloc.bump_content_version();
     }
 

@@ -80,6 +80,29 @@ fields! {
     };
 }
 
+/// The class of the leaves of a column that is not a collection. There is none for backlinks, or for
+/// a type that no column has.
+pub(super) fn column_kind(col: i64) -> Option<Kind> {
+    let kind = match col_type(col) {
+        CT_INT if col_has(col, ATTR_NULLABLE) => Kind::IntNull,
+        CT_INT => Kind::Int,
+        CT_BOOL => Kind::BoolNull,
+        CT_FLOAT => Kind::Float,
+        CT_DOUBLE => Kind::Double,
+        CT_STRING => Kind::String,
+        CT_BINARY => Kind::Binary,
+        CT_MIXED => Kind::Mixed,
+        CT_TIMESTAMP => Kind::Timestamp,
+        CT_LINK => Kind::Key,
+        CT_OBJECTID => Kind::ObjectIdNull,
+        CT_DECIMAL => Kind::Decimal,
+        CT_TYPEDLINK => Kind::TypedLink,
+        CT_UUID => Kind::UuidNull,
+        _ => return None,
+    };
+    Some(kind)
+}
+
 /// The key that a link has. It can be that of a tombstone.
 #[derive(Clone, Copy)]
 pub(super) struct LinkKey(pub(super) i64);
@@ -335,20 +358,9 @@ impl Obj {
         if !col_has(col, ATTR_NULLABLE) || col_has(col, ATTR_COLLECTION) {
             return false;
         }
-        let kind = match col_type(col) {
-            CT_INT => Kind::IntNull,
-            CT_BOOL => Kind::BoolNull,
-            CT_FLOAT => Kind::Float,
-            CT_DOUBLE => Kind::Double,
-            CT_STRING => Kind::String,
-            CT_BINARY => Kind::Binary,
-            CT_MIXED => Kind::Mixed,
-            CT_TIMESTAMP => Kind::Timestamp,
-            CT_LINK => Kind::Key,
-            CT_OBJECTID => Kind::ObjectIdNull,
-            CT_DECIMAL => Kind::Decimal,
-            CT_UUID => Kind::UuidNull,
-            _ => unreachable_code(785),
+        let kind = match column_kind(col) {
+            None | Some(Kind::TypedLink) => unreachable_code(785),
+            Some(kind) => kind,
         };
         assert!(self.table().leaf_ndx2colkey(col_idx(col) as usize) == col);
         // SAFETY: the accessor is up to date, and the table has the column. Its key says the class.
@@ -362,15 +374,15 @@ pub(super) fn words(bytes: [u8; 16]) -> [u64; 2] {
     [value as u64, (value >> 64) as u64]
 }
 
-fn mixed_float(value: Option<f32>) -> Mixed {
+pub(super) fn mixed_float(value: Option<f32>) -> Mixed {
     value.map_or(Mixed::NULL, |value| Mixed::new(data_type::FLOAT, [value.to_bits().into(), 0]))
 }
 
-fn mixed_double(value: Option<f64>) -> Mixed {
+pub(super) fn mixed_double(value: Option<f64>) -> Mixed {
     value.map_or(Mixed::NULL, Mixed::from_double)
 }
 
-fn mixed_binary(value: BinaryData) -> Mixed {
+pub(super) fn mixed_binary(value: BinaryData) -> Mixed {
     if value.is_null() {
         return Mixed::NULL;
     }

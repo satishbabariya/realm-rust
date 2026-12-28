@@ -374,6 +374,14 @@ pub unsafe extern "C" fn printable_ctor_c2(this: *mut Printable, data: *const u8
     unsafe { printable_ctor_c1(this, data, size) }
 }
 
+/// `Printable(StringData)`. It borrows the string.
+pub(crate) fn string_printable(string: StringData) -> Printable {
+    let mut printable = Printable::EMPTY;
+    // SAFETY: the storage is that of the `Printable`.
+    unsafe { printable_ctor_c1(&mut printable, string.data, string.size) };
+    printable
+}
+
 /// `void Printable::print(std::ostream&, bool quote) const`.
 ///
 /// # Safety

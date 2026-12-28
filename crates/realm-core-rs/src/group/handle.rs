@@ -8,17 +8,18 @@ use core::ptr::null_mut;
 
 use super::{
     add_table_with_primary_key, check_attached, check_table_name_uniqueness, do_add_table, do_get_table,
-    do_get_table_by_name, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history,
+    do_get_table_by_name, get_object, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history, validate,
 };
 use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
 use crate::libstdcxx::LocalVec;
+use crate::obj::Obj;
 use crate::rb_tree::RbTree;
 use crate::table::Table;
 use crate::table_ref::table_ref_unsafe_create;
 use crate::transaction::{for_each_table_key, group_get_table};
-use crate::types::{StringData, TableRef};
+use crate::types::{ObjLink, StringData, TableRef};
 
 /// A C++ `Group`. A reference to one is a promise that it is constructed and that it outlives the
 /// reference. Other pointers reach it at the same time, so all of it is a cell.
@@ -59,6 +60,20 @@ impl Group {
     pub(crate) fn attached_table(&self, key: u32) -> &Table {
         // SAFETY: the table is one of the group. Accessors live as long as it.
         unsafe { Table::from_ref(&self.table_ref(key)) } // Throws
+    }
+
+    /// `get_object(ObjLink)`. Throws if there is no such table or object.
+    pub(crate) fn object(&self, link: ObjLink) -> Obj {
+        let mut object = Obj::null();
+        // SAFETY: the group is valid, and the function writes the object.
+        unsafe { get_object((&raw mut object).cast(), self.as_ptr(), link) }; // Throws
+        object
+    }
+
+    /// `validate(ObjLink)`. Throws if nothing can link to the object. A link to no table is valid.
+    pub(crate) fn validate(&self, link: ObjLink) {
+        // SAFETY: the group is valid.
+        unsafe { validate(self.as_ptr(), link) } // Throws
     }
 
     /// `get_table(StringData)`: null if there is no such table. Throws if the group is not attached.

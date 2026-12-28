@@ -356,11 +356,8 @@ pub extern "C-unwind" fn set_embedded(t: &Table, embedded: u32, handle_backlinks
     }
     for key in multiple.iter() {
         let mut obj = t.clusters.get(*key); // Throws
-        // SAFETY: the object is valid.
-        unsafe {
-            crate::obj::backlinks::handle_multiple_backlinks_during_schema_migration(&mut obj); // Throws
-            crate::obj::remove(&mut obj); // Throws
-        }
+        obj.handle_multiple_backlinks_during_schema_migration(); // Throws
+        obj.remove(); // Throws
     }
     do_set_table_type(t, TYPE_EMBEDDED.into()); // Throws
 }

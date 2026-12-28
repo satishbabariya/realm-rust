@@ -85,6 +85,19 @@ pub(crate) fn throw(class: Class, code: i32, message: &[u8]) -> ! {
     throw_pending(PendingException::new(L::Exception_SIZE), class, code, message, || ())
 }
 
+/// `Class(code, message);`: an exception that C++ does not throw.
+pub(crate) fn make_and_drop(class: Class, code: i32, message: &[u8]) {
+    let parts = class.parts();
+    let mut storage = [0u64; L::Exception_SIZE / size_of::<u64>()];
+    let exception: *mut u8 = storage.as_mut_ptr().cast();
+    // SAFETY: as in `throw_pending`. The object stays in place until it is destroyed.
+    unsafe {
+        (parts.base)(exception, code, message.len(), message.as_ptr()); // Throws
+        exception.cast::<*const u8>().write(parts.vptr);
+        (parts.destroy)(exception);
+    }
+}
+
 /// `throw Class(code, util::format(fmt, args...))`. The format may use no more than `args`.
 #[cold]
 pub(crate) fn throw_format(class: Class, code: i32, fmt: &CStr, args: &[Printable]) -> ! {

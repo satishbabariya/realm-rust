@@ -18,7 +18,7 @@ use crate::query_expression::{
     link_map_set_cluster, lm_base_table, lm_target_table, s_plus_rr, vb_assign, vb_init, vb_set_int, LinkFn, LocalObj,
     NewGuard, VALUE_SEPARATOR, VB_CACHE, VB_FIRST, VB_SIZE,
 };
-use crate::obj::backlinks::get_backlink_count as obj_get_backlink_count;
+use crate::obj::Obj;
 use crate::query::q::{query_copy_c1, query_d1};
 use crate::query::q_exec::{
     eval_object as query_eval_object, get_description_state as query_get_description,
@@ -132,7 +132,7 @@ pub unsafe extern "C-unwind" fn count_all_backlinks_fun(obj: *mut u8, key: i64) 
         let count: *mut usize = rd(obj, 0);
         let table: *const *const u8 = rd(obj, 8);
         let o = LocalObj::get(*table, key);
-        *count += obj_get_backlink_count(o.ptr().cast());
+        *count += (*o.ptr().cast::<Obj>()).backlink_count();
         true
     }
 }
@@ -225,7 +225,7 @@ pub(crate) unsafe fn blc_evaluate(this: *mut u8, index: *mut u8, dest: *mut u8) 
             let cluster: *const u8 = rd(this, BLC_CLUSTER);
             let key = crate::cluster::get_real_key(cluster, idx_row(index));
             let o = LocalObj::get(t, key);
-            obj_get_backlink_count(o.ptr().cast())
+            (*o.ptr().cast::<Obj>()).backlink_count()
         };
         // destination = Value<int64_t>(count)
         vb_init(dest, false, 1);

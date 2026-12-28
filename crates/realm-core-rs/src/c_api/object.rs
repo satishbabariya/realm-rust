@@ -27,8 +27,7 @@ use crate::table::Table;
 use super::conversion::{check_value_assignable_in, from_capi, report_type_mismatch, schema_for_table, to_capi, RealmValue};
 use super::dictionary::{ResultsWrapper, StackResults};
 use super::list::{
-    construct_wrapper, CollectionWrapper, NewGuard, StackColl, WrapC, COLLECTION_TYPE_DICTIONARY, COLLECTION_TYPE_LIST,
-    VT_ADDRESS_POINT, WRAPC_COOKIE,
+    construct_wrapper, CollectionWrapper, NewGuard, StackColl, WrapC, VT_ADDRESS_POINT, WRAPC_COOKIE,
 };
 use super::set::{catch_resolve_errors, throw_tsr_mismatch, Ptr};
 use super::wrap_err;
@@ -37,6 +36,7 @@ use crate::array_mixed::Mixed;
 use crate::array_string_short::StringData;
 use crate::collection_parent::M;
 use crate::cxx::PendingException;
+use crate::collection::base::CollectionType;
 use crate::obj::{Obj, TRef};
 use crate::object_store::collection::collection_c1_obj;
 use crate::object_store::object::{
@@ -829,7 +829,7 @@ pub unsafe extern "C-unwind" fn realm_object_add_int(object: *mut u8, property_k
         // SAFETY: `object` is a realm_object.
         unsafe {
             verify_attached(object);
-            crate::obj::set::add_int(obj_of(object), property_key, value);
+            (*obj_of(object)).add_int(property_key, value);
         }
         true
     })
@@ -1046,7 +1046,7 @@ pub unsafe extern "C-unwind" fn realm_set_values(
         // SAFETY: `obj` is a realm_object.
         unsafe { verify_attached(obj) };
         // SAFETY: as above.
-        let mut o: Obj = unsafe { (*obj_of(obj)).clone() };
+        let o: Obj = unsafe { (*obj_of(obj)).clone() };
         let table = table_ref(o.table_ref());
         // SAFETY: as above.
         let realm = unsafe { realm_ptr(object_realm(obj)) };
@@ -1070,7 +1070,7 @@ pub unsafe extern "C-unwind" fn realm_set_values(
             // SAFETY: as above; `o` is attached.
             unsafe {
                 let val = from_capi(v);
-                crate::obj::set::set_any(&mut o, col, m_to_mixed(val), u32::from(is_default));
+                o.set_value(col, m_to_mixed(val), is_default);
             }
         }
         true
@@ -1114,9 +1114,8 @@ pub unsafe extern "C-unwind" fn realm_set_embedded(obj: *mut u8, col: i64) -> *m
         // SAFETY: `obj` is a realm_object.
         unsafe { verify_attached(obj) };
         let g = NewGuard::alloc(size_of::<RealmObject>());
-        let mut linked = Obj::null();
-        // SAFETY: `obj` is attached; `linked` receives the new object.
-        unsafe { crate::obj::set::create_and_set_linked_object(&mut linked, obj_of(obj), col, 0) };
+        // SAFETY: `obj` is attached.
+        let linked = unsafe { (*obj_of(obj)).create_and_set_linked(col, false) };
         let mut arg = StackObject::new();
         // SAFETY: `arg` is unconstructed; `linked` constructed.
         unsafe { object_c1_obj(arg.ptr(), object_realm(obj), (&raw const linked).cast()) };
@@ -1139,7 +1138,7 @@ pub unsafe extern "C-unwind" fn realm_set_list(object: *mut u8, col: i64) -> *mu
         // SAFETY: `object` is a realm_object.
         unsafe {
             verify_attached(object);
-            crate::obj::set::set_collection(obj_of(object), col, COLLECTION_TYPE_LIST as i32);
+            (*obj_of(object)).set_collection(col, CollectionType::List);
             Ptr(new_collection(object, col, false))
         }
     })
@@ -1156,7 +1155,7 @@ pub unsafe extern "C-unwind" fn realm_set_dictionary(object: *mut u8, col: i64) 
         // SAFETY: `object` is a realm_object.
         unsafe {
             verify_attached(object);
-            crate::obj::set::set_collection(obj_of(object), col, COLLECTION_TYPE_DICTIONARY as i32);
+            (*obj_of(object)).set_collection(col, CollectionType::Dictionary);
             Ptr(new_collection(object, col, true))
         }
     })

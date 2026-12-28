@@ -7,7 +7,6 @@ use crate::bplustree::TreeRef;
 use crate::collection::{check_for_last_unresolved, virtual2real_tree};
 use crate::collection_parent::elem::{Elem, LinkE, StrE};
 use crate::index_string::handle::Index;
-use crate::obj::backlinks::remove_one_backlink;
 use crate::obj::{CascadeState, MODE_ALL, MODE_STRONG};
 use crate::table::columns::{get_opposite_column, get_opposite_table_key, remove_recursive};
 use crate::table::index::get_string_index;
@@ -120,9 +119,8 @@ impl Lst<KeyE> {
         let mut state = CascadeState::new(MODE_STRONG);
         for ndx in 0..len {
             let object = self.tree().get(ndx); // Throws
-            let mut target = target_table.clusters.get(object); // Throws
-            // SAFETY: the object is valid, and has a backlink from the owner of this list.
-            unsafe { remove_one_backlink(&mut target, backlink_col, self.base().owner_key()) }; // Throws
+            let target = target_table.clusters.get(object); // Throws
+            target.remove_one_backlink(backlink_col, self.base().owner_key()); // Throws
             state.to_be_deleted.push(ObjectKeys { table: target_table.key(), object }); // Throws
         }
         self.tree().clear(); // Throws

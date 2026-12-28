@@ -36,9 +36,6 @@ use crate::obj::{
     get_alloc as obj_get_alloc, get_any as obj_get_any, get_t_key as obj_get_objkey,
     get_t_mixed as obj_get_mixed, internal_get_ref as obj_internal_get_ref,
 };
-use crate::obj::backlinks::{
-    get_backlink_count_origin as obj_get_backlink_count, get_backlink_origin as obj_get_backlink,
-};
 use crate::table::columns::{
     get_opposite_column as table_get_opposite_column,
     get_opposite_table_key as table_get_opposite_table_key,
@@ -689,9 +686,10 @@ unsafe fn find_changed_columns(
         } else if t == CT_BACKLINK {
             let origin = table_get_opposite_table(Table::from_ptr(table), col);
             let origin_col = table_get_opposite_column(Table::from_ptr(table), col);
-            let count = obj_get_backlink_count(&obj, table_ref_deref((&raw const origin).cast()), origin_col);
+            let origin_table = Table::from_ptr(table_ref_deref((&raw const origin).cast()));
+            let count = obj.backlink_count_from(origin_table, origin_col);
             for i in 0..count {
-                let k = obj_get_backlink(&obj, table_ref_deref((&raw const origin).cast()), origin_col, i);
+                let k = obj.backlink(obj.backlink_column_of(origin_table, origin_col), i);
                 if depth == len(kp) {
                     let info = (*this).info;
                     let n = tci_find(info, table_key(table_ref_arrow((&raw const origin).cast())));

@@ -335,6 +335,13 @@ impl From<StringData> for Mixed {
     }
 }
 
+impl From<ObjLink> for Mixed {
+    /// `Mixed(ObjLink)`: null for a null link.
+    fn from(link: ObjLink) -> Self {
+        Mixed::from_link(link)
+    }
+}
+
 /// `std::optional<Mixed>`
 #[repr(C)]
 #[derive(Clone, Copy)]

@@ -17,10 +17,9 @@ use crate::collection::base::CollectionType;
 use crate::cxx::with_string;
 use crate::dictionary::Dictionary;
 use crate::lst::mixed::LstMixed;
-use crate::obj::set::{set_collection, set_mixed};
 use crate::obj::{throw_invalid_argument, Obj};
 use crate::path_element::PathElement;
-use crate::types::{data_type, Mixed, StringData};
+use crate::types::{Mixed, StringData};
 
 const TO_JSON_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/to_json.cpp\0");
 
@@ -127,7 +126,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
         let document = parse::<StdMap>(text, false); // Throws
         match &document {
             Json::Object(members) => {
-                set_collection(obj, col, data_type::DICTIONARY); // Throws
+                (*obj).set_collection(col, CollectionType::Dictionary); // Throws
                 Dictionary::with_owner(&*obj, col, |dict| {
                     for member in members.iter() {
                         dictionary_insert_json(dict, member.key(), &member.value); // Throws
@@ -135,7 +134,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
                 });
             }
             Json::Array(elements) => {
-                set_collection(obj, col, data_type::LIST); // Throws
+                (*obj).set_collection(col, CollectionType::List); // Throws
                 LstMixed::with_owner(&*obj, col, |list| {
                     list.clear(); // Throws
                     for element in elements.iter() {
@@ -145,7 +144,7 @@ pub unsafe extern "C-unwind" fn obj_set_json(this: *mut u8, col: i64, json: Stri
             }
             Json::Discarded => throw_invalid_argument(L::ErrorCodes_MalformedJson, b"Illegal json"),
             scalar => with_scalar(scalar, |value| {
-                set_mixed(obj, col, value, u32::from(false)); // Throws
+                (*obj).set_mixed(col, value, false); // Throws
             }),
         }
     }
