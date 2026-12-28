@@ -23,11 +23,10 @@ Byte-identity and allocation order still come first.
   `// SAFETY:` comment that names the facts it relies on.
 - **Say what callers must guarantee.** Every `unsafe fn` has a `# Safety` section.
   `src/abi/array.rs` defines the terms to reuse: valid, attached, writable.
-- **Keep unsafe operations in `unsafe` blocks,** even inside an `unsafe fn`. Put
-  `#![deny(unsafe_op_in_unsafe_fn)]` and
-  `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` at
-  the top of each new or converted module. The first is checked by every build,
-  the others by `cargo clippy`.
+- **Keep unsafe operations in `unsafe` blocks,** even inside an `unsafe fn`.
+  `src/lib.rs` denies `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks`
+  and `clippy::missing_safety_doc` for the whole crate. Do not opt a module out.
+  The first is checked by every build, the others by `cargo clippy`.
 - **Call ported code directly.** Do not declare the C++ symbol of a function that
   already exists in Rust: the compiler cannot check that signature.
 - **Name fields, do not add offsets.** Mirror a C++ object as a `#[repr(C)]`

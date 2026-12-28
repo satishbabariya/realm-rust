@@ -797,7 +797,7 @@ unsafe fn parse_regular_expression(out: *mut u8, j: Dom) {
     // copied (noexcept) into `out`, which the caller guarantees.
     unsafe {
         s_move_construct(param.p(), pattern.p());
-        crate::bson_regex::regex_c1_str(rp, param.p(), options.p());
+        crate::bson_regex::regex_c1_str(rp.cast(), &*param.p().cast(), &*options.p().cast());
         // Bson(const RegularExpression&): a copy, noexcept.
         set_ty(out, T_REGEX);
         noexcept(|| std_string_from_bytes(val(out), s_bytes(rp)));

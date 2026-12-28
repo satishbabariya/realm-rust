@@ -2,8 +2,7 @@
 //! `bson::RegularExpression`'s two constructors, `pattern()`, `options()` and
 //! `operator<<(ostream&, const Option&)`.
 //!
-//! Layout: `std::string m_pattern` @0, `Option m_options` (int) @32. The
-//! `pattern` constructor parameter is a by-value `std::string`, which the
+//! The `pattern` constructor parameter is a by-value `std::string`, which the
 //! Itanium ABI passes as a pointer to the caller's temporary (the caller
 //! destroys it). `m_pattern` is copy-constructed (capacity == length) before
 //! the options are folded, so an invalid option char frees it again while
@@ -13,13 +12,12 @@
 
 #![allow(clashing_extern_declarations)]
 
-use crate::abi::layout as L;
-use crate::cxx::PendingException;
-use crate::to_string::{insert_char, Ostream};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
+use core::mem::{offset_of, size_of};
 
-const M_PATTERN: usize = 0;
-const M_OPTIONS: usize = L::StdString_SIZE;
+use crate::abi::layout as L;
+use crate::cxx::{OnUnwind, PendingException};
+use crate::libstdcxx::StdString;
+use crate::to_string::{insert_char, Ostream};
 
 extern "C-unwind" {
     #[link_name = "_ZNSt13runtime_errorC1EPKc"]
@@ -33,90 +31,120 @@ extern "C" {
     static TI_RUNTIME_ERROR: u8;
 }
 
-unsafe fn str_bytes<'a>(s: *const u8) -> &'a [u8] {
-    let p = *(s.add(L::StdString_ptr) as *const *const u8);
-    let n = *(s.add(L::StdString_len) as *const usize);
-    core::slice::from_raw_parts(p, n)
+/// `bson::RegularExpression`: the pattern, then the option flags.
+#[repr(C)]
+pub struct RegularExpression {
+    pub(crate) pattern: StdString,
+    pub(crate) options: i32,
 }
+const _: () = assert!(size_of::<RegularExpression>() == 40);
+const _: () = assert!(offset_of!(RegularExpression, pattern) == 0);
+const _: () = assert!(offset_of!(RegularExpression, options) == L::StdString_SIZE);
+
+/// `RegularExpression::Option` flags with the letters that name them, in the
+/// order in which they are printed.
+const OPTIONS: [(i32, u8); 4] = [(1, b'i'), (2, b'm'), (4, b's'), (8, b'x')];
 
 #[cold]
-unsafe fn throw_invalid_option() -> ! {
+fn throw_invalid_option() -> ! {
     let e = PendingException::new(L::StdRuntimeError_SIZE);
-    runtime_error_ctor(e.ptr(), c"invalid regex option type".as_ptr().cast());
-    e.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1)
-}
-
-fn option_char_to_option(c: u8) -> Option<i32> {
-    match c {
-        b'i' => Some(1),
-        b'm' => Some(2),
-        b's' => Some(4),
-        b'x' => Some(8),
-        _ => None,
+    // SAFETY: the exception object has room for a `std::runtime_error`, which
+    // is constructed before it is thrown with its own type and destructor.
+    unsafe {
+        runtime_error_ctor(e.ptr(), c"invalid regex option type".as_ptr().cast()); // Throws
+        e.throw(&raw const TI_RUNTIME_ERROR, runtime_error_d1)
     }
 }
 
-/// Destroys `m_pattern` if folding the options throws.
-struct PatternGuard(*mut u8);
-impl Drop for PatternGuard {
-    fn drop(&mut self) {
-        unsafe { std_string_dispose(self.0) }
-    }
+/// The flags that the letters in `options` name.
+///
+/// Throws `std::runtime_error` for any other letter.
+fn parse_options(options: &[u8]) -> i32 {
+    options.iter().fold(0, |flags, &c| match OPTIONS.iter().find(|&&(_, letter)| letter == c) {
+        Some(&(flag, _)) => flags | flag,
+        None => throw_invalid_option(),
+    })
 }
 
-unsafe fn ctor_str(this: *mut u8, pattern: *const u8, options: *const u8) {
-    std_string_from_bytes(this.add(M_PATTERN), str_bytes(pattern));
-    let guard = PatternGuard(this.add(M_PATTERN));
-    let mut opts = 0i32;
-    for &c in str_bytes(options) {
-        match option_char_to_option(c) {
-            Some(o) => opts |= o,
-            None => throw_invalid_option(),
-        }
-    }
-    core::mem::forget(guard);
-    *(this.add(M_OPTIONS) as *mut i32) = opts;
-}
-
-unsafe fn ctor_opt(this: *mut u8, pattern: *const u8, options: i32) {
-    std_string_from_bytes(this.add(M_PATTERN), str_bytes(pattern));
-    *(this.add(M_OPTIONS) as *mut i32) = options;
-}
-
+/// `RegularExpression(const std::string pattern, const std::string& options)`
+///
+/// # Safety
+/// `this` must be writable, and the object must stay in place.
 #[export_name = "_ZN5realm4bson17RegularExpressionC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKS7_"]
-pub unsafe extern "C-unwind" fn regex_c2_str(this: *mut u8, pattern: *const u8, options: *const u8) {
-    ctor_str(this, pattern, options)
-}
-#[export_name = "_ZN5realm4bson17RegularExpressionC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKS7_"]
-pub unsafe extern "C-unwind" fn regex_c1_str(this: *mut u8, pattern: *const u8, options: *const u8) {
-    ctor_str(this, pattern, options)
-}
-#[export_name = "_ZN5realm4bson17RegularExpressionC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS1_6OptionE"]
-pub unsafe extern "C-unwind" fn regex_c2_opt(this: *mut u8, pattern: *const u8, options: i32) {
-    ctor_opt(this, pattern, options)
-}
-#[export_name = "_ZN5realm4bson17RegularExpressionC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS1_6OptionE"]
-pub unsafe extern "C-unwind" fn regex_c1_opt(this: *mut u8, pattern: *const u8, options: i32) {
-    ctor_opt(this, pattern, options)
+pub unsafe extern "C-unwind" fn regex_c2_str(this: *mut RegularExpression, pattern: &StdString, options: &StdString) {
+    // SAFETY: same contract. The guard destroys the constructed pattern if an
+    // option is not valid.
+    unsafe {
+        let own_pattern = &raw mut (*this).pattern;
+        StdString::construct_from(own_pattern, pattern.as_bytes()); // Throws
+        let guard = OnUnwind::new(own_pattern, StdString::destroy);
+        (&raw mut (*this).options).write(parse_options(options.as_bytes())); // Throws
+        guard.disarm();
+    }
 }
 
-/// `const std::string pattern() const` (sret copy).
+/// The complete-object constructor, the same as [`regex_c2_str`].
+///
+/// # Safety
+/// As for [`regex_c2_str`].
+#[export_name = "_ZN5realm4bson17RegularExpressionC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKS7_"]
+pub unsafe extern "C-unwind" fn regex_c1_str(this: *mut RegularExpression, pattern: &StdString, options: &StdString) {
+    // SAFETY: same contract.
+    unsafe { regex_c2_str(this, pattern, options) } // Throws
+}
+
+/// `RegularExpression(const std::string pattern, Option options)`
+///
+/// # Safety
+/// `this` must be writable, and the object must stay in place.
+#[export_name = "_ZN5realm4bson17RegularExpressionC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS1_6OptionE"]
+pub unsafe extern "C-unwind" fn regex_c2_opt(this: *mut RegularExpression, pattern: &StdString, options: i32) {
+    // SAFETY: same contract.
+    unsafe {
+        StdString::construct_from(&raw mut (*this).pattern, pattern.as_bytes()); // Throws
+        (&raw mut (*this).options).write(options);
+    }
+}
+
+/// The complete-object constructor, the same as [`regex_c2_opt`].
+///
+/// # Safety
+/// As for [`regex_c2_opt`].
+#[export_name = "_ZN5realm4bson17RegularExpressionC1ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS1_6OptionE"]
+pub unsafe extern "C-unwind" fn regex_c1_opt(this: *mut RegularExpression, pattern: &StdString, options: i32) {
+    // SAFETY: same contract.
+    unsafe { regex_c2_opt(this, pattern, options) } // Throws
+}
+
+/// `const std::string pattern() const`: a copy, returned by hidden pointer.
+///
+/// # Safety
+/// `ret` must be writable, and the string must stay in place.
 #[export_name = "_ZNK5realm4bson17RegularExpression7patternB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn regex_pattern(ret: *mut u8, this: *const u8) -> *mut u8 {
-    std_string_from_bytes(ret, str_bytes(this.add(M_PATTERN)));
+pub unsafe extern "C-unwind" fn regex_pattern(ret: *mut StdString, this: &RegularExpression) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret, this.pattern.as_bytes()) }; // Throws
     ret
 }
 
+/// `Option options() const`
 #[export_name = "_ZNK5realm4bson17RegularExpression7optionsEv"]
-pub unsafe extern "C" fn regex_options(this: *const u8) -> i32 {
-    *(this.add(M_OPTIONS) as *const i32)
+pub extern "C" fn regex_options(this: &RegularExpression) -> i32 {
+    this.options
 }
 
+/// `operator<<(std::ostream&, const RegularExpression::Option&)`
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`, and `option` must be readable.
 #[export_name = "_ZN5realm4bsonlsERSoRKNS0_17RegularExpression6OptionE"]
 pub unsafe extern "C-unwind" fn regex_option_insert(out: *mut Ostream, option: *const i32) -> *mut Ostream {
-    for (bit, c) in [(1, b'i'), (2, b'm'), (4, b's'), (8, b'x')] {
-        if core::ptr::read_volatile(option) & bit != 0 {
-            insert_char(out, c);
+    for (flag, letter) in OPTIONS {
+        // SAFETY: same contract.
+        unsafe {
+            if option.read_volatile() & flag != 0 {
+                insert_char(out, letter); // Throws
+            }
         }
     }
     out
