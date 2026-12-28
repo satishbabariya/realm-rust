@@ -7018,3 +7018,38 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   runs before `main` and the recycler use `OnceLock`, which allocates nothing.
 - **The search for `_GLOBAL__sub_I_s2cellid.cc` maps the executable and reads it as a slice,** with checked offsets.
 - **`Group::table_name` has no check that the group is attached.** The key is not found then, as in C++.
+
+
+## Before unit 152: the inline members that only thread_safe_reference.cpp.o defined
+
+thread_safe_reference.cpp is the last object-store unit. Without its object in the hybrid link, 249
+header-inline functions that other objects and vtables use had no definition left: weak references
+went to address 0, and trace_runner crashed in diff-test. The unwind probe did not see it, because its
+own translation unit emits the inlines. These now come from Rust, with the object still linked, so
+that the unit itself can be dropped in its own commit.
+
+- **How to find them:** the global symbols that only the unit's object defines (after the ported
+  objects and the crate), against the relocations with value 0 in a hybrid trace_runner built without
+  it (`readelf -rW`). Of 537 symbols only that object defined, 249 were used elsewhere. The list is
+  `/mnt/project-files/tsr-port/inline_symbols_only_tsr_defined.tsv`.
+- **Where they are:** next to the type they belong to, as child modules named `header_inline` (lists,
+  link lists, link sets, `Set<ObjKey>`, `BPlusTree<ObjKey>`, the collection bases and
+  `ObjCollectionParent`), and `src/header_inline.rs` for leaf arrays, buffers, streams and
+  `std::shared_ptr`'s release. Each body is the header's.
+- **A `.weak` reference in a `global_asm!` and a Rust definition of the same symbol cannot be in one
+  crate:** the release build fails with "changed binding to STB_GLOBAL". The weak references in
+  c_api/config_weak.s, collection_parent/rtti.s, bpt.rs and object_store/dictionary.rs for these
+  symbols are removed.
+- **A new Rust reference can pull an old object in.** `_M_release` calls `_M_release_last_use_cold`;
+  config.cpp.o was its first definer in link order, and it came back with all its `realm_config_*`
+  symbols (duplicates). The cold path is inlined into the Rust `_M_release` instead.
+- **libstdc++ 12's `_M_release`** first reads both counts as one 64-bit word: if it is
+  `1 + (1 << 32)` it zeroes them and calls `_M_dispose` and `_M_destroy` directly. A single-threaded
+  process (`__libc_single_threaded`) decrements without a lock.
+- **The control blocks of `clone_collection()`** of a `LnkLst`, a `LnkSet` and a `Set<ObjKey>` need
+  their vtables, typeinfo and deleter names: `src/header_inline_rtti.s`, from gen_rtti.py.
+- **`Set<T>`'s `CollectionBaseImpl<SetBase>` part is the same for every T:** the exports take a
+  `SetHead` view (`SetBase` and `CollectionBaseImpl`). The virtual `update_if_needed()` of a set is at
+  byte 0x140 from the vptr, of a list at 0x168.
+- **`LnkSet::erase_any` does not update the set first,** unlike the other members; the port keeps that.
+  `LnkSet::find_any` of null is `npos`, while `LnkLst::find_any` of null looks for the null key.
