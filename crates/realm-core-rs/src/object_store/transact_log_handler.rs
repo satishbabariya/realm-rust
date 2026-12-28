@@ -43,11 +43,9 @@ use crate::db::{sp_add_ref_lock, sp_release};
 use crate::table_ref::{const_table_ref_arrow, const_table_ref_unsafe_create, TableRefRepr};
 use crate::transact_log::parser::BlockStream;
 use crate::transact_log::StableIndex;
-use crate::transaction::observe::{
-    advance_read_observed, parse_history_observed, parse_transact_log, promote_to_write_observed,
-    rollback_and_continue_as_read, rollback_and_continue_as_read_observed, transact_stage,
-    version_of_current_transaction, version_of_latest_snapshot, InstructionHandler,
-};
+use crate::db::VersionId;
+use crate::transaction::observe::{parse_transact_log, InstructionHandler};
+use crate::transaction::{Stage, Transaction};
 use core::ptr::null_mut;
 use crate::object_store::shared_realm::read_group as realm_read_group;
 use crate::spec::get_key as spec_get_key;
@@ -101,8 +99,6 @@ const KIND_SET_ALL: i32 = 4;
 const NULL_TABLE_KEY: u32 = u32::MAX >> 1;
 /// `ColKey` attribute `col_attr_List` (bit 5 of the attributes at bit 22).
 const COL_ATTR_LIST: u64 = 32 << 22;
-/// `DB::transact_Ready`
-const TRANSACT_READY: i32 = 0;
 
 /// The address of the field at byte offset `off` of `p`. Computing it is
 /// safe; dereferencing it needs `p` to point to a live object with that field.
@@ -1058,7 +1054,8 @@ impl KvoAdapter {
             if self.context.is_null() {
                 return;
             }
-            self.version = version_of_current_transaction(sg);
+            let VersionId { version, index } = Transaction::from_ptr(sg).version_id();
+            self.version = (version, index);
             let info = self.info();
             let tables = info.add(TCI_TABLES);
             if ht::len(tables) == 0 {
@@ -1207,7 +1204,7 @@ impl KvoAdapter {
             if self.context.is_null() {
                 return;
             }
-            let changed = self.version.0 != u64::MAX && self.version.0 != version_of_current_transaction(sg).0;
+            let changed = self.version.0 != u64::MAX && self.version.0 != Transaction::from_ptr(sg).version();
             bc_did_change(self.context, self.observers, &self.invalidated, changed);
         }
     }
@@ -1368,7 +1365,7 @@ impl InstructionHandler for KvoObserver {
         unsafe {
             self.observer.parse_complete();
             self.adapter.before(self.sg);
-            notifier_package_package_and_wait(self.notifiers, version_of_latest_snapshot(self.sg));
+            notifier_package_package_and_wait(self.notifiers, Transaction::from_ptr(self.sg).version_of_latest_snapshot());
             notifier_package_before_advance(self.notifiers);
         }
     }
@@ -1471,11 +1468,12 @@ unsafe fn run_step<H: InstructionHandler>(step: Step, sg: *mut u8, notifiers: *c
         let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, handler);
         match step {
             Step::Advance => {
-                let (v, i) = package_version(notifiers).unwrap_or((u64::MAX, 0));
-                advance_read_observed(sg, &mut parse, v, i);
+                let version = package_version(notifiers)
+                    .map_or(VersionId::LATEST, |(version, index)| VersionId { version, index });
+                Transaction::from_ptr(sg).advance_read(Some(&mut parse), version);
             }
             Step::Begin => {
-                promote_to_write_observed(sg, &mut parse);
+                Transaction::from_ptr(sg).promote_to_write(Some(&mut parse));
             }
         }
     }
@@ -1490,7 +1488,7 @@ unsafe fn advance_with_notifications(context: *mut u8, sg_ptr: *const [usize; 2]
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let sg = (*sg_ptr)[0] as *mut u8;
-        let old_version = version_of_current_transaction(sg).0;
+        let old_version = Transaction::from_ptr(sg).version();
         let mut observers = Observers::get(context);
 
         // Advancing to the latest version with notifiers needs the full observer
@@ -1499,23 +1497,23 @@ unsafe fn advance_with_notifications(context: *mut u8, sg_ptr: *const [usize; 2]
             notifier_package_before_advance(notifiers);
             let mut validator = Validator;
             run_step(step, sg, notifiers, &mut validator);
-            let new_version = version_of_current_transaction(sg).0;
+            let new_version = Transaction::from_ptr(sg).version();
             if !context.is_null() && old_version != new_version {
                 let empty = [Vec3::null(), Vec3::null()];
                 bc_did_change(context, &empty[0], &empty[1], true);
             }
             // Each call back to the user could close the Realm.
-            if transact_stage(sg) == TRANSACT_READY {
+            if Transaction::from_ptr(sg).stage() == Stage::Ready {
                 return;
             }
             if !context.is_null() {
                 bc_will_send_notifications(context);
             }
-            if transact_stage(sg) == TRANSACT_READY {
+            if Transaction::from_ptr(sg).stage() == Stage::Ready {
                 return;
             }
             notifier_package_after_advance(notifiers);
-            if transact_stage(sg) == TRANSACT_READY {
+            if Transaction::from_ptr(sg).stage() == Stage::Ready {
                 return;
             }
             if !context.is_null() {
@@ -1533,7 +1531,7 @@ unsafe fn advance_with_notifications(context: *mut u8, sg_ptr: *const [usize; 2]
             run_step(step, sg, notifiers, scope.get());
         }
         // A no-op if parse_complete() was called.
-        notifier_package_package_and_wait(notifiers, version_of_current_transaction(sg).0);
+        notifier_package_package_and_wait(notifiers, Transaction::from_ptr(sg).version());
         notifier_package_after_advance(notifiers);
         if !context.is_null() {
             bc_did_send_notifications(context);
@@ -1556,7 +1554,7 @@ pub unsafe extern "C-unwind" fn advance_validated(tr: *mut u8, _context: *mut u8
     unsafe {
         let mut validator = Validator;
         let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, &mut validator);
-        advance_read_observed(tr, &mut parse, version, index);
+        Transaction::from_ptr(tr).advance_read(Some(&mut parse), VersionId { version, index });
     }
 }
 
@@ -1597,7 +1595,7 @@ pub unsafe extern "C-unwind" fn cancel(tr: *mut u8, context: *mut u8) {
     unsafe {
         let mut observers = Observers::get(context);
         if observers.is_empty() {
-            rollback_and_continue_as_read(tr);
+            Transaction::from_ptr(tr).rollback_and_continue_as_read();
             return;
         }
         // A default NotifierPackage owns nothing.
@@ -1607,7 +1605,7 @@ pub unsafe extern "C-unwind" fn cancel(tr: *mut u8, context: *mut u8) {
         scope.init(&mut observers.0, context, np, tr, true);
         let o = scope.get();
         let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, &mut *o);
-        rollback_and_continue_as_read_observed(tr, &mut parse);
+        Transaction::from_ptr(tr).rollback_and_continue_as_read_observed(&mut parse);
         drop(scope);
     }
 }
@@ -1622,11 +1620,11 @@ pub unsafe extern "C-unwind" fn advance_observed(tr: *mut u8, info: *mut u8, ver
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if ht::len(info.add(TCI_TABLES)) == 0 && (*f::<Vec3>(info, TCI_COLLECTIONS)).len_bytes() == 0 {
-            crate::transaction::observe::advance_read_null_observer(tr, null_mut(), version, index);
+            Transaction::from_ptr(tr).advance_read(None, VersionId { version, index });
         } else {
             let mut o = Observer::new(info);
             let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, &mut o);
-            advance_read_observed(tr, &mut parse, version, index);
+            Transaction::from_ptr(tr).advance_read(Some(&mut parse), VersionId { version, index });
         }
     }
 }
@@ -1643,7 +1641,7 @@ pub unsafe extern "C-unwind" fn parse(tr: *mut u8, info: *mut u8, initial_versio
         if ht::len(info.add(TCI_TABLES)) != 0 || (*f::<Vec3>(info, TCI_COLLECTIONS)).len_bytes() != 0 {
             let mut o = Observer::new(info);
             let mut parse = |input: &mut dyn BlockStream<'_>| parse_transact_log(input, &mut o);
-            parse_history_observed(tr, &mut parse, initial_version, end_version);
+            Transaction::from_ptr(tr).parse_history(&mut parse, initial_version, end_version);
         }
     }
 }

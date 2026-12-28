@@ -9,128 +9,103 @@
 //! `parse_transact_log(in, NullInstructionObserver&)` validation pass) is
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
-use super::{fld, log_id, read_lock, stage, STAGE_READING, T_RL};
-use super::{cat_transaction, database};
-use crate::db::txn::{db_release_read_lock, ReadLockGuard};
-use crate::db::{LockType, ReadLockInfo};
-
-const TRANSACTION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.hpp\0");
+use super::{Stage, Transaction};
 use crate::abi::array::LocalArray;
-use crate::abi::layout as L;
+use crate::db::txn::{db_release_read_lock, ReadLockGuard};
+use crate::db::{throw_wrong_transaction_state, LockType, Printable, ReadLockInfo, VersionId};
 use crate::group::handle::Group;
 use crate::history::handle::HistoryRef;
+use crate::obj::throw_illegal_operation;
 use crate::transact_log::parser::{BlockStream, ChangesetStream};
-use crate::db::{logger_do_log, p_uint, throw_wrong_transaction_state, would_log, VersionId, LEVEL_TRACE};
-
-// --- advance_read ------------------------------------------------------------------
-
-/// `ref_type GroupFriend::get_history_ref(Allocator&, ref_type top_ref) noexcept`
-unsafe fn get_history_ref(alloc: *mut u8, top_ref: u64) -> usize {
-    let top = LocalArray::new(alloc);
-    if top_ref != 0 {
-        top.as_ptr().init_from_ref(top_ref as usize);
-    }
-    Group::history_ref_in(&top)
-}
 
 /// Parses a log for an instruction observer.
-pub(super) type Observer<'f> = &'f mut dyn FnMut(&mut dyn BlockStream<'_>);
+pub(crate) type Observer<'f> = &'f mut dyn FnMut(&mut dyn BlockStream<'_>);
 
-/// `bool Transaction::internal_advance_read<NullInstructionObserver>(O*, VersionID, History&, bool writable)`
-///
-/// `observer`, when present, is `parse_transact_log(in, *observer)` over the
-/// stream it is handed (the instantiations with a real observer live in
-/// `observe.rs`).
-pub(super) unsafe fn internal_advance_read(
-    this: *mut u8,
-    observer: Option<Observer<'_>>,
-    version: u64,
-    index: u64,
-    history: HistoryRef<'_>,
-    writable: bool,
-) -> bool {
-    let dbp = database(this);
-    let new_read_lock = dbp.grab_read_lock(LockType::Live, VersionId { version, index });
-    let cur = read_lock(this).version;
-    if new_read_lock.version == cur {
-        db_release_read_lock(dbp, &new_read_lock);
-        // History::update_early_from_top_ref() was not called; update the
-        // allocator wrappers merely to update write protection.
-        crate::group::update_allocator_wrappers(this, writable as u32);
-        let logger = dbp.shared_logger().get();
-        if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-            logger_do_log(
-                logger,
-                cat_transaction(),
-                LEVEL_TRACE,
-                c"Tr %1: Already on version: %2",
-                &[p_uint(log_id(this)), p_uint(read_lock(this).version)],
-            );
+impl Transaction {
+    /// `internal_advance_read(observer, version_id, history, writable)`: false if the transaction is at that
+    /// version already.
+    ///
+    /// `observer`, when present, is `parse_transact_log(in, *observer)` over the stream it is handed.
+    ///
+    /// # Safety
+    /// `history` must be that of the database. If the group is to be writable, this thread must have the
+    /// write lock.
+    pub(super) unsafe fn internal_advance_read(
+        &self,
+        observer: Option<Observer<'_>>,
+        version_id: VersionId,
+        history: HistoryRef<'_>,
+        writable: bool,
+    ) -> bool {
+        let db = self.db();
+        let new_read_lock = db.grab_read_lock(LockType::Live, version_id); // Throws
+        let old_version = self.version();
+        if new_read_lock.version == old_version {
+            db_release_read_lock(db, &new_read_lock);
+            // History::update_early_from_top_ref() was not called; update the
+            // allocator wrappers merely to update write protection.
+            self.group().update_allocator_wrappers(writable);
+            self.trace(c"Tr %1: Already on version: %2", &[self.log_id(), Printable::uint(old_version)]); // Throws
+            return false;
         }
-        return false;
+        // Releases the new lock if this unwinds before it is taken over.
+        let new_read_lock = ReadLockGuard::new(db, new_read_lock);
+        let ReadLockInfo { version: new_version, file_size, top_ref, .. } = *new_read_lock;
+
+        // Synchronize the reader's view of the file.
+        let alloc = self.group().slab_alloc();
+        alloc.update_reader_view(file_size as usize); // Throws
+        self.group().update_allocator_wrappers(writable);
+        // SAFETY: the new read lock keeps the version, and the allocator has mapped it.
+        unsafe {
+            let top = LocalArray::new(alloc.as_ptr());
+            if top_ref != 0 {
+                top.as_ptr().init_from_ref(top_ref as usize);
+            }
+            history.update_from_ref_and_version(Group::history_ref_in(&top), new_version); // Throws
+        }
+        // SAFETY: the history has the changesets between the two versions, which have read locks.
+        let changes = || unsafe { ChangesetStream::new(history, old_version, new_version) };
+        if let Some(parse) = observer {
+            // This has to happen in the context of the originally bound snapshot
+            // and while the read transaction is still in a fully functional state.
+            parse(&mut changes()); // Throws
+        }
+        // SAFETY: the new read lock keeps the version, and the caller has the write lock if this can write.
+        unsafe { self.group().advance_transact(top_ref, Some(&mut changes()), writable) }; // Throws
+        let new_read_lock = new_read_lock.release();
+        db_release_read_lock(db, &self.read_lock.replace(new_read_lock));
+
+        let versions = [old_version, new_version, top_ref].map(Printable::uint);
+        let [old, new, top_ref] = versions;
+        self.trace(c"Tr %1: Advance read: %2 -> %3 ref %4", &[self.log_id(), old, new, top_ref]); // Throws
+        true
     }
 
-    let old_version = cur;
-    // Releases the new lock if this unwinds before it is taken over.
-    let guard = ReadLockGuard::new(dbp, new_read_lock);
-    let ReadLockInfo { version: new_version, file_size: new_file_size, top_ref: new_top_ref, .. } = new_read_lock;
-
-    // Synchronize the reader's view of the file.
-    let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);
-    crate::alloc_slab::update_reader_view(alloc, new_file_size as usize);
-    crate::group::update_allocator_wrappers(this, writable as u32);
-    let hist_ref = get_history_ref(alloc, new_top_ref);
-    history.update_from_ref_and_version(hist_ref, new_version);
-
-    if let Some(parse) = observer {
-        // This has to happen in the context of the originally bound snapshot
-        // and while the read transaction is still in a fully functional state.
-        parse(&mut ChangesetStream::new(history, old_version, new_version));
+    /// `advance_read(observer, version_id)`. Throws if this is not a read transaction, or if the version is
+    /// older than that of the transaction.
+    pub(crate) fn advance_read(&self, observer: Option<Observer<'_>>, version_id: VersionId) {
+        if self.stage() != Stage::Reading {
+            throw_wrong_transaction_state(b"Not a read transaction");
+        }
+        // It is an error if the new version precedes the currently bound one.
+        if version_id.version < self.version() {
+            throw_illegal_operation(b"Requesting an older version when advancing");
+        }
+        // Throws
+        let Some(history) = self.history() else {
+            throw_illegal_operation(b"No transaction log when advancing")
+        };
+        // SAFETY: this is the history of the database.
+        unsafe { self.internal_advance_read(observer, version_id, history, false) }; // Throws
     }
-
-    let mut input = ChangesetStream::new(history, old_version, new_version);
-    crate::group::advance_transact(this, new_top_ref as usize, Some(&mut input), writable);
-    // g.release()
-    guard.release();
-    db_release_read_lock(dbp, &*read_lock(this));
-    *fld(this, T_RL) = new_read_lock;
-
-    let logger = dbp.shared_logger().get();
-    if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
-        logger_do_log(
-            logger,
-            cat_transaction(),
-            LEVEL_TRACE,
-            c"Tr %1: Advance read: %2 -> %3 ref %4",
-            &[
-                p_uint(log_id(this)),
-                p_uint(old_version),
-                p_uint(read_lock(this).version),
-                p_uint(read_lock(this).top_ref),
-            ],
-        );
-    }
-    true
 }
 
 /// `void Transaction::advance_read<NullInstructionObserver>(NullInstructionObserver*, VersionID)`
+///
+/// `observer` must be null: no caller in the tree passes one (see the module comment).
 #[export_name = "_ZN5realm11Transaction12advance_readINS_5_impl23NullInstructionObserverEEEvPT_NS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn advance_read_null_observer(this: *mut u8, observer: *mut u8, version: u64, index: u64) {
-    if stage(this) != STAGE_READING {
-        throw_wrong_transaction_state(b"Not a read transaction");
-    }
-    // It is an error if the new version precedes the currently bound one.
-    if version < read_lock(this).version {
-        crate::obj::throw_illegal_operation(b"Requesting an older version when advancing");
-    }
-    let Some(history) = HistoryRef::from_ptr(super::get_history(this)) else {
-        crate::obj::throw_illegal_operation(b"No transaction log when advancing")
-    };
-    if !observer.is_null() {
-        // parse_transact_log(in, NullInstructionObserver&): no caller in the
-        // tree passes an observer (see the module comment).
-        let mut empty = [0usize; 2];
-        crate::terminate::terminate(b"Unreachable code\0".as_ptr(), TRANSACTION_HPP.as_ptr(), 502, &mut empty)
-    }
-    internal_advance_read(this, None, version, index, history, false);
+pub extern "C-unwind" fn advance_read_null_observer(this: &Transaction, observer: *const u8, version_id: VersionId) {
+    assert!(observer.is_null(), "a null observer observes nothing");
+    this.advance_read(None, version_id); // Throws
 }

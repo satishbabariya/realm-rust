@@ -155,6 +155,11 @@ impl ExceptionPtr {
         unsafe { std_current_exception(&mut current.0) };
         current
     }
+
+    /// The pointer, whose reference to the exception is now the caller's.
+    pub(crate) fn into_raw(self) -> *mut u8 {
+        core::mem::ManuallyDrop::new(self).0
+    }
 }
 
 impl Drop for ExceptionPtr {

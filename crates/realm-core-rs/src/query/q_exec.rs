@@ -29,7 +29,7 @@ use crate::table_view::{
     table_view_apply_descriptor_ordering as tv_apply_descriptor_ordering,
     table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
 };
-use crate::transaction::group_get_table_export as group_get_table;
+use crate::transaction::group_get_table;
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]

@@ -6,22 +6,16 @@ use super::options::durability;
 use super::*;
 use crate::abi::array::ArrayCell;
 use crate::cxx::with_string;
-use crate::group::handle::Group;
-use crate::group::{do_get_table, set_file_format_version};
 use crate::group_writer::{
     group_committer_c1, group_committer_commit, group_committer_d1, group_writer_c1, group_writer_d1,
     group_writer_prepare_evacuation, group_writer_sync_according_to_durability, group_writer_write_group,
 };
-use crate::history::handle::HistoryRef;
 use crate::interprocess_condvar::Timespec;
 use crate::rb_tree::{RbTree, TreeGuard};
 use crate::table::objects::clear as table_clear;
-use crate::table::Table;
 use crate::to_string::with_format;
 use crate::top_ref_map::TopRefMap;
-use crate::transaction::{
-    close_read_with_lock, commit, cow_outliers, get_history as transaction_get_history, upgrade_file_format,
-};
+use crate::transaction::{cow_outliers, Stage, Transaction};
 
 // --- Read locks -------------------------------------------------------------------
 
@@ -255,15 +249,15 @@ pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: &Db) {
 /// # Safety
 /// `transaction` must be a write transaction of this database, which has the write lock.
 #[export_name = "_ZN5realm2DB9do_commitERNS_11TransactionEb"]
-pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: *mut u8, commit_to_disk: u32) -> u64 {
+pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: &Transaction, commit_to_disk: u32) -> u64 {
     let (current_version, _) = this.version_manager().latest_snapshot(); // Throws
 
     // SAFETY: same contract. The transaction is a group, which has the set of tables.
     unsafe {
-        let group = Group::from_ptr(transaction).expect("there is a transaction");
-        let tables_to_clear = transaction.add(L::Transaction_m_tables_to_clear).cast::<RbTree<u32>>();
+        let group = transaction.group();
+        let tables_to_clear = group.as_ptr().add(L::Group_m_tables_to_clear).cast::<RbTree<u32>>();
         for key in (*tables_to_clear).iter() {
-            table_clear(Table::from_ptr(do_get_table(transaction, group.table_ndx(*key)))); // Throws
+            table_clear(group.table(*key)); // Throws
         }
         RbTree::clear(tables_to_clear, |_| ());
     }
@@ -298,7 +292,7 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: &Db, transaction: *mut u8, co
 pub unsafe extern "C-unwind" fn db_low_level_commit(
     this: &Db,
     new_version: u64,
-    transaction: *mut u8,
+    transaction: &Transaction,
     commit_to_disk: u32,
 ) {
     let commit_to_disk = commit_to_disk as u8 != 0;
@@ -316,7 +310,7 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
         unsafe {
             cleaned = this.version_manager().cleanup_versions(top_refs.as_mut_ptr()); // Throws
             oldest_version = top_refs.tree().oldest_version();
-            if let Some(history) = HistoryRef::from_ptr(transaction_get_history(transaction)) {
+            if let Some(history) = transaction.history() {
                 history.set_oldest_bound_version(cleaned.oldest_live); // Throws
             }
             this.alloc.purge_old_mappings(oldest_version, new_version); // Throws
@@ -327,7 +321,7 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
 
     // SAFETY: same contract. The writer gets the map, of which it leaves an empty one.
     unsafe {
-        Writer::with(transaction, durability, this.write_marker(), |out| {
+        Writer::with(transaction.as_ptr(), durability, this.write_marker(), |out| {
             out.set_versions(new_version, oldest_version, top_refs.as_mut_ptr(), cleaned.any_new_unreachables);
             out.prepare_evacuation(); // Throws
 
@@ -339,8 +333,8 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
             if limit != 0 {
                 // Move some of the data behind the limit, so that the file can become smaller.
                 let work_limit = commit_size / 2 + out.free_list_size() + 0x1000;
-                let progress = out.0.get().cast::<u8>().add(L::GroupWriter_m_evacuation_progress);
-                cow_outliers(transaction, progress, limit, work_limit); // Throws
+                let progress = out.0.get().cast::<u8>().add(L::GroupWriter_m_evacuation_progress).cast();
+                cow_outliers(transaction, &mut *progress, limit, work_limit); // Throws
             }
 
             let new_top_ref;
@@ -357,7 +351,9 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(
                 this.evac_stage.store(out.evacuation_stage(), Ordering::SeqCst);
                 out.sync_according_to_durability(); // Throws
                 if matches!(durability, durability::FULL | durability::UNSAFE) && commit_to_disk {
-                    commit_to_file(transaction, durability, this.write_marker(), new_top_ref); // Throws
+                    with_committer(transaction.as_ptr(), durability, this.write_marker(), |out| {
+                        out.commit(new_top_ref) // Throws
+                    });
                 }
                 let new_file_size = out.logical_size();
                 this.alloc.reset_free_space_tracking(); // Throws
@@ -517,27 +513,42 @@ impl Writer {
     }
 }
 
-/// `GroupCommitter(transaction, durability, write_marker).commit(new_top_ref)`
+/// A `GroupCommitter`, which is not converted yet.
+#[repr(transparent)]
+pub(crate) struct Committer([u64; L::GroupCommitter_SIZE / 8]);
+
+impl Committer {
+    /// `commit(new_top_ref)`: makes this the version in the header of the file.
+    ///
+    /// # Safety
+    /// The ref must be that of a top array in the file.
+    pub(crate) unsafe fn commit(&mut self, new_top_ref: usize) {
+        // SAFETY: same contract. The committer is constructed.
+        unsafe { group_committer_commit(self.0.as_mut_ptr().cast(), new_top_ref) } // Throws
+    }
+}
+
+/// Calls `f` with `GroupCommitter(transaction, durability, write_marker)`.
 ///
 /// # Safety
-/// The arguments must be those of the `GroupWriter` that wrote `new_top_ref`.
-unsafe fn commit_to_file(transaction: *mut u8, durability: u16, write_marker: *mut u8, new_top_ref: usize) {
-    type Committer = [u64; L::GroupCommitter_SIZE / 8];
+/// `transaction` must have the write lock, and `write_marker` be null or a `WriteMarker`.
+pub(crate) unsafe fn with_committer(
+    transaction: *mut u8,
+    durability: u16,
+    write_marker: *mut u8,
+    f: impl FnOnce(&mut Committer),
+) {
     // SAFETY: same contract. This constructs the committer.
     unsafe {
         crate::cxx::with_object_mut(
             |this: *mut Committer| group_committer_c1(this.cast(), transaction, durability.into(), write_marker),
             |this| group_committer_d1(this.cast()),
-            |this| group_committer_commit(this.as_mut_ptr().cast(), new_top_ref),
+            f,
         ) // Throws
     }
 }
 
 // --- Starting transactions ---------------------------------------------------------
-
-const TRANSACT_READING: i32 = 1;
-const TRANSACT_WRITING: i32 = 2;
-const TRANSACT_FROZEN: i32 = 3;
 
 /// `TransactionRef`: a `shared_ptr` that has a `Transaction`.
 #[repr(transparent)]
@@ -554,62 +565,26 @@ impl TransactionRef {
         self.0
     }
 
-    pub(crate) fn as_ptr(&self) -> *mut u8 {
-        self.0.get()
-    }
+}
 
-    /// The group that the transaction is.
-    pub(super) fn group(&self) -> &Group {
-        // SAFETY: the pointer has a transaction, which starts with its base class.
-        unsafe { Group::from_ptr(self.as_ptr()) }.expect("there is a transaction")
-    }
-
-    pub(super) fn version(&self) -> u64 {
+impl core::ops::Deref for TransactionRef {
+    type Target = Transaction;
+    fn deref(&self) -> &Transaction {
         // SAFETY: the pointer has a transaction.
-        unsafe { transaction_version(self.as_ptr()) }
-    }
-
-    pub(super) fn history(&self) -> Option<HistoryRef<'_>> {
-        // SAFETY: the pointer has a transaction, whose history exists for as long.
-        unsafe { HistoryRef::from_ptr(transaction_get_history(self.as_ptr())) } // Throws
-    }
-
-    /// `commit()`. Throws if this is not a write transaction.
-    pub(super) fn commit(&self) {
-        // SAFETY: the pointer has a transaction.
-        unsafe { commit(self.as_ptr()) }; // Throws
-    }
-
-    /// `close_read_with_lock()`
-    ///
-    /// # Safety
-    /// This must be a read transaction, and the caller must have the mutex of the database.
-    pub(super) unsafe fn close_read_with_lock(&self) {
-        // SAFETY: same contract.
-        unsafe { close_read_with_lock(self.as_ptr()) } // Throws
-    }
-
-    /// `upgrade_file_format(target_version)`
-    ///
-    /// # Safety
-    /// This must be a write transaction.
-    pub(super) unsafe fn upgrade_file_format(&self, target_version: i32) {
-        // SAFETY: same contract.
-        unsafe { upgrade_file_format(self.as_ptr(), target_version) } // Throws
+        unsafe { Transaction::from_ptr(self.0.get()) }
     }
 }
 
 impl Db {
     /// A new transaction, with the file format of this database.
-    fn new_transaction(&self, lock: &ReadLockInfo, stage: i32) -> TransactionRef {
+    fn new_transaction(&self, lock: &ReadLockInfo, stage: Stage) -> TransactionRef {
         let transaction = self.make_transaction_ref(lock, stage); // Throws
-        // SAFETY: the pointer has a transaction, which starts with a group.
-        unsafe { set_file_format_version(transaction.as_ptr(), self.file_format_version.get()) };
+        transaction.group().set_file_format_version(self.file_format_version.get());
         transaction
     }
 
     /// `start_read` and `start_frozen`
-    fn start_read_in_stage(&self, version_id: VersionId, lock_type: LockType, stage: i32) -> TransactionRef {
+    fn start_read_in_stage(&self, version_id: VersionId, lock_type: LockType, stage: Stage) -> TransactionRef {
         if !self.is_attached() {
             throw_stale_accessor(b"Stale transaction");
         }
@@ -625,12 +600,12 @@ impl Db {
 
     /// `start_read(version_id)`
     pub(crate) fn start_read(&self, version_id: VersionId) -> TransactionRef {
-        self.start_read_in_stage(version_id, LockType::Live, TRANSACT_READING) // Throws
+        self.start_read_in_stage(version_id, LockType::Live, Stage::Reading) // Throws
     }
 
     /// `start_frozen(version_id)`
     pub(crate) fn start_frozen(&self, version_id: VersionId) -> TransactionRef {
-        self.start_read_in_stage(version_id, LockType::Frozen, TRANSACT_FROZEN) // Throws
+        self.start_read_in_stage(version_id, LockType::Frozen, Stage::Frozen) // Throws
     }
 
     /// `start_write()`
@@ -665,7 +640,7 @@ impl Db {
         }
         let lock = ReadLockGuard::new(self, self.grab_read_lock(LockType::Live, VersionId::LATEST)); // Throws
         read_lock_check(&lock);
-        let transaction = self.new_transaction(&lock, TRANSACT_WRITING); // Throws
+        let transaction = self.new_transaction(&lock, Stage::Writing); // Throws
         self.alloc.init_mapping_management(lock.version);
         if let Some(replication) = self.replication() {
             // SAFETY: the transaction is a group.

@@ -1924,7 +1924,7 @@ pub unsafe extern "C-unwind" fn collection_notifier_set_initial_transaction(this
             p = p.add(16);
         }
         let mut tr = [0usize; 2];
-        transaction_duplicate((&raw mut tr).cast(), own);
+        transaction_duplicate((&raw mut tr).cast(), crate::transaction::Transaction::from_ptr(own));
         attach_to(this, &mut tr);
     }
 }

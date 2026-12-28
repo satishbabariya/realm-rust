@@ -68,7 +68,7 @@ use crate::query::q_exec::{
 use crate::transaction::duplicate as transaction_duplicate;
 use crate::object_store::results::access::results_is_in_table_order;
 use crate::object_store::results::ops::results_get_query;
-use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
+use crate::transaction::Transaction;
 use crate::transaction::import::{
     import_copy_of_collection as transaction_import_copy_of,
     import_copy_of_query as tr_import_query, import_copy_of_table_view as tr_import_tv,
@@ -1367,14 +1367,13 @@ pub unsafe extern "C-unwind" fn results_notifier_do_prepare_handover(this: *mut 
         uptr_reset(this.add(RN_HANDOVER_TV));
         let handover: *mut u8 = rd(this, RN_HANDOVER_TR);
         if !handover.is_null() {
-            let [v, i]: [u64; 2] = rd(sg, TR_VERSION);
-            transaction_advance_read_null(handover, core::ptr::null_mut(), v, i);
+            Transaction::from_ptr(handover).advance_read(None, Transaction::from_ptr(sg).version_id());
         }
 
         if const_table_ref_bool(this.add(RN_RUN_TV + TV_TABLE).cast()) {
             if rd::<*mut u8>(this, RN_HANDOVER_TR).is_null() {
                 let mut tmp = [0usize; 2];
-                transaction_duplicate((&raw mut tmp).cast(), sg);
+                transaction_duplicate((&raw mut tmp).cast(), Transaction::from_ptr(sg));
                 sp_move_assign(this.add(RN_HANDOVER_TR), tmp);
             }
             // m_handover_tv = m_run_tv.clone_for_handover(m_handover_transaction.get(), PayloadPolicy::Move);
@@ -1428,11 +1427,10 @@ pub unsafe extern "C-unwind" fn results_notifier_prepare_to_deliver(this: *mut u
         let handover: *mut u8 = rd(this, RN_HANDOVER_TR);
         let delivered: *mut u8 = rd(this, RN_DELIVERED_TR);
         if !delivered.is_null() {
-            let [v, i]: [u64; 2] = rd(handover, TR_VERSION);
-            transaction_advance_read_null(delivered, core::ptr::null_mut(), v, i);
+            Transaction::from_ptr(delivered).advance_read(None, Transaction::from_ptr(handover).version_id());
         } else {
             let mut tmp = [0usize; 2];
-            transaction_duplicate((&raw mut tmp).cast(), handover);
+            transaction_duplicate((&raw mut tmp).cast(), Transaction::from_ptr(handover));
             sp_move_assign(this.add(RN_DELIVERED_TR), tmp);
         }
         let mut tv: *mut u8 = core::ptr::null_mut();

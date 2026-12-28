@@ -1067,7 +1067,7 @@ pub unsafe extern "C-unwind" fn realm_d2(this: *mut u8) {
         noexcept(|| {
             if !tr(this).is_null() {
                 // Wait for potential syncing to finish
-                transaction_prepare_for_close(tr(this));
+                transaction_prepare_for_close(crate::transaction::Transaction::from_ptr(tr(this)));
                 writes::call_completion_callbacks(this);
             }
             if !coord(this).is_null() {
@@ -1439,7 +1439,7 @@ pub unsafe extern "C-unwind" fn verify_notifications_available(this: *const u8, 
         }
         if throw_on_error {
             let t = tr(this);
-            if !t.is_null() && transaction_get_commit_size(t) > 0 {
+            if !t.is_null() && transaction_get_commit_size(crate::transaction::Transaction::from_ptr(t)) > 0 {
                 throw_wts(b"Cannot create asynchronous query after making changes in a write transaction.");
             }
         } else if is_in_transaction(this) {
@@ -1502,7 +1502,7 @@ pub unsafe extern "C-unwind" fn is_in_transaction(this: *const u8) -> bool {
 pub unsafe extern "C-unwind" fn is_in_async_transaction(this: *const u8) -> bool {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        !immutable(this) && !is_closed(this) && !tr(this).is_null() && crate::transaction::is_async(tr(this))
+        !immutable(this) && !is_closed(this) && !tr(this).is_null() && crate::transaction::Transaction::from_ptr(tr(this)).is_async()
     }
 }
 

@@ -2081,7 +2081,7 @@ pub unsafe extern "C-unwind" fn open_db(this: *mut u8) -> bool {
             {
                 let db = database(this);
                 if let Some(tr) = db.try_start_write() {
-                    transaction_commit(tr.as_ptr());
+                    transaction_commit(&tr);
                     (free_space, used_space) = db.space();
                 }
             }

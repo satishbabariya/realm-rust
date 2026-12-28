@@ -17,6 +17,7 @@ use core::ptr::null;
 use crate::abi::vtable::{address_point, Slot};
 use crate::cxx::{operator_delete, operator_new};
 use crate::rb_tree::RbTree;
+use super::Transaction;
 use crate::unique_function::{Impl, UniqueFunction};
 
 // --- log_stage -------------------------------------------------------------------
@@ -110,7 +111,7 @@ extern "C" {
 #[repr(C)]
 struct AsyncComplete {
     base: Impl,
-    transaction: *mut u8,
+    transaction: *const Transaction,
     when_synchronized: UniqueFunction,
 }
 const _: () = {
@@ -162,7 +163,7 @@ unsafe extern "C-unwind" fn acw_d0(this: *mut AsyncComplete) {
 unsafe extern "C-unwind" fn acw_call(this: *mut AsyncComplete) {
     crate::cxx::noexcept(|| {
         // SAFETY: same contract.
-        unsafe { super::async_complete_lambda_body((*this).transaction, &(*this).when_synchronized) }
+        unsafe { (*(*this).transaction).sync_commits(&(*this).when_synchronized) }
     })
 }
 
@@ -171,7 +172,7 @@ unsafe extern "C-unwind" fn acw_call(this: *mut AsyncComplete) {
 /// # Safety
 /// `transaction` must live until the function is destroyed or called.
 pub(super) unsafe fn new_async_complete_lambda(
-    transaction: *mut u8,
+    transaction: &Transaction,
     when_synchronized: UniqueFunction,
 ) -> UniqueFunction {
     // SAFETY: the storage has the size of the object, whose vtable is that of its class.

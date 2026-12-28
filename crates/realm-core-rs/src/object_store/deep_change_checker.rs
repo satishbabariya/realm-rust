@@ -883,7 +883,7 @@ unsafe fn find_related_tables(out: *mut RawVec<Related>, table: *const u8, kpa: 
             (*mp).b.add(ndx)
         };
 
-        crate::transaction::for_each_table_key(group, |tk| {
+        crate::group::handle::Group::from_ptr(group).expect("there is a group").for_each_table_key(|tk| {
             let cur = crate::transaction::group_get_table(group, tk).table as *const u8;
             let backlinks = if has_key_paths { get_mapping(tk) } else { null_mut() };
             Table::from_ptr(cur).backlink_columns_by_leaf().any(|backlink_col| {

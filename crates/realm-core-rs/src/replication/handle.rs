@@ -4,6 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::UnsafeCell;
+use core::ptr::null_mut;
 use core::ffi::CStr;
 
 use crate::abi::array::vtable_fn;
@@ -12,7 +13,7 @@ use crate::array_mixed::Mixed;
 use crate::db::Db;
 use crate::dictionary::base::DictionaryBase;
 use crate::global_key::GlobalKey;
-use crate::history::handle::HistoryRef;
+use crate::history::handle::{HistoryRef, OwnedHistory};
 use crate::logger::Logger;
 use crate::lst::ListBase;
 use crate::set::SetBase;
@@ -292,6 +293,30 @@ impl Replication {
     pub(crate) fn history_write(&self) -> Option<HistoryRef<'_>> {
         // SAFETY: as in `insert_column`. The replication owns the history.
         unsafe { HistoryRef::from_ptr(call_virtual!(self, 0x110, () -> *mut u8)) } // Throws
+    }
+
+    /// `_create_history_read()`: a new history for a read transaction.
+    pub(crate) fn create_history_read(&self) -> Option<OwnedHistory> {
+        let mut history = null_mut::<u8>();
+        // SAFETY: the object is valid. The function writes a `unique_ptr`, which is null or owns a history.
+        unsafe {
+            type Create = unsafe extern "C-unwind" fn(*mut *mut u8, *mut u8) -> *mut *mut u8;
+            vtable_fn::<Create>(self.as_ptr(), 0x118)(&mut history, self.as_ptr()); // Throws
+            OwnedHistory::from_raw(history)
+        }
+    }
+
+    /// `get_uncommitted_changes()`: the log of this write transaction.
+    pub(crate) fn uncommitted_changes(&self) -> &[u8] {
+        // SAFETY: the object is valid. The encoder has written these bytes, which stay until the next change.
+        unsafe {
+            let (data, size) = super::uncommitted_changes(self.as_ptr());
+            if size == 0 {
+                &[]
+            } else {
+                core::slice::from_raw_parts(data, size)
+            }
+        }
     }
 
     /// `initiate_transact(group, current_version, history_updated)`

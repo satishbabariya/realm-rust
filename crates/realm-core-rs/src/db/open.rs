@@ -31,6 +31,7 @@ use crate::interprocess_condvar::SharedCondVar;
 use crate::mutex::RobustMutex;
 use crate::replication::history_type_name;
 use crate::transaction::replicate::replicate;
+use crate::transaction::{close_read_with_lock, commit, upgrade_file_format};
 use crate::utilities::millisleep;
 
 catchable! {
@@ -858,8 +859,8 @@ pub unsafe extern "C-unwind" fn db_create_new_history(this: &Db, replication: &R
     let group = transaction.group();
     group.clear_history(); // Throws
     // SAFETY: the transaction can write.
-    unsafe { replicate(group, transaction.as_ptr(), replication) }; // Throws
-    transaction.commit(); // Throws
+    unsafe { replicate(group, &transaction, replication) }; // Throws
+    commit(&transaction); // Throws
     drop(transaction);
     restore.cancel();
 }
@@ -1080,7 +1081,7 @@ impl Db {
         // SAFETY: this is the only process and the only transaction that uses the file, and this has the mutex
         // of the database.
         let top_ref = unsafe {
-            transaction.close_read_with_lock(); // Throws
+            close_read_with_lock(&transaction); // Throws
             alloc.detach();
             file_move(tmp_path, self.db_path.get()); // Throws
             let mut config = Config {
@@ -1368,14 +1369,14 @@ pub extern "C-unwind" fn db_upgrade_file_format(
     if file_format_version < target_file_format_version {
         check_allowed();
         // SAFETY: the transaction can write.
-        unsafe { transaction.upgrade_file_format(target_file_format_version) }; // Throws
+        unsafe { upgrade_file_format(&transaction, target_file_format_version) }; // Throws
         this.upgrade_callback.call(file_format_version, target_file_format_version); // Throws
         is_dirty = true;
     }
     group.set_file_format_version(target_file_format_version);
     this.file_format_version.set(target_file_format_version);
     if is_dirty {
-        transaction.commit(); // Throws
+        commit(&transaction); // Throws
     }
 }
 
