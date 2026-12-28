@@ -6921,3 +6921,10 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`Cluster::dump_objects` prints `Error` for a typed link and nothing for a backlink column,** as C++ does.
 - **Lists of links in queries use `bpt::with_tree`.** The tree is built once and attached to the list of each row, because C++
   also reuses one `BPlusTree<ObjKey>` and the unwind probe sees its leaf cache.
+- **`cluster_tree::node::Node` is an enum of the two node classes.** It replaces the virtual calls between nodes. The vtable is
+  still read to tell them apart, and accessors that C++ owns keep it. `NodeBox` is the `std::unique_ptr<ClusterNode>`.
+- **`ClusterTree::init_from_parent` still calls `get_root_from_parent` through the vtable,** because the tree of an old
+  dictionary overrides it.
+- **A copied `ClusterTree::Iterator` starts with an empty leaf** that is attached at the next use, as in C++. The iterator
+  points into itself, so it is constructed in place; `TreeIterator::with` is for a local one.
+- **`ClusterTree::for_each_object` replaces the `for` loops over a table.** The end iterator of C++ has no side effects.

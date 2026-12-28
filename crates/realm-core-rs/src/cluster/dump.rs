@@ -102,7 +102,7 @@ unsafe fn dump_column(this: &Cluster, out: &mut OStream, col: i64, row: usize) {
         };
         let mut buffer = LeafBuf::new();
         let leaf = buffer.construct(kind, alloc);
-        leaf.set_spec(this.tree().as_ptr(), col_index(col) as u32);
+        leaf.set_spec(this.tree(), col_index(col));
         leaf.init_from_ref(r#ref);
         // Throws
         match kind {

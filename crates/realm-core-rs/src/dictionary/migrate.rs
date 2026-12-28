@@ -7,8 +7,8 @@ use super::{Dictionary, Keys};
 use crate::abi::array::destroy_deep_ref;
 use crate::bpt::export;
 use crate::cluster::leaf::{Kind, LeafBuf};
-use crate::cluster_tree::handle::{ClusterTree, Step};
-use crate::cluster_tree::{tree_c1, tree_create_root_from_parent, tree_d1};
+use crate::cluster_tree::node::NodeBox;
+use crate::cluster_tree::{ClusterTree, Step};
 use crate::collection::base::CollectionType;
 use crate::cxx::{operator_delete, with_object};
 use crate::types::{data_type, Mixed, StringData};
@@ -41,7 +41,7 @@ impl DictionaryClusterTree {
     unsafe fn construct(this: *mut Self, owner: *mut u8, alloc: *mut u8) {
         // SAFETY: same contract. The tree has no table. The vptr is that of this class.
         unsafe {
-            tree_c1(this.cast(), core::ptr::null_mut(), alloc, 0);
+            ClusterTree::construct(this.cast(), core::ptr::null_mut(), alloc, 0);
             this.cast::<*const u8>().write(realm_rs_dict_vt_cluster_tree().add(VPTR));
             (&raw mut (*this).owner).write(owner);
         }
@@ -51,7 +51,7 @@ impl DictionaryClusterTree {
     /// `this` must be constructed. It is not used again.
     unsafe fn destroy(this: *mut Self) {
         // SAFETY: same contract.
-        unsafe { tree_d1(this.cast()) }
+        unsafe { ClusterTree::destroy(this.cast()) }
     }
 }
 
@@ -123,8 +123,12 @@ export!("realm_rs_dict_dct_d0", unsafe fn(this: *mut DictionaryClusterTree) {
         operator_delete(this.cast(), size_of::<DictionaryClusterTree>());
     }
 });
+type Root = Option<NodeBox>;
 // `get_root_from_parent()`
-export!("realm_rs_dict_dct_get_root", unsafe fn(root: *mut *mut u8, this: &DictionaryClusterTree) -> *mut *mut u8 {
+export!("realm_rs_dict_dct_get_root", unsafe fn(root: *mut Root, this: &DictionaryClusterTree) -> *mut Root {
     // SAFETY: `root` is for the result, and the owner outlives the tree.
-    unsafe { tree_create_root_from_parent(root, this.tree.as_ptr(), this.owner, this.tree.top_position()) } // Throws
+    unsafe {
+        root.write(this.tree.create_root_from_parent(this.owner, this.tree.top_position())); // Throws
+        root
+    }
 });

@@ -484,26 +484,3 @@ pub(crate) unsafe fn init_from_ref(this: *mut u8, r#ref: usize) {
     }
 }
 
-/// Inline `ArrayUnsigned::add(uint64_t)` → `insert(m_size, value)`.
-///
-/// # Safety
-/// `this` must be an attached `ArrayUnsigned` with a valid or null parent.
-pub(crate) unsafe fn add(this: *mut u8, value: u64) {
-    // SAFETY: same contract.
-    unsafe { insert(this, Unsigned::new(this).node.size(), value) }
-}
-
-/// Inline `ArrayUnsigned::adjust(size_t begin, size_t end, int64_t diff)`:
-/// `set(i, get(i) + diff)` for each index, nothing when `diff == 0`.
-///
-/// # Safety
-/// As for [`set`], for every index in `begin..end`.
-pub(crate) unsafe fn adjust_range(this: *mut u8, begin: usize, end: usize, diff: i64) {
-    if diff == 0 {
-        return;
-    }
-    for i in begin..end {
-        // SAFETY: same contract.
-        unsafe { set(this, i, get(this, i).wrapping_add_signed(diff)) };
-    }
-}

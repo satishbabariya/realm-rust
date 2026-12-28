@@ -11,7 +11,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
 use crate::cluster::leaf::Kind;
 use crate::cluster::Cluster;
-use crate::cluster_tree::handle::Step;
+use crate::cluster_tree::Step;
 use crate::decimal128::div_usize;
 use crate::types::{data_type, Mixed, OptMixed, Timestamp};
 
@@ -234,7 +234,7 @@ pub(crate) unsafe fn aggregate(t: &Table, state: *mut u8, col_key: i64, kind: Ag
     // SAFETY: the allocator is that of the table.
     unsafe {
         leaf::with_leaf(LeafClass::Cluster(kind.kind()), t.allocator(), |leaf| {
-            t.clusters.traverse(|cluster| match_all(leaf, cluster)) // Throws
+            t.clusters.traverse(|cluster| match_all(leaf, cluster)); // Throws
         })
     }
 }

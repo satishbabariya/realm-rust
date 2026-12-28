@@ -34,13 +34,9 @@ use crate::alloc_slab::{
     get_committed_file_format_version as slab_get_committed_file_format_version, slab_alloc_d1,
     update_reader_view as slab_update_reader_view,
 };
-use crate::cluster::cluster_d1;
-use crate::cluster_tree::{
-    iterator_arrow as ct_iterator_arrow, iterator_inc as ct_iterator_inc,
-    tree_is_valid as cluster_tree_is_valid,
-};
+use crate::cluster_tree::{ClusterTree, Step};
 use crate::file_mapper::round_up_to_page_size;
-use crate::obj::{ctor_c1 as obj_c1, get_t_string as obj_get_string};
+use crate::obj::{get_t_string as obj_get_string, Obj};
 use crate::table::{table_c1, table_d1};
 use crate::table::columns::{
     get_key_direct as table_get_key_direct, remove_columns as table_remove_columns,
@@ -63,15 +59,12 @@ use crate::table_ref::{
     table_ref_deref,
 };
 use crate::alloc_slab::slab_alloc_detach as slab_detach;
-use crate::cluster_tree::{
-    tree_get_table_ref as cluster_tree_get_table_ref, tree_try_get as cluster_tree_try_get,
-};
 use crate::table::columns::{
     do_insert_root_column as table_do_insert_root_column,
     generate_col_key as table_generate_col_key,
 };
 use crate::table::misc::{detach as table_detach, do_set_table_type as table_do_set_table_type};
-use crate::table::objects::{begin as table_begin, end as table_end, get_name as table_get_name};
+use crate::table::objects::{get_name as table_get_name};
 use crate::to_string::format as util_format;
 use crate::table::columns::init as table_init;
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
@@ -1946,7 +1939,7 @@ unsafe fn tree_for(t: *mut u8, key: i64) -> *mut u8 {
 pub unsafe extern "C-unwind" fn get_object(ret: *mut u8, this: *mut u8, link: ObjLink) -> *mut u8 {
     let target = get_table_by_key(this, link.table);
     let ct = tree_for(table_ref_arrow(&target), link.key);
-    ret.cast::<crate::obj::Obj>().write(crate::cluster_tree::handle::ClusterTree::from_ptr(ct).get(link.key));
+    ret.cast::<crate::obj::Obj>().write(ClusterTree::from_ptr(ct).get(link.key));
     ret
 }
 
@@ -1955,20 +1948,7 @@ pub unsafe extern "C-unwind" fn get_object(ret: *mut u8, this: *mut u8, link: Ob
 pub unsafe extern "C-unwind" fn try_get_object(ret: *mut u8, this: *mut u8, link: ObjLink) -> *mut u8 {
     let target = get_table_by_key(this, link.table);
     let ct = tree_for(table_ref_arrow(&target), link.key);
-    let mut state = [0u64; L::ClusterNodeState_SIZE / 8];
-    cluster_tree_try_get(state.as_mut_ptr().cast(), ct, link.key);
-    let index = state[L::ClusterNodeState_index / 8];
-    if index == u64::MAX {
-        let o = ret as *mut u64;
-        for (i, v) in [0, 0, u64::MAX, 0, 0, u64::MAX, u64::MAX, 0].into_iter().enumerate() {
-            *o.add(i) = v;
-        }
-        return ret;
-    }
-    let tr = cluster_tree_get_table_ref(ct);
-    let mem_addr = state[L::ClusterNodeState_mem / 8] as *mut u8;
-    let mem_ref = state[L::ClusterNodeState_mem / 8 + 1] as usize;
-    obj_c1(ret.cast(), tr.table, tr.version, mem_addr, mem_ref, link.key, index as usize);
+    ret.cast::<Obj>().write(ClusterTree::from_ptr(ct).find(link.key).unwrap_or_else(Obj::null));
     ret
 }
 
@@ -1980,7 +1960,7 @@ pub unsafe extern "C-unwind" fn validate(this: *mut u8, link: ObjLink) {
     }
     let target = get_table_by_key(this, link.table);
     let ct = tree_for(const_table_ref_arrow(&target).cast_mut(), link.key);
-    if !cluster_tree_is_valid(ct, link.key) {
+    if !ClusterTree::from_ptr(ct).contains(link.key) {
         throw_target_not_found();
     }
     if *fld::<u8>(const_table_ref_arrow(&target), L::Table_m_table_type) == L::Table_Type_Embedded {
@@ -3069,31 +3049,6 @@ unsafe fn table_get_column_key(t: *const u8, name: StringData) -> i64 {
     *l2c.add(leaf)
 }
 
-/// A stack `ClusterTree::Iterator`; its destructor only runs `~Cluster` on
-/// `m_leaf` (the other members are trivially destructible).
-struct StackCtIterator {
-    buf: [u64; L::ClusterTreeIterator_SIZE / 8],
-    live: bool,
-}
-impl StackCtIterator {
-    fn new() -> Self {
-        StackCtIterator { buf: [0; L::ClusterTreeIterator_SIZE / 8], live: false }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-    unsafe fn key(&mut self) -> i64 {
-        *(self.ptr().add(L::ClusterTreeIterator_m_key) as *const i64)
-    }
-}
-impl Drop for StackCtIterator {
-    fn drop(&mut self) {
-        if self.live {
-            unsafe { cluster_d1(self.ptr().add(L::ClusterTreeIterator_m_leaf)) }
-        }
-    }
-}
-
 /// A local `std::string` (32 bytes) destroyed on scope exit.
 struct LocalString([u64; 4]);
 impl LocalString {
@@ -3155,19 +3110,8 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
     let t = table_ref_arrow(&pk_table);
     let col_prop = table_get_column_key(t, StringData { data: b"pk_property".as_ptr(), size: 11 });
     let table = table_ref_deref(&pk_table);
-    let mut it = StackCtIterator::new();
-    table_begin(it.ptr(), Table::from_ptr(table));
-    it.live = true;
-    let mut end = StackCtIterator::new();
-    table_end(end.ptr(), Table::from_ptr(table));
-    end.live = true;
-    let end_key = end.key();
-    while it.key() != end_key {
-        // auto pk_obj = *it;  (Obj is trivially copyable)
-        let mut pk_obj = [0u64; L::Obj_SIZE / 8];
-        core::ptr::copy_nonoverlapping(ct_iterator_arrow(it.ptr()), pk_obj.as_mut_ptr().cast::<u8>(), L::Obj_SIZE);
-        let obj: *const u8 = pk_obj.as_ptr().cast();
-        let object_type = obj_get_string(obj.cast(), col_table);
+    Table::from_ptr(table).clusters.for_each_object(|obj| {
+        let object_type = obj_get_string(obj, col_table);
         // std::string(g_class_name_prefix) + std::string(object_type): the
         // rhs is built first; with the SSO "class_" as lhs, operator+ appends
         // to the lhs (the rhs's exact capacity never fits the sum).
@@ -3203,7 +3147,7 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
         } else {
             table_ref_of(tp)
         };
-        let pk_col_name = obj_get_string(obj.cast(), col_prop);
+        let pk_col_name = obj_get_string(obj, col_prop);
         let pk_col = table_get_column_key(table_ref_arrow(&table_ref), pk_col_name);
 
         // ret.emplace(table, pk_col): lower_bound, then emplace_hint.
@@ -3245,10 +3189,8 @@ pub unsafe extern "C-unwind" fn get_primary_key_columns_from_pk_table(
             *(ret.add(L::RbTree_node_count) as *mut usize) += 1;
         }
         name.destroy();
-        ct_iterator_inc(it.ptr());
-    }
-    end.destroy();
-    it.destroy();
+        Step::Next
+    });
     core::mem::forget(map_guard);
     ret
 }
@@ -3290,12 +3232,6 @@ impl StackFileStreambuf {
     }
 }
 impl StackOstream {
-    fn destroy(&mut self) {
-        unsafe { core::ptr::drop_in_place(self) };
-        self.live = false;
-    }
-}
-impl StackCtIterator {
     fn destroy(&mut self) {
         unsafe { core::ptr::drop_in_place(self) };
         self.live = false;

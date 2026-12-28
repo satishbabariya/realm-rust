@@ -4,10 +4,7 @@
 //!
 //! The links are collected in vectors with the same allocations as in C++.
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
-use super::handle::{ClusterTree, Step};
+use super::{ClusterTree, Step};
 use crate::abi::array::LocalArray;
 use crate::array_backlink::nullify_fwd_links;
 use crate::bplustree::TreeRef;
@@ -25,9 +22,8 @@ use crate::table::{
 };
 use crate::types::{data_type, Mixed, ObjLink};
 
-/// `void ClusterTree::remove_all_links(CascadeState&)`
-#[export_name = "_ZN5realm11ClusterTree16remove_all_linksERNS_12CascadeStateE"]
-pub extern "C-unwind" fn tree_remove_all_links(tree: &ClusterTree, state: &mut CascadeState) {
+/// `remove_all_links(state)`
+pub(super) fn remove_all_links(tree: &ClusterTree, state: &mut CascadeState) {
     let table = tree.owner().expect("the tree is that of a table");
     tree.traverse(|cluster| {
         for col_key in table.all_columns() {

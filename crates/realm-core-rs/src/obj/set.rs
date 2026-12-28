@@ -63,7 +63,7 @@ impl Obj {
             let fields = ArrayPtr(self.tree().fields_accessor(fallback.ptr(), self.mem.get()));
             let leaf = buf.construct(kind, table.allocator());
             leaf.set_parent(fields.0.add(L::Array_ARRAYPARENT_BASE), idx as usize + 1);
-            leaf.set_spec(table.clusters.as_ptr(), idx);
+            leaf.set_spec(&table.clusters, idx as usize);
             leaf.init_from_parent();
             let result = change(leaf, self.row.get()); // Throws
             self.sync(fields); // Throws

@@ -23,9 +23,8 @@ use core::mem::offset_of;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::base64;
-use crate::cluster::cluster_d1;
-use crate::cluster_tree::{iterator_arrow, iterator_inc};
-use crate::cxx::{noexcept, with_string, CxxObj, StdStringObj};
+use crate::cluster_tree::Step;
+use crate::cxx::{noexcept, with_string, StdStringObj};
 use crate::dictionary::json::{call_with_mixed, nested_to_json, FunctionRef};
 use crate::group::{do_get_table, group_key2ndx_checked, group_size, table_keys_index};
 use crate::libstdcxx::StdString;
@@ -36,7 +35,7 @@ use crate::serializer::timestamp_text;
 use crate::table::columns::get_parent_group;
 use crate::table::json::schema_to_json as table_schema_to_json;
 use crate::table::objects::{
-    begin as table_begin, end as table_end, get_class_name, get_name, get_primary_key, get_primary_key_column,
+    get_class_name, get_name, get_primary_key, get_primary_key_column,
 };
 use crate::table_ref::{const_table_ref_bool, table_ref_arrow, table_ref_unsafe_create};
 use crate::to_string::{OStream, Ostream};
@@ -411,39 +410,6 @@ pub unsafe extern "C-unwind" fn group_to_json(this: *const u8, out: *mut Ostream
     }
 }
 
-/// A local `Table::Iterator`.
-type TableIterator = CxxObj<{ L::ClusterTreeIterator_SIZE / 8 }>;
-
-impl TableIterator {
-    /// `begin()` or `end()` of a table.
-    ///
-    /// # Safety
-    /// `table` must be a constructed `Table`. The iterator must stay in place after this.
-    unsafe fn init(
-        &mut self,
-        table: &Table,
-        begin_or_end: unsafe extern "C-unwind" fn(*mut u8, &Table) -> *mut u8,
-    ) {
-        /// `~Iterator()`: only the leaf needs a destructor.
-        ///
-        /// # Safety
-        /// `this` must be a constructed iterator that is not used again.
-        unsafe fn destroy(this: *mut u8) {
-            // SAFETY: same contract.
-            unsafe { cluster_d1(this.add(L::ClusterTreeIterator_m_leaf)) }
-        }
-        // SAFETY: same contract. There is room for the iterator.
-        unsafe { begin_or_end(self.ptr(), table) }; // Throws
-        self.constructed(destroy);
-    }
-
-    /// The key of the object at this position.
-    fn key(&mut self) -> i64 {
-        // SAFETY: the key is part of the storage, which is initialized.
-        unsafe { self.ptr().add(L::ClusterTreeIterator_m_key).cast::<i64>().read() }
-    }
-}
-
 /// `void Table::to_json(std::ostream& out, JSONOutputMode output_mode) const`: a list of the
 /// objects.
 ///
@@ -451,27 +417,19 @@ impl TableIterator {
 /// `this` must be a constructed `Table`, and `out` a constructed `std::ostream`.
 #[export_name = "_ZNK5realm5Table7to_jsonERSoNS_14JSONOutputModeE"]
 pub unsafe extern "C-unwind" fn table_to_json(this: *const u8, out: *mut Ostream, mode: i32) {
-    // SAFETY: same contract. The iterators stay in place, and one that is not at the end has
-    // an object.
+    // SAFETY: same contract. The objects are valid.
     unsafe {
         let out = OStream::from_raw(out);
         out.write(b"["); // Throws
-        {
-            let mut it = TableIterator::new();
-            it.init(Table::from_ptr(this), table_begin); // Throws
-            let mut end = TableIterator::new();
-            end.init(Table::from_ptr(this), table_end); // Throws
-            let mut first = true;
-            while it.key() != end.key() {
-                let obj = iterator_arrow(it.ptr()); // Throws
-                if !first {
-                    out.write(b","); // Throws
-                }
-                first = false;
-                obj_to_json(obj, out.as_mut_ptr(), mode); // Throws
-                iterator_inc(it.ptr()); // Throws
+        let mut first = true;
+        Table::from_ptr(this).clusters.for_each_object(|obj| {
+            if !first {
+                out.write(b","); // Throws
             }
-        }
+            first = false;
+            obj_to_json(core::ptr::from_ref(obj).cast(), out.as_mut_ptr(), mode); // Throws
+            Step::Next
+        }); // Throws
         out.write(b"]"); // Throws
     }
 }

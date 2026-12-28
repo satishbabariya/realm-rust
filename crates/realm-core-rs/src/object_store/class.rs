@@ -9,7 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::cluster_tree::handle::FieldValue;
+use crate::cluster_tree::FieldValue;
 use crate::libstdcxx::{LocalVec, StdVec};
 use crate::table::Table;
 use crate::array_mixed::Mixed;

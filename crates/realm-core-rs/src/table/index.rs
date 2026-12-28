@@ -8,7 +8,7 @@ use super::leaf::{with_leaf, Leaf, LeafClass};
 use super::misc::{text, throw_illegal_operation};
 use super::*;
 use crate::cluster::leaf::Kind;
-use crate::cluster_tree::handle::{FieldValue, Step};
+use crate::cluster_tree::{FieldValue, Step};
 use crate::error_codes::code::InvalidProperty;
 use crate::index_string::ClusterColumn;
 use crate::throw::{throw, Class};
@@ -91,7 +91,7 @@ pub extern "C-unwind" fn populate_search_index(t: &Table, col_key: i64) {
                 }
             }
             Step::Next
-        }) // Throws
+        }); // Throws
     };
     // SAFETY: the allocator is that of the table.
     unsafe { with_leaf(class, t.allocator(), insert_clusters) } // Throws

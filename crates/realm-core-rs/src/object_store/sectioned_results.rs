@@ -1097,7 +1097,7 @@ pub unsafe extern "C-unwind" fn sectioned_results_at(ret: *mut u8, this: *mut u8
     unsafe {
         let s = sectioned_results_size(this);
         if idx >= s {
-            crate::cluster_tree::throw_out_of_bounds(b"SectionedResults[]", idx, s);
+            crate::throw::throw_out_of_bounds(b"SectionedResults[]", idx, s);
         }
         let _lock = sr_lock(this);
         let key = (*(*sections(this)).b.add(idx)).key;
@@ -1607,7 +1607,7 @@ pub unsafe extern "C-unwind" fn results_section_at(ret: *mut Mixed, this: *const
         let s = results_section_get_section(this);
         let size = (*s).indices.len();
         if idx >= size {
-            crate::cluster_tree::throw_out_of_bounds(b"ResultsSection[]", idx, size);
+            crate::throw::throw_out_of_bounds(b"ResultsSection[]", idx, size);
         }
         let parent = *at::<*mut u8>(this, RS_PARENT);
         results_get_any(ret.cast(), parent.add(SR_RESULTS), *(*s).indices.b.add(idx)).cast()

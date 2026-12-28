@@ -12,7 +12,7 @@ use super::inline::{rd, table_view_from_query, vslot, wr, TvRet};
 use super::q::*;
 use crate::abi::layout as L;
 use crate::array_mixed::Mixed;
-use crate::cluster_tree::tree_traverse;
+use crate::cluster_tree::Step;
 use crate::db::{logger_log, logger_log_cat, p_bytes, p_int, p_string, p_uint, would_log, LEVEL_DEBUG, Printable};
 use crate::obj::{self, Obj};
 use crate::query_engine::{gather_children, set_cluster, v_collect_dependencies, v_describe_expression, CxxVec, LocalVec, NPOS, PN_CHILD, PN_CHILDREN, PN_DD, PN_DT};
@@ -22,8 +22,7 @@ use crate::types::OptMixed;
 use crate::table_ref::{const_table_ref_check, const_table_ref_deref, table_ref_arrow};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::mem::MaybeUninit;
-use crate::cluster::cluster_d1;
-use crate::cluster_tree::iterator_arrow as ct_iterator_arrow;
+use crate::cluster_tree::iterator::TreeIterator;
 use crate::sort_descriptor::ordering_at;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table_view::{
@@ -31,7 +30,6 @@ use crate::table_view::{
     table_view_clear as tv_clear, table_view_do_sync as tv_do_sync,
 };
 use crate::transaction::group_get_table_export as group_get_table;
-use crate::table::objects::begin as table_begin;
 
 extern "C" {
     #[link_name = "_ZNSt6chrono3_V212steady_clock3nowEv"]
@@ -200,10 +198,7 @@ unsafe fn st_match_count(st: *const u8) -> usize {
 
 /// `Table::traverse_clusters(f)` with a Rust closure returning `true` to stop.
 unsafe fn traverse_clusters<F: FnMut(*const u8) -> bool>(t: *const u8, mut f: F) {
-    unsafe extern "C-unwind" fn cb<F: FnMut(*const u8) -> bool>(d: *mut u8, cluster: *const u8) -> i32 {
-        ((*(d as *mut F))(cluster)) as i32
-    }
-    tree_traverse(t.add(TABLE_CLUSTERS), (&raw mut f).cast(), cb::<F> as *const ());
+    Table::from_ptr(t).clusters.traverse(|cluster| if f(cluster.as_ptr()) { Step::Stop } else { Step::Next });
 }
 
 #[inline]
@@ -430,14 +425,6 @@ pub unsafe extern "C-unwind" fn max(q: *const u8, col: i64, return_ndx: Option<&
 
 // --- find -------------------------------------------------------------------------
 
-/// A stack `ClusterTree::Iterator` (`~Iterator` = `~Cluster` on `m_leaf`).
-struct CtIter([u64; L::ClusterTreeIterator_SIZE / 8]);
-impl Drop for CtIter {
-    fn drop(&mut self) {
-        unsafe { cluster_d1(self.0.as_mut_ptr().cast::<u8>().add(L::ClusterTreeIterator_m_leaf)) }
-    }
-}
-
 /// `ObjKey Query::find() const`
 #[export_name = "_ZNK5realm5Query4findEv"]
 pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
@@ -477,11 +464,7 @@ pub unsafe extern "C-unwind" fn find(q: *const u8) -> i64 {
         } else if rd::<usize>(table_arrow(q).add(TABLE_CLUSTERS), CLUSTER_TREE_SIZE) == 0 {
             ret = NULL_KEY;
         } else {
-            let mut it = MaybeUninit::<[u64; L::ClusterTreeIterator_SIZE / 8]>::uninit();
-            table_begin(it.as_mut_ptr().cast(), Table::from_ptr(table_ptr(q)));
-            let mut it = CtIter(it.assume_init());
-            let obj = ct_iterator_arrow(it.0.as_mut_ptr().cast()) as *const Obj;
-            ret = (*obj).key;
+            ret = TreeIterator::with(&Table::from_ptr(table_ptr(q)).clusters, 0, |it| it.object().key);
         }
     } else {
         let v = view(q);

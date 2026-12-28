@@ -7,20 +7,15 @@ use crate::table::Table;
 use super::*;
 use crate::collection_parent::elem::{self, Elem};
 use crate::collection_parent::M;
-use crate::cxx::{operator_delete, operator_new, PendingException};
+use crate::cxx::{operator_delete, PendingException};
 use crate::db::{sp_release, throw_stale_accessor, throw_wrong_transaction_state};
 use crate::obj::Obj;
 use crate::object_store::results_notifier::{sp_copy, table_view_move_assign, TvAt, TvBuf};
 use crate::string_data::StringData;
 use core::sync::atomic::Ordering;
-use crate::cluster::cluster_d1;
-use crate::cluster_tree::{
-    iterator_copy_c1 as cluster_iterator_copy, iterator_go as cluster_iterator_go,
-    tree_get as cluster_tree_get_ndx_key, tree_get_ndx as cluster_tree_get_ndx,
-    tree_is_valid as cluster_tree_is_valid,
-};
+use crate::cluster_tree::iterator::TreeIterator;
 use crate::dictionary::Dictionary;
-use crate::obj::{ctor_c1 as obj_ctor, is_valid as obj_is_valid};
+use crate::obj::{is_valid as obj_is_valid};
 use crate::object_store::collection::collection_c2_ptr as collection_ctor_ptr;
 use crate::object_store::shared_realm::{
     audit_context as realm_audit_context, verify_thread as realm_verify_thread,
@@ -35,14 +30,12 @@ pub(crate) use crate::sort_descriptor::ordering_will_apply_sort;
 use crate::sort_descriptor::{ordering_at, ordering_will_apply_distinct};
 use crate::table::table_versions_eq;
 use crate::table::columns::get_parent_group as table_get_parent_group;
-use crate::table::objects::begin as table_begin;
 use crate::table_ref::const_table_ref_deref;
 use crate::table_view::{table_view_get_dependencies, table_view_is_in_table_order};
 use crate::terminate::terminate as util_terminate;
 use crate::geospatial::table_get_column_key;
 use crate::mixed::compare as mixed_compare;
 use crate::object_store::object_store::object_type_for_table_name;
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::object_store::shared_realm::read_transaction_version as realm_read_transaction_version;
 use crate::table::objects::{get_class_name as table_get_class_name, get_name as table_get_name};
 use crate::table_view::table_view_sync_if_needed;
@@ -58,15 +51,6 @@ extern "C" {
 
 /// `VersionID` (returned in two registers).
 pub(crate) use crate::object_store::shared_realm::VersionId;
-
-/// `ClusterNode::State`
-#[repr(C)]
-struct ClusterState {
-    split_key: i64,
-    mem_addr: *mut u8,
-    mem_ref: usize,
-    index: usize,
-}
 
 /// `CollectionBase` virtual slots (byte offsets into the vtable).
 pub(crate) const VS_CB_SIZE: usize = 0x10;
@@ -822,39 +806,14 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_get(ret: *mut Obj, this: *mut u
         if rd::<*mut u8>(this, 0).is_null() {
             if table_size(table) <= 5 {
                 // const_cast<Table&>(table).get_object(ndx)
-                let tree = table.add(L::Table_m_clusters);
-                let mut key: i64 = NULL_KEY;
-                let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-                cluster_tree_get_ndx_key((&raw mut st).cast(), tree, ndx, &mut key);
-                let t = cluster_tree_get_table_ref(tree);
-                obj_ctor(ret, t.table, t.version, st.mem_addr, st.mem_ref, key, st.index);
+                ret.write(Table::from_ptr(table).clusters.get_at(ndx));
                 return ret;
             }
-            let mut it = [0u64; ITERATOR_SIZE / 8];
-            table_begin(it.as_mut_ptr().cast(), Table::from_ptr(table));
-            struct Leaf(*mut u8);
-            impl Drop for Leaf {
-                fn drop(&mut self) {
-                    cluster_d1(self.0)
-                }
-            }
-            let _leaf = Leaf(it.as_mut_ptr().cast::<u8>().add(ITERATOR_LEAF));
-            let p = operator_new(ITERATOR_SIZE);
-            struct Free(*mut u8);
-            impl Drop for Free {
-                fn drop(&mut self) {
-                    // SAFETY: the guard holds the fresh, unconstructed iterator block.
-                    unsafe { operator_delete(self.0, ITERATOR_SIZE) }
-                }
-            }
-            let g = Free(p);
-            cluster_iterator_copy(p, it.as_ptr().cast());
-            core::mem::forget(g);
-            iterator_assign(this, p);
+            TreeIterator::with(&Table::from_ptr(table).clusters, 0, |it| iterator_assign_copy(this, it));
         }
-        let it: *mut u8 = rd(this, 0);
-        cluster_iterator_go(it, ndx);
-        ret.write((*crate::cluster_tree::iterator_arrow(rd(this, 0)).cast::<Obj>()).clone());
+        let it = TreeIterator::from_ptr(rd(this, 0));
+        it.go(ndx); // Throws
+        ret.write(it.object().clone()); // Throws
         ret
     }
 }
@@ -965,7 +924,7 @@ pub unsafe extern "C-unwind" fn results_get_any(ret: *mut M, r: *mut u8, ndx: us
                         // m_table_view.is_obj_valid(ndx)
                         let key = tv_key(tv, ndx);
                         let t = const_table_ref_arrow(tv.add(L::TableView_m_table).cast());
-                        if key == NULL_KEY || !cluster_tree_is_valid(t.add(L::Table_m_clusters), key) {
+                        if key == NULL_KEY || !Table::from_ptr(t).clusters.contains(key) {
                             ret.write(M::NULL);
                             return ret;
                         }
@@ -1132,7 +1091,7 @@ pub unsafe extern "C-unwind" fn results_index_of_mixed(r: *mut u8, value: *const
             MODE_EMPTY | MODE_TABLE => {
                 if is_link {
                     let t = const_table_ref_arrow(r.add(R_TABLE).cast());
-                    return cluster_tree_get_ndx(t.add(L::Table_m_clusters), v.w[0] as i64);
+                    return Table::from_ptr(t).clusters.index_of(v.w[0] as i64).unwrap_or(NPOS);
                 }
             }
             MODE_COLLECTION => {

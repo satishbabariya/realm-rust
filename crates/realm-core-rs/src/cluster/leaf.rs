@@ -34,6 +34,7 @@ use crate::abi::layout as L;
 use crate::array_fixed_bytes::{object_id, uuid, Opt};
 use crate::array_integer::NullableInts;
 use crate::basic_array::BasicArray;
+use crate::cluster_tree::ClusterTree;
 use crate::types::{BinaryData, Mixed, StringData, Timestamp};
 use crate::{array_backlink, array_binary, array_decimal128, array_integer, array_mixed, array_string, array_timestamp};
 
@@ -505,12 +506,11 @@ impl<'a> Leaf<'a> {
     /// `set_spec<T>(arr, col_ndx)`: only `ArrayString` has a spec.
     ///
     /// # Safety
-    /// `tree` must be the `ClusterTree` of the table that has this column, and outlive the use of
-    /// the accessor.
-    pub(crate) unsafe fn set_spec(self, tree: *const u8, col_ndx: u32) {
+    /// `tree` must be that of the table that has this column, and outlive the use of the accessor.
+    pub(crate) unsafe fn set_spec(self, tree: &ClusterTree, col_ndx: usize) {
         if self.kind == Kind::String {
             // SAFETY: same contract.
-            unsafe { crate::cluster_tree::tree_set_spec(tree, self.p, col_ndx) };
+            unsafe { tree.set_spec(self.p, col_ndx) };
         }
     }
 

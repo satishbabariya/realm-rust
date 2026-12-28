@@ -6,8 +6,15 @@ use crate::abi::layout as L;
 use crate::cxx::operator_delete;
 
 extern "C" {
+    #[link_name = "_ZTVN5realm7ClusterE"]
+    static CLUSTER_VTABLE: [*const u8; 0];
     #[link_name = "_ZTVN5realm11ClusterNode15ClusterKeyArrayE"]
     static KEY_ARRAY_VTABLE: [*const u8; 6];
+}
+
+/// The vtable of `Cluster`.
+pub(super) fn cluster_vtable() -> *const u8 {
+    (&raw const CLUSTER_VTABLE).cast()
 }
 
 /// The vptr of a `ClusterKeyArray`.

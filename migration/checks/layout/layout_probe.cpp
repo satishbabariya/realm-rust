@@ -136,6 +136,7 @@
 
 using namespace realm;
 using ClusterNodeState = ClusterNode::State;
+using ClusterNodeIteratorState = ClusterNode::IteratorState;
 using CascadeLink = CascadeState::Link;
 
 // Explicit instantiation may name a private member: export &DB::m_alloc.
@@ -628,6 +629,9 @@ int main()
     SZ(ClusterNodeState);
     OFF(ClusterNodeState, mem);
     OFF(ClusterNodeState, index);
+    SZ(ClusterNodeIteratorState);
+    OFF(ClusterNodeIteratorState, m_key_offset);
+    OFF(ClusterNodeIteratorState, m_current_index);
     OFF(Table, m_key);
     OFF(Table, m_clusters);
     std::printf("pub const Group_m_notify_handler_impl: usize = %zu;\n",
@@ -1961,7 +1965,13 @@ int main()
             {
                 using ClusterTreeIterator = ClusterTree::Iterator;
                 SZ(ClusterTreeIterator);
+                OFF(ClusterTreeIterator, m_storage_version);
                 OFF(ClusterTreeIterator, m_leaf);
+                OFF(ClusterTreeIterator, m_state);
+                OFF(ClusterTreeIterator, m_instance_version);
+                OFF(ClusterTreeIterator, m_leaf_invalid);
+                OFF(ClusterTreeIterator, m_position);
+                OFF(ClusterTreeIterator, m_leaf_start_pos);
                 OFF(ClusterTreeIterator, m_key);
                 OFF(ClusterTreeIterator, m_obj);
             }
@@ -2286,6 +2296,9 @@ int main()
         OFF(ClusterColumn, m_tokenize);
         OFF(ClusterColumn, m_full_word);
         OFF(ClusterTree, m_size);
+        OFF(ClusterTree, m_owner);
+        OFF(ClusterTree, m_top_position_for_cluster_tree);
+        SZ(ClusterTree);
         using LstString = Lst<StringData>;
         SZ(LstString);
         std::printf("pub const RbTree_SIZE: usize = %zu;\n", sizeof(std::set<int64_t>));

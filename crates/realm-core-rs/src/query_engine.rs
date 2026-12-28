@@ -37,7 +37,6 @@ pub(crate) mod strings;
 
 pub(crate) use rtti::*;
 pub(crate) use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-use crate::obj::get_alloc as obj_get_alloc;
 pub(crate) use crate::table::index::{
     get_search_index as table_get_search_index, search_index_type as table_search_index_type,
 };
@@ -920,16 +919,14 @@ pub unsafe extern "C-unwind" fn parent_node_match(this: *mut u8, obj: *const u8)
     // SAFETY: the caller's contract (see `# Safety`).
     unsafe {
         let table = crate::table_ref::table_ref_arrow(obj.cast());
-        let alloc = obj_get_alloc(obj.cast());
-        let mut node = crate::cluster_tree::StackNode::new();
-        let cluster = node.cluster(0, alloc, table.add(L::Table_m_clusters));
-        crate::cluster::Cluster::from_ptr(cluster).init(crate::abi::array::MemRef { addr: rd(obj, OBJ_MEM), r#ref: rd(obj, OBJ_MEM + 8) });
+        let mut node = crate::cluster_tree::node::NodeBuf::new();
+        let cluster = node.cluster(&crate::table::Table::from_ptr(table).clusters, 0);
+        cluster.init(crate::abi::array::MemRef { addr: rd(obj, OBJ_MEM), r#ref: rd(obj, OBJ_MEM + 8) });
         let row: usize = rd(obj, OBJ_ROW_NDX);
         let key: i64 = rd(obj, L::Obj_m_key);
-        let key_value = crate::cluster::Cluster::from_ptr(cluster).key_value(row);
-        crate::cluster::Cluster::from_ptr(cluster).set_offset((key as u64).wrapping_sub(key_value));
-        set_cluster(this, cluster);
-        // `node` (the stack Cluster) is destroyed in place at scope exit.
+        let key_value = cluster.key_value(row);
+        cluster.set_offset((key as u64).wrapping_sub(key_value));
+        set_cluster(this, cluster.as_ptr());
         parent_node_find_first(this, row, row + 1) != NPOS
     }
 }

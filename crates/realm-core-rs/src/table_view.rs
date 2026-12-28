@@ -34,7 +34,6 @@ use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_check, const_table_ref_deref, table_ref_arrow,
     table_ref_deref, TableRef,
 };
-use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
 use crate::obj::{
     get_t_double as obj_get_double, get_t_float as obj_get_float, get_t_int as obj_get_int,
     is_null as obj_is_null, is_valid as obj_is_valid,
@@ -64,12 +63,11 @@ use crate::table::objects::{
     batch_erase_objects as table_batch_erase_objects, is_nullable as table_is_nullable,
 };
 use crate::to_json::obj_to_json;
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::array::{
     query_state_base_dyncast, query_state_base_match_pattern, query_state_find_all_vec_match,
     query_state_find_all_vec_match_mixed,
 };
-use crate::cluster_tree::tree_try_get as cluster_tree_try_get;
+use crate::cluster_tree::ClusterTree;
 use crate::obj_list::{obj_list_get_owning_col_key, obj_list_get_owning_obj, obj_list_matches};
 use crate::query::inline::table_view_d0;
 use crate::decimal128::{
@@ -85,7 +83,7 @@ use crate::transaction::import::{
     import_copy_of_obj as tr_import_obj, import_copy_of_obj_list_ptr as tr_import_obj_list,
     import_copy_of_table as tr_import_table,
 };
-use crate::obj::{ctor_c1 as obj_ctor, get_t_opt_int as obj_get_opt_int};
+use crate::obj::{get_t_opt_int as obj_get_opt_int, Obj};
 
 const NULL_KEY: i64 = -1;
 const NULL_COL: i64 = 0x7fff_ffff_ffff_ffff;
@@ -99,14 +97,6 @@ const ACT_AVERAGE: u32 = 6;
 
 
 pub use crate::types::OptI64;
-
-#[repr(C)]
-pub(crate) struct ClusterState {
-    pub(crate) split_key: i64,
-    pub(crate) mem_addr: *mut u8,
-    pub(crate) mem_ref: u64,
-    pub(crate) index: usize,
-}
 
 extern "C" {
     #[link_name = "_ZdlPvm"]
@@ -357,24 +347,9 @@ pub(crate) unsafe fn table_valid_column(t: *const u8, col: i64) -> bool {
     *(vbegin(v) as *const i64).add(idx) == col
 }
 
-/// `Obj{}` as `ClusterTree::try_get_obj` writes it for a missing key.
-unsafe fn write_null_obj(ret: *mut u8) {
-    core::ptr::write_bytes(ret, 0, L::Obj_SIZE);
-    *(ret.add(16) as *mut i64) = -1;
-    core::ptr::write_bytes(ret.add(40), 0xff, 16);
-}
-
-/// `ClusterTree::try_get_obj(ObjKey) const noexcept` (cluster_tree.hpp; only
-/// table_view.o emits it, and only table_view.o calls it).
+/// `ClusterTree::try_get_obj(ObjKey) const noexcept`
 pub(crate) unsafe fn try_get_obj(ret: *mut u8, tree: *const u8, key: i64) {
-    let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
-    cluster_tree_try_get((&raw mut st).cast(), tree, key);
-    if st.index == usize::MAX {
-        write_null_obj(ret);
-        return;
-    }
-    let t = cluster_tree_get_table_ref(tree);
-    obj_ctor(ret.cast(), t.table, t.version, st.mem_addr, st.mem_ref as usize, key, st.index);
+    ret.cast::<Obj>().write(ClusterTree::from_ptr(tree).find(key).unwrap_or_else(Obj::null));
 }
 
 /// `m_table->try_get_object(key)`
@@ -386,7 +361,7 @@ unsafe fn tv_try_get_object(ret: *mut u8, this: *const u8, key: i64) {
 /// `m_table->is_valid(key)`: `key && m_clusters.is_valid(key)`.
 unsafe fn tv_table_is_valid(this: *const u8, key: i64) -> bool {
     let t = const_table_ref_arrow(tv_table(this));
-    key != NULL_KEY && cluster_tree_is_valid(t.add(L::Table_m_clusters), key)
+    key != NULL_KEY && Table::from_ptr(t).clusters.contains(key)
 }
 
 // ---- inline virtuals of TableView ----

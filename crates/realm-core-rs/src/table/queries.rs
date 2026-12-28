@@ -12,7 +12,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::decimal::Decimal128;
 use crate::array_fixed_bytes::{object_id, uuid};
 use crate::cluster::leaf::Kind;
-use crate::cluster_tree::handle::Step;
+use crate::cluster_tree::Step;
 use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
 use crate::dictionary::Dictionary;

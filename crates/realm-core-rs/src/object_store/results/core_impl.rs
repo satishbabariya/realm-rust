@@ -12,7 +12,7 @@ use crate::object_store::results_notifier::{
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 use crate::cluster::cluster_d1;
-use crate::cluster_tree::iterator_copy_c1 as cluster_iterator_copy;
+use crate::cluster_tree::iterator::TreeIterator;
 pub(crate) use crate::object_store::collection_notifier::collection_notifier_unregister as notifier_unregister;
 pub(crate) use crate::object_store::shared_realm::is_frozen as realm_is_frozen;
 pub(crate) use crate::query::inline::{ordering_d1, table_view_copy, table_view_d1};
@@ -201,21 +201,12 @@ pub(crate) unsafe fn iterator_delete(it: *mut u8) {
 ///
 /// # Safety
 ///
-/// `slot` points to a live `unique_ptr<Table::Iterator>`. `src` points to the live source member.
-unsafe fn iterator_assign_copy(slot: *mut u8, src: *const u8) {
-    // SAFETY: the caller guarantees the pointers (see `# Safety`).
+/// `slot` points to a live `unique_ptr<Table::Iterator>`.
+pub(crate) unsafe fn iterator_assign_copy(slot: *mut u8, src: &TreeIterator) {
+    // SAFETY: the caller guarantees the slot. The new block has the size of an iterator, which stays in it.
     unsafe {
         let it = operator_new(ITERATOR_SIZE);
-        struct Free(*mut u8);
-        impl Drop for Free {
-            fn drop(&mut self) {
-                // SAFETY: the guard holds the fresh, unconstructed iterator block.
-                unsafe { operator_delete(self.0, ITERATOR_SIZE) }
-            }
-        }
-        let g = Free(it);
-        cluster_iterator_copy(it, src);
-        core::mem::forget(g);
+        TreeIterator::copy_construct(it.cast(), src);
         iterator_assign(slot, it);
     }
 }
@@ -269,7 +260,7 @@ pub unsafe extern "C-unwind" fn iterator_wrapper_assign(this: *mut u8, rgt: *con
     unsafe {
         let it: *const u8 = rd(rgt, 0);
         if !it.is_null() {
-            iterator_assign_copy(this, it);
+            iterator_assign_copy(this, TreeIterator::from_ptr(it));
         }
         this
     }

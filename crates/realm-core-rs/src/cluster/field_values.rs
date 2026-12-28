@@ -1,6 +1,6 @@
 //! `FieldValues`: the initial values for a new object, sorted by the index of their column.
 
-use crate::cluster_tree::handle::FieldValue;
+use crate::cluster_tree::FieldValue;
 use crate::libstdcxx::StdVec;
 use crate::std_sort::sort;
 use crate::table::col_index;

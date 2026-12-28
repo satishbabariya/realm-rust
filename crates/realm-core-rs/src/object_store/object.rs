@@ -20,11 +20,10 @@ use crate::table::Table;
 use crate::cxx::{operator_delete, operator_new, StdStringObj};
 use crate::db::{format_into, p_string, sp_add_ref, sp_release};
 use crate::exceptions::{exception_d2, logic_error_c2};
-use crate::obj::{cluster_tree_get_table_ref, Obj, State};
+use crate::obj::Obj;
 use crate::serializer::{s_append, s_bytes, s_init_empty, string_reserve};
 use crate::transaction::{group_get_table, TableRef};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::cluster_tree::tree_get as cluster_tree_get_ndx;
 use crate::obj::is_valid as obj_is_valid;
 use crate::object_store::collection_notifications::notification_token_ctor;
 use crate::object_store::collection_notifier::{
@@ -910,11 +909,7 @@ unsafe fn construct_from_index(this: *mut u8, r: *const [usize; 2], s: *const u8
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         let t = schema_table(r, s);
-        let clusters = t.add(crate::abi::layout::Table_m_clusters);
-        let mut key: i64 = 0;
-        let mut st = State::new();
-        cluster_tree_get_ndx((&raw mut st).cast(), clusters, ndx, &mut key);
-        let o = Obj::new(cluster_tree_get_table_ref(clusters), st.mem(), key, st.index);
+        let o = Table::from_ptr(t).clusters.get_at(ndx);
         construct_via_temp(this, r, s, &o as *const Obj as *const u8);
     }
 }

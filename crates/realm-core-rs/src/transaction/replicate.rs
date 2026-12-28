@@ -9,7 +9,7 @@
 
 use core::cell::UnsafeCell;
 
-use crate::cluster_tree::handle::Step;
+use crate::cluster_tree::Step;
 use crate::collection::base::CollectionType;
 use crate::copy_replication::CopyReplication;
 use crate::cxx::with_object;

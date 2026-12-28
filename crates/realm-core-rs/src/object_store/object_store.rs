@@ -32,7 +32,6 @@ use crate::exceptions::{exception_d2, logic_error_c2};
 use crate::serializer::{s_append, s_bytes, throw_stale_accessor};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::null;
-use crate::cluster_tree::tree_get as cluster_tree_get_ndx;
 use crate::group::{
     do_get_table as group_do_get_table, group_key2ndx_checked, group_size,
     remove_table_by_key as group_remove_table, table_key_iterator_deref, table_key_iterator_inc,
@@ -53,7 +52,6 @@ use crate::table::objects::{
 use crate::table_ref::{const_table_ref_arrow, table_ref_arrow, table_ref_deref};
 use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
 use crate::array_string_short::find_first as ass_find_first;
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
 use crate::geospatial::table_get_column_key;
 use crate::group::{
     add_table_with_primary_key as group_add_table_with_primary_key,
@@ -364,13 +362,7 @@ unsafe fn table_key(t: *const u8) -> u32 {
 unsafe fn table_get_object_at(ret: *mut ObjBuf, t: *const u8, ndx: usize) {
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
-        let tree = t.add(L::Table_m_clusters);
-        let mut k: i64 = NULL_OBJ_KEY;
-        let mut st = State { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: 0 };
-        cluster_tree_get_ndx((&raw mut st).cast(), tree, ndx, &mut k);
-        let index = st.index;
-        let tr = cluster_tree_get_table_ref(tree);
-        crate::obj::ctor_c1(ret.cast(), tr.table, tr.version, st.mem_addr, st.mem_ref, k, index);
+        ret.cast::<crate::obj::Obj>().write(crate::table::Table::from_ptr(t).clusters.get_at(ndx));
     }
 }
 

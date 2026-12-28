@@ -944,7 +944,7 @@ pub unsafe extern "C-unwind" fn collection_validate(this: *const u8, obj: *const
     // SAFETY: the caller guarantees the pointers (see `# Safety`).
     unsafe {
         if !obj_is_valid(obj.cast()) {
-            crate::cluster_tree::throw_stale_accessor(b"Object has been deleted or invalidated");
+            crate::db::throw_stale_accessor(b"Object has been deleted or invalidated");
         }
         let _ = STALE_ACCESSOR;
         let target = cb_get_target_table(coll(this));

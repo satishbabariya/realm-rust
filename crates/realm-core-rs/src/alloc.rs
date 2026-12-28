@@ -524,6 +524,10 @@ impl WrappedAllocator {
         self.base.storage_versioning_counter.fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn instance_version(&self) -> u64 {
+        self.base.instance_versioning_counter.load(Ordering::SeqCst)
+    }
+
     /// Makes every ref to the table of this allocator stale.
     pub(crate) fn bump_instance_version(&self) {
         self.base.instance_versioning_counter.fetch_add(1, Ordering::AcqRel);

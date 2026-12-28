@@ -17,7 +17,8 @@ use super::*;
 use crate::bpt::Tree;
 use crate::lst::key::KeyE;
 use crate::abi::array::{create_static, destroy_deep_ref, LocalArray};
-use crate::cluster_tree::handle::FieldValue;
+use crate::cluster_tree::iterator::TreeIterator;
+use crate::cluster_tree::FieldValue;
 use crate::cxx::PendingException;
 use crate::error_codes::code;
 use crate::global_key::GlobalKey;
@@ -736,7 +737,7 @@ pub extern "C-unwind" fn remove_object_recursive(t: &Table, key: i64) {
 #[export_name = "_ZNK5realm5Table5beginEv"]
 pub unsafe extern "C-unwind" fn begin(ret: *mut u8, t: &Table) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { crate::cluster_tree::iterator_c1(ret, t.clusters.as_ptr(), 0) }; // Throws
+    unsafe { TreeIterator::construct(ret.cast(), &t.clusters, 0) }; // Throws
     ret
 }
 
@@ -747,7 +748,7 @@ pub unsafe extern "C-unwind" fn begin(ret: *mut u8, t: &Table) -> *mut u8 {
 #[export_name = "_ZNK5realm5Table3endEv"]
 pub unsafe extern "C-unwind" fn end(ret: *mut u8, t: &Table) -> *mut u8 {
     // SAFETY: same contract.
-    unsafe { crate::cluster_tree::iterator_c1(ret, t.clusters.as_ptr(), t.clusters.len()) }; // Throws
+    unsafe { TreeIterator::construct(ret.cast(), &t.clusters, t.clusters.len()) }; // Throws
     ret
 }
 
