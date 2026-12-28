@@ -36,7 +36,6 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod config;
-#[allow(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub(crate) mod coordinator;
 mod key_path;
 pub(crate) use config::{realm_config_copy_c1, realm_config_d1};
