@@ -2,1150 +2,951 @@
 //! polygon validation that turns a `GeoPolygon` into an `S2Polygon`.
 //!
 //! The S2 library stays C++: every S2 call here is out of line in the oracle
-//! too (`S2Polygon`, `S2Loop`, `S2LatLng::Normalized`/`ToPoint`,
-//! `S2Cap::FromAxisAngle`), so they are bound by their mangled names. The few
-//! S2 layout facts the oracle reads inline are hardcoded below from its object
-//! code, because the layout probe cannot include the S2 headers.
-//!
-//! `Lst<double>`, `Obj` and `Table` members are called out of line (list.o,
-//! obj.o, table.o are unported); where the oracle inlines a `Lst<double>`
-//! constructor, the out-of-line `Lst(const Obj&, ColKey)` builds the same
-//! object without allocating.
+//! too, so they are bound by their mangled names (`s2.rs`).
 
-use crate::table::Table;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+mod s2;
+
+use core::cell::UnsafeCell;
 use core::ffi::CStr;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
+
+use s2::{PolygonBox, Region, S2Loop, S2Point, S2Polygon};
 
 use crate::abi::layout as L;
-use crate::array_string_short::{find_first, StringData};
-use crate::cxx::{noexcept, operator_new, CxxObj, PendingException, StdStringObj};
+use crate::collection_parent::elem::F64;
+use crate::cxx::{noexcept, with_string, PendingException};
 use crate::error_codes::code;
-use crate::libstdcxx::{LocalVec, StdVec};
-use crate::serializer::{s_append, s_bytes, s_init_empty, s_len, s_ptr};
-use crate::status::error_info_create;
-use crate::types::TableRef;
-use crate::table_ref::{const_table_ref_bool, table_ref_arrow};
-use crate::to_string::{ostream_insert, printable_ctor_c1, Ostream};
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::obj::{Obj, get_t_string as obj_get_string, remove as obj_remove};
-use crate::terminate::terminate as util_terminate;
-use crate::table::columns::get_link_target as table_get_link_target;
-use crate::table::objects::get_class_name as table_get_class_name;
+use crate::libstdcxx::{CxxBox, LocalVec, Movable, StdString, StdVec};
+use crate::lst::Lst;
+use crate::obj::{get_t_string as obj_get_string, Obj};
+use crate::status::Status;
+use crate::table::columns::get_link_target;
+use crate::table::objects::get_class_name;
+use crate::table::{Table, COLKEY_NULL};
+use crate::terminate::terminate;
+use crate::throw::{throw_format, throw_format_in, Class};
+use crate::to_string::{format_into, string_printable, with_built_string, with_format, OStream, Ostream};
+use crate::types::{Printable, StringData, TableRef};
 
 /// `__FILE__` of geospatial.cpp as the oracle was compiled.
 const GEOSPATIAL_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/geospatial.cpp\0");
 
-/// `realm::GeoPoint`: longitude, latitude, altitude (NaN = none).
-type GeoPoint = [f64; 3];
-/// `S2Point` (`Vector3<double>`).
-type S2Point = [f64; 3];
-/// `S2LatLng`: (lat, lng) in radians.
-type S2LatLng = [f64; 2];
-
-const _: () = {
-    assert!(core::mem::size_of::<GeoPoint>() == L::GeoPoint_SIZE);
-    assert!(L::GeoPoint_longitude == 0 && L::GeoPoint_latitude == 8 && L::GeoPoint_altitude == 16);
-    assert!(L::GeoBox_lo == 0 && L::GeoBox_hi == 24 && L::GeoBox_SIZE == 48);
-    assert!(L::GeoCircle_radius_radians == 0 && L::GeoCircle_center == 8);
-    assert!(L::GeoPolygon_points == 0 && L::GeoPolygon_SIZE == 24);
-    assert!(L::GeoRegion_SIZE == 16);
-    assert!(L::StatusErrorInfo_SIZE == 40 && L::StatusErrorInfo_m_refs == 0 && L::StatusErrorInfo_m_reason == 8);
-};
-
-/// `GeoRegion::m_region` (`unique_ptr<S2Region>`) and `m_status` (`Status`).
-const GR_REGION: usize = 0;
-const GR_STATUS: usize = 8;
-
-/// `Geospatial::Type` / variant index.
-const T_INVALID: u32 = 0;
-const T_POINT: u32 = 1;
-const T_BOX: u32 = 2;
-const T_POLYGON: u32 = 3;
-const T_CIRCLE: u32 = 4;
-const VALUELESS: u32 = u32::MAX;
-
-/// S2 object sizes and the members the oracle reads inline.
-const S2POLYGON_SIZE: usize = 0x50;
-const S2POLYGON_LOOPS: usize = 8; // std::vector<S2Loop*> loops_
-const S2LOOP_SIZE: usize = 0xd8;
-const S2LOOP_DEPTH: usize = 0x4c; // int depth_
-const S2CAP_SIZE: usize = 0x28;
-/// `S2Region::VirtualContainsPoint(const S2Point&)` vtable byte offset.
-const S2REGION_VIRTUAL_CONTAINS_POINT: usize = 0x38;
-/// The deleting destructor's vtable byte offset.
-const VSLOT_D0: usize = 8;
-
-/// `M_PI / 180` (`S1Angle::Degrees`).
-const DEG_TO_RAD: f64 = f64::from_bits(0x3f91df46a2529d39);
-
-#[allow(clashing_extern_declarations, improper_ctypes)]
-extern "C-unwind" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "_ZN5mpark24throw_bad_variant_accessEv"]
-    fn throw_bad_variant_access() -> !;
-
-    // --- S2 ---
-    #[link_name = "_ZN9S2PolygonC1Ev"]
-    fn s2polygon_c1(this: *mut u8);
-    #[link_name = "_ZN6S2LoopC1ERKSt6vectorI7Vector3IdESaIS2_EE"]
-    fn s2loop_c1(this: *mut u8, vertices: *const StdVec<S2Point>);
-    #[link_name = "_ZNK6S2Loop7IsValidEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn s2loop_is_valid(this: *const u8, err: *mut u8) -> bool;
-    #[link_name = "_ZN6S2Loop9NormalizeEv"]
-    fn s2loop_normalize(this: *mut u8);
-    #[link_name = "_ZNK6S2Loop8ContainsEPKS_"]
-    fn s2loop_contains(this: *const u8, other: *const u8) -> bool;
-    #[link_name = "_ZN9S2Polygon7IsValidERKSt6vectorIP6S2LoopSaIS2_EEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn s2polygon_is_valid_loops(loops: *const StdVec<*mut u8>, err: *mut u8) -> bool;
-    #[link_name = "_ZN9S2Polygon4InitEPSt6vectorIP6S2LoopSaIS2_EE"]
-    fn s2polygon_init(this: *mut u8, loops: *mut StdVec<*mut u8>);
-    #[link_name = "_ZNK9S2Polygon12IsNormalizedEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"]
-    fn s2polygon_is_normalized(this: *const u8, err: *mut u8) -> bool;
-    #[link_name = "_ZNK9S2Polygon17GetLastDescendantEi"]
-    fn s2polygon_get_last_descendant(this: *const u8, i: i32) -> i32;
-    #[link_name = "_ZNK8S2LatLng10NormalizedEv"]
-    fn s2latlng_normalized(ret: *mut S2LatLng, this: *const S2LatLng);
-    #[link_name = "_ZNK8S2LatLng7ToPointEv"]
-    fn s2latlng_to_point(ret: *mut S2Point, this: *const S2LatLng);
-    #[link_name = "_ZN5S2Cap13FromAxisAngleERK7Vector3IdERK7S1Angle"]
-    fn s2cap_from_axis_angle(ret: *mut u8, axis: *const S2Point, angle: *const f64);
-    #[link_name = "_ZN8S2RegionD2Ev"]
-    fn s2region_d2(this: *mut u8);
-
-    // --- Lst<double> (list.o) ---
-    #[link_name = "_ZN5realm3LstIdEC1ERKNS_3ObjENS_6ColKeyE"]
-    fn lst_c1(this: *mut u8, obj: *const u8, col: i64);
-    #[link_name = "_ZN5realm3LstIdED1Ev"]
-    fn lst_d1(this: *mut u8);
-    #[link_name = "_ZNK5realm3LstIdE4sizeEv"]
-    fn lst_size(this: *const u8) -> usize;
-    #[link_name = "_ZNK5realm3LstIdE3getEm"]
-    fn lst_get(this: *const u8, ndx: usize) -> f64;
-    #[link_name = "_ZN5realm3LstIdE3setEmd"]
-    fn lst_set(this: *mut u8, ndx: usize, v: f64) -> f64;
-    #[link_name = "_ZN5realm3LstIdE6insertEmd"]
-    fn lst_insert(this: *mut u8, ndx: usize, v: f64);
-    #[link_name = "_ZN5realm3LstIdE6removeEmm"]
-    fn lst_remove(this: *mut u8, from: usize, to: usize);
-}
-
-extern "C" {
-    #[link_name = "_ZTV5S2Cap"]
-    static S2CAP_VTABLE: [usize; 3];
-}
-
 // ---------------------------------------------------------------------------
-// Small helpers
+// The shapes
 // ---------------------------------------------------------------------------
 
-#[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
-}
-
-/// Runs `f` on scope exit unless disarmed (the C++ cleanup of a partially
-/// built object while an exception unwinds).
-struct Defer<F: FnMut()> {
-    f: F,
-    armed: bool,
-}
-impl<F: FnMut()> Defer<F> {
-    fn new(f: F) -> Self {
-        Defer { f, armed: true }
-    }
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-impl<F: FnMut()> Drop for Defer<F> {
-    fn drop(&mut self) {
-        if self.armed {
-            (self.f)()
-        }
-    }
-}
-
-/// A `std::vector<T>` seen as its three pointers (trivially copyable view).
+/// `GeoPoint`, in degrees. The altitude is NaN if there is none.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct RawVec<T> {
-    begin: *mut T,
-    end: *mut T,
-    cap: *mut T,
+pub struct GeoPoint {
+    pub(crate) longitude: f64,
+    pub(crate) latitude: f64,
+    pub(crate) altitude: f64,
 }
-impl<T> RawVec<T> {
-    unsafe fn len(&self) -> usize {
-        self.end.offset_from(self.begin) as usize
+
+/// `GeoBox`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GeoBox {
+    lo: GeoPoint,
+    hi: GeoPoint,
+}
+
+/// `GeoCircle`
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GeoCircle {
+    radius_radians: f64,
+    center: GeoPoint,
+}
+
+/// `std::vector<GeoPoint>`, one ring of a polygon.
+pub(crate) type Ring = StdVec<GeoPoint>;
+/// `std::vector<std::vector<GeoPoint>>`
+pub(crate) type Rings = StdVec<Ring>;
+// SAFETY: a ring's three pointers point into its own heap buffer, never into
+// the `StdVec` itself, so a ring can move as Rust moves it.
+unsafe impl Movable for Ring {}
+
+/// `GeoPolygon`, which owns its rings.
+#[repr(transparent)]
+pub struct GeoPolygon {
+    points: Rings,
+}
+// SAFETY: as for a ring.
+unsafe impl Movable for GeoPolygon {}
+
+const _: () = {
+    assert!(size_of::<GeoPoint>() == L::GeoPoint_SIZE);
+    assert!(offset_of!(GeoPoint, longitude) == L::GeoPoint_longitude);
+    assert!(offset_of!(GeoPoint, latitude) == L::GeoPoint_latitude);
+    assert!(offset_of!(GeoPoint, altitude) == L::GeoPoint_altitude);
+    assert!(size_of::<GeoBox>() == L::GeoBox_SIZE);
+    assert!(offset_of!(GeoBox, lo) == L::GeoBox_lo && offset_of!(GeoBox, hi) == L::GeoBox_hi);
+    assert!(size_of::<GeoCircle>() == L::GeoCircle_SIZE);
+    assert!(offset_of!(GeoCircle, radius_radians) == L::GeoCircle_radius_radians);
+    assert!(offset_of!(GeoCircle, center) == L::GeoCircle_center);
+    assert!(size_of::<GeoPolygon>() == L::GeoPolygon_SIZE && offset_of!(GeoPolygon, points) == L::GeoPolygon_points);
+};
+
+impl PartialEq for GeoPoint {
+    /// `operator==`: a NaN is equal to a NaN.
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
+        same(self.longitude, other.longitude)
+            && same(self.latitude, other.latitude)
+            && same(self.altitude, other.altitude)
     }
-    unsafe fn at(&self, i: usize) -> *mut T {
-        self.begin.add(i)
+}
+
+impl GeoPoint {
+    fn flat(longitude: f64, latitude: f64) -> Self {
+        GeoPoint { longitude, latitude, altitude: f64::NAN }
     }
-    /// `~vector()` storage release (sized delete of the capacity).
-    unsafe fn free(&self) {
-        if !self.begin.is_null() {
-            operator_delete(self.begin.cast(), self.cap as usize - self.begin as usize);
+
+    /// Calls `f` with the coordinates as text, like `[1, 2]`.
+    fn with_text<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let coordinates = [self.longitude, self.latitude, self.altitude].map(Printable::double);
+        if self.altitude.is_nan() {
+            with_format(c"[%1, %2]", &coordinates[..2], f) // Throws
+        } else {
+            with_format(c"[%1, %2, %3]", &coordinates, f) // Throws
         }
     }
-}
-/// `GeoPolygon::points` (`std::vector<std::vector<GeoPoint>>`).
-type PolyVec = RawVec<RawVec<GeoPoint>>;
-const _: () = assert!(core::mem::size_of::<PolyVec>() == L::GeoPolygon_SIZE);
 
-/// `~vector<vector<GeoPoint>>()`
-unsafe fn poly_vec_destroy(v: *const PolyVec) {
-    let v = *v;
-    let mut it = v.begin;
-    while it != v.end {
-        (*it).free();
-        it = it.add(1);
-    }
-    v.free();
-}
-
-// --- util::Printable -------------------------------------------------------
-
-use crate::types::Printable;
-fn p_uint(v: usize) -> Printable {
-    Printable::uint(v as u64)
-}
-fn p_int(v: i64) -> Printable {
-    Printable::int(v)
-}
-fn p_double(v: f64) -> Printable {
-    Printable::double(v)
-}
-fn p_bytes(s: &[u8]) -> Printable {
-    Printable::str(s.as_ptr(), s.len())
-}
-/// `Printable(const GeoPoint&)`: a callback printing `Geospatial(point)`.
-fn p_geo_point(p: *const GeoPoint) -> Printable {
-    let f: unsafe extern "C-unwind" fn(*mut Ostream, *const u8) = printable_geo_point_fn;
-    Printable::callback(p.cast(), f)
-}
-/// `Printable(StringData)` (out of line in to_string.cpp).
-unsafe fn p_string_data(s: StringData) -> Printable {
-    let mut p = Printable::EMPTY;
-    printable_ctor_c1((&raw mut p).cast(), s.data, s.size);
-    p
-}
-
-/// `util::format(fmt, values...)` into the uninitialized string `ret`.
-unsafe fn format_into(ret: *mut u8, fmt: &CStr, values: &[Printable]) {
-    crate::to_string::format(ret, fmt.as_ptr().cast(), values.as_ptr().cast(), values.len());
-}
-
-/// A `std::string` local built by `f`, destroyed with the scope.
-unsafe fn local_string(s: &mut StdStringObj, f: impl FnOnce(*mut u8)) -> *mut u8 {
-    let p = s.ptr();
-    f(p);
-    s.constructed(std_string_dispose);
-    p
-}
-
-#[inline]
-fn sd(s: &[u8]) -> StringData {
-    StringData { data: s.as_ptr(), size: s.len() }
-}
-
-// --- Status ----------------------------------------------------------------
-
-/// `Status::ErrorInfo::unbind_ptr() const`
-#[export_name = "_ZNK5realm6Status9ErrorInfo10unbind_ptrEv"]
-pub unsafe extern "C" fn error_info_unbind_ptr(this: *mut u8) {
-    if (*(this.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_sub(1, Ordering::AcqRel) == 1 {
-        std_string_dispose(this.add(L::StatusErrorInfo_m_reason));
-        operator_delete(this, L::StatusErrorInfo_SIZE);
+    /// `Printable(const GeoPoint&)`: prints `Geospatial(point)`.
+    fn printable(&self) -> Printable {
+        Printable::callback((&raw const *self).cast(), printable_geo_point_fn)
     }
 }
 
-/// `*dst = std::move(*tmp)` for `Status` (then the moved-from temporary dies).
-unsafe fn status_move_assign(dst: *mut *mut u8, tmp: *mut *mut u8) {
-    let v = *tmp;
-    *tmp = core::ptr::null_mut();
-    let old = *dst;
-    *dst = v;
-    if !old.is_null() {
-        error_info_unbind_ptr(old);
+impl GeoPolygon {
+    fn rings(&self) -> &[Ring] {
+        self.points.as_slice()
+    }
+
+    /// `polygon_str`
+    ///
+    /// # Safety
+    /// `ret` must be writable for a `std::string`, which must stay in place.
+    unsafe fn to_string(&self, ret: *mut StdString) {
+        with_string(b"", |points| {
+            for (ndx, ring) in self.rings().iter().enumerate() {
+                if ndx != 0 {
+                    points.append(b", "); // Throws
+                }
+                points.append(b"{"); // Throws
+                for (ndx, point) in ring.as_slice().iter().enumerate() {
+                    let separator: &[u8] = if ndx == 0 { b"" } else { b", " };
+                    point.with_text(|point| {
+                        let args = [separator, point].map(Printable::bytes);
+                        with_format(c"%1%2", &args, |text| points.append(text)) // Throws
+                    });
+                }
+                points.append(b"}"); // Throws
+            }
+            // SAFETY: same contract.
+            unsafe { format_into(ret, c"GeoPolygon(%1)", &[Printable::bytes(points.as_bytes())]) } // Throws
+        })
     }
 }
 
-/// `Status(ErrorCodes::InvalidQueryArg, "<literal>")` into `ret`.
-unsafe fn status_literal(ret: *mut *mut u8, msg: &[u8]) {
-    let mut s = StdStringObj::new();
-    let p = local_string(&mut s, |p| std_string_from_bytes(p, msg));
-    error_info_create(ret, code::InvalidQueryArg, p);
-    s.destroy();
+impl Drop for GeoPolygon {
+    fn drop(&mut self) {
+        self.points.as_mut_slice().iter_mut().for_each(StdVec::free);
+        self.points.free();
+    }
 }
 
-/// `Status(ErrorCodes::InvalidQueryArg, util::format(fmt, values...))` into `ret`.
-unsafe fn status_format(ret: *mut *mut u8, fmt: &CStr, values: &[Printable]) {
-    let mut s = StdStringObj::new();
-    let p = local_string(&mut s, |p| format_into(p, fmt, values));
-    error_info_create(ret, code::InvalidQueryArg, p);
-    s.destroy();
+impl GeoBox {
+    /// `to_polygon()`
+    fn to_polygon(self) -> GeoPolygon {
+        let GeoBox { lo, hi } = self;
+        let (top_left, bottom_right) =
+            (GeoPoint::flat(lo.longitude, hi.latitude), GeoPoint::flat(hi.longitude, lo.latitude));
+        let corners = [lo, top_left, hi, bottom_right, lo];
+        let make_ring = || {
+            let mut ring = LocalVec::new();
+            ring.reserve(corners.len()); // Throws
+            corners.iter().for_each(|&corner| ring.push(corner));
+            ring
+        };
+        // The initializer list of C++ has a ring that the vector copies.
+        let _temporary = make_ring(); // Throws
+        let mut polygon = GeoPolygon { points: StdVec::EMPTY };
+        polygon.points.reserve(1); // Throws
+        polygon.points.push(make_ring().into_inner()); // Throws
+        polygon
+    }
+
+    /// `from_polygon(polygon)`: the box if the polygon is one ring in the form of [`Self::to_polygon`].
+    fn from_polygon(polygon: &GeoPolygon) -> Option<Self> {
+        let [ring] = polygon.rings() else { return None };
+        let &[lo, second, hi, fourth, last] = ring.as_slice() else { return None };
+        let corner1 = GeoPoint::flat(lo.longitude, hi.latitude);
+        let corner2 = GeoPoint::flat(hi.longitude, lo.latitude);
+        let has_corners = (second == corner1 && fourth == corner2) || (second == corner2 && fourth == corner1);
+        (lo == last && has_corners).then_some(GeoBox { lo, hi })
+    }
+}
+
+/// A C++ `std::optional<T>`.
+#[repr(C)]
+pub struct Optional<T: Copy> {
+    value: MaybeUninit<T>,
+    engaged: bool,
+}
+
+impl<T: Copy> Optional<T> {
+    fn get(&self) -> Option<T> {
+        // SAFETY: there is a value if the flag is set.
+        self.engaged.then(|| unsafe { self.value.assume_init() })
+    }
+
+    /// # Safety
+    /// `this` must be writable. The bytes of a missing value are not written.
+    unsafe fn write(this: *mut Self, value: Option<T>) -> *mut Self {
+        // SAFETY: same contract.
+        unsafe {
+            (&raw mut (*this).engaged).write(value.is_some());
+            if let Some(value) = value {
+                (&raw mut (*this).value).write(MaybeUninit::new(value));
+            }
+        }
+        this
+    }
 }
 
 // ---------------------------------------------------------------------------
-// GeoPoint / GeoBox
+// Statuses
 // ---------------------------------------------------------------------------
 
-#[inline]
-fn eq_or_both_nan(a: f64, b: f64) -> bool {
-    a == b || (a.is_nan() && b.is_nan())
+/// `Status(ErrorCodes::InvalidQueryArg, message)`
+fn invalid(message: &[u8]) -> Status {
+    Status::new(code::InvalidQueryArg, message) // Throws
 }
 
-/// `GeoPoint::operator==` (header inline)
-#[inline]
-fn geo_point_eq(a: &GeoPoint, b: &GeoPoint) -> bool {
-    eq_or_both_nan(a[0], b[0]) && eq_or_both_nan(a[1], b[1]) && ((a[2].is_nan() && b[2].is_nan()) || a[2] == b[2])
-}
-
-/// `bool GeoPoint::operator==(const GeoPoint&) const`
-#[export_name = "_ZNK5realm8GeoPointeqERKS0_"]
-pub unsafe extern "C" fn geo_point_eq_export(this: *const GeoPoint, other: *const GeoPoint) -> bool {
-    geo_point_eq(&*this, &*other)
-}
-
-/// `GeoPolygon GeoBox::to_polygon() const`
-///
-/// `GeoPolygon{{{lo, {lo.lng, hi.lat}, hi, {hi.lng, lo.lat}, lo}}}`: the inner
-/// initializer list becomes a temporary vector, which the outer vector copies.
-#[export_name = "_ZNK5realm6GeoBox10to_polygonEv"]
-pub unsafe extern "C-unwind" fn geo_box_to_polygon(ret: *mut PolyVec, this: *const u8) -> *mut PolyVec {
-    let lo = *fld::<GeoPoint>(this, L::GeoBox_lo);
-    let hi = *fld::<GeoPoint>(this, L::GeoBox_hi);
-    let pts: [GeoPoint; 5] = [lo, [lo[0], hi[1], f64::NAN], hi, [hi[0], lo[1], f64::NAN], lo];
-    const BYTES: usize = 5 * L::GeoPoint_SIZE;
-
-    let tmp = operator_new(BYTES) as *mut GeoPoint;
-    core::ptr::copy_nonoverlapping(pts.as_ptr(), tmp, 5);
-    let mut tmp_guard = Defer::new(move || operator_delete(tmp.cast(), BYTES));
-
-    let outer = operator_new(core::mem::size_of::<RawVec<GeoPoint>>()) as *mut RawVec<GeoPoint>;
-    let mut outer_guard = Defer::new(move || operator_delete(outer.cast(), core::mem::size_of::<RawVec<GeoPoint>>()));
-    let inner = operator_new(BYTES) as *mut GeoPoint;
-    outer_guard.disarm();
-    core::ptr::copy_nonoverlapping(tmp, inner, 5);
-    *outer = RawVec { begin: inner, end: inner.add(5), cap: inner.add(5) };
-    *ret = RawVec { begin: outer, end: outer.add(1), cap: outer.add(1) };
-
-    tmp_guard.disarm();
-    operator_delete(tmp.cast(), BYTES);
-    ret
-}
-
-/// `std::optional<GeoBox> GeoBox::from_polygon(const GeoPolygon&)`
-/// (engaged flag at +0x30).
-#[export_name = "_ZN5realm6GeoBox12from_polygonERKNS_10GeoPolygonE"]
-pub unsafe extern "C" fn geo_box_from_polygon(ret: *mut u8, polygon: *const PolyVec) -> *mut u8 {
-    let poly = *polygon;
-    *ret.add(L::GeoBox_SIZE) = 0;
-    if poly.len() != 1 {
-        return ret;
-    }
-    let ring = *poly.at(0);
-    if ring.len() != 5 {
-        return ret;
-    }
-    let p = |i: usize| *ring.at(i);
-    if !geo_point_eq(&p(0), &p(4)) {
-        return ret;
-    }
-    let corner1: GeoPoint = [p(0)[0], p(2)[1], f64::NAN];
-    let corner2: GeoPoint = [p(2)[0], p(0)[1], f64::NAN];
-    if (geo_point_eq(&p(1), &corner1) && geo_point_eq(&p(3), &corner2))
-        || (geo_point_eq(&p(1), &corner2) && geo_point_eq(&p(3), &corner1))
-    {
-        *fld::<GeoPoint>(ret, L::GeoBox_lo) = p(0);
-        *fld::<GeoPoint>(ret, L::GeoBox_hi) = p(2);
-        *ret.add(L::GeoBox_SIZE) = 1;
-    }
-    ret
+/// `Status(ErrorCodes::InvalidQueryArg, util::format(fmt, args...))`
+fn invalid_format(fmt: &CStr, args: &[Printable]) -> Status {
+    Status::format(code::InvalidQueryArg, fmt, args) // Throws
 }
 
 // ---------------------------------------------------------------------------
-// Geospatial basics
+// Geospatial
 // ---------------------------------------------------------------------------
 
-#[inline]
-unsafe fn geo_index(this: *const u8) -> u32 {
-    *fld::<u32>(this, L::Geospatial_m_index)
+/// `mpark::variant<mpark::monostate, GeoPoint, GeoBox, GeoPolygon, GeoCircle>`, without the index.
+#[repr(C)]
+union Value {
+    none: (),
+    point: GeoPoint,
+    r#box: GeoBox,
+    polygon: ManuallyDrop<GeoPolygon>,
+    circle: GeoCircle,
 }
 
-/// `Geospatial::Type Geospatial::get_type() const noexcept`
-/// (`m_value.index()` narrowed to `uint8_t`).
-#[export_name = "_ZNK5realm10Geospatial8get_typeEv"]
-pub unsafe extern "C" fn geospatial_get_type(this: *const u8) -> u8 {
-    geo_index(this) as u8
+/// `Geospatial::Type`, which is the index in the variant.
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u32)]
+enum Type {
+    Invalid,
+    Point,
+    Box,
+    Polygon,
+    Circle,
+}
+/// The index of a variant that has no value.
+const VALUELESS: u32 = u32::MAX;
+
+/// A C++ `Geospatial`: a shape, and the region for it once that is needed.
+#[repr(C)]
+pub struct Geospatial {
+    value: Value,
+    index: u32,
+    region: UnsafeCell<Option<CxxBox<GeoRegion>>>,
+}
+const _: () = {
+    assert!(size_of::<Geospatial>() == L::Geospatial_SIZE);
+    assert!(offset_of!(Geospatial, value) == 0);
+    assert!(offset_of!(Geospatial, index) == L::Geospatial_m_index);
+    assert!(offset_of!(Geospatial, region) == L::Geospatial_m_region);
+};
+
+/// What a [`Geospatial`] has.
+enum Shape<'a> {
+    Invalid,
+    Point(&'a GeoPoint),
+    Box(&'a GeoBox),
+    Polygon(&'a GeoPolygon),
+    Circle(&'a GeoCircle),
 }
 
-/// `~GeoRegion()` body: `m_status`, then `m_region` (virtual deleting dtor).
-unsafe fn geo_region_destroy(this: *mut u8) {
-    let st = *fld::<*mut u8>(this, GR_STATUS);
-    if !st.is_null() {
-        error_info_unbind_ptr(st);
+impl Geospatial {
+    fn new(value: Value, r#type: Type) -> Self {
+        Geospatial { value, index: r#type as u32, region: UnsafeCell::new(None) }
     }
-    let region = *fld::<*mut u8>(this, GR_REGION);
-    if !region.is_null() {
-        s2region_delete(region);
-    }
-}
 
-/// `delete region` (virtual).
-unsafe fn s2region_delete(region: *mut u8) {
-    let vt = *(region as *const *const u8);
-    let d0: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(*(vt.add(VSLOT_D0) as *const usize));
-    d0(region)
-}
-
-#[export_name = "_ZN5realm9GeoRegionD1Ev"]
-pub unsafe extern "C-unwind" fn geo_region_d1(this: *mut u8) {
-    geo_region_destroy(this)
-}
-#[export_name = "_ZN5realm9GeoRegionD2Ev"]
-pub unsafe extern "C-unwind" fn geo_region_d2(this: *mut u8) {
-    geo_region_destroy(this)
-}
-
-/// `~Geospatial()`: `m_region`, then the variant (only `GeoPolygon` owns heap).
-pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
-    let region = *fld::<*mut u8>(this, L::Geospatial_m_region);
-    if !region.is_null() {
-        geo_region_destroy(region);
-        operator_delete(region, L::GeoRegion_SIZE);
-    }
-    if geo_index(this) == T_POLYGON {
-        poly_vec_destroy(this as *const PolyVec);
-    }
-}
-
-#[export_name = "_ZN5realm10GeospatialD1Ev"]
-pub unsafe extern "C-unwind" fn geospatial_d1(this: *mut u8) {
-    geospatial_destroy(this)
-}
-#[export_name = "_ZN5realm10GeospatialD2Ev"]
-pub unsafe extern "C-unwind" fn geospatial_d2(this: *mut u8) {
-    geospatial_destroy(this)
-}
-
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED1Ev"]
-pub unsafe extern "C" fn poly_vec_d1(this: *mut PolyVec) {
-    poly_vec_destroy(this)
-}
-#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED2Ev"]
-pub unsafe extern "C" fn poly_vec_d2(this: *mut PolyVec) {
-    poly_vec_destroy(this)
-}
-
-/// `std::string Geospatial::get_type_string() const noexcept`
-#[export_name = "_ZNK5realm10Geospatial15get_type_stringB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn geospatial_get_type_string(ret: *mut u8, this: *const u8) -> *mut u8 {
-    let s: &[u8] = match geospatial_get_type(this) as u32 {
-        T_POINT => b"Point",
-        T_BOX => b"Box",
-        T_POLYGON => b"Polygon",
-        T_CIRCLE => b"Circle",
-        T_INVALID => b"Invalid",
-        _ => {
-            let mut empty: [usize; 2] = [0, 0];
-            util_terminate(c"Unreachable code".as_ptr().cast(), GEOSPATIAL_CPP.as_ptr(), 108, &mut empty)
+    /// `Geospatial(GeoPoint)`, or `Geospatial()` without one.
+    fn from_point(point: Option<GeoPoint>) -> Self {
+        match point {
+            Some(point) => Self::new(Value { point }, Type::Point),
+            None => Self::new(Value { none: () }, Type::Invalid),
         }
-    };
-    std_string_from_bytes(ret, s);
-    ret
-}
+    }
 
-// ---------------------------------------------------------------------------
-// String conversion
-// ---------------------------------------------------------------------------
+    /// The value, or `None` if the variant has lost it.
+    fn shape(&self) -> Option<Shape<'_>> {
+        const POINT: u32 = Type::Point as u32;
+        const BOX: u32 = Type::Box as u32;
+        const POLYGON: u32 = Type::Polygon as u32;
+        const CIRCLE: u32 = Type::Circle as u32;
+        // SAFETY: the index says which value there is.
+        unsafe {
+            Some(match self.index {
+                VALUELESS => return None,
+                POINT => Shape::Point(&self.value.point),
+                BOX => Shape::Box(&self.value.r#box),
+                POLYGON => Shape::Polygon(&self.value.polygon),
+                CIRCLE => Shape::Circle(&self.value.circle),
+                _ => Shape::Invalid,
+            })
+        }
+    }
 
-/// `static std::string point_str(const GeoPoint&)`
-unsafe fn point_str(ret: *mut u8, p: &GeoPoint) {
-    if !p[2].is_nan() {
-        format_into(ret, c"[%1, %2, %3]", &[p_double(p[0]), p_double(p[1]), p_double(p[2])]);
-    } else {
-        format_into(ret, c"[%1, %2]", &[p_double(p[0]), p_double(p[1])]);
+    /// The value. Throws `mpark::bad_variant_access` if the variant has lost it.
+    fn visit(&self) -> Shape<'_> {
+        extern "C-unwind" {
+            #[link_name = "_ZN5mpark24throw_bad_variant_accessEv"]
+            fn throw_bad_variant_access() -> !;
+        }
+        // SAFETY: this only throws.
+        self.shape().unwrap_or_else(|| unsafe { throw_bad_variant_access() }) // Throws
+    }
+
+    /// `get_type_string()`
+    fn type_name(&self) -> &'static [u8] {
+        match self.shape() {
+            Some(Shape::Invalid) => b"Invalid",
+            Some(Shape::Point(_)) => b"Point",
+            Some(Shape::Box(_)) => b"Box",
+            Some(Shape::Polygon(_)) => b"Polygon",
+            Some(Shape::Circle(_)) => b"Circle",
+            // SAFETY: the strings end with a zero, and there are no values.
+            None => unsafe {
+                let mut no_values = [0; 2];
+                terminate(c"Unreachable code".as_ptr().cast(), GEOSPATIAL_CPP.as_ptr(), 108, &mut no_values)
+            },
+        }
+    }
+
+    /// `to_string()`
+    ///
+    /// # Safety
+    /// `ret` must be writable for a `std::string`, which must stay in place.
+    unsafe fn to_string(&self, ret: *mut StdString) {
+        // SAFETY: same contract.
+        unsafe {
+            // Throws
+            match self.visit() {
+                Shape::Invalid => StdString::construct_from(ret, b"NULL"),
+                Shape::Point(point) => {
+                    point.with_text(|point| format_into(ret, c"GeoPoint(%1)", &[Printable::bytes(point)]))
+                }
+                Shape::Box(r#box) => r#box.to_polygon().to_string(ret),
+                Shape::Polygon(polygon) => polygon.to_string(ret),
+                Shape::Circle(circle) => circle.center.with_text(|center| {
+                    let args = [Printable::bytes(center), Printable::double(circle.radius_radians)];
+                    format_into(ret, c"GeoCircle(%1, %2)", &args)
+                }),
+            }
+        }
+    }
+
+    /// `out << *this`
+    fn print(&self, out: &mut OStream) {
+        // SAFETY: this constructs the string.
+        unsafe {
+            with_built_string(|string| self.to_string(string), |text| out.write(text).as_mut_ptr()); // Throws
+        }
+    }
+
+    /// `get_region()`, which makes the region the first time.
+    fn region(&self) -> &GeoRegion {
+        // SAFETY: a region is written once, when nothing refers to it, and only this function uses the cell
+        // of a value that is not being destroyed.
+        unsafe {
+            if (*self.region.get()).is_none() {
+                let region = CxxBox::construct(|region: *mut GeoRegion| region.write(GeoRegion::new(self))); // Throws
+                self.region.get().write(Some(region));
+            }
+            (*self.region.get()).as_ref().expect("the region is made")
+        }
+    }
+
+    /// `is_valid()`: the reason if there is no region for this value.
+    fn status(&self) -> Status {
+        match self.shape() {
+            Some(Shape::Box(_) | Shape::Polygon(_) | Shape::Circle(_)) => self.region().status.clone(),
+            _ => Status::OK,
+        }
     }
 }
 
-/// `static std::string polygon_str(const GeoPolygon&)`
-unsafe fn polygon_str(ret: *mut u8, poly: *const PolyVec) {
-    let poly = *poly;
-    let mut points_obj = StdStringObj::new();
-    let points = local_string(&mut points_obj, |p| s_init_empty(p));
-    for i in 0..poly.len() {
-        if i != 0 {
-            s_append(points, b", ");
+impl Drop for Geospatial {
+    fn drop(&mut self) {
+        *self.region.get_mut() = None;
+        if self.index == Type::Polygon as u32 {
+            // SAFETY: the index says that there is a polygon, which is not used again.
+            unsafe { ManuallyDrop::drop(&mut self.value.polygon) }
         }
-        s_append(points, b"{");
-        let ring = *poly.at(i);
-        for j in 0..ring.len() {
-            let mut tmp_obj = StdStringObj::new();
-            let tmp = local_string(&mut tmp_obj, |p| point_str(p, &*ring.at(j)));
-            let sep: &[u8] = if j == 0 { b"" } else { b", " };
-            let mut s_obj = StdStringObj::new();
-            let s = local_string(&mut s_obj, |p| format_into(p, c"%1%2", &[p_bytes(sep), p_bytes(s_bytes(tmp))]));
-            s_append(points, s_bytes(s));
-            s_obj.destroy();
-            tmp_obj.destroy();
-        }
-        s_append(points, b"}");
     }
-    format_into(ret, c"GeoPolygon(%1)", &[p_bytes(s_bytes(points))]);
-    points_obj.destroy();
-}
-
-/// `std::string Geospatial::to_string() const`
-#[export_name = "_ZNK5realm10Geospatial9to_stringB5cxx11Ev"]
-pub unsafe extern "C-unwind" fn geospatial_to_string(ret: *mut u8, this: *const u8) -> *mut u8 {
-    match geo_index(this) {
-        VALUELESS => throw_bad_variant_access(),
-        T_POINT => {
-            let mut tmp_obj = StdStringObj::new();
-            let tmp = local_string(&mut tmp_obj, |p| point_str(p, &*(this as *const GeoPoint)));
-            format_into(ret, c"GeoPoint(%1)", &[p_bytes(s_bytes(tmp))]);
-            tmp_obj.destroy();
-        }
-        T_BOX => {
-            let mut local = RawVec::<RawVec<GeoPoint>> { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut() };
-            geo_box_to_polygon(&mut local, this);
-            let _g = Defer::new(|| poly_vec_destroy(&local));
-            polygon_str(ret, &local);
-        }
-        T_POLYGON => polygon_str(ret, this as *const PolyVec),
-        T_CIRCLE => {
-            let mut tmp_obj = StdStringObj::new();
-            let center = &*fld::<GeoPoint>(this, L::GeoCircle_center);
-            let tmp = local_string(&mut tmp_obj, |p| point_str(p, center));
-            let radius = *fld::<f64>(this, L::GeoCircle_radius_radians);
-            format_into(ret, c"GeoCircle(%1, %2)", &[p_bytes(s_bytes(tmp)), p_double(radius)]);
-            tmp_obj.destroy();
-        }
-        _ => std_string_from_bytes(ret, b"NULL"),
-    }
-    ret
-}
-
-/// `std::ostream& operator<<(std::ostream&, const Geospatial&)`
-#[export_name = "_ZN5realmlsERSoRKNS_10GeospatialE"]
-pub unsafe extern "C-unwind" fn geospatial_ostream_insert(os: *mut Ostream, geo: *const u8) -> *mut Ostream {
-    let mut s_obj = StdStringObj::new();
-    let s = local_string(&mut s_obj, |p| {
-        geospatial_to_string(p, geo);
-    });
-    ostream_insert(os, s_ptr(s), s_len(s) as isize);
-    s_obj.destroy();
-    os
-}
-
-/// The `Printable(const GeoPoint&)` callback: `os << Geospatial(point)`.
-#[export_name = "_ZZN5realm4util9PrintableC4INS_8GeoPointEvEERKT_ENUlRSoPKvE_4_FUNES7_S9_"]
-pub unsafe extern "C-unwind" fn printable_geo_point_fn(os: *mut Ostream, p: *const u8) {
-    let mut geo = CxxObj::<{ L::Geospatial_SIZE / 8 }>::new();
-    let g = geo.ptr();
-    core::ptr::copy_nonoverlapping(p, g, L::GeoPoint_SIZE);
-    *fld::<u32>(g, L::Geospatial_m_index) = T_POINT;
-    *fld::<*mut u8>(g, L::Geospatial_m_region) = core::ptr::null_mut();
-    geo.constructed(|p| geospatial_destroy(p));
-    geospatial_ostream_insert(os, g);
-    geo.destroy();
 }
 
 // ---------------------------------------------------------------------------
 // GeoRegion
 // ---------------------------------------------------------------------------
 
-/// `static Status coord_to_point(double lng, double lat, S2Point& out)`
-unsafe fn coord_to_point(ret: *mut *mut u8, lng: f64, lat: f64, out: *mut S2Point) {
-    *ret = core::ptr::null_mut();
-    if !(lng.abs() <= 180.0 && lat.abs() <= 90.0) {
-        status_format(ret, c"Longitude/latitude is out of bounds, lng: %1 lat: %2", &[p_double(lng), p_double(lat)]);
-        return;
+/// A C++ `GeoRegion`: the S2 region for a shape, or the reason why there is none.
+#[repr(C)]
+pub struct GeoRegion {
+    region: Option<Region>,
+    status: Status,
+}
+const _: () = assert!(size_of::<GeoRegion>() == L::GeoRegion_SIZE && offset_of!(GeoRegion, region) == 0);
+
+/// `coord_to_point(lng, lat, out)`: checks the coordinates.
+fn coord_to_point(point: &GeoPoint) -> Result<S2Point, Status> {
+    let GeoPoint { longitude, latitude, .. } = *point;
+    if longitude.abs() <= 180.0 && latitude.abs() <= 90.0 {
+        return Ok(s2::LatLng::from_degrees(latitude, longitude).normalized().to_point());
     }
-    let ll: S2LatLng = [DEG_TO_RAD * lat, DEG_TO_RAD * lng];
-    let mut norm: S2LatLng = [0.0; 2];
-    s2latlng_normalized(&mut norm, &ll);
-    let mut pt: S2Point = [0.0; 3];
-    s2latlng_to_point(&mut pt, &norm);
-    *out = pt;
+    let args = [longitude, latitude].map(Printable::double);
+    Err(invalid_format(c"Longitude/latitude is out of bounds, lng: %1 lat: %2", &args)) // Throws
 }
 
-/// `std::unique(v.begin(), v.end())` + erase, with `Vector3::operator==`.
-unsafe fn erase_duplicate_adjacent_points(v: &mut StdVec<S2Point>) {
-    let n = v.len();
-    if n == 0 {
-        return;
-    }
-    let s = v.as_mut_slice();
-    let mut first = 0;
-    while first + 1 < n && s[first] != s[first + 1] {
-        first += 1;
-    }
-    if first + 1 >= n {
-        return;
-    }
-    let mut dest = first;
-    for j in first + 2..n {
-        if s[dest] != s[j] {
-            dest += 1;
-            s[dest] = s[j];
-        }
-    }
-    v.truncate(dest + 1);
-}
+/// The loops that S2 has not taken over, which this deletes.
+struct Loops<'a>(&'a mut StdVec<*mut S2Loop>);
 
-/// `static Status parse_polygon_coordinates(const GeoPolygon&, S2Polygon* out)`
-unsafe fn parse_polygon_coordinates(ret: *mut *mut u8, polygon: *const PolyVec, out: *mut u8) {
-    *ret = core::ptr::null_mut();
-    let polygon = *polygon;
-    let mut rings_local = LocalVec::<*mut u8>::new();
-    let rings: *mut StdVec<*mut u8> = &mut rings_local.0;
-    (*rings).reserve(polygon.len());
-    let mut err_obj = StdStringObj::new();
-    let err = local_string(&mut err_obj, |p| s_init_empty(p));
-    // The scope-exit guard: delete every ring S2 has not taken over.
-    let _guard = Defer::new(|| {
-        let r = &*rings;
-        for k in 0..r.len() {
-            s2region_delete(r.as_slice()[k]);
-        }
-    });
-
-    for i in 0..polygon.len() {
-        let ring = *polygon.at(i);
-        let mut points_local = LocalVec::<S2Point>::new();
-        let points = &mut points_local.0;
-        points.reserve(ring.len());
-        for k in 0..ring.len() {
-            let p = &*ring.at(k);
-            let mut s2p: S2Point = [0.0; 3];
-            coord_to_point(ret, p[0], p[1], &mut s2p);
-            if !(*ret).is_null() {
-                return;
-            }
-            points.push(s2p);
-        }
-
-        // is_ring_closed()
-        if points.is_empty() {
-            status_literal(ret, b"Ring has no vertices");
-            return;
-        }
-        let first = ring.at(0);
-        let last = ring.at(ring.len() - 1);
-        if !geo_point_eq(&*first, &*last) {
-            status_format(
-                ret,
-                c"Ring is not closed, first vertex '%1' does not equal last vertex '%2'",
-                &[p_geo_point(first), p_geo_point(last)],
-            );
-            return;
-        }
-
-        erase_duplicate_adjacent_points(points);
-        points.truncate(points.len() - 1);
-
-        if points.len() < 3 {
-            status_format(
-                ret,
-                c"Ring %1 must have at least 3 different vertices, %2 unique vertices were provided",
-                &[p_uint(i), p_uint(points.len())],
-            );
-            return;
-        }
-
-        let lp = operator_new(S2LOOP_SIZE);
-        {
-            let mut g = Defer::new(move || operator_delete(lp, S2LOOP_SIZE));
-            s2loop_c1(lp, points);
-            g.disarm();
-        }
-        (*rings).push(lp);
-
-        if !s2loop_is_valid(lp, err) {
-            status_format(ret, c"Ring %1 is not valid: '%2'", &[p_uint(i), p_bytes(s_bytes(err))]);
-            return;
-        }
-        s2loop_normalize(lp);
-
-        if (*rings).len() > 1 && !s2loop_contains((&*rings).as_slice()[0], lp) {
-            status_format(
-                ret,
-                c"Secondary ring %1 not contained by first exterior ring - secondary rings must be holes in the first ring",
-                &[p_uint(i)],
-            );
-            return;
-        }
-    }
-
-    if (*rings).is_empty() {
-        status_literal(ret, b"Polygon has no rings.");
-        return;
-    }
-    if !s2polygon_is_valid_loops(rings, err) {
-        status_format(ret, c"Polygon isn't valid: '%1'", &[p_bytes(s_bytes(err))]);
-        return;
-    }
-    s2polygon_init(out, rings);
-    if !s2polygon_is_normalized(out, err) {
-        status_format(ret, c"Polygon is not normalized: '%1'", &[p_bytes(s_bytes(err))]);
-        return;
-    }
-    let loops = |out: *mut u8| *fld::<RawVec<*mut u8>>(out, S2POLYGON_LOOPS);
-    let num_loops = |out: *mut u8| loops(out).len() as i32;
-    if s2polygon_get_last_descendant(out, 0) < num_loops(out) - 1 {
-        status_literal(ret, b"Only one exterior polygon ring is allowed");
-        return;
-    }
-    let mut i = 0i32;
-    while i < num_loops(out) {
-        let lp = *loops(out).at(i as usize);
-        if *fld::<i32>(lp, S2LOOP_DEPTH) > 1 {
-            status_format(ret, c"Polygon interior rings cannot be nested: %1", &[p_int(i as i64)]);
-            return;
-        }
-        i += 1;
+impl Loops<'_> {
+    fn first(&self) -> &S2Loop {
+        // SAFETY: the loops are valid until this is dropped.
+        unsafe { &*self.0.as_slice()[0] }
     }
 }
 
-/// The polygon visitor: `make_unique<S2Polygon>()`, then parse into a
-/// temporary status moved into `m_status`.
-unsafe fn region_from_polygon(this: *mut u8, polygon: *const PolyVec) -> *mut u8 {
-    let poly = operator_new(S2POLYGON_SIZE);
-    {
-        let mut g = Defer::new(move || operator_delete(poly, S2POLYGON_SIZE));
-        s2polygon_c1(poly);
-        g.disarm();
+impl Drop for Loops<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the vector owns its loops, which are not used again.
+        self.0.as_slice().iter().for_each(|&s2_loop| unsafe { drop(Region::from_raw(s2_loop)) });
     }
-    let mut g = Defer::new(move || s2region_delete(poly));
-    let mut st: *mut u8 = core::ptr::null_mut();
-    parse_polygon_coordinates(&mut st, polygon, poly);
-    status_move_assign(fld(this, GR_STATUS), &mut st);
-    g.disarm();
-    poly
 }
 
-unsafe fn geo_region_construct(this: *mut u8, geo: *const u8) {
-    *fld::<*mut u8>(this, GR_REGION) = core::ptr::null_mut();
-    *fld::<*mut u8>(this, GR_STATUS) = core::ptr::null_mut();
-    let status: *mut *mut u8 = fld(this, GR_STATUS);
-    let region: *mut u8 = match geo_index(geo) {
-        VALUELESS => throw_bad_variant_access(),
-        T_BOX => {
-            let mut local = PolyVec { begin: core::ptr::null_mut(), end: core::ptr::null_mut(), cap: core::ptr::null_mut() };
-            geo_box_to_polygon(&mut local, geo);
-            let mut g = Defer::new(|| poly_vec_destroy(&local));
-            let r = region_from_polygon(this, &local);
-            g.disarm();
-            poly_vec_destroy(&local);
-            r
-        }
-        T_POLYGON => region_from_polygon(this, geo as *const PolyVec),
-        T_CIRCLE => 'circle: {
-            let center = &*fld::<GeoPoint>(geo, L::GeoCircle_center);
-            let mut pt: S2Point = [0.0; 3];
-            let mut st: *mut u8 = core::ptr::null_mut();
-            coord_to_point(&mut st, center[0], center[1], &mut pt);
-            status_move_assign(status, &mut st);
-            if !(*status).is_null() {
-                break 'circle core::ptr::null_mut();
-            }
-            let radius = *fld::<f64>(geo, L::GeoCircle_radius_radians);
-            if radius < 0.0 || radius.is_nan() {
-                status_literal(&mut st, b"The radius of a circle must be a non-negative number");
-                status_move_assign(status, &mut st);
-                break 'circle core::ptr::null_mut();
-            }
-            let mut cap = [0u64; S2CAP_SIZE / 8];
-            let capp: *mut u8 = cap.as_mut_ptr().cast();
-            s2cap_from_axis_angle(capp, &pt, &radius);
-            let vt = (&raw const S2CAP_VTABLE as *const u8).wrapping_add(16);
-            let mut g = Defer::new(move || s2region_d2(capp));
-            let heap = operator_new(S2CAP_SIZE);
-            g.disarm();
-            *(heap as *mut *const u8) = vt;
-            core::ptr::copy_nonoverlapping(capp.add(8), heap.add(8), S2CAP_SIZE - 8);
-            *(capp as *mut *const u8) = vt;
-            s2region_d2(capp);
-            heap
-        }
-        T_INVALID => {
-            let mut st: *mut u8 = core::ptr::null_mut();
-            status_literal(&mut st, b"NULL cannot be used on the right hand side of a GEOWITHIN query");
-            status_move_assign(status, &mut st);
-            core::ptr::null_mut()
-        }
-        _ => {
-            let mut st: *mut u8 = core::ptr::null_mut();
-            status_literal(&mut st, b"A point cannot be used on the right hand side of GEOWITHIN query");
-            status_move_assign(status, &mut st);
-            core::ptr::null_mut()
-        }
+/// The body of the loop over the rings in `parse_polygon_coordinates`: makes and checks one loop.
+fn parse_ring(ndx: usize, ring: &[GeoPoint], loops: &mut Loops, err: &mut StdString) -> Result<(), Status> {
+    let ndx_arg = Printable::uint(ndx as u64);
+    let mut points = LocalVec::<S2Point>::new();
+    points.reserve(ring.len()); // Throws
+    for point in ring {
+        points.push(coord_to_point(point)?); // Throws
+    }
+
+    let (Some(first), Some(last)) = (ring.first(), ring.last()) else {
+        return Err(invalid(b"Ring has no vertices")); // Throws
     };
-    let old = *fld::<*mut u8>(this, GR_REGION);
-    *fld::<*mut u8>(this, GR_REGION) = region;
-    if !old.is_null() {
-        s2region_delete(old);
+    if first != last {
+        let fmt = c"Ring is not closed, first vertex '%1' does not equal last vertex '%2'";
+        return Err(invalid_format(fmt, &[first.printable(), last.printable()])); // Throws
     }
-}
 
-/// `GeoRegion::GeoRegion(const Geospatial&)`
-#[export_name = "_ZN5realm9GeoRegionC1ERKNS_10GeospatialE"]
-pub unsafe extern "C-unwind" fn geo_region_c1(this: *mut u8, geo: *const u8) {
-    geo_region_construct_guarded(this, geo)
-}
-#[export_name = "_ZN5realm9GeoRegionC2ERKNS_10GeospatialE"]
-pub unsafe extern "C-unwind" fn geo_region_c2(this: *mut u8, geo: *const u8) {
-    geo_region_construct_guarded(this, geo)
-}
-
-/// The constructor with its member cleanup on unwind (`m_status` is built
-/// before the visitor runs).
-unsafe fn geo_region_construct_guarded(this: *mut u8, geo: *const u8) {
-    let mut g = Defer::new(|| {
-        let st = *fld::<*mut u8>(this, GR_STATUS);
-        if !st.is_null() {
-            error_info_unbind_ptr(st);
-        }
-    });
-    geo_region_construct(this, geo);
-    g.disarm();
-}
-
-/// `bool GeoRegion::contains(const std::optional<GeoPoint>&) const noexcept`
-unsafe fn geo_region_contains_impl(this: *const u8, opt: *const u8) -> bool {
-    if !(*fld::<*mut u8>(this, GR_STATUS)).is_null() || *opt.add(L::GeoPoint_SIZE) == 0 {
-        return false;
+    remove_adjacent_duplicates(&mut points.0);
+    points.pop();
+    if points.len() < 3 {
+        let fmt = c"Ring %1 must have at least 3 different vertices, %2 unique vertices were provided";
+        return Err(invalid_format(fmt, &[ndx_arg, Printable::uint(points.len() as u64)])); // Throws
     }
-    let p = &*(opt as *const GeoPoint);
-    let ll: S2LatLng = [DEG_TO_RAD * p[1], DEG_TO_RAD * p[0]];
-    if !(ll[0].abs() <= core::f64::consts::FRAC_PI_2 && ll[1].abs() <= core::f64::consts::PI) {
-        return false;
+
+    let s2_loop = S2Loop::new(&points.0).into_raw(); // Throws
+    loops.0.push(s2_loop);
+    // SAFETY: `loops` owns the loop, and uses it only for its first one.
+    let s2_loop = unsafe { &mut *s2_loop };
+    if !s2_loop.is_valid(err) {
+        let args = [ndx_arg, Printable::bytes(err.as_bytes())];
+        return Err(invalid_format(c"Ring %1 is not valid: '%2'", &args)); // Throws
     }
-    let mut pt: S2Point = [0.0; 3];
-    s2latlng_to_point(&mut pt, &ll);
-    let region = *fld::<*mut u8>(this, GR_REGION);
-    let vt = *(region as *const *const u8);
-    let f: unsafe extern "C-unwind" fn(*const u8, *const S2Point) -> bool =
-        core::mem::transmute(*(vt.add(S2REGION_VIRTUAL_CONTAINS_POINT) as *const usize));
-    f(region, &pt)
-}
-
-#[export_name = "_ZNK5realm9GeoRegion8containsERKSt8optionalINS_8GeoPointEE"]
-pub unsafe extern "C-unwind" fn geo_region_contains(this: *const u8, opt: *const u8) -> bool {
-    noexcept(|| geo_region_contains_impl(this, opt))
-}
-
-/// `Status GeoRegion::get_conversion_status() const noexcept`
-#[export_name = "_ZNK5realm9GeoRegion21get_conversion_statusEv"]
-pub unsafe extern "C" fn geo_region_get_conversion_status(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    let st = *fld::<*mut u8>(this, GR_STATUS);
-    if !st.is_null() {
-        (*(st.add(L::StatusErrorInfo_m_refs) as *const AtomicU32)).fetch_add(1, Ordering::SeqCst);
+    s2_loop.normalize();
+    let s2_loop = &*s2_loop;
+    if ndx > 0 && !loops.first().contains(s2_loop) {
+        let fmt = c"Secondary ring %1 not contained by first exterior ring - \
+                    secondary rings must be holes in the first ring";
+        return Err(invalid_format(fmt, &[ndx_arg])); // Throws
     }
-    *ret = st;
-    ret
+    Ok(())
 }
 
-/// `GeoRegion& Geospatial::get_region() const`
-#[export_name = "_ZNK5realm10Geospatial10get_regionEv"]
-pub unsafe extern "C-unwind" fn geospatial_get_region(this: *const u8) -> *mut u8 {
-    let slot = fld::<*mut u8>(this, L::Geospatial_m_region);
-    if (*slot).is_null() {
-        let r = operator_new(L::GeoRegion_SIZE);
-        {
-            let mut g = Defer::new(move || operator_delete(r, L::GeoRegion_SIZE));
-            geo_region_c1(r, this);
-            g.disarm();
-        }
-        let old = *slot;
-        *slot = r;
-        if !old.is_null() {
-            geo_region_destroy(old);
-            operator_delete(old, L::GeoRegion_SIZE);
+/// `points.erase(std::unique(points.begin(), points.end()), points.end())`
+fn remove_adjacent_duplicates(points: &mut StdVec<S2Point>) {
+    let slice = points.as_mut_slice();
+    let mut len = slice.len().min(1);
+    for ndx in 1..slice.len() {
+        if slice[len - 1] != slice[ndx] {
+            slice[len] = slice[ndx];
+            len += 1;
         }
     }
-    *slot
+    points.truncate(len);
 }
 
-/// `Status Geospatial::is_valid() const noexcept`
-#[export_name = "_ZNK5realm10Geospatial8is_validEv"]
-pub unsafe extern "C-unwind" fn geospatial_is_valid(ret: *mut *mut u8, this: *const u8) -> *mut *mut u8 {
-    noexcept(|| match geospatial_get_type(this) as u32 {
-        T_BOX | T_POLYGON | T_CIRCLE => {
-            let region = geospatial_get_region(this);
-            geo_region_get_conversion_status(ret, region);
+/// `parse_polygon_coordinates(polygon, out)`: gives the rings to `out`, and checks them.
+fn parse_polygon(polygon: &GeoPolygon, out: &mut S2Polygon) -> Result<(), Status> {
+    let mut loops = LocalVec::<*mut S2Loop>::new();
+    loops.reserve(polygon.rings().len()); // Throws
+    with_string(b"", |err| {
+        let mut loops = Loops(&mut loops.0);
+        for (ndx, ring) in polygon.rings().iter().enumerate() {
+            parse_ring(ndx, ring.as_slice(), &mut loops, err)?; // Throws
         }
-        _ => *ret = core::ptr::null_mut(),
-    });
-    ret
-}
-
-/// `bool Geospatial::contains(const GeoPoint&) const noexcept`
-#[export_name = "_ZNK5realm10Geospatial8containsERKNS_8GeoPointE"]
-pub unsafe extern "C-unwind" fn geospatial_contains(this: *const u8, point: *const GeoPoint) -> bool {
-    noexcept(|| {
-        let region = geospatial_get_region(this);
-        let mut opt = [0u64; 4];
-        core::ptr::copy_nonoverlapping(point as *const u8, opt.as_mut_ptr().cast(), L::GeoPoint_SIZE);
-        opt[3] = 1;
-        geo_region_contains_impl(region, opt.as_ptr().cast())
+        if loops.0.is_empty() {
+            return Err(invalid(b"Polygon has no rings.")); // Throws
+        }
+        // SAFETY: the loops are valid, and `out` owns them after `init`, which clears the vector.
+        unsafe {
+            if !S2Polygon::are_loops_valid(loops.0, err) {
+                return Err(invalid_format(c"Polygon isn't valid: '%1'", &[Printable::bytes(err.as_bytes())])); // Throws
+            }
+            out.init(loops.0); // Throws
+        }
+        if !out.is_normalized(err) {
+            let args = [Printable::bytes(err.as_bytes())];
+            return Err(invalid_format(c"Polygon is not normalized: '%1'", &args)); // Throws
+        }
+        if out.last_descendant_of_first() + 1 < out.loops().len() as i32 {
+            return Err(invalid(b"Only one exterior polygon ring is allowed")); // Throws
+        }
+        match out.loops().position(|s2_loop| s2_loop.depth() > 1) {
+            Some(ndx) => {
+                let ndx = Printable::int(ndx as i64);
+                Err(invalid_format(c"Polygon interior rings cannot be nested: %1", &[ndx])) // Throws
+            }
+            None => Ok(()),
+        }
     })
 }
 
+impl GeoRegion {
+    /// `GeoRegion(const Geospatial&)`
+    fn new(geo: &Geospatial) -> Self {
+        let failed = |status| GeoRegion { region: None, status };
+        // Throws
+        match geo.visit() {
+            Shape::Invalid => failed(invalid(b"NULL cannot be used on the right hand side of a GEOWITHIN query")),
+            Shape::Point(_) => failed(invalid(b"A point cannot be used on the right hand side of GEOWITHIN query")),
+            Shape::Box(r#box) => Self::from_polygon(&r#box.to_polygon()),
+            Shape::Polygon(polygon) => Self::from_polygon(polygon),
+            Shape::Circle(&GeoCircle { radius_radians, center }) => match coord_to_point(&center) {
+                Err(status) => failed(status),
+                Ok(_) if radius_radians < 0.0 || radius_radians.is_nan() => {
+                    failed(invalid(b"The radius of a circle must be a non-negative number"))
+                }
+                Ok(center) => GeoRegion { region: Some(Region::cap(&center, radius_radians)), status: Status::OK },
+            },
+        }
+    }
+
+    /// A polygon that is not valid is kept with the reason, as in C++.
+    fn from_polygon(polygon: &GeoPolygon) -> Self {
+        let mut region = PolygonBox::new(); // Throws
+        let status = parse_polygon(polygon, &mut region).err().unwrap_or(Status::OK); // Throws
+        GeoRegion { region: Some(region.into_region()), status }
+    }
+
+    /// `contains(point)`
+    fn contains(&self, point: Option<GeoPoint>) -> bool {
+        let (Some(point), Some(region), true) = (point, &self.region, self.status.is_ok()) else { return false };
+        let place = s2::LatLng::from_degrees(point.latitude, point.longitude);
+        place.is_valid() && region.contains(&place.to_point())
+    }
+}
+
+impl Drop for GeoRegion {
+    fn drop(&mut self) {
+        // C++ destroys the last member first.
+        self.status = Status::OK;
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Links to embedded GeoPoint objects
+// Links to embedded objects with a point
 // ---------------------------------------------------------------------------
 
+/// The key of the column with this name, or [`COLKEY_NULL`].
+fn column_key(table: &Table, name: &[u8]) -> i64 {
+    table.column_key(StringData { data: name.as_ptr(), size: name.len() })
+}
 const TYPE_COL: &[u8] = b"type";
 const COORDS_COL: &[u8] = b"coordinates";
-const NO_COL: i64 = i64::MAX;
 
-/// `ColKey Table::get_column_key(StringData name) const`
-#[export_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
-pub unsafe extern "C" fn table_get_column_key(t: *const u8, name: StringData) -> i64 {
-    let spec_ndx = find_first(t.add(L::Table_m_spec + L::Spec_m_names), name, 0, usize::MAX);
-    if spec_ndx == usize::MAX {
-        return NO_COL;
-    }
-    let s2l = *fld::<*const u32>(t, L::Table_m_spec_ndx2leaf_ndx);
-    let leaf = *s2l.add(spec_ndx) as usize;
-    let l2c = *fld::<*const i64>(t, L::Table_m_leaf_ndx2colkey);
-    *l2c.add(leaf)
-}
-
-/// `obj.get_table()->get_column_key(name)`
-unsafe fn obj_column_key(obj: *const u8, name: &[u8]) -> i64 {
-    let tr = *(obj.add(L::Obj_m_table) as *const TableRef);
-    table_get_column_key(table_ref_arrow(&tr), sd(name))
-}
-
-const COL_TYPE_MASK: i64 = 0x3f0000;
+const COL_TYPE_MASK: i64 = 0x3f << 16;
 const COL_TYPE_STRING: i64 = 2 << 16;
 const COL_TYPE_DOUBLE: i64 = 10 << 16;
 const COL_TYPE_LINK: i64 = 12 << 16;
-const COL_ATTR_COLLECTION: i64 = 0x38000000;
-const COL_ATTR_LIST: i64 = 0x8000000;
-const TABLE_TYPE_EMBEDDED: u8 = 1;
+const COL_ATTR_COLLECTION: i64 = (L::ColAttr_Collection as i64) << 22;
+const COL_ATTR_LIST: i64 = (L::ColAttr_List as i64) << 22;
 
-/// `bool Geospatial::is_geospatial(const TableRef table, ColKey link_col)`
-#[export_name = "_ZN5realm10Geospatial13is_geospatialENS_8TableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn geospatial_is_geospatial(t: *mut u8, version: u64, col: i64) -> bool {
-    let table = TableRef { table: t, version: version };
-    if !const_table_ref_bool(&table) || col == NO_COL {
+/// Whether a column of `table` links to embedded objects that have the form of a point.
+///
+/// # Safety
+/// The table ref must be null, or one whose accessor the group still holds.
+unsafe fn is_geospatial(table: &TableRef, col: i64) -> bool {
+    /// The table of a ref, unless it is null or stale.
+    ///
+    /// # Safety
+    /// As for [`is_geospatial`].
+    unsafe fn live<'a>(table: &TableRef) -> Option<&'a Table> {
+        // SAFETY: same contract.
+        unsafe { crate::table_ref::const_table_ref_bool(table).then(|| Table::from_ptr(table.table)) }
+    }
+    // SAFETY: same contract, which is also true for the target.
+    let Some(table) = (unsafe { live(table) }) else { return false };
+    if col == COLKEY_NULL || col & COL_TYPE_MASK != COL_TYPE_LINK {
         return false;
     }
-    table_ref_arrow(&table); // table->is_link_type(...) is static
-    if col & COL_TYPE_MASK != COL_TYPE_LINK {
-        return false;
-    }
-    let target = table_get_link_target(Table::from_ptr(table_ref_arrow(&table)), col);
-    if !const_table_ref_bool(&target) || *table_ref_arrow(&target).add(L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
-        return false;
-    }
-    let type_col = table_get_column_key(table_ref_arrow(&target), sd(TYPE_COL));
-    if type_col == NO_COL || type_col & COL_ATTR_COLLECTION != 0 || type_col & COL_TYPE_MASK != COL_TYPE_STRING {
-        return false;
-    }
-    let coords_col = table_get_column_key(table_ref_arrow(&target), sd(COORDS_COL));
-    if coords_col == NO_COL || coords_col & COL_ATTR_LIST == 0 || coords_col & COL_TYPE_MASK != COL_TYPE_DOUBLE {
-        return false;
-    }
-    true
+    let target = get_link_target(table, col); // Throws
+    // SAFETY: as above.
+    let Some(target) = (unsafe { live(&target) }).filter(|target| target.is_embedded()) else { return false };
+    let (r#type, coords) = (column_key(target, TYPE_COL), column_key(target, COORDS_COL));
+    r#type != COLKEY_NULL
+        && r#type & (COL_ATTR_COLLECTION | COL_TYPE_MASK) == COL_TYPE_STRING
+        && coords != COLKEY_NULL
+        && coords & COL_ATTR_LIST != 0
+        && coords & COL_TYPE_MASK == COL_TYPE_DOUBLE
 }
 
-/// `type_is_valid(str)`: case-insensitive "point".
-fn type_is_valid(s: StringData) -> bool {
-    if s.size != 5 {
-        return false;
-    }
-    let b = unsafe { core::slice::from_raw_parts(s.data, 5) };
-    b.iter().zip(b"POINT").all(|(&c, &u)| c & 0xdf == u)
+/// `type_is_valid(str)`: whether the type of an object is `Point`, in any case.
+///
+/// # Safety
+/// The column must be one of strings in the table of the object.
+unsafe fn is_point(obj: &Obj, type_col: i64) -> bool {
+    // SAFETY: same contract. The string is used before the object changes.
+    unsafe { obj_get_string(obj, type_col).as_bytes() }.is_some_and(|r#type| r#type.eq_ignore_ascii_case(b"point"))
 }
 
-type LstObj = CxxObj<{ L::LstDouble_SIZE / 8 }>;
-
-unsafe fn lst_dtor(p: *mut u8) {
-    lst_d1(p)
+/// The point in an object, or `None` if it does not have at least two coordinates.
+///
+/// # Safety
+/// The columns must be one of strings and one of lists of doubles in the table of the object.
+unsafe fn read_point(obj: &Obj, type_col: i64, coords_col: i64) -> Option<GeoPoint> {
+    // SAFETY: same contract.
+    if !unsafe { is_point(obj, type_col) } {
+        return None;
+    }
+    Lst::<F64>::with_owner(obj, coords_col, |coords| {
+        let len = coords.len(); // Throws
+        (len >= 2).then(|| GeoPoint {
+            longitude: coords.get(0),
+            latitude: coords.get(1),
+            altitude: if len > 2 { coords.get(2) } else { f64::NAN },
+        }) // Throws
+    }) // Throws
 }
 
-/// Reads the point stored in the list `coords` (at least 2 entries).
-unsafe fn read_point(lst: *mut u8, size: usize) -> GeoPoint {
-    if size > 2 {
-        let a = lst_get(lst, 0);
-        let b = lst_get(lst, 1);
-        let c = lst_get(lst, 2);
-        [a, b, c]
-    } else {
-        let a = lst_get(lst, 0);
-        let b = lst_get(lst, 1);
-        [a, b, f64::NAN]
-    }
+/// The columns of an object for the type and the coordinates.
+fn point_columns(obj: &Obj) -> (i64, i64) {
+    let table = obj.table(); // Throws
+    (column_key(table, TYPE_COL), column_key(table, COORDS_COL))
 }
 
-/// `std::optional<GeoPoint> Geospatial::point_from_obj(const Obj&, ColKey type_col, ColKey coords_col)`
-/// (engaged flag at +0x18).
-#[export_name = "_ZN5realm10Geospatial14point_from_objERKNS_3ObjENS_6ColKeyES4_"]
-pub unsafe extern "C-unwind" fn geospatial_point_from_obj(ret: *mut u8, obj: *const u8, mut type_col: i64, mut coords_col: i64) -> *mut u8 {
-    if type_col == NO_COL {
-        type_col = obj_column_key(obj, TYPE_COL);
-    }
-    if coords_col == NO_COL {
-        coords_col = obj_column_key(obj, COORDS_COL);
-    }
-    if !type_is_valid(obj_get_string(obj.cast(), type_col)) {
-        *ret.add(L::GeoPoint_SIZE) = 0;
-        return ret;
-    }
-    let mut lst = LstObj::new();
-    lst_c1(lst.ptr(), obj, coords_col);
-    lst.constructed(lst_dtor);
-    let size = lst_size(lst.ptr());
-    if size < 2 {
-        *ret.add(L::GeoPoint_SIZE) = 0;
-    } else {
-        *(ret as *mut GeoPoint) = read_point(lst.ptr(), size);
-        *ret.add(L::GeoPoint_SIZE) = 1;
-    }
-    lst.destroy();
-    ret
-}
-
-/// Writes `Geospatial{}` / `Geospatial(point)` into uninitialized `ret`.
-unsafe fn set_monostate(ret: *mut u8) {
-    *fld::<u32>(ret, L::Geospatial_m_index) = T_INVALID;
-    *fld::<*mut u8>(ret, L::Geospatial_m_region) = core::ptr::null_mut();
-}
-
-/// `Geospatial Geospatial::from_link(const Obj& link)`
-#[export_name = "_ZN5realm10Geospatial9from_linkERKNS_3ObjE"]
-pub unsafe extern "C-unwind" fn geospatial_from_link(ret: *mut u8, link: *const u8) -> *mut u8 {
-    let tr = *(link.add(L::Obj_m_table) as *const TableRef);
-    if tr.table.is_null() && tr.version == 0 {
-        set_monostate(ret);
-        return ret;
-    }
-    let type_col = obj_column_key(link, TYPE_COL);
-    let coords_col = obj_column_key(link, COORDS_COL);
-    if type_col == NO_COL || coords_col == NO_COL || !type_is_valid(obj_get_string(link.cast(), type_col)) {
-        set_monostate(ret);
-        return ret;
-    }
-    let mut lst = LstObj::new();
-    lst_c1(lst.ptr(), link, coords_col);
-    lst.constructed(lst_dtor);
-    let size = lst_size(lst.ptr());
-    if size < 2 {
-        set_monostate(ret);
-    } else {
-        *(ret as *mut GeoPoint) = read_point(lst.ptr(), size);
-        *fld::<u32>(ret, L::Geospatial_m_index) = T_POINT;
-        *fld::<*mut u8>(ret, L::Geospatial_m_region) = core::ptr::null_mut();
-    }
-    lst.destroy();
-    ret
-}
-
-/// `throw InvalidArgument(ErrorCodes::TypeMismatch, util::format("Property %1 doesn't exist", name))`
+/// `throw IllegalOperation(..)` for a shape that is not a point.
 #[cold]
-unsafe fn throw_missing_property(name: &[u8]) -> ! {
-    use crate::exceptions::InvalidArgument as C;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        C::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let arg = p_string_data(sd(name));
-    let mut msg_obj = StdStringObj::new();
-    let msg = local_string(&mut msg_obj, |p| format_into(p, c"Property %1 doesn't exist", &[arg]));
-    crate::exceptions::invalid_argument_c1(pe.ptr(), code::TypeMismatch, s_len(msg), s_ptr(msg));
-    msg_obj.destroy();
-    pe.throw(C::TI.as_ptr().cast(), d1)
+fn throw_store_non_point(geo: &Geospatial, link: &Obj) -> ! {
+    let pending = PendingException::new(L::Exception_SIZE); // Throws
+    let class_name = string_printable(get_class_name(link.table())); // Throws
+    let args = [Printable::bytes(geo.type_name()), class_name];
+    let fmt = c"Attempting to store a '%1' in  class '%2' but the only Geospatial type currently supported \
+                for storage is 'Point'";
+    throw_format_in(pending, Class::IllegalOperation, code::IllegalOperation, fmt, &args)
 }
 
-/// `throw IllegalOperation(util::format("Attempting to store a '%1' in  class '%2' ..."))`
-#[cold]
-unsafe fn throw_store_non_point(this: *const u8, link: *const u8) -> ! {
-    use crate::exceptions::IllegalOperation as C;
-    unsafe extern "C" fn d1(p: *mut u8) {
-        C::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    let tr = *(link.add(L::Obj_m_table) as *const TableRef);
-    let class_name = table_get_class_name(Table::from_ptr(table_ref_arrow(&tr)));
-    let mut t_obj = StdStringObj::new();
-    let t = local_string(&mut t_obj, |p| {
-        geospatial_get_type_string(p, this);
-    });
-    let a2 = p_string_data(class_name);
-    let a1 = p_bytes(s_bytes(t));
-    let mut msg_obj = StdStringObj::new();
-    let msg = local_string(&mut msg_obj, |p| {
-        format_into(
-            p,
-            c"Attempting to store a '%1' in  class '%2' but the only Geospatial type currently supported for storage is 'Point'",
-            &[a1, a2],
-        )
-    });
-    crate::exceptions::logic_error_c1(pe.ptr(), code::IllegalOperation, s_len(msg), s_ptr(msg));
-    *(pe.ptr() as *mut *const u8) = (C::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    msg_obj.destroy();
-    t_obj.destroy();
-    pe.throw(C::TI.as_ptr().cast(), d1)
-}
-
-/// `void Geospatial::assign_to(Obj& link) const`
-#[export_name = "_ZNK5realm10Geospatial9assign_toERNS_3ObjE"]
-pub unsafe extern "C-unwind" fn geospatial_assign_to(this: *const u8, link: *mut u8) {
-    let type_col = obj_column_key(link, TYPE_COL);
-    if type_col == NO_COL {
-        throw_missing_property(TYPE_COL);
-    }
-    let coords_col = obj_column_key(link, COORDS_COL);
-    if coords_col == NO_COL {
-        throw_missing_property(COORDS_COL);
-    }
-    let ty = geospatial_get_type(this) as u32;
-    if ty == T_INVALID {
-        obj_remove(link.cast());
-        return;
-    }
-    if ty != T_POINT {
-        throw_store_non_point(this, link);
-    }
-    let point = *(this as *const GeoPoint);
-    {
-        let mut t_obj = StdStringObj::new();
-        let t = local_string(&mut t_obj, |p| {
-            geospatial_get_type_string(p, this);
-        });
-        (*link.cast::<Obj>()).set_value(type_col, sd(s_bytes(t)).into(), false);
-        t_obj.destroy();
-    }
-    let mut lst = LstObj::new();
-    lst_c1(lst.ptr(), link, coords_col);
-    lst.constructed(lst_dtor);
-    let l = lst.ptr();
-    let existing = lst_size(l);
-    let has_altitude = !point[2].is_nan();
-    if existing >= 1 {
-        lst_set(l, 0, point[0]);
-    } else {
-        lst_insert(l, lst_size(l), point[0]);
-    }
-    if existing >= 2 {
-        lst_set(l, 1, point[1]);
-    } else {
-        lst_insert(l, lst_size(l), point[1]);
-    }
-    if has_altitude {
-        if existing >= 3 {
-            lst_set(l, 2, point[2]);
-        } else {
-            lst_insert(l, lst_size(l), point[2]);
+/// `assign_to(link)`: writes the point to an embedded object, or removes the object for no value.
+///
+/// # Safety
+/// If the object has columns with these names, they must be one of strings and one of lists of doubles.
+unsafe fn assign_to(geo: &Geospatial, link: &mut Obj) {
+    let find_column = |name| match column_key(link.table(), name) {
+        COLKEY_NULL => {
+            let args = [Printable::bytes(name)];
+            throw_format(Class::InvalidArgument, code::TypeMismatch, c"Property %1 doesn't exist", &args)
         }
-    } else if existing >= 3 {
-        lst_remove(l, 2, lst_size(l));
+        col => col,
+    };
+    let (type_col, coords_col) = (find_column(TYPE_COL), find_column(COORDS_COL)); // Throws
+    let point = match geo.shape() {
+        Some(Shape::Invalid) => return link.remove(), // Throws
+        Some(Shape::Point(point)) => point,
+        _ => throw_store_non_point(geo, link),
+    };
+    // SAFETY: same contract. The name is a constant.
+    unsafe {
+        let name = geo.type_name();
+        let name = StringData { data: name.as_ptr(), size: name.len() };
+        link.set_value(type_col, name.into(), false); // Throws
+        Lst::<F64>::with_owner(link, coords_col, |coords| {
+            let len = coords.len(); // Throws
+            let has_altitude = !point.altitude.is_nan();
+            let values = [point.longitude, point.latitude, point.altitude];
+            for (ndx, value) in values.into_iter().take(if has_altitude { 3 } else { 2 }).enumerate() {
+                if ndx < len {
+                    coords.set(ndx, value); // Throws
+                } else {
+                    coords.add(value); // Throws
+                }
+            }
+            if !has_altitude && len > 2 {
+                coords.remove_range(2, coords.len()); // Throws
+            }
+        }) // Throws
     }
-    lst.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// The C++ names
+// ---------------------------------------------------------------------------
+
+/// `bool GeoPoint::operator==(const GeoPoint&) const`
+#[export_name = "_ZNK5realm8GeoPointeqERKS0_"]
+pub extern "C" fn geo_point_eq(this: &GeoPoint, other: &GeoPoint) -> bool {
+    this == other
+}
+/// `GeoPolygon GeoBox::to_polygon() const`
+///
+/// # Safety
+/// `ret` must be writable.
+#[export_name = "_ZNK5realm6GeoBox10to_polygonEv"]
+pub unsafe extern "C-unwind" fn geo_box_to_polygon(ret: *mut GeoPolygon, this: &GeoBox) -> *mut GeoPolygon {
+    // SAFETY: same contract.
+    unsafe { ret.write(this.to_polygon()) }; // Throws
+    ret
+}
+/// `std::optional<GeoBox> GeoBox::from_polygon(const GeoPolygon&)`
+///
+/// # Safety
+/// `ret` must be writable.
+#[export_name = "_ZN5realm6GeoBox12from_polygonERKNS_10GeoPolygonE"]
+pub unsafe extern "C" fn geo_box_from_polygon(
+    ret: *mut Optional<GeoBox>,
+    polygon: &GeoPolygon,
+) -> *mut Optional<GeoBox> {
+    // SAFETY: same contract.
+    unsafe { Optional::write(ret, GeoBox::from_polygon(polygon)) }
+}
+/// `~vector<vector<GeoPoint>>()`
+///
+/// # Safety
+/// `this` must be a vector that is not used again.
+#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED1Ev"]
+pub unsafe extern "C" fn poly_vec_d1(this: *mut GeoPolygon) {
+    // SAFETY: same contract. A polygon is this vector.
+    unsafe { this.drop_in_place() }
+}
+/// # Safety
+/// As for [`poly_vec_d1`].
+#[export_name = "_ZNSt6vectorIS_IN5realm8GeoPointESaIS1_EESaIS3_EED2Ev"]
+pub unsafe extern "C" fn poly_vec_d2(this: *mut GeoPolygon) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+
+/// `Geospatial::Type Geospatial::get_type() const noexcept`
+#[export_name = "_ZNK5realm10Geospatial8get_typeEv"]
+pub extern "C" fn geospatial_get_type(this: &Geospatial) -> u8 {
+    this.index as u8
+}
+/// `~Geospatial()` for callers that have untyped storage.
+///
+/// # Safety
+/// As for [`geospatial_d1`].
+pub(crate) unsafe fn geospatial_destroy(this: *mut u8) {
+    // SAFETY: same contract.
+    unsafe { this.cast::<Geospatial>().drop_in_place() }
+}
+/// `~Geospatial()`
+///
+/// # Safety
+/// `this` must be a value that is not used again.
+#[export_name = "_ZN5realm10GeospatialD1Ev"]
+pub unsafe extern "C-unwind" fn geospatial_d1(this: *mut Geospatial) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+/// # Safety
+/// As for [`geospatial_d1`].
+#[export_name = "_ZN5realm10GeospatialD2Ev"]
+pub unsafe extern "C-unwind" fn geospatial_d2(this: *mut Geospatial) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+/// `std::string Geospatial::get_type_string() const noexcept`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+#[export_name = "_ZNK5realm10Geospatial15get_type_stringB5cxx11Ev"]
+pub unsafe extern "C-unwind" fn geospatial_get_type_string(ret: *mut StdString, this: &Geospatial) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret, this.type_name()) }; // Throws
+    ret
+}
+/// `std::string Geospatial::to_string() const`
+///
+/// # Safety
+/// As for [`geospatial_get_type_string`].
+#[export_name = "_ZNK5realm10Geospatial9to_stringB5cxx11Ev"]
+pub unsafe extern "C-unwind" fn geospatial_to_string(ret: *mut StdString, this: &Geospatial) -> *mut StdString {
+    // SAFETY: same contract.
+    unsafe { this.to_string(ret) }; // Throws
+    ret
+}
+/// `std::ostream& operator<<(std::ostream&, const Geospatial&)`
+#[export_name = "_ZN5realmlsERSoRKNS_10GeospatialE"]
+pub extern "C-unwind" fn geospatial_ostream_insert<'a>(out: &'a mut OStream, geo: &Geospatial) -> &'a mut OStream {
+    geo.print(out); // Throws
+    out
+}
+/// The callback of `Printable(const GeoPoint&)`: `os << Geospatial(point)`.
+///
+/// # Safety
+/// `out` must be a constructed `std::ostream`, and `point` a `GeoPoint`.
+#[export_name = "_ZZN5realm4util9PrintableC4INS_8GeoPointEvEERKT_ENUlRSoPKvE_4_FUNES7_S9_"]
+pub unsafe extern "C-unwind" fn printable_geo_point_fn(out: *mut Ostream, point: *const u8) {
+    // SAFETY: same contract.
+    let (out, point) = unsafe { (OStream::from_raw(out), point.cast::<GeoPoint>().read()) };
+    Geospatial::from_point(Some(point)).print(out) // Throws
+}
+/// `GeoRegion& Geospatial::get_region() const`
+#[export_name = "_ZNK5realm10Geospatial10get_regionEv"]
+pub extern "C-unwind" fn geospatial_get_region(this: &Geospatial) -> &GeoRegion {
+    this.region() // Throws
+}
+/// `Status Geospatial::is_valid() const noexcept`
+///
+/// # Safety
+/// `ret` must be writable.
+#[export_name = "_ZNK5realm10Geospatial8is_validEv"]
+pub unsafe extern "C-unwind" fn geospatial_is_valid(ret: *mut Status, this: &Geospatial) -> *mut Status {
+    // SAFETY: same contract.
+    unsafe { ret.write(noexcept(|| this.status())) };
+    ret
+}
+/// `bool Geospatial::contains(const GeoPoint&) const noexcept`
+#[export_name = "_ZNK5realm10Geospatial8containsERKNS_8GeoPointE"]
+pub extern "C-unwind" fn geospatial_contains(this: &Geospatial, point: &GeoPoint) -> bool {
+    noexcept(|| this.region().contains(Some(*point)))
+}
+
+/// `GeoRegion::GeoRegion(const Geospatial&)`
+///
+/// # Safety
+/// `this` must be writable.
+#[export_name = "_ZN5realm9GeoRegionC1ERKNS_10GeospatialE"]
+pub unsafe extern "C-unwind" fn geo_region_c1(this: *mut GeoRegion, geo: &Geospatial) {
+    // SAFETY: same contract.
+    unsafe { this.write(GeoRegion::new(geo)) } // Throws
+}
+/// # Safety
+/// As for [`geo_region_c1`].
+#[export_name = "_ZN5realm9GeoRegionC2ERKNS_10GeospatialE"]
+pub unsafe extern "C-unwind" fn geo_region_c2(this: *mut GeoRegion, geo: &Geospatial) {
+    // SAFETY: same contract.
+    unsafe { this.write(GeoRegion::new(geo)) } // Throws
+}
+/// `~GeoRegion()`
+///
+/// # Safety
+/// `this` must be a region that is not used again.
+#[export_name = "_ZN5realm9GeoRegionD1Ev"]
+pub unsafe extern "C-unwind" fn geo_region_d1(this: *mut GeoRegion) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+/// # Safety
+/// As for [`geo_region_d1`].
+#[export_name = "_ZN5realm9GeoRegionD2Ev"]
+pub unsafe extern "C-unwind" fn geo_region_d2(this: *mut GeoRegion) {
+    // SAFETY: same contract.
+    unsafe { this.drop_in_place() }
+}
+/// `bool GeoRegion::contains(const std::optional<GeoPoint>&) const noexcept`
+#[export_name = "_ZNK5realm9GeoRegion8containsERKSt8optionalINS_8GeoPointEE"]
+pub extern "C-unwind" fn geo_region_contains(this: &GeoRegion, point: &Optional<GeoPoint>) -> bool {
+    noexcept(|| this.contains(point.get()))
+}
+/// `Status GeoRegion::get_conversion_status() const noexcept`
+///
+/// # Safety
+/// `ret` must be writable.
+#[export_name = "_ZNK5realm9GeoRegion21get_conversion_statusEv"]
+pub unsafe extern "C" fn geo_region_get_conversion_status(ret: *mut Status, this: &GeoRegion) -> *mut Status {
+    // SAFETY: same contract.
+    unsafe { ret.write(this.status.clone()) };
+    ret
+}
+
+/// `ColKey Table::get_column_key(StringData name) const`
+///
+/// # Safety
+/// `table` must be an attached table, and the name must be readable.
+#[export_name = "_ZNK5realm5Table14get_column_keyENS_10StringDataE"]
+pub unsafe extern "C" fn table_get_column_key(table: *const u8, name: StringData) -> i64 {
+    // SAFETY: same contract.
+    unsafe { Table::from_ptr(table) }.column_key(name)
+}
+/// `bool Geospatial::is_geospatial(const TableRef table, ColKey link_col)`
+///
+/// # Safety
+/// The table ref must be null, or one whose accessor the group still holds.
+#[export_name = "_ZN5realm10Geospatial13is_geospatialENS_8TableRefENS_6ColKeyE"]
+pub unsafe extern "C-unwind" fn geospatial_is_geospatial(table: TableRef, col: i64) -> bool {
+    // SAFETY: same contract.
+    unsafe { is_geospatial(&table, col) } // Throws
+}
+/// `std::optional<GeoPoint> Geospatial::point_from_obj(const Obj&, ColKey type_col, ColKey coords_col)`
+///
+/// # Safety
+/// `ret` must be writable. The columns must be of the types for a point, or null to find them.
+#[export_name = "_ZN5realm10Geospatial14point_from_objERKNS_3ObjENS_6ColKeyES4_"]
+pub unsafe extern "C-unwind" fn geospatial_point_from_obj(
+    ret: *mut Optional<GeoPoint>,
+    obj: &Obj,
+    type_col: i64,
+    coords_col: i64,
+) -> *mut Optional<GeoPoint> {
+    let find = |col, name| if col == COLKEY_NULL { column_key(obj.table(), name) } else { col };
+    let (type_col, coords_col) = (find(type_col, TYPE_COL), find(coords_col, COORDS_COL)); // Throws
+    // SAFETY: same contract.
+    unsafe { Optional::write(ret, read_point(obj, type_col, coords_col)) } // Throws
+}
+/// `Geospatial Geospatial::from_link(const Obj& link)`
+///
+/// # Safety
+/// `ret` must be writable. If the object has the columns of a point, they must be of the types for one.
+#[export_name = "_ZN5realm10Geospatial9from_linkERKNS_3ObjE"]
+pub unsafe extern "C-unwind" fn geospatial_from_link(ret: *mut Geospatial, link: &Obj) -> *mut Geospatial {
+    let columns = link.truthy().then(|| point_columns(link)); // Throws
+    let columns = columns.filter(|&(r#type, coords)| r#type != COLKEY_NULL && coords != COLKEY_NULL);
+    // SAFETY: same contract.
+    unsafe {
+        let point = columns.and_then(|(r#type, coords)| read_point(link, r#type, coords)); // Throws
+        ret.write(Geospatial::from_point(point));
+    }
+    ret
+}
+/// `void Geospatial::assign_to(Obj& link) const`
+///
+/// # Safety
+/// If the object has the columns of a point, they must be of the types for one.
+#[export_name = "_ZNK5realm10Geospatial9assign_toERNS_3ObjE"]
+pub unsafe extern "C-unwind" fn geospatial_assign_to(this: &Geospatial, link: &mut Obj) {
+    // SAFETY: same contract.
+    unsafe { assign_to(this, link) } // Throws
 }

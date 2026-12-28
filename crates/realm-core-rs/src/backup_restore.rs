@@ -37,10 +37,8 @@ use crate::file::{
     file_try_remove, get_free_space as file_get_free_space,
     get_size_static_path as file_get_size_static, last_write_time as file_last_write_time,
 };
-use crate::logger::log_category_set_default_level_threshold_logger as log_category_set_default_level_threshold;
 use crate::time::util_gmtime;
 use crate::file::file_copy;
-use crate::logger::stream_logger_do_log;
 use crate::to_string::format as util_format;
 
 // --- layout ---------------------------------------------------------------------
@@ -397,7 +395,7 @@ pub unsafe extern "C-unwind" fn ensure_logger(this: *mut u8) {
     *fld::<*mut u8>(obj, AL_THRESHOLD_BASE) = thresholds;
     *fld::<*mut u8>(obj, AL_LEVEL_THRESHOLDS) = thresholds;
     *fld::<*const u8>(obj, AL_CATEGORY) = &raw const LOG_CATEGORY_REALM;
-    log_category_set_default_level_threshold(&raw const LOG_CATEGORY_REALM, obj);
+    crate::logger::CAT_REALM.get().reset_level_threshold(&*obj.cast());
     partial.stage = 1;
     // StreamLogger(m_out)
     *fld::<*mut u8>(obj, AL_STREAM_OUT) = obj.add(AL_OUT);
@@ -505,7 +503,7 @@ pub static APPEND_TO_FILE_LOGGER_VTABLE: [Slot; 5] = [
     Slot(APPEND_TO_FILE_LOGGER_TYPEINFO.as_ptr().cast()),
     Slot(append_to_file_logger_d1 as *const u8),
     Slot(append_to_file_logger_d0 as *const u8),
-    Slot(stream_logger_do_log as *const u8),
+    Slot(crate::logger::stream_logger::do_log as *const u8),
 ];
 
 // --- BackupHandler --------------------------------------------------------------

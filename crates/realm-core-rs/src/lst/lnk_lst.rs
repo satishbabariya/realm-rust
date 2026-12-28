@@ -9,6 +9,7 @@ use crate::abi::layout as L;
 use crate::bpt::{export, Tree};
 use crate::collection::base::{CollectionType, UpdateStatus};
 use crate::collection::unresolved::{is_unresolved, Unresolved};
+use crate::collection::base::CollectionBase;
 use crate::collection::{check_for_last_unresolved, out_of_bounds};
 use crate::collection_parent::elem::Elem;
 use crate::cxx::{with_object, PendingException};
@@ -20,7 +21,7 @@ use crate::table::objects::{batch_erase_rows, create_linked_object, create_objec
 use crate::table::Table;
 use crate::throw::{throw_format_in, Class};
 use crate::to_string::OStream;
-use crate::types::{FunctionRef, StringData};
+use crate::types::FunctionRef;
 
 const VPTR: usize = 0x10;
 const OBJ_LIST_VPTR: usize = 0x1d8;
@@ -206,7 +207,7 @@ impl LnkLst {
         let len = self.len(); // Throws
         if ndx >= len {
             // SAFETY: this is a collection.
-            unsafe { out_of_bounds(self.as_ptr(), c"get()".as_ptr().cast(), ndx, len) }
+            unsafe { out_of_bounds(CollectionBase::from_ptr(self.as_ptr()), c"get()".as_ptr(), ndx, len) }
         }
         self.list.tree().get(self.unresolved.to_real(ndx)) // Throws
     }
@@ -240,15 +241,11 @@ impl LnkLst {
         if key == NULL_KEY || !self.with_target_table(|table| table.table_type() == L::Table_Type_Embedded) {
             return;
         }
-        extern "C-unwind" {
-            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-            fn get_property_name(this: *const u8) -> StringData;
-        }
         let pending = PendingException::new(L::Exception_SIZE);
         // SAFETY: this is a collection. The names are those of a column and a table, which stay
         // there.
         let names = unsafe {
-            let property = string_printable(get_property_name(self.as_ptr())); // Throws
+            let property = string_printable(CollectionBase::from_ptr(self.as_ptr()).property_name()); // Throws
             [string_printable(get_class_name(self.list.base().checked_table())), property] // Throws
         };
         let message = c"Cannot insert an already managed object into list of embedded objects '%1.%2'";

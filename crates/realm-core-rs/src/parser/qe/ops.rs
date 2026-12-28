@@ -844,7 +844,7 @@ pub(crate) unsafe fn geo_within_compare_d1(this: *mut u8, vp: *const u8) {
     // declaration.
     unsafe {
         wr::<*const u8>(this, 0, vp);
-        crate::geospatial::geo_region_d1(this.add(GWC_REGION));
+        crate::geospatial::geo_region_d1(this.add(GWC_REGION).cast());
         crate::geospatial::geospatial_destroy(this.add(GWC_GEO));
         link_map_destroy(this.add(GWC_LM));
     }

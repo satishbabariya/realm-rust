@@ -122,6 +122,39 @@ impl PathElement {
         unsafe { self.value.index }
     }
 
+    /// The key, if this is one.
+    pub(crate) fn as_key(&self) -> Option<&[u8]> {
+        (self.element_type == L::PathElement_Type_key).then(|| self.get_key())
+    }
+
+    /// The index, if this is one.
+    pub(crate) fn as_index(&self) -> Option<usize> {
+        (self.element_type == L::PathElement_Type_index).then(|| self.get_index())
+    }
+
+    /// Whether this is for all elements.
+    pub(crate) fn is_all(&self) -> bool {
+        self.element_type == L::PathElement_Type_all
+    }
+
+    /// `operator=(const PathElement&)`
+    fn copy_assign(&mut self, other: &PathElement) {
+        let Some(key) = other.as_key() else {
+            // SAFETY: only a key has more than one word, and this has a word.
+            let index = unsafe { other.value.index };
+            *self = PathElement { value: Value { index }, element_type: other.element_type };
+            return;
+        };
+        // SAFETY: the type says whether there is a string. If not, there is nothing to destroy.
+        unsafe {
+            if self.element_type == L::PathElement_Type_key {
+                (*self.value.key).assign(key); // Throws
+            } else {
+                Self::construct_key(self, key); // Throws
+            }
+        }
+    }
+
     /// `out << *this`
     pub(crate) fn write_to(&self, out: &mut OStream) {
         // SAFETY: the type says which member of the union is constructed. An index and a column
@@ -221,6 +254,21 @@ impl Path {
         // SAFETY: a column has nothing to destroy. The element moves only by `relocate`.
         PathElement::with_key(key, |temporary| unsafe { PathElement::construct_key(first, temporary.get_key()) });
         // Throws
+    }
+
+    /// `erase(begin())`: C++ copies the other elements, because they have no move assignment.
+    pub(crate) fn erase_first(&mut self) {
+        let elements = self.0.as_mut_slice();
+        for ndx in 1..elements.len() {
+            let (before, after) = elements.split_at_mut(ndx);
+            before[ndx - 1].copy_assign(&after[0]); // Throws
+        }
+        let last = elements.last_mut().map(core::ptr::from_mut).expect("the path is not empty");
+        // SAFETY: the vector gets shorter, so the element is not used again.
+        unsafe {
+            last.drop_in_place();
+            self.0.end = last;
+        }
     }
 
     pub(crate) fn as_slice(&self) -> &[PathElement] {

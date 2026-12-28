@@ -580,6 +580,11 @@ impl<T: Copy> VecCell<T> {
     }
 
     /// Sets the element at `ndx` and returns the old one.
+    /// `push_back`
+    pub(crate) fn push(&self, value: T) {
+        self.change(|vec| vec.push(value)); // Throws
+    }
+
     pub(crate) fn replace(&self, ndx: usize, value: T) -> T {
         self.change(|vec| core::mem::replace(&mut vec.as_mut_slice()[ndx], value))
     }

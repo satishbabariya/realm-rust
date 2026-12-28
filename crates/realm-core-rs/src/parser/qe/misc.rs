@@ -755,7 +755,7 @@ pub(crate) unsafe fn cgv_new(geo: *const u8, vp: *const u8) -> *mut u8 {
         value_zeroed(p, vp);
         super::geo::geospatial_copy(p.add(CGV_GEO), geo);
         core::mem::forget(g);
-        if crate::geospatial::geospatial_get_type(p.add(CGV_GEO)) != 0 {
+        if crate::geospatial::geospatial_get_type(&*p.add(CGV_GEO).cast()) != 0 {
             set0(p, MT_GEOSPATIAL, p.add(CGV_GEO) as u64, 0);
         }
         p
@@ -772,7 +772,7 @@ pub(crate) unsafe fn cgv_clone(ret: *mut *mut u8, this: *const u8, vp: *const u8
         value_zeroed(p, vp);
         super::geo::geospatial_copy(p.add(CGV_GEO), this.add(CGV_GEO));
         core::mem::forget(g);
-        if crate::geospatial::geospatial_get_type(p.add(CGV_GEO)) != 0 {
+        if crate::geospatial::geospatial_get_type(&*p.add(CGV_GEO).cast()) != 0 {
             set0(p, MT_GEOSPATIAL, p.add(CGV_GEO) as u64, 0);
         }
         *ret = p;

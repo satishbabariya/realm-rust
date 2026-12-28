@@ -8,6 +8,7 @@ use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
 use crate::bpt::export;
 use crate::collection::base::{CollectionBaseImpl, CollectionType, UpdateStatus};
+use crate::collection::base::CollectionBase;
 use crate::collection::{collection_d2, out_of_bounds};
 use crate::cxx::operator_delete;
 use crate::libstdcxx::LocalVec;
@@ -79,7 +80,7 @@ impl DictionaryBase {
     pub(super) fn validate_index(&self, msg: &CStr, ndx: usize, size: usize) {
         if ndx >= size {
             // SAFETY: this is a collection.
-            unsafe { out_of_bounds(core::ptr::from_ref(self).cast(), msg.as_ptr().cast(), ndx, size) }
+            unsafe { out_of_bounds(CollectionBase::from_ptr(core::ptr::from_ref(self).cast()), msg.as_ptr(), ndx, size) }
         }
     }
 

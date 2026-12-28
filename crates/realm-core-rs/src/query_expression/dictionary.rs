@@ -561,13 +561,13 @@ pub unsafe extern "C-unwind" fn columns_dictionary_evaluate(this: *mut u8, index
                     let mut val = mixed_null();
                     obj_get_any(&mut val, obj.ptr().cast(), cc_col(this));
                     if val.m_type != MT_NULL {
-                        collection_get_any(ctrl, val, 0);
+                        collection_get_any(&mut *ctrl.cast(), val, 0);
                     }
                 }
             } else {
                 let r = ArrayPtr(this.add(CC_LEAF)).get(rd(index, IDX_ROW)) as u64;
                 if r != 0 {
-                    collection_get_any(ctrl, Mixed { m_type: MT_DICTIONARY, _pad: 0, w: [r, 0] }, 0);
+                    collection_get_any(&mut *ctrl.cast(), Mixed { m_type: MT_DICTIONARY, _pad: 0, w: [r, 0] }, 0);
                 }
             }
             if !idx_set_size(index, matches.len()) {

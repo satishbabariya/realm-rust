@@ -106,6 +106,16 @@ impl OStream {
         f(unsafe { Self::from_raw(&raw mut COUT) })
     }
 
+    /// Runs `f` with `std::cerr`.
+    pub(crate) fn with_cerr<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+        extern "C" {
+            #[link_name = "_ZSt4cerr"]
+            static mut CERR: Ostream;
+        }
+        // SAFETY: as for `with_cout`.
+        f(unsafe { Self::from_raw(&raw mut CERR) })
+    }
+
     pub(crate) fn as_mut_ptr(&mut self) -> *mut Ostream {
         (&raw mut *self).cast()
     }
@@ -557,4 +567,30 @@ pub unsafe extern "C-unwind" fn format(
         });
     }
     ret
+}
+
+/// `util::format(fmt, args...)`
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+pub(crate) unsafe fn format_into(ret: *mut StdString, fmt: &CStr, args: &[Printable]) {
+    // SAFETY: same contract. The arguments borrow what they print.
+    unsafe { format(ret.cast(), fmt.as_ptr().cast(), args.as_ptr(), args.len()) }; // Throws
+}
+
+/// Calls `f` with the string that `construct` makes.
+///
+/// # Safety
+/// `construct` must construct a `std::string` at its argument.
+pub(crate) unsafe fn with_built_string<R>(construct: impl FnOnce(*mut StdString), f: impl FnOnce(&[u8]) -> R) -> R {
+    let mut string = StdStringObj::new();
+    // SAFETY: same contract. The string stays in place.
+    unsafe { string.construct(|string| construct(string.cast())) }; // Throws
+    f(string.string().as_bytes()) // Throws
+}
+
+/// Calls `f` with `util::format(fmt, args...)`.
+pub(crate) fn with_format<R>(fmt: &CStr, args: &[Printable], f: impl FnOnce(&[u8]) -> R) -> R {
+    // SAFETY: this constructs the string.
+    unsafe { with_built_string(|string| format_into(string, fmt, args), f) } // Throws
 }

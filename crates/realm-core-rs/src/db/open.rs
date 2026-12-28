@@ -366,11 +366,11 @@ unsafe fn random_device_value() -> u32 {
 /// `throw IncompatibleLockFile(path, util::format(fmt, a, b))`
 unsafe fn throw_lockfile(path: *const u8, fmt: &core::ffi::CStr, a: Printable, b: Printable) -> ! {
     let mut m = LocalString::format(fmt, &[a, b]);
-    crate::exceptions::throw_incompatible_lock_file(path, m.ptr())
+    crate::exceptions::throw_incompatible_lock_file(&*path.cast(), &*m.ptr().cast())
 }
 unsafe fn throw_histories(path: *const u8, fmt: &core::ffi::CStr, values: &[Printable]) -> ! {
     let mut m = LocalString::format(fmt, values);
-    crate::exceptions::throw_incompatible_histories(m.ptr(), path)
+    crate::exceptions::throw_incompatible_histories(&*m.ptr().cast(), &*path.cast())
 }
 
 /// `set_shared_part(info->X, lockfile_prefix, "name", options.temp_dir)` for
@@ -557,7 +557,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 let mut m = LocalString::from_bytes(
                     b"Control mutex is invalid. This suggests that incompatible pthread libraries are in use.",
                 );
-                crate::exceptions::throw_incompatible_lock_file(path, m.ptr());
+                crate::exceptions::throw_incompatible_lock_file(&*path.cast(), &*m.ptr().cast());
             }
 
             {
@@ -707,7 +707,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     if !*fld::<bool>(options, L::DBOptions_allow_file_format_upgrade)
                         && (need_hist_schema_upgrade || need_file_format_upgrade)
                     {
-                        crate::exceptions::throw_file_format_upgrade_required(this.add(L::DB_m_db_path));
+                        crate::exceptions::throw_file_format_upgrade_required(&*this.add(L::DB_m_db_path).cast());
                     }
 
                     slab_convert_from_streaming_form(alloc, top_ref);
@@ -862,7 +862,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
 unsafe fn rethrow_invalid_database_with_path(what: &core::ffi::CStr, path: *const u8) -> ! {
     let pe = PendingException::new(L::InvalidDatabase_SIZE);
     let mut msg = LocalString::from_bytes(what.to_bytes());
-    crate::exceptions::invalid_database_construct(pe.ptr(), msg.bytes(), path);
+    crate::exceptions::invalid_database_construct(pe.ptr(), msg.bytes(), &*path.cast());
     msg.destroy();
     unsafe extern "C" fn d1(p: *mut u8) {
         crate::exceptions::InvalidDatabase::d1(p)
@@ -1482,7 +1482,7 @@ pub unsafe extern "C-unwind" fn db_upgrade_file_format(
     let current_hist_schema_version_2 = group_get_history_schema_version(wt.get());
     if current_hist_schema_version_2 < target_hist_schema_version {
         if !allow_file_format_upgrade {
-            crate::exceptions::throw_file_format_upgrade_required(this.add(L::DB_m_db_path));
+            crate::exceptions::throw_file_format_upgrade_required(&*this.add(L::DB_m_db_path).cast());
         }
         repl_upgrade_history_schema(db_replication(this), current_hist_schema_version_2);
         group_set_history_schema_version(wt.get(), target_hist_schema_version);
@@ -1491,7 +1491,7 @@ pub unsafe extern "C-unwind" fn db_upgrade_file_format(
     let current_file_format_version_2 = slab_get_committed_file_format_version(db_alloc(this));
     if current_file_format_version_2 < target_file_format_version {
         if !allow_file_format_upgrade {
-            crate::exceptions::throw_file_format_upgrade_required(this.add(L::DB_m_db_path));
+            crate::exceptions::throw_file_format_upgrade_required(&*this.add(L::DB_m_db_path).cast());
         }
         transaction_upgrade_file_format(wt.get(), target_file_format_version);
         let cb = this.add(L::DB_m_upgrade_callback);
@@ -1557,7 +1557,7 @@ pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: *const u8, ke
             }
         },
         |e| {
-            if crate::exceptions::exception_code(e.as_ptr()) != crate::error_codes::code::FileNotFound {
+            if crate::exceptions::exception_code(&*e.as_ptr().cast()) != crate::error_codes::code::FileNotFound {
                 e.rethrow();
             }
         },

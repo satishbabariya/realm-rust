@@ -3,271 +3,40 @@
 //! nested Mixed collections), `CollectionBase::do_init_from_parent`,
 //! `CollectionBase::out_of_bounds`, and `Collection`'s destructor, vtable and
 //! RTTI.
-//!
-//! collection.cpp.o is the first archive member defining the vtables, RTTI and
-//! several weak members of `BPlusTree<StringData>` / `BPlusTree<Mixed>`. Other
-//! linked members define identical copies, but a plain reference from Rust
-//! would still extract collection.cpp.o. So those symbols are reached through
-//! weak-reference thunks (`global_asm!` below): a weak undefined symbol never
-//! extracts an archive member, and resolves to the copy that is linked anyway.
 
-#![allow(clashing_extern_declarations)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 pub(crate) mod base;
 pub(crate) mod unresolved;
 
-use base::UpdateStatus;
-pub use crate::types::Mixed;
-pub use crate::types::Mixed as MixedV;
-use crate::bplustree::TreeRef;
-use crate::bpt::Tree;
-use crate::lst::key::KeyE;
-use crate::table::Table;
-use crate::types::ObjLink;
-use crate::abi::array::{stack_array, ArrayPtr};
+use core::ffi::{c_char, CStr};
+use core::mem::offset_of;
+
+use crate::abi::array::LocalArray;
 use crate::abi::layout as L;
-use crate::cxx::{operator_new, PendingException};
-use crate::table_view::throw_length_error;
-use crate::unicode::{std_string_dispose, std_string_from_bytes};
-use crate::bplustree::{
-    base_create as bptree_base_create, base_init_from_ref as bptree_base_init_from_ref,
-};
-use crate::collection_parent::ostream_path as ostream_insert_path;
-use crate::exceptions::out_of_bounds_c1 as out_of_bounds_ctor;
-use crate::group::get_object as group_get_object;
-use crate::table_ref::{const_table_ref_arrow, table_ref_arrow};
-use crate::terminate::terminate as util_terminate;
-use crate::to_string::format as util_format;
-use crate::types::StringData;
-pub use crate::types::TableRef;
-use crate::array_string::{find_first as array_string_find_first, get as array_string_get};
-use crate::geospatial::table_get_column_key;
-use crate::obj::get_target_table as obj_get_target_table;
-use crate::table::objects::get_class_name as table_get_class_name;
-use crate::obj::get_any as obj_get_any;
-use crate::parser::driver::linkage::string_m_assign as std_string_assign;
-
-const NPOS: usize = usize::MAX;
-const MIXED: usize = L::Mixed_SIZE;
-const VEC: usize = L::StdVector_SIZE;
-const PE: usize = L::PathElement_SIZE;
-
-const _: () = assert!(
-    L::Mixed_SIZE == 24
-        && L::Mixed_m_type == 0
-        && L::PathElement_SIZE == 40
-        && L::PathElement_int_val == 0
-        && L::PathElement_m_type == 32
-        && L::StdVector_SIZE == 24
-        && L::Collection_SIZE == 8
-        && L::QueryCtrlBlock_path == 0
-        && L::BPlusTreeObjKey_LeafNode_NODE_BASE == 0
-        && L::BPlusTreeString_LeafNode_NODE_BASE == 0
-        && L::Obj_m_table == 0
-        && L::TableRef_SIZE == 16
-);
-
-// Virtual slots (byte offsets from the address point), checked against the
-// oracle's object code: `get_collection_type` is the `call *0x28(%rax)` and
-// `get_short_path` the `call *0x48(%rax)` in `out_of_bounds`.
-const VS_GET_COLLECTION_TYPE: usize = 40;
-const VS_GET_SHORT_PATH: usize = 72;
-const _: () = assert!(L::CollectionBase_get_short_path_VSLOT == VS_GET_SHORT_PATH);
+use crate::abi::vtable::{class_type_info, Slot};
+use crate::bplustree::{base_create, base_init_from_ref, TreeRef};
+use crate::bpt::{with_tree, Tree};
+use crate::collection_parent::elem::{MixE, StrE};
+use crate::collection_parent::ostream_path;
+use crate::cxx::{operator_delete, PendingException};
+use crate::exceptions::{out_of_bounds_c1, OutOfBounds};
+use crate::group::handle::Group;
+use crate::libstdcxx::{LocalVec, StdVec};
+use crate::lst::key::KeyE;
+use crate::obj::mixed_string;
+use crate::path_element::{Path, PathElement};
+use crate::table::objects::get_class_name;
+use crate::table::Table;
+use crate::terminate::terminate;
+use crate::to_string::{string_printable, with_format};
+pub use crate::types::{Mixed, TableRef};
+use crate::types::{ObjLink, Printable, StringData};
+use base::{CollectionBase, UpdateStatus};
+use unresolved::{is_unresolved, Unresolved};
 
 const COLLECTION_CPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/collection.cpp\0");
-
-#[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    (p as *mut u8).add(off) as *mut T
-}
-
-#[inline]
-unsafe fn vfn(obj: *const u8, slot: usize) -> *const u8 {
-    let vt = *(obj as *const *const u8);
-    *(vt.add(slot) as *const *const u8)
-}
-
-
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    #[link_name = "__cxa_pure_virtual"]
-    fn cxa_pure_virtual();
-    #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-    static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTIN5realm11OutOfBoundsE"]
-    static TI_OUT_OF_BOUNDS: u8;
-    #[link_name = "_ZN5realm11OutOfBoundsD1Ev"]
-    fn out_of_bounds_d1(p: *mut u8);
-}
-
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
-    fn collection_get_property_name(this: *const u8) -> StringData;
-    #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
-    fn collection_to_json();
-    #[link_name = "_ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn collection_insert_collection();
-    #[link_name = "_ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE"]
-    fn collection_set_collection();
-}
-
-// ---------------------------------------------------------------------------
-// Weak-reference thunks for symbols whose first archive definer is
-// collection.cpp.o (see the module comment).
-// ---------------------------------------------------------------------------
-
-core::arch::global_asm!(
-    ".pushsection .text.realm_rs_collection_thunks,\"ax\",@progbits",
-    ".hidden realm_rs_bpt_string_c1",
-    ".globl realm_rs_bpt_string_c1",
-    "realm_rs_bpt_string_c1:",
-    "    movq _ZN5realm9BPlusTreeINS_10StringDataEEC1ERNS_9AllocatorE@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_bpt_string_d1",
-    ".globl realm_rs_bpt_string_d1",
-    "realm_rs_bpt_string_d1:",
-    "    movq _ZN5realm9BPlusTreeINS_10StringDataEED1Ev@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_bpt_mixed_c1",
-    ".globl realm_rs_bpt_mixed_c1",
-    "realm_rs_bpt_mixed_c1:",
-    "    movq _ZN5realm9BPlusTreeINS_5MixedEEC1ERNS_9AllocatorE@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_bpt_mixed_d1",
-    ".globl realm_rs_bpt_mixed_d1",
-    "realm_rs_bpt_mixed_d1:",
-    "    movq _ZN5realm9BPlusTreeINS_5MixedEED1Ev@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".hidden realm_rs_bpt_mixed_get",
-    ".globl realm_rs_bpt_mixed_get",
-    "realm_rs_bpt_mixed_get:",
-    "    movq _ZNK5realm9BPlusTreeINS_5MixedEE3getEm@GOTPCREL(%rip), %rax",
-    "    testq %rax, %rax",
-    "    jz realm_rs_collection_weak_missing",
-    "    jmp *%rax",
-    ".popsection",
-    options(att_syntax)
-);
-
-/// Reached from a thunk whose weak target was not linked. The C++ would have
-/// had the definition in collection.cpp.o; fail loudly instead of jumping to 0.
-#[no_mangle]
-pub extern "C" fn realm_rs_collection_weak_missing() -> ! {
-    let msg = b"realm-core-rs: collection.rs weak thunk target is not linked\n";
-    unsafe {
-        write(2, msg.as_ptr(), msg.len());
-        abort()
-    }
-}
-
-extern "C" {
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-    fn abort() -> !;
-}
-
-extern "C-unwind" {
-    fn realm_rs_bpt_string_c1(this: *mut u8, alloc: *const u8);
-    fn realm_rs_bpt_string_d1(this: *mut u8);
-    fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
-    fn realm_rs_bpt_mixed_d1(this: *mut u8);
-    fn realm_rs_bpt_mixed_get(ret: *mut Mixed, this: *const u8, n: usize) -> *mut Mixed;
-}
-
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
-#[cold]
-unsafe fn assert_failed(line: i64, msg: &'static [u8]) -> ! {
-    let mut empty: [usize; 2] = [0, 0];
-    util_terminate(msg.as_ptr(), COLLECTION_CPP.as_ptr(), line, &mut empty)
-}
-
-#[inline]
-unsafe fn vbegin(v: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(v, L::StdVector_start)
-}
-#[inline]
-unsafe fn vend(v: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(v, L::StdVector_finish)
-}
-#[inline]
-unsafe fn vcap(v: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(v, L::StdVector_end_of_storage)
-}
-
-/// `std::vector<T>::emplace_back` / `push_back` of a trivially relocatable
-/// `es`-byte element (`_M_realloc_append` when full): the new buffer is
-/// `size + max(size, 1)` elements, the new element is written first, the old
-/// ones relocated, then the old buffer freed. Returns the new element.
-pub(crate) unsafe fn vec_append(v: *mut u8, es: usize, elem: *const u8) -> *mut u8 {
-    let end = vend(v);
-    if end != vcap(v) {
-        core::ptr::copy_nonoverlapping(elem, end, es);
-        *fld::<*mut u8>(v, L::StdVector_finish) = end.add(es);
-        return end;
-    }
-    let begin = vbegin(v);
-    let size = (end as usize - begin as usize) / es;
-    let max = (isize::MAX as usize) / es;
-    if size == max {
-        throw_length_error(b"vector::_M_realloc_append\0");
-    }
-    let mut len = size + size.max(1);
-    if len < size || len > max {
-        len = max;
-    }
-    let nb = operator_new(len * es);
-    let slot = nb.add(size * es);
-    core::ptr::copy_nonoverlapping(elem, slot, es);
-    if size != 0 {
-        core::ptr::copy_nonoverlapping(begin, nb, size * es);
-    }
-    if !begin.is_null() {
-        operator_delete(begin, vcap(v) as usize - begin as usize);
-    }
-    *fld::<*mut u8>(v, L::StdVector_start) = nb;
-    *fld::<*mut u8>(v, L::StdVector_finish) = slot.add(es);
-    *fld::<*mut u8>(v, L::StdVector_end_of_storage) = nb.add(len * es);
-    slot
-}
-
-/// `ctrl.matches.back().push_back(val)`
-unsafe fn push_match(ctrl: *mut u8, val: &Mixed) {
-    let matches = ctrl.add(L::QueryCtrlBlock_matches);
-    let back = vend(matches).sub(VEC);
-    vec_append(back, MIXED, (val as *const Mixed).cast());
-}
-
-/// `Mixed(StringData)`: null data gives a null Mixed.
-#[inline]
-fn mixed_from_string(s: StringData) -> Mixed {
-    if s.data.is_null() {
-        Mixed::NULL
-    } else {
-        Mixed::from_words([(L::DataType_String + 1) as u64, s.data as u64, s.size as u64])
-    }
-}
-
-/// `Mixed(ObjLink(table_key, obj_key))`: an ObjLink is falsy (null Mixed)
-/// unless both keys are set.
-#[inline]
-fn mixed_from_link(table: u32, key: i64) -> Mixed {
-    if table != L::TableKey_null_value && key != -1 {
-        Mixed::from_words([(L::DataType_TypedLink + 1) as u64, key as u64, table as u64])
-    } else {
-        Mixed::NULL
-    }
-}
 
 // ---------------------------------------------------------------------------
 // _impl helpers
@@ -275,159 +44,89 @@ fn mixed_from_link(table: u32, key: i64) -> Mixed {
 
 /// `size_t _impl::virtual2real(const std::vector<size_t>&, size_t) noexcept`
 #[export_name = "_ZN5realm5_impl12virtual2realERKSt6vectorImSaImEEm"]
-pub unsafe extern "C" fn virtual2real_vec(vec: *const u8, mut ndx: usize) -> usize {
-    let mut p = vbegin(vec) as *const usize;
-    let e = vend(vec) as *const usize;
-    while p != e {
-        if *p > ndx {
-            break;
-        }
-        ndx = ndx.wrapping_add(1);
-        p = p.add(1);
-    }
-    ndx
-}
-
-/// `BPlusTree<ObjKey>::LeafNode` as its `Array` base, given the node pointer.
-#[inline]
-unsafe fn objkey_leaf(node: *mut u8) -> ArrayPtr {
-    ArrayPtr(node.add(L::BPlusTreeObjKey_LeafNode_ARRAY_BASE))
-}
-
-/// `ArrayKey::get(i)`: keys are stored plus one.
-#[inline]
-unsafe fn objkey_leaf_get(leaf: ArrayPtr, i: usize) -> i64 {
-    leaf.get(i).wrapping_sub(1)
-}
-
-#[inline]
-fn is_unresolved(key: i64) -> bool {
-    key <= -2
-}
-
-/// `m_root->bptree_traverse(func)` with a Rust callback for the lambda.
-unsafe fn traverse(tree: *const u8, obj: *mut u8, cb: unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32) {
-    let root = *fld::<*mut u8>(tree, L::BPlusTreeBase_m_root);
-    let f: unsafe extern "C-unwind" fn(
-        *mut u8,
-        *mut u8,
-        unsafe extern "C-unwind" fn(*mut u8, *mut u8, usize) -> u32,
-    ) -> bool = core::mem::transmute(vfn(root, L::BPlusTreeNode_bptree_traverse_VSLOT));
-    f(root, obj, cb);
-}
-
-#[repr(C)]
-struct V2R {
-    adjust: usize,
-    ndx: usize,
-}
-
-/// The lambda in `virtual2real(const BPlusTree<ObjKey>*, size_t)`.
-unsafe extern "C-unwind" fn virtual2real_cb(obj: *mut u8, node: *mut u8, offset: usize) -> u32 {
-    let cap = &mut *(obj as *mut V2R);
-    let leaf = objkey_leaf(node);
-    let sz = leaf.size();
-    for i in 0..sz {
-        if i.wrapping_add(offset) == cap.ndx {
-            return 1; // IteratorControl::Stop
-        }
-        if is_unresolved(objkey_leaf_get(leaf, i)) {
-            cap.adjust += 1;
-        }
-    }
-    0 // IteratorControl::AdvanceToNext
+pub extern "C" fn virtual2real_vec(unresolved: &Unresolved, ndx: usize) -> usize {
+    unresolved.to_real(ndx)
 }
 
 /// `size_t _impl::virtual2real(const BPlusTree<ObjKey>*, size_t) noexcept`
+///
+/// # Safety
+/// `tree` must be an attached `BPlusTree<ObjKey>`.
 #[export_name = "_ZN5realm5_impl12virtual2realEPKNS_9BPlusTreeINS_6ObjKeyEEEm"]
 pub unsafe extern "C-unwind" fn virtual2real_tree(tree: *const u8, ndx: usize) -> usize {
-    if TreeRef::from_ptr(tree.cast_mut()).context_flag() {
-        let mut cap = V2R { adjust: 0, ndx };
-        traverse(tree, (&mut cap as *mut V2R).cast(), virtual2real_cb);
-        return ndx.wrapping_sub(cap.adjust);
+    // SAFETY: same contract. The function only uses its argument.
+    unsafe {
+        if !TreeRef::from_ptr(tree.cast_mut()).context_flag() {
+            return ndx;
+        }
+        let (mut visited, mut unresolved) = (0, 0);
+        Tree::<KeyE>::from_ptr(tree).for_all(|key| {
+            if visited == ndx {
+                return false;
+            }
+            visited += 1;
+            unresolved += usize::from(is_unresolved(key));
+            true
+        });
+        ndx.wrapping_sub(unresolved)
     }
-    ndx
 }
 
 /// `size_t _impl::real2virtual(const std::vector<size_t>&, size_t) noexcept`
 #[export_name = "_ZN5realm5_impl12real2virtualERKSt6vectorImSaImEEm"]
-pub unsafe extern "C" fn real2virtual(vec: *const u8, ndx: usize) -> usize {
-    // std::lower_bound
-    let first = vbegin(vec) as *const usize;
-    let mut lo = first;
-    let mut len = (vend(vec) as usize - first as usize) / 8;
-    while len > 0 {
-        let half = len >> 1;
-        let mid = lo.add(half);
-        if *mid < ndx {
-            lo = mid.add(1);
-            len = len - half - 1;
-        } else {
-            len = half;
-        }
-    }
-    let n = (lo as usize - first as usize) / 8;
-    ndx.wrapping_sub(n)
-}
-
-/// The lambda in `update_unresolved`: `vec.push_back(i + offset)`.
-unsafe extern "C-unwind" fn update_unresolved_cb(vec: *mut u8, node: *mut u8, offset: usize) -> u32 {
-    let leaf = objkey_leaf(node);
-    let sz = leaf.size();
-    for i in 0..sz {
-        if is_unresolved(objkey_leaf_get(leaf, i)) {
-            let v = i.wrapping_add(offset);
-            vec_append(vec, 8, (&v as *const usize).cast());
-        }
-    }
-    0
+pub extern "C" fn real2virtual(unresolved: &Unresolved, ndx: usize) -> usize {
+    unresolved.to_virtual(ndx)
 }
 
 /// `void _impl::update_unresolved(std::vector<size_t>&, const BPlusTree<ObjKey>*)`
+///
+/// # Safety
+/// `tree` must be null or a `BPlusTree<ObjKey>`.
 #[export_name = "_ZN5realm5_impl17update_unresolvedERSt6vectorImSaImEEPKNS_9BPlusTreeINS_6ObjKeyEEE"]
-pub unsafe extern "C-unwind" fn update_unresolved(vec: *mut u8, tree: *const u8) {
-    *fld::<*mut u8>(vec, L::StdVector_finish) = vbegin(vec);
-    if !tree.is_null() {
-        let attached_tree = TreeRef::from_ptr(tree.cast_mut());
-        if attached_tree.is_attached() && attached_tree.context_flag() {
-            traverse(tree, vec, update_unresolved_cb);
-        }
-    }
+pub unsafe extern "C-unwind" fn update_unresolved(unresolved: &Unresolved, tree: *const u8) {
+    // SAFETY: same contract.
+    unsafe { unresolved.update(tree) } // Throws
 }
 
 /// `void _impl::check_for_last_unresolved(BPlusTree<ObjKey>*)`
+///
+/// # Safety
+/// `tree` must be null or an attached `BPlusTree<ObjKey>`.
 #[export_name = "_ZN5realm5_impl25check_for_last_unresolvedEPNS_9BPlusTreeINS_6ObjKeyEEE"]
 pub unsafe extern "C-unwind" fn check_for_last_unresolved(tree: *mut u8) {
     if tree.is_null() {
         return;
     }
-    let sz = *fld::<usize>(tree, L::BPlusTreeBase_m_size);
-    for n in 0..sz {
-        if is_unresolved(Tree::<KeyE>::from_ptr(tree).get(n)) {
-            return;
-        }
+    // SAFETY: same contract.
+    let (keys, tree) = unsafe { (Tree::<KeyE>::from_ptr(tree), TreeRef::from_ptr(tree)) };
+    // Throws
+    if !(0..keys.len()).any(|ndx| is_unresolved(keys.get(ndx))) {
+        tree.set_context_flag(false);
     }
-    TreeRef::from_ptr(tree).set_context_flag(false);
 }
 
 /// `size_t _impl::get_collection_size_from_ref(ref_type, Allocator&)`
+///
+/// # Safety
+/// `alloc` must be a valid allocator, and the ref 0 or that of a collection in it.
 #[export_name = "_ZN5realm5_impl28get_collection_size_from_refEmRNS_9AllocatorE"]
-pub unsafe extern "C-unwind" fn get_collection_size_from_ref(r: usize, alloc: *const u8) -> usize {
-    if r == 0 {
+pub unsafe extern "C-unwind" fn get_collection_size_from_ref(r#ref: usize, alloc: *const u8) -> usize {
+    if r#ref == 0 {
         return 0;
     }
-    let mut arr = stack_array(alloc);
-    let a = arr.ptr();
-    a.init_from_ref(r);
-    if *fld::<bool>(a.0, L::Array_m_is_inner_bptree_node) {
-        // This is a BPlusTree: arr.back() >> 1
-        (a.get(a.size() - 1) as usize) >> 1
-    } else if a.has_refs() {
-        // This is a dictionary
-        let key_ref = a.get_as_ref(0);
-        get_collection_size_from_ref(key_ref, alloc)
-    } else {
-        a.size()
+    // SAFETY: same contract. The first ref of a dictionary is that of the tree with the keys.
+    unsafe {
+        let array = LocalArray::new(alloc);
+        let node = array.as_ptr();
+        node.init_from_ref(r#ref);
+        if node.is_inner_bptree_node() {
+            // The last element of an inner node is the size of the tree, with a tag.
+            array.get(array.len() - 1) as usize >> 1
+        } else if node.has_refs() {
+            get_collection_size_from_ref(array.get_ref(0), alloc)
+        } else {
+            array.len()
+        }
     }
 }
 
@@ -435,227 +134,224 @@ pub unsafe extern "C-unwind" fn get_collection_size_from_ref(r: usize, alloc: *c
 // Collection
 // ---------------------------------------------------------------------------
 
-/// `Collection::~Collection()` (D2 / D1: nothing to do)
+/// `Collection::~Collection()`, which does nothing.
 #[export_name = "_ZN5realm10CollectionD2Ev"]
 pub extern "C" fn collection_d2(_this: *mut u8) {}
-/// `Collection::~Collection()` (D1)
+/// As [`collection_d2`].
 #[export_name = "_ZN5realm10CollectionD1Ev"]
 pub extern "C" fn collection_d1(_this: *mut u8) {}
-/// `Collection::~Collection()` (D0, deleting)
+/// `delete this`
+///
+/// # Safety
+/// `this` must be from `new`, and is not used again.
 #[export_name = "_ZN5realm10CollectionD0Ev"]
 pub unsafe extern "C" fn collection_d0(this: *mut u8) {
-    operator_delete(this, L::Collection_SIZE);
+    // SAFETY: same contract.
+    unsafe { operator_delete(this, L::Collection_SIZE) }
 }
 
-/// A `BPlusTree<StringData>` / `BPlusTree<Mixed>` local, destroyed on scope
-/// exit and on unwind.
-struct LocalTree<const N: usize> {
-    buf: [u64; N],
-    d1: unsafe extern "C-unwind" fn(*mut u8),
+/// `Collection::QueryCtrlBlock`: a path into nested collections, and what is found for it.
+#[repr(C)]
+pub struct QueryCtrlBlock {
+    path: Path,
+    /// The values for each time that the end of the path is reached.
+    matches: StdVec<LocalVec<Mixed>>,
+    path_only_unary_keys: bool,
+    alloc: *const u8,
+    group: *const Group,
 }
-impl<const N: usize> LocalTree<N> {
-    #[inline]
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
+const _: () = {
+    assert!(size_of::<QueryCtrlBlock>() == L::QueryCtrlBlock_SIZE);
+    assert!(offset_of!(QueryCtrlBlock, path) == L::QueryCtrlBlock_path);
+    assert!(offset_of!(QueryCtrlBlock, matches) == L::QueryCtrlBlock_matches);
+    assert!(offset_of!(QueryCtrlBlock, path_only_unary_keys) == L::QueryCtrlBlock_path_only_unary_keys);
+    assert!(offset_of!(QueryCtrlBlock, alloc) == L::QueryCtrlBlock_alloc);
+    assert!(offset_of!(QueryCtrlBlock, group) == L::QueryCtrlBlock_group);
+};
+
+/// The parts of a [`QueryCtrlBlock`] that a search uses.
+struct Search<'a> {
+    path: &'a [PathElement],
+    matches: &'a mut StdVec<LocalVec<Mixed>>,
+    path_only_unary_keys: &'a mut bool,
+    alloc: *const u8,
+    group: *const Group,
+}
+
+impl Search<'_> {
+    /// Adds a value for the end of the path.
+    fn push(&mut self, value: Mixed) {
+        let matches = self.matches.as_mut_slice().last_mut().expect("the end of the path adds a vector");
+        matches.push(value); // Throws
     }
-    /// Inline `BPlusTreeBase::set_parent(parent, ndx)` on a detached tree,
-    /// then `init_from_parent()`.
-    unsafe fn attach_to(&mut self, parent: ArrayPtr, ndx: usize) {
-        let t = self.ptr();
-        *fld::<*mut u8>(t, L::BPlusTreeBase_m_parent) = parent.as_array_parent();
-        *fld::<usize>(t, L::BPlusTreeBase_m_ndx_in_parent) = ndx;
-        let r = parent.get_as_ref(ndx);
-        if r != 0 {
-            bptree_base_init_from_ref(TreeRef::from_ptr(t), r);
+
+    /// Goes on with `value` for the path after `index`.
+    ///
+    /// # Safety
+    /// As for [`visit`](Self::visit).
+    unsafe fn found(&mut self, value: Mixed, index: usize) {
+        if index + 1 == self.path.len() {
+            self.push(value); // Throws
+        } else {
+            // SAFETY: same contract.
+            unsafe { self.visit(value, index + 1) } // Throws
         }
     }
-    unsafe fn size(&mut self) -> usize {
-        *fld::<usize>(self.ptr(), L::BPlusTreeBase_m_size)
-    }
-}
-impl<const N: usize> Drop for LocalTree<N> {
-    fn drop(&mut self) {
-        unsafe { (self.d1)(self.buf.as_mut_ptr().cast()) }
-    }
-}
 
-const BTS_WORDS: usize = L::BPlusTreeString_SIZE / 8;
-const BTM_WORDS: usize = L::BPlusTreeMixed_SIZE / 8;
-
-/// The `BPlusTree<StringData>` local itself must not move after
-/// construction (its leaf cache points into it), so it is built in place.
-macro_rules! local_tree {
-    ($name:ident, $words:expr, $c1:ident, $d1:ident, $alloc:expr) => {
-        let mut $name = LocalTree::<$words> { buf: [0; $words], d1: $d1 };
-        $c1($name.ptr(), $alloc);
-    };
-}
-
-#[repr(C)]
-struct FindFirstStr {
-    result: usize,
-    value: StringData,
-}
-
-/// The lambda in `BPlusTree<StringData>::find_first(value)`.
-unsafe extern "C-unwind" fn find_first_str_cb(obj: *mut u8, node: *mut u8, offset: usize) -> u32 {
-    let cap = &mut *(obj as *mut FindFirstStr);
-    let leaf = node.add(L::BPlusTreeString_LeafNode_ARRAY_BASE);
-    let sz = crate::array_string::size(leaf);
-    let i = array_string_find_first(leaf, cap.value, 0, sz);
-    if i < sz {
-        cap.result = i + offset;
-        return 1;
-    }
-    0
-}
-
-/// The lambda in `BPlusTree<StringData>::for_all(callback)` with the
-/// `ctrl.matches.back().push_back(k)` callback of `get_any`.
-unsafe extern "C-unwind" fn for_all_keys_cb(ctrl: *mut u8, node: *mut u8, _offset: usize) -> u32 {
-    let leaf = node.add(L::BPlusTreeString_LeafNode_ARRAY_BASE);
-    let sz = crate::array_string::size(leaf);
-    for i in 0..sz {
-        let k = array_string_get(leaf, i);
-        push_match(ctrl, &mixed_from_string(k));
-    }
-    0
-}
-
-/// `pe.get_key() == "@keys"`
-unsafe fn key_is_at_keys(pe: *const u8) -> bool {
-    let len = *fld::<usize>(pe, L::StdString_len);
-    let data = *fld::<*const u8>(pe, L::StdString_ptr);
-    len == 5 && core::slice::from_raw_parts(data, 5) == b"@keys"
-}
-
-#[inline]
-unsafe fn pe_type(pe: *const u8) -> i32 {
-    *fld::<i32>(pe, L::PathElement_m_type)
-}
-
-#[inline]
-unsafe fn pe_key(pe: *const u8) -> StringData {
-    StringData { data: *fld::<*const u8>(pe, L::StdString_ptr), size: *fld::<usize>(pe, L::StdString_len) }
-}
-
-/// `static void Collection::get_any(QueryCtrlBlock&, Mixed, size_t)`
-#[export_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
-pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usize) {
-    // Mixed is trivially copyable: passed by value, in memory.
-    let mut val = val_in;
-    let path = ctrl.add(L::QueryCtrlBlock_path);
-    let path_size = ((vend(path) as usize - vbegin(path) as usize) / PE).wrapping_sub(index);
-    let pe = vbegin(path).add(index * PE);
-    let end_of_path = path_size == 1;
-    let alloc = *fld::<*const u8>(ctrl, L::QueryCtrlBlock_alloc);
-
-    if end_of_path {
-        let empty = [0u64; 3];
-        vec_append(ctrl.add(L::QueryCtrlBlock_matches), VEC, empty.as_ptr().cast());
+    /// Adds the values in `value` for the path from `index`.
+    ///
+    /// # Safety
+    /// The allocator and the group must be valid, and `value` must be from the group.
+    unsafe fn visit(&mut self, value: Mixed, index: usize) {
+        let end_of_path = index + 1 == self.path.len();
+        if end_of_path {
+            self.matches.push(LocalVec::new()); // Throws
+        }
+        let path = self.path;
+        let element = &path[index];
+        // SAFETY: same contract. The type says what the value has.
+        unsafe {
+            match (value.data_type(), element.as_key()) {
+                (L::DataType_Dictionary, Some(_)) => self.visit_dictionary(value.int_val() as usize, index),
+                (L::DataType_Dictionary, None) if element.is_all() => {
+                    self.visit_dictionary(value.int_val() as usize, index)
+                }
+                (L::DataType_List, None) if element.is_all() || element.as_index().is_some() => {
+                    self.visit_list(value.int_val() as usize, index)
+                }
+                (L::DataType_TypedLink, Some(name)) => self.visit_object(value.link(), name, index),
+                _ => {}
+            }
+        } // Throws
     }
 
-    let t = pe_type(pe);
-    let is_key = t == L::PathElement_Type_key;
-    let is_all = t == L::PathElement_Type_all;
-    let is_ndx = t == L::PathElement_Type_index;
-
-    if val.is_type(L::DataType_Dictionary) && (is_key || is_all) {
-        let r = val.int_val() as usize;
-        if r == 0 {
+    /// # Safety
+    /// As for [`visit`](Self::visit), and the ref must be 0 or that of a dictionary.
+    unsafe fn visit_dictionary(&mut self, r#ref: usize, index: usize) {
+        if r#ref == 0 {
             return;
         }
-        let mut top = stack_array(alloc);
-        let top = top.ptr();
-        top.init_from_ref(r);
-
-        local_tree!(keys, BTS_WORDS, realm_rs_bpt_string_c1, realm_rs_bpt_string_d1, alloc);
-        keys.attach_to(top, 0);
-        let mut start = 0usize;
-        let mut finish = keys.size();
-        if finish != 0 {
-            if is_key {
-                let mut cap = FindFirstStr { result: NPOS, value: pe_key(pe) };
-                traverse(keys.ptr(), (&mut cap as *mut FindFirstStr).cast(), find_first_str_cb);
-                start = cap.result;
-                if start == NPOS {
-                    if key_is_at_keys(pe) {
-                        *fld::<bool>(ctrl, L::QueryCtrlBlock_path_only_unary_keys) = false;
-                        if !end_of_path {
-                            assert_failed(166, b"Assertion failed: end_of_path\0");
-                        }
-                        traverse(keys.ptr(), ctrl, for_all_keys_cb);
-                    } else if end_of_path {
-                        push_match(ctrl, &Mixed::NULL);
-                    }
+        let (alloc, path) = (self.alloc, self.path);
+        // SAFETY: same contract. The dictionary has a tree with the keys and one with the values. The
+        // functions for the keys use only their arguments.
+        unsafe {
+            let top = LocalArray::new(alloc);
+            top.as_ptr().init_from_ref(r#ref);
+            let attach = |tree: TreeRef<'_>, ndx| {
+                tree.set_parent(top.as_array_parent(), ndx);
+                tree.init_from_parent(); // Throws
+            };
+            let search = |keys: Tree<'_, StrE>| {
+                if keys.len() == 0 {
                     return;
                 }
-                finish = start + 1;
-            }
-            local_tree!(values, BTM_WORDS, realm_rs_bpt_mixed_c1, realm_rs_bpt_mixed_d1, alloc);
-            values.attach_to(top, 1);
-            while start < finish {
-                realm_rs_bpt_mixed_get(&mut val, values.ptr(), start);
-                if end_of_path {
-                    push_match(ctrl, &val);
-                } else {
-                    get_any(ctrl, val, index + 1);
-                }
-                start += 1;
-            }
-        }
-    } else if val.is_type(L::DataType_List) && (is_ndx || is_all) {
-        let r = val.int_val() as usize;
-        if r == 0 {
-            return;
-        }
-        local_tree!(list, BTM_WORDS, realm_rs_bpt_mixed_c1, realm_rs_bpt_mixed_d1, alloc);
-        bptree_base_init_from_ref(TreeRef::from_ptr(list.ptr()), r);
-        let sz = list.size();
-        if sz != 0 {
-            let mut start = 0usize;
-            let mut finish = sz;
-            if is_ndx {
-                start = *fld::<i64>(pe, L::PathElement_int_val) as usize;
-                if start == usize::MAX {
-                    start = sz - 1;
-                }
-                if start < sz {
-                    finish = start + 1;
-                }
-            }
-            while start < finish {
-                realm_rs_bpt_mixed_get(&mut val, list.ptr(), start);
-                if end_of_path {
-                    push_match(ctrl, &val);
-                } else {
-                    get_any(ctrl, val, index + 1);
-                }
-                start += 1;
-            }
-        }
-    } else if val.is_type(L::DataType_TypedLink) && is_key {
-        let group = *fld::<*mut u8>(ctrl, L::QueryCtrlBlock_group);
-        let mut obj = [0u64; L::Obj_SIZE / 8];
-        let o = obj.as_mut_ptr() as *mut u8;
-        group_get_object(o, group, ObjLink::from_payload(val.w));
-        let table = *fld::<TableRef>(o, L::Obj_m_table);
-        let col = table_get_column_key(table_ref_arrow((&raw const table).cast()), pe_key(pe));
-        if col != L::ColKey_null_value {
-            obj_get_any(&mut val, o.cast(), col);
-            if end_of_path {
-                push_match(ctrl, &val);
-            } else {
-                if val.is_type(L::DataType_Link) {
-                    let key = val.int_val();
-                    let target = obj_get_target_table(o.cast(), col);
-                    let tk = *fld::<u32>(table_ref_arrow((&raw const target).cast()), L::Table_m_key);
-                    val = mixed_from_link(tk, key);
-                }
-                get_any(ctrl, val, index + 1);
-            }
+                let range = match path[index].as_key() {
+                    None => 0..keys.len(),
+                    Some(key) => {
+                        let found = keys.find_first(StringData { data: key.as_ptr(), size: key.len() }); // Throws
+                        let Some(ndx) = found else {
+                            return self.key_not_found(key, keys, index); // Throws
+                        };
+                        ndx..ndx + 1
+                    }
+                };
+                let visit = |values: Tree<'_, MixE>| {
+                    for ndx in range {
+                        self.found(values.get(ndx), index); // Throws
+                    }
+                };
+                with_tree(alloc, |tree| attach(tree, 1), visit) // Throws
+            };
+            with_tree(alloc, |tree| attach(tree, 0), search) // Throws
         }
     }
+
+    /// The dictionary does not have `key`, which can also ask for all of its keys.
+    fn key_not_found(&mut self, key: &[u8], keys: Tree<'_, StrE>, index: usize) {
+        let end_of_path = index + 1 == self.path.len();
+        if key == b"@keys" {
+            *self.path_only_unary_keys = false;
+            if !end_of_path {
+                let message = c"Assertion failed: end_of_path".as_ptr().cast();
+                // SAFETY: both are C strings.
+                unsafe { terminate(message, COLLECTION_CPP.as_ptr(), 166, &mut [0; 2]) }
+            }
+            // SAFETY: the function uses only its argument.
+            unsafe {
+                keys.for_all(|key| {
+                    self.push(mixed_string(key)); // Throws
+                    true
+                })
+            }
+        } else if end_of_path {
+            self.push(Mixed::NULL); // Throws
+        }
+    }
+
+    /// # Safety
+    /// As for [`visit`](Self::visit), and the ref must be 0 or that of a list.
+    unsafe fn visit_list(&mut self, r#ref: usize, index: usize) {
+        if r#ref == 0 {
+            return;
+        }
+        let (alloc, path) = (self.alloc, self.path);
+        let visit = |list: Tree<'_, MixE>| {
+            let len = list.len();
+            let range = match path[index].as_index() {
+                None => 0..len,
+                Some(usize::MAX) => len.saturating_sub(1)..len,
+                Some(ndx) if ndx < len => ndx..ndx + 1,
+                Some(_) => 0..0,
+            };
+            for ndx in range {
+                // SAFETY: same contract. The value is from the group.
+                unsafe { self.found(list.get(ndx), index) } // Throws
+            }
+        };
+        // SAFETY: same contract.
+        unsafe { with_tree(alloc, |tree| base_init_from_ref(tree, r#ref), visit) } // Throws
+    }
+
+    /// # Safety
+    /// As for [`visit`](Self::visit).
+    unsafe fn visit_object(&mut self, link: ObjLink, name: &[u8], index: usize) {
+        // SAFETY: same contract.
+        let obj = unsafe { (*self.group).object(link) }; // Throws
+        let table_ref = obj.table_ref();
+        // SAFETY: the table lives as long as the group.
+        let table = unsafe { Table::from_ref(&table_ref) }; // Throws
+        let col = table.column_key(StringData { data: name.as_ptr(), size: name.len() });
+        if col == L::ColKey_null_value {
+            return;
+        }
+        let mut value = obj.value(col); // Throws
+        if value.is_type(L::DataType_Link) && index + 1 != self.path.len() {
+            let target = obj.target_table(col); // Throws
+            // SAFETY: as above.
+            let table = unsafe { Table::from_ref(&target) }.key(); // Throws
+            value = Mixed::from_link(ObjLink { table, key: value.int_val(), _pad: 0 });
+        }
+        // SAFETY: same contract. The value is from the group.
+        unsafe { self.found(value, index) } // Throws
+    }
+}
+
+/// `static void Collection::get_any(QueryCtrlBlock&, Mixed, size_t)`: adds the values in `value` for
+/// the path from `index`, which it must have.
+///
+/// # Safety
+/// The allocator and the group in the block must be valid, and `value` must be from the group.
+#[export_name = "_ZN5realm10Collection7get_anyERNS0_14QueryCtrlBlockENS_5MixedEm"]
+pub unsafe extern "C-unwind" fn get_any(ctrl: &mut QueryCtrlBlock, value: Mixed, index: usize) {
+    let mut search = Search {
+        path: ctrl.path.as_slice(),
+        matches: &mut ctrl.matches,
+        path_only_unary_keys: &mut ctrl.path_only_unary_keys,
+        alloc: ctrl.alloc,
+        group: ctrl.group,
+    };
+    // SAFETY: same contract.
+    unsafe { search.visit(value, index) } // Throws
 }
 
 // ---------------------------------------------------------------------------
@@ -672,10 +368,10 @@ pub unsafe extern "C-unwind" fn get_any(ctrl: *mut u8, val_in: Mixed, index: usi
 pub unsafe extern "C-unwind" fn do_init_from_parent(tree: TreeRef<'_>, r: usize, allow_create: u32) -> UpdateStatus {
     if r != 0 {
         // SAFETY: same contract.
-        unsafe { bptree_base_init_from_ref(tree, r) }; // Throws
+        unsafe { base_init_from_ref(tree, r) }; // Throws
     } else if allow_create as u8 != 0 {
         // GCC leaves the upper bits of narrow argument registers undefined.
-        bptree_base_create(tree); // Throws
+        base_create(tree); // Throws
     } else {
         tree.detach();
         return UpdateStatus::Detached;
@@ -683,176 +379,94 @@ pub unsafe extern "C-unwind" fn do_init_from_parent(tree: TreeRef<'_>, r: usize,
     UpdateStatus::Updated
 }
 
-/// `std::vector<PathElement>` local, destroyed on scope exit and on unwind.
-struct PathVec([u64; 3]);
-impl PathVec {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for PathVec {
-    fn drop(&mut self) {
-        unsafe {
-            let v = self.ptr();
-            let mut p = vbegin(v);
-            while p != vend(v) {
-                pe_destroy(p);
-                p = p.add(PE);
-            }
-            let b = vbegin(v);
-            if !b.is_null() {
-                operator_delete(b, vcap(v) as usize - b as usize);
-            }
-        }
-    }
-}
-
-/// `PathElement::~PathElement()`
-unsafe fn pe_destroy(p: *mut u8) {
-    if pe_type(p) == L::PathElement_Type_key {
-        std_string_dispose(p);
-    }
-}
-
-/// `PathElement& PathElement::operator=(const PathElement&)`. PathElement has
-/// no move assignment (the user-declared copy assignment suppresses it), so
-/// `vector::erase` copies.
-unsafe fn pe_copy_assign(dst: *mut u8, src: *const u8) {
-    let dst_key = pe_type(dst) == L::PathElement_Type_key;
-    let src_key = pe_type(src) == L::PathElement_Type_key;
-    if dst_key && !src_key {
-        std_string_dispose(dst);
-    }
-    if src_key {
-        if dst_key {
-            std_string_assign(dst, src);
-        } else {
-            let k = pe_key(src);
-            std_string_from_bytes(dst, core::slice::from_raw_parts(k.data, k.size));
-        }
-    } else {
-        *fld::<i64>(dst, L::PathElement_int_val) = *fld::<i64>(src, L::PathElement_int_val);
-    }
-    *fld::<i32>(dst, L::PathElement_m_type) = pe_type(src);
-}
-
-/// `std::vector<PathElement>::erase(begin())` (`_M_erase`)
-unsafe fn path_erase_front(v: *mut u8) {
-    let b = vbegin(v);
-    let e = vend(v);
-    let mut p = b;
-    while p.add(PE) != e {
-        pe_copy_assign(p, p.add(PE));
-        p = p.add(PE);
-    }
-    let last = e.sub(PE);
-    *fld::<*mut u8>(v, L::StdVector_finish) = last;
-    pe_destroy(last);
-}
-
-/// `std::string` local, disposed on scope exit and on unwind.
-struct LocalString([u64; L::StdString_SIZE / 8]);
-impl LocalString {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-}
-impl Drop for LocalString {
-    fn drop(&mut self) {
-        unsafe { std_string_dispose(self.0.as_mut_ptr().cast()) }
-    }
-}
-
-use crate::types::Printable;
-
-fn p_string(data: *const u8, len: usize) -> Printable {
-    Printable::str(data, len)
-}
-
-/// The callback of `Printable(const std::vector<PathElement>&)`:
-/// `out << *static_cast<const Path*>(obj)`.
-unsafe extern "C-unwind" fn print_path(out: *mut u8, obj: *const u8) {
-    ostream_insert_path(out, obj);
-}
-
-/// `inline std::string_view collection_type_name(CollectionType, bool = false)`
-fn collection_type_name(t: i32) -> &'static [u8] {
-    match t as u32 {
-        L::CollectionType_List => b"list",
-        L::CollectionType_Set => b"set",
-        L::CollectionType_Dictionary => b"dictionary",
-        _ => b"",
-    }
-}
-
-/// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`
+/// `void CollectionBase::out_of_bounds(const char*, size_t, size_t) const`: throws `OutOfBounds` with
+/// the place of the collection.
+///
+/// # Safety
+/// `msg` must be a C string.
 #[export_name = "_ZNK5realm14CollectionBase13out_of_boundsEPKcmm"]
-pub unsafe extern "C-unwind" fn out_of_bounds(this: *const u8, msg: *const u8, index: usize, size: usize) -> ! {
-    // auto path = get_short_path();
-    let mut path = PathVec([0; 3]);
-    let gsp: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> *mut u8 = core::mem::transmute(vfn(this, VS_GET_SHORT_PATH));
-    gsp(path.ptr(), this);
-    path_erase_front(path.ptr());
+pub unsafe extern "C-unwind" fn out_of_bounds(
+    this: &CollectionBase,
+    msg: *const c_char,
+    index: usize,
+    size: usize,
+) -> ! {
+    /// Prints the `Path` at `path`.
+    ///
+    /// # Safety
+    /// As for [`ostream_path`].
+    unsafe extern "C-unwind" fn print_path(out: *mut u8, path: *const u8) {
+        // SAFETY: same contract.
+        unsafe { ostream_path(out, path) }; // Throws
+    }
+    let mut path = this.short_path(); // Throws
+    path.erase_first(); // Throws
+    let pending = PendingException::new(L::OutOfBounds_SIZE); // Throws
 
-    let pe = PendingException::new(L::OutOfBounds_SIZE);
-    // Arguments are evaluated right to left.
-    let prop = collection_get_property_name(this);
-    let get_obj: unsafe extern "C-unwind" fn(*const u8) -> *const u8 =
-        core::mem::transmute(vfn(this, L::CollectionBase_get_obj_VSLOT));
-    let table = *fld::<TableRef>(get_obj(this), L::Obj_m_table);
-    let class_name = table_get_class_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
-    let gct: unsafe extern "C-unwind" fn(*const u8) -> i32 = core::mem::transmute(vfn(this, VS_GET_COLLECTION_TYPE));
-    let type_name = collection_type_name(gct(this));
-    let msg_len = libc_strlen(msg);
+    // C++ evaluates the arguments from right to left.
+    let property = this.property_name(); // Throws
+    let obj = this.obj();
+    // SAFETY: the table of the object is alive.
+    let class_name = get_class_name(unsafe { Table::from_ref(&obj.table_ref()) }); // Throws
+    let type_name = this.collection_type().name();
+    // SAFETY: same contract.
+    let msg = unsafe { CStr::from_ptr(msg) };
     let args = [
-        p_string(msg, msg_len),
-        p_string(type_name.as_ptr(), type_name.len()),
-        p_string(class_name.data, class_name.size),
-        p_string(prop.data, prop.size),
-        Printable::callback(path.ptr(), print_path),
+        Printable::bytes(msg.to_bytes()),
+        Printable::bytes(type_name),
+        string_printable(class_name),
+        string_printable(property),
+        Printable::callback((&raw const path).cast(), print_path),
     ];
-    let mut s = LocalString([0; L::StdString_SIZE / 8]);
-    util_format(s.ptr(), b"%1 on %2 '%3.%4%5'\0".as_ptr(), args.as_ptr().cast(), args.len());
-    out_of_bounds_ctor(pe.ptr(), *fld::<usize>(s.ptr(), L::StdString_len), *fld::<*const u8>(s.ptr(), L::StdString_ptr), index, size);
-    drop(s);
-    pe.throw(&raw const TI_OUT_OF_BOUNDS, out_of_bounds_d1)
-}
-
-extern "C" {
-    #[link_name = "strlen"]
-    fn libc_strlen(s: *const u8) -> usize;
+    // Throws
+    with_format(c"%1 on %2 '%3.%4%5'", &args, |message| {
+        // SAFETY: the storage has the size of the class.
+        unsafe { out_of_bounds_c1(pending.ptr(), message.len(), message.as_ptr(), index, size) } // Throws
+    });
+    // SAFETY: the exception is constructed, and this is its class.
+    unsafe { pending.throw(OutOfBounds::TI.as_ptr().cast(), OutOfBounds::d1) }
 }
 
 // ---------------------------------------------------------------------------
 // Collection vtable and RTTI
 // ---------------------------------------------------------------------------
 
-use crate::abi::vtable::Slot;
+extern "C" {
+    fn __cxa_pure_virtual();
+}
+
+extern "C-unwind" {
+    #[link_name = "_ZNK5realm10Collection7to_jsonERSoNS_14JSONOutputModeENS_4util11FunctionRefIFvRKNS_5MixedEEEE"]
+    fn collection_to_json();
+    #[link_name = "_ZN5realm10Collection17insert_collectionERKNS_11PathElementENS_14CollectionTypeE"]
+    fn collection_insert_collection();
+    #[link_name = "_ZN5realm10Collection14set_collectionERKNS_11PathElementENS_14CollectionTypeE"]
+    fn collection_set_collection();
+}
 
 #[export_name = "_ZTSN5realm10CollectionE"]
 pub static TS_COLLECTION: [u8; 21] = *b"N5realm10CollectionE\0";
 
 #[export_name = "_ZTIN5realm10CollectionE"]
-pub static TI_COLLECTION: [Slot; 2] = [
-    Slot((&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16)),
-    Slot(TS_COLLECTION.as_ptr()),
-];
+pub static TI_COLLECTION: [Slot; 2] = class_type_info(&TS_COLLECTION);
+
+const PURE_VIRTUAL: Slot = Slot(__cxa_pure_virtual as *const u8);
 
 /// The abstract class's vtable, as the oracle emits it: the destructor slots
 /// are null and the pure virtuals point at `__cxa_pure_virtual`.
 #[export_name = "_ZTVN5realm10CollectionE"]
 pub static VTABLE_COLLECTION: [Slot; 13] = [
     Slot(core::ptr::null()),
-    Slot((&raw const TI_COLLECTION).cast()),
+    Slot(TI_COLLECTION.as_ptr().cast()),
     Slot(core::ptr::null()),
     Slot(core::ptr::null()),
-    Slot(cxa_pure_virtual as *const u8),
-    Slot(cxa_pure_virtual as *const u8),
+    PURE_VIRTUAL,
+    PURE_VIRTUAL,
     Slot(collection_to_json as *const u8),
-    Slot(cxa_pure_virtual as *const u8),
+    PURE_VIRTUAL,
     Slot(collection_insert_collection as *const u8),
     Slot(collection_set_collection as *const u8),
-    Slot(cxa_pure_virtual as *const u8),
-    Slot(cxa_pure_virtual as *const u8),
-    Slot(cxa_pure_virtual as *const u8),
+    PURE_VIRTUAL,
+    PURE_VIRTUAL,
+    PURE_VIRTUAL,
 ];

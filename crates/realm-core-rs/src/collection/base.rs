@@ -30,7 +30,7 @@ use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
 use crate::table::Table;
 use crate::throw::{throw, throw_format, Class};
-use crate::types::{Mixed, ObjLink, TableRef};
+use crate::types::{Mixed, ObjLink, StringData, TableRef};
 
 /// The attribute bit of a `ColKey` for a nullable column.
 const COL_NULLABLE: i64 = 1 << 26;
@@ -71,7 +71,7 @@ impl CollectionType {
     }
 
     /// What `operator<<` writes.
-    const fn name(self) -> &'static [u8] {
+    pub(crate) const fn name(self) -> &'static [u8] {
         match self {
             Self::List => b"list",
             Self::Set => b"set",
@@ -151,6 +151,22 @@ impl CollectionBase {
     pub(crate) fn short_path(&self) -> Path {
         // SAFETY: the slot has this signature. A vector is returned in memory.
         unsafe { call_virtual!(self, CollectionBase_get_short_path_VSLOT; Path) } // Throws
+    }
+
+    /// `get_collection_type()`
+    pub(crate) fn collection_type(&self) -> CollectionType {
+        // SAFETY: the slot has this signature.
+        unsafe { call_virtual!(self, CollectionBase_get_collection_type_VSLOT; CollectionType) }
+    }
+
+    /// `get_property_name()`: the name of the column, which stays there.
+    pub(crate) fn property_name(&self) -> StringData {
+        extern "C-unwind" {
+            #[link_name = "_ZNK5realm14CollectionBase17get_property_nameEv"]
+            fn get_property_name(this: &CollectionBase) -> StringData;
+        }
+        // SAFETY: this is a collection.
+        unsafe { get_property_name(self) } // Throws
     }
 
     /// `operator==`: whether both are of the same column of the same object.

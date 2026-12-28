@@ -1365,8 +1365,8 @@ pub(crate) unsafe fn cm_evaluate(this: *mut u8, index: *mut u8, dest: *mut u8) {
             matches_clear(matches);
             let sz = vb_size(dv);
             for i in 0..sz {
-                let m = *(vb_at(dv, i) as *const crate::collection::MixedV);
-                crate::collection::get_any(this.add(CM_CTRL), m, 0);
+                let m = *(vb_at(dv, i) as *const crate::types::Mixed);
+                crate::collection::get_any(&mut *this.add(CM_CTRL).cast(), m, 0);
             }
             if !idx_set_size(index, matches.len()) {
                 vb_init(dest, true, 0);

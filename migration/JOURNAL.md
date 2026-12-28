@@ -6928,3 +6928,18 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **A copied `ClusterTree::Iterator` starts with an empty leaf** that is attached at the next use, as in C++. The iterator
   points into itself, so it is constructed in place; `TreeIterator::with` is for a local one.
 - **`ClusterTree::for_each_object` replaces the `for` loops over a table.** The end iterator of C++ has no side effects.
+- **`geospatial.rs` has the shapes as Rust types, and `geospatial/s2.rs` the calls to the S2 library.** The S2 classes stay C++
+  objects in C++ memory. A polygon that is not valid is a `Result` with a `Status`, not an exception. `S2LatLng` is not a
+  trivial class, so C++ returns it through a hidden pointer.
+- **`exceptions.rs` has one constructor for each kind of layout:** `construct` for `realm::Exception` and the classes that add
+  no members, and `construct_file_error` for `FileAccessError` and its subclasses. The macro `constructors!` exports both C++
+  names of a constructor. All these classes share two destructors.
+- **A `std::string_view` with a null pointer and a length throws `std::logic_error`** in the constructors of exceptions, as the
+  `std::string` constructor does.
+- **`LogCategory` and the loggers are typed.** The categories, the default logger and the two mutexes are Rust statics with the
+  C++ names and are still built at the place in `.init_array` where C++ builds them. The locks are released if a stream
+  throws, as `std::lock_guard` does; the old code left them locked.
+- **`Collection::get_any` is a `Search` over a borrowed path,** with one function for each kind of value. It uses
+  `bpt::with_tree`, so the weak thunks for the C++ B+ tree classes are gone.
+- **`CollectionBase::out_of_bounds` still copies the path elements when it removes the first one,** because `PathElement` has no
+  move assignment in C++ and the unwind probe sees the allocations of long keys.

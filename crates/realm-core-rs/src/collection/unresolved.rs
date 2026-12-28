@@ -4,8 +4,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use super::update_unresolved;
+use crate::bplustree::TreeRef;
+use crate::bpt::Tree;
 use crate::libstdcxx::VecCell;
+use crate::lst::key::KeyE;
 
 /// `ObjKey::is_unresolved()`
 pub(crate) fn is_unresolved(key: i64) -> bool {
@@ -14,7 +16,7 @@ pub(crate) fn is_unresolved(key: i64) -> bool {
 
 /// `ObjCollectionBase::m_unresolved`: the real indices of the unresolved links, in order.
 #[repr(transparent)]
-pub(crate) struct Unresolved(VecCell<usize>);
+pub struct Unresolved(VecCell<usize>);
 
 impl Unresolved {
     pub(crate) const fn new() -> Self {
@@ -43,8 +45,22 @@ impl Unresolved {
     /// # Safety
     /// `tree` must be null or a `BPlusTree<ObjKey>`.
     pub(crate) unsafe fn update(&self, tree: *const u8) {
-        // SAFETY: same contract. This is a vector of `size_t`.
-        unsafe { update_unresolved((&raw const self.0).cast_mut().cast(), tree) } // Throws
+        self.clear();
+        if tree.is_null() {
+            return;
+        }
+        // SAFETY: same contract. The function only uses its arguments.
+        unsafe {
+            let base = TreeRef::from_ptr(tree.cast_mut());
+            if !base.is_attached() || !base.context_flag() {
+                return;
+            }
+            Tree::<KeyE>::from_ptr(tree).for_each(|key, ndx| {
+                if is_unresolved(key) {
+                    self.0.push(ndx); // Throws
+                }
+            });
+        }
     }
 
     /// `virtual2real(ndx)`
