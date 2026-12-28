@@ -94,22 +94,13 @@ pub(crate) enum Arith {
 }
 impl Arith {
     /// `oper()(a, b)`.
-    ///
-    /// # Safety
-    ///
-    /// `a` and `b` are valid `Mixed` values (any data they point to is live).
-    unsafe fn apply(self, a: &Mixed, b: &Mixed) -> Mixed {
-        let mut r = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-        // SAFETY: the caller's contract; `r` is a fresh null `Mixed`.
-        unsafe {
-            match self {
-                Arith::Plus => crate::mixed::add(&mut r, a, b),
-                Arith::Minus => crate::mixed::sub(&mut r, a, b),
-                Arith::Mul => crate::mixed::mul(&mut r, a, b),
-                Arith::Div => crate::mixed::div(&mut r, a, b),
-            };
+    fn apply(self, a: &Mixed, b: &Mixed) -> Mixed {
+        match self {
+            Arith::Plus => crate::mixed::add(a, b),
+            Arith::Minus => crate::mixed::sub(a, b),
+            Arith::Mul => crate::mixed::mul(a, b),
+            Arith::Div => crate::mixed::div(a, b),
         }
-        r
     }
     fn description(self) -> &'static [u8] {
         match self {

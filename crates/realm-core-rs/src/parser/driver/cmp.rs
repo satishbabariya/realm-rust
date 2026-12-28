@@ -472,22 +472,13 @@ pub unsafe extern "C-unwind" fn operation_node_visit(ret: *mut *mut u8, this: *m
             expr_visit(left.slot(), ml, drv, t);
             let v_left = s_get_mixed(left.0);
             let v_right = s_get_mixed(right.0);
-            let mut result = crate::obj::mixed_null();
-            match op {
-                b'+' => {
-                    crate::mixed::add(&mut result, &v_left, &v_right);
-                }
-                b'-' => {
-                    crate::mixed::sub(&mut result, &v_left, &v_right);
-                }
-                b'*' => {
-                    crate::mixed::mul(&mut result, &v_left, &v_right);
-                }
-                b'/' => {
-                    crate::mixed::div(&mut result, &v_left, &v_right);
-                }
-                _ => {}
-            }
+            let result = match op {
+                b'+' => crate::mixed::add(&v_left, &v_right),
+                b'-' => crate::mixed::sub(&v_left, &v_right),
+                b'*' => crate::mixed::mul(&v_left, &v_right),
+                b'/' => crate::mixed::div(&v_left, &v_right),
+                _ => crate::obj::mixed_null(),
+            };
             *ret = new_value_mixed(&result);
             return ret;
         }

@@ -148,12 +148,7 @@ fn load8(data: &[u8], i: usize) -> u64 {
 #[export_name = "_ZN5realm19murmur2_or_cityhashEPKhm"]
 pub unsafe extern "C" fn murmur2_or_cityhash(data: *const u8, len: usize) -> usize {
     // SAFETY: same contract.
-    let data = unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default();
-    if cfg!(target_pointer_width = "64") {
-        cityhash(data) as usize
-    } else {
-        murmur(data) as usize
-    }
+    hash_bytes(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
 }
 
 /// `uint_least32_t realm::murmur2_32(const unsigned char* data, size_t len) noexcept`.
@@ -174,6 +169,15 @@ pub unsafe extern "C" fn murmur2_32(data: *const u8, len: usize) -> u32 {
 pub unsafe extern "C" fn cityhash_64(data: *const u8, len: usize) -> u64 {
     // SAFETY: same contract.
     cityhash(unsafe { StringData { data, size: len }.as_bytes() }.unwrap_or_default())
+}
+
+/// `murmur2_or_cityhash` of `data`.
+pub(crate) fn hash_bytes(data: &[u8]) -> usize {
+    if cfg!(target_pointer_width = "64") {
+        cityhash(data) as usize
+    } else {
+        murmur(data) as usize
+    }
 }
 
 /// MurmurHash2, as libc++ implements it.

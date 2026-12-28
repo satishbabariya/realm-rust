@@ -169,10 +169,10 @@ pub(super) unsafe fn swap_content(this: &DictionaryBase, fields1: *mut u8, field
     /// `leaf` must be an attached leaf of `Mixed` with this element.
     unsafe fn value_at(leaf: Leaf<'_>, ndx: usize, buffer: &mut StdString) -> Mixed {
         let mut value = Mixed::NULL;
-        // SAFETY: same contract. `buffer` is a string.
+        // SAFETY: same contract. The data is not in `buffer`.
         unsafe {
             array_mixed::get(&mut value, leaf.as_ptr(), ndx);
-            mixed::use_buffer(&mut value, core::ptr::from_mut(buffer).cast());
+            mixed::use_buffer(&mut value, buffer);
         }
         value
     }

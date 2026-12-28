@@ -13,165 +13,213 @@
 //! their order match. Temporaries that the C++ only moves between are built
 //! in place: a move never allocates or frees.
 
-use crate::table::Table;
-use crate::abi::layout as L;
-use crate::array_mixed::Mixed;
-use crate::libstdcxx::StdString;
-use crate::cxx::{operator_new, CxxObj, StdStringObj};
-use crate::types::TableRef;
-use crate::table_ref::{const_table_ref_arrow, const_table_ref_bool, table_ref_arrow};
-use crate::to_string::{
-    destroy_ostringstream, destroy_stringstream, insert_char, insert_cstr, ostream_insert, ostream_insert_long,
-    ostream_insert_ulong, ostringstream_ctor, ostringstream_str, release_ostringstream_buf,
-    stringstream_ctor, stringstream_str, Ostream,
-};
-use crate::unicode::{std_string_dispose, std_string_from_bytes, std_string_init_resized};
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::ffi::CStr;
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicPtr, Ordering};
+use std::io::Write;
+
+use crate::abi::layout as L;
+use crate::cxx::{operator_delete, operator_new, with_object, with_string, StdStringObj};
 use crate::geospatial::geospatial_to_string;
-use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
-use crate::mixed::ostream_mixed as ostream_insert_mixed;
+use crate::group::handle::Group;
+use crate::libstdcxx::{StdString, StdVec};
+use crate::mixed::ostream_mixed;
+use crate::object_id::ObjectIdV;
 use crate::query_expression::link_map::link_map_description;
-use crate::table::columns::get_opposite_column as table_get_opposite_column;
-use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
-use crate::types::MemRef;
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
-pub(crate) use crate::obj::get_any as obj_get_any;
-use crate::table::columns::get_opposite_table as table_get_opposite_table;
-use crate::table::objects::{
-    find_backlink_origin as table_find_backlink_origin, get_class_name as table_get_class_name,
-    get_name as table_get_name,
-};
-
-const _: () = assert!(L::SerialisationState_subquery_prefix_list == 0 && L::SerialisationState_group == 24);
-const _: () = assert!(L::ConstTableRef_SIZE == 16 && L::Timestamp_SIZE == 16 && L::ObjectId_SIZE == 12);
-const _: () = assert!(L::ObjLink_m_obj_key == 0 && L::ObjLink_m_table_key == 8);
-const _: () = assert!(L::OptionalExpressionComparisonType_SIZE == 2);
-
-const NPOS: usize = usize::MAX;
-const NULL_COL_KEY: i64 = i64::MAX;
-const STRINGSTREAM_WORDS: usize = L::StdStringstream_SIZE / 8;
-const OSTRINGSTREAM_WORDS: usize = L::StdOstringstream_SIZE / 8;
-
-
-/// `ClusterNode::State` (returned in memory).
-#[repr(C)]
-struct ClusterState {
-    split_key: i64,
-    mem: MemRef,
-    index: usize,
-}
-const _: () = assert!(core::mem::size_of::<ClusterState>() == L::ClusterNodeState_SIZE);
-const _: () = assert!(L::ClusterNodeState_mem == 8 && L::ClusterNodeState_index == 24);
-
-extern "C-unwind" {
-    #[link_name = "_ZNSolsEi"]
-    fn ostream_insert_int(out: *mut Ostream, v: i32) -> *mut Ostream;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZNK5realm11ClusterTree7try_getENS_6ObjKeyE"]
-    fn cluster_tree_try_get(tree: *const u8, key: i64) -> ClusterState;
-    #[allow(clashing_extern_declarations)]
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, index: usize);
-}
-extern "C" {
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete(p: *mut u8, n: usize);
-    fn atexit(f: extern "C" fn()) -> i32;
-}
+use crate::query_value::TypeOfValue;
+use crate::table::columns::{get_opposite_column, get_opposite_table};
+use crate::table::objects::{find_backlink_origin, get_class_name, get_name};
+use crate::table::{Table, COLKEY_NULL};
+use crate::throw::{throw, Class};
+use crate::to_string::{format, ostringstream_str_of, stringstream_str_of_outlined, string_printable, OStream};
+use crate::types::{ObjLink, Printable, TableRef, Timestamp};
+use crate::uuid::UuidV;
 
 pub use crate::array_string_short::StringData;
+pub(crate) use crate::obj::get_any as obj_get_any;
 
-#[inline]
-unsafe fn fld<T>(p: *const u8, off: usize) -> *mut T {
-    p.add(off) as *mut T
+// --- std::string at a raw pointer -------------------------------------------------
+
+/// The string at `s`.
+///
+/// # Safety
+/// `s` must be a constructed `std::string` that nothing else uses during `'a`.
+unsafe fn string_mut<'a>(s: *mut u8) -> &'a mut StdString {
+    // SAFETY: same contract.
+    unsafe { &mut *s.cast() }
 }
 
-// --- std::string helpers -------------------------------------------------------
-
+/// `data()`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 #[inline]
 pub(crate) unsafe fn s_ptr(s: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(s, L::StdString_ptr)
+    // SAFETY: same contract. The pointer is the first field.
+    unsafe { s.add(L::StdString_ptr).cast::<*mut u8>().read() }
 }
+
+/// `size()`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 #[inline]
 pub(crate) unsafe fn s_len(s: *const u8) -> usize {
-    *fld::<usize>(s, L::StdString_len)
+    // SAFETY: same contract.
+    unsafe { s_bytes(s).len() }
 }
+
+/// The characters.
+///
+/// # Safety
+/// `s` must be a constructed `std::string` that does not change during `'a`.
 #[inline]
 pub(crate) unsafe fn s_bytes<'a>(s: *const u8) -> &'a [u8] {
-    core::slice::from_raw_parts(s_ptr(s), s_len(s))
-}
-/// The string at `s`.
-unsafe fn string_mut<'a>(s: *mut u8) -> &'a mut StdString {
-    &mut *s.cast()
+    // SAFETY: same contract.
+    unsafe { (*s.cast::<StdString>()).as_bytes() }
 }
 
 /// `std::string s;` / `std::string s("")`: empty, local buffer.
+///
+/// # Safety
+/// `s` must be writable. The string must stay in place.
 pub(crate) unsafe fn s_init_empty(s: *mut u8) {
-    std_string_from_bytes(s, b"");
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(s.cast(), b"") }
 }
 
 /// `std::string(std::string&& src)` into the uninitialized `dst`.
+///
+/// # Safety
+/// As for [`StdString::move_construct`].
 pub(crate) unsafe fn s_move_construct(dst: *mut u8, src: *mut u8) {
-    StdString::move_construct(dst.cast(), src.cast());
+    // SAFETY: same contract.
+    unsafe { StdString::move_construct(dst.cast(), src.cast()) }
 }
 
 /// `dst = std::move(src)`.
+///
+/// # Safety
+/// Both must be constructed strings, and not the same one.
 pub(crate) unsafe fn s_move_assign(dst: *mut u8, src: *mut u8) {
-    string_mut(dst).move_assign(string_mut(src));
+    // SAFETY: same contract.
+    unsafe { string_mut(dst).move_assign(string_mut(src)) }
 }
 
 /// `capacity()`.
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 pub(crate) unsafe fn s_cap(s: *const u8) -> usize {
-    (*s.cast::<StdString>()).capacity()
+    // SAFETY: same contract.
+    unsafe { (*s.cast::<StdString>()).capacity() }
 }
 
-/// `_M_set_length(n)`: the bytes must be initialized.
+/// `_M_set_length(n)`.
+///
+/// # Safety
+/// As for [`StdString::set_len`]. `s` must be a constructed `std::string`.
 pub(crate) unsafe fn s_set_len(s: *mut u8, n: usize) {
-    string_mut(s).set_len(n);
+    // SAFETY: same contract.
+    unsafe { string_mut(s).set_len(n) }
 }
 
 /// `reserve(n)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 pub(crate) unsafe fn string_reserve(s: *mut u8, n: usize) {
-    string_mut(s).reserve(n);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.reserve(n)
 }
 
-/// `_M_append(p, n)`
+/// `append(bytes)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`, and `bytes` not a part of it.
 pub(crate) unsafe fn s_append(s: *mut u8, bytes: &[u8]) {
-    string_mut(s).append(bytes);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.append(bytes)
 }
 
 /// `resize(n, c)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 pub(crate) unsafe fn string_resize(s: *mut u8, n: usize, c: u8) {
-    string_mut(s).resize(n, c);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.resize(n, c)
 }
 
 /// `push_back(c)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`.
 pub(crate) unsafe fn string_push_back(s: *mut u8, c: u8) {
-    string_mut(s).push(c);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.push(c)
 }
 
-/// `insert(0, src)`; `src` does not alias `s`.
+/// `insert(0, src)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`, and `src` not a part of it.
 pub(crate) unsafe fn s_prepend(s: *mut u8, src: &[u8]) {
-    string_mut(s).prepend(src);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.prepend(src)
 }
 
-/// `assign(src, n)` / `operator=(string_view)`; `src` does not alias `s`.
+/// `assign(src, n)` / `operator=(string_view)`
+///
+/// # Safety
+/// `s` must be a constructed `std::string`, and `src` not a part of it.
 pub(crate) unsafe fn s_assign(s: *mut u8, src: &[u8]) {
-    string_mut(s).assign(src);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.assign(src)
 }
 
-/// Copy assignment `s = other`; `src` does not alias `s`.
+/// Copy assignment `s = other`.
+///
+/// # Safety
+/// `s` must be a constructed `std::string`, and `src` not a part of it.
 pub(crate) unsafe fn s_copy_assign(s: *mut u8, src: &[u8]) {
-    string_mut(s).assign(src);
+    // SAFETY: same contract.
+    unsafe { string_mut(s) }.assign(src)
 }
 
-/// A guard holding a constructed `std::string`.
-fn string_guard() -> StdStringObj {
-    StdStringObj::new()
+/// Constructs a copy of `text` at `ret`, and returns that.
+///
+/// # Safety
+/// `ret` must be writable for a `std::string`, which must stay in place.
+unsafe fn return_text(ret: *mut u8, text: &[u8]) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe { StdString::construct_from(ret.cast(), text) }; // Throws
+    ret
 }
-unsafe fn armed(g: &mut StdStringObj) -> *mut u8 {
-    g.constructed(std_string_dispose);
-    g.ptr()
+
+/// Lets `build` change an empty local string, and then moves that to `ret`.
+///
+/// # Safety
+/// As for [`return_text`].
+unsafe fn return_built(ret: *mut u8, build: impl FnOnce(&mut StdString)) -> *mut u8 {
+    with_string(b"", |text| {
+        build(text); // Throws
+        // SAFETY: same contract. Both strings stay in place.
+        unsafe { StdString::move_construct(ret.cast(), text) }
+    });
+    ret
+}
+
+/// Runs `f` with the string that `build` returns.
+///
+/// # Safety
+/// `build` must construct a `std::string` at its argument.
+unsafe fn with_result<R>(build: impl FnOnce(*mut u8), f: impl FnOnce(&StdString) -> R) -> R {
+    // SAFETY: same contract.
+    unsafe { with_object(|text: *mut StdString| build(text.cast()), |text| StdString::destroy(text), f) } // Throws
 }
 
 // --- Timestamp::to_string ------------------------------------------------------
@@ -191,728 +239,698 @@ fn julian_to_date(jd: i32) -> (i32, i32, i32) {
     (y, m, d)
 }
 
-/// `out_dec`: `width` decimal digits of `val` (the low ones), with the
-/// `(val * 6554) >> 16` division by ten.
-unsafe fn out_dec(p: &mut *mut u8, mut val: u32, width: usize) {
-    let mut w = width;
-    while w > 0 {
-        w -= 1;
-        let div10 = val.wrapping_mul(6554) >> 16;
-        *(*p).add(w) = (val.wrapping_sub(div10.wrapping_mul(10)) as u8).wrapping_add(b'0');
-        val = div10;
+/// Writes a date and time in pieces.
+struct DateText<'a> {
+    buffer: &'a mut [u8; 32],
+    len: usize,
+}
+
+impl DateText<'_> {
+    fn put(&mut self, c: u8) {
+        self.buffer[self.len] = c;
+        self.len += 1;
     }
-    *p = (*p).add(width);
+
+    /// `out_dec`: `width` decimal digits of `val` (the low ones), with the
+    /// `(val * 6554) >> 16` division by ten.
+    fn digits(&mut self, mut val: u32, width: usize) {
+        for digit in self.buffer[self.len..][..width].iter_mut().rev() {
+            let div10 = val.wrapping_mul(6554) >> 16;
+            *digit = (val.wrapping_sub(div10.wrapping_mul(10)) as u8).wrapping_add(b'0');
+            val = div10;
+        }
+        self.len += width;
+    }
+}
+
+/// `Timestamp::to_string(buffer)`
+pub(crate) fn timestamp_text<'a>(timestamp: &Timestamp, buffer: &'a mut [u8; 32]) -> &'a CStr {
+    const DAY: i64 = 24 * 60 * 60;
+    const EPOCH_JULIAN_DAYS: i64 = 2440588;
+    if timestamp.is_null {
+        return c"null";
+    }
+    let (mut seconds, mut nano) = (timestamp.seconds, timestamp.nanoseconds);
+    if nano < 0 {
+        nano += 1_000_000_000;
+        seconds = seconds.wrapping_sub(1);
+    }
+    let days = seconds.div_euclid(DAY);
+    let julian_days = days.wrapping_add(EPOCH_JULIAN_DAYS) as i32;
+    let seconds_in_day = seconds.rem_euclid(DAY) as u32;
+    let (year, month, day) = julian_to_date(julian_days);
+
+    *buffer = [0; 32];
+    let mut text = DateText { buffer, len: 0 };
+    if year < 0 {
+        text.put(b'-');
+    }
+    text.digits(year.unsigned_abs(), 4);
+    text.put(b'-');
+    text.digits(month as u32, 2);
+    text.put(b'-');
+    text.digits(day as u32, 2);
+    text.put(b' ');
+    text.digits(seconds_in_day / 3600, 2);
+    text.put(b':');
+    text.digits(seconds_in_day / 60 % 60, 2);
+    text.put(b':');
+    text.digits(seconds_in_day % 60, 2);
+    let DateText { buffer, len } = text;
+    if nano != 0 {
+        // The last byte stays zero, as with `snprintf`. A fraction that does not fit is cut off.
+        let _ = write!(&mut buffer[len..31], ".{nano:09}");
+    }
+    CStr::from_bytes_until_nul(buffer).unwrap_or_default()
 }
 
 /// `const char* Timestamp::to_string(std::array<char, 32>& buffer) const`
 #[export_name = "_ZNK5realm9Timestamp9to_stringERSt5arrayIcLm32EE"]
-pub unsafe extern "C" fn timestamp_to_string(this: *const u8, buffer: *mut [u8; 32]) -> *const u8 {
-    if *this.add(L::Timestamp_m_is_null) != 0 {
-        return c"null".as_ptr().cast();
-    }
-    const DAY: i64 = 24 * 60 * 60;
-    const EPOCH_JULIAN_DAYS: i64 = 2440588;
-    let mut seconds = *fld::<i64>(this, L::Timestamp_m_seconds);
-    let mut nano = *fld::<i32>(this, L::Timestamp_m_nanoseconds);
-    if nano < 0 {
-        nano = nano.wrapping_add(1_000_000_000);
-        seconds = seconds.wrapping_sub(1);
-    }
-    let days = seconds / DAY;
-    let mut julian_days = days.wrapping_add(EPOCH_JULIAN_DAYS) as i32;
-    let mut seconds_in_day = seconds.wrapping_sub(days.wrapping_mul(DAY)) as i32;
-    if seconds_in_day < 0 {
-        seconds_in_day += DAY as i32;
-        julian_days = julian_days.wrapping_sub(1);
-    }
-    let hours = seconds_in_day / 3600;
-    let remaining = seconds_in_day - hours * 3600;
-    let minutes = remaining / 60;
-    let secs = remaining - minutes * 60;
-    let (mut year, month, day) = julian_to_date(julian_days);
-
-    let base = (*buffer).as_mut_ptr();
-    let mut p = base;
-    if year < 0 {
-        *p = b'-';
-        p = p.add(1);
-        year = year.wrapping_neg();
-    }
-    out_dec(&mut p, year as u32, 4);
-    *p = b'-';
-    p = p.add(1);
-    out_dec(&mut p, month as u32, 2);
-    *p = b'-';
-    p = p.add(1);
-    out_dec(&mut p, day as u32, 2);
-    *p = b' ';
-    p = p.add(1);
-    out_dec(&mut p, hours as u32, 2);
-    *p = b':';
-    p = p.add(1);
-    out_dec(&mut p, minutes as u32, 2);
-    *p = b':';
-    p = p.add(1);
-    out_dec(&mut p, secs as u32, 2);
-    *p = 0;
-    if nano != 0 {
-        // snprintf(p, 32 - (p - buffer), ".%09d", nano)
-        let mut text = [0u8; 16];
-        let mut n = 0usize;
-        text[n] = b'.';
-        n += 1;
-        let neg = nano < 0;
-        let mut v = (nano as i64).unsigned_abs();
-        let mut digits = [0u8; 10];
-        let mut nd = 0usize;
-        loop {
-            digits[nd] = b'0' + (v % 10) as u8;
-            nd += 1;
-            v /= 10;
-            if v == 0 {
-                break;
-            }
-        }
-        let width = if neg { 8 } else { 9 };
-        if neg {
-            text[n] = b'-';
-            n += 1;
-        }
-        for _ in nd..width {
-            text[n] = b'0';
-            n += 1;
-        }
-        while nd > 0 {
-            nd -= 1;
-            text[n] = digits[nd];
-            n += 1;
-        }
-        let room = 32 - (p.offset_from(base) as usize);
-        let k = n.min(room - 1);
-        core::ptr::copy_nonoverlapping(text.as_ptr(), p, k);
-        *p.add(k) = 0;
-    }
-    base
+pub extern "C" fn timestamp_to_string(this: &Timestamp, buffer: &mut [u8; 32]) -> *const u8 {
+    timestamp_text(this, buffer).as_ptr().cast()
 }
 
 // --- print_value ---------------------------------------------------------------
 
 /// `print_value<BinaryData>`
+///
+/// # Safety
+/// As for [`print_value_string`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_10BinaryDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_binary(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
-    if data.is_null() {
-        std_string_from_bytes(ret, b"NULL");
-        return ret;
+    // SAFETY: same contract. The format uses one value.
+    unsafe {
+        if data.is_null() {
+            return return_text(ret, b"NULL");
+        }
+        let print = |text| {
+            print_value_string(text, data, size); // Throws
+        };
+        with_result(print, |text| {
+            let values = [text_printable(text)];
+            format(ret, c"binary(%1)".as_ptr().cast(), values.as_ptr(), values.len()) // Throws
+        })
     }
-    let mut g = string_guard();
-    print_value_string(g.ptr(), data, size);
-    let tmp = armed(&mut g);
-    let values = [p_std_string(tmp)];
-    crate::to_string::format(ret, c"binary(%1)".as_ptr().cast(), values.as_ptr().cast(), values.len());
-    g.destroy();
-    ret
 }
 
 /// `print_value<bool>`
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueIbEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C" fn print_value_bool(ret: *mut u8, b: i32) -> *mut u8 {
-    std_string_from_bytes(ret, if b as u8 != 0 { b"true" } else { b"false" });
-    ret
+    // SAFETY: same contract.
+    unsafe { return_text(ret, if b as u8 != 0 { b"true" } else { b"false" }) }
 }
 
 /// `print_with_nan_check<T>`: `"nan"` / `"-nan"`, else a `std::stringstream`
 /// with `setprecision(max_digits10)` (9 for float, 17 for double).
-unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: isize) -> *mut u8 {
-    if val.is_nan() {
-        std_string_from_bytes(ret, if val.is_sign_negative() { b"-nan" } else { b"nan" });
-        return ret;
+///
+/// # Safety
+/// As for [`return_text`].
+unsafe fn print_with_nan_check(ret: *mut u8, val: f64, precision: i64) -> *mut u8 {
+    // SAFETY: same contract.
+    unsafe {
+        if val.is_nan() {
+            return return_text(ret, if val.is_sign_negative() { b"-nan" } else { b"nan" });
+        }
+        stringstream_str_of_outlined(ret.cast(), |out| {
+            out.ios().set_precision(precision);
+            out.double(val); // Throws
+        });
     }
-    let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-    stringstream_ctor(ss.ptr());
-    ss.constructed(destroy_stringstream);
-    let o = ss.ptr().add(L::StdStringstream_ostream);
-    *fld::<isize>(ss.ptr().add(L::StdStringstream_ios), L::IosBase_M_precision) = precision;
-    crate::to_string::ostream_insert_double(o, val);
-    stringstream_str(ret, ss.ptr());
-    ss.destroy();
     ret
 }
 
 /// `print_value<float>`
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueIfEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_float(ret: *mut u8, val: f32) -> *mut u8 {
-    // isnan/signbit of the float are those of its double promotion.
-    print_with_nan_check(ret, val as f64, 9)
+    // SAFETY: same contract. A NaN keeps its sign when it is made a double.
+    unsafe { print_with_nan_check(ret, f64::from(val), 9) } // Throws
 }
 
 /// `print_value<double>`
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueIdEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_double(ret: *mut u8, val: f64) -> *mut u8 {
-    print_with_nan_check(ret, val, 17)
+    // SAFETY: same contract.
+    unsafe { print_with_nan_check(ret, val, 17) } // Throws
 }
 
 /// `print_value<realm::null>`
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_4nullEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C" fn print_value_null(ret: *mut u8) -> *mut u8 {
-    std_string_from_bytes(ret, b"NULL");
-    ret
+    // SAFETY: same contract.
+    unsafe { return_text(ret, b"NULL") }
 }
 
 /// The function-local `static const std::string whitelist` of
 /// `contains_invalids`: constructed (`operator new(31)`) on the first call and
-/// destroyed at exit, as the guarded C++ static is.
-static WHITELIST: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
-static WHITELIST_INIT: std::sync::Once = std::sync::Once::new();
-const WHITELIST_TEXT: &[u8] = b" {|}~:;<=>?@!#$%&()*+,-./[]^_`";
-
-extern "C" fn whitelist_dtor() {
-    let p = WHITELIST.swap(core::ptr::null_mut(), Ordering::AcqRel);
-    if !p.is_null() {
-        unsafe { operator_delete(p, WHITELIST_TEXT.len() + 1) };
+/// destroyed at exit, as the guarded C++ static is. Only its block matters.
+fn whitelist() -> &'static [u8] {
+    const TEXT: &[u8] = b" {|}~:;<=>?@!#$%&()*+,-./[]^_`";
+    static BLOCK: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+    static INIT: std::sync::Once = std::sync::Once::new();
+    // SAFETY: `atexit` has this signature, and takes any function.
+    unsafe extern "C" {
+        safe fn atexit(f: extern "C" fn()) -> i32;
     }
-}
-
-unsafe fn whitelist() -> &'static [u8] {
-    WHITELIST_INIT.call_once(|| {
-        let p = operator_new(WHITELIST_TEXT.len() + 1);
-        core::ptr::copy_nonoverlapping(WHITELIST_TEXT.as_ptr(), p, WHITELIST_TEXT.len());
-        *p.add(WHITELIST_TEXT.len()) = 0;
-        WHITELIST.store(p, Ordering::Release);
-        atexit(whitelist_dtor);
+    extern "C" fn free() {
+        let block = BLOCK.swap(core::ptr::null_mut(), Ordering::AcqRel);
+        if !block.is_null() {
+            // SAFETY: the block is from `operator new` with this size, and is taken once.
+            unsafe { operator_delete(block, TEXT.len() + 1) };
+        }
+    }
+    INIT.call_once(|| {
+        // SAFETY: any size can be asked for.
+        BLOCK.store(unsafe { operator_new(TEXT.len() + 1) }, Ordering::Release);
+        atexit(free);
     });
-    WHITELIST_TEXT
+    TEXT
 }
 
 /// `static bool contains_invalids(StringData)`
-unsafe fn contains_invalids(data: &[u8]) -> bool {
+fn contains_invalids(data: &[u8]) -> bool {
     let whitelist = whitelist();
-    let mut i = 0usize;
-    let end = data.len();
-    while i < end {
-        let c = data[i];
-        let len = crate::unicode::sequence_length(c as i8 as i32);
-        if len == 1 {
-            if crate::uri::isalnum(c as i32) == 0 && !whitelist.contains(&c) {
-                return true;
-            }
+    let mut rest = data.iter();
+    while let Some(&c) = rest.next() {
+        let len = crate::unicode::sequence_length(i32::from(c as i8));
+        let is_valid = if len == 1 {
+            crate::uri::isalnum(i32::from(c)) != 0 || whitelist.contains(&c)
         } else {
-            for _ in 1..len {
-                i += 1;
-                if i == end || data[i] & 0x80 == 0 {
-                    return true;
-                }
-            }
+            (1..len).all(|_| rest.next().is_some_and(|c| c & 0x80 != 0))
+        };
+        if !is_valid {
+            return true;
         }
-        i += 1;
     }
     false
 }
 
 /// `print_value<StringData>`: `"text"`, or `B64"..."` when the text holds
 /// anything outside alphanumerics, the whitelist and well-formed UTF-8.
+///
+/// # Safety
+/// `data` must be null or readable for `size` bytes. Else as for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_10StringDataEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_string(ret: *mut u8, data: *const u8, size: usize) -> *mut u8 {
-    if data.is_null() {
-        std_string_from_bytes(ret, b"NULL");
-        return ret;
-    }
-    let bytes = core::slice::from_raw_parts(data, size);
-    s_init_empty(ret);
-    let mut out_guard = string_guard();
-    // `out` is the return slot: on unwinding it is destroyed like the C++ local.
-    out_guard.constructed(std_string_dispose);
-    let _ = out_guard.ptr();
-    if contains_invalids(bytes) {
-        let mut eg = string_guard();
-        let encoded_size = 4 * ((size + 2) / 3);
-        std_string_init_resized(eg.ptr(), encoded_size);
-        let e = armed(&mut eg);
-        crate::base64::base64_encode(data, size, s_ptr(e), encoded_size);
-        // out = "B64\"" + encode_buffer + "\"";
-        let mut tg = string_guard();
-        s_init_empty(tg.ptr());
-        let t = armed(&mut tg);
-        string_reserve(t, 4 + encoded_size);
-        s_append(t, b"B64\"");
-        s_append(t, s_bytes(e));
-        s_append(t, b"\"");
-        s_move_assign(ret, t);
-        tg.destroy();
-        eg.destroy();
-    } else {
-        string_reserve(ret, size + 2);
-        string_push_back(ret, b'"');
-        for &c in bytes {
-            string_push_back(ret, c);
+    // SAFETY: same contract.
+    let Some(bytes) = (unsafe { StringData { data, size }.as_bytes() }) else {
+        // SAFETY: same contract.
+        return unsafe { return_text(ret, b"NULL") };
+    };
+    let print = |out: &mut StdString| {
+        if !contains_invalids(bytes) {
+            out.reserve(size + 2);
+            out.push(b'"');
+            out.append(bytes);
+            out.push(b'"');
+            return;
         }
-        string_push_back(ret, b'"');
-    }
-    // Disarm: the string now belongs to the caller.
-    core::mem::forget(out_guard);
-    ret
+        let encode = |text: *mut u8| {
+            // SAFETY: the storage is that of a local string.
+            let text = unsafe { StdString::construct_resized(text.cast(), 4 * size.div_ceil(3)) };
+            crate::base64::encode(bytes, text);
+        };
+        // SAFETY: `encode` constructs a string.
+        unsafe {
+            with_result(encode, |encoded| {
+                with_string(b"", |quoted| {
+                    quoted.reserve(4 + encoded.as_bytes().len());
+                    quoted.append(b"B64\"");
+                    quoted.append(encoded.as_bytes());
+                    quoted.append(b"\"");
+                    out.move_assign(quoted);
+                });
+            });
+        }
+    };
+    // SAFETY: same contract.
+    unsafe { return_built(ret, print) } // Throws
 }
 
-/// `print_value<Timestamp>`: `"NULL"` or `T<seconds>:<nanoseconds>`.
+/// `print_value<Timestamp>`: `"NULL"` or `T<seconds>:<nanoseconds>`. The words are those of the
+/// `Timestamp`.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_9TimestampEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_timestamp(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    if (w1 >> 32) as u8 != 0 {
-        std_string_from_bytes(ret, b"NULL");
-        return ret;
+    // SAFETY: same contract.
+    unsafe {
+        if (w1 >> 32) as u8 != 0 {
+            return return_text(ret, b"NULL");
+        }
+        stringstream_str_of_outlined(ret.cast(), |out| {
+            out.write(b"T").long(w0 as i64).write(b":").int(w1 as i32); // Throws
+        });
     }
-    let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-    stringstream_ctor(ss.ptr());
-    ss.constructed(destroy_stringstream);
-    let o = ss.ptr().add(L::StdStringstream_ostream);
-    insert_cstr(o, c"T");
-    ostream_insert_long(o, w0 as i64);
-    insert_cstr(o, c":");
-    ostream_insert_int(o, w1 as u32 as i32);
-    stringstream_str(ret, ss.ptr());
-    ss.destroy();
     ret
 }
 
-/// `prefix + s + suffix` on an rvalue `s` (in `ret`):
-/// `s.insert(0, prefix)` then `append(suffix)`.
-unsafe fn wrap_in_place(ret: *mut u8, prefix: &[u8], suffix: &[u8]) {
-    s_prepend(ret, prefix);
-    s_append(ret, suffix);
+/// `prefix + print() + suffix`
+///
+/// # Safety
+/// `print` must construct a `std::string` at `ret`, which must stay in place.
+unsafe fn print_between(ret: *mut u8, prefix: &[u8], print: impl FnOnce(), suffix: &[u8]) -> *mut u8 {
+    print(); // Throws
+    // SAFETY: same contract.
+    let text = unsafe { string_mut(ret) };
+    text.prepend(prefix);
+    text.append(suffix);
+    ret
 }
 
-/// `print_value<ObjectId>`: `"oid(" + oid.to_string() + ")"`.
+/// `print_value<ObjectId>`: `"oid(" + oid.to_string() + ")"`. The words are those of the
+/// `ObjectId`.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_8ObjectIdEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_object_id(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    let mut raw = [0u8; 16];
-    raw[..8].copy_from_slice(&w0.to_le_bytes());
-    raw[8..].copy_from_slice(&w1.to_le_bytes());
-    crate::object_id::to_string(ret, &*raw.as_ptr().cast());
-    let mut g = string_guard();
-    s_move_construct(g.ptr(), ret);
-    let s = armed(&mut g);
-    wrap_in_place(s, b"oid(", b")");
-    s_move_construct(ret, s);
-    g.destroy();
-    ret
+    let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
+    let id = ObjectIdV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
+    let print = || {
+        // SAFETY: same contract.
+        unsafe { crate::object_id::to_string(ret, &id) };
+    };
+    // SAFETY: same contract. `print` constructs the string.
+    unsafe { print_between(ret, b"oid(", print, b")") }
 }
 
 /// `print_value<ObjKey>`: `"NULL"` or `O<value>`, through a `std::stringstream`.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_6ObjKeyEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_obj_key(ret: *mut u8, key: i64) -> *mut u8 {
-    let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-    stringstream_ctor(ss.ptr());
-    ss.constructed(destroy_stringstream);
-    let o = ss.ptr().add(L::StdStringstream_ostream);
-    if key == -1 {
-        insert_cstr(o, c"NULL");
-    } else {
-        insert_cstr(o, c"O");
-        ostream_insert_long(o, key);
-    }
-    stringstream_str(ret, ss.ptr());
-    ss.destroy();
+    let print = |out: &mut OStream| {
+        if key == L::ObjKey_null_value {
+            out.write(b"NULL"); // Throws
+        } else {
+            out.write(b"O").long(key); // Throws
+        }
+    };
+    // SAFETY: same contract.
+    unsafe { stringstream_str_of_outlined(ret.cast(), print) }; // Throws
     ret
 }
 
 /// `print_value(ObjLink, Group*)`: `"NULL"`; `obj("<table>",<pk>)` when the
 /// target table has a primary key and the object exists; else `L<table>:<key>`.
+///
+/// # Safety
+/// `group` must be null or a live `Group`. Else as for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueB5cxx11ENS_7ObjLinkEPNS_5GroupE"]
-pub unsafe extern "C-unwind" fn print_value_obj_link(ret: *mut u8, obj_key: i64, table_key: u64, g: *mut u8) -> *mut u8 {
-    let table_key = table_key as u32;
-    if !(table_key != L::TableKey_null_value && obj_key != L::ObjKey_null_value) {
-        std_string_from_bytes(ret, b"NULL");
-        return ret;
-    }
-    let target = if g.is_null() {
-        crate::table_ref::const_table_ref_unsafe_create(core::ptr::null())
-    } else {
-        // Group::get_table(TableKey): check_attached(), then the table.
-        if *g.add(L::Group_m_attached) == 0 {
-            throw_stale_accessor();
+pub unsafe extern "C-unwind" fn print_value_obj_link(
+    ret: *mut u8,
+    obj_key: i64,
+    table_key: u64,
+    group: *mut u8,
+) -> *mut u8 {
+    let link = ObjLink::new(obj_key, table_key as u32);
+    // SAFETY: same contract.
+    unsafe {
+        if !link.truthy() {
+            return return_text(ret, b"NULL");
         }
-        let ndx = group_key2ndx_checked(g, table_key);
-        let t = group_do_get_table(g, ndx);
-        crate::table_ref::table_ref_unsafe_create(t)
-    };
-    let pk_col = if const_table_ref_bool(&target) {
-        table_get_primary_key_column(Table::from_ptr(table_ref_arrow(&target)))
-    } else {
-        NULL_COL_KEY
-    };
-    if pk_col != NULL_COL_KEY {
-        // Table::try_get_object(key) = ClusterTree::try_get_obj(key)
-        let t = table_ref_arrow(&target);
-        let clusters = t.add(L::Table_m_clusters);
-        let state = cluster_tree_try_get(clusters, obj_key);
-        let index = state.index;
-        if index != NPOS {
-            let mem = state.mem;
-            let tr = cluster_tree_get_table_ref(clusters);
-            let mut obj = [0u64; L::Obj_SIZE / 8];
-            obj_ctor(obj.as_mut_ptr().cast(), tr, mem, obj_key, index);
-            let mut pk_val = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
-            obj_get_any(&mut pk_val, obj.as_ptr().cast(), pk_col);
-
-            let mut os = CxxObj::<OSTRINGSTREAM_WORDS>::new();
-            ostringstream_ctor(os.ptr());
-            os.constructed(destroy_ostringstream);
-            let o = os.ptr().add(L::StdOstringstream_ostream);
-            insert_cstr(o, c"obj(");
-            let name = table_get_name(Table::from_ptr(table_ref_arrow(&target)));
-            let mut ng = string_guard();
-            print_value_string(ng.ptr(), name.data, name.size);
-            let n = armed(&mut ng);
-            ostream_insert(o, s_ptr(n), s_len(n) as isize);
-            insert_cstr(o, c",");
-            ostream_insert_mixed(o, &pk_val);
-            insert_char(o, b')');
-            ng.destroy();
-            ostringstream_str(ret, os.ptr());
-            release_ostringstream_buf(os.ptr());
-            os.destroy();
-            return ret;
+        let table = Group::from_ptr(group).map(|group| group.attached_table(link.table)); // Throws
+        let with_key = table.filter(|table| table.primary_key_col() != COLKEY_NULL);
+        if let Some((table, object)) = with_key.and_then(|table| Some((table, table.clusters.find(link.key)?))) {
+            let primary_key = object.value(table.primary_key_col()); // Throws
+            ostringstream_str_of(ret.cast(), |out| {
+                out.write(b"obj("); // Throws
+                let name = get_name(table);
+                let print = |text| {
+                    print_value_string(text, name.data, name.size); // Throws
+                };
+                with_result(print, |name| {
+                    out.write(name.as_bytes()).write(b","); // Throws
+                    ostream_mixed(out.as_mut_ptr(), &primary_key); // Throws
+                    out.put(b')'); // Throws
+                });
+            });
+        } else {
+            stringstream_str_of_outlined(ret.cast(), |out| {
+                out.write(b"L").ulong(u64::from(link.table)).write(b":").long(link.key); // Throws
+            });
         }
     }
-    let mut ss = CxxObj::<STRINGSTREAM_WORDS>::new();
-    stringstream_ctor(ss.ptr());
-    ss.constructed(destroy_stringstream);
-    let o = ss.ptr().add(L::StdStringstream_ostream);
-    insert_cstr(o, c"L");
-    ostream_insert_ulong(o, table_key as u64);
-    insert_cstr(o, c":");
-    ostream_insert_long(o, obj_key);
-    stringstream_str(ret, ss.ptr());
-    ss.destroy();
     ret
 }
 
 /// `throw StaleAccessor("Stale transaction")`
 #[cold]
-pub(crate) unsafe fn throw_stale_accessor() -> ! {
-    use crate::exceptions::StaleAccessor;
-    let pe = crate::cxx::PendingException::new(L::Exception_SIZE);
-    let e = pe.ptr();
-    let msg = b"Stale transaction";
-    crate::exceptions::logic_error_c1(e, crate::error_codes::code::StaleAccessor, msg.len(), msg.as_ptr());
-    *(e as *mut *const u8) = (StaleAccessor::VTABLE.as_ptr() as *const u8).wrapping_add(16);
-    pe.throw(StaleAccessor::TI.as_ptr().cast(), stale_accessor_d1)
-}
-unsafe extern "C" fn stale_accessor_d1(this: *mut u8) {
-    crate::exceptions::StaleAccessor::d1(this)
+pub(crate) fn throw_stale_accessor() -> ! {
+    throw(Class::StaleAccessor, crate::error_codes::code::StaleAccessor, b"Stale transaction")
 }
 
-/// `print_value<UUID>`: `"uuid(" + uuid.to_string() + ")"`.
+/// `print_value<UUID>`: `"uuid(" + uuid.to_string() + ")"`. The words are those of the `UUID`.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_4UUIDEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_uuid(ret: *mut u8, w0: u64, w1: u64) -> *mut u8 {
-    let raw = [w0, w1];
-    crate::uuid::to_string(ret, &*raw.as_ptr().cast());
-    let mut g = string_guard();
-    s_move_construct(g.ptr(), ret);
-    let s = armed(&mut g);
-    wrap_in_place(s, b"uuid(", b")");
-    s_move_construct(ret, s);
-    g.destroy();
-    ret
+    let words = [w0.to_ne_bytes(), w1.to_ne_bytes()];
+    let uuid = UuidV { bytes: core::array::from_fn(|i| words.as_flattened()[i]) };
+    let print = || {
+        // SAFETY: same contract.
+        unsafe { crate::uuid::to_string(ret, &uuid) };
+    };
+    // SAFETY: same contract. `print` constructs the string.
+    unsafe { print_between(ret, b"uuid(", print, b")") }
 }
 
 /// `print_value<TypeOfValue>`: `'"' + type.to_string() + '"'`.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueINS_11TypeOfValueEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_type_of_value(ret: *mut u8, attributes: i64) -> *mut u8 {
-    crate::query_value::to_string(ret, (&attributes as *const i64).cast());
-    let mut g = string_guard();
-    s_move_construct(g.ptr(), ret);
-    let s = armed(&mut g);
-    // _M_replace_aux(0, 0, 1, '"'), then append(1, '"')
-    s_prepend(s, b"\"");
-    string_push_back(s, b'"');
-    s_move_construct(ret, s);
-    g.destroy();
-    ret
+    let print = || {
+        // SAFETY: same contract.
+        unsafe { crate::query_value::to_string(ret, &TypeOfValue { m_attributes: attributes }) };
+    };
+    // SAFETY: same contract. `print` constructs the string.
+    unsafe { print_between(ret, b"\"", print, b"\"") }
 }
 
 /// `print_value<const Geospatial&>`: `geo.to_string()`.
+///
+/// # Safety
+/// `geo` must be a live `Geospatial`. Else as for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer11print_valueIRKNS_10GeospatialEEENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEET_"]
 pub unsafe extern "C-unwind" fn print_value_geospatial(ret: *mut u8, geo: *const u8) -> *mut u8 {
-    geospatial_to_string(ret, geo)
+    // SAFETY: same contract.
+    unsafe { geospatial_to_string(ret, geo) } // Throws
 }
 
 // --- SerialisationState ---------------------------------------------------------
 
-/// The `std::vector<std::string> subquery_prefix_list` as (begin, end).
-unsafe fn prefix_list(this: *const u8) -> (*const u8, *const u8) {
-    let v = this.add(L::SerialisationState_subquery_prefix_list);
-    (*fld::<*const u8>(v, L::StdVector_start), *fld::<*const u8>(v, L::StdVector_finish))
+/// `realm::util::serializer::SerialisationState`
+#[repr(C)]
+pub struct SerialisationState {
+    subquery_prefix_list: StdVec<StdString>,
+    group: *mut u8,
 }
+const _: () = {
+    assert!(offset_of!(SerialisationState, subquery_prefix_list) == L::SerialisationState_subquery_prefix_list);
+    assert!(offset_of!(SerialisationState, group) == L::SerialisationState_group);
+};
 
-/// `Table::get_column_key(StringData name)` (inline): the spec's name index,
-/// then `spec_ndx2colkey`.
-unsafe fn table_get_column_key(t: *const u8, name: &[u8]) -> i64 {
-    let sd = crate::array_string_short::StringData { data: name.as_ptr(), size: name.len() };
-    let spec_ndx = crate::array_string_short::find_first(t.add(L::Table_m_spec + L::Spec_m_names), sd, 0, NPOS);
-    if spec_ndx == NPOS {
-        return NULL_COL_KEY;
+impl SerialisationState {
+    /// # Safety
+    /// `this` must be a live `SerialisationState` that does not change during `'a`.
+    unsafe fn from_ptr<'a>(this: *const u8) -> &'a Self {
+        // SAFETY: same contract.
+        unsafe { &*this.cast() }
     }
-    let s2l = *fld::<*const u32>(t, L::Table_m_spec_ndx2leaf_ndx + L::StdVector_start);
-    let l2c = *fld::<*const i64>(t, L::Table_m_leaf_ndx2colkey + L::StdVector_start);
-    *l2c.add(*s2l.add(spec_ndx) as usize)
+
+    /// Appends the name of a column.
+    ///
+    /// # Safety
+    /// The table must be alive.
+    unsafe fn append_column_name(&self, text: &mut StdString, table: &Table, col_key: i64) {
+        // SAFETY: same contract.
+        let build = |name: *mut u8| unsafe { self.column_name(name, table, col_key) }; // Throws
+        // SAFETY: the function constructs the string.
+        unsafe { with_result(build, |name| text.append(name.as_bytes())) }; // Throws
+    }
+
+    /// `get_column_name(table, col_key)`
+    ///
+    /// # Safety
+    /// As for [`return_text`].
+    unsafe fn column_name(&self, ret: *mut u8, table: &Table, col_key: i64) {
+        // SAFETY: same contract. An origin is a table of the same group. The format uses two values.
+        unsafe {
+            if crate::obj::col_type(col_key) == u64::from(L::ColType_BackLink) {
+                let origin = find_backlink_origin(table, col_key); // Throws
+                let (origin, origin_col) = origin.get().expect("a backlink column has an origin");
+                let origin = Table::from_ref(&origin); // Throws
+                let class_name = get_class_name(origin);
+                let build = |name: *mut u8| self.column_name(name, origin, origin_col); // Throws
+                with_result(build, |name| {
+                    let values = [string_printable(class_name), text_printable(name)];
+                    format(ret, c"@links.%1.%2".as_ptr().cast(), values.as_ptr(), values.len()); // Throws
+                });
+            } else if col_key == COLKEY_NULL {
+                return_text(ret, b"");
+            } else {
+                let name = table.column_name(col_key);
+                with_string(name.as_bytes().unwrap_or_default(), |name| {
+                    escape_whitespace(name);
+                    StdString::move_construct(ret.cast(), name);
+                });
+            }
+        }
+    }
 }
 
-/// `Table::get_column_name(ColKey)` (inline).
-unsafe fn table_get_column_name(t: *const u8, col_key: i64) -> StringData {
-    let leaf_ndx = (col_key as u64 & 0xFFFF) as usize;
-    let map = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx + L::StdVector_start);
-    crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), *map.add(leaf_ndx))
+/// `Printable(const std::string&)`: a view of the string.
+fn text_printable(text: &StdString) -> Printable {
+    Printable::bytes(text.as_bytes())
+}
+
+/// Puts a backslash before every whitespace character. Tab, CR and LF also become `t`, `r`, `n`.
+fn escape_whitespace(text: &mut StdString) {
+    let mut from = 0;
+    let is_space = |c: &u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
+    while let Some(found) = text.as_bytes().iter().skip(from).position(is_space) {
+        let pos = from + found;
+        let c = &mut text.as_bytes_mut()[pos];
+        *c = match *c {
+            b'\t' => b't',
+            b'\r' => b'r',
+            b'\n' => b'n',
+            space => space,
+        };
+        insert_backslash(text, pos);
+        from = pos + 2;
+    }
+}
+
+/// `text = text.substr(0, pos) + "\\" + text.substr(pos)`. GCC evaluates the right operand of
+/// the outer `+` first; the allocation log shows it (`+tail +head +grow`).
+fn insert_backslash(text: &mut StdString, pos: usize) {
+    let (mut tail, mut head, mut joined) = (StdStringObj::new(), StdStringObj::new(), StdStringObj::new());
+    let (before, after) = text.as_bytes().split_at(pos);
+    // SAFETY: the guards have room for the strings, and stay in place.
+    unsafe {
+        tail.construct(|tail| StdString::construct_from(tail.cast(), after));
+        head.construct(|head| StdString::construct_from(head.cast(), before));
+        head.string().append(b"\\");
+        // operator+(string&&, string&&): insert into the rhs when only it has room.
+        let (head, tail) = (head.string(), tail.string());
+        let size = head.as_bytes().len() + tail.as_bytes().len();
+        let source = if size > head.capacity() && size <= tail.capacity() {
+            tail.prepend(head.as_bytes());
+            tail
+        } else {
+            head.append(tail.as_bytes());
+            head
+        };
+        joined.construct(|joined| StdString::move_construct(joined.cast(), source));
+    }
+    text.move_assign(joined.string());
 }
 
 /// `std::string SerialisationState::get_variable_name(ConstTableRef)`: the
 /// first of `$x, $y, $z, $a, ..., $w, $xx, ...` that is neither a prefix in
 /// use nor a column name.
+///
+/// # Safety
+/// `this` must be a live `SerialisationState`, and `table` a table whose memory is still there.
+/// Else as for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer18SerialisationState17get_variable_nameB5cxx11ENS_13ConstTableRefE"]
 pub unsafe extern "C-unwind" fn get_variable_name(ret: *mut u8, this: *mut u8, table: TableRef) -> *mut u8 {
-    let mut pg = string_guard();
-    std_string_from_bytes(pg.ptr(), b"$");
-    let guess_prefix = armed(&mut pg);
     const START: u8 = b'x';
-    let mut add_char = START;
-    loop {
-        // std::string guess = guess_prefix + add_char;
-        let mut gg = string_guard();
-        std_string_from_bytes(gg.ptr(), s_bytes(guess_prefix));
-        let guess = armed(&mut gg);
-        string_push_back(guess, add_char);
-        let (mut it, end) = prefix_list(this);
-        let mut found_duplicate = false;
-        while it != end {
-            if s_bytes(it) == s_bytes(guess) {
-                found_duplicate = true;
+    // SAFETY: same contract.
+    let state = unsafe { SerialisationState::from_ptr(this) };
+    let is_taken = |name: &[u8]| {
+        let is_prefix = state.subquery_prefix_list.as_slice().iter().any(|prefix| prefix.as_bytes() == name);
+        is_prefix || {
+            // SAFETY: same contract.
+            let table = unsafe { Table::from_ref(&table) }; // Throws
+            table.column_key(StringData { data: name.as_ptr(), size: name.len() }) != COLKEY_NULL
+        }
+    };
+    with_string(b"$", |prefix| {
+        let mut last = START;
+        loop {
+            let is_free = with_string(prefix.as_bytes(), |guess| {
+                guess.push(last);
+                let is_free = !is_taken(guess.as_bytes()); // Throws
+                if is_free {
+                    // SAFETY: same contract. Both strings stay in place.
+                    unsafe { StdString::move_construct(ret.cast(), guess) };
+                }
+                is_free
+            });
+            if is_free {
                 break;
             }
-            it = it.add(L::StdString_SIZE);
-        }
-        let taken = found_duplicate || {
-            let t = const_table_ref_arrow(&table);
-            table_get_column_key(t, s_bytes(guess)) != NULL_COL_KEY
-        };
-        if taken {
-            // next_guess()
-            add_char = ((add_char as i32 + 1 - b'a' as i32) % (b'z' as i32 - b'a' as i32 + 1) + b'a' as i32) as u8;
-            if add_char == START {
-                string_push_back(guess_prefix, add_char);
+            last = if last == b'z' { b'a' } else { last + 1 };
+            if last == START {
+                prefix.push(last);
             }
-            gg.destroy();
-            continue;
         }
-        s_move_construct(ret, guess);
-        gg.destroy();
-        pg.destroy();
-        return ret;
-    }
+    });
+    ret
 }
-
-/// GCC evaluates `substr(pos)` (the right operand of the outer `+`) before
-/// `substr(0, pos) + "\\"`; the allocation log shows it (`+tail +head +grow`).
-const TAIL_FIRST: bool = true;
 
 /// `std::string SerialisationState::get_column_name(ConstTableRef, ColKey)`:
 /// a backlink column is `@links.<origin class>.<origin column>`; otherwise the
-/// column name with a backslash before every whitespace character (tab, CR
-/// and LF also become `t`, `r`, `n`).
+/// column name with its whitespace escaped.
+///
+/// # Safety
+/// As for [`get_variable_name`].
 #[export_name = "_ZN5realm4util10serializer18SerialisationState15get_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_column_name(ret: *mut u8, this: *mut u8, table: TableRef, col_key: i64) -> *mut u8 {
-    let col_type = ((col_key as u64 >> 16) & 0x3F) as u32;
-    if col_type == L::ColType_BackLink {
-        let origin = table_find_backlink_origin(Table::from_ptr(const_table_ref_arrow(&table)), col_key);
-        let (first, second) = origin.get().expect("a backlink column has an origin");
-        let source_table_name = table_get_class_name(Table::from_ptr(const_table_ref_arrow(&first)));
-        let mut sg = string_guard();
-        get_column_name(sg.ptr(), this, first, second);
-        let source_col_name = armed(&mut sg);
-        let values = [p_sd(source_table_name), p_std_string(source_col_name)];
-        crate::to_string::format(ret, c"@links.%1.%2".as_ptr().cast(), values.as_ptr().cast(), values.len());
-        sg.destroy();
-        return ret;
+pub unsafe extern "C-unwind" fn get_column_name(
+    ret: *mut u8,
+    this: *mut u8,
+    table: TableRef,
+    col_key: i64,
+) -> *mut u8 {
+    // SAFETY: same contract. Without a column, the table is not used.
+    unsafe {
+        if col_key == COLKEY_NULL {
+            return return_text(ret, b"");
+        }
+        SerialisationState::from_ptr(this).column_name(ret, Table::from_ref(&table), col_key); // Throws
     }
-    if col_key == NULL_COL_KEY {
-        s_init_empty(ret);
-        return ret;
-    }
-    let name = table_get_column_name(const_table_ref_arrow(&table), col_key);
-    let mut cg = string_guard();
-    std_string_from_bytes(cg.ptr(), core::slice::from_raw_parts(name.data, name.size));
-    let col_name = armed(&mut cg);
-    let mut pos = find_ws(s_bytes(col_name), 0);
-    while pos != NPOS {
-        let p = s_ptr(col_name).add(pos);
-        match *p {
-            b'\t' => *p = b't',
-            b'\r' => *p = b'r',
-            b'\n' => *p = b'n',
-            _ => {}
-        }
-        // col_name = col_name.substr(0, pos) + "\\" + col_name.substr(pos);
-        let mut ag = string_guard(); // substr(0, pos), then + "\\"
-        let mut bg = string_guard(); // substr(pos)
-        let whole = s_bytes(col_name);
-        if TAIL_FIRST {
-            std_string_from_bytes(bg.ptr(), &whole[pos..]);
-            bg.constructed(std_string_dispose);
-            std_string_from_bytes(ag.ptr(), &whole[..pos]);
-            ag.constructed(std_string_dispose);
-            s_append(ag.ptr(), b"\\");
-        } else {
-            std_string_from_bytes(ag.ptr(), &whole[..pos]);
-            ag.constructed(std_string_dispose);
-            s_append(ag.ptr(), b"\\");
-            std_string_from_bytes(bg.ptr(), &whole[pos..]);
-            bg.constructed(std_string_dispose);
-        }
-        let a = ag.ptr();
-        let b = bg.ptr();
-        // operator+(string&&, string&&): insert into the rhs when only it has room.
-        let size = s_len(a) + s_len(b);
-        let mut rg = string_guard();
-        if size > s_cap(a) && size <= s_cap(b) {
-            s_prepend(b, s_bytes(a));
-            s_move_construct(rg.ptr(), b);
-        } else {
-            s_append(a, s_bytes(b));
-            s_move_construct(rg.ptr(), a);
-        }
-        let r = armed(&mut rg);
-        s_move_assign(col_name, r);
-        // Temporaries die in reverse order of construction.
-        rg.destroy();
-        if TAIL_FIRST {
-            ag.destroy();
-            bg.destroy();
-        } else {
-            bg.destroy();
-            ag.destroy();
-        }
-        pos = find_ws(s_bytes(col_name), pos + 2);
-    }
-    s_move_construct(ret, col_name);
-    cg.destroy();
     ret
-}
-
-/// `find_first_of(" \t\r\n", from)`
-fn find_ws(s: &[u8], from: usize) -> usize {
-    if from >= s.len() {
-        return NPOS;
-    }
-    s[from..].iter().position(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n')).map_or(NPOS, |i| i + from)
 }
 
 /// `std::string SerialisationState::describe_column(ConstTableRef, ColKey)`
+///
+/// # Safety
+/// As for [`get_variable_name`], but `table` can be null.
 #[export_name = "_ZN5realm4util10serializer18SerialisationState15describe_columnB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn describe_column(ret: *mut u8, this: *mut u8, table: TableRef, col_key: i64) -> *mut u8 {
-    if const_table_ref_bool(&table) && col_key != NULL_COL_KEY {
-        let mut dg = string_guard();
-        s_init_empty(dg.ptr());
-        let desc = armed(&mut dg);
-        let (begin, end) = prefix_list(this);
-        if begin != end {
+pub unsafe extern "C-unwind" fn describe_column(
+    ret: *mut u8,
+    this: *mut u8,
+    table: TableRef,
+    col_key: i64,
+) -> *mut u8 {
+    // SAFETY: same contract.
+    let describe = |desc: &mut StdString| unsafe {
+        if table.table.is_null() || col_key == COLKEY_NULL {
+            return;
+        }
+        let state = SerialisationState::from_ptr(this);
+        if let Some(prefix) = state.subquery_prefix_list.as_slice().last() {
             // desc += subquery_prefix_list.back() + value_separator;
             // GCC 13 `__str_concat`: reserve(lhs + rhs), append both.
-            let back = s_bytes(end.sub(L::StdString_SIZE));
-            let mut tg = string_guard();
-            s_init_empty(tg.ptr());
-            let t = armed(&mut tg);
-            string_reserve(t, back.len() + 1);
-            s_append(t, back);
-            s_append(t, b".");
-            s_append(desc, s_bytes(t));
-            tg.destroy();
+            with_string(b"", |text| {
+                text.reserve(prefix.as_bytes().len() + 1);
+                text.append(prefix.as_bytes());
+                text.append(b".");
+                desc.append(text.as_bytes());
+            });
         }
-        let mut cg = string_guard();
-        get_column_name(cg.ptr(), this, table, col_key);
-        let c = armed(&mut cg);
-        s_append(desc, s_bytes(c));
-        cg.destroy();
-        s_move_construct(ret, desc);
-        dg.destroy();
-        return ret;
-    }
-    s_init_empty(ret);
-    ret
+        state.append_column_name(desc, Table::from_ref(&table), col_key); // Throws
+    };
+    // SAFETY: same contract.
+    unsafe { return_built(ret, describe) } // Throws
 }
 
 /// `std::string SerialisationState::get_backlink_column_name(ConstTableRef, ColKey)`
+///
+/// # Safety
+/// As for [`get_variable_name`].
 #[export_name = "_ZN5realm4util10serializer18SerialisationState24get_backlink_column_nameB5cxx11ENS_13ConstTableRefENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn get_backlink_column_name(ret: *mut u8, this: *mut u8, from: TableRef, col_key: i64) -> *mut u8 {
-    let target_table = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow(&from)), col_key);
-    let backlink_col = table_get_opposite_column(Table::from_ptr(const_table_ref_arrow(&from)), col_key);
-    get_column_name(ret, this, target_table, backlink_col)
+pub unsafe extern "C-unwind" fn get_backlink_column_name(
+    ret: *mut u8,
+    this: *mut u8,
+    from: TableRef,
+    col_key: i64,
+) -> *mut u8 {
+    // SAFETY: same contract. The opposite table is one of the same group.
+    unsafe {
+        let from = Table::from_ref(&from); // Throws
+        get_column_name(ret, this, get_opposite_table(from, col_key), get_opposite_column(from, col_key)) // Throws
+    }
 }
+
+/// The start of a C++ `LinkMap`.
+#[repr(C)]
+struct LinkMapHead {
+    /// Each is an `ExtendedColumnKey`, which is not used here.
+    link_column_keys: StdVec<u8>,
+    link_types: StdVec<i32>,
+    tables: StdVec<TableRef>,
+}
+const _: () = assert!(offset_of!(LinkMapHead, link_column_keys) == L::LinkMap_m_link_column_keys);
+const _: () = assert!(offset_of!(LinkMapHead, link_types) == L::LinkMap_m_link_types);
+const _: () = assert!(offset_of!(LinkMapHead, tables) == L::LinkMap_m_tables);
 
 /// `std::string SerialisationState::describe_columns(const LinkMap&, ColKey)`
+///
+/// # Safety
+/// `this` must be a live `SerialisationState`, and `link_map` a live `LinkMap` with a table. Else
+/// as for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer18SerialisationState16describe_columnsB5cxx11ERKNS_7LinkMapENS_6ColKeyE"]
-pub unsafe extern "C-unwind" fn describe_columns(ret: *mut u8, this: *mut u8, link_map: *const u8, target_col_key: i64) -> *mut u8 {
-    let mut dg = string_guard();
-    s_init_empty(dg.ptr());
-    let desc = armed(&mut dg);
-    let (begin, end) = prefix_list(this);
-    if begin != end {
-        s_append(desc, s_bytes(end.sub(L::StdString_SIZE)));
-    }
-    let keys = link_map.add(L::LinkMap_m_link_column_keys);
-    if *fld::<*const u8>(keys, L::StdVector_start) != *fld::<*const u8>(keys, L::StdVector_finish) {
-        if s_len(desc) != 0 {
-            s_append(desc, b".");
+pub unsafe extern "C-unwind" fn describe_columns(
+    ret: *mut u8,
+    this: *mut u8,
+    link_map: *const u8,
+    target_col_key: i64,
+) -> *mut u8 {
+    // SAFETY: same contract.
+    let describe = |desc: &mut StdString| unsafe {
+        let state = SerialisationState::from_ptr(this);
+        let links = &*link_map.cast::<LinkMapHead>();
+        let separate = |desc: &mut StdString| {
+            if !desc.as_bytes().is_empty() {
+                desc.append(b".");
+            }
+        };
+        if let Some(prefix) = state.subquery_prefix_list.as_slice().last() {
+            desc.append(prefix.as_bytes());
         }
-        let mut lg = string_guard();
-        link_map_description(lg.ptr(), link_map, this);
-        let l = armed(&mut lg);
-        s_append(desc, s_bytes(l));
-        lg.destroy();
-    }
-    let tables = link_map.add(L::LinkMap_m_tables);
-    let last = (*fld::<*const u8>(tables, L::StdVector_finish)).sub(L::ConstTableRef_SIZE);
-    let target = *(last as *const TableRef);
-    if const_table_ref_bool(&target) && target_col_key != NULL_COL_KEY {
-        if s_len(desc) != 0 {
-            s_append(desc, b".");
+        if !links.link_column_keys.is_empty() {
+            separate(desc);
+            let build = |text| {
+                link_map_description(text, link_map, this); // Throws
+            };
+            with_result(build, |text| desc.append(text.as_bytes())); // Throws
         }
-        let mut cg = string_guard();
-        get_column_name(cg.ptr(), this, target, target_col_key);
-        let c = armed(&mut cg);
-        s_append(desc, s_bytes(c));
-        cg.destroy();
-    }
-    s_move_construct(ret, desc);
-    dg.destroy();
-    ret
+        let target = links.tables.as_slice().last().expect("a link map has a base table");
+        if !target.table.is_null() && target_col_key != COLKEY_NULL {
+            separate(desc);
+            state.append_column_name(desc, Table::from_ref(target), target_col_key); // Throws
+        }
+    };
+    // SAFETY: same contract.
+    unsafe { return_built(ret, describe) } // Throws
 }
 
-/// `std::string SerialisationState::describe_expression_type(std::optional<ExpressionComparisonType>)`
+/// `std::string SerialisationState::describe_expression_type(std::optional<ExpressionComparisonType>)`.
+/// The low byte of `opt` is the value, and the next one is set if there is a value.
+///
+/// # Safety
+/// As for [`return_text`].
 #[export_name = "_ZN5realm4util10serializer18SerialisationState24describe_expression_typeB5cxx11ESt8optionalINS_24ExpressionComparisonTypeEE"]
 pub unsafe extern "C" fn describe_expression_type(ret: *mut u8, _this: *mut u8, opt: u32) -> *mut u8 {
-    let engaged = (opt >> 8) as u8 != 0;
-    let text: &[u8] = if engaged {
-        match opt as u8 {
-            L::ExpressionComparisonType_Any => b"ANY ",
-            L::ExpressionComparisonType_All => b"ALL ",
-            L::ExpressionComparisonType_None => b"NONE ",
-            _ => b"",
-        }
-    } else {
-        b""
+    const _: () = assert!(L::OptionalExpressionComparisonType_SIZE == 2);
+    let [value, engaged, ..] = opt.to_le_bytes();
+    let text: &[u8] = match value {
+        _ if engaged == 0 => b"",
+        L::ExpressionComparisonType_Any => b"ANY ",
+        L::ExpressionComparisonType_All => b"ALL ",
+        L::ExpressionComparisonType_None => b"NONE ",
+        _ => b"",
     };
-    std_string_from_bytes(ret, text);
-    ret
-}
-
-// --- Printable -------------------------------------------------------------------
-
-use crate::types::Printable;
-
-/// `Printable(const std::string&)` (inline): a string view of it.
-unsafe fn p_std_string(s: *const u8) -> Printable {
-    Printable::str(s_ptr(s), s_len(s))
-}
-/// `Printable(StringData)` (out of line).
-unsafe fn p_sd(s: StringData) -> Printable {
-    let mut p = Printable::EMPTY;
-    crate::to_string::printable_ctor_c1((&mut p as *mut Printable).cast(), s.data, s.size);
-    p
+    // SAFETY: same contract.
+    unsafe { return_text(ret, text) }
 }

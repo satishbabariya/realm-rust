@@ -1013,7 +1013,7 @@ pub unsafe extern "C-unwind" fn set(this: *mut u8, t: *const u8, col_key: i64, k
         }
     } else {
         let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), (&raw const value).cast(), L::Logger_max_width_of_value);
+        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
         text.constructed(std_string_dispose);
         let col_name = table_get_column_name(t, col_key);
         log(logger, TRACE, c"   Set '%1' to %2", &[p_sd(col_name), p_std_string(text.ptr())]);
@@ -1139,7 +1139,7 @@ pub unsafe extern "C-unwind" fn log_collection_operation(
         }
     } else {
         let mut text = StdStringObj::new();
-        mixed_to_string(text.ptr(), (&raw const value).cast(), L::Logger_max_width_of_value);
+        mixed_to_string(text.ptr(), &value, L::Logger_max_width_of_value);
         text.constructed(std_string_dispose);
         log(
             logger,

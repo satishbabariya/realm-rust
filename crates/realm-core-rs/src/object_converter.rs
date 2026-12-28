@@ -41,7 +41,7 @@ use crate::group::{do_get_table as group_do_get_table, group_key2ndx_checked};
 use crate::collection::base::CollectionType;
 use crate::lst::lnk_lst::LnkLst;
 use crate::lst::mixed::LstMixed;
-use crate::mixed::compare as mixed_compare_raw;
+use crate::mixed::compare as mixed_compare;
 use crate::spec::get_key as spec_get_key;
 use crate::table::columns::get_parent_group as table_get_parent_group;
 use crate::table::objects::get_primary_key_column as table_get_primary_key_column;
@@ -283,11 +283,6 @@ extern "C-unwind" {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-
-/// `Mixed::compare`
-unsafe fn mixed_compare(this: *const Mixed, other: *const Mixed) -> i32 {
-    mixed_compare_raw(this.cast(), other.cast())
-}
 
 #[inline]
 unsafe fn rd<T: Copy>(p: *const u8, off: usize) -> T {

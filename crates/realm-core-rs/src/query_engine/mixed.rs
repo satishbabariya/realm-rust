@@ -99,7 +99,7 @@ pub(crate) unsafe fn get_ownership(this: *mut u8) {
         if t != MT_STRING && t != MT_BINARY {
             return;
         }
-        let bin = crate::mixed::export_to_binary(value(this));
+        let bin = crate::mixed::export_to_binary(&*value(this));
         // OwnedBinaryData(bin.data(), bin.size()), move-assigned into m_buffer.
         let mut data: *mut u8 = core::ptr::null_mut();
         if !bin.data.is_null() {
@@ -478,7 +478,7 @@ unsafe fn types_comparable_with_value(this: *mut u8, key: i64) -> bool {
         crate::replication::table_get_object(obj.as_mut_ptr().cast(), t, key);
         let mut to_check = Mixed { m_type: 0, _pad: 0, w: [0; 2] };
         crate::serializer::obj_get_any(&mut to_check, obj.as_ptr().cast(), cond_col(this));
-        crate::mixed::types_are_comparable(&to_check, value(this))
+        crate::mixed::types_are_comparable(&to_check, &*value(this))
     }
 }
 
@@ -585,11 +585,11 @@ pub unsafe extern "C-unwind" fn mixed_node_equal_ins_find_first_local(this: *mut
         if t == MT_STRING || t == MT_BINARY {
             for i in start..end {
                 let val = leaf_get(this, i);
-                if !crate::mixed::types_are_comparable(v, &val) {
+                if !crate::mixed::types_are_comparable(&*v, &val) {
                     continue;
                 }
                 let val_as_str = crate::mixed::export_to_string(&val);
-                let mine = crate::mixed::export_to_string(v);
+                let mine = crate::mixed::export_to_string(&*v);
                 let upper = crate::serializer::s_ptr(this.add(EI_UCASE));
                 let lower = crate::serializer::s_ptr(this.add(EI_LCASE));
                 if equal_ins(

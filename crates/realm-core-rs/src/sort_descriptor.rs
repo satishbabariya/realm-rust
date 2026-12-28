@@ -152,7 +152,7 @@ unsafe fn obj_ctor(this: *mut u8, t: *mut u8, ver: u64, addr: *mut u8, r: u64, k
 /// Both point to valid `Mixed` values.
 unsafe fn mixed_compare(a: *const MixedV, b: *const MixedV) -> i32 {
     // SAFETY: caller contract; `MixedV` is a `Mixed` (asserted above).
-    unsafe { crate::mixed::compare(a.cast(), b.cast()) }
+    unsafe { crate::mixed::compare(&*a.cast(), &*b.cast()) }
 }
 /// # Safety
 /// `t` is a valid `Table`; `col` is a link column of it.

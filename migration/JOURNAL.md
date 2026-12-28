@@ -6911,3 +6911,7 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **Comparing two `Mixed` lists or dictionaries returns the result of the first nested collection,** as C++ does, so later
   elements are not compared.
 - **`get_collection_by_stable_path` returns null if a list on the path has no `Mixed` values.** C++ would use a null pointer.
+- **`Mixed::compare`, `hash` and arithmetic are safe Rust without assembly** (`mixed.rs`). The bits of a NaN result are those
+  of SSE, written out in the `Sse` trait. `INT64_MIN / -1` aborts with a panic, where C++ gets SIGFPE.
+- **`print_value` frees the buffer of its `stringstream` without a size:** GCC calls the destructor there and has it inline
+  in most other places. `stringstream_str_of_outlined` is for those functions. The unwind probe sees the difference.
