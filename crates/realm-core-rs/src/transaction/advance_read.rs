@@ -9,9 +9,9 @@
 //! `parse_transact_log(in, NullInstructionObserver&)` validation pass) is
 //! therefore not mirrored: it ends in `REALM_UNREACHABLE()`.
 
-use super::{db, fld, log_id, stage, Rli, RLI_LIVE, STAGE_READING, T_RL};
-use crate::db::txn::db_release_read_lock;
-use crate::db::txn::db_grab_read_lock;
+use super::{db, fld, log_id, read_lock, stage, STAGE_READING, T_RL};
+use crate::db::txn::{db_release_read_lock, grab_read_lock, ReadLockGuard};
+use crate::db::{LockType, ReadLockInfo};
 
 const TRANSACTION_HPP: &str = concat!(env!("REALM_UPSTREAM_SRC"), "/transaction.hpp\0");
 use crate::abi::array::LocalArray;
@@ -22,18 +22,6 @@ use crate::transact_log::parser::{BlockStream, ChangesetStream};
 use crate::db::{cat_transaction, db_logger, logger_do_log, p_uint, throw_wrong_transaction_state, would_log, LEVEL_TRACE};
 
 // --- advance_read ------------------------------------------------------------------
-
-/// `DB::ReadLockGuard`: releases the new read lock if `internal_advance_read`
-/// unwinds before taking it over.
-struct ReadLockGuard {
-    db: *mut u8,
-    rl: *mut u8,
-}
-impl Drop for ReadLockGuard {
-    fn drop(&mut self) {
-        unsafe { db_release_read_lock(self.db, self.rl) }
-    }
-}
 
 /// `ref_type GroupFriend::get_history_ref(Allocator&, ref_type top_ref) noexcept`
 unsafe fn get_history_ref(alloc: *mut u8, top_ref: u64) -> usize {
@@ -61,11 +49,10 @@ pub(super) unsafe fn internal_advance_read(
     writable: bool,
 ) -> bool {
     let dbp = db(this);
-    let mut new_read_lock = Rli::new();
-    db_grab_read_lock(new_read_lock.ptr(), dbp, RLI_LIVE as i32, version, index);
-    let cur = *fld::<u64>(this, T_RL + L::RLI_m_version);
-    if new_read_lock.version() == cur {
-        db_release_read_lock(dbp, new_read_lock.ptr());
+    let new_read_lock = grab_read_lock(dbp, LockType::Live, version, index);
+    let cur = read_lock(this).version;
+    if new_read_lock.version == cur {
+        db_release_read_lock(dbp, &new_read_lock);
         // History::update_early_from_top_ref() was not called; update the
         // allocator wrappers merely to update write protection.
         crate::group::update_allocator_wrappers(this, writable as u32);
@@ -76,17 +63,16 @@ pub(super) unsafe fn internal_advance_read(
                 cat_transaction(),
                 LEVEL_TRACE,
                 c"Tr %1: Already on version: %2",
-                &[p_uint(log_id(this)), p_uint(*fld::<u64>(this, T_RL + L::RLI_m_version))],
+                &[p_uint(log_id(this)), p_uint(read_lock(this).version)],
             );
         }
         return false;
     }
 
     let old_version = cur;
-    let guard = ReadLockGuard { db: dbp, rl: new_read_lock.ptr() };
-    let new_version = new_read_lock.version();
-    let new_file_size = *fld::<u64>(new_read_lock.ptr(), L::RLI_m_file_size);
-    let new_top_ref = *fld::<u64>(new_read_lock.ptr(), L::RLI_m_top_ref);
+    // Releases the new lock if this unwinds before it is taken over.
+    let guard = ReadLockGuard::new(dbp, new_read_lock);
+    let ReadLockInfo { version: new_version, file_size: new_file_size, top_ref: new_top_ref, .. } = new_read_lock;
 
     // Synchronize the reader's view of the file.
     let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);
@@ -104,9 +90,9 @@ pub(super) unsafe fn internal_advance_read(
     let mut input = ChangesetStream::new(history, old_version, new_version);
     crate::group::advance_transact(this, new_top_ref as usize, Some(&mut input), writable);
     // g.release()
-    core::mem::forget(guard);
-    db_release_read_lock(dbp, this.add(T_RL));
-    core::ptr::copy_nonoverlapping(new_read_lock.ptr(), this.add(T_RL), L::RLI_SIZE);
+    guard.release();
+    db_release_read_lock(dbp, read_lock(this));
+    *fld(this, T_RL) = new_read_lock;
 
     let logger = db_logger(dbp);
     if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
@@ -118,8 +104,8 @@ pub(super) unsafe fn internal_advance_read(
             &[
                 p_uint(log_id(this)),
                 p_uint(old_version),
-                p_uint(*fld::<u64>(this, T_RL + L::RLI_m_version)),
-                p_uint(*fld::<u64>(this, T_RL + L::RLI_m_top_ref)),
+                p_uint(read_lock(this).version),
+                p_uint(read_lock(this).top_ref),
             ],
         );
     }
@@ -133,7 +119,7 @@ pub unsafe extern "C-unwind" fn advance_read_null_observer(this: *mut u8, observ
         throw_wrong_transaction_state(b"Not a read transaction");
     }
     // It is an error if the new version precedes the currently bound one.
-    if version < *fld::<u64>(this, T_RL + L::RLI_m_version) {
+    if version < read_lock(this).version {
         crate::obj::throw_illegal_operation(b"Requesting an older version when advancing");
     }
     let Some(history) = HistoryRef::from_ptr(super::get_history(this)) else {

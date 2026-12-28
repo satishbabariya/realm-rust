@@ -64,7 +64,8 @@ use crate::table::objects::{
 };
 use crate::table_ref::table_ref_arrow;
 pub use crate::types::TableRef;
-use crate::db::txn::{db_do_commit, db_grab_read_lock};
+use crate::db::txn::{db_do_commit, grab_read_lock};
+use crate::db::{LockType, ReadLockInfo};
 use crate::group_writer::group_committer_commit;
 use crate::group::{
     attach_shared as group_attach_shared, remap_and_update_refs as group_remap_and_update_refs,
@@ -143,7 +144,6 @@ const ASYNC_HAS_COMMITS: i32 = 3;
 const ASYNC_SYNCING: i32 = 4;
 
 /// `DB::ReadLockInfo::Type::Live`
-const RLI_LIVE: u32 = 1;
 
 /// `Replication` virtuals used here.
 const REPL_GET_HISTORY_WRITE: usize = 0x110;
@@ -162,24 +162,15 @@ pub struct VersionID {
 }
 const _: () = assert!(core::mem::size_of::<VersionID>() == 16);
 
-/// `DB::ReadLockInfo`
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Rli([u64; L::RLI_SIZE / 8]);
-impl Rli {
-    /// `ReadLockInfo()`: `m_version = max`, `m_reader_idx = 0`, refs 0, `Live`.
-    fn new() -> Self {
-        Rli([u64::MAX, 0, 0, 0, RLI_LIVE as u64])
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    fn version(&self) -> u64 {
-        self.0[0]
-    }
-    fn reader_idx(&self) -> u64 {
-        self.0[1]
-    }
+/// `m_read_lock`
+#[inline]
+unsafe fn read_lock<'a>(t: *const u8) -> &'a ReadLockInfo {
+    &*fld(t, T_RL)
+}
+
+/// `db->grab_read_lock(ReadLockInfo::Live, VersionID())`
+unsafe fn grab_latest(t: *const u8) -> ReadLockInfo {
+    grab_read_lock(db(t), LockType::Live, u64::MAX, 0)
 }
 
 // --- externs --------------------------------------------------------------------
@@ -346,7 +337,7 @@ unsafe fn destroy_members(this: *mut u8) {
 
 /// `Transaction(DBRef db, SlabAlloc* alloc, DB::ReadLockInfo& rli, DB::TransactStage stage)`
 #[export_name = "_ZN5realm11TransactionC2ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const u8, stage: i32) {
+pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const ReadLockInfo, stage: i32) {
     group_c2(this, alloc);
     *fld::<*const u8>(this, 0) = TRANSACTION_VTABLE.as_ptr().add(2).cast();
     // db(_db): a copy of the shared_ptr
@@ -358,7 +349,7 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
     }
     *fld::<*mut u8>(this, T_HIST_READ) = null_mut();
     *fld::<*mut u8>(this, T_HIST) = null_mut();
-    core::ptr::copy_nonoverlapping(rli, this.add(T_RL), L::RLI_SIZE);
+    *fld(this, T_RL) = *rli;
     *fld::<bool>(this, T_OLDEST_SET) = false;
     *fld::<*mut u8>(this, T_COMMIT_EXC) = null_mut();
     *fld::<bool>(this, T_ASYNC_FAILED) = false;
@@ -384,11 +375,11 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
     *fld::<i32>(this, T_STAGE) = stage;
     group_attach_shared(
         this,
-        (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
-        (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+        (read_lock(this).top_ref) as usize,
+        (read_lock(this).file_size) as usize,
         u32::from(writable),
-        *fld::<u64>(rli, L::RLI_m_version),
-        *fld::<u64>(rli, L::RLI_m_reader_idx),
+        (*rli).version,
+        (*rli).reader_idx,
     );
     let logger = db_logger(db(this));
     if !logger.is_null() {
@@ -402,8 +393,8 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
                 &[
                     p_cstr(name.map_or(core::ptr::null(), |name| name.as_ptr().cast())),
                     p_uint(log_id(this)),
-                    p_uint(*fld::<u64>(rli, L::RLI_m_version)),
-                    p_uint(*fld::<u64>(this, T_RL + L::RLI_m_top_ref)),
+                    p_uint((*rli).version),
+                    p_uint(read_lock(this).top_ref),
                 ],
             );
         }
@@ -411,7 +402,7 @@ pub unsafe extern "C-unwind" fn transaction_c2(this: *mut u8, dbref: *const [*mu
     core::mem::forget(guard);
 }
 #[export_name = "_ZN5realm11TransactionC1ESt10shared_ptrINS_2DBEEPNS_9SlabAllocERNS2_12ReadLockInfoENS2_13TransactStageE"]
-pub unsafe extern "C-unwind" fn transaction_c1(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const u8, stage: i32) {
+pub unsafe extern "C-unwind" fn transaction_c1(this: *mut u8, dbref: *const [*mut u8; 2], alloc: *mut u8, rli: *const ReadLockInfo, stage: i32) {
     transaction_c2(this, dbref, alloc, rli, stage)
 }
 
@@ -524,12 +515,11 @@ pub unsafe extern "C-unwind" fn commit(this: *mut u8) -> u64 {
     let new_version = db_do_commit(db(this), this, 1);
     // grab a read lock on the latest snapshot and release it again, so that
     // m_read_lock is valid for wait_for_change
-    let mut lock_after_commit = Rli::new();
-    db_grab_read_lock(lock_after_commit.ptr(), db(this), RLI_LIVE as i32, u64::MAX, 0);
-    db_release_read_lock(db(this), lock_after_commit.ptr());
+    let lock_after_commit = grab_latest(this);
+    db_release_read_lock(db(this), &lock_after_commit);
     db_end_write_on_correct_thread(db(this));
     do_end_read(this);
-    core::ptr::copy_nonoverlapping(lock_after_commit.ptr(), this.add(T_RL), L::RLI_SIZE);
+    *fld(this, T_RL) = lock_after_commit;
     new_version
 }
 
@@ -584,22 +574,21 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
         || {
             // Grabbing the new lock before releasing the old one keeps the
             // transaction count from going to zero.
-            let mut new_read_lock = Rli::new();
-            db_grab_read_lock(new_read_lock.ptr(), db(this), RLI_LIVE as i32, u64::MAX, 0);
+            let new_read_lock = grab_latest(this);
             *fld::<*mut u8>(this, T_HIST) = null_mut();
             set_transact_stage(this, STAGE_READING);
             if commit_to_disk || oldest_set(this) {
-                db_release_read_lock(db(this), this.add(T_RL));
+                db_release_read_lock(db(this), read_lock(this));
             } else {
                 // m_oldest_version_not_persisted = m_read_lock
-                core::ptr::copy_nonoverlapping(this.add(T_RL), this.add(T_OLDEST), L::RLI_SIZE);
+                *fld(this, T_OLDEST) = *read_lock(this);
                 *fld::<bool>(this, T_OLDEST_SET) = true;
             }
             if commit_to_disk && oldest_set(this) {
-                db_release_read_lock(db(this), this.add(T_OLDEST));
+                db_release_read_lock(db(this), fld(this, T_OLDEST));
                 *fld::<bool>(this, T_OLDEST_SET) = false;
             }
-            core::ptr::copy_nonoverlapping(new_read_lock.ptr(), this.add(T_RL), L::RLI_SIZE);
+            *fld(this, T_RL) = new_read_lock;
             {
                 let _lck = AsyncLock::new(this);
                 let st = fld::<i32>(this, T_ASTAGE);
@@ -617,11 +606,11 @@ pub unsafe extern "C-unwind" fn commit_and_continue_as_read(this: *mut u8, commi
             // Remap the file if it has grown, and update refs in the node structure.
             group_remap_and_update_refs(
                 this,
-                (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
-                (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+                (read_lock(this).top_ref) as usize,
+                (read_lock(this).file_size) as usize,
                 u32::from(false),
             );
-            reader_idx = new_read_lock.reader_idx();
+            reader_idx = new_read_lock.reader_idx;
         },
         |e| {
             let logger = db_logger(db(this));
@@ -651,21 +640,20 @@ pub unsafe extern "C-unwind" fn commit_and_continue_writing(this: *mut u8) -> Ve
     }
     group_flush_accessors_for_commit(this);
     let version = db_do_commit(db(this), this, 1);
-    let mut lock_after_commit = Rli::new();
-    db_grab_read_lock(lock_after_commit.ptr(), db(this), RLI_LIVE as i32, u64::MAX, 0);
-    db_release_read_lock(db(this), this.add(T_RL));
-    core::ptr::copy_nonoverlapping(lock_after_commit.ptr(), this.add(T_RL), L::RLI_SIZE);
+    let lock_after_commit = grab_latest(this);
+    db_release_read_lock(db(this), read_lock(this));
+    *fld(this, T_RL) = lock_after_commit;
     let repl = *fld::<*mut u8>(db(this), L::DB_m_replication);
     if !repl.is_null() {
-        repl_initiate_transact(repl, this, lock_after_commit.version(), false);
+        repl_initiate_transact(repl, this, lock_after_commit.version, false);
     }
     group_remap_and_update_refs(
         this,
-        (*fld::<u64>(this, T_RL + L::RLI_m_top_ref)) as usize,
-        (*fld::<u64>(this, T_RL + L::RLI_m_file_size)) as usize,
+        (read_lock(this).top_ref) as usize,
+        (read_lock(this).file_size) as usize,
         u32::from(true),
     );
-    VersionID { version, index: lock_after_commit.reader_idx() }
+    VersionID { version, index: lock_after_commit.reader_idx }
 }
 
 /// `TransactionRef Transaction::freeze()`
@@ -674,16 +662,16 @@ pub unsafe extern "C-unwind" fn freeze(ret: *mut [*mut u8; 2], this: *mut u8) ->
     if stage(this) != STAGE_READING {
         throw_wrong_transaction_state(b"Can only freeze a read transaction");
     }
-    let rl = this.add(T_RL);
-    db_start_frozen(ret, db(this), *fld::<u64>(rl, L::RLI_m_version), *fld::<u64>(rl, L::RLI_m_reader_idx))
+    let rl = read_lock(this);
+    db_start_frozen(ret, db(this), (*rl).version, (*rl).reader_idx)
 }
 
 /// `TransactionRef Transaction::duplicate()`
 #[export_name = "_ZN5realm11Transaction9duplicateEv"]
 pub unsafe extern "C-unwind" fn duplicate(ret: *mut [*mut u8; 2], this: *mut u8) -> *mut [*mut u8; 2] {
-    let rl = this.add(T_RL);
-    let version = *fld::<u64>(rl, L::RLI_m_version);
-    let index = *fld::<u64>(rl, L::RLI_m_reader_idx);
+    let rl = read_lock(this);
+    let version = (*rl).version;
+    let index = (*rl).reader_idx;
     match stage(this) {
         STAGE_READY => throw_wrong_transaction_state(b"Cannot duplicate a transaction which does not have a read lock."),
         STAGE_READING => db_start_read(ret, db(this), version, index),
@@ -759,7 +747,7 @@ pub unsafe extern "C-unwind" fn initialize_replication(this: *mut u8) {
     if stage(this) == STAGE_WRITING {
         let repl = get_replication(this);
         if !repl.is_null() {
-            let current_version = *fld::<u64>(this, T_RL + L::RLI_m_version);
+            let current_version = read_lock(this).version;
             repl_initiate_transact(repl, this, current_version, false);
         }
     }
@@ -771,13 +759,11 @@ pub unsafe extern "C-unwind" fn initialize_replication(this: *mut u8) {
 #[export_name = "_ZN5realm11Transaction21complete_async_commitEv"]
 pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
     // sync to disk:
-    let mut read_lock = Rli::new();
-    let rl = read_lock.ptr();
+    let mut read_lock = ReadLockInfo::NONE;
+    let rl = &raw mut read_lock;
     catch::<StdException>(
         || {
-            let mut tmp = Rli::new();
-            db_grab_read_lock(tmp.ptr(), db(this), RLI_LIVE as i32, u64::MAX, 0);
-            core::ptr::copy_nonoverlapping(tmp.ptr(), rl, L::RLI_SIZE);
+            *rl = grab_latest(this);
             let logger = db_logger(db(this));
             if !logger.is_null() && would_log(logger, cat_transaction(), LEVEL_TRACE) {
                 logger_do_log(
@@ -785,7 +771,7 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
                     cat_transaction(),
                     LEVEL_TRACE,
                     c"Tr %1: Committing ref %2 to disk",
-                    &[p_uint(log_id(this)), p_uint(*fld::<u64>(rl, L::RLI_m_top_ref))],
+                    &[p_uint(log_id(this)), p_uint((*rl).top_ref)],
                 );
             }
             // GroupCommitter out(*this);
@@ -800,11 +786,11 @@ pub unsafe extern "C-unwind" fn complete_async_commit(this: *mut u8) {
                 }
             }
             let _g = GcGuard(gc);
-            group_committer_commit(gc, (*fld::<u64>(rl, L::RLI_m_top_ref)) as usize);
+            group_committer_commit(gc, ((*rl).top_ref) as usize);
             // release before the callback, which may re-request the write mutex
             db_release_read_lock(db(this), rl);
             if oldest_set(this) {
-                db_release_read_lock(db(this), this.add(T_OLDEST));
+                db_release_read_lock(db(this), fld(this, T_OLDEST));
                 *fld::<bool>(this, T_OLDEST_SET) = false;
             }
         },
@@ -930,9 +916,9 @@ pub unsafe extern "C-unwind" fn do_end_read(this: *mut u8) {
         // references must not be released (overwriting it would corrupt the
         // file).
         if oldest_set(this) {
-            db_leak_read_lock(db(this), this.add(T_OLDEST));
+            db_leak_read_lock(db(this), fld(this, T_OLDEST));
         }
-        db_release_read_lock(db(this), this.add(T_RL));
+        db_release_read_lock(db(this), read_lock(this));
         set_transact_stage(this, STAGE_READY);
         reset_db(this);
     })
@@ -957,7 +943,7 @@ pub unsafe extern "C-unwind" fn close_read_with_lock(this: *mut u8) {
         let _lck = AsyncLock::new(this);
     }
     group_detach(this);
-    db_do_release_read_lock(db(this), this.add(T_RL));
+    db_do_release_read_lock(db(this), read_lock(this));
     set_transact_stage(this, STAGE_READY);
     reset_db(this);
 }

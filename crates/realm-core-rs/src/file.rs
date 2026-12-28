@@ -1501,6 +1501,18 @@ impl MapBase {
         self.access_mode = access;
     }
 
+    /// `remap(file, access, size)`: maps another part of the file. Returns its address.
+    pub(crate) fn remap(&mut self, file: &File, access: i32, size: usize) -> *mut u8 {
+        self.unmap(); // Throws
+        self.map(file, access, size, 0); // Throws
+        self.addr
+    }
+
+    /// The address of the memory, or null if nothing is mapped.
+    pub(crate) fn addr(&self) -> *mut u8 {
+        self.addr
+    }
+
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
     pub(crate) fn try_reserve(&mut self, file: &File, access: i32, size: usize, offset: i64) -> bool {
         // SAFETY: a new private mapping affects no other memory.

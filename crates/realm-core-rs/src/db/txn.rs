@@ -1,73 +1,28 @@
 //! Read locks, the write mutex, commit, and starting transactions.
 
 use crate::history::handle::HistoryRef;
+use crate::rb_tree::{RbTree, TreeGuard};
 use crate::table::Table;
+use crate::top_ref_map::TopRefMap;
 use super::*;
 
 // --- ReadLockInfo -----------------------------------------------------------------
 
-/// `ReadLockInfo{}`: version max, reader 0, top 0, size 0, type Live.
-pub(super) fn read_lock_default() -> [u64; 5] {
-    let mut rl = [0u64; 5];
-    rl[0] = u64::MAX;
-    rl[4] = RL_LIVE as u32 as u64;
-    rl
-}
-const _: () = assert!(L::RLI_SIZE == 40 && L::RLI_m_type == 32);
-
+/// `m_local_locks_held`. The caller must have `m_mutex`.
 #[inline]
-unsafe fn locks_held(db: *mut u8) -> *mut u8 {
-    db.add(L::DB_m_local_locks_held)
-}
-
-/// `m_local_locks_held.emplace_back(read_lock)` (40-byte elements).
-unsafe fn locks_push_back(v: *mut u8, rl: *const u8) {
-    let start = *fld::<*mut u8>(v, 0);
-    let finish = *fld::<*mut u8>(v, 8);
-    let eos = *fld::<*mut u8>(v, 16);
-    if finish != eos {
-        core::ptr::copy_nonoverlapping(rl, finish, L::RLI_SIZE);
-        *fld::<*mut u8>(v, 8) = finish.add(L::RLI_SIZE);
-        return;
-    }
-    let size = (finish as usize - start as usize) / L::RLI_SIZE;
-    let max = (isize::MAX as usize) / L::RLI_SIZE;
-    if size == max {
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut len = size + core::cmp::max(size, 1);
-    if len < size || len > max {
-        len = max;
-    }
-    let new_start = operator_new(len * L::RLI_SIZE);
-    core::ptr::copy_nonoverlapping(rl, new_start.add(size * L::RLI_SIZE), L::RLI_SIZE);
-    if size != 0 {
-        core::ptr::copy_nonoverlapping(start, new_start, size * L::RLI_SIZE);
-    }
-    if !start.is_null() {
-        operator_delete(start, eos as usize - start as usize);
-    }
-    *fld::<*mut u8>(v, 0) = new_start;
-    *fld::<*mut u8>(v, 8) = new_start.add((size + 1) * L::RLI_SIZE);
-    *fld::<*mut u8>(v, 16) = new_start.add(len * L::RLI_SIZE);
+unsafe fn locks_held<'a>(db: *mut u8) -> &'a VecCell<ReadLockInfo> {
+    &*fld(db, L::DB_m_local_locks_held)
 }
 
 /// Linear search and move-last-over on `m_local_locks_held`; true if found.
-unsafe fn locks_remove(db: *mut u8, version: u64) -> bool {
-    let v = locks_held(db);
-    let start = *fld::<*mut u8>(v, 0);
-    let finish = *fld::<*mut u8>(v, 8);
-    let n = (finish as usize - start as usize) / L::RLI_SIZE;
-    for j in 0..n {
-        let e = start.add(j * L::RLI_SIZE);
-        if *fld::<u64>(e, L::RLI_m_version) == version {
-            let last = finish.sub(L::RLI_SIZE);
-            core::ptr::copy(last, e, L::RLI_SIZE);
-            *fld::<*mut u8>(v, 8) = last;
-            return true;
-        }
-    }
-    false
+fn locks_remove(locks: &VecCell<ReadLockInfo>, version: u64) -> bool {
+    let Some(ndx) = locks.iter().position(|lock| lock.version == version) else {
+        return false;
+    };
+    let last = locks.len() - 1;
+    locks.set(ndx, locks.at(last));
+    locks.erase(last);
+    true
 }
 
 #[inline]
@@ -77,7 +32,7 @@ unsafe fn transaction_count(db: *mut u8) -> *mut i32 {
 
 /// `void DB::release_read_lock(ReadLockInfo&) noexcept`
 #[export_name = "_ZN5realm2DB17release_read_lockERNS0_12ReadLockInfoE"]
-pub unsafe extern "C-unwind" fn db_release_read_lock(this: *mut u8, rl: *mut u8) {
+pub unsafe extern "C-unwind" fn db_release_read_lock(this: *mut u8, rl: *const ReadLockInfo) {
     crate::cxx::noexcept(|| {
         if !db_fake_read_lock(this).is_null() {
             return;
@@ -87,48 +42,53 @@ pub unsafe extern "C-unwind" fn db_release_read_lock(this: *mut u8, rl: *mut u8)
     })
 }
 
-unsafe fn do_release_read_lock(this: *mut u8, rl: *mut u8) {
-    if !locks_remove(this, *fld::<u64>(rl, L::RLI_m_version)) {
+unsafe fn do_release_read_lock(this: *mut u8, rl: *const ReadLockInfo) {
+    if !locks_remove(locks_held(this), (*rl).version) {
         return;
     }
     *transaction_count(this) -= 1;
-    vm_release_read_lock(db_vm(this), rl);
+    db_vm(this).release_read_lock(&*rl);
 }
 
 /// `void DB::do_release_read_lock(ReadLockInfo&) noexcept`
 #[export_name = "_ZN5realm2DB20do_release_read_lockERNS0_12ReadLockInfoE"]
-pub unsafe extern "C-unwind" fn db_do_release_read_lock(this: *mut u8, rl: *mut u8) {
+pub unsafe extern "C-unwind" fn db_do_release_read_lock(this: *mut u8, rl: *const ReadLockInfo) {
     crate::cxx::noexcept(|| do_release_read_lock(this, rl))
 }
 
 /// `ReadLockInfo DB::grab_read_lock(ReadLockInfo::Type, VersionID)` (sret)
 #[export_name = "_ZN5realm2DB14grab_read_lockENS0_12ReadLockInfo4TypeENS_9VersionIDE"]
-pub unsafe extern "C-unwind" fn db_grab_read_lock(ret: *mut u8, this: *mut u8, ty: i32, version: u64, index: u64) -> *mut u8 {
+pub unsafe extern "C-unwind" fn db_grab_read_lock(
+    ret: *mut ReadLockInfo,
+    this: *mut u8,
+    ty: i32,
+    version: u64,
+    index: u64,
+) -> *mut ReadLockInfo {
+    *ret = grab_read_lock(this, LockType::from_cpp(ty), version, index);
+    ret
+}
+
+/// `grab_read_lock(type, VersionID(version, index))`
+pub(crate) unsafe fn grab_read_lock(this: *mut u8, lock_type: LockType, version: u64, index: u64) -> ReadLockInfo {
     let _l = StdLock::new(db_mutex(this));
     if !db_is_attached(this) {
         db_terminate(b"Assertion failed: is_attached()\0", 2334);
     }
-    let def = read_lock_default();
-    core::ptr::copy_nonoverlapping(def.as_ptr().cast::<u8>(), ret, L::RLI_SIZE);
-    vm_grab_read_lock(db_vm(this), ret, ty, version, index as u32);
-    locks_push_back(locks_held(this), ret);
+    // VersionID() is the newest version
+    let version = (version != u64::MAX).then_some((version, index as u32));
+    let lock = db_vm(this).grab_read_lock(lock_type, version);
+    locks_held(this).push(lock);
     *transaction_count(this) += 1;
-    ret
-}
-
-/// `grab_read_lock` into a local.
-pub(super) unsafe fn grab_read_lock(db: *mut u8, ty: i32, version: u64, index: u64) -> [u64; 5] {
-    let mut rl = [0u64; 5];
-    db_grab_read_lock(rl.as_mut_ptr().cast(), db, ty, version, index);
-    rl
+    lock
 }
 
 /// `void DB::leak_read_lock(ReadLockInfo&) noexcept`
 #[export_name = "_ZN5realm2DB14leak_read_lockERNS0_12ReadLockInfoE"]
-pub unsafe extern "C-unwind" fn db_leak_read_lock(this: *mut u8, rl: *mut u8) {
+pub unsafe extern "C-unwind" fn db_leak_read_lock(this: *mut u8, rl: *const ReadLockInfo) {
     crate::cxx::noexcept(|| {
         let _l = StdLock::new(db_mutex(this));
-        if locks_remove(this, *fld::<u64>(rl, L::RLI_m_version)) {
+        if locks_remove(locks_held(this), (*rl).version) {
             *transaction_count(this) -= 1;
         }
     })
@@ -139,37 +99,39 @@ pub unsafe extern "C-unwind" fn db_leak_read_lock(this: *mut u8, rl: *mut u8) {
 pub unsafe extern "C-unwind" fn db_release_all_read_locks(this: *mut u8) {
     crate::cxx::noexcept(|| {
         let _l = StdLock::new(db_mutex(this));
-        let v = locks_held(this);
-        let start = *fld::<*mut u8>(v, 0);
-        let finish = *fld::<*mut u8>(v, 8);
-        let mut e = start;
-        while e != finish {
+        let locks = locks_held(this);
+        for lock in locks.iter() {
             *transaction_count(this) -= 1;
-            vm_release_read_lock(db_vm(this), e);
-            e = e.add(L::RLI_SIZE);
+            db_vm(this).release_read_lock(&lock);
         }
-        *fld::<*mut u8>(v, 8) = start;
+        locks.clear();
     })
 }
 
 /// `DB::ReadLockGuard`
-pub(super) struct ReadLockGuard {
+pub(crate) struct ReadLockGuard {
     db: *mut u8,
-    rl: *mut u8,
+    lock: ReadLockInfo,
 }
 impl ReadLockGuard {
-    pub(super) fn new(db: *mut u8, rl: *mut u8) -> Self {
-        ReadLockGuard { db, rl }
+    /// `db` must be a `DB` for as long as the guard.
+    pub(crate) unsafe fn new(db: *mut u8, lock: ReadLockInfo) -> Self {
+        ReadLockGuard { db, lock }
     }
-    pub(super) fn release(&mut self) {
-        self.rl = null_mut();
+    /// Keeps the lock.
+    pub(crate) fn release(self) -> ReadLockInfo {
+        core::mem::ManuallyDrop::new(self).lock
+    }
+}
+impl core::ops::Deref for ReadLockGuard {
+    type Target = ReadLockInfo;
+    fn deref(&self) -> &ReadLockInfo {
+        &self.lock
     }
 }
 impl Drop for ReadLockGuard {
     fn drop(&mut self) {
-        if !self.rl.is_null() {
-            unsafe { db_release_read_lock(self.db, self.rl) }
-        }
+        unsafe { db_release_read_lock(self.db, &self.lock) }
     }
 }
 
@@ -178,11 +140,12 @@ impl Drop for ReadLockGuard {
 /// `bool DB::do_try_begin_write()`
 #[export_name = "_ZN5realm2DB18do_try_begin_writeEv"]
 pub unsafe extern "C-unwind" fn db_do_try_begin_write(this: *mut u8) -> bool {
-    let got = ipc_mutex_try_lock(db_writemutex(this));
-    if got {
-        db_finish_begin_write(this);
-    }
-    got
+    let Some(lock) = InterprocessMutex::from_ptr(db_writemutex(this)).try_lock() else {
+        return false;
+    };
+    lock.keep();
+    db_finish_begin_write(this);
+    true
 }
 
 /// `void DB::do_begin_write()`
@@ -193,9 +156,9 @@ pub unsafe extern "C-unwind" fn db_do_begin_write(this: *mut u8) {
         logger_log_cat(logger, cat_transaction(), LEVEL_TRACE, c"acquire writemutex", &[]);
     }
     let info = db_info(this);
-    let my_ticket = si_atomic_u32(info, SI_NEXT_TICKET).fetch_add(1, Ordering::Relaxed);
-    ipc_mutex_lock(db_writemutex(this));
-    let mut diff = my_ticket.wrapping_sub(si_atomic_u32(info, SI_NEXT_SERVED).load(Ordering::Relaxed)) as i32;
+    let my_ticket = info.next_ticket.fetch_add(1, Ordering::Relaxed);
+    ipc_lock_guard(db_writemutex(this)).keep();
+    let mut diff = my_ticket.wrapping_sub(info.next_served.load(Ordering::Relaxed)) as i32;
     let mut should_yield = diff > 0;
     let mut time_limit = [0i64; 2];
     if should_yield {
@@ -220,10 +183,10 @@ pub unsafe extern "C-unwind" fn db_do_begin_write(this: *mut u8) {
         if time_limit[0] < tv[0] || (time_limit[0] == tv[0] && time_limit[1] < tv[1] * 1000) {
             break;
         }
-        diff = my_ticket.wrapping_sub(si_atomic_u32(info, SI_NEXT_SERVED).load(Ordering::SeqCst)) as i32;
+        diff = my_ticket.wrapping_sub(info.next_served.load(Ordering::SeqCst)) as i32;
         should_yield = diff > 0;
     }
-    si_atomic_u32(info, SI_NEXT_SERVED).store(my_ticket, Ordering::SeqCst);
+    info.next_served.store(my_ticket, Ordering::SeqCst);
     db_finish_begin_write(this);
     let logger = db_logger(this);
     if !logger.is_null() {
@@ -234,8 +197,8 @@ pub unsafe extern "C-unwind" fn db_do_begin_write(this: *mut u8) {
 /// `void DB::finish_begin_write()`
 #[export_name = "_ZN5realm2DB18finish_begin_writeEv"]
 pub unsafe extern "C-unwind" fn db_finish_begin_write(this: *mut u8) {
-    if *fld::<u8>(db_info(this), SI_COMMIT_IN_CRITICAL_PHASE) != 0 {
-        ipc_mutex_unlock(db_writemutex(this));
+    if db_info(this).commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
+        InterprocessMutex::from_ptr(db_writemutex(this)).unlock();
         throw_runtime_error(
             crate::error_codes::code::BrokenInvariant,
             b"Crash of other process detected, session restart required",
@@ -252,12 +215,12 @@ pub unsafe extern "C-unwind" fn db_finish_begin_write(this: *mut u8) {
 #[export_name = "_ZN5realm2DB12do_end_writeEv"]
 pub unsafe extern "C-unwind" fn db_do_end_write(this: *mut u8) {
     crate::cxx::noexcept(|| {
-        si_atomic_u32(db_info(this), SI_NEXT_SERVED).fetch_add(1, Ordering::Relaxed);
+        db_info(this).next_served.fetch_add(1, Ordering::Relaxed);
         let _l = StdLock::new(db_mutex(this));
         alloc_set_read_only(db_alloc(this), true);
         *fld::<bool>(this, L::DB_m_write_transaction_open) = false;
         crate::interprocess_condvar::interprocess_condvar_notify_all(this.add(L::DB_m_pick_next_writer));
-        ipc_mutex_unlock(db_writemutex(this));
+        InterprocessMutex::from_ptr(db_writemutex(this)).unlock();
         let logger = db_logger(this);
         if !logger.is_null() {
             logger_log_cat(logger, cat_transaction(), LEVEL_TRACE, c"writemutex released", &[]);
@@ -294,26 +257,15 @@ pub unsafe extern "C-unwind" fn db_end_write_on_correct_thread(this: *mut u8) {
 pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_to_disk: u32) -> u64 {
     // GCC leaves the upper bits of narrow argument registers undefined.
     let commit_to_disk: bool = commit_to_disk as u8 != 0;
-    let (current_version, _) = vm_get_version_id_of_latest_snapshot(db_vm(this));
+    let (current_version, _) = db_vm(this).latest_snapshot();
     let mut new_version = current_version.wrapping_add(1);
 
-    let set = tr.add(L::Transaction_m_tables_to_clear);
-    if *fld::<usize>(set, L::RbTree_node_count) != 0 {
-        let header = set.add(L::RbTree_header);
-        let mut n = *fld::<*mut u8>(header, L::RbNode_left);
-        while n != header {
-            let key = *fld::<u32>(n, L::RbNode_value);
-            let ndx = group_key2ndx_checked(tr, key);
-            table_clear(Table::from_ptr(group_do_get_table(tr, ndx)));
-            n = rb_increment(n);
-        }
-        // m_tables_to_clear.clear()
-        table_key_set_erase(*fld::<*mut u8>(header, L::RbNode_parent));
-        *fld::<*mut u8>(header, L::RbNode_parent) = null_mut();
-        *fld::<*mut u8>(header, L::RbNode_left) = header;
-        *fld::<*mut u8>(header, L::RbNode_right) = header;
-        *fld::<usize>(set, L::RbTree_node_count) = 0;
+    let tables_to_clear = tr.add(L::Transaction_m_tables_to_clear).cast::<RbTree<u32>>();
+    for key in (*tables_to_clear).iter() {
+        let ndx = group_key2ndx_checked(tr, *key);
+        table_clear(Table::from_ptr(group_do_get_table(tr, ndx)));
     }
+    RbTree::clear(tables_to_clear, |_| ());
     let repl = db_replication(this);
     if !repl.is_null() {
         new_version = replication_prepare_commit(repl, current_version);
@@ -324,33 +276,12 @@ pub unsafe extern "C-unwind" fn db_do_commit(this: *mut u8, tr: *mut u8, commit_
     }
     {
         let _l = StdLock::new(this.add(L::DB_m_commit_listener_mutex));
-        let v = this.add(L::DB_m_commit_listeners);
-        let mut p = *fld::<*mut *mut u8>(v, 0);
-        let end = *fld::<*mut *mut u8>(v, 8);
-        while p != end {
-            let listener = *p;
+        for listener in db_commit_listeners(this).iter() {
             let f: unsafe extern "C-unwind" fn(*mut u8, u64) = core::mem::transmute(vfn(listener, 0x10));
             f(listener, new_version);
-            p = p.add(1);
         }
     }
     new_version
-}
-
-#[allow(clashing_extern_declarations)]
-extern "C" {
-    #[link_name = "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"]
-    fn rb_increment(n: *mut u8) -> *mut u8;
-}
-
-/// `_Rb_tree<TableKey, ...>::_M_erase(root)` (40-byte nodes)
-unsafe fn table_key_set_erase(mut x: *mut u8) {
-    while !x.is_null() {
-        table_key_set_erase(*fld::<*mut u8>(x, L::RbNode_right));
-        let y = *fld::<*mut u8>(x, L::RbNode_left);
-        operator_delete(x, 0x28);
-        x = y;
-    }
 }
 
 const GW_SIZE: usize = L::GroupWriter_SIZE;
@@ -361,31 +292,22 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: 
     // GCC leaves the upper bits of narrow argument registers undefined.
     let commit_to_disk: bool = commit_to_disk as u8 != 0;
     let info = db_info(this);
-    let mut oldest_live_version = 0u64;
-    let mut any_new_unreachables = false;
+    let mut top_refs = core::mem::MaybeUninit::<TopRefMap>::uninit();
+    let top_refs = TreeGuard::new(top_refs.as_mut_ptr(), TopRefMap::destroy_version);
 
-    struct TopRefs([u64; TOP_REF_MAP_SIZE / 8]);
-    impl Drop for TopRefs {
-        fn drop(&mut self) {
-            unsafe { top_ref_map_destroy(self.0.as_mut_ptr().cast()) }
-        }
-    }
-    let mut top_refs = TopRefs([0; TOP_REF_MAP_SIZE / 8]);
-    let trm: *mut u8 = top_refs.0.as_mut_ptr().cast();
-    top_ref_map_init(trm);
-
+    let cleaned;
     let oldest_version;
     {
         let _l = StdLock::new(db_mutex(this));
-        vm_cleanup_versions(db_vm(this), &mut oldest_live_version, trm, &mut any_new_unreachables);
-        oldest_version = top_ref_map_first_key(trm);
+        cleaned = db_vm(this).cleanup_versions(top_refs.as_mut_ptr());
+        oldest_version = top_refs.tree().oldest_version();
         if let Some(history) = HistoryRef::from_ptr(transaction_get_history(tr)) {
-            history.set_oldest_bound_version(oldest_live_version);
+            history.set_oldest_bound_version(cleaned.oldest_live);
         }
         slab_purge_old_mappings(db_alloc(this), oldest_version, new_version);
     }
-    let live_versions = top_ref_map_size(trm);
-    let dura = si_durability(info);
+    let live_versions = top_refs.tree().len();
+    let dura = i32::from(info.durability);
 
     struct Gw([u64; GW_SIZE / 8]);
     let mut gw_buf = Gw([0; GW_SIZE / 8]);
@@ -400,10 +322,14 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: 
     let _gw = GwGuard(out);
 
     // out.set_versions(new_version, top_refs, any_new_unreachables) (inline)
-    *fld::<u64>(out, L::GroupWriter_m_oldest_reachable_version) = top_ref_map_first_key(trm);
+    *fld::<u64>(out, L::GroupWriter_m_oldest_reachable_version) = oldest_version;
     *fld::<u64>(out, L::GroupWriter_m_current_version) = new_version;
-    *fld::<bool>(out, L::GroupWriter_m_any_new_unreachables) = any_new_unreachables;
-    top_ref_map_move_assign(out.add(L::GroupWriter_m_top_ref_map), trm);
+    *fld::<bool>(out, L::GroupWriter_m_any_new_unreachables) = cleaned.any_new_unreachables;
+    TopRefMap::move_assign(
+        out.add(L::GroupWriter_m_top_ref_map).cast(),
+        top_refs.as_mut_ptr(),
+        TopRefMap::destroy_version,
+    );
 
     group_writer_prepare_evacuation(out);
     let t1 = steady_clock_now();
@@ -463,14 +389,14 @@ pub unsafe extern "C-unwind" fn db_low_level_commit(this: *mut u8, new_version: 
         }
         let new_file_size = *fld::<usize>(out, L::GroupWriter_m_logical_size);
         slab_reset_free_space_tracking(db_alloc(this));
-        (*fld::<core::sync::atomic::AtomicU8>(info, SI_COMMIT_IN_CRITICAL_PHASE)).store(1, Ordering::SeqCst);
-        vm_add_version(db_vm(this), new_top_ref as u64, new_file_size as u64, new_version);
-        (*fld::<core::sync::atomic::AtomicU8>(info, SI_COMMIT_IN_CRITICAL_PHASE)).store(0, Ordering::SeqCst);
+        info.commit_in_critical_phase.store(1, Ordering::SeqCst);
+        db_vm(this).add_version(new_top_ref as u64, new_file_size as u64, new_version);
+        info.commit_in_critical_phase.store(0, Ordering::SeqCst);
     }
     {
         let _g = ipc_lock_guard(db_controlmutex(this));
-        si_atomic_u64(info, SI_NUMBER_OF_VERSIONS).store(live_versions as u64 + 1, Ordering::SeqCst);
-        *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) = new_version;
+        info.number_of_versions.store(live_versions as u64 + 1, Ordering::SeqCst);
+        info.latest_version_number.set(new_version);
         crate::interprocess_condvar::interprocess_condvar_notify_all(this.add(L::DB_m_new_commit_available));
     }
     let t2 = steady_clock_now();
@@ -500,7 +426,7 @@ const TRANSACT_WRITING: i32 = 2;
 const TRANSACT_FROZEN: i32 = 3;
 
 /// `start_read` / `start_frozen`.
-unsafe fn start_read_like(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, index: u64, ty: i32, stage: i32) {
+unsafe fn start_read_like(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, index: u64, ty: LockType, stage: i32) {
     if !db_is_attached(this) {
         throw_stale_accessor(b"Stale transaction");
     }
@@ -508,16 +434,14 @@ unsafe fn start_read_like(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, i
     let fake = db_fake_read_lock(this);
     let tr = if !fake.is_null() {
         let mut db = db_shared_from_this(this);
-        make_transaction_ref(&mut db, db_alloc(this), fake, stage)
+        make_transaction_ref(&mut db, db_alloc(this), &*fake, stage)
     } else {
-        let mut rl = grab_read_lock(this, ty, version, index);
-        let rlp: *mut u8 = rl.as_mut_ptr().cast();
-        let mut g = ReadLockGuard::new(this, rlp);
-        read_lock_check(rlp);
+        let lock = ReadLockGuard::new(this, grab_read_lock(this, ty, version, index));
+        read_lock_check(&lock);
         let mut db = db_shared_from_this(this);
-        let tr = make_transaction_ref(&mut db, db_alloc(this), rlp, stage);
+        let tr = make_transaction_ref(&mut db, db_alloc(this), &lock, stage);
         drop(db);
-        g.release();
+        lock.release();
         tr
     };
     let tr = core::mem::ManuallyDrop::new(tr);
@@ -528,14 +452,14 @@ unsafe fn start_read_like(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, i
 /// `TransactionRef DB::start_read(VersionID)`
 #[export_name = "_ZN5realm2DB10start_readENS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn db_start_read(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, index: u64) -> *mut [*mut u8; 2] {
-    start_read_like(ret, this, version, index, RL_LIVE, TRANSACT_READING);
+    start_read_like(ret, this, version, index, LockType::Live, TRANSACT_READING);
     ret
 }
 
 /// `TransactionRef DB::start_frozen(VersionID)`
 #[export_name = "_ZN5realm2DB12start_frozenENS_9VersionIDE"]
 pub unsafe extern "C-unwind" fn db_start_frozen(ret: *mut [*mut u8; 2], this: *mut u8, version: u64, index: u64) -> *mut [*mut u8; 2] {
-    start_read_like(ret, this, version, index, RL_FROZEN, TRANSACT_FROZEN);
+    start_read_like(ret, this, version, index, LockType::Frozen, TRANSACT_FROZEN);
     ret
 }
 
@@ -577,21 +501,19 @@ pub unsafe extern "C-unwind" fn db_start_write(ret: *mut [*mut u8; 2], this: *mu
         }
     }
     let guard = EndWriteOnThrow(this);
-    let mut rl = grab_read_lock(this, RL_LIVE, u64::MAX, 0);
-    let rlp: *mut u8 = rl.as_mut_ptr().cast();
-    let mut g = ReadLockGuard::new(this, rlp);
-    read_lock_check(rlp);
+    let lock = ReadLockGuard::new(this, grab_read_lock(this, LockType::Live, u64::MAX, 0));
+    read_lock_check(&lock);
     let mut db = db_shared_from_this(this);
-    let tr = make_transaction_ref(&mut db, db_alloc(this), rlp, TRANSACT_WRITING);
+    let tr = make_transaction_ref(&mut db, db_alloc(this), &lock, TRANSACT_WRITING);
     drop(db);
     group_set_file_format_version(tr.get(), *fld::<i32>(this, L::DB_m_file_format_version));
-    let current_version = *fld::<u64>(rlp, L::RLI_m_version);
+    let current_version = lock.version;
     slab_init_mapping_management(db_alloc(this), current_version);
     let repl = db_replication(this);
     if !repl.is_null() {
         repl_initiate_transact(repl, tr.get(), current_version, false);
     }
-    g.release();
+    lock.release();
     core::mem::forget(guard);
     let tr = core::mem::ManuallyDrop::new(tr);
     *ret = tr.0;

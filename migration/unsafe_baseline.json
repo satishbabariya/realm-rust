@@ -1,6 +1,6 @@
 {
-  "unsafe_fn": 9553,
-  "undocumented": 115,
+  "unsafe_fn": 9501,
+  "undocumented": 107,
   "redeclared": 55,
-  "transmute": 241
+  "transmute": 238
 }

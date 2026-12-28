@@ -7,6 +7,9 @@ use crate::libstdcxx::StdString;
 use crate::backup_restore::BackupHandler;
 use crate::cxx::CxxObj;
 use crate::file::{File, MapBase};
+use crate::interprocess_condvar::SharedCondVar;
+use crate::libstdcxx::CxxBox;
+use crate::mutex::RobustMutex;
 use crate::history::handle::HistoryRef;
 use super::*;
 use crate::catch::{catch, catchable};
@@ -23,16 +26,12 @@ extern "C-unwind" {
     fn random_device_getval(this: *mut u8) -> u32;
     #[link_name = "_ZNSt13random_device7_M_finiEv"]
     fn random_device_fini(this: *mut u8);
-    #[link_name = "_ZN5realm5Group18set_history_schema_versionEi"]
-    fn group_set_history_schema_version_dummy(this: *mut u8, v: i32);
 }
 extern "C" {
     #[link_name = "_ZTVN5realm5Group18DefaultTableWriterE"]
     static DEFAULT_TABLE_WRITER_VTABLE: [*const u8; 0];
     #[link_name = "_ZTIN5realm5Group18DefaultTableWriterE"]
     static DEFAULT_TABLE_WRITER_TI: [u8; 0];
-    fn pthread_cond_destroy(c: *mut u8) -> i32;
-    fn pthread_mutex_destroy(m: *mut u8) -> i32;
 }
 
 catchable! {
@@ -90,17 +89,6 @@ impl Drop for DetachGuard {
         }
     }
 }
-/// `std::unique_ptr<VersionManager>` local.
-struct VmPtr(*mut u8);
-impl Drop for VmPtr {
-    fn drop(&mut self) {
-        let p = core::mem::replace(&mut self.0, null_mut());
-        if !p.is_null() {
-            unsafe { vm_delete(p) }
-        }
-    }
-}
-
 /// `Group::get_logical_file_size(top)` (inline): the tagged value at index 2
 /// when the top array has more than two entries, else 0.
 unsafe fn logical_file_size(top: crate::abi::array::ArrayPtr) -> usize {
@@ -248,43 +236,14 @@ pub unsafe extern "C" fn dboptions_d1(p: *mut u8) {
 // SharedInfo destruction (`std::unique_ptr<SharedInfo>`)
 // ---------------------------------------------------------------------------
 
-/// `~SharedInfo()`: the five condition variables and three mutexes, last
-/// member first.
-unsafe fn shared_info_destroy(info: *mut u8) {
-    for off in [SI_PICK_NEXT_WRITER, SI_NEW_COMMIT_AVAILABLE, SI_DAEMON_BECOMES_READY, SI_WORK_TO_DO, SI_ROOM_TO_WRITE] {
-        let r = pthread_cond_destroy(info.add(off));
-        if r != 0 {
-            crate::thread::condvar_destroy_failed(r);
-        }
-    }
-    for off in [SI_SHARED_VERSIONLIST_MUTEX, SI_SHARED_CONTROLMUTEX, SI_SHARED_WRITEMUTEX] {
-        let r = pthread_mutex_destroy(info.add(off));
-        if r != 0 {
-            crate::thread::mutex_destroy_failed(r);
-        }
-    }
-}
-
 /// `std::unique_ptr<DB::SharedInfo>::~unique_ptr()`
 #[export_name = "_ZNSt10unique_ptrIN5realm2DB10SharedInfoESt14default_deleteIS2_EED2Ev"]
 pub unsafe extern "C" fn shared_info_unique_ptr_d2(p: *mut u8) {
-    let info = *fld::<*mut u8>(p, 0);
-    if !info.is_null() {
-        shared_info_destroy(info);
-        operator_delete(info, SI_SIZE);
-    }
+    p.cast::<Option<CxxBox<SharedInfo>>>().drop_in_place();
 }
 #[export_name = "_ZNSt10unique_ptrIN5realm2DB10SharedInfoESt14default_deleteIS2_EED1Ev"]
 pub unsafe extern "C" fn shared_info_unique_ptr_d1(p: *mut u8) {
     shared_info_unique_ptr_d2(p)
-}
-/// `m_in_memory_info.reset()`
-unsafe fn in_memory_info_reset(db: *mut u8) {
-    let info = core::mem::replace(&mut *fld::<*mut u8>(db, L::DB_m_in_memory_info), null_mut());
-    if !info.is_null() {
-        shared_info_destroy(info);
-        operator_delete(info, SI_SIZE);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -340,11 +299,11 @@ unsafe fn throw_histories(path: *const u8, fmt: &core::ffi::CStr, values: &[Prin
 /// `set_shared_part(info->X, lockfile_prefix, "name", options.temp_dir)` for
 /// an `InterprocessCondVar`: the three by-value strings are constructed
 /// right to left and destroyed in reverse.
-unsafe fn condvar_set_shared_part(cv: *mut u8, shared: *mut u8, prefix: *const u8, name: &[u8], temp_dir: *const u8) {
+unsafe fn condvar_set_shared_part(cv: *mut u8, shared: &SharedCondVar, prefix: *const u8, name: &[u8], temp_dir: *const u8) {
     let mut t = LocalString::from_bytes(s_bytes(temp_dir));
     let mut n = LocalString::from_bytes(name);
     let mut p = LocalString::from_bytes(s_bytes(prefix));
-    crate::interprocess_condvar::interprocess_condvar_set_shared_part(cv, shared, p.ptr(), n.ptr(), t.ptr());
+    crate::interprocess_condvar::interprocess_condvar_set_shared_part(cv, (&raw const *shared).cast_mut().cast(), p.ptr(), n.ptr(), t.ptr());
     p.destroy();
     n.destroy();
     t.destroy();
@@ -352,9 +311,11 @@ unsafe fn condvar_set_shared_part(cv: *mut u8, shared: *mut u8, prefix: *const u
 
 /// `InterprocessMutex::set_shared_part(shared, path, "name")`: the name
 /// string temporary (short, no heap) is built and destroyed.
-unsafe fn mutex_set_shared_part(m: *mut u8, shared: *mut u8) {
-    ipc_mutex_set_shared_part(m, shared);
+unsafe fn mutex_set_shared_part(m: *mut u8, shared: &RobustMutex) {
+    InterprocessMutex::from_ptr(m).set_shared_part(shared);
 }
+
+const SHARED_INFO_SIZE: usize = size_of::<SharedInfo>();
 
 enum Step {
     Retry,
@@ -430,26 +391,26 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
             if file_try_rw_lock_exclusive(file) {
                 let _ulg = UnlockGuard(file);
                 file_resize(File::from_ptr(file), 0);
-                file_prealloc_raw(File::from_ptr(file), SI_SIZE as i64);
-                mapbase_map(MapBase::from_ptr(file_map), File::from_ptr(file), L::File_access_ReadWrite, SI_SIZE, 0, null_mut());
+                file_prealloc_raw(File::from_ptr(file), SHARED_INFO_SIZE as i64);
+                mapbase_map(MapBase::from_ptr(file_map), File::from_ptr(file), L::File_access_ReadWrite, SHARED_INFO_SIZE, 0, null_mut());
                 let _fug = UnmapGuard(file_map);
-                let info = *fld::<*mut u8>(file_map, 0);
-                shared_info_construct(
+                let info = MapBase::from_ptr(file_map).addr().cast::<SharedInfo>();
+                SharedInfo::construct(
                     info,
-                    *fld::<u16>(options, L::DBOptions_durability) as i32,
-                    openers_hist_type,
-                    openers_hist_schema_version,
+                    *fld::<u16>(options, L::DBOptions_durability),
+                    openers_hist_type as i8,
+                    openers_hist_schema_version as u16,
                 );
-                (*(info as *const core::sync::atomic::AtomicU8)).swap(1, Ordering::SeqCst);
+                (*info).init_complete.swap(1, Ordering::SeqCst);
             }
             file_rw_lock(File::from_ptr(file), 0, 0);
             let mut ulg = UnlockGuard(file);
             try_make_dir(coordination_dir.string());
 
-            let mut info_size = SI_SIZE;
+            let mut info_size = SHARED_INFO_SIZE;
             {
                 let file_size = file_get_size_raw(File::from_ptr(file));
-                if file_size < SI_SIZE as i64 {
+                if file_size < SHARED_INFO_SIZE as i64 {
                     if file_size == 0 {
                         return Step::Retry;
                     }
@@ -458,11 +419,11 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
             }
             mapbase_map(MapBase::from_ptr(file_map), File::from_ptr(file), L::File_access_ReadWrite, info_size, 0, null_mut());
             let mut fug_1 = UnmapGuard(file_map);
-            let info = *fld::<*mut u8>(file_map, 0);
-            if *info.add(SI_INIT_COMPLETE) == 0 {
+            let info = MapBase::from_ptr(file_map).addr().cast::<SharedInfo>();
+            if (*info).init_complete.load(Ordering::SeqCst) == 0 {
                 return Step::Retry;
             }
-            if info_size < SI_SIZE {
+            if info_size < SHARED_INFO_SIZE {
                 if retries_left != 0 {
                     retries_left -= 1;
                     return Step::Retry;
@@ -471,11 +432,12 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     path,
                     c"Architecture mismatch: SharedInfo size is %1 but should be %2.",
                     p_uint(info_size as u64),
-                    p_uint(SI_SIZE as u64),
+                    p_uint(SHARED_INFO_SIZE as u64),
                 );
             }
-            let siv = *fld::<u16>(info, SI_SHARED_INFO_VERSION);
-            if siv != G_SHARED_INFO_VERSION {
+            let info = &*info;
+            let siv = info.shared_info_version;
+            if siv != SHARED_INFO_VERSION {
                 if retries_left != 0 {
                     retries_left -= 1;
                     return Step::Retry;
@@ -484,10 +446,10 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     path,
                     c"Version mismatch: SharedInfo version is %1 but should be %2.",
                     p_uint(siv as u64),
-                    p_uint(G_SHARED_INFO_VERSION as u64),
+                    p_uint(SHARED_INFO_VERSION as u64),
                 );
             }
-            let som = *info.add(SI_SIZE_OF_MUTEX);
+            let som = info.size_of_mutex;
             if som as usize != L::IpcMutexShared_SIZE {
                 if retries_left != 0 {
                     retries_left -= 1;
@@ -500,7 +462,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     p_uint(L::IpcMutexShared_SIZE as u64),
                 );
             }
-            let soc = *info.add(SI_SIZE_OF_CONDVAR);
+            let soc = info.size_of_condvar;
             if soc as usize != L::IpcCondVarShared_SIZE {
                 if retries_left != 0 {
                     retries_left -= 1;
@@ -513,11 +475,11 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                     p_uint(L::IpcCondVarShared_SIZE as u64),
                 );
             }
-            mutex_set_shared_part(db_writemutex(this), info.add(SI_SHARED_WRITEMUTEX));
-            mutex_set_shared_part(db_controlmutex(this), info.add(SI_SHARED_CONTROLMUTEX));
-            mutex_set_shared_part(this.add(L::DB_m_versionlist_mutex), info.add(SI_SHARED_VERSIONLIST_MUTEX));
+            mutex_set_shared_part(db_writemutex(this), &info.writemutex);
+            mutex_set_shared_part(db_controlmutex(this), &info.controlmutex);
+            mutex_set_shared_part(this.add(L::DB_m_versionlist_mutex), &info.versionlist_mutex);
 
-            if !crate::thread::robust_mutex_is_valid(*fld::<*mut u8>(db_controlmutex(this), 0)) {
+            if !InterprocessMutex::from_ptr(db_controlmutex(this)).shared_part().is_valid() {
                 let mut m = LocalString::from_bytes(
                     b"Control mutex is invalid. This suggests that incompatible pthread libraries are in use.",
                 );
@@ -526,9 +488,9 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
 
             {
                 let _lock = ipc_lock_guard(db_controlmutex(this));
-                let mut version_manager = VmPtr(new_file_version_manager(file, this.add(L::DB_m_versionlist_mutex)));
+                let version_manager = VersionManagerBox::for_file(File::from_ptr(file), db_versionlist_mutex(this));
 
-                let begin_new_session = *fld::<u32>(info, SI_NUM_PARTICIPANTS) == 0;
+                let begin_new_session = info.num_participants.get() == 0;
                 let dura = *fld::<u16>(options, L::DBOptions_durability);
                 let mut cfg = [0u64; 2];
                 let c: *mut u8 = cfg.as_mut_ptr().cast();
@@ -544,13 +506,10 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                 *fld::<bool>(c, L::SlabAlloc_Config_disable_sync) = dura == 1 || dura == 2;
 
                 // m_marker_observer = std::make_unique<EncryptionMarkerObserver>(*version_manager)
-                let mo = new_marker_observer(version_manager.0);
-                let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_marker_observer), mo);
-                if !old.is_null() {
-                    marker_observer_delete(old);
-                }
+                *db_marker_observer(this) = Some(EncryptionMarkerObserver::new(&version_manager));
+                let observer = write_observer(this);
                 let mut tr_ref = 0usize;
-                if catch::<Retry>(|| tr_ref = slab_attach_file(alloc, path, c, marker_as_observer(mo)), |_| ()) {
+                if catch::<Retry>(|| tr_ref = slab_attach_file(alloc, path, c, observer), |_| ()) {
                     return Step::Retry;
                 }
                 top_ref = tr_ref;
@@ -681,11 +640,11 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                         return Step::Retry;
                     }
                     if !(*fld::<*const u8>(options, L::DBOptions_encryption_key)).is_null() {
-                        *fld::<u64>(info, SI_SESSION_INITIATOR_PID) = libc::getpid() as i64 as u64;
+                        info.session_initiator_pid.set(libc::getpid() as i64 as u64);
                     }
-                    *info.add(SI_FILE_FORMAT_VERSION) = target_file_format_version as u8;
-                    si_atomic_u64(info, SI_NUMBER_OF_VERSIONS).swap(1, Ordering::SeqCst);
-                    *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) = version;
+                    info.file_format_version.set(target_file_format_version as u8);
+                    info.number_of_versions.swap(1, Ordering::SeqCst);
+                    info.latest_version_number.set(version);
                     slab_init_mapping_management(alloc, version);
                     let mut file_size: usize = 24;
                     if top_ref != 0 {
@@ -694,18 +653,18 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                         t.init_from_ref(top_ref);
                         file_size = logical_file_size(t);
                     }
-                    vm_init_versioning(version_manager.0, top_ref as u64, file_size as u64, version);
+                    version_manager.init_versioning(top_ref as u64, file_size as u64, version);
                 } else {
-                    if *fld::<u16>(info, SI_DURABILITY) != dura {
+                    if info.durability != dura {
                         throw_runtime_error(crate::error_codes::code::IncompatibleSession, b"Durability not consistent");
                     }
-                    if *info.add(SI_HISTORY_TYPE) as i8 as i32 != openers_hist_type {
+                    if i32::from(info.history_type) != openers_hist_type {
                         throw_runtime_error(crate::error_codes::code::IncompatibleSession, b"History type not consistent");
                     }
-                    if *fld::<u16>(info, SI_HISTORY_SCHEMA_VERSION) as i32 != openers_hist_schema_version {
+                    if i32::from(info.history_schema_version) != openers_hist_schema_version {
                         throw_runtime_error(crate::error_codes::code::IncompatibleSession, b"History schema version not consistent");
                     }
-                    let ffv = *info.add(SI_FILE_FORMAT_VERSION) as i32;
+                    let ffv = i32::from(info.file_format_version.get());
                     if ffv != target_file_format_version {
                         throw_lockfile(
                             path,
@@ -714,31 +673,27 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
                             p_int(target_file_format_version as i64),
                         );
                     }
-                    slab_init_mapping_management(alloc, *fld::<u64>(info, SI_LATEST_VERSION_NUMBER));
+                    slab_init_mapping_management(alloc, info.latest_version_number.get());
                 }
 
                 let temp_dir = options.add(L::DBOptions_temp_dir);
                 condvar_set_shared_part(
                     this.add(L::DB_m_new_commit_available),
-                    info.add(SI_NEW_COMMIT_AVAILABLE),
+                    &info.new_commit_available,
                     lockfile_prefix.ptr(),
                     b"new_commit",
                     temp_dir,
                 );
                 condvar_set_shared_part(
                     this.add(L::DB_m_pick_next_writer),
-                    info.add(SI_PICK_NEXT_WRITER),
+                    &info.pick_next_writer,
                     lockfile_prefix.ptr(),
                     b"pick_writer",
                     temp_dir,
                 );
-                *fld::<u32>(info, SI_NUM_PARTICIPANTS) += 1;
-                *fld::<*mut u8>(this, L::DB_m_info) = info;
-                let vm = core::mem::replace(&mut version_manager.0, null_mut());
-                let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_version_manager), vm);
-                if !old.is_null() {
-                    vm_delete(old);
-                }
+                info.num_participants.set(info.num_participants.get().wrapping_add(1));
+                *fld::<*const SharedInfo>(this, L::DB_m_info) = info;
+                *db_version_manager(this) = Some(version_manager);
                 alloc_detach_guard.release();
                 fug_1.0 = null_mut();
                 fcg.0 = null_mut();
@@ -756,7 +711,7 @@ pub unsafe extern "C-unwind" fn db_open(this: *mut u8, path: *const u8, options:
     let logger = db_logger(this);
     if !logger.is_null() {
         let info = db_info(this);
-        logger_log(logger, LEVEL_DEBUG, c"   Number of participants: %1", &[p_uint(*fld::<u32>(info, SI_NUM_PARTICIPANTS) as u64)]);
+        logger_log(logger, LEVEL_DEBUG, c"   Number of participants: %1", &[p_uint(info.num_participants.get().into())]);
         let d: &[u8] = match *fld::<u16>(options, L::DBOptions_durability) {
             0 => b"Full",
             1 => b"MemOnly",
@@ -837,16 +792,18 @@ unsafe fn rethrow_invalid_database_with_path(what: &core::ffi::CStr, path: *cons
 
 /// `m_fake_read_lock_if_immutable = ReadLockInfo::make_fake(top_ref, size)`
 unsafe fn set_fake_read_lock(this: *mut u8, top_ref: u64, file_size: u64) {
-    let p = operator_new(L::RLI_SIZE);
-    *fld::<u64>(p, L::RLI_m_version) = 1;
-    *fld::<u64>(p, L::RLI_m_reader_idx) = 0;
-    *fld::<u64>(p, L::RLI_m_top_ref) = top_ref;
-    *fld::<u64>(p, L::RLI_m_file_size) = file_size;
-    *fld::<u32>(p, L::RLI_m_type) = RL_LIVE as u32;
-    let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_fake_read_lock_if_immutable), p);
-    if !old.is_null() {
-        operator_delete(old, L::RLI_SIZE);
-    }
+    let lock = CxxBox::new(ReadLockInfo { version: 1, reader_idx: 0, top_ref, file_size, lock_type: LockType::Live });
+    *db_fake_read_lock_box(this) = Some(lock);
+}
+
+/// `m_fake_read_lock_if_immutable`
+pub(super) unsafe fn db_fake_read_lock_box(this: *mut u8) -> *mut Option<CxxBox<ReadLockInfo>> {
+    fld(this, L::DB_m_fake_read_lock_if_immutable)
+}
+
+/// The marker observer as a C++ `WriteObserver*`, which is null if there is none.
+unsafe fn write_observer(this: *mut u8) -> *mut u8 {
+    (*db_marker_observer(this)).as_ref().map_or(null_mut(), |observer| observer.as_write_observer())
 }
 
 /// `void DB::open(BinaryData buffer, bool take_ownership)`
@@ -889,42 +846,27 @@ pub unsafe extern "C-unwind" fn db_open_in_memory(this: *mut u8, repl: *mut u8, 
     }
     let hist_type = repl_get_history_type(repl);
     let hsv = repl_get_history_schema_version(repl);
-    let info = operator_new(SI_SIZE);
-    {
-        struct Free(*mut u8);
-        impl Drop for Free {
-            fn drop(&mut self) {
-                unsafe { operator_delete(self.0, SI_SIZE) }
-            }
-        }
-        let g = Free(info);
-        shared_info_construct(info, 1, hist_type, hsv);
-        core::mem::forget(g);
-    }
-    in_memory_info_reset(this);
-    *fld::<*mut u8>(this, L::DB_m_in_memory_info) = info;
+    let info = CxxBox::construct(|info| SharedInfo::construct(info, 1, hist_type as i8, hsv as u16));
+    *db_in_memory_info(this) = Some(info);
+    let info: &SharedInfo = (*db_in_memory_info(this)).as_ref().expect("the object was just made");
     let temp_dir = options.add(L::DBOptions_temp_dir);
     let mut empty = LocalString::from_bytes(b"");
-    mutex_set_shared_part(db_writemutex(this), info.add(SI_SHARED_WRITEMUTEX));
-    mutex_set_shared_part(db_controlmutex(this), info.add(SI_SHARED_CONTROLMUTEX));
-    condvar_set_shared_part(this.add(L::DB_m_new_commit_available), info.add(SI_NEW_COMMIT_AVAILABLE), empty.ptr(), b"new_commit", temp_dir);
-    condvar_set_shared_part(this.add(L::DB_m_pick_next_writer), info.add(SI_PICK_NEXT_WRITER), empty.ptr(), b"pick_writer", temp_dir);
+    mutex_set_shared_part(db_writemutex(this), &info.writemutex);
+    mutex_set_shared_part(db_controlmutex(this), &info.controlmutex);
+    condvar_set_shared_part(this.add(L::DB_m_new_commit_available), &info.new_commit_available, empty.ptr(), b"new_commit", temp_dir);
+    condvar_set_shared_part(this.add(L::DB_m_pick_next_writer), &info.pick_next_writer, empty.ptr(), b"pick_writer", temp_dir);
     empty.destroy();
-    mutex_set_shared_part(this.add(L::DB_m_versionlist_mutex), info.add(SI_SHARED_VERSIONLIST_MUTEX));
+    mutex_set_shared_part(this.add(L::DB_m_versionlist_mutex), &info.versionlist_mutex);
 
     let target = group_get_target_file_format_version_for_session(0, hist_type) as u8;
-    *info.add(SI_FILE_FORMAT_VERSION) = target;
-    si_atomic_u64(info, SI_NUMBER_OF_VERSIONS).swap(1, Ordering::SeqCst);
-    *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) = 1;
-    vl_init_versioning(info, 0, slab_get_baseline(alloc) as u64, 1);
-    *fld::<u32>(info, SI_NUM_PARTICIPANTS) += 1;
-    let vm = new_in_memory_version_manager(info, this.add(L::DB_m_versionlist_mutex));
-    let old = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_version_manager), vm);
-    if !old.is_null() {
-        vm_delete(old);
-    }
+    info.file_format_version.set(target);
+    info.number_of_versions.swap(1, Ordering::SeqCst);
+    info.latest_version_number.set(1);
+    info.init_versioning(0, slab_get_baseline(alloc) as u64, 1);
+    info.num_participants.set(info.num_participants.get().wrapping_add(1));
+    *db_version_manager(this) = Some(VersionManagerBox::in_memory(info, db_versionlist_mutex(this)));
     *fld::<i32>(this, L::DB_m_file_format_version) = target as i32;
-    *fld::<*mut u8>(this, L::DB_m_info) = info;
+    *fld::<*const SharedInfo>(this, L::DB_m_info) = info;
     alloc_set_read_only(alloc, true);
 }
 
@@ -993,7 +935,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
         throw_exception_str(crate::error_codes::code::IllegalOperation, m.ptr());
     }
     let info = db_info(this);
-    let dura = si_durability(info);
+    let dura = i32::from(info.durability);
     let mut key_buffer: *mut u8 = null_mut();
     struct KeyBuf(*mut *mut u8);
     impl Drop for KeyBuf {
@@ -1020,11 +962,9 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
     }
     let result;
     {
-        let controlmutex = db_controlmutex(this);
-        ipc_mutex_lock(controlmutex);
-        let _lock = IpcUnlock(controlmutex);
+        let _lock = ipc_lock_guard(db_controlmutex(this));
         let t1 = steady_clock_now();
-        if *fld::<u32>(info, SI_NUM_PARTICIPANTS) > 1 {
+        if info.num_participants.get() > 1 {
             tmp_path.destroy();
             return false;
         }
@@ -1054,7 +994,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
                 (&raw const DEFAULT_TABLE_WRITER_VTABLE).cast::<u8>().add(16),
                 true,
             );
-            group_write_to_file(tr.get(), file.ptr(), write_key, *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) + incr, w);
+            group_write_to_file(tr.get(), file.ptr(), write_key, info.latest_version_number.get() + incr, w);
             let disable_sync = get_disable_sync_to_disk();
             if !disable_sync && dura != 2 {
                 file_sync(File::from_ptr(file.ptr()));
@@ -1063,7 +1003,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             core::mem::forget(g);
         }
         if bump_version_number {
-            *fld::<u64>(info, SI_LATEST_VERSION_NUMBER) += 1;
+            info.latest_version_number.set(info.latest_version_number.get() + 1);
         }
         transaction_close_read_with_lock(tr.get());
         slab_detach(db_alloc(this), 0);
@@ -1078,11 +1018,11 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             db_alloc(this),
             this.add(L::DB_m_db_path),
             c,
-            marker_as_observer(*fld::<*mut u8>(this, L::DB_m_marker_observer)),
+            write_observer(this),
         );
         slab_convert_from_streaming_form(db_alloc(this), top_ref);
-        slab_init_mapping_management(db_alloc(this), *fld::<u64>(info, SI_LATEST_VERSION_NUMBER));
-        si_atomic_u64(info, SI_NUMBER_OF_VERSIONS).swap(1, Ordering::SeqCst);
+        slab_init_mapping_management(db_alloc(this), info.latest_version_number.get());
+        info.number_of_versions.swap(1, Ordering::SeqCst);
         let mut logical_size: usize = 24;
         if top_ref != 0 {
             let mut top = crate::abi::array::stack_array(db_alloc(this));
@@ -1090,7 +1030,7 @@ pub unsafe extern "C-unwind" fn db_compact(this: *mut u8, bump_version_number: u
             t.init_from_ref(top_ref);
             logical_size = logical_file_size(t);
         }
-        vm_init_versioning(db_vm(this), top_ref as u64, logical_size as u64, *fld::<u64>(info, SI_LATEST_VERSION_NUMBER));
+        db_vm(this).init_versioning(top_ref as u64, logical_size as u64, info.latest_version_number.get());
         let logger = db_logger(this);
         if !logger.is_null() {
             let t2 = steady_clock_now();
@@ -1111,11 +1051,6 @@ extern "C" {
     #[link_name = "_ZdaPv"]
     fn operator_delete_array(p: *mut u8);
 }
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm4util14EncryptedFileFile7get_keyEv"]
-    fn encryption_get_key_dummy(p: *const u8) -> *const u8;
-}
-
 /// `Group::get_logical_file_size()` on a transaction (inline).
 unsafe fn transaction_get_logical_file_size(t: *mut u8) -> usize {
     logical_file_size(crate::abi::array::ArrayPtr(t.add(L::Group_m_top).cast()))
@@ -1185,7 +1120,7 @@ pub unsafe extern "C-unwind" fn db_write_copy(this: *mut u8, plen: usize, pptr: 
     file_open(file.ptr(), core::slice::from_raw_parts(pptr, plen), L::File_access_ReadWrite, L::File_create_Must, 0);
     file_resize(File::from_ptr(file.ptr()), 0);
     let t1 = steady_clock_now();
-    group_write_to_file(tr.get(), file.ptr(), key, *fld::<u64>(db_info(this), SI_LATEST_VERSION_NUMBER), w);
+    group_write_to_file(tr.get(), file.ptr(), key, db_info(this).latest_version_number.get(), w);
     let logger = db_logger(this);
     if !logger.is_null() {
         let t2 = steady_clock_now();
@@ -1228,10 +1163,7 @@ pub unsafe extern "C-unwind" fn db_close(this: *mut u8, allow_open_read_transact
         if slab_is_attached(db_alloc(this)) {
             slab_detach(db_alloc(this), 0);
         }
-        let p = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_fake_read_lock_if_immutable), null_mut());
-        if !p.is_null() {
-            operator_delete(p, L::RLI_SIZE);
-        }
+        *db_fake_read_lock_box(this) = None;
     } else {
         let mut lock = UniqueIpcLock { m: db_controlmutex(this), owns: false };
         db_close_internal(this, &mut lock, (allow_open_read_transactions) as u32);
@@ -1249,7 +1181,7 @@ const _: () = assert!(core::mem::size_of::<UniqueIpcLock>() == 16);
 impl Drop for UniqueIpcLock {
     fn drop(&mut self) {
         if self.owns && !self.m.is_null() {
-            unsafe { ipc_mutex_unlock(self.m) }
+            unsafe { InterprocessMutex::from_ptr(self.m).unlock() }
         }
     }
 }
@@ -1280,21 +1212,22 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
     {
         if !(*lock).owns {
             // unique_lock::lock(): m != null, not owned
-            ipc_mutex_lock((*lock).m);
+            ipc_lock_guard((*lock).m).keep();
             (*lock).owns = true;
         }
         if slab_is_attached(db_alloc(this)) {
             slab_detach(db_alloc(this), 0);
         }
         if *fld::<bool>(this, L::DB_m_is_sync_agent) {
-            *fld::<u8>(info, SI_SYNC_AGENT_PRESENT) = 0;
+            info.sync_agent_present.set(0);
         }
         super::txn::db_release_all_read_locks(this);
-        *fld::<u32>(info, SI_NUM_PARTICIPANTS) -= 1;
-        let end_of_session = *fld::<u32>(info, SI_NUM_PARTICIPANTS) == 0;
+        let participants = info.num_participants.get().wrapping_sub(1);
+        info.num_participants.set(participants);
+        let end_of_session = participants == 0;
         if end_of_session
-            && si_durability(info) == 1
-            && (*fld::<*mut u8>(this, L::DB_m_in_memory_info)).is_null()
+            && i32::from(info.durability) == 1
+            && (*db_in_memory_info(this)).is_none()
         {
             let p = this.add(L::DB_m_db_path);
             crate::cxx::try_catch_all(|| {
@@ -1308,7 +1241,7 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
             throw_system_error2(1);
         }
         if !(*lock).m.is_null() {
-            ipc_mutex_unlock((*lock).m);
+            InterprocessMutex::from_ptr((*lock).m).unlock();
         }
         (*lock).owns = false;
     }
@@ -1316,14 +1249,11 @@ pub unsafe extern "C-unwind" fn db_close_internal(this: *mut u8, lock: *mut Uniq
         let _l = StdLock::new(db_mutex(this));
         crate::interprocess_condvar::interprocess_condvar_close(this.add(L::DB_m_new_commit_available));
         crate::interprocess_condvar::interprocess_condvar_close(this.add(L::DB_m_pick_next_writer));
-        if !(*fld::<*mut u8>(this, L::DB_m_in_memory_info)).is_null() {
-            in_memory_info_reset(this);
+        if (*db_in_memory_info(this)).is_some() {
+            *db_in_memory_info(this) = None;
         } else {
             mapbase_unmap(MapBase::from_ptr(this.add(L::DB_m_file_map)));
-            let vm = core::mem::replace(&mut *fld::<*mut u8>(this, L::DB_m_version_manager), null_mut());
-            if !vm.is_null() {
-                vm_delete(vm);
-            }
+            *db_version_manager(this) = None;
             file_rw_unlock(File::from_ptr(this.add(L::DB_m_file)));
             file_close(File::from_ptr(this.add(L::DB_m_file)));
         }
@@ -1379,23 +1309,14 @@ unsafe fn db_destroy_from_logger(this: *mut u8) {
     }
     ipc_condvar_d1(this.add(L::DB_m_pick_next_writer));
     ipc_condvar_d1(this.add(L::DB_m_new_commit_available));
-    let p = *fld::<*mut u8>(this, L::DB_m_fake_read_lock_if_immutable);
-    if !p.is_null() {
-        operator_delete(p, L::RLI_SIZE);
-    }
+    db_fake_read_lock_box(this).drop_in_place();
     std_string_dispose(this.add(L::DB_m_db_path));
-    shared_info_unique_ptr_d2(this.add(L::DB_m_in_memory_info));
+    db_in_memory_info(this).drop_in_place();
     mapbase_d2(this.add(L::DB_m_file_map).cast());
     file_d1(this.add(L::DB_m_file).cast());
     vec_free(this.add(L::DB_m_local_locks_held));
-    let mo = *fld::<*mut u8>(this, L::DB_m_marker_observer);
-    if !mo.is_null() {
-        marker_observer_delete(mo);
-    }
-    let vm = *fld::<*mut u8>(this, L::DB_m_version_manager);
-    if !vm.is_null() {
-        vm_delete(vm);
-    }
+    db_marker_observer(this).drop_in_place();
+    db_version_manager(this).drop_in_place();
     let hist = *fld::<*mut u8>(this, L::DB_m_history);
     if !hist.is_null() {
         let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(hist, 8));
@@ -1516,10 +1437,4 @@ pub unsafe extern "C-unwind" fn db_needs_file_format_upgrade(file: *const u8, ke
         },
     );
     result
-}
-
-#[allow(dead_code)]
-fn _unused_open() {
-    let _ = group_set_history_schema_version_dummy;
-    let _ = encryption_get_key_dummy;
 }

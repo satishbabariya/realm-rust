@@ -345,6 +345,29 @@ impl<T> RbTree<T> {
     }
 }
 
+impl<T> RbTree<T> {
+    /// `= std::move(src)`: frees the old nodes, and leaves `src` empty.
+    ///
+    /// # Safety
+    /// Both trees must be constructed, and not the same. `destroy_value` must be the destructor
+    /// of a value.
+    pub(crate) unsafe fn move_assign(this: *mut Self, src: *mut Self, destroy_value: unsafe fn(*mut T)) {
+        // SAFETY: same contract. The root is the only node that points to the header.
+        unsafe {
+            Self::clear(this, destroy_value);
+            let root = (*src).header.parent;
+            if root.is_null() {
+                return;
+            }
+            let header = &raw mut (*this).header;
+            header.write((&raw const (*src).header).read());
+            (*root).parent = header;
+            (*this).count = (*src).count;
+            Self::construct(src);
+        }
+    }
+}
+
 /// `std::set<std::string>`.
 pub type StringSet = RbTree<StdString>;
 

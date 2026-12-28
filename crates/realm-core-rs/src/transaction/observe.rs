@@ -12,11 +12,11 @@
 
 use super::advance_read::{internal_advance_read, Observer};
 pub(crate) use super::advance_read::advance_read_null_observer;
-use super::{db, fld, log_id, stage, vfn, STAGE_READING, STAGE_WRITING, T_HIST, T_RL};
+use super::{db, fld, log_id, read_lock, stage, vfn, STAGE_READING, STAGE_WRITING, T_HIST};
 use crate::abi::layout as L;
 use crate::db::{
     cat_transaction, db_logger, logger_do_log, p_int, p_uint, repl_initiate_transact, throw_wrong_transaction_state,
-    would_log, LEVEL_TRACE,
+    would_log, ReadLockInfo, LEVEL_TRACE,
 };
 use crate::history::handle::HistoryRef;
 pub(crate) use crate::transact_log::parser::{parse_transact_log, InstructionHandler};
@@ -44,13 +44,13 @@ unsafe fn trace(this: *mut u8, fmt: &core::ffi::CStr, values: &[crate::db::Print
 
 #[inline]
 unsafe fn read_lock_version(this: *const u8) -> u64 {
-    *fld::<u64>(this, T_RL + L::RLI_m_version)
+    read_lock(this).version
 }
 
 /// `VersionID get_version_of_current_transaction() const`: the read lock's
 /// version and reader index.
 pub(crate) unsafe fn version_of_current_transaction(this: *const u8) -> (u64, u64) {
-    (read_lock_version(this), *fld::<u32>(this, T_RL + L::RLI_m_reader_idx) as u64)
+    (read_lock_version(this), read_lock(this).reader_idx)
 }
 
 /// `DB::version_type get_version_of_latest_snapshot()`
@@ -166,9 +166,8 @@ pub(crate) unsafe fn rollback_and_continue_as_read(this: *mut u8) {
     }
     // Mark all managed space (beyond the attached file) as free.
     crate::alloc_slab::reset_free_space_tracking(db(this).add(L::DB_m_alloc));
-    crate::db::read_lock_check(this.add(T_RL));
-    let top_ref = *fld::<u64>(this, T_RL + L::RLI_m_top_ref);
-    let file_size = *fld::<u64>(this, T_RL + L::RLI_m_file_size);
+    crate::db::read_lock_check(read_lock(this));
+    let ReadLockInfo { top_ref, file_size, .. } = *read_lock(this);
     // Since we had the write lock, we already have the latest encrypted pages
     // in memory.
     let alloc = *fld::<*mut u8>(this, L::Group_m_alloc);

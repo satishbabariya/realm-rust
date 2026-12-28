@@ -25,13 +25,16 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::file::{File};
+use crate::file::File;
+use crate::mutex::{InterprocessLocked, InterprocessMutex};
+pub(crate) use shared::{LockType, ReadLockInfo};
 use crate::abi::layout as L;
+use crate::libstdcxx::{CxxBox, VecCell};
 use crate::cxx::{operator_new, PendingException, StdStringObj};
-use crate::serializer::{s_append, s_bytes, s_copy_assign, s_init_empty, s_len, s_ptr, string_reserve};
+use crate::serializer::{s_append, s_bytes, s_copy_assign, s_init_empty, s_len, string_reserve};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
 
 pub(crate) mod async_helper;
 pub(crate) mod open;
@@ -122,7 +125,6 @@ mod libc {
     extern "C" {
         pub fn pthread_mutex_lock(m: *mut u8) -> i32;
         pub fn pthread_mutex_unlock(m: *mut u8) -> i32;
-        pub fn pthread_cond_init(c: *mut u8, attr: *const u32) -> i32;
         pub fn pthread_self() -> u64;
         pub fn getpid() -> i32;
         pub fn gettimeofday(tv: *mut [i64; 2], tz: *mut u8) -> i32;
@@ -186,204 +188,9 @@ impl Drop for StdLock {
     }
 }
 
-/// The `RobustMutex` an `InterprocessMutex` points at.
-#[inline]
-unsafe fn ipc_shared(m: *mut u8) -> *mut u8 {
-    *fld::<*mut u8>(m, L::InterprocessMutex_m_shared_part)
-}
-
-/// `InterprocessMutex::lock()`: `RobustMutex::lock([]{})`.
-pub(crate) unsafe fn ipc_mutex_lock(m: *mut u8) {
-    let rm = ipc_shared(m);
-    if !crate::thread::robust_mutex_low_level_lock(rm) {
-        crate::thread::robust_mutex_mark_as_consistent(rm);
-    }
-}
-/// `InterprocessMutex::unlock()`
-pub(crate) unsafe fn ipc_mutex_unlock(m: *mut u8) {
-    libc::pthread_mutex_unlock(ipc_shared(m));
-}
-/// `InterprocessMutex::try_lock()`
-unsafe fn ipc_mutex_try_lock(m: *mut u8) -> bool {
-    let rm = ipc_shared(m);
-    match crate::thread::robust_mutex_try_low_level_lock(rm) {
-        0 => false,
-        1 => true,
-        _ => {
-            crate::thread::robust_mutex_mark_as_consistent(rm);
-            true
-        }
-    }
-}
-/// `InterprocessMutex::set_shared_part(shared, path, name)` (no emulation).
-#[inline]
-unsafe fn ipc_mutex_set_shared_part(m: *mut u8, shared: *mut u8) {
-    *fld::<*mut u8>(m, L::InterprocessMutex_m_shared_part) = shared;
-}
-
-/// Unlocks an `InterprocessMutex` held by the current scope
-/// (`std::lock_guard<InterprocessMutex>`).
-pub(crate) struct IpcUnlock(pub(crate) *mut u8);
-impl Drop for IpcUnlock {
-    #[inline]
-    fn drop(&mut self) {
-        unsafe { ipc_mutex_unlock(self.0) }
-    }
-}
 /// `std::lock_guard<InterprocessMutex>`
-pub(crate) unsafe fn ipc_lock_guard(m: *mut u8) -> IpcUnlock {
-    ipc_mutex_lock(m);
-    IpcUnlock(m)
-}
-
-// --- Exported names shared.rs uses -----------------------------------------------
-
-pub(crate) use crate::thread::condvar_init_failed;
-pub(crate) use crate::thread::mutex_init_as_process_shared;
-
-pub(crate) unsafe fn ipc_condvar_init_shared_part(shared: *mut u8) {
-    crate::interprocess_condvar::interprocess_condvar_init_shared_part(shared)
-}
-pub(crate) unsafe fn mapbase_c1(this: *mut u8) {
-    mapbase_c2(this.cast())
-}
-pub(crate) unsafe fn mapbase_d1(this: *mut u8) {
-    mapbase_d2(this.cast())
-}
-pub(crate) unsafe fn file_get_size(file: *const u8) -> i64 {
-    file_get_size_raw(File::from_ptr(file))
-}
-pub(crate) unsafe fn file_prealloc(file: *mut u8, size: usize) {
-    file_prealloc_raw(File::from_ptr(file), size as i64)
-}
-/// `SimulatedFailure::trigger(...)`: compiled out (no
-/// `REALM_ENABLE_SIMULATED_FAILURE`).
-#[inline(always)]
-pub(crate) fn simulated_failure_trigger(_kind: i32) {}
-pub(crate) const SF_SHARED_GROUP_GROW_READER_MAPPING: i32 = 0;
-
-// --- std::map<uint64_t, VersionInfo> (TopRefMap) -----------------------------------
-//
-// An empty map is `{ color 0, parent null, left = right = &header, count 0 }`
-// after the comparator; nodes are 80 bytes: the 32-byte node base, the key,
-// then `VersionInfo { top_ref, logical_file_size, std::vector reachable_blocks }`.
-
-#[allow(clashing_extern_declarations)]
-extern "C" {
-    #[link_name = "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"]
-    fn rb_insert_and_rebalance(left: bool, z: *mut u8, p: *mut u8, header: *mut u8);
-}
-
-pub(crate) const TOP_REF_MAP_SIZE: usize = 48;
-
-#[inline]
-unsafe fn trm_header(m: *mut u8) -> *mut u8 {
-    m.add(L::RbTree_header)
-}
-#[inline]
-unsafe fn n_left(n: *mut u8) -> *mut u8 {
-    *fld::<*mut u8>(n, L::RbNode_left)
-}
-#[inline]
-unsafe fn n_right(n: *mut u8) -> *mut u8 {
-    *fld::<*mut u8>(n, L::RbNode_right)
-}
-#[inline]
-unsafe fn n_key(n: *mut u8) -> u64 {
-    *fld::<u64>(n, L::RbNode_value)
-}
-
-/// `TopRefMap top_refs;`
-pub(crate) unsafe fn top_ref_map_init(m: *mut u8) {
-    let h = trm_header(m);
-    *fld::<u32>(h, L::RbNode_color) = 0;
-    *fld::<*mut u8>(h, L::RbNode_parent) = null_mut();
-    *fld::<*mut u8>(h, L::RbNode_left) = h;
-    *fld::<*mut u8>(h, L::RbNode_right) = h;
-    *fld::<usize>(m, L::RbTree_node_count) = 0;
-}
-#[inline]
-pub(crate) unsafe fn top_ref_map_size(m: *mut u8) -> usize {
-    *fld::<usize>(m, L::RbTree_node_count)
-}
-/// `top_refs.begin()->first`
-#[inline]
-pub(crate) unsafe fn top_ref_map_first_key(m: *mut u8) -> u64 {
-    n_key(*fld::<*mut u8>(trm_header(m), L::RbNode_left))
-}
-/// `top_refs.emplace(key, VersionInfo{top, size})` (C++17 map::emplace: a
-/// `lower_bound`, then `emplace_hint` only when the key is new; one 80-byte
-/// node).
-pub(crate) unsafe fn top_ref_map_emplace(m: *mut u8, key: u64, top: u64, size: u64) {
-    let h = trm_header(m);
-    // lower_bound(key)
-    let mut x = *fld::<*mut u8>(h, L::RbNode_parent);
-    let mut y = h;
-    while !x.is_null() {
-        if !(n_key(x) < key) {
-            y = x;
-            x = n_left(x);
-        } else {
-            x = n_right(x);
-        }
-    }
-    if y != h && !(key < n_key(y)) {
-        return; // already present
-    }
-    let z = operator_new(L::RbNodeVersionInfo_SIZE);
-    let v = z.add(L::RbNode_value);
-    *fld::<u64>(v, 0) = key;
-    *fld::<u64>(v, 8 + L::VersionInfo_top_ref) = top;
-    *fld::<u64>(v, 8 + L::VersionInfo_logical_file_size) = size;
-    core::ptr::write_bytes(v.add(8 + L::VersionInfo_reachable_blocks), 0, 24);
-    // _M_get_insert_unique_pos(key)
-    let mut x = *fld::<*mut u8>(h, L::RbNode_parent);
-    let mut p = h;
-    let mut comp = true;
-    while !x.is_null() {
-        p = x;
-        comp = key < n_key(x);
-        x = if comp { n_left(x) } else { n_right(x) };
-    }
-    let _ = comp;
-    let left = p == h || key < n_key(p);
-    rb_insert_and_rebalance(left, z, p, h);
-    *fld::<usize>(m, L::RbTree_node_count) += 1;
-}
-unsafe fn top_ref_map_erase_subtree(mut x: *mut u8) {
-    while !x.is_null() {
-        top_ref_map_erase_subtree(n_right(x));
-        let y = n_left(x);
-        let vb = x.add(L::RbNode_value + 8 + L::VersionInfo_reachable_blocks);
-        let start = *fld::<*mut u8>(vb, 0);
-        if !start.is_null() {
-            operator_delete(start, *fld::<usize>(vb, 16) - start as usize);
-        }
-        operator_delete(x, L::RbNodeVersionInfo_SIZE);
-        x = y;
-    }
-}
-/// `~TopRefMap()`
-pub(crate) unsafe fn top_ref_map_destroy(m: *mut u8) {
-    top_ref_map_erase_subtree(*fld::<*mut u8>(trm_header(m), L::RbNode_parent));
-}
-/// `dst = std::move(src)` where both use `std::allocator` (`_M_move_assign`):
-/// `dst` is cleared, then takes `src`'s nodes; `src` is left empty.
-pub(crate) unsafe fn top_ref_map_move_assign(dst: *mut u8, src: *mut u8) {
-    top_ref_map_destroy(dst);
-    top_ref_map_init(dst);
-    let sh = trm_header(src);
-    let root = *fld::<*mut u8>(sh, L::RbNode_parent);
-    if !root.is_null() {
-        let dh = trm_header(dst);
-        *fld::<u32>(dh, L::RbNode_color) = *fld::<u32>(sh, L::RbNode_color);
-        *fld::<*mut u8>(dh, L::RbNode_parent) = root;
-        *fld::<*mut u8>(dh, L::RbNode_left) = *fld::<*mut u8>(sh, L::RbNode_left);
-        *fld::<*mut u8>(dh, L::RbNode_right) = *fld::<*mut u8>(sh, L::RbNode_right);
-        *fld::<*mut u8>(root, L::RbNode_parent) = dh;
-        *fld::<usize>(dst, L::RbTree_node_count) = *fld::<usize>(src, L::RbTree_node_count);
-        top_ref_map_init(src);
-    }
+pub(crate) unsafe fn ipc_lock_guard<'a>(m: *mut u8) -> InterprocessLocked<'a> {
+    InterprocessMutex::from_ptr(m).lock()
 }
 
 // ---------------------------------------------------------------------------
@@ -617,11 +424,6 @@ pub(crate) unsafe fn throw_exception(code: i32, msg: &[u8]) -> ! {
     pe.throw(T::TI.as_ptr().cast(), d1)
 }
 
-/// `throw BadVersion(version)`
-pub(crate) unsafe fn throw_bad_version(version: u64) -> ! {
-    crate::exceptions::throw_db_bad_version(version)
-}
-
 // ---------------------------------------------------------------------------
 // Assertions
 // ---------------------------------------------------------------------------
@@ -635,26 +437,21 @@ pub(crate) unsafe fn db_terminate(msg: &[u8], line: i64) -> ! {
 
 /// `ReadLockInfo::check()`: `REALM_ASSERT_RELEASE_EX((m_top_ref & 7) == 0 &&
 /// m_top_ref < m_file_size, m_version, m_reader_idx, m_top_ref, m_file_size)`.
-pub(crate) unsafe fn read_lock_check(rl: *const u8) {
-    let top = *fld::<u64>(rl, L::RLI_m_top_ref);
-    let size = *fld::<u64>(rl, L::RLI_m_file_size);
-    if top & 7 == 0 && top < size {
+pub(crate) fn read_lock_check(lock: &ReadLockInfo) {
+    if lock.top_ref & 7 == 0 && lock.top_ref < lock.file_size {
         return;
     }
-    let values = [
-        p_uint(*fld::<u64>(rl, L::RLI_m_version)),
-        p_uint(*fld::<u64>(rl, L::RLI_m_reader_idx)),
-        p_uint(top),
-        p_uint(size),
-    ];
+    let values = [lock.version, lock.reader_idx, lock.top_ref, lock.file_size].map(p_uint);
     let mut list = [values.as_ptr() as usize, values.len()];
-    crate::terminate::terminate_with_info(
-        c"Assertion failed: (m_top_ref & 7) == 0 && m_top_ref < m_file_size".as_ptr().cast(),
-        DB_HPP.as_ptr(),
-        476,
-        c"(m_version, m_reader_idx, m_top_ref, m_file_size)".as_ptr().cast(),
-        &mut list,
-    )
+    unsafe {
+        crate::terminate::terminate_with_info(
+            c"Assertion failed: (m_top_ref & 7) == 0 && m_top_ref < m_file_size".as_ptr().cast(),
+            DB_HPP.as_ptr(),
+            476,
+            c"(m_version, m_reader_idx, m_top_ref, m_file_size)".as_ptr().cast(),
+            &mut list,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -669,17 +466,44 @@ pub(crate) unsafe fn db_mutex(db: *mut u8) -> *mut u8 {
 pub(crate) unsafe fn db_alloc(db: *mut u8) -> *mut u8 {
     db.add(L::DB_m_alloc)
 }
+/// `*m_info`
 #[inline]
-pub(crate) unsafe fn db_info(db: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(db, L::DB_m_info)
+unsafe fn db_info<'a>(db: *const u8) -> &'a SharedInfo {
+    &**fld::<*const SharedInfo>(db, L::DB_m_info)
+}
+/// `m_in_memory_info`
+#[inline]
+unsafe fn db_in_memory_info(db: *mut u8) -> *mut Option<CxxBox<SharedInfo>> {
+    fld(db, L::DB_m_in_memory_info)
+}
+/// `m_version_manager`
+#[inline]
+unsafe fn db_version_manager(db: *const u8) -> *mut Option<VersionManagerBox> {
+    fld(db, L::DB_m_version_manager)
+}
+/// `*m_version_manager`
+#[inline]
+unsafe fn db_vm<'a>(db: *const u8) -> &'a VersionManagerBox {
+    (*db_version_manager(db)).as_ref().expect("the database is open")
+}
+/// `m_marker_observer`
+#[inline]
+unsafe fn db_marker_observer(db: *mut u8) -> *mut Option<CxxBox<EncryptionMarkerObserver>> {
+    fld(db, L::DB_m_marker_observer)
+}
+/// `m_commit_listeners`. The caller must have `m_commit_listener_mutex`.
+#[inline]
+unsafe fn db_commit_listeners<'a>(db: *mut u8) -> &'a VecCell<*mut u8> {
+    &*fld(db, L::DB_m_commit_listeners)
+}
+/// `m_versionlist_mutex`
+#[inline]
+unsafe fn db_versionlist_mutex<'a>(db: *mut u8) -> &'a InterprocessMutex {
+    InterprocessMutex::from_ptr(db.add(L::DB_m_versionlist_mutex))
 }
 #[inline]
-pub(crate) unsafe fn db_vm(db: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(db, L::DB_m_version_manager)
-}
-#[inline]
-pub(crate) unsafe fn db_fake_read_lock(db: *const u8) -> *mut u8 {
-    *fld::<*mut u8>(db, L::DB_m_fake_read_lock_if_immutable)
+pub(crate) unsafe fn db_fake_read_lock(db: *const u8) -> *mut ReadLockInfo {
+    *fld::<*mut ReadLockInfo>(db, L::DB_m_fake_read_lock_if_immutable)
 }
 #[inline]
 pub(crate) unsafe fn db_replication(db: *const u8) -> *mut u8 {
@@ -696,7 +520,7 @@ pub(crate) unsafe fn db_controlmutex(db: *mut u8) -> *mut u8 {
 /// `DB::is_attached()`
 #[inline]
 pub(crate) unsafe fn db_is_attached(db: *const u8) -> bool {
-    !db_fake_read_lock(db).is_null() || !db_info(db).is_null()
+    !db_fake_read_lock(db).is_null() || !(*fld::<*const SharedInfo>(db, L::DB_m_info)).is_null()
 }
 #[inline]
 pub(crate) unsafe fn db_commit_helper(db: *const u8) -> *mut u8 {
@@ -717,21 +541,6 @@ pub(crate) unsafe fn slab_is_attached(alloc: *const u8) -> bool {
 #[inline]
 pub(crate) unsafe fn slab_get_baseline(alloc: *const u8) -> usize {
     (*fld::<core::sync::atomic::AtomicUsize>(alloc, L::Allocator_m_baseline)).load(Ordering::Relaxed)
-}
-
-// --- SharedInfo field access -------------------------------------------------------
-
-#[inline]
-pub(crate) unsafe fn si_atomic_u32(info: *mut u8, off: usize) -> &'static AtomicU32 {
-    &*(info.add(off) as *const AtomicU32)
-}
-#[inline]
-pub(crate) unsafe fn si_atomic_u64(info: *mut u8, off: usize) -> &'static AtomicU64 {
-    &*(info.add(off) as *const AtomicU64)
-}
-#[inline]
-pub(crate) unsafe fn si_durability(info: *mut u8) -> i32 {
-    *fld::<u16>(info, SI_DURABILITY) as i32
 }
 
 // ---------------------------------------------------------------------------
@@ -937,7 +746,7 @@ unsafe fn transaction_delete(t: *mut u8) {
 /// `make_transaction_ref(std::move(db), alloc, read_lock, stage)`:
 /// `TransactionRef(new Transaction(...), TransactionDeleter)`.
 /// `db` is moved from.
-pub(crate) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl: *mut u8, stage: i32) -> SharedPtr {
+pub(crate) unsafe fn make_transaction_ref(db: &mut SharedPtr, alloc: *mut u8, rl: &ReadLockInfo, stage: i32) -> SharedPtr {
     let t = operator_new(L::Transaction_SIZE);
     {
         struct FreeOnThrow(*mut u8);
@@ -986,8 +795,8 @@ pub unsafe extern "C" fn db_get_allocated_size(this: *const u8) -> usize {
 #[export_name = "_ZNK5realm2DB30other_writers_waiting_for_lockEv"]
 pub unsafe extern "C" fn db_other_writers_waiting_for_lock(this: *const u8) -> bool {
     let info = db_info(this);
-    let next_ticket = si_atomic_u32(info, SI_NEXT_TICKET).load(Ordering::Relaxed);
-    let next_served = si_atomic_u32(info, SI_NEXT_SERVED).load(Ordering::Relaxed);
+    let next_ticket = info.next_ticket.load(Ordering::Relaxed);
+    let next_served = info.next_served.load(Ordering::Relaxed);
     next_ticket > next_served.wrapping_add(1)
 }
 
@@ -997,7 +806,7 @@ pub unsafe extern "C" fn db_get_number_of_versions(this: *mut u8) -> u64 {
     if !db_fake_read_lock(this).is_null() {
         return 1;
     }
-    si_atomic_u64(db_info(this), SI_NUMBER_OF_VERSIONS).load(Ordering::SeqCst)
+    db_info(this).number_of_versions.load(Ordering::SeqCst)
 }
 
 /// `VersionID DB::get_version_id_of_latest_snapshot()`
@@ -1005,9 +814,9 @@ pub unsafe extern "C" fn db_get_number_of_versions(this: *mut u8) -> u64 {
 pub unsafe extern "C-unwind" fn db_get_version_id_of_latest_snapshot(this: *mut u8) -> VersionId {
     let fake = db_fake_read_lock(this);
     if !fake.is_null() {
-        return VersionId { version: *fld::<u64>(fake, L::RLI_m_version), index: 0 };
+        return VersionId { version: (*fake).version, index: 0 };
     }
-    let (version, index) = vm_get_version_id_of_latest_snapshot(db_vm(this));
+    let (version, index) = db_vm(this).latest_snapshot();
     VersionId { version, index: index as u64 }
 }
 
@@ -1044,12 +853,12 @@ pub unsafe extern "C-unwind" fn db_wait_for_change(this: *mut u8, tr: *mut [*mut
     let _g = ipc_lock_guard(cm);
     let t = (*tr)[0];
     let rv = fld::<u64>(t, L::Transaction_m_read_lock + L::RLI_m_version);
-    while *rv == *fld::<u64>(db_info(this), SI_LATEST_VERSION_NUMBER)
+    while *rv == db_info(this).latest_version_number.get()
         && *fld::<bool>(this, L::DB_m_wait_for_change_enabled)
     {
         crate::interprocess_condvar::interprocess_condvar_wait(this.add(L::DB_m_new_commit_available), cm, null());
     }
-    *rv != *fld::<u64>(db_info(this), SI_LATEST_VERSION_NUMBER)
+    *rv != db_info(this).latest_version_number.get()
 }
 
 /// `void DB::wait_for_change_release()`
@@ -1075,10 +884,10 @@ pub unsafe extern "C-unwind" fn db_enable_wait_for_change(this: *mut u8) {
 pub unsafe extern "C-unwind" fn db_try_claim_sync_agent(this: *mut u8) -> bool {
     let _g = ipc_lock_guard(db_controlmutex(this));
     let info = db_info(this);
-    if *fld::<u8>(info, SI_SYNC_AGENT_PRESENT) != 0 {
+    if info.sync_agent_present.get() != 0 {
         return false;
     }
-    *fld::<u8>(info, SI_SYNC_AGENT_PRESENT) = 1;
+    info.sync_agent_present.set(1);
     *fld::<bool>(this, L::DB_m_is_sync_agent) = true;
     true
 }
@@ -1106,7 +915,7 @@ pub unsafe extern "C-unwind" fn db_release_sync_agent(this: *mut u8) {
     if !*fld::<bool>(this, L::DB_m_is_sync_agent) {
         return;
     }
-    *fld::<u8>(db_info(this), SI_SYNC_AGENT_PRESENT) = 0;
+    db_info(this).sync_agent_present.set(0);
     *fld::<bool>(this, L::DB_m_is_sync_agent) = false;
 }
 
@@ -1114,58 +923,22 @@ pub unsafe extern "C-unwind" fn db_release_sync_agent(this: *mut u8) {
 #[export_name = "_ZN5realm2DB19add_commit_listenerEPNS0_14CommitListenerE"]
 pub unsafe extern "C-unwind" fn db_add_commit_listener(this: *mut u8, listener: *mut u8) {
     let _g = StdLock::new(this.add(L::DB_m_commit_listener_mutex));
-    vec_ptr_push_back(this.add(L::DB_m_commit_listeners), listener);
+    db_commit_listeners(this).push(listener);
 }
 
 /// `void DB::remove_commit_listener(CommitListener*)`: erase-remove.
 #[export_name = "_ZN5realm2DB22remove_commit_listenerEPNS0_14CommitListenerE"]
 pub unsafe extern "C-unwind" fn db_remove_commit_listener(this: *mut u8, listener: *mut u8) {
     let _g = StdLock::new(this.add(L::DB_m_commit_listener_mutex));
-    let v = this.add(L::DB_m_commit_listeners);
-    let start = *fld::<*mut *mut u8>(v, 0);
-    let finish = *fld::<*mut *mut u8>(v, 8);
-    let n = finish.offset_from(start) as usize;
-    let mut out = 0usize;
-    for i in 0..n {
-        let p = *start.add(i);
-        if p != listener {
-            *start.add(out) = p;
-            out += 1;
+    let listeners = db_commit_listeners(this);
+    let mut ndx = 0;
+    while let Some(other) = listeners.get(ndx) {
+        if other == listener {
+            listeners.erase(ndx);
+        } else {
+            ndx += 1;
         }
     }
-    *fld::<*mut *mut u8>(v, 8) = start.add(out);
-}
-
-/// `std::vector<T*>::push_back(p)` (libstdc++ `_M_realloc_insert` growth).
-unsafe fn vec_ptr_push_back(v: *mut u8, p: *mut u8) {
-    let start = *fld::<*mut *mut u8>(v, 0);
-    let finish = *fld::<*mut *mut u8>(v, 8);
-    let eos = *fld::<*mut *mut u8>(v, 16);
-    if finish != eos {
-        *finish = p;
-        *fld::<*mut *mut u8>(v, 8) = finish.add(1);
-        return;
-    }
-    let size = finish.offset_from(start) as usize;
-    let max = (isize::MAX as usize) / 8;
-    if size == max {
-        throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-    }
-    let mut len = size + core::cmp::max(size, 1);
-    if len < size || len > max {
-        len = max;
-    }
-    let new_start = operator_new(len * 8) as *mut *mut u8;
-    *new_start.add(size) = p;
-    if size != 0 {
-        core::ptr::copy(start, new_start, size);
-    }
-    if !start.is_null() {
-        operator_delete(start.cast(), eos as usize - start as usize);
-    }
-    *fld::<*mut *mut u8>(v, 0) = new_start;
-    *fld::<*mut *mut u8>(v, 8) = new_start.add(size + 1);
-    *fld::<*mut *mut u8>(v, 16) = new_start.add(len);
 }
 
 // ---------------------------------------------------------------------------
@@ -1411,12 +1184,4 @@ pub(crate) unsafe fn init_statics() {
     };
     std_string_from_bytes(s, bytes);
     __cxa_atexit(sys_tmp_dir_dtor, s, (&raw const __dso_handle).cast_mut());
-}
-
-// silence unused warnings for helpers only some configurations use
-#[allow(dead_code)]
-fn _unused() {
-    let _ = s_len;
-    let _ = s_ptr;
-    let _ = s_copy_assign;
 }
