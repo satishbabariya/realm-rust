@@ -319,6 +319,12 @@ impl Table {
         self.with_spec(|spec| spec.public_column_count())
     }
 
+    /// `for_each_and_every_column`: the keys of all columns, in the order of the indexes in their keys.
+    /// Columns that are added later are not among them.
+    pub(crate) fn all_columns(&self) -> impl Iterator<Item = i64> + '_ {
+        (0..self.leaf_ndx2colkey.len()).map(|ndx| self.leaf_ndx2colkey(ndx)).filter(|key| *key != COLKEY_NULL)
+    }
+
     /// The keys of the columns for backlinks.
     fn backlink_columns(&self) -> impl Iterator<Item = i64> + '_ {
         let spec_ndxs = self.with_spec(|spec| spec.public_column_count()..spec.column_count());

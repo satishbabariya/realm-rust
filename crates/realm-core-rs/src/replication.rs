@@ -58,7 +58,6 @@ use crate::to_string::Ostream;
 use crate::transact_log::{Arg, TransactLogEncoder};
 use crate::unicode::{std_string_dispose, std_string_from_bytes};
 use core::ffi::CStr;
-use crate::cluster::cluster_node_get;
 use crate::collection_parent::ostream_path;
 use crate::mixed::{ostream_mixed, to_string as mixed_to_string};
 use crate::obj::path::get_id as obj_get_id;
@@ -69,8 +68,7 @@ use crate::table::objects::{
 use crate::transact_log::{
     select_collection as encoder_select_collection, select_table as encoder_select_table,
 };
-use crate::types::{MemRef, TableRef};
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
+use crate::types::{TableRef};
 use crate::table::table_type_out as ostream_table_type;
 use crate::table::columns::get_opposite_table as table_get_opposite_table;
 use crate::table::objects::get_class_name as table_get_class_name;
@@ -106,7 +104,6 @@ const NULL_OBJ_KEY: i64 = L::ObjKey_null_value;
 const NULL_COL_KEY: i64 = i64::MAX;
 const TRACE: i32 = L::Logger_Level_trace;
 const DEBUG: i32 = L::Logger_Level_debug;
-const NPOS: usize = usize::MAX;
 
 // --- externs --------------------------------------------------------------------
 
@@ -132,8 +129,6 @@ extern "C" {
 // of the same symbols with its own, ABI-identical, types).
 #[allow(clashing_extern_declarations)]
 extern "C-unwind" {
-    #[link_name = "_ZN5realm3ObjC1ENS_8TableRefENS_6MemRefENS_6ObjKeyEm"]
-    fn obj_ctor(this: *mut u8, table: TableRef, mem: MemRef, key: i64, row: usize);
     #[link_name = "_ZSt16__ostream_insertIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_PKS3_l"]
     fn ostream_insert(out: *mut Ostream, s: *const u8, n: isize) -> *mut Ostream;
     #[link_name = "_ZNSo9_M_insertIlEERSoT_"]
@@ -892,16 +887,7 @@ pub unsafe extern "C-unwind" fn check_for_newly_created_object(this: *mut u8, ke
 
 /// `Obj Table::get_object(ObjKey)` (inline): `m_clusters.get(key)`.
 pub(crate) unsafe fn table_get_object(obj: *mut u8, t: *const u8, key: i64) {
-    let mut state = [0u64; L::ClusterNodeState_SIZE / 8];
-    let st = state.as_mut_ptr().cast::<u8>();
-    *fld::<[u64; 2]>(st, L::ClusterNodeState_mem) = [0, 0];
-    *fld::<usize>(st, L::ClusterNodeState_index) = NPOS;
-    let clusters = t.add(L::Table_m_clusters);
-    cluster_node_get(*fld::<*const u8>(clusters, L::ClusterTree_m_root), key, st);
-    let mem = *fld::<[usize; 2]>(st, L::ClusterNodeState_mem);
-    let index = *fld::<usize>(st, L::ClusterNodeState_index);
-    let tr = cluster_tree_get_table_ref(clusters);
-    obj_ctor(obj, tr, MemRef { addr: mem[0] as *mut u8, r#ref: mem[1] }, key, index);
+    obj.cast::<crate::obj::Obj>().write(Table::from_ptr(t).clusters.get(key));
 }
 
 /// `bool Replication::do_select_obj(ObjKey, const Table*)`

@@ -441,6 +441,14 @@ impl<T: Movable> StdVec<T> {
         }
     }
 
+    /// `insert(begin() + ndx, value)`: a full vector gets a new buffer of double the size.
+    pub(crate) fn insert(&mut self, ndx: usize, value: T) {
+        let last = self.len();
+        assert!(ndx <= last);
+        self.push(value); // Throws
+        self.as_mut_slice()[ndx..].rotate_right(1);
+    }
+
     /// `pop_back`, which here returns the element.
     pub(crate) fn pop(&mut self) -> Option<T> {
         if self.is_empty() {

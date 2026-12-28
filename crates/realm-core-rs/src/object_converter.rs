@@ -272,8 +272,6 @@ extern "C-unwind" {
     fn table_get_object_with_primary_key(t: *const u8, pk: Mixed) -> Obj;
     #[link_name = "_ZN5realm5Table13create_objectENS_6ObjKeyERKNS_11FieldValuesE"]
     fn table_create_object(t: *mut u8, key: i64, values: *const [u64; 3]) -> Obj;
-    #[link_name = "_ZNK5realm11ClusterTree3getENS_6ObjKeyE"]
-    fn cluster_tree_get(tree: *const u8, key: i64) -> Obj;
     #[link_name = "_ZN5realm5Group12do_get_tableENS_10StringDataE"]
     fn group_do_get_table_by_name(g: *mut u8, name: StringData) -> *mut u8;
     #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
@@ -326,13 +324,13 @@ fn obj_is_set(o: &Obj) -> bool {
 unsafe fn create_object(t: *mut u8) -> Obj {
     let mut values = [0u64; 3];
     let obj = table_create_object(t, -1, &values);
-    crate::cluster::field_values_d1((&raw mut values).cast());
+    crate::cluster::field_values_d1(&mut *(&raw mut values).cast());
     obj
 }
 
 /// `Table::get_object(key)`: `m_clusters.get(key)`.
 unsafe fn table_get_object(t: *const u8, key: i64) -> Obj {
-    cluster_tree_get(t.add(L::Table_m_clusters), key)
+    Table::from_ptr(t).clusters.get(key)
 }
 
 /// A `std::unique_ptr<CollectionBase>` local: virtual deleting destructor.

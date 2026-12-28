@@ -6915,3 +6915,9 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
   of SSE, written out in the `Sse` trait. `INT64_MIN / -1` aborts with a panic, where C++ gets SIGFPE.
 - **`print_value` frees the buffer of its `stringstream` without a size:** GCC calls the destructor there and has it inline
   in most other places. `stringstream_str_of_outlined` is for those functions. The unwind probe sees the difference.
+- **`Cluster` is a typed struct with methods** (`cluster.rs`). `with_leaf` opens the leaf of a column by its stored kind, so
+  the reads in the query and table files no longer choose the leaf class again. `cluster/field_values.rs`, `erase.rs`,
+  `rtti.rs` and `dump.rs` hold the rest. The exported C++ symbols are the same.
+- **`Cluster::dump_objects` prints `Error` for a typed link and nothing for a backlink column,** as C++ does.
+- **Lists of links in queries use `bpt::with_tree`.** The tree is built once and attached to the list of each row, because C++
+  also reuses one `BPlusTree<ObjKey>` and the unwind probe sees its leaf cache.

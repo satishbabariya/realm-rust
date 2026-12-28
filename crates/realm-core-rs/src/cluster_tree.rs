@@ -45,22 +45,14 @@ use crate::array_unsigned as au;
 use crate::cxx::{operator_new, PendingException};
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::array::get_from_header as array_get_from_header;
-use crate::array_backlink::nullify_fwd_links as array_backlink_nullify_fwd_links;
-use crate::array_mixed::{ctor_complete as array_mixed_c1, get as array_mixed_get};
 use crate::array_string::size as array_string_size;
-use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
 use crate::cluster::{
-    cluster_create, cluster_d1, cluster_ensure_general_form, cluster_init, cluster_init_leaf,
-    cluster_node_get_owning_table, cluster_node_size_from_header, cluster_remove_backlinks_keys,
-    cluster_remove_backlinks_links, cluster_upgrade_string_to_enum, iterator_state_clear,
-    iterator_state_init,
+    cluster_create, cluster_d1, cluster_node_size_from_header, cluster_upgrade_string_to_enum, iterator_state_clear,
+    iterator_state_init, key_array_vptr, Cluster,
 };
 use crate::spec::{
     is_string_enum_type as spec_is_string_enum_type, spec_of, spec_of_mut,
     upgrade_string_to_enum as spec_upgrade_string_to_enum,
-};
-use crate::table::columns::{
-    links_to_self as table_links_to_self, remove_recursive as table_remove_recursive,
 };
 use crate::table::index::{
     clear_indexes as table_clear_indexes,
@@ -145,7 +137,6 @@ const TABLE_M_TOP_PARENT: usize = 0x80; // &m_top as ArrayParent*
 const TABLE_M_SPEC: usize = L::Table_m_spec;
 const TABLE_M_REPL: usize = L::Table_m_repl;
 const TABLE_M_OWN_REF: usize = L::Table_m_own_ref;
-const TABLE_M_LEAF_NDX2COLKEY: usize = L::Table_m_leaf_ndx2colkey;
 const TABLE_M_LEAF_NDX2SPEC_NDX: usize = L::Table_m_leaf_ndx2spec_ndx;
 const ALLOC_CONTENT_VERSION: usize = L::Allocator_m_content_versioning_counter;
 const ALLOC_STORAGE_VERSION: usize = L::Allocator_m_storage_versioning_counter;
@@ -214,41 +205,7 @@ extern "C-unwind" {
     fn array_string_lower_bound(this: *mut u8, data: *const u8, size: usize) -> usize;
     #[link_name = "_ZN5realm11ArrayString6insertEmNS_10StringDataE"]
     fn array_string_insert(this: *mut u8, ndx: usize, data: *const u8, size: usize);
-    #[link_name = "_ZN5realm10ArrayMixedD1Ev"]
-    fn array_mixed_d1(this: *mut u8);
-    #[link_name = "_ZN5realm12ArrayIntegerD1Ev"]
-    fn array_integer_d1(this: *mut u8);
-    #[link_name = "_ZN5realm8ArrayKeyD1Ev"]
-    fn array_key_d1(this: *mut u8);
-    // Weak thunks in cluster.rs (cluster.o is the first archive definer).
-    #[link_name = "realm_rs_cl_typed_link_d1"]
-    fn array_typed_link_d1(this: *mut u8);
-    #[link_name = "_ZN5realm13ArrayBacklinkD1Ev"]
-    fn array_backlink_d1(this: *mut u8);
-    #[link_name = "_ZN5realm9BPlusTreeINS_6ObjKeyEED1Ev"]
-    fn bptree_objkey_d1(this: *mut u8);
-    #[link_name = "realm_rs_cl_bpt_objlink_d1"]
-    fn bptree_objlink_d1(this: *mut u8);
-    // collection.rs weak thunks (collection.o is the first definer).
-    fn realm_rs_bpt_mixed_c1(this: *mut u8, alloc: *const u8);
-    fn realm_rs_bpt_mixed_d1(this: *mut u8);
-    fn realm_rs_bpt_mixed_get(ret: *mut Mixed, this: *const u8, ndx: usize) -> *mut Mixed;
 
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(what: *const u8) -> !;
-}
-
-extern "C" {
-    #[link_name = "_ZTVN5realm12ArrayIntegerE"]
-    static ARRAY_INTEGER_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm8ArrayKeyE"]
-    static ARRAY_KEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm13ArrayBacklinkE"]
-    static ARRAY_BACKLINK_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEEE"]
-    static BPT_OBJKEY_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN5realm9BPlusTreeINS_6ObjKeyEE8LeafNodeE"]
-    static BPT_OBJKEY_LEAF_VTABLE: [*const u8; 0];
 }
 
 
@@ -401,53 +358,6 @@ unsafe fn set_parent(node: *mut u8, parent: *mut u8, ndx: usize) {
 unsafe fn as_parent(node: *mut u8) -> *mut u8 {
     node.add(PARENT_BASE)
 }
-/// `ClusterNode::get_real_key(ndx)`
-#[inline]
-pub(crate) unsafe fn get_real_key(node: *const u8, ndx: usize) -> i64 {
-    keys_get(node, ndx).wrapping_add(offset_of(node)) as i64
-}
-/// `Cluster::node_size()` (inline)
-#[inline]
-unsafe fn cluster_node_size(c: *const u8) -> usize {
-    if !arr(c).is_attached() {
-        return 0;
-    }
-    if keys_attached(c) {
-        keys_size(c)
-    } else {
-        (arr(c).get(0) as usize) >> 1
-    }
-}
-/// `Cluster::lower_bound_key(RowKey)` (inline)
-#[inline]
-pub(crate) unsafe fn cluster_lower_bound_key(c: *const u8, key: u64) -> usize {
-    if keys_attached(c) {
-        return au::lower_bound(keys(c), key);
-    }
-    let sz = (arr(c).get(0) as usize) >> 1;
-    if key > sz as u64 {
-        sz
-    } else {
-        key as usize
-    }
-}
-
-/// `ClusterNode::get_key_value(ndx)` (query_engine.rs)
-#[inline]
-pub(crate) unsafe fn get_key_value(node: *const u8, ndx: usize) -> u64 {
-    keys_get(node, ndx)
-}
-/// `ClusterNode::get_offset()`
-#[inline]
-pub(crate) unsafe fn cluster_offset(node: *const u8) -> u64 {
-    offset_of(node)
-}
-/// `ClusterNode::set_offset(offs)`
-#[inline]
-pub(crate) unsafe fn set_cluster_offset(node: *mut u8, offs: u64) {
-    set_offset(node, offs)
-}
-
 /// Placement-construct a `Cluster` or `ClusterNodeInner` (the inline
 /// `ClusterNode(offset, alloc, tree_top)` constructor): both vptrs, `m_alloc`,
 /// `m_tree_top`, `m_keys(alloc)` with `m_keys.set_parent(this, 0)`, `m_offset`.
@@ -458,7 +368,7 @@ unsafe fn construct_node(p: *mut u8, size: usize, vtable: *const u8, offset: u64
     *fld::<*const u8>(p, L::Array_m_alloc) = alloc;
     *fld::<*const u8>(p, M_TREE_TOP) = tree;
     let k = keys(p);
-    *fld::<*const u8>(k, 0) = crate::cluster::realm_rs_cl_vt_cluster_key_array().add(0x10);
+    *fld::<*const u8>(k, 0) = key_array_vptr();
     *fld::<*const u8>(k, L::Array_m_alloc) = alloc;
     *fld::<*mut u8>(k, L::Array_m_parent) = p.add(PARENT_BASE);
     set_offset(p, offset);
@@ -617,7 +527,7 @@ unsafe fn recurse_child<T>(this: *mut u8, ci: &mut ChildInfo, f: impl FnOnce(*mu
     if child_is_leaf {
         let leaf = sn.cluster(ci.offset.wrapping_add(offset_of(this)), alloc, tree);
         set_parent(leaf, as_parent(this), ci.ndx + S_FIRST_NODE_INDEX);
-        cluster_init(leaf, ci.mem);
+        Cluster::from_ptr(leaf).init(ci.mem);
         f(leaf, ci)
     } else {
         let node = sn.inner(alloc, tree);
@@ -845,7 +755,7 @@ pub unsafe extern "C-unwind" fn inner_get(this: *const u8, mut ndx: usize, state
             if ndx < sub_tree_size {
                 let mut sn = StackNode::new();
                 let leaf = sn.cluster((key_offset as u64).wrapping_add(offset_of(this)), alloc, tree_top(this));
-                cluster_init(leaf, MemRef { addr: child_header, r#ref: child_ref });
+                Cluster::from_ptr(leaf).init(MemRef { addr: child_header, r#ref: child_ref });
                 let f: unsafe extern "C-unwind" fn(*const u8, usize, *mut u8) -> i64 = core::mem::transmute(vf(leaf, VS_GET));
                 return f(leaf, ndx, state);
             }
@@ -884,7 +794,7 @@ pub unsafe extern "C" fn inner_get_ndx(this: *const u8, key: u64, mut ndx: usize
         }
         let mut sn = StackNode::new();
         let leaf = sn.cluster(ci.offset.wrapping_add(offset_of(this)), alloc, tree_top(this));
-        cluster_init(leaf, ci.mem);
+        Cluster::from_ptr(leaf).init(ci.mem);
         let f: unsafe extern "C" fn(*const u8, u64, usize) -> usize = core::mem::transmute(vf(leaf, VS_GET_NDX));
         f(leaf, ci.key, ndx)
     } else {
@@ -927,9 +837,9 @@ pub unsafe extern "C-unwind" fn inner_adjust_keys_first_child(this: *mut u8, adj
         let mut sn = StackNode::new();
         let node = sn.cluster(0, alloc, tree_top(this));
         set_parent(node, as_parent(this), S_FIRST_NODE_INDEX);
-        cluster_init(node, mem);
+        Cluster::from_ptr(node).init(mem);
         // Cluster::adjust_keys (inline)
-        cluster_ensure_general_form(node);
+        Cluster::from_ptr(node).ensure_general_form();
         au::adjust_range(keys(node), 0, keys_size(node), adj);
     }
     au::set(keys(this), 0, 0);
@@ -1080,7 +990,7 @@ pub unsafe extern "C-unwind" fn inner_nb_columns(this: *const u8) -> usize {
     let mut sn = StackNode::new();
     if child_is_leaf {
         let leaf = sn.cluster(0, alloc, tree_top(this));
-        cluster_init(leaf, mem);
+        Cluster::from_ptr(leaf).init(mem);
         arr(leaf).size().wrapping_sub(1)
     } else {
         let node = sn.inner(alloc, tree_top(this));
@@ -1129,11 +1039,11 @@ pub unsafe extern "C" fn inner_get_leaf(this: *const u8, key: u64, state: *mut u
         let child_header = translate(alloc, child_ref);
         let child_is_leaf = !is_inner_from_header(child_header);
         if child_is_leaf {
-            cluster_init(leaf, MemRef { addr: child_header, r#ref: child_ref });
+            Cluster::from_ptr(leaf).init(MemRef { addr: child_header, r#ref: child_ref });
             set_offset(leaf, *ko as u64);
-            let idx = cluster_lower_bound_key(leaf, new_key);
+            let idx = Cluster::from_ptr(leaf).lower_bound_key(new_key);
             *fld::<usize>(state, IS_CURRENT_INDEX) = idx;
-            if idx < cluster_node_size(leaf) {
+            if idx < Cluster::from_ptr(leaf).len() {
                 return true;
             }
         } else {
@@ -1205,7 +1115,7 @@ pub unsafe extern "C-unwind" fn inner_traverse(this: *const u8, fobj: *mut u8, f
         let mut sn = StackNode::new();
         if !is_inner_from_header(header) {
             let leaf = sn.cluster(offs as u64, alloc, tree_top(this));
-            cluster_init(leaf, mem);
+            Cluster::from_ptr(leaf).init(mem);
             let cb: unsafe extern "C-unwind" fn(*mut u8, *const u8) -> i32 = core::mem::transmute(fcb);
             if cb(fobj, leaf) == 1 {
                 return true;
@@ -1237,7 +1147,7 @@ pub unsafe extern "C-unwind" fn inner_update(this: *mut u8, fobj: *mut u8, fcb: 
         let mut sn = StackNode::new();
         if !is_inner_from_header(header) {
             let leaf = sn.cluster(offs as u64, alloc, tree_top(this));
-            cluster_init(leaf, mem);
+            Cluster::from_ptr(leaf).init(mem);
             set_parent(leaf, as_parent(this), i as usize + S_FIRST_NODE_INDEX);
             let cb: unsafe extern "C-unwind" fn(*mut u8, *mut u8) = core::mem::transmute(fcb);
             cb(fobj, leaf);
@@ -1263,9 +1173,9 @@ pub unsafe extern "C-unwind" fn inner_get_last_key_value(this: *const u8) -> i64
     let mut sn = StackNode::new();
     if !is_inner_from_header(header) {
         let leaf = sn.cluster(offset as u64, alloc, tree_top(this));
-        cluster_init(leaf, mem);
+        Cluster::from_ptr(leaf).init(mem);
         // Cluster::get_last_key_value (inline)
-        let lsz = cluster_node_size(leaf);
+        let lsz = Cluster::from_ptr(leaf).len();
         let last = if lsz != 0 { keys_get(leaf, lsz - 1) as i64 } else { -1 };
         offset.wrapping_add(last)
     } else {
@@ -1689,16 +1599,16 @@ pub unsafe extern "C-unwind" fn tree_erase(this: *mut u8, k: i64, state: *mut u8
 /// `bool ClusterTree::get_leaf(ObjKey, ClusterNode::IteratorState&) const noexcept`
 #[export_name = "_ZNK5realm11ClusterTree8get_leafENS_6ObjKeyERNS_11ClusterNode13IteratorStateE"]
 pub unsafe extern "C" fn tree_get_leaf(this: *const u8, key: i64, state: *mut u8) -> bool {
-    iterator_state_clear(state);
+    iterator_state_clear(&mut *state.cast());
     let root = ct_root(this);
     if v_is_leaf(root) {
         let leaf = *fld::<*mut u8>(state, IS_CURRENT_LEAF);
         *fld::<i64>(state, IS_KEY_OFFSET) = 0;
-        cluster_init(leaf, arr(root).get_mem());
+        Cluster::from_ptr(leaf).init(arr(root).get_mem());
         set_offset(leaf, 0);
-        let idx = cluster_lower_bound_key(root, key as u64);
+        let idx = Cluster::from_ptr(root).lower_bound_key(key as u64);
         *fld::<usize>(state, IS_CURRENT_INDEX) = idx;
-        idx < cluster_node_size(leaf)
+        idx < Cluster::from_ptr(leaf).len()
     } else {
         inner_get_leaf(root, key as u64, state)
     }
@@ -1772,7 +1682,7 @@ pub unsafe extern "C-unwind" fn tree_clear(this: *mut u8, state: *mut u8) {
     table_clear_indexes(Table::from_ptr(owner));
 
     if !(*fld::<*const u8>(state, L::CascadeState_m_group)).is_null() {
-        tree_remove_all_links(this, state);
+        links::tree_remove_all_links(handle::ClusterTree::from_ptr(this), &mut *state.cast());
     }
 
     let repl = table_get_repl(owner);
@@ -1783,9 +1693,9 @@ pub unsafe extern "C-unwind" fn tree_clear(this: *mut u8, state: *mut u8) {
         }
         unsafe extern "C-unwind" fn cb(obj: *mut u8, cluster: *const u8) -> i32 {
             let ctx = &*(obj as *const Ctx);
-            let sz = cluster_node_size(cluster);
+            let sz = Cluster::from_ptr(cluster).len();
             for i in 0..sz {
-                repl_remove_object(ctx.repl, ct_owner(ctx.tree), get_real_key(cluster, i));
+                repl_remove_object(ctx.repl, ct_owner(ctx.tree), Cluster::from_ptr(cluster).key(i));
             }
             0
         }
@@ -1798,7 +1708,7 @@ pub unsafe extern "C-unwind" fn tree_clear(this: *mut u8, state: *mut u8) {
 
     let mut leaf = UniqueNode(operator_new(CLUSTER_SIZE));
     construct_cluster(leaf.0, 0, alloc_of(root), this);
-    cluster_create(leaf.0);
+    cluster_create(Cluster::from_ptr(leaf.0));
     replace_root_with(this, leaf.release());
 
     bump_content_version(this);
@@ -1841,7 +1751,7 @@ pub unsafe extern "C-unwind" fn tree_enumerate_string_column(this: *mut u8, col_
     }
     unsafe extern "C-unwind" fn collect_strings(obj: *mut u8, cluster: *const u8) -> i32 {
         let c = &*(obj as *const Collect);
-        cluster_init_leaf(cluster, c.col_key, c.leaf);
+        Cluster::from_ptr(cluster).init_leaf(c.col_key, c.leaf);
         let sz = array_string_size(c.leaf);
         let mut key_size = array_string_size(c.keys);
         for i in 0..sz {
@@ -1860,7 +1770,7 @@ pub unsafe extern "C-unwind" fn tree_enumerate_string_column(this: *mut u8, col_
     }
     unsafe extern "C-unwind" fn upgrade(obj: *mut u8, cluster: *mut u8) {
         let u = &*(obj as *const Upgrade);
-        cluster_upgrade_string_to_enum(cluster, u.col_key, u.keys);
+        cluster_upgrade_string_to_enum(Cluster::from_ptr(cluster), u.col_key, u.keys);
     }
 
     let mut collect = Collect { col_key, leaf: leaf_p, keys: keys_p };
@@ -1955,7 +1865,7 @@ pub unsafe extern "C-unwind" fn iterator_c1(it: *mut u8, t: *mut u8, ndx: usize)
     } else {
         let mut s = [0u64; 4];
         tree_get(s.as_mut_ptr().cast(), t, ndx, fld::<i64>(it, IT_KEY));
-        iterator_state_init(it_state(it), s.as_mut_ptr().cast(), *fld::<i64>(it, IT_KEY));
+        iterator_state_init(&mut *it_state(it).cast(), &*s.as_ptr().cast(), *fld::<i64>(it, IT_KEY));
         *fld::<usize>(it, IT_LEAF_START_POS) = ndx.wrapping_sub(*it_current_index(it));
     }
 }
@@ -1996,7 +1906,7 @@ pub unsafe extern "C-unwind" fn iterator_load_leaf(it: *const u8, key: i64) -> i
     *fld::<u64>(it, IT_STORAGE_VERSION) = get_storage_version(tree, *fld::<u64>(it, IT_INSTANCE_VERSION));
     if tree_get_leaf(tree, key, it_state(it)) {
         *fld::<usize>(it, IT_LEAF_START_POS) = (*fld::<usize>(it, IT_POSITION)).wrapping_sub(*it_current_index(it));
-        get_real_key(it_leaf(it), *it_current_index(it))
+        Cluster::from_ptr(it_leaf(it)).key(*it_current_index(it))
     } else {
         NULL_KEY
     }
@@ -2021,16 +1931,16 @@ pub unsafe extern "C-unwind" fn iterator_go(it: *mut u8, abs_pos: usize) {
 
     if *fld::<u8>(it, IT_LEAF_INVALID) == 0 && !it_storage_changed(it) {
         let start = *fld::<usize>(it, IT_LEAF_START_POS);
-        if abs_pos >= start && abs_pos < start.wrapping_add(cluster_node_size(it_leaf(it))) {
+        if abs_pos >= start && abs_pos < start.wrapping_add(Cluster::from_ptr(it_leaf(it)).len()) {
             *it_current_index(it) = abs_pos - start;
-            *fld::<i64>(it, IT_KEY) = get_real_key(it_leaf(it), *it_current_index(it));
+            *fld::<i64>(it, IT_KEY) = Cluster::from_ptr(it_leaf(it)).key(*it_current_index(it));
             return;
         }
     }
 
     let mut s = [0u64; 4];
     tree_get(s.as_mut_ptr().cast(), tree, abs_pos, fld::<i64>(it, IT_KEY));
-    iterator_state_init(it_state(it), s.as_mut_ptr().cast(), *fld::<i64>(it, IT_KEY));
+    iterator_state_init(&mut *it_state(it).cast(), &*s.as_ptr().cast(), *fld::<i64>(it, IT_KEY));
     *fld::<usize>(it, IT_LEAF_START_POS) = abs_pos.wrapping_sub(s[3] as usize);
     *fld::<u8>(it, IT_LEAF_INVALID) = 0;
 }
@@ -2077,13 +1987,13 @@ pub unsafe extern "C-unwind" fn iterator_inc(it: *mut u8) -> *mut u8 {
 
     *it_current_index(it) = (*it_current_index(it)).wrapping_add(1);
     *fld::<usize>(it, IT_POSITION) = (*fld::<usize>(it, IT_POSITION)).wrapping_add(1);
-    if *it_current_index(it) == cluster_node_size(it_leaf(it)) {
+    if *it_current_index(it) == Cluster::from_ptr(it_leaf(it)).len() {
         let next = (*fld::<i64>(it, IT_KEY)).wrapping_add(1);
         let k = iterator_load_leaf(it, next);
         *fld::<i64>(it, IT_KEY) = k;
         *fld::<u8>(it, IT_LEAF_INVALID) = (k == NULL_KEY) as u8;
     } else {
-        *fld::<i64>(it, IT_KEY) = get_real_key(it_leaf(it), *it_current_index(it));
+        *fld::<i64>(it, IT_KEY) = Cluster::from_ptr(it_leaf(it)).key(*it_current_index(it));
     }
     it
 }
@@ -2108,14 +2018,14 @@ pub unsafe extern "C-unwind" fn iterator_add_assign(it: *mut u8, adj: isize) -> 
     if n > 0 {
         let pos = (*fld::<usize>(it, IT_POSITION)).wrapping_add(n);
         *fld::<usize>(it, IT_POSITION) = pos;
-        let left_in_leaf = cluster_node_size(it_leaf(it)).wrapping_sub(*it_current_index(it));
+        let left_in_leaf = Cluster::from_ptr(it_leaf(it)).len().wrapping_sub(*it_current_index(it));
         if n < left_in_leaf {
             *it_current_index(it) = (*it_current_index(it)).wrapping_add(n);
-            *fld::<i64>(it, IT_KEY) = get_real_key(it_leaf(it), *it_current_index(it));
+            *fld::<i64>(it, IT_KEY) = Cluster::from_ptr(it_leaf(it)).key(*it_current_index(it));
         } else if pos < ct_size(tree) {
             let mut s = [0u64; 4];
             tree_get(s.as_mut_ptr().cast(), tree, pos, fld::<i64>(it, IT_KEY));
-            iterator_state_init(it_state(it), s.as_mut_ptr().cast(), *fld::<i64>(it, IT_KEY));
+            iterator_state_init(&mut *it_state(it).cast(), &*s.as_ptr().cast(), *fld::<i64>(it, IT_KEY));
             *fld::<usize>(it, IT_LEAF_START_POS) = pos.wrapping_sub(*it_current_index(it));
         } else {
             *fld::<i64>(it, IT_KEY) = NULL_KEY;

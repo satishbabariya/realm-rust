@@ -556,7 +556,7 @@ pub(crate) unsafe fn print_pretty_objlink(ret: *mut u8, link: crate::obj::ObjLin
             }
             let t = crate::query_expression::const_table_ref_arrow((&raw const table).cast());
             let mut obj = [0u64; L::Obj_SIZE / 8];
-            crate::cluster::cluster_tree_get(obj.as_mut_ptr().cast(), t.add(L::Table_m_clusters), link.key);
+            obj.as_mut_ptr().cast::<crate::obj::Obj>().write(crate::table::Table::from_ptr(t).clusters.get(link.key));
             let mut pk = crate::obj::mixed_null();
             crate::obj::get_primary_key(&mut pk, obj.as_ptr().cast());
             let mut pv = LocalString::new();

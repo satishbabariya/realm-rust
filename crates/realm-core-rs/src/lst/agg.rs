@@ -113,8 +113,7 @@ impl Total {
     /// Adds a `Mixed` that is a number, and returns whether it is one.
     pub(crate) fn add_mixed(&mut self, value: &M) -> bool {
         match self {
-            // SAFETY: both pointers are to valid objects.
-            Total::Decimal(sum) => unsafe { crate::mixed::accumulate_numeric_to(value, sum) },
+            Total::Decimal(sum) => crate::mixed::accumulate_numeric_to(value, sum),
             _ => false,
         }
     }

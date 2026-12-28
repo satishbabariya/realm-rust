@@ -440,6 +440,20 @@ impl UnsignedCell {
         unsafe { truncate(self.raw(), len) } // Throws
     }
 
+    /// The index of the first element that is not below `value`. The array must be sorted.
+    pub(crate) fn lower_bound(&self, value: u64) -> usize {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { lower_bound(self.raw(), value) }
+    }
+
+    /// `update_parent()`: gives the parent the ref of this array.
+    pub(crate) fn update_parent(&self) {
+        assert!(self.is_attached());
+        // SAFETY: the parent of a valid array is null or alive.
+        unsafe { ArrayPtr(self.raw()).update_parent() } // Throws
+    }
+
     /// The index of the first element above `value`. The array must be sorted.
     pub(crate) fn upper_bound(&self, value: u64) -> usize {
         assert!(self.is_attached());

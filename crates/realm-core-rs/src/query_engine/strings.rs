@@ -704,7 +704,7 @@ pub(crate) unsafe fn string_base_cluster_changed(this: *mut u8) {
         leaf_reset(this);
         crate::array_string::ctor_c1(leaf(this), alloc);
         wr::<u8>(this, SB_LEAF_ENGAGED, 1);
-        cluster_init_leaf(cluster_of(this), cond_col(this), leaf(this));
+        crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf(this));
     }
 }
 

@@ -37,7 +37,6 @@ pub(crate) mod strings;
 
 pub(crate) use rtti::*;
 pub(crate) use crate::bplustree::base_init_from_ref as bptree_init_from_ref;
-pub(crate) use crate::cluster::cluster_init_leaf;
 use crate::obj::get_alloc as obj_get_alloc;
 pub(crate) use crate::table::index::{
     get_search_index as table_get_search_index, search_index_type as table_search_index_type,
@@ -924,11 +923,11 @@ pub unsafe extern "C-unwind" fn parent_node_match(this: *mut u8, obj: *const u8)
         let alloc = obj_get_alloc(obj.cast());
         let mut node = crate::cluster_tree::StackNode::new();
         let cluster = node.cluster(0, alloc, table.add(L::Table_m_clusters));
-        crate::cluster::cluster_init(cluster, crate::abi::array::MemRef { addr: rd(obj, OBJ_MEM), r#ref: rd(obj, OBJ_MEM + 8) });
+        crate::cluster::Cluster::from_ptr(cluster).init(crate::abi::array::MemRef { addr: rd(obj, OBJ_MEM), r#ref: rd(obj, OBJ_MEM + 8) });
         let row: usize = rd(obj, OBJ_ROW_NDX);
         let key: i64 = rd(obj, L::Obj_m_key);
-        let key_value = crate::cluster_tree::get_key_value(cluster, row);
-        crate::cluster_tree::set_cluster_offset(cluster, (key as u64).wrapping_sub(key_value));
+        let key_value = crate::cluster::Cluster::from_ptr(cluster).key_value(row);
+        crate::cluster::Cluster::from_ptr(cluster).set_offset((key as u64).wrapping_sub(key_value));
         set_cluster(this, cluster);
         // `node` (the stack Cluster) is destroyed in place at scope exit.
         parent_node_find_first(this, row, row + 1) != NPOS
@@ -1393,7 +1392,7 @@ pub unsafe extern "C-unwind" fn index_evaluator_do_search_index(
         if start >= end {
             return NPOS;
         }
-        let first_key = crate::cluster_tree::get_real_key(cluster, start);
+        let first_key = crate::cluster::Cluster::from_ptr(cluster).key(start);
         if first_key < rd::<i64>(this, IE_LAST_START_KEY) {
             let rs: usize = rd(this, IE_RESULTS_START);
             wr(this, IE_RESULTS_NDX, rs);
@@ -1411,13 +1410,13 @@ pub unsafe extern "C-unwind" fn index_evaluator_do_search_index(
                 }
                 wr(this, IE_ACTUAL_KEY, ie_get_internal(this, n));
             }
-            let last_key = crate::cluster_tree::get_real_key(cluster, end - 1);
+            let last_key = crate::cluster::Cluster::from_ptr(cluster).key(end - 1);
             let actual: i64 = rd(this, IE_ACTUAL_KEY);
             if actual > last_key {
                 return NPOS;
             }
-            let offset = crate::cluster_tree::cluster_offset(cluster);
-            return crate::cluster_tree::cluster_lower_bound_key(cluster, (actual as u64).wrapping_sub(offset));
+            let offset = crate::cluster::Cluster::from_ptr(cluster).offset();
+            return crate::cluster::Cluster::from_ptr(cluster).lower_bound_key((actual as u64).wrapping_sub(offset));
         }
         NPOS
     }

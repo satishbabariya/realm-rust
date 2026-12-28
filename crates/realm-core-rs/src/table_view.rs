@@ -34,7 +34,6 @@ use crate::table_ref::{
     const_table_ref_arrow, const_table_ref_bool, const_table_ref_check, const_table_ref_deref, table_ref_arrow,
     table_ref_deref, TableRef,
 };
-use crate::cluster::cluster_node_get;
 use crate::cluster_tree::tree_is_valid as cluster_tree_is_valid;
 use crate::obj::{
     get_t_double as obj_get_double, get_t_float as obj_get_float, get_t_int as obj_get_int,
@@ -1102,15 +1101,10 @@ pub unsafe extern "C-unwind" fn table_view_to_json(this: *const u8, out: *mut u8
             else {
                 ostream_insert(out, b",".as_ptr(), 1);
             }
-            // m_table->get_object(key): ClusterTree::get(key), inlined
+            // m_table->get_object(key)
             let t = const_table_ref_arrow(tv_table(this));
-            let mut st = ClusterState { split_key: 0, mem_addr: core::ptr::null_mut(), mem_ref: 0, index: usize::MAX };
-            let root = *(t.add(L::Table_m_clusters + L::ClusterTree_m_root) as *const *const u8);
-            cluster_node_get(root, key, (&raw mut st).cast());
-            let tr = cluster_tree_get_table_ref(t.add(L::Table_m_clusters));
-            let mut obj = [0u64; L::Obj_SIZE / 8];
-            obj_ctor(obj.as_mut_ptr().cast(), tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
-            obj_to_json(obj.as_ptr().cast(), out, mode);
+            let obj = Table::from_ptr(t).clusters.get(key);
+            obj_to_json((&raw const obj).cast(), out, mode);
         }
     }
     ostream_insert(out, b"]".as_ptr(), 1);

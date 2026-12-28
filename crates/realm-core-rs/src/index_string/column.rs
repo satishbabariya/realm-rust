@@ -6,8 +6,9 @@ use core::mem::{offset_of, MaybeUninit};
 use super::Value;
 use crate::abi::array::vtable_fn;
 use crate::abi::layout as L;
-use crate::cluster::cluster_tree_get;
-use crate::cluster_tree::{get_real_key, tree_traverse};
+use crate::cluster::Cluster;
+use crate::cluster_tree::handle::ClusterTree;
+use crate::cluster_tree::tree_traverse;
 use crate::collection_parent::elem::StrE;
 use crate::cxx::CxxObj;
 use crate::libstdcxx::StdVec;
@@ -54,10 +55,8 @@ impl ClusterColumn {
 
     /// `m_cluster_tree->get(key)`. Throws if there is no such object.
     fn object(&self, key: i64) -> Obj {
-        let mut obj = Obj::null();
         // SAFETY: the tree is that of an attached table.
-        unsafe { cluster_tree_get((&raw mut obj).cast(), self.tree, key) }; // Throws
-        obj
+        unsafe { ClusterTree::from_ptr(self.tree) }.get(key) // Throws
     }
 
     /// `get_value(key)`
@@ -150,7 +149,7 @@ unsafe extern "C-unwind" fn all_keys_cb(keys: *mut u8, cluster: *const u8) -> i3
         let keys = &mut *keys.cast::<StdVec<i64>>();
         let node_size: unsafe extern "C-unwind" fn(*const u8) -> usize = vtable_fn(cluster, NODE_SIZE_VSLOT);
         for ndx in 0..node_size(cluster) {
-            keys.push(get_real_key(cluster, ndx)); // Throws
+            keys.push(Cluster::from_ptr(cluster).key(ndx)); // Throws
         }
     }
     0 // IteratorControl::AdvanceToNext

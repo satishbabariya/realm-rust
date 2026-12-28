@@ -28,7 +28,7 @@ use core::mem::MaybeUninit;
 use crate::abi::array::{destroy_deep_ref, translate, ArrayPtr};
 use crate::abi::layout as L;
 use crate::bplustree::base_size_from_header;
-use crate::cluster::{cluster_get_col_key, cluster_node_get_owning_table, get_real_key};
+use crate::cluster::Cluster;
 use crate::int_tree::BTree;
 use crate::obj::{CascadeState};
 use crate::table::columns::{get_opposite_column, get_opposite_table};
@@ -268,13 +268,13 @@ pub(crate) unsafe extern "C-unwind" fn nullify_fwd_links(this: *mut u8, ndx: usi
         }
 
         // The parent is the Cluster (as an ArrayParent*).
-        let cluster = a.parent().sub(L::Cluster_ARRAYPARENT_BASE);
-        let target_table = cluster_node_get_owning_table(cluster);
-        let target_col_key = cluster_get_col_key(cluster, a.ndx_in_parent());
-        let target = ObjLink::new(get_real_key(cluster, ndx), Table::from_ptr(target_table).key());
+        let cluster = Cluster::from_ptr(a.parent().sub(L::Cluster_ARRAYPARENT_BASE));
+        let target_table = cluster.table();
+        let target_col_key = cluster.column_key(a.ndx_in_parent());
+        let target = ObjLink::new(cluster.key(ndx), target_table.key());
 
-        let source_table = get_opposite_table(Table::from_ptr(target_table), target_col_key); // Throws
-        let src_col_key = get_opposite_column(Table::from_ptr(target_table), target_col_key);
+        let source_table = get_opposite_table(target_table, target_col_key); // Throws
+        let src_col_key = get_opposite_column(target_table, target_col_key);
         let nullify = |origin_key| {
             enqueue_for_nullification(state, table_ref_deref(&source_table), src_col_key, origin_key, target); // Throws
         };

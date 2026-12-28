@@ -78,16 +78,6 @@ unsafe fn allocator_realloc(alloc: *const u8, r#ref: usize, addr: *mut u8, old: 
 
 // --- NodeHeader inline helpers --------------------------------------------
 
-/// `NodeHeader::get_width_from_header(const char*)`
-///
-/// # Safety
-/// `h` must point to a readable node header.
-#[inline]
-pub(crate) unsafe fn get_width_from_header(h: *const u8) -> usize {
-    // SAFETY: same contract.
-    unsafe { &*h.cast::<Header>() }.width()
-}
-
 /// `NodeHeader::get_capacity_from_header(const char*)`
 ///
 /// # Safety

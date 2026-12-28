@@ -308,14 +308,13 @@ pub unsafe extern "C-unwind" fn compare_base_collect_dependencies(this: *const u
 /// `this` is a live `CompareBase` whose matches are set, with its cluster.
 #[export_name = "_ZNK5realm11CompareBase23find_first_with_matchesEmm"]
 pub unsafe extern "C-unwind" fn compare_base_find_first_with_matches(this: *mut u8, start: usize, end: usize) -> usize {
-    use crate::cluster::{cluster_offset, get_real_key, lower_bound_key};
     // SAFETY: the caller's contract.
     let c = unsafe { cb(this) };
     if c.index_end == 0 || start >= end {
         return NPOS;
     }
     // SAFETY: the cluster is live and `start < end` rows lie in it.
-    let first_key = unsafe { get_real_key(c.cluster, start) };
+    let first_key = unsafe { crate::cluster::Cluster::from_ptr(c.cluster).key(start) };
     let matches = c.matches.as_slice();
     let actual_key = if c.index_get < c.index_end && matches[c.index_get] <= first_key {
         let mut k = matches[c.index_get];
@@ -339,13 +338,13 @@ pub unsafe extern "C-unwind" fn compare_base_find_first_with_matches(this: *mut 
         first_key
     } else {
         // SAFETY: as above.
-        unsafe { get_real_key(c.cluster, end - 1) }
+        unsafe { crate::cluster::Cluster::from_ptr(c.cluster).key(end - 1) }
     };
     if actual_key > last_key {
         return NPOS;
     }
     // SAFETY: as above.
-    unsafe { lower_bound_key(c.cluster, (actual_key as u64).wrapping_sub(cluster_offset(c.cluster))) }
+    unsafe { crate::cluster::Cluster::from_ptr(c.cluster).lower_bound_key((actual_key as u64).wrapping_sub(crate::cluster::Cluster::from_ptr(c.cluster).offset())) }
 }
 
 // ---------------------------------------------------------------------------

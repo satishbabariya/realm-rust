@@ -48,7 +48,6 @@ use crate::path_element::{FullPath, Path};
 use crate::shared_ptr::SharedPtr;
 use crate::types::OptMixed;
 use crate::table_ref::TableRefRepr;
-use crate::cluster::cluster_tree_get;
 use crate::object_store::shared_realm::transaction as realm_transaction;
 use crate::transaction::duplicate as transaction_duplicate;
 use crate::transaction::advance_read::advance_read_null_observer as transaction_advance_read_null;
@@ -601,7 +600,8 @@ pub unsafe extern "C-unwind" fn dictionary_get_object_const(ret: *mut u8, this: 
         let col = cb_get_col_key(d.as_ptr());
         let target = obj_get_target_table(obj.cast(), col);
         let t = crate::table_ref::table_ref_arrow(&target);
-        cluster_tree_get(ret, t.add(L::Table_m_clusters), k)
+        ret.cast::<Obj>().write(Table::from_ptr(t).clusters.get(k));
+        ret
     }
 }
 

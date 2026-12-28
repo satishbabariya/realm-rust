@@ -36,6 +36,7 @@ use crate::bplustree::{
     base_d2, base_replace_root, construct_tree_base, IteratorControl, Node, NodeBox, NodeFn, NodeRef, TreeRef,
 };
 use crate::cluster::leaf::{construct_base_at, Kind, Leaf};
+use crate::libstdcxx::LocalVec;
 use crate::collection_parent::elem::*;
 use crate::collection_parent::M;
 use crate::cxx::{operator_delete, operator_new, with_object};
@@ -843,6 +844,15 @@ impl<'t, E: Bpt> Tree<'t, E> {
                 true
             }) // Throws
         }
+    }
+
+    /// `get_all()`: copies of the values.
+    pub(crate) fn get_all(self) -> LocalVec<E::V> {
+        let mut all = LocalVec::new();
+        all.reserve(self.len()); // Throws
+        // SAFETY: the function does not use the tree.
+        unsafe { self.for_each(|value, _| all.push(value)) }; // Throws
+        all
     }
 
     /// `for_all(f)`: calls `f` with each value, in order, until that returns `false`.

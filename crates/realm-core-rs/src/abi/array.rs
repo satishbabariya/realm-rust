@@ -593,6 +593,41 @@ impl ArrayCell {
         unsafe { self.as_ptr().set_context_flag(value) } // Throws
     }
 
+    /// `get_mem()`: where the node is. The array must be attached.
+    pub(crate) fn mem(&self) -> MemRef {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached.
+        unsafe { self.as_ptr().get_mem() }
+    }
+
+    /// `copy_on_write(min_size)`: if the node is in the file, attaches the array to a copy with room
+    /// for that many bytes. The array must be attached.
+    pub(crate) fn copy_on_write(&self, min_size: usize) {
+        assert!(self.is_attached());
+        // SAFETY: the array is attached, and to a node that nothing else uses.
+        unsafe {
+            if self.as_ptr().is_read_only() {
+                crate::node::node_do_copy_on_write(self.as_ptr().0, min_size); // Throws
+            }
+        }
+    }
+
+    /// `ensure_size(min_size)`: moves the node to a larger one if it has no room for that many bytes.
+    pub(crate) fn ensure_size(&self, min_size: usize) {
+        assert!(self.is_attached());
+        // SAFETY: as in `copy_on_write`.
+        unsafe {
+            if crate::node::get_capacity_from_header(self.as_ptr().header()) < min_size {
+                crate::node::node_do_copy_on_write(self.as_ptr().0, min_size); // Throws
+            }
+        }
+    }
+
+    /// `clear_missing_parent_update()`
+    pub(crate) fn clear_missing_parent_update(&self) {
+        self.change(|array| array.m_missing_parent_update = false)
+    }
+
     /// `update_parent()`: gives the parent the ref of this array, which must be attached.
     pub(crate) fn update_parent(&self) {
         assert!(self.is_attached());

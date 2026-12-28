@@ -162,7 +162,7 @@ pub(crate) unsafe fn construct_at(p: *mut u8, kind: Kind, alloc: *const u8) {
             Kind::Double => basic(p, (&raw const BASIC_ARRAY_DOUBLE_VTABLE).cast(), alloc),
             Kind::Key => payload_first(p, (&raw const ARRAY_KEY_VTABLE).cast(), 0x58, 0x98, alloc),
             Kind::Backlink => payload_first(p, (&raw const ARRAY_BACKLINK_VTABLE).cast(), 0x58, 0x98, alloc),
-            Kind::TypedLink => payload_first(p, super::vt_typed_link(), 0x58, 0x98, alloc),
+            Kind::TypedLink => payload_first(p, super::typed_link_vtable(), 0x58, 0x98, alloc),
             Kind::Decimal => payload_first(p, array_decimal128::VTABLE.as_ptr().cast(), 0x60, 0xa0, alloc),
             Kind::ObjectIdNull => object_id::null_ctor_complete(p, alloc),
             Kind::UuidNull => uuid::null_ctor_complete(p, alloc),

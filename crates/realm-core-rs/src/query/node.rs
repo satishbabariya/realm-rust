@@ -262,7 +262,7 @@ pub extern "C" fn parent_node_do_consume_condition(_this: *mut u8, _other: *mut 
 pub(crate) unsafe fn leaf_changed<T: LeafT>(this: *mut u8, leaf: OptLeaf<T>) {
     let alloc = table_alloc(table_ptr(this));
     leaf.emplace(alloc);
-    cluster_init_leaf(cluster_of(this), cond_col(this), leaf.ptr().add(T::PAYLOAD));
+    crate::cluster::Cluster::from_ptr(cluster_of(this)).init_leaf(cond_col(this), leaf.ptr().add(T::PAYLOAD));
 }
 
 /// `std::unique_ptr<ParentNode>(new X(*this))`
