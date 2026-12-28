@@ -85,7 +85,7 @@ impl SetBase {
     ///
     /// # Safety
     /// The data of a string or binary in `value` must be readable, and not in the set.
-    unsafe fn insert_any(&self, value: Mixed) {
+    pub(crate) unsafe fn insert_any(&self, value: Mixed) {
         type Insert = unsafe extern "C-unwind" fn(*mut u8, Mixed) -> Pair;
         // SAFETY: same contract. The slot has this signature.
         unsafe { vtable_fn::<Insert>(self.as_ptr(), L::SetBase_insert_any_VSLOT)(self.as_ptr(), value) }; // Throws

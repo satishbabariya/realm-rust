@@ -343,8 +343,27 @@ impl Table {
         self.with_spec(|spec| spec.column_name(spec_ndx))
     }
 
-    /// `get_dictionary_key_type(ColKey)`
+    /// `get_column_key(name)`, or [`COLKEY_NULL`] if there is no such column.
+    pub(crate) fn column_key(&self, name: StringData) -> i64 {
+        let spec_ndx = self.with_spec(|spec| spec.column_ndx(name));
+        spec_ndx.map_or(COLKEY_NULL, |spec_ndx| self.spec_ndx2colkey(spec_ndx))
+    }
+
+    /// `get_column_keys()`: the keys of the columns, without those for backlinks.
+    pub(crate) fn public_columns(&self) -> impl Iterator<Item = i64> + '_ {
+        (0..self.public_column_count()).map(|spec_ndx| self.spec_ndx2colkey(spec_ndx))
+    }
+
+    /// `is_embedded()`
+    pub(crate) fn is_embedded(&self) -> bool {
+        self.table_type() == L::Table_Type_Embedded
+    }
+
+    /// `get_dictionary_key_type(ColKey)`: a string if the column has no dictionaries.
     pub(crate) fn dictionary_key_type(&self, col_key: i64) -> i32 {
+        if col_attrs(col_key) & ATTR_DICTIONARY == 0 {
+            return L::DataType_String;
+        }
         let spec_ndx = self.colkey2spec_ndx(col_key);
         self.with_spec(|spec| spec.dictionary_key_type(spec_ndx))
     }

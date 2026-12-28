@@ -1,709 +1,285 @@
-//! `Transaction::replicate` / `Transaction::copy_to` and the anonymous helpers
-//! behind them (`get_col_info`, `add_list_to_repl`, `add_dictionary_to_repl`,
-//! `generate_properties_for_obj`).
+//! `Transaction::replicate` and `Transaction::copy_to`: they tell a `Replication` about everything in
+//! the transaction, as if it had just been made there.
 //!
-//! The heap sequence follows the oracle's object code, because objects created
-//! here can be written before a compaction: the `ColInfo` vectors grow by
-//! libstdc++'s `_M_realloc_insert` rule, the `update_embedded` lambda is one
-//! `new(0x20)` made after `get_col_info(embedded_table)`, and a dictionary key
-//! becomes a `PathElement` string by `std::string(const char*, size_t)`.
-//!
-//! The oracle inlines `Lst<Mixed>(obj, col)` and `Dictionary(obj, col)` here;
-//! both are mirrored store by store around their out-of-line pieces
-//! (`CollectionBaseImpl<LstBase>::set_owner`, `Dictionary(ColKey, uint8_t)`,
-//! `Dictionary::get_key_type`). `Table::get_object` is inlined there as
-//! `ClusterNode::get` + `ClusterTree::get_table_ref` + `Obj(...)`, and so it is
-//! here. Where GCC speculatively devirtualised the `update_embedded` call, the
-//! call goes through the vtable here; the body is the same function.
+//! The vectors, the paths and the function for embedded objects allocate as in C++, because the
+//! sequence of allocations can reach the file.
 
-pub(super) use crate::types::Mixed;
-use crate::table::Table;
-use super::{fld, for_each_table_key, group_get_table, vfn, TableRef};
-use crate::abi::layout as L;
-use crate::array_string_short::StringData;
-use crate::cxx::{operator_new, PendingException};
-use crate::replication::base::ReplicationBase;
-use crate::table_view::ClusterState;
-use core::ptr::null_mut;
-use crate::cluster::{cluster_d1, cluster_node_get};
-use crate::cluster_tree::iterator_inc as ct_iterator_inc;
-use crate::copy_replication::copy_replication_d1;
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use core::cell::UnsafeCell;
+
+use crate::cluster_tree::handle::Step;
+use crate::collection::base::CollectionType;
+use crate::copy_replication::CopyReplication;
+use crate::cxx::with_object;
 use crate::dictionary::{string_bytes, Dictionary};
-use crate::path_element::PathElement;
-use crate::shared_ptr::SharedPtr;
+use crate::error_codes::code::BrokenInvariant;
+use crate::group::handle::Group;
+use crate::libstdcxx::{CxxBox, LocalVec, Movable};
 use crate::lst::mixed::LstMixed;
-use crate::obj::collections::{
-    get_listbase_ptr as obj_get_listbase_ptr,
-    get_setbase_ptr as obj_get_setbase_ptr,
-};
-use crate::spec::get_key as spec_get_key;
-use crate::table::objects::{
-    begin as table_begin, end as table_end, get_primary_key_column as table_get_primary_key_column,
-};
-use crate::table_ref::{
-    const_table_ref_arrow, const_table_ref_bool, const_table_ref_deref, table_ref_arrow,
-};
-use crate::cluster_tree::tree_get_table_ref as cluster_tree_get_table_ref;
-use crate::table::columns::get_opposite_table as table_get_opposite_table;
-use crate::table::objects::get_name as table_get_name;
-use crate::to_string::format as util_format;
-use crate::obj::ctor_c1 as obj_c1;
-use crate::parser::qe::exports::x1401 as allocator_get_instance_version;
-
-// ---------------------------------------------------------------------------
-// ABI pieces
-// ---------------------------------------------------------------------------
-
-impl Mixed {
-    fn ty(&self) -> u32 {
-        self.m_type
-    }
-    /// `Mixed{0, CollectionType::...}`: the type word and a zero payload.
-    fn collection(ty: u32) -> Mixed {
-        Mixed::from_words([ty as u64, 0, 0])
-    }
-}
-/// `Mixed::m_type` values (`DataType + 1`).
-const MIXED_LIST: u32 = 0x14;
-const MIXED_DICTIONARY: u32 = 0x16;
-
+use crate::lst::ListBase;
 use crate::obj::Obj;
-
-/// `ColKey` attribute bits.
-const COL_ATTR_LIST: i64 = 0x0800_0000;
-const COL_ATTR_DICTIONARY: i64 = 0x1000_0000;
-const COL_ATTR_SET: i64 = 0x2000_0000;
-const COL_NULL: i64 = i64::MAX;
-
-const TABLE_TYPE_EMBEDDED: u8 = 1;
-
-/// `Replication` virtuals.
-const R_ADD_CLASS: usize = L::Replication_add_class_VSLOT;
-const R_ADD_CLASS_WITH_PK: usize = L::Replication_add_class_with_primary_key_VSLOT;
-const R_INSERT_COLUMN: usize = 0x30;
-const R_SET: usize = 0x50;
-const R_LIST_INSERT: usize = 0x60;
-const R_LIST_CLEAR: usize = 0x78;
-const R_SET_INSERT: usize = L::Replication_set_insert_VSLOT;
-const R_DICTIONARY_INSERT: usize = 0x98;
-const R_CREATE_OBJECT_WITH_PK: usize = 0xc0;
-const _: () = assert!(R_ADD_CLASS == 0x10 && R_ADD_CLASS_WITH_PK == 0x18 && R_SET_INSERT == 0x80);
-/// `_impl::instr_Set`, `Replication::set`'s default `variant`.
-const INSTR_SET: i32 = 0xd;
-
-/// `CollectionBase` virtuals.
-const CB_SIZE: usize = L::CollectionBase_size_VSLOT;
-const CB_GET_ANY: usize = L::CollectionBase_get_any_VSLOT;
-const CB_GET_DICTIONARY: usize = 0xe8;
-const CB_GET_LIST: usize = 0xf0;
-const _: () = assert!(CB_SIZE == 0x10 && CB_GET_ANY == 0x18);
-const D0_VSLOT: usize = 8;
-
-const PATH_ELEMENT_SIZE: usize = L::PathElement_SIZE;
-const PE_TYPE: usize = L::PathElement_m_type;
-const PE_TYPE_KEY: i32 = L::PathElement_Type_key;
-const _: () = assert!(PATH_ELEMENT_SIZE == 40 && PE_TYPE == 32 && PE_TYPE_KEY == 1 && L::PathElement_int_val == 0);
-
-
-const ITER_SIZE: usize = L::ClusterTreeIterator_SIZE;
-const ITER_LEAF: usize = L::ClusterTreeIterator_m_leaf;
-const ITER_KEY: usize = L::ClusterTreeIterator_m_key;
-const _: () = assert!(ITER_SIZE == 0x150 && ITER_LEAF == 0x10 && ITER_KEY == 0xf0);
+use crate::path_element::PathElement;
+use crate::replication::handle::Replication;
+use crate::shared_ptr::SharedPtr;
+use crate::table::columns::get_opposite_table;
+use crate::table::objects::{get_class_name, get_name};
+use crate::table::{
+    col_attrs, col_type, Table, ATTR_DICTIONARY, ATTR_LIST, ATTR_NULLABLE, ATTR_SET, COLKEY_NULL,
+};
+use crate::throw::{throw_format, Class};
+use crate::types::{data_type, Mixed, Printable, StringData};
 
 /// The release build's `number_of_objects_to_create_before_committing`.
-const OBJECTS_PER_COMMIT: i32 = 1000;
+const OBJECTS_PER_COMMIT: usize = 1000;
 
-extern "C" {
-    #[link_name = "_ZTVN5realm5_impl15CopyReplicationE"]
-    static COPY_REPLICATION_VTABLE: [*const u8; 0];
-    #[link_name = "_ZTVN10__cxxabiv117__class_type_infoE"]
-    static CLASS_TYPE_INFO_VTABLE: [*const u8; 0];
-    #[link_name = "_ZdlPvm"]
-    fn operator_delete_sized(p: *mut u8, n: usize);
+/// What is written for a value that is a collection: its elements come after it.
+const LIST: Mixed = CollectionType::List.mixed(0);
+const DICTIONARY: Mixed = CollectionType::Dictionary.mixed(0);
+
+/// `get_opposite_table(col_key)`: the table that the links in a column are to.
+fn target_table(table: &Table, col_key: i64) -> Option<&Table> {
+    let target = get_opposite_table(table, col_key); // Throws
+    // SAFETY: the table is null or in the same group, which keeps it as long as this one.
+    unsafe { target.table.cast::<Table>().as_ref() }
 }
 
-#[allow(clashing_extern_declarations)]
-extern "C-unwind" {
-    #[link_name = "_ZNK5realm11ClusterTree8IteratorptEv"]
-    fn ct_iterator_arrow(it: *const u8) -> *const Obj;
-    #[link_name = "_ZNK5realm3Obj7get_anyENS_6ColKeyE"]
-    fn obj_get_any_raw(ret: *mut crate::array_mixed::Mixed, obj: *const u8, col: i64);
-    #[link_name = "_ZSt20__throw_length_errorPKc"]
-    fn throw_length_error(msg: *const u8) -> !;
+/// An element of `ColInfo`: a column, and the table of its objects if they are embedded.
+#[derive(Clone, Copy)]
+struct Column<'a> {
+    key: i64,
+    embedded_table: Option<&'a Table>,
+}
+const _: () = assert!(size_of::<Column<'static>>() == 16);
+
+/// `get_col_info(table)`: all columns, or none without a table.
+fn column_info(table: Option<&Table>) -> LocalVec<Column<'_>> {
+    let mut columns = LocalVec::new();
+    let Some(table) = table else { return columns };
+    for key in table.public_columns() {
+        let embedded_table = target_table(table, key).filter(|target| target.is_embedded()); // Throws
+        columns.push(Column { key, embedded_table }); // Throws
+    }
+    columns
 }
 
-#[inline]
-unsafe fn vt(base: *const [*const u8; 0], off: usize) -> *const u8 {
-    base.cast::<u8>().add(off)
+/// The lambda `update_embedded`: it follows a link to an embedded object, and tells `repl` about the
+/// properties of that. In C++ it is in a `UniqueFunction<void(Mixed)>`, whose block has this size.
+struct UpdateEmbedded<'a> {
+    table: &'a Table,
+    repl: &'a Replication,
+    columns: &'a [Column<'a>],
 }
+const _: () = assert!(size_of::<UpdateEmbedded<'static>>() == 0x20);
+// SAFETY: a value has pointers only to other objects.
+unsafe impl Movable for UpdateEmbedded<'_> {}
 
-const _: () = assert!(core::mem::size_of::<crate::array_mixed::Mixed>() == L::Mixed_SIZE);
-/// `Obj::get_any(col)`
-unsafe fn obj_get_any(ret: *mut Mixed, obj: *const Obj, col: i64) {
-    obj_get_any_raw(ret.cast(), obj.cast(), col)
-}
-
-
-unsafe fn delete_virtual(p: *mut u8) {
-    if !p.is_null() {
-        let f: unsafe extern "C-unwind" fn(*mut u8) = core::mem::transmute(vfn(p, D0_VSLOT));
-        f(p);
+impl UpdateEmbedded<'_> {
+    fn call(&self, link: &Mixed) {
+        if !link.is_null() {
+            let object = self.table.clusters.get(link.int_val()); // Throws
+            add_properties(self.repl, &object, self.columns); // Throws
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// std::vector with libstdc++'s growth
-// ---------------------------------------------------------------------------
+type OptUpdateEmbedded<'a> = Option<CxxBox<UpdateEmbedded<'a>>>;
 
-#[repr(C)]
-struct CxxVec<T: Copy> {
-    begin: *mut T,
-    end: *mut T,
-    cap: *mut T,
-}
-const _: () = assert!(core::mem::size_of::<CxxVec<u32>>() == L::StdVector_SIZE);
-impl<T: Copy> CxxVec<T> {
-    const fn new() -> Self {
-        CxxVec { begin: null_mut(), end: null_mut(), cap: null_mut() }
-    }
-    unsafe fn len(&self) -> usize {
-        self.end.offset_from(self.begin) as usize
-    }
-    unsafe fn as_slice(&self) -> &[T] {
-        if self.begin.is_null() {
-            &[]
-        } else {
-            core::slice::from_raw_parts(self.begin, self.len())
-        }
-    }
-    /// `push_back` / `emplace_back`: `_M_realloc_insert` when full.
-    unsafe fn push(&mut self, v: T) {
-        if self.end != self.cap {
-            self.end.write(v);
-            self.end = self.end.add(1);
-            return;
-        }
-        let sz = core::mem::size_of::<T>();
-        let max = isize::MAX as usize / sz;
-        let len = self.len();
-        if len == max {
-            throw_length_error(c"vector::_M_realloc_insert".as_ptr().cast());
-        }
-        let mut new_len = len + len.max(1);
-        if new_len < len || new_len > max {
-            new_len = max;
-        }
-        let p = if new_len != 0 { operator_new(new_len * sz) as *mut T } else { null_mut() };
-        p.add(len).write(v);
-        if len != 0 {
-            core::ptr::copy_nonoverlapping(self.begin, p, len);
-        }
-        if !self.begin.is_null() {
-            operator_delete_sized(self.begin.cast(), self.cap.offset_from(self.begin) as usize * sz);
-        }
-        self.begin = p;
-        self.end = p.add(len + 1);
-        self.cap = p.add(new_len);
+fn update(update_embedded: &OptUpdateEmbedded<'_>, value: &Mixed) {
+    if let Some(update_embedded) = update_embedded {
+        update_embedded.call(value); // Throws
     }
 }
-impl<T: Copy> Drop for CxxVec<T> {
-    fn drop(&mut self) {
-        if !self.begin.is_null() {
+
+/// `add_list_to_repl(list, repl, update_embedded)`: inserts all elements.
+fn add_list(list: &ListBase, repl: &Replication, update_embedded: OptUpdateEmbedded<'_>) {
+    for ndx in 0..list.collection().len() {
+        let value = list.collection().get_any(ndx); // Throws
+        // SAFETY: the data of a value is in the list. A nested collection has the class that the type
+        // of the value says, and is alive until the end of the statement.
+        unsafe {
+            if value.is_type(data_type::LIST) {
+                repl.list_insert(list, ndx, LIST, ndx); // Throws
+                let nested = list.collection().list_at(&PathElement::index(ndx)); // Throws
+                add_list(ListBase::from_ptr(nested.get()), repl, None); // Throws
+            } else if value.is_type(data_type::DICTIONARY) {
+                repl.list_insert(list, ndx, DICTIONARY, ndx); // Throws
+                let nested = list.collection().dictionary_at(&PathElement::index(ndx)); // Throws
+                add_dictionary(Dictionary::from_ptr(nested.get()), repl, None); // Throws
+            } else {
+                repl.list_insert(list, ndx, value, ndx); // Throws
+                update(&update_embedded, &value); // Throws
+            }
+        }
+    }
+}
+
+/// `add_dictionary_to_repl(dict, repl, update_embedded)`: inserts all entries.
+fn add_dictionary(dictionary: &Dictionary, repl: &Replication, update_embedded: OptUpdateEmbedded<'_>) {
+    let base = dictionary.dictionary_base();
+    for ndx in 0..dictionary.len() {
+        let (key, value) = dictionary.get_pair(ndx); // Throws
+        // SAFETY: as in `add_list`. The keys are strings if there are nested collections.
+        unsafe {
+            if value.is_type(data_type::LIST) {
+                repl.dictionary_insert(base, ndx, key, LIST); // Throws
+                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.list_at(key)); // Throws
+                add_list(ListBase::from_ptr(nested.get()), repl, None); // Throws
+            } else if value.is_type(data_type::DICTIONARY) {
+                repl.dictionary_insert(base, ndx, key, DICTIONARY); // Throws
+                let nested = PathElement::with_key(string_bytes(&key), |key| dictionary.dictionary_at(key)); // Throws
+                add_dictionary(Dictionary::from_ptr(nested.get()), repl, None); // Throws
+            } else {
+                repl.dictionary_insert(base, ndx, key, value); // Throws
+                update(&update_embedded, &value); // Throws
+            }
+        }
+    }
+}
+
+/// `generate_properties_for_obj(repl, obj, cols)`: sets all properties of an object, and those of the
+/// embedded objects in it.
+fn add_properties(repl: &Replication, object: &Obj, columns: &[Column<'_>]) {
+    for &Column { key: col_key, embedded_table } in columns {
+        let embedded_columns = column_info(embedded_table); // Throws
+        let update_embedded = embedded_table
+            .map(|table| CxxBox::new(UpdateEmbedded { table, repl, columns: &embedded_columns })); // Throws
+        let attrs = col_attrs(col_key);
+        if attrs & ATTR_LIST != 0 {
+            let list = object.list(col_key); // Throws
+            repl.list_clear(&list); // Throws
+            add_list(&list, repl, update_embedded); // Throws
+        } else if attrs & ATTR_SET != 0 {
+            let set = object.set(col_key); // Throws
+            for ndx in 0..set.collection.len() {
+                let value = set.collection.get_any(ndx); // Throws
+                // SAFETY: the data of the value is in the set.
+                unsafe { repl.set_insert(&set, ndx, value) } // Throws
+            }
+        } else if attrs & ATTR_DICTIONARY != 0 {
+            // SAFETY: the owner is an object.
             unsafe {
-                operator_delete_sized(
-                    self.begin.cast(),
-                    self.cap.offset_from(self.begin) as usize * core::mem::size_of::<T>(),
-                )
+                Dictionary::with_updated_owner(object, col_key, |dictionary| {
+                    add_dictionary(dictionary, repl, update_embedded); // Throws
+                });
             }
+        } else {
+            add_value(repl, object, col_key, update_embedded); // Throws
         }
     }
 }
 
-/// `std::vector<std::pair<ColKey, Table*>>`
-type ColInfo = CxxVec<(i64, *mut u8)>;
-const _: () = assert!(core::mem::size_of::<(i64, *mut u8)>() == 16);
-
-// ---------------------------------------------------------------------------
-// get_col_info
-// ---------------------------------------------------------------------------
-
-/// `for (auto col : table->get_column_keys())`: `ColKeyIterator` over a
-/// `ConstTableRef`, the end being `get_column_count()` read once.
-unsafe fn for_each_column_key(table: *mut u8, mut f: impl FnMut(i64)) {
-    let tr = TableRef { table, version: allocator_get_instance_version(table) };
-    let n = *fld::<usize>(const_table_ref_arrow((&raw const tr).cast()), L::Table_m_spec + L::Spec_m_num_public_columns);
-    let mut pos = 0usize;
-    while pos != n {
-        let t = const_table_ref_arrow((&raw const tr).cast());
-        let col = if pos < *fld::<usize>(t, L::Table_m_spec + L::Spec_m_num_public_columns) {
-            let t = const_table_ref_arrow((&raw const tr).cast());
-            spec_get_key(crate::spec::spec_of(t), pos)
-        } else {
-            COL_NULL
-        };
-        f(col);
-        pos += 1;
-    }
-}
-
-/// `ColInfo get_col_info(const Table* table)`
-unsafe fn get_col_info(table: *mut u8) -> ColInfo {
-    let mut cols = ColInfo::new();
-    if !table.is_null() {
-        for_each_column_key(table, |col| {
-            let mut embedded_table = null_mut();
-            let target = table_get_opposite_table(Table::from_ptr(table), col);
-            if const_table_ref_bool((&raw const target).cast()) && *fld::<u8>(table_ref_arrow((&raw const target).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
-                embedded_table = target.table;
-            }
-            cols.push((col, embedded_table));
+/// Sets a property that is not a list, set or dictionary by its type.
+fn add_value(repl: &Replication, object: &Obj, col_key: i64, update_embedded: OptUpdateEmbedded<'_>) {
+    let value = object.value(col_key); // Throws
+    // SAFETY: the table of an object is alive. The data of the value is in the object.
+    let set = |value| unsafe { repl.set(Table::from_ptr(object.table.table), col_key, object.key, value) }; // Throws
+    if value.is_type(data_type::LIST) {
+        set(LIST);
+        LstMixed::with_owner(object, col_key, |list| {
+            // SAFETY: a list starts with this.
+            add_list(unsafe { ListBase::from_ptr(list.as_ptr()) }, repl, update_embedded); // Throws
         });
-    }
-    cols
-}
-
-// ---------------------------------------------------------------------------
-// UniqueFunction<void(Mixed)> and the update_embedded lambda
-// ---------------------------------------------------------------------------
-
-/// `UniqueFunction<void(Mixed)>`: the `Impl*` (null when empty), deleted on
-/// scope exit.
-struct UniqueFn(*mut u8);
-impl UniqueFn {
-    unsafe fn call(&self, val: &Mixed) {
-        let f: unsafe extern "C-unwind" fn(*mut u8, *const Mixed) = core::mem::transmute(vfn(self.0, 0x10));
-        f(self.0, val);
-    }
-    fn take(&mut self) -> UniqueFn {
-        UniqueFn(core::mem::replace(&mut self.0, null_mut()))
-    }
-}
-impl Drop for UniqueFn {
-    fn drop(&mut self) {
-        unsafe { delete_virtual(self.0) }
+    } else if value.is_type(data_type::DICTIONARY) {
+        set(DICTIONARY);
+        Dictionary::with_owner(object, col_key, |dictionary| add_dictionary(dictionary, repl, update_embedded));
+    // Throws
+    } else {
+        set(value);
+        update(&update_embedded, &value); // Throws
     }
 }
 
-#[repr(C)]
-pub(crate) struct TypeInfo([*const u8; 2]);
-unsafe impl Sync for TypeInfo {}
-#[repr(C)]
-struct TypeInfoSi([*const u8; 3]);
-unsafe impl Sync for TypeInfoSi {}
-#[repr(C)]
-struct VTable5([*const u8; 5]);
-unsafe impl Sync for VTable5 {}
-
-/// `typeinfo for UniqueFunction<void(Mixed)>::Impl` (only transaction.o
-/// emitted it).
-#[export_name = "_ZTSN5realm4util14UniqueFunctionIFvNS_5MixedEEE4ImplE"]
-pub static UF_MIXED_IMPL_TS: [u8; 50] = *b"N5realm4util14UniqueFunctionIFvNS_5MixedEEE4ImplE\0";
-#[export_name = "_ZTIN5realm4util14UniqueFunctionIFvNS_5MixedEEE4ImplE"]
-pub static UF_MIXED_IMPL_TI: TypeInfo =
-    TypeInfo([(&raw const CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16), UF_MIXED_IMPL_TS.as_ptr()]);
-
-static UE_TS: [u8; 194] = *b"N5realm4util14UniqueFunctionIFvNS_5MixedEEE12SpecificImplIZN12_GLOBAL__N_127generate_properties_for_objERNS_11ReplicationERKNS_3ObjERKSt6vectorISt4pairINS_6ColKeyEPNS_5TableEESaISF_EEEUlS2_E_EE\0";
-static UE_TI: TypeInfoSi = TypeInfoSi([
-    (&raw const super::statics::SI_CLASS_TYPE_INFO_VTABLE).cast::<u8>().wrapping_add(16),
-    UE_TS.as_ptr(),
-    &UF_MIXED_IMPL_TI as *const TypeInfo as *const u8,
-]);
-static UE_VTABLE: VTable5 = VTable5([
-    core::ptr::null(),
-    &UE_TI as *const TypeInfoSi as *const u8,
-    ue_d1 as *const u8,
-    ue_d0 as *const u8,
-    ue_call as *const u8,
-]);
-
-/// The lambda `[&](Mixed val)` capturing `embedded_table`, `repl` and
-/// `cols_2` by reference: vptr, `&embedded_table`, `&repl`, `&cols_2`.
-const UE_SIZE: usize = 0x20;
-const UE_TABLE: usize = 8;
-const UE_REPL: usize = 0x10;
-const UE_COLS: usize = 0x18;
-
-unsafe extern "C" fn ue_d1(_p: *mut u8) {}
-unsafe extern "C" fn ue_d0(p: *mut u8) {
-    operator_delete_sized(p, UE_SIZE);
-}
-unsafe extern "C-unwind" fn ue_call(p: *mut u8, val: *const Mixed) {
-    if (*val).ty() == 0 {
+/// Tells `repl` about a class. All but those of embedded objects must have the primary key `_id`.
+fn add_class(repl: &Replication, table: &Table) {
+    let name = get_name(table); // Throws
+    if table.is_embedded() {
+        repl.add_class(table.key(), name, table.table_type()); // Throws
         return;
     }
-    let embedded_table = **fld::<*const *mut u8>(p, UE_TABLE);
-    let key = (*val).w[0] as i64;
-    let mut obj = Obj::null();
-    table_get_object(&mut obj, embedded_table, key);
-    generate_properties_for_obj(*fld::<*mut u8>(p, UE_REPL), &obj, &**fld::<*const ColInfo>(p, UE_COLS));
-}
-
-/// `Table::get_object(key)` as the oracle inlines it.
-unsafe fn table_get_object(ret: *mut Obj, t: *const u8, key: i64) {
-    let mut st = ClusterState { split_key: 0, mem_addr: null_mut(), mem_ref: 0, index: usize::MAX };
-    let tree = t.add(L::Table_m_clusters);
-    cluster_node_get(*fld::<*const u8>(tree, L::ClusterTree_m_root), key, (&raw mut st).cast());
-    let tr = cluster_tree_get_table_ref(tree);
-    obj_c1(ret, tr.table, tr.version, st.mem_addr, st.mem_ref as usize, key, st.index);
-}
-
-// ---------------------------------------------------------------------------
-// add_list_to_repl / add_dictionary_to_repl
-// ---------------------------------------------------------------------------
-
-type ListInsertFn = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed, usize);
-type DictInsertFn = unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed, Mixed);
-type CbGetPathFn = unsafe extern "C-unwind" fn(*mut [*mut u8; 2], *const u8, *const u8) -> *mut [*mut u8; 2];
-
-/// `void add_list_to_repl(CollectionBase& list, Replication& repl, UniqueFunction<void(Mixed)>)`
-unsafe fn add_list_to_repl(list: *mut u8, repl: *mut u8, update_embedded: UniqueFn) {
-    let size: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(list, CB_SIZE));
-    let sz = size(list);
-    for n in 0..sz {
-        let mut val = Mixed::NULL;
-        let get_any: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed =
-            core::mem::transmute(vfn(list, CB_GET_ANY));
-        get_any(&mut val, list, n);
-        let list_insert: ListInsertFn = core::mem::transmute(vfn(repl, R_LIST_INSERT));
-        if val.ty() == MIXED_LIST {
-            list_insert(repl, list, n, Mixed::collection(MIXED_LIST), n);
-            let get_list: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_LIST));
-            let nested = SharedPtr::returned_by(|ret| {
-                get_list(ret, list, PathElement::index(n).as_ptr());
-            });
-            add_list_to_repl(nested.get(), repl, UniqueFn(null_mut()));
-        } else if val.ty() == MIXED_DICTIONARY {
-            list_insert(repl, list, n, Mixed::collection(MIXED_DICTIONARY), n);
-            let get_dictionary: CbGetPathFn = core::mem::transmute(vfn(list, CB_GET_DICTIONARY));
-            let nested = SharedPtr::returned_by(|ret| {
-                get_dictionary(ret, list, PathElement::index(n).as_ptr());
-            });
-            add_dictionary_to_repl(Dictionary::from_ptr(nested.get()), repl, UniqueFn(null_mut()));
-        } else {
-            list_insert(repl, list, n, val, n);
-            if !update_embedded.0.is_null() {
-                update_embedded.call(&val);
-            }
-        }
+    let printable = |name: StringData| Printable::str(name.data, name.size);
+    let pk_col = table.primary_key_col();
+    if pk_col == COLKEY_NULL {
+        let class_name = printable(get_class_name(table));
+        throw_format(Class::RuntimeError, BrokenInvariant, c"Class '%1' must have a primary key", &[class_name]);
     }
-}
-
-/// `void add_dictionary_to_repl(Dictionary& dict, Replication& repl, UniqueFunction<void(Mixed)>)`
-unsafe fn add_dictionary_to_repl(dict: &Dictionary, repl: *mut u8, update_embedded: UniqueFn) {
-    let sz = dict.len();
-    for n in 0..sz {
-        let (key, val) = dict.get_pair(n);
-        let dictionary_insert: DictInsertFn = core::mem::transmute(vfn(repl, R_DICTIONARY_INSERT));
-        if val.ty() == MIXED_LIST {
-            dictionary_insert(repl, dict.as_ptr(), n, key, Mixed::collection(MIXED_LIST));
-            let nested = PathElement::with_key(string_bytes(&key), |key| dict.list_at(key));
-            add_list_to_repl(nested.get(), repl, UniqueFn(null_mut()));
-        } else if val.ty() == MIXED_DICTIONARY {
-            dictionary_insert(repl, dict.as_ptr(), n, key, Mixed::collection(MIXED_DICTIONARY));
-            let nested = PathElement::with_key(string_bytes(&key), |key| dict.dictionary_at(key));
-            add_dictionary_to_repl(Dictionary::from_ptr(nested.get()), repl, UniqueFn(null_mut()));
-        } else {
-            dictionary_insert(repl, dict.as_ptr(), n, key, val);
-            if !update_embedded.0.is_null() {
-                update_embedded.call(&val);
-            }
-        }
+    let pk_name = table.column_name(pk_col);
+    // SAFETY: the name is in the file.
+    if unsafe { pk_name.as_bytes() } != Some(b"_id") {
+        throw_format(
+            Class::RuntimeError,
+            BrokenInvariant,
+            c"Primary key of class '%1' must be named '_id'. Current is '%2'",
+            &[printable(get_class_name(table)), printable(pk_name)],
+        );
     }
-}
-
-// ---------------------------------------------------------------------------
-// generate_properties_for_obj
-// ---------------------------------------------------------------------------
-
-/// A C++ object built in a local buffer, destroyed by `dtor` on scope exit.
-/// Built in place (never moved once `live`: the objects hold pointers into
-/// themselves).
-struct Local<const W: usize> {
-    buf: [u64; W],
-    dtor: unsafe extern "C-unwind" fn(*mut u8),
-    live: bool,
-}
-impl<const W: usize> Local<W> {
-    fn new(dtor: unsafe extern "C-unwind" fn(*mut u8)) -> Self {
-        Local { buf: [0; W], dtor, live: false }
-    }
-    fn ptr(&mut self) -> *mut u8 {
-        self.buf.as_mut_ptr().cast()
-    }
-}
-impl<const W: usize> Drop for Local<W> {
-    fn drop(&mut self) {
-        if self.live {
-            unsafe { (self.dtor)(self.buf.as_mut_ptr().cast()) }
-        }
-    }
-}
-
-/// `void generate_properties_for_obj(Replication&, const Obj&, const ColInfo&)`
-unsafe fn generate_properties_for_obj(repl: *mut u8, obj: &Obj, cols: &ColInfo) {
-    for &(col, table) in cols.as_slice() {
-        let mut embedded_table = table;
-        let cols_2 = get_col_info(embedded_table);
-        let mut update_embedded = UniqueFn(null_mut());
-        if !embedded_table.is_null() {
-            let p = operator_new(UE_SIZE);
-            *fld::<*const u8>(p, 0) = UE_VTABLE.0.as_ptr().add(2).cast();
-            *fld::<*mut *mut u8>(p, UE_TABLE) = &mut embedded_table;
-            *fld::<*mut u8>(p, UE_REPL) = repl;
-            *fld::<*const ColInfo>(p, UE_COLS) = &cols_2;
-            update_embedded = UniqueFn(p);
-        }
-
-        if col & COL_ATTR_LIST != 0 {
-            let mut list: *mut u8 = null_mut();
-            obj_get_listbase_ptr(&mut list, core::ptr::from_ref(obj).cast(), col);
-            struct Owned(*mut u8);
-            impl Drop for Owned {
-                fn drop(&mut self) {
-                    unsafe { delete_virtual(self.0) }
-                }
-            }
-            let list = Owned(list);
-            let list_clear: unsafe extern "C-unwind" fn(*mut u8, *const u8) = core::mem::transmute(vfn(repl, R_LIST_CLEAR));
-            list_clear(repl, list.0);
-            add_list_to_repl(list.0, repl, update_embedded.take());
-        } else if col & COL_ATTR_SET != 0 {
-            let mut set: *mut u8 = null_mut();
-            obj_get_setbase_ptr(&mut set, core::ptr::from_ref(obj).cast(), col);
-            struct Owned(*mut u8);
-            impl Drop for Owned {
-                fn drop(&mut self) {
-                    unsafe { delete_virtual(self.0) }
-                }
-            }
-            let set = Owned(set);
-            let size: unsafe extern "C-unwind" fn(*const u8) -> usize = core::mem::transmute(vfn(set.0, CB_SIZE));
-            let sz = size(set.0);
-            for n in 0..sz {
-                let set_insert: unsafe extern "C-unwind" fn(*mut u8, *const u8, usize, Mixed) =
-                    core::mem::transmute(vfn(repl, R_SET_INSERT));
-                let mut v = Mixed::NULL;
-                let get_any: unsafe extern "C-unwind" fn(*mut Mixed, *const u8, usize) -> *mut Mixed =
-                    core::mem::transmute(vfn(set.0, CB_GET_ANY));
-                get_any(&mut v, set.0, n);
-                set_insert(repl, set.0, n, v);
-            }
-        } else if col & COL_ATTR_DICTIONARY != 0 {
-            Dictionary::with_updated_owner(obj, col, |dict| add_dictionary_to_repl(dict, repl, update_embedded.take()));
-        } else {
-            let mut val = Mixed::NULL;
-            obj_get_any(&mut val, obj, col);
-            let set: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i64, Mixed, i32) =
-                core::mem::transmute(vfn(repl, R_SET));
-            let table = obj.table.table.cast_const();
-            let key = obj.key;
-            if val.ty() == MIXED_LIST {
-                set(repl, table, col, key, Mixed::collection(MIXED_LIST), INSTR_SET);
-                // Lst<Mixed> list(obj, col);
-                LstMixed::with_owner(obj, col, |list| add_list_to_repl(list.as_ptr(), repl, update_embedded.take()));
-            } else if val.ty() == MIXED_DICTIONARY {
-                set(repl, table, col, key, Mixed::collection(MIXED_DICTIONARY), INSTR_SET);
-                // Dictionary dict(obj, col);
-                Dictionary::with_owner(obj, col, |dict| add_dictionary_to_repl(dict, repl, update_embedded.take()));
-            } else {
-                set(repl, table, col, key, val, INSTR_SET);
-                if !update_embedded.0.is_null() {
-                    update_embedded.call(&val);
-                }
-            }
-        }
-        drop(update_embedded);
-        drop(cols_2);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// replicate / copy_to
-// ---------------------------------------------------------------------------
-
-/// `throw RuntimeError(BrokenInvariant, util::format(fmt, args...))`: the
-/// exception is allocated first, then `table_name_to_class_name` runs.
-#[cold]
-unsafe fn throw_broken_invariant(fmt: &core::ffi::CStr, table_name: StringData, second: Option<StringData>) -> ! {
-    unsafe extern "C" fn d1(p: *mut u8) {
-        crate::exceptions::RuntimeError::d1(p)
-    }
-    let pe = PendingException::new(L::Exception_SIZE);
-    // inline `Group::table_name_to_class_name` (obj.o, its first archive
-    // definer, is ported)
-    let class_name = crate::obj::table_name_to_class_name(table_name);
-    let mut printables = [[0u64; L::Printable_SIZE / 8]; 2];
-    crate::to_string::printable_ctor_c1(printables[0].as_mut_ptr().cast(), class_name.data, class_name.size);
-    let n = if let Some(s) = second {
-        crate::to_string::printable_ctor_c1(printables[1].as_mut_ptr().cast(), s.data, s.size);
-        2
-    } else {
-        1
-    };
-    let mut msg = crate::cxx::StdStringObj::new();
-    util_format(msg.ptr(), fmt.as_ptr().cast(), printables.as_ptr().cast(), n);
-    msg.constructed(crate::unicode::std_string_dispose);
-    let m = crate::serializer::s_bytes(msg.ptr());
-    crate::exceptions::runtime_error_c1(pe.ptr(), crate::error_codes::code::BrokenInvariant, m.len(), m.as_ptr());
-    msg.destroy();
-    pe.throw(crate::exceptions::RuntimeError::TI.as_ptr().cast(), d1)
-}
-
-/// `Table::get_column_name(col)` (inline)
-unsafe fn table_get_column_name(t: *const u8, col: i64) -> StringData {
-    let map = *fld::<*const usize>(t, L::Table_m_leaf_ndx2spec_ndx + L::StdVector_start);
-    crate::array_string_short::get(t.add(L::Table_m_spec + L::Spec_m_names), *map.add((col as u64 & 0xffff) as usize))
-}
-
-/// The local `ClusterTree::Iterator`, its leaf destroyed on scope exit.
-struct CtIter([u64; ITER_SIZE / 8]);
-impl CtIter {
-    fn ptr(&mut self) -> *mut u8 {
-        self.0.as_mut_ptr().cast()
-    }
-    fn key(&self) -> u64 {
-        self.0[ITER_KEY / 8]
-    }
-}
-impl Drop for CtIter {
-    fn drop(&mut self) {
-        unsafe { cluster_d1(self.ptr().add(ITER_LEAF)) }
-    }
+    let nullable = col_attrs(pk_col) & ATTR_NULLABLE != 0;
+    repl.add_class_with_primary_key(table.key(), name, col_type(pk_col), pk_name, nullable, table.table_type());
+    // Throws
 }
 
 /// `void Transaction::replicate(Transaction* dest, Replication& repl) const`
+///
+/// # Safety
+/// `destination` must be a `Transaction` that can write. It can be the same one as `source`.
 #[export_name = "_ZNK5realm11Transaction9replicateEPS0_RNS_11ReplicationE"]
-pub unsafe extern "C-unwind" fn replicate(this: *mut u8, dest: *mut u8, repl: *mut u8) {
-    // We should only create entries for public tables
-    let mut public_table_keys = CxxVec::<u32>::new();
-    for_each_table_key(this, |tk| {
-        let ndx = super::group_key2ndx_checked(this, tk);
-        let name = crate::array_string_short::get(this.add(L::Group_m_table_names), ndx);
-        if name.size > 5 && !name.data.is_null() && core::slice::from_raw_parts(name.data, 6) == b"class_" {
-            public_table_keys.push(tk);
-        }
-    });
-    let keys = public_table_keys.as_slice();
+pub unsafe extern "C-unwind" fn replicate(source: &Group, destination: *mut u8, repl: &Replication) {
+    // SAFETY: same contract.
+    let commit = || unsafe { super::commit_and_continue_writing(destination) }; // Throws
+    // Only the public tables. SAFETY: the name is in the file.
+    let is_public = |name: StringData| unsafe { name.as_bytes() }.is_some_and(|name| name.starts_with(b"class_"));
+    let keys = source.table_keys(is_public); // Throws
+    let tables = || keys.iter().map(|&key| source.attached_table(key)); // Throws
 
-    // Create tables
-    for &tk in keys {
-        let table = group_get_table(this, tk);
-        let table_name = table_get_name(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
-        if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) != TABLE_TYPE_EMBEDDED {
-            let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
-            if pk_col == COL_NULL {
-                throw_broken_invariant(c"Class '%1' must have a primary key", table_name, None);
+    for table in tables() {
+        add_class(repl, table); // Throws
+    }
+    for table in tables() {
+        for col_key in table.public_columns() {
+            if col_key != table.primary_key_col() {
+                let target = target_table(table, col_key); // Throws
+                repl.insert_column(table, col_key, col_type(col_key), table.column_name(col_key), target); // Throws
             }
-            let pk_name = table_get_column_name(const_table_ref_arrow((&raw const table).cast()), pk_col);
-            if !(pk_name.size == 3 && !pk_name.data.is_null() && core::slice::from_raw_parts(pk_name.data, 3) == b"_id") {
-                throw_broken_invariant(
-                    c"Primary key of class '%1' must be named '_id'. Current is '%2'",
-                    table_name,
-                    Some(pk_name),
-                );
-            }
-            let f: unsafe extern "C-unwind" fn(*mut u8, u32, StringData, i32, StringData, bool, u8) =
-                core::mem::transmute(vfn(repl, R_ADD_CLASS_WITH_PK));
-            let table_type = *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type);
-            f(
-                repl,
-                tk,
-                table_name,
-                ((pk_col >> 16) & 0x3f) as i32,
-                pk_name,
-                (pk_col >> 26) & 1 != 0,
-                table_type,
-            );
-        } else {
-            let f: unsafe extern "C-unwind" fn(*mut u8, u32, StringData, i32) = core::mem::transmute(vfn(repl, R_ADD_CLASS));
-            f(repl, tk, table_name, TABLE_TYPE_EMBEDDED as i32);
         }
     }
-    // Create columns
-    for &tk in keys {
-        let table = group_get_table(this, tk);
-        let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
-        let t = const_table_ref_arrow((&raw const table).cast());
-        for_each_column_key(t.cast_mut(), |col| {
-            if col == pk_col {
-                return;
+    commit();
+    // Now the schema is in place, so the objects can be created.
+    let mut left = OBJECTS_PER_COMMIT;
+    for table in tables().filter(|table| !table.is_embedded()) {
+        let columns = column_info(Some(table)); // Throws
+        table.clusters.for_each_object(|object| {
+            let object = *object;
+            let primary_key = object.value(table.primary_key_col()); // Throws
+            repl.create_object_with_primary_key(table, object.key, primary_key); // Throws
+            add_properties(repl, &object, &columns); // Throws
+            left -= 1;
+            if left == 0 {
+                commit();
+                left = OBJECTS_PER_COMMIT;
             }
-            let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, i32, StringData, *const u8) =
-                core::mem::transmute(vfn(repl, R_INSERT_COLUMN));
-            let target = table_get_opposite_table(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())), col);
-            let name = table_get_column_name(const_table_ref_arrow((&raw const table).cast()), col);
-            f(repl, table.table, col, ((col >> 16) & 0x3f) as i32, name, target.table);
+            Step::Next
         });
-    }
-    super::commit_and_continue_writing(dest);
-    // Now the schema should be in place - create the objects
-    let mut n = OBJECTS_PER_COMMIT;
-    for &tk in keys {
-        let table = group_get_table(this, tk);
-        if *fld::<u8>(const_table_ref_arrow((&raw const table).cast()), L::Table_m_table_type) == TABLE_TYPE_EMBEDDED {
-            continue;
-        }
-        let pk_col = table_get_primary_key_column(Table::from_ptr(const_table_ref_arrow((&raw const table).cast())));
-        let cols = get_col_info(table.table);
-        let t = const_table_ref_deref((&raw const table).cast());
-        let mut it = CtIter([0; ITER_SIZE / 8]);
-        table_begin(it.ptr(), Table::from_ptr(t));
-        let mut end = CtIter([0; ITER_SIZE / 8]);
-        table_end(end.ptr(), Table::from_ptr(t));
-        while it.key() != end.key() {
-            let o: Obj = *ct_iterator_arrow(it.ptr());
-            let obj_key = o.key;
-            let mut pk = Mixed::NULL;
-            obj_get_any(&mut pk, &o, pk_col);
-            let f: unsafe extern "C-unwind" fn(*mut u8, *const u8, i64, Mixed) =
-                core::mem::transmute(vfn(repl, R_CREATE_OBJECT_WITH_PK));
-            f(repl, table.table, obj_key, pk);
-            generate_properties_for_obj(repl, &o, &cols);
-            n -= 1;
-            if n == 0 {
-                super::commit_and_continue_writing(dest);
-                n = OBJECTS_PER_COMMIT;
-            }
-            ct_iterator_inc(it.ptr());
-        }
-        // `end`, `it` (their leaves hold pointers into themselves: destroyed
-        // in place) and then `cols` go out of scope here.
     }
 }
 
-/// `void Transaction::copy_to(TransactionRef dest) const`:
-/// `_impl::CopyReplication repl(dest); replicate(dest.get(), repl);`
+/// `void Transaction::copy_to(TransactionRef dest) const`
+///
+/// # Safety
+/// `destination` must have a `Transaction` that can write.
 #[export_name = "_ZNK5realm11Transaction7copy_toESt10shared_ptrIS0_E"]
-pub unsafe extern "C-unwind" fn copy_to(this: *mut u8, dest: *const [*mut u8; 2]) {
-    const CR_WORDS: usize = L::CopyReplication_SIZE / 8;
-    const M_TR: usize = L::CopyReplication_m_tr;
-    const M_CUR: usize = M_TR + 16;
-    const M_MAP: usize = L::CopyReplication_m_table_map;
-    const _: () = assert!(L::CopyReplication_SIZE == 0x140 && M_TR == 0x98 && M_MAP == 0x110);
-    unsafe extern "C-unwind" fn d1(p: *mut u8) {
-        copy_replication_d1(p)
+pub unsafe extern "C-unwind" fn copy_to(source: &Group, destination: &SharedPtr) {
+    // SAFETY: same contract. The object is constructed and destroyed as a `CopyReplication`. C++
+    // reaches it only as the `Replication` at its start, so it is a cell. The caller keeps the
+    // transaction alive.
+    unsafe {
+        with_object(
+            |this: *mut UnsafeCell<CopyReplication<'_>>| CopyReplication::construct(this.cast(), destination.clone()),
+            |this| CopyReplication::destroy(this.cast()),
+            |copy| {
+                let repl = Replication::from_ptr(copy.get().cast()).expect("the object is not null");
+                replicate(source, destination.get(), repl); // Throws
+            },
+        );
     }
-    let mut repl = Local::<CR_WORDS>::new(d1);
-    let r = repl.ptr();
-    // Replication(): the transact-log stream, the encoder pointing at it, and
-    // the selection caches unset.
-    ReplicationBase::construct(r.cast(), vt(&raw const COPY_REPLICATION_VTABLE, 0x10));
-    // m_tr(dest)
-    let [p, cb] = *dest;
-    if !cb.is_null() {
-        crate::db::sp_add_ref(cb);
-    }
-    *fld::<[*mut u8; 2]>(r, M_TR) = [p, cb];
-    repl.live = true;
-    // m_current: table null, key null, Obj()
-    *fld::<i64>(r, M_CUR + 8) = -1;
-    *fld::<i64>(r, M_CUR + 16 + 16) = L::ObjKey_null_value;
-    *fld::<u64>(r, M_CUR + 16 + 40) = u64::MAX;
-    *fld::<u64>(r, M_CUR + 16 + 48) = u64::MAX;
-    // m_table_map: empty std::map (header self-linked)
-    let header = r.add(M_MAP + 8);
-    *fld::<*mut u8>(header, 16) = header;
-    *fld::<*mut u8>(header, 24) = header;
-    replicate(this, p, r);
-    // `repl` is destroyed in place (it points into itself) on scope exit.
 }

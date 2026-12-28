@@ -6,8 +6,9 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::cell::{Cell, UnsafeCell};
-use core::mem::{offset_of, ManuallyDrop};
-use core::ptr::{addr_of_mut, null_mut};
+use core::mem::{offset_of, ManuallyDrop, MaybeUninit};
+use core::ops::Deref;
+use core::ptr::{addr_of_mut, null_mut, NonNull};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::abi::array::vtable_fn;
@@ -17,11 +18,13 @@ use crate::bpt::{construct_tree, Bpt};
 use crate::collection_parent::collection_parent_d2;
 use crate::cxx::{operator_delete, operator_new, try_catch_all};
 use crate::db::{p_bytes, sp_add_ref_lock};
+use crate::dictionary::Dictionary;
 use crate::error_codes::code;
 use crate::libstdcxx::LocalVec;
+use crate::lst::ListBase;
 use crate::obj::backlinks::{remove_backlink, replace_backlink, set_backlink};
 use crate::obj::{build_index, get_alloc as obj_get_alloc, get_target_table, CascadeState, Obj};
-use crate::path_element::{FullPath, Path};
+use crate::path_element::{FullPath, Path, PathElement};
 use crate::replication::handle::Replication;
 use crate::set::SetBase;
 use crate::shared_ptr::SharedPtr;
@@ -104,7 +107,7 @@ impl CollectionBase {
         unsafe { &*this.cast() }
     }
 
-    fn as_ptr(&self) -> *mut u8 {
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
         core::ptr::from_ref(self).cast_mut().cast()
     }
 
@@ -156,21 +159,96 @@ impl CollectionBase {
         this_obj.table == other_obj.table && this_obj.key == other_obj.key && self.col_key() == other.col_key()
     }
 
+    /// `get_list(element)`: a `Lst<Mixed>` for the list that this element is.
+    pub(crate) fn list_at(&self, element: &PathElement) -> SharedPtr {
+        // SAFETY: the slot is that of a function that makes a nested collection.
+        unsafe { self.nested_at(L::CollectionBase_get_list_VSLOT, element) } // Throws
+    }
+
+    /// `get_dictionary(element)`: a `Dictionary` for the one that this element is.
+    pub(crate) fn dictionary_at(&self, element: &PathElement) -> SharedPtr {
+        // SAFETY: as in `list_at`.
+        unsafe { self.nested_at(L::CollectionBase_get_dictionary_VSLOT, element) } // Throws
+    }
+
+    /// # Safety
+    /// `slot` must be that of `get_list` or `get_dictionary`.
+    unsafe fn nested_at(&self, slot: usize, element: &PathElement) -> SharedPtr {
+        // C++ returns a `shared_ptr` through a pointer. A Rust struct of this size would be in registers.
+        type Get = unsafe extern "C-unwind" fn(*mut SharedPtr, *const u8, *const PathElement) -> *mut SharedPtr;
+        let mut nested = MaybeUninit::uninit();
+        // SAFETY: both slots have this signature, and the function writes the result.
+        unsafe {
+            vtable_fn::<Get>(self.as_ptr(), slot)(nested.as_mut_ptr(), self.as_ptr(), element); // Throws
+            nested.assume_init()
+        }
+    }
+
+    /// `dynamic_cast<const LstBase*>(this)`
+    pub(crate) fn as_list(&self) -> Option<&ListBase> {
+        // SAFETY: the type info is that of the base of all lists.
+        unsafe { self.dynamic_cast(&raw const TI_LST_BASE) }
+    }
+
     /// `dynamic_cast<const SetBase*>(this)`
     pub(crate) fn as_set(&self) -> Option<&SetBase> {
-        extern "C" {
-            #[link_name = "_ZTIN5realm14CollectionBaseE"]
-            static TI_COLLECTION_BASE: u8;
-            #[link_name = "_ZTIN5realm7SetBaseE"]
-            static TI_SET_BASE: u8;
-            fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
-        }
-        // SAFETY: this is an object of the first type. The result is null or one of the second.
-        unsafe {
-            __dynamic_cast(self.as_ptr(), &raw const TI_COLLECTION_BASE, &raw const TI_SET_BASE, 0)
-                .cast::<SetBase>()
-                .as_ref()
-        }
+        // SAFETY: the type info is that of the class.
+        unsafe { self.dynamic_cast(&raw const TI_SET_BASE) }
+    }
+
+    /// `dynamic_cast<const Dictionary*>(this)`
+    pub(crate) fn as_dictionary(&self) -> Option<&Dictionary> {
+        // SAFETY: the type info is that of the class.
+        unsafe { self.dynamic_cast(&raw const TI_DICTIONARY) }
+    }
+
+    /// # Safety
+    /// `target` must be the type info of `T`.
+    unsafe fn dynamic_cast<T>(&self, target: *const u8) -> Option<&T> {
+        // SAFETY: this is an object of the first type. The result is null or a `T` that is part of the
+        // same object.
+        unsafe { __dynamic_cast(self.as_ptr(), &raw const TI_COLLECTION_BASE, target, 0).cast::<T>().as_ref() }
+    }
+}
+
+extern "C" {
+    #[link_name = "_ZTIN5realm14CollectionBaseE"]
+    static TI_COLLECTION_BASE: u8;
+    #[link_name = "_ZTIN5realm7LstBaseE"]
+    static TI_LST_BASE: u8;
+    #[link_name = "_ZTIN5realm7SetBaseE"]
+    static TI_SET_BASE: u8;
+    #[link_name = "_ZTIN5realm10DictionaryE"]
+    static TI_DICTIONARY: u8;
+    fn __dynamic_cast(src: *const u8, src_ti: *const u8, dst_ti: *const u8, hint: isize) -> *mut u8;
+}
+
+/// A `std::unique_ptr` to a [`ListBase`] or a [`SetBase`].
+pub(crate) struct UniqueCollection<T>(NonNull<T>);
+
+impl<T> UniqueCollection<T> {
+    /// # Safety
+    /// `collection` must be from C++ `new`, with a class that has `T` at its start. This owns it now.
+    pub(crate) unsafe fn from_raw(collection: *mut u8) -> Self {
+        UniqueCollection(NonNull::new(collection.cast()).expect("the collection is not null"))
+    }
+}
+
+impl<T> Deref for UniqueCollection<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: this owns the collection.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<T> Drop for UniqueCollection<T> {
+    fn drop(&mut self) {
+        /// The deleting destructor is the second function in the vtable.
+        const DELETE: usize = 8;
+        let this = self.0.as_ptr().cast::<u8>();
+        // SAFETY: this owns the collection, which is not used again.
+        unsafe { vtable_fn::<unsafe extern "C-unwind" fn(*mut u8)>(this, DELETE)(this) }
     }
 }
 

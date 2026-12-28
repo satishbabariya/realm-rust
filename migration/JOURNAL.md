@@ -6885,3 +6885,8 @@ Not a port. 668 `extern` declarations of functions that are already Rust are now
 - **`History` and `BinaryColumn` keep their C++ layout and vtables** (`history/`). `HistoryRef` calls the virtual
   functions. The vtable of `InRealmHistoryImpl` is a copy of that of `Replication` with its overrides.
 - **`ReplicationBase` is the one constructor and destructor of `Replication`,** for the history and `CopyReplication`.
+- **`CopyReplication` and `Transaction::replicate` are typed.** A new entry of `m_table_map` is allocated before the
+  table accessor that it is for. The private helpers of the class and the type info of `UniqueFunction<void(Mixed)>::Impl`
+  are not exported any more: only copy_replication.o and transaction.o used them, and both are ported.
+- **The function for embedded objects in `replicate` is still in a block of 32 bytes,** made after the columns of the
+  embedded table are read. It is a plain Rust struct, because only Rust calls it.

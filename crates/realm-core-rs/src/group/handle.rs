@@ -6,13 +6,18 @@
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
-use super::{do_get_table, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history};
+use super::{
+    add_table_with_primary_key, check_attached, check_table_name_uniqueness, do_add_table, do_get_table,
+    do_get_table_by_name, get_sync_file_id, group_key2ndx_checked, prepare_top_for_history,
+};
 use crate::abi::array::{vtable_fn, ArrayCell};
 use crate::abi::layout as L;
 use crate::bplustree::TreeRef;
+use crate::libstdcxx::LocalVec;
 use crate::rb_tree::RbTree;
 use crate::table::Table;
-use crate::transaction::group_get_table;
+use crate::table_ref::table_ref_unsafe_create;
+use crate::transaction::{for_each_table_key, group_get_table};
 use crate::types::{StringData, TableRef};
 
 /// A C++ `Group`. A reference to one is a promise that it is constructed and that it outlives the
@@ -48,6 +53,62 @@ impl Group {
     pub(crate) fn table_ref(&self, key: u32) -> TableRef {
         // SAFETY: the group is valid.
         unsafe { group_get_table(self.as_ptr(), key) } // Throws
+    }
+
+    /// `*get_table(TableKey)`. Throws as [`table_ref`](Self::table_ref).
+    pub(crate) fn attached_table(&self, key: u32) -> &Table {
+        // SAFETY: the table is one of the group. Accessors live as long as it.
+        unsafe { Table::from_ref(&self.table_ref(key)) } // Throws
+    }
+
+    /// `get_table(StringData)`: null if there is no such table. Throws if the group is not attached.
+    pub(crate) fn table_ref_by_name(&self, name: StringData) -> TableRef {
+        // SAFETY: the group is valid, and has the table that it returns.
+        unsafe {
+            check_attached(self.as_ptr()); // Throws
+            table_ref_unsafe_create(do_get_table_by_name(self.as_ptr(), name.data, name.size)) // Throws
+        }
+    }
+
+    /// `add_table(name, type)`. Throws if there is a table with this name.
+    pub(crate) fn add_table(&self, name: StringData, table_type: u8) {
+        // SAFETY: the group is valid.
+        unsafe {
+            check_attached(self.as_ptr()); // Throws
+            check_table_name_uniqueness(self.as_ptr(), name); // Throws
+            do_add_table(self.as_ptr(), name, table_type.into(), 1); // Throws
+        }
+    }
+
+    /// `add_table_with_primary_key(name, pk_type, pk_name, nullable, type)`. Throws as
+    /// [`add_table`](Self::add_table).
+    pub(crate) fn add_table_with_primary_key(
+        &self,
+        name: StringData,
+        pk_type: i32,
+        pk_name: StringData,
+        nullable: bool,
+        table_type: u8,
+    ) {
+        // SAFETY: the group is valid.
+        unsafe {
+            add_table_with_primary_key(self.as_ptr(), name, pk_type, pk_name, nullable.into(), table_type.into());
+            // Throws
+        }
+    }
+
+    /// The keys of the tables that `filter` accepts by their names.
+    pub(crate) fn table_keys(&self, filter: impl Fn(StringData) -> bool) -> LocalVec<u32> {
+        let mut keys = LocalVec::new();
+        // SAFETY: the group is valid, and does not change in the meantime.
+        unsafe {
+            for_each_table_key(self.as_ptr(), |key| {
+                if filter(self.table_name(key)) {
+                    keys.push(key); // Throws
+                }
+            });
+        }
+        keys
     }
 
     /// The name of a table, which can be read until the group changes. Throws if there is no such

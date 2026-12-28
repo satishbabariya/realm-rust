@@ -141,6 +141,24 @@ impl Obj {
         // SAFETY: as in `value`.
         unsafe { set::set_any(self, col, value, is_default.into()) }; // Throws
     }
+    /// `get<ObjKey>(ColKey)`: the key that a link has, or [`NULL_KEY`].
+    pub(crate) fn link_key(&self, col: i64) -> i64 {
+        // SAFETY: as in `value`.
+        unsafe { get_t_key(self, col) } // Throws
+    }
+    /// `get_linked_object(ColKey)`: an object without a table if there is no link.
+    pub(crate) fn linked(&self, col: i64) -> Obj {
+        let link = self.value(col); // Throws
+        // SAFETY: as in `value`.
+        unsafe { linked_object(self, col, &link) } // Throws
+    }
+    /// `create_and_set_linked_object(ColKey)`
+    pub(crate) fn create_and_set_linked(&mut self, col: i64) -> Obj {
+        let mut created = Obj::null();
+        // SAFETY: as in `value`.
+        unsafe { set::create_and_set_linked_object(&mut created, self, col, 0) }; // Throws
+        created
+    }
     /// `has_backlinks(false)`
     pub(crate) fn has_backlinks(&self) -> bool {
         // SAFETY: as in `value`.
